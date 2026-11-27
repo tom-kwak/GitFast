@@ -1961,6 +1961,45 @@ async fn reselecting_an_open_conflict_keeps_its_choices() {
 }
 
 #[tokio::test]
+async fn choosing_different_sides_in_one_file_preserves_the_context_when_staged() {
+    let common = "one\ntwo\nthree\nfour\nfive\nsix\nseven\n";
+    let mut ui = working_tree(
+        Ui::open_with(|repo| {
+            repo.git(&["reset", "-q", "--hard"]);
+            repo.write("retry.txt", &format!("start\n{common}end\n"));
+            repo.commit_all("shared context");
+            repo.git(&["switch", "-qc", "retry"]);
+            repo.write("retry.txt", &format!("retry start\n{common}retry end\n"));
+            repo.commit_all("retry policy");
+            repo.git(&["switch", "-q", "main"]);
+            repo.write("retry.txt", &format!("main start\n{common}main end\n"));
+            repo.commit_all("main policy");
+            let _ = repo.git_output(&["merge", "retry"]);
+        })
+        .await,
+    )
+    .await;
+    let _ = ui.click("retry.txt").await;
+    let buttons: Vec<_> = ui
+        .targets()
+        .into_iter()
+        .filter(|t| t.label.contains("Use retry"))
+        .collect();
+    assert_eq!(buttons.len(), 2);
+    let _ = ui.click_at(&buttons[1], mouse::Button::Left).await;
+    let _ = ui.click("Use main").await;
+    let _ = ui.click("[ Result ]").await;
+    assert!(ui.shows("Merged file"));
+    assert!(ui.shows("all conflicts chosen"));
+    let _ = ui.click("save & stage").await;
+    let _ = ui.send(Message::Dialog(dialog::Message::Submit)).await;
+    assert_eq!(
+        ui.fixture.repo.git(&["show", ":retry.txt"]),
+        format!("main start\n{common}retry end")
+    );
+}
+
+#[tokio::test]
 async fn editing_a_conflict_survives_file_switching_and_stages_only_that_file() {
     use crate::features::conflict_view::Message as Conflict;
     use iced::widget::text_editor::{Action, Edit};

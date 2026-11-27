@@ -1,4 +1,4 @@
-//! Three-pane conflict resolver. The center is the worktree draft and changes
+//! Full-file conflict comparison and merged draft. Changes
 //! reach Git only when the user saves and stages the file.
 
 mod model;
@@ -13,13 +13,14 @@ use iced::Task;
 use iced::widget::text_editor;
 
 pub use model::Prepared;
-use model::{AlignedResult, Layout, Resolution};
+use model::{Layout, Resolution};
 
 use crate::nav;
 use crate::theme::Tokens;
 use crate::widgets::virtual_list::ScrollPos;
 
 const LIST: &str = "conflict-aligned-rows";
+const RIGHT_LIST: &str = "conflict-right-source";
 const EDITOR: &str = "conflict-result-editor";
 
 #[derive(Debug)]
@@ -30,9 +31,9 @@ pub struct State {
     resolutions: Vec<Option<Resolution>>,
     remaining: usize,
     history: Vec<Vec<Option<Resolution>>>,
-    result: Vec<Vec<String>>,
-    aligned: Vec<Vec<AlignedResult>>,
-    layout: Layout,
+    result: Vec<Arc<Vec<String>>>,
+    layout: Arc<Layout>,
+    result_width: usize,
     active: usize,
     difference: Option<usize>,
     scroll: ScrollPos,
@@ -49,13 +50,13 @@ pub struct State {
     file_actions: bool,
     block_actions: bool,
     show_base: bool,
-    expanded: bool,
-    narrow_side: Side,
+    preview: bool,
     focused_row: Option<usize>,
 }
 
 #[derive(Debug, Clone)]
 pub enum Message {
+    HighlightReady,
     Choose(usize, Choice),
     ReplaceChoice(usize, Choice),
     Undo,
@@ -67,15 +68,16 @@ pub enum Message {
     SelectBlock(usize),
     Difference(bool),
     NextUnresolved,
-    Scrolled(ScrollPos),
+    Scrolled(usize, ScrollPos),
     BaseScrolled(ScrollPos),
     FilesScrolled(ScrollPos),
     ToggleFiles,
     ToggleFileActions,
-    ToggleBlockActions,
     ToggleBase,
-    ToggleContext,
-    SwitchSource,
+    Preview(bool),
+    EditBlock(usize),
+    UndoBlock(usize),
+    Options(usize),
     OpenFile(PathBuf),
     Reload,
     TakeFile(Side),
@@ -105,8 +107,8 @@ impl State {
             remaining: 0,
             history: Vec::new(),
             result: Vec::new(),
-            aligned: Vec::new(),
-            layout: Layout::default(),
+            layout: Arc::default(),
+            result_width: 0,
             active: 0,
             difference: None,
             scroll: ScrollPos::default(),
@@ -119,12 +121,11 @@ impl State {
             saving: false,
             resolved_on_disk: false,
             refresh_error: None,
-            show_files: true,
+            show_files: false,
             file_actions: false,
             block_actions: false,
             show_base: false,
-            expanded: false,
-            narrow_side: Side::Ours,
+            preview: false,
             focused_row: None,
         }
     }
@@ -178,22 +179,18 @@ impl State {
         self.resolutions = vec![None; file.blocks.len()];
         self.remaining = file.blocks.len();
         self.history = vec![Vec::new(); file.blocks.len()];
-        self.result = vec![Vec::new(); file.blocks.len()];
-        self.aligned = file
-            .blocks
-            .iter()
-            .map(|block| block.align_result(&[], None))
-            .collect();
+        self.result_width = 0;
+        self.result = vec![Arc::default(); file.blocks.len()];
         self.file = Some(file);
         self.changed = false;
         self.active = 0;
+        self.preview = false;
         self.rebuild();
         true
     }
 
     pub fn has_draft(&self) -> bool {
-        !self.resolved_on_disk
-            && (self.edit.is_some() || self.resolutions.iter().any(Option::is_some))
+        !self.resolved_on_disk && (self.edit.is_some() || self.remaining < self.resolutions.len())
     }
 
     pub fn unresolved(&self) -> Option<usize> {
@@ -238,16 +235,34 @@ impl State {
     }
 
     pub fn restore_scroll(&self) -> Task<Message> {
-        nav::scroll_y(LIST, self.scroll.offset)
+        self.scroll_lists(self.scroll.offset)
+    }
+
+    fn scroll_lists(&self, offset: f32) -> Task<Message> {
+        if self.preview {
+            nav::scroll_y(LIST, offset)
+        } else {
+            Task::batch([
+                nav::scroll_y(LIST, offset),
+                nav::scroll_y(RIGHT_LIST, offset),
+            ])
+        }
     }
 
     pub fn key(&self, key: nav::Key) -> Option<Message> {
-        if self.editing() {
+        if self.editing() || self.resolutions.is_empty() {
             return None;
         }
         match key {
-            nav::Key::Char('p') => Some(Message::Difference(true)),
-            nav::Key::Char('n') => Some(Message::Difference(false)),
+            nav::Key::Char('v') => Some(Message::Preview(!self.preview)),
+            nav::Key::Char('1') => Some(Message::Choose(self.active, Choice::Ours)),
+            nav::Key::Char('2') => Some(Message::Choose(self.active, Choice::Theirs)),
+            nav::Key::Char('[') => self.active.checked_sub(1).map(Message::SelectBlock),
+            nav::Key::Char(']') if self.active + 1 < self.resolutions.len() => {
+                Some(Message::SelectBlock(self.active + 1))
+            }
+            nav::Key::Char('p') if !self.preview => Some(Message::Difference(true)),
+            nav::Key::Char('n') if !self.preview => Some(Message::Difference(false)),
             nav::Key::Char('j') => Some(Message::NextUnresolved),
             nav::Key::Char('e') => Some(Message::Edit),
             _ => None,
@@ -271,7 +286,11 @@ impl State {
 
     fn rebuild(&mut self) {
         if let Some(file) = &self.file {
-            self.layout = Layout::new(file, self.expanded, &self.aligned);
+            self.layout = if self.preview {
+                Arc::new(Layout::result(file, &self.result))
+            } else {
+                file.comparison.clone()
+            };
         }
     }
 
@@ -294,12 +313,53 @@ impl State {
             .zip(self.resolutions[block].as_ref())
             .and_then(|(file, choice)| file.resolved_text(block, choice))
             .unwrap_or_default();
-        self.result[block] = text.lines().map(str::to_owned).collect();
-        if let Some(source) = self.file.as_ref().and_then(|file| file.blocks.get(block)) {
-            self.aligned[block] =
-                source.align_result(&self.result[block], self.resolutions[block].as_ref());
+        self.result[block] = Arc::new(text.lines().map(str::to_owned).collect());
+        self.result_width = self.result_width.max(
+            self.result[block]
+                .iter()
+                .map(|s| {
+                    crate::widgets::virtual_list::columns(&crate::widgets::format::code_line(s))
+                })
+                .max()
+                .unwrap_or(0),
+        );
+        if self.preview {
+            self.rebuild();
         }
-        self.rebuild();
+    }
+
+    fn color_result(&self) -> Task<Message> {
+        let Some(file) = self.file.clone().filter(|_| self.preview) else {
+            return Task::none();
+        };
+        let layout = self.layout.clone();
+        let path = self.path.clone();
+        let result = self.result.clone();
+        Task::perform(
+            async move {
+                tokio::task::spawn_blocking(move || {
+                    let lines: Vec<_> = layout
+                        .rows
+                        .iter()
+                        .filter_map(|row| match row {
+                            model::Row::Common { segment, line } => {
+                                Some(file.common[*segment][*line].as_str())
+                            }
+                            model::Row::Result { block, line } => {
+                                Some(result[*block][*line].as_str())
+                            }
+                            _ => None,
+                        })
+                        .collect();
+                    let _ = layout
+                        .result_spans
+                        .set(model::highlight_lines(&path, &lines));
+                })
+                .await
+                .ok()
+            },
+            |_| Message::HighlightReady,
+        )
     }
 
     fn jump(&mut self, row: usize, t: &Tokens) -> Task<Message> {
@@ -319,25 +379,22 @@ impl State {
         #[allow(clippy::cast_precision_loss)]
         let offset = row.saturating_sub(2) as f32 * view::row_height(t);
         self.scroll.offset = offset;
-        nav::scroll_y(LIST, offset)
+        self.scroll_lists(offset)
     }
 
     fn edit_line(&self, row: usize) -> Option<usize> {
-        let model::Row::Code { block, index } = *self.layout.rows.get(row)? else {
-            return None;
-        };
-        let active = self.aligned.get(block)?.get(index)?;
-        if self.resolutions.get(block)?.is_some() {
-            active.result
-        } else {
-            let source = self
-                .file
-                .as_ref()?
-                .blocks
-                .get(block)?
-                .pairs
-                .get(active.source?)?;
-            source.ours.or(source.theirs)
+        match self.layout.rows.get(row)? {
+            model::Row::Result { block, line } if *block == self.active => Some(*line),
+            model::Row::Source(pair) => {
+                let side = usize::from(matches!(
+                    self.resolutions.get(self.active)?,
+                    Some(Resolution::Side(Choice::Theirs))
+                ));
+                let region = self.file.as_ref()?.sources[side].regions.get(self.active)?;
+                let line = [pair.ours, pair.theirs][side]?;
+                region.contains(&line).then(|| line - region.start)
+            }
+            _ => None,
         }
     }
 
@@ -346,7 +403,7 @@ impl State {
             self.jump(row, t)
         } else {
             self.scroll.offset = 0.0;
-            nav::scroll_y(LIST, 0.0)
+            self.scroll_lists(0.0)
         }
     }
 
@@ -360,13 +417,46 @@ impl State {
     }
 
     pub fn update(&mut self, m: Message, t: &Tokens) -> (Task<Message>, Option<Output>) {
+        let previous_layout = self.layout.clone();
         let output = match m {
+            Message::EditBlock(block) | Message::UndoBlock(block) | Message::Options(block)
+                if block < self.resolutions.len()
+                    && self.edit.is_none()
+                    && !self.saving
+                    && !self.changed
+                    && !self.resolved_on_disk =>
+            {
+                let toggle = self.active != block || !self.block_actions;
+                self.active = block;
+                self.difference = None;
+                self.focused_row = None;
+                match m {
+                    Message::EditBlock(_) => return self.update(Message::Edit, t),
+                    Message::UndoBlock(_) => return self.update(Message::Undo, t),
+                    _ => {
+                        self.block_actions = toggle;
+                        None
+                    }
+                }
+            }
+            Message::Preview(preview) if self.edit.is_none() && self.preview != preview => {
+                self.preview = preview;
+                self.difference = None;
+                self.rebuild();
+                return (Task::batch([self.reveal(t), self.color_result()]), None);
+            }
             Message::Choose(block, choice)
                 if !self.resolved_on_disk
                     && !self.changed
                     && self.edit.is_none()
                     && !self.saving =>
             {
+                if block >= self.resolutions.len() {
+                    return (Task::none(), None);
+                }
+                self.active = block;
+                self.difference = None;
+                self.focused_row = None;
                 if matches!(
                     self.resolutions.get(block),
                     Some(Some(Resolution::Edited(_)))
@@ -421,18 +511,7 @@ impl State {
             }
             Message::EditAction(action) => {
                 if let Some(edit) = &mut self.edit {
-                    let scroll = if let text_editor::Action::Scroll { lines } = action {
-                        Some(lines)
-                    } else {
-                        None
-                    };
                     edit.perform(action);
-                    if let Some(lines) = scroll {
-                        #[allow(clippy::cast_precision_loss)]
-                        let offset = self.scroll.offset + lines as f32 * view::row_height(t);
-                        self.scroll.offset = offset.max(0.0);
-                        return (nav::scroll_y(LIST, self.scroll.offset), None);
-                    }
                 }
                 None
             }
@@ -507,8 +586,15 @@ impl State {
                 }
                 Some(Output::NextFile)
             }
-            Message::Scrolled(pos) => {
+            Message::Scrolled(side, pos) => {
+                let moved = (self.scroll.offset - pos.offset).abs() > 0.5;
                 self.scroll = pos;
+                if moved && !self.preview {
+                    return (
+                        nav::scroll_y(if side == 0 { RIGHT_LIST } else { LIST }, pos.offset),
+                        None,
+                    );
+                }
                 None
             }
             Message::BaseScrolled(pos) => {
@@ -527,24 +613,8 @@ impl State {
                 self.file_actions = !self.file_actions;
                 None
             }
-            Message::ToggleBlockActions => {
-                self.block_actions = !self.block_actions;
-                None
-            }
             Message::ToggleBase => {
                 self.show_base = !self.show_base;
-                None
-            }
-            Message::ToggleContext => {
-                self.expanded = !self.expanded;
-                self.rebuild();
-                return (self.reveal(t), None);
-            }
-            Message::SwitchSource => {
-                self.narrow_side = match self.narrow_side {
-                    Side::Ours => Side::Theirs,
-                    Side::Theirs => Side::Ours,
-                };
                 None
             }
             Message::OpenFile(path) => Some(Output::OpenFile(path)),
@@ -560,7 +630,12 @@ impl State {
             Message::Close => Some(Output::Close),
             _ => None,
         };
-        (Task::none(), output)
+        let task = if !Arc::ptr_eq(&previous_layout, &self.layout) {
+            self.color_result()
+        } else {
+            Task::none()
+        };
+        (task, output)
     }
 
     pub fn can_mark_resolved(&self) -> bool {

@@ -1,21 +1,22 @@
 //! The worktree draft and the aligned rows of each conflicted region.
 
 use std::ops::Range;
+use std::path::Path;
 use std::sync::Arc;
 
 use gf_git::ConflictDocument;
 use gf_git::conflict::{self, Choice, Segment};
 use gix_imara_diff::{Algorithm, Diff, InternedInput};
 
-const CONTEXT: usize = 3;
+use crate::highlight::{self, Spans};
+use crate::widgets::{format::code_line, virtual_list::columns};
+
 const MAX_LINES: usize = 30_000;
 
 #[derive(Debug)]
 pub(super) struct Block {
     pub segment: usize,
     pub line: usize,
-    pub pairs: Vec<Pair>,
-    pub sides: [Vec<String>; 2],
     pub base: Vec<String>,
 }
 
@@ -26,52 +27,86 @@ pub(super) struct Pair {
     pub changed: bool,
 }
 
-#[derive(Debug)]
-pub(super) struct AlignedResult {
-    pub source: Option<usize>,
-    pub result: Option<usize>,
-    pub changed: bool,
+#[derive(Debug, Default)]
+pub(super) struct Source {
+    pub lines: Vec<String>,
+    pub spans: Vec<Spans>,
+    pub regions: Vec<Range<usize>>,
+    pub projected: bool,
 }
 
-impl Block {
-    pub fn align_result(
-        &self,
-        result: &[String],
-        resolution: Option<&Resolution>,
-    ) -> Vec<AlignedResult> {
-        match resolution {
-            None | Some(Resolution::Side(Choice::Ours | Choice::Theirs)) => self
-                .pairs
-                .iter()
-                .enumerate()
-                .map(|(i, pair)| AlignedResult {
-                    source: Some(i),
-                    result: match resolution {
-                        Some(Resolution::Side(Choice::Ours)) => pair.ours,
-                        Some(Resolution::Side(Choice::Theirs)) => pair.theirs,
-                        _ => None,
-                    },
-                    changed: pair.changed,
-                })
-                .collect(),
-            Some(_) => {
-                let anchor = self.pairs.iter().map(|pair| {
-                    pair.ours
-                        .map(|line| self.sides[0][line].as_str())
-                        .or_else(|| pair.theirs.map(|line| self.sides[1][line].as_str()))
-                        .unwrap_or_default()
-                });
-                align_lines(anchor, result.iter().map(String::as_str))
-                    .into_iter()
-                    .map(|pair| AlignedResult {
-                        source: pair.ours,
-                        result: pair.theirs,
-                        changed: pair.changed || pair.ours.is_some_and(|i| self.pairs[i].changed),
-                    })
-                    .collect()
+// Locate the marker blocks in the index version. Keep every source-only
+// context line, including deletions outside the conflict. If someone edited
+// the markers, show the exact text the side buttons will actually accept.
+impl Source {
+    fn new(path: &Path, segments: &[Segment], original: Option<&str>, right: bool) -> Self {
+        let mut projected = Vec::new();
+        let mut regions = Vec::new();
+        for segment in segments {
+            match segment {
+                Segment::Common(s) => projected.extend(s.lines()),
+                Segment::Conflict(b) => {
+                    let start = projected.len();
+                    projected.extend(if right {
+                        b.theirs.lines()
+                    } else {
+                        b.ours.lines()
+                    });
+                    regions.push(start..projected.len());
+                }
             }
         }
+        let mut from_index = false;
+        let mut lines = projected.clone();
+        if let Some(text) = original.filter(|s| s.lines().take(MAX_LINES + 1).count() <= MAX_LINES)
+        {
+            let source: Vec<_> = text.lines().collect();
+            let pairs = align_lines(source.iter().copied(), projected.iter().copied());
+            let mut positions = vec![0; projected.len() + 1];
+            let mut consumed = 0;
+            for pair in pairs {
+                if let Some(to) = pair.theirs {
+                    positions[to] = consumed;
+                }
+                consumed += usize::from(pair.ours.is_some());
+            }
+            positions[projected.len()] = source.len();
+            let mapped: Vec<_> = regions
+                .iter()
+                .map(|r| {
+                    let start = positions[r.start];
+                    start..start + r.len()
+                })
+                .collect();
+            if mapped
+                .iter()
+                .zip(&regions)
+                .all(|(m, r)| source.get(m.clone()) == Some(&projected[r.clone()]))
+                && mapped.windows(2).all(|w| w[0].end <= w[1].start)
+            {
+                from_index = true;
+                lines = source;
+                regions = mapped;
+            }
+        }
+        let spans = highlight_lines(path, &lines);
+        Self {
+            lines: lines.into_iter().map(str::to_owned).collect(),
+            spans,
+            regions,
+            projected: !from_index,
+        }
     }
+}
+
+pub(super) fn highlight_lines(path: &Path, lines: &[&str]) -> Vec<Spans> {
+    if lines.len() > 6000
+        || lines.iter().any(|s| s.len() > 8192)
+        || lines.iter().map(|s| s.len()).sum::<usize>() > 512 * 1024
+    {
+        return Vec::new();
+    }
+    highlight::get().highlight(path, lines).unwrap_or_default()
 }
 
 #[derive(Debug)]
@@ -80,12 +115,14 @@ pub struct Prepared {
     pub(super) segments: Option<Vec<Segment>>,
     pub(super) blocks: Vec<Block>,
     pub(super) common: Vec<Vec<String>>,
-    pub(super) common_sources: [Vec<Vec<Option<String>>>; 2],
+    pub(super) sources: [Source; 2],
+    pub(super) comparison: Arc<Layout>,
+    pub(super) width: usize,
     pub(super) base: Vec<String>,
 }
 
 impl Prepared {
-    pub fn new(document: ConflictDocument) -> Self {
+    pub fn new(document: ConflictDocument, path: &Path) -> Self {
         let segments = document
             .worktree
             .as_deref()
@@ -105,9 +142,6 @@ impl Prepared {
                     blocks.push(Block {
                         segment,
                         line,
-                        pairs: align(&block.ours, &block.theirs),
-                        sides: [&block.ours, &block.theirs]
-                            .map(|text| text.lines().map(str::to_owned).collect()),
                         base: block
                             .base
                             .as_deref()
@@ -134,22 +168,33 @@ impl Prepared {
             .take(MAX_LINES)
             .map(str::to_owned)
             .collect();
-        let common_sources = [Choice::Ours, Choice::Theirs].map(|side| {
-            let index = if side == Choice::Ours { 1 } else { 2 };
-            let source = document.sources[index].as_deref().unwrap_or_default();
-            project_context(
+        let sources = [false, true].map(|right| {
+            if blocks.is_empty() {
+                return Source::default();
+            }
+            Source::new(
+                path,
                 segments.as_deref().unwrap_or_default(),
-                &blocks,
-                side,
-                source,
+                document.sources[1 + usize::from(right)].as_deref(),
+                right,
             )
         });
+        let width = sources
+            .iter()
+            .flat_map(|s| &s.lines)
+            .chain(common.iter().flatten())
+            .map(|s| columns(&code_line(s)))
+            .max()
+            .unwrap_or(0);
+        let comparison = Arc::new(Layout::compare(&sources));
         Self {
             original: Arc::new(document),
             segments,
             blocks,
             common,
-            common_sources,
+            sources,
+            comparison,
+            width,
             base,
         }
     }
@@ -200,57 +245,6 @@ impl Prepared {
     }
 }
 
-fn project_context(
-    segments: &[Segment],
-    blocks: &[Block],
-    side: Choice,
-    source: &str,
-) -> Vec<Vec<Option<String>>> {
-    let count = source.lines().take(MAX_LINES + 1).count();
-    if count == 0 || count > MAX_LINES || blocks.is_empty() {
-        return vec![Vec::new(); segments.len()];
-    }
-    let projected = conflict::render(segments, &vec![Some(side); blocks.len()]);
-    let source_lines: Vec<_> = source.lines().collect();
-    let mut original = vec![None; projected.lines().count()];
-    for pair in align(source, &projected) {
-        if let (Some(from), Some(to)) = (pair.ours, pair.theirs) {
-            original[to] = Some(source_lines[from]);
-        }
-    }
-    let mut line = 0;
-    segments
-        .iter()
-        .map(|segment| match segment {
-            Segment::Common(common) => {
-                let end = line + common.lines().count();
-                let lines = original
-                    .get(line..end)
-                    .unwrap_or_default()
-                    .iter()
-                    .map(|text| text.map(str::to_owned))
-                    .collect();
-                line = end;
-                lines
-            }
-            Segment::Conflict(block) => {
-                line += if side == Choice::Ours {
-                    block.ours.lines().count()
-                } else {
-                    block.theirs.lines().count()
-                };
-                Vec::new()
-            }
-        })
-        .collect()
-}
-
-/// Keep unchanged lines paired. Replacement groups follow the order on each
-/// side; a missing cell keeps an insertion/deletion from shifting later rows.
-fn align(ours: &str, theirs: &str) -> Vec<Pair> {
-    align_lines(ours.lines(), theirs.lines())
-}
-
 fn align_lines<'a>(
     ours: impl Iterator<Item = &'a str>,
     theirs: impl Iterator<Item = &'a str>,
@@ -297,70 +291,99 @@ pub(super) enum Resolution {
 
 #[derive(Debug)]
 pub(super) enum Row {
+    Source(Pair),
     Common { segment: usize, line: usize },
+    Result { block: usize, line: usize },
     Heading(usize),
-    Code { block: usize, index: usize },
-    Fold(usize),
+    Actions(usize),
 }
 
 #[derive(Debug, Default)]
 pub(super) struct Layout {
-    pub rows: Vec<Row>,
+    pub(super) rows: Vec<Row>,
+    pub result_spans: std::sync::OnceLock<Vec<Spans>>,
+    pub numbers: Vec<usize>,
     pub headings: Vec<usize>,
     pub differences: Vec<Vec<usize>>,
 }
 
 impl Layout {
-    pub fn new(file: &Prepared, expanded: bool, aligned: &[Vec<AlignedResult>]) -> Self {
+    fn compare(sources: &[Source; 2]) -> Self {
         let mut layout = Self::default();
-        let mut blocks = file.blocks.iter().enumerate().peekable();
-        for (segment, lines) in file.common.iter().enumerate() {
-            if blocks
-                .peek()
-                .is_some_and(|(_, block)| block.segment == segment)
-            {
-                if let Some((n, _)) = blocks.next() {
-                    layout.block(n, &aligned[n], expanded);
-                }
-            } else {
-                layout.run(lines.len(), expanded, |line| Row::Common { segment, line });
-            }
+        let mut start = [0, 0];
+        for n in 0..sources[0].regions.len() {
+            let ranges = sources.each_ref().map(|s| s.regions[n].clone());
+            layout.source_rows(sources, start, ranges.each_ref().map(|r| r.start));
+            layout.headings.push(layout.rows.len());
+            layout.rows.push(Row::Heading(n));
+            let differences = layout.source_rows(
+                sources,
+                ranges.each_ref().map(|r| r.start),
+                ranges.each_ref().map(|r| r.end),
+            );
+            layout.differences.push(differences);
+            layout.rows.push(Row::Actions(n));
+            start = ranges.map(|r| r.end);
         }
+        layout.source_rows(sources, start, sources.each_ref().map(|s| s.lines.len()));
         layout
     }
 
-    fn block(&mut self, n: usize, pairs: &[AlignedResult], expanded: bool) {
-        self.headings.push(self.rows.len());
-        self.rows.push(Row::Heading(n));
+    fn source_rows(
+        &mut self,
+        sources: &[Source; 2],
+        start: [usize; 2],
+        end: [usize; 2],
+    ) -> Vec<usize> {
+        let [a, b] = [0, 1].map(|i| {
+            sources[i].lines[start[i]..end[i]]
+                .iter()
+                .map(String::as_str)
+        });
+        let mut changed = false;
         let mut differences = Vec::new();
-        let mut start = 0;
-        while start < pairs.len() {
-            let changed = pairs[start].changed;
-            let end = start
-                + pairs[start..]
-                    .iter()
-                    .take_while(|pair| pair.changed == changed)
-                    .count();
-            if changed {
+        for mut pair in align_lines(a, b) {
+            if pair.changed && !changed {
                 differences.push(self.rows.len());
             }
-            self.run(end - start, expanded || changed, |offset| Row::Code {
-                block: n,
-                index: start + offset,
-            });
-            start = end;
+            changed = pair.changed;
+            pair.ours = pair.ours.map(|i| i + start[0]);
+            pair.theirs = pair.theirs.map(|i| i + start[1]);
+            self.rows.push(Row::Source(pair));
         }
-        self.differences.push(differences);
+        differences
     }
 
-    fn run(&mut self, len: usize, expanded: bool, row: impl Fn(usize) -> Row) {
-        if expanded || len <= 2 * CONTEXT + 1 {
-            self.rows.extend((0..len).map(row));
-        } else {
-            self.rows.extend((0..CONTEXT).map(&row));
-            self.rows.push(Row::Fold(len - 2 * CONTEXT));
-            self.rows.extend((len - CONTEXT..len).map(row));
+    pub fn result(file: &Prepared, result: &[Arc<Vec<String>>]) -> Self {
+        let mut layout = Self::default();
+        let mut block = 0;
+        for (segment, entry) in file.segments.iter().flatten().enumerate() {
+            match entry {
+                Segment::Common(_) => layout.rows.extend(
+                    (0..file.common[segment].len()).map(|line| Row::Common { segment, line }),
+                ),
+                Segment::Conflict(_) => {
+                    layout.headings.push(layout.rows.len());
+                    layout.rows.push(Row::Heading(block));
+                    layout
+                        .rows
+                        .extend((0..result[block].len()).map(|line| Row::Result { block, line }));
+                    layout.rows.push(Row::Actions(block));
+                    block += 1;
+                }
+            }
         }
+        let mut number = 0;
+        layout.numbers = layout
+            .rows
+            .iter()
+            .map(|row| {
+                let n = number;
+                number += usize::from(matches!(row, Row::Result { .. } | Row::Common { .. }));
+                n
+            })
+            .collect();
+        layout
     }
 }
 
@@ -384,35 +407,40 @@ mod tests {
     use super::*;
 
     #[test]
-    fn several_changes_in_one_conflict_stay_separately_navigable() {
-        let ours = (0..100).map(|i| format!("line {i}\n")).collect::<String>();
-        let theirs = ours
-            .replace("line 10\n", "inserted\nline 10\n")
-            .replace("line 40\n", "forty\n")
-            .replace("line 80\n", "");
-        let mut layout = Layout::default();
-        let pairs = align(&ours, &theirs);
-        let block = Block {
-            segment: 0,
-            line: 1,
-            pairs,
-            sides: [&ours, &theirs].map(|text| text.lines().map(str::to_owned).collect()),
-            base: Vec::new(),
-        };
-        layout.block(0, &block.align_result(&[], None), false);
-        assert_eq!(layout.differences[0].len(), 3);
-        assert!(layout.rows.len() < 40);
-        assert!(
-            block
-                .pairs
-                .iter()
-                .any(|row| row.ours.is_none() && row.theirs.is_some())
-        );
-        assert!(
-            block
-                .pairs
-                .iter()
-                .any(|row| row.ours.is_some() && row.theirs.is_none())
-        );
+    fn comparison_preserves_source_only_context_and_anchors_each_choice() {
+        let segments = conflict::parse_with_width(
+            "start\n<<<<<<< HEAD\na\n=======\nb\n>>>>>>> topic\nend\n",
+            7,
+        )
+        .expect("conflict");
+        let sources = [
+            Source::new(
+                Path::new("x.txt"),
+                &segments,
+                Some("removed elsewhere\nstart\na\nend\n"),
+                false,
+            ),
+            Source::new(Path::new("x.txt"), &segments, Some("start\nb\nend\n"), true),
+        ];
+        let layout = Layout::compare(&sources);
+        assert!(matches!(
+            layout.rows[0],
+            Row::Source(Pair {
+                ours: Some(0),
+                theirs: None,
+                ..
+            })
+        ));
+        assert!(matches!(layout.rows[2], Row::Heading(0)));
+        assert!(matches!(
+            layout.rows[3],
+            Row::Source(Pair {
+                ours: Some(2),
+                theirs: Some(1),
+                ..
+            })
+        ));
+        assert!(matches!(layout.rows[4], Row::Actions(0)));
+        assert_eq!(layout.differences[0], [3]);
     }
 }

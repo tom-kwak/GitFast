@@ -1,4 +1,4 @@
-//! Shared scrolling rows keep the inputs and result aligned when reviewing.
+//! Full-file comparison with choices anchored to their conflict.
 
 use std::collections::HashMap;
 use std::path::PathBuf;
@@ -6,11 +6,11 @@ use std::path::PathBuf;
 use gf_git::Side;
 use gf_git::conflict::Choice;
 use iced::widget::text::Wrapping;
-use iced::widget::{column, container, responsive, row, space, stack, text_editor};
+use iced::widget::{column, container, row, space, text_editor};
 use iced::{Element, Length};
 
 use super::model::{Resolution, Row};
-use super::{EDITOR, LIST, Message, State};
+use super::{EDITOR, LIST, Message, RIGHT_LIST, State};
 use crate::theme::{Tokens, style};
 use crate::widgets::{self, dim, mono, virtual_list};
 
@@ -25,19 +25,72 @@ fn action<'a>(t: &'a Tokens, label: &str, message: Option<Message>) -> Element<'
     widgets::text_button(t, label, None, message)
 }
 
-fn cell<'a>(t: &'a Tokens, text: &str, portion: u16, highlight: bool) -> Element<'a, Message> {
-    let line = widgets::format::code_line(text).into_owned();
-    let text = mono(t, line).wrapping(Wrapping::None);
-    container(text)
-        .padding([0, 6])
-        .width(Length::FillPortion(portion))
-        .height(Length::Fill)
+fn cell<'a>(
+    t: &'a Tokens,
+    line: Option<usize>,
+    text: &'a str,
+    spans: Option<&'a crate::highlight::Spans>,
+    emphasis: std::ops::Range<usize>,
+) -> Element<'a, Message> {
+    use iced::widget::{rich_text, span};
+    let mut pieces = Vec::new();
+    let mut offset = 0;
+    let mut push = |tone, part: &'a str| {
+        let end = offset + part.len();
+        let start_mark = emphasis.start.clamp(offset, end) - offset;
+        let end_mark = emphasis.end.clamp(offset, end) - offset;
+        for (part, marked) in [
+            (&part[..start_mark], false),
+            (&part[start_mark..end_mark], true),
+            (&part[end_mark..], false),
+        ] {
+            if !part.is_empty() {
+                let mut token =
+                    span::<(), iced::Font>(widgets::format::code_text(part)).color(t.tone(tone));
+                if marked {
+                    token = token
+                        .underline(true)
+                        .background(style::tint(t.bg, t.warning(), 0.16));
+                }
+                pieces.push(token);
+            }
+        }
+        offset = end;
+    };
+    if let Some(spans) = spans {
+        for (tone, text) in spans {
+            push(*tone, text);
+        }
+    } else {
+        push(crate::highlight::Tone::Plain, text);
+    }
+    let number = line.map_or_else(String::new, |n| (n + 1).to_string());
+    let code = rich_text(pieces)
+        .font(crate::platform::mono_font())
+        .size(t.font_size)
+        .wrapping(Wrapping::None);
+    container(row![dim(t, number).width(t.cols(5)), code].spacing(3))
+        .padding([0, 4])
+        .width(Length::Fill)
         .clip(true)
-        .style(move |_| container::Style {
-            background: highlight.then(|| style::tint(t.bg, t.warning(), 0.10).into()),
-            ..container::Style::default()
-        })
         .into()
+}
+
+fn changed_range(a: &str, b: &str) -> std::ops::Range<usize> {
+    let prefix = a
+        .chars()
+        .zip(b.chars())
+        .take_while(|(a, b)| a == b)
+        .map(|(c, _)| c.len_utf8())
+        .sum::<usize>();
+    let suffix = a[prefix..]
+        .chars()
+        .rev()
+        .zip(b[prefix..].chars().rev())
+        .take_while(|(a, b)| a == b)
+        .map(|(c, _)| c.len_utf8())
+        .sum::<usize>();
+    prefix..a.len() - suffix
 }
 
 fn divider(t: &Tokens) -> Element<'_, Message> {
@@ -61,16 +114,9 @@ impl State {
         head: Option<&'a str>,
     ) -> Element<'a, Message> {
         let active = self.active;
-        let differences = self.layout.differences.get(active).map_or(0, Vec::len);
         let block_count = self.resolutions.len();
         let another = files.len() > 1 || files.first().is_some_and(|file| *file != self.path);
         let unresolved = self.unresolved().unwrap_or(0);
-        let first = self.difference == Some(0);
-        let last = self
-            .difference
-            .is_some_and(|index| index + 1 >= differences);
-        let prev = (differences > 0 && !first).then_some(Message::Difference(true));
-        let next = (differences > 0 && !last).then_some(Message::Difference(false));
         let next_unresolved = ((another
             || unresolved
                 > usize::from(self.resolutions.get(active).is_some_and(Option::is_none)))
@@ -112,34 +158,33 @@ impl State {
         let next_block = (active + 1 < block_count && self.edit.is_none())
             .then_some(Message::SelectBlock(active + 1));
         let navigation = row![
-            action(t, "‹ block", previous_block),
+            action(
+                t,
+                "Full comparison",
+                (self.preview && self.edit.is_none()).then_some(Message::Preview(false))
+            ),
+            action(
+                t,
+                "Result",
+                (!self.preview && self.edit.is_none() && block_count > 0)
+                    .then_some(Message::Preview(true))
+            ),
+            space().width(Length::Fill),
+            widgets::tip(
+                t,
+                action(t, "‹", previous_block),
+                "previous conflict ( [ )".into()
+            ),
             dim(
                 t,
-                if block_count == 0 {
-                    String::new()
-                } else {
-                    format!("{}/{}", active + 1, block_count)
-                }
+                format!(
+                    "Conflict {} / {}",
+                    usize::from(block_count > 0) + active,
+                    block_count
+                )
             ),
-            action(t, "block ›", next_block),
-            action(t, "‹ difference", prev),
-            action(t, "difference ›", next),
-            action(t, "next unresolved", next_unresolved.clone()),
-            space().width(Length::Fill),
-            action(
-                t,
-                if self.expanded {
-                    "fold context"
-                } else {
-                    "full context"
-                },
-                self.file.as_ref().map(|_| Message::ToggleContext)
-            ),
-            action(
-                t,
-                if self.show_base { "hide base" } else { "base" },
-                have_base.then_some(Message::ToggleBase)
-            ),
+            widgets::tip(t, action(t, "›", next_block), "next conflict ( ] )".into()),
+            action(t, "next unresolved", next_unresolved),
         ]
         .spacing(4)
         .align_y(iced::Alignment::Center);
@@ -147,88 +192,159 @@ impl State {
         let content = if self.loading && self.file.is_none() {
             widgets::empty_hint(t, "reading conflict…")
         } else if let Some(file) = self.file.as_ref().filter(|file| !file.blocks.is_empty()) {
-            responsive(move |size| {
-                let narrow = size.width < t.cols(105);
-                let columns = self.column_headers(t, narrow, head);
-                let rows = virtual_list::virtual_list(
-                    LIST,
+            let columns = if self.preview {
+                row![mono(t, "Merged file")]
+            } else {
+                let names = self.side_names(self.active, head);
+                let names = [0, 1].map(|i| {
+                    if file.sources[i].projected {
+                        format!("{} · worktree version", names[i])
+                    } else {
+                        names[i].to_owned()
+                    }
+                });
+                row![
+                    mono(t, names[0].clone()).width(Length::Fill),
+                    divider(t),
+                    mono(t, names[1].clone()).width(Length::Fill)
+                ]
+            }
+            .height(row_height(t));
+            let width = t.cols(
+                file.width
+                    .max(if self.preview { self.result_width } else { 0 })
+                    + 8,
+            );
+            let pane = |side| {
+                virtual_list::virtual_list(
+                    if side == 0 { LIST } else { RIGHT_LIST },
                     self.layout.rows.len(),
                     row_height(t),
-                    0.0,
+                    width,
                     self.scroll,
-                    move |i| self.code_row(t, i, narrow),
-                    Message::Scrolled,
-                );
-                let rows = if let Some(editor) = &self.edit {
-                    let edit = column![
-                        dim(t, "Edit the current block"),
-                        text_editor(editor)
-                            .id(EDITOR)
-                            .font(crate::platform::mono_font())
-                            .size(t.font_size)
-                            .height(Length::Fill)
-                            .wrapping(Wrapping::None)
-                            .on_action(Message::EditAction)
-                            .style(style::text_area(t)),
-                        row![
-                            action(t, "use edited block", Some(Message::AcceptEdit)),
-                            action(t, "cancel", Some(Message::CancelEdit)),
-                        ]
-                        .spacing(4),
-                    ]
-                    .spacing(3);
-                    let edit = container(edit)
-                        .width(Length::FillPortion(3))
-                        .height(Length::Fill)
-                        .padding(4)
-                        .style(move |_| container::Style {
-                            background: Some(t.bg.into()),
-                            ..container::Style::default()
-                        });
-                    stack![
-                        rows,
-                        row![
-                            space().width(Length::FillPortion(self.left(narrow))),
-                            edit,
-                            space().width(Length::FillPortion(self.right(narrow))),
-                        ]
-                        .height(Length::Fill)
-                    ]
+                    move |i| self.code_row(t, i, head, side),
+                    move |pos| Message::Scrolled(side, pos),
+                )
+            };
+            let rows = if self.preview {
+                pane(0)
+            } else {
+                row![pane(0), divider(t), pane(1)]
+                    .height(Length::Fill)
                     .into()
-                } else {
-                    rows
-                };
-                let mut content = column![columns, rows].spacing(4);
-                if self.show_base && have_base {
-                    let section = file
-                        .blocks
-                        .get(active)
-                        .filter(|block| !block.base.is_empty());
-                    let lines = section.map_or(file.base.as_slice(), |block| &block.base);
-                    let body = virtual_list::virtual_list(
-                        BASE,
-                        lines.len(),
-                        row_height(t),
-                        0.0,
-                        self.base_scroll,
-                        |i| mono(t, lines[i].as_str()).into(),
-                        Message::BaseScrolled,
-                    );
-                    content = content.push(column![
-                        dim(
-                            t,
-                            if section.is_some() {
-                                "BASE · current block"
-                            } else {
-                                "BASE · full file"
+            };
+            let mut content = column![columns, rows].spacing(4);
+            if let Some(editor) = &self.edit {
+                content = content.push(column![
+                    mono(t, format!("Edit conflict {}", self.active + 1)),
+                    text_editor(editor)
+                        .id(EDITOR)
+                        .font(crate::platform::mono_font())
+                        .size(t.font_size)
+                        .height(row_height(t) * 6.0)
+                        .wrapping(Wrapping::None)
+                        .on_action(Message::EditAction)
+                        .style(style::text_area(t))
+                        .highlight_with::<crate::highlight::editor::Editor>(
+                            (self.path.clone(), t.clone()),
+                            |color, _| iced::advanced::text::highlighter::Format {
+                                color: Some(*color),
+                                font: None
                             }
                         ),
-                        container(body).height(Length::Fixed(row_height(t) * 6.0)),
-                    ]);
+                    row![
+                        action(t, "use edited block", Some(Message::AcceptEdit)),
+                        action(t, "cancel", Some(Message::CancelEdit))
+                    ]
+                ]);
+            }
+            if self.block_actions
+                && self.edit.is_none()
+                && !self.changed
+                && !self.resolved_on_disk
+                && !self.saving
+            {
+                let mut options = row![
+                    dim(t, format!("Conflict {}", active + 1)),
+                    action(
+                        t,
+                        "ours + theirs",
+                        Some(Message::Choose(active, Choice::Both))
+                    ),
+                    action(
+                        t,
+                        "theirs + ours",
+                        Some(Message::Choose(active, Choice::BothTheirsFirst))
+                    )
+                ];
+                if have_base {
+                    options = options.push(action(
+                        t,
+                        if self.show_base {
+                            "hide base"
+                        } else {
+                            "view base"
+                        },
+                        Some(Message::ToggleBase),
+                    ));
+                    if file.block(active).is_some_and(|b| b.base.is_some()) {
+                        options = options.push(action(
+                            t,
+                            "use base",
+                            Some(Message::Choose(active, Choice::Base)),
+                        ));
+                    }
                 }
-                content.height(Length::Fill).into()
-            })
-            .into()
+                if !self.preview
+                    && self
+                        .layout
+                        .differences
+                        .get(active)
+                        .is_some_and(|d| d.len() > 1)
+                {
+                    let last = self.layout.differences[active].len() - 1;
+                    options = options
+                        .push(action(
+                            t,
+                            "‹ difference",
+                            (self.difference != Some(0)).then_some(Message::Difference(true)),
+                        ))
+                        .push(action(
+                            t,
+                            "difference ›",
+                            (self.difference != Some(last)).then_some(Message::Difference(false)),
+                        ));
+                }
+                content = content.push(options);
+            }
+            if self.block_actions && self.show_base && have_base {
+                let section = file
+                    .blocks
+                    .get(active)
+                    .filter(|block| !block.base.is_empty());
+                let lines = section.map_or(file.base.as_slice(), |block| &block.base);
+                let body = virtual_list::virtual_list(
+                    BASE,
+                    lines.len(),
+                    row_height(t),
+                    0.0,
+                    self.base_scroll,
+                    |i| mono(t, lines[i].as_str()).into(),
+                    Message::BaseScrolled,
+                );
+                content = content.push(column![
+                    dim(
+                        t,
+                        if section.is_some() {
+                            "BASE · current block"
+                        } else {
+                            "BASE · full file"
+                        }
+                    ),
+                    container(body).height(Length::Fixed(row_height(t) * 6.0)),
+                ]);
+            }
+            content.height(Length::Fill).into()
         } else {
             widgets::empty_hint(
                 t,
@@ -307,7 +423,13 @@ impl State {
                 Some(Message::ToggleFileActions),
             ));
         }
-        let mut body = column![header, navigation, body, footer]
+        let mut frame = column![header];
+        if block_count > 0 {
+            frame = frame.push(navigation);
+        }
+        let mut body = frame
+            .push(body)
+            .push(footer)
             .spacing(4)
             .height(Length::Fill);
         if !self.resolved_on_disk && (self.file_actions || block_count == 0) {
@@ -338,198 +460,148 @@ impl State {
         widgets::accent_panel(t, "RESOLVE CONFLICT".into(), t.warning(), body)
     }
 
-    fn column_headers<'a>(
+    fn side_names<'a>(&'a self, block: usize, head: Option<&'a str>) -> [&'a str; 2] {
+        let source = self.file.as_ref().and_then(|f| f.block(block));
+        [
+            source
+                .map(|b| b.ours_label.as_str())
+                .filter(|s| !s.is_empty() && *s != "HEAD")
+                .or(head)
+                .unwrap_or("Ours"),
+            source
+                .map(|b| b.theirs_label.as_str())
+                .filter(|s| !s.is_empty())
+                .unwrap_or("Theirs"),
+        ]
+    }
+
+    fn code_row<'a>(
         &'a self,
         t: &'a Tokens,
-        narrow: bool,
-        head: Option<&str>,
+        n: usize,
+        head: Option<&'a str>,
+        i: usize,
     ) -> Element<'a, Message> {
-        let block = self.file.as_ref().and_then(|file| file.block(self.active));
-        let can_choose =
-            self.edit.is_none() && !self.changed && !self.saving && !self.resolved_on_disk;
-        let side = |right| {
-            let (name, version, choice) = if right {
-                (
-                    "Theirs",
-                    block.map(|b| b.theirs_label.as_str()),
-                    Choice::Theirs,
-                )
-            } else {
-                ("Ours", block.map(|b| b.ours_label.as_str()), Choice::Ours)
-            };
-            let version = version.filter(|s| !s.is_empty() && *s != "HEAD");
-            let label = match version.or(if right { None } else { head }) {
-                Some(version) => format!("{version} · {name}"),
-                None => name.into(),
-            };
-            let already = matches!(self.resolutions.get(self.active), Some(Some(Resolution::Side(c))) if *c == choice);
-            let pick = if already {
-                "✓ in result"
-            } else if right {
-                "← use block"
-            } else {
-                "use block →"
-            };
-            column![
-                mono(t, label).wrapping(Wrapping::None),
-                action(
-                    t,
-                    pick,
-                    (can_choose && !already).then_some(Message::Choose(self.active, choice))
-                ),
-            ]
-            .spacing(3)
-            .width(Length::FillPortion(2))
-        };
-        let center_tools = row![
-            action(t, "edit block", can_choose.then_some(Message::Edit)),
-            action(
-                t,
-                "undo block",
-                (self
-                    .history
-                    .get(self.active)
-                    .is_some_and(|items| !items.is_empty())
-                    && self.edit.is_none()
-                    && !self.saving)
-                    .then_some(Message::Undo)
-            ),
-            action(
-                t,
-                "options",
-                can_choose.then_some(Message::ToggleBlockActions)
-            ),
-        ]
-        .spacing(2);
-        let mut result = column![mono(t, "Result"), center_tools]
-            .spacing(3)
-            .width(Length::FillPortion(3));
-        if self.block_actions && can_choose {
-            let mut options = row![
-                action(
-                    t,
-                    "ours + theirs",
-                    Some(Message::Choose(self.active, Choice::Both))
-                ),
-                action(
-                    t,
-                    "theirs + ours",
-                    Some(Message::Choose(self.active, Choice::BothTheirsFirst))
-                ),
-            ]
-            .spacing(2);
-            if block.is_some_and(|block| block.base.is_some()) {
-                options = options.push(action(
-                    t,
-                    "use base",
-                    Some(Message::Choose(self.active, Choice::Base)),
-                ));
-            }
-            result = result.push(options);
-        }
-        if narrow {
-            result = result.push(action(
-                t,
-                match self.narrow_side {
-                    Side::Ours => "show theirs",
-                    Side::Theirs => "show ours",
-                },
-                Some(Message::SwitchSource),
-            ));
-        }
-        let mut header = row![].spacing(0);
-        if self.left(narrow) > 0 {
-            header = header.push(side(false));
-        }
-        header = header.push(result);
-        if self.right(narrow) > 0 {
-            header = header.push(side(true));
-        }
-        header.into()
-    }
-
-    fn left(&self, narrow: bool) -> u16 {
-        if narrow && self.narrow_side == Side::Theirs {
-            0
-        } else {
-            2
-        }
-    }
-
-    fn right(&self, narrow: bool) -> u16 {
-        if narrow && self.narrow_side == Side::Ours {
-            0
-        } else {
-            2
-        }
-    }
-
-    fn code_row<'a>(&'a self, t: &'a Tokens, n: usize, narrow: bool) -> Element<'a, Message> {
         let Some(file) = &self.file else {
             return space().into();
         };
-        let render = |left: &str, center: &str, right: &str, changed| {
-            let mut line = row![].height(Length::Fill);
-            if self.left(narrow) > 0 {
-                line = line.push(cell(t, left, 2, changed)).push(divider(t));
-            }
-            line = line.push(cell(t, center, 3, changed));
-            if self.right(narrow) > 0 {
-                line = line.push(divider(t)).push(cell(t, right, 2, changed));
-            }
-            line.into()
-        };
-        match self.layout.rows[n] {
-            Row::Common { segment, line } => {
-                let source = |i: usize| {
-                    file.common_sources[i][segment]
-                        .get(line)
-                        .and_then(Option::as_deref)
-                        .unwrap_or_default()
-                };
-                render(source(0), &file.common[segment][line], source(1), false)
+        let can_edit =
+            self.edit.is_none() && !self.saving && !self.changed && !self.resolved_on_disk;
+        match &self.layout.rows[n] {
+            Row::Source(pair) => {
+                let ids = [pair.ours, pair.theirs];
+                let values =
+                    [0, 1].map(|i| ids[i].map_or("", |id| file.sources[i].lines[id].as_str()));
+
+                cell(
+                    t,
+                    ids[i],
+                    values[i],
+                    ids[i].and_then(|id| file.sources[i].spans.get(id)),
+                    if pair.changed {
+                        changed_range(values[i], values[1 - i])
+                    } else {
+                        0..0
+                    },
+                )
             }
             Row::Heading(block) => {
-                let resolved = self.resolutions[block].is_some();
-                let line = file.blocks[block].line;
-                widgets::text_button(
-                    t,
-                    &format!(
-                        "{}   block {} · line {line}",
-                        if resolved {
-                            "✓ resolved"
+                let block = *block;
+                let names = self.side_names(block, head);
+                let label = match self.resolutions[block].as_ref() {
+                    None => "○ unresolved",
+                    Some(Resolution::Side(Choice::Ours)) => names[0],
+                    Some(Resolution::Side(Choice::Theirs)) => names[1],
+                    Some(Resolution::Edited(_)) => "✓ edited",
+                    Some(Resolution::Side(Choice::Both)) => "ours + theirs",
+                    Some(Resolution::Side(Choice::BothTheirsFirst)) => "theirs + ours",
+                    Some(Resolution::Side(Choice::Base)) => "base",
+                };
+                let marker = if self.active == block { "› " } else { "" };
+                let heading = format!("{marker}Conflict {} · {label}", block + 1);
+                if !self.preview && i == 0 {
+                    return if self.active == block {
+                        widgets::colored(t, heading, t.accent()).into()
+                    } else {
+                        action(
+                            t,
+                            &heading,
+                            self.edit.is_none().then_some(Message::SelectBlock(block)),
+                        )
+                    };
+                }
+                let mut tools = row![].spacing(4);
+                if self.preview {
+                    tools = tools.push(mono(t, heading));
+                }
+                tools
+                    .push(
+                        row![
+                            action(t, "edit", can_edit.then_some(Message::EditBlock(block))),
+                            action(
+                                t,
+                                "undo",
+                                (can_edit && !self.history[block].is_empty())
+                                    .then_some(Message::UndoBlock(block))
+                            ),
+                            action(t, "options", can_edit.then_some(Message::Options(block)))
+                        ]
+                        .spacing(4),
+                    )
+                    .into()
+            }
+            Row::Actions(block) => {
+                let block = *block;
+                if self.preview {
+                    return dim(
+                        t,
+                        if self.resolutions[block].is_none() {
+                            "Choose a version in Full comparison or edit here"
+                        } else if self.result[block].is_empty() {
+                            "Block removed"
                         } else {
-                            "○ unresolved"
+                            ""
                         },
-                        block + 1
-                    ),
-                    None,
-                    (block != self.active && self.edit.is_none())
-                        .then_some(Message::SelectBlock(block)),
-                )
-            }
-            Row::Code { block, index } => {
-                let data = &file.blocks[block];
-                let row = &self.aligned[block][index];
-                let sides = row.source.map(|pair| &data.pairs[pair]);
-                let get = |lines: &[String], index: Option<usize>| {
-                    index
-                        .and_then(|i| lines.get(i))
-                        .map_or_else(String::new, Clone::clone)
-                };
-                let center = if index == 0 && self.resolutions[block].is_none() {
-                    "○ Choose a side or edit".into()
+                    )
+                    .into();
+                }
+                let names = self.side_names(block, head);
+
+                let choice = [Choice::Ours, Choice::Theirs][i];
+                let selected = self.resolutions[block] == Some(Resolution::Side(choice));
+                let label = if selected {
+                    format!("✓ {}", names[i])
                 } else {
-                    get(&self.result[block], row.result)
+                    format!("Use {}", names[i])
                 };
-                render(
-                    &get(&data.sides[0], sides.and_then(|pair| pair.ours)),
-                    &center,
-                    &get(&data.sides[1], sides.and_then(|pair| pair.theirs)),
-                    row.changed || self.focused_row == Some(n),
-                )
+                container(action(
+                    t,
+                    &label,
+                    (can_edit && !selected).then_some(Message::Choose(block, choice)),
+                ))
+                .width(Length::Fill)
+                .into()
             }
-            Row::Fold(count) => render("", &format!("… {count} lines folded"), "", false),
+            Row::Common { segment, line } => cell(
+                t,
+                Some(self.layout.numbers[n]),
+                &file.common[*segment][*line],
+                self.layout
+                    .result_spans
+                    .get()
+                    .and_then(|s| s.get(self.layout.numbers[n])),
+                0..0,
+            ),
+            Row::Result { block, line } => cell(
+                t,
+                Some(self.layout.numbers[n]),
+                &self.result[*block][*line],
+                self.layout
+                    .result_spans
+                    .get()
+                    .and_then(|s| s.get(self.layout.numbers[n])),
+                0..0,
+            ),
         }
     }
 
@@ -602,5 +674,19 @@ impl State {
             .width(Length::Fixed(t.cols(29)))
             .height(Length::Fill)
             .into()
+    }
+}
+
+#[cfg(test)]
+mod tests {
+    use super::changed_range;
+
+    #[test]
+    fn inline_change_ranges_respect_utf8_and_empty_sides() {
+        let before = "let 한도 = 이전값;";
+        let after = "let 한도 = 새값;";
+        assert_eq!(&before[changed_range(before, after)], "이전");
+        assert_eq!(&after[changed_range(after, before)], "새");
+        assert_eq!(changed_range("", "removed"), 0..0);
     }
 }

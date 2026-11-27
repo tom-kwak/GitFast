@@ -912,7 +912,7 @@ impl App {
                         .await
                         .map_err(|e| e.to_string())?;
                     tokio::task::spawn_blocking(move || {
-                        crate::features::conflict_view::Prepared::new(document)
+                        crate::features::conflict_view::Prepared::new(document, &path)
                     })
                     .await
                     .map(std::sync::Arc::new)
