@@ -6012,7 +6012,10 @@ async fn settings_list_servers_the_open_tabs_use_and_log_in_to_one_in_a_click() 
         !ui.shows("✓ Connected"),
         "anonymous access does not verify the token"
     );
-    assert!(ui.flash().contains("accounts refreshed"));
+    assert!(
+        ui.flash()
+            .contains("accounts checked against open repositories")
+    );
     assert_eq!(
         ui.app
             .settings

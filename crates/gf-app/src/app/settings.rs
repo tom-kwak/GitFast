@@ -108,6 +108,8 @@ impl App {
             },
             move |probe| Message::SettingsProbed(Probed::Helper(generation, probe)),
         );
+        let total = self.settings.accounts.len();
+        let mut checked = 0;
         let tokens = self.settings.accounts.iter().cloned().map(|account| {
             let runner = self.runner.clone();
             let url = check_access
@@ -116,6 +118,7 @@ impl App {
                         .map(|server| server.url.clone())
                 })
                 .flatten();
+            checked += usize::from(url.is_some());
             Task::perform(
                 async move {
                     let probe = match probe_account(&runner, &account, url.as_deref()).await {
@@ -146,12 +149,15 @@ impl App {
                 },
             )
         });
+        let tokens: Vec<_> = tokens.collect();
         let defaults: Vec<_> = defaults.collect();
         let probes = Task::batch(std::iter::once(helper).chain(tokens).chain(defaults));
         if check_access {
-            probes.chain(Task::done(Message::SettingsProbed(Probed::Refreshed(
+            probes.chain(Task::done(Message::SettingsProbed(Probed::Refreshed {
                 generation,
-            ))))
+                checked,
+                total,
+            })))
         } else {
             probes
         }
@@ -188,11 +194,17 @@ impl App {
                     entry.1 = probe;
                 }
             }
-            Probed::Refreshed(generation) if generation == page.probe_generation => {
-                self.flash(NoteKind::Info, "↻ accounts refreshed");
+            Probed::Refreshed {
+                generation,
+                checked,
+                total,
+            } if generation == page.probe_generation => {
+                self.flash(NoteKind::Info, refreshed_note(checked, total));
             }
-            Probed::Helper(..) | Probed::Token(..) | Probed::Default(..) | Probed::Refreshed(_) => {
-            }
+            Probed::Helper(..)
+            | Probed::Token(..)
+            | Probed::Default(..)
+            | Probed::Refreshed { .. } => {}
         }
         Task::none()
     }
@@ -213,6 +225,7 @@ impl App {
                 Task::none()
             }
             M::AddAccount
+            | M::RefreshAccounts
             | M::LogInTo(_)
             | M::UpdateToken(_)
             | M::LogOut(_)
@@ -962,6 +975,19 @@ fn shared_servers(accounts: &[Account]) -> Vec<(String, String)> {
     shared
 }
 
+/// What an explicit refresh of the accounts established.
+fn refreshed_note(checked: usize, total: usize) -> String {
+    match (checked, total) {
+        (_, 0) => "↻ no accounts to check".to_owned(),
+        (0, _) => "↻ saved tokens found; no open repository on their servers to check them with"
+            .to_owned(),
+        (c, t) if c == t => "↻ accounts checked against open repositories".to_owned(),
+        (c, t) => format!(
+            "↻ {c} of {t} accounts checked; the others have no open repository to check with"
+        ),
+    }
+}
+
 fn first_line(text: &str) -> String {
     text.lines()
         .map(str::trim)
@@ -1013,8 +1039,13 @@ pub enum Probed {
     Token(u64, Account, Probe<AccountStatus>),
     /// The user git hands out on a server shared by several accounts.
     Default(u64, (String, String), Probe<Option<String>>),
-    /// All probes from an explicit refresh have completed.
-    Refreshed(u64),
+    /// All probes from an explicit refresh have completed; `checked` of
+    /// the `total` accounts had an open repository to read with.
+    Refreshed {
+        generation: u64,
+        checked: usize,
+        total: usize,
+    },
     /// `credential.helper` was set (to the value), or not.
     HelperSet(Result<String, String>),
 }
@@ -1390,6 +1421,14 @@ mod tests {
             retry_url(&retry(Purpose::Fetch, &[]), "https", "github.com"),
             None
         );
+    }
+
+    #[test]
+    fn a_refresh_says_how_many_accounts_it_could_check() {
+        assert!(refreshed_note(0, 0).contains("no accounts"));
+        assert!(refreshed_note(0, 2).contains("no open repository"));
+        assert!(refreshed_note(2, 2).contains("checked against open repositories"));
+        assert!(refreshed_note(1, 3).starts_with("↻ 1 of 3 accounts checked"));
     }
 
     #[test]

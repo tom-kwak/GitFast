@@ -358,7 +358,12 @@ fn accounts<'a>(t: &'a Tokens, p: &Props<'a>) -> Element<'a, Message> {
             row![
                 widgets::tip(
                     t,
-                    widgets::text_button(t, "Refresh", None, Some(Message::RefreshAccounts)),
+                    widgets::text_button(
+                        t,
+                        "Refresh",
+                        None,
+                        (!page.changing_login).then_some(Message::RefreshAccounts)
+                    ),
                     "Check saved logins against open repositories".into(),
                 ),
                 widgets::text_button(
