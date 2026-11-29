@@ -17,7 +17,7 @@
 </p>
 
 <p align="center">
-  <img src="docs/assets/screenshot.png" alt="gf showing the history graph, a commit's files and its diff" width="800">
+  <img src="docs/assets/worktrees.png" alt="The worktrees panel: one worktree ready to merge, two being edited that share files, and one already merged, beside the history graph and a commit's diff" width="900">
 </p>
 
 - **Parallel worktrees for AI agents**: give each agent its own worktree and
@@ -69,6 +69,10 @@ Requires macOS 11+ (Apple silicon or Intel) or Windows 10+ x64, and Git
   `gf ❯` prompt and the repository's own shell.
 
 ### Rewriting history
+
+<p align="center">
+  <img src="docs/assets/history.png" alt="The history graph with branches in the refs panel, a merge commit's diff, and its actions menu: cherry-pick, revert, squash, interactive rebase, bisect and reset" width="900">
+</p>
 
 - From a commit's menu: cherry-pick, revert, reset to it, squash it into its
   parent, check it out, **interactive rebase** (reorder, squash, reword,
