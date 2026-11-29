@@ -1414,9 +1414,6 @@ dependencies = [
  "gf-core",
  "gf-git",
  "gf-hosting",
- "gf-hosting-azure",
- "gf-hosting-bitbucket",
- "gf-hosting-gitea",
  "gf-hosting-github",
  "gf-hosting-gitlab",
  "gf-test-support",
@@ -1496,27 +1493,6 @@ name = "gf-hosting"
 version = "0.0.17"
 dependencies = [
  "serde",
-]
-
-[[package]]
-name = "gf-hosting-azure"
-version = "0.0.17"
-dependencies = [
- "gf-hosting",
-]
-
-[[package]]
-name = "gf-hosting-bitbucket"
-version = "0.0.17"
-dependencies = [
- "gf-hosting",
-]
-
-[[package]]
-name = "gf-hosting-gitea"
-version = "0.0.17"
-dependencies = [
- "gf-hosting",
 ]
 
 [[package]]

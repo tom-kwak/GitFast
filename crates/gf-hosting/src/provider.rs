@@ -8,29 +8,16 @@ use std::fmt::Debug;
 pub enum ProviderKind {
     GitHub,
     GitLab,
-    Bitbucket,
-    Gitea,
-    Azure,
     Other,
 }
 
 impl ProviderKind {
-    pub const ALL: [Self; 6] = [
-        Self::GitHub,
-        Self::GitLab,
-        Self::Bitbucket,
-        Self::Gitea,
-        Self::Azure,
-        Self::Other,
-    ];
+    pub const ALL: [Self; 3] = [Self::GitHub, Self::GitLab, Self::Other];
 
     pub fn key(self) -> &'static str {
         match self {
             Self::GitHub => "github",
             Self::GitLab => "gitlab",
-            Self::Bitbucket => "bitbucket",
-            Self::Gitea => "gitea",
-            Self::Azure => "azure",
             Self::Other => "other",
         }
     }
@@ -43,9 +30,6 @@ impl ProviderKind {
         match self {
             Self::GitHub => "GitHub",
             Self::GitLab => "GitLab",
-            Self::Bitbucket => "Bitbucket",
-            Self::Gitea => "Gitea",
-            Self::Azure => "Azure",
             Self::Other => "server",
         }
     }

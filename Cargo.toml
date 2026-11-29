@@ -16,9 +16,6 @@ gf-git = { path = "crates/gf-git" }
 # gf-commands = { path = "crates/gf-commands" }
 # gf-flow = { path = "crates/gf-flow" }
 gf-hosting = { path = "crates/gf-hosting" }
-gf-hosting-azure = { path = "crates/gf-hosting-azure" }
-gf-hosting-bitbucket = { path = "crates/gf-hosting-bitbucket" }
-gf-hosting-gitea = { path = "crates/gf-hosting-gitea" }
 gf-hosting-github = { path = "crates/gf-hosting-github" }
 gf-hosting-gitlab = { path = "crates/gf-hosting-gitlab" }
 # gf-auth = { path = "crates/gf-auth" }

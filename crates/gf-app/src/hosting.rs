@@ -2,13 +2,8 @@
 
 use gf_hosting::{ProviderKind, Providers};
 
-pub static PROVIDERS: Providers<'static> = Providers::new(&[
-    &gf_hosting_github::GitHub,
-    &gf_hosting_gitlab::GitLab,
-    &gf_hosting_bitbucket::Bitbucket,
-    &gf_hosting_gitea::Gitea,
-    &gf_hosting_azure::Azure,
-]);
+pub static PROVIDERS: Providers<'static> =
+    Providers::new(&[&gf_hosting_github::GitHub, &gf_hosting_gitlab::GitLab]);
 
 pub fn provider_label(kind: ProviderKind) -> &'static str {
     match kind {
@@ -30,9 +25,10 @@ mod tests {
             ("GitHub.example.com", ProviderKind::GitHub),
             ("gitlab.com", ProviderKind::GitLab),
             ("gitlab.local:8080", ProviderKind::GitLab),
-            ("bitbucket.org", ProviderKind::Bitbucket),
-            ("codeberg.org", ProviderKind::Gitea),
-            ("dev.azure.com", ProviderKind::Azure),
+            // Not supported yet (PLAN.md §7.2): taken as plain servers.
+            ("bitbucket.org", ProviderKind::Other),
+            ("codeberg.org", ProviderKind::Other),
+            ("dev.azure.com", ProviderKind::Other),
             ("git.example.com", ProviderKind::Other),
             ("git.example.com:8443", ProviderKind::Other),
         ] {
@@ -44,12 +40,15 @@ mod tests {
     fn saved_provider_overrides_take_precedence_over_host_detection() {
         let services = BTreeMap::from([
             ("git.example.com".to_owned(), "gitlab".to_owned()),
-            ("github.example.com".to_owned(), "gitea".to_owned()),
+            ("github.example.com".to_owned(), "gitlab".to_owned()),
+            // A service picked before it was taken out falls back to the guess.
+            ("gitea.example.com".to_owned(), "gitea".to_owned()),
             ("odd.example.com".to_owned(), "nonsense".to_owned()),
         ]);
         for (host, kind) in [
             ("git.example.com", ProviderKind::GitLab),
-            ("github.example.com", ProviderKind::Gitea),
+            ("github.example.com", ProviderKind::GitLab),
+            ("gitea.example.com", ProviderKind::Other),
             ("odd.example.com", ProviderKind::Other),
             ("gitlab.com", ProviderKind::GitLab),
         ] {
@@ -77,25 +76,6 @@ mod tests {
             page(ProviderKind::GitHub, "https", "github.com")
                 .is_some_and(|url| url.starts_with("https://github.com/settings/tokens/new"))
         );
-        assert_eq!(
-            page(ProviderKind::Gitea, "https", "gitea.local").as_deref(),
-            Some("https://gitea.local/user/settings/applications"),
-        );
-        assert_eq!(
-            page(ProviderKind::Azure, "https", "team.visualstudio.com").as_deref(),
-            Some("https://dev.azure.com/_usersSettings/tokens"),
-        );
         assert!(page(ProviderKind::Other, "https", "git.example.com").is_none());
-
-        let cloud = PROVIDERS
-            .token_setup(ProviderKind::Bitbucket, "https", "bitbucket.org")
-            .expect("Bitbucket Cloud");
-        let self_hosted = PROVIDERS
-            .token_setup(ProviderKind::Bitbucket, "https", "bitbucket.example.com")
-            .expect("Bitbucket Data Center");
-        assert!(cloud.page.is_some());
-        assert!(cloud.guidance.contains("API token"));
-        assert!(self_hosted.page.is_none());
-        assert!(self_hosted.guidance.contains("HTTP access token"));
     }
 }

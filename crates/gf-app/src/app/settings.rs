@@ -18,7 +18,7 @@ use crate::hosting::{PROVIDERS, provider_label};
 use crate::theme::{self, Tokens};
 
 /// Servers offered in the log-in dialog besides the open tabs' own.
-const WELL_KNOWN: [&str; 3] = ["github.com", "gitlab.com", "bitbucket.org"];
+const WELL_KNOWN: [&str; 2] = ["github.com", "gitlab.com"];
 
 impl App {
     pub(super) fn toggle_settings(&mut self) -> Task<Message> {

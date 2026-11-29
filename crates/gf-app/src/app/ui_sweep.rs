@@ -5519,8 +5519,7 @@ async fn the_login_dialog_offers_the_open_tab_s_https_server() {
         [
             "https://git.example.com:8443",
             "https://github.com",
-            "https://gitlab.com",
-            "https://bitbucket.org"
+            "https://gitlab.com"
         ],
         "the tab's HTTPS server first, then the big services"
     );
@@ -6021,17 +6020,17 @@ async fn settings_list_servers_the_open_tabs_use_and_log_in_to_one_in_a_click() 
     let _ = ui.click("GitLab").await;
     let dialog = ui.app.dialog.as_ref().expect("service dialog");
     assert_eq!(dialog.title, "Which service is git.example.com?");
-    let _ = ui.click("( ) Gitea").await;
+    let _ = ui.click("( ) GitHub").await;
     let _ = ui.send(Message::Dialog(dialog::Message::Submit)).await;
     assert!(ui.app.dialog.is_none());
-    assert!(ui.shows("Gitea"));
+    assert!(ui.shows("GitHub"));
     assert_eq!(
         ui.app
             .settings
             .services
             .get("git.example.com")
             .map(String::as_str),
-        Some("gitea")
+        Some("github")
     );
 }
 
@@ -6062,12 +6061,12 @@ async fn the_log_in_dialog_guesses_the_service_again_as_the_server_is_typed() {
     assert!(ui.shows("(•) other"));
     assert!(!ui.shows("[ Get token ↗ ]"));
     // A pick holds while other fields are typed in.
-    let _ = ui.click("( ) Gitea").await;
+    let _ = ui.click("( ) GitLab").await;
     let _ = ui
         .send(Message::Dialog(dialog::Message::Field(1, "me".into())))
         .await;
-    assert!(ui.shows("(•) Gitea"));
-    assert!(ui.shows("Gitea: use an access token"));
+    assert!(ui.shows("(•) GitLab"));
+    assert!(ui.shows("GitLab: use a token"));
     // A known server takes the row away again.
     let _ = ui
         .send(Message::Dialog(dialog::Message::Field(
@@ -6075,7 +6074,7 @@ async fn the_log_in_dialog_guesses_the_service_again_as_the_server_is_typed() {
             "https://github.com".into(),
         )))
         .await;
-    assert!(!ui.shows("( ) Gitea"), "no service row");
+    assert!(!ui.shows("( ) GitLab"), "no service row");
     let link = ui.app.dialog.as_ref().and_then(|d| d.link.clone());
     assert!(
         link.as_ref()
