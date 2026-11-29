@@ -146,8 +146,12 @@ pub enum Purpose {
     /// A failure report was dismissed; nothing to run.
     Failure,
     /// Fields: server, user name, token (see `App::login_dialog`); then
-    /// run the push/pull/fetch the server refused, if any.
-    LogIn(Option<Box<super::settings::Retry>>),
+    /// run the push/pull/fetch the server refused, if any. `updating`:
+    /// the account whose token is replaced (its server and user stay).
+    LogIn {
+        retry: Option<Box<super::settings::Retry>>,
+        updating: Option<gf_hosting::Account>,
+    },
     /// Fetch all remotes of the active tab (a retry after logging in).
     Fetch,
     /// Run a git command typed at the prompt (a retry after logging in).
@@ -621,13 +625,13 @@ impl App {
                         service: choice.and_then(|i| gf_hosting::ProviderKind::ALL.get(i).copied()),
                     },
                     // The service picked beside the server is kept for it.
-                    Purpose::LogIn(retry) => {
+                    Purpose::LogIn { retry, updating } => {
                         let picked =
                             choice.and_then(|i| gf_hosting::ProviderKind::ALL.get(i).copied());
                         if let Some(server) = values.first() {
                             self.remember_service(server, picked);
                         }
-                        Purpose::LogIn(retry)
+                        Purpose::LogIn { retry, updating }
                     }
                     other => other,
                 };
@@ -964,7 +968,7 @@ impl App {
             Purpose::BisectStart { good } => self
                 .bisect_step(move |r| async move { r.bisect_start("HEAD", good.as_str()).await }),
             Purpose::Failure => self.restore_focus(),
-            Purpose::LogIn(retry) => self.log_in(&values, retry),
+            Purpose::LogIn { retry, .. } => self.log_in(&values, retry),
             Purpose::Fetch => self.on_toolbar(crate::features::toolbar::Message::Fetch),
             Purpose::RunGit(args) => self.run_git(args),
             Purpose::Clone => self.run_clone(&value(0), &value(1)),
@@ -1253,7 +1257,7 @@ fn validate(purpose: &Purpose, values: &[String]) -> Option<String> {
                 None
             }
         }
-        Purpose::LogIn(_) => super::settings::check_login(values),
+        Purpose::LogIn { updating, .. } => super::settings::check_login(values, updating.as_ref()),
         Purpose::SetTool(tool) => super::settings::check_tool(*tool, first),
         Purpose::Clone => super::clone::check_clone(values),
         Purpose::Publish { .. } if first.is_empty() => Some("choose a remote".into()),

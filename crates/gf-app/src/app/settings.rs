@@ -230,8 +230,8 @@ impl App {
             M::UpdateToken(account) if self.settings.accounts.contains(&account) => {
                 self.login_dialog(LoginAsk {
                     server: Some(format!("{}://{}", account.protocol, account.host)),
-                    user: Some(account.username),
-                    updating: true,
+                    user: Some(account.username.clone()),
+                    updating: Some(account),
                     ..LoginAsk::default()
                 })
             }
@@ -459,7 +459,7 @@ impl App {
                 "Log in and {}",
                 crate::widgets::format::truncate(&retry.label, 40)
             ),
-            None if ask.updating => "Save token".to_owned(),
+            None if ask.updating.is_some() => "Save token".to_owned(),
             None => "Save login".to_owned(),
         };
         // The first field still empty takes the typing.
@@ -468,14 +468,17 @@ impl App {
             .position(|empty| *empty)
             .unwrap_or(2);
         let mut dialog = Dialog::confirm(
-            if ask.updating {
+            if ask.updating.is_some() {
                 "Update Git token"
             } else {
                 "Log in to a Git server"
             },
             body,
             confirm,
-            Purpose::LogIn(ask.retry.clone()),
+            Purpose::LogIn {
+                retry: ask.retry.clone(),
+                updating: ask.updating.clone(),
+            },
         )
         .field("Server URL", server, "https://github.com")
         .suggest(servers, "")
@@ -512,7 +515,7 @@ impl App {
         let Some(server) = self
             .dialog
             .as_ref()
-            .filter(|d| matches!(d.purpose, Purpose::LogIn(_)))
+            .filter(|d| matches!(d.purpose, Purpose::LogIn { .. }))
             .and_then(|d| d.fields.first())
             .map(|f| f.value.clone())
         else {
@@ -807,7 +810,8 @@ impl App {
                 Task::batch([refresh, again])
             }
             Err(error) => self.login_dialog(LoginAsk {
-                updating: retry.is_none() && self.settings.accounts.contains(&account),
+                updating: (retry.is_none() && self.settings.accounts.contains(&account))
+                    .then(|| account.clone()),
                 server: Some(format!("{}://{}", account.protocol, account.host)),
                 user: Some(account.username),
                 error: Some(error),
@@ -1053,8 +1057,8 @@ pub(super) fn check_tool(tool: Tool, value: &str) -> Option<String> {
 pub(super) struct LoginAsk {
     pub server: Option<String>,
     pub user: Option<String>,
-    /// An existing account's token is being replaced.
-    pub updating: bool,
+    /// The existing account whose token is being replaced.
+    pub updating: Option<Account>,
     /// Why it is asked (said first).
     pub reason: Option<String>,
     /// Why the last attempt failed.
@@ -1193,15 +1197,25 @@ fn login_server(input: &str) -> Option<(String, String)> {
 }
 
 /// What the log-in dialog's fields lack, if anything (server, user name,
-/// token).
-pub(super) fn check_login(values: &[String]) -> Option<String> {
+/// token). Updating an account's token keeps its server and user.
+pub(super) fn check_login(values: &[String], updating: Option<&Account>) -> Option<String> {
     let value = |i: usize| values.get(i).map(String::as_str).unwrap_or_default();
-    if login_server(value(0)).is_none() {
+    let server = login_server(value(0));
+    if server.is_none() {
         Some("Enter a server URL like https://github.com. SSH remotes use SSH keys.".into())
     } else if value(1).trim().is_empty() {
         Some("a user name is required".into())
     } else if value(2).trim().is_empty() {
         Some("a token is required".into())
+    } else if let Some(account) = updating
+        && (server != Some((account.protocol.clone(), account.host.clone()))
+            || value(1) != account.username)
+    {
+        Some(format!(
+            "This updates {}'s token on {}. Use + Add account to log in as someone else.",
+            account.username,
+            server_label(&account.protocol, &account.host)
+        ))
     } else {
         None
     }
@@ -1218,28 +1232,50 @@ mod tests {
     #[test]
     fn a_login_needs_an_https_server_a_user_and_a_token() {
         assert_eq!(
-            check_login(&values(["https://github.com", "me", "tok"])),
+            check_login(&values(["https://github.com", "me", "tok"]), None),
             None
         );
         assert_eq!(
-            check_login(&values(["http://gitlab.local:8080", "me", "tok"])),
+            check_login(&values(["http://gitlab.local:8080", "me", "tok"]), None),
             None
         );
         assert_eq!(
-            check_login(&values(["https://gitlab.example.com/a/b.git", "me", "tok"])),
+            check_login(
+                &values(["https://gitlab.example.com/a/b.git", "me", "tok"]),
+                None
+            ),
             None
         );
-        assert!(check_login(&values(["", "me", "tok"])).is_some());
+        assert!(check_login(&values(["", "me", "tok"]), None).is_some());
         assert!(
-            check_login(&values(["github.com", "me", "tok"]))
+            check_login(&values(["github.com", "me", "tok"]), None)
                 .is_some_and(|e| e.contains("https://github.com"))
         );
         assert!(
-            check_login(&values(["git@github.com:a/b.git", "me", "tok"]))
+            check_login(&values(["git@github.com:a/b.git", "me", "tok"]), None)
                 .is_some_and(|e| e.contains("SSH"))
         );
-        assert!(check_login(&values(["https://github.com", "", "tok"])).is_some());
-        assert!(check_login(&values(["https://github.com", "me", ""])).is_some());
+        assert!(check_login(&values(["https://github.com", "", "tok"]), None).is_some());
+        assert!(check_login(&values(["https://github.com", "me", ""]), None).is_some());
+    }
+
+    #[test]
+    fn updating_a_token_keeps_the_account_s_server_and_user() {
+        let account = Account {
+            protocol: "https".into(),
+            host: "github.com".into(),
+            username: "me".into(),
+        };
+        let check = |v| check_login(&values(v), Some(&account));
+        assert_eq!(check(["https://github.com", "me", "tok"]), None);
+        assert_eq!(check(["https://github.com/a/b.git", "me", "tok"]), None);
+        assert!(
+            check(["https://github.com", "you", "tok"]).is_some_and(|e| e.contains("Add account"))
+        );
+        assert!(
+            check(["https://gitlab.com", "me", "tok"]).is_some_and(|e| e.contains("Add account"))
+        );
+        assert!(check(["http://github.com", "me", "tok"]).is_some());
     }
 
     #[test]

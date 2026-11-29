@@ -1097,7 +1097,7 @@ impl App {
                     .zip(&before)
                     .position(|(f, old)| f.value != *old)
                     .map(|i| {
-                        if i == 0 && matches!(dialog.purpose, dialogs::Purpose::LogIn(_)) {
+                        if i == 0 && matches!(dialog.purpose, dialogs::Purpose::LogIn { .. }) {
                             1
                         } else {
                             i
