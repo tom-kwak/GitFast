@@ -726,18 +726,19 @@ impl App {
             host: host.clone(),
             username: value(1),
         };
-        // Checked against a repository of the open tabs on that server;
-        // an operation to run again checks it by itself.
+        // Checked before anything is replaced: against the URL the refused
+        // operation used (a clone's), else a repository of the open tabs
+        // on that server.
         let check_url = retry
-            .is_none()
-            .then(|| {
+            .as_deref()
+            .and_then(|retry| retry_url(retry, &protocol, &host))
+            .or_else(|| {
                 self.servers_in_use()
                     .0
                     .into_iter()
                     .find(|s| s.protocol == protocol && s.host == host)
                     .map(|s| s.url)
-            })
-            .flatten();
+            });
         let login = Login {
             protocol,
             host,
@@ -1018,7 +1019,8 @@ pub enum LoginCheck {
     Verified,
     /// A remote returned its refs. It might be public.
     Reachable,
-    /// No open repository is on that server, or the retried operation will check access.
+    /// No URL on that server to read: no open repository and none in the
+    /// operation to run again.
     NotChecked,
     /// The server could not be reached (the error's last line).
     Unreachable(String),
@@ -1115,6 +1117,22 @@ pub(super) fn retry_after_login(kind: &OpKind, label: &str, repo: RepoId) -> Opt
         purpose,
         values,
     })
+}
+
+/// The URL on `protocol://host` that `retry` reads or writes, if it names
+/// one (a clone's URL, a git command's argument), without its user name.
+fn retry_url(retry: &Retry, protocol: &str, host: &str) -> Option<String> {
+    let args = match &retry.purpose {
+        Purpose::RunGit(args) => args.as_slice(),
+        _ => &[],
+    };
+    retry
+        .values
+        .iter()
+        .chain(args)
+        .filter(|value| value.contains("://"))
+        .find(|value| credential::server_of(value).is_some_and(|(p, h)| p == protocol && h == host))
+        .map(|url| without_user(url))
 }
 
 /// Compact server label for notices in settings.
@@ -1294,6 +1312,45 @@ mod tests {
             [("https".to_owned(), "github.com".to_owned())]
         );
         assert!(shared_servers(&accounts[..2]).is_empty());
+    }
+
+    #[test]
+    fn a_retried_operation_s_own_url_checks_the_login() {
+        let retry = |purpose, values: &[&str]| Retry {
+            label: "clone".into(),
+            purpose,
+            values: values.iter().map(|v| (*v).to_owned()).collect(),
+        };
+        let clone = retry(
+            Purpose::Clone,
+            &["https://me@git.example.com/team/app.git", "/tmp/app"],
+        );
+        assert_eq!(
+            retry_url(&clone, "https", "git.example.com").as_deref(),
+            Some("https://git.example.com/team/app.git")
+        );
+        assert_eq!(
+            retry_url(&clone, "https", "github.com"),
+            None,
+            "another server"
+        );
+        assert_eq!(retry_url(&clone, "http", "git.example.com"), None);
+        let git = retry(
+            Purpose::RunGit(vec![
+                "clone".into(),
+                "https://github.com/a/b.git".into(),
+                "b".into(),
+            ]),
+            &[],
+        );
+        assert_eq!(
+            retry_url(&git, "https", "github.com").as_deref(),
+            Some("https://github.com/a/b.git")
+        );
+        assert_eq!(
+            retry_url(&retry(Purpose::Fetch, &[]), "https", "github.com"),
+            None
+        );
     }
 
     #[test]
