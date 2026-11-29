@@ -30,7 +30,7 @@ impl ProviderKind {
         match self {
             Self::GitHub => "GitHub",
             Self::GitLab => "GitLab",
-            Self::Other => "server",
+            Self::Other => "other",
         }
     }
 }

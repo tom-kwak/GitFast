@@ -1,20 +1,15 @@
 //! Hosting providers registered by the desktop application.
 
-use gf_hosting::{ProviderKind, Providers};
+use gf_hosting::Providers;
 
 pub static PROVIDERS: Providers<'static> =
     Providers::new(&[&gf_hosting_github::GitHub, &gf_hosting_gitlab::GitLab]);
 
-pub fn provider_label(kind: ProviderKind) -> &'static str {
-    match kind {
-        ProviderKind::Other => "other",
-        kind => kind.name(),
-    }
-}
-
 #[cfg(test)]
 mod tests {
     use std::collections::BTreeMap;
+
+    use gf_hosting::ProviderKind;
 
     use super::*;
 

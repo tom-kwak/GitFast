@@ -6009,6 +6009,10 @@ async fn settings_list_servers_the_open_tabs_use_and_log_in_to_one_in_a_click() 
     assert!(ui.shows("─ OTHER HTTPS REMOTES"));
     assert!(ui.shows("─ SSH"));
     assert!(ui.shows("github.com"));
+    assert!(
+        ui.shows("other") && !ui.shows("server"),
+        "the tag names the service as the picker does"
+    );
     let _ = ui.click("[ Add login ]").await;
     let dialog = ui.app.dialog.as_ref().expect("log-in dialog");
     assert_eq!(dialog.fields[0].value, "https://git.example.com");

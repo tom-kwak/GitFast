@@ -14,7 +14,7 @@ use super::{App, Message, OpKind, RemoteOp};
 use crate::features::command_log::NoteKind;
 use crate::features::dialog::{Dialog, Link, Opt, Suggestion};
 use crate::features::settings_view::{self, AccountStatus, Probe, Section, ServerUse};
-use crate::hosting::{PROVIDERS, provider_label};
+use crate::hosting::PROVIDERS;
 use crate::theme::{self, Tokens};
 
 /// Servers offered in the log-in dialog besides the open tabs' own.
@@ -575,7 +575,7 @@ impl App {
         let current = PROVIDERS.for_host(&self.settings.services, &host);
         let options = ProviderKind::ALL
             .iter()
-            .map(|p| Opt::new(provider_label(*p)))
+            .map(|p| Opt::new(p.name()))
             .collect();
         let dialog = Dialog::confirm(
             format!("Which service is {host}?"),
@@ -601,10 +601,7 @@ impl App {
     ) -> Task<Message> {
         if let Some(service) = service {
             self.remember_service(host, Some(service));
-            self.flash(
-                NoteKind::Info,
-                format!("{host} is {}", provider_label(service)),
-            );
+            self.flash(NoteKind::Info, format!("{host} is {}", service.name()));
         }
         Task::none()
     }
@@ -1234,7 +1231,7 @@ fn service_row(
         .map(|_| {
             let options = ProviderKind::ALL
                 .iter()
-                .map(|p| Opt::new(provider_label(*p)))
+                .map(|p| Opt::new(p.name()))
                 .collect();
             ("Service".to_owned(), options, service_index(provider))
         })
