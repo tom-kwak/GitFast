@@ -5469,6 +5469,24 @@ async fn logging_in_from_settings_saves_the_token_with_git_and_logging_out_forge
 }
 
 #[tokio::test]
+async fn a_bare_host_logs_in_over_https() {
+    let mut ui = Ui::welcome().await;
+    let store = with_store_helper(&mut ui);
+    let _ = ui.send(Message::Key(Shortcut::Settings)).await;
+    let _ = ui.click("[ + Add account ]").await;
+    fill_login(&mut ui, "github.com", "me", "tok").await;
+    assert!(
+        ui.app.dialog.is_none(),
+        "{:?}",
+        ui.app.dialog.as_ref().map(|d| &d.error)
+    );
+    assert_eq!(ui.app.settings.accounts[0].protocol, "https");
+    assert_eq!(ui.app.settings.accounts[0].host, "github.com");
+    let saved = std::fs::read_to_string(&store).expect("stored");
+    assert_eq!(saved.trim(), "https://me:tok@github.com");
+}
+
+#[tokio::test]
 async fn without_a_credential_helper_the_login_dialog_stays_with_the_reason() {
     // The test git has no global config at all: no helper.
     let mut ui = Ui::welcome().await;

@@ -656,7 +656,7 @@ impl App {
             for remote in &snapshot.remotes {
                 let urls = [Some(remote.fetch_url.as_str()), remote.push_url.as_deref()];
                 // Only real URLs: a bare word in a remote is a local path.
-                let servers = urls.into_iter().flatten().filter_map(login_server);
+                let servers = urls.into_iter().flatten().filter_map(url_server);
                 for (protocol, host) in servers {
                     let value = format!("{protocol}://{host}");
                     if found.iter().any(|s| s.value == value) {
@@ -1253,9 +1253,16 @@ fn token_link((protocol, host): &(String, String), provider: ProviderKind) -> Li
     }
 }
 
-/// Login fields require an explicit HTTP(S) URL, including for private hosts.
+/// The server of a remote URL: only an explicit `http(s)://` one, as a
+/// bare word in a remote is a local path.
+fn url_server(url: &str) -> Option<(String, String)> {
+    url.split_once("://")?;
+    credential::server_of(url)
+}
+
+/// The server typed in the log-in dialog: an `http(s)://` URL, or a bare
+/// host taken as https (`github.com`, `git.example.com:8443`).
 fn login_server(input: &str) -> Option<(String, String)> {
-    input.split_once("://")?;
     credential::server_of(input)
 }
 
@@ -1265,7 +1272,10 @@ pub(super) fn check_login(values: &[String], updating: Option<&Account>) -> Opti
     let value = |i: usize| values.get(i).map(String::as_str).unwrap_or_default();
     let server = login_server(value(0));
     if server.is_none() {
-        Some("Enter a server URL like https://github.com. SSH remotes use SSH keys.".into())
+        Some(
+            "Enter a server like github.com or https://git.example.com. SSH remotes use SSH keys."
+                .into(),
+        )
     } else if value(1).trim().is_empty() {
         Some("a user name is required".into())
     } else if value(2).trim().is_empty() {
@@ -1310,9 +1320,27 @@ mod tests {
             None
         );
         assert!(check_login(&values(["", "me", "tok"]), None).is_some());
+        // A bare host is taken as https.
+        assert_eq!(
+            check_login(&values(["github.com", "me", "tok"]), None),
+            None
+        );
+        assert_eq!(
+            login_server("github.com"),
+            login_server("https://github.com")
+        );
+        assert_eq!(
+            login_server("git.example.com:8443"),
+            Some(("https".to_owned(), "git.example.com:8443".to_owned()))
+        );
+        assert_eq!(
+            url_server("github.com"),
+            None,
+            "a remote's bare word is a path"
+        );
         assert!(
-            check_login(&values(["github.com", "me", "tok"]), None)
-                .is_some_and(|e| e.contains("https://github.com"))
+            check_login(&values(["https://", "me", "tok"]), None)
+                .is_some_and(|e| e.contains("github.com"))
         );
         assert!(
             check_login(&values(["git@github.com:a/b.git", "me", "tok"]), None)
