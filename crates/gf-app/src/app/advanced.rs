@@ -882,6 +882,23 @@ impl App {
         Task::batch([load, scroll])
     }
 
+    /// What finishes the operation that stopped on conflicts, once none is
+    /// left (`continue merge`, ...). `None` without such an operation.
+    pub(super) fn finish_label(tab: &crate::repo_tab::RepoTab) -> Option<&'static str> {
+        use gf_git::RepoState;
+        let snapshot = tab.snapshot.as_deref()?;
+        if snapshot.conflict_count() > 0 {
+            return None;
+        }
+        match snapshot.state {
+            RepoState::Merging { .. } => Some("continue merge"),
+            RepoState::Rebasing { .. } => Some("continue rebase"),
+            RepoState::CherryPicking => Some("continue cherry-pick"),
+            RepoState::Reverting => Some("continue revert"),
+            RepoState::Clean | RepoState::Bisecting => None,
+        }
+    }
+
     pub(super) fn stash_conflict(tab: &mut crate::repo_tab::RepoTab) {
         if let Some(state) = tab.conflict.take()
             && state.has_draft()
@@ -1013,6 +1030,13 @@ impl App {
                 )))
             }
             Some(Output::NextFile) => self.on_banner(op_banner::Message::ShowConflicts),
+            Some(Output::Continue) => {
+                if let Some(tab) = self.active_tab_mut() {
+                    tab.conflict = None;
+                }
+                self.focus_pane(crate::nav::Pane::Changes);
+                self.on_banner(op_banner::Message::Continue)
+            }
             Some(Output::ReplaceChoice(block, choice)) => self.confirm(Confirm::change(
                 "replace-conflict-edit",
                 "Replace edited block",
@@ -1026,27 +1050,35 @@ impl App {
                 "Discard draft",
                 Purpose::DiscardConflictDraft(path),
             )),
-            Some(Output::Apply(path, original, result)) => self.confirm(Confirm::change(
-                "resolve",
-                "Save and stage resolution",
-                vec![
-                    format!(
-                        "Write and stage {}?",
-                        crate::widgets::format::repo_path(&path)
-                    ),
-                    "Only this file is staged.".into(),
-                ],
-                "Save & stage",
-                Purpose::SaveConflict {
-                    path,
-                    original,
-                    result,
-                },
-            )),
+            // The result was on screen when the user saved it, and ⌘Z takes
+            // the staging back: no confirmation.
+            Some(Output::Apply(path, original, result)) => self.run_resolve(path, original, result),
+            Some(Output::Take(path, side)) => self.run_take_side(path, side),
             Some(Output::TakeFile(path, side)) => self.ask_take_side(path, side),
             Some(Output::MarkResolved(path)) => self.ask_mark_conflict_resolved(path),
         };
         Task::batch([task.map(Message::Conflict), action])
+    }
+
+    /// Takes one side's whole file with Git and stages it.
+    pub(super) fn run_take_side(
+        &mut self,
+        path: std::path::PathBuf,
+        side: gf_git::Side,
+    ) -> Task<Message> {
+        if let Some(conflict) = self
+            .active_tab_mut()
+            .and_then(|tab| tab.conflict.as_mut())
+            .filter(|conflict| conflict.path == path)
+        {
+            conflict.saving(true);
+        }
+        self.op_recorded(
+            format!("resolve {}", path.display()),
+            super::OpKind::ResolveConflict(path.clone()),
+            Some(super::ops::Record::new(crate::undo::resolve(path.clone()))),
+            move |r| async move { r.take_side(&path, side).await },
+        )
     }
 
     pub(super) fn run_resolve(

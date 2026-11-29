@@ -7,12 +7,12 @@ use gf_git::Side;
 use gf_git::conflict::Choice;
 use iced::widget::text::Wrapping;
 use iced::widget::{column, container, row, space, text_editor};
-use iced::{Element, Length};
+use iced::{Color, Element, Length};
 
-use super::model::{Resolution, Row};
-use super::{EDITOR, LIST, Message, RIGHT_LIST, State};
+use super::model::Resolution;
+use super::{EDITOR, LIST, Message, RAILS, State};
 use crate::theme::{Tokens, style};
-use crate::widgets::{self, dim, mono, virtual_list};
+use crate::widgets::{self, dim, mono, shift, virtual_list};
 
 const FILES: &str = "conflict-files";
 const BASE: &str = "conflict-base";
@@ -25,8 +25,46 @@ fn action<'a>(t: &'a Tokens, label: &str, message: Option<Message>) -> Element<'
     widgets::text_button(t, label, None, message)
 }
 
+/// Shared widths of the comparison: line numbers, the action gutter of
+/// each column, and each column's code.
+#[derive(Debug, Clone, Copy)]
+struct Geometry {
+    gutter: f32,
+    marks: [f32; 3],
+    content: [f32; 3],
+}
+
+impl Geometry {
+    /// Line numbers, actions and padding stay put; only the code pans.
+    fn fixed(&self, column: usize) -> f32 {
+        self.gutter + self.marks[column] + 3.0 * 2.0 + 8.0
+    }
+
+    fn columns(&self, pan: [f32; 3]) -> [shift::Column; 3] {
+        [0, 1, 2].map(|i| shift::Column {
+            portion: PORTIONS[i],
+            fixed: self.fixed(i),
+            content: self.content[i],
+            offset: pan[i],
+        })
+    }
+}
+
+/// How one code cell is drawn.
+struct Line<'a> {
+    column: usize,
+    gutter: f32,
+    content: f32,
+    pan: f32,
+    background: Option<Color>,
+    /// Actions beside the line numbers, on the side facing the result.
+    marks: Element<'a, Message>,
+    marks_width: f32,
+}
+
 fn cell<'a>(
     t: &'a Tokens,
+    layout: Line<'a>,
     line: Option<usize>,
     text: &'a str,
     spans: Option<&'a crate::highlight::Spans>,
@@ -69,10 +107,87 @@ fn cell<'a>(
         .font(crate::platform::mono_font())
         .size(t.font_size)
         .wrapping(Wrapping::None);
-    container(row![dim(t, number).width(t.cols(5)), code].spacing(3))
+    let number: Element<'a, Message> = dim(t, number)
+        .width(layout.gutter)
+        .align_x(iced::alignment::Horizontal::Right)
+        .into();
+    let code = shift::shift(
+        container(code)
+            .height(Length::Fill)
+            .align_y(iced::Alignment::Center),
+        layout.pan,
+        0.0,
+        Some(layout.content),
+    );
+    let marks: Element<'a, Message> = container(layout.marks)
+        .width(layout.marks_width)
+        .height(Length::Fill)
+        .align_y(iced::Alignment::Center)
+        .into();
+    // The actions sit on the side that faces the result.
+    let parts = match layout.column {
+        0 => row![number, code, marks],
+        1 => row![number, marks, code],
+        _ => row![marks, number, code],
+    };
+    let background = layout.background;
+    container(parts.spacing(3))
         .padding([0, 4])
         .width(Length::Fill)
+        .height(Length::Fill)
         .clip(true)
+        .style(move |_| container::Style {
+            background: background.map(Into::into),
+            ..container::Style::default()
+        })
+        .into()
+}
+
+/// Whether a resolution keeps the ours and theirs lines.
+fn included(choice: &Resolution) -> [bool; 2] {
+    match choice {
+        Resolution::Side(Choice::Ours) => [true, false],
+        Resolution::Side(Choice::Theirs) => [false, true],
+        Resolution::Side(Choice::Both | Choice::BothTheirsFirst) => [true, true],
+        Resolution::Side(Choice::Base) | Resolution::Edited(_) => [false, false],
+    }
+}
+
+/// A one-character button for the action gutters.
+fn glyph<'a>(
+    t: &'a Tokens,
+    glyph: &'a str,
+    color: Color,
+    hint: String,
+    message: Option<Message>,
+) -> Element<'a, Message> {
+    let color = if message.is_some() { color } else { t.dim };
+    widgets::tip(
+        t,
+        iced::widget::button(widgets::colored(t, glyph, color))
+            .padding([0, 1])
+            .style(style::text_button(t, color))
+            .on_press_maybe(message),
+        hint,
+    )
+}
+
+/// Column widths: the result gets a little more room than each side.
+pub(super) const PORTIONS: [u16; 3] = [3, 4, 3];
+/// Height of each column's horizontal scrollbar.
+const RAIL: f32 = 12.0;
+
+fn title<'a>(t: &'a Tokens, content: Element<'a, Message>, portion: u16) -> Element<'a, Message> {
+    container(content)
+        .padding([0, 4])
+        .width(Length::FillPortion(portion))
+        .height(Length::Fill)
+        .align_y(iced::Alignment::Center)
+        .clip(true)
+        .style(move |_| container::Style {
+            background: Some(t.surface.into()),
+            ..container::Style::default()
+        })
         .into()
 }
 
@@ -91,6 +206,12 @@ fn changed_range(a: &str, b: &str) -> std::ops::Range<usize> {
         .map(|(c, _)| c.len_utf8())
         .sum::<usize>();
     prefix..a.len() - suffix
+}
+
+fn code_rail() -> iced::widget::scrollable::Scrollbar {
+    iced::widget::scrollable::Scrollbar::new()
+        .width(10)
+        .scroller_width(10)
 }
 
 fn divider(t: &Tokens) -> Element<'_, Message> {
@@ -112,7 +233,10 @@ impl State {
         drafts: &'a HashMap<PathBuf, Self>,
         completed: &'a [PathBuf],
         head: Option<&'a str>,
+        finish: Option<&'a str>,
     ) -> Element<'a, Message> {
+        // Every conflict is staged and an operation waits for it.
+        let finish = finish.filter(|_| self.resolved_on_disk && files.is_empty());
         let active = self.active;
         let block_count = self.resolutions.len();
         let another = files.len() > 1 || files.first().is_some_and(|file| *file != self.path);
@@ -126,7 +250,13 @@ impl State {
             file.original.sources[0].is_some()
                 || file.block(active).is_some_and(|block| block.base.is_some())
         });
-        let header = row![
+        let previous_block = active
+            .checked_sub(1)
+            .filter(|_| self.edit.is_none())
+            .map(Message::SelectBlock);
+        let next_block = (active + 1 < block_count && self.edit.is_none())
+            .then_some(Message::SelectBlock(active + 1));
+        let mut header = row![
             action(
                 t,
                 if self.show_files {
@@ -139,143 +269,113 @@ impl State {
             mono(t, widgets::format::repo_path(&self.path))
                 .wrapping(Wrapping::None)
                 .width(Length::Fill),
-            dim(
-                t,
-                format!(
-                    "{} · {}",
-                    widgets::format::count(files.len() as u64, "file"),
-                    widgets::format::count(unresolved as u64, "unresolved block")
-                )
-            ),
-            widgets::icon_button(t, "✕", t.dim, "close resolver", Message::Close),
         ]
         .spacing(6)
         .align_y(iced::Alignment::Center);
-        let previous_block = active
-            .checked_sub(1)
-            .filter(|_| self.edit.is_none())
-            .map(Message::SelectBlock);
-        let next_block = (active + 1 < block_count && self.edit.is_none())
-            .then_some(Message::SelectBlock(active + 1));
-        let navigation = row![
-            action(
+        if block_count > 0 {
+            header = header
+                .push(widgets::tip(
+                    t,
+                    action(t, "‹", previous_block),
+                    "previous conflict ( [ )".into(),
+                ))
+                .push(dim(
+                    t,
+                    format!(
+                        "Conflict {} / {}",
+                        usize::from(block_count > 0) + active,
+                        block_count
+                    ),
+                ))
+                .push(widgets::tip(
+                    t,
+                    action(t, "›", next_block),
+                    "next conflict ( ] )".into(),
+                ))
+                .push(action(t, "next unresolved", next_unresolved));
+        }
+        let mut counts = vec![widgets::format::count(files.len() as u64, "file")];
+        if block_count > 0 {
+            counts.push(widgets::format::count(
+                self.layout.changes.len() as u64,
+                "change",
+            ));
+            counts.push(widgets::format::count(block_count as u64, "conflict"));
+        }
+        counts.push(widgets::format::count(
+            unresolved as u64,
+            "unresolved block",
+        ));
+        let header = header
+            .push(dim(t, counts.join(" · ")))
+            .push(widgets::icon_button(
                 t,
-                "Full comparison",
-                (self.preview && self.edit.is_none()).then_some(Message::Preview(false))
-            ),
-            action(
-                t,
-                "Result",
-                (!self.preview && self.edit.is_none() && block_count > 0)
-                    .then_some(Message::Preview(true))
-            ),
-            space().width(Length::Fill),
-            widgets::tip(
-                t,
-                action(t, "‹", previous_block),
-                "previous conflict ( [ )".into()
-            ),
-            dim(
-                t,
-                format!(
-                    "Conflict {} / {}",
-                    usize::from(block_count > 0) + active,
-                    block_count
-                )
-            ),
-            widgets::tip(t, action(t, "›", next_block), "next conflict ( ] )".into()),
-            action(t, "next unresolved", next_unresolved),
-        ]
-        .spacing(4)
-        .align_y(iced::Alignment::Center);
+                "✕",
+                t.dim,
+                "close resolver",
+                Message::Close,
+            ));
 
         let content = if self.loading && self.file.is_none() {
             widgets::empty_hint(t, "reading conflict…")
         } else if let Some(file) = self.file.as_ref().filter(|file| !file.blocks.is_empty()) {
-            let columns = if self.preview {
-                row![mono(t, "Merged file")]
-            } else {
-                let names = self.side_names(self.active, head);
-                let names = [0, 1].map(|i| {
-                    if file.sources[i].projected {
-                        format!("{} · worktree version", names[i])
-                    } else {
-                        names[i].to_owned()
-                    }
-                });
-                row![
-                    mono(t, names[0].clone()).width(Length::Fill),
-                    divider(t),
-                    mono(t, names[1].clone()).width(Length::Fill)
-                ]
-            }
-            .height(row_height(t));
-            let width = t.cols(
-                file.width
-                    .max(if self.preview { self.result_width } else { 0 })
-                    + 8,
+            let names = self.side_names(self.active, head);
+            let names = [0, 1].map(|i| {
+                if file.sources[i].projected {
+                    format!("{} · worktree version", names[i])
+                } else {
+                    names[i].to_owned()
+                }
+            });
+            let geometry = self.geometry(t, file);
+            let columns = geometry.columns(self.pan);
+            let list = virtual_list::virtual_column(
+                LIST,
+                self.layout.rows.len(),
+                row_height(t),
+                self.scroll,
+                move |n| self.code_row(t, n, head, geometry),
+                Message::Scrolled,
+                code_rail(),
             );
-            let pane = |side| {
-                virtual_list::virtual_list(
-                    if side == 0 { LIST } else { RIGHT_LIST },
-                    self.layout.rows.len(),
-                    row_height(t),
-                    width,
-                    self.scroll,
-                    move |i| self.code_row(t, i, head, side),
-                    move |pos| Message::Scrolled(side, pos),
-                )
-            };
-            let rows = if self.preview {
-                pane(0)
-            } else {
-                row![pane(0), divider(t), pane(1)]
-                    .height(Length::Fill)
-                    .into()
-            };
-            let mut content = column![columns, rows].spacing(4);
-            if let Some(editor) = &self.edit {
-                content = content.push(column![
-                    mono(t, format!("Edit conflict {}", self.active + 1)),
-                    text_editor(editor)
-                        .id(EDITOR)
-                        .font(crate::platform::mono_font())
-                        .size(t.font_size)
-                        .height(row_height(t) * 6.0)
-                        .wrapping(Wrapping::None)
-                        .on_action(Message::EditAction)
-                        .style(style::text_area(t))
-                        .highlight_with::<crate::highlight::editor::Editor>(
-                            (self.path.clone(), t.clone()),
-                            |color, _| iced::advanced::text::highlighter::Format {
-                                color: Some(*color),
-                                font: None
-                            }
-                        ),
+            let list = shift::pan_columns(list, columns, 1.0, Message::Pan);
+            let list: Element<'_, Message> = match self.editor(t) {
+                Some(editor) => iced::widget::stack![
+                    list,
                     row![
-                        action(t, "use edited block", Some(Message::AcceptEdit)),
-                        action(t, "cancel", Some(Message::CancelEdit))
+                        space().width(Length::FillPortion(PORTIONS[0])),
+                        space().width(1),
+                        container(editor)
+                            .width(Length::FillPortion(PORTIONS[1]))
+                            .height(Length::Fill),
+                        space().width(1),
+                        space().width(Length::FillPortion(PORTIONS[2])),
                     ]
-                ]);
-            }
-            if self.block_actions
-                && self.edit.is_none()
-                && !self.changed
-                && !self.resolved_on_disk
-                && !self.saving
-            {
+                ]
+                .into(),
+                None => list,
+            };
+            let rails = row![
+                self.rail(0, columns[0]),
+                space().width(1),
+                self.rail(1, columns[1]),
+                space().width(1),
+                self.rail(2, columns[2]),
+            ];
+            let titles = row![
+                title(t, mono(t, names[0].clone()).into(), PORTIONS[0]),
+                divider(t),
+                title(t, self.result_title(t, head), PORTIONS[1]),
+                divider(t),
+                title(t, mono(t, names[1].clone()).into(), PORTIONS[2]),
+            ]
+            .height(row_height(t));
+            let mut content = column![titles, column![list, rails].height(Length::Fill)].spacing(2);
+            if self.block_actions && self.can_edit_block() {
                 let mut options = row![
                     dim(t, format!("Conflict {}", active + 1)),
-                    action(
-                        t,
-                        "ours + theirs",
-                        Some(Message::Choose(active, Choice::Both))
-                    ),
-                    action(
-                        t,
-                        "theirs + ours",
-                        Some(Message::Choose(active, Choice::BothTheirsFirst))
-                    )
+                    action(t, "edit", Some(Message::Edit)),
+                    action(t, "undo", self.has_history(active).then_some(Message::Undo)),
                 ];
                 if have_base {
                     options = options.push(action(
@@ -295,12 +395,11 @@ impl State {
                         ));
                     }
                 }
-                if !self.preview
-                    && self
-                        .layout
-                        .differences
-                        .get(active)
-                        .is_some_and(|d| d.len() > 1)
+                if self
+                    .layout
+                    .differences
+                    .get(active)
+                    .is_some_and(|d| d.len() > 1)
                 {
                     let last = self.layout.differences[active].len() - 1;
                     options = options
@@ -323,14 +422,19 @@ impl State {
                     .get(active)
                     .filter(|block| !block.base.is_empty());
                 let lines = section.map_or(file.base.as_slice(), |block| &block.base);
-                let body = virtual_list::virtual_list(
+                let body = virtual_list::virtual_list_with_rail(
                     BASE,
                     lines.len(),
                     row_height(t),
-                    0.0,
+                    t.cols(section.map_or(file.base_width, |block| block.base_width) + 1),
                     self.base_scroll,
-                    |i| mono(t, lines[i].as_str()).into(),
+                    |i| {
+                        mono(t, widgets::format::code_line(&lines[i]))
+                            .wrapping(Wrapping::None)
+                            .into()
+                    },
                     Message::BaseScrolled,
+                    code_rail(),
                 );
                 content = content.push(column![
                     dim(
@@ -362,6 +466,8 @@ impl State {
         };
         let note = if let Some(error) = &self.error {
             error.clone()
+        } else if let Some(finish) = finish {
+            format!("✓ all conflicts resolved · {finish} to finish")
         } else if self.resolved_on_disk {
             "✓ file resolved".into()
         } else if self.saving {
@@ -370,8 +476,15 @@ impl State {
             "file changed on disk · draft kept".into()
         } else if let Some(error) = &self.refresh_error {
             error.clone()
+        } else if self.editing_file {
+            "edit the result and remove any remaining conflict markers".into()
         } else if self.edit.is_some() {
             "confirm your edit for this block".into()
+        } else if let Some(side) = self.taking() {
+            let name = self.side_names(active, head)[usize::from(side == Side::Theirs)];
+            format!("{name}'s whole file is the result · saving takes it with Git")
+        } else if self.file_edit.is_some() {
+            "edited result ready to save and stage".into()
         } else if unresolved > 0 {
             format!(
                 "{} left",
@@ -380,7 +493,7 @@ impl State {
         } else if block_count > 0 {
             "all conflicts chosen · save and stage this file".into()
         } else {
-            "resolve the file using the available file actions".into()
+            "resolve the file with the actions below".into()
         };
         let file = self.file.as_ref();
         let take = |side, i| {
@@ -405,6 +518,14 @@ impl State {
         ]
         .spacing(4)
         .align_y(iced::Alignment::Center);
+        if let Some(finish) = finish {
+            footer = footer.push(widgets::text_button(
+                t,
+                finish,
+                Some("⏎"),
+                (!self.saving).then_some(Message::Continue),
+            ));
+        }
         if self.changed {
             footer = footer.push(action(
                 t,
@@ -413,26 +534,33 @@ impl State {
             ));
         }
         if !self.resolved_on_disk && block_count > 0 {
-            footer = footer.push(action(
-                t,
-                if self.file_actions {
-                    "hide file actions"
+            let names = self.side_names(active, head);
+            for (i, side) in [(1, Side::Ours), (2, Side::Theirs)] {
+                let name = names[i - 1];
+                let shown = self.taking() == Some(side);
+                let label = if shown {
+                    format!("✓ accept {name}")
                 } else {
-                    "file actions"
-                },
-                Some(Message::ToggleFileActions),
-            ));
+                    format!("accept {name}")
+                };
+                let press = take(side, i)
+                    .filter(|_| self.can_edit_file() && !shown)
+                    .map(|_| Message::AcceptSide(side));
+                footer = footer.push(widgets::tip(
+                    t,
+                    action(t, &label, press),
+                    format!("show {name}'s whole file as the result ( ⌘Z undoes )"),
+                ));
+            }
         }
-        let mut frame = column![header];
-        if block_count > 0 {
-            frame = frame.push(navigation);
-        }
-        let mut body = frame
+        let mut body = column![header]
             .push(body)
             .push(footer)
             .spacing(4)
             .height(Length::Fill);
-        if !self.resolved_on_disk && (self.file_actions || block_count == 0) {
+        // Without blocks to choose from (a deletion, a binary file, or one
+        // resolved outside gf), the whole-file actions are all there is.
+        if !self.resolved_on_disk && block_count == 0 {
             let mut actions = row![].spacing(4);
             for (label, message) in [
                 ("whole file: ours", take(Side::Ours, 1)),
@@ -475,134 +603,373 @@ impl State {
         ]
     }
 
+    /// Widths shared by every row, measured once per view.
+    fn geometry(&self, t: &Tokens, file: &super::Prepared) -> Geometry {
+        let mut result_width = self.file_edit.as_ref().map_or_else(
+            || file.common_width.max(self.result_width),
+            |edit| edit.width,
+        );
+        if self.edit.is_some() {
+            // The result column's scrollbar also moves the editor.
+            result_width = result_width.max(self.edit_width + 2);
+        }
+        let longest = file.sources[0]
+            .lines
+            .len()
+            .max(file.sources[1].lines.len())
+            .max(self.layout.numbers.last().map_or(0, |n| n + 1));
+        let digits = longest.to_string().len().max(3);
+        Geometry {
+            gutter: t.cols(digits + 1),
+            marks: [t.cols(2), t.cols(5), t.cols(2)],
+            content: [file.sources[0].width, result_width, file.sources[1].width]
+                .map(|w| t.cols(w + 2)),
+        }
+    }
+
+    fn rail(&self, column: usize, geometry: shift::Column) -> Element<'_, Message> {
+        iced::widget::scrollable(space().width(geometry.fixed + geometry.content).height(1))
+            .id(RAILS[column])
+            .direction(iced::widget::scrollable::Direction::Horizontal(code_rail()))
+            .on_scroll(move |v| Message::RailScrolled(column, v.absolute_offset().x))
+            .width(Length::FillPortion(PORTIONS[column]))
+            .height(RAIL)
+            .into()
+    }
+
+    fn result_title<'a>(&'a self, t: &'a Tokens, head: Option<&'a str>) -> Element<'a, Message> {
+        let mut tools = row![].spacing(4).align_y(iced::Alignment::Center);
+        let label = if self.edit.is_some() {
+            tools = tools
+                .push(action(
+                    t,
+                    if self.editing_file {
+                        "use edited result"
+                    } else {
+                        "use edited block"
+                    },
+                    (!self.changed).then_some(Message::AcceptEdit),
+                ))
+                .push(action(t, "cancel", Some(Message::CancelEdit)));
+            if self.editing_file {
+                "Result · whole file".to_owned()
+            } else {
+                format!("Result · Conflict {}", self.active + 1)
+            }
+        } else {
+            tools = tools.push(widgets::tip(
+                t,
+                action(
+                    t,
+                    "edit result",
+                    self.can_edit_file().then_some(Message::EditFile),
+                ),
+                "edit the entire result ( f )".into(),
+            ));
+            if self.file_edit.is_some() && !self.resolved_on_disk {
+                tools = tools.push(action(
+                    t,
+                    "undo result edit",
+                    self.can_edit_file().then_some(Message::UndoFileEdit),
+                ));
+            }
+            match self.taking() {
+                Some(side) => {
+                    let names = self.side_names(self.active, head);
+                    format!(
+                        "Result · {}'s file",
+                        names[usize::from(side == Side::Theirs)]
+                    )
+                }
+                None => "Result".to_owned(),
+            }
+        };
+        row![
+            container(mono(t, label).wrapping(Wrapping::None))
+                .width(Length::Fill)
+                .clip(true),
+            tools
+        ]
+        .spacing(6)
+        .align_y(iced::Alignment::Center)
+        .into()
+    }
+
+    /// The editor laid over the result column: over the whole column for
+    /// the entire file, or over the rows of the block being edited so its
+    /// neighbors stay in view.
+    fn editor<'a>(&'a self, t: &'a Tokens) -> Option<Element<'a, Message>> {
+        let content = self.edit.as_ref()?;
+        let editor = text_editor(content)
+            .id(EDITOR)
+            .font(crate::platform::mono_font())
+            .size(t.font_size)
+            .wrapping(Wrapping::None)
+            .on_action(Message::EditAction)
+            .style(style::text_area(t))
+            .highlight_with::<crate::highlight::editor::Editor>(
+                (self.path.clone(), t.clone()),
+                |color, _| iced::advanced::text::highlighter::Format {
+                    color: Some(*color),
+                    font: None,
+                },
+            );
+        // One editor line per comparison row; the comparison scrolls it.
+        let rh = row_height(t);
+        #[allow(clippy::cast_precision_loss)]
+        let (top, height) = (
+            self.editor_top() as f32 * rh - self.scroll.offset,
+            self.edit_rows as f32 * rh,
+        );
+        let editor = editor
+            .padding(0)
+            .line_height(iced::widget::text::LineHeight::Absolute(rh.into()))
+            .height(Length::Fixed(height));
+        Some(shift::wheel(
+            shift::shift(editor, self.pan[1], top, Some(self.editor_content_width(t))),
+            Message::EditorWheel,
+        ))
+    }
+
+    /// Background of column `column` on row `n`: the state of the conflict
+    /// the row belongs to, green for a change Git merged on its own, and a
+    /// fill where the column has no line.
+    fn tint(&self, t: &Tokens, n: usize, column: usize, missing: bool) -> Option<Color> {
+        let row = self.layout.rows.get(n)?;
+        let mix = |color, amount| Some(style::tint(t.bg, color, amount));
+        let region = match row.block {
+            Some(_) if self.file_edit.is_some() => {
+                if column == 1 {
+                    mix(t.accent(), 0.08)
+                } else {
+                    None
+                }
+            }
+            Some(b) => {
+                let active = if b == self.active { 0.04 } else { 0.0 };
+                match self.resolutions.get(b).and_then(Option::as_ref) {
+                    None => mix(t.warning(), 0.10 + active),
+                    Some(choice) => {
+                        let [ours, theirs] = included(choice);
+                        match column {
+                            1 => mix(t.accent(), 0.08 + active),
+                            0 if ours => mix(t.accent(), 0.16 + active),
+                            2 if theirs => mix(t.accent(), 0.16 + active),
+                            _ => None,
+                        }
+                    }
+                }
+            }
+            None if row.change && !missing => mix(t.added(), 0.12),
+            None => None,
+        };
+        if missing {
+            Some(style::tint(region.unwrap_or(t.bg), t.dim, 0.10))
+        } else {
+            region
+        }
+    }
+
+    /// The choice a side's arrow makes in `block`: that side alone, or that
+    /// side after the one already taken. `None` once the side is in.
+    fn arrow_choice(&self, block: usize, side: usize) -> Option<Choice> {
+        let own = [Choice::Ours, Choice::Theirs][side];
+        match self.resolutions.get(block)?.as_ref() {
+            Some(choice) if included(choice)[side] => None,
+            Some(Resolution::Side(Choice::Ours)) => Some(Choice::Both),
+            Some(Resolution::Side(Choice::Theirs)) => Some(Choice::BothTheirsFirst),
+            _ => Some(own),
+        }
+    }
+
+    /// The gutter beside a source line: on a block's first row, the arrow
+    /// that takes this side into the result.
+    fn source_marks<'a>(
+        &'a self,
+        t: &'a Tokens,
+        n: usize,
+        side: usize,
+        head: Option<&'a str>,
+    ) -> Element<'a, Message> {
+        let Some(block) = self
+            .layout
+            .block_at(n)
+            .filter(|b| self.layout.blocks[*b].start == n)
+        else {
+            return space().into();
+        };
+        let names = self.side_names(block, head);
+        let key = side + 1;
+        if self.arrow_choice(block, side).is_none() {
+            return glyph(
+                t,
+                "✓",
+                t.accent(),
+                format!("{} is in the result", names[side]),
+                None,
+            );
+        }
+        let choice = self.arrow_choice(block, side);
+        let both = choice.is_some_and(|c| matches!(c, Choice::Both | Choice::BothTheirsFirst));
+        let hint = if both {
+            format!("add {} after {}", names[side], names[1 - side])
+        } else {
+            format!("use {} ( {key} )", names[side])
+        };
+        glyph(
+            t,
+            ["»", "«"][side],
+            t.accent(),
+            hint,
+            choice
+                .filter(|_| self.can_edit_block())
+                .map(|choice| Message::Choose(block, choice)),
+        )
+    }
+
+    /// The result gutter on a block's first row: its state (click to
+    /// select it), edit and the rest of the choices.
+    fn result_marks<'a>(&'a self, t: &'a Tokens, n: usize) -> Element<'a, Message> {
+        let Some(block) = self
+            .layout
+            .block_at(n)
+            .filter(|b| self.layout.blocks[*b].start == n)
+        else {
+            return space().into();
+        };
+        let can_edit = self.can_edit_block();
+        let done = self.file_edit.is_some() || self.resolutions[block].is_some();
+        let state = if done { "✓" } else { "○" };
+        let color = if self.active == block {
+            t.accent()
+        } else if done {
+            t.fg
+        } else {
+            t.warning()
+        };
+        row![
+            glyph(
+                t,
+                state,
+                color,
+                format!("conflict {} · select ( [ / ] )", block + 1),
+                (self.edit.is_none() && self.active != block)
+                    .then_some(Message::SelectBlock(block)),
+            ),
+            glyph(
+                t,
+                "✎",
+                t.accent(),
+                "edit this block ( e )".into(),
+                can_edit.then_some(Message::EditBlock(block)),
+            ),
+            glyph(
+                t,
+                "⋯",
+                t.accent(),
+                "more choices: both, base, undo".into(),
+                can_edit.then_some(Message::Options(block)),
+            ),
+        ]
+        .spacing(1)
+        .align_y(iced::Alignment::Center)
+        .into()
+    }
+
     fn code_row<'a>(
         &'a self,
         t: &'a Tokens,
         n: usize,
         head: Option<&'a str>,
-        i: usize,
+        geometry: Geometry,
+    ) -> Element<'a, Message> {
+        let cells = [0, 1, 2].map(|column| {
+            container(self.code_cell(t, n, head, column, geometry))
+                .width(Length::FillPortion(PORTIONS[column]))
+                .height(Length::Fill)
+        });
+        let [ours, result, theirs] = cells;
+        row![ours, divider(t), result, divider(t), theirs].into()
+    }
+
+    fn code_cell<'a>(
+        &'a self,
+        t: &'a Tokens,
+        n: usize,
+        head: Option<&'a str>,
+        column: usize,
+        geometry: Geometry,
     ) -> Element<'a, Message> {
         let Some(file) = &self.file else {
             return space().into();
         };
-        let can_edit =
-            self.edit.is_none() && !self.saving && !self.changed && !self.resolved_on_disk;
-        match &self.layout.rows[n] {
-            Row::Source(pair) => {
-                let ids = [pair.ours, pair.theirs];
-                let values =
-                    [0, 1].map(|i| ids[i].map_or("", |id| file.sources[i].lines[id].as_str()));
-
-                cell(
-                    t,
-                    ids[i],
-                    values[i],
-                    ids[i].and_then(|id| file.sources[i].spans.get(id)),
-                    if pair.changed {
-                        changed_range(values[i], values[1 - i])
-                    } else {
-                        0..0
-                    },
-                )
-            }
-            Row::Heading(block) => {
-                let block = *block;
-                let names = self.side_names(block, head);
-                let label = match self.resolutions[block].as_ref() {
-                    None => "○ unresolved",
-                    Some(Resolution::Side(Choice::Ours)) => names[0],
-                    Some(Resolution::Side(Choice::Theirs)) => names[1],
-                    Some(Resolution::Edited(_)) => "✓ edited",
-                    Some(Resolution::Side(Choice::Both)) => "ours + theirs",
-                    Some(Resolution::Side(Choice::BothTheirsFirst)) => "theirs + ours",
-                    Some(Resolution::Side(Choice::Base)) => "base",
-                };
-                let marker = if self.active == block { "› " } else { "" };
-                let heading = format!("{marker}Conflict {} · {label}", block + 1);
-                if !self.preview && i == 0 {
-                    return if self.active == block {
-                        widgets::colored(t, heading, t.accent()).into()
-                    } else {
-                        action(
-                            t,
-                            &heading,
-                            self.edit.is_none().then_some(Message::SelectBlock(block)),
-                        )
-                    };
-                }
-                let mut tools = row![].spacing(4);
-                if self.preview {
-                    tools = tools.push(mono(t, heading));
-                }
-                tools
-                    .push(
-                        row![
-                            action(t, "edit", can_edit.then_some(Message::EditBlock(block))),
-                            action(
-                                t,
-                                "undo",
-                                (can_edit && !self.history[block].is_empty())
-                                    .then_some(Message::UndoBlock(block))
-                            ),
-                            action(t, "options", can_edit.then_some(Message::Options(block)))
-                        ]
-                        .spacing(4),
-                    )
-                    .into()
-            }
-            Row::Actions(block) => {
-                let block = *block;
-                if self.preview {
-                    return dim(
-                        t,
-                        if self.resolutions[block].is_none() {
-                            "Choose a version in Full comparison or edit here"
-                        } else if self.result[block].is_empty() {
-                            "Block removed"
-                        } else {
-                            ""
-                        },
-                    )
-                    .into();
-                }
-                let names = self.side_names(block, head);
-
-                let choice = [Choice::Ours, Choice::Theirs][i];
-                let selected = self.resolutions[block] == Some(Resolution::Side(choice));
-                let label = if selected {
-                    format!("✓ {}", names[i])
-                } else {
-                    format!("Use {}", names[i])
-                };
-                container(action(
-                    t,
-                    &label,
-                    (can_edit && !selected).then_some(Message::Choose(block, choice)),
-                ))
-                .width(Length::Fill)
-                .into()
-            }
-            Row::Common { segment, line } => cell(
+        let row = self.layout.rows[n];
+        let marks = match column {
+            1 => self.result_marks(t, n),
+            _ => self.source_marks(t, n, column / 2, head),
+        };
+        let line = |marks, number, text, spans, emphasis, missing| {
+            cell(
                 t,
-                Some(self.layout.numbers[n]),
-                &file.common[*segment][*line],
-                self.layout
-                    .result_spans
-                    .get()
-                    .and_then(|s| s.get(self.layout.numbers[n])),
+                Line {
+                    column,
+                    gutter: geometry.gutter,
+                    content: geometry.content[column],
+                    pan: self.pan[column],
+                    background: self.tint(t, n, column, missing),
+                    marks,
+                    marks_width: geometry.marks[column],
+                },
+                number,
+                text,
+                spans,
+                emphasis,
+            )
+        };
+        if column == 1 {
+            let Some(text) = row.result else {
+                let open = row.block.is_some_and(|b| {
+                    self.file_edit.is_none()
+                        && self.resolutions[b].is_none()
+                        && self.layout.blocks[b].start == n
+                });
+                if open {
+                    return line(
+                        marks,
+                        None,
+                        "○ choose a side ( 1 / 2 ) or edit it ( e )",
+                        None,
+                        0..0,
+                        false,
+                    );
+                }
+                return line(marks, None, "", None, 0..0, row.block.is_none());
+            };
+            let number = self.layout.numbers[n];
+            return line(
+                marks,
+                Some(number),
+                text.text(&self.layout, file, &self.result),
+                self.layout.result_spans.get().and_then(|s| s.get(number)),
                 0..0,
-            ),
-            Row::Result { block, line } => cell(
-                t,
-                Some(self.layout.numbers[n]),
-                &self.result[*block][*line],
-                self.layout
-                    .result_spans
-                    .get()
-                    .and_then(|s| s.get(self.layout.numbers[n])),
-                0..0,
-            ),
+                false,
+            );
         }
+        let source = column / 2;
+        let ids = [row.sources.ours, row.sources.theirs];
+        let values = [0, 1].map(|i| ids[i].map_or("", |id| file.sources[i].lines[id].as_str()));
+        line(
+            marks,
+            ids[source],
+            values[source],
+            ids[source].and_then(|id| file.sources[source].spans.get(id)),
+            if row.sources.changed {
+                changed_range(values[source], values[1 - source])
+            } else {
+                0..0
+            },
+            ids[source].is_none(),
+        )
     }
 
     fn file_list<'a>(
@@ -627,7 +994,7 @@ impl State {
                     let Some(block) = self.file.as_ref().and_then(|file| file.blocks.get(i)) else {
                         return space().into();
                     };
-                    let mark = if self.resolutions[i].is_some() {
+                    let mark = if self.file_edit.is_some() || self.resolutions[i].is_some() {
                         "✓"
                     } else {
                         "○"

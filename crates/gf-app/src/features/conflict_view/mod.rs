@@ -19,9 +19,28 @@ use crate::nav;
 use crate::theme::Tokens;
 use crate::widgets::virtual_list::ScrollPos;
 
-const LIST: &str = "conflict-aligned-rows";
-const RIGHT_LIST: &str = "conflict-right-source";
+/// The three columns (ours, result, theirs) share this vertical scroll.
+const LIST: &str = "conflict-rows";
+/// Each column's horizontal scrollbar, under the list.
+const RAILS: [&str; 3] = [
+    "conflict-left-rail",
+    "conflict-result-rail",
+    "conflict-right-rail",
+];
 const EDITOR: &str = "conflict-result-editor";
+/// Rows an editor over one block takes at least.
+const EDITOR_ROWS: usize = 3;
+
+/// A result that replaces the block choices: the whole file edited by
+/// hand, or one side's whole file shown before it is taken.
+#[derive(Debug)]
+struct FileEdit {
+    text: String,
+    width: usize,
+    /// The side whose file this is (`accept …`). Saving takes that side
+    /// with Git, so the file comes out exactly as checking it out would.
+    take: Option<Side>,
+}
 
 #[derive(Debug)]
 pub struct State {
@@ -30,16 +49,33 @@ pub struct State {
     file: Option<Arc<Prepared>>,
     resolutions: Vec<Option<Resolution>>,
     remaining: usize,
-    history: Vec<Vec<Option<Resolution>>>,
+    /// Choices in the order they were made: the block and what it held
+    /// before. ⌘Z walks back through it.
+    history: Vec<(usize, Option<Resolution>)>,
+    /// Undone choices: the block and what it held, for ⌘⇧Z.
+    redo: Vec<(usize, Option<Resolution>)>,
     result: Vec<Arc<Vec<String>>>,
     layout: Arc<Layout>,
     result_width: usize,
     active: usize,
     difference: Option<usize>,
     scroll: ScrollPos,
+    /// Horizontal offset of each column, in pixels.
+    pan: [f32; 3],
     base_scroll: ScrollPos,
     file_scroll: ScrollPos,
     edit: Option<text_editor::Content>,
+    /// Rows the open editor spans: its lines and one spare. The comparison
+    /// makes room for them, so the editor never scrolls on its own.
+    edit_rows: usize,
+    /// Widest line seen in the open editor, in columns.
+    edit_width: usize,
+    /// Width of the comparison, from its last scroll.
+    view_width: f32,
+    editing_file: bool,
+    file_edit: Option<FileEdit>,
+    /// Results `file_edit` replaced, for undoing back through them.
+    file_edits: Vec<Option<FileEdit>>,
     loading: bool,
     error: Option<String>,
     changed: bool,
@@ -47,10 +83,8 @@ pub struct State {
     resolved_on_disk: bool,
     refresh_error: Option<String>,
     show_files: bool,
-    file_actions: bool,
     block_actions: bool,
     show_base: bool,
-    preview: bool,
     focused_row: Option<usize>,
 }
 
@@ -59,29 +93,44 @@ pub enum Message {
     HighlightReady,
     Choose(usize, Choice),
     ReplaceChoice(usize, Choice),
+    /// Undo the active block's last choice (its options row).
     Undo,
+    /// ⌘Z: undo the last choice made in this file.
+    UndoLast,
+    /// ⌘⇧Z: make an undone choice again.
+    Redo,
     Apply,
     Edit,
+    EditFile,
+    UndoFileEdit,
+    /// Show one side's whole file as the result, to take it on saving.
+    AcceptSide(Side),
     EditAction(text_editor::Action),
     AcceptEdit,
     CancelEdit,
     SelectBlock(usize),
     Difference(bool),
     NextUnresolved,
-    Scrolled(usize, ScrollPos),
+    Scrolled(ScrollPos, f32),
+    /// The wheel over the editor: it moves the comparison underneath.
+    EditorWheel(iced::mouse::ScrollDelta),
+    /// Sideways wheel over a column: its new offset.
+    Pan(usize, f32),
+    /// A column's horizontal scrollbar moved.
+    RailScrolled(usize, f32),
+    Scroll(nav::Key),
     BaseScrolled(ScrollPos),
     FilesScrolled(ScrollPos),
     ToggleFiles,
-    ToggleFileActions,
     ToggleBase,
-    Preview(bool),
     EditBlock(usize),
-    UndoBlock(usize),
     Options(usize),
     OpenFile(PathBuf),
     Reload,
     TakeFile(Side),
     MarkResolved,
+    /// Every conflict is staged: go on with the merge, rebase or pick.
+    Continue,
     Close,
 }
 
@@ -94,6 +143,9 @@ pub enum Output {
     Reload(PathBuf),
     TakeFile(PathBuf, Side),
     MarkResolved(PathBuf),
+    /// Take a side's whole file the user has seen as the result.
+    Take(PathBuf, Side),
+    Continue,
     Close,
 }
 
@@ -106,15 +158,23 @@ impl State {
             resolutions: Vec::new(),
             remaining: 0,
             history: Vec::new(),
+            redo: Vec::new(),
             result: Vec::new(),
             layout: Arc::default(),
             result_width: 0,
             active: 0,
             difference: None,
             scroll: ScrollPos::default(),
+            pan: [0.0; 3],
             base_scroll: ScrollPos::default(),
             file_scroll: ScrollPos::default(),
             edit: None,
+            edit_rows: 0,
+            edit_width: 0,
+            view_width: 0.0,
+            editing_file: false,
+            file_edit: None,
+            file_edits: Vec::new(),
             loading: true,
             error: None,
             changed: false,
@@ -122,10 +182,8 @@ impl State {
             resolved_on_disk: false,
             refresh_error: None,
             show_files: false,
-            file_actions: false,
             block_actions: false,
             show_base: false,
-            preview: false,
             focused_row: None,
         }
     }
@@ -148,6 +206,9 @@ impl State {
         if self.resolved_on_disk {
             self.file = None;
             self.edit = None;
+            self.editing_file = false;
+            self.file_edit = None;
+            self.file_edits.clear();
             self.resolutions.clear();
             self.resolved_on_disk = false;
         }
@@ -178,19 +239,23 @@ impl State {
         }
         self.resolutions = vec![None; file.blocks.len()];
         self.remaining = file.blocks.len();
-        self.history = vec![Vec::new(); file.blocks.len()];
+        self.history.clear();
+        self.redo.clear();
         self.result_width = 0;
         self.result = vec![Arc::default(); file.blocks.len()];
+        self.layout = file.comparison.clone();
         self.file = Some(file);
         self.changed = false;
         self.active = 0;
-        self.preview = false;
-        self.rebuild();
+        self.pan = [0.0; 3];
         true
     }
 
     pub fn has_draft(&self) -> bool {
-        !self.resolved_on_disk && (self.edit.is_some() || self.remaining < self.resolutions.len())
+        !self.resolved_on_disk
+            && (self.editing()
+                || self.file_edit.is_some()
+                || self.remaining < self.resolutions.len())
     }
 
     pub fn unresolved(&self) -> Option<usize> {
@@ -199,7 +264,11 @@ impl State {
         }
         let file = self.file.as_ref()?;
         file.segments.as_ref()?;
-        Some(self.remaining)
+        Some(if self.file_edit.is_some() {
+            0
+        } else {
+            self.remaining
+        })
     }
 
     pub fn saving(&mut self, saving: bool) {
@@ -207,6 +276,11 @@ impl State {
         if saving {
             self.refresh_error = None;
         }
+    }
+
+    /// This file is staged: nothing is left to choose in it.
+    pub fn is_resolved(&self) -> bool {
+        self.resolved_on_disk
     }
 
     pub fn editing(&self) -> bool {
@@ -219,6 +293,7 @@ impl State {
         self.error = None;
         self.refresh_error = None;
         self.edit = None;
+        self.editing_file = false;
         self.changed = false;
     }
 
@@ -235,18 +310,43 @@ impl State {
     }
 
     pub fn restore_scroll(&self) -> Task<Message> {
-        self.scroll_lists(self.scroll.offset)
+        Task::batch(
+            std::iter::once(self.scroll_lists(self.scroll.offset))
+                .chain((0..3).map(|i| self.sync_rail(i))),
+        )
     }
 
     fn scroll_lists(&self, offset: f32) -> Task<Message> {
-        if self.preview {
-            nav::scroll_y(LIST, offset)
-        } else {
-            Task::batch([
-                nav::scroll_y(LIST, offset),
-                nav::scroll_y(RIGHT_LIST, offset),
-            ])
-        }
+        nav::scroll_y(LIST, offset)
+    }
+
+    fn sync_rail(&self, column: usize) -> Task<Message> {
+        iced::widget::operation::scroll_to(
+            RAILS[column],
+            iced::widget::scrollable::AbsoluteOffset {
+                x: Some(self.pan[column]),
+                y: None,
+            },
+        )
+    }
+
+    #[cfg(test)]
+    pub fn pan(&self) -> [f32; 3] {
+        self.pan
+    }
+
+    #[cfg(test)]
+    pub fn scroll_offset(&self) -> f32 {
+        self.scroll.offset
+    }
+
+    /// Rows the active block spans now (with room for an open editor).
+    #[cfg(test)]
+    pub fn active_rows(&self) -> usize {
+        self.layout
+            .blocks
+            .get(self.active)
+            .map_or(0, ExactSizeIterator::len)
     }
 
     pub fn key(&self, key: nav::Key) -> Option<Message> {
@@ -254,56 +354,127 @@ impl State {
             return None;
         }
         match key {
-            nav::Key::Char('v') => Some(Message::Preview(!self.preview)),
             nav::Key::Char('1') => Some(Message::Choose(self.active, Choice::Ours)),
             nav::Key::Char('2') => Some(Message::Choose(self.active, Choice::Theirs)),
             nav::Key::Char('[') => self.active.checked_sub(1).map(Message::SelectBlock),
             nav::Key::Char(']') if self.active + 1 < self.resolutions.len() => {
                 Some(Message::SelectBlock(self.active + 1))
             }
-            nav::Key::Char('p') if !self.preview => Some(Message::Difference(true)),
-            nav::Key::Char('n') if !self.preview => Some(Message::Difference(false)),
+            nav::Key::Char('p') => Some(Message::Difference(true)),
+            nav::Key::Char('n') => Some(Message::Difference(false)),
             nav::Key::Char('j') => Some(Message::NextUnresolved),
             nav::Key::Char('e') => Some(Message::Edit),
+            nav::Key::Char('f') => Some(Message::EditFile),
+            nav::Key::Up
+            | nav::Key::Down
+            | nav::Key::PageUp
+            | nav::Key::PageDown
+            | nav::Key::Home
+            | nav::Key::End => Some(Message::Scroll(key)),
             _ => None,
         }
     }
 
     fn candidate(&self) -> Option<String> {
-        model::candidate(self.file.as_ref()?, &self.resolutions)
+        if let Some(edit) = &self.file_edit {
+            return Some(edit.text.clone());
+        }
+        model::draft(self.file.as_ref()?, &self.resolutions, false)
     }
 
     fn can_apply(&self) -> bool {
+        self.can_edit_file() && self.unresolved() == Some(0)
+    }
+
+    fn can_edit_file(&self) -> bool {
         !self.loading
             && !self.saving
-            && !self.resolved_on_disk
             && !self.changed
+            && !self.resolved_on_disk
             && self.error.is_none()
-            && self.edit.is_none()
+            && !self.editing()
             && !self.resolutions.is_empty()
-            && self.unresolved() == Some(0)
+    }
+
+    fn can_edit_block(&self) -> bool {
+        self.can_edit_file() && self.file_edit.is_none()
     }
 
     fn rebuild(&mut self) {
         if let Some(file) = &self.file {
-            self.layout = if self.preview {
-                Arc::new(Layout::result(file, &self.result))
-            } else {
-                file.comparison.clone()
-            };
+            let mut layout = file
+                .comparison
+                .with_results(&self.result, &self.resolutions);
+            if let Some(edit) = &self.file_edit {
+                layout = layout.with_file_edit(file, &self.result, &self.resolutions, &edit.text);
+            }
+            if self.edit.is_some() {
+                layout = if self.editing_file {
+                    layout.with_tail(self.edit_rows)
+                } else {
+                    layout.with_room(self.active, self.edit_rows)
+                };
+            }
+            self.layout = Arc::new(layout);
         }
     }
 
     fn record(&mut self, block: usize, choice: Option<Resolution>) {
-        if let Some(slot) = self.resolutions.get_mut(block)
-            && *slot != choice
+        if self
+            .resolutions
+            .get(block)
+            .is_some_and(|slot| *slot != choice)
         {
-            self.remaining += usize::from(choice.is_none());
-            self.remaining -= usize::from(slot.is_none());
-            self.history[block].push(slot.take());
-            *slot = choice;
-            self.refresh_result(block);
+            let previous = self.set(block, choice);
+            self.history.push((block, previous));
+            self.redo.clear();
         }
+    }
+
+    /// Puts `choice` in `block` and returns what it held.
+    fn set(&mut self, block: usize, choice: Option<Resolution>) -> Option<Resolution> {
+        let slot = &mut self.resolutions[block];
+        self.remaining += usize::from(choice.is_none());
+        self.remaining -= usize::from(slot.is_none());
+        let previous = std::mem::replace(slot, choice);
+        self.refresh_result(block);
+        previous
+    }
+
+    /// Takes back the last choice: in `block`, or anywhere. Returns the
+    /// block it changed.
+    fn undo(&mut self, block: Option<usize>) -> Option<usize> {
+        let at = match block {
+            Some(block) => self.history.iter().rposition(|(b, _)| *b == block)?,
+            None => self.history.len().checked_sub(1)?,
+        };
+        let (block, previous) = self.history.remove(at);
+        let current = self.set(block, previous);
+        self.redo.push((block, current));
+        Some(block)
+    }
+
+    fn redo(&mut self) -> Option<usize> {
+        let (block, next) = self.redo.pop()?;
+        let current = self.set(block, next);
+        self.history.push((block, current));
+        Some(block)
+    }
+
+    /// Whether `block` has a choice to take back.
+    fn has_history(&self, block: usize) -> bool {
+        self.history.iter().any(|(b, _)| *b == block)
+    }
+
+    /// Shows the block an undo or redo changed.
+    fn changed_block(&mut self, block: Option<usize>, t: &Tokens) -> Task<Message> {
+        let Some(block) = block else {
+            return Task::none();
+        };
+        self.active = block;
+        self.difference = None;
+        self.focused_row = None;
+        Task::batch([self.reveal(t), self.color_result()])
     }
 
     fn refresh_result(&mut self, block: usize) {
@@ -323,13 +494,134 @@ impl State {
                 .max()
                 .unwrap_or(0),
         );
-        if self.preview {
-            self.rebuild();
+        self.rebuild();
+    }
+
+    /// Puts `edit` in place of the result, keeping the one it replaces for
+    /// undo.
+    fn replace_file_edit(&mut self, edit: Option<FileEdit>) {
+        let previous = std::mem::replace(&mut self.file_edit, edit);
+        self.file_edits.push(previous);
+        self.rebuild();
+    }
+
+    /// The side whose whole file the result shows, before it is taken.
+    fn taking(&self) -> Option<Side> {
+        self.file_edit.as_ref().and_then(|edit| edit.take)
+    }
+
+    /// Opens the editor on `text`, over the active block or (`file`) the
+    /// whole result, with the rows it needs.
+    fn open_editor(&mut self, text: &str, file: bool) {
+        let content = text_editor::Content::with_text(text);
+        self.edit_width = model::display_width(text.lines());
+        self.edit = Some(content);
+        self.editing_file = file;
+        self.edit_rows = self.editor_rows();
+        self.refresh_error = None;
+        self.rebuild();
+    }
+
+    /// Rows the open editor needs: its lines and one spare to type into.
+    fn editor_rows(&self) -> usize {
+        let lines = self
+            .edit
+            .as_ref()
+            .map_or(0, text_editor::Content::line_count)
+            + 1;
+        if self.editing_file {
+            lines
+        } else {
+            lines.max(EDITOR_ROWS)
         }
     }
 
+    /// First row of the comparison the editor covers.
+    fn editor_top(&self) -> usize {
+        if self.editing_file {
+            0
+        } else {
+            self.layout
+                .blocks
+                .get(self.active)
+                .map_or(0, |rows| rows.start)
+        }
+    }
+
+    /// Width of the result column, where the editor lies.
+    fn editor_view_width(&self) -> f32 {
+        let columns = view::PORTIONS.map(|portion| crate::widgets::shift::Column {
+            portion,
+            fixed: 0.0,
+            content: 0.0,
+            offset: 0.0,
+        });
+        crate::widgets::shift::column_spans(&columns, self.view_width, 1.0)[1].1
+    }
+
+    /// Width the editor is laid out at: its widest line.
+    fn editor_content_width(&self, t: &Tokens) -> f32 {
+        t.cols(self.edit_width + 4)
+    }
+
+    /// Scrolls the comparison and pans the result column so the editor's
+    /// cursor stays in view.
+    fn follow_cursor(&mut self, t: &Tokens) -> Task<Message> {
+        let Some(edit) = &self.edit else {
+            return Task::none();
+        };
+        let cursor = edit.cursor().position;
+        let line = edit
+            .line(cursor.line)
+            .map(|line| line.text.into_owned())
+            .unwrap_or_default();
+        let prefix = if line.is_char_boundary(cursor.column.min(line.len())) {
+            &line[..cursor.column.min(line.len())]
+        } else {
+            &line
+        };
+        let x = t.cols(crate::widgets::virtual_list::columns(
+            &crate::widgets::format::code_line(prefix),
+        ));
+        let mut tasks = Vec::new();
+        let rh = view::row_height(t);
+        #[allow(clippy::cast_precision_loss)]
+        let y = (self.editor_top() + cursor.line) as f32 * rh;
+        if self.scroll.height > 0.0 {
+            let offset = self.scroll.offset;
+            let next = if y < offset {
+                y
+            } else if y + rh > offset + self.scroll.height {
+                y + rh - self.scroll.height
+            } else {
+                offset
+            };
+            if (next - offset).abs() > 0.5 {
+                self.scroll.offset = next;
+                tasks.push(self.scroll_lists(next));
+            }
+        }
+        let width = self.editor_view_width();
+        if width > 0.0 {
+            let margin = t.cols(4).min(width / 3.0);
+            let pan = self.pan[1];
+            let next = if x < pan + margin {
+                (x - margin).max(0.0)
+            } else if x > pan + width - margin {
+                x - width + margin
+            } else {
+                pan
+            };
+            if (next - pan).abs() > 0.5 {
+                self.pan[1] = next;
+                tasks.push(self.sync_rail(1));
+            }
+        }
+        Task::batch(tasks)
+    }
+
     fn color_result(&self) -> Task<Message> {
-        let Some(file) = self.file.clone().filter(|_| self.preview) else {
+        let Some(file) = self.file.clone() else {
             return Task::none();
         };
         let layout = self.layout.clone();
@@ -341,14 +633,8 @@ impl State {
                     let lines: Vec<_> = layout
                         .rows
                         .iter()
-                        .filter_map(|row| match row {
-                            model::Row::Common { segment, line } => {
-                                Some(file.common[*segment][*line].as_str())
-                            }
-                            model::Row::Result { block, line } => {
-                                Some(result[*block][*line].as_str())
-                            }
-                            _ => None,
+                        .filter_map(|row| {
+                            row.result().map(|line| line.text(&layout, &file, &result))
                         })
                         .collect();
                     let _ = layout
@@ -383,23 +669,19 @@ impl State {
     }
 
     fn edit_line(&self, row: usize) -> Option<usize> {
-        match self.layout.rows.get(row)? {
-            model::Row::Result { block, line } if *block == self.active => Some(*line),
-            model::Row::Source(pair) => {
-                let side = usize::from(matches!(
-                    self.resolutions.get(self.active)?,
-                    Some(Resolution::Side(Choice::Theirs))
-                ));
-                let region = self.file.as_ref()?.sources[side].regions.get(self.active)?;
-                let line = [pair.ours, pair.theirs][side]?;
-                region.contains(&line).then(|| line - region.start)
-            }
-            _ => None,
+        if let Some(model::ResultLine::Block { block, line }) = self.layout.rows.get(row)?.result()
+            && block == self.active
+        {
+            return Some(line);
         }
+        let sources = self.layout.rows.get(row)?.sources;
+        let region = self.file.as_ref()?.sources[0].regions.get(self.active)?;
+        let line = sources.ours?;
+        region.contains(&line).then(|| line - region.start)
     }
 
     pub fn reveal(&mut self, t: &Tokens) -> Task<Message> {
-        if let Some(row) = self.layout.headings.get(self.active).copied() {
+        if let Some(row) = self.layout.blocks.get(self.active).map(|r| r.start) {
             self.jump(row, t)
         } else {
             self.scroll.offset = 0.0;
@@ -419,12 +701,8 @@ impl State {
     pub fn update(&mut self, m: Message, t: &Tokens) -> (Task<Message>, Option<Output>) {
         let previous_layout = self.layout.clone();
         let output = match m {
-            Message::EditBlock(block) | Message::UndoBlock(block) | Message::Options(block)
-                if block < self.resolutions.len()
-                    && self.edit.is_none()
-                    && !self.saving
-                    && !self.changed
-                    && !self.resolved_on_disk =>
+            Message::EditBlock(block) | Message::Options(block)
+                if block < self.resolutions.len() && self.can_edit_block() =>
             {
                 let toggle = self.active != block || !self.block_actions;
                 self.active = block;
@@ -432,25 +710,13 @@ impl State {
                 self.focused_row = None;
                 match m {
                     Message::EditBlock(_) => return self.update(Message::Edit, t),
-                    Message::UndoBlock(_) => return self.update(Message::Undo, t),
                     _ => {
                         self.block_actions = toggle;
                         None
                     }
                 }
             }
-            Message::Preview(preview) if self.edit.is_none() && self.preview != preview => {
-                self.preview = preview;
-                self.difference = None;
-                self.rebuild();
-                return (Task::batch([self.reveal(t), self.color_result()]), None);
-            }
-            Message::Choose(block, choice)
-                if !self.resolved_on_disk
-                    && !self.changed
-                    && self.edit.is_none()
-                    && !self.saving =>
-            {
+            Message::Choose(block, choice) if self.can_edit_block() => {
                 if block >= self.resolutions.len() {
                     return (Task::none(), None);
                 }
@@ -467,31 +733,87 @@ impl State {
                     None
                 }
             }
-            Message::ReplaceChoice(block, choice)
-                if !self.resolved_on_disk
-                    && !self.changed
-                    && self.edit.is_none()
-                    && !self.saving =>
-            {
+            Message::ReplaceChoice(block, choice) if self.can_edit_block() => {
                 self.record(block, Some(Resolution::Side(choice)));
                 None
             }
-            Message::Undo if self.edit.is_none() && !self.saving => {
-                if let Some(previous) = self.history.get_mut(self.active).and_then(Vec::pop) {
-                    let slot = &mut self.resolutions[self.active];
-                    self.remaining += usize::from(previous.is_none());
-                    self.remaining -= usize::from(slot.is_none());
-                    *slot = previous;
-                    self.refresh_result(self.active);
+            Message::Undo if self.can_edit_block() => {
+                let _ = self.undo(Some(self.active));
+                None
+            }
+            // An edit of the whole result is the last thing done: it goes first.
+            Message::UndoLast if self.file_edit.is_some() => {
+                return self.update(Message::UndoFileEdit, t);
+            }
+            Message::UndoLast if self.can_edit_block() => {
+                let block = self.undo(None);
+                return (self.changed_block(block, t), None);
+            }
+            Message::Redo if self.can_edit_block() => {
+                let block = self.redo();
+                return (self.changed_block(block, t), None);
+            }
+            Message::Apply if self.can_apply() => {
+                if let Some(side) = self.file_edit.as_ref().and_then(|edit| edit.take) {
+                    Some(Output::Take(self.path.clone(), side))
+                } else {
+                    self.file
+                        .as_ref()
+                        .zip(self.candidate())
+                        .map(|(file, text)| {
+                            Output::Apply(self.path.clone(), file.original.clone(), text)
+                        })
+                }
+            }
+            Message::AcceptSide(side) if self.can_edit_file() => {
+                let slot = if side == Side::Ours { 1 } else { 2 };
+                let text = self
+                    .file
+                    .as_ref()
+                    .and_then(|file| file.original.sources[slot].clone());
+                let Some(text) = text else {
+                    // Nothing to show (a deletion): take it as it is.
+                    return (
+                        Task::none(),
+                        Some(Output::TakeFile(self.path.clone(), side)),
+                    );
+                };
+                if self
+                    .file_edit
+                    .as_ref()
+                    .is_some_and(|edit| edit.take == Some(side))
+                {
+                    return (Task::none(), None);
+                }
+                self.replace_file_edit(Some(FileEdit {
+                    width: model::display_width(text.lines()),
+                    text,
+                    take: Some(side),
+                }));
+                return (Task::batch([self.reveal(t), self.color_result()]), None);
+            }
+            Message::EditFile if self.can_edit_file() => {
+                let draft = self
+                    .file_edit
+                    .as_ref()
+                    .map(|edit| edit.text.clone())
+                    .or_else(|| model::draft(self.file.as_ref()?, &self.resolutions, true));
+                if let Some(text) = draft {
+                    self.open_editor(&text, true);
+                    self.show_base = false;
+                    return (
+                        Task::batch([iced::widget::operation::focus(EDITOR), self.color_result()]),
+                        None,
+                    );
                 }
                 None
             }
-            Message::Apply if self.can_apply() => self
-                .file
-                .as_ref()
-                .zip(self.candidate())
-                .map(|(file, text)| Output::Apply(self.path.clone(), file.original.clone(), text)),
-            Message::Edit if !self.resolved_on_disk && !self.changed && !self.saving => {
+            Message::UndoFileEdit if self.can_edit_file() && self.file_edit.is_some() => {
+                self.file_edit = self.file_edits.pop().flatten();
+                self.rebuild();
+                None
+            }
+            Message::Edit if self.can_edit_block() => {
                 if let Some(file) = &self.file
                     && let Some(block) = file.block(self.active)
                 {
@@ -499,34 +821,100 @@ impl State {
                         .as_ref()
                         .and_then(|choice| file.resolved_text(self.active, choice))
                         .unwrap_or_else(|| block.ours.clone());
-                    self.edit = Some(text_editor::Content::with_text(&text));
-                    self.refresh_error = None;
-                    let mut tasks = vec![iced::widget::operation::focus(EDITOR)];
-                    if let Some(row) = self.focused_row {
-                        tasks.push(self.jump(row, t));
-                    }
-                    return (Task::batch(tasks), None);
+                    self.open_editor(&text, false);
+                    let scroll = if let Some(row) = self.focused_row {
+                        self.jump(row, t)
+                    } else {
+                        self.reveal(t)
+                    };
+                    return (
+                        Task::batch([
+                            iced::widget::operation::focus(EDITOR),
+                            scroll,
+                            self.color_result(),
+                        ]),
+                        None,
+                    );
                 }
                 None
             }
             Message::EditAction(action) => {
-                if let Some(edit) = &mut self.edit {
-                    edit.perform(action);
+                let Some(edit) = &mut self.edit else {
+                    return (Task::none(), None);
+                };
+                edit.perform(action);
+                let cursor = edit.cursor().position;
+                let width = edit
+                    .line(cursor.line)
+                    .map_or(0, |line| model::display_width(std::iter::once(&*line.text)));
+                let rows = self.editor_rows();
+                self.edit_width = self.edit_width.max(width);
+                if rows != self.edit_rows {
+                    self.edit_rows = rows;
+                    self.rebuild();
                 }
-                None
+                // Falls through so a new layout gets its highlighting.
+                let follow = self.follow_cursor(t);
+                let color = if Arc::ptr_eq(&previous_layout, &self.layout) {
+                    Task::none()
+                } else {
+                    self.color_result()
+                };
+                return (Task::batch([follow, color]), None);
             }
-            Message::AcceptEdit if !self.saving => {
+            Message::EditorWheel(delta) => {
+                let (dx, dy) = crate::widgets::shift::pixels(delta);
+                if dx.abs() > dy.abs() {
+                    let width = self.editor_view_width();
+                    let max = (self.editor_content_width(t) - width).max(0.0);
+                    self.pan[1] = (self.pan[1] - dx).clamp(0.0, max);
+                    return (self.sync_rail(1), None);
+                }
+                let offset = self.scroll.offset - dy;
+                let offset = if self.scroll.content > 0.0 {
+                    offset.clamp(0.0, (self.scroll.content - self.scroll.height).max(0.0))
+                } else {
+                    offset.max(0.0)
+                };
+                self.scroll.offset = offset;
+                return (self.scroll_lists(offset), None);
+            }
+            Message::AcceptEdit if !self.saving && !self.changed && !self.resolved_on_disk => {
                 if let Some(edit) = self.edit.take() {
                     let mut text = edit.text();
+                    if self.editing_file
+                        && (text.len() > gf_git::FILE_PREVIEW_LIMIT
+                            || text.lines().take(model::MAX_LINES + 1).count() > model::MAX_LINES)
+                    {
+                        self.edit = Some(edit);
+                        self.refresh_error =
+                            Some("the edited result is too large to preview".into());
+                        return (Task::none(), None);
+                    }
                     if self.file.as_ref().is_some_and(|file| {
                         conflict::has_markers(&text, file.original.marker_width)
                     }) {
                         self.edit = Some(edit);
-                        self.refresh_error =
-                            Some("remove the remaining conflict markers from this block".into());
+                        self.refresh_error = Some(if self.editing_file {
+                            "remove the remaining conflict markers from the result".into()
+                        } else {
+                            "remove the remaining conflict markers from this block".into()
+                        });
                         return (Task::none(), None);
                     }
                     self.refresh_error = None;
+                    if self.editing_file {
+                        self.editing_file = false;
+                        self.replace_file_edit(Some(FileEdit {
+                            width: model::display_width(text.lines()),
+                            text,
+                            take: None,
+                        }));
+                        return (
+                            Task::batch([self.restore_scroll(), self.color_result()]),
+                            None,
+                        );
+                    }
                     // A manually edited block must not consume the next
                     // unchanged line. Preserve the user's empty deletion.
                     let followed = self
@@ -543,12 +931,27 @@ impl State {
                         text.push_str(if crlf { "\r\n" } else { "\n" });
                     }
                     self.record(self.active, Some(Resolution::Edited(text)));
+                    self.rebuild();
+                    return (
+                        Task::batch([self.restore_scroll(), self.color_result()]),
+                        None,
+                    );
                 }
                 None
             }
             Message::CancelEdit => {
+                let open = self.edit.is_some();
                 self.edit = None;
-                None
+                self.editing_file = false;
+                self.refresh_error = None;
+                if open {
+                    self.rebuild();
+                    return (
+                        Task::batch([self.restore_scroll(), self.color_result()]),
+                        None,
+                    );
+                }
+                return (self.restore_scroll(), None);
             }
             Message::SelectBlock(block) => return (self.select(block, t), None),
             Message::Difference(back) => {
@@ -574,6 +977,9 @@ impl State {
                 None
             }
             Message::NextUnresolved if self.edit.is_none() => {
+                if self.file_edit.is_some() {
+                    return (Task::none(), Some(Output::NextFile));
+                }
                 let next = self
                     .resolutions
                     .iter()
@@ -586,16 +992,40 @@ impl State {
                 }
                 Some(Output::NextFile)
             }
-            Message::Scrolled(side, pos) => {
-                let moved = (self.scroll.offset - pos.offset).abs() > 0.5;
+            Message::Scrolled(pos, width) => {
                 self.scroll = pos;
-                if moved && !self.preview {
-                    return (
-                        nav::scroll_y(if side == 0 { RIGHT_LIST } else { LIST }, pos.offset),
-                        None,
-                    );
-                }
+                self.view_width = width;
                 None
+            }
+            Message::Pan(column, x) if column < 3 => {
+                self.pan[column] = x;
+                return (self.sync_rail(column), None);
+            }
+            Message::RailScrolled(column, x) if column < 3 => {
+                self.pan[column] = x;
+                None
+            }
+            Message::Scroll(key) => {
+                let row = view::row_height(t);
+                let page = (self.scroll.height - row * 2.0).max(row);
+                let end = (self.scroll.content - self.scroll.height).max(0.0);
+                let offset = match key {
+                    nav::Key::Up => self.scroll.offset - row * 3.0,
+                    nav::Key::Down => self.scroll.offset + row * 3.0,
+                    nav::Key::PageUp => self.scroll.offset - page,
+                    nav::Key::PageDown => self.scroll.offset + page,
+                    nav::Key::Home => 0.0,
+                    nav::Key::End => end,
+                    _ => self.scroll.offset,
+                };
+                // Before the first scroll the list's size is unknown.
+                let offset = if self.scroll.content > 0.0 {
+                    offset.clamp(0.0, end)
+                } else {
+                    offset.max(0.0)
+                };
+                self.scroll.offset = offset;
+                return (self.scroll_lists(offset), None);
             }
             Message::BaseScrolled(pos) => {
                 self.base_scroll = pos;
@@ -607,10 +1037,6 @@ impl State {
             }
             Message::ToggleFiles => {
                 self.show_files = !self.show_files;
-                None
-            }
-            Message::ToggleFileActions => {
-                self.file_actions = !self.file_actions;
                 None
             }
             Message::ToggleBase => {
@@ -627,6 +1053,7 @@ impl State {
             Message::MarkResolved if !self.saving && !self.changed => {
                 Some(Output::MarkResolved(self.path.clone()))
             }
+            Message::Continue if self.resolved_on_disk && !self.saving => Some(Output::Continue),
             Message::Close => Some(Output::Close),
             _ => None,
         };

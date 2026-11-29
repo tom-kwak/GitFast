@@ -80,15 +80,39 @@ pub fn virtual_list<'a, M: 'a>(
     render: impl Fn(usize) -> Element<'a, M> + 'a,
     on_scroll: impl Fn(ScrollPos) -> M + Clone + 'a,
 ) -> Element<'a, M> {
+    virtual_list_with_rail(
+        id,
+        total,
+        row_height,
+        content_width,
+        pos,
+        render,
+        on_scroll,
+        scrollable::Scrollbar::new().width(6).scroller_width(6),
+    )
+}
+
+/// Allows code comparisons to use a wider horizontal scroll handle.
+#[allow(clippy::too_many_arguments)]
+pub fn virtual_list_with_rail<'a, M: 'a>(
+    id: &'static str,
+    total: usize,
+    row_height: f32,
+    content_width: f32,
+    pos: ScrollPos,
+    render: impl Fn(usize) -> Element<'a, M> + 'a,
+    on_scroll: impl Fn(ScrollPos) -> M + Clone + 'a,
+    horizontal: scrollable::Scrollbar,
+) -> Element<'a, M> {
     responsive(move |size| {
         let width = content_width.max(size.width - SCROLLBAR);
-        let col = virtual_rows(total, row_height, width, pos, &render);
+        let col = virtual_rows(total, row_height, Length::Fixed(width), pos, &render);
         let on_scroll = on_scroll.clone();
         scrollable(col)
             .id(id)
             .direction(scrollable::Direction::Both {
                 vertical: scrollable::Scrollbar::new().width(6).scroller_width(6),
-                horizontal: scrollable::Scrollbar::new().width(6).scroller_width(6),
+                horizontal,
             })
             .on_scroll(move |v| on_scroll(ScrollPos::from_viewport(v)))
             .width(Length::Fill)
@@ -109,13 +133,41 @@ pub fn virtual_gutter<'a, M: 'a>(
     render: impl Fn(usize) -> Element<'a, M>,
     on_scroll: impl Fn(ScrollPos) -> M + 'a,
 ) -> Element<'a, M> {
-    scrollable(virtual_rows(total, row_height, width, pos, render))
+    scrollable(virtual_rows(
+        total,
+        row_height,
+        Length::Fixed(width),
+        pos,
+        render,
+    ))
+    .id(id)
+    .direction(scrollable::Direction::Vertical(
+        scrollable::Scrollbar::hidden(),
+    ))
+    .on_scroll(move |v| on_scroll(ScrollPos::from_viewport(v)))
+    .width(Length::Fixed(width))
+    .height(Length::Fill)
+    .into()
+}
+
+/// A vertical-only list whose rows fill the width. `on_scroll` also gets
+/// the list's width. Rows that pan sideways
+/// do it themselves (see [`crate::widgets::shift`]), so several columns can
+/// share this one vertical scroll.
+pub fn virtual_column<'a, M: 'a>(
+    id: &'static str,
+    total: usize,
+    row_height: f32,
+    pos: ScrollPos,
+    render: impl Fn(usize) -> Element<'a, M>,
+    on_scroll: impl Fn(ScrollPos, f32) -> M + 'a,
+    vertical: scrollable::Scrollbar,
+) -> Element<'a, M> {
+    scrollable(virtual_rows(total, row_height, Length::Fill, pos, render))
         .id(id)
-        .direction(scrollable::Direction::Vertical(
-            scrollable::Scrollbar::hidden(),
-        ))
-        .on_scroll(move |v| on_scroll(ScrollPos::from_viewport(v)))
-        .width(Length::Fixed(width))
+        .direction(scrollable::Direction::Vertical(vertical))
+        .on_scroll(move |v| on_scroll(ScrollPos::from_viewport(v), v.bounds().width))
+        .width(Length::Fill)
         .height(Length::Fill)
         .into()
 }
@@ -123,7 +175,7 @@ pub fn virtual_gutter<'a, M: 'a>(
 fn virtual_rows<'a, M: 'a>(
     total: usize,
     row_height: f32,
-    width: f32,
+    width: Length,
     pos: ScrollPos,
     render: impl Fn(usize) -> Element<'a, M>,
 ) -> Element<'a, M> {
@@ -136,14 +188,14 @@ fn virtual_rows<'a, M: 'a>(
         children.push(
             container(render(i))
                 .height(Length::Fixed(row_height))
-                .width(Length::Fixed(width))
+                .width(width)
                 .clip(true)
                 .into(),
         );
     }
     children.push(space().height(Length::Fixed(px(total - range.end))).into());
     // Column::push skips zero-height spacers, but their slots are fixed.
-    let column = Column::from_vec(children).width(Length::Fixed(width));
+    let column = Column::from_vec(children).width(width);
     Element::new(VisibleRows { range, column })
 }
 

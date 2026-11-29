@@ -11,6 +11,7 @@ pub mod memo;
 pub mod pointer;
 pub mod reorder;
 pub mod selectable_line;
+pub mod shift;
 pub mod splitter;
 pub mod virtual_list;
 
