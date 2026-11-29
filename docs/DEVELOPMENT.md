@@ -68,6 +68,7 @@ src/
 ├─ feature.rs        Feature trait, Update<M, O>, Cx   ← 피처 계약
 ├─ nav.rs            키보드 패널 이동(Pane, Nav, step/reveal)
 ├─ repo_tab.rs       저장소 탭별 상태(RepoTab, Snapshot)
+├─ paged.rs          페이지 단위로 늘어나는 공유 목록(Paged: 히스토리 커밋·그래프 행)
 ├─ undo.rs           undo/redo 기록(Step, History — git dir의 gf/undo.json에 저장)
 ├─ git_actions.rs    git 실행 헬퍼
 ├─ badges.rs         커밋별 브랜치·태그 배지(로드할 때 한 번 계산)
@@ -279,6 +280,7 @@ gf는 성능이 가장 중요합니다. 새 코드는 아래 규칙을 지킵니
    - 목록 전체를 훑는 계산은 로드할 때 백그라운드에서 끝내 데이터에 담습니다. 예: `Snapshot.badges`, `LoadedDiff::new`(줄 너비·하이라이트).
    - 그럴 수 없으면 `widgets::memo::Memo`에 담습니다.
    - 긴 목록은 `virtual_list`로 그립니다.
+   - 페이지로 늘어나는 목록은 `Vec`에 이어 붙여 복사하지 않고 `paged::Paged`에 페이지를 덧붙입니다. 히스토리를 8만 커밋까지 스크롤할 때 페이지마다 전체를 복사했더니, macOS 할당자가 버린 큰 블록을 쥐고 있어 실제 메모리(phys_footprint)가 905MB까지 올랐습니다(지금 193MB).
    - 크기에 끝이 없는 출력은 상한을 둡니다. 예: diff는 `gf_git::DIFF_LIMIT`(32 MiB)를 넘으면 읽지 않고(`RunOptions::max_stdout`), 2만 줄이나 1 MiB를 넘는 파일은 ⏎를 누를 때까지 그리지 않습니다(`diff_view`의 `LARGE_DIFF_*`).
 4. **canvas는 캐시합니다.** `canvas::Cache`를 쓰고, 내용으로 키를 잡습니다. virtual list는 스크롤할 때 위젯을 다른 행에 재사용하므로 위젯 기준 키는 틀립니다. 예: `widgets/graph_canvas.rs`의 `RowCache`.
 5. **UI 스레드에서 git·큰 파일 I/O를 하지 않습니다.**
@@ -286,12 +288,12 @@ gf는 성능이 가장 중요합니다. 새 코드는 아래 규칙을 지킵니
    - 파일을 훑는 작업은 `tokio::task::spawn_blocking`으로 합니다.
 6. **git 프로세스 수를 줄입니다.**
    - 빠르고 결과가 같으면 gix를 씁니다([GIX_MIGRATION.md](GIX_MIGRATION.md)).
-   - 독립된 읽기는 `tokio::join!` / `join_all`로 동시에 실행합니다.
+   - 독립된 읽기는 `tokio::join!` / `join_all`로 동시에 실행합니다. 다른 읽기의 결과가 필요한 읽기는 기다리는 단계를 최소로 나눕니다. 예: `Snapshot::load`는 submodule을 나머지와 나란히 읽고, 나머지는 서로 독립인 읽기 → HEAD·refs에 의존하는 읽기(미푸시 커밋, 히스토리, untracked 줄 수) 두 라운드로 읽습니다. git.git에서 탭 열기가 138→62ms, 작업 후 새로고침이 90→58ms가 됐습니다.
    - 반복 이벤트(감시기)마다 프로세스를 띄우지 않습니다.
 7. **측정합니다.**
    - 로드 시간은 `RUST_LOG=gf=debug`의 `snapshot loaded` 줄에서 봅니다.
    - gix와 CLI 비교는 `tests/gix_bench.rs`로 합니다.
-   - 메모리(탭 여러 개, 큰 diff, 깊은 히스토리)는 [tools/mem-bench](../tools/mem-bench/README.md)로 잽니다.
+   - 메모리(탭 여러 개, 큰 diff, 깊은 히스토리)는 [tools/mem-bench](../tools/mem-bench/README.md)로 잽니다. macOS에서는 `rss`·`heap` 외에 `footprint -p <pid>`의 phys_footprint도 봅니다. 할당자가 반납하지 않은 블록은 힙에는 안 잡히고 여기에만 보입니다.
    - 다른 Git GUI(GitHub Desktop 등)와의 메모리 비교는 [tools/gui-bench](../tools/gui-bench/README.md)로 잽니다(macOS, 사람이 직접 조작).
    - 최적화는 결과가 같다는 테스트와 함께 넣습니다.
 

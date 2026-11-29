@@ -12,6 +12,7 @@ mod highlight;
 mod hosting;
 mod logging;
 mod nav;
+mod paged;
 mod platform;
 mod repo_tab;
 mod theme;

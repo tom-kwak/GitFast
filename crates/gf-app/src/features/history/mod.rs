@@ -28,6 +28,7 @@ use crate::badges::{self, Badge};
 use crate::feature::{Cx, Feature, Update};
 use crate::features::context_menu::{Entry, Menu};
 use crate::nav::{self, Key, Moved, Nav};
+use crate::paged::Paged;
 use crate::repo_tab::{HISTORY_PAGE, History, Snapshot};
 use crate::theme::{Tokens, style};
 use crate::widgets::graph_canvas;
@@ -313,7 +314,7 @@ impl State {
         self.nav_in(nav, commits, row_height(t))
     }
 
-    fn nav_in(&self, nav: Nav, commits: &[Commit], h: f32) -> Option<Moved<Message>> {
+    fn nav_in(&self, nav: Nav, commits: &Paged<Commit>, h: f32) -> Option<Moved<Message>> {
         if nav.key == Key::Char('.') {
             return Some(Moved::message(Message::OpenActions));
         }
@@ -341,7 +342,7 @@ impl State {
     }
 
     /// Selected commits in list order (newest first), from `commits`.
-    fn marked_commits(&self, commits: &[Commit]) -> Vec<Commit> {
+    fn marked_commits(&self, commits: &Paged<Commit>) -> Vec<Commit> {
         commits
             .iter()
             .filter(|c| self.marked.contains(&c.id))
@@ -372,9 +373,10 @@ impl State {
             (None, _) => Some(s.history.clone()),
             (Some(_), d) => d.clone(),
         });
-        let (commits, more): (&[Commit], bool) = match &shown {
+        let empty = Paged::default();
+        let (commits, more): (&Paged<Commit>, bool) = match &shown {
             Some(h) => (&h.commits, h.more),
-            None => (&[], false),
+            None => (&empty, false),
         };
         // Reaching the end (by scrolling or by moving onto the last row)
         // loads the next page.
@@ -400,7 +402,11 @@ impl State {
     }
 
     /// `update_with` for a given list of the commits shown (newest first).
-    fn update_list(&mut self, message: Message, commits: &[Commit]) -> Update<Message, Output> {
+    fn update_list(
+        &mut self,
+        message: Message,
+        commits: &Paged<Commit>,
+    ) -> Update<Message, Output> {
         let index = |id: &Oid| commits.iter().position(|c| &c.id == id);
         let after = |state: &mut Self| -> Update<Message, Output> {
             match state.marked.len() {
@@ -422,7 +428,12 @@ impl State {
                     return self.update(Message::Select(oid));
                 };
                 let (lo, hi) = (anchor.min(to), anchor.max(to));
-                self.marked = commits[lo..=hi].iter().map(|c| c.id.clone()).collect();
+                self.marked = commits
+                    .iter()
+                    .skip(lo)
+                    .take(hi - lo + 1)
+                    .map(|c| c.id.clone())
+                    .collect();
                 after(self)
             }
             Message::ToggleMark(oid) => {
@@ -1606,7 +1617,7 @@ mod tests {
 
     #[test]
     fn shift_click_selects_a_range_in_list_order() {
-        let list = commits(6);
+        let list: Paged<Commit> = commits(6).into();
         let mut s = State::default();
         let _ = s.update_list(Message::Select(list[4].id.clone()), &list);
         let out = s
@@ -1626,7 +1637,7 @@ mod tests {
 
     #[test]
     fn command_click_toggles_and_batches_newest_first() {
-        let list = commits(5);
+        let list: Paged<Commit> = commits(5).into();
         let mut s = State::default();
         let _ = s.update_list(Message::Select(list[3].id.clone()), &list);
         let _ = s.update_list(Message::ToggleMark(list[0].id.clone()), &list);
@@ -1661,7 +1672,7 @@ mod tests {
 
     #[test]
     fn right_click_selects_and_opens_the_right_menu() {
-        let list = commits(4);
+        let list: Paged<Commit> = commits(4).into();
         let mut s = State::default();
         // Unselected row: selects it, shows it, single-commit menu.
         let (show, title) = menu_title(
@@ -1707,7 +1718,7 @@ mod tests {
 
     #[test]
     fn arrows_move_and_shift_arrows_extend_from_the_cursor() {
-        let list = commits(5);
+        let list: Paged<Commit> = commits(5).into();
         let mut s = State::default();
         let key = |k| Nav::plain(k);
         let msg = |s: &State, n: Nav| s.nav_in(n, &list, 10.0).and_then(|m| m.message);

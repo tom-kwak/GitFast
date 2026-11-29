@@ -324,7 +324,7 @@ mod tests {
         assert!(commits.iter().all(|c| c.id != target));
 
         let mut prefixes: std::collections::BTreeMap<&str, Vec<Oid>> = Default::default();
-        for commit in commits {
+        for commit in commits.iter() {
             prefixes
                 .entry(&commit.id.as_str()[..4])
                 .or_default()
