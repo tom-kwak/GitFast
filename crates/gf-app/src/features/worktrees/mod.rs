@@ -692,11 +692,10 @@ impl State {
             "the folder in your editor (:editor)",
             Action::Editor,
         );
-        let terminal = format!("open in {}", crate::platform::TERMINAL);
         add(
             't',
-            &terminal,
-            "a shell in this folder (:terminal)",
+            "open in gf terminal",
+            "the shell in this worktree’s gf tab",
             Action::Terminal,
         );
         let reveal = format!("reveal in {}", crate::platform::FILE_MANAGER);

@@ -55,6 +55,8 @@ pub struct AppearanceSettings {
     /// Share of the HISTORY mode's height the commit list takes; the
     /// commit's changes get the rest. Dragged with the divider.
     pub history_share: f32,
+    /// Preferred terminal panel height in font-size units.
+    pub terminal_height: f32,
     /// Directory tree in the working tree's changes list.
     pub working_tree_dirs: bool,
     /// Directory tree in the history commit's file list.
@@ -83,6 +85,7 @@ impl Default for AppearanceSettings {
             list_cols: DEFAULT_LIST_COLS,
             refs_cols: DEFAULT_REFS_COLS,
             history_share: DEFAULT_HISTORY_SHARE,
+            terminal_height: 14.0,
             working_tree_dirs: false,
             history_file_dirs: true,
             worktrees_view: false,
@@ -141,9 +144,6 @@ pub struct WorktreeSettings {
     /// Command that opens a folder in the IDE (`code`, `cursor`, `idea`…);
     /// the folder is its last argument. `:editor <cmd>` changes it.
     pub editor: String,
-    /// Terminal application; `None` uses the system's own. `:terminal`
-    /// changes it.
-    pub terminal: Option<String>,
     /// Folder new worktrees go in; `None` puts them in
     /// `<repo>-worktrees/` beside the repository.
     pub root: Option<PathBuf>,
@@ -160,7 +160,6 @@ impl Default for WorktreeSettings {
     fn default() -> Self {
         Self {
             editor: "code".into(),
-            terminal: None,
             root: None,
             poll_secs: 5,
             copy_included: true,
@@ -225,6 +224,17 @@ impl Settings {
 #[cfg(test)]
 mod tests {
     use super::*;
+
+    #[test]
+    fn legacy_terminal_app_is_ignored_and_other_worktree_settings_survive() {
+        let settings: Settings =
+            toml::from_str("[worktrees]\nterminal = 'iTerm'\neditor = 'cursor'\npoll_secs = 12")
+                .expect("older settings");
+        assert_eq!(settings.worktrees.editor, "cursor");
+        assert_eq!(settings.worktrees.poll_secs, 12);
+        let saved = toml::to_string(&settings).expect("save settings");
+        assert!(!saved.lines().any(|line| line.starts_with("terminal =")));
+    }
 
     #[test]
     fn missing_file_gives_defaults() {

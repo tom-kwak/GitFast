@@ -100,6 +100,7 @@ pub enum Shortcut {
     SelectTab(usize),
     FocusPrompt,
     ToggleLog,
+    ToggleTerminal,
     ToggleRefs,
     /// ⌘⇧B: REFS ⇄ WORKTREES in the refs panel.
     RefsMode,
@@ -203,6 +204,12 @@ pub struct PushTo {
     pub refspec: String,
 }
 
+#[derive(Debug, Clone, Copy, PartialEq, Eq)]
+pub enum OpenView {
+    Repository,
+    Terminal,
+}
+
 #[derive(Debug, Clone)]
 pub enum Message {
     Tabs(tabs::Message),
@@ -210,6 +217,9 @@ pub enum Message {
     Welcome(welcome::Message),
     Prompt(prompt::Message),
     Log(command_log::Message),
+    Terminal(iced_term::Event),
+    ReopenTerminal,
+    PaintTerminal,
     Sidebar(sidebar::Message),
     /// The worktrees view of the active tab (clicks, keys).
     Worktrees(worktrees::Message),
@@ -221,6 +231,11 @@ pub enum Message {
     WorktreePoll,
     /// The window gained (`true`) or lost focus.
     WindowFocus(bool),
+    WindowHeight(f32),
+    ResizeTerminalStart,
+    ResizeTerminal(f32),
+    ResizeTerminalDone,
+    ResizeTerminalReset,
     Changes(changes::Message),
     History(history::Message),
     LocalDiff(diff_view::Message),
@@ -266,7 +281,7 @@ pub enum Message {
     Modifiers(keyboard::Modifiers),
 
     Open(PathBuf),
-    Opened(PathBuf, Result<Box<Repository>, String>),
+    Opened(PathBuf, OpenView, Result<Box<Repository>, String>),
     Restored(Vec<Repository>, Option<usize>),
     /// Whether git starts (checked once at boot, off the UI thread).
     GitChecked(bool),
@@ -498,6 +513,8 @@ pub struct App {
     modifiers: keyboard::Modifiers,
     /// The gf window has focus: other trees are polled only then.
     window_focused: bool,
+    window_height: f32,
+    terminal_drag_start: Option<f32>,
     /// A merge to run once the tree it runs in is open in a tab (merging a
     /// worktree's branch into its base, from the worktrees view).
     integrate_after_open: Option<worktree_ops::IntegrateAfterOpen>,
@@ -599,6 +616,8 @@ impl App {
             git_missing: false,
             modifiers: keyboard::Modifiers::empty(),
             window_focused: true,
+            window_height: crate::platform::INITIAL_WINDOW_HEIGHT,
+            terminal_drag_start: None,
             integrate_after_open: None,
             clean_after_merge: None,
             opening: 0,
@@ -804,9 +823,27 @@ impl App {
                     None => task,
                 }
             }
+            Message::Terminal(iced_term::Event::BackendCall(id, cmd)) => {
+                if let Some(tab) = self
+                    .tabs
+                    .iter_mut()
+                    .find(|tab| tab.terminal.id() == Some(id))
+                {
+                    tab.terminal.update(cmd);
+                }
+                Task::none()
+            }
+            Message::PaintTerminal => {
+                if let Some(tab) = self.active_tab_mut() {
+                    tab.terminal.paint();
+                }
+                Task::none()
+            }
+            Message::ReopenTerminal => self.open_terminal(),
             Message::Log(m) => {
                 let Update { task, output } = self.log.update(m);
                 match output {
+                    Some(command_log::Output::Terminal) => self.open_terminal(),
                     Some(command_log::Output::Collapse) => self.on_shortcut(Shortcut::ToggleLog),
                     None => task.map(Message::Log),
                 }
@@ -1148,28 +1185,18 @@ impl App {
                 self.update(Message::Open(dir))
             }
 
-            Message::Open(path) => {
-                self.opening += 1;
-                let runner = self.runner.clone();
-                Task::perform(
-                    {
-                        let path = path.clone();
-                        async move {
-                            Repository::open(&path, runner)
-                                .await
-                                .map(Box::new)
-                                .map_err(|e| e.to_string())
-                        }
-                    },
-                    move |result| Message::Opened(path.clone(), result),
-                )
-            }
-            Message::Opened(path, result) => {
+            Message::Open(path) => self.open_repository(path, OpenView::Repository),
+            Message::Opened(path, view, result) => {
                 self.opening = self.opening.saturating_sub(1);
-                let after = self.integrate_after_open.take_if(|m| m.path == path);
+                let after = self
+                    .integrate_after_open
+                    .take_if(|m| view == OpenView::Repository && m.path == path);
                 match result {
                     Ok(repo) => {
                         let tab = self.add_tab(*repo);
+                        if view == OpenView::Terminal {
+                            return Task::batch([tab, self.open_terminal()]);
+                        }
                         match after {
                             Some(a) => Task::batch([tab, self.integrate_here(a.what)]),
                             None => tab,
@@ -1465,6 +1492,35 @@ impl App {
                 self.save_settings();
                 Task::none()
             }
+            Message::WindowHeight(height) => {
+                self.window_height = height;
+                Task::none()
+            }
+            Message::ResizeTerminalStart => {
+                self.terminal_drag_start =
+                    Some(self.terminal_height(self.settings.appearance.terminal_height));
+                Task::none()
+            }
+            Message::ResizeTerminal(dy) => {
+                if let Some(start) = self.terminal_drag_start {
+                    let size = self.tokens.font_size;
+                    self.settings.appearance.terminal_height =
+                        self.terminal_height((start - dy) / size) / size;
+                }
+                Task::none()
+            }
+            Message::ResizeTerminalDone => {
+                self.terminal_drag_start = None;
+                self.save_settings();
+                Task::none()
+            }
+            Message::ResizeTerminalReset => {
+                self.terminal_drag_start = None;
+                self.settings.appearance.terminal_height =
+                    gf_config::AppearanceSettings::default().terminal_height;
+                self.save_settings();
+                Task::none()
+            }
             Message::ResizeHistoryStart => {
                 self.history_drag_start = Some(self.settings.appearance.history_share);
                 Task::none()
@@ -1536,6 +1592,21 @@ impl App {
             Some(o) => Task::batch([task, self.on_diff(role, o)]),
             None => task,
         }
+    }
+
+    fn open_repository(&mut self, path: PathBuf, view: OpenView) -> Task<Message> {
+        self.opening += 1;
+        let runner = self.runner.clone();
+        Task::perform(
+            async move {
+                let result = Repository::open(&path, runner)
+                    .await
+                    .map(Box::new)
+                    .map_err(|e| e.to_string());
+                (path, result)
+            },
+            move |(path, result)| Message::Opened(path, view, result),
+        )
     }
 
     fn add_tab(&mut self, repo: Repository) -> Task<Message> {
@@ -1614,7 +1685,12 @@ impl App {
                 .map_or_else(Task::none, |conflict| {
                     conflict.restore_scroll().map(Message::Conflict)
                 });
-            return Task::batch([self.reveal_active_tab(), poll, scroll]);
+            return Task::batch([
+                self.reveal_active_tab(),
+                poll,
+                scroll,
+                self.tabs[i].terminal.focus(),
+            ]);
         }
         self.reveal_active_tab()
     }
@@ -1999,7 +2075,21 @@ impl App {
                 }
                 Task::none()
             }
+            Shortcut::ToggleTerminal if !self.terminal_accepts_input() => Task::none(),
+            Shortcut::ToggleTerminal => {
+                if self.active_tab().is_some_and(|tab| tab.terminal.visible) {
+                    self.focus_prompt()
+                } else {
+                    self.open_terminal()
+                }
+            }
             Shortcut::ToggleLog => {
+                if let Some(tab) = self.active_tab_mut().filter(|tab| tab.terminal.visible) {
+                    tab.terminal.visible = false;
+                    self.settings.appearance.show_command_log = true;
+                    self.save_settings();
+                    return self.focus_prompt();
+                }
                 self.settings.appearance.show_command_log =
                     !self.settings.appearance.show_command_log;
                 self.save_settings();
@@ -2067,6 +2157,35 @@ impl App {
     }
 
     // --------------------------------------------------------------- view
+
+    fn terminal_height(&self, units: f32) -> f32 {
+        // Keep the header and a few shell lines visible, and leave room above for git.
+        let size = self.tokens.font_size;
+        (units * size).max(6.0 * size).min(self.window_height * 0.7)
+    }
+
+    fn terminal_accepts_input(&self) -> bool {
+        self.dialog.is_none()
+            && self.menu.is_none()
+            && !self.settings_open
+            && self.code_dialog.is_none()
+            && self.picker.is_none()
+            && self.rebase_editor().is_none()
+            && self.switcher.is_none()
+            && self.tab_list.is_none()
+            && self.undo_list.is_none()
+            && !self
+                .active_tab()
+                .is_some_and(|t| t.history.file_search_is_open())
+    }
+
+    fn open_terminal(&mut self) -> Task<Message> {
+        let Some(tab) = self.tabs.get_mut(self.active) else {
+            return Task::none();
+        };
+        self.typing = false;
+        tab.terminal.open(tab.repo.cwd(), &self.tokens)
+    }
 
     pub fn view(&self) -> Element<'_, Message> {
         let t = &self.tokens;
@@ -2191,32 +2310,71 @@ impl App {
                 .padding(Padding::from([4, 4]))
                 .height(Length::Fill),
         );
-        if self.settings.appearance.show_command_log {
-            layout = layout.push(
-                container(self.log.view(cx).map(Message::Log))
-                    .padding(Padding::from([0, 4]))
-                    .height(Length::Fixed(t.font_size * 11.0)),
+        if let Some(tab) = tab.filter(|tab| tab.terminal.visible) {
+            let interactive = self.terminal_accepts_input();
+            let body: Element<'_, Message> = if let Some(view) = tab.terminal.view(interactive, t) {
+                iced::widget::keyed_column([(tab.terminal.id(), view.map(Message::Terminal))])
+                    .into()
+            } else {
+                row![
+                    widgets::dim(t, tab.terminal.status.as_deref().unwrap_or("Shell exited")),
+                    widgets::text_button(t, "Reopen", None, Some(Message::ReopenTerminal))
+                ]
+                .spacing(8)
+                .into()
+            };
+            let back = widgets::text_button(
+                t,
+                "Command Log",
+                Some(crate::platform::keys::TERMINAL),
+                Some(Message::Key(Shortcut::ToggleTerminal)),
+            );
+            let divider =
+                widgets::splitter::Splitter::new(Message::ResizeTerminal, t.border, t.accent())
+                    .horizontal()
+                    .on_press(Message::ResizeTerminalStart)
+                    .on_release(Message::ResizeTerminalDone)
+                    .on_reset(Message::ResizeTerminalReset);
+            layout = layout.push(divider).push(
+                container(widgets::panel_with_action(t, "TERMINAL".into(), back, body))
+                    .height(self.terminal_height(self.settings.appearance.terminal_height))
+                    .padding(Padding::from([0, 4])),
             );
         } else {
+            if self.settings.appearance.show_command_log {
+                layout = layout.push(
+                    container(self.log.view(cx).map(Message::Log))
+                        .padding(Padding::from([0, 4]))
+                        .height(Length::Fixed(t.font_size * 11.0)),
+                );
+            } else {
+                layout = layout.push(
+                    container(row![
+                        container(
+                            self.log
+                                .collapsed_view(t, Message::Key(Shortcut::ToggleLog))
+                        )
+                        .width(Length::Fill),
+                        widgets::text_button(
+                            t,
+                            "Terminal",
+                            Some(crate::platform::keys::TERMINAL),
+                            tab.map(|_| Message::Key(Shortcut::ToggleTerminal))
+                        )
+                    ])
+                    .padding(Padding::from([0, 4])),
+                );
+            }
             layout = layout.push(
-                container(
-                    self.log
-                        .collapsed_view(t, Message::Key(Shortcut::ToggleLog)),
-                )
-                .padding(Padding::from([0, 4])),
-            );
-        }
-        layout = layout
-            .push(
                 container(self.prompt.view(cx).map(Message::Prompt))
                     .padding(Padding::from([2, 10])),
-            )
-            .push(status_line::view(
-                t,
-                tab,
-                // A clone has its own line (its git counts as running too).
-                (self.shows_busy(checkout.is_some())
-                    && (self.cloning.is_none() || checkout.is_some()))
+            );
+        }
+        layout = layout.push(status_line::view(
+            t,
+            tab,
+            // A clone has its own line (its git counts as running too).
+            (self.shows_busy(checkout.is_some()) && (self.cloning.is_none() || checkout.is_some()))
                 .then_some((
                     spinner,
                     checkout.map(|c| {
@@ -2227,19 +2385,19 @@ impl App {
                             .unwrap_or(target)
                     }),
                 )),
-                self.cloning.as_ref().map(|c| status_line::Running {
-                    text: format!("{spinner} {}", c.status()),
-                    on_cancel: Message::CancelClone,
-                }),
-                self.flash.as_ref(),
-                tab.map(|tab| status_line::UndoBar {
-                    undo: tab.undo.next(false).map(|s| s.label.clone()),
-                    redo: tab.undo.next(true).map(|s| s.label.clone()),
-                    on_undo: Message::Undo,
-                    on_redo: Message::Redo,
-                    on_list: Message::UndoList(crate::features::undo_list::Message::Toggle),
-                }),
-            ));
+            self.cloning.as_ref().map(|c| status_line::Running {
+                text: format!("{spinner} {}", c.status()),
+                on_cancel: Message::CancelClone,
+            }),
+            self.flash.as_ref(),
+            tab.map(|tab| status_line::UndoBar {
+                undo: tab.undo.next(false).map(|s| s.label.clone()),
+                redo: tab.undo.next(true).map(|s| s.label.clone()),
+                on_undo: Message::Undo,
+                on_redo: Message::Redo,
+                on_list: Message::UndoList(crate::features::undo_list::Message::Toggle),
+            }),
+        ));
 
         let base = container(layout)
             .width(Length::Fill)
@@ -2353,6 +2511,18 @@ impl App {
         } else if !self.tabs.is_empty() {
             // Keeps relative times (e.g. `⟳ fetch (5m)`) current while idle.
             subs.push(iced::time::every(Duration::from_secs(30)).map(|_| Message::Tick));
+        }
+        subs.extend(
+            self.tabs
+                .iter()
+                .filter_map(|tab| tab.terminal.subscription())
+                .map(|s| s.map(Message::Terminal)),
+        );
+        if self
+            .active_tab()
+            .is_some_and(|tab| tab.terminal.needs_paint())
+        {
+            subs.push(iced::time::every(Duration::from_millis(16)).map(|_| Message::PaintTerminal));
         }
         Subscription::batch(subs)
     }
@@ -2680,6 +2850,9 @@ fn global_event(event: iced::Event, status: event::Status, _id: window::Id) -> O
             )))
         }
         // Native dialogs can swallow the key-up of ⌘; never keep it stuck.
+        iced::Event::Window(window::Event::Opened { size, .. } | window::Event::Resized(size)) => {
+            Some(Message::WindowHeight(size.height))
+        }
         iced::Event::Window(window::Event::Focused) => Some(Message::WindowFocus(true)),
         iced::Event::Window(window::Event::Unfocused) => Some(Message::WindowFocus(false)),
         iced::Event::Window(window::Event::FileHovered(_)) => Some(Message::FileHovered),
@@ -2752,6 +2925,9 @@ fn shortcut(
     status: event::Status,
 ) -> Option<Shortcut> {
     use keyboard::key::{Code, Key, Named, Physical};
+    if crate::platform::keys::toggles_terminal(key, modifiers, physical) {
+        return Some(Shortcut::ToggleTerminal);
+    }
     // ⌃⇥ (Ctrl+Tab everywhere; on macOS ⌘ is a different key).
     if modifiers.control()
         && !modifiers.logo()

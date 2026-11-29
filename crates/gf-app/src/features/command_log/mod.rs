@@ -80,6 +80,7 @@ pub struct State {
 
 #[derive(Debug, Clone)]
 pub enum Message {
+    Terminal,
     Collapse,
     ToggleEntry(usize),
     ToggleBackground,
@@ -89,6 +90,7 @@ pub enum Message {
 
 #[derive(Debug, Clone, Copy)]
 pub enum Output {
+    Terminal,
     Collapse,
 }
 
@@ -326,6 +328,7 @@ impl Feature for State {
 
     fn update(&mut self, message: Message) -> Update<Message, Self::Output> {
         match message {
+            Message::Terminal => return Update::output(Output::Terminal),
             Message::Collapse => return Update::output(Output::Collapse),
             Message::ToggleEntry(i) => {
                 if let Some(e) = self.entries.get_mut(i) {
@@ -351,6 +354,12 @@ impl Feature for State {
         let hidden = self.entries.iter().filter(|e| e.background).count();
         let toolbar = row![
             dim(t, "─ COMMAND LOG ").width(Length::Fill),
+            widgets::text_button(
+                t,
+                "Terminal",
+                Some(crate::platform::keys::TERMINAL),
+                cx.snapshot.map(|_| Message::Terminal)
+            ),
             widgets::text_button(
                 t,
                 if self.show_background {

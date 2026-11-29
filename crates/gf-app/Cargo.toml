@@ -27,6 +27,7 @@ tracing.workspace = true
 tracing-subscriber.workspace = true
 tracing-appender.workspace = true
 iced = { workspace = true, features = ["tokio", "advanced"] }
+iced_term = "0.8"
 gix-imara-diff = "0.3"
 rfd.workspace = true
 syntect.workspace = true
@@ -49,6 +50,7 @@ mem-bench = ["dep:cap", "dep:memory-stats"]
 embed-resource = "3"
 
 [dev-dependencies]
+pollster = "1"
 iced_test = "0.14"
 gf-test-support.workspace = true
 tempfile.workspace = true
