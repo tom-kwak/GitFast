@@ -5,23 +5,38 @@
 <h1 align="center">gf</h1>
 
 <p align="center">
-  <b>Git Fast.</b> A Git GUI for macOS and Windows, written in Rust.
+  <b>Git Fast.</b> A native Git GUI that reads your repository faster than <code>git</code> itself,<br>
+  with parallel worktree management for developers who run several AI agents at once.
 </p>
 
 <p align="center">
   <a href="https://github.com/tom-kwak/GitFast/releases/latest"><img alt="Latest release" src="https://img.shields.io/github/v/release/tom-kwak/GitFast?label=release"></a>
   <img alt="macOS 11+" src="https://img.shields.io/badge/macOS-11%2B-black">
-  <img alt="Apple silicon and Intel" src="https://img.shields.io/badge/macOS-Apple%20silicon%20%7C%20Intel-black">
   <img alt="Windows 10+" src="https://img.shields.io/badge/Windows-10%2B%20x64-blue">
+  <img alt="Written in Rust" src="https://img.shields.io/badge/Rust-iced%200.14-orange">
 </p>
 
 <p align="center">
   <img src="docs/assets/screenshot.png" alt="gf showing the history graph, a commit's files and its diff" width="800">
 </p>
 
+- **Parallel worktrees for AI agents**: give each agent its own worktree and
+  watch them all in one panel: which one is editing, which files two agents
+  both touch, what is ready to merge, and what already landed. Merge it and
+  clean it up with one key each.
+- **Fast**: status, history and branches are read in-process with
+  [gitoxide](https://github.com/GitoxideLabs/gitoxide), 3× to 590× faster than
+  the `git` CLI. Writes still go through your own `git`.
+- **Light**: an 80,000-commit history takes about 117 MB, and redrawing the
+  screen stays under a millisecond however far you scroll.
+- **Keyboard and mouse alike**: every action has a key, every git command gf
+  runs is logged, and anything else can be typed on the `gf ❯` line.
+- **Safe**: `⌘Z` undoes commits, resets, checkouts, pulls and discarded
+  changes, even after a restart.
+
 ## Install
 
-macOS (Terminal) · Windows (Git Bash):
+macOS (Terminal) or Windows (Git Bash):
 
 ```bash
 curl -fsSL https://github.com/tom-kwak/GitFast/releases/latest/download/install.sh | bash
@@ -33,121 +48,109 @@ Windows (PowerShell):
 irm https://github.com/tom-kwak/GitFast/releases/latest/download/install.ps1 | iex
 ```
 
-macOS 11+ (Apple silicon, Intel) · Windows 10+ x64 · Git 2.43.1+. Run again to update.
+Requires macOS 11+ (Apple silicon or Intel) or Windows 10+ x64, and Git
+2.43.1+. Run the same command again to update.
 
-## What it does
+## Features
 
-gf looks like a terminal (one monospace font, text-drawn graph, `[ OK ]`
-buttons) and works with the mouse or the keyboard alike. Every git command it
-runs is shown, and anything it does not cover can be typed on its `gf ❯` line.
+### Everyday Git
 
-### Everyday work
-
-- **History**: a commit graph drawn in text, with branch and tag labels.
-  Lines to parents more than 50 rows below are cut into arrows (`↓`, `↑N`),
-  so the graph stays narrow. `⌘F` opens Find. Choose **Files** to see a
-  file's history or **Commits** to jump to a commit by message or hash
-  within the current history scope, including older commits.
-  Drag the divider under the commit list to resize it; double-click resets it.
-  All branches leaves stash commits, notes and prefetch refs out of the graph.
-- **Working tree**: stage files, hunks or single lines; stage, stash or
-  discard several files at once. `⌘↩` commits, and the commit box can amend
-  the last commit.
+- **History graph** drawn in text with branch and tag labels. Long parent
+  lines fold into arrows (`↓`, `↑N`) so the graph stays narrow. `⌘F` finds a
+  file's history or a commit by message or hash.
+- **Working tree**: stage files, hunks or single lines. `⌘↩` commits, and
+  the commit box can amend.
 - **Diffs** with syntax highlighting, and **blame** for any file.
-- **Shell** in every repository tab: `F12` (or `⌘T` on macOS) switches
-  between the `gf ❯` prompt and the tab's own shell, which keeps running
-  while hidden.
-- **Branches, tags and stashes** in the refs panel (`⌘B`), each with its own
-  menu: checkout, "compare with current" (`c`), "new worktree…" (`w`),
-  delete. Tags are listed newest version first.
-- **Fetch, pull and push** from the toolbar. A pull that only fast-forwards
-  runs at once; one that must merge or rebase asks first. Push asks before it
-  would force or be rejected.
+- **Branches, tags and stashes** in the refs panel (`⌘B`): checkout, compare
+  with current (`c`), new worktree (`w`), delete.
+- **Fetch, pull and push** from the toolbar. A pull that needs a merge or
+  rebase asks first, and so does a push that would force.
+- **A shell in every tab**: `F12` (`⌘T` on macOS) switches between the
+  `gf ❯` prompt and the repository's own shell.
 
-### History rewriting and fixes
+### Rewriting history
 
-- From a commit's menu: cherry-pick, revert, reset the branch to it, squash
-  it into the previous one, check it out without a branch, start
-  **interactive rebase** (reorder, squash, reword, drop) or **bisect**.
-- **Merge, rebase and cherry-pick conflicts** open a full-file comparison
-  with both sides scrolling together around the result. Arrows in the gutter
-  take a side or append it after the first; edit a block or the whole result
-  directly, and `⌘Z` / `⌘⇧Z` step through the choices. Accepting a side
-  previews its whole file before saving. Saving stages the file and opens the
-  next conflict; after the last one, continue the merge from the resolver. A
-  banner shows the operation in progress with continue, skip and abort.
-- **Submodules** and **Git LFS** (track, untrack, pull) from the refs panel.
+- From a commit's menu: cherry-pick, revert, reset to it, squash it into its
+  parent, check it out, **interactive rebase** (reorder, squash, reword,
+  drop) and **bisect**.
+- **Conflict resolver** for merges, rebases and cherry-picks. Both sides of
+  the whole file scroll together with the result between them. Take a side
+  with `1` / `2`, edit a block (`e`) or the whole result (`f`), and step
+  through your choices with `⌘Z` / `⌘⇧Z`. Saving stages the file and opens
+  the next one; after the last, `⏎` continues the operation.
+- **Submodules** and **Git LFS** (track, untrack, pull).
+
+### Many repositories and trees
+
+- **Tabs**, one per repository or worktree, restored at launch. `⌘1`–`⌘9`,
+  `⌃⇥` and `⌘P` switch between them.
+- **Worktrees panel** (`⌘⇧B`) for running AI agents in parallel, described
+  [below](#parallel-worktrees-for-ai-agents).
+- **Clone by URL** (`⌘O`) in the background, into `~/gf-workspace` by default.
+- **HTTPS accounts**: several logins per host, with token guides for GitHub,
+  GitLab, Bitbucket, Gitea and Azure DevOps. Tokens go to Git's credential
+  helper, so terminal `git` uses them too.
 
 ### Safe by default
 
-- Deleting anything asks first and takes a click (Enter does not confirm).
-  Changes to the working tree or `HEAD` say what will change and whether it
-  can be undone.
+- Deleting anything asks first and needs a click; Enter does not confirm it.
 - **Undo** (`⌘Z` / `⌘⇧Z`) covers commits, resets, checkouts, pulls,
-  discarded changes and more; see [Undo](#undo).
-- The **command log** (`⌘J`) lists every git command gf ran, with its
+  discarded changes, stashes, branch and tag deletes and conflict
+  resolutions. The history survives restarts and `git gc`. Push and fetch
+  are not recorded, and undoing pushed commits asks first.
+- The **command log** (`⌘J`) shows every git command gf ran, with its
   output, exit status and duration.
 
-### Several repositories and trees
+Themes: `gf-dark`, `gf-light`, `dracula`, `cd-dark`, `cd-light` (`⌘,`).
 
-- **Tabs**: one per repository or worktree, restored at start. Drag a tab to
-  reorder it; `⌘1`–`⌘9`, `⌃⇥` and `⌘P` switch between them. Linked
-  worktree tabs show the project name alongside the current branch. A
-  detached HEAD shows a short commit hash beside the project name.
-- **Worktrees panel** (`⌘⇧B`) for several working trees at once, for example
-  one per AI agent; see [Worktrees](#worktrees).
+## Performance
 
-### Remotes and logins
+### Reading a repository: `git` CLI vs. gf
 
-- **Clone by URL**: `⌘O` suggests a destination in `~/gf-workspace` and
-  clones in the background. Set a different default in Settings > Tools
-  or edit the destination for a single clone. Esc cancels the clone.
-- **HTTPS accounts**: Settings > Accounts manages multiple logins per host
-  and can check saved credentials against open repositories. Token setup
-  guidance covers GitHub, GitLab, Bitbucket, Gitea and Azure DevOps. Git's
-  credential helper stores the tokens, so terminal git can use them too.
-  A fetch, pull or push that fails on authentication asks for a login
-  and retries.
+The `git` CLI starts a new process for each read. gf reads in its own process
+with gitoxide, and uses it only where contract tests show the result is the
+same as `git`'s.
 
-### Look
-
-- Themes `gf-dark`, `gf-light`, `dracula`, `cd-dark` and `cd-light`, and
-  the font size, in Settings (`⌘,`).
-
-## Speed: `git` CLI vs. gf
-
-To show a repository, gf reads its status, changed lines, history, branches
-and stashes. The `git` CLI starts a new process for each of these; gf reads
-them inside its own process with [gitoxide](https://github.com/GitoxideLabs/gitoxide).
-The table times the same read both ways.
-
-| Read | `git` CLI | gf | gf is |
+| Read | `git` CLI | gf | Speedup |
 |---|---:|---:|---:|
-| status | 44.4 ms | 13.5 ms | 3.3× faster |
-| changed lines (`numstat`, unstaged) | 28.9 ms | 5.5 ms | 5.3× faster |
-| history, 1,000 commits (`log --topo-order`) | 16.7 ms | 5.6 ms | 3.0× faster |
-| branches | 8.0 ms | 1.1 ms | 7.3× faster |
-| commits not yet pushed | 13.1 ms | 0.5 ms | 26× faster |
-| stashes | 5.9 ms | 0.01 ms | 590× faster |
+| status | 44.4 ms | 13.5 ms | **3.3×** |
+| changed lines (`numstat`, unstaged) | 28.9 ms | 5.5 ms | **5.3×** |
+| history, 1,000 commits (`log --topo-order`) | 16.7 ms | 5.6 ms | **3.0×** |
+| branches | 8.0 ms | 1.1 ms | **7.3×** |
+| commits not yet pushed | 13.1 ms | 0.5 ms | **26×** |
+| stashes | 5.9 ms | 0.01 ms | **590×** |
 
-How it was measured: `crates/gf-git/tests/gix_bench.rs`, release build, best of
-5 runs, on a repository with 40k commits and submodules. Both ways returned
-the same results. Recorded in [docs/GIX_MIGRATION.md §5](docs/GIX_MIGRATION.md#5-검증)
-when the gitoxide reads were added; it compares gf with the `git` CLI, not with
-other Git GUIs.
+Release build, best of 5 runs, on a repository with 40k commits and
+submodules; both ways returned the same results.
+Source: `crates/gf-git/tests/gix_bench.rs`, recorded in
+[docs/GIX_MIGRATION.md §5](docs/GIX_MIGRATION.md#5-검증). This compares gf with
+the `git` CLI, not with other Git GUIs.
 
-Other choices that keep gf responsive:
+### Big histories
 
-- gitoxide is used only where contract tests show it returns the same result
-  as `git`; anything else, and every write, runs your installed `git`.
-- History loads one page at a time, and the graph keeps only what it draws.
-- Diffs over 20,000 lines or 1 MiB are drawn only when you ask; diffs over
-  32 MiB are refused.
+Scrolling the whole history of git.git (80k commits):
 
-## Worktrees
+| | First measured | Now |
+|---|---:|---:|
+| History memory | 1,090 MB | **117 MB** |
+| Peak memory while scrolling | 2.2 GB | **238 MB** |
+| Time to scroll to the end | 92 s | **18 s** |
+| Redraw (`view()`) | 0.07 ms | **0.08 ms** |
+| Redraw right after a page loads | — | **0.6 ms** |
 
-Several working trees of one repository, for example one per AI agent, in one
-panel (`⌘⇧B`):
+Linux, 4 cores, dev profile (dependencies optimized), `GF_BENCH_DEEP=all`.
+Source: [tools/mem-bench](tools/mem-bench/README.md). History loads one page
+at a time and the graph keeps only what it draws.
+
+Diffs over 20,000 lines or 1 MiB wait until you ask for them, and diffs over
+32 MiB are refused, so one huge file never stalls the window.
+
+## Parallel worktrees for AI agents
+
+Running several coding agents on one repository works best when each has its
+own worktree and branch. gf keeps all of them in one panel (`⌘⇧B`), so you can
+see at a glance which agent is still working, where two of them collide, and
+what is ready to merge:
 
 ```text
  ● main                              CLEAN
@@ -160,88 +163,51 @@ main ← 3 to merge · 3 new
      ↑1 · Handle declined cards 25m
 ```
 
-- Each card hangs from a title naming the branch it merges into and how it
-  stands: commits not there yet (`to merge`), commits the base got since
-  (`new`), or `all merged`.
-- The current worktree has a highlighted `●`. A dim `◉` marks a worktree
-  open in another tab.
-- One word gives the tree's state: `EDITING` (files changed in the last
-  2 minutes), `UNCOMMITTED`, `READY`, `MERGED`, `BEHIND`, `CLEAN`, or
-  `CONFLICT` / `MISSING`. `MERGED` means commits made on the branch reached
-  the base, also by squash, rebase merge or cherry-pick; bringing the base in
-  alone does not count.
-- Below it: uncommitted files, `⚠ n shared` when other worktrees change the
-  same files, and the upstream distance (`↑2 ↓1`, `⊘` when never pushed) with
-  the last commit. Shared counts match individual paths, including files in
-  untracked directories.
-- `+` adds a worktree; the branch menu's "new worktree…" (`w`) starts one for
-  that branch.
-- A new worktree gets the git-ignored files (`.env` …) that the repository's
-  `.worktreeinclude` lists, copied after the tree opens. Settings > Tools >
-  New worktrees turns this off.
-- On a card: open it in a tab, IDE (`e`) or its tab's shell (`t`), compare it with
-  its base (`c`), bring in its base's new commits (`u`), or merge it into its
-  base (`m`) and then remove the worktree and its branch.
-- `clean N` removes the worktrees already merged. A worktree added in one tab
-  shows in the others without a refresh.
-
-## Undo
-
-`⌘Z` undoes the last recorded step and `⌘⇧Z` redoes it. The undo history
-lists the steps. Push and fetch are not recorded.
-
-- Recorded steps: commits, resets, checkouts, pulls, discarded changes,
-  stashes, branch and tag deletes, conflict resolutions, LFS track/untrack
-  and submodule updates.
-- The undo and redo stacks are kept across restarts, and saved copies
-  survive `git gc`.
-- Undoing commits that were already pushed asks first.
+- **State at a glance**: `EDITING` (changed in the last 2 minutes),
+  `UNCOMMITTED`, `READY`, `MERGED`, `BEHIND`, `CLEAN`, `CONFLICT` or
+  `MISSING`. `MERGED` also catches squash merges, rebase merges and
+  cherry-picks.
+- **Overlap warnings**: `⚠ n shared` when other worktrees change the same
+  files.
+- **Branch status**: commits not yet in the base (`to merge`), commits the
+  base got since (`new`), and the upstream distance (`↑2 ↓1`, `⊘` when never
+  pushed).
+- **One key per action**: open it in your IDE (`e`) or its shell (`t`),
+  compare it with its base (`c`), bring in the base's new commits (`u`), or
+  merge it (`m`) and remove the worktree and its branch.
+- **Ready to run**: a new worktree gets the git-ignored files (`.env` …)
+  listed in `.worktreeinclude`. `clean N` removes the merged ones.
 
 ## Shortcuts
 
-On Windows, `⌘` is `Ctrl` (`⌘⇧Z` is `Ctrl+Shift+Z`).
+On Windows, `⌘` is `Ctrl`.
 
 | Keys | Action |
 |---|---|
 | `⌘Z` / `⌘⇧Z` | Undo / redo |
 | `⌘↩` | Commit |
 | `⌘R` | Refresh |
-| `⌘O` | Open a repository |
+| `⌘O` | Open or clone a repository |
 | `⌘W` | Close the tab |
-| `⌘1`–`⌘9` | Go to tab 1–9 |
-| `⌘⇧[` / `⌘⇧]` | Previous / next tab |
-| `⌘⌥⇧[` / `⌘⌥⇧]` | Move the tab left / right |
-| `⌃⇥` / `⌃⇧⇥` | Tabs in most-recently-used order |
-| `⌘P` | List all tabs |
-| `⌘[` / `⌘]` | History / working tree |
-| `⌘E` | Switch between history and working tree |
-| `⌘B` | Show or hide the refs panel |
-| `⌘⇧B` | Refs ⇄ worktrees |
-| `⌘⇧H` | Show or hide the history |
-| `⌘J` | Show or hide the command log |
-| `⌘L` | Go to the `gf ❯` command line |
-| `⌘F` | Find a file or commit in History, or find text in a diff or blame |
-| `⌘G` / `⌘⇧G` | Next / previous match |
-| `⌘C` / `⌘A` | Copy the selected diff lines / select all |
+| `⌘1`–`⌘9`, `⌘⇧[` / `⌘⇧]` | Go to a tab |
+| `⌃⇥`, `⌘P` | Recent tabs, all tabs |
+| `⌘E` | History ⇄ working tree |
+| `⌘B` / `⌘⇧B` | Refs panel / refs ⇄ worktrees |
+| `⌘J` | Command log |
+| `F12` (`⌘T` on macOS) | Prompt ⇄ the tab's shell |
+| `⌘L` | The `gf ❯` command line |
+| `⌘F`, `⌘G` / `⌘⇧G` | Find, next / previous match |
 | `⌘,` | Settings |
-| `⌘Q` | Quit |
 
-## Releasing
+`?` on the `gf ❯` line lists every key, including the ones for each panel.
 
-Update the workspace version in `Cargo.toml` and `Cargo.lock`, add
-`docs/release-notes/<version>.md`, and merge the release changes from
-`develop` into `main`. Tag the merge commit with the workspace version and
-push `main` and the tag together.
+## Status
 
-```bash
-git tag release-0.0.16 main
-git push --atomic origin main release-0.0.16
-```
-
-The [release workflow](.github/workflows/release.yml) verifies the tagged
-commit and publishes the macOS and Windows packages with the release notes.
-An `-rc.1` suffix marks a pre-release with its own install scripts.
+gf is young and released often; see the
+[release notes](https://github.com/tom-kwak/GitFast/releases). Linux support
+is planned. What is coming next is in [PLAN.md](PLAN.md).
 
 ## Development
 
-[docs/DEVELOPMENT.md](docs/DEVELOPMENT.md) · [PLAN.md](PLAN.md)
+[docs/DEVELOPMENT.md](docs/DEVELOPMENT.md) covers the structure, rules and
+tests; [docs/RELEASING.md](docs/RELEASING.md) the release steps.
