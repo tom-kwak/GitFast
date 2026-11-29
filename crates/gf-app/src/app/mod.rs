@@ -2279,9 +2279,7 @@ impl App {
                 }
                 let main: Element<'_, Message> =
                     main.push(main_area(t, tab, cx, active, appearance)).into();
-                if tab.code_view == diff_view::Role::Local && tab.conflict.is_some() {
-                    main
-                } else if appearance.show_refs {
+                if appearance.show_refs {
                     // The divider takes the place of the gap.
                     let divider =
                         widgets::splitter::Splitter::new(Message::ResizeRefs, t.border, t.accent())
@@ -2425,7 +2423,29 @@ impl App {
                     .map(Message::Switcher),
                 ),
                 (None, None, Some(e)) => Some(e.view(t).map(Message::RebaseEditor)),
-                (None, None, None) => None,
+                (None, None, None) => tab
+                    .filter(|tab| tab.code_view == diff_view::Role::Local)
+                    .and_then(|tab| {
+                        let conflict = tab.conflict.as_ref()?;
+                        let head = cx.snapshot.map(|snapshot| &snapshot.status.head);
+                        let editor = conflict.view(
+                            t,
+                            &tab.conflict_files,
+                            &tab.conflict_drafts,
+                            &tab.conflict_completed,
+                            head.and_then(|h| {
+                                h.branch
+                                    .as_deref()
+                                    .or_else(|| h.oid.as_ref().map(|oid| oid.short()))
+                            }),
+                            Self::finish_label(tab),
+                        );
+                        Some(
+                            container(editor.map(Message::Conflict))
+                                .padding([8, 10])
+                                .into(),
+                        )
+                    }),
             };
         // Clicking the shade around the open window closes it.
         let close_on_shade =
@@ -2758,34 +2778,6 @@ fn main_area<'a>(
         // WORKING TREE: changed files over the commit box on the left, the
         // selected file's changes on the right.
         Role::Local => {
-            if let Some(conflict) = &tab.conflict {
-                return column![
-                    tabs,
-                    frame(
-                        Pane::Diff,
-                        conflict
-                            .view(
-                                t,
-                                &tab.conflict_files,
-                                &tab.conflict_drafts,
-                                &tab.conflict_completed,
-                                cx.snapshot
-                                    .and_then(|s| s.status.head.branch.as_deref())
-                                    .or_else(|| cx.snapshot.and_then(|s| s
-                                        .status
-                                        .head
-                                        .oid
-                                        .as_ref()
-                                        .map(|oid| oid.short())))
-                            )
-                            .map(Message::Conflict)
-                    )
-                ]
-                .spacing(4)
-                .width(Length::Fill)
-                .height(Length::Fill)
-                .into();
-            }
             let left = column![
                 container(frame(
                     Pane::Changes,

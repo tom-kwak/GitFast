@@ -173,11 +173,6 @@ pub enum Purpose {
         /// "Undo anyway": overwrite what changed since the step.
         force: bool,
     },
-    SaveConflict {
-        path: PathBuf,
-        original: std::sync::Arc<gf_git::ConflictDocument>,
-        result: String,
-    },
     ReplaceConflictChoice(usize, gf_git::conflict::Choice),
     DiscardConflictDraft(PathBuf),
     TakeSide(PathBuf, gf_git::Side),
@@ -1152,11 +1147,6 @@ impl App {
                 OpKind::Remote(super::RemoteOp::LfsPull),
                 |r| async move { r.lfs_pull().await },
             ),
-            Purpose::SaveConflict {
-                path,
-                original,
-                result,
-            } => self.run_resolve(path, original, result),
             Purpose::ReplaceConflictChoice(block, choice) => self.on_conflict_message(
                 crate::features::conflict_view::Message::ReplaceChoice(block, choice),
             ),
@@ -1174,21 +1164,7 @@ impl App {
                 oid,
                 rows,
             } => self.load_search_commit(id, generation, oid, rows),
-            Purpose::TakeSide(path, side) => {
-                if let Some(conflict) = self
-                    .active_tab_mut()
-                    .and_then(|tab| tab.conflict.as_mut())
-                    .filter(|conflict| conflict.path == path)
-                {
-                    conflict.saving(true);
-                }
-                self.op_recorded(
-                    format!("resolve {}", path.display()),
-                    OpKind::ResolveConflict(path.clone()),
-                    Some(Record::new(undo::resolve(path.clone()))),
-                    move |r| async move { r.take_side(&path, side).await },
-                )
-            }
+            Purpose::TakeSide(path, side) => self.run_take_side(path, side),
             Purpose::MarkResolved(path) => {
                 if let Some(conflict) = self
                     .active_tab_mut()

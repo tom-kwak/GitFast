@@ -200,7 +200,11 @@ impl App {
                 _ => run(self, k.shortcut),
             };
         }
-        if k.shortcut == Some(Shortcut::Settings) {
+        if k.shortcut == Some(Shortcut::Settings)
+            && !self
+                .active_tab()
+                .is_some_and(|tab| tab.code_view == Role::Local && tab.conflict.is_some())
+        {
             return self.on_shortcut(Shortcut::Settings);
         }
         if self.switcher.is_some() {
@@ -262,11 +266,32 @@ impl App {
                 };
                 return self.on_conflict_message(action);
             }
+            // ⏎ goes on with the operation once every conflict is staged.
+            if k.shortcut == Some(Shortcut::Enter)
+                && conflict.is_resolved()
+                && self.active_tab().is_some_and(|tab| {
+                    tab.conflict_files.is_empty() && Self::finish_label(tab).is_some()
+                })
+            {
+                return self.on_conflict_message(Conflict::Continue);
+            }
+            // ⌘Z / ⌘⇧Z step through the choices; while editing they are
+            // the editor's.
+            if !conflict.editing()
+                && let Some(s @ (Shortcut::Undo | Shortcut::Redo)) = k.shortcut
+            {
+                return self.on_conflict_message(if s == Shortcut::Undo {
+                    Conflict::UndoLast
+                } else {
+                    Conflict::Redo
+                });
+            }
             if field == Field::None
                 && let Some(action) = k.nav.and_then(|n| conflict.key(n.key))
             {
                 return self.on_conflict_message(action);
             }
+            return Task::none();
         }
         if let Some(blame) = self
             .active_tab()

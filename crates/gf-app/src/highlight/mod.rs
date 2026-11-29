@@ -8,6 +8,7 @@
 //! than colors, so results don't depend on the active theme; the view maps
 //! tones to the terminal palette.
 
+pub mod editor;
 pub mod tmlanguage;
 
 use std::path::Path;
