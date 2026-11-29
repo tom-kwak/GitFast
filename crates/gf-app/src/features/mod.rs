@@ -22,6 +22,7 @@ pub mod status_line;
 pub mod tab_list;
 pub mod tab_switcher;
 pub mod tabs;
+pub mod terminal;
 pub mod toolbar;
 pub mod undo_list;
 pub mod welcome;

@@ -5703,6 +5703,7 @@ async fn settings_change_tools_font_size_and_confirmations_by_clicking() {
     let _ = ui.send(Message::Key(Shortcut::Settings)).await;
 
     let _ = ui.click("TOOLS").await;
+    assert!(ui.shows("gf terminal · in the worktree’s tab"));
     let edit_editor = ui
         .targets()
         .into_iter()
@@ -5742,4 +5743,276 @@ async fn settings_say_when_git_is_missing() {
     assert!(!ui.shows("git was not found"));
     let _ = ui.send(Message::GitChecked(false)).await;
     assert!(ui.shows("⚠ git was not found"));
+}
+
+#[test]
+fn terminals_keep_their_shell_and_worktree_when_switching_panels_and_tabs() {
+    // The desktop event thread enters Tokio for tasks but is not an async worker.
+    let runtime = tokio::runtime::Runtime::new().expect("runtime");
+    let _entered = runtime.enter();
+    pollster::block_on(async {
+        let mut ui = Ui::open().await;
+        let _ = ui
+            .click(&format!("Terminal {}", crate::platform::keys::TERMINAL))
+            .await;
+        let first = ui.app.tabs[0].terminal.id().expect("first shell");
+        let header = ui
+            .targets()
+            .into_iter()
+            .find(|t| {
+                t.label
+                    .contains(&format!("Command Log {}", crate::platform::keys::TERMINAL))
+            })
+            .expect("terminal header");
+        let divider = (1..40)
+            .map(|offset| Point::new(header.at.x, header.at.y - offset as f32))
+            .find(|&at| {
+                ui.press(at, mouse::Button::Left)
+                    .iter()
+                    .any(|m| matches!(m, Message::ResizeTerminalStart))
+            })
+            .expect("terminal divider");
+        let before = ui.app.settings.appearance.terminal_height;
+        let _ = ui
+            .drag_through(divider, Point::new(divider.x, divider.y - 65.0))
+            .await;
+        let grown = ui.app.settings.appearance.terminal_height;
+        assert!(grown > before);
+        assert_eq!(
+            gf_config::Settings::load(&ui.app.paths.settings_file())
+                .expect("saved")
+                .appearance
+                .terminal_height,
+            grown
+        );
+        let _ = ui.send(Message::ResizeTerminalStart).await;
+        let _ = ui.send(Message::ResizeTerminal(65.0)).await;
+        let _ = ui.send(Message::ResizeTerminalDone).await;
+        assert!((ui.app.settings.appearance.terminal_height - before).abs() < f32::EPSILON);
+        let _ = ui
+            .click(&format!("Command Log {}", crate::platform::keys::TERMINAL))
+            .await;
+        assert!(!ui.app.tabs[0].terminal.visible);
+        let _ = ui
+            .click(&format!("Terminal {}", crate::platform::keys::TERMINAL))
+            .await;
+        assert_eq!(ui.app.tabs[0].terminal.id(), Some(first));
+
+        let other = Fixture::new();
+        let path = other.repo.path().to_owned();
+        ui.others.push(other);
+        let _ = ui.send(Message::Open(path.clone())).await;
+        assert!(!ui.app.tabs[1].terminal.visible);
+        let _ = ui
+            .click(&format!("Terminal {}", crate::platform::keys::TERMINAL))
+            .await;
+        let second = ui.app.tabs[1].terminal.id().expect("second shell");
+        assert_ne!(first, second);
+
+        let mut changes = ui.app.bus.subscribe();
+        for (id, name) in [(first, "first-marker"), (second, "second-marker")] {
+            let cmd = format!("echo terminal > {name}\r");
+            let _ = ui
+                .send(Message::Terminal(iced_term::Event::BackendCall(
+                    id,
+                    iced_term::BackendCommand::Write(cmd.into_bytes()),
+                )))
+                .await;
+        }
+        let first_dir = ui.fixture.repo.path();
+        tokio::time::timeout(std::time::Duration::from_secs(15), async {
+            while !first_dir.join("first-marker").exists() || !path.join("second-marker").exists() {
+                tokio::time::sleep(std::time::Duration::from_millis(20)).await;
+            }
+        })
+        .await
+        .expect("each PTY runs commands in its worktree");
+        assert!(!path.join("first-marker").exists());
+        tokio::time::timeout(Duration::from_secs(15), async {
+            loop {
+                let event = changes.recv().await.expect("watcher event");
+                if matches!(
+                    event,
+                    CoreEvent::WorkTreeChanged { .. } | CoreEvent::IndexChanged(_)
+                ) {
+                    let _ = ui.send(Message::Core(event)).await;
+                    if ui.app.tabs[1]
+                        .snapshot
+                        .as_ref()
+                        .expect("loaded")
+                        .status
+                        .entries
+                        .iter()
+                        .any(|entry| entry.path() == std::path::Path::new("second-marker"))
+                    {
+                        break;
+                    }
+                }
+            }
+        })
+        .await
+        .expect("the active tab shows the shell-created file");
+
+        let _ = ui.send(Message::Tabs(tabs::Message::Select(0))).await;
+        assert!(ui.app.tabs[0].terminal.visible);
+        assert!(ui.shows(&format!("Command Log {}", crate::platform::keys::TERMINAL)));
+
+        // Consume the actual exit notification, then ensure a late event from
+        // the old shell cannot close a newly opened session.
+        let subscription = ui.app.tabs[0].terminal.subscription().expect("running");
+        let mut events = iced::advanced::subscription::into_recipes(subscription)
+            .pop()
+            .expect("terminal subscription")
+            .stream(iced::futures::stream::pending().boxed());
+        let _ = ui
+            .send(Message::Terminal(iced_term::Event::BackendCall(
+                first,
+                iced_term::BackendCommand::Write(b"exit\r".to_vec()),
+            )))
+            .await;
+        tokio::time::timeout(Duration::from_secs(15), async {
+            while ui.app.tabs[0].terminal.id().is_some() {
+                let event = events.next().await.expect("shell event");
+                let _ = ui.send(Message::Terminal(event)).await;
+            }
+        })
+        .await
+        .expect("shell exit");
+        drop(events);
+        assert!(ui.shows("Shell exited"));
+        let _ = ui.click("Reopen").await;
+        let reopened = ui.app.tabs[0].terminal.id().expect("new shell");
+        let _ = ui
+            .send(Message::Terminal(iced_term::Event::BackendCall(
+                first,
+                iced_term::BackendCommand::ProcessAlacrittyEvent(iced_term::AlacrittyEvent::Exit),
+            )))
+            .await;
+        assert_ne!(reopened, first);
+        assert_eq!(ui.app.tabs[0].terminal.id(), Some(reopened));
+    });
+}
+
+// Uses POSIX stty and dd to act as a mouse-aware terminal application.
+#[cfg(unix)]
+#[test]
+fn interactive_terminal_program_receives_wheel_buttons_at_the_pointer() {
+    use iced_term::{AlacrittyEvent, BackendCommand, Event::BackendCall};
+
+    let runtime = tokio::runtime::Runtime::new().expect("runtime");
+    let _entered = runtime.enter();
+    pollster::block_on(async {
+        let mut ui = Ui::open().await;
+        let _ = ui
+            .click(&format!("Terminal {}", crate::platform::keys::TERMINAL))
+            .await;
+        let shell = &ui.app.tabs[0].terminal;
+        let id = shell.id().expect("shell");
+        let mut events =
+            iced::advanced::subscription::into_recipes(shell.subscription().expect("running"))
+                .pop()
+                .expect("terminal subscription")
+                .stream(iced::futures::stream::pending().boxed());
+        let header = ui
+            .targets()
+            .into_iter()
+            .find(|t| {
+                t.label
+                    .contains(&format!("Command Log {}", crate::platform::keys::TERMINAL))
+            })
+            .expect("header");
+        let wheel = {
+            let mut sim = ui.simulator();
+            sim.point_at(Point::new(40.0, header.at.y + 46.0));
+            sim.simulate([1.0, -1.0].map(|y| {
+                iced::Event::Mouse(mouse::Event::WheelScrolled {
+                    delta: mouse::ScrollDelta::Lines { x: 0.0, y },
+                })
+            }));
+            sim.into_messages().collect::<Vec<_>>()
+        };
+        let mut expected = String::new();
+        for m in &wheel {
+            if let Message::Terminal(BackendCall(_, BackendCommand::Wheel(n, cell, _))) = m {
+                assert!(cell.column.0 > 0 && cell.line.0 > 0);
+                let button = if expected.is_empty() {
+                    assert_eq!(*n, 1);
+                    64
+                } else {
+                    assert_eq!(*n, -1);
+                    65
+                };
+                expected.push_str(&format!(
+                    "\x1b[<{button};{};{}M",
+                    cell.column.0 + 1,
+                    cell.line.0 + 1
+                ));
+            }
+        }
+        assert_eq!(expected.matches('M').count(), 2);
+        let script = format!(
+            "stty raw -echo; printf '\\033[?1049h\\033[?1000h\\033[?1006h\\033]2;wheel-ready\\007'; dd bs=1 count={} of=wheel.bytes 2>/dev/null; stty sane\r",
+            expected.len()
+        );
+        let _ = ui
+            .send(Message::Terminal(BackendCall(
+                id,
+                BackendCommand::Write(script.into_bytes()),
+            )))
+            .await;
+        tokio::time::timeout(Duration::from_secs(15), async {
+            loop {
+                if let Some(BackendCall(
+                    _,
+                    BackendCommand::ProcessAlacrittyEvent(AlacrittyEvent::Title(title)),
+                )) = events.next().await
+                    && title == "wheel-ready"
+                {
+                    break;
+                }
+            }
+            let _ = ui.run(wheel, false).await;
+            let file = ui.fixture.repo.path().join("wheel.bytes");
+            loop {
+                if let Ok(bytes) = std::fs::read(&file)
+                    && bytes.len() == expected.len()
+                {
+                    assert_eq!(bytes, expected.as_bytes());
+                    break;
+                }
+                tokio::time::sleep(Duration::from_millis(20)).await;
+            }
+        })
+        .await
+        .expect("mouse reports reached the foreground program");
+    });
+}
+
+#[test]
+fn the_worktree_menu_opens_and_reuses_the_selected_trees_terminal() {
+    let runtime = tokio::runtime::Runtime::new().expect("runtime");
+    let _entered = runtime.enter();
+    pollster::block_on(async {
+        let (mut ui, tree, _) = two_trees("term-first", "term-second").await;
+        let mut first_session = None;
+        for _ in 0..2 {
+            let _ = ui
+                .send(Message::Worktrees(worktrees::Message::RightClick(
+                    tree.clone(),
+                )))
+                .await;
+            let _ = ui.click("open in gf terminal").await;
+            assert_eq!(ui.app.tabs.len(), 2);
+            let tab = ui.app.active_tab().expect("worktree tab");
+            assert_eq!(tab.repo.cwd(), tree);
+            assert!(tab.terminal.visible);
+            let session = tab.terminal.id().expect("running shell");
+            assert_eq!(session, *first_session.get_or_insert(session));
+            assert!(ui.app.tabs[0].terminal.id().is_none());
+            let _ = ui
+                .click(&format!("Command Log {}", crate::platform::keys::TERMINAL))
+                .await;
+            let _ = ui.send(Message::Tabs(tabs::Message::Select(0))).await;
+        }
+    });
 }

@@ -44,8 +44,8 @@ pub enum PromptCommand {
     /// `:editor [cmd]`: the IDE command worktrees open in; no argument
     /// shows it.
     Editor(Option<String>),
-    /// `:terminal [app|default]`: the terminal worktrees open in.
-    Terminal(Option<String>),
+    /// Open the current repository tab’s shell.
+    Terminal,
 }
 
 /// Shell commands people type out of terminal habit that are not git
@@ -104,7 +104,7 @@ pub const BUILTINS: &[(&str, &str)] = &[
     ),
     (
         ":terminal",
-        ":terminal [app|default] — terminal a worktree opens in",
+        "open this tab’s gf terminal                     F12",
     ),
     (":clear", "clear the command log"),
     (":help", "show this help                                ?"),
@@ -209,7 +209,8 @@ pub fn parse(line: &str) -> Result<Option<PromptCommand>, String> {
             "worktrees" | "wt" => PromptCommand::Worktrees,
             // The rest of the line: a command may have arguments.
             "editor" => PromptCommand::Editor((words.len() > 1).then(|| words[1..].join(" "))),
-            "terminal" => PromptCommand::Terminal((words.len() > 1).then(|| words[1..].join(" "))),
+            "terminal" if arg.is_none() => PromptCommand::Terminal,
+            "terminal" => return Err("use `:terminal` to open this tab’s gf terminal".into()),
             "local" => PromptCommand::ToggleLocal,
             "clear" => PromptCommand::ClearLog,
             "help" | "h" => PromptCommand::Help,
@@ -237,7 +238,8 @@ pub fn parse(line: &str) -> Result<Option<PromptCommand>, String> {
         }
         Some(cmd) if SHELL_ONLY.contains(&cmd) => {
             return Err(format!(
-                "`{cmd}` is a shell command — this prompt runs git commands (a built-in terminal is planned)"
+                "`{cmd}` is a shell command — use {} to run it in the gf terminal",
+                crate::platform::keys::TERMINAL
             ));
         }
         _ => {}
@@ -479,10 +481,8 @@ mod tests {
             parse(":editor code -n"),
             Ok(Some(PromptCommand::Editor(Some("code -n".into()))))
         );
-        assert_eq!(
-            parse(":terminal iTerm"),
-            Ok(Some(PromptCommand::Terminal(Some("iTerm".into()))))
-        );
+        assert_eq!(parse(":terminal"), Ok(Some(PromptCommand::Terminal)));
+        assert!(parse(":terminal iTerm").is_err());
     }
 
     #[test]

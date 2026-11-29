@@ -38,14 +38,12 @@ impl App {
                 Task::none()
             }
             Output::Terminal(path) => {
-                let app = self.settings.worktrees.terminal.clone();
-                if let Err(e) = crate::platform::open_terminal(app.as_deref(), &path) {
-                    self.flash(
-                        NoteKind::Error,
-                        format!("could not open a terminal: {e} — :terminal <app> picks another"),
-                    );
+                if let Some(index) = self.tabs.iter().position(|tab| tab.repo.cwd() == path) {
+                    let select = self.select_tab(index);
+                    Task::batch([select, self.open_terminal()])
+                } else {
+                    self.open_repository(path, super::OpenView::Terminal)
                 }
-                Task::none()
             }
             Output::Reveal(path) => Task::perform(
                 async move {

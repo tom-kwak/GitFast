@@ -121,6 +121,9 @@ impl App {
     }
 
     pub(super) fn focus_prompt(&mut self) -> Task<Message> {
+        if let Some(tab) = self.active_tab_mut() {
+            tab.terminal.visible = false;
+        }
         self.typing = true;
         operation::focus(PROMPT_ID)
     }
@@ -128,6 +131,14 @@ impl App {
     pub(super) fn on_key_input(&mut self, k: KeyInput) -> Task<Message> {
         fn run(app: &mut App, s: Option<Shortcut>) -> Task<Message> {
             s.map_or_else(Task::none, |s| app.on_shortcut(s))
+        }
+        if let Field::Named(id) = self.pointer.field_at_key()
+            && self
+                .active_tab()
+                .is_some_and(|tab| tab.terminal.visible && tab.terminal.widget_id() == Some(&id))
+            && self.terminal_accepts_input()
+        {
+            return run(self, k.shortcut.filter(|s| *s == Shortcut::ToggleTerminal));
         }
         if let Some(menu) = self.menu.as_mut() {
             return match k.menu {

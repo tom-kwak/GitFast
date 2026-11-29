@@ -3,7 +3,7 @@
 //!
 //! ACCOUNTS shows saved HTTPS logins and the servers used by open
 //! repositories. SSH remotes use the user's SSH setup. The other sections make the
-//! `:` prompt settings (`:theme`, `:editor`, `:terminal`,
+//! `:` prompt settings (`:theme`, `:editor`,
 //! `:confirm reset`) clickable.
 
 use std::collections::{BTreeMap, BTreeSet};
@@ -180,8 +180,6 @@ pub struct Props<'a> {
     /// The credential helper this platform offers when git has none:
     /// (`credential.helper` value, its name).
     pub offer_helper: Option<(&'static str, &'static str)>,
-    /// The system terminal's name.
-    pub system_terminal: &'static str,
 }
 
 #[derive(Debug, Clone)]
@@ -204,7 +202,6 @@ pub enum Message {
     /// Make git keep logins with this credential helper (asks first).
     UseHelper(&'static str),
     EditEditor,
-    EditTerminal,
     EditCloneRoot,
     EditWorktreeRoot,
     /// Turn copying `.worktreeinclude` files into new worktrees on or off.
@@ -641,10 +638,6 @@ fn tools<'a>(t: &'a Tokens, p: &Props<'a>) -> Element<'a, Message> {
         .as_deref()
         .map_or_else(|| DEFAULT_CLONE_ROOT.to_owned(), widgets::format::tilde);
     let change = |m: Message| widgets::text_button(t, "Change", None, Some(m));
-    let terminal = match &wt.terminal {
-        Some(app) => mono(t, app.clone()),
-        None => mono(t, format!("{} (the system's)", p.system_terminal)),
-    };
     let root = match &wt.root {
         Some(root) => mono(t, widgets::format::tilde(root)),
         None => mono(t, "<repository>-worktrees/ beside each repository"),
@@ -675,11 +668,10 @@ fn tools<'a>(t: &'a Tokens, p: &Props<'a>) -> Element<'a, Message> {
             format!("runs `{} <folder>`", wt.editor),
             Message::EditEditor,
         ),
-        item(
+        labeled(
+            t,
             "terminal",
-            terminal.into(),
-            "the app a worktree opens in".into(),
-            Message::EditTerminal,
+            mono(t, "gf terminal · in the worktree’s tab")
         ),
         heading(t, "NEW WORKTREES", None, None),
         item(

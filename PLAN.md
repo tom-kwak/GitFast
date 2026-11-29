@@ -22,7 +22,7 @@
 | 패키징 | `scripts/package-macos.sh`(아키텍처별 .dmg: arm64·x86_64), `scripts/package-windows.ps1`(.zip) | 사용 중 | 설치는 `install.sh` / `install.ps1`, 릴리스는 `release.yml` |
 | HTTP | reqwest (rustls) | M7 예정 | GitLab/GitHub API |
 | 자격 증명 | git credential helper | 사용 중 | 설정 → ACCOUNTS에서 HTTPS 토큰으로 로그인하면 `git credential approve`로 사용자의 helper(macOS Keychain / Windows Credential Manager)에 저장. gf는 토큰을 보관하지 않고 계정 메타데이터만 설정에 둠. API용 keyring은 M7에서 필요하면 검토 |
-| 내장 터미널 | alacritty_terminal | M5 예정 | 구조화 UI로 못 하는 명령의 마지막 폴백 |
+| 내장 터미널 | iced_term + alacritty_terminal | 사용 중 | 구조화 UI로 못 하는 명령의 마지막 폴백 |
 
 ---
 
@@ -50,7 +50,7 @@
 |---|---|---|---|
 | 1. 전용 UI | 일상 명령(status, add, commit, branch, switch, merge, rebase, cherry-pick, stash, tag, fetch/pull/push, reset, revert, log, diff, blame, submodule, worktree, lfs, bisect, reflog 등) | 피처별 전용 화면 | 대부분 완료(M3·M4) |
 | 2. 스펙 기반 자동 폼 | 나머지 서브커맨드(gc, fsck, archive, bundle, notes, rerere, sparse-checkout, maintenance, range-diff …) | `CommandSpec`으로 옵션 폼 생성 → 커맨드 팔레트에서 실행 | M5 |
-| 3. 폴백 | 스펙에 없는 조합, alias, 플러그인 명령 | `gf ❯` 프롬프트에 직접 입력(지금 동작), 이후 내장 터미널 | 일부 완료 |
+| 3. 폴백 | 스펙에 없는 조합, alias, 플러그인 명령 | `gf ❯` 프롬프트에 직접 입력(지금 동작), 워크트리별 내장 터미널 | 일부 완료 |
 
 - 실행 결과는 항상 **명령 로그**에 실제 git 명령 그대로 남깁니다.
 - 위험한 명령(reset --hard, push --force, clean -fd, branch -D 등)은 확인 다이얼로그를 거치고, 가능한 작업은 undo로 되돌릴 수 있게 합니다.
@@ -67,7 +67,7 @@
 - **커밋 그래프**: `● │ ├─ ╮ ╯` 같은 문자 기반
   - 50행보다 먼 부모로 가는 선은 긋지 않고 화살표로 끊습니다. 행에는 `↓부모해시`, 부모 쪽에는 `↑N`을 표시합니다. 오래된 커밋에서 갈라진 topic이 많은 저장소(git.git)에서도 레인이 몇 개로 유지됩니다(끊지 않으면 수백 개).
 - **예외 — 파일 트리 폴더 아이콘**: 글자 한 칸 크기의 선 폴더(열림/닫힘)를 canvas로 그립니다. 글자처럼 테마 토큰(`t.folder()`) 색과 글꼴 크기를 따릅니다(`widgets/file_tree.rs`)
-- **입력**: 하단 프롬프트(`gf ❯ `)가 기본 명령줄. 키보드 우선이지만 마우스도 1급(§4-2)
+- **입력**: 하단 프롬프트(`gf ❯ `)가 기본 명령줄. `Terminal` 또는 F12(macOS는 ⌘T도)로 현재 탭의 셸을 열고, 같은 키로 프롬프트에 돌아갑니다. Windows의 Ctrl+T는 셸에 양보합니다. 키보드 우선이지만 마우스도 1급(§4-2)
 - **상태 표시**: 상태줄에 브랜치, ahead/behind, 진행 중 작업
 - **상단 탭**: 기본 저장소 탭에는 프로젝트 이름을 표시합니다. 연결된 워크트리 탭에는 원본 프로젝트 이름과 현재 브랜치명(`gf ⎇ feature/example`)을 표시하고, detached HEAD 상태에서는 짧은 커밋 ID를 표시합니다.
 - **버튼·다이얼로그**: `[ OK ]` `[ Cancel ]` 같은 텍스트 버튼, TUI 박스 스타일 다이얼로그. Settings와 Open Repository 창은 헤더의 `×` 또는 Esc로 닫습니다.
@@ -141,7 +141,7 @@ trait PipelineApi    { list_for_ref, get, jobs, retry, cancel }
   - 로그인 창의 Server URL에는 `https://github.com`처럼 스킴부터 입력합니다. 열린 원격과 주요 서비스 주소를 고를 수 있으며, 직접 입력한 서버의 서비스를 추측할 수 없으면 주소 아래에서 고릅니다. 주소가 정해지면 토큰 입력 안내를 표시합니다. 인증 대상 서버를 바꾸면 입력했던 토큰을 지웁니다.
   - 설정에서 로그인할 때 같은 서버의 열린 원격이 있으면 `git ls-remote --heads`로 읽기 접근을 시도합니다. 후보 토큰만 받는 일회용 helper를 사용하므로 거절되면 기존 토큰이 보존됩니다. 공개 저장소는 토큰 없이 도달할 수 있으므로 성공 시 저장소 도달 여부만 표시합니다. 다른 서버 오류가 나면 토큰을 저장하고 접근을 확인하지 못했다고 표시합니다.
   - 확인 대상 서버에 Git credential helper가 없으면 플랫폼 helper(macOS Keychain, Git Credential Manager)를 `--global`로 설정하는 버튼을 표시합니다. 적용 전에 확인합니다.
-- ✅ 설정 화면: 왼쪽 섹션 목록(ACCOUNTS·APPEARANCE·TOOLS·CONFIRMATIONS, ↑/↓·⌘1–⌘4). git을 못 찾으면 모든 섹션 위에 경고를 보입니다. APPEARANCE는 테마(←/→)·글꼴 크기, TOOLS는 기본 clone 폴더와 worktree용 편집기·터미널·새 worktree 폴더, CONFIRMATIONS는 "다시 묻지 않기"로 건너뛴 확인을 항목별로 되돌립니다
+- ✅ 설정 화면: 왼쪽 섹션 목록(ACCOUNTS·APPEARANCE·TOOLS·CONFIRMATIONS, ↑/↓·⌘1–⌘4). git을 못 찾으면 모든 섹션 위에 경고를 보입니다. APPEARANCE는 테마(←/→)·글꼴 크기, TOOLS는 기본 clone 폴더와 worktree용 편집기·새 worktree 폴더, CONFIRMATIONS는 "다시 묻지 않기"로 건너뛴 확인을 항목별로 되돌립니다
 - ✅ 서버에 접속하는 작업이 HTTPS 인증 실패로 끝나면 실패 알림 대신 그 서버로 채운 로그인 다이얼로그를 띄우고, 로그인하면 같은 작업을 다시 실행합니다: fetch·pull·push(publish·force push 포함)·태그 push·submodule update·LFS pull·프롬프트의 git 명령·clone. 브랜치 삭제(원격 포함)는 로그인만 받고 다시 실행하지 않습니다. SSH 키 거부는 기존 실패 알림
 - 남음: 호스팅 API로 토큰 확인(열린 저장소가 없는 서버), OAuth Device Flow
 

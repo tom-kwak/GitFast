@@ -11,8 +11,7 @@
 //! - [`looks_like_path`]: typed text that names a folder (`C:\x` on Windows)
 //! - [`mono_font`], [`window_settings`]: the font, the main window (icon)
 //! - [`open_url`], [`GIT_DOWNLOAD_URL`]: the browser, where to get git
-//! - [`open_in_editor`], [`open_terminal`], [`TERMINAL`]: a folder in the
-//!   IDE or a terminal (worktrees view)
+//! - [`open_in_editor`]: opening a worktree folder in the IDE
 
 pub mod keys;
 
@@ -65,6 +64,8 @@ pub fn mono_font() -> iced::Font {
     iced::Font::MONOSPACE
 }
 
+pub const INITIAL_WINDOW_HEIGHT: f32 = 820.0;
+
 /// The main window: size, position, and on Windows/Linux the window and
 /// taskbar icon (macOS takes it from the .app bundle).
 pub fn window_settings() -> iced::window::Settings {
@@ -79,7 +80,7 @@ pub fn window_settings() -> iced::window::Settings {
         .ok()
     };
     iced::window::Settings {
-        size: iced::Size::new(1280.0, 820.0),
+        size: iced::Size::new(1280.0, INITIAL_WINDOW_HEIGHT),
         position: iced::window::Position::Centered,
         icon,
         ..iced::window::Settings::default()
@@ -165,15 +166,6 @@ pub const CREDENTIAL_HELPER: Option<(&str, &str)> = if cfg!(target_os = "macos")
     None
 };
 
-/// The system terminal's name, for menu items ("open in Terminal").
-pub const TERMINAL: &str = if cfg!(target_os = "macos") {
-    "Terminal"
-} else if cfg!(windows) {
-    "Windows Terminal"
-} else {
-    "terminal"
-};
-
 /// Starts `cmd` without waiting, reaping it in the background.
 fn spawn_detached(mut cmd: std::process::Command) -> std::io::Result<()> {
     if cfg!(test) {
@@ -220,32 +212,6 @@ pub fn open_in_editor(command: &str, dir: &Path) -> std::io::Result<()> {
         }
         other => other,
     }
-}
-
-/// Opens a terminal in `dir`: `app` (an application name or command), or
-/// the system's terminal. Does not wait for it.
-pub fn open_terminal(app: Option<&str>, dir: &Path) -> std::io::Result<()> {
-    std::fs::metadata(dir)?;
-    if cfg!(target_os = "macos") {
-        let mut open = std::process::Command::new("open");
-        open.arg("-a").arg(app.unwrap_or("Terminal")).arg(dir);
-        return spawn_detached(open);
-    }
-    if cfg!(windows) {
-        let mut cmd = std::process::Command::new("cmd");
-        match app {
-            Some(app) => cmd.arg("/C").args(app.split_whitespace()),
-            // Windows Terminal when installed, else a console window.
-            None => cmd.args(["/C", "start", "", "/D"]).arg(dir).arg("wt"),
-        };
-        cmd.current_dir(dir);
-        gf_core::tool_path::hide_console(&mut cmd);
-        return spawn_detached(cmd);
-    }
-    let mut cmd = command_line(app.unwrap_or("x-terminal-emulator"))
-        .ok_or_else(|| std::io::Error::new(std::io::ErrorKind::InvalidInput, "no terminal"))?;
-    cmd.current_dir(dir);
-    spawn_detached(cmd)
 }
 
 /// Shows `path` selected in the file manager. Does not wait for it.
@@ -295,6 +261,21 @@ fn reveal_command(path: &Path) -> std::process::Command {
     let mut c = std::process::Command::new("xdg-open");
     c.arg(path.parent().unwrap_or(path));
     c
+}
+
+/// Interactive shell for a terminal opened from the desktop app.
+pub fn terminal_shell() -> String {
+    #[cfg(windows)]
+    {
+        "powershell.exe".into()
+    }
+    #[cfg(not(windows))]
+    {
+        std::env::var("SHELL")
+            .ok()
+            .filter(|s| !s.is_empty())
+            .unwrap_or_else(|| "/bin/sh".into())
+    }
 }
 
 #[cfg(test)]
