@@ -138,6 +138,9 @@ impl App {
         }
         let refresh = Task::batch([refresh, pin]);
         let active = self.active_tab().is_some_and(|tab| tab.repo.id() == id);
+        if self.close_resolved_conflict(id, result.is_ok()) && active {
+            self.focus_pane(crate::nav::Pane::Changes);
+        }
         match result {
             Ok(Integration::Done) => {
                 if let Some(tab) = self.tab_mut(id) {
@@ -176,6 +179,23 @@ impl App {
             }
         }
         refresh
+    }
+
+    /// After a continue: closes the resolver of a staged file once the
+    /// operation went on (`ok`), or lets ⏎ try again. Returns whether it closed.
+    fn close_resolved_conflict(&mut self, id: RepoId, ok: bool) -> bool {
+        let Some(tab) = self.tab_mut(id) else {
+            return false;
+        };
+        let Some(conflict) = tab.conflict.as_mut().filter(|c| c.is_resolved()) else {
+            return false;
+        };
+        if ok {
+            tab.conflict = None;
+        } else {
+            conflict.saving(false);
+        }
+        ok
     }
 
     fn current_branch(&self) -> String {
@@ -1030,11 +1050,13 @@ impl App {
                 )))
             }
             Some(Output::NextFile) => self.on_banner(op_banner::Message::ShowConflicts),
+            // The resolver stays until the operation goes on: a failed
+            // continue (a hook, say) leaves it where ⏎ tries again.
             Some(Output::Continue) => {
-                if let Some(tab) = self.active_tab_mut() {
-                    tab.conflict = None;
+                if let Some(conflict) = self.active_tab_mut().and_then(|tab| tab.conflict.as_mut())
+                {
+                    conflict.saving(true);
                 }
-                self.focus_pane(crate::nav::Pane::Changes);
                 self.on_banner(op_banner::Message::Continue)
             }
             Some(Output::ReplaceChoice(block, choice)) => self.confirm(Confirm::change(
