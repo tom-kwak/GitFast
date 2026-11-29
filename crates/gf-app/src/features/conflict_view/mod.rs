@@ -42,6 +42,22 @@ struct FileEdit {
     take: Option<Side>,
 }
 
+/// Something ⌘Z took back, for ⌘⇧Z to do again.
+#[derive(Debug)]
+enum Redo {
+    /// A block and the choice it held.
+    Choice(usize, Option<Resolution>),
+    /// The result edit that was in place (`None`: the block choices).
+    File(Option<FileEdit>),
+}
+
+/// Whether `text` is past what the comparison lays out (on the UI thread)
+/// as a whole-file result.
+fn too_large_to_preview(text: &str) -> bool {
+    text.len() > gf_git::FILE_PREVIEW_LIMIT
+        || text.lines().take(model::MAX_LINES + 1).count() > model::MAX_LINES
+}
+
 #[derive(Debug)]
 pub struct State {
     pub path: PathBuf,
@@ -52,8 +68,8 @@ pub struct State {
     /// Choices in the order they were made: the block and what it held
     /// before. ⌘Z walks back through it.
     history: Vec<(usize, Option<Resolution>)>,
-    /// Undone choices: the block and what it held, for ⌘⇧Z.
-    redo: Vec<(usize, Option<Resolution>)>,
+    /// What ⌘Z took back, newest last, for ⌘⇧Z.
+    redo: Vec<Redo>,
     result: Vec<Arc<Vec<String>>>,
     layout: Arc<Layout>,
     result_width: usize,
@@ -450,15 +466,45 @@ impl State {
         };
         let (block, previous) = self.history.remove(at);
         let current = self.set(block, previous);
-        self.redo.push((block, current));
+        self.redo.push(Redo::Choice(block, current));
         Some(block)
     }
 
+    /// Does again what ⌘Z took back last. Returns the block it changed,
+    /// or `None` when it put back an edit of the whole result.
     fn redo(&mut self) -> Option<usize> {
-        let (block, next) = self.redo.pop()?;
-        let current = self.set(block, next);
-        self.history.push((block, current));
-        Some(block)
+        match self.redo.pop()? {
+            Redo::Choice(block, next) => {
+                let current = self.set(block, next);
+                self.history.push((block, current));
+                Some(block)
+            }
+            Redo::File(edit) => {
+                let previous = std::mem::replace(&mut self.file_edit, edit);
+                self.file_edits.push(previous);
+                self.rebuild();
+                None
+            }
+        }
+    }
+
+    /// Takes back the last edit of the whole result.
+    fn undo_file_edit(&mut self) {
+        let previous = self.file_edits.pop().flatten();
+        let current = std::mem::replace(&mut self.file_edit, previous);
+        self.redo.push(Redo::File(current));
+        self.rebuild();
+    }
+
+    /// Whether ⌘⇧Z has something to do again in this file.
+    fn can_redo(&self) -> bool {
+        self.can_edit_file()
+            && match self.redo.last() {
+                // Block choices wait while a whole-file result is shown.
+                Some(Redo::Choice(..)) => self.file_edit.is_none(),
+                Some(Redo::File(_)) => true,
+                None => false,
+            }
     }
 
     /// Whether `block` has a choice to take back.
@@ -502,6 +548,7 @@ impl State {
     fn replace_file_edit(&mut self, edit: Option<FileEdit>) {
         let previous = std::mem::replace(&mut self.file_edit, edit);
         self.file_edits.push(previous);
+        self.redo.clear();
         self.rebuild();
     }
 
@@ -749,9 +796,11 @@ impl State {
                 let block = self.undo(None);
                 return (self.changed_block(block, t), None);
             }
-            Message::Redo if self.can_edit_block() => {
-                let block = self.redo();
-                return (self.changed_block(block, t), None);
+            Message::Redo if self.can_redo() => {
+                return match self.redo() {
+                    Some(block) => (self.changed_block(Some(block), t), None),
+                    None => (Task::batch([self.reveal(t), self.color_result()]), None),
+                };
             }
             Message::Apply if self.can_apply() => {
                 if let Some(side) = self.file_edit.as_ref().and_then(|edit| edit.take) {
@@ -771,8 +820,9 @@ impl State {
                     .file
                     .as_ref()
                     .and_then(|file| file.original.sources[slot].clone());
-                let Some(text) = text else {
-                    // Nothing to show (a deletion): take it as it is.
+                // Nothing to show (a deletion), or too large to lay out
+                // beside the sources: take it as it is, after asking.
+                let Some(text) = text.filter(|text| !too_large_to_preview(text)) else {
                     return (
                         Task::none(),
                         Some(Output::TakeFile(self.path.clone(), side)),
@@ -809,8 +859,7 @@ impl State {
                 None
             }
             Message::UndoFileEdit if self.can_edit_file() && self.file_edit.is_some() => {
-                self.file_edit = self.file_edits.pop().flatten();
-                self.rebuild();
+                self.undo_file_edit();
                 None
             }
             Message::Edit if self.can_edit_block() => {
@@ -882,10 +931,7 @@ impl State {
             Message::AcceptEdit if !self.saving && !self.changed && !self.resolved_on_disk => {
                 if let Some(edit) = self.edit.take() {
                     let mut text = edit.text();
-                    if self.editing_file
-                        && (text.len() > gf_git::FILE_PREVIEW_LIMIT
-                            || text.lines().take(model::MAX_LINES + 1).count() > model::MAX_LINES)
-                    {
+                    if self.editing_file && too_large_to_preview(&text) {
                         self.edit = Some(edit);
                         self.refresh_error =
                             Some("the edited result is too large to preview".into());
@@ -1079,5 +1125,20 @@ impl State {
         self.file
             .as_ref()
             .is_some_and(|file| !file.original.present[slot] && file.original.present[3 - slot])
+    }
+}
+
+#[cfg(test)]
+mod tests {
+    use super::*;
+
+    #[test]
+    fn a_side_past_the_preview_limits_is_not_laid_out() {
+        assert!(!too_large_to_preview("a\nb\n"));
+        assert!(too_large_to_preview(&"x\n".repeat(model::MAX_LINES + 1)));
+        assert!(!too_large_to_preview(&"x\n".repeat(model::MAX_LINES)));
+        assert!(too_large_to_preview(
+            &"x".repeat(gf_git::FILE_PREVIEW_LIMIT + 1)
+        ));
     }
 }

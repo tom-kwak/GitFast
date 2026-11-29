@@ -2177,6 +2177,10 @@ impl App {
             && !self
                 .active_tab()
                 .is_some_and(|t| t.history.file_search_is_open())
+            // The conflict resolver covers the window: its keys are its own.
+            && !self
+                .active_tab()
+                .is_some_and(|t| t.code_view == diff_view::Role::Local && t.conflict.is_some())
     }
 
     fn open_terminal(&mut self) -> Task<Message> {

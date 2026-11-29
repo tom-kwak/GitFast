@@ -2310,10 +2310,125 @@ async fn accepting_a_side_shows_its_file_as_the_result_before_taking_it() {
         ui.shows("1 unresolved block left"),
         "⌘Z put the choices back"
     );
+    let _ = ui
+        .send(Message::KeyInput(focus::KeyInput {
+            shortcut: Some(Shortcut::Redo),
+            menu: None,
+            nav: None,
+        }))
+        .await;
+    assert!(ui.shows("Result · main's file"), "⌘⇧Z showed it again");
     let _ = ui.click("accept feature").await;
     let _ = ui.click("save & stage").await;
     assert!(ui.app.dialog.is_none(), "seen and pressed: no confirmation");
     assert_eq!(ui.fixture.repo.git(&["show", ":a.txt"]), "feature");
+}
+
+#[tokio::test]
+async fn undo_after_saving_a_resolution_takes_the_staging_back() {
+    let mut ui = working_tree(
+        Ui::open_with(|repo| {
+            diverged(repo);
+            let _ = repo.git_output(&["merge", "feature"]);
+        })
+        .await,
+    )
+    .await;
+    let unmerged = |ui: &Ui| {
+        !ui.fixture
+            .repo
+            .git(&["ls-files", "--unmerged", "--", "a.txt"])
+            .is_empty()
+    };
+    let _ = ui.click("a.txt").await;
+    let _ = ui.click("»").await;
+    let _ = ui.click("save & stage").await;
+    assert!(!unmerged(&ui), "staged");
+    assert!(
+        ui.app
+            .active_tab()
+            .and_then(|tab| tab.conflict.as_ref())
+            .is_some_and(|c| c.is_resolved()),
+        "the resolver still shows the staged file"
+    );
+    let _ = ui
+        .send(Message::KeyInput(focus::KeyInput {
+            shortcut: Some(Shortcut::Undo),
+            menu: None,
+            nav: None,
+        }))
+        .await;
+    if ui.app.dialog.is_some() {
+        let _ = ui.send(Message::Dialog(dialog::Message::Submit)).await;
+    }
+    assert!(unmerged(&ui), "⌘Z took the staging back");
+}
+
+#[tokio::test]
+async fn the_resolver_keeps_its_keys_from_the_terminal_behind_it() {
+    let mut ui = working_tree(
+        Ui::open_with(|repo| {
+            diverged(repo);
+            let _ = repo.git_output(&["merge", "feature"]);
+        })
+        .await,
+    )
+    .await;
+    assert!(ui.app.terminal_accepts_input());
+    let _ = ui.click("a.txt").await;
+    assert!(
+        !ui.app.terminal_accepts_input(),
+        "the resolver covers the terminal"
+    );
+    let _ = ui.send(esc()).await;
+    assert!(ui.app.terminal_accepts_input());
+}
+
+#[tokio::test]
+async fn a_failed_continue_leaves_the_resolver_to_try_again() {
+    let mut ui = working_tree(
+        Ui::open_with(|repo| {
+            diverged(repo);
+            let _ = repo.git_output(&["merge", "feature"]);
+        })
+        .await,
+    )
+    .await;
+    let open = |ui: &Ui| {
+        ui.app
+            .active_tab()
+            .and_then(|tab| tab.conflict.as_ref())
+            .map(|c| c.path.clone())
+    };
+    let _ = ui.click("a.txt").await;
+    let _ = ui.click("»").await;
+    let _ = ui.click("save & stage").await;
+    assert!(ui.shows("continue merge"));
+    let hook = ui
+        .fixture
+        .repo
+        .write(".git/hooks/pre-commit", "#!/bin/sh\nexit 1\n");
+    #[cfg(unix)]
+    {
+        use std::os::unix::fs::PermissionsExt;
+        std::fs::set_permissions(&hook, std::fs::Permissions::from_mode(0o755)).expect("chmod");
+    }
+    let _ = ui.send(enter()).await;
+    if ui.app.dialog.is_some() {
+        let _ = ui.send(Message::Dialog(dialog::Message::Submit)).await;
+    }
+    assert_eq!(open(&ui), Some(PathBuf::from("a.txt")), "still open");
+    assert!(ui.shows("continue merge"), "⏎ can try again");
+
+    std::fs::remove_file(&hook).expect("remove hook");
+    while ui.app.dialog.is_some() {
+        let _ = ui.send(Message::Dialog(dialog::Message::Cancel)).await;
+    }
+    let _ = ui.send(enter()).await;
+    if ui.app.dialog.is_some() {
+        let _ = ui.send(Message::Dialog(dialog::Message::Submit)).await;
+    }
+    assert!(open(&ui).is_none(), "the resolver closed once it went on");
 }
 
 #[tokio::test]
