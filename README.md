@@ -54,6 +54,9 @@ runs is shown, and anything it does not cover can be typed on its `gf ❯` line.
   discard several files at once. `⌘↩` commits, and the commit box can amend
   the last commit.
 - **Diffs** with syntax highlighting, and **blame** for any file.
+- **Shell** in every repository tab: `F12` (or `⌘T` on macOS) switches
+  between the `gf ❯` prompt and the tab's own shell, which keeps running
+  while hidden.
 - **Branches, tags and stashes** in the refs panel (`⌘B`), each with its own
   menu: checkout, "compare with current" (`c`), "new worktree…" (`w`),
   delete. Tags are listed newest version first.
@@ -66,11 +69,13 @@ runs is shown, and anything it does not cover can be typed on its `gf ❯` line.
 - From a commit's menu: cherry-pick, revert, reset the branch to it, squash
   it into the previous one, check it out without a branch, start
   **interactive rebase** (reorder, squash, reword, drop) or **bisect**.
-- **Merge, rebase and cherry-pick conflicts** open a three-way editor with
-  both sides aligned around an editable result. Take ours, theirs or both for
-  each block, or edit the result directly. Drafts are kept as you switch
-  between conflicted files. A banner shows the operation in progress with
-  continue, skip and abort.
+- **Merge, rebase and cherry-pick conflicts** open a full-file comparison
+  with both sides scrolling together around the result. Arrows in the gutter
+  take a side or append it after the first; edit a block or the whole result
+  directly, and `⌘Z` / `⌘⇧Z` step through the choices. Accepting a side
+  previews its whole file before saving. Saving stages the file and opens the
+  next conflict; after the last one, continue the merge from the resolver. A
+  banner shows the operation in progress with continue, skip and abort.
 - **Submodules** and **Git LFS** (track, untrack, pull) from the refs panel.
 
 ### Safe by default
@@ -174,7 +179,7 @@ main ← 3 to merge · 3 new
 - A new worktree gets the git-ignored files (`.env` …) that the repository's
   `.worktreeinclude` lists, copied after the tree opens. Settings > Tools >
   New worktrees turns this off.
-- On a card: open it in a tab, IDE (`e`) or terminal (`t`), compare it with
+- On a card: open it in a tab, IDE (`e`) or its tab's shell (`t`), compare it with
   its base (`c`), bring in its base's new commits (`u`), or merge it into its
   base (`m`) and then remove the worktree and its branch.
 - `clean N` removes the worktrees already merged. A worktree added in one tab
@@ -229,8 +234,8 @@ Update the workspace version in `Cargo.toml` and `Cargo.lock`, add
 push `main` and the tag together.
 
 ```bash
-git tag release-0.0.15 main
-git push --atomic origin main release-0.0.15
+git tag release-0.0.16 main
+git push --atomic origin main release-0.0.16
 ```
 
 The [release workflow](.github/workflows/release.yml) verifies the tagged

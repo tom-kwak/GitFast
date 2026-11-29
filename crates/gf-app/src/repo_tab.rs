@@ -883,6 +883,7 @@ pub enum StageUpdate {
 
 #[derive(Debug)]
 pub struct RepoTab {
+    pub terminal: crate::features::terminal::State,
     pub repo: Repository,
     pub snapshot: Option<Arc<Snapshot>>,
     pub loading: bool,
@@ -965,6 +966,7 @@ impl RepoTab {
             loading_touched: Touched::default(),
             error: None,
             all_branches: true,
+            terminal: Default::default(),
             _watcher: watcher,
             sidebar: sidebar::State::default(),
             worktrees: worktrees::State::default(),

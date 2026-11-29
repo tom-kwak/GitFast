@@ -934,6 +934,9 @@ impl App {
         result: Result<(), String>,
         recorded: bool,
     ) -> Task<Message> {
+        // The resolver moves on to the next conflicted file once this one
+        // is staged (when it still shows this file).
+        let mut next_conflict = None;
         if let OpKind::ResolveConflict(path) = &kind
             && let Some(tab) = self.tab_mut(id)
         {
@@ -941,6 +944,14 @@ impl App {
                 tab.conflict_completed.push(path.clone());
                 tab.conflict_files.retain(|file| file != path);
                 tab.conflict_drafts.remove(path);
+            }
+            if result.is_ok() && tab.conflict.as_ref().is_some_and(|c| c.path == *path) {
+                next_conflict = tab
+                    .conflict_files
+                    .iter()
+                    .find(|file| *file > path)
+                    .or_else(|| tab.conflict_files.first())
+                    .cloned();
             }
             if let Some(conflict) = tab.conflict.as_mut().filter(|c| c.path == *path) {
                 conflict.saving(false);
@@ -1008,6 +1019,14 @@ impl App {
         };
         let active = self.active_tab().is_some_and(|tab| tab.repo.id() == id);
         let mut tasks = vec![refresh];
+        if let Some(next) = next_conflict.filter(|_| active) {
+            tasks.push(
+                self.update(Message::Changes(crate::features::changes::Message::Select(
+                    next,
+                    crate::features::changes::Group::Conflicts,
+                ))),
+            );
+        }
         // Close the tabs of the trees that are gone, also when a cleanup
         // stopped part-way.
         if let OpKind::RemoveWorktrees(paths) = &kind {

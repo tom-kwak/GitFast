@@ -1465,6 +1465,10 @@ impl App {
                     "  history ⇧↑/↓ range · history / files . actions · working tree Space stage · d discard · diff n/p hunk · ⏎ shows a large diff"
                         .into(),
                 );
+                lines.push(format!(
+                    "{} switches between the command log and this tab’s shell",
+                    crate::platform::keys::TERMINAL
+                ));
                 lines.push("refs: ⌘-click marks branches · ⇧-click or ⇧↑/↓ selects a range · . then d reviews deletion".into());
                 lines.push(
                     "file lists: T switches list / tree · ↑/↓ skip open folders · - folds the current folder · Enter unfolds".into(),
@@ -1473,7 +1477,7 @@ impl App {
                 lines.push("working tree . then v opens the full file · code view ⌘A select all · ⌘C copy · Esc close".into());
                 lines.push("working tree ⌘-click / ⇧-click / ⇧↑/↓ selects several files · ⌘A all · right-click, Space or d acts on all · Esc clears".into());
                 lines.push("file viewer / blame ⌘F find · Enter / ⌘G next · ⇧Enter / ⌘⇧G previous · Esc closes search".into());
-                lines.push("conflict resolver: p/n previous/next difference · j next unresolved · e edit block · Esc closes".into());
+                lines.push("conflict resolver: 1/2 use ours/theirs · [/] previous/next conflict · p/n previous/next difference · j next unresolved · e edit block · f edit result · ⌘Z / ⌘⇧Z undo/redo a choice · ⏎ continue once all are staged · ↑/↓ PgUp/PgDn scroll · Esc closes".into());
                 lines.push(
                     "click a ref for its history · click diff lines to stage just those".into(),
                 );
@@ -1516,21 +1520,13 @@ impl App {
                 self.flash(NoteKind::Info, text);
                 Task::none()
             }
-            PromptCommand::Terminal(app) => {
-                if let Some(app) = app {
-                    self.settings.worktrees.terminal = (app != "default").then_some(app);
-                    self.save_settings();
+            PromptCommand::Terminal => {
+                if self.active_tab().is_none() {
+                    self.flash(NoteKind::Info, "open a repository to start its terminal");
+                    Task::none()
+                } else {
+                    self.open_terminal()
                 }
-                let text = format!(
-                    "terminal: {}",
-                    self.settings
-                        .worktrees
-                        .terminal
-                        .as_deref()
-                        .unwrap_or(crate::platform::TERMINAL)
-                );
-                self.flash(NoteKind::Info, text);
-                Task::none()
             }
             PromptCommand::GixFetch(on) => {
                 if let Some(on) = on {

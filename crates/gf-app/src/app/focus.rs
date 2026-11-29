@@ -121,6 +121,9 @@ impl App {
     }
 
     pub(super) fn focus_prompt(&mut self) -> Task<Message> {
+        if let Some(tab) = self.active_tab_mut() {
+            tab.terminal.visible = false;
+        }
         self.typing = true;
         operation::focus(PROMPT_ID)
     }
@@ -128,6 +131,14 @@ impl App {
     pub(super) fn on_key_input(&mut self, k: KeyInput) -> Task<Message> {
         fn run(app: &mut App, s: Option<Shortcut>) -> Task<Message> {
             s.map_or_else(Task::none, |s| app.on_shortcut(s))
+        }
+        if let Field::Named(id) = self.pointer.field_at_key()
+            && self
+                .active_tab()
+                .is_some_and(|tab| tab.terminal.visible && tab.terminal.widget_id() == Some(&id))
+            && self.terminal_accepts_input()
+        {
+            return run(self, k.shortcut.filter(|s| *s == Shortcut::ToggleTerminal));
         }
         if let Some(menu) = self.menu.as_mut() {
             return match k.menu {
@@ -189,7 +200,11 @@ impl App {
                 _ => run(self, k.shortcut),
             };
         }
-        if k.shortcut == Some(Shortcut::Settings) {
+        if k.shortcut == Some(Shortcut::Settings)
+            && !self
+                .active_tab()
+                .is_some_and(|tab| tab.code_view == Role::Local && tab.conflict.is_some())
+        {
             return self.on_shortcut(Shortcut::Settings);
         }
         if self.switcher.is_some() {
@@ -251,11 +266,32 @@ impl App {
                 };
                 return self.on_conflict_message(action);
             }
+            // ⏎ goes on with the operation once every conflict is staged.
+            if k.shortcut == Some(Shortcut::Enter)
+                && conflict.is_resolved()
+                && self.active_tab().is_some_and(|tab| {
+                    tab.conflict_files.is_empty() && Self::finish_label(tab).is_some()
+                })
+            {
+                return self.on_conflict_message(Conflict::Continue);
+            }
+            // ⌘Z / ⌘⇧Z step through the choices; while editing they are
+            // the editor's.
+            if !conflict.editing()
+                && let Some(s @ (Shortcut::Undo | Shortcut::Redo)) = k.shortcut
+            {
+                return self.on_conflict_message(if s == Shortcut::Undo {
+                    Conflict::UndoLast
+                } else {
+                    Conflict::Redo
+                });
+            }
             if field == Field::None
                 && let Some(action) = k.nav.and_then(|n| conflict.key(n.key))
             {
                 return self.on_conflict_message(action);
             }
+            return Task::none();
         }
         if let Some(blame) = self
             .active_tab()

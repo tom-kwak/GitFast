@@ -11,6 +11,31 @@
 
 use std::borrow::Cow;
 
+use iced::keyboard::{Key, Modifiers, key};
+
+/// The label of the key that switches between gf's prompt and the tab's
+/// shell. F12 works everywhere; macOS also has ⌘T.
+pub const TERMINAL: &str = if cfg!(target_os = "macos") {
+    "⌘T"
+} else {
+    "F12"
+};
+
+/// Whether this key press switches between gf's prompt and the tab's
+/// shell: F12, or ⌘T on macOS. Ctrl+T stays with the shell elsewhere
+/// (readline transpose, fzf).
+pub fn toggles_terminal(k: &Key, modifiers: Modifiers, physical: key::Physical) -> bool {
+    toggles_terminal_on(cfg!(target_os = "macos"), k, modifiers, physical)
+}
+
+fn toggles_terminal_on(mac: bool, k: &Key, modifiers: Modifiers, physical: key::Physical) -> bool {
+    if modifiers.is_empty() && k.as_ref() == Key::Named(key::Named::F12) {
+        return true;
+    }
+    // By layout-independent key: ⌘T works with the Korean input method too.
+    mac && modifiers == Modifiers::LOGO && k.to_latin(physical) == Some('t')
+}
+
 /// `s` with shortcut glyphs in the platform's notation.
 pub fn local(s: Cow<'_, str>) -> Cow<'_, str> {
     if cfg!(target_os = "macos") {
@@ -133,6 +158,31 @@ mod tests {
             to_pc(Cow::Borrowed("plain ↑↓ ●")),
             Cow::Borrowed(_)
         ));
+    }
+
+    #[test]
+    fn f12_toggles_the_terminal_everywhere_and_cmd_t_only_on_macos() {
+        use key::{Code, Named, Physical};
+        let f12 = Key::Named(Named::F12);
+        let t = Key::Character("t".into());
+        let korean_t = Key::Character("ㅅ".into());
+        let any = Physical::Code(Code::F12);
+        let key_t = Physical::Code(Code::KeyT);
+        for mac in [true, false] {
+            assert!(toggles_terminal_on(mac, &f12, Modifiers::empty(), any));
+            assert!(!toggles_terminal_on(mac, &f12, Modifiers::SHIFT, any));
+            assert!(!toggles_terminal_on(mac, &t, Modifiers::CTRL, key_t));
+            assert!(!toggles_terminal_on(mac, &t, Modifiers::empty(), key_t));
+        }
+        assert!(toggles_terminal_on(true, &t, Modifiers::LOGO, key_t));
+        assert!(toggles_terminal_on(true, &korean_t, Modifiers::LOGO, key_t));
+        assert!(!toggles_terminal_on(
+            true,
+            &t,
+            Modifiers::LOGO | Modifiers::SHIFT,
+            key_t
+        ));
+        assert!(!toggles_terminal_on(false, &t, Modifiers::LOGO, key_t));
     }
 
     #[cfg(target_os = "macos")]

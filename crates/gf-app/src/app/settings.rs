@@ -55,7 +55,6 @@ impl App {
                 git: gf_core::git_program().display().to_string(),
                 git_missing: self.git_missing,
                 offer_helper: crate::platform::CREDENTIAL_HELPER,
-                system_terminal: crate::platform::TERMINAL,
             },
         )
     }
@@ -241,7 +240,6 @@ impl App {
                 .always(),
             ),
             M::EditEditor => self.tool_dialog(Tool::Editor),
-            M::EditTerminal => self.tool_dialog(Tool::Terminal),
             M::EditCloneRoot => self.tool_dialog(Tool::CloneRoot),
             M::EditWorktreeRoot => self.tool_dialog(Tool::WorktreeRoot),
             M::ToggleCopyIncluded => {
@@ -295,6 +293,9 @@ impl App {
         );
         self.settings.appearance.font_size = size;
         self.tokens = theme::preset(&self.settings.appearance.theme).with_font_size(size);
+        for tab in &mut self.tabs {
+            tab.terminal.restyle(&self.tokens);
+        }
         self.flash(NoteKind::Info, format!("font size: {size} pt"));
         self.save_settings();
     }
@@ -309,13 +310,6 @@ impl App {
                 "command",
                 wt.editor.clone(),
                 "code, cursor, idea, subl …",
-            ),
-            Tool::Terminal => (
-                "Terminal for worktrees",
-                "The terminal app a worktree opens in. Leave it empty for the system's.",
-                "app",
-                wt.terminal.clone().unwrap_or_default(),
-                crate::platform::TERMINAL,
             ),
             Tool::CloneRoot => (
                 "Default workspace",
@@ -352,13 +346,6 @@ impl App {
             Tool::Editor => {
                 wt.editor = value.to_owned();
                 format!("editor: {value}")
-            }
-            Tool::Terminal => {
-                wt.terminal = (!value.is_empty() && value != "default").then(|| value.to_owned());
-                format!(
-                    "terminal: {}",
-                    wt.terminal.as_deref().unwrap_or(crate::platform::TERMINAL)
-                )
             }
             Tool::CloneRoot => {
                 self.settings.repos.clone_root =
@@ -862,6 +849,9 @@ impl App {
 
     pub(super) fn set_theme(&mut self, name: &str) {
         self.tokens = theme::preset(name).with_font_size(self.settings.appearance.font_size);
+        for tab in &mut self.tabs {
+            tab.terminal.restyle(&self.tokens);
+        }
         self.settings.appearance.theme = name.to_owned();
         self.flash(NoteKind::Info, format!("theme: {name}"));
         self.save_settings();
@@ -993,7 +983,6 @@ pub enum LoginCheck {
 #[derive(Debug, Clone, Copy, PartialEq, Eq)]
 pub enum Tool {
     Editor,
-    Terminal,
     CloneRoot,
     WorktreeRoot,
 }
