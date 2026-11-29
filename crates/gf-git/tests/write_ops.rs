@@ -166,7 +166,7 @@ async fn partial_staging_with_patches() {
         .await
         .unwrap();
     let h = &wt[0].hunks[0];
-    let added = h.lines.iter().position(|l| l.content == "LINE 18").unwrap();
+    let added = h.iter().position(|(_, text)| text == "LINE 18").unwrap();
     let p = patch::hunk_patch(&wt[0], 0, Some(&BTreeSet::from([added])), false).unwrap();
     r.apply_patch(p, true, false).await.unwrap();
     let index_content = repo.git(&["show", ":f.txt"]);
@@ -192,7 +192,7 @@ async fn partial_staging_with_patches() {
     let first = wt[0]
         .hunks
         .iter()
-        .position(|h| h.lines.iter().any(|l| l.content == "LINE 2"))
+        .position(|h| h.iter().any(|(_, text)| text == "LINE 2"))
         .unwrap();
     let p = patch::hunk_patch(&wt[0], first, None, true).unwrap();
     r.apply_patch(p, false, true).await.unwrap();

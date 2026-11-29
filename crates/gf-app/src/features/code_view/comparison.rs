@@ -95,20 +95,18 @@ fn aligned_rows(old: Option<&Code>, new: Option<&Code>, diff: &FileDiff) -> Opti
         unchanged(&mut rows, old_at..old_start, new_at..new_start)?;
         (old_at, new_at) = (old_start, new_start);
         let (mut block_old, mut block_new) = (old_at, new_at);
-        for line in &hunk.lines {
+        for (line, content) in hunk.iter() {
             match line.kind {
                 LineKind::Removed => {
                     let code = old?;
-                    if old_at >= old_len || code.line(old_at) != line.content.trim_end_matches('\r')
-                    {
+                    if old_at >= old_len || code.line(old_at) != content.trim_end_matches('\r') {
                         return None;
                     }
                     old_at += 1;
                 }
                 LineKind::Added => {
                     let code = new?;
-                    if new_at >= new_len || code.line(new_at) != line.content.trim_end_matches('\r')
-                    {
+                    if new_at >= new_len || code.line(new_at) != content.trim_end_matches('\r') {
                         return None;
                     }
                     new_at += 1;

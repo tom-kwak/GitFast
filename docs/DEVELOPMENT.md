@@ -281,6 +281,7 @@ gf는 성능이 가장 중요합니다. 새 코드는 아래 규칙을 지킵니
    - 그럴 수 없으면 `widgets::memo::Memo`에 담습니다.
    - 긴 목록은 `virtual_list`로 그립니다.
    - 페이지로 늘어나는 목록은 `Vec`에 이어 붙여 복사하지 않고 `paged::Paged`에 페이지를 덧붙입니다. 히스토리를 8만 커밋까지 스크롤할 때 페이지마다 전체를 복사했더니, macOS 할당자가 버린 큰 블록을 쥐고 있어 실제 메모리(phys_footprint)가 905MB까지 올랐습니다(지금 193MB).
+   - 수십만 개가 될 수 있는 작은 조각(diff 줄, 하이라이트 토큰)마다 `String`을 두지 않습니다. 텍스트는 버퍼 하나에 두고 조각에는 범위나 길이만 둡니다. 예: `Hunk`의 줄은 hunk 버퍼의 범위이고 `Hunk::content`·`Hunk::iter`로 읽습니다. `highlight::Spans`는 토큰의 색과 길이만 갖고, 그 줄 텍스트와 함께 `Spans::iter(line)`으로 읽습니다. 10MB 파일을 통째로 바꾼 diff가 88.9→32.9MB, 7천 줄 파일의 하이라이트가 3.0→0.43MB가 됐습니다. 하이라이트하지 않는 파일에는 줄마다 빈 칸을 만들지 않습니다(`diff_view::highlight_file`).
    - 크기에 끝이 없는 출력은 상한을 둡니다. 예: diff는 `gf_git::DIFF_LIMIT`(32 MiB)를 넘으면 읽지 않고(`RunOptions::max_stdout`), 2만 줄이나 1 MiB를 넘는 파일은 ⏎를 누를 때까지 그리지 않습니다(`diff_view`의 `LARGE_DIFF_*`).
 4. **canvas는 캐시합니다.** `canvas::Cache`를 쓰고, 내용으로 키를 잡습니다. virtual list는 스크롤할 때 위젯을 다른 행에 재사용하므로 위젯 기준 키는 틀립니다. 예: `widgets/graph_canvas.rs`의 `RowCache`.
 5. **UI 스레드에서 git·큰 파일 I/O를 하지 않습니다.**

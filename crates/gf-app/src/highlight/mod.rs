@@ -88,7 +88,63 @@ const TONE_SCOPES: &[(&str, Tone)] = &[
     ("invalid", Tone::Invalid),
 ];
 
-pub type Spans = Vec<(Tone, String)>;
+/// Highlighting of one line: the tone and byte length of each token, in
+/// order. The text stays with the caller and is read back with
+/// [`Spans::iter`]: a `String` per token made the highlighting of a file
+/// about 16 times the size of the file.
+#[derive(Debug, Clone, Default, PartialEq, Eq)]
+pub struct Spans(Box<[(Tone, u32)]>);
+
+impl Spans {
+    /// Tokens of `line`, the text these spans were made from. Whatever the
+    /// spans do not cover (a line that changed since) comes out plain.
+    pub fn iter<'a>(&'a self, line: &'a str) -> impl Iterator<Item = (Tone, &'a str)> + 'a {
+        let mut tokens = self.0.iter();
+        let mut at = 0;
+        std::iter::from_fn(move || {
+            while at < line.len() {
+                let (tone, end) = match tokens.next() {
+                    Some(&(tone, len)) => (tone, at.saturating_add(len as usize)),
+                    None => (Tone::Plain, line.len()),
+                };
+                let Some(token) = line.get(at..end.min(line.len())) else {
+                    // Not on a character boundary: the text is not the one
+                    // highlighted.
+                    let rest = &line[at..];
+                    at = line.len();
+                    return Some((Tone::Plain, rest));
+                };
+                at += token.len();
+                if !token.is_empty() {
+                    return Some((tone, token));
+                }
+            }
+            None
+        })
+    }
+
+    /// Each token's tone and byte length.
+    pub fn lengths(&self) -> impl Iterator<Item = (Tone, usize)> + '_ {
+        self.0.iter().map(|&(tone, len)| (tone, len as usize))
+    }
+}
+
+/// Builds [`Spans`] from tokens in order, joining neighbours of one tone
+/// (they look the same).
+impl FromIterator<(Tone, usize)> for Spans {
+    fn from_iter<I: IntoIterator<Item = (Tone, usize)>>(tokens: I) -> Self {
+        let mut out: Vec<(Tone, u32)> = Vec::new();
+        for (tone, len) in tokens {
+            let len = u32::try_from(len).unwrap_or(u32::MAX);
+            match out.last_mut() {
+                _ if len == 0 => {}
+                Some((last, total)) if *last == tone => *total = total.saturating_add(len),
+                _ => out.push((tone, len)),
+            }
+        }
+        Self(out.into_boxed_slice())
+    }
+}
 
 #[derive(Debug)]
 pub struct Highlighter {
@@ -172,13 +228,12 @@ impl Highlighter {
             let spans = match h.highlight_line(&with_nl, &self.syntaxes) {
                 Ok(ranges) => ranges
                     .into_iter()
-                    .filter_map(|(style, text)| {
-                        let text = text.trim_end_matches('\n');
-                        (!text.is_empty()).then(|| (tone_of(style.foreground), text.to_owned()))
+                    .map(|(style, text)| {
+                        (tone_of(style.foreground), text.trim_end_matches('\n').len())
                     })
                     .collect(),
                 // A grammar error must never hide the diff: fall back to plain.
-                Err(_) => vec![(Tone::Plain, (*line).to_owned())],
+                Err(_) => Spans::default(),
             };
             out.push(spans);
         }
@@ -231,8 +286,8 @@ mod tests {
 
     fn tones(spans: &Spans) -> Vec<Tone> {
         spans
-            .iter()
-            .map(|(t, _)| *t)
+            .lengths()
+            .map(|(t, _)| t)
             .filter(|t| *t != Tone::Plain)
             .collect()
     }
@@ -240,18 +295,18 @@ mod tests {
     #[test]
     fn highlights_rust() {
         let hl = get();
+        let line = "fn main() { let s = \"hi\"; // note";
         let out = hl
-            .highlight(
-                Path::new("src/main.rs"),
-                &["fn main() { let s = \"hi\"; // note", "}"],
-            )
+            .highlight(Path::new("src/main.rs"), &[line, "}"])
             .expect("rust grammar");
         let t = tones(&out[0]);
         assert!(t.contains(&Tone::Keyword), "{:?}", out[0]);
         assert!(t.contains(&Tone::String), "{:?}", out[0]);
         assert!(t.contains(&Tone::Comment), "{:?}", out[0]);
-        let text: String = out[0].iter().map(|(_, s)| s.as_str()).collect();
-        assert_eq!(text, "fn main() { let s = \"hi\"; // note");
+        let text: String = out[0].iter(line).map(|(_, s)| s).collect();
+        assert_eq!(text, line);
+        let (_, comment) = out[0].iter(line).last().expect("tokens");
+        assert_eq!(comment, "// note");
     }
 
     #[test]
@@ -260,7 +315,58 @@ mod tests {
         let out = hl
             .highlight(Path::new("a.rs"), &["/* start", "still comment */ x"])
             .expect("rust");
-        assert_eq!(out[1][0].0, Tone::Comment);
+        assert_eq!(
+            out[1].iter("still comment */ x").next().map(|(t, _)| t),
+            Some(Tone::Comment)
+        );
+    }
+
+    #[test]
+    fn tokens_of_one_tone_are_joined_and_empty_ones_dropped() {
+        let spans: Spans = [
+            (Tone::Plain, 2),
+            (Tone::Plain, 1),
+            (Tone::Keyword, 0),
+            (Tone::Keyword, 2),
+        ]
+        .into_iter()
+        .collect();
+        assert_eq!(
+            spans.lengths().collect::<Vec<_>>(),
+            [(Tone::Plain, 3), (Tone::Keyword, 2)]
+        );
+        assert_eq!(
+            spans.iter("a bfn").collect::<Vec<_>>(),
+            [(Tone::Plain, "a b"), (Tone::Keyword, "fn")]
+        );
+    }
+
+    #[test]
+    fn text_the_spans_do_not_cover_comes_out_plain() {
+        let spans: Spans = [(Tone::Keyword, 2), (Tone::String, 2)]
+            .into_iter()
+            .collect();
+        assert_eq!(
+            spans.iter("fn x and more").collect::<Vec<_>>(),
+            [
+                (Tone::Keyword, "fn"),
+                (Tone::String, " x"),
+                (Tone::Plain, " and more")
+            ]
+        );
+        assert_eq!(spans.iter("f").collect::<Vec<_>>(), [(Tone::Keyword, "f")]);
+        // A boundary inside a character: the rest is plain, nothing panics.
+        assert_eq!(
+            spans.iter("한글").collect::<Vec<_>>(),
+            [(Tone::Plain, "한글")]
+        );
+    }
+
+    #[test]
+    fn spans_are_far_smaller_than_the_text_they_color() {
+        // A token is 8 bytes; it used to be a 24-byte String plus its text.
+        assert_eq!(std::mem::size_of::<(Tone, u32)>(), 8);
+        assert_eq!(std::mem::size_of::<Spans>(), 16);
     }
 
     #[test]

@@ -474,29 +474,27 @@ pub fn file_entry_columns(path: &std::path::Path, counts: EntryCounts) -> usize 
     2 + 2 + virtual_list::columns(&path.display().to_string()) + stats + 2
 }
 
-/// One syntax-highlighted line (tabs shown as four spaces), not wrapped.
+/// One syntax-highlighted line (tabs shown as four spaces), not wrapped:
+/// `line` colored by `spans`, which were made from it.
 pub fn highlighted_line<'a, M: 'a>(
     t: &'a Tokens,
     spans: &'a crate::highlight::Spans,
+    line: &'a str,
 ) -> Element<'a, M> {
-    let last = spans.len().saturating_sub(1);
-    iced::widget::rich_text(
-        spans
-            .iter()
-            .enumerate()
-            .map(|(i, (tone, s))| {
-                let s = if i == last {
-                    format::code_line(s)
-                } else {
-                    format::code_text(s)
-                };
-                iced::widget::span::<(), iced::Font>(s).color(t.tone(*tone))
-            })
-            .collect::<Vec<_>>(),
-    )
-    .size(t.font_size)
-    .wrapping(iced::widget::text::Wrapping::None)
-    .into()
+    let mut tokens = spans.iter(line).peekable();
+    let mut out = Vec::new();
+    while let Some((tone, s)) = tokens.next() {
+        let s = if tokens.peek().is_none() {
+            format::code_line(s)
+        } else {
+            format::code_text(s)
+        };
+        out.push(iced::widget::span::<(), iced::Font>(s).color(t.tone(tone)));
+    }
+    iced::widget::rich_text(out)
+        .size(t.font_size)
+        .wrapping(iced::widget::text::Wrapping::None)
+        .into()
 }
 
 #[cfg(test)]

@@ -1,6 +1,6 @@
 //! Unified diff output of `git diff` / `git show` with [`DIFF_FORMAT_ARGS`].
 
-use gf_core::model::{DiffLine, FileChange, FileDiff, Hunk, LineKind};
+use gf_core::model::{FileChange, FileDiff, Hunk, LineKind};
 use gf_core::{GfError, Result};
 
 use super::util::{bytes_to_path, unquote_c_path};
@@ -32,7 +32,9 @@ struct FileBuilder {
 }
 
 impl FileBuilder {
-    fn finish(self) -> FileDiff {
+    fn finish(mut self) -> FileDiff {
+        // A large rewrite grows its buffers by doubling: give the slack back.
+        self.hunks.iter_mut().for_each(Hunk::shrink_to_fit);
         let change = if self.is_new {
             FileChange::Added
         } else if self.is_deleted {
@@ -201,13 +203,7 @@ fn hunk_line(f: &mut FileBuilder, c: &mut HunkCursor, line: &[u8]) -> Result<()>
         c.new_left = c.new_left.saturating_sub(1);
     }
     if let Some(h) = f.hunks.last_mut() {
-        h.lines.push(DiffLine {
-            kind,
-            content: String::from_utf8_lossy(content).into_owned(),
-            old_lineno: old_no,
-            new_lineno: new_no,
-            no_newline_at_eof: false,
-        });
+        h.push_line(kind, &String::from_utf8_lossy(content), old_no, new_no);
     }
     Ok(())
 }
@@ -233,14 +229,13 @@ fn parse_hunk_header(line: &str) -> Result<Hunk> {
     };
     let (old_start, old_lines) = range(old)?;
     let (new_start, new_lines) = range(new)?;
-    Ok(Hunk {
+    Ok(Hunk::new(
         old_start,
         old_lines,
         new_start,
         new_lines,
-        section: section.trim_start().to_owned(),
-        lines: Vec::new(),
-    })
+        section.trim_start().to_owned(),
+    ))
 }
 
 /// Path from a `---`/`+++` line; `None` for `/dev/null`.
@@ -331,12 +326,12 @@ index 1111111..2222222 100644
         assert_eq!(h.section, "mod a;");
         assert_eq!(h.lines.len(), 5);
         assert_eq!(h.lines[1].kind, LineKind::Removed);
-        assert_eq!(h.lines[1].old_lineno, Some(2));
-        assert_eq!(h.lines[2].new_lineno, Some(2));
+        assert_eq!(h.lines[1].old_lineno(), Some(2));
+        assert_eq!(h.lines[2].new_lineno(), Some(2));
         // A removed line whose text starts with "- " must not be taken as a header.
         assert_eq!(h.lines[3].kind, LineKind::Removed);
-        assert_eq!(h.lines[3].content, "- a/x looks like a header");
-        assert_eq!(h.lines[4].old_lineno, Some(4));
+        assert_eq!(h.content(&h.lines[3]), "- a/x looks like a header");
+        assert_eq!(h.lines[4].old_lineno(), Some(4));
 
         let h2 = &f.hunks[1];
         assert_eq!((h2.old_start, h2.old_lines, h2.new_lines), (10, 1, 2));

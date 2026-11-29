@@ -71,7 +71,7 @@ pub fn hunk_patch(
             }
         }
         body.push(marker);
-        body.push_str(&line.content);
+        body.push_str(h.content(line));
         body.push('\n');
         if line.no_newline_at_eof {
             body.push_str("\\ No newline at end of file\n");
