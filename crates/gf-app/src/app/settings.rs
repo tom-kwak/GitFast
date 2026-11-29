@@ -773,10 +773,13 @@ impl App {
                             account.host, account.username
                         ),
                     ),
+                    // A public repository answers without asking for the
+                    // token, so it says nothing about the token.
                     LoginCheck::Reachable => (
                         NoteKind::Info,
                         format!(
-                            "Saved login for {} as {}. Repository reachable.",
+                            "Saved login for {} as {}. Token not verified: the repository \
+                             is readable without a login.",
                             account.host, account.username
                         ),
                     ),

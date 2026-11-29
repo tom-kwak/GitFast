@@ -5998,7 +5998,8 @@ async fn settings_list_servers_the_open_tabs_use_and_log_in_to_one_in_a_click() 
     fill_login(&mut ui, "https://git.example.com", "me", "tok").await;
     assert!(ui.app.dialog.is_none());
     assert!(
-        ui.flash().contains("Repository reachable."),
+        ui.flash()
+            .contains("Token not verified: the repository is readable"),
         "{}",
         ui.flash()
     );
