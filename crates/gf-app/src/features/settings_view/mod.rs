@@ -121,7 +121,10 @@ impl RepositoryList {
 pub enum AccountStatus {
     Missing,
     Saved,
+    /// A repository on the server was read with the token.
     Verified,
+    /// The service's API accepted the token.
+    Accepted,
     Rejected,
 }
 
@@ -502,6 +505,11 @@ fn account_card<'a>(
             t,
             colored(t, "✓ Connected", t.success()),
             format!("Authenticated read of {checked_repository}"),
+        ),
+        Probe::Known(AccountStatus::Accepted) => widgets::tip(
+            t,
+            colored(t, "✓ Token accepted", t.success()),
+            "The server's API accepted the token".into(),
         ),
         Probe::Known(AccountStatus::Missing) => colored(t, "⚠ No saved token", t.warning()).into(),
         Probe::Known(AccountStatus::Rejected) => widgets::tip(

@@ -110,18 +110,34 @@ impl App {
         );
         let total = self.settings.accounts.len();
         let mut checked = 0;
+        let services = &self.settings.services;
         let tokens = self.settings.accounts.iter().cloned().map(|account| {
             let runner = self.runner.clone();
+            let hosting = self.hosting_api.clone();
             let url = check_access
                 .then(|| {
                     page.server(&account.protocol, &account.host)
                         .map(|server| server.url.clone())
                 })
                 .flatten();
-            checked += usize::from(url.is_some());
+            let api = check_access
+                .then(|| {
+                    let kind = PROVIDERS.for_host(services, &account.host);
+                    PROVIDERS.user_api(kind, &account.protocol, &account.host)
+                })
+                .flatten();
+            checked += usize::from(url.is_some() || api.is_some());
             Task::perform(
                 async move {
-                    let probe = match probe_account(&runner, &account, url.as_deref()).await {
+                    let probe = match probe_account(
+                        &runner,
+                        &hosting,
+                        api.as_ref(),
+                        &account,
+                        url.as_deref(),
+                    )
+                    .await
+                    {
                         Ok(status) => Probe::Known(status),
                         Err(error) => Probe::Failed(first_line(&error.to_string())),
                     };
@@ -499,7 +515,7 @@ impl App {
         .field("Server URL", server, "https://github.com")
         .suggest(servers, "")
         .quick_suggestions(WELL_KNOWN.len())
-        .field("Username", user, "")
+        .field("Username", user, user_placeholder(known.as_ref(), provider))
         .field("Access token", "", "")
         .secret();
         dialog.set_options_after_field(0, service_row(known.as_ref(), provider));
@@ -516,7 +532,7 @@ impl App {
 
     /// The hosting service of a server: picked for its host in the
     /// settings, else guessed from the name. `Other` for no server.
-    fn service_of(&self, server: Option<&(String, String)>) -> ProviderKind {
+    pub(super) fn service_of(&self, server: Option<&(String, String)>) -> ProviderKind {
         server.map_or(ProviderKind::Other, |(_, host)| {
             PROVIDERS.for_host(&self.settings.services, host)
         })
@@ -554,6 +570,7 @@ impl App {
             .and_then(|c| ProviderKind::ALL.get(c.selected).copied())
             .unwrap_or(guessed);
         dialog.link = known.as_ref().map(|server| token_link(server, provider));
+        dialog.fields[1].placeholder = user_placeholder(known.as_ref(), provider).to_owned();
     }
 
     /// Saves the service picked for `server`'s host; one the name already
@@ -766,10 +783,12 @@ impl App {
             username: value(1),
             token: value(2),
         };
+        let api = service.and_then(|kind| PROVIDERS.user_api(kind, &login.protocol, &login.host));
+        let hosting = self.hosting_api.clone();
         let runner = self.runner.clone();
         self.settings_page.changing_login = true;
         Task::perform(
-            async move { save_and_check(&runner, &login, check_url).await },
+            async move { save_and_check(&runner, &hosting, api.as_ref(), login, check_url).await },
             move |result| {
                 Message::LoggedIn(Box::new(LoggedIn {
                     account: account.clone(),
@@ -790,7 +809,16 @@ impl App {
         } = done;
         self.settings_page.changing_login = false;
         match result {
-            Ok(check) => {
+            Ok(saved) => {
+                let LoginSaved {
+                    check,
+                    username,
+                    missing_scope,
+                } = saved;
+                let account = Account {
+                    username,
+                    ..account
+                };
                 let server = format!("{}://{}", account.protocol, account.host);
                 self.remember_service(&server, service);
                 let (kind, text) = match &check {
@@ -803,6 +831,13 @@ impl App {
                     ),
                     // A public repository answers without asking for the
                     // token, so it says nothing about the token.
+                    LoginCheck::Accepted => (
+                        NoteKind::Info,
+                        format!(
+                            "Login verified for {} as {}: the server accepted the token.",
+                            account.host, account.username
+                        ),
+                    ),
                     LoginCheck::Reachable => (
                         NoteKind::Info,
                         format!(
@@ -825,6 +860,15 @@ impl App {
                             account.host
                         ),
                     ),
+                };
+                let (kind, text) = match missing_scope {
+                    Some(scope) => (
+                        NoteKind::Error,
+                        format!(
+                            "{text} The token lacks the `{scope}` scope, so pushing may be refused."
+                        ),
+                    ),
+                    None => (kind, text),
                 };
                 self.flash(kind, text);
                 self.settings.remember_account(account);
@@ -923,8 +967,12 @@ impl App {
     }
 }
 
+/// Whether the account's token is saved and, with `url` (a repository on
+/// its server) or `api` (its service's), still accepted.
 async fn probe_account(
     runner: &gf_git::GitRunner,
+    hosting: &crate::hosting::HostingApi,
+    api: Option<&gf_hosting::UserApi>,
     account: &Account,
     url: Option<&str>,
 ) -> gf_core::Result<AccountStatus> {
@@ -934,25 +982,64 @@ async fn probe_account(
     else {
         return Ok(AccountStatus::Missing);
     };
-    let Some(url) = url else {
+    if let Some(url) = url {
+        match credential::check_remote_access(runner, url, &login).await {
+            Ok(true) => return Ok(AccountStatus::Verified),
+            // A public repository: the API may still tell.
+            Ok(false) => {}
+            Err(error) if crate::git_actions::needs_login(&error.to_string()) => {
+                return Ok(AccountStatus::Rejected);
+            }
+            Err(error) if api.is_none() => return Err(error),
+            Err(_) => {}
+        }
+    }
+    let Some(api) = api else {
         return Ok(AccountStatus::Saved);
     };
-    match credential::check_remote_access(runner, url, &login).await {
-        Ok(true) => Ok(AccountStatus::Verified),
-        Ok(false) => Ok(AccountStatus::Saved),
-        Err(error) if crate::git_actions::needs_login(&error.to_string()) => {
-            Ok(AccountStatus::Rejected)
-        }
-        Err(error) => Err(error),
-    }
+    Ok(match hosting.token_owner(api, &login.token).await {
+        Ok(_) => AccountStatus::Accepted,
+        Err(gf_hosting::ApiError::Refused) => AccountStatus::Rejected,
+        Err(gf_hosting::ApiError::Unavailable(_)) => AccountStatus::Saved,
+    })
 }
 
-/// Checks the candidate before replacing anything in Git's credential helper.
+/// Checks the candidate before replacing anything in Git's credential
+/// helper: with the service's API (`api`), which also names the user when
+/// none was typed, then by reading `check_url`.
 async fn save_and_check(
     runner: &gf_git::GitRunner,
-    login: &Login,
+    hosting: &crate::hosting::HostingApi,
+    api: Option<&gf_hosting::UserApi>,
+    mut login: Login,
     check_url: Option<String>,
-) -> Result<LoginCheck, String> {
+) -> Result<LoginSaved, String> {
+    let owner = match api {
+        None => None,
+        Some(api) => match hosting.token_owner(api, &login.token).await {
+            Ok(owner) => Some(owner),
+            Err(gf_hosting::ApiError::Refused) => {
+                return Err(format!(
+                    "{} refused this token. Check it and try again.",
+                    login.host
+                ));
+            }
+            Err(gf_hosting::ApiError::Unavailable(why)) if login.username.is_empty() => {
+                return Err(format!(
+                    "Could not ask {} whose token it is ({why}). Enter the user name.",
+                    login.host
+                ));
+            }
+            Err(gf_hosting::ApiError::Unavailable(_)) => None,
+        },
+    };
+    if login.username.is_empty() {
+        match owner.as_ref().and_then(|owner| owner.user.clone()) {
+            Some(user) => login.username = user,
+            None => return Err("Enter the user name.".into()),
+        }
+    }
+    let login = &login;
     let check = match check_url {
         None => LoginCheck::NotChecked,
         Some(url) => match credential::check_remote_access(runner, &url, login).await {
@@ -970,10 +1057,19 @@ async fn save_and_check(
             }
         },
     };
+    // The service vouched for the token where no repository read did.
+    let check = match check {
+        LoginCheck::NotChecked | LoginCheck::Reachable if owner.is_some() => LoginCheck::Accepted,
+        check => check,
+    };
     credential::store_login(runner, login)
         .await
         .map_err(|e| e.to_string())?;
-    Ok(check)
+    Ok(LoginSaved {
+        check,
+        username: login.username.clone(),
+        missing_scope: owner.and_then(|owner| owner.missing_scope),
+    })
 }
 
 /// Servers (protocol, host) with more than one account, in account order.
@@ -995,11 +1091,13 @@ fn shared_servers(accounts: &[Account]) -> Vec<(String, String)> {
 fn refreshed_note(checked: usize, total: usize) -> String {
     match (checked, total) {
         (_, 0) => "↻ no accounts to check".to_owned(),
-        (0, _) => "↻ saved tokens found; no open repository on their servers to check them with"
-            .to_owned(),
-        (c, t) if c == t => "↻ accounts checked against open repositories".to_owned(),
+        (0, _) => {
+            "↻ saved tokens found; no open repository or service API to check them with".to_owned()
+        }
+        (c, t) if c == t => "↻ accounts checked".to_owned(),
         (c, t) => format!(
-            "↻ {c} of {t} accounts checked; the others have no open repository to check with"
+            "↻ {c} of {t} accounts checked; the others have no open repository or service API \
+             to check with"
         ),
     }
 }
@@ -1070,11 +1168,21 @@ pub enum Probed {
 #[derive(Debug, Clone)]
 pub struct LoggedIn {
     pub account: Account,
-    /// The read check; `Err`: refused, nothing saved.
-    pub result: Result<LoginCheck, String>,
+    /// What was saved; `Err`: refused, nothing saved.
+    pub result: Result<LoginSaved, String>,
     pub retry: Option<Box<Retry>>,
     /// The service picked in the dialog, kept for the host once saved.
     pub service: Option<ProviderKind>,
+}
+
+/// A saved login.
+#[derive(Debug, Clone)]
+pub struct LoginSaved {
+    pub check: LoginCheck,
+    /// As typed, or as the service named it.
+    pub username: String,
+    /// A scope the token lacks for Git, if the service said.
+    pub missing_scope: Option<&'static str>,
 }
 
 /// The result of trying to read a remote before saving a login.
@@ -1082,6 +1190,8 @@ pub struct LoggedIn {
 pub enum LoginCheck {
     /// Git approved the token after an authenticated read.
     Verified,
+    /// The service's API accepted the token; no repository was read with it.
+    Accepted,
     /// A remote returned its refs. It might be public.
     Reachable,
     /// No URL on that server to read: no open repository and none in the
@@ -1211,6 +1321,19 @@ fn server_label(protocol: &str, host: &str) -> String {
     }
 }
 
+/// The user name field's hint: a service that names the token's user
+/// fills it in.
+fn user_placeholder(server: Option<&(String, String)>, provider: ProviderKind) -> &'static str {
+    let fills = server
+        .and_then(|(protocol, host)| PROVIDERS.user_api(provider, protocol, host))
+        .is_some_and(|api| api.fills_user);
+    if fills {
+        "leave empty to fill in from the token"
+    } else {
+        ""
+    }
+}
+
 /// Where `provider` sits among the log-in dialog's options.
 fn service_index(provider: ProviderKind) -> usize {
     ProviderKind::ALL
@@ -1262,21 +1385,29 @@ fn url_server(url: &str) -> Option<(String, String)> {
 
 /// The server typed in the log-in dialog: an `http(s)://` URL, or a bare
 /// host taken as https (`github.com`, `git.example.com:8443`).
-fn login_server(input: &str) -> Option<(String, String)> {
+pub(super) fn login_server(input: &str) -> Option<(String, String)> {
     credential::server_of(input)
 }
 
 /// What the log-in dialog's fields lack, if anything (server, user name,
 /// token). Updating an account's token keeps its server and user.
-pub(super) fn check_login(values: &[String], updating: Option<&Account>) -> Option<String> {
+pub(super) fn check_login(
+    values: &[String],
+    updating: Option<&Account>,
+    service: Option<ProviderKind>,
+) -> Option<String> {
     let value = |i: usize| values.get(i).map(String::as_str).unwrap_or_default();
     let server = login_server(value(0));
+    let fills_user = service
+        .zip(server.as_ref())
+        .and_then(|(kind, (protocol, host))| PROVIDERS.user_api(kind, protocol, host))
+        .is_some_and(|api| api.fills_user);
     if server.is_none() {
         Some(
             "Enter a server like github.com or https://git.example.com. SSH remotes use SSH keys."
                 .into(),
         )
-    } else if value(1).trim().is_empty() {
+    } else if value(1).trim().is_empty() && !fills_user {
         Some("a user name is required".into())
     } else if value(2).trim().is_empty() {
         Some("a token is required".into())
@@ -1298,6 +1429,10 @@ pub(super) fn check_login(values: &[String], updating: Option<&Account>) -> Opti
 mod tests {
     use super::*;
 
+    fn check_login_(values: &[String], updating: Option<&Account>) -> Option<String> {
+        check_login(values, updating, None)
+    }
+
     fn values(v: [&str; 3]) -> Vec<String> {
         v.iter().map(|s| (*s).to_owned()).collect()
     }
@@ -1305,24 +1440,24 @@ mod tests {
     #[test]
     fn a_login_needs_an_https_server_a_user_and_a_token() {
         assert_eq!(
-            check_login(&values(["https://github.com", "me", "tok"]), None),
+            check_login_(&values(["https://github.com", "me", "tok"]), None),
             None
         );
         assert_eq!(
-            check_login(&values(["http://gitlab.local:8080", "me", "tok"]), None),
+            check_login_(&values(["http://gitlab.local:8080", "me", "tok"]), None),
             None
         );
         assert_eq!(
-            check_login(
+            check_login_(
                 &values(["https://gitlab.example.com/a/b.git", "me", "tok"]),
                 None
             ),
             None
         );
-        assert!(check_login(&values(["", "me", "tok"]), None).is_some());
+        assert!(check_login_(&values(["", "me", "tok"]), None).is_some());
         // A bare host is taken as https.
         assert_eq!(
-            check_login(&values(["github.com", "me", "tok"]), None),
+            check_login_(&values(["github.com", "me", "tok"]), None),
             None
         );
         assert_eq!(
@@ -1339,15 +1474,23 @@ mod tests {
             "a remote's bare word is a path"
         );
         assert!(
-            check_login(&values(["https://", "me", "tok"]), None)
+            check_login_(&values(["https://", "me", "tok"]), None)
                 .is_some_and(|e| e.contains("github.com"))
         );
         assert!(
-            check_login(&values(["git@github.com:a/b.git", "me", "tok"]), None)
+            check_login_(&values(["git@github.com:a/b.git", "me", "tok"]), None)
                 .is_some_and(|e| e.contains("SSH"))
         );
-        assert!(check_login(&values(["https://github.com", "", "tok"]), None).is_some());
-        assert!(check_login(&values(["https://github.com", "me", ""]), None).is_some());
+        assert!(check_login_(&values(["https://github.com", "", "tok"]), None).is_some());
+        // A service that names the token's user needs none typed.
+        let github = Some(ProviderKind::GitHub);
+        assert_eq!(
+            check_login(&values(["https://github.com", "", "tok"]), None, github),
+            None
+        );
+        let gitlab = Some(ProviderKind::GitLab);
+        assert!(check_login(&values(["https://gitlab.com", "", "tok"]), None, gitlab).is_some());
+        assert!(check_login_(&values(["https://github.com", "me", ""]), None).is_some());
     }
 
     #[test]
@@ -1357,7 +1500,7 @@ mod tests {
             host: "github.com".into(),
             username: "me".into(),
         };
-        let check = |v| check_login(&values(v), Some(&account));
+        let check = |v| check_login_(&values(v), Some(&account));
         assert_eq!(check(["https://github.com", "me", "tok"]), None);
         assert_eq!(check(["https://github.com/a/b.git", "me", "tok"]), None);
         assert!(
@@ -1484,7 +1627,7 @@ mod tests {
     fn a_refresh_says_how_many_accounts_it_could_check() {
         assert!(refreshed_note(0, 0).contains("no accounts"));
         assert!(refreshed_note(0, 2).contains("no open repository"));
-        assert!(refreshed_note(2, 2).contains("checked against open repositories"));
+        assert_eq!(refreshed_note(2, 2), "↻ accounts checked");
         assert!(refreshed_note(1, 3).starts_with("↻ 1 of 3 accounts checked"));
     }
 

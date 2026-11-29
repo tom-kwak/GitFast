@@ -816,6 +816,8 @@ impl Ui {
             .clone()
             .with_cleared_env()
             .with_env(fixture.repo.env());
+        // Never asks a real hosting service.
+        app.hosting_api = crate::hosting::HostingApi::off();
         Self {
             app,
             fixture,
@@ -5486,6 +5488,118 @@ async fn a_bare_host_logs_in_over_https() {
     assert_eq!(saved.trim(), "https://me:tok@github.com");
 }
 
+/// A hosting API on a local port: the token `good` belongs to `octo` with
+/// the `repo` scope, `noscope` to `octo` without it; any other is refused.
+fn fake_hosting_api() -> String {
+    use std::io::{BufRead, BufReader, Write};
+    let listener = std::net::TcpListener::bind("127.0.0.1:0").expect("bind");
+    let origin = format!("http://{}", listener.local_addr().expect("addr"));
+    std::thread::spawn(move || {
+        for stream in listener.incoming() {
+            let Ok(mut stream) = stream else { break };
+            let mut reader = BufReader::new(stream.try_clone().expect("clone"));
+            let mut token = String::new();
+            let mut line = String::new();
+            while reader.read_line(&mut line).is_ok_and(|n| n > 0) && line != "\r\n" {
+                if let Some(value) = line
+                    .to_ascii_lowercase()
+                    .strip_prefix("authorization: bearer ")
+                {
+                    token = value.trim().to_owned();
+                }
+                line.clear();
+            }
+            let response = match token.as_str() {
+                "good" | "noscope" => {
+                    let scopes = if token == "good" { "repo" } else { "read:user" };
+                    let body = "{\"login\":\"octo\"}";
+                    format!(
+                        "HTTP/1.1 200 OK\r\nx-oauth-scopes: {scopes}\r\nContent-Length: {}\r\n\
+                         Connection: close\r\n\r\n{body}",
+                        body.len()
+                    )
+                }
+                _ => "HTTP/1.1 401 Unauthorized\r\nContent-Length: 0\r\nConnection: close\r\n\r\n"
+                    .to_owned(),
+            };
+            let _ = stream.write_all(response.as_bytes());
+        }
+    });
+    origin
+}
+
+#[tokio::test]
+async fn the_service_s_api_checks_the_token_and_names_its_user() {
+    let mut ui = Ui::welcome().await;
+    let store = with_store_helper(&mut ui);
+    ui.app.hosting_api = crate::hosting::HostingApi::at(fake_hosting_api());
+    let _ = ui.send(Message::Key(Shortcut::Settings)).await;
+
+    // A refused token is not saved.
+    let _ = ui.click("[ + Add account ]").await;
+    let _ = ui
+        .send(Message::Dialog(dialog::Message::Field(
+            0,
+            "github.com".into(),
+        )))
+        .await;
+    assert_eq!(
+        ui.app
+            .dialog
+            .as_ref()
+            .map(|d| d.fields[1].placeholder.as_str()),
+        Some("leave empty to fill in from the token")
+    );
+    fill_login(&mut ui, "github.com", "", "wrong").await;
+    let error = ui.app.dialog.as_ref().and_then(|d| d.error.clone());
+    assert!(
+        error
+            .as_deref()
+            .is_some_and(|e| e.contains("refused this token")),
+        "{error:?}"
+    );
+    assert!(ui.app.settings.accounts.is_empty());
+
+    // A good one names its user: no repository needed to verify it.
+    fill_login(&mut ui, "github.com", "", "good").await;
+    assert!(
+        ui.app.dialog.is_none(),
+        "{:?}",
+        ui.app.dialog.as_ref().map(|d| &d.error)
+    );
+    assert_eq!(ui.app.settings.accounts[0].username, "octo");
+    assert!(
+        std::fs::read_to_string(&store)
+            .expect("stored")
+            .contains("octo:good@github.com")
+    );
+    assert!(
+        ui.flash().contains("Login verified for github.com as octo"),
+        "{}",
+        ui.flash()
+    );
+    let _ = ui.click("[ Refresh ]").await;
+    assert!(ui.shows("✓ Token accepted"));
+    assert!(ui.flash().contains("accounts checked"), "{}", ui.flash());
+
+    // A classic token without `repo` is kept, with a warning.
+    let account = ui.app.settings.accounts[0].clone();
+    let _ = ui
+        .send(Message::Settings(settings_view::Message::UpdateToken(
+            account,
+        )))
+        .await;
+    let _ = ui
+        .send(Message::Dialog(dialog::Message::Field(2, "noscope".into())))
+        .await;
+    let _ = ui.send(Message::Dialog(dialog::Message::Submit)).await;
+    assert!(
+        ui.flash().contains("lacks the `repo` scope"),
+        "{}",
+        ui.flash()
+    );
+}
+
 #[tokio::test]
 async fn without_a_credential_helper_the_login_dialog_stays_with_the_reason() {
     // The test git has no global config at all: no helper.
@@ -6066,10 +6180,7 @@ async fn settings_list_servers_the_open_tabs_use_and_log_in_to_one_in_a_click() 
         !ui.shows("✓ Connected"),
         "anonymous access does not verify the token"
     );
-    assert!(
-        ui.flash()
-            .contains("accounts checked against open repositories")
-    );
+    assert_eq!(ui.flash(), "↻ accounts checked");
     assert_eq!(
         ui.app
             .settings

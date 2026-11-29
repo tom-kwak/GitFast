@@ -143,7 +143,8 @@ trait PipelineApi    { list_for_ref, get, jobs, retry, cancel }
   - 확인 대상 서버에 Git credential helper가 없으면 플랫폼 helper(macOS Keychain, Git Credential Manager)를 `--global`로 설정하는 버튼을 표시합니다. 적용 전에 확인합니다.
 - ✅ 설정 화면: 왼쪽 섹션 목록(ACCOUNTS·APPEARANCE·TOOLS·CONFIRMATIONS, ↑/↓·⌘1–⌘4). git을 못 찾으면 모든 섹션 위에 경고를 보입니다. APPEARANCE는 테마(←/→)·글꼴 크기, TOOLS는 기본 clone 폴더와 worktree용 편집기·새 worktree 폴더, CONFIRMATIONS는 "다시 묻지 않기"로 건너뛴 확인을 항목별로 되돌립니다
 - ✅ 서버에 접속하는 작업이 HTTPS 인증 실패로 끝나면 실패 알림 대신 그 서버로 채운 로그인 다이얼로그를 띄우고, 로그인하면 같은 작업을 다시 실행합니다: fetch·pull·push(publish·force push 포함)·태그 push·submodule update·LFS pull·프롬프트의 git 명령·clone. 브랜치 삭제(원격 포함)는 로그인만 받고 다시 실행하지 않습니다. SSH 키 거부는 기존 실패 알림
-- 남음: 호스팅 API로 토큰 확인(열린 저장소가 없는 서버), OAuth Device Flow
+- ✅ 서비스 API로 토큰 확인: 로그인할 때와 [ Refresh ] 때 GitHub(`/user`)·GitLab(`/api/v4/user`)에 토큰 주인을 묻습니다. 401이면 저장하지 않고, 열린 저장소가 없어도 "Token accepted"로 표시합니다. GitHub은 사용자명을 비워 두면 토큰 주인으로 채우고, classic 토큰에 `repo` 권한이 없으면 경고합니다. GitLab은 저장소 권한만 있는 토큰이 사용자를 못 읽으므로(403) 토큰이 유효하다고만 보고 사용자명은 입력받습니다. API에 닿지 못하면 이전처럼 저장소 읽기로만 확인합니다
+- 남음: OAuth Device Flow
 - TODO: Bitbucket·Gitea(Codeberg·Forgejo)·Azure DevOps 서비스 지원. 지금은 GitHub·GitLab만 지원하고 나머지 서버는 other로 다룹니다(토큰 안내와 [ Get token ↗ ] 없음). 0.0.17까지 있던 `gf-hosting-{bitbucket,gitea,azure}` 크레이트는 git 기록에서 되살릴 수 있습니다. 예전에 이 서비스로 골라 둔 호스트 설정은 이름으로 다시 추측합니다
 
 ### 7.3 Clone

@@ -626,15 +626,24 @@ impl App {
                         host,
                         service: choice.and_then(|i| gf_hosting::ProviderKind::ALL.get(i).copied()),
                     },
-                    // The service picked beside the server, kept for it
+                    // The service picked beside the server, else the one
+                    // its name or the settings tell; kept for the host
                     // once the login is saved.
                     Purpose::LogIn {
                         retry, updating, ..
-                    } => Purpose::LogIn {
-                        retry,
-                        updating,
-                        service: choice.and_then(|i| gf_hosting::ProviderKind::ALL.get(i).copied()),
-                    },
+                    } => {
+                        let picked =
+                            choice.and_then(|i| gf_hosting::ProviderKind::ALL.get(i).copied());
+                        let server = values
+                            .first()
+                            .and_then(|v| super::settings::login_server(v));
+                        Purpose::LogIn {
+                            retry,
+                            updating,
+                            service: picked
+                                .or_else(|| server.as_ref().map(|s| self.service_of(Some(s)))),
+                        }
+                    }
                     other => other,
                 };
                 (purpose, values, checks, dont_ask_again)
@@ -1259,7 +1268,9 @@ fn validate(purpose: &Purpose, values: &[String]) -> Option<String> {
                 None
             }
         }
-        Purpose::LogIn { updating, .. } => super::settings::check_login(values, updating.as_ref()),
+        Purpose::LogIn {
+            updating, service, ..
+        } => super::settings::check_login(values, updating.as_ref(), *service),
         Purpose::SetTool(tool) => super::settings::check_tool(*tool, first),
         Purpose::Clone => super::clone::check_clone(values),
         Purpose::Publish { .. } if first.is_empty() => Some("choose a remote".into()),

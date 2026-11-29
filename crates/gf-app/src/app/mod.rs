@@ -463,6 +463,8 @@ pub struct App {
     history_drag_start: Option<f32>,
     bus: EventBus,
     runner: GitRunner,
+    /// Asks hosting services whose token it is (log-in checks).
+    hosting_api: crate::hosting::HostingApi,
     tabs: Vec<RepoTab>,
     active: usize,
     prompt: prompt::State,
@@ -585,6 +587,7 @@ impl App {
             history_drag_start: None,
             bus,
             runner,
+            hosting_api: crate::hosting::HostingApi::new(),
             tabs: Vec::new(),
             active: 0,
             prompt: prompt::State::default(),

@@ -1,9 +1,68 @@
 //! Hosting providers registered by the desktop application.
 
-use gf_hosting::Providers;
+use gf_hosting::{ApiError, Providers, TokenOwner, UserApi};
 
 pub static PROVIDERS: Providers<'static> =
     Providers::new(&[&gf_hosting_github::GitHub, &gf_hosting_gitlab::GitLab]);
+
+/// Asks hosting services whose token it is. Off in tests, which point it
+/// at a local server when they need one.
+#[derive(Debug, Clone)]
+pub struct HostingApi {
+    client: Option<reqwest::Client>,
+    /// Sends every request to this origin instead, the path kept (tests).
+    origin: Option<String>,
+}
+
+impl HostingApi {
+    pub fn new() -> Self {
+        let client = reqwest::Client::builder()
+            .user_agent(concat!("gf/", env!("CARGO_PKG_VERSION")))
+            .timeout(std::time::Duration::from_secs(10))
+            .build()
+            .ok();
+        Self {
+            client,
+            origin: None,
+        }
+    }
+
+    /// Asks nothing: every answer is [`ApiError::Unavailable`].
+    #[cfg(test)]
+    pub fn off() -> Self {
+        Self {
+            client: None,
+            origin: None,
+        }
+    }
+
+    /// Asks a local server at `origin` (`http://127.0.0.1:1234`).
+    #[cfg(test)]
+    pub fn at(origin: impl Into<String>) -> Self {
+        Self {
+            origin: Some(origin.into()),
+            ..Self::new()
+        }
+    }
+
+    pub async fn token_owner(&self, api: &UserApi, token: &str) -> Result<TokenOwner, ApiError> {
+        let Some(client) = &self.client else {
+            return Err(ApiError::Unavailable("no hosting API".into()));
+        };
+        let url = match &self.origin {
+            Some(origin) => format!("{origin}{}", path_of(&api.url)),
+            None => api.url.clone(),
+        };
+        gf_hosting::api::token_owner(client, api, &url, token).await
+    }
+}
+
+/// `https://host/api/v4/user` → `/api/v4/user`.
+fn path_of(url: &str) -> &str {
+    url.split_once("://")
+        .and_then(|(_, rest)| rest.find('/').map(|i| &rest[i..]))
+        .unwrap_or("/")
+}
 
 #[cfg(test)]
 mod tests {
@@ -12,6 +71,13 @@ mod tests {
     use gf_hosting::ProviderKind;
 
     use super::*;
+
+    #[test]
+    fn a_redirected_api_keeps_the_path() {
+        assert_eq!(path_of("https://api.github.com/user"), "/user");
+        assert_eq!(path_of("http://h:8080/api/v4/user"), "/api/v4/user");
+        assert_eq!(path_of("https://h"), "/");
+    }
 
     #[test]
     fn registered_providers_detect_cloud_and_custom_hosts() {
