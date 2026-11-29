@@ -136,6 +136,9 @@ impl ServerUse {
     }
 }
 
+/// A login server: (protocol, host).
+pub type Server = (String, String);
+
 /// The page's own state; the values themselves are in [`Settings`].
 #[derive(Debug, Default)]
 pub struct Page {
@@ -152,6 +155,9 @@ pub struct Page {
     /// Server used to look up the helper in Git's URL-specific config.
     pub helper_server: String,
     pub tokens: Vec<(Account, Probe<AccountStatus>)>,
+    /// For a server with more than one account: the user git hands out
+    /// where a remote URL names nobody (see [`Page::default_user`]).
+    pub defaults: Vec<(Server, Probe<Option<String>>)>,
 }
 
 impl Page {
@@ -161,6 +167,15 @@ impl Page {
             .iter()
             .find(|(a, _)| a == account)
             .map_or(&CHECKING, |(_, probe)| probe)
+    }
+
+    /// The user git uses on a server shared by several accounts; `None`
+    /// for a server with one account (nothing to choose).
+    pub fn default_user(&self, protocol: &str, host: &str) -> Option<&Probe<Option<String>>> {
+        self.defaults
+            .iter()
+            .find(|((p, h), _)| p == protocol && h == host)
+            .map(|(_, probe)| probe)
     }
 
     pub fn server(&self, protocol: &str, host: &str) -> Option<&ServerUse> {
@@ -492,6 +507,7 @@ fn account_card<'a>(
         Probe::Failed(e) => dim(t, format!("? Could not check login: {e}")).into(),
     };
     let detail = column![status]
+        .extend(shared_server_note(t, page, account))
         .extend(server.and_then(|server| server.repositories.view(t)))
         .push(actions)
         .spacing(2);
@@ -504,6 +520,41 @@ fn account_card<'a>(
     ]
     .spacing(2)
     .into()
+}
+
+/// For a server with several accounts: whether git uses this one where
+/// a remote URL names no user, and how to pick it where it does not.
+fn shared_server_note<'a>(
+    t: &'a Tokens,
+    page: &Page,
+    account: &'a Account,
+) -> Option<Element<'a, Message>> {
+    let Probe::Known(default) = page.default_user(&account.protocol, &account.host)? else {
+        return None;
+    };
+    let host = &account.host;
+    let user = &account.username;
+    if default.as_deref() == Some(user.as_str()) {
+        return Some(widgets::tip(
+            t,
+            dim(t, format!("Git's default login for {host}")),
+            format!("Remotes on {host} with no user name in the URL use {user}."),
+        ));
+    }
+    let used = default.as_deref().map_or_else(
+        || "no saved login".to_owned(),
+        |other| format!("{other}'s login"),
+    );
+    Some(widgets::tip(
+        t,
+        colored(t, format!("⚠ Not Git's default for {host}"), t.warning()),
+        format!(
+            "Remotes with no user name in the URL get {used}. To use {user}, put it in the \
+             remote URL (https://{user}@{host}/…) or run\n\
+             git config credential.{protocol}://{host}.username {user}",
+            protocol = account.protocol,
+        ),
+    ))
 }
 
 fn server_card<'a>(

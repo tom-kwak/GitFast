@@ -135,7 +135,7 @@ trait PipelineApi    { list_for_ref, get, jobs, retry, cancel }
 ### 7.2 계정
 - Personal Access Token(1차), OAuth Device Flow(2차)
 - self-hosted GitLab: base URL, 사내 CA 인증서 옵션
-- ✅ 설정 → ACCOUNTS: 서버·사용자·토큰으로 HTTPS 로그인을 저장합니다. 같은 서버에서 사용자명이 다른 계정을 각각 관리합니다. 토큰은 Git credential helper가 보관하며, 설정 파일에는 서버와 사용자명만 남깁니다. Git은 원격 URL과 credential 설정에 따라 사용할 자격 증명을 결정합니다. 특정 계정이 필요한 저장소는 Git의 URL별 `credential.username`이나 원격 URL의 사용자명으로 지정할 수 있습니다.
+- ✅ 설정 → ACCOUNTS: 서버·사용자·토큰으로 HTTPS 로그인을 저장합니다. 같은 서버에서 사용자명이 다른 계정을 각각 관리합니다. 토큰은 Git credential helper가 보관하며, 설정 파일에는 서버와 사용자명만 남깁니다. Git은 원격 URL과 credential 설정에 따라 사용할 자격 증명을 결정합니다. 특정 계정이 필요한 저장소는 Git의 URL별 `credential.username`이나 원격 URL의 사용자명으로 지정할 수 있습니다. 한 서버에 계정이 여럿이면 원격 URL에 사용자가 없을 때 Git이 쓰는 계정을 helper에 물어 "Git's default login"으로 표시하고, 나머지 계정에는 고르는 방법을 툴팁으로 안내합니다.
   - 계정별로 저장된 토큰의 유무를 표시합니다. [ Refresh ]를 누르면 같은 서버에 열린 저장소를 읽어 보고 토큰으로 인증된 경우에만 Connected를 표시합니다. 인증 없이 접근 가능한 공개 저장소와 확인할 원격이 없는 서버는 Token saved로 표시합니다. 토큰 갱신과 삭제는 사용자명별로 합니다. 삭제 확인에는 터미널의 Git에도 영향을 줄 수 있고 서버의 토큰은 계속 활성 상태라는 점을 표시합니다.
   - 서버별로 열린 저장소를 표시합니다. 두 곳부터는 첫 저장소와 나머지 개수만 표시하고 툴팁에 하나씩 줄을 나눠 표시합니다. 여러 원격이나 워크트리가 있는 저장소는 한 번만 셉니다. SSH 원격과 gf에 등록된 계정이 없는 HTTP(S) 원격은 각각 표시합니다. 서비스(GitHub·GitLab, 그 밖은 other)는 호스트로 추측하며 설정의 계정 태그에서 바꿀 수 있습니다. [ Get token ↗ ]은 로그인 입력창에서 토큰 생성 페이지를 엽니다.
   - 로그인 창의 Server URL에는 `https://github.com`처럼 스킴부터 입력합니다. 열린 원격과 주요 서비스 주소를 고를 수 있으며, 직접 입력한 서버의 서비스를 추측할 수 없으면 주소 아래에서 고릅니다. 주소가 정해지면 토큰 입력 안내를 표시합니다. 인증 대상 서버를 바꾸면 입력했던 토큰을 지웁니다.

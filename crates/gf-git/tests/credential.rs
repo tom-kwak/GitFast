@@ -11,8 +11,8 @@ use std::time::Duration;
 
 use gf_git::GitRunner;
 use gf_git::ops::credential::{
-    Login, NO_HELPER, check_remote_access, credential_helper, forget_login, has_login,
-    set_credential_helper, store_login,
+    Login, NO_HELPER, check_remote_access, credential_helper, default_user, forget_login,
+    has_login, set_credential_helper, store_login,
 };
 
 struct Home {
@@ -334,5 +334,32 @@ async fn the_credential_helper_can_be_set_for_the_user() {
             .unwrap()
             .as_deref(),
         Some("cache")
+    );
+}
+
+#[tokio::test]
+async fn git_hands_out_one_saved_user_when_the_remote_names_none() {
+    let home = Home::new(Some("store --file={store}"));
+    let runner = home.runner();
+    assert_eq!(
+        default_user(&runner, "https", "github.com").await.unwrap(),
+        None
+    );
+
+    store_login(&runner, &login("github.com", "work", "tok-1"))
+        .await
+        .unwrap();
+    store_login(&runner, &login("github.com", "personal", "tok-2"))
+        .await
+        .unwrap();
+    let user = default_user(&runner, "https", "github.com").await.unwrap();
+    assert!(
+        matches!(user.as_deref(), Some("work" | "personal")),
+        "{user:?}"
+    );
+    assert_eq!(
+        default_user(&runner, "https", "gitlab.com").await.unwrap(),
+        None,
+        "other servers have none"
     );
 }

@@ -81,6 +81,10 @@ impl App {
             .iter()
             .map(|a| (a.clone(), Probe::Checking))
             .collect();
+        page.defaults = shared_servers(&self.settings.accounts)
+            .into_iter()
+            .map(|server| (server, Probe::Checking))
+            .collect();
 
         let (protocol, host) = self
             .settings
@@ -125,7 +129,25 @@ impl App {
                 },
             )
         });
-        let probes = Task::batch(std::iter::once(helper).chain(tokens));
+        let defaults = page.defaults.iter().map(|((protocol, host), _)| {
+            let runner = self.runner.clone();
+            let server = (protocol.clone(), host.clone());
+            Task::perform(
+                async move {
+                    let probe = match credential::default_user(&runner, &server.0, &server.1).await
+                    {
+                        Ok(user) => Probe::Known(user),
+                        Err(error) => Probe::Failed(first_line(&error.to_string())),
+                    };
+                    (server, probe)
+                },
+                move |(server, probe)| {
+                    Message::SettingsProbed(Probed::Default(generation, server, probe))
+                },
+            )
+        });
+        let defaults: Vec<_> = defaults.collect();
+        let probes = Task::batch(std::iter::once(helper).chain(tokens).chain(defaults));
         if check_access {
             probes.chain(Task::done(Message::SettingsProbed(Probed::Refreshed(
                 generation,
@@ -161,10 +183,16 @@ impl App {
                     entry.1 = probe;
                 }
             }
+            Probed::Default(generation, server, probe) if generation == page.probe_generation => {
+                if let Some(entry) = page.defaults.iter_mut().find(|(s, _)| *s == server) {
+                    entry.1 = probe;
+                }
+            }
             Probed::Refreshed(generation) if generation == page.probe_generation => {
                 self.flash(NoteKind::Info, "↻ accounts refreshed");
             }
-            Probed::Helper(..) | Probed::Token(..) | Probed::Refreshed(_) => {}
+            Probed::Helper(..) | Probed::Token(..) | Probed::Default(..) | Probed::Refreshed(_) => {
+            }
         }
         Task::none()
     }
@@ -911,6 +939,21 @@ async fn save_and_check(
     Ok(check)
 }
 
+/// Servers (protocol, host) with more than one account, in account order.
+fn shared_servers(accounts: &[Account]) -> Vec<(String, String)> {
+    let mut shared: Vec<(String, String)> = Vec::new();
+    for (i, a) in accounts.iter().enumerate() {
+        let server = (a.protocol.clone(), a.host.clone());
+        let again = accounts[i + 1..]
+            .iter()
+            .any(|b| b.protocol == a.protocol && b.host == a.host);
+        if again && !shared.contains(&server) {
+            shared.push(server);
+        }
+    }
+    shared
+}
+
 fn first_line(text: &str) -> String {
     text.lines()
         .map(str::trim)
@@ -960,6 +1003,8 @@ fn ssh_host(url: &str) -> Option<String> {
 pub enum Probed {
     Helper(u64, Probe<Option<String>>),
     Token(u64, Account, Probe<AccountStatus>),
+    /// The user git hands out on a server shared by several accounts.
+    Default(u64, (String, String), Probe<Option<String>>),
     /// All probes from an explicit refresh have completed.
     Refreshed(u64),
     /// `credential.helper` was set (to the value), or not.
@@ -1229,6 +1274,26 @@ mod tests {
         ));
         assert!(retry(&OpKind::Commit, "commit").is_none());
         assert!(retry(&OpKind::DeleteBranches("/g".into()), "delete").is_none());
+    }
+
+    #[test]
+    fn only_servers_with_several_accounts_ask_for_git_s_default() {
+        let a = |host: &str, user: &str| Account {
+            protocol: "https".into(),
+            host: host.into(),
+            username: user.into(),
+        };
+        let accounts = [
+            a("github.com", "work"),
+            a("gitlab.com", "me"),
+            a("github.com", "personal"),
+            a("github.com", "bot"),
+        ];
+        assert_eq!(
+            shared_servers(&accounts),
+            [("https".to_owned(), "github.com".to_owned())]
+        );
+        assert!(shared_servers(&accounts[..2]).is_empty());
     }
 
     #[test]

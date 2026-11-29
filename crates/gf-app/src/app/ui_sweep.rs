@@ -5938,6 +5938,9 @@ async fn settings_allow_two_accounts_on_the_same_host_and_remove_only_the_select
     assert_eq!(ui.app.settings.accounts.len(), 2);
     assert!(ui.shows("personal"));
     assert!(ui.shows("work"));
+    // git hands out one of them where a remote names no user: say which.
+    assert!(ui.shows("Git's default login for github.com"));
+    assert!(ui.shows("⚠ Not Git's default for github.com"));
 
     let account = ui.app.settings.accounts[1].clone();
     let _ = ui
@@ -5951,6 +5954,10 @@ async fn settings_allow_two_accounts_on_the_same_host_and_remove_only_the_select
     let saved = std::fs::read_to_string(&store).expect("stored");
     assert!(saved.contains("personal-token"));
     assert!(!saved.contains("work-token"));
+    assert!(
+        !ui.shows("Not Git's default") && !ui.shows("Git's default login"),
+        "one account: nothing to choose"
+    );
 }
 
 #[tokio::test]
