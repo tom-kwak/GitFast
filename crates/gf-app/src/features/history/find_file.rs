@@ -128,8 +128,8 @@ impl State {
 
     /// Commits of the loaded revision (not the snapshot's).
     #[cfg(test)]
-    pub fn loaded_commits(&self) -> Option<&[gf_core::model::Commit]> {
-        self.data.as_ref().map(|d| d.commits.as_slice())
+    pub fn loaded_commits(&self) -> Option<&crate::paged::Paged<gf_core::model::Commit>> {
+        self.data.as_ref().map(|d| &d.commits)
     }
 
     pub fn search_state_mut(&mut self) -> Option<&mut search::State> {

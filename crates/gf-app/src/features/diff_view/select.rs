@@ -30,18 +30,22 @@ pub struct Range {
 #[derive(Debug)]
 pub struct LineCounts {
     hunk_starts: Vec<usize>,
-    changes: Vec<usize>,
+    /// Changed lines before each line (`u32`: a diff over 4 billion lines
+    /// is refused long before).
+    changes: Vec<u32>,
 }
 
 impl LineCounts {
     pub fn new(file: &FileDiff) -> Self {
+        let total: usize = file.hunks.iter().map(|h| h.lines.len()).sum();
         let mut hunk_starts = Vec::with_capacity(file.hunks.len());
-        let mut changes = vec![0];
-        let mut count = 0;
+        let mut changes = Vec::with_capacity(total + 1);
+        changes.push(0);
+        let mut count = 0u32;
         for hunk in &file.hunks {
             hunk_starts.push(changes.len() - 1);
             for line in &hunk.lines {
-                count += usize::from(line.kind != LineKind::Context);
+                count += u32::from(line.kind != LineKind::Context);
                 changes.push(count);
             }
         }
@@ -68,7 +72,7 @@ impl LineCounts {
             let start = start.max(covered);
             if end > start {
                 lines += end - start;
-                changes += self.changes[end] - self.changes[start];
+                changes += (self.changes[end] - self.changes[start]) as usize;
                 covered = end;
             }
         }

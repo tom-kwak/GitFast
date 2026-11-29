@@ -21,7 +21,7 @@ use std::path::PathBuf;
 use std::rc::Rc;
 use std::sync::Arc;
 
-use gf_core::model::{DiffLine, FileChange, FileDiff, LineKind, Oid};
+use gf_core::model::{DiffLine, FileChange, FileDiff, Hunk, LineKind, Oid};
 use gf_git::{DiffTarget, FileVersion, patch};
 use iced::advanced::mouse::{Button, Click, click};
 use iced::widget::text::Wrapping;
@@ -58,10 +58,10 @@ pub struct DiffSize {
 
 impl DiffSize {
     fn of(f: &FileDiff) -> Self {
-        let lines = f.hunks.iter().flat_map(|h| &h.lines);
+        let lines = f.hunks.iter().flat_map(Hunk::iter);
         Self {
             lines: lines.clone().count(),
-            bytes: lines.map(|l| l.content.len()).sum(),
+            bytes: lines.map(|(_, text)| text.len()).sum(),
         }
     }
 
@@ -352,7 +352,8 @@ impl Action {
 }
 
 /// Highlighting of one file: `spans[hunk][line]`, `None` per line when no
-/// grammar applies.
+/// grammar applies. Empty (no hunks) when the file is not highlighted at
+/// all, so a large diff does not hold an empty slot per line.
 pub type FileSpans = Vec<Vec<Option<Spans>>>;
 
 /// A loaded diff, with what the view needs from walking all of it
@@ -387,8 +388,8 @@ impl LoadedDiff {
             .map(|f| {
                 f.hunks
                     .iter()
-                    .flat_map(|h| &h.lines)
-                    .map(|l| columns(&l.content) + 3 * l.content.matches('\t').count())
+                    .flat_map(Hunk::iter)
+                    .map(|(_, text)| columns(text) + 3 * text.matches('\t').count())
                     .max()
                     .unwrap_or(0)
             })
@@ -445,11 +446,11 @@ impl LoadedDiff {
 /// real file content, then picks the right result per line.
 fn highlight_file(f: &FileDiff) -> FileSpans {
     let total: usize = f.hunks.iter().map(|h| h.lines.len()).sum();
-    if f.is_binary || total > MAX_HIGHLIGHT_LINES {
-        return f.hunks.iter().map(|h| vec![None; h.lines.len()]).collect();
-    }
     let hl = highlight::get();
     let path = f.display_path().cloned().unwrap_or_default();
+    if f.is_binary || total > MAX_HIGHLIGHT_LINES || hl.syntax_for(&path).is_none() {
+        return FileSpans::new();
+    }
     f.hunks
         .iter()
         .map(|h| {
@@ -462,7 +463,7 @@ fn highlight_file(f: &FileDiff) -> FileSpans {
                     .filter(|(_, l)| l.kind == LineKind::Context || l.kind == keep)
                     .map(|(i, _)| i)
                     .collect();
-                let text: Vec<&str> = idx.iter().map(|i| h.lines[*i].content.as_str()).collect();
+                let text: Vec<&str> = idx.iter().map(|i| h.content(&h.lines[*i])).collect();
                 let Some(spans) = hl.highlight(&path, &text) else {
                     continue;
                 };
@@ -710,7 +711,7 @@ impl State {
         for r in &self.ranges {
             let ((a, _), (b, _)) = r.ordered();
             for key in self.lines_between(a, b) {
-                let len = self.line_at(key).map_or(1, |l| select::len(&l.content));
+                let len = self.line_at(key).map_or(1, |(_, text)| select::len(text));
                 if r.span(key, len).is_some() {
                     out.insert(key);
                 }
@@ -724,12 +725,18 @@ impl State {
     fn selected_changes(&self) -> Vec<LineKey> {
         self.selected_lines()
             .into_iter()
-            .filter(|&k| self.line_at(k).is_some_and(|l| l.kind != LineKind::Context))
+            .filter(|&k| {
+                self.line_at(k)
+                    .is_some_and(|(l, _)| l.kind != LineKind::Context)
+            })
             .collect()
     }
 
-    fn line_at(&self, (f, h, l): LineKey) -> Option<&DiffLine> {
-        self.diff.files.get(f)?.hunks.get(h)?.lines.get(l)
+    /// The line at `key`, with its text.
+    fn line_at(&self, (f, h, l): LineKey) -> Option<(&DiffLine, &str)> {
+        let hunk = self.diff.files.get(f)?.hunks.get(h)?;
+        let line = hunk.lines.get(l)?;
+        Some((line, hunk.content(line)))
     }
 
     /// Lines of the shown file from `a` to `b` (either order), in the
@@ -770,7 +777,7 @@ impl State {
                 r,
                 self.lines_between(a, b)
                     .into_iter()
-                    .filter_map(|k| self.line_at(k).map(|l| (k, l.kind, l.content.as_str()))),
+                    .filter_map(|k| self.line_at(k).map(|(l, text)| (k, l.kind, text))),
             ));
         }
         let lines = self.selected_lines().len();
@@ -918,7 +925,9 @@ impl State {
                     .into()
             }
             DiffRow::Line(hi, li) => {
-                let line = &f.hunks[hi].lines[li];
+                let hunk = &f.hunks[hi];
+                let line = &hunk.lines[li];
+                let code = hunk.content(line);
                 let (marker, marker_color) = match line.kind {
                     LineKind::Context => (' ', t.dim),
                     LineKind::Added => ('+', t.added()),
@@ -934,14 +943,14 @@ impl State {
                     .and_then(|s| s.get(hi))
                     .and_then(|h| h.get(li));
                 let content: Element<'a, Message> = match spans {
-                    Some(Some(spans)) => widgets::highlighted_line(t, spans),
+                    Some(Some(spans)) => widgets::highlighted_line(t, spans, code),
                     _ => {
                         let color = match line.kind {
                             LineKind::Context => t.fg,
                             LineKind::Added => t.added(),
                             LineKind::Removed => t.removed(),
                         };
-                        colored(t, widgets::format::code_line(&line.content), color)
+                        colored(t, widgets::format::code_line(code), color)
                             .wrapping(Wrapping::None)
                             .into()
                     }
@@ -952,8 +961,8 @@ impl State {
                     container(s).width(Length::Fixed(t.cols(cols))).clip(true)
                 };
                 let mut text_row = row![
-                    cell(dim(t, num(line.old_lineno)).into(), 5),
-                    cell(dim(t, num(line.new_lineno)).into(), 5),
+                    cell(dim(t, num(line.old_lineno())).into(), 5),
+                    cell(dim(t, num(line.new_lineno())).into(), 5),
                     cell(colored(t, format!(" {marker} "), marker_color).into(), 3),
                     content,
                 ]
@@ -964,7 +973,7 @@ impl State {
                 }
                 // Text selection as in a text viewer: press, drag, ⌘C.
                 let key = (fi, hi, li);
-                let len = select::len(&line.content);
+                let len = select::len(code);
                 let spans = self
                     .ranges
                     .iter()
@@ -978,7 +987,7 @@ impl State {
                 };
                 widgets::selectable_line::selectable_line(
                     container(text_row).width(Length::Fill).height(Length::Fill),
-                    &line.content,
+                    code,
                     geometry,
                     move |pointer| Message::LineClicked(key, pointer),
                 )
@@ -1041,15 +1050,15 @@ impl State {
 
     fn click_range(&self, key: LineKey, pointer: TextPointer, kind: click::Kind) -> Range {
         let at = (key, pointer.caret);
-        let Some(line) = self.line_at(key) else {
+        let Some((_, text)) = self.line_at(key) else {
             return Range::caret(at);
         };
         match kind {
             click::Kind::Single => Range::caret(at),
-            click::Kind::Double => select::word(&line.content, (key, pointer.hit)),
+            click::Kind::Double => select::word(text, (key, pointer.hit)),
             click::Kind::Triple => Range {
                 anchor: (key, 0),
-                head: (key, select::len(&line.content)),
+                head: (key, select::len(text)),
             },
         }
     }
@@ -1229,7 +1238,8 @@ impl State {
                     let last = f.hunks.iter().rposition(|h| !h.lines.is_empty());
                     if let (Some(a), Some(b)) = (first, last) {
                         let end = f.hunks[b].lines.len() - 1;
-                        let len = select::len(&f.hunks[b].lines[end].content);
+                        let last = &f.hunks[b];
+                        let len = select::len(last.content(&last.lines[end]));
                         self.ranges = vec![Range {
                             anchor: ((fi, a, 0), 0),
                             head: ((fi, b, end), len),
@@ -1826,6 +1836,26 @@ index 1111111..2222222 100644
         };
         let _ = s.finish(done);
         assert!(s.spans.contains_key(&1));
+    }
+
+    #[test]
+    fn files_without_highlighting_keep_no_slot_per_line() {
+        let files = large_diff(MAX_HIGHLIGHT_LINES + 1, 4);
+        assert!(
+            highlight_file(&files[0]).is_empty(),
+            "too long to highlight"
+        );
+        let unknown = DIFF.replace(".txt", ".zzzunknown");
+        let plain = parse_diff(unknown.as_bytes()).expect("parse");
+        assert!(
+            plain.iter().all(|f| highlight_file(f).is_empty()),
+            "no grammar"
+        );
+        let txt = parse_diff(DIFF.as_bytes()).expect("parse");
+        assert!(
+            !highlight_file(&txt[0]).is_empty(),
+            "a grammar still highlights"
+        );
     }
 
     #[test]

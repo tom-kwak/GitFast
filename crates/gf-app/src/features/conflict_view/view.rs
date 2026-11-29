@@ -96,8 +96,8 @@ fn cell<'a>(
         offset = end;
     };
     if let Some(spans) = spans {
-        for (tone, text) in spans {
-            push(*tone, text);
+        for (tone, part) in spans.iter(text) {
+            push(tone, part);
         }
     } else {
         push(crate::highlight::Tone::Plain, text);
