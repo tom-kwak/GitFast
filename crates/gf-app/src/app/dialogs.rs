@@ -151,6 +151,8 @@ pub enum Purpose {
     LogIn {
         retry: Option<Box<super::settings::Retry>>,
         updating: Option<gf_hosting::Account>,
+        /// The service picked beside the server (set on submit).
+        service: Option<gf_hosting::ProviderKind>,
     },
     /// Fetch all remotes of the active tab (a retry after logging in).
     Fetch,
@@ -624,15 +626,15 @@ impl App {
                         host,
                         service: choice.and_then(|i| gf_hosting::ProviderKind::ALL.get(i).copied()),
                     },
-                    // The service picked beside the server is kept for it.
-                    Purpose::LogIn { retry, updating } => {
-                        let picked =
-                            choice.and_then(|i| gf_hosting::ProviderKind::ALL.get(i).copied());
-                        if let Some(server) = values.first() {
-                            self.remember_service(server, picked);
-                        }
-                        Purpose::LogIn { retry, updating }
-                    }
+                    // The service picked beside the server, kept for it
+                    // once the login is saved.
+                    Purpose::LogIn {
+                        retry, updating, ..
+                    } => Purpose::LogIn {
+                        retry,
+                        updating,
+                        service: choice.and_then(|i| gf_hosting::ProviderKind::ALL.get(i).copied()),
+                    },
                     other => other,
                 };
                 (purpose, values, checks, dont_ask_again)
@@ -968,7 +970,7 @@ impl App {
             Purpose::BisectStart { good } => self
                 .bisect_step(move |r| async move { r.bisect_start("HEAD", good.as_str()).await }),
             Purpose::Failure => self.restore_focus(),
-            Purpose::LogIn { retry, .. } => self.log_in(&values, retry),
+            Purpose::LogIn { retry, service, .. } => self.log_in(&values, retry, service),
             Purpose::Fetch => self.on_toolbar(crate::features::toolbar::Message::Fetch),
             Purpose::RunGit(args) => self.run_git(args),
             Purpose::Clone => self.run_clone(&value(0), &value(1)),

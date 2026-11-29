@@ -466,7 +466,9 @@ impl App {
                 })
                 .unwrap_or_default();
         let body = ask.reason.into_iter().collect();
-        let provider = self.service_of(known.as_ref());
+        let provider = ask
+            .service
+            .unwrap_or_else(|| self.service_of(known.as_ref()));
         let confirm = match &ask.retry {
             Some(retry) => format!(
                 "Log in and {}",
@@ -491,6 +493,7 @@ impl App {
             Purpose::LogIn {
                 retry: ask.retry.clone(),
                 updating: ask.updating.clone(),
+                service: None,
             },
         )
         .field("Server URL", server, "https://github.com")
@@ -732,7 +735,12 @@ impl App {
         (http, ssh)
     }
 
-    pub(super) fn log_in(&mut self, values: &[String], retry: Option<Box<Retry>>) -> Task<Message> {
+    pub(super) fn log_in(
+        &mut self,
+        values: &[String],
+        retry: Option<Box<Retry>>,
+        service: Option<ProviderKind>,
+    ) -> Task<Message> {
         let Some((protocol, host)) = values.first().and_then(|v| login_server(v)) else {
             return Task::none();
         };
@@ -765,19 +773,29 @@ impl App {
         self.settings_page.changing_login = true;
         Task::perform(
             async move { save_and_check(&runner, &login, check_url).await },
-            move |result| Message::LoggedIn(account.clone(), result, retry.clone()),
+            move |result| {
+                Message::LoggedIn(Box::new(LoggedIn {
+                    account: account.clone(),
+                    result,
+                    retry: retry.clone(),
+                    service,
+                }))
+            },
         )
     }
 
-    pub(super) fn logged_in(
-        &mut self,
-        account: Account,
-        result: Result<LoginCheck, String>,
-        retry: Option<Box<Retry>>,
-    ) -> Task<Message> {
+    pub(super) fn logged_in(&mut self, done: LoggedIn) -> Task<Message> {
+        let LoggedIn {
+            account,
+            result,
+            retry,
+            service,
+        } = done;
         self.settings_page.changing_login = false;
         match result {
             Ok(check) => {
+                let server = format!("{}://{}", account.protocol, account.host);
+                self.remember_service(&server, service);
                 let (kind, text) = match &check {
                     LoginCheck::Verified => (
                         NoteKind::Info,
@@ -831,6 +849,7 @@ impl App {
                 server: Some(format!("{}://{}", account.protocol, account.host)),
                 user: Some(account.username),
                 error: Some(error),
+                service,
                 retry,
                 ..LoginAsk::default()
             }),
@@ -1050,6 +1069,17 @@ pub enum Probed {
     HelperSet(Result<String, String>),
 }
 
+/// A login attempt's outcome, for [`App::logged_in`].
+#[derive(Debug, Clone)]
+pub struct LoggedIn {
+    pub account: Account,
+    /// The read check; `Err`: refused, nothing saved.
+    pub result: Result<LoginCheck, String>,
+    pub retry: Option<Box<Retry>>,
+    /// The service picked in the dialog, kept for the host once saved.
+    pub service: Option<ProviderKind>,
+}
+
 /// The result of trying to read a remote before saving a login.
 #[derive(Debug, Clone, PartialEq, Eq)]
 pub enum LoginCheck {
@@ -1098,6 +1128,8 @@ pub(super) struct LoginAsk {
     /// Why the last attempt failed.
     pub error: Option<String>,
     pub retry: Option<Box<Retry>>,
+    /// The service picked in the last attempt.
+    pub service: Option<ProviderKind>,
 }
 
 /// What to run again once logged in: a dialog's action with its values.

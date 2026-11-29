@@ -5492,6 +5492,38 @@ async fn without_a_credential_helper_the_login_dialog_stays_with_the_reason() {
 }
 
 #[tokio::test]
+async fn a_service_picked_for_a_failed_login_is_not_kept_but_stays_picked() {
+    // No credential helper: the login cannot be saved.
+    let mut ui = Ui::welcome().await;
+    let _ = ui.send(Message::Key(Shortcut::Settings)).await;
+    let _ = ui
+        .send(Message::Settings(settings_view::Message::AddAccount))
+        .await;
+    let _ = ui
+        .send(Message::Dialog(dialog::Message::Field(
+            0,
+            "https://git.example.com".into(),
+        )))
+        .await;
+    let _ = ui.click("( ) GitLab").await;
+    for (i, value) in [(1, "me"), (2, "tok")] {
+        let _ = ui
+            .send(Message::Dialog(dialog::Message::Field(i, value.into())))
+            .await;
+    }
+    let _ = ui.send(Message::Dialog(dialog::Message::Submit)).await;
+    assert!(
+        ui.app.dialog.as_ref().is_some_and(|d| d.error.is_some()),
+        "the login failed"
+    );
+    assert!(
+        ui.app.settings.services.is_empty(),
+        "nothing kept for the host"
+    );
+    assert!(ui.shows("(•) GitLab"), "the pick stays for the next try");
+}
+
+#[tokio::test]
 async fn the_login_dialog_offers_the_open_tab_s_https_server() {
     let mut ui = Ui::open_with(|r| {
         r.git(&[
