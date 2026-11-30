@@ -19,6 +19,7 @@ fn input(shortcut: Option<Shortcut>, nav: Option<Nav>) -> Message {
         shortcut,
         menu: None,
         nav,
+        chord: None,
     })
 }
 
@@ -572,6 +573,7 @@ async fn arrows_and_enter_pick_an_item_of_an_open_menu() {
             shortcut: None,
             menu: Some(key),
             nav: None,
+            chord: None,
         })
     };
     let _ = ui.send(menu(context_menu::Key::Down)).await;

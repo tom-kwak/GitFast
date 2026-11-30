@@ -34,6 +34,7 @@ impl App {
             return Task::none();
         }
         self.settings_open = !self.settings_open;
+        self.settings_page.capturing = None;
         if self.settings_open {
             self.tab_list = None;
             self.undo_list = None;
@@ -58,6 +59,7 @@ impl App {
                 git: gf_core::git_program().display().to_string(),
                 git_missing: self.git_missing,
                 offer_helper: crate::platform::CREDENTIAL_HELPER,
+                keymap: &self.keymap,
             },
         )
     }
@@ -363,6 +365,27 @@ impl App {
                 );
                 Task::none()
             }
+            M::ChangeKey(action) => {
+                self.settings_page.capturing = Some(action);
+                self.settings_page.capture_error = None;
+                Task::none()
+            }
+            M::CancelKey => {
+                self.settings_page.capturing = None;
+                Task::none()
+            }
+            M::ResetKey(action) => {
+                let result = self.keymap.reset(action);
+                self.keys_changed(action, result);
+                Task::none()
+            }
+            M::ResetAllKeys => {
+                self.keymap = crate::keymap::Keymap::default();
+                self.settings_page.capturing = None;
+                self.save_keys();
+                self.flash(NoteKind::Info, "every shortcut is on its default key");
+                Task::none()
+            }
             M::AskAgain(i) => {
                 if i < self.settings.confirm.skip.len() {
                     let key = self.settings.confirm.skip.remove(i);
@@ -386,6 +409,61 @@ impl App {
             }
             M::Close => self.toggle_settings(),
         }
+    }
+
+    /// A key press: Settings → KEYS takes it while waiting for one;
+    /// otherwise a ⌘ chord no fixed shortcut has runs the movable one on
+    /// it.
+    pub(super) fn on_key_press(&mut self, mut k: super::focus::KeyInput) -> Task<Message> {
+        if let Some(action) = self.settings_page.capturing
+            && self.settings_open
+            && self.dialog.is_none()
+        {
+            if k.shortcut == Some(super::Shortcut::Escape) {
+                self.settings_page.capturing = None;
+            } else if let Some(chord) = k.chord {
+                let result = self.keymap.set(action, chord);
+                self.keys_changed(action, result);
+            }
+            // Nothing else runs while waiting for the key.
+            return Task::none();
+        }
+        if k.shortcut.is_none()
+            && let Some(chord) = k.chord
+        {
+            k.shortcut = self
+                .keymap
+                .action(chord)
+                .map(crate::keymap::Action::shortcut);
+        }
+        self.on_key_input(k)
+    }
+
+    /// After moving `action` (or failing to): saved and shown, or the
+    /// reason under it.
+    fn keys_changed(&mut self, action: crate::keymap::Action, result: Result<(), String>) {
+        match result {
+            Ok(()) => {
+                self.settings_page.capturing = None;
+                self.settings_page.capture_error = None;
+                self.save_keys();
+                // Written with the default key, drawn with the new one.
+                self.flash(
+                    NoteKind::Info,
+                    format!("{}: {}", action.title(), action.default_chord().label()),
+                );
+            }
+            Err(e) if self.settings_page.capturing == Some(action) => {
+                self.settings_page.capture_error = Some(e);
+            }
+            Err(e) => self.flash(NoteKind::Error, e),
+        }
+    }
+
+    fn save_keys(&mut self) {
+        self.settings.keys = self.keymap.to_settings();
+        crate::keymap::install(&self.keymap);
+        self.save_settings();
     }
 
     fn step_font_size(&mut self, step: i8) {

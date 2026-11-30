@@ -465,6 +465,8 @@ pub struct App {
     paths: AppPaths,
     settings: Settings,
     tokens: Tokens,
+    /// Where the movable shortcuts are (Settings → KEYS).
+    keymap: crate::keymap::Keymap,
     /// List width when the divider drag started (see `ResizeList`).
     list_drag_start: Option<f32>,
     /// Refs panel width when the divider drag started (see `ResizeRefs`).
@@ -557,6 +559,8 @@ impl App {
         }
         let tokens = theme::preset(theme::resolve(&settings.appearance.theme, true))
             .with_font_size(settings.appearance.font_size);
+        let (keymap, key_notes) = crate::keymap::Keymap::from_settings(&settings.keys);
+        crate::keymap::install(&keymap);
 
         // Restore tabs from last session, in their original order.
         let to_restore = settings.repos.open.clone();
@@ -591,10 +595,11 @@ impl App {
             )
         };
 
-        let app = Self {
+        let mut app = Self {
             paths,
             settings,
             tokens,
+            keymap,
             list_drag_start: None,
             refs_drag_start: None,
             history_drag_start: None,
@@ -652,6 +657,13 @@ impl App {
             },
             Message::GitChecked,
         );
+        if !key_notes.is_empty() {
+            app.log.note(
+                NoteKind::Error,
+                "some shortcuts in settings.toml were not used",
+                key_notes,
+            );
+        }
         let system_theme = iced::system::theme().map(Message::SystemTheme);
         (app, Task::batch([restore, focus, git_check, system_theme]))
     }
@@ -1171,7 +1183,7 @@ impl App {
             ),
             Message::Core(_) => Task::none(),
             Message::Key(k) => self.on_shortcut(k),
-            Message::KeyInput(k) => self.on_key_input(k),
+            Message::KeyInput(k) => self.on_key_press(k),
             Message::FocusPane(pane) => {
                 self.focus_pane(pane);
                 Task::none()
@@ -2877,9 +2889,13 @@ fn global_event(event: iced::Event, status: event::Status, _id: window::Id) -> O
                 shortcut: shortcut(&key, modifiers, physical_key, status),
                 menu: menu_key(&key, modifiers, physical_key),
                 nav: nav_key(&key, modifiers, physical_key),
+                chord: crate::keymap::Chord::of_press(&key, modifiers, physical_key),
             };
-            (input.shortcut.is_some() || input.menu.is_some() || input.nav.is_some())
-                .then_some(Message::KeyInput(input))
+            (input.shortcut.is_some()
+                || input.menu.is_some()
+                || input.nav.is_some()
+                || input.chord.is_some())
+            .then_some(Message::KeyInput(input))
         }
         iced::Event::InputMethod(iced::advanced::input_method::Event::Preedit(text, _)) => {
             Some(Message::History(history::Message::Search(
@@ -2980,9 +2996,6 @@ fn shortcut(
         });
     }
     if modifiers.command() {
-        if physical == Physical::Code(Code::Comma) && !modifiers.shift() && !modifiers.alt() {
-            return Some(Shortcut::Settings);
-        }
         // ⌘⌥⇧[ / ⌘⌥⇧]: move the tab (⌥ makes macOS type “ / ’, so by key).
         if modifiers.shift() && modifiers.alt() {
             match physical {
@@ -3008,22 +3021,11 @@ fn shortcut(
             // Only when no text widget used them for its own text.
             'c' if !edit => Shortcut::Copy,
             'a' if !edit => Shortcut::SelectAll,
-            'f' if !modifiers.shift() && !modifiers.alt() => Shortcut::FindInFile,
             'g' | 'G' if !modifiers.alt() => Shortcut::FindMatch {
                 back: modifiers.shift(),
             },
-            'o' => Shortcut::Open,
             'z' | 'Z' if modifiers.shift() => Shortcut::Redo,
             'z' => Shortcut::Undo,
-            'p' => Shortcut::TabList,
-            'w' => Shortcut::CloseTab,
-            'r' => Shortcut::Refresh,
-            'l' => Shortcut::FocusPrompt,
-            'j' => Shortcut::ToggleLog,
-            'h' | 'H' if modifiers.shift() && !modifiers.alt() => Shortcut::ToggleHistory,
-            'b' | 'B' if modifiers.shift() && !modifiers.alt() => Shortcut::RefsMode,
-            'b' => Shortcut::ToggleRefs,
-            'e' => Shortcut::ToggleLocal,
             // ⌘⇧[ / ⌘⇧]: previous / next repository tab (Safari, Terminal).
             '[' | '{' if modifiers.shift() => Shortcut::PrevTab,
             ']' | '}' if modifiers.shift() => Shortcut::NextTab,
@@ -3109,7 +3111,14 @@ mod tests {
         modifiers: keyboard::Modifiers,
         status: event::Status,
     ) -> Option<Shortcut> {
-        shortcut(&key, modifiers, Physical::Code(code), status)
+        // As `on_key_press` does with the default keys.
+        let physical = Physical::Code(code);
+        shortcut(&key, modifiers, physical, status).or_else(|| {
+            let chord = crate::keymap::Chord::of_press(&key, modifiers, physical)?;
+            crate::keymap::Keymap::default()
+                .action(chord)
+                .map(crate::keymap::Action::shortcut)
+        })
     }
 
     #[test]

@@ -36,8 +36,15 @@ fn toggles_terminal_on(mac: bool, k: &Key, modifiers: Modifiers, physical: key::
     mac && modifiers == Modifiers::LOGO && k.to_latin(physical) == Some('t')
 }
 
-/// `s` with shortcut glyphs in the platform's notation.
+/// `s` with shortcut glyphs in the platform's notation, and the keys of
+/// shortcuts the user moved (see [`crate::keymap::relabel`]).
 pub fn local(s: Cow<'_, str>) -> Cow<'_, str> {
+    as_is(crate::keymap::relabel(s))
+}
+
+/// [`local`] without following moved shortcuts: for the one place that
+/// names a key as it is (Settings → KEYS' defaults).
+pub fn as_is(s: Cow<'_, str>) -> Cow<'_, str> {
     if cfg!(target_os = "macos") {
         s
     } else {

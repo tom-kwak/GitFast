@@ -10,6 +10,7 @@ mod features;
 mod git_actions;
 mod highlight;
 mod hosting;
+mod keymap;
 mod logging;
 mod nav;
 mod paged;

@@ -1,4 +1,4 @@
-//! App-wide preferences: a section list on the left (↑/↓, ⌘1–⌘4) and the
+//! App-wide preferences: a section list on the left (↑/↓, ⌘1–⌘5) and the
 //! chosen section on the right.
 //!
 //! ACCOUNTS shows saved HTTPS logins and the servers used by open
@@ -14,6 +14,7 @@ use gf_hosting::Account;
 use iced::widget::{Column, Row, button, column, container, row, space};
 use iced::{Alignment, Element, Length, Padding};
 
+use crate::keymap::{ACTIONS, Action, Keymap};
 use crate::theme::{self, Tokens, style};
 use crate::widgets::{self, colored, dim, mono};
 
@@ -27,14 +28,16 @@ pub enum Section {
     Appearance,
     Tools,
     Confirmations,
+    Keys,
 }
 
 impl Section {
-    pub const ALL: [Self; 4] = [
+    pub const ALL: [Self; 5] = [
         Self::Accounts,
         Self::Appearance,
         Self::Tools,
         Self::Confirmations,
+        Self::Keys,
     ];
 
     pub fn title(self) -> &'static str {
@@ -42,11 +45,12 @@ impl Section {
             Self::Accounts => "ACCOUNTS",
             Self::Appearance => "APPEARANCE",
             Self::Tools => "TOOLS",
+            Self::Keys => "KEYS",
             Self::Confirmations => "CONFIRMATIONS",
         }
     }
 
-    /// The `n`th section (0-based), for ⌘1–⌘4.
+    /// The `n`th section (0-based), for ⌘1–⌘5.
     pub fn nth(n: usize) -> Option<Self> {
         Self::ALL.get(n).copied()
     }
@@ -161,6 +165,10 @@ pub struct Page {
     /// git hands out where a remote URL names nobody (see
     /// [`Page::default_user`]).
     pub defaults: Vec<(Server, Probe<Option<String>>)>,
+    /// KEYS: the shortcut waiting for its new key to be pressed.
+    pub capturing: Option<Action>,
+    /// Why the key pressed for it was not taken.
+    pub capture_error: Option<String>,
 }
 
 impl Page {
@@ -198,6 +206,7 @@ pub struct Props<'a> {
     /// The credential helper this platform offers when git has none:
     /// (`credential.helper` value, its name).
     pub offer_helper: Option<(&'static str, &'static str)>,
+    pub keymap: &'a Keymap,
 }
 
 #[derive(Debug, Clone)]
@@ -228,6 +237,13 @@ pub enum Message {
     EditWorktreeRoot,
     /// Turn copying `.worktreeinclude` files into new worktrees on or off.
     ToggleCopyIncluded,
+    /// Wait for the next ⌘ key press as this shortcut's key.
+    ChangeKey(Action),
+    /// Stop waiting for a key press.
+    CancelKey,
+    /// Back to the shortcut's default key.
+    ResetKey(Action),
+    ResetAllKeys,
     /// Ask again before `settings.confirm.skip[i]`.
     AskAgain(usize),
     AskAgainAll,
@@ -268,6 +284,7 @@ pub fn view<'a>(t: &'a Tokens, p: Props<'a>) -> Element<'a, Message> {
         Section::Accounts => accounts(t, &p),
         Section::Appearance => appearance(t, p.settings),
         Section::Tools => tools(t, &p),
+        Section::Keys => keys(t, p.page, p.keymap),
         Section::Confirmations => confirmations(t, p.settings),
     };
     let body = row![
@@ -887,6 +904,87 @@ fn tools<'a>(t: &'a Tokens, p: &Props<'a>) -> Element<'a, Message> {
     .into()
 }
 
+fn keys<'a>(t: &'a Tokens, page: &'a Page, keymap: &Keymap) -> Element<'a, Message> {
+    let moved = ACTIONS
+        .iter()
+        .any(|&a| keymap.chord(a) != Some(a.default_chord()));
+    let reset_all =
+        moved.then(|| widgets::text_button(t, "Reset all", None, Some(Message::ResetAllKeys)));
+    let mut col = Column::new().spacing(6).push(heading(
+        t,
+        "KEYS",
+        Some("Change, then press ⌘ and a key · ⎋ cancels"),
+        reset_all,
+    ));
+    for &action in ACTIONS {
+        let default = action.default_chord();
+        let now = keymap.chord(action);
+        // Written as its default: drawn as the key it is on now (or —).
+        let key: Element<'a, Message> = if page.capturing == Some(action) {
+            colored(t, "press keys…", t.accent()).into()
+        } else if now.is_some() {
+            colored(t, default.label(), t.accent()).into()
+        } else {
+            colored(t, "— no key", t.warning()).into()
+        };
+        let moved = now != Some(default);
+        let buttons = if page.capturing == Some(action) {
+            row![widgets::text_button(
+                t,
+                "Cancel",
+                None,
+                Some(Message::CancelKey)
+            )]
+        } else {
+            row![widgets::text_button(
+                t,
+                "Change",
+                None,
+                Some(Message::ChangeKey(action))
+            )]
+            .push(widgets::text_button(
+                t,
+                "Reset",
+                None,
+                moved.then_some(Message::ResetKey(action)),
+            ))
+        };
+        // The default, named as is (not as the key it moved to).
+        let note: Element<'a, Message> = if moved {
+            widgets::dim_as_is(t, format!("default {}", default.label())).into()
+        } else {
+            space().into()
+        };
+        col = col.push(
+            row![
+                container(mono(t, action.title())).width(t.cols(28)),
+                container(key).width(t.cols(12)),
+                container(note).width(t.cols(11)),
+                space().width(Length::Fill),
+                buttons.spacing(6),
+            ]
+            .spacing(8)
+            .align_y(Alignment::Center),
+        );
+        if page.capturing == Some(action)
+            && let Some(error) = &page.capture_error
+        {
+            col = col.push(
+                row![
+                    space().width(t.cols(28)),
+                    colored(t, format!("✗ {error}"), t.error())
+                ]
+                .spacing(8),
+            );
+        }
+    }
+    col.push(dim(
+        t,
+        "⌘C ⌘A ⌘Z ⌘Q ⌘1–9 ⌘G ⌘[ ⌘] and the terminal key stay as they are.",
+    ))
+    .into()
+}
+
 /// A git program as shown: `~/…` for a path, the bare name as is.
 fn git_label(program: &str) -> String {
     let path = Path::new(program);
@@ -946,8 +1044,9 @@ mod tests {
     fn sections_step_and_stop_at_the_ends() {
         assert_eq!(Section::Accounts.step(true), Section::Accounts);
         assert_eq!(Section::Accounts.step(false), Section::Appearance);
-        assert_eq!(Section::Confirmations.step(false), Section::Confirmations);
+        assert_eq!(Section::Keys.step(false), Section::Keys);
         assert_eq!(Section::nth(3), Some(Section::Confirmations));
-        assert_eq!(Section::nth(4), None);
+        assert_eq!(Section::nth(4), Some(Section::Keys));
+        assert_eq!(Section::nth(5), None);
     }
 }

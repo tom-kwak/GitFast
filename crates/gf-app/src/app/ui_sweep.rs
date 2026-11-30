@@ -316,6 +316,7 @@ fn esc() -> Message {
         shortcut: Some(Shortcut::Escape),
         menu: None,
         nav: None,
+        chord: None,
     })
 }
 
@@ -324,6 +325,7 @@ fn enter() -> Message {
         shortcut: Some(Shortcut::Enter),
         menu: None,
         nav: Some(crate::nav::Nav::plain(crate::nav::Key::Enter)),
+        chord: None,
     })
 }
 
@@ -567,6 +569,7 @@ fn command_f() -> Message {
         shortcut: Some(Shortcut::FindInFile),
         menu: None,
         nav: None,
+        chord: None,
     })
 }
 
@@ -2131,6 +2134,7 @@ async fn command_z_steps_back_and_forth_through_the_choices() {
             shortcut: Some(shortcut),
             menu: None,
             nav: None,
+            chord: None,
         })
     };
     let mut ui = working_tree(
@@ -2286,6 +2290,7 @@ async fn accepting_a_side_shows_its_file_as_the_result_before_taking_it() {
         shortcut: Some(Shortcut::Undo),
         menu: None,
         nav: None,
+        chord: None,
     });
     let mut ui = working_tree(
         Ui::open_with(|repo| {
@@ -2317,6 +2322,7 @@ async fn accepting_a_side_shows_its_file_as_the_result_before_taking_it() {
             shortcut: Some(Shortcut::Redo),
             menu: None,
             nav: None,
+            chord: None,
         }))
         .await;
     assert!(ui.shows("Result · main's file"), "⌘⇧Z showed it again");
@@ -2358,6 +2364,7 @@ async fn undo_after_saving_a_resolution_takes_the_staging_back() {
             shortcut: Some(Shortcut::Undo),
             menu: None,
             nav: None,
+            chord: None,
         }))
         .await;
     if ui.app.dialog.is_some() {
@@ -2695,6 +2702,7 @@ async fn local_view_keeps_keyboard_copy_and_working_tree_menu_opens_plain_file()
             shortcut: Some(Shortcut::SelectAll),
             menu: None,
             nav: None,
+            chord: None,
         }))
         .await;
     assert!(selected.state_changed);
@@ -2704,6 +2712,7 @@ async fn local_view_keeps_keyboard_copy_and_working_tree_menu_opens_plain_file()
             shortcut: Some(Shortcut::Copy),
             menu: None,
             nav: None,
+            chord: None,
         }))
         .await;
     assert_eq!(copied.clipboard, 1);
@@ -2713,6 +2722,7 @@ async fn local_view_keeps_keyboard_copy_and_working_tree_menu_opens_plain_file()
             shortcut: Some(Shortcut::Escape),
             menu: None,
             nav: None,
+            chord: None,
         }))
         .await;
     assert!(ui.app.code_dialog.is_none());
@@ -2846,6 +2856,7 @@ async fn oversized_file_shows_preview_limit_and_cannot_be_copied() {
                 shortcut: Some(shortcut),
                 menu: None,
                 nav: None,
+                chord: None,
             }))
             .await;
         assert_eq!(effects.clipboard, 0);
@@ -2855,6 +2866,7 @@ async fn oversized_file_shows_preview_limit_and_cannot_be_copied() {
             shortcut: Some(Shortcut::Escape),
             menu: None,
             nav: None,
+            chord: None,
         }))
         .await;
     assert!(ui.app.code_dialog.is_none());
@@ -3566,6 +3578,7 @@ async fn refs_allows_browsing_but_blocks_checkout_until_the_new_snapshot() {
             shortcut: Some(Shortcut::Enter),
             menu: None,
             nav: Some(Nav::plain(Key::Enter)),
+            chord: None,
         }))
         .await;
     assert!(!enter.repo_changed, "Enter cannot launch a second switch");
@@ -4573,6 +4586,7 @@ async fn blame_search_finds_worktree_lines_and_keeps_commit_navigation() {
             shortcut: Some(Shortcut::Escape),
             nav: None,
             menu: None,
+            chord: None,
         }))
         .await;
     assert!(ui.shows("Find in file ⌘F"), "Escape closes the search only");
@@ -4885,6 +4899,7 @@ async fn settings_keys_change_the_theme_without_navigating_the_repository() {
             shortcut: None,
             menu: None,
             nav: Some(Nav::plain(key)),
+            chord: None,
         })
     };
     // ↑/↓ pick the section, ←/→ the theme on APPEARANCE.
@@ -5173,6 +5188,7 @@ async fn deleting_a_remapped_remote_branch_preserves_its_local_alias_on_the_remo
             shortcut: None,
             menu: Some(context_menu::Key::Char('d')),
             nav: None,
+            chord: None,
         }))
         .await;
     assert!(ui.shows("On remote origin: feature"));
@@ -5633,6 +5649,73 @@ async fn the_service_s_api_checks_the_token_and_names_its_user() {
         "{error:?}"
     );
     assert_eq!(ui.app.settings.accounts.len(), 1);
+}
+
+/// ⌘ and `key` pressed, as the key handler sees it.
+fn chord_press(key: char, shift: bool) -> Message {
+    Message::KeyInput(focus::KeyInput {
+        shortcut: None,
+        menu: None,
+        nav: None,
+        chord: Some(crate::keymap::Chord {
+            alt: false,
+            shift,
+            key,
+        }),
+    })
+}
+
+#[tokio::test]
+async fn a_shortcut_moved_in_settings_runs_and_is_named_by_its_new_key() {
+    use crate::keymap::Action;
+    let mut ui = Ui::welcome().await;
+    assert!(ui.shows("⌘J"));
+    assert!(!ui.shows("⌘K"));
+    let _ = ui.send(Message::Key(Shortcut::Settings)).await;
+    let _ = ui.click("KEYS").await;
+    assert_eq!(ui.app.settings_page.section, settings_view::Section::Keys);
+    let _ = ui
+        .send(Message::Settings(settings_view::Message::ChangeKey(
+            Action::ToggleLog,
+        )))
+        .await;
+    assert!(ui.shows("press keys…"));
+
+    // A key another shortcut keeps is refused, and the wait goes on.
+    let _ = ui.send(chord_press('c', false)).await;
+    assert!(ui.shows("✗ ⌘C is kept for copy"));
+    let _ = ui.send(chord_press('o', false)).await;
+    assert!(ui.shows("✗ ⌘O is already “open or clone a repository”"));
+
+    let _ = ui.send(chord_press('k', false)).await;
+    assert_eq!(ui.app.settings_page.capturing, None);
+    assert_eq!(
+        ui.app.settings.keys.get("command-log").map(String::as_str),
+        Some("⌘K")
+    );
+    assert!(ui.flash().contains("show or hide the command log"));
+
+    // Closed: ⌘K shows the log, ⌘J does nothing now; the welcome screen
+    // says ⌘K (`shows` names keys as moved too, so only ⌘K is asked).
+    let _ = ui.send(Message::Key(Shortcut::Escape)).await;
+    assert!(!ui.app.settings_open);
+    let shown = ui.app.settings.appearance.show_command_log;
+    let _ = ui.send(chord_press('j', false)).await;
+    assert_eq!(ui.app.settings.appearance.show_command_log, shown);
+    let _ = ui.send(chord_press('k', false)).await;
+    assert_eq!(ui.app.settings.appearance.show_command_log, !shown);
+    assert!(ui.shows("⌘K"));
+
+    // Reset: back on ⌘J, and nothing moved is saved.
+    let _ = ui.send(Message::Key(Shortcut::Settings)).await;
+    let _ = ui
+        .send(Message::Settings(settings_view::Message::ResetKey(
+            Action::ToggleLog,
+        )))
+        .await;
+    assert!(ui.app.settings.keys.is_empty());
+    let _ = ui.send(Message::Key(Shortcut::Escape)).await;
+    assert!(!ui.shows("⌘K"));
 }
 
 #[tokio::test]

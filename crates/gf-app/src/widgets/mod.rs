@@ -35,6 +35,13 @@ pub fn colored<'a>(t: &Tokens, s: impl text::IntoFragment<'a>, color: Color) -> 
     mono(t, s).color(color)
 }
 
+/// [`dim`], naming shortcuts as written even where the user moved them.
+pub fn dim_as_is<'a>(t: &Tokens, s: impl text::IntoFragment<'a>) -> Text<'a> {
+    text(crate::platform::keys::as_is(s.into_fragment()))
+        .size(t.small())
+        .color(t.dim)
+}
+
 /// Secondary (dim) text.
 pub fn dim<'a>(t: &Tokens, s: impl text::IntoFragment<'a>) -> Text<'a> {
     text(crate::platform::keys::local(s.into_fragment()))
