@@ -198,7 +198,7 @@ impl App {
         ok
     }
 
-    fn current_branch(&self) -> String {
+    pub(super) fn current_branch(&self) -> String {
         self.active_tab()
             .and_then(|t| t.snapshot.as_ref())
             .and_then(|s| s.status.head.branch.clone())

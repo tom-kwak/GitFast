@@ -242,6 +242,48 @@ pub async fn saved_login(
         }))
 }
 
+/// The user git's credential helper hands out for the server when a
+/// remote URL names nobody: the login git uses there. `None` when it has
+/// none. Never prompts; the token is read but not returned.
+pub async fn default_user(
+    runner: &GitRunner,
+    protocol: &str,
+    host: &str,
+) -> Result<Option<String>> {
+    check_value("the server", host)?;
+    let out = runner
+        .run(
+            &quiet(global(&[
+                "-c",
+                "credential.interactive=false",
+                "credential",
+                "fill",
+            ]))
+            .stdin(format!("protocol={protocol}\nhost={host}\n\n"))
+            .read_only()
+            .allow_failure(),
+        )
+        .await?;
+    if !out.success() {
+        return Ok(None);
+    }
+    Ok(filled_user(&out.stdout_str()))
+}
+
+/// The user of a `git credential fill` answer that carries a password.
+fn filled_user(stdout: &str) -> Option<String> {
+    let has_password = stdout.lines().any(|line| {
+        line.strip_prefix("password=")
+            .is_some_and(|p| !p.is_empty())
+    });
+    stdout
+        .lines()
+        .filter_map(|line| line.strip_prefix("username="))
+        .find(|user| !user.is_empty())
+        .filter(|_| has_password)
+        .map(str::to_owned)
+}
+
 // Git invokes shell credential helpers with an operation argument. Supply
 // the candidate only to its own origin, even after a redirect or URL rewrite.
 const CANDIDATE_HELPER: &str = r#"!f() {
@@ -362,6 +404,17 @@ mod tests {
             token: "ghp_secret".into(),
         };
         assert!(!format!("{login:?}").contains("ghp_secret"));
+    }
+
+    #[test]
+    fn the_default_user_needs_a_password_with_it() {
+        assert_eq!(
+            filled_user("protocol=https\nhost=h\nusername=me\npassword=t\n"),
+            Some("me".to_owned())
+        );
+        assert_eq!(filled_user("protocol=https\nhost=h\nusername=me\n"), None);
+        assert_eq!(filled_user("password=t\n"), None);
+        assert_eq!(filled_user(""), None);
     }
 
     #[test]

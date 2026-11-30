@@ -270,7 +270,7 @@ pub fn code_text<'a, M: 'a>(
     let mut hits = hits.peekable();
     if hits.peek().is_none() {
         return match syntax {
-            Some(spans) => widgets::highlighted_line(t, spans),
+            Some(spans) => widgets::highlighted_line(t, spans, raw),
             None => widgets::mono(t, format::code_line(raw))
                 .wrapping(Wrapping::None)
                 .into(),
@@ -278,8 +278,8 @@ pub fn code_text<'a, M: 'a>(
     }
     let colors = syntax
         .into_iter()
-        .flatten()
-        .map(|(tone, text)| (text.len(), t.tone(*tone)))
+        .flat_map(Spans::lengths)
+        .map(|(tone, len)| (len, t.tone(tone)))
         .chain(std::iter::once((raw.len(), t.fg)));
     let mut spans = Vec::new();
     let mut at = 0;

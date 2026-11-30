@@ -371,7 +371,10 @@ mod tests {
         let lines = ["fn main() {}", "let x = 1;"];
         let spans = highlight_lines(Path::new("src/main.rs"), &lines).expect("rust grammar");
         assert_eq!(spans.len(), 2);
-        assert!(spans[0].len() > 1, "keyword and name get separate spans");
+        assert!(
+            spans[0].lengths().count() > 1,
+            "keyword and name get separate spans"
+        );
         assert!(highlight_lines(Path::new("notes.unknown-ext"), &lines).is_none());
     }
 
@@ -418,7 +421,7 @@ mod tests {
         s.loaded(&"a.rs".into(), Ok(Vec::new()));
         s.highlighted(&"b.rs".into(), Arc::new(Vec::new()));
         assert!(s.spans.is_none(), "other file");
-        s.highlighted(&"a.rs".into(), Arc::new(vec![Vec::new()]));
+        s.highlighted(&"a.rs".into(), Arc::new(vec![Spans::default()]));
         assert!(s.spans.is_none(), "line count differs");
         s.highlighted(&"a.rs".into(), Arc::new(Vec::new()));
         assert!(s.spans.is_some());

@@ -31,6 +31,9 @@ pub struct Settings {
     /// `gitlab`), where its name does not tell. Guessed from the name
     /// otherwise.
     pub services: BTreeMap<String, String>,
+    /// Shortcuts moved from their default key: action name (`open`,
+    /// `refresh`, …) → key in mac glyphs (`⌘⇧O`). See `gf-app`'s keymap.
+    pub keys: BTreeMap<String, String>,
 }
 
 #[derive(Debug, Clone, PartialEq, Serialize, Deserialize)]
@@ -264,6 +267,7 @@ mod tests {
             host: "git.example.com:8443".into(),
             username: "me".into(),
         }];
+        s.keys.insert("refresh".into(), "⌘⇧R".into());
         s.save(&path).expect("save");
         assert_eq!(Settings::load(&path).expect("load"), s);
     }

@@ -46,7 +46,7 @@ gf-git/src/
 | 영역(trait) | 명령 | 백엔드 | 근거 |
 |---|---|---|---|
 | LogOps | log: 기본 순서, `--first-parent`, 범위(`a..b`, `^a`), `--all`, skip/max-count | **gix** ✅ | `--all`은 `HIDDEN_REFS`(`refs/stash`, `refs/prefetch/`, `refs/original/`, `refs/notes/`)를 뺍니다. CLI는 `--exclude`로, gix는 ref 목록에서 거릅니다 |
-| | log: `--topo-order`·`--date-order` | **gix** ✅ (commit-graph가 있을 때만) | commit-graph가 있으면 gix가 빠르고(3배), 없으면 git이 3배 빠릅니다. shallow 저장소는 CLI |
+| | log: `--topo-order`·`--date-order` | **gix** ✅ (commit-graph가 있을 때만) | commit-graph가 있으면 gix가 빠르고(3배), 없으면 git이 3배 빠릅니다. 단, git.git(8.3만 커밋, commit-graph 있음)에서는 gix가 더 느립니다(§5). shallow 저장소는 CLI |
 | | log: 경로 필터, `--follow`, `--author`, `--grep`, `-S`, `a...b` | CLI | gix가 `Unsupported` 반환 |
 | | head_exists | **gix** ✅ | |
 | RefOps / RemoteOps | branches(upstream·ahead/behind·gone 포함), tags, remotes, unpushed_count, unpushed | **gix** ✅ | gix-ref·config 안정화 후보. 서명된 태그, `insteadOf`, URL이 여러 개인 remote는 CLI |
@@ -86,6 +86,7 @@ gf-git/src/
 | BisectOps / LfsOps | 전부 | CLI | 미구현 |
 | MaintenanceOps | commit-graph 작성(없을 때만) | CLI | 저장소 파일을 쓰는 작업이라 git이 만든 것과 같아야 함 |
 | (Repository::run) | 프롬프트의 임의 git 명령 | CLI | "모든 git 명령" 경로 |
+| (ops::identity) | 커밋할 이름·이메일 확인(`-c user.useConfigOnly=true var GIT_AUTHOR_IDENT`/`GIT_COMMITTER_IDENT`, `config --get user.name`/`user.email`), 전역 설정(`config --global user.name`/`user.email`) | CLI | 저장소에서 실행. `useConfigOnly`로 git이 로그인 이름·호스트로 추측하지 못하게 해, 설정이나 `GIT_AUTHOR_*`·`GIT_COMMITTER_*` 환경 변수가 있을 때만 알려진 것으로 봄. 전역 설정은 저장소 밖에서 실행 |
 | (ops::credential) | 로그인 저장·삭제(`credential approve`/`reject`), 저장 토큰 조회(`credential fill`, 프롬프트 없이), 후보·저장 토큰으로 읽기 접근 시도(`ls-remote --heads`, 일회용 helper), helper 확인·설정(`config --get-urlmatch`/`--global credential.helper`) | CLI | 저장소 없이 실행. 계정 상태 확인은 일회용 helper의 인증 승인 여부를 보고, 사용자의 credential helper에 있는 토큰은 그대로 둠 |
 
 ## 3. 단계
@@ -126,14 +127,16 @@ gf-git/src/
 GF_BENCH_REPO=/path/to/repo cargo test -p gf-git --release --test gix_bench -- --ignored --nocapture
 ```
 
-| 명령 | 4만 커밋·submodule 있음 | oh-my-zsh(shallow) | gf |
-|---|---|---|---|
-| status | 44.4 → 13.5ms | 14.8 → 4.9ms | 8.5 → 1.2ms |
-| numstat(unstaged) | 28.9 → 5.5ms | 8.9 → 1.3ms | 13.8 → 3.2ms |
-| log topo 1000 | 16.7 → 5.6ms | CLI (shallow) | CLI (commit-graph 없음) |
-| branches | 8.0 → 1.1ms | 7.9 → 0.18ms | 6.7 → 0.04ms |
-| unpushed_count | 13.1 → 0.5ms | 13.5 → 1.6ms | 13.2 → 0.17ms |
-| stashes | 5.9 → 0.01ms | 6.0 → 0.01ms | 6.2 → 0.02ms |
+| 명령 | 4만 커밋·submodule 있음 | oh-my-zsh(shallow) | gf | git.git(8.3만 커밋, macOS) |
+|---|---|---|---|---|
+| status | 44.4 → 13.5ms | 14.8 → 4.9ms | 8.5 → 1.2ms | 17.7 → 6.2ms |
+| numstat(unstaged) | 28.9 → 5.5ms | 8.9 → 1.3ms | 13.8 → 3.2ms | 11.3 → 3.0ms |
+| log topo 1000 | 16.7 → 5.6ms | CLI (shallow) | CLI (commit-graph 없음) | 17.8 → **30.5ms** |
+| branches | 8.0 → 1.1ms | 7.9 → 0.18ms | 6.7 → 0.04ms | 7.6 → 0.55ms |
+| unpushed_count | 13.1 → 0.5ms | 13.5 → 1.6ms | 13.2 → 0.17ms | 13.6 → **37.3ms** |
+| stashes | 5.9 → 0.01ms | 6.0 → 0.01ms | 6.2 → 0.02ms | 6.2 → 0.01ms |
+
+git.git 열은 2026-11에 잰 값입니다. 이 저장소에서는 gix의 topo walk와 `unpushed_count`가 CLI보다 느립니다. 원인(walk 초기화 비용으로 추정, 한 페이지에 약 30ms가 고정으로 듭니다)을 확인하기 전까지 라우팅은 그대로 둡니다.
 
 - 계약 테스트는 `crates/gf-git/tests/gix_contract.rs`에 있습니다. 새 gix 구현을 추가하면 여기에 `same(&repo, "이름", |b| async move { call!(b, XxxOps::x(…)) })` 한 줄을 추가합니다.
 

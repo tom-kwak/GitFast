@@ -191,12 +191,12 @@ fn print_breakdown(h: &repo_tab::History) {
     println!("  breakdown of {} commits:", h.commits.len());
     println!(
         "    Commit structs  {:>8.1} MB",
-        mb(h.commits.capacity() * std::mem::size_of::<gf_core::model::Commit>())
+        mb(h.commits.len() * std::mem::size_of::<gf_core::model::Commit>())
     );
     println!("    commit strings  {:>8.1} MB", mb(strings));
     println!(
         "    graph rows      {:>8.1} MB",
-        mb(h.graph.capacity() * std::mem::size_of::<gf_git::graph::GraphRow>())
+        mb(h.graph.len() * std::mem::size_of::<gf_git::graph::GraphRow>())
     );
     println!(
         "    graph edges     {:>8.1} MB ({} edges)",

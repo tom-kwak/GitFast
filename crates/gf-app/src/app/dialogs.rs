@@ -146,8 +146,14 @@ pub enum Purpose {
     /// A failure report was dismissed; nothing to run.
     Failure,
     /// Fields: server, user name, token (see `App::login_dialog`); then
-    /// run the push/pull/fetch the server refused, if any.
-    LogIn(Option<Box<super::settings::Retry>>),
+    /// run the push/pull/fetch the server refused, if any. `updating`:
+    /// the account whose token is replaced (its server and user stay).
+    LogIn {
+        retry: Option<Box<super::settings::Retry>>,
+        updating: Option<gf_hosting::Account>,
+        /// The service picked beside the server (set on submit).
+        service: Option<gf_hosting::ProviderKind>,
+    },
     /// Fetch all remotes of the active tab (a retry after logging in).
     Fetch,
     /// Run a git command typed at the prompt (a retry after logging in).
@@ -162,9 +168,15 @@ pub enum Purpose {
     /// Forget the login (`settings.accounts`) in git's credential helper.
     LogOut(gf_hosting::Account),
     /// Set git's global `credential.helper` so logins can be kept.
-    UseCredentialHelper(String),
+    UseCredentialHelper {
+        helper: String,
+        /// The login that failed for want of one, made once it is set.
+        then: Option<Box<super::settings::PendingLogin>>,
+    },
     /// Field: one of the TOOLS settings (Settings → TOOLS).
     SetTool(super::settings::Tool),
+    /// Fields: name, email; set as git's global `user.name`/`user.email`.
+    SetIdentity,
     SkipOperation,
     AbortOperation,
     /// Undo (or redo) the next step; the check box stashes first.
@@ -620,14 +632,23 @@ impl App {
                         host,
                         service: choice.and_then(|i| gf_hosting::ProviderKind::ALL.get(i).copied()),
                     },
-                    // The service picked beside the server is kept for it.
-                    Purpose::LogIn(retry) => {
+                    // The service picked beside the server, else the one
+                    // its name or the settings tell; kept for the host
+                    // once the login is saved.
+                    Purpose::LogIn {
+                        retry, updating, ..
+                    } => {
                         let picked =
                             choice.and_then(|i| gf_hosting::ProviderKind::ALL.get(i).copied());
-                        if let Some(server) = values.first() {
-                            self.remember_service(server, picked);
+                        let server = values
+                            .first()
+                            .and_then(|v| super::settings::login_server(v));
+                        Purpose::LogIn {
+                            retry,
+                            updating,
+                            service: picked
+                                .or_else(|| server.as_ref().map(|s| self.service_of(Some(s)))),
                         }
-                        Purpose::LogIn(retry)
                     }
                     other => other,
                 };
@@ -640,6 +661,16 @@ impl App {
                     && let Some(tab) = self.active_tab_mut()
                 {
                     tab.commit.commit_failed();
+                }
+                // A login waiting for a helper goes back to its dialog.
+                if let Purpose::UseCredentialHelper {
+                    then: Some(login), ..
+                } = purpose
+                {
+                    return self.pending_login_dialog(
+                        *login,
+                        gf_git::ops::credential::NO_HELPER.to_owned(),
+                    );
                 }
                 // Undoing several steps stops at the one not confirmed.
                 if matches!(purpose, Purpose::Undo { .. })
@@ -964,14 +995,17 @@ impl App {
             Purpose::BisectStart { good } => self
                 .bisect_step(move |r| async move { r.bisect_start("HEAD", good.as_str()).await }),
             Purpose::Failure => self.restore_focus(),
-            Purpose::LogIn(retry) => self.log_in(&values, retry),
+            Purpose::LogIn { retry, service, .. } => self.log_in(&values, retry, service),
             Purpose::Fetch => self.on_toolbar(crate::features::toolbar::Message::Fetch),
             Purpose::RunGit(args) => self.run_git(args),
             Purpose::Clone => self.run_clone(&value(0), &value(1)),
             Purpose::LogOut(account) => self.log_out(account),
             Purpose::SetService { host, service } => self.set_service(&host, service),
-            Purpose::UseCredentialHelper(helper) => self.use_credential_helper(helper),
+            Purpose::UseCredentialHelper { helper, then } => {
+                self.use_credential_helper(helper, then)
+            }
             Purpose::SetTool(tool) => self.set_tool(tool, &value(0)),
+            Purpose::SetIdentity => self.set_identity(value(0), value(1)),
             Purpose::Squash { repo, ids } => {
                 let message = super::advanced::commit_message(&value(0), &value(1));
                 self.run_squash(repo, ids, message, check(0))
@@ -1253,8 +1287,11 @@ fn validate(purpose: &Purpose, values: &[String]) -> Option<String> {
                 None
             }
         }
-        Purpose::LogIn(_) => super::settings::check_login(values),
+        Purpose::LogIn {
+            updating, service, ..
+        } => super::settings::check_login(values, updating.as_ref(), *service),
         Purpose::SetTool(tool) => super::settings::check_tool(*tool, first),
+        Purpose::SetIdentity => super::identity::check_identity(values),
         Purpose::Clone => super::clone::check_clone(values),
         Purpose::Publish { .. } if first.is_empty() => Some("choose a remote".into()),
         Purpose::AddWorktree { .. } if worktree_folder_name(first).is_empty() => {

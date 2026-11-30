@@ -83,6 +83,26 @@ select largest commit (26597 lines)          Δheap     +2.5 MB       42 ms | he
 - `Δheap`은 할당자 기준이라 거의 흔들리지 않습니다.
 - 기본 프로필은 의존성만 최적화합니다. 시간을 정확히 보려면 `GF_BENCH_CARGO=--release`를 씁니다(빌드가 오래 걸립니다).
 
+macOS에서는 `rss`가 할당자가 반납하지 않은 메모리를 다 보여 주지 않을 수 있습니다. 실행 중에 `footprint -p <pid>`(phys_footprint)와 `vmmap --summary <pid>`도 봅니다. `MALLOC_LARGE (empty)`가 크면 버린 큰 블록을 할당자가 쥐고 있다는 뜻입니다.
+
+참고 기록(macOS, release 프로필, `GF_BENCH_DEEP=all`, git.git 8.6만 커밋):
+
+| 항목 | 페이지마다 전체 복사 | 페이지 공유(`Paged`) |
+|---|---|---|
+| 끝까지 스크롤하는 동안 최고 phys_footprint | 905MB | 193MB |
+| 끝까지 스크롤한 뒤 rss | 1,042MB | 285MB |
+| high-water | 192MB | 112MB |
+| 끝까지 스크롤 총 시간 | 5.3초 | 4.4초 |
+
+참고 기록(macOS, release 프로필, 큰 diff와 하이라이트):
+
+| 항목 | 줄·토큰마다 `String` | 버퍼 하나 + 범위·길이 |
+|---|---|---|
+| 합성 10MB 파일 통째로 변경(60만 줄) diff를 연 탭 | +88.9MB | +32.9MB |
+| 그 diff를 읽는 동안 high-water | 103.5MB | 81.3MB |
+| git.git에서 가장 큰 커밋(2.7만 줄) diff | +2.5MB | +1.4MB |
+| `sequencer.c`(7천 줄, 0.19MB) 하이라이트 | 3.00MB | 0.43MB |
+
 참고 기록(Linux, 4코어, dev 프로필, `GF_BENCH_DEEP=all`, git.git 8만 커밋):
 
 | 항목 | 처음 | 그래프 정리 후 | 페이지 이어 읽기·폭 미리 계산 후 |

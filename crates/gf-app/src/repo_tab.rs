@@ -16,6 +16,7 @@ use gf_watch::RepoWatcher;
 
 use crate::badges::Badges;
 use crate::features::{changes, commit_box, diff_view, history, sidebar, worktrees};
+use crate::paged::Paged;
 
 /// Commits per history page: the list starts with this many and loads
 /// another page each time it is scrolled to the end.
@@ -27,11 +28,12 @@ pub const LANE_COLORS: usize = 6;
 /// commits (git.git) stays a few lanes wide instead of hundreds.
 pub const GRAPH_CUT: usize = 50;
 
-/// Commits plus their graph rows, computed off the UI thread.
+/// Commits plus their graph rows, computed off the UI thread. Both are
+/// [`Paged`]: the next page is appended without copying the ones loaded.
 #[derive(Debug, Clone, Default)]
 pub struct History {
-    pub commits: Vec<Commit>,
-    pub graph: Vec<GraphRow>,
+    pub commits: Paged<Commit>,
+    pub graph: Paged<GraphRow>,
     /// More commits exist past `commits` (the load hit its limit).
     pub more: bool,
     /// The graph's lanes after the last row: the next page continues it.
@@ -59,8 +61,8 @@ impl History {
         Self {
             lanes: lanes(&graph),
             widest: widest(&commits, badges),
-            commits,
-            graph,
+            commits: commits.into(),
+            graph: graph.into(),
             more: false,
             layout,
         }
@@ -157,15 +159,9 @@ impl History {
         let rows = layout.rows(&page);
         let lanes = self.lanes.max(lanes(&rows));
         let widest = self.widest.max(widest(&page, badges));
-        let mut commits = Vec::with_capacity(have + page.len());
-        commits.extend_from_slice(&self.commits);
-        commits.extend(page);
-        let mut graph = Vec::with_capacity(commits.len());
-        graph.extend_from_slice(&self.graph);
-        graph.extend(rows);
         Ok(Self {
-            commits,
-            graph,
+            commits: self.commits.extended(page),
+            graph: self.graph.extended(rows),
             more,
             layout,
             lanes,
@@ -490,95 +486,73 @@ impl Snapshot {
         // HEAD and ahead / behind are part of the status.
         let status_part = parts.status || parts.refs || parts.config;
         let refs_part = parts.refs || parts.config;
-        let err = |e: gf_core::GfError| e.to_string();
 
-        let lfs = async {
+        // Submodules and LFS depend on nothing else and are the slowest
+        // reads (`git submodule status` is a shell script): they run beside
+        // everything below rather than holding it up.
+        let modules = async {
             if !parts.modules {
                 return None;
             }
-            let uses_lfs = tokio::fs::read_to_string(repo.cwd().join(".gitattributes"))
-                .await
-                .is_ok_and(|a| a.contains("filter=lfs"));
-            Some(if uses_lfs && repo.lfs_available().await {
-                repo.lfs_tracked().await.ok()
-            } else {
-                None
-            })
+            let lfs = async {
+                let uses_lfs = tokio::fs::read_to_string(repo.cwd().join(".gitattributes"))
+                    .await
+                    .is_ok_and(|a| a.contains("filter=lfs"));
+                if uses_lfs && repo.lfs_available().await {
+                    repo.lfs_tracked().await.ok()
+                } else {
+                    None
+                }
+            };
+            Some(tokio::join!(repo.submodules(), lfs))
         };
-        let (status, staged, unstaged, branches, tags, stashes, remotes) = tokio::join!(
-            async {
-                if status_part {
-                    Some(repo.status().await)
-                } else {
-                    None
-                }
-            },
-            async {
-                if status_part {
-                    Some(repo.numstat(true).await)
-                } else {
-                    None
-                }
-            },
-            async {
-                if status_part {
-                    Some(repo.numstat(false).await)
-                } else {
-                    None
-                }
-            },
-            async {
-                if refs_part {
-                    Some(repo.branches().await)
-                } else {
-                    None
-                }
-            },
-            async {
-                if parts.refs {
-                    Some(repo.tags().await)
-                } else {
-                    None
-                }
-            },
-            async {
-                if parts.refs {
-                    Some(repo.stashes().await)
-                } else {
-                    None
-                }
-            },
-            async {
-                if parts.config {
-                    Some(repo.remotes().await)
-                } else {
-                    None
-                }
-            },
+        let rest = Self::read_status_and_refs(&repo, &mut snap, parts, all_branches, history_limit);
+        let (rest, modules) = tokio::join!(rest, modules);
+        let history = rest?;
+        // Optional sections: a failure only hides them.
+        if let Some((submodules, lfs)) = modules {
+            snap.submodules = submodules.unwrap_or_default();
+            snap.lfs = lfs;
+        }
+        snap.loaded = Parts {
+            status: status_part,
+            refs: refs_part,
+            history,
+            ..parts
+        };
+        tracing::debug!(
+            parts = ?snap.loaded,
+            elapsed = ?started.elapsed(),
+            "snapshot loaded"
         );
-        let (worktrees, state, submodules, lfs) = tokio::join!(
-            async {
-                if parts.refs {
-                    Some(repo.worktrees().await)
-                } else {
-                    None
-                }
-            },
-            async {
-                if parts.refs {
-                    Some(repo.state().await)
-                } else {
-                    None
-                }
-            },
-            async {
-                if parts.modules {
-                    Some(repo.submodules().await)
-                } else {
-                    None
-                }
-            },
-            lfs,
+        Ok(Arc::new(snap))
+    }
+
+    /// Everything [`Self::load`] reads but the submodules, into `snap`;
+    /// whether the history was read. Two rounds, each concurrent: the
+    /// independent reads, then the ones that depend on what they found
+    /// (where HEAD is, the refs). On git.git (80 000 commits) a refresh
+    /// after a commit took 90 ms one read after another, 58 ms this way.
+    async fn read_status_and_refs(
+        repo: &Repository,
+        snap: &mut Self,
+        parts: Parts,
+        all_branches: bool,
+        history_limit: usize,
+    ) -> Result<bool, String> {
+        let status_part = parts.status || parts.refs || parts.config;
+        let refs_part = parts.refs || parts.config;
+        let err = |e: gf_core::GfError| e.to_string();
+        let (status, staged, unstaged, branches, tags, stashes, remotes, worktrees, state) = tokio::join!(
+            when(status_part, repo.status()),
+            when(status_part, repo.numstat(true)),
+            when(status_part, repo.numstat(false)),
+            when(refs_part, repo.branches()),
+            when(parts.refs, repo.tags()),
+            when(parts.refs, repo.stashes()),
+            when(parts.config, repo.remotes()),
+            when(parts.refs, repo.worktrees()),
+            when(parts.refs, repo.state()),
         );
 
         let mut head_changed = false;
@@ -595,9 +569,6 @@ impl Snapshot {
             // Counts are decoration: a failure must not block the refresh.
             snap.lines.staged = staged.and_then(Result::ok).unwrap_or_default();
             snap.lines.unstaged = unstaged.and_then(Result::ok).unwrap_or_default();
-            let (counts, stamps) = count_untracked(&repo, &snap.status, &snap.lines).await;
-            snap.lines.untracked = counts;
-            snap.lines.untracked_stamps = stamps;
         }
         if let Some(b) = branches {
             snap.branches = b.map_err(err)?.into();
@@ -618,66 +589,6 @@ impl Snapshot {
         if let Some(s) = state {
             snap.state = s.unwrap_or_default();
         }
-        if let Some(s) = submodules {
-            snap.submodules = s.unwrap_or_default();
-        }
-        if let Some(l) = lfs {
-            snap.lfs = l;
-        }
-        if parts.refs {
-            snap.last_fetch = tokio::fs::metadata(repo.handle().git_dir.join("FETCH_HEAD"))
-                .await
-                .and_then(|m| m.modified())
-                .ok();
-        }
-        if status_part {
-            let head = &snap.status.head;
-            if head.upstream.is_some() || head.branch.is_none() {
-                snap.unpublished = None;
-            } else if refs_part
-                || head_changed
-                || snap.unpublished.is_none()
-                || repo.handle().git_dir != repo.cwd().join(".git")
-            {
-                // File edits do not change reachability. Linked worktrees
-                // watch their private git dir, so a shared remote ref can
-                // move without a refs event in this tab.
-                snap.unpublished = repo.unpushed_count().await.ok();
-            }
-        }
-        if refs_part || head_changed || repo.handle().git_dir != repo.cwd().join(".git") {
-            if snap.status.head.branch.is_some() && snap.status.head.oid.is_some() {
-                snap.unpushed_commits = match repo.unpushed_recent(UNPUSHED_MARK_LIMIT).await {
-                    Ok(commits) => Arc::new(commits.into_iter().collect()),
-                    Err(e) => {
-                        tracing::warn!(error = %e, "could not load unpushed commits");
-                        Arc::default()
-                    }
-                };
-            } else {
-                snap.unpushed_commits = Arc::default();
-            }
-        }
-
-        if refs_part {
-            // Tags, remotes and the upstream only change with the refs or
-            // the config: a saved file does not read the list again.
-            let mut known = Vec::new();
-            snap.unlisted_remotes.clear();
-            for r in &snap.remotes {
-                match repo.known_remote_tags(&r.name).await {
-                    Some(k) => known.push(k),
-                    None => snap.unlisted_remotes.push(r.name.clone()),
-                }
-            }
-            snap.pending_tags = push_remote(snap.status.head.upstream.as_deref(), &snap.remotes)
-                .filter(|_| snap.unlisted_remotes.is_empty())
-                .map(|remote| PendingTags {
-                    remote,
-                    names: tags_on_no_remote(snap.tags.iter().map(|t| t.name.short()), &known),
-                });
-        }
-
         if refs_part || head_changed {
             snap.badges = Arc::new(crate::badges::build(
                 &snap.branches,
@@ -685,7 +596,6 @@ impl Snapshot {
                 &snap.status.head,
             ));
         }
-
         let key = if refs_part || parts.history {
             history_key(
                 snap.status.head.oid.as_ref(),
@@ -700,33 +610,115 @@ impl Snapshot {
         // status-only one sees a new HEAD before the branch it moved).
         let history = parts.history
             || (refs_part && (key != snap.history_key || history_limit != snap.history_limit));
-        if history {
-            let loaded = if key == snap.history_key {
-                // Same refs: a longer history (next page) reads only the
-                // commits past the loaded ones.
-                snap.history
-                    .load_more(&repo, Vec::new(), all_branches, history_limit, &snap.badges)
+
+        // Linked worktrees watch their private git dir, so a shared remote
+        // ref can move without a refs event in this tab.
+        let linked = repo.handle().git_dir != repo.cwd().join(".git");
+        let head = &snap.status.head;
+        let read_unpublished = status_part
+            && head.upstream.is_none()
+            && head.branch.is_some()
+            // File edits do not change reachability.
+            && (refs_part || head_changed || snap.unpublished.is_none() || linked);
+        let read_unpushed = refs_part || head_changed || linked;
+        let mark_unpushed = head.branch.is_some() && head.oid.is_some();
+
+        let snap_now: &Self = snap;
+        let (untracked, unpublished, unpushed, remote_tags, last_fetch, loaded) = tokio::join!(
+            when(
+                status_part,
+                count_untracked(repo, &snap_now.status, &snap_now.lines)
+            ),
+            // A count that cannot be read shows as unknown (`None`).
+            when(read_unpublished, async { repo.unpushed_count().await.ok() }),
+            when(read_unpushed && mark_unpushed, async {
+                match repo.unpushed_recent(UNPUSHED_MARK_LIMIT).await {
+                    Ok(commits) => Arc::new(commits.into_iter().collect::<HashSet<_>>()),
+                    Err(e) => {
+                        tracing::warn!(error = %e, "could not load unpushed commits");
+                        Arc::default()
+                    }
+                }
+            }),
+            // Tags, remotes and the upstream only change with the refs or
+            // the config: a saved file does not read the list again.
+            when(refs_part, async {
+                let mut known = Vec::new();
+                let mut unlisted = Vec::new();
+                for r in &snap_now.remotes {
+                    match repo.known_remote_tags(&r.name).await {
+                        Some(k) => known.push(k),
+                        None => unlisted.push(r.name.clone()),
+                    }
+                }
+                (known, unlisted)
+            }),
+            when(parts.refs, async {
+                tokio::fs::metadata(repo.handle().git_dir.join("FETCH_HEAD"))
                     .await
-            } else {
-                History::load(&repo, Vec::new(), all_branches, history_limit, &snap.badges).await
-            };
+                    .and_then(|m| m.modified())
+                    .ok()
+            }),
+            when(history, async {
+                if key == snap_now.history_key {
+                    // Same refs: a longer history (next page) reads only
+                    // the commits past the loaded ones.
+                    snap_now
+                        .history
+                        .load_more(
+                            repo,
+                            Vec::new(),
+                            all_branches,
+                            history_limit,
+                            &snap_now.badges,
+                        )
+                        .await
+                } else {
+                    History::load(
+                        repo,
+                        Vec::new(),
+                        all_branches,
+                        history_limit,
+                        &snap_now.badges,
+                    )
+                    .await
+                }
+            }),
+        );
+
+        if let Some((counts, stamps)) = untracked {
+            snap.lines.untracked = counts;
+            snap.lines.untracked_stamps = stamps;
+        }
+        if status_part && (snap.status.head.upstream.is_some() || snap.status.head.branch.is_none())
+        {
+            snap.unpublished = None;
+        }
+        if let Some(n) = unpublished {
+            snap.unpublished = n;
+        }
+        if read_unpushed {
+            snap.unpushed_commits = unpushed.unwrap_or_default();
+        }
+        if let Some((known, unlisted)) = remote_tags {
+            snap.unlisted_remotes = unlisted;
+            snap.pending_tags = push_remote(snap.status.head.upstream.as_deref(), &snap.remotes)
+                .filter(|_| snap.unlisted_remotes.is_empty())
+                .map(|remote| PendingTags {
+                    remote,
+                    names: tags_on_no_remote(snap.tags.iter().map(|t| t.name.short()), &known),
+                });
+        }
+        if let Some(t) = last_fetch {
+            snap.last_fetch = t;
+        }
+        if let Some(loaded) = loaded {
             snap.history = Arc::new(loaded.map_err(err)?);
             snap.history_key = key;
             snap.history_all_branches = all_branches;
             snap.history_limit = history_limit;
         }
-        snap.loaded = Parts {
-            status: status_part,
-            refs: refs_part,
-            history,
-            ..parts
-        };
-        tracing::debug!(
-            parts = ?snap.loaded,
-            elapsed = ?started.elapsed(),
-            "snapshot loaded"
-        );
-        Ok(Arc::new(snap))
+        Ok(history)
     }
 
     /// Branch HEAD points to, if any.
@@ -821,6 +813,12 @@ impl Snapshot {
             .filter(|e| matches!(e, StatusEntry::Conflicted { .. }))
             .count()
     }
+}
+
+/// `read_it`'s answer when `read`, without starting it otherwise (a
+/// future does nothing until awaited).
+async fn when<T>(read: bool, read_it: impl std::future::Future<Output = T>) -> Option<T> {
+    if read { Some(read_it.await) } else { None }
 }
 
 /// Line counts of new files (they have no diff to count), read off the
@@ -923,6 +921,9 @@ pub struct RepoTab {
     /// matching diff (commit changes / local changes).
     pub code_view: diff_view::Role,
     pub commit: commit_box::State,
+    /// Who git commits as here; `None` until read (at open, see
+    /// `App::check_identity`).
+    pub identity: Option<gf_git::ops::identity::Identity>,
     pub stage_update: Option<StageUpdate>,
     /// Blame shown instead of the commit changes while open.
     pub blame_request: u64,
@@ -992,6 +993,7 @@ impl RepoTab {
             graph_checked: false,
             remote_tags_listed: std::collections::HashSet::new(),
             commit: commit_box::State::default(),
+            identity: None,
             stage_update: None,
         }
     }
@@ -1597,10 +1599,14 @@ mod tests {
                     .expect("page");
                 while paged.more && paged.commits.len() < limit {
                     let next = (paged.commits.len() + 7).min(limit);
-                    paged = paged
+                    let longer = paged
                         .load_more(&r, Vec::new(), all, next, &Badges::default())
                         .await
                         .expect("more");
+                    // The loaded pages are shared, not copied, and one is added.
+                    assert_eq!(longer.commits.pages(), paged.commits.pages() + 1);
+                    assert_eq!(longer.graph.pages(), paged.graph.pages() + 1);
+                    paged = longer;
                 }
                 same_history(&paged, &whole);
             }

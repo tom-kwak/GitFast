@@ -324,7 +324,7 @@ mod tests {
         assert!(commits.iter().all(|c| c.id != target));
 
         let mut prefixes: std::collections::BTreeMap<&str, Vec<Oid>> = Default::default();
-        for commit in commits {
+        for commit in commits.iter() {
             prefixes
                 .entry(&commit.id.as_str()[..4])
                 .or_default()
@@ -342,6 +342,7 @@ mod tests {
                 shortcut: None,
                 nav: Some(Nav::plain(key)),
                 menu: None,
+                chord: None,
             })
         };
         let search = |message| Message::History(history::Message::Search(message));

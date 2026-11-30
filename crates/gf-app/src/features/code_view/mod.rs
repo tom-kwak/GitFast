@@ -169,16 +169,16 @@ impl Code {
             }
             rows.extend((next..start).map(|i| PreviewRow::File(i, LineKind::Context)));
             next = start;
-            for line in &hunk.lines {
+            for (line, content) in hunk.iter() {
                 if line.kind == LineKind::Removed {
                     rows.push(PreviewRow::Removed {
-                        number: line.old_lineno?,
-                        text: line.content.trim_end_matches('\r').to_owned(),
+                        number: line.old_lineno()?,
+                        text: content.trim_end_matches('\r').to_owned(),
                     });
                 } else {
                     if next >= self.lines.len()
                         || (line.kind == LineKind::Added
-                            && self.line(next) != line.content.trim_end_matches('\r'))
+                            && self.line(next) != content.trim_end_matches('\r'))
                     {
                         return None;
                     }

@@ -316,6 +316,7 @@ fn esc() -> Message {
         shortcut: Some(Shortcut::Escape),
         menu: None,
         nav: None,
+        chord: None,
     })
 }
 
@@ -324,6 +325,7 @@ fn enter() -> Message {
         shortcut: Some(Shortcut::Enter),
         menu: None,
         nav: Some(crate::nav::Nav::plain(crate::nav::Key::Enter)),
+        chord: None,
     })
 }
 
@@ -567,6 +569,7 @@ fn command_f() -> Message {
         shortcut: Some(Shortcut::FindInFile),
         menu: None,
         nav: None,
+        chord: None,
     })
 }
 
@@ -816,6 +819,8 @@ impl Ui {
             .clone()
             .with_cleared_env()
             .with_env(fixture.repo.env());
+        // Never asks a real hosting service.
+        app.hosting_api = crate::hosting::HostingApi::off();
         Self {
             app,
             fixture,
@@ -2129,6 +2134,7 @@ async fn command_z_steps_back_and_forth_through_the_choices() {
             shortcut: Some(shortcut),
             menu: None,
             nav: None,
+            chord: None,
         })
     };
     let mut ui = working_tree(
@@ -2284,6 +2290,7 @@ async fn accepting_a_side_shows_its_file_as_the_result_before_taking_it() {
         shortcut: Some(Shortcut::Undo),
         menu: None,
         nav: None,
+        chord: None,
     });
     let mut ui = working_tree(
         Ui::open_with(|repo| {
@@ -2315,6 +2322,7 @@ async fn accepting_a_side_shows_its_file_as_the_result_before_taking_it() {
             shortcut: Some(Shortcut::Redo),
             menu: None,
             nav: None,
+            chord: None,
         }))
         .await;
     assert!(ui.shows("Result · main's file"), "⌘⇧Z showed it again");
@@ -2356,6 +2364,7 @@ async fn undo_after_saving_a_resolution_takes_the_staging_back() {
             shortcut: Some(Shortcut::Undo),
             menu: None,
             nav: None,
+            chord: None,
         }))
         .await;
     if ui.app.dialog.is_some() {
@@ -2693,6 +2702,7 @@ async fn local_view_keeps_keyboard_copy_and_working_tree_menu_opens_plain_file()
             shortcut: Some(Shortcut::SelectAll),
             menu: None,
             nav: None,
+            chord: None,
         }))
         .await;
     assert!(selected.state_changed);
@@ -2702,6 +2712,7 @@ async fn local_view_keeps_keyboard_copy_and_working_tree_menu_opens_plain_file()
             shortcut: Some(Shortcut::Copy),
             menu: None,
             nav: None,
+            chord: None,
         }))
         .await;
     assert_eq!(copied.clipboard, 1);
@@ -2711,6 +2722,7 @@ async fn local_view_keeps_keyboard_copy_and_working_tree_menu_opens_plain_file()
             shortcut: Some(Shortcut::Escape),
             menu: None,
             nav: None,
+            chord: None,
         }))
         .await;
     assert!(ui.app.code_dialog.is_none());
@@ -2844,6 +2856,7 @@ async fn oversized_file_shows_preview_limit_and_cannot_be_copied() {
                 shortcut: Some(shortcut),
                 menu: None,
                 nav: None,
+                chord: None,
             }))
             .await;
         assert_eq!(effects.clipboard, 0);
@@ -2853,6 +2866,7 @@ async fn oversized_file_shows_preview_limit_and_cannot_be_copied() {
             shortcut: Some(Shortcut::Escape),
             menu: None,
             nav: None,
+            chord: None,
         }))
         .await;
     assert!(ui.app.code_dialog.is_none());
@@ -3564,6 +3578,7 @@ async fn refs_allows_browsing_but_blocks_checkout_until_the_new_snapshot() {
             shortcut: Some(Shortcut::Enter),
             menu: None,
             nav: Some(Nav::plain(Key::Enter)),
+            chord: None,
         }))
         .await;
     assert!(!enter.repo_changed, "Enter cannot launch a second switch");
@@ -4571,6 +4586,7 @@ async fn blame_search_finds_worktree_lines_and_keeps_commit_navigation() {
             shortcut: Some(Shortcut::Escape),
             nav: None,
             menu: None,
+            chord: None,
         }))
         .await;
     assert!(ui.shows("Find in file ⌘F"), "Escape closes the search only");
@@ -4883,6 +4899,7 @@ async fn settings_keys_change_the_theme_without_navigating_the_repository() {
             shortcut: None,
             menu: None,
             nav: Some(Nav::plain(key)),
+            chord: None,
         })
     };
     // ↑/↓ pick the section, ←/→ the theme on APPEARANCE.
@@ -4891,6 +4908,10 @@ async fn settings_keys_change_the_theme_without_navigating_the_repository() {
         ui.app.settings_page.section,
         settings_view::Section::Appearance
     );
+    // From gf-dark, ← is `system` (dark until the system says light),
+    // then the last preset.
+    let _ = ui.send(key(Key::Left)).await;
+    assert_eq!(ui.app.settings.appearance.theme, "system");
     let _ = ui.send(key(Key::Left)).await;
     assert_eq!(ui.app.tokens.name, "cd-light");
     assert_eq!(ui.app.pane(), active);
@@ -5167,6 +5188,7 @@ async fn deleting_a_remapped_remote_branch_preserves_its_local_alias_on_the_remo
             shortcut: None,
             menu: Some(context_menu::Key::Char('d')),
             nav: None,
+            chord: None,
         }))
         .await;
     assert!(ui.shows("On remote origin: feature"));
@@ -5405,6 +5427,21 @@ fn with_global_config(ui: &mut Ui, extra: &str) -> PathBuf {
     store
 }
 
+/// Where git has no credential helper, a failed login offers this
+/// platform's: decline it (accepting would use the developer's keychain).
+async fn decline_helper(ui: &mut Ui) {
+    if crate::platform::CREDENTIAL_HELPER.is_none() {
+        return;
+    }
+    let title = ui.app.dialog.as_ref().map(|d| d.title.clone());
+    assert_eq!(
+        title.as_deref(),
+        Some("Let git keep logins?"),
+        "offers a helper"
+    );
+    let _ = ui.send(Message::Dialog(dialog::Message::Cancel)).await;
+}
+
 async fn fill_login(ui: &mut Ui, server: &str, user: &str, token: &str) {
     for (i, value) in [server, user, token].into_iter().enumerate() {
         let _ = ui
@@ -5422,6 +5459,10 @@ async fn logging_in_from_settings_saves_the_token_with_git_and_logging_out_forge
     assert!(ui.shows("─ ACCOUNTS"));
     let _ = ui.click("[ + Add account ]").await;
     assert!(ui.app.dialog.is_some(), "the log-in dialog opens");
+    assert!(
+        ui.shows("─ ACCOUNTS"),
+        "the settings stay in view under the dialog"
+    );
 
     fill_login(
         &mut ui,
@@ -5469,6 +5510,570 @@ async fn logging_in_from_settings_saves_the_token_with_git_and_logging_out_forge
 }
 
 #[tokio::test]
+async fn a_bare_host_logs_in_over_https() {
+    let mut ui = Ui::welcome().await;
+    let store = with_store_helper(&mut ui);
+    let _ = ui.send(Message::Key(Shortcut::Settings)).await;
+    let _ = ui.click("[ + Add account ]").await;
+    fill_login(&mut ui, "github.com", "me", "tok").await;
+    assert!(
+        ui.app.dialog.is_none(),
+        "{:?}",
+        ui.app.dialog.as_ref().map(|d| &d.error)
+    );
+    assert_eq!(ui.app.settings.accounts[0].protocol, "https");
+    assert_eq!(ui.app.settings.accounts[0].host, "github.com");
+    let saved = std::fs::read_to_string(&store).expect("stored");
+    assert_eq!(saved.trim(), "https://me:tok@github.com");
+}
+
+/// A hosting API on a local port: the token `good` belongs to `octo` with
+/// the `repo` scope, `noscope` to `octo` without it; any other is refused.
+fn fake_hosting_api() -> String {
+    use std::io::{BufRead, BufReader, Write};
+    let listener = std::net::TcpListener::bind("127.0.0.1:0").expect("bind");
+    let origin = format!("http://{}", listener.local_addr().expect("addr"));
+    std::thread::spawn(move || {
+        for stream in listener.incoming() {
+            let Ok(mut stream) = stream else { break };
+            let mut reader = BufReader::new(stream.try_clone().expect("clone"));
+            let mut token = String::new();
+            let mut line = String::new();
+            while reader.read_line(&mut line).is_ok_and(|n| n > 0) && line != "\r\n" {
+                if let Some(value) = line
+                    .to_ascii_lowercase()
+                    .strip_prefix("authorization: bearer ")
+                {
+                    token = value.trim().to_owned();
+                }
+                line.clear();
+            }
+            let response = match token.as_str() {
+                "good" | "noscope" => {
+                    let scopes = if token == "good" { "repo" } else { "read:user" };
+                    let body = "{\"login\":\"octo\"}";
+                    format!(
+                        "HTTP/1.1 200 OK\r\nx-oauth-scopes: {scopes}\r\nContent-Length: {}\r\n\
+                         Connection: close\r\n\r\n{body}",
+                        body.len()
+                    )
+                }
+                _ => "HTTP/1.1 401 Unauthorized\r\nContent-Length: 0\r\nConnection: close\r\n\r\n"
+                    .to_owned(),
+            };
+            let _ = stream.write_all(response.as_bytes());
+        }
+    });
+    origin
+}
+
+#[tokio::test]
+async fn the_service_s_api_checks_the_token_and_names_its_user() {
+    let mut ui = Ui::welcome().await;
+    let store = with_store_helper(&mut ui);
+    ui.app.hosting_api = crate::hosting::HostingApi::at(fake_hosting_api());
+    let _ = ui.send(Message::Key(Shortcut::Settings)).await;
+
+    // A refused token is not saved.
+    let _ = ui.click("[ + Add account ]").await;
+    let _ = ui
+        .send(Message::Dialog(dialog::Message::Field(
+            0,
+            "github.com".into(),
+        )))
+        .await;
+    assert_eq!(
+        ui.app
+            .dialog
+            .as_ref()
+            .map(|d| d.fields[1].placeholder.as_str()),
+        Some("leave empty to fill in from the token")
+    );
+    fill_login(&mut ui, "github.com", "", "wrong").await;
+    let error = ui.app.dialog.as_ref().and_then(|d| d.error.clone());
+    assert!(
+        error
+            .as_deref()
+            .is_some_and(|e| e.contains("refused this token")),
+        "{error:?}"
+    );
+    assert!(ui.app.settings.accounts.is_empty());
+
+    // A good one names its user: no repository needed to verify it.
+    fill_login(&mut ui, "github.com", "", "good").await;
+    assert!(
+        ui.app.dialog.is_none(),
+        "{:?}",
+        ui.app.dialog.as_ref().map(|d| &d.error)
+    );
+    assert_eq!(ui.app.settings.accounts[0].username, "octo");
+    assert!(
+        std::fs::read_to_string(&store)
+            .expect("stored")
+            .contains("octo:good@github.com")
+    );
+    assert!(
+        ui.flash().contains("logged in as octo@github.com"),
+        "{}",
+        ui.flash()
+    );
+    let _ = ui.click("[ Refresh ]").await;
+    assert!(ui.shows("✓ Token accepted"));
+    assert!(ui.flash().contains("accounts checked"), "{}", ui.flash());
+
+    // A classic token without `repo` is kept, with a warning.
+    let account = ui.app.settings.accounts[0].clone();
+    let _ = ui
+        .send(Message::Settings(settings_view::Message::UpdateToken(
+            account,
+        )))
+        .await;
+    let _ = ui
+        .send(Message::Dialog(dialog::Message::Field(2, "noscope".into())))
+        .await;
+    let _ = ui.send(Message::Dialog(dialog::Message::Submit)).await;
+    assert!(
+        ui.flash().contains("token lacks `repo` scope"),
+        "{}",
+        ui.flash()
+    );
+
+    // Someone else's token under a typed user name is refused.
+    let _ = ui.click("[ + Add account ]").await;
+    fill_login(&mut ui, "github.com", "work", "good").await;
+    let error = ui.app.dialog.as_ref().and_then(|d| d.error.clone());
+    assert!(
+        error
+            .as_deref()
+            .is_some_and(|e| e.contains("belongs to octo") && e.contains("leave it empty")),
+        "{error:?}"
+    );
+    assert_eq!(ui.app.settings.accounts.len(), 1);
+}
+
+/// The text `label` on screen nearest to `near`: a refs panel row, not a
+/// history badge or the status line.
+fn nearest(ui: &Ui, label: &str, near: Point) -> Point {
+    let far = |p: Point| (p.x - near.x).hypot(p.y - near.y);
+    ui.targets()
+        .into_iter()
+        .filter(|t| t.label == label)
+        .map(|t| t.at)
+        .min_by(|a, b| far(*a).total_cmp(&far(*b)))
+        .unwrap_or_else(|| panic!("{label} on screen"))
+}
+
+/// The refs panel's `feature` and `main` (checked out) rows.
+fn feature_and_main(ui: &Ui) -> (Point, Point) {
+    let feature = nearest(ui, "feature", Point::ORIGIN);
+    (feature, nearest(ui, "main", feature))
+}
+
+/// Presses on `from`, moves a little (the drag starts), then onto `to`,
+/// through the widgets as drawn after each step. The release is the app's
+/// own subscription's ([`super::drag::drag_event`]), not the widgets'.
+async fn drag_onto(ui: &mut Ui, from: Point, to: Point) {
+    for (at, event) in [
+        (from, mouse::Event::ButtonPressed(mouse::Button::Left)),
+        (
+            Point::new(from.x + 10.0, from.y),
+            mouse::Event::CursorMoved {
+                position: Point::new(from.x + 10.0, from.y),
+            },
+        ),
+        (to, mouse::Event::CursorMoved { position: to }),
+    ] {
+        let messages: Vec<Message> = {
+            let mut sim = ui.simulator();
+            sim.point_at(at);
+            sim.simulate([
+                iced::Event::Mouse(mouse::Event::CursorMoved { position: at }),
+                iced::Event::Mouse(event),
+            ]);
+            sim.into_messages().collect()
+        };
+        let _ = ui.run(messages, false).await;
+    }
+    let _ = ui.send(Message::DragMoved(to)).await;
+}
+
+/// Lets go at `at`: the widgets see it, and so does the app's drag
+/// subscription.
+async fn release(ui: &mut Ui, at: Point) {
+    let messages: Vec<Message> = {
+        let mut sim = ui.simulator();
+        sim.point_at(at);
+        sim.simulate([iced::Event::Mouse(mouse::Event::ButtonReleased(
+            mouse::Button::Left,
+        ))]);
+        sim.into_messages().collect()
+    };
+    let _ = ui.run(messages, false).await;
+    let _ = ui.send(Message::DragReleased).await;
+}
+
+#[tokio::test]
+async fn a_branch_dropped_on_the_current_branch_offers_merge_and_rebase() {
+    let mut ui = Ui::open_with(|repo| {
+        repo.git(&["reset", "-q", "--hard"]);
+        repo.git(&["clean", "-fdq"]);
+    })
+    .await;
+    let (feature, main) = feature_and_main(&ui);
+    let before = ui.fixture.repo.git(&["rev-parse", "main"]);
+
+    // Let go elsewhere: nothing happens.
+    let elsewhere = Point::new(feature.x, feature.y + 200.0);
+    drag_onto(&mut ui, feature, elsewhere).await;
+    assert!(ui.app.drag.is_some(), "the drag started");
+    assert_eq!(ui.app.active_tab().expect("tab").sidebar.drop, Some(false));
+    release(&mut ui, elsewhere).await;
+    assert!(ui.app.drag.is_none());
+    assert!(ui.app.menu.is_none());
+    assert_eq!(ui.app.active_tab().expect("tab").sidebar.drop, None);
+
+    // Onto the checked-out branch: its menu, then the merge's confirmation.
+    drag_onto(&mut ui, feature, main).await;
+    assert!(ui.app.drag.as_ref().is_some_and(|d| d.over));
+    assert_eq!(ui.app.active_tab().expect("tab").sidebar.drop, Some(true));
+    release(&mut ui, main).await;
+    assert!(ui.app.menu.is_some());
+    // The release did not click (select) the branch picked up.
+    assert_ne!(
+        ui.app.active_tab().expect("tab").history.revision(),
+        Some("refs/heads/feature")
+    );
+    assert!(ui.shows("merge feature into main"));
+    assert!(ui.shows("rebase main onto feature"));
+    let _ = ui.click("merge feature into main").await;
+    assert!(ui.app.menu.is_none());
+    let dialog = ui.app.dialog.as_ref().expect("merge confirmation");
+    assert!(
+        dialog.body.iter().any(|l| l.contains("feature")),
+        "{:?}",
+        dialog.body
+    );
+    // Not run until confirmed.
+    assert_eq!(ui.fixture.repo.git(&["rev-parse", "main"]), before);
+}
+
+#[tokio::test]
+async fn a_commit_dropped_on_the_current_branch_offers_cherry_pick() {
+    let mut ui = Ui::open().await;
+    let (_, main) = feature_and_main(&ui);
+    let oid: gf_core::model::Oid = ui
+        .fixture
+        .repo
+        .git(&["rev-parse", "main~1"])
+        .parse()
+        .expect("oid");
+    let commit = nearest(&ui, oid.short(), Point::ORIGIN);
+    drag_onto(&mut ui, commit, main).await;
+    assert!(ui.app.drag.as_ref().is_some_and(|d| d.over));
+    release(&mut ui, main).await;
+    let pick = format!("cherry-pick {} onto main", oid.short());
+    assert!(ui.shows(&pick));
+    let _ = ui.click(&pick).await;
+    assert_eq!(
+        ui.app.dialog.as_ref().map(|d| d.title.as_str()),
+        Some("Cherry-pick")
+    );
+}
+
+#[tokio::test]
+async fn esc_cancels_a_drag() {
+    let mut ui = Ui::open().await;
+    let (feature, main) = feature_and_main(&ui);
+    drag_onto(&mut ui, feature, main).await;
+    let _ = ui.send(Message::DragCancelled).await;
+    assert!(ui.app.drag.is_none());
+    let _ = ui.send(Message::DragReleased).await;
+    assert!(ui.app.menu.is_none());
+}
+
+/// ⌘ and `key` pressed, as the key handler sees it.
+fn chord_press(key: char, shift: bool) -> Message {
+    Message::KeyInput(focus::KeyInput {
+        shortcut: None,
+        menu: None,
+        nav: None,
+        chord: Some(crate::keymap::Chord {
+            alt: false,
+            shift,
+            key,
+        }),
+    })
+}
+
+#[tokio::test]
+async fn a_shortcut_moved_in_settings_runs_and_is_named_by_its_new_key() {
+    use crate::keymap::Action;
+    let mut ui = Ui::welcome().await;
+    assert!(ui.shows("⌘J"));
+    assert!(!ui.shows("⌘K"));
+    let _ = ui.send(Message::Key(Shortcut::Settings)).await;
+    let _ = ui.click("KEYS").await;
+    assert_eq!(ui.app.settings_page.section, settings_view::Section::Keys);
+    let _ = ui
+        .send(Message::Settings(settings_view::Message::ChangeKey(
+            Action::ToggleLog,
+        )))
+        .await;
+    assert!(ui.shows("press keys…"));
+
+    // A key another shortcut keeps is refused, and the wait goes on.
+    let _ = ui.send(chord_press('c', false)).await;
+    assert!(ui.shows("✗ ⌘C is kept for copy"));
+    let _ = ui.send(chord_press('o', false)).await;
+    assert!(ui.shows("✗ ⌘O is already “open or clone a repository”"));
+
+    let _ = ui.send(chord_press('k', false)).await;
+    assert_eq!(ui.app.settings_page.capturing, None);
+    assert_eq!(
+        ui.app.settings.keys.get("command-log").map(String::as_str),
+        Some("⌘K")
+    );
+    assert!(ui.flash().contains("show or hide the command log"));
+
+    // Closed: ⌘K shows the log, ⌘J does nothing now; the welcome screen
+    // says ⌘K (`shows` names keys as moved too, so only ⌘K is asked).
+    let _ = ui.send(Message::Key(Shortcut::Escape)).await;
+    assert!(!ui.app.settings_open);
+    let shown = ui.app.settings.appearance.show_command_log;
+    let _ = ui.send(chord_press('j', false)).await;
+    assert_eq!(ui.app.settings.appearance.show_command_log, shown);
+    let _ = ui.send(chord_press('k', false)).await;
+    assert_eq!(ui.app.settings.appearance.show_command_log, !shown);
+    assert!(ui.shows("⌘K"));
+
+    // Reset: back on ⌘J, and nothing moved is saved.
+    let _ = ui.send(Message::Key(Shortcut::Settings)).await;
+    let _ = ui
+        .send(Message::Settings(settings_view::Message::ResetKey(
+            Action::ToggleLog,
+        )))
+        .await;
+    assert!(ui.app.settings.keys.is_empty());
+    let _ = ui.send(Message::Key(Shortcut::Escape)).await;
+    assert!(!ui.shows("⌘K"));
+}
+
+#[tokio::test]
+async fn without_a_name_and_email_the_commit_box_asks_for_them() {
+    let mut ui = Ui::welcome().await;
+    // git as on a new machine: no identity in the environment or config.
+    let home = tempfile::tempdir().expect("home");
+    let config = home.path().join("gitconfig");
+    std::fs::write(&config, "").expect("gitconfig");
+    let env: Vec<_> = ui
+        .fixture
+        .repo
+        .env()
+        .into_iter()
+        .filter(|(k, _)| !k.starts_with("GIT_AUTHOR_") && !k.starts_with("GIT_COMMITTER_"))
+        .chain([(
+            "GIT_CONFIG_GLOBAL".to_owned(),
+            config.clone().into_os_string(),
+        )])
+        .collect();
+    ui.app.runner = gf_git::GitRunner::new()
+        .with_event_bus(ui.app.bus.clone())
+        .with_cleared_env()
+        .with_env(env);
+    let path = ui.fixture.repo.path().to_path_buf();
+    let _ = ui.send(Message::Open(path)).await;
+    ui.app.active_tab_mut().expect("tab").code_view = diff_view::Role::Local;
+
+    assert!(ui.app.active_tab().expect("tab").commit.identity_missing());
+    assert!(ui.shows("⚠ git doesn't know who you are yet"));
+    // ⌘⏎ asks for them too, instead of a commit that would fail.
+    let _ = ui
+        .send(Message::Commit(commit_box::Message::Summary("msg".into())))
+        .await;
+    let _ = ui.send(Message::Key(Shortcut::Commit)).await;
+    assert_eq!(
+        ui.app.dialog.as_ref().map(|d| d.title.as_str()),
+        Some("Who are you?")
+    );
+    let _ = ui.send(Message::Dialog(dialog::Message::Cancel)).await;
+
+    let _ = ui.click("[ Set name & email ]").await;
+    let _ = ui
+        .send(Message::Dialog(dialog::Message::Field(
+            0,
+            "Ada Lovelace".into(),
+        )))
+        .await;
+    let _ = ui
+        .send(Message::Dialog(dialog::Message::Field(
+            1,
+            "ada@example.com".into(),
+        )))
+        .await;
+    let _ = ui.send(Message::Dialog(dialog::Message::Submit)).await;
+    assert!(ui.app.dialog.is_none(), "{:?}", ui.app.dialog);
+    assert!(
+        ui.flash().contains("Ada Lovelace <ada@example.com>"),
+        "{}",
+        ui.flash()
+    );
+    assert!(!ui.app.active_tab().expect("tab").commit.identity_missing());
+    assert!(!ui.shows("⚠ git doesn't know who you are yet"));
+    let saved = std::fs::read_to_string(&config).expect("gitconfig");
+    assert!(saved.contains("ada@example.com"), "{saved}");
+}
+
+#[tokio::test]
+async fn the_system_theme_follows_the_system_mode() {
+    use iced::theme::Mode;
+    let mut ui = Ui::welcome().await;
+    let _ = ui.send(Message::Key(Shortcut::Settings)).await;
+    let _ = ui
+        .send(Message::Settings(settings_view::Message::Section(
+            settings_view::Section::Appearance,
+        )))
+        .await;
+    assert!(ui.shows("gf-dark or gf-light, as the system is"));
+    let _ = ui.click("system").await;
+    assert_eq!(ui.app.settings.appearance.theme, "system");
+    assert_eq!(ui.app.tokens.name, "gf-dark");
+
+    let _ = ui.send(Message::SystemTheme(Mode::Light)).await;
+    assert_eq!(ui.app.tokens.name, "gf-light");
+    assert_eq!(ui.app.settings.appearance.theme, "system");
+
+    // A chosen preset stays whatever the system does.
+    let _ = ui.send(Message::Key(Shortcut::Settings)).await;
+    at_prompt(&mut ui, ":theme dracula").await;
+    let _ = ui.send(Message::SystemTheme(Mode::Dark)).await;
+    assert_eq!(ui.app.tokens.name, "dracula");
+    // … and the system mode is still known when following it again.
+    at_prompt(&mut ui, ":theme system").await;
+    assert_eq!(ui.app.tokens.name, "gf-dark");
+}
+
+/// Types `line` at the `gf ❯` prompt and runs it.
+async fn at_prompt(ui: &mut Ui, line: &str) {
+    let _ = ui
+        .send(Message::Prompt(prompt::Message::Input(line.into())))
+        .await;
+    let _ = ui.send(Message::Prompt(prompt::Message::Submit)).await;
+}
+
+#[tokio::test]
+async fn a_bare_commit_at_the_prompt_goes_to_the_commit_box() {
+    let mut ui = Ui::open().await;
+    let commits = ui.fixture.repo.git(&["rev-list", "--count", "HEAD"]);
+    ui.app.active_tab_mut().expect("tab").code_view = diff_view::Role::Commit;
+
+    at_prompt(&mut ui, "commit").await;
+    let tab = ui.app.active_tab().expect("tab");
+    assert_eq!(tab.code_view, diff_view::Role::Local);
+    assert!(tab.commit.is_empty());
+    assert!(ui.flash().contains("commit box"), "{}", ui.flash());
+    // Nothing ran: git would have failed for want of an editor.
+    assert_eq!(
+        ui.fixture.repo.git(&["rev-list", "--count", "HEAD"]),
+        commits
+    );
+
+    // `--amend` brings in the last commit's message to edit.
+    at_prompt(&mut ui, "commit --amend").await;
+    let subject = ui.fixture.repo.git(&["log", "-1", "--format=%B"]);
+    let tab = ui.app.active_tab().expect("tab");
+    assert!(tab.commit.holds(&subject), "{subject:?}");
+    assert!(ui.flash().contains("Amend"), "{}", ui.flash());
+
+    // With a message, the command runs as typed.
+    at_prompt(&mut ui, "commit -m typed").await;
+    assert_eq!(
+        ui.fixture.repo.git(&["log", "-1", "--format=%s"]).trim(),
+        "typed"
+    );
+}
+
+/// The full path of the git the tests run, found on gf's `PATH`.
+fn installed_git() -> PathBuf {
+    std::env::split_paths(gf_core::tool_path::tool_path())
+        .flat_map(|dir| [dir.join("git"), dir.join("git.exe")])
+        .find(|git| git.is_file())
+        .expect("tests need git on PATH")
+}
+
+#[tokio::test]
+async fn settings_take_a_git_program_only_once_it_runs() {
+    let mut ui = Ui::welcome().await;
+    let _ = ui.send(Message::Key(Shortcut::Settings)).await;
+    let _ = ui
+        .send(Message::Settings(settings_view::Message::Section(
+            settings_view::Section::Tools,
+        )))
+        .await;
+    assert!(ui.shows("git from PATH"));
+
+    let _ = ui
+        .send(Message::Settings(settings_view::Message::EditGit))
+        .await;
+    assert_eq!(
+        ui.app.dialog.as_ref().map(|d| d.title.as_str()),
+        Some("Git program")
+    );
+    // Not a path: refused in the dialog before anything runs.
+    let _ = ui
+        .send(Message::Dialog(dialog::Message::Field(0, "git2".into())))
+        .await;
+    let _ = ui.send(Message::Dialog(dialog::Message::Submit)).await;
+    assert!(ui.app.dialog.is_some());
+
+    // A path that does not run as git: asked again, with the reason.
+    let missing = std::env::temp_dir().join("gf-no-such-git");
+    let typed = missing.display().to_string();
+    let _ = ui
+        .send(Message::Dialog(dialog::Message::Field(0, typed.clone())))
+        .await;
+    let _ = ui.send(Message::Dialog(dialog::Message::Submit)).await;
+    let dialog = ui.app.dialog.as_ref().expect("asked again");
+    assert_eq!(dialog.fields[0].value, typed);
+    assert!(
+        dialog
+            .error
+            .as_deref()
+            .is_some_and(|e| e.contains("did not run as git")),
+        "{:?}",
+        dialog.error
+    );
+    assert_eq!(ui.app.settings.git.executable, None);
+
+    // A working git is saved, and used from the next start.
+    let git = installed_git();
+    let _ = ui
+        .send(Message::Dialog(dialog::Message::Field(
+            0,
+            git.display().to_string(),
+        )))
+        .await;
+    let _ = ui.send(Message::Dialog(dialog::Message::Submit)).await;
+    assert!(ui.app.dialog.is_none(), "{:?}", ui.app.dialog);
+    assert_eq!(
+        ui.app.settings.git.executable.as_deref(),
+        Some(git.as_path())
+    );
+    assert!(ui.flash().contains("restart gf"), "{}", ui.flash());
+    assert!(ui.shows("⟳ restart gf to use"));
+
+    // Emptied: back to git from PATH, which is what runs now.
+    let _ = ui
+        .send(Message::Settings(settings_view::Message::EditGit))
+        .await;
+    let _ = ui
+        .send(Message::Dialog(dialog::Message::Field(0, String::new())))
+        .await;
+    let _ = ui.send(Message::Dialog(dialog::Message::Submit)).await;
+    assert_eq!(ui.app.settings.git.executable, None);
+    assert!(ui.shows("git from PATH"));
+}
+
+#[tokio::test]
 async fn without_a_credential_helper_the_login_dialog_stays_with_the_reason() {
     // The test git has no global config at all: no helper.
     let mut ui = Ui::welcome().await;
@@ -5477,6 +6082,7 @@ async fn without_a_credential_helper_the_login_dialog_stays_with_the_reason() {
         .send(Message::Settings(settings_view::Message::AddAccount))
         .await;
     fill_login(&mut ui, "https://github.com", "me", "tok").await;
+    decline_helper(&mut ui).await;
     let dialog = ui.app.dialog.as_ref().expect("still open");
     assert!(
         dialog
@@ -5489,6 +6095,84 @@ async fn without_a_credential_helper_the_login_dialog_stays_with_the_reason() {
     assert_eq!(dialog.fields[0].value, "https://github.com", "refilled");
     assert_eq!(dialog.fields[1].value, "me");
     assert!(ui.app.settings.accounts.is_empty());
+}
+
+#[tokio::test]
+async fn a_login_waiting_for_a_credential_helper_is_made_once_one_is_set() {
+    if crate::platform::CREDENTIAL_HELPER.is_none() {
+        return;
+    }
+    let mut ui = Ui::welcome().await;
+    let _ = ui.send(Message::Key(Shortcut::Settings)).await;
+    let _ = ui
+        .send(Message::Settings(settings_view::Message::AddAccount))
+        .await;
+    fill_login(&mut ui, "https://git.example.com", "me", "tok").await;
+    let dialog = ui.app.dialog.as_ref().expect("offers a helper");
+    assert_eq!(dialog.title, "Let git keep logins?");
+    assert!(
+        dialog.confirm_label.ends_with("and log in"),
+        "{}",
+        dialog.confirm_label
+    );
+    let Some(super::dialogs::Purpose::UseCredentialHelper {
+        then: Some(login), ..
+    }) = ui.app.dialog.as_ref().map(|d| d.purpose.clone())
+    else {
+        panic!("the login waits for the helper");
+    };
+    assert!(
+        !format!("{login:?}").contains("tok"),
+        "the token stays out of logs"
+    );
+    // Stands in for the helper being set (a `store` file, not the keychain).
+    let store = with_store_helper(&mut ui);
+    ui.app.dialog = None;
+    let _ = ui
+        .send(Message::SettingsProbed(super::settings::Probed::HelperSet(
+            Ok("store".into()),
+            Some(login),
+        )))
+        .await;
+    assert_eq!(ui.app.settings.accounts.len(), 1, "logged in");
+    assert!(
+        std::fs::read_to_string(&store)
+            .expect("stored")
+            .contains("me:tok@git.example.com")
+    );
+}
+
+#[tokio::test]
+async fn a_service_picked_for_a_failed_login_is_not_kept_but_stays_picked() {
+    // No credential helper: the login cannot be saved.
+    let mut ui = Ui::welcome().await;
+    let _ = ui.send(Message::Key(Shortcut::Settings)).await;
+    let _ = ui
+        .send(Message::Settings(settings_view::Message::AddAccount))
+        .await;
+    let _ = ui
+        .send(Message::Dialog(dialog::Message::Field(
+            0,
+            "https://git.example.com".into(),
+        )))
+        .await;
+    let _ = ui.click("( ) GitLab").await;
+    for (i, value) in [(1, "me"), (2, "tok")] {
+        let _ = ui
+            .send(Message::Dialog(dialog::Message::Field(i, value.into())))
+            .await;
+    }
+    let _ = ui.send(Message::Dialog(dialog::Message::Submit)).await;
+    decline_helper(&mut ui).await;
+    assert!(
+        ui.app.dialog.as_ref().is_some_and(|d| d.error.is_some()),
+        "the login failed"
+    );
+    assert!(
+        ui.app.settings.services.is_empty(),
+        "nothing kept for the host"
+    );
+    assert!(ui.shows("(•) GitLab"), "the pick stays for the next try");
 }
 
 #[tokio::test]
@@ -5519,13 +6203,19 @@ async fn the_login_dialog_offers_the_open_tab_s_https_server() {
         [
             "https://git.example.com:8443",
             "https://github.com",
-            "https://gitlab.com",
-            "https://bitbucket.org"
+            "https://gitlab.com"
         ],
         "the tab's HTTPS server first, then the big services"
     );
     let github = &dialog.fields[0].suggestions[1];
     assert_eq!(github.hint, "GitHub", "not offered as the SSH remote");
+    // Emptied, the field offers the tab's server and the big services.
+    let _ = ui
+        .send(Message::Dialog(dialog::Message::Field(0, String::new())))
+        .await;
+    assert!(ui.shows("[ this tab · hub ]"));
+    assert!(ui.shows("[ GitHub ]"), "not pushed out by the tab's server");
+    assert!(ui.shows("[ GitLab ]"));
 
     // An empty or SSH server is refused in place.
     fill_login(&mut ui, "git@github.com:team/app.git", "me", "tok").await;
@@ -5939,6 +6629,9 @@ async fn settings_allow_two_accounts_on_the_same_host_and_remove_only_the_select
     assert_eq!(ui.app.settings.accounts.len(), 2);
     assert!(ui.shows("personal"));
     assert!(ui.shows("work"));
+    // git hands out one of them where a remote names no user: say which.
+    assert!(ui.shows("Git's default login for github.com"));
+    assert!(ui.shows("⚠ Not Git's default for github.com"));
 
     let account = ui.app.settings.accounts[1].clone();
     let _ = ui
@@ -5952,6 +6645,40 @@ async fn settings_allow_two_accounts_on_the_same_host_and_remove_only_the_select
     let saved = std::fs::read_to_string(&store).expect("stored");
     assert!(saved.contains("personal-token"));
     assert!(!saved.contains("work-token"));
+    assert!(
+        !ui.shows("Not Git's default") && !ui.shows("Git's default login"),
+        "one account: nothing to choose"
+    );
+}
+
+#[tokio::test]
+async fn a_login_git_already_has_is_offered_as_an_account() {
+    let mut ui = Ui::open_with(|r| {
+        r.git(&[
+            "remote",
+            "add",
+            "hub",
+            "https://git.example.com/team/app.git",
+        ]);
+    })
+    .await;
+    let store = with_store_helper(&mut ui);
+    // Saved from the terminal, not in gf.
+    std::fs::write(&store, "https://me:tok@git.example.com\n").expect("store");
+    let _ = ui.send(Message::Key(Shortcut::Settings)).await;
+    assert!(ui.shows("─ OTHER HTTPS REMOTES"));
+    assert!(ui.shows("Git already has a login: me"));
+    let _ = ui.click("[ Add to gf ]").await;
+    assert_eq!(
+        ui.app.settings.accounts,
+        vec![gf_hosting::Account {
+            protocol: "https".into(),
+            host: "git.example.com".into(),
+            username: "me".into(),
+        }]
+    );
+    assert!(!ui.shows("─ OTHER HTTPS REMOTES"), "now an account");
+    assert!(ui.shows("Token saved"));
 }
 
 #[tokio::test]
@@ -5971,6 +6698,10 @@ async fn settings_list_servers_the_open_tabs_use_and_log_in_to_one_in_a_click() 
     assert!(ui.shows("─ OTHER HTTPS REMOTES"));
     assert!(ui.shows("─ SSH"));
     assert!(ui.shows("github.com"));
+    assert!(
+        ui.shows("other") && !ui.shows("server"),
+        "the tag names the service as the picker does"
+    );
     let _ = ui.click("[ Add login ]").await;
     let dialog = ui.app.dialog.as_ref().expect("log-in dialog");
     assert_eq!(dialog.fields[0].value, "https://git.example.com");
@@ -5992,7 +6723,7 @@ async fn settings_list_servers_the_open_tabs_use_and_log_in_to_one_in_a_click() 
     fill_login(&mut ui, "https://git.example.com", "me", "tok").await;
     assert!(ui.app.dialog.is_none());
     assert!(
-        ui.flash().contains("Repository reachable."),
+        ui.flash().contains("unverified: public repo"),
         "{}",
         ui.flash()
     );
@@ -6005,7 +6736,7 @@ async fn settings_list_servers_the_open_tabs_use_and_log_in_to_one_in_a_click() 
         !ui.shows("✓ Connected"),
         "anonymous access does not verify the token"
     );
-    assert!(ui.flash().contains("accounts refreshed"));
+    assert_eq!(ui.flash(), "↻ accounts checked");
     assert_eq!(
         ui.app
             .settings
@@ -6021,17 +6752,17 @@ async fn settings_list_servers_the_open_tabs_use_and_log_in_to_one_in_a_click() 
     let _ = ui.click("GitLab").await;
     let dialog = ui.app.dialog.as_ref().expect("service dialog");
     assert_eq!(dialog.title, "Which service is git.example.com?");
-    let _ = ui.click("( ) Gitea").await;
+    let _ = ui.click("( ) GitHub").await;
     let _ = ui.send(Message::Dialog(dialog::Message::Submit)).await;
     assert!(ui.app.dialog.is_none());
-    assert!(ui.shows("Gitea"));
+    assert!(ui.shows("GitHub"));
     assert_eq!(
         ui.app
             .settings
             .services
             .get("git.example.com")
             .map(String::as_str),
-        Some("gitea")
+        Some("github")
     );
 }
 
@@ -6046,9 +6777,9 @@ async fn the_log_in_dialog_guesses_the_service_again_as_the_server_is_typed() {
             "https://gitlab.example.com".into(),
         )))
         .await;
-    // The name tells the service: no row to pick one, the token line
-    // names it.
-    assert!(!ui.shows("( ) GitHub"), "no service row");
+    // The name tells the service: it is picked, and can be changed.
+    assert!(ui.shows("(•) GitLab"));
+    assert!(ui.shows("( ) GitHub"));
     assert!(ui.shows("GitLab: use a token"));
     assert!(ui.shows("[ Get token ↗ ]"));
 
@@ -6062,20 +6793,20 @@ async fn the_log_in_dialog_guesses_the_service_again_as_the_server_is_typed() {
     assert!(ui.shows("(•) other"));
     assert!(!ui.shows("[ Get token ↗ ]"));
     // A pick holds while other fields are typed in.
-    let _ = ui.click("( ) Gitea").await;
+    let _ = ui.click("( ) GitLab").await;
     let _ = ui
         .send(Message::Dialog(dialog::Message::Field(1, "me".into())))
         .await;
-    assert!(ui.shows("(•) Gitea"));
-    assert!(ui.shows("Gitea: use an access token"));
-    // A known server takes the row away again.
+    assert!(ui.shows("(•) GitLab"));
+    assert!(ui.shows("GitLab: use a token"));
+    // Another server guesses again.
     let _ = ui
         .send(Message::Dialog(dialog::Message::Field(
             0,
             "https://github.com".into(),
         )))
         .await;
-    assert!(!ui.shows("( ) Gitea"), "no service row");
+    assert!(ui.shows("(•) GitHub"));
     let link = ui.app.dialog.as_ref().and_then(|d| d.link.clone());
     assert!(
         link.as_ref()
@@ -6083,6 +6814,17 @@ async fn the_log_in_dialog_guesses_the_service_again_as_the_server_is_typed() {
             .is_some_and(|(_, url)| url.starts_with("https://github.com/settings/tokens/new")),
         "{link:?}"
     );
+
+    // A name that misleads is corrected in place.
+    let _ = ui
+        .send(Message::Dialog(dialog::Message::Field(
+            0,
+            "https://github.corp.example".into(),
+        )))
+        .await;
+    assert!(ui.shows("(•) GitHub"));
+    let _ = ui.click("( ) GitLab").await;
+    assert!(ui.shows("GitLab: use a token"));
 }
 
 #[tokio::test]
@@ -6092,7 +6834,10 @@ async fn login_presets_offer_full_urls_and_changing_the_server_clears_the_token(
     let _ = ui.click("[ + Add account ]").await;
     let dialog = ui.app.dialog.as_ref().expect("login");
     assert_eq!(dialog.fields[0].label, "Server URL");
-    assert_eq!(dialog.fields[0].placeholder, "https://github.com");
+    assert_eq!(
+        dialog.fields[0].placeholder,
+        "github.com or https://git.example.com"
+    );
     assert!(dialog.link.is_none());
     let _ = ui.click("[ GitHub ]").await;
     let dialog = ui.app.dialog.as_ref().expect("server selected");
@@ -6179,6 +6924,43 @@ async fn settings_offer_to_set_a_credential_helper_when_git_has_none() {
 }
 
 #[tokio::test]
+async fn the_credential_helper_is_checked_for_every_server_in_use() {
+    let mut ui = Ui::open_with(|r| {
+        r.git(&[
+            "remote",
+            "add",
+            "hub",
+            "https://git.example.com/team/app.git",
+        ]);
+    })
+    .await;
+    // A helper only for github.com: git.example.com has none.
+    let config = ui._home.path().join("gitconfig");
+    let store = ui._home.path().join("credentials");
+    let store = store.display().to_string().replace('\\', "/");
+    std::fs::write(
+        &config,
+        format!("[credential \"https://github.com\"]\n\thelper = store --file={store}\n"),
+    )
+    .expect("gitconfig");
+    ui.app.runner = ui
+        .app
+        .runner
+        .clone()
+        .with_env([("GIT_CONFIG_GLOBAL", config.into_os_string())]);
+    ui.app.settings.remember_account(gf_hosting::Account {
+        protocol: "https".into(),
+        host: "github.com".into(),
+        username: "me".into(),
+    });
+    let _ = ui.send(Message::Key(Shortcut::Settings)).await;
+    assert!(
+        ui.shows("⚠ No credential helper for git.example.com."),
+        "the account's server has one; the remote's does not"
+    );
+}
+
+#[tokio::test]
 async fn settings_set_and_reset_the_clone_folder_independently_of_worktrees() {
     let mut ui = Ui::open().await;
     let clone_root = ui._home.path().join("My repositories");
@@ -6194,7 +6976,14 @@ async fn settings_set_and_reset_the_clone_folder_independently_of_worktrees() {
         let _ = ui.send(Message::Key(Shortcut::Settings)).await;
         let _ = ui.click("TOOLS").await;
         assert!(ui.shows("Default workspace"));
-        let _ = ui.click("[ Change ]").await;
+        // The first is the git program's.
+        let change_clone = ui
+            .targets()
+            .into_iter()
+            .filter(|target| target.label == "[ Change ]")
+            .nth(1)
+            .expect("the clone section's change button");
+        let _ = ui.click_at(&change_clone, mouse::Button::Left).await;
         assert_eq!(
             ui.app.dialog.as_ref().expect("folder dialog").title,
             "Default workspace"
@@ -6242,8 +7031,8 @@ async fn settings_change_tools_font_size_and_confirmations_by_clicking() {
         .targets()
         .into_iter()
         .filter(|target| target.label == "[ Change ]")
-        .nth(1)
-        .expect("editor change button below the clone section");
+        .nth(2)
+        .expect("editor change button below the git and clone sections");
     let _ = ui.click_at(&edit_editor, mouse::Button::Left).await;
     let _ = ui
         .send(Message::Dialog(dialog::Message::Field(0, "cursor".into())))
@@ -6298,6 +7087,33 @@ fn terminals_keep_their_shell_and_worktree_when_switching_panels_and_tabs() {
                     .contains(&format!("Command Log {}", crate::platform::keys::TERMINAL))
             })
             .expect("terminal header");
+        // Returning to the shell after releasing in the header must not extend a selection.
+        {
+            use iced_term::{BackendCommand, Event::BackendCall};
+            let inside = Point::new(40.0, header.at.y + 46.0);
+            let mut sim = ui.simulator();
+            sim.point_at(inside);
+            sim.simulate([iced::Event::Mouse(mouse::Event::ButtonPressed(
+                mouse::Button::Left,
+            ))]);
+            sim.point_at(header.at);
+            sim.simulate([iced::Event::Mouse(mouse::Event::ButtonReleased(
+                mouse::Button::Left,
+            ))]);
+            sim.point_at(inside);
+            sim.simulate([iced::Event::Mouse(mouse::Event::CursorMoved {
+                position: inside,
+            })]);
+            let mut messages = sim.into_messages();
+            assert!(messages.any(|m| matches!(
+                m,
+                Message::Terminal(BackendCall(_, BackendCommand::SelectStart(_, _)))
+            )));
+            assert!(!messages.any(|m| matches!(
+                m,
+                Message::Terminal(BackendCall(_, BackendCommand::SelectUpdate(_)))
+            )));
+        }
         let divider = (1..40)
             .map(|offset| Point::new(header.at.x, header.at.y - offset as f32))
             .find(|&at| {

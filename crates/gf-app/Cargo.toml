@@ -16,9 +16,6 @@ gf-core.workspace = true
 gf-config.workspace = true
 gf-git.workspace = true
 gf-hosting.workspace = true
-gf-hosting-azure.workspace = true
-gf-hosting-bitbucket.workspace = true
-gf-hosting-gitea.workspace = true
 gf-hosting-github.workspace = true
 gf-hosting-gitlab.workspace = true
 gf-watch.workspace = true
@@ -33,6 +30,7 @@ rfd.workspace = true
 syntect.workspace = true
 two-face.workspace = true
 serde_json.workspace = true
+reqwest.workspace = true
 serde.workspace = true
 tokio = { workspace = true, features = ["sync", "macros"] }
 tokio-stream = { workspace = true, features = ["sync"] }

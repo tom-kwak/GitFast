@@ -1,4 +1,4 @@
-//! App-wide preferences: a section list on the left (↑/↓, ⌘1–⌘4) and the
+//! App-wide preferences: a section list on the left (↑/↓, ⌘1–⌘5) and the
 //! chosen section on the right.
 //!
 //! ACCOUNTS shows saved HTTPS logins and the servers used by open
@@ -14,6 +14,7 @@ use gf_hosting::Account;
 use iced::widget::{Column, Row, button, column, container, row, space};
 use iced::{Alignment, Element, Length, Padding};
 
+use crate::keymap::{ACTIONS, Action, Keymap};
 use crate::theme::{self, Tokens, style};
 use crate::widgets::{self, colored, dim, mono};
 
@@ -27,14 +28,16 @@ pub enum Section {
     Appearance,
     Tools,
     Confirmations,
+    Keys,
 }
 
 impl Section {
-    pub const ALL: [Self; 4] = [
+    pub const ALL: [Self; 5] = [
         Self::Accounts,
         Self::Appearance,
         Self::Tools,
         Self::Confirmations,
+        Self::Keys,
     ];
 
     pub fn title(self) -> &'static str {
@@ -42,11 +45,12 @@ impl Section {
             Self::Accounts => "ACCOUNTS",
             Self::Appearance => "APPEARANCE",
             Self::Tools => "TOOLS",
+            Self::Keys => "KEYS",
             Self::Confirmations => "CONFIRMATIONS",
         }
     }
 
-    /// The `n`th section (0-based), for ⌘1–⌘4.
+    /// The `n`th section (0-based), for ⌘1–⌘5.
     pub fn nth(n: usize) -> Option<Self> {
         Self::ALL.get(n).copied()
     }
@@ -121,7 +125,10 @@ impl RepositoryList {
 pub enum AccountStatus {
     Missing,
     Saved,
+    /// A repository on the server was read with the token.
     Verified,
+    /// The service's API accepted the token.
+    Accepted,
     Rejected,
 }
 
@@ -136,6 +143,9 @@ impl ServerUse {
     }
 }
 
+/// A login server: (protocol, host).
+pub type Server = (String, String);
+
 /// The page's own state; the values themselves are in [`Settings`].
 #[derive(Debug, Default)]
 pub struct Page {
@@ -147,11 +157,18 @@ pub struct Page {
     pub servers: Vec<ServerUse>,
     /// SSH servers of the open tabs' remotes.
     pub ssh: Vec<ServerUse>,
-    /// git's credential helper (`None`: there is none).
-    pub helper: Probe<Option<String>>,
-    /// Server used to look up the helper in Git's URL-specific config.
-    pub helper_server: String,
+    /// git's credential helper for each server in use (`None`: there is
+    /// none), as Git's URL-specific config can set one per server.
+    pub helpers: Vec<(Server, Probe<Option<String>>)>,
     pub tokens: Vec<(Account, Probe<AccountStatus>)>,
+    /// For a server with more than one account, or none in gf: the user
+    /// git hands out where a remote URL names nobody (see
+    /// [`Page::default_user`]).
+    pub defaults: Vec<(Server, Probe<Option<String>>)>,
+    /// KEYS: the shortcut waiting for its new key to be pressed.
+    pub capturing: Option<Action>,
+    /// Why the key pressed for it was not taken.
+    pub capture_error: Option<String>,
 }
 
 impl Page {
@@ -161,6 +178,15 @@ impl Page {
             .iter()
             .find(|(a, _)| a == account)
             .map_or(&CHECKING, |(_, probe)| probe)
+    }
+
+    /// The user git uses on a server shared by several accounts; `None`
+    /// for a server with one account (nothing to choose).
+    pub fn default_user(&self, protocol: &str, host: &str) -> Option<&Probe<Option<String>>> {
+        self.defaults
+            .iter()
+            .find(|((p, h), _)| p == protocol && h == host)
+            .map(|(_, probe)| probe)
     }
 
     pub fn server(&self, protocol: &str, host: &str) -> Option<&ServerUse> {
@@ -180,6 +206,7 @@ pub struct Props<'a> {
     /// The credential helper this platform offers when git has none:
     /// (`credential.helper` value, its name).
     pub offer_helper: Option<(&'static str, &'static str)>,
+    pub keymap: &'a Keymap,
 }
 
 #[derive(Debug, Clone)]
@@ -199,13 +226,24 @@ pub enum Message {
     LogOut(Account),
     /// Ask which hosting service this host is (its tag was clicked).
     PickService(String),
+    /// List a login git already has (made outside gf) as an account.
+    AdoptLogin(Account),
     /// Make git keep logins with this credential helper (asks first).
     UseHelper(&'static str),
+    /// Ask for the git executable (`git.executable`).
+    EditGit,
     EditEditor,
     EditCloneRoot,
     EditWorktreeRoot,
     /// Turn copying `.worktreeinclude` files into new worktrees on or off.
     ToggleCopyIncluded,
+    /// Wait for the next ⌘ key press as this shortcut's key.
+    ChangeKey(Action),
+    /// Stop waiting for a key press.
+    CancelKey,
+    /// Back to the shortcut's default key.
+    ResetKey(Action),
+    ResetAllKeys,
     /// Ask again before `settings.confirm.skip[i]`.
     AskAgain(usize),
     AskAgainAll,
@@ -246,6 +284,7 @@ pub fn view<'a>(t: &'a Tokens, p: Props<'a>) -> Element<'a, Message> {
         Section::Accounts => accounts(t, &p),
         Section::Appearance => appearance(t, p.settings),
         Section::Tools => tools(t, &p),
+        Section::Keys => keys(t, p.page, p.keymap),
         Section::Confirmations => confirmations(t, p.settings),
     };
     let body = row![
@@ -266,7 +305,7 @@ pub fn view<'a>(t: &'a Tokens, p: Props<'a>) -> Element<'a, Message> {
         colored(
             t,
             format!(
-                "⚠ git was not found (`{}`). Install git, then restart gf.",
+                "⚠ git was not found (`{}`). Install git, or give its path under TOOLS (⌘3), then restart gf.",
                 p.git
             ),
             t.warning(),
@@ -343,7 +382,12 @@ fn accounts<'a>(t: &'a Tokens, p: &Props<'a>) -> Element<'a, Message> {
             row![
                 widgets::tip(
                     t,
-                    widgets::text_button(t, "Refresh", None, Some(Message::RefreshAccounts)),
+                    widgets::text_button(
+                        t,
+                        "Refresh",
+                        None,
+                        (!page.changing_login).then_some(Message::RefreshAccounts)
+                    ),
                     "Check saved logins against open repositories".into(),
                 ),
                 widgets::text_button(
@@ -382,7 +426,7 @@ fn accounts<'a>(t: &'a Tokens, p: &Props<'a>) -> Element<'a, Message> {
     if !others.is_empty() {
         col = col.push(heading(t, "OTHER HTTPS REMOTES", None, None));
         for server in others {
-            col = col.push(server_card(t, services, server, page.changing_login));
+            col = col.push(server_card(t, page, services, server));
         }
     }
     if !page.ssh.is_empty() {
@@ -483,6 +527,11 @@ fn account_card<'a>(
             colored(t, "✓ Connected", t.success()),
             format!("Authenticated read of {checked_repository}"),
         ),
+        Probe::Known(AccountStatus::Accepted) => widgets::tip(
+            t,
+            colored(t, "✓ Token accepted", t.success()),
+            "The server's API accepted the token".into(),
+        ),
         Probe::Known(AccountStatus::Missing) => colored(t, "⚠ No saved token", t.warning()).into(),
         Probe::Known(AccountStatus::Rejected) => widgets::tip(
             t,
@@ -492,6 +541,7 @@ fn account_card<'a>(
         Probe::Failed(e) => dim(t, format!("? Could not check login: {e}")).into(),
     };
     let detail = column![status]
+        .extend(shared_server_note(t, page, account))
         .extend(server.and_then(|server| server.repositories.view(t)))
         .push(actions)
         .spacing(2);
@@ -506,12 +556,48 @@ fn account_card<'a>(
     .into()
 }
 
+/// For a server with several accounts: whether git uses this one where
+/// a remote URL names no user, and how to pick it where it does not.
+fn shared_server_note<'a>(
+    t: &'a Tokens,
+    page: &Page,
+    account: &'a Account,
+) -> Option<Element<'a, Message>> {
+    let Probe::Known(default) = page.default_user(&account.protocol, &account.host)? else {
+        return None;
+    };
+    let host = &account.host;
+    let user = &account.username;
+    if default.as_deref() == Some(user.as_str()) {
+        return Some(widgets::tip(
+            t,
+            dim(t, format!("Git's default login for {host}")),
+            format!("Remotes on {host} with no user name in the URL use {user}."),
+        ));
+    }
+    let used = default.as_deref().map_or_else(
+        || "no saved login".to_owned(),
+        |other| format!("{other}'s login"),
+    );
+    Some(widgets::tip(
+        t,
+        colored(t, format!("⚠ Not Git's default for {host}"), t.warning()),
+        format!(
+            "Remotes with no user name in the URL get {used}. To use {user}, put it in the \
+             remote URL (https://{user}@{host}/…) or run\n\
+             git config credential.{protocol}://{host}.username {user}",
+            protocol = account.protocol,
+        ),
+    ))
+}
+
 fn server_card<'a>(
     t: &'a Tokens,
+    page: &Page,
     services: &BTreeMap<String, String>,
     server: &ServerUse,
-    changing_login: bool,
 ) -> Element<'a, Message> {
+    let changing_login = page.changing_login;
     let top = row![
         provider_tag(t, services, &server.host),
         mono(t, server.label()),
@@ -526,7 +612,39 @@ fn server_card<'a>(
         (!changing_login)
             .then(|| Message::LogInTo(format!("{}://{}", server.protocol, server.host))),
     ));
+    // A login git keeps from elsewhere (the terminal, another app).
+    let known = match page.default_user(&server.protocol, &server.host) {
+        Some(Probe::Known(Some(user))) => {
+            let account = Account {
+                protocol: server.protocol.clone(),
+                host: server.host.clone(),
+                username: user.clone(),
+            };
+            Some(
+                row![
+                    dim(t, format!("Git already has a login: {user}")),
+                    widgets::text_button(
+                        t,
+                        "Add to gf",
+                        None,
+                        (!changing_login).then_some(Message::AdoptLogin(account)),
+                    ),
+                ]
+                .spacing(6)
+                .align_y(Alignment::Center),
+            )
+        }
+        _ => None,
+    };
     column![top]
+        .extend(known.map(|line| {
+            container(line)
+                .padding(Padding {
+                    left: t.cols(11),
+                    ..Padding::ZERO
+                })
+                .into()
+        }))
         .extend(server.repositories.view(t).map(|list| {
             container(list)
                 .padding(Padding {
@@ -541,29 +659,47 @@ fn server_card<'a>(
 
 /// Show a credential helper problem and its setup action when available.
 fn helper_notice<'a>(t: &'a Tokens, p: &Props<'a>) -> Option<Element<'a, Message>> {
-    match &p.page.helper {
-        Probe::Checking | Probe::Known(Some(_)) => None,
-        Probe::Failed(e) => {
-            Some(dim(t, format!("? Could not read Git's credential helper: {e}")).into())
-        }
-        Probe::Known(None) => {
-            let warning = colored(
+    let missing: Vec<String> = p
+        .page
+        .helpers
+        .iter()
+        .filter(|(_, probe)| *probe == Probe::Known(None))
+        .map(|((protocol, host), _)| {
+            if protocol == "https" {
+                host.clone()
+            } else {
+                format!("{protocol}://{host}")
+            }
+        })
+        .collect();
+    if missing.is_empty() {
+        let failed = p.page.helpers.iter().find_map(|(_, probe)| match probe {
+            Probe::Failed(e) => Some(e),
+            _ => None,
+        })?;
+        return Some(
+            dim(
                 t,
-                format!("⚠ No credential helper for {}.", p.page.helper_server),
-                t.warning(),
-            );
-            let fix: Element<'a, Message> = match p.offer_helper {
-                Some((helper, name)) => widgets::text_button(
-                    t,
-                    &format!("Use {name}"),
-                    None,
-                    (!p.page.changing_login).then_some(Message::UseHelper(helper)),
-                ),
-                None => dim(t, "git config --global credential.helper <helper>").into(),
-            };
-            Some(column![warning, fix].spacing(4).into())
-        }
+                format!("? Could not read Git's credential helper: {failed}"),
+            )
+            .into(),
+        );
     }
+    let warning = colored(
+        t,
+        format!("⚠ No credential helper for {}.", missing.join(", ")),
+        t.warning(),
+    );
+    let fix: Element<'a, Message> = match p.offer_helper {
+        Some((helper, name)) => widgets::text_button(
+            t,
+            &format!("Use {name}"),
+            None,
+            (!p.page.changing_login).then_some(Message::UseHelper(helper)),
+        ),
+        None => dim(t, "git config --global credential.helper <helper>").into(),
+    };
+    Some(column![warning, fix].spacing(4).into())
 }
 
 fn server_label(account: &Account) -> String {
@@ -575,8 +711,13 @@ fn server_label(account: &Account) -> String {
 }
 
 fn appearance<'a>(t: &'a Tokens, settings: &'a Settings) -> Element<'a, Message> {
-    let themes = Column::with_children(theme::PRESET_NAMES.iter().map(|&name| theme_row(t, name)))
-        .spacing(2);
+    let chosen = settings.appearance.theme.as_str();
+    let themes = Column::with_children(
+        theme::CHOICES
+            .iter()
+            .map(|&name| theme_row(t, name, name == chosen)),
+    )
+    .spacing(2);
     let size = settings.appearance.font_size;
     let smaller = (size > *FONT_SIZES.start()).then_some(Message::FontSize(-1));
     let larger = (size < *FONT_SIZES.end()).then_some(Message::FontSize(1));
@@ -597,10 +738,18 @@ fn appearance<'a>(t: &'a Tokens, settings: &'a Settings) -> Element<'a, Message>
     .into()
 }
 
-fn theme_row<'a>(t: &'a Tokens, name: &'static str) -> Element<'a, Message> {
-    let selected = t.name == name;
-    let preview = theme::preset(name);
-    let swatches = [preview.bg, preview.fg, preview.accent(), preview.added()]
+fn theme_row<'a>(t: &'a Tokens, name: &'static str, selected: bool) -> Element<'a, Message> {
+    // `system` shows both themes it switches between.
+    let colors = if name == theme::SYSTEM {
+        let (dark, light) = (theme::resolve(name, true), theme::resolve(name, false));
+        let (dark, light) = (theme::preset(dark), theme::preset(light));
+        [dark.bg, dark.accent(), light.bg, light.accent()]
+    } else {
+        let preview = theme::preset(name);
+        [preview.bg, preview.fg, preview.accent(), preview.added()]
+    };
+    let note = (name == theme::SYSTEM).then(|| dim(t, "gf-dark or gf-light, as the system is"));
+    let swatches = colors
         .into_iter()
         .fold(Row::new().spacing(2), |swatches, color| {
             swatches.push(
@@ -615,9 +764,10 @@ fn theme_row<'a>(t: &'a Tokens, name: &'static str) -> Element<'a, Message> {
             if selected { t.accent() } else { t.dim }
         ),
         mono(t, name),
-        space().width(Length::Fill),
-        swatches,
     ]
+    .extend(note.map(Element::from))
+    .push(space().width(Length::Fill))
+    .push(swatches)
     .spacing(8)
     .align_y(Alignment::Center);
 
@@ -653,7 +803,47 @@ fn tools<'a>(t: &'a Tokens, p: &Props<'a>) -> Element<'a, Message> {
         ]
         .spacing(2)
     };
+    let saved_git = p
+        .settings
+        .git
+        .executable
+        .as_ref()
+        .map_or_else(|| "git".to_owned(), |g| g.display().to_string());
+    let git_note: Element<'a, Message> = if saved_git != p.git {
+        colored(
+            t,
+            format!("⟳ restart gf to use {}", git_label(&saved_git)),
+            t.warning(),
+        )
+        .into()
+    } else if p.git_missing {
+        colored(
+            t,
+            "✗ not found — install git, or give its full path",
+            t.error(),
+        )
+        .into()
+    } else if p.settings.git.executable.is_none() {
+        dim(t, "git from PATH (and the usual install folders)").into()
+    } else {
+        dim(t, "gf runs this git for every command").into()
+    };
+    let git = column![
+        labeled(
+            t,
+            "program",
+            row![
+                mono(t, git_label(&p.git)),
+                space().width(Length::Fill),
+                change(Message::EditGit)
+            ]
+        ),
+        row![space().width(t.cols(15)), git_note].spacing(8),
+    ]
+    .spacing(2);
     column![
+        heading(t, "GIT", None, None),
+        git,
         heading(t, "CLONE", None, Some(change(Message::EditCloneRoot))),
         row![
             container(dim(t, "Default workspace")).width(t.cols(19)),
@@ -714,6 +904,97 @@ fn tools<'a>(t: &'a Tokens, p: &Props<'a>) -> Element<'a, Message> {
     .into()
 }
 
+fn keys<'a>(t: &'a Tokens, page: &'a Page, keymap: &Keymap) -> Element<'a, Message> {
+    let moved = ACTIONS
+        .iter()
+        .any(|&a| keymap.chord(a) != Some(a.default_chord()));
+    let reset_all =
+        moved.then(|| widgets::text_button(t, "Reset all", None, Some(Message::ResetAllKeys)));
+    let mut col = Column::new().spacing(6).push(heading(
+        t,
+        "KEYS",
+        Some("Change, then press ⌘ and a key · ⎋ cancels"),
+        reset_all,
+    ));
+    for &action in ACTIONS {
+        let default = action.default_chord();
+        let now = keymap.chord(action);
+        // Written as its default: drawn as the key it is on now (or —).
+        let key: Element<'a, Message> = if page.capturing == Some(action) {
+            colored(t, "press keys…", t.accent()).into()
+        } else if now.is_some() {
+            colored(t, default.label(), t.accent()).into()
+        } else {
+            colored(t, "— no key", t.warning()).into()
+        };
+        let moved = now != Some(default);
+        let buttons = if page.capturing == Some(action) {
+            row![widgets::text_button(
+                t,
+                "Cancel",
+                None,
+                Some(Message::CancelKey)
+            )]
+        } else {
+            row![widgets::text_button(
+                t,
+                "Change",
+                None,
+                Some(Message::ChangeKey(action))
+            )]
+            .push(widgets::text_button(
+                t,
+                "Reset",
+                None,
+                moved.then_some(Message::ResetKey(action)),
+            ))
+        };
+        // The default, named as is (not as the key it moved to).
+        let note: Element<'a, Message> = if moved {
+            widgets::dim_as_is(t, format!("default {}", default.label())).into()
+        } else {
+            space().into()
+        };
+        col = col.push(
+            row![
+                container(mono(t, action.title())).width(t.cols(28)),
+                container(key).width(t.cols(12)),
+                container(note).width(t.cols(11)),
+                space().width(Length::Fill),
+                buttons.spacing(6),
+            ]
+            .spacing(8)
+            .align_y(Alignment::Center),
+        );
+        if page.capturing == Some(action)
+            && let Some(error) = &page.capture_error
+        {
+            col = col.push(
+                row![
+                    space().width(t.cols(28)),
+                    colored(t, format!("✗ {error}"), t.error())
+                ]
+                .spacing(8),
+            );
+        }
+    }
+    col.push(dim(
+        t,
+        "⌘C ⌘A ⌘Z ⌘Q ⌘1–9 ⌘G ⌘[ ⌘] and the terminal key stay as they are.",
+    ))
+    .into()
+}
+
+/// A git program as shown: `~/…` for a path, the bare name as is.
+fn git_label(program: &str) -> String {
+    let path = Path::new(program);
+    if path.is_absolute() {
+        widgets::format::tilde(path)
+    } else {
+        program.to_owned()
+    }
+}
+
 fn confirmations<'a>(t: &'a Tokens, settings: &'a Settings) -> Element<'a, Message> {
     let skipped = &settings.confirm.skip;
     let action = (!skipped.is_empty())
@@ -763,8 +1044,9 @@ mod tests {
     fn sections_step_and_stop_at_the_ends() {
         assert_eq!(Section::Accounts.step(true), Section::Accounts);
         assert_eq!(Section::Accounts.step(false), Section::Appearance);
-        assert_eq!(Section::Confirmations.step(false), Section::Confirmations);
+        assert_eq!(Section::Keys.step(false), Section::Keys);
         assert_eq!(Section::nth(3), Some(Section::Confirmations));
-        assert_eq!(Section::nth(4), None);
+        assert_eq!(Section::nth(4), Some(Section::Keys));
+        assert_eq!(Section::nth(5), None);
     }
 }

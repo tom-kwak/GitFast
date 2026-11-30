@@ -9,6 +9,7 @@ pub mod commit;
 pub mod conflict;
 pub mod credential;
 pub mod diff;
+pub mod identity;
 pub mod index;
 pub mod integrate;
 pub mod lfs;

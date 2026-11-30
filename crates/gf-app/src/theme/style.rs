@@ -64,6 +64,16 @@ pub fn accent_panel(t: &Tokens, accent: Color) -> impl Fn(&Theme) -> container::
     }
 }
 
+/// Where a dragged branch or commit can be dropped: outlined while a drag
+/// is on, filled once it is over it.
+pub fn drop_target(t: &Tokens, over: bool) -> impl Fn(&Theme) -> container::Style + '_ {
+    move |_| container::Style {
+        background: over.then(|| Background::Color(tint(t.bg, t.accent(), 0.25))),
+        border: square(t.accent(), if over { 2.0 } else { 1.0 }),
+        ..container::Style::default()
+    }
+}
+
 /// Tab bar and status line.
 pub fn bar(t: &Tokens) -> impl Fn(&Theme) -> container::Style + '_ {
     move |_| container::Style {

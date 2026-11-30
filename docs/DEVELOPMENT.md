@@ -52,8 +52,8 @@ cargo test --workspace
 |---|---|---|
 | `gf-core` | 도메인 모델(`model::{Commit, Oid, Branch, StatusEntry, FileDiff…}`), `GfError`/`Result`, 이벤트 버스(`CoreEvent`, `EventBus`) | UI 의존성 금지 |
 | `gf-git` | git 백엔드. `backend/`는 영역별 인터페이스(trait)와 `CliBackend`, `backend/gix_*.rs`는 gix 구현, `ops/*.rs`는 영역별 타입·파서·CLI 구현, `routes.rs`는 명령별 백엔드 선택, `cli/`는 실행기(`GitRunner`)와 porcelain 파서 | 명령별 백엔드는 [GIX_MIGRATION.md](GIX_MIGRATION.md) 표를 따릅니다. 모든 명령은 CLI 구현을 가집니다 |
-| `gf-hosting` | 공통 계정 모델, 제공자 식별과 토큰 설정 인터페이스 | 개별 제공자 크레이트나 UI에 의존하지 않습니다 |
-| `gf-hosting-{github,gitlab,bitbucket,gitea,azure}` | 호스트 판별, 토큰 생성 주소와 권한 등 제공자별 정책 | `gf-hosting`의 인터페이스를 구현합니다. 새 제공자는 `gf-app/src/hosting.rs`에서 등록합니다 |
+| `gf-hosting` | 공통 계정 모델, 제공자 식별과 토큰 설정 인터페이스, 토큰 주인을 묻는 API 호출(`api`) | 개별 제공자 크레이트나 UI에 의존하지 않습니다. HTTP는 gix가 이미 쓰는 reqwest(native-tls)를 씁니다 |
+| `gf-hosting-{github,gitlab}` | 호스트 판별, 토큰 생성 주소와 권한, 사용자 API 주소 등 제공자별 정책 | `gf-hosting`의 인터페이스를 구현합니다. 새 제공자는 `gf-app/src/hosting.rs`에서 등록합니다 |
 | `gf-config` | 설정(`Settings`), 경로(`AppPaths`), 호스팅 계정 메타데이터 저장 | serde + toml. 토큰은 Git credential helper가 보관합니다 |
 | `gf-watch` | 파일 감시 → `CoreEvent` | |
 | `gf-test-support` | 테스트용 임시 저장소 | |
@@ -68,6 +68,8 @@ src/
 ├─ feature.rs        Feature trait, Update<M, O>, Cx   ← 피처 계약
 ├─ nav.rs            키보드 패널 이동(Pane, Nav, step/reveal)
 ├─ repo_tab.rs       저장소 탭별 상태(RepoTab, Snapshot)
+├─ paged.rs          페이지 단위로 늘어나는 공유 목록(Paged: 히스토리 커밋·그래프 행)
+├─ keymap.rs         옮길 수 있는 전역 ⌘ 단축키(Settings → KEYS): 키 조합 해석, 예약 키, 바뀐 키로 단축키 문구 다시 쓰기(`relabel`, `platform::keys::local`이 부름)
 ├─ undo.rs           undo/redo 기록(Step, History — git dir의 gf/undo.json에 저장)
 ├─ git_actions.rs    git 실행 헬퍼
 ├─ badges.rs         커밋별 브랜치·태그 배지(로드할 때 한 번 계산)
@@ -82,16 +84,18 @@ src/
 │  ├─ advanced.rs    merge/rebase/cherry-pick/bisect
 │  ├─ undoing.rs     ⌘Z/⌘⇧Z: 가드 확인 → (확인창) → 복원, undo 목록
 │  ├─ dialogs.rs     공통 확인 다이얼로그(Confirm, Purpose)
+│  ├─ drag.rs        브랜치(refs 패널)·커밋(히스토리)을 체크아웃한 브랜치에 끌어 놓기: 끄는 동안만 마우스를 구독하고(`drag_event`), 놓으면 merge·rebase·cherry-pick 메뉴(각각 기존 확인을 거침)
 │  ├─ focus.rs       키 라우팅(메뉴→다이얼로그→입력창→패널), 패널 테두리
 │  ├─ worktree_ops.rs  worktrees 패널의 Output 처리(열기, 제거, merge into base, update from base …)
 │  ├─ branch_delete.rs 여러 ref를 골라 한 번에 삭제
 │  ├─ reveal.rs      blame 등에서 커밋을 히스토리에서 찾아 선택·스크롤
 │  ├─ settings.rs    설정 화면(섹션별) → 공유 설정, 서버별 HTTPS 계정(ACCOUNTS: 사용자별 토큰 보관 상태·새로 확인)과 인증 실패 시 로그인 후 재실행
+│  ├─ identity.rs    커밋할 이름·이메일: 탭을 열 때(없으면 창에 돌아올 때도) 확인하고, 없으면 커밋 박스가 경고와 [ Set name & email ](`git config --global`)을 보여 줌
 │  ├─ clone.rs       open 창의 URL clone(`repos.clone_root` 또는 `~/gf-workspace` 아래에 경로 제안 → 백그라운드 clone → 탭으로 열기)
 │  ├─ ui_sweep.rs    헤드리스 앱 드라이버(`Ui`)와 UI 스윕(§1, §8)
 │  └─ regression_tests.rs, keyboard_tests.rs   실제 App으로 돌리는 회귀 테스트
 ├─ features/<name>/mod.rs   피처 하나 = 폴더 하나
-├─ widgets/          재사용 위젯(virtual_list, pointer, reorder(끌어서 순서 바꾸기), graph_canvas, format …)
+├─ widgets/          재사용 위젯(virtual_list, pointer, reorder(끌어서 순서 바꾸기), drag(끌기 시작만 알리는 행 래퍼), graph_canvas, format …)
 ├─ theme/            색·폰트 토큰(Tokens), 스타일 함수(style.rs), 프리셋
 └─ highlight/        syntect 구문 강조
 ```
@@ -171,6 +175,8 @@ mod tests { /* update/nav 단위 테스트 */ }
 
 `RepoTab`이 터미널 상태를 소유하고, App은 세션 ID로 출력과 종료 이벤트를 전달합니다. 휠과 트랙패드는 같은 방향으로 스크롤합니다. 셸 오른쪽의 스크롤 막대(`terminal/scrollbar.rs`)가 출력 기록에서 지금 보는 위치를 보여 줍니다. 막대를 끌거나 빈 곳을 클릭해 이동합니다. 기록이 없을 때(새 셸, 전체 화면 프로그램)는 빈칸으로 자리만 지켜 셸 폭과 PTY 크기를 유지합니다. 마우스 보고를 켠 대화형 프로그램에는 포인터가 놓인 셀의 휠 이벤트를 보내고, 일반 셸에서는 출력 기록을 이동합니다. 이 처리는 `vendor/iced_term`의 0.8.0 패치에 있습니다. 셸의 파일·ref 변경은 기존 저장소 감시기가 반영합니다. gf 버튼으로 실행한 작업은 기존 커맨드 로그와 undo 경로를 사용하며, 셸이 직접 실행한 명령은 셸 기록에 남습니다.
 
+셸이 bracketed paste 모드를 요청하면 클립보드 텍스트를 붙여넣기 시작·종료 시퀀스로 감싸 PTY에 전달합니다. 복사는 Alacritty의 선택 영역을 사용해 실제 줄바꿈과 결합 문자를 보존합니다. 선택한 텍스트가 있을 때만 클립보드를 갱신합니다.
+
 ---
 
 ## 4. UI 규칙 (위반 시 리뷰 반려)
@@ -188,6 +194,7 @@ mod tests { /* update/nav 단위 테스트 */ }
 4. **빈 상태는 안내로** 채웁니다: `widgets::empty_hint(t, "무엇을 하면 채워지는지")`.
 5. **단축키는 발견 가능하게** 합니다. 툴팁(`widgets::tip`)과 `:help`(`app/outputs.rs`의 help 줄)에 적습니다.
    - 문구에는 **mac 글리프로** 씁니다(`⌘⇧Z`, `⌃⇥`, `⏎`). 화면에 그릴 때 `widgets::mono`/`dim`이 `platform::keys::local`을 거쳐 macOS 밖에서는 `Ctrl+Shift+Z`로 바꿉니다. `text()`를 직접 부르지 말고 이 헬퍼를 씁니다.
+   - 문구의 단축키는 **기본 키로** 씁니다. 사용자가 Settings → KEYS에서 옮긴 단축키는 같은 헬퍼가 새 키로 바꿔 그립니다(`keymap::relabel`). 새 전역 ⌘ 단축키는 `keymap::ACTIONS`(옮길 수 있음) 또는 `keymap::reserved`(고정)에 넣습니다. 고정 단축키는 `app/mod.rs`의 `shortcut()`이, 옮길 수 있는 단축키는 `App::on_key_press`가 키맵으로 찾습니다.
 6. **툴바에는 git 주요 명령만** 두고 refresh는 맨 오른쪽에 둡니다. 패널 토글은 그 패널 안에 둡니다.
 7. **삭제·변경은 공통 확인 다이얼로그를 거칩니다.**
    - `App::confirm(Confirm::delete(..) | Confirm::change(key, ..))`를 쓰고, 실행할 작업은 `dialogs::Purpose`에 variant로 추가합니다.
@@ -279,6 +286,8 @@ gf는 성능이 가장 중요합니다. 새 코드는 아래 규칙을 지킵니
    - 목록 전체를 훑는 계산은 로드할 때 백그라운드에서 끝내 데이터에 담습니다. 예: `Snapshot.badges`, `LoadedDiff::new`(줄 너비·하이라이트).
    - 그럴 수 없으면 `widgets::memo::Memo`에 담습니다.
    - 긴 목록은 `virtual_list`로 그립니다.
+   - 페이지로 늘어나는 목록은 `Vec`에 이어 붙여 복사하지 않고 `paged::Paged`에 페이지를 덧붙입니다. 히스토리를 8만 커밋까지 스크롤할 때 페이지마다 전체를 복사했더니, macOS 할당자가 버린 큰 블록을 쥐고 있어 실제 메모리(phys_footprint)가 905MB까지 올랐습니다(지금 193MB).
+   - 수십만 개가 될 수 있는 작은 조각(diff 줄, 하이라이트 토큰)마다 `String`을 두지 않습니다. 텍스트는 버퍼 하나에 두고 조각에는 범위나 길이만 둡니다. 예: `Hunk`의 줄은 hunk 버퍼의 범위이고 `Hunk::content`·`Hunk::iter`로 읽습니다. `highlight::Spans`는 토큰의 색과 길이만 갖고, 그 줄 텍스트와 함께 `Spans::iter(line)`으로 읽습니다. 10MB 파일을 통째로 바꾼 diff가 88.9→32.9MB, 7천 줄 파일의 하이라이트가 3.0→0.43MB가 됐습니다. 하이라이트하지 않는 파일에는 줄마다 빈 칸을 만들지 않습니다(`diff_view::highlight_file`).
    - 크기에 끝이 없는 출력은 상한을 둡니다. 예: diff는 `gf_git::DIFF_LIMIT`(32 MiB)를 넘으면 읽지 않고(`RunOptions::max_stdout`), 2만 줄이나 1 MiB를 넘는 파일은 ⏎를 누를 때까지 그리지 않습니다(`diff_view`의 `LARGE_DIFF_*`).
 4. **canvas는 캐시합니다.** `canvas::Cache`를 쓰고, 내용으로 키를 잡습니다. virtual list는 스크롤할 때 위젯을 다른 행에 재사용하므로 위젯 기준 키는 틀립니다. 예: `widgets/graph_canvas.rs`의 `RowCache`.
 5. **UI 스레드에서 git·큰 파일 I/O를 하지 않습니다.**
@@ -286,12 +295,12 @@ gf는 성능이 가장 중요합니다. 새 코드는 아래 규칙을 지킵니
    - 파일을 훑는 작업은 `tokio::task::spawn_blocking`으로 합니다.
 6. **git 프로세스 수를 줄입니다.**
    - 빠르고 결과가 같으면 gix를 씁니다([GIX_MIGRATION.md](GIX_MIGRATION.md)).
-   - 독립된 읽기는 `tokio::join!` / `join_all`로 동시에 실행합니다.
+   - 독립된 읽기는 `tokio::join!` / `join_all`로 동시에 실행합니다. 다른 읽기의 결과가 필요한 읽기는 기다리는 단계를 최소로 나눕니다. 예: `Snapshot::load`는 submodule을 나머지와 나란히 읽고, 나머지는 서로 독립인 읽기 → HEAD·refs에 의존하는 읽기(미푸시 커밋, 히스토리, untracked 줄 수) 두 라운드로 읽습니다. git.git에서 탭 열기가 138→62ms, 작업 후 새로고침이 90→58ms가 됐습니다.
    - 반복 이벤트(감시기)마다 프로세스를 띄우지 않습니다.
 7. **측정합니다.**
    - 로드 시간은 `RUST_LOG=gf=debug`의 `snapshot loaded` 줄에서 봅니다.
    - gix와 CLI 비교는 `tests/gix_bench.rs`로 합니다.
-   - 메모리(탭 여러 개, 큰 diff, 깊은 히스토리)는 [tools/mem-bench](../tools/mem-bench/README.md)로 잽니다.
+   - 메모리(탭 여러 개, 큰 diff, 깊은 히스토리)는 [tools/mem-bench](../tools/mem-bench/README.md)로 잽니다. macOS에서는 `rss`·`heap` 외에 `footprint -p <pid>`의 phys_footprint도 봅니다. 할당자가 반납하지 않은 블록은 힙에는 안 잡히고 여기에만 보입니다.
    - 다른 Git GUI(GitHub Desktop 등)와의 메모리 비교는 [tools/gui-bench](../tools/gui-bench/README.md)로 잽니다(macOS, 사람이 직접 조작).
    - 최적화는 결과가 같다는 테스트와 함께 넣습니다.
 
