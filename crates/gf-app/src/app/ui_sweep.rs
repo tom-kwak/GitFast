@@ -6221,9 +6221,9 @@ async fn the_log_in_dialog_guesses_the_service_again_as_the_server_is_typed() {
             "https://gitlab.example.com".into(),
         )))
         .await;
-    // The name tells the service: no row to pick one, the token line
-    // names it.
-    assert!(!ui.shows("( ) GitHub"), "no service row");
+    // The name tells the service: it is picked, and can be changed.
+    assert!(ui.shows("(•) GitLab"));
+    assert!(ui.shows("( ) GitHub"));
     assert!(ui.shows("GitLab: use a token"));
     assert!(ui.shows("[ Get token ↗ ]"));
 
@@ -6243,14 +6243,14 @@ async fn the_log_in_dialog_guesses_the_service_again_as_the_server_is_typed() {
         .await;
     assert!(ui.shows("(•) GitLab"));
     assert!(ui.shows("GitLab: use a token"));
-    // A known server takes the row away again.
+    // Another server guesses again.
     let _ = ui
         .send(Message::Dialog(dialog::Message::Field(
             0,
             "https://github.com".into(),
         )))
         .await;
-    assert!(!ui.shows("( ) GitLab"), "no service row");
+    assert!(ui.shows("(•) GitHub"));
     let link = ui.app.dialog.as_ref().and_then(|d| d.link.clone());
     assert!(
         link.as_ref()
@@ -6258,6 +6258,17 @@ async fn the_log_in_dialog_guesses_the_service_again_as_the_server_is_typed() {
             .is_some_and(|(_, url)| url.starts_with("https://github.com/settings/tokens/new")),
         "{link:?}"
     );
+
+    // A name that misleads is corrected in place.
+    let _ = ui
+        .send(Message::Dialog(dialog::Message::Field(
+            0,
+            "https://github.corp.example".into(),
+        )))
+        .await;
+    assert!(ui.shows("(•) GitHub"));
+    let _ = ui.click("( ) GitLab").await;
+    assert!(ui.shows("GitLab: use a token"));
 }
 
 #[tokio::test]

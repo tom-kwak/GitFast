@@ -539,8 +539,7 @@ impl App {
     }
 
     /// Keeps the log-in dialog in step after one of its messages: a
-    /// server typed in picks its service again (and shows the service
-    /// row only when its name tells nothing), and the token line follows
+    /// server typed in picks its service again, and the token line follows
     /// the server and the service. `server_before` is the server field's
     /// value before the message.
     pub(super) fn sync_login_dialog(&mut self, server_before: Option<&str>) {
@@ -1342,27 +1341,24 @@ fn service_index(provider: ProviderKind) -> usize {
         .unwrap_or(ProviderKind::ALL.len() - 1)
 }
 
-/// The log-in dialog's service row, asked only for a server whose name
-/// tells nothing (a self-hosted `git.example.com`); `github.com` and the
-/// like need no pick. `provider` is the one selected.
+/// The log-in dialog's service row, once a server is typed: the guess
+/// from its name (or the one kept for it) is selected, and any can be
+/// picked, as a name can mislead (`github.corp.com` running GitLab).
 fn service_row(
     server: Option<&(String, String)>,
     provider: ProviderKind,
 ) -> Option<(String, Vec<Opt>, usize)> {
-    server
-        .filter(|(_, host)| PROVIDERS.guess(host) == ProviderKind::Other)
-        .map(|_| {
-            let options = ProviderKind::ALL
-                .iter()
-                .map(|p| Opt::new(p.name()))
-                .collect();
-            ("Service".to_owned(), options, service_index(provider))
-        })
+    server.map(|_| {
+        let options = ProviderKind::ALL
+            .iter()
+            .map(|p| Opt::new(p.name()))
+            .collect();
+        ("Service".to_owned(), options, service_index(provider))
+    })
 }
 
 /// The log-in dialog's token line: what to make and, for a known service,
-/// a button to the page that makes it. It names the service, as the row
-/// to pick one is left out where the name tells it.
+/// a button to the page that makes it.
 fn token_link((protocol, host): &(String, String), provider: ProviderKind) -> Link {
     let Some(setup) = PROVIDERS.token_setup(provider, protocol, host) else {
         return Link {
