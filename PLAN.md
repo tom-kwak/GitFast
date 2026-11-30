@@ -135,15 +135,17 @@ trait PipelineApi    { list_for_ref, get, jobs, retry, cancel }
 ### 7.2 계정
 - Personal Access Token(1차), OAuth Device Flow(2차)
 - self-hosted GitLab: base URL, 사내 CA 인증서 옵션
-- ✅ 설정 → ACCOUNTS: 서버·사용자·토큰으로 HTTPS 로그인을 저장합니다. 같은 서버에서 사용자명이 다른 계정을 각각 관리합니다. 토큰은 Git credential helper가 보관하며, 설정 파일에는 서버와 사용자명만 남깁니다. Git은 원격 URL과 credential 설정에 따라 사용할 자격 증명을 결정합니다. 특정 계정이 필요한 저장소는 Git의 URL별 `credential.username`이나 원격 URL의 사용자명으로 지정할 수 있습니다.
+- ✅ 설정 → ACCOUNTS: 서버·사용자·토큰으로 HTTPS 로그인을 저장합니다. 같은 서버에서 사용자명이 다른 계정을 각각 관리합니다. 토큰은 Git credential helper가 보관하며, 설정 파일에는 서버와 사용자명만 남깁니다. Git은 원격 URL과 credential 설정에 따라 사용할 자격 증명을 결정합니다. 특정 계정이 필요한 저장소는 Git의 URL별 `credential.username`이나 원격 URL의 사용자명으로 지정할 수 있습니다. 한 서버에 계정이 여럿이면 원격 URL에 사용자가 없을 때 Git이 쓰는 계정을 helper에 물어 "Git's default login"으로 표시하고, 나머지 계정에는 고르는 방법을 툴팁으로 안내합니다.
   - 계정별로 저장된 토큰의 유무를 표시합니다. [ Refresh ]를 누르면 같은 서버에 열린 저장소를 읽어 보고 토큰으로 인증된 경우에만 Connected를 표시합니다. 인증 없이 접근 가능한 공개 저장소와 확인할 원격이 없는 서버는 Token saved로 표시합니다. 토큰 갱신과 삭제는 사용자명별로 합니다. 삭제 확인에는 터미널의 Git에도 영향을 줄 수 있고 서버의 토큰은 계속 활성 상태라는 점을 표시합니다.
-  - 서버별로 열린 저장소를 표시합니다. 두 곳부터는 첫 저장소와 나머지 개수만 표시하고 툴팁에 하나씩 줄을 나눠 표시합니다. 여러 원격이나 워크트리가 있는 저장소는 한 번만 셉니다. SSH 원격과 gf에 등록된 계정이 없는 HTTP(S) 원격은 각각 표시합니다. 서비스(GitHub·GitLab·Bitbucket·Gitea·Azure)는 호스트로 추측하며 설정의 계정 태그에서 바꿀 수 있습니다. [ Get token ↗ ]은 로그인 입력창에서 토큰 생성 페이지를 엽니다.
-  - 로그인 창의 Server URL에는 `https://github.com`처럼 스킴부터 입력합니다. 열린 원격과 주요 서비스 주소를 고를 수 있으며, 직접 입력한 서버의 서비스를 추측할 수 없으면 주소 아래에서 고릅니다. 주소가 정해지면 토큰 입력 안내를 표시합니다. 인증 대상 서버를 바꾸면 입력했던 토큰을 지웁니다.
-  - 설정에서 로그인할 때 같은 서버의 열린 원격이 있으면 `git ls-remote --heads`로 읽기 접근을 시도합니다. 후보 토큰만 받는 일회용 helper를 사용하므로 거절되면 기존 토큰이 보존됩니다. 공개 저장소는 토큰 없이 도달할 수 있으므로 성공 시 저장소 도달 여부만 표시합니다. 다른 서버 오류가 나면 토큰을 저장하고 접근을 확인하지 못했다고 표시합니다.
-  - 확인 대상 서버에 Git credential helper가 없으면 플랫폼 helper(macOS Keychain, Git Credential Manager)를 `--global`로 설정하는 버튼을 표시합니다. 적용 전에 확인합니다.
+  - 서버별로 열린 저장소를 표시합니다. 두 곳부터는 첫 저장소와 나머지 개수만 표시하고 툴팁에 하나씩 줄을 나눠 표시합니다. 여러 원격이나 워크트리가 있는 저장소는 한 번만 셉니다. SSH 원격과 gf에 등록된 계정이 없는 HTTP(S) 원격은 각각 표시합니다. 계정이 없는 서버에 Git이 이미 로그인(터미널·다른 앱에서 저장)을 갖고 있으면 그 사용자를 표시하고 [ Add to gf ]로 계정에 올립니다. 서비스(GitHub·GitLab, 그 밖은 other)는 호스트로 추측하며 설정의 계정 태그에서 바꿀 수 있습니다. [ Get token ↗ ]은 로그인 입력창에서 토큰 생성 페이지를 엽니다.
+  - 로그인 창의 Server URL에는 `https://git.example.com` 같은 주소나 `github.com` 같은 호스트를 입력합니다. 스킴이 없으면 https로 봅니다. 열린 원격과 주요 서비스 주소를 고를 수 있으며, 주소가 정해지면 그 아래에 서비스(GitHub·GitLab·other)를 이름으로 추측해 골라 두고, 이름이 틀리면 바로 바꿀 수 있습니다. 주소가 정해지면 토큰 입력 안내를 표시합니다. 인증 대상 서버를 바꾸면 입력했던 토큰을 지웁니다.
+  - 로그인할 때 확인할 주소가 있으면 `git ls-remote --heads`로 읽기 접근을 시도합니다. 거절된 작업을 다시 실행하는 로그인은 그 작업의 주소(clone URL 등)를, 아니면 같은 서버의 열린 원격을 씁니다. 후보 토큰만 받는 일회용 helper를 사용하므로 거절되면 기존 토큰이 보존됩니다. 공개 저장소는 토큰 없이 도달할 수 있으므로 성공 시 저장소 도달 여부만 표시합니다. 다른 서버 오류가 나면 토큰을 저장하고 접근을 확인하지 못했다고 표시합니다.
+  - 계정과 열린 원격의 서버마다 Git credential helper를 확인하고(URL별 설정이 있을 수 있음), helper가 없는 서버를 모두 경고에 적습니다. 이때 플랫폼 helper(macOS Keychain, Git Credential Manager)를 `--global`로 설정하는 버튼을 표시합니다. 적용 전에 확인합니다. helper가 없어 로그인을 저장하지 못하면 그 자리에서 같은 확인을 띄우고, 승인하면 helper를 설정한 뒤 그 로그인을 이어서 저장합니다. 거절하면 이유와 함께 로그인 창으로 돌아갑니다.
 - ✅ 설정 화면: 왼쪽 섹션 목록(ACCOUNTS·APPEARANCE·TOOLS·CONFIRMATIONS, ↑/↓·⌘1–⌘4). git을 못 찾으면 모든 섹션 위에 경고를 보입니다. APPEARANCE는 테마(←/→)·글꼴 크기, TOOLS는 기본 clone 폴더와 worktree용 편집기·새 worktree 폴더, CONFIRMATIONS는 "다시 묻지 않기"로 건너뛴 확인을 항목별로 되돌립니다
 - ✅ 서버에 접속하는 작업이 HTTPS 인증 실패로 끝나면 실패 알림 대신 그 서버로 채운 로그인 다이얼로그를 띄우고, 로그인하면 같은 작업을 다시 실행합니다: fetch·pull·push(publish·force push 포함)·태그 push·submodule update·LFS pull·프롬프트의 git 명령·clone. 브랜치 삭제(원격 포함)는 로그인만 받고 다시 실행하지 않습니다. SSH 키 거부는 기존 실패 알림
-- 남음: 호스팅 API로 토큰 확인(열린 저장소가 없는 서버), OAuth Device Flow
+- ✅ 서비스 API로 토큰 확인: 로그인할 때와 [ Refresh ] 때 GitHub(`/user`)·GitLab(`/api/v4/user`)에 토큰 주인을 묻습니다. 401이면 저장하지 않고, 열린 저장소가 없어도 "Token accepted"로 표시합니다. GitHub은 사용자명을 비워 두면 토큰 주인으로 채우고, classic 토큰에 `repo` 권한이 없으면 경고합니다. GitLab은 저장소 권한만 있는 토큰이 사용자를 못 읽으므로(403) 토큰이 유효하다고만 보고 사용자명은 입력받습니다. API에 닿지 못하면 이전처럼 저장소 읽기로만 확인합니다
+- 남음: OAuth Device Flow
+- TODO: Bitbucket·Gitea(Codeberg·Forgejo)·Azure DevOps 서비스 지원. 지금은 GitHub·GitLab만 지원하고 나머지 서버는 other로 다룹니다(토큰 안내와 [ Get token ↗ ] 없음). 0.0.17까지 있던 `gf-hosting-{bitbucket,gitea,azure}` 크레이트는 git 기록에서 되살릴 수 있습니다. 예전에 이 서비스로 골라 둔 호스트 설정은 이름으로 다시 추측합니다
 
 ### 7.3 Clone
 - ✅ open 창(⌘O)에 URL(`https://…`, `git@host:path`)을 입력하면 clone 항목이 뜨고, 폴더를 물은 뒤 백그라운드에서 clone해서 탭으로 엽니다(`app/clone.rs`). 진행률은 상태 줄에 보이고 Esc·`[ cancel ]`로 취소하며, 실패·취소 시 clone이 만든 폴더를 지웁니다. 남음: 연결된 계정의 저장소 검색, 브랜치·depth·submodule 옵션

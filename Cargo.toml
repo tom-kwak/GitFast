@@ -16,9 +16,6 @@ gf-git = { path = "crates/gf-git" }
 # gf-commands = { path = "crates/gf-commands" }
 # gf-flow = { path = "crates/gf-flow" }
 gf-hosting = { path = "crates/gf-hosting" }
-gf-hosting-azure = { path = "crates/gf-hosting-azure" }
-gf-hosting-bitbucket = { path = "crates/gf-hosting-bitbucket" }
-gf-hosting-gitea = { path = "crates/gf-hosting-gitea" }
 gf-hosting-github = { path = "crates/gf-hosting-github" }
 gf-hosting-gitlab = { path = "crates/gf-hosting-gitlab" }
 # gf-auth = { path = "crates/gf-auth" }
@@ -42,6 +39,8 @@ notify = "8"
 syntect = { version = "5.3", default-features = false, features = ["default-onig"] }
 two-face = { version = "0.5", default-features = false, features = ["syntect-onig"] }
 serde_json = "1"
+# The HTTP client gix already builds (native TLS); the hosting APIs reuse it.
+reqwest = { version = "0.13", default-features = false, features = ["native-tls", "http2", "charset"] }
 notify-debouncer-mini = "0.7"
 iced = { version = "0.14", features = ["canvas"] }
 rfd = "0.18"

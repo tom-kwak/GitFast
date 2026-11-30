@@ -52,8 +52,8 @@ cargo test --workspace
 |---|---|---|
 | `gf-core` | 도메인 모델(`model::{Commit, Oid, Branch, StatusEntry, FileDiff…}`), `GfError`/`Result`, 이벤트 버스(`CoreEvent`, `EventBus`) | UI 의존성 금지 |
 | `gf-git` | git 백엔드. `backend/`는 영역별 인터페이스(trait)와 `CliBackend`, `backend/gix_*.rs`는 gix 구현, `ops/*.rs`는 영역별 타입·파서·CLI 구현, `routes.rs`는 명령별 백엔드 선택, `cli/`는 실행기(`GitRunner`)와 porcelain 파서 | 명령별 백엔드는 [GIX_MIGRATION.md](GIX_MIGRATION.md) 표를 따릅니다. 모든 명령은 CLI 구현을 가집니다 |
-| `gf-hosting` | 공통 계정 모델, 제공자 식별과 토큰 설정 인터페이스 | 개별 제공자 크레이트나 UI에 의존하지 않습니다 |
-| `gf-hosting-{github,gitlab,bitbucket,gitea,azure}` | 호스트 판별, 토큰 생성 주소와 권한 등 제공자별 정책 | `gf-hosting`의 인터페이스를 구현합니다. 새 제공자는 `gf-app/src/hosting.rs`에서 등록합니다 |
+| `gf-hosting` | 공통 계정 모델, 제공자 식별과 토큰 설정 인터페이스, 토큰 주인을 묻는 API 호출(`api`) | 개별 제공자 크레이트나 UI에 의존하지 않습니다. HTTP는 gix가 이미 쓰는 reqwest(native-tls)를 씁니다 |
+| `gf-hosting-{github,gitlab}` | 호스트 판별, 토큰 생성 주소와 권한, 사용자 API 주소 등 제공자별 정책 | `gf-hosting`의 인터페이스를 구현합니다. 새 제공자는 `gf-app/src/hosting.rs`에서 등록합니다 |
 | `gf-config` | 설정(`Settings`), 경로(`AppPaths`), 호스팅 계정 메타데이터 저장 | serde + toml. 토큰은 Git credential helper가 보관합니다 |
 | `gf-watch` | 파일 감시 → `CoreEvent` | |
 | `gf-test-support` | 테스트용 임시 저장소 | |

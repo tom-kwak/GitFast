@@ -121,7 +121,10 @@ impl RepositoryList {
 pub enum AccountStatus {
     Missing,
     Saved,
+    /// A repository on the server was read with the token.
     Verified,
+    /// The service's API accepted the token.
+    Accepted,
     Rejected,
 }
 
@@ -136,6 +139,9 @@ impl ServerUse {
     }
 }
 
+/// A login server: (protocol, host).
+pub type Server = (String, String);
+
 /// The page's own state; the values themselves are in [`Settings`].
 #[derive(Debug, Default)]
 pub struct Page {
@@ -147,11 +153,14 @@ pub struct Page {
     pub servers: Vec<ServerUse>,
     /// SSH servers of the open tabs' remotes.
     pub ssh: Vec<ServerUse>,
-    /// git's credential helper (`None`: there is none).
-    pub helper: Probe<Option<String>>,
-    /// Server used to look up the helper in Git's URL-specific config.
-    pub helper_server: String,
+    /// git's credential helper for each server in use (`None`: there is
+    /// none), as Git's URL-specific config can set one per server.
+    pub helpers: Vec<(Server, Probe<Option<String>>)>,
     pub tokens: Vec<(Account, Probe<AccountStatus>)>,
+    /// For a server with more than one account, or none in gf: the user
+    /// git hands out where a remote URL names nobody (see
+    /// [`Page::default_user`]).
+    pub defaults: Vec<(Server, Probe<Option<String>>)>,
 }
 
 impl Page {
@@ -161,6 +170,15 @@ impl Page {
             .iter()
             .find(|(a, _)| a == account)
             .map_or(&CHECKING, |(_, probe)| probe)
+    }
+
+    /// The user git uses on a server shared by several accounts; `None`
+    /// for a server with one account (nothing to choose).
+    pub fn default_user(&self, protocol: &str, host: &str) -> Option<&Probe<Option<String>>> {
+        self.defaults
+            .iter()
+            .find(|((p, h), _)| p == protocol && h == host)
+            .map(|(_, probe)| probe)
     }
 
     pub fn server(&self, protocol: &str, host: &str) -> Option<&ServerUse> {
@@ -199,6 +217,8 @@ pub enum Message {
     LogOut(Account),
     /// Ask which hosting service this host is (its tag was clicked).
     PickService(String),
+    /// List a login git already has (made outside gf) as an account.
+    AdoptLogin(Account),
     /// Make git keep logins with this credential helper (asks first).
     UseHelper(&'static str),
     EditEditor,
@@ -343,7 +363,12 @@ fn accounts<'a>(t: &'a Tokens, p: &Props<'a>) -> Element<'a, Message> {
             row![
                 widgets::tip(
                     t,
-                    widgets::text_button(t, "Refresh", None, Some(Message::RefreshAccounts)),
+                    widgets::text_button(
+                        t,
+                        "Refresh",
+                        None,
+                        (!page.changing_login).then_some(Message::RefreshAccounts)
+                    ),
                     "Check saved logins against open repositories".into(),
                 ),
                 widgets::text_button(
@@ -382,7 +407,7 @@ fn accounts<'a>(t: &'a Tokens, p: &Props<'a>) -> Element<'a, Message> {
     if !others.is_empty() {
         col = col.push(heading(t, "OTHER HTTPS REMOTES", None, None));
         for server in others {
-            col = col.push(server_card(t, services, server, page.changing_login));
+            col = col.push(server_card(t, page, services, server));
         }
     }
     if !page.ssh.is_empty() {
@@ -483,6 +508,11 @@ fn account_card<'a>(
             colored(t, "✓ Connected", t.success()),
             format!("Authenticated read of {checked_repository}"),
         ),
+        Probe::Known(AccountStatus::Accepted) => widgets::tip(
+            t,
+            colored(t, "✓ Token accepted", t.success()),
+            "The server's API accepted the token".into(),
+        ),
         Probe::Known(AccountStatus::Missing) => colored(t, "⚠ No saved token", t.warning()).into(),
         Probe::Known(AccountStatus::Rejected) => widgets::tip(
             t,
@@ -492,6 +522,7 @@ fn account_card<'a>(
         Probe::Failed(e) => dim(t, format!("? Could not check login: {e}")).into(),
     };
     let detail = column![status]
+        .extend(shared_server_note(t, page, account))
         .extend(server.and_then(|server| server.repositories.view(t)))
         .push(actions)
         .spacing(2);
@@ -506,12 +537,48 @@ fn account_card<'a>(
     .into()
 }
 
+/// For a server with several accounts: whether git uses this one where
+/// a remote URL names no user, and how to pick it where it does not.
+fn shared_server_note<'a>(
+    t: &'a Tokens,
+    page: &Page,
+    account: &'a Account,
+) -> Option<Element<'a, Message>> {
+    let Probe::Known(default) = page.default_user(&account.protocol, &account.host)? else {
+        return None;
+    };
+    let host = &account.host;
+    let user = &account.username;
+    if default.as_deref() == Some(user.as_str()) {
+        return Some(widgets::tip(
+            t,
+            dim(t, format!("Git's default login for {host}")),
+            format!("Remotes on {host} with no user name in the URL use {user}."),
+        ));
+    }
+    let used = default.as_deref().map_or_else(
+        || "no saved login".to_owned(),
+        |other| format!("{other}'s login"),
+    );
+    Some(widgets::tip(
+        t,
+        colored(t, format!("⚠ Not Git's default for {host}"), t.warning()),
+        format!(
+            "Remotes with no user name in the URL get {used}. To use {user}, put it in the \
+             remote URL (https://{user}@{host}/…) or run\n\
+             git config credential.{protocol}://{host}.username {user}",
+            protocol = account.protocol,
+        ),
+    ))
+}
+
 fn server_card<'a>(
     t: &'a Tokens,
+    page: &Page,
     services: &BTreeMap<String, String>,
     server: &ServerUse,
-    changing_login: bool,
 ) -> Element<'a, Message> {
+    let changing_login = page.changing_login;
     let top = row![
         provider_tag(t, services, &server.host),
         mono(t, server.label()),
@@ -526,7 +593,39 @@ fn server_card<'a>(
         (!changing_login)
             .then(|| Message::LogInTo(format!("{}://{}", server.protocol, server.host))),
     ));
+    // A login git keeps from elsewhere (the terminal, another app).
+    let known = match page.default_user(&server.protocol, &server.host) {
+        Some(Probe::Known(Some(user))) => {
+            let account = Account {
+                protocol: server.protocol.clone(),
+                host: server.host.clone(),
+                username: user.clone(),
+            };
+            Some(
+                row![
+                    dim(t, format!("Git already has a login: {user}")),
+                    widgets::text_button(
+                        t,
+                        "Add to gf",
+                        None,
+                        (!changing_login).then_some(Message::AdoptLogin(account)),
+                    ),
+                ]
+                .spacing(6)
+                .align_y(Alignment::Center),
+            )
+        }
+        _ => None,
+    };
     column![top]
+        .extend(known.map(|line| {
+            container(line)
+                .padding(Padding {
+                    left: t.cols(11),
+                    ..Padding::ZERO
+                })
+                .into()
+        }))
         .extend(server.repositories.view(t).map(|list| {
             container(list)
                 .padding(Padding {
@@ -541,29 +640,47 @@ fn server_card<'a>(
 
 /// Show a credential helper problem and its setup action when available.
 fn helper_notice<'a>(t: &'a Tokens, p: &Props<'a>) -> Option<Element<'a, Message>> {
-    match &p.page.helper {
-        Probe::Checking | Probe::Known(Some(_)) => None,
-        Probe::Failed(e) => {
-            Some(dim(t, format!("? Could not read Git's credential helper: {e}")).into())
-        }
-        Probe::Known(None) => {
-            let warning = colored(
+    let missing: Vec<String> = p
+        .page
+        .helpers
+        .iter()
+        .filter(|(_, probe)| *probe == Probe::Known(None))
+        .map(|((protocol, host), _)| {
+            if protocol == "https" {
+                host.clone()
+            } else {
+                format!("{protocol}://{host}")
+            }
+        })
+        .collect();
+    if missing.is_empty() {
+        let failed = p.page.helpers.iter().find_map(|(_, probe)| match probe {
+            Probe::Failed(e) => Some(e),
+            _ => None,
+        })?;
+        return Some(
+            dim(
                 t,
-                format!("⚠ No credential helper for {}.", p.page.helper_server),
-                t.warning(),
-            );
-            let fix: Element<'a, Message> = match p.offer_helper {
-                Some((helper, name)) => widgets::text_button(
-                    t,
-                    &format!("Use {name}"),
-                    None,
-                    (!p.page.changing_login).then_some(Message::UseHelper(helper)),
-                ),
-                None => dim(t, "git config --global credential.helper <helper>").into(),
-            };
-            Some(column![warning, fix].spacing(4).into())
-        }
+                format!("? Could not read Git's credential helper: {failed}"),
+            )
+            .into(),
+        );
     }
+    let warning = colored(
+        t,
+        format!("⚠ No credential helper for {}.", missing.join(", ")),
+        t.warning(),
+    );
+    let fix: Element<'a, Message> = match p.offer_helper {
+        Some((helper, name)) => widgets::text_button(
+            t,
+            &format!("Use {name}"),
+            None,
+            (!p.page.changing_login).then_some(Message::UseHelper(helper)),
+        ),
+        None => dim(t, "git config --global credential.helper <helper>").into(),
+    };
+    Some(column![warning, fix].spacing(4).into())
 }
 
 fn server_label(account: &Account) -> String {

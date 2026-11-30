@@ -816,6 +816,8 @@ impl Ui {
             .clone()
             .with_cleared_env()
             .with_env(fixture.repo.env());
+        // Never asks a real hosting service.
+        app.hosting_api = crate::hosting::HostingApi::off();
         Self {
             app,
             fixture,
@@ -5405,6 +5407,21 @@ fn with_global_config(ui: &mut Ui, extra: &str) -> PathBuf {
     store
 }
 
+/// Where git has no credential helper, a failed login offers this
+/// platform's: decline it (accepting would use the developer's keychain).
+async fn decline_helper(ui: &mut Ui) {
+    if crate::platform::CREDENTIAL_HELPER.is_none() {
+        return;
+    }
+    let title = ui.app.dialog.as_ref().map(|d| d.title.clone());
+    assert_eq!(
+        title.as_deref(),
+        Some("Let git keep logins?"),
+        "offers a helper"
+    );
+    let _ = ui.send(Message::Dialog(dialog::Message::Cancel)).await;
+}
+
 async fn fill_login(ui: &mut Ui, server: &str, user: &str, token: &str) {
     for (i, value) in [server, user, token].into_iter().enumerate() {
         let _ = ui
@@ -5469,6 +5486,136 @@ async fn logging_in_from_settings_saves_the_token_with_git_and_logging_out_forge
 }
 
 #[tokio::test]
+async fn a_bare_host_logs_in_over_https() {
+    let mut ui = Ui::welcome().await;
+    let store = with_store_helper(&mut ui);
+    let _ = ui.send(Message::Key(Shortcut::Settings)).await;
+    let _ = ui.click("[ + Add account ]").await;
+    fill_login(&mut ui, "github.com", "me", "tok").await;
+    assert!(
+        ui.app.dialog.is_none(),
+        "{:?}",
+        ui.app.dialog.as_ref().map(|d| &d.error)
+    );
+    assert_eq!(ui.app.settings.accounts[0].protocol, "https");
+    assert_eq!(ui.app.settings.accounts[0].host, "github.com");
+    let saved = std::fs::read_to_string(&store).expect("stored");
+    assert_eq!(saved.trim(), "https://me:tok@github.com");
+}
+
+/// A hosting API on a local port: the token `good` belongs to `octo` with
+/// the `repo` scope, `noscope` to `octo` without it; any other is refused.
+fn fake_hosting_api() -> String {
+    use std::io::{BufRead, BufReader, Write};
+    let listener = std::net::TcpListener::bind("127.0.0.1:0").expect("bind");
+    let origin = format!("http://{}", listener.local_addr().expect("addr"));
+    std::thread::spawn(move || {
+        for stream in listener.incoming() {
+            let Ok(mut stream) = stream else { break };
+            let mut reader = BufReader::new(stream.try_clone().expect("clone"));
+            let mut token = String::new();
+            let mut line = String::new();
+            while reader.read_line(&mut line).is_ok_and(|n| n > 0) && line != "\r\n" {
+                if let Some(value) = line
+                    .to_ascii_lowercase()
+                    .strip_prefix("authorization: bearer ")
+                {
+                    token = value.trim().to_owned();
+                }
+                line.clear();
+            }
+            let response = match token.as_str() {
+                "good" | "noscope" => {
+                    let scopes = if token == "good" { "repo" } else { "read:user" };
+                    let body = "{\"login\":\"octo\"}";
+                    format!(
+                        "HTTP/1.1 200 OK\r\nx-oauth-scopes: {scopes}\r\nContent-Length: {}\r\n\
+                         Connection: close\r\n\r\n{body}",
+                        body.len()
+                    )
+                }
+                _ => "HTTP/1.1 401 Unauthorized\r\nContent-Length: 0\r\nConnection: close\r\n\r\n"
+                    .to_owned(),
+            };
+            let _ = stream.write_all(response.as_bytes());
+        }
+    });
+    origin
+}
+
+#[tokio::test]
+async fn the_service_s_api_checks_the_token_and_names_its_user() {
+    let mut ui = Ui::welcome().await;
+    let store = with_store_helper(&mut ui);
+    ui.app.hosting_api = crate::hosting::HostingApi::at(fake_hosting_api());
+    let _ = ui.send(Message::Key(Shortcut::Settings)).await;
+
+    // A refused token is not saved.
+    let _ = ui.click("[ + Add account ]").await;
+    let _ = ui
+        .send(Message::Dialog(dialog::Message::Field(
+            0,
+            "github.com".into(),
+        )))
+        .await;
+    assert_eq!(
+        ui.app
+            .dialog
+            .as_ref()
+            .map(|d| d.fields[1].placeholder.as_str()),
+        Some("leave empty to fill in from the token")
+    );
+    fill_login(&mut ui, "github.com", "", "wrong").await;
+    let error = ui.app.dialog.as_ref().and_then(|d| d.error.clone());
+    assert!(
+        error
+            .as_deref()
+            .is_some_and(|e| e.contains("refused this token")),
+        "{error:?}"
+    );
+    assert!(ui.app.settings.accounts.is_empty());
+
+    // A good one names its user: no repository needed to verify it.
+    fill_login(&mut ui, "github.com", "", "good").await;
+    assert!(
+        ui.app.dialog.is_none(),
+        "{:?}",
+        ui.app.dialog.as_ref().map(|d| &d.error)
+    );
+    assert_eq!(ui.app.settings.accounts[0].username, "octo");
+    assert!(
+        std::fs::read_to_string(&store)
+            .expect("stored")
+            .contains("octo:good@github.com")
+    );
+    assert!(
+        ui.flash().contains("Login verified for github.com as octo"),
+        "{}",
+        ui.flash()
+    );
+    let _ = ui.click("[ Refresh ]").await;
+    assert!(ui.shows("✓ Token accepted"));
+    assert!(ui.flash().contains("accounts checked"), "{}", ui.flash());
+
+    // A classic token without `repo` is kept, with a warning.
+    let account = ui.app.settings.accounts[0].clone();
+    let _ = ui
+        .send(Message::Settings(settings_view::Message::UpdateToken(
+            account,
+        )))
+        .await;
+    let _ = ui
+        .send(Message::Dialog(dialog::Message::Field(2, "noscope".into())))
+        .await;
+    let _ = ui.send(Message::Dialog(dialog::Message::Submit)).await;
+    assert!(
+        ui.flash().contains("lacks the `repo` scope"),
+        "{}",
+        ui.flash()
+    );
+}
+
+#[tokio::test]
 async fn without_a_credential_helper_the_login_dialog_stays_with_the_reason() {
     // The test git has no global config at all: no helper.
     let mut ui = Ui::welcome().await;
@@ -5477,6 +5624,7 @@ async fn without_a_credential_helper_the_login_dialog_stays_with_the_reason() {
         .send(Message::Settings(settings_view::Message::AddAccount))
         .await;
     fill_login(&mut ui, "https://github.com", "me", "tok").await;
+    decline_helper(&mut ui).await;
     let dialog = ui.app.dialog.as_ref().expect("still open");
     assert!(
         dialog
@@ -5489,6 +5637,84 @@ async fn without_a_credential_helper_the_login_dialog_stays_with_the_reason() {
     assert_eq!(dialog.fields[0].value, "https://github.com", "refilled");
     assert_eq!(dialog.fields[1].value, "me");
     assert!(ui.app.settings.accounts.is_empty());
+}
+
+#[tokio::test]
+async fn a_login_waiting_for_a_credential_helper_is_made_once_one_is_set() {
+    if crate::platform::CREDENTIAL_HELPER.is_none() {
+        return;
+    }
+    let mut ui = Ui::welcome().await;
+    let _ = ui.send(Message::Key(Shortcut::Settings)).await;
+    let _ = ui
+        .send(Message::Settings(settings_view::Message::AddAccount))
+        .await;
+    fill_login(&mut ui, "https://git.example.com", "me", "tok").await;
+    let dialog = ui.app.dialog.as_ref().expect("offers a helper");
+    assert_eq!(dialog.title, "Let git keep logins?");
+    assert!(
+        dialog.confirm_label.ends_with("and log in"),
+        "{}",
+        dialog.confirm_label
+    );
+    let Some(super::dialogs::Purpose::UseCredentialHelper {
+        then: Some(login), ..
+    }) = ui.app.dialog.as_ref().map(|d| d.purpose.clone())
+    else {
+        panic!("the login waits for the helper");
+    };
+    assert!(
+        !format!("{login:?}").contains("tok"),
+        "the token stays out of logs"
+    );
+    // Stands in for the helper being set (a `store` file, not the keychain).
+    let store = with_store_helper(&mut ui);
+    ui.app.dialog = None;
+    let _ = ui
+        .send(Message::SettingsProbed(super::settings::Probed::HelperSet(
+            Ok("store".into()),
+            Some(login),
+        )))
+        .await;
+    assert_eq!(ui.app.settings.accounts.len(), 1, "logged in");
+    assert!(
+        std::fs::read_to_string(&store)
+            .expect("stored")
+            .contains("me:tok@git.example.com")
+    );
+}
+
+#[tokio::test]
+async fn a_service_picked_for_a_failed_login_is_not_kept_but_stays_picked() {
+    // No credential helper: the login cannot be saved.
+    let mut ui = Ui::welcome().await;
+    let _ = ui.send(Message::Key(Shortcut::Settings)).await;
+    let _ = ui
+        .send(Message::Settings(settings_view::Message::AddAccount))
+        .await;
+    let _ = ui
+        .send(Message::Dialog(dialog::Message::Field(
+            0,
+            "https://git.example.com".into(),
+        )))
+        .await;
+    let _ = ui.click("( ) GitLab").await;
+    for (i, value) in [(1, "me"), (2, "tok")] {
+        let _ = ui
+            .send(Message::Dialog(dialog::Message::Field(i, value.into())))
+            .await;
+    }
+    let _ = ui.send(Message::Dialog(dialog::Message::Submit)).await;
+    decline_helper(&mut ui).await;
+    assert!(
+        ui.app.dialog.as_ref().is_some_and(|d| d.error.is_some()),
+        "the login failed"
+    );
+    assert!(
+        ui.app.settings.services.is_empty(),
+        "nothing kept for the host"
+    );
+    assert!(ui.shows("(•) GitLab"), "the pick stays for the next try");
 }
 
 #[tokio::test]
@@ -5519,13 +5745,19 @@ async fn the_login_dialog_offers_the_open_tab_s_https_server() {
         [
             "https://git.example.com:8443",
             "https://github.com",
-            "https://gitlab.com",
-            "https://bitbucket.org"
+            "https://gitlab.com"
         ],
         "the tab's HTTPS server first, then the big services"
     );
     let github = &dialog.fields[0].suggestions[1];
     assert_eq!(github.hint, "GitHub", "not offered as the SSH remote");
+    // Emptied, the field offers the tab's server and the big services.
+    let _ = ui
+        .send(Message::Dialog(dialog::Message::Field(0, String::new())))
+        .await;
+    assert!(ui.shows("[ this tab · hub ]"));
+    assert!(ui.shows("[ GitHub ]"), "not pushed out by the tab's server");
+    assert!(ui.shows("[ GitLab ]"));
 
     // An empty or SSH server is refused in place.
     fill_login(&mut ui, "git@github.com:team/app.git", "me", "tok").await;
@@ -5939,6 +6171,9 @@ async fn settings_allow_two_accounts_on_the_same_host_and_remove_only_the_select
     assert_eq!(ui.app.settings.accounts.len(), 2);
     assert!(ui.shows("personal"));
     assert!(ui.shows("work"));
+    // git hands out one of them where a remote names no user: say which.
+    assert!(ui.shows("Git's default login for github.com"));
+    assert!(ui.shows("⚠ Not Git's default for github.com"));
 
     let account = ui.app.settings.accounts[1].clone();
     let _ = ui
@@ -5952,6 +6187,40 @@ async fn settings_allow_two_accounts_on_the_same_host_and_remove_only_the_select
     let saved = std::fs::read_to_string(&store).expect("stored");
     assert!(saved.contains("personal-token"));
     assert!(!saved.contains("work-token"));
+    assert!(
+        !ui.shows("Not Git's default") && !ui.shows("Git's default login"),
+        "one account: nothing to choose"
+    );
+}
+
+#[tokio::test]
+async fn a_login_git_already_has_is_offered_as_an_account() {
+    let mut ui = Ui::open_with(|r| {
+        r.git(&[
+            "remote",
+            "add",
+            "hub",
+            "https://git.example.com/team/app.git",
+        ]);
+    })
+    .await;
+    let store = with_store_helper(&mut ui);
+    // Saved from the terminal, not in gf.
+    std::fs::write(&store, "https://me:tok@git.example.com\n").expect("store");
+    let _ = ui.send(Message::Key(Shortcut::Settings)).await;
+    assert!(ui.shows("─ OTHER HTTPS REMOTES"));
+    assert!(ui.shows("Git already has a login: me"));
+    let _ = ui.click("[ Add to gf ]").await;
+    assert_eq!(
+        ui.app.settings.accounts,
+        vec![gf_hosting::Account {
+            protocol: "https".into(),
+            host: "git.example.com".into(),
+            username: "me".into(),
+        }]
+    );
+    assert!(!ui.shows("─ OTHER HTTPS REMOTES"), "now an account");
+    assert!(ui.shows("Token saved"));
 }
 
 #[tokio::test]
@@ -5971,6 +6240,10 @@ async fn settings_list_servers_the_open_tabs_use_and_log_in_to_one_in_a_click() 
     assert!(ui.shows("─ OTHER HTTPS REMOTES"));
     assert!(ui.shows("─ SSH"));
     assert!(ui.shows("github.com"));
+    assert!(
+        ui.shows("other") && !ui.shows("server"),
+        "the tag names the service as the picker does"
+    );
     let _ = ui.click("[ Add login ]").await;
     let dialog = ui.app.dialog.as_ref().expect("log-in dialog");
     assert_eq!(dialog.fields[0].value, "https://git.example.com");
@@ -5992,7 +6265,8 @@ async fn settings_list_servers_the_open_tabs_use_and_log_in_to_one_in_a_click() 
     fill_login(&mut ui, "https://git.example.com", "me", "tok").await;
     assert!(ui.app.dialog.is_none());
     assert!(
-        ui.flash().contains("Repository reachable."),
+        ui.flash()
+            .contains("Token not verified: the repository is readable"),
         "{}",
         ui.flash()
     );
@@ -6005,7 +6279,7 @@ async fn settings_list_servers_the_open_tabs_use_and_log_in_to_one_in_a_click() 
         !ui.shows("✓ Connected"),
         "anonymous access does not verify the token"
     );
-    assert!(ui.flash().contains("accounts refreshed"));
+    assert_eq!(ui.flash(), "↻ accounts checked");
     assert_eq!(
         ui.app
             .settings
@@ -6021,17 +6295,17 @@ async fn settings_list_servers_the_open_tabs_use_and_log_in_to_one_in_a_click() 
     let _ = ui.click("GitLab").await;
     let dialog = ui.app.dialog.as_ref().expect("service dialog");
     assert_eq!(dialog.title, "Which service is git.example.com?");
-    let _ = ui.click("( ) Gitea").await;
+    let _ = ui.click("( ) GitHub").await;
     let _ = ui.send(Message::Dialog(dialog::Message::Submit)).await;
     assert!(ui.app.dialog.is_none());
-    assert!(ui.shows("Gitea"));
+    assert!(ui.shows("GitHub"));
     assert_eq!(
         ui.app
             .settings
             .services
             .get("git.example.com")
             .map(String::as_str),
-        Some("gitea")
+        Some("github")
     );
 }
 
@@ -6046,9 +6320,9 @@ async fn the_log_in_dialog_guesses_the_service_again_as_the_server_is_typed() {
             "https://gitlab.example.com".into(),
         )))
         .await;
-    // The name tells the service: no row to pick one, the token line
-    // names it.
-    assert!(!ui.shows("( ) GitHub"), "no service row");
+    // The name tells the service: it is picked, and can be changed.
+    assert!(ui.shows("(•) GitLab"));
+    assert!(ui.shows("( ) GitHub"));
     assert!(ui.shows("GitLab: use a token"));
     assert!(ui.shows("[ Get token ↗ ]"));
 
@@ -6062,20 +6336,20 @@ async fn the_log_in_dialog_guesses_the_service_again_as_the_server_is_typed() {
     assert!(ui.shows("(•) other"));
     assert!(!ui.shows("[ Get token ↗ ]"));
     // A pick holds while other fields are typed in.
-    let _ = ui.click("( ) Gitea").await;
+    let _ = ui.click("( ) GitLab").await;
     let _ = ui
         .send(Message::Dialog(dialog::Message::Field(1, "me".into())))
         .await;
-    assert!(ui.shows("(•) Gitea"));
-    assert!(ui.shows("Gitea: use an access token"));
-    // A known server takes the row away again.
+    assert!(ui.shows("(•) GitLab"));
+    assert!(ui.shows("GitLab: use a token"));
+    // Another server guesses again.
     let _ = ui
         .send(Message::Dialog(dialog::Message::Field(
             0,
             "https://github.com".into(),
         )))
         .await;
-    assert!(!ui.shows("( ) Gitea"), "no service row");
+    assert!(ui.shows("(•) GitHub"));
     let link = ui.app.dialog.as_ref().and_then(|d| d.link.clone());
     assert!(
         link.as_ref()
@@ -6083,6 +6357,17 @@ async fn the_log_in_dialog_guesses_the_service_again_as_the_server_is_typed() {
             .is_some_and(|(_, url)| url.starts_with("https://github.com/settings/tokens/new")),
         "{link:?}"
     );
+
+    // A name that misleads is corrected in place.
+    let _ = ui
+        .send(Message::Dialog(dialog::Message::Field(
+            0,
+            "https://github.corp.example".into(),
+        )))
+        .await;
+    assert!(ui.shows("(•) GitHub"));
+    let _ = ui.click("( ) GitLab").await;
+    assert!(ui.shows("GitLab: use a token"));
 }
 
 #[tokio::test]
@@ -6092,7 +6377,10 @@ async fn login_presets_offer_full_urls_and_changing_the_server_clears_the_token(
     let _ = ui.click("[ + Add account ]").await;
     let dialog = ui.app.dialog.as_ref().expect("login");
     assert_eq!(dialog.fields[0].label, "Server URL");
-    assert_eq!(dialog.fields[0].placeholder, "https://github.com");
+    assert_eq!(
+        dialog.fields[0].placeholder,
+        "github.com or https://git.example.com"
+    );
     assert!(dialog.link.is_none());
     let _ = ui.click("[ GitHub ]").await;
     let dialog = ui.app.dialog.as_ref().expect("server selected");
@@ -6176,6 +6464,43 @@ async fn settings_offer_to_set_a_credential_helper_when_git_has_none() {
     let written = std::fs::read_to_string(&config).expect("config");
     assert!(written.contains(helper), "{written}");
     assert!(!ui.shows("⚠ No credential helper"));
+}
+
+#[tokio::test]
+async fn the_credential_helper_is_checked_for_every_server_in_use() {
+    let mut ui = Ui::open_with(|r| {
+        r.git(&[
+            "remote",
+            "add",
+            "hub",
+            "https://git.example.com/team/app.git",
+        ]);
+    })
+    .await;
+    // A helper only for github.com: git.example.com has none.
+    let config = ui._home.path().join("gitconfig");
+    let store = ui._home.path().join("credentials");
+    let store = store.display().to_string().replace('\\', "/");
+    std::fs::write(
+        &config,
+        format!("[credential \"https://github.com\"]\n\thelper = store --file={store}\n"),
+    )
+    .expect("gitconfig");
+    ui.app.runner = ui
+        .app
+        .runner
+        .clone()
+        .with_env([("GIT_CONFIG_GLOBAL", config.into_os_string())]);
+    ui.app.settings.remember_account(gf_hosting::Account {
+        protocol: "https".into(),
+        host: "github.com".into(),
+        username: "me".into(),
+    });
+    let _ = ui.send(Message::Key(Shortcut::Settings)).await;
+    assert!(
+        ui.shows("⚠ No credential helper for git.example.com."),
+        "the account's server has one; the remote's does not"
+    );
 }
 
 #[tokio::test]

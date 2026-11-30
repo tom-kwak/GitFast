@@ -250,12 +250,9 @@ pub enum Message {
     Switcher(tab_switcher::Message),
     TabList(tab_list::Message),
     Settings(settings_view::Message),
-    /// A login was saved in Git's credential helper, with the result of the read check.
-    LoggedIn(
-        gf_hosting::Account,
-        Result<settings::LoginCheck, String>,
-        Option<Box<settings::Retry>>,
-    ),
+    /// A login was saved in Git's credential helper, with the result of
+    /// the read check (`Err`: not saved).
+    LoggedIn(Box<settings::LoggedIn>),
     /// A login was removed from git's credential helper, or not.
     LoggedOut(gf_hosting::Account, Result<(), String>),
     /// Something the settings screen reads in the background.
@@ -466,6 +463,8 @@ pub struct App {
     history_drag_start: Option<f32>,
     bus: EventBus,
     runner: GitRunner,
+    /// Asks hosting services whose token it is (log-in checks).
+    hosting_api: crate::hosting::HostingApi,
     tabs: Vec<RepoTab>,
     active: usize,
     prompt: prompt::State,
@@ -588,6 +587,7 @@ impl App {
             history_drag_start: None,
             bus,
             runner,
+            hosting_api: crate::hosting::HostingApi::new(),
             tabs: Vec::new(),
             active: 0,
             prompt: prompt::State::default(),
@@ -770,7 +770,7 @@ impl App {
             }
             Message::TabList(m) => self.on_tab_list(m),
             Message::Settings(m) => self.on_settings(m),
-            Message::LoggedIn(account, result, retry) => self.logged_in(account, result, retry),
+            Message::LoggedIn(done) => self.logged_in(*done),
             Message::LoggedOut(account, result) => self.logged_out(account, result),
             Message::SettingsProbed(probed) => self.settings_probed(probed),
             Message::CodeDialog(m) => self.on_code_view(m),
@@ -1097,7 +1097,7 @@ impl App {
                     .zip(&before)
                     .position(|(f, old)| f.value != *old)
                     .map(|i| {
-                        if i == 0 && matches!(dialog.purpose, dialogs::Purpose::LogIn(_)) {
+                        if i == 0 && matches!(dialog.purpose, dialogs::Purpose::LogIn { .. }) {
                             1
                         } else {
                             i

@@ -8,29 +8,16 @@ use std::fmt::Debug;
 pub enum ProviderKind {
     GitHub,
     GitLab,
-    Bitbucket,
-    Gitea,
-    Azure,
     Other,
 }
 
 impl ProviderKind {
-    pub const ALL: [Self; 6] = [
-        Self::GitHub,
-        Self::GitLab,
-        Self::Bitbucket,
-        Self::Gitea,
-        Self::Azure,
-        Self::Other,
-    ];
+    pub const ALL: [Self; 3] = [Self::GitHub, Self::GitLab, Self::Other];
 
     pub fn key(self) -> &'static str {
         match self {
             Self::GitHub => "github",
             Self::GitLab => "gitlab",
-            Self::Bitbucket => "bitbucket",
-            Self::Gitea => "gitea",
-            Self::Azure => "azure",
             Self::Other => "other",
         }
     }
@@ -43,10 +30,7 @@ impl ProviderKind {
         match self {
             Self::GitHub => "GitHub",
             Self::GitLab => "GitLab",
-            Self::Bitbucket => "Bitbucket",
-            Self::Gitea => "Gitea",
-            Self::Azure => "Azure",
-            Self::Other => "server",
+            Self::Other => "other",
         }
     }
 }
@@ -66,6 +50,12 @@ pub trait HostingProvider: Debug + Sync {
     fn matches_host(&self, name: &str) -> bool;
 
     fn token_setup(&self, protocol: &str, host: &str) -> TokenSetup;
+
+    /// How to ask the service whose token it is; `None` when it has no
+    /// such API.
+    fn user_api(&self, _protocol: &str, _host: &str) -> Option<crate::UserApi> {
+        None
+    }
 }
 
 /// The providers registered by the application. Registration order breaks matching ties.
@@ -105,5 +95,17 @@ impl<'a> Providers<'a> {
             .iter()
             .find(|provider| provider.kind() == kind)
             .map(|provider| provider.token_setup(protocol, host))
+    }
+
+    pub fn user_api(
+        &self,
+        kind: ProviderKind,
+        protocol: &str,
+        host: &str,
+    ) -> Option<crate::UserApi> {
+        self.entries
+            .iter()
+            .find(|provider| provider.kind() == kind)
+            .and_then(|provider| provider.user_api(protocol, host))
     }
 }

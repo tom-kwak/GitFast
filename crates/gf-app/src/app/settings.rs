@@ -14,11 +14,14 @@ use super::{App, Message, OpKind, RemoteOp};
 use crate::features::command_log::NoteKind;
 use crate::features::dialog::{Dialog, Link, Opt, Suggestion};
 use crate::features::settings_view::{self, AccountStatus, Probe, Section, ServerUse};
-use crate::hosting::{PROVIDERS, provider_label};
+use crate::hosting::PROVIDERS;
 use crate::theme::{self, Tokens};
 
 /// Servers offered in the log-in dialog besides the open tabs' own.
-const WELL_KNOWN: [&str; 3] = ["github.com", "gitlab.com", "bitbucket.org"];
+const WELL_KNOWN: [&str; 2] = ["github.com", "gitlab.com"];
+
+/// Server buttons the log-in dialog shows at most under an empty field.
+const QUICK_SERVERS: usize = 6;
 
 impl App {
     pub(super) fn toggle_settings(&mut self) -> Task<Message> {
@@ -74,47 +77,105 @@ impl App {
         let generation = page.probe_generation;
         page.servers = servers;
         page.ssh = ssh;
-        page.helper = Probe::Checking;
         page.tokens = self
             .settings
             .accounts
             .iter()
             .map(|a| (a.clone(), Probe::Checking))
             .collect();
-
-        let (protocol, host) = self
-            .settings
-            .accounts
-            .first()
-            .map(|a| (a.protocol.clone(), a.host.clone()))
-            .or_else(|| {
-                page.servers
-                    .first()
-                    .map(|s| (s.protocol.clone(), s.host.clone()))
+        // Servers with several accounts, and those with none in gf, where
+        // git may have a login from elsewhere (the terminal, another app).
+        let accounts = &self.settings.accounts;
+        let without_account = page
+            .servers
+            .iter()
+            .filter(|s| {
+                !accounts
+                    .iter()
+                    .any(|a| a.protocol == s.protocol && a.host == s.host)
             })
-            .unwrap_or_else(|| ("https".to_owned(), "github.com".to_owned()));
-        page.helper_server = server_label(&protocol, &host);
-        let runner = self.runner.clone();
-        let helper = Task::perform(
-            async move {
-                match credential::credential_helper(&runner, &protocol, &host).await {
-                    Ok(helper) => Probe::Known(helper),
-                    Err(e) => Probe::Failed(e.to_string()),
-                }
-            },
-            move |probe| Message::SettingsProbed(Probed::Helper(generation, probe)),
-        );
+            .map(|s| (s.protocol.clone(), s.host.clone()));
+        page.defaults = shared_servers(accounts)
+            .into_iter()
+            .chain(without_account)
+            .map(|server| (server, Probe::Checking))
+            .collect();
+
+        // git's helper can differ per server (`credential.<url>.helper`):
+        // asked for each account's and open remote's, else for github.com.
+        let mut helper_servers: Vec<(String, String)> = Vec::new();
+        let in_use = accounts
+            .iter()
+            .map(|a| (a.protocol.clone(), a.host.clone()))
+            .chain(
+                page.servers
+                    .iter()
+                    .map(|s| (s.protocol.clone(), s.host.clone())),
+            );
+        for server in in_use {
+            if !helper_servers.contains(&server) {
+                helper_servers.push(server);
+            }
+        }
+        if helper_servers.is_empty() {
+            helper_servers.push(("https".to_owned(), "github.com".to_owned()));
+        }
+        page.helpers = helper_servers
+            .iter()
+            .map(|server| (server.clone(), Probe::Checking))
+            .collect();
+        let helpers: Vec<_> = helper_servers
+            .into_iter()
+            .map(|server| {
+                let runner = self.runner.clone();
+                Task::perform(
+                    async move {
+                        let probe = match credential::credential_helper(
+                            &runner, &server.0, &server.1,
+                        )
+                        .await
+                        {
+                            Ok(helper) => Probe::Known(helper),
+                            Err(e) => Probe::Failed(e.to_string()),
+                        };
+                        (server, probe)
+                    },
+                    move |(server, probe)| {
+                        Message::SettingsProbed(Probed::Helper(generation, server, probe))
+                    },
+                )
+            })
+            .collect();
+        let total = self.settings.accounts.len();
+        let mut checked = 0;
+        let services = &self.settings.services;
         let tokens = self.settings.accounts.iter().cloned().map(|account| {
             let runner = self.runner.clone();
+            let hosting = self.hosting_api.clone();
             let url = check_access
                 .then(|| {
                     page.server(&account.protocol, &account.host)
                         .map(|server| server.url.clone())
                 })
                 .flatten();
+            let api = check_access
+                .then(|| {
+                    let kind = PROVIDERS.for_host(services, &account.host);
+                    PROVIDERS.user_api(kind, &account.protocol, &account.host)
+                })
+                .flatten();
+            checked += usize::from(url.is_some() || api.is_some());
             Task::perform(
                 async move {
-                    let probe = match probe_account(&runner, &account, url.as_deref()).await {
+                    let probe = match probe_account(
+                        &runner,
+                        &hosting,
+                        api.as_ref(),
+                        &account,
+                        url.as_deref(),
+                    )
+                    .await
+                    {
                         Ok(status) => Probe::Known(status),
                         Err(error) => Probe::Failed(first_line(&error.to_string())),
                     };
@@ -125,11 +186,32 @@ impl App {
                 },
             )
         });
-        let probes = Task::batch(std::iter::once(helper).chain(tokens));
+        let defaults = page.defaults.iter().map(|((protocol, host), _)| {
+            let runner = self.runner.clone();
+            let server = (protocol.clone(), host.clone());
+            Task::perform(
+                async move {
+                    let probe = match credential::default_user(&runner, &server.0, &server.1).await
+                    {
+                        Ok(user) => Probe::Known(user),
+                        Err(error) => Probe::Failed(first_line(&error.to_string())),
+                    };
+                    (server, probe)
+                },
+                move |(server, probe)| {
+                    Message::SettingsProbed(Probed::Default(generation, server, probe))
+                },
+            )
+        });
+        let tokens: Vec<_> = tokens.collect();
+        let defaults: Vec<_> = defaults.collect();
+        let probes = Task::batch(helpers.into_iter().chain(tokens).chain(defaults));
         if check_access {
-            probes.chain(Task::done(Message::SettingsProbed(Probed::Refreshed(
+            probes.chain(Task::done(Message::SettingsProbed(Probed::Refreshed {
                 generation,
-            ))))
+                checked,
+                total,
+            })))
         } else {
             probes
         }
@@ -138,33 +220,57 @@ impl App {
     pub(super) fn settings_probed(&mut self, probed: Probed) -> Task<Message> {
         let page = &mut self.settings_page;
         match probed {
-            Probed::Helper(generation, probe) if generation == page.probe_generation => {
-                page.helper = probe;
+            Probed::Helper(generation, server, probe) if generation == page.probe_generation => {
+                if let Some(entry) = page.helpers.iter_mut().find(|(s, _)| *s == server) {
+                    entry.1 = probe;
+                }
             }
-            Probed::HelperSet(Ok(helper)) => {
+            Probed::HelperSet(Ok(helper), then) => {
                 page.changing_login = false;
                 self.flash(
                     NoteKind::Info,
                     format!("git keeps logins with `{helper}` now"),
                 );
-                return self.refresh_settings_page(false);
+                let refresh = if self.settings_open {
+                    self.refresh_settings_page(false)
+                } else {
+                    Task::none()
+                };
+                let login = match then {
+                    Some(login) => self.log_in(&login.values, login.retry, login.service),
+                    None => Task::none(),
+                };
+                return Task::batch([refresh, login]);
             }
-            Probed::HelperSet(Err(e)) => {
+            Probed::HelperSet(Err(e), then) => {
                 page.changing_login = false;
-                self.flash(
-                    NoteKind::Error,
-                    format!("could not set git's credential helper: {e}"),
-                );
+                let error = format!("could not set git's credential helper: {e}");
+                if let Some(login) = then {
+                    return self.pending_login_dialog(*login, error);
+                }
+                self.flash(NoteKind::Error, error);
             }
             Probed::Token(generation, account, probe) if generation == page.probe_generation => {
                 if let Some(entry) = page.tokens.iter_mut().find(|(a, _)| *a == account) {
                     entry.1 = probe;
                 }
             }
-            Probed::Refreshed(generation) if generation == page.probe_generation => {
-                self.flash(NoteKind::Info, "↻ accounts refreshed");
+            Probed::Default(generation, server, probe) if generation == page.probe_generation => {
+                if let Some(entry) = page.defaults.iter_mut().find(|(s, _)| *s == server) {
+                    entry.1 = probe;
+                }
             }
-            Probed::Helper(..) | Probed::Token(..) | Probed::Refreshed(_) => {}
+            Probed::Refreshed {
+                generation,
+                checked,
+                total,
+            } if generation == page.probe_generation => {
+                self.flash(NoteKind::Info, refreshed_note(checked, total));
+            }
+            Probed::Helper(..)
+            | Probed::Token(..)
+            | Probed::Default(..)
+            | Probed::Refreshed { .. } => {}
         }
         Task::none()
     }
@@ -185,6 +291,7 @@ impl App {
                 Task::none()
             }
             M::AddAccount
+            | M::RefreshAccounts
             | M::LogInTo(_)
             | M::UpdateToken(_)
             | M::LogOut(_)
@@ -202,8 +309,8 @@ impl App {
             M::UpdateToken(account) if self.settings.accounts.contains(&account) => {
                 self.login_dialog(LoginAsk {
                     server: Some(format!("{}://{}", account.protocol, account.host)),
-                    user: Some(account.username),
-                    updating: true,
+                    user: Some(account.username.clone()),
+                    updating: Some(account),
                     ..LoginAsk::default()
                 })
             }
@@ -224,21 +331,20 @@ impl App {
             }
             M::UpdateToken(_) | M::LogOut(_) => Task::none(),
             M::PickService(host) => self.service_dialog(host),
-            M::UseHelper(helper) => self.confirm(
-                Confirm::change(
-                    "credential-helper",
-                    "Let git keep logins?",
-                    vec![
-                        format!("Runs `git config --global credential.helper {helper}`."),
-                        "git then keeps the tokens you log in with, for gf and for git in the \
-                         terminal."
-                            .into(),
-                    ],
-                    format!("Use {helper}"),
-                    Purpose::UseCredentialHelper(helper.to_owned()),
-                )
-                .always(),
-            ),
+            M::AdoptLogin(account) => {
+                self.flash(
+                    NoteKind::Info,
+                    format!(
+                        "Added {} on {} from git's saved logins",
+                        account.username,
+                        server_label(&account.protocol, &account.host)
+                    ),
+                );
+                self.settings.remember_account(account);
+                self.save_settings();
+                self.refresh_settings_page(false)
+            }
+            M::UseHelper(helper) => self.helper_dialog(helper, None),
             M::EditEditor => self.tool_dialog(Tool::Editor),
             M::EditCloneRoot => self.tool_dialog(Tool::CloneRoot),
             M::EditWorktreeRoot => self.tool_dialog(Tool::WorktreeRoot),
@@ -372,7 +478,44 @@ impl App {
         Task::none()
     }
 
-    pub(super) fn use_credential_helper(&mut self, helper: String) -> Task<Message> {
+    /// Asks before making git keep logins with `helper`; `then`: the
+    /// login that failed for want of one, made once it is set.
+    fn helper_dialog(&mut self, helper: &str, then: Option<Box<PendingLogin>>) -> Task<Message> {
+        let mut body = vec![
+            format!("Runs `git config --global credential.helper {helper}`."),
+            "git then keeps the tokens you log in with, for gf and for git in the terminal.".into(),
+        ];
+        if then.is_some() {
+            body.insert(
+                0,
+                "git has no credential helper, so the login could not be kept.".into(),
+            );
+        }
+        let label = if then.is_some() {
+            format!("Use {helper} and log in")
+        } else {
+            format!("Use {helper}")
+        };
+        self.confirm(
+            Confirm::change(
+                "credential-helper",
+                "Let git keep logins?",
+                body,
+                label,
+                Purpose::UseCredentialHelper {
+                    helper: helper.to_owned(),
+                    then,
+                },
+            )
+            .always(),
+        )
+    }
+
+    pub(super) fn use_credential_helper(
+        &mut self,
+        helper: String,
+        then: Option<Box<PendingLogin>>,
+    ) -> Task<Message> {
         self.settings_page.changing_login = true;
         let runner = self.runner.clone();
         Task::perform(
@@ -382,8 +525,25 @@ impl App {
                     .map(|()| helper)
                     .map_err(|e| e.to_string())
             },
-            |result| Message::SettingsProbed(Probed::HelperSet(result)),
+            move |result| Message::SettingsProbed(Probed::HelperSet(result, then.clone())),
         )
+    }
+
+    /// The log-in dialog again for a login not made, with `error`.
+    pub(super) fn pending_login_dialog(
+        &mut self,
+        login: PendingLogin,
+        error: String,
+    ) -> Task<Message> {
+        let value = |i: usize| login.values.get(i).cloned().unwrap_or_default();
+        self.login_dialog(LoginAsk {
+            server: Some(value(0)),
+            user: Some(value(1)),
+            error: Some(error),
+            service: login.service,
+            retry: login.retry,
+            ..LoginAsk::default()
+        })
     }
 
     /// The log-in dialog: server (offered from the open tabs' HTTPS
@@ -410,6 +570,7 @@ impl App {
             }
             servers.push(Suggestion::new(url, PROVIDERS.guess(host).name()));
         }
+        let servers_len = servers.len();
         let known = login_server(&server);
         let user =
             ask.user
@@ -425,13 +586,15 @@ impl App {
                 })
                 .unwrap_or_default();
         let body = ask.reason.into_iter().collect();
-        let provider = self.service_of(known.as_ref());
+        let provider = ask
+            .service
+            .unwrap_or_else(|| self.service_of(known.as_ref()));
         let confirm = match &ask.retry {
             Some(retry) => format!(
                 "Log in and {}",
                 crate::widgets::format::truncate(&retry.label, 40)
             ),
-            None if ask.updating => "Save token".to_owned(),
+            None if ask.updating.is_some() => "Save token".to_owned(),
             None => "Save login".to_owned(),
         };
         // The first field still empty takes the typing.
@@ -440,19 +603,28 @@ impl App {
             .position(|empty| *empty)
             .unwrap_or(2);
         let mut dialog = Dialog::confirm(
-            if ask.updating {
+            if ask.updating.is_some() {
                 "Update Git token"
             } else {
                 "Log in to a Git server"
             },
             body,
             confirm,
-            Purpose::LogIn(ask.retry.clone()),
+            Purpose::LogIn {
+                retry: ask.retry.clone(),
+                updating: ask.updating.clone(),
+                service: None,
+            },
         )
-        .field("Server URL", server, "https://github.com")
+        .field(
+            "Server URL",
+            server,
+            "github.com or https://git.example.com",
+        )
         .suggest(servers, "")
-        .quick_suggestions(WELL_KNOWN.len())
-        .field("Username", user, "")
+        // The open tabs' servers, then the big services: all as buttons.
+        .quick_suggestions(servers_len.min(QUICK_SERVERS))
+        .field("Username", user, user_placeholder(known.as_ref(), provider))
         .field("Access token", "", "")
         .secret();
         dialog.set_options_after_field(0, service_row(known.as_ref(), provider));
@@ -469,22 +641,21 @@ impl App {
 
     /// The hosting service of a server: picked for its host in the
     /// settings, else guessed from the name. `Other` for no server.
-    fn service_of(&self, server: Option<&(String, String)>) -> ProviderKind {
+    pub(super) fn service_of(&self, server: Option<&(String, String)>) -> ProviderKind {
         server.map_or(ProviderKind::Other, |(_, host)| {
             PROVIDERS.for_host(&self.settings.services, host)
         })
     }
 
     /// Keeps the log-in dialog in step after one of its messages: a
-    /// server typed in picks its service again (and shows the service
-    /// row only when its name tells nothing), and the token line follows
+    /// server typed in picks its service again, and the token line follows
     /// the server and the service. `server_before` is the server field's
     /// value before the message.
     pub(super) fn sync_login_dialog(&mut self, server_before: Option<&str>) {
         let Some(server) = self
             .dialog
             .as_ref()
-            .filter(|d| matches!(d.purpose, Purpose::LogIn(_)))
+            .filter(|d| matches!(d.purpose, Purpose::LogIn { .. }))
             .and_then(|d| d.fields.first())
             .map(|f| f.value.clone())
         else {
@@ -507,6 +678,7 @@ impl App {
             .and_then(|c| ProviderKind::ALL.get(c.selected).copied())
             .unwrap_or(guessed);
         dialog.link = known.as_ref().map(|server| token_link(server, provider));
+        dialog.fields[1].placeholder = user_placeholder(known.as_ref(), provider).to_owned();
     }
 
     /// Saves the service picked for `server`'s host; one the name already
@@ -528,7 +700,7 @@ impl App {
         let current = PROVIDERS.for_host(&self.settings.services, &host);
         let options = ProviderKind::ALL
             .iter()
-            .map(|p| Opt::new(provider_label(*p)))
+            .map(|p| Opt::new(p.name()))
             .collect();
         let dialog = Dialog::confirm(
             format!("Which service is {host}?"),
@@ -554,10 +726,7 @@ impl App {
     ) -> Task<Message> {
         if let Some(service) = service {
             self.remember_service(host, Some(service));
-            self.flash(
-                NoteKind::Info,
-                format!("{host} is {}", provider_label(service)),
-            );
+            self.flash(NoteKind::Info, format!("{host} is {}", service.name()));
         }
         Task::none()
     }
@@ -612,7 +781,7 @@ impl App {
             for remote in &snapshot.remotes {
                 let urls = [Some(remote.fetch_url.as_str()), remote.push_url.as_deref()];
                 // Only real URLs: a bare word in a remote is a local path.
-                let servers = urls.into_iter().flatten().filter_map(login_server);
+                let servers = urls.into_iter().flatten().filter_map(url_server);
                 for (protocol, host) in servers {
                     let value = format!("{protocol}://{host}");
                     if found.iter().any(|s| s.value == value) {
@@ -688,7 +857,12 @@ impl App {
         (http, ssh)
     }
 
-    pub(super) fn log_in(&mut self, values: &[String], retry: Option<Box<Retry>>) -> Task<Message> {
+    pub(super) fn log_in(
+        &mut self,
+        values: &[String],
+        retry: Option<Box<Retry>>,
+        service: Option<ProviderKind>,
+    ) -> Task<Message> {
         let Some((protocol, host)) = values.first().and_then(|v| login_server(v)) else {
             return Task::none();
         };
@@ -698,41 +872,77 @@ impl App {
             host: host.clone(),
             username: value(1),
         };
-        // Checked against a repository of the open tabs on that server;
-        // an operation to run again checks it by itself.
+        // Checked before anything is replaced: against the URL the refused
+        // operation used (a clone's), else a repository of the open tabs
+        // on that server.
         let check_url = retry
-            .is_none()
-            .then(|| {
+            .as_deref()
+            .and_then(|retry| retry_url(retry, &protocol, &host))
+            .or_else(|| {
                 self.servers_in_use()
                     .0
                     .into_iter()
                     .find(|s| s.protocol == protocol && s.host == host)
                     .map(|s| s.url)
-            })
-            .flatten();
+            });
         let login = Login {
             protocol,
             host,
             username: value(1),
             token: value(2),
         };
+        let api = service.and_then(|kind| PROVIDERS.user_api(kind, &login.protocol, &login.host));
+        // Kept to try again once git has a helper to keep it in.
+        let pending = PendingLogin {
+            values: values.to_vec(),
+            retry: retry.clone(),
+            service,
+        };
+        let hosting = self.hosting_api.clone();
         let runner = self.runner.clone();
         self.settings_page.changing_login = true;
         Task::perform(
-            async move { save_and_check(&runner, &login, check_url).await },
-            move |result| Message::LoggedIn(account.clone(), result, retry.clone()),
+            async move { save_and_check(&runner, &hosting, api.as_ref(), login, check_url).await },
+            move |result| {
+                let no_helper = matches!(&result, Err(e) if e == credential::NO_HELPER);
+                Message::LoggedIn(Box::new(LoggedIn {
+                    account: account.clone(),
+                    result,
+                    retry: retry.clone(),
+                    service,
+                    pending: no_helper.then(|| Box::new(pending.clone())),
+                }))
+            },
         )
     }
 
-    pub(super) fn logged_in(
-        &mut self,
-        account: Account,
-        result: Result<LoginCheck, String>,
-        retry: Option<Box<Retry>>,
-    ) -> Task<Message> {
+    pub(super) fn logged_in(&mut self, done: LoggedIn) -> Task<Message> {
+        let LoggedIn {
+            account,
+            result,
+            retry,
+            service,
+            pending,
+        } = done;
+        // No helper to keep it in: offer this platform's, then log in.
+        if let (Some(pending), Some((helper, _))) = (pending, crate::platform::CREDENTIAL_HELPER) {
+            self.settings_page.changing_login = false;
+            return self.helper_dialog(helper, Some(pending));
+        }
         self.settings_page.changing_login = false;
         match result {
-            Ok(check) => {
+            Ok(saved) => {
+                let LoginSaved {
+                    check,
+                    username,
+                    missing_scope,
+                } = saved;
+                let account = Account {
+                    username,
+                    ..account
+                };
+                let server = format!("{}://{}", account.protocol, account.host);
+                self.remember_service(&server, service);
                 let (kind, text) = match &check {
                     LoginCheck::Verified => (
                         NoteKind::Info,
@@ -741,10 +951,20 @@ impl App {
                             account.host, account.username
                         ),
                     ),
+                    // A public repository answers without asking for the
+                    // token, so it says nothing about the token.
+                    LoginCheck::Accepted => (
+                        NoteKind::Info,
+                        format!(
+                            "Login verified for {} as {}: the server accepted the token.",
+                            account.host, account.username
+                        ),
+                    ),
                     LoginCheck::Reachable => (
                         NoteKind::Info,
                         format!(
-                            "Saved login for {} as {}. Repository reachable.",
+                            "Saved login for {} as {}. Token not verified: the repository \
+                             is readable without a login.",
                             account.host, account.username
                         ),
                     ),
@@ -763,6 +983,15 @@ impl App {
                         ),
                     ),
                 };
+                let (kind, text) = match missing_scope {
+                    Some(scope) => (
+                        NoteKind::Error,
+                        format!(
+                            "{text} The token lacks the `{scope}` scope, so pushing may be refused."
+                        ),
+                    ),
+                    None => (kind, text),
+                };
                 self.flash(kind, text);
                 self.settings.remember_account(account);
                 self.save_settings();
@@ -778,10 +1007,12 @@ impl App {
                 Task::batch([refresh, again])
             }
             Err(error) => self.login_dialog(LoginAsk {
-                updating: retry.is_none() && self.settings.accounts.contains(&account),
+                updating: (retry.is_none() && self.settings.accounts.contains(&account))
+                    .then(|| account.clone()),
                 server: Some(format!("{}://{}", account.protocol, account.host)),
                 user: Some(account.username),
                 error: Some(error),
+                service,
                 retry,
                 ..LoginAsk::default()
             }),
@@ -858,8 +1089,12 @@ impl App {
     }
 }
 
+/// Whether the account's token is saved and, with `url` (a repository on
+/// its server) or `api` (its service's), still accepted.
 async fn probe_account(
     runner: &gf_git::GitRunner,
+    hosting: &crate::hosting::HostingApi,
+    api: Option<&gf_hosting::UserApi>,
     account: &Account,
     url: Option<&str>,
 ) -> gf_core::Result<AccountStatus> {
@@ -869,25 +1104,64 @@ async fn probe_account(
     else {
         return Ok(AccountStatus::Missing);
     };
-    let Some(url) = url else {
+    if let Some(url) = url {
+        match credential::check_remote_access(runner, url, &login).await {
+            Ok(true) => return Ok(AccountStatus::Verified),
+            // A public repository: the API may still tell.
+            Ok(false) => {}
+            Err(error) if crate::git_actions::needs_login(&error.to_string()) => {
+                return Ok(AccountStatus::Rejected);
+            }
+            Err(error) if api.is_none() => return Err(error),
+            Err(_) => {}
+        }
+    }
+    let Some(api) = api else {
         return Ok(AccountStatus::Saved);
     };
-    match credential::check_remote_access(runner, url, &login).await {
-        Ok(true) => Ok(AccountStatus::Verified),
-        Ok(false) => Ok(AccountStatus::Saved),
-        Err(error) if crate::git_actions::needs_login(&error.to_string()) => {
-            Ok(AccountStatus::Rejected)
-        }
-        Err(error) => Err(error),
-    }
+    Ok(match hosting.token_owner(api, &login.token).await {
+        Ok(_) => AccountStatus::Accepted,
+        Err(gf_hosting::ApiError::Refused) => AccountStatus::Rejected,
+        Err(gf_hosting::ApiError::Unavailable(_)) => AccountStatus::Saved,
+    })
 }
 
-/// Checks the candidate before replacing anything in Git's credential helper.
+/// Checks the candidate before replacing anything in Git's credential
+/// helper: with the service's API (`api`), which also names the user when
+/// none was typed, then by reading `check_url`.
 async fn save_and_check(
     runner: &gf_git::GitRunner,
-    login: &Login,
+    hosting: &crate::hosting::HostingApi,
+    api: Option<&gf_hosting::UserApi>,
+    mut login: Login,
     check_url: Option<String>,
-) -> Result<LoginCheck, String> {
+) -> Result<LoginSaved, String> {
+    let owner = match api {
+        None => None,
+        Some(api) => match hosting.token_owner(api, &login.token).await {
+            Ok(owner) => Some(owner),
+            Err(gf_hosting::ApiError::Refused) => {
+                return Err(format!(
+                    "{} refused this token. Check it and try again.",
+                    login.host
+                ));
+            }
+            Err(gf_hosting::ApiError::Unavailable(why)) if login.username.is_empty() => {
+                return Err(format!(
+                    "Could not ask {} whose token it is ({why}). Enter the user name.",
+                    login.host
+                ));
+            }
+            Err(gf_hosting::ApiError::Unavailable(_)) => None,
+        },
+    };
+    if login.username.is_empty() {
+        match owner.as_ref().and_then(|owner| owner.user.clone()) {
+            Some(user) => login.username = user,
+            None => return Err("Enter the user name.".into()),
+        }
+    }
+    let login = &login;
     let check = match check_url {
         None => LoginCheck::NotChecked,
         Some(url) => match credential::check_remote_access(runner, &url, login).await {
@@ -905,10 +1179,49 @@ async fn save_and_check(
             }
         },
     };
+    // The service vouched for the token where no repository read did.
+    let check = match check {
+        LoginCheck::NotChecked | LoginCheck::Reachable if owner.is_some() => LoginCheck::Accepted,
+        check => check,
+    };
     credential::store_login(runner, login)
         .await
         .map_err(|e| e.to_string())?;
-    Ok(check)
+    Ok(LoginSaved {
+        check,
+        username: login.username.clone(),
+        missing_scope: owner.and_then(|owner| owner.missing_scope),
+    })
+}
+
+/// Servers (protocol, host) with more than one account, in account order.
+fn shared_servers(accounts: &[Account]) -> Vec<(String, String)> {
+    let mut shared: Vec<(String, String)> = Vec::new();
+    for (i, a) in accounts.iter().enumerate() {
+        let server = (a.protocol.clone(), a.host.clone());
+        let again = accounts[i + 1..]
+            .iter()
+            .any(|b| b.protocol == a.protocol && b.host == a.host);
+        if again && !shared.contains(&server) {
+            shared.push(server);
+        }
+    }
+    shared
+}
+
+/// What an explicit refresh of the accounts established.
+fn refreshed_note(checked: usize, total: usize) -> String {
+    match (checked, total) {
+        (_, 0) => "↻ no accounts to check".to_owned(),
+        (0, _) => {
+            "↻ saved tokens found; no open repository or service API to check them with".to_owned()
+        }
+        (c, t) if c == t => "↻ accounts checked".to_owned(),
+        (c, t) => format!(
+            "↻ {c} of {t} accounts checked; the others have no open repository or service API \
+             to check with"
+        ),
+    }
 }
 
 fn first_line(text: &str) -> String {
@@ -958,12 +1271,63 @@ fn ssh_host(url: &str) -> Option<String> {
 /// What the settings screen read in the background.
 #[derive(Debug, Clone)]
 pub enum Probed {
-    Helper(u64, Probe<Option<String>>),
+    /// git's credential helper for a server.
+    Helper(u64, (String, String), Probe<Option<String>>),
     Token(u64, Account, Probe<AccountStatus>),
-    /// All probes from an explicit refresh have completed.
-    Refreshed(u64),
-    /// `credential.helper` was set (to the value), or not.
-    HelperSet(Result<String, String>),
+    /// The user git hands out on a server shared by several accounts.
+    Default(u64, (String, String), Probe<Option<String>>),
+    /// All probes from an explicit refresh have completed; `checked` of
+    /// the `total` accounts had an open repository to read with.
+    Refreshed {
+        generation: u64,
+        checked: usize,
+        total: usize,
+    },
+    /// `credential.helper` was set (to the value), or not; then the
+    /// login waiting for it, if any.
+    HelperSet(Result<String, String>, Option<Box<PendingLogin>>),
+}
+
+/// A login attempt's outcome, for [`App::logged_in`].
+#[derive(Debug, Clone)]
+pub struct LoggedIn {
+    pub account: Account,
+    /// What was saved; `Err`: refused, nothing saved.
+    pub result: Result<LoginSaved, String>,
+    pub retry: Option<Box<Retry>>,
+    /// The service picked in the dialog, kept for the host once saved.
+    pub service: Option<ProviderKind>,
+    /// The login as typed, when git had no helper to keep it in.
+    pub pending: Option<Box<PendingLogin>>,
+}
+
+/// A login to make again: the dialog's values (server, user, token).
+#[derive(Clone)]
+pub struct PendingLogin {
+    pub values: Vec<String>,
+    pub retry: Option<Box<Retry>>,
+    pub service: Option<ProviderKind>,
+}
+
+impl std::fmt::Debug for PendingLogin {
+    fn fmt(&self, f: &mut std::fmt::Formatter<'_>) -> std::fmt::Result {
+        // The token never shows.
+        f.debug_struct("PendingLogin")
+            .field("values", &self.values.iter().take(2).collect::<Vec<_>>())
+            .field("retry", &self.retry)
+            .field("service", &self.service)
+            .finish()
+    }
+}
+
+/// A saved login.
+#[derive(Debug, Clone)]
+pub struct LoginSaved {
+    pub check: LoginCheck,
+    /// As typed, or as the service named it.
+    pub username: String,
+    /// A scope the token lacks for Git, if the service said.
+    pub missing_scope: Option<&'static str>,
 }
 
 /// The result of trying to read a remote before saving a login.
@@ -971,9 +1335,12 @@ pub enum Probed {
 pub enum LoginCheck {
     /// Git approved the token after an authenticated read.
     Verified,
+    /// The service's API accepted the token; no repository was read with it.
+    Accepted,
     /// A remote returned its refs. It might be public.
     Reachable,
-    /// No open repository is on that server, or the retried operation will check access.
+    /// No URL on that server to read: no open repository and none in the
+    /// operation to run again.
     NotChecked,
     /// The server could not be reached (the error's last line).
     Unreachable(String),
@@ -1006,13 +1373,15 @@ pub(super) fn check_tool(tool: Tool, value: &str) -> Option<String> {
 pub(super) struct LoginAsk {
     pub server: Option<String>,
     pub user: Option<String>,
-    /// An existing account's token is being replaced.
-    pub updating: bool,
+    /// The existing account whose token is being replaced.
+    pub updating: Option<Account>,
     /// Why it is asked (said first).
     pub reason: Option<String>,
     /// Why the last attempt failed.
     pub error: Option<String>,
     pub retry: Option<Box<Retry>>,
+    /// The service picked in the last attempt.
+    pub service: Option<ProviderKind>,
 }
 
 /// What to run again once logged in: a dialog's action with its values.
@@ -1072,12 +1441,41 @@ pub(super) fn retry_after_login(kind: &OpKind, label: &str, repo: RepoId) -> Opt
     })
 }
 
+/// The URL on `protocol://host` that `retry` reads or writes, if it names
+/// one (a clone's URL, a git command's argument), without its user name.
+fn retry_url(retry: &Retry, protocol: &str, host: &str) -> Option<String> {
+    let args = match &retry.purpose {
+        Purpose::RunGit(args) => args.as_slice(),
+        _ => &[],
+    };
+    retry
+        .values
+        .iter()
+        .chain(args)
+        .filter(|value| value.contains("://"))
+        .find(|value| credential::server_of(value).is_some_and(|(p, h)| p == protocol && h == host))
+        .map(|url| without_user(url))
+}
+
 /// Compact server label for notices in settings.
 fn server_label(protocol: &str, host: &str) -> String {
     if protocol == "https" {
         host.to_owned()
     } else {
         format!("{protocol}://{host}")
+    }
+}
+
+/// The user name field's hint: a service that names the token's user
+/// fills it in.
+fn user_placeholder(server: Option<&(String, String)>, provider: ProviderKind) -> &'static str {
+    let fills = server
+        .and_then(|(protocol, host)| PROVIDERS.user_api(provider, protocol, host))
+        .is_some_and(|api| api.fills_user);
+    if fills {
+        "leave empty to fill in from the token"
+    } else {
+        ""
     }
 }
 
@@ -1089,27 +1487,24 @@ fn service_index(provider: ProviderKind) -> usize {
         .unwrap_or(ProviderKind::ALL.len() - 1)
 }
 
-/// The log-in dialog's service row, asked only for a server whose name
-/// tells nothing (a self-hosted `git.example.com`); `github.com` and the
-/// like need no pick. `provider` is the one selected.
+/// The log-in dialog's service row, once a server is typed: the guess
+/// from its name (or the one kept for it) is selected, and any can be
+/// picked, as a name can mislead (`github.corp.com` running GitLab).
 fn service_row(
     server: Option<&(String, String)>,
     provider: ProviderKind,
 ) -> Option<(String, Vec<Opt>, usize)> {
-    server
-        .filter(|(_, host)| PROVIDERS.guess(host) == ProviderKind::Other)
-        .map(|_| {
-            let options = ProviderKind::ALL
-                .iter()
-                .map(|p| Opt::new(provider_label(*p)))
-                .collect();
-            ("Service".to_owned(), options, service_index(provider))
-        })
+    server.map(|_| {
+        let options = ProviderKind::ALL
+            .iter()
+            .map(|p| Opt::new(p.name()))
+            .collect();
+        ("Service".to_owned(), options, service_index(provider))
+    })
 }
 
 /// The log-in dialog's token line: what to make and, for a known service,
-/// a button to the page that makes it. It names the service, as the row
-/// to pick one is left out where the name tells it.
+/// a button to the page that makes it.
 fn token_link((protocol, host): &(String, String), provider: ProviderKind) -> Link {
     let Some(setup) = PROVIDERS.token_setup(provider, protocol, host) else {
         return Link {
@@ -1123,22 +1518,50 @@ fn token_link((protocol, host): &(String, String), provider: ProviderKind) -> Li
     }
 }
 
-/// Login fields require an explicit HTTP(S) URL, including for private hosts.
-fn login_server(input: &str) -> Option<(String, String)> {
-    input.split_once("://")?;
+/// The server of a remote URL: only an explicit `http(s)://` one, as a
+/// bare word in a remote is a local path.
+fn url_server(url: &str) -> Option<(String, String)> {
+    url.split_once("://")?;
+    credential::server_of(url)
+}
+
+/// The server typed in the log-in dialog: an `http(s)://` URL, or a bare
+/// host taken as https (`github.com`, `git.example.com:8443`).
+pub(super) fn login_server(input: &str) -> Option<(String, String)> {
     credential::server_of(input)
 }
 
 /// What the log-in dialog's fields lack, if anything (server, user name,
-/// token).
-pub(super) fn check_login(values: &[String]) -> Option<String> {
+/// token). Updating an account's token keeps its server and user.
+pub(super) fn check_login(
+    values: &[String],
+    updating: Option<&Account>,
+    service: Option<ProviderKind>,
+) -> Option<String> {
     let value = |i: usize| values.get(i).map(String::as_str).unwrap_or_default();
-    if login_server(value(0)).is_none() {
-        Some("Enter a server URL like https://github.com. SSH remotes use SSH keys.".into())
-    } else if value(1).trim().is_empty() {
+    let server = login_server(value(0));
+    let fills_user = service
+        .zip(server.as_ref())
+        .and_then(|(kind, (protocol, host))| PROVIDERS.user_api(kind, protocol, host))
+        .is_some_and(|api| api.fills_user);
+    if server.is_none() {
+        Some(
+            "Enter a server like github.com or https://git.example.com. SSH remotes use SSH keys."
+                .into(),
+        )
+    } else if value(1).trim().is_empty() && !fills_user {
         Some("a user name is required".into())
     } else if value(2).trim().is_empty() {
         Some("a token is required".into())
+    } else if let Some(account) = updating
+        && (server != Some((account.protocol.clone(), account.host.clone()))
+            || value(1) != account.username)
+    {
+        Some(format!(
+            "This updates {}'s token on {}. Use + Add account to log in as someone else.",
+            account.username,
+            server_label(&account.protocol, &account.host)
+        ))
     } else {
         None
     }
@@ -1148,6 +1571,10 @@ pub(super) fn check_login(values: &[String]) -> Option<String> {
 mod tests {
     use super::*;
 
+    fn check_login_(values: &[String], updating: Option<&Account>) -> Option<String> {
+        check_login(values, updating, None)
+    }
+
     fn values(v: [&str; 3]) -> Vec<String> {
         v.iter().map(|s| (*s).to_owned()).collect()
     }
@@ -1155,28 +1582,76 @@ mod tests {
     #[test]
     fn a_login_needs_an_https_server_a_user_and_a_token() {
         assert_eq!(
-            check_login(&values(["https://github.com", "me", "tok"])),
+            check_login_(&values(["https://github.com", "me", "tok"]), None),
             None
         );
         assert_eq!(
-            check_login(&values(["http://gitlab.local:8080", "me", "tok"])),
+            check_login_(&values(["http://gitlab.local:8080", "me", "tok"]), None),
             None
         );
         assert_eq!(
-            check_login(&values(["https://gitlab.example.com/a/b.git", "me", "tok"])),
+            check_login_(
+                &values(["https://gitlab.example.com/a/b.git", "me", "tok"]),
+                None
+            ),
             None
         );
-        assert!(check_login(&values(["", "me", "tok"])).is_some());
-        assert!(
-            check_login(&values(["github.com", "me", "tok"]))
-                .is_some_and(|e| e.contains("https://github.com"))
+        assert!(check_login_(&values(["", "me", "tok"]), None).is_some());
+        // A bare host is taken as https.
+        assert_eq!(
+            check_login_(&values(["github.com", "me", "tok"]), None),
+            None
+        );
+        assert_eq!(
+            login_server("github.com"),
+            login_server("https://github.com")
+        );
+        assert_eq!(
+            login_server("git.example.com:8443"),
+            Some(("https".to_owned(), "git.example.com:8443".to_owned()))
+        );
+        assert_eq!(
+            url_server("github.com"),
+            None,
+            "a remote's bare word is a path"
         );
         assert!(
-            check_login(&values(["git@github.com:a/b.git", "me", "tok"]))
+            check_login_(&values(["https://", "me", "tok"]), None)
+                .is_some_and(|e| e.contains("github.com"))
+        );
+        assert!(
+            check_login_(&values(["git@github.com:a/b.git", "me", "tok"]), None)
                 .is_some_and(|e| e.contains("SSH"))
         );
-        assert!(check_login(&values(["https://github.com", "", "tok"])).is_some());
-        assert!(check_login(&values(["https://github.com", "me", ""])).is_some());
+        assert!(check_login_(&values(["https://github.com", "", "tok"]), None).is_some());
+        // A service that names the token's user needs none typed.
+        let github = Some(ProviderKind::GitHub);
+        assert_eq!(
+            check_login(&values(["https://github.com", "", "tok"]), None, github),
+            None
+        );
+        let gitlab = Some(ProviderKind::GitLab);
+        assert!(check_login(&values(["https://gitlab.com", "", "tok"]), None, gitlab).is_some());
+        assert!(check_login_(&values(["https://github.com", "me", ""]), None).is_some());
+    }
+
+    #[test]
+    fn updating_a_token_keeps_the_account_s_server_and_user() {
+        let account = Account {
+            protocol: "https".into(),
+            host: "github.com".into(),
+            username: "me".into(),
+        };
+        let check = |v| check_login_(&values(v), Some(&account));
+        assert_eq!(check(["https://github.com", "me", "tok"]), None);
+        assert_eq!(check(["https://github.com/a/b.git", "me", "tok"]), None);
+        assert!(
+            check(["https://github.com", "you", "tok"]).is_some_and(|e| e.contains("Add account"))
+        );
+        assert!(
+            check(["https://gitlab.com", "me", "tok"]).is_some_and(|e| e.contains("Add account"))
+        );
+        assert!(check(["http://github.com", "me", "tok"]).is_some());
     }
 
     #[test]
@@ -1229,6 +1704,73 @@ mod tests {
         ));
         assert!(retry(&OpKind::Commit, "commit").is_none());
         assert!(retry(&OpKind::DeleteBranches("/g".into()), "delete").is_none());
+    }
+
+    #[test]
+    fn only_servers_with_several_accounts_ask_for_git_s_default() {
+        let a = |host: &str, user: &str| Account {
+            protocol: "https".into(),
+            host: host.into(),
+            username: user.into(),
+        };
+        let accounts = [
+            a("github.com", "work"),
+            a("gitlab.com", "me"),
+            a("github.com", "personal"),
+            a("github.com", "bot"),
+        ];
+        assert_eq!(
+            shared_servers(&accounts),
+            [("https".to_owned(), "github.com".to_owned())]
+        );
+        assert!(shared_servers(&accounts[..2]).is_empty());
+    }
+
+    #[test]
+    fn a_retried_operation_s_own_url_checks_the_login() {
+        let retry = |purpose, values: &[&str]| Retry {
+            label: "clone".into(),
+            purpose,
+            values: values.iter().map(|v| (*v).to_owned()).collect(),
+        };
+        let clone = retry(
+            Purpose::Clone,
+            &["https://me@git.example.com/team/app.git", "/tmp/app"],
+        );
+        assert_eq!(
+            retry_url(&clone, "https", "git.example.com").as_deref(),
+            Some("https://git.example.com/team/app.git")
+        );
+        assert_eq!(
+            retry_url(&clone, "https", "github.com"),
+            None,
+            "another server"
+        );
+        assert_eq!(retry_url(&clone, "http", "git.example.com"), None);
+        let git = retry(
+            Purpose::RunGit(vec![
+                "clone".into(),
+                "https://github.com/a/b.git".into(),
+                "b".into(),
+            ]),
+            &[],
+        );
+        assert_eq!(
+            retry_url(&git, "https", "github.com").as_deref(),
+            Some("https://github.com/a/b.git")
+        );
+        assert_eq!(
+            retry_url(&retry(Purpose::Fetch, &[]), "https", "github.com"),
+            None
+        );
+    }
+
+    #[test]
+    fn a_refresh_says_how_many_accounts_it_could_check() {
+        assert!(refreshed_note(0, 0).contains("no accounts"));
+        assert!(refreshed_note(0, 2).contains("no open repository"));
+        assert_eq!(refreshed_note(2, 2), "↻ accounts checked");
+        assert!(refreshed_note(1, 3).starts_with("↻ 1 of 3 accounts checked"));
     }
 
     #[test]
