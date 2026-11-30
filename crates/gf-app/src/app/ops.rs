@@ -642,7 +642,20 @@ impl App {
         let Some(tab) = self.active_tab() else {
             return Task::none();
         };
-        Self::recorded_task(tab.repo.clone(), label, kind, record, f)
+        let repo = tab.repo.clone();
+        // Deleting a tree's folder can take seconds: its card says so at
+        // once, in every tab on the repository.
+        if let OpKind::RemoveWorktrees(paths) = &kind {
+            let common = repo.common_dir();
+            for tab in self
+                .tabs
+                .iter_mut()
+                .filter(|t| t.repo.common_dir() == common)
+            {
+                tab.worktrees.start_removing(paths);
+            }
+        }
+        Self::recorded_task(repo, label, kind, record, f)
     }
 
     /// Copies the files the `.worktreeinclude` of the tree `from` lists into
@@ -1030,6 +1043,11 @@ impl App {
         // Close the tabs of the trees that are gone, also when a cleanup
         // stopped part-way.
         if let OpKind::RemoveWorktrees(paths) = &kind {
+            // The cards were marked when it started (see `op_recorded`):
+            // the deleted trees leave the panels now, the rest come back.
+            for tab in &mut self.tabs {
+                tab.worktrees.finish_removing(paths, |p| !p.exists());
+            }
             // Tabs keep resolved paths: resolve the (still existing) parent.
             let gone: Vec<PathBuf> = paths
                 .iter()

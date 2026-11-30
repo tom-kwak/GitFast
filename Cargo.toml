@@ -3,10 +3,10 @@ resolver = "3"
 members = ["crates/*"]
 
 [workspace.package]
-version = "0.0.18"
+version = "0.0.19"
 edition = "2024"
 rust-version = "1.92"
-license = "UNLICENSED"
+license = "Apache-2.0"
 publish = false
 
 [workspace.dependencies]
@@ -49,7 +49,8 @@ toml = "1"
 tokio-stream = { version = "0.1", default-features = false }
 
 [patch.crates-io]
-# iced_term 0.8.0 with consistent touchpad direction and application wheel reporting.
+# iced_term 0.8.0 with consistent touchpad direction, application wheel reporting,
+# and ⌘C/⌘V that follow the physical key (non-Latin input methods) and stay with the shell.
 iced_term = { path = "vendor/iced_term" }
 # Backport rust-windowing/winit#4478 to 0.30.13 for macOS Korean IME.
 # Remove it when the fix ships in a winit release supported by iced.

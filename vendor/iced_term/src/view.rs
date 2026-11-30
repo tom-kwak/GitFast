@@ -294,12 +294,15 @@ impl<'a> TerminalView<'a> {
         whole as i32
     }
 
+    /// The command a key press sends to the backend, and whether the
+    /// terminal used the press. Copy and paste use it without a command,
+    /// so it must still be captured, or the app's own ⌘C runs as well.
     fn handle_keyboard_event(
         &self,
         state: &mut TerminalViewState,
         clipboard: &mut dyn iced_graphics::core::Clipboard,
         event: &iced::keyboard::Event,
-    ) -> Option<Command> {
+    ) -> (Option<Command>, bool) {
         let mut binding_action = BindingAction::Ignore;
         let last_content = self.term.backend.renderable_content();
         match event {
@@ -310,22 +313,26 @@ impl<'a> TerminalView<'a> {
                 } else {
                     LinkAction::Clear
                 };
-                return Some(Command::ProcessLink(
-                    action,
-                    state.mouse_position_on_grid,
-                ));
+                return (
+                    Some(Command::ProcessLink(
+                        action,
+                        state.mouse_position_on_grid,
+                    )),
+                    false,
+                );
             },
             iced::keyboard::Event::KeyPressed {
                 key,
+                physical_key,
                 modifiers,
                 text,
                 ..
             } => match &key {
-                // Use the physical character key for bindings even when text is None (e.g., Ctrl/Cmd combos)
-                Key::Character(k) => {
-                    let lower = k.to_ascii_lowercase();
-                    binding_action = self.term.bindings.get_action(
-                        InputKind::Char(lower),
+                Key::Character(_) => {
+                    binding_action = character_binding(
+                        &self.term.bindings,
+                        key,
+                        *physical_key,
                         *modifiers,
                         last_content.terminal_mode,
                     );
@@ -333,7 +340,10 @@ impl<'a> TerminalView<'a> {
                     // If no binding matched, only write printable text (when provided)
                     if binding_action == BindingAction::Ignore {
                         if let Some(c) = text {
-                            return Some(Command::Write(c.as_bytes().to_vec()));
+                            return (
+                                Some(Command::Write(c.as_bytes().to_vec())),
+                                true,
+                            );
                         }
                     }
                 },
@@ -353,25 +363,58 @@ impl<'a> TerminalView<'a> {
             BindingAction::Char(c) => {
                 let mut buf = [0, 0, 0, 0];
                 let str = c.encode_utf8(&mut buf);
-                return Some(Command::Write(str.as_bytes().to_vec()));
+                (Some(Command::Write(str.as_bytes().to_vec())), true)
             },
             BindingAction::Esc(seq) => {
-                return Some(Command::Write(seq.as_bytes().to_vec()));
+                (Some(Command::Write(seq.as_bytes().to_vec())), true)
             },
-            BindingAction::Paste => {
-                if let Some(data) = clipboard.read(ClipboardKind::Standard) {
-                    return Some(Command::Paste(data));
-                }
-            },
+            BindingAction::Paste => (
+                clipboard
+                    .read(ClipboardKind::Standard)
+                    .map(Command::Paste),
+                true,
+            ),
             BindingAction::Copy => {
                 if let Some(text) = self.term.backend.selectable_content() {
                     clipboard.write(ClipboardKind::Standard, text);
                 }
+                (None, true)
             },
-            _ => {},
-        };
+            _ => (None, false),
+        }
+    }
+}
 
-        None
+/// The binding for a character key. The typed character is tried first,
+/// then the Latin key at the same place, so ⌘C, ⌘V and Ctrl+C still work
+/// while a non-Latin input method (Korean, Russian, ...) is on.
+fn character_binding(
+    bindings: &BindingsLayout,
+    key: &Key,
+    physical: iced_core::keyboard::key::Physical,
+    modifiers: Modifiers,
+    mode: TermMode,
+) -> BindingAction {
+    let Key::Character(typed) = key else {
+        return BindingAction::Ignore;
+    };
+    let action = bindings.get_action(
+        InputKind::Char(typed.to_ascii_lowercase()),
+        modifiers,
+        mode,
+    );
+    if action != BindingAction::Ignore {
+        return action;
+    }
+    match key.to_latin(physical) {
+        Some(latin) if !typed.eq_ignore_ascii_case(&latin.to_string()) => {
+            bindings.get_action(
+                InputKind::Char(latin.to_ascii_lowercase().to_string()),
+                modifiers,
+                mode,
+            )
+        },
+        _ => BindingAction::Ignore,
     }
 }
 
@@ -648,9 +691,12 @@ impl Widget<Event, Theme, iced::Renderer> for TerminalView<'_> {
                     return;
                 }
 
-                self.handle_keyboard_event(state, clipboard, keyboard_event)
-                    .into_iter()
-                    .collect()
+                let (command, used) = self
+                    .handle_keyboard_event(state, clipboard, keyboard_event);
+                if used {
+                    shell.capture_event();
+                }
+                command.into_iter().collect()
             },
             _ => Vec::new(),
         };
@@ -823,6 +869,45 @@ mod tests {
         cell.c = 'e';
         cell.push_zerowidth('\u{301}');
         assert_eq!(cell_text(&cell).as_deref(), Some("e\u{301}"));
+    }
+
+    mod character_binding_tests {
+        use super::*;
+        use iced_core::keyboard::key::{Code, Physical};
+
+        fn action(typed: &str, code: Code, modifiers: Modifiers) -> BindingAction {
+            character_binding(
+                &BindingsLayout::default(),
+                &Key::Character(typed.into()),
+                Physical::Code(code),
+                modifiers,
+                TermMode::empty(),
+            )
+        }
+
+        #[cfg(target_os = "macos")]
+        #[test]
+        fn copy_and_paste_follow_the_key_with_a_korean_input_method() {
+            assert_eq!(action("c", Code::KeyC, Modifiers::COMMAND), BindingAction::Copy);
+            // Korean 2-set: C types ㅊ, V types ㅍ.
+            assert_eq!(action("ㅊ", Code::KeyC, Modifiers::COMMAND), BindingAction::Copy);
+            assert_eq!(action("ㅍ", Code::KeyV, Modifiers::COMMAND), BindingAction::Paste);
+        }
+
+        #[test]
+        fn control_keys_follow_the_key_with_a_korean_input_method() {
+            assert_eq!(
+                action("ㅊ", Code::KeyC, Modifiers::CTRL),
+                action("c", Code::KeyC, Modifiers::CTRL),
+            );
+            assert_ne!(action("c", Code::KeyC, Modifiers::CTRL), BindingAction::Ignore);
+        }
+
+        #[test]
+        fn plain_typing_has_no_binding() {
+            assert_eq!(action("ㅊ", Code::KeyC, Modifiers::empty()), BindingAction::Ignore);
+            assert_eq!(action("c", Code::KeyC, Modifiers::empty()), BindingAction::Ignore);
+        }
     }
 
     mod handle_left_button_pressed_tests {

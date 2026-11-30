@@ -1,0 +1,8 @@
+gf (Git Fast)
+Copyright 2026 tom-kwak
+
+This product includes software developed by tom-kwak
+(https://github.com/tom-kwak/GitFast).
+
+vendor/iced_term is derived from iced_term by Ilia Shvyrialkin, licensed
+under the MIT License; see vendor/iced_term/LICENSE.

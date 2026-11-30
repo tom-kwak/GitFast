@@ -223,3 +223,9 @@ is planned. What is coming next is in [PLAN.md](PLAN.md).
 
 [docs/DEVELOPMENT.md](docs/DEVELOPMENT.md) covers the structure, rules and
 tests; [docs/RELEASING.md](docs/RELEASING.md) the release steps.
+
+## License
+
+Copyright 2026 tom-kwak. Licensed under the
+[Apache License, Version 2.0](LICENSE); see also [NOTICE](NOTICE).
+`vendor/iced_term` keeps its own [MIT license](vendor/iced_term/LICENSE).
