@@ -5751,6 +5751,13 @@ async fn the_login_dialog_offers_the_open_tab_s_https_server() {
     );
     let github = &dialog.fields[0].suggestions[1];
     assert_eq!(github.hint, "GitHub", "not offered as the SSH remote");
+    // Emptied, the field offers the tab's server and the big services.
+    let _ = ui
+        .send(Message::Dialog(dialog::Message::Field(0, String::new())))
+        .await;
+    assert!(ui.shows("[ this tab · hub ]"));
+    assert!(ui.shows("[ GitHub ]"), "not pushed out by the tab's server");
+    assert!(ui.shows("[ GitLab ]"));
 
     // An empty or SSH server is refused in place.
     fill_login(&mut ui, "git@github.com:team/app.git", "me", "tok").await;
@@ -6370,7 +6377,10 @@ async fn login_presets_offer_full_urls_and_changing_the_server_clears_the_token(
     let _ = ui.click("[ + Add account ]").await;
     let dialog = ui.app.dialog.as_ref().expect("login");
     assert_eq!(dialog.fields[0].label, "Server URL");
-    assert_eq!(dialog.fields[0].placeholder, "https://github.com");
+    assert_eq!(
+        dialog.fields[0].placeholder,
+        "github.com or https://git.example.com"
+    );
     assert!(dialog.link.is_none());
     let _ = ui.click("[ GitHub ]").await;
     let dialog = ui.app.dialog.as_ref().expect("server selected");

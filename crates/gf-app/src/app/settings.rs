@@ -20,6 +20,9 @@ use crate::theme::{self, Tokens};
 /// Servers offered in the log-in dialog besides the open tabs' own.
 const WELL_KNOWN: [&str; 2] = ["github.com", "gitlab.com"];
 
+/// Server buttons the log-in dialog shows at most under an empty field.
+const QUICK_SERVERS: usize = 6;
+
 impl App {
     pub(super) fn toggle_settings(&mut self) -> Task<Message> {
         if self.dialog.is_some()
@@ -543,6 +546,7 @@ impl App {
             }
             servers.push(Suggestion::new(url, PROVIDERS.guess(host).name()));
         }
+        let servers_len = servers.len();
         let known = login_server(&server);
         let user =
             ask.user
@@ -588,9 +592,14 @@ impl App {
                 service: None,
             },
         )
-        .field("Server URL", server, "https://github.com")
+        .field(
+            "Server URL",
+            server,
+            "github.com or https://git.example.com",
+        )
         .suggest(servers, "")
-        .quick_suggestions(WELL_KNOWN.len())
+        // The open tabs' servers, then the big services: all as buttons.
+        .quick_suggestions(servers_len.min(QUICK_SERVERS))
         .field("Username", user, user_placeholder(known.as_ref(), provider))
         .field("Access token", "", "")
         .secret();
