@@ -5631,6 +5631,46 @@ async fn the_service_s_api_checks_the_token_and_names_its_user() {
     assert_eq!(ui.app.settings.accounts.len(), 1);
 }
 
+/// Types `line` at the `gf ❯` prompt and runs it.
+async fn at_prompt(ui: &mut Ui, line: &str) {
+    let _ = ui
+        .send(Message::Prompt(prompt::Message::Input(line.into())))
+        .await;
+    let _ = ui.send(Message::Prompt(prompt::Message::Submit)).await;
+}
+
+#[tokio::test]
+async fn a_bare_commit_at_the_prompt_goes_to_the_commit_box() {
+    let mut ui = Ui::open().await;
+    let commits = ui.fixture.repo.git(&["rev-list", "--count", "HEAD"]);
+    ui.app.active_tab_mut().expect("tab").code_view = diff_view::Role::Commit;
+
+    at_prompt(&mut ui, "commit").await;
+    let tab = ui.app.active_tab().expect("tab");
+    assert_eq!(tab.code_view, diff_view::Role::Local);
+    assert!(tab.commit.is_empty());
+    assert!(ui.flash().contains("commit box"), "{}", ui.flash());
+    // Nothing ran: git would have failed for want of an editor.
+    assert_eq!(
+        ui.fixture.repo.git(&["rev-list", "--count", "HEAD"]),
+        commits
+    );
+
+    // `--amend` brings in the last commit's message to edit.
+    at_prompt(&mut ui, "commit --amend").await;
+    let subject = ui.fixture.repo.git(&["log", "-1", "--format=%B"]);
+    let tab = ui.app.active_tab().expect("tab");
+    assert!(tab.commit.holds(&subject), "{subject:?}");
+    assert!(ui.flash().contains("Amend"), "{}", ui.flash());
+
+    // With a message, the command runs as typed.
+    at_prompt(&mut ui, "commit -m typed").await;
+    assert_eq!(
+        ui.fixture.repo.git(&["log", "-1", "--format=%s"]).trim(),
+        "typed"
+    );
+}
+
 /// The full path of the git the tests run, found on gf's `PATH`.
 fn installed_git() -> PathBuf {
     std::env::split_paths(gf_core::tool_path::tool_path())

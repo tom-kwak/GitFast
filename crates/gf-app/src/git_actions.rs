@@ -74,12 +74,41 @@ pub fn humanish_name(url: &str) -> Option<String> {
     (!name.is_empty()).then(|| name.to_owned())
 }
 
+/// A prompt `commit` that would wait for a message in an editor, which
+/// gf has not got: `Some(amend)` sends it to the commit box instead.
+/// Only plain `commit` and `commit --amend` (with `-v`); any other flag
+/// changes what is committed, so the command runs as typed.
+pub fn commit_in_box(args: &[String]) -> Option<bool> {
+    let (first, rest) = args.split_first()?;
+    if first != "commit" {
+        return None;
+    }
+    let mut amend = false;
+    for arg in rest {
+        match arg.as_str() {
+            "--amend" => amend = true,
+            "-v" | "--verbose" => {}
+            _ => return None,
+        }
+    }
+    Some(amend)
+}
+
 /// A next-step suggestion for common failures, shown under the error.
 pub fn hint_for_error(args: &[String], error: &str) -> Option<&'static str> {
     if error.contains("problem with the editor") || error.contains("Terminal is dumb") {
-        return Some(
-            "gf can't open an interactive editor yet — pass the message inline, e.g. commit -m \"message\"",
-        );
+        let hint = match args.first().map(String::as_str) {
+            Some("rebase") => {
+                "gf can't open an editor for the todo list — right-click the base commit in the history → rebase -i from here"
+            }
+            Some("commit") => {
+                "gf can't open an editor for this — type `commit` alone to use the commit box, or pass -m \"message\""
+            }
+            _ => {
+                "gf can't open an interactive editor yet — pass the message inline (-m \"message\")"
+            }
+        };
+        return Some(hint);
     }
     if error.contains("not a git repository") {
         return Some("open a repository first (⌘O), or create one with `init` / `clone <url>`");
@@ -431,7 +460,11 @@ const RULES: &[Rule] = &[
         &["problem with the editor", "terminal is dumb"],
         "No editor available",
         "git tried to open an interactive editor, which gf cannot show.",
-        &["Pass the message inline, e.g. `commit -m \"message\"`."],
+        &[
+            "Pass the message inline, e.g. `commit -m \"message\"`.",
+            "Type `commit` alone to write the message in the commit box.",
+            "For `rebase -i`, right-click the base commit in the history → rebase -i from here.",
+        ],
     ),
     rule(
         &["is not a git command"],
@@ -740,6 +773,26 @@ mod tests {
             hint_for_error(&args(&["push"]), "! [rejected] main -> main (fetch first)").is_some()
         );
         assert!(hint_for_error(&args(&["status"]), "all good").is_none());
+        let editor = "error: There was a problem with the editor 'false'";
+        let rebase = hint_for_error(&args(&["rebase", "-i", "HEAD~3"]), editor);
+        assert!(rebase.is_some_and(|h| h.contains("rebase -i from here")));
+    }
+
+    #[test]
+    fn only_a_plain_commit_goes_to_the_commit_box() {
+        assert_eq!(commit_in_box(&args(&["commit"])), Some(false));
+        assert_eq!(
+            commit_in_box(&args(&["commit", "-v", "--amend"])),
+            Some(true)
+        );
+        // A message, or a flag that changes what is committed, runs as typed.
+        assert_eq!(commit_in_box(&args(&["commit", "-m", "x"])), None);
+        assert_eq!(commit_in_box(&args(&["commit", "-a"])), None);
+        assert_eq!(
+            commit_in_box(&args(&["commit", "--amend", "--no-edit"])),
+            None
+        );
+        assert_eq!(commit_in_box(&args(&["status"])), None);
     }
 
     #[test]

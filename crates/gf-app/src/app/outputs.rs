@@ -445,6 +445,37 @@ impl App {
         }
     }
 
+    /// `commit` (or `commit --amend`) typed at the prompt with no message:
+    /// git would wait for an editor gf has not got, so the message is
+    /// written in the commit box. The working tree opens with the summary
+    /// focused; `amend` brings the last message in unless something is
+    /// typed there already.
+    pub(super) fn commit_from_prompt(&mut self, amend: bool) -> Task<Message> {
+        let Some(tab) = self.active_tab_mut() else {
+            return Task::none();
+        };
+        tab.code_view = diff_view::Role::Local;
+        let recall = amend && tab.commit.is_empty();
+        let staged = tab.snapshot.as_ref().map_or(0, |s| s.staged_count());
+        let note = if amend {
+            "edit the message in the commit box, then Amend".to_owned()
+        } else if staged == 0 {
+            "stage files first (Space), then write the message — ⌘↩ commits".to_owned()
+        } else {
+            format!("write the message in the commit box — ⌘↩ commits {staged} staged")
+        };
+        self.flash(NoteKind::Info, note);
+        let focus = operation::focus(commit_box::SUMMARY_ID);
+        if recall {
+            Task::batch([
+                focus,
+                self.update(Message::Commit(commit_box::Message::RecallLast)),
+            ])
+        } else {
+            focus
+        }
+    }
+
     pub(super) fn on_commit(&mut self, out: commit_box::Output) -> Task<Message> {
         match out {
             commit_box::Output::Commit {
@@ -1408,7 +1439,10 @@ impl App {
                     }
                 }
             }
-            PromptCommand::Git(args) => self.run_git(args),
+            PromptCommand::Git(args) => match crate::git_actions::commit_in_box(&args) {
+                Some(amend) if self.active_tab().is_some() => self.commit_from_prompt(amend),
+                _ => self.run_git(args),
+            },
             PromptCommand::Open(None) => self.open_picker(),
             PromptCommand::Open(Some(path)) => self.update(Message::Open(path)),
             PromptCommand::CloseTab => self.close_tab(self.active),
