@@ -60,7 +60,7 @@ fn git_missing_banner<'a>(t: &'a Tokens) -> Element<'a, Message> {
             widgets::text_button(t, "Download Git", None, Some(Message::GetGit)),
             dim(
                 t,
-                "then restart gf — or set git.executable in settings (⌘,) to git's full path"
+                "then restart gf — or give git's full path in Settings (⌘,) → TOOLS"
             ),
         ]
         .spacing(12)

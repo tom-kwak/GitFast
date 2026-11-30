@@ -92,6 +92,23 @@ pub fn git_available() -> bool {
         .is_ok_and(|out| out.status.success())
 }
 
+/// What `program --version` prints (`git version 2.47.0`), or `None` when
+/// it does not start or fails: checks a git executable before gf is told
+/// to use it. Blocking.
+pub fn git_version_of(program: &Path) -> Option<String> {
+    let mut cmd = std::process::Command::new(program);
+    cmd.env("PATH", tool_path());
+    hide_console(&mut cmd);
+    let out = cmd
+        .arg("--version")
+        .stdin(std::process::Stdio::null())
+        .output()
+        .ok()
+        .filter(|out| out.status.success())?;
+    let version = String::from_utf8_lossy(&out.stdout).trim().to_owned();
+    (!version.is_empty()).then_some(version)
+}
+
 fn with_extra(path: Option<OsString>, extra: &[PathBuf]) -> OsString {
     let mut dirs: Vec<PathBuf> = path
         .as_deref()
@@ -125,6 +142,13 @@ fn same_dir(a: &Path, b: &Path) -> bool {
 #[cfg(test)]
 mod tests {
     use super::*;
+
+    #[test]
+    fn git_version_names_a_working_git_only() {
+        let version = git_version_of(Path::new("git")).expect("tests need git");
+        assert!(version.starts_with("git version"), "{version}");
+        assert_eq!(git_version_of(Path::new("/no/such/git")), None);
+    }
 
     #[cfg(not(windows))]
     #[test]

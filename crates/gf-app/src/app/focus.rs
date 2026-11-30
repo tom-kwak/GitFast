@@ -28,6 +28,9 @@ pub struct KeyInput {
     pub shortcut: Option<Shortcut>,
     pub menu: Option<context_menu::Key>,
     pub nav: Option<Nav>,
+    /// ⌘ and a key: the movable shortcuts are looked up by it (see
+    /// [`crate::keymap`]), and Settings → KEYS takes it as a new key.
+    pub chord: Option<crate::keymap::Chord>,
 }
 
 /// Shortcuts that only make sense inside the prompt.

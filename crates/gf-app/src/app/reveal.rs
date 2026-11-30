@@ -342,6 +342,7 @@ mod tests {
                 shortcut: None,
                 nav: Some(Nav::plain(key)),
                 menu: None,
+                chord: None,
             })
         };
         let search = |message| Message::History(history::Message::Search(message));

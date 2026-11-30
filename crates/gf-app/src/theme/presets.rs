@@ -1,11 +1,28 @@
 //! Built-in color schemes. Add a scheme by adding a function and registering it in
-//! [`PRESET_NAMES`] and [`preset`]; names are what the settings file and `:theme <name>` use.
+//! [`CHOICES`] and [`preset`]; names are what the settings file and `:theme <name>` use.
 
 use iced::Color;
 
 use super::{Ansi, Tokens};
 
-pub const PRESET_NAMES: &[&str] = &["gf-dark", "gf-light", "dracula", "cd-dark", "cd-light"];
+/// The theme setting that follows the system's light or dark mode.
+pub const SYSTEM: &str = "system";
+
+/// What the theme setting can be: [`SYSTEM`], then each preset. Settings
+/// lists them in this order and `:theme` cycles through them.
+pub const CHOICES: &[&str] = &[
+    SYSTEM, "gf-dark", "gf-light", "dracula", "cd-dark", "cd-light",
+];
+
+/// The preset a theme setting draws with: [`SYSTEM`] is `gf-dark` or
+/// `gf-light` as the system is dark or light.
+pub fn resolve(name: &str, system_dark: bool) -> &str {
+    match name {
+        SYSTEM if system_dark => "gf-dark",
+        SYSTEM => "gf-light",
+        name => name,
+    }
+}
 
 const DEFAULT_FONT_SIZE: f32 = 13.0;
 
@@ -162,6 +179,9 @@ fn claude_light() -> Tokens {
 mod tests {
     use super::*;
 
+    /// Every preset (the choices after `system`).
+    const PRESET_NAMES: &[&str] = &["gf-dark", "gf-light", "dracula", "cd-dark", "cd-light"];
+
     #[test]
     fn every_listed_preset_resolves_to_itself() {
         for name in PRESET_NAMES {
@@ -170,6 +190,14 @@ mod tests {
         assert_eq!(preset("claude-dark").name, "cd-dark");
         assert_eq!(preset("claude-light").name, "cd-light");
         assert_eq!(preset("nope").name, "gf-dark");
+    }
+
+    #[test]
+    fn system_draws_the_gf_theme_of_the_system_mode() {
+        assert_eq!(resolve(SYSTEM, true), "gf-dark");
+        assert_eq!(resolve(SYSTEM, false), "gf-light");
+        assert_eq!(resolve("dracula", false), "dracula");
+        assert_eq!(&CHOICES[1..], PRESET_NAMES);
     }
 
     #[test]

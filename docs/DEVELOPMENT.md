@@ -69,6 +69,7 @@ src/
 ├─ nav.rs            키보드 패널 이동(Pane, Nav, step/reveal)
 ├─ repo_tab.rs       저장소 탭별 상태(RepoTab, Snapshot)
 ├─ paged.rs          페이지 단위로 늘어나는 공유 목록(Paged: 히스토리 커밋·그래프 행)
+├─ keymap.rs         옮길 수 있는 전역 ⌘ 단축키(Settings → KEYS): 키 조합 해석, 예약 키, 바뀐 키로 단축키 문구 다시 쓰기(`relabel`, `platform::keys::local`이 부름)
 ├─ undo.rs           undo/redo 기록(Step, History — git dir의 gf/undo.json에 저장)
 ├─ git_actions.rs    git 실행 헬퍼
 ├─ badges.rs         커밋별 브랜치·태그 배지(로드할 때 한 번 계산)
@@ -83,16 +84,18 @@ src/
 │  ├─ advanced.rs    merge/rebase/cherry-pick/bisect
 │  ├─ undoing.rs     ⌘Z/⌘⇧Z: 가드 확인 → (확인창) → 복원, undo 목록
 │  ├─ dialogs.rs     공통 확인 다이얼로그(Confirm, Purpose)
+│  ├─ drag.rs        브랜치(refs 패널)·커밋(히스토리)을 체크아웃한 브랜치에 끌어 놓기: 끄는 동안만 마우스를 구독하고(`drag_event`), 놓으면 merge·rebase·cherry-pick 메뉴(각각 기존 확인을 거침)
 │  ├─ focus.rs       키 라우팅(메뉴→다이얼로그→입력창→패널), 패널 테두리
 │  ├─ worktree_ops.rs  worktrees 패널의 Output 처리(열기, 제거, merge into base, update from base …)
 │  ├─ branch_delete.rs 여러 ref를 골라 한 번에 삭제
 │  ├─ reveal.rs      blame 등에서 커밋을 히스토리에서 찾아 선택·스크롤
 │  ├─ settings.rs    설정 화면(섹션별) → 공유 설정, 서버별 HTTPS 계정(ACCOUNTS: 사용자별 토큰 보관 상태·새로 확인)과 인증 실패 시 로그인 후 재실행
+│  ├─ identity.rs    커밋할 이름·이메일: 탭을 열 때(없으면 창에 돌아올 때도) 확인하고, 없으면 커밋 박스가 경고와 [ Set name & email ](`git config --global`)을 보여 줌
 │  ├─ clone.rs       open 창의 URL clone(`repos.clone_root` 또는 `~/gf-workspace` 아래에 경로 제안 → 백그라운드 clone → 탭으로 열기)
 │  ├─ ui_sweep.rs    헤드리스 앱 드라이버(`Ui`)와 UI 스윕(§1, §8)
 │  └─ regression_tests.rs, keyboard_tests.rs   실제 App으로 돌리는 회귀 테스트
 ├─ features/<name>/mod.rs   피처 하나 = 폴더 하나
-├─ widgets/          재사용 위젯(virtual_list, pointer, reorder(끌어서 순서 바꾸기), graph_canvas, format …)
+├─ widgets/          재사용 위젯(virtual_list, pointer, reorder(끌어서 순서 바꾸기), drag(끌기 시작만 알리는 행 래퍼), graph_canvas, format …)
 ├─ theme/            색·폰트 토큰(Tokens), 스타일 함수(style.rs), 프리셋
 └─ highlight/        syntect 구문 강조
 ```
@@ -191,6 +194,7 @@ mod tests { /* update/nav 단위 테스트 */ }
 4. **빈 상태는 안내로** 채웁니다: `widgets::empty_hint(t, "무엇을 하면 채워지는지")`.
 5. **단축키는 발견 가능하게** 합니다. 툴팁(`widgets::tip`)과 `:help`(`app/outputs.rs`의 help 줄)에 적습니다.
    - 문구에는 **mac 글리프로** 씁니다(`⌘⇧Z`, `⌃⇥`, `⏎`). 화면에 그릴 때 `widgets::mono`/`dim`이 `platform::keys::local`을 거쳐 macOS 밖에서는 `Ctrl+Shift+Z`로 바꿉니다. `text()`를 직접 부르지 말고 이 헬퍼를 씁니다.
+   - 문구의 단축키는 **기본 키로** 씁니다. 사용자가 Settings → KEYS에서 옮긴 단축키는 같은 헬퍼가 새 키로 바꿔 그립니다(`keymap::relabel`). 새 전역 ⌘ 단축키는 `keymap::ACTIONS`(옮길 수 있음) 또는 `keymap::reserved`(고정)에 넣습니다. 고정 단축키는 `app/mod.rs`의 `shortcut()`이, 옮길 수 있는 단축키는 `App::on_key_press`가 키맵으로 찾습니다.
 6. **툴바에는 git 주요 명령만** 두고 refresh는 맨 오른쪽에 둡니다. 패널 토글은 그 패널 안에 둡니다.
 7. **삭제·변경은 공통 확인 다이얼로그를 거칩니다.**
    - `App::confirm(Confirm::delete(..) | Confirm::change(key, ..))`를 쓰고, 실행할 작업은 `dialogs::Purpose`에 variant로 추가합니다.

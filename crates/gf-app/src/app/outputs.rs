@@ -445,6 +445,37 @@ impl App {
         }
     }
 
+    /// `commit` (or `commit --amend`) typed at the prompt with no message:
+    /// git would wait for an editor gf has not got, so the message is
+    /// written in the commit box. The working tree opens with the summary
+    /// focused; `amend` brings the last message in unless something is
+    /// typed there already.
+    pub(super) fn commit_from_prompt(&mut self, amend: bool) -> Task<Message> {
+        let Some(tab) = self.active_tab_mut() else {
+            return Task::none();
+        };
+        tab.code_view = diff_view::Role::Local;
+        let recall = amend && tab.commit.is_empty();
+        let staged = tab.snapshot.as_ref().map_or(0, |s| s.staged_count());
+        let note = if amend {
+            "edit the message in the commit box, then Amend".to_owned()
+        } else if staged == 0 {
+            "stage files first (Space), then write the message — ⌘↩ commits".to_owned()
+        } else {
+            format!("write the message in the commit box — ⌘↩ commits {staged} staged")
+        };
+        self.flash(NoteKind::Info, note);
+        let focus = operation::focus(commit_box::SUMMARY_ID);
+        if recall {
+            Task::batch([
+                focus,
+                self.update(Message::Commit(commit_box::Message::RecallLast)),
+            ])
+        } else {
+            focus
+        }
+    }
+
     pub(super) fn on_commit(&mut self, out: commit_box::Output) -> Task<Message> {
         match out {
             commit_box::Output::Commit {
@@ -489,6 +520,7 @@ impl App {
                     },
                 )
             }
+            commit_box::Output::SetIdentity => self.identity_dialog(),
             commit_box::Output::LoadHeadMessage => {
                 let Some(tab) = self.active_tab() else {
                     return Task::none();
@@ -506,6 +538,10 @@ impl App {
     pub(super) fn on_history(&mut self, out: history::Output) -> Task<Message> {
         match out {
             history::Output::Collapse => self.on_shortcut(Shortcut::ToggleHistory),
+            history::Output::Drag(oid) => {
+                self.start_drag(super::drag::Dragged::Commit(oid));
+                Task::none()
+            }
             history::Output::ShowCommit(oid) => self.show_history_commit(oid),
             history::Output::ToggleAllBranches => {
                 let Some(tab) = self.active_tab_mut() else {
@@ -744,6 +780,14 @@ impl App {
             sidebar::Output::Compare(branch) => self.show_compare(&branch),
             sidebar::Output::NewWorktree(branch) => self.new_worktree_dialog(Some(branch)),
             sidebar::Output::Collapse => self.on_shortcut(Shortcut::ToggleRefs),
+            sidebar::Output::Drag(branch) => {
+                self.start_drag(super::drag::Dragged::Branch(branch));
+                Task::none()
+            }
+            sidebar::Output::DropHover(over) => {
+                self.drop_hover(over);
+                Task::none()
+            }
             sidebar::Output::StashDrop(i) => self.confirm(
                 Confirm::delete(
                     "Drop stash",
@@ -1408,7 +1452,10 @@ impl App {
                     }
                 }
             }
-            PromptCommand::Git(args) => self.run_git(args),
+            PromptCommand::Git(args) => match crate::git_actions::commit_in_box(&args) {
+                Some(amend) if self.active_tab().is_some() => self.commit_from_prompt(amend),
+                _ => self.run_git(args),
+            },
             PromptCommand::Open(None) => self.open_picker(),
             PromptCommand::Open(Some(path)) => self.update(Message::Open(path)),
             PromptCommand::CloseTab => self.close_tab(self.active),
@@ -1425,14 +1472,11 @@ impl App {
             PromptCommand::Settings => self.toggle_settings(),
             PromptCommand::Theme(name) => {
                 match name {
-                    Some(n) if theme::PRESET_NAMES.contains(&n.as_str()) => self.set_theme(&n),
+                    Some(n) if theme::CHOICES.contains(&n.as_str()) => self.set_theme(&n),
                     Some(n) => {
                         self.flash(
                             NoteKind::Error,
-                            format!(
-                                "unknown theme {n} — try: {}",
-                                theme::PRESET_NAMES.join(", ")
-                            ),
+                            format!("unknown theme {n} — try: {}", theme::CHOICES.join(", ")),
                         );
                     }
                     None => self.cycle_theme(false),

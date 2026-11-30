@@ -20,8 +20,10 @@ mod advanced;
 mod branch_delete;
 mod clone;
 mod dialogs;
+mod drag;
 mod focus;
 mod history_search;
+mod identity;
 #[cfg(test)]
 mod keyboard_tests;
 /// Memory benchmark, kept with its instructions in `tools/mem-bench/`.
@@ -282,6 +284,23 @@ pub enum Message {
     Restored(Vec<Repository>, Option<usize>),
     /// Whether git starts (checked once at boot, off the UI thread).
     GitChecked(bool),
+    /// A git program typed in Settings → TOOLS was tried: (program, as
+    /// typed, its `--version` when it ran).
+    GitProgramChecked(PathBuf, String, Option<String>),
+    /// The system's light or dark mode, at start and whenever it changes.
+    SystemTheme(iced::theme::Mode),
+    /// While dragging: the mouse moved here (window coordinates).
+    DragMoved(iced::Point),
+    /// While dragging: the mouse button was let go.
+    DragReleased,
+    /// While dragging: Esc, or the window lost focus.
+    DragCancelled,
+    /// Picked from the menu a drop on the checked-out branch opened.
+    Dropped(drag::Dropped),
+    /// Who git commits as in a tab's repository.
+    IdentityChecked(RepoId, gf_git::ops::identity::Identity),
+    /// git's global name and email were set (the name), or not (why).
+    IdentitySet(Result<String, String>),
     PickFolder,
     Picked(Option<PathBuf>),
     Loaded(RepoId, Result<Arc<Snapshot>, String>),
@@ -455,6 +474,8 @@ pub struct App {
     paths: AppPaths,
     settings: Settings,
     tokens: Tokens,
+    /// Where the movable shortcuts are (Settings → KEYS).
+    keymap: crate::keymap::Keymap,
     /// List width when the divider drag started (see `ResizeList`).
     list_drag_start: Option<f32>,
     /// Refs panel width when the divider drag started (see `ResizeRefs`).
@@ -487,6 +508,8 @@ pub struct App {
     undo_list: Option<crate::features::undo_list::State>,
     /// Open action menu (right-click / `actions ▾`).
     menu: Option<context_menu::State<Message>>,
+    /// A branch or commit being dragged onto the checked-out branch.
+    drag: Option<drag::Drag>,
     /// Where the mouse was last pressed: menus open there.
     pointer: crate::widgets::pointer::Pointer,
     /// Interactive rebase plan being edited (modal).
@@ -506,6 +529,9 @@ pub struct App {
     drop_hover: bool,
     /// `git --version` failed at startup: the welcome screen says how to get git.
     git_missing: bool,
+    /// The system is in dark mode (what the `system` theme follows);
+    /// dark until it says otherwise.
+    system_dark: bool,
     /// While ⌘ is held, characters a text field inserts are shortcut keys,
     /// not typing (see `Message::Prompt`).
     /// Currently held modifiers.
@@ -542,8 +568,10 @@ impl App {
             gf_core::set_git_program(git);
             runner = runner.with_git_path(git);
         }
-        let tokens =
-            theme::preset(&settings.appearance.theme).with_font_size(settings.appearance.font_size);
+        let tokens = theme::preset(theme::resolve(&settings.appearance.theme, true))
+            .with_font_size(settings.appearance.font_size);
+        let (keymap, key_notes) = crate::keymap::Keymap::from_settings(&settings.keys);
+        crate::keymap::install(&keymap);
 
         // Restore tabs from last session, in their original order.
         let to_restore = settings.repos.open.clone();
@@ -578,10 +606,11 @@ impl App {
             )
         };
 
-        let app = Self {
+        let mut app = Self {
             paths,
             settings,
             tokens,
+            keymap,
             list_drag_start: None,
             refs_drag_start: None,
             history_drag_start: None,
@@ -614,6 +643,8 @@ impl App {
             tick: 0,
             drop_hover: false,
             git_missing: false,
+            system_dark: true,
+            drag: None,
             modifiers: keyboard::Modifiers::empty(),
             window_focused: true,
             window_height: crate::platform::INITIAL_WINDOW_HEIGHT,
@@ -638,7 +669,15 @@ impl App {
             },
             Message::GitChecked,
         );
-        (app, Task::batch([restore, focus, git_check]))
+        if !key_notes.is_empty() {
+            app.log.note(
+                NoteKind::Error,
+                "some shortcuts in settings.toml were not used",
+                key_notes,
+            );
+        }
+        let system_theme = iced::system::theme().map(Message::SystemTheme);
+        (app, Task::batch([restore, focus, git_check, system_theme]))
     }
 
     pub fn title(&self) -> String {
@@ -910,7 +949,14 @@ impl App {
                 // Catch up with what the other trees did meanwhile.
                 let id = self.active_tab().map(|t| t.repo.id()).filter(|_| focused);
                 let poll = id.map_or_else(Task::none, |id| self.request_worktrees(id));
-                Task::batch([task, poll])
+                // Set in a terminal meanwhile? Read it again.
+                let identity = id
+                    .filter(|_| {
+                        self.active_tab()
+                            .is_some_and(|t| t.commit.identity_missing())
+                    })
+                    .map_or_else(Task::none, |id| self.check_identity(id));
+                Task::batch([task, poll, identity])
             }
             Message::Worktrees(m) => {
                 if matches!(
@@ -1149,7 +1195,7 @@ impl App {
             ),
             Message::Core(_) => Task::none(),
             Message::Key(k) => self.on_shortcut(k),
-            Message::KeyInput(k) => self.on_key_input(k),
+            Message::KeyInput(k) => self.on_key_press(k),
             Message::FocusPane(pane) => {
                 self.focus_pane(pane);
                 Task::none()
@@ -1221,6 +1267,28 @@ impl App {
                 }
                 Task::none()
             }
+            Message::GitProgramChecked(program, typed, version) => {
+                self.git_program_checked(program, typed, version)
+            }
+            Message::SystemTheme(mode) => {
+                self.system_theme(mode);
+                Task::none()
+            }
+            Message::IdentityChecked(id, identity) => {
+                self.identity_checked(id, identity);
+                Task::none()
+            }
+            Message::IdentitySet(result) => self.identity_set(result),
+            Message::DragMoved(at) => {
+                self.drag_moved(at);
+                Task::none()
+            }
+            Message::DragReleased => self.drag_released(),
+            Message::DragCancelled => {
+                self.cancel_drag();
+                Task::none()
+            }
+            Message::Dropped(dropped) => self.on_dropped(dropped),
             Message::Restored(repos, active) => {
                 let tasks: Vec<_> = repos.into_iter().map(|r| self.add_tab(r)).collect();
                 if let Some(a) = active.filter(|a| *a < self.tabs.len()) {
@@ -1658,7 +1726,8 @@ impl App {
             format!("opened {}", widgets::format::tilde(&cwd)),
         );
         self.focus_pane(Pane::History);
-        pin
+        let id = self.tabs[self.active].repo.id();
+        Task::batch([pin, self.check_identity(id)])
     }
 
     /// A pending repository open can switch tabs even while a modal is visible.
@@ -2521,7 +2590,11 @@ impl App {
                     .map(Message::Core)
             }),
             event::listen_with(global_event),
+            iced::system::theme_changes().map(Message::SystemTheme),
         ];
+        if self.drag.is_some() {
+            subs.push(event::listen_with(drag::drag_event));
+        }
         // The open window shakes when it refuses a path: redraw each frame.
         if self
             .picker
@@ -2841,9 +2914,13 @@ fn global_event(event: iced::Event, status: event::Status, _id: window::Id) -> O
                 shortcut: shortcut(&key, modifiers, physical_key, status),
                 menu: menu_key(&key, modifiers, physical_key),
                 nav: nav_key(&key, modifiers, physical_key),
+                chord: crate::keymap::Chord::of_press(&key, modifiers, physical_key),
             };
-            (input.shortcut.is_some() || input.menu.is_some() || input.nav.is_some())
-                .then_some(Message::KeyInput(input))
+            (input.shortcut.is_some()
+                || input.menu.is_some()
+                || input.nav.is_some()
+                || input.chord.is_some())
+            .then_some(Message::KeyInput(input))
         }
         iced::Event::InputMethod(iced::advanced::input_method::Event::Preedit(text, _)) => {
             Some(Message::History(history::Message::Search(
@@ -2944,9 +3021,6 @@ fn shortcut(
         });
     }
     if modifiers.command() {
-        if physical == Physical::Code(Code::Comma) && !modifiers.shift() && !modifiers.alt() {
-            return Some(Shortcut::Settings);
-        }
         // ⌘⌥⇧[ / ⌘⌥⇧]: move the tab (⌥ makes macOS type “ / ’, so by key).
         if modifiers.shift() && modifiers.alt() {
             match physical {
@@ -2972,22 +3046,11 @@ fn shortcut(
             // Only when no text widget used them for its own text.
             'c' if !edit => Shortcut::Copy,
             'a' if !edit => Shortcut::SelectAll,
-            'f' if !modifiers.shift() && !modifiers.alt() => Shortcut::FindInFile,
             'g' | 'G' if !modifiers.alt() => Shortcut::FindMatch {
                 back: modifiers.shift(),
             },
-            'o' => Shortcut::Open,
             'z' | 'Z' if modifiers.shift() => Shortcut::Redo,
             'z' => Shortcut::Undo,
-            'p' => Shortcut::TabList,
-            'w' => Shortcut::CloseTab,
-            'r' => Shortcut::Refresh,
-            'l' => Shortcut::FocusPrompt,
-            'j' => Shortcut::ToggleLog,
-            'h' | 'H' if modifiers.shift() && !modifiers.alt() => Shortcut::ToggleHistory,
-            'b' | 'B' if modifiers.shift() && !modifiers.alt() => Shortcut::RefsMode,
-            'b' => Shortcut::ToggleRefs,
-            'e' => Shortcut::ToggleLocal,
             // ⌘⇧[ / ⌘⇧]: previous / next repository tab (Safari, Terminal).
             '[' | '{' if modifiers.shift() => Shortcut::PrevTab,
             ']' | '}' if modifiers.shift() => Shortcut::NextTab,
@@ -3073,7 +3136,14 @@ mod tests {
         modifiers: keyboard::Modifiers,
         status: event::Status,
     ) -> Option<Shortcut> {
-        shortcut(&key, modifiers, Physical::Code(code), status)
+        // As `on_key_press` does with the default keys.
+        let physical = Physical::Code(code);
+        shortcut(&key, modifiers, physical, status).or_else(|| {
+            let chord = crate::keymap::Chord::of_press(&key, modifiers, physical)?;
+            crate::keymap::Keymap::default()
+                .action(chord)
+                .map(crate::keymap::Action::shortcut)
+        })
     }
 
     #[test]

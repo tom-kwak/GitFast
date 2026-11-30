@@ -15,7 +15,7 @@ pub enum PromptCommand {
     SelectTab(usize),
     Refresh,
     Settings,
-    /// `:theme [name]` — no name cycles through presets.
+    /// `:theme [name]` — no name cycles through the choices (`system`, presets).
     Theme(Option<String>),
     ToggleLog,
     ToggleRefs,
@@ -72,7 +72,7 @@ pub const BUILTINS: &[(&str, &str)] = &[
     ),
     (
         ":theme",
-        ":theme [gf-dark|gf-light|dracula|cd-dark|cd-light]",
+        ":theme [system|gf-dark|gf-light|dracula|cd-dark|cd-light]",
     ),
     (":log", "show/hide the command log                    ⌘J"),
     (":refs", "show/hide the refs sidebar                   ⌘B"),

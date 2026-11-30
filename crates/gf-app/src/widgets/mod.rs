@@ -1,6 +1,7 @@
 //! Reusable terminal-style building blocks. Features compose these instead
 //! of styling raw iced widgets, so the look stays consistent.
 
+pub mod drag;
 pub mod dropdown;
 pub mod file_search;
 pub mod file_tree;
@@ -33,6 +34,13 @@ pub fn mono<'a>(t: &Tokens, s: impl text::IntoFragment<'a>) -> Text<'a> {
 /// Monospace text in a color.
 pub fn colored<'a>(t: &Tokens, s: impl text::IntoFragment<'a>, color: Color) -> Text<'a> {
     mono(t, s).color(color)
+}
+
+/// [`dim`], naming shortcuts as written even where the user moved them.
+pub fn dim_as_is<'a>(t: &Tokens, s: impl text::IntoFragment<'a>) -> Text<'a> {
+    text(crate::platform::keys::as_is(s.into_fragment()))
+        .size(t.small())
+        .color(t.dim)
 }
 
 /// Secondary (dim) text.

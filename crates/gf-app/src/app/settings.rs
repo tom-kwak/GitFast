@@ -34,6 +34,7 @@ impl App {
             return Task::none();
         }
         self.settings_open = !self.settings_open;
+        self.settings_page.capturing = None;
         if self.settings_open {
             self.tab_list = None;
             self.undo_list = None;
@@ -58,6 +59,7 @@ impl App {
                 git: gf_core::git_program().display().to_string(),
                 git_missing: self.git_missing,
                 offer_helper: crate::platform::CREDENTIAL_HELPER,
+                keymap: &self.keymap,
             },
         )
     }
@@ -345,6 +347,7 @@ impl App {
                 self.refresh_settings_page(false)
             }
             M::UseHelper(helper) => self.helper_dialog(helper, None),
+            M::EditGit => self.tool_dialog(Tool::Git),
             M::EditEditor => self.tool_dialog(Tool::Editor),
             M::EditCloneRoot => self.tool_dialog(Tool::CloneRoot),
             M::EditWorktreeRoot => self.tool_dialog(Tool::WorktreeRoot),
@@ -360,6 +363,27 @@ impl App {
                         "new worktrees no longer get .worktreeinclude files"
                     },
                 );
+                Task::none()
+            }
+            M::ChangeKey(action) => {
+                self.settings_page.capturing = Some(action);
+                self.settings_page.capture_error = None;
+                Task::none()
+            }
+            M::CancelKey => {
+                self.settings_page.capturing = None;
+                Task::none()
+            }
+            M::ResetKey(action) => {
+                let result = self.keymap.reset(action);
+                self.keys_changed(action, result);
+                Task::none()
+            }
+            M::ResetAllKeys => {
+                self.keymap = crate::keymap::Keymap::default();
+                self.settings_page.capturing = None;
+                self.save_keys();
+                self.flash(NoteKind::Info, "every shortcut is on its default key");
                 Task::none()
             }
             M::AskAgain(i) => {
@@ -387,6 +411,61 @@ impl App {
         }
     }
 
+    /// A key press: Settings → KEYS takes it while waiting for one;
+    /// otherwise a ⌘ chord no fixed shortcut has runs the movable one on
+    /// it.
+    pub(super) fn on_key_press(&mut self, mut k: super::focus::KeyInput) -> Task<Message> {
+        if let Some(action) = self.settings_page.capturing
+            && self.settings_open
+            && self.dialog.is_none()
+        {
+            if k.shortcut == Some(super::Shortcut::Escape) {
+                self.settings_page.capturing = None;
+            } else if let Some(chord) = k.chord {
+                let result = self.keymap.set(action, chord);
+                self.keys_changed(action, result);
+            }
+            // Nothing else runs while waiting for the key.
+            return Task::none();
+        }
+        if k.shortcut.is_none()
+            && let Some(chord) = k.chord
+        {
+            k.shortcut = self
+                .keymap
+                .action(chord)
+                .map(crate::keymap::Action::shortcut);
+        }
+        self.on_key_input(k)
+    }
+
+    /// After moving `action` (or failing to): saved and shown, or the
+    /// reason under it.
+    fn keys_changed(&mut self, action: crate::keymap::Action, result: Result<(), String>) {
+        match result {
+            Ok(()) => {
+                self.settings_page.capturing = None;
+                self.settings_page.capture_error = None;
+                self.save_keys();
+                // Written with the default key, drawn with the new one.
+                self.flash(
+                    NoteKind::Info,
+                    format!("{}: {}", action.title(), action.default_chord().label()),
+                );
+            }
+            Err(e) if self.settings_page.capturing == Some(action) => {
+                self.settings_page.capture_error = Some(e);
+            }
+            Err(e) => self.flash(NoteKind::Error, e),
+        }
+    }
+
+    fn save_keys(&mut self) {
+        self.settings.keys = self.keymap.to_settings();
+        crate::keymap::install(&self.keymap);
+        self.save_settings();
+    }
+
     fn step_font_size(&mut self, step: i8) {
         let size = self
             .settings
@@ -398,18 +477,39 @@ impl App {
             *settings_view::FONT_SIZES.end(),
         );
         self.settings.appearance.font_size = size;
-        self.tokens = theme::preset(&self.settings.appearance.theme).with_font_size(size);
-        for tab in &mut self.tabs {
-            tab.terminal.restyle(&self.tokens);
-        }
+        self.retheme();
         self.flash(NoteKind::Info, format!("font size: {size} pt"));
         self.save_settings();
     }
 
     /// Asks for a TOOLS setting's new value.
     fn tool_dialog(&mut self, tool: Tool) -> Task<Message> {
+        self.tool_dialog_with(tool, None, None)
+    }
+
+    /// [`Self::tool_dialog`] holding `typed` instead of the saved value,
+    /// with `error` saying why it was not saved.
+    fn tool_dialog_with(
+        &mut self,
+        tool: Tool,
+        typed: Option<String>,
+        error: Option<String>,
+    ) -> Task<Message> {
         let wt = &self.settings.worktrees;
         let (title, body, label, value, placeholder) = match tool {
+            Tool::Git => (
+                "Git program",
+                "The git executable gf runs. Leave it empty to use git from PATH. \
+                 gf starts using a new one after a restart.",
+                "path",
+                self.settings
+                    .git
+                    .executable
+                    .as_deref()
+                    .map(crate::widgets::format::tilde)
+                    .unwrap_or_default(),
+                crate::platform::GIT_PATH_EXAMPLE,
+            ),
             Tool::Editor => (
                 "Editor for worktrees",
                 "The command that opens a folder in your editor; the folder is added last.",
@@ -440,8 +540,9 @@ impl App {
                 "~/worktrees",
             ),
         };
-        let dialog = Dialog::confirm(title, vec![body.into()], "Save", Purpose::SetTool(tool))
-            .field(label, value, placeholder);
+        let mut dialog = Dialog::confirm(title, vec![body.into()], "Save", Purpose::SetTool(tool))
+            .field(label, typed.unwrap_or(value), placeholder);
+        dialog.error = error;
         self.open_dialog(dialog)
     }
 
@@ -449,6 +550,28 @@ impl App {
         let value = value.trim();
         let wt = &mut self.settings.worktrees;
         let text = match tool {
+            Tool::Git if value.is_empty() => {
+                self.settings.git.executable = None;
+                "gf uses git from PATH after a restart".to_owned()
+            }
+            // Saved only once it is seen to run (`git_program_checked`).
+            Tool::Git => {
+                let program = crate::widgets::format::expand_tilde(value);
+                let typed = value.to_owned();
+                return Task::perform(
+                    async move {
+                        let check = program.clone();
+                        let version = tokio::task::spawn_blocking(move || {
+                            gf_core::tool_path::git_version_of(&check)
+                        })
+                        .await
+                        .ok()
+                        .flatten();
+                        (program, typed, version)
+                    },
+                    |(program, typed, version)| Message::GitProgramChecked(program, typed, version),
+                );
+            }
             Tool::Editor => {
                 wt.editor = value.to_owned();
                 format!("editor: {value}")
@@ -475,6 +598,31 @@ impl App {
         };
         self.save_settings();
         self.flash(NoteKind::Info, text);
+        Task::none()
+    }
+
+    /// A git program typed in Settings → TOOLS was tried: saved when it
+    /// ran (`version`), else asked for again with the reason.
+    pub(super) fn git_program_checked(
+        &mut self,
+        program: std::path::PathBuf,
+        typed: String,
+        version: Option<String>,
+    ) -> Task<Message> {
+        let shown = crate::widgets::format::tilde(&program);
+        let Some(version) = version else {
+            return self.tool_dialog_with(
+                Tool::Git,
+                Some(typed),
+                Some(format!("{shown} did not run as git (`--version` failed)")),
+            );
+        };
+        self.settings.git.executable = Some(program);
+        self.save_settings();
+        self.flash(
+            NoteKind::Info,
+            format!("{version} at {shown} — restart gf to use it"),
+        );
         Task::none()
     }
 
@@ -1023,21 +1171,46 @@ impl App {
     }
 
     pub(super) fn cycle_theme(&mut self, backwards: bool) {
-        let presets = theme::PRESET_NAMES;
-        let current = presets.iter().position(|name| *name == self.tokens.name);
-        let step = if backwards { presets.len() - 1 } else { 1 };
-        let next = current.map_or(0, |index| (index + step) % presets.len());
-        self.set_theme(presets[next]);
+        let choices = theme::CHOICES;
+        let current = choices
+            .iter()
+            .position(|name| *name == self.settings.appearance.theme);
+        let step = if backwards { choices.len() - 1 } else { 1 };
+        let next = current.map_or(0, |index| (index + step) % choices.len());
+        self.set_theme(choices[next]);
     }
 
     pub(super) fn set_theme(&mut self, name: &str) {
-        self.tokens = theme::preset(name).with_font_size(self.settings.appearance.font_size);
+        self.settings.appearance.theme = name.to_owned();
+        self.retheme();
+        let note = if name == theme::SYSTEM {
+            format!("theme: {name} ({} now)", self.tokens.name)
+        } else {
+            format!("theme: {name}")
+        };
+        self.flash(NoteKind::Info, note);
+        self.save_settings();
+    }
+
+    /// The system went light or dark: the `system` theme follows it.
+    pub(super) fn system_theme(&mut self, mode: iced::theme::Mode) {
+        let dark = mode != iced::theme::Mode::Light;
+        if dark != self.system_dark {
+            self.system_dark = dark;
+            if self.settings.appearance.theme == theme::SYSTEM {
+                self.retheme();
+            }
+        }
+    }
+
+    /// Draws with the theme and font size the settings hold.
+    fn retheme(&mut self) {
+        let appearance = &self.settings.appearance;
+        self.tokens = theme::preset(theme::resolve(&appearance.theme, self.system_dark))
+            .with_font_size(appearance.font_size);
         for tab in &mut self.tabs {
             tab.terminal.restyle(&self.tokens);
         }
-        self.settings.appearance.theme = name.to_owned();
-        self.flash(NoteKind::Info, format!("theme: {name}"));
-        self.save_settings();
     }
 }
 
@@ -1353,6 +1526,8 @@ pub enum LoginCheck {
 /// A TOOLS setting (Settings → TOOLS).
 #[derive(Debug, Clone, Copy, PartialEq, Eq)]
 pub enum Tool {
+    /// The git executable (`git.executable`).
+    Git,
     Editor,
     CloneRoot,
     WorktreeRoot,
@@ -1362,7 +1537,7 @@ pub enum Tool {
 pub(super) fn check_tool(tool: Tool, value: &str) -> Option<String> {
     match tool {
         Tool::Editor if value.trim().is_empty() => Some("an editor command is required".into()),
-        Tool::CloneRoot
+        Tool::CloneRoot | Tool::Git
             if !value.trim().is_empty()
                 && !crate::widgets::format::expand_tilde(value.trim()).is_absolute() =>
         {
