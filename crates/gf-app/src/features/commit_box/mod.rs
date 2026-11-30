@@ -2,7 +2,7 @@
 //! multi-line body for the details, plus Commit (⌘⏎) and Amend — each
 //! enabled only when it can run, the reason on its tooltip.
 
-use iced::widget::{column, row, space, text_editor, text_input};
+use iced::widget::{row, space, text_editor, text_input};
 use iced::{Element, Length};
 
 use crate::feature::{Cx, Feature, Update};
@@ -14,6 +14,9 @@ const SUMMARY_SOFT: usize = 50;
 /// Hard-ish limit most tools truncate at.
 const SUMMARY_HARD: usize = 72;
 
+/// Why committing waits while git has no name and email.
+const NO_IDENTITY: &str = "set the name and email git commits as first (Set name & email)";
+
 /// Widget ids, so Enter in the summary moves to the body.
 pub const SUMMARY_ID: &str = "gf-commit-summary";
 const BODY_ID: &str = "gf-commit-body";
@@ -23,6 +26,9 @@ pub struct State {
     summary: String,
     body: text_editor::Content,
     committing: bool,
+    /// git has no name and email to commit as (see
+    /// `gf_git::ops::identity`): say so, and offer to set them.
+    identity_missing: bool,
 }
 
 #[derive(Debug, Clone)]
@@ -39,6 +45,8 @@ pub enum Message {
     Submit {
         amend: bool,
     },
+    /// Set the name and email git commits as.
+    SetIdentity,
 }
 
 #[derive(Debug, Clone)]
@@ -47,6 +55,8 @@ pub enum Output {
     Commit { message: String, amend: bool },
     /// The app loads HEAD's message and calls [`State::set_last_message`].
     LoadHeadMessage,
+    /// Ask for the name and email git commits as.
+    SetIdentity,
 }
 
 /// What the commit box knows about the repository.
@@ -122,10 +132,21 @@ impl State {
         self.committing
     }
 
+    /// Whether git has a name and email to commit as.
+    pub fn set_identity_missing(&mut self, missing: bool) {
+        self.identity_missing = missing;
+    }
+
+    pub fn identity_missing(&self) -> bool {
+        self.identity_missing
+    }
+
     /// Why a new commit is not possible right now, if it is not.
     fn commit_blocked(&self, repo: Repo) -> Option<&'static str> {
         if self.committing {
             Some("committing…")
+        } else if self.identity_missing {
+            Some(NO_IDENTITY)
         } else if repo.staged == 0 {
             Some("nothing staged — check files to include them (Space)")
         } else if !self.has_message() {
@@ -140,6 +161,8 @@ impl State {
     fn amend_blocked(&self, repo: Repo) -> Option<&'static str> {
         if self.committing {
             Some("committing…")
+        } else if self.identity_missing {
+            Some(NO_IDENTITY)
         } else if !repo.has_head {
             Some("no commit to amend yet")
         } else if self.body_without_summary() {
@@ -176,6 +199,7 @@ impl Feature for State {
                 Update::none()
             }
             Message::RecallLast => Update::output(Output::LoadHeadMessage),
+            Message::SetIdentity => Update::output(Output::SetIdentity),
             Message::Submit { amend } => {
                 // The view disables the buttons, but ⌘⏎ can still arrive;
                 // git reports what is missing (e.g. nothing staged).
@@ -186,6 +210,10 @@ impl Feature for State {
                 };
                 if self.committing || blocked {
                     return Update::none();
+                }
+                // ⌘⏎ with no name and email: ask for them first.
+                if self.identity_missing {
+                    return Update::output(Output::SetIdentity);
                 }
                 self.committing = true;
                 Update::output(Output::Commit {
@@ -296,10 +324,24 @@ impl Feature for State {
         .spacing(4)
         .align_y(iced::Alignment::Center);
 
+        // Before the first commit fails for want of a name and email.
+        let identity = self.identity_missing.then(|| {
+            iced::widget::column![
+                colored(t, "⚠ git doesn't know who you are yet", t.warning()),
+                widgets::text_button(t, "Set name & email", None, Some(Message::SetIdentity)),
+            ]
+            .spacing(2)
+            .into()
+        });
         widgets::panel(
             t,
             "COMMIT".into(),
-            column![summary, body, buttons].spacing(4),
+            iced::widget::Column::new()
+                .extend(identity)
+                .push(summary)
+                .push(body)
+                .push(buttons)
+                .spacing(4),
         )
     }
 }
@@ -319,6 +361,16 @@ mod tests {
         staged: 1,
         has_head: true,
     };
+
+    #[test]
+    fn commit_and_amend_wait_for_a_name_and_email() {
+        let mut state = typed("msg");
+        state.set_identity_missing(true);
+        assert_eq!(state.commit_blocked(REPO), Some(NO_IDENTITY));
+        assert_eq!(state.amend_blocked(REPO), Some(NO_IDENTITY));
+        state.set_identity_missing(false);
+        assert_eq!(state.commit_blocked(REPO), None);
+    }
 
     #[test]
     fn commit_needs_staged_changes_and_a_summary() {

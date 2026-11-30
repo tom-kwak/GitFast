@@ -921,6 +921,9 @@ pub struct RepoTab {
     /// matching diff (commit changes / local changes).
     pub code_view: diff_view::Role,
     pub commit: commit_box::State,
+    /// Who git commits as here; `None` until read (at open, see
+    /// `App::check_identity`).
+    pub identity: Option<gf_git::ops::identity::Identity>,
     pub stage_update: Option<StageUpdate>,
     /// Blame shown instead of the commit changes while open.
     pub blame_request: u64,
@@ -990,6 +993,7 @@ impl RepoTab {
             graph_checked: false,
             remote_tags_listed: std::collections::HashSet::new(),
             commit: commit_box::State::default(),
+            identity: None,
             stage_update: None,
         }
     }

@@ -5636,6 +5636,71 @@ async fn the_service_s_api_checks_the_token_and_names_its_user() {
 }
 
 #[tokio::test]
+async fn without_a_name_and_email_the_commit_box_asks_for_them() {
+    let mut ui = Ui::welcome().await;
+    // git as on a new machine: no identity in the environment or config.
+    let home = tempfile::tempdir().expect("home");
+    let config = home.path().join("gitconfig");
+    std::fs::write(&config, "").expect("gitconfig");
+    let env: Vec<_> = ui
+        .fixture
+        .repo
+        .env()
+        .into_iter()
+        .filter(|(k, _)| !k.starts_with("GIT_AUTHOR_") && !k.starts_with("GIT_COMMITTER_"))
+        .chain([(
+            "GIT_CONFIG_GLOBAL".to_owned(),
+            config.clone().into_os_string(),
+        )])
+        .collect();
+    ui.app.runner = gf_git::GitRunner::new()
+        .with_event_bus(ui.app.bus.clone())
+        .with_cleared_env()
+        .with_env(env);
+    let path = ui.fixture.repo.path().to_path_buf();
+    let _ = ui.send(Message::Open(path)).await;
+    ui.app.active_tab_mut().expect("tab").code_view = diff_view::Role::Local;
+
+    assert!(ui.app.active_tab().expect("tab").commit.identity_missing());
+    assert!(ui.shows("⚠ git doesn't know who you are yet"));
+    // ⌘⏎ asks for them too, instead of a commit that would fail.
+    let _ = ui
+        .send(Message::Commit(commit_box::Message::Summary("msg".into())))
+        .await;
+    let _ = ui.send(Message::Key(Shortcut::Commit)).await;
+    assert_eq!(
+        ui.app.dialog.as_ref().map(|d| d.title.as_str()),
+        Some("Who are you?")
+    );
+    let _ = ui.send(Message::Dialog(dialog::Message::Cancel)).await;
+
+    let _ = ui.click("[ Set name & email ]").await;
+    let _ = ui
+        .send(Message::Dialog(dialog::Message::Field(
+            0,
+            "Ada Lovelace".into(),
+        )))
+        .await;
+    let _ = ui
+        .send(Message::Dialog(dialog::Message::Field(
+            1,
+            "ada@example.com".into(),
+        )))
+        .await;
+    let _ = ui.send(Message::Dialog(dialog::Message::Submit)).await;
+    assert!(ui.app.dialog.is_none(), "{:?}", ui.app.dialog);
+    assert!(
+        ui.flash().contains("Ada Lovelace <ada@example.com>"),
+        "{}",
+        ui.flash()
+    );
+    assert!(!ui.app.active_tab().expect("tab").commit.identity_missing());
+    assert!(!ui.shows("⚠ git doesn't know who you are yet"));
+    let saved = std::fs::read_to_string(&config).expect("gitconfig");
+    assert!(saved.contains("ada@example.com"), "{saved}");
+}
+
+#[tokio::test]
 async fn the_system_theme_follows_the_system_mode() {
     use iced::theme::Mode;
     let mut ui = Ui::welcome().await;

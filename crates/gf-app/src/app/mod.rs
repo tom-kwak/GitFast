@@ -22,6 +22,7 @@ mod clone;
 mod dialogs;
 mod focus;
 mod history_search;
+mod identity;
 #[cfg(test)]
 mod keyboard_tests;
 /// Memory benchmark, kept with its instructions in `tools/mem-bench/`.
@@ -287,6 +288,10 @@ pub enum Message {
     GitProgramChecked(PathBuf, String, Option<String>),
     /// The system's light or dark mode, at start and whenever it changes.
     SystemTheme(iced::theme::Mode),
+    /// Who git commits as in a tab's repository.
+    IdentityChecked(RepoId, gf_git::ops::identity::Identity),
+    /// git's global name and email were set (the name), or not (why).
+    IdentitySet(Result<String, String>),
     PickFolder,
     Picked(Option<PathBuf>),
     Loaded(RepoId, Result<Arc<Snapshot>, String>),
@@ -920,7 +925,14 @@ impl App {
                 // Catch up with what the other trees did meanwhile.
                 let id = self.active_tab().map(|t| t.repo.id()).filter(|_| focused);
                 let poll = id.map_or_else(Task::none, |id| self.request_worktrees(id));
-                Task::batch([task, poll])
+                // Set in a terminal meanwhile? Read it again.
+                let identity = id
+                    .filter(|_| {
+                        self.active_tab()
+                            .is_some_and(|t| t.commit.identity_missing())
+                    })
+                    .map_or_else(Task::none, |id| self.check_identity(id));
+                Task::batch([task, poll, identity])
             }
             Message::Worktrees(m) => {
                 if matches!(
@@ -1238,6 +1250,11 @@ impl App {
                 self.system_theme(mode);
                 Task::none()
             }
+            Message::IdentityChecked(id, identity) => {
+                self.identity_checked(id, identity);
+                Task::none()
+            }
+            Message::IdentitySet(result) => self.identity_set(result),
             Message::Restored(repos, active) => {
                 let tasks: Vec<_> = repos.into_iter().map(|r| self.add_tab(r)).collect();
                 if let Some(a) = active.filter(|a| *a < self.tabs.len()) {
@@ -1675,7 +1692,8 @@ impl App {
             format!("opened {}", widgets::format::tilde(&cwd)),
         );
         self.focus_pane(Pane::History);
-        pin
+        let id = self.tabs[self.active].repo.id();
+        Task::batch([pin, self.check_identity(id)])
     }
 
     /// A pending repository open can switch tabs even while a modal is visible.

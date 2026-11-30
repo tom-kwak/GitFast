@@ -175,6 +175,8 @@ pub enum Purpose {
     },
     /// Field: one of the TOOLS settings (Settings → TOOLS).
     SetTool(super::settings::Tool),
+    /// Fields: name, email; set as git's global `user.name`/`user.email`.
+    SetIdentity,
     SkipOperation,
     AbortOperation,
     /// Undo (or redo) the next step; the check box stashes first.
@@ -1003,6 +1005,7 @@ impl App {
                 self.use_credential_helper(helper, then)
             }
             Purpose::SetTool(tool) => self.set_tool(tool, &value(0)),
+            Purpose::SetIdentity => self.set_identity(value(0), value(1)),
             Purpose::Squash { repo, ids } => {
                 let message = super::advanced::commit_message(&value(0), &value(1));
                 self.run_squash(repo, ids, message, check(0))
@@ -1288,6 +1291,7 @@ fn validate(purpose: &Purpose, values: &[String]) -> Option<String> {
             updating, service, ..
         } => super::settings::check_login(values, updating.as_ref(), *service),
         Purpose::SetTool(tool) => super::settings::check_tool(*tool, first),
+        Purpose::SetIdentity => super::identity::check_identity(values),
         Purpose::Clone => super::clone::check_clone(values),
         Purpose::Publish { .. } if first.is_empty() => Some("choose a remote".into()),
         Purpose::AddWorktree { .. } if worktree_folder_name(first).is_empty() => {

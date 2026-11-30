@@ -520,6 +520,7 @@ impl App {
                     },
                 )
             }
+            commit_box::Output::SetIdentity => self.identity_dialog(),
             commit_box::Output::LoadHeadMessage => {
                 let Some(tab) = self.active_tab() else {
                     return Task::none();
