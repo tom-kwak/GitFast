@@ -6467,6 +6467,43 @@ async fn settings_offer_to_set_a_credential_helper_when_git_has_none() {
 }
 
 #[tokio::test]
+async fn the_credential_helper_is_checked_for_every_server_in_use() {
+    let mut ui = Ui::open_with(|r| {
+        r.git(&[
+            "remote",
+            "add",
+            "hub",
+            "https://git.example.com/team/app.git",
+        ]);
+    })
+    .await;
+    // A helper only for github.com: git.example.com has none.
+    let config = ui._home.path().join("gitconfig");
+    let store = ui._home.path().join("credentials");
+    let store = store.display().to_string().replace('\\', "/");
+    std::fs::write(
+        &config,
+        format!("[credential \"https://github.com\"]\n\thelper = store --file={store}\n"),
+    )
+    .expect("gitconfig");
+    ui.app.runner = ui
+        .app
+        .runner
+        .clone()
+        .with_env([("GIT_CONFIG_GLOBAL", config.into_os_string())]);
+    ui.app.settings.remember_account(gf_hosting::Account {
+        protocol: "https".into(),
+        host: "github.com".into(),
+        username: "me".into(),
+    });
+    let _ = ui.send(Message::Key(Shortcut::Settings)).await;
+    assert!(
+        ui.shows("⚠ No credential helper for git.example.com."),
+        "the account's server has one; the remote's does not"
+    );
+}
+
+#[tokio::test]
 async fn settings_set_and_reset_the_clone_folder_independently_of_worktrees() {
     let mut ui = Ui::open().await;
     let clone_root = ui._home.path().join("My repositories");

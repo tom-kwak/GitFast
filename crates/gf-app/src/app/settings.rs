@@ -77,7 +77,6 @@ impl App {
         let generation = page.probe_generation;
         page.servers = servers;
         page.ssh = ssh;
-        page.helper = Probe::Checking;
         page.tokens = self
             .settings
             .accounts
@@ -102,28 +101,51 @@ impl App {
             .map(|server| (server, Probe::Checking))
             .collect();
 
-        let (protocol, host) = self
-            .settings
-            .accounts
-            .first()
+        // git's helper can differ per server (`credential.<url>.helper`):
+        // asked for each account's and open remote's, else for github.com.
+        let mut helper_servers: Vec<(String, String)> = Vec::new();
+        let in_use = accounts
+            .iter()
             .map(|a| (a.protocol.clone(), a.host.clone()))
-            .or_else(|| {
+            .chain(
                 page.servers
-                    .first()
-                    .map(|s| (s.protocol.clone(), s.host.clone()))
+                    .iter()
+                    .map(|s| (s.protocol.clone(), s.host.clone())),
+            );
+        for server in in_use {
+            if !helper_servers.contains(&server) {
+                helper_servers.push(server);
+            }
+        }
+        if helper_servers.is_empty() {
+            helper_servers.push(("https".to_owned(), "github.com".to_owned()));
+        }
+        page.helpers = helper_servers
+            .iter()
+            .map(|server| (server.clone(), Probe::Checking))
+            .collect();
+        let helpers: Vec<_> = helper_servers
+            .into_iter()
+            .map(|server| {
+                let runner = self.runner.clone();
+                Task::perform(
+                    async move {
+                        let probe = match credential::credential_helper(
+                            &runner, &server.0, &server.1,
+                        )
+                        .await
+                        {
+                            Ok(helper) => Probe::Known(helper),
+                            Err(e) => Probe::Failed(e.to_string()),
+                        };
+                        (server, probe)
+                    },
+                    move |(server, probe)| {
+                        Message::SettingsProbed(Probed::Helper(generation, server, probe))
+                    },
+                )
             })
-            .unwrap_or_else(|| ("https".to_owned(), "github.com".to_owned()));
-        page.helper_server = server_label(&protocol, &host);
-        let runner = self.runner.clone();
-        let helper = Task::perform(
-            async move {
-                match credential::credential_helper(&runner, &protocol, &host).await {
-                    Ok(helper) => Probe::Known(helper),
-                    Err(e) => Probe::Failed(e.to_string()),
-                }
-            },
-            move |probe| Message::SettingsProbed(Probed::Helper(generation, probe)),
-        );
+            .collect();
         let total = self.settings.accounts.len();
         let mut checked = 0;
         let services = &self.settings.services;
@@ -183,7 +205,7 @@ impl App {
         });
         let tokens: Vec<_> = tokens.collect();
         let defaults: Vec<_> = defaults.collect();
-        let probes = Task::batch(std::iter::once(helper).chain(tokens).chain(defaults));
+        let probes = Task::batch(helpers.into_iter().chain(tokens).chain(defaults));
         if check_access {
             probes.chain(Task::done(Message::SettingsProbed(Probed::Refreshed {
                 generation,
@@ -198,8 +220,10 @@ impl App {
     pub(super) fn settings_probed(&mut self, probed: Probed) -> Task<Message> {
         let page = &mut self.settings_page;
         match probed {
-            Probed::Helper(generation, probe) if generation == page.probe_generation => {
-                page.helper = probe;
+            Probed::Helper(generation, server, probe) if generation == page.probe_generation => {
+                if let Some(entry) = page.helpers.iter_mut().find(|(s, _)| *s == server) {
+                    entry.1 = probe;
+                }
             }
             Probed::HelperSet(Ok(helper), then) => {
                 page.changing_login = false;
@@ -1247,7 +1271,8 @@ fn ssh_host(url: &str) -> Option<String> {
 /// What the settings screen read in the background.
 #[derive(Debug, Clone)]
 pub enum Probed {
-    Helper(u64, Probe<Option<String>>),
+    /// git's credential helper for a server.
+    Helper(u64, (String, String), Probe<Option<String>>),
     Token(u64, Account, Probe<AccountStatus>),
     /// The user git hands out on a server shared by several accounts.
     Default(u64, (String, String), Probe<Option<String>>),

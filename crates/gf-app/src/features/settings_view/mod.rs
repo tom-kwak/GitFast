@@ -153,10 +153,9 @@ pub struct Page {
     pub servers: Vec<ServerUse>,
     /// SSH servers of the open tabs' remotes.
     pub ssh: Vec<ServerUse>,
-    /// git's credential helper (`None`: there is none).
-    pub helper: Probe<Option<String>>,
-    /// Server used to look up the helper in Git's URL-specific config.
-    pub helper_server: String,
+    /// git's credential helper for each server in use (`None`: there is
+    /// none), as Git's URL-specific config can set one per server.
+    pub helpers: Vec<(Server, Probe<Option<String>>)>,
     pub tokens: Vec<(Account, Probe<AccountStatus>)>,
     /// For a server with more than one account, or none in gf: the user
     /// git hands out where a remote URL names nobody (see
@@ -641,29 +640,47 @@ fn server_card<'a>(
 
 /// Show a credential helper problem and its setup action when available.
 fn helper_notice<'a>(t: &'a Tokens, p: &Props<'a>) -> Option<Element<'a, Message>> {
-    match &p.page.helper {
-        Probe::Checking | Probe::Known(Some(_)) => None,
-        Probe::Failed(e) => {
-            Some(dim(t, format!("? Could not read Git's credential helper: {e}")).into())
-        }
-        Probe::Known(None) => {
-            let warning = colored(
+    let missing: Vec<String> = p
+        .page
+        .helpers
+        .iter()
+        .filter(|(_, probe)| *probe == Probe::Known(None))
+        .map(|((protocol, host), _)| {
+            if protocol == "https" {
+                host.clone()
+            } else {
+                format!("{protocol}://{host}")
+            }
+        })
+        .collect();
+    if missing.is_empty() {
+        let failed = p.page.helpers.iter().find_map(|(_, probe)| match probe {
+            Probe::Failed(e) => Some(e),
+            _ => None,
+        })?;
+        return Some(
+            dim(
                 t,
-                format!("⚠ No credential helper for {}.", p.page.helper_server),
-                t.warning(),
-            );
-            let fix: Element<'a, Message> = match p.offer_helper {
-                Some((helper, name)) => widgets::text_button(
-                    t,
-                    &format!("Use {name}"),
-                    None,
-                    (!p.page.changing_login).then_some(Message::UseHelper(helper)),
-                ),
-                None => dim(t, "git config --global credential.helper <helper>").into(),
-            };
-            Some(column![warning, fix].spacing(4).into())
-        }
+                format!("? Could not read Git's credential helper: {failed}"),
+            )
+            .into(),
+        );
     }
+    let warning = colored(
+        t,
+        format!("⚠ No credential helper for {}.", missing.join(", ")),
+        t.warning(),
+    );
+    let fix: Element<'a, Message> = match p.offer_helper {
+        Some((helper, name)) => widgets::text_button(
+            t,
+            &format!("Use {name}"),
+            None,
+            (!p.page.changing_login).then_some(Message::UseHelper(helper)),
+        ),
+        None => dim(t, "git config --global credential.helper <helper>").into(),
+    };
+    Some(column![warning, fix].spacing(4).into())
 }
 
 fn server_label(account: &Account) -> String {
