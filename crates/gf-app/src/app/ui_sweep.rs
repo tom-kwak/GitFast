@@ -5439,6 +5439,10 @@ async fn logging_in_from_settings_saves_the_token_with_git_and_logging_out_forge
     assert!(ui.shows("─ ACCOUNTS"));
     let _ = ui.click("[ + Add account ]").await;
     assert!(ui.app.dialog.is_some(), "the log-in dialog opens");
+    assert!(
+        ui.shows("─ ACCOUNTS"),
+        "the settings stay in view under the dialog"
+    );
 
     fill_login(
         &mut ui,
@@ -5589,7 +5593,7 @@ async fn the_service_s_api_checks_the_token_and_names_its_user() {
             .contains("octo:good@github.com")
     );
     assert!(
-        ui.flash().contains("Login verified for github.com as octo"),
+        ui.flash().contains("logged in as octo@github.com"),
         "{}",
         ui.flash()
     );
@@ -5609,10 +5613,22 @@ async fn the_service_s_api_checks_the_token_and_names_its_user() {
         .await;
     let _ = ui.send(Message::Dialog(dialog::Message::Submit)).await;
     assert!(
-        ui.flash().contains("lacks the `repo` scope"),
+        ui.flash().contains("token lacks `repo` scope"),
         "{}",
         ui.flash()
     );
+
+    // Someone else's token under a typed user name is refused.
+    let _ = ui.click("[ + Add account ]").await;
+    fill_login(&mut ui, "github.com", "work", "good").await;
+    let error = ui.app.dialog.as_ref().and_then(|d| d.error.clone());
+    assert!(
+        error
+            .as_deref()
+            .is_some_and(|e| e.contains("belongs to octo") && e.contains("leave it empty")),
+        "{error:?}"
+    );
+    assert_eq!(ui.app.settings.accounts.len(), 1);
 }
 
 #[tokio::test]
@@ -6265,8 +6281,7 @@ async fn settings_list_servers_the_open_tabs_use_and_log_in_to_one_in_a_click() 
     fill_login(&mut ui, "https://git.example.com", "me", "tok").await;
     assert!(ui.app.dialog.is_none());
     assert!(
-        ui.flash()
-            .contains("Token not verified: the repository is readable"),
+        ui.flash().contains("unverified: public repo"),
         "{}",
         ui.flash()
     );

@@ -10,6 +10,9 @@ use crate::repo_tab::RepoTab;
 use crate::theme::{Tokens, style};
 use crate::widgets::{self, colored, dim};
 
+/// Characters of a flash the bar shows; a longer one is cut, whole on hover.
+pub const FLASH_CHARS: usize = 60;
+
 /// Short-lived result shown in the status line after an action.
 #[derive(Debug, Clone)]
 pub struct Flash {
@@ -143,10 +146,14 @@ pub fn view<'a, M: Clone + 'a>(
         };
         // One line, always: a wrapped flash would make the bar taller and
         // move every button above it while the user aims at one.
-        right = right.push(
-            colored(t, widgets::format::truncate(&f.text, 60), color)
-                .wrapping(iced::widget::text::Wrapping::None),
-        );
+        let line = colored(t, widgets::format::truncate(&f.text, FLASH_CHARS), color)
+            .wrapping(iced::widget::text::Wrapping::None);
+        // A cut one says the rest on hover.
+        right = right.push(if f.text.chars().count() > FLASH_CHARS {
+            widgets::tip(t, line, f.text.clone())
+        } else {
+            line.into()
+        });
     }
     let undo = undo.filter(|b| b.undo.is_some() || b.redo.is_some());
     // The key hints make room for the undo buttons (the prompt shows the
