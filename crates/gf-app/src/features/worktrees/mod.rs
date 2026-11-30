@@ -26,8 +26,10 @@
 //! - Name line: branch, lock, and one word for what the tree is up to
 //!   ([`Phase`]: `CONFLICT`, `EDITING` when files changed in the last 2
 //!   minutes, `UNCOMMITTED`, `READY` to merge, `MERGED`, `BEHIND`, `CLEAN`,
-//!   or `MISSING` / `ERROR`). After the `└`, `●` marks the tree this tab
-//!   shows and a dim `◉` marks one open in another tab. The current tab's
+//!   `MISSING` / `ERROR`, or `REMOVING…` from the confirmation until git
+//!   has deleted its folder, which can take seconds). After the `└`, `●`
+//!   marks the tree this tab shows and a dim `◉` marks one open in another
+//!   tab. The current tab's
 //!   tree is also the selected card until another is picked, and again
 //!   whenever the tab is opened from another tree.
 //! - Changes: conflicts and uncommitted entries, and `⚠ N shared` when
@@ -149,6 +151,9 @@ pub struct Card {
     /// Files this tree's work shares with other trees' (worked out once
     /// the statuses are read, see [`overlaps`]).
     pub overlap: Option<Overlap>,
+    /// Being removed: shown as such and offering nothing until git is done
+    /// (deleting a large folder takes seconds).
+    pub removing: bool,
 }
 
 /// Files a tree changes that other trees change too: merging both may
@@ -173,13 +178,14 @@ impl Card {
 
     /// The tree's folder exists and has a working tree to read.
     fn readable(&self) -> bool {
-        !self.tree.prunable && !self.tree.bare
+        !self.tree.prunable && !self.tree.bare && !self.removing
     }
 
     /// Ready to go: merged into the base, nothing uncommitted, not locked.
     fn finished(&self) -> bool {
         !self.main
             && !self.current
+            && !self.removing
             && !self.tree.locked
             && self.readable()
             && self
@@ -216,6 +222,9 @@ pub struct State {
     /// Folders gf tabs show, and the one of this view's tab.
     tabs: Vec<PathBuf>,
     here: PathBuf,
+    /// Trees being removed (see [`State::start_removing`]); kept apart from
+    /// the cards so a refresh during the removal keeps them marked.
+    removing: Vec<PathBuf>,
 }
 
 /// Statuses read in the background, for [`Message::Loaded`].
@@ -374,6 +383,7 @@ impl State {
                     real: prev.and_then(|c| c.real),
                     in_tab: false,
                     current: false,
+                    removing: self.removing.contains(&w.path),
                 }
             })
             .collect();
@@ -398,6 +408,47 @@ impl State {
             .is_some_and(|s| !self.cards.iter().any(|c| &c.tree.path == s))
         {
             self.selected = None;
+        }
+    }
+
+    /// Marks `paths` as being removed at once, so the panel answers the
+    /// confirmation before git has deleted the folders.
+    pub fn start_removing(&mut self, paths: &[PathBuf]) {
+        for p in paths {
+            if !self.removing.contains(p) {
+                self.removing.push(p.clone());
+            }
+        }
+        for c in &mut self.cards {
+            c.removing |= paths.contains(&c.tree.path);
+        }
+    }
+
+    /// The removal of `paths` ended: the trees `gone` says were deleted
+    /// leave the list now (the refresh that follows confirms it), the
+    /// others are shown as before.
+    pub fn finish_removing(&mut self, paths: &[PathBuf], gone: impl Fn(&Path) -> bool) {
+        self.removing.retain(|p| !paths.contains(p));
+        let before = self.cards.len();
+        self.cards
+            .retain(|c| !(paths.contains(&c.tree.path) && gone(&c.tree.path)));
+        for c in &mut self.cards {
+            if paths.contains(&c.tree.path) {
+                c.removing = false;
+            }
+        }
+        if self.cards.len() != before {
+            // A pending status read may still name a removed tree.
+            self.request += 1;
+            self.loading = false;
+            if self
+                .selected
+                .as_ref()
+                .is_some_and(|s| !self.cards.iter().any(|c| &c.tree.path == s))
+            {
+                self.selected = None;
+                self.mark_tabs();
+            }
         }
     }
 
@@ -556,6 +607,9 @@ impl State {
 
     fn output_for(&self, action: Action) -> Option<Output> {
         let card = self.selected()?;
+        if card.removing {
+            return None;
+        }
         let path = card.tree.path.clone();
         let readable = card.readable();
         Some(match action {
@@ -829,7 +883,7 @@ impl State {
                 Phase::Missing | Phase::Error | Phase::Conflict => (p.word(), t.error()),
                 Phase::Editing | Phase::Uncommitted => (p.word(), t.warning()),
                 Phase::Merged => (p.word(), t.success()),
-                Phase::Ready | Phase::Behind | Phase::Clean => (p.word(), t.dim),
+                Phase::Removing | Phase::Ready | Phase::Behind | Phase::Clean => (p.word(), t.dim),
             };
             let mut text = word.to_owned();
             if p == Phase::Editing
@@ -849,7 +903,7 @@ impl State {
         }
         let used: usize = tags.iter().map(|(_, n)| n + 1).sum();
         let name_cols = scale_columns(cols.saturating_sub(used + 1), t.small() / t.font_size);
-        let name_color = t.branch();
+        let name_color = if c.removing { t.dim } else { t.branch() };
         // The tree on the base heads the others: no title, nothing to hang
         // from.
         let on_base = self.base.is_some() && c.tree.branch == self.base;
@@ -1032,6 +1086,7 @@ impl State {
 /// the work stands.
 #[derive(Debug, Clone, Copy, PartialEq, Eq)]
 enum Phase {
+    Removing,
     Missing,
     Error,
     Conflict,
@@ -1046,6 +1101,7 @@ enum Phase {
 impl Phase {
     fn word(self) -> &'static str {
         match self {
+            Self::Removing => "REMOVING…",
             Self::Missing => "MISSING",
             Self::Error => "ERROR",
             Self::Conflict => "CONFLICT",
@@ -1060,6 +1116,7 @@ impl Phase {
 
     fn tip(self, base: &str) -> String {
         match self {
+            Self::Removing => "deleting its folder; the branch stays".into(),
             Self::Missing => "the folder was deleted · prune cleans it up".into(),
             Self::Error => "its status could not be read".into(),
             Self::Conflict => "files have conflicts to resolve".into(),
@@ -1075,6 +1132,9 @@ impl Phase {
 
 /// The card's [`Phase`], `None` while its status is being read.
 fn phase(c: &Card, now: SystemTime) -> Option<Phase> {
+    if c.removing {
+        return Some(Phase::Removing);
+    }
     if c.tree.prunable {
         return Some(Phase::Missing);
     }
@@ -1659,6 +1719,58 @@ mod tests {
         let _ = s.update(Message::Loaded(Box::new(pending)));
         assert!(!s.loading);
         assert!(s.cards.iter().all(|c| c.overlap.is_none()));
+    }
+
+    #[test]
+    fn a_tree_being_removed_says_so_offers_nothing_and_survives_a_refresh() {
+        let mut s = state();
+        loaded(&mut s, vec![("/a", status(1))]);
+        let _ = s.update(Message::Select("/a".into()));
+        assert!(s.output_for(Action::Remove).is_some());
+
+        s.start_removing(&paths(&["/a"]));
+        let now = SystemTime::now();
+        let a = || s.cards.iter().find(|c| c.name() == "a").expect("a");
+        assert_eq!(phase(a(), now), Some(Phase::Removing));
+        assert!(s.output_for(Action::Remove).is_none(), "nothing twice");
+        assert!(s.output_for(Action::Open).is_none());
+        assert!(s.menu().is_none());
+
+        // A refresh that still lists it (git is not done) keeps the mark.
+        s.set_worktrees(&[tree("/r", "main"), tree("/b", "b"), tree("/a", "a")]);
+        assert!(
+            s.cards
+                .iter()
+                .find(|c| c.name() == "a")
+                .expect("a")
+                .removing
+        );
+        assert!(
+            s.cards.iter().all(|c| c.name() == "a" || !c.removing),
+            "only the one asked for"
+        );
+    }
+
+    #[test]
+    fn a_finished_removal_drops_deleted_trees_and_restores_the_rest() {
+        let mut s = state();
+        let _ = s.update(Message::Select("/a".into()));
+        s.start_removing(&paths(&["/a", "/b"]));
+
+        // `/a` was deleted; git refused `/b`.
+        s.finish_removing(&paths(&["/a", "/b"]), |p| p == Path::new("/a"));
+        let names: Vec<_> = s.cards.iter().map(Card::name).collect();
+        assert_eq!(names, ["main", "b"]);
+        assert!(s.cards.iter().all(|c| !c.removing));
+        assert_eq!(
+            s.selected().map(Card::name).as_deref(),
+            Some("main"),
+            "the selection goes back to this tab's tree"
+        );
+
+        // The refresh that follows does not mark it again.
+        s.set_worktrees(&[tree("/r", "main"), tree("/b", "b")]);
+        assert!(s.cards.iter().all(|c| !c.removing));
     }
 
     #[test]

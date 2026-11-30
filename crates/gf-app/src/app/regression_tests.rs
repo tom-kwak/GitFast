@@ -562,6 +562,65 @@ async fn locking_a_worktree_is_confirmed_and_unlocking_reverts_it() {
 }
 
 #[tokio::test]
+async fn removing_a_worktree_shows_it_at_once_and_drops_it_when_git_is_done() {
+    let mut ui = Ui::open_with(clean).await;
+    let folder = tempfile::tempdir().expect("worktree parent");
+    let path = folder
+        .path()
+        .canonicalize()
+        .map(gf_test_support::without_verbatim_prefix)
+        .expect("worktree parent path")
+        .join("wt");
+    ui.fixture.repo.git(&[
+        "worktree",
+        "add",
+        "-q",
+        path.to_str().expect("path"),
+        "feature",
+    ]);
+    let _ = ui.send(Message::Toolbar(toolbar::Message::Refresh)).await;
+    let _ = ui
+        .send(Message::RefsMode(worktrees::RefsMode::Worktrees))
+        .await;
+    let card = |ui: &Ui| {
+        ui.app
+            .active_tab()
+            .expect("tab")
+            .worktrees
+            .cards()
+            .iter()
+            .find(|c| c.tree.path == path)
+            .map(|c| c.removing)
+    };
+    assert_eq!(card(&ui), Some(false));
+
+    let _ = ui
+        .send(Message::Worktrees(worktrees::Message::Select(path.clone())))
+        .await;
+    let _ = ui
+        .send(Message::Worktrees(worktrees::Message::Act(
+            worktrees::Action::Remove,
+        )))
+        .await;
+    assert_eq!(dialog_title(&ui), Some("Remove worktree"));
+    // The answer alone, before git runs.
+    let task = ui.app.update(Message::Dialog(dialog::Message::Submit));
+    assert_eq!(card(&ui), Some(true), "marked as soon as it is confirmed");
+    assert!(path.exists(), "git has not run yet");
+
+    let _ = ui.finish(task).await;
+    assert!(!path.exists());
+    assert_eq!(card(&ui), None, "gone from the panel");
+    assert!(
+        ui.fixture
+            .repo
+            .git(&["branch", "--list", "feature"])
+            .contains("feature"),
+        "the branch stays"
+    );
+}
+
+#[tokio::test]
 async fn pruning_forgets_a_worktree_whose_folder_is_gone_but_keeps_its_branch() {
     let mut ui = Ui::open_with(clean).await;
     let folder = tempfile::tempdir().expect("worktree parent");

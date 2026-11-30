@@ -834,6 +834,14 @@ impl Ui {
         self.run(vec![message], false).await
     }
 
+    /// Runs a task `App::update` returned (and every task it starts), for
+    /// a test that looks at the app before the work behind it is done.
+    pub async fn finish(&mut self, task: Task<Message>) -> Effects {
+        let mut fx = Effects::default();
+        self.run_tasks(VecDeque::from([task]), &mut fx).await;
+        fx
+    }
+
     /// Runs `messages` and their tasks; `look` compares the window before
     /// and after (a click must show something).
     async fn run(&mut self, messages: Vec<Message>, look: bool) -> Effects {
