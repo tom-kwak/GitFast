@@ -1,5 +1,5 @@
-# cargo-deny configuration. Revisit `licenses.allow` once the project license
-# is decided (PLAN.md §10).
+# cargo-deny configuration. gf is Apache-2.0; `licenses.allow` lists only
+# licenses compatible with distributing it under Apache-2.0.
 
 [graph]
 all-features = true

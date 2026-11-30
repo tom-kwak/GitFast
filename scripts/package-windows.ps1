@@ -31,7 +31,7 @@ Remove-Item -Recurse -Force $stage -ErrorAction SilentlyContinue
 New-Item -ItemType Directory -Force $stage | Out-Null
 Copy-Item "target/$target/release/gf.exe" $stage
 Copy-Item README.md $stage
-Get-ChildItem -Path . -Filter 'LICENSE*' | Copy-Item -Destination $stage
+Copy-Item LICENSE, NOTICE $stage
 Set-Content -Path (Join-Path $stage 'VERSION') -Value $Version -NoNewline
 
 $zip = Join-Path $dist "$name.zip"
