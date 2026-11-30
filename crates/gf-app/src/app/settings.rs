@@ -81,8 +81,21 @@ impl App {
             .iter()
             .map(|a| (a.clone(), Probe::Checking))
             .collect();
-        page.defaults = shared_servers(&self.settings.accounts)
+        // Servers with several accounts, and those with none in gf, where
+        // git may have a login from elsewhere (the terminal, another app).
+        let accounts = &self.settings.accounts;
+        let without_account = page
+            .servers
+            .iter()
+            .filter(|s| {
+                !accounts
+                    .iter()
+                    .any(|a| a.protocol == s.protocol && a.host == s.host)
+            })
+            .map(|s| (s.protocol.clone(), s.host.clone()));
+        page.defaults = shared_servers(accounts)
             .into_iter()
+            .chain(without_account)
             .map(|server| (server, Probe::Checking))
             .collect();
 
@@ -291,6 +304,19 @@ impl App {
             }
             M::UpdateToken(_) | M::LogOut(_) => Task::none(),
             M::PickService(host) => self.service_dialog(host),
+            M::AdoptLogin(account) => {
+                self.flash(
+                    NoteKind::Info,
+                    format!(
+                        "Added {} on {} from git's saved logins",
+                        account.username,
+                        server_label(&account.protocol, &account.host)
+                    ),
+                );
+                self.settings.remember_account(account);
+                self.save_settings();
+                self.refresh_settings_page(false)
+            }
             M::UseHelper(helper) => self.helper_dialog(helper, None),
             M::EditEditor => self.tool_dialog(Tool::Editor),
             M::EditCloneRoot => self.tool_dialog(Tool::CloneRoot),

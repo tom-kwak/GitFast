@@ -6187,6 +6187,36 @@ async fn settings_allow_two_accounts_on_the_same_host_and_remove_only_the_select
 }
 
 #[tokio::test]
+async fn a_login_git_already_has_is_offered_as_an_account() {
+    let mut ui = Ui::open_with(|r| {
+        r.git(&[
+            "remote",
+            "add",
+            "hub",
+            "https://git.example.com/team/app.git",
+        ]);
+    })
+    .await;
+    let store = with_store_helper(&mut ui);
+    // Saved from the terminal, not in gf.
+    std::fs::write(&store, "https://me:tok@git.example.com\n").expect("store");
+    let _ = ui.send(Message::Key(Shortcut::Settings)).await;
+    assert!(ui.shows("─ OTHER HTTPS REMOTES"));
+    assert!(ui.shows("Git already has a login: me"));
+    let _ = ui.click("[ Add to gf ]").await;
+    assert_eq!(
+        ui.app.settings.accounts,
+        vec![gf_hosting::Account {
+            protocol: "https".into(),
+            host: "git.example.com".into(),
+            username: "me".into(),
+        }]
+    );
+    assert!(!ui.shows("─ OTHER HTTPS REMOTES"), "now an account");
+    assert!(ui.shows("Token saved"));
+}
+
+#[tokio::test]
 async fn settings_list_servers_the_open_tabs_use_and_log_in_to_one_in_a_click() {
     let mut ui = Ui::open_with(|r| {
         r.git(&[

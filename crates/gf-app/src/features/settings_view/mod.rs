@@ -158,8 +158,9 @@ pub struct Page {
     /// Server used to look up the helper in Git's URL-specific config.
     pub helper_server: String,
     pub tokens: Vec<(Account, Probe<AccountStatus>)>,
-    /// For a server with more than one account: the user git hands out
-    /// where a remote URL names nobody (see [`Page::default_user`]).
+    /// For a server with more than one account, or none in gf: the user
+    /// git hands out where a remote URL names nobody (see
+    /// [`Page::default_user`]).
     pub defaults: Vec<(Server, Probe<Option<String>>)>,
 }
 
@@ -217,6 +218,8 @@ pub enum Message {
     LogOut(Account),
     /// Ask which hosting service this host is (its tag was clicked).
     PickService(String),
+    /// List a login git already has (made outside gf) as an account.
+    AdoptLogin(Account),
     /// Make git keep logins with this credential helper (asks first).
     UseHelper(&'static str),
     EditEditor,
@@ -405,7 +408,7 @@ fn accounts<'a>(t: &'a Tokens, p: &Props<'a>) -> Element<'a, Message> {
     if !others.is_empty() {
         col = col.push(heading(t, "OTHER HTTPS REMOTES", None, None));
         for server in others {
-            col = col.push(server_card(t, services, server, page.changing_login));
+            col = col.push(server_card(t, page, services, server));
         }
     }
     if !page.ssh.is_empty() {
@@ -572,10 +575,11 @@ fn shared_server_note<'a>(
 
 fn server_card<'a>(
     t: &'a Tokens,
+    page: &Page,
     services: &BTreeMap<String, String>,
     server: &ServerUse,
-    changing_login: bool,
 ) -> Element<'a, Message> {
+    let changing_login = page.changing_login;
     let top = row![
         provider_tag(t, services, &server.host),
         mono(t, server.label()),
@@ -590,7 +594,39 @@ fn server_card<'a>(
         (!changing_login)
             .then(|| Message::LogInTo(format!("{}://{}", server.protocol, server.host))),
     ));
+    // A login git keeps from elsewhere (the terminal, another app).
+    let known = match page.default_user(&server.protocol, &server.host) {
+        Some(Probe::Known(Some(user))) => {
+            let account = Account {
+                protocol: server.protocol.clone(),
+                host: server.host.clone(),
+                username: user.clone(),
+            };
+            Some(
+                row![
+                    dim(t, format!("Git already has a login: {user}")),
+                    widgets::text_button(
+                        t,
+                        "Add to gf",
+                        None,
+                        (!changing_login).then_some(Message::AdoptLogin(account)),
+                    ),
+                ]
+                .spacing(6)
+                .align_y(Alignment::Center),
+            )
+        }
+        _ => None,
+    };
     column![top]
+        .extend(known.map(|line| {
+            container(line)
+                .padding(Padding {
+                    left: t.cols(11),
+                    ..Padding::ZERO
+                })
+                .into()
+        }))
         .extend(server.repositories.view(t).map(|list| {
             container(list)
                 .padding(Padding {
