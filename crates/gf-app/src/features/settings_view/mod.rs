@@ -221,6 +221,8 @@ pub enum Message {
     AdoptLogin(Account),
     /// Make git keep logins with this credential helper (asks first).
     UseHelper(&'static str),
+    /// Ask for the git executable (`git.executable`).
+    EditGit,
     EditEditor,
     EditCloneRoot,
     EditWorktreeRoot,
@@ -286,7 +288,7 @@ pub fn view<'a>(t: &'a Tokens, p: Props<'a>) -> Element<'a, Message> {
         colored(
             t,
             format!(
-                "⚠ git was not found (`{}`). Install git, then restart gf.",
+                "⚠ git was not found (`{}`). Install git, or give its path under TOOLS (⌘3), then restart gf.",
                 p.git
             ),
             t.warning(),
@@ -770,7 +772,47 @@ fn tools<'a>(t: &'a Tokens, p: &Props<'a>) -> Element<'a, Message> {
         ]
         .spacing(2)
     };
+    let saved_git = p
+        .settings
+        .git
+        .executable
+        .as_ref()
+        .map_or_else(|| "git".to_owned(), |g| g.display().to_string());
+    let git_note: Element<'a, Message> = if saved_git != p.git {
+        colored(
+            t,
+            format!("⟳ restart gf to use {}", git_label(&saved_git)),
+            t.warning(),
+        )
+        .into()
+    } else if p.git_missing {
+        colored(
+            t,
+            "✗ not found — install git, or give its full path",
+            t.error(),
+        )
+        .into()
+    } else if p.settings.git.executable.is_none() {
+        dim(t, "git from PATH (and the usual install folders)").into()
+    } else {
+        dim(t, "gf runs this git for every command").into()
+    };
+    let git = column![
+        labeled(
+            t,
+            "program",
+            row![
+                mono(t, git_label(&p.git)),
+                space().width(Length::Fill),
+                change(Message::EditGit)
+            ]
+        ),
+        row![space().width(t.cols(15)), git_note].spacing(8),
+    ]
+    .spacing(2);
     column![
+        heading(t, "GIT", None, None),
+        git,
         heading(t, "CLONE", None, Some(change(Message::EditCloneRoot))),
         row![
             container(dim(t, "Default workspace")).width(t.cols(19)),
@@ -829,6 +871,16 @@ fn tools<'a>(t: &'a Tokens, p: &Props<'a>) -> Element<'a, Message> {
     ]
     .spacing(10)
     .into()
+}
+
+/// A git program as shown: `~/…` for a path, the bare name as is.
+fn git_label(program: &str) -> String {
+    let path = Path::new(program);
+    if path.is_absolute() {
+        widgets::format::tilde(path)
+    } else {
+        program.to_owned()
+    }
 }
 
 fn confirmations<'a>(t: &'a Tokens, settings: &'a Settings) -> Element<'a, Message> {

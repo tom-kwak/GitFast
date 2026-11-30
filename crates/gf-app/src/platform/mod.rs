@@ -137,6 +137,15 @@ pub const GIT_DOWNLOAD_URL: &str = if cfg!(windows) {
     "https://git-scm.com/download/linux"
 };
 
+/// A typical full path of git here, shown where one is asked for.
+pub const GIT_PATH_EXAMPLE: &str = if cfg!(windows) {
+    r"C:\Program Files\Git\cmd\git.exe"
+} else if cfg!(target_os = "macos") {
+    "/opt/homebrew/bin/git"
+} else {
+    "/usr/bin/git"
+};
+
 /// Opens a web page in the default browser. Does not wait for it.
 pub fn open_url(url: &str) -> std::io::Result<()> {
     if cfg!(test) {

@@ -282,6 +282,9 @@ pub enum Message {
     Restored(Vec<Repository>, Option<usize>),
     /// Whether git starts (checked once at boot, off the UI thread).
     GitChecked(bool),
+    /// A git program typed in Settings → TOOLS was tried: (program, as
+    /// typed, its `--version` when it ran).
+    GitProgramChecked(PathBuf, String, Option<String>),
     PickFolder,
     Picked(Option<PathBuf>),
     Loaded(RepoId, Result<Arc<Snapshot>, String>),
@@ -1220,6 +1223,9 @@ impl App {
                     tracing::warn!(git = %gf_core::git_program().display(), "git not found");
                 }
                 Task::none()
+            }
+            Message::GitProgramChecked(program, typed, version) => {
+                self.git_program_checked(program, typed, version)
             }
             Message::Restored(repos, active) => {
                 let tasks: Vec<_> = repos.into_iter().map(|r| self.add_tab(r)).collect();

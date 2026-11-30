@@ -5631,6 +5631,87 @@ async fn the_service_s_api_checks_the_token_and_names_its_user() {
     assert_eq!(ui.app.settings.accounts.len(), 1);
 }
 
+/// The full path of the git the tests run, found on gf's `PATH`.
+fn installed_git() -> PathBuf {
+    std::env::split_paths(gf_core::tool_path::tool_path())
+        .flat_map(|dir| [dir.join("git"), dir.join("git.exe")])
+        .find(|git| git.is_file())
+        .expect("tests need git on PATH")
+}
+
+#[tokio::test]
+async fn settings_take_a_git_program_only_once_it_runs() {
+    let mut ui = Ui::welcome().await;
+    let _ = ui.send(Message::Key(Shortcut::Settings)).await;
+    let _ = ui
+        .send(Message::Settings(settings_view::Message::Section(
+            settings_view::Section::Tools,
+        )))
+        .await;
+    assert!(ui.shows("git from PATH"));
+
+    let _ = ui
+        .send(Message::Settings(settings_view::Message::EditGit))
+        .await;
+    assert_eq!(
+        ui.app.dialog.as_ref().map(|d| d.title.as_str()),
+        Some("Git program")
+    );
+    // Not a path: refused in the dialog before anything runs.
+    let _ = ui
+        .send(Message::Dialog(dialog::Message::Field(0, "git2".into())))
+        .await;
+    let _ = ui.send(Message::Dialog(dialog::Message::Submit)).await;
+    assert!(ui.app.dialog.is_some());
+
+    // A path that does not run as git: asked again, with the reason.
+    let missing = std::env::temp_dir().join("gf-no-such-git");
+    let typed = missing.display().to_string();
+    let _ = ui
+        .send(Message::Dialog(dialog::Message::Field(0, typed.clone())))
+        .await;
+    let _ = ui.send(Message::Dialog(dialog::Message::Submit)).await;
+    let dialog = ui.app.dialog.as_ref().expect("asked again");
+    assert_eq!(dialog.fields[0].value, typed);
+    assert!(
+        dialog
+            .error
+            .as_deref()
+            .is_some_and(|e| e.contains("did not run as git")),
+        "{:?}",
+        dialog.error
+    );
+    assert_eq!(ui.app.settings.git.executable, None);
+
+    // A working git is saved, and used from the next start.
+    let git = installed_git();
+    let _ = ui
+        .send(Message::Dialog(dialog::Message::Field(
+            0,
+            git.display().to_string(),
+        )))
+        .await;
+    let _ = ui.send(Message::Dialog(dialog::Message::Submit)).await;
+    assert!(ui.app.dialog.is_none(), "{:?}", ui.app.dialog);
+    assert_eq!(
+        ui.app.settings.git.executable.as_deref(),
+        Some(git.as_path())
+    );
+    assert!(ui.flash().contains("restart gf"), "{}", ui.flash());
+    assert!(ui.shows("⟳ restart gf to use"));
+
+    // Emptied: back to git from PATH, which is what runs now.
+    let _ = ui
+        .send(Message::Settings(settings_view::Message::EditGit))
+        .await;
+    let _ = ui
+        .send(Message::Dialog(dialog::Message::Field(0, String::new())))
+        .await;
+    let _ = ui.send(Message::Dialog(dialog::Message::Submit)).await;
+    assert_eq!(ui.app.settings.git.executable, None);
+    assert!(ui.shows("git from PATH"));
+}
+
 #[tokio::test]
 async fn without_a_credential_helper_the_login_dialog_stays_with_the_reason() {
     // The test git has no global config at all: no helper.
@@ -6534,7 +6615,14 @@ async fn settings_set_and_reset_the_clone_folder_independently_of_worktrees() {
         let _ = ui.send(Message::Key(Shortcut::Settings)).await;
         let _ = ui.click("TOOLS").await;
         assert!(ui.shows("Default workspace"));
-        let _ = ui.click("[ Change ]").await;
+        // The first is the git program's.
+        let change_clone = ui
+            .targets()
+            .into_iter()
+            .filter(|target| target.label == "[ Change ]")
+            .nth(1)
+            .expect("the clone section's change button");
+        let _ = ui.click_at(&change_clone, mouse::Button::Left).await;
         assert_eq!(
             ui.app.dialog.as_ref().expect("folder dialog").title,
             "Default workspace"
@@ -6582,8 +6670,8 @@ async fn settings_change_tools_font_size_and_confirmations_by_clicking() {
         .targets()
         .into_iter()
         .filter(|target| target.label == "[ Change ]")
-        .nth(1)
-        .expect("editor change button below the clone section");
+        .nth(2)
+        .expect("editor change button below the git and clone sections");
     let _ = ui.click_at(&edit_editor, mouse::Button::Left).await;
     let _ = ui
         .send(Message::Dialog(dialog::Message::Field(0, "cursor".into())))
