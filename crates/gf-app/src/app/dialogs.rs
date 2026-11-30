@@ -168,7 +168,11 @@ pub enum Purpose {
     /// Forget the login (`settings.accounts`) in git's credential helper.
     LogOut(gf_hosting::Account),
     /// Set git's global `credential.helper` so logins can be kept.
-    UseCredentialHelper(String),
+    UseCredentialHelper {
+        helper: String,
+        /// The login that failed for want of one, made once it is set.
+        then: Option<Box<super::settings::PendingLogin>>,
+    },
     /// Field: one of the TOOLS settings (Settings → TOOLS).
     SetTool(super::settings::Tool),
     SkipOperation,
@@ -656,6 +660,16 @@ impl App {
                 {
                     tab.commit.commit_failed();
                 }
+                // A login waiting for a helper goes back to its dialog.
+                if let Purpose::UseCredentialHelper {
+                    then: Some(login), ..
+                } = purpose
+                {
+                    return self.pending_login_dialog(
+                        *login,
+                        gf_git::ops::credential::NO_HELPER.to_owned(),
+                    );
+                }
                 // Undoing several steps stops at the one not confirmed.
                 if matches!(purpose, Purpose::Undo { .. })
                     && let Some(tab) = self.active_tab_mut()
@@ -985,7 +999,9 @@ impl App {
             Purpose::Clone => self.run_clone(&value(0), &value(1)),
             Purpose::LogOut(account) => self.log_out(account),
             Purpose::SetService { host, service } => self.set_service(&host, service),
-            Purpose::UseCredentialHelper(helper) => self.use_credential_helper(helper),
+            Purpose::UseCredentialHelper { helper, then } => {
+                self.use_credential_helper(helper, then)
+            }
             Purpose::SetTool(tool) => self.set_tool(tool, &value(0)),
             Purpose::Squash { repo, ids } => {
                 let message = super::advanced::commit_message(&value(0), &value(1));

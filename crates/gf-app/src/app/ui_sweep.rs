@@ -5407,6 +5407,21 @@ fn with_global_config(ui: &mut Ui, extra: &str) -> PathBuf {
     store
 }
 
+/// Where git has no credential helper, a failed login offers this
+/// platform's: decline it (accepting would use the developer's keychain).
+async fn decline_helper(ui: &mut Ui) {
+    if crate::platform::CREDENTIAL_HELPER.is_none() {
+        return;
+    }
+    let title = ui.app.dialog.as_ref().map(|d| d.title.clone());
+    assert_eq!(
+        title.as_deref(),
+        Some("Let git keep logins?"),
+        "offers a helper"
+    );
+    let _ = ui.send(Message::Dialog(dialog::Message::Cancel)).await;
+}
+
 async fn fill_login(ui: &mut Ui, server: &str, user: &str, token: &str) {
     for (i, value) in [server, user, token].into_iter().enumerate() {
         let _ = ui
@@ -5609,6 +5624,7 @@ async fn without_a_credential_helper_the_login_dialog_stays_with_the_reason() {
         .send(Message::Settings(settings_view::Message::AddAccount))
         .await;
     fill_login(&mut ui, "https://github.com", "me", "tok").await;
+    decline_helper(&mut ui).await;
     let dialog = ui.app.dialog.as_ref().expect("still open");
     assert!(
         dialog
@@ -5621,6 +5637,51 @@ async fn without_a_credential_helper_the_login_dialog_stays_with_the_reason() {
     assert_eq!(dialog.fields[0].value, "https://github.com", "refilled");
     assert_eq!(dialog.fields[1].value, "me");
     assert!(ui.app.settings.accounts.is_empty());
+}
+
+#[tokio::test]
+async fn a_login_waiting_for_a_credential_helper_is_made_once_one_is_set() {
+    if crate::platform::CREDENTIAL_HELPER.is_none() {
+        return;
+    }
+    let mut ui = Ui::welcome().await;
+    let _ = ui.send(Message::Key(Shortcut::Settings)).await;
+    let _ = ui
+        .send(Message::Settings(settings_view::Message::AddAccount))
+        .await;
+    fill_login(&mut ui, "https://git.example.com", "me", "tok").await;
+    let dialog = ui.app.dialog.as_ref().expect("offers a helper");
+    assert_eq!(dialog.title, "Let git keep logins?");
+    assert!(
+        dialog.confirm_label.ends_with("and log in"),
+        "{}",
+        dialog.confirm_label
+    );
+    let Some(super::dialogs::Purpose::UseCredentialHelper {
+        then: Some(login), ..
+    }) = ui.app.dialog.as_ref().map(|d| d.purpose.clone())
+    else {
+        panic!("the login waits for the helper");
+    };
+    assert!(
+        !format!("{login:?}").contains("tok"),
+        "the token stays out of logs"
+    );
+    // Stands in for the helper being set (a `store` file, not the keychain).
+    let store = with_store_helper(&mut ui);
+    ui.app.dialog = None;
+    let _ = ui
+        .send(Message::SettingsProbed(super::settings::Probed::HelperSet(
+            Ok("store".into()),
+            Some(login),
+        )))
+        .await;
+    assert_eq!(ui.app.settings.accounts.len(), 1, "logged in");
+    assert!(
+        std::fs::read_to_string(&store)
+            .expect("stored")
+            .contains("me:tok@git.example.com")
+    );
 }
 
 #[tokio::test]
@@ -5644,6 +5705,7 @@ async fn a_service_picked_for_a_failed_login_is_not_kept_but_stays_picked() {
             .await;
     }
     let _ = ui.send(Message::Dialog(dialog::Message::Submit)).await;
+    decline_helper(&mut ui).await;
     assert!(
         ui.app.dialog.as_ref().is_some_and(|d| d.error.is_some()),
         "the login failed"

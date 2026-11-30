@@ -185,20 +185,30 @@ impl App {
             Probed::Helper(generation, probe) if generation == page.probe_generation => {
                 page.helper = probe;
             }
-            Probed::HelperSet(Ok(helper)) => {
+            Probed::HelperSet(Ok(helper), then) => {
                 page.changing_login = false;
                 self.flash(
                     NoteKind::Info,
                     format!("git keeps logins with `{helper}` now"),
                 );
-                return self.refresh_settings_page(false);
+                let refresh = if self.settings_open {
+                    self.refresh_settings_page(false)
+                } else {
+                    Task::none()
+                };
+                let login = match then {
+                    Some(login) => self.log_in(&login.values, login.retry, login.service),
+                    None => Task::none(),
+                };
+                return Task::batch([refresh, login]);
             }
-            Probed::HelperSet(Err(e)) => {
+            Probed::HelperSet(Err(e), then) => {
                 page.changing_login = false;
-                self.flash(
-                    NoteKind::Error,
-                    format!("could not set git's credential helper: {e}"),
-                );
+                let error = format!("could not set git's credential helper: {e}");
+                if let Some(login) = then {
+                    return self.pending_login_dialog(*login, error);
+                }
+                self.flash(NoteKind::Error, error);
             }
             Probed::Token(generation, account, probe) if generation == page.probe_generation => {
                 if let Some(entry) = page.tokens.iter_mut().find(|(a, _)| *a == account) {
@@ -281,21 +291,7 @@ impl App {
             }
             M::UpdateToken(_) | M::LogOut(_) => Task::none(),
             M::PickService(host) => self.service_dialog(host),
-            M::UseHelper(helper) => self.confirm(
-                Confirm::change(
-                    "credential-helper",
-                    "Let git keep logins?",
-                    vec![
-                        format!("Runs `git config --global credential.helper {helper}`."),
-                        "git then keeps the tokens you log in with, for gf and for git in the \
-                         terminal."
-                            .into(),
-                    ],
-                    format!("Use {helper}"),
-                    Purpose::UseCredentialHelper(helper.to_owned()),
-                )
-                .always(),
-            ),
+            M::UseHelper(helper) => self.helper_dialog(helper, None),
             M::EditEditor => self.tool_dialog(Tool::Editor),
             M::EditCloneRoot => self.tool_dialog(Tool::CloneRoot),
             M::EditWorktreeRoot => self.tool_dialog(Tool::WorktreeRoot),
@@ -429,7 +425,44 @@ impl App {
         Task::none()
     }
 
-    pub(super) fn use_credential_helper(&mut self, helper: String) -> Task<Message> {
+    /// Asks before making git keep logins with `helper`; `then`: the
+    /// login that failed for want of one, made once it is set.
+    fn helper_dialog(&mut self, helper: &str, then: Option<Box<PendingLogin>>) -> Task<Message> {
+        let mut body = vec![
+            format!("Runs `git config --global credential.helper {helper}`."),
+            "git then keeps the tokens you log in with, for gf and for git in the terminal.".into(),
+        ];
+        if then.is_some() {
+            body.insert(
+                0,
+                "git has no credential helper, so the login could not be kept.".into(),
+            );
+        }
+        let label = if then.is_some() {
+            format!("Use {helper} and log in")
+        } else {
+            format!("Use {helper}")
+        };
+        self.confirm(
+            Confirm::change(
+                "credential-helper",
+                "Let git keep logins?",
+                body,
+                label,
+                Purpose::UseCredentialHelper {
+                    helper: helper.to_owned(),
+                    then,
+                },
+            )
+            .always(),
+        )
+    }
+
+    pub(super) fn use_credential_helper(
+        &mut self,
+        helper: String,
+        then: Option<Box<PendingLogin>>,
+    ) -> Task<Message> {
         self.settings_page.changing_login = true;
         let runner = self.runner.clone();
         Task::perform(
@@ -439,8 +472,25 @@ impl App {
                     .map(|()| helper)
                     .map_err(|e| e.to_string())
             },
-            |result| Message::SettingsProbed(Probed::HelperSet(result)),
+            move |result| Message::SettingsProbed(Probed::HelperSet(result, then.clone())),
         )
+    }
+
+    /// The log-in dialog again for a login not made, with `error`.
+    pub(super) fn pending_login_dialog(
+        &mut self,
+        login: PendingLogin,
+        error: String,
+    ) -> Task<Message> {
+        let value = |i: usize| login.values.get(i).cloned().unwrap_or_default();
+        self.login_dialog(LoginAsk {
+            server: Some(value(0)),
+            user: Some(value(1)),
+            error: Some(error),
+            service: login.service,
+            retry: login.retry,
+            ..LoginAsk::default()
+        })
     }
 
     /// The log-in dialog: server (offered from the open tabs' HTTPS
@@ -783,17 +833,25 @@ impl App {
             token: value(2),
         };
         let api = service.and_then(|kind| PROVIDERS.user_api(kind, &login.protocol, &login.host));
+        // Kept to try again once git has a helper to keep it in.
+        let pending = PendingLogin {
+            values: values.to_vec(),
+            retry: retry.clone(),
+            service,
+        };
         let hosting = self.hosting_api.clone();
         let runner = self.runner.clone();
         self.settings_page.changing_login = true;
         Task::perform(
             async move { save_and_check(&runner, &hosting, api.as_ref(), login, check_url).await },
             move |result| {
+                let no_helper = matches!(&result, Err(e) if e == credential::NO_HELPER);
                 Message::LoggedIn(Box::new(LoggedIn {
                     account: account.clone(),
                     result,
                     retry: retry.clone(),
                     service,
+                    pending: no_helper.then(|| Box::new(pending.clone())),
                 }))
             },
         )
@@ -805,7 +863,13 @@ impl App {
             result,
             retry,
             service,
+            pending,
         } = done;
+        // No helper to keep it in: offer this platform's, then log in.
+        if let (Some(pending), Some((helper, _))) = (pending, crate::platform::CREDENTIAL_HELPER) {
+            self.settings_page.changing_login = false;
+            return self.helper_dialog(helper, Some(pending));
+        }
         self.settings_page.changing_login = false;
         match result {
             Ok(saved) => {
@@ -1159,8 +1223,9 @@ pub enum Probed {
         checked: usize,
         total: usize,
     },
-    /// `credential.helper` was set (to the value), or not.
-    HelperSet(Result<String, String>),
+    /// `credential.helper` was set (to the value), or not; then the
+    /// login waiting for it, if any.
+    HelperSet(Result<String, String>, Option<Box<PendingLogin>>),
 }
 
 /// A login attempt's outcome, for [`App::logged_in`].
@@ -1172,6 +1237,27 @@ pub struct LoggedIn {
     pub retry: Option<Box<Retry>>,
     /// The service picked in the dialog, kept for the host once saved.
     pub service: Option<ProviderKind>,
+    /// The login as typed, when git had no helper to keep it in.
+    pub pending: Option<Box<PendingLogin>>,
+}
+
+/// A login to make again: the dialog's values (server, user, token).
+#[derive(Clone)]
+pub struct PendingLogin {
+    pub values: Vec<String>,
+    pub retry: Option<Box<Retry>>,
+    pub service: Option<ProviderKind>,
+}
+
+impl std::fmt::Debug for PendingLogin {
+    fn fmt(&self, f: &mut std::fmt::Formatter<'_>) -> std::fmt::Result {
+        // The token never shows.
+        f.debug_struct("PendingLogin")
+            .field("values", &self.values.iter().take(2).collect::<Vec<_>>())
+            .field("retry", &self.retry)
+            .field("service", &self.service)
+            .finish()
+    }
 }
 
 /// A saved login.
