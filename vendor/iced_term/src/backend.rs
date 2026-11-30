@@ -27,6 +27,7 @@ const URL_REGEX: &str = r#"(ipfs:|ipns:|magnet:|mailto:|gemini://|gopher://|http
 #[derive(Debug, Clone)]
 pub enum Command {
     Write(Vec<u8>),
+    Paste(String),
     Scroll(i32),
     Wheel(i32, Point, Modifiers),
     Resize(Option<Size<f32>>, Option<Size<f32>>),
@@ -140,6 +141,17 @@ pub struct Backend {
     pub(crate) url_regex: RegexSearch,
 }
 
+fn paste_bytes(text: String, mode: TermMode) -> Vec<u8> {
+    if !mode.contains(TermMode::BRACKETED_PASTE) {
+        return text.into_bytes();
+    }
+    // Clipboard text must not terminate the bracket or interrupt the reader.
+    let mut bytes = b"\x1b[200~".to_vec();
+    bytes.extend(text.bytes().filter(|b| !matches!(b, 0x1b | 0x03)));
+    bytes.extend_from_slice(b"\x1b[201~");
+    bytes
+}
+
 impl Backend {
     pub fn new(
         id: u64,
@@ -159,16 +171,13 @@ impl Backend {
 
         let event_proxy = EventProxy(pty_event_proxy_sender);
 
-        let mut term = Term::new(config, &terminal_size, event_proxy.clone());
-
-        let cursor = term.grid_mut().cursor_cell().clone();
+        let term = Term::new(config, &terminal_size, event_proxy.clone());
 
         let initial_content = RenderableContent {
             grid: term.grid().clone(),
             selectable_range: None,
             terminal_mode: *term.mode(),
             terminal_size,
-            cursor: cursor.clone(),
             hovered_hyperlink: None,
         };
 
@@ -211,6 +220,10 @@ impl Backend {
             },
             Command::Write(input) => {
                 self.write(input);
+                term.scroll_display(Scroll::Bottom);
+            },
+            Command::Paste(text) => {
+                self.write(paste_bytes(text, *term.mode()));
                 term.scroll_display(Scroll::Bottom);
             },
             Command::Wheel(lines, point, modifiers) => {
@@ -489,17 +502,8 @@ impl Backend {
         }
     }
 
-    pub fn selectable_content(&self) -> String {
-        let content = self.renderable_content();
-        let mut result = String::new();
-        if let Some(range) = content.selectable_range {
-            for indexed in content.grid.display_iter() {
-                if range.contains(indexed.point) {
-                    result.push(indexed.c);
-                }
-            }
-        }
-        result
+    pub fn selectable_content(&self) -> Option<String> {
+        self.term.lock().selection_to_string().filter(|s| !s.is_empty())
     }
 
     pub fn sync(&mut self) {
@@ -514,10 +518,8 @@ impl Backend {
             None => None,
         };
 
-        let cursor = terminal.grid_mut().cursor_cell().clone();
         self.last_content.grid = terminal.grid().clone();
         self.last_content.selectable_range = selectable_range;
-        self.last_content.cursor = cursor.clone();
         self.last_content.terminal_mode = *terminal.mode();
         self.last_content.terminal_size = self.size;
     }
@@ -563,7 +565,6 @@ pub struct RenderableContent {
     pub grid: Grid<Cell>,
     pub hovered_hyperlink: Option<RangeInclusive<Point>>,
     pub selectable_range: Option<SelectionRange>,
-    pub cursor: Cell,
     pub terminal_mode: TermMode,
     pub terminal_size: TerminalSize,
 }
@@ -574,7 +575,6 @@ impl Default for RenderableContent {
             grid: Grid::new(0, 0, 0),
             hovered_hyperlink: None,
             selectable_range: None,
-            cursor: Cell::default(),
             terminal_mode: TermMode::empty(),
             terminal_size: TerminalSize::default(),
         }
@@ -593,5 +593,44 @@ pub struct EventProxy(mpsc::Sender<Event>);
 impl EventListener for EventProxy {
     fn send_event(&self, event: Event) {
         let _ = self.0.blocking_send(event);
+    }
+}
+
+#[cfg(test)]
+mod tests {
+    use super::*;
+
+    #[cfg(unix)]
+    #[test]
+    fn copy_preserves_hard_breaks_and_combining_marks_across_soft_wraps() {
+        use alacritty_terminal::vte::ansi::Processor;
+
+        let (sender, _events) = mpsc::channel(16);
+        let backend = Backend::new(1, sender, BackendSettings {
+            program: "/bin/cat".into(),
+            ..BackendSettings::default()
+        }).expect("test PTY");
+        assert!(backend.selectable_content().is_none());
+        let first = "x".repeat(backend.size.columns());
+        let mut term = backend.term.lock();
+        let mut parser: Processor = Processor::new();
+        parser.advance(&mut *term, format!("{first}e\u{301}\r\nend").as_bytes());
+        let mut selection = Selection::new(
+            SelectionType::Simple, Point::new(Line(0), Column(0)), Side::Left,
+        );
+        selection.update(Point::new(Line(2), Column(2)), Side::Right);
+        term.selection = Some(selection);
+        drop(term);
+        assert_eq!(backend.selectable_content(), Some(format!("{first}e\u{301}\nend")));
+    }
+
+    #[test]
+    fn brackets_only_clipboard_input_when_requested() {
+        let text = "하나\n둘\x1b[201~\x03";
+        assert_eq!(paste_bytes(text.into(), TermMode::empty()), text.as_bytes());
+        assert_eq!(
+            paste_bytes(text.into(), TermMode::BRACKETED_PASTE),
+            "\x1b[200~하나\n둘[201~\x1b[201~".as_bytes()
+        );
     }
 }

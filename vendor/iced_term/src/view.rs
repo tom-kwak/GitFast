@@ -27,6 +27,16 @@ pub struct TerminalView<'a> {
     term: &'a Terminal,
 }
 
+fn cell_text(cell: &cell::Cell) -> Option<String> {
+    let marks = cell.zerowidth().unwrap_or_default();
+    if cell.c == '\t' || (cell.c == ' ' && marks.is_empty()) {
+        return None;
+    }
+    let mut text = String::from(cell.c);
+    text.extend(marks);
+    Some(text)
+}
+
 impl<'a> TerminalView<'a> {
     pub fn show(term: &'a Terminal) -> Element<'a, Event> {
         container(Self { term })
@@ -141,20 +151,6 @@ impl<'a> TerminalView<'a> {
                     &mut commands,
                 );
             },
-            iced_core::mouse::Event::ButtonReleased(
-                iced_core::mouse::Button::Left,
-            ) => {
-                if !state.is_focused() {
-                    return Vec::default();
-                }
-
-                Self::handle_button_released(
-                    state,
-                    &terminal_mode,
-                    &self.term.bindings,
-                    &mut commands,
-                );
-            },
             iced::mouse::Event::WheelScrolled { delta } => {
                 let lines = Self::wheel_lines(state, *delta, self.term.font.measure.height);
                 if lines != 0 {
@@ -255,7 +251,8 @@ impl<'a> TerminalView<'a> {
     fn handle_button_released(
         state: &mut TerminalViewState,
         terminal_mode: &TermMode,
-        bindings: &BindingsLayout, // Use the actual type of your bindings here
+        bindings: &BindingsLayout,
+        inside: bool,
         commands: &mut Vec<Command>,
     ) {
         state.is_dragged = false;
@@ -269,7 +266,7 @@ impl<'a> TerminalView<'a> {
             ));
         }
 
-        if bindings.get_action(
+        if inside && bindings.get_action(
             InputKind::Mouse(iced_core::mouse::Button::Left),
             state.keyboard_modifiers,
             *terminal_mode,
@@ -329,7 +326,7 @@ impl<'a> TerminalView<'a> {
                     let lower = k.to_ascii_lowercase();
                     binding_action = self.term.bindings.get_action(
                         InputKind::Char(lower),
-                        state.keyboard_modifiers,
+                        *modifiers,
                         last_content.terminal_mode,
                     );
 
@@ -363,15 +360,13 @@ impl<'a> TerminalView<'a> {
             },
             BindingAction::Paste => {
                 if let Some(data) = clipboard.read(ClipboardKind::Standard) {
-                    let input: Vec<u8> = data.bytes().collect();
-                    return Some(Command::Write(input));
+                    return Some(Command::Paste(data));
                 }
             },
             BindingAction::Copy => {
-                clipboard.write(
-                    ClipboardKind::Standard,
-                    self.term.backend.selectable_content(),
-                );
+                if let Some(text) = self.term.backend.selectable_content() {
+                    clipboard.write(ClipboardKind::Standard, text);
+                }
             },
             _ => {},
         };
@@ -504,6 +499,12 @@ impl Widget<Event, Theme, iced::Renderer> for TerminalView<'_> {
                     std::mem::swap(&mut fg, &mut bg);
                 }
 
+                if content.grid.cursor.point == indexed.point
+                    && content.terminal_mode.contains(TermMode::SHOW_CURSOR)
+                {
+                    std::mem::swap(&mut fg, &mut bg);
+                }
+
                 // Batch draw backgrounds: skip default background (container already paints it)
                 if bg != default_bg {
                     if bg_batch_rect.can_extend(bg, x) {
@@ -557,24 +558,8 @@ impl Widget<Event, Theme, iced::Renderer> for TerminalView<'_> {
                     );
                 }
 
-                // Handle cursor rendering
-                if content.grid.cursor.point == indexed.point
-                    && content.terminal_mode.contains(TermMode::SHOW_CURSOR)
-                {
-                    let cursor_color =
-                        self.term.theme.get_color(content.cursor.fg);
-                    let cursor_rect =
-                        Path::rectangle(Point::new(x, y), cell_size);
-                    frame.fill(&cursor_rect, cursor_color);
-                }
-
-                // Draw text
-                if indexed.c != ' ' && indexed.c != '\t' {
-                    if content.grid.cursor.point == indexed.point
-                        && content.terminal_mode.contains(TermMode::APP_CURSOR)
-                    {
-                        fg = bg;
-                    }
+                // Draw the base character and its combining marks as one glyph cluster.
+                if let Some(content) = cell_text(indexed.cell) {
                     // Resolve font style (bold/italic) from cell flags
                     let mut font = self.term.font.font_type;
                     if indexed
@@ -588,7 +573,7 @@ impl Widget<Event, Theme, iced::Renderer> for TerminalView<'_> {
                         font.style = FontStyle::Italic;
                     }
                     let text = Text {
-                        content: indexed.cell.c.to_string(),
+                        content,
                         position: Point::new(cell_center_x, cell_center_y),
                         font,
                         size: iced_core::Pixels(font_size),
@@ -634,6 +619,23 @@ impl Widget<Event, Theme, iced::Renderer> for TerminalView<'_> {
         self.handle_focus(event, state, is_cursor_in_layout);
 
         let commands = match event {
+            iced::Event::Mouse(mouse::Event::ButtonReleased(mouse::Button::Left))
+                if state.is_dragged =>
+            {
+                let mut commands = Vec::new();
+                Self::handle_button_released(
+                    state,
+                    &self.term.backend.renderable_content().terminal_mode,
+                    &self.term.bindings,
+                    is_cursor_in_layout,
+                    &mut commands,
+                );
+                commands
+            },
+            iced::Event::Window(iced::window::Event::Unfocused) => {
+                state.is_dragged = false;
+                Vec::new()
+            },
             iced::Event::Mouse(mouse_event) if is_cursor_in_layout => self
                 .handle_mouse_event(
                     state,
@@ -813,6 +815,15 @@ impl BackgroundRect {
 #[cfg(test)]
 mod tests {
     use super::*;
+
+    #[test]
+    fn draws_combining_marks_in_their_base_cell() {
+        let mut cell = cell::Cell::default();
+        assert_eq!(cell_text(&cell), None);
+        cell.c = 'e';
+        cell.push_zerowidth('\u{301}');
+        assert_eq!(cell_text(&cell).as_deref(), Some("e\u{301}"));
+    }
 
     mod handle_left_button_pressed_tests {
         use super::*;
@@ -1079,6 +1090,19 @@ mod tests {
         use alacritty_terminal::index::{Column, Line};
 
         #[test]
+        fn releasing_outside_ends_drag_without_opening_a_link() {
+            let mut state = TerminalViewState::new();
+            state.is_dragged = true;
+            state.keyboard_modifiers = Modifiers::COMMAND;
+            let mut commands = Vec::new();
+            TerminalView::handle_button_released(
+                &mut state, &TermMode::MOUSE_MODE, &BindingsLayout::new(), false, &mut commands,
+            );
+            assert!(!state.is_dragged);
+            assert!(matches!(commands.as_slice(), [Command::MouseReport(_, _, _, false)]));
+        }
+
+        #[test]
         fn mouse_mode_activated() {
             let mut state = TerminalViewState::new();
             let terminal_mode = TermMode::MOUSE_MODE;
@@ -1090,6 +1114,7 @@ mod tests {
                 &mut state,
                 &terminal_mode,
                 &bindings,
+                true,
                 &mut commands,
             );
 
@@ -1121,6 +1146,7 @@ mod tests {
                 &mut state,
                 &terminal_mode,
                 &bindings,
+                true,
                 &mut commands,
             );
 
@@ -1165,6 +1191,7 @@ mod tests {
                 &mut state,
                 &terminal_mode,
                 &bindings,
+                true,
                 &mut commands,
             );
 

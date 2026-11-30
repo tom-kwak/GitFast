@@ -6638,6 +6638,33 @@ fn terminals_keep_their_shell_and_worktree_when_switching_panels_and_tabs() {
                     .contains(&format!("Command Log {}", crate::platform::keys::TERMINAL))
             })
             .expect("terminal header");
+        // Returning to the shell after releasing in the header must not extend a selection.
+        {
+            use iced_term::{BackendCommand, Event::BackendCall};
+            let inside = Point::new(40.0, header.at.y + 46.0);
+            let mut sim = ui.simulator();
+            sim.point_at(inside);
+            sim.simulate([iced::Event::Mouse(mouse::Event::ButtonPressed(
+                mouse::Button::Left,
+            ))]);
+            sim.point_at(header.at);
+            sim.simulate([iced::Event::Mouse(mouse::Event::ButtonReleased(
+                mouse::Button::Left,
+            ))]);
+            sim.point_at(inside);
+            sim.simulate([iced::Event::Mouse(mouse::Event::CursorMoved {
+                position: inside,
+            })]);
+            let mut messages = sim.into_messages();
+            assert!(messages.any(|m| matches!(
+                m,
+                Message::Terminal(BackendCall(_, BackendCommand::SelectStart(_, _)))
+            )));
+            assert!(!messages.any(|m| matches!(
+                m,
+                Message::Terminal(BackendCall(_, BackendCommand::SelectUpdate(_)))
+            )));
+        }
         let divider = (1..40)
             .map(|offset| Point::new(header.at.x, header.at.y - offset as f32))
             .find(|&at| {
