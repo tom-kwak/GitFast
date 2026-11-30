@@ -538,6 +538,10 @@ impl App {
     pub(super) fn on_history(&mut self, out: history::Output) -> Task<Message> {
         match out {
             history::Output::Collapse => self.on_shortcut(Shortcut::ToggleHistory),
+            history::Output::Drag(oid) => {
+                self.start_drag(super::drag::Dragged::Commit(oid));
+                Task::none()
+            }
             history::Output::ShowCommit(oid) => self.show_history_commit(oid),
             history::Output::ToggleAllBranches => {
                 let Some(tab) = self.active_tab_mut() else {
@@ -776,6 +780,14 @@ impl App {
             sidebar::Output::Compare(branch) => self.show_compare(&branch),
             sidebar::Output::NewWorktree(branch) => self.new_worktree_dialog(Some(branch)),
             sidebar::Output::Collapse => self.on_shortcut(Shortcut::ToggleRefs),
+            sidebar::Output::Drag(branch) => {
+                self.start_drag(super::drag::Dragged::Branch(branch));
+                Task::none()
+            }
+            sidebar::Output::DropHover(over) => {
+                self.drop_hover(over);
+                Task::none()
+            }
             sidebar::Output::StashDrop(i) => self.confirm(
                 Confirm::delete(
                     "Drop stash",

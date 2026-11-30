@@ -84,6 +84,7 @@ src/
 │  ├─ advanced.rs    merge/rebase/cherry-pick/bisect
 │  ├─ undoing.rs     ⌘Z/⌘⇧Z: 가드 확인 → (확인창) → 복원, undo 목록
 │  ├─ dialogs.rs     공통 확인 다이얼로그(Confirm, Purpose)
+│  ├─ drag.rs        브랜치(refs 패널)·커밋(히스토리)을 체크아웃한 브랜치에 끌어 놓기: 끄는 동안만 마우스를 구독하고(`drag_event`), 놓으면 merge·rebase·cherry-pick 메뉴(각각 기존 확인을 거침)
 │  ├─ focus.rs       키 라우팅(메뉴→다이얼로그→입력창→패널), 패널 테두리
 │  ├─ worktree_ops.rs  worktrees 패널의 Output 처리(열기, 제거, merge into base, update from base …)
 │  ├─ branch_delete.rs 여러 ref를 골라 한 번에 삭제
@@ -94,7 +95,7 @@ src/
 │  ├─ ui_sweep.rs    헤드리스 앱 드라이버(`Ui`)와 UI 스윕(§1, §8)
 │  └─ regression_tests.rs, keyboard_tests.rs   실제 App으로 돌리는 회귀 테스트
 ├─ features/<name>/mod.rs   피처 하나 = 폴더 하나
-├─ widgets/          재사용 위젯(virtual_list, pointer, reorder(끌어서 순서 바꾸기), graph_canvas, format …)
+├─ widgets/          재사용 위젯(virtual_list, pointer, reorder(끌어서 순서 바꾸기), drag(끌기 시작만 알리는 행 래퍼), graph_canvas, format …)
 ├─ theme/            색·폰트 토큰(Tokens), 스타일 함수(style.rs), 프리셋
 └─ highlight/        syntect 구문 강조
 ```

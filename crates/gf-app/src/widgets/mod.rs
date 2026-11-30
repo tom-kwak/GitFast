@@ -1,6 +1,7 @@
 //! Reusable terminal-style building blocks. Features compose these instead
 //! of styling raw iced widgets, so the look stays consistent.
 
+pub mod drag;
 pub mod dropdown;
 pub mod file_search;
 pub mod file_tree;

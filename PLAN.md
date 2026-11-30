@@ -99,7 +99,7 @@
 상용 툴(SourceTree, GitKraken, Fork, Tower, Sublime Merge, SmartGit)을 참고한 목록 중 아직 구현하지 않은 것입니다. 이미 있는 기능은 [README](README.md)와 릴리스 노트에 있습니다.
 
 - **보기**: 이미지 diff, 저장소 그룹(워크스페이스)
-- **편집**: 커밋 템플릿·Conventional Commits 도우미·Co-author, 외부 머지툴 연동, 드래그&드롭으로 merge/rebase/cherry-pick
+- **편집**: 커밋 템플릿·Conventional Commits 도우미·Co-author, 외부 머지툴 연동, 체크아웃하지 않은 브랜치로의 드래그&드롭(지금은 체크아웃한 브랜치에만 놓을 수 있음)
 - **편의**: 커맨드 팔레트(⌘⇧P), 패널 안 단축키(한 글자 키) 커스터마이즈, 자동 fetch와 원격 변경 배지, 커스텀 액션(사용자 스크립트를 메뉴·단축키에 등록), 한국어/영어 UI
 
 ---

@@ -20,6 +20,7 @@ mod advanced;
 mod branch_delete;
 mod clone;
 mod dialogs;
+mod drag;
 mod focus;
 mod history_search;
 mod identity;
@@ -288,6 +289,14 @@ pub enum Message {
     GitProgramChecked(PathBuf, String, Option<String>),
     /// The system's light or dark mode, at start and whenever it changes.
     SystemTheme(iced::theme::Mode),
+    /// While dragging: the mouse moved here (window coordinates).
+    DragMoved(iced::Point),
+    /// While dragging: the mouse button was let go.
+    DragReleased,
+    /// While dragging: Esc, or the window lost focus.
+    DragCancelled,
+    /// Picked from the menu a drop on the checked-out branch opened.
+    Dropped(drag::Dropped),
     /// Who git commits as in a tab's repository.
     IdentityChecked(RepoId, gf_git::ops::identity::Identity),
     /// git's global name and email were set (the name), or not (why).
@@ -499,6 +508,8 @@ pub struct App {
     undo_list: Option<crate::features::undo_list::State>,
     /// Open action menu (right-click / `actions ▾`).
     menu: Option<context_menu::State<Message>>,
+    /// A branch or commit being dragged onto the checked-out branch.
+    drag: Option<drag::Drag>,
     /// Where the mouse was last pressed: menus open there.
     pointer: crate::widgets::pointer::Pointer,
     /// Interactive rebase plan being edited (modal).
@@ -633,6 +644,7 @@ impl App {
             drop_hover: false,
             git_missing: false,
             system_dark: true,
+            drag: None,
             modifiers: keyboard::Modifiers::empty(),
             window_focused: true,
             window_height: crate::platform::INITIAL_WINDOW_HEIGHT,
@@ -1267,6 +1279,16 @@ impl App {
                 Task::none()
             }
             Message::IdentitySet(result) => self.identity_set(result),
+            Message::DragMoved(at) => {
+                self.drag_moved(at);
+                Task::none()
+            }
+            Message::DragReleased => self.drag_released(),
+            Message::DragCancelled => {
+                self.cancel_drag();
+                Task::none()
+            }
+            Message::Dropped(dropped) => self.on_dropped(dropped),
             Message::Restored(repos, active) => {
                 let tasks: Vec<_> = repos.into_iter().map(|r| self.add_tab(r)).collect();
                 if let Some(a) = active.filter(|a| *a < self.tabs.len()) {
@@ -2570,6 +2592,9 @@ impl App {
             event::listen_with(global_event),
             iced::system::theme_changes().map(Message::SystemTheme),
         ];
+        if self.drag.is_some() {
+            subs.push(event::listen_with(drag::drag_event));
+        }
         // The open window shakes when it refuses a path: redraw each frame.
         if self
             .picker

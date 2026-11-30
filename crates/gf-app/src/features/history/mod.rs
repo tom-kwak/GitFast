@@ -85,6 +85,8 @@ pub struct State {
 #[derive(Debug, Clone)]
 pub enum Message {
     Select(Oid),
+    /// A commit was picked up to drop on the checked-out branch.
+    DragCommit(Oid),
     Scrolled(ScrollPos),
     ToggleAllBranches,
     Collapse,
@@ -144,6 +146,8 @@ pub enum CommitAction {
 
 #[derive(Debug, Clone)]
 pub enum Output {
+    /// A commit is being dragged.
+    Drag(Oid),
     Collapse,
     ShowCommit(Oid),
     ToggleAllBranches,
@@ -700,14 +704,14 @@ fn commit_row<'a>(
             .width(Length::Fixed(t.cols(AUTHOR_COLS))),
         )
         .push(dim(t, format::datetime(c.author.time)).wrapping(Wrapping::None));
-    iced::widget::mouse_area(widgets::list_row_flush(
+    let row = iced::widget::mouse_area(widgets::list_row_flush(
         t,
         line,
         selected,
         Message::Select(c.id.clone()),
     ))
-    .on_right_press(Message::RightClick(c.id.clone()))
-    .into()
+    .on_right_press(Message::RightClick(c.id.clone()));
+    widgets::drag::drag(row, Message::DragCommit(c.id.clone())).into()
 }
 
 /// The graph's cut lines at a row (see `gf_git::graph`), written before
@@ -1061,6 +1065,7 @@ impl Feature for State {
                 self.marked.clear();
                 Update::output(Output::ShowCommit(oid))
             }
+            Message::DragCommit(oid) => Update::output(Output::Drag(oid)),
             // Need the commit list: handled in `update_with`.
             Message::SelectRange(_)
             | Message::ToggleMark(_)

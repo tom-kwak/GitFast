@@ -8,7 +8,7 @@ use std::collections::{BTreeSet, HashMap, HashSet};
 
 use gf_core::model::{Branch, RefKind, StashEntry, Tag};
 use iced::widget::text::Wrapping;
-use iced::widget::{button, column, container, row, space, text_input};
+use iced::widget::{button, column, container, mouse_area, row, space, text_input};
 use iced::{Element, Length, Padding};
 
 use crate::feature::{Cx, Feature, Update};
@@ -57,6 +57,9 @@ pub struct State {
     /// cannot: the row's button consumes the press).
     last_click: Option<(Selection, std::time::Instant)>,
     scroll: ScrollPos,
+    /// A branch or commit is being dragged (`App::drag`): the checked-out
+    /// branch is where it can go; `true` once it is over it.
+    pub drop: Option<bool>,
 }
 
 impl Default for State {
@@ -81,6 +84,7 @@ impl Default for State {
             cursor: None,
             last_click: None,
             scroll: ScrollPos::default(),
+            drop: None,
         }
     }
 }
@@ -259,6 +263,10 @@ pub enum Message {
     Scrolled(ScrollPos),
     /// The section's `«` button: hide the sidebar.
     Collapse,
+    /// A branch (short name) was picked up to drop elsewhere.
+    DragBranch(String),
+    /// A drag went over (`true`) or off the checked-out branch.
+    DropHover(bool),
 }
 
 #[derive(Debug, Clone, Copy, PartialEq, Eq)]
@@ -304,6 +312,10 @@ impl Action {
 /// Requests to the app. Destructive ones are confirmed by the app.
 #[derive(Debug, Clone)]
 pub enum Output {
+    /// A branch (short name) is being dragged.
+    Drag(String),
+    /// A drag went over (`true`) or off the checked-out branch.
+    DropHover(bool),
     /// Show history of this ref; `None` = back to the default history.
     ShowRevision(Option<String>),
     ShowStash(StashEntry),
@@ -900,6 +912,24 @@ impl State {
             self.is_selected_ref(full),
             Message::Select(Selection::Ref(full.to_owned())),
         );
+        // The checked-out branch takes a dragged branch or commit; the
+        // others can be dragged onto it.
+        // Hover is followed only while a drag is on: otherwise moving over
+        // it would report nothing worth a message.
+        let row: Element<'a, Message> = if b.is_head {
+            match self.drop {
+                Some(over) => container(
+                    mouse_area(row)
+                        .on_enter(Message::DropHover(true))
+                        .on_exit(Message::DropHover(false)),
+                )
+                .style(style::drop_target(t, over))
+                .into(),
+                None => row,
+            }
+        } else {
+            widgets::drag::drag(row, Message::DragBranch(short.to_owned())).into()
+        };
         let hint = match &b.upstream {
             Some(up) if up.gone => format!(
                 "{} — upstream {} was deleted on the remote",
@@ -1408,6 +1438,8 @@ impl State {
                 }
             }
             Message::Collapse => Update::output(Output::Collapse),
+            Message::DragBranch(name) => Update::output(Output::Drag(name)),
+            Message::DropHover(over) => Update::output(Output::DropHover(over)),
             Message::OpenActions => match snap.and_then(|s| self.menu(s)) {
                 Some(menu) => Update::output(Output::Menu { show: None, menu }),
                 None => Update::none(),

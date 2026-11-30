@@ -5651,6 +5651,146 @@ async fn the_service_s_api_checks_the_token_and_names_its_user() {
     assert_eq!(ui.app.settings.accounts.len(), 1);
 }
 
+/// The text `label` on screen nearest to `near`: a refs panel row, not a
+/// history badge or the status line.
+fn nearest(ui: &Ui, label: &str, near: Point) -> Point {
+    let far = |p: Point| (p.x - near.x).hypot(p.y - near.y);
+    ui.targets()
+        .into_iter()
+        .filter(|t| t.label == label)
+        .map(|t| t.at)
+        .min_by(|a, b| far(*a).total_cmp(&far(*b)))
+        .unwrap_or_else(|| panic!("{label} on screen"))
+}
+
+/// The refs panel's `feature` and `main` (checked out) rows.
+fn feature_and_main(ui: &Ui) -> (Point, Point) {
+    let feature = nearest(ui, "feature", Point::ORIGIN);
+    (feature, nearest(ui, "main", feature))
+}
+
+/// Presses on `from`, moves a little (the drag starts), then onto `to`,
+/// through the widgets as drawn after each step. The release is the app's
+/// own subscription's ([`super::drag::drag_event`]), not the widgets'.
+async fn drag_onto(ui: &mut Ui, from: Point, to: Point) {
+    for (at, event) in [
+        (from, mouse::Event::ButtonPressed(mouse::Button::Left)),
+        (
+            Point::new(from.x + 10.0, from.y),
+            mouse::Event::CursorMoved {
+                position: Point::new(from.x + 10.0, from.y),
+            },
+        ),
+        (to, mouse::Event::CursorMoved { position: to }),
+    ] {
+        let messages: Vec<Message> = {
+            let mut sim = ui.simulator();
+            sim.point_at(at);
+            sim.simulate([
+                iced::Event::Mouse(mouse::Event::CursorMoved { position: at }),
+                iced::Event::Mouse(event),
+            ]);
+            sim.into_messages().collect()
+        };
+        let _ = ui.run(messages, false).await;
+    }
+    let _ = ui.send(Message::DragMoved(to)).await;
+}
+
+/// Lets go at `at`: the widgets see it, and so does the app's drag
+/// subscription.
+async fn release(ui: &mut Ui, at: Point) {
+    let messages: Vec<Message> = {
+        let mut sim = ui.simulator();
+        sim.point_at(at);
+        sim.simulate([iced::Event::Mouse(mouse::Event::ButtonReleased(
+            mouse::Button::Left,
+        ))]);
+        sim.into_messages().collect()
+    };
+    let _ = ui.run(messages, false).await;
+    let _ = ui.send(Message::DragReleased).await;
+}
+
+#[tokio::test]
+async fn a_branch_dropped_on_the_current_branch_offers_merge_and_rebase() {
+    let mut ui = Ui::open_with(|repo| {
+        repo.git(&["reset", "-q", "--hard"]);
+        repo.git(&["clean", "-fdq"]);
+    })
+    .await;
+    let (feature, main) = feature_and_main(&ui);
+    let before = ui.fixture.repo.git(&["rev-parse", "main"]);
+
+    // Let go elsewhere: nothing happens.
+    let elsewhere = Point::new(feature.x, feature.y + 200.0);
+    drag_onto(&mut ui, feature, elsewhere).await;
+    assert!(ui.app.drag.is_some(), "the drag started");
+    assert_eq!(ui.app.active_tab().expect("tab").sidebar.drop, Some(false));
+    release(&mut ui, elsewhere).await;
+    assert!(ui.app.drag.is_none());
+    assert!(ui.app.menu.is_none());
+    assert_eq!(ui.app.active_tab().expect("tab").sidebar.drop, None);
+
+    // Onto the checked-out branch: its menu, then the merge's confirmation.
+    drag_onto(&mut ui, feature, main).await;
+    assert!(ui.app.drag.as_ref().is_some_and(|d| d.over));
+    assert_eq!(ui.app.active_tab().expect("tab").sidebar.drop, Some(true));
+    release(&mut ui, main).await;
+    assert!(ui.app.menu.is_some());
+    // The release did not click (select) the branch picked up.
+    assert_ne!(
+        ui.app.active_tab().expect("tab").history.revision(),
+        Some("refs/heads/feature")
+    );
+    assert!(ui.shows("merge feature into main"));
+    assert!(ui.shows("rebase main onto feature"));
+    let _ = ui.click("merge feature into main").await;
+    assert!(ui.app.menu.is_none());
+    let dialog = ui.app.dialog.as_ref().expect("merge confirmation");
+    assert!(
+        dialog.body.iter().any(|l| l.contains("feature")),
+        "{:?}",
+        dialog.body
+    );
+    // Not run until confirmed.
+    assert_eq!(ui.fixture.repo.git(&["rev-parse", "main"]), before);
+}
+
+#[tokio::test]
+async fn a_commit_dropped_on_the_current_branch_offers_cherry_pick() {
+    let mut ui = Ui::open().await;
+    let (_, main) = feature_and_main(&ui);
+    let oid: gf_core::model::Oid = ui
+        .fixture
+        .repo
+        .git(&["rev-parse", "main~1"])
+        .parse()
+        .expect("oid");
+    let commit = nearest(&ui, oid.short(), Point::ORIGIN);
+    drag_onto(&mut ui, commit, main).await;
+    assert!(ui.app.drag.as_ref().is_some_and(|d| d.over));
+    release(&mut ui, main).await;
+    let pick = format!("cherry-pick {} onto main", oid.short());
+    assert!(ui.shows(&pick));
+    let _ = ui.click(&pick).await;
+    assert_eq!(
+        ui.app.dialog.as_ref().map(|d| d.title.as_str()),
+        Some("Cherry-pick")
+    );
+}
+
+#[tokio::test]
+async fn esc_cancels_a_drag() {
+    let mut ui = Ui::open().await;
+    let (feature, main) = feature_and_main(&ui);
+    drag_onto(&mut ui, feature, main).await;
+    let _ = ui.send(Message::DragCancelled).await;
+    assert!(ui.app.drag.is_none());
+    let _ = ui.send(Message::DragReleased).await;
+    assert!(ui.app.menu.is_none());
+}
+
 /// ⌘ and `key` pressed, as the key handler sees it.
 fn chord_press(key: char, shift: bool) -> Message {
     Message::KeyInput(focus::KeyInput {
