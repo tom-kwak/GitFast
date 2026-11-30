@@ -10,7 +10,7 @@ pub mod style;
 use iced::Color;
 use iced::theme::Palette;
 
-pub use presets::{PRESET_NAMES, preset};
+pub use presets::{CHOICES, SYSTEM, preset, resolve};
 
 /// The 8 standard ANSI colors.
 #[derive(Debug, Clone, Copy, PartialEq)]

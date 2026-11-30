@@ -4893,6 +4893,10 @@ async fn settings_keys_change_the_theme_without_navigating_the_repository() {
         ui.app.settings_page.section,
         settings_view::Section::Appearance
     );
+    // From gf-dark, ← is `system` (dark until the system says light),
+    // then the last preset.
+    let _ = ui.send(key(Key::Left)).await;
+    assert_eq!(ui.app.settings.appearance.theme, "system");
     let _ = ui.send(key(Key::Left)).await;
     assert_eq!(ui.app.tokens.name, "cd-light");
     assert_eq!(ui.app.pane(), active);
@@ -5629,6 +5633,35 @@ async fn the_service_s_api_checks_the_token_and_names_its_user() {
         "{error:?}"
     );
     assert_eq!(ui.app.settings.accounts.len(), 1);
+}
+
+#[tokio::test]
+async fn the_system_theme_follows_the_system_mode() {
+    use iced::theme::Mode;
+    let mut ui = Ui::welcome().await;
+    let _ = ui.send(Message::Key(Shortcut::Settings)).await;
+    let _ = ui
+        .send(Message::Settings(settings_view::Message::Section(
+            settings_view::Section::Appearance,
+        )))
+        .await;
+    assert!(ui.shows("gf-dark or gf-light, as the system is"));
+    let _ = ui.click("system").await;
+    assert_eq!(ui.app.settings.appearance.theme, "system");
+    assert_eq!(ui.app.tokens.name, "gf-dark");
+
+    let _ = ui.send(Message::SystemTheme(Mode::Light)).await;
+    assert_eq!(ui.app.tokens.name, "gf-light");
+    assert_eq!(ui.app.settings.appearance.theme, "system");
+
+    // A chosen preset stays whatever the system does.
+    let _ = ui.send(Message::Key(Shortcut::Settings)).await;
+    at_prompt(&mut ui, ":theme dracula").await;
+    let _ = ui.send(Message::SystemTheme(Mode::Dark)).await;
+    assert_eq!(ui.app.tokens.name, "dracula");
+    // … and the system mode is still known when following it again.
+    at_prompt(&mut ui, ":theme system").await;
+    assert_eq!(ui.app.tokens.name, "gf-dark");
 }
 
 /// Types `line` at the `gf ❯` prompt and runs it.

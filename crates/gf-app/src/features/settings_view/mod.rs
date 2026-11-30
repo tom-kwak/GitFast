@@ -694,8 +694,13 @@ fn server_label(account: &Account) -> String {
 }
 
 fn appearance<'a>(t: &'a Tokens, settings: &'a Settings) -> Element<'a, Message> {
-    let themes = Column::with_children(theme::PRESET_NAMES.iter().map(|&name| theme_row(t, name)))
-        .spacing(2);
+    let chosen = settings.appearance.theme.as_str();
+    let themes = Column::with_children(
+        theme::CHOICES
+            .iter()
+            .map(|&name| theme_row(t, name, name == chosen)),
+    )
+    .spacing(2);
     let size = settings.appearance.font_size;
     let smaller = (size > *FONT_SIZES.start()).then_some(Message::FontSize(-1));
     let larger = (size < *FONT_SIZES.end()).then_some(Message::FontSize(1));
@@ -716,10 +721,18 @@ fn appearance<'a>(t: &'a Tokens, settings: &'a Settings) -> Element<'a, Message>
     .into()
 }
 
-fn theme_row<'a>(t: &'a Tokens, name: &'static str) -> Element<'a, Message> {
-    let selected = t.name == name;
-    let preview = theme::preset(name);
-    let swatches = [preview.bg, preview.fg, preview.accent(), preview.added()]
+fn theme_row<'a>(t: &'a Tokens, name: &'static str, selected: bool) -> Element<'a, Message> {
+    // `system` shows both themes it switches between.
+    let colors = if name == theme::SYSTEM {
+        let (dark, light) = (theme::resolve(name, true), theme::resolve(name, false));
+        let (dark, light) = (theme::preset(dark), theme::preset(light));
+        [dark.bg, dark.accent(), light.bg, light.accent()]
+    } else {
+        let preview = theme::preset(name);
+        [preview.bg, preview.fg, preview.accent(), preview.added()]
+    };
+    let note = (name == theme::SYSTEM).then(|| dim(t, "gf-dark or gf-light, as the system is"));
+    let swatches = colors
         .into_iter()
         .fold(Row::new().spacing(2), |swatches, color| {
             swatches.push(
@@ -734,9 +747,10 @@ fn theme_row<'a>(t: &'a Tokens, name: &'static str) -> Element<'a, Message> {
             if selected { t.accent() } else { t.dim }
         ),
         mono(t, name),
-        space().width(Length::Fill),
-        swatches,
     ]
+    .extend(note.map(Element::from))
+    .push(space().width(Length::Fill))
+    .push(swatches)
     .spacing(8)
     .align_y(Alignment::Center);
 

@@ -285,6 +285,8 @@ pub enum Message {
     /// A git program typed in Settings → TOOLS was tried: (program, as
     /// typed, its `--version` when it ran).
     GitProgramChecked(PathBuf, String, Option<String>),
+    /// The system's light or dark mode, at start and whenever it changes.
+    SystemTheme(iced::theme::Mode),
     PickFolder,
     Picked(Option<PathBuf>),
     Loaded(RepoId, Result<Arc<Snapshot>, String>),
@@ -509,6 +511,9 @@ pub struct App {
     drop_hover: bool,
     /// `git --version` failed at startup: the welcome screen says how to get git.
     git_missing: bool,
+    /// The system is in dark mode (what the `system` theme follows);
+    /// dark until it says otherwise.
+    system_dark: bool,
     /// While ⌘ is held, characters a text field inserts are shortcut keys,
     /// not typing (see `Message::Prompt`).
     /// Currently held modifiers.
@@ -545,8 +550,8 @@ impl App {
             gf_core::set_git_program(git);
             runner = runner.with_git_path(git);
         }
-        let tokens =
-            theme::preset(&settings.appearance.theme).with_font_size(settings.appearance.font_size);
+        let tokens = theme::preset(theme::resolve(&settings.appearance.theme, true))
+            .with_font_size(settings.appearance.font_size);
 
         // Restore tabs from last session, in their original order.
         let to_restore = settings.repos.open.clone();
@@ -617,6 +622,7 @@ impl App {
             tick: 0,
             drop_hover: false,
             git_missing: false,
+            system_dark: true,
             modifiers: keyboard::Modifiers::empty(),
             window_focused: true,
             window_height: crate::platform::INITIAL_WINDOW_HEIGHT,
@@ -641,7 +647,8 @@ impl App {
             },
             Message::GitChecked,
         );
-        (app, Task::batch([restore, focus, git_check]))
+        let system_theme = iced::system::theme().map(Message::SystemTheme);
+        (app, Task::batch([restore, focus, git_check, system_theme]))
     }
 
     pub fn title(&self) -> String {
@@ -1226,6 +1233,10 @@ impl App {
             }
             Message::GitProgramChecked(program, typed, version) => {
                 self.git_program_checked(program, typed, version)
+            }
+            Message::SystemTheme(mode) => {
+                self.system_theme(mode);
+                Task::none()
             }
             Message::Restored(repos, active) => {
                 let tasks: Vec<_> = repos.into_iter().map(|r| self.add_tab(r)).collect();
@@ -2527,6 +2538,7 @@ impl App {
                     .map(Message::Core)
             }),
             event::listen_with(global_event),
+            iced::system::theme_changes().map(Message::SystemTheme),
         ];
         // The open window shakes when it refuses a path: redraw each frame.
         if self

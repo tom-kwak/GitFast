@@ -399,10 +399,7 @@ impl App {
             *settings_view::FONT_SIZES.end(),
         );
         self.settings.appearance.font_size = size;
-        self.tokens = theme::preset(&self.settings.appearance.theme).with_font_size(size);
-        for tab in &mut self.tabs {
-            tab.terminal.restyle(&self.tokens);
-        }
+        self.retheme();
         self.flash(NoteKind::Info, format!("font size: {size} pt"));
         self.save_settings();
     }
@@ -1096,21 +1093,46 @@ impl App {
     }
 
     pub(super) fn cycle_theme(&mut self, backwards: bool) {
-        let presets = theme::PRESET_NAMES;
-        let current = presets.iter().position(|name| *name == self.tokens.name);
-        let step = if backwards { presets.len() - 1 } else { 1 };
-        let next = current.map_or(0, |index| (index + step) % presets.len());
-        self.set_theme(presets[next]);
+        let choices = theme::CHOICES;
+        let current = choices
+            .iter()
+            .position(|name| *name == self.settings.appearance.theme);
+        let step = if backwards { choices.len() - 1 } else { 1 };
+        let next = current.map_or(0, |index| (index + step) % choices.len());
+        self.set_theme(choices[next]);
     }
 
     pub(super) fn set_theme(&mut self, name: &str) {
-        self.tokens = theme::preset(name).with_font_size(self.settings.appearance.font_size);
+        self.settings.appearance.theme = name.to_owned();
+        self.retheme();
+        let note = if name == theme::SYSTEM {
+            format!("theme: {name} ({} now)", self.tokens.name)
+        } else {
+            format!("theme: {name}")
+        };
+        self.flash(NoteKind::Info, note);
+        self.save_settings();
+    }
+
+    /// The system went light or dark: the `system` theme follows it.
+    pub(super) fn system_theme(&mut self, mode: iced::theme::Mode) {
+        let dark = mode != iced::theme::Mode::Light;
+        if dark != self.system_dark {
+            self.system_dark = dark;
+            if self.settings.appearance.theme == theme::SYSTEM {
+                self.retheme();
+            }
+        }
+    }
+
+    /// Draws with the theme and font size the settings hold.
+    fn retheme(&mut self) {
+        let appearance = &self.settings.appearance;
+        self.tokens = theme::preset(theme::resolve(&appearance.theme, self.system_dark))
+            .with_font_size(appearance.font_size);
         for tab in &mut self.tabs {
             tab.terminal.restyle(&self.tokens);
         }
-        self.settings.appearance.theme = name.to_owned();
-        self.flash(NoteKind::Info, format!("theme: {name}"));
-        self.save_settings();
     }
 }
 
