@@ -943,55 +943,7 @@ impl App {
                 };
                 let server = format!("{}://{}", account.protocol, account.host);
                 self.remember_service(&server, service);
-                let (kind, text) = match &check {
-                    LoginCheck::Verified => (
-                        NoteKind::Info,
-                        format!(
-                            "Login verified for {} as {}.",
-                            account.host, account.username
-                        ),
-                    ),
-                    // A public repository answers without asking for the
-                    // token, so it says nothing about the token.
-                    LoginCheck::Accepted => (
-                        NoteKind::Info,
-                        format!(
-                            "Login verified for {} as {}: the server accepted the token.",
-                            account.host, account.username
-                        ),
-                    ),
-                    LoginCheck::Reachable => (
-                        NoteKind::Info,
-                        format!(
-                            "Saved login for {} as {}. Token not verified: the repository \
-                             is readable without a login.",
-                            account.host, account.username
-                        ),
-                    ),
-                    LoginCheck::NotChecked => (
-                        NoteKind::Info,
-                        format!(
-                            "Saved login for {} as {}. Repository access unchecked.",
-                            account.host, account.username
-                        ),
-                    ),
-                    LoginCheck::Unreachable(e) => (
-                        NoteKind::Error,
-                        format!(
-                            "Saved login for {}. Could not confirm repository access: {e}",
-                            account.host
-                        ),
-                    ),
-                };
-                let (kind, text) = match missing_scope {
-                    Some(scope) => (
-                        NoteKind::Error,
-                        format!(
-                            "{text} The token lacks the `{scope}` scope, so pushing may be refused."
-                        ),
-                    ),
-                    None => (kind, text),
-                };
+                let (kind, text) = login_note(&account, &check, missing_scope);
                 self.flash(kind, text);
                 self.settings.remember_account(account);
                 self.save_settings();
@@ -1155,6 +1107,22 @@ async fn save_and_check(
             Err(gf_hosting::ApiError::Unavailable(_)) => None,
         },
     };
+    // The token is someone else's: an account named after the typed user
+    // would say who is logged in wrongly.
+    if let Some(owner) = owner.as_ref().and_then(|owner| owner.user.as_deref())
+        && !login.username.is_empty()
+        && !owner.eq_ignore_ascii_case(&login.username)
+    {
+        let or_empty = if api.is_some_and(|api| api.fills_user) {
+            ", or leave it empty"
+        } else {
+            ""
+        };
+        return Err(format!(
+            "This token belongs to {owner} on {}, not {}. Enter {owner} as the user name{or_empty}.",
+            login.host, login.username
+        ));
+    }
     if login.username.is_empty() {
         match owner.as_ref().and_then(|owner| owner.user.clone()) {
             Some(user) => login.username = user,
@@ -1192,6 +1160,42 @@ async fn save_and_check(
         username: login.username.clone(),
         missing_scope: owner.and_then(|owner| owner.missing_scope),
     })
+}
+
+/// What a saved login is said as: one line that fits the status bar for
+/// a usual `user@host` (a longer one shows whole on hover), and how it went.
+fn login_note(
+    account: &Account,
+    check: &LoginCheck,
+    missing_scope: Option<&str>,
+) -> (NoteKind, String) {
+    let who = format!(
+        "{}@{}",
+        account.username,
+        server_label(&account.protocol, &account.host)
+    );
+    if let Some(scope) = missing_scope {
+        return (
+            NoteKind::Error,
+            format!("⚠ saved {who}: token lacks `{scope}` scope"),
+        );
+    }
+    match check {
+        LoginCheck::Verified | LoginCheck::Accepted => {
+            (NoteKind::Info, format!("✓ logged in as {who}"))
+        }
+        // A public repository answers without asking for the token, so it
+        // says nothing about the token.
+        LoginCheck::Reachable => (
+            NoteKind::Info,
+            format!("saved {who}; unverified: public repo"),
+        ),
+        LoginCheck::NotChecked => (NoteKind::Info, format!("saved {who}; unverified")),
+        LoginCheck::Unreachable(e) => (
+            NoteKind::Error,
+            format!("saved {who}; could not check it: {e}"),
+        ),
+    }
 }
 
 /// Servers (protocol, host) with more than one account, in account order.
@@ -1771,6 +1775,27 @@ mod tests {
         assert!(refreshed_note(0, 2).contains("no open repository"));
         assert_eq!(refreshed_note(2, 2), "↻ accounts checked");
         assert!(refreshed_note(1, 3).starts_with("↻ 1 of 3 accounts checked"));
+    }
+
+    #[test]
+    fn login_notes_fit_the_status_bar() {
+        let account = Account {
+            protocol: "https".into(),
+            host: "gitlab.example.com".into(),
+            username: "someone".into(),
+        };
+        for check in [
+            LoginCheck::Verified,
+            LoginCheck::Accepted,
+            LoginCheck::Reachable,
+            LoginCheck::NotChecked,
+        ] {
+            let (_, text) = login_note(&account, &check, None);
+            assert!(text.chars().count() <= 60, "{text}");
+        }
+        let (kind, text) = login_note(&account, &LoginCheck::Accepted, Some("repo"));
+        assert_eq!(kind, NoteKind::Error);
+        assert!(text.chars().count() <= 60, "{text}");
     }
 
     #[test]

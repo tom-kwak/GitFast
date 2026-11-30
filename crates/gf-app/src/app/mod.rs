@@ -2415,7 +2415,8 @@ impl App {
                     .code_dialog
                     .as_ref()
                     .map(|code| code.view(cx).map(Message::CodeDialog)),
-                _ if self.settings_open => Some(self.settings_view(t).map(Message::Settings)),
+                // Settings has its own layer below; nothing else opens over it.
+                _ if self.settings_open => None,
                 (None, Some(p), _) => Some(p.view(cx).map(Message::Picker)),
                 _ if self.switcher.is_some() => Some(
                     tab_switcher::view(
@@ -2459,29 +2460,37 @@ impl App {
         // reset every scroll position (lists jumped to the top whenever a
         // menu or dialog opened). Empty layers are plain spaces.
         let empty = || -> Element<'_, Message> { iced::widget::space().into() };
+        fn shaded(content: Element<'_, Message>, close_on_shade: bool) -> Element<'_, Message> {
+            let shade = Color {
+                a: 0.55,
+                ..Color::BLACK
+            };
+            let backdrop = container(iced::widget::space())
+                .width(Length::Fill)
+                .height(Length::Fill)
+                .style(move |_| container::Style {
+                    background: Some(Background::Color(shade)),
+                    ..container::Style::default()
+                });
+            let backdrop = if close_on_shade {
+                iced::widget::mouse_area(backdrop)
+                    .on_press(Message::Picker(repo_picker::Message::Close))
+                    .into()
+            } else {
+                Element::from(backdrop)
+            };
+            opaque(stack![backdrop, center(opaque(content))])
+        }
+        // Settings stays in view under a dialog it opened (log in, remove a
+        // login), so the dialog keeps its context.
+        let settings_layer: Element<'_, Message> = if self.settings_open {
+            shaded(self.settings_view(t).map(Message::Settings), false)
+        } else {
+            empty()
+        };
         let modal_layer: Element<'_, Message> = match modal {
             None => empty(),
-            Some(modal) => {
-                let shade = Color {
-                    a: 0.55,
-                    ..Color::BLACK
-                };
-                let backdrop = container(iced::widget::space())
-                    .width(Length::Fill)
-                    .height(Length::Fill)
-                    .style(move |_| container::Style {
-                        background: Some(Background::Color(shade)),
-                        ..container::Style::default()
-                    });
-                let backdrop = if close_on_shade {
-                    iced::widget::mouse_area(backdrop)
-                        .on_press(Message::Picker(repo_picker::Message::Close))
-                        .into()
-                } else {
-                    Element::from(backdrop)
-                };
-                opaque(stack![backdrop, center(opaque(modal))])
-            }
+            Some(modal) => shaded(modal, close_on_shade),
         };
         let undo_list = self
             .undo_list
@@ -2497,7 +2506,8 @@ impl App {
             }
             (None, None, None) => empty(),
         };
-        let screen: Element<'_, Message> = stack![base, modal_layer, menu_layer].into();
+        let screen: Element<'_, Message> =
+            stack![base, settings_layer, modal_layer, menu_layer].into();
         self.pointer.track(screen)
     }
 
