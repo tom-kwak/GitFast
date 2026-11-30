@@ -1405,7 +1405,7 @@ dependencies = [
 
 [[package]]
 name = "gf-app"
-version = "0.0.17"
+version = "0.0.18"
 dependencies = [
  "anyhow",
  "cap",
@@ -1442,15 +1442,15 @@ dependencies = [
 
 [[package]]
 name = "gf-auth"
-version = "0.0.17"
+version = "0.0.18"
 
 [[package]]
 name = "gf-commands"
-version = "0.0.17"
+version = "0.0.18"
 
 [[package]]
 name = "gf-config"
-version = "0.0.17"
+version = "0.0.18"
 dependencies = [
  "directories",
  "gf-core",
@@ -1462,7 +1462,7 @@ dependencies = [
 
 [[package]]
 name = "gf-core"
-version = "0.0.17"
+version = "0.0.18"
 dependencies = [
  "thiserror 2.0.21",
  "tokio",
@@ -1471,11 +1471,11 @@ dependencies = [
 
 [[package]]
 name = "gf-flow"
-version = "0.0.17"
+version = "0.0.18"
 
 [[package]]
 name = "gf-git"
-version = "0.0.17"
+version = "0.0.18"
 dependencies = [
  "gf-core",
  "gf-test-support",
@@ -1491,7 +1491,7 @@ dependencies = [
 
 [[package]]
 name = "gf-hosting"
-version = "0.0.17"
+version = "0.0.18"
 dependencies = [
  "reqwest",
  "serde",
@@ -1501,28 +1501,28 @@ dependencies = [
 
 [[package]]
 name = "gf-hosting-github"
-version = "0.0.17"
+version = "0.0.18"
 dependencies = [
  "gf-hosting",
 ]
 
 [[package]]
 name = "gf-hosting-gitlab"
-version = "0.0.17"
+version = "0.0.18"
 dependencies = [
  "gf-hosting",
 ]
 
 [[package]]
 name = "gf-test-support"
-version = "0.0.17"
+version = "0.0.18"
 dependencies = [
  "tempfile",
 ]
 
 [[package]]
 name = "gf-watch"
-version = "0.0.17"
+version = "0.0.18"
 dependencies = [
  "gf-core",
  "gf-test-support",

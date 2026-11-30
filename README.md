@@ -59,7 +59,9 @@ Requires macOS 11+ (Apple silicon or Intel) or Windows 10+ x64, and Git
   lines fold into arrows (`↓`, `↑N`) so the graph stays narrow. `⌘F` finds a
   file's history or a commit by message or hash.
 - **Working tree**: stage files, hunks or single lines. `⌘↩` commits, and
-  the commit box can amend.
+  the commit box can amend. `commit` typed on the `gf ❯` line opens the
+  commit box too. If git has no name and email yet, gf asks for them before
+  the first commit.
 - **Diffs** with syntax highlighting, and **blame** for any file.
 - **Branches, tags and stashes** in the refs panel (`⌘B`): checkout, compare
   with current (`c`), new worktree (`w`), delete.
@@ -77,6 +79,8 @@ Requires macOS 11+ (Apple silicon or Intel) or Windows 10+ x64, and Git
 - From a commit's menu: cherry-pick, revert, reset to it, squash it into its
   parent, check it out, **interactive rebase** (reorder, squash, reword,
   drop) and **bisect**.
+- **Drag and drop**: drop a branch on the checked-out branch to merge it or
+  rebase onto it, or a commit to cherry-pick it.
 - **Conflict resolver** for merges, rebases and cherry-picks. Both sides of
   the whole file scroll together with the result between them. Take a side
   with `1` / `2`, edit a block (`e`) or the whole result (`f`), and step
@@ -91,9 +95,10 @@ Requires macOS 11+ (Apple silicon or Intel) or Windows 10+ x64, and Git
 - **Worktrees panel** (`⌘⇧B`) for running AI agents in parallel, described
   [below](#parallel-worktrees-for-ai-agents).
 - **Clone by URL** (`⌘O`) in the background, into `~/gf-workspace` by default.
-- **HTTPS accounts**: several logins per host, with token guides for GitHub,
-  GitLab, Bitbucket, Gitea and Azure DevOps. Tokens go to Git's credential
-  helper, so terminal `git` uses them too.
+- **HTTPS accounts**: several logins per host. For GitHub and GitLab gf
+  links to the token page and asks the service whose token it is before
+  saving it. Tokens go to Git's credential helper, so terminal `git` uses
+  them too.
 
 ### Safe by default
 
@@ -105,7 +110,8 @@ Requires macOS 11+ (Apple silicon or Intel) or Windows 10+ x64, and Git
 - The **command log** (`⌘J`) shows every git command gf ran, with its
   output, exit status and duration.
 
-Themes: `gf-dark`, `gf-light`, `dracula`, `cd-dark`, `cd-light` (`⌘,`).
+Themes: `system` (gf-dark or gf-light, following the OS), `gf-dark`,
+`gf-light`, `dracula`, `cd-dark`, `cd-light` (`⌘,`).
 
 ## Performance
 
@@ -204,6 +210,8 @@ On Windows, `⌘` is `Ctrl`.
 | `⌘,` | Settings |
 
 `?` on the `gf ❯` line lists every key, including the ones for each panel.
+In Settings → KEYS you can move open, the tab list, close, refresh, the
+panel toggles, the command line, find and settings to other keys.
 
 ## Status
 
