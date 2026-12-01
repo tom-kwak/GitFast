@@ -1481,6 +1481,7 @@ dependencies = [
  "gf-test-support",
  "gix",
  "gix-hash",
+ "gix-imara-diff",
  "gix-refspec",
  "serde",
  "tempfile",

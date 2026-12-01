@@ -1051,6 +1051,46 @@ async fn worktree_status_matches_the_git_cli() {
 }
 
 #[tokio::test]
+async fn worktree_recognizes_squash_with_independent_edits_to_the_same_file() {
+    let work = TestRepo::new();
+    let linked = TestRepo::new();
+    let topic = linked.path().join("topic");
+    let topic_path = topic.to_str().unwrap();
+    let original = "first\nkeep a\nkeep b\nmiddle\nkeep c\nkeep d\nlast\n";
+    let topic_text = "FIRST\nkeep a\nkeep b\nmiddle\nkeep c\nkeep d\nLAST\n";
+    let partial = "FIRST\nkeep a\nkeep b\nMIDDLE\nkeep c\nkeep d\nlast\n";
+    work.write("shared", original);
+    work.commit_all("original file");
+    work.git(&["worktree", "add", "-q", "-b", "topic", topic_path, "main"]);
+    std::fs::write(topic.join("shared"), topic_text).unwrap();
+    work.git(&["-C", topic_path, "commit", "-qam", "two topic edits"]);
+    work.write("shared", partial);
+    work.commit_all("one topic edit and an independent change");
+
+    let repo = open(&work).await;
+    let status = || repo.worktree_status(&topic, Some("main"));
+    worktree_statuses_match(&repo, std::slice::from_ref(&topic), "partial change").await;
+    let pending = status().await.unwrap();
+    assert!(!pending.merged());
+    assert_eq!(pending.touched, Some(paths(&["shared"])));
+
+    work.git(&["merge", "--squash", "topic"]);
+    work.git(&["commit", "-qm", "squash topic"]);
+    worktree_statuses_match(
+        &repo,
+        std::slice::from_ref(&topic),
+        "squashed with another edit",
+    )
+    .await;
+    let squashed = status().await.unwrap();
+    assert!(
+        squashed.is_clean() && squashed.squashed && squashed.merged(),
+        "{squashed:?}"
+    );
+    assert_eq!(squashed.touched, Some(Vec::new()));
+}
+
+#[tokio::test]
 async fn worktree_status_of_a_conflict_matches() {
     let repo = TestRepo::new();
     repo.write("c.txt", "base\n");
