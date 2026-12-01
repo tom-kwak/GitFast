@@ -2083,8 +2083,8 @@ async fn choosing_different_sides_in_one_file_preserves_the_context_when_staged(
     .await;
     let _ = ui.click("retry.txt").await;
     assert!(ui.shows("Result"));
-    assert!(ui.shows("accept main"));
-    assert!(ui.shows("accept retry"));
+    assert!(ui.shows("use entire left file"));
+    assert!(ui.shows("use entire right file"));
     // Feature's arrows sit right of main's (the sidebar has a `«` too).
     let targets = ui.targets();
     let left = targets
@@ -2109,6 +2109,22 @@ async fn choosing_different_sides_in_one_file_preserves_the_context_when_staged(
 }
 
 #[tokio::test]
+async fn rebase_conflict_names_the_replayed_branch_and_current_result() {
+    let mut ui = working_tree(
+        Ui::open_with(|repo| {
+            diverged(repo);
+            let _ = repo.git_output(&["rebase", "feature"]);
+        })
+        .await,
+    )
+    .await;
+    let _ = ui.click("a.txt").await;
+    assert!(ui.shows("Rebased so far"));
+    assert!(ui.shows("Replaying main"));
+    assert!(ui.shows("1 file left to stage"));
+}
+
+#[tokio::test]
 async fn the_second_arrow_adds_its_side_after_the_first() {
     let mut ui = working_tree(
         Ui::open_with(|repo| {
@@ -2119,7 +2135,7 @@ async fn the_second_arrow_adds_its_side_after_the_first() {
     )
     .await;
     let _ = ui.click("a.txt").await;
-    assert!(ui.shows("1 conflict"));
+    assert!(ui.shows("1 file left to stage"));
     let _ = ui.click("»").await;
     assert!(ui.shows("all conflicts chosen"));
     // main is in: its arrow turns into a check, feature's still adds.
@@ -2309,11 +2325,11 @@ async fn accepting_a_side_shows_its_file_as_the_result_before_taking_it() {
     )
     .await;
     let _ = ui.click("a.txt").await;
-    let _ = ui.click("accept main").await;
+    let _ = ui.click("use entire left file").await;
     // Shown, not staged yet.
     assert!(ui.shows("main's whole file is the result"));
     assert!(ui.shows("Result · main's file"));
-    assert!(ui.shows("✓ accept main"));
+    assert!(ui.shows("✓ use entire left file"));
     assert!(
         !ui.fixture
             .repo
@@ -2334,7 +2350,7 @@ async fn accepting_a_side_shows_its_file_as_the_result_before_taking_it() {
         }))
         .await;
     assert!(ui.shows("Result · main's file"), "⌘⇧Z showed it again");
-    let _ = ui.click("accept feature").await;
+    let _ = ui.click("use entire right file").await;
     let _ = ui.click("save & stage").await;
     assert!(ui.app.dialog.is_none(), "seen and pressed: no confirmation");
     assert_eq!(ui.fixture.repo.git(&["show", ":a.txt"]), "feature");
@@ -2522,8 +2538,8 @@ async fn editing_a_conflict_survives_file_switching_and_stages_only_that_file() 
     assert!(ui.shows("Result"));
     let _ = ui.click("✎").await;
     assert!(ui.shows("Result · Conflict 1"));
-    assert!(ui.shows("accept main"));
-    assert!(ui.shows("accept feature"));
+    assert!(ui.shows("use entire left file"));
+    assert!(ui.shows("use entire right file"));
     let _ = ui
         .send(Message::Conflict(Conflict::EditAction(Action::SelectAll)))
         .await;
