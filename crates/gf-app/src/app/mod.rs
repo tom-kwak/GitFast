@@ -2501,17 +2501,12 @@ impl App {
                     .filter(|tab| tab.code_view == diff_view::Role::Local)
                     .and_then(|tab| {
                         let conflict = tab.conflict.as_ref()?;
-                        let head = cx.snapshot.map(|snapshot| &snapshot.status.head);
                         let editor = conflict.view(
                             t,
                             &tab.conflict_files,
                             &tab.conflict_drafts,
                             &tab.conflict_completed,
-                            head.and_then(|h| {
-                                h.branch
-                                    .as_deref()
-                                    .or_else(|| h.oid.as_ref().map(|oid| oid.short()))
-                            }),
+                            cx.snapshot,
                             Self::finish_label(tab),
                         );
                         Some(
