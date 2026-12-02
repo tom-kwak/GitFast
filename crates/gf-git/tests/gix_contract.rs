@@ -1094,6 +1094,26 @@ async fn worktree_recognizes_squash_with_independent_edits_to_the_same_file() {
         "{squashed:?}"
     );
     assert_eq!(squashed.touched, Some(Vec::new()));
+
+    work.write(
+        "shared",
+        "FIRST\nKEEP A\nkeep b\nMIDDLE\nkeep c\nkeep d\nLAST\n",
+    );
+    work.commit_all("edit the line immediately after the squashed change");
+    worktree_statuses_match(&repo, std::slice::from_ref(&topic), "adjacent edit").await;
+    let squashed = status().await.unwrap();
+    assert!(squashed.squashed && squashed.merged(), "{squashed:?}");
+    assert_eq!(squashed.touched, Some(Vec::new()));
+
+    work.write(
+        "shared",
+        "KEEP A\nFIRST\nkeep b\nMIDDLE\nkeep c\nkeep d\nLAST\n",
+    );
+    work.commit_all("move the same line away from its original position");
+    worktree_statuses_match(&repo, std::slice::from_ref(&topic), "shifted replacement").await;
+    let pending = status().await.unwrap();
+    assert!(!pending.merged(), "{pending:?}");
+    assert_eq!(pending.touched, Some(paths(&["shared"])));
 }
 
 #[tokio::test]

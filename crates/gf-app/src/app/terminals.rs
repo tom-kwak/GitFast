@@ -10,6 +10,7 @@ use super::{App, Message};
 use crate::features::command_log::NoteKind;
 use crate::features::context_menu::{Entry, Menu};
 use crate::features::terminal::{self, Job};
+use crate::platform::keys;
 
 /// How long a shell's program sees a line less before its size comes back
 /// (Redraw): long enough for it to take the first change.
@@ -79,14 +80,15 @@ impl App {
                 let Some(session) = tab.terminal.session(id) else {
                     return Task::none();
                 };
-                let Job::Running(program) = session.job() else {
-                    return self.close_terminal(id);
+                let status = match session.current_job() {
+                    Job::Idle => return self.close_terminal(id),
+                    Job::Running(Some(program)) => {
+                        format!("`{program}` is still running in this terminal.")
+                    }
+                    Job::Running(None) => "A program is still running in this terminal.".to_owned(),
+                    Job::Alive => "This terminal may still be running a program.".to_owned(),
                 };
-                let program = program.map_or_else(|| "A program".to_owned(), |p| format!("`{p}`"));
-                let body = vec![
-                    format!("{program} is still running in this terminal."),
-                    "Closing the terminal stops it.".to_owned(),
-                ];
+                let body = vec![status, "Closing the terminal stops it.".to_owned()];
                 self.confirm(Confirm::delete(
                     "Close terminal",
                     body,
@@ -120,21 +122,21 @@ fn terminal_menu(id: u64, copy: bool) -> Menu<Message> {
         entries.push(Entry::item(
             'c',
             "Copy",
-            "⌘C · the selected text",
+            format!("{} · the selected text", keys::TERMINAL_COPY),
             m(terminal::Message::Copy(id)),
         ));
     }
     entries.push(Entry::item(
         'p',
         "Paste",
-        "⌘V · the clipboard into the shell",
+        format!("{} · the clipboard into the shell", keys::TERMINAL_PASTE),
         m(terminal::Message::Paste(id)),
     ));
     entries.push(Entry::Separator);
     entries.push(Entry::item(
         'k',
         "Clear",
-        "⌘K · the scrollback and the screen",
+        format!("{} · the scrollback and the screen", keys::TERMINAL_CLEAR),
         m(terminal::Message::Clear(id)),
     ));
     entries.push(Entry::item(

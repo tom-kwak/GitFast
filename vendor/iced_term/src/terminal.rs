@@ -83,11 +83,11 @@ impl Terminal {
     }
 
     pub fn scroll_position(&self) -> ScrollPosition {
-        let grid = &self.backend.renderable_content().grid;
+        let content = self.backend.renderable_content();
         ScrollPosition {
-            offset: grid.display_offset(),
-            history: grid.history_size(),
-            screen: grid.screen_lines(),
+            offset: content.display_offset,
+            history: content.history_size,
+            screen: content.screen_lines,
         }
     }
 
@@ -96,9 +96,8 @@ impl Terminal {
         self.backend.foreground()
     }
 
-    /// Drops the copy of the grid kept for drawing (the whole scrollback);
-    /// the next command or [`Self::refresh`] takes it again. For a
-    /// terminal that is not shown.
+    /// Releases the viewport kept for drawing a hidden terminal.
+    /// The next command or [`Self::refresh`] takes it again.
     pub fn release_snapshot(&mut self) {
         self.backend.release_snapshot();
         self.cache.clear();
@@ -162,8 +161,8 @@ impl Terminal {
         let content = self.backend.renderable_content();
         let size = content.terminal_size;
         let (width, height) = (size.cell_width as f32, size.cell_height as f32);
-        let point = content.grid.cursor.point;
-        let line = point.line.0 as f32 + content.grid.display_offset() as f32;
+        let point = content.cursor;
+        let line = point.line.0 as f32 + content.display_offset as f32;
         iced::Rectangle::new(
             iced::Point::new(point.column.0 as f32 * width, line * height),
             iced::Size::new(width, height),

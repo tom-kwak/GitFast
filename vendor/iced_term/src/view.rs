@@ -235,7 +235,7 @@ impl<'a> TerminalView<'a> {
             cursor_x,
             cursor_y,
             &terminal_content.terminal_size,
-            terminal_content.grid.display_offset(),
+            terminal_content.display_offset,
         );
 
         // Handle command or selection update based on terminal mode and modifiers
@@ -534,7 +534,7 @@ impl Widget<Event, Theme, iced::Renderer> for TerminalView<'_> {
 
         let geom = self.term.cache.draw(renderer, viewport.size(), |frame| {
             // Precompute constants used in the inner loop
-            let display_offset = content.grid.display_offset() as f32;
+            let display_offset = content.display_offset as f32;
             let cell_size = Size::new(cell_width, cell_height);
             let half_w = cell_width * 0.5;
             let half_h = cell_height * 0.5;
@@ -548,7 +548,7 @@ impl Widget<Event, Theme, iced::Renderer> for TerminalView<'_> {
             let mut last_line: Option<i32> = None;
             let mut bg_batch_rect = BackgroundRect::default();
 
-            for indexed in content.grid.display_iter() {
+            for indexed in content.display_iter() {
                 // Compute per-cell geometry cheaply
                 let line = indexed.point.line.0;
                 let col = indexed.point.column.0 as f32;
@@ -597,7 +597,7 @@ impl Widget<Event, Theme, iced::Renderer> for TerminalView<'_> {
                     std::mem::swap(&mut fg, &mut bg);
                 }
 
-                if content.grid.cursor.point == indexed.point
+                if content.cursor == indexed.point
                     && content.terminal_mode.contains(TermMode::SHOW_CURSOR)
                 {
                     std::mem::swap(&mut fg, &mut bg);
@@ -961,6 +961,19 @@ mod tests {
             // Korean 2-set: C types ㅊ, V types ㅍ.
             assert_eq!(action("ㅊ", Code::KeyC, Modifiers::COMMAND), BindingAction::Copy);
             assert_eq!(action("ㅍ", Code::KeyV, Modifiers::COMMAND), BindingAction::Paste);
+        }
+
+        #[cfg(not(target_os = "macos"))]
+        #[test]
+        fn pc_clipboard_and_clear_use_shift_and_preserve_control_keys() {
+            for (typed, code, plain, shifted) in [
+                ("ㅊ", Code::KeyC, '', BindingAction::Copy),
+                ("ㅍ", Code::KeyV, '', BindingAction::Paste),
+                ("ㅏ", Code::KeyK, '', BindingAction::Clear),
+            ] {
+                assert_eq!(action(typed, code, Modifiers::CTRL), BindingAction::Char(plain));
+                assert_eq!(action(typed, code, Modifiers::CTRL | Modifiers::SHIFT), shifted);
+            }
         }
 
         #[test]
