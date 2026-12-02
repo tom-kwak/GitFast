@@ -280,6 +280,7 @@ mod tests { /* update/nav 단위 테스트 */ }
 4. 파서는 순수 함수 `pub fn parse_x(out: &[u8]) -> Result<…>`로 만들고, 실제 git 출력 예시로 단위 테스트합니다(예: `ops/worktree.rs`).
 5. 실제 저장소가 필요한 시나리오는 `crates/gf-git/tests/*.rs`에 `gf-test-support`의 임시 저장소로 테스트합니다(예: `advanced_ops.rs`).
 6. 새 모델 타입이 여러 크레이트에서 쓰이면 `gf-core::model`에 둡니다.
+7. git의 stderr 문구로 분기할 때는 영어 원문으로 매칭합니다. `GitRunner`가 `LANGUAGE=en`으로 git을 실행하므로, 사용자 로케일이 한국어여도 git 메시지는 번역되지 않습니다(`GIT_MESSAGE_LANGUAGE`).
 
 ## 7. 성능 규칙 (가볍고 빠르게 — 위반 시 리뷰 반려)
 

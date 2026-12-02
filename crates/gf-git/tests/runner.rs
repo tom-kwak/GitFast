@@ -235,3 +235,17 @@ async fn stops_git_once_stdout_passes_the_limit() {
         .unwrap();
     assert_eq!(out.stdout.len(), 300 * 41);
 }
+
+#[tokio::test]
+async fn git_messages_are_asked_for_in_english() {
+    let repo = TestRepo::new();
+    // A translated locale, as a Korean user's environment would set it.
+    let runner = runner(&repo).with_env([("LANGUAGE", "ko"), ("LC_ALL", "ko_KR.UTF-8")]);
+    let r = gf_git::Repository::open(repo.path(), runner).await.unwrap();
+    // A shell alias prints the language git itself was started with.
+    let out = r
+        .run(["-c", "alias.lang=!printf %s \"$LANGUAGE\"", "lang"])
+        .await
+        .unwrap();
+    assert_eq!(out.stdout_str(), gf_git::GIT_MESSAGE_LANGUAGE);
+}
