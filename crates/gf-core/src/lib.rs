@@ -8,6 +8,6 @@ pub mod event;
 pub mod model;
 pub mod tool_path;
 
-pub use error::{GfError, Result};
+pub use error::{GfError, GixError, Result};
 pub use event::{CommandEvent, CommandPhase, CoreEvent, EventBus};
 pub use tool_path::{git_program, set_git_program, tool_path};

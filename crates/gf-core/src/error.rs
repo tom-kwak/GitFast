@@ -47,8 +47,42 @@ pub enum GfError {
     #[error("not supported: {0}")]
     Unsupported(&'static str),
 
+    /// gix failed. Keeps gix's error, so its causes stay readable
+    /// ([`std::error::Error::source`]) in logs and tests.
+    #[error(transparent)]
+    Gix(GixError),
+
     #[error("{0}")]
     Other(String),
+}
+
+/// An error from gix, shown as `gix: <what failed>`. Its
+/// [`source`](std::error::Error::source) is gix's own cause, so a log line
+/// carries the whole chain without repeating the top message.
+#[derive(Debug, Clone)]
+pub struct GixError(Arc<dyn std::error::Error + Send + Sync>);
+
+impl GixError {
+    pub fn new(error: impl std::error::Error + Send + Sync + 'static) -> Self {
+        Self(Arc::new(error))
+    }
+
+    /// gix's own error, to tell its kinds apart with `downcast_ref`.
+    pub fn inner(&self) -> &(dyn std::error::Error + Send + Sync + 'static) {
+        &*self.0
+    }
+}
+
+impl std::fmt::Display for GixError {
+    fn fmt(&self, f: &mut std::fmt::Formatter<'_>) -> std::fmt::Result {
+        write!(f, "gix: {}", self.0)
+    }
+}
+
+impl std::error::Error for GixError {
+    fn source(&self) -> Option<&(dyn std::error::Error + 'static)> {
+        self.0.source()
+    }
 }
 
 impl From<std::io::Error> for GfError {
@@ -63,5 +97,34 @@ impl GfError {
             what,
             detail: detail.into(),
         }
+    }
+}
+
+#[cfg(test)]
+mod tests {
+    use std::error::Error;
+
+    use super::*;
+
+    /// gix's error, as gix reports it: what failed, caused by why.
+    #[derive(Debug, thiserror::Error)]
+    #[error("could not open the index")]
+    struct Outer(#[source] std::io::Error);
+
+    #[test]
+    fn a_gix_error_keeps_its_causes_without_repeating_itself() {
+        let e = GfError::Gix(GixError::new(Outer(std::io::Error::other("disk gone"))));
+        assert_eq!(e.to_string(), "gix: could not open the index");
+        let mut chain = Vec::new();
+        let mut cause = e.source();
+        while let Some(c) = cause {
+            chain.push(c.to_string());
+            cause = c.source();
+        }
+        assert_eq!(chain, ["disk gone"]);
+        let GfError::Gix(gix) = &e else {
+            panic!("not a gix error: {e:?}")
+        };
+        assert!(gix.inner().downcast_ref::<Outer>().is_some());
     }
 }

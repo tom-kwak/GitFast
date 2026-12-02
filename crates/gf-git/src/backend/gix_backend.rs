@@ -51,8 +51,14 @@ struct Opened {
     stamp: Option<SystemTime>,
 }
 
-pub(super) fn err(e: impl std::fmt::Display) -> GfError {
-    GfError::Other(format!("gix: {e}"))
+/// A gix error, kept with its causes.
+pub(super) fn err(e: impl std::error::Error + Send + Sync + 'static) -> GfError {
+    GfError::Gix(gf_core::GixError::new(e))
+}
+
+/// A failure gf found in what gix returned (no gix error to keep).
+pub(super) fn fail(what: impl std::fmt::Display) -> GfError {
+    GfError::Other(format!("gix: {what}"))
 }
 
 pub(super) fn unsupported<T>(what: &'static str) -> Result<T> {
@@ -97,7 +103,7 @@ impl GixBackend {
         let repo = self.repo()?;
         tokio::task::spawn_blocking(move || f(&repo.to_thread_local()))
             .await
-            .map_err(|e| err(format!("task: {e}")))?
+            .map_err(|e| fail(format!("task: {e}")))?
     }
 }
 
@@ -732,7 +738,7 @@ impl WorktreeOps for GixBackend {
             super::gix_worktree::worktree_status(&path, base.as_deref())
         })
         .await
-        .map_err(|e| err(format!("task: {e}")))?
+        .map_err(|e| fail(format!("task: {e}")))?
     }
 
     async fn set_branch_base(&self, _: &str, _: Option<&str>) -> Result<()> {
@@ -744,7 +750,7 @@ impl WorktreeOps for GixBackend {
         let (path, branch) = (path.to_path_buf(), branch.to_owned());
         tokio::task::spawn_blocking(move || super::gix_worktree::pull_rebases(&path, &branch))
             .await
-            .map_err(|e| err(format!("task: {e}")))?
+            .map_err(|e| fail(format!("task: {e}")))?
     }
 
     async fn default_base(&self) -> Result<Option<String>> {
