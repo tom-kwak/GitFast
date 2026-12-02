@@ -67,11 +67,12 @@ Requires macOS 11+ (Apple silicon or Intel) or Windows 10+ x64, and Git
   with current (`c`), new worktree (`w`), delete.
 - **Fetch, pull and push** from the toolbar. A pull that needs a merge or
   rebase asks first, and so does a push that would force.
-- **Shells in every tab**: `F12` (`⌘T` on macOS) switches between the
-  `gf ❯` prompt and the tab's shells. Open as many as you like (`⌘⇧T`) and
-  move between them with `⌘⇧↑` / `⌘⇧↓`; the list beside them shows what
-  each one runs, such as `claude` or `codex`, and closing one that still
-  runs a program asks first.
+- **Shells in every tab**: `F12` (`⌘T` on macOS) or `Terminal` in the
+  status line shows and hides the tab's shells. Open as many as you like
+  (`⌘⇧T`) and move between them with `⌘⇧↑` / `⌘⇧↓`; the list beside them
+  shows what each one runs, such as `claude` or `codex`, and closing one
+  that still runs a program asks first. The panel title shows the shell's
+  folder and warns when it is outside the tab's repository (macOS).
 
 ### Rewriting history
 
@@ -203,7 +204,7 @@ On Windows, `⌘` is `Ctrl`.
 | `⌘E` | History ⇄ working tree |
 | `⌘B` / `⌘⇧B` | Refs panel / refs ⇄ worktrees |
 | `⌘J` | Command log |
-| `F12` (`⌘T` on macOS) | Prompt ⇄ the tab's shells |
+| `F12` (`⌘T` on macOS) | Show / hide the tab's shells |
 | `⌘⇧T`, `⌘⇧↑` / `⌘⇧↓` | New shell, previous / next shell |
 | `⌘L` | The `gf ❯` command line |
 | `⌘F`, `⌘G` / `⌘⇧G` | Find, next / previous match |
