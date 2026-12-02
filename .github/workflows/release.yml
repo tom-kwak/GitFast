@@ -33,6 +33,8 @@ jobs:
   resolve:
     name: Find the tag to release
     runs-on: ubuntu-latest
+    # It may wait for a CI run on the same code (ci.yml stops at 45 minutes).
+    timeout-minutes: 60
     outputs:
       tag: ${{ steps.find.outputs.tag }}
       sweep: ${{ steps.find.outputs.sweep }}
@@ -99,6 +101,7 @@ jobs:
     needs: resolve
     if: needs.resolve.outputs.sweep != ''
     runs-on: macos-latest
+    timeout-minutes: 60
     steps:
       - uses: actions/checkout@v4
         with:

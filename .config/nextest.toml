@@ -1,0 +1,10 @@
+# CI runs the tests with cargo-nextest (.github/workflows/ci.yml): each test
+# in a process of its own, so a test that hangs is killed instead of holding
+# the whole run until the job times out.
+[profile.ci]
+# The slowest test that passes takes well under a minute. One still running
+# after 3 minutes is stuck: kill it, and run it again. A test that passes on
+# a retry is reported as FLAKY, so the hang stays visible.
+slow-timeout = { period = "60s", terminate-after = 3 }
+retries = 2
+fail-fast = false
