@@ -730,7 +730,7 @@ impl App {
                     && self.terminal_has_focus();
                 match (self.tabs[i].terminal.update(id, cmd), focused) {
                     (Some(true), true) => self.tabs[i].terminal.focus(),
-                    (Some(false), true) => self.focus_prompt(),
+                    (Some(false), true) => self.hide_terminal(),
                     _ => Task::none(),
                 }
             }
@@ -751,7 +751,6 @@ impl App {
             Message::Log(m) => {
                 let Update { task, output } = self.log.update(m);
                 match output {
-                    Some(command_log::Output::Terminal) => self.open_terminal(),
                     Some(command_log::Output::Collapse) => self.on_shortcut(Shortcut::ToggleLog),
                     None => task.map(Message::Log),
                 }
@@ -1568,17 +1567,17 @@ impl App {
             },
             Shortcut::ToggleTerminal => {
                 if self.active_tab().is_some_and(|tab| tab.terminal.visible) {
-                    self.focus_prompt()
+                    self.hide_terminal()
                 } else {
                     self.open_terminal()
                 }
             }
             Shortcut::ToggleLog => {
-                if let Some(tab) = self.active_tab_mut().filter(|tab| tab.terminal.visible) {
-                    tab.terminal.visible = false;
+                if self.active_tab().is_some_and(|tab| tab.terminal.visible) {
+                    let hide = self.hide_terminal();
                     self.settings.appearance.show_command_log = true;
                     self.save_settings();
-                    return self.focus_prompt();
+                    return Task::batch([hide, self.log.restore_scroll().map(Message::Log)]);
                 }
                 self.settings.appearance.show_command_log =
                     !self.settings.appearance.show_command_log;

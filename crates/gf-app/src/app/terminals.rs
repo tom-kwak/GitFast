@@ -114,8 +114,8 @@ impl App {
         }
     }
 
-    /// Closes the terminal card `id` in whichever tab has it; back to gf's
-    /// prompt when it was the active tab's last.
+    /// Closes the terminal card `id` in whichever tab has it; back to the
+    /// panel before it when it was the active tab's last.
     pub(super) fn close_terminal(&mut self, id: u64) -> Task<Message> {
         let Some(i) = self.tabs.iter().position(|t| t.terminal.owns(id)) else {
             return Task::none();
@@ -123,7 +123,7 @@ impl App {
         let left = self.tabs[i].terminal.close(id);
         match (i == self.active, left) {
             (true, true) => self.tabs[i].terminal.focus(),
-            (true, false) => self.focus_prompt(),
+            (true, false) => self.hide_terminal(),
             (false, _) => Task::none(),
         }
     }

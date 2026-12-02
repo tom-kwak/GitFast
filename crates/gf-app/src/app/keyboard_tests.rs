@@ -130,6 +130,20 @@ async fn the_focus_prompt_shortcut_starts_typing() {
     assert!(ui.app.typing);
 }
 
+#[tokio::test]
+async fn the_prompt_is_on_screen_only_while_in_use() {
+    let mut ui = Ui::open().await;
+    assert!(!ui.app.shows_prompt(), "hidden by default");
+    chord(&mut ui, Shortcut::FocusPrompt).await;
+    assert!(ui.app.shows_prompt());
+    chord(&mut ui, Shortcut::Escape).await;
+    assert!(!ui.app.shows_prompt(), "Esc puts it away");
+    press(&mut ui, Key::Char('/')).await;
+    assert!(ui.app.shows_prompt());
+    ui.app.focus_pane(Pane::History);
+    assert!(!ui.app.shows_prompt(), "choosing a panel puts it away");
+}
+
 // ---------------------------------------------------------- tab list
 
 #[tokio::test]

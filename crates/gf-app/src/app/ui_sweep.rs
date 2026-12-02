@@ -5116,15 +5116,18 @@ async fn history_and_command_log_can_be_collapsed_and_reopened_by_clicking() {
     ui.app
         .log
         .note(NoteKind::Info, "keep this log entry", Vec::new());
-    assert!(ui.targets().iter().any(|t| t.label == "git status"));
-    assert!(!ui.targets().iter().any(|t| t.label.contains("rev-parse")));
+    // Out of sight until asked for: no log line, no prompt.
+    assert!(!ui.app.shows_prompt());
     assert!(
         !ui.targets()
             .iter()
             .any(|t| t.label.contains("keep this log entry"))
     );
-    let _ = ui.click("git status").await;
+    let _ = ui.click("[ Log").await;
     assert!(ui.app.settings.appearance.show_command_log);
+    assert!(ui.app.shows_prompt(), "the prompt comes with the log");
+    assert!(ui.targets().iter().any(|t| t.label == "git status"));
+    assert!(!ui.targets().iter().any(|t| t.label.contains("rev-parse")));
     let _ = ui.click("▴").await;
     assert!(!ui.app.panes().contains(&Pane::History));
     assert_eq!(ui.app.pane(), Pane::Files);
@@ -5136,6 +5139,7 @@ async fn history_and_command_log_can_be_collapsed_and_reopened_by_clicking() {
         .expect("collapse log button at the right edge");
     let _ = ui.click_at(&collapse_log, mouse::Button::Left).await;
     assert!(!ui.app.settings.appearance.show_command_log);
+    assert!(!ui.app.shows_prompt());
 
     let saved = Settings::load(&ui.app.paths.settings_file()).expect("saved settings");
     assert!(!saved.appearance.show_history);
@@ -5144,19 +5148,21 @@ async fn history_and_command_log_can_be_collapsed_and_reopened_by_clicking() {
     let _ = ui.click("▾ HISTORY").await;
     assert!(ui.app.panes().contains(&Pane::History));
     assert_eq!(ui.app.pane(), Pane::History);
-    let _ = ui.click("▴ COMMAND LOG").await;
+    let _ = ui.click("[ Log").await;
     assert!(ui.app.settings.appearance.show_command_log);
     assert!(
         ui.targets()
             .iter()
             .any(|target| target.label.contains("keep this log entry"))
     );
+    let _ = ui.click("[ Log").await;
+    assert!(!ui.app.settings.appearance.show_command_log);
 }
 
 #[tokio::test]
 async fn clear_is_disabled_while_the_log_has_nothing_to_clear() {
     let mut ui = Ui::welcome().await;
-    let _ = ui.click("▴ COMMAND LOG").await;
+    let _ = ui.click("[ Log").await;
     ui.settle();
     let clear = ui
         .targets()
@@ -7388,17 +7394,18 @@ async fn settings_say_when_git_is_missing() {
 /// Left inside the shell (the list of shells is on its right).
 const SHELL_X: f32 = 40.0;
 
+/// The shell panel's redraw button, at the panel's header row.
+fn terminal_header(ui: &Ui) -> Target {
+    ui.targets()
+        .into_iter()
+        .find(|t| t.label == "↻")
+        .expect("terminal header")
+}
+
 /// Moves the pointer over the shown shell and runs what that sends (the
 /// shell takes its widget's size on an event).
 async fn hover_shell(ui: &mut Ui) {
-    let header = ui
-        .targets()
-        .into_iter()
-        .find(|t| {
-            t.label
-                .contains(&format!("Command Log {}", crate::platform::keys::TERMINAL))
-        })
-        .expect("terminal header");
+    let header = terminal_header(ui);
     let inside = Point::new(SHELL_X, header.at.y + 46.0);
     let messages: Vec<Message> = {
         let mut sim = ui.simulator();
@@ -7477,14 +7484,7 @@ fn terminals_keep_their_shell_and_worktree_when_switching_panels_and_tabs() {
             .click(&format!("Terminal {}", crate::platform::keys::TERMINAL))
             .await;
         let first = ui.app.tabs[0].terminal.id().expect("first shell");
-        let header = ui
-            .targets()
-            .into_iter()
-            .find(|t| {
-                t.label
-                    .contains(&format!("Command Log {}", crate::platform::keys::TERMINAL))
-            })
-            .expect("terminal header");
+        let header = terminal_header(&ui);
         // Returning to the shell after releasing in the header must not extend a selection.
         {
             use iced_term::{BackendCommand, Event::BackendCall};
@@ -7544,10 +7544,12 @@ fn terminals_keep_their_shell_and_worktree_when_switching_panels_and_tabs() {
             .send(Message::Resize(Divider::Terminal, Resize::Done))
             .await;
         assert!((ui.app.settings.appearance.terminal_height - before).abs() < f32::EPSILON);
-        let _ = ui
-            .click(&format!("Command Log {}", crate::platform::keys::TERMINAL))
-            .await;
+        let _ = ui.click("[ Terminal").await;
         assert!(!ui.app.tabs[0].terminal.visible);
+        assert!(
+            !ui.app.shows_prompt(),
+            "closing the shell leaves the prompt hidden"
+        );
         let _ = ui
             .click(&format!("Terminal {}", crate::platform::keys::TERMINAL))
             .await;
@@ -7610,7 +7612,7 @@ fn terminals_keep_their_shell_and_worktree_when_switching_panels_and_tabs() {
 
         let _ = ui.send(Message::Tabs(tabs::Message::Select(0))).await;
         assert!(ui.app.tabs[0].terminal.visible);
-        assert!(ui.shows(&format!("Command Log {}", crate::platform::keys::TERMINAL)));
+        let _ = terminal_header(&ui);
 
         // Consume the actual exit notification, then ensure a late event from
         // the old shell cannot close a newly opened session.
@@ -7852,14 +7854,7 @@ fn interactive_terminal_program_receives_wheel_buttons_at_the_pointer() {
         .pop()
         .expect("terminal subscription")
         .stream(iced::futures::stream::pending().boxed());
-        let header = ui
-            .targets()
-            .into_iter()
-            .find(|t| {
-                t.label
-                    .contains(&format!("Command Log {}", crate::platform::keys::TERMINAL))
-            })
-            .expect("header");
+        let header = terminal_header(&ui);
         let wheel = {
             let mut sim = ui.simulator();
             sim.point_at(Point::new(SHELL_X, header.at.y + 46.0));
@@ -7948,9 +7943,7 @@ fn the_worktree_menu_opens_and_reuses_the_selected_trees_terminal() {
             let session = tab.terminal.id().expect("running shell");
             assert_eq!(session, *first_session.get_or_insert(session));
             assert!(ui.app.tabs[0].terminal.id().is_none());
-            let _ = ui
-                .click(&format!("Command Log {}", crate::platform::keys::TERMINAL))
-                .await;
+            let _ = ui.click("[ Terminal").await;
             let _ = ui.send(Message::Tabs(tabs::Message::Select(0))).await;
         }
     });
@@ -8001,14 +7994,7 @@ fn shell_keys_paste_and_the_right_click_menu() {
             .click(&format!("Terminal {}", crate::platform::keys::TERMINAL))
             .await;
         let id = ui.app.tabs[0].terminal.id().expect("a shell");
-        let header = ui
-            .targets()
-            .into_iter()
-            .find(|t| {
-                t.label
-                    .contains(&format!("Command Log {}", crate::platform::keys::TERMINAL))
-            })
-            .expect("terminal header");
+        let header = terminal_header(&ui);
         let inside = Point::new(SHELL_X, header.at.y + 46.0);
         // What each key sends to the shell.
         let sent = |ui: &Ui, events: Vec<iced::Event>, clip: &'static str| {
