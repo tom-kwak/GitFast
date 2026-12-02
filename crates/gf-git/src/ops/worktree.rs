@@ -2,6 +2,7 @@
 //! right now ([`WorktreeStatus`]) and add / remove / lock / prune.
 
 use std::collections::{HashMap, HashSet};
+use std::hash::{DefaultHasher, Hash, Hasher};
 use std::path::{Path, PathBuf};
 use std::time::SystemTime;
 
@@ -99,9 +100,10 @@ pub struct WorktreeStatus {
     /// present there: merged by squash, rebase or cherry-pick.
     pub squashed: bool,
     pub last_commit: Option<LastCommit>,
-    /// Newest modification time among the changed files: whether someone
-    /// (an agent) is editing in this tree right now.
+    /// Newest sampled modification time among the changed files.
     pub last_activity: Option<SystemTime>,
+    /// Order-independent fingerprint of dirty paths and their status kinds.
+    pub dirty_fingerprint: u64,
     /// Sorted paths changed by pending commits (both paths of a rename)
     /// or by uncommitted changes, including individual untracked files.
     /// `None` when the committed paths could not be read.
@@ -189,8 +191,13 @@ pub fn status_counts(report: &StatusReport) -> WorktreeStatus {
             }
             StatusEntry::Conflicted { .. } => s.conflicts += 1,
             StatusEntry::Untracked { .. } => s.untracked += 1,
-            StatusEntry::Ignored { .. } => {}
+            StatusEntry::Ignored { .. } => continue,
         }
+        let mut hasher = DefaultHasher::new();
+        e.hash(&mut hasher);
+        // Backends can return entries in different orders. Addition also
+        // keeps both entries of a staged deletion with an untracked replacement.
+        s.dirty_fingerprint = s.dirty_fingerprint.wrapping_add(hasher.finish());
     }
     s
 }
@@ -1187,6 +1194,58 @@ mod tests {
         assert!(parse_last_commit(b"").is_none(), "unborn branch");
         assert_eq!(parse_left_right(b"3\t5\n"), Some((3, 5)));
         assert_eq!(parse_left_right(b""), None);
+    }
+
+    #[test]
+    fn dirty_fingerprint_tracks_paths_and_status_kinds_in_any_order() {
+        use gf_core::model::ChangeKind::{Deleted, Modified, Unmodified};
+
+        let entry = |path: &str, index, worktree| StatusEntry::Changed {
+            path: path.into(),
+            orig_path: None,
+            index,
+            worktree,
+        };
+        let untracked = StatusEntry::Untracked {
+            path: "replacement".into(),
+        };
+        let deleted = entry("replacement", Deleted, Unmodified);
+        let modified = entry("edited", Unmodified, Modified);
+        let fingerprint = |entries| {
+            status_counts(&StatusReport {
+                entries,
+                ..StatusReport::default()
+            })
+            .dirty_fingerprint
+        };
+        let initial = fingerprint(vec![deleted.clone(), modified.clone(), untracked.clone()]);
+        assert_eq!(
+            initial,
+            fingerprint(vec![
+                untracked.clone(),
+                modified,
+                StatusEntry::Ignored {
+                    path: "ignored".into()
+                },
+                deleted.clone(),
+            ])
+        );
+        assert_ne!(
+            initial,
+            fingerprint(vec![
+                deleted.clone(),
+                entry("another", Unmodified, Modified),
+                untracked.clone(),
+            ])
+        );
+        assert_ne!(
+            initial,
+            fingerprint(vec![
+                deleted,
+                entry("edited", Modified, Unmodified),
+                untracked
+            ])
+        );
     }
 
     #[test]
