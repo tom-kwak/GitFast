@@ -6,8 +6,10 @@ on:
     paths-ignore:
       - "**.md"
       - "docs/**"
+  # main gets only merges of develop, whose code CI already checked;
+  # release.yml checks a release tag itself (scripts/ci-verified.sh).
   push:
-    branches: [main, develop]
+    branches: [develop]
     paths-ignore:
       - "**.md"
       - "docs/**"
