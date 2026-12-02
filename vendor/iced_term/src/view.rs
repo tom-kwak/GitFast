@@ -27,6 +27,16 @@ pub struct TerminalView<'a> {
     term: &'a Terminal,
 }
 
+/// How many columns a cell's glyph spans: two for a wide character
+/// (Hangul, CJK, most emoji), whose right half is a spacer cell.
+fn glyph_columns(cell: &cell::Cell) -> f32 {
+    if cell.flags.contains(cell::Flags::WIDE_CHAR) {
+        2.0
+    } else {
+        1.0
+    }
+}
+
 fn cell_text(cell: &cell::Cell) -> Option<String> {
     let marks = cell.zerowidth().unwrap_or_default();
     if cell.c == '\t' || (cell.c == ' ' && marks.is_empty()) {
@@ -543,7 +553,6 @@ impl Widget<Event, Theme, iced::Renderer> for TerminalView<'_> {
                 let y = layout_offset_y
                     + (((line as f32) + display_offset) * cell_height);
                 let cell_center_y = y + half_h;
-                let cell_center_x = x + half_w;
 
                 // Resolve colors for this cell
                 let mut fg = self.term.theme.get_color(indexed.fg);
@@ -656,9 +665,13 @@ impl Widget<Event, Theme, iced::Renderer> for TerminalView<'_> {
                     if indexed.cell.flags.contains(cell::Flags::ITALIC) {
                         font.style = FontStyle::Italic;
                     }
+                    // A wide glyph is centred on both of its columns, or it
+                    // spills half a column over the character before it.
+                    let glyph_center_x =
+                        x + half_w * glyph_columns(indexed.cell);
                     let text = Text {
                         content,
-                        position: Point::new(cell_center_x, cell_center_y),
+                        position: Point::new(glyph_center_x, cell_center_y),
                         font,
                         size: iced_core::Pixels(font_size),
                         color: fg,
@@ -910,6 +923,16 @@ mod tests {
         cell.c = 'e';
         cell.push_zerowidth('\u{301}');
         assert_eq!(cell_text(&cell).as_deref(), Some("e\u{301}"));
+    }
+
+    #[test]
+    fn wide_characters_span_two_columns() {
+        let mut cell = cell::Cell::default();
+        cell.c = 'a';
+        assert_eq!(glyph_columns(&cell), 1.0);
+        cell.c = '한';
+        cell.flags.insert(cell::Flags::WIDE_CHAR);
+        assert_eq!(glyph_columns(&cell), 2.0);
     }
 
     mod character_binding_tests {
