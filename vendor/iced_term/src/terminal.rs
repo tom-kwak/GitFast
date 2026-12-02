@@ -96,6 +96,12 @@ impl Terminal {
         self.backend.foreground()
     }
 
+    /// The shell's working directory, where `cd` took it (gf patch).
+    /// `None` where the system does not tell (Windows).
+    pub fn cwd(&self) -> Option<std::path::PathBuf> {
+        self.backend.cwd()
+    }
+
     /// Releases the viewport kept for drawing a hidden terminal.
     /// The next command or [`Self::refresh`] takes it again.
     pub fn release_snapshot(&mut self) {

@@ -6,7 +6,7 @@
 
 use std::path::{Component, Path, PathBuf};
 
-use gf_core::Result;
+use gf_core::{IoResultExt, Result};
 use gix::bstr::{BStr, ByteSlice};
 use gix::refs::TargetRef;
 
@@ -91,10 +91,10 @@ fn files(repo: &gix::Repository, paths: &[PathBuf]) -> Result<Vec<(PathBuf, Opti
         let abs = workdir.join(rel);
         let content = match std::fs::symlink_metadata(&abs) {
             Ok(m) if m.file_type().is_symlink() => {
-                Some(FileContent::Symlink(std::fs::read_link(&abs)?))
+                Some(FileContent::Symlink(std::fs::read_link(&abs).at(&abs)?))
             }
             Ok(m) if m.is_file() => {
-                let bytes = std::fs::read(&abs)?;
+                let bytes = std::fs::read(&abs).at(&abs)?;
                 Some(FileContent::Blob {
                     oid: repo.write_blob(bytes).map_err(err)?.to_string(),
                     executable: executable(&m),

@@ -243,7 +243,7 @@ async fn gitlab_clone_shows_progress_and_cancels() {
     };
     assert!(!progress.is_empty(), "progress was reported");
     assert!(
-        done.result.as_ref().is_err_and(|e| e.contains("cancelled")),
+        matches!(done.result, Err(gf_core::GfError::Cancelled)),
         "{:?}",
         done.result
     );

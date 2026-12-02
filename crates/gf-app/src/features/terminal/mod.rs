@@ -4,10 +4,11 @@
 
 mod input;
 mod list;
+mod place;
 mod scrollbar;
 
 use std::fmt;
-use std::path::Path;
+use std::path::{Path, PathBuf};
 use std::sync::atomic::{AtomicU64, Ordering};
 use std::time::{Duration, Instant};
 
@@ -18,6 +19,8 @@ use iced_term::{
 };
 
 use crate::{platform, theme::Tokens};
+
+pub use place::{Label, Place, locate};
 
 /// Clicks on the list and the panel header.
 #[derive(Debug, Clone, PartialEq, Eq)]
@@ -65,6 +68,14 @@ pub struct Session {
     term: Terminal,
     /// What the shell last set as its title (OSC 0/2).
     title: Option<String>,
+    /// The folder it started in: the tab's worktree.
+    root: PathBuf,
+    /// Its working directory, when the system tells it.
+    cwd: Option<PathBuf>,
+    /// Where `cwd` is against the tab's repository, once worked out.
+    place: Option<Place>,
+    /// The folder last handed out to be located ([`State::unlocated`]).
+    asked: Option<PathBuf>,
     foreground: Foreground,
     /// Output it printed while another shell was shown.
     unseen: bool,
@@ -81,9 +92,12 @@ impl Session {
         }
     }
 
-    /// The hover text of its line: the title the shell set (often its
-    /// folder).
+    /// The hover text of its line: its folder when that is away from the
+    /// tab's repository, else the title the shell set (often its folder).
     pub fn hint(&self) -> String {
+        if let Some(label) = self.label().filter(|l| l.away) {
+            return label.text;
+        }
         self.title
             .as_deref()
             .map(str::trim)
@@ -93,6 +107,29 @@ impl Session {
 
     pub fn job(&self) -> Job {
         Self::job_for(&self.foreground)
+    }
+
+    /// Where it is, for the title and its line; `None` until known.
+    pub fn label(&self) -> Option<Label> {
+        self.place.as_ref().map(|p| p.label(&self.root))
+    }
+
+    /// Reads the shell's folder again. Only the shell moves it (`cd`), so
+    /// it is read while the shell holds the terminal.
+    fn read_cwd(&mut self) -> bool {
+        if self.foreground != Foreground::Shell {
+            return false;
+        }
+        let cwd = self.term.cwd();
+        if cwd.is_none() || cwd == self.cwd {
+            return false;
+        }
+        // At the top no disk is needed; elsewhere it is located off the
+        // UI thread, and says nothing until then.
+        self.place =
+            (cwd.as_deref() == Some(self.root.as_path())).then(|| Place::Inside(PathBuf::new()));
+        self.cwd = cwd;
+        true
     }
 
     /// Read the PTY at the moment a close is requested. The list's status
@@ -183,7 +220,7 @@ fn start(launch: &Launch<'_>, layout: Option<iced::Size<f32>>) -> std::io::Resul
 
 impl State {
     /// Shows the panel, starting the tab's first shell if it has none.
-    pub fn open(&mut self, launch: &Launch<'_>) -> Task<crate::app::Message> {
+    pub fn open<M: 'static>(&mut self, launch: &Launch<'_>) -> Task<M> {
         self.visible = true;
         if self.sessions.is_empty() {
             return self.spawn(launch);
@@ -192,7 +229,7 @@ impl State {
     }
 
     /// Starts another shell in `directory` and shows it.
-    pub fn spawn(&mut self, launch: &Launch<'_>) -> Task<crate::app::Message> {
+    pub fn spawn<M: 'static>(&mut self, launch: &Launch<'_>) -> Task<M> {
         self.visible = true;
         match start(launch, self.next_layout(launch.tokens)) {
             Ok(term) => {
@@ -203,6 +240,10 @@ impl State {
                     shell: platform::shell_name(),
                     term,
                     title: None,
+                    root: launch.directory.to_owned(),
+                    cwd: None,
+                    place: None,
+                    asked: None,
                     foreground,
                     unseen: false,
                     last_output: None,
@@ -230,7 +271,7 @@ impl State {
     }
 
     /// Shows the shell `id`.
-    pub fn select(&mut self, id: u64) -> Task<crate::app::Message> {
+    pub fn select<M: 'static>(&mut self, id: u64) -> Task<M> {
         if !self.owns(id) {
             return Task::none();
         }
@@ -251,7 +292,7 @@ impl State {
 
     /// Shows the shell above (`back`) or below the shown one, wrapping
     /// around, and scrolls the shells to it.
-    pub fn cycle(&mut self, back: bool) -> Task<crate::app::Message> {
+    pub fn cycle<M: 'static>(&mut self, back: bool) -> Task<M> {
         let len = self.sessions.len();
         let Some(at) = self.selected_index().filter(|_| len > 1) else {
             return Task::none();
@@ -288,7 +329,7 @@ impl State {
                 .or_else(|| self.sessions.last())
                 .map(|s| s.id);
             if let Some(next) = self.selected {
-                let _ = self.select(next);
+                let _ = self.select::<()>(next);
             }
         }
         if self.sessions.is_empty() {
@@ -322,7 +363,8 @@ impl State {
         self.sessions.iter().any(|s| s.id == id)
     }
 
-    pub fn focus(&self) -> Task<crate::app::Message> {
+    /// Focuses the shown shell with a widget operation in the caller's task.
+    pub fn focus<M: 'static>(&self) -> Task<M> {
         self.shown()
             .filter(|_| self.visible)
             .map_or_else(Task::none, |s| {
@@ -363,9 +405,43 @@ impl State {
 
     /// The panel title: with one shell, what it runs (`TERMINAL · zsh`).
     pub fn title(&self) -> String {
-        match self.shown().filter(|_| !self.list_shown()) {
+        match self.lone() {
             Some(s) => format!("TERMINAL · {}", s.name()),
             None => "TERMINAL".to_owned(),
+        }
+    }
+
+    /// After the title, with one shell: where it is (`crates/gf-app`), or a
+    /// warning when that is not in the tab's repository.
+    pub fn location(&self) -> Option<Label> {
+        self.lone()?.label()
+    }
+
+    fn lone(&self) -> Option<&Session> {
+        self.shown().filter(|_| !self.list_shown())
+    }
+
+    /// Shells whose new folder is still to be located: `(id, top, folder)`
+    /// for [`locate`], each handed out once.
+    pub fn unlocated(&mut self) -> Vec<(u64, PathBuf, PathBuf)> {
+        self.sessions
+            .iter_mut()
+            .filter(|s| s.place.is_none() && s.cwd.is_some() && s.asked != s.cwd)
+            .filter_map(|s| {
+                s.asked.clone_from(&s.cwd);
+                Some((s.id, s.root.clone(), s.cwd.clone()?))
+            })
+            .collect()
+    }
+
+    /// Takes where shell `id` is, unless it moved on from `cwd` meanwhile.
+    pub fn located(&mut self, id: u64, cwd: &Path, place: Place) {
+        if let Some(s) = self
+            .sessions
+            .iter_mut()
+            .find(|s| s.id == id && s.cwd.as_deref() == Some(cwd))
+        {
+            s.place = Some(place);
         }
     }
 
@@ -420,6 +496,7 @@ impl State {
                 s.foreground = foreground;
                 changed = true;
             }
+            changed |= s.read_cwd();
             if s.last_output
                 .is_some_and(|at| now.duration_since(at) >= SETTLE)
             {
@@ -445,6 +522,7 @@ impl State {
                 }
                 session.last_output = Some(Instant::now());
                 session.foreground = session.term.foreground();
+                session.read_cwd();
                 return None;
             }
             BackendCommand::ProcessAlacrittyEvent(AlacrittyEvent::Title(title)) => {
@@ -604,9 +682,9 @@ mod tests {
         let tokens = crate::theme::preset("gf-dark");
         let dir = tempfile::tempdir().expect("dir");
         let mut state = State::default();
-        let _ = state.open(&launch(dir.path(), &tokens));
-        let _ = state.spawn(&launch(dir.path(), &tokens));
-        let _ = state.spawn(&launch(dir.path(), &tokens));
+        let _ = state.open::<()>(&launch(dir.path(), &tokens));
+        let _ = state.spawn::<()>(&launch(dir.path(), &tokens));
+        let _ = state.spawn::<()>(&launch(dir.path(), &tokens));
         let ids = state.sessions.iter().map(|s| s.id).collect();
         (state, ids)
     }
@@ -634,11 +712,11 @@ mod tests {
     #[test]
     fn arrows_walk_the_shells_around_and_closing_shows_the_next_one() {
         let (mut state, ids) = three_shells();
-        let _ = state.cycle(false);
+        let _ = state.cycle::<()>(false);
         assert_eq!(state.id(), Some(ids[0]), "wraps past the last");
-        let _ = state.cycle(true);
+        let _ = state.cycle::<()>(true);
         assert_eq!(state.id(), Some(ids[2]), "wraps before the first");
-        let _ = state.select(ids[1]);
+        let _ = state.select::<()>(ids[1]);
         assert!(state.close(ids[1]));
         assert_eq!(state.id(), Some(ids[2]), "the shell below takes its place");
         assert!(state.close(ids[2]));
@@ -671,7 +749,7 @@ mod tests {
             !state.session(ids[2]).expect("shell").unseen,
             "shown already"
         );
-        let _ = state.select(ids[0]);
+        let _ = state.select::<()>(ids[0]);
         assert!(!state.session(ids[0]).expect("shell").unseen);
         let later = Instant::now() + SETTLE;
         state.refresh(later);
@@ -700,11 +778,44 @@ mod tests {
     }
 
     #[test]
+    fn a_folder_is_located_once_and_a_late_answer_for_an_old_one_is_dropped() {
+        let (mut state, ids) = three_shells();
+        let s = state
+            .sessions
+            .iter_mut()
+            .find(|s| s.id == ids[0])
+            .expect("shell");
+        s.cwd = Some(PathBuf::from("/a"));
+        let root = s.root.clone();
+        assert_eq!(state.unlocated(), vec![(ids[0], root, PathBuf::from("/a"))]);
+        assert!(state.unlocated().is_empty(), "handed out once");
+
+        // The shell moved on before the answer came.
+        let s = state
+            .sessions
+            .iter_mut()
+            .find(|s| s.id == ids[0])
+            .expect("shell");
+        s.cwd = Some(PathBuf::from("/b"));
+        state.located(ids[0], Path::new("/a"), Place::NoRepo("/a".into()));
+        assert_eq!(state.session(ids[0]).expect("shell").label(), None);
+        assert_eq!(state.unlocated().len(), 1, "the new folder is asked");
+        state.located(ids[0], Path::new("/b"), Place::NoRepo("/b".into()));
+        let label = state
+            .session(ids[0])
+            .expect("shell")
+            .label()
+            .expect("label");
+        assert!(label.away);
+        assert_eq!(state.session(ids[0]).expect("shell").hint(), label.text);
+    }
+
+    #[test]
     fn the_list_shows_with_a_second_shell_and_the_title_names_a_lone_one() {
         let tokens = crate::theme::preset("gf-dark");
         let dir = tempfile::tempdir().expect("dir");
         let mut state = State::default();
-        let _ = state.open(&launch(dir.path(), &tokens));
+        let _ = state.open::<()>(&launch(dir.path(), &tokens));
         assert!(!state.list_shown(), "one shell: no list");
         assert_eq!(
             state.title(),
@@ -736,7 +847,7 @@ mod tests {
         // Output reaching a hidden shell does not bring the copy back.
         state.update(ids[0], BackendCommand::Write(b"echo hi\r".to_vec()));
         assert_eq!(screen(&state, ids[0]), 1);
-        let _ = state.select(ids[0]);
+        let _ = state.select::<()>(ids[0]);
         assert!(screen(&state, ids[0]) > 1, "shown again: taken at once");
         assert_eq!(screen(&state, ids[2]), 1);
     }
@@ -773,7 +884,7 @@ mod tests {
         let tokens = crate::theme::preset("gf-dark");
         let dir = tempfile::tempdir().expect("dir");
         let mut state = State::default();
-        let _ = state.open(&Launch {
+        let _ = state.open::<()>(&Launch {
             directory: dir.path(),
             tokens: &tokens,
             scrollback: 300,

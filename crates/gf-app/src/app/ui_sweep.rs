@@ -19,7 +19,12 @@ use iced_test::core::{Point, Size, mouse};
 use iced_test::runtime::{self, Action};
 use iced_test::selector::Candidate;
 
+use super::events::global_event;
+use super::layout::{Divider, Resize};
+use super::prompt_commands::GitInvocation;
 use super::*;
+use crate::nav::{Key, Nav};
+use crate::repo_tab::{Parts, Touched};
 use crate::widgets::file_tree;
 
 mod gitlab_e2e;
@@ -3692,7 +3697,8 @@ async fn refs_allows_browsing_but_blocks_checkout_until_the_new_snapshot() {
     let tab = ui.app.active_tab_mut().expect("tab");
     let id = tab.repo.id();
     let previous = tab.snapshot.clone().expect("old snapshot");
-    tab.loading = true;
+    tab.refresh.queue(Parts::STATUS, Touched::default());
+    assert_eq!(tab.refresh.begin_load(true), Some(Parts::STATUS));
     let _queued = ui.app.update(done);
     assert!(
         ui.app.checkout_pending(),
@@ -4285,7 +4291,10 @@ async fn a_worktree_added_in_one_tab_shows_in_the_tabs_of_the_other_trees() {
     assert!(has_extra(&ui, 0), "the tab that added it");
     // The linked tree's tab, in the background meanwhile, is only marked
     // and reads it when it comes to the front: no ⌘R needed.
-    assert!(ui.app.tabs[1].shared_refs_stale && !has_extra(&ui, 1));
+    assert!(
+        !has_extra(&ui, 1),
+        "the background tab defers the shared ref load"
+    );
     let _ = ui.send(Message::Key(Shortcut::SelectTab(1))).await;
     assert!(ui.app.tabs[1].repo.is_linked_worktree());
     assert!(has_extra(&ui, 1), "the other tree's tab");
@@ -4828,6 +4837,26 @@ async fn clicking_a_tab_in_the_switcher_shows_it() {
 }
 
 #[tokio::test]
+async fn clicking_the_repository_picker_backdrop_closes_it_without_focusing_the_panel() {
+    let mut ui = Ui::open().await;
+    let _ = ui.send(Message::OpenPicker).await;
+    ui.settle();
+    let focus = ui.app.focus;
+
+    let inside = ui.press(
+        Point::new(WINDOW.width / 2.0, WINDOW.height / 2.0),
+        mouse::Button::Left,
+    );
+    let _ = ui.run(inside, false).await;
+    assert!(ui.app.picker.is_some());
+
+    let backdrop = ui.press(Point::new(10.0, 400.0), mouse::Button::Left);
+    let _ = ui.run(backdrop, false).await;
+    assert!(ui.app.picker.is_none());
+    assert_eq!(ui.app.focus, focus);
+}
+
+#[tokio::test]
 async fn dragging_the_divider_resizes_the_file_list_and_remembers_it() {
     let mut ui = working_tree(Ui::open().await).await;
     ui.settle();
@@ -4845,7 +4874,7 @@ async fn dragging_the_divider_resizes_the_file_list_and_remembers_it() {
         .find(|&x| {
             ui.press(Point::new(x, y), mouse::Button::Left)
                 .iter()
-                .any(|m| matches!(m, Message::ResizeListStart))
+                .any(|m| matches!(m, Message::Resize(Divider::Files, Resize::Start)))
         })
         .expect("the divider");
     let before = ui.app.settings.appearance.list_cols;
@@ -4894,7 +4923,7 @@ async fn dragging_the_refs_divider_resizes_the_refs_panel_and_remembers_it() {
         .find(|&x| {
             ui.press(Point::new(x, y), mouse::Button::Left)
                 .iter()
-                .any(|m| matches!(m, Message::ResizeRefsStart))
+                .any(|m| matches!(m, Message::Resize(Divider::Refs, Resize::Start)))
         })
         .expect("the refs divider");
     let before = ui.app.settings.appearance.refs_cols;
@@ -4943,7 +4972,7 @@ async fn dragging_the_history_divider_resizes_history_and_remembers_it() {
         .find(|&y| {
             ui.press(Point::new(x, y), mouse::Button::Left)
                 .iter()
-                .any(|m| matches!(m, Message::ResizeHistoryStart))
+                .any(|m| matches!(m, Message::Resize(Divider::History, Resize::Start)))
         })
         .expect("the history divider");
     let before = ui.app.settings.appearance.history_share;
@@ -4964,7 +4993,12 @@ async fn dragging_the_history_divider_resizes_history_and_remembers_it() {
         .find(|&y| {
             ui.press(Point::new(x, y), mouse::Button::Left)
                 .iter()
-                .any(|m| matches!(m, Message::ResizeHistoryStart | Message::ResizeHistoryReset))
+                .any(|m| {
+                    matches!(
+                        m,
+                        Message::Resize(Divider::History, Resize::Start | Resize::Reset)
+                    )
+                })
         })
         .expect("the moved divider");
     assert!(moved > y, "the divider moved down: {y} → {moved}");
@@ -5082,15 +5116,18 @@ async fn history_and_command_log_can_be_collapsed_and_reopened_by_clicking() {
     ui.app
         .log
         .note(NoteKind::Info, "keep this log entry", Vec::new());
-    assert!(ui.targets().iter().any(|t| t.label == "git status"));
-    assert!(!ui.targets().iter().any(|t| t.label.contains("rev-parse")));
+    // Out of sight until asked for: no log line, no prompt.
+    assert!(!ui.app.shows_prompt());
     assert!(
         !ui.targets()
             .iter()
             .any(|t| t.label.contains("keep this log entry"))
     );
-    let _ = ui.click("git status").await;
+    let _ = ui.click("[ Log").await;
     assert!(ui.app.settings.appearance.show_command_log);
+    assert!(ui.app.shows_prompt(), "the prompt comes with the log");
+    assert!(ui.targets().iter().any(|t| t.label == "git status"));
+    assert!(!ui.targets().iter().any(|t| t.label.contains("rev-parse")));
     let _ = ui.click("▴").await;
     assert!(!ui.app.panes().contains(&Pane::History));
     assert_eq!(ui.app.pane(), Pane::Files);
@@ -5102,6 +5139,7 @@ async fn history_and_command_log_can_be_collapsed_and_reopened_by_clicking() {
         .expect("collapse log button at the right edge");
     let _ = ui.click_at(&collapse_log, mouse::Button::Left).await;
     assert!(!ui.app.settings.appearance.show_command_log);
+    assert!(!ui.app.shows_prompt());
 
     let saved = Settings::load(&ui.app.paths.settings_file()).expect("saved settings");
     assert!(!saved.appearance.show_history);
@@ -5110,19 +5148,21 @@ async fn history_and_command_log_can_be_collapsed_and_reopened_by_clicking() {
     let _ = ui.click("▾ HISTORY").await;
     assert!(ui.app.panes().contains(&Pane::History));
     assert_eq!(ui.app.pane(), Pane::History);
-    let _ = ui.click("▴ COMMAND LOG").await;
+    let _ = ui.click("[ Log").await;
     assert!(ui.app.settings.appearance.show_command_log);
     assert!(
         ui.targets()
             .iter()
             .any(|target| target.label.contains("keep this log entry"))
     );
+    let _ = ui.click("[ Log").await;
+    assert!(!ui.app.settings.appearance.show_command_log);
 }
 
 #[tokio::test]
 async fn clear_is_disabled_while_the_log_has_nothing_to_clear() {
     let mut ui = Ui::welcome().await;
-    let _ = ui.click("▴ COMMAND LOG").await;
+    let _ = ui.click("[ Log").await;
     ui.settle();
     let clear = ui
         .targets()
@@ -6463,9 +6503,12 @@ async fn a_push_the_server_refuses_asks_for_a_login_and_pushes_again_with_it() {
                 offer_force: true,
                 tags: None,
             },
-            result: Err("`git push` failed with exit code Some(128): \
-                 fatal: Authentication failed for 'https://git.example.com/team/app.git/'"
-                .into()),
+            result: Err(gf_core::GfError::GitCommand {
+                argv: vec!["git".into(), "push".into()],
+                exit_code: Some(128),
+                stderr: "fatal: Authentication failed for 'https://git.example.com/team/app.git/'"
+                    .into(),
+            }),
             step: None,
         })
         .await;
@@ -6508,6 +6551,62 @@ async fn a_push_the_server_refuses_asks_for_a_login_and_pushes_again_with_it() {
 }
 
 #[tokio::test]
+async fn a_prompt_push_retries_in_its_original_repository_after_switching_tabs() {
+    let mut ui = Ui::open_with(|repo| {
+        repo.git(&["commit", "--allow-empty", "-m", "first outgoing"]);
+    })
+    .await;
+    let original = &ui.app.tabs[0].repo;
+    let invocation = GitInvocation::new(
+        vec!["push".into(), "origin".into(), "main".into()],
+        original.cwd().to_path_buf(),
+        Some(original.id()),
+    );
+    let head = ui.fixture.repo.head();
+    let other = Fixture::new();
+    let remote_before = other
+        .repo
+        .git(&["--git-dir=.git/remote.git", "rev-parse", "main"]);
+    other
+        .repo
+        .git(&["commit", "--allow-empty", "-m", "second outgoing"]);
+    let path = other.repo.path().to_path_buf();
+    ui.others.push(other);
+    let _ = ui.send(Message::Open(path)).await;
+    assert_eq!(ui.app.active, 1);
+    let _ = with_store_helper(&mut ui);
+
+    // The first tab's push finishes after the user has moved to the other tab.
+    let _ = ui
+        .send(Message::GitFinished {
+            invocation,
+            result: Err(
+                "fatal: Authentication failed for 'https://git.example.com/team/app.git/'".into(),
+            ),
+        })
+        .await;
+    let dialog = ui.app.dialog.as_ref().expect("asks for a login");
+    assert_eq!(dialog.confirm_label, "Log in and git push origin main");
+    fill_login(&mut ui, "https://git.example.com", "me", "tok").await;
+
+    assert_eq!(ui.app.active, 1);
+    assert_eq!(
+        ui.fixture
+            .repo
+            .git(&["--git-dir=.git/remote.git", "rev-parse", "main"]),
+        head,
+        "the original repository's push ran again",
+    );
+    assert_eq!(
+        ui.others[0]
+            .repo
+            .git(&["--git-dir=.git/remote.git", "rev-parse", "main"]),
+        remote_before,
+        "the other repository did not push its outgoing commit",
+    );
+}
+
+#[tokio::test]
 async fn a_refused_login_again_offers_the_saved_user_name() {
     let mut ui = Ui::open().await;
     ui.app.settings.remember_account(gf_hosting::Account {
@@ -6521,7 +6620,9 @@ async fn a_refused_login_again_offers_the_saved_user_name() {
             repo: id,
             label: "fetch all remotes".into(),
             kind: OpKind::Fetch,
-            result: Err("fatal: Authentication failed for 'https://github.com/a/b.git/'".into()),
+            result: Err(gf_core::GfError::Other(
+                "fatal: Authentication failed for 'https://github.com/a/b.git/'".into(),
+            )),
             step: None,
         })
         .await;
@@ -6540,7 +6641,9 @@ async fn an_ssh_key_refusal_still_gets_the_failure_report() {
             repo: id,
             label: "fetch all remotes".into(),
             kind: OpKind::Fetch,
-            result: Err("git@github.com: Permission denied (publickey).".into()),
+            result: Err(gf_core::GfError::Other(
+                "git@github.com: Permission denied (publickey).".into(),
+            )),
             step: None,
         })
         .await;
@@ -6661,14 +6764,12 @@ async fn a_clone_the_server_refuses_asks_for_a_login_and_clones_with_it() {
     // What git says when the server wants a login it was not given.
     let _ = ui
         .send(Message::GitFinished {
-            repo: None,
-            args: args.clone(),
+            invocation: GitInvocation::new(args, ui._home.path().to_path_buf(), None),
             result: Err(
                 "fatal: could not read Username for 'https://git.example.com': \
                  terminal prompts disabled"
                     .into(),
             ),
-            open_after: Some(dest.clone()),
         })
         .await;
     let dialog = ui.app.dialog.as_ref().expect("asks for a login");
@@ -6710,7 +6811,9 @@ async fn a_refused_tag_push_logs_in_and_pushes_the_tag_again() {
                 remote: "origin".into(),
                 name: "v9".into(),
             }),
-            result: Err("fatal: Authentication failed for 'https://git.example.com/a.git/'".into()),
+            result: Err(gf_core::GfError::Other(
+                "fatal: Authentication failed for 'https://git.example.com/a.git/'".into(),
+            )),
             step: None,
         })
         .await;
@@ -6748,7 +6851,7 @@ async fn a_running_clone_shows_in_the_status_line_and_esc_cancels_it() {
             url: "https://git.example.com/team/app.git".into(),
             folder: dest.display().to_string(),
             dest,
-            result: Err("operation cancelled".into()),
+            result: Err(gf_core::GfError::Cancelled),
         })))
         .await;
     assert!(ui.app.cloning.is_none());
@@ -6770,9 +6873,9 @@ async fn a_clone_from_the_open_window_the_server_refuses_logs_in_and_clones_agai
             url: "https://git.example.com/team/app.git".into(),
             folder: dest.display().to_string(),
             dest: dest.clone(),
-            result: Err(
+            result: Err(gf_core::GfError::Other(
                 "fatal: Authentication failed for 'https://git.example.com/team/app.git/'".into(),
-            ),
+            )),
         })))
         .await;
     let dialog = ui.app.dialog.as_ref().expect("asks for a login");
@@ -7291,17 +7394,18 @@ async fn settings_say_when_git_is_missing() {
 /// Left inside the shell (the list of shells is on its right).
 const SHELL_X: f32 = 40.0;
 
+/// The shell panel's redraw button, at the panel's header row.
+fn terminal_header(ui: &Ui) -> Target {
+    ui.targets()
+        .into_iter()
+        .find(|t| t.label == "↻")
+        .expect("terminal header")
+}
+
 /// Moves the pointer over the shown shell and runs what that sends (the
 /// shell takes its widget's size on an event).
 async fn hover_shell(ui: &mut Ui) {
-    let header = ui
-        .targets()
-        .into_iter()
-        .find(|t| {
-            t.label
-                .contains(&format!("Command Log {}", crate::platform::keys::TERMINAL))
-        })
-        .expect("terminal header");
+    let header = terminal_header(ui);
     let inside = Point::new(SHELL_X, header.at.y + 46.0);
     let messages: Vec<Message> = {
         let mut sim = ui.simulator();
@@ -7343,9 +7447,15 @@ fn a_shell_takes_the_height_set_in_another_tab_when_shown() {
             .click(&format!("Terminal {}", crate::platform::keys::TERMINAL))
             .await;
         hover_shell(&mut ui).await;
-        let _ = ui.send(Message::ResizeTerminalStart).await;
-        let _ = ui.send(Message::ResizeTerminal(40.0)).await;
-        let _ = ui.send(Message::ResizeTerminalDone).await;
+        let _ = ui
+            .send(Message::Resize(Divider::Terminal, Resize::Start))
+            .await;
+        let _ = ui
+            .send(Message::Resize(Divider::Terminal, Resize::Moved(40.0)))
+            .await;
+        let _ = ui
+            .send(Message::Resize(Divider::Terminal, Resize::Done))
+            .await;
         hover_shell(&mut ui).await;
         let second = ui.app.tabs[1]
             .terminal
@@ -7374,14 +7484,7 @@ fn terminals_keep_their_shell_and_worktree_when_switching_panels_and_tabs() {
             .click(&format!("Terminal {}", crate::platform::keys::TERMINAL))
             .await;
         let first = ui.app.tabs[0].terminal.id().expect("first shell");
-        let header = ui
-            .targets()
-            .into_iter()
-            .find(|t| {
-                t.label
-                    .contains(&format!("Command Log {}", crate::platform::keys::TERMINAL))
-            })
-            .expect("terminal header");
+        let header = terminal_header(&ui);
         // Returning to the shell after releasing in the header must not extend a selection.
         {
             use iced_term::{BackendCommand, Event::BackendCall};
@@ -7415,7 +7518,7 @@ fn terminals_keep_their_shell_and_worktree_when_switching_panels_and_tabs() {
             .find(|&at| {
                 ui.press(at, mouse::Button::Left)
                     .iter()
-                    .any(|m| matches!(m, Message::ResizeTerminalStart))
+                    .any(|m| matches!(m, Message::Resize(Divider::Terminal, Resize::Start)))
             })
             .expect("terminal divider");
         let before = ui.app.settings.appearance.terminal_height;
@@ -7431,14 +7534,22 @@ fn terminals_keep_their_shell_and_worktree_when_switching_panels_and_tabs() {
                 .terminal_height,
             grown
         );
-        let _ = ui.send(Message::ResizeTerminalStart).await;
-        let _ = ui.send(Message::ResizeTerminal(65.0)).await;
-        let _ = ui.send(Message::ResizeTerminalDone).await;
-        assert!((ui.app.settings.appearance.terminal_height - before).abs() < f32::EPSILON);
         let _ = ui
-            .click(&format!("Command Log {}", crate::platform::keys::TERMINAL))
+            .send(Message::Resize(Divider::Terminal, Resize::Start))
             .await;
+        let _ = ui
+            .send(Message::Resize(Divider::Terminal, Resize::Moved(65.0)))
+            .await;
+        let _ = ui
+            .send(Message::Resize(Divider::Terminal, Resize::Done))
+            .await;
+        assert!((ui.app.settings.appearance.terminal_height - before).abs() < f32::EPSILON);
+        let _ = ui.click("[ Terminal").await;
         assert!(!ui.app.tabs[0].terminal.visible);
+        assert!(
+            !ui.app.shows_prompt(),
+            "closing the shell leaves the prompt hidden"
+        );
         let _ = ui
             .click(&format!("Terminal {}", crate::platform::keys::TERMINAL))
             .await;
@@ -7501,7 +7612,7 @@ fn terminals_keep_their_shell_and_worktree_when_switching_panels_and_tabs() {
 
         let _ = ui.send(Message::Tabs(tabs::Message::Select(0))).await;
         assert!(ui.app.tabs[0].terminal.visible);
-        assert!(ui.shows(&format!("Command Log {}", crate::platform::keys::TERMINAL)));
+        let _ = terminal_header(&ui);
 
         // Consume the actual exit notification, then ensure a late event from
         // the old shell cannot close a newly opened session.
@@ -7579,7 +7690,7 @@ fn terminal_list_starts_shows_and_closes_shells() {
         assert_eq!(
             ui.targets()
                 .iter()
-                .filter(|t| t.label.contains(&shell))
+                .filter(|t| t.label.trim() == shell)
                 .count(),
             2,
             "a line per shell"
@@ -7591,7 +7702,7 @@ fn terminal_list_starts_shows_and_closes_shells() {
         let line = ui
             .targets()
             .into_iter()
-            .filter(|t| t.label.contains(&shell))
+            .filter(|t| t.label.trim() == shell)
             .min_by(|a, b| a.at.y.total_cmp(&b.at.y))
             .expect("the first shell's line");
         let _ = ui.click_at(&line, mouse::Button::Left).await;
@@ -7674,6 +7785,69 @@ fn terminal_list_starts_shows_and_closes_shells() {
     });
 }
 
+// The title says where the lone shell is, and warns once a `git` typed
+// there would not act on the tab's repository.
+#[cfg(unix)]
+#[test]
+fn the_terminal_title_follows_the_shell_out_of_the_repository() {
+    let runtime = tokio::runtime::Runtime::new().expect("runtime");
+    let _entered = runtime.enter();
+    pollster::block_on(async {
+        let mut ui = Ui::open().await;
+        let sub = ui.fixture.repo.path().join("sub");
+        std::fs::create_dir_all(&sub).expect("sub");
+        let outside = tempfile::tempdir().expect("outside");
+        let _ = ui
+            .click(&format!("Terminal {}", crate::platform::keys::TERMINAL))
+            .await;
+        let id = ui.app.tabs[0].terminal.id().expect("shell");
+        let subscription = ui.app.tabs[0]
+            .terminal
+            .subscriptions()
+            .next()
+            .expect("running");
+        let mut events = iced::advanced::subscription::into_recipes(subscription)
+            .pop()
+            .expect("terminal subscription")
+            .stream(iced::futures::stream::pending().boxed());
+
+        let root = ui.fixture.repo.path().to_path_buf();
+        let mut cd_and_wait =
+            async |ui: &mut Ui, dir: &std::path::Path, done: &dyn Fn(&App) -> bool| {
+                let line = format!("cd '{}'\r", dir.display());
+                let _ = ui
+                    .send(Message::Terminal(iced_term::Event::BackendCall(
+                        id,
+                        iced_term::BackendCommand::Write(line.into_bytes()),
+                    )))
+                    .await;
+                tokio::time::timeout(Duration::from_secs(15), async {
+                    while !done(&ui.app) {
+                        let event = events.next().await.expect("shell event");
+                        let _ = ui.send(Message::Terminal(event)).await;
+                    }
+                })
+                .await
+                .expect("the title follows the shell");
+            };
+        let location = |app: &App| app.tabs[0].terminal.location();
+
+        cd_and_wait(&mut ui, &sub, &|app| {
+            location(app).is_some_and(|l| l.text == "sub" && !l.away)
+        })
+        .await;
+        cd_and_wait(&mut ui, outside.path(), &|app| {
+            location(app).is_some_and(|l| l.away)
+        })
+        .await;
+        assert!(ui.shows("≠ "), "a warning in the title");
+        cd_and_wait(&mut ui, &root, &|app| {
+            location(app).is_some_and(|l| !l.away && !l.text.starts_with('≠'))
+        })
+        .await;
+    });
+}
+
 #[tokio::test]
 async fn shell_exits_leave_history_find_focused() {
     use crate::features::terminal;
@@ -7743,14 +7917,7 @@ fn interactive_terminal_program_receives_wheel_buttons_at_the_pointer() {
         .pop()
         .expect("terminal subscription")
         .stream(iced::futures::stream::pending().boxed());
-        let header = ui
-            .targets()
-            .into_iter()
-            .find(|t| {
-                t.label
-                    .contains(&format!("Command Log {}", crate::platform::keys::TERMINAL))
-            })
-            .expect("header");
+        let header = terminal_header(&ui);
         let wheel = {
             let mut sim = ui.simulator();
             sim.point_at(Point::new(SHELL_X, header.at.y + 46.0));
@@ -7839,9 +8006,7 @@ fn the_worktree_menu_opens_and_reuses_the_selected_trees_terminal() {
             let session = tab.terminal.id().expect("running shell");
             assert_eq!(session, *first_session.get_or_insert(session));
             assert!(ui.app.tabs[0].terminal.id().is_none());
-            let _ = ui
-                .click(&format!("Command Log {}", crate::platform::keys::TERMINAL))
-                .await;
+            let _ = ui.click("[ Terminal").await;
             let _ = ui.send(Message::Tabs(tabs::Message::Select(0))).await;
         }
     });
@@ -7892,14 +8057,7 @@ fn shell_keys_paste_and_the_right_click_menu() {
             .click(&format!("Terminal {}", crate::platform::keys::TERMINAL))
             .await;
         let id = ui.app.tabs[0].terminal.id().expect("a shell");
-        let header = ui
-            .targets()
-            .into_iter()
-            .find(|t| {
-                t.label
-                    .contains(&format!("Command Log {}", crate::platform::keys::TERMINAL))
-            })
-            .expect("terminal header");
+        let header = terminal_header(&ui);
         let inside = Point::new(SHELL_X, header.at.y + 46.0);
         // What each key sends to the shell.
         let sent = |ui: &Ui, events: Vec<iced::Event>, clip: &'static str| {

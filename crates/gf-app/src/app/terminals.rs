@@ -17,6 +17,21 @@ use crate::platform::keys;
 const REDRAW_PAUSE: Duration = Duration::from_millis(100);
 
 impl App {
+    /// Opens or reuses a shell and gives it keyboard focus.
+    pub(super) fn open_terminal(&mut self) -> Task<Message> {
+        let Some(tab) = self.tabs.get_mut(self.active) else {
+            return Task::none();
+        };
+        self.typing = false;
+        self.terminal_focused = true;
+        tab.terminal.open(&terminal::Launch {
+            directory: tab.repo.cwd(),
+            tokens: &self.tokens,
+            scrollback: self.settings.terminal.scrollback_lines(),
+            option_as_meta: self.settings.terminal.option_as_meta,
+        })
+    }
+
     pub(super) fn on_terminal_card(&mut self, m: terminal::Message) -> Task<Message> {
         let Some(tab) = self.tabs.get_mut(self.active) else {
             self.flash(NoteKind::Info, "open a repository to start its terminal");
@@ -99,8 +114,26 @@ impl App {
         }
     }
 
-    /// Closes the terminal card `id` in whichever tab has it; back to gf's
-    /// prompt when it was the active tab's last.
+    /// Works out, off the UI thread, where shells that changed folder are
+    /// against their tab's repository.
+    pub(super) fn locate_shells(&mut self) -> Task<Message> {
+        Task::batch(
+            self.tabs
+                .iter_mut()
+                .flat_map(|tab| tab.terminal.unlocated())
+                .map(|(id, root, cwd)| {
+                    let at = cwd.clone();
+                    Task::perform(
+                        tokio::task::spawn_blocking(move || terminal::locate(&root, &cwd)),
+                        // A panicked task leaves that folder unsaid.
+                        move |place| Message::ShellLocated(id, at, place.ok()),
+                    )
+                }),
+        )
+    }
+
+    /// Closes the terminal card `id` in whichever tab has it; back to the
+    /// panel before it when it was the active tab's last.
     pub(super) fn close_terminal(&mut self, id: u64) -> Task<Message> {
         let Some(i) = self.tabs.iter().position(|t| t.terminal.owns(id)) else {
             return Task::none();
@@ -108,7 +141,7 @@ impl App {
         let left = self.tabs[i].terminal.close(id);
         match (i == self.active, left) {
             (true, true) => self.tabs[i].terminal.focus(),
-            (true, false) => self.focus_prompt(),
+            (true, false) => self.hide_terminal(),
             (false, _) => Task::none(),
         }
     }

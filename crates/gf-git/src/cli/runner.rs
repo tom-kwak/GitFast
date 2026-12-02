@@ -25,6 +25,10 @@ const BASE_ARGS: &[&str] = &[
     "color.ui=false",
 ];
 
+/// The language git's messages are asked for (`LANGUAGE`). git ships no
+/// `en` catalog, so gettext falls back to the untranslated English text.
+pub const GIT_MESSAGE_LANGUAGE: &str = "en";
+
 /// Captured result of a finished git process.
 #[derive(Debug, Clone)]
 pub struct GitOutput {
@@ -239,6 +243,12 @@ impl GitRunner {
             .envs(cmd.env.iter().map(|(k, v)| (k, v)))
             // Never block on an interactive prompt; auth goes through askpass.
             .env("GIT_TERMINAL_PROMPT", "0")
+            // git's messages in English, whatever the user's locale: gf reads
+            // stderr to tell a rejected push or a login failure apart
+            // (gf-app `git_actions`), and a translated git would say it in
+            // words gf does not know. Only the messages: LC_CTYPE (paths,
+            // commit text) stays the user's.
+            .env("LANGUAGE", GIT_MESSAGE_LANGUAGE)
             .args(BASE_ARGS)
             .args(cmd.read_only.then_some("--no-optional-locks"))
             .args(&cmd.args)
@@ -260,7 +270,7 @@ impl GitRunner {
             std::io::ErrorKind::NotFound => {
                 GfError::Other(format!("git executable not found: {}", self.git.display()))
             }
-            _ => GfError::Io(e),
+            _ => GfError::from(e),
         })?;
 
         if let (Some(data), Some(mut stdin)) = (cmd.stdin.clone(), child.stdin.take()) {
@@ -491,7 +501,7 @@ impl GitRunner {
 async fn join<T>(task: tokio::task::JoinHandle<std::io::Result<T>>) -> Result<T> {
     task.await
         .map_err(|e| GfError::Other(format!("output reader failed: {e}")))?
-        .map_err(GfError::Io)
+        .map_err(GfError::from)
 }
 
 /// Splits a byte stream into lines on `\n` and `\r` (git redraws progress

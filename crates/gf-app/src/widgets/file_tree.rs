@@ -133,15 +133,22 @@ impl Tree {
         }
     }
 
-    /// Folder row that `-` folds from `row`: the row itself when it is an
-    /// open folder, otherwise the innermost folder holding it.
-    pub fn fold_target(&self, row: usize, open: impl Fn(&Path) -> bool) -> Option<usize> {
-        if matches!(&self.0[row], Row::Folder { path, .. } if open(path)) {
-            return Some(row);
+    /// Tree row and path of the folder that `-` folds from `row`:
+    /// the open folder itself or the innermost folder holding the row.
+    pub fn fold_target(&self, row: usize, open: impl Fn(&Path) -> bool) -> Option<(usize, &Path)> {
+        if let Row::Folder { path, .. } = self.row(row)
+            && open(path)
+        {
+            return Some((row, path));
         }
-        (0..row)
+        self.0[..row]
+            .iter()
+            .enumerate()
             .rev()
-            .find(|&i| matches!(&self.0[i], Row::Folder { end, .. } if row < *end))
+            .find_map(|(i, candidate)| match candidate {
+                Row::Folder { path, end, .. } if row < *end => Some((i, path.as_path())),
+                _ => None,
+            })
     }
 
     /// Skip whole subtrees when folded, keeping only rows the list can show.
@@ -424,19 +431,24 @@ mod tests {
         let stops: Vec<_> = (0..6).filter(|&r| tree.is_stop(r, open)).collect();
         assert_eq!(stops, [2, 3, 4, 5]);
         assert_eq!(tree.file_row(1), Some(2));
-        assert_eq!(tree.fold_target(2, open), Some(1), "file → its folder");
+        let fold = |row| tree.fold_target(row, open);
         assert_eq!(
-            tree.fold_target(3, open),
-            Some(0),
+            fold(2),
+            Some((1, Path::new("a/b/c/sub"))),
+            "file → its folder"
+        );
+        assert_eq!(
+            fold(3),
+            Some((0, Path::new("a"))),
             "skips the sibling folder"
         );
         assert_eq!(
-            tree.fold_target(1, open),
-            Some(1),
+            fold(1),
+            Some((1, Path::new("a/b/c/sub"))),
             "open folder folds itself"
         );
-        assert_eq!(tree.fold_target(4, open), None, "folded top-level folder");
-        assert_eq!(tree.fold_target(5, open), Some(4));
+        assert_eq!(fold(4), None, "folded top-level folder");
+        assert_eq!(fold(5), Some((4, Path::new("z"))));
     }
 
     #[test]

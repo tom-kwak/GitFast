@@ -247,6 +247,10 @@ impl Backend {
         self.watch.foreground()
     }
 
+    pub fn cwd(&self) -> Option<std::path::PathBuf> {
+        self.watch.cwd()
+    }
+
     pub fn handle(&mut self, cmd: Command) -> Action {
         let mut action = Action::default();
         let mut url = None;

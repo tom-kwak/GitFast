@@ -23,7 +23,7 @@ mod repository;
 mod routes;
 
 pub use cli::parse::numstat::LineCounts;
-pub use cli::{GitCommand, GitOutput, GitRunner, Progress, RunOptions};
+pub use cli::{GIT_MESSAGE_LANGUAGE, GitCommand, GitOutput, GitRunner, Progress, RunOptions};
 pub use ops::bisect::{BisectProgress, Verdict};
 pub use ops::blame::BlameLine;
 pub use ops::branch::{left_on, left_on_branch, switch_blockers};

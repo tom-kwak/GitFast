@@ -159,7 +159,7 @@ pub enum Purpose {
     /// Fetch all remotes of the active tab (a retry after logging in).
     Fetch,
     /// Run a git command typed at the prompt (a retry after logging in).
-    RunGit(Vec<String>),
+    RunGit(super::prompt_commands::GitInvocation),
     /// Fields: URL, folder. Clone it there, then open it.
     Clone,
     /// Save the hosting service picked for `host` (the option chosen).
@@ -375,6 +375,9 @@ impl App {
 
     pub(super) fn open_dialog(&mut self, dialog: Dialog<Purpose>) -> Task<Message> {
         let focus = dialog.has_fields();
+        // A background check can open a dialog while Ctrl+Tab is held.
+        // Cancel the switch so releasing Ctrl cannot dismiss the dialog.
+        self.switcher = None;
         self.dialog = Some(dialog);
         if focus {
             operation::focus(FIRST_FIELD_ID)
@@ -1000,7 +1003,7 @@ impl App {
             Purpose::Failure => self.restore_focus(),
             Purpose::LogIn { retry, service, .. } => self.log_in(&values, retry, service),
             Purpose::Fetch => self.on_toolbar(crate::features::toolbar::Message::Fetch),
-            Purpose::RunGit(args) => self.run_git(args),
+            Purpose::RunGit(invocation) => self.run_prompt_git(invocation),
             Purpose::Clone => self.run_clone(&value(0), &value(1)),
             Purpose::LogOut(account) => self.log_out(account),
             Purpose::SetService { host, service } => self.set_service(&host, service),

@@ -37,7 +37,9 @@ gf-git/src/
   - GixBackend는 저장소 `config` 파일이 바뀌면 gix 핸들을 다시 엽니다. 그래서 CLI로 바꾼 remote·upstream 설정이 바로 반영됩니다.
   - 판단이 애매한 경우(URL 재작성 `insteadOf`, 서명된 태그, 여러 URL 등)는 결과가 달라질 위험을 지지 않고 `Unsupported`로 CLI에 넘깁니다.
 - **명령 로그:** gix로 실행한 쓰기도 `GitRunner::report_in_process`로 명령 로그에 남깁니다(예: `gix branch feature/x`, 출력 `Created branch feature/x at abc1234.`).
-- **에러:** gix 에러는 `GfError`의 별도 변형으로 구분합니다. 같은 실패를 CLI로 재시도했을 때 나오는 stderr로 실패 다이얼로그(`diagnose`)가 분류합니다.
+- **에러:** gix 에러는 `GfError::Gix`로 구분합니다. gix의 오류를 원인 사슬(`source()`)째 보존하므로, CLI로 넘어갈 때 남기는 경고 로그에 원인까지 남습니다.
+  - `gix_backend::err`는 gix 오류를 감쌉니다. gix 오류 없이 gf가 결과에서 찾아낸 실패는 `fail`(`GfError::Other`)로 만듭니다.
+  - 실패 다이얼로그(`diagnose`)는 같은 실패를 CLI로 재시도했을 때 나오는 stderr로 분류합니다.
 - **끄는 방법:** 환경변수 `GF_GIT_BACKEND=cli` 또는 Cargo 기능 `gix` 끄기(`--no-default-features`)로 언제든 CLI만 쓸 수 있습니다.
 - **gix fetch 켜기:** 기본은 꺼져 있습니다. 프롬프트에서 `:gix-fetch on`(설정 `git.gix_fetch = true`), 끄려면 `:gix-fetch off`.
 
@@ -86,7 +88,7 @@ gf-git/src/
 | | stash_paths, restore, pin_saved_files, published_leaving | CLI | 쓰기, 또는 자주 불리지 않음 |
 | BisectOps / LfsOps | 전부 | CLI | 미구현 |
 | MaintenanceOps | commit-graph 작성(없을 때만) | CLI | 저장소 파일을 쓰는 작업이라 git이 만든 것과 같아야 함 |
-| (Repository::run) | 프롬프트의 임의 git 명령 | CLI | "모든 git 명령" 경로 |
+| `GitRunner::run` | 프롬프트의 임의 git 명령 | CLI | `app/prompt_commands.rs`에서 직접 실행합니다. 로그인 후 다시 실행할 때는 처음 요청의 작업 디렉터리를 사용합니다. |
 | (ops::identity) | 커밋할 이름·이메일 확인(`-c user.useConfigOnly=true var GIT_AUTHOR_IDENT`/`GIT_COMMITTER_IDENT`, `config --get user.name`/`user.email`), 전역 설정(`config --global user.name`/`user.email`) | CLI | 저장소에서 실행. `useConfigOnly`로 git이 로그인 이름·호스트로 추측하지 못하게 해, 설정이나 `GIT_AUTHOR_*`·`GIT_COMMITTER_*` 환경 변수가 있을 때만 알려진 것으로 봄. 전역 설정은 저장소 밖에서 실행 |
 | (ops::credential) | 로그인 저장·삭제(`credential approve`/`reject`), 저장 토큰 조회(`credential fill`, 프롬프트 없이), 후보·저장 토큰으로 읽기 접근 시도(`ls-remote --heads`, 일회용 helper), helper 확인·설정(`config --get-urlmatch`/`--global credential.helper`) | CLI | 저장소 없이 실행. 계정 상태 확인은 일회용 helper의 인증 승인 여부를 보고, 사용자의 credential helper에 있는 토큰은 그대로 둠 |
 

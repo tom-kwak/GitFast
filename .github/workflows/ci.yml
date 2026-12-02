@@ -6,8 +6,10 @@ on:
     paths-ignore:
       - "**.md"
       - "docs/**"
+  # main gets only merges of develop, whose code CI already checked;
+  # release.yml checks a release tag itself (scripts/ci-verified.sh).
   push:
-    branches: [main, develop]
+    branches: [develop]
     paths-ignore:
       - "**.md"
       - "docs/**"
@@ -32,6 +34,9 @@ jobs:
         # Add ubuntu-latest here in M9.
         os: [macos-latest, windows-latest]
     runs-on: ${{ matrix.os }}
+    # A passing run takes about 10 minutes (20+ on a cold cache). Without a
+    # limit, a hang held the runner for GitHub's 6 hours.
+    timeout-minutes: 45
     steps:
       - uses: actions/checkout@v4
         with:
@@ -40,9 +45,29 @@ jobs:
         with:
           components: rustfmt, clippy
       - uses: Swatinem/rust-cache@v2
+      - uses: taiki-e/install-action@v2
+        with:
+          tool: cargo-nextest
       - run: cargo fmt --all --check
       - run: cargo clippy --workspace --all-targets
-      - run: cargo test --workspace
+      # Some tests hang now and then on Windows. This records where a test
+      # running past 2 minutes stands (scripts/ci-hang-dump.ps1).
+      - name: Watch for hung tests
+        if: runner.os == 'Windows'
+        shell: pwsh
+        run: |
+          Start-Process pwsh -WindowStyle Hidden -ArgumentList '-NoProfile', '-File',
+            "$env:GITHUB_WORKSPACE\scripts\ci-hang-dump.ps1", '-Out', "$env:RUNNER_TEMP\hang-dump.txt"
+      # Each test in a process of its own: one that hangs is killed and run
+      # again (.config/nextest.toml). nextest does not run doctests.
+      - run: cargo nextest run --workspace --profile ci
+      - run: cargo test --workspace --doc
+      - name: Hung tests
+        if: always() && runner.os == 'Windows'
+        shell: pwsh
+        run: |
+          $dump = "$env:RUNNER_TEMP\hang-dump.txt"
+          if (Test-Path $dump) { Get-Content $dump } else { 'No test ran past 2 minutes.' }
 
   deny:
     name: cargo-deny (licenses, advisories)

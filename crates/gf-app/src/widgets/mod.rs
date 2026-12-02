@@ -243,11 +243,19 @@ pub fn panel_with_action<'a, M: 'a>(
     action: impl Into<Element<'a, M>>,
     content: impl Into<Element<'a, M>>,
 ) -> Element<'a, M> {
-    let header = row![
-        dim(t, format!("─ {title} ")).width(Length::Fill),
-        action.into()
-    ]
-    .align_y(iced::Alignment::Center);
+    panel_with_header(t, dim(t, format!("─ {title} ")), action, content)
+}
+
+/// [`panel_with_action`] with a title line of its own (e.g. part of it
+/// in another color); `title` should start with `─ ` as [`panel`]'s does.
+pub fn panel_with_header<'a, M: 'a>(
+    t: &'a Tokens,
+    title: impl Into<Element<'a, M>>,
+    action: impl Into<Element<'a, M>>,
+    content: impl Into<Element<'a, M>>,
+) -> Element<'a, M> {
+    let header =
+        row![container(title).width(Length::Fill), action.into()].align_y(iced::Alignment::Center);
     container(column![header, content.into()].spacing(4))
         .padding(Padding::from([4, 6]))
         .width(Length::Fill)

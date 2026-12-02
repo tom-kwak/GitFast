@@ -216,27 +216,22 @@ impl State {
         }
         let h = row_height(t);
         let open = |path: &Path| self.folders.open((), path);
-        let tree_row = |row: Row| match row {
-            Row::Folder(index) => Some(index),
-            Row::File(index, _) => lists.tree.file_row(index),
-        };
         if tree && n.key == Key::Char('-') {
-            let moved =
-                selected
-                    .and_then(tree_row)
-                    .and_then(|row| lists.tree.fold_target(row, open))
-                    .and_then(|target| {
-                        let file_tree::Row::Folder { path, .. } = lists.tree.row(target) else {
-                            return None;
-                        };
-                        let at = visible
-                            .iter()
-                            .position(|&row| matches!(row, Row::Folder(i) if i == target))?;
-                        Some(
-                            Moved::message(Message::ToggleFolder(path.clone()))
-                                .with_task(nav::reveal(LIST_ID, self.scroll, at, h)),
-                        )
-                    });
+            let row = selected.and_then(|row| match row {
+                Row::Folder(index) => Some(index),
+                Row::File(index, _) => lists.tree.file_row(index),
+            });
+            let moved = row
+                .and_then(|row| lists.tree.fold_target(row, open))
+                .and_then(|(target, path)| {
+                    let at = visible
+                        .iter()
+                        .position(|&row| matches!(row, Row::Folder(i) if i == target))?;
+                    Some(
+                        Moved::message(Message::ToggleFolder(path.to_path_buf()))
+                            .with_task(nav::reveal(LIST_ID, self.scroll, at, h)),
+                    )
+                });
             return Some(moved.unwrap_or_else(Moved::stay));
         }
         // ⇧ extends the marked range, so it lands on files only.

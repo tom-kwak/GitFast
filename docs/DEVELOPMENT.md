@@ -68,6 +68,7 @@ src/
 ├─ feature.rs        Feature trait, Update<M, O>, Cx   ← 피처 계약
 ├─ nav.rs            키보드 패널 이동(Pane, Nav, step/reveal)
 ├─ repo_tab.rs       저장소 탭별 상태(RepoTab, Snapshot)
+├─ repo_tab/refresh.rs  탭의 대기·진행 중인 스냅샷 로드 상태
 ├─ paged.rs          페이지 단위로 늘어나는 공유 목록(Paged: 히스토리 커밋·그래프 행)
 ├─ keymap.rs         옮길 수 있는 전역 ⌘ 단축키(Settings → KEYS): 키 조합 해석, 예약 키, 바뀐 키로 단축키 문구 다시 쓰기(`relabel`, `platform::keys::local`이 부름)
 ├─ undo.rs           undo/redo 기록(Step, History — git dir의 gf/undo.json에 저장)
@@ -77,15 +78,20 @@ src/
 ├─ platform/         운영체제별 차이를 모두 모은 곳(§4-1)
 │  ├─ mod.rs         홈 폴더, 경로 구분자, 파일 관리자(reveal), 브라우저, 창 설정
 │  └─ keys.rs        단축키 표기: macOS `⌘⇧K` → 그 외 `Ctrl+Shift+K`
-├─ app/              루트 App (라우팅만)
-│  ├─ mod.rs         Message, update, view, 전역 키 → KeyInput
+├─ app/              루트 App (메시지 라우팅, 화면 조합, 피처 간 조정)
+│  ├─ mod.rs         App 상태, Message, update와 구독 등록
+│  ├─ events.rs      iced의 키, 입력기, 창 이벤트를 App 메시지로 변환(전역 키 → KeyInput)
+│  ├─ layout.rs      창의 패널과 오버레이 배치, 구분선 드래그와 크기 저장
+│  ├─ repo_tabs.rs   저장소 탭 열기·전환·정렬·닫기, 최근 목록과 세션 복원
+│  ├─ prompt_commands.rs  프롬프트 입력, 내장 명령, 직접 입력한 git 명령 실행과 결과 처리
 │  ├─ outputs.rs     피처 Output 처리(on_history, on_sidebar …)
+│  ├─ checkout.rs    브랜치 전환 대상과 연결 워크트리 확인, 충돌 경로 조회, 전환 확인창
 │  ├─ ops.rs         git 작업 실행·완료 처리, undo 기록(Record → op_recorded)
 │  ├─ advanced.rs    merge/rebase/cherry-pick/bisect
 │  ├─ undoing.rs     ⌘Z/⌘⇧Z: 가드 확인 → (확인창) → 복원, undo 목록
 │  ├─ dialogs.rs     공통 확인 다이얼로그(Confirm, Purpose)
 │  ├─ drag.rs        브랜치(refs 패널)·커밋(히스토리)을 체크아웃한 브랜치에 끌어 놓기: 끄는 동안만 마우스를 구독하고(`drag_event`), 놓으면 merge·rebase·cherry-pick 메뉴(각각 기존 확인을 거침)
-│  ├─ focus.rs       키 라우팅(메뉴→다이얼로그→입력창→패널), 패널 테두리
+│  ├─ focus.rs       앞에 표시할 모달 판정, 키 라우팅, 포커스 복원, 패널 테두리
 │  ├─ worktree_ops.rs  worktrees 패널의 Output 처리(열기, 제거, merge into base, update from base …)
 │  ├─ branch_delete.rs 여러 ref를 골라 한 번에 삭제
 │  ├─ reveal.rs      blame 등에서 커밋을 히스토리에서 찾아 선택·스크롤
@@ -165,17 +171,17 @@ mod tests { /* update/nav 단위 테스트 */ }
 2. 상태 필드를 둡니다. 저장소마다 다르면 `RepoTab`에, 앱 전체에 하나면 `App`에 둡니다.
 3. `app/mod.rs`의 `Message`에 `<Name>(<name>::Message)` variant를 추가하고 `update`에서 라우팅합니다.
    - 기존 `Message::Changes(m)` arm을 그대로 복사하면 됩니다: `update` → `task.map(Message::X)` → output이 있으면 `self.on_x(o)`.
-4. `app/outputs.rs`에 `on_<name>(Output)`을 만듭니다. git 실행·다이얼로그·다른 피처 갱신은 여기서 합니다.
+4. `app/outputs.rs`에 `on_<name>(Output)`을 만듭니다. 여기서 필요한 git 작업·다이얼로그·피처 갱신을 호출합니다. 여러 메시지에 걸쳐 진행되는 흐름은 `app/checkout.rs`처럼 해당 작업의 모듈에 모읍니다.
 5. `view`(또는 `main_area`)에 배치하고 `.map(Message::X)`로 감쌉니다.
 6. 키보드로 조작하는 패널이면 §5를 따릅니다.
 
 ### 3.4 저장소 탭의 내장 터미널
 
-하단의 `Terminal` 버튼이나 F12(macOS는 ⌘T도)로 커맨드 로그와 프롬프트 자리에 셸을 엽니다. ⌘T는 macOS에서만 씁니다. Windows의 Ctrl+T는 셸(readline, fzf)에 양보합니다. 판단은 `platform::keys::terminal_key`, 버튼 표시는 `platform::keys::TERMINAL`에 있습니다. WORKTREES에서 행의 `open in gf terminal`이나 `t`를 선택하면 해당 워크트리 탭으로 이동해 셸을 엽니다. 열린 탭과 셸(보이는 셸)은 재사용합니다. Settings → Tools에는 대상이 gf 내장 터미널로 표시되며 이전 설정 파일의 외부 터미널 앱 이름은 무시합니다. `:terminal`은 현재 탭의 셸을 엽니다. 같은 키를 다시 누르면 gf 프롬프트로 돌아갑니다. 터미널 상단 경계를 위아래로 끌어 높이를 조절하고, 두 번 클릭해 기본 높이로 복원합니다. 높이는 탭 간 공유하며 드래그를 끝낼 때 저장합니다. 셸은 다른 패널처럼 포커스를 잡습니다. 셸 패널을 클릭하거나 셸을 열면 키보드가 셸로 가고 패널에 강조 테두리가 생기며, 다른 패널의 테두리는 사라집니다. 셸 밖을 누르면 포커스가 다시 그쪽으로 갑니다(`App::terminal_has_focus`, `widgets::press`). History의 Find는 패널 안의 입력이라 셸을 막지 않습니다. 셸이 포커스를 가진 동안에는 셸에서 브랜치를 바꿔도 Find가 입력을 가져가지 않습니다. 화면 전체를 덮는 창(다이얼로그, 메뉴, 설정, 충돌 해결기 등)이 열려 있으면 셸은 입력을 받지 않습니다(`App::terminal_accepts_input`). 셸은 처음 열 때 해당 탭의 워크트리(베어 저장소는 Git 디렉터리)에서 시작합니다. 패널을 숨기거나 탭을 바꾸면 세션을 유지하고, 탭을 닫으면 PTY를 정리합니다.
+상태줄 오른쪽의 `Terminal` 버튼이나 F12(macOS는 ⌘T도)로 커맨드 로그 자리에 셸을 엽니다. ⌘T는 macOS에서만 씁니다. Windows의 Ctrl+T는 셸(readline, fzf)에 양보합니다. 판단은 `platform::keys::terminal_key`, 버튼 표시는 `platform::keys::TERMINAL`에 있습니다. WORKTREES에서 행의 `open in gf terminal`이나 `t`를 선택하면 해당 워크트리 탭으로 이동해 셸을 엽니다. 열린 탭과 셸(보이는 셸)은 재사용합니다. Settings → Tools에는 대상이 gf 내장 터미널로 표시되며 이전 설정 파일의 외부 터미널 앱 이름은 무시합니다. `:terminal`은 현재 탭의 셸을 엽니다. 같은 키를 다시 누르면 셸 패널을 숨기고 키보드를 원래 패널에 돌려줍니다. 프롬프트는 열지 않습니다(`App::hide_terminal`). 셸 패널 헤더에는 커맨드 로그 버튼을 두지 않습니다. 로그는 ⌘J나 상태줄의 `Log`로 엽니다. 터미널 상단 경계를 위아래로 끌어 높이를 조절하고, 두 번 클릭해 기본 높이로 복원합니다. 높이는 탭 간 공유하며 드래그를 끝낼 때 저장합니다. 셸은 다른 패널처럼 포커스를 잡습니다. 셸 패널을 클릭하거나 셸을 열면 키보드가 셸로 가고 패널에 강조 테두리가 생기며, 다른 패널의 테두리는 사라집니다. 셸 밖을 누르면 포커스가 다시 그쪽으로 갑니다(`App::terminal_has_focus`, `widgets::press`). History의 Find는 패널 안의 입력이라 셸을 막지 않습니다. 셸이 포커스를 가진 동안에는 셸에서 브랜치를 바꿔도 Find가 입력을 가져가지 않습니다. 화면 전체를 덮는 창(다이얼로그, 메뉴, 설정, 충돌 해결기 등)이 열려 있으면 셸은 입력을 받지 않습니다(`App::terminal_accepts_input`). 셸은 처음 열 때 해당 탭의 워크트리(베어 저장소는 Git 디렉터리)에서 시작합니다. 패널을 숨기거나 탭을 바꾸면 세션을 유지하고, 탭을 닫으면 PTY를 정리합니다.
 
 터미널 패널은 VS Code 터미널을 따릅니다. 셸이 둘 이상이면 셸 오른쪽에 목록(`terminal/list.rs`)이 나타나고, 하나뿐이면 목록 없이 패널 제목에 그 셸의 이름을 적습니다(`TERMINAL · zsh`, VS Code의 `tabs.hideCondition: singleTerminal`). 목록을 손으로 열고 닫는 토글은 없습니다. 목록은 셸마다 한 줄이고, 많으면 스크롤합니다. 이름은 실행 중인 프로그램, 없으면 셸 프로그램 이름입니다(VS Code의 `${process}`). 앞의 표시는 `❯`(프롬프트에서 대기), `●`(프로그램 실행 중, Windows처럼 알 수 없으면 흐린 `●`), `✕`(셸 종료, 0이 아니면 빨강과 `zsh · exit 3`)입니다. 셸이 정한 타이틀(OSC 0/2, 보통 폴더)은 줄에 마우스를 올리면 보입니다. 줄을 클릭하면 그 셸을 보여 주고, 줄 끝의 `×`는 그 셸을 닫습니다. 패널 헤더의 `[ + ⌘⇧T ]`(Windows는 Ctrl+Shift+T)로 같은 폴더에서 셸을 하나 더 열고, 그 옆 `×`는 보이는 셸을 닫습니다. 맨 앞의 `↻`(우클릭 메뉴의 Redraw)는 패널 높이를 그대로 둔 채 셸 안의 프로그램이 화면 전체를 다시 그리게 합니다. Claude Code·Codex 같은 TUI의 화면이 어긋났을 때 씁니다. 격자는 그대로 두고 PTY에만 한 줄 작은 크기를 알렸다가 0.1초 뒤 원래 크기를 다시 알립니다(`BackendCommand::RedrawStart`/`RedrawEnd`). 같은 크기의 SIGWINCH만 보내면 Node 기반 프로그램은 크기가 바뀌지 않았다고 보고 다시 그리지 않기 때문입니다. ⌘⇧↑/↓로 위·아래 셸로 옮깁니다. 이 키들은 셸에 포커스가 있어도 gf가 받습니다(`platform::keys::terminal_key`). ⌘⇧T는 키 반복을 무시해서, 누르고 있어도 셸은 하나만 열립니다(`Shortcut::repeats`). ⌘⇧↑/↓는 누르고 있으면 계속 옮깁니다. 탭당 셸 개수에는 상한을 두지 않습니다.
 
-닫을 때는 목록의 상태가 아니라 그 순간의 PTY를 다시 읽습니다(`Session::current_job`). 출력 없이 막 시작한 프로그램은 목록에 아직 안 잡혔을 수 있기 때문입니다. 셸이 프롬프트에서 대기 중일 때만 바로 닫고, 프로그램이 실행 중이거나 알 수 없으면(Windows의 ConPTY는 foreground를 알려 주지 않습니다) `Confirm::delete`로 먼저 묻습니다. 셸이 스스로 끝나면(`exit`, ⌃D) 종료 코드와 상관없이 그 줄이 사라지고, 마지막 셸이면 패널을 닫고 gf 프롬프트로 돌아갑니다(`exit`는 직전 명령의 실패 코드를 그대로 돌려주므로 코드로 가르지 않습니다). 포커스는 끝난 셸이 키를 받고 있었을 때만 옮깁니다. 보이지 않는 셸이나 다른 입력칸(History Find 등)을 쓰는 중에 끝난 셸은 포커스를 건드리지 않습니다(`shell_exits_leave_history_find_focused`). 셸을 시작하지 못하면 그 이유와 `Retry`를 보여 줍니다. 실행 중인 프로그램은 PTY의 foreground 프로세스 그룹(`tcgetpgrp`)으로 알아내고(`vendor/iced_term`의 `Foreground`), 출력이 올 때와 출력 뒤 2초 동안 0.4초마다 다시 확인합니다(소리 없이 시작한 프로그램도 잡히게). 보이지 않는 셸에 새 출력이 오면 이름을 강조하고 끝에 `•`를 붙이며, 그 셸을 열면 지웁니다.
+닫을 때는 목록의 상태가 아니라 그 순간의 PTY를 다시 읽습니다(`Session::current_job`). 출력 없이 막 시작한 프로그램은 목록에 아직 안 잡혔을 수 있기 때문입니다. 셸이 프롬프트에서 대기 중일 때만 바로 닫고, 프로그램이 실행 중이거나 알 수 없으면(Windows의 ConPTY는 foreground를 알려 주지 않습니다) `Confirm::delete`로 먼저 묻습니다. 셸이 스스로 끝나면(`exit`, ⌃D) 종료 코드와 상관없이 그 줄이 사라지고, 마지막 셸이면 패널을 닫고 원래 패널로 돌아갑니다(`exit`는 직전 명령의 실패 코드를 그대로 돌려주므로 코드로 가르지 않습니다). 포커스는 끝난 셸이 키를 받고 있었을 때만 옮깁니다. 보이지 않는 셸이나 다른 입력칸(History Find 등)을 쓰는 중에 끝난 셸은 포커스를 건드리지 않습니다(`shell_exits_leave_history_find_focused`). 셸을 시작하지 못하면 그 이유와 `Retry`를 보여 줍니다. 실행 중인 프로그램은 PTY의 foreground 프로세스 그룹(`tcgetpgrp`)으로 알아내고(`vendor/iced_term`의 `Foreground`), 출력이 올 때와 출력 뒤 2초 동안 0.4초마다 다시 확인합니다(소리 없이 시작한 프로그램도 잡히게). 보이지 않는 셸에 새 출력이 오면 이름을 강조하고 끝에 `•`를 붙이며, 그 셸을 열면 지웁니다. 셸이 하나일 때 패널 제목은 셸의 현재 폴더도 보여 줍니다(`─ TERMINAL · zsh · crates/gf-app`, 저장소 맨 위에서는 저장소 이름). 그 폴더가 탭의 저장소 밖이면 `≠ ~/x (other repo)`나 `≠ ~/x (no repo)`를 `warning` 색으로 그립니다. 서브모듈이나 안에 둔 다른 worktree처럼 저장소 안이라도 아래에 `.git`이 있으면 다른 저장소로 봅니다(거기서 친 `git`은 탭의 저장소에 적용되지 않으므로). 셸이 여러 개면 목록의 그 줄 이름 뒤에 `≠`를 붙이고 툴팁에 폴더를 보여 줍니다. 폴더는 셸이 foreground일 때 출력이 오면 셸 pid로 읽습니다(`Terminal::cwd`, macOS `proc_pidinfo`, Linux `/proc/<pid>/cwd`). 폴더가 바뀌면 `.git`을 찾는 판정(`terminal::locate`)을 `spawn_blocking`으로 돌리고, 답이 오기 전에 셸이 또 옮겼으면 그 답은 버립니다. Windows는 셸의 폴더를 알 수 없어 표시하지 않습니다(`the_terminal_title_follows_the_shell_out_of_the_repository`).
 
 새 셸은 지금 보이는 셸의 크기로 시작합니다(목록이 새로 생기면 그 폭을 뺍니다, `BackendSettings::layout`). iced_term 위젯은 이벤트를 받을 때 크기를 알리므로, 이렇게 하지 않으면 셸과 바로 실행한 프로그램(pager 등)이 80×50 기준으로 그려집니다. 위젯 크기를 아직 모를 때 글꼴만 바뀌면 격자를 줄이지 않습니다(전에는 기본 80×50px을 글자 크기로 나눠 11칸×3줄이 되어 프롬프트가 뭉개졌습니다). 칸 수와 그리기는 반올림하지 않은 글자 폭(예: 7.83px)으로 계산해 글자와 칸이 끝까지 맞습니다. 크기가 그대로면 PTY에 다시 알리지 않습니다. 크기가 바뀌었는지는 위젯 상태가 아니라 셸이 마지막으로 맞춘 크기(`Terminal::layout_size`)와 비교해 판단합니다. iced는 다른 탭이나 다른 셸의 터미널이 같은 자리에 오면 위젯 상태를 그대로 넘겨주므로, 위젯 상태로만 비교하면 다른 탭에서 바꾼 높이를 놓칩니다. 이 경우 셸의 마지막 줄이 패널 밖으로 넘쳐 상태줄을 덮었습니다(`a_shell_takes_the_height_set_in_another_tab_when_shown`).
 
@@ -200,9 +206,9 @@ mod tests { /* update/nav 단위 테스트 */ }
    - 줄 높이는 함수 하나(`row_height(t)`)로 정의해 뷰와 키보드 이동이 같은 값을 씁니다.
    - 스크롤 id는 `const` 하나로 둡니다.
 4. **빈 상태는 안내로** 채웁니다: `widgets::empty_hint(t, "무엇을 하면 채워지는지")`.
-5. **단축키는 발견 가능하게** 합니다. 툴팁(`widgets::tip`)과 `:help`(`app/outputs.rs`의 help 줄)에 적습니다.
+5. **단축키는 발견 가능하게** 합니다. 툴팁(`widgets::tip`)과 `:help`(`app/prompt_commands.rs`의 help 줄)에 적습니다.
    - 문구에는 **mac 글리프로** 씁니다(`⌘⇧Z`, `⌃⇥`, `⏎`). 화면에 그릴 때 `widgets::mono`/`dim`이 `platform::keys::local`을 거쳐 macOS 밖에서는 `Ctrl+Shift+Z`로 바꿉니다. `text()`를 직접 부르지 말고 이 헬퍼를 씁니다.
-   - 문구의 단축키는 **기본 키로** 씁니다. 사용자가 Settings → KEYS에서 옮긴 단축키는 같은 헬퍼가 새 키로 바꿔 그립니다(`keymap::relabel`). 새 전역 ⌘ 단축키는 `keymap::ACTIONS`(옮길 수 있음) 또는 `keymap::reserved`(고정)에 넣습니다. 고정 단축키는 `app/mod.rs`의 `shortcut()`이, 옮길 수 있는 단축키는 `App::on_key_press`가 키맵으로 찾습니다.
+   - 문구의 단축키는 **기본 키로** 씁니다. 사용자가 Settings → KEYS에서 옮긴 단축키는 같은 헬퍼가 새 키로 바꿔 그립니다(`keymap::relabel`). 새 전역 ⌘ 단축키는 `keymap::ACTIONS`(옮길 수 있음) 또는 `keymap::reserved`(고정)에 넣습니다. 고정 단축키는 `app/events.rs`의 `shortcut()`이, 옮길 수 있는 단축키는 `App::on_key_press`가 키맵으로 찾습니다.
 6. **툴바에는 git 주요 명령만** 두고 refresh는 맨 오른쪽에 둡니다. 패널 토글은 그 패널 안에 둡니다.
 7. **삭제·변경은 공통 확인 다이얼로그를 거칩니다.**
    - `App::confirm(Confirm::delete(..) | Confirm::change(key, ..))`를 쓰고, 실행할 작업은 `dialogs::Purpose`에 variant로 추가합니다.
@@ -233,7 +239,7 @@ mod tests { /* update/nav 단위 테스트 */ }
 - git·도구 실행 환경은 `gf_core::tool_path`에 있습니다. git을 동기로 부를 때는 `tool_path::git_command()`(설정의 git 경로 + 확장 PATH + Windows 콘솔 창 숨김)를 씁니다. 새 서브프로세스를 만들면 `hide_console`을 거칩니다.
   - 예외: tokio `Command`를 쓰는 gf-git runner는 `hide_console`(std 전용)을 쓸 수 없어 `#[cfg(windows)]`로 `CREATE_NO_WINDOW`를 직접 넣고, gf-test-support는 테스트 헬퍼라 `cfg`를 직접 씁니다.
 - 저장소 안 경로를 화면에 쓸 때는 `widgets::format::repo_path`(항상 `/`)를 씁니다. `Path::join` 결과의 `display()`는 Windows에서 `\`가 섞입니다.
-- 테스트도 두 OS에서 돌아야 합니다: `/tmp` 같은 고정 경로 대신 `tempfile`을 쓰고, 플랫폼 전용 테스트에는 `#[cfg(...)]`와 이유 주석을 붙입니다. CI는 macOS와 Windows에서 돕니다. UI 스윕은 macOS에서만 돕니다. 이미 같은 코드(`*.md`·`docs/` 제외)로 통과한 검사는 `scripts/ci-verified.sh`가 판정해서 다시 돌리지 않습니다(release.yml의 CI·스윕). UI 스윕과 패키징은 릴리스 태그를 만들 때만 돕니다.
+- 테스트도 두 OS에서 돌아야 합니다: `/tmp` 같은 고정 경로 대신 `tempfile`을 쓰고, 플랫폼 전용 테스트에는 `#[cfg(...)]`와 이유 주석을 붙입니다. CI는 macOS와 Windows에서 돕니다. `develop` 푸시와 PR에서 돌고, `main` 푸시에서는 돌지 않습니다(main에는 develop merge만 들어갑니다). CI는 테스트를 `cargo nextest run --profile ci`로 돌립니다([.config/nextest.toml](../.config/nextest.toml)). 테스트마다 프로세스가 따로라서, 3분이 지나도 끝나지 않는 테스트는 죽이고 두 번까지 다시 돌립니다. 다시 돌려서 통과한 테스트는 FLAKY로 표시됩니다. Windows에서는 2분이 넘은 테스트의 자식 프로세스와 스레드 스택을 `scripts/ci-hang-dump.ps1`이 기록하고, 테스트가 끝나면 "Hung tests" 단계가 그 기록을 출력합니다. job은 45분이 지나면 멈춥니다. 로컬에서는 지금처럼 `cargo test --workspace`를 씁니다. UI 스윕은 macOS에서만 돕니다. 이미 같은 코드(`*.md`·`docs/` 제외)로 통과한 검사는 `scripts/ci-verified.sh`가 판정해서 다시 돌리지 않습니다(release.yml의 CI·스윕). 같은 코드로 CI가 아직 돌고 있으면 release.yml은 다시 돌리지 않고 그 실행이 끝나기를 기다립니다. UI 스윕과 패키징은 릴리스 태그를 만들 때만 돕니다.
 - Windows에서 알아둘 차이
   - 실행 비트는 항상 `false`로 기록되고, undo의 심볼릭 링크 복원은 `Unsupported`입니다.
   - `GIT_EDITOR`·`GIT_SEQUENCE_EDITOR`는 Git for Windows의 내장 sh로 실행됩니다. 에디터 명령을 바꾸면 백슬래시·한글·공백 경로에서 interactive rebase(reword/squash)를 확인합니다.
@@ -244,6 +250,7 @@ mod tests { /* update/nav 단위 테스트 */ }
 
 - **키를 받는 순서**(`app/focus.rs`): 열린 메뉴 → 다이얼로그 → 포커스된 텍스트 입력창 → 활성 패널(`Pane`) → App 기본 동작.
   - App 기본 동작: `←/→/Enter` 패널 이동, `⇥` 패널 순환, `/` 프롬프트.
+  - `⌃⇥` 탭 전환 중 확인창이 열리면 탭 선택을 취소합니다. `⌃`를 놓아도 현재 탭에서 확인창을 계속 사용합니다.
 - **새 패널을 키보드로 조작하게 하려면** 아래 순서로 연결합니다.
   1. `nav::Pane`에 variant를 추가하고 `App::panes()`에 화면 순서대로 넣습니다.
   2. 피처에 `pub fn nav(&self, nav: Nav, …, t: &Tokens) -> Option<Moved<Message>>`를 구현합니다.
@@ -273,6 +280,7 @@ mod tests { /* update/nav 단위 테스트 */ }
 4. 파서는 순수 함수 `pub fn parse_x(out: &[u8]) -> Result<…>`로 만들고, 실제 git 출력 예시로 단위 테스트합니다(예: `ops/worktree.rs`).
 5. 실제 저장소가 필요한 시나리오는 `crates/gf-git/tests/*.rs`에 `gf-test-support`의 임시 저장소로 테스트합니다(예: `advanced_ops.rs`).
 6. 새 모델 타입이 여러 크레이트에서 쓰이면 `gf-core::model`에 둡니다.
+7. git의 stderr 문구로 분기할 때는 영어 원문으로 매칭합니다. `GitRunner`가 `LANGUAGE=en`으로 git을 실행하므로, 사용자 로케일이 한국어여도 git 메시지는 번역되지 않습니다(`GIT_MESSAGE_LANGUAGE`).
 
 ## 7. 성능 규칙 (가볍고 빠르게 — 위반 시 리뷰 반려)
 
@@ -284,8 +292,10 @@ gf는 성능이 가장 중요합니다. 새 코드는 아래 규칙을 지킵니
    - `load_snapshot`을 직접 부르지 않습니다. 실제 로드는 매 메시지 뒤에 도는 `App::load_due`가 정합니다(`app/ops.rs`).
      - 탭당 로드는 하나만 돕니다.
      - 화면에 보이는 탭이 먼저 읽습니다. 복원된 다른 탭은 하나씩 첫 로드를 합니다.
+     - 세션 복원은 저장된 활성 탭을 Git이 찾은 작업 디렉터리로 선택합니다. 앞선 탭을 열지 못해 목록의 위치가 바뀌어도 같은 저장소를 선택합니다. 저장된 활성 탭을 열지 못하면 마지막으로 복원된 탭을 표시합니다.
      - 백그라운드 탭은 파일·index 변경을 탭이 보일 때까지 미룹니다. refs·config 변경은 바로 읽습니다(탭에 브랜치 이름이 보이므로).
-     - 같은 저장소의 다른 워크트리 탭은 refs·워크트리 목록을 공유하지만, 감시기는 탭마다 자기 git dir만 봅니다. 한 탭에서 refs가 바뀌면(작업 완료, 감시기의 `RefsChanged`) `App::request_shared_refs`가 다른 트리의 탭에 `shared_refs_stale`만 표시하고, 그 탭이 앞으로 올 때 refs를 읽습니다. 백그라운드 탭의 이름은 자기 HEAD라서 미뤄도 됩니다(`Repository::common_dir`로 같은 저장소를 판별).
+     - 탭의 새로고침 상태는 대기 중인 요청과 진행 중인 요청을 따로 보관합니다. 로드 중 들어온 파일 변경은 다음 로드에 넘깁니다.
+     - 같은 저장소의 다른 워크트리 탭은 refs·워크트리 목록을 공유하지만, 감시기는 탭마다 자기 git dir만 봅니다. 한 탭에서 refs가 바뀌면(작업 완료, 감시기의 `RefsChanged`) `App::request_shared_refs`가 다른 트리 탭의 새로고침 상태에 공유 refs 변경을 표시하고, 그 탭이 앞으로 올 때 refs를 읽습니다. 백그라운드 탭의 이름은 자기 HEAD라서 미뤄도 됩니다(`Repository::common_dir`로 같은 저장소를 판별).
    - WORKTREES의 `EDITING`은 미커밋 변경이 있는 워크트리에서 최근 2분 안에 파일이 수정됐거나 연속 조회 사이에 경로별 Git 상태가 바뀌었을 때 표시합니다. 첫 조회와 2분 이상 끊겼다가 재개한 조회에서는 파일 수정 시각만 근거로 사용합니다. 같은 상태를 다시 읽어도 활동 시각은 갱신하지 않습니다.
 2. **필요한 부분만 다시 읽습니다.**
    - 바뀐 것에 맞는 `Parts`만 요청합니다. 히스토리는 `history_key`가 같으면 다시 읽지 않습니다.
@@ -331,6 +341,8 @@ gf는 성능이 가장 중요합니다. 새 코드는 아래 규칙을 지킵니
 
 - 모듈 맨 위에 `//!` 문서 주석으로 목적을 적습니다. 공개 항목에는 `///`로 "왜"를 적습니다.
 - `unwrap()`은 테스트 외에 쓰지 않습니다(workspace lint). 실패 가능한 곳은 `?` 또는 `expect("이유")`를 씁니다.
+- 오류의 종류로 분기할 때는 문구가 아니라 `GfError` 변형으로 판단합니다(예: `matches!(e, GfError::Cancelled)`). `GfError`는 `Clone`이므로 `Message`에 `Result<_, GfError>`로 그대로 실을 수 있습니다. `to_string()`은 화면에 보여 줄 때만 합니다.
+- 파일 I/O 오류에는 경로를 붙입니다: `std::fs::write(&p, b).at(&p)?`(`gf_core::IoResultExt`). 경로 없는 `?`는 `Permission denied`만 남아 어느 파일인지 알 수 없습니다.
 - 한 줄 최대 100자(`rustfmt.toml`)입니다.
 - 파일이 커지면(약 800줄 이상) 역할별 하위 모듈로 나눕니다. 예: `app/`가 `outputs.rs`, `advanced.rs`, `focus.rs`로 나뉘어 있습니다.
 

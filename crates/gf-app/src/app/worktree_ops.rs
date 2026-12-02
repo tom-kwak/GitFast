@@ -38,7 +38,7 @@ impl App {
                 Task::none()
             }
             Output::Terminal(path) => {
-                if let Some(index) = self.tabs.iter().position(|tab| tab.repo.cwd() == path) {
+                if let Some(index) = self.tab_index(&path) {
                     let select = self.select_tab(index);
                     Task::batch([select, self.open_terminal()])
                 } else {

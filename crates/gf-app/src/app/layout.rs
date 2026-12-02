@@ -1,0 +1,800 @@
+//! Composes the app window and handles its panel dividers.
+
+use std::convert::identity;
+
+use iced::widget::{center, column, container, opaque, row, stack};
+use iced::{Background, Element, Length, Padding};
+
+use super::focus::{self, Modal};
+use super::{App, Message, Shortcut};
+use crate::feature::{Cx, Feature};
+use crate::features::{
+    diff_view, repo_picker, status_line, tab_switcher, tabs, terminal, toolbar, welcome, worktrees,
+};
+use crate::nav::Pane;
+use crate::repo_tab::RepoTab;
+use crate::theme::{Tokens, style};
+use crate::widgets;
+use crate::widgets::splitter::Splitter;
+
+/// Which divider in the window is being resized.
+#[derive(Debug, Clone, Copy)]
+pub enum Divider {
+    Files,
+    Refs,
+    History,
+    Terminal,
+}
+
+/// The splitter widget reports a complete gesture, including double-click reset.
+#[derive(Debug, Clone, Copy)]
+pub enum Resize {
+    Start,
+    /// Distance from the start, in pixels or as a share of the history split.
+    Moved(f32),
+    Done,
+    Reset,
+}
+
+impl Divider {
+    fn widget(self, t: &Tokens, delta: impl Fn(f32) -> f32 + 'static) -> Splitter<Message> {
+        let splitter = Splitter::new(
+            move |distance| Message::Resize(self, Resize::Moved(delta(distance))),
+            t.border,
+            t.accent(),
+        )
+        .on_press(Message::Resize(self, Resize::Start))
+        .on_release(Message::Resize(self, Resize::Done))
+        .on_reset(Message::Resize(self, Resize::Reset));
+        match self {
+            Self::History | Self::Terminal => splitter.horizontal(),
+            Self::Files | Self::Refs => splitter,
+        }
+    }
+}
+
+/// Drag origins stay fixed while the cursor moves, including past a resize limit.
+#[derive(Debug)]
+pub(super) struct Splitters {
+    files: Option<f32>,
+    refs: Option<f32>,
+    history: Option<f32>,
+    terminal: Option<f32>,
+    window_height: f32,
+}
+
+impl Default for Splitters {
+    fn default() -> Self {
+        Self {
+            files: None,
+            refs: None,
+            history: None,
+            terminal: None,
+            window_height: crate::platform::INITIAL_WINDOW_HEIGHT,
+        }
+    }
+}
+
+impl Splitters {
+    /// Keeps the terminal's upper limit tied to the actual window size.
+    pub(super) fn set_window_height(&mut self, height: f32) {
+        self.window_height = height;
+    }
+
+    fn terminal_height(&self, units: f32, font_size: f32) -> f32 {
+        // Keep the header and a few shell lines visible, and leave room above for git.
+        (units * font_size)
+            .max(6.0 * font_size)
+            .min(self.window_height * 0.7)
+    }
+
+    fn resize_terminal(&mut self, height: &mut f32, font_size: f32, event: Resize) {
+        match event {
+            Resize::Start => self.terminal = Some(self.terminal_height(*height, font_size)),
+            Resize::Moved(dy) => {
+                if let Some(start) = self.terminal {
+                    *height = self.terminal_height((start - dy) / font_size, font_size) / font_size;
+                }
+            }
+            Resize::Done => self.terminal = None,
+            Resize::Reset => {
+                self.terminal = None;
+                *height = gf_config::AppearanceSettings::default().terminal_height;
+            }
+        }
+    }
+}
+
+const MIN_LIST_COLS: f32 = 18.0;
+const MAX_LIST_COLS: f32 = 120.0;
+const MIN_REFS_COLS: f32 = 26.0;
+const MAX_REFS_COLS: f32 = 80.0;
+/// Keep both the commit list and the selected commit's changes visible.
+const MIN_HISTORY_SHARE: f32 = 0.1;
+const MAX_HISTORY_SHARE: f32 = 0.9;
+
+fn resized_cols(start: f32, dx: f32, col_px: f32, min: f32, max: f32) -> f32 {
+    (start + dx / col_px).clamp(min, max)
+}
+
+fn resized_share(start: f32, dy: f32) -> f32 {
+    (start + dy).clamp(MIN_HISTORY_SHARE, MAX_HISTORY_SHARE)
+}
+
+fn resize_split(
+    origin: &mut Option<f32>,
+    size: &mut f32,
+    default: f32,
+    event: Resize,
+    resize: impl FnOnce(f32, f32) -> f32,
+) {
+    match event {
+        Resize::Start => *origin = Some(*size),
+        Resize::Moved(delta) => *size = resize(*origin.get_or_insert(*size), delta),
+        Resize::Done => *origin = None,
+        Resize::Reset => *size = default,
+    }
+}
+
+impl App {
+    /// Updates the preview during a drag and saves the final size on release or reset.
+    pub(super) fn resize_divider(&mut self, divider: Divider, event: Resize) {
+        let appearance = &mut self.settings.appearance;
+        let col_px = self.tokens.cols(1);
+        match divider {
+            Divider::Files => resize_split(
+                &mut self.splitters.files,
+                &mut appearance.list_cols,
+                gf_config::DEFAULT_LIST_COLS,
+                event,
+                |start, dx| resized_cols(start, dx, col_px, MIN_LIST_COLS, MAX_LIST_COLS),
+            ),
+            Divider::Refs => resize_split(
+                &mut self.splitters.refs,
+                &mut appearance.refs_cols,
+                gf_config::DEFAULT_REFS_COLS,
+                event,
+                |start, dx| resized_cols(start, dx, col_px, MIN_REFS_COLS, MAX_REFS_COLS),
+            ),
+            Divider::History => resize_split(
+                &mut self.splitters.history,
+                &mut appearance.history_share,
+                gf_config::DEFAULT_HISTORY_SHARE,
+                event,
+                resized_share,
+            ),
+            Divider::Terminal => self.splitters.resize_terminal(
+                &mut appearance.terminal_height,
+                self.tokens.font_size,
+                event,
+            ),
+        }
+        if matches!(event, Resize::Done | Resize::Reset) {
+            self.save_settings();
+        }
+    }
+
+    /// Keeps the window's widget tree and overlay layers stable across updates.
+    pub fn view(&self) -> Element<'_, Message> {
+        let t = &self.tokens;
+        let tab = self.active_tab();
+        let cx = Cx {
+            tokens: t,
+            snapshot: tab.and_then(|tab| tab.snapshot.as_deref()),
+            all_branches: tab.is_some_and(|t| t.all_branches),
+            file_tree: false,
+            staging: tab.is_some_and(|tab| tab.stage_update.is_some()),
+        };
+        let spinner = widgets::spinner_frame(self.tick);
+        let checkout = tab.and_then(|tab| self.checkouts.get(&tab.repo.handle().git_dir));
+        let checkout_indicator = checkout.map(|c| (c.target.as_str(), spinner));
+
+        let body: Element<'_, Message> = match tab {
+            None => welcome::view(
+                t,
+                &self.settings.repos.recent,
+                self.drop_hover,
+                self.git_missing,
+            )
+            .map(Message::Welcome),
+            Some(tab) => {
+                let appearance = &self.settings.appearance;
+                let active = self.framed_pane();
+                let left: Element<'_, Message> = if appearance.show_refs {
+                    let mode = self.refs_mode();
+                    let list = match mode {
+                        worktrees::RefsMode::Refs => tab
+                            .sidebar
+                            .view_with_checkout(cx, checkout_indicator)
+                            .map(Message::Sidebar),
+                        worktrees::RefsMode::Worktrees => {
+                            tab.worktrees.view(cx).map(Message::Worktrees)
+                        }
+                    };
+                    container(
+                        column![
+                            refs_mode_tabs(t, tab, mode),
+                            focus::pane_frame(t, Pane::Sidebar, active, list)
+                        ]
+                        .spacing(2),
+                    )
+                    .width(Length::Fixed(t.cols(1) * appearance.refs_cols))
+                    .into()
+                } else {
+                    // One strip per tab, so either opens straight away.
+                    let mode = self.refs_mode();
+                    // ⌘B reopens the current tab, ⌘⇧B the worktrees.
+                    let strip = |m: worktrees::RefsMode, label, hint: &str| {
+                        let key = match m {
+                            _ if mode == m => " ⌘B",
+                            worktrees::RefsMode::Worktrees => " ⌘⇧B",
+                            worktrees::RefsMode::Refs => "",
+                        };
+                        widgets::StripTab {
+                            label,
+                            hint: format!("{hint}{key}"),
+                            on_press: Message::RefsMode(m),
+                            current: mode == m,
+                        }
+                    };
+                    widgets::collapsed_strips(
+                        t,
+                        "»",
+                        vec![
+                            strip(worktrees::RefsMode::Refs, "REFS", "show refs"),
+                            strip(
+                                worktrees::RefsMode::Worktrees,
+                                "WORKTREES",
+                                "show worktrees",
+                            ),
+                        ],
+                    )
+                };
+                use crate::features::op_banner;
+                let op = cx.snapshot.and_then(|s| {
+                    op_banner::view(t, &s.state, s.conflict_count(), tab.bisect.as_ref())
+                });
+                // Changes gf stashed when the user left this branch.
+                let left_here = cx
+                    .snapshot
+                    .filter(|s| s.state.is_clean())
+                    .and_then(|s| s.left_here())
+                    .filter(|e| !tab.left_dismissed.contains(&e.id))
+                    .map(|e| op_banner::left_changes(t, e));
+                let mut main = column![].spacing(4);
+                for banner in op.into_iter().chain(left_here) {
+                    main = main.push(banner.map(Message::Banner));
+                }
+                let main: Element<'_, Message> =
+                    main.push(main_area(t, tab, cx, active, appearance)).into();
+                if appearance.show_refs {
+                    // The divider takes the place of the gap.
+                    let divider = Divider::Refs.widget(t, identity);
+                    row![left, divider, main].height(Length::Fill).into()
+                } else {
+                    row![left, main].spacing(4).height(Length::Fill).into()
+                }
+            }
+        };
+
+        let mut layout = column![
+            tabs::view(t, &self.tabs, self.active, self.tab_list.is_some(),).map(Message::Tabs)
+        ]
+        .height(Length::Fill);
+        if let Some(tab) = tab {
+            layout = layout.push(
+                toolbar::view(t, tab, self.sync.as_ref().map(|(s, _)| s), spinner)
+                    .map(Message::Toolbar),
+            );
+        }
+        layout = layout.push(
+            container(body)
+                .padding(Padding::from([4, 4]))
+                .height(Length::Fill),
+        );
+        if let Some(tab) = tab.filter(|tab| tab.terminal.visible) {
+            let interactive = self.terminal_accepts_input();
+            let shell: Element<'_, Message> = if let Some(view) = tab.terminal.view(interactive, t)
+            {
+                let shell =
+                    iced::widget::keyed_column([(tab.terminal.id(), view.map(Message::Terminal))]);
+                let menu = Message::Terminals(terminal::Message::Menu);
+                iced::widget::mouse_area(shell).on_right_press(menu).into()
+            } else {
+                // No shell: the last one could not start.
+                let status = tab.terminal.status.as_deref().unwrap_or("No shell");
+                row![
+                    widgets::dim(t, status),
+                    widgets::text_button(
+                        t,
+                        "Retry",
+                        None,
+                        Some(Message::Terminals(terminal::Message::New))
+                    )
+                ]
+                .spacing(8)
+                .into()
+            };
+            let body = match tab.terminal.list(t) {
+                Some(list) => row![shell, list.map(Message::Terminals)].spacing(terminal::LIST_GAP),
+                None => row![shell],
+            };
+            let back = tab.terminal.actions(t).map(Message::Terminals);
+            let divider = Divider::Terminal.widget(t, identity);
+            let panel = focus::focus_border(
+                t,
+                self.terminal_has_focus(),
+                widgets::panel_with_header(t, terminal_title(t, &tab.terminal), back, body),
+            );
+            layout = layout.push(divider).push(
+                // Always sent: while the shell has the keys, the window's
+                // own press (outside, sent first) gives them back, and this
+                // one must take them again.
+                container(widgets::press::on_press_first(
+                    panel,
+                    Some(Message::TerminalFocus(true)),
+                ))
+                .height(
+                    self.splitters
+                        .terminal_height(self.settings.appearance.terminal_height, t.font_size),
+                )
+                .padding(Padding::from([0, 4])),
+            );
+        } else {
+            if self.settings.appearance.show_command_log {
+                layout = layout.push(
+                    container(self.log.view(cx).map(Message::Log))
+                        .padding(Padding::from([0, 4]))
+                        .height(Length::Fixed(t.font_size * 11.0)),
+                );
+            }
+            if self.shows_prompt() {
+                layout = layout.push(
+                    container(self.prompt.view(cx).map(Message::Prompt))
+                        .padding(Padding::from([2, 10])),
+                );
+            }
+        }
+        layout = layout.push(status_line::view(
+            t,
+            tab,
+            // A clone has its own line (its git counts as running too).
+            (self.shows_busy(checkout.is_some()) && (self.cloning.is_none() || checkout.is_some()))
+                .then_some((
+                    spinner,
+                    checkout.map(|c| {
+                        let target = &c.target;
+                        target
+                            .strip_prefix("refs/heads/")
+                            .or_else(|| target.strip_prefix("refs/remotes/"))
+                            .unwrap_or(target)
+                    }),
+                )),
+            self.cloning.as_ref().map(|c| status_line::Running {
+                text: format!("{spinner} {}", c.status()),
+                on_cancel: Message::CancelClone,
+            }),
+            self.flash.as_ref(),
+            tab.map(|tab| status_line::UndoBar {
+                undo: tab.undo.next(false).map(|s| s.label.clone()),
+                redo: tab.undo.next(true).map(|s| s.label.clone()),
+                on_undo: Message::Undo,
+                on_redo: Message::Redo,
+                on_list: Message::UndoList(crate::features::undo_list::Message::Toggle),
+            }),
+            status_line::Panels {
+                on_terminal: tab.map(|_| Message::Key(Shortcut::ToggleTerminal)),
+                on_log: Message::Key(Shortcut::ToggleLog),
+            },
+        ));
+
+        // Pressed first, so a press in the shell panel (inside) wins.
+        let base = container(widgets::press::on_press_first(
+            layout,
+            self.terminal_focused
+                .then_some(Message::TerminalFocus(false)),
+        ))
+        .width(Length::Fill)
+        .height(Length::Fill)
+        .style(style::app(t));
+
+        let modal = self.modal();
+        // Clicking the shade around the open window closes it.
+        let close_on_shade = matches!(&modal, Some(Modal::Picker(_)));
+        let modal: Option<Element<'_, Message>> = match modal {
+            Some(Modal::Dialog(dialog)) => Some(dialog.view(t).map(Message::Dialog)),
+            Some(Modal::Code(code)) => Some(code.view(cx).map(Message::CodeDialog)),
+            Some(Modal::Picker(picker)) => Some(picker.view(cx).map(Message::Picker)),
+            Some(Modal::Switcher(selected)) => Some(
+                tab_switcher::view(t, &self.tabs, &self.mru_order(), selected)
+                    .map(Message::Switcher),
+            ),
+            Some(Modal::Rebase(editor)) => Some(editor.view(t).map(Message::RebaseEditor)),
+            Some(Modal::Conflict(tab, conflict)) => {
+                let editor = conflict.view(
+                    t,
+                    &tab.conflict_files,
+                    &tab.conflict_drafts,
+                    &tab.conflict_completed,
+                    cx.snapshot,
+                    Self::finish_label(tab),
+                );
+                Some(
+                    container(editor.map(Message::Conflict))
+                        .padding([8, 10])
+                        .into(),
+                )
+            }
+            Some(Modal::Settings) | None => None,
+        };
+        // The layer structure never changes: switching the root between
+        // `base` and `stack![base, …]` would rebuild the widget tree and
+        // reset every scroll position (lists jumped to the top whenever a
+        // menu or dialog opened). Empty layers are plain spaces.
+        let empty = || -> Element<'_, Message> { iced::widget::space().into() };
+        fn shaded<'a>(
+            t: &Tokens,
+            content: Element<'a, Message>,
+            close_on_shade: bool,
+        ) -> Element<'a, Message> {
+            let shade = t.modal_shade();
+            let backdrop = container(iced::widget::space())
+                .width(Length::Fill)
+                .height(Length::Fill)
+                .style(move |_| container::Style {
+                    background: Some(Background::Color(shade)),
+                    ..container::Style::default()
+                });
+            let (backdrop, content) = if close_on_shade {
+                // The picker marks its visible window opaque; its margins pass clicks here.
+                (
+                    iced::widget::mouse_area(backdrop)
+                        .on_press(Message::Picker(repo_picker::Message::Close))
+                        .into(),
+                    content,
+                )
+            } else {
+                (Element::from(backdrop), opaque(content))
+            };
+            opaque(stack![backdrop, center(content)])
+        }
+        // Settings stays in view under a dialog it opened (log in, remove a
+        // login), so the dialog keeps its context.
+        let settings_layer: Element<'_, Message> = if self.settings_open {
+            shaded(t, self.settings_view(t).map(Message::Settings), false)
+        } else {
+            empty()
+        };
+        let modal_layer: Element<'_, Message> = match modal {
+            None => empty(),
+            Some(modal) => shaded(t, modal, close_on_shade),
+        };
+        let undo_list = self
+            .undo_list
+            .as_ref()
+            .zip(self.active_tab().map(|t| &t.undo));
+        let menu_layer: Element<'_, Message> = match (&self.menu, &self.tab_list, undo_list) {
+            (Some(menu), _, _) => opaque(menu.view(t).map(Message::Menu)),
+            (None, Some(list), _) => {
+                opaque(list.view(t, &self.tabs, self.active).map(Message::TabList))
+            }
+            (None, None, Some((list, history))) => {
+                opaque(list.view(t, history).map(Message::UndoList))
+            }
+            (None, None, None) => empty(),
+        };
+        let screen: Element<'_, Message> =
+            stack![base, settings_layer, modal_layer, menu_layer].into();
+        self.pointer.track(screen)
+    }
+}
+
+/// `FillPortion`s for the commit list and the changes under it.
+fn history_portions(share: f32) -> (u16, u16) {
+    let top = (share.clamp(MIN_HISTORY_SHARE, MAX_HISTORY_SHARE) * 1000.0).round() as u16;
+    (top, 1000 - top)
+}
+
+/// The file list beside the diff, the divider to resize it and the diff:
+/// one width for HISTORY and WORKING TREE.
+fn list_split<'a>(
+    t: &'a Tokens,
+    list_cols: f32,
+    list: Element<'a, Message>,
+    diff: Element<'a, Message>,
+) -> Element<'a, Message> {
+    let divider = Divider::Files.widget(t, identity);
+    row![
+        container(list).width(Length::Fixed(t.cols(1) * list_cols)),
+        divider,
+        container(diff).width(Length::Fill),
+    ]
+    .height(Length::Fill)
+    .into()
+}
+
+/// `[≡ REFS] [⌂ WORKTREES 3]` above the refs panel (⌘⇧B switches).
+fn refs_mode_tabs<'a>(
+    t: &'a Tokens,
+    tab: &'a RepoTab,
+    current: worktrees::RefsMode,
+) -> Element<'a, Message> {
+    use worktrees::RefsMode;
+    let trees = tab.worktrees.cards().len();
+    let mode_tab = |mode: RefsMode, label: String, hint: &str| {
+        // Above: below would cover the panel's own header buttons.
+        widgets::tip_top(
+            t,
+            iced::widget::button(
+                widgets::mono(t, label).wrapping(iced::widget::text::Wrapping::None),
+            )
+            .padding(Padding::from([2, 8]))
+            .style(style::code_tab(t, t.accent(), current == mode))
+            .on_press(Message::RefsMode(mode)),
+            hint.into(),
+        )
+    };
+    row![
+        mode_tab(
+            RefsMode::Refs,
+            "≡ REFS".into(),
+            "branches, tags, stashes ⌘⇧B"
+        ),
+        mode_tab(
+            RefsMode::Worktrees,
+            if trees > 1 {
+                format!("⌂ WORKTREES {trees}")
+            } else {
+                "⌂ WORKTREES".into()
+            },
+            "every working tree at a glance ⌘⇧B",
+        ),
+    ]
+    .spacing(2)
+    .into()
+}
+
+/// The main area, in one of two modes chosen by the tabs on top (⌘E):
+///
+/// ```text
+/// [◆ HISTORY] [● WORKING TREE · 3]      [◆ HISTORY] [● WORKING TREE · 3]
+/// ┌ HISTORY ─────────────────┐           ┌ WORKING TREE ─────┬ COMMIT ┐
+/// ├ CHANGES (commit) ────────┤           ├ CHANGES (local) ──┴────────┤
+/// └──────────────────────────┘           └────────────────────────────┘
+/// ```
+///
+/// There is one CHANGES view; its color (blue = a commit, yellow = your
+/// local work) and the active tab say which changes are shown. Each mode
+/// keeps its own selection and scroll position.
+/// Width of the file list column (columns of text), the same in HISTORY
+/// (commit files) and WORKING TREE (changed files), so the divider to the
+/// diff stays put when switching between them.
+fn main_area<'a>(
+    t: &'a Tokens,
+    tab: &'a RepoTab,
+    cx: Cx<'a>,
+    active: Option<Pane>,
+    appearance: &gf_config::AppearanceSettings,
+) -> Element<'a, Message> {
+    let list_cols = appearance.list_cols;
+    let frame = move |pane: Pane, content: Element<'a, Message>| {
+        focus::pane_frame(t, pane, active, content)
+    };
+    use diff_view::Role;
+    let changed = cx.snapshot.map_or(0, |s| s.change_files.changed_count());
+    let mode_tab = |role: Role, label: String, hint: &str| {
+        widgets::tip(
+            t,
+            iced::widget::button(
+                widgets::mono(t, label).wrapping(iced::widget::text::Wrapping::None),
+            )
+            .padding(Padding::from([2, 10]))
+            .style(style::code_tab(t, role.accent(t), tab.code_view == role))
+            .on_press(Message::CodeView(role)),
+            hint.into(),
+        )
+    };
+    let working_label = if changed == 0 {
+        "● WORKING TREE · clean".to_owned()
+    } else {
+        format!("● WORKING TREE · {changed} changed")
+    };
+    let open_close = match tab.code_view {
+        Role::Commit => "open the working tree ⌘E",
+        Role::Local => "back to history ⌘E",
+    };
+    let tabs = row![
+        mode_tab(
+            Role::Commit,
+            "◆ HISTORY".into(),
+            "history and what each commit changed ⌘["
+        ),
+        mode_tab(
+            Role::Local,
+            working_label,
+            "your uncommitted work: stage, commit ⌘]"
+        ),
+        widgets::dim(t, format!("  {open_close}")),
+    ]
+    .spacing(2)
+    .align_y(iced::Alignment::Center);
+
+    match tab.code_view {
+        Role::Commit => {
+            let file_tree = appearance.history_file_dirs;
+            // Built where the split is laid out (see below), so `Fn`.
+            let changes = move || -> Element<'a, Message> {
+                match &tab.blame {
+                    Some(b) => frame(Pane::Diff, b.view(t).map(Message::Blame)),
+                    None => list_split(
+                        t,
+                        list_cols,
+                        frame(
+                            Pane::Files,
+                            tab.commit_diff
+                                .files_view(Cx { file_tree, ..cx })
+                                .map(Message::CommitDiff),
+                        ),
+                        frame(
+                            Pane::Diff,
+                            tab.commit_diff.view(cx).map(Message::CommitDiff),
+                        ),
+                    ),
+                }
+            };
+            let split: Element<'a, Message> = if appearance.show_history {
+                let (top_part, bottom_part) = history_portions(appearance.history_share);
+                // The drag is turned into a share of the height the two
+                // split, which only the layout knows.
+                iced::widget::responsive(move |size| {
+                    let height = size.height.max(1.0);
+                    let divider = Divider::History.widget(t, move |dy| dy / height);
+                    column![
+                        container(frame(
+                            Pane::History,
+                            tab.history.view(cx).map(Message::History),
+                        ))
+                        .height(Length::FillPortion(top_part)),
+                        divider,
+                        container(changes()).height(Length::FillPortion(bottom_part)),
+                    ]
+                    .height(Length::Fill)
+                    .into()
+                })
+                .into()
+            } else {
+                column![
+                    widgets::collapsed_bar(
+                        t,
+                        widgets::colored(t, "▾ HISTORY", t.accent()),
+                        "show history ⌘⇧H",
+                        Message::Key(Shortcut::ToggleHistory),
+                    ),
+                    container(changes()).height(Length::Fill),
+                ]
+                .spacing(4)
+                .into()
+            };
+            column![tabs, split].spacing(4).width(Length::Fill).into()
+        }
+        // WORKING TREE: changed files over the commit box on the left, the
+        // selected file's changes on the right.
+        Role::Local => {
+            let left = column![
+                container(frame(
+                    Pane::Changes,
+                    tab.changes
+                        .view(Cx {
+                            file_tree: appearance.working_tree_dirs,
+                            staging: tab.commit.is_committing(),
+                            ..cx
+                        })
+                        .map(Message::Changes)
+                ))
+                .height(Length::FillPortion(3)),
+                container(tab.commit.view(cx).map(Message::Commit)).height(Length::FillPortion(2)),
+            ]
+            .spacing(4);
+            let diff = frame(Pane::Diff, tab.local_diff.view(cx).map(Message::LocalDiff));
+            column![tabs, list_split(t, list_cols, left.into(), diff),]
+                .spacing(4)
+                .width(Length::Fill)
+                .into()
+        }
+    }
+}
+
+/// `─ TERMINAL · zsh · crates/gf-app`: where a lone shell is, in yellow
+/// when a `git` there would not act on the tab's repository.
+fn terminal_title<'a>(t: &Tokens, state: &terminal::State) -> Element<'a, Message> {
+    let title = state.title();
+    let Some(label) = state.location() else {
+        return widgets::dim(t, format!("─ {title} ")).into();
+    };
+    let place = if label.away {
+        widgets::colored(t, label.text, t.warning()).size(t.small())
+    } else {
+        widgets::dim(t, label.text)
+    };
+    row![
+        widgets::dim(t, format!("─ {title} · ")),
+        place.wrapping(iced::widget::text::Wrapping::None),
+        widgets::dim(t, " "),
+    ]
+    .into()
+}
+
+#[cfg(test)]
+mod tests {
+    use super::*;
+
+    #[test]
+    fn a_clamped_drag_keeps_its_original_width() {
+        let mut origin = None;
+        let mut width = 34.0;
+        let resize = |start, dx| resized_cols(start, dx, 8.0, MIN_LIST_COLS, MAX_LIST_COLS);
+        resize_split(&mut origin, &mut width, 34.0, Resize::Start, resize);
+        resize_split(&mut origin, &mut width, 34.0, Resize::Moved(5000.0), resize);
+        assert!((width - MAX_LIST_COLS).abs() < f32::EPSILON);
+        resize_split(&mut origin, &mut width, 34.0, Resize::Moved(80.0), resize);
+        assert!((width - 44.0).abs() < f32::EPSILON);
+        resize_split(&mut origin, &mut width, 34.0, Resize::Done, resize);
+        assert!(origin.is_none());
+    }
+
+    #[test]
+    fn the_terminal_divider_drags_from_the_height_displayed_in_the_window() {
+        let mut splitters = Splitters::default();
+        splitters.set_window_height(300.0);
+        let mut height = 40.0;
+        splitters.resize_terminal(&mut height, 10.0, Resize::Start);
+        splitters.resize_terminal(&mut height, 10.0, Resize::Moved(20.0));
+        assert!((height - 19.0).abs() < f32::EPSILON);
+    }
+
+    #[test]
+    fn dragging_the_history_divider_moves_its_share_within_limits() {
+        assert!((resized_share(0.4, 0.1) - 0.5).abs() < 1e-6);
+        assert!((resized_share(0.4, -5.0) - MIN_HISTORY_SHARE).abs() < f32::EPSILON);
+        assert!((resized_share(0.4, 5.0) - MAX_HISTORY_SHARE).abs() < f32::EPSILON);
+        assert_eq!(history_portions(0.4), (400, 600));
+        // A hand-edited setting past the limits still leaves both visible.
+        assert_eq!(history_portions(0.0), (100, 900));
+        assert_eq!(history_portions(2.0), (900, 100));
+    }
+
+    #[test]
+    fn dragging_the_divider_follows_the_cursor_within_limits() {
+        // 8px columns: 80px right of the start is 10 columns wider.
+        assert!(
+            (resized_cols(34.0, 80.0, 8.0, MIN_LIST_COLS, MAX_LIST_COLS) - 44.0).abs()
+                < f32::EPSILON
+        );
+        assert!(
+            (resized_cols(34.0, -1000.0, 8.0, MIN_LIST_COLS, MAX_LIST_COLS) - MIN_LIST_COLS).abs()
+                < f32::EPSILON
+        );
+        assert!(
+            (resized_cols(34.0, 5000.0, 8.0, MIN_LIST_COLS, MAX_LIST_COLS) - MAX_LIST_COLS).abs()
+                < f32::EPSILON
+        );
+        // Coming back from past a limit lands where the cursor is.
+        assert!(
+            (resized_cols(34.0, -16.0, 8.0, MIN_LIST_COLS, MAX_LIST_COLS) - 32.0).abs()
+                < f32::EPSILON
+        );
+        // The refs panel has its own range.
+        assert!(
+            (resized_cols(36.0, 80.0, 8.0, MIN_REFS_COLS, MAX_REFS_COLS) - 46.0).abs()
+                < f32::EPSILON
+        );
+        assert!(
+            (resized_cols(36.0, -1000.0, 8.0, MIN_REFS_COLS, MAX_REFS_COLS) - MIN_REFS_COLS).abs()
+                < f32::EPSILON
+        );
+        assert!(
+            (resized_cols(36.0, 5000.0, 8.0, MIN_REFS_COLS, MAX_REFS_COLS) - MAX_REFS_COLS).abs()
+                < f32::EPSILON
+        );
+    }
+}

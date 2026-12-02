@@ -48,6 +48,9 @@ pub(super) fn view<'a>(
     let rows = sessions.iter().map(|s| {
         let job = s.job();
         let (glyph, color) = mark(t, &job);
+        // `≠` after the name: away from the tab's repository.
+        let away = s.label().is_some_and(|l| l.away);
+        let name_cols = if away { name_cols - 2 } else { name_cols };
         let name = format::truncate_columns(&s.name(), name_cols);
         let name = if s.unseen {
             widgets::colored(t, name, t.accent())
@@ -57,6 +60,7 @@ pub(super) fn view<'a>(
         let line = row![
             widgets::colored(t, glyph, color),
             name.wrapping(Wrapping::None),
+            away.then(|| widgets::colored(t, "≠", t.warning())),
             space::horizontal(),
             widgets::colored(t, if s.unseen { "•" } else { " " }, t.accent()),
         ]

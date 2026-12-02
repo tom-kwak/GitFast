@@ -1,7 +1,7 @@
 use std::path::{Path, PathBuf};
 
 use directories::ProjectDirs;
-use gf_core::{GfError, Result};
+use gf_core::{GfError, IoResultExt, Result};
 
 // Placeholder identity until the app name / bundle id is decided (PLAN.md §10).
 // Changing these moves where settings and logs are stored.
@@ -72,7 +72,7 @@ impl AppPaths {
             &self.cache_dir,
             &self.log_dir(),
         ] {
-            std::fs::create_dir_all(dir)?;
+            std::fs::create_dir_all(dir).at(dir)?;
         }
         Ok(())
     }

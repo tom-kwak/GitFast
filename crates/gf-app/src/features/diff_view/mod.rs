@@ -1580,6 +1580,7 @@ impl State {
 mod tests {
     use super::*;
     use gf_git::cli::parse::diff::parse_diff;
+    use std::path::Path;
 
     const DIFF: &str = "\
 diff --git a/f.txt b/f.txt
@@ -1966,6 +1967,35 @@ index 1111111..2222222 100644
 
     fn loaded(s: &mut State, files: Vec<FileDiff>) {
         let _ = s.loaded(s.generation, Ok(Arc::new(LoadedDiff::new(files, false))));
+    }
+
+    #[test]
+    fn minus_folds_the_selected_commit_files_folder_and_enter_reopens_it() {
+        let t = crate::theme::preset("gf-dark");
+        let mut s = State::new(Role::Commit);
+        s.show(DiffSource::Commit("a".repeat(40).parse().expect("oid")));
+        let diff = DIFF.replace("f.txt", "a/f.txt").replace("g.txt", "b/g.txt");
+        loaded(&mut s, parse_diff(diff.as_bytes()).expect("diff"));
+        let _ = s.update(Message::ToggleFolder("a".into()));
+        let _ = s.update(Message::SelectFile(1));
+
+        let minus = Nav::plain(Key::Char('-'));
+        assert!(s.files_nav(minus, &t, false).is_none());
+        let fold = s
+            .files_nav(minus, &t, true)
+            .and_then(|moved| moved.message)
+            .expect("fold the selected file's folder");
+        assert!(matches!(&fold, Message::ToggleFolder(path) if path.as_path() == Path::new("b")));
+        let _ = s.update(fold);
+        assert!(!s.folders.open((), Path::new("b")));
+
+        let unfold = s
+            .files_nav(Nav::plain(Key::Enter), &t, true)
+            .and_then(|moved| moved.message)
+            .expect("unfold the focused folder");
+        let _ = s.update(unfold);
+        assert!(s.folders.open((), Path::new("b")));
+        assert_eq!(s.current_path().as_deref(), Some(Path::new("b/g.txt")));
     }
 
     #[test]

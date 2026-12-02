@@ -8,6 +8,7 @@ use std::path::{Path, PathBuf};
 use std::time::{Duration, Instant};
 
 use gf_config::DEFAULT_CLONE_ROOT;
+use gf_core::GfError;
 use gf_git::{CancellationToken, GitCommand, Progress, RunOptions};
 use iced::Task;
 
@@ -63,7 +64,7 @@ pub struct CloneDone {
     pub url: String,
     pub folder: String,
     pub dest: PathBuf,
-    pub result: Result<(), String>,
+    pub result: Result<(), GfError>,
 }
 
 impl App {
@@ -158,7 +159,7 @@ impl App {
                     url,
                     folder,
                     dest,
-                    result: result.map(|_| ()).map_err(|e| e.to_string()),
+                    result: result.map(|_| ()),
                 };
                 let _ = out.send(Message::CloneDone(Box::new(done))).await;
             },
@@ -193,11 +194,12 @@ impl App {
                 self.flash(NoteKind::Info, format!("✓ {label}"));
                 self.update(Message::Open(done.dest))
             }
-            Err(e) if e.contains("operation cancelled") => {
+            Err(GfError::Cancelled) => {
                 self.flash(NoteKind::Info, format!("{label} cancelled"));
                 Task::none()
             }
             Err(e) => {
+                let e = e.to_string();
                 self.log
                     .note(NoteKind::Error, format!("{label} failed"), vec![e.clone()]);
                 self.flash(NoteKind::Error, format!("✗ {label} — see log"));
