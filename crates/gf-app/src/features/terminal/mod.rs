@@ -170,7 +170,9 @@ fn start(launch: &Launch<'_>, layout: Option<iced::Size<f32>>) -> std::io::Resul
                         .into_owned(),
                 ),
             ]
-            .into(),
+            .into_iter()
+            .chain(platform::terminal_locale().map(|(k, v)| (k.to_owned(), v.to_owned())))
+            .collect(),
             ..BackendSettings::default()
         },
         font: font(tokens),
