@@ -1514,7 +1514,7 @@ impl App {
                     crate::platform::keys::TERMINAL
                 ));
                 lines.push(
-                    "terminal: ⌘⇧T another shell · ⌘⇧↑/↓ previous/next card · × on a card closes that shell"
+                    "terminal: ⌘⇧T another shell · ⌘⇧↑/↓ previous/next shell · × closes a shell · exit removes it"
                         .into(),
                 );
                 lines.push(

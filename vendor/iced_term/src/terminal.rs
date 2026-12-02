@@ -58,6 +58,7 @@ impl Terminal {
         let (backend_event_tx, backend_event_rx) = mpsc::channel(100);
         let theme = Theme::new(settings.theme);
         let font = TermFont::new(settings.font);
+        let cell = font.measure;
 
         Ok(Self {
             id,
@@ -70,6 +71,7 @@ impl Terminal {
                 id,
                 backend_event_tx,
                 settings.backend,
+                cell,
             )?,
             backend_event_rx: Arc::new(Mutex::new(backend_event_rx)),
             option_as_meta: false,
@@ -121,6 +123,22 @@ impl Terminal {
             .renderable_content()
             .terminal_mode
             .intersects(alacritty_terminal::term::TermMode::MOUSE_MODE)
+    }
+
+    /// The visible screen as text (tests).
+    pub fn screen_text(&self) -> String {
+        let size = self.backend.renderable_content().terminal_size;
+        format!(
+            "[{}x{} drawn]\n{}",
+            size.columns(),
+            size.screen_lines(),
+            self.backend.screen_text()
+        )
+    }
+
+    /// The widget size the grid was last fitted to, once laid out.
+    pub fn layout_size(&self) -> Option<iced::Size<f32>> {
+        self.backend.layout_size()
     }
 
     /// The selected text, if any.

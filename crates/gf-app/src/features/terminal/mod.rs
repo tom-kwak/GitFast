@@ -1,8 +1,9 @@
-//! The shells of a repository tab: opened lazily, as many as wanted, each
-//! one a card on the terminal panel's left (see [`cards`]).
+//! The shells of a repository tab: opened lazily, as many as wanted, and
+//! listed right of the shown one once there are several (see [`list`]),
+//! as VS Code's terminal panel does.
 
-mod cards;
 mod input;
+mod list;
 mod scrollbar;
 
 use std::fmt;
@@ -18,23 +19,17 @@ use iced_term::{
 
 use crate::{platform, theme::Tokens};
 
-#[cfg(test)]
-pub use cards::COLUMNS as CARD_COLUMNS;
-pub use cards::short_title;
-
-/// Clicks on the cards.
+/// Clicks on the list and the panel header.
 #[derive(Debug, Clone, PartialEq, Eq)]
 pub enum Message {
     /// Start another shell in the tab's folder and show it.
     New,
-    /// Show this card's shell.
+    /// Show this shell.
     Select(u64),
-    /// Start a new shell in this card, where the last one exited.
+    /// Start a new shell in this line, where the last one failed.
     Reopen(u64),
-    /// Close this card (asks first while a program runs there).
+    /// Close this shell (asks first while a program runs there).
     Close(u64),
-    /// Show or hide the card column.
-    ToggleCards,
     /// The shown shell was right-clicked: its menu.
     Menu,
     /// Copy this shell's selected text.
@@ -45,7 +40,7 @@ pub enum Message {
     Clear(u64),
 }
 
-/// What the cards say a shell is doing.
+/// What the list says a shell is doing.
 #[derive(Debug, Clone, PartialEq, Eq)]
 pub enum Job {
     /// At its prompt.
@@ -58,32 +53,51 @@ pub enum Job {
     Exited(Option<i32>),
 }
 
-/// After output, how long the cards keep asking what holds a shell: a
+/// After output, how long the list keeps asking what holds a shell: a
 /// program that starts without printing shows up in that time.
 const SETTLE: Duration = Duration::from_secs(2);
 
-/// One shell and its card.
+/// One shell and its line in the list.
 pub struct Session {
-    /// The live terminal's id; a new one when the card is reopened.
+    /// The live terminal's id; a new one when it is reopened.
     id: u64,
-    /// `shell N` on the card until the shell names itself.
-    number: u32,
+    /// The shell program's name (`zsh`, `powershell`).
+    shell: String,
     term: Option<Terminal>,
     /// What the shell last set as its title (OSC 0/2).
     title: Option<String>,
     exit_code: Option<i32>,
     foreground: Foreground,
-    /// Output this card's shell printed while another card was shown.
+    /// Output it printed while another shell was shown.
     unseen: bool,
     last_output: Option<Instant>,
 }
 
 impl Session {
-    pub fn title(&self) -> String {
-        self.title
-            .clone()
-            .filter(|t| !t.trim().is_empty())
-            .unwrap_or_else(|| format!("shell {}", self.number))
+    /// Its name in the list: the program it runs, else the shell (as
+    /// VS Code's `${process}`).
+    pub fn name(&self) -> String {
+        match self.job() {
+            Job::Running(Some(program)) => program,
+            Job::Exited(Some(code)) if code != 0 => format!("{} · exit {code}", self.shell),
+            _ => self.shell.clone(),
+        }
+    }
+
+    /// The hover text of its line: the title the shell set (often its
+    /// folder), and how it ended.
+    pub fn hint(&self) -> String {
+        let title = self
+            .title
+            .as_deref()
+            .map(str::trim)
+            .filter(|t| !t.is_empty());
+        match (title, self.job()) {
+            (_, Job::Exited(Some(code))) => format!("{} exited with {code}", self.shell),
+            (_, Job::Exited(None)) => format!("{} ended", self.shell),
+            (Some(title), _) => title.to_owned(),
+            (None, _) => self.shell.clone(),
+        }
     }
 
     pub fn job(&self) -> Job {
@@ -98,20 +112,18 @@ impl Session {
     }
 }
 
+/// The gap between the shell and the list of shells.
+pub use list::GAP_OUTSIDE as LIST_GAP;
+
 #[derive(Default)]
 pub struct State {
     pub visible: bool,
     sessions: Vec<Session>,
-    /// The shown card's id.
+    /// The shown shell's id.
     selected: Option<u64>,
-    /// The number the next `shell N` gets.
-    next_number: u32,
     dirty: bool,
     /// Why the last shell could not start.
     pub status: Option<String>,
-    /// The card column as the user left it; `None` shows it once the tab
-    /// has more than one shell.
-    cards_open: Option<bool>,
 }
 
 impl fmt::Debug for State {
@@ -134,7 +146,8 @@ pub struct Launch<'a> {
     pub option_as_meta: bool,
 }
 
-fn start(launch: &Launch<'_>) -> std::io::Result<Terminal> {
+/// `layout`: the widget size the shell will get, when known.
+fn start(launch: &Launch<'_>, layout: Option<iced::Size<f32>>) -> std::io::Result<Terminal> {
     let Launch {
         directory,
         tokens,
@@ -147,6 +160,7 @@ fn start(launch: &Launch<'_>) -> std::io::Result<Terminal> {
             program: platform::terminal_shell(),
             working_directory: Some(directory.to_owned()),
             scrollback,
+            layout,
             env: [
                 ("TERM".into(), "xterm-256color".into()),
                 (
@@ -177,16 +191,15 @@ impl State {
         self.focus()
     }
 
-    /// Starts another shell in `directory` and shows its card.
+    /// Starts another shell in `directory` and shows it.
     pub fn spawn(&mut self, launch: &Launch<'_>) -> Task<crate::app::Message> {
         self.visible = true;
-        match start(launch) {
+        match start(launch, self.next_layout(launch.tokens)) {
             Ok(term) => {
-                self.next_number += 1;
                 let id = term.id;
                 self.sessions.push(Session {
                     id,
-                    number: self.next_number,
+                    shell: platform::shell_name(),
                     term: Some(term),
                     title: None,
                     exit_code: None,
@@ -204,7 +217,7 @@ impl State {
         }
     }
 
-    /// Starts a new shell in the card `id`, whose shell exited.
+    /// Starts a new shell in the line `id`, whose shell exited.
     pub fn reopen(&mut self, id: u64, launch: &Launch<'_>) -> Task<crate::app::Message> {
         let Some(session) = self.sessions.iter_mut().find(|s| s.id == id) else {
             return Task::none();
@@ -212,7 +225,11 @@ impl State {
         if session.term.is_some() {
             return self.select(id);
         }
-        match start(launch) {
+        let layout = self.next_layout(launch.tokens);
+        let Some(session) = self.sessions.iter_mut().find(|s| s.id == id) else {
+            return Task::none();
+        };
+        match start(launch, layout) {
             Ok(term) => {
                 session.id = term.id;
                 session.term = Some(term);
@@ -230,7 +247,19 @@ impl State {
         }
     }
 
-    /// Shows the card `id`.
+    /// The size a new shell's widget will have: the shown one's, less the
+    /// list when this shell makes it appear. A shell started at its real
+    /// size draws its prompt (and a program run at once) for it, not for
+    /// 80 x 50 until the widget is first laid out.
+    fn next_layout(&self, t: &Tokens) -> Option<iced::Size<f32>> {
+        let mut size = self.shown()?.term.as_ref()?.layout_size()?;
+        if !self.list_shown() {
+            size.width -= list::width(t);
+        }
+        Some(size)
+    }
+
+    /// Shows the shell `id`.
     pub fn select(&mut self, id: u64) -> Task<crate::app::Message> {
         if !self.owns(id) {
             return Task::none();
@@ -247,15 +276,15 @@ impl State {
             } else if Some(s.id) == previous
                 && let Some(term) = &mut s.term
             {
-                // Hidden cards keep no drawing copy of their scrollback.
+                // Hidden shells keep no drawing copy of their scrollback.
                 term.release_snapshot();
             }
         }
         self.focus()
     }
 
-    /// Shows the card above (`back`) or below the shown one, wrapping
-    /// around, and scrolls the cards to it.
+    /// Shows the shell above (`back`) or below the shown one, wrapping
+    /// around, and scrolls the shells to it.
     pub fn cycle(&mut self, back: bool) -> Task<crate::app::Message> {
         let len = self.sessions.len();
         let Some(at) = self.selected_index().filter(|_| len > 1) else {
@@ -272,14 +301,14 @@ impl State {
         Task::batch([
             self.select(id),
             iced::widget::operation::snap_to(
-                cards::SCROLL_ID,
+                list::SCROLL_ID,
                 iced::widget::scrollable::RelativeOffset { x: 0.0, y },
             ),
         ])
     }
 
-    /// Closes the card `id`, stopping its shell; the card beside it is shown
-    /// next. Returns whether any card is left.
+    /// Closes the shell `id`, stopping its shell; the shell beside it is shown
+    /// next. Returns whether any shell is left.
     pub fn close(&mut self, id: u64) -> bool {
         let Some(at) = self.sessions.iter().position(|s| s.id == id) else {
             return !self.sessions.is_empty();
@@ -302,13 +331,10 @@ impl State {
         !self.sessions.is_empty()
     }
 
-    /// Whether the card column is shown, or only its `»` strip.
-    pub fn cards_shown(&self) -> bool {
-        self.cards_open.unwrap_or(self.sessions.len() > 1)
-    }
-
-    pub fn toggle_cards(&mut self) {
-        self.cards_open = Some(!self.cards_shown());
+    /// Whether the list of shells is shown: with more than one (VS Code's
+    /// `hideCondition: singleTerminal`).
+    pub fn list_shown(&self) -> bool {
+        self.sessions.len() > 1
     }
 
     pub fn session(&self, id: u64) -> Option<&Session> {
@@ -325,7 +351,7 @@ impl State {
         self.selected_index().map(|i| &self.sessions[i])
     }
 
-    /// Whether the card `id` is one of this tab's (its shell may have exited).
+    /// Whether the shell `id` is one of this tab's (its shell may have exited).
     pub fn owns(&self, id: u64) -> bool {
         self.sessions.iter().any(|s| s.id == id)
     }
@@ -348,7 +374,15 @@ impl State {
         self.shown().filter(|s| s.term.is_some()).map(|s| s.id)
     }
 
-    /// The shown card's id, running or not.
+    /// Why the shown shell is not there: it could not start, or how it ended.
+    pub fn ended(&self) -> String {
+        self.status
+            .clone()
+            .or_else(|| self.shown().map(Session::hint))
+            .unwrap_or_else(|| "Shell exited".to_owned())
+    }
+
+    /// The shown shell's id, running or not.
     pub fn selected(&self) -> Option<u64> {
         self.selected
     }
@@ -364,12 +398,22 @@ impl State {
         })
     }
 
-    /// The cards, newest last; or the strip that shows them.
-    pub fn cards<'a>(&'a self, t: &'a Tokens) -> Element<'a, Message> {
-        if self.cards_shown() {
-            cards::view(t, &self.sessions, self.selected)
-        } else {
-            cards::collapsed(t, self.sessions.len())
+    /// The list of shells, newest last, while there are several.
+    pub fn list<'a>(&'a self, t: &'a Tokens) -> Option<Element<'a, Message>> {
+        self.list_shown()
+            .then(|| list::view(t, &self.sessions, self.selected))
+    }
+
+    /// The panel header's buttons (another shell, close the shown one).
+    pub fn actions<'a>(&'a self, t: &'a Tokens) -> Element<'a, Message> {
+        list::actions(t, self.selected)
+    }
+
+    /// The panel title: with one shell, what it runs (`TERMINAL · zsh`).
+    pub fn title(&self) -> String {
+        match self.shown().filter(|_| !self.list_shown()) {
+            Some(s) => format!("TERMINAL · {}", s.name()),
+            None => "TERMINAL".to_owned(),
         }
     }
 
@@ -417,7 +461,7 @@ impl State {
         })
     }
 
-    /// Asks each live shell what holds it now. Returns whether a card changed.
+    /// Asks each live shell what holds it now. Returns whether a shell changed.
     pub fn refresh(&mut self, now: Instant) -> bool {
         let mut changed = false;
         for s in &mut self.sessions {
@@ -436,12 +480,14 @@ impl State {
         changed
     }
 
-    pub fn update(&mut self, id: u64, cmd: iced_term::BackendCommand) {
+    /// Hands a shell's event or input to it. When the shell ended on its
+    /// own with status 0 (`exit`) its line goes, as in VS Code; then this
+    /// returns whether another shell is left. A shell that failed stays
+    /// with its exit code.
+    pub fn update(&mut self, id: u64, cmd: iced_term::BackendCommand) -> Option<bool> {
         use iced_term::{AlacrittyEvent, BackendCommand};
         let shown = self.selected == Some(id);
-        let Some(session) = self.sessions.iter_mut().find(|s| s.id == id) else {
-            return;
-        };
+        let session = self.sessions.iter_mut().find(|s| s.id == id)?;
         match &cmd {
             BackendCommand::ProcessAlacrittyEvent(AlacrittyEvent::Wakeup) => {
                 if shown {
@@ -453,37 +499,48 @@ impl State {
                 if let Some(term) = &session.term {
                     session.foreground = term.foreground();
                 }
-                return;
+                return None;
             }
             BackendCommand::ProcessAlacrittyEvent(AlacrittyEvent::Title(title)) => {
                 session.title = Some(title.clone());
-                return;
+                return None;
             }
             BackendCommand::ProcessAlacrittyEvent(AlacrittyEvent::ResetTitle) => {
                 session.title = None;
-                return;
+                return None;
             }
             BackendCommand::ProcessAlacrittyEvent(AlacrittyEvent::ChildExit(code)) => {
                 session.exit_code = Some(*code);
-                return;
+                return None;
             }
             BackendCommand::ProcessAlacrittyEvent(
                 AlacrittyEvent::Exit | AlacrittyEvent::PtyWrite(_),
             ) => {}
-            BackendCommand::ProcessAlacrittyEvent(_) => return,
+            BackendCommand::ProcessAlacrittyEvent(_) => return None,
             // Only route terminal input and output; gf owns external navigation.
-            BackendCommand::ProcessLink(_, _) => return,
+            BackendCommand::ProcessLink(_, _) => return None,
             _ => {}
         }
 
-        if let Some(term) = &mut session.term {
-            if term.handle(Command::ProxyToBackend(cmd)) == Action::Shutdown {
-                session.term = None;
-                session.last_output = None;
-            } else if !shown {
+        let term = session.term.as_mut()?;
+        if term.handle(Command::ProxyToBackend(cmd)) != Action::Shutdown {
+            if !shown {
                 term.release_snapshot();
             }
+            return None;
         }
+        session.term = None;
+        session.last_output = None;
+        (session.exit_code == Some(0)).then(|| self.close(id))
+    }
+
+    /// The visible screen of shell `id` (tests).
+    #[cfg(test)]
+    pub fn screen_text(&self, id: u64) -> String {
+        self.session(id)
+            .and_then(|s| s.term.as_ref())
+            .map(Terminal::screen_text)
+            .unwrap_or_default()
     }
 
     /// Lines of scrollback shell `id` holds now (tests).
@@ -622,17 +679,18 @@ mod tests {
     }
 
     #[test]
-    fn each_new_shell_gets_a_card_and_is_shown() {
+    fn each_new_shell_is_listed_by_its_program_and_shown() {
         let (state, ids) = three_shells();
         assert_eq!(ids.len(), 3);
         assert_eq!(state.selected(), Some(ids[2]));
-        let titles: Vec<String> = state.sessions.iter().map(Session::title).collect();
-        assert_eq!(titles, ["shell 1", "shell 2", "shell 3"]);
+        let shell = platform::shell_name();
+        let names: Vec<String> = state.sessions.iter().map(Session::name).collect();
+        assert_eq!(names, [shell.clone(), shell.clone(), shell]);
         assert!(state.visible);
     }
 
     #[test]
-    fn arrows_walk_the_cards_around_and_closing_shows_the_next_one() {
+    fn arrows_walk_the_shells_around_and_closing_shows_the_next_one() {
         let (mut state, ids) = three_shells();
         let _ = state.cycle(false);
         assert_eq!(state.selected(), Some(ids[0]), "wraps past the last");
@@ -643,7 +701,7 @@ mod tests {
         assert_eq!(
             state.selected(),
             Some(ids[2]),
-            "the card below takes its place"
+            "the shell below takes its place"
         );
         assert!(state.close(ids[2]));
         assert_eq!(
@@ -653,76 +711,99 @@ mod tests {
         );
         assert!(!state.close(ids[0]));
         assert_eq!(state.selected(), None);
-        assert!(!state.visible, "no card left: back to gf's prompt");
+        assert!(!state.visible, "no shell left: back to gf's prompt");
     }
 
     #[test]
-    fn a_card_shows_the_shell_title_new_output_and_how_it_exited() {
+    fn a_line_shows_new_output_and_how_its_shell_exited() {
         let (mut state, ids) = three_shells();
-        state.update(ids[0], event(AlacrittyEvent::Title("cargo build".into())));
-        assert_eq!(state.session(ids[0]).expect("card").title(), "cargo build");
+        let shell = platform::shell_name();
+        // The title the shell sets is the hover text; the name stays.
+        state.update(ids[0], event(AlacrittyEvent::Title("~/src/gf".into())));
+        let line = state.session(ids[0]).expect("line");
+        assert_eq!(
+            (line.name(), line.hint()),
+            (shell.clone(), "~/src/gf".to_owned())
+        );
         state.update(ids[0], event(AlacrittyEvent::ResetTitle));
-        assert_eq!(state.session(ids[0]).expect("card").title(), "shell 1");
+        assert_eq!(state.session(ids[0]).expect("line").hint(), shell);
 
-        // Output from a hidden card marks it until it is shown.
+        // Output from a hidden shell marks it until it is shown.
         state.update(ids[0], event(AlacrittyEvent::Wakeup));
-        assert!(state.session(ids[0]).expect("card").unseen);
+        assert!(state.session(ids[0]).expect("shell").unseen);
         assert!(state.settling(Instant::now()));
         state.update(ids[2], event(AlacrittyEvent::Wakeup));
         assert!(
-            !state.session(ids[2]).expect("card").unseen,
+            !state.session(ids[2]).expect("shell").unseen,
             "shown already"
         );
         let _ = state.select(ids[0]);
-        assert!(!state.session(ids[0]).expect("card").unseen);
+        assert!(!state.session(ids[0]).expect("shell").unseen);
         let later = Instant::now() + SETTLE;
         state.refresh(later);
         assert!(!state.settling(later));
 
+        // A failed shell stays, with its code.
         state.update(ids[1], event(AlacrittyEvent::ChildExit(2)));
-        state.update(ids[1], event(AlacrittyEvent::Exit));
-        let card = state.session(ids[1]).expect("card stays");
-        assert_eq!(card.job(), Job::Exited(Some(2)));
+        assert_eq!(state.update(ids[1], event(AlacrittyEvent::Exit)), None);
+        let line = state.session(ids[1]).expect("line stays");
+        assert_eq!(line.job(), Job::Exited(Some(2)));
+        assert_eq!(line.name(), format!("{shell} · exit 2"));
         assert!(!state.settling(later));
+
+        // `exit`: the line goes, as in VS Code; the last one closes the panel.
+        state.update(ids[0], event(AlacrittyEvent::ChildExit(0)));
+        assert_eq!(
+            state.update(ids[0], event(AlacrittyEvent::Exit)),
+            Some(true)
+        );
+        assert!(state.session(ids[0]).is_none());
+        state.close(ids[1]);
+        state.update(ids[2], event(AlacrittyEvent::ChildExit(0)));
+        assert_eq!(
+            state.update(ids[2], event(AlacrittyEvent::Exit)),
+            Some(false)
+        );
+        assert!(!state.visible);
     }
 
     #[test]
-    fn the_cards_open_with_a_second_shell_unless_the_user_chose() {
+    fn the_list_shows_with_a_second_shell_and_the_title_names_a_lone_one() {
         let tokens = crate::theme::preset("gf-dark");
         let dir = tempfile::tempdir().expect("dir");
         let mut state = State::default();
         let _ = state.open(&launch(dir.path(), &tokens));
-        assert!(!state.cards_shown(), "one shell: no cards");
-        state.toggle_cards();
-        assert!(state.cards_shown());
-        state.toggle_cards();
-        let _ = state.spawn(&launch(dir.path(), &tokens));
-        assert!(!state.cards_shown(), "closed by hand stays closed");
+        assert!(!state.list_shown(), "one shell: no list");
+        assert_eq!(
+            state.title(),
+            format!("TERMINAL · {}", platform::shell_name())
+        );
 
         let (mut state, ids) = three_shells();
-        assert!(state.cards_shown(), "several shells: cards");
+        assert!(state.list_shown(), "several shells: the list");
+        assert_eq!(state.title(), "TERMINAL");
         state.close(ids[0]);
         state.close(ids[1]);
-        assert!(!state.cards_shown(), "back to one shell");
+        assert!(!state.list_shown(), "back to one shell");
     }
 
     #[test]
-    fn hidden_cards_let_go_of_their_drawing_copy_until_shown() {
+    fn hidden_shells_let_go_of_their_drawing_copy_until_shown() {
         let (mut state, ids) = three_shells();
         let screen = |state: &State, id| {
             state
                 .session(id)
-                .expect("card")
+                .expect("shell")
                 .term
                 .as_ref()
                 .expect("live")
                 .scroll_position()
                 .screen
         };
-        assert!(screen(&state, ids[2]) > 1, "the shown card keeps its grid");
-        assert_eq!(screen(&state, ids[0]), 1, "a hidden card keeps none");
+        assert!(screen(&state, ids[2]) > 1, "the shown shell keeps its grid");
+        assert_eq!(screen(&state, ids[0]), 1, "a hidden shell keeps none");
         assert_eq!(screen(&state, ids[1]), 1);
-        // Output reaching a hidden card does not bring the copy back.
+        // Output reaching a hidden shell does not bring the copy back.
         state.update(ids[0], BackendCommand::Write(b"echo hi\r".to_vec()));
         assert_eq!(screen(&state, ids[0]), 1);
         let _ = state.select(ids[0]);
@@ -782,7 +863,7 @@ mod tests {
             state.paint_now();
             state
                 .session(id)
-                .expect("card")
+                .expect("shell")
                 .term
                 .as_ref()
                 .expect("live")
@@ -801,37 +882,25 @@ mod tests {
     }
 
     #[test]
-    fn a_title_with_a_folder_keeps_the_folder() {
-        assert_eq!(
-            short_title("me@host:/private/var/folders/T/gf-test", 20),
-            "…/folders/T/gf-test"
-        );
-        assert_eq!(short_title("npm run dev — web watcher", 12), "npm run dev…");
-        assert_eq!(short_title("vim", 12), "vim");
-    }
-
-    #[test]
-    fn status_lines_name_the_program_and_a_failed_exit() {
+    fn marks_tell_the_prompt_a_program_and_a_failed_exit() {
         let t = crate::theme::preset("gf-dark");
-        let line = |job| cards::status(&t, &job).0;
-        assert_eq!(line(Job::Idle), "○ idle");
-        assert_eq!(line(Job::Running(Some("vim".into()))), "● vim");
-        assert_eq!(line(Job::Running(None)), "● running");
-        assert_eq!(line(Job::Exited(Some(0))), "✕ exited");
-        assert_eq!(line(Job::Exited(Some(130))), "✕ exited 130");
-        assert_eq!(cards::status(&t, &Job::Exited(Some(1))).1, t.error());
+        let mark = |job| list::mark(&t, &job);
+        assert_eq!(mark(Job::Idle), ("❯", t.dim));
+        assert_eq!(mark(Job::Running(Some("vim".into()))), ("●", t.accent()));
+        assert_eq!(mark(Job::Exited(Some(0))), ("✕", t.dim));
+        assert_eq!(mark(Job::Exited(Some(130))), ("✕", t.error()));
     }
 
     // POSIX job control: the program is the terminal's foreground group.
     #[cfg(unix)]
     #[test]
-    fn a_card_shows_the_program_its_shell_runs_and_the_prompt_after() {
+    fn a_line_shows_the_program_its_shell_runs_and_the_prompt_after() {
         let (mut state, ids) = three_shells();
         let id = ids[2];
         state.update(id, BackendCommand::Write(b"sleep 30\r".to_vec()));
         let job = |state: &mut State| {
             state.refresh(Instant::now());
-            state.session(id).expect("card").job()
+            state.session(id).expect("shell").job()
         };
         let deadline = Instant::now() + Duration::from_secs(15);
         while job(&mut state) != Job::Running(Some("sleep".into())) {

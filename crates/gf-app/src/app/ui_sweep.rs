@@ -7157,20 +7157,8 @@ async fn settings_say_when_git_is_missing() {
     assert!(ui.shows("⚠ git was not found"));
 }
 
-/// The lowest target starting with `label`: the terminal panel's, below
-/// the refs panel's own `«` / `»`.
-fn lowest(ui: &Ui, label: &str) -> Target {
-    ui.targets()
-        .into_iter()
-        .filter(|t| t.label.trim().starts_with(label))
-        .max_by(|a, b| a.at.y.total_cmp(&b.at.y))
-        .unwrap_or_else(|| panic!("no {label:?} on screen"))
-}
-
-/// A point inside the shell, right of the terminal cards.
-fn shell_x(ui: &Ui) -> f32 {
-    ui.app.tokens.cols(crate::features::terminal::CARD_COLUMNS) + 40.0
-}
+/// Left inside the shell (the list of shells is on its right).
+const SHELL_X: f32 = 40.0;
 
 #[test]
 fn terminals_keep_their_shell_and_worktree_when_switching_panels_and_tabs() {
@@ -7195,7 +7183,7 @@ fn terminals_keep_their_shell_and_worktree_when_switching_panels_and_tabs() {
         {
             use iced_term::{BackendCommand, Event::BackendCall};
             // Past the terminal cards on the left, inside the shell.
-            let inside = Point::new(shell_x(&ui), header.at.y + 46.0);
+            let inside = Point::new(SHELL_X, header.at.y + 46.0);
             let mut sim = ui.simulator();
             sim.point_at(inside);
             sim.simulate([iced::Event::Mouse(mouse::Event::ButtonPressed(
@@ -7326,7 +7314,7 @@ fn terminals_keep_their_shell_and_worktree_when_switching_panels_and_tabs() {
         let _ = ui
             .send(Message::Terminal(iced_term::Event::BackendCall(
                 first,
-                iced_term::BackendCommand::Write(b"exit\r".to_vec()),
+                iced_term::BackendCommand::Write(b"exit 3\r".to_vec()),
             )))
             .await;
         tokio::time::timeout(Duration::from_secs(15), async {
@@ -7338,7 +7326,8 @@ fn terminals_keep_their_shell_and_worktree_when_switching_panels_and_tabs() {
         .await
         .expect("shell exit");
         drop(events);
-        assert!(ui.shows("Shell exited"));
+        // A failed shell stays, saying how it ended.
+        assert!(ui.shows(&format!("{} exited with 3", crate::platform::shell_name())));
         let _ = ui.click("Reopen").await;
         let reopened = ui.app.tabs[0].terminal.id().expect("new shell");
         let _ = ui
@@ -7355,7 +7344,7 @@ fn terminals_keep_their_shell_and_worktree_when_switching_panels_and_tabs() {
 // POSIX job control tells which program holds a shell.
 #[cfg(unix)]
 #[test]
-fn terminal_cards_start_show_and_close_shells() {
+fn terminal_list_starts_shows_and_closes_shells() {
     use crate::features::terminal::{self, Job};
     let runtime = tokio::runtime::Runtime::new().expect("runtime");
     let _entered = runtime.enter();
@@ -7364,26 +7353,36 @@ fn terminal_cards_start_show_and_close_shells() {
         let _ = ui
             .click(&format!("Terminal {}", crate::platform::keys::TERMINAL))
             .await;
+        let shell = crate::platform::shell_name();
         let first = ui.app.tabs[0].terminal.id().expect("first shell");
-        // One shell: the cards stay closed behind a `»` strip.
-        assert!(!ui.shows("shell 1"));
-        let _ = ui.click(&lowest(&ui, "»").label).await;
-        assert!(ui.shows("shell 1"));
-        assert!(ui.shows("○ idle"));
+        // One shell: no list; the title names it (VS Code's single terminal).
+        assert!(ui.shows(&format!("─ TERMINAL · {shell} ")));
+        assert!(!ui.app.tabs[0].terminal.list_shown());
 
-        let _ = ui.click("[ New ⌘⇧T ]").await;
+        // The header's `+`: the lowest one (the refs panel has its own).
+        let plus = ui
+            .targets()
+            .into_iter()
+            .filter(|t| t.label.trim() == "+")
+            .max_by(|a, b| a.at.y.total_cmp(&b.at.y))
+            .expect("the terminal header's +");
+        let _ = ui.click_at(&plus, mouse::Button::Left).await;
         let second = ui.app.tabs[0].terminal.id().expect("second shell");
         assert_ne!(first, second);
-        assert!(ui.shows("shell 2"));
-        // `«` hides them again.
-        let hide = lowest(&ui, "«");
-        let _ = ui.click_at(&hide, mouse::Button::Left).await;
-        assert!(!ui.shows("shell 2"));
-        assert!(!ui.app.tabs[0].terminal.cards_shown());
-        let _ = ui.click_at(&lowest(&ui, "»"), mouse::Button::Left).await;
-        assert!(ui.shows("shell 2"));
+        assert!(ui.app.tabs[0].terminal.list_shown());
+        assert!(ui.shows("─ TERMINAL "));
+        assert_eq!(
+            ui.targets()
+                .iter()
+                .filter(|t| t.label.contains(&shell))
+                .count(),
+            2,
+            "a line per shell"
+        );
 
-        let _ = ui.click("shell 1").await;
+        let _ = ui
+            .send(Message::Terminals(terminal::Message::Select(first)))
+            .await;
         assert_eq!(ui.app.tabs[0].terminal.id(), Some(first));
         let _ = ui
             .send(Message::Key(Shortcut::CycleTerminal { back: false }))
@@ -7407,25 +7406,44 @@ fn terminal_cards_start_show_and_close_shells() {
             }
         })
         .await
-        .expect("the card names the running program");
-        assert!(ui.shows("● sleep"));
+        .expect("the list names the running program");
+        assert!(ui.shows("sleep"));
 
-        // A running program: ask before stopping it.
+        // A running program: the header's × asks before stopping it.
         let _ = ui
             .send(Message::Terminals(terminal::Message::Close(second)))
             .await;
-        assert!(ui.shows("`sleep` is still running in shell 2."));
+        assert!(ui.shows("`sleep` is still running in this terminal."));
         let _ = ui.click("[ Close ]").await;
         assert!(ui.app.dialog.is_none());
         assert!(ui.app.tabs[0].terminal.session(second).is_none());
         assert_eq!(ui.app.tabs[0].terminal.id(), Some(first));
 
-        // An idle shell closes at once; the last one takes the panel along.
+        // `exit` in the last shell takes the panel along, back to gf's prompt.
+        let subscription = ui.app.tabs[0]
+            .terminal
+            .subscriptions()
+            .next()
+            .expect("running");
+        let mut events = iced::advanced::subscription::into_recipes(subscription)
+            .pop()
+            .expect("terminal subscription")
+            .stream(iced::futures::stream::pending().boxed());
         let _ = ui
-            .send(Message::Terminals(terminal::Message::Close(first)))
+            .send(Message::Terminal(iced_term::Event::BackendCall(
+                first,
+                iced_term::BackendCommand::Write(b"exit\r".to_vec()),
+            )))
             .await;
-        assert!(ui.app.dialog.is_none());
-        assert!(!ui.app.tabs[0].terminal.visible);
+        tokio::time::timeout(Duration::from_secs(15), async {
+            while ui.app.tabs[0].terminal.visible {
+                let event = events.next().await.expect("shell event");
+                let _ = ui.send(Message::Terminal(event)).await;
+            }
+        })
+        .await
+        .expect("the shell exits");
+        assert!(ui.app.tabs[0].terminal.session(first).is_none());
         assert!(ui.shows(&format!("Terminal {}", crate::platform::keys::TERMINAL)));
     });
 }
@@ -7461,7 +7479,7 @@ fn interactive_terminal_program_receives_wheel_buttons_at_the_pointer() {
             .expect("header");
         let wheel = {
             let mut sim = ui.simulator();
-            sim.point_at(Point::new(shell_x(&ui), header.at.y + 46.0));
+            sim.point_at(Point::new(SHELL_X, header.at.y + 46.0));
             sim.simulate([1.0, -1.0].map(|y| {
                 iced::Event::Mouse(mouse::Event::WheelScrolled {
                     delta: mouse::ScrollDelta::Lines { x: 0.0, y },
@@ -7607,7 +7625,7 @@ fn shell_keys_paste_and_the_right_click_menu() {
                     .contains(&format!("Command Log {}", crate::platform::keys::TERMINAL))
             })
             .expect("terminal header");
-        let inside = Point::new(shell_x(&ui), header.at.y + 46.0);
+        let inside = Point::new(SHELL_X, header.at.y + 46.0);
         // What each key sends to the shell.
         let sent = |ui: &Ui, events: Vec<iced::Event>, clip: &'static str| {
             let mut sim = ui.simulator();
@@ -7742,5 +7760,75 @@ fn shell_keys_paste_and_the_right_click_menu() {
         let _ = ui.click("Clear").await;
         assert!(ui.app.menu.is_none());
         assert_eq!(ui.app.tabs[0].terminal.history_lines(id), 0);
+    });
+}
+
+// POSIX shell and git's pager.
+#[cfg(unix)]
+#[test]
+fn a_new_shell_starts_at_the_panel_size_before_it_is_drawn() {
+    let runtime = tokio::runtime::Runtime::new().expect("runtime");
+    let _entered = runtime.enter();
+    pollster::block_on(async {
+        let mut ui = Ui::open().await;
+        let _ = ui
+            .click(&format!("Terminal {}", crate::platform::keys::TERMINAL))
+            .await;
+        let first = ui.app.tabs[0].terminal.id().expect("a shell");
+        let size = |ui: &Ui, id| {
+            let text = ui.app.tabs[0].terminal.screen_text(id);
+            text.lines().next().unwrap_or_default().to_owned()
+        };
+        // The first shell is laid out (the widget reports its size).
+        let _ = ui
+            .send(Message::Terminal(iced_term::Event::BackendCall(
+                first,
+                iced_term::BackendCommand::Resize(Some(iced::Size::new(1000.0, 200.0)), None),
+            )))
+            .await;
+        let first_size = size(&ui, first);
+        assert_ne!(first_size, "[80x50 drawn]");
+
+        // The second starts beside it, the list taking its width: a
+        // program run before the panel is drawn again gets the real grid.
+        let _ = ui.send(Message::Key(Shortcut::NewTerminal)).await;
+        let id = ui.app.tabs[0].terminal.id().expect("second shell");
+        let second_size = size(&ui, id);
+        assert_ne!(second_size, "[80x50 drawn]");
+        assert_ne!(second_size, first_size, "narrower by the list");
+        let subscription = ui.app.tabs[0]
+            .terminal
+            .subscriptions()
+            .last()
+            .expect("running");
+        let mut events = iced::advanced::subscription::into_recipes(subscription)
+            .pop()
+            .expect("terminal subscription")
+            .stream(iced::futures::stream::pending().boxed());
+        let _ = ui
+            .send(Message::Terminal(iced_term::Event::BackendCall(
+                id,
+                iced_term::BackendCommand::Write(b"git log\r".to_vec()),
+            )))
+            .await;
+        tokio::time::timeout(Duration::from_secs(15), async {
+            while !ui.app.tabs[0].terminal.screen_text(id).contains("\n:") {
+                if let Ok(Some(event)) =
+                    tokio::time::timeout(Duration::from_millis(50), events.next()).await
+                {
+                    let _ = ui.send(Message::Terminal(event)).await;
+                }
+            }
+        })
+        .await
+        .expect("the pager waits at the bottom of the real screen");
+        let screen = ui.app.tabs[0].terminal.screen_text(id);
+        assert!(
+            screen
+                .lines()
+                .nth(1)
+                .is_some_and(|l| l.starts_with("commit ")),
+            "{screen}"
+        );
     });
 }
