@@ -61,6 +61,35 @@ impl App {
         )
     }
 
+    /// Follows a cut line of the graph to `oid`: selects and shows it,
+    /// loading the main history down to it when the list does not reach
+    /// it yet. A revision's history is not searched: it says to scroll.
+    pub(super) fn jump_to_commit(&mut self, oid: Oid) -> Task<Message> {
+        let tokens = self.tokens.clone();
+        let Some(tab) = self.active_tab_mut() else {
+            return Task::none();
+        };
+        let Some(snap) = tab.snapshot.clone() else {
+            return Task::none();
+        };
+        if let Some(scroll) = tab.history.reveal(&oid, &snap, &tokens) {
+            let show = self.show_history_commit(oid);
+            return Task::batch([scroll.map(Message::History), show]);
+        }
+        if tab.history.revision().is_some() {
+            self.flash(
+                NoteKind::Info,
+                format!(
+                    "{} is further down than loaded — scroll to load more",
+                    oid.short()
+                ),
+            );
+            return Task::none();
+        }
+        let show = self.show_history_commit(oid.clone());
+        Task::batch([self.reveal_commit(oid), show])
+    }
+
     /// `rev-list` answered: load the history down to the commit (asking
     /// first when that is a lot), or say why it cannot be shown.
     pub(super) fn on_commit_located(
@@ -478,6 +507,38 @@ mod tests {
         let _ = app.reveal_commit(main[20].clone());
         assert_eq!(tab(&app).history.selected(), Some(&main[20]));
         assert!(flash(&app).is_empty(), "nothing switched, nothing to say");
+    }
+
+    #[tokio::test]
+    async fn following_a_cut_line_selects_the_commit_or_loads_down_to_it() {
+        let (repo, main, _) = history_repo(2_500);
+        let (mut app, _home) = app_with(&repo, false).await;
+        let _ = app.jump_to_commit(main[20].clone());
+        assert_eq!(tab(&app).history.selected(), Some(&main[20]));
+
+        // Past the loaded page: found and loaded like a blame pick.
+        let target = main[1_800].clone();
+        let _ = app.jump_to_commit(target.clone());
+        let _ = find(&mut app, &target).await;
+        reload(&mut app).await;
+        assert_eq!(tab(&app).history.selected(), Some(&target));
+    }
+
+    #[tokio::test]
+    async fn a_cut_line_past_a_branch_view_says_to_scroll() {
+        let (repo, main, _) = history_repo(30);
+        let (mut app, _home) = app_with(&repo, false).await;
+        {
+            let tab = app.active_tab_mut().expect("tab");
+            tab.history.set_revision(Some("refs/heads/side".into()));
+        }
+        let _ = app.jump_to_commit(main[0].clone());
+        assert_eq!(tab(&app).history.revision(), Some("refs/heads/side"));
+        assert!(
+            flash(&app).contains("scroll to load more"),
+            "{}",
+            flash(&app)
+        );
     }
 
     #[tokio::test]

@@ -75,6 +75,9 @@ pub struct State {
     loading_more: bool,
     /// A commit to select and scroll to once a longer history arrives.
     reveal_pending: Option<Oid>,
+    /// The last `↑+N` followed: that commit, and how many of the children
+    /// it folds were visited, so the next click goes on to the next one.
+    child_jump: Option<(Oid, usize)>,
     search: Option<search::State>,
     file_search: file_search::State,
     pub(crate) search_mode: search::Mode,
@@ -110,6 +113,16 @@ pub enum Message {
     OpenActions,
     /// Load the next page of history.
     LoadMore,
+    /// A row's `↓hash` or `↑hash` (a parent far below or a child far
+    /// above, the line to it cut): go to it.
+    Jump(Oid),
+    /// A row's `↑+N`: children far above that have no `↑hash` of their
+    /// own (nearest first). Goes to the first, then the next one on each
+    /// further click on the same row.
+    JumpNext {
+        from: Oid,
+        children: Vec<Oid>,
+    },
     /// Open Find from the history toolbar.
     FindFile,
     Search(search::Message),
@@ -170,6 +183,9 @@ pub enum Output {
     /// Reload the history being shown with the (already raised) limit:
     /// the snapshot's when no revision is shown, else the revision's.
     LoadMore,
+    /// Select `oid`, scroll to it and show it, loading more history when
+    /// it is further down than the list goes (a cut line followed).
+    Jump(Oid),
 }
 
 impl State {
@@ -456,6 +472,18 @@ impl State {
                 self.marked.sort_by_key(|m| index(m).unwrap_or(usize::MAX));
                 after(self)
             }
+            Message::JumpNext { from, children } => {
+                if children.is_empty() {
+                    return Update::none();
+                }
+                let visited = match &self.child_jump {
+                    Some((last, n)) if last == &from => *n,
+                    _ => 0,
+                };
+                let child = children[visited % children.len()].clone();
+                self.child_jump = Some((from, visited + 1));
+                Update::output(Output::Jump(child))
+            }
             Message::Batch(BatchAction::Clear) => {
                 self.marked.clear();
                 Update::none()
@@ -682,7 +710,7 @@ fn commit_row<'a>(
     let mut summary = Row::new();
     for (text, kind) in line_text.parts {
         if let (None, Some(m)) = (kind, &marks) {
-            summary = summary.push(dim(t, format!("{} ", m.text)).wrapping(Wrapping::None));
+            summary = summary.push(cut_mark_links(t, c, m));
         }
         summary = summary.push(match kind {
             Some(kind) => colored(t, text, badge_color(t, kind)).wrapping(Wrapping::None),
@@ -714,51 +742,88 @@ fn commit_row<'a>(
     widgets::drag::drag(row, Message::DragCommit(c.id.clone())).into()
 }
 
+/// `↑hash` marks shown per row before the rest fold into `↑+N`.
+const MAX_UP_MARKS: usize = 2;
+
 /// The graph's cut lines at a row (see `gf_git::graph`), written before
-/// the summary: `↑2` for children far above, `↓a018953` for each parent far
-/// below.
+/// the summary as links: `↑e3b0c44` for each child far above (the first
+/// [`MAX_UP_MARKS`], then `↑+N`), `↓a018953` for each parent far below.
 struct CutMarks {
-    text: String,
-    up: usize,
-    down: Vec<String>,
+    /// Children far above, nearest first.
+    up: Vec<Oid>,
+    /// Parents far below.
+    down: Vec<Oid>,
 }
 
 fn cut_marks(c: &Commit, g: &GraphRow) -> Option<CutMarks> {
-    if g.cut_children == 0 && g.cut_parents.is_empty() {
+    if g.cut_children.is_empty() && g.cut_parents.is_empty() {
         return None;
     }
-    let down: Vec<String> = g
-        .cut_parents
-        .iter()
-        .filter_map(|&n| c.parents.get(n))
-        .map(|p| p.short().to_owned())
-        .collect();
-    let mut parts = Vec::new();
-    if g.cut_children > 0 {
-        parts.push(format!("↑{}", g.cut_children));
-    }
-    parts.extend(down.iter().map(|p| format!("↓{p}")));
     Some(CutMarks {
-        text: parts.join(" "),
-        up: g.cut_children,
-        down,
+        up: g.cut_children.clone(),
+        down: g
+            .cut_parents
+            .iter()
+            .filter_map(|&n| c.parents.get(n))
+            .cloned()
+            .collect(),
     })
+}
+
+/// The cut marks as links to the commits they name; `↑+N` goes through
+/// the children it folds.
+fn cut_mark_links<'a>(t: &Tokens, c: &Commit, m: &CutMarks) -> Element<'a, Message> {
+    let link = |label: String, message: Message| -> Element<'a, Message> {
+        iced::widget::mouse_area(colored(t, label, t.accent()).wrapping(Wrapping::None))
+            .on_press(message)
+            .interaction(iced::mouse::Interaction::Pointer)
+            .into()
+    };
+    let mut marks = Row::new().spacing(t.cols(1));
+    let (shown, folded) = m.up.split_at(m.up.len().min(MAX_UP_MARKS));
+    for id in shown {
+        marks = marks.push(link(format!("↑{}", id.short()), Message::Jump(id.clone())));
+    }
+    if !folded.is_empty() {
+        marks = marks.push(link(
+            format!("↑+{}", folded.len()),
+            Message::JumpNext {
+                from: c.id.clone(),
+                children: folded.to_vec(),
+            },
+        ));
+    }
+    for id in &m.down {
+        marks = marks.push(link(format!("↓{}", id.short()), Message::Jump(id.clone())));
+    }
+    row![marks, mono(t, " ")].into()
 }
 
 /// What the cut marks of a row mean, for its hover hint.
 fn cut_hint(m: &CutMarks) -> String {
     let mut lines = Vec::new();
-    if m.up > 0 {
+    let (shown, folded) = m.up.split_at(m.up.len().min(MAX_UP_MARKS));
+    for id in shown {
+        let p = id.short();
+        lines.push(format!("↑{p}: child {p} is far above; click to go there."));
+    }
+    if !folded.is_empty() {
+        let ids: Vec<&str> = folded.iter().take(HINT_MAX_REFS).map(Oid::short).collect();
+        let more = folded.len().saturating_sub(HINT_MAX_REFS);
         lines.push(format!(
-            "↑{}: {} far above branch off here; their lines are cut.",
-            m.up,
-            if m.up == 1 { "a commit" } else { "commits" }
+            "↑+{}: more children far above ({}{}); click to go through them.",
+            folded.len(),
+            ids.join(", "),
+            if more > 0 {
+                format!(", … and {more} more")
+            } else {
+                String::new()
+            }
         ));
     }
-    for p in &m.down {
-        lines.push(format!(
-            "↓{p}: parent {p} is far below; the line to it is cut."
-        ));
+    for id in &m.down {
+        let p = id.short();
+        lines.push(format!("↓{p}: parent {p} is far below; click to go there."));
     }
     lines.join("\n")
 }
@@ -1072,7 +1137,9 @@ impl Feature for State {
             | Message::Batch(_)
             | Message::RightClick(_)
             | Message::OpenActions
+            | Message::JumpNext { .. }
             | Message::LoadMore => Update::none(),
+            Message::Jump(oid) => Update::output(Output::Jump(oid)),
             Message::Scrolled(pos) => {
                 self.scroll = pos;
                 Update::none()
@@ -1618,6 +1685,62 @@ mod tests {
             }
             other => panic!("unexpected {other:?}"),
         }
+    }
+
+    #[test]
+    fn cut_marks_name_both_ends_and_fold_the_rest() {
+        let list = commits(6);
+        let ids: Vec<Oid> = list.iter().map(|c| c.id.clone()).collect();
+        let mut c = list[5].clone();
+        c.parents = vec![ids[0].clone()];
+        let g = GraphRow {
+            lane: 0,
+            color: 0,
+            is_merge: false,
+            width: 1,
+            edges: Vec::new(),
+            arrows: Vec::new(),
+            cut_parents: vec![0],
+            cut_children: ids[1..5].to_vec(),
+        };
+        let m = cut_marks(&c, &g).expect("marks");
+        let hint = cut_hint(&m);
+        let short = |i: usize| ids[i].short().to_owned();
+        assert!(hint.contains(&format!("↑{}: child", short(1))), "{hint}");
+        assert!(hint.contains(&format!("↑{}: child", short(2))), "{hint}");
+        assert!(
+            hint.contains(&format!(
+                "↑+2: more children far above ({}, {})",
+                short(3),
+                short(4)
+            )),
+            "{hint}"
+        );
+        assert!(hint.contains(&format!("↓{}: parent", short(0))), "{hint}");
+    }
+
+    #[test]
+    fn cut_marks_jump_and_the_folded_ones_go_round() {
+        let list: Paged<Commit> = commits(4).into();
+        let mut s = State::default();
+        let jump = |s: &mut State, m| match s.update_list(m, &list).output {
+            Some(Output::Jump(oid)) => oid,
+            other => panic!("unexpected {other:?}"),
+        };
+        assert_eq!(jump(&mut s, Message::Jump(list[3].id.clone())), list[3].id);
+        let next = || Message::JumpNext {
+            from: list[3].id.clone(),
+            children: vec![list[2].id.clone(), list[0].id.clone()],
+        };
+        assert_eq!(jump(&mut s, next()), list[2].id);
+        assert_eq!(jump(&mut s, next()), list[0].id);
+        assert_eq!(jump(&mut s, next()), list[2].id);
+        // Another row starts from its nearest again.
+        let other = Message::JumpNext {
+            from: list[1].id.clone(),
+            children: vec![list[0].id.clone()],
+        };
+        assert_eq!(jump(&mut s, other), list[0].id);
     }
 
     #[test]

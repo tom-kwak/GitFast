@@ -36,6 +36,7 @@ mod outputs;
 mod regression_tests;
 mod reveal;
 mod settings;
+mod terminals;
 #[cfg(test)]
 mod ui_sweep;
 mod undoing;
@@ -67,7 +68,7 @@ use crate::features::prompt::PROMPT_ID;
 use crate::features::status_line::Flash;
 use crate::features::{
     changes, command_log, commit_box, diff_view, history, prompt, repo_picker, settings_view,
-    sidebar, status_line, tab_list, tab_switcher, tabs, toolbar, welcome, worktrees,
+    sidebar, status_line, tab_list, tab_switcher, tabs, terminal, toolbar, welcome, worktrees,
 };
 use crate::nav::{Key, Nav, Pane};
 use crate::repo_tab::{History, RepoTab, Snapshot};
@@ -103,6 +104,12 @@ pub enum Shortcut {
     FocusPrompt,
     ToggleLog,
     ToggleTerminal,
+    /// ⌘⇧T: another shell in the tab.
+    NewTerminal,
+    /// ⌘⇧↑ / ⌘⇧↓: the terminal card above / below.
+    CycleTerminal {
+        back: bool,
+    },
     ToggleRefs,
     /// ⌘⇧B: REFS ⇄ WORKTREES in the refs panel.
     RefsMode,
@@ -220,8 +227,11 @@ pub enum Message {
     Prompt(prompt::Message),
     Log(command_log::Message),
     Terminal(iced_term::Event),
-    ReopenTerminal,
+    /// Clicks on the terminal cards.
+    Terminals(terminal::Message),
     PaintTerminal,
+    /// Ask the shells that printed lately what they run now.
+    TerminalJobs,
     Sidebar(sidebar::Message),
     /// The worktrees view of the active tab (clicks, keys).
     Worktrees(worktrees::Message),
@@ -270,6 +280,9 @@ pub enum Message {
     KeyInput(focus::KeyInput),
     /// A panel was clicked: it takes the arrow keys.
     FocusPane(Pane),
+    /// A press in the window: `true` inside the shell panel, which then
+    /// has the keyboard like a panel; `false` anywhere else.
+    TerminalFocus(bool),
     Menu(context_menu::Message),
     Tick,
     FileHovered,
@@ -508,6 +521,8 @@ pub struct App {
     undo_list: Option<crate::features::undo_list::State>,
     /// Open action menu (right-click / `actions ▾`).
     menu: Option<context_menu::State<Message>>,
+    /// The open menu is the shell's (closing it returns to the shell).
+    menu_from_terminal: bool,
     /// A branch or commit being dragged onto the checked-out branch.
     drag: Option<drag::Drag>,
     /// Where the mouse was last pressed: menus open there.
@@ -552,6 +567,9 @@ pub struct App {
     /// The user is typing in the prompt: give it focus back after a
     /// dialog, menu or command.
     typing: bool,
+    /// The shell was clicked last: it has the keyboard, and its panel the
+    /// accent border in place of [`Self::focus`]'s.
+    terminal_focused: bool,
     /// The menu being opened was asked for from the keyboard.
     menu_by_key: bool,
 }
@@ -632,6 +650,7 @@ impl App {
             tab_list: None,
             undo_list: None,
             menu: None,
+            menu_from_terminal: false,
             pointer: crate::widgets::pointer::Pointer::default(),
             sync: None,
             cloning: None,
@@ -654,6 +673,7 @@ impl App {
             opening: 0,
             focus: Pane::default(),
             typing: no_tabs,
+            terminal_focused: false,
             menu_by_key: false,
         };
         let focus = if no_tabs {
@@ -863,12 +883,25 @@ impl App {
                 }
             }
             Message::Terminal(iced_term::Event::BackendCall(id, cmd)) => {
-                if let Some(tab) = self
-                    .tabs
-                    .iter_mut()
-                    .find(|tab| tab.terminal.id() == Some(id))
-                {
-                    tab.terminal.update(cmd);
+                let Some(i) = self.tabs.iter().position(|tab| tab.terminal.owns(id)) else {
+                    return Task::none();
+                };
+                // Move focus when the shell that owned the keys went away.
+                // An exit in the background leaves the current field alone.
+                let focused = i == self.active
+                    && self.tabs[i].terminal.id() == Some(id)
+                    && self.terminal_has_focus();
+                match (self.tabs[i].terminal.update(id, cmd), focused) {
+                    (Some(true), true) => self.tabs[i].terminal.focus(),
+                    (Some(false), true) => self.focus_prompt(),
+                    _ => Task::none(),
+                }
+            }
+            Message::Terminals(m) => self.on_terminal_card(m),
+            Message::TerminalJobs => {
+                let now = std::time::Instant::now();
+                for tab in &mut self.tabs {
+                    tab.terminal.refresh(now);
                 }
                 Task::none()
             }
@@ -878,7 +911,6 @@ impl App {
                 }
                 Task::none()
             }
-            Message::ReopenTerminal => self.open_terminal(),
             Message::Log(m) => {
                 let Update { task, output } = self.log.update(m);
                 match output {
@@ -1198,6 +1230,10 @@ impl App {
             Message::KeyInput(k) => self.on_key_press(k),
             Message::FocusPane(pane) => {
                 self.focus_pane(pane);
+                Task::none()
+            }
+            Message::TerminalFocus(focused) => {
+                self.terminal_focused = focused;
                 Task::none()
             }
             Message::Menu(m) => match self.menu.as_mut() {
@@ -2019,6 +2055,12 @@ impl App {
 
     fn close_menu(&mut self) -> Task<Message> {
         self.menu = None;
+        // Esc on the shell's menu goes back to typing in the shell.
+        if std::mem::take(&mut self.menu_from_terminal)
+            && let Some(tab) = self.active_tab().filter(|tab| tab.terminal.visible)
+        {
+            return tab.terminal.focus();
+        }
         self.restore_focus()
     }
 
@@ -2028,6 +2070,7 @@ impl App {
             context_menu::Outcome::Close => self.close_menu(),
             context_menu::Outcome::Run(m) => {
                 self.menu = None;
+                self.menu_from_terminal = false;
                 let action = self.update(m);
                 Task::batch([self.restore_focus(), action])
             }
@@ -2144,7 +2187,16 @@ impl App {
                 }
                 Task::none()
             }
-            Shortcut::ToggleTerminal if !self.terminal_accepts_input() => Task::none(),
+            Shortcut::ToggleTerminal | Shortcut::NewTerminal | Shortcut::CycleTerminal { .. }
+                if !self.terminal_accepts_input() =>
+            {
+                Task::none()
+            }
+            Shortcut::NewTerminal => self.update(Message::Terminals(terminal::Message::New)),
+            Shortcut::CycleTerminal { back } => match self.active_tab_mut() {
+                Some(tab) if tab.terminal.visible => tab.terminal.cycle(back),
+                _ => Task::none(),
+            },
             Shortcut::ToggleTerminal => {
                 if self.active_tab().is_some_and(|tab| tab.terminal.visible) {
                     self.focus_prompt()
@@ -2243,9 +2295,6 @@ impl App {
             && self.switcher.is_none()
             && self.tab_list.is_none()
             && self.undo_list.is_none()
-            && !self
-                .active_tab()
-                .is_some_and(|t| t.history.file_search_is_open())
             // The conflict resolver covers the window: its keys are its own.
             && !self
                 .active_tab()
@@ -2257,7 +2306,13 @@ impl App {
             return Task::none();
         };
         self.typing = false;
-        tab.terminal.open(tab.repo.cwd(), &self.tokens)
+        self.terminal_focused = true;
+        tab.terminal.open(&terminal::Launch {
+            directory: tab.repo.cwd(),
+            tokens: &self.tokens,
+            scrollback: self.settings.terminal.scrollback_lines(),
+            option_as_meta: self.settings.terminal.option_as_meta,
+        })
     }
 
     pub fn view(&self) -> Element<'_, Message> {
@@ -2284,7 +2339,7 @@ impl App {
             .map(Message::Welcome),
             Some(tab) => {
                 let appearance = &self.settings.appearance;
-                let active = self.pane();
+                let active = self.framed_pane();
                 let left: Element<'_, Message> = if appearance.show_refs {
                     let mode = self.refs_mode();
                     let list = match mode {
@@ -2383,33 +2438,63 @@ impl App {
         );
         if let Some(tab) = tab.filter(|tab| tab.terminal.visible) {
             let interactive = self.terminal_accepts_input();
-            let body: Element<'_, Message> = if let Some(view) = tab.terminal.view(interactive, t) {
-                iced::widget::keyed_column([(tab.terminal.id(), view.map(Message::Terminal))])
-                    .into()
+            let shell: Element<'_, Message> = if let Some(view) = tab.terminal.view(interactive, t)
+            {
+                let shell =
+                    iced::widget::keyed_column([(tab.terminal.id(), view.map(Message::Terminal))]);
+                let menu = Message::Terminals(terminal::Message::Menu);
+                iced::widget::mouse_area(shell).on_right_press(menu).into()
             } else {
+                // No shell: the last one could not start.
+                let status = tab.terminal.status.as_deref().unwrap_or("No shell");
                 row![
-                    widgets::dim(t, tab.terminal.status.as_deref().unwrap_or("Shell exited")),
-                    widgets::text_button(t, "Reopen", None, Some(Message::ReopenTerminal))
+                    widgets::dim(t, status),
+                    widgets::text_button(
+                        t,
+                        "Retry",
+                        None,
+                        Some(Message::Terminals(terminal::Message::New))
+                    )
                 ]
                 .spacing(8)
                 .into()
             };
-            let back = widgets::text_button(
-                t,
-                "Command Log",
-                Some(crate::platform::keys::TERMINAL),
-                Some(Message::Key(Shortcut::ToggleTerminal)),
-            );
+            let body = match tab.terminal.list(t) {
+                Some(list) => row![shell, list.map(Message::Terminals)].spacing(terminal::LIST_GAP),
+                None => row![shell],
+            };
+            let back = row![
+                tab.terminal.actions(t).map(Message::Terminals),
+                widgets::text_button(
+                    t,
+                    "Command Log",
+                    Some(crate::platform::keys::TERMINAL),
+                    Some(Message::Key(Shortcut::ToggleTerminal)),
+                )
+            ]
+            .spacing(8)
+            .align_y(iced::Alignment::Center);
             let divider =
                 widgets::splitter::Splitter::new(Message::ResizeTerminal, t.border, t.accent())
                     .horizontal()
                     .on_press(Message::ResizeTerminalStart)
                     .on_release(Message::ResizeTerminalDone)
                     .on_reset(Message::ResizeTerminalReset);
+            let panel = focus::focus_border(
+                t,
+                self.terminal_has_focus(),
+                widgets::panel_with_action(t, tab.terminal.title(), back, body),
+            );
             layout = layout.push(divider).push(
-                container(widgets::panel_with_action(t, "TERMINAL".into(), back, body))
-                    .height(self.terminal_height(self.settings.appearance.terminal_height))
-                    .padding(Padding::from([0, 4])),
+                // Always sent: while the shell has the keys, the window's
+                // own press (outside, sent first) gives them back, and this
+                // one must take them again.
+                container(widgets::press::on_press_first(
+                    panel,
+                    Some(Message::TerminalFocus(true)),
+                ))
+                .height(self.terminal_height(self.settings.appearance.terminal_height))
+                .padding(Padding::from([0, 4])),
             );
         } else {
             if self.settings.appearance.show_command_log {
@@ -2470,10 +2555,15 @@ impl App {
             }),
         ));
 
-        let base = container(layout)
-            .width(Length::Fill)
-            .height(Length::Fill)
-            .style(style::app(t));
+        // Pressed first, so a press in the shell panel (inside) wins.
+        let base = container(widgets::press::on_press_first(
+            layout,
+            self.terminal_focused
+                .then_some(Message::TerminalFocus(false)),
+        ))
+        .width(Length::Fill)
+        .height(Length::Fill)
+        .style(style::app(t));
 
         // A confirmation sits above the window (picker, rebase editor) that
         // asked for it.
@@ -2501,17 +2591,12 @@ impl App {
                     .filter(|tab| tab.code_view == diff_view::Role::Local)
                     .and_then(|tab| {
                         let conflict = tab.conflict.as_ref()?;
-                        let head = cx.snapshot.map(|snapshot| &snapshot.status.head);
                         let editor = conflict.view(
                             t,
                             &tab.conflict_files,
                             &tab.conflict_drafts,
                             &tab.conflict_completed,
-                            head.and_then(|h| {
-                                h.branch
-                                    .as_deref()
-                                    .or_else(|| h.oid.as_ref().map(|oid| oid.short()))
-                            }),
+                            cx.snapshot,
                             Self::finish_label(tab),
                         );
                         Some(
@@ -2622,9 +2707,13 @@ impl App {
         subs.extend(
             self.tabs
                 .iter()
-                .filter_map(|tab| tab.terminal.subscription())
+                .flat_map(|tab| tab.terminal.subscriptions())
                 .map(|s| s.map(Message::Terminal)),
         );
+        let now = Instant::now();
+        if self.tabs.iter().any(|tab| tab.terminal.settling(now)) {
+            subs.push(iced::time::every(Duration::from_millis(400)).map(|_| Message::TerminalJobs));
+        }
         if self
             .active_tab()
             .is_some_and(|tab| tab.terminal.needs_paint())
@@ -2750,7 +2839,7 @@ fn main_area<'a>(
     t: &'a Tokens,
     tab: &'a RepoTab,
     cx: Cx<'a>,
-    active: Pane,
+    active: Option<Pane>,
     appearance: &gf_config::AppearanceSettings,
 ) -> Element<'a, Message> {
     let list_cols = appearance.list_cols;
@@ -2908,10 +2997,12 @@ fn global_event(event: iced::Event, status: event::Status, _id: window::Id) -> O
             key,
             modifiers,
             physical_key,
+            repeat,
             ..
         }) => {
             let input = focus::KeyInput {
-                shortcut: shortcut(&key, modifiers, physical_key, status),
+                shortcut: shortcut(&key, modifiers, physical_key, status)
+                    .filter(|s| !repeat || s.repeats()),
                 menu: menu_key(&key, modifiers, physical_key),
                 nav: nav_key(&key, modifiers, physical_key),
                 chord: crate::keymap::Chord::of_press(&key, modifiers, physical_key),
@@ -3001,15 +3092,27 @@ fn nav_key(
     Some(Nav { key, shift })
 }
 
+impl Shortcut {
+    /// Whether holding the keys down runs the shortcut again. Opening a
+    /// shell is not: a held ⌘⇧T would start one shell per key repeat.
+    fn repeats(&self) -> bool {
+        !matches!(self, Shortcut::NewTerminal)
+    }
+}
+
 fn shortcut(
     key: &keyboard::Key,
     modifiers: keyboard::Modifiers,
     physical: keyboard::key::Physical,
     status: event::Status,
 ) -> Option<Shortcut> {
+    use crate::platform::keys::TerminalKey;
     use keyboard::key::{Code, Key, Named, Physical};
-    if crate::platform::keys::toggles_terminal(key, modifiers, physical) {
-        return Some(Shortcut::ToggleTerminal);
+    match crate::platform::keys::terminal_key(key, modifiers, physical) {
+        Some(TerminalKey::Toggle) => return Some(Shortcut::ToggleTerminal),
+        Some(TerminalKey::New) => return Some(Shortcut::NewTerminal),
+        Some(TerminalKey::Cycle { back }) => return Some(Shortcut::CycleTerminal { back }),
+        None => {}
     }
     // ⌃⇥ (Ctrl+Tab everywhere; on macOS ⌘ is a different key).
     if modifiers.control()
@@ -3144,6 +3247,57 @@ mod tests {
                 .action(chord)
                 .map(crate::keymap::Action::shortcut)
         })
+    }
+
+    #[test]
+    fn holding_the_new_shell_keys_opens_one_shell() {
+        let held = |key: &str, code, repeat| {
+            global_event(
+                iced::Event::Keyboard(keyboard::Event::KeyPressed {
+                    key: Key::Character(key.into()),
+                    modified_key: Key::Character(key.into()),
+                    physical_key: Physical::Code(code),
+                    location: keyboard::Location::Standard,
+                    modifiers: keyboard::Modifiers::COMMAND | keyboard::Modifiers::SHIFT,
+                    text: None,
+                    repeat,
+                }),
+                event::Status::Ignored,
+                window::Id::unique(),
+            )
+        };
+        let new = |m: Option<Message>| {
+            matches!(
+                m,
+                Some(Message::KeyInput(focus::KeyInput {
+                    shortcut: Some(Shortcut::NewTerminal),
+                    ..
+                }))
+            )
+        };
+        assert!(new(held("t", Code::KeyT, false)));
+        assert!(new(held("ㅅ", Code::KeyT, false)), "Korean input method");
+        assert!(!new(held("t", Code::KeyT, true)), "key repeat");
+        // Walking the cards keeps repeating while the arrow is held.
+        assert!(matches!(
+            global_event(
+                iced::Event::Keyboard(keyboard::Event::KeyPressed {
+                    key: Key::Named(Named::ArrowDown),
+                    modified_key: Key::Named(Named::ArrowDown),
+                    physical_key: Physical::Code(Code::ArrowDown),
+                    location: keyboard::Location::Standard,
+                    modifiers: keyboard::Modifiers::COMMAND | keyboard::Modifiers::SHIFT,
+                    text: None,
+                    repeat: true,
+                }),
+                event::Status::Ignored,
+                window::Id::unique(),
+            ),
+            Some(Message::KeyInput(focus::KeyInput {
+                shortcut: Some(Shortcut::CycleTerminal { back: false }),
+                ..
+            }))
+        ));
     }
 
     #[test]

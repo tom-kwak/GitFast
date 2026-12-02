@@ -1,13 +1,17 @@
 //! Linked working trees (`git worktree`): the list, what each one is doing
 //! right now ([`WorktreeStatus`]) and add / remove / lock / prune.
 
+use std::collections::{HashMap, HashSet};
+use std::hash::{DefaultHasher, Hash, Hasher};
 use std::path::{Path, PathBuf};
 use std::time::SystemTime;
 
 use gf_core::model::{Oid, StatusEntry, StatusReport};
 use gf_core::{GfError, Result};
+use gix_imara_diff::{Algorithm, Diff, InternedInput};
 
 use crate::backend::{CliBackend, WorktreeOps};
+use crate::cli::parse::bytes_to_path;
 use crate::cli::parse::status::parse_status;
 use crate::{DIFF_LIMIT, RunOptions};
 
@@ -92,33 +96,47 @@ pub struct WorktreeStatus {
     /// the base (fast-forwards, rebases that carried nothing, resets) or
     /// whose commits were thrown away made nothing that got there.
     pub work_in_base: bool,
-    /// Its commits are not in the base, but every file they change is the
-    /// same there as here: merged by squash, rebase or cherry-pick.
+    /// Its commits are not in the base, but their changes are already
+    /// present there: merged by squash, rebase or cherry-pick.
     pub squashed: bool,
     pub last_commit: Option<LastCommit>,
-    /// Newest modification time among the changed files: whether someone
-    /// (an agent) is editing in this tree right now.
+    /// Newest sampled modification time among the changed files.
     pub last_activity: Option<SystemTime>,
+    /// Order-independent fingerprint of dirty paths and their status kinds.
+    pub dirty_fingerprint: u64,
     /// Sorted paths changed by pending commits (both paths of a rename)
     /// or by uncommitted changes, including individual untracked files.
     /// `None` when the committed paths could not be read.
     pub touched: Option<Vec<PathBuf>>,
+    /// Sorted paths of the uncommitted changes alone (both paths of a
+    /// rename, individual untracked files): what a tree whose base is
+    /// checked out here would collide with besides the base's commits.
+    pub uncommitted: Vec<PathBuf>,
 }
 
-/// Joins pending commits and uncommitted changes into sorted, unique paths.
-pub(crate) fn touched(report: &StatusReport, mut committed: Vec<PathBuf>) -> Vec<PathBuf> {
+/// Sorted, unique paths of the uncommitted changes in `report`.
+pub(crate) fn uncommitted_paths(report: &StatusReport) -> Vec<PathBuf> {
+    let mut paths = Vec::new();
     for e in &report.entries {
         match e {
             StatusEntry::Ignored { .. } => {}
             StatusEntry::Changed {
                 path, orig_path, ..
             } => {
-                committed.push(path.clone());
-                committed.extend(orig_path.clone());
+                paths.push(path.clone());
+                paths.extend(orig_path.clone());
             }
-            other => committed.push(other.path().clone()),
+            other => paths.push(other.path().clone()),
         }
     }
+    paths.sort_unstable();
+    paths.dedup();
+    paths
+}
+
+/// Joins pending commits and uncommitted changes into sorted, unique paths.
+pub(crate) fn touched(report: &StatusReport, mut committed: Vec<PathBuf>) -> Vec<PathBuf> {
+    committed.extend(uncommitted_paths(report));
     committed.sort_unstable();
     committed.dedup();
     committed
@@ -162,6 +180,7 @@ pub fn status_counts(report: &StatusReport) -> WorktreeStatus {
         upstream: report.head.upstream.clone(),
         ahead: report.head.ahead,
         behind: report.head.behind,
+        uncommitted: uncommitted_paths(report),
         ..WorktreeStatus::default()
     };
     for e in &report.entries {
@@ -172,8 +191,13 @@ pub fn status_counts(report: &StatusReport) -> WorktreeStatus {
             }
             StatusEntry::Conflicted { .. } => s.conflicts += 1,
             StatusEntry::Untracked { .. } => s.untracked += 1,
-            StatusEntry::Ignored { .. } => {}
+            StatusEntry::Ignored { .. } => continue,
         }
+        let mut hasher = DefaultHasher::new();
+        e.hash(&mut hasher);
+        // Backends can return entries in different orders. Addition also
+        // keeps both entries of a staged deletion with an untracked replacement.
+        s.dirty_fingerprint = s.dirty_fingerprint.wrapping_add(hasher.finish());
     }
     s
 }
@@ -201,12 +225,110 @@ pub fn parse_reflog(out: &[u8]) -> Vec<(String, String)> {
         .collect()
 }
 
-/// [`WorktreeStatus::squashed`]: none of the files the branch's commits
-/// change (`committed`) is among those that differ between the base and
-/// HEAD.
-pub(crate) fn squashed(committed: &[PathBuf], differ: &[PathBuf]) -> bool {
-    let differ: std::collections::HashSet<&PathBuf> = differ.iter().collect();
-    !committed.is_empty() && !committed.iter().any(|p| differ.contains(p))
+/// Only small text blobs are eligible for a line comparison during polling.
+pub(crate) const SQUASH_TEXT_LIMIT: usize = 1024 * 1024;
+
+/// Every topic hunk must replace the same ancestor range with the same lines.
+/// An edit elsewhere in the target can shift the output line numbers.
+/// Adjacent replacements can coalesce into a longer target hunk. Within
+/// such a hunk, only compare offsets when both edits preserve line counts.
+pub(crate) fn contains_text_changes(fork: &[u8], topic: &[u8], target: &[u8]) -> bool {
+    if [fork, topic, target]
+        .into_iter()
+        .any(|blob| blob.contains(&0))
+    {
+        return false;
+    }
+
+    let mut input = InternedInput::new(fork, topic);
+    let topic_diff = Diff::compute(Algorithm::Histogram, &input);
+    let topic_lines = std::mem::take(&mut input.after);
+    input.update_after(gix_imara_diff::sources::byte_lines(target));
+    let target_diff = Diff::compute(Algorithm::Histogram, &input);
+    let mut target_hunks = target_diff.hunks().peekable();
+
+    topic_diff.hunks().all(|topic| {
+        while target_hunks.peek().is_some_and(|hunk| {
+            hunk.before.end < topic.before.end
+                || (hunk.before.end == topic.before.start && hunk.before != topic.before)
+        }) {
+            target_hunks.next();
+        }
+        let Some(target) = target_hunks.peek() else {
+            return false;
+        };
+        let lines = &topic_lines[topic.after.start as usize..topic.after.end as usize];
+        if topic.before == target.before {
+            let matches =
+                lines == &input.after[target.after.start as usize..target.after.end as usize];
+            target_hunks.next();
+            return matches;
+        }
+        if target.before.start > topic.before.start
+            || topic.before.is_empty()
+            || topic.before.len() != topic.after.len()
+            || target.before.len() != target.after.len()
+        {
+            return false;
+        }
+        let start = (target.after.start + topic.before.start - target.before.start) as usize;
+        lines == &input.after[start..start + lines.len()]
+    })
+}
+
+/// A path and, for text comparison, the two blob IDs of a regular file
+/// whose mode did not change. Paths are kept as bytes for matching.
+struct TreeChange<'a> {
+    path: &'a [u8],
+    blobs: Option<(&'a str, &'a str, &'a str)>,
+}
+
+/// `git diff --raw -z --no-abbrev --no-renames` emits a header and path per change.
+fn tree_changes(output: &[u8]) -> Option<Vec<TreeChange<'_>>> {
+    let mut changes = Vec::new();
+    if output.is_empty() {
+        return Some(changes);
+    }
+    let mut fields = output.strip_suffix(b"\0")?.split(|b| *b == 0);
+    while let Some(header) = fields.next() {
+        let path = fields.next()?;
+        let mut header = std::str::from_utf8(header)
+            .ok()?
+            .strip_prefix(':')?
+            .split_ascii_whitespace();
+        let [old_mode, new_mode, old_id, new_id, status] = [
+            header.next()?,
+            header.next()?,
+            header.next()?,
+            header.next()?,
+            header.next()?,
+        ];
+        let blobs =
+            (status == "M" && old_mode == new_mode && matches!(old_mode, "100644" | "100755"))
+                .then_some((old_mode, old_id, new_id));
+        changes.push(TreeChange { path, blobs });
+    }
+    Some(changes)
+}
+
+/// Read one blob record from `git cat-file --batch`, whose payload can contain
+/// newlines. A missing, oversized or malformed object cannot prove a match.
+fn next_squash_blob<'a>(output: &mut &'a [u8], id: &str) -> Option<&'a [u8]> {
+    let newline = output.iter().position(|b| *b == b'\n')?;
+    let (header, payload) = output.split_at(newline);
+    let payload = &payload[1..];
+    let size: usize = std::str::from_utf8(header)
+        .ok()?
+        .strip_prefix(id)?
+        .strip_prefix(" blob ")?
+        .parse()
+        .ok()?;
+    if size > SQUASH_TEXT_LIMIT {
+        return None;
+    }
+    let (blob, rest) = payload.split_at_checked(size)?;
+    *output = rest.strip_prefix(b"\n")?;
+    Some(blob)
 }
 
 /// Parses `git rev-list --left-right --count A...B`: (only in A, only in B).
@@ -268,17 +390,128 @@ impl CliBackend {
     /// Reads a command's stdout in `dir`, up to the byte limit used for
     /// diffs. A failed or truncated read yields no paths.
     async fn read_in(&self, dir: &Path, args: &[&str]) -> Option<Vec<u8>> {
-        let cmd = self
-            .command(args.iter().copied())
-            .current_dir(dir)
-            .read_only()
-            .allow_failure();
+        self.read_command_in(dir, self.command(args.iter().copied()), DIFF_LIMIT)
+            .await
+    }
+
+    async fn read_command_in(
+        &self,
+        dir: &Path,
+        cmd: crate::GitCommand,
+        limit: usize,
+    ) -> Option<Vec<u8>> {
+        let cmd = cmd.current_dir(dir).read_only().allow_failure();
         let opts = RunOptions {
-            max_stdout: Some(DIFF_LIMIT),
+            max_stdout: Some(limit),
             ..RunOptions::default()
         };
         let out = self.runner().run_with(&cmd, opts).await.ok()?;
         out.success().then_some(out.stdout)
+    }
+
+    async fn tree_diff(&self, path: &Path, from: &str, format: &str) -> Option<Vec<u8>> {
+        self.read_in(
+            path,
+            &[
+                "diff",
+                format,
+                "-z",
+                "--no-abbrev",
+                "--no-relative",
+                "--no-renames",
+                "--no-ext-diff",
+                "--end-of-options",
+                from,
+                "HEAD",
+            ],
+        )
+        .await
+    }
+
+    async fn squash_changes_present(
+        &self,
+        path: &Path,
+        base: &str,
+        topic: &[TreeChange<'_>],
+    ) -> Option<bool> {
+        let output = self.tree_diff(path, base, "--raw").await?;
+        let target_to_topic: HashMap<_, _> = tree_changes(&output)?
+            .into_iter()
+            .map(|change| (change.path, change.blobs))
+            .collect();
+        for change in topic {
+            let Some(target_change) = target_to_topic.get(change.path) else {
+                continue;
+            };
+            let (Some((mode, fork, head)), Some((target_mode, target, compared_head))) =
+                (change.blobs, *target_change)
+            else {
+                return Some(false);
+            };
+            if mode != target_mode || head != compared_head || fork == target {
+                return Some(false);
+            }
+            let cmd = self
+                .command(["cat-file", "--batch"])
+                .stdin(format!("{fork}\n{head}\n{target}\n"));
+            let output = self
+                .read_command_in(path, cmd, 3 * (SQUASH_TEXT_LIMIT + 128))
+                .await?;
+            let mut output = output.as_slice();
+            let fork = next_squash_blob(&mut output, fork)?;
+            let head = next_squash_blob(&mut output, head)?;
+            let target = next_squash_blob(&mut output, target)?;
+            if !contains_text_changes(fork, head, target) {
+                return Some(false);
+            }
+        }
+        Some(true)
+    }
+
+    async fn committed_changes(
+        &self,
+        path: &Path,
+        fork: &str,
+        target: Option<&str>,
+    ) -> (Option<Vec<PathBuf>>, bool) {
+        let raw = self.tree_diff(path, fork, "--raw").await;
+        let changes = raw.as_deref().and_then(tree_changes);
+        let paths = match &changes {
+            Some(changes) => Some(
+                changes
+                    .iter()
+                    .map(|change| bytes_to_path(change.path))
+                    .collect(),
+            ),
+            // Raw records are larger than names. Keep overlap and exact-match
+            // checks available when only the names fit the output limit.
+            None => self
+                .tree_diff(path, fork, "--name-only")
+                .await
+                .as_deref()
+                .map(crate::ops::log::parse_tree_paths),
+        };
+        let (target, paths) = match (target, paths) {
+            (Some(target), Some(paths)) if !paths.is_empty() => (target, paths),
+            (_, paths) => return (paths, false),
+        };
+        if let Some(changes) = changes
+            && let Some(squashed) = self.squash_changes_present(path, target, &changes).await
+        {
+            return (Some(paths), squashed);
+        }
+
+        let squashed = self
+            .tree_diff(path, target, "--name-only")
+            .await
+            .as_deref()
+            .is_some_and(|output| {
+                let differ: HashSet<_> = crate::ops::log::parse_tree_paths(output)
+                    .into_iter()
+                    .collect();
+                paths.iter().all(|path| !differ.contains(path))
+            });
+        (Some(paths), squashed)
     }
 
     /// A command's first output line in `dir`, when git succeeds and it
@@ -619,53 +852,15 @@ impl WorktreeOps for CliBackend {
                 s.base_guessed = guessed;
             }
         }
-        // What its commits changed, when it has any of its own.
-        let committed = match (&s.merge_base, s.ahead_of_base) {
-            (Some(fork), 1..) => {
-                let fork = fork.to_string();
-                let args = [
-                    "diff",
-                    "--name-only",
-                    "-z",
-                    "--no-renames",
-                    "--no-ext-diff",
-                    "--end-of-options",
-                    &fork,
-                    "HEAD",
-                ];
-                self.read_in(path, &args)
-                    .await
-                    .map(|o| crate::ops::log::parse_tree_paths(&o))
-            }
-            _ => Some(Vec::new()),
+        let target = s.base.as_deref().filter(|_| s.behind_base > 0);
+        let (committed, squashed) = match (&s.merge_base, s.ahead_of_base) {
+            (Some(fork), 1..) => self.committed_changes(path, fork.as_str(), target).await,
+            _ => (Some(Vec::new()), false),
         };
-        // Its commits are not in the base, which moved on: did their
-        // changes get there another way (squash, rebase, cherry-pick)?
-        if let (Some(base), Some(paths)) = (&s.base, &committed)
-            && s.ahead_of_base > 0
-            && s.behind_base > 0
-            && !paths.is_empty()
-        {
-            let args = [
-                "diff",
-                "--name-only",
-                "-z",
-                "--no-renames",
-                "--no-ext-diff",
-                "--end-of-options",
-                base,
-                "HEAD",
-            ];
-            if let Some(out) = self.read_in(path, &args).await {
-                let differ = crate::ops::log::parse_tree_paths(&out);
-                s.squashed = squashed(paths, &differ);
-            }
-        }
-        s.touched = committed.map(|mut paths| {
-            if s.squashed {
-                paths.clear();
-            }
-            touched(&report, paths)
+        s.squashed = squashed;
+        s.touched = committed.map(|paths| {
+            let committed = if s.squashed { Vec::new() } else { paths };
+            touched(&report, committed)
         });
         let mut newest = None;
         for e in report
@@ -695,6 +890,28 @@ impl WorktreeOps for CliBackend {
             }
         };
         Ok(value.as_deref().is_some_and(rebases))
+    }
+
+    async fn changed_between(&self, from: &Oid, to: &Oid) -> Result<Vec<PathBuf>> {
+        let args = [
+            "diff",
+            "--name-only",
+            "-z",
+            "--no-relative",
+            "--no-renames",
+            "--no-ext-diff",
+            "--end-of-options",
+            from.as_str(),
+            to.as_str(),
+        ];
+        let out = self
+            .read_in(self.cwd(), &args)
+            .await
+            .ok_or_else(|| GfError::parse("changed paths", format!("cannot diff {from} {to}")))?;
+        let mut paths = crate::ops::log::parse_tree_paths(&out);
+        paths.sort_unstable();
+        paths.dedup();
+        Ok(paths)
     }
 
     async fn default_base(&self) -> Result<Option<String>> {
@@ -1001,6 +1218,58 @@ mod tests {
     }
 
     #[test]
+    fn dirty_fingerprint_tracks_paths_and_status_kinds_in_any_order() {
+        use gf_core::model::ChangeKind::{Deleted, Modified, Unmodified};
+
+        let entry = |path: &str, index, worktree| StatusEntry::Changed {
+            path: path.into(),
+            orig_path: None,
+            index,
+            worktree,
+        };
+        let untracked = StatusEntry::Untracked {
+            path: "replacement".into(),
+        };
+        let deleted = entry("replacement", Deleted, Unmodified);
+        let modified = entry("edited", Unmodified, Modified);
+        let fingerprint = |entries| {
+            status_counts(&StatusReport {
+                entries,
+                ..StatusReport::default()
+            })
+            .dirty_fingerprint
+        };
+        let initial = fingerprint(vec![deleted.clone(), modified.clone(), untracked.clone()]);
+        assert_eq!(
+            initial,
+            fingerprint(vec![
+                untracked.clone(),
+                modified,
+                StatusEntry::Ignored {
+                    path: "ignored".into()
+                },
+                deleted.clone(),
+            ])
+        );
+        assert_ne!(
+            initial,
+            fingerprint(vec![
+                deleted.clone(),
+                entry("another", Unmodified, Modified),
+                untracked.clone(),
+            ])
+        );
+        assert_ne!(
+            initial,
+            fingerprint(vec![
+                deleted,
+                entry("edited", Modified, Unmodified),
+                untracked
+            ])
+        );
+    }
+
+    #[test]
     fn counts_status_entries_and_merged() {
         use gf_core::model::{ChangeKind, ConflictKind, HeadInfo};
         let changed = |index, worktree| StatusEntry::Changed {
@@ -1073,14 +1342,40 @@ mod tests {
     }
 
     #[test]
-    fn squashed_when_no_committed_file_differs_from_the_base() {
-        use std::path::PathBuf;
-        let p = |v: &[&str]| v.iter().map(PathBuf::from).collect::<Vec<_>>();
-        assert!(super::squashed(&p(&["b.rs", "a.rs"]), &p(&["c.rs"])));
-        assert!(!super::squashed(&p(&["b.rs", "a.rs"]), &p(&["a.rs"])));
-        assert!(
-            !super::squashed(&[], &[]),
-            "nothing committed, nothing squashed"
-        );
+    fn squash_text_requires_the_same_changes_at_the_same_ancestor_lines() {
+        use super::contains_text_changes;
+        let fork = b"before\nfirst\nkeep\nsecond\nlast\n";
+        let topic = b"before\nFIRST\nkeep\nSECOND\nlast\n";
+        assert!(contains_text_changes(
+            fork,
+            topic,
+            b"extra\nbefore\nFIRST\nkeep\nSECOND\nlast\n"
+        ));
+        assert!(!contains_text_changes(
+            fork,
+            topic,
+            b"before\nFIRST\nkeep\nsecond\nlast\n"
+        ));
+        assert!(!contains_text_changes(
+            fork,
+            topic,
+            b"before\nfirst\nkeep\nSECOND\nFIRST\n"
+        ));
+        assert!(contains_text_changes(
+            fork,
+            topic,
+            b"extra\nbefore\nFIRST\nKEEP\nSECOND\nlast\n"
+        ));
+        assert!(!contains_text_changes(
+            fork,
+            topic,
+            b"before\nKEEP\nFIRST\nSECOND\nlast\n"
+        ));
+        assert!(!contains_text_changes(
+            fork,
+            topic,
+            b"before\nFIRST\nEXTRA\nKEEP\nSECOND\nlast\n"
+        ));
+        assert!(!contains_text_changes(b"a\0", b"b\0", b"b\0c"));
     }
 }

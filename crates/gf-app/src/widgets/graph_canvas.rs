@@ -18,7 +18,7 @@ use std::cell::RefCell;
 pub const LANE_SPACING: f32 = 11.0;
 /// Space left of the first lane.
 const PAD: f32 = 7.0;
-/// Lanes drawn at most; wider graphs are clipped with a fade marker.
+/// Lanes drawn at most; wider graphs are clipped.
 pub const MAX_LANES: usize = 14;
 /// How much of a cut line's length is drawn before its arrow head.
 const ARROW_REACH: f32 = 0.85;

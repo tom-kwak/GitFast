@@ -67,8 +67,11 @@ Requires macOS 11+ (Apple silicon or Intel) or Windows 10+ x64, and Git
   with current (`c`), new worktree (`w`), delete.
 - **Fetch, pull and push** from the toolbar. A pull that needs a merge or
   rebase asks first, and so does a push that would force.
-- **A shell in every tab**: `F12` (`⌘T` on macOS) switches between the
-  `gf ❯` prompt and the repository's own shell.
+- **Shells in every tab**: `F12` (`⌘T` on macOS) switches between the
+  `gf ❯` prompt and the tab's shells. Open as many as you like (`⌘⇧T`) and
+  move between them with `⌘⇧↑` / `⌘⇧↓`; the list beside them shows what
+  each one runs, such as `claude` or `codex`, and closing one that still
+  runs a program asks first.
 
 ### Rewriting history
 
@@ -92,8 +95,8 @@ Requires macOS 11+ (Apple silicon or Intel) or Windows 10+ x64, and Git
 
 - **Tabs**, one per repository or worktree, restored at launch. `⌘1`–`⌘9`,
   `⌃⇥` and `⌘P` switch between them.
-- **Worktrees panel** (`⌘⇧B`) for running AI agents in parallel, described
-  [below](#parallel-worktrees-for-ai-agents).
+- **Worktrees panel** (`⌘⇧B`): see
+  [Parallel worktrees for AI agents](#parallel-worktrees-for-ai-agents).
 - **Clone by URL** (`⌘O`) in the background, into `~/gf-workspace` by default.
 - **HTTPS accounts**: several logins per host. For GitHub and GitLab gf
   links to the token page and asks the service whose token it is before
@@ -103,10 +106,9 @@ Requires macOS 11+ (Apple silicon or Intel) or Windows 10+ x64, and Git
 ### Safe by default
 
 - Deleting anything asks first and needs a click; Enter does not confirm it.
-- **Undo** (`⌘Z` / `⌘⇧Z`) covers commits, resets, checkouts, pulls,
-  discarded changes, stashes, branch and tag deletes and conflict
-  resolutions. The history survives restarts and `git gc`. Push and fetch
-  are not recorded, and undoing pushed commits asks first.
+- **Undo** (`⌘Z` / `⌘⇧Z`) also covers stashes, branch and tag deletes and
+  conflict resolutions, and survives `git gc`. Push and fetch are not
+  recorded, and undoing pushed commits asks first.
 - The **command log** (`⌘J`) shows every git command gf ran, with its
   output, exit status and duration.
 
@@ -145,8 +147,9 @@ Scrolling the whole history of git.git (80k commits):
 | History memory | 1,090 MB | **117 MB** |
 | Peak memory while scrolling | 2.2 GB | **238 MB** |
 | Time to scroll to the end | 92 s | **18 s** |
-| Redraw (`view()`) | 0.07 ms | **0.08 ms** |
-| Redraw right after a page loads | — | **0.6 ms** |
+
+Redrawing the screen takes under a millisecond (0.08 ms, 0.6 ms right after
+a page of history loads).
 
 Linux, 4 cores, dev profile (dependencies optimized), `GF_BENCH_DEEP=all`.
 Source: [tools/mem-bench](tools/mem-bench/README.md). History loads one page
@@ -160,25 +163,21 @@ Diffs over 20,000 lines or 1 MiB wait until you ask for them, and diffs over
 Running several coding agents on one repository works best when each has its
 own worktree and branch. gf keeps all of them in one panel (`⌘⇧B`), so you can
 see at a glance which agent is still working, where two of them collide, and
-what is ready to merge:
+what is ready to merge. Press `t` on a worktree to open it in a tab with its
+shell, start your agent there, and watch its card change beside it:
 
-```text
- ● main                              CLEAN
-     clean
-     ↑3 · Bump version 25m
-
-main ← 3 to merge · 3 new
-└◉ feature/payment              EDITING 10s
-     3 uncommitted · ⚠ 1 shared
-     ↑1 · Handle declined cards 25m
-```
+<p align="center">
+  <img src="docs/assets/worktrees-agent.png" alt="Claude Code running in the feature/dark-mode worktree's shell inside gf, beside the worktrees panel: feature/checkout is ready to merge, feature/dark-mode and feature/search have uncommitted changes that share 2 files, and fix/cart-total is merged" width="900">
+</p>
 
 - **State at a glance**: `EDITING` (changed in the last 2 minutes),
   `UNCOMMITTED`, `READY`, `MERGED`, `BEHIND`, `CLEAN`, `CONFLICT` or
   `MISSING`. `MERGED` also catches squash merges, rebase merges and
   cherry-picks.
-- **Overlap warnings**: `⚠ n shared` when other worktrees change the same
-  files.
+- **Overlap warnings**: `⚠ 2 files also changed in feature/search` when
+  another worktree changed the same files since the two split, so merging
+  may conflict. A worktree is also warned when its base branch, checked
+  out in another worktree, changed the files it edits.
 - **Branch status**: commits not yet in the base (`to merge`), commits the
   base got since (`new`), and the upstream distance (`↑2 ↓1`, `⊘` when never
   pushed).
@@ -204,7 +203,8 @@ On Windows, `⌘` is `Ctrl`.
 | `⌘E` | History ⇄ working tree |
 | `⌘B` / `⌘⇧B` | Refs panel / refs ⇄ worktrees |
 | `⌘J` | Command log |
-| `F12` (`⌘T` on macOS) | Prompt ⇄ the tab's shell |
+| `F12` (`⌘T` on macOS) | Prompt ⇄ the tab's shells |
+| `⌘⇧T`, `⌘⇧↑` / `⌘⇧↓` | New shell, previous / next shell |
 | `⌘L` | The `gf ❯` command line |
 | `⌘F`, `⌘G` / `⌘⇧G` | Find, next / previous match |
 | `⌘,` | Settings |

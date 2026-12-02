@@ -65,13 +65,15 @@ pub struct GraphRow {
     pub arrows: Vec<Edge>,
     /// Indices into the commit's parents whose lines were cut.
     pub cut_parents: Vec<usize>,
-    /// Children above whose lines to this commit were cut.
-    pub cut_children: usize,
+    /// Children above whose lines to this commit were cut, nearest first.
+    pub cut_children: Vec<Oid>,
 }
 
 #[derive(Debug, Clone)]
 struct Lane {
     expects: Oid,
+    /// The commit the line comes from.
+    child: Oid,
     color: usize,
     /// Row (counted over every page) the lane started waiting at.
     opened: usize,
@@ -115,9 +117,9 @@ pub struct Layout {
     cut: Option<usize>,
     /// Rows laid out so far.
     row: usize,
-    /// Commits not laid out yet, and how many children cut their lines to
-    /// them.
-    cut_targets: HashMap<Oid, usize>,
+    /// Commits not laid out yet, and the children (top down) that cut
+    /// their lines to them.
+    cut_targets: HashMap<Oid, Vec<Oid>>,
 }
 
 impl Layout {
@@ -155,8 +157,8 @@ impl Layout {
         texts
     }
 
-    /// A new lane waiting for `expects` in the first free slot.
-    fn open(&mut self, expects: Oid, color: usize, at: usize) -> usize {
+    /// A new lane from `child` waiting for `expects` in the first free slot.
+    fn open(&mut self, expects: Oid, child: Oid, color: usize, at: usize) -> usize {
         let slot = self
             .lanes
             .iter()
@@ -164,6 +166,7 @@ impl Layout {
             .unwrap_or(self.lanes.len());
         let lane = Lane {
             expects,
+            child,
             color,
             opened: at,
         };
@@ -193,7 +196,10 @@ impl Layout {
             // Not on this page: at least past its end.
             let at = self.row + page.get(&lane.expects).copied().unwrap_or(len);
             if at.saturating_sub(lane.opened) > cut {
-                *self.cut_targets.entry(lane.expects.clone()).or_default() += 1;
+                self.cut_targets
+                    .entry(lane.expects.clone())
+                    .or_default()
+                    .push(lane.child.clone());
                 ended.push((i, lane.color));
                 *slot = None;
             }
@@ -236,7 +242,8 @@ impl Layout {
                     color: l.color,
                 })
             }));
-            let cut_children = self.cut_targets.remove(&commit.id).unwrap_or(0);
+            let mut cut_children = self.cut_targets.remove(&commit.id).unwrap_or_default();
+            cut_children.reverse();
 
             // Where this commit is drawn: the lane already waiting for it, or
             // a free slot (a branch tip, or the far end of cut lines).
@@ -245,7 +252,7 @@ impl Layout {
                 Some(c) => c,
                 None => {
                     let color = self.new_color();
-                    self.open(commit.id.clone(), color, at)
+                    self.open(commit.id.clone(), commit.id.clone(), color, at)
                 }
             };
             let color = self.lanes[col].as_ref().map_or(0, |l| l.color);
@@ -278,7 +285,10 @@ impl Layout {
                 if let Some(j) = joins {
                     links.push((j, false));
                 } else if far(self.cut, parent, i) {
-                    *self.cut_targets.entry(parent.clone()).or_default() += 1;
+                    self.cut_targets
+                        .entry(parent.clone())
+                        .or_default()
+                        .push(commit.id.clone());
                     cut_parents.push(n);
                 } else if n == 0 {
                     // The first parent always continues this lane, even if
@@ -286,12 +296,13 @@ impl Layout {
                     // parent's row.
                     self.lanes[col] = Some(Lane {
                         expects: parent.clone(),
+                        child: commit.id.clone(),
                         color,
                         opened: at,
                     });
                 } else {
                     let c = self.new_color();
-                    links.push((self.open(parent.clone(), c, at), true));
+                    links.push((self.open(parent.clone(), commit.id.clone(), c, at), true));
                 }
             }
 
@@ -375,7 +386,7 @@ impl Layout {
                     color: c,
                 });
             }
-            if cut_children > 0 && waited.is_none() {
+            if !cut_children.is_empty() && waited.is_none() {
                 arrows.push(Edge {
                     from_lane: col,
                     from: Anchor::Center,
@@ -699,7 +710,7 @@ mod tests {
         // Nothing continues below the topic commit.
         assert!(rows[2..].iter().all(|r| r.width == 1));
         let root = rows.last().expect("root");
-        assert_eq!(root.cut_children, 1);
+        assert_eq!(root.cut_children, [oid(150)]);
         // The main lane arrives, so no arrow up is drawn.
         assert!(root.arrows.is_empty());
         // Near parents keep their lines.
@@ -717,7 +728,7 @@ mod tests {
         let rows = Layout::new(6, usize::MAX).with_cut(3).rows(&commits);
         assert_eq!(rows[0].cut_parents, [0]);
         let root = rows.last().expect("root");
-        assert_eq!(root.cut_children, 1);
+        assert_eq!(root.cut_children, [oid(9)]);
         assert!(root.arrows.is_empty(), "the 2 -> 1 lane arrives");
 
         let rows = Layout::new(6, usize::MAX).with_cut(3).rows(&[
@@ -729,7 +740,7 @@ mod tests {
             commit(1, &[]),
         ]);
         let root = rows.last().expect("root");
-        assert_eq!(root.cut_children, 1);
+        assert_eq!(root.cut_children, [oid(9)]);
         assert_eq!(
             root.arrows
                 .iter()
@@ -737,6 +748,20 @@ mod tests {
                 .collect::<Vec<_>>(),
             [(Anchor::Center, Anchor::Top)]
         );
+    }
+
+    #[test]
+    fn cut_children_are_named_nearest_first() {
+        let rows = Layout::new(6, usize::MAX).with_cut(3).rows(&[
+            commit(9, &[1]),
+            commit(8, &[1]),
+            commit(5, &[]),
+            commit(4, &[]),
+            commit(3, &[]),
+            commit(2, &[]),
+            commit(1, &[]),
+        ]);
+        assert_eq!(rows.last().expect("root").cut_children, [oid(8), oid(9)]);
     }
 
     #[test]
@@ -753,15 +778,16 @@ mod tests {
         l.rows(&commits[..2]);
         let rows = l.rows(&commits[2..]);
         assert_eq!(rows[0].arrows.len(), 1);
-        assert_eq!(rows.last().expect("root").cut_children, 1);
+        assert_eq!(rows.last().expect("root").cut_children, [oid(150)]);
     }
 
     #[test]
     fn without_a_cut_nothing_is_cut() {
         let rows = layout(&long_topic(10), 6, usize::MAX);
         assert!(
-            rows.iter()
-                .all(|r| r.arrows.is_empty() && r.cut_parents.is_empty() && r.cut_children == 0)
+            rows.iter().all(|r| r.arrows.is_empty()
+                && r.cut_parents.is_empty()
+                && r.cut_children.is_empty())
         );
     }
 }

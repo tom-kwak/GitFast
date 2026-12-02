@@ -354,8 +354,6 @@ pub(super) struct Layout {
     /// Rows of each conflict block; never empty.
     pub blocks: Vec<Range<usize>>,
     pub differences: Vec<Vec<usize>>,
-    /// First row of each run of non-conflicting changes.
-    pub changes: Vec<usize>,
 }
 
 impl Layout {
@@ -625,13 +623,11 @@ impl Layout {
         });
     }
 
-    /// Numbers the result lines and indexes blocks and changes.
+    /// Numbers the result lines and indexes blocks.
     fn finish(&mut self) {
         let mut number = 0;
         self.numbers = Vec::with_capacity(self.rows.len());
         self.blocks.clear();
-        self.changes.clear();
-        let mut in_change = false;
         for (i, row) in self.rows.iter().enumerate() {
             self.numbers.push(number);
             number += usize::from(row.result.is_some());
@@ -646,10 +642,6 @@ impl Layout {
                     range.end = i + 1;
                 }
             }
-            if row.change && !in_change {
-                self.changes.push(i);
-            }
-            in_change = row.change;
         }
         if self.differences.len() < self.blocks.len() {
             self.differences.resize(self.blocks.len(), Vec::new());
@@ -795,7 +787,6 @@ mod tests {
             Some(ResultLine::Common { line: 1, .. })
         ));
         assert!(row(2).change);
-        assert_eq!(layout.changes, [0, 2]);
         // The block: the edited result runs one line past its sources.
         assert_eq!(layout.blocks.len(), 1);
         assert_eq!(layout.blocks[0], 3..5);

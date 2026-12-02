@@ -24,6 +24,7 @@ pub struct Settings {
     pub git: GitSettings,
     pub repos: RepoSettings,
     pub worktrees: WorktreeSettings,
+    pub terminal: TerminalSettings,
     /// HTTPS accounts added in gf. Only
     /// who and where: the token lives in git's credential helper.
     pub accounts: Vec<Account>,
@@ -137,6 +138,41 @@ pub struct RepoSettings {
     pub open: Vec<PathBuf>,
     /// Index into `open` of the active tab.
     pub active: Option<usize>,
+}
+
+/// The shells in a repository tab's terminal panel.
+#[derive(Debug, Clone, PartialEq, Serialize, Deserialize)]
+#[serde(default)]
+pub struct TerminalSettings {
+    /// Lines of output each shell keeps to scroll back to. Read through
+    /// [`TerminalSettings::scrollback_lines`], which keeps it in range.
+    pub scrollback: usize,
+    /// ⌥ (Alt) + a key sends ESC and the key (a Meta key, for readline's
+    /// word keys) instead of the character the layout gives it (`∫`).
+    pub option_as_meta: bool,
+}
+
+/// Default scrollback of a shell, in lines.
+pub const DEFAULT_SCROLLBACK: usize = 1000;
+/// The fewest and most scrollback lines a shell keeps.
+pub const SCROLLBACK_RANGE: std::ops::RangeInclusive<usize> = 100..=100_000;
+
+impl Default for TerminalSettings {
+    fn default() -> Self {
+        Self {
+            scrollback: DEFAULT_SCROLLBACK,
+            option_as_meta: false,
+        }
+    }
+}
+
+impl TerminalSettings {
+    /// [`Self::scrollback`] within [`SCROLLBACK_RANGE`] (a hand-edited file
+    /// may hold anything).
+    pub fn scrollback_lines(&self) -> usize {
+        self.scrollback
+            .clamp(*SCROLLBACK_RANGE.start(), *SCROLLBACK_RANGE.end())
+    }
 }
 
 /// The worktrees view (refs panel, ⌘⇧B): how to open a tree elsewhere
@@ -262,6 +298,7 @@ mod tests {
         s.worktrees.editor = "cursor".into();
         s.worktrees.root = Some("/w".into());
         s.worktrees.copy_included = false;
+        s.terminal.scrollback = 5000;
         s.accounts = vec![Account {
             protocol: "https".into(),
             host: "git.example.com:8443".into(),
@@ -318,6 +355,21 @@ username = "work"
         assert_eq!(s.repos.clone_root, None);
         // Files from before the setting existed copy included files.
         assert!(s.worktrees.copy_included);
+        assert_eq!(s.terminal.scrollback, DEFAULT_SCROLLBACK);
+    }
+
+    #[test]
+    fn scrollback_from_a_hand_edited_file_stays_in_range() {
+        let lines = |n: usize| {
+            TerminalSettings {
+                scrollback: n,
+                ..TerminalSettings::default()
+            }
+            .scrollback_lines()
+        };
+        assert_eq!(lines(0), 100);
+        assert_eq!(lines(5000), 5000);
+        assert_eq!(lines(usize::MAX), 100_000);
     }
 
     #[test]

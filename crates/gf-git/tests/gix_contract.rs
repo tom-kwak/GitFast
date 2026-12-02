@@ -1013,6 +1013,7 @@ async fn worktree_status_matches_the_git_cli() {
     let s = at("squashed").await;
     assert!(s.squashed && s.merged() && s.ahead_of_base == 1, "{s:?}");
     assert_eq!(s.touched, Some(paths(&["dirty.txt"])));
+    assert_eq!(s.uncommitted, paths(&["dirty.txt"]));
     in_dir("squashed", &["rm", "s.txt"]);
     worktree_statuses_match(&repo, &[dir("squashed")], "edited after squash").await;
     assert_eq!(
@@ -1035,6 +1036,11 @@ async fn worktree_status_matches_the_git_cli() {
             "new/y.txt"
         ]))
     );
+    assert_eq!(
+        Some(main.uncommitted),
+        main.touched,
+        "nothing committed ahead"
+    );
     let topic_status = repo
         .worktree_status(&dir("topic"), Some("main"))
         .await
@@ -1048,6 +1054,108 @@ async fn worktree_status_matches_the_git_cli() {
     // Without origin/HEAD the default falls back to main / master.
     work.git(&["remote", "set-head", "origin", "-d"]);
     worktree_statuses_match(&repo, &trees[..1], "no origin/HEAD").await;
+}
+
+#[tokio::test]
+async fn worktree_recognizes_squash_with_independent_edits_to_the_same_file() {
+    let work = TestRepo::new();
+    let linked = TestRepo::new();
+    let topic = linked.path().join("topic");
+    let topic_path = topic.to_str().unwrap();
+    let original = "first\nkeep a\nkeep b\nmiddle\nkeep c\nkeep d\nlast\n";
+    let topic_text = "FIRST\nkeep a\nkeep b\nmiddle\nkeep c\nkeep d\nLAST\n";
+    let partial = "FIRST\nkeep a\nkeep b\nMIDDLE\nkeep c\nkeep d\nlast\n";
+    work.write("shared", original);
+    work.commit_all("original file");
+    work.git(&["worktree", "add", "-q", "-b", "topic", topic_path, "main"]);
+    std::fs::write(topic.join("shared"), topic_text).unwrap();
+    work.git(&["-C", topic_path, "commit", "-qam", "two topic edits"]);
+    work.write("shared", partial);
+    work.commit_all("one topic edit and an independent change");
+
+    let repo = open(&work).await;
+    let status = || repo.worktree_status(&topic, Some("main"));
+    worktree_statuses_match(&repo, std::slice::from_ref(&topic), "partial change").await;
+    let pending = status().await.unwrap();
+    assert!(!pending.merged());
+    assert_eq!(pending.touched, Some(paths(&["shared"])));
+
+    work.git(&["merge", "--squash", "topic"]);
+    work.git(&["commit", "-qm", "squash topic"]);
+    worktree_statuses_match(
+        &repo,
+        std::slice::from_ref(&topic),
+        "squashed with another edit",
+    )
+    .await;
+    let squashed = status().await.unwrap();
+    assert!(
+        squashed.is_clean() && squashed.squashed && squashed.merged(),
+        "{squashed:?}"
+    );
+    assert_eq!(squashed.touched, Some(Vec::new()));
+
+    work.write(
+        "shared",
+        "FIRST\nKEEP A\nkeep b\nMIDDLE\nkeep c\nkeep d\nLAST\n",
+    );
+    work.commit_all("edit the line immediately after the squashed change");
+    worktree_statuses_match(&repo, std::slice::from_ref(&topic), "adjacent edit").await;
+    let squashed = status().await.unwrap();
+    assert!(squashed.squashed && squashed.merged(), "{squashed:?}");
+    assert_eq!(squashed.touched, Some(Vec::new()));
+
+    work.write(
+        "shared",
+        "KEEP A\nFIRST\nkeep b\nMIDDLE\nkeep c\nkeep d\nLAST\n",
+    );
+    work.commit_all("move the same line away from its original position");
+    worktree_statuses_match(&repo, std::slice::from_ref(&topic), "shifted replacement").await;
+    let pending = status().await.unwrap();
+    assert!(!pending.merged(), "{pending:?}");
+    assert_eq!(pending.touched, Some(paths(&["shared"])));
+}
+
+#[tokio::test]
+async fn changed_between_lists_both_sides_of_moves_deletes_and_nested_paths() {
+    let work = TestRepo::new();
+    work.write("keep.txt", "k\n");
+    work.write("old.txt", "moved content\n");
+    work.write("gone.txt", "g\n");
+    work.write("d/edit.txt", "1\n");
+    let from = work.commit_all("start");
+    work.git(&["mv", "old.txt", "new.txt"]);
+    work.git(&["rm", "-q", "gone.txt"]);
+    work.write("d/edit.txt", "2\n");
+    work.write("d/e/한글.txt", "new\n");
+    let to = work.commit_all("changes");
+    let repo = open(&work).await;
+    let (from, to): (Oid, Oid) = (from.parse().unwrap(), to.parse().unwrap());
+    let (from, to) = (&from, &to);
+    served(&repo, "changed_between", |b| async move {
+        call!(b, WorktreeOps::changed_between(from, to))
+    })
+    .await;
+    served(&repo, "changed_between, back", |b| async move {
+        call!(b, WorktreeOps::changed_between(to, from))
+    })
+    .await;
+    served(&repo, "changed_between, same", |b| async move {
+        call!(b, WorktreeOps::changed_between(to, to))
+    })
+    .await;
+    let found = repo.changed_between(from, to).await.unwrap();
+    let want: Vec<std::path::PathBuf> = [
+        "d/e/한글.txt",
+        "d/edit.txt",
+        "gone.txt",
+        "new.txt",
+        "old.txt",
+    ]
+    .iter()
+    .map(std::path::PathBuf::from)
+    .collect();
+    assert_eq!(found, want);
 }
 
 #[tokio::test]

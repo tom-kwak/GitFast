@@ -1,0 +1,121 @@
+//! The list of a tab's shells, right of the shown one (as VS Code's
+//! terminal tabs): one line each, with what runs in it. Shown only while
+//! the tab has more than one shell.
+
+use iced::widget::text::Wrapping;
+use iced::widget::{button, column, container, row, scrollable, space};
+use iced::{Alignment, Color, Element, Length, Padding};
+
+use super::{Job, Message, Session};
+use crate::theme::{Tokens, style};
+use crate::widgets::{self, format};
+
+/// Width of the list, in columns of the base font.
+pub const COLUMNS: usize = 22;
+
+pub const SCROLL_ID: &str = "terminal-list";
+
+/// Gaps beside the list: the panel row's, and the one inside the list's
+/// border line.
+pub const GAP_OUTSIDE: f32 = 6.0;
+const GAP_INSIDE: f32 = 4.0;
+
+/// How much the list takes from the shell beside it.
+pub fn width(t: &Tokens) -> f32 {
+    t.cols(COLUMNS) + GAP_INSIDE + 1.0 + GAP_OUTSIDE
+}
+
+/// Starts another shell in the tab (also from inside a shell).
+pub const NEW_KEY: &str = "⌘⇧T";
+
+/// The glyph before a shell's name, and its color: `❯` at the prompt,
+/// `●` while a program runs.
+pub fn mark(t: &Tokens, job: &Job) -> (&'static str, Color) {
+    match job {
+        Job::Idle => ("❯", t.dim),
+        Job::Running(_) => ("●", t.accent()),
+        Job::Alive => ("●", t.dim),
+    }
+}
+
+pub(super) fn view<'a>(
+    t: &'a Tokens,
+    sessions: &'a [Session],
+    selected: Option<u64>,
+) -> Element<'a, Message> {
+    // Mark, space, name, the unseen dot and the close button.
+    let name_cols = COLUMNS - 6;
+    let rows = sessions.iter().map(|s| {
+        let job = s.job();
+        let (glyph, color) = mark(t, &job);
+        let name = format::truncate_columns(&s.name(), name_cols);
+        let name = if s.unseen {
+            widgets::colored(t, name, t.accent())
+        } else {
+            widgets::mono(t, name)
+        };
+        let line = row![
+            widgets::colored(t, glyph, color),
+            name.wrapping(Wrapping::None),
+            space::horizontal(),
+            widgets::colored(t, if s.unseen { "•" } else { " " }, t.accent()),
+        ]
+        .spacing(6)
+        .align_y(Alignment::Center);
+        let body = button(line)
+            .width(Length::Fill)
+            .padding(Padding::from([1, 6]))
+            .style(style::row_button(t, Some(s.id) == selected))
+            .on_press(Message::Select(s.id));
+        let close = widgets::icon_button(
+            t,
+            "×",
+            t.dim,
+            "close this terminal; stops what runs in it",
+            Message::Close(s.id),
+        );
+        widgets::tip(t, row![body, close].align_y(Alignment::Center), s.hint())
+    });
+    let list = scrollable(column(rows).spacing(1))
+        .id(SCROLL_ID)
+        .direction(scrollable::Direction::Vertical(
+            scrollable::Scrollbar::new().width(4).scroller_width(4),
+        ))
+        .height(Length::Fill)
+        .width(Length::Fixed(t.cols(COLUMNS)));
+    // The line between the shell and the list.
+    let border = t.border;
+    let line = container(space().width(1).height(Length::Fill))
+        .style(move |_| container::Style::default().background(border));
+    row![line, list].spacing(GAP_INSIDE).into()
+}
+
+/// Tells the program in the shown shell to redraw its screen.
+pub const REDRAW_HINT: &str = "redraw: the program repaints its screen at this size";
+
+/// The panel header's buttons, small icons as in VS Code's terminal title
+/// bar: redrawing the shown shell, another shell, and closing the shown one.
+pub(super) fn actions<'a>(t: &'a Tokens, shown: Option<u64>) -> Element<'a, Message> {
+    row![
+        widgets::icon_button_maybe(t, "↻", t.fg, REDRAW_HINT, shown.map(Message::Redraw)),
+        widgets::icon_button(
+            t,
+            "+",
+            t.accent(),
+            format!("new terminal {NEW_KEY}"),
+            Message::New,
+        ),
+        widgets::icon_button_maybe(
+            t,
+            "×",
+            t.dim,
+            "close this terminal; stops what runs in it",
+            shown.map(Message::Close),
+        ),
+        widgets::dim(t, "│"),
+    ]
+    // Apart enough that `+` is not taken for the `×` beside it.
+    .spacing(8)
+    .align_y(Alignment::Center)
+    .into()
+}

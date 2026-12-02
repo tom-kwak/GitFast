@@ -265,6 +265,7 @@ pub fn reserved(chord: Chord) -> Option<&'static str> {
         (false, false, 'q') => "quit",
         (false, _, 'g') => "next / previous match",
         (false, false, 't') => "the terminal (macOS)",
+        (false, true, 't') => "a new terminal",
         (false, false, 'h') => "hide gf (macOS)",
         (false, false, 'm') => "minimize (macOS)",
         (false, _, '[' | ']') => "tab and view switching",

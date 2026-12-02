@@ -48,6 +48,8 @@ pub struct Terminal {
     pub(crate) cache: Cache,
     pub(crate) bindings: BindingsLayout,
     pub(crate) backend: backend::Backend,
+    /// ⌥ + a key sends ESC and the key (see [`Self::set_option_as_meta`]).
+    pub(crate) option_as_meta: bool,
     backend_event_rx: Arc<Mutex<Receiver<AlacrittyEvent>>>,
 }
 
@@ -56,6 +58,7 @@ impl Terminal {
         let (backend_event_tx, backend_event_rx) = mpsc::channel(100);
         let theme = Theme::new(settings.theme);
         let font = TermFont::new(settings.font);
+        let cell = font.measure;
 
         Ok(Self {
             id,
@@ -68,8 +71,10 @@ impl Terminal {
                 id,
                 backend_event_tx,
                 settings.backend,
+                cell,
             )?,
             backend_event_rx: Arc::new(Mutex::new(backend_event_rx)),
+            option_as_meta: false,
         })
     }
 
@@ -78,12 +83,71 @@ impl Terminal {
     }
 
     pub fn scroll_position(&self) -> ScrollPosition {
-        let grid = &self.backend.renderable_content().grid;
+        let content = self.backend.renderable_content();
         ScrollPosition {
-            offset: grid.display_offset(),
-            history: grid.history_size(),
-            screen: grid.screen_lines(),
+            offset: content.display_offset,
+            history: content.history_size,
+            screen: content.screen_lines,
         }
+    }
+
+    /// Whether the shell or a program it started holds the terminal.
+    pub fn foreground(&self) -> crate::Foreground {
+        self.backend.foreground()
+    }
+
+    /// Releases the viewport kept for drawing a hidden terminal.
+    /// The next command or [`Self::refresh`] takes it again.
+    pub fn release_snapshot(&mut self) {
+        self.backend.release_snapshot();
+        self.cache.clear();
+    }
+
+    /// Keeps `lines` of scrollback from now on (fewer drops the oldest).
+    pub fn set_scrollback(&mut self, lines: usize) {
+        self.backend.set_scrollback(lines);
+        self.sync_and_redraw();
+    }
+
+    /// Whether ⌥ (Alt) + a key sends ESC and the key, as a Meta key, instead
+    /// of the character the keyboard layout gives it.
+    pub fn set_option_as_meta(&mut self, on: bool) {
+        self.option_as_meta = on;
+    }
+
+    /// Whether a program asked for mouse clicks (then they are its, not
+    /// the terminal's: no selection, no context menu).
+    pub fn mouse_reporting(&self) -> bool {
+        self.backend
+            .renderable_content()
+            .terminal_mode
+            .intersects(alacritty_terminal::term::TermMode::MOUSE_MODE)
+    }
+
+    /// The visible screen as text (tests).
+    pub fn screen_text(&self) -> String {
+        let size = self.backend.renderable_content().terminal_size;
+        format!(
+            "[{}x{} drawn]\n{}",
+            size.columns(),
+            size.screen_lines(),
+            self.backend.screen_text()
+        )
+    }
+
+    /// The widget size the grid was last fitted to, once laid out.
+    pub fn layout_size(&self) -> Option<iced::Size<f32>> {
+        self.backend.layout_size()
+    }
+
+    /// The selected text, if any.
+    pub fn selection(&self) -> Option<String> {
+        self.backend.selectable_content()
+    }
+
+    /// Takes the copy of the grid kept for drawing from the terminal now.
+    pub fn refresh(&mut self) {
+        self.sync_and_redraw();
     }
 
     /// The font size the grid is drawn in.
@@ -97,8 +161,8 @@ impl Terminal {
         let content = self.backend.renderable_content();
         let size = content.terminal_size;
         let (width, height) = (size.cell_width as f32, size.cell_height as f32);
-        let point = content.grid.cursor.point;
-        let line = point.line.0 as f32 + content.grid.display_offset() as f32;
+        let point = content.cursor;
+        let line = point.line.0 as f32 + content.display_offset as f32;
         iced::Rectangle::new(
             iced::Point::new(point.column.0 as f32 * width, line * height),
             iced::Size::new(width, height),
@@ -170,29 +234,17 @@ fn terminal_subscription_stream(
 ) -> BoxStream<'static, Event> {
     let id = data.id;
     let event_receiver = data.event_receiver.clone();
-    iced::stream::channel(1000, async move |mut output| {
-        let mut shutdown = false;
-        loop {
-            let mut event_receiver = event_receiver.lock().await;
-            match event_receiver.recv().await {
-                Some(event) => {
-                    if let AlacrittyEvent::Exit = event {
-                        shutdown = true
-                    };
-
-                    output
-                        .send(Event::BackendCall(id, backend::Command::ProcessAlacrittyEvent(event)))
-                        .await
-                        .unwrap_or_else(|_| {
-                            panic!("iced_term stream {}: sending BackendEventReceived event is failed", id)
-                        });
-                },
-                None => {
-                    if !shutdown {
-                        panic!("iced_term stream {}: terminal event channel closed unexpected", id);
-                    }
-                },
-            }
+    // gf patch: the stream ends when the terminal goes away (its shell
+    // exited, or gf dropped it) instead of panicking or spinning on a
+    // closed channel.
+    iced::stream::channel(1000, async move |mut output| loop {
+        let event = event_receiver.lock().await.recv().await;
+        let Some(event) = event else { return };
+        let sent = output
+            .send(Event::BackendCall(id, backend::Command::ProcessAlacrittyEvent(event)))
+            .await;
+        if sent.is_err() {
+            return;
         }
     })
     .boxed()

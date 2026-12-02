@@ -235,6 +235,10 @@ pub enum Message {
     EditEditor,
     EditCloneRoot,
     EditWorktreeRoot,
+    /// Ask for the lines of scrollback each shell keeps.
+    EditScrollback,
+    /// ⌥ as Meta in the shells, or the layout's characters.
+    ToggleOptionAsMeta,
     /// Turn copying `.worktreeinclude` files into new worktrees on or off.
     ToggleCopyIncluded,
     /// Wait for the next ⌘ key press as this shortcut's key.
@@ -899,6 +903,39 @@ fn tools<'a>(t: &'a Tokens, p: &Props<'a>) -> Element<'a, Message> {
             .spacing(8),
         ]
         .spacing(2),
+        heading(t, "TERMINAL", None, None),
+        item(
+            "scrollback",
+            mono(
+                t,
+                format!("{} lines", p.settings.terminal.scrollback_lines())
+            )
+            .into(),
+            "output each shell keeps to scroll back to".into(),
+            Message::EditScrollback,
+        ),
+        labeled(
+            t,
+            "option key",
+            row![
+                if p.settings.terminal.option_as_meta {
+                    mono(t, "⌥ is Meta: ⌥B sends ESC b")
+                } else {
+                    dim(t, "⌥ types the layout's characters (⌥B → ∫)")
+                },
+                space().width(Length::Fill),
+                widgets::text_button(
+                    t,
+                    if p.settings.terminal.option_as_meta {
+                        "Off"
+                    } else {
+                        "On"
+                    },
+                    None,
+                    Some(Message::ToggleOptionAsMeta),
+                ),
+            ]
+        ),
     ]
     .spacing(10)
     .into()

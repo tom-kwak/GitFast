@@ -539,10 +539,15 @@ impl App {
         match out {
             history::Output::Collapse => self.on_shortcut(Shortcut::ToggleHistory),
             history::Output::Drag(oid) => {
+                // The commit picked up is selected, as a click would: a
+                // press that slips past the drag threshold still shows
+                // its changes, and the drag shows what it carries.
+                let select = self.update(Message::History(history::Message::Select(oid.clone())));
                 self.start_drag(super::drag::Dragged::Commit(oid));
-                Task::none()
+                select
             }
             history::Output::ShowCommit(oid) => self.show_history_commit(oid),
+            history::Output::Jump(oid) => self.jump_to_commit(oid),
             history::Output::ToggleAllBranches => {
                 let Some(tab) = self.active_tab_mut() else {
                     return Task::none();
@@ -1512,6 +1517,16 @@ impl App {
                 lines.push(format!(
                     "{} switches between the command log and this tab’s shell",
                     crate::platform::keys::TERMINAL
+                ));
+                lines.push(
+                    "terminal: ⌘⇧T another shell · ⌘⇧↑/↓ previous/next shell · × closes a shell · exit removes it"
+                        .into(),
+                );
+                use crate::platform::keys::{
+                    TERMINAL_CLEAR, TERMINAL_COPY, TERMINAL_MOVEMENT, TERMINAL_PASTE,
+                };
+                lines.push(format!(
+                    "in a shell: {TERMINAL_COPY} copy · {TERMINAL_PASTE} paste · {TERMINAL_CLEAR} clear · ⇧Enter new line · {TERMINAL_MOVEMENT} · right-click menu"
                 ));
                 lines.push("refs: ⌘-click marks branches · ⇧-click or ⇧↑/↓ selects a range · . then d reviews deletion".into());
                 lines.push(
