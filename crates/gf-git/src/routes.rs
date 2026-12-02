@@ -10,8 +10,8 @@
 
 use std::path::{Path, PathBuf};
 
-use gf_core::Result;
 use gf_core::model::{Branch, Commit, FileDiff, Oid, Remote, StashEntry, StatusReport, Tag};
+use gf_core::{IoResultExt, Result};
 
 use crate::Repository;
 use crate::backend::*;
@@ -178,7 +178,7 @@ impl Repository {
         }
         out.push_str(pattern);
         out.push('\n');
-        std::fs::write(&file, out)?;
+        std::fs::write(&file, out).at(&file)?;
         Ok(())
     }
     /// Find commits by literal message or hash prefix within a plain history.

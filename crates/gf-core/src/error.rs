@@ -1,4 +1,4 @@
-use std::path::PathBuf;
+use std::path::{Path, PathBuf};
 use std::sync::Arc;
 
 /// Result alias used across gf crates.
@@ -13,6 +13,14 @@ pub type Result<T, E = GfError> = std::result::Result<T, E>;
 pub enum GfError {
     #[error("I/O error: {0}")]
     Io(#[source] Arc<std::io::Error>),
+
+    /// A file operation failed on `path` (see [`IoResultExt::at`]). The
+    /// message carries the OS error; it rarely has a cause of its own.
+    #[error("{}: {error}", path.display())]
+    IoAt {
+        path: PathBuf,
+        error: Arc<std::io::Error>,
+    },
 
     #[error("`{}` failed with exit code {exit_code:?}: {stderr}", argv.join(" "))]
     GitCommand {
@@ -91,6 +99,21 @@ impl From<std::io::Error> for GfError {
     }
 }
 
+/// Names the file an I/O error is about: `fs::write(&p, b).at(&p)?` fails
+/// with `<path>: <why>` instead of a bare `Permission denied`.
+pub trait IoResultExt<T> {
+    fn at(self, path: impl AsRef<Path>) -> Result<T>;
+}
+
+impl<T> IoResultExt<T> for std::io::Result<T> {
+    fn at(self, path: impl AsRef<Path>) -> Result<T> {
+        self.map_err(|error| GfError::IoAt {
+            path: path.as_ref().to_path_buf(),
+            error: Arc::new(error),
+        })
+    }
+}
+
 impl GfError {
     pub fn parse(what: &'static str, detail: impl Into<String>) -> Self {
         Self::Parse {
@@ -102,6 +125,17 @@ impl GfError {
 
 #[cfg(test)]
 mod tests {
+    #[test]
+    fn a_file_error_names_the_file() {
+        let path = std::env::temp_dir().join("gf-no-such-dir/settings.toml");
+        let e = std::fs::read(&path).at(&path).expect_err("missing file");
+        let text = e.to_string();
+        assert!(text.starts_with(&format!("{}: ", path.display())), "{text}");
+        assert!(
+            matches!(&e, GfError::IoAt { error, .. } if error.kind() == std::io::ErrorKind::NotFound)
+        );
+    }
+
     use std::error::Error;
 
     use super::*;

@@ -342,6 +342,7 @@ gf는 성능이 가장 중요합니다. 새 코드는 아래 규칙을 지킵니
 - 모듈 맨 위에 `//!` 문서 주석으로 목적을 적습니다. 공개 항목에는 `///`로 "왜"를 적습니다.
 - `unwrap()`은 테스트 외에 쓰지 않습니다(workspace lint). 실패 가능한 곳은 `?` 또는 `expect("이유")`를 씁니다.
 - 오류의 종류로 분기할 때는 문구가 아니라 `GfError` 변형으로 판단합니다(예: `matches!(e, GfError::Cancelled)`). `GfError`는 `Clone`이므로 `Message`에 `Result<_, GfError>`로 그대로 실을 수 있습니다. `to_string()`은 화면에 보여 줄 때만 합니다.
+- 파일 I/O 오류에는 경로를 붙입니다: `std::fs::write(&p, b).at(&p)?`(`gf_core::IoResultExt`). 경로 없는 `?`는 `Permission denied`만 남아 어느 파일인지 알 수 없습니다.
 - 한 줄 최대 100자(`rustfmt.toml`)입니다.
 - 파일이 커지면(약 800줄 이상) 역할별 하위 모듈로 나눕니다. 예: `app/`가 `outputs.rs`, `advanced.rs`, `focus.rs`로 나뉘어 있습니다.
 

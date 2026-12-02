@@ -6,7 +6,7 @@
 use std::collections::BTreeMap;
 use std::path::{Path, PathBuf};
 
-use gf_core::{GfError, Result};
+use gf_core::{GfError, IoResultExt, Result};
 use gf_hosting::Account;
 use serde::{Deserialize, Serialize};
 
@@ -223,11 +223,11 @@ impl Settings {
         let text = toml::to_string_pretty(self)
             .map_err(|e| GfError::Other(format!("serializing settings: {e}")))?;
         if let Some(dir) = path.parent() {
-            std::fs::create_dir_all(dir)?;
+            std::fs::create_dir_all(dir).at(dir)?;
         }
         let tmp = path.with_extension("toml.tmp");
-        std::fs::write(&tmp, text)?;
-        std::fs::rename(&tmp, path)?;
+        std::fs::write(&tmp, text).at(&tmp)?;
+        std::fs::rename(&tmp, path).at(path)?;
         Ok(())
     }
 

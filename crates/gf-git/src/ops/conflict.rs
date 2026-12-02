@@ -4,7 +4,7 @@
 use std::io::Write;
 use std::path::{Component, Path, PathBuf};
 
-use gf_core::{GfError, Result};
+use gf_core::{GfError, IoResultExt, Result};
 
 use crate::backend::{CliBackend, ConflictOps, DiffOps, IndexOps};
 use crate::cli::RunOptions;
@@ -309,7 +309,7 @@ fn stage_blobs(index: &[u8]) -> Result<[Option<(&str, &str)>; 3]> {
 }
 
 fn write_result(full: &Path, expected: &[u8], result: &[u8]) -> Result<()> {
-    let meta = std::fs::symlink_metadata(full)?;
+    let meta = std::fs::symlink_metadata(full).at(full)?;
     let parent = full
         .parent()
         .ok_or(GfError::Unsupported("file has no parent"))?;
@@ -323,9 +323,12 @@ fn write_result(full: &Path, expected: &[u8], result: &[u8]) -> Result<()> {
     temp.as_file().set_permissions(meta.permissions())?;
     let mut current = Vec::new();
     use std::io::Read;
-    std::fs::File::open(full)?
-        .take(FILE_PREVIEW_LIMIT as u64 + 1)
-        .read_to_end(&mut current)?;
+    std::fs::File::open(full)
+        .and_then(|f| {
+            f.take(FILE_PREVIEW_LIMIT as u64 + 1)
+                .read_to_end(&mut current)
+        })
+        .at(full)?;
     if current != expected {
         return Err(GfError::Other(
             "conflict changed on disk; reopen it before saving".into(),
