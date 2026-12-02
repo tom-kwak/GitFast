@@ -267,6 +267,35 @@ async fn letting_go_of_control_switches_to_the_highlighted_tab() {
 }
 
 #[tokio::test]
+async fn the_checkout_confirmation_cancels_the_tab_switcher() {
+    let (mut ui, _) = two_tabs().await;
+    let _ = ui
+        .send(Message::Sidebar(sidebar::Message::Select(
+            sidebar::Selection::Ref("refs/heads/feature".into()),
+        )))
+        .await;
+    let measure = ui.app.update(Message::Sidebar(sidebar::Message::Act(
+        sidebar::Action::Checkout,
+    )));
+    assert!(ui.app.checkout_pending());
+
+    let _ = ui.send(Message::Modifiers(keyboard::Modifiers::CTRL)).await;
+    chord(&mut ui, Shortcut::CycleTab { back: false }).await;
+    assert!(ui.app.switcher.is_some());
+    let _ = ui.finish(measure).await;
+    assert!(ui.shows("stash & switch"));
+
+    let _ = ui
+        .send(Message::Modifiers(keyboard::Modifiers::empty()))
+        .await;
+    assert_eq!(ui.app.active, 0);
+    assert!(ui.app.switcher.is_none());
+    assert!(ui.shows("stash & switch"));
+    chord(&mut ui, Shortcut::Escape).await;
+    assert!(ui.app.dialog.is_none());
+}
+
+#[tokio::test]
 async fn the_switcher_with_a_single_tab_only_says_so() {
     let mut ui = Ui::open().await;
     let _ = ui.send(Message::Modifiers(keyboard::Modifiers::CTRL)).await;
@@ -491,6 +520,26 @@ async fn arrows_in_the_settings_pick_a_section_and_a_theme_and_escape_closes_the
 }
 
 // ---------------------------------------------------------- dialogs
+
+#[tokio::test]
+async fn a_settings_dialog_takes_keys_until_it_closes() {
+    use crate::features::settings_view::Section;
+    let mut ui = Ui::welcome().await;
+    chord(&mut ui, Shortcut::Settings).await;
+    let _ = ui
+        .send(Message::Settings(settings_view::Message::AddAccount))
+        .await;
+    assert!(ui.shows("Log in to a Git server"));
+
+    press(&mut ui, Key::Down).await;
+    assert_eq!(ui.app.settings_page.section, Section::Accounts);
+
+    chord(&mut ui, Shortcut::Escape).await;
+    assert!(ui.app.dialog.is_none());
+    assert!(ui.app.settings_open);
+    press(&mut ui, Key::Down).await;
+    assert_eq!(ui.app.settings_page.section, Section::Appearance);
+}
 
 #[tokio::test]
 async fn enter_confirms_a_dialog_and_escape_cancels_it() {

@@ -47,19 +47,6 @@ pub const FILTER_ID: &str = "gf-repo-picker-filter";
 /// Characters of a path shown on one line (the end is kept).
 const PATH_COLS: usize = 64;
 
-/// Keeps one line: `~/a/b/c/repo` → `…/c/repo`, cut at a `/` when it can.
-pub(crate) fn elide_path(path: &str, max: usize) -> String {
-    let n = path.chars().count();
-    if n <= max {
-        return path.to_owned();
-    }
-    let tail: String = path.chars().skip(n - (max - 1)).collect();
-    match tail.find(crate::platform::is_path_sep) {
-        Some(i) if i + 1 < tail.len() => format!("…{}", &tail[i..]),
-        _ => format!("…{tail}"),
-    }
-}
-
 /// A remembered repository, read once when the window opens.
 #[derive(Debug, Clone)]
 pub struct Entry {
@@ -756,7 +743,8 @@ impl Feature for State {
         // Nearly the whole window, so many repositories fit; shaking moves
         // it sideways by changing the side margins.
         let dx = self.shake.map_or(0.0, |s| shake_offset(s.elapsed()));
-        container(window)
+        // Clicks in the margins should reach the dimmed backdrop.
+        container(iced::widget::opaque(window))
             .padding(Padding {
                 top: 32.0,
                 bottom: 32.0,
@@ -795,7 +783,7 @@ impl State {
             None => dim(t, ""),
         };
         let path_col = |p: &Path| {
-            dim(t, elide_path(&format::tilde(p), PATH_COLS))
+            dim(t, format::truncate_front(&format::tilde(p), PATH_COLS))
                 .width(Length::Fill)
                 .wrapping(iced::widget::text::Wrapping::None)
         };
@@ -806,7 +794,7 @@ impl State {
                     pointer,
                     colored(t, "clone repository", t.accent()).width(Length::Fixed(t.cols(28))),
                     mono(t, format::truncate(&name, 20)).width(Length::Fixed(t.cols(21))),
-                    dim(t, elide_path(url, PATH_COLS))
+                    dim(t, format::truncate_front(url, PATH_COLS))
                         .width(Length::Fill)
                         .wrapping(iced::widget::text::Wrapping::None),
                     key,
@@ -1156,15 +1144,6 @@ mod tests {
         s.forgotten(Path::new("/old/gone"));
         assert_eq!(s.selected, 1);
         assert_eq!(names(&s), ["gf", "github-desktop"]);
-    }
-
-    #[test]
-    fn long_paths_keep_their_end_on_one_line() {
-        assert_eq!(elide_path("~/src/gf", 40), "~/src/gf");
-        let long = "~/claudework/github-desktop-ai/app/static/common/gitignore";
-        let short = elide_path(long, 30);
-        assert_eq!(short, "…/app/static/common/gitignore");
-        assert!(short.chars().count() <= 30);
     }
 
     #[test]

@@ -91,6 +91,14 @@ impl Tokens {
         self.dim
     }
 
+    /// Dim the window behind a modal so the active dialog stands out.
+    pub fn modal_shade(&self) -> Color {
+        Color {
+            a: 0.55,
+            ..Color::BLACK
+        }
+    }
+
     /// Background and foreground for regular and current file search matches.
     pub fn find_match(&self, active: bool) -> (Color, Color) {
         if active {

@@ -292,6 +292,15 @@ mod tests {
     }
 
     #[test]
+    fn long_paths_keep_their_end_on_one_line() {
+        assert_eq!(truncate_front("~/src/gf", 40), "~/src/gf");
+        let long = "~/claudework/github-desktop-ai/app/static/common/gitignore";
+        let short = truncate_front(long, 30);
+        assert_eq!(short, "…/app/static/common/gitignore");
+        assert!(short.chars().count() <= 30);
+    }
+
+    #[test]
     fn truncates_and_expands() {
         assert_eq!(truncate("abcdef", 4), "abc…");
         assert_eq!(truncate("abc", 4), "abc");

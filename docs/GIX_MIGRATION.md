@@ -86,7 +86,7 @@ gf-git/src/
 | | stash_paths, restore, pin_saved_files, published_leaving | CLI | 쓰기, 또는 자주 불리지 않음 |
 | BisectOps / LfsOps | 전부 | CLI | 미구현 |
 | MaintenanceOps | commit-graph 작성(없을 때만) | CLI | 저장소 파일을 쓰는 작업이라 git이 만든 것과 같아야 함 |
-| (Repository::run) | 프롬프트의 임의 git 명령 | CLI | "모든 git 명령" 경로 |
+| `GitRunner::run` | 프롬프트의 임의 git 명령 | CLI | `app/prompt_commands.rs`에서 직접 실행합니다. 로그인 후 다시 실행할 때는 처음 요청의 작업 디렉터리를 사용합니다. |
 | (ops::identity) | 커밋할 이름·이메일 확인(`-c user.useConfigOnly=true var GIT_AUTHOR_IDENT`/`GIT_COMMITTER_IDENT`, `config --get user.name`/`user.email`), 전역 설정(`config --global user.name`/`user.email`) | CLI | 저장소에서 실행. `useConfigOnly`로 git이 로그인 이름·호스트로 추측하지 못하게 해, 설정이나 `GIT_AUTHOR_*`·`GIT_COMMITTER_*` 환경 변수가 있을 때만 알려진 것으로 봄. 전역 설정은 저장소 밖에서 실행 |
 | (ops::credential) | 로그인 저장·삭제(`credential approve`/`reject`), 저장 토큰 조회(`credential fill`, 프롬프트 없이), 후보·저장 토큰으로 읽기 접근 시도(`ls-remote --heads`, 일회용 helper), helper 확인·설정(`config --get-urlmatch`/`--global credential.helper`) | CLI | 저장소 없이 실행. 계정 상태 확인은 일회용 helper의 인증 승인 여부를 보고, 사용자의 credential helper에 있는 토큰은 그대로 둠 |
 

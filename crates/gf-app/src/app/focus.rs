@@ -13,16 +13,30 @@
 use iced::widget::{container, mouse_area, operation};
 use iced::{Border, Element, Task};
 
-use super::{App, Message, Shortcut};
+use super::{App, Message, Shortcut, dialogs::Purpose};
 use crate::features::context_menu;
 use crate::features::diff_view::Role;
 use crate::features::history::{self, search};
 use crate::features::prompt::PROMPT_ID;
 use crate::features::sidebar::REFS_FILTER_ID;
-use crate::features::{repo_picker, tab_list};
+use crate::features::{
+    code_view, conflict_view, dialog::Dialog, rebase_editor, repo_picker, tab_list,
+};
 use crate::nav::{Key, Moved, Nav, Pane};
+use crate::repo_tab::RepoTab;
 use crate::theme::Tokens;
 use crate::widgets::pointer::Field;
+
+/// The frontmost window below the menu layer.
+pub(super) enum Modal<'a> {
+    Dialog(&'a Dialog<Purpose>),
+    Code(&'a code_view::State),
+    Settings,
+    Picker(&'a repo_picker::State),
+    Switcher(usize),
+    Rebase(&'a rebase_editor::State),
+    Conflict(&'a RepoTab, &'a conflict_view::State),
+}
 
 /// One key press, as each possible receiver reads it.
 #[derive(Debug, Clone)]
@@ -49,12 +63,39 @@ fn prompt_only(s: Shortcut) -> bool {
 }
 
 impl App {
+    /// A confirmation sits above the window that asked for it.
+    pub(super) fn modal(&self) -> Option<Modal<'_>> {
+        if let Some(dialog) = &self.dialog {
+            Some(Modal::Dialog(dialog))
+        } else if let Some(code) = &self.code_dialog {
+            Some(Modal::Code(code))
+        } else if self.settings_open {
+            Some(Modal::Settings)
+        } else if let Some(picker) = &self.picker {
+            Some(Modal::Picker(picker))
+        } else if let Some(selected) = self.switcher {
+            Some(Modal::Switcher(selected))
+        } else if let Some(rebase) = self.rebase_editor() {
+            Some(Modal::Rebase(rebase))
+        } else {
+            self.active_conflict()
+                .map(|(tab, conflict)| Modal::Conflict(tab, conflict))
+        }
+    }
+
+    fn active_conflict(&self) -> Option<(&RepoTab, &conflict_view::State)> {
+        let tab = self
+            .active_tab()
+            .filter(|tab| tab.code_view == Role::Local)?;
+        Some((tab, tab.conflict.as_ref()?))
+    }
+
     /// Panels on screen, left to right.
     pub(super) fn panes(&self) -> Vec<Pane> {
         let Some(tab) = self.active_tab() else {
             return Vec::new();
         };
-        if tab.code_view == Role::Local && tab.conflict.is_some() {
+        if self.active_conflict().is_some() {
             return vec![Pane::Diff];
         }
         let mut panes = Vec::new();
@@ -101,6 +142,14 @@ impl App {
         self.terminal_focused = false;
     }
 
+    /// Shell input is available only when the window covering it has closed.
+    pub(super) fn terminal_accepts_input(&self) -> bool {
+        self.modal().is_none()
+            && self.menu.is_none()
+            && self.tab_list.is_none()
+            && self.undo_list.is_none()
+    }
+
     /// The shell has the keyboard: it was clicked (or opened) last, is on
     /// screen and nothing covers it.
     pub(super) fn terminal_has_focus(&self) -> bool {
@@ -118,11 +167,10 @@ impl App {
     /// After a dialog, menu or command: back to the prompt only if the user
     /// was typing there (or there is nothing else to focus).
     pub(super) fn restore_focus(&self) -> Task<Message> {
-        if self.settings_open || self.code_dialog.is_some() || self.dialog.is_some() {
-            return Task::none();
-        }
-        if self.picker.is_some() {
-            return operation::focus(repo_picker::FILTER_ID);
+        match self.modal() {
+            Some(Modal::Settings | Modal::Code(_) | Modal::Dialog(_)) => return Task::none(),
+            Some(Modal::Picker(_)) => return operation::focus(repo_picker::FILTER_ID),
+            _ => {}
         }
         if self.terminal_has_focus()
             && let Some(tab) = self.active_tab()
@@ -185,9 +233,8 @@ impl App {
                 None => run(self, k.shortcut),
             };
         }
-        if self.dialog.is_none()
-            && let Some(viewer) = &self.code_dialog
-        {
+        let modal = self.modal();
+        if let Some(Modal::Code(viewer)) = modal {
             use crate::features::code_view::Message as Code;
             let action = match k.shortcut {
                 Some(Shortcut::FindInFile) => Some(Code::FindOpen),
@@ -222,7 +269,7 @@ impl App {
                     .map(Message::CodeDialog)
             });
         }
-        if self.settings_open && self.dialog.is_none() {
+        if matches!(modal, Some(Modal::Settings)) {
             let section = self.settings_page.section;
             return match k.nav.map(|nav| nav.key) {
                 Some(Key::Up) => self.show_settings_section(section.step(true)),
@@ -236,11 +283,7 @@ impl App {
                 _ => run(self, k.shortcut),
             };
         }
-        if k.shortcut == Some(Shortcut::Settings)
-            && !self
-                .active_tab()
-                .is_some_and(|tab| tab.code_view == Role::Local && tab.conflict.is_some())
-        {
+        if k.shortcut == Some(Shortcut::Settings) && self.active_conflict().is_none() {
             return self.on_shortcut(Shortcut::Settings);
         }
         if self.switcher.is_some() {
@@ -288,11 +331,7 @@ impl App {
             return run(self, k.shortcut.filter(|s| !text_edit(*s)));
         }
         let field = self.pointer.field_at_key();
-        if let Some(conflict) = self
-            .active_tab()
-            .filter(|tab| tab.code_view == Role::Local)
-            .and_then(|tab| tab.conflict.as_ref())
-        {
+        if let Some((tab, conflict)) = self.active_conflict() {
             use crate::features::conflict_view::Message as Conflict;
             if k.shortcut == Some(Shortcut::Escape) {
                 let action = if conflict.editing() {
@@ -305,9 +344,8 @@ impl App {
             // ⏎ goes on with the operation once every conflict is staged.
             if k.shortcut == Some(Shortcut::Enter)
                 && conflict.is_resolved()
-                && self.active_tab().is_some_and(|tab| {
-                    tab.conflict_files.is_empty() && Self::finish_label(tab).is_some()
-                })
+                && tab.conflict_files.is_empty()
+                && Self::finish_label(tab).is_some()
             {
                 return self.on_conflict_message(Conflict::Continue);
             }

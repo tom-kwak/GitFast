@@ -2,6 +2,8 @@
 //! file watcher, and per-repository feature state (selection, collapsed
 //! sections, commit draft...), so switching tabs preserves everything.
 
+mod refresh;
+
 use std::sync::Arc;
 
 use std::collections::{HashMap, HashSet};
@@ -17,6 +19,8 @@ use gf_watch::RepoWatcher;
 use crate::badges::Badges;
 use crate::features::{changes, commit_box, diff_view, history, sidebar, worktrees};
 use crate::paged::Paged;
+
+use refresh::Refresh;
 
 /// Commits per history page: the list starts with this many and loads
 /// another page each time it is scrolled to the end.
@@ -884,22 +888,7 @@ pub struct RepoTab {
     pub terminal: crate::features::terminal::State,
     pub repo: Repository,
     pub snapshot: Option<Arc<Snapshot>>,
-    pub loading: bool,
-    /// The user asked for a refresh (⌘R): say so when it is done, as a
-    /// refresh that finds nothing new changes nothing on screen.
-    pub refresh_asked: bool,
-    /// Parts asked for and not read yet: while a refresh runs, or while
-    /// the tab is in the background (see [`RepoTab::load_due`]).
-    pub queued: Parts,
-    /// Another tree of the repository changed the refs or the worktrees
-    /// they all share: read the refs when the tab is next shown. Nothing on
-    /// a background tab shows them (its label is its own HEAD), so this
-    /// waits, unlike [`Self::queued`] refs.
-    pub shared_refs_stale: bool,
-    /// Files changed for the queued parts.
-    pub touched: Touched,
-    /// Files changed for the refresh that is running.
-    pub loading_touched: Touched,
+    pub(crate) refresh: Refresh,
     pub error: Option<String>,
     /// Show every branch in the history graph instead of HEAD only.
     pub all_branches: bool,
@@ -958,13 +947,7 @@ impl RepoTab {
         Self {
             repo,
             snapshot: None,
-            loading: false,
-            refresh_asked: false,
-            // Read by `App::load_due` once the tab's turn comes.
-            queued: Parts::RELOAD,
-            shared_refs_stale: false,
-            touched: Touched::all(),
-            loading_touched: Touched::default(),
+            refresh: Refresh::new(),
             error: None,
             all_branches: true,
             terminal: Default::default(),
@@ -996,17 +979,6 @@ impl RepoTab {
             identity: None,
             stage_update: None,
         }
-    }
-
-    /// Whether the queued parts should be read now. Only one refresh runs
-    /// per tab. The shown tab reads everything at once; a background tab
-    /// reads ref and config changes right away (its tab label shows the
-    /// branch) but leaves file and index changes, the frequent ones (every
-    /// save, every build), until it is shown again.
-    pub fn load_due(&self, active: bool) -> bool {
-        !self.loading
-            && !self.queued.is_empty()
-            && (active || self.queued.refs || self.queued.config)
     }
 
     pub fn name(&self) -> String {
@@ -1176,35 +1148,6 @@ mod tests {
             .map(|i| p(&i.to_string()))
             .collect();
         assert_eq!(Touched::paths(&many), Touched::all(), "capped");
-    }
-
-    #[tokio::test]
-    async fn background_tabs_wait_for_file_changes_but_not_for_refs() {
-        let repo = gf_test_support::TestRepo::new();
-        repo.write("a.txt", "a\n");
-        repo.commit_all("init");
-        let runner = gf_git::GitRunner::new()
-            .with_cleared_env()
-            .with_env(repo.env());
-        let r = Repository::open(repo.path(), runner).await.expect("open");
-        let mut tab = RepoTab::new(r, None);
-        assert!(
-            tab.load_due(false),
-            "a new tab loads, also in the background"
-        );
-        tab.queued = Parts::default();
-        tab.snapshot = Some(Arc::default());
-
-        tab.queued = Parts::STATUS;
-        assert!(tab.load_due(true), "shown: at once");
-        assert!(!tab.load_due(false), "background: a saved file waits");
-        tab.queued |= Parts {
-            refs: true,
-            ..Parts::default()
-        };
-        assert!(tab.load_due(false), "background: a moved branch does not");
-        tab.loading = true;
-        assert!(!tab.load_due(true), "one load at a time");
     }
 
     #[test]

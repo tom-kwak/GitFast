@@ -17,6 +17,21 @@ use crate::platform::keys;
 const REDRAW_PAUSE: Duration = Duration::from_millis(100);
 
 impl App {
+    /// Opens or reuses a shell and gives it keyboard focus.
+    pub(super) fn open_terminal(&mut self) -> Task<Message> {
+        let Some(tab) = self.tabs.get_mut(self.active) else {
+            return Task::none();
+        };
+        self.typing = false;
+        self.terminal_focused = true;
+        tab.terminal.open(&terminal::Launch {
+            directory: tab.repo.cwd(),
+            tokens: &self.tokens,
+            scrollback: self.settings.terminal.scrollback_lines(),
+            option_as_meta: self.settings.terminal.option_as_meta,
+        })
+    }
+
     pub(super) fn on_terminal_card(&mut self, m: terminal::Message) -> Task<Message> {
         let Some(tab) = self.tabs.get_mut(self.active) else {
             self.flash(NoteKind::Info, "open a repository to start its terminal");

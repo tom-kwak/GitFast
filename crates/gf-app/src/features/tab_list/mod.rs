@@ -17,7 +17,6 @@
 use iced::widget::{Column, Row, button, container, mouse_area, row, stack, text_input};
 use iced::{Color, Element, Length, Padding, mouse};
 
-use crate::features::repo_picker::elide_path;
 use crate::repo_tab::RepoTab;
 use crate::theme::{Tokens, style};
 use crate::widgets::fuzzy::{self, fuzzy};
@@ -272,9 +271,12 @@ impl State {
             )
             .width(Length::Fixed(t.cols(23)))
             .wrapping(iced::widget::text::Wrapping::None),
-            dim(t, elide_path(&format::tilde(tab.repo.cwd()), 34))
-                .width(Length::Fill)
-                .wrapping(iced::widget::text::Wrapping::None),
+            dim(
+                t,
+                format::truncate_front(&format::tilde(tab.repo.cwd()), 34)
+            )
+            .width(Length::Fill)
+            .wrapping(iced::widget::text::Wrapping::None),
         ]
         .spacing(6)
         .align_y(iced::Alignment::Center);
