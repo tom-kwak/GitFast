@@ -27,7 +27,7 @@
 
 use std::path::{Path, PathBuf};
 
-use gf_core::{GfError, Result};
+use gf_core::{GfError, IoResultExt, Result};
 use serde::{Deserialize, Serialize};
 
 use crate::backend::{CliBackend, UndoOps};
@@ -88,7 +88,8 @@ impl Scope {
                     if abs.join(".git").exists() && !rel.as_os_str().is_empty() {
                         continue;
                     }
-                    let mut children: Vec<PathBuf> = std::fs::read_dir(&abs)?
+                    let mut children: Vec<PathBuf> = std::fs::read_dir(&abs)
+                        .at(&abs)?
                         .filter_map(|e| e.ok())
                         .map(|e| rel.join(e.file_name()))
                         .collect();
@@ -347,7 +348,7 @@ impl CliBackend {
                 Ok(m) if m.file_type().is_symlink() => {
                     out.push((
                         rel.clone(),
-                        Some(FileContent::Symlink(std::fs::read_link(&abs)?)),
+                        Some(FileContent::Symlink(std::fs::read_link(&abs).at(&abs)?)),
                     ));
                 }
                 Ok(m) if m.is_file() && needs_own_hash(rel) => {
@@ -776,7 +777,7 @@ impl CliBackend {
             match content {
                 None => {
                     if std::fs::symlink_metadata(&abs).is_ok_and(|m| !m.is_dir()) {
-                        std::fs::remove_file(&abs)?;
+                        std::fs::remove_file(&abs).at(&abs)?;
                         remove_empty_parents(self.cwd(), &abs);
                     }
                 }
@@ -786,7 +787,7 @@ impl CliBackend {
                 }
                 Some(FileContent::Symlink(target)) => {
                     if let Some(dir) = abs.parent() {
-                        std::fs::create_dir_all(dir)?;
+                        std::fs::create_dir_all(dir).at(dir)?;
                     }
                     let _ = std::fs::remove_file(&abs);
                     symlink(target, &abs)?;
@@ -1000,19 +1001,19 @@ pub(crate) fn executable(_: &std::fs::Metadata) -> bool {
 
 fn write_file(abs: &Path, bytes: &[u8], exec: bool) -> Result<()> {
     if let Some(dir) = abs.parent() {
-        std::fs::create_dir_all(dir)?;
+        std::fs::create_dir_all(dir).at(dir)?;
     }
     if std::fs::symlink_metadata(abs).is_ok_and(|m| m.file_type().is_symlink()) {
-        std::fs::remove_file(abs)?;
+        std::fs::remove_file(abs).at(abs)?;
     }
-    std::fs::write(abs, bytes)?;
+    std::fs::write(abs, bytes).at(abs)?;
     #[cfg(unix)]
     {
         use std::os::unix::fs::PermissionsExt;
-        let mut perm = std::fs::metadata(abs)?.permissions();
+        let mut perm = std::fs::metadata(abs).at(abs)?.permissions();
         let mode = perm.mode();
         perm.set_mode(if exec { mode | 0o111 } else { mode & !0o111 });
-        std::fs::set_permissions(abs, perm)?;
+        std::fs::set_permissions(abs, perm).at(abs)?;
     }
     #[cfg(not(unix))]
     let _ = exec;
@@ -1021,7 +1022,7 @@ fn write_file(abs: &Path, bytes: &[u8], exec: bool) -> Result<()> {
 
 #[cfg(unix)]
 fn symlink(target: &Path, at: &Path) -> Result<()> {
-    std::os::unix::fs::symlink(target, at)?;
+    std::os::unix::fs::symlink(target, at).at(at)?;
     Ok(())
 }
 

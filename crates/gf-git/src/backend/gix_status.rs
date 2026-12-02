@@ -26,7 +26,7 @@ use gix::index::entry::Mode as EntryMode;
 use gix::status::index_worktree::Item as WorktreeItem;
 use gix::status::plumbing::index_as_worktree::{Change, Conflict, EntryStatus};
 
-use super::gix_backend::{err, head_id, oid, text, unsupported, upstream};
+use super::gix_backend::{err, fail, head_id, oid, text, unsupported, upstream};
 use super::{DiffOps, GixBackend, StatusOps};
 use crate::cli::parse::bytes_to_path;
 use crate::cli::parse::numstat::LineCounts;
@@ -263,7 +263,7 @@ type Side<'a> = Option<(ObjectId, EntryMode, &'a BStr)>;
 fn kind(mode: EntryMode) -> Result<gix::object::tree::EntryKind> {
     mode.to_tree_entry_mode()
         .map(|m| m.kind())
-        .ok_or_else(|| err("unknown entry mode"))
+        .ok_or_else(|| fail("unknown entry mode"))
 }
 
 /// Lines added/removed between `old` and `new` like `git diff --numstat`;
@@ -274,7 +274,7 @@ fn line_counts(
     old: Side<'_>,
     new: Side<'_>,
 ) -> Result<Option<LineCounts>> {
-    let (_, any_mode, any_path) = old.or(new).ok_or_else(|| err("nothing to compare"))?;
+    let (_, any_mode, any_path) = old.or(new).ok_or_else(|| fail("nothing to compare"))?;
     // A gitlink diffs as one `Subproject commit <id>` line per side.
     let gitlink = |side: Side<'_>| side.is_some_and(|(_, m, _)| m == EntryMode::COMMIT);
     if gitlink(old) || gitlink(new) {
@@ -295,9 +295,9 @@ fn line_counts(
         let (id, mode, p) = side.unwrap_or((null, any_mode, any_path));
         cache
             .set_resource(id, kind(mode)?, p, which, &repo.objects)
-            .map_err(err)?;
+            .map_err(|e| err(e.into_error()))?;
     }
-    let outcome = cache.prepare_diff().map_err(err)?;
+    let outcome = cache.prepare_diff().map_err(|e| err(e.into_error()))?;
     let counts = match outcome.operation {
         Operation::SourceOrDestinationIsBinary => None,
         Operation::ExternalCommand { .. } => return unsupported("external diff driver"),
@@ -427,7 +427,7 @@ fn numstat(repo: &gix::Repository, staged: bool) -> Result<HashMap<PathBuf, Opti
     } else {
         let workdir = repo
             .workdir()
-            .ok_or_else(|| err("bare repository"))?
+            .ok_or_else(|| fail("bare repository"))?
             .to_path_buf();
         let mut cache = repo
             .diff_resource_cache(

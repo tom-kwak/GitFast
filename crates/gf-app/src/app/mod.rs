@@ -296,7 +296,7 @@ pub enum Message {
         repo: RepoId,
         label: String,
         kind: OpKind,
-        result: Result<(), String>,
+        result: Result<(), gf_core::GfError>,
         /// What it changed, to undo it.
         step: Option<Box<crate::undo::Step>>,
     },

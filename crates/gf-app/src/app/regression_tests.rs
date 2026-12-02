@@ -711,3 +711,39 @@ async fn compare_works_from_the_branch_menu_and_lists_the_changed_files() {
     // `feature` added feature.txt, so against `main` it is a deletion.
     assert!(ui.shows("feature.txt"), "the changed file is listed");
 }
+
+/// A finished fetch, as the background task reports it.
+async fn fetch_done(ui: &mut Ui, result: Result<(), gf_core::GfError>) {
+    let repo = ui.app.tabs[0].repo.id();
+    let _ = ui
+        .send(Message::OpDone {
+            repo,
+            label: "fetch".into(),
+            kind: OpKind::Fetch,
+            result,
+            step: None,
+        })
+        .await;
+}
+
+#[tokio::test]
+async fn a_cancelled_operation_says_so_and_asks_nothing() {
+    let mut ui = Ui::open_with(clean).await;
+    fetch_done(&mut ui, Err(gf_core::GfError::Cancelled)).await;
+    assert!(ui.app.dialog.is_none(), "{:?}", ui.app.dialog);
+    assert!(ui.flash().contains("fetch cancelled"), "{}", ui.flash());
+}
+
+#[tokio::test]
+async fn a_failure_that_only_mentions_cancelling_is_reported_as_a_failure() {
+    let mut ui = Ui::open_with(clean).await;
+    // A hook's own words: git failed, nobody cancelled anything.
+    let error = gf_core::GfError::GitCommand {
+        argv: vec!["fetch".into()],
+        exit_code: Some(1),
+        stderr: "pre-fetch hook: operation cancelled by policy".into(),
+    };
+    fetch_done(&mut ui, Err(error)).await;
+    assert!(!ui.flash().contains("fetch cancelled"), "{}", ui.flash());
+    assert!(ui.app.dialog.is_some(), "the failure is reported");
+}

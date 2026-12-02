@@ -25,7 +25,7 @@ use gix::bstr::{BString, ByteSlice};
 use gix::remote::Direction;
 use gix::remote::fetch::refs::update::Mode;
 
-use super::gix_backend::{err, text, unsupported};
+use super::gix_backend::{err, fail, text, unsupported};
 use super::{GixBackend, SyncOps};
 use crate::cli::{Progress, RunOptions};
 use crate::ops::sync::{PullMode, PushOptions};
@@ -223,7 +223,7 @@ fn fetch(
                 Mode::FastForward | Mode::Forced => updated += 1,
                 Mode::NoChangeNeeded | Mode::ImplicitTagNotSentByRemote => {}
                 _ => {
-                    return Err(err(format!(
+                    return Err(fail(format!(
                         "{name}: a ref could not be updated: {:?}",
                         update.mode
                     )));

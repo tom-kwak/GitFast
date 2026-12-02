@@ -6497,9 +6497,12 @@ async fn a_push_the_server_refuses_asks_for_a_login_and_pushes_again_with_it() {
                 offer_force: true,
                 tags: None,
             },
-            result: Err("`git push` failed with exit code Some(128): \
-                 fatal: Authentication failed for 'https://git.example.com/team/app.git/'"
-                .into()),
+            result: Err(gf_core::GfError::GitCommand {
+                argv: vec!["git".into(), "push".into()],
+                exit_code: Some(128),
+                stderr: "fatal: Authentication failed for 'https://git.example.com/team/app.git/'"
+                    .into(),
+            }),
             step: None,
         })
         .await;
@@ -6611,7 +6614,9 @@ async fn a_refused_login_again_offers_the_saved_user_name() {
             repo: id,
             label: "fetch all remotes".into(),
             kind: OpKind::Fetch,
-            result: Err("fatal: Authentication failed for 'https://github.com/a/b.git/'".into()),
+            result: Err(gf_core::GfError::Other(
+                "fatal: Authentication failed for 'https://github.com/a/b.git/'".into(),
+            )),
             step: None,
         })
         .await;
@@ -6630,7 +6635,9 @@ async fn an_ssh_key_refusal_still_gets_the_failure_report() {
             repo: id,
             label: "fetch all remotes".into(),
             kind: OpKind::Fetch,
-            result: Err("git@github.com: Permission denied (publickey).".into()),
+            result: Err(gf_core::GfError::Other(
+                "git@github.com: Permission denied (publickey).".into(),
+            )),
             step: None,
         })
         .await;
@@ -6798,7 +6805,9 @@ async fn a_refused_tag_push_logs_in_and_pushes_the_tag_again() {
                 remote: "origin".into(),
                 name: "v9".into(),
             }),
-            result: Err("fatal: Authentication failed for 'https://git.example.com/a.git/'".into()),
+            result: Err(gf_core::GfError::Other(
+                "fatal: Authentication failed for 'https://git.example.com/a.git/'".into(),
+            )),
             step: None,
         })
         .await;
@@ -6836,7 +6845,7 @@ async fn a_running_clone_shows_in_the_status_line_and_esc_cancels_it() {
             url: "https://git.example.com/team/app.git".into(),
             folder: dest.display().to_string(),
             dest,
-            result: Err("operation cancelled".into()),
+            result: Err(gf_core::GfError::Cancelled),
         })))
         .await;
     assert!(ui.app.cloning.is_none());
@@ -6858,9 +6867,9 @@ async fn a_clone_from_the_open_window_the_server_refuses_logs_in_and_clones_agai
             url: "https://git.example.com/team/app.git".into(),
             folder: dest.display().to_string(),
             dest: dest.clone(),
-            result: Err(
+            result: Err(gf_core::GfError::Other(
                 "fatal: Authentication failed for 'https://git.example.com/team/app.git/'".into(),
-            ),
+            )),
         })))
         .await;
     let dialog = ui.app.dialog.as_ref().expect("asks for a login");

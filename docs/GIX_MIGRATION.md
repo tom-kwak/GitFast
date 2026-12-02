@@ -37,7 +37,9 @@ gf-git/src/
   - GixBackend는 저장소 `config` 파일이 바뀌면 gix 핸들을 다시 엽니다. 그래서 CLI로 바꾼 remote·upstream 설정이 바로 반영됩니다.
   - 판단이 애매한 경우(URL 재작성 `insteadOf`, 서명된 태그, 여러 URL 등)는 결과가 달라질 위험을 지지 않고 `Unsupported`로 CLI에 넘깁니다.
 - **명령 로그:** gix로 실행한 쓰기도 `GitRunner::report_in_process`로 명령 로그에 남깁니다(예: `gix branch feature/x`, 출력 `Created branch feature/x at abc1234.`).
-- **에러:** gix 에러는 `GfError`의 별도 변형으로 구분합니다. 같은 실패를 CLI로 재시도했을 때 나오는 stderr로 실패 다이얼로그(`diagnose`)가 분류합니다.
+- **에러:** gix 에러는 `GfError::Gix`로 구분합니다. gix의 오류를 원인 사슬(`source()`)째 보존하므로, CLI로 넘어갈 때 남기는 경고 로그에 원인까지 남습니다.
+  - `gix_backend::err`는 gix 오류를 감쌉니다. gix 오류 없이 gf가 결과에서 찾아낸 실패는 `fail`(`GfError::Other`)로 만듭니다.
+  - 실패 다이얼로그(`diagnose`)는 같은 실패를 CLI로 재시도했을 때 나오는 stderr로 분류합니다.
 - **끄는 방법:** 환경변수 `GF_GIT_BACKEND=cli` 또는 Cargo 기능 `gix` 끄기(`--no-default-features`)로 언제든 CLI만 쓸 수 있습니다.
 - **gix fetch 켜기:** 기본은 꺼져 있습니다. 프롬프트에서 `:gix-fetch on`(설정 `git.gix_fetch = true`), 끄려면 `:gix-fetch off`.
 

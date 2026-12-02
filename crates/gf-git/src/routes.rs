@@ -10,8 +10,8 @@
 
 use std::path::{Path, PathBuf};
 
-use gf_core::Result;
 use gf_core::model::{Branch, Commit, FileDiff, Oid, Remote, StashEntry, StatusReport, Tag};
+use gf_core::{IoResultExt, Result};
 
 use crate::Repository;
 use crate::backend::*;
@@ -46,7 +46,11 @@ macro_rules! gix_then_cli {
                     tracing::trace!(what, concat!(stringify!($m), ": not with gix, using git CLI"));
                 }
                 Err(e) => {
-                    tracing::warn!(error = %e, concat!(stringify!($m), ": gix failed, using git CLI"));
+                    // As an error value: the log shows its causes too.
+                    tracing::warn!(
+                        error = &e as &dyn std::error::Error,
+                        concat!(stringify!($m), ": gix failed, using git CLI")
+                    );
                 }
             }
         }
@@ -174,7 +178,7 @@ impl Repository {
         }
         out.push_str(pattern);
         out.push('\n');
-        std::fs::write(&file, out)?;
+        std::fs::write(&file, out).at(&file)?;
         Ok(())
     }
     /// Find commits by literal message or hash prefix within a plain history.
@@ -560,7 +564,10 @@ impl Repository {
                 Err(gf_core::GfError::Unsupported(what)) => {
                     tracing::debug!(what, "fetch: not with gix, using git CLI");
                 }
-                Err(e) => tracing::warn!(error = %e, "fetch: gix failed, using git CLI"),
+                Err(e) => tracing::warn!(
+                    error = &e as &dyn std::error::Error,
+                    "fetch: gix failed, using git CLI"
+                ),
             }
         }
         SyncOps::fetch(&self.cli, remote, opts).await

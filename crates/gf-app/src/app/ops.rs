@@ -6,6 +6,7 @@ use std::future::Future;
 use std::path::{Path, PathBuf};
 use std::sync::Arc;
 
+use gf_core::GfError;
 use gf_core::model::{Oid, RepoId};
 use gf_git::{CancellationToken, PullMode, Repository, RunOptions};
 use iced::Task;
@@ -691,7 +692,7 @@ impl App {
                     },
                     None => None,
                 };
-                let result = fut.await.map_err(|e| e.to_string());
+                let result = fut.await;
                 let step = match before {
                     Some(b) => finish(&repo, step_label, b, result.is_ok()).await,
                     None => None,
@@ -878,7 +879,7 @@ impl App {
                         repo: id,
                         label,
                         kind,
-                        result: result.map_err(|e| e.to_string()),
+                        result,
                         step,
                     })
                     .await;
@@ -930,7 +931,7 @@ impl App {
         id: RepoId,
         label: String,
         kind: OpKind,
-        result: Result<(), String>,
+        result: Result<(), GfError>,
         recorded: bool,
     ) -> Task<Message> {
         // The resolver moves on to the next conflicted file once this one
@@ -958,7 +959,7 @@ impl App {
                     conflict.resolved_on_disk();
                 }
                 if let Err(error) = &result {
-                    conflict.operation_failed(error);
+                    conflict.operation_failed(&error.to_string());
                 }
             }
         }
@@ -1096,18 +1097,19 @@ impl App {
                     tab.commit.committed();
                 }
             }
-            Err(e) => {
+            Err(err) => {
                 if kind == OpKind::Commit
                     && let Some(tab) = self.tab_mut(id)
                 {
                     tab.commit.commit_failed();
                 }
+                let e = err.to_string();
                 if !active {
                     self.log
                         .note(NoteKind::Error, format!("{label} failed"), vec![e]);
                     return Task::batch(tasks);
                 }
-                if e.contains("operation cancelled") {
+                if matches!(err, GfError::Cancelled) {
                     self.flash(NoteKind::Info, format!("{label} cancelled"));
                     return Task::batch(tasks);
                 }
@@ -1370,13 +1372,13 @@ impl Record {
 async fn before_or_refuse(
     repo: &Repository,
     record: Record,
-) -> Result<Option<(Record, Capture)>, String> {
+) -> Result<Option<(Record, Capture)>, GfError> {
     let required = record.required;
     match capture_before(repo, record).await {
         Ok(b) => Ok(Some(b)),
-        Err(e) if required => Err(format!(
+        Err(e) if required => Err(GfError::Other(format!(
             "nothing was changed: couldn't keep a copy for undo ({e})"
-        )),
+        ))),
         Err(e) => {
             tracing::info!(error = %e, "no undo step for this operation");
             Ok(None)
@@ -1599,6 +1601,6 @@ mod tests {
         let err = before_or_refuse(&r, record.required())
             .await
             .expect_err("refused");
-        assert!(err.starts_with("nothing was changed"), "{err}");
+        assert!(err.to_string().starts_with("nothing was changed"), "{err}");
     }
 }
