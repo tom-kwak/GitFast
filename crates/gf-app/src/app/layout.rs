@@ -319,17 +319,7 @@ impl App {
                 Some(list) => row![shell, list.map(Message::Terminals)].spacing(terminal::LIST_GAP),
                 None => row![shell],
             };
-            let back = row![
-                tab.terminal.actions(t).map(Message::Terminals),
-                widgets::text_button(
-                    t,
-                    "Command Log",
-                    Some(crate::platform::keys::TERMINAL),
-                    Some(Message::Key(Shortcut::ToggleTerminal)),
-                )
-            ]
-            .spacing(8)
-            .align_y(iced::Alignment::Center);
+            let back = tab.terminal.actions(t).map(Message::Terminals);
             let divider = Divider::Terminal.widget(t, identity);
             let panel = focus::focus_border(
                 t,
@@ -357,28 +347,13 @@ impl App {
                         .padding(Padding::from([0, 4]))
                         .height(Length::Fixed(t.font_size * 11.0)),
                 );
-            } else {
+            }
+            if self.shows_prompt() {
                 layout = layout.push(
-                    container(row![
-                        container(
-                            self.log
-                                .collapsed_view(t, Message::Key(Shortcut::ToggleLog))
-                        )
-                        .width(Length::Fill),
-                        widgets::text_button(
-                            t,
-                            "Terminal",
-                            Some(crate::platform::keys::TERMINAL),
-                            tab.map(|_| Message::Key(Shortcut::ToggleTerminal))
-                        )
-                    ])
-                    .padding(Padding::from([0, 4])),
+                    container(self.prompt.view(cx).map(Message::Prompt))
+                        .padding(Padding::from([2, 10])),
                 );
             }
-            layout = layout.push(
-                container(self.prompt.view(cx).map(Message::Prompt))
-                    .padding(Padding::from([2, 10])),
-            );
         }
         layout = layout.push(status_line::view(
             t,
@@ -407,6 +382,10 @@ impl App {
                 on_redo: Message::Redo,
                 on_list: Message::UndoList(crate::features::undo_list::Message::Toggle),
             }),
+            status_line::Panels {
+                on_terminal: tab.map(|_| Message::Key(Shortcut::ToggleTerminal)),
+                on_log: Message::Key(Shortcut::ToggleLog),
+            },
         ));
 
         // Pressed first, so a press in the shell panel (inside) wins.

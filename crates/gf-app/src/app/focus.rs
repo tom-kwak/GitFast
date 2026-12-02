@@ -193,6 +193,24 @@ impl App {
         }
     }
 
+    /// The `gf ❯` prompt is on screen only while it is in use: typed in
+    /// (⌘L), beside the open command log (⌘J), or as the only input when
+    /// no repository is open. Otherwise it would sit there unexplained.
+    pub(super) fn shows_prompt(&self) -> bool {
+        self.typing || self.settings.appearance.show_command_log || self.tabs.is_empty()
+    }
+
+    /// Puts the active tab's shell panel away. The keys go back to the
+    /// panel that had them before, not to the (hidden) prompt.
+    pub(super) fn hide_terminal(&mut self) -> Task<Message> {
+        if let Some(tab) = self.active_tab_mut() {
+            tab.terminal.visible = false;
+        }
+        self.typing = false;
+        self.terminal_focused = false;
+        self.restore_focus()
+    }
+
     pub(super) fn focus_prompt(&mut self) -> Task<Message> {
         if let Some(tab) = self.active_tab_mut() {
             tab.terminal.visible = false;

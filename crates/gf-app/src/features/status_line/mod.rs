@@ -39,6 +39,16 @@ pub struct UndoBar<M> {
     pub on_list: M,
 }
 
+/// Buttons that open the bottom panels, which stay out of sight until
+/// asked for.
+#[derive(Debug, Clone)]
+pub struct Panels<M> {
+    /// Opens the shell panel; `None` without a repository.
+    pub on_terminal: Option<M>,
+    /// Shows or hides the command log (and the prompt with it).
+    pub on_log: M,
+}
+
 pub fn view<'a, M: Clone + 'a>(
     t: &'a Tokens,
     tab: Option<&'a RepoTab>,
@@ -46,6 +56,7 @@ pub fn view<'a, M: Clone + 'a>(
     running: Option<Running<M>>,
     flash: Option<&'a Flash>,
     undo: Option<UndoBar<M>>,
+    panels: Panels<M>,
 ) -> Element<'a, M> {
     let sep = || dim(t, "│");
     let mut left = Row::new().spacing(10).align_y(iced::Alignment::Center);
@@ -187,9 +198,22 @@ pub fn view<'a, M: Clone + 'a>(
         ));
         right = right.push(buttons);
     }
+    right = right.push(
+        row![
+            widgets::text_button(
+                t,
+                "Terminal",
+                Some(crate::platform::keys::TERMINAL),
+                panels.on_terminal
+            ),
+            widgets::text_button(t, "Log", Some("⌘J"), Some(panels.on_log)),
+        ]
+        .spacing(2)
+        .align_y(iced::Alignment::Center),
+    );
     if hints {
         right = right.push(
-            dim(t, "⌘O open · ⌘R refresh · ⌘L prompt · ⌘J log · ? help")
+            dim(t, "⌘O open · ⌘R refresh · ⌘L prompt · ? help")
                 .wrapping(iced::widget::text::Wrapping::None),
         );
     }
