@@ -19,7 +19,12 @@ use iced_test::core::{Point, Size, mouse};
 use iced_test::runtime::{self, Action};
 use iced_test::selector::Candidate;
 
+use super::events::global_event;
+use super::layout::{Divider, Resize};
+use super::prompt_commands::GitInvocation;
 use super::*;
+use crate::nav::{Key, Nav};
+use crate::repo_tab::{Parts, Touched};
 use crate::widgets::file_tree;
 
 mod gitlab_e2e;
@@ -3692,7 +3697,8 @@ async fn refs_allows_browsing_but_blocks_checkout_until_the_new_snapshot() {
     let tab = ui.app.active_tab_mut().expect("tab");
     let id = tab.repo.id();
     let previous = tab.snapshot.clone().expect("old snapshot");
-    tab.loading = true;
+    tab.refresh.queue(Parts::STATUS, Touched::default());
+    assert_eq!(tab.refresh.begin_load(true), Some(Parts::STATUS));
     let _queued = ui.app.update(done);
     assert!(
         ui.app.checkout_pending(),
@@ -4285,7 +4291,10 @@ async fn a_worktree_added_in_one_tab_shows_in_the_tabs_of_the_other_trees() {
     assert!(has_extra(&ui, 0), "the tab that added it");
     // The linked tree's tab, in the background meanwhile, is only marked
     // and reads it when it comes to the front: no ⌘R needed.
-    assert!(ui.app.tabs[1].shared_refs_stale && !has_extra(&ui, 1));
+    assert!(
+        !has_extra(&ui, 1),
+        "the background tab defers the shared ref load"
+    );
     let _ = ui.send(Message::Key(Shortcut::SelectTab(1))).await;
     assert!(ui.app.tabs[1].repo.is_linked_worktree());
     assert!(has_extra(&ui, 1), "the other tree's tab");
@@ -4828,6 +4837,26 @@ async fn clicking_a_tab_in_the_switcher_shows_it() {
 }
 
 #[tokio::test]
+async fn clicking_the_repository_picker_backdrop_closes_it_without_focusing_the_panel() {
+    let mut ui = Ui::open().await;
+    let _ = ui.send(Message::OpenPicker).await;
+    ui.settle();
+    let focus = ui.app.focus;
+
+    let inside = ui.press(
+        Point::new(WINDOW.width / 2.0, WINDOW.height / 2.0),
+        mouse::Button::Left,
+    );
+    let _ = ui.run(inside, false).await;
+    assert!(ui.app.picker.is_some());
+
+    let backdrop = ui.press(Point::new(10.0, 400.0), mouse::Button::Left);
+    let _ = ui.run(backdrop, false).await;
+    assert!(ui.app.picker.is_none());
+    assert_eq!(ui.app.focus, focus);
+}
+
+#[tokio::test]
 async fn dragging_the_divider_resizes_the_file_list_and_remembers_it() {
     let mut ui = working_tree(Ui::open().await).await;
     ui.settle();
@@ -4845,7 +4874,7 @@ async fn dragging_the_divider_resizes_the_file_list_and_remembers_it() {
         .find(|&x| {
             ui.press(Point::new(x, y), mouse::Button::Left)
                 .iter()
-                .any(|m| matches!(m, Message::ResizeListStart))
+                .any(|m| matches!(m, Message::Resize(Divider::Files, Resize::Start)))
         })
         .expect("the divider");
     let before = ui.app.settings.appearance.list_cols;
@@ -4894,7 +4923,7 @@ async fn dragging_the_refs_divider_resizes_the_refs_panel_and_remembers_it() {
         .find(|&x| {
             ui.press(Point::new(x, y), mouse::Button::Left)
                 .iter()
-                .any(|m| matches!(m, Message::ResizeRefsStart))
+                .any(|m| matches!(m, Message::Resize(Divider::Refs, Resize::Start)))
         })
         .expect("the refs divider");
     let before = ui.app.settings.appearance.refs_cols;
@@ -4943,7 +4972,7 @@ async fn dragging_the_history_divider_resizes_history_and_remembers_it() {
         .find(|&y| {
             ui.press(Point::new(x, y), mouse::Button::Left)
                 .iter()
-                .any(|m| matches!(m, Message::ResizeHistoryStart))
+                .any(|m| matches!(m, Message::Resize(Divider::History, Resize::Start)))
         })
         .expect("the history divider");
     let before = ui.app.settings.appearance.history_share;
@@ -4964,7 +4993,12 @@ async fn dragging_the_history_divider_resizes_history_and_remembers_it() {
         .find(|&y| {
             ui.press(Point::new(x, y), mouse::Button::Left)
                 .iter()
-                .any(|m| matches!(m, Message::ResizeHistoryStart | Message::ResizeHistoryReset))
+                .any(|m| {
+                    matches!(
+                        m,
+                        Message::Resize(Divider::History, Resize::Start | Resize::Reset)
+                    )
+                })
         })
         .expect("the moved divider");
     assert!(moved > y, "the divider moved down: {y} → {moved}");
@@ -6508,6 +6542,62 @@ async fn a_push_the_server_refuses_asks_for_a_login_and_pushes_again_with_it() {
 }
 
 #[tokio::test]
+async fn a_prompt_push_retries_in_its_original_repository_after_switching_tabs() {
+    let mut ui = Ui::open_with(|repo| {
+        repo.git(&["commit", "--allow-empty", "-m", "first outgoing"]);
+    })
+    .await;
+    let original = &ui.app.tabs[0].repo;
+    let invocation = GitInvocation::new(
+        vec!["push".into(), "origin".into(), "main".into()],
+        original.cwd().to_path_buf(),
+        Some(original.id()),
+    );
+    let head = ui.fixture.repo.head();
+    let other = Fixture::new();
+    let remote_before = other
+        .repo
+        .git(&["--git-dir=.git/remote.git", "rev-parse", "main"]);
+    other
+        .repo
+        .git(&["commit", "--allow-empty", "-m", "second outgoing"]);
+    let path = other.repo.path().to_path_buf();
+    ui.others.push(other);
+    let _ = ui.send(Message::Open(path)).await;
+    assert_eq!(ui.app.active, 1);
+    let _ = with_store_helper(&mut ui);
+
+    // The first tab's push finishes after the user has moved to the other tab.
+    let _ = ui
+        .send(Message::GitFinished {
+            invocation,
+            result: Err(
+                "fatal: Authentication failed for 'https://git.example.com/team/app.git/'".into(),
+            ),
+        })
+        .await;
+    let dialog = ui.app.dialog.as_ref().expect("asks for a login");
+    assert_eq!(dialog.confirm_label, "Log in and git push origin main");
+    fill_login(&mut ui, "https://git.example.com", "me", "tok").await;
+
+    assert_eq!(ui.app.active, 1);
+    assert_eq!(
+        ui.fixture
+            .repo
+            .git(&["--git-dir=.git/remote.git", "rev-parse", "main"]),
+        head,
+        "the original repository's push ran again",
+    );
+    assert_eq!(
+        ui.others[0]
+            .repo
+            .git(&["--git-dir=.git/remote.git", "rev-parse", "main"]),
+        remote_before,
+        "the other repository did not push its outgoing commit",
+    );
+}
+
+#[tokio::test]
 async fn a_refused_login_again_offers_the_saved_user_name() {
     let mut ui = Ui::open().await;
     ui.app.settings.remember_account(gf_hosting::Account {
@@ -6661,14 +6751,12 @@ async fn a_clone_the_server_refuses_asks_for_a_login_and_clones_with_it() {
     // What git says when the server wants a login it was not given.
     let _ = ui
         .send(Message::GitFinished {
-            repo: None,
-            args: args.clone(),
+            invocation: GitInvocation::new(args, ui._home.path().to_path_buf(), None),
             result: Err(
                 "fatal: could not read Username for 'https://git.example.com': \
                  terminal prompts disabled"
                     .into(),
             ),
-            open_after: Some(dest.clone()),
         })
         .await;
     let dialog = ui.app.dialog.as_ref().expect("asks for a login");
@@ -7343,9 +7431,15 @@ fn a_shell_takes_the_height_set_in_another_tab_when_shown() {
             .click(&format!("Terminal {}", crate::platform::keys::TERMINAL))
             .await;
         hover_shell(&mut ui).await;
-        let _ = ui.send(Message::ResizeTerminalStart).await;
-        let _ = ui.send(Message::ResizeTerminal(40.0)).await;
-        let _ = ui.send(Message::ResizeTerminalDone).await;
+        let _ = ui
+            .send(Message::Resize(Divider::Terminal, Resize::Start))
+            .await;
+        let _ = ui
+            .send(Message::Resize(Divider::Terminal, Resize::Moved(40.0)))
+            .await;
+        let _ = ui
+            .send(Message::Resize(Divider::Terminal, Resize::Done))
+            .await;
         hover_shell(&mut ui).await;
         let second = ui.app.tabs[1]
             .terminal
@@ -7415,7 +7509,7 @@ fn terminals_keep_their_shell_and_worktree_when_switching_panels_and_tabs() {
             .find(|&at| {
                 ui.press(at, mouse::Button::Left)
                     .iter()
-                    .any(|m| matches!(m, Message::ResizeTerminalStart))
+                    .any(|m| matches!(m, Message::Resize(Divider::Terminal, Resize::Start)))
             })
             .expect("terminal divider");
         let before = ui.app.settings.appearance.terminal_height;
@@ -7431,9 +7525,15 @@ fn terminals_keep_their_shell_and_worktree_when_switching_panels_and_tabs() {
                 .terminal_height,
             grown
         );
-        let _ = ui.send(Message::ResizeTerminalStart).await;
-        let _ = ui.send(Message::ResizeTerminal(65.0)).await;
-        let _ = ui.send(Message::ResizeTerminalDone).await;
+        let _ = ui
+            .send(Message::Resize(Divider::Terminal, Resize::Start))
+            .await;
+        let _ = ui
+            .send(Message::Resize(Divider::Terminal, Resize::Moved(65.0)))
+            .await;
+        let _ = ui
+            .send(Message::Resize(Divider::Terminal, Resize::Done))
+            .await;
         assert!((ui.app.settings.appearance.terminal_height - before).abs() < f32::EPSILON);
         let _ = ui
             .click(&format!("Command Log {}", crate::platform::keys::TERMINAL))

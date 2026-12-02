@@ -106,19 +106,15 @@ impl State {
         let open = |path: &Path| self.folders.open((), path);
         if n.key == Key::Char('-') {
             let rows = visible.as_ref()?;
-            let moved =
-                current
-                    .and_then(|i| layout.fold_target(rows[i], open))
-                    .and_then(|target| {
-                        let file_tree::Row::Folder { path, .. } = layout.row(target) else {
-                            return None;
-                        };
-                        let at = rows.iter().position(|&r| r == target)?;
-                        Some(
-                            Moved::message(Message::ToggleFolder(path.clone()))
-                                .with_task(nav::reveal(FILES_ID, self.files_scroll, at, h)),
-                        )
-                    });
+            let moved = current
+                .and_then(|i| layout.fold_target(rows[i], open))
+                .and_then(|(target, path)| {
+                    let at = rows.iter().position(|&row| row == target)?;
+                    Some(
+                        Moved::message(Message::ToggleFolder(path.to_path_buf()))
+                            .with_task(nav::reveal(FILES_ID, self.files_scroll, at, h)),
+                    )
+                });
             return Some(moved.unwrap_or_else(Moved::stay));
         }
         let len = visible

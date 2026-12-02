@@ -68,6 +68,7 @@ src/
 ├─ feature.rs        Feature trait, Update<M, O>, Cx   ← 피처 계약
 ├─ nav.rs            키보드 패널 이동(Pane, Nav, step/reveal)
 ├─ repo_tab.rs       저장소 탭별 상태(RepoTab, Snapshot)
+├─ repo_tab/refresh.rs  탭의 대기·진행 중인 스냅샷 로드 상태
 ├─ paged.rs          페이지 단위로 늘어나는 공유 목록(Paged: 히스토리 커밋·그래프 행)
 ├─ keymap.rs         옮길 수 있는 전역 ⌘ 단축키(Settings → KEYS): 키 조합 해석, 예약 키, 바뀐 키로 단축키 문구 다시 쓰기(`relabel`, `platform::keys::local`이 부름)
 ├─ undo.rs           undo/redo 기록(Step, History — git dir의 gf/undo.json에 저장)
@@ -77,15 +78,20 @@ src/
 ├─ platform/         운영체제별 차이를 모두 모은 곳(§4-1)
 │  ├─ mod.rs         홈 폴더, 경로 구분자, 파일 관리자(reveal), 브라우저, 창 설정
 │  └─ keys.rs        단축키 표기: macOS `⌘⇧K` → 그 외 `Ctrl+Shift+K`
-├─ app/              루트 App (라우팅만)
-│  ├─ mod.rs         Message, update, view, 전역 키 → KeyInput
+├─ app/              루트 App (메시지 라우팅, 화면 조합, 피처 간 조정)
+│  ├─ mod.rs         App 상태, Message, update와 구독 등록
+│  ├─ events.rs      iced의 키, 입력기, 창 이벤트를 App 메시지로 변환(전역 키 → KeyInput)
+│  ├─ layout.rs      창의 패널과 오버레이 배치, 구분선 드래그와 크기 저장
+│  ├─ repo_tabs.rs   저장소 탭 열기·전환·정렬·닫기, 최근 목록과 세션 복원
+│  ├─ prompt_commands.rs  프롬프트 입력, 내장 명령, 직접 입력한 git 명령 실행과 결과 처리
 │  ├─ outputs.rs     피처 Output 처리(on_history, on_sidebar …)
+│  ├─ checkout.rs    브랜치 전환 대상과 연결 워크트리 확인, 충돌 경로 조회, 전환 확인창
 │  ├─ ops.rs         git 작업 실행·완료 처리, undo 기록(Record → op_recorded)
 │  ├─ advanced.rs    merge/rebase/cherry-pick/bisect
 │  ├─ undoing.rs     ⌘Z/⌘⇧Z: 가드 확인 → (확인창) → 복원, undo 목록
 │  ├─ dialogs.rs     공통 확인 다이얼로그(Confirm, Purpose)
 │  ├─ drag.rs        브랜치(refs 패널)·커밋(히스토리)을 체크아웃한 브랜치에 끌어 놓기: 끄는 동안만 마우스를 구독하고(`drag_event`), 놓으면 merge·rebase·cherry-pick 메뉴(각각 기존 확인을 거침)
-│  ├─ focus.rs       키 라우팅(메뉴→다이얼로그→입력창→패널), 패널 테두리
+│  ├─ focus.rs       앞에 표시할 모달 판정, 키 라우팅, 포커스 복원, 패널 테두리
 │  ├─ worktree_ops.rs  worktrees 패널의 Output 처리(열기, 제거, merge into base, update from base …)
 │  ├─ branch_delete.rs 여러 ref를 골라 한 번에 삭제
 │  ├─ reveal.rs      blame 등에서 커밋을 히스토리에서 찾아 선택·스크롤
@@ -165,7 +171,7 @@ mod tests { /* update/nav 단위 테스트 */ }
 2. 상태 필드를 둡니다. 저장소마다 다르면 `RepoTab`에, 앱 전체에 하나면 `App`에 둡니다.
 3. `app/mod.rs`의 `Message`에 `<Name>(<name>::Message)` variant를 추가하고 `update`에서 라우팅합니다.
    - 기존 `Message::Changes(m)` arm을 그대로 복사하면 됩니다: `update` → `task.map(Message::X)` → output이 있으면 `self.on_x(o)`.
-4. `app/outputs.rs`에 `on_<name>(Output)`을 만듭니다. git 실행·다이얼로그·다른 피처 갱신은 여기서 합니다.
+4. `app/outputs.rs`에 `on_<name>(Output)`을 만듭니다. 여기서 필요한 git 작업·다이얼로그·피처 갱신을 호출합니다. 여러 메시지에 걸쳐 진행되는 흐름은 `app/checkout.rs`처럼 해당 작업의 모듈에 모읍니다.
 5. `view`(또는 `main_area`)에 배치하고 `.map(Message::X)`로 감쌉니다.
 6. 키보드로 조작하는 패널이면 §5를 따릅니다.
 
@@ -200,9 +206,9 @@ mod tests { /* update/nav 단위 테스트 */ }
    - 줄 높이는 함수 하나(`row_height(t)`)로 정의해 뷰와 키보드 이동이 같은 값을 씁니다.
    - 스크롤 id는 `const` 하나로 둡니다.
 4. **빈 상태는 안내로** 채웁니다: `widgets::empty_hint(t, "무엇을 하면 채워지는지")`.
-5. **단축키는 발견 가능하게** 합니다. 툴팁(`widgets::tip`)과 `:help`(`app/outputs.rs`의 help 줄)에 적습니다.
+5. **단축키는 발견 가능하게** 합니다. 툴팁(`widgets::tip`)과 `:help`(`app/prompt_commands.rs`의 help 줄)에 적습니다.
    - 문구에는 **mac 글리프로** 씁니다(`⌘⇧Z`, `⌃⇥`, `⏎`). 화면에 그릴 때 `widgets::mono`/`dim`이 `platform::keys::local`을 거쳐 macOS 밖에서는 `Ctrl+Shift+Z`로 바꿉니다. `text()`를 직접 부르지 말고 이 헬퍼를 씁니다.
-   - 문구의 단축키는 **기본 키로** 씁니다. 사용자가 Settings → KEYS에서 옮긴 단축키는 같은 헬퍼가 새 키로 바꿔 그립니다(`keymap::relabel`). 새 전역 ⌘ 단축키는 `keymap::ACTIONS`(옮길 수 있음) 또는 `keymap::reserved`(고정)에 넣습니다. 고정 단축키는 `app/mod.rs`의 `shortcut()`이, 옮길 수 있는 단축키는 `App::on_key_press`가 키맵으로 찾습니다.
+   - 문구의 단축키는 **기본 키로** 씁니다. 사용자가 Settings → KEYS에서 옮긴 단축키는 같은 헬퍼가 새 키로 바꿔 그립니다(`keymap::relabel`). 새 전역 ⌘ 단축키는 `keymap::ACTIONS`(옮길 수 있음) 또는 `keymap::reserved`(고정)에 넣습니다. 고정 단축키는 `app/events.rs`의 `shortcut()`이, 옮길 수 있는 단축키는 `App::on_key_press`가 키맵으로 찾습니다.
 6. **툴바에는 git 주요 명령만** 두고 refresh는 맨 오른쪽에 둡니다. 패널 토글은 그 패널 안에 둡니다.
 7. **삭제·변경은 공통 확인 다이얼로그를 거칩니다.**
    - `App::confirm(Confirm::delete(..) | Confirm::change(key, ..))`를 쓰고, 실행할 작업은 `dialogs::Purpose`에 variant로 추가합니다.
@@ -244,6 +250,7 @@ mod tests { /* update/nav 단위 테스트 */ }
 
 - **키를 받는 순서**(`app/focus.rs`): 열린 메뉴 → 다이얼로그 → 포커스된 텍스트 입력창 → 활성 패널(`Pane`) → App 기본 동작.
   - App 기본 동작: `←/→/Enter` 패널 이동, `⇥` 패널 순환, `/` 프롬프트.
+  - `⌃⇥` 탭 전환 중 확인창이 열리면 탭 선택을 취소합니다. `⌃`를 놓아도 현재 탭에서 확인창을 계속 사용합니다.
 - **새 패널을 키보드로 조작하게 하려면** 아래 순서로 연결합니다.
   1. `nav::Pane`에 variant를 추가하고 `App::panes()`에 화면 순서대로 넣습니다.
   2. 피처에 `pub fn nav(&self, nav: Nav, …, t: &Tokens) -> Option<Moved<Message>>`를 구현합니다.
@@ -284,8 +291,10 @@ gf는 성능이 가장 중요합니다. 새 코드는 아래 규칙을 지킵니
    - `load_snapshot`을 직접 부르지 않습니다. 실제 로드는 매 메시지 뒤에 도는 `App::load_due`가 정합니다(`app/ops.rs`).
      - 탭당 로드는 하나만 돕니다.
      - 화면에 보이는 탭이 먼저 읽습니다. 복원된 다른 탭은 하나씩 첫 로드를 합니다.
+     - 세션 복원은 저장된 활성 탭을 Git이 찾은 작업 디렉터리로 선택합니다. 앞선 탭을 열지 못해 목록의 위치가 바뀌어도 같은 저장소를 선택합니다. 저장된 활성 탭을 열지 못하면 마지막으로 복원된 탭을 표시합니다.
      - 백그라운드 탭은 파일·index 변경을 탭이 보일 때까지 미룹니다. refs·config 변경은 바로 읽습니다(탭에 브랜치 이름이 보이므로).
-     - 같은 저장소의 다른 워크트리 탭은 refs·워크트리 목록을 공유하지만, 감시기는 탭마다 자기 git dir만 봅니다. 한 탭에서 refs가 바뀌면(작업 완료, 감시기의 `RefsChanged`) `App::request_shared_refs`가 다른 트리의 탭에 `shared_refs_stale`만 표시하고, 그 탭이 앞으로 올 때 refs를 읽습니다. 백그라운드 탭의 이름은 자기 HEAD라서 미뤄도 됩니다(`Repository::common_dir`로 같은 저장소를 판별).
+     - 탭의 새로고침 상태는 대기 중인 요청과 진행 중인 요청을 따로 보관합니다. 로드 중 들어온 파일 변경은 다음 로드에 넘깁니다.
+     - 같은 저장소의 다른 워크트리 탭은 refs·워크트리 목록을 공유하지만, 감시기는 탭마다 자기 git dir만 봅니다. 한 탭에서 refs가 바뀌면(작업 완료, 감시기의 `RefsChanged`) `App::request_shared_refs`가 다른 트리 탭의 새로고침 상태에 공유 refs 변경을 표시하고, 그 탭이 앞으로 올 때 refs를 읽습니다. 백그라운드 탭의 이름은 자기 HEAD라서 미뤄도 됩니다(`Repository::common_dir`로 같은 저장소를 판별).
    - WORKTREES의 `EDITING`은 미커밋 변경이 있는 워크트리에서 최근 2분 안에 파일이 수정됐거나 연속 조회 사이에 경로별 Git 상태가 바뀌었을 때 표시합니다. 첫 조회와 2분 이상 끊겼다가 재개한 조회에서는 파일 수정 시각만 근거로 사용합니다. 같은 상태를 다시 읽어도 활동 시각은 갱신하지 않습니다.
 2. **필요한 부분만 다시 읽습니다.**
    - 바뀐 것에 맞는 `Parts`만 요청합니다. 히스토리는 `history_key`가 같으면 다시 읽지 않습니다.

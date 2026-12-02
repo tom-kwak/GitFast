@@ -7,7 +7,7 @@ use std::path::{Path, PathBuf};
 use std::sync::Arc;
 
 use gf_core::model::{Oid, RepoId};
-use gf_git::{CancellationToken, GitCommand, PullMode, Repository, RunOptions};
+use gf_git::{CancellationToken, PullMode, Repository, RunOptions};
 use iced::Task;
 use iced::futures::SinkExt;
 
@@ -47,16 +47,17 @@ impl FileStages {
 /// from the last snapshot, so a load finishing after a newer one would put
 /// old parts back. Only [`App::load_due`] calls this; everything else
 /// queues parts with [`App::request_parts`].
-fn load_snapshot(tab: &mut RepoTab, checkouts: &mut HashMap<PathBuf, Checkout>) -> Task<Message> {
+fn load_snapshot(
+    tab: &RepoTab,
+    parts: Parts,
+    checkouts: &mut HashMap<PathBuf, Checkout>,
+) -> Task<Message> {
     // A read already in flight when git finished cannot release the checkout guard.
     if let Some(checkout) = checkouts.get_mut(&tab.repo.handle().git_dir)
         && checkout.phase == CheckoutPhase::RefreshQueued
     {
         checkout.phase = CheckoutPhase::Refreshing(tab.repo.id());
     }
-    let parts = std::mem::take(&mut tab.queued);
-    tab.loading_touched = std::mem::take(&mut tab.touched);
-    tab.loading = true;
     let repo = tab.repo.clone();
     let id = repo.id();
     let all = tab.all_branches;
@@ -330,8 +331,8 @@ impl App {
     /// Refs and the list of worktrees belong to the whole repository, but
     /// each tab watches only its own tree's git dir: after they change in
     /// tab `id`, the tabs on its other trees read theirs again too. One in
-    /// the background is only marked ([`RepoTab::shared_refs_stale`]) and
-    /// reads them once it comes to the front (see [`Self::load_due`]), so
+    /// the background is only marked and reads them once it comes to the
+    /// front (see [`Self::load_due`]), so
     /// an operation costs the other tabs nothing until then.
     pub(super) fn request_shared_refs(&mut self, id: RepoId) -> Task<Message> {
         let Some(common) = self.tab_mut(id).map(|t| t.repo.common_dir().to_path_buf()) else {
@@ -340,7 +341,7 @@ impl App {
         let mut queued = false;
         for tab in &mut self.tabs {
             if tab.repo.id() != id && tab.repo.common_dir() == common {
-                tab.shared_refs_stale = true;
+                tab.refresh.defer_shared_refs();
                 queued = true;
             }
         }
@@ -359,7 +360,7 @@ impl App {
 
     /// Queues `parts` for reading because `touched` changed, and starts
     /// whatever load is due. Requests coalesce: while a load runs (or the
-    /// tab is in the background) they wait in `RepoTab::queued`.
+    /// tab is in the background) they wait in the tab's refresh queue.
     pub(super) fn request_touched(
         &mut self,
         id: RepoId,
@@ -369,48 +370,34 @@ impl App {
         let Some(tab) = self.tab_mut(id) else {
             return Task::none();
         };
-        tab.queued |= parts;
-        tab.touched |= touched;
+        tab.refresh.queue(parts, touched);
         self.load_due()
     }
 
-    /// Starts the loads that are due (see [`RepoTab::load_due`]). Runs after
-    /// every message, so a tab that comes to the front reads what it missed
-    /// in the background, however it was brought there.
+    /// Starts the loads that are due. Runs after every message, so a tab
+    /// that comes to the front reads what it missed in the background,
+    /// however it was brought there.
     ///
     /// A tab that has never loaded (restored at startup) waits while any
     /// other tab loads: the shown tab first, then the others one at a time,
     /// so they do not compete with it for the disk and the CPU.
     pub(super) fn load_due(&mut self) -> Task<Message> {
         let active = self.active;
-        let mut busy = false;
         let mut tasks = Vec::new();
-        // What other trees changed in the refs they share, now it shows.
         if let Some(tab) = self.tabs.get_mut(active)
-            && std::mem::take(&mut tab.shared_refs_stale)
+            && let Some(parts) = tab.refresh.begin_load(true)
         {
-            tab.queued |= Parts {
-                refs: true,
-                ..Parts::default()
-            };
+            tasks.push(load_snapshot(tab, parts, &mut self.checkouts));
         }
-        if let Some(tab) = self.tabs.get_mut(active)
-            && tab.load_due(true)
-        {
-            tasks.push(load_snapshot(tab, &mut self.checkouts));
-        }
-        busy |= self.tabs.iter().any(|t| t.loading);
+        let mut busy = self.tabs.iter().any(|tab| tab.refresh.is_loading());
         for (i, tab) in self.tabs.iter_mut().enumerate() {
-            if i == active || !tab.load_due(false) {
+            if i == active || (busy && tab.snapshot.is_none()) {
                 continue;
             }
-            if tab.snapshot.is_none() {
-                if busy {
-                    continue;
-                }
-                busy = true;
+            if let Some(parts) = tab.refresh.begin_load(false) {
+                busy |= tab.snapshot.is_none();
+                tasks.push(load_snapshot(tab, parts, &mut self.checkouts));
             }
-            tasks.push(load_snapshot(tab, &mut self.checkouts));
         }
         Task::batch(tasks)
     }
@@ -442,9 +429,8 @@ impl App {
     pub(super) fn refresh_active(&mut self) -> Task<Message> {
         match self.active_tab_mut() {
             Some(tab) => {
-                tab.refresh_asked = true;
-                let id = tab.repo.id();
-                self.request_parts(id, Parts::RELOAD)
+                tab.refresh.queue_manual();
+                self.load_due()
             }
             None => Task::none(),
         }
@@ -466,18 +452,18 @@ impl App {
         let Some(tab) = self.tab_mut(id) else {
             return Task::none();
         };
-        tab.loading = false;
+        let completed = tab.refresh.finish_load();
         if tab.stage_update == Some(StageUpdate::Refreshing)
-            && !(tab.queued.status || tab.queued.refs || tab.queued.config)
+            && !(completed.pending.status || completed.pending.refs || completed.pending.config)
         {
             tab.stage_update = None;
             tab.changes.clear_pending_stage();
         }
         // The refresh asked for is done once no read is left queued.
-        let refreshed = tab.queued.is_empty() && std::mem::take(&mut tab.refresh_asked);
-        let touched = std::mem::take(&mut tab.loading_touched);
+        let refreshed = completed.manually_refreshed;
+        let touched = completed.touched;
         // A page requested while this load ran arrives with the next one.
-        if tab.queued.is_empty() {
+        if completed.pending.is_empty() {
             tab.history.snapshot_loaded();
         }
         let mut tasks = Vec::new();
@@ -1308,116 +1294,6 @@ impl App {
             _ => Some(path.to_path_buf()),
         }
     }
-
-    pub(super) fn run_git(&mut self, args: Vec<String>) -> Task<Message> {
-        let tab = self.active_tab();
-        // clone/init run next to the current repository (or in $HOME) and
-        // open the result; everything else runs in the active repository.
-        let (cwd, repo) = match tab {
-            Some(tab) if !git_actions::creates_repository(&args) => {
-                (tab.repo.cwd().to_path_buf(), Some(tab.repo.id()))
-            }
-            Some(tab) => (
-                tab.repo
-                    .cwd()
-                    .parent()
-                    .map_or_else(home_dir, std::path::Path::to_path_buf),
-                None,
-            ),
-            None => (home_dir(), None),
-        };
-        if tab.is_none() && !git_actions::creates_repository(&args) && !is_global_command(&args) {
-            // Without a repository the command would run in the home folder.
-            self.flash(
-                NoteKind::Error,
-                "no repository open — ⌘O to open one, or `clone <url>`",
-            );
-            return Task::none();
-        }
-        let open_after = git_actions::created_repository(&args, &cwd);
-        let mut cmd = GitCommand::new(&args).current_dir(&cwd).echo_stdout();
-        if let Some(id) = repo {
-            cmd = cmd.repo(id);
-        }
-        let runner = self.runner.clone();
-        if !self.settings.appearance.show_command_log {
-            self.flash(NoteKind::Info, "running… output in the command log (⌘J)");
-        }
-        Task::perform(
-            async move {
-                runner
-                    .run(&cmd)
-                    .await
-                    .map(|_| ())
-                    .map_err(|e| e.to_string())
-            },
-            move |result| Message::GitFinished {
-                repo,
-                args: args.clone(),
-                result,
-                open_after: open_after.clone(),
-            },
-        )
-    }
-
-    pub(super) fn on_git_finished(
-        &mut self,
-        repo: Option<RepoId>,
-        args: Vec<String>,
-        result: Result<(), String>,
-        open_after: Option<PathBuf>,
-    ) -> Task<Message> {
-        let title = format!("git {}", args.join(" "));
-        let mut tasks = Vec::new();
-        match result {
-            Ok(()) => {
-                self.flash(NoteKind::Info, format!("✓ {}", truncate(&title, 50)));
-                if let Some(dir) = open_after {
-                    tasks.push(self.update(Message::Open(dir)));
-                }
-            }
-            Err(e) => {
-                if let Some(hint) = git_actions::hint_for_error(&args, &e) {
-                    self.log.note(
-                        NoteKind::Info,
-                        "what to do next",
-                        vec![format!("hint: {hint}")],
-                    );
-                }
-                self.flash(
-                    NoteKind::Error,
-                    format!("✗ {} — see log", truncate(&title, 40)),
-                );
-                // An HTTPS server wants a login: ask, then run it again.
-                if git_actions::needs_login(&e) && git_actions::auth_server(&e).is_some() {
-                    let retry = super::settings::Retry {
-                        label: title.clone(),
-                        purpose: super::dialogs::Purpose::RunGit(args),
-                        values: Vec::new(),
-                    };
-                    tasks.push(self.ask_login_for(&title, &e, Some(retry)));
-                } else {
-                    tasks.push(self.show_failure(&title, &e));
-                }
-            }
-        }
-        if let Some(id) = repo {
-            tasks.push(self.request_refresh(id));
-        }
-        Task::batch(tasks)
-    }
-}
-
-fn home_dir() -> PathBuf {
-    crate::platform::home_dir().unwrap_or_else(|| PathBuf::from("/"))
-}
-
-/// Commands that make sense without a repository.
-fn is_global_command(args: &[String]) -> bool {
-    matches!(
-        args.first().map(String::as_str),
-        Some("--version" | "version" | "help" | "config" | "ls-remote")
-    )
 }
 
 /// What an operation touches, for its undo step (see `crate::undo`).
@@ -1605,7 +1481,12 @@ mod tests {
             app.tabs.push(RepoTab::new(open(&repo).await, None));
         }
         app.active = 1;
-        let loading = |app: &App| app.tabs.iter().map(|t| t.loading).collect::<Vec<_>>();
+        let loading = |app: &App| {
+            app.tabs
+                .iter()
+                .map(|tab| tab.refresh.is_loading())
+                .collect::<Vec<_>>()
+        };
 
         let _ = app.load_due();
         assert_eq!(loading(&app), [false, true, false], "the shown tab alone");
@@ -1631,15 +1512,11 @@ mod tests {
         let id = app.tabs[0].repo.id();
         let _ = app.request_touched(id, Parts::STATUS, Touched::paths(&["a.txt".into()]));
         assert_eq!(loading(&app), [false, false, false]);
-        assert_eq!(app.tabs[0].queued, Parts::STATUS);
         app.active = 0;
         let _ = app.load_due();
         assert_eq!(loading(&app), [true, false, false], "read once shown");
-        assert!(
-            app.tabs[0]
-                .loading_touched
-                .includes(std::path::Path::new("a.txt"))
-        );
+        let completed = app.tabs[0].refresh.finish_load();
+        assert!(completed.touched.includes(Path::new("a.txt")));
     }
 
     #[tokio::test]

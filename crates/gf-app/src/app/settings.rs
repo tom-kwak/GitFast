@@ -1682,7 +1682,7 @@ pub(super) fn retry_after_login(kind: &OpKind, label: &str, repo: RepoId) -> Opt
 /// one (a clone's URL, a git command's argument), without its user name.
 fn retry_url(retry: &Retry, protocol: &str, host: &str) -> Option<String> {
     let args = match &retry.purpose {
-        Purpose::RunGit(args) => args.as_slice(),
+        Purpose::RunGit(invocation) => invocation.args(),
         _ => &[],
     };
     retry
@@ -1985,11 +1985,15 @@ mod tests {
         );
         assert_eq!(retry_url(&clone, "http", "git.example.com"), None);
         let git = retry(
-            Purpose::RunGit(vec![
-                "clone".into(),
-                "https://github.com/a/b.git".into(),
-                "b".into(),
-            ]),
+            Purpose::RunGit(super::super::prompt_commands::GitInvocation::new(
+                vec![
+                    "clone".into(),
+                    "https://github.com/a/b.git".into(),
+                    "b".into(),
+                ],
+                std::path::PathBuf::new(),
+                None,
+            )),
             &[],
         );
         assert_eq!(

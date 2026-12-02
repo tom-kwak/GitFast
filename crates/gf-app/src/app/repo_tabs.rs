@@ -1,0 +1,506 @@
+//! Opens repositories and manages the tab bar, switcher, dropdown, and repository picker.
+
+use std::path::{Path, PathBuf};
+
+use gf_config::RepoSettings;
+use gf_git::{GitRunner, Repository};
+use iced::Task;
+use iced::widget::operation;
+
+use super::{App, CheckoutPhase, Message, OpenView, undoing};
+use crate::feature::{Feature, Update};
+use crate::features::command_log::NoteKind;
+use crate::features::{dialog, diff_view, repo_picker, tab_list, tab_switcher, tabs};
+use crate::nav::Pane;
+use crate::repo_tab::RepoTab;
+use crate::widgets;
+
+/// Opens saved repositories in parallel and keeps their original order.
+pub(super) fn restore_tabs(settings: &RepoSettings, runner: &GitRunner) -> Task<Message> {
+    if settings.open.is_empty() {
+        return Task::none();
+    }
+    let to_restore = settings.open.clone();
+    let active = settings.active;
+    let runner = runner.clone();
+    Task::perform(
+        async move {
+            let opened = iced::futures::future::join_all(
+                to_restore
+                    .iter()
+                    .map(|path| Repository::open(path, runner.clone())),
+            )
+            .await;
+            let mut repos = Vec::new();
+            let mut active_path = None;
+            for (index, (path, result)) in to_restore.iter().zip(opened).enumerate() {
+                match result {
+                    Ok(repo) => {
+                        // An earlier open can fail, changing every later tab's index.
+                        if Some(index) == active {
+                            active_path = Some(repo.cwd().to_path_buf());
+                        }
+                        repos.push(repo);
+                    }
+                    Err(e) => {
+                        tracing::warn!(path = %path.display(), error = %e, "could not restore tab")
+                    }
+                }
+            }
+            (repos, active_path)
+        },
+        |(repos, active_path)| Message::Restored(repos, active_path),
+    )
+}
+
+impl App {
+    /// Opens the requested view after repository discovery completes.
+    pub(super) fn on_repository_opened(
+        &mut self,
+        path: PathBuf,
+        view: OpenView,
+        result: Result<Box<Repository>, String>,
+    ) -> Task<Message> {
+        self.opening = self.opening.saturating_sub(1);
+        let after = self
+            .integrate_after_open
+            .take_if(|m| view == OpenView::Repository && m.path == path);
+        match result {
+            Ok(repo) => {
+                let tab = self.add_tab(*repo);
+                self.save_settings();
+                if view == OpenView::Terminal {
+                    return Task::batch([tab, self.open_terminal()]);
+                }
+                match after {
+                    Some(a) => Task::batch([tab, self.integrate_here(a.what)]),
+                    None => tab,
+                }
+            }
+            Err(e) => {
+                let shown = widgets::format::tilde(&path);
+                self.log.note(
+                    NoteKind::Error,
+                    format!("can't open {shown}"),
+                    vec![
+                        e,
+                        "not a git repository? create one with `init`, or `clone <url>` into it"
+                            .into(),
+                    ],
+                );
+                self.flash(NoteKind::Error, format!("✗ not a git repository: {shown}"));
+                Task::none()
+            }
+        }
+    }
+
+    /// Installs the restored tabs before the update loop starts their loads.
+    pub(super) fn on_tabs_restored(
+        &mut self,
+        repos: Vec<Repository>,
+        active_path: Option<PathBuf>,
+    ) -> Task<Message> {
+        if repos.is_empty() {
+            return Task::none();
+        }
+        let tasks: Vec<_> = repos.into_iter().map(|repo| self.add_tab(repo)).collect();
+        if let Some(index) = active_path.as_deref().and_then(|path| self.tab_index(path)) {
+            self.active = index;
+        }
+        self.note_active();
+        self.save_settings();
+        Task::batch(tasks)
+    }
+
+    /// Finds the tab for a worktree or bare repository's working directory.
+    pub(super) fn tab_index(&self, path: &Path) -> Option<usize> {
+        self.tabs.iter().position(|tab| tab.repo.cwd() == path)
+    }
+
+    /// Discovers the repository containing the requested path off the UI thread.
+    pub(super) fn open_repository(&mut self, path: PathBuf, view: OpenView) -> Task<Message> {
+        self.opening += 1;
+        let runner = self.runner.clone();
+        Task::perform(
+            async move {
+                let result = Repository::open(&path, runner)
+                    .await
+                    .map(Box::new)
+                    .map_err(|e| e.to_string());
+                (path, result)
+            },
+            move |(path, result)| Message::Opened(path, view, result),
+        )
+    }
+
+    fn add_tab(&mut self, repo: Repository) -> Task<Message> {
+        // Already open (possibly via another path inside it): just switch.
+        if let Some(i) = self.tab_index(repo.cwd()) {
+            self.tabs[i].worktrees.select_here();
+            return self.activate_tab(i);
+        }
+        let cwd = repo.cwd().to_path_buf();
+        let handle = repo.handle();
+        let watcher = gf_watch::RepoWatcher::start(
+            repo.id(),
+            handle.workdir.clone(),
+            handle.git_dir.clone(),
+            self.bus.clone(),
+        )
+        .map_err(|e| {
+            self.log.note(
+                NoteKind::Error,
+                "file watching unavailable",
+                vec![
+                    e.to_string(),
+                    "changes made outside gf need ⌘R to show up".into(),
+                ],
+            );
+        })
+        .ok();
+        let repo = repo.with_gix_fetch(self.settings.git.gix_fetch);
+        // A new tab queues its first load; `load_due` starts it once it is
+        // the tab's turn (after every message).
+        if let Some(tab) = self.tabs.get_mut(self.active) {
+            tab.history.close_file_search();
+        }
+        self.dismiss_repo_overlays();
+        let git_dir = repo.handle().git_dir.clone();
+        let mut tab = RepoTab::new(repo, watcher);
+        if let Some(stage_files) = self.stage_files.get(&git_dir) {
+            stage_files.restore(&mut tab);
+        }
+        // Histories saved before the copies were kept: protect them now.
+        let pin = undoing::pin_undo_copies(&tab);
+        self.tabs.push(tab);
+        self.active = self.tabs.len() - 1;
+        self.note_active();
+        self.settings.remember_repo(&cwd);
+        self.flash(
+            NoteKind::Info,
+            format!("opened {}", widgets::format::tilde(&cwd)),
+        );
+        self.focus_pane(Pane::History);
+        let id = self.tabs[self.active].repo.id();
+        Task::batch([pin, self.check_identity(id)])
+    }
+
+    /// A pending repository open can switch tabs even while a modal is visible.
+    fn dismiss_repo_overlays(&mut self) {
+        self.menu = None;
+        self.code_dialog = None;
+        let _ = self.handle(Message::Dialog(dialog::Message::Cancel));
+    }
+
+    /// Selects a tab and remembers the selection for the next session.
+    pub(super) fn select_tab(&mut self, i: usize) -> Task<Message> {
+        let previous = self.active;
+        let task = self.activate_tab(i);
+        if self.active != previous {
+            self.save_settings();
+        }
+        task
+    }
+
+    fn activate_tab(&mut self, i: usize) -> Task<Message> {
+        if i < self.tabs.len() && i != self.active {
+            self.tabs[self.active].history.close_file_search();
+            self.dismiss_repo_overlays();
+            self.active = i;
+            self.note_active();
+            // The worktrees view shows the new tab's trees: read them now.
+            let id = self.tabs[i].repo.id();
+            let poll = self.request_worktrees(id);
+            let scroll = self
+                .active_tab()
+                .filter(|tab| tab.code_view == diff_view::Role::Local)
+                .and_then(|tab| tab.conflict.as_ref())
+                .map_or_else(Task::none, |conflict| {
+                    conflict.restore_scroll().map(Message::Conflict)
+                });
+            return Task::batch([
+                self.reveal_active_tab(),
+                poll,
+                scroll,
+                self.tabs[i].terminal.focus(),
+            ]);
+        }
+        self.reveal_active_tab()
+    }
+
+    /// Remembers the active tab as the most recently used.
+    fn note_active(&mut self) {
+        if let Some(id) = self.active_tab().map(|t| t.repo.id()) {
+            self.mru.touch(id);
+        }
+    }
+
+    pub(super) fn mru_order(&self) -> Vec<usize> {
+        let ids: Vec<_> = self.tabs.iter().map(|t| t.repo.id()).collect();
+        self.mru.order(&ids)
+    }
+
+    /// Scrolls the tab bar so the active tab is in view.
+    fn reveal_active_tab(&self) -> Task<Message> {
+        let n = self.tabs.len();
+        if n < 2 {
+            return Task::none();
+        }
+        #[allow(clippy::cast_precision_loss)]
+        let x = self.active as f32 / (n - 1) as f32;
+        operation::snap_to(
+            tabs::BAR_ID,
+            iced::widget::scrollable::RelativeOffset {
+                x: Some(x),
+                y: None,
+            },
+        )
+    }
+
+    /// ⌃⇥: shows the switcher on the previous tab, or moves along it.
+    pub(super) fn cycle_tab(&mut self, back: bool) -> Task<Message> {
+        let n = self.tabs.len();
+        if n < 2 {
+            self.flash(NoteKind::Info, "only one tab open — ⌘O opens another");
+            return Task::none();
+        }
+        self.switcher = Some(tab_switcher::step(self.switcher, n, back));
+        // A ⌃⇥ that arrives after ⌃ was already let go switches at once.
+        if !self.modifiers.control() {
+            return self.finish_switch();
+        }
+        Task::none()
+    }
+
+    pub(super) fn finish_switch(&mut self) -> Task<Message> {
+        let Some(pos) = self.switcher.take() else {
+            return Task::none();
+        };
+        match self.mru_order().get(pos) {
+            Some(&i) => self.select_tab(i),
+            None => Task::none(),
+        }
+    }
+
+    fn tab_keys(&self) -> Vec<tab_list::Key> {
+        self.tabs.iter().map(tab_list::Key::of).collect()
+    }
+
+    /// ⌘P / `▾ N tabs`: opens the tab dropdown, or closes it when open.
+    pub(super) fn toggle_tab_list(&mut self) -> Task<Message> {
+        if self.tab_list.take().is_some() {
+            return self.restore_focus();
+        }
+        if self.tabs.len() < 2 {
+            self.flash(NoteKind::Info, "only one tab open — ⌘O opens another");
+            return Task::none();
+        }
+        self.menu = None;
+        self.tab_list = Some(tab_list::State::new(&self.tab_keys(), self.active));
+        operation::focus(tab_list::FILTER_ID)
+    }
+
+    pub(super) fn close_tab_list(&mut self) -> Task<Message> {
+        self.tab_list = None;
+        self.restore_focus()
+    }
+
+    pub(super) fn on_tab_list(&mut self, m: tab_list::Message) -> Task<Message> {
+        let keys = self.tab_keys();
+        let Some(list) = self.tab_list.as_mut() else {
+            return Task::none();
+        };
+        match m {
+            tab_list::Message::Filter(f) => {
+                list.set_filter(f, &keys);
+                Task::none()
+            }
+            tab_list::Message::Scroll(_) => {
+                list.update(&m);
+                Task::none()
+            }
+            tab_list::Message::Pick(i) => {
+                let close = self.close_tab_list();
+                Task::batch([close, self.select_tab(i)])
+            }
+            tab_list::Message::CloseTab(i) => self.close_tab_from_list(i),
+            tab_list::Message::Dismiss => self.close_tab_list(),
+        }
+    }
+
+    /// Closes a tab from the dropdown; the dropdown stays open on the
+    /// remaining tabs (closes itself when one is left).
+    pub(super) fn close_tab_from_list(&mut self, i: usize) -> Task<Message> {
+        let task = self.close_tab(i);
+        if self.tabs.len() < 2 {
+            return Task::batch([task, self.close_tab_list()]);
+        }
+        let keys = self.tab_keys();
+        if let Some(list) = self.tab_list.as_mut() {
+            list.refilter(&keys);
+        }
+        Task::batch([task, operation::focus(tab_list::FILTER_ID)])
+    }
+
+    /// Shows the open-repository window with the recent repositories.
+    pub(super) fn open_picker(&mut self) -> Task<Message> {
+        self.menu = None;
+        self.tab_list = None;
+        let entries = self
+            .settings
+            .repos
+            .recent
+            .iter()
+            .map(|path| repo_picker::Entry::read(path.clone(), self.tab_index(path)))
+            .collect();
+        self.picker = Some(repo_picker::State::new(entries));
+        operation::focus(repo_picker::FILTER_ID)
+    }
+
+    /// Updates the picker and handles any action it requests.
+    pub(super) fn on_picker(&mut self, message: repo_picker::Message) -> Task<Message> {
+        let Some(picker) = self.picker.as_mut() else {
+            return Task::none();
+        };
+        let Update { task, output } = picker.update(message);
+        let task = task.map(Message::Picker);
+        match output {
+            Some(out) => Task::batch([task, self.on_picker_output(out)]),
+            None => task,
+        }
+    }
+
+    pub(super) fn on_picker_output(&mut self, out: repo_picker::Output) -> Task<Message> {
+        use repo_picker::Output;
+        match out {
+            Output::Open(path) => {
+                self.picker = None;
+                Task::batch([self.restore_focus(), self.update(Message::Open(path))])
+            }
+            Output::Clone(url) => {
+                self.picker = None;
+                self.clone_dialog(url)
+            }
+            Output::SwitchTab(i) => {
+                self.picker = None;
+                Task::batch([self.restore_focus(), self.select_tab(i)])
+            }
+            Output::Forget(path) => self.forget_recent(&path),
+            Output::Completed => Task::batch([
+                operation::focus(repo_picker::FILTER_ID),
+                operation::move_cursor_to_end(repo_picker::FILTER_ID),
+            ]),
+            Output::Browse => {
+                self.picker = None;
+                self.update(Message::PickFolder)
+            }
+            Output::Close => {
+                self.picker = None;
+                self.restore_focus()
+            }
+        }
+    }
+
+    /// Removes `path` from the recent list (and from the open window); the
+    /// folder is untouched, so no confirmation.
+    fn forget_recent(&mut self, path: &Path) -> Task<Message> {
+        self.settings.repos.recent.retain(|p| p != path);
+        self.save_settings();
+        if let Some(p) = self.picker.as_mut() {
+            p.forgotten(path);
+        }
+        self.flash(
+            NoteKind::Info,
+            format!("forgot {}", widgets::format::tilde(path)),
+        );
+        self.restore_focus()
+    }
+
+    /// Moves the tab at `from` to position `to`, keeping the same tab
+    /// active; false when there is nothing to move.
+    fn shift_tab(&mut self, from: usize, to: usize) -> bool {
+        let n = self.tabs.len();
+        if from >= n || to >= n || from == to {
+            return false;
+        }
+        let tab = self.tabs.remove(from);
+        self.tabs.insert(to, tab);
+        self.active = tabs::index_after_move(self.active, from, to);
+        // Overlays that list tabs by position would point at other tabs.
+        self.switcher = None;
+        self.tab_list = None;
+        true
+    }
+
+    /// A tab dragged in the tab bar or moved with ⌘⌥⇧[ / ⌘⌥⇧]: moves it
+    /// and remembers the order.
+    pub(super) fn move_tab(&mut self, from: usize, to: usize) -> Task<Message> {
+        if !self.shift_tab(from, to) {
+            return Task::none();
+        }
+        self.save_settings();
+        self.reveal_active_tab()
+    }
+
+    pub(super) fn close_tab(&mut self, i: usize) -> Task<Message> {
+        if i >= self.tabs.len() {
+            return Task::none();
+        }
+        if i == self.active {
+            self.dismiss_repo_overlays();
+        }
+        let closed = self.tabs.remove(i);
+        let git_dir = &closed.repo.handle().git_dir;
+        if self
+            .checkouts
+            .get(git_dir)
+            .is_some_and(|c| c.phase != CheckoutPhase::Running)
+        {
+            self.checkouts.remove(git_dir);
+        }
+        if self.active > i || self.active >= self.tabs.len() {
+            self.active = self.active.saturating_sub(1);
+        }
+        // The tab now shown counts as used (⌃⇥ order).
+        self.note_active();
+        self.flash(
+            NoteKind::Info,
+            format!("closed {} — reopen from Recent or ⌘O", closed.name()),
+        );
+        self.save_settings();
+        self.restore_focus()
+    }
+}
+
+#[cfg(test)]
+mod tests {
+    use super::super::ui_sweep::{Fixture, Ui};
+    use super::*;
+
+    #[tokio::test]
+    async fn restoring_tabs_keeps_the_saved_active_repository_when_an_earlier_one_is_missing() {
+        let mut ui = Ui::welcome().await;
+        let first = crate::platform::canonicalize(ui.fixture.repo.path()).expect("fixture path");
+        let second = Fixture::new();
+        let second_path = crate::platform::canonicalize(second.repo.path()).expect("second path");
+        ui.others.push(second);
+        let settings = RepoSettings {
+            open: vec![
+                first.join("missing"),
+                first.join("src"),
+                second_path.clone(),
+            ],
+            active: Some(1),
+            ..RepoSettings::default()
+        };
+
+        let restore = restore_tabs(&settings, &ui.app.runner);
+        let _ = ui.finish(restore).await;
+
+        assert_eq!(ui.app.active_tab().expect("active tab").repo.cwd(), first);
+        let saved =
+            gf_config::Settings::load(&ui.app.paths.settings_file()).expect("saved session");
+        assert_eq!(saved.repos.open, [first, second_path]);
+        assert_eq!(saved.repos.active, Some(0));
+    }
+}
