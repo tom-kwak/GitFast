@@ -29,14 +29,12 @@ pub fn width(t: &Tokens) -> f32 {
 pub const NEW_KEY: &str = "⌘⇧T";
 
 /// The glyph before a shell's name, and its color: `❯` at the prompt,
-/// `●` while a program runs, `✕` once it ended.
+/// `●` while a program runs.
 pub fn mark(t: &Tokens, job: &Job) -> (&'static str, Color) {
     match job {
         Job::Idle => ("❯", t.dim),
         Job::Running(_) => ("●", t.accent()),
         Job::Alive => ("●", t.dim),
-        Job::Exited(Some(code)) if *code != 0 => ("✕", t.error()),
-        Job::Exited(_) => ("✕", t.dim),
     }
 }
 

@@ -25,7 +25,6 @@ impl App {
         match m {
             terminal::Message::New => tab.terminal.spawn(&launch),
             terminal::Message::Select(id) => tab.terminal.select(id),
-            terminal::Message::Reopen(id) => tab.terminal.reopen(id, &launch),
             terminal::Message::Menu => {
                 // A program that takes the mouse (vim, htop) gets the click.
                 let Some(id) = tab

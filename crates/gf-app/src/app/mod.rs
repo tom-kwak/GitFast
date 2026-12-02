@@ -2433,13 +2433,16 @@ impl App {
                 let menu = Message::Terminals(terminal::Message::Menu);
                 iced::widget::mouse_area(shell).on_right_press(menu).into()
             } else {
-                let reopen = match tab.terminal.selected() {
-                    Some(id) => terminal::Message::Reopen(id),
-                    None => terminal::Message::New,
-                };
+                // No shell: the last one could not start.
+                let status = tab.terminal.status.as_deref().unwrap_or("No shell");
                 row![
-                    widgets::dim(t, tab.terminal.ended()),
-                    widgets::text_button(t, "Reopen", None, Some(Message::Terminals(reopen)))
+                    widgets::dim(t, status),
+                    widgets::text_button(
+                        t,
+                        "Retry",
+                        None,
+                        Some(Message::Terminals(terminal::Message::New))
+                    )
                 ]
                 .spacing(8)
                 .into()

@@ -7382,9 +7382,11 @@ fn terminals_keep_their_shell_and_worktree_when_switching_panels_and_tabs() {
         .await
         .expect("shell exit");
         drop(events);
-        // A failed shell stays, saying how it ended.
-        assert!(ui.shows(&format!("{} exited with 3", crate::platform::shell_name())));
-        let _ = ui.click("Reopen").await;
+        // An ended shell goes, even with a failing status; it was the last.
+        assert!(!ui.app.tabs[0].terminal.visible);
+        let _ = ui
+            .send(Message::Terminals(crate::features::terminal::Message::New))
+            .await;
         let reopened = ui.app.tabs[0].terminal.id().expect("new shell");
         let _ = ui
             .send(Message::Terminal(iced_term::Event::BackendCall(
