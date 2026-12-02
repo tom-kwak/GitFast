@@ -26,8 +26,6 @@ pub enum Message {
     New,
     /// Show this shell.
     Select(u64),
-    /// Start a new shell in this line, where the last one failed.
-    Reopen(u64),
     /// Close this shell (asks first while a program runs there).
     Close(u64),
     /// The shown shell was right-clicked: its menu.
@@ -49,8 +47,6 @@ pub enum Job {
     Running(Option<String>),
     /// Alive, but this platform cannot tell what it runs (Windows).
     Alive,
-    /// The shell ended, with its exit code when it gave one.
-    Exited(Option<i32>),
 }
 
 /// After output, how long the list keeps asking what holds a shell: a
@@ -59,14 +55,13 @@ const SETTLE: Duration = Duration::from_secs(2);
 
 /// One shell and its line in the list.
 pub struct Session {
-    /// The live terminal's id; a new one when it is reopened.
+    /// Its terminal's id.
     id: u64,
     /// The shell program's name (`zsh`, `powershell`).
     shell: String,
-    term: Option<Terminal>,
+    term: Terminal,
     /// What the shell last set as its title (OSC 0/2).
     title: Option<String>,
-    exit_code: Option<i32>,
     foreground: Foreground,
     /// Output it printed while another shell was shown.
     unseen: bool,
@@ -79,31 +74,21 @@ impl Session {
     pub fn name(&self) -> String {
         match self.job() {
             Job::Running(Some(program)) => program,
-            Job::Exited(Some(code)) if code != 0 => format!("{} · exit {code}", self.shell),
             _ => self.shell.clone(),
         }
     }
 
     /// The hover text of its line: the title the shell set (often its
-    /// folder), and how it ended.
+    /// folder).
     pub fn hint(&self) -> String {
-        let title = self
-            .title
+        self.title
             .as_deref()
             .map(str::trim)
-            .filter(|t| !t.is_empty());
-        match (title, self.job()) {
-            (_, Job::Exited(Some(code))) => format!("{} exited with {code}", self.shell),
-            (_, Job::Exited(None)) => format!("{} ended", self.shell),
-            (Some(title), _) => title.to_owned(),
-            (None, _) => self.shell.clone(),
-        }
+            .filter(|t| !t.is_empty())
+            .map_or_else(|| self.shell.clone(), str::to_owned)
     }
 
     pub fn job(&self) -> Job {
-        if self.term.is_none() {
-            return Job::Exited(self.exit_code);
-        }
         match &self.foreground {
             Foreground::Shell => Job::Idle,
             Foreground::Program(name) => Job::Running(name.clone()),
@@ -202,9 +187,8 @@ impl State {
                 self.sessions.push(Session {
                     id,
                     shell: platform::shell_name(),
-                    term: Some(term),
+                    term,
                     title: None,
-                    exit_code: None,
                     foreground: Foreground::Shell,
                     unseen: false,
                     last_output: None,
@@ -219,42 +203,12 @@ impl State {
         }
     }
 
-    /// Starts a new shell in the line `id`, whose shell exited.
-    pub fn reopen(&mut self, id: u64, launch: &Launch<'_>) -> Task<crate::app::Message> {
-        let Some(session) = self.sessions.iter_mut().find(|s| s.id == id) else {
-            return Task::none();
-        };
-        if session.term.is_some() {
-            return self.select(id);
-        }
-        let layout = self.next_layout(launch.tokens);
-        let Some(session) = self.sessions.iter_mut().find(|s| s.id == id) else {
-            return Task::none();
-        };
-        match start(launch, layout) {
-            Ok(term) => {
-                session.id = term.id;
-                session.term = Some(term);
-                session.title = None;
-                session.exit_code = None;
-                session.foreground = Foreground::Shell;
-                self.status = None;
-                let id = session.id;
-                self.select(id)
-            }
-            Err(error) => {
-                self.status = Some(format!("Could not open shell: {error}"));
-                Task::none()
-            }
-        }
-    }
-
     /// The size a new shell's widget will have: the shown one's, less the
     /// list when this shell makes it appear. A shell started at its real
     /// size draws its prompt (and a program run at once) for it, not for
     /// 80 x 50 until the widget is first laid out.
     fn next_layout(&self, t: &Tokens) -> Option<iced::Size<f32>> {
-        let mut size = self.shown()?.term.as_ref()?.layout_size()?;
+        let mut size = self.shown()?.term.layout_size()?;
         if !self.list_shown() {
             size.width -= list::width(t);
         }
@@ -272,14 +226,10 @@ impl State {
                 s.unseen = false;
                 // Its grid moved on while hidden (and its copy was let go):
                 // take it as it is now, before it is drawn.
-                if let Some(term) = &mut s.term {
-                    term.refresh();
-                }
-            } else if Some(s.id) == previous
-                && let Some(term) = &mut s.term
-            {
+                s.term.refresh();
+            } else if Some(s.id) == previous {
                 // Hidden shells keep no drawing copy of their scrollback.
-                term.release_snapshot();
+                s.term.release_snapshot();
             }
         }
         self.focus()
@@ -353,48 +303,34 @@ impl State {
         self.selected_index().map(|i| &self.sessions[i])
     }
 
-    /// Whether the shell `id` is one of this tab's (its shell may have exited).
+    /// Whether the shell `id` is one of this tab's.
     pub fn owns(&self, id: u64) -> bool {
         self.sessions.iter().any(|s| s.id == id)
     }
 
     pub fn focus(&self) -> Task<crate::app::Message> {
         self.shown()
-            .and_then(|s| s.term.as_ref())
             .filter(|_| self.visible)
-            .map_or_else(Task::none, |s| TerminalView::focus(s.widget_id().clone()))
+            .map_or_else(Task::none, |s| {
+                TerminalView::focus(s.term.widget_id().clone())
+            })
     }
 
     pub fn widget_id(&self) -> Option<&iced::widget::Id> {
-        self.shown()
-            .and_then(|s| s.term.as_ref())
-            .map(Terminal::widget_id)
+        self.shown().map(|s| s.term.widget_id())
     }
 
-    /// The shown shell's id, while it runs.
+    /// The shown shell's id.
     pub fn id(&self) -> Option<u64> {
-        self.shown().filter(|s| s.term.is_some()).map(|s| s.id)
-    }
-
-    /// Why the shown shell is not there: it could not start, or how it ended.
-    pub fn ended(&self) -> String {
-        self.status
-            .clone()
-            .or_else(|| self.shown().map(Session::hint))
-            .unwrap_or_else(|| "Shell exited".to_owned())
-    }
-
-    /// The shown shell's id, running or not.
-    pub fn selected(&self) -> Option<u64> {
         self.selected
     }
 
     /// The shown shell, with its scroll position on the right once it has history.
     pub fn view(&self, interactive: bool, t: &Tokens) -> Option<Element<'_, Event>> {
-        self.shown().and_then(|s| s.term.as_ref()).map(|s| {
+        self.shown().map(|s| {
             iced::widget::row![
-                input::view(s, interactive),
-                scrollbar::view(s.id, s.scroll_position(), t.dim)
+                input::view(&s.term, interactive),
+                scrollbar::view(s.id, s.term.scroll_position(), t.dim)
             ]
             .into()
         })
@@ -420,9 +356,7 @@ impl State {
     }
 
     pub fn subscriptions(&self) -> impl Iterator<Item = Subscription<Event>> + '_ {
-        self.sessions
-            .iter()
-            .filter_map(|s| s.term.as_ref().map(Terminal::subscription))
+        self.sessions.iter().map(|s| s.term.subscription())
     }
 
     pub fn needs_paint(&self) -> bool {
@@ -441,13 +375,8 @@ impl State {
             return;
         }
         let selected = self.selected;
-        if let Some(term) = self
-            .sessions
-            .iter_mut()
-            .find(|s| Some(s.id) == selected)
-            .and_then(|s| s.term.as_mut())
-        {
-            term.handle(Command::ProxyToBackend(
+        if let Some(s) = self.sessions.iter_mut().find(|s| Some(s.id) == selected) {
+            s.term.handle(Command::ProxyToBackend(
                 iced_term::BackendCommand::ProcessAlacrittyEvent(iced_term::AlacrittyEvent::Wakeup),
             ));
         }
@@ -457,9 +386,8 @@ impl State {
     /// another word from it (a program that starts silently).
     pub fn settling(&self, now: Instant) -> bool {
         self.sessions.iter().any(|s| {
-            s.term.is_some()
-                && s.last_output
-                    .is_some_and(|at| now.duration_since(at) < SETTLE)
+            s.last_output
+                .is_some_and(|at| now.duration_since(at) < SETTLE)
         })
     }
 
@@ -467,8 +395,7 @@ impl State {
     pub fn refresh(&mut self, now: Instant) -> bool {
         let mut changed = false;
         for s in &mut self.sessions {
-            let Some(term) = &s.term else { continue };
-            let foreground = term.foreground();
+            let foreground = s.term.foreground();
             if foreground != s.foreground {
                 s.foreground = foreground;
                 changed = true;
@@ -483,9 +410,8 @@ impl State {
     }
 
     /// Hands a shell's event or input to it. When the shell ended on its
-    /// own with status 0 (`exit`) its line goes, as in VS Code; then this
-    /// returns whether another shell is left. A shell that failed stays
-    /// with its exit code.
+    /// own (`exit`, ⌃D, a crash) its line goes, whatever its exit status;
+    /// then this returns whether another shell is left.
     pub fn update(&mut self, id: u64, cmd: iced_term::BackendCommand) -> Option<bool> {
         use iced_term::{AlacrittyEvent, BackendCommand};
         let shown = self.selected == Some(id);
@@ -498,9 +424,7 @@ impl State {
                     session.unseen = true;
                 }
                 session.last_output = Some(Instant::now());
-                if let Some(term) = &session.term {
-                    session.foreground = term.foreground();
-                }
+                session.foreground = session.term.foreground();
                 return None;
             }
             BackendCommand::ProcessAlacrittyEvent(AlacrittyEvent::Title(title)) => {
@@ -509,10 +433,6 @@ impl State {
             }
             BackendCommand::ProcessAlacrittyEvent(AlacrittyEvent::ResetTitle) => {
                 session.title = None;
-                return None;
-            }
-            BackendCommand::ProcessAlacrittyEvent(AlacrittyEvent::ChildExit(code)) => {
-                session.exit_code = Some(*code);
                 return None;
             }
             BackendCommand::ProcessAlacrittyEvent(
@@ -524,70 +444,58 @@ impl State {
             _ => {}
         }
 
-        let term = session.term.as_mut()?;
-        if term.handle(Command::ProxyToBackend(cmd)) != Action::Shutdown {
+        if session.term.handle(Command::ProxyToBackend(cmd)) != Action::Shutdown {
             if !shown {
-                term.release_snapshot();
+                session.term.release_snapshot();
             }
             return None;
         }
-        session.term = None;
-        session.last_output = None;
-        (session.exit_code == Some(0)).then(|| self.close(id))
+        Some(self.close(id))
     }
 
     /// The visible screen of shell `id` (tests).
     #[cfg(test)]
     pub fn screen_text(&self, id: u64) -> String {
         self.session(id)
-            .and_then(|s| s.term.as_ref())
-            .map(Terminal::screen_text)
+            .map(|s| s.term.screen_text())
             .unwrap_or_default()
     }
 
     /// Lines of scrollback shell `id` holds now (tests).
     #[cfg(test)]
     pub fn history_lines(&mut self, id: u64) -> usize {
-        let Some(term) = self
-            .sessions
-            .iter_mut()
-            .find(|s| s.id == id)
-            .and_then(|s| s.term.as_mut())
-        else {
+        let Some(s) = self.sessions.iter_mut().find(|s| s.id == id) else {
             return 0;
         };
-        term.refresh();
-        term.scroll_position().history
+        s.term.refresh();
+        s.term.scroll_position().history
     }
 
     /// Whether ⌥ + a key is Meta in each open shell from now on.
     pub fn set_option_as_meta(&mut self, on: bool) {
-        for term in self.sessions.iter_mut().filter_map(|s| s.term.as_mut()) {
-            term.set_option_as_meta(on);
+        for s in &mut self.sessions {
+            s.term.set_option_as_meta(on);
         }
     }
 
     /// The selected text of shell `id`.
     pub fn selection(&self, id: u64) -> Option<String> {
-        self.session(id)?.term.as_ref()?.selection()
+        self.session(id)?.term.selection()
     }
 
     /// Whether the shown shell runs a program that takes mouse clicks
     /// itself (its right-click is the program's, not gf's menu).
     pub fn mouse_reporting(&self) -> bool {
-        self.shown()
-            .and_then(|s| s.term.as_ref())
-            .is_some_and(Terminal::mouse_reporting)
+        self.shown().is_some_and(|s| s.term.mouse_reporting())
     }
 
     /// Keeps `lines` of scrollback in each open shell from now on.
     pub fn set_scrollback(&mut self, lines: usize) {
         let selected = self.selected;
         for s in &mut self.sessions {
-            let Some(term) = &mut s.term else { continue };
-            term.set_scrollback(lines);
+            s.term.set_scrollback(lines);
             if Some(s.id) != selected {
-                term.release_snapshot();
+                s.term.release_snapshot();
             }
         }
     }
@@ -595,11 +503,10 @@ impl State {
     pub fn restyle(&mut self, t: &Tokens) {
         let selected = self.selected;
         for s in &mut self.sessions {
-            let Some(term) = &mut s.term else { continue };
-            term.handle(Command::ChangeTheme(Box::new(palette(t))));
-            term.handle(Command::ChangeFont(font(t)));
+            s.term.handle(Command::ChangeTheme(Box::new(palette(t))));
+            s.term.handle(Command::ChangeFont(font(t)));
             if Some(s.id) != selected {
-                term.release_snapshot();
+                s.term.release_snapshot();
             }
         }
     }
@@ -697,7 +604,7 @@ mod tests {
     fn each_new_shell_is_listed_by_its_program_and_shown() {
         let (state, ids) = three_shells();
         assert_eq!(ids.len(), 3);
-        assert_eq!(state.selected(), Some(ids[2]));
+        assert_eq!(state.id(), Some(ids[2]));
         let shell = platform::shell_name();
         let names: Vec<String> = state.sessions.iter().map(Session::name).collect();
         assert_eq!(names, [shell.clone(), shell.clone(), shell]);
@@ -708,29 +615,21 @@ mod tests {
     fn arrows_walk_the_shells_around_and_closing_shows_the_next_one() {
         let (mut state, ids) = three_shells();
         let _ = state.cycle(false);
-        assert_eq!(state.selected(), Some(ids[0]), "wraps past the last");
+        assert_eq!(state.id(), Some(ids[0]), "wraps past the last");
         let _ = state.cycle(true);
-        assert_eq!(state.selected(), Some(ids[2]), "wraps before the first");
+        assert_eq!(state.id(), Some(ids[2]), "wraps before the first");
         let _ = state.select(ids[1]);
         assert!(state.close(ids[1]));
-        assert_eq!(
-            state.selected(),
-            Some(ids[2]),
-            "the shell below takes its place"
-        );
+        assert_eq!(state.id(), Some(ids[2]), "the shell below takes its place");
         assert!(state.close(ids[2]));
-        assert_eq!(
-            state.selected(),
-            Some(ids[0]),
-            "or the one above at the end"
-        );
+        assert_eq!(state.id(), Some(ids[0]), "or the one above at the end");
         assert!(!state.close(ids[0]));
-        assert_eq!(state.selected(), None);
+        assert_eq!(state.id(), None);
         assert!(!state.visible, "no shell left: back to gf's prompt");
     }
 
     #[test]
-    fn a_line_shows_new_output_and_how_its_shell_exited() {
+    fn a_line_shows_new_output_and_goes_when_its_shell_ends() {
         let (mut state, ids) = three_shells();
         let shell = platform::shell_name();
         // The title the shell sets is the hover text; the name stays.
@@ -758,22 +657,20 @@ mod tests {
         state.refresh(later);
         assert!(!state.settling(later));
 
-        // A failed shell stays, with its code.
+        // A shell that ends goes, whatever its status (`exit` after a failed
+        // command returns that failure); the last one closes the panel.
         state.update(ids[1], event(AlacrittyEvent::ChildExit(2)));
-        assert_eq!(state.update(ids[1], event(AlacrittyEvent::Exit)), None);
-        let line = state.session(ids[1]).expect("line stays");
-        assert_eq!(line.job(), Job::Exited(Some(2)));
-        assert_eq!(line.name(), format!("{shell} · exit 2"));
-        assert!(!state.settling(later));
-
-        // `exit`: the line goes, as in VS Code; the last one closes the panel.
-        state.update(ids[0], event(AlacrittyEvent::ChildExit(0)));
         assert_eq!(
-            state.update(ids[0], event(AlacrittyEvent::Exit)),
+            state.update(ids[1], event(AlacrittyEvent::Exit)),
             Some(true)
         );
+        assert!(state.session(ids[1]).is_none());
+        assert_eq!(
+            state.update(ids[0], event(AlacrittyEvent::Exit)),
+            Some(true),
+            "no status at all"
+        );
         assert!(state.session(ids[0]).is_none());
-        state.close(ids[1]);
         state.update(ids[2], event(AlacrittyEvent::ChildExit(0)));
         assert_eq!(
             state.update(ids[2], event(AlacrittyEvent::Exit)),
@@ -810,8 +707,6 @@ mod tests {
                 .session(id)
                 .expect("shell")
                 .term
-                .as_ref()
-                .expect("live")
                 .scroll_position()
                 .screen
         };
@@ -880,8 +775,6 @@ mod tests {
                 .session(id)
                 .expect("shell")
                 .term
-                .as_ref()
-                .expect("live")
                 .scroll_position()
                 .history
         };
@@ -897,13 +790,11 @@ mod tests {
     }
 
     #[test]
-    fn marks_tell_the_prompt_a_program_and_a_failed_exit() {
+    fn marks_tell_the_prompt_from_a_program() {
         let t = crate::theme::preset("gf-dark");
         let mark = |job| list::mark(&t, &job);
         assert_eq!(mark(Job::Idle), ("❯", t.dim));
         assert_eq!(mark(Job::Running(Some("vim".into()))), ("●", t.accent()));
-        assert_eq!(mark(Job::Exited(Some(0))), ("✕", t.dim));
-        assert_eq!(mark(Job::Exited(Some(130))), ("✕", t.error()));
     }
 
     // POSIX job control: the program is the terminal's foreground group.
