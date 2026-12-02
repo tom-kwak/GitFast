@@ -876,10 +876,16 @@ impl App {
                 }
             }
             Message::Terminal(iced_term::Event::BackendCall(id, cmd)) => {
-                if let Some(tab) = self.tabs.iter_mut().find(|tab| tab.terminal.owns(id)) {
-                    tab.terminal.update(id, cmd);
+                let Some(i) = self.tabs.iter().position(|tab| tab.terminal.owns(id)) else {
+                    return Task::none();
+                };
+                // A shell that ended with `exit` went from the list: show the
+                // next one, or go back to gf's prompt after the last.
+                match (self.tabs[i].terminal.update(id, cmd), i == self.active) {
+                    (Some(true), true) => self.tabs[i].terminal.focus(),
+                    (Some(false), true) => self.focus_prompt(),
+                    _ => Task::none(),
                 }
-                Task::none()
             }
             Message::Terminals(m) => self.on_terminal_card(m),
             Message::TerminalJobs => {
@@ -2432,19 +2438,27 @@ impl App {
                     None => terminal::Message::New,
                 };
                 row![
-                    widgets::dim(t, tab.terminal.status.as_deref().unwrap_or("Shell exited")),
+                    widgets::dim(t, tab.terminal.ended()),
                     widgets::text_button(t, "Reopen", None, Some(Message::Terminals(reopen)))
                 ]
                 .spacing(8)
                 .into()
             };
-            let body = row![tab.terminal.cards(t).map(Message::Terminals), shell].spacing(6);
-            let back = widgets::text_button(
-                t,
-                "Command Log",
-                Some(crate::platform::keys::TERMINAL),
-                Some(Message::Key(Shortcut::ToggleTerminal)),
-            );
+            let body = match tab.terminal.list(t) {
+                Some(list) => row![shell, list.map(Message::Terminals)].spacing(terminal::LIST_GAP),
+                None => row![shell],
+            };
+            let back = row![
+                tab.terminal.actions(t).map(Message::Terminals),
+                widgets::text_button(
+                    t,
+                    "Command Log",
+                    Some(crate::platform::keys::TERMINAL),
+                    Some(Message::Key(Shortcut::ToggleTerminal)),
+                )
+            ]
+            .spacing(8)
+            .align_y(iced::Alignment::Center);
             let divider =
                 widgets::splitter::Splitter::new(Message::ResizeTerminal, t.border, t.accent())
                     .horizontal()
@@ -2452,9 +2466,14 @@ impl App {
                     .on_release(Message::ResizeTerminalDone)
                     .on_reset(Message::ResizeTerminalReset);
             layout = layout.push(divider).push(
-                container(widgets::panel_with_action(t, "TERMINAL".into(), back, body))
-                    .height(self.terminal_height(self.settings.appearance.terminal_height))
-                    .padding(Padding::from([0, 4])),
+                container(widgets::panel_with_action(
+                    t,
+                    tab.terminal.title(),
+                    back,
+                    body,
+                ))
+                .height(self.terminal_height(self.settings.appearance.terminal_height))
+                .padding(Padding::from([0, 4])),
             );
         } else {
             if self.settings.appearance.show_command_log {

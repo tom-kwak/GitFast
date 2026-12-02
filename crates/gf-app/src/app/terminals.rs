@@ -25,10 +25,6 @@ impl App {
         match m {
             terminal::Message::New => tab.terminal.spawn(&launch),
             terminal::Message::Select(id) => tab.terminal.select(id),
-            terminal::Message::ToggleCards => {
-                tab.terminal.toggle_cards();
-                tab.terminal.focus()
-            }
             terminal::Message::Reopen(id) => tab.terminal.reopen(id, &launch),
             terminal::Message::Menu => {
                 // A program that takes the mouse (vim, htop) gets the click.
@@ -70,10 +66,7 @@ impl App {
                 };
                 let program = program.map_or_else(|| "A program".to_owned(), |p| format!("`{p}`"));
                 let body = vec![
-                    format!(
-                        "{program} is still running in {}.",
-                        terminal::short_title(&session.title(), 40)
-                    ),
+                    format!("{program} is still running in this terminal."),
                     "Closing the terminal stops it.".to_owned(),
                 ];
                 self.confirm(Confirm::delete(

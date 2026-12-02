@@ -273,6 +273,20 @@ fn reveal_command(path: &Path) -> std::process::Command {
 }
 
 /// Interactive shell for a terminal opened from the desktop app.
+/// The terminal shell's program name, as the terminal list shows it
+/// (`zsh`, `powershell`).
+pub fn shell_name() -> String {
+    let shell = terminal_shell();
+    let name = Path::new(&shell)
+        .file_stem()
+        .map_or_else(|| shell.clone(), |n| n.to_string_lossy().into_owned());
+    if name.is_empty() {
+        "shell".to_owned()
+    } else {
+        name
+    }
+}
+
 pub fn terminal_shell() -> String {
     #[cfg(windows)]
     {
