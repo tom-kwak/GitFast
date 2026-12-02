@@ -84,6 +84,42 @@ impl Watch {
             Foreground::Program(process_name(group))
         }
     }
+
+    /// gf patch: the shell's working directory (where `cd` took it), not
+    /// that of a program it runs.
+    pub(crate) fn cwd(&self) -> Option<std::path::PathBuf> {
+        process_cwd(self.shell)
+    }
+}
+
+#[cfg(target_os = "macos")]
+fn process_cwd(pid: libc::pid_t) -> Option<std::path::PathBuf> {
+    use std::os::unix::ffi::OsStrExt;
+    let mut info = std::mem::MaybeUninit::<libc::proc_vnodepathinfo>::zeroed();
+    let size = std::mem::size_of::<libc::proc_vnodepathinfo>() as libc::c_int;
+    // SAFETY: `info` outlives the call, which writes at most `size` bytes.
+    let written = unsafe {
+        libc::proc_pidinfo(pid, libc::PROC_PIDVNODEPATHINFO, 0, info.as_mut_ptr().cast(), size)
+    };
+    if written != size {
+        return None;
+    }
+    // SAFETY: the call filled the whole struct.
+    let info = unsafe { info.assume_init() };
+    // SAFETY: `vip_path` is MAXPATHLEN plain bytes in one array.
+    let bytes: &[u8] = unsafe {
+        std::slice::from_raw_parts(
+            info.pvi_cdir.vip_path.as_ptr().cast(),
+            std::mem::size_of_val(&info.pvi_cdir.vip_path),
+        )
+    };
+    let end = bytes.iter().position(|&b| b == 0)?;
+    (end > 0).then(|| std::ffi::OsStr::from_bytes(&bytes[..end]).into())
+}
+
+#[cfg(all(unix, not(target_os = "macos")))]
+fn process_cwd(pid: libc::pid_t) -> Option<std::path::PathBuf> {
+    std::fs::read_link(format!("/proc/{pid}/cwd")).ok()
 }
 
 #[cfg(target_os = "macos")]
@@ -114,5 +150,9 @@ impl Watch {
 
     pub(crate) fn foreground(&self) -> Foreground {
         Foreground::Unknown
+    }
+
+    pub(crate) fn cwd(&self) -> Option<std::path::PathBuf> {
+        None
     }
 }
