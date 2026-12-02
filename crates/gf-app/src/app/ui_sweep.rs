@@ -5811,6 +5811,33 @@ async fn a_commit_dropped_on_the_current_branch_offers_cherry_pick() {
     );
 }
 
+/// A click whose press slips past the drag threshold still picks the
+/// commit: it is selected and its changes are shown.
+#[tokio::test]
+async fn a_commit_picked_up_and_let_go_is_selected_with_its_changes() {
+    let mut ui = Ui::open().await;
+    let oid: gf_core::model::Oid = ui
+        .fixture
+        .repo
+        .git(&["rev-parse", "main~1"])
+        .parse()
+        .expect("oid");
+    let commit = nearest(&ui, oid.short(), Point::ORIGIN);
+    let slipped = Point::new(commit.x + 10.0, commit.y);
+    drag_onto(&mut ui, commit, slipped).await;
+    assert!(ui.app.drag.is_some(), "the press became a drag");
+    release(&mut ui, slipped).await;
+    assert!(ui.app.drag.is_none());
+    assert!(ui.app.menu.is_none());
+    let tab = ui.app.active_tab().expect("tab");
+    assert_eq!(tab.history.selected(), Some(&oid));
+    assert_eq!(tab.code_view, diff_view::Role::Commit);
+    assert_eq!(
+        tab.commit_diff.source(),
+        Some(&crate::features::diff_view::DiffSource::Commit(oid.clone()))
+    );
+}
+
 #[tokio::test]
 async fn esc_cancels_a_drag() {
     let mut ui = Ui::open().await;
