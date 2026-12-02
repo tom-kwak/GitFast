@@ -1,14 +1,18 @@
 use std::path::PathBuf;
+use std::sync::Arc;
 
 /// Result alias used across gf crates.
 pub type Result<T, E = GfError> = std::result::Result<T, E>;
 
 /// Errors shared by every layer. Crates with richer failure modes (hosting,
 /// auth) define their own error and convert into this one at their boundary.
-#[derive(Debug, thiserror::Error)]
+///
+/// `Clone` so a result can travel in a UI message and still be told apart by
+/// kind (`Cancelled`, `DiffTooLarge`, …) instead of by its wording.
+#[derive(Debug, Clone, thiserror::Error)]
 pub enum GfError {
     #[error("I/O error: {0}")]
-    Io(#[from] std::io::Error),
+    Io(#[source] Arc<std::io::Error>),
 
     #[error("`{}` failed with exit code {exit_code:?}: {stderr}", argv.join(" "))]
     GitCommand {
@@ -45,6 +49,12 @@ pub enum GfError {
 
     #[error("{0}")]
     Other(String),
+}
+
+impl From<std::io::Error> for GfError {
+    fn from(e: std::io::Error) -> Self {
+        Self::Io(Arc::new(e))
+    }
 }
 
 impl GfError {

@@ -260,7 +260,7 @@ impl GitRunner {
             std::io::ErrorKind::NotFound => {
                 GfError::Other(format!("git executable not found: {}", self.git.display()))
             }
-            _ => GfError::Io(e),
+            _ => GfError::from(e),
         })?;
 
         if let (Some(data), Some(mut stdin)) = (cmd.stdin.clone(), child.stdin.take()) {
@@ -491,7 +491,7 @@ impl GitRunner {
 async fn join<T>(task: tokio::task::JoinHandle<std::io::Result<T>>) -> Result<T> {
     task.await
         .map_err(|e| GfError::Other(format!("output reader failed: {e}")))?
-        .map_err(GfError::Io)
+        .map_err(GfError::from)
 }
 
 /// Splits a byte stream into lines on `\n` and `\r` (git redraws progress
