@@ -2405,6 +2405,39 @@ async fn undo_after_saving_a_resolution_takes_the_staging_back() {
 }
 
 #[tokio::test]
+async fn the_shell_takes_the_keyboard_like_a_panel_while_find_is_open() {
+    let mut ui = Ui::open_with(renamed_file_repo).await;
+    let _ = ui.click("Find ⌘F").await;
+    assert!(
+        ui.app
+            .active_tab()
+            .expect("tab")
+            .history
+            .file_search_is_open()
+    );
+    assert!(
+        ui.app.terminal_accepts_input(),
+        "Find sits in the History panel; it does not cover the shell"
+    );
+    ui.app.tabs[0].terminal.visible = true;
+    let _ = ui.send(Message::TerminalFocus(true)).await;
+    assert!(ui.app.terminal_has_focus());
+    assert_eq!(ui.app.framed_pane(), None, "only the shell is framed");
+    let _ = ui.send(Message::FocusPane(crate::nav::Pane::History)).await;
+    assert!(!ui.app.terminal_has_focus());
+    assert_eq!(ui.app.framed_pane(), Some(crate::nav::Pane::History));
+    let _ = ui.send(Message::TerminalFocus(true)).await;
+    let _ = ui.send(Message::TerminalFocus(false)).await;
+    assert!(
+        !ui.app.terminal_has_focus(),
+        "a press elsewhere takes it back"
+    );
+    let _ = ui.send(Message::TerminalFocus(true)).await;
+    ui.app.tabs[0].terminal.visible = false;
+    assert!(!ui.app.terminal_has_focus(), "a hidden shell has no keys");
+}
+
+#[tokio::test]
 async fn the_resolver_keeps_its_keys_from_the_terminal_behind_it() {
     let mut ui = working_tree(
         Ui::open_with(|repo| {

@@ -10,6 +10,7 @@ pub mod fuzzy;
 pub mod graph_canvas;
 pub mod memo;
 pub mod pointer;
+pub mod press;
 pub mod reorder;
 pub mod selectable_line;
 pub mod shift;

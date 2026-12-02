@@ -37,7 +37,8 @@ impl App {
         }
         tab.history.search_scope = Some(current);
         let task = self.restart_history_search();
-        if self.dialog.is_none() {
+        // A `git switch` typed in the shell must not pull the keys out of it.
+        if self.dialog.is_none() && !self.terminal_has_focus() {
             Task::batch([task, operation::focus(search::INPUT_ID)])
         } else {
             task
