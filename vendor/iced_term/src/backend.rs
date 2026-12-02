@@ -35,6 +35,9 @@ pub enum Command {
     SelectUpdate((f32, f32)),
     ProcessLink(LinkAction, Point),
     MouseReport(MouseButton, Modifiers, Point, bool),
+    /// Drops the scrollback, the selection and, outside full-screen
+    /// programs, the screen above the cursor's line (⌘K).
+    Clear,
     ProcessAlacrittyEvent(Event),
 }
 
@@ -79,24 +82,48 @@ pub enum LinkAction {
 
 #[derive(Clone, Copy, Debug)]
 pub struct TerminalSize {
-    pub cell_width: u16,
-    pub cell_height: u16,
+    /// The font's cell, unrounded: the grid is drawn and hit-tested with
+    /// it, so the columns line up with the glyphs across the whole width.
+    pub cell_width: f32,
+    pub cell_height: f32,
     num_cols: u16,
     num_lines: u16,
     layout_width: f32,
     layout_height: f32,
+    /// Whether the widget has said how big it is. Until then a font
+    /// change keeps the starting grid instead of fitting it to a made-up
+    /// layout (which gave a new shell 11 columns for its first prompt).
+    layout_known: bool,
 }
 
 impl Default for TerminalSize {
     fn default() -> Self {
         Self {
-            cell_width: 1,
-            cell_height: 1,
+            cell_width: 1.0,
+            cell_height: 1.0,
             num_cols: 80,
             num_lines: 50,
             layout_width: 80.0,
             layout_height: 50.0,
+            layout_known: false,
         }
+    }
+}
+
+impl TerminalSize {
+    /// The grid `layout` holds in cells of `cell`, if any cell fits.
+    fn fitting(layout: Size<f32>, cell: Size<f32>) -> Option<Self> {
+        let cols = (layout.width / cell.width).floor() as u16;
+        let lines = (layout.height / cell.height).floor() as u16;
+        (cols > 0 && lines > 0).then_some(Self {
+            cell_width: cell.width,
+            cell_height: cell.height,
+            num_cols: cols,
+            num_lines: lines,
+            layout_width: layout.width,
+            layout_height: layout.height,
+            layout_known: true,
+        })
     }
 }
 
@@ -127,9 +154,16 @@ impl From<TerminalSize> for WindowSize {
         Self {
             num_lines: size.num_lines,
             num_cols: size.num_cols,
-            cell_width: size.cell_width,
-            cell_height: size.cell_height,
+            cell_width: size.cell_width.round() as u16,
+            cell_height: size.cell_height.round() as u16,
         }
+    }
+}
+
+fn scrollback_config(lines: usize) -> term::Config {
+    term::Config {
+        scrolling_history: lines,
+        ..term::Config::default()
     }
 }
 
@@ -139,6 +173,7 @@ pub struct Backend {
     notifier: Notifier,
     last_content: RenderableContent,
     pub(crate) url_regex: RegexSearch,
+    watch: crate::foreground::Watch,
 }
 
 fn paste_bytes(text: String, mode: TermMode) -> Vec<u8> {
@@ -157,7 +192,9 @@ impl Backend {
         id: u64,
         pty_event_proxy_sender: mpsc::Sender<Event>,
         settings: BackendSettings,
+        cell: Size<f32>,
     ) -> Result<Self> {
+        let scrollback = settings.scrollback;
         let pty_config = tty::Options {
             shell: Some(tty::Shell::new(settings.program, settings.args)),
             working_directory: settings.working_directory,
@@ -165,9 +202,13 @@ impl Backend {
             ..tty::Options::default()
         };
 
-        let config = term::Config::default();
-        let terminal_size = TerminalSize::default();
+        let config = scrollback_config(scrollback);
+        let terminal_size = settings
+            .layout
+            .and_then(|layout| TerminalSize::fitting(layout, cell))
+            .unwrap_or_default();
         let pty = tty::new(&pty_config, terminal_size.into(), id)?;
+        let watch = crate::foreground::Watch::new(&pty);
 
         let event_proxy = EventProxy(pty_event_proxy_sender);
 
@@ -196,7 +237,12 @@ impl Backend {
             notifier,
             last_content: initial_content,
             url_regex: RegexSearch::new(URL_REGEX).expect("invalid url regexp"),
+            watch,
         })
+    }
+
+    pub fn foreground(&self) -> crate::foreground::Foreground {
+        self.watch.foreground()
     }
 
     pub fn handle(&mut self, cmd: Command) -> Action {
@@ -253,6 +299,22 @@ impl Backend {
             },
             Command::MouseReport(button, modifiers, point, pressed) => {
                 self.process_mouse_report(*term.mode(), button, modifiers, point, pressed);
+            },
+            Command::Clear => {
+                term.selection = None;
+                term.scroll_display(Scroll::Bottom);
+                // As iTerm2's Clear Buffer: the cursor's line (the prompt)
+                // moves to the top and everything else goes. Nothing is
+                // sent to the shell, so a running program is not disturbed.
+                if !term.mode().contains(TermMode::ALT_SCREEN) {
+                    let screen = term.screen_lines() as i32;
+                    let grid = term.grid_mut();
+                    let line = grid.cursor.point.line.0.clamp(0, screen - 1);
+                    grid.scroll_up(&(Line(0)..Line(screen)), line as usize);
+                    grid.reset_region(Line(1)..);
+                    grid.cursor.point.line = Line(0);
+                }
+                term.grid_mut().clear_history();
             },
         };
 
@@ -424,20 +486,19 @@ impl Backend {
         terminal_size: &TerminalSize,
         display_offset: usize,
     ) -> Point {
-        let col = (x as usize) / (terminal_size.cell_width as usize);
+        let col = (x.max(0.0) / terminal_size.cell_width) as usize;
         let col = min(Column(col), Column(terminal_size.num_cols as usize - 1));
 
-        let line = (y as usize) / (terminal_size.cell_height as usize);
+        let line = (y.max(0.0) / terminal_size.cell_height) as usize;
         let line = min(line, terminal_size.num_lines as usize - 1);
 
         viewport_to_point(display_offset, Point::new(line, col))
     }
 
     fn selection_side(&self, x: f32) -> Side {
-        let cell_x = x as usize % self.size.cell_width as usize;
-        let half_cell_width = (self.size.cell_width as f32 / 2.0) as usize;
+        let cell_x = x.max(0.0) % self.size.cell_width;
 
-        if cell_x > half_cell_width {
+        if cell_x > self.size.cell_width / 2.0 {
             Side::Right
         } else {
             Side::Left
@@ -453,18 +514,21 @@ impl Backend {
         if let Some(size) = layout_size {
             self.size.layout_height = size.height;
             self.size.layout_width = size.width;
+            self.size.layout_known = true;
         };
 
         if let Some(size) = font_measure {
-            self.size.cell_height = size.height as u16;
-            self.size.cell_width = size.width as u16;
+            self.size.cell_height = size.height;
+            self.size.cell_width = size.width;
+        }
+        if !self.size.layout_known {
+            return;
         }
 
-        let lines = (self.size.layout_height / self.size.cell_height as f32)
-            .floor() as u16;
-        let cols = (self.size.layout_width / self.size.cell_width as f32)
-            .floor() as u16;
-        if lines > 0 && cols > 0 {
+        let lines = (self.size.layout_height / self.size.cell_height).floor() as u16;
+        let cols = (self.size.layout_width / self.size.cell_width).floor() as u16;
+        let same = lines == self.size.num_lines && cols == self.size.num_cols;
+        if lines > 0 && cols > 0 && !same {
             self.size.num_lines = lines;
             self.size.num_cols = cols;
             self.notifier.on_resize(self.size.into());
@@ -522,6 +586,42 @@ impl Backend {
         self.last_content.selectable_range = selectable_range;
         self.last_content.terminal_mode = *terminal.mode();
         self.last_content.terminal_size = self.size;
+    }
+
+    /// gf patch: keeps `lines` of scrollback from now on; fewer drops the
+    /// oldest at once.
+    pub fn set_scrollback(&mut self, lines: usize) {
+        self.term.lock().set_options(scrollback_config(lines));
+    }
+
+    /// gf patch: the drawing copy holds the whole scrollback; a terminal
+    /// that is not shown gives it back until it is drawn again.
+    pub fn release_snapshot(&mut self) {
+        self.last_content.grid = Grid::new(1, 1, 0);
+        self.last_content.selectable_range = None;
+        self.last_content.hovered_hyperlink = None;
+    }
+
+    /// The widget size the grid was last fitted to, once known.
+    pub fn layout_size(&self) -> Option<Size<f32>> {
+        self.size
+            .layout_known
+            .then(|| Size::new(self.size.layout_width, self.size.layout_height))
+    }
+
+    /// The visible screen as text, a line each (trailing spaces trimmed),
+    /// and the drawing copy's size: for tests.
+    pub fn screen_text(&self) -> String {
+        let term = self.term.lock();
+        let grid = term.grid();
+        let mut out = String::new();
+        for line in 0..grid.screen_lines() as i32 {
+            let row = &grid[Line(line)];
+            let text: String = (0..grid.columns()).map(|c| row[Column(c)].c).collect();
+            out.push_str(text.trim_end());
+            out.push('\n');
+        }
+        out
     }
 
     pub fn renderable_content(&self) -> &RenderableContent {
@@ -598,6 +698,36 @@ impl EventListener for EventProxy {
 
 #[cfg(test)]
 mod tests {
+
+    #[cfg(unix)]
+    #[test]
+    fn the_grid_waits_for_the_widget_size_and_uses_the_exact_cell() {
+        let (tx, _rx) = mpsc::channel(1000);
+        let mut backend =
+            Backend::new(1, tx, BackendSettings::default(), Size::new(1.0, 1.0)).expect("a shell");
+        let cell = Size::new(7.83, 16.9);
+        // A font change before the widget is laid out keeps 80 x 50.
+        let _ = backend.handle(Command::Resize(None, Some(cell)));
+        backend.sync();
+        let size = backend.renderable_content().terminal_size;
+        assert_eq!((size.columns(), size.screen_lines()), (80, 50));
+        // 1000 px wide: 127 columns of 7.83 px (not 142 of 7).
+        let _ = backend.handle(Command::Resize(Some(Size::new(1000.0, 170.0)), Some(cell)));
+        backend.sync();
+        let size = backend.renderable_content().terminal_size;
+        assert_eq!((size.columns(), size.screen_lines()), (127, 10));
+
+        // Beside a shell already laid out, a new one starts at its size.
+        let (tx, _rx) = mpsc::channel(1000);
+        let settings = BackendSettings {
+            layout: Some(Size::new(1000.0, 170.0)),
+            ..BackendSettings::default()
+        };
+        let backend = Backend::new(2, tx, settings, cell).expect("a shell");
+        let size = backend.renderable_content().terminal_size;
+        assert_eq!((size.columns(), size.screen_lines()), (127, 10));
+    }
+
     use super::*;
 
     #[cfg(unix)]
@@ -609,7 +739,7 @@ mod tests {
         let backend = Backend::new(1, sender, BackendSettings {
             program: "/bin/cat".into(),
             ..BackendSettings::default()
-        }).expect("test PTY");
+        }, Size::new(1.0, 1.0)).expect("test PTY");
         assert!(backend.selectable_content().is_none());
         let first = "x".repeat(backend.size.columns());
         let mut term = backend.term.lock();

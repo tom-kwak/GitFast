@@ -615,6 +615,11 @@ impl Repository {
     pub async fn default_base(&self) -> Result<Option<String>> {
         gix_then_cli!(self, WorktreeOps::default_base())
     }
+    /// Sorted paths that differ between commits `from` and `to` (see
+    /// `WorktreeOps::changed_between`).
+    pub async fn changed_between(&self, from: &Oid, to: &Oid) -> Result<Vec<PathBuf>> {
+        gix_then_cli!(self, WorktreeOps::changed_between(from, to))
+    }
     /// Whether `git pull` on `branch` in the tree at `path` rebases (see
     /// `WorktreeOps::pull_rebases`).
     pub async fn pull_rebases(&self, path: &Path, branch: &str) -> Result<bool> {

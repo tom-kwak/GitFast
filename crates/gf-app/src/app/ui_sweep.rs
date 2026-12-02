@@ -1198,7 +1198,14 @@ fn reselect(messages: &[String]) -> bool {
         "CodeDialog(Pressed(",
         "Settings(Section(",
     ];
-    messages.len() == 1 && picks.iter().any(|p| messages[0].starts_with(p))
+    // A shown terminal takes its size on layout: not what the click did.
+    let mut clicked = messages
+        .iter()
+        .filter(|m| !(m.starts_with("Terminal(BackendCall(") && m.contains(", Resize(")));
+    match (clicked.next(), clicked.next()) {
+        (Some(m), None) => picks.iter().any(|p| m.starts_with(p)),
+        _ => false,
+    }
 }
 
 /// One click that did nothing.
@@ -2083,8 +2090,8 @@ async fn choosing_different_sides_in_one_file_preserves_the_context_when_staged(
     .await;
     let _ = ui.click("retry.txt").await;
     assert!(ui.shows("Result"));
-    assert!(ui.shows("accept main"));
-    assert!(ui.shows("accept retry"));
+    assert!(ui.shows("use entire left file"));
+    assert!(ui.shows("use entire right file"));
     // Feature's arrows sit right of main's (the sidebar has a `«` too).
     let targets = ui.targets();
     let left = targets
@@ -2109,6 +2116,22 @@ async fn choosing_different_sides_in_one_file_preserves_the_context_when_staged(
 }
 
 #[tokio::test]
+async fn rebase_conflict_names_the_replayed_branch_and_current_result() {
+    let mut ui = working_tree(
+        Ui::open_with(|repo| {
+            diverged(repo);
+            let _ = repo.git_output(&["rebase", "feature"]);
+        })
+        .await,
+    )
+    .await;
+    let _ = ui.click("a.txt").await;
+    assert!(ui.shows("Rebased so far"));
+    assert!(ui.shows("Replaying main"));
+    assert!(ui.shows("1 file left to stage"));
+}
+
+#[tokio::test]
 async fn the_second_arrow_adds_its_side_after_the_first() {
     let mut ui = working_tree(
         Ui::open_with(|repo| {
@@ -2119,7 +2142,7 @@ async fn the_second_arrow_adds_its_side_after_the_first() {
     )
     .await;
     let _ = ui.click("a.txt").await;
-    assert!(ui.shows("1 conflict"));
+    assert!(ui.shows("1 file left to stage"));
     let _ = ui.click("»").await;
     assert!(ui.shows("all conflicts chosen"));
     // main is in: its arrow turns into a check, feature's still adds.
@@ -2309,11 +2332,11 @@ async fn accepting_a_side_shows_its_file_as_the_result_before_taking_it() {
     )
     .await;
     let _ = ui.click("a.txt").await;
-    let _ = ui.click("accept main").await;
+    let _ = ui.click("use entire left file").await;
     // Shown, not staged yet.
     assert!(ui.shows("main's whole file is the result"));
     assert!(ui.shows("Result · main's file"));
-    assert!(ui.shows("✓ accept main"));
+    assert!(ui.shows("✓ use entire left file"));
     assert!(
         !ui.fixture
             .repo
@@ -2334,7 +2357,7 @@ async fn accepting_a_side_shows_its_file_as_the_result_before_taking_it() {
         }))
         .await;
     assert!(ui.shows("Result · main's file"), "⌘⇧Z showed it again");
-    let _ = ui.click("accept feature").await;
+    let _ = ui.click("use entire right file").await;
     let _ = ui.click("save & stage").await;
     assert!(ui.app.dialog.is_none(), "seen and pressed: no confirmation");
     assert_eq!(ui.fixture.repo.git(&["show", ":a.txt"]), "feature");
@@ -2522,8 +2545,8 @@ async fn editing_a_conflict_survives_file_switching_and_stages_only_that_file() 
     assert!(ui.shows("Result"));
     let _ = ui.click("✎").await;
     assert!(ui.shows("Result · Conflict 1"));
-    assert!(ui.shows("accept main"));
-    assert!(ui.shows("accept feature"));
+    assert!(ui.shows("use entire left file"));
+    assert!(ui.shows("use entire right file"));
     let _ = ui
         .send(Message::Conflict(Conflict::EditAction(Action::SelectAll)))
         .await;
@@ -4276,13 +4299,69 @@ async fn worktrees_changing_the_same_file_are_flagged() {
     assert_eq!(o.files, 1);
     assert!(o.tip.contains("fix: shared.txt"), "{}", o.tip);
     assert!(overlap(&ui, &b).is_some_and(|o| o.tip.contains("feat: shared.txt")));
-    assert!(ui.shows("⚠ 1 shared"), "a badge on the card");
+    assert!(ui.shows("⚠ 1 shared"), "the short badge on a narrow card");
     // Once fix drops its change, nothing is shared.
     std::fs::remove_file(b.join("shared.txt")).expect("rm");
     let _ = ui.send(Message::WorktreePoll).await;
     assert!(overlap(&ui, &a).is_none());
     assert!(!ui.shows("⚠ 1 shared"));
     let _ = std::fs::remove_dir_all(a.parent().expect("root"));
+}
+
+/// `topic` is made from `dev`, which already changed `shared.txt` against
+/// main. Editing it in `topic` cannot conflict with that: only what `dev`
+/// changes after `topic` split off counts, and the warning is `topic`'s.
+#[tokio::test]
+async fn a_worktree_is_flagged_only_for_what_its_base_changed_after_it_split_off() {
+    let root = tempfile::tempdir().expect("worktrees parent");
+    let (dev, topic) = (root.path().join("dev"), root.path().join("topic"));
+    let (dev_dir, topic_dir) = (dev.display().to_string(), topic.display().to_string());
+    let mut ui = Ui::open_with(|r| {
+        r.git(&["reset", "-q", "--hard"]);
+        r.git(&["clean", "-qfd"]);
+        r.git(&["worktree", "add", "-q", "-b", "dev", &dev_dir]);
+        std::fs::write(dev.join("shared.txt"), "dev\n").expect("write");
+        r.git(&["-C", &dev_dir, "add", "shared.txt"]);
+        r.git(&["-C", &dev_dir, "commit", "-qm", "dev work"]);
+        r.git(&["worktree", "add", "-q", "-b", "topic", &topic_dir, "dev"]);
+    })
+    .await;
+    let _ = ui
+        .send(Message::RefsMode(worktrees::RefsMode::Worktrees))
+        .await;
+    std::fs::write(topic.join("shared.txt"), "topic\n").expect("write");
+    let _ = ui.send(Message::WorktreePoll).await;
+    let overlap = |ui: &Ui, branch: &str| {
+        let card = ui.app.tabs[0]
+            .worktrees
+            .cards()
+            .iter()
+            .find(|c| c.tree.branch.as_deref() == Some(branch))
+            .cloned()
+            .expect("card");
+        assert!(card.status.is_some(), "{branch} is read");
+        card.overlap
+    };
+    assert_eq!(overlap(&ui, "topic"), None, "dev's change is in topic too");
+    assert_eq!(overlap(&ui, "dev"), None);
+
+    // dev changes the file again, after topic split off.
+    std::fs::write(dev.join("shared.txt"), "dev again\n").expect("write");
+    ui.fixture
+        .repo
+        .git(&["-C", &dev_dir, "commit", "-qam", "more dev work"]);
+    let _ = ui.send(Message::WorktreePoll).await;
+    let o = overlap(&ui, "topic").expect("topic is flagged");
+    assert_eq!(o.badge(), "⚠ 1 file also changed in dev");
+    assert!(
+        o.tip
+            .contains("dev, since this branch split off: shared.txt")
+            && o.tip.ends_with("update from dev first"),
+        "{}",
+        o.tip
+    );
+    assert!(ui.shows("⚠ 1 shared"), "the short badge on a narrow card");
+    assert_eq!(overlap(&ui, "dev"), None, "the base is not flagged");
 }
 
 /// main moves on by a commit; the feat tree (from
@@ -5788,6 +5867,33 @@ async fn a_commit_dropped_on_the_current_branch_offers_cherry_pick() {
     );
 }
 
+/// A click whose press slips past the drag threshold still picks the
+/// commit: it is selected and its changes are shown.
+#[tokio::test]
+async fn a_commit_picked_up_and_let_go_is_selected_with_its_changes() {
+    let mut ui = Ui::open().await;
+    let oid: gf_core::model::Oid = ui
+        .fixture
+        .repo
+        .git(&["rev-parse", "main~1"])
+        .parse()
+        .expect("oid");
+    let commit = nearest(&ui, oid.short(), Point::ORIGIN);
+    let slipped = Point::new(commit.x + 10.0, commit.y);
+    drag_onto(&mut ui, commit, slipped).await;
+    assert!(ui.app.drag.is_some(), "the press became a drag");
+    release(&mut ui, slipped).await;
+    assert!(ui.app.drag.is_none());
+    assert!(ui.app.menu.is_none());
+    let tab = ui.app.active_tab().expect("tab");
+    assert_eq!(tab.history.selected(), Some(&oid));
+    assert_eq!(tab.code_view, diff_view::Role::Commit);
+    assert_eq!(
+        tab.commit_diff.source(),
+        Some(&crate::features::diff_view::DiffSource::Commit(oid.clone()))
+    );
+}
+
 #[tokio::test]
 async fn esc_cancels_a_drag() {
     let mut ui = Ui::open().await;
@@ -6006,6 +6112,64 @@ fn installed_git() -> PathBuf {
         .flat_map(|dir| [dir.join("git"), dir.join("git.exe")])
         .find(|git| git.is_file())
         .expect("tests need git on PATH")
+}
+
+#[tokio::test]
+async fn settings_change_the_terminal_scrollback() {
+    let mut ui = Ui::welcome().await;
+    let _ = ui.send(Message::Key(Shortcut::Settings)).await;
+    let _ = ui
+        .send(Message::Settings(settings_view::Message::Section(
+            settings_view::Section::Tools,
+        )))
+        .await;
+    assert!(ui.shows("1000 lines"), "the default");
+    let _ = ui
+        .send(Message::Settings(settings_view::Message::EditScrollback))
+        .await;
+    assert_eq!(
+        ui.app.dialog.as_ref().map(|d| d.title.as_str()),
+        Some("Terminal scrollback")
+    );
+    // Out of range: refused in the dialog.
+    for typed in ["50", "lots"] {
+        let _ = ui
+            .send(Message::Dialog(dialog::Message::Field(0, typed.into())))
+            .await;
+        let _ = ui.send(Message::Dialog(dialog::Message::Submit)).await;
+        assert!(ui.app.dialog.is_some(), "{typed} refused");
+    }
+    let _ = ui
+        .send(Message::Dialog(dialog::Message::Field(0, "5,000".into())))
+        .await;
+    let _ = ui.send(Message::Dialog(dialog::Message::Submit)).await;
+    assert!(ui.app.dialog.is_none(), "{:?}", ui.app.dialog);
+    assert_eq!(ui.app.settings.terminal.scrollback, 5000);
+    assert!(ui.shows("5000 lines"));
+    // ⌥ as Meta (at the bottom of the page): off until turned on, then saved.
+    assert!(!ui.app.settings.terminal.option_as_meta);
+    let _ = ui
+        .send(Message::Settings(
+            settings_view::Message::ToggleOptionAsMeta,
+        ))
+        .await;
+    assert!(
+        ui.shows("terminal: ⌥ is Meta (⌥B sends ESC b)"),
+        "the flash"
+    );
+    assert!(
+        gf_config::Settings::load(&ui.app.paths.settings_file())
+            .expect("saved")
+            .terminal
+            .option_as_meta
+    );
+    assert_eq!(
+        gf_config::Settings::load(&ui.app.paths.settings_file())
+            .expect("saved")
+            .terminal
+            .scrollback,
+        5000
+    );
 }
 
 #[tokio::test]
@@ -7076,6 +7240,9 @@ async fn settings_say_when_git_is_missing() {
     assert!(ui.shows("⚠ git was not found"));
 }
 
+/// Left inside the shell (the list of shells is on its right).
+const SHELL_X: f32 = 40.0;
+
 #[test]
 fn terminals_keep_their_shell_and_worktree_when_switching_panels_and_tabs() {
     // The desktop event thread enters Tokio for tasks but is not an async worker.
@@ -7098,7 +7265,8 @@ fn terminals_keep_their_shell_and_worktree_when_switching_panels_and_tabs() {
         // Returning to the shell after releasing in the header must not extend a selection.
         {
             use iced_term::{BackendCommand, Event::BackendCall};
-            let inside = Point::new(40.0, header.at.y + 46.0);
+            // Past the terminal cards on the left, inside the shell.
+            let inside = Point::new(SHELL_X, header.at.y + 46.0);
             let mut sim = ui.simulator();
             sim.point_at(inside);
             sim.simulate([iced::Event::Mouse(mouse::Event::ButtonPressed(
@@ -7217,7 +7385,11 @@ fn terminals_keep_their_shell_and_worktree_when_switching_panels_and_tabs() {
 
         // Consume the actual exit notification, then ensure a late event from
         // the old shell cannot close a newly opened session.
-        let subscription = ui.app.tabs[0].terminal.subscription().expect("running");
+        let subscription = ui.app.tabs[0]
+            .terminal
+            .subscriptions()
+            .next()
+            .expect("running");
         let mut events = iced::advanced::subscription::into_recipes(subscription)
             .pop()
             .expect("terminal subscription")
@@ -7225,7 +7397,7 @@ fn terminals_keep_their_shell_and_worktree_when_switching_panels_and_tabs() {
         let _ = ui
             .send(Message::Terminal(iced_term::Event::BackendCall(
                 first,
-                iced_term::BackendCommand::Write(b"exit\r".to_vec()),
+                iced_term::BackendCommand::Write(b"exit 3\r".to_vec()),
             )))
             .await;
         tokio::time::timeout(Duration::from_secs(15), async {
@@ -7237,7 +7409,8 @@ fn terminals_keep_their_shell_and_worktree_when_switching_panels_and_tabs() {
         .await
         .expect("shell exit");
         drop(events);
-        assert!(ui.shows("Shell exited"));
+        // A failed shell stays, saying how it ended.
+        assert!(ui.shows(&format!("{} exited with 3", crate::platform::shell_name())));
         let _ = ui.click("Reopen").await;
         let reopened = ui.app.tabs[0].terminal.id().expect("new shell");
         let _ = ui
@@ -7248,6 +7421,113 @@ fn terminals_keep_their_shell_and_worktree_when_switching_panels_and_tabs() {
             .await;
         assert_ne!(reopened, first);
         assert_eq!(ui.app.tabs[0].terminal.id(), Some(reopened));
+    });
+}
+
+// POSIX job control tells which program holds a shell.
+#[cfg(unix)]
+#[test]
+fn terminal_list_starts_shows_and_closes_shells() {
+    use crate::features::terminal::{self, Job};
+    let runtime = tokio::runtime::Runtime::new().expect("runtime");
+    let _entered = runtime.enter();
+    pollster::block_on(async {
+        let mut ui = Ui::open().await;
+        let _ = ui
+            .click(&format!("Terminal {}", crate::platform::keys::TERMINAL))
+            .await;
+        let shell = crate::platform::shell_name();
+        let first = ui.app.tabs[0].terminal.id().expect("first shell");
+        // One shell: no list; the title names it (VS Code's single terminal).
+        assert!(ui.shows(&format!("─ TERMINAL · {shell} ")));
+        assert!(!ui.app.tabs[0].terminal.list_shown());
+
+        // The header's `+`: the lowest one (the refs panel has its own).
+        let plus = ui
+            .targets()
+            .into_iter()
+            .filter(|t| t.label.trim() == "+")
+            .max_by(|a, b| a.at.y.total_cmp(&b.at.y))
+            .expect("the terminal header's +");
+        let _ = ui.click_at(&plus, mouse::Button::Left).await;
+        let second = ui.app.tabs[0].terminal.id().expect("second shell");
+        assert_ne!(first, second);
+        assert!(ui.app.tabs[0].terminal.list_shown());
+        assert!(ui.shows("─ TERMINAL "));
+        assert_eq!(
+            ui.targets()
+                .iter()
+                .filter(|t| t.label.contains(&shell))
+                .count(),
+            2,
+            "a line per shell"
+        );
+
+        let _ = ui
+            .send(Message::Terminals(terminal::Message::Select(first)))
+            .await;
+        assert_eq!(ui.app.tabs[0].terminal.id(), Some(first));
+        let _ = ui
+            .send(Message::Key(Shortcut::CycleTerminal { back: false }))
+            .await;
+        assert_eq!(ui.app.tabs[0].terminal.id(), Some(second));
+
+        let _ = ui
+            .send(Message::Terminal(iced_term::Event::BackendCall(
+                second,
+                iced_term::BackendCommand::Write(b"sleep 30\r".to_vec()),
+            )))
+            .await;
+        tokio::time::timeout(Duration::from_secs(15), async {
+            loop {
+                let _ = ui.send(Message::TerminalJobs).await;
+                let job = ui.app.tabs[0].terminal.session(second).map(|s| s.job());
+                if job == Some(Job::Running(Some("sleep".into()))) {
+                    break;
+                }
+                tokio::time::sleep(Duration::from_millis(20)).await;
+            }
+        })
+        .await
+        .expect("the list names the running program");
+        assert!(ui.shows("sleep"));
+
+        // A running program: the header's × asks before stopping it.
+        let _ = ui
+            .send(Message::Terminals(terminal::Message::Close(second)))
+            .await;
+        assert!(ui.shows("`sleep` is still running in this terminal."));
+        let _ = ui.click("[ Close ]").await;
+        assert!(ui.app.dialog.is_none());
+        assert!(ui.app.tabs[0].terminal.session(second).is_none());
+        assert_eq!(ui.app.tabs[0].terminal.id(), Some(first));
+
+        // `exit` in the last shell takes the panel along, back to gf's prompt.
+        let subscription = ui.app.tabs[0]
+            .terminal
+            .subscriptions()
+            .next()
+            .expect("running");
+        let mut events = iced::advanced::subscription::into_recipes(subscription)
+            .pop()
+            .expect("terminal subscription")
+            .stream(iced::futures::stream::pending().boxed());
+        let _ = ui
+            .send(Message::Terminal(iced_term::Event::BackendCall(
+                first,
+                iced_term::BackendCommand::Write(b"exit\r".to_vec()),
+            )))
+            .await;
+        tokio::time::timeout(Duration::from_secs(15), async {
+            while ui.app.tabs[0].terminal.visible {
+                let event = events.next().await.expect("shell event");
+                let _ = ui.send(Message::Terminal(event)).await;
+            }
+        })
+        .await
+        .expect("the shell exits");
+        assert!(ui.app.tabs[0].terminal.session(first).is_none());
+        assert!(ui.shows(&format!("Terminal {}", crate::platform::keys::TERMINAL)));
     });
 }
 
@@ -7266,11 +7546,12 @@ fn interactive_terminal_program_receives_wheel_buttons_at_the_pointer() {
             .await;
         let shell = &ui.app.tabs[0].terminal;
         let id = shell.id().expect("shell");
-        let mut events =
-            iced::advanced::subscription::into_recipes(shell.subscription().expect("running"))
-                .pop()
-                .expect("terminal subscription")
-                .stream(iced::futures::stream::pending().boxed());
+        let mut events = iced::advanced::subscription::into_recipes(
+            shell.subscriptions().next().expect("running"),
+        )
+        .pop()
+        .expect("terminal subscription")
+        .stream(iced::futures::stream::pending().boxed());
         let header = ui
             .targets()
             .into_iter()
@@ -7281,7 +7562,7 @@ fn interactive_terminal_program_receives_wheel_buttons_at_the_pointer() {
             .expect("header");
         let wheel = {
             let mut sim = ui.simulator();
-            sim.point_at(Point::new(40.0, header.at.y + 46.0));
+            sim.point_at(Point::new(SHELL_X, header.at.y + 46.0));
             sim.simulate([1.0, -1.0].map(|y| {
                 iced::Event::Mouse(mouse::Event::WheelScrolled {
                     delta: mouse::ScrollDelta::Lines { x: 0.0, y },
@@ -7372,5 +7653,265 @@ fn the_worktree_menu_opens_and_reuses_the_selected_trees_terminal() {
                 .await;
             let _ = ui.send(Message::Tabs(tabs::Message::Select(0))).await;
         }
+    });
+}
+
+/// A key press as the window delivers it.
+fn key_press(
+    key: keyboard::Key,
+    code: keyboard::key::Code,
+    modifiers: keyboard::Modifiers,
+) -> iced::Event {
+    let text = match &key {
+        keyboard::Key::Character(c) => Some(c.clone()),
+        _ => None,
+    };
+    iced::Event::Keyboard(keyboard::Event::KeyPressed {
+        modified_key: key.clone(),
+        key,
+        physical_key: keyboard::key::Physical::Code(code),
+        location: keyboard::Location::Standard,
+        modifiers,
+        text,
+        repeat: false,
+    })
+}
+
+// macOS keys: ⌘ for the clipboard and line editing, ⌥ for words.
+#[cfg(target_os = "macos")]
+#[test]
+fn shell_keys_paste_and_the_right_click_menu() {
+    use crate::features::terminal;
+    use iced_term::{BackendCommand, Event::BackendCall};
+    use keyboard::key::{Code, Named};
+    use keyboard::{Key, Modifiers};
+    struct Clip(&'static str);
+    impl iced::advanced::Clipboard for Clip {
+        fn read(&self, _: iced::advanced::clipboard::Kind) -> Option<String> {
+            Some(self.0.to_owned())
+        }
+        fn write(&mut self, _: iced::advanced::clipboard::Kind, _: String) {}
+    }
+    let runtime = tokio::runtime::Runtime::new().expect("runtime");
+    let _entered = runtime.enter();
+    pollster::block_on(async {
+        let mut ui = Ui::open().await;
+        let _ = ui
+            .click(&format!("Terminal {}", crate::platform::keys::TERMINAL))
+            .await;
+        let id = ui.app.tabs[0].terminal.id().expect("a shell");
+        let header = ui
+            .targets()
+            .into_iter()
+            .find(|t| {
+                t.label
+                    .contains(&format!("Command Log {}", crate::platform::keys::TERMINAL))
+            })
+            .expect("terminal header");
+        let inside = Point::new(SHELL_X, header.at.y + 46.0);
+        // What each key sends to the shell.
+        let sent = |ui: &Ui, events: Vec<iced::Event>, clip: &'static str| {
+            let mut sim = ui.simulator();
+            sim.point_at(inside);
+            sim.simulate([
+                iced::Event::Mouse(mouse::Event::ButtonPressed(mouse::Button::Left)),
+                iced::Event::Mouse(mouse::Event::ButtonReleased(mouse::Button::Left)),
+            ]);
+            sim.simulate_with(events, &mut Clip(clip));
+            sim.into_messages()
+                .filter_map(|m| match m {
+                    Message::Terminal(BackendCall(_, BackendCommand::Write(b))) => {
+                        Some(String::from_utf8_lossy(&b).into_owned())
+                    }
+                    Message::Terminal(BackendCall(_, BackendCommand::Paste(t))) => {
+                        Some(format!("paste:{t}"))
+                    }
+                    Message::Terminal(BackendCall(_, BackendCommand::Clear)) => {
+                        Some("clear".to_owned())
+                    }
+                    _ => None,
+                })
+                .collect::<Vec<_>>()
+        };
+        let ch = |c: &str| Key::Character(c.into());
+        let cmd = Modifiers::COMMAND;
+        for (event, expected) in [
+            (key_press(ch("v"), Code::KeyV, cmd), vec!["paste:copied"]),
+            (key_press(ch("ㅍ"), Code::KeyV, cmd), vec!["paste:copied"]),
+            // A ⌘ chord the shell has no use for types nothing.
+            (key_press(ch("j"), Code::KeyJ, cmd), vec![]),
+            (key_press(ch("k"), Code::KeyK, cmd), vec!["clear"]),
+            (
+                key_press(Key::Named(Named::Enter), Code::Enter, Modifiers::SHIFT),
+                vec!["\x1b\r"],
+            ),
+            (
+                key_press(Key::Named(Named::Enter), Code::Enter, Modifiers::empty()),
+                vec!["\r"],
+            ),
+            (
+                key_press(Key::Named(Named::ArrowLeft), Code::ArrowLeft, cmd),
+                vec!["\x01"],
+            ),
+            (
+                key_press(
+                    Key::Named(Named::ArrowRight),
+                    Code::ArrowRight,
+                    Modifiers::ALT,
+                ),
+                vec!["\x1bf"],
+            ),
+            (
+                key_press(Key::Named(Named::Backspace), Code::Backspace, cmd),
+                vec!["\x15"],
+            ),
+            // ⌥B types the layout's character until ⌥ is Meta.
+            (key_press(ch("∫"), Code::KeyB, Modifiers::ALT), vec!["∫"]),
+        ] {
+            assert_eq!(
+                sent(&ui, vec![event.clone()], "copied"),
+                expected,
+                "{event:?}"
+            );
+        }
+        // Turned on in Settings, it applies to the open shell at once.
+        let _ = ui.send(Message::Key(Shortcut::Settings)).await;
+        let _ = ui
+            .send(Message::Settings(
+                settings_view::Message::ToggleOptionAsMeta,
+            ))
+            .await;
+        let _ = ui.send(Message::Key(Shortcut::Settings)).await;
+        assert!(!ui.app.settings_open);
+        assert_eq!(
+            sent(
+                &ui,
+                vec![key_press(ch("∫"), Code::KeyB, Modifiers::ALT)],
+                ""
+            ),
+            vec!["\x1bb"]
+        );
+
+        // Right-click: the shell's menu (no selection, so no Copy).
+        let mut sim = ui.simulator();
+        sim.point_at(inside);
+        sim.simulate([iced::Event::Mouse(mouse::Event::ButtonPressed(
+            mouse::Button::Right,
+        ))]);
+        let menu: Vec<_> = sim
+            .into_messages()
+            .filter(|m| matches!(m, Message::Terminals(terminal::Message::Menu)))
+            .collect();
+        assert_eq!(menu.len(), 1);
+        let _ = ui.send(Message::Terminals(terminal::Message::Menu)).await;
+        assert!(ui.shows("Paste"));
+        assert!(ui.shows("Clear"));
+        assert!(!ui.shows("Copy"));
+
+        // Clear drops the scrollback.
+        let _ = ui
+            .send(Message::Terminal(BackendCall(
+                id,
+                BackendCommand::Write(b"seq 1 300\r".to_vec()),
+            )))
+            .await;
+        // Take the shell's events as the app does, so its reader never waits.
+        let subscription = ui.app.tabs[0]
+            .terminal
+            .subscriptions()
+            .next()
+            .expect("running");
+        let mut events = iced::advanced::subscription::into_recipes(subscription)
+            .pop()
+            .expect("terminal subscription")
+            .stream(iced::futures::stream::pending().boxed());
+        tokio::time::timeout(Duration::from_secs(15), async {
+            // Until `seq` has printed it all: no more events for a while.
+            let mut quiet = 0;
+            while quiet < 6 || ui.app.tabs[0].terminal.history_lines(id) == 0 {
+                match tokio::time::timeout(Duration::from_millis(50), events.next()).await {
+                    Ok(Some(event)) => {
+                        quiet = 0;
+                        let _ = ui.send(Message::Terminal(event)).await;
+                    }
+                    _ => quiet += 1,
+                }
+            }
+        })
+        .await
+        .expect("output past the screen");
+        let _ = ui.click("Clear").await;
+        assert!(ui.app.menu.is_none());
+        assert_eq!(ui.app.tabs[0].terminal.history_lines(id), 0);
+    });
+}
+
+// POSIX shell and git's pager.
+#[cfg(unix)]
+#[test]
+fn a_new_shell_starts_at_the_panel_size_before_it_is_drawn() {
+    let runtime = tokio::runtime::Runtime::new().expect("runtime");
+    let _entered = runtime.enter();
+    pollster::block_on(async {
+        let mut ui = Ui::open().await;
+        let _ = ui
+            .click(&format!("Terminal {}", crate::platform::keys::TERMINAL))
+            .await;
+        let first = ui.app.tabs[0].terminal.id().expect("a shell");
+        let size = |ui: &Ui, id| {
+            let text = ui.app.tabs[0].terminal.screen_text(id);
+            text.lines().next().unwrap_or_default().to_owned()
+        };
+        // The first shell is laid out (the widget reports its size).
+        let _ = ui
+            .send(Message::Terminal(iced_term::Event::BackendCall(
+                first,
+                iced_term::BackendCommand::Resize(Some(iced::Size::new(1000.0, 200.0)), None),
+            )))
+            .await;
+        let first_size = size(&ui, first);
+        assert_ne!(first_size, "[80x50 drawn]");
+
+        // The second starts beside it, the list taking its width: a
+        // program run before the panel is drawn again gets the real grid.
+        let _ = ui.send(Message::Key(Shortcut::NewTerminal)).await;
+        let id = ui.app.tabs[0].terminal.id().expect("second shell");
+        let second_size = size(&ui, id);
+        assert_ne!(second_size, "[80x50 drawn]");
+        assert_ne!(second_size, first_size, "narrower by the list");
+        let subscription = ui.app.tabs[0]
+            .terminal
+            .subscriptions()
+            .last()
+            .expect("running");
+        let mut events = iced::advanced::subscription::into_recipes(subscription)
+            .pop()
+            .expect("terminal subscription")
+            .stream(iced::futures::stream::pending().boxed());
+        let _ = ui
+            .send(Message::Terminal(iced_term::Event::BackendCall(
+                id,
+                iced_term::BackendCommand::Write(b"git log\r".to_vec()),
+            )))
+            .await;
+        tokio::time::timeout(Duration::from_secs(15), async {
+            while !ui.app.tabs[0].terminal.screen_text(id).contains("\n:") {
+                if let Ok(Some(event)) =
+                    tokio::time::timeout(Duration::from_millis(50), events.next()).await
+                {
+                    let _ = ui.send(Message::Terminal(event)).await;
+                }
+            }
+        })
+        .await
+        .expect("the pager waits at the bottom of the real screen");
+        let screen = ui.app.tabs[0].terminal.screen_text(id);
+        assert!(
+            screen
+                .lines()
+                .nth(1)
+                .is_some_and(|l| l.starts_with("commit ")),
+            "{screen}"
+        );
     });
 }

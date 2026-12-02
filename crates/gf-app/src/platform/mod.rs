@@ -12,6 +12,7 @@
 //! - [`mono_font`], [`window_settings`]: the font, the main window (icon)
 //! - [`open_url`], [`GIT_DOWNLOAD_URL`]: the browser, where to get git
 //! - [`open_in_editor`]: opening a worktree folder in the IDE
+//! - [`terminal_shell`], [`terminal_locale`]: the shell in the terminal panel and its locale
 
 pub mod keys;
 
@@ -273,6 +274,47 @@ fn reveal_command(path: &Path) -> std::process::Command {
 }
 
 /// Interactive shell for a terminal opened from the desktop app.
+/// The terminal shell's program name, as the terminal list shows it
+/// (`zsh`, `powershell`).
+pub fn shell_name() -> String {
+    let shell = terminal_shell();
+    let name = Path::new(&shell)
+        .file_stem()
+        .map_or_else(|| shell.clone(), |n| n.to_string_lossy().into_owned());
+    if name.is_empty() {
+        "shell".to_owned()
+    } else {
+        name
+    }
+}
+
+/// A locale to give the shell when gf's own environment has none.
+///
+/// An app started from the Dock or Finder gets no `LANG`, and a shell
+/// without one reads each byte of UTF-8 as its own character: Korean
+/// typed or printed in it comes out as escaped bytes. Terminal.app and
+/// iTerm2 set a UTF-8 locale for the same reason. A locale the user set
+/// is kept. Windows shells do not use these variables.
+pub fn terminal_locale() -> Option<(&'static str, &'static str)> {
+    if cfg!(windows) {
+        return None;
+    }
+    let var = |name| std::env::var(name).ok();
+    missing_locale(var("LC_ALL"), var("LC_CTYPE"), var("LANG"))
+}
+
+fn missing_locale(
+    lc_all: Option<String>,
+    lc_ctype: Option<String>,
+    lang: Option<String>,
+) -> Option<(&'static str, &'static str)> {
+    let set = [lc_all, lc_ctype, lang]
+        .into_iter()
+        .flatten()
+        .any(|v| !v.is_empty());
+    (!set).then_some(("LANG", "en_US.UTF-8"))
+}
+
 pub fn terminal_shell() -> String {
     #[cfg(windows)]
     {
@@ -290,6 +332,26 @@ pub fn terminal_shell() -> String {
 #[cfg(test)]
 mod tests {
     use super::*;
+
+    #[test]
+    fn shell_gets_a_utf8_locale_only_when_none_is_set() {
+        let s = |v: &str| Some(v.to_owned());
+        assert_eq!(
+            missing_locale(None, None, None),
+            Some(("LANG", "en_US.UTF-8"))
+        );
+        assert_eq!(
+            missing_locale(None, None, s("")),
+            Some(("LANG", "en_US.UTF-8"))
+        );
+        assert_eq!(missing_locale(None, None, s("ko_KR.UTF-8")), None);
+        assert_eq!(missing_locale(None, s("UTF-8"), None), None);
+        assert_eq!(
+            missing_locale(s("C"), None, None),
+            None,
+            "the user's choice"
+        );
+    }
 
     #[test]
     fn path_separators() {

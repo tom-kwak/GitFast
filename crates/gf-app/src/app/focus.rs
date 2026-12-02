@@ -141,7 +141,17 @@ impl App {
                 .is_some_and(|tab| tab.terminal.visible && tab.terminal.widget_id() == Some(&id))
             && self.terminal_accepts_input()
         {
-            return run(self, k.shortcut.filter(|s| *s == Shortcut::ToggleTerminal));
+            return run(
+                self,
+                k.shortcut.filter(|s| {
+                    matches!(
+                        s,
+                        Shortcut::ToggleTerminal
+                            | Shortcut::NewTerminal
+                            | Shortcut::CycleTerminal { .. }
+                    )
+                }),
+            );
         }
         if let Some(menu) = self.menu.as_mut() {
             return match k.menu {

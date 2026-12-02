@@ -27,6 +27,16 @@ pub struct TerminalView<'a> {
     term: &'a Terminal,
 }
 
+/// How many columns a cell's glyph spans: two for a wide character
+/// (Hangul, CJK, most emoji), whose right half is a spacer cell.
+fn glyph_columns(cell: &cell::Cell) -> f32 {
+    if cell.flags.contains(cell::Flags::WIDE_CHAR) {
+        2.0
+    } else {
+        1.0
+    }
+}
+
 fn cell_text(cell: &cell::Cell) -> Option<String> {
     let marks = cell.zerowidth().unwrap_or_default();
     if cell.c == '\t' || (cell.c == ' ' && marks.is_empty()) {
@@ -339,6 +349,18 @@ impl<'a> TerminalView<'a> {
 
                     // If no binding matched, only write printable text (when provided)
                     if binding_action == BindingAction::Ignore {
+                        // ⌘ (and the Windows key) chords are the app's:
+                        // never type their letter into the shell.
+                        if modifiers.logo() {
+                            return (None, false);
+                        }
+                        if self.term.option_as_meta {
+                            if let Some(bytes) =
+                                meta_bytes(key, *physical_key, *modifiers)
+                            {
+                                return (Some(Command::Write(bytes)), true);
+                            }
+                        }
                         if let Some(c) = text {
                             return (
                                 Some(Command::Write(c.as_bytes().to_vec())),
@@ -380,9 +402,38 @@ impl<'a> TerminalView<'a> {
                 }
                 (None, true)
             },
+            BindingAction::Clear => (Some(Command::Clear), true),
             _ => (None, false),
         }
     }
+}
+
+/// ⌥ as Meta: ESC and the key's own character (`⌥b` → `ESC b`), as
+/// readline and zle expect, instead of the character macOS types (`∫`).
+/// The key is read as on a Latin layout, so it works with any input
+/// method; Shift makes the letter upper case.
+fn meta_bytes(
+    key: &Key,
+    physical: iced_core::keyboard::key::Physical,
+    modifiers: Modifiers,
+) -> Option<Vec<u8>> {
+    if !modifiers.alt() || modifiers.control() || modifiers.logo() {
+        return None;
+    }
+    let Key::Character(typed) = key else {
+        return None;
+    };
+    let mut chars = typed.chars();
+    let c = match (chars.next(), chars.next()) {
+        (Some(c), None) if c.is_ascii_graphic() => c,
+        _ => key.to_latin(physical)?,
+    };
+    let c = if modifiers.shift() {
+        c.to_ascii_uppercase()
+    } else {
+        c
+    };
+    Some(vec![0x1b, c as u8])
 }
 
 /// The binding for a character key. The typed character is tried first,
@@ -469,8 +520,8 @@ impl Widget<Event, Theme, iced::Renderer> for TerminalView<'_> {
         let state = tree.state.downcast_ref::<TerminalViewState>();
         let content = self.term.backend.renderable_content();
         let term_size = content.terminal_size;
-        let cell_width = term_size.cell_width as f32;
-        let cell_height = term_size.cell_height as f32;
+        let cell_width = term_size.cell_width;
+        let cell_height = term_size.cell_height;
         let font_size = self.term.font.size;
         let font_scale_factor = self.term.font.scale_factor;
         let layout_offset_x = layout.position().x;
@@ -502,7 +553,6 @@ impl Widget<Event, Theme, iced::Renderer> for TerminalView<'_> {
                 let y = layout_offset_y
                     + (((line as f32) + display_offset) * cell_height);
                 let cell_center_y = y + half_h;
-                let cell_center_x = x + half_w;
 
                 // Resolve colors for this cell
                 let mut fg = self.term.theme.get_color(indexed.fg);
@@ -615,9 +665,13 @@ impl Widget<Event, Theme, iced::Renderer> for TerminalView<'_> {
                     if indexed.cell.flags.contains(cell::Flags::ITALIC) {
                         font.style = FontStyle::Italic;
                     }
+                    // A wide glyph is centred on both of its columns, or it
+                    // spills half a column over the character before it.
+                    let glyph_center_x =
+                        x + half_w * glyph_columns(indexed.cell);
                     let text = Text {
                         content,
-                        position: Point::new(cell_center_x, cell_center_y),
+                        position: Point::new(glyph_center_x, cell_center_y),
                         font,
                         size: iced_core::Pixels(font_size),
                         color: fg,
@@ -871,6 +925,16 @@ mod tests {
         assert_eq!(cell_text(&cell).as_deref(), Some("e\u{301}"));
     }
 
+    #[test]
+    fn wide_characters_span_two_columns() {
+        let mut cell = cell::Cell::default();
+        cell.c = 'a';
+        assert_eq!(glyph_columns(&cell), 1.0);
+        cell.c = '한';
+        cell.flags.insert(cell::Flags::WIDE_CHAR);
+        assert_eq!(glyph_columns(&cell), 2.0);
+    }
+
     mod character_binding_tests {
         use super::*;
         use iced_core::keyboard::key::{Code, Physical};
@@ -907,6 +971,35 @@ mod tests {
         fn plain_typing_has_no_binding() {
             assert_eq!(action("ㅊ", Code::KeyC, Modifiers::empty()), BindingAction::Ignore);
             assert_eq!(action("c", Code::KeyC, Modifiers::empty()), BindingAction::Ignore);
+        }
+    }
+
+    mod meta_tests {
+        use super::*;
+        use iced_core::keyboard::key::{Code, Physical};
+
+        fn meta(typed: &str, code: Code, modifiers: Modifiers) -> Option<Vec<u8>> {
+            meta_bytes(&Key::Character(typed.into()), Physical::Code(code), modifiers)
+        }
+
+        #[test]
+        fn option_sends_escape_and_the_key() {
+            assert_eq!(meta("b", Code::KeyB, Modifiers::ALT), Some(b"\x1bb".to_vec()));
+            assert_eq!(
+                meta("b", Code::KeyB, Modifiers::ALT | Modifiers::SHIFT),
+                Some(b"\x1bB".to_vec())
+            );
+            // The layout's own ⌥ character or a Korean letter: by key.
+            assert_eq!(meta("∫", Code::KeyB, Modifiers::ALT), Some(b"\x1bb".to_vec()));
+            assert_eq!(meta("ㅠ", Code::KeyB, Modifiers::ALT), Some(b"\x1bb".to_vec()));
+            assert_eq!(meta(".", Code::Period, Modifiers::ALT), Some(b"\x1b.".to_vec()));
+        }
+
+        #[test]
+        fn only_option_alone_is_meta() {
+            assert_eq!(meta("b", Code::KeyB, Modifiers::empty()), None);
+            assert_eq!(meta("b", Code::KeyB, Modifiers::ALT | Modifiers::CTRL), None);
+            assert_eq!(meta("b", Code::KeyB, Modifiers::ALT | Modifiers::LOGO), None);
         }
     }
 

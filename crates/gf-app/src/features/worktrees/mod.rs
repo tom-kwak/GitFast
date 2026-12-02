@@ -9,7 +9,7 @@
 //!
 //! main ← 4 to merge · 2 new
 //! └◉ feature/payment              EDITING 1m
-//!      3 uncommitted · ⚠ 1 shared
+//!      3 uncommitted · ⚠ 1 file also changed in main
 //!      ↑2 · Add refund flow 15m
 //! ```
 //!
@@ -32,8 +32,9 @@
 //!   tab. The current tab's
 //!   tree is also the selected card until another is picked, and again
 //!   whenever the tab is opened from another tree.
-//! - Changes: conflicts and uncommitted entries, and `⚠ N shared` when
-//!   other trees change the same files (merging both may conflict).
+//! - Changes: conflicts and uncommitted entries, and `⚠ N files also
+//!   changed in <tree>` when another tree changed the same files since the
+//!   two split (merging may conflict; see [`overlap`]).
 //! - Upstream: commits to push / pull as `↑2 ↓1` (nothing when in sync,
 //!   `⊘` with no upstream; the tooltip says it in words), then the last
 //!   commit and its age. Narrow panels cut the subject first.
@@ -70,6 +71,9 @@ use crate::nav::{self, Key, Moved, Nav};
 use crate::theme::{Tokens, style};
 use crate::widgets::virtual_list::{SCROLLBAR, ScrollPos, columns, virtual_list};
 use crate::widgets::{self, colored, format};
+
+mod overlap;
+pub use overlap::Overlap;
 
 /// Scrollable id of the card list.
 const LIST_ID: &str = "gf-worktrees";
@@ -149,21 +153,11 @@ pub struct Card {
     /// The tab this view belongs to shows this tree.
     pub current: bool,
     /// Files this tree's work shares with other trees' (worked out once
-    /// the statuses are read, see [`overlaps`]).
+    /// the statuses are read, see [`overlap::overlaps`]).
     pub overlap: Option<Overlap>,
     /// Being removed: shown as such and offering nothing until git is done
     /// (deleting a large folder takes seconds).
     pub removing: bool,
-}
-
-/// Files a tree changes that other trees change too: merging both may
-/// conflict.
-#[derive(Debug, Clone, PartialEq, Eq)]
-pub struct Overlap {
-    /// Different files shared with any other tree.
-    pub files: usize,
-    /// One line per other tree: its name and the shared files.
-    pub tip: String,
 }
 
 impl Card {
@@ -491,11 +485,11 @@ impl State {
         if self.loading {
             return Task::none();
         }
-        let (paths, names): (Vec<_>, Vec<_>) = self
+        let (paths, (names, branches)): (Vec<_>, (Vec<_>, Vec<_>)) = self
             .cards
             .iter()
             .filter(|c| c.readable())
-            .map(|c| (c.tree.path.clone(), c.name()))
+            .map(|c| (c.tree.path.clone(), (c.name(), c.tree.branch.clone())))
             .unzip();
         if paths.is_empty() {
             return Task::none();
@@ -525,16 +519,23 @@ impl State {
                     }
                 });
                 let statuses = iced::futures::future::join_all(reads).await;
+                let bases = overlap::base_sides(&repo, &statuses, &branches).await;
                 let real = resolve.await.unwrap_or_default();
                 Loaded {
                     request,
                     base,
                     statuses: tokio::task::spawn_blocking(move || {
-                        let touched: Vec<_> = statuses
+                        let sides: Vec<_> = statuses
                             .iter()
-                            .map(|s| s.as_ref().ok().and_then(|s| s.touched.as_deref()))
+                            .zip(&names)
+                            .zip(bases)
+                            .map(|((s, name), base)| overlap::Side {
+                                name,
+                                touched: s.as_ref().ok().and_then(|s| s.touched.as_deref()),
+                                base,
+                            })
                             .collect();
-                        let overlaps = overlaps(&touched, &names);
+                        let overlaps = overlap::overlaps(&sides);
                         paths
                             .into_iter()
                             .zip(statuses)
@@ -977,7 +978,7 @@ impl State {
         if let Some(o) = &c.overlap {
             tip.push(o.tip.clone());
         }
-        let second = detail(changes_parts(c), tip.join("\n"));
+        let second = detail(changes_parts(c, cols), tip.join("\n"));
 
         // Line 4: the upstream and the last commit.
         let (parts, tip) = match &c.status {
@@ -1190,8 +1191,10 @@ const SEP: &str = " · ";
 /// Between the base and how the tree stands against it in the title.
 const ARROW: &str = " ← ";
 
-/// Line 2: `3 uncommitted · ⚠ 2 shared`, `1 conflict`, `clean`.
-fn changes_parts(c: &Card) -> Vec<(String, Part)> {
+/// Line 2: `3 uncommitted · ⚠ 2 files also changed in main`, `1 conflict`,
+/// `clean`. The `⚠` badge says `⚠ 2 shared` when the long form does not fit
+/// in `room` columns, so it is never cut off (the tooltip names the trees).
+fn changes_parts(c: &Card, room: usize) -> Vec<(String, Part)> {
     if c.tree.prunable {
         return vec![("folder deleted".into(), Part::Bad)];
     }
@@ -1223,7 +1226,16 @@ fn changes_parts(c: &Card) -> Vec<(String, Part)> {
         push("clean".into(), Part::Dim);
     }
     if let Some(o) = &c.overlap {
-        push(format!("⚠ {} shared", o.files), Part::Warn);
+        // `parts` is never empty here: it has `clean` at least.
+        let used: usize = parts.iter().map(|(s, _)| columns(s)).sum();
+        let long = o.badge();
+        let badge = if used + columns(SEP) + columns(&long) <= room {
+            long
+        } else {
+            o.short_badge()
+        };
+        parts.push((SEP.into(), Part::Dim));
+        parts.push((badge, Part::Warn));
     }
     parts
 }
@@ -1534,65 +1546,6 @@ impl Feature for State {
     }
 }
 
-/// Shared files shown per other tree before `(+n)`.
-const OVERLAP_SHOWN: usize = 3;
-
-/// For each tree (`touched`: its sorted files, `None` when unknown), the
-/// exact paths other trees touch too, by tree.
-fn overlaps(touched: &[Option<&[PathBuf]>], names: &[String]) -> Vec<Option<Overlap>> {
-    touched
-        .iter()
-        .enumerate()
-        .map(|(i, mine)| {
-            let mine = (*mine)?;
-            let mut all = std::collections::HashSet::new();
-            let mut lines = Vec::new();
-            for (j, theirs) in touched.iter().enumerate() {
-                let Some(theirs) = theirs.filter(|_| j != i) else {
-                    continue;
-                };
-                let shared = shared_files(mine, theirs);
-                if shared.is_empty() {
-                    continue;
-                }
-                let shown: Vec<String> = shared
-                    .iter()
-                    .take(OVERLAP_SHOWN)
-                    .map(|p| format::repo_path(p))
-                    .collect();
-                let more = match shared.len().saturating_sub(OVERLAP_SHOWN) {
-                    0 => String::new(),
-                    n => format!(" (+{n})"),
-                };
-                lines.push(format!("{}: {}{more}", names[j], shown.join(", ")));
-                all.extend(shared);
-            }
-            (!all.is_empty()).then(|| {
-                lines.insert(0, "other worktrees change these files too".into());
-                lines.push("merging both may conflict".into());
-                Overlap {
-                    files: all.len(),
-                    tip: lines.join("\n"),
-                }
-            })
-        })
-        .collect()
-}
-
-/// Intersects two sorted file lists, scanning the smaller one.
-fn shared_files<'a>(mine: &'a [PathBuf], theirs: &'a [PathBuf]) -> Vec<&'a Path> {
-    let (smaller, larger) = if mine.len() <= theirs.len() {
-        (mine, theirs)
-    } else {
-        (theirs, mine)
-    };
-    smaller
-        .iter()
-        .filter(|path| larger.binary_search(path).is_ok())
-        .map(PathBuf::as_path)
-        .collect()
-}
-
 #[cfg(test)]
 mod tests {
     use super::*;
@@ -1700,6 +1653,7 @@ mod tests {
         let a = s.cards.iter_mut().find(|c| c.name() == "a").expect("a");
         let overlap = Overlap {
             files: 1,
+            with: "b".into(),
             tip: "b: file.txt".into(),
         };
         a.overlap = Some(overlap.clone());
@@ -1948,26 +1902,35 @@ mod tests {
     fn the_changes_line_counts_in_words_and_flags_shared_files() {
         let mut s = state();
         let card = |s: &State| s.cards()[1].clone();
-        assert_eq!(text(changes_parts(&card(&s))), "…");
+        assert_eq!(text(changes_parts(&card(&s), usize::MAX)), "…");
         let mut st = status(1);
         loaded(&mut s, vec![("/a", st.clone())]);
-        assert_eq!(text(changes_parts(&card(&s))), "clean");
+        assert_eq!(text(changes_parts(&card(&s), usize::MAX)), "clean");
         st.unstaged = 2;
         st.untracked = 1;
         st.conflicts = 1;
         loaded(&mut s, vec![("/a", st)]);
         let mut c = card(&s);
-        assert_eq!(text(changes_parts(&c)), "1 conflict · 3 uncommitted");
+        assert_eq!(
+            text(changes_parts(&c, usize::MAX)),
+            "1 conflict · 3 uncommitted"
+        );
         c.overlap = Some(Overlap {
             files: 2,
+            with: "main".into(),
             tip: String::new(),
         });
         assert_eq!(
-            text(changes_parts(&c)),
-            "1 conflict · 3 uncommitted · ⚠ 2 shared"
+            text(changes_parts(&c, usize::MAX)),
+            "1 conflict · 3 uncommitted · ⚠ 2 files also changed in main"
+        );
+        assert_eq!(
+            text(changes_parts(&c, 40)),
+            "1 conflict · 3 uncommitted · ⚠ 2 shared",
+            "a narrow card keeps the short badge"
         );
         c.tree.prunable = true;
-        assert_eq!(text(changes_parts(&c)), "folder deleted");
+        assert_eq!(text(changes_parts(&c, usize::MAX)), "folder deleted");
     }
 
     #[test]
@@ -2046,36 +2009,6 @@ mod tests {
         );
         let _ = s.update(Message::Select("/r".into()));
         assert!(s.output_for(Action::Update).is_none(), "no status, no base");
-    }
-
-    #[test]
-    fn only_identical_paths_are_shared() {
-        let a = paths(&["new/left.rs", "src/a.rs", "src/b.rs"]);
-        let b = paths(&["new/right.rs", "src/a.rs"]);
-        assert_eq!(shared_files(&a, &b), [Path::new("src/a.rs")]);
-        assert_eq!(shared_files(&b, &a), [Path::new("src/a.rs")]);
-    }
-
-    #[test]
-    fn overlaps_count_files_once_and_name_each_other_tree() {
-        let a = paths(&["f1", "f2", "f3", "f4", "f5"]);
-        let b = paths(&["f1", "f2", "f3", "f4"]);
-        let c = paths(&["f1", "x"]);
-        let d = paths(&["y"]);
-        let names = ["a", "b", "c", "d", "e"].map(String::from);
-        let found = overlaps(&[Some(&a), Some(&b), Some(&c), Some(&d), None], &names);
-        let a = found[0].as_ref().expect("a overlaps");
-        assert_eq!(a.files, 4);
-        assert_eq!(
-            a.tip,
-            "other worktrees change these files too\n\
-             b: f1, f2, f3 (+1)\n\
-             c: f1\n\
-             merging both may conflict"
-        );
-        assert_eq!(found[2].as_ref().map(|o| o.files), Some(1));
-        assert!(found[3].is_none(), "nothing shared");
-        assert!(found[4].is_none(), "unknown: not compared");
     }
 
     #[test]

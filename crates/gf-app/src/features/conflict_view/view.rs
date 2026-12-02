@@ -232,9 +232,19 @@ impl State {
         files: &'a [PathBuf],
         drafts: &'a HashMap<PathBuf, Self>,
         completed: &'a [PathBuf],
-        head: Option<&'a str>,
+        snapshot: Option<&'a crate::repo_tab::Snapshot>,
         finish: Option<&'a str>,
     ) -> Element<'a, Message> {
+        let head = snapshot.and_then(|snapshot| {
+            let head = &snapshot.status.head;
+            head.branch
+                .as_deref()
+                .or_else(|| head.oid.as_ref().map(|oid| oid.short()))
+        });
+        let rebase = snapshot.and_then(|snapshot| match &snapshot.state {
+            gf_git::RepoState::Rebasing { branch, .. } => Some(branch.as_deref()),
+            _ => None,
+        });
         // Every conflict is staged and an operation waits for it.
         let finish = finish.filter(|_| self.resolved_on_disk && files.is_empty());
         let active = self.active;
@@ -294,20 +304,9 @@ impl State {
                 ))
                 .push(action(t, "next unresolved", next_unresolved));
         }
-        let mut counts = vec![widgets::format::count(files.len() as u64, "file")];
-        if block_count > 0 {
-            counts.push(widgets::format::count(
-                self.layout.changes.len() as u64,
-                "change",
-            ));
-            counts.push(widgets::format::count(block_count as u64, "conflict"));
-        }
-        counts.push(widgets::format::count(
-            unresolved as u64,
-            "unresolved block",
-        ));
+        let files_left = widgets::format::count(files.len() as u64, "file");
         let header = header
-            .push(dim(t, counts.join(" · ")))
+            .push(dim(t, format!("{files_left} left to stage")))
             .push(widgets::icon_button(
                 t,
                 "✕",
@@ -321,11 +320,16 @@ impl State {
         } else if let Some(file) = self.file.as_ref().filter(|file| !file.blocks.is_empty()) {
             let names = self.side_names(self.active, head);
             let names = [0, 1].map(|i| {
+                let mut label = match (rebase, i) {
+                    (Some(_), 0) => format!("Rebased so far · {}", names[i]),
+                    (Some(Some(branch)), _) => format!("Replaying {branch} · {}", names[i]),
+                    (Some(None), _) => format!("Replaying commit · {}", names[i]),
+                    _ => names[i].to_owned(),
+                };
                 if file.sources[i].projected {
-                    format!("{} · worktree version", names[i])
-                } else {
-                    names[i].to_owned()
+                    label.push_str(" · worktree version");
                 }
+                label
             });
             let geometry = self.geometry(t, file);
             let columns = geometry.columns(self.pan);
@@ -538,11 +542,9 @@ impl State {
             for (i, side) in [(1, Side::Ours), (2, Side::Theirs)] {
                 let name = names[i - 1];
                 let shown = self.taking() == Some(side);
-                let label = if shown {
-                    format!("✓ accept {name}")
-                } else {
-                    format!("accept {name}")
-                };
+                let position = if i == 1 { "left" } else { "right" };
+                let check = if shown { "✓ " } else { "" };
+                let label = format!("{check}use entire {position} file");
                 let press = take(side, i)
                     .filter(|_| self.can_edit_file() && !shown)
                     .map(|_| Message::AcceptSide(side));
@@ -561,10 +563,23 @@ impl State {
         // Without blocks to choose from (a deletion, a binary file, or one
         // resolved outside gf), the whole-file actions are all there is.
         if !self.resolved_on_disk && block_count == 0 {
+            let replaying = rebase
+                .flatten()
+                .map(|branch| format!("whole file: replaying {branch}"));
+            let (ours, theirs) = if rebase.is_some() {
+                (
+                    "whole file: rebased so far",
+                    replaying
+                        .as_deref()
+                        .unwrap_or("whole file: replayed commit"),
+                )
+            } else {
+                ("whole file: ours", "whole file: theirs")
+            };
             let mut actions = row![].spacing(4);
             for (label, message) in [
-                ("whole file: ours", take(Side::Ours, 1)),
-                ("whole file: theirs", take(Side::Theirs, 2)),
+                (ours, take(Side::Ours, 1)),
+                (theirs, take(Side::Theirs, 2)),
                 (
                     "keep deletion",
                     absent.filter(|_| !self.saving).map(Message::TakeFile),
@@ -814,7 +829,7 @@ impl State {
         let hint = if both {
             format!("add {} after {}", names[side], names[1 - side])
         } else {
-            format!("use {} ( {key} )", names[side])
+            format!("use {} for this block ( {key} )", names[side])
         };
         glyph(
             t,

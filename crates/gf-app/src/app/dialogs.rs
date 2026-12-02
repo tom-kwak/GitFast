@@ -74,6 +74,8 @@ pub enum Purpose {
     CheckoutDetached(String),
     /// Go to the tab of the worktree that has a branch checked out.
     OpenWorktreeTab(PathBuf),
+    /// Close the terminal card with this id, stopping what runs in it.
+    CloseTerminal(u64),
     /// A linked tree asked for its base: look at it detached (`rev`), or
     /// with the check ticked, go to the main tree's tab.
     LinkedBase {
@@ -870,6 +872,7 @@ impl App {
                 },
             ),
             Purpose::OpenWorktreeTab(path) => self.update(Message::Open(path)),
+            Purpose::CloseTerminal(id) => self.close_terminal(id),
             Purpose::LinkedBase {
                 main: Some(main), ..
             } if check(0) => self.update(Message::Open(main)),

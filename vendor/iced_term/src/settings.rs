@@ -22,6 +22,12 @@ pub struct BackendSettings {
     pub args: Vec<String>,
     pub env: HashMap<String, String>,
     pub working_directory: Option<PathBuf>,
+    /// gf patch: lines of output kept above the screen.
+    pub scrollback: usize,
+    /// gf patch: the widget's size when already known (beside another
+    /// shell), so the shell starts with its real grid instead of 80 x 50
+    /// until the widget is first laid out.
+    pub layout: Option<iced::Size<f32>>,
 }
 
 impl Default for BackendSettings {
@@ -31,6 +37,8 @@ impl Default for BackendSettings {
             args: vec![],
             env: HashMap::new(),
             working_directory: None,
+            scrollback: 10_000,
+            layout: None,
         }
     }
 }

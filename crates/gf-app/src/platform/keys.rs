@@ -24,16 +24,52 @@ pub const TERMINAL: &str = if cfg!(target_os = "macos") {
 /// Whether this key press switches between gf's prompt and the tab's
 /// shell: F12, or ⌘T on macOS. Ctrl+T stays with the shell elsewhere
 /// (readline transpose, fzf).
-pub fn toggles_terminal(k: &Key, modifiers: Modifiers, physical: key::Physical) -> bool {
-    toggles_terminal_on(cfg!(target_os = "macos"), k, modifiers, physical)
-}
-
 fn toggles_terminal_on(mac: bool, k: &Key, modifiers: Modifiers, physical: key::Physical) -> bool {
     if modifiers.is_empty() && k.as_ref() == Key::Named(key::Named::F12) {
         return true;
     }
     // By layout-independent key: ⌘T works with the Korean input method too.
     mac && modifiers == Modifiers::LOGO && k.to_latin(physical) == Some('t')
+}
+
+/// Keys of the terminal panel that gf keeps even while a shell has focus.
+#[derive(Debug, Clone, Copy, PartialEq, Eq)]
+pub enum TerminalKey {
+    /// F12 (⌘T on macOS): between gf's prompt and the shell.
+    Toggle,
+    /// ⌘⇧T: another shell in the tab.
+    New,
+    /// ⌘⇧↑ / ⌘⇧↓: the card above / below.
+    Cycle { back: bool },
+}
+
+pub fn terminal_key(k: &Key, modifiers: Modifiers, physical: key::Physical) -> Option<TerminalKey> {
+    terminal_key_on(cfg!(target_os = "macos"), k, modifiers, physical)
+}
+
+fn terminal_key_on(
+    mac: bool,
+    k: &Key,
+    modifiers: Modifiers,
+    physical: key::Physical,
+) -> Option<TerminalKey> {
+    if toggles_terminal_on(mac, k, modifiers, physical) {
+        return Some(TerminalKey::Toggle);
+    }
+    let command = if mac {
+        Modifiers::LOGO
+    } else {
+        Modifiers::CTRL
+    };
+    if modifiers != command | Modifiers::SHIFT {
+        return None;
+    }
+    match k.as_ref() {
+        Key::Named(key::Named::ArrowUp) => Some(TerminalKey::Cycle { back: true }),
+        Key::Named(key::Named::ArrowDown) => Some(TerminalKey::Cycle { back: false }),
+        // By layout-independent key, like ⌘T.
+        _ => matches!(k.to_latin(physical), Some('t' | 'T')).then_some(TerminalKey::New),
+    }
 }
 
 /// `s` with shortcut glyphs in the platform's notation, and the keys of
@@ -190,6 +226,43 @@ mod tests {
             key_t
         ));
         assert!(!toggles_terminal_on(false, &t, Modifiers::LOGO, key_t));
+    }
+
+    #[test]
+    fn cmd_shift_t_opens_another_shell_and_arrows_move_between_cards() {
+        use key::{Code, Named, Physical};
+        let t = Key::Character("T".into());
+        let korean_t = Key::Character("ㅆ".into());
+        let key_t = Physical::Code(Code::KeyT);
+        let up = Key::Named(Named::ArrowUp);
+        let down = Key::Named(Named::ArrowDown);
+        let arrow = Physical::Code(Code::ArrowUp);
+        for (mac, command) in [(true, Modifiers::LOGO), (false, Modifiers::CTRL)] {
+            let both = command | Modifiers::SHIFT;
+            assert_eq!(
+                terminal_key_on(mac, &t, both, key_t),
+                Some(TerminalKey::New)
+            );
+            assert_eq!(
+                terminal_key_on(mac, &korean_t, both, key_t),
+                Some(TerminalKey::New)
+            );
+            assert_eq!(
+                terminal_key_on(mac, &up, both, arrow),
+                Some(TerminalKey::Cycle { back: true })
+            );
+            assert_eq!(
+                terminal_key_on(mac, &down, both, arrow),
+                Some(TerminalKey::Cycle { back: false })
+            );
+            // Without Shift the arrows and T stay with the shell (Ctrl+T on PCs).
+            assert_eq!(terminal_key_on(mac, &up, command, arrow), None);
+            assert_eq!(terminal_key_on(mac, &t, Modifiers::SHIFT, key_t), None);
+        }
+        assert_eq!(
+            terminal_key_on(false, &Key::Named(Named::F12), Modifiers::empty(), arrow),
+            Some(TerminalKey::Toggle)
+        );
     }
 
     #[cfg(target_os = "macos")]

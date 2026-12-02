@@ -539,8 +539,12 @@ impl App {
         match out {
             history::Output::Collapse => self.on_shortcut(Shortcut::ToggleHistory),
             history::Output::Drag(oid) => {
+                // The commit picked up is selected, as a click would: a
+                // press that slips past the drag threshold still shows
+                // its changes, and the drag shows what it carries.
+                let select = self.update(Message::History(history::Message::Select(oid.clone())));
                 self.start_drag(super::drag::Dragged::Commit(oid));
-                Task::none()
+                select
             }
             history::Output::ShowCommit(oid) => self.show_history_commit(oid),
             history::Output::ToggleAllBranches => {
@@ -1513,6 +1517,14 @@ impl App {
                     "{} switches between the command log and this tab’s shell",
                     crate::platform::keys::TERMINAL
                 ));
+                lines.push(
+                    "terminal: ⌘⇧T another shell · ⌘⇧↑/↓ previous/next shell · × closes a shell · exit removes it"
+                        .into(),
+                );
+                lines.push(
+                    "in a shell: ⌘V paste · ⌘K clear · ⇧Enter new line · ⌘←/→ line start/end · ⌥←/→ word · right-click menu"
+                        .into(),
+                );
                 lines.push("refs: ⌘-click marks branches · ⇧-click or ⇧↑/↓ selects a range · . then d reviews deletion".into());
                 lines.push(
                     "file lists: T switches list / tree · ↑/↓ skip open folders · - folds the current folder · Enter unfolds".into(),

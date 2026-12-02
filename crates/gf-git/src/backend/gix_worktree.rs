@@ -16,8 +16,8 @@ use super::gix_backend::{count, err, head_id, oid, resolve, text, unsupported};
 use super::gix_status::status_with;
 use crate::cli::parse::log::split_message;
 use crate::ops::worktree::{
-    ACTIVITY_SAMPLE, LastCommit, MADE_HERE_CHECKED, USUAL_BASES, WorktreeStatus, made_here,
-    parse_created_from, status_counts, touched,
+    ACTIVITY_SAMPLE, LastCommit, MADE_HERE_CHECKED, SQUASH_TEXT_LIMIT, USUAL_BASES, WorktreeStatus,
+    contains_text_changes, made_here, parse_created_from, status_counts, touched,
 };
 
 /// `git config --get <section>.<sub>.<key>`: the last value, trimmed;
@@ -215,11 +215,11 @@ pub(super) fn worktree_status(path: &Path, base: Option<&str>) -> Result<Worktre
     };
     // See the CLI's: changes of its commits that got into the base
     // another way.
-    if let (Some(other), Some(head)) = (base_id, head)
+    if let (Some(fork), Some(other), Some(head)) = (&s.merge_base, base_id, head)
         && s.behind_base > 0
         && !committed.is_empty()
     {
-        s.squashed = same_in_both(&repo, &committed, other, head)?;
+        s.squashed = squash_changes_present(&repo, &committed, fork, head, other)?;
     }
     if s.squashed {
         committed.clear();
@@ -264,18 +264,22 @@ fn count_no_merges(repo: &gix::Repository, tip: ObjectId, hidden: ObjectId) -> R
     Ok(n)
 }
 
-/// Every one of `paths` is the same in `a` and `b` (or missing from
-/// both): `git diff --name-only --no-renames a b` names none of them.
-fn same_in_both(
+/// Exact tree entries also cover additions, deletions and non-text files.
+/// Different entries can only match through a regular text edit.
+fn squash_changes_present(
     repo: &gix::Repository,
     paths: &[std::path::PathBuf],
-    a: ObjectId,
-    b: ObjectId,
+    fork: &gf_core::model::Oid,
+    head: ObjectId,
+    base: ObjectId,
 ) -> Result<bool> {
+    use gix::object::tree::EntryKind;
+
     let tree = |id: ObjectId| -> Result<gix::Tree<'_>> {
         repo.find_commit(id).map_err(err)?.tree().map_err(err)
     };
-    let (a, b) = (tree(a)?, tree(b)?);
+    let (topic_tree, base_tree) = (tree(head)?, tree(base)?);
+    let mut fork_tree = None;
     for path in paths {
         let entry =
             |t: &gix::Tree<'_>| -> Result<Option<(ObjectId, gix::object::tree::EntryMode)>> {
@@ -283,7 +287,40 @@ fn same_in_both(
                     .map_err(err)?
                     .map(|e| (e.object_id(), e.mode())))
             };
-        if entry(&a)? != entry(&b)? {
+        let (topic_entry, base_entry) = (entry(&topic_tree)?, entry(&base_tree)?);
+        if topic_entry == base_entry {
+            continue;
+        }
+        let (Some((topic, mode)), Some((target, target_mode))) = (topic_entry, base_entry) else {
+            return Ok(false);
+        };
+        if mode != target_mode
+            || !matches!(mode.kind(), EntryKind::Blob | EntryKind::BlobExecutable)
+        {
+            return Ok(false);
+        }
+        if fork_tree.is_none() {
+            let fork = ObjectId::from_hex(fork.as_str().as_bytes()).map_err(err)?;
+            fork_tree = Some(tree(fork)?);
+        }
+        let Some((ancestor, ancestor_mode)) = fork_tree.as_ref().map(entry).transpose()?.flatten()
+        else {
+            return Ok(false);
+        };
+        if mode != ancestor_mode || ancestor == target {
+            return Ok(false);
+        }
+        for id in [ancestor, topic, target] {
+            if repo.find_header(id).map_err(err)?.size() > SQUASH_TEXT_LIMIT as u64 {
+                return Ok(false);
+            }
+        }
+        let (ancestor, topic, target) = (
+            repo.find_blob(ancestor).map_err(err)?,
+            repo.find_blob(topic).map_err(err)?,
+            repo.find_blob(target).map_err(err)?,
+        );
+        if !contains_text_changes(&ancestor.data, &topic.data, &target.data) {
             return Ok(false);
         }
     }
@@ -311,6 +348,19 @@ fn committed_paths(
         .filter(|c| !c.entry_mode().is_tree())
         .map(|c| super::gix_status::path(c.location()))
         .collect())
+}
+
+/// See `WorktreeOps::changed_between`.
+pub(super) fn changed_between(
+    repo: &gix::Repository,
+    from: &gf_core::model::Oid,
+    to: &gf_core::model::Oid,
+) -> Result<Vec<std::path::PathBuf>> {
+    let to = ObjectId::from_hex(to.as_str().as_bytes()).map_err(err)?;
+    let mut paths = committed_paths(repo, from, to)?;
+    paths.sort_unstable();
+    paths.dedup();
+    Ok(paths)
 }
 
 /// See `CliBackend::default_base`.
