@@ -14,7 +14,10 @@
 //!   each tree's own work against the other's, shown on both, since either
 //!   may be merged first.
 
+use std::collections::{HashMap, HashSet};
+use std::future::Future;
 use std::path::{Path, PathBuf};
+use std::sync::Arc;
 
 use gf_core::model::Oid;
 use gf_git::{Repository, WorktreeStatus};
@@ -55,8 +58,10 @@ pub struct Side<'a> {
     pub touched: Option<&'a [PathBuf]>,
     /// The tree that has this tree's base checked out, and the sorted files
     /// that tree changed after this one split off from it.
-    pub base: Option<(usize, Vec<PathBuf>)>,
+    pub base: Option<BaseSide>,
 }
+
+type BaseSide = (usize, Arc<[PathBuf]>);
 
 /// Shared files shown per other tree before `(+n)`.
 const SHOWN: usize = 3;
@@ -129,30 +134,77 @@ pub fn overlaps(sides: &[Side<'_>]) -> Vec<Option<Overlap>> {
 /// For each tree whose base is checked out in another tree, that tree and
 /// the files it changed after this one split off: its commits since the
 /// merge base and its uncommitted changes. `branches` are the trees'
-/// checked-out branches. Read in the background, one diff per such tree.
+/// checked-out branches. Compatible comparisons share their path lists
+/// for this poll, including a single diff per pair of commit IDs.
 pub async fn base_sides(
     repo: &Repository,
     statuses: &[Result<WorktreeStatus, String>],
     branches: &[Option<String>],
-) -> Vec<Option<(usize, Vec<PathBuf>)>> {
-    let reads = statuses.iter().map(|status| async move {
-        let s = status.as_ref().ok()?;
-        let fork = s.merge_base.as_ref()?;
-        let base = s.base.as_deref()?;
-        let j = branches.iter().position(|b| b.as_deref() == Some(base))?;
-        let there = statuses[j].as_ref().ok()?;
-        let head: &Oid = &there.last_commit.as_ref()?.id;
-        let mut changed = if head == fork {
-            Vec::new()
-        } else {
-            repo.changed_between(fork, head).await.ok()?
-        };
-        changed.extend(there.uncommitted.iter().cloned());
-        changed.sort_unstable();
-        changed.dedup();
-        Some((j, changed))
+) -> Vec<Option<BaseSide>> {
+    read_base_sides(statuses, branches, |fork, head| async move {
+        repo.changed_between(fork, head).await.ok()
+    })
+    .await
+}
+
+async fn read_base_sides<'a, Read>(
+    statuses: &'a [Result<WorktreeStatus, String>],
+    branches: &[Option<String>],
+    read_diff: impl Fn(&'a Oid, &'a Oid) -> Read,
+) -> Vec<Option<BaseSide>>
+where
+    Read: Future<Output = Option<Vec<PathBuf>>>,
+{
+    let comparisons: Vec<_> = statuses
+        .iter()
+        .map(|status| {
+            let status = status.as_ref().ok()?;
+            let fork = status.merge_base.as_ref()?;
+            let base = status.base.as_deref()?;
+            let index = branches
+                .iter()
+                .position(|branch| branch.as_deref() == Some(base))?;
+            let there = statuses.get(index)?.as_ref().ok()?;
+            let head = &there.last_commit.as_ref()?.id;
+            Some((index, (fork, head), &there.uncommitted))
+        })
+        .collect();
+    let pairs: HashSet<_> = comparisons
+        .iter()
+        .flatten()
+        .map(|&(_, pair, _)| pair)
+        .collect();
+    let reads = pairs.into_iter().map(|(fork, head)| {
+        let read_diff = &read_diff;
+        async move {
+            let paths = if fork == head {
+                Some(Vec::new())
+            } else {
+                read_diff(fork, head).await
+            };
+            ((fork, head), paths)
+        }
     });
-    iced::futures::future::join_all(reads).await
+    let diffs: HashMap<_, _> = iced::futures::future::join_all(reads)
+        .await
+        .into_iter()
+        .collect();
+    let mut combined: HashMap<_, Arc<[PathBuf]>> = HashMap::new();
+    comparisons
+        .into_iter()
+        .map(|comparison| {
+            let (index, pair, uncommitted) = comparison?;
+            let paths = diffs.get(&pair)?.as_ref()?;
+            let changed = combined.entry((index, pair)).or_insert_with(|| {
+                let mut changed = paths.clone();
+                changed.extend(uncommitted.iter().cloned());
+                changed.sort_unstable();
+                changed.dedup();
+                changed.into()
+            });
+            Some((index, Arc::clone(changed)))
+        })
+        .collect()
 }
 
 /// Intersects two sorted file lists, scanning the smaller one.
@@ -183,6 +235,67 @@ mod tests {
             touched: Some(touched),
             base: None,
         }
+    }
+
+    #[tokio::test]
+    async fn base_sides_share_reads_and_keep_each_base_trees_uncommitted_paths() {
+        use std::sync::atomic::{AtomicUsize, Ordering};
+
+        let fork: Oid = "1".repeat(40).parse().expect("valid oid");
+        let head: Oid = "2".repeat(40).parse().expect("valid oid");
+        let checked_out = |dirty: &str| {
+            Ok(WorktreeStatus {
+                last_commit: Some(gf_git::LastCommit {
+                    id: head.clone(),
+                    subject: String::new(),
+                    time: 0,
+                }),
+                uncommitted: paths(&[dirty, "committed"]),
+                ..WorktreeStatus::default()
+            })
+        };
+        let topic = |base: &str| {
+            Ok(WorktreeStatus {
+                merge_base: Some(fork.clone()),
+                base: Some(base.to_owned()),
+                ..WorktreeStatus::default()
+            })
+        };
+        let statuses = [
+            checked_out("dirty-main"),
+            checked_out("dirty-develop"),
+            topic("main"),
+            topic("main"),
+            topic("develop"),
+        ];
+        let branches = [
+            Some("main".into()),
+            Some("develop".into()),
+            None,
+            None,
+            None,
+        ];
+        let reads = AtomicUsize::new(0);
+        let sides = read_base_sides(&statuses, &branches, |from, to| {
+            let (fork, head, reads) = (&fork, &head, &reads);
+            async move {
+                assert_eq!(from, fork);
+                assert_eq!(to, head);
+                reads.fetch_add(1, Ordering::Relaxed);
+                Some(paths(&["committed"]))
+            }
+        })
+        .await;
+        assert_eq!(reads.load(Ordering::Relaxed), 1);
+        let main = sides[2].as_ref().expect("main base side");
+        let main_again = sides[3].as_ref().expect("second main base side");
+        let develop = sides[4].as_ref().expect("develop base side");
+        assert!(sides[..2].iter().all(Option::is_none));
+        assert_eq!(main.0, 0);
+        assert_eq!(main.1.as_ref(), paths(&["committed", "dirty-main"]));
+        assert!(Arc::ptr_eq(&main.1, &main_again.1));
+        assert_eq!(develop.0, 1);
+        assert_eq!(develop.1.as_ref(), paths(&["committed", "dirty-develop"]));
     }
 
     #[test]
@@ -233,11 +346,11 @@ mod tests {
         let sides = [
             side("develop", &develop),
             Side {
-                base: Some((0, paths(&["new.rs", "term.rs"]))),
+                base: Some((0, paths(&["new.rs", "term.rs"]).into())),
                 ..side("feature", &feature)
             },
             Side {
-                base: Some((0, paths(&["new.rs"]))),
+                base: Some((0, paths(&["new.rs"]).into())),
                 ..side("sibling", &sibling)
             },
         ];
@@ -264,7 +377,7 @@ mod tests {
         let sides = [
             side("develop", &develop),
             Side {
-                base: Some((0, Vec::new())),
+                base: Some((0, Arc::default())),
                 ..side("feature", &feature)
             },
         ];

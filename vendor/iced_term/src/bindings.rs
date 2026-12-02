@@ -11,7 +11,7 @@ pub enum BindingAction {
     Char(char),
     Esc(String),
     LinkOpen,
-    /// Clears the scrollback and asks the shell to redraw (⌘K).
+    /// Clears the scrollback and asks the shell to redraw.
     Clear,
     Ignore,
 }
@@ -362,8 +362,9 @@ fn platform_keyboard_bindings() -> Vec<(Binding<InputKind>, BindingAction)> {
 fn platform_keyboard_bindings() -> Vec<(Binding<InputKind>, BindingAction)> {
     generate_bindings!(
         KeyboardBinding;
-        "c", Modifiers::SHIFT | Modifiers::COMMAND; BindingAction::Copy;
-        "v", Modifiers::SHIFT | Modifiers::COMMAND; BindingAction::Paste;
+        "c", Modifiers::SHIFT | Modifiers::CTRL; BindingAction::Copy;
+        "v", Modifiers::SHIFT | Modifiers::CTRL; BindingAction::Paste;
+        "k", Modifiers::SHIFT | Modifiers::CTRL; BindingAction::Clear;
     )
 }
 

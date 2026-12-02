@@ -1521,10 +1521,12 @@ impl App {
                     "terminal: ⌘⇧T another shell · ⌘⇧↑/↓ previous/next shell · × closes a shell · exit removes it"
                         .into(),
                 );
-                lines.push(
-                    "in a shell: ⌘V paste · ⌘K clear · ⇧Enter new line · ⌘←/→ line start/end · ⌥←/→ word · right-click menu"
-                        .into(),
-                );
+                use crate::platform::keys::{
+                    TERMINAL_CLEAR, TERMINAL_COPY, TERMINAL_MOVEMENT, TERMINAL_PASTE,
+                };
+                lines.push(format!(
+                    "in a shell: {TERMINAL_COPY} copy · {TERMINAL_PASTE} paste · {TERMINAL_CLEAR} clear · ⇧Enter new line · {TERMINAL_MOVEMENT} · right-click menu"
+                ));
                 lines.push("refs: ⌘-click marks branches · ⇧-click or ⇧↑/↓ selects a range · . then d reviews deletion".into());
                 lines.push(
                     "file lists: T switches list / tree · ↑/↓ skip open folders · - folds the current folder · Enter unfolds".into(),

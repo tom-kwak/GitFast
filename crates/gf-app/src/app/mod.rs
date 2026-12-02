@@ -886,9 +886,12 @@ impl App {
                 let Some(i) = self.tabs.iter().position(|tab| tab.terminal.owns(id)) else {
                     return Task::none();
                 };
-                // A shell that ended with `exit` went from the list: show the
-                // next one, or go back to gf's prompt after the last.
-                match (self.tabs[i].terminal.update(id, cmd), i == self.active) {
+                // Move focus when the shell that owned the keys went away.
+                // An exit in the background leaves the current field alone.
+                let focused = i == self.active
+                    && self.tabs[i].terminal.id() == Some(id)
+                    && self.terminal_has_focus();
+                match (self.tabs[i].terminal.update(id, cmd), focused) {
                     (Some(true), true) => self.tabs[i].terminal.focus(),
                     (Some(false), true) => self.focus_prompt(),
                     _ => Task::none(),

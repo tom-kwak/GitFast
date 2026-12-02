@@ -7611,8 +7611,10 @@ fn terminal_list_starts_shows_and_closes_shells() {
             .await;
         tokio::time::timeout(Duration::from_secs(15), async {
             loop {
-                let _ = ui.send(Message::TerminalJobs).await;
-                let job = ui.app.tabs[0].terminal.session(second).map(|s| s.job());
+                let job = ui.app.tabs[0]
+                    .terminal
+                    .session(second)
+                    .map(|s| s.current_job());
                 if job == Some(Job::Running(Some("sleep".into()))) {
                     break;
                 }
@@ -7620,14 +7622,24 @@ fn terminal_list_starts_shows_and_closes_shells() {
             }
         })
         .await
-        .expect("the list names the running program");
-        assert!(ui.shows("sleep"));
+        .expect("sleep takes the PTY foreground");
+        assert_eq!(
+            ui.app.tabs[0].terminal.session(second).map(|s| s.job()),
+            Some(Job::Idle),
+            "the list's cached status has not seen the program"
+        );
 
         // A running program: the header's × asks before stopping it.
         let _ = ui
             .send(Message::Terminals(terminal::Message::Close(second)))
             .await;
         assert!(ui.shows("`sleep` is still running in this terminal."));
+        let _ = ui.send(Message::TerminalJobs).await;
+        assert_eq!(
+            ui.app.tabs[0].terminal.session(second).map(|s| s.job()),
+            Some(Job::Running(Some("sleep".into()))),
+            "a refresh updates the list"
+        );
         let _ = ui.click("[ Close ]").await;
         assert!(ui.app.dialog.is_none());
         assert!(ui.app.tabs[0].terminal.session(second).is_none());
@@ -7660,6 +7672,54 @@ fn terminal_list_starts_shows_and_closes_shells() {
         assert!(ui.app.tabs[0].terminal.session(first).is_none());
         assert!(ui.shows(&format!("Terminal {}", crate::platform::keys::TERMINAL)));
     });
+}
+
+#[tokio::test]
+async fn shell_exits_leave_history_find_focused() {
+    use crate::features::terminal;
+    use iced_term::{AlacrittyEvent, BackendCommand, Event::BackendCall};
+
+    let mut ui = Ui::open_with(renamed_file_repo).await;
+    let _ = ui.send(Message::Terminals(terminal::Message::New)).await;
+    let first = ui.app.tabs[0].terminal.id().expect("first shell");
+    let _ = ui.send(Message::Terminals(terminal::Message::New)).await;
+    let second = ui.app.tabs[0].terminal.id().expect("second shell");
+    let _ = ui.click("Find ⌘F").await;
+    assert!(ui.app.tabs[0].history.file_search_is_open());
+    assert!(!ui.app.terminal_has_focus());
+
+    for id in [first, second] {
+        let fx = ui
+            .send(Message::Terminal(BackendCall(
+                id,
+                BackendCommand::ProcessAlacrittyEvent(AlacrittyEvent::Exit),
+            )))
+            .await;
+        assert!(!ui.app.tabs[0].terminal.owns(id));
+        assert!(ui.app.tabs[0].history.file_search_is_open());
+        assert_eq!(fx.widget_ops, 0, "exit must leave focus alone");
+    }
+    assert!(!ui.app.typing, "the prompt must stay unfocused");
+}
+
+// ConPTY does not report the foreground program.
+#[cfg(windows)]
+#[tokio::test]
+async fn closing_a_shell_with_unknown_foreground_asks_first() {
+    use crate::features::terminal::{self, Job};
+
+    let mut ui = Ui::open().await;
+    let _ = ui.send(Message::Terminals(terminal::Message::New)).await;
+    let id = ui.app.tabs[0].terminal.id().expect("opened shell");
+    let session = ui.app.tabs[0].terminal.session(id).expect("present");
+    assert_eq!(session.job(), Job::Alive);
+    let _ = ui
+        .send(Message::Terminals(terminal::Message::Close(id)))
+        .await;
+    assert!(ui.shows("This terminal may still be running a program."));
+    assert!(ui.app.tabs[0].terminal.owns(id));
+    let _ = ui.click("[ Close ]").await;
+    assert!(!ui.app.tabs[0].terminal.owns(id));
 }
 
 // Uses POSIX stty and dd to act as a mouse-aware terminal application.
@@ -7977,7 +8037,7 @@ fn shell_keys_paste_and_the_right_click_menu() {
     });
 }
 
-// POSIX shell and git's pager.
+// Query the PTY dimensions directly through the POSIX shell.
 #[cfg(unix)]
 #[test]
 fn a_new_shell_starts_at_the_panel_size_before_it_is_drawn() {
@@ -8010,6 +8070,12 @@ fn a_new_shell_starts_at_the_panel_size_before_it_is_drawn() {
         let second_size = size(&ui, id);
         assert_ne!(second_size, "[80x50 drawn]");
         assert_ne!(second_size, first_size, "narrower by the list");
+        let (cols, rows) = second_size
+            .strip_prefix('[')
+            .and_then(|size| size.strip_suffix(" drawn]"))
+            .and_then(|size| size.split_once('x'))
+            .expect("drawn grid dimensions");
+        let expected = format!("{rows} {cols}");
         let subscription = ui.app.tabs[0]
             .terminal
             .subscriptions()
@@ -8022,11 +8088,16 @@ fn a_new_shell_starts_at_the_panel_size_before_it_is_drawn() {
         let _ = ui
             .send(Message::Terminal(iced_term::Event::BackendCall(
                 id,
-                iced_term::BackendCommand::Write(b"git log\r".to_vec()),
+                iced_term::BackendCommand::Write(b"stty size\r".to_vec()),
             )))
             .await;
         tokio::time::timeout(Duration::from_secs(15), async {
-            while !ui.app.tabs[0].terminal.screen_text(id).contains("\n:") {
+            while !ui.app.tabs[0]
+                .terminal
+                .screen_text(id)
+                .lines()
+                .any(|line| line.trim() == expected)
+            {
                 if let Ok(Some(event)) =
                     tokio::time::timeout(Duration::from_millis(50), events.next()).await
                 {
@@ -8035,14 +8106,6 @@ fn a_new_shell_starts_at_the_panel_size_before_it_is_drawn() {
             }
         })
         .await
-        .expect("the pager waits at the bottom of the real screen");
-        let screen = ui.app.tabs[0].terminal.screen_text(id);
-        assert!(
-            screen
-                .lines()
-                .nth(1)
-                .is_some_and(|l| l.starts_with("commit ")),
-            "{screen}"
-        );
+        .expect("the PTY reports the dimensions of the new grid");
     });
 }

@@ -21,6 +21,30 @@ pub const TERMINAL: &str = if cfg!(target_os = "macos") {
     "F12"
 };
 
+/// The shell's own clipboard and screen shortcuts.
+pub const TERMINAL_COPY: &str = if cfg!(target_os = "macos") {
+    "⌘C"
+} else {
+    "⌃⇧C"
+};
+pub const TERMINAL_PASTE: &str = if cfg!(target_os = "macos") {
+    "⌘V"
+} else {
+    "⌃⇧V"
+};
+pub const TERMINAL_CLEAR: &str = if cfg!(target_os = "macos") {
+    "⌘K"
+} else {
+    "⌃⇧K"
+};
+
+/// Line-editing shortcuts depend on which keys the terminal sends.
+pub const TERMINAL_MOVEMENT: &str = if cfg!(target_os = "macos") {
+    "⌘←/→ line start/end · ⌥←/→ word"
+} else {
+    "Home/End line start/end · ⌃←/→ word"
+};
+
 /// Whether this key press switches between gf's prompt and the tab's
 /// shell: F12, or ⌘T on macOS. Ctrl+T stays with the shell elsewhere
 /// (readline transpose, fzf).

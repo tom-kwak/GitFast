@@ -4,7 +4,7 @@ use alacritty_terminal::event::{
     Event, EventListener, Notify, OnResize, WindowSize,
 };
 use alacritty_terminal::event_loop::{EventLoop, Msg, Notifier};
-use alacritty_terminal::grid::{Dimensions, Scroll};
+use alacritty_terminal::grid::{Dimensions, Indexed, Scroll};
 use alacritty_terminal::index::{Column, Direction, Line, Point, Side};
 use alacritty_terminal::selection::{Selection, SelectionRange, SelectionType};
 use alacritty_terminal::sync::FairMutex;
@@ -18,7 +18,6 @@ use iced_core::Size;
 use std::borrow::Cow;
 use std::cmp::min;
 use std::io::Result;
-use std::ops::{Index, RangeInclusive};
 use std::sync::Arc;
 use tokio::sync::mpsc;
 
@@ -170,6 +169,7 @@ impl From<TerminalSize> for WindowSize {
 fn scrollback_config(lines: usize) -> term::Config {
     term::Config {
         scrolling_history: lines,
+        kitty_keyboard: true,
         ..term::Config::default()
     }
 }
@@ -221,13 +221,8 @@ impl Backend {
 
         let term = Term::new(config, &terminal_size, event_proxy.clone());
 
-        let initial_content = RenderableContent {
-            grid: term.grid().clone(),
-            selectable_range: None,
-            terminal_mode: *term.mode(),
-            terminal_size,
-            hovered_hyperlink: None,
-        };
+        let mut initial_content = RenderableContent::default();
+        initial_content.sync(&term, terminal_size);
 
         let term = Arc::new(FairMutex::new(term));
 
@@ -254,6 +249,7 @@ impl Backend {
 
     pub fn handle(&mut self, cmd: Command) -> Action {
         let mut action = Action::default();
+        let mut url = None;
         let term = self.term.clone();
         let mut term = term.lock();
         match cmd {
@@ -302,7 +298,7 @@ impl Backend {
                 self.update_selection(&mut term, x, y);
             },
             Command::ProcessLink(link_action, point) => {
-                self.process_link_action(&term, link_action, point);
+                url = self.process_link_action(&term, link_action, point);
             },
             Command::MouseReport(button, modifiers, point, pressed) => {
                 self.process_mouse_report(*term.mode(), button, modifiers, point, pressed);
@@ -338,6 +334,10 @@ impl Backend {
             },
         };
 
+        drop(term);
+        if let Some(url) = url {
+            let _ = open::that(url);
+        }
         action
     }
 
@@ -346,41 +346,23 @@ impl Backend {
         terminal: &Term<EventProxy>,
         link_action: LinkAction,
         point: Point,
-    ) {
+    ) -> Option<String> {
         match link_action {
             LinkAction::Hover => {
-                self.last_content.hovered_hyperlink = self.regex_match_at(
-                    terminal,
-                    point,
-                    &mut self.url_regex.clone(),
-                );
+                self.last_content.hovered_hyperlink =
+                    self.regex_match_at(terminal, point);
             },
             LinkAction::Clear => {
                 self.last_content.hovered_hyperlink = None;
             },
             LinkAction::Open => {
-                self.open_link();
+                // A wrapped URL can extend beyond the viewport. Resolve it in
+                // the live grid so a stale highlight cannot open changed text.
+                let range = self.regex_match_at(terminal, point)?;
+                return Some(url_text(terminal.grid(), &range));
             },
-        };
-    }
-
-    fn open_link(&self) {
-        if let Some(range) = &self.last_content.hovered_hyperlink {
-            let start = range.start();
-            let end = range.end();
-
-            let mut url = String::from(self.last_content.grid.index(*start).c);
-            for indexed in self.last_content.grid.iter_from(*start) {
-                url.push(indexed.c);
-                if indexed.point == *end {
-                    break;
-                }
-            }
-
-            open::that(url).unwrap_or_else(|_| {
-                panic!("link opening is failed");
-            })
         }
+        None
     }
 
     fn process_mouse_report(
@@ -592,20 +574,8 @@ impl Backend {
 
     pub fn sync(&mut self) {
         let term = self.term.clone();
-        let mut term = term.lock();
-        self.internal_sync(&mut term);
-    }
-
-    fn internal_sync(&mut self, terminal: &mut Term<EventProxy>) {
-        let selectable_range = match &terminal.selection {
-            Some(s) => s.to_range(terminal),
-            None => None,
-        };
-
-        self.last_content.grid = terminal.grid().clone();
-        self.last_content.selectable_range = selectable_range;
-        self.last_content.terminal_mode = *terminal.mode();
-        self.last_content.terminal_size = self.size;
+        let term = term.lock();
+        self.last_content.sync(&term, self.size);
     }
 
     /// gf patch: keeps `lines` of scrollback from now on; fewer drops the
@@ -614,12 +584,9 @@ impl Backend {
         self.term.lock().set_options(scrollback_config(lines));
     }
 
-    /// gf patch: the drawing copy holds the whole scrollback; a terminal
-    /// that is not shown gives it back until it is drawn again.
+    /// Releases the viewport cells of a hidden terminal until its next sync.
     pub fn release_snapshot(&mut self) {
-        self.last_content.grid = Grid::new(1, 1, 0);
-        self.last_content.selectable_range = None;
-        self.last_content.hovered_hyperlink = None;
+        self.last_content.release();
     }
 
     /// The widget size the grid was last fitted to, once known.
@@ -629,8 +596,7 @@ impl Backend {
             .then(|| Size::new(self.size.layout_width, self.size.layout_height))
     }
 
-    /// The visible screen as text, a line each (trailing spaces trimmed),
-    /// and the drawing copy's size: for tests.
+    /// The live screen as text, a line each with trailing spaces trimmed.
     pub fn screen_text(&self) -> String {
         let term = self.term.lock();
         let grid = term.grid();
@@ -651,21 +617,32 @@ impl Backend {
     /// Based on alacritty/src/display/hint.rs > regex_match_at
     /// Retrieve the match, if the specified point is inside the content matching the regex.
     fn regex_match_at(
-        &self,
+        &mut self,
         terminal: &Term<EventProxy>,
         point: Point,
-        regex: &mut RegexSearch,
     ) -> Option<Match> {
-        let x = visible_regex_match_iter(terminal, regex)
-            .find(|rm| rm.contains(&point));
-        x
+        visible_regex_match_iter(terminal, &mut self.url_regex)
+            .find(|rm| rm.contains(&point))
     }
+}
+
+/// Reads a freshly matched URL, including any wrapped rows outside the viewport.
+fn url_text(grid: &Grid<Cell>, range: &Match) -> String {
+    let start = *range.start();
+    let end = *range.end();
+    let mut url = String::from(grid[start].c);
+    url.extend(
+        grid.iter_from(start)
+            .take_while(|indexed| indexed.point <= end)
+            .map(|indexed| indexed.c),
+    );
+    url
 }
 
 /// Copied from alacritty/src/display/hint.rs:
 /// Iterate over all visible regex matches.
 fn visible_regex_match_iter<'a>(
-    term: &'a Term<EventProxy>,
+    term: &'a Term<impl EventListener>,
     regex: &'a mut RegexSearch,
 ) -> impl Iterator<Item = Match> + 'a {
     let viewport_start = Line(-(term.grid().display_offset() as i32));
@@ -681,9 +658,15 @@ fn visible_regex_match_iter<'a>(
         .take_while(move |rm| rm.start().line <= viewport_end)
 }
 
+/// Drawing data for one viewport. Positions keep the live grid's coordinates
+/// so scrolled cells still line up with selection and link ranges.
 pub struct RenderableContent {
-    pub grid: Grid<Cell>,
-    pub hovered_hyperlink: Option<RangeInclusive<Point>>,
+    cells: Vec<Cell>,
+    pub display_offset: usize,
+    pub history_size: usize,
+    pub screen_lines: usize,
+    pub cursor: Point,
+    pub hovered_hyperlink: Option<Match>,
     pub selectable_range: Option<SelectionRange>,
     pub terminal_mode: TermMode,
     pub terminal_size: TerminalSize,
@@ -692,12 +675,65 @@ pub struct RenderableContent {
 impl Default for RenderableContent {
     fn default() -> Self {
         Self {
-            grid: Grid::new(0, 0, 0),
+            cells: Vec::new(),
+            display_offset: 0,
+            history_size: 0,
+            screen_lines: 0,
+            cursor: Point::default(),
             hovered_hyperlink: None,
             selectable_range: None,
             terminal_mode: TermMode::empty(),
             terminal_size: TerminalSize::default(),
         }
+    }
+}
+
+impl RenderableContent {
+    fn sync(&mut self, terminal: &Term<impl EventListener>, size: TerminalSize) {
+        let grid = terminal.grid();
+        let viewport_len = grid.screen_lines() * grid.columns();
+        if self.cells.len() != viewport_len {
+            self.cells = Vec::with_capacity(viewport_len);
+        } else {
+            self.cells.clear();
+        }
+        self.cells
+            .extend(grid.display_iter().map(|indexed| indexed.cell.clone()));
+        self.display_offset = grid.display_offset();
+        self.history_size = grid.history_size();
+        self.screen_lines = grid.screen_lines();
+        self.cursor = grid.cursor.point;
+        self.selectable_range = terminal
+            .selection
+            .as_ref()
+            .and_then(|selection| selection.to_range(terminal));
+        self.terminal_mode = *terminal.mode();
+        self.terminal_size = size;
+    }
+
+    fn release(&mut self) {
+        self.cells = Vec::new();
+        self.display_offset = 0;
+        self.history_size = 0;
+        self.screen_lines = 1;
+        self.cursor = Point::default();
+        self.selectable_range = None;
+        self.hovered_hyperlink = None;
+    }
+
+    pub fn display_iter(&self) -> impl Iterator<Item = Indexed<&Cell>> {
+        let cols = self.terminal_size.columns();
+        let offset = self.display_offset as i32;
+        self.cells
+            .chunks_exact(cols)
+            .enumerate()
+            .flat_map(move |(row, cells)| {
+                let line = Line(row as i32 - offset);
+                cells.iter().enumerate().map(move |(column, cell)| Indexed {
+                    cell,
+                    point: Point::new(line, Column(column)),
+                })
+            })
     }
 }
 
@@ -718,6 +754,22 @@ impl EventListener for EventProxy {
 
 #[cfg(test)]
 mod tests {
+
+    #[test]
+    fn shell_output_negotiates_the_shift_enter_binding() {
+        use crate::bindings::{BindingAction, BindingsLayout, InputKind};
+        use alacritty_terminal::{event::VoidListener, vte::ansi::Processor};
+        use iced_core::keyboard::key::Named;
+
+        let mut term = Term::new(scrollback_config(1000), &TerminalSize::default(), VoidListener);
+        let mut parser: Processor = Processor::new();
+        let bindings = BindingsLayout::default();
+        for (sequence, expected) in [(b"\x1b[>1u".as_slice(), "\x1b[13;2u"), (b"\x1b[<u", "\x1b\r")] {
+            parser.advance(&mut term, sequence);
+            let action = bindings.get_action(InputKind::KeyCode(Named::Enter), Modifiers::SHIFT, *term.mode());
+            assert_eq!(action, BindingAction::Esc(expected.into()));
+        }
+    }
 
     #[cfg(unix)]
     #[test]
@@ -749,6 +801,81 @@ mod tests {
     }
 
     use super::*;
+
+    #[test]
+    fn the_snapshot_copies_only_viewport_cells_from_deep_scrollback() {
+        use alacritty_terminal::event::VoidListener;
+        use alacritty_terminal::vte::ansi::Processor;
+
+        let size = TerminalSize {
+            num_cols: 8,
+            num_lines: 4,
+            ..TerminalSize::default()
+        };
+        let mut term = Term::new(scrollback_config(100_000), &size, VoidListener);
+        let mut parser: Processor = Processor::new();
+        for line in 0..=100_005 {
+            parser.advance(&mut term, format!("{line:06}\r\n").as_bytes());
+        }
+        term.scroll_display(Scroll::Delta(87_654));
+        let start = Point::new(Line(-87_654), Column(0));
+        let mut selection = Selection::new(SelectionType::Simple, start, Side::Left);
+        selection.update(Point::new(start.line + 1usize, Column(5)), Side::Right);
+        term.selection = Some(selection);
+
+        let mut snapshot = RenderableContent::default();
+        snapshot.sync(&term, size);
+        assert_eq!(snapshot.history_size, 100_000);
+        assert_eq!(snapshot.display_offset, 87_654);
+        assert_eq!(snapshot.screen_lines, 4);
+        assert_eq!(snapshot.cursor, term.grid().cursor.point);
+        assert_eq!(snapshot.cells.len(), 32);
+        assert_eq!(snapshot.cells.capacity(), 32);
+        assert!(snapshot.display_iter().eq(term.grid().display_iter()));
+        assert!(snapshot.selectable_range.expect("selection").contains(start));
+        assert_eq!(
+            term.selection_to_string().as_deref(),
+            Some("012349\n012350"),
+        );
+
+        let allocation = snapshot.cells.as_ptr();
+        term.scroll_display(Scroll::Bottom);
+        snapshot.sync(&term, size);
+        assert_eq!(snapshot.cells.as_ptr(), allocation);
+        assert!(snapshot.display_iter().eq(term.grid().display_iter()));
+
+        snapshot.release();
+        assert_eq!(snapshot.cells.capacity(), 0);
+        assert!(snapshot.display_iter().next().is_none());
+        assert!(snapshot.selectable_range.is_none());
+        assert_eq!(term.history_size(), 100_000);
+        snapshot.sync(&term, size);
+        assert_eq!(snapshot.cells.len(), 32);
+        assert!(snapshot.display_iter().eq(term.grid().display_iter()));
+    }
+
+    #[test]
+    fn a_url_continues_through_wrapped_rows_outside_the_viewport() {
+        use alacritty_terminal::event::VoidListener;
+        use alacritty_terminal::vte::ansi::Processor;
+
+        let size = TerminalSize {
+            num_cols: 8,
+            num_lines: 3,
+            ..TerminalSize::default()
+        };
+        let mut term = Term::new(scrollback_config(20), &size, VoidListener);
+        let mut parser: Processor = Processor::new();
+        let url = "https://example.org/path";
+        parser.advance(&mut term, format!("{url}\r\n").as_bytes());
+
+        let mut regex = RegexSearch::new(URL_REGEX).expect("valid URL regex");
+        let range = visible_regex_match_iter(&term, &mut regex)
+            .next()
+            .expect("visible URL");
+        assert!(range.start().line < Line(0));
+        assert_eq!(url_text(term.grid(), &range), url);
+    }
 
     /// Waits up to 5 s for the screen to show `text`.
     #[cfg(unix)]

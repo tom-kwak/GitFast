@@ -92,7 +92,17 @@ impl Session {
     }
 
     pub fn job(&self) -> Job {
-        match &self.foreground {
+        Self::job_for(&self.foreground)
+    }
+
+    /// Read the PTY at the moment a close is requested. The list's status
+    /// can be stale, especially if a program starts without printing.
+    pub fn current_job(&self) -> Job {
+        Self::job_for(&self.term.foreground())
+    }
+
+    fn job_for(foreground: &Foreground) -> Job {
+        match foreground {
             Foreground::Shell => Job::Idle,
             Foreground::Program(name) => Job::Running(name.clone()),
             Foreground::Unknown => Job::Alive,
@@ -187,12 +197,13 @@ impl State {
         match start(launch, self.next_layout(launch.tokens)) {
             Ok(term) => {
                 let id = term.id;
+                let foreground = term.foreground();
                 self.sessions.push(Session {
                     id,
                     shell: platform::shell_name(),
                     term,
                     title: None,
-                    foreground: Foreground::Shell,
+                    foreground,
                     unseen: false,
                     last_output: None,
                 });

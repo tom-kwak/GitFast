@@ -230,6 +230,8 @@ pub(crate) const SQUASH_TEXT_LIMIT: usize = 1024 * 1024;
 
 /// Every topic hunk must replace the same ancestor range with the same lines.
 /// An edit elsewhere in the target can shift the output line numbers.
+/// Adjacent replacements can coalesce into a longer target hunk. Within
+/// such a hunk, only compare offsets when both edits preserve line counts.
 pub(crate) fn contains_text_changes(fork: &[u8], topic: &[u8], target: &[u8]) -> bool {
     if [fork, topic, target]
         .into_iter()
@@ -243,15 +245,34 @@ pub(crate) fn contains_text_changes(fork: &[u8], topic: &[u8], target: &[u8]) ->
     let topic_lines = std::mem::take(&mut input.after);
     input.update_after(gix_imara_diff::sources::byte_lines(target));
     let target_diff = Diff::compute(Algorithm::Histogram, &input);
-    let mut target_hunks = target_diff.hunks();
+    let mut target_hunks = target_diff.hunks().peekable();
 
     topic_diff.hunks().all(|topic| {
-        let Some(target) = target_hunks.find(|hunk| hunk.before.start >= topic.before.start) else {
+        while target_hunks.peek().is_some_and(|hunk| {
+            hunk.before.end < topic.before.end
+                || (hunk.before.end == topic.before.start && hunk.before != topic.before)
+        }) {
+            target_hunks.next();
+        }
+        let Some(target) = target_hunks.peek() else {
             return false;
         };
-        topic.before == target.before
-            && topic_lines[topic.after.start as usize..topic.after.end as usize]
-                == input.after[target.after.start as usize..target.after.end as usize]
+        let lines = &topic_lines[topic.after.start as usize..topic.after.end as usize];
+        if topic.before == target.before {
+            let matches =
+                lines == &input.after[target.after.start as usize..target.after.end as usize];
+            target_hunks.next();
+            return matches;
+        }
+        if target.before.start > topic.before.start
+            || topic.before.is_empty()
+            || topic.before.len() != topic.after.len()
+            || target.before.len() != target.after.len()
+        {
+            return false;
+        }
+        let start = (target.after.start + topic.before.start - target.before.start) as usize;
+        lines == &input.after[start..start + lines.len()]
     })
 }
 
@@ -1339,6 +1360,21 @@ mod tests {
             fork,
             topic,
             b"before\nfirst\nkeep\nSECOND\nFIRST\n"
+        ));
+        assert!(contains_text_changes(
+            fork,
+            topic,
+            b"extra\nbefore\nFIRST\nKEEP\nSECOND\nlast\n"
+        ));
+        assert!(!contains_text_changes(
+            fork,
+            topic,
+            b"before\nKEEP\nFIRST\nSECOND\nlast\n"
+        ));
+        assert!(!contains_text_changes(
+            fork,
+            topic,
+            b"before\nFIRST\nEXTRA\nKEEP\nSECOND\nlast\n"
         ));
         assert!(!contains_text_changes(b"a\0", b"b\0", b"b\0c"));
     }
