@@ -7579,7 +7579,7 @@ fn terminal_list_starts_shows_and_closes_shells() {
         assert_eq!(
             ui.targets()
                 .iter()
-                .filter(|t| t.label.contains(&shell))
+                .filter(|t| t.label.trim() == shell)
                 .count(),
             2,
             "a line per shell"
@@ -7591,7 +7591,7 @@ fn terminal_list_starts_shows_and_closes_shells() {
         let line = ui
             .targets()
             .into_iter()
-            .filter(|t| t.label.contains(&shell))
+            .filter(|t| t.label.trim() == shell)
             .min_by(|a, b| a.at.y.total_cmp(&b.at.y))
             .expect("the first shell's line");
         let _ = ui.click_at(&line, mouse::Button::Left).await;
