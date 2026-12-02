@@ -4299,13 +4299,69 @@ async fn worktrees_changing_the_same_file_are_flagged() {
     assert_eq!(o.files, 1);
     assert!(o.tip.contains("fix: shared.txt"), "{}", o.tip);
     assert!(overlap(&ui, &b).is_some_and(|o| o.tip.contains("feat: shared.txt")));
-    assert!(ui.shows("⚠ 1 shared"), "a badge on the card");
+    assert!(ui.shows("⚠ 1 shared"), "the short badge on a narrow card");
     // Once fix drops its change, nothing is shared.
     std::fs::remove_file(b.join("shared.txt")).expect("rm");
     let _ = ui.send(Message::WorktreePoll).await;
     assert!(overlap(&ui, &a).is_none());
     assert!(!ui.shows("⚠ 1 shared"));
     let _ = std::fs::remove_dir_all(a.parent().expect("root"));
+}
+
+/// `topic` is made from `dev`, which already changed `shared.txt` against
+/// main. Editing it in `topic` cannot conflict with that: only what `dev`
+/// changes after `topic` split off counts, and the warning is `topic`'s.
+#[tokio::test]
+async fn a_worktree_is_flagged_only_for_what_its_base_changed_after_it_split_off() {
+    let root = tempfile::tempdir().expect("worktrees parent");
+    let (dev, topic) = (root.path().join("dev"), root.path().join("topic"));
+    let (dev_dir, topic_dir) = (dev.display().to_string(), topic.display().to_string());
+    let mut ui = Ui::open_with(|r| {
+        r.git(&["reset", "-q", "--hard"]);
+        r.git(&["clean", "-qfd"]);
+        r.git(&["worktree", "add", "-q", "-b", "dev", &dev_dir]);
+        std::fs::write(dev.join("shared.txt"), "dev\n").expect("write");
+        r.git(&["-C", &dev_dir, "add", "shared.txt"]);
+        r.git(&["-C", &dev_dir, "commit", "-qm", "dev work"]);
+        r.git(&["worktree", "add", "-q", "-b", "topic", &topic_dir, "dev"]);
+    })
+    .await;
+    let _ = ui
+        .send(Message::RefsMode(worktrees::RefsMode::Worktrees))
+        .await;
+    std::fs::write(topic.join("shared.txt"), "topic\n").expect("write");
+    let _ = ui.send(Message::WorktreePoll).await;
+    let overlap = |ui: &Ui, branch: &str| {
+        let card = ui.app.tabs[0]
+            .worktrees
+            .cards()
+            .iter()
+            .find(|c| c.tree.branch.as_deref() == Some(branch))
+            .cloned()
+            .expect("card");
+        assert!(card.status.is_some(), "{branch} is read");
+        card.overlap
+    };
+    assert_eq!(overlap(&ui, "topic"), None, "dev's change is in topic too");
+    assert_eq!(overlap(&ui, "dev"), None);
+
+    // dev changes the file again, after topic split off.
+    std::fs::write(dev.join("shared.txt"), "dev again\n").expect("write");
+    ui.fixture
+        .repo
+        .git(&["-C", &dev_dir, "commit", "-qam", "more dev work"]);
+    let _ = ui.send(Message::WorktreePoll).await;
+    let o = overlap(&ui, "topic").expect("topic is flagged");
+    assert_eq!(o.badge(), "⚠ 1 file also changed in dev");
+    assert!(
+        o.tip
+            .contains("dev, since this branch split off: shared.txt")
+            && o.tip.ends_with("update from dev first"),
+        "{}",
+        o.tip
+    );
+    assert!(ui.shows("⚠ 1 shared"), "the short badge on a narrow card");
+    assert_eq!(overlap(&ui, "dev"), None, "the base is not flagged");
 }
 
 /// main moves on by a commit; the feat tree (from

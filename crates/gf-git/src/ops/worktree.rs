@@ -106,22 +106,35 @@ pub struct WorktreeStatus {
     /// or by uncommitted changes, including individual untracked files.
     /// `None` when the committed paths could not be read.
     pub touched: Option<Vec<PathBuf>>,
+    /// Sorted paths of the uncommitted changes alone (both paths of a
+    /// rename, individual untracked files): what a tree whose base is
+    /// checked out here would collide with besides the base's commits.
+    pub uncommitted: Vec<PathBuf>,
 }
 
-/// Joins pending commits and uncommitted changes into sorted, unique paths.
-pub(crate) fn touched(report: &StatusReport, mut committed: Vec<PathBuf>) -> Vec<PathBuf> {
+/// Sorted, unique paths of the uncommitted changes in `report`.
+pub(crate) fn uncommitted_paths(report: &StatusReport) -> Vec<PathBuf> {
+    let mut paths = Vec::new();
     for e in &report.entries {
         match e {
             StatusEntry::Ignored { .. } => {}
             StatusEntry::Changed {
                 path, orig_path, ..
             } => {
-                committed.push(path.clone());
-                committed.extend(orig_path.clone());
+                paths.push(path.clone());
+                paths.extend(orig_path.clone());
             }
-            other => committed.push(other.path().clone()),
+            other => paths.push(other.path().clone()),
         }
     }
+    paths.sort_unstable();
+    paths.dedup();
+    paths
+}
+
+/// Joins pending commits and uncommitted changes into sorted, unique paths.
+pub(crate) fn touched(report: &StatusReport, mut committed: Vec<PathBuf>) -> Vec<PathBuf> {
+    committed.extend(uncommitted_paths(report));
     committed.sort_unstable();
     committed.dedup();
     committed
@@ -165,6 +178,7 @@ pub fn status_counts(report: &StatusReport) -> WorktreeStatus {
         upstream: report.head.upstream.clone(),
         ahead: report.head.ahead,
         behind: report.head.behind,
+        uncommitted: uncommitted_paths(report),
         ..WorktreeStatus::default()
     };
     for e in &report.entries {
@@ -848,6 +862,28 @@ impl WorktreeOps for CliBackend {
             }
         };
         Ok(value.as_deref().is_some_and(rebases))
+    }
+
+    async fn changed_between(&self, from: &Oid, to: &Oid) -> Result<Vec<PathBuf>> {
+        let args = [
+            "diff",
+            "--name-only",
+            "-z",
+            "--no-relative",
+            "--no-renames",
+            "--no-ext-diff",
+            "--end-of-options",
+            from.as_str(),
+            to.as_str(),
+        ];
+        let out = self
+            .read_in(self.cwd(), &args)
+            .await
+            .ok_or_else(|| GfError::parse("changed paths", format!("cannot diff {from} {to}")))?;
+        let mut paths = crate::ops::log::parse_tree_paths(&out);
+        paths.sort_unstable();
+        paths.dedup();
+        Ok(paths)
     }
 
     async fn default_base(&self) -> Result<Option<String>> {

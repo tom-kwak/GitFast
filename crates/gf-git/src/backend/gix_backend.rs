@@ -751,6 +751,12 @@ impl WorktreeOps for GixBackend {
         self.blocking(super::gix_worktree::default_base).await
     }
 
+    async fn changed_between(&self, from: &Oid, to: &Oid) -> Result<Vec<PathBuf>> {
+        let (from, to) = (from.clone(), to.clone());
+        self.blocking(move |repo| super::gix_worktree::changed_between(repo, &from, &to))
+            .await
+    }
+
     async fn lock_worktree(&self, _: &std::path::Path, _: bool) -> Result<()> {
         unsupported("worktree lock")
     }
