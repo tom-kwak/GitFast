@@ -178,6 +178,13 @@ pub enum Message {
     PaintTerminal,
     /// Ask the shells that printed lately what they run now.
     TerminalJobs,
+    /// Where a shell's folder is against its tab's repository (worked out
+    /// off the UI thread).
+    ShellLocated(
+        u64,
+        std::path::PathBuf,
+        Option<crate::features::terminal::Place>,
+    ),
     Sidebar(sidebar::Message),
     /// The worktrees view of the active tab (clicks, keys).
     Worktrees(worktrees::Message),
@@ -728,11 +735,20 @@ impl App {
                 let focused = i == self.active
                     && self.tabs[i].terminal.id() == Some(id)
                     && self.terminal_has_focus();
-                match (self.tabs[i].terminal.update(id, cmd), focused) {
+                let task = match (self.tabs[i].terminal.update(id, cmd), focused) {
                     (Some(true), true) => self.tabs[i].terminal.focus(),
                     (Some(false), true) => self.hide_terminal(),
                     _ => Task::none(),
+                };
+                Task::batch([task, self.locate_shells()])
+            }
+            Message::ShellLocated(id, cwd, place) => {
+                if let Some(tab) = self.tabs.iter_mut().find(|t| t.terminal.owns(id))
+                    && let Some(place) = place
+                {
+                    tab.terminal.located(id, &cwd, place);
                 }
+                Task::none()
             }
             Message::Terminals(m) => self.on_terminal_card(m),
             Message::TerminalJobs => {
@@ -740,7 +756,7 @@ impl App {
                 for tab in &mut self.tabs {
                     tab.terminal.refresh(now);
                 }
-                Task::none()
+                self.locate_shells()
             }
             Message::PaintTerminal => {
                 if let Some(tab) = self.active_tab_mut() {

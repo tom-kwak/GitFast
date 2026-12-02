@@ -7785,6 +7785,69 @@ fn terminal_list_starts_shows_and_closes_shells() {
     });
 }
 
+// The title says where the lone shell is, and warns once a `git` typed
+// there would not act on the tab's repository.
+#[cfg(unix)]
+#[test]
+fn the_terminal_title_follows_the_shell_out_of_the_repository() {
+    let runtime = tokio::runtime::Runtime::new().expect("runtime");
+    let _entered = runtime.enter();
+    pollster::block_on(async {
+        let mut ui = Ui::open().await;
+        let sub = ui.fixture.repo.path().join("sub");
+        std::fs::create_dir_all(&sub).expect("sub");
+        let outside = tempfile::tempdir().expect("outside");
+        let _ = ui
+            .click(&format!("Terminal {}", crate::platform::keys::TERMINAL))
+            .await;
+        let id = ui.app.tabs[0].terminal.id().expect("shell");
+        let subscription = ui.app.tabs[0]
+            .terminal
+            .subscriptions()
+            .next()
+            .expect("running");
+        let mut events = iced::advanced::subscription::into_recipes(subscription)
+            .pop()
+            .expect("terminal subscription")
+            .stream(iced::futures::stream::pending().boxed());
+
+        let root = ui.fixture.repo.path().to_path_buf();
+        let mut cd_and_wait =
+            async |ui: &mut Ui, dir: &std::path::Path, done: &dyn Fn(&App) -> bool| {
+                let line = format!("cd '{}'\r", dir.display());
+                let _ = ui
+                    .send(Message::Terminal(iced_term::Event::BackendCall(
+                        id,
+                        iced_term::BackendCommand::Write(line.into_bytes()),
+                    )))
+                    .await;
+                tokio::time::timeout(Duration::from_secs(15), async {
+                    while !done(&ui.app) {
+                        let event = events.next().await.expect("shell event");
+                        let _ = ui.send(Message::Terminal(event)).await;
+                    }
+                })
+                .await
+                .expect("the title follows the shell");
+            };
+        let location = |app: &App| app.tabs[0].terminal.location();
+
+        cd_and_wait(&mut ui, &sub, &|app| {
+            location(app).is_some_and(|l| l.text == "sub" && !l.away)
+        })
+        .await;
+        cd_and_wait(&mut ui, outside.path(), &|app| {
+            location(app).is_some_and(|l| l.away)
+        })
+        .await;
+        assert!(ui.shows("≠ "), "a warning in the title");
+        cd_and_wait(&mut ui, &root, &|app| {
+            location(app).is_some_and(|l| !l.away && !l.text.starts_with('≠'))
+        })
+        .await;
+    });
+}
+
 #[tokio::test]
 async fn shell_exits_leave_history_find_focused() {
     use crate::features::terminal;

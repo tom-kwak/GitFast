@@ -114,6 +114,24 @@ impl App {
         }
     }
 
+    /// Works out, off the UI thread, where shells that changed folder are
+    /// against their tab's repository.
+    pub(super) fn locate_shells(&mut self) -> Task<Message> {
+        Task::batch(
+            self.tabs
+                .iter_mut()
+                .flat_map(|tab| tab.terminal.unlocated())
+                .map(|(id, root, cwd)| {
+                    let at = cwd.clone();
+                    Task::perform(
+                        tokio::task::spawn_blocking(move || terminal::locate(&root, &cwd)),
+                        // A panicked task leaves that folder unsaid.
+                        move |place| Message::ShellLocated(id, at, place.ok()),
+                    )
+                }),
+        )
+    }
+
     /// Closes the terminal card `id` in whichever tab has it; back to the
     /// panel before it when it was the active tab's last.
     pub(super) fn close_terminal(&mut self, id: u64) -> Task<Message> {

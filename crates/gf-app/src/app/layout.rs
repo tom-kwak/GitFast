@@ -324,7 +324,7 @@ impl App {
             let panel = focus::focus_border(
                 t,
                 self.terminal_has_focus(),
-                widgets::panel_with_action(t, tab.terminal.title(), back, body),
+                widgets::panel_with_header(t, terminal_title(t, &tab.terminal), back, body),
             );
             layout = layout.push(divider).push(
                 // Always sent: while the shell has the keys, the window's
@@ -702,6 +702,26 @@ fn main_area<'a>(
                 .into()
         }
     }
+}
+
+/// `─ TERMINAL · zsh · crates/gf-app`: where a lone shell is, in yellow
+/// when a `git` there would not act on the tab's repository.
+fn terminal_title<'a>(t: &Tokens, state: &terminal::State) -> Element<'a, Message> {
+    let title = state.title();
+    let Some(label) = state.location() else {
+        return widgets::dim(t, format!("─ {title} ")).into();
+    };
+    let place = if label.away {
+        widgets::colored(t, label.text, t.warning()).size(t.small())
+    } else {
+        widgets::dim(t, label.text)
+    };
+    row![
+        widgets::dim(t, format!("─ {title} · ")),
+        place.wrapping(iced::widget::text::Wrapping::None),
+        widgets::dim(t, " "),
+    ]
+    .into()
 }
 
 #[cfg(test)]
