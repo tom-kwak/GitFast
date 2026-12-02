@@ -36,6 +36,9 @@ pub enum Message {
     Paste(u64),
     /// Clear this shell's scrollback and screen.
     Clear(u64),
+    /// Make the program in this shell redraw its whole screen, at the same
+    /// size (as dragging the panel's height does).
+    Redraw(u64),
 }
 
 /// What the list says a shell is doing.
@@ -342,7 +345,7 @@ impl State {
             .then(|| list::view(t, &self.sessions, self.selected))
     }
 
-    /// The panel header's buttons (another shell, close the shown one).
+    /// The panel header's buttons (redraw and close the shown shell, another shell).
     pub fn actions<'a>(&'a self, t: &'a Tokens) -> Element<'a, Message> {
         list::actions(t, self.selected)
     }
@@ -361,6 +364,12 @@ impl State {
 
     pub fn needs_paint(&self) -> bool {
         self.visible && self.dirty && self.id().is_some()
+    }
+
+    /// The widget size the shown shell's grid was last fitted to (tests).
+    #[cfg(test)]
+    pub fn layout_size(&self) -> Option<iced::Size<f32>> {
+        self.shown()?.term.layout_size()
     }
 
     /// Takes the shown shell's grid for drawing now (tests).

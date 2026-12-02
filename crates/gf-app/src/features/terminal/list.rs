@@ -90,10 +90,14 @@ pub(super) fn view<'a>(
     row![line, list].spacing(GAP_INSIDE).into()
 }
 
+/// Tells the program in the shown shell to redraw its screen.
+pub const REDRAW_HINT: &str = "redraw: the program repaints its screen at this size";
+
 /// The panel header's buttons, small icons as in VS Code's terminal title
-/// bar: another shell, and closing the shown one.
+/// bar: redrawing the shown shell, another shell, and closing the shown one.
 pub(super) fn actions<'a>(t: &'a Tokens, shown: Option<u64>) -> Element<'a, Message> {
     row![
+        widgets::icon_button_maybe(t, "↻", t.fg, REDRAW_HINT, shown.map(Message::Redraw)),
         widgets::icon_button(
             t,
             "+",
