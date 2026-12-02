@@ -280,6 +280,9 @@ pub enum Message {
     KeyInput(focus::KeyInput),
     /// A panel was clicked: it takes the arrow keys.
     FocusPane(Pane),
+    /// A press in the window: `true` inside the shell panel, which then
+    /// has the keyboard like a panel; `false` anywhere else.
+    TerminalFocus(bool),
     Menu(context_menu::Message),
     Tick,
     FileHovered,
@@ -564,6 +567,9 @@ pub struct App {
     /// The user is typing in the prompt: give it focus back after a
     /// dialog, menu or command.
     typing: bool,
+    /// The shell was clicked last: it has the keyboard, and its panel the
+    /// accent border in place of [`Self::focus`]'s.
+    terminal_focused: bool,
     /// The menu being opened was asked for from the keyboard.
     menu_by_key: bool,
 }
@@ -667,6 +673,7 @@ impl App {
             opening: 0,
             focus: Pane::default(),
             typing: no_tabs,
+            terminal_focused: false,
             menu_by_key: false,
         };
         let focus = if no_tabs {
@@ -1220,6 +1227,10 @@ impl App {
             Message::KeyInput(k) => self.on_key_press(k),
             Message::FocusPane(pane) => {
                 self.focus_pane(pane);
+                Task::none()
+            }
+            Message::TerminalFocus(focused) => {
+                self.terminal_focused = focused;
                 Task::none()
             }
             Message::Menu(m) => match self.menu.as_mut() {
@@ -2281,9 +2292,6 @@ impl App {
             && self.switcher.is_none()
             && self.tab_list.is_none()
             && self.undo_list.is_none()
-            && !self
-                .active_tab()
-                .is_some_and(|t| t.history.file_search_is_open())
             // The conflict resolver covers the window: its keys are its own.
             && !self
                 .active_tab()
@@ -2295,6 +2303,7 @@ impl App {
             return Task::none();
         };
         self.typing = false;
+        self.terminal_focused = true;
         tab.terminal.open(&terminal::Launch {
             directory: tab.repo.cwd(),
             tokens: &self.tokens,
@@ -2327,7 +2336,7 @@ impl App {
             .map(Message::Welcome),
             Some(tab) => {
                 let appearance = &self.settings.appearance;
-                let active = self.pane();
+                let active = self.framed_pane();
                 let left: Element<'_, Message> = if appearance.show_refs {
                     let mode = self.refs_mode();
                     let list = match mode {
@@ -2465,12 +2474,15 @@ impl App {
                     .on_press(Message::ResizeTerminalStart)
                     .on_release(Message::ResizeTerminalDone)
                     .on_reset(Message::ResizeTerminalReset);
+            let panel = focus::focus_border(
+                t,
+                self.terminal_has_focus(),
+                widgets::panel_with_action(t, tab.terminal.title(), back, body),
+            );
             layout = layout.push(divider).push(
-                container(widgets::panel_with_action(
-                    t,
-                    tab.terminal.title(),
-                    back,
-                    body,
+                container(widgets::press::on_press_first(
+                    panel,
+                    (!self.terminal_focused).then_some(Message::TerminalFocus(true)),
                 ))
                 .height(self.terminal_height(self.settings.appearance.terminal_height))
                 .padding(Padding::from([0, 4])),
@@ -2534,10 +2546,15 @@ impl App {
             }),
         ));
 
-        let base = container(layout)
-            .width(Length::Fill)
-            .height(Length::Fill)
-            .style(style::app(t));
+        // Pressed first, so a press in the shell panel (inside) wins.
+        let base = container(widgets::press::on_press_first(
+            layout,
+            self.terminal_focused
+                .then_some(Message::TerminalFocus(false)),
+        ))
+        .width(Length::Fill)
+        .height(Length::Fill)
+        .style(style::app(t));
 
         // A confirmation sits above the window (picker, rebase editor) that
         // asked for it.
@@ -2813,7 +2830,7 @@ fn main_area<'a>(
     t: &'a Tokens,
     tab: &'a RepoTab,
     cx: Cx<'a>,
-    active: Pane,
+    active: Option<Pane>,
     appearance: &gf_config::AppearanceSettings,
 ) -> Element<'a, Message> {
     let list_cols = appearance.list_cols;

@@ -6,7 +6,9 @@
 //! - Otherwise keys go to the active [`Pane`]; what it does not use, the
 //!   app uses: ←/→ (and Enter) move between panels, ⇥ cycles them, `/`
 //!   goes to the prompt.
-//! - Clicking a panel makes it active.
+//! - Clicking a panel makes it active. The shell is one too: clicked (or
+//!   opened) last, it has the keys and the accent border, until a press
+//!   lands anywhere else.
 
 use iced::widget::{container, mouse_area, operation};
 use iced::{Border, Element, Task};
@@ -96,6 +98,21 @@ impl App {
     pub(super) fn focus_pane(&mut self, pane: Pane) {
         self.focus = pane;
         self.typing = false;
+        self.terminal_focused = false;
+    }
+
+    /// The shell has the keyboard: it was clicked (or opened) last, is on
+    /// screen and nothing covers it.
+    pub(super) fn terminal_has_focus(&self) -> bool {
+        self.terminal_focused
+            && self.active_tab().is_some_and(|tab| tab.terminal.visible)
+            && self.terminal_accepts_input()
+    }
+
+    /// The panel with the accent border: none while the shell has the
+    /// keyboard.
+    pub(super) fn framed_pane(&self) -> Option<Pane> {
+        (!self.terminal_has_focus()).then(|| self.pane())
     }
 
     /// After a dialog, menu or command: back to the prompt only if the user
@@ -106,6 +123,11 @@ impl App {
         }
         if self.picker.is_some() {
             return operation::focus(repo_picker::FILTER_ID);
+        }
+        if self.terminal_has_focus()
+            && let Some(tab) = self.active_tab()
+        {
+            return tab.terminal.focus();
         }
         if self
             .active_tab()
@@ -128,6 +150,7 @@ impl App {
             tab.terminal.visible = false;
         }
         self.typing = true;
+        self.terminal_focused = false;
         operation::focus(PROMPT_ID)
     }
 
@@ -687,26 +710,35 @@ impl App {
 pub(super) fn pane_frame<'a>(
     t: &Tokens,
     pane: Pane,
-    active: Pane,
+    active: Option<Pane>,
     content: Element<'a, Message>,
 ) -> Element<'a, Message> {
-    let color = if pane == active {
+    mouse_area(focus_border(t, active == Some(pane), content))
+        .on_press(Message::FocusPane(pane))
+        .into()
+}
+
+/// An accent border around `content` while it has the keyboard; the same
+/// space stays empty otherwise, so nothing moves when focus does.
+pub(super) fn focus_border<'a>(
+    t: &Tokens,
+    focused: bool,
+    content: Element<'a, Message>,
+) -> Element<'a, Message> {
+    let color = if focused {
         t.accent()
     } else {
         iced::Color::TRANSPARENT
     };
-    mouse_area(
-        container(content)
-            .padding(1)
-            .style(move |_| container::Style {
-                border: Border {
-                    color,
-                    width: 1.0,
-                    radius: 0.0.into(),
-                },
-                ..container::Style::default()
-            }),
-    )
-    .on_press(Message::FocusPane(pane))
-    .into()
+    container(content)
+        .padding(1)
+        .style(move |_| container::Style {
+            border: Border {
+                color,
+                width: 1.0,
+                radius: 0.0.into(),
+            },
+            ..container::Style::default()
+        })
+        .into()
 }
