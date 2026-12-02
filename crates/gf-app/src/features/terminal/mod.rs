@@ -605,9 +605,13 @@ impl State {
     }
 }
 
+/// How much smaller a shell's text is than the app's: dense output reads
+/// better a step down, as stand-alone terminals default to (11–12 pt).
+const FONT_STEP_DOWN: f32 = 1.0;
+
 fn font(t: &Tokens) -> FontSettings {
     FontSettings {
-        size: t.font_size,
+        size: t.font_size - FONT_STEP_DOWN,
         font_type: platform::mono_font(),
         ..FontSettings::default()
     }
@@ -678,6 +682,15 @@ mod tests {
         let _ = state.spawn(&launch(dir.path(), &tokens));
         let ids = state.sessions.iter().map(|s| s.id).collect();
         (state, ids)
+    }
+
+    #[test]
+    fn shells_draw_text_one_point_below_the_app_and_follow_its_size() {
+        let mut tokens = crate::theme::preset("gf-dark");
+        tokens.font_size = 13.0;
+        assert!((font(&tokens).size - 12.0).abs() < f32::EPSILON);
+        tokens.font_size = 16.0;
+        assert!((font(&tokens).size - 15.0).abs() < f32::EPSILON);
     }
 
     #[test]
