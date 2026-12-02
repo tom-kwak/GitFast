@@ -739,6 +739,7 @@ impl RenderableContent {
 
 impl Drop for Backend {
     fn drop(&mut self) {
+        self.watch.drain_on_close();
         let _ = self.notifier.0.send(Msg::Shutdown);
     }
 }

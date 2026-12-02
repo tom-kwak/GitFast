@@ -31,6 +31,44 @@ impl Watch {
         }
     }
 
+    /// gf patch: reads and discards what the shell still writes until it
+    /// is gone. alacritty's event loop stops reading at shutdown and then
+    /// waits for the shell, but on macOS a shell exiting with unread output
+    /// waits for the terminal to drain it (bash stays in state `E`), so
+    /// neither side would ever finish. Runs on its own thread, which ends
+    /// when the last copy of the PTY's other end closes.
+    pub(crate) fn drain_on_close(&mut self) {
+        use std::io::Read;
+        let Some(mut master) = self.master.take() else {
+            return;
+        };
+        let _ = std::thread::Builder::new()
+            .name("PTY drain".into())
+            .spawn(move || {
+                use std::os::fd::AsRawFd;
+                // The descriptor is non-blocking (alacritty set it so), so
+                // wait for output or the hang-up before each read.
+                let mut buf = [0u8; 4096];
+                loop {
+                    match master.read(&mut buf) {
+                        Ok(0) => return,
+                        Ok(_) => {},
+                        Err(e) if e.kind() == std::io::ErrorKind::Interrupted => {},
+                        Err(e) if e.kind() == std::io::ErrorKind::WouldBlock => {
+                            let mut fd = libc::pollfd {
+                                fd: master.as_raw_fd(),
+                                events: libc::POLLIN,
+                                revents: 0,
+                            };
+                            // SAFETY: `fd` outlives the call and counts one.
+                            unsafe { libc::poll(&mut fd, 1, -1) };
+                        },
+                        Err(_) => return,
+                    }
+                }
+            });
+    }
+
     pub(crate) fn foreground(&self) -> Foreground {
         use std::os::fd::AsRawFd;
         let Some(master) = &self.master else {
@@ -71,6 +109,8 @@ impl Watch {
     pub(crate) fn new(_: &alacritty_terminal::tty::Pty) -> Self {
         Self
     }
+
+    pub(crate) fn drain_on_close(&mut self) {}
 
     pub(crate) fn foreground(&self) -> Foreground {
         Foreground::Unknown

@@ -384,7 +384,7 @@ impl State {
     }
 
     /// Takes the shown shell's grid for drawing now (tests).
-    #[cfg(test)]
+    #[cfg(all(test, unix))]
     fn paint_now(&mut self) {
         self.dirty = true;
         self.paint();
@@ -474,7 +474,7 @@ impl State {
     }
 
     /// The visible screen of shell `id` (tests).
-    #[cfg(test)]
+    #[cfg(all(test, unix))]
     pub fn screen_text(&self, id: u64) -> String {
         self.session(id)
             .map(|s| s.term.screen_text())
@@ -482,7 +482,7 @@ impl State {
     }
 
     /// Lines of scrollback shell `id` holds now (tests).
-    #[cfg(test)]
+    #[cfg(all(test, target_os = "macos"))]
     pub fn history_lines(&mut self, id: u64) -> usize {
         let Some(s) = self.sessions.iter_mut().find(|s| s.id == id) else {
             return 0;
