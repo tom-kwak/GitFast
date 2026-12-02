@@ -162,16 +162,9 @@ own worktree and branch. gf keeps all of them in one panel (`⌘⇧B`), so you c
 see at a glance which agent is still working, where two of them collide, and
 what is ready to merge:
 
-```text
- ● main                              CLEAN
-     clean
-     ↑3 · Bump version 25m
-
-main ← 3 to merge · 3 new
-└◉ feature/payment              EDITING 10s
-     3 uncommitted · ⚠ 1 shared
-     ↑1 · Handle declined cards 25m
-```
+<p align="center">
+  <img src="docs/assets/worktrees-agent.png" alt="Claude Code running in the feature/dark-mode worktree's shell inside gf, beside the worktrees panel: feature/checkout is ready to merge, feature/dark-mode and feature/search have uncommitted changes that share 2 files, and fix/cart-total is merged" width="900">
+</p>
 
 - **State at a glance**: `EDITING` (changed in the last 2 minutes),
   `UNCOMMITTED`, `READY`, `MERGED`, `BEHIND`, `CLEAN`, `CONFLICT` or
