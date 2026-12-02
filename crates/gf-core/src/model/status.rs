@@ -80,7 +80,7 @@ impl ConflictKind {
     }
 }
 
-#[derive(Debug, Clone, PartialEq, Eq)]
+#[derive(Debug, Clone, PartialEq, Eq, Hash)]
 pub enum StatusEntry {
     /// Tracked path with staged and/or unstaged changes.
     Changed {

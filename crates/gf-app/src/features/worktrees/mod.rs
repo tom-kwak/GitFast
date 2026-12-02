@@ -24,8 +24,8 @@
 //!   guess `b` corrects). The tree on the base itself has no title and no
 //!   `└─`: the others hang below it.
 //! - Name line: branch, lock, and one word for what the tree is up to
-//!   ([`Phase`]: `CONFLICT`, `EDITING` when files changed in the last 2
-//!   minutes, `UNCOMMITTED`, `READY` to merge, `MERGED`, `BEHIND`, `CLEAN`,
+//!   ([`Phase`]: `CONFLICT`, `EDITING` for file or staging changes in the last
+//!   2 minutes, `UNCOMMITTED`, `READY` to merge, `MERGED`, `BEHIND`, `CLEAN`,
 //!   `MISSING` / `ERROR`, or `REMOVING…` from the confirmation until git
 //!   has deleted its folder, which can take seconds). After the `└`, `●`
 //!   marks the tree this tab shows and a dim `◉` marks one open in another
@@ -81,7 +81,7 @@ const LIST_ID: &str = "gf-worktrees";
 /// Two clicks on the same card within this time open it.
 const DOUBLE_CLICK: Duration = Duration::from_millis(400);
 
-/// Files changed this recently mark a tree as being worked on (`⚡`).
+/// How long a file or staging change keeps a dirty tree marked as editing.
 const ACTIVE_FOR: Duration = Duration::from_secs(120);
 
 /// Padding inside a card (vertical, horizontal) and the gap below it.
@@ -143,6 +143,10 @@ pub struct Card {
     /// The repository's own working tree (the first one git lists).
     pub main: bool,
     pub status: Option<WorktreeStatus>,
+    /// When the last successful status was observed and when its dirty entries
+    /// last changed within a continuous run of observations.
+    observed_at: Option<SystemTime>,
+    dirty_changed_at: Option<SystemTime>,
     /// Why the status could not be read.
     pub error: Option<String>,
     /// The folder with symlinks resolved (read in the background), to
@@ -161,6 +165,33 @@ pub struct Card {
 }
 
 impl Card {
+    fn observe_status(&mut self, status: WorktreeStatus, now: SystemTime) {
+        let continuous = self
+            .observed_at
+            .and_then(|at| now.duration_since(at).ok())
+            .is_some_and(|gap| gap < ACTIVE_FOR);
+        if !continuous || status.is_clean() {
+            self.dirty_changed_at = None;
+        } else if self
+            .status
+            .as_ref()
+            .is_some_and(|previous| previous.dirty_fingerprint != status.dirty_fingerprint)
+        {
+            self.dirty_changed_at = Some(now);
+        }
+        self.status = Some(status);
+        self.observed_at = Some(now);
+    }
+
+    fn activity_age(&self, now: SystemTime) -> Option<Duration> {
+        let file_activity = self.status.as_ref().and_then(|s| s.last_activity);
+        [file_activity, self.dirty_changed_at]
+            .into_iter()
+            .flatten()
+            .filter_map(|at| now.duration_since(at).ok())
+            .min()
+    }
+
     fn name(&self) -> String {
         self.tree.branch.clone().unwrap_or_else(|| {
             self.tree.head.as_ref().map_or_else(
@@ -372,6 +403,8 @@ impl State {
                     tree: w.clone(),
                     main: i == 0,
                     status: prev.as_mut().and_then(|c| c.status.take()),
+                    observed_at: prev.as_ref().and_then(|c| c.observed_at),
+                    dirty_changed_at: prev.as_ref().and_then(|c| c.dirty_changed_at),
                     error: prev.as_mut().and_then(|c| c.error.take()),
                     overlap: prev.as_mut().and_then(|c| c.overlap.take()),
                     real: prev.and_then(|c| c.real),
@@ -557,7 +590,7 @@ impl State {
         )
     }
 
-    fn loaded(&mut self, l: Loaded) {
+    fn loaded(&mut self, l: Loaded, now: SystemTime) {
         if l.request != self.request {
             return;
         }
@@ -567,11 +600,13 @@ impl State {
             if let Some(c) = self.cards.iter_mut().find(|c| c.tree.path == loaded.path) {
                 match loaded.status {
                     Ok(s) => {
-                        c.status = Some(s);
+                        c.observe_status(s, now);
                         c.error = None;
                     }
                     Err(e) => {
                         c.status = None;
+                        c.observed_at = None;
+                        c.dirty_changed_at = None;
                         c.error = Some(e);
                     }
                 }
@@ -888,11 +923,7 @@ impl State {
             };
             let mut text = word.to_owned();
             if p == Phase::Editing
-                && let Some(ago) = c
-                    .status
-                    .as_ref()
-                    .and_then(|s| s.last_activity)
-                    .and_then(|at| now.duration_since(at).ok())
+                && let Some(ago) = c.activity_age(now)
             {
                 text = format!("{word} {}", format::age(ago));
             }
@@ -1121,7 +1152,7 @@ impl Phase {
             Self::Missing => "the folder was deleted · prune cleans it up".into(),
             Self::Error => "its status could not be read".into(),
             Self::Conflict => "files have conflicts to resolve".into(),
-            Self::Editing => "files changed in the last 2 minutes: someone is working here".into(),
+            Self::Editing => "file or staging changes in the last 2 minutes".into(),
             Self::Uncommitted => "changes not committed yet".into(),
             Self::Merged => format!("all its work is in {base} · d removes it"),
             Self::Ready => format!("committed work not in {base} yet · m merges it"),
@@ -1145,11 +1176,7 @@ fn phase(c: &Card, now: SystemTime) -> Option<Phase> {
     let s = c.status.as_ref()?;
     Some(if s.conflicts > 0 {
         Phase::Conflict
-    } else if !s.is_clean()
-        && s.last_activity
-            .and_then(|at| now.duration_since(at).ok())
-            .is_some_and(|ago| ago < ACTIVE_FOR)
-    {
+    } else if !s.is_clean() && c.activity_age(now).is_some_and(|ago| ago < ACTIVE_FOR) {
         Phase::Editing
     } else if !s.is_clean() {
         Phase::Uncommitted
@@ -1463,7 +1490,7 @@ impl Feature for State {
                 Update::none()
             }
             Message::Loaded(l) => {
-                self.loaded(*l);
+                self.loaded(*l, SystemTime::now());
                 Update::none()
             }
         }
@@ -1578,22 +1605,29 @@ mod tests {
     }
 
     fn loaded(s: &mut State, statuses: Vec<(&str, WorktreeStatus)>) {
+        loaded_at(s, statuses, SystemTime::now());
+    }
+
+    fn loaded_at(s: &mut State, statuses: Vec<(&str, WorktreeStatus)>, now: SystemTime) {
         s.request += 1;
         s.loading = true;
         let request = s.request;
-        let _ = s.update(Message::Loaded(Box::new(Loaded {
-            request,
-            base: Some("main".into()),
-            statuses: statuses
-                .into_iter()
-                .map(|(p, st)| LoadedStatus {
-                    path: p.into(),
-                    status: Ok(st),
-                    real: None,
-                    overlap: None,
-                })
-                .collect(),
-        })));
+        s.loaded(
+            Loaded {
+                request,
+                base: Some("main".into()),
+                statuses: statuses
+                    .into_iter()
+                    .map(|(p, st)| LoadedStatus {
+                        path: p.into(),
+                        status: Ok(st),
+                        real: None,
+                        overlap: None,
+                    })
+                    .collect(),
+            },
+            now,
+        );
     }
 
     fn paths(list: &[&str]) -> Vec<PathBuf> {
@@ -1964,6 +1998,70 @@ mod tests {
         merged.work_in_base = true;
         loaded(&mut s, vec![("/a", merged)]);
         assert_eq!(at(&s), Some(Phase::Merged));
+    }
+
+    #[test]
+    fn deletion_and_staging_refresh_editing_until_the_status_stops_changing() {
+        use gf_core::model::ChangeKind::{Deleted, Unmodified};
+        use gf_core::model::{StatusEntry, StatusReport};
+        use gf_git::ops::worktree::status_counts;
+
+        let dirty = |index, worktree| {
+            status_counts(&StatusReport {
+                entries: vec![StatusEntry::Changed {
+                    path: "gone.txt".into(),
+                    orig_path: None,
+                    index,
+                    worktree,
+                }],
+                ..StatusReport::default()
+            })
+        };
+        let deleted = dirty(Unmodified, Deleted);
+        let staged = dirty(Deleted, Unmodified);
+        let start = SystemTime::UNIX_EPOCH + Duration::from_secs(10_000);
+        let time = |seconds| start + Duration::from_secs(seconds);
+        let mut s = state();
+        let at = |s: &State, seconds| phase(&s.cards()[1], time(seconds));
+
+        loaded_at(&mut s, vec![("/a", deleted.clone())], time(0));
+        assert_eq!(at(&s, 0), Some(Phase::Uncommitted));
+        loaded_at(&mut s, vec![("/a", status(1))], time(1));
+        loaded_at(&mut s, vec![("/a", deleted)], time(2));
+        assert_eq!(at(&s, 2), Some(Phase::Editing));
+
+        s.set_worktrees(&[tree("/r", "main"), tree("/b", "b"), tree("/a", "a")]);
+        loaded_at(&mut s, vec![("/a", staged.clone())], time(12));
+        assert_eq!(
+            s.cards()[1].activity_age(time(13)),
+            Some(Duration::from_secs(1))
+        );
+        loaded_at(&mut s, vec![("/a", staged)], time(100));
+        assert_eq!(at(&s, 131), Some(Phase::Editing));
+        assert_eq!(at(&s, 132), Some(Phase::Uncommitted));
+    }
+
+    #[test]
+    fn a_long_gap_rebaselines_status_and_keeps_recent_file_activity() {
+        let start = SystemTime::UNIX_EPOCH + Duration::from_secs(10_000);
+        let resumed = start + ACTIVE_FOR;
+        let mut s = state();
+        loaded_at(&mut s, vec![("/a", status(1))], start);
+        let mut dirty = WorktreeStatus {
+            unstaged: 1,
+            dirty_fingerprint: 1,
+            ..WorktreeStatus::default()
+        };
+        loaded_at(&mut s, vec![("/a", dirty.clone())], resumed);
+        assert_eq!(phase(&s.cards()[1], resumed), Some(Phase::Uncommitted));
+
+        dirty.last_activity = Some(resumed - Duration::from_secs(30));
+        loaded_at(&mut s, vec![("/a", dirty)], resumed);
+        assert_eq!(phase(&s.cards()[1], resumed), Some(Phase::Editing));
+        assert_eq!(
+            s.cards()[1].activity_age(resumed),
+            Some(Duration::from_secs(30))
+        );
     }
 
     #[test]
