@@ -7,5 +7,6 @@ pub use gf_hosting::Account;
 pub use paths::{APP_NAME, APP_ORGANIZATION, APP_QUALIFIER, AppPaths};
 pub use settings::{
     AppearanceSettings, ConfirmSettings, DEFAULT_CLONE_ROOT, DEFAULT_HISTORY_SHARE,
-    DEFAULT_LIST_COLS, DEFAULT_REFS_COLS, GitSettings, RepoSettings, Settings, WorktreeSettings,
+    DEFAULT_LIST_COLS, DEFAULT_REFS_COLS, DEFAULT_SCROLLBACK, GitSettings, RepoSettings,
+    SCROLLBACK_RANGE, Settings, TerminalSettings, WorktreeSettings,
 };

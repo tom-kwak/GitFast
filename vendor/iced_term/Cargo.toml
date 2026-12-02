@@ -43,6 +43,9 @@ default-features = false
 [dependencies.open]
 version = "5.3.3"
 
+[target.'cfg(unix)'.dependencies.libc]
+version = "0.2"
+
 [dependencies.tokio]
 version = "1.50.0"
 features = ["full"]

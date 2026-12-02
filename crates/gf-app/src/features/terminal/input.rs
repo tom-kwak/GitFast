@@ -1,5 +1,5 @@
-//! Bridges iced IME events to the PTY and reserves the panel toggle
-//! (F12, ⌘T on macOS) for gf.
+//! Bridges iced IME events to the PTY and reserves the panel's keys
+//! (F12 / ⌘T on macOS, ⌘⇧T, ⌘⇧↑↓) for gf.
 
 use iced::advanced::widget::{Operation, Tree, operation::Focusable, tree};
 use iced::advanced::{Clipboard, Layout, Shell, Widget, input_method, layout, mouse, renderer};
@@ -146,14 +146,14 @@ impl Widget<TermEvent, iced::Theme, iced::Renderer> for Input<'_> {
         if !self.interactive {
             return;
         }
-        // gf owns the terminal toggle; ⌘T must not type a `t` into the shell.
+        // gf owns the panel's keys; ⌘T must not type a `t` into the shell.
         if let Event::Keyboard(keyboard::Event::KeyPressed {
             key,
             modifiers,
             physical_key,
             ..
         }) = event
-            && crate::platform::keys::toggles_terminal(key, *modifiers, *physical_key)
+            && crate::platform::keys::terminal_key(key, *modifiers, *physical_key).is_some()
         {
             return;
         }

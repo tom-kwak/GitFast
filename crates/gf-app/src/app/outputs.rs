@@ -1513,6 +1513,14 @@ impl App {
                     "{} switches between the command log and this tab’s shell",
                     crate::platform::keys::TERMINAL
                 ));
+                lines.push(
+                    "terminal: ⌘⇧T another shell · ⌘⇧↑/↓ previous/next card · × on a card closes that shell"
+                        .into(),
+                );
+                lines.push(
+                    "in a shell: ⌘V paste · ⌘K clear · ⇧Enter new line · ⌘←/→ line start/end · ⌥←/→ word · right-click menu"
+                        .into(),
+                );
                 lines.push("refs: ⌘-click marks branches · ⇧-click or ⇧↑/↓ selects a range · . then d reviews deletion".into());
                 lines.push(
                     "file lists: T switches list / tree · ↑/↓ skip open folders · - folds the current folder · Enter unfolds".into(),

@@ -11,6 +11,8 @@ pub enum BindingAction {
     Char(char),
     Esc(String),
     LinkOpen,
+    /// Clears the scrollback and asks the shell to redraw (⌘K).
+    Clear,
     Ignore,
 }
 
@@ -239,7 +241,11 @@ fn default_keyboard_bindings() -> Vec<(Binding<InputKind>, BindingAction)> {
         "\'",       Modifiers::CTRL; BindingAction::Char('\x1c');
         "-",        Modifiers::CTRL; BindingAction::Char('\x1f');
         // SHIFT
-        Enter,      Modifiers::SHIFT; BindingAction::Char('\x0d');
+        // Shift+Enter differs from Enter: ESC CR (as iTerm2 and VS Code
+        // send it), or the kitty keyboard protocol's form once a program
+        // asked for it. Line editors use it for a new line.
+        Enter,      Modifiers::SHIFT, ~TermMode::DISAMBIGUATE_ESC_CODES; BindingAction::Esc("\x1b\r".into());
+        Enter,      Modifiers::SHIFT, +TermMode::DISAMBIGUATE_ESC_CODES; BindingAction::Esc("\x1b[13;2u".into());
         Backspace,  Modifiers::SHIFT; BindingAction::Char('\x7f');
         Tab,        Modifiers::SHIFT; BindingAction::Esc("\x1b[Z".into());
         End,        Modifiers::SHIFT, +TermMode::ALT_SCREEN; BindingAction::Esc("\x1b[1;2F".into());
@@ -331,6 +337,24 @@ fn platform_keyboard_bindings() -> Vec<(Binding<InputKind>, BindingAction)> {
         "c", Modifiers::COMMAND; BindingAction::Copy;
         "v", Modifiers::COMMAND; BindingAction::Paste;
         "h", Modifiers::COMMAND; BindingAction::Char('\x7f');
+        "k", Modifiers::COMMAND; BindingAction::Clear;
+        // As Terminal.app and iTerm2: ⌘←/→ go to the start / end of the
+        // line, ⌘⌫ deletes to its start, ⌥←/→ move a word, ⌥⌦ deletes the
+        // next word. readline and zle understand these by default.
+        ArrowLeft,  Modifiers::COMMAND; BindingAction::Char('\x01');
+        ArrowRight, Modifiers::COMMAND; BindingAction::Char('\x05');
+        ArrowUp,    Modifiers::COMMAND; BindingAction::Ignore;
+        ArrowDown,  Modifiers::COMMAND; BindingAction::Ignore;
+        Backspace,  Modifiers::COMMAND; BindingAction::Char('\x15');
+        ArrowLeft,  Modifiers::ALT; BindingAction::Esc("\x1bb".into());
+        ArrowRight, Modifiers::ALT; BindingAction::Esc("\x1bf".into());
+        Delete,     Modifiers::ALT; BindingAction::Esc("\x1bd".into());
+        // On macOS the shared table gives ⌘ the Ctrl+arrow sequences; the
+        // Control key itself sends them here.
+        ArrowUp,    Modifiers::CTRL; BindingAction::Esc("\x1b[1;5A".into());
+        ArrowDown,  Modifiers::CTRL; BindingAction::Esc("\x1b[1;5B".into());
+        ArrowLeft,  Modifiers::CTRL; BindingAction::Esc("\x1b[1;5D".into());
+        ArrowRight, Modifiers::CTRL; BindingAction::Esc("\x1b[1;5C".into());
     )
 }
 
@@ -360,6 +384,52 @@ mod tests {
         keyboard::{key::Named, Modifiers},
         mouse::Button,
     };
+
+    fn action(input: InputKind, modifiers: Modifiers, mode: TermMode) -> BindingAction {
+        BindingsLayout::default().get_action(input, modifiers, mode)
+    }
+
+    #[test]
+    fn shift_enter_is_not_enter() {
+        let enter = || InputKind::KeyCode(Named::Enter);
+        assert_eq!(
+            action(enter(), Modifiers::empty(), TermMode::empty()),
+            BindingAction::Char('\r')
+        );
+        assert_eq!(
+            action(enter(), Modifiers::SHIFT, TermMode::empty()),
+            BindingAction::Esc("\x1b\r".into())
+        );
+        assert_eq!(
+            action(enter(), Modifiers::SHIFT, TermMode::DISAMBIGUATE_ESC_CODES),
+            BindingAction::Esc("\x1b[13;2u".into())
+        );
+    }
+
+    #[cfg(target_os = "macos")]
+    #[test]
+    fn mac_editing_keys_follow_terminal_app() {
+        let key = |k| InputKind::KeyCode(k);
+        let none = TermMode::empty();
+        for (k, modifiers, expected) in [
+            (Named::ArrowLeft, Modifiers::COMMAND, BindingAction::Char('\x01')),
+            (Named::ArrowRight, Modifiers::COMMAND, BindingAction::Char('\x05')),
+            (Named::Backspace, Modifiers::COMMAND, BindingAction::Char('\x15')),
+            (Named::ArrowUp, Modifiers::COMMAND, BindingAction::Ignore),
+            (Named::ArrowLeft, Modifiers::ALT, BindingAction::Esc("\x1bb".into())),
+            (Named::ArrowRight, Modifiers::ALT, BindingAction::Esc("\x1bf".into())),
+            (Named::Backspace, Modifiers::ALT, BindingAction::Esc("\x1b\x7f".into())),
+            (Named::Delete, Modifiers::ALT, BindingAction::Esc("\x1bd".into())),
+            (Named::ArrowLeft, Modifiers::CTRL, BindingAction::Esc("\x1b[1;5D".into())),
+            (Named::ArrowUp, Modifiers::CTRL, BindingAction::Esc("\x1b[1;5A".into())),
+        ] {
+            assert_eq!(action(key(k), modifiers, none), expected, "{k:?} {modifiers:?}");
+        }
+        assert_eq!(
+            action(InputKind::Char("k".into()), Modifiers::COMMAND, none),
+            BindingAction::Clear
+        );
+    }
 
     #[test]
     fn control_u_sends_nak() {

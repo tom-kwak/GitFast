@@ -50,7 +50,9 @@ tokio-stream = { version = "0.1", default-features = false }
 
 [patch.crates-io]
 # iced_term 0.8.0 with consistent touchpad direction, application wheel reporting,
-# and ⌘C/⌘V that follow the physical key (non-Latin input methods) and stay with the shell.
+# ⌘C/⌘V that follow the physical key (non-Latin input methods) and stay with the shell,
+# the foreground process (shell or a program it started) for the terminal cards,
+# a drawing copy that hidden cards let go of, and a stream that ends with its terminal.
 iced_term = { path = "vendor/iced_term" }
 # Backport rust-windowing/winit#4478 to 0.30.13 for macOS Korean IME.
 # Remove it when the fix ships in a winit release supported by iced.

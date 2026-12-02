@@ -1198,7 +1198,14 @@ fn reselect(messages: &[String]) -> bool {
         "CodeDialog(Pressed(",
         "Settings(Section(",
     ];
-    messages.len() == 1 && picks.iter().any(|p| messages[0].starts_with(p))
+    // A shown terminal takes its size on layout: not what the click did.
+    let mut clicked = messages
+        .iter()
+        .filter(|m| !(m.starts_with("Terminal(BackendCall(") && m.contains(", Resize(")));
+    match (clicked.next(), clicked.next()) {
+        (Some(m), None) => picks.iter().any(|p| m.starts_with(p)),
+        _ => false,
+    }
 }
 
 /// One click that did nothing.
@@ -6025,6 +6032,64 @@ fn installed_git() -> PathBuf {
 }
 
 #[tokio::test]
+async fn settings_change_the_terminal_scrollback() {
+    let mut ui = Ui::welcome().await;
+    let _ = ui.send(Message::Key(Shortcut::Settings)).await;
+    let _ = ui
+        .send(Message::Settings(settings_view::Message::Section(
+            settings_view::Section::Tools,
+        )))
+        .await;
+    assert!(ui.shows("1000 lines"), "the default");
+    let _ = ui
+        .send(Message::Settings(settings_view::Message::EditScrollback))
+        .await;
+    assert_eq!(
+        ui.app.dialog.as_ref().map(|d| d.title.as_str()),
+        Some("Terminal scrollback")
+    );
+    // Out of range: refused in the dialog.
+    for typed in ["50", "lots"] {
+        let _ = ui
+            .send(Message::Dialog(dialog::Message::Field(0, typed.into())))
+            .await;
+        let _ = ui.send(Message::Dialog(dialog::Message::Submit)).await;
+        assert!(ui.app.dialog.is_some(), "{typed} refused");
+    }
+    let _ = ui
+        .send(Message::Dialog(dialog::Message::Field(0, "5,000".into())))
+        .await;
+    let _ = ui.send(Message::Dialog(dialog::Message::Submit)).await;
+    assert!(ui.app.dialog.is_none(), "{:?}", ui.app.dialog);
+    assert_eq!(ui.app.settings.terminal.scrollback, 5000);
+    assert!(ui.shows("5000 lines"));
+    // ⌥ as Meta (at the bottom of the page): off until turned on, then saved.
+    assert!(!ui.app.settings.terminal.option_as_meta);
+    let _ = ui
+        .send(Message::Settings(
+            settings_view::Message::ToggleOptionAsMeta,
+        ))
+        .await;
+    assert!(
+        ui.shows("terminal: ⌥ is Meta (⌥B sends ESC b)"),
+        "the flash"
+    );
+    assert!(
+        gf_config::Settings::load(&ui.app.paths.settings_file())
+            .expect("saved")
+            .terminal
+            .option_as_meta
+    );
+    assert_eq!(
+        gf_config::Settings::load(&ui.app.paths.settings_file())
+            .expect("saved")
+            .terminal
+            .scrollback,
+        5000
+    );
+}
+
+#[tokio::test]
 async fn settings_take_a_git_program_only_once_it_runs() {
     let mut ui = Ui::welcome().await;
     let _ = ui.send(Message::Key(Shortcut::Settings)).await;
@@ -7092,6 +7157,21 @@ async fn settings_say_when_git_is_missing() {
     assert!(ui.shows("⚠ git was not found"));
 }
 
+/// The lowest target starting with `label`: the terminal panel's, below
+/// the refs panel's own `«` / `»`.
+fn lowest(ui: &Ui, label: &str) -> Target {
+    ui.targets()
+        .into_iter()
+        .filter(|t| t.label.trim().starts_with(label))
+        .max_by(|a, b| a.at.y.total_cmp(&b.at.y))
+        .unwrap_or_else(|| panic!("no {label:?} on screen"))
+}
+
+/// A point inside the shell, right of the terminal cards.
+fn shell_x(ui: &Ui) -> f32 {
+    ui.app.tokens.cols(crate::features::terminal::CARD_COLUMNS) + 40.0
+}
+
 #[test]
 fn terminals_keep_their_shell_and_worktree_when_switching_panels_and_tabs() {
     // The desktop event thread enters Tokio for tasks but is not an async worker.
@@ -7114,7 +7194,8 @@ fn terminals_keep_their_shell_and_worktree_when_switching_panels_and_tabs() {
         // Returning to the shell after releasing in the header must not extend a selection.
         {
             use iced_term::{BackendCommand, Event::BackendCall};
-            let inside = Point::new(40.0, header.at.y + 46.0);
+            // Past the terminal cards on the left, inside the shell.
+            let inside = Point::new(shell_x(&ui), header.at.y + 46.0);
             let mut sim = ui.simulator();
             sim.point_at(inside);
             sim.simulate([iced::Event::Mouse(mouse::Event::ButtonPressed(
@@ -7233,7 +7314,11 @@ fn terminals_keep_their_shell_and_worktree_when_switching_panels_and_tabs() {
 
         // Consume the actual exit notification, then ensure a late event from
         // the old shell cannot close a newly opened session.
-        let subscription = ui.app.tabs[0].terminal.subscription().expect("running");
+        let subscription = ui.app.tabs[0]
+            .terminal
+            .subscriptions()
+            .next()
+            .expect("running");
         let mut events = iced::advanced::subscription::into_recipes(subscription)
             .pop()
             .expect("terminal subscription")
@@ -7267,6 +7352,84 @@ fn terminals_keep_their_shell_and_worktree_when_switching_panels_and_tabs() {
     });
 }
 
+// POSIX job control tells which program holds a shell.
+#[cfg(unix)]
+#[test]
+fn terminal_cards_start_show_and_close_shells() {
+    use crate::features::terminal::{self, Job};
+    let runtime = tokio::runtime::Runtime::new().expect("runtime");
+    let _entered = runtime.enter();
+    pollster::block_on(async {
+        let mut ui = Ui::open().await;
+        let _ = ui
+            .click(&format!("Terminal {}", crate::platform::keys::TERMINAL))
+            .await;
+        let first = ui.app.tabs[0].terminal.id().expect("first shell");
+        // One shell: the cards stay closed behind a `»` strip.
+        assert!(!ui.shows("shell 1"));
+        let _ = ui.click(&lowest(&ui, "»").label).await;
+        assert!(ui.shows("shell 1"));
+        assert!(ui.shows("○ idle"));
+
+        let _ = ui.click("[ New ⌘⇧T ]").await;
+        let second = ui.app.tabs[0].terminal.id().expect("second shell");
+        assert_ne!(first, second);
+        assert!(ui.shows("shell 2"));
+        // `«` hides them again.
+        let hide = lowest(&ui, "«");
+        let _ = ui.click_at(&hide, mouse::Button::Left).await;
+        assert!(!ui.shows("shell 2"));
+        assert!(!ui.app.tabs[0].terminal.cards_shown());
+        let _ = ui.click_at(&lowest(&ui, "»"), mouse::Button::Left).await;
+        assert!(ui.shows("shell 2"));
+
+        let _ = ui.click("shell 1").await;
+        assert_eq!(ui.app.tabs[0].terminal.id(), Some(first));
+        let _ = ui
+            .send(Message::Key(Shortcut::CycleTerminal { back: false }))
+            .await;
+        assert_eq!(ui.app.tabs[0].terminal.id(), Some(second));
+
+        let _ = ui
+            .send(Message::Terminal(iced_term::Event::BackendCall(
+                second,
+                iced_term::BackendCommand::Write(b"sleep 30\r".to_vec()),
+            )))
+            .await;
+        tokio::time::timeout(Duration::from_secs(15), async {
+            loop {
+                let _ = ui.send(Message::TerminalJobs).await;
+                let job = ui.app.tabs[0].terminal.session(second).map(|s| s.job());
+                if job == Some(Job::Running(Some("sleep".into()))) {
+                    break;
+                }
+                tokio::time::sleep(Duration::from_millis(20)).await;
+            }
+        })
+        .await
+        .expect("the card names the running program");
+        assert!(ui.shows("● sleep"));
+
+        // A running program: ask before stopping it.
+        let _ = ui
+            .send(Message::Terminals(terminal::Message::Close(second)))
+            .await;
+        assert!(ui.shows("`sleep` is still running in shell 2."));
+        let _ = ui.click("[ Close ]").await;
+        assert!(ui.app.dialog.is_none());
+        assert!(ui.app.tabs[0].terminal.session(second).is_none());
+        assert_eq!(ui.app.tabs[0].terminal.id(), Some(first));
+
+        // An idle shell closes at once; the last one takes the panel along.
+        let _ = ui
+            .send(Message::Terminals(terminal::Message::Close(first)))
+            .await;
+        assert!(ui.app.dialog.is_none());
+        assert!(!ui.app.tabs[0].terminal.visible);
+        assert!(ui.shows(&format!("Terminal {}", crate::platform::keys::TERMINAL)));
+    });
+}
+
 // Uses POSIX stty and dd to act as a mouse-aware terminal application.
 #[cfg(unix)]
 #[test]
@@ -7282,11 +7445,12 @@ fn interactive_terminal_program_receives_wheel_buttons_at_the_pointer() {
             .await;
         let shell = &ui.app.tabs[0].terminal;
         let id = shell.id().expect("shell");
-        let mut events =
-            iced::advanced::subscription::into_recipes(shell.subscription().expect("running"))
-                .pop()
-                .expect("terminal subscription")
-                .stream(iced::futures::stream::pending().boxed());
+        let mut events = iced::advanced::subscription::into_recipes(
+            shell.subscriptions().next().expect("running"),
+        )
+        .pop()
+        .expect("terminal subscription")
+        .stream(iced::futures::stream::pending().boxed());
         let header = ui
             .targets()
             .into_iter()
@@ -7297,7 +7461,7 @@ fn interactive_terminal_program_receives_wheel_buttons_at_the_pointer() {
             .expect("header");
         let wheel = {
             let mut sim = ui.simulator();
-            sim.point_at(Point::new(40.0, header.at.y + 46.0));
+            sim.point_at(Point::new(shell_x(&ui), header.at.y + 46.0));
             sim.simulate([1.0, -1.0].map(|y| {
                 iced::Event::Mouse(mouse::Event::WheelScrolled {
                     delta: mouse::ScrollDelta::Lines { x: 0.0, y },
@@ -7388,5 +7552,195 @@ fn the_worktree_menu_opens_and_reuses_the_selected_trees_terminal() {
                 .await;
             let _ = ui.send(Message::Tabs(tabs::Message::Select(0))).await;
         }
+    });
+}
+
+/// A key press as the window delivers it.
+fn key_press(
+    key: keyboard::Key,
+    code: keyboard::key::Code,
+    modifiers: keyboard::Modifiers,
+) -> iced::Event {
+    let text = match &key {
+        keyboard::Key::Character(c) => Some(c.clone()),
+        _ => None,
+    };
+    iced::Event::Keyboard(keyboard::Event::KeyPressed {
+        modified_key: key.clone(),
+        key,
+        physical_key: keyboard::key::Physical::Code(code),
+        location: keyboard::Location::Standard,
+        modifiers,
+        text,
+        repeat: false,
+    })
+}
+
+// macOS keys: ⌘ for the clipboard and line editing, ⌥ for words.
+#[cfg(target_os = "macos")]
+#[test]
+fn shell_keys_paste_and_the_right_click_menu() {
+    use crate::features::terminal;
+    use iced_term::{BackendCommand, Event::BackendCall};
+    use keyboard::key::{Code, Named};
+    use keyboard::{Key, Modifiers};
+    struct Clip(&'static str);
+    impl iced::advanced::Clipboard for Clip {
+        fn read(&self, _: iced::advanced::clipboard::Kind) -> Option<String> {
+            Some(self.0.to_owned())
+        }
+        fn write(&mut self, _: iced::advanced::clipboard::Kind, _: String) {}
+    }
+    let runtime = tokio::runtime::Runtime::new().expect("runtime");
+    let _entered = runtime.enter();
+    pollster::block_on(async {
+        let mut ui = Ui::open().await;
+        let _ = ui
+            .click(&format!("Terminal {}", crate::platform::keys::TERMINAL))
+            .await;
+        let id = ui.app.tabs[0].terminal.id().expect("a shell");
+        let header = ui
+            .targets()
+            .into_iter()
+            .find(|t| {
+                t.label
+                    .contains(&format!("Command Log {}", crate::platform::keys::TERMINAL))
+            })
+            .expect("terminal header");
+        let inside = Point::new(shell_x(&ui), header.at.y + 46.0);
+        // What each key sends to the shell.
+        let sent = |ui: &Ui, events: Vec<iced::Event>, clip: &'static str| {
+            let mut sim = ui.simulator();
+            sim.point_at(inside);
+            sim.simulate([
+                iced::Event::Mouse(mouse::Event::ButtonPressed(mouse::Button::Left)),
+                iced::Event::Mouse(mouse::Event::ButtonReleased(mouse::Button::Left)),
+            ]);
+            sim.simulate_with(events, &mut Clip(clip));
+            sim.into_messages()
+                .filter_map(|m| match m {
+                    Message::Terminal(BackendCall(_, BackendCommand::Write(b))) => {
+                        Some(String::from_utf8_lossy(&b).into_owned())
+                    }
+                    Message::Terminal(BackendCall(_, BackendCommand::Paste(t))) => {
+                        Some(format!("paste:{t}"))
+                    }
+                    Message::Terminal(BackendCall(_, BackendCommand::Clear)) => {
+                        Some("clear".to_owned())
+                    }
+                    _ => None,
+                })
+                .collect::<Vec<_>>()
+        };
+        let ch = |c: &str| Key::Character(c.into());
+        let cmd = Modifiers::COMMAND;
+        for (event, expected) in [
+            (key_press(ch("v"), Code::KeyV, cmd), vec!["paste:copied"]),
+            (key_press(ch("ㅍ"), Code::KeyV, cmd), vec!["paste:copied"]),
+            // A ⌘ chord the shell has no use for types nothing.
+            (key_press(ch("j"), Code::KeyJ, cmd), vec![]),
+            (key_press(ch("k"), Code::KeyK, cmd), vec!["clear"]),
+            (
+                key_press(Key::Named(Named::Enter), Code::Enter, Modifiers::SHIFT),
+                vec!["\x1b\r"],
+            ),
+            (
+                key_press(Key::Named(Named::Enter), Code::Enter, Modifiers::empty()),
+                vec!["\r"],
+            ),
+            (
+                key_press(Key::Named(Named::ArrowLeft), Code::ArrowLeft, cmd),
+                vec!["\x01"],
+            ),
+            (
+                key_press(
+                    Key::Named(Named::ArrowRight),
+                    Code::ArrowRight,
+                    Modifiers::ALT,
+                ),
+                vec!["\x1bf"],
+            ),
+            (
+                key_press(Key::Named(Named::Backspace), Code::Backspace, cmd),
+                vec!["\x15"],
+            ),
+            // ⌥B types the layout's character until ⌥ is Meta.
+            (key_press(ch("∫"), Code::KeyB, Modifiers::ALT), vec!["∫"]),
+        ] {
+            assert_eq!(
+                sent(&ui, vec![event.clone()], "copied"),
+                expected,
+                "{event:?}"
+            );
+        }
+        // Turned on in Settings, it applies to the open shell at once.
+        let _ = ui.send(Message::Key(Shortcut::Settings)).await;
+        let _ = ui
+            .send(Message::Settings(
+                settings_view::Message::ToggleOptionAsMeta,
+            ))
+            .await;
+        let _ = ui.send(Message::Key(Shortcut::Settings)).await;
+        assert!(!ui.app.settings_open);
+        assert_eq!(
+            sent(
+                &ui,
+                vec![key_press(ch("∫"), Code::KeyB, Modifiers::ALT)],
+                ""
+            ),
+            vec!["\x1bb"]
+        );
+
+        // Right-click: the shell's menu (no selection, so no Copy).
+        let mut sim = ui.simulator();
+        sim.point_at(inside);
+        sim.simulate([iced::Event::Mouse(mouse::Event::ButtonPressed(
+            mouse::Button::Right,
+        ))]);
+        let menu: Vec<_> = sim
+            .into_messages()
+            .filter(|m| matches!(m, Message::Terminals(terminal::Message::Menu)))
+            .collect();
+        assert_eq!(menu.len(), 1);
+        let _ = ui.send(Message::Terminals(terminal::Message::Menu)).await;
+        assert!(ui.shows("Paste"));
+        assert!(ui.shows("Clear"));
+        assert!(!ui.shows("Copy"));
+
+        // Clear drops the scrollback.
+        let _ = ui
+            .send(Message::Terminal(BackendCall(
+                id,
+                BackendCommand::Write(b"seq 1 300\r".to_vec()),
+            )))
+            .await;
+        // Take the shell's events as the app does, so its reader never waits.
+        let subscription = ui.app.tabs[0]
+            .terminal
+            .subscriptions()
+            .next()
+            .expect("running");
+        let mut events = iced::advanced::subscription::into_recipes(subscription)
+            .pop()
+            .expect("terminal subscription")
+            .stream(iced::futures::stream::pending().boxed());
+        tokio::time::timeout(Duration::from_secs(15), async {
+            // Until `seq` has printed it all: no more events for a while.
+            let mut quiet = 0;
+            while quiet < 6 || ui.app.tabs[0].terminal.history_lines(id) == 0 {
+                match tokio::time::timeout(Duration::from_millis(50), events.next()).await {
+                    Ok(Some(event)) => {
+                        quiet = 0;
+                        let _ = ui.send(Message::Terminal(event)).await;
+                    }
+                    _ => quiet += 1,
+                }
+            }
+        })
+        .await
+        .expect("output past the screen");
+        let _ = ui.click("Clear").await;
+        assert!(ui.app.menu.is_none());
+        assert_eq!(ui.app.tabs[0].terminal.history_lines(id), 0);
     });
 }

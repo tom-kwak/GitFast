@@ -351,6 +351,24 @@ impl App {
             M::EditEditor => self.tool_dialog(Tool::Editor),
             M::EditCloneRoot => self.tool_dialog(Tool::CloneRoot),
             M::EditWorktreeRoot => self.tool_dialog(Tool::WorktreeRoot),
+            M::EditScrollback => self.tool_dialog(Tool::Scrollback),
+            M::ToggleOptionAsMeta => {
+                let on = !self.settings.terminal.option_as_meta;
+                self.settings.terminal.option_as_meta = on;
+                for tab in &mut self.tabs {
+                    tab.terminal.set_option_as_meta(on);
+                }
+                self.save_settings();
+                self.flash(
+                    NoteKind::Info,
+                    if on {
+                        "terminal: ⌥ is Meta (⌥B sends ESC b)"
+                    } else {
+                        "terminal: ⌥ types the layout's characters"
+                    },
+                );
+                Task::none()
+            }
             M::ToggleCopyIncluded => {
                 let on = !self.settings.worktrees.copy_included;
                 self.settings.worktrees.copy_included = on;
@@ -539,6 +557,14 @@ impl App {
                     .unwrap_or_default(),
                 "~/worktrees",
             ),
+            Tool::Scrollback => (
+                "Terminal scrollback",
+                "Lines of output each shell keeps to scroll back to. Open shells \
+                 change at once; fewer lines drop the oldest.",
+                "lines",
+                self.settings.terminal.scrollback_lines().to_string(),
+                "1000",
+            ),
         };
         let mut dialog = Dialog::confirm(title, vec![body.into()], "Save", Purpose::SetTool(tool))
             .field(label, typed.unwrap_or(value), placeholder);
@@ -584,6 +610,16 @@ impl App {
                     crate::widgets::format::tilde,
                 );
                 format!("default clone workspace: {root}")
+            }
+            Tool::Scrollback => {
+                let Some(lines) = scrollback_lines(value) else {
+                    return Task::none();
+                };
+                self.settings.terminal.scrollback = lines;
+                for tab in &mut self.tabs {
+                    tab.terminal.set_scrollback(lines);
+                }
+                format!("terminal scrollback: {lines} lines")
             }
             Tool::WorktreeRoot => {
                 wt.root = (!value.is_empty()).then(|| crate::widgets::format::expand_tilde(value));
@@ -1531,6 +1567,8 @@ pub enum Tool {
     Editor,
     CloneRoot,
     WorktreeRoot,
+    /// Lines of scrollback each shell keeps (`terminal.scrollback`).
+    Scrollback,
 }
 
 /// What a TOOLS value lacks, if anything.
@@ -1543,8 +1581,28 @@ pub(super) fn check_tool(tool: Tool, value: &str) -> Option<String> {
         {
             Some("enter an absolute path or a path starting with ~/".into())
         }
+        Tool::Scrollback if scrollback_lines(value).is_none() => {
+            let range = gf_config::SCROLLBACK_RANGE;
+            Some(format!(
+                "enter a number of lines from {} to {}",
+                range.start(),
+                range.end()
+            ))
+        }
         _ => None,
     }
+}
+
+/// A typed scrollback (`5000`, `5,000`), if it is a number in range.
+pub(super) fn scrollback_lines(value: &str) -> Option<usize> {
+    let digits: String = value
+        .chars()
+        .filter(|c| !matches!(c, ',' | '_' | ' '))
+        .collect();
+    digits
+        .parse()
+        .ok()
+        .filter(|n| gf_config::SCROLLBACK_RANGE.contains(n))
 }
 
 /// Presets for [`App::login_dialog`].
