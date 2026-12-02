@@ -547,6 +547,7 @@ impl App {
                 select
             }
             history::Output::ShowCommit(oid) => self.show_history_commit(oid),
+            history::Output::Jump(oid) => self.jump_to_commit(oid),
             history::Output::ToggleAllBranches => {
                 let Some(tab) = self.active_tab_mut() else {
                     return Task::none();
