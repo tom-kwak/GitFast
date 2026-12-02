@@ -113,6 +113,19 @@ impl<'a> Sim<'a> {
         );
     }
 
+    /// Feeds `events` with `clipboard` as the system clipboard.
+    pub fn simulate_with(
+        &mut self,
+        events: impl IntoIterator<Item = Event>,
+        clipboard: &mut dyn clipboard::Clipboard,
+    ) {
+        let events: Vec<Event> = events.into_iter().collect();
+        let cursor = self.cursor;
+        let ui = self.ui.as_mut().expect("laid out");
+        let renderer = self.renderer.as_mut().expect("a renderer");
+        let _ = ui.update(&events, cursor, renderer, clipboard, &mut self.messages);
+    }
+
     /// A hash of the window drawn as `Simulator::snapshot` draws it.
     pub fn frame(&mut self, theme: &iced::Theme) -> u64 {
         use iced_test::core::theme::Base;

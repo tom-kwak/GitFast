@@ -35,6 +35,9 @@ pub enum Command {
     SelectUpdate((f32, f32)),
     ProcessLink(LinkAction, Point),
     MouseReport(MouseButton, Modifiers, Point, bool),
+    /// Drops the scrollback, the selection and, outside full-screen
+    /// programs, the screen above the cursor's line (⌘K).
+    Clear,
     ProcessAlacrittyEvent(Event),
 }
 
@@ -133,12 +136,20 @@ impl From<TerminalSize> for WindowSize {
     }
 }
 
+fn scrollback_config(lines: usize) -> term::Config {
+    term::Config {
+        scrolling_history: lines,
+        ..term::Config::default()
+    }
+}
+
 pub struct Backend {
     term: Arc<FairMutex<Term<EventProxy>>>,
     size: TerminalSize,
     notifier: Notifier,
     last_content: RenderableContent,
     pub(crate) url_regex: RegexSearch,
+    watch: crate::foreground::Watch,
 }
 
 fn paste_bytes(text: String, mode: TermMode) -> Vec<u8> {
@@ -158,6 +169,7 @@ impl Backend {
         pty_event_proxy_sender: mpsc::Sender<Event>,
         settings: BackendSettings,
     ) -> Result<Self> {
+        let scrollback = settings.scrollback;
         let pty_config = tty::Options {
             shell: Some(tty::Shell::new(settings.program, settings.args)),
             working_directory: settings.working_directory,
@@ -165,9 +177,10 @@ impl Backend {
             ..tty::Options::default()
         };
 
-        let config = term::Config::default();
+        let config = scrollback_config(scrollback);
         let terminal_size = TerminalSize::default();
         let pty = tty::new(&pty_config, terminal_size.into(), id)?;
+        let watch = crate::foreground::Watch::new(&pty);
 
         let event_proxy = EventProxy(pty_event_proxy_sender);
 
@@ -196,7 +209,12 @@ impl Backend {
             notifier,
             last_content: initial_content,
             url_regex: RegexSearch::new(URL_REGEX).expect("invalid url regexp"),
+            watch,
         })
+    }
+
+    pub fn foreground(&self) -> crate::foreground::Foreground {
+        self.watch.foreground()
     }
 
     pub fn handle(&mut self, cmd: Command) -> Action {
@@ -253,6 +271,22 @@ impl Backend {
             },
             Command::MouseReport(button, modifiers, point, pressed) => {
                 self.process_mouse_report(*term.mode(), button, modifiers, point, pressed);
+            },
+            Command::Clear => {
+                term.selection = None;
+                term.scroll_display(Scroll::Bottom);
+                // As iTerm2's Clear Buffer: the cursor's line (the prompt)
+                // moves to the top and everything else goes. Nothing is
+                // sent to the shell, so a running program is not disturbed.
+                if !term.mode().contains(TermMode::ALT_SCREEN) {
+                    let screen = term.screen_lines() as i32;
+                    let grid = term.grid_mut();
+                    let line = grid.cursor.point.line.0.clamp(0, screen - 1);
+                    grid.scroll_up(&(Line(0)..Line(screen)), line as usize);
+                    grid.reset_region(Line(1)..);
+                    grid.cursor.point.line = Line(0);
+                }
+                term.grid_mut().clear_history();
             },
         };
 
@@ -522,6 +556,20 @@ impl Backend {
         self.last_content.selectable_range = selectable_range;
         self.last_content.terminal_mode = *terminal.mode();
         self.last_content.terminal_size = self.size;
+    }
+
+    /// gf patch: keeps `lines` of scrollback from now on; fewer drops the
+    /// oldest at once.
+    pub fn set_scrollback(&mut self, lines: usize) {
+        self.term.lock().set_options(scrollback_config(lines));
+    }
+
+    /// gf patch: the drawing copy holds the whole scrollback; a terminal
+    /// that is not shown gives it back until it is drawn again.
+    pub fn release_snapshot(&mut self) {
+        self.last_content.grid = Grid::new(1, 1, 0);
+        self.last_content.selectable_range = None;
+        self.last_content.hovered_hyperlink = None;
     }
 
     pub fn renderable_content(&self) -> &RenderableContent {

@@ -339,6 +339,18 @@ impl<'a> TerminalView<'a> {
 
                     // If no binding matched, only write printable text (when provided)
                     if binding_action == BindingAction::Ignore {
+                        // ⌘ (and the Windows key) chords are the app's:
+                        // never type their letter into the shell.
+                        if modifiers.logo() {
+                            return (None, false);
+                        }
+                        if self.term.option_as_meta {
+                            if let Some(bytes) =
+                                meta_bytes(key, *physical_key, *modifiers)
+                            {
+                                return (Some(Command::Write(bytes)), true);
+                            }
+                        }
                         if let Some(c) = text {
                             return (
                                 Some(Command::Write(c.as_bytes().to_vec())),
@@ -380,9 +392,38 @@ impl<'a> TerminalView<'a> {
                 }
                 (None, true)
             },
+            BindingAction::Clear => (Some(Command::Clear), true),
             _ => (None, false),
         }
     }
+}
+
+/// ⌥ as Meta: ESC and the key's own character (`⌥b` → `ESC b`), as
+/// readline and zle expect, instead of the character macOS types (`∫`).
+/// The key is read as on a Latin layout, so it works with any input
+/// method; Shift makes the letter upper case.
+fn meta_bytes(
+    key: &Key,
+    physical: iced_core::keyboard::key::Physical,
+    modifiers: Modifiers,
+) -> Option<Vec<u8>> {
+    if !modifiers.alt() || modifiers.control() || modifiers.logo() {
+        return None;
+    }
+    let Key::Character(typed) = key else {
+        return None;
+    };
+    let mut chars = typed.chars();
+    let c = match (chars.next(), chars.next()) {
+        (Some(c), None) if c.is_ascii_graphic() => c,
+        _ => key.to_latin(physical)?,
+    };
+    let c = if modifiers.shift() {
+        c.to_ascii_uppercase()
+    } else {
+        c
+    };
+    Some(vec![0x1b, c as u8])
 }
 
 /// The binding for a character key. The typed character is tried first,
@@ -907,6 +948,35 @@ mod tests {
         fn plain_typing_has_no_binding() {
             assert_eq!(action("ㅊ", Code::KeyC, Modifiers::empty()), BindingAction::Ignore);
             assert_eq!(action("c", Code::KeyC, Modifiers::empty()), BindingAction::Ignore);
+        }
+    }
+
+    mod meta_tests {
+        use super::*;
+        use iced_core::keyboard::key::{Code, Physical};
+
+        fn meta(typed: &str, code: Code, modifiers: Modifiers) -> Option<Vec<u8>> {
+            meta_bytes(&Key::Character(typed.into()), Physical::Code(code), modifiers)
+        }
+
+        #[test]
+        fn option_sends_escape_and_the_key() {
+            assert_eq!(meta("b", Code::KeyB, Modifiers::ALT), Some(b"\x1bb".to_vec()));
+            assert_eq!(
+                meta("b", Code::KeyB, Modifiers::ALT | Modifiers::SHIFT),
+                Some(b"\x1bB".to_vec())
+            );
+            // The layout's own ⌥ character or a Korean letter: by key.
+            assert_eq!(meta("∫", Code::KeyB, Modifiers::ALT), Some(b"\x1bb".to_vec()));
+            assert_eq!(meta("ㅠ", Code::KeyB, Modifiers::ALT), Some(b"\x1bb".to_vec()));
+            assert_eq!(meta(".", Code::Period, Modifiers::ALT), Some(b"\x1b.".to_vec()));
+        }
+
+        #[test]
+        fn only_option_alone_is_meta() {
+            assert_eq!(meta("b", Code::KeyB, Modifiers::empty()), None);
+            assert_eq!(meta("b", Code::KeyB, Modifiers::ALT | Modifiers::CTRL), None);
+            assert_eq!(meta("b", Code::KeyB, Modifiers::ALT | Modifiers::LOGO), None);
         }
     }
 
