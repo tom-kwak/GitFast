@@ -2483,9 +2483,12 @@ impl App {
                 widgets::panel_with_action(t, tab.terminal.title(), back, body),
             );
             layout = layout.push(divider).push(
+                // Always sent: while the shell has the keys, the window's
+                // own press (outside, sent first) gives them back, and this
+                // one must take them again.
                 container(widgets::press::on_press_first(
                     panel,
-                    (!self.terminal_focused).then_some(Message::TerminalFocus(true)),
+                    Some(Message::TerminalFocus(true)),
                 ))
                 .height(self.terminal_height(self.settings.appearance.terminal_height))
                 .padding(Padding::from([0, 4])),

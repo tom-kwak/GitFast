@@ -1197,8 +1197,14 @@ fn reselect(messages: &[String]) -> bool {
         "Blame(Select(",
         "CodeDialog(Pressed(",
         "Settings(Section(",
+        "TerminalFocus(true)",
     ];
-    let mut clicked = messages.iter().filter(|m| !layout_message(m));
+    // A press in the shell that has the keys: the window gives them back
+    // and the shell takes them again (a reselect of the shell).
+    let retaken = messages.iter().any(|m| m == "TerminalFocus(true)");
+    let mut clicked = messages
+        .iter()
+        .filter(|m| !layout_message(m) && !(retaken && m.as_str() == "TerminalFocus(false)"));
     match (clicked.next(), clicked.next()) {
         (Some(m), None) => picks.iter().any(|p| m.starts_with(p)),
         _ => false,
@@ -7579,10 +7585,19 @@ fn terminal_list_starts_shows_and_closes_shells() {
             "a line per shell"
         );
 
-        let _ = ui
-            .send(Message::Terminals(terminal::Message::Select(first)))
-            .await;
+        // A click on the other shell's line shows it and keeps the keys
+        // in the shell: no panel gets the accent border.
+        assert!(ui.app.terminal_has_focus());
+        let line = ui
+            .targets()
+            .into_iter()
+            .filter(|t| t.label.contains(&shell))
+            .min_by(|a, b| a.at.y.total_cmp(&b.at.y))
+            .expect("the first shell's line");
+        let _ = ui.click_at(&line, mouse::Button::Left).await;
         assert_eq!(ui.app.tabs[0].terminal.id(), Some(first));
+        assert!(ui.app.terminal_has_focus(), "the shell keeps the keys");
+        assert_eq!(ui.app.framed_pane(), None, "no panel is framed");
         let _ = ui
             .send(Message::Key(Shortcut::CycleTerminal { back: false }))
             .await;
