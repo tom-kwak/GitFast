@@ -114,6 +114,7 @@ impl<'a> Sim<'a> {
     }
 
     /// Feeds `events` with `clipboard` as the system clipboard.
+    #[cfg(target_os = "macos")]
     pub fn simulate_with(
         &mut self,
         events: impl IntoIterator<Item = Event>,

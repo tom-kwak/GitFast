@@ -7848,6 +7848,7 @@ fn the_worktree_menu_opens_and_reuses_the_selected_trees_terminal() {
 }
 
 /// A key press as the window delivers it.
+#[cfg(target_os = "macos")]
 fn key_press(
     key: keyboard::Key,
     code: keyboard::key::Code,
