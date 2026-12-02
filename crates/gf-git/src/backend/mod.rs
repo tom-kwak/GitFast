@@ -520,6 +520,15 @@ pub trait WorktreeOps {
     /// (or `origin/HEAD` itself), else `main` or `master`.
     fn default_base(&self) -> impl Future<Output = Result<Option<String>>> + Send;
 
+    /// Sorted paths whose content differs between the trees of `from` and
+    /// `to` (`git diff --name-only --no-renames`, so a moved file counts at
+    /// both paths): what a branch changed after it was at `from`.
+    fn changed_between(
+        &self,
+        from: &Oid,
+        to: &Oid,
+    ) -> impl Future<Output = Result<Vec<PathBuf>>> + Send;
+
     /// Whether `git pull` on `branch` in the tree at `path` rebases:
     /// `branch.<branch>.rebase`, else `pull.rebase`, read there; unset is
     /// a merge. `merges` and `interactive` rebase too.

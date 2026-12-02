@@ -350,6 +350,19 @@ fn committed_paths(
         .collect())
 }
 
+/// See `WorktreeOps::changed_between`.
+pub(super) fn changed_between(
+    repo: &gix::Repository,
+    from: &gf_core::model::Oid,
+    to: &gf_core::model::Oid,
+) -> Result<Vec<std::path::PathBuf>> {
+    let to = ObjectId::from_hex(to.as_str().as_bytes()).map_err(err)?;
+    let mut paths = committed_paths(repo, from, to)?;
+    paths.sort_unstable();
+    paths.dedup();
+    Ok(paths)
+}
+
 /// See `CliBackend::default_base`.
 /// See `WorktreeOps::pull_rebases`.
 pub(super) fn pull_rebases(path: &Path, branch: &str) -> Result<bool> {

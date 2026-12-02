@@ -1013,6 +1013,7 @@ async fn worktree_status_matches_the_git_cli() {
     let s = at("squashed").await;
     assert!(s.squashed && s.merged() && s.ahead_of_base == 1, "{s:?}");
     assert_eq!(s.touched, Some(paths(&["dirty.txt"])));
+    assert_eq!(s.uncommitted, paths(&["dirty.txt"]));
     in_dir("squashed", &["rm", "s.txt"]);
     worktree_statuses_match(&repo, &[dir("squashed")], "edited after squash").await;
     assert_eq!(
@@ -1034,6 +1035,11 @@ async fn worktree_status_matches_the_git_cli() {
             "new/deep/x.txt",
             "new/y.txt"
         ]))
+    );
+    assert_eq!(
+        Some(main.uncommitted),
+        main.touched,
+        "nothing committed ahead"
     );
     let topic_status = repo
         .worktree_status(&dir("topic"), Some("main"))
@@ -1088,6 +1094,48 @@ async fn worktree_recognizes_squash_with_independent_edits_to_the_same_file() {
         "{squashed:?}"
     );
     assert_eq!(squashed.touched, Some(Vec::new()));
+}
+
+#[tokio::test]
+async fn changed_between_lists_both_sides_of_moves_deletes_and_nested_paths() {
+    let work = TestRepo::new();
+    work.write("keep.txt", "k\n");
+    work.write("old.txt", "moved content\n");
+    work.write("gone.txt", "g\n");
+    work.write("d/edit.txt", "1\n");
+    let from = work.commit_all("start");
+    work.git(&["mv", "old.txt", "new.txt"]);
+    work.git(&["rm", "-q", "gone.txt"]);
+    work.write("d/edit.txt", "2\n");
+    work.write("d/e/한글.txt", "new\n");
+    let to = work.commit_all("changes");
+    let repo = open(&work).await;
+    let (from, to): (Oid, Oid) = (from.parse().unwrap(), to.parse().unwrap());
+    let (from, to) = (&from, &to);
+    served(&repo, "changed_between", |b| async move {
+        call!(b, WorktreeOps::changed_between(from, to))
+    })
+    .await;
+    served(&repo, "changed_between, back", |b| async move {
+        call!(b, WorktreeOps::changed_between(to, from))
+    })
+    .await;
+    served(&repo, "changed_between, same", |b| async move {
+        call!(b, WorktreeOps::changed_between(to, to))
+    })
+    .await;
+    let found = repo.changed_between(from, to).await.unwrap();
+    let want: Vec<std::path::PathBuf> = [
+        "d/e/한글.txt",
+        "d/edit.txt",
+        "gone.txt",
+        "new.txt",
+        "old.txt",
+    ]
+    .iter()
+    .map(std::path::PathBuf::from)
+    .collect();
+    assert_eq!(found, want);
 }
 
 #[tokio::test]
