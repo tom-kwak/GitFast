@@ -1,6 +1,8 @@
 //! The terminal cards of the active tab: another shell, showing one, and
 //! closing one (asking first while a program runs in it).
 
+use std::time::Duration;
+
 use iced::Task;
 
 use super::dialogs::{Confirm, Purpose};
@@ -8,6 +10,10 @@ use super::{App, Message};
 use crate::features::command_log::NoteKind;
 use crate::features::context_menu::{Entry, Menu};
 use crate::features::terminal::{self, Job};
+
+/// How long a shell's program sees a line less before its size comes back
+/// (Redraw): long enough for it to take the first change.
+const REDRAW_PAUSE: Duration = Duration::from_millis(100);
 
 impl App {
     pub(super) fn on_terminal_card(&mut self, m: terminal::Message) -> Task<Message> {
@@ -55,6 +61,19 @@ impl App {
             terminal::Message::Clear(id) => {
                 tab.terminal.update(id, iced_term::BackendCommand::Clear);
                 tab.terminal.focus()
+            }
+            terminal::Message::Redraw(id) => {
+                tab.terminal
+                    .update(id, iced_term::BackendCommand::RedrawStart);
+                // The program must see the shorter screen before its own
+                // size comes back, or it sees no change and keeps its screen.
+                let end = Task::perform(tokio::time::sleep(REDRAW_PAUSE), move |()| {
+                    Message::Terminal(iced_term::Event::BackendCall(
+                        id,
+                        iced_term::BackendCommand::RedrawEnd,
+                    ))
+                });
+                Task::batch([end, tab.terminal.focus()])
             }
             terminal::Message::Close(id) => {
                 let Some(session) = tab.terminal.session(id) else {
@@ -118,6 +137,12 @@ fn terminal_menu(id: u64, copy: bool) -> Menu<Message> {
         "⌘K · the scrollback and the screen",
         m(terminal::Message::Clear(id)),
     ));
+    entries.push(Entry::item(
+        'r',
+        "Redraw",
+        "the program repaints its screen at this size",
+        m(terminal::Message::Redraw(id)),
+    ));
     Menu {
         title: "Terminal".to_owned(),
         entries,
@@ -141,7 +166,13 @@ mod tests {
 
     #[test]
     fn the_shell_menu_offers_copy_only_with_a_selection() {
-        assert_eq!(labels(&terminal_menu(1, true)), ["Copy", "Paste", "Clear"]);
-        assert_eq!(labels(&terminal_menu(1, false)), ["Paste", "Clear"]);
+        assert_eq!(
+            labels(&terminal_menu(1, true)),
+            ["Copy", "Paste", "Clear", "Redraw"]
+        );
+        assert_eq!(
+            labels(&terminal_menu(1, false)),
+            ["Paste", "Clear", "Redraw"]
+        );
     }
 }

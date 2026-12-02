@@ -97,7 +97,12 @@ impl<'a> TerminalView<'a> {
         shell: &mut iced_graphics::core::Shell<'_, Event>,
     ) {
         let layout_size = layout.bounds().size();
-        if state.size != layout_size {
+        // gf patch: the widget state can outlive its terminal (iced keeps
+        // it when another tab's or another shell's terminal takes this
+        // place), so the terminal's own fitted size is checked too.
+        // Otherwise a shell shown after the panel was resized elsewhere
+        // keeps its old grid, and its last lines spill under the panel.
+        if state.size != layout_size || self.term.layout_size() != Some(layout_size) {
             state.size = layout_size;
             let cmd = Command::Resize(
                 Some(layout_size),

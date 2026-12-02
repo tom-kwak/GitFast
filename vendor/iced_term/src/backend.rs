@@ -38,6 +38,13 @@ pub enum Command {
     /// Drops the scrollback, the selection and, outside full-screen
     /// programs, the screen above the cursor's line (⌘K).
     Clear,
+    /// gf patch: tells the program in the terminal that the screen is a
+    /// line shorter, without touching the grid. With [`Command::RedrawEnd`]
+    /// a moment later it makes a program redraw its whole screen at the
+    /// same size, as dragging the panel's height would.
+    RedrawStart,
+    /// gf patch: tells the program the terminal's real size again.
+    RedrawEnd,
     ProcessAlacrittyEvent(Event),
 }
 
@@ -315,6 +322,19 @@ impl Backend {
                     grid.cursor.point.line = Line(0);
                 }
                 term.grid_mut().clear_history();
+            },
+            // A program redraws only when the size really changes (Node
+            // ignores a SIGWINCH at the same size), so the PTY gets a line
+            // less and then its own size again; the grid keeps its size.
+            Command::RedrawStart => {
+                if self.size.num_lines > 1 {
+                    let mut size: WindowSize = self.size.into();
+                    size.num_lines -= 1;
+                    self.notifier.on_resize(size);
+                }
+            },
+            Command::RedrawEnd => {
+                self.notifier.on_resize(self.size.into());
             },
         };
 
@@ -729,6 +749,44 @@ mod tests {
     }
 
     use super::*;
+
+    /// Waits up to 5 s for the screen to show `text`.
+    #[cfg(unix)]
+    fn wait_for(backend: &Backend, text: &str) -> bool {
+        let until = std::time::Instant::now() + std::time::Duration::from_secs(5);
+        while std::time::Instant::now() < until {
+            if backend.screen_text().contains(text) {
+                return true;
+            }
+            std::thread::sleep(std::time::Duration::from_millis(20));
+        }
+        false
+    }
+
+    #[cfg(unix)]
+    #[test]
+    fn redraw_tells_the_program_a_line_less_then_its_size_and_keeps_the_grid() {
+        let (tx, _rx) = mpsc::channel(1000);
+        let settings = BackendSettings {
+            program: "/bin/sh".into(),
+            args: vec![
+                "-c".into(),
+                "trap 'echo size $(stty size)' WINCH; echo ready; while :; do sleep 0.05; done"
+                    .into(),
+            ],
+            ..BackendSettings::default()
+        };
+        let mut backend = Backend::new(1, tx, settings, Size::new(1.0, 1.0)).expect("a shell");
+        assert!(wait_for(&backend, "ready"), "{}", backend.screen_text());
+
+        let _ = backend.handle(Command::RedrawStart);
+        assert!(wait_for(&backend, "size 49 80"), "{}", backend.screen_text());
+        let _ = backend.handle(Command::RedrawEnd);
+        assert!(wait_for(&backend, "size 50 80"), "{}", backend.screen_text());
+        backend.sync();
+        let size = backend.renderable_content().terminal_size;
+        assert_eq!((size.columns(), size.screen_lines()), (80, 50));
+    }
 
     #[cfg(unix)]
     #[test]

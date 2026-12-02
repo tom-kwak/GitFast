@@ -1198,14 +1198,18 @@ fn reselect(messages: &[String]) -> bool {
         "CodeDialog(Pressed(",
         "Settings(Section(",
     ];
-    // A shown terminal takes its size on layout: not what the click did.
-    let mut clicked = messages
-        .iter()
-        .filter(|m| !(m.starts_with("Terminal(BackendCall(") && m.contains(", Resize(")));
+    let mut clicked = messages.iter().filter(|m| !layout_message(m));
     match (clicked.next(), clicked.next()) {
         (Some(m), None) => picks.iter().any(|p| m.starts_with(p)),
         _ => false,
     }
+}
+
+/// A shown terminal takes its size on layout (again on each event here, as
+/// the frames drawn to compare clicks drop what it sends): not what the
+/// click did.
+fn layout_message(message: &str) -> bool {
+    message.starts_with("Terminal(BackendCall(") && message.contains(", Resize(")
 }
 
 /// One click that did nothing.
@@ -1281,10 +1285,15 @@ where
                 (mouse::Button::Right, "right-click"),
             ] {
                 let messages = base.press(target.at, button);
-                if messages.is_empty() {
+                let k: Vec<String> = messages
+                    .iter()
+                    .map(short)
+                    .filter(|m| !layout_message(m))
+                    .map(|m| kind(&m))
+                    .collect();
+                if k.is_empty() {
                     continue;
                 }
-                let k: Vec<String> = messages.iter().map(|m| kind(&short(m))).collect();
                 let key = (k.join(" "), button_name);
                 let n = by_kind.entry(key.clone()).or_default();
                 *n += 1;
@@ -7275,6 +7284,78 @@ async fn settings_say_when_git_is_missing() {
 
 /// Left inside the shell (the list of shells is on its right).
 const SHELL_X: f32 = 40.0;
+
+/// Moves the pointer over the shown shell and runs what that sends (the
+/// shell takes its widget's size on an event).
+async fn hover_shell(ui: &mut Ui) {
+    let header = ui
+        .targets()
+        .into_iter()
+        .find(|t| {
+            t.label
+                .contains(&format!("Command Log {}", crate::platform::keys::TERMINAL))
+        })
+        .expect("terminal header");
+    let inside = Point::new(SHELL_X, header.at.y + 46.0);
+    let messages: Vec<Message> = {
+        let mut sim = ui.simulator();
+        sim.point_at(inside);
+        sim.simulate([iced::Event::Mouse(mouse::Event::CursorMoved {
+            position: inside,
+        })]);
+        let _ = sim.frame(&ui.app.theme());
+        sim.into_messages().collect()
+    };
+    for m in messages {
+        let _ = ui.send(m).await;
+    }
+}
+
+#[test]
+fn a_shell_takes_the_height_set_in_another_tab_when_shown() {
+    let runtime = tokio::runtime::Runtime::new().expect("runtime");
+    let _entered = runtime.enter();
+    pollster::block_on(async {
+        let mut ui = Ui::open().await;
+        // Frames drawn to compare clicks would take the shell's size and
+        // drop what it sends; here only the hovers lay it out.
+        ui.measure = false;
+        let _ = ui
+            .click(&format!("Terminal {}", crate::platform::keys::TERMINAL))
+            .await;
+        hover_shell(&mut ui).await;
+        let first = ui.app.tabs[0]
+            .terminal
+            .layout_size()
+            .expect("first laid out");
+
+        let other = Fixture::new();
+        let path = other.repo.path().to_owned();
+        ui.others.push(other);
+        let _ = ui.send(Message::Open(path)).await;
+        let _ = ui
+            .click(&format!("Terminal {}", crate::platform::keys::TERMINAL))
+            .await;
+        hover_shell(&mut ui).await;
+        let _ = ui.send(Message::ResizeTerminalStart).await;
+        let _ = ui.send(Message::ResizeTerminal(40.0)).await;
+        let _ = ui.send(Message::ResizeTerminalDone).await;
+        hover_shell(&mut ui).await;
+        let second = ui.app.tabs[1]
+            .terminal
+            .layout_size()
+            .expect("second laid out");
+        assert!(second.height < first.height, "{second:?} {first:?}");
+
+        let _ = ui.send(Message::Tabs(tabs::Message::Select(0))).await;
+        hover_shell(&mut ui).await;
+        let shown = ui.app.tabs[0]
+            .terminal
+            .layout_size()
+            .expect("first laid out");
+        assert_eq!(shown, second, "the first tab's shell kept {first:?}");
+    });
+}
 
 #[test]
 fn terminals_keep_their_shell_and_worktree_when_switching_panels_and_tabs() {
