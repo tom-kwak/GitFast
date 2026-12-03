@@ -91,6 +91,9 @@ const GAP: f32 = 4.0;
 /// Space between a card's columns (mark, text, badges).
 const SPACING: f32 = 4.0;
 
+/// Columns before a tree's name for the `⎇` of a branch.
+const BRANCH_MARK_COLS: usize = 2;
+
 /// Heights of a card's lines: the name at the base size, the three detail
 /// lines at the small size. Fixed, so badges never move the text.
 fn line_heights(t: &Tokens) -> (f32, f32) {
@@ -895,7 +898,7 @@ impl State {
     ) -> Element<'a, Message> {
         let selected = self.selected.as_ref() == Some(&c.tree.path);
         let (big, small) = line_heights(t);
-        let badge = |s: String, color| colored(t, s, color).size(t.small());
+        let badge = |s: String, color| widgets::status_tag(t, s, None, color);
         let base = c
             .status
             .as_ref()
@@ -921,20 +924,28 @@ impl State {
                 Phase::Merged => (p.word(), t.success()),
                 Phase::Removing | Phase::Ready | Phase::Behind | Phase::Clean => (p.word(), t.dim),
             };
-            let mut text = word.to_owned();
-            if p == Phase::Editing
-                && let Some(ago) = c.activity_age(now)
-            {
-                text = format!("{word} {}", format::age(ago));
-            }
-            let n_cols = columns(&text);
+            // How long ago the tree was last edited goes beside the word,
+            // not into it: it changes as time passes, the word does not.
+            let ago = (p == Phase::Editing)
+                .then(|| c.activity_age(now).map(format::age))
+                .flatten();
+            let n_cols = columns(word) + ago.as_deref().map_or(0, |a| 1 + columns(a));
             tags.push((
-                widgets::tip(t, badge(text, color), p.tip(base.unwrap_or("the base"))),
+                widgets::tip(
+                    t,
+                    widgets::status_tag(t, word.to_owned(), ago, color),
+                    p.tip(base.unwrap_or("the base")),
+                ),
                 n_cols,
             ));
         }
         let used: usize = tags.iter().map(|(_, n)| n + 1).sum();
-        let name_cols = scale_columns(cols.saturating_sub(used + 1), t.small() / t.font_size);
+        let on_branch = c.tree.branch.is_some();
+        let mark_cols = if on_branch { BRANCH_MARK_COLS } else { 0 };
+        let name_cols = scale_columns(
+            cols.saturating_sub(used + 1 + mark_cols),
+            t.small() / t.font_size,
+        );
         let name_color = if c.removing { t.dim } else { t.branch() };
         // The tree on the base heads the others: no title, nothing to hang
         // from.
@@ -966,13 +977,19 @@ impl State {
         } else {
             format!("{name}\n{where_tip}")
         };
+        // `⎇` before a branch's name, like the status line. A detached
+        // tree has no branch to mark: its commit starts where the mark would.
+        let branch_mark = container(colored(t, "⎇", t.dim).wrapping(Wrapping::None))
+            .width(Length::Fixed(t.cols(mark_cols)));
         let first = line(
             t,
             big,
             mark,
             widgets::tip(
                 t,
-                colored(t, shown, name_color).wrapping(Wrapping::None),
+                Row::new()
+                    .extend(on_branch.then(|| branch_mark.into()))
+                    .push(colored(t, shown, name_color).wrapping(Wrapping::None)),
                 name_tip,
             ),
             tags.into_iter().map(|(e, _)| e).collect(),
@@ -1538,12 +1555,7 @@ impl Feature for State {
         ));
         let title = "WORKTREES".to_owned();
         if cx.snapshot.is_none() {
-            return widgets::panel_with_action(
-                t,
-                title,
-                actions,
-                widgets::empty_hint(t, "loading…"),
-            );
+            return widgets::side_panel(t, title, actions, widgets::empty_hint(t, "loading…"));
         }
         let alone = self.cards.len() <= 1;
         let list = responsive(move |size| {
@@ -1569,7 +1581,7 @@ impl Feature for State {
                 Message::Scrolled,
             )
         });
-        widgets::panel_with_action(t, title, actions, list)
+        widgets::side_panel(t, title, actions, list)
     }
 }
 

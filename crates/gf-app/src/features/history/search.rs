@@ -164,8 +164,8 @@ impl State {
         } = props;
         let mode_button = |candidate, label| {
             let color = t.accent();
-            button(colored(t, format!("[ {label} ]"), color))
-                .padding(Padding::from([1, 2]))
+            button(widgets::button_label(t, label, None, color))
+                .padding(t.look.button_padding)
                 .style(style::text_button(t, color))
                 .on_press_maybe((mode != candidate).then_some(Message::Mode(candidate)))
         };
@@ -207,7 +207,8 @@ impl State {
             .on_input(Message::QueryChanged)
             .size(t.font_size)
             .padding(4)
-            .style(style::field_input(t)),
+            .style(style::field_input(t))
+            .font(crate::widgets::input_font(t)),
         ]
         .spacing(6)
         .align_y(iced::Alignment::Center);
@@ -298,7 +299,7 @@ pub struct View<'a> {
 }
 
 pub fn row_height(t: &Tokens) -> f32 {
-    (t.font_size * 1.8).round()
+    t.row(1.8)
 }
 
 #[cfg(test)]

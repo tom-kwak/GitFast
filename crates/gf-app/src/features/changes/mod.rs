@@ -294,7 +294,7 @@ fn conflict_label(kind: ConflictKind) -> &'static str {
 }
 
 fn row_height(t: &Tokens) -> f32 {
-    (t.font_size * 1.8).round()
+    t.row(1.8)
 }
 
 /// Scrollable id of the list.

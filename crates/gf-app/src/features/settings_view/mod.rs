@@ -326,7 +326,7 @@ pub fn view<'a>(t: &'a Tokens, p: Props<'a>) -> Element<'a, Message> {
     .padding(Padding::from([12, 16]))
     .width(Length::Fill)
     .max_width(t.cols(104))
-    .style(style::accent_panel(t, t.accent()))
+    .style(style::floating_panel(t, t.accent()))
     .into()
 }
 
@@ -467,7 +467,7 @@ fn provider_tag<'a>(
     let provider = crate::hosting::PROVIDERS.for_host(services, host);
     let tag = button(colored(t, provider.name(), t.accent()))
         .padding(0)
-        .style(style::text_button(t, t.accent()))
+        .style(style::glyph_button(t, t.accent()))
         .on_press(Message::PickService(host.to_owned()));
     container(widgets::tip(t, tag, "which service is it?".into()))
         .width(t.cols(10))
@@ -743,8 +743,9 @@ fn appearance<'a>(t: &'a Tokens, settings: &'a Settings) -> Element<'a, Message>
 }
 
 fn theme_row<'a>(t: &'a Tokens, name: &'static str, selected: bool) -> Element<'a, Message> {
-    // `system` shows both themes it switches between.
-    let colors = if name == theme::SYSTEM {
+    // A system follower shows both themes it switches between.
+    let follows = theme::follows_system(name);
+    let colors = if follows {
         let (dark, light) = (theme::resolve(name, true), theme::resolve(name, false));
         let (dark, light) = (theme::preset(dark), theme::preset(light));
         [dark.bg, dark.accent(), light.bg, light.accent()]
@@ -752,7 +753,16 @@ fn theme_row<'a>(t: &'a Tokens, name: &'static str, selected: bool) -> Element<'
         let preview = theme::preset(name);
         [preview.bg, preview.fg, preview.accent(), preview.added()]
     };
-    let note = (name == theme::SYSTEM).then(|| dim(t, "gf-dark or gf-light, as the system is"));
+    let note = follows.then(|| {
+        dim(
+            t,
+            format!(
+                "{} or {}, as the system is",
+                theme::resolve(name, true),
+                theme::resolve(name, false)
+            ),
+        )
+    });
     let swatches = colors
         .into_iter()
         .fold(Row::new().spacing(2), |swatches, color| {

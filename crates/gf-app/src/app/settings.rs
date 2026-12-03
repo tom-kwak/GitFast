@@ -1219,7 +1219,7 @@ impl App {
     pub(super) fn set_theme(&mut self, name: &str) {
         self.settings.appearance.theme = name.to_owned();
         self.retheme();
-        let note = if name == theme::SYSTEM {
+        let note = if theme::follows_system(name) {
             format!("theme: {name} ({} now)", self.tokens.name)
         } else {
             format!("theme: {name}")
@@ -1233,7 +1233,7 @@ impl App {
         let dark = mode != iced::theme::Mode::Light;
         if dark != self.system_dark {
             self.system_dark = dark;
-            if self.settings.appearance.theme == theme::SYSTEM {
+            if theme::follows_system(&self.settings.appearance.theme) {
                 self.retheme();
             }
         }

@@ -166,7 +166,7 @@ fn glyph<'a>(
         t,
         iced::widget::button(widgets::colored(t, glyph, color))
             .padding([0, 1])
-            .style(style::text_button(t, color))
+            .style(style::glyph_button(t, color))
             .on_press_maybe(message),
         hint,
     )

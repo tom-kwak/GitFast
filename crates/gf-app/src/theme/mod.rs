@@ -1,16 +1,19 @@
-//! Terminal-style design tokens (PLAN.md §4-1).
+//! Design tokens (PLAN.md §4-1).
 //!
 //! Every color and size used by the UI comes from [`Tokens`]; widgets never
-//! hard-code colors. A theme is a terminal color scheme: background,
-//! foreground and the 8 ANSI colors, plus a few derived surface colors.
+//! hard-code colors. A theme is a color scheme (background, foreground and
+//! the 8 ANSI colors, plus a few derived surface colors) and a [`Look`]
+//! that shapes the widgets (terminal or modern).
 
+mod look;
 mod presets;
 pub mod style;
 
 use iced::Color;
 use iced::theme::Palette;
 
-pub use presets::{CHOICES, SYSTEM, preset, resolve};
+pub use look::{Look, title_case};
+pub use presets::{CHOICES, follows_system, preset, resolve};
 
 /// The 8 standard ANSI colors.
 #[derive(Debug, Clone, Copy, PartialEq)]
@@ -47,6 +50,8 @@ pub struct Tokens {
     pub ansi: Ansi,
     /// Base monospace font size.
     pub font_size: f32,
+    /// How widgets are shaped.
+    pub look: Look,
 }
 
 impl Tokens {
@@ -142,6 +147,30 @@ impl Tokens {
         #[allow(clippy::cast_precision_loss)]
         let n = n as f32;
         n * self.char_width()
+    }
+
+    /// Height of a list row that is `factor` × the font size in the
+    /// terminal look; the look's `row_scale` makes it roomier.
+    pub fn row(&self, factor: f32) -> f32 {
+        (self.font_size * factor * self.look.row_scale).round()
+    }
+
+    /// How many letters of text fit where `cols` monospace columns do, in
+    /// the look's text font ([`Look::text_width`]): for cutting text with
+    /// `…` to a column measured in monospace columns.
+    pub fn text_cols(&self, cols: usize) -> usize {
+        #[allow(
+            clippy::cast_precision_loss,
+            clippy::cast_possible_truncation,
+            clippy::cast_sign_loss
+        )]
+        let fits = (cols as f32 / self.look.text_width).floor() as usize;
+        fits
+    }
+
+    /// A section title as the look writes it ([`title_case`]).
+    pub fn title(&self, title: &str) -> String {
+        title_case(&self.look, title)
     }
 
     /// Font size for secondary text.

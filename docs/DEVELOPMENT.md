@@ -39,6 +39,7 @@ cargo test --workspace
   위젯 상태를 유지합니다(실제 앱처럼 글자 shaping을 한 번만 합니다). `press`(클릭 미리보기)는 위젯
   상태를 따로 둬서 다음 실제 클릭이 더블클릭으로 잡히지 않게 합니다. 준비 단계가 있는 스윕은
   `Ui::open_prepared`로 준비된 저장소를 한 번만 만들고 이후에는 복사해 씁니다.
+- 화면을 디스플레이 없이 보려면 `GF_SHOT_DIR=<폴더> cargo test -p gf-app -- --ignored shots_`를 씁니다. 모양별 테마(gf-dark, modern-dark, modern-light)로 히스토리·커밋 선택·작업 트리·설정 화면을 2× RGBA(`<이름>-<가로>x<세로>.rgba`)로 저장합니다(`Ui::shoot`). PNG로 바꿔 보면 배치와 색을 확인할 수 있습니다. `GF_SHOT_REPO=<저장소>`를 주면 그 저장소의 히스토리(복잡한 그래프)도 찍습니다. `shots_of_worktrees`는 워크트리 패널을 케이스별(메인만, 작업 중·detached·잠김·폴더 삭제, 선택, 연결된 워크트리 탭)로 찍습니다.
 - UI는 테스트로 확인할 수 없는 부분(배치, 색, 실제 키 입력)이 있습니다. 앱을 띄워 확인하지 않았다면 결과 보고에 **"화면 미확인"**을 명시합니다.
 - 커밋은 사용자가 요청할 때만 합니다.
 
@@ -102,7 +103,7 @@ src/
 │  └─ regression_tests.rs, keyboard_tests.rs   실제 App으로 돌리는 회귀 테스트
 ├─ features/<name>/mod.rs   피처 하나 = 폴더 하나
 ├─ widgets/          재사용 위젯(virtual_list, pointer, reorder(끌어서 순서 바꾸기), drag(끌기 시작만 알리는 행 래퍼), graph_canvas, format …)
-├─ theme/            색·폰트 토큰(Tokens), 스타일 함수(style.rs), 프리셋
+├─ theme/            색·폰트 토큰(Tokens), 모양(look.rs), 스타일 함수(style.rs), 프리셋(presets/: 모양별 색 구성)
 └─ highlight/        syntect 구문 강조
 ```
 
@@ -195,10 +196,15 @@ mod tests { /* update/nav 단위 테스트 */ }
 
 ## 4. UI 규칙 (위반 시 리뷰 반려)
 
-1. **터미널 스타일**
-   - 고정폭 폰트만 씁니다. 둥근 모서리, 그림자, 그라디언트는 쓰지 않습니다.
-   - 텍스트형 버튼을 씁니다: `widgets::text_button`, `icon_button`, `danger_button`.
-   - 패널은 `widgets::panel` / `accent_panel` / `panel_with_action`으로 만듭니다.
+1. **모양은 Look이 정합니다** (PLAN.md §4-1)
+   - 테마는 색 구성과 모양(`theme::Look`)의 조합입니다. 기본은 터미널 모양(`Look::TERMINAL`: 고정폭 폰트, 직각, 그림자 없음, `[ OK ]` 버튼)이고, modern 테마는 `Look::MODERN`(둥근 모서리, 옅게 채운 버튼, 알약 배지, 컨트롤에 시스템 UI 폰트)을 씁니다.
+   - 피처 코드는 글꼴·모서리·그림자·괄호를 직접 정하지 않습니다.
+     - 글자는 `widgets::mono` / `dim` / `colored`로 씁니다. modern에서는 UI 폰트로 그려집니다. 코드·해시처럼 고정폭이어야 하는 글자만 `widgets::code`를 씁니다. 입력창은 `.font(widgets::input_font(t))`를 붙입니다(명령줄과 충돌 편집기는 제외).
+     - 패널·섹션 제목은 대문자로 넘기면 `t.title()`이 모양에 맞게 바꿉니다(`widgets::panel*`은 자동). 목록 행 높이는 `t.row(배율)`로 정해 modern에서 넉넉해지게 합니다.
+     - 버튼은 `widgets::text_button` / `danger_button` / `icon_button`, 툴바·탭 바·상태줄 버튼은 `widgets::toolbar_button`, 라벨만 필요하면 `widgets::button_label`, ref 배지는 `widgets::badge`, 이름 옆 짧은 상태 표시(`EDITING now`, `locked`)는 `widgets::status_tag`(경과 시간은 알약 밖에 따로 넘김), 사이드바 패널은 `widgets::side_panel`을 씁니다.
+   - 떠 있는 상자는 `style::modal`(다이얼로그·피커) / `floating_panel`(설정 창), 배너는 `style::banner`, 포커스 테두리는 `style::focus_ring`으로 그립니다. 테두리를 직접 만들 때는 `style::box_border` / `control_border`를 씁니다. `Border { radius: 0.0, .. }`를 직접 쓰지 않습니다.
+   - 패널은 `widgets::panel` / `accent_panel` / `panel_with_action`으로 만듭니다. 터미널 모양에서는 직각 상자, modern에서는 둥근 카드입니다.
+   - 새 테마는 `theme/presets/<look>.rs`에 함수를 쓰고 `presets/mod.rs`의 `PRESETS`와 `CHOICES`에 한 줄씩 넣습니다. 시스템 모드를 따르는 이름은 `FOLLOW_SYSTEM`에 넣습니다. 새 모양은 `theme/look.rs`에 `Look` 상수를 추가합니다.
 2. **색은 토큰만** 씁니다. 색 상수를 직접 쓰지 않습니다.
    - 의미 색: `t.added()`, `t.removed()`, `t.warning()`, `t.error()`, `t.accent()`, `t.branch()`, `t.tag()`, `t.head()`, `t.dim`
    - 파일 상태 글자 색은 반드시 `widgets::change_color(t, code)`로 정합니다. 워킹트리와 히스토리가 같은 색이어야 합니다.

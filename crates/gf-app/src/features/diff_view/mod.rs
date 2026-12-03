@@ -1467,7 +1467,7 @@ impl State {
                 t,
                 button(mono(t, "[␣]"))
                     .padding(Padding::from([1, 2]))
-                    .style(style::text_button(t, whitespace_color))
+                    .style(style::glyph_button(t, whitespace_color))
                     .on_press(Message::ToggleWhitespace),
                 if self.ignore_whitespace {
                     "Show whitespace changes".into()

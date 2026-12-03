@@ -65,6 +65,19 @@ pub fn mono_font() -> iced::Font {
     iced::Font::MONOSPACE
 }
 
+/// The system's UI font, for controls in the modern look
+/// ([`crate::theme::Look::ui_font`]): San Francisco on macOS, Segoe UI on
+/// Windows, the default sans-serif elsewhere.
+pub fn ui_font() -> iced::Font {
+    if cfg!(target_os = "macos") {
+        iced::Font::with_name("System Font")
+    } else if cfg!(windows) {
+        iced::Font::with_name("Segoe UI")
+    } else {
+        iced::Font::DEFAULT
+    }
+}
+
 pub const INITIAL_WINDOW_HEIGHT: f32 = 820.0;
 pub const INITIAL_WINDOW_WIDTH: f32 = 1280.0;
 

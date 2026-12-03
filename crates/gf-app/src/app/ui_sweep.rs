@@ -921,6 +921,14 @@ impl Ui {
         self.simulator().frame(&self.app.theme())
     }
 
+    /// Saves the window as drawn to `<dir>/<name>-<w>x<h>.rgba` (raw RGBA
+    /// at 2×), for looking at a screen without a display.
+    pub fn shoot(&self, dir: &std::path::Path, name: &str) {
+        let (size, rgba) = self.simulator().pixels(&self.app.theme());
+        let path = dir.join(format!("{name}-{}x{}.rgba", size.width, size.height));
+        std::fs::write(&path, rgba).expect("write the shot");
+    }
+
     /// Everything the app holds, as text (the pointer is left out: every
     /// click moves it).
     fn state(&self) -> String {
@@ -5077,8 +5085,11 @@ async fn settings_keys_change_the_theme_without_navigating_the_repository() {
         ui.app.settings_page.section,
         settings_view::Section::Appearance
     );
-    // From gf-dark, ← is `system` (dark until the system says light),
-    // then the last preset.
+    // From gf-dark, ← is `modern` and then `system` (both dark until the
+    // system says light), then the last preset.
+    let _ = ui.send(key(Key::Left)).await;
+    assert_eq!(ui.app.settings.appearance.theme, "modern");
+    assert_eq!(ui.app.tokens.name, "modern-dark");
     let _ = ui.send(key(Key::Left)).await;
     assert_eq!(ui.app.settings.appearance.theme, "system");
     let _ = ui.send(key(Key::Left)).await;
@@ -8333,4 +8344,144 @@ fn target(ui: &Ui, label: &str) -> Target {
         .into_iter()
         .find(|t| t.label == *label)
         .unwrap_or_else(|| panic!("no {label:?} beside the flash"))
+}
+
+/// Draws the main screens in every theme with a look of its own, without a
+/// display: `GF_SHOT_DIR=<dir> cargo test -p gf-app -- --ignored shots_`.
+/// With `GF_SHOT_REPO=<repository>` it also draws that repository's history
+/// (a busy graph).
+/// Each screen lands as raw RGBA (see [`Ui::shoot`]).
+#[tokio::test]
+#[ignore = "writes screenshots; run by hand"]
+async fn shots_of_each_look() {
+    let Some(dir) = std::env::var_os("GF_SHOT_DIR") else {
+        return;
+    };
+    let dir = std::path::PathBuf::from(dir);
+    std::fs::create_dir_all(&dir).expect("shot dir");
+    for theme in ["gf-dark", "modern-dark", "modern-light"] {
+        let mut ui = Ui::open().await;
+        ui.app.set_theme(theme);
+        ui.settle();
+        ui.shoot(&dir, &format!("{theme}-history"));
+
+        let _ = ui.click("third").await;
+        ui.shoot(&dir, &format!("{theme}-commit"));
+
+        let _ = ui
+            .send(Message::CodeView(crate::features::diff_view::Role::Local))
+            .await;
+        ui.shoot(&dir, &format!("{theme}-working-tree"));
+
+        let _ = ui.send(Message::Key(Shortcut::Settings)).await;
+        let _ = ui
+            .send(Message::Settings(settings_view::Message::Section(
+                settings_view::Section::Appearance,
+            )))
+            .await;
+        ui.shoot(&dir, &format!("{theme}-settings"));
+
+        // A real repository with many commits and merges, to see a busy graph.
+        if let Some(repo) = std::env::var_os("GF_SHOT_REPO") {
+            let mut ui = Ui::welcome().await;
+            ui.app.set_theme(theme);
+            let _ = ui.send(Message::Open(repo.into())).await;
+            ui.settle();
+            ui.shoot(&dir, &format!("{theme}-busy"));
+            // The commit list given most of the height, as when reading it.
+            ui.app.settings.appearance.history_share = 0.85;
+            ui.settle();
+            ui.shoot(&dir, &format!("{theme}-busy-tall"));
+        }
+    }
+}
+
+/// Draws the worktrees panel in each look, case by case: only the main
+/// tree; then linked trees on a branch with work of its own (open in a tab,
+/// touching a file main also changed), detached, locked, and one whose
+/// folder is gone; then the linked tree's own tab.
+/// `GF_SHOT_DIR=<dir> cargo test -p gf-app -- --ignored shots_`.
+#[tokio::test]
+#[ignore = "writes screenshots; run by hand"]
+async fn shots_of_worktrees() {
+    let Some(dir) = std::env::var_os("GF_SHOT_DIR") else {
+        return;
+    };
+    let dir = std::path::PathBuf::from(dir);
+    std::fs::create_dir_all(&dir).expect("shot dir");
+    for theme in ["gf-dark", "modern-dark", "modern-light"] {
+        let mut ui = Ui::open().await;
+        ui.app.set_theme(theme);
+        let _ = ui
+            .send(Message::RefsMode(worktrees::RefsMode::Worktrees))
+            .await;
+        ui.settle();
+        ui.shoot(&dir, &format!("{theme}-worktrees-main-only"));
+
+        let root = tempfile::tempdir().expect("trees");
+        // git lists trees by their real path (`/private/var/…` on macOS).
+        let base = root.path().canonicalize().expect("real path");
+        let at = |name: &str| base.join(name);
+        let path = |p: &std::path::Path| p.to_str().expect("path").to_owned();
+        let repo = &ui.fixture.repo;
+        let feat = at("feat-login");
+        repo.git(&[
+            "worktree",
+            "add",
+            "-q",
+            "-b",
+            "feat/login",
+            &path(&feat),
+            "main",
+        ]);
+        std::fs::write(feat.join("a.txt"), "login form\n").expect("write");
+        std::fs::write(feat.join("login.rs"), "fn login() {}\n").expect("write");
+        repo.git(&["-C", &path(&feat), "add", "login.rs"]);
+        repo.git(&["-C", &path(&feat), "commit", "-qm", "Add the login form"]);
+        std::fs::write(feat.join("login.rs"), "fn login() { todo!() }\n").expect("write");
+        let detached = at("review");
+        repo.git(&[
+            "worktree",
+            "add",
+            "-q",
+            "--detach",
+            &path(&detached),
+            "HEAD~1",
+        ]);
+        let locked = at("hotfix");
+        repo.git(&["worktree", "add", "-q", &path(&locked), "feature"]);
+        repo.git(&[
+            "worktree",
+            "lock",
+            "--reason",
+            "on a USB drive",
+            &path(&locked),
+        ]);
+        let gone = at("old-spike");
+        repo.git(&["worktree", "add", "-q", "-b", "spike", &path(&gone), "main"]);
+        std::fs::remove_dir_all(&gone).expect("remove");
+
+        let _ = ui.send(Message::Toolbar(toolbar::Message::Refresh)).await;
+        let _ = ui.send(Message::Open(feat.clone())).await;
+        let _ = ui.send(Message::Tabs(tabs::Message::Select(0))).await;
+        let _ = ui
+            .send(Message::RefsMode(worktrees::RefsMode::Worktrees))
+            .await;
+        ui.settle();
+        ui.shoot(&dir, &format!("{theme}-worktrees-many"));
+
+        let _ = ui
+            .send(Message::Worktrees(worktrees::Message::Select(feat.clone())))
+            .await;
+        ui.settle();
+        ui.shoot(&dir, &format!("{theme}-worktrees-selected"));
+
+        let _ = ui.send(Message::Tabs(tabs::Message::Select(1))).await;
+        let _ = ui
+            .send(Message::RefsMode(worktrees::RefsMode::Worktrees))
+            .await;
+        ui.settle();
+        ui.shoot(&dir, &format!("{theme}-worktrees-linked-tab"));
+        drop(ui);
+    }
 }
