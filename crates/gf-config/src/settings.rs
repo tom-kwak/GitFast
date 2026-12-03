@@ -25,6 +25,7 @@ pub struct Settings {
     pub repos: RepoSettings,
     pub worktrees: WorktreeSettings,
     pub terminal: TerminalSettings,
+    pub editor: EditorSettings,
     /// HTTPS accounts added in gf. Only
     /// who and where: the token lives in git's credential helper.
     pub accounts: Vec<Account>,
@@ -140,6 +141,26 @@ pub struct RepoSettings {
     pub active: Option<usize>,
 }
 
+/// The external editor repositories, worktrees and files open in (⌘⇧A),
+/// as GitHub Desktop's "External editor" setting.
+#[derive(Debug, Clone, Default, PartialEq, Serialize, Deserialize)]
+#[serde(default)]
+pub struct EditorSettings {
+    /// An installed editor's name as gf lists it (`Visual Studio Code`),
+    /// or a command line (`code -n`, `subl %TARGET_PATH%`): the path
+    /// replaces `%TARGET_PATH%`, else it goes last. Empty: the first
+    /// editor gf finds installed. `:editor <name or command>` changes it.
+    pub app: String,
+    /// Where the editor named in `app` is, in place of where gf found it
+    /// (an `.app` bundle on macOS, the program elsewhere). `None`: where
+    /// it was found. Cleared when another editor is picked.
+    pub path: Option<PathBuf>,
+}
+
+/// The editor command gf used to save by default; an older settings file
+/// holding it means "not chosen", which now finds the installed editor.
+const OLD_DEFAULT_EDITOR: &str = "code";
+
 /// The shells in a repository tab's terminal panel.
 #[derive(Debug, Clone, PartialEq, Serialize, Deserialize)]
 #[serde(default)]
@@ -180,9 +201,10 @@ impl TerminalSettings {
 #[derive(Debug, Clone, PartialEq, Serialize, Deserialize)]
 #[serde(default)]
 pub struct WorktreeSettings {
-    /// Command that opens a folder in the IDE (`code`, `cursor`, `idea`…);
-    /// the folder is its last argument. `:editor <cmd>` changes it.
-    pub editor: String,
+    /// Where the editor command lived before `[editor]`; read once by
+    /// [`Settings::load`] and moved there, never written.
+    #[serde(skip_serializing)]
+    pub editor: Option<String>,
     /// Folder new worktrees go in; `None` puts them in
     /// `<repo>-worktrees/` beside the repository.
     pub root: Option<PathBuf>,
@@ -198,7 +220,7 @@ pub struct WorktreeSettings {
 impl Default for WorktreeSettings {
     fn default() -> Self {
         Self {
-            editor: "code".into(),
+            editor: None,
             root: None,
             poll_secs: 5,
             copy_included: true,
@@ -210,11 +232,24 @@ impl Settings {
     /// Loads settings; a missing file yields defaults.
     pub fn load(path: &Path) -> Result<Self> {
         match std::fs::read_to_string(path) {
-            Ok(text) => toml::from_str(&text)
+            Ok(text) => toml::from_str::<Self>(&text)
+                .map(Self::migrated)
                 .map_err(|e| GfError::parse("settings", format!("{}: {e}", path.display()))),
             Err(e) if e.kind() == std::io::ErrorKind::NotFound => Ok(Self::default()),
             Err(e) => Err(e.into()),
         }
+    }
+
+    /// Moves `[worktrees] editor` (gf 0.1) to `[editor] app`, dropping
+    /// the old default so the installed editor is found instead.
+    fn migrated(mut self) -> Self {
+        if let Some(old) = self.worktrees.editor.take()
+            && self.editor.app.is_empty()
+            && old.trim() != OLD_DEFAULT_EDITOR
+        {
+            self.editor.app = old.trim().to_owned();
+        }
+        self
     }
 
     /// Writes atomically (temp file + rename) so a crash never leaves a
@@ -268,11 +303,28 @@ mod tests {
     fn legacy_terminal_app_is_ignored_and_other_worktree_settings_survive() {
         let settings: Settings =
             toml::from_str("[worktrees]\nterminal = 'iTerm'\neditor = 'cursor'\npoll_secs = 12")
+                .map(Settings::migrated)
                 .expect("older settings");
-        assert_eq!(settings.worktrees.editor, "cursor");
+        assert_eq!(settings.editor.app, "cursor");
         assert_eq!(settings.worktrees.poll_secs, 12);
         let saved = toml::to_string(&settings).expect("save settings");
         assert!(!saved.lines().any(|line| line.starts_with("terminal =")));
+        assert!(!saved.contains("[worktrees]\neditor"), "{saved}");
+    }
+
+    #[test]
+    fn the_old_default_editor_means_none_was_chosen() {
+        let dir = tempfile::tempdir().expect("tempdir");
+        let path = dir.path().join("settings.toml");
+        std::fs::write(&path, "[worktrees]\neditor = 'code'\n").expect("write");
+        assert_eq!(Settings::load(&path).expect("load").editor.app, "");
+        // A choice made in `[editor]` wins over the old place.
+        std::fs::write(
+            &path,
+            "[worktrees]\neditor = 'idea'\n[editor]\napp = 'Zed'\n",
+        )
+        .expect("write");
+        assert_eq!(Settings::load(&path).expect("load").editor.app, "Zed");
     }
 
     #[test]
@@ -295,7 +347,8 @@ mod tests {
         s.repos.open = vec!["/a".into(), "/b".into()];
         s.repos.active = Some(1);
         s.repos.clone_root = Some("/clones".into());
-        s.worktrees.editor = "cursor".into();
+        s.editor.app = "Cursor".into();
+        s.editor.path = Some("/Volumes/Tools/Cursor.app".into());
         s.worktrees.root = Some("/w".into());
         s.worktrees.copy_included = false;
         s.terminal.scrollback = 5000;

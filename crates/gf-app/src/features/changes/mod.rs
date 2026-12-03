@@ -14,7 +14,7 @@ use iced::widget::{checkbox, container, row, space};
 use iced::{Color, Element, Length};
 
 use crate::feature::{Cx, Feature, Update};
-use crate::features::context_menu::{Entry, Menu};
+use crate::features::context_menu::{self, Entry, Menu};
 use crate::features::diff_view::DiffSource;
 use crate::nav::{self, Key, Moved, Nav};
 use crate::repo_tab::{LineStats, Snapshot};
@@ -103,6 +103,8 @@ pub enum Output {
     Blame(PathBuf),
     CopyPath(PathBuf),
     Reveal(PathBuf),
+    /// Open the file in the external editor.
+    OpenInEditor(PathBuf),
     /// Stash only these files' changes.
     StashFiles(Vec<PathBuf>),
     /// Add a line to `.gitignore`.
@@ -243,6 +245,12 @@ fn file_menu(path: &Path, group: Group, in_head: bool) -> Menu<Message> {
             act(Output::Blame(pb.clone())),
         ));
     }
+    entries.push(Entry::item(
+        'x',
+        context_menu::OPEN_IN_EDITOR,
+        "the file in your external editor (⌘⇧A: the repository)",
+        act(Output::OpenInEditor(pb.clone())),
+    ));
     entries.push(Entry::item(
         'y',
         "copy path",
@@ -792,7 +800,7 @@ mod tests {
             Some(DiffSource::WorkTree("src/a.rs".into())),
             "diff follows"
         );
-        assert_eq!(keys(&menu), "szdvhbyf");
+        assert_eq!(keys(&menu), "szdvhbxyf");
         // Again on the same row: nothing new to show.
         let out = s
             .update(Message::RightClick("src/a.rs".into(), Group::Unstaged))
@@ -806,20 +814,20 @@ mod tests {
 
         assert_eq!(
             keys(&file_menu("a.rs".as_ref(), Group::Staged, true)),
-            "uzvhbyf"
+            "uzvhbxyf"
         );
         assert_eq!(
             keys(&file_menu("a.rs".as_ref(), Group::Conflicts, true)),
-            "rotsvyf"
+            "rotsvxyf"
         );
         assert_eq!(
             keys(&file_menu("logs/x.log".as_ref(), Group::Untracked, true)),
-            "siegdvyf"
+            "siegdvxyf"
         );
         // A file new in the index has no history or blame to show yet.
         assert_eq!(
             keys(&file_menu("a.rs".as_ref(), Group::Staged, false)),
-            "uzvyf"
+            "uzvxyf"
         );
     }
 

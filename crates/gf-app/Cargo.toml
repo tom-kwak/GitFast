@@ -40,6 +40,14 @@ regex = "1"
 cap = { version = "0.1", features = ["stats"], optional = true }
 memory-stats = { version = "1", optional = true }
 
+[target.'cfg(target_os = "macos")'.dependencies]
+# Reads app bundles' Info.plist to find installed editors.
+plist = "1"
+
+[target.'cfg(windows)'.dependencies]
+# Reads the uninstall entries that say where editors are installed.
+winreg = "0.56"
+
 [features]
 # Memory benchmark: counts the test binary's heap (tools/mem-bench/README.md).
 mem-bench = ["dep:cap", "dep:memory-stats"]

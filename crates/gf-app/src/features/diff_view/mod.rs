@@ -29,7 +29,7 @@ use iced::widget::{Space, button, column, container, row};
 use iced::{Color, Element, Length, Padding, Task};
 
 use crate::feature::{Cx, Update};
-use crate::features::context_menu::{Entry, Menu};
+use crate::features::context_menu::{self, Entry, Menu};
 use crate::highlight::{self, Spans};
 use crate::nav::{self, Key, Moved, Nav};
 use crate::theme::{Tokens, style};
@@ -577,6 +577,8 @@ pub enum FileAction {
     History(PathBuf, Oid),
     CopyPath(PathBuf),
     Reveal(PathBuf),
+    /// The working tree's copy in the external editor.
+    OpenInEditor(PathBuf),
 }
 
 #[derive(Debug, Clone)]
@@ -1142,6 +1144,12 @@ impl State {
                 "file history",
                 format!("git log --follow {} -- {title}", end.short()),
                 Message::FileAction(FileAction::History(path.clone(), end.clone())),
+            ),
+            Entry::item(
+                'x',
+                context_menu::OPEN_IN_EDITOR,
+                "the working tree's file in your external editor",
+                Message::FileAction(FileAction::OpenInEditor(path.clone())),
             ),
             Entry::item(
                 'y',

@@ -22,6 +22,7 @@ mod checkout;
 mod clone;
 mod dialogs;
 mod drag;
+mod editor;
 mod events;
 mod focus;
 mod history_search;
@@ -212,6 +213,10 @@ pub enum Message {
     Dialog(dialog::Message),
     CodeDialog(code_view::Message),
     PathRevealed(Result<(), String>),
+    /// The editors installed here (looked for in the background).
+    EditorsFound(Vec<crate::platform::editors::Found>),
+    /// Opening something in the editor (named) ended.
+    EditorOpened(String, Result<(), String>),
     Picker(repo_picker::Message),
     Switcher(tab_switcher::Message),
     TabList(tab_list::Message),
@@ -492,6 +497,8 @@ pub struct App {
     terminal_focused: bool,
     /// The menu being opened was asked for from the keyboard.
     menu_by_key: bool,
+    /// Editors found installed; `None` until the first look ends.
+    editors: Option<Vec<crate::platform::editors::Found>>,
 }
 
 impl App {
@@ -561,6 +568,7 @@ impl App {
             typing: no_tabs,
             terminal_focused: false,
             menu_by_key: false,
+            editors: None,
         };
         let focus = if no_tabs {
             operation::focus(PROMPT_ID)
@@ -583,7 +591,11 @@ impl App {
             );
         }
         let system_theme = iced::system::theme().map(Message::SystemTheme);
-        (app, Task::batch([restore, focus, git_check, system_theme]))
+        let editors = Self::detect_editors();
+        (
+            app,
+            Task::batch([restore, focus, git_check, system_theme, editors]),
+        )
     }
 
     pub fn title(&self) -> String {
@@ -722,6 +734,8 @@ impl App {
             Message::LoggedOut(account, result) => self.logged_out(account, result),
             Message::SettingsProbed(probed) => self.settings_probed(probed),
             Message::CodeDialog(m) => self.on_code_view(m),
+            Message::EditorsFound(found) => self.editors_found(found),
+            Message::EditorOpened(label, result) => self.editor_opened(label, result),
             Message::PathRevealed(result) => {
                 if let Err(e) = result {
                     self.flash(NoteKind::Error, format!("could not show it: {e}"));
@@ -1460,6 +1474,7 @@ impl App {
     /// Opens an action menu where the mouse was last pressed. The prompt
     /// gives up focus so the menu's letter keys are not typed into it.
     pub(super) fn open_menu(&mut self, menu: context_menu::Menu<Message>) -> Task<Message> {
+        let menu = self.name_editor_items(menu);
         self.menu = Some(if self.menu_by_key {
             context_menu::State::centered(menu)
         } else {
@@ -1563,6 +1578,7 @@ impl App {
             }
             Shortcut::CloseTab => self.close_tab(self.active),
             Shortcut::Refresh => self.refresh_active(),
+            Shortcut::OpenInEditor => self.open_repo_in_editor(),
             Shortcut::SelectTab(i) => self.select_tab(i),
             Shortcut::FocusPrompt => self.focus_prompt(),
             Shortcut::ToggleRefs => {

@@ -26,17 +26,7 @@ impl App {
                 count,
                 contiguous: true,
             }),
-            Output::Editor(path) => {
-                // The editor opening is the feedback; only failures speak.
-                let editor = self.settings.worktrees.editor.clone();
-                if let Err(e) = crate::platform::open_in_editor(&editor, &path) {
-                    self.flash(
-                        NoteKind::Error,
-                        format!("could not run `{editor}`: {e} — :editor <cmd> picks another"),
-                    );
-                }
-                Task::none()
-            }
+            Output::Editor(path) => self.open_in_editor(path),
             Output::Terminal(path) => {
                 if let Some(index) = self.tab_index(&path) {
                     let select = self.select_tab(index);

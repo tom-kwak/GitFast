@@ -66,7 +66,7 @@ use iced::widget::{Row, button, column, container, mouse_area, responsive, row, 
 use iced::{Alignment, Element, Length, Padding, Task};
 
 use crate::feature::{Cx, Feature, Update};
-use crate::features::context_menu::{Entry, Menu};
+use crate::features::context_menu::{self, Entry, Menu};
 use crate::nav::{self, Key, Moved, Nav};
 use crate::theme::{Tokens, style};
 use crate::widgets::virtual_list::{SCROLLBAR, ScrollPos, columns, virtual_list};
@@ -781,8 +781,8 @@ impl State {
         );
         add(
             'e',
-            "open in IDE",
-            "the folder in your editor (:editor)",
+            context_menu::OPEN_IN_EDITOR,
+            "the folder in your external editor",
             Action::Editor,
         );
         add(

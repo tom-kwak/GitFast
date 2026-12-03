@@ -7361,19 +7361,35 @@ async fn settings_change_tools_font_size_and_confirmations_by_clicking() {
 
     let _ = ui.click("TOOLS").await;
     assert!(ui.shows("gf terminal · in the worktree’s tab"));
-    let edit_editor = ui
-        .targets()
-        .into_iter()
-        .filter(|target| target.label == "[ Change ]")
-        .nth(2)
-        .expect("editor change button below the git and clone sections");
-    let _ = ui.click_at(&edit_editor, mouse::Button::Left).await;
+    // None found: the dropdown offers automatic and a command.
+    let _ = ui.send(Message::EditorsFound(Vec::new())).await;
+    let _ = ui.click("[ none found ▾ ]").await;
+    assert!(ui.app.settings_page.editor_open);
+    // The list is an overlay: its lines are picked by message.
+    let _ = ui
+        .send(Message::Settings(settings_view::Message::PickEditor(
+            settings_view::EditorPick::Custom,
+        )))
+        .await;
+    assert!(!ui.app.settings_page.editor_open);
+    assert_eq!(
+        ui.app.dialog.as_ref().map(|d| d.title.as_str()),
+        Some("Editor command")
+    );
+    let _ = ui.send(Message::Dialog(dialog::Message::Submit)).await;
+    assert!(
+        ui.app.dialog.as_ref().is_some_and(|d| d.error.is_some()),
+        "a command is required"
+    );
     let _ = ui
         .send(Message::Dialog(dialog::Message::Field(0, "cursor".into())))
         .await;
     let _ = ui.send(Message::Dialog(dialog::Message::Submit)).await;
-    assert_eq!(ui.app.settings.worktrees.editor, "cursor");
-    assert!(ui.shows("runs `cursor <folder>`"));
+    assert_eq!(ui.app.settings.editor.app, "cursor");
+    assert!(
+        ui.shows("runs `cursor <path>`"),
+        "no editor found: a command"
+    );
 
     let _ = ui.click("APPEARANCE").await;
     let size = ui.app.settings.appearance.font_size;
@@ -7390,7 +7406,132 @@ async fn settings_change_tools_font_size_and_confirmations_by_clicking() {
     assert!(ui.shows("every change asks first"));
 
     let saved = Settings::load(&ui.app.paths.settings_file()).expect("saved settings");
-    assert_eq!(saved.worktrees.editor, "cursor");
+    assert_eq!(saved.editor.app, "cursor");
+}
+
+#[tokio::test]
+async fn the_external_editor_is_picked_from_those_found_and_named_in_menus() {
+    use crate::platform::editors::Found;
+    let mut ui = a_txt_shown().await;
+    // Nothing found and nothing chosen: ⌘⇧A shows the setting, and why.
+    let _ = ui.send(Message::EditorsFound(Vec::new())).await;
+    let _ = ui.send(Message::Key(Shortcut::OpenInEditor)).await;
+    assert!(ui.app.settings_open);
+    assert!(ui.app.settings_page.editor_open, "the list dropped down");
+    assert!(ui.shows("⚠ no editor found installed — choose one or type its command"));
+    let _ = ui.send(Message::Key(Shortcut::Settings)).await;
+
+    // Found ones are offered by name; the first is used until one is picked.
+    let apps = tempfile::tempdir().expect("apps");
+    let found = |name: &str| Found {
+        name: name.into(),
+        path: apps.path().join(format!("{name}.app")),
+    };
+    for name in ["Visual Studio Code", "Zed"] {
+        std::fs::create_dir(apps.path().join(format!("{name}.app"))).expect("app");
+    }
+    let both = vec![found("Visual Studio Code"), found("Zed")];
+    let _ = ui.send(Message::EditorsFound(both.clone())).await;
+    let _ = ui.right_click("a.txt").await;
+    assert!(ui.shows("open in Visual Studio Code"));
+    let _ = ui.click("open in Visual Studio Code").await;
+    assert!(ui.app.menu.is_none());
+    assert!(!ui.app.settings_open, "it opened: nothing to ask");
+
+    let _ = ui.send(Message::Key(Shortcut::Settings)).await;
+    let _ = ui.click("TOOLS").await;
+    assert!(ui.shows("automatic · ⌘⇧A opens the repository"));
+    let _ = ui.click("[ Visual Studio Code ▾ ]").await;
+    // It looks again as it drops down (tests find none); the list follows.
+    let _ = ui.send(Message::EditorsFound(both)).await;
+    let options = ui.app.editor_row().options;
+    let labels: Vec<_> = options.iter().map(|o| o.label.as_str()).collect();
+    assert_eq!(
+        labels,
+        [
+            "automatic",
+            "Visual Studio Code",
+            "Zed",
+            "change location…",
+            "custom command…"
+        ]
+    );
+    assert!(options[0].current, "nothing chosen yet");
+    let _ = ui
+        .send(Message::Settings(settings_view::Message::PickEditor(
+            options[2].pick.clone(),
+        )))
+        .await;
+    assert_eq!(ui.app.settings.editor.app, "Zed");
+    assert!(!ui.app.settings_page.editor_open);
+    assert!(ui.shows("[ Zed ▾ ]"));
+    let _ = ui.send(Message::Key(Shortcut::Settings)).await;
+    let _ = ui.right_click("a.txt").await;
+    assert!(ui.shows("open in Zed"));
+
+    // Gone since it was found: the setting again, with the reason.
+    let _ = ui.send(Message::Key(Shortcut::Escape)).await;
+    std::fs::remove_dir(apps.path().join("Zed.app")).expect("uninstall");
+    let _ = ui.send(Message::Key(Shortcut::OpenInEditor)).await;
+    let error = ui.app.settings_page.editor_error.clone();
+    assert!(error.is_some_and(|e| e.contains("could not open in Zed")));
+    assert!(ui.app.settings_page.editor_open);
+
+    // Moved: its path is set by hand, checked, and used from then on.
+    let _ = ui
+        .send(Message::Settings(settings_view::Message::CloseEditors))
+        .await;
+    let moved = apps.path().join("Tools").join("Zed.app");
+    std::fs::create_dir_all(&moved).expect("moved");
+    assert!(ui.shows("not found here — change location… in the list"));
+    let _ = ui
+        .send(Message::Settings(settings_view::Message::PickEditor(
+            settings_view::EditorPick::Location,
+        )))
+        .await;
+    assert_eq!(
+        ui.app.dialog.as_ref().map(|d| d.title.as_str()),
+        Some("Zed location")
+    );
+    let typed = |p: &std::path::Path| p.display().to_string();
+    let _ = ui
+        .send(Message::Dialog(dialog::Message::Field(
+            0,
+            typed(&apps.path().join("nowhere.app")),
+        )))
+        .await;
+    let _ = ui.send(Message::Dialog(dialog::Message::Submit)).await;
+    let error = ui.app.dialog.as_ref().and_then(|d| d.error.clone());
+    assert!(
+        error.is_some_and(|e| e.starts_with("nothing at")),
+        "checked"
+    );
+    let _ = ui
+        .send(Message::Dialog(dialog::Message::Field(0, typed(&moved))))
+        .await;
+    let _ = ui.send(Message::Dialog(dialog::Message::Submit)).await;
+    assert!(ui.app.dialog.is_none());
+    assert_eq!(
+        ui.app.settings.editor.path.as_deref(),
+        Some(moved.as_path())
+    );
+    let note = format!(
+        "at {} · ⌘⇧A opens the repository",
+        crate::widgets::format::tilde(&moved)
+    );
+    assert!(ui.shows(&note), "the path is said once it is the user's");
+    let _ = ui.send(Message::Key(Shortcut::Settings)).await;
+    let _ = ui.send(Message::Key(Shortcut::OpenInEditor)).await;
+    assert!(!ui.app.settings_open, "opened from where it was put");
+
+    // Another editor picked: the path was Zed's, so it goes.
+    let _ = ui.send(Message::Key(Shortcut::Settings)).await;
+    let _ = ui
+        .send(Message::Settings(settings_view::Message::PickEditor(
+            settings_view::EditorPick::Named("Visual Studio Code".into()),
+        )))
+        .await;
+    assert_eq!(ui.app.settings.editor.path, None);
 }
 
 #[tokio::test]
@@ -8483,5 +8624,93 @@ async fn shots_of_worktrees() {
         ui.settle();
         ui.shoot(&dir, &format!("{theme}-worktrees-linked-tab"));
         drop(ui);
+    }
+}
+
+/// Draws the external editor's places in each look: a file menu naming
+/// the editor, Settings → TOOLS, the editor dialog, and the dialog asking
+/// again after a failure.
+/// `GF_SHOT_DIR=<dir> cargo test -p gf-app -- --ignored shots_`.
+#[tokio::test]
+#[ignore = "writes screenshots; run by hand"]
+async fn shots_of_the_external_editor() {
+    use crate::platform::editors::Found;
+    let Some(dir) = std::env::var_os("GF_SHOT_DIR") else {
+        return;
+    };
+    let dir = std::path::PathBuf::from(dir);
+    std::fs::create_dir_all(&dir).expect("shot dir");
+    let apps = tempfile::tempdir().expect("apps");
+    let found: Vec<Found> = ["Visual Studio Code", "Cursor", "Zed", "IntelliJ IDEA"]
+        .into_iter()
+        .map(|name| {
+            let path = apps.path().join(format!("{name}.app"));
+            std::fs::create_dir(&path).expect("app");
+            Found {
+                name: name.into(),
+                path,
+            }
+        })
+        .collect();
+    for theme in ["gf-dark", "modern-dark", "modern-light"] {
+        let mut ui = a_txt_shown().await;
+        ui.app.set_theme(theme);
+        let _ = ui.send(Message::EditorsFound(found.clone())).await;
+        let _ = ui.right_click("a.txt").await;
+        ui.settle();
+        ui.shoot(&dir, &format!("{theme}-editor-file-menu"));
+        let _ = ui.send(Message::Key(Shortcut::Escape)).await;
+
+        let _ = ui.send(Message::Key(Shortcut::Settings)).await;
+        let _ = ui.click("TOOLS").await;
+        ui.settle();
+        ui.shoot(&dir, &format!("{theme}-editor-settings"));
+
+        let _ = ui
+            .send(Message::Settings(settings_view::Message::ToggleEditors))
+            .await;
+        let _ = ui.send(Message::EditorsFound(found.clone())).await;
+        ui.settle();
+        ui.shoot(&dir, &format!("{theme}-editor-dropdown"));
+        let _ = ui
+            .send(Message::Settings(settings_view::Message::CloseEditors))
+            .await;
+        let _ = ui.send(Message::Key(Shortcut::Settings)).await;
+
+        // The chosen editor is gone: asked again, with the reason.
+        ui.app.settings.editor.app = "Zed".into();
+        std::fs::remove_dir(apps.path().join("Zed.app")).expect("uninstall");
+        let _ = ui.send(Message::Key(Shortcut::OpenInEditor)).await;
+        // It looks again (tests find none): what this machine still has.
+        let left: Vec<Found> = found.iter().filter(|f| f.path.exists()).cloned().collect();
+        let _ = ui.send(Message::EditorsFound(left)).await;
+        ui.settle();
+        ui.shoot(&dir, &format!("{theme}-editor-failed"));
+
+        // Told where it went: the path dialog, then the row with it.
+        let _ = ui
+            .send(Message::Settings(settings_view::Message::CloseEditors))
+            .await;
+        let _ = ui
+            .send(Message::Settings(settings_view::Message::PickEditor(
+                settings_view::EditorPick::Location,
+            )))
+            .await;
+        ui.settle();
+        ui.shoot(&dir, &format!("{theme}-editor-path-dialog"));
+        let moved = apps.path().join("Tools/Zed.app");
+        std::fs::create_dir_all(&moved).expect("moved");
+        let _ = ui
+            .send(Message::Dialog(dialog::Message::Field(
+                0,
+                moved.display().to_string(),
+            )))
+            .await;
+        let _ = ui.send(Message::Dialog(dialog::Message::Submit)).await;
+        ui.settle();
+        ui.shoot(&dir, &format!("{theme}-editor-path-set"));
+        std::fs::remove_dir_all(apps.path().join("Tools")).expect("clean");
+        ui.app.settings.editor.path = None;
+        std::fs::create_dir(apps.path().join("Zed.app")).expect("reinstall");
     }
 }

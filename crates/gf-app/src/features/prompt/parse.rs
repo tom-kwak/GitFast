@@ -41,7 +41,8 @@ pub enum PromptCommand {
     GixFetch(Option<bool>),
     /// `:worktrees`: REFS ⇄ WORKTREES in the refs panel (⌘⇧B).
     Worktrees,
-    /// `:editor [cmd]`: the IDE command worktrees open in; no argument
+    /// `:editor [name|cmd|auto]`: the external editor (an installed one
+    /// by name, a command, or `auto` for the first found); no argument
     /// shows it.
     Editor(Option<String>),
     /// Open the current repository tab’s shell.
@@ -100,7 +101,7 @@ pub const BUILTINS: &[(&str, &str)] = &[
     ),
     (
         ":editor",
-        ":editor [cmd] — IDE a worktree opens in (code, cursor…)",
+        ":editor [name|cmd|auto] — the external editor ⌘⇧A opens (Zed, code -n…)",
     ),
     (
         ":terminal",

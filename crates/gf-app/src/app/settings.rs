@@ -35,6 +35,8 @@ impl App {
         }
         self.settings_open = !self.settings_open;
         self.settings_page.capturing = None;
+        self.settings_page.editor_open = false;
+        self.settings_page.editor_error = None;
         if self.settings_open {
             self.tab_list = None;
             self.undo_list = None;
@@ -60,6 +62,7 @@ impl App {
                 git_missing: self.git_missing,
                 offer_helper: crate::platform::CREDENTIAL_HELPER,
                 keymap: &self.keymap,
+                editor: self.editor_row(),
             },
         )
     }
@@ -348,7 +351,9 @@ impl App {
             }
             M::UseHelper(helper) => self.helper_dialog(helper, None),
             M::EditGit => self.tool_dialog(Tool::Git),
-            M::EditEditor => self.tool_dialog(Tool::Editor),
+            m @ (M::ToggleEditors | M::CloseEditors | M::PickEditor(_)) => {
+                self.on_editor_setting(m)
+            }
             M::EditCloneRoot => self.tool_dialog(Tool::CloneRoot),
             M::EditWorktreeRoot => self.tool_dialog(Tool::WorktreeRoot),
             M::EditScrollback => self.tool_dialog(Tool::Scrollback),
@@ -528,13 +533,8 @@ impl App {
                     .unwrap_or_default(),
                 crate::platform::GIT_PATH_EXAMPLE,
             ),
-            Tool::Editor => (
-                "Editor for worktrees",
-                "The command that opens a folder in your editor; the folder is added last.",
-                "command",
-                wt.editor.clone(),
-                "code, cursor, idea, subl …",
-            ),
+            Tool::Editor => return self.editor_command_dialog(typed, error),
+            Tool::EditorPath => return self.editor_path_dialog(typed, error),
             Tool::CloneRoot => (
                 "Default workspace",
                 "Leave it empty to use ~/gf-workspace.",
@@ -598,9 +598,11 @@ impl App {
                     |(program, typed, version)| Message::GitProgramChecked(program, typed, version),
                 );
             }
+            Tool::EditorPath => return self.set_editor_path(value),
             Tool::Editor => {
-                wt.editor = value.to_owned();
-                format!("editor: {value}")
+                self.settings.editor.app = value.to_owned();
+                self.settings.editor.path = None;
+                self.editor_summary()
             }
             Tool::CloneRoot => {
                 self.settings.repos.clone_root =
@@ -1565,6 +1567,8 @@ pub enum Tool {
     /// The git executable (`git.executable`).
     Git,
     Editor,
+    /// Where the chosen editor is (`editor.path`).
+    EditorPath,
     CloneRoot,
     WorktreeRoot,
     /// Lines of scrollback each shell keeps (`terminal.scrollback`).
@@ -1574,8 +1578,8 @@ pub enum Tool {
 /// What a TOOLS value lacks, if anything.
 pub(super) fn check_tool(tool: Tool, value: &str) -> Option<String> {
     match tool {
-        Tool::Editor if value.trim().is_empty() => Some("an editor command is required".into()),
-        Tool::CloneRoot | Tool::Git
+        Tool::Editor if value.trim().is_empty() => Some("enter a command".into()),
+        Tool::CloneRoot | Tool::Git | Tool::EditorPath
             if !value.trim().is_empty()
                 && !crate::widgets::format::expand_tilde(value.trim()).is_absolute() =>
         {

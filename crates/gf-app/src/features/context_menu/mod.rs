@@ -20,6 +20,11 @@ pub enum Tone {
     Caution,
 }
 
+/// The label of an item that opens something in the external editor; the
+/// app puts the editor's name in its place ("open in Zed") as the menu
+/// opens.
+pub const OPEN_IN_EDITOR: &str = "open in editor";
+
 #[derive(Debug, Clone)]
 pub enum Entry<M> {
     Item {
