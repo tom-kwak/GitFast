@@ -66,6 +66,7 @@ pub fn mono_font() -> iced::Font {
 }
 
 pub const INITIAL_WINDOW_HEIGHT: f32 = 820.0;
+pub const INITIAL_WINDOW_WIDTH: f32 = 1280.0;
 
 /// The main window: size, position, and on Windows/Linux the window and
 /// taskbar icon (macOS takes it from the .app bundle).
@@ -81,7 +82,7 @@ pub fn window_settings() -> iced::window::Settings {
         .ok()
     };
     iced::window::Settings {
-        size: iced::Size::new(1280.0, INITIAL_WINDOW_HEIGHT),
+        size: iced::Size::new(INITIAL_WINDOW_WIDTH, INITIAL_WINDOW_HEIGHT),
         position: iced::window::Position::Centered,
         icon,
         ..iced::window::Settings::default()

@@ -16,6 +16,7 @@ use crate::features::command_log::NoteKind;
 use crate::features::diff_view::{self, DiffSource, Role};
 use crate::features::history::{BatchAction, CommitAction};
 use crate::features::op_banner;
+use crate::features::status_line::Offer;
 use crate::widgets::format::truncate;
 
 /// What an integration recorded for undo: a finished step, or the state
@@ -146,9 +147,12 @@ impl App {
                 if let Some(tab) = self.tab_mut(id) {
                     tab.undo.set_pending(None, &tab.repo.handle().git_dir);
                 }
-                let hint = if recorded { " · ⌘Z undo" } else { "" };
                 if active {
-                    self.flash(NoteKind::Info, format!("✓ {}{hint}", truncate(&label, 60)));
+                    self.flash_offer(
+                        NoteKind::Info,
+                        format!("✓ {}", truncate(&label, 60)),
+                        recorded.then_some(Offer::Undo),
+                    );
                 }
             }
             Ok(Integration::Conflicts(n)) => {

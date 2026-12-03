@@ -24,6 +24,7 @@ use iced::Task;
 use super::dialogs::{Confirm, Purpose};
 use super::{App, Message, OpKind};
 use crate::features::command_log::NoteKind;
+use crate::features::status_line::Offer;
 use crate::features::undo_list;
 use crate::undo::{Queue, Step, batch_move};
 use crate::widgets::format::truncate;
@@ -461,17 +462,19 @@ impl App {
         }
         let queue = tab.undo_queue.take().filter(|q| q.redo == redo);
         let label = step.map(|s| s.label).unwrap_or_default();
-        let next = if redo { "⌘Z undo" } else { "⌘⇧Z redo" };
+        // What was just done can be taken back from the same place.
+        let next = Some(if redo { Offer::Undo } else { Offer::Redo });
         let did = if redo { "↷ redid" } else { "↶ undid" };
         let Some(mut q) = queue else {
-            self.flash(
+            self.flash_offer(
                 NoteKind::Info,
-                format!("{did} {} · {next}", truncate(&label, 50)),
+                format!("{did} {}", truncate(&label, 50)),
+                next,
             );
             return Task::none();
         };
         if q.left == 0 {
-            self.flash(NoteKind::Info, format!("{did} {} steps · {next}", q.total));
+            self.flash_offer(NoteKind::Info, format!("{did} {} steps", q.total), next);
             return Task::none();
         }
         if self.active_tab().map(|t| t.repo.id()) != Some(id) {

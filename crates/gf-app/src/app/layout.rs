@@ -61,6 +61,7 @@ pub(super) struct Splitters {
     history: Option<f32>,
     terminal: Option<f32>,
     window_height: f32,
+    window_width: f32,
 }
 
 impl Default for Splitters {
@@ -71,14 +72,17 @@ impl Default for Splitters {
             history: None,
             terminal: None,
             window_height: crate::platform::INITIAL_WINDOW_HEIGHT,
+            window_width: crate::platform::INITIAL_WINDOW_WIDTH,
         }
     }
 }
 
 impl Splitters {
-    /// Keeps the terminal's upper limit tied to the actual window size.
-    pub(super) fn set_window_height(&mut self, height: f32) {
-        self.window_height = height;
+    /// Keeps the terminal's upper limit (and what fits in the status
+    /// line) tied to the actual window size.
+    pub(super) fn set_window_size(&mut self, size: iced::Size) {
+        self.window_height = size.height;
+        self.window_width = size.width;
     }
 
     fn terminal_height(&self, units: f32, font_size: f32) -> f32 {
@@ -357,6 +361,8 @@ impl App {
         }
         layout = layout.push(status_line::view(
             t,
+            // Less the bar's own padding.
+            self.splitters.window_width - 16.0,
             tab,
             // A clone has its own line (its git counts as running too).
             (self.shows_busy(checkout.is_some()) && (self.cloning.is_none() || checkout.is_some()))
@@ -384,7 +390,16 @@ impl App {
             }),
             status_line::Panels {
                 on_terminal: tab.map(|_| Message::Key(Shortcut::ToggleTerminal)),
+                terminal_open: tab.is_some_and(|tab| tab.terminal.visible),
                 on_log: Message::Key(Shortcut::ToggleLog),
+                log_open: self.settings.appearance.show_command_log
+                    && !tab.is_some_and(|tab| tab.terminal.visible),
+            },
+            status_line::Actions {
+                on_changes: tab
+                    .is_some_and(|tab| tab.code_view == diff_view::Role::Commit)
+                    .then_some(Message::ShowChanges),
+                on_flash: Message::FlashPressed,
             },
         ));
 
@@ -745,7 +760,7 @@ mod tests {
     #[test]
     fn the_terminal_divider_drags_from_the_height_displayed_in_the_window() {
         let mut splitters = Splitters::default();
-        splitters.set_window_height(300.0);
+        splitters.set_window_size(iced::Size::new(1280.0, 300.0));
         let mut height = 40.0;
         splitters.resize_terminal(&mut height, 10.0, Resize::Start);
         splitters.resize_terminal(&mut height, 10.0, Resize::Moved(20.0));

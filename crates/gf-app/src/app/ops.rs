@@ -19,6 +19,7 @@ use crate::features::dialog::Dialog;
 use crate::features::diff_view::DiffSource;
 use crate::features::history::file_search::{self, FilterJob, Work};
 use crate::features::history::search;
+use crate::features::status_line::Offer;
 use crate::features::toolbar;
 use crate::git_actions;
 use crate::repo_tab::{History, Parts, RepoTab, Snapshot, StageUpdate, Touched};
@@ -1075,8 +1076,11 @@ impl App {
         match result {
             Ok(()) => {
                 if active && !matches!(kind, OpKind::Undo { .. } | OpKind::CopyIncluded) {
-                    let hint = if recorded { " · ⌘Z undo" } else { "" };
-                    self.flash(NoteKind::Info, format!("✓ {}{hint}", truncate(&label, 60)));
+                    self.flash_offer(
+                        NoteKind::Info,
+                        format!("✓ {}", truncate(&label, 60)),
+                        recorded.then_some(Offer::Undo),
+                    );
                 }
                 if let OpKind::AddWorktree {
                     path,
@@ -1237,12 +1241,11 @@ impl App {
                 }
                 self.log
                     .note(NoteKind::Error, format!("{label} failed"), lines);
-                let hint = if recorded {
-                    " · ⌘Z undo"
-                } else {
-                    " — see log"
-                };
-                self.flash(NoteKind::Error, format!("✗ {}{hint}", truncate(&label, 40)));
+                self.flash_offer(
+                    NoteKind::Error,
+                    format!("✗ {} — see log", truncate(&label, 40)),
+                    recorded.then_some(Offer::Undo),
+                );
                 if !asked {
                     tasks.push(self.show_failure(&label, &e));
                 }
