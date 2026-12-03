@@ -292,7 +292,7 @@ pub fn view<'a, M: Clone + 'a>(
                         t,
                         button(mono(t, label).color(t.fg))
                             .padding(0)
-                            .style(style::text_button(t, t.fg))
+                            .style(style::glyph_button(t, t.fg))
                             .on_press(on),
                         changes.breakdown(),
                     ),
@@ -389,7 +389,7 @@ pub fn view<'a, M: Clone + 'a>(
                     t,
                     button(line)
                         .padding(0)
-                        .style(style::text_button(t, color))
+                        .style(style::glyph_button(t, color))
                         .on_press(actions.on_flash),
                     if cut {
                         format!("{}\nclick for the log · Esc dismisses", f.text)
@@ -410,12 +410,12 @@ pub fn view<'a, M: Clone + 'a>(
                 row![
                     widgets::tip_top(
                         t,
-                        widgets::text_button(t, glyph, Some(key), Some(on)),
+                        widgets::toolbar_button(t, glyph, Some(key), Some(on)),
                         format!("{verb} \"{label}\" (also `:{verb}`)"),
                     ),
                     widgets::tip_top(
                         t,
-                        widgets::text_button(t, "▾", None, Some(on_list)),
+                        widgets::toolbar_button(t, "▾", None, Some(on_list)),
                         "undo history — go back several steps (also `:undo list`)".into(),
                     ),
                 ]

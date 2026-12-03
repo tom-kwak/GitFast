@@ -129,6 +129,14 @@ impl<'a> Sim<'a> {
 
     /// A hash of the window drawn as `Simulator::snapshot` draws it.
     pub fn frame(&mut self, theme: &iced::Theme) -> u64 {
+        let (_, rgba) = self.pixels(theme);
+        let mut hasher = std::hash::DefaultHasher::new();
+        rgba.hash(&mut hasher);
+        hasher.finish()
+    }
+
+    /// The window drawn at 2× as RGBA bytes, with its size in pixels.
+    pub fn pixels(&mut self, theme: &iced::Theme) -> (Size<u32>, Vec<u8>) {
         use iced_test::core::theme::Base;
         let base = theme.base();
         let cursor = self.cursor;
@@ -157,9 +165,7 @@ impl<'a> Sim<'a> {
             (WINDOW.height * scale).round() as u32,
         );
         let rgba = renderer.screenshot(size, scale, base.background_color);
-        let mut hasher = std::hash::DefaultHasher::new();
-        rgba.hash(&mut hasher);
-        hasher.finish()
+        (size, rgba)
     }
 
     /// The messages the events produced.

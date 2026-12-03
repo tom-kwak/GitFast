@@ -18,7 +18,7 @@
 //! shared `confirm` helper so every delete/change asks the same way.
 
 use iced::widget::{Column, column, container, row, space, text_editor, text_input};
-use iced::{Background, Border, Color, Element, Length, Padding, Task};
+use iced::{Color, Element, Length, Padding, Task};
 
 use crate::nav::{self, Key};
 use crate::theme::{Tokens, style};
@@ -897,7 +897,8 @@ impl<P: Clone> Dialog<P> {
                 .on_input(move |v| Message::Field(i, v))
                 .size(t.font_size)
                 .padding(4)
-                .style(style::field_input(t));
+                .style(style::field_input(t))
+                .font(crate::widgets::input_font(t));
             if let Some(id) = FIELD_IDS.get(i) {
                 input = input.id(*id);
             }
@@ -918,7 +919,7 @@ impl<P: Clone> Dialog<P> {
                 )
                 .padding(Padding::from([4, 8]))
                 .width(Length::Fixed(toggle_width))
-                .style(style::text_button(t, t.accent()))
+                .style(style::glyph_button(t, t.accent()))
                 .on_press(Message::ToggleSuggestions(i));
                 // The list drops down under the input alone (▾ stays
                 // beside it), and only when there is something to pick.
@@ -976,7 +977,8 @@ impl<P: Clone> Dialog<P> {
                 .on_action(Message::Area)
                 .size(t.font_size)
                 .height(Length::Fixed(t.font_size * 9.0))
-                .style(style::text_area(t));
+                .style(style::text_area(t))
+                .font(crate::widgets::input_font(t));
             col = col.push(column![dim(t, format!("│ {}", area.label)), editor].spacing(2));
         }
         let inline = self.choice.as_ref().filter(|c| c.inline);
@@ -1090,16 +1092,7 @@ impl<P: Clone> Dialog<P> {
         container(col)
             .padding(Padding::from([10.0, PAD_X]))
             .max_width(MAX_WIDTH)
-            .style(move |_| container::Style {
-                text_color: Some(t.fg),
-                background: Some(Background::Color(t.surface)),
-                border: Border {
-                    color: accent,
-                    width: 1.0,
-                    radius: 0.0.into(),
-                },
-                ..container::Style::default()
-            })
+            .style(crate::theme::style::modal(t, accent))
             .into()
     }
 }
@@ -1173,16 +1166,7 @@ fn suggestion_list<'a>(t: &'a Tokens, i: usize, f: &'a Field) -> Element<'a, Mes
     container(col)
         .width(Length::Fill)
         .padding(1)
-        .style(move |_| container::Style {
-            text_color: Some(t.fg),
-            background: Some(Background::Color(t.surface)),
-            border: Border {
-                color: t.accent(),
-                width: 1.0,
-                radius: 0.0.into(),
-            },
-            ..container::Style::default()
-        })
+        .style(crate::theme::style::modal(t, t.accent()))
         .into()
 }
 

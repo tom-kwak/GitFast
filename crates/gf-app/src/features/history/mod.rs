@@ -593,7 +593,7 @@ fn page_or(limit: usize) -> usize {
 
 /// Row height for the list: one line of text plus padding.
 fn row_height(t: &Tokens) -> f32 {
-    (t.font_size * 1.7).round()
+    t.row(1.7)
 }
 
 /// The color of a badge.
@@ -676,7 +676,11 @@ fn commit_row<'a>(
         let colors = [0, 1, 2, 3, 4, 5].map(|i| t.lane(i));
         line = line.push(graph_canvas::row_graph(g, colors, t.bg, graph_px));
     }
-    line = line.push(colored(t, c.id.short(), t.warning()).wrapping(Wrapping::None));
+    line = line.push(
+        widgets::code(t, c.id.short())
+            .color(t.warning())
+            .wrapping(Wrapping::None),
+    );
     let marker = container(
         colored(
             t,
@@ -697,7 +701,7 @@ fn commit_row<'a>(
         marker.into()
     });
 
-    let line_text = summary_line(c, badges, summary_cols);
+    let line_text = summary_line(c, badges, t.text_cols(summary_cols));
     let marks = g.and_then(|g| cut_marks(c, g));
     let mut hint = row_hint(c, badges, line_text.cut);
     if let Some(m) = &marks {
@@ -713,8 +717,8 @@ fn commit_row<'a>(
             summary = summary.push(cut_mark_links(t, c, m));
         }
         summary = summary.push(match kind {
-            Some(kind) => colored(t, text, badge_color(t, kind)).wrapping(Wrapping::None),
-            None => mono(t, text).wrapping(Wrapping::None),
+            Some(kind) => widgets::badge(t, &text, badge_color(t, kind)),
+            None => mono(t, text).wrapping(Wrapping::None).into(),
         });
     }
     let summary = container(summary)
@@ -1204,14 +1208,14 @@ impl Feature for State {
                 Message::RestoreFileHistory,
             ));
         } else if self.revision.is_some() {
-            toolbar = toolbar.push(widgets::text_button(
+            toolbar = toolbar.push(widgets::toolbar_button(
                 t,
                 "back to all",
                 None,
                 Some(Message::BackToHead),
             ));
         } else {
-            toolbar = toolbar.push(widgets::text_button(
+            toolbar = toolbar.push(widgets::toolbar_button(
                 t,
                 if all {
                     "■ all branches"
@@ -1225,7 +1229,7 @@ impl Feature for State {
         if self.search.is_none() && self.file_revision.is_none() {
             toolbar = toolbar.push(widgets::tip(
                 t,
-                widgets::text_button(t, "Find", Some("⌘F"), Some(Message::FindFile)),
+                widgets::toolbar_button(t, "Find", Some("⌘F"), Some(Message::FindFile)),
                 "⌘F: find files or commits in this history".into(),
             ));
         }

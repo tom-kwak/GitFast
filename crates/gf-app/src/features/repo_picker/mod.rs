@@ -34,7 +34,7 @@ use std::time::{Duration, Instant};
 use iced::widget::{
     Column, Row, button, column, container, mouse_area, responsive, row, space, text_input,
 };
-use iced::{Background, Border, Element, Length, Padding, mouse};
+use iced::{Element, Length, Padding, mouse};
 
 use crate::feature::{Cx, Feature, Update};
 use crate::theme::{Tokens, style};
@@ -584,7 +584,7 @@ fn path_items(
 }
 
 fn row_height(t: &Tokens) -> f32 {
-    (t.font_size * 1.9).round()
+    t.row(1.9)
 }
 
 impl Feature for State {
@@ -630,7 +630,8 @@ impl Feature for State {
             .on_input(Message::Filter)
             .size(t.font_size)
             .padding(4)
-            .style(style::field_input(t)),
+            .style(style::field_input(t))
+            .font(crate::widgets::input_font(t)),
         ]
         .spacing(6)
         .align_y(iced::Alignment::Center);
@@ -730,16 +731,7 @@ impl Feature for State {
             .width(Length::Fill)
             .max_width(t.cols(150))
             .height(Length::Fill)
-            .style(move |_| container::Style {
-                text_color: Some(t.fg),
-                background: Some(Background::Color(t.surface)),
-                border: Border {
-                    color: border,
-                    width: 1.0,
-                    radius: 0.0.into(),
-                },
-                ..container::Style::default()
-            });
+            .style(crate::theme::style::modal(t, border));
         // Nearly the whole window, so many repositories fit; shaking moves
         // it sideways by changing the side margins.
         let dx = self.shake.map_or(0.0, |s| shake_offset(s.elapsed()));

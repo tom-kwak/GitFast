@@ -147,7 +147,8 @@ impl<P: PartialEq> Search<P> {
                 .size(t.font_size)
                 .padding(4)
                 .width(Length::Fill)
-                .style(style::field_input(t)),
+                .style(style::field_input(t))
+                .font(crate::widgets::input_font(t)),
             dim(t, count),
             widgets::icon_button_maybe(
                 t,

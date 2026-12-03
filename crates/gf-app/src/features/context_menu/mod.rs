@@ -20,6 +20,11 @@ pub enum Tone {
     Caution,
 }
 
+/// The label of an item that opens something in the external editor; the
+/// app puts the editor's name in its place ("open in Zed") as the menu
+/// opens.
+pub const OPEN_IN_EDITOR: &str = "open in editor";
+
 #[derive(Debug, Clone)]
 pub enum Entry<M> {
     Item {
@@ -210,7 +215,7 @@ impl<M: Clone> State<M> {
 
     /// Width and height the menu takes.
     fn extent(&self, t: &Tokens) -> (f32, f32) {
-        let row_h = (t.font_size * 1.6).round();
+        let row_h = t.row(1.6);
         let label_cols = self
             .menu
             .entries
@@ -238,7 +243,7 @@ impl<M: Clone> State<M> {
     }
 
     fn menu_box<'a>(&'a self, t: &'a Tokens, width: f32) -> Element<'a, Message> {
-        let row_h = (t.font_size * 1.6).round();
+        let row_h = t.row(1.6);
         let mut list = Column::new()
             .push(
                 container(dim(t, self.menu.title.clone()).wrapping(Wrapping::None))

@@ -59,10 +59,12 @@
 
 ## 4-1. 디자인 방향: 터미널 스타일
 
-앱 전체가 **터미널처럼 보이고 느껴지게** 만듭니다.
+앱 전체가 **터미널처럼 보이고 느껴지게** 만듭니다. 이것이 기본 모양입니다.
+
+- **예외 — modern 모양**: 요즘 앱 같은 화면을 원하는 사용자를 위해 `modern-dark`·`modern-light`(그리고 시스템 모드를 따르는 `modern`) 테마를 둡니다. 테마는 색 구성과 모양(`theme::Look`)의 조합이고, modern 모양은 코드 밖의 모든 글자(목록, 헤더, 버튼, 입력)에 시스템 UI 폰트(macOS San Francisco, Windows Segoe UI)를 쓰고, 제목은 문장형(`Working tree`, `─ ` 없음)으로 씁니다. 패널은 옅은 테두리의 둥근 카드, 사이드바는 surface 색 카드, 행은 1.15배 높이, 버튼은 옅게 채운 모양(`Open ⌘O`, 툴바는 호버할 때만 채움), ref 배지는 알약, 떠 있는 상자는 그림자를 씁니다. diff·코드 보기·커밋 해시·명령줄·충돌 편집기는 고정폭으로 둡니다. 아래 항목은 터미널 모양을 기준으로 적습니다
 
 - **폰트**: 전 화면 고정폭 단일 폰트(macOS 시스템 고정폭, Windows Cascadia Mono → Consolas). 크기 단계는 최소로
-- **색상**: 기본 다크, ANSI 16색 기반(추가=green, 삭제=red, 브랜치=cyan, 태그=yellow, HEAD=magenta). 프리셋(`gf-dark`, `gf-light`, `dracula`, `cd-dark`, `cd-light`)을 `:theme`으로 교체. `system`을 고르면 운영체제의 라이트/다크 모드에 따라 `gf-light`/`gf-dark`로 그리고, 모드가 바뀌면 바로 따라갑니다
+- **색상**: 기본 다크, ANSI 16색 기반(추가=green, 삭제=red, 브랜치=cyan, 태그=yellow, HEAD=magenta). 프리셋(`gf-dark`, `gf-light`, `modern-dark`, `modern-light`, `dracula`, `cd-dark`, `cd-light`)을 `:theme`으로 교체. `system`을 고르면 운영체제의 라이트/다크 모드에 따라 `gf-light`/`gf-dark`로, `modern`을 고르면 `modern-light`/`modern-dark`로 그리고, 모드가 바뀌면 바로 따라갑니다
 - **레이아웃**: 둥근 모서리·그림자·그라디언트 없음. 패널 구분은 1px 선이나 박스 문자(`│ ─ ┌ ┐`) 느낌. 여백은 적게, 정보는 촘촘하게
 - **커밋 그래프**: `● │ ├─ ╮ ╯` 같은 문자 기반
   - 50행보다 먼 부모로 가는 선은 긋지 않고 화살표로 끊습니다. 행에는 `↓부모해시`, 부모 쪽에는 `↑자식해시`를 표시합니다(두 개까지, 나머지는 `↑+N`). 오래된 커밋에서 갈라진 topic이 많은 저장소(git.git)에서도 레인이 몇 개로 유지됩니다(끊지 않으면 수백 개).
@@ -146,7 +148,7 @@ trait PipelineApi    { list_for_ref, get, jobs, retry, cancel }
   - 로그인 창의 Server URL에는 `https://git.example.com` 같은 주소나 `github.com` 같은 호스트를 입력합니다. 스킴이 없으면 https로 봅니다. 열린 원격과 주요 서비스 주소를 고를 수 있으며, 주소가 정해지면 그 아래에 서비스(GitHub·GitLab·other)를 이름으로 추측해 골라 두고, 이름이 틀리면 바로 바꿀 수 있습니다. 주소가 정해지면 토큰 입력 안내를 표시합니다. 인증 대상 서버를 바꾸면 입력했던 토큰을 지웁니다.
   - 로그인할 때 확인할 주소가 있으면 `git ls-remote --heads`로 읽기 접근을 시도합니다. 거절된 작업을 다시 실행하는 로그인은 그 작업의 주소(clone URL 등)를, 아니면 같은 서버의 열린 원격을 씁니다. 후보 토큰만 받는 일회용 helper를 사용하므로 거절되면 기존 토큰이 보존됩니다. 공개 저장소는 토큰 없이 도달할 수 있으므로 성공 시 저장소 도달 여부만 표시합니다. 다른 서버 오류가 나면 토큰을 저장하고 접근을 확인하지 못했다고 표시합니다.
   - 계정과 열린 원격의 서버마다 Git credential helper를 확인하고(URL별 설정이 있을 수 있음), helper가 없는 서버를 모두 경고에 적습니다. 이때 플랫폼 helper(macOS Keychain, Git Credential Manager)를 `--global`로 설정하는 버튼을 표시합니다. 적용 전에 확인합니다. helper가 없어 로그인을 저장하지 못하면 그 자리에서 같은 확인을 띄우고, 승인하면 helper를 설정한 뒤 그 로그인을 이어서 저장합니다. 거절하면 이유와 함께 로그인 창으로 돌아갑니다.
-- ✅ 설정 화면: 왼쪽 섹션 목록(ACCOUNTS·APPEARANCE·TOOLS·CONFIRMATIONS·KEYS, ↑/↓·⌘1–⌘5). git을 못 찾으면 모든 섹션 위에 경고를 보입니다. APPEARANCE는 테마(←/→)·글꼴 크기, TOOLS는 git 실행 파일(경로를 고르면 `--version`으로 실행되는지 확인한 뒤 저장, 재시작 후 적용)과 기본 clone 폴더, worktree용 편집기·새 worktree 폴더, 터미널 스크롤백 줄 수(기본 1000, 열린 셸에도 바로 적용), CONFIRMATIONS는 "다시 묻지 않기"로 건너뛴 확인을 항목별로 되돌립니다. KEYS는 전역 ⌘ 단축키(열기·탭 목록·탭 닫기·새로고침·프롬프트·명령 로그·커밋 목록·refs 패널·worktrees·작업 트리·찾기·설정)를 다른 키로 옮깁니다. [ Change ] 뒤에 누른 ⌘ 조합을 받고, 플랫폼 관례 키(⌘C·⌘A·⌘Z·⌘Q·⌘1–9)와 짝을 이루는 키(⌘G·⌘[·⌘])나 다른 단축키가 쓰는 키는 거절합니다. 바꾼 키만 `settings.toml`의 `[keys]`에 저장하고(`refresh = "⌘⇧R"`), 화면의 단축키 문구도 새 키로 그립니다(`keymap::relabel`)
+- ✅ 설정 화면: 왼쪽 섹션 목록(ACCOUNTS·APPEARANCE·TOOLS·CONFIRMATIONS·KEYS, ↑/↓·⌘1–⌘5). git을 못 찾으면 모든 섹션 위에 경고를 보입니다. APPEARANCE는 테마(←/→)·글꼴 크기, TOOLS는 git 실행 파일(경로를 고르면 `--version`으로 실행되는지 확인한 뒤 저장, 재시작 후 적용)과 기본 clone 폴더, 외부 에디터(설치된 에디터를 찾아 이름으로 고르거나 명령 입력, ⌘⇧A)·새 worktree 폴더, 터미널 스크롤백 줄 수(기본 1000, 열린 셸에도 바로 적용), CONFIRMATIONS는 "다시 묻지 않기"로 건너뛴 확인을 항목별로 되돌립니다. KEYS는 전역 ⌘ 단축키(열기·탭 목록·탭 닫기·새로고침·에디터로 열기·프롬프트·명령 로그·커밋 목록·refs 패널·worktrees·작업 트리·찾기·설정)를 다른 키로 옮깁니다. [ Change ] 뒤에 누른 ⌘ 조합을 받고, 플랫폼 관례 키(⌘C·⌘A·⌘Z·⌘Q·⌘1–9)와 짝을 이루는 키(⌘G·⌘[·⌘])나 다른 단축키가 쓰는 키는 거절합니다. 바꾼 키만 `settings.toml`의 `[keys]`에 저장하고(`refresh = "⌘⇧R"`), 화면의 단축키 문구도 새 키로 그립니다(`keymap::relabel`)
 - ✅ 서버에 접속하는 작업이 HTTPS 인증 실패로 끝나면 실패 알림 대신 그 서버로 채운 로그인 다이얼로그를 띄우고, 로그인하면 같은 작업을 다시 실행합니다: fetch·pull·push(publish·force push 포함)·태그 push·submodule update·LFS pull·프롬프트의 git 명령·clone. 브랜치 삭제(원격 포함)는 로그인만 받고 다시 실행하지 않습니다. SSH 키 거부는 기존 실패 알림
 - ✅ 서비스 API로 토큰 확인: 로그인할 때와 [ Refresh ] 때 GitHub(`/user`)·GitLab(`/api/v4/user`)에 토큰 주인을 묻습니다. 401이면 저장하지 않고, 열린 저장소가 없어도 "Token accepted"로 표시합니다. GitHub은 사용자명을 비워 두면 토큰 주인으로 채우고, classic 토큰에 `repo` 권한이 없으면 경고합니다. GitLab은 저장소 권한만 있는 토큰이 사용자를 못 읽으므로(403) 토큰이 유효하다고만 보고 사용자명은 입력받습니다. API에 닿지 못하면 이전처럼 저장소 읽기로만 확인합니다
 - 남음: OAuth Device Flow

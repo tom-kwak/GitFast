@@ -541,7 +541,7 @@ fn refs_mode_tabs<'a>(
         widgets::tip_top(
             t,
             iced::widget::button(
-                widgets::mono(t, label).wrapping(iced::widget::text::Wrapping::None),
+                widgets::mono(t, t.title(&label)).wrapping(iced::widget::text::Wrapping::None),
             )
             .padding(Padding::from([2, 8]))
             .style(style::code_tab(t, t.accent(), current == mode))
@@ -601,7 +601,7 @@ fn main_area<'a>(
         widgets::tip(
             t,
             iced::widget::button(
-                widgets::mono(t, label).wrapping(iced::widget::text::Wrapping::None),
+                widgets::mono(t, t.title(&label)).wrapping(iced::widget::text::Wrapping::None),
             )
             .padding(Padding::from([2, 10]))
             .style(style::code_tab(t, role.accent(t), tab.code_view == role))

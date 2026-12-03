@@ -210,7 +210,7 @@ pub const REFS_FILTER_ID: &str = "gf-refs-filter";
 const LIST_ID: &str = "gf-refs";
 
 fn row_height(t: &Tokens) -> f32 {
-    (t.font_size * 1.8).round()
+    t.row(1.8)
 }
 
 /// Gap between a header's `▾` and its label.
@@ -812,14 +812,19 @@ impl State {
         } else {
             "▾"
         };
-        let toggle =
-            button(row![dim(t, arrow), dim(t, format!("{label} ({count})"))].spacing(ARROW_GAP))
-                .padding(Padding::from([1, 6]))
-                .style(style::row_button(
-                    t,
-                    self.cursor == Some(Fold::Section(section)),
-                ))
-                .on_press(Message::Toggle(section));
+        let toggle = button(
+            row![
+                dim(t, arrow),
+                dim(t, t.title(&format!("{label} ({count})")))
+            ]
+            .spacing(ARROW_GAP),
+        )
+        .padding(Padding::from([1, 6]))
+        .style(style::row_button(
+            t,
+            self.cursor == Some(Fold::Section(section)),
+        ))
+        .on_press(Message::Toggle(section));
         match add {
             Some((action, hint)) => row![
                 toggle,
@@ -1514,10 +1519,11 @@ impl State {
             .on_input(Message::Filter)
             .size(t.small())
             .padding(3)
-            .style(style::field_input(t));
+            .style(style::field_input(t))
+            .font(crate::widgets::input_font(t));
 
         let Some(snap) = cx.snapshot else {
-            return widgets::panel_with_action(
+            return widgets::side_panel(
                 t,
                 "REFS".into(),
                 widgets::icon_button(t, "«", t.accent(), "hide refs ⌘B", Message::Collapse),
@@ -1586,7 +1592,7 @@ impl State {
             "hide refs ⌘B",
             Message::Collapse,
         ));
-        widgets::panel_with_action(
+        widgets::side_panel(
             t,
             "REFS".into(),
             actions,

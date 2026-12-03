@@ -175,6 +175,7 @@ impl App {
             changes::Output::Blame(path) => self.open_blame(path, None),
             changes::Output::CopyPath(path) => self.copy_path(&path),
             changes::Output::Reveal(path) => self.reveal_worktree_path(path),
+            changes::Output::OpenInEditor(path) => self.open_worktree_path_in_editor(path),
             changes::Output::StashFiles(paths) => {
                 let label = match paths.as_slice() {
                     [one] => format!("stash {}", one.display()),
@@ -395,6 +396,7 @@ impl App {
                 FileAction::History(path, rev) => self.open_file_history(path, Some(rev)),
                 FileAction::CopyPath(path) => self.copy_path(&path),
                 FileAction::Reveal(path) => self.reveal_worktree_path(path),
+                FileAction::OpenInEditor(path) => self.open_worktree_path_in_editor(path),
             },
             diff_view::Output::Reload => {
                 let Some(tab) = self.active_tab_mut() else {
@@ -1018,6 +1020,13 @@ impl App {
         let text = path.display().to_string();
         self.flash(NoteKind::Info, format!("copied {text}"));
         iced::clipboard::write(text)
+    }
+
+    fn open_worktree_path_in_editor(&mut self, path: std::path::PathBuf) -> Task<Message> {
+        match self.active_tab().map(|tab| tab.repo.cwd().join(path)) {
+            Some(abs) => self.open_in_editor(abs),
+            None => Task::none(),
+        }
     }
 
     fn reveal_worktree_path(&self, path: std::path::PathBuf) -> Task<Message> {

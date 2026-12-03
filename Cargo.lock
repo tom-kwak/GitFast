@@ -1423,6 +1423,7 @@ dependencies = [
  "iced_term",
  "iced_test",
  "memory-stats",
+ "plist",
  "pollster",
  "regex",
  "reqwest",
@@ -1438,6 +1439,7 @@ dependencies = [
  "tracing-subscriber",
  "two-face",
  "unicode-segmentation",
+ "winreg",
 ]
 
 [[package]]

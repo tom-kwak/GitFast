@@ -31,6 +31,8 @@ pub enum Shortcut {
     },
     CloseTab,
     Refresh,
+    /// ⌘⇧A: the repository in the external editor (GitHub Desktop's key).
+    OpenInEditor,
     SelectTab(usize),
     FocusPrompt,
     ToggleLog,
@@ -231,7 +233,7 @@ fn shortcut(
         return Some(match key.to_latin(physical)? {
             // Only when no text widget used them for its own text.
             'c' if !edit => Shortcut::Copy,
-            'a' if !edit => Shortcut::SelectAll,
+            'a' if !edit && !modifiers.shift() => Shortcut::SelectAll,
             'g' | 'G' if !modifiers.alt() => Shortcut::FindMatch {
                 back: modifiers.shift(),
             },
@@ -359,6 +361,32 @@ mod tests {
                 event::Status::Ignored
             ),
             Some(Shortcut::ToggleRefs)
+        );
+    }
+
+    #[test]
+    fn command_shift_a_opens_the_editor_and_command_a_still_selects_all() {
+        let cmd = keyboard::Modifiers::COMMAND;
+        for (key, code) in [("A", Code::KeyA), ("a", Code::KeyA), ("ㅁ", Code::KeyA)] {
+            assert_eq!(
+                press(
+                    Key::Character(key.into()),
+                    code,
+                    cmd | keyboard::Modifiers::SHIFT,
+                    event::Status::Ignored
+                ),
+                Some(Shortcut::OpenInEditor),
+                "{key}"
+            );
+        }
+        assert_eq!(
+            press(
+                Key::Character("a".into()),
+                Code::KeyA,
+                cmd,
+                event::Status::Ignored
+            ),
+            Some(Shortcut::SelectAll)
         );
     }
 
