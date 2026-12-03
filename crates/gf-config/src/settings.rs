@@ -79,10 +79,19 @@ pub const DEFAULT_REFS_COLS: f32 = 36.0;
 /// Default share of the HISTORY mode's height the commit list takes.
 pub const DEFAULT_HISTORY_SHARE: f32 = 0.4;
 
+/// Maps saved theme aliases from older versions to the current names.
+pub fn canonical_theme_name(name: &str) -> &str {
+    match name {
+        "gf-dark" | "cd-dark" | "claude-dark" => "dark",
+        "gf-light" | "cd-light" | "claude-light" => "light",
+        _ => name,
+    }
+}
+
 impl Default for AppearanceSettings {
     fn default() -> Self {
         Self {
-            theme: "gf-dark".into(),
+            theme: "dark".into(),
             font_size: 13,
             show_command_log: false,
             show_refs: true,
@@ -240,9 +249,12 @@ impl Settings {
         }
     }
 
-    /// Moves `[worktrees] editor` (gf 0.1) to `[editor] app`, dropping
-    /// the old default so the installed editor is found instead.
+    /// Updates old theme names and moves the old worktree editor setting.
     fn migrated(mut self) -> Self {
+        let theme = canonical_theme_name(&self.appearance.theme);
+        if theme != self.appearance.theme {
+            self.appearance.theme = theme.to_owned();
+        }
         if let Some(old) = self.worktrees.editor.take()
             && self.editor.app.is_empty()
             && old.trim() != OLD_DEFAULT_EDITOR
@@ -332,7 +344,30 @@ mod tests {
         let dir = tempfile::tempdir().expect("tempdir");
         let s = Settings::load(&dir.path().join("nope.toml")).expect("load");
         assert_eq!(s, Settings::default());
-        assert_eq!(s.appearance.theme, "gf-dark");
+        assert_eq!(s.appearance.theme, "dark");
+    }
+
+    #[test]
+    fn legacy_theme_names_load_and_save_as_the_current_names() {
+        let dir = tempfile::tempdir().expect("tempdir");
+        let path = dir.path().join("settings.toml");
+        for (old, current) in [
+            ("gf-dark", "dark"),
+            ("cd-dark", "dark"),
+            ("claude-dark", "dark"),
+            ("gf-light", "light"),
+            ("cd-light", "light"),
+            ("claude-light", "light"),
+            ("system", "system"),
+            ("modern", "modern"),
+        ] {
+            std::fs::write(&path, format!("[appearance]\ntheme = '{old}'\n")).expect("write");
+            let settings = Settings::load(&path).expect("load");
+            assert_eq!(settings.appearance.theme, current);
+            settings.save(&path).expect("save");
+            let saved = std::fs::read_to_string(&path).expect("saved settings");
+            assert!(saved.contains(&format!("theme = \"{current}\"")), "{saved}");
+        }
     }
 
     #[test]
@@ -404,7 +439,7 @@ username = "work"
         assert_eq!(s.appearance.font_size, 16);
         assert!(s.appearance.show_history);
         assert!(!s.appearance.show_command_log);
-        assert_eq!(s.appearance.theme, "gf-dark");
+        assert_eq!(s.appearance.theme, "dark");
         assert_eq!(s.repos.clone_root, None);
         // Files from before the setting existed copy included files.
         assert!(s.worktrees.copy_included);

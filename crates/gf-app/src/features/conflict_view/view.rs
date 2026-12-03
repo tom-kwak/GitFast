@@ -191,23 +191,6 @@ fn title<'a>(t: &'a Tokens, content: Element<'a, Message>, portion: u16) -> Elem
         .into()
 }
 
-fn changed_range(a: &str, b: &str) -> std::ops::Range<usize> {
-    let prefix = a
-        .chars()
-        .zip(b.chars())
-        .take_while(|(a, b)| a == b)
-        .map(|(c, _)| c.len_utf8())
-        .sum::<usize>();
-    let suffix = a[prefix..]
-        .chars()
-        .rev()
-        .zip(b[prefix..].chars().rev())
-        .take_while(|(a, b)| a == b)
-        .map(|(c, _)| c.len_utf8())
-        .sum::<usize>();
-    prefix..a.len() - suffix
-}
-
 fn code_rail() -> iced::widget::scrollable::Scrollbar {
     iced::widget::scrollable::Scrollbar::new()
         .width(10)
@@ -979,7 +962,7 @@ impl State {
             values[source],
             ids[source].and_then(|id| file.sources[source].spans.get(id)),
             if row.sources.changed {
-                changed_range(values[source], values[1 - source])
+                widgets::format::changed_range(values[source], values[1 - source])
             } else {
                 0..0
             },
@@ -1056,19 +1039,5 @@ impl State {
             .width(Length::Fixed(t.cols(29)))
             .height(Length::Fill)
             .into()
-    }
-}
-
-#[cfg(test)]
-mod tests {
-    use super::changed_range;
-
-    #[test]
-    fn inline_change_ranges_respect_utf8_and_empty_sides() {
-        let before = "let 한도 = 이전값;";
-        let after = "let 한도 = 새값;";
-        assert_eq!(&before[changed_range(before, after)], "이전");
-        assert_eq!(&after[changed_range(after, before)], "새");
-        assert_eq!(changed_range("", "removed"), 0..0);
     }
 }

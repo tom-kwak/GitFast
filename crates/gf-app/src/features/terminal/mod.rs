@@ -679,7 +679,7 @@ mod tests {
     }
 
     fn three_shells() -> (State, Vec<u64>) {
-        let tokens = crate::theme::preset("gf-dark");
+        let tokens = crate::theme::preset("dark");
         let dir = tempfile::tempdir().expect("dir");
         let mut state = State::default();
         let _ = state.open::<()>(&launch(dir.path(), &tokens));
@@ -691,7 +691,7 @@ mod tests {
 
     #[test]
     fn shells_draw_text_one_point_below_the_app_and_follow_its_size() {
-        let mut tokens = crate::theme::preset("gf-dark");
+        let mut tokens = crate::theme::preset("dark");
         tokens.font_size = 13.0;
         assert!((font(&tokens).size - 12.0).abs() < f32::EPSILON);
         tokens.font_size = 16.0;
@@ -812,7 +812,7 @@ mod tests {
 
     #[test]
     fn the_list_shows_with_a_second_shell_and_the_title_names_a_lone_one() {
-        let tokens = crate::theme::preset("gf-dark");
+        let tokens = crate::theme::preset("dark");
         let dir = tempfile::tempdir().expect("dir");
         let mut state = State::default();
         let _ = state.open::<()>(&launch(dir.path(), &tokens));
@@ -881,7 +881,7 @@ mod tests {
         use iced::futures::StreamExt;
         let runtime = tokio::runtime::Runtime::new().expect("runtime");
         let _entered = runtime.enter();
-        let tokens = crate::theme::preset("gf-dark");
+        let tokens = crate::theme::preset("dark");
         let dir = tempfile::tempdir().expect("dir");
         let mut state = State::default();
         let _ = state.open::<()>(&Launch {
@@ -922,7 +922,7 @@ mod tests {
 
     #[test]
     fn marks_tell_the_prompt_from_a_program() {
-        let t = crate::theme::preset("gf-dark");
+        let t = crate::theme::preset("dark");
         let mark = |job| list::mark(&t, &job);
         assert_eq!(mark(Job::Idle), ("❯", t.dim));
         assert_eq!(mark(Job::Running(Some("vim".into()))), ("●", t.accent()));

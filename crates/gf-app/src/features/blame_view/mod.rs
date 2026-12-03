@@ -320,6 +320,7 @@ impl State {
                                 t,
                                 &l.content,
                                 spans.and_then(|s| s.get(i)),
+                                None,
                                 self.find.row_hits(i, ())
                             ),
                         ]

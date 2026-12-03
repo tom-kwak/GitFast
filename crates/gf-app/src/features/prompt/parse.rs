@@ -73,7 +73,7 @@ pub const BUILTINS: &[(&str, &str)] = &[
     ),
     (
         ":theme",
-        ":theme [system|gf-dark|gf-light|dracula|cd-dark|cd-light]",
+        ":theme [name] — cycle themes or choose one by name from Settings",
     ),
     (":log", "show/hide the command log                    ⌘J"),
     (":refs", "show/hide the refs sidebar                   ⌘B"),

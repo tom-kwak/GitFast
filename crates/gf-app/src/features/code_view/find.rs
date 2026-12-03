@@ -4,7 +4,7 @@ use std::sync::Arc;
 
 use iced::Task;
 
-use super::{Code, Document, LIST_ID, Message, Output, Pane, PreviewRow, State, row_height};
+use super::{Code, Document, LIST_ID, Message, Output, Pane, State, row_height};
 use crate::feature::Update;
 use crate::theme::Tokens;
 use crate::widgets::file_search::{self, Hit};
@@ -71,34 +71,15 @@ impl State {
             return Task::none();
         };
         let row = hit.row as usize;
-        let (raw, gutter, list) = if self.split {
-            let Some(aligned) = code.comparison.as_ref().and_then(|c| c.rows.get(row)) else {
-                return Task::none();
-            };
-            let index = match hit.pane {
-                Pane::Before => aligned.before,
-                Pane::After => aligned.after,
-            };
-            let Some((source, index)) = self.pane_code(hit.pane).zip(index) else {
-                return Task::none();
-            };
-            (source.line(index), 3, hit.pane.list_id())
-        } else {
-            (
-                inline_text(code, row),
-                code.max_line_number.to_string().len().max(3) + 3,
-                LIST_ID,
-            )
+        let Some(line) = self.line_at(hit.pane, row) else {
+            return Task::none();
         };
-        file_search::reveal_match(hit, raw, t, list, t.cols(gutter), row_height(t))
-    }
-}
-
-fn inline_text(code: &Code, row: usize) -> &str {
-    match code.preview_rows.as_ref().map(|rows| &rows[row]) {
-        Some(PreviewRow::Removed { text, .. }) => text,
-        Some(PreviewRow::File(index, _)) => code.line(*index),
-        None => code.line(row),
+        let (gutter, list) = if self.split {
+            (3, hit.pane.list_id())
+        } else {
+            (code.max_line_number.to_string().len().max(3) + 3, LIST_ID)
+        };
+        file_search::reveal_match(hit, line.text, t, list, t.cols(gutter), row_height(t))
     }
 }
 
@@ -127,13 +108,12 @@ fn matches(code: &Code, split: bool, query: &str) -> Arc<[Hit<Pane>]> {
                 }),
         )
     } else {
-        let len = code
-            .preview_rows
-            .as_ref()
-            .map_or(code.lines.len(), Vec::len);
         file_search::matches(
             query,
-            (0..len).map(|row| (row, Pane::After, inline_text(code, row))),
+            (0..code.inline_len()).filter_map(|row| {
+                code.inline_line(row)
+                    .map(|line| (row, Pane::After, line.text))
+            }),
         )
     }
 }

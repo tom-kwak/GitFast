@@ -1,71 +1,17 @@
-//! The terminal-look color schemes (PLAN.md §4-1).
+//! The warm default and Dracula color palettes (PLAN.md §4-1).
 
 use super::{DEFAULT_FONT_SIZE, rgb};
 use crate::theme::{Ansi, Look, Tokens};
 
-pub(super) fn gf_dark() -> Tokens {
+pub(super) fn dracula(name: &'static str, look: Look) -> Tokens {
     Tokens {
-        name: "gf-dark",
-        dark: true,
-        bg: rgb(0x0f1115),
-        surface: rgb(0x181b21),
-        fg: rgb(0xd7dae0),
-        accent: rgb(0x5fd4d4),
-        dim: rgb(0x6b7280),
-        border: rgb(0x2a2f38),
-        selection: rgb(0x26303d),
-        diff_selection: (rgb(0x315b9c), rgb(0xffffff)),
-        ansi: Ansi {
-            black: rgb(0x1d2026),
-            red: rgb(0xf26d6d),
-            green: rgb(0x7fd18b),
-            yellow: rgb(0xe8c06a),
-            blue: rgb(0x6ea8fe),
-            magenta: rgb(0xd38cf2),
-            cyan: rgb(0x5fd4d4),
-            white: rgb(0xe6e6e6),
-        },
-        font_size: DEFAULT_FONT_SIZE,
-        look: Look::TERMINAL,
-    }
-}
-
-pub(super) fn gf_light() -> Tokens {
-    Tokens {
-        name: "gf-light",
-        dark: false,
-        bg: rgb(0xfbfbf8),
-        surface: rgb(0xefefe9),
-        fg: rgb(0x24292f),
-        accent: rgb(0x0f7b8a),
-        dim: rgb(0x7a7f87),
-        border: rgb(0xd5d5cf),
-        selection: rgb(0xdde6f0),
-        diff_selection: (rgb(0x9bc3ff), rgb(0x102544)),
-        ansi: Ansi {
-            black: rgb(0x24292f),
-            red: rgb(0xc4302b),
-            green: rgb(0x2b8a3e),
-            yellow: rgb(0x9a6700),
-            blue: rgb(0x0b5cad),
-            magenta: rgb(0x8f3fb8),
-            cyan: rgb(0x0f7b8a),
-            white: rgb(0xffffff),
-        },
-        font_size: DEFAULT_FONT_SIZE,
-        look: Look::TERMINAL,
-    }
-}
-
-pub(super) fn dracula() -> Tokens {
-    Tokens {
-        name: "dracula",
+        name,
         dark: true,
         bg: rgb(0x282a36),
         surface: rgb(0x21222c),
         fg: rgb(0xf8f8f2),
         accent: rgb(0x8be9fd),
-        dim: rgb(0x6272a4),
+        dim: rgb(0x8492bd),
         border: rgb(0x44475a),
         selection: rgb(0x44475a),
         diff_selection: (rgb(0x6952a3), rgb(0xf8f8f2)),
@@ -80,13 +26,13 @@ pub(super) fn dracula() -> Tokens {
             white: rgb(0xf8f8f2),
         },
         font_size: DEFAULT_FONT_SIZE,
-        look: Look::TERMINAL,
+        look,
     }
 }
 
-pub(super) fn claude_dark() -> Tokens {
+pub(super) fn warm_dark(name: &'static str, look: Look) -> Tokens {
     Tokens {
-        name: "cd-dark",
+        name,
         dark: true,
         bg: rgb(0x201f1c),
         surface: rgb(0x2a2925),
@@ -107,19 +53,19 @@ pub(super) fn claude_dark() -> Tokens {
             white: rgb(0xe8e6dc),
         },
         font_size: DEFAULT_FONT_SIZE,
-        look: Look::TERMINAL,
+        look,
     }
 }
 
-pub(super) fn claude_light() -> Tokens {
+pub(super) fn warm_light(name: &'static str, look: Look) -> Tokens {
     Tokens {
-        name: "cd-light",
+        name,
         dark: false,
         bg: rgb(0xfaf9f5),
         surface: rgb(0xf0eee6),
         fg: rgb(0x292722),
         accent: rgb(0x98472e),
-        dim: rgb(0x706d62),
+        dim: rgb(0x6d6a5f),
         border: rgb(0xd5cec0),
         selection: rgb(0xeedccd),
         diff_selection: (rgb(0x9c5037), rgb(0xfaf9f5)),
@@ -134,6 +80,6 @@ pub(super) fn claude_light() -> Tokens {
             white: rgb(0xfaf9f5),
         },
         font_size: DEFAULT_FONT_SIZE,
-        look: Look::TERMINAL,
+        look,
     }
 }

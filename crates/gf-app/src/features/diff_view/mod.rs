@@ -24,7 +24,7 @@ use std::sync::Arc;
 use gf_core::model::{DiffLine, FileChange, FileDiff, Hunk, LineKind, Oid};
 use gf_git::{DiffTarget, FileVersion, patch};
 use iced::advanced::mouse::{Button, Click, click};
-use iced::widget::text::Wrapping;
+use iced::widget::text::{Shaping, Wrapping};
 use iced::widget::{Space, button, column, container, row};
 use iced::{Color, Element, Length, Padding, Task};
 
@@ -935,8 +935,6 @@ impl State {
                     LineKind::Added => ('+', t.added()),
                     LineKind::Removed => ('-', t.removed()),
                 };
-                let num =
-                    |n: Option<u32>| n.map_or_else(|| "     ".to_owned(), |n| format!("{n:>5}"));
                 // Syntax-highlighted content when a grammar matched,
                 // otherwise colored by change kind.
                 let spans = self
@@ -952,7 +950,9 @@ impl State {
                             LineKind::Added => t.added(),
                             LineKind::Removed => t.removed(),
                         };
-                        colored(t, widgets::format::code_line(code), color)
+                        widgets::code(t, widgets::format::code_line(code))
+                            .color(color)
+                            .shaping(Shaping::Advanced)
                             .wrapping(Wrapping::None)
                             .into()
                     }
@@ -962,10 +962,22 @@ impl State {
                 let cell = |s: Element<'a, Message>, cols: usize| {
                     container(s).width(Length::Fixed(t.cols(cols))).clip(true)
                 };
+                let number = |n: Option<u32>| {
+                    let label = n.map_or_else(|| "     ".to_owned(), |n| format!("{n:>5}"));
+                    cell(
+                        widgets::code(t, label).size(t.small()).color(t.dim).into(),
+                        5,
+                    )
+                };
                 let mut text_row = row![
-                    cell(dim(t, num(line.old_lineno())).into(), 5),
-                    cell(dim(t, num(line.new_lineno())).into(), 5),
-                    cell(colored(t, format!(" {marker} "), marker_color).into(), 3),
+                    number(line.old_lineno()),
+                    number(line.new_lineno()),
+                    cell(
+                        widgets::code(t, format!(" {marker} "))
+                            .color(marker_color)
+                            .into(),
+                        3
+                    ),
                     content,
                 ]
                 .align_y(iced::Alignment::Center);
@@ -1979,7 +1991,7 @@ index 1111111..2222222 100644
 
     #[test]
     fn minus_folds_the_selected_commit_files_folder_and_enter_reopens_it() {
-        let t = crate::theme::preset("gf-dark");
+        let t = crate::theme::preset("dark");
         let mut s = State::new(Role::Commit);
         s.show(DiffSource::Commit("a".repeat(40).parse().expect("oid")));
         let diff = DIFF.replace("f.txt", "a/f.txt").replace("g.txt", "b/g.txt");
@@ -2071,7 +2083,7 @@ index 1111111..2222222 100644
 
     #[test]
     fn enter_shows_a_held_back_diff_and_is_left_to_the_app_otherwise() {
-        let t = crate::theme::preset("gf-dark");
+        let t = crate::theme::preset("dark");
         let mut s = State::new(Role::Local);
         s.show(DiffSource::Untracked("big.txt".into()));
         loaded(&mut s, large_diff(LARGE_DIFF_LINES + 1, 1));

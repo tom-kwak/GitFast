@@ -24,32 +24,20 @@ use crate::theme::{Tokens, style};
 
 pub(crate) const PUSH_ARROW: &str = "⇡";
 
-/// Text at the base size: monospace in the terminal look, the system UI
-/// font in the modern one ([`crate::theme::Look::ui_font`]). For code,
-/// hashes and anything aligned by columns use [`code`].
+/// Monospace UI text at the base size.
 ///
 /// Shortcut glyphs (`⌘⇧K`) are drawn in the platform's notation
 /// ([`crate::platform::keys::local`]); the same holds for [`dim`].
 pub fn mono<'a>(t: &Tokens, s: impl text::IntoFragment<'a>) -> Text<'a> {
-    in_look_font(
-        t,
-        text(crate::platform::keys::local(s.into_fragment())).size(t.font_size),
-    )
+    text(crate::platform::keys::local(s.into_fragment())).size(t.font_size)
 }
 
 /// Monospace text at the base size in every look: code, hashes, dates in
 /// columns.
 pub fn code<'a>(t: &Tokens, s: impl text::IntoFragment<'a>) -> Text<'a> {
-    text(s.into_fragment()).size(t.font_size)
-}
-
-/// `label` in the look's text font.
-fn in_look_font<'a>(t: &Tokens, label: Text<'a>) -> Text<'a> {
-    if t.look.ui_font {
-        label.font(crate::platform::ui_font())
-    } else {
-        label
-    }
+    text(s.into_fragment())
+        .font(crate::platform::mono_font())
+        .size(t.font_size)
 }
 
 /// Monospace text in a color.
@@ -59,58 +47,35 @@ pub fn colored<'a>(t: &Tokens, s: impl text::IntoFragment<'a>, color: Color) -> 
 
 /// [`dim`], naming shortcuts as written even where the user moved them.
 pub fn dim_as_is<'a>(t: &Tokens, s: impl text::IntoFragment<'a>) -> Text<'a> {
-    in_look_font(
-        t,
-        text(crate::platform::keys::as_is(s.into_fragment()))
-            .size(t.small())
-            .color(t.dim),
-    )
+    text(crate::platform::keys::as_is(s.into_fragment()))
+        .size(t.small())
+        .color(t.dim)
 }
 
 /// Secondary (dim) text.
 pub fn dim<'a>(t: &Tokens, s: impl text::IntoFragment<'a>) -> Text<'a> {
-    in_look_font(
-        t,
-        text(crate::platform::keys::local(s.into_fragment()))
-            .size(t.small())
-            .color(t.dim),
-    )
-}
-
-/// Text in the font the look gives controls: the system UI font in the
-/// modern look, monospace otherwise. For button labels and tab titles, not
-/// for code, hashes or paths.
-pub fn control_text<'a>(t: &Tokens, s: impl text::IntoFragment<'a>) -> Text<'a> {
-    mono(t, s)
+    text(crate::platform::keys::local(s.into_fragment()))
+        .size(t.small())
+        .color(t.dim)
 }
 
 /// The label of a text button: `[ label ⌘O ]` in the terminal look,
-/// `label ⌘O` (shortcut fainter) in the modern one. `shortcut` is shown with
+/// `label ⌘O` (shortcut smaller) in the modern one. `shortcut` is shown with
 /// the label so it is discoverable without opening any help.
-pub(crate) fn button_label<'a, M: 'a>(
-    t: &'a Tokens,
-    label: &str,
-    shortcut: Option<&str>,
-    color: Color,
-) -> Element<'a, M> {
-    if t.look.brackets {
+fn button_label<'a, M: 'a>(t: &'a Tokens, label: &str, shortcut: Option<&str>) -> Element<'a, M> {
+    if t.look.bracketed_labels {
         let label = match shortcut {
             Some(k) => format!("[ {label} {k} ]"),
             None => format!("[ {label} ]"),
         };
         return mono(t, label).into();
     }
-    let label = control_text(t, label.to_owned());
+    let label = mono(t, label.to_owned());
     match shortcut {
-        Some(k) => row![
-            label,
-            mono(t, k.to_owned())
-                .size(t.small())
-                .color(Color { a: 0.6, ..color }),
-        ]
-        .spacing(6)
-        .align_y(iced::Alignment::Center)
-        .into(),
+        Some(k) => row![label, mono(t, k.to_owned()).size(t.small())]
+            .spacing(6)
+            .align_y(iced::Alignment::Center)
+            .into(),
         None => label.into(),
     }
 }
@@ -122,8 +87,18 @@ pub fn text_button<'a, M: Clone + 'a>(
     shortcut: Option<&str>,
     on_press: Option<M>,
 ) -> Element<'a, M> {
-    let color = t.accent();
-    button(button_label(t, label, shortcut, color))
+    text_button_with_color(t, label, shortcut, t.accent(), on_press)
+}
+
+/// A text button with a semantic color chosen by the caller.
+pub fn text_button_with_color<'a, M: Clone + 'a>(
+    t: &'a Tokens,
+    label: &str,
+    shortcut: Option<&str>,
+    color: Color,
+    on_press: Option<M>,
+) -> Element<'a, M> {
+    button(button_label(t, label, shortcut))
         .padding(t.look.button_padding)
         .style(style::text_button(t, color))
         .on_press_maybe(on_press)
@@ -136,12 +111,7 @@ pub fn danger_button<'a, M: Clone + 'a>(
     label: &str,
     on_press: Option<M>,
 ) -> Element<'a, M> {
-    let color = t.error();
-    button(button_label(t, label, None, color))
-        .padding(t.look.button_padding)
-        .style(style::text_button(t, color))
-        .on_press_maybe(on_press)
-        .into()
+    text_button_with_color(t, label, None, t.error(), on_press)
 }
 
 /// A ref badge as the history writes it, `(main) `: kept as text in the
@@ -166,7 +136,7 @@ pub fn badge<'a, M: 'a>(t: &'a Tokens, written: &str, color: Color) -> Element<'
 
 /// A short status word beside a name (`EDITING`, `locked`), with how long
 /// ago it began when that is known (`now`, `3m`). Small colored text in the
-/// terminal look (`EDITING now`); in the modern one a small semibold pill
+/// terminal look (`EDITING now`); in the modern one a small pill
 /// in capitals (`EDITING`, set apart from names written in lower case) with
 /// the age dim beside it, so the pill keeps its width as the age changes.
 pub fn status_tag<'a, M: 'a>(
@@ -185,10 +155,6 @@ pub fn status_tag<'a, M: 'a>(
     let pill = container(
         colored(t, word.to_uppercase(), color)
             .size((t.small() - 1.5).max(8.0))
-            .font(iced::Font {
-                weight: iced::font::Weight::Semibold,
-                ..crate::platform::ui_font()
-            })
             .wrapping(text::Wrapping::None),
     )
     .padding(Padding::from([0.0, t.char_width() * 0.6]))
@@ -354,13 +320,10 @@ pub fn panel<'a, M: 'a>(
 }
 
 /// A panel's title line: `─ TITLE ` (dim, or `━ TITLE ` in `accent`) in the
-/// terminal look, a semibold `Title` in the modern one.
+/// terminal look, `Title` in the modern one.
 pub fn panel_title<'a>(t: &Tokens, title: &str, accent: Option<Color>) -> Text<'a> {
     if t.look.sentence_case {
-        let label = mono(t, t.title(title)).size(t.small()).font(iced::Font {
-            weight: iced::font::Weight::Semibold,
-            ..crate::platform::ui_font()
-        });
+        let label = mono(t, t.title(title)).size(t.small());
         return match accent {
             Some(color) => label.color(color),
             None => label.color(style::tint(t.dim, t.fg, 0.4)),
@@ -422,16 +385,6 @@ pub fn side_panel<'a, M: 'a>(
         .into()
 }
 
-/// The font text inputs type in: the look's text font (system UI font in
-/// the modern look). The command line keeps monospace.
-pub fn input_font(t: &Tokens) -> iced::Font {
-    if t.look.ui_font {
-        crate::platform::ui_font()
-    } else {
-        crate::platform::mono_font()
-    }
-}
-
 /// A toolbar button: like [`text_button`], but resting unfilled in the
 /// modern look so a row of them stays calm.
 pub fn toolbar_button<'a, M: Clone + 'a>(
@@ -441,7 +394,7 @@ pub fn toolbar_button<'a, M: Clone + 'a>(
     on_press: Option<M>,
 ) -> Element<'a, M> {
     let color = t.accent();
-    button(button_label(t, label, shortcut, color))
+    button(button_label(t, label, shortcut))
         .padding(t.look.button_padding)
         .style(style::quiet_button(t, color))
         .on_press_maybe(on_press)
@@ -685,6 +638,7 @@ pub fn highlighted_line<'a, M: 'a>(
         out.push(iced::widget::span::<(), iced::Font>(s).color(t.tone(tone)));
     }
     iced::widget::rich_text(out)
+        .font(crate::platform::mono_font())
         .size(t.font_size)
         .wrapping(iced::widget::text::Wrapping::None)
         .into()

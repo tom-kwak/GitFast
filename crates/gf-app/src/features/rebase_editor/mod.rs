@@ -287,8 +287,7 @@ impl State {
                             .on_action(move |a| Message::Edit(i, a))
                             .size(t.font_size)
                             .height(Length::Fixed(height))
-                            .style(style::text_area(t))
-                            .font(crate::widgets::input_font(t)),
+                            .style(style::text_area(t)),
                     ]
                     .spacing(6),
                 );
