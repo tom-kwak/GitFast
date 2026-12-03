@@ -114,13 +114,13 @@ impl App {
             PromptCommand::Settings => self.toggle_settings(),
             PromptCommand::Theme(name) => {
                 match name {
-                    Some(n) if theme::CHOICES.contains(&n.as_str()) => self.set_theme(&n),
-                    Some(n) => {
-                        self.flash(
+                    Some(n) => match theme::choice(&n) {
+                        Some(theme) => self.set_theme(theme),
+                        None => self.flash(
                             NoteKind::Error,
                             format!("unknown theme {n} — try: {}", theme::CHOICES.join(", ")),
-                        );
-                    }
+                        ),
+                    },
                     None => self.cycle_theme(false),
                 }
                 Task::none()

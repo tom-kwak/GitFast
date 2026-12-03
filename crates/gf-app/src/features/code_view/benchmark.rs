@@ -15,7 +15,7 @@ use super::*;
 
 #[test]
 fn file_viewport_grows_with_the_window_in_both_modes() {
-    let tokens = crate::theme::preset("gf-dark");
+    let tokens = crate::theme::preset("dark");
     let mut renderer = headless_renderer();
     for split in [false, true] {
         let state = prepared_view("a line\n", split);
@@ -59,7 +59,7 @@ fn bench_large_file_scroll() {
     let many_lines = (0..24_000)
         .map(|i| format!("{i:05} abcdefghij0123456789 abcdefghij0123456789\n"))
         .collect::<String>();
-    let tokens = crate::theme::preset("gf-dark");
+    let tokens = crate::theme::preset("dark");
     let mut renderer = headless_renderer();
     for (name, file) in [("long lines", long_lines), ("many lines", many_lines)] {
         for split in [false, true] {
@@ -134,7 +134,7 @@ fn bench_long_file_wheel_actions() {
     let file = (0..144)
         .map(|i| format!("{i:05} {body}\n"))
         .collect::<String>();
-    let tokens = crate::theme::preset("gf-dark");
+    let tokens = crate::theme::preset("dark");
     let mut renderer = headless_renderer();
     for (label, split, source, movement) in [
         ("single vertical", false, 0, Vector::new(0.0, 60.0)),

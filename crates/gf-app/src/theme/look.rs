@@ -34,33 +34,28 @@ pub struct Look {
     pub radius: f32,
     /// Corner radius of buttons, tabs, list rows and badges.
     pub control_radius: f32,
-    /// Buttons read `[ label ]`; without brackets they are filled instead.
-    pub brackets: bool,
+    /// Button labels read `[ label ]`.
+    pub bracketed_labels: bool,
     /// Ref badges read `(main)`; without parentheses they are filled pills.
     pub paren_badges: bool,
-    /// Text outside code (labels, lists, headers, buttons) uses the system's
-    /// UI font instead of the monospace one; code, diffs and hashes stay
-    /// monospace.
-    pub ui_font: bool,
     /// Section and panel titles are written `Working tree` instead of
     /// `WORKING TREE`, without the `─ ` rule before them.
     pub sentence_case: bool,
-    /// How wide the text font runs against monospace columns, on average
-    /// (1 for monospace): a column budget for text holds `1 / text_width`
-    /// times as many letters.
-    pub text_width: f32,
     /// List rows are this much taller than the terminal look's.
     pub row_scale: f32,
     /// Room inside a panel around its title and content.
     pub panel_padding: Padding,
-    /// Panels are rounded cards with a quiet border, instead of boxes
-    /// outlined in their accent color.
-    pub cards: bool,
+    /// Radius of a docked card. `None` draws a square, outlined panel.
+    pub panel_radius: Option<f32>,
+    /// Opacity of the accent ring around the focused panel.
+    pub focus_opacity: f32,
     /// Room around a text button's label.
     pub button_padding: Padding,
-    /// How strongly a resting filled button is tinted with its color (0–1);
-    /// hover and press go further. Unused while `brackets` is on.
-    pub button_fill: f32,
+    /// Resting tint of a filled button. `None` uses the shared hover and
+    /// pressed backgrounds without a resting fill.
+    pub button_fill: Option<f32>,
+    /// Active tabs use a soft tint with normal text instead of an inverted fill.
+    pub soft_tabs: bool,
     /// Floating boxes cast a soft shadow.
     pub shadow: bool,
 }
@@ -71,11 +66,9 @@ impl Look {
     pub const TERMINAL: Self = Self {
         radius: 0.0,
         control_radius: 0.0,
-        brackets: true,
+        bracketed_labels: true,
         paren_badges: true,
-        ui_font: false,
         sentence_case: false,
-        text_width: 1.0,
         row_scale: 1.0,
         panel_padding: Padding {
             top: 4.0,
@@ -83,29 +76,26 @@ impl Look {
             bottom: 4.0,
             left: 6.0,
         },
-        cards: false,
+        panel_radius: None,
+        focus_opacity: 1.0,
         button_padding: Padding {
             top: 1.0,
             right: 2.0,
             bottom: 1.0,
             left: 2.0,
         },
-        button_fill: 0.0,
+        button_fill: None,
+        soft_tabs: false,
         shadow: false,
     };
 
-    /// Rounded corners, soft filled buttons, pill badges and the system UI
-    /// font for controls; code, hashes and diffs stay monospace.
+    /// Rounded corners, soft filled buttons and pill badges.
     pub const MODERN: Self = Self {
         radius: 8.0,
         control_radius: 5.0,
-        brackets: false,
+        bracketed_labels: false,
         paren_badges: false,
-        ui_font: true,
         sentence_case: true,
-        // San Francisco and Segoe UI run about 0.83 of a monospace column;
-        // a little less room is kept so text rarely meets the clip.
-        text_width: 0.87,
         row_scale: 1.15,
         panel_padding: Padding {
             top: 8.0,
@@ -113,14 +103,16 @@ impl Look {
             bottom: 8.0,
             left: 10.0,
         },
-        cards: true,
+        panel_radius: Some(8.0),
+        focus_opacity: 0.55,
         button_padding: Padding {
             top: 2.0,
             right: 10.0,
             bottom: 2.0,
             left: 10.0,
         },
-        button_fill: 0.14,
+        button_fill: Some(0.14),
+        soft_tabs: true,
         shadow: true,
     };
 }

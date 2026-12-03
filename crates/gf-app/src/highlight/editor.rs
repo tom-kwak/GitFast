@@ -104,7 +104,7 @@ mod tests {
 
     #[test]
     fn editing_after_a_checkpoint_preserves_multiline_comment_colors() {
-        let settings = (PathBuf::from("retry.rs"), crate::theme::preset("gf-dark"));
+        let settings = (PathBuf::from("retry.rs"), crate::theme::preset("dark"));
         let mut editor = Editor::new(&settings);
         for _ in 1..INTERVAL {
             let _ = editor.highlight_line("fn f() {}").count();

@@ -174,8 +174,7 @@ impl State {
                 .on_input(Message::Filter)
                 .size(t.font_size)
                 .padding(3)
-                .style(style::field_input(t))
-                .font(crate::widgets::input_font(t)),
+                .style(style::field_input(t)),
         ]
         .spacing(6)
         .align_y(iced::Alignment::Center);

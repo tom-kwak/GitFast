@@ -13,7 +13,7 @@ use iced::Color;
 use iced::theme::Palette;
 
 pub use look::{Look, title_case};
-pub use presets::{CHOICES, follows_system, preset, resolve};
+pub use presets::{CHOICES, choice, follows_system, preset, resolve};
 
 /// The 8 standard ANSI colors.
 #[derive(Debug, Clone, Copy, PartialEq)]
@@ -155,19 +155,6 @@ impl Tokens {
         (self.font_size * factor * self.look.row_scale).round()
     }
 
-    /// How many letters of text fit where `cols` monospace columns do, in
-    /// the look's text font ([`Look::text_width`]): for cutting text with
-    /// `…` to a column measured in monospace columns.
-    pub fn text_cols(&self, cols: usize) -> usize {
-        #[allow(
-            clippy::cast_precision_loss,
-            clippy::cast_possible_truncation,
-            clippy::cast_sign_loss
-        )]
-        let fits = (cols as f32 / self.look.text_width).floor() as usize;
-        fits
-    }
-
     /// A section title as the look writes it ([`title_case`]).
     pub fn title(&self, title: &str) -> String {
         title_case(&self.look, title)
@@ -193,4 +180,21 @@ impl Tokens {
             },
         )
     }
+}
+
+#[cfg(test)]
+fn contrast_ratio(a: Color, b: Color) -> f32 {
+    fn luminance(c: Color) -> f32 {
+        let linear = |v: f32| {
+            if v <= 0.04045 {
+                v / 12.92
+            } else {
+                ((v + 0.055) / 1.055).powf(2.4)
+            }
+        };
+        0.2126 * linear(c.r) + 0.7152 * linear(c.g) + 0.0722 * linear(c.b)
+    }
+
+    let (a, b) = (luminance(a), luminance(b));
+    (a.max(b) + 0.05) / (a.min(b) + 0.05)
 }

@@ -701,7 +701,7 @@ fn commit_row<'a>(
         marker.into()
     });
 
-    let line_text = summary_line(c, badges, t.text_cols(summary_cols));
+    let line_text = summary_line(c, badges, summary_cols);
     let marks = g.and_then(|g| cut_marks(c, g));
     let mut hint = row_hint(c, badges, line_text.cut);
     if let Some(m) = &marks {
@@ -1373,7 +1373,7 @@ mod tests {
 
     #[test]
     fn reveal_selects_the_commit_and_scrolls_only_when_out_of_view() {
-        let t = crate::theme::preset("gf-dark");
+        let t = crate::theme::preset("dark");
         let h = row_height(&t);
         let list = commits(50);
         let mut s = shown(list.clone(), false);

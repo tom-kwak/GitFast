@@ -897,8 +897,7 @@ impl<P: Clone> Dialog<P> {
                 .on_input(move |v| Message::Field(i, v))
                 .size(t.font_size)
                 .padding(4)
-                .style(style::field_input(t))
-                .font(crate::widgets::input_font(t));
+                .style(style::field_input(t));
             if let Some(id) = FIELD_IDS.get(i) {
                 input = input.id(*id);
             }
@@ -977,8 +976,7 @@ impl<P: Clone> Dialog<P> {
                 .on_action(Message::Area)
                 .size(t.font_size)
                 .height(Length::Fixed(t.font_size * 9.0))
-                .style(style::text_area(t))
-                .font(crate::widgets::input_font(t));
+                .style(style::text_area(t));
             col = col.push(column![dim(t, format!("│ {}", area.label)), editor].spacing(2));
         }
         let inline = self.choice.as_ref().filter(|c| c.inline);

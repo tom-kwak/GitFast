@@ -1,54 +1,35 @@
 //! Shared line rendering for the inline and side-by-side layouts.
 
+use std::ops::Range;
+
 use gf_core::model::LineKind;
 use iced::widget::{column, container, mouse_area, row};
-use iced::{Background, Element, Length, Padding};
+use iced::{Color, Element, Length, Padding};
 
 use super::{
-    COMPARE_GUTTER, Code, LIST_ID, Message, Pane, PreviewRow, State, comparison, row_height,
+    COMPARE_GUTTER, Code, LIST_ID, Message, Pane, State, comparison, lines::Line, row_height,
     scroll_marks,
 };
 use crate::theme::{Tokens, style};
 use crate::widgets::file_search::code_text;
 use crate::widgets::selectable_line::{Geometry, selectable_line};
 use crate::widgets::virtual_list::{virtual_gutter, virtual_list};
-use crate::widgets::{colored, dim};
+use crate::widgets::{self, dim};
 
 impl State {
     pub(super) fn lines<'a>(&'a self, t: &'a Tokens, code: &'a Code) -> Element<'a, Message> {
         let digits = code.max_line_number.to_string().len().max(3);
         let list = virtual_list(
             LIST_ID,
-            code.preview_rows
-                .as_ref()
-                .map_or(code.lines.len(), Vec::len),
+            code.inline_len(),
             row_height(t),
             t.cols(digits + code.widest + 5),
             self.scroll,
             move |row| {
-                let (index, kind) = match code.preview_rows.as_ref().map(|rows| &rows[row]) {
-                    None => (row, LineKind::Context),
-                    Some(PreviewRow::File(index, kind)) => (*index, *kind),
-                    Some(PreviewRow::Removed { number, text }) => {
-                        let hits = self.find.row_hits(row, Pane::After);
-                        let text = code_text(t, text, None, hits);
-                        return row_content(
-                            t,
-                            Some((digits, *number as usize)),
-                            LineKind::Removed,
-                            text,
-                        )
-                        .0
-                        .style(move |_| container::Style {
-                            background: style::diff_line_color(t, LineKind::Removed)
-                                .map(Background::Color),
-                            ..container::Style::default()
-                        })
-                        .into();
-                    }
-                };
-                let hits = self.find.row_hits(row, Pane::After);
-                self.source_line(t, code, Pane::After, index, Some(digits), kind, hits)
+                code.inline_line(row).map_or_else(
+                    || iced::widget::space().into(),
+                    |line| self.line_view(t, code, row, Pane::After, Some(digits), line),
+                )
             },
             Message::Scrolled,
         );
@@ -60,48 +41,45 @@ impl State {
         self.selection_area(list)
     }
 
-    #[allow(clippy::too_many_arguments)] // The display row differs from the source line in diffs.
-    fn source_line<'a>(
+    fn line_view<'a>(
         &'a self,
         t: &'a Tokens,
         code: &'a Code,
+        row: usize,
         pane: Pane,
-        index: usize,
         digits: Option<usize>,
-        kind: LineKind,
-        hits: impl Iterator<Item = (std::ops::Range<usize>, bool)>,
+        line: Line<'a>,
     ) -> Element<'a, Message> {
-        let raw = code.line(index);
+        let kind = line.kind;
         let text = code_text(
             t,
-            raw,
-            code.spans.as_ref().and_then(|spans| spans.get(index)),
-            hits,
+            line.text,
+            line.spans,
+            change_block(t, code.comparison.as_ref(), line.version, line.index, kind),
+            self.find.row_hits(row, pane),
         );
-        let (line, marker) = row_content(t, digits.map(|d| (d, index + 1)), kind, text);
+        let (content, marker) = row_content(t, digits.map(|d| (d, line.index + 1)), kind, text);
         let code_x = t.cols(digits.unwrap_or(0) + 3);
         let selection = if self.active_pane == pane {
-            code.selection_on(index, self.selection())
-                .into_iter()
-                .collect()
+            line.selected(row, &self.selection()).into_iter().collect()
         } else {
             Vec::new()
         };
         selectable_line(
-            line,
-            raw,
+            content,
+            line.text,
             Geometry {
                 marker_x: code_x - t.char_width(),
                 code_x,
                 cell: t.char_width(),
                 size: t.font_size,
             },
-            move |pointer| Message::Pressed(pane, index, pointer),
+            move |pointer| Message::Pressed(pane, row, pointer),
         )
         .background(style::diff_line_color(t, kind))
         .selected(selection, t.diff_selection, marker)
         .on_drag(self.dragging && self.active_pane == pane, move |pointer| {
-            Message::Dragged(pane, index, pointer)
+            Message::Dragged(pane, row, pointer)
         })
         .into()
     }
@@ -109,13 +87,14 @@ impl State {
     pub(super) fn comparison_view<'a>(
         &'a self,
         t: &'a Tokens,
+        code: &'a Code,
         comparison: &'a comparison::Comparison,
         labels: [&'static str; 2],
     ) -> Element<'a, Message> {
         let caption_height = row_height(t);
         let has_marks = !comparison.marks.is_empty();
         let caption = |side, label: &'static str| {
-            let label = if self.pane_code(side).is_none() {
+            let label = if code.compared_code(side).is_none() {
                 format!("{label} · no file")
             } else {
                 label.to_owned()
@@ -126,23 +105,19 @@ impl State {
                 .width(Length::FillPortion(1))
         };
         let pane = |side: Pane| {
-            let code = self.pane_code(side);
+            let source = code.compared_code(side);
             let id = side.list_id();
             let list = virtual_list(
                 id,
                 comparison.rows.len(),
                 row_height(t),
-                t.cols(code.map_or(0, |c| c.widest) + 5),
+                t.cols(source.map_or(0, |c| c.widest) + 5),
                 self.scroll,
                 move |row| {
-                    let (index, kind) = comparison_line(comparison.rows[row], side);
-                    match (code, index) {
-                        (Some(source), Some(index)) => {
-                            let hits = self.find.row_hits(row, side);
-                            self.source_line(t, source, side, index, None, kind, hits)
-                        }
-                        _ => iced::widget::space().into(),
-                    }
+                    code.compared_line(row, side).map_or_else(
+                        || iced::widget::space().into(),
+                        |line| self.line_view(t, code, row, side, None, line),
+                    )
                 },
                 move |pos| Message::CompareScrolled(id, pos),
             );
@@ -155,7 +130,7 @@ impl State {
         };
         let longest = [Pane::Before, Pane::After]
             .into_iter()
-            .filter_map(|side| self.pane_code(side))
+            .filter_map(|side| code.compared_code(side))
             .map(|code| code.lines.len())
             .max()
             .unwrap_or(0);
@@ -171,14 +146,13 @@ impl State {
             |index| {
                 let aligned = comparison.rows[index];
                 let cell = |side| {
-                    let (index, kind) = comparison_line(aligned, side);
                     gutter_number(
                         t,
                         digits,
                         number_width,
                         side,
                         index,
-                        kind,
+                        aligned.line(side),
                         self.dragging && self.active_pane == side,
                     )
                 };
@@ -225,6 +199,17 @@ impl State {
     }
 }
 
+fn change_block(
+    t: &Tokens,
+    comparison: Option<&comparison::Comparison>,
+    pane: Pane,
+    index: usize,
+    kind: LineKind,
+) -> Option<(Range<usize>, Color)> {
+    let color = style::diff_block_color(t, kind)?;
+    Some((comparison?.changed_bytes(pane, index)?, color))
+}
+
 fn row_content<'a>(
     t: &Tokens,
     number: Option<(usize, usize)>,
@@ -237,7 +222,7 @@ fn row_content<'a>(
         LineKind::Removed => ('−', t.removed()),
     };
     let gutter: Element<'a, Message> = match number {
-        Some((digits, number)) => container(dim(t, format!("{number:>digits$}")))
+        Some((digits, number)) => container(line_number(t, digits, number))
             .width(Length::Fixed(t.cols(digits + 1)))
             .into(),
         None => iced::widget::space()
@@ -247,7 +232,8 @@ fn row_content<'a>(
     let row = row![
         gutter,
         iced::widget::space().width(Length::Fixed(t.char_width())),
-        container(colored(t, marker.to_string(), color)).width(Length::Fixed(t.char_width())),
+        container(widgets::code(t, marker.to_string()).color(color))
+            .width(Length::Fixed(t.char_width())),
         text,
     ]
     .align_y(iced::Alignment::Center);
@@ -257,19 +243,10 @@ fn row_content<'a>(
     )
 }
 
-fn comparison_line(row: comparison::Row, side: Pane) -> (Option<usize>, LineKind) {
-    let (index, change) = match side {
-        Pane::Before => (row.before, LineKind::Removed),
-        Pane::After => (row.after, LineKind::Added),
-    };
-    (
-        index,
-        if row.changed {
-            change
-        } else {
-            LineKind::Context
-        },
-    )
+fn line_number(t: &Tokens, digits: usize, number: usize) -> iced::widget::Text<'static> {
+    widgets::code(t, format!("{number:>digits$}"))
+        .size(t.small())
+        .color(t.dim)
 }
 
 fn gutter_number(
@@ -277,18 +254,18 @@ fn gutter_number(
     digits: usize,
     width: f32,
     side: Pane,
-    index: Option<usize>,
-    kind: LineKind,
+    row: usize,
+    line: Option<(usize, LineKind)>,
     dragging: bool,
 ) -> Element<'_, Message> {
-    let Some(index) = index else {
+    let Some((index, kind)) = line else {
         return iced::widget::space()
             .width(width)
             .height(Length::Fill)
             .into();
     };
     let number = index + 1;
-    let number = container(dim(t, format!("{number:>digits$}")))
+    let number = container(line_number(t, digits, number))
         .center_x(width)
         .center_y(Length::Fill);
     selectable_line(
@@ -300,11 +277,11 @@ fn gutter_number(
             cell: t.char_width(),
             size: t.font_size,
         },
-        move |pointer| Message::Pressed(side, index, pointer),
+        move |pointer| Message::Pressed(side, row, pointer),
     )
     .background(style::diff_line_color(t, kind))
     .on_drag(dragging, move |pointer| {
-        Message::Dragged(side, index, pointer)
+        Message::Dragged(side, row, pointer)
     })
     .into()
 }

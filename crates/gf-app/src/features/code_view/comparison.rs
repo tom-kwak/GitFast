@@ -1,10 +1,11 @@
 //! Build aligned rows for a full-file comparison from the loaded Git diff.
 
-use std::sync::Arc;
+use std::{ops::Range, sync::Arc};
 
 use gf_core::model::{FileDiff, LineKind};
 
-use super::{Code, scroll_marks};
+use super::{Code, Pane, scroll_marks};
+use crate::widgets::format::changed_range;
 
 #[derive(Debug, Clone, Copy, PartialEq, Eq)]
 pub(super) struct Row {
@@ -13,12 +14,36 @@ pub(super) struct Row {
     pub changed: bool,
 }
 
+impl Row {
+    pub(super) fn line(self, side: Pane) -> Option<(usize, LineKind)> {
+        let (index, changed) = match side {
+            Pane::Before => (self.before?, LineKind::Removed),
+            Pane::After => (self.after?, LineKind::Added),
+        };
+        Some((
+            index,
+            if self.changed {
+                changed
+            } else {
+                LineKind::Context
+            },
+        ))
+    }
+}
+
 #[derive(Debug)]
 pub(super) struct Comparison {
     pub before: Option<Box<Code>>,
     pub deleted: bool,
     pub rows: Vec<Row>,
     pub marks: Arc<[scroll_marks::Mark]>,
+    replacements: Box<[Replacement]>,
+}
+
+#[derive(Debug)]
+struct Replacement {
+    lines: [usize; 2],
+    ranges: [Range<usize>; 2],
 }
 
 impl Comparison {
@@ -30,6 +55,20 @@ impl Comparison {
         }
         let new = (!deleted).then_some(file);
         let rows = aligned_rows(old, new, diff)?;
+        let replacements = old.zip(new).map_or_else(Vec::new, |(old, new)| {
+            rows.iter()
+                .filter(|row| row.changed)
+                .filter_map(|row| {
+                    let (before, after) = row.before.zip(row.after)?;
+                    let a = old.line(before);
+                    let b = new.line(after);
+                    Some(Replacement {
+                        lines: [before, after],
+                        ranges: [changed_range(a, b), changed_range(b, a)],
+                    })
+                })
+                .collect()
+        });
         let marks = scroll_marks::collect(rows.iter().map(|row| {
             if row.changed {
                 [row.after.is_some(), row.before.is_some()]
@@ -42,7 +81,19 @@ impl Comparison {
             deleted,
             rows,
             marks,
+            replacements: replacements.into_boxed_slice(),
         })
+    }
+
+    /// Replacements are in source order in both panes.
+    pub(super) fn changed_bytes(&self, pane: Pane, line: usize) -> Option<Range<usize>> {
+        let side = usize::from(pane == Pane::After);
+        let index = self
+            .replacements
+            .binary_search_by_key(&line, |change| change.lines[side])
+            .ok()?;
+        let range = &self.replacements[index].ranges[side];
+        (!range.is_empty()).then(|| range.clone())
     }
 }
 

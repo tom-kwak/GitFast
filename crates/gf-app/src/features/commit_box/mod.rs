@@ -243,8 +243,7 @@ impl Feature for State {
                 .on_submit(Message::SummaryDone)
                 .size(t.font_size)
                 .padding(4)
-                .style(style::field_input(t))
-                .font(crate::widgets::input_font(t)),
+                .style(style::field_input(t)),
             colored(t, format!("{len}/{SUMMARY_SOFT}"), len_color),
         ]
         .spacing(6)
@@ -266,8 +265,7 @@ impl Feature for State {
                     text_editor::Binding::from_key_press(key)
                 }
             })
-            .style(style::text_area(t))
-            .font(crate::widgets::input_font(t));
+            .style(style::text_area(t));
 
         let loading = Some("loading…");
         let staging = cx.staging.then_some("updating staged changes…");

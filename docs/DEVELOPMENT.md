@@ -39,7 +39,7 @@ cargo test --workspace
   위젯 상태를 유지합니다(실제 앱처럼 글자 shaping을 한 번만 합니다). `press`(클릭 미리보기)는 위젯
   상태를 따로 둬서 다음 실제 클릭이 더블클릭으로 잡히지 않게 합니다. 준비 단계가 있는 스윕은
   `Ui::open_prepared`로 준비된 저장소를 한 번만 만들고 이후에는 복사해 씁니다.
-- 화면을 디스플레이 없이 보려면 `GF_SHOT_DIR=<폴더> cargo test -p gf-app -- --ignored shots_`를 씁니다. 모양별 테마(gf-dark, modern-dark, modern-light)로 히스토리·커밋 선택·작업 트리·설정 화면을 2× RGBA(`<이름>-<가로>x<세로>.rgba`)로 저장합니다(`Ui::shoot`). PNG로 바꿔 보면 배치와 색을 확인할 수 있습니다. `GF_SHOT_REPO=<저장소>`를 주면 그 저장소의 히스토리(복잡한 그래프)도 찍습니다. `shots_of_worktrees`는 워크트리 패널을 케이스별(메인만, 작업 중·detached·잠김·폴더 삭제, 선택, 연결된 워크트리 탭)로 찍습니다.
+- 화면을 디스플레이 없이 보려면 `GF_SHOT_DIR=<폴더> cargo test -p gf-app -- --ignored shots_of_each_look`를 씁니다. 고정 프리셋 5개로 히스토리·커밋 선택·작업 트리·설정 화면을 2× RGBA(`<이름>-<가로>x<세로>.rgba`)로 저장합니다(`Ui::shoot`). PNG로 바꿔 보면 배치와 색을 확인할 수 있습니다. `GF_SHOT_REPO=<저장소>`를 주면 그 저장소의 히스토리(복잡한 그래프)도 찍습니다. `shots_of_worktrees`는 대표 테마 3개에서 워크트리 패널을 케이스별(메인만, 작업 중·detached·잠김·폴더 삭제, 선택, 연결된 워크트리 탭)로 찍습니다.
 - UI는 테스트로 확인할 수 없는 부분(배치, 색, 실제 키 입력)이 있습니다. 앱을 띄워 확인하지 않았다면 결과 보고에 **"화면 미확인"**을 명시합니다.
 - 커밋은 사용자가 요청할 때만 합니다.
 
@@ -92,7 +92,7 @@ src/
 │  ├─ advanced.rs    merge/rebase/cherry-pick/bisect
 │  ├─ undoing.rs     ⌘Z/⌘⇧Z: 가드 확인 → (확인창) → 복원, undo 목록
 │  ├─ dialogs.rs     공통 확인 다이얼로그(Confirm, Purpose)
-│  ├─ drag.rs        브랜치(refs 패널)·커밋(히스토리)을 체크아웃한 브랜치에 끌어 놓기: 끄는 동안만 마우스를 구독하고(`drag_event`), 놓으면 merge·rebase·cherry-pick 메뉴(각각 기존 확인을 거침)
+│  ├─ drag.rs        브랜치·커밋을 체크아웃한 브랜치에 끌어 놓기. 행의 이동 거리는 같은 좌표계로 재고, 마우스를 놓거나 창을 벗어나는 이벤트는 전역에서 받음. 놓으면 merge·rebase·cherry-pick 메뉴(각각 기존 확인을 거침)
 │  ├─ focus.rs       앞에 표시할 모달 판정, 키 라우팅, 포커스 복원, 패널 테두리
 │  ├─ worktree_ops.rs  worktrees 패널의 Output 처리(열기, 제거, merge into base, update from base …)
 │  ├─ branch_delete.rs 여러 ref를 골라 한 번에 삭제
@@ -104,7 +104,7 @@ src/
 │  └─ regression_tests.rs, keyboard_tests.rs   실제 App으로 돌리는 회귀 테스트
 ├─ features/<name>/mod.rs   피처 하나 = 폴더 하나
 ├─ widgets/          재사용 위젯(virtual_list, pointer, reorder(끌어서 순서 바꾸기), drag(끌기 시작만 알리는 행 래퍼), graph_canvas, format …)
-├─ theme/            색·폰트 토큰(Tokens), 모양(look.rs), 스타일 함수(style.rs), 프리셋(presets/: 모양별 색 구성)
+├─ theme/            색·폰트 토큰(Tokens), 모양(look.rs), 스타일 함수(style.rs), 프리셋(presets/: 팔레트와 모양의 조합)
 └─ highlight/        syntect 구문 강조
 ```
 
@@ -121,6 +121,10 @@ src/
 히스토리 Find는 파일과 커밋 모드에서 같은 검색창과 목록 키를 씁니다. 파일 검색은 기준 커밋의 트리를 조회합니다. 커밋 검색은 현재 그래프 범위를 사용하며 `app/history_search.rs`가 저장소·검색 모드·범위·요청 세대를 확인합니다. 검색어, 모드, 범위를 바꿀 때 기존 커밋 조회는 취소합니다. 선택한 커밋이 화면에 로드되기 전이면 현재 범위의 이력을 늘려 그 위치를 표시합니다. 검색 규칙과 화면 예시는 [히스토리 검색 설계안](HISTORY_SEARCH.md)에 있습니다.
 
 diff 로딩을 바꿀 때는 `features/diff_view/loading.rs`에서 요청 생성과 결과 수락 조건을 함께 확인합니다. App은 `RepoId`와 패널 역할로 결과를 전달합니다. 같은 파일을 다시 읽어도 최신 요청만 본문을 교체하며, 추가 구문 강조는 계산에 사용한 diff에만 붙입니다. `cargo test -p gf-app features::diff_view`로 응답 순서, 선택·복사, 부분 stage를 검증합니다.
+
+파일 변경 보기(`features/code_view`)는 인라인과 좌우 비교 모두 코드·줄 번호·변경 기호를 고정폭으로 표시합니다. 추가·삭제 줄에 옅은 배경을 깔고, 짝이 맞는 교체 줄은 공통 앞뒤 문자를 뺀 구간을 더 진한 배경으로 표시합니다. 이 구간은 파일을 읽을 때 계산하며 텍스트를 검색하거나 선택하면 해당 강조가 위에 그려집니다. `GF_SHOT_DIR=<폴더> cargo test -p gf-app full_file_comparison_draws_change_blocks`로 두 형태의 렌더링을 확인할 수 있습니다.
+
+파일 변경 보기의 드래그와 ⌘A는 표시 순서대로 줄을 선택합니다. 인라인은 삭제·추가 줄을 한 번에 선택할 수 있고, 선택 범위의 변경 기호는 ASCII `-`·`+`로 복사합니다. 좌우 비교는 활성 열에서 선택한 파일 원문을 복사하며, 변경 기호와 줄 번호는 화면에 표시합니다. 원래 줄바꿈을 사용하고, 인라인에서 개행 없이 끝난 이전 줄 뒤에 새 줄이 표시되면 두 줄 사이에 줄바꿈을 넣습니다.
 
 충돌 해결기는 `features/conflict_view`에 있습니다. 충돌 파일을 선택하면 작업 트리 위에 창 크기에 맞춘 넓은 다이얼로그가 열립니다. 왼쪽과 오른쪽에는 양쪽 버전의 전체 파일을, 가운데에는 Git이 워킹 트리에서 자동으로 합친 문맥과 사용자가 선택한 충돌 블록의 결과를 표시합니다. 세 열은 세로 스크롤 하나(`virtual_column`)를 함께 쓰므로 어긋나지 않습니다. 가로 이동은 열마다 따로입니다. 셀은 `widgets::shift`로 코드만 옮기고 줄 번호는 고정합니다. 목록을 감싼 `pan_columns`가 포인터 아래 열의 가로 휠을 받고, 열 아래 가로 스크롤바와 위치를 맞춥니다. 충돌 블록에는 제목 행이 따로 없습니다. `Layout`은 행마다 블록 번호를 두고, 블록의 행 범위(`blocks`)를 만듭니다. 충돌 구간은 배경색으로 구분합니다. 미해결은 warning, 고른 쪽은 accent 톤입니다. Git이 충돌 없이 합친 한쪽 변경은 added(초록) 톤이고 헤더에 개수가 나옵니다. 한쪽에 줄이 없는 칸은 옅게 채웁니다. 블록 첫 행의 양옆 거터(결과 쪽)에 있는 `»`·`«`로 그쪽을 적용합니다. 이미 다른 쪽을 골랐으면 그 뒤에 덧붙이고(ours + theirs), 들어간 쪽은 `✓`로 바뀝니다. 가운데 거터에는 상태(`○`/`✓`, 클릭하면 선택), `✎` 편집, `⋯` 나머지 선택(편집·되돌리기·BASE)이 있습니다. 파일 전체를 한쪽으로 고르는 `accept <branch>`는 아래쪽에 늘 보입니다. 누르면 바로 stage하지 않고, 그쪽 파일 전체를 가운데 Result에 보여 줍니다(`FileEdit::take`). `save & stage`가 `take_side`(`git checkout --ours/--theirs` 후 stage)로 가져옵니다. 결과를 바꾸는 전체 편집과 accept는 이전 결과를 쌓아 두므로 ⌘Z나 `undo result edit`가 한 단계씩 되돌립니다. 지울 쪽(삭제)은 보여 줄 내용이 없어 바로 확인창으로 갑니다. 선택은 파일 안에서 한 줄로 기록되어 ⌘Z가 마지막 선택(전체 편집이면 그 편집)을 되돌리고 ⌘⇧Z가 다시 적용합니다. 바뀐 블록으로 이동합니다. `⋯`의 `undo`는 그 블록의 마지막 선택만 되돌립니다. 직접 편집 중에는 ⌘Z가 편집기 몫입니다. 편집기는 가운데 열 위에 겹쳐 열립니다. 블록 편집기는 그 블록 자리에, `edit result`는 맨 위부터 놓입니다. 편집기 한 줄은 비교 한 행과 높이가 같습니다. 줄이 늘면 빈 행(`Layout::with_room`, 전체 편집은 `with_tail`)을 더 확보하므로 편집기가 따로 스크롤하지 않습니다. 편집기 위의 휠은 `shift::wheel`이 받아 비교 목록을 스크롤하거나 가운데 열을 가로로 옮깁니다. 입력하면 커서가 보이도록 목록과 가운데 열이 따라갑니다. ↑/↓, PageUp/PageDown, Home/End로 목록을 스크롤합니다. 적용하거나 취소하면 같은 영역에 비교 결과가 다시 표시됩니다. 아직 해결하지 않은 블록은 Git 마커가 포함된 채 열리며 마커를 모두 제거해야 편집을 적용할 수 있습니다. `undo result edit`로 전체 편집 전의 블록별 선택으로 돌아갑니다. 블록 간 이동과 블록 안 차이 탐색은 별개입니다. 파일을 오갈 때 탭에서 초안을 보관하며, × 또는 Esc로 닫으면 작업 트리로 돌아갑니다. 직접 편집 중에는 Esc가 먼저 편집을 취소합니다. App은 저장소·경로·요청 번호가 맞을 때만 읽기 결과를 사용하고, 저장은 확인창 없이 `gf-git`의 워킹 트리·인덱스 검증과 해당 경로 stage로 이어집니다. 결과를 화면에서 보고 누르는 데다 ⌘Z로 되돌릴 수 있기 때문입니다. 미리보기가 없는 경우(블록 없는 파일의 `whole file`, 삭제 받아들이기)는 확인창을 거칩니다. 저장이 끝나면 해결기는 다음 충돌 파일을 엽니다(`on_op_done`). 남은 충돌이 없고 머지·리베이스·체리픽·리버트가 진행 중이면 `continue merge` 같은 버튼과 ⏎로 배너의 continue와 같은 작업을 실행하고 해결기를 닫습니다(`finish_label`).
 
@@ -200,17 +204,19 @@ mod tests { /* update/nav 단위 테스트 */ }
 ## 4. UI 규칙 (위반 시 리뷰 반려)
 
 1. **모양은 Look이 정합니다** (PLAN.md §4-1)
-   - 테마는 색 구성과 모양(`theme::Look`)의 조합입니다. 기본은 터미널 모양(`Look::TERMINAL`: 고정폭 폰트, 직각, 그림자 없음, `[ OK ]` 버튼)이고, modern 테마는 `Look::MODERN`(둥근 모서리, 옅게 채운 버튼, 알약 배지, 컨트롤에 시스템 UI 폰트)을 씁니다.
+   - 테마는 색 구성과 모양(`theme::Look`)의 조합입니다. 기본은 터미널 모양(`Look::TERMINAL`: 직각, 그림자 없음, `[ OK ]` 버튼)이고, modern 테마는 `Look::MODERN`(둥근 모서리, 옅게 채운 버튼, 알약 배지)을 씁니다.
    - 피처 코드는 글꼴·모서리·그림자·괄호를 직접 정하지 않습니다.
-     - 글자는 `widgets::mono` / `dim` / `colored`로 씁니다. modern에서는 UI 폰트로 그려집니다. 코드·해시처럼 고정폭이어야 하는 글자만 `widgets::code`를 씁니다. 입력창은 `.font(widgets::input_font(t))`를 붙입니다(명령줄과 충돌 편집기는 제외).
-     - 패널·섹션 제목은 대문자로 넘기면 `t.title()`이 모양에 맞게 바꿉니다(`widgets::panel*`은 자동). 목록 행 높이는 `t.row(배율)`로 정해 modern에서 넉넉해지게 합니다.
-     - 버튼은 `widgets::text_button` / `danger_button` / `icon_button`, 툴바·탭 바·상태줄 버튼은 `widgets::toolbar_button`, 라벨만 필요하면 `widgets::button_label`, ref 배지는 `widgets::badge`, 이름 옆 짧은 상태 표시(`EDITING now`, `locked`)는 `widgets::status_tag`(경과 시간은 알약 밖에 따로 넘김), 사이드바 패널은 `widgets::side_panel`을 씁니다.
+     - 글자는 `widgets::mono` / `dim` / `colored`로 씁니다. 목록·버튼·입력창은 모든 테마에서 앱의 고정폭 기본 글꼴을 따릅니다. 단축키 표기 변환 없이 원문을 보여 주는 코드와 해시는 `widgets::code`를 씁니다.
+     - 패널·섹션 제목은 대문자로 적고 `widgets::panel_title`에 넘깁니다(`widgets::panel*`은 자동). 장식 없는 제목은 `t.title()`을 씁니다. 목록 행 높이는 `t.row(배율)`로 정해 modern에서 넉넉해지게 합니다.
+     - 버튼은 `widgets::text_button` / `danger_button` / `icon_button`을 씁니다. 상황에 따라 의미 색을 지정할 텍스트 버튼은 `widgets::text_button_with_color`, 툴바·탭 바·상태줄 버튼은 `widgets::toolbar_button`을 씁니다. ref 배지는 `widgets::badge`, 이름 옆 짧은 상태 표시(`EDITING now`, `locked`)는 `widgets::status_tag`(경과 시간은 알약 밖에 따로 넘김), 사이드바 패널은 `widgets::side_panel`을 씁니다.
    - 떠 있는 상자는 `style::modal`(다이얼로그·피커) / `floating_panel`(설정 창), 배너는 `style::banner`, 포커스 테두리는 `style::focus_ring`으로 그립니다. 테두리를 직접 만들 때는 `style::box_border` / `control_border`를 씁니다. `Border { radius: 0.0, .. }`를 직접 쓰지 않습니다.
    - 패널은 `widgets::panel` / `accent_panel` / `panel_with_action`으로 만듭니다. 터미널 모양에서는 직각 상자, modern에서는 둥근 카드입니다.
-   - 새 테마는 `theme/presets/<look>.rs`에 함수를 쓰고 `presets/mod.rs`의 `PRESETS`와 `CHOICES`에 한 줄씩 넣습니다. 시스템 모드를 따르는 이름은 `FOLLOW_SYSTEM`에 넣습니다. 새 모양은 `theme/look.rs`에 `Look` 상수를 추가합니다.
+   - 작업 트리 파일 행은 모든 테마에서 상태 문자와 stage 체크박스 사이에 6px 이상을 확보합니다. 트리 보기의 상태 칸은 `M`이 들어가도록 글자 크기만큼 확보하고 폴더 들여쓰기도 이 칸에 맞춥니다.
+   - 테마는 `presets/mod.rs`의 `PRESETS`와 `CHOICES`에 등록합니다. 기본 및 Dracula 팔레트는 `presets/palettes.rs`에, Modern 팔레트는 `presets/modern.rs`에 둡니다. 새 모양은 `theme/look.rs`에 추가합니다. 시스템 모드를 따르는 이름은 `FOLLOW_SYSTEM`에, 이전 테마 이름은 `gf_config::canonical_theme_name`에 등록합니다.
 2. **색은 토큰만** 씁니다. 색 상수를 직접 쓰지 않습니다.
    - 의미 색: `t.added()`, `t.removed()`, `t.warning()`, `t.error()`, `t.accent()`, `t.branch()`, `t.tag()`, `t.head()`, `t.dim`
    - 파일 상태 글자 색은 반드시 `widgets::change_color(t, code)`로 정합니다. 워킹트리와 히스토리가 같은 색이어야 합니다.
+   - 기본 배경·표면의 보조 문구와 추가 상태, diff 선택 글자, `modern-light`에서 채워진 상태의 텍스트 버튼은 4.5:1 이상의 대비를 테스트합니다.
 3. **긴 목록은 `widgets::virtual_list::virtual_list`**를 씁니다.
    - 줄 높이는 함수 하나(`row_height(t)`)로 정의해 뷰와 키보드 이동이 같은 값을 씁니다.
    - 스크롤 id는 `const` 하나로 둡니다.
@@ -336,7 +342,7 @@ gf는 성능이 가장 중요합니다. 새 코드는 아래 규칙을 지킵니
 ## 8. 테스트 작성법
 
 - **gf-app 피처**: UI 없이 `State::update` / `nav`를 호출하고 `Update.output` 또는 `Moved.message`를 `matches!`로 검사합니다.
-  - 토큰이 필요하면 `crate::theme::preset("gf-dark")`를 씁니다.
+  - 토큰이 필요하면 `crate::theme::preset("dark")`를 씁니다.
 - **App 전체(회귀 테스트)**: `ui_sweep::Ui`로 실제 `App`을 창 없이 띄워 사용자처럼 조작하고 git 결과를 확인합니다.
   - `Ui::open_with(|repo| …)`로 fixture 저장소를 준비하고, `ui.click("label")`·`ui.send(Message::…)`로 조작하고, `ui.shows(..)`·`ui.flash()`로 확인합니다.
   - 저장소를 바꾸는 동작은 `app/regression_tests.rs`, 키 라우팅은 `app/keyboard_tests.rs`(`Message::KeyInput`)에 둡니다. 기존 기능을 바꾸기 전에 지금 동작을 고정하는 테스트를 먼저 추가합니다.

@@ -10,7 +10,7 @@ use iced::{Background, Border, Color, Shadow, Theme, Vector};
 
 use super::Tokens;
 
-/// Border of a docked panel: always square, since panels meet edge to edge.
+/// A square outline.
 fn square(color: Color, width: f32) -> Border {
     Border {
         color,
@@ -80,16 +80,11 @@ pub fn banner(t: &Tokens, color: Color, amount: f32) -> impl Fn(&Theme) -> conta
 /// The ring around the focused panel: `color` while focused, transparent
 /// otherwise so the layout does not move.
 pub fn focus_ring(t: &Tokens, color: Color) -> impl Fn(&Theme) -> container::Style + use<> {
-    let border = if t.look.cards {
-        let soft = if color.a > 0.0 {
-            Color { a: 0.55, ..color }
-        } else {
-            color
-        };
-        box_border(t, soft, 1.0)
-    } else {
-        control_border(t, color, 1.0)
+    let color = Color {
+        a: color.a * t.look.focus_opacity,
+        ..color
     };
+    let border = panel_outline(t, color, 1.0);
     move |_| container::Style {
         border,
         ..container::Style::default()
@@ -152,28 +147,35 @@ pub fn panel(t: &Tokens) -> impl Fn(&Theme) -> container::Style + '_ {
 /// The side bar's panel: [`panel`] in the terminal look; in the modern one
 /// a borderless card on the surface color.
 pub fn side_panel(t: &Tokens) -> impl Fn(&Theme) -> container::Style + '_ {
-    move |_| container::Style {
-        text_color: Some(t.fg),
-        background: Some(Background::Color(if t.look.cards {
-            t.surface
+    move |_| {
+        let (background, border) = if t.look.panel_radius.is_some() {
+            (t.surface, panel_outline(t, Color::TRANSPARENT, 0.0))
         } else {
-            t.bg
-        })),
-        border: if t.look.cards {
-            box_border(t, Color::TRANSPARENT, 0.0)
-        } else {
-            square(t.border, 1.0)
-        },
-        ..container::Style::default()
+            (t.bg, panel_border(t, t.border))
+        };
+        container::Style {
+            text_color: Some(t.fg),
+            background: Some(Background::Color(background)),
+            border,
+            ..container::Style::default()
+        }
     }
 }
 
 /// A panel's border: square in `color`, or a rounded card's quiet edge.
 fn panel_border(t: &Tokens, color: Color) -> Border {
-    if t.look.cards {
-        box_border(t, t.border, 1.0)
+    let color = if t.look.panel_radius.is_some() {
+        t.border
     } else {
-        square(color, 1.0)
+        color
+    };
+    panel_outline(t, color, 1.0)
+}
+
+fn panel_outline(t: &Tokens, color: Color, width: f32) -> Border {
+    Border {
+        radius: t.look.panel_radius.unwrap_or_default().into(),
+        ..square(color, width)
     }
 }
 
@@ -249,33 +251,7 @@ pub fn text_button(
     t: &Tokens,
     color: Color,
 ) -> impl Fn(&Theme, button::Status) -> button::Style + '_ {
-    move |_, status| {
-        let background = if t.look.brackets {
-            match status {
-                button::Status::Hovered => Some(t.selection),
-                button::Status::Pressed => Some(t.border),
-                button::Status::Active | button::Status::Disabled => None,
-            }
-        } else {
-            let fill = t.look.button_fill;
-            match status {
-                button::Status::Active => Some(tint(t.bg, color, fill)),
-                button::Status::Hovered => Some(tint(t.bg, color, fill * 1.8)),
-                button::Status::Pressed => Some(tint(t.bg, color, fill * 2.6)),
-                button::Status::Disabled => None,
-            }
-        };
-        button::Style {
-            background: background.map(Background::Color),
-            text_color: if status == button::Status::Disabled {
-                t.dim
-            } else {
-                color
-            },
-            border: control_border(t, Color::TRANSPARENT, 0.0),
-            ..button::Style::default()
-        }
-    }
+    move |_, status| label_button(t, color, status, true)
 }
 
 /// A toolbar button: [`text_button`] in the terminal look; in the modern
@@ -284,13 +260,39 @@ pub fn quiet_button(
     t: &Tokens,
     color: Color,
 ) -> impl Fn(&Theme, button::Status) -> button::Style + '_ {
-    let filled = text_button(t, color);
-    move |theme, status| {
-        let mut style = filled(theme, status);
-        if !t.look.brackets && status == button::Status::Active {
-            style.background = None;
-        }
-        style
+    move |_, status| label_button(t, color, status, false)
+}
+
+fn label_button(
+    t: &Tokens,
+    color: Color,
+    status: button::Status,
+    resting_fill: bool,
+) -> button::Style {
+    use button::Status::{Active, Disabled, Hovered, Pressed};
+
+    let fill = t.look.button_fill;
+    let background = match (fill, status) {
+        (Some(amount), Active) if resting_fill => Some(tint(t.bg, color, amount)),
+        (Some(amount), Hovered) => Some(tint(t.bg, color, amount * 1.8)),
+        (Some(amount), Pressed) => Some(tint(t.bg, color, amount * 2.6)),
+        (None, Hovered) => Some(t.selection),
+        (None, Pressed) => Some(t.border),
+        (_, Active | Disabled) => None,
+    };
+    let text_color = if status == Disabled {
+        t.dim
+    } else if fill.is_some() && background.is_some() && !t.dark {
+        // Keep the action hue legible against the stronger pressed tint.
+        tint(color, t.fg, 0.35)
+    } else {
+        color
+    };
+    button::Style {
+        background: background.map(Background::Color),
+        text_color,
+        border: control_border(t, Color::TRANSPARENT, 0.0),
+        ..button::Style::default()
     }
 }
 
@@ -384,7 +386,7 @@ pub fn card_button(
 pub fn tab(t: &Tokens, active: bool) -> impl Fn(&Theme, button::Status) -> button::Style + '_ {
     move |_, status| {
         let (background, text_color) = match (active, status) {
-            (true, _) if !t.look.brackets => (
+            (true, _) if t.look.soft_tabs => (
                 Some(Background::Color(tint(t.surface, t.accent(), 0.22))),
                 t.fg,
             ),
@@ -412,7 +414,9 @@ pub fn code_tab(
 ) -> impl Fn(&Theme, button::Status) -> button::Style + '_ {
     move |_, status| {
         let (background, text_color) = match (active, status) {
-            (true, _) if t.look.cards => (Some(Background::Color(tint(t.bg, accent, 0.2))), t.fg),
+            (true, _) if t.look.soft_tabs => {
+                (Some(Background::Color(tint(t.bg, accent, 0.2))), t.fg)
+            }
             (true, _) => (Some(Background::Color(accent)), t.bg),
             (false, button::Status::Hovered | button::Status::Pressed) => {
                 (Some(Background::Color(tint(t.bg, accent, 0.25))), t.fg)
@@ -489,21 +493,52 @@ pub fn tint(base: Color, over: Color, amount: f32) -> Color {
     }
 }
 
-/// Background of a diff line: faint green/red for added/removed lines, so
-/// changes stay visible when the text itself is syntax-colored.
-fn diff_line_bg(t: &Tokens, kind: LineKind) -> Option<Background> {
-    let amount = if t.dark { 0.14 } else { 0.12 };
+fn diff_tint(t: &Tokens, kind: LineKind, amount: f32) -> Option<Color> {
     match kind {
         LineKind::Context => None,
-        LineKind::Added => Some(Background::Color(tint(t.bg, t.added(), amount))),
-        LineKind::Removed => Some(Background::Color(tint(t.bg, t.removed(), amount))),
+        LineKind::Added => Some(tint(t.bg, t.added(), amount)),
+        LineKind::Removed => Some(tint(t.bg, t.removed(), amount)),
     }
 }
 
 /// A diff line's background color by change kind (`None`: unchanged).
 pub fn diff_line_color(t: &Tokens, kind: LineKind) -> Option<Color> {
-    match diff_line_bg(t, kind) {
-        Some(Background::Color(c)) => Some(c),
-        _ => None,
+    diff_tint(t, kind, if t.dark { 0.14 } else { 0.12 })
+}
+
+/// Stronger fill for the changed text within a replaced line.
+pub fn diff_block_color(t: &Tokens, kind: LineKind) -> Option<Color> {
+    diff_tint(t, kind, if t.dark { 0.30 } else { 0.25 })
+}
+
+#[cfg(test)]
+mod tests {
+    use super::*;
+    use crate::theme::{contrast_ratio, preset};
+
+    #[test]
+    fn light_modern_button_labels_contrast_with_their_fill() {
+        use button::Status::{Active, Hovered, Pressed};
+
+        let t = preset("modern-light");
+        let theme = t.iced_theme();
+        for color in [t.accent(), t.error(), t.dim] {
+            let normal = text_button(&t, color);
+            let quiet = quiet_button(&t, color);
+            assert!(quiet(&theme, Active).background.is_none());
+            for (style, status) in [
+                (normal(&theme, Active), Active),
+                (normal(&theme, Hovered), Hovered),
+                (normal(&theme, Pressed), Pressed),
+                (quiet(&theme, Hovered), Hovered),
+                (quiet(&theme, Pressed), Pressed),
+            ] {
+                let Some(Background::Color(bg)) = style.background else {
+                    panic!("missing fill for {status:?}");
+                };
+                let ratio = contrast_ratio(style.text_color, bg);
+                assert!(ratio >= 4.5, "{color:?} {status:?}: {ratio:.2}");
+            }
+        }
     }
 }

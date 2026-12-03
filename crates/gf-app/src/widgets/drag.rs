@@ -108,34 +108,46 @@ impl<M: Clone> Widget<M, iced::Theme, iced::Renderer> for Drag<'_, M> {
         // The content sees the event as usual unless a drag is on.
         let mut forward = Some(cursor);
         match (state, event) {
-            (State::Idle, Event::Mouse(mouse::Event::ButtonPressed(mouse::Button::Left))) => {
-                if let Some(p) = cursor.position_over(layout.bounds()) {
-                    next = State::Pressed(p);
-                }
+            (
+                State::Idle | State::Pressed(_),
+                Event::Mouse(mouse::Event::ButtonPressed(mouse::Button::Left)),
+            ) => {
+                next = cursor
+                    .position_over(layout.bounds())
+                    .map_or(State::Idle, State::Pressed);
             }
-            (State::Pressed(from), Event::Mouse(mouse::Event::CursorMoved { position }))
-                if moved_far(from, *position) =>
+            // Scrollables translate the cursor into content coordinates,
+            // while CursorMoved's position is still in window coordinates.
+            (State::Pressed(from), Event::Mouse(mouse::Event::CursorMoved { .. }))
+                if cursor
+                    .land()
+                    .position()
+                    .is_some_and(|to| moved_far(from, to)) =>
             {
                 next = State::Dragging;
                 shell.publish(self.on_start.clone());
                 // Let go of the hover and press the content had.
                 forward = Some(mouse::Cursor::Unavailable);
             }
-            (State::Pressed(_), Event::Mouse(mouse::Event::ButtonReleased(_))) => {
+            (
+                State::Pressed(_),
+                Event::Mouse(mouse::Event::ButtonReleased(mouse::Button::Left)),
+            ) => {
                 next = State::Idle;
             }
-            (State::Dragging, Event::Mouse(mouse::Event::ButtonReleased(_))) => {
+            (State::Dragging, Event::Mouse(mouse::Event::ButtonReleased(mouse::Button::Left))) => {
                 next = State::Idle;
                 // The button pressed when the drag began resets unclicked.
                 forward = Some(mouse::Cursor::Unavailable);
             }
             (
-                State::Dragging,
+                State::Pressed(_) | State::Dragging,
                 Event::Keyboard(keyboard::Event::KeyPressed {
                     key: keyboard::Key::Named(keyboard::key::Named::Escape),
                     ..
                 })
-                | Event::Window(window::Event::Unfocused),
+                | Event::Window(window::Event::Unfocused)
+                | Event::Mouse(mouse::Event::CursorLeft),
             ) => {
                 next = State::Idle;
                 forward = Some(mouse::Cursor::Unavailable);

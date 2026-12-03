@@ -1,6 +1,6 @@
 //! Translates global iced input and window events into app messages.
 
-use iced::{event, keyboard, window};
+use iced::{event, keyboard, mouse, window};
 
 use super::{Message, focus};
 use crate::features::{context_menu, diff_view, history};
@@ -77,6 +77,12 @@ pub(super) fn global_event(
     _id: window::Id,
 ) -> Option<Message> {
     match event {
+        // Release can arrive in the same event batch that starts the drag,
+        // before its motion subscription is installed.
+        iced::Event::Mouse(mouse::Event::ButtonReleased(mouse::Button::Left)) => {
+            Some(Message::DragReleased)
+        }
+        iced::Event::Mouse(mouse::Event::CursorLeft) => Some(Message::DragCancelled),
         iced::Event::Keyboard(keyboard::Event::ModifiersChanged(m)) => Some(Message::Modifiers(m)),
         iced::Event::Keyboard(keyboard::Event::KeyPressed {
             key,

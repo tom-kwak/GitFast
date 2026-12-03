@@ -147,8 +147,7 @@ impl<P: PartialEq> Search<P> {
                 .size(t.font_size)
                 .padding(4)
                 .width(Length::Fill)
-                .style(style::field_input(t))
-                .font(crate::widgets::input_font(t)),
+                .style(style::field_input(t)),
             dim(t, count),
             widgets::icon_button_maybe(
                 t,
@@ -261,18 +260,21 @@ fn match_bounds(t: &Tokens, raw: &str, range: Range<usize>) -> Option<Range<f32>
     )
 }
 
-/// Split syntax spans at match boundaries while retaining their colors outside matches.
+/// Draw code with syntax colors, an optional change block and search matches.
+/// Search matches take precedence where both backgrounds overlap.
 pub fn code_text<'a, M: 'a>(
     t: &'a Tokens,
     raw: &'a str,
     syntax: Option<&'a Spans>,
+    change: Option<(Range<usize>, iced::Color)>,
     hits: impl Iterator<Item = (std::ops::Range<usize>, bool)>,
 ) -> Element<'a, M> {
     let mut hits = hits.peekable();
-    if hits.peek().is_none() {
+    if hits.peek().is_none() && change.is_none() {
         return match syntax {
             Some(spans) => widgets::highlighted_line(t, spans, raw),
-            None => widgets::mono(t, format::code_line(raw))
+            None => widgets::code(t, format::code_line(raw))
+                .shaping(text::Shaping::Advanced)
                 .wrapping(Wrapping::None)
                 .into(),
         };
@@ -292,6 +294,11 @@ pub fn code_text<'a, M: 'a>(
                 Some((range, _)) => (range.start.min(end), None),
                 None => (end, None),
             };
+            let (next, change_color) = match &change {
+                Some((range, _)) if at < range.start => (next.min(range.start), None),
+                Some((range, color)) if at < range.end => (next.min(range.end), Some(*color)),
+                _ => (next, None),
+            };
             let text = if next == raw.len() {
                 format::code_line(&raw[at..next])
             } else {
@@ -301,6 +308,8 @@ pub fn code_text<'a, M: 'a>(
             spans.push(if let Some(active) = is_match {
                 let (background, foreground) = t.find_match(active);
                 piece.background(background).color(foreground)
+            } else if let Some(background) = change_color {
+                piece.background(background)
             } else {
                 piece
             });
@@ -314,6 +323,7 @@ pub fn code_text<'a, M: 'a>(
         }
     }
     rich_text(spans)
+        .font(crate::platform::mono_font())
         .size(t.font_size)
         .wrapping(Wrapping::None)
         .into()

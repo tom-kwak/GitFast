@@ -1850,6 +1850,58 @@ fn stage_checkbox(ui: &Ui, name: &str, checked: bool) -> Target {
 }
 
 #[tokio::test]
+async fn working_tree_leaves_space_between_a_file_status_and_its_checkbox() {
+    let mut ui = working_tree(Ui::open().await).await;
+    for theme in ["dark", "modern-dark"] {
+        ui.app.set_theme(theme);
+        for tree in [false, true] {
+            let _ = ui
+                .send(Message::Changes(changes::Message::SetTree(tree)))
+                .await;
+            let file = ui
+                .targets()
+                .into_iter()
+                .find(|t| t.label == "a.txt")
+                .expect("file row");
+            let status = ui
+                .simulator()
+                .find(|candidate: Candidate<'_>| match candidate {
+                    Candidate::Text {
+                        visible_bounds: Some(bounds),
+                        content: "M",
+                        ..
+                    } if (bounds.center().y - file.at.y).abs() < 2.0 => Some(bounds),
+                    _ => None,
+                })
+                .expect("modified status");
+            let checkbox = stage_checkbox(&ui, "a.txt", false);
+            let gap_probe = if tree {
+                let x = status.x + status.width + 5.0;
+                assert!(x < checkbox.at.x);
+                x
+            } else {
+                let x = status.x - 5.0;
+                assert!(x > checkbox.at.x);
+                x
+            };
+            let messages = ui.press(Point::new(gap_probe, file.at.y), mouse::Button::Left);
+            assert!(
+                !messages
+                    .iter()
+                    .any(|m| matches!(m, Message::Changes(changes::Message::Stage(_)))),
+                "{theme}, tree={tree}: the gap is inside the checkbox: {messages:?}",
+            );
+            if let Some(dir) = std::env::var_os("GF_SHOT_DIR") {
+                let dir = PathBuf::from(dir);
+                std::fs::create_dir_all(&dir).expect("shot dir");
+                let view = if tree { "tree" } else { "list" };
+                ui.shoot(&dir, &format!("{theme}-working-{view}-spacing"));
+            }
+        }
+    }
+}
+
+#[tokio::test]
 async fn staging_checkboxes_commit_only_the_checked_changes() {
     let mut ui = working_tree(Ui::open().await).await;
     for (name, checked) in [("b.txt", true), ("a.txt", false)] {
@@ -3096,30 +3148,39 @@ async fn view_file_loads_the_version_for_each_changes_group() {
 }
 
 #[tokio::test]
-async fn local_view_shows_removed_lines_but_copies_the_current_file() {
+async fn inline_file_changes_copy_both_versions_and_their_markers() {
     let mut ui = a_txt_shown().await;
     let opened = ui.click("[ View ]").await;
     assert!(!opened.repo_changed);
     let labels = ui.targets();
-    let removed = labels
-        .iter()
-        .find(|t| t.label == "three")
-        .expect("removed text");
     let marker = labels
         .iter()
-        .find(|t| t.label == "−" && t.at.x < removed.at.x && (t.at.y - removed.at.y).abs() < 1.0)
-        .expect("removed line marker");
-    assert!(
-        labels.iter().any(|t| {
-            t.label == "+" && (t.at.x - marker.at.x).abs() < 1.0 && t.at.y > marker.at.y
+        .find(|t| {
+            t.label == "−"
+                && labels.iter().any(|number| {
+                    number.label == "  3"
+                        && number.at.x < t.at.x
+                        && (number.at.y - t.at.y).abs() < 2.0
+                })
         })
-    );
+        .expect("removed line 3 has a marker in its gutter");
+    let added = labels
+        .iter()
+        .find(|t| t.label == "+" && (t.at.x - marker.at.x).abs() < 1.0 && t.at.y > marker.at.y)
+        .expect("added line marker");
     assert!(ui.shows("  4"), "unchanged lines are included");
+    let start = Point::new(marker.at.x - ui.app.tokens.char_width() / 3.0, marker.at.y);
+    let end = Point::new(added.at.x + ui.app.tokens.cols(20), added.at.y);
+    let _ = ui.drag(start, end).await;
     let viewer = ui.app.code_dialog.as_mut().expect("file dialog");
+    assert!(matches!(
+        viewer.update(code_view::Message::Copy).output,
+        Some(code_view::Output::Copy(text)) if text == "-three\n+changed"
+    ));
     let _ = viewer.update(code_view::Message::SelectAll);
     assert!(matches!(
         viewer.update(code_view::Message::Copy).output,
-        Some(code_view::Output::Copy(text)) if text == "one\ntwo\nchanged\nfour\n"
+        Some(code_view::Output::Copy(text)) if text == "one\ntwo\n-three\n+changed\nfour\n"
     ));
 }
 
@@ -3216,6 +3277,65 @@ async fn file_find_searches_removed_text_and_both_comparison_panes() {
 }
 
 #[tokio::test]
+async fn full_file_comparison_draws_change_blocks_in_both_layouts() {
+    use crate::theme::style;
+    use gf_core::model::LineKind;
+
+    let mut ui = working_tree(
+        Ui::open_with(|repo| {
+            repo.write("a.txt", "setting = old value;\n");
+            repo.commit_all("record a setting");
+            repo.write("a.txt", "setting = new option;\n");
+        })
+        .await,
+    )
+    .await;
+    let _ = ui
+        .send(Message::Changes(changes::Message::Select(
+            "a.txt".into(),
+            changes::Group::Unstaged,
+        )))
+        .await;
+    let _ = ui.click("[ View ]").await;
+    assert!(ui.shows("FILE CHANGES"));
+    ui.app.set_theme("modern-light");
+    ui.settle();
+
+    let check = |ui: &Ui, layout: &str| {
+        let (size, pixels) = ui.simulator().pixels(&ui.app.theme());
+        if let Some(dir) = std::env::var_os("GF_SHOT_DIR") {
+            let dir = PathBuf::from(dir);
+            std::fs::create_dir_all(&dir).expect("shot dir");
+            let name = format!("file-changes-{layout}-{}x{}.rgba", size.width, size.height);
+            std::fs::write(dir.join(name), &pixels).expect("save file changes shot");
+        }
+        let t = &ui.app.tokens;
+        for kind in [LineKind::Removed, LineKind::Added] {
+            for color in [
+                style::diff_line_color(t, kind),
+                style::diff_block_color(t, kind),
+            ] {
+                let color = color.expect("change color").into_rgba8();
+                let matching = pixels
+                    .as_chunks::<4>()
+                    .0
+                    .iter()
+                    .filter(|pixel| pixel.iter().zip(color).all(|(a, b)| a.abs_diff(b) <= 1))
+                    .take(20)
+                    .count();
+                assert_eq!(matching, 20, "{layout}: missing {kind:?} fill {color:?}");
+            }
+        }
+    };
+    check(&ui, "inline");
+    let _ = ui
+        .send(Message::CodeDialog(code_view::Message::SetSplit(true)))
+        .await;
+    assert!(ui.shows("Index"));
+    check(&ui, "split");
+}
+
+#[tokio::test]
 async fn side_by_side_aligns_replacements_and_copies_the_selected_side() {
     let mut ui = working_tree(
         Ui::open_with(|r| {
@@ -3245,6 +3365,8 @@ async fn side_by_side_aligns_replacements_and_copies_the_selected_side() {
     };
     let before = find_line("  4", code_view::Pane::Before);
     let after = find_line("  5", code_view::Pane::After);
+    let removed = find_line("−", code_view::Pane::Before);
+    let added = find_line("+", code_view::Pane::After);
     assert!((before.at.y - after.at.y).abs() < 1.0);
     let center = WINDOW.width / 2.0;
     let gutter = ui.app.tokens.cols(6);
@@ -3258,6 +3380,14 @@ async fn side_by_side_aligns_replacements_and_copies_the_selected_side() {
         assert!(!clicked.repo_changed);
         let viewer = ui.app.code_dialog.as_mut().expect("file dialog");
         let _ = viewer.update(code_view::Message::SelectAll);
+        assert!(matches!(viewer.update(code_view::Message::Copy).output,
+            Some(code_view::Output::Copy(text)) if text == expected));
+    }
+    for (marker, expected) in [(removed, "three"), (added, "replacement")] {
+        let from = Point::new(marker.at.x - ui.app.tokens.char_width() / 3.0, marker.at.y);
+        let to = Point::new(marker.at.x + ui.app.tokens.cols(20), marker.at.y);
+        let _ = ui.drag(from, to).await;
+        let viewer = ui.app.code_dialog.as_mut().expect("file dialog");
         assert!(matches!(viewer.update(code_view::Message::Copy).output,
             Some(code_view::Output::Copy(text)) if text == expected));
     }
@@ -5044,7 +5174,7 @@ async fn settings_from_the_welcome_screen_apply_and_remember_the_theme() {
     assert!(ui.app.settings_open);
     assert!(ui.shows(concat!("v", env!("CARGO_PKG_VERSION"))));
     let _ = ui.click("APPEARANCE").await;
-    for name in ["gf-light", "cd-dark", "cd-light"] {
+    for name in ["dracula", "dark", "light"] {
         let _ = ui.click(name).await;
         assert_eq!(ui.app.tokens.name, name);
     }
@@ -5053,13 +5183,13 @@ async fn settings_from_the_welcome_screen_apply_and_remember_the_theme() {
     let selected = ui
         .targets()
         .into_iter()
-        .find(|target| target.label == "cd-light")
+        .find(|target| target.label == "light")
         .expect("selected theme");
     assert!(ui.press(selected.at, mouse::Button::Left).is_empty());
 
     let saved = Settings::load(&ui.app.paths.settings_file()).expect("saved settings");
     let (reopened, _) = App::boot(ui.app.paths.clone(), saved);
-    assert_eq!(reopened.tokens.name, "cd-light");
+    assert_eq!(reopened.tokens.name, "light");
 
     let _ = ui.click("×").await;
     assert!(!ui.app.settings_open);
@@ -5085,15 +5215,19 @@ async fn settings_keys_change_the_theme_without_navigating_the_repository() {
         ui.app.settings_page.section,
         settings_view::Section::Appearance
     );
-    // From gf-dark, ← is `modern` and then `system` (both dark until the
+    assert!(ui.shows("─ THEME"));
+    // From dark, ← is `modern` and then `system` (both dark until the
     // system says light), then the last preset.
     let _ = ui.send(key(Key::Left)).await;
     assert_eq!(ui.app.settings.appearance.theme, "modern");
     assert_eq!(ui.app.tokens.name, "modern-dark");
+    assert!(ui.shows("Appearance"));
+    assert!(ui.targets().iter().any(|target| target.label == "Theme"));
+    assert!(!ui.shows("─ THEME"));
     let _ = ui.send(key(Key::Left)).await;
     assert_eq!(ui.app.settings.appearance.theme, "system");
     let _ = ui.send(key(Key::Left)).await;
-    assert_eq!(ui.app.tokens.name, "cd-light");
+    assert_eq!(ui.app.tokens.name, "dracula");
     assert_eq!(ui.app.pane(), active);
     let _ = ui.send(Message::Key(Shortcut::SelectTab(3))).await;
     assert_eq!(
@@ -5104,7 +5238,7 @@ async fn settings_keys_change_the_theme_without_navigating_the_repository() {
 
     let _ = ui.send(Message::Key(Shortcut::Escape)).await;
     assert!(!ui.app.settings_open);
-    assert_eq!(ui.app.tokens.name, "cd-light");
+    assert_eq!(ui.app.tokens.name, "dracula");
 }
 
 #[tokio::test]
@@ -5857,7 +5991,7 @@ fn feature_and_main(ui: &Ui) -> (Point, Point) {
 
 /// Presses on `from`, moves a little (the drag starts), then onto `to`,
 /// through the widgets as drawn after each step. The release is the app's
-/// own subscription's ([`super::drag::drag_event`]), not the widgets'.
+/// global event listener's, as it might fall outside the source row.
 async fn drag_onto(ui: &mut Ui, from: Point, to: Point) {
     for (at, event) in [
         (from, mouse::Event::ButtonPressed(mouse::Button::Left)),
@@ -5883,19 +6017,21 @@ async fn drag_onto(ui: &mut Ui, from: Point, to: Point) {
     let _ = ui.send(Message::DragMoved(to)).await;
 }
 
-/// Lets go at `at`: the widgets see it, and so does the app's drag
-/// subscription.
+/// Lets go at `at`: both the widgets and the global listener see it.
 async fn release(ui: &mut Ui, at: Point) {
-    let messages: Vec<Message> = {
+    let event = iced::Event::Mouse(mouse::Event::ButtonReleased(mouse::Button::Left));
+    let mut messages: Vec<Message> = {
         let mut sim = ui.simulator();
         sim.point_at(at);
-        sim.simulate([iced::Event::Mouse(mouse::Event::ButtonReleased(
-            mouse::Button::Left,
-        ))]);
+        sim.simulate([event.clone()]);
         sim.into_messages().collect()
     };
+    messages.extend(global_event(
+        event,
+        event::Status::Captured,
+        window::Id::unique(),
+    ));
     let _ = ui.run(messages, false).await;
-    let _ = ui.send(Message::DragReleased).await;
 }
 
 #[tokio::test]
@@ -5966,10 +6102,58 @@ async fn a_commit_dropped_on_the_current_branch_offers_cherry_pick() {
     );
 }
 
-/// A click whose press slips past the drag threshold still picks the
-/// commit: it is selected and its changes are shown.
 #[tokio::test]
-async fn a_commit_picked_up_and_let_go_is_selected_with_its_changes() {
+async fn a_click_with_slight_movement_in_scrolled_history_only_selects_the_commit() {
+    let mut ui = Ui::open_with(|repo| {
+        for i in 0..24 {
+            repo.git(&["commit", "--allow-empty", "-m", &format!("history row {i}")]);
+        }
+    })
+    .await;
+    let oid: gf_core::model::Oid = ui
+        .fixture
+        .repo
+        .git(&["rev-parse", "main~6"])
+        .parse()
+        .expect("oid");
+    let before_scroll = nearest(&ui, oid.short(), Point::ORIGIN);
+    let messages = {
+        let mut sim = ui.simulator();
+        sim.point_at(before_scroll);
+        sim.simulate([iced::Event::Mouse(mouse::Event::WheelScrolled {
+            delta: mouse::ScrollDelta::Pixels { x: 0.0, y: -60.0 },
+        })]);
+        sim.into_messages().collect()
+    };
+    let _ = ui.run(messages, false).await;
+    let commit = nearest(&ui, oid.short(), Point::ORIGIN);
+    assert!(before_scroll.y - commit.y > 6.0, "history scrolled");
+
+    let moved = Point::new(commit.x + 1.0, commit.y);
+    let messages = {
+        let mut sim = ui.simulator();
+        sim.point_at(commit);
+        sim.simulate([iced::Event::Mouse(mouse::Event::ButtonPressed(
+            mouse::Button::Left,
+        ))]);
+        sim.point_at(moved);
+        sim.simulate([
+            iced::Event::Mouse(mouse::Event::CursorMoved { position: moved }),
+            iced::Event::Mouse(mouse::Event::ButtonReleased(mouse::Button::Left)),
+        ]);
+        sim.into_messages().collect()
+    };
+    let _ = ui.run(messages, false).await;
+    let tab = ui.app.active_tab().expect("tab");
+    assert_eq!(tab.history.selected(), Some(&oid));
+    assert!(ui.app.drag.is_none());
+    assert_eq!(tab.sidebar.drop, None);
+}
+
+/// If movement and release are delivered together, the release ends the
+/// drag even though the motion subscription did not see that batch.
+#[tokio::test]
+async fn a_commit_picked_up_and_released_in_one_batch_clears_the_drop_hint() {
     let mut ui = Ui::open().await;
     let oid: gf_core::model::Oid = ui
         .fixture
@@ -5979,12 +6163,37 @@ async fn a_commit_picked_up_and_let_go_is_selected_with_its_changes() {
         .expect("oid");
     let commit = nearest(&ui, oid.short(), Point::ORIGIN);
     let slipped = Point::new(commit.x + 10.0, commit.y);
-    drag_onto(&mut ui, commit, slipped).await;
-    assert!(ui.app.drag.is_some(), "the press became a drag");
-    release(&mut ui, slipped).await;
+    let released = iced::Event::Mouse(mouse::Event::ButtonReleased(mouse::Button::Left));
+    let mut messages: Vec<_> = {
+        let mut sim = ui.simulator();
+        sim.point_at(commit);
+        sim.simulate([iced::Event::Mouse(mouse::Event::ButtonPressed(
+            mouse::Button::Left,
+        ))]);
+        sim.point_at(slipped);
+        sim.simulate([
+            iced::Event::Mouse(mouse::Event::CursorMoved { position: slipped }),
+            released.clone(),
+        ]);
+        sim.into_messages().collect()
+    };
+    assert!(
+        messages
+            .iter()
+            .any(|message| matches!(message, Message::History(history::Message::DragCommit(_)))),
+        "the press became a drag"
+    );
+    messages.extend(global_event(
+        released,
+        event::Status::Captured,
+        window::Id::unique(),
+    ));
+    let _ = ui.run(messages, false).await;
     assert!(ui.app.drag.is_none());
     assert!(ui.app.menu.is_none());
     let tab = ui.app.active_tab().expect("tab");
+    assert_eq!(tab.sidebar.drop, None);
+    assert!(!ui.shows("in the refs panel to cherry-pick"));
     assert_eq!(tab.history.selected(), Some(&oid));
     assert_eq!(tab.code_view, diff_view::Role::Commit);
     assert_eq!(
@@ -6000,8 +6209,39 @@ async fn esc_cancels_a_drag() {
     drag_onto(&mut ui, feature, main).await;
     let _ = ui.send(Message::DragCancelled).await;
     assert!(ui.app.drag.is_none());
-    let _ = ui.send(Message::DragReleased).await;
+    release(&mut ui, main).await;
     assert!(ui.app.menu.is_none());
+}
+
+#[tokio::test]
+async fn leaving_the_window_clears_a_pending_press_and_an_active_drag() {
+    let mut ui = Ui::open().await;
+    let (feature, main) = feature_and_main(&ui);
+    let left = iced::Event::Mouse(mouse::Event::CursorLeft);
+    let moved = Point::new(feature.x + 10.0, feature.y);
+    let messages = {
+        let mut sim = ui.simulator();
+        sim.point_at(feature);
+        sim.simulate([
+            iced::Event::Mouse(mouse::Event::ButtonPressed(mouse::Button::Left)),
+            left.clone(),
+        ]);
+        sim.point_at(moved);
+        sim.simulate([iced::Event::Mouse(mouse::Event::CursorMoved {
+            position: moved,
+        })]);
+        sim.into_messages().collect()
+    };
+    let _ = ui.run(messages, false).await;
+    assert!(ui.app.drag.is_none(), "a new press is required");
+
+    drag_onto(&mut ui, feature, main).await;
+    assert!(ui.app.drag.is_some());
+    let cancelled = global_event(left, event::Status::Ignored, window::Id::unique())
+        .expect("leaving the window ends the drag");
+    let _ = ui.send(cancelled).await;
+    assert!(ui.app.drag.is_none());
+    assert_eq!(ui.app.active_tab().expect("tab").sidebar.drop, None);
 }
 
 /// ⌘ and `key` pressed, as the key handler sees it.
@@ -6146,13 +6386,13 @@ async fn the_system_theme_follows_the_system_mode() {
             settings_view::Section::Appearance,
         )))
         .await;
-    assert!(ui.shows("gf-dark or gf-light, as the system is"));
+    assert!(ui.shows("dark or light, as the system is"));
     let _ = ui.click("system").await;
     assert_eq!(ui.app.settings.appearance.theme, "system");
-    assert_eq!(ui.app.tokens.name, "gf-dark");
+    assert_eq!(ui.app.tokens.name, "dark");
 
     let _ = ui.send(Message::SystemTheme(Mode::Light)).await;
-    assert_eq!(ui.app.tokens.name, "gf-light");
+    assert_eq!(ui.app.tokens.name, "light");
     assert_eq!(ui.app.settings.appearance.theme, "system");
 
     // A chosen preset stays whatever the system does.
@@ -6162,7 +6402,28 @@ async fn the_system_theme_follows_the_system_mode() {
     assert_eq!(ui.app.tokens.name, "dracula");
     // … and the system mode is still known when following it again.
     at_prompt(&mut ui, ":theme system").await;
-    assert_eq!(ui.app.tokens.name, "gf-dark");
+    assert_eq!(ui.app.tokens.name, "dark");
+
+    at_prompt(&mut ui, ":theme modern").await;
+    assert_eq!(ui.app.tokens.name, "modern-dark");
+    let _ = ui.send(Message::SystemTheme(Mode::Light)).await;
+    assert_eq!(ui.app.tokens.name, "modern-light");
+    assert_eq!(ui.app.settings.appearance.theme, "modern");
+}
+
+#[tokio::test]
+async fn the_theme_command_saves_old_names_under_the_current_names() {
+    let mut ui = Ui::welcome().await;
+    for (command, current) in [(":theme gf-light", "light"), (":theme cd-dark", "dark")] {
+        at_prompt(&mut ui, command).await;
+        assert_eq!(ui.app.tokens.name, current);
+        assert_eq!(ui.flash(), format!("theme: {current}"));
+        let saved = std::fs::read_to_string(ui.app.paths.settings_file()).expect("saved settings");
+        assert!(saved.contains(&format!("theme = \"{current}\"")), "{saved}");
+    }
+    at_prompt(&mut ui, ":theme missing").await;
+    assert!(ui.flash().contains("unknown theme missing"));
+    assert_eq!(ui.app.tokens.name, "dark");
 }
 
 /// Types `line` at the `gf ❯` prompt and runs it.
@@ -8487,7 +8748,38 @@ fn target(ui: &Ui, label: &str) -> Target {
         .unwrap_or_else(|| panic!("no {label:?} beside the flash"))
 }
 
-/// Draws the main screens in every theme with a look of its own, without a
+#[tokio::test]
+async fn modern_working_tree_names_use_fixed_width_letters() {
+    let mut ui = Ui::open_with(|repo| {
+        repo.write("WIDE.txt", "first\n");
+        repo.write("iiii.txt", "second\n");
+    })
+    .await;
+    let _ = ui.send(Message::CodeView(diff_view::Role::Local)).await;
+    for theme in ["modern-dark", "modern-light"] {
+        ui.app.set_theme(theme);
+        let mut sim = ui.simulator();
+        let width_of = |sim: &mut sim::Sim<'_>, name| {
+            sim.find(move |candidate: Candidate<'_>| match candidate {
+                Candidate::Text {
+                    content,
+                    visible_bounds: Some(bounds),
+                    ..
+                } if content == name => Some(bounds.width),
+                _ => None,
+            })
+            .expect("the file name is visible")
+        };
+        let uppercase = width_of(&mut sim, "WIDE.txt");
+        let lowercase = width_of(&mut sim, "iiii.txt");
+        assert!(
+            (uppercase - lowercase).abs() < 1.0,
+            "{theme}: {uppercase} vs {lowercase}"
+        );
+    }
+}
+
+/// Draws the main screens in every fixed theme preset, without a
 /// display: `GF_SHOT_DIR=<dir> cargo test -p gf-app -- --ignored shots_`.
 /// With `GF_SHOT_REPO=<repository>` it also draws that repository's history
 /// (a busy graph).
@@ -8500,7 +8792,11 @@ async fn shots_of_each_look() {
     };
     let dir = std::path::PathBuf::from(dir);
     std::fs::create_dir_all(&dir).expect("shot dir");
-    for theme in ["gf-dark", "modern-dark", "modern-light"] {
+    for theme in theme::CHOICES
+        .iter()
+        .copied()
+        .filter(|name| !theme::follows_system(name))
+    {
         let mut ui = Ui::open().await;
         ui.app.set_theme(theme);
         ui.settle();
@@ -8550,7 +8846,7 @@ async fn shots_of_worktrees() {
     };
     let dir = std::path::PathBuf::from(dir);
     std::fs::create_dir_all(&dir).expect("shot dir");
-    for theme in ["gf-dark", "modern-dark", "modern-light"] {
+    for theme in ["dark", "modern-dark", "modern-light"] {
         let mut ui = Ui::open().await;
         ui.app.set_theme(theme);
         let _ = ui
@@ -8652,7 +8948,7 @@ async fn shots_of_the_external_editor() {
             }
         })
         .collect();
-    for theme in ["gf-dark", "modern-dark", "modern-light"] {
+    for theme in ["dark", "modern-dark", "modern-light"] {
         let mut ui = a_txt_shown().await;
         ui.app.set_theme(theme);
         let _ = ui.send(Message::EditorsFound(found.clone())).await;

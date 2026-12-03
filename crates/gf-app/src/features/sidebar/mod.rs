@@ -1519,8 +1519,7 @@ impl State {
             .on_input(Message::Filter)
             .size(t.small())
             .padding(3)
-            .style(style::field_input(t))
-            .font(crate::widgets::input_font(t));
+            .style(style::field_input(t));
 
         let Some(snap) = cx.snapshot else {
             return widgets::side_panel(
@@ -1744,7 +1743,7 @@ mod tests {
 
     #[test]
     fn arrows_walk_headers_and_items_and_fold_sections() {
-        let t = crate::theme::preset("gf-dark");
+        let t = crate::theme::preset("dark");
         let snap = snap();
         let mut s = State::default();
         let key = |s: &mut State, k| s.nav(Nav::plain(k), Some(&snap), &t).map(|m| m.message);
@@ -1954,7 +1953,7 @@ mod tests {
 
     #[test]
     fn keys_walk_and_fold_branch_folders() {
-        let t = crate::theme::preset("gf-dark");
+        let t = crate::theme::preset("dark");
         let snap = Snapshot {
             branches: [
                 branch("main", true),
