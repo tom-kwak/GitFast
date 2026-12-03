@@ -169,6 +169,10 @@ pub struct Page {
     pub capturing: Option<Action>,
     /// Why the key pressed for it was not taken.
     pub capture_error: Option<String>,
+    /// TOOLS: the editor list is dropped down.
+    pub editor_open: bool,
+    /// Why the editor did not open (shown under its row until a pick).
+    pub editor_error: Option<String>,
 }
 
 impl Page {
@@ -207,6 +211,39 @@ pub struct Props<'a> {
     /// (`credential.helper` value, its name).
     pub offer_helper: Option<(&'static str, &'static str)>,
     pub keymap: &'a Keymap,
+    pub editor: EditorRow,
+}
+
+/// TOOLS → editor: what is chosen and what the dropdown offers.
+#[derive(Debug, Clone)]
+pub struct EditorRow {
+    /// The editor's name, or the command.
+    pub shown: String,
+    /// Under the row: how it was chosen, what opens with it.
+    pub note: String,
+    pub options: Vec<EditorOption>,
+}
+
+/// A line of the editor dropdown.
+#[derive(Debug, Clone)]
+pub struct EditorOption {
+    pub label: String,
+    /// Dim at the right: the path, or what the line does.
+    pub hint: String,
+    pub pick: EditorPick,
+    pub current: bool,
+}
+
+#[derive(Debug, Clone, PartialEq, Eq)]
+pub enum EditorPick {
+    /// The first editor found.
+    Auto,
+    /// An installed editor by name.
+    Named(String),
+    /// Asks where the chosen editor is.
+    Location,
+    /// Asks for a command line.
+    Custom,
 }
 
 #[derive(Debug, Clone)]
@@ -232,7 +269,10 @@ pub enum Message {
     UseHelper(&'static str),
     /// Ask for the git executable (`git.executable`).
     EditGit,
-    EditEditor,
+    /// Drop the editor list down, or fold it up.
+    ToggleEditors,
+    CloseEditors,
+    PickEditor(EditorPick),
     EditCloneRoot,
     EditWorktreeRoot,
     /// Ask for the lines of scrollback each shell keeps.
@@ -326,7 +366,7 @@ pub fn view<'a>(t: &'a Tokens, p: Props<'a>) -> Element<'a, Message> {
     .padding(Padding::from([12, 16]))
     .width(Length::Fill)
     .max_width(t.cols(104))
-    .style(style::accent_panel(t, t.accent()))
+    .style(style::floating_panel(t, t.accent()))
     .into()
 }
 
@@ -467,7 +507,7 @@ fn provider_tag<'a>(
     let provider = crate::hosting::PROVIDERS.for_host(services, host);
     let tag = button(colored(t, provider.name(), t.accent()))
         .padding(0)
-        .style(style::text_button(t, t.accent()))
+        .style(style::glyph_button(t, t.accent()))
         .on_press(Message::PickService(host.to_owned()));
     container(widgets::tip(t, tag, "which service is it?".into()))
         .width(t.cols(10))
@@ -743,8 +783,9 @@ fn appearance<'a>(t: &'a Tokens, settings: &'a Settings) -> Element<'a, Message>
 }
 
 fn theme_row<'a>(t: &'a Tokens, name: &'static str, selected: bool) -> Element<'a, Message> {
-    // `system` shows both themes it switches between.
-    let colors = if name == theme::SYSTEM {
+    // A system follower shows both themes it switches between.
+    let follows = theme::follows_system(name);
+    let colors = if follows {
         let (dark, light) = (theme::resolve(name, true), theme::resolve(name, false));
         let (dark, light) = (theme::preset(dark), theme::preset(light));
         [dark.bg, dark.accent(), light.bg, light.accent()]
@@ -752,7 +793,16 @@ fn theme_row<'a>(t: &'a Tokens, name: &'static str, selected: bool) -> Element<'
         let preview = theme::preset(name);
         [preview.bg, preview.fg, preview.accent(), preview.added()]
     };
-    let note = (name == theme::SYSTEM).then(|| dim(t, "gf-dark or gf-light, as the system is"));
+    let note = follows.then(|| {
+        dim(
+            t,
+            format!(
+                "{} or {}, as the system is",
+                theme::resolve(name, true),
+                theme::resolve(name, false)
+            ),
+        )
+    });
     let swatches = colors
         .into_iter()
         .fold(Row::new().spacing(2), |swatches, color| {
@@ -780,6 +830,58 @@ fn theme_row<'a>(t: &'a Tokens, name: &'static str, selected: bool) -> Element<'
         .padding(Padding::from([5, 8]))
         .style(style::row_button(t, selected))
         .on_press_maybe((!selected).then_some(Message::SetTheme(name)))
+        .into()
+}
+
+/// `editor  [ Visual Studio Code ▾ ]` with its list dropping down over
+/// the rows below, as GitHub Desktop's external editor setting.
+fn editor_row<'a>(t: &'a Tokens, page: &'a Page, row_: &EditorRow) -> Element<'a, Message> {
+    let open = page.editor_open;
+    let arrow = if open { "▴" } else { "▾" };
+    let toggle = widgets::text_button(
+        t,
+        &format!("{} {arrow}", row_.shown),
+        None,
+        Some(Message::ToggleEditors),
+    );
+    let base = row![toggle, space().width(Length::Fill)];
+    let list = open.then(|| editor_list(t, row_.options.clone()));
+    let control = widgets::dropdown::dropdown(base, list, 0.0, Message::CloseEditors);
+    let indent = || space().width(t.cols(15));
+    let mut col = Column::new().spacing(2);
+    // Above the row: the list drops down over what is below it.
+    if let Some(error) = &page.editor_error {
+        col = col.push(row![indent(), colored(t, format!("⚠ {error}"), t.error())].spacing(8));
+    }
+    col = col
+        .push(labeled(t, "editor", control))
+        .push(row![indent(), dim(t, row_.note.clone())].spacing(8));
+    col.into()
+}
+
+fn editor_list<'a>(t: &'a Tokens, options: Vec<EditorOption>) -> Element<'a, Message> {
+    let height = t.font_size * 1.9;
+    let rows = options.into_iter().map(|o| {
+        let line = row![
+            colored(t, if o.current { "›" } else { " " }, t.accent()),
+            colored(t, o.label, if o.current { t.accent() } else { t.fg }),
+            space().width(Length::Fill),
+            dim(t, o.hint).wrapping(iced::widget::text::Wrapping::None),
+        ]
+        .spacing(6)
+        .align_y(Alignment::Center);
+        button(line)
+            .width(Length::Fill)
+            .height(Length::Fixed(height))
+            .padding(Padding::from([0, 6]))
+            .style(style::row_button(t, false))
+            .on_press(Message::PickEditor(o.pick))
+            .into()
+    });
+    container(Column::with_children(rows))
+        .width(Length::Fill)
+        .padding(1)
+        .style(crate::theme::style::modal(t, t.accent()))
         .into()
 }
 
@@ -855,13 +957,8 @@ fn tools<'a>(t: &'a Tokens, p: &Props<'a>) -> Element<'a, Message> {
         ]
         .spacing(8)
         .align_y(Alignment::Center),
-        heading(t, "OPEN WORKTREES WITH", None, None),
-        item(
-            "editor",
-            mono(t, wt.editor.as_str()).into(),
-            format!("runs `{} <folder>`", wt.editor),
-            Message::EditEditor,
-        ),
+        heading(t, "OPEN IN", None, None),
+        editor_row(t, p.page, &p.editor),
         labeled(
             t,
             "terminal",

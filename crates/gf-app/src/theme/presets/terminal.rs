@@ -1,51 +1,9 @@
-//! Built-in color schemes. Add a scheme by adding a function and registering it in
-//! [`CHOICES`] and [`preset`]; names are what the settings file and `:theme <name>` use.
+//! The terminal-look color schemes (PLAN.md §4-1).
 
-use iced::Color;
+use super::{DEFAULT_FONT_SIZE, rgb};
+use crate::theme::{Ansi, Look, Tokens};
 
-use super::{Ansi, Tokens};
-
-/// The theme setting that follows the system's light or dark mode.
-pub const SYSTEM: &str = "system";
-
-/// What the theme setting can be: [`SYSTEM`], then each preset. Settings
-/// lists them in this order and `:theme` cycles through them.
-pub const CHOICES: &[&str] = &[
-    SYSTEM, "gf-dark", "gf-light", "dracula", "cd-dark", "cd-light",
-];
-
-/// The preset a theme setting draws with: [`SYSTEM`] is `gf-dark` or
-/// `gf-light` as the system is dark or light.
-pub fn resolve(name: &str, system_dark: bool) -> &str {
-    match name {
-        SYSTEM if system_dark => "gf-dark",
-        SYSTEM => "gf-light",
-        name => name,
-    }
-}
-
-const DEFAULT_FONT_SIZE: f32 = 13.0;
-
-const fn rgb(hex: u32) -> Color {
-    Color::from_rgb8(
-        ((hex >> 16) & 0xff) as u8,
-        ((hex >> 8) & 0xff) as u8,
-        (hex & 0xff) as u8,
-    )
-}
-
-/// Looks up a preset by name; unknown names fall back to `gf-dark`.
-pub fn preset(name: &str) -> Tokens {
-    match name {
-        "gf-light" => gf_light(),
-        "dracula" => dracula(),
-        "cd-dark" | "claude-dark" => claude_dark(),
-        "cd-light" | "claude-light" => claude_light(),
-        _ => gf_dark(),
-    }
-}
-
-fn gf_dark() -> Tokens {
+pub(super) fn gf_dark() -> Tokens {
     Tokens {
         name: "gf-dark",
         dark: true,
@@ -68,10 +26,11 @@ fn gf_dark() -> Tokens {
             white: rgb(0xe6e6e6),
         },
         font_size: DEFAULT_FONT_SIZE,
+        look: Look::TERMINAL,
     }
 }
 
-fn gf_light() -> Tokens {
+pub(super) fn gf_light() -> Tokens {
     Tokens {
         name: "gf-light",
         dark: false,
@@ -94,10 +53,11 @@ fn gf_light() -> Tokens {
             white: rgb(0xffffff),
         },
         font_size: DEFAULT_FONT_SIZE,
+        look: Look::TERMINAL,
     }
 }
 
-fn dracula() -> Tokens {
+pub(super) fn dracula() -> Tokens {
     Tokens {
         name: "dracula",
         dark: true,
@@ -120,10 +80,11 @@ fn dracula() -> Tokens {
             white: rgb(0xf8f8f2),
         },
         font_size: DEFAULT_FONT_SIZE,
+        look: Look::TERMINAL,
     }
 }
 
-fn claude_dark() -> Tokens {
+pub(super) fn claude_dark() -> Tokens {
     Tokens {
         name: "cd-dark",
         dark: true,
@@ -146,10 +107,11 @@ fn claude_dark() -> Tokens {
             white: rgb(0xe8e6dc),
         },
         font_size: DEFAULT_FONT_SIZE,
+        look: Look::TERMINAL,
     }
 }
 
-fn claude_light() -> Tokens {
+pub(super) fn claude_light() -> Tokens {
     Tokens {
         name: "cd-light",
         dark: false,
@@ -172,51 +134,6 @@ fn claude_light() -> Tokens {
             white: rgb(0xfaf9f5),
         },
         font_size: DEFAULT_FONT_SIZE,
-    }
-}
-
-#[cfg(test)]
-mod tests {
-    use super::*;
-
-    /// Every preset (the choices after `system`).
-    const PRESET_NAMES: &[&str] = &["gf-dark", "gf-light", "dracula", "cd-dark", "cd-light"];
-
-    #[test]
-    fn every_listed_preset_resolves_to_itself() {
-        for name in PRESET_NAMES {
-            assert_eq!(preset(name).name, *name);
-        }
-        assert_eq!(preset("claude-dark").name, "cd-dark");
-        assert_eq!(preset("claude-light").name, "cd-light");
-        assert_eq!(preset("nope").name, "gf-dark");
-    }
-
-    #[test]
-    fn system_draws_the_gf_theme_of_the_system_mode() {
-        assert_eq!(resolve(SYSTEM, true), "gf-dark");
-        assert_eq!(resolve(SYSTEM, false), "gf-light");
-        assert_eq!(resolve("dracula", false), "dracula");
-        assert_eq!(&CHOICES[1..], PRESET_NAMES);
-    }
-
-    #[test]
-    fn diff_selection_text_contrasts_with_its_background_in_every_theme() {
-        fn luminance(c: Color) -> f32 {
-            let linear = |v: f32| {
-                if v <= 0.04045 {
-                    v / 12.92
-                } else {
-                    ((v + 0.055) / 1.055).powf(2.4)
-                }
-            };
-            0.2126 * linear(c.r) + 0.7152 * linear(c.g) + 0.0722 * linear(c.b)
-        }
-
-        for name in PRESET_NAMES {
-            let (bg, fg) = preset(name).diff_selection;
-            let (bg, fg) = (luminance(bg), luminance(fg));
-            assert!((bg.max(fg) + 0.05) / (bg.min(fg) + 0.05) >= 4.5, "{name}");
-        }
+        look: Look::TERMINAL,
     }
 }

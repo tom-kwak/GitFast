@@ -22,6 +22,7 @@ mod checkout;
 mod clone;
 mod dialogs;
 mod drag;
+mod editor;
 mod events;
 mod focus;
 mod history_search;
@@ -69,7 +70,7 @@ use crate::features::command_log::NoteKind;
 use crate::features::context_menu;
 use crate::features::dialog::{self, Dialog};
 use crate::features::prompt::PROMPT_ID;
-use crate::features::status_line::Flash;
+use crate::features::status_line::{Flash, Offer};
 use crate::features::{
     changes, command_log, commit_box, diff_view, history, prompt, repo_picker, settings_view,
     sidebar, tab_list, tab_switcher, tabs, terminal, toolbar, welcome, worktrees,
@@ -196,7 +197,11 @@ pub enum Message {
     WorktreePoll,
     /// The window gained (`true`) or lost focus.
     WindowFocus(bool),
-    WindowHeight(f32),
+    WindowSize(iced::Size),
+    /// The error in the status line was pressed: dismissed, log shown.
+    FlashPressed,
+    /// The change count in the status line was pressed: the working tree.
+    ShowChanges,
     Resize(layout::Divider, layout::Resize),
     Changes(changes::Message),
     History(history::Message),
@@ -208,6 +213,10 @@ pub enum Message {
     Dialog(dialog::Message),
     CodeDialog(code_view::Message),
     PathRevealed(Result<(), String>),
+    /// The editors installed here (looked for in the background).
+    EditorsFound(Vec<crate::platform::editors::Found>),
+    /// Opening something in the editor (named) ended.
+    EditorOpened(String, Result<(), String>),
     Picker(repo_picker::Message),
     Switcher(tab_switcher::Message),
     TabList(tab_list::Message),
@@ -488,6 +497,8 @@ pub struct App {
     terminal_focused: bool,
     /// The menu being opened was asked for from the keyboard.
     menu_by_key: bool,
+    /// Editors found installed; `None` until the first look ends.
+    editors: Option<Vec<crate::platform::editors::Found>>,
 }
 
 impl App {
@@ -557,6 +568,7 @@ impl App {
             typing: no_tabs,
             terminal_focused: false,
             menu_by_key: false,
+            editors: None,
         };
         let focus = if no_tabs {
             operation::focus(PROMPT_ID)
@@ -579,7 +591,11 @@ impl App {
             );
         }
         let system_theme = iced::system::theme().map(Message::SystemTheme);
-        (app, Task::batch([restore, focus, git_check, system_theme]))
+        let editors = Self::detect_editors();
+        (
+            app,
+            Task::batch([restore, focus, git_check, system_theme, editors]),
+        )
     }
 
     pub fn title(&self) -> String {
@@ -632,10 +648,13 @@ impl App {
     }
 
     fn flash(&mut self, kind: NoteKind, text: impl Into<String>) {
-        self.flash = Some(Flash {
-            kind,
-            text: text.into(),
-        });
+        self.flash_offer(kind, text, None);
+    }
+
+    /// A result with a button beside it: undo what just ran, or redo
+    /// what was just undone.
+    fn flash_offer(&mut self, kind: NoteKind, text: impl Into<String>, offer: Option<Offer>) {
+        self.flash = Some(Flash::new(kind, text.into(), offer, Instant::now()));
     }
 
     fn save_settings(&mut self) {
@@ -715,6 +734,8 @@ impl App {
             Message::LoggedOut(account, result) => self.logged_out(account, result),
             Message::SettingsProbed(probed) => self.settings_probed(probed),
             Message::CodeDialog(m) => self.on_code_view(m),
+            Message::EditorsFound(found) => self.editors_found(found),
+            Message::EditorOpened(label, result) => self.editor_opened(label, result),
             Message::PathRevealed(result) => {
                 if let Err(e) = result {
                     self.flash(NoteKind::Error, format!("could not show it: {e}"));
@@ -1098,6 +1119,13 @@ impl App {
             Message::Tick => {
                 self.tick = self.tick.wrapping_add(1);
                 self.log.tick();
+                if self
+                    .flash
+                    .as_ref()
+                    .is_some_and(|f| f.expired(Instant::now()))
+                {
+                    self.flash = None;
+                }
                 Task::none()
             }
             Message::FileHovered => {
@@ -1360,9 +1388,26 @@ impl App {
             Message::Undo => self.undo_steps(false, 1),
             Message::Redo => self.undo_steps(true, 1),
             Message::UndoList(m) => self.on_undo_list(m),
-            Message::WindowHeight(height) => {
-                self.splitters.set_window_height(height);
+            Message::WindowSize(size) => {
+                self.splitters.set_window_size(size);
                 Task::none()
+            }
+            Message::ShowChanges => {
+                if let Some(tab) = self.active_tab_mut() {
+                    tab.code_view = diff_view::Role::Local;
+                }
+                self.focus_pane(Pane::Changes);
+                Task::none()
+            }
+            Message::FlashPressed => {
+                self.flash = None;
+                let log_shown = self.settings.appearance.show_command_log
+                    && !self.active_tab().is_some_and(|tab| tab.terminal.visible);
+                if log_shown {
+                    Task::none()
+                } else {
+                    self.on_shortcut(Shortcut::ToggleLog)
+                }
             }
             Message::Resize(divider, event) => {
                 self.resize_divider(divider, event);
@@ -1429,6 +1474,7 @@ impl App {
     /// Opens an action menu where the mouse was last pressed. The prompt
     /// gives up focus so the menu's letter keys are not typed into it.
     pub(super) fn open_menu(&mut self, menu: context_menu::Menu<Message>) -> Task<Message> {
+        let menu = self.name_editor_items(menu);
         self.menu = Some(if self.menu_by_key {
             context_menu::State::centered(menu)
         } else {
@@ -1532,6 +1578,7 @@ impl App {
             }
             Shortcut::CloseTab => self.close_tab(self.active),
             Shortcut::Refresh => self.refresh_active(),
+            Shortcut::OpenInEditor => self.open_repo_in_editor(),
             Shortcut::SelectTab(i) => self.select_tab(i),
             Shortcut::FocusPrompt => self.focus_prompt(),
             Shortcut::ToggleRefs => {
@@ -1636,6 +1683,9 @@ impl App {
                 if marked_files {
                     return self.update(Message::Changes(changes::Message::ClearMarks));
                 }
+                // Nothing else to cancel: an error waiting in the status
+                // line is dismissed.
+                self.flash = None;
                 Task::none()
             }
             // The file viewer and blame take ⌘F themselves (see `focus`); in the
@@ -1696,6 +1746,9 @@ impl App {
         // A clone shows its own progress (not `working`), but turns too.
         if self.busy() || self.cloning.is_some() {
             subs.push(iced::time::every(Duration::from_millis(100)).map(|_| Message::Tick));
+        } else if self.flash.as_ref().is_some_and(|f| f.until.is_some()) {
+            // Takes the result away on time.
+            subs.push(iced::time::every(Duration::from_millis(500)).map(|_| Message::Tick));
         } else if !self.tabs.is_empty() {
             // Keeps relative times (e.g. `⟳ fetch (5m)`) current while idle.
             subs.push(iced::time::every(Duration::from_secs(30)).map(|_| Message::Tick));

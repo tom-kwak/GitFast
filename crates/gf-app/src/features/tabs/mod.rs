@@ -144,7 +144,7 @@ pub fn view<'a>(
         ));
     }
     if !tabs.is_empty() {
-        line = line.push(widgets::text_button(
+        line = line.push(widgets::toolbar_button(
             t,
             "+ open",
             Some("⌘O"),
@@ -153,7 +153,7 @@ pub fn view<'a>(
     }
     line = line.push(widgets::tip(
         t,
-        widgets::text_button(t, "Settings", Some("⌘,"), Some(Message::Settings)),
+        widgets::toolbar_button(t, "Settings", Some("⌘,"), Some(Message::Settings)),
         "Open app settings (⌘,)".into(),
     ));
 

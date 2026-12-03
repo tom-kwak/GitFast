@@ -1,23 +1,80 @@
-//! Bottom status line (tmux/powerline style): branch and upstream state,
-//! change counts, activity indicator, the latest result, and key hints.
+//! Bottom status line (tmux/powerline style), kept short on purpose:
+//!
+//! - left: the branch and what changed, the state you glance at;
+//! - right: one activity slot (a clone, a switch, or the latest result,
+//!   with its undo button), then the toggles of the bottom panels.
+//!
+//! Everything else lives where it is used: upstream and ahead/behind on the
+//! toolbar's pull/push buttons (and in the branch tooltip), the file lists
+//! in the changes panel, the key hints in `?` help. A result goes away by
+//! itself after [`FLASH_SHOWN`]; an error stays until Esc or a click.
 
-use gf_core::model::StatusEntry;
-use iced::widget::{Row, container, row, space};
+use std::time::{Duration, Instant};
+
+use gf_core::model::{HeadInfo, StatusEntry};
+use iced::widget::{Row, button, container, row, space};
 use iced::{Element, Length, Padding};
 
 use crate::features::command_log::NoteKind;
 use crate::repo_tab::RepoTab;
 use crate::theme::{Tokens, style};
-use crate::widgets::{self, colored, dim};
+use crate::widgets::{self, colored, dim, mono};
 
-/// Characters of a flash the bar shows; a longer one is cut, whole on hover.
-pub const FLASH_CHARS: usize = 60;
+/// How long a result stays in the status line. Errors stay until
+/// dismissed.
+pub const FLASH_SHOWN: Duration = Duration::from_secs(5);
+
+/// Fewest characters a cut flash keeps; below that it is not worth showing.
+const FLASH_MIN_CHARS: usize = 12;
+
+/// Longest branch name shown before it is cut (whole on hover).
+const BRANCH_CHARS: usize = 32;
 
 /// Short-lived result shown in the status line after an action.
 #[derive(Debug, Clone)]
 pub struct Flash {
     pub kind: NoteKind,
     pub text: String,
+    /// The button beside the text: undo what just ran, or redo what was
+    /// just undone.
+    pub offer: Option<Offer>,
+    /// When it goes away by itself; `None` stays until Esc, a click, or
+    /// the next result.
+    pub until: Option<Instant>,
+}
+
+impl Flash {
+    /// A result: information goes away after [`FLASH_SHOWN`], an error
+    /// stays until dismissed.
+    pub fn new(kind: NoteKind, text: String, offer: Option<Offer>, now: Instant) -> Self {
+        Self {
+            kind,
+            text,
+            offer,
+            until: (kind == NoteKind::Info).then(|| now + FLASH_SHOWN),
+        }
+    }
+
+    /// A hint that stays while it applies (a drag in progress).
+    pub fn sticky(text: String) -> Self {
+        Self {
+            kind: NoteKind::Info,
+            text,
+            offer: None,
+            until: None,
+        }
+    }
+
+    pub fn expired(&self, now: Instant) -> bool {
+        self.until.is_some_and(|until| now >= until)
+    }
+}
+
+/// What the button beside a result does.
+#[derive(Debug, Clone, Copy, PartialEq, Eq)]
+pub enum Offer {
+    Undo,
+    Redo,
 }
 
 /// Work running in the background that is not tied to a tab (a clone):
@@ -28,7 +85,8 @@ pub struct Running<M> {
     pub on_cancel: M,
 }
 
-/// The undo / redo buttons: what the next undo and redo would do.
+/// The undo / redo buttons a result can offer: what the next undo and redo
+/// would do (`None` when there is nothing left to offer).
 #[derive(Debug, Clone)]
 pub struct UndoBar<M> {
     pub undo: Option<String>,
@@ -45,88 +103,253 @@ pub struct UndoBar<M> {
 pub struct Panels<M> {
     /// Opens the shell panel; `None` without a repository.
     pub on_terminal: Option<M>,
+    pub terminal_open: bool,
     /// Shows or hides the command log (and the prompt with it).
     pub on_log: M,
+    pub log_open: bool,
 }
 
+/// What pressing parts of the line does.
+#[derive(Debug, Clone)]
+pub struct Actions<M> {
+    /// The change count: opens the working tree; `None` while it is open.
+    pub on_changes: Option<M>,
+    /// An error result: dismissed, and the log shown for the details.
+    pub on_flash: M,
+}
+
+/// The working tree in numbers.
+#[derive(Debug, Clone, Copy, Default, PartialEq, Eq)]
+pub struct Changes {
+    pub staged: usize,
+    pub modified: usize,
+    pub untracked: usize,
+    pub conflicts: usize,
+}
+
+impl Changes {
+    pub fn count(entries: &[StatusEntry]) -> Self {
+        let mut c = Self::default();
+        for e in entries {
+            match e {
+                StatusEntry::Conflicted { .. } => c.conflicts += 1,
+                StatusEntry::Untracked { .. } => c.untracked += 1,
+                StatusEntry::Ignored { .. } => {}
+                StatusEntry::Changed { .. } => {
+                    // Staged and modified both is one changed file.
+                    if e.is_staged() {
+                        c.staged += 1;
+                    }
+                    if e.has_unstaged_changes() {
+                        c.modified += 1;
+                    }
+                }
+            }
+        }
+        c
+    }
+
+    /// `3 changes` (or `✓ clean`): the files in the list, each counted once
+    /// even when it is both staged and modified.
+    fn label(&self, files: usize) -> String {
+        match files {
+            0 => "✓ clean".into(),
+            1 => "1 change".into(),
+            n => format!("{n} changes"),
+        }
+    }
+
+    /// The breakdown, for the tooltip, and what a press does.
+    fn breakdown(&self) -> String {
+        format!("{} — open the working tree", self.breakdown_only())
+    }
+
+    /// `1 staged · 2 modified · 1 untracked`.
+    fn breakdown_only(&self) -> String {
+        let parts: Vec<String> = [
+            (self.staged, "staged"),
+            (self.modified, "modified"),
+            (self.untracked, "untracked"),
+        ]
+        .into_iter()
+        .filter(|(n, _)| *n > 0)
+        .map(|(n, what)| format!("{n} {what}"))
+        .collect();
+        parts.join(" · ")
+    }
+}
+
+/// Files listed as changed (conflicts are counted on their own).
+fn changed_files(entries: &[StatusEntry]) -> usize {
+    entries
+        .iter()
+        .filter(|e| {
+            matches!(
+                e,
+                StatusEntry::Changed { .. } | StatusEntry::Untracked { .. }
+            )
+        })
+        .count()
+}
+
+/// `tracks origin/main · ↑1 ahead · ↓2 behind`, for the branch tooltip.
+fn upstream_hint(head: &HeadInfo) -> String {
+    let Some(up) = &head.upstream else {
+        return "no upstream: push to publish it".into();
+    };
+    let mut hint = format!("tracks {up}");
+    match (head.ahead, head.behind) {
+        (0, 0) => hint.push_str(" · up to date"),
+        (ahead, behind) => {
+            if ahead > 0 {
+                hint.push_str(&format!(" · ↑{ahead} to push"));
+            }
+            if behind > 0 {
+                hint.push_str(&format!(" · ↓{behind} to pull"));
+            }
+        }
+    }
+    hint
+}
+
+/// Characters left for the flash once everything else on the line has its
+/// place; `None` when even [`FLASH_MIN_CHARS`] do not fit.
+fn flash_room(line_cols: usize, used_cols: usize) -> Option<usize> {
+    line_cols
+        .checked_sub(used_cols)
+        .filter(|&n| n >= FLASH_MIN_CHARS)
+}
+
+/// Columns a piece of text takes.
+fn cols(s: &str) -> usize {
+    s.chars().count()
+}
+
+#[allow(clippy::too_many_arguments)]
 pub fn view<'a, M: Clone + 'a>(
     t: &'a Tokens,
+    width: f32,
     tab: Option<&'a RepoTab>,
     busy: Option<(&'static str, Option<&str>)>,
     running: Option<Running<M>>,
     flash: Option<&'a Flash>,
     undo: Option<UndoBar<M>>,
     panels: Panels<M>,
+    actions: Actions<M>,
 ) -> Element<'a, M> {
-    let sep = || dim(t, "│");
     let mut left = Row::new().spacing(10).align_y(iced::Alignment::Center);
+    // Columns taken, to know how much of the flash fits.
+    let mut used = 0;
 
     match tab {
-        None => left = left.push(dim(t, "no repository")),
+        None => {
+            left = left.push(dim(t, "no repository"));
+            used += 13;
+        }
         Some(tab) => {
             if let Some(err) = &tab.error {
-                left = left.push(
-                    colored(
-                        t,
-                        format!("⚠ {}", widgets::format::truncate(err, 80)),
-                        t.error(),
-                    )
-                    .wrapping(iced::widget::text::Wrapping::None),
-                );
+                let short = widgets::format::truncate(err, 48);
+                used += cols(&short) + 2;
+                left = left.push(widgets::tip_top(
+                    t,
+                    colored(t, format!("⚠ {short}"), t.error())
+                        .wrapping(iced::widget::text::Wrapping::None),
+                    err.clone(),
+                ));
             }
             if let Some(snap) = &tab.snapshot {
                 let head = &snap.status.head;
                 let branch = tab.head_label().unwrap_or_default();
-                let mut b = row![widgets::segment(t, "⎇", branch, t.branch())].spacing(6);
-                if let Some(up) = &head.upstream {
-                    b = b.push(dim(t, format!("→ {up}")));
-                    if head.ahead > 0 {
-                        b = b.push(colored(t, format!("↑{}", head.ahead), t.success()));
-                    }
-                    if head.behind > 0 {
-                        b = b.push(colored(t, format!("↓{}", head.behind), t.warning()));
-                    }
-                }
-                left = left.push(b).push(sep());
-
-                let (mut staged, mut modified, mut untracked, mut conflicts) = (0, 0, 0, 0);
-                for e in &snap.status.entries {
-                    match e {
-                        StatusEntry::Conflicted { .. } => conflicts += 1,
-                        StatusEntry::Untracked { .. } => untracked += 1,
-                        StatusEntry::Ignored { .. } => {}
-                        StatusEntry::Changed { .. } => {
-                            if e.is_staged() {
-                                staged += 1;
-                            }
-                            if e.has_unstaged_changes() {
-                                modified += 1;
-                            }
-                        }
-                    }
-                }
-                if staged + modified + untracked + conflicts == 0 {
-                    left = left.push(colored(t, "✓ clean", t.success()));
+                let short = widgets::format::truncate(&branch, BRANCH_CHARS);
+                used += cols(&short) + 2;
+                let hint = if short == branch {
+                    upstream_hint(head)
                 } else {
-                    if conflicts > 0 {
-                        left = left.push(colored(t, format!("✗ {conflicts} conflicts"), t.error()));
-                    }
-                    if staged > 0 {
-                        left = left.push(colored(t, format!("● {staged} staged"), t.added()));
-                    }
-                    if modified > 0 {
-                        left = left.push(colored(t, format!("✚ {modified} modified"), t.removed()));
-                    }
-                    if untracked > 0 {
-                        left = left.push(dim(t, format!("? {untracked} untracked")));
-                    }
+                    format!("{branch}\n{}", upstream_hint(head))
+                };
+                left = left.push(widgets::tip_top(
+                    t,
+                    widgets::segment(t, "⎇", short, t.branch()),
+                    hint,
+                ));
+
+                let changes = Changes::count(&snap.status.entries);
+                if changes.conflicts > 0 {
+                    let label = match changes.conflicts {
+                        1 => "✗ 1 conflict".to_owned(),
+                        n => format!("✗ {n} conflicts"),
+                    };
+                    used += cols(&label) + 3;
+                    left = left.push(dim(t, "│")).push(colored(t, label, t.error()));
                 }
+                let files = changed_files(&snap.status.entries);
+                let label = changes.label(files);
+                used += cols(&label) + 3;
+                left = left.push(dim(t, "│"));
+                left = left.push(match (files, actions.on_changes) {
+                    (0, _) => Element::from(colored(t, label, t.success())),
+                    (_, Some(on)) => widgets::tip_top(
+                        t,
+                        button(mono(t, label).color(t.fg))
+                            .padding(0)
+                            .style(style::glyph_button(t, t.fg))
+                            .on_press(on),
+                        changes.breakdown(),
+                    ),
+                    // The working tree is open already: just the numbers.
+                    (_, None) => {
+                        widgets::tip_top(t, mono(t, label).color(t.fg), changes.breakdown_only())
+                    }
+                });
             }
         }
     }
 
     let mut right = Row::new().spacing(10).align_y(iced::Alignment::Center);
-    if let Some((frame, target)) = busy {
+
+    // The panel toggles: always there, always in the same place.
+    let toggle = |label: &'static str, lit: bool, key: &str, on: Option<M>, what: &str| {
+        widgets::tip_top(
+            t,
+            button(mono(t, label))
+                .padding(Padding::from([1, 4]))
+                .style(style::mode_toggle(t, lit))
+                .on_press_maybe(on),
+            format!("{} {what}  {key}", if lit { "hide" } else { "show" }),
+        )
+    };
+    let toggles = row![
+        toggle(
+            "▣ terminal",
+            panels.terminal_open,
+            crate::platform::keys::TERMINAL,
+            panels.on_terminal,
+            "the shell",
+        ),
+        toggle(
+            "≡ log",
+            panels.log_open,
+            "⌘J",
+            Some(panels.on_log),
+            "the command log and prompt",
+        ),
+    ]
+    .spacing(2)
+    .align_y(iced::Alignment::Center);
+    used += 20;
+
+    // One activity at a time, the most pressing first.
+    if let Some(r) = running {
+        right = right.push(
+            row![
+                colored(t, widgets::format::truncate(&r.text, 70), t.warning())
+                    .wrapping(iced::widget::text::Wrapping::None),
+                widgets::text_button(t, "cancel", Some("Esc"), Some(r.on_cancel)),
+            ]
+            .spacing(4)
+            .align_y(iced::Alignment::Center),
+        );
+    } else if let Some((frame, target)) = busy {
         let text = target.map_or_else(
             || format!("{frame} working"),
             |target| {
@@ -138,85 +361,72 @@ pub fn view<'a, M: Clone + 'a>(
         );
         right =
             right.push(colored(t, text, t.warning()).wrapping(iced::widget::text::Wrapping::None));
-    }
-    if let Some(r) = running {
-        right = right.push(
-            row![
-                colored(t, widgets::format::truncate(&r.text, 70), t.warning())
-                    .wrapping(iced::widget::text::Wrapping::None),
-                widgets::text_button(t, "cancel", Some("Esc"), Some(r.on_cancel)),
-            ]
-            .spacing(4)
-            .align_y(iced::Alignment::Center),
-        );
-    }
-    if let Some(f) = flash {
-        let color = match f.kind {
-            NoteKind::Info => t.success(),
-            NoteKind::Error => t.error(),
-        };
-        // One line, always: a wrapped flash would make the bar taller and
-        // move every button above it while the user aims at one.
-        let line = colored(t, widgets::format::truncate(&f.text, FLASH_CHARS), color)
-            .wrapping(iced::widget::text::Wrapping::None);
-        // A cut one says the rest on hover.
-        right = right.push(if f.text.chars().count() > FLASH_CHARS {
-            widgets::tip(t, line, f.text.clone())
-        } else {
-            line.into()
+    } else if let Some(f) = flash {
+        let offer = f.offer.zip(undo).and_then(|(offer, bar)| {
+            let (label, glyph, key, on) = match offer {
+                Offer::Undo => (bar.undo?, "↶ undo", "⌘Z", bar.on_undo),
+                Offer::Redo => (bar.redo?, "↷ redo", "⌘⇧Z", bar.on_redo),
+            };
+            Some((offer, label, glyph, key, on, bar.on_list))
         });
-    }
-    let undo = undo.filter(|b| b.undo.is_some() || b.redo.is_some());
-    // The key hints make room for the undo buttons (the prompt shows the
-    // same hints).
-    let hints = undo.is_none();
-    if let Some(bar) = undo {
-        let mut buttons = Row::new().spacing(2).align_y(iced::Alignment::Center);
-        if let Some(label) = &bar.undo {
-            buttons = buttons.push(widgets::tip(
-                t,
-                widgets::text_button(
+        if offer.is_some() {
+            used += 16;
+        }
+        let line_cols = (width / t.char_width()).max(0.0) as usize;
+        if let Some(room) = flash_room(line_cols, used) {
+            let color = match f.kind {
+                NoteKind::Info => t.success(),
+                NoteKind::Error => t.error(),
+            };
+            // One line, always: a wrapped flash would make the bar taller
+            // and move every button above it while the user aims at one.
+            let line = colored(t, widgets::format::truncate(&f.text, room), color)
+                .wrapping(iced::widget::text::Wrapping::None);
+            let cut = cols(&f.text) > room;
+            right = right.push(match f.kind {
+                // An error says the rest in the log: a click shows it.
+                NoteKind::Error => widgets::tip_top(
                     t,
-                    &format!("↶ {}", widgets::format::truncate(label, 28)),
-                    Some("⌘Z"),
-                    Some(bar.on_undo.clone()),
+                    button(line)
+                        .padding(0)
+                        .style(style::glyph_button(t, color))
+                        .on_press(actions.on_flash),
+                    if cut {
+                        format!("{}\nclick for the log · Esc dismisses", f.text)
+                    } else {
+                        "click for the log · Esc dismisses".into()
+                    },
                 ),
-                format!("undo \"{label}\" (also `:undo`)"),
-            ));
+                NoteKind::Info if cut => widgets::tip_top(t, line, f.text.clone()),
+                NoteKind::Info => line.into(),
+            });
         }
-        if let Some(label) = &bar.redo {
-            buttons = buttons.push(widgets::tip(
-                t,
-                widgets::text_button(t, "↷", Some("⌘⇧Z"), Some(bar.on_redo.clone())),
-                format!("redo \"{label}\" (also `:redo`)"),
-            ));
+        if let Some((offer, label, glyph, key, on, on_list)) = offer {
+            let verb = match offer {
+                Offer::Undo => "undo",
+                Offer::Redo => "redo",
+            };
+            right = right.push(
+                row![
+                    widgets::tip_top(
+                        t,
+                        widgets::toolbar_button(t, glyph, Some(key), Some(on)),
+                        format!("{verb} \"{label}\" (also `:{verb}`)"),
+                    ),
+                    widgets::tip_top(
+                        t,
+                        widgets::toolbar_button(t, "▾", None, Some(on_list)),
+                        "undo history — go back several steps (also `:undo list`)".into(),
+                    ),
+                ]
+                .spacing(2)
+                .align_y(iced::Alignment::Center),
+            );
         }
-        buttons = buttons.push(widgets::tip(
-            t,
-            widgets::text_button(t, "▾", None, Some(bar.on_list.clone())),
-            "undo history — go back several steps (also `:undo list`)".into(),
-        ));
-        right = right.push(buttons);
+    } else if tab.is_none() {
+        right = right.push(dim(t, "⌘O open · ? help").wrapping(iced::widget::text::Wrapping::None));
     }
-    right = right.push(
-        row![
-            widgets::text_button(
-                t,
-                "Terminal",
-                Some(crate::platform::keys::TERMINAL),
-                panels.on_terminal
-            ),
-            widgets::text_button(t, "Log", Some("⌘J"), Some(panels.on_log)),
-        ]
-        .spacing(2)
-        .align_y(iced::Alignment::Center),
-    );
-    if hints {
-        right = right.push(
-            dim(t, "⌘O open · ⌘R refresh · ⌘L prompt · ? help")
-                .wrapping(iced::widget::text::Wrapping::None),
-        );
-    }
+    right = right.push(toggles);
 
     container(
         row![left, space().width(Length::Fill), right]
@@ -228,4 +438,78 @@ pub fn view<'a, M: Clone + 'a>(
     .clip(true)
     .style(style::bar(t))
     .into()
+}
+
+#[cfg(test)]
+mod tests {
+    use super::*;
+    use gf_core::model::{ChangeKind, StatusEntry};
+    use std::path::PathBuf;
+
+    fn changed(index: ChangeKind, worktree: ChangeKind) -> StatusEntry {
+        StatusEntry::Changed {
+            path: PathBuf::from("a"),
+            orig_path: None,
+            index,
+            worktree,
+        }
+    }
+
+    #[test]
+    fn a_result_goes_away_and_an_error_stays() {
+        let now = Instant::now();
+        let info = Flash::new(NoteKind::Info, "✓ commit".into(), None, now);
+        assert!(!info.expired(now));
+        assert!(info.expired(now + FLASH_SHOWN));
+        let error = Flash::new(NoteKind::Error, "✗ push".into(), None, now);
+        assert!(!error.expired(now + FLASH_SHOWN * 100), "until dismissed");
+        assert!(!Flash::sticky("drop on".into()).expired(now + FLASH_SHOWN * 100));
+    }
+
+    #[test]
+    fn a_file_both_staged_and_modified_is_one_change() {
+        let entries = vec![
+            changed(ChangeKind::Modified, ChangeKind::Modified),
+            changed(ChangeKind::Unmodified, ChangeKind::Modified),
+            StatusEntry::Untracked {
+                path: PathBuf::from("b"),
+            },
+        ];
+        let c = Changes::count(&entries);
+        assert_eq!((c.staged, c.modified, c.untracked), (1, 2, 1));
+        assert_eq!(changed_files(&entries), 3);
+        assert_eq!(c.label(3), "3 changes");
+        assert_eq!(
+            c.breakdown(),
+            "1 staged · 2 modified · 1 untracked — open the working tree"
+        );
+        assert_eq!(Changes::default().label(0), "✓ clean");
+        assert_eq!(c.label(1), "1 change");
+    }
+
+    #[test]
+    fn the_branch_tooltip_says_what_to_push_and_pull() {
+        let mut head = HeadInfo {
+            upstream: Some("origin/main".into()),
+            ahead: 1,
+            behind: 2,
+            ..HeadInfo::default()
+        };
+        assert_eq!(
+            upstream_hint(&head),
+            "tracks origin/main · ↑1 to push · ↓2 to pull"
+        );
+        head.ahead = 0;
+        head.behind = 0;
+        assert_eq!(upstream_hint(&head), "tracks origin/main · up to date");
+        head.upstream = None;
+        assert_eq!(upstream_hint(&head), "no upstream: push to publish it");
+    }
+
+    #[test]
+    fn a_narrow_line_drops_the_flash_before_anything_else() {
+        assert_eq!(flash_room(120, 40), Some(80));
+        assert_eq!(flash_room(50, 40), None, "10 columns are not worth it");
+        assert_eq!(flash_room(30, 40), None);
+    }
 }

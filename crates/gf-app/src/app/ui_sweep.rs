@@ -921,6 +921,14 @@ impl Ui {
         self.simulator().frame(&self.app.theme())
     }
 
+    /// Saves the window as drawn to `<dir>/<name>-<w>x<h>.rgba` (raw RGBA
+    /// at 2×), for looking at a screen without a display.
+    pub fn shoot(&self, dir: &std::path::Path, name: &str) {
+        let (size, rgba) = self.simulator().pixels(&self.app.theme());
+        let path = dir.join(format!("{name}-{}x{}.rgba", size.width, size.height));
+        std::fs::write(&path, rgba).expect("write the shot");
+    }
+
     /// Everything the app holds, as text (the pointer is left out: every
     /// click moves it).
     fn state(&self) -> String {
@@ -5077,8 +5085,11 @@ async fn settings_keys_change_the_theme_without_navigating_the_repository() {
         ui.app.settings_page.section,
         settings_view::Section::Appearance
     );
-    // From gf-dark, ← is `system` (dark until the system says light),
-    // then the last preset.
+    // From gf-dark, ← is `modern` and then `system` (both dark until the
+    // system says light), then the last preset.
+    let _ = ui.send(key(Key::Left)).await;
+    assert_eq!(ui.app.settings.appearance.theme, "modern");
+    assert_eq!(ui.app.tokens.name, "modern-dark");
     let _ = ui.send(key(Key::Left)).await;
     assert_eq!(ui.app.settings.appearance.theme, "system");
     let _ = ui.send(key(Key::Left)).await;
@@ -5123,7 +5134,7 @@ async fn history_and_command_log_can_be_collapsed_and_reopened_by_clicking() {
             .iter()
             .any(|t| t.label.contains("keep this log entry"))
     );
-    let _ = ui.click("[ Log").await;
+    let _ = ui.click("≡ log").await;
     assert!(ui.app.settings.appearance.show_command_log);
     assert!(ui.app.shows_prompt(), "the prompt comes with the log");
     assert!(ui.targets().iter().any(|t| t.label == "git status"));
@@ -5148,21 +5159,21 @@ async fn history_and_command_log_can_be_collapsed_and_reopened_by_clicking() {
     let _ = ui.click("▾ HISTORY").await;
     assert!(ui.app.panes().contains(&Pane::History));
     assert_eq!(ui.app.pane(), Pane::History);
-    let _ = ui.click("[ Log").await;
+    let _ = ui.click("≡ log").await;
     assert!(ui.app.settings.appearance.show_command_log);
     assert!(
         ui.targets()
             .iter()
             .any(|target| target.label.contains("keep this log entry"))
     );
-    let _ = ui.click("[ Log").await;
+    let _ = ui.click("≡ log").await;
     assert!(!ui.app.settings.appearance.show_command_log);
 }
 
 #[tokio::test]
 async fn clear_is_disabled_while_the_log_has_nothing_to_clear() {
     let mut ui = Ui::welcome().await;
-    let _ = ui.click("[ Log").await;
+    let _ = ui.click("≡ log").await;
     ui.settle();
     let clear = ui
         .targets()
@@ -7350,19 +7361,35 @@ async fn settings_change_tools_font_size_and_confirmations_by_clicking() {
 
     let _ = ui.click("TOOLS").await;
     assert!(ui.shows("gf terminal · in the worktree’s tab"));
-    let edit_editor = ui
-        .targets()
-        .into_iter()
-        .filter(|target| target.label == "[ Change ]")
-        .nth(2)
-        .expect("editor change button below the git and clone sections");
-    let _ = ui.click_at(&edit_editor, mouse::Button::Left).await;
+    // None found: the dropdown offers automatic and a command.
+    let _ = ui.send(Message::EditorsFound(Vec::new())).await;
+    let _ = ui.click("[ none found ▾ ]").await;
+    assert!(ui.app.settings_page.editor_open);
+    // The list is an overlay: its lines are picked by message.
+    let _ = ui
+        .send(Message::Settings(settings_view::Message::PickEditor(
+            settings_view::EditorPick::Custom,
+        )))
+        .await;
+    assert!(!ui.app.settings_page.editor_open);
+    assert_eq!(
+        ui.app.dialog.as_ref().map(|d| d.title.as_str()),
+        Some("Editor command")
+    );
+    let _ = ui.send(Message::Dialog(dialog::Message::Submit)).await;
+    assert!(
+        ui.app.dialog.as_ref().is_some_and(|d| d.error.is_some()),
+        "a command is required"
+    );
     let _ = ui
         .send(Message::Dialog(dialog::Message::Field(0, "cursor".into())))
         .await;
     let _ = ui.send(Message::Dialog(dialog::Message::Submit)).await;
-    assert_eq!(ui.app.settings.worktrees.editor, "cursor");
-    assert!(ui.shows("runs `cursor <folder>`"));
+    assert_eq!(ui.app.settings.editor.app, "cursor");
+    assert!(
+        ui.shows("runs `cursor <path>`"),
+        "no editor found: a command"
+    );
 
     let _ = ui.click("APPEARANCE").await;
     let size = ui.app.settings.appearance.font_size;
@@ -7379,7 +7406,132 @@ async fn settings_change_tools_font_size_and_confirmations_by_clicking() {
     assert!(ui.shows("every change asks first"));
 
     let saved = Settings::load(&ui.app.paths.settings_file()).expect("saved settings");
-    assert_eq!(saved.worktrees.editor, "cursor");
+    assert_eq!(saved.editor.app, "cursor");
+}
+
+#[tokio::test]
+async fn the_external_editor_is_picked_from_those_found_and_named_in_menus() {
+    use crate::platform::editors::Found;
+    let mut ui = a_txt_shown().await;
+    // Nothing found and nothing chosen: ⌘⇧A shows the setting, and why.
+    let _ = ui.send(Message::EditorsFound(Vec::new())).await;
+    let _ = ui.send(Message::Key(Shortcut::OpenInEditor)).await;
+    assert!(ui.app.settings_open);
+    assert!(ui.app.settings_page.editor_open, "the list dropped down");
+    assert!(ui.shows("⚠ no editor found installed — choose one or type its command"));
+    let _ = ui.send(Message::Key(Shortcut::Settings)).await;
+
+    // Found ones are offered by name; the first is used until one is picked.
+    let apps = tempfile::tempdir().expect("apps");
+    let found = |name: &str| Found {
+        name: name.into(),
+        path: apps.path().join(format!("{name}.app")),
+    };
+    for name in ["Visual Studio Code", "Zed"] {
+        std::fs::create_dir(apps.path().join(format!("{name}.app"))).expect("app");
+    }
+    let both = vec![found("Visual Studio Code"), found("Zed")];
+    let _ = ui.send(Message::EditorsFound(both.clone())).await;
+    let _ = ui.right_click("a.txt").await;
+    assert!(ui.shows("open in Visual Studio Code"));
+    let _ = ui.click("open in Visual Studio Code").await;
+    assert!(ui.app.menu.is_none());
+    assert!(!ui.app.settings_open, "it opened: nothing to ask");
+
+    let _ = ui.send(Message::Key(Shortcut::Settings)).await;
+    let _ = ui.click("TOOLS").await;
+    assert!(ui.shows("automatic · ⌘⇧A opens the repository"));
+    let _ = ui.click("[ Visual Studio Code ▾ ]").await;
+    // It looks again as it drops down (tests find none); the list follows.
+    let _ = ui.send(Message::EditorsFound(both)).await;
+    let options = ui.app.editor_row().options;
+    let labels: Vec<_> = options.iter().map(|o| o.label.as_str()).collect();
+    assert_eq!(
+        labels,
+        [
+            "automatic",
+            "Visual Studio Code",
+            "Zed",
+            "change location…",
+            "custom command…"
+        ]
+    );
+    assert!(options[0].current, "nothing chosen yet");
+    let _ = ui
+        .send(Message::Settings(settings_view::Message::PickEditor(
+            options[2].pick.clone(),
+        )))
+        .await;
+    assert_eq!(ui.app.settings.editor.app, "Zed");
+    assert!(!ui.app.settings_page.editor_open);
+    assert!(ui.shows("[ Zed ▾ ]"));
+    let _ = ui.send(Message::Key(Shortcut::Settings)).await;
+    let _ = ui.right_click("a.txt").await;
+    assert!(ui.shows("open in Zed"));
+
+    // Gone since it was found: the setting again, with the reason.
+    let _ = ui.send(Message::Key(Shortcut::Escape)).await;
+    std::fs::remove_dir(apps.path().join("Zed.app")).expect("uninstall");
+    let _ = ui.send(Message::Key(Shortcut::OpenInEditor)).await;
+    let error = ui.app.settings_page.editor_error.clone();
+    assert!(error.is_some_and(|e| e.contains("could not open in Zed")));
+    assert!(ui.app.settings_page.editor_open);
+
+    // Moved: its path is set by hand, checked, and used from then on.
+    let _ = ui
+        .send(Message::Settings(settings_view::Message::CloseEditors))
+        .await;
+    let moved = apps.path().join("Tools").join("Zed.app");
+    std::fs::create_dir_all(&moved).expect("moved");
+    assert!(ui.shows("not found here — change location… in the list"));
+    let _ = ui
+        .send(Message::Settings(settings_view::Message::PickEditor(
+            settings_view::EditorPick::Location,
+        )))
+        .await;
+    assert_eq!(
+        ui.app.dialog.as_ref().map(|d| d.title.as_str()),
+        Some("Zed location")
+    );
+    let typed = |p: &std::path::Path| p.display().to_string();
+    let _ = ui
+        .send(Message::Dialog(dialog::Message::Field(
+            0,
+            typed(&apps.path().join("nowhere.app")),
+        )))
+        .await;
+    let _ = ui.send(Message::Dialog(dialog::Message::Submit)).await;
+    let error = ui.app.dialog.as_ref().and_then(|d| d.error.clone());
+    assert!(
+        error.is_some_and(|e| e.starts_with("nothing at")),
+        "checked"
+    );
+    let _ = ui
+        .send(Message::Dialog(dialog::Message::Field(0, typed(&moved))))
+        .await;
+    let _ = ui.send(Message::Dialog(dialog::Message::Submit)).await;
+    assert!(ui.app.dialog.is_none());
+    assert_eq!(
+        ui.app.settings.editor.path.as_deref(),
+        Some(moved.as_path())
+    );
+    let note = format!(
+        "at {} · ⌘⇧A opens the repository",
+        crate::widgets::format::tilde(&moved)
+    );
+    assert!(ui.shows(&note), "the path is said once it is the user's");
+    let _ = ui.send(Message::Key(Shortcut::Settings)).await;
+    let _ = ui.send(Message::Key(Shortcut::OpenInEditor)).await;
+    assert!(!ui.app.settings_open, "opened from where it was put");
+
+    // Another editor picked: the path was Zed's, so it goes.
+    let _ = ui.send(Message::Key(Shortcut::Settings)).await;
+    let _ = ui
+        .send(Message::Settings(settings_view::Message::PickEditor(
+            settings_view::EditorPick::Named("Visual Studio Code".into()),
+        )))
+        .await;
+    assert_eq!(ui.app.settings.editor.path, None);
 }
 
 #[tokio::test]
@@ -7430,9 +7582,7 @@ fn a_shell_takes_the_height_set_in_another_tab_when_shown() {
         // Frames drawn to compare clicks would take the shell's size and
         // drop what it sends; here only the hovers lay it out.
         ui.measure = false;
-        let _ = ui
-            .click(&format!("Terminal {}", crate::platform::keys::TERMINAL))
-            .await;
+        let _ = ui.click("▣ terminal").await;
         hover_shell(&mut ui).await;
         let first = ui.app.tabs[0]
             .terminal
@@ -7443,9 +7593,7 @@ fn a_shell_takes_the_height_set_in_another_tab_when_shown() {
         let path = other.repo.path().to_owned();
         ui.others.push(other);
         let _ = ui.send(Message::Open(path)).await;
-        let _ = ui
-            .click(&format!("Terminal {}", crate::platform::keys::TERMINAL))
-            .await;
+        let _ = ui.click("▣ terminal").await;
         hover_shell(&mut ui).await;
         let _ = ui
             .send(Message::Resize(Divider::Terminal, Resize::Start))
@@ -7480,9 +7628,7 @@ fn terminals_keep_their_shell_and_worktree_when_switching_panels_and_tabs() {
     let _entered = runtime.enter();
     pollster::block_on(async {
         let mut ui = Ui::open().await;
-        let _ = ui
-            .click(&format!("Terminal {}", crate::platform::keys::TERMINAL))
-            .await;
+        let _ = ui.click("▣ terminal").await;
         let first = ui.app.tabs[0].terminal.id().expect("first shell");
         let header = terminal_header(&ui);
         // Returning to the shell after releasing in the header must not extend a selection.
@@ -7544,15 +7690,13 @@ fn terminals_keep_their_shell_and_worktree_when_switching_panels_and_tabs() {
             .send(Message::Resize(Divider::Terminal, Resize::Done))
             .await;
         assert!((ui.app.settings.appearance.terminal_height - before).abs() < f32::EPSILON);
-        let _ = ui.click("[ Terminal").await;
+        let _ = ui.click("▣ terminal").await;
         assert!(!ui.app.tabs[0].terminal.visible);
         assert!(
             !ui.app.shows_prompt(),
             "closing the shell leaves the prompt hidden"
         );
-        let _ = ui
-            .click(&format!("Terminal {}", crate::platform::keys::TERMINAL))
-            .await;
+        let _ = ui.click("▣ terminal").await;
         assert_eq!(ui.app.tabs[0].terminal.id(), Some(first));
 
         let other = Fixture::new();
@@ -7560,9 +7704,7 @@ fn terminals_keep_their_shell_and_worktree_when_switching_panels_and_tabs() {
         ui.others.push(other);
         let _ = ui.send(Message::Open(path.clone())).await;
         assert!(!ui.app.tabs[1].terminal.visible);
-        let _ = ui
-            .click(&format!("Terminal {}", crate::platform::keys::TERMINAL))
-            .await;
+        let _ = ui.click("▣ terminal").await;
         let second = ui.app.tabs[1].terminal.id().expect("second shell");
         assert_ne!(first, second);
 
@@ -7666,9 +7808,7 @@ fn terminal_list_starts_shows_and_closes_shells() {
     let _entered = runtime.enter();
     pollster::block_on(async {
         let mut ui = Ui::open().await;
-        let _ = ui
-            .click(&format!("Terminal {}", crate::platform::keys::TERMINAL))
-            .await;
+        let _ = ui.click("▣ terminal").await;
         let shell = crate::platform::shell_name();
         let first = ui.app.tabs[0].terminal.id().expect("first shell");
         // One shell: no list; the title names it (VS Code's single terminal).
@@ -7781,7 +7921,7 @@ fn terminal_list_starts_shows_and_closes_shells() {
         .await
         .expect("the shell exits");
         assert!(ui.app.tabs[0].terminal.session(first).is_none());
-        assert!(ui.shows(&format!("Terminal {}", crate::platform::keys::TERMINAL)));
+        assert!(ui.shows("▣ terminal"));
     });
 }
 
@@ -7797,9 +7937,7 @@ fn the_terminal_title_follows_the_shell_out_of_the_repository() {
         let sub = ui.fixture.repo.path().join("sub");
         std::fs::create_dir_all(&sub).expect("sub");
         let outside = tempfile::tempdir().expect("outside");
-        let _ = ui
-            .click(&format!("Terminal {}", crate::platform::keys::TERMINAL))
-            .await;
+        let _ = ui.click("▣ terminal").await;
         let id = ui.app.tabs[0].terminal.id().expect("shell");
         let subscription = ui.app.tabs[0]
             .terminal
@@ -7906,9 +8044,7 @@ fn interactive_terminal_program_receives_wheel_buttons_at_the_pointer() {
     let _entered = runtime.enter();
     pollster::block_on(async {
         let mut ui = Ui::open().await;
-        let _ = ui
-            .click(&format!("Terminal {}", crate::platform::keys::TERMINAL))
-            .await;
+        let _ = ui.click("▣ terminal").await;
         let shell = &ui.app.tabs[0].terminal;
         let id = shell.id().expect("shell");
         let mut events = iced::advanced::subscription::into_recipes(
@@ -8006,7 +8142,7 @@ fn the_worktree_menu_opens_and_reuses_the_selected_trees_terminal() {
             let session = tab.terminal.id().expect("running shell");
             assert_eq!(session, *first_session.get_or_insert(session));
             assert!(ui.app.tabs[0].terminal.id().is_none());
-            let _ = ui.click("[ Terminal").await;
+            let _ = ui.click("▣ terminal").await;
             let _ = ui.send(Message::Tabs(tabs::Message::Select(0))).await;
         }
     });
@@ -8053,9 +8189,7 @@ fn shell_keys_paste_and_the_right_click_menu() {
     let _entered = runtime.enter();
     pollster::block_on(async {
         let mut ui = Ui::open().await;
-        let _ = ui
-            .click(&format!("Terminal {}", crate::platform::keys::TERMINAL))
-            .await;
+        let _ = ui.click("▣ terminal").await;
         let id = ui.app.tabs[0].terminal.id().expect("a shell");
         let header = terminal_header(&ui);
         let inside = Point::new(SHELL_X, header.at.y + 46.0);
@@ -8204,9 +8338,7 @@ fn a_new_shell_starts_at_the_panel_size_before_it_is_drawn() {
     let _entered = runtime.enter();
     pollster::block_on(async {
         let mut ui = Ui::open().await;
-        let _ = ui
-            .click(&format!("Terminal {}", crate::platform::keys::TERMINAL))
-            .await;
+        let _ = ui.click("▣ terminal").await;
         let first = ui.app.tabs[0].terminal.id().expect("a shell");
         let size = |ui: &Ui, id| {
             let text = ui.app.tabs[0].terminal.screen_text(id);
@@ -8267,4 +8399,318 @@ fn a_new_shell_starts_at_the_panel_size_before_it_is_drawn() {
         .await
         .expect("the PTY reports the dimensions of the new grid");
     });
+}
+
+#[tokio::test]
+async fn a_result_offers_its_undo_for_a_while_then_goes_away() {
+    let mut ui = Ui::open_with(|repo| {
+        repo.git(&["reset", "--hard"]);
+        repo.git(&["clean", "-fd"]);
+    })
+    .await;
+    record_commits(&mut ui, 1).await;
+    ui.app.flash_offer(
+        NoteKind::Info,
+        "✓ commit: batch 0",
+        Some(crate::features::status_line::Offer::Undo),
+    );
+    assert!(ui.shows("✓ commit: batch 0"));
+    assert!(ui.shows("[ ↶ undo ⌘Z ]"), "the undo sits beside the result");
+
+    // Time is up: the result and its undo leave, ⌘Z still works.
+    if let Some(f) = ui.app.flash.as_mut() {
+        f.until = Some(Instant::now() - Duration::from_millis(1));
+    }
+    let _ = ui.send(Message::Tick).await;
+    assert!(ui.app.flash.is_none());
+    assert!(!ui.shows("↶ undo"));
+    assert!(ui.app.tabs[0].undo.next(false).is_some());
+}
+
+#[tokio::test]
+async fn the_undo_beside_a_result_undoes_it() {
+    let mut ui = Ui::open_with(|repo| {
+        repo.git(&["reset", "--hard"]);
+        repo.git(&["clean", "-fd"]);
+    })
+    .await;
+    record_commits(&mut ui, 1).await;
+    ui.app.flash_offer(
+        NoteKind::Info,
+        "✓ commit: batch 0",
+        Some(crate::features::status_line::Offer::Undo),
+    );
+    let undo = target(&ui, "[ ↶ undo ⌘Z ]");
+    let _ = ui.click_at(&undo, mouse::Button::Left).await;
+    assert!(
+        ui.app.dialog.is_some() || ui.flash().contains("undid"),
+        "asked or undone: {}",
+        ui.flash()
+    );
+}
+
+#[tokio::test]
+async fn an_error_stays_until_esc_and_a_click_shows_the_log() {
+    let mut ui = Ui::open().await;
+    ui.app.flash(NoteKind::Error, "✗ push — see log");
+    assert!(ui.app.flash.as_ref().is_some_and(|f| f.until.is_none()));
+    let _ = ui.send(Message::Key(Shortcut::Escape)).await;
+    assert!(ui.app.flash.is_none(), "Esc dismisses it");
+
+    ui.app.flash(NoteKind::Error, "✗ push — see log");
+    assert!(!ui.app.settings.appearance.show_command_log);
+    let error = target(&ui, "✗ push — see log");
+    let _ = ui.click_at(&error, mouse::Button::Left).await;
+    assert!(ui.app.flash.is_none());
+    assert!(
+        ui.app.settings.appearance.show_command_log,
+        "the log has the rest"
+    );
+}
+
+#[tokio::test]
+async fn the_change_count_goes_to_the_changes_panel() {
+    let mut ui = Ui::open().await;
+    assert!(ui.shows("3 changes"));
+    let _ = ui.click("3 changes").await;
+    assert_eq!(ui.app.tabs[0].code_view, diff_view::Role::Local);
+    assert_eq!(ui.app.pane(), Pane::Changes);
+}
+
+/// The button labelled `label`, found without clearing the flash (as
+/// [`Ui::click`] does): for what the flash itself shows.
+fn target(ui: &Ui, label: &str) -> Target {
+    let label = crate::platform::keys::local(label.into());
+    ui.targets()
+        .into_iter()
+        .find(|t| t.label == *label)
+        .unwrap_or_else(|| panic!("no {label:?} beside the flash"))
+}
+
+/// Draws the main screens in every theme with a look of its own, without a
+/// display: `GF_SHOT_DIR=<dir> cargo test -p gf-app -- --ignored shots_`.
+/// With `GF_SHOT_REPO=<repository>` it also draws that repository's history
+/// (a busy graph).
+/// Each screen lands as raw RGBA (see [`Ui::shoot`]).
+#[tokio::test]
+#[ignore = "writes screenshots; run by hand"]
+async fn shots_of_each_look() {
+    let Some(dir) = std::env::var_os("GF_SHOT_DIR") else {
+        return;
+    };
+    let dir = std::path::PathBuf::from(dir);
+    std::fs::create_dir_all(&dir).expect("shot dir");
+    for theme in ["gf-dark", "modern-dark", "modern-light"] {
+        let mut ui = Ui::open().await;
+        ui.app.set_theme(theme);
+        ui.settle();
+        ui.shoot(&dir, &format!("{theme}-history"));
+
+        let _ = ui.click("third").await;
+        ui.shoot(&dir, &format!("{theme}-commit"));
+
+        let _ = ui
+            .send(Message::CodeView(crate::features::diff_view::Role::Local))
+            .await;
+        ui.shoot(&dir, &format!("{theme}-working-tree"));
+
+        let _ = ui.send(Message::Key(Shortcut::Settings)).await;
+        let _ = ui
+            .send(Message::Settings(settings_view::Message::Section(
+                settings_view::Section::Appearance,
+            )))
+            .await;
+        ui.shoot(&dir, &format!("{theme}-settings"));
+
+        // A real repository with many commits and merges, to see a busy graph.
+        if let Some(repo) = std::env::var_os("GF_SHOT_REPO") {
+            let mut ui = Ui::welcome().await;
+            ui.app.set_theme(theme);
+            let _ = ui.send(Message::Open(repo.into())).await;
+            ui.settle();
+            ui.shoot(&dir, &format!("{theme}-busy"));
+            // The commit list given most of the height, as when reading it.
+            ui.app.settings.appearance.history_share = 0.85;
+            ui.settle();
+            ui.shoot(&dir, &format!("{theme}-busy-tall"));
+        }
+    }
+}
+
+/// Draws the worktrees panel in each look, case by case: only the main
+/// tree; then linked trees on a branch with work of its own (open in a tab,
+/// touching a file main also changed), detached, locked, and one whose
+/// folder is gone; then the linked tree's own tab.
+/// `GF_SHOT_DIR=<dir> cargo test -p gf-app -- --ignored shots_`.
+#[tokio::test]
+#[ignore = "writes screenshots; run by hand"]
+async fn shots_of_worktrees() {
+    let Some(dir) = std::env::var_os("GF_SHOT_DIR") else {
+        return;
+    };
+    let dir = std::path::PathBuf::from(dir);
+    std::fs::create_dir_all(&dir).expect("shot dir");
+    for theme in ["gf-dark", "modern-dark", "modern-light"] {
+        let mut ui = Ui::open().await;
+        ui.app.set_theme(theme);
+        let _ = ui
+            .send(Message::RefsMode(worktrees::RefsMode::Worktrees))
+            .await;
+        ui.settle();
+        ui.shoot(&dir, &format!("{theme}-worktrees-main-only"));
+
+        let root = tempfile::tempdir().expect("trees");
+        // git lists trees by their real path (`/private/var/…` on macOS).
+        let base = root.path().canonicalize().expect("real path");
+        let at = |name: &str| base.join(name);
+        let path = |p: &std::path::Path| p.to_str().expect("path").to_owned();
+        let repo = &ui.fixture.repo;
+        let feat = at("feat-login");
+        repo.git(&[
+            "worktree",
+            "add",
+            "-q",
+            "-b",
+            "feat/login",
+            &path(&feat),
+            "main",
+        ]);
+        std::fs::write(feat.join("a.txt"), "login form\n").expect("write");
+        std::fs::write(feat.join("login.rs"), "fn login() {}\n").expect("write");
+        repo.git(&["-C", &path(&feat), "add", "login.rs"]);
+        repo.git(&["-C", &path(&feat), "commit", "-qm", "Add the login form"]);
+        std::fs::write(feat.join("login.rs"), "fn login() { todo!() }\n").expect("write");
+        let detached = at("review");
+        repo.git(&[
+            "worktree",
+            "add",
+            "-q",
+            "--detach",
+            &path(&detached),
+            "HEAD~1",
+        ]);
+        let locked = at("hotfix");
+        repo.git(&["worktree", "add", "-q", &path(&locked), "feature"]);
+        repo.git(&[
+            "worktree",
+            "lock",
+            "--reason",
+            "on a USB drive",
+            &path(&locked),
+        ]);
+        let gone = at("old-spike");
+        repo.git(&["worktree", "add", "-q", "-b", "spike", &path(&gone), "main"]);
+        std::fs::remove_dir_all(&gone).expect("remove");
+
+        let _ = ui.send(Message::Toolbar(toolbar::Message::Refresh)).await;
+        let _ = ui.send(Message::Open(feat.clone())).await;
+        let _ = ui.send(Message::Tabs(tabs::Message::Select(0))).await;
+        let _ = ui
+            .send(Message::RefsMode(worktrees::RefsMode::Worktrees))
+            .await;
+        ui.settle();
+        ui.shoot(&dir, &format!("{theme}-worktrees-many"));
+
+        let _ = ui
+            .send(Message::Worktrees(worktrees::Message::Select(feat.clone())))
+            .await;
+        ui.settle();
+        ui.shoot(&dir, &format!("{theme}-worktrees-selected"));
+
+        let _ = ui.send(Message::Tabs(tabs::Message::Select(1))).await;
+        let _ = ui
+            .send(Message::RefsMode(worktrees::RefsMode::Worktrees))
+            .await;
+        ui.settle();
+        ui.shoot(&dir, &format!("{theme}-worktrees-linked-tab"));
+        drop(ui);
+    }
+}
+
+/// Draws the external editor's places in each look: a file menu naming
+/// the editor, Settings → TOOLS, the editor dialog, and the dialog asking
+/// again after a failure.
+/// `GF_SHOT_DIR=<dir> cargo test -p gf-app -- --ignored shots_`.
+#[tokio::test]
+#[ignore = "writes screenshots; run by hand"]
+async fn shots_of_the_external_editor() {
+    use crate::platform::editors::Found;
+    let Some(dir) = std::env::var_os("GF_SHOT_DIR") else {
+        return;
+    };
+    let dir = std::path::PathBuf::from(dir);
+    std::fs::create_dir_all(&dir).expect("shot dir");
+    let apps = tempfile::tempdir().expect("apps");
+    let found: Vec<Found> = ["Visual Studio Code", "Cursor", "Zed", "IntelliJ IDEA"]
+        .into_iter()
+        .map(|name| {
+            let path = apps.path().join(format!("{name}.app"));
+            std::fs::create_dir(&path).expect("app");
+            Found {
+                name: name.into(),
+                path,
+            }
+        })
+        .collect();
+    for theme in ["gf-dark", "modern-dark", "modern-light"] {
+        let mut ui = a_txt_shown().await;
+        ui.app.set_theme(theme);
+        let _ = ui.send(Message::EditorsFound(found.clone())).await;
+        let _ = ui.right_click("a.txt").await;
+        ui.settle();
+        ui.shoot(&dir, &format!("{theme}-editor-file-menu"));
+        let _ = ui.send(Message::Key(Shortcut::Escape)).await;
+
+        let _ = ui.send(Message::Key(Shortcut::Settings)).await;
+        let _ = ui.click("TOOLS").await;
+        ui.settle();
+        ui.shoot(&dir, &format!("{theme}-editor-settings"));
+
+        let _ = ui
+            .send(Message::Settings(settings_view::Message::ToggleEditors))
+            .await;
+        let _ = ui.send(Message::EditorsFound(found.clone())).await;
+        ui.settle();
+        ui.shoot(&dir, &format!("{theme}-editor-dropdown"));
+        let _ = ui
+            .send(Message::Settings(settings_view::Message::CloseEditors))
+            .await;
+        let _ = ui.send(Message::Key(Shortcut::Settings)).await;
+
+        // The chosen editor is gone: asked again, with the reason.
+        ui.app.settings.editor.app = "Zed".into();
+        std::fs::remove_dir(apps.path().join("Zed.app")).expect("uninstall");
+        let _ = ui.send(Message::Key(Shortcut::OpenInEditor)).await;
+        // It looks again (tests find none): what this machine still has.
+        let left: Vec<Found> = found.iter().filter(|f| f.path.exists()).cloned().collect();
+        let _ = ui.send(Message::EditorsFound(left)).await;
+        ui.settle();
+        ui.shoot(&dir, &format!("{theme}-editor-failed"));
+
+        // Told where it went: the path dialog, then the row with it.
+        let _ = ui
+            .send(Message::Settings(settings_view::Message::CloseEditors))
+            .await;
+        let _ = ui
+            .send(Message::Settings(settings_view::Message::PickEditor(
+                settings_view::EditorPick::Location,
+            )))
+            .await;
+        ui.settle();
+        ui.shoot(&dir, &format!("{theme}-editor-path-dialog"));
+        let moved = apps.path().join("Tools/Zed.app");
+        std::fs::create_dir_all(&moved).expect("moved");
+        let _ = ui
+            .send(Message::Dialog(dialog::Message::Field(
+                0,
+                moved.display().to_string(),
+            )))
+            .await;
+        let _ = ui.send(Message::Dialog(dialog::Message::Submit)).await;
+        ui.settle();
+        ui.shoot(&dir, &format!("{theme}-editor-path-set"));
+        std::fs::remove_dir_all(apps.path().join("Tools")).expect("clean");
+        ui.app.settings.editor.path = None;
+        std::fs::create_dir(apps.path().join("Zed.app")).expect("reinstall");
+    }
 }

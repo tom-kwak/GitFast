@@ -16,7 +16,7 @@
 
 use gf_core::model::RepoId;
 use iced::widget::{Column, button, column, container, row, space};
-use iced::{Background, Border, Element, Length, Padding};
+use iced::{Element, Length, Padding};
 
 use crate::repo_tab::RepoTab;
 use crate::theme::{Tokens, style};
@@ -123,16 +123,7 @@ pub fn view<'a>(
     container(column![header, list, mono(t, "")].spacing(6))
         .padding(Padding::from([10, 14]))
         .width(Length::Fixed(t.cols(110)))
-        .style(move |_| container::Style {
-            text_color: Some(t.fg),
-            background: Some(Background::Color(t.surface)),
-            border: Border {
-                color: accent,
-                width: 1.0,
-                radius: 0.0.into(),
-            },
-            ..container::Style::default()
-        })
+        .style(crate::theme::style::modal(t, accent))
         .into()
 }
 

@@ -18,7 +18,7 @@ use gf_git::{FILE_PREVIEW_LIMIT, FileVersion, Repository};
 use iced::advanced::mouse::{Click, click};
 use iced::mouse::Button;
 use iced::widget::{button, column, container, responsive, row};
-use iced::{Background, Border, Element, Length, Padding, Size, Task};
+use iced::{Element, Length, Padding, Size, Task};
 use unicode_segmentation::UnicodeSegmentation;
 
 use crate::feature::{Cx, Feature, Update};
@@ -650,8 +650,8 @@ impl State {
             };
             header = header.push(widgets::tip(
                 t,
-                button(widgets::mono(t, "[ Side by side ]"))
-                    .padding(Padding::from([1, 2]))
+                button(widgets::button_label(t, "Side by side", None, color))
+                    .padding(t.look.button_padding)
                     .style(style::text_button(t, color))
                     .on_press(Message::SetSplit(!self.split)),
                 hint.into(),
@@ -732,16 +732,7 @@ impl State {
         .width(size.width * width_ratio)
         .height(size.height * 0.94)
         .padding(Padding::from([10, 14]))
-        .style(move |_| container::Style {
-            text_color: Some(t.fg),
-            background: Some(Background::Color(t.surface)),
-            border: Border {
-                color: t.accent(),
-                width: 1.0,
-                radius: 0.0.into(),
-            },
-            ..container::Style::default()
-        })
+        .style(crate::theme::style::modal(t, t.accent()))
         .into()
     }
 }

@@ -16,6 +16,7 @@ use super::{App, Message};
 use crate::features::command_log::NoteKind;
 use crate::features::context_menu::{Entry, Menu};
 use crate::features::history::CommitAction;
+use crate::features::status_line::Flash;
 
 /// What is being dragged.
 #[derive(Debug, Clone, PartialEq, Eq)]
@@ -80,10 +81,9 @@ impl App {
             Dragged::Branch(_) => "merge or rebase",
             Dragged::Commit(_) => "cherry-pick",
         };
-        self.flash(
-            NoteKind::Info,
-            format!("drop {name} on ● {current} in the refs panel to {doing} · ⎋ cancels"),
-        );
+        self.flash = Some(Flash::sticky(format!(
+            "drop {name} on ● {current} in the refs panel to {doing} · ⎋ cancels"
+        )));
         self.drag = Some(Drag {
             what,
             over: false,

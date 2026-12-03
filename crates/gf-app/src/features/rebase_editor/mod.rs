@@ -9,7 +9,7 @@ use gf_core::model::Oid;
 use gf_git::{TodoAction, TodoItem};
 use iced::widget::text::Wrapping;
 use iced::widget::{Column, button, column, container, row, space, text_editor};
-use iced::{Background, Border, Element, Length, Padding};
+use iced::{Element, Length, Padding};
 
 use crate::theme::{Tokens, style};
 use crate::widgets::{self, colored, dim, mono};
@@ -238,7 +238,7 @@ impl State {
                 t,
                 button(colored(t, format!("[{label} ▸]"), color))
                     .padding(Padding::from([1, 2]))
-                    .style(style::text_button(t, color))
+                    .style(style::glyph_button(t, color))
                     .on_press(Message::Cycle(i)),
                 format!("{hint} — click to change"),
             );
@@ -287,7 +287,8 @@ impl State {
                             .on_action(move |a| Message::Edit(i, a))
                             .size(t.font_size)
                             .height(Length::Fixed(height))
-                            .style(style::text_area(t)),
+                            .style(style::text_area(t))
+                            .font(crate::widgets::input_font(t)),
                     ]
                     .spacing(6),
                 );
@@ -324,16 +325,7 @@ impl State {
         container(col)
             .padding(Padding::from([10, 14]))
             .max_width(900)
-            .style(move |_| container::Style {
-                text_color: Some(t.fg),
-                background: Some(Background::Color(t.surface)),
-                border: Border {
-                    color: accent,
-                    width: 1.0,
-                    radius: 0.0.into(),
-                },
-                ..container::Style::default()
-            })
+            .style(crate::theme::style::modal(t, accent))
             .into()
     }
 }

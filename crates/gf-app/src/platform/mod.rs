@@ -11,9 +11,10 @@
 //! - [`looks_like_path`]: typed text that names a folder (`C:\x` on Windows)
 //! - [`mono_font`], [`window_settings`]: the font, the main window (icon)
 //! - [`open_url`], [`GIT_DOWNLOAD_URL`]: the browser, where to get git
-//! - [`open_in_editor`]: opening a worktree folder in the IDE
+//! - [`editors`]: finding installed editors and opening folders and files in them
 //! - [`terminal_shell`], [`terminal_locale`]: the shell in the terminal panel and its locale
 
+pub mod editors;
 pub mod keys;
 
 use std::path::{Path, PathBuf};
@@ -65,7 +66,21 @@ pub fn mono_font() -> iced::Font {
     iced::Font::MONOSPACE
 }
 
+/// The system's UI font, for controls in the modern look
+/// ([`crate::theme::Look::ui_font`]): San Francisco on macOS, Segoe UI on
+/// Windows, the default sans-serif elsewhere.
+pub fn ui_font() -> iced::Font {
+    if cfg!(target_os = "macos") {
+        iced::Font::with_name("System Font")
+    } else if cfg!(windows) {
+        iced::Font::with_name("Segoe UI")
+    } else {
+        iced::Font::DEFAULT
+    }
+}
+
 pub const INITIAL_WINDOW_HEIGHT: f32 = 820.0;
+pub const INITIAL_WINDOW_WIDTH: f32 = 1280.0;
 
 /// The main window: size, position, and on Windows/Linux the window and
 /// taskbar icon (macOS takes it from the .app bundle).
@@ -81,7 +96,7 @@ pub fn window_settings() -> iced::window::Settings {
         .ok()
     };
     iced::window::Settings {
-        size: iced::Size::new(1280.0, INITIAL_WINDOW_HEIGHT),
+        size: iced::Size::new(INITIAL_WINDOW_WIDTH, INITIAL_WINDOW_HEIGHT),
         position: iced::window::Position::Centered,
         icon,
         ..iced::window::Settings::default()
@@ -188,40 +203,6 @@ fn spawn_detached(mut cmd: std::process::Command) -> std::io::Result<()> {
     let mut child = cmd.spawn()?;
     std::thread::spawn(move || child.wait());
     Ok(())
-}
-
-/// Splits a configured command (`code -n`) into program and arguments.
-fn command_line(command: &str) -> Option<std::process::Command> {
-    let mut words = command.split_whitespace();
-    let mut cmd = std::process::Command::new(words.next()?);
-    cmd.args(words);
-    Some(cmd)
-}
-
-/// Opens the folder `dir` with the IDE `command` (`code`, `cursor`,
-/// `idea`…; the folder is its last argument). Does not wait for it.
-pub fn open_in_editor(command: &str, dir: &Path) -> std::io::Result<()> {
-    std::fs::metadata(dir)?;
-    let missing = || std::io::Error::new(std::io::ErrorKind::InvalidInput, "no editor command");
-    if cfg!(windows) {
-        // IDE launchers are `.cmd` scripts there, which only cmd starts.
-        let mut cmd = std::process::Command::new("cmd");
-        cmd.arg("/C").args(command.split_whitespace()).arg(dir);
-        gf_core::tool_path::hide_console(&mut cmd);
-        return spawn_detached(cmd);
-    }
-    let mut cmd = command_line(command).ok_or_else(missing)?;
-    cmd.arg(dir);
-    match spawn_detached(cmd) {
-        // Apps started from Finder often lack the IDE's shell command:
-        // ask macOS for an application of that name instead.
-        Err(e) if cfg!(target_os = "macos") && e.kind() == std::io::ErrorKind::NotFound => {
-            let mut open = std::process::Command::new("open");
-            open.arg("-a").arg(command).arg(dir);
-            spawn_detached(open)
-        }
-        other => other,
-    }
 }
 
 /// Shows `path` selected in the file manager. Does not wait for it.

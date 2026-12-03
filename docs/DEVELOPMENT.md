@@ -39,6 +39,7 @@ cargo test --workspace
   위젯 상태를 유지합니다(실제 앱처럼 글자 shaping을 한 번만 합니다). `press`(클릭 미리보기)는 위젯
   상태를 따로 둬서 다음 실제 클릭이 더블클릭으로 잡히지 않게 합니다. 준비 단계가 있는 스윕은
   `Ui::open_prepared`로 준비된 저장소를 한 번만 만들고 이후에는 복사해 씁니다.
+- 화면을 디스플레이 없이 보려면 `GF_SHOT_DIR=<폴더> cargo test -p gf-app -- --ignored shots_`를 씁니다. 모양별 테마(gf-dark, modern-dark, modern-light)로 히스토리·커밋 선택·작업 트리·설정 화면을 2× RGBA(`<이름>-<가로>x<세로>.rgba`)로 저장합니다(`Ui::shoot`). PNG로 바꿔 보면 배치와 색을 확인할 수 있습니다. `GF_SHOT_REPO=<저장소>`를 주면 그 저장소의 히스토리(복잡한 그래프)도 찍습니다. `shots_of_worktrees`는 워크트리 패널을 케이스별(메인만, 작업 중·detached·잠김·폴더 삭제, 선택, 연결된 워크트리 탭)로 찍습니다.
 - UI는 테스트로 확인할 수 없는 부분(배치, 색, 실제 키 입력)이 있습니다. 앱을 띄워 확인하지 않았다면 결과 보고에 **"화면 미확인"**을 명시합니다.
 - 커밋은 사용자가 요청할 때만 합니다.
 
@@ -77,6 +78,7 @@ src/
 ├─ logging.rs        tracing 설정(stderr + 날짜별 로그 파일)
 ├─ platform/         운영체제별 차이를 모두 모은 곳(§4-1)
 │  ├─ mod.rs         홈 폴더, 경로 구분자, 파일 관리자(reveal), 브라우저, 창 설정
+│  ├─ editors.rs     외부 에디터: 설치된 에디터 찾기(macOS 번들 ID, Windows 레지스트리), 열기, 사용자 명령(`%TARGET_PATH%`)
 │  └─ keys.rs        단축키 표기: macOS `⌘⇧K` → 그 외 `Ctrl+Shift+K`
 ├─ app/              루트 App (메시지 라우팅, 화면 조합, 피처 간 조정)
 │  ├─ mod.rs         App 상태, Message, update와 구독 등록
@@ -102,7 +104,7 @@ src/
 │  └─ regression_tests.rs, keyboard_tests.rs   실제 App으로 돌리는 회귀 테스트
 ├─ features/<name>/mod.rs   피처 하나 = 폴더 하나
 ├─ widgets/          재사용 위젯(virtual_list, pointer, reorder(끌어서 순서 바꾸기), drag(끌기 시작만 알리는 행 래퍼), graph_canvas, format …)
-├─ theme/            색·폰트 토큰(Tokens), 스타일 함수(style.rs), 프리셋
+├─ theme/            색·폰트 토큰(Tokens), 모양(look.rs), 스타일 함수(style.rs), 프리셋(presets/: 모양별 색 구성)
 └─ highlight/        syntect 구문 강조
 ```
 
@@ -177,13 +179,15 @@ mod tests { /* update/nav 단위 테스트 */ }
 
 ### 3.4 저장소 탭의 내장 터미널
 
-상태줄 오른쪽의 `Terminal` 버튼이나 F12(macOS는 ⌘T도)로 커맨드 로그 자리에 셸을 엽니다. ⌘T는 macOS에서만 씁니다. Windows의 Ctrl+T는 셸(readline, fzf)에 양보합니다. 판단은 `platform::keys::terminal_key`, 버튼 표시는 `platform::keys::TERMINAL`에 있습니다. WORKTREES에서 행의 `open in gf terminal`이나 `t`를 선택하면 해당 워크트리 탭으로 이동해 셸을 엽니다. 열린 탭과 셸(보이는 셸)은 재사용합니다. Settings → Tools에는 대상이 gf 내장 터미널로 표시되며 이전 설정 파일의 외부 터미널 앱 이름은 무시합니다. `:terminal`은 현재 탭의 셸을 엽니다. 같은 키를 다시 누르면 셸 패널을 숨기고 키보드를 원래 패널에 돌려줍니다. 프롬프트는 열지 않습니다(`App::hide_terminal`). 셸 패널 헤더에는 커맨드 로그 버튼을 두지 않습니다. 로그는 ⌘J나 상태줄의 `Log`로 엽니다. 터미널 상단 경계를 위아래로 끌어 높이를 조절하고, 두 번 클릭해 기본 높이로 복원합니다. 높이는 탭 간 공유하며 드래그를 끝낼 때 저장합니다. 셸은 다른 패널처럼 포커스를 잡습니다. 셸 패널을 클릭하거나 셸을 열면 키보드가 셸로 가고 패널에 강조 테두리가 생기며, 다른 패널의 테두리는 사라집니다. 셸 밖을 누르면 포커스가 다시 그쪽으로 갑니다(`App::terminal_has_focus`, `widgets::press`). History의 Find는 패널 안의 입력이라 셸을 막지 않습니다. 셸이 포커스를 가진 동안에는 셸에서 브랜치를 바꿔도 Find가 입력을 가져가지 않습니다. 화면 전체를 덮는 창(다이얼로그, 메뉴, 설정, 충돌 해결기 등)이 열려 있으면 셸은 입력을 받지 않습니다(`App::terminal_accepts_input`). 셸은 처음 열 때 해당 탭의 워크트리(베어 저장소는 Git 디렉터리)에서 시작합니다. 패널을 숨기거나 탭을 바꾸면 세션을 유지하고, 탭을 닫으면 PTY를 정리합니다.
+상태줄 오른쪽의 `▣ terminal` 토글이나 F12(macOS는 ⌘T도)로 커맨드 로그 자리에 셸을 엽니다. ⌘T는 macOS에서만 씁니다. Windows의 Ctrl+T는 셸(readline, fzf)에 양보합니다. 판단은 `platform::keys::terminal_key`, 버튼 표시는 `platform::keys::TERMINAL`에 있습니다. WORKTREES에서 행의 `open in gf terminal`이나 `t`를 선택하면 해당 워크트리 탭으로 이동해 셸을 엽니다. 열린 탭과 셸(보이는 셸)은 재사용합니다. Settings → Tools에는 대상이 gf 내장 터미널로 표시되며 이전 설정 파일의 외부 터미널 앱 이름은 무시합니다. `:terminal`은 현재 탭의 셸을 엽니다. 같은 키를 다시 누르면 셸 패널을 숨기고 키보드를 원래 패널에 돌려줍니다. 프롬프트는 열지 않습니다(`App::hide_terminal`). 셸 패널 헤더에는 커맨드 로그 버튼을 두지 않습니다. 로그는 ⌘J나 상태줄의 `≡ log`로 엽니다. 터미널 상단 경계를 위아래로 끌어 높이를 조절하고, 두 번 클릭해 기본 높이로 복원합니다. 높이는 탭 간 공유하며 드래그를 끝낼 때 저장합니다. 셸은 다른 패널처럼 포커스를 잡습니다. 셸 패널을 클릭하거나 셸을 열면 키보드가 셸로 가고 패널에 강조 테두리가 생기며, 다른 패널의 테두리는 사라집니다. 셸 밖을 누르면 포커스가 다시 그쪽으로 갑니다(`App::terminal_has_focus`, `widgets::press`). History의 Find는 패널 안의 입력이라 셸을 막지 않습니다. 셸이 포커스를 가진 동안에는 셸에서 브랜치를 바꿔도 Find가 입력을 가져가지 않습니다. 화면 전체를 덮는 창(다이얼로그, 메뉴, 설정, 충돌 해결기 등)이 열려 있으면 셸은 입력을 받지 않습니다(`App::terminal_accepts_input`). 셸은 처음 열 때 해당 탭의 워크트리(베어 저장소는 Git 디렉터리)에서 시작합니다. 패널을 숨기거나 탭을 바꾸면 세션을 유지하고, 탭을 닫으면 PTY를 정리합니다.
 
 터미널 패널은 VS Code 터미널을 따릅니다. 셸이 둘 이상이면 셸 오른쪽에 목록(`terminal/list.rs`)이 나타나고, 하나뿐이면 목록 없이 패널 제목에 그 셸의 이름을 적습니다(`TERMINAL · zsh`, VS Code의 `tabs.hideCondition: singleTerminal`). 목록을 손으로 열고 닫는 토글은 없습니다. 목록은 셸마다 한 줄이고, 많으면 스크롤합니다. 이름은 실행 중인 프로그램, 없으면 셸 프로그램 이름입니다(VS Code의 `${process}`). 앞의 표시는 `❯`(프롬프트에서 대기), `●`(프로그램 실행 중, Windows처럼 알 수 없으면 흐린 `●`), `✕`(셸 종료, 0이 아니면 빨강과 `zsh · exit 3`)입니다. 셸이 정한 타이틀(OSC 0/2, 보통 폴더)은 줄에 마우스를 올리면 보입니다. 줄을 클릭하면 그 셸을 보여 주고, 줄 끝의 `×`는 그 셸을 닫습니다. 패널 헤더의 `[ + ⌘⇧T ]`(Windows는 Ctrl+Shift+T)로 같은 폴더에서 셸을 하나 더 열고, 그 옆 `×`는 보이는 셸을 닫습니다. 맨 앞의 `↻`(우클릭 메뉴의 Redraw)는 패널 높이를 그대로 둔 채 셸 안의 프로그램이 화면 전체를 다시 그리게 합니다. Claude Code·Codex 같은 TUI의 화면이 어긋났을 때 씁니다. 격자는 그대로 두고 PTY에만 한 줄 작은 크기를 알렸다가 0.1초 뒤 원래 크기를 다시 알립니다(`BackendCommand::RedrawStart`/`RedrawEnd`). 같은 크기의 SIGWINCH만 보내면 Node 기반 프로그램은 크기가 바뀌지 않았다고 보고 다시 그리지 않기 때문입니다. ⌘⇧↑/↓로 위·아래 셸로 옮깁니다. 이 키들은 셸에 포커스가 있어도 gf가 받습니다(`platform::keys::terminal_key`). ⌘⇧T는 키 반복을 무시해서, 누르고 있어도 셸은 하나만 열립니다(`Shortcut::repeats`). ⌘⇧↑/↓는 누르고 있으면 계속 옮깁니다. 탭당 셸 개수에는 상한을 두지 않습니다.
 
 닫을 때는 목록의 상태가 아니라 그 순간의 PTY를 다시 읽습니다(`Session::current_job`). 출력 없이 막 시작한 프로그램은 목록에 아직 안 잡혔을 수 있기 때문입니다. 셸이 프롬프트에서 대기 중일 때만 바로 닫고, 프로그램이 실행 중이거나 알 수 없으면(Windows의 ConPTY는 foreground를 알려 주지 않습니다) `Confirm::delete`로 먼저 묻습니다. 셸이 스스로 끝나면(`exit`, ⌃D) 종료 코드와 상관없이 그 줄이 사라지고, 마지막 셸이면 패널을 닫고 원래 패널로 돌아갑니다(`exit`는 직전 명령의 실패 코드를 그대로 돌려주므로 코드로 가르지 않습니다). 포커스는 끝난 셸이 키를 받고 있었을 때만 옮깁니다. 보이지 않는 셸이나 다른 입력칸(History Find 등)을 쓰는 중에 끝난 셸은 포커스를 건드리지 않습니다(`shell_exits_leave_history_find_focused`). 셸을 시작하지 못하면 그 이유와 `Retry`를 보여 줍니다. 실행 중인 프로그램은 PTY의 foreground 프로세스 그룹(`tcgetpgrp`)으로 알아내고(`vendor/iced_term`의 `Foreground`), 출력이 올 때와 출력 뒤 2초 동안 0.4초마다 다시 확인합니다(소리 없이 시작한 프로그램도 잡히게). 보이지 않는 셸에 새 출력이 오면 이름을 강조하고 끝에 `•`를 붙이며, 그 셸을 열면 지웁니다. 셸이 하나일 때 패널 제목은 셸의 현재 폴더도 보여 줍니다(`─ TERMINAL · zsh · crates/gf-app`, 저장소 맨 위에서는 저장소 이름). 그 폴더가 탭의 저장소 밖이면 `≠ ~/x (other repo)`나 `≠ ~/x (no repo)`를 `warning` 색으로 그립니다. 서브모듈이나 안에 둔 다른 worktree처럼 저장소 안이라도 아래에 `.git`이 있으면 다른 저장소로 봅니다(거기서 친 `git`은 탭의 저장소에 적용되지 않으므로). 셸이 여러 개면 목록의 그 줄 이름 뒤에 `≠`를 붙이고 툴팁에 폴더를 보여 줍니다. 폴더는 셸이 foreground일 때 출력이 오면 셸 pid로 읽습니다(`Terminal::cwd`, macOS `proc_pidinfo`, Linux `/proc/<pid>/cwd`). 폴더가 바뀌면 `.git`을 찾는 판정(`terminal::locate`)을 `spawn_blocking`으로 돌리고, 답이 오기 전에 셸이 또 옮겼으면 그 답은 버립니다. Windows는 셸의 폴더를 알 수 없어 표시하지 않습니다(`the_terminal_title_follows_the_shell_out_of_the_repository`).
 
 새 셸은 지금 보이는 셸의 크기로 시작합니다(목록이 새로 생기면 그 폭을 뺍니다, `BackendSettings::layout`). iced_term 위젯은 이벤트를 받을 때 크기를 알리므로, 이렇게 하지 않으면 셸과 바로 실행한 프로그램(pager 등)이 80×50 기준으로 그려집니다. 위젯 크기를 아직 모를 때 글꼴만 바뀌면 격자를 줄이지 않습니다(전에는 기본 80×50px을 글자 크기로 나눠 11칸×3줄이 되어 프롬프트가 뭉개졌습니다). 칸 수와 그리기는 반올림하지 않은 글자 폭(예: 7.83px)으로 계산해 글자와 칸이 끝까지 맞습니다. 크기가 그대로면 PTY에 다시 알리지 않습니다. 크기가 바뀌었는지는 위젯 상태가 아니라 셸이 마지막으로 맞춘 크기(`Terminal::layout_size`)와 비교해 판단합니다. iced는 다른 탭이나 다른 셸의 터미널이 같은 자리에 오면 위젯 상태를 그대로 넘겨주므로, 위젯 상태로만 비교하면 다른 탭에서 바꾼 높이를 놓칩니다. 이 경우 셸의 마지막 줄이 패널 밖으로 넘쳐 상태줄을 덮었습니다(`a_shell_takes_the_height_set_in_another_tab_when_shown`).
+
+외부 에디터 연동은 GitHub Desktop의 External editor를 따릅니다(`app/editor.rs`, `platform/editors.rs`). 시작할 때 백그라운드에서 설치된 에디터를 찾습니다. macOS는 `/Applications`·`~/Applications`(JetBrains Toolbox, Setapp 포함)의 `.app`을 읽어 `Info.plist`의 번들 ID로, Windows는 레지스트리 Uninstall 항목의 `DisplayName`·`Publisher`로 알아보고 실행 파일 위치를 `InstallLocation`·`DisplayIcon`·`UninstallString`에서 얻습니다. 목록 순서(VS Code, Cursor, Zed, Windsurf, JetBrains …)가 우선순위이고, 아무것도 고르지 않으면(`[editor] app = ""`) 처음 찾은 에디터를 씁니다. Settings → TOOLS → OPEN IN의 `editor`는 드롭다운입니다(`[ Visual Studio Code ▾ ]`, `widgets::dropdown`). 목록은 `automatic`, 찾은 에디터마다 한 줄(오른쪽에 경로), `custom command…` 순이고, 고르면 바로 저장합니다(`App::on_editor_setting`). `custom command…`는 명령 입력 대화상자를 띄웁니다. 명령에서는 `%TARGET_PATH%`가 경로로 바뀌고, 없으면 경로를 맨 뒤에 붙입니다. 드롭다운을 열 때마다 에디터를 다시 찾습니다. 에디터의 위치는 설정 화면에 늘 보이지 않습니다. 드롭다운의 `change location…`(오른쪽에 지금 위치)으로 다른 위치를 줄 수 있고(`[editor] path`), 직접 준 위치일 때만 editor 줄 아래에 `at <경로>`로 보입니다. 경로는 저장 전에 있는지 확인합니다. gf가 찾지 못한 알려진 에디터도 이렇게 위치를 주면 씁니다(목록에서 고른 이름과 대소문자까지 같을 때만 그 에디터로 봅니다. `cursor`는 명령, `Cursor`는 에디터). 경로는 그 에디터의 것이라, 다른 에디터를 고르면 지웁니다. `automatic`에서 경로를 주면 그때의 에디터로 고정합니다. `:editor <이름|명령|auto>`도 같은 설정을 바꿉니다. ⌘⇧A(GitHub Desktop과 같은 키, Settings → KEYS에서 옮길 수 있음)는 현재 탭의 작업 트리를, 변경 파일·diff 파일 메뉴의 `x`는 그 파일을, WORKTREES의 `e`는 그 트리를 엽니다. 메뉴 항목은 `context_menu::OPEN_IN_EDITOR`로 만들고, 메뉴를 열 때 `App::name_editor_items`가 에디터 이름을 넣습니다("open in Zed"). macOS는 `open -a <앱>`으로, Windows는 실행 파일을 직접 실행합니다. 열기에 실패하거나 에디터가 없으면 GitHub Desktop처럼 설정으로 보냅니다. gf는 Settings → TOOLS를 열고 드롭다운을 펼친 채, 그 위에 이유를 빨간 줄로 보여 줍니다(`App::show_editor_setting`). 드롭다운 목록은 오버레이라서 UI 테스트의 `click`이 글자를 찾지 못합니다. 테스트에서는 `settings_view::Message::PickEditor`를 직접 보냅니다. 예전 `[worktrees] editor`는 읽을 때 `[editor] app`으로 옮기고, 예전 기본값 `code`는 '고르지 않음'으로 봅니다.
 
 셸 안의 키는 macOS 터미널(Terminal.app, iTerm2) 관례를 따릅니다(`vendor/iced_term/src/bindings.rs`). ⌘C/⌘V는 복사·붙여넣기, ⌘K는 스크롤백과 커서 줄 위의 화면을 지우고 프롬프트 줄을 맨 위로 올립니다(셸에 아무것도 보내지 않고, 전체 화면 프로그램에서는 스크롤백만 지웁니다). Windows에서는 Windows Terminal처럼 Ctrl+Shift+C/V/K가 복사·붙여넣기·지우기이고, Ctrl+C/V/K는 셸에 제어 문자(`^C` 인터럽트 등)로 갑니다. 메뉴와 도움말의 문구는 `platform::keys::TERMINAL_COPY`/`TERMINAL_PASTE`/`TERMINAL_CLEAR`/`TERMINAL_MOVEMENT`에서 가져옵니다. ⇧Enter는 Enter(`CR`)와 다르게 `ESC CR`을 보내고, 프로그램이 kitty 키보드 프로토콜을 켜면 `CSI 13;2u`를 보냅니다. 이 프로토콜 요청을 받도록 Alacritty 설정의 `kitty_keyboard`를 켭니다(기본값 false면 요청을 무시합니다). 지금 kitty 형식으로 보내는 키는 ⇧Enter뿐이고 나머지는 기존 시퀀스를 보냅니다. ⌘←/→는 줄 처음·끝(`^A`/`^E`), ⌘⌫는 줄 지우기(`^U`), ⌥←/→는 단어 이동(`ESC b`/`ESC f`), ⌥⌦는 다음 단어 지우기(`ESC d`), Ctrl+화살표는 `CSI 1;5x`입니다. 매핑에 없는 ⌘ 조합은 셸에 글자를 넣지 않고 gf에 넘깁니다. ⌥+글자는 기본으로 자판의 문자(`∫`)를 넣고, Settings → TOOLS → TERMINAL의 `option key`를 켜면(`terminal.option_as_meta`) Meta로 `ESC`+키를 보냅니다(한글 입력기에서도 키 위치로). 셸을 오른쪽 클릭하면 Copy(선택이 있을 때)·Paste·Clear 메뉴가 뜹니다. 마우스를 직접 받는 프로그램(vim, htop)이 실행 중이면 메뉴를 띄우지 않습니다. 테스트는 `shell_keys_paste_and_the_right_click_menu`가 키마다 셸로 가는 바이트를 확인합니다.
 
@@ -195,10 +199,15 @@ mod tests { /* update/nav 단위 테스트 */ }
 
 ## 4. UI 규칙 (위반 시 리뷰 반려)
 
-1. **터미널 스타일**
-   - 고정폭 폰트만 씁니다. 둥근 모서리, 그림자, 그라디언트는 쓰지 않습니다.
-   - 텍스트형 버튼을 씁니다: `widgets::text_button`, `icon_button`, `danger_button`.
-   - 패널은 `widgets::panel` / `accent_panel` / `panel_with_action`으로 만듭니다.
+1. **모양은 Look이 정합니다** (PLAN.md §4-1)
+   - 테마는 색 구성과 모양(`theme::Look`)의 조합입니다. 기본은 터미널 모양(`Look::TERMINAL`: 고정폭 폰트, 직각, 그림자 없음, `[ OK ]` 버튼)이고, modern 테마는 `Look::MODERN`(둥근 모서리, 옅게 채운 버튼, 알약 배지, 컨트롤에 시스템 UI 폰트)을 씁니다.
+   - 피처 코드는 글꼴·모서리·그림자·괄호를 직접 정하지 않습니다.
+     - 글자는 `widgets::mono` / `dim` / `colored`로 씁니다. modern에서는 UI 폰트로 그려집니다. 코드·해시처럼 고정폭이어야 하는 글자만 `widgets::code`를 씁니다. 입력창은 `.font(widgets::input_font(t))`를 붙입니다(명령줄과 충돌 편집기는 제외).
+     - 패널·섹션 제목은 대문자로 넘기면 `t.title()`이 모양에 맞게 바꿉니다(`widgets::panel*`은 자동). 목록 행 높이는 `t.row(배율)`로 정해 modern에서 넉넉해지게 합니다.
+     - 버튼은 `widgets::text_button` / `danger_button` / `icon_button`, 툴바·탭 바·상태줄 버튼은 `widgets::toolbar_button`, 라벨만 필요하면 `widgets::button_label`, ref 배지는 `widgets::badge`, 이름 옆 짧은 상태 표시(`EDITING now`, `locked`)는 `widgets::status_tag`(경과 시간은 알약 밖에 따로 넘김), 사이드바 패널은 `widgets::side_panel`을 씁니다.
+   - 떠 있는 상자는 `style::modal`(다이얼로그·피커) / `floating_panel`(설정 창), 배너는 `style::banner`, 포커스 테두리는 `style::focus_ring`으로 그립니다. 테두리를 직접 만들 때는 `style::box_border` / `control_border`를 씁니다. `Border { radius: 0.0, .. }`를 직접 쓰지 않습니다.
+   - 패널은 `widgets::panel` / `accent_panel` / `panel_with_action`으로 만듭니다. 터미널 모양에서는 직각 상자, modern에서는 둥근 카드입니다.
+   - 새 테마는 `theme/presets/<look>.rs`에 함수를 쓰고 `presets/mod.rs`의 `PRESETS`와 `CHOICES`에 한 줄씩 넣습니다. 시스템 모드를 따르는 이름은 `FOLLOW_SYSTEM`에 넣습니다. 새 모양은 `theme/look.rs`에 `Look` 상수를 추가합니다.
 2. **색은 토큰만** 씁니다. 색 상수를 직접 쓰지 않습니다.
    - 의미 색: `t.added()`, `t.removed()`, `t.warning()`, `t.error()`, `t.accent()`, `t.branch()`, `t.tag()`, `t.head()`, `t.dim`
    - 파일 상태 글자 색은 반드시 `widgets::change_color(t, code)`로 정합니다. 워킹트리와 히스토리가 같은 색이어야 합니다.
@@ -235,6 +244,7 @@ mod tests { /* update/nav 단위 테스트 */ }
 - 운영체제마다 달라지는 동작은 **gf-app 안에서는 `gf-app/src/platform/`에, 하위 크레이트(gf-git, gf-watch …)에서는 `gf_core::tool_path`에** 둡니다. 피처 코드(`features/`, `app/`, `widgets/`)에서 `cfg!(target_os = …)`·`cfg!(windows)`를 쓰지 않고 `platform::`의 함수를 부릅니다.
   - 홈 폴더 `platform::home_dir()`(`HOME`을 직접 읽지 않음), 입력 경로 구분자 `is_path_sep`, 경로처럼 보이는 입력 `looks_like_path`
   - 파일 관리자 `reveal`·`FILE_MANAGER`("reveal in {FILE_MANAGER}"), 브라우저 `open_url`, 창 설정 `window_settings`, 글꼴 `mono_font`
+  - 외부 에디터 `platform::editors`(`detect`는 막히는 호출이라 백그라운드에서, `open`은 폴더·파일 모두)
   - 단축키 표기 `platform::keys::local`. `widgets::mono`/`dim`은 자동으로 거치지만, `text_input` placeholder처럼 이 헬퍼를 지나지 않는 문구는 직접 변환합니다.
 - git·도구 실행 환경은 `gf_core::tool_path`에 있습니다. git을 동기로 부를 때는 `tool_path::git_command()`(설정의 git 경로 + 확장 PATH + Windows 콘솔 창 숨김)를 씁니다. 새 서브프로세스를 만들면 `hide_console`을 거칩니다.
   - 예외: tokio `Command`를 쓰는 gf-git runner는 `hide_console`(std 전용)을 쓸 수 없어 `#[cfg(windows)]`로 `CREATE_NO_WINDOW`를 직접 넣고, gf-test-support는 테스트 헬퍼라 `cfg`를 직접 씁니다.

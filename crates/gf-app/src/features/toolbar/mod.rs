@@ -231,12 +231,12 @@ pub fn view<'a>(
     let mut bar = row![
         widgets::tip(
             t,
-            widgets::text_button(t, &fetch.0, None, enabled(Message::Fetch)),
+            widgets::toolbar_button(t, &fetch.0, None, enabled(Message::Fetch)),
             fetch.1,
         ),
         widgets::tip(
             t,
-            widgets::text_button(
+            widgets::toolbar_button(
                 t,
                 &counts.pull_label,
                 None,
@@ -246,7 +246,7 @@ pub fn view<'a>(
         ),
         widgets::tip(
             t,
-            widgets::text_button(
+            widgets::toolbar_button(
                 t,
                 &counts.push_label,
                 None,
@@ -257,7 +257,7 @@ pub fn view<'a>(
         dim(t, "│"),
         widgets::tip(
             t,
-            widgets::text_button(
+            widgets::toolbar_button(
                 t,
                 "≡ stash",
                 None,
@@ -285,7 +285,7 @@ pub fn view<'a>(
                 format!("{spinner} {} · {progress}", s.label),
                 t.warning(),
             ))
-            .push(widgets::text_button(
+            .push(widgets::toolbar_button(
                 t,
                 "cancel",
                 Some("Esc"),
@@ -294,7 +294,7 @@ pub fn view<'a>(
     }
     bar = bar.push(widgets::tip(
         t,
-        widgets::text_button(t, "↻ refresh", Some("⌘R"), Some(Message::Refresh)),
+        widgets::toolbar_button(t, "↻ refresh", Some("⌘R"), Some(Message::Refresh)),
         "reload status, branches and history".into(),
     ));
 

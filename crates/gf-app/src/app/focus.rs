@@ -11,7 +11,7 @@
 //!   lands anywhere else.
 
 use iced::widget::{container, mouse_area, operation};
-use iced::{Border, Element, Task};
+use iced::{Element, Task};
 
 use super::{App, Message, Shortcut, dialogs::Purpose};
 use crate::features::context_menu;
@@ -788,13 +788,6 @@ pub(super) fn focus_border<'a>(
     };
     container(content)
         .padding(1)
-        .style(move |_| container::Style {
-            border: Border {
-                color,
-                width: 1.0,
-                radius: 0.0.into(),
-            },
-            ..container::Style::default()
-        })
+        .style(crate::theme::style::focus_ring(t, color))
         .into()
 }

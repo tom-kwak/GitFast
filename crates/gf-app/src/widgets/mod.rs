@@ -24,12 +24,32 @@ use crate::theme::{Tokens, style};
 
 pub(crate) const PUSH_ARROW: &str = "⇡";
 
-/// Monospace text at the base size.
+/// Text at the base size: monospace in the terminal look, the system UI
+/// font in the modern one ([`crate::theme::Look::ui_font`]). For code,
+/// hashes and anything aligned by columns use [`code`].
 ///
 /// Shortcut glyphs (`⌘⇧K`) are drawn in the platform's notation
 /// ([`crate::platform::keys::local`]); the same holds for [`dim`].
 pub fn mono<'a>(t: &Tokens, s: impl text::IntoFragment<'a>) -> Text<'a> {
-    text(crate::platform::keys::local(s.into_fragment())).size(t.font_size)
+    in_look_font(
+        t,
+        text(crate::platform::keys::local(s.into_fragment())).size(t.font_size),
+    )
+}
+
+/// Monospace text at the base size in every look: code, hashes, dates in
+/// columns.
+pub fn code<'a>(t: &Tokens, s: impl text::IntoFragment<'a>) -> Text<'a> {
+    text(s.into_fragment()).size(t.font_size)
+}
+
+/// `label` in the look's text font.
+fn in_look_font<'a>(t: &Tokens, label: Text<'a>) -> Text<'a> {
+    if t.look.ui_font {
+        label.font(crate::platform::ui_font())
+    } else {
+        label
+    }
 }
 
 /// Monospace text in a color.
@@ -39,49 +59,147 @@ pub fn colored<'a>(t: &Tokens, s: impl text::IntoFragment<'a>, color: Color) -> 
 
 /// [`dim`], naming shortcuts as written even where the user moved them.
 pub fn dim_as_is<'a>(t: &Tokens, s: impl text::IntoFragment<'a>) -> Text<'a> {
-    text(crate::platform::keys::as_is(s.into_fragment()))
-        .size(t.small())
-        .color(t.dim)
+    in_look_font(
+        t,
+        text(crate::platform::keys::as_is(s.into_fragment()))
+            .size(t.small())
+            .color(t.dim),
+    )
 }
 
 /// Secondary (dim) text.
 pub fn dim<'a>(t: &Tokens, s: impl text::IntoFragment<'a>) -> Text<'a> {
-    text(crate::platform::keys::local(s.into_fragment()))
-        .size(t.small())
-        .color(t.dim)
+    in_look_font(
+        t,
+        text(crate::platform::keys::local(s.into_fragment()))
+            .size(t.small())
+            .color(t.dim),
+    )
 }
 
-/// `[ label ]` button. `shortcut` is shown inside the brackets so it is
-/// discoverable without opening any help (`[ Open ⌘O ]`).
+/// Text in the font the look gives controls: the system UI font in the
+/// modern look, monospace otherwise. For button labels and tab titles, not
+/// for code, hashes or paths.
+pub fn control_text<'a>(t: &Tokens, s: impl text::IntoFragment<'a>) -> Text<'a> {
+    mono(t, s)
+}
+
+/// The label of a text button: `[ label ⌘O ]` in the terminal look,
+/// `label ⌘O` (shortcut fainter) in the modern one. `shortcut` is shown with
+/// the label so it is discoverable without opening any help.
+pub(crate) fn button_label<'a, M: 'a>(
+    t: &'a Tokens,
+    label: &str,
+    shortcut: Option<&str>,
+    color: Color,
+) -> Element<'a, M> {
+    if t.look.brackets {
+        let label = match shortcut {
+            Some(k) => format!("[ {label} {k} ]"),
+            None => format!("[ {label} ]"),
+        };
+        return mono(t, label).into();
+    }
+    let label = control_text(t, label.to_owned());
+    match shortcut {
+        Some(k) => row![
+            label,
+            mono(t, k.to_owned())
+                .size(t.small())
+                .color(Color { a: 0.6, ..color }),
+        ]
+        .spacing(6)
+        .align_y(iced::Alignment::Center)
+        .into(),
+        None => label.into(),
+    }
+}
+
+/// Text button (`[ Open ⌘O ]`, or a filled `Open ⌘O` in the modern look).
 pub fn text_button<'a, M: Clone + 'a>(
     t: &'a Tokens,
     label: &str,
     shortcut: Option<&str>,
     on_press: Option<M>,
 ) -> Element<'a, M> {
-    let label = match shortcut {
-        Some(k) => format!("[ {label} {k} ]"),
-        None => format!("[ {label} ]"),
-    };
     let color = t.accent();
-    button(mono(t, label))
-        .padding(Padding::from([1, 2]))
+    button(button_label(t, label, shortcut, color))
+        .padding(t.look.button_padding)
         .style(style::text_button(t, color))
         .on_press_maybe(on_press)
         .into()
 }
 
-/// `[ label ]` button drawn in the error color, for destructive actions.
+/// Text button drawn in the error color, for destructive actions.
 pub fn danger_button<'a, M: Clone + 'a>(
     t: &'a Tokens,
     label: &str,
     on_press: Option<M>,
 ) -> Element<'a, M> {
-    button(mono(t, format!("[ {label} ]")))
-        .padding(Padding::from([1, 2]))
-        .style(style::text_button(t, t.error()))
+    let color = t.error();
+    button(button_label(t, label, None, color))
+        .padding(t.look.button_padding)
+        .style(style::text_button(t, color))
         .on_press_maybe(on_press)
         .into()
+}
+
+/// A ref badge as the history writes it, `(main) `: kept as text in the
+/// terminal look, drawn as a filled pill over the same columns in the
+/// modern one (the parentheses become the pill's ends, the trailing space
+/// the gap after it).
+pub fn badge<'a, M: 'a>(t: &'a Tokens, written: &str, color: Color) -> Element<'a, M> {
+    let label = written.strip_prefix('(').and_then(|s| s.strip_suffix(") "));
+    match label {
+        Some(label) if !t.look.paren_badges => row![
+            container(colored(t, label.to_owned(), color).wrapping(text::Wrapping::None))
+                .padding(Padding::from([0.0, t.char_width()]))
+                .style(style::badge(t, color)),
+            iced::widget::space().width(Length::Fixed(t.char_width())),
+        ]
+        .into(),
+        _ => colored(t, written.to_owned(), color)
+            .wrapping(text::Wrapping::None)
+            .into(),
+    }
+}
+
+/// A short status word beside a name (`EDITING`, `locked`), with how long
+/// ago it began when that is known (`now`, `3m`). Small colored text in the
+/// terminal look (`EDITING now`); in the modern one a small semibold pill
+/// in capitals (`EDITING`, set apart from names written in lower case) with
+/// the age dim beside it, so the pill keeps its width as the age changes.
+pub fn status_tag<'a, M: 'a>(
+    t: &'a Tokens,
+    word: String,
+    age: Option<String>,
+    color: Color,
+) -> Element<'a, M> {
+    if t.look.paren_badges {
+        let text = match age {
+            Some(age) => format!("{word} {age}"),
+            None => word,
+        };
+        return colored(t, text, color).size(t.small()).into();
+    }
+    let pill = container(
+        colored(t, word.to_uppercase(), color)
+            .size((t.small() - 1.5).max(8.0))
+            .font(iced::Font {
+                weight: iced::font::Weight::Semibold,
+                ..crate::platform::ui_font()
+            })
+            .wrapping(text::Wrapping::None),
+    )
+    .padding(Padding::from([0.0, t.char_width() * 0.6]))
+    .style(style::badge(t, color));
+    match age {
+        Some(age) => row![pill, dim(t, age).wrapping(text::Wrapping::None)]
+            .spacing(t.char_width() * 0.5)
+            .align_y(iced::Alignment::Center)
+            .into(),
+        None => pill.into(),
+    }
 }
 
 /// Small one-glyph action button with a tooltip explaining it (row actions
@@ -111,7 +229,7 @@ pub fn icon_button_maybe<'a, M: Clone + 'a>(
         t,
         button(mono(t, glyph))
             .padding(Padding::from([1, 5]))
-            .style(style::text_button(t, color))
+            .style(style::glyph_button(t, color))
             .on_press_maybe(on_press),
         hint.into(),
     )
@@ -227,12 +345,31 @@ pub fn panel<'a, M: 'a>(
     title: String,
     content: impl Into<Element<'a, M>>,
 ) -> Element<'a, M> {
-    container(column![dim(t, format!("─ {title} ")), content.into()].spacing(4))
-        .padding(Padding::from([4, 6]))
+    container(column![panel_title(t, &title, None), content.into()].spacing(4))
+        .padding(t.look.panel_padding)
         .width(Length::Fill)
         .height(Length::Fill)
         .style(style::panel(t))
         .into()
+}
+
+/// A panel's title line: `─ TITLE ` (dim, or `━ TITLE ` in `accent`) in the
+/// terminal look, a semibold `Title` in the modern one.
+pub fn panel_title<'a>(t: &Tokens, title: &str, accent: Option<Color>) -> Text<'a> {
+    if t.look.sentence_case {
+        let label = mono(t, t.title(title)).size(t.small()).font(iced::Font {
+            weight: iced::font::Weight::Semibold,
+            ..crate::platform::ui_font()
+        });
+        return match accent {
+            Some(color) => label.color(color),
+            None => label.color(style::tint(t.dim, t.fg, 0.4)),
+        };
+    }
+    match accent {
+        Some(color) => colored(t, format!("━ {title} "), color).size(t.small()),
+        None => dim(t, format!("─ {title} ")),
+    }
 }
 
 /// [`panel`] with a control at the right end of its title line (e.g. the
@@ -243,7 +380,7 @@ pub fn panel_with_action<'a, M: 'a>(
     action: impl Into<Element<'a, M>>,
     content: impl Into<Element<'a, M>>,
 ) -> Element<'a, M> {
-    panel_with_header(t, dim(t, format!("─ {title} ")), action, content)
+    panel_with_header(t, panel_title(t, &title, None), action, content)
 }
 
 /// [`panel_with_action`] with a title line of its own (e.g. part of it
@@ -257,10 +394,57 @@ pub fn panel_with_header<'a, M: 'a>(
     let header =
         row![container(title).width(Length::Fill), action.into()].align_y(iced::Alignment::Center);
     container(column![header, content.into()].spacing(4))
-        .padding(Padding::from([4, 6]))
+        .padding(t.look.panel_padding)
         .width(Length::Fill)
         .height(Length::Fill)
         .style(style::panel(t))
+        .into()
+}
+
+/// [`panel_with_action`] for the side bar (refs, worktrees): set apart from
+/// the main area by the surface color in the modern look.
+pub fn side_panel<'a, M: 'a>(
+    t: &'a Tokens,
+    title: String,
+    action: impl Into<Element<'a, M>>,
+    content: impl Into<Element<'a, M>>,
+) -> Element<'a, M> {
+    let header = row![
+        container(panel_title(t, &title, None)).width(Length::Fill),
+        action.into()
+    ]
+    .align_y(iced::Alignment::Center);
+    container(column![header, content.into()].spacing(4))
+        .padding(t.look.panel_padding)
+        .width(Length::Fill)
+        .height(Length::Fill)
+        .style(style::side_panel(t))
+        .into()
+}
+
+/// The font text inputs type in: the look's text font (system UI font in
+/// the modern look). The command line keeps monospace.
+pub fn input_font(t: &Tokens) -> iced::Font {
+    if t.look.ui_font {
+        crate::platform::ui_font()
+    } else {
+        crate::platform::mono_font()
+    }
+}
+
+/// A toolbar button: like [`text_button`], but resting unfilled in the
+/// modern look so a row of them stays calm.
+pub fn toolbar_button<'a, M: Clone + 'a>(
+    t: &'a Tokens,
+    label: &str,
+    shortcut: Option<&str>,
+    on_press: Option<M>,
+) -> Element<'a, M> {
+    let color = t.accent();
+    button(button_label(t, label, shortcut, color))
+        .padding(t.look.button_padding)
+        .style(style::quiet_button(t, color))
+        .on_press_maybe(on_press)
         .into()
 }
 
@@ -271,18 +455,12 @@ pub fn accent_panel<'a, M: 'a>(
     accent: Color,
     content: impl Into<Element<'a, M>>,
 ) -> Element<'a, M> {
-    container(
-        column![
-            colored(t, format!("━ {title} "), accent).size(t.small()),
-            content.into()
-        ]
-        .spacing(4),
-    )
-    .padding(Padding::from([4, 6]))
-    .width(Length::Fill)
-    .height(Length::Fill)
-    .style(style::accent_panel(t, accent))
-    .into()
+    container(column![panel_title(t, &title, Some(accent)), content.into()].spacing(4))
+        .padding(t.look.panel_padding)
+        .width(Length::Fill)
+        .height(Length::Fill)
+        .style(style::accent_panel(t, accent))
+        .into()
 }
 
 /// Accent panel with a compact control beside the title.
@@ -294,14 +472,12 @@ pub fn accent_panel_with_action<'a, M: 'a>(
     content: Element<'a, M>,
 ) -> Element<'a, M> {
     let header = row![
-        colored(t, format!("━ {title} "), accent)
-            .size(t.small())
-            .width(Length::Fill),
+        panel_title(t, &title, Some(accent)).width(Length::Fill),
         action,
     ]
     .align_y(iced::Alignment::Center);
     container(column![header, content].spacing(4))
-        .padding(Padding::from([4, 6]))
+        .padding(t.look.panel_padding)
         .width(Length::Fill)
         .height(Length::Fill)
         .style(style::accent_panel(t, accent))

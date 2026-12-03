@@ -209,10 +209,13 @@ impl App {
             PromptCommand::Worktrees => self.on_shortcut(Shortcut::RefsMode),
             PromptCommand::Editor(cmd) => {
                 if let Some(cmd) = cmd {
-                    self.settings.worktrees.editor = cmd;
+                    // `:editor auto` goes back to the first editor found.
+                    let auto = cmd.trim().eq_ignore_ascii_case("auto");
+                    self.settings.editor.app = if auto { String::new() } else { cmd };
+                    self.settings.editor.path = None;
                     self.save_settings();
                 }
-                let text = format!("editor: {}", self.settings.worktrees.editor);
+                let text = self.editor_summary();
                 self.flash(NoteKind::Info, text);
                 Task::none()
             }
