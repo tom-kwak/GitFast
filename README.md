@@ -62,7 +62,9 @@ Requires macOS 11+ (Apple silicon or Intel) or Windows 10+ x64, and Git
   the commit box can amend. `commit` typed on the `gf ❯` line opens the
   commit box too. If git has no name and email yet, gf asks for them before
   the first commit.
-- **Diffs** with syntax highlighting, and **blame** for any file.
+- **Diffs** with syntax highlighting, and **blame** for any file. In file
+  view, copy unified diffs with their `+` and `-` markers, or copy source
+  text from either side of a side-by-side comparison.
 - **Branches, tags and stashes** in the refs panel (`⌘B`): checkout, compare
   with current (`c`), new worktree (`w`), delete.
 - **Fetch, pull and push** from the toolbar. A pull that needs a merge or
@@ -117,10 +119,11 @@ Requires macOS 11+ (Apple silicon or Intel) or Windows 10+ x64, and Git
 - The **command log** (`⌘J`) shows every git command gf ran, with its
   output, exit status and duration.
 
-Themes (`⌘,`): `system` (gf-dark or gf-light, following the OS), `gf-dark`,
-`gf-light`, `dracula`, `cd-dark`, `cd-light`, and the rounded, sans-serif
-`modern` (modern-dark or modern-light, following the OS), `modern-dark`,
-`modern-light`.
+Themes (`⌘,`): `dark` (the default), `light`, `dracula`, `modern-dark`,
+and `modern-light`. All themes use monospace text. Dark and Light use warm
+colors. Modern uses neutral backgrounds, indigo accents, and rounded
+controls. Choose `system` or `modern` to follow the OS appearance.
+Existing `gf-*` and `cd-*` theme settings map to `dark` or `light`.
 
 ## Performance
 

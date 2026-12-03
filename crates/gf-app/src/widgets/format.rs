@@ -192,6 +192,24 @@ pub fn code_text(s: &str) -> Cow<'_, str> {
     Cow::Owned(out)
 }
 
+/// The changed bytes in `a` after removing the common prefix and suffix.
+pub fn changed_range(a: &str, b: &str) -> std::ops::Range<usize> {
+    let prefix = a
+        .chars()
+        .zip(b.chars())
+        .take_while(|(a, b)| a == b)
+        .map(|(c, _)| c.len_utf8())
+        .sum::<usize>();
+    let suffix = a[prefix..]
+        .chars()
+        .rev()
+        .zip(b[prefix..].chars().rev())
+        .take_while(|(a, b)| a == b)
+        .map(|(c, _)| c.len_utf8())
+        .sum::<usize>();
+    prefix..a.len() - suffix
+}
+
 #[cfg(test)]
 mod tests {
     #[test]
@@ -202,6 +220,15 @@ mod tests {
     }
 
     use super::*;
+
+    #[test]
+    fn inline_change_ranges_respect_utf8_and_empty_sides() {
+        let before = "let 한도 = 이전값;";
+        let after = "let 한도 = 새값;";
+        assert_eq!(&before[changed_range(before, after)], "이전");
+        assert_eq!(&after[changed_range(after, before)], "새");
+        assert_eq!(changed_range("", "removed"), 0..0);
+    }
 
     #[test]
     fn truncate_columns_counts_wide_characters_twice() {

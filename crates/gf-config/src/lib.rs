@@ -9,4 +9,5 @@ pub use settings::{
     AppearanceSettings, ConfirmSettings, DEFAULT_CLONE_ROOT, DEFAULT_HISTORY_SHARE,
     DEFAULT_LIST_COLS, DEFAULT_REFS_COLS, DEFAULT_SCROLLBACK, EditorSettings, GitSettings,
     RepoSettings, SCROLLBACK_RANGE, Settings, TerminalSettings, WorktreeSettings,
+    canonical_theme_name,
 };

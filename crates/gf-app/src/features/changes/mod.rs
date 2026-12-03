@@ -549,15 +549,18 @@ impl State {
         // Keep action and status columns outside the indented path.
         let actions = container(actions).width(Length::Fixed(files::action_width(t)));
         let line = if depth.is_some() {
+            // A wide proportional glyph such as M needs more than a monospace column.
             let status =
-                iced::widget::mouse_area(widgets::colored(t, code_text, color).width(t.cols(1)))
+                iced::widget::mouse_area(widgets::colored(t, code_text, color).width(t.font_size))
                     .on_press(Message::Select(path.clone(), group))
                     .on_right_press(Message::RightClick(path.clone(), group));
             row![status, actions, main]
         } else {
             row![actions, main]
         };
-        line.spacing(3).align_y(iced::Alignment::Center).into()
+        line.spacing(files::ROW_GAP)
+            .align_y(iced::Alignment::Center)
+            .into()
     }
 }
 
@@ -887,7 +890,7 @@ mod tests {
 
     #[test]
     fn marked_files_share_one_menu_and_keys_act_on_all_of_them() {
-        let t = crate::theme::preset("gf-dark");
+        let t = crate::theme::preset("dark");
         let entries = vec![
             changed("a", ChangeKind::Unmodified, ChangeKind::Modified),
             changed("b", ChangeKind::Modified, ChangeKind::Unmodified),
@@ -977,7 +980,7 @@ mod tests {
 
     #[test]
     fn arrows_follow_sorted_paths_and_space_stages() {
-        let t = crate::theme::preset("gf-dark");
+        let t = crate::theme::preset("dark");
         let entries = vec![
             changed("s", ChangeKind::Modified, ChangeKind::Unmodified),
             changed("u", ChangeKind::Unmodified, ChangeKind::Modified),

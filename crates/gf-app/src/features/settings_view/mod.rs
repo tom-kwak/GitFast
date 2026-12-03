@@ -313,7 +313,7 @@ pub fn view<'a>(t: &'a Tokens, p: Props<'a>) -> Element<'a, Message> {
                 if selected { "▸" } else { " " },
                 if selected { t.accent() } else { t.dim }
             ),
-            mono(t, s.title()),
+            mono(t, t.title(s.title())),
             space().width(Length::Fill),
             dim(t, format!("⌘{}", i + 1)),
         ]
@@ -384,14 +384,14 @@ fn vline<'a>(t: &'a Tokens) -> Element<'a, Message> {
         .into()
 }
 
-/// `─ TITLE  note` with an optional action on the right.
+/// A section title with an optional note and action.
 fn heading<'a>(
     t: &'a Tokens,
     title: &'a str,
     note: Option<&'a str>,
     action: Option<Element<'a, Message>>,
 ) -> Element<'a, Message> {
-    let mut line = row![dim(t, format!("─ {title}"))]
+    let mut line = row![widgets::panel_title(t, title, None)]
         .spacing(10)
         .align_y(Alignment::Center);
     if let Some(note) = note {

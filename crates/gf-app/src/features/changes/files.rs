@@ -3,11 +3,13 @@
 use std::collections::BTreeMap;
 use std::sync::Arc;
 
-use iced::Length;
 use iced::widget::row;
 
 use super::*;
 use crate::widgets::virtual_list::{columns, virtual_list};
+
+/// Space between the staging control and the adjacent status or file name.
+pub(super) const ROW_GAP: f32 = 6.0;
 
 /// The stage checkbox, or the one-glyph resolve button of a conflict,
 /// aligned across groups.
@@ -471,7 +473,7 @@ impl State {
                         return widgets::empty_hint(t, "");
                     };
                     row![
-                        space().width(Length::Fixed(t.cols(1) + action_width(t) + 6.0)),
+                        space().width(t.font_size + action_width(t) + 2.0 * ROW_GAP),
                         file_tree::folder(
                             t,
                             label,

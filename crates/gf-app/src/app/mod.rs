@@ -263,9 +263,9 @@ pub enum Message {
     SystemTheme(iced::theme::Mode),
     /// While dragging: the mouse moved here (window coordinates).
     DragMoved(iced::Point),
-    /// While dragging: the mouse button was let go.
+    /// The left mouse button was let go.
     DragReleased,
-    /// While dragging: Esc, or the window lost focus.
+    /// Esc while dragging, or the cursor left the window.
     DragCancelled,
     /// Picked from the menu a drop on the checked-out branch opened.
     Dropped(drag::Dropped),
@@ -850,6 +850,9 @@ impl App {
             }
             Message::WindowFocus(focused) => {
                 self.window_focused = focused;
+                if !focused {
+                    self.cancel_drag();
+                }
                 let task = self.update(Message::Modifiers(keyboard::Modifiers::empty()));
                 // Catch up with what the other trees did meanwhile.
                 let id = self.active_tab().map(|t| t.repo.id()).filter(|_| focused);

@@ -1,12 +1,11 @@
-//! The modern-look color schemes: neutral grays with one calm accent, drawn
-//! with rounded controls and the system UI font ([`Look::MODERN`]).
+//! Neutral gray and indigo palettes for the modern look.
 
 use super::{DEFAULT_FONT_SIZE, rgb};
 use crate::theme::{Ansi, Look, Tokens};
 
-pub(super) fn modern_dark() -> Tokens {
+pub(super) fn modern_dark(name: &'static str, look: Look) -> Tokens {
     Tokens {
-        name: "modern-dark",
+        name,
         dark: true,
         bg: rgb(0x16171b),
         surface: rgb(0x1e2025),
@@ -27,19 +26,19 @@ pub(super) fn modern_dark() -> Tokens {
             white: rgb(0xe6e7ea),
         },
         font_size: DEFAULT_FONT_SIZE,
-        look: Look::MODERN,
+        look,
     }
 }
 
-pub(super) fn modern_light() -> Tokens {
+pub(super) fn modern_light(name: &'static str, look: Look) -> Tokens {
     Tokens {
-        name: "modern-light",
+        name,
         dark: false,
         bg: rgb(0xffffff),
         surface: rgb(0xf5f6f8),
         fg: rgb(0x1f2328),
         accent: rgb(0x5b5bd6),
-        dim: rgb(0x6b7280),
+        dim: rgb(0x676e7c),
         border: rgb(0xe2e4e8),
         selection: rgb(0xe1e4fb),
         diff_selection: (rgb(0x5b5bd6), rgb(0xffffff)),
@@ -54,6 +53,6 @@ pub(super) fn modern_light() -> Tokens {
             white: rgb(0xffffff),
         },
         font_size: DEFAULT_FONT_SIZE,
-        look: Look::MODERN,
+        look,
     }
 }

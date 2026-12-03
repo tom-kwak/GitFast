@@ -5,9 +5,9 @@
 //! its confirmation.
 //!
 //! The row picked up reports the start (`widgets::drag`); from then on
-//! the app follows the mouse with its own subscription (see
-//! [`drag_event`]) until the button is let go, Esc is pressed or the
-//! window loses focus.
+//! the app follows the mouse with [`drag_event`]. The always-on global
+//! listener handles releases and window events, including those in the
+//! same batch as the first movement.
 
 use gf_core::model::Oid;
 use iced::{Point, Task, event, keyboard, mouse, window};
@@ -43,8 +43,7 @@ pub enum Dropped {
     CherryPick(Oid),
 }
 
-/// While dragging: where the mouse goes, where it is let go, and what
-/// ends the drag without a drop.
+/// While dragging: where the mouse goes, and Esc to cancel.
 pub(super) fn drag_event(
     event: iced::Event,
     _status: event::Status,
@@ -54,14 +53,10 @@ pub(super) fn drag_event(
         iced::Event::Mouse(mouse::Event::CursorMoved { position }) => {
             Some(Message::DragMoved(position))
         }
-        iced::Event::Mouse(mouse::Event::ButtonReleased(mouse::Button::Left)) => {
-            Some(Message::DragReleased)
-        }
         iced::Event::Keyboard(keyboard::Event::KeyPressed {
             key: keyboard::Key::Named(keyboard::key::Named::Escape),
             ..
-        })
-        | iced::Event::Window(window::Event::Unfocused) => Some(Message::DragCancelled),
+        }) => Some(Message::DragCancelled),
         _ => None,
     }
 }

@@ -2156,7 +2156,7 @@ mod tests {
 
     #[test]
     fn keys_move_and_act_on_the_selection() {
-        let t = crate::theme::preset("gf-dark");
+        let t = crate::theme::preset("dark");
         let mut s = state();
         s.selected = None;
         let m = s.nav(Nav::plain(Key::Down), &t).expect("moves");

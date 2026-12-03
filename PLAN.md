@@ -61,10 +61,10 @@
 
 앱 전체가 **터미널처럼 보이고 느껴지게** 만듭니다. 이것이 기본 모양입니다.
 
-- **예외 — modern 모양**: 요즘 앱 같은 화면을 원하는 사용자를 위해 `modern-dark`·`modern-light`(그리고 시스템 모드를 따르는 `modern`) 테마를 둡니다. 테마는 색 구성과 모양(`theme::Look`)의 조합이고, modern 모양은 코드 밖의 모든 글자(목록, 헤더, 버튼, 입력)에 시스템 UI 폰트(macOS San Francisco, Windows Segoe UI)를 쓰고, 제목은 문장형(`Working tree`, `─ ` 없음)으로 씁니다. 패널은 옅은 테두리의 둥근 카드, 사이드바는 surface 색 카드, 행은 1.15배 높이, 버튼은 옅게 채운 모양(`Open ⌘O`, 툴바는 호버할 때만 채움), ref 배지는 알약, 떠 있는 상자는 그림자를 씁니다. diff·코드 보기·커밋 해시·명령줄·충돌 편집기는 고정폭으로 둡니다. 아래 항목은 터미널 모양을 기준으로 적습니다
+- **예외 — modern 모양**: `modern-dark`·`modern-light`와 시스템 모드를 따르는 `modern` 테마를 둡니다. 테마는 색 구성과 모양(`theme::Look`)의 조합입니다. modern 제목은 문장형(`Working tree`, `─ ` 없음)으로 씁니다. 패널은 옅은 테두리의 둥근 카드, 사이드바는 surface 색 카드, 행은 1.15배 높이, 버튼은 옅게 채운 모양(`Open ⌘O`, 툴바는 호버할 때만 채움), ref 배지는 알약, 떠 있는 상자는 그림자를 씁니다. 아래 항목은 터미널 모양을 기준으로 적습니다
 
 - **폰트**: 전 화면 고정폭 단일 폰트(macOS 시스템 고정폭, Windows Cascadia Mono → Consolas). 크기 단계는 최소로
-- **색상**: 기본 다크, ANSI 16색 기반(추가=green, 삭제=red, 브랜치=cyan, 태그=yellow, HEAD=magenta). 프리셋(`gf-dark`, `gf-light`, `modern-dark`, `modern-light`, `dracula`, `cd-dark`, `cd-light`)을 `:theme`으로 교체. `system`을 고르면 운영체제의 라이트/다크 모드에 따라 `gf-light`/`gf-dark`로, `modern`을 고르면 `modern-light`/`modern-dark`로 그리고, 모드가 바뀌면 바로 따라갑니다
+- **색상**: 기본은 `dark`입니다. `dark`와 `light`는 따뜻한 차콜·크림 바탕에 테라코타를 강조색으로 씁니다. `modern-dark`·`modern-light`는 중성 회색과 흰색 바탕에 인디고를 강조색으로 씁니다. `dracula`도 `:theme`으로 고를 수 있습니다. `system`은 OS 모드에 따라 `dark`/`light`로, `modern`은 `modern-dark`/`modern-light`로 바로 전환합니다. 기존 `gf-dark`·`cd-dark`는 `dark`로, `gf-light`·`cd-light`는 `light`로 읽습니다. 상태색은 ANSI 기반입니다(추가=green, 삭제=red, 브랜치=cyan, 태그=yellow, HEAD=magenta).
 - **레이아웃**: 둥근 모서리·그림자·그라디언트 없음. 패널 구분은 1px 선이나 박스 문자(`│ ─ ┌ ┐`) 느낌. 여백은 적게, 정보는 촘촘하게
 - **커밋 그래프**: `● │ ├─ ╮ ╯` 같은 문자 기반
   - 50행보다 먼 부모로 가는 선은 긋지 않고 화살표로 끊습니다. 행에는 `↓부모해시`, 부모 쪽에는 `↑자식해시`를 표시합니다(두 개까지, 나머지는 `↑+N`). 오래된 커밋에서 갈라진 topic이 많은 저장소(git.git)에서도 레인이 몇 개로 유지됩니다(끊지 않으면 수백 개).

@@ -163,11 +163,12 @@ impl State {
             locating,
         } = props;
         let mode_button = |candidate, label| {
-            let color = t.accent();
-            button(widgets::button_label(t, label, None, color))
-                .padding(t.look.button_padding)
-                .style(style::text_button(t, color))
-                .on_press_maybe((mode != candidate).then_some(Message::Mode(candidate)))
+            widgets::text_button(
+                t,
+                label,
+                None,
+                (mode != candidate).then_some(Message::Mode(candidate)),
+            )
         };
         let controls = row![
             mode_button(
@@ -207,8 +208,7 @@ impl State {
             .on_input(Message::QueryChanged)
             .size(t.font_size)
             .padding(4)
-            .style(style::field_input(t))
-            .font(crate::widgets::input_font(t)),
+            .style(style::field_input(t)),
         ]
         .spacing(6)
         .align_y(iced::Alignment::Center);

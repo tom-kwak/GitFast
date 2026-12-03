@@ -169,9 +169,8 @@ impl<'a, M: 'a> SelectableLine<'a, M> {
         p: Point,
         bounds: Rectangle,
         button: mouse::Button,
-        renderer: &iced::Renderer,
     ) -> TextPointer {
-        let (shown, paragraph) = state.lay_out(self.raw, self.geometry.size, renderer);
+        let (shown, paragraph) = state.lay_out(self.raw, self.geometry.size);
         let x = p.x - bounds.x;
         let caret = self.pos_at(shown, paragraph, x);
         let hit = if x < self.geometry.code_x {
@@ -236,7 +235,7 @@ impl State {
     }
 
     /// Lays out `raw` unless it already is, at this size.
-    fn lay_out(&mut self, raw: &str, size: f32, renderer: &iced::Renderer) -> (&str, &Paragraph) {
+    fn lay_out(&mut self, raw: &str, size: f32) -> (&str, &Paragraph) {
         let stale = !matches!(&self.laid_out, Some((r, s, _, _)) if r == raw && *s == size);
         if stale {
             let shown = format::code_line(raw).into_owned();
@@ -245,10 +244,10 @@ impl State {
                 bounds: Size::INFINITE,
                 size: Pixels(size),
                 line_height: text::LineHeight::default(),
-                font: text::Renderer::default_font(renderer),
+                font: crate::platform::mono_font(),
                 align_x: text::Alignment::Default,
                 align_y: iced::alignment::Vertical::Top,
-                shaping: text::Shaping::default(),
+                shaping: text::Shaping::Advanced,
                 wrapping: text::Wrapping::None,
             });
             self.laid_out = Some((raw.to_owned(), size, shown, paragraph));
@@ -292,7 +291,7 @@ impl<M> Widget<M, iced::Theme, iced::Renderer> for SelectableLine<'_, M> {
                 state.laid_out = None;
             }
         } else {
-            state.lay_out(self.raw, self.geometry.size, renderer);
+            state.lay_out(self.raw, self.geometry.size);
         }
         self.content
             .as_widget_mut()
@@ -334,7 +333,7 @@ impl<M> Widget<M, iced::Theme, iced::Renderer> for SelectableLine<'_, M> {
                 )),
                 Some(p),
             ) => {
-                let pointer = self.pointer(state, p, bounds, *button, renderer);
+                let pointer = self.pointer(state, p, bounds, *button);
                 state.last = Some((pointer.caret, pointer.hit));
                 shell.publish((self.on_press)(pointer));
                 shell.capture_event();
@@ -342,7 +341,7 @@ impl<M> Widget<M, iced::Theme, iced::Renderer> for SelectableLine<'_, M> {
             }
             (Event::Mouse(mouse::Event::CursorMoved { .. }), Some(p)) => {
                 if let Some(on_drag) = &self.on_drag {
-                    let pointer = self.pointer(state, p, bounds, mouse::Button::Left, renderer);
+                    let pointer = self.pointer(state, p, bounds, mouse::Button::Left);
                     let pos = (pointer.caret, pointer.hit);
                     if state.last != Some(pos) {
                         state.last = Some(pos);
@@ -456,7 +455,7 @@ impl<M> Widget<M, iced::Theme, iced::Renderer> for SelectableLine<'_, M> {
                                     bounds: Size::INFINITE,
                                     size: Pixels(self.geometry.size),
                                     line_height: text::LineHeight::default(),
-                                    font: renderer.default_font(),
+                                    font: crate::platform::mono_font(),
                                     align_x: text::Alignment::Default,
                                     align_y: iced::alignment::Vertical::Top,
                                     shaping: text::Shaping::default(),

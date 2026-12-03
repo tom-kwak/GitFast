@@ -5,6 +5,7 @@
 mod benchmark;
 mod comparison;
 pub(crate) mod find;
+mod lines;
 mod render;
 mod scroll_marks;
 
@@ -12,20 +13,20 @@ use std::ops::Range;
 use std::path::{Path, PathBuf};
 use std::sync::Arc;
 
+use self::lines::Position;
 use gf_core::GfError;
 use gf_core::model::{FileChange, FileDiff, LineKind};
 use gf_git::{FILE_PREVIEW_LIMIT, FileVersion, Repository};
 use iced::advanced::mouse::{Click, click};
 use iced::mouse::Button;
-use iced::widget::{button, column, container, responsive, row};
+use iced::widget::{column, container, responsive, row};
 use iced::{Element, Length, Padding, Size, Task};
-use unicode_segmentation::UnicodeSegmentation;
 
 use crate::feature::{Cx, Feature, Update};
 use crate::features::context_menu::{Entry, Menu};
 use crate::highlight::{self, Spans};
 use crate::nav::{self, Key};
-use crate::theme::{Tokens, style};
+use crate::theme::Tokens;
 use crate::widgets::file_search::{Hit, Search, line_width};
 use crate::widgets::selectable_line::TextPointer;
 use crate::widgets::virtual_list::ScrollPos;
@@ -72,7 +73,11 @@ pub struct ComparisonRequest {
 #[derive(Debug, PartialEq, Eq)]
 enum PreviewRow {
     File(usize, LineKind),
-    Removed { number: u32, text: String },
+    Removed {
+        number: u32,
+        text: String,
+        newline: bool,
+    },
 }
 
 impl Document {
@@ -84,8 +89,10 @@ impl Document {
             return;
         };
         for row in &rows {
-            if let PreviewRow::Removed { number, text } = row {
-                code.widest = code.widest.max(line_width(text));
+            if let PreviewRow::Removed { number, text, .. } = row {
+                code.widest = code
+                    .widest
+                    .max(line_width(text.strip_suffix('\r').unwrap_or(text)));
                 code.max_line_number = code.max_line_number.max(*number as usize);
             }
         }
@@ -173,7 +180,8 @@ impl Code {
                 if line.kind == LineKind::Removed {
                     rows.push(PreviewRow::Removed {
                         number: line.old_lineno()?,
-                        text: content.trim_end_matches('\r').to_owned(),
+                        text: content.to_owned(),
+                        newline: !line.no_newline_at_eof,
                     });
                 } else {
                     if next >= self.lines.len()
@@ -194,32 +202,6 @@ impl Code {
     fn line(&self, index: usize) -> &str {
         &self.text[self.lines[index].clone()]
     }
-
-    fn byte_at(&self, index: usize, position: usize) -> usize {
-        let line = &self.lines[index];
-        // The shared line widget reserves position zero for a diff marker.
-        let column = position.saturating_sub(1);
-        self.line(index)
-            .char_indices()
-            .nth(column)
-            .map_or(line.end, |(offset, _)| line.start + offset)
-    }
-
-    fn selection_on(&self, index: usize, selection: Range<usize>) -> Option<(usize, usize, bool)> {
-        let line = &self.lines[index];
-        if selection.is_empty() || selection.end <= line.start || selection.start > line.end {
-            return None;
-        }
-        let column = |offset: usize| {
-            let offset = offset.clamp(line.start, line.end);
-            self.text[line.start..offset].chars().count() + 1
-        };
-        Some((
-            column(selection.start),
-            column(selection.end),
-            selection.end > line.end,
-        ))
-    }
 }
 
 /// State for a single opening of the dialog, identified by its request ID.
@@ -230,8 +212,8 @@ pub struct State {
     version: FileVersion,
     loaded: Option<Result<Arc<Document>, String>>,
     scroll: ScrollPos,
-    anchor: usize,
-    head: usize,
+    anchor: Position,
+    head: Position,
     dragging: bool,
     last_click: Option<(usize, Click)>,
     comparison_labels: Option<[&'static str; 2]>,
@@ -304,8 +286,8 @@ impl State {
             version,
             loaded: None,
             scroll: ScrollPos::default(),
-            anchor: 0,
-            head: 0,
+            anchor: (0, 0),
+            head: (0, 0),
             dragging: false,
             last_click: None,
             comparison_labels,
@@ -323,71 +305,49 @@ impl State {
         }
     }
 
-    fn pane_code(&self, pane: Pane) -> Option<&Code> {
-        let code = self.code()?;
-        if !self.split {
-            return Some(code);
-        }
-        let comparison = code.comparison.as_ref()?;
-        match pane {
-            Pane::Before if comparison.deleted => Some(code),
-            Pane::Before => comparison.before.as_deref(),
-            Pane::After if comparison.deleted => None,
-            Pane::After => Some(code),
-        }
+    fn selection(&self) -> Range<Position> {
+        self.anchor.min(self.head)..self.anchor.max(self.head)
     }
 
-    fn selection(&self) -> Range<usize> {
-        self.anchor.min(self.head)..self.anchor.max(self.head)
+    fn clear_selection(&mut self) {
+        self.anchor = (0, 0);
+        self.head = (0, 0);
+        self.dragging = false;
+        self.last_click = None;
     }
 
     fn activate_pane(&mut self, pane: Pane) {
         if self.active_pane != pane {
-            self.anchor = 0;
-            self.head = 0;
-            self.dragging = false;
-            self.last_click = None;
+            self.clear_selection();
             self.active_pane = pane;
         }
     }
 
-    fn press(&mut self, pane: Pane, index: usize, pointer: TextPointer, extend: bool) {
+    fn press(&mut self, pane: Pane, row: usize, pointer: TextPointer, extend: bool) {
         let extend = extend && self.active_pane == pane;
         self.activate_pane(pane);
-        let Some(code) = self.pane_code(pane).filter(|code| index < code.lines.len()) else {
+        let Some(line) = self.line_at(pane, row) else {
             return;
         };
         let previous = self
             .last_click
-            .filter(|(line, _)| *line == index)
+            .filter(|(index, _)| *index == row)
             .map(|(_, click)| click);
         let click = Click::new(pointer.point, pointer.button, previous);
-        let at = code.byte_at(index, pointer.caret);
+        let caret = pointer.caret.max(line.first_column());
         let (anchor, head) = if extend {
-            (self.anchor, at)
+            (self.anchor, (row, caret))
         } else {
-            match click.kind() {
-                click::Kind::Single => (at, at),
-                click::Kind::Double => {
-                    let line = &code.lines[index];
-                    let hit = code.byte_at(index, pointer.hit) - line.start;
-                    code.line(index)
-                        .split_word_bound_indices()
-                        .find(|(start, word)| *start <= hit && hit < *start + word.len())
-                        .map_or((at, at), |(start, word)| {
-                            let start = line.start + start;
-                            (start, start + word.len())
-                        })
-                }
-                click::Kind::Triple => {
-                    let line = &code.lines[index];
-                    (line.start, line.end)
-                }
-            }
+            let span = match click.kind() {
+                click::Kind::Single => caret..caret,
+                click::Kind::Double => line.word(pointer.hit, caret),
+                click::Kind::Triple => line.first_column()..line.last_column(),
+            };
+            ((row, span.start), (row, span.end))
         };
         self.anchor = anchor;
         self.head = head;
-        self.last_click = (!extend).then_some((index, click));
+        self.last_click = (!extend).then_some((row, click));
         self.dragging = true;
     }
 
@@ -492,6 +452,7 @@ impl Feature for State {
         match message {
             Message::Loaded(request, result) if request == self.request => {
                 self.loaded = Some(result);
+                self.clear_selection();
                 return Update::task(self.search());
             }
             Message::Loaded(..) => {}
@@ -535,10 +496,7 @@ impl Feature for State {
                 } else {
                     Pane::After
                 };
-                let inline_rows = code
-                    .preview_rows
-                    .as_ref()
-                    .map_or(code.lines.len(), Vec::len);
+                let inline_rows = code.inline_len();
                 let split_rows = comparison.rows.len();
                 let (from, to) = if split {
                     (inline_rows, split_rows)
@@ -546,10 +504,9 @@ impl Feature for State {
                     (split_rows, inline_rows)
                 };
                 self.scroll = rescale_scroll(self.scroll, from, to);
-                self.activate_pane(pane);
+                self.active_pane = pane;
                 self.split = split;
-                self.dragging = false;
-                self.last_click = None;
+                self.clear_selection();
                 let offset = self.scroll.offset;
                 let task = if split {
                     Task::batch(COMPARE_LISTS.map(|id| nav::scroll_y(id, offset)))
@@ -559,12 +516,12 @@ impl Feature for State {
                 return Update::task(Task::batch([task, self.search()]));
             }
             Message::SetSplit(_) => {}
-            Message::Pressed(pane, line, pointer) if pointer.button == Button::Right => {
+            Message::Pressed(pane, row, pointer) if pointer.button == Button::Right => {
                 self.activate_pane(pane);
-                let Some(code) = self.pane_code(pane).filter(|code| line < code.lines.len()) else {
+                let Some(line) = self.line_at(pane, row) else {
                     return Update::none();
                 };
-                let hit = code.byte_at(line, pointer.hit);
+                let hit = (row, pointer.hit.max(line.first_column()));
                 if !self.selection().contains(&hit) {
                     self.anchor = hit;
                     self.head = hit;
@@ -583,9 +540,9 @@ impl Feature for State {
             }
             Message::Pressed(pane, line, pointer) => self.press(pane, line, pointer, false),
             Message::Extend(pane, line, pointer) => self.press(pane, line, pointer, true),
-            Message::Dragged(pane, line, pointer) if self.dragging && self.active_pane == pane => {
-                if let Some(code) = self.pane_code(pane).filter(|code| line < code.lines.len()) {
-                    let head = code.byte_at(line, pointer.caret);
+            Message::Dragged(pane, row, pointer) if self.dragging && self.active_pane == pane => {
+                if let Some(line) = self.line_at(pane, row) {
+                    let head = (row, pointer.caret.max(line.first_column()));
                     if head != self.head {
                         self.head = head;
                         self.last_click = None;
@@ -595,20 +552,19 @@ impl Feature for State {
             Message::Dragged(..) => {}
             Message::DragEnd => self.dragging = false,
             Message::SelectAll => {
-                self.head = self
-                    .pane_code(self.active_pane)
-                    .map_or(0, |code| code.text.len());
-                self.anchor = 0;
-                self.dragging = false;
-                self.last_click = None;
+                let rows = self.code().map_or(0, |code| {
+                    if self.split {
+                        code.comparison.as_ref().map_or(0, |c| c.rows.len())
+                    } else {
+                        code.inline_len()
+                    }
+                });
+                self.clear_selection();
+                self.head = (rows, 0);
             }
             Message::Copy => {
-                let selection = self.selection();
-                if let Some(code) = self
-                    .pane_code(self.active_pane)
-                    .filter(|_| !selection.is_empty())
-                {
-                    return Update::output(Output::Copy(code.text[selection].to_owned()));
+                if let Some(text) = self.copy_selection() {
+                    return Update::output(Output::Copy(text));
                 }
             }
             Message::Close => return Update::output(Output::Close),
@@ -650,10 +606,13 @@ impl State {
             };
             header = header.push(widgets::tip(
                 t,
-                button(widgets::button_label(t, "Side by side", None, color))
-                    .padding(t.look.button_padding)
-                    .style(style::text_button(t, color))
-                    .on_press(Message::SetSplit(!self.split)),
+                widgets::text_button_with_color(
+                    t,
+                    "Side by side",
+                    None,
+                    color,
+                    Some(Message::SetSplit(!self.split)),
+                ),
                 hint.into(),
             ));
         }
@@ -696,7 +655,7 @@ impl State {
                         && let Some(comparison) = &code.comparison
                         && let Some(labels) = self.comparison_labels =>
                 {
-                    self.comparison_view(t, comparison, labels)
+                    self.comparison_view(t, code, comparison, labels)
                 }
                 Document::Text(code) if code.lines.is_empty() && code.preview_rows.is_none() => {
                     widgets::empty_hint(t, "Empty file")
@@ -748,8 +707,8 @@ mod tests {
             version: FileVersion::WorkTree,
             loaded: None,
             scroll: ScrollPos::default(),
-            anchor: 0,
-            head: 0,
+            anchor: (0, 0),
+            head: (0, 0),
             dragging: false,
             last_click: None,
             comparison_labels: None,
@@ -801,6 +760,34 @@ mod tests {
         assert!(
             matches!(state.update(Message::Copy).output, Some(Output::Copy(text)) if text == original)
         );
+    }
+
+    #[test]
+    fn inline_copy_keeps_markers_and_separates_an_old_eof_line_from_its_replacement() {
+        let mut state = state();
+        let mut document = Document::from_bytes(&state.path, "anchor\r\n새 값".as_bytes().to_vec());
+        let Document::Text(code) = &mut document else {
+            panic!("text file")
+        };
+        code.preview_rows = Some(vec![
+            PreviewRow::File(0, LineKind::Context),
+            PreviewRow::Removed {
+                number: 2,
+                text: "이전\t값".into(),
+                newline: false,
+            },
+            PreviewRow::File(1, LineKind::Added),
+        ]);
+        let _ = state.update(Message::Loaded(2, Ok(Arc::new(document))));
+        let _ = state.update(Message::SelectAll);
+        assert_eq!(
+            state.copy_selection().as_deref(),
+            Some("anchor\r\n-이전\t값\n+새 값")
+        );
+
+        state.anchor = (2, 1);
+        state.head = (1, 1);
+        assert_eq!(state.copy_selection().as_deref(), Some("이전\t값\n+"));
     }
 
     #[test]
