@@ -5123,7 +5123,7 @@ async fn history_and_command_log_can_be_collapsed_and_reopened_by_clicking() {
             .iter()
             .any(|t| t.label.contains("keep this log entry"))
     );
-    let _ = ui.click("[ Log").await;
+    let _ = ui.click("≡ log").await;
     assert!(ui.app.settings.appearance.show_command_log);
     assert!(ui.app.shows_prompt(), "the prompt comes with the log");
     assert!(ui.targets().iter().any(|t| t.label == "git status"));
@@ -5148,21 +5148,21 @@ async fn history_and_command_log_can_be_collapsed_and_reopened_by_clicking() {
     let _ = ui.click("▾ HISTORY").await;
     assert!(ui.app.panes().contains(&Pane::History));
     assert_eq!(ui.app.pane(), Pane::History);
-    let _ = ui.click("[ Log").await;
+    let _ = ui.click("≡ log").await;
     assert!(ui.app.settings.appearance.show_command_log);
     assert!(
         ui.targets()
             .iter()
             .any(|target| target.label.contains("keep this log entry"))
     );
-    let _ = ui.click("[ Log").await;
+    let _ = ui.click("≡ log").await;
     assert!(!ui.app.settings.appearance.show_command_log);
 }
 
 #[tokio::test]
 async fn clear_is_disabled_while_the_log_has_nothing_to_clear() {
     let mut ui = Ui::welcome().await;
-    let _ = ui.click("[ Log").await;
+    let _ = ui.click("≡ log").await;
     ui.settle();
     let clear = ui
         .targets()
@@ -7430,9 +7430,7 @@ fn a_shell_takes_the_height_set_in_another_tab_when_shown() {
         // Frames drawn to compare clicks would take the shell's size and
         // drop what it sends; here only the hovers lay it out.
         ui.measure = false;
-        let _ = ui
-            .click(&format!("Terminal {}", crate::platform::keys::TERMINAL))
-            .await;
+        let _ = ui.click("▣ terminal").await;
         hover_shell(&mut ui).await;
         let first = ui.app.tabs[0]
             .terminal
@@ -7443,9 +7441,7 @@ fn a_shell_takes_the_height_set_in_another_tab_when_shown() {
         let path = other.repo.path().to_owned();
         ui.others.push(other);
         let _ = ui.send(Message::Open(path)).await;
-        let _ = ui
-            .click(&format!("Terminal {}", crate::platform::keys::TERMINAL))
-            .await;
+        let _ = ui.click("▣ terminal").await;
         hover_shell(&mut ui).await;
         let _ = ui
             .send(Message::Resize(Divider::Terminal, Resize::Start))
@@ -7480,9 +7476,7 @@ fn terminals_keep_their_shell_and_worktree_when_switching_panels_and_tabs() {
     let _entered = runtime.enter();
     pollster::block_on(async {
         let mut ui = Ui::open().await;
-        let _ = ui
-            .click(&format!("Terminal {}", crate::platform::keys::TERMINAL))
-            .await;
+        let _ = ui.click("▣ terminal").await;
         let first = ui.app.tabs[0].terminal.id().expect("first shell");
         let header = terminal_header(&ui);
         // Returning to the shell after releasing in the header must not extend a selection.
@@ -7544,15 +7538,13 @@ fn terminals_keep_their_shell_and_worktree_when_switching_panels_and_tabs() {
             .send(Message::Resize(Divider::Terminal, Resize::Done))
             .await;
         assert!((ui.app.settings.appearance.terminal_height - before).abs() < f32::EPSILON);
-        let _ = ui.click("[ Terminal").await;
+        let _ = ui.click("▣ terminal").await;
         assert!(!ui.app.tabs[0].terminal.visible);
         assert!(
             !ui.app.shows_prompt(),
             "closing the shell leaves the prompt hidden"
         );
-        let _ = ui
-            .click(&format!("Terminal {}", crate::platform::keys::TERMINAL))
-            .await;
+        let _ = ui.click("▣ terminal").await;
         assert_eq!(ui.app.tabs[0].terminal.id(), Some(first));
 
         let other = Fixture::new();
@@ -7560,9 +7552,7 @@ fn terminals_keep_their_shell_and_worktree_when_switching_panels_and_tabs() {
         ui.others.push(other);
         let _ = ui.send(Message::Open(path.clone())).await;
         assert!(!ui.app.tabs[1].terminal.visible);
-        let _ = ui
-            .click(&format!("Terminal {}", crate::platform::keys::TERMINAL))
-            .await;
+        let _ = ui.click("▣ terminal").await;
         let second = ui.app.tabs[1].terminal.id().expect("second shell");
         assert_ne!(first, second);
 
@@ -7666,9 +7656,7 @@ fn terminal_list_starts_shows_and_closes_shells() {
     let _entered = runtime.enter();
     pollster::block_on(async {
         let mut ui = Ui::open().await;
-        let _ = ui
-            .click(&format!("Terminal {}", crate::platform::keys::TERMINAL))
-            .await;
+        let _ = ui.click("▣ terminal").await;
         let shell = crate::platform::shell_name();
         let first = ui.app.tabs[0].terminal.id().expect("first shell");
         // One shell: no list; the title names it (VS Code's single terminal).
@@ -7781,7 +7769,7 @@ fn terminal_list_starts_shows_and_closes_shells() {
         .await
         .expect("the shell exits");
         assert!(ui.app.tabs[0].terminal.session(first).is_none());
-        assert!(ui.shows(&format!("Terminal {}", crate::platform::keys::TERMINAL)));
+        assert!(ui.shows("▣ terminal"));
     });
 }
 
@@ -7797,9 +7785,7 @@ fn the_terminal_title_follows_the_shell_out_of_the_repository() {
         let sub = ui.fixture.repo.path().join("sub");
         std::fs::create_dir_all(&sub).expect("sub");
         let outside = tempfile::tempdir().expect("outside");
-        let _ = ui
-            .click(&format!("Terminal {}", crate::platform::keys::TERMINAL))
-            .await;
+        let _ = ui.click("▣ terminal").await;
         let id = ui.app.tabs[0].terminal.id().expect("shell");
         let subscription = ui.app.tabs[0]
             .terminal
@@ -7906,9 +7892,7 @@ fn interactive_terminal_program_receives_wheel_buttons_at_the_pointer() {
     let _entered = runtime.enter();
     pollster::block_on(async {
         let mut ui = Ui::open().await;
-        let _ = ui
-            .click(&format!("Terminal {}", crate::platform::keys::TERMINAL))
-            .await;
+        let _ = ui.click("▣ terminal").await;
         let shell = &ui.app.tabs[0].terminal;
         let id = shell.id().expect("shell");
         let mut events = iced::advanced::subscription::into_recipes(
@@ -8006,7 +7990,7 @@ fn the_worktree_menu_opens_and_reuses_the_selected_trees_terminal() {
             let session = tab.terminal.id().expect("running shell");
             assert_eq!(session, *first_session.get_or_insert(session));
             assert!(ui.app.tabs[0].terminal.id().is_none());
-            let _ = ui.click("[ Terminal").await;
+            let _ = ui.click("▣ terminal").await;
             let _ = ui.send(Message::Tabs(tabs::Message::Select(0))).await;
         }
     });
@@ -8053,9 +8037,7 @@ fn shell_keys_paste_and_the_right_click_menu() {
     let _entered = runtime.enter();
     pollster::block_on(async {
         let mut ui = Ui::open().await;
-        let _ = ui
-            .click(&format!("Terminal {}", crate::platform::keys::TERMINAL))
-            .await;
+        let _ = ui.click("▣ terminal").await;
         let id = ui.app.tabs[0].terminal.id().expect("a shell");
         let header = terminal_header(&ui);
         let inside = Point::new(SHELL_X, header.at.y + 46.0);
@@ -8204,9 +8186,7 @@ fn a_new_shell_starts_at_the_panel_size_before_it_is_drawn() {
     let _entered = runtime.enter();
     pollster::block_on(async {
         let mut ui = Ui::open().await;
-        let _ = ui
-            .click(&format!("Terminal {}", crate::platform::keys::TERMINAL))
-            .await;
+        let _ = ui.click("▣ terminal").await;
         let first = ui.app.tabs[0].terminal.id().expect("a shell");
         let size = |ui: &Ui, id| {
             let text = ui.app.tabs[0].terminal.screen_text(id);
@@ -8267,4 +8247,90 @@ fn a_new_shell_starts_at_the_panel_size_before_it_is_drawn() {
         .await
         .expect("the PTY reports the dimensions of the new grid");
     });
+}
+
+#[tokio::test]
+async fn a_result_offers_its_undo_for_a_while_then_goes_away() {
+    let mut ui = Ui::open_with(|repo| {
+        repo.git(&["reset", "--hard"]);
+        repo.git(&["clean", "-fd"]);
+    })
+    .await;
+    record_commits(&mut ui, 1).await;
+    ui.app.flash_offer(
+        NoteKind::Info,
+        "✓ commit: batch 0",
+        Some(crate::features::status_line::Offer::Undo),
+    );
+    assert!(ui.shows("✓ commit: batch 0"));
+    assert!(ui.shows("[ ↶ undo ⌘Z ]"), "the undo sits beside the result");
+
+    // Time is up: the result and its undo leave, ⌘Z still works.
+    if let Some(f) = ui.app.flash.as_mut() {
+        f.until = Some(Instant::now() - Duration::from_millis(1));
+    }
+    let _ = ui.send(Message::Tick).await;
+    assert!(ui.app.flash.is_none());
+    assert!(!ui.shows("↶ undo"));
+    assert!(ui.app.tabs[0].undo.next(false).is_some());
+}
+
+#[tokio::test]
+async fn the_undo_beside_a_result_undoes_it() {
+    let mut ui = Ui::open_with(|repo| {
+        repo.git(&["reset", "--hard"]);
+        repo.git(&["clean", "-fd"]);
+    })
+    .await;
+    record_commits(&mut ui, 1).await;
+    ui.app.flash_offer(
+        NoteKind::Info,
+        "✓ commit: batch 0",
+        Some(crate::features::status_line::Offer::Undo),
+    );
+    let undo = target(&ui, "[ ↶ undo ⌘Z ]");
+    let _ = ui.click_at(&undo, mouse::Button::Left).await;
+    assert!(
+        ui.app.dialog.is_some() || ui.flash().contains("undid"),
+        "asked or undone: {}",
+        ui.flash()
+    );
+}
+
+#[tokio::test]
+async fn an_error_stays_until_esc_and_a_click_shows_the_log() {
+    let mut ui = Ui::open().await;
+    ui.app.flash(NoteKind::Error, "✗ push — see log");
+    assert!(ui.app.flash.as_ref().is_some_and(|f| f.until.is_none()));
+    let _ = ui.send(Message::Key(Shortcut::Escape)).await;
+    assert!(ui.app.flash.is_none(), "Esc dismisses it");
+
+    ui.app.flash(NoteKind::Error, "✗ push — see log");
+    assert!(!ui.app.settings.appearance.show_command_log);
+    let error = target(&ui, "✗ push — see log");
+    let _ = ui.click_at(&error, mouse::Button::Left).await;
+    assert!(ui.app.flash.is_none());
+    assert!(
+        ui.app.settings.appearance.show_command_log,
+        "the log has the rest"
+    );
+}
+
+#[tokio::test]
+async fn the_change_count_goes_to_the_changes_panel() {
+    let mut ui = Ui::open().await;
+    assert!(ui.shows("3 changes"));
+    let _ = ui.click("3 changes").await;
+    assert_eq!(ui.app.tabs[0].code_view, diff_view::Role::Local);
+    assert_eq!(ui.app.pane(), Pane::Changes);
+}
+
+/// The button labelled `label`, found without clearing the flash (as
+/// [`Ui::click`] does): for what the flash itself shows.
+fn target(ui: &Ui, label: &str) -> Target {
+    let label = crate::platform::keys::local(label.into());
+    ui.targets()
+        .into_iter()
+        .find(|t| t.label == *label)
+        .unwrap_or_else(|| panic!("no {label:?} beside the flash"))
 }

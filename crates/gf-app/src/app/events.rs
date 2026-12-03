@@ -108,7 +108,7 @@ pub(super) fn global_event(
         }
         // Native dialogs can swallow the key-up of ⌘; never keep it stuck.
         iced::Event::Window(window::Event::Opened { size, .. } | window::Event::Resized(size)) => {
-            Some(Message::WindowHeight(size.height))
+            Some(Message::WindowSize(size))
         }
         iced::Event::Window(window::Event::Focused) => Some(Message::WindowFocus(true)),
         iced::Event::Window(window::Event::Unfocused) => Some(Message::WindowFocus(false)),
