@@ -73,6 +73,10 @@ Requires macOS 11+ (Apple silicon or Intel) or Windows 10+ x64, and Git
   shows what each one runs, such as `claude` or `codex`, and closing one
   that still runs a program asks first. The panel title shows the shell's
   folder and warns when it is outside the tab's repository (macOS).
+- **Open in your editor**: `⌘⇧A` opens the repository, and a file's menu
+  opens the file, in VS Code, Cursor, Zed, a JetBrains IDE or another editor
+  gf finds installed. Pick one, give it another location, or use a command
+  of your own in Settings → TOOLS.
 
 ### Rewriting history
 
@@ -113,8 +117,10 @@ Requires macOS 11+ (Apple silicon or Intel) or Windows 10+ x64, and Git
 - The **command log** (`⌘J`) shows every git command gf ran, with its
   output, exit status and duration.
 
-Themes: `system` (gf-dark or gf-light, following the OS), `gf-dark`,
-`gf-light`, `dracula`, `cd-dark`, `cd-light` (`⌘,`).
+Themes (`⌘,`): `system` (gf-dark or gf-light, following the OS), `gf-dark`,
+`gf-light`, `dracula`, `cd-dark`, `cd-light`, and the rounded, sans-serif
+`modern` (modern-dark or modern-light, following the OS), `modern-dark`,
+`modern-light`.
 
 ## Performance
 
@@ -182,7 +188,7 @@ shell, start your agent there, and watch its card change beside it:
 - **Branch status**: commits not yet in the base (`to merge`), commits the
   base got since (`new`), and the upstream distance (`↑2 ↓1`, `⊘` when never
   pushed).
-- **One key per action**: open it in your IDE (`e`) or its shell (`t`),
+- **One key per action**: open it in your editor (`e`) or its shell (`t`),
   compare it with its base (`c`), bring in the base's new commits (`u`), or
   merge it (`m`) and remove the worktree and its branch.
 - **Ready to run**: a new worktree gets the git-ignored files (`.env` …)
@@ -197,6 +203,7 @@ On Windows, `⌘` is `Ctrl`.
 | `⌘Z` / `⌘⇧Z` | Undo / redo |
 | `⌘↩` | Commit |
 | `⌘R` | Refresh |
+| `⌘⇧A` | Open the repository in your editor |
 | `⌘O` | Open or clone a repository |
 | `⌘W` | Close the tab |
 | `⌘1`–`⌘9`, `⌘⇧[` / `⌘⇧]` | Go to a tab |
@@ -211,8 +218,8 @@ On Windows, `⌘` is `Ctrl`.
 | `⌘,` | Settings |
 
 `?` on the `gf ❯` line lists every key, including the ones for each panel.
-In Settings → KEYS you can move open, the tab list, close, refresh, the
-panel toggles, the command line, find and settings to other keys.
+In Settings → KEYS you can move open, the tab list, close, refresh, open in
+your editor, the panel toggles, the command line, find and settings to other keys.
 
 ## Status
 
