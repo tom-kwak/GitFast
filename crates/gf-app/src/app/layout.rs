@@ -197,6 +197,7 @@ impl App {
             None => welcome::view(
                 t,
                 &self.settings.repos.recent,
+                &self.missing_recent_folders,
                 self.drop_hover,
                 self.git_missing,
             )

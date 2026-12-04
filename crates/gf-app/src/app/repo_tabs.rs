@@ -89,7 +89,7 @@ impl App {
                     ],
                 );
                 self.flash(NoteKind::Error, format!("✗ not a git repository: {shown}"));
-                Task::none()
+                self.check_recent_folders()
             }
         }
     }
@@ -140,6 +140,7 @@ impl App {
             return self.activate_tab(i);
         }
         let cwd = repo.cwd().to_path_buf();
+        self.missing_recent_folders.remove(&cwd);
         let handle = repo.handle();
         let watcher = gf_watch::RepoWatcher::start(
             repo.id(),
@@ -401,10 +402,32 @@ impl App {
         }
     }
 
-    /// Removes `path` from the recent list (and from the open window); the
-    /// folder is untouched, so no confirmation.
-    fn forget_recent(&mut self, path: &Path) -> Task<Message> {
+    /// Refreshes the welcome screen's missing folder markers off the UI thread.
+    pub(super) fn check_recent_folders(&mut self) -> Task<Message> {
+        if !self.tabs.is_empty() || self.settings.repos.recent.is_empty() {
+            return Task::none();
+        }
+        self.recent_folder_check += 1;
+        let check = self.recent_folder_check;
+        let recent = self.settings.repos.recent.clone();
+        Task::perform(
+            async move {
+                tokio::task::spawn_blocking(move || {
+                    recent
+                        .into_iter()
+                        .filter(|path| matches!(path.try_exists(), Ok(false)))
+                        .collect()
+                })
+                .await
+            },
+            move |result| Message::RecentFoldersChecked(check, result.unwrap_or_default()),
+        )
+    }
+
+    /// Removes a saved path from the recent list and the picker.
+    pub(super) fn forget_recent(&mut self, path: &Path) -> Task<Message> {
         self.settings.repos.recent.retain(|p| p != path);
+        self.missing_recent_folders.remove(path);
         self.save_settings();
         if let Some(p) = self.picker.as_mut() {
             p.forgotten(path);
@@ -468,7 +491,7 @@ impl App {
             format!("closed {} — reopen from Recent or ⌘O", closed.name()),
         );
         self.save_settings();
-        self.restore_focus()
+        Task::batch([self.restore_focus(), self.check_recent_folders()])
     }
 }
 

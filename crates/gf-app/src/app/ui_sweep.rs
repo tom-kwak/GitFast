@@ -7074,6 +7074,66 @@ async fn editing_a_clone_url_updates_the_suggested_folder_until_it_is_customized
 }
 
 #[tokio::test]
+async fn a_missing_recent_folder_can_be_removed_from_the_welcome_screen() {
+    let mut ui = Ui::welcome().await;
+    let missing = ui._home.path().join("moved-repository");
+    ui.app.settings.remember_repo(&missing);
+    let _ = ui.send(Message::WindowFocus(true)).await;
+    assert!(ui.shows("Folder not found"));
+    assert!(ui.shows("Remove from list"));
+
+    // A folder that returns while gf is unfocused can be opened again.
+    std::fs::create_dir(&missing).expect("restore the folder");
+    let _ = ui.send(Message::WindowFocus(true)).await;
+    assert!(!ui.shows("Folder not found"));
+    assert!(!ui.shows("Remove from list"));
+
+    std::fs::rename(&missing, missing.with_extension("old")).expect("move the folder again");
+    let _ = ui.send(Message::WindowFocus(true)).await;
+    let _ = ui.click("Remove from list").await;
+    assert!(ui.flash().contains("moved-repository"), "removal feedback");
+    assert!(!ui.shows("Folder not found"));
+    assert!(!ui.shows("Remove from list"));
+    assert!(ui.app.tabs.is_empty());
+    let settings = gf_config::Settings::load(&ui.app.paths.settings_file()).expect("saved recents");
+    assert_eq!(
+        settings.repos.recent,
+        [ui.fixture.repo.path().to_path_buf()]
+    );
+}
+
+#[tokio::test]
+async fn the_welcome_clone_button_accepts_a_url_and_opens_the_clone() {
+    let mut ui = Ui::welcome().await;
+    let _ = example_server(&mut ui);
+    let root = ui._home.path().join("work");
+    ui.app.settings.repos.clone_root = Some(root.clone());
+
+    let _ = ui.click("Clone repository…").await;
+    let dialog = ui.app.dialog.as_ref().expect("clone dialog");
+    assert_eq!(dialog.title, "Clone repository");
+    assert!(dialog.fields[0].value.is_empty());
+    let _ = ui
+        .send(Message::Dialog(dialog::Message::Field(
+            0,
+            "https://git.example.com/team/app.git".into(),
+        )))
+        .await;
+    let _ = ui.send(Message::Dialog(dialog::Message::Submit)).await;
+
+    let dest = root.join("app");
+    assert!(dest.join(".git").is_dir());
+    assert!(ui.app.dialog.is_none());
+    assert_eq!(ui.app.tabs.len(), 1);
+    assert_eq!(
+        ui.app.tabs[0].repo.cwd(),
+        dest.canonicalize()
+            .map(gf_test_support::without_verbatim_prefix)
+            .expect("clone destination")
+    );
+}
+
+#[tokio::test]
 async fn a_url_typed_in_the_open_window_is_cloned_and_opened() {
     let mut ui = Ui::welcome().await;
     let _ = example_server(&mut ui);
@@ -8879,6 +8939,28 @@ async fn modern_working_tree_names_use_fixed_width_letters() {
             "{theme}: {uppercase} vs {lowercase}"
         );
     }
+}
+
+/// Captures the empty welcome screen and a recent list with a missing folder.
+#[tokio::test]
+#[ignore = "writes screenshots; run by hand"]
+async fn shots_of_welcome() {
+    let Some(dir) = std::env::var_os("GF_SHOT_DIR").map(PathBuf::from) else {
+        return;
+    };
+    std::fs::create_dir_all(&dir).expect("shot directory");
+    let mut ui = Ui::welcome().await;
+    ui.app.set_theme("modern-light");
+    ui.settle();
+    let recent = std::mem::take(&mut ui.app.settings.repos.recent);
+    ui.shoot(&dir, "welcome-centered-empty");
+
+    let missing = ui._home.path().join("archived-dashboard");
+    ui.app.settings.repos.recent = recent;
+    ui.app.settings.repos.recent.push(missing);
+    let _ = ui.send(Message::WindowFocus(true)).await;
+    assert!(ui.shows("Remove from list"));
+    ui.shoot(&dir, "welcome-centered-recent");
 }
 
 /// Draws the main screens in every fixed theme preset, without a

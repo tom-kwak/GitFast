@@ -165,7 +165,7 @@ impl App {
     }
 
     /// After a dialog, menu or command: back to the prompt only if the user
-    /// was typing there (or there is nothing else to focus).
+    /// was typing there.
     pub(super) fn restore_focus(&self) -> Task<Message> {
         match self.modal() {
             Some(Modal::Settings | Modal::Code(_) | Modal::Dialog(_)) => return Task::none(),
@@ -186,18 +186,16 @@ impl App {
         if self.tab_list.is_some() {
             return operation::focus(tab_list::FILTER_ID);
         }
-        if self.typing || self.tabs.is_empty() {
+        if self.typing {
             operation::focus(PROMPT_ID)
         } else {
             Task::none()
         }
     }
 
-    /// The `gf ❯` prompt is on screen only while it is in use: typed in
-    /// (⌘L), beside the open command log (⌘J), or as the only input when
-    /// no repository is open. Otherwise it would sit there unexplained.
+    /// The `gf ❯` prompt is visible while typing or alongside the command log.
     pub(super) fn shows_prompt(&self) -> bool {
-        self.typing || self.settings.appearance.show_command_log || self.tabs.is_empty()
+        self.typing || self.settings.appearance.show_command_log
     }
 
     /// Puts the active tab's shell panel away. The keys go back to the

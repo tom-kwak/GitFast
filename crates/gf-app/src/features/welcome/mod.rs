@@ -3,52 +3,25 @@
 
 mod logo;
 
+use std::collections::HashSet;
 use std::path::PathBuf;
 
-use iced::widget::{Column, column, container, row};
-use iced::{Element, Length, Padding};
+use iced::widget::{Column, column, container, responsive, row};
+use iced::{Alignment, Element, Length, Padding};
 
-use crate::theme::Tokens;
+use crate::theme::{Tokens, style};
 use crate::widgets::{self, colored, dim, format, mono};
 
 #[derive(Debug, Clone)]
 pub enum Message {
     OpenRecent(PathBuf),
+    ForgetRecent(PathBuf),
     /// The open-repository window.
     Open,
+    /// The clone dialog, ready for a URL.
+    Clone,
     /// Opens the git download page (git was not found).
     GetGit,
-}
-
-/// The shortcuts the welcome screen lists, in mac glyphs (drawn in the
-/// platform's notation).
-const SHORTCUTS: &[(&str, &str)] = &[
-    ("⌘O", "open repository"),
-    ("⌘1-9", "switch tab"),
-    ("⌘W", "close tab"),
-    ("⌘R", "refresh"),
-    ("⌘L", "focus the prompt  (↑/↓ history, ⇥ complete)"),
-    ("⌘J", "show/hide command log"),
-    ("?", "help (at the prompt)"),
-];
-
-/// [`SHORTCUTS`], keys right-aligned in a column as wide as the longest
-/// one as drawn (`⌘1-9` on macOS, `Ctrl+1-9` elsewhere).
-fn shortcut_list<'a>(t: &'a Tokens) -> Column<'a, Message> {
-    let keys: Vec<_> = SHORTCUTS
-        .iter()
-        .map(|(k, _)| crate::platform::keys::local((*k).into()))
-        .collect();
-    let width = keys.iter().map(|k| k.chars().count()).max().unwrap_or(0);
-    let rows = keys.into_iter().zip(SHORTCUTS).map(|(k, (_, what))| {
-        row![
-            colored(t, format!("{k:>width$}"), t.accent()),
-            dim(t, *what)
-        ]
-        .spacing(10)
-        .into()
-    });
-    Column::with_children(rows).spacing(6)
 }
 
 /// What to do when git does not start: gf runs every command through it.
@@ -70,13 +43,15 @@ fn git_missing_banner<'a>(t: &'a Tokens) -> Element<'a, Message> {
     .into()
 }
 
-pub fn view<'a>(
+fn recent_panel<'a>(
     t: &'a Tokens,
-    recent: &'a [PathBuf],
-    drop_hover: bool,
-    git_missing: bool,
+    recent: &[PathBuf],
+    missing_folders: &HashSet<PathBuf>,
+    narrow: bool,
 ) -> Element<'a, Message> {
-    let mut recent_list = Column::new().spacing(1);
+    let mut recent_list = Column::new()
+        .spacing(4)
+        .push(widgets::panel_title(t, "RECENT", None));
     if recent.is_empty() {
         recent_list = recent_list.push(widgets::empty_hint(
             t,
@@ -84,62 +59,115 @@ pub fn view<'a>(
         ));
     }
     for (i, path) in recent.iter().take(10).enumerate() {
-        let exists = path.exists();
+        let missing = missing_folders.contains(path);
         let name = path
             .file_name()
             .map(|n| n.to_string_lossy().into_owned())
             .unwrap_or_default();
         let line = row![
             dim(t, format!("{:>2}", i + 1)),
-            colored(t, name, if exists { t.branch() } else { t.dim })
-                .width(Length::Fixed(t.font_size * 16.0)),
-            dim(t, format::tilde(path)),
+            column![
+                colored(t, name, if missing { t.dim } else { t.branch() }),
+                dim(t, format::tilde(path)),
+            ]
+            .spacing(2)
+            .width(Length::Fill),
         ]
         .spacing(10);
-        let row = widgets::list_row(t, line, false, Message::OpenRecent(path.clone()));
-        recent_list = recent_list.push(if exists {
-            row
+        let entry: Element<'_, Message> = if missing {
+            let actions = row![
+                colored(t, "Folder not found", t.warning()),
+                widgets::text_button(
+                    t,
+                    "Remove from list",
+                    None,
+                    Some(Message::ForgetRecent(path.clone()))
+                ),
+            ]
+            .spacing(8)
+            .align_y(Alignment::Center)
+            .wrap();
+            let missing_row: Element<'_, _> = if narrow {
+                column![line, actions].spacing(6).into()
+            } else {
+                row![line.width(Length::Fill), actions]
+                    .spacing(12)
+                    .align_y(Alignment::Center)
+                    .into()
+            };
+            container(missing_row).padding([2, 6]).into()
         } else {
-            widgets::tip(t, row, "folder not found — it may have moved".into())
-        });
+            widgets::list_row(t, line, false, Message::OpenRecent(path.clone()))
+        };
+        recent_list = recent_list.push(entry);
     }
 
-    let drop_line = if drop_hover {
-        colored(t, "▼ drop the folder to open it", t.success())
-    } else {
-        dim(t, "or drag a repository folder onto this window")
-    };
+    if !recent.is_empty() {
+        recent_list = recent_list.push(dim(t, "Open by number at the command prompt"));
+    }
+    container(recent_list)
+        .padding(t.look.panel_padding)
+        .width(Length::Fill)
+        .style(style::side_panel(t))
+        .into()
+}
 
-    let banner: Element<'a, Message> = if git_missing {
-        git_missing_banner(t)
-    } else {
-        column![].into()
-    };
-    let content = column![
-        row![logo::view(t), dim(t, "Git Fast · Built with Rust")]
-            .spacing(16)
-            .align_y(iced::Alignment::Center),
-        banner,
-        row![
-            widgets::text_button(t, "Open repository…", Some("⌘O"), Some(Message::Open)),
-            drop_line,
-        ]
-        .spacing(16)
-        .align_y(iced::Alignment::Center),
-        dim(t, "type `:open ~/path/to/repo` or any git command (e.g. `clone <url>`) at the prompt below"),
-        mono(t, ""),
-        row![dim(t, "─ RECENT "), dim(t, "· click, or type its number + ⏎ at the prompt")].spacing(6),
-        recent_list,
-        mono(t, ""),
-        dim(t, "─ SHORTCUTS "),
-        shortcut_list(t),
-    ]
-    .spacing(6)
-    .max_width(900);
+pub fn view<'a>(
+    t: &'a Tokens,
+    recent: &'a [PathBuf],
+    missing_folders: &'a HashSet<PathBuf>,
+    drop_hover: bool,
+    git_missing: bool,
+) -> Element<'a, Message> {
+    responsive(move |size| {
+        const CONTENT_WIDTH: f32 = 720.0;
+        const SIDE_PADDING: f32 = 24.0;
+        // A stable starting point keeps the buttons still as recent rows come and go.
+        let top = (size.height * 0.14).clamp(20.0, 104.0);
+        let content_width = (size.width - 2.0 * SIDE_PADDING).min(CONTENT_WIDTH);
+        let narrow = content_width < t.cols(76);
+        let drop_line = if drop_hover {
+            colored(t, "▼ drop the folder to open it", t.success())
+        } else {
+            dim(t, "or drag a repository folder onto this window")
+        };
+        let mut content = column![
+            column![logo::view(t), mono(t, "Git Fast").size(t.font_size * 1.8)]
+                .align_x(Alignment::Center),
+        ];
+        if git_missing {
+            content = content.push(git_missing_banner(t));
+        }
+        let content = content
+            .push(
+                column![
+                    row![
+                        widgets::text_button(
+                            t,
+                            "Open repository…",
+                            Some("⌘O"),
+                            Some(Message::Open)
+                        ),
+                        widgets::text_button(t, "Clone repository…", None, Some(Message::Clone)),
+                    ]
+                    .spacing(8)
+                    .wrap()
+                    .align_x(Alignment::Center),
+                    drop_line,
+                ]
+                .spacing(10)
+                .align_x(Alignment::Center),
+            )
+            .push(recent_panel(t, recent, missing_folders, narrow))
+            .push(dim(t, "⌘L command prompt  ·  ⌘J command log"))
+            .spacing(24)
+            .align_x(Alignment::Center)
+            .max_width(CONTENT_WIDTH);
 
-    widgets::scroll(
-        container(content)
-            .padding(Padding::from([24, 32]))
-            .width(Length::Fill),
-    )
+        widgets::scroll(container(content).center_x(Length::Fill).padding(Padding {
+            top,
+            ..Padding::from([24.0, SIDE_PADDING])
+        }))
+    })
+    .into()
 }
