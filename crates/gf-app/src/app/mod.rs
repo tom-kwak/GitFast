@@ -69,7 +69,6 @@ use crate::features::code_view;
 use crate::features::command_log::NoteKind;
 use crate::features::context_menu;
 use crate::features::dialog::{self, Dialog};
-use crate::features::prompt::PROMPT_ID;
 use crate::features::status_line::{Flash, Offer};
 use crate::features::{
     changes, command_log, commit_box, diff_view, history, prompt, repo_picker, settings_view,
@@ -230,6 +229,8 @@ pub enum Message {
     SettingsProbed(settings::Probed),
     /// Show the open-repository window (⌘O, `+ open`).
     OpenPicker,
+    /// Missing recent folders found by the latest welcome screen check.
+    RecentFoldersChecked(u64, HashSet<PathBuf>),
     /// An animation frame (only subscribed to while something animates).
     Frame,
 
@@ -469,11 +470,15 @@ pub struct App {
     busy_since: Option<Instant>,
     tick: usize,
     drop_hover: bool,
+    missing_recent_folders: HashSet<PathBuf>,
+    recent_folder_check: u64,
     /// `git --version` failed at startup: the welcome screen says how to get git.
     git_missing: bool,
     /// The system is in dark mode (what the `system` theme follows);
     /// dark until it says otherwise.
     system_dark: bool,
+    theme_hover: Option<settings::ThemeHover>,
+    theme_hover_generation: u64,
     /// While ⌘ is held, characters a text field inserts are shortcut keys,
     /// not typing (see `Message::Prompt`).
     /// Currently held modifiers.
@@ -518,7 +523,6 @@ impl App {
         let (keymap, key_notes) = crate::keymap::Keymap::from_settings(&settings.keys);
         crate::keymap::install(&keymap);
 
-        let no_tabs = settings.repos.open.is_empty();
         let restore = repo_tabs::restore_tabs(&settings.repos, &runner);
 
         let mut app = Self {
@@ -556,8 +560,12 @@ impl App {
             busy_since: None,
             tick: 0,
             drop_hover: false,
+            missing_recent_folders: HashSet::new(),
+            recent_folder_check: 0,
             git_missing: false,
             system_dark: true,
+            theme_hover: None,
+            theme_hover_generation: 0,
             drag: None,
             modifiers: keyboard::Modifiers::empty(),
             window_focused: true,
@@ -565,15 +573,10 @@ impl App {
             clean_after_merge: None,
             opening: 0,
             focus: Pane::default(),
-            typing: no_tabs,
+            typing: false,
             terminal_focused: false,
             menu_by_key: false,
             editors: None,
-        };
-        let focus = if no_tabs {
-            operation::focus(PROMPT_ID)
-        } else {
-            Task::none()
         };
         let git_check = Task::perform(
             async {
@@ -592,9 +595,10 @@ impl App {
         }
         let system_theme = iced::system::theme().map(Message::SystemTheme);
         let editors = Self::detect_editors();
+        let recent_folders = app.check_recent_folders();
         (
             app,
-            Task::batch([restore, focus, git_check, system_theme, editors]),
+            Task::batch([restore, git_check, system_theme, editors, recent_folders]),
         )
     }
 
@@ -712,7 +716,9 @@ impl App {
             Message::Toolbar(m) => self.on_toolbar(m),
             Message::Welcome(m) => match m {
                 welcome::Message::OpenRecent(p) => self.update(Message::Open(p)),
+                welcome::Message::ForgetRecent(p) => self.forget_recent(&p),
                 welcome::Message::Open => self.update(Message::OpenPicker),
+                welcome::Message::Clone => self.clone_dialog(String::new()),
                 welcome::Message::GetGit => {
                     if let Err(e) = crate::platform::open_url(crate::platform::GIT_DOWNLOAD_URL) {
                         self.flash(NoteKind::Error, format!("could not open the browser: {e}"));
@@ -852,6 +858,7 @@ impl App {
                 self.window_focused = focused;
                 if !focused {
                     self.cancel_drag();
+                    self.cancel_theme_preview();
                 }
                 let task = self.update(Message::Modifiers(keyboard::Modifiers::empty()));
                 // Catch up with what the other trees did meanwhile.
@@ -864,7 +871,12 @@ impl App {
                             .is_some_and(|t| t.commit.identity_missing())
                     })
                     .map_or_else(Task::none, |id| self.check_identity(id));
-                Task::batch([task, poll, identity])
+                let recent_folders = if focused {
+                    self.check_recent_folders()
+                } else {
+                    Task::none()
+                };
+                Task::batch([task, poll, identity, recent_folders])
             }
             Message::Worktrees(m) => {
                 if matches!(
@@ -1178,6 +1190,7 @@ impl App {
             Message::DragReleased => self.drag_released(),
             Message::DragCancelled => {
                 self.cancel_drag();
+                self.cancel_theme_preview();
                 Task::none()
             }
             Message::Dropped(dropped) => self.on_dropped(dropped),
@@ -1195,6 +1208,13 @@ impl App {
                 Message::Picked,
             ),
             Message::OpenPicker => self.open_picker(),
+            Message::RecentFoldersChecked(check, mut missing) => {
+                if check == self.recent_folder_check && self.tabs.is_empty() {
+                    missing.retain(|path| self.settings.repos.recent.contains(path));
+                    self.missing_recent_folders = missing;
+                }
+                Task::none()
+            }
             Message::Frame => Task::none(),
             Message::Picker(m) => self.on_picker(m),
             Message::Picked(Some(path)) => self.update(Message::Open(path)),

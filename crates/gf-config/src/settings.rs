@@ -91,7 +91,7 @@ pub fn canonical_theme_name(name: &str) -> &str {
 impl Default for AppearanceSettings {
     fn default() -> Self {
         Self {
-            theme: "dark".into(),
+            theme: "modern".into(),
             font_size: 13,
             show_command_log: false,
             show_refs: true,
@@ -344,7 +344,7 @@ mod tests {
         let dir = tempfile::tempdir().expect("tempdir");
         let s = Settings::load(&dir.path().join("nope.toml")).expect("load");
         assert_eq!(s, Settings::default());
-        assert_eq!(s.appearance.theme, "dark");
+        assert_eq!(s.appearance.theme, "modern");
     }
 
     #[test]
@@ -360,6 +360,10 @@ mod tests {
             ("claude-light", "light"),
             ("system", "system"),
             ("modern", "modern"),
+            ("dark", "dark"),
+            ("light", "light"),
+            ("modern-dark", "modern-dark"),
+            ("modern-light", "modern-light"),
         ] {
             std::fs::write(&path, format!("[appearance]\ntheme = '{old}'\n")).expect("write");
             let settings = Settings::load(&path).expect("load");
@@ -439,7 +443,7 @@ username = "work"
         assert_eq!(s.appearance.font_size, 16);
         assert!(s.appearance.show_history);
         assert!(!s.appearance.show_command_log);
-        assert_eq!(s.appearance.theme, "dark");
+        assert_eq!(s.appearance.theme, "modern");
         assert_eq!(s.repos.clone_root, None);
         // Files from before the setting existed copy included files.
         assert!(s.worktrees.copy_included);

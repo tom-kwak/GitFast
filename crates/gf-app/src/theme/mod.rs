@@ -13,7 +13,7 @@ use iced::Color;
 use iced::theme::Palette;
 
 pub use look::{Look, title_case};
-pub use presets::{CHOICES, choice, follows_system, preset, resolve};
+pub use presets::{CHOICES, ThemeChoice, choice, follows_system, label, preset, resolve};
 
 /// The 8 standard ANSI colors.
 #[derive(Debug, Clone, Copy, PartialEq)]

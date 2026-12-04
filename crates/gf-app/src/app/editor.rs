@@ -154,10 +154,10 @@ impl App {
             }
             return open;
         }
-        self.settings_page.section = settings_view::Section::Tools;
+        let section = self.show_settings_section(settings_view::Section::Tools);
         self.settings_page.editor_open = true;
         self.settings_page.editor_error = error;
-        Task::batch([open, Self::detect_editors()])
+        Task::batch([open, section, Self::detect_editors()])
     }
 
     /// TOOLS → editor: what it shows and what its dropdown offers.

@@ -1,7 +1,6 @@
 //! Built-in themes pair a palette with a [`Look`](super::Look).
 //! Register a theme in [`PRESETS`] and [`CHOICES`]. A dark/light pair can
-//! follow the system mode through [`FOLLOW_SYSTEM`]. The names are shared
-//! by the settings file and `:theme <name>`.
+//! follow the system mode through [`FOLLOW_SYSTEM`].
 
 mod modern;
 mod palettes;
@@ -11,14 +10,13 @@ use iced::Color;
 
 use super::{Look, Tokens};
 
-/// The theme setting that follows the system's light or dark mode with the
-/// default palettes.
-pub const SYSTEM: &str = "system";
+/// Saved key for Classic System.
+const SYSTEM: &str = "system";
 
 /// Theme settings that follow the system mode: `(name, dark, light)`.
 const FOLLOW_SYSTEM: &[(&str, &str, &str)] = &[
-    (SYSTEM, "dark", "light"),
     ("modern", "modern-dark", "modern-light"),
+    (SYSTEM, "dark", "light"),
 ];
 
 /// A named pairing of colors and widget styling.
@@ -57,23 +55,71 @@ const PRESETS: &[Preset] = &[
     },
 ];
 
-/// What the theme setting can be: the system followers, then each preset
-/// in [`PRESETS`] order. Settings lists them in this order and `:theme`
-/// cycles through them.
-pub const CHOICES: &[&str] = &[
-    SYSTEM,
-    "modern",
-    "dark",
-    "light",
-    "modern-dark",
-    "modern-light",
-    "dracula",
+/// A theme selection with a stable settings key and user-facing names.
+#[derive(Debug)]
+pub struct ThemeChoice {
+    pub key: &'static str,
+    pub command: &'static str,
+    pub label: &'static str,
+}
+
+/// Display and keyboard cycling order in Appearance.
+pub const CHOICES: &[ThemeChoice] = &[
+    ThemeChoice {
+        key: "modern",
+        command: "modern",
+        label: "Modern",
+    },
+    ThemeChoice {
+        key: "modern-dark",
+        command: "dark",
+        label: "Dark",
+    },
+    ThemeChoice {
+        key: "modern-light",
+        command: "light",
+        label: "Light",
+    },
+    ThemeChoice {
+        key: SYSTEM,
+        command: "classic-system",
+        label: "Classic System",
+    },
+    ThemeChoice {
+        key: "dark",
+        command: "classic-dark",
+        label: "Classic Dark",
+    },
+    ThemeChoice {
+        key: "light",
+        command: "classic-light",
+        label: "Classic Light",
+    },
+    ThemeChoice {
+        key: "dracula",
+        command: "dracula",
+        label: "Dracula",
+    },
 ];
 
-/// The selectable name for a command argument, including old aliases.
+/// Resolves a command name or legacy alias to its settings key.
 pub fn choice(name: &str) -> Option<&'static str> {
+    if let Some(found) = CHOICES.iter().find(|choice| choice.command == name) {
+        return Some(found.key);
+    }
     let name = canonical_theme_name(name);
-    CHOICES.iter().copied().find(|&choice| choice == name)
+    CHOICES
+        .iter()
+        .find(|choice| choice.key == name)
+        .map(|choice| choice.key)
+}
+
+/// The display name for a saved theme key.
+pub fn label(key: &str) -> &str {
+    CHOICES
+        .iter()
+        .find(|choice| choice.key == key)
+        .map_or(key, |choice| choice.label)
 }
 
 /// Whether the theme setting `name` changes with the system's light or dark
@@ -139,7 +185,7 @@ mod tests {
             for old in names {
                 assert_eq!(choice(old), Some(current));
                 assert_eq!(preset(old), preset(current));
-                assert!(!CHOICES.contains(&old));
+                assert!(CHOICES.iter().all(|choice| choice.command != old));
             }
         }
         assert_eq!(choice("nope"), None);
@@ -157,15 +203,24 @@ mod tests {
     }
 
     #[test]
-    fn choices_are_the_followers_then_every_preset() {
-        let followers: Vec<&str> = FOLLOW_SYSTEM.iter().map(|f| f.0).collect();
-        assert_eq!(CHOICES[..followers.len()], followers[..]);
-        assert_eq!(CHOICES[followers.len()..], preset_names()[..]);
+    fn every_theme_is_selectable_by_its_displayed_command() {
+        let mut keys: Vec<_> = CHOICES.iter().map(|choice| choice.key).collect();
+        keys.sort_unstable();
+        let mut expected = preset_names();
+        expected.extend(FOLLOW_SYSTEM.iter().map(|f| f.0));
+        expected.sort_unstable();
+        assert_eq!(keys, expected);
+        for theme in CHOICES {
+            assert_eq!(choice(theme.command), Some(theme.key));
+        }
         for (_, dark, light) in FOLLOW_SYSTEM {
             assert_eq!(preset(dark).name, *dark);
             assert_eq!(preset(light).name, *light);
             assert!(preset(dark).dark && !preset(light).dark);
         }
+        assert_eq!(choice("modern-dark"), choice("dark"));
+        assert_eq!(choice("modern-light"), choice("light"));
+        assert_eq!(choice("system"), choice("classic-system"));
     }
 
     #[test]

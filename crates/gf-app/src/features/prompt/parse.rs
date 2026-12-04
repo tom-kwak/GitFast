@@ -15,7 +15,7 @@ pub enum PromptCommand {
     SelectTab(usize),
     Refresh,
     Settings,
-    /// `:theme [name]` — no name cycles through the choices (`system`, presets).
+    /// `:theme [name]` — no name cycles through the Appearance choices.
     Theme(Option<String>),
     ToggleLog,
     ToggleRefs,

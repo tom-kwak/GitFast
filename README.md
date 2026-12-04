@@ -104,7 +104,11 @@ Requires macOS 11+ (Apple silicon or Intel) or Windows 10+ x64, and Git
   `⌃⇥` and `⌘P` switch between them.
 - **Worktrees panel** (`⌘⇧B`): see
   [Parallel worktrees for AI agents](#parallel-worktrees-for-ai-agents).
-- **Clone by URL** (`⌘O`) in the background, into `~/gf-workspace` by default.
+- **Welcome screen**: open or drag in a local repository, clone by URL, or
+  reopen a recent repository. Remove missing folders from the recent list
+  directly. Press `⌘L` to reveal the command prompt.
+- **Clone by URL** from the welcome screen or `⌘O`. Clones run in the
+  background, into `~/gf-workspace` by default.
 - **HTTPS accounts**: several logins per host. For GitHub and GitLab gf
   links to the token page and asks the service whose token it is before
   saving it. Tokens go to Git's credential helper, so terminal `git` uses
@@ -119,11 +123,15 @@ Requires macOS 11+ (Apple silicon or Intel) or Windows 10+ x64, and Git
 - The **command log** (`⌘J`) shows every git command gf ran, with its
   output, exit status and duration.
 
-Themes (`⌘,`): `dark` (the default), `light`, `dracula`, `modern-dark`,
-and `modern-light`. All themes use monospace text. Dark and Light use warm
-colors. Modern uses neutral backgrounds, indigo accents, and rounded
-controls. Choose `system` or `modern` to follow the OS appearance.
-Existing `gf-*` and `cd-*` theme settings map to `dark` or `light`.
+Settings → Appearance (`⌘,`) shows a miniature repository view for each
+theme. Hover over a card to preview it across the app and click to keep it.
+Modern is the default and follows the OS appearance. Dark and Light
+use fixed colors with indigo accents and rounded controls. Classic System,
+Classic Dark, and Classic Light use warm colors and square controls.
+Dracula is also available. All themes use monospace text.
+
+Use `:theme modern`, `:theme dark`, `:theme light`, `:theme classic-system`,
+`:theme classic-dark`, `:theme classic-light`, or `:theme dracula` to switch.
 
 ## Performance
 

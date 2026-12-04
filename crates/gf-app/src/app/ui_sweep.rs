@@ -812,8 +812,14 @@ impl Ui {
 
     /// gf with no tab open; `fixture` is in the recent list.
     fn welcome_to(fixture: Fixture) -> Self {
+        let mut settings = Settings::default();
+        // Most screen assertions use the classic theme's bracketed labels.
+        settings.appearance.theme = "dark".into();
+        Self::welcome_with_settings(fixture, settings)
+    }
+
+    fn welcome_with_settings(fixture: Fixture, mut settings: Settings) -> Self {
         let home = tempfile::tempdir().expect("home");
-        let mut settings = gf_config::Settings::default();
         settings.remember_repo(fixture.repo.path());
         let (mut app, _boot) = profile::time("boot", || {
             App::boot(gf_config::AppPaths::under(home.path()), settings)
@@ -1029,6 +1035,15 @@ impl Ui {
         // Hovering is the pointer passing by, not what the click did.
         sim.into_messages()
             .filter(|m| {
+                if matches!(
+                    m,
+                    Message::Settings(
+                        settings_view::Message::EnterThemeCard(_)
+                            | settings_view::Message::LeaveThemeCard(_)
+                    )
+                ) {
+                    return false;
+                }
                 let m = format!("{m:?}");
                 !m.contains("(Hover(") && !m.ends_with("(DragEnd)")
             })
@@ -5174,25 +5189,105 @@ async fn settings_from_the_welcome_screen_apply_and_remember_the_theme() {
     assert!(ui.app.settings_open);
     assert!(ui.shows(concat!("v", env!("CARGO_PKG_VERSION"))));
     let _ = ui.click("APPEARANCE").await;
-    for name in ["dracula", "dark", "light"] {
-        let _ = ui.click(name).await;
-        assert_eq!(ui.app.tokens.name, name);
+    for (label, key) in [
+        ("Dracula", "dracula"),
+        ("Dark", "modern-dark"),
+        ("Light", "modern-light"),
+    ] {
+        let _ = ui.click(label).await;
+        assert_eq!(ui.app.tokens.name, key);
     }
     assert!(ui.app.settings_open);
+
+    let before = ui.frame();
+    let _ = ui
+        .send(Message::SystemTheme(iced::theme::Mode::Light))
+        .await;
+    assert_eq!(ui.app.tokens.name, "modern-light");
+    assert_ne!(ui.frame(), before, "system-following previews update");
 
     let selected = ui
         .targets()
         .into_iter()
-        .find(|target| target.label == "light")
+        .find(|target| target.label == "Light")
         .expect("selected theme");
     assert!(ui.press(selected.at, mouse::Button::Left).is_empty());
 
     let saved = Settings::load(&ui.app.paths.settings_file()).expect("saved settings");
     let (reopened, _) = App::boot(ui.app.paths.clone(), saved);
-    assert_eq!(reopened.tokens.name, "light");
+    assert_eq!(reopened.tokens.name, "modern-light");
 
     let _ = ui.click("×").await;
     assert!(!ui.app.settings_open);
+}
+
+#[tokio::test]
+async fn hovering_a_theme_previews_it_until_the_pointer_leaves_or_the_user_selects_it() {
+    fn move_pointer(ui: &mut Ui, at: Point) -> Task<Message> {
+        let messages: Vec<_> = {
+            let mut sim = ui.simulator();
+            sim.point_at(at);
+            sim.simulate([iced::Event::Mouse(mouse::Event::CursorMoved {
+                position: at,
+            })]);
+            sim.into_messages().collect()
+        };
+        Task::batch(messages.into_iter().map(|message| ui.app.update(message)))
+    }
+
+    fn target(ui: &Ui, label: &str) -> Point {
+        ui.targets()
+            .into_iter()
+            .find(|target| target.label == label)
+            .expect("theme card")
+            .at
+    }
+
+    let mut ui = Ui::welcome().await;
+    ui.app.set_theme("dark");
+    let _ = ui.send(Message::Key(Shortcut::Settings)).await;
+    let _ = ui
+        .send(Message::Settings(settings_view::Message::Section(
+            settings_view::Section::Appearance,
+        )))
+        .await;
+
+    let dark = target(&ui, "Dark");
+    let light = target(&ui, "Light");
+    let first = move_pointer(&mut ui, dark);
+    let second = move_pointer(&mut ui, light);
+    let current = move_pointer(&mut ui, dark);
+    let _ = ui.finish(first).await;
+    let _ = ui.finish(second).await;
+    assert_eq!(
+        ui.app.tokens.name, "dark",
+        "old timers cannot apply a preview"
+    );
+    let _ = ui.finish(current).await;
+    assert_eq!(ui.app.tokens.name, "modern-dark");
+    assert_eq!(target(&ui, "Dark"), dark, "preview keeps the card in place");
+    let saved = Settings::load(&ui.app.paths.settings_file()).expect("saved settings");
+    assert_eq!(saved.appearance.theme, "dark");
+
+    let leave = move_pointer(&mut ui, Point::ORIGIN);
+    let _ = ui.finish(leave).await;
+    assert_eq!(ui.app.tokens.name, "dark");
+
+    let hover = move_pointer(&mut ui, light);
+    let _ = ui.finish(hover).await;
+    assert_eq!(ui.app.tokens.name, "modern-light");
+    let _ = ui.send(Message::Key(Shortcut::Escape)).await;
+    assert_eq!(ui.app.tokens.name, "dark");
+
+    let _ = ui.send(Message::Key(Shortcut::Settings)).await;
+    let hover = move_pointer(&mut ui, light);
+    let _ = ui.finish(hover).await;
+    let _ = ui.click("Light").await;
+    let leave = move_pointer(&mut ui, Point::ORIGIN);
+    let _ = ui.finish(leave).await;
+    assert_eq!(ui.app.tokens.name, "modern-light");
+    let saved = Settings::load(&ui.app.paths.settings_file()).expect("saved settings");
+    assert_eq!(saved.appearance.theme, "modern-light");
 }
 
 #[tokio::test]
@@ -5216,18 +5311,16 @@ async fn settings_keys_change_the_theme_without_navigating_the_repository() {
         settings_view::Section::Appearance
     );
     assert!(ui.shows("─ THEME"));
-    // From dark, ← is `modern` and then `system` (both dark until the
-    // system says light), then the last preset.
+    // From Classic Dark, ← selects Classic System, then Light.
     let _ = ui.send(key(Key::Left)).await;
-    assert_eq!(ui.app.settings.appearance.theme, "modern");
-    assert_eq!(ui.app.tokens.name, "modern-dark");
+    assert_eq!(ui.app.settings.appearance.theme, "system");
+    assert_eq!(ui.app.tokens.name, "dark");
+    let _ = ui.send(key(Key::Left)).await;
+    assert_eq!(ui.app.settings.appearance.theme, "modern-light");
+    assert_eq!(ui.app.tokens.name, "modern-light");
     assert!(ui.shows("Appearance"));
     assert!(ui.targets().iter().any(|target| target.label == "Theme"));
     assert!(!ui.shows("─ THEME"));
-    let _ = ui.send(key(Key::Left)).await;
-    assert_eq!(ui.app.settings.appearance.theme, "system");
-    let _ = ui.send(key(Key::Left)).await;
-    assert_eq!(ui.app.tokens.name, "dracula");
     assert_eq!(ui.app.pane(), active);
     let _ = ui.send(Message::Key(Shortcut::SelectTab(3))).await;
     assert_eq!(
@@ -5238,7 +5331,7 @@ async fn settings_keys_change_the_theme_without_navigating_the_repository() {
 
     let _ = ui.send(Message::Key(Shortcut::Escape)).await;
     assert!(!ui.app.settings_open);
-    assert_eq!(ui.app.tokens.name, "dracula");
+    assert_eq!(ui.app.tokens.name, "modern-light");
 }
 
 #[tokio::test]
@@ -6379,15 +6472,20 @@ async fn without_a_name_and_email_the_commit_box_asks_for_them() {
 #[tokio::test]
 async fn the_system_theme_follows_the_system_mode() {
     use iced::theme::Mode;
-    let mut ui = Ui::welcome().await;
+    let mut ui = Ui::welcome_with_settings(Fixture::new(), Settings::default());
+    assert_eq!(ui.app.settings.appearance.theme, "modern");
+    assert_eq!(ui.app.tokens.name, "modern-dark");
+    let _ = ui.send(Message::SystemTheme(Mode::Light)).await;
+    assert_eq!(ui.app.tokens.name, "modern-light");
+    let _ = ui.send(Message::SystemTheme(Mode::Dark)).await;
     let _ = ui.send(Message::Key(Shortcut::Settings)).await;
     let _ = ui
         .send(Message::Settings(settings_view::Message::Section(
             settings_view::Section::Appearance,
         )))
         .await;
-    assert!(ui.shows("dark or light, as the system is"));
-    let _ = ui.click("system").await;
+    assert!(ui.shows("Follows system"));
+    let _ = ui.click("Classic System").await;
     assert_eq!(ui.app.settings.appearance.theme, "system");
     assert_eq!(ui.app.tokens.name, "dark");
 
@@ -6414,10 +6512,14 @@ async fn the_system_theme_follows_the_system_mode() {
 #[tokio::test]
 async fn the_theme_command_saves_old_names_under_the_current_names() {
     let mut ui = Ui::welcome().await;
-    for (command, current) in [(":theme gf-light", "light"), (":theme cd-dark", "dark")] {
+    for (command, current, label) in [
+        (":theme gf-light", "light", "Classic Light"),
+        (":theme dark", "modern-dark", "Dark"),
+        (":theme cd-dark", "dark", "Classic Dark"),
+    ] {
         at_prompt(&mut ui, command).await;
         assert_eq!(ui.app.tokens.name, current);
-        assert_eq!(ui.flash(), format!("theme: {current}"));
+        assert_eq!(ui.flash(), format!("theme: {label}"));
         let saved = std::fs::read_to_string(ui.app.paths.settings_file()).expect("saved settings");
         assert!(saved.contains(&format!("theme = \"{current}\"")), "{saved}");
     }
@@ -6968,6 +7070,66 @@ async fn editing_a_clone_url_updates_the_suggested_folder_until_it_is_customized
     assert_eq!(
         crate::widgets::format::expand_tilde(&dialog.fields[1].value),
         custom
+    );
+}
+
+#[tokio::test]
+async fn a_missing_recent_folder_can_be_removed_from_the_welcome_screen() {
+    let mut ui = Ui::welcome().await;
+    let missing = ui._home.path().join("moved-repository");
+    ui.app.settings.remember_repo(&missing);
+    let _ = ui.send(Message::WindowFocus(true)).await;
+    assert!(ui.shows("Folder not found"));
+    assert!(ui.shows("Remove from list"));
+
+    // A folder that returns while gf is unfocused can be opened again.
+    std::fs::create_dir(&missing).expect("restore the folder");
+    let _ = ui.send(Message::WindowFocus(true)).await;
+    assert!(!ui.shows("Folder not found"));
+    assert!(!ui.shows("Remove from list"));
+
+    std::fs::rename(&missing, missing.with_extension("old")).expect("move the folder again");
+    let _ = ui.send(Message::WindowFocus(true)).await;
+    let _ = ui.click("Remove from list").await;
+    assert!(ui.flash().contains("moved-repository"), "removal feedback");
+    assert!(!ui.shows("Folder not found"));
+    assert!(!ui.shows("Remove from list"));
+    assert!(ui.app.tabs.is_empty());
+    let settings = gf_config::Settings::load(&ui.app.paths.settings_file()).expect("saved recents");
+    assert_eq!(
+        settings.repos.recent,
+        [ui.fixture.repo.path().to_path_buf()]
+    );
+}
+
+#[tokio::test]
+async fn the_welcome_clone_button_accepts_a_url_and_opens_the_clone() {
+    let mut ui = Ui::welcome().await;
+    let _ = example_server(&mut ui);
+    let root = ui._home.path().join("work");
+    ui.app.settings.repos.clone_root = Some(root.clone());
+
+    let _ = ui.click("Clone repository…").await;
+    let dialog = ui.app.dialog.as_ref().expect("clone dialog");
+    assert_eq!(dialog.title, "Clone repository");
+    assert!(dialog.fields[0].value.is_empty());
+    let _ = ui
+        .send(Message::Dialog(dialog::Message::Field(
+            0,
+            "https://git.example.com/team/app.git".into(),
+        )))
+        .await;
+    let _ = ui.send(Message::Dialog(dialog::Message::Submit)).await;
+
+    let dest = root.join("app");
+    assert!(dest.join(".git").is_dir());
+    assert!(ui.app.dialog.is_none());
+    assert_eq!(ui.app.tabs.len(), 1);
+    assert_eq!(
+        ui.app.tabs[0].repo.cwd(),
+        dest.canonicalize()
+            .map(gf_test_support::without_verbatim_prefix)
+            .expect("clone destination")
     );
 }
 
@@ -8779,6 +8941,28 @@ async fn modern_working_tree_names_use_fixed_width_letters() {
     }
 }
 
+/// Captures the empty welcome screen and a recent list with a missing folder.
+#[tokio::test]
+#[ignore = "writes screenshots; run by hand"]
+async fn shots_of_welcome() {
+    let Some(dir) = std::env::var_os("GF_SHOT_DIR").map(PathBuf::from) else {
+        return;
+    };
+    std::fs::create_dir_all(&dir).expect("shot directory");
+    let mut ui = Ui::welcome().await;
+    ui.app.set_theme("modern-light");
+    ui.settle();
+    let recent = std::mem::take(&mut ui.app.settings.repos.recent);
+    ui.shoot(&dir, "welcome-centered-empty");
+
+    let missing = ui._home.path().join("archived-dashboard");
+    ui.app.settings.repos.recent = recent;
+    ui.app.settings.repos.recent.push(missing);
+    let _ = ui.send(Message::WindowFocus(true)).await;
+    assert!(ui.shows("Remove from list"));
+    ui.shoot(&dir, "welcome-centered-recent");
+}
+
 /// Draws the main screens in every fixed theme preset, without a
 /// display: `GF_SHOT_DIR=<dir> cargo test -p gf-app -- --ignored shots_`.
 /// With `GF_SHOT_REPO=<repository>` it also draws that repository's history
@@ -8794,7 +8978,7 @@ async fn shots_of_each_look() {
     std::fs::create_dir_all(&dir).expect("shot dir");
     for theme in theme::CHOICES
         .iter()
-        .copied()
+        .map(|choice| choice.key)
         .filter(|name| !theme::follows_system(name))
     {
         let mut ui = Ui::open().await;

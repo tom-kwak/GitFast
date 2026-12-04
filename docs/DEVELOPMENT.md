@@ -41,6 +41,7 @@ cargo test --workspace
   `Ui::open_prepared`로 준비된 저장소를 한 번만 만들고 이후에는 복사해 씁니다.
 - 화면을 디스플레이 없이 보려면 `GF_SHOT_DIR=<폴더> cargo test -p gf-app -- --ignored shots_of_each_look`를 씁니다. 고정 프리셋 5개로 히스토리·커밋 선택·작업 트리·설정 화면을 2× RGBA(`<이름>-<가로>x<세로>.rgba`)로 저장합니다(`Ui::shoot`). PNG로 바꿔 보면 배치와 색을 확인할 수 있습니다. `GF_SHOT_REPO=<저장소>`를 주면 그 저장소의 히스토리(복잡한 그래프)도 찍습니다. `shots_of_worktrees`는 대표 테마 3개에서 워크트리 패널을 케이스별(메인만, 작업 중·detached·잠김·폴더 삭제, 선택, 연결된 워크트리 탭)로 찍습니다.
 - UI는 테스트로 확인할 수 없는 부분(배치, 색, 실제 키 입력)이 있습니다. 앱을 띄워 확인하지 않았다면 결과 보고에 **"화면 미확인"**을 명시합니다.
+- 웰컴 화면의 빈 목록과 찾을 수 없는 폴더는 `GF_SHOT_DIR=<폴더> cargo test -p gf-app -- --ignored shots_of_welcome`로 캡처합니다.
 - 커밋은 사용자가 요청할 때만 합니다.
 
 ---
@@ -99,7 +100,7 @@ src/
 │  ├─ reveal.rs      blame 등에서 커밋을 히스토리에서 찾아 선택·스크롤
 │  ├─ settings.rs    설정 화면(섹션별) → 공유 설정, 서버별 HTTPS 계정(ACCOUNTS: 사용자별 토큰 보관 상태·새로 확인)과 인증 실패 시 로그인 후 재실행
 │  ├─ identity.rs    커밋할 이름·이메일: 탭을 열 때(없으면 창에 돌아올 때도) 확인하고, 없으면 커밋 박스가 경고와 [ Set name & email ](`git config --global`)을 보여 줌
-│  ├─ clone.rs       open 창의 URL clone(`repos.clone_root` 또는 `~/gf-workspace` 아래에 경로 제안 → 백그라운드 clone → 탭으로 열기)
+│  ├─ clone.rs       웰컴 화면과 open 창의 URL clone(`repos.clone_root` 또는 `~/gf-workspace` 아래에 경로 제안 → 백그라운드 clone → 탭으로 열기)
 │  ├─ ui_sweep.rs    헤드리스 앱 드라이버(`Ui`)와 UI 스윕(§1, §8)
 │  └─ regression_tests.rs, keyboard_tests.rs   실제 App으로 돌리는 회귀 테스트
 ├─ features/<name>/mod.rs   피처 하나 = 폴더 하나
@@ -204,7 +205,7 @@ mod tests { /* update/nav 단위 테스트 */ }
 ## 4. UI 규칙 (위반 시 리뷰 반려)
 
 1. **모양은 Look이 정합니다** (PLAN.md §4-1)
-   - 테마는 색 구성과 모양(`theme::Look`)의 조합입니다. 기본은 터미널 모양(`Look::TERMINAL`: 직각, 그림자 없음, `[ OK ]` 버튼)이고, modern 테마는 `Look::MODERN`(둥근 모서리, 옅게 채운 버튼, 알약 배지)을 씁니다.
+   - 테마는 색 구성과 모양(`theme::Look`)의 조합입니다. 기본 테마 Modern은 시스템 밝기를 따르며 Dark, Light와 함께 `Look::MODERN`(둥근 모서리, 옅게 채운 버튼, 알약 배지)을 씁니다. Classic 계열과 Dracula는 `Look::TERMINAL`(직각, 그림자 없음, `[ OK ]` 버튼)을 씁니다.
    - 피처 코드는 글꼴·모서리·그림자·괄호를 직접 정하지 않습니다.
      - 글자는 `widgets::mono` / `dim` / `colored`로 씁니다. 목록·버튼·입력창은 모든 테마에서 앱의 고정폭 기본 글꼴을 따릅니다. 단축키 표기 변환 없이 원문을 보여 주는 코드와 해시는 `widgets::code`를 씁니다.
      - 패널·섹션 제목은 대문자로 적고 `widgets::panel_title`에 넘깁니다(`widgets::panel*`은 자동). 장식 없는 제목은 `t.title()`을 씁니다. 목록 행 높이는 `t.row(배율)`로 정해 modern에서 넉넉해지게 합니다.
@@ -212,7 +213,8 @@ mod tests { /* update/nav 단위 테스트 */ }
    - 떠 있는 상자는 `style::modal`(다이얼로그·피커) / `floating_panel`(설정 창), 배너는 `style::banner`, 포커스 테두리는 `style::focus_ring`으로 그립니다. 테두리를 직접 만들 때는 `style::box_border` / `control_border`를 씁니다. `Border { radius: 0.0, .. }`를 직접 쓰지 않습니다.
    - 패널은 `widgets::panel` / `accent_panel` / `panel_with_action`으로 만듭니다. 터미널 모양에서는 직각 상자, modern에서는 둥근 카드입니다.
    - 작업 트리 파일 행은 모든 테마에서 상태 문자와 stage 체크박스 사이에 6px 이상을 확보합니다. 트리 보기의 상태 칸은 `M`이 들어가도록 글자 크기만큼 확보하고 폴더 들여쓰기도 이 칸에 맞춥니다.
-   - 테마는 `presets/mod.rs`의 `PRESETS`와 `CHOICES`에 등록합니다. 기본 및 Dracula 팔레트는 `presets/palettes.rs`에, Modern 팔레트는 `presets/modern.rs`에 둡니다. 새 모양은 `theme/look.rs`에 추가합니다. 시스템 모드를 따르는 이름은 `FOLLOW_SYSTEM`에, 이전 테마 이름은 `gf_config::canonical_theme_name`에 등록합니다.
+   - 테마는 `presets/mod.rs`의 `PRESETS`와 `CHOICES`에 등록합니다. `CHOICES`는 설정 파일에 쓰는 키, 명령 이름, 화면 표시 이름을 한곳에 둡니다. Classic 및 Dracula 팔레트는 `presets/palettes.rs`에, Modern 팔레트는 `presets/modern.rs`에 둡니다. 새 모양은 `theme/look.rs`에 추가합니다. 시스템 모드를 따르는 키는 `FOLLOW_SYSTEM`에, 이전 설정 키의 별칭은 `gf_config::canonical_theme_name`에 등록합니다.
+   - Settings → Appearance의 테마 카드는 각 테마의 토큰으로 저장소 화면을 축소해서 그립니다. 시스템을 따르는 카드는 현재 OS 밝기로 보여 줍니다. 포인터가 카드 위에 200ms 머물면 앱 전체에 임시 적용되고, 카드에서 벗어나거나 설정을 닫으면 선택한 테마로 돌아갑니다. 카드 클릭과 좌우 방향키는 테마를 즉시 적용하고 저장합니다.
 2. **색은 토큰만** 씁니다. 색 상수를 직접 쓰지 않습니다.
    - 의미 색: `t.added()`, `t.removed()`, `t.warning()`, `t.error()`, `t.accent()`, `t.branch()`, `t.tag()`, `t.head()`, `t.dim`
    - 파일 상태 글자 색은 반드시 `widgets::change_color(t, code)`로 정합니다. 워킹트리와 히스토리가 같은 색이어야 합니다.
@@ -328,6 +330,7 @@ gf는 성능이 가장 중요합니다. 새 코드는 아래 규칙을 지킵니
 5. **UI 스레드에서 git·큰 파일 I/O를 하지 않습니다.**
    - git 실행은 `Task::perform`으로 합니다.
    - 파일을 훑는 작업은 `tokio::task::spawn_blocking`으로 합니다.
+   - 웰컴 화면에서 최근 폴더의 존재 여부는 시작할 때, 마지막 탭을 닫을 때, 창에 포커스가 돌아올 때 백그라운드에서 확인합니다. 저장소를 열지 못했을 때도 다시 확인하며, 화면은 마지막으로 요청한 확인 결과를 사용합니다.
 6. **git 프로세스 수를 줄입니다.**
    - 빠르고 결과가 같으면 gix를 씁니다([GIX_MIGRATION.md](GIX_MIGRATION.md)).
    - 독립된 읽기는 `tokio::join!` / `join_all`로 동시에 실행합니다. 다른 읽기의 결과가 필요한 읽기는 기다리는 단계를 최소로 나눕니다. 예: `Snapshot::load`는 submodule을 나머지와 나란히 읽고, 나머지는 서로 독립인 읽기 → HEAD·refs에 의존하는 읽기(미푸시 커밋, 히스토리, untracked 줄 수) 두 라운드로 읽습니다. git.git에서 탭 열기가 138→62ms, 작업 후 새로고침이 90→58ms가 됐습니다.

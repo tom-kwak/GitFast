@@ -464,6 +464,34 @@ async fn the_undo_shortcut_closes_the_history_and_undoes_one_step() {
 // ----------------------------------------------------- repository picker
 
 #[tokio::test]
+async fn the_welcome_prompt_opens_on_demand_and_can_open_a_recent_repository() {
+    let mut ui = Ui::welcome().await;
+    assert!(!ui.shows("gf ❯"), "hidden on startup");
+
+    chord(&mut ui, Shortcut::FocusPrompt).await;
+    assert!(ui.shows("gf ❯"));
+    chord(&mut ui, Shortcut::Escape).await;
+    assert!(!ui.shows("gf ❯"), "Esc puts it away on the welcome screen");
+
+    chord(&mut ui, Shortcut::ToggleLog).await;
+    assert!(ui.shows("gf ❯"), "the prompt accompanies the log");
+    chord(&mut ui, Shortcut::ToggleLog).await;
+    assert!(!ui.shows("gf ❯"));
+
+    press(&mut ui, Key::Char('/')).await;
+    assert!(ui.shows("gf ❯"));
+    let _ = ui
+        .send(Message::Prompt(prompt::Message::Input("1".into())))
+        .await;
+    let _ = ui.send(Message::Prompt(prompt::Message::Submit)).await;
+    assert_eq!(ui.app.tabs.len(), 1, "the first recent repository opened");
+
+    chord(&mut ui, Shortcut::CloseTab).await;
+    assert!(ui.app.tabs.is_empty());
+    assert!(!ui.shows("gf ❯"), "hidden after closing the last tab");
+}
+
+#[tokio::test]
 async fn the_open_shortcut_shows_the_picker_and_escape_closes_it() {
     let mut ui = Ui::welcome().await;
     chord(&mut ui, Shortcut::Open).await;
