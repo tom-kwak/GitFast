@@ -198,6 +198,7 @@ impl App {
                 t,
                 &self.settings.repos.recent,
                 &self.missing_recent_folders,
+                self.welcome_recent_scroll,
                 self.drop_hover,
                 self.git_missing,
             )
@@ -389,13 +390,12 @@ impl App {
                 on_redo: Message::Redo,
                 on_list: Message::UndoList(crate::features::undo_list::Message::Toggle),
             }),
-            status_line::Panels {
-                on_terminal: tab.map(|_| Message::Key(Shortcut::ToggleTerminal)),
-                terminal_open: tab.is_some_and(|tab| tab.terminal.visible),
+            tab.map(|tab| status_line::Panels {
+                on_terminal: Message::Key(Shortcut::ToggleTerminal),
+                terminal_open: tab.terminal.visible,
                 on_log: Message::Key(Shortcut::ToggleLog),
-                log_open: self.settings.appearance.show_command_log
-                    && !tab.is_some_and(|tab| tab.terminal.visible),
-            },
+                log_open: self.settings.appearance.show_command_log && !tab.terminal.visible,
+            }),
             status_line::Actions {
                 on_changes: tab
                     .is_some_and(|tab| tab.code_view == diff_view::Role::Commit)

@@ -4,22 +4,31 @@
 mod logo;
 
 use std::collections::HashSet;
-use std::path::PathBuf;
+use std::path::{Path, PathBuf};
 
-use iced::widget::{Column, column, container, responsive, row};
+use iced::widget::{column, container, responsive, row, rule, scrollable, text::Wrapping};
 use iced::{Alignment, Element, Length, Padding};
 
 use crate::theme::{Tokens, style};
+use crate::widgets::virtual_list::{ScrollPos, virtual_column};
 use crate::widgets::{self, colored, dim, format, mono};
+
+pub const GITHUB_URL: &str = "https://github.com/tom-kwak/GitFast";
+pub const SUPPORT_EMAIL: &str = "kwakjihoon0914@gmail.com";
 
 #[derive(Debug, Clone)]
 pub enum Message {
     OpenRecent(PathBuf),
     ForgetRecent(PathBuf),
+    ScrollRecent(ScrollPos),
     /// The open-repository window.
     Open,
     /// The clone dialog, ready for a URL.
     Clone,
+    /// Opens the project's GitHub repository.
+    OpenGitHub,
+    /// Opens a draft addressed to the project's support inbox.
+    EmailSupport,
     /// Opens the git download page (git was not found).
     GetGit,
 }
@@ -43,69 +52,128 @@ fn git_missing_banner<'a>(t: &'a Tokens) -> Element<'a, Message> {
     .into()
 }
 
+fn recent_row<'a>(
+    t: &'a Tokens,
+    path: &Path,
+    index: usize,
+    missing: bool,
+    last: bool,
+) -> Element<'a, Message> {
+    let name = path
+        .file_name()
+        .unwrap_or(path.as_os_str())
+        .to_string_lossy();
+    let shown_path = format::tilde(path);
+    let mut heading = row![].spacing(8).align_y(Alignment::Center);
+    if missing {
+        heading = heading.push(widgets::status_tag(t, "Missing".into(), None, t.warning()));
+    }
+    let heading = heading.push(
+        colored(
+            t,
+            name.into_owned(),
+            if missing { t.dim } else { t.branch() },
+        )
+        .wrapping(Wrapping::None),
+    );
+    let details = column![heading, dim(t, shown_path.clone()).wrapping(Wrapping::None),].spacing(2);
+    let line = row![
+        dim(t, format!("{:>3}", index + 1)),
+        widgets::tip(
+            t,
+            container(details).width(Length::Fill).clip(true),
+            shown_path
+        ),
+    ]
+    .spacing(10);
+    let entry = if missing {
+        let missing_row = row![
+            line.width(Length::Fill),
+            widgets::icon_button(
+                t,
+                "×",
+                t.dim,
+                "Remove from recent repositories",
+                Message::ForgetRecent(path.to_path_buf()),
+            ),
+        ]
+        .spacing(8)
+        .align_y(Alignment::Center);
+        container(missing_row)
+            .padding([0, 6])
+            .center_y(Length::Fill)
+            .into()
+    } else {
+        widgets::list_row_flush(
+            t,
+            container(line).center_y(Length::Fill),
+            false,
+            Message::OpenRecent(path.to_path_buf()),
+        )
+    };
+    let mut content = column![entry].height(Length::Fill);
+    if !last {
+        content = content.push(rule::horizontal(1).style(move |theme| rule::Style {
+            color: t.border,
+            ..rule::default(theme)
+        }));
+    }
+    content.into()
+}
+
 fn recent_panel<'a>(
     t: &'a Tokens,
-    recent: &[PathBuf],
-    missing_folders: &HashSet<PathBuf>,
-    narrow: bool,
+    recent: &'a [PathBuf],
+    missing_folders: &'a HashSet<PathBuf>,
+    scroll: ScrollPos,
+    window_height: f32,
 ) -> Element<'a, Message> {
-    let mut recent_list = Column::new()
-        .spacing(4)
-        .push(widgets::panel_title(t, "RECENT", None));
+    let mut panel = column![widgets::panel_title(t, "RECENT", None)].spacing(8);
     if recent.is_empty() {
-        recent_list = recent_list.push(widgets::empty_hint(
+        panel = panel.push(widgets::empty_hint(
             t,
             "repositories you open will be listed here",
         ));
-    }
-    for (i, path) in recent.iter().take(10).enumerate() {
-        let missing = missing_folders.contains(path);
-        let name = path
-            .file_name()
-            .map(|n| n.to_string_lossy().into_owned())
-            .unwrap_or_default();
-        let line = row![
-            dim(t, format!("{:>2}", i + 1)),
-            column![
-                colored(t, name, if missing { t.dim } else { t.branch() }),
-                dim(t, format::tilde(path)),
-            ]
-            .spacing(2)
-            .width(Length::Fill),
-        ]
-        .spacing(10);
-        let entry: Element<'_, Message> = if missing {
-            let actions = row![
-                colored(t, "Folder not found", t.warning()),
-                widgets::text_button(
-                    t,
-                    "Remove from list",
-                    None,
-                    Some(Message::ForgetRecent(path.clone()))
-                ),
-            ]
-            .spacing(8)
-            .align_y(Alignment::Center)
-            .wrap();
-            let missing_row: Element<'_, _> = if narrow {
-                column![line, actions].spacing(6).into()
-            } else {
-                row![line.width(Length::Fill), actions]
-                    .spacing(12)
-                    .align_y(Alignment::Center)
-                    .into()
-            };
-            container(missing_row).padding([2, 6]).into()
-        } else {
-            widgets::list_row(t, line, false, Message::OpenRecent(path.clone()))
+    } else {
+        let row_height = t.row(2.9) + 3.0;
+        #[allow(clippy::cast_precision_loss)] // The saved list holds at most 100 paths.
+        let content_height = recent.len() as f32 * row_height;
+        let max_height = (window_height * 0.32).clamp(row_height, 4.0 * row_height);
+        let height = content_height.min(max_height);
+        let pos = ScrollPos {
+            height,
+            offset: scroll.offset.min(content_height - height),
+            content: content_height,
         };
-        recent_list = recent_list.push(entry);
+        let rail = scrollable::Scrollbar::new().width(6).scroller_width(6);
+        let rail = if content_height > height {
+            rail.spacing(6)
+        } else {
+            rail
+        };
+        let list = virtual_column(
+            "gf-welcome-recents",
+            recent.len(),
+            row_height,
+            pos,
+            move |i| {
+                let path = &recent[i];
+                recent_row(
+                    t,
+                    path,
+                    i,
+                    missing_folders.contains(path),
+                    i + 1 == recent.len(),
+                )
+            },
+            |pos, _| Message::ScrollRecent(pos),
+            rail,
+        );
+        panel = panel
+            .push(container(list).height(Length::Fixed(height)))
+            .push(dim(t, "Open by number at the command prompt"));
     }
-
-    if !recent.is_empty() {
-        recent_list = recent_list.push(dim(t, "Open by number at the command prompt"));
-    }
-    container(recent_list)
+    container(panel)
         .padding(t.look.panel_padding)
         .width(Length::Fill)
         .style(style::side_panel(t))
@@ -116,6 +184,7 @@ pub fn view<'a>(
     t: &'a Tokens,
     recent: &'a [PathBuf],
     missing_folders: &'a HashSet<PathBuf>,
+    scroll: ScrollPos,
     drop_hover: bool,
     git_missing: bool,
 ) -> Element<'a, Message> {
@@ -124,8 +193,6 @@ pub fn view<'a>(
         const SIDE_PADDING: f32 = 24.0;
         // A stable starting point keeps the buttons still as recent rows come and go.
         let top = (size.height * 0.14).clamp(20.0, 104.0);
-        let content_width = (size.width - 2.0 * SIDE_PADDING).min(CONTENT_WIDTH);
-        let narrow = content_width < t.cols(76);
         let drop_line = if drop_hover {
             colored(t, "▼ drop the folder to open it", t.success())
         } else {
@@ -158,8 +225,35 @@ pub fn view<'a>(
                 .spacing(10)
                 .align_x(Alignment::Center),
             )
-            .push(recent_panel(t, recent, missing_folders, narrow))
-            .push(dim(t, "⌘L command prompt  ·  ⌘J command log"))
+            .push(recent_panel(
+                t,
+                recent,
+                missing_folders,
+                scroll,
+                size.height,
+            ))
+            .push(
+                row![
+                    widgets::toolbar_button(t, "GitHub ↗", None, Some(Message::OpenGitHub)),
+                    row![
+                        dim(t, "Feedback & help"),
+                        widgets::toolbar_button(
+                            t,
+                            SUPPORT_EMAIL,
+                            None,
+                            Some(Message::EmailSupport)
+                        ),
+                    ]
+                    .spacing(4)
+                    .align_y(Alignment::Center)
+                    .wrap()
+                    .align_x(Alignment::Center),
+                ]
+                .spacing(16)
+                .align_y(Alignment::Center)
+                .wrap()
+                .align_x(Alignment::Center),
+            )
             .spacing(24)
             .align_x(Alignment::Center)
             .max_width(CONTENT_WIDTH);

@@ -149,7 +149,7 @@ pub const GIT_PATH_EXAMPLE: &str = if cfg!(windows) {
     "/usr/bin/git"
 };
 
-/// Opens a web page in the default browser. Does not wait for it.
+/// Opens a URL with its default system handler without waiting for it.
 pub fn open_url(url: &str) -> std::io::Result<()> {
     if cfg!(test) {
         return Ok(());
@@ -157,7 +157,7 @@ pub fn open_url(url: &str) -> std::io::Result<()> {
     let mut cmd = if cfg!(target_os = "macos") {
         std::process::Command::new("open")
     } else if cfg!(windows) {
-        // `explorer <url>` hands it to the default browser, no console.
+        // `explorer <url>` hands it to the registered handler without a console.
         std::process::Command::new("explorer")
     } else {
         std::process::Command::new("xdg-open")

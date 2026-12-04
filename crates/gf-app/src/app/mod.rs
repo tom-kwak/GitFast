@@ -472,6 +472,7 @@ pub struct App {
     drop_hover: bool,
     missing_recent_folders: HashSet<PathBuf>,
     recent_folder_check: u64,
+    welcome_recent_scroll: crate::widgets::virtual_list::ScrollPos,
     /// `git --version` failed at startup: the welcome screen says how to get git.
     git_missing: bool,
     /// The system is in dark mode (what the `system` theme follows);
@@ -562,6 +563,7 @@ impl App {
             drop_hover: false,
             missing_recent_folders: HashSet::new(),
             recent_folder_check: 0,
+            welcome_recent_scroll: crate::widgets::virtual_list::ScrollPos::default(),
             git_missing: false,
             system_dark: true,
             theme_hover: None,
@@ -717,14 +719,18 @@ impl App {
             Message::Welcome(m) => match m {
                 welcome::Message::OpenRecent(p) => self.update(Message::Open(p)),
                 welcome::Message::ForgetRecent(p) => self.forget_recent(&p),
-                welcome::Message::Open => self.update(Message::OpenPicker),
-                welcome::Message::Clone => self.clone_dialog(String::new()),
-                welcome::Message::GetGit => {
-                    if let Err(e) = crate::platform::open_url(crate::platform::GIT_DOWNLOAD_URL) {
-                        self.flash(NoteKind::Error, format!("could not open the browser: {e}"));
-                    }
+                welcome::Message::ScrollRecent(pos) => {
+                    self.welcome_recent_scroll = pos;
                     Task::none()
                 }
+                welcome::Message::Open => self.update(Message::OpenPicker),
+                welcome::Message::Clone => self.clone_dialog(String::new()),
+                welcome::Message::OpenGitHub => self.open_url(welcome::GITHUB_URL),
+                welcome::Message::EmailSupport => self.open_url(&format!(
+                    "mailto:{}?subject=Git%20Fast",
+                    welcome::SUPPORT_EMAIL
+                )),
+                welcome::Message::GetGit => self.open_url(crate::platform::GIT_DOWNLOAD_URL),
             },
             Message::Modifiers(m) => {
                 self.modifiers = m;
