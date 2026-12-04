@@ -41,6 +41,7 @@ cargo test --workspace
   `Ui::open_prepared`로 준비된 저장소를 한 번만 만들고 이후에는 복사해 씁니다.
 - 화면을 디스플레이 없이 보려면 `GF_SHOT_DIR=<폴더> cargo test -p gf-app -- --ignored shots_of_each_look`를 씁니다. 고정 프리셋 5개로 히스토리·커밋 선택·작업 트리·설정 화면을 2× RGBA(`<이름>-<가로>x<세로>.rgba`)로 저장합니다(`Ui::shoot`). PNG로 바꿔 보면 배치와 색을 확인할 수 있습니다. `GF_SHOT_REPO=<저장소>`를 주면 그 저장소의 히스토리(복잡한 그래프)도 찍습니다. `shots_of_worktrees`는 대표 테마 3개에서 워크트리 패널을 케이스별(메인만, 작업 중·detached·잠김·폴더 삭제, 선택, 연결된 워크트리 탭)로 찍습니다.
 - UI는 테스트로 확인할 수 없는 부분(배치, 색, 실제 키 입력)이 있습니다. 앱을 띄워 확인하지 않았다면 결과 보고에 **"화면 미확인"**을 명시합니다.
+- 웰컴 화면의 빈 목록과 찾을 수 없는 폴더는 `GF_SHOT_DIR=<폴더> cargo test -p gf-app -- --ignored shots_of_welcome`로 캡처합니다.
 - 커밋은 사용자가 요청할 때만 합니다.
 
 ---
@@ -99,7 +100,7 @@ src/
 │  ├─ reveal.rs      blame 등에서 커밋을 히스토리에서 찾아 선택·스크롤
 │  ├─ settings.rs    설정 화면(섹션별) → 공유 설정, 서버별 HTTPS 계정(ACCOUNTS: 사용자별 토큰 보관 상태·새로 확인)과 인증 실패 시 로그인 후 재실행
 │  ├─ identity.rs    커밋할 이름·이메일: 탭을 열 때(없으면 창에 돌아올 때도) 확인하고, 없으면 커밋 박스가 경고와 [ Set name & email ](`git config --global`)을 보여 줌
-│  ├─ clone.rs       open 창의 URL clone(`repos.clone_root` 또는 `~/gf-workspace` 아래에 경로 제안 → 백그라운드 clone → 탭으로 열기)
+│  ├─ clone.rs       웰컴 화면과 open 창의 URL clone(`repos.clone_root` 또는 `~/gf-workspace` 아래에 경로 제안 → 백그라운드 clone → 탭으로 열기)
 │  ├─ ui_sweep.rs    헤드리스 앱 드라이버(`Ui`)와 UI 스윕(§1, §8)
 │  └─ regression_tests.rs, keyboard_tests.rs   실제 App으로 돌리는 회귀 테스트
 ├─ features/<name>/mod.rs   피처 하나 = 폴더 하나
@@ -329,6 +330,7 @@ gf는 성능이 가장 중요합니다. 새 코드는 아래 규칙을 지킵니
 5. **UI 스레드에서 git·큰 파일 I/O를 하지 않습니다.**
    - git 실행은 `Task::perform`으로 합니다.
    - 파일을 훑는 작업은 `tokio::task::spawn_blocking`으로 합니다.
+   - 웰컴 화면에서 최근 폴더의 존재 여부는 시작할 때, 마지막 탭을 닫을 때, 창에 포커스가 돌아올 때 백그라운드에서 확인합니다. 저장소를 열지 못했을 때도 다시 확인하며, 화면은 마지막으로 요청한 확인 결과를 사용합니다.
 6. **git 프로세스 수를 줄입니다.**
    - 빠르고 결과가 같으면 gix를 씁니다([GIX_MIGRATION.md](GIX_MIGRATION.md)).
    - 독립된 읽기는 `tokio::join!` / `join_all`로 동시에 실행합니다. 다른 읽기의 결과가 필요한 읽기는 기다리는 단계를 최소로 나눕니다. 예: `Snapshot::load`는 submodule을 나머지와 나란히 읽고, 나머지는 서로 독립인 읽기 → HEAD·refs에 의존하는 읽기(미푸시 커밋, 히스토리, untracked 줄 수) 두 라운드로 읽습니다. git.git에서 탭 열기가 138→62ms, 작업 후 새로고침이 90→58ms가 됐습니다.

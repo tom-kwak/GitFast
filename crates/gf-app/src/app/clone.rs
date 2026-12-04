@@ -1,5 +1,5 @@
-//! Cloning a repository from a URL typed in the open window (⌘O): ask
-//! where it goes, clone it, open it in a tab. The status line shows the
+//! Cloning from the welcome screen or the open window (⌘O): ask for a
+//! URL and destination, then clone into a new tab. The status line shows
 //! progress with `[ cancel Esc ]`; the app stays usable meanwhile. A
 //! server that wants a login asks for one and the clone runs again (see
 //! `settings.rs`).
