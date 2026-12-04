@@ -104,7 +104,11 @@ Requires macOS 11+ (Apple silicon or Intel) or Windows 10+ x64, and Git
   `⌃⇥` and `⌘P` switch between them.
 - **Worktrees panel** (`⌘⇧B`): see
   [Parallel worktrees for AI agents](#parallel-worktrees-for-ai-agents).
-- **Clone by URL** (`⌘O`) in the background, into `~/gf-workspace` by default.
+- **Welcome screen**: open or drag in a local repository, clone by URL, or
+  reopen a recent repository. Remove missing folders from the recent list
+  directly. Press `⌘L` to reveal the command prompt.
+- **Clone by URL** from the welcome screen or `⌘O`. Clones run in the
+  background, into `~/gf-workspace` by default.
 - **HTTPS accounts**: several logins per host. For GitHub and GitLab gf
   links to the token page and asks the service whose token it is before
   saving it. Tokens go to Git's credential helper, so terminal `git` uses
