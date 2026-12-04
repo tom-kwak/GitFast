@@ -6,6 +6,8 @@
 //! `:` prompt settings (`:theme`, `:editor`,
 //! `:confirm reset`) clickable.
 
+mod appearance;
+
 use std::collections::{BTreeMap, BTreeSet};
 use std::path::{Path, PathBuf};
 
@@ -15,7 +17,7 @@ use iced::widget::{Column, Row, button, column, container, row, space};
 use iced::{Alignment, Element, Length, Padding};
 
 use crate::keymap::{ACTIONS, Action, Keymap};
-use crate::theme::{self, Tokens, style};
+use crate::theme::{Tokens, style};
 use crate::widgets::{self, colored, dim, mono};
 
 /// Smallest and largest font size offered.
@@ -204,6 +206,8 @@ impl Page {
 pub struct Props<'a> {
     pub page: &'a Page,
     pub settings: &'a Settings,
+    /// Current system appearance, including when a fixed theme is active.
+    pub system_dark: bool,
     /// The git program gf runs (named when it is missing).
     pub git: String,
     pub git_missing: bool,
@@ -250,6 +254,9 @@ pub enum EditorPick {
 pub enum Message {
     Section(Section),
     SetTheme(&'static str),
+    EnterThemeCard(&'static str),
+    LeaveThemeCard(&'static str),
+    PreviewTheme(u64),
     /// Font size one step smaller (`-1`) or larger (`1`).
     FontSize(i8),
     /// Open the log-in dialog with the current repository's host if available.
@@ -326,7 +333,7 @@ pub fn view<'a>(t: &'a Tokens, p: Props<'a>) -> Element<'a, Message> {
 
     let content: Element<'a, Message> = match section {
         Section::Accounts => accounts(t, &p),
-        Section::Appearance => appearance(t, p.settings),
+        Section::Appearance => appearance::view(t, &p.settings.appearance, p.system_dark),
         Section::Tools => tools(t, &p),
         Section::Keys => keys(t, p.page, p.keymap),
         Section::Confirmations => confirmations(t, p.settings),
@@ -752,85 +759,6 @@ fn server_label(account: &Account) -> String {
     } else {
         format!("{}://{}", account.protocol, account.host)
     }
-}
-
-fn appearance<'a>(t: &'a Tokens, settings: &'a Settings) -> Element<'a, Message> {
-    let chosen = settings.appearance.theme.as_str();
-    let themes = Column::with_children(
-        theme::CHOICES
-            .iter()
-            .map(|&name| theme_row(t, name, name == chosen)),
-    )
-    .spacing(2);
-    let size = settings.appearance.font_size;
-    let smaller = (size > *FONT_SIZES.start()).then_some(Message::FontSize(-1));
-    let larger = (size < *FONT_SIZES.end()).then_some(Message::FontSize(1));
-    let font = row![
-        widgets::text_button(t, "−", None, smaller),
-        mono(t, format!("{size} pt")),
-        widgets::text_button(t, "+", None, larger),
-    ]
-    .spacing(8)
-    .align_y(Alignment::Center);
-    column![
-        heading(t, "THEME", Some("←/→ to change"), None),
-        themes,
-        heading(t, "FONT SIZE", None, None),
-        font,
-    ]
-    .spacing(10)
-    .into()
-}
-
-fn theme_row<'a>(t: &'a Tokens, name: &'static str, selected: bool) -> Element<'a, Message> {
-    // A system follower shows both themes it switches between.
-    let follows = theme::follows_system(name);
-    let colors = if follows {
-        let (dark, light) = (theme::resolve(name, true), theme::resolve(name, false));
-        let (dark, light) = (theme::preset(dark), theme::preset(light));
-        [dark.bg, dark.accent(), light.bg, light.accent()]
-    } else {
-        let preview = theme::preset(name);
-        [preview.bg, preview.fg, preview.accent(), preview.added()]
-    };
-    let note = follows.then(|| {
-        dim(
-            t,
-            format!(
-                "{} or {}, as the system is",
-                theme::resolve(name, true),
-                theme::resolve(name, false)
-            ),
-        )
-    });
-    let swatches = colors
-        .into_iter()
-        .fold(Row::new().spacing(2), |swatches, color| {
-            swatches.push(
-                container(space().width(12).height(12))
-                    .style(move |_| container::Style::default().background(color)),
-            )
-        });
-    let content = row![
-        colored(
-            t,
-            if selected { "●" } else { "○" },
-            if selected { t.accent() } else { t.dim }
-        ),
-        mono(t, name),
-    ]
-    .extend(note.map(Element::from))
-    .push(space().width(Length::Fill))
-    .push(swatches)
-    .spacing(8)
-    .align_y(Alignment::Center);
-
-    button(content)
-        .width(Length::Fill)
-        .padding(Padding::from([5, 8]))
-        .style(style::row_button(t, selected))
-        .on_press_maybe((!selected).then_some(Message::SetTheme(name)))
-        .into()
 }
 
 /// `editor  [ Visual Studio Code ▾ ]` with its list dropping down over

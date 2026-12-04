@@ -598,11 +598,13 @@ impl State {
         }
     }
 
-    pub fn restyle(&mut self, t: &Tokens) {
+    pub fn restyle(&mut self, t: &Tokens, previous: &Tokens) {
         let selected = self.selected;
         for s in &mut self.sessions {
             s.term.handle(Command::ChangeTheme(Box::new(palette(t))));
-            s.term.handle(Command::ChangeFont(font(t)));
+            if t.font_size != previous.font_size {
+                s.term.handle(Command::ChangeFont(font(t)));
+            }
             if Some(s.id) != selected {
                 s.term.release_snapshot();
             }

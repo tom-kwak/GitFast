@@ -119,11 +119,15 @@ Requires macOS 11+ (Apple silicon or Intel) or Windows 10+ x64, and Git
 - The **command log** (`⌘J`) shows every git command gf ran, with its
   output, exit status and duration.
 
-Themes (`⌘,`): `dark` (the default), `light`, `dracula`, `modern-dark`,
-and `modern-light`. All themes use monospace text. Dark and Light use warm
-colors. Modern uses neutral backgrounds, indigo accents, and rounded
-controls. Choose `system` or `modern` to follow the OS appearance.
-Existing `gf-*` and `cd-*` theme settings map to `dark` or `light`.
+Settings → Appearance (`⌘,`) shows a miniature repository view for each
+theme. Hover over a card to preview it across the app and click to keep it.
+Modern is the default and follows the OS appearance. Dark and Light
+use fixed colors with indigo accents and rounded controls. Classic System,
+Classic Dark, and Classic Light use warm colors and square controls.
+Dracula is also available. All themes use monospace text.
+
+Use `:theme modern`, `:theme dark`, `:theme light`, `:theme classic-system`,
+`:theme classic-dark`, `:theme classic-light`, or `:theme dracula` to switch.
 
 ## Performance
 

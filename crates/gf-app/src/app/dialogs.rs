@@ -374,6 +374,7 @@ impl App {
     }
 
     pub(super) fn open_dialog(&mut self, dialog: Dialog<Purpose>) -> Task<Message> {
+        self.cancel_theme_preview();
         let focus = dialog.has_fields();
         // A background check can open a dialog while Ctrl+Tab is held.
         // Cancel the switch so releasing Ctrl cannot dismiss the dialog.

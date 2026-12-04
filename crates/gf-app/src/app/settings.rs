@@ -1,6 +1,8 @@
 //! Routes the settings screen and prompt to the app's shared preferences,
 //! and logs in to / out of git servers (ACCOUNTS).
 
+use std::time::Duration;
+
 use gf_config::DEFAULT_CLONE_ROOT;
 use gf_git::ops::credential::{self, Login};
 use gf_hosting::{Account, ProviderKind};
@@ -22,6 +24,14 @@ const WELL_KNOWN: [&str; 2] = ["github.com", "gitlab.com"];
 
 /// Server buttons the log-in dialog shows at most under an empty field.
 const QUICK_SERVERS: usize = 6;
+
+const THEME_PREVIEW_DELAY: Duration = Duration::from_millis(200);
+
+#[derive(Debug, Clone, Copy)]
+pub(super) enum ThemeHover {
+    Pending { key: &'static str, generation: u64 },
+    Previewing(&'static str),
+}
 
 impl App {
     pub(super) fn toggle_settings(&mut self) -> Task<Message> {
@@ -45,6 +55,7 @@ impl App {
                 self.refresh_settings_page(false),
             ])
         } else {
+            self.cancel_theme_preview();
             self.restore_focus()
         }
     }
@@ -58,6 +69,7 @@ impl App {
             settings_view::Props {
                 page: &self.settings_page,
                 settings: &self.settings,
+                system_dark: self.system_dark,
                 git: gf_core::git_program().display().to_string(),
                 git_missing: self.git_missing,
                 offer_helper: crate::platform::CREDENTIAL_HELPER,
@@ -68,6 +80,9 @@ impl App {
     }
 
     pub(super) fn show_settings_section(&mut self, section: Section) -> Task<Message> {
+        if section != self.settings_page.section {
+            self.cancel_theme_preview();
+        }
         self.settings_page.section = section;
         Task::none()
     }
@@ -291,6 +306,33 @@ impl App {
                 self.set_theme(name);
                 Task::none()
             }
+            M::EnterThemeCard(key)
+                if self.settings_page.section == Section::Appearance && self.window_focused =>
+            {
+                self.hover_theme_card(key)
+            }
+            M::LeaveThemeCard(key) => {
+                if self.theme_hover.is_some_and(|hover| match hover {
+                    ThemeHover::Pending { key: hovered, .. } | ThemeHover::Previewing(hovered) => {
+                        hovered == key
+                    }
+                }) {
+                    self.cancel_theme_preview();
+                }
+                Task::none()
+            }
+            M::PreviewTheme(request)
+                if self.settings_page.section == Section::Appearance && self.window_focused =>
+            {
+                if let Some(ThemeHover::Pending { key, generation }) = self.theme_hover
+                    && request == generation
+                {
+                    self.theme_hover = Some(ThemeHover::Previewing(key));
+                    self.retheme();
+                }
+                Task::none()
+            }
+            M::EnterThemeCard(_) | M::PreviewTheme(_) => Task::none(),
             M::FontSize(step) => {
                 self.step_font_size(step);
                 Task::none()
@@ -1212,43 +1254,70 @@ impl App {
         let choices = theme::CHOICES;
         let current = choices
             .iter()
-            .position(|name| *name == self.settings.appearance.theme);
+            .position(|choice| choice.key == self.settings.appearance.theme);
         let step = if backwards { choices.len() - 1 } else { 1 };
         let next = current.map_or(0, |index| (index + step) % choices.len());
-        self.set_theme(choices[next]);
+        self.set_theme(choices[next].key);
+    }
+
+    fn hover_theme_card(&mut self, key: &'static str) -> Task<Message> {
+        self.cancel_theme_preview();
+        if key == self.settings.appearance.theme {
+            return Task::none();
+        }
+        self.theme_hover_generation += 1;
+        let generation = self.theme_hover_generation;
+        self.theme_hover = Some(ThemeHover::Pending { key, generation });
+        Task::perform(tokio::time::sleep(THEME_PREVIEW_DELAY), move |()| {
+            Message::Settings(settings_view::Message::PreviewTheme(generation))
+        })
+    }
+
+    pub(super) fn cancel_theme_preview(&mut self) {
+        if let Some(ThemeHover::Previewing(_)) = self.theme_hover.take() {
+            self.retheme();
+        }
     }
 
     pub(super) fn set_theme(&mut self, name: &str) {
+        self.theme_hover = None;
         self.settings.appearance.theme = name.to_owned();
         self.retheme();
+        let label = theme::label(name);
         let note = if theme::follows_system(name) {
-            format!("theme: {name} ({} now)", self.tokens.name)
+            format!("theme: {label} ({} now)", theme::label(self.tokens.name))
         } else {
-            format!("theme: {name}")
+            format!("theme: {label}")
         };
         self.flash(NoteKind::Info, note);
         self.save_settings();
     }
 
-    /// The system went light or dark: the `system` theme follows it.
+    /// Redraws a system-following theme when the OS changes appearance.
     pub(super) fn system_theme(&mut self, mode: iced::theme::Mode) {
         let dark = mode != iced::theme::Mode::Light;
         if dark != self.system_dark {
             self.system_dark = dark;
-            if theme::follows_system(&self.settings.appearance.theme) {
-                self.retheme();
-            }
+            self.retheme();
         }
     }
 
-    /// Draws with the theme and font size the settings hold.
+    /// Draws the preview while hovering, or the chosen theme otherwise.
     fn retheme(&mut self) {
         let appearance = &self.settings.appearance;
-        self.tokens = theme::preset(theme::resolve(&appearance.theme, self.system_dark))
+        let key = match self.theme_hover {
+            Some(ThemeHover::Previewing(key)) => key,
+            _ => &appearance.theme,
+        };
+        let tokens = theme::preset(theme::resolve(key, self.system_dark))
             .with_font_size(appearance.font_size);
-        for tab in &mut self.tabs {
-            tab.terminal.restyle(&self.tokens);
+        if tokens == self.tokens {
+            return;
         }
+        for tab in &mut self.tabs {
+            tab.terminal.restyle(&tokens, &self.tokens);
+        }
+        self.tokens = tokens;
     }
 }
 

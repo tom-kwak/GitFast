@@ -474,6 +474,8 @@ pub struct App {
     /// The system is in dark mode (what the `system` theme follows);
     /// dark until it says otherwise.
     system_dark: bool,
+    theme_hover: Option<settings::ThemeHover>,
+    theme_hover_generation: u64,
     /// While ⌘ is held, characters a text field inserts are shortcut keys,
     /// not typing (see `Message::Prompt`).
     /// Currently held modifiers.
@@ -558,6 +560,8 @@ impl App {
             drop_hover: false,
             git_missing: false,
             system_dark: true,
+            theme_hover: None,
+            theme_hover_generation: 0,
             drag: None,
             modifiers: keyboard::Modifiers::empty(),
             window_focused: true,
@@ -852,6 +856,7 @@ impl App {
                 self.window_focused = focused;
                 if !focused {
                     self.cancel_drag();
+                    self.cancel_theme_preview();
                 }
                 let task = self.update(Message::Modifiers(keyboard::Modifiers::empty()));
                 // Catch up with what the other trees did meanwhile.
@@ -1178,6 +1183,7 @@ impl App {
             Message::DragReleased => self.drag_released(),
             Message::DragCancelled => {
                 self.cancel_drag();
+                self.cancel_theme_preview();
                 Task::none()
             }
             Message::Dropped(dropped) => self.on_dropped(dropped),

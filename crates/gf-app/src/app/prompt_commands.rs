@@ -118,7 +118,14 @@ impl App {
                         Some(theme) => self.set_theme(theme),
                         None => self.flash(
                             NoteKind::Error,
-                            format!("unknown theme {n} — try: {}", theme::CHOICES.join(", ")),
+                            format!(
+                                "unknown theme {n} — try: {}",
+                                theme::CHOICES
+                                    .iter()
+                                    .map(|choice| choice.command)
+                                    .collect::<Vec<_>>()
+                                    .join(", ")
+                            ),
                         ),
                     },
                     None => self.cycle_theme(false),
