@@ -19,6 +19,7 @@ gf-hosting.workspace = true
 gf-hosting-github.workspace = true
 gf-hosting-gitlab.workspace = true
 gf-watch.workspace = true
+gf-agent.workspace = true
 anyhow.workspace = true
 tracing.workspace = true
 tracing-subscriber.workspace = true

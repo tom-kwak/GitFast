@@ -41,6 +41,9 @@ pub fn index_after_move(i: usize, from: usize, to: usize) -> usize {
 /// The tooltip of tab `i`: where it is, its branch and its keys.
 fn hint(tab: &RepoTab, i: usize) -> String {
     let mut hint = format::tilde(tab.repo.cwd());
+    if tab.terminal.asking() {
+        hint = format!("an agent in its terminal asks to run a tool · {hint}");
+    }
     if let Some(b) = tab.head_label() {
         hint = format!("{hint} ⎇ {b}");
     }
@@ -108,7 +111,12 @@ pub fn view<'a>(
             String::new()
         };
         let name = title(tab, compact && !is_active);
-        let label = button(widgets::mono(t, format!("{shortcut}{name}")))
+        // An agent in one of its shells waits for the user to allow a tool.
+        let asking = tab
+            .terminal
+            .asking()
+            .then(|| widgets::colored(t, "?", t.warning()));
+        let label = button(row![asking, widgets::mono(t, format!("{shortcut}{name}"))].spacing(4))
             .padding(Padding::from([2, 8]))
             .style(style::tab(t, is_active))
             .on_press(Message::Select(i));

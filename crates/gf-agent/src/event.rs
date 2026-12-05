@@ -1,0 +1,346 @@
+//! A hook's JSON, read into what gf shows: [`AgentEvent`].
+//!
+//! Reading is lenient: unknown events give `None`, missing fields are left
+//! out, and nothing here fails on an agent version that adds fields.
+
+use std::path::{Path, PathBuf};
+
+use serde_json::Value;
+
+use crate::provider::Provider;
+
+/// Longest tool summary, in characters.
+const SUMMARY_CHARS: usize = 80;
+/// Longest message kept from an agent, in characters.
+const MESSAGE_CHARS: usize = 600;
+
+/// One thing an agent did, from one hook call.
+#[derive(Debug, Clone, PartialEq, Eq)]
+pub struct AgentEvent {
+    /// The agent's session (`session_id`).
+    pub session: String,
+    /// The subagent it happened in, when not in the main agent.
+    pub subagent: Option<SubagentRef>,
+    pub cwd: Option<PathBuf>,
+    pub kind: EventKind,
+}
+
+/// Which subagent (`agent_id`, `agent_type`).
+#[derive(Debug, Clone, PartialEq, Eq)]
+pub struct SubagentRef {
+    pub id: String,
+    /// What kind it is (`general-purpose`, `explorer` …), when told.
+    pub kind: Option<String>,
+}
+
+#[derive(Debug, Clone, PartialEq, Eq)]
+pub enum EventKind {
+    SessionStarted,
+    PromptSubmitted,
+    ToolStarted(Tool),
+    ToolFinished(Tool),
+    /// It waits for the user to allow a tool (the tool, when told).
+    PermissionAsked(Option<Tool>),
+    SubagentStarted,
+    SubagentStopped {
+        message: Option<String>,
+    },
+    /// The turn ended; the agent waits for the next prompt.
+    TurnEnded {
+        message: Option<String>,
+    },
+    SessionEnded,
+}
+
+impl EventKind {
+    /// Its name for logs, without what the agent wrote.
+    pub fn name(&self) -> &'static str {
+        match self {
+            Self::SessionStarted => "session started",
+            Self::PromptSubmitted => "prompt",
+            Self::ToolStarted(_) => "tool started",
+            Self::ToolFinished(_) => "tool finished",
+            Self::PermissionAsked(_) => "permission asked",
+            Self::SubagentStarted => "subagent started",
+            Self::SubagentStopped { .. } => "subagent stopped",
+            Self::TurnEnded { .. } => "turn ended",
+            Self::SessionEnded => "session ended",
+        }
+    }
+}
+
+/// A tool call, as one line.
+#[derive(Debug, Clone, PartialEq, Eq)]
+pub struct Tool {
+    /// Its name (`Edit`, `Bash`).
+    pub name: String,
+    /// Its name and what it acts on: `Edit src/x.rs`, `Bash cargo test`.
+    pub summary: String,
+    /// Files it writes, when its input says (absolute when `cwd` is known).
+    pub files: Vec<PathBuf>,
+    /// It starts a subagent.
+    pub spawns: bool,
+}
+
+/// Reads one hook input. `None` for events gf does not use or JSON that is
+/// not a hook input.
+pub fn parse(provider: &Provider, payload: &[u8]) -> Option<AgentEvent> {
+    let raw: Value = serde_json::from_slice(payload).ok()?;
+    let name = raw.get("hook_event_name")?.as_str()?;
+    let session = raw.get("session_id")?.as_str()?.to_owned();
+    let cwd = text(&raw, "cwd").map(PathBuf::from);
+    let subagent = text(&raw, "agent_id").map(|id| SubagentRef {
+        id: id.to_owned(),
+        kind: text(&raw, "agent_type").map(str::to_owned),
+    });
+    let ev = &provider.events;
+    let is = |names: &[&str]| names.contains(&name);
+    let tool = || tool(provider, &raw, cwd.as_deref());
+    let message = || text(&raw, "last_assistant_message").map(|m| clip(m, MESSAGE_CHARS));
+    let kind = if is(ev.session_start) {
+        EventKind::SessionStarted
+    } else if is(ev.prompt) {
+        EventKind::PromptSubmitted
+    } else if is(ev.tool_start) {
+        EventKind::ToolStarted(tool()?)
+    } else if is(ev.tool_end) {
+        EventKind::ToolFinished(tool()?)
+    } else if is(ev.permission) {
+        EventKind::PermissionAsked(tool())
+    } else if is(ev.notification) {
+        // Only permission prompts; other notices (idle, auth) say nothing
+        // the other events do not.
+        let asks = text(&raw, "notification_type")
+            .is_some_and(|t| t.to_ascii_lowercase().contains("permission"));
+        if !asks {
+            return None;
+        }
+        EventKind::PermissionAsked(tool())
+    } else if is(ev.subagent_start) {
+        EventKind::SubagentStarted
+    } else if is(ev.subagent_stop) {
+        EventKind::SubagentStopped { message: message() }
+    } else if is(ev.turn_end) {
+        EventKind::TurnEnded { message: message() }
+    } else if is(ev.session_end) {
+        EventKind::SessionEnded
+    } else {
+        return None;
+    };
+    // A subagent's own start and stop events carry its id; so do the tool
+    // calls made inside it.
+    Some(AgentEvent {
+        session,
+        subagent,
+        cwd,
+        kind,
+    })
+}
+
+fn text<'a>(raw: &'a Value, key: &str) -> Option<&'a str> {
+    raw.get(key)?.as_str().filter(|s| !s.is_empty())
+}
+
+fn tool(provider: &Provider, raw: &Value, cwd: Option<&Path>) -> Option<Tool> {
+    let name = text(raw, "tool_name")?;
+    let input = raw.get("tool_input").unwrap_or(&Value::Null);
+    let tools = &provider.tools;
+    let mut files = Vec::new();
+    if tools.writes.contains(&name)
+        && let Some(path) = path_in(input)
+    {
+        files.push(absolute(path, cwd));
+    }
+    if tools.patches.contains(&name) {
+        files.extend(patch_files(input).map(|p| absolute(p, cwd)));
+    }
+    let spawns = tools.spawns.contains(&name);
+    let subject = if spawns {
+        ["description", "task_name", "name"]
+            .iter()
+            .find_map(|k| text(input, k))
+            .map(str::to_owned)
+    } else {
+        subject(input, cwd)
+    };
+    let summary = match subject {
+        Some(s) => clip(&format!("{name} {}", first_line(&s)), SUMMARY_CHARS),
+        None => name.to_owned(),
+    };
+    Some(Tool {
+        name: name.to_owned(),
+        summary,
+        files,
+        spawns,
+    })
+}
+
+/// What a tool acts on: a file (relative to `cwd` when inside it), a
+/// command, a search, a link.
+fn subject(input: &Value, cwd: Option<&Path>) -> Option<String> {
+    if let Some(path) = path_in(input) {
+        let path = Path::new(path);
+        let shown = cwd.and_then(|c| path.strip_prefix(c).ok()).unwrap_or(path);
+        return Some(shown.to_string_lossy().replace('\\', "/"));
+    }
+    if let Some(command) = input.get("command") {
+        return match command {
+            Value::String(s) => Some(s.clone()),
+            // `["bash", "-lc", "cargo test"]`: the last word is the script.
+            Value::Array(words) => words.last().and_then(Value::as_str).map(str::to_owned),
+            _ => None,
+        };
+    }
+    ["pattern", "query", "url", "description"]
+        .iter()
+        .find_map(|k| text(input, k))
+        .map(str::to_owned)
+}
+
+fn path_in(input: &Value) -> Option<&str> {
+    ["file_path", "notebook_path", "absolute_path", "path"]
+        .iter()
+        .find_map(|k| text(input, k))
+}
+
+/// Files named by an `apply_patch` input (`*** Add File: x` …).
+fn patch_files(input: &Value) -> impl Iterator<Item = &str> {
+    let patch = match input {
+        Value::String(s) => Some(s.as_str()),
+        _ => ["input", "patch", "command"]
+            .iter()
+            .find_map(|k| text(input, k)),
+    };
+    patch.into_iter().flat_map(|p| {
+        p.lines().filter_map(|line| {
+            ["*** Add File: ", "*** Update File: ", "*** Delete File: "]
+                .iter()
+                .find_map(|head| line.strip_prefix(head))
+                .map(str::trim)
+        })
+    })
+}
+
+fn absolute(path: &str, cwd: Option<&Path>) -> PathBuf {
+    match cwd {
+        Some(cwd) => cwd.join(path),
+        None => PathBuf::from(path),
+    }
+}
+
+fn first_line(s: &str) -> &str {
+    s.trim().lines().next().unwrap_or_default()
+}
+
+/// At most `max` characters, ending in `…` when cut.
+pub(crate) fn clip(s: &str, max: usize) -> String {
+    match s.char_indices().nth(max.saturating_sub(1)) {
+        Some((end, _)) if s[end..].chars().nth(1).is_some() => format!("{}…", &s[..end]),
+        _ => s.to_owned(),
+    }
+}
+
+#[cfg(test)]
+mod tests {
+    use super::*;
+    use crate::provider::{CLAUDE, CODEX, GEMINI};
+    use serde_json::json;
+
+    fn event(provider: &Provider, raw: Value) -> Option<AgentEvent> {
+        parse(provider, raw.to_string().as_bytes())
+    }
+
+    fn base(name: &str) -> Value {
+        json!({"session_id": "s", "cwd": "/work/repo", "hook_event_name": name})
+    }
+
+    fn with(mut raw: Value, extra: Value) -> Value {
+        for (k, v) in extra.as_object().expect("object") {
+            raw[k] = v.clone();
+        }
+        raw
+    }
+
+    #[test]
+    fn a_write_names_its_file_and_its_summary_is_relative() {
+        let raw = with(
+            base("PreToolUse"),
+            json!({"tool_name": "Write", "tool_input": {"file_path": "/work/repo/src/a.rs", "content": "x"}}),
+        );
+        let Some(EventKind::ToolStarted(tool)) = event(&CLAUDE, raw).map(|e| e.kind) else {
+            panic!("tool start");
+        };
+        assert_eq!(tool.summary, "Write src/a.rs");
+        assert_eq!(tool.files, [PathBuf::from("/work/repo/src/a.rs")]);
+        assert!(!tool.spawns);
+    }
+
+    #[test]
+    fn a_shell_command_shows_its_first_line_and_names_no_file() {
+        let raw = with(
+            base("PreToolUse"),
+            json!({"tool_name": "Bash", "tool_input": {"command": "cargo test\n--all"}}),
+        );
+        let Some(EventKind::ToolStarted(tool)) = event(&CODEX, raw).map(|e| e.kind) else {
+            panic!("tool start");
+        };
+        assert_eq!(tool.summary, "Bash cargo test");
+        assert!(tool.files.is_empty());
+    }
+
+    #[test]
+    fn a_patch_names_every_file_it_touches() {
+        let patch =
+            "*** Begin Patch\n*** Update File: a.rs\n@@\n*** Add File: b/c.rs\n+x\n*** End Patch";
+        let raw = with(
+            base("PostToolUse"),
+            json!({"tool_name": "apply_patch", "tool_input": {"input": patch}}),
+        );
+        let Some(EventKind::ToolFinished(tool)) = event(&CODEX, raw).map(|e| e.kind) else {
+            panic!("tool end");
+        };
+        assert_eq!(
+            tool.files,
+            [
+                PathBuf::from("/work/repo/a.rs"),
+                PathBuf::from("/work/repo/b/c.rs")
+            ]
+        );
+    }
+
+    #[test]
+    fn only_permission_notices_count() {
+        let asks = with(
+            base("Notification"),
+            json!({"notification_type": "permission_prompt", "message": "Claude needs your permission"}),
+        );
+        assert_eq!(
+            event(&CLAUDE, asks).map(|e| e.kind),
+            Some(EventKind::PermissionAsked(None))
+        );
+        let idle = with(
+            base("Notification"),
+            json!({"notification_type": "idle_prompt"}),
+        );
+        assert_eq!(event(&CLAUDE, idle), None);
+        let gemini = with(
+            base("Notification"),
+            json!({"notification_type": "ToolPermission"}),
+        );
+        assert!(event(&GEMINI, gemini).is_some());
+    }
+
+    #[test]
+    fn unknown_events_and_garbage_are_skipped() {
+        assert_eq!(event(&CLAUDE, base("PreCompact")), None);
+        assert_eq!(parse(&CLAUDE, b"not json"), None);
+        assert_eq!(event(&CLAUDE, json!({"hook_event_name": "Stop"})), None);
+    }
+
+    #[test]
+    fn long_text_is_clipped_on_a_character() {
+        assert_eq!(clip("한글입니다", 3), "한글…");
+        assert_eq!(clip("abc", 3), "abc");
+        assert_eq!(clip("abcd", 3), "ab…");
+    }
+}

@@ -1,0 +1,299 @@
+//! What one agent in one shell is doing, built from its events.
+
+use std::time::Instant;
+
+use crate::event::{AgentEvent, EventKind, Tool};
+use crate::provider::Provider;
+
+/// Subagents kept per session; the oldest finished ones go first.
+const MAX_SUBAGENTS: usize = 32;
+
+/// What the agent is doing.
+#[derive(Debug, Clone, PartialEq, Eq)]
+pub enum Activity {
+    /// Working on a prompt.
+    Working,
+    /// Waiting for the user to allow a tool (what it wants to run).
+    Asking(String),
+    /// Done with its turn; waiting for a prompt.
+    Waiting,
+    /// The session ended.
+    Ended,
+}
+
+#[derive(Debug, Clone)]
+pub struct Subagent {
+    pub id: String,
+    pub kind: Option<String>,
+    pub running: bool,
+    /// The tool it runs now.
+    pub tool: Option<String>,
+    /// What it answered when it stopped.
+    pub message: Option<String>,
+}
+
+/// One agent session.
+#[derive(Debug, Clone)]
+pub struct Session {
+    pub provider: &'static Provider,
+    pub id: String,
+    pub activity: Activity,
+    /// The main agent's running tool.
+    pub tool: Option<String>,
+    /// What it said at the end of its last turn.
+    pub message: Option<String>,
+    pub subagents: Vec<Subagent>,
+    /// When the activity last changed.
+    pub since: Instant,
+    /// The folder it works in, from its last event that said.
+    pub cwd: Option<std::path::PathBuf>,
+}
+
+impl Session {
+    /// A session from its first event seen (it may have started before gf
+    /// listened, so any event starts one).
+    pub fn new(provider: &'static Provider, event: &AgentEvent, now: Instant) -> Self {
+        let mut session = Self {
+            provider,
+            id: event.session.clone(),
+            activity: Activity::Waiting,
+            tool: None,
+            message: None,
+            subagents: Vec::new(),
+            since: now,
+            cwd: None,
+        };
+        session.apply(event, now);
+        session
+    }
+
+    /// Takes in an event of this session. Returns whether anything shown
+    /// changed.
+    pub fn apply(&mut self, event: &AgentEvent, now: Instant) -> bool {
+        let before = self.activity.clone();
+        if event.subagent.is_none()
+            && let Some(cwd) = &event.cwd
+        {
+            self.cwd = Some(cwd.clone());
+        }
+        let changed = match (&event.kind, &event.subagent) {
+            (EventKind::SessionStarted, _) => {
+                self.subagents.clear();
+                self.tool = None;
+                self.set(Activity::Waiting)
+            }
+            (EventKind::PromptSubmitted, _) => {
+                self.subagents.retain(|s| s.running);
+                self.message = None;
+                self.set(Activity::Working)
+            }
+            (EventKind::ToolStarted(tool), Some(sub)) => {
+                let s = self.subagent(&sub.id, sub.kind.as_deref());
+                s.running = true;
+                s.tool = Some(tool.summary.clone());
+                self.resume()
+            }
+            (EventKind::ToolStarted(tool), None) => {
+                self.tool = Some(tool.summary.clone());
+                self.resume()
+            }
+            (EventKind::ToolFinished(_), Some(sub)) => {
+                self.subagent(&sub.id, sub.kind.as_deref()).tool = None;
+                self.resume()
+            }
+            (EventKind::ToolFinished(_), None) => {
+                self.tool = None;
+                self.resume()
+            }
+            (EventKind::PermissionAsked(tool), _) => {
+                let what = tool
+                    .as_ref()
+                    .map(|t: &Tool| t.summary.clone())
+                    .or_else(|| self.tool.clone())
+                    .unwrap_or_else(|| "a tool".to_owned());
+                self.set(Activity::Asking(what))
+            }
+            (EventKind::SubagentStarted, Some(sub)) => {
+                let s = self.subagent(&sub.id, sub.kind.as_deref());
+                s.running = true;
+                true
+            }
+            (EventKind::SubagentStopped { message }, Some(sub)) => {
+                let s = self.subagent(&sub.id, sub.kind.as_deref());
+                s.running = false;
+                s.tool = None;
+                s.message = message.clone();
+                true
+            }
+            (EventKind::SubagentStarted | EventKind::SubagentStopped { .. }, None) => false,
+            (EventKind::TurnEnded { message }, _) => {
+                self.tool = None;
+                self.message = message.clone();
+                self.set(Activity::Waiting)
+            }
+            (EventKind::SessionEnded, _) => {
+                self.tool = None;
+                for s in &mut self.subagents {
+                    s.running = false;
+                    s.tool = None;
+                }
+                self.set(Activity::Ended)
+            }
+        };
+        if self.activity != before {
+            self.since = now;
+        }
+        changed
+    }
+
+    pub fn running_subagents(&self) -> usize {
+        self.subagents.iter().filter(|s| s.running).count()
+    }
+
+    /// One line: what it does now.
+    pub fn status(&self) -> String {
+        match &self.activity {
+            Activity::Working => self.tool.clone().unwrap_or_else(|| "working".to_owned()),
+            Activity::Asking(what) => format!("asks to run {what}"),
+            Activity::Waiting => "waiting for a prompt".to_owned(),
+            Activity::Ended => "ended".to_owned(),
+        }
+    }
+
+    fn set(&mut self, activity: Activity) -> bool {
+        let changed = self.activity != activity;
+        self.activity = activity;
+        changed
+    }
+
+    /// A tool ran, so a permission prompt was answered.
+    fn resume(&mut self) -> bool {
+        if matches!(self.activity, Activity::Asking(_) | Activity::Waiting) {
+            self.set(Activity::Working);
+        }
+        true
+    }
+
+    fn subagent(&mut self, id: &str, kind: Option<&str>) -> &mut Subagent {
+        let i = match self.subagents.iter().position(|s| s.id == id) {
+            Some(i) => i,
+            None => {
+                if self.subagents.len() >= MAX_SUBAGENTS
+                    && let Some(old) = self.subagents.iter().position(|s| !s.running)
+                {
+                    self.subagents.remove(old);
+                }
+                self.subagents.push(Subagent {
+                    id: id.to_owned(),
+                    kind: None,
+                    running: false,
+                    tool: None,
+                    message: None,
+                });
+                self.subagents.len() - 1
+            }
+        };
+        let s = &mut self.subagents[i];
+        if s.kind.is_none() {
+            s.kind = kind.map(str::to_owned);
+        }
+        s
+    }
+}
+
+#[cfg(test)]
+mod tests {
+    use super::*;
+    use crate::event::{SubagentRef, Tool};
+    use crate::provider::CLAUDE;
+
+    fn ev(kind: EventKind, sub: Option<&str>) -> AgentEvent {
+        AgentEvent {
+            session: "s".into(),
+            subagent: sub.map(|id| SubagentRef {
+                id: id.into(),
+                kind: Some("explorer".into()),
+            }),
+            cwd: None,
+            kind,
+        }
+    }
+
+    fn tool(summary: &str) -> Tool {
+        Tool {
+            name: summary.split(' ').next().unwrap_or_default().into(),
+            summary: summary.into(),
+            files: Vec::new(),
+            spawns: false,
+        }
+    }
+
+    #[test]
+    fn a_permission_prompt_lasts_until_the_tool_runs() {
+        let now = Instant::now();
+        let mut s = Session::new(&CLAUDE, &ev(EventKind::PromptSubmitted, None), now);
+        s.apply(&ev(EventKind::ToolStarted(tool("Bash rm x")), None), now);
+        s.apply(&ev(EventKind::PermissionAsked(None), None), now);
+        assert_eq!(s.activity, Activity::Asking("Bash rm x".into()));
+        assert_eq!(s.status(), "asks to run Bash rm x");
+        s.apply(&ev(EventKind::ToolFinished(tool("Bash rm x")), None), now);
+        assert_eq!(s.activity, Activity::Working);
+    }
+
+    #[test]
+    fn subagents_are_tracked_apart_from_the_main_agent() {
+        let now = Instant::now();
+        let mut s = Session::new(&CLAUDE, &ev(EventKind::PromptSubmitted, None), now);
+        s.apply(&ev(EventKind::SubagentStarted, Some("a1")), now);
+        s.apply(&ev(EventKind::ToolStarted(tool("Read x")), Some("a1")), now);
+        assert_eq!(s.running_subagents(), 1);
+        assert_eq!(s.subagents[0].tool.as_deref(), Some("Read x"));
+        assert_eq!(s.tool, None);
+        s.apply(
+            &ev(
+                EventKind::SubagentStopped {
+                    message: Some("hello".into()),
+                },
+                Some("a1"),
+            ),
+            now,
+        );
+        assert_eq!(s.running_subagents(), 0);
+        assert_eq!(s.subagents[0].message.as_deref(), Some("hello"));
+        assert_eq!(s.subagents[0].kind.as_deref(), Some("explorer"));
+    }
+
+    #[test]
+    fn a_new_prompt_forgets_finished_subagents_but_keeps_running_ones() {
+        let now = Instant::now();
+        let mut s = Session::new(&CLAUDE, &ev(EventKind::PromptSubmitted, None), now);
+        s.apply(&ev(EventKind::SubagentStarted, Some("done")), now);
+        s.apply(
+            &ev(EventKind::SubagentStopped { message: None }, Some("done")),
+            now,
+        );
+        s.apply(&ev(EventKind::SubagentStarted, Some("bg")), now);
+        s.apply(&ev(EventKind::TurnEnded { message: None }, None), now);
+        assert_eq!(s.activity, Activity::Waiting);
+        s.apply(&ev(EventKind::PromptSubmitted, None), now);
+        let ids: Vec<_> = s.subagents.iter().map(|x| x.id.as_str()).collect();
+        assert_eq!(ids, ["bg"]);
+    }
+
+    #[test]
+    fn subagents_are_capped_dropping_finished_ones_first() {
+        let now = Instant::now();
+        let mut s = Session::new(&CLAUDE, &ev(EventKind::PromptSubmitted, None), now);
+        s.apply(&ev(EventKind::SubagentStarted, Some("keep")), now);
+        for i in 0..MAX_SUBAGENTS + 5 {
+            let id = format!("a{i}");
+            s.apply(&ev(EventKind::SubagentStarted, Some(&id)), now);
+            s.apply(
+                &ev(EventKind::SubagentStopped { message: None }, Some(&id)),
+                now,
+            );
+        }
+        assert_eq!(s.subagents.len(), MAX_SUBAGENTS);
+        assert!(s.subagents.iter().any(|x| x.id == "keep" && x.running));
+    }
+}

@@ -17,6 +17,7 @@
 //! outputs, `dialogs` owns confirmation/input dialogs.
 
 mod advanced;
+mod agents;
 mod branch_delete;
 mod checkout;
 mod clone;
@@ -173,6 +174,8 @@ pub enum Message {
     Prompt(prompt::Message),
     Log(command_log::Message),
     Terminal(iced_term::Event),
+    /// An AI agent's hook event, from a shell's agent.
+    Agent(gf_agent::transport::Envelope),
     /// Clicks on the terminal cards.
     Terminals(terminal::Message),
     PaintTerminal,
@@ -227,6 +230,10 @@ pub enum Message {
     LoggedOut(gf_hosting::Account, Result<(), String>),
     /// Something the settings screen reads in the background.
     SettingsProbed(settings::Probed),
+    /// TOOLS → AGENTS read again (off the UI thread).
+    AgentHooks(Vec<settings_view::AgentRow>),
+    /// gf's hook was put into (`true`) or taken out of an agent's settings.
+    AgentHookApplied(&'static str, bool, Result<(), String>),
     /// Show the open-repository window (⌘O, `+ open`).
     OpenPicker,
     /// Missing recent folders found by the latest welcome screen check.
@@ -504,6 +511,11 @@ pub struct App {
     menu_by_key: bool,
     /// Editors found installed; `None` until the first look ends.
     editors: Option<Vec<crate::platform::editors::Found>>,
+    /// Where agents' hook events reach this gf (docs/AI_INTEGRATION.md).
+    agent_socket: PathBuf,
+    /// Whose agent settings TOOLS → AGENTS reads and changes (tests use a
+    /// folder of their own).
+    agent_home: agents::Home,
 }
 
 impl App {
@@ -577,6 +589,11 @@ impl App {
             terminal_focused: false,
             menu_by_key: false,
             editors: None,
+            agent_socket: gf_agent::transport::endpoint(
+                &crate::platform::agent_socket_dir(),
+                std::process::id(),
+            ),
+            agent_home: agents::Home::user(),
         };
         let git_check = Task::perform(
             async {
@@ -690,6 +707,7 @@ impl App {
     pub fn update(&mut self, message: Message) -> Task<Message> {
         let task = self.handle(message);
         // Any message may have brought a tab to the front or queued a read.
+        self.settle_agents();
         let task = Task::batch([task, self.sync_history_search(), self.load_due()]);
         self.busy_since = if self.busy() {
             self.busy_since.or_else(|| Some(Instant::now()))
@@ -739,6 +757,13 @@ impl App {
             Message::LoggedIn(done) => self.logged_in(*done),
             Message::LoggedOut(account, result) => self.logged_out(account, result),
             Message::SettingsProbed(probed) => self.settings_probed(probed),
+            Message::AgentHooks(rows) => {
+                self.settings_page.agents = rows;
+                Task::none()
+            }
+            Message::AgentHookApplied(key, install, result) => {
+                self.agent_hook_applied(key, install, result)
+            }
             Message::CodeDialog(m) => self.on_code_view(m),
             Message::EditorsFound(found) => self.editors_found(found),
             Message::EditorOpened(label, result) => self.editor_opened(label, result),
@@ -778,6 +803,7 @@ impl App {
                 Task::none()
             }
             Message::Terminals(m) => self.on_terminal_card(m),
+            Message::Agent(envelope) => self.on_agent_event(&envelope),
             Message::TerminalJobs => {
                 let now = std::time::Instant::now();
                 for tab in &mut self.tabs {
@@ -886,6 +912,9 @@ impl App {
                         | worktrees::Message::RightClick(_)
                 ) {
                     self.focus_pane(Pane::Sidebar);
+                }
+                if let worktrees::Message::Click(path) | worktrees::Message::Select(path) = &m {
+                    self.tree_seen(path);
                 }
                 let Some(tab) = self.active_tab_mut() else {
                     return Task::none();
@@ -1743,6 +1772,7 @@ impl App {
                     .filter_map(|e| async move { e.ok() })
                     .map(Message::Core)
             }),
+            Subscription::run_with(agents::Socket(self.agent_socket.clone()), agents::events),
             event::listen_with(events::global_event),
             iced::system::theme_changes().map(Message::SystemTheme),
         ];

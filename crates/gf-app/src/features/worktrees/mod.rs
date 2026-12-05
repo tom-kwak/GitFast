@@ -72,7 +72,10 @@ use crate::theme::{Tokens, style};
 use crate::widgets::virtual_list::{SCROLLBAR, ScrollPos, columns, virtual_list};
 use crate::widgets::{self, colored, format};
 
+mod agents;
 mod overlap;
+
+pub use agents::{AgentCard, AgentState};
 pub use overlap::Overlap;
 
 /// Scrollable id of the card list.
@@ -104,6 +107,11 @@ fn line_heights(t: &Tokens) -> (f32, f32) {
 pub fn row_height(t: &Tokens) -> f32 {
     let (big, small) = line_heights(t);
     big + 3.0 * small + 2.0 * PAD_Y + 2.0 + GAP
+}
+
+/// A card with the line of an AI agent below (see [`State::row_height`]).
+fn row_height_with_agents(t: &Tokens) -> f32 {
+    row_height(t) + line_heights(t).1
 }
 
 /// Width of the column in front of the name: the `└─` tying the card to
@@ -253,6 +261,10 @@ pub struct State {
     /// Trees being removed (see [`State::start_removing`]); kept apart from
     /// the cards so a refresh during the removal keeps them marked.
     removing: Vec<PathBuf>,
+    /// AI agents in gf's shells, and the one each card shows (worked out
+    /// when either changes, not while drawing).
+    agents: Vec<AgentCard>,
+    on_cards: std::collections::HashMap<PathBuf, agents::OnCard>,
 }
 
 /// Statuses read in the background, for [`Message::Loaded`].
@@ -309,6 +321,8 @@ pub enum Action {
     SetBase,
     /// Bring in the commits its base has and it lacks.
     Update,
+    /// Go to the shell of the AI agent working in it.
+    Agent,
 }
 
 /// Requests to the app. Removing and locking are confirmed there.
@@ -325,6 +339,8 @@ pub enum Output {
     },
     Editor(PathBuf),
     Terminal(PathBuf),
+    /// Show this shell: the AI agent working in the tree runs there.
+    Agent(u64),
     Reveal(PathBuf),
     Copy(PathBuf),
     Lock(PathBuf, bool),
@@ -432,6 +448,7 @@ impl State {
                 .then_with(|| a.tree.path.cmp(&b.tree.path))
         });
         self.mark_tabs();
+        self.on_cards = agents::assign(&self.cards, &self.agents);
         if self
             .selected
             .as_ref()
@@ -620,6 +637,47 @@ impl State {
             }
         }
         self.mark_tabs();
+        // Resolved folders may now hold agents.
+        self.on_cards = agents::assign(&self.cards, &self.agents);
+    }
+
+    /// Height of every card: one line more while an AI agent works in any
+    /// of the trees, so the list keeps one height for all.
+    fn row_height(&self, t: &Tokens) -> f32 {
+        if self.on_cards.is_empty() {
+            row_height(t)
+        } else {
+            row_height_with_agents(t)
+        }
+    }
+
+    /// Takes the AI agents in gf's shells. Returns whether a card changed.
+    pub fn set_agents(&mut self, agents: Vec<AgentCard>) -> bool {
+        if agents == self.agents {
+            return false;
+        }
+        self.agents = agents;
+        self.on_cards = agents::assign(&self.cards, &self.agents);
+        true
+    }
+
+    /// The agent the card of the tree at `path` shows (for the UI tests).
+    #[cfg(test)]
+    pub fn agent_on(&self, path: &Path) -> Option<&AgentCard> {
+        self.on_cards.get(path).map(|on| &on.agent)
+    }
+
+    /// The shells of the agents working in the tree at `path`.
+    pub fn agent_shells(&self, path: &Path) -> Vec<u64> {
+        let Some(card) = self.cards.iter().find(|c| c.tree.path == path) else {
+            return Vec::new();
+        };
+        let one = std::slice::from_ref(card);
+        self.agents
+            .iter()
+            .filter(|a| !agents::assign(one, std::slice::from_ref(*a)).is_empty())
+            .map(|a| a.shell)
+            .collect()
     }
 
     fn index_of(&self, path: &Path) -> Option<usize> {
@@ -668,6 +726,7 @@ impl State {
             }
             Action::Editor if readable => Output::Editor(path),
             Action::Terminal if readable => Output::Terminal(path),
+            Action::Agent => Output::Agent(self.on_cards.get(&path)?.agent.shell),
             Action::Reveal if readable => Output::Reveal(path),
             Action::CopyPath => Output::Copy(path),
             Action::Lock if !card.main && !card.tree.locked => Output::Lock(path, true),
@@ -791,6 +850,12 @@ impl State {
             "the shell in this worktree’s gf tab",
             Action::Terminal,
         );
+        add(
+            'a',
+            "show agent",
+            "the shell of the AI agent working here",
+            Action::Agent,
+        );
         let reveal = format!("reveal in {}", crate::platform::FILE_MANAGER);
         add('r', &reveal, "show the folder", Action::Reveal);
         add('y', "copy path", "the folder's full path", Action::CopyPath);
@@ -841,6 +906,7 @@ impl State {
             Key::Char('c') => return act(Action::Compare),
             Key::Char('e') => return act(Action::Editor),
             Key::Char('t') => return act(Action::Terminal),
+            Key::Char('a') => return act(Action::Agent),
             Key::Char('r') => return act(Action::Reveal),
             Key::Char('d') => return act(Action::Remove),
             Key::Char('y') => return act(Action::CopyPath),
@@ -868,7 +934,7 @@ impl State {
             Key::Left | Key::Right | Key::Tab | Key::Char(_) => return None,
             _ => {}
         }
-        let h = row_height(t);
+        let h = self.row_height(t);
         let current = self.selected.as_deref().and_then(|p| self.index_of(p));
         let i = nav::step(
             current,
@@ -1046,6 +1112,73 @@ impl State {
         };
         let fourth = detail(parts, tip);
 
+        // Line 5, while an AI agent works in any tree of the list: the one
+        // at work in this tree (blank in the others, cards stay as tall).
+        // As agent session lists lay it out: the state's mark at the left
+        // edge, under the tree's mark; what it does; how long, at the right.
+        // The tree on the base has a spare line: the agent's goes there.
+        // The agent's name is a tag, so the line reads as an AI's at a
+        // glance; its subagents are in the tooltip.
+        let agent = self.on_cards.get(&c.tree.path);
+        let fifth = (!self.on_cards.is_empty()).then(|| match agent {
+            Some(on) => {
+                let a = &on.agent;
+                let color = agent_color(t, a.state);
+                // In the column of the tree's own `●` / `◉`, as large.
+                let mark = row![
+                    colored(t, " ", t.dim).wrapping(Wrapping::None),
+                    colored(t, a.state.glyph(), color).wrapping(Wrapping::None),
+                ]
+                .into();
+                let what = vec![(a.text().to_owned(), Part::Agent(a.state))];
+                // Other agents in the tree, then which agent works here and
+                // how long it is in its state, as the tree's own tag above.
+                let others = (on.others > 0).then(|| format!("+{}", on.others));
+                let age = a.age(Instant::now());
+                let right_cols = others.as_deref().map_or(0, |o| columns(o) + 1)
+                    + columns(a.key)
+                    + 2
+                    + columns(&age)
+                    + 1;
+                let mut tip = vec![a.tip.clone()];
+                if on.others > 0 {
+                    tip.push(format!(
+                        "and {} more in this tree",
+                        format::count(on.others as u64, "agent")
+                    ));
+                }
+                tip.push("a goes to its shell".into());
+                let text: Element<'a, Message> = Row::with_children(
+                    fit_parts(what, cols.saturating_sub(right_cols + 1))
+                        .into_iter()
+                        .map(|(s, part)| {
+                            colored(t, s, part_color(t, part))
+                                .size(t.small())
+                                .wrapping(Wrapping::None)
+                                .into()
+                        }),
+                )
+                .into();
+                let right = others
+                    .map(|o| {
+                        colored(t, o, t.dim)
+                            .size(t.small())
+                            .wrapping(Wrapping::None)
+                            .into()
+                    })
+                    .into_iter()
+                    .chain([widgets::status_tag(
+                        t,
+                        a.key.to_uppercase(),
+                        Some(age),
+                        color,
+                    )])
+                    .collect();
+                line(t, small, mark, widgets::tip(t, text, tip.join("\n")), right)
+            }
+            None => space::vertical().height(small).into(),
+        });
+
         // Title: the branch it goes into and how it stands against it.
         let parts = title_parts(c);
         let shown: Element<'a, Message> =
@@ -1075,15 +1208,28 @@ impl State {
 
         // Every card is as tall, for the list: the tree on the base keeps
         // the title's line as space below.
+        // The agent's line takes that space first.
         let lines = if on_base {
-            column![first, second, fourth, space::vertical().height(small)]
+            let spare = || space::vertical().height(small).into();
+            let (agent_line, below): (Element<'a, Message>, Option<Element<'a, Message>>) =
+                match fifth {
+                    Some(line) => (line, Some(spare())),
+                    None => (spare(), None),
+                };
+            column![first, second, fourth, agent_line].push(below)
         } else {
-            column![title, first, second, fourth]
+            column![title, first, second, fourth].push(fifth)
         };
         let body = button(lines)
             .width(Length::Fill)
             .padding(Padding::from([PAD_Y, PAD_X]))
-            .style(style::card_button(t, selected))
+            .style(style::card_button(
+                t,
+                selected,
+                agent
+                    .filter(|on| on.agent.state.marks_card())
+                    .map(|on| agent_border(t, on.agent.state)),
+            ))
             .on_press(Message::Click(c.tree.path.clone()));
         container(mouse_area(body).on_right_press(Message::RightClick(c.tree.path.clone())))
             .padding(Padding {
@@ -1220,6 +1366,8 @@ enum Part {
     Bad,
     /// The last commit's subject: cut with `…` rather than dropped.
     Subject,
+    /// What an AI agent does: cut with `…` like a subject.
+    Agent(AgentState),
 }
 
 fn part_color(t: &Tokens, part: Part) -> iced::Color {
@@ -1228,7 +1376,39 @@ fn part_color(t: &Tokens, part: Part) -> iced::Color {
         Part::Strong => t.fg,
         Part::Warn => t.warning(),
         Part::Bad => t.error(),
+        Part::Agent(state) => agent_text_color(t, state),
     }
+}
+
+/// An agent's color: what needs the user stands out, work in progress is
+/// the accent, an agent at rest is dim.
+fn agent_color(t: &Tokens, state: AgentState) -> iced::Color {
+    match state {
+        AgentState::Asking => t.warning(),
+        AgentState::Done => t.success(),
+        AgentState::Working => t.accent(),
+        AgentState::Waiting => t.dim,
+    }
+}
+
+/// The color of what an agent does: its question and its unread answer
+/// read as text to act on, work and rest stay quiet.
+fn agent_text_color(t: &Tokens, state: AgentState) -> iced::Color {
+    match state {
+        AgentState::Asking => t.warning(),
+        AgentState::Done => t.fg,
+        AgentState::Working | AgentState::Waiting => t.dim,
+    }
+}
+
+/// The border of a card whose agent needs a look: thicker while it asks.
+fn agent_border(t: &Tokens, state: AgentState) -> (iced::Color, f32) {
+    let width = if state == AgentState::Asking {
+        2.0
+    } else {
+        1.0
+    };
+    (agent_color(t, state), width)
 }
 
 const SEP: &str = " · ";
@@ -1403,7 +1583,8 @@ fn fit_parts(mut parts: Vec<(String, Part)>, room: usize) -> Vec<(String, Part)>
             return parts;
         };
         let keep = columns(last).saturating_sub(over);
-        if only || (*part == Part::Subject && keep >= MIN_SUBJECT) {
+        let cuts = matches!(part, Part::Subject | Part::Agent(_));
+        if only || (cuts && keep >= MIN_SUBJECT) {
             *last = format::truncate_columns(last, keep);
             return parts;
         }
@@ -1574,7 +1755,7 @@ impl Feature for State {
             virtual_list(
                 LIST_ID,
                 self.cards.len(),
-                row_height(t),
+                self.row_height(t),
                 0.0,
                 self.scroll,
                 move |i| self.card(t, &self.cards[i], cols, now),
@@ -1640,6 +1821,14 @@ mod tests {
             },
             now,
         );
+    }
+
+    /// Cards for these folders (tests of other modules).
+    pub(super) fn cards(paths: &[&str]) -> Vec<Card> {
+        let mut s = State::default();
+        let trees: Vec<_> = paths.iter().map(|p| tree(p, p)).collect();
+        s.set_worktrees(&trees);
+        s.cards
     }
 
     fn paths(list: &[&str]) -> Vec<PathBuf> {

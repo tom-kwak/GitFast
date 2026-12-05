@@ -18,12 +18,14 @@ DIST=dist
 APP="$DIST/$NAME.app"
 
 ARCH="$(uname -m)"
-cargo build --release --locked -p gf-app
+# gf, and the hook bridge AI agents run (docs/AI_INTEGRATION.md §3.3).
+cargo build --release --locked -p gf-app -p gf-agent
 BIN="target/release/$NAME"
 
 rm -rf "$APP"
 mkdir -p "$APP/Contents/MacOS" "$APP/Contents/Resources"
 cp "$BIN" "$APP/Contents/MacOS/$NAME"
+cp target/release/gf-agent-hook "$APP/Contents/MacOS/gf-agent-hook"
 cp packaging/macos/gf.icns "$APP/Contents/Resources/gf.icns"
 cp LICENSE NOTICE "$APP/Contents/Resources/"
 cat > "$APP/Contents/Info.plist" <<EOF
