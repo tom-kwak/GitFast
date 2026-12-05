@@ -23,6 +23,9 @@ pub struct Settings {
     pub confirm: ConfirmSettings,
     pub git: GitSettings,
     pub repos: RepoSettings,
+    /// Explicit Jira links, keyed by the shared Git directory of a repository.
+    #[serde(skip_serializing_if = "BTreeMap::is_empty")]
+    pub jira: BTreeMap<PathBuf, crate::JiraSettings>,
     pub worktrees: WorktreeSettings,
     pub terminal: TerminalSettings,
     pub editor: EditorSettings,

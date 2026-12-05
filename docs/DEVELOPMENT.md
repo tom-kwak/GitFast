@@ -56,7 +56,7 @@ cargo test --workspace
 | `gf-git` | git 백엔드. `backend/`는 영역별 인터페이스(trait)와 `CliBackend`, `backend/gix_*.rs`는 gix 구현, `ops/*.rs`는 영역별 타입·파서·CLI 구현, `routes.rs`는 명령별 백엔드 선택, `cli/`는 실행기(`GitRunner`)와 porcelain 파서 | 명령별 백엔드는 [GIX_MIGRATION.md](GIX_MIGRATION.md) 표를 따릅니다. 모든 명령은 CLI 구현을 가집니다 |
 | `gf-hosting` | 공통 계정 모델, 제공자 식별과 토큰 설정 인터페이스, 토큰 주인을 묻는 API 호출(`api`) | 개별 제공자 크레이트나 UI에 의존하지 않습니다. HTTP는 gix가 이미 쓰는 reqwest(native-tls)를 씁니다 |
 | `gf-hosting-{github,gitlab}` | 호스트 판별, 토큰 생성 주소와 권한, 사용자 API 주소 등 제공자별 정책 | `gf-hosting`의 인터페이스를 구현합니다. 새 제공자는 `gf-app/src/hosting.rs`에서 등록합니다 |
-| `gf-config` | 설정(`Settings`), 경로(`AppPaths`), 호스팅 계정 메타데이터 저장 | serde + toml. 토큰은 Git credential helper가 보관합니다 |
+| `gf-config` | 설정(`Settings`), 경로(`AppPaths`), 호스팅 계정 메타데이터와 저장소별 Jira 링크 설정 | serde + toml. Git 호스팅 토큰은 Git credential helper가 보관합니다 |
 | `gf-watch` | 파일 감시 → `CoreEvent` | |
 | `gf-test-support` | 테스트용 임시 저장소 | |
 | `gf-app` | iced 0.14 앱(바이너리) | 코어를 부르기만 하고 git 로직을 넣지 않습니다 |
@@ -263,6 +263,12 @@ mod tests { /* update/nav 단위 테스트 */ }
   - `GIT_EDITOR`·`GIT_SEQUENCE_EDITOR`는 Git for Windows의 내장 sh로 실행됩니다. 에디터 명령을 바꾸면 백슬래시·한글·공백 경로에서 interactive rebase(reword/squash)를 확인합니다.
   - 폴더를 실제 경로로 바꿀 때는 `std::fs::canonicalize` 대신 `platform::canonicalize`를 씁니다. Windows의 `\\?\` 접두어를 지워서 git·탭의 경로와 같아집니다(테스트는 `gf_test_support::without_verbatim_prefix`).
 - Windows 개발 환경: Visual Studio Build Tools 2022(C++ 데스크톱 개발, onig 빌드에 필요), rustup stable, Git for Windows. 저장소는 짧은 경로에 두고 `core.longpaths true`, `core.autocrlf false`를 켭니다(줄끝은 `.gitattributes`가 정합니다).
+
+### Jira 티켓 링크
+
+Settings → Integrations에서 현재 저장소의 HTTPS Jira 사이트 URL과 프로젝트 키를 저장하면 링크가 켜집니다. 기본값은 꺼짐입니다. 설정은 Git 공통 디렉터리(`Repository::common_dir()`)를 기준으로 연결된 워크트리에서 공유합니다. `Disable Jira links`를 확인하면 해당 저장소의 링크 설정이 삭제됩니다.
+
+브랜치 이름과 커밋 제목·본문에 설정된 프로젝트의 키가 있으면 우클릭 또는 패널 액션 메뉴에서 Jira 티켓을 열 수 있습니다. 여러 키는 처음 나온 순서로 표시하고 중복은 제거합니다. 키는 메뉴를 열 때만 찾습니다. 티켓 URL은 기본 브라우저에서 열고 Jira 로그인도 브라우저에서 합니다.
 
 ## 5. 키보드 (패널 포커스 모델)
 

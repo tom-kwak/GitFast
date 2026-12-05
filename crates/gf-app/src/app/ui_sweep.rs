@@ -5183,6 +5183,90 @@ async fn dragging_the_history_divider_resizes_history_and_remembers_it() {
 // every `cargo test`; the sweeps above are `--ignored`).
 
 #[tokio::test]
+async fn jira_links_are_opt_in_and_shared_by_worktrees() {
+    let worktrees = tempfile::tempdir().expect("worktree parent");
+    let linked = worktrees.path().join("linked");
+    let mut ui = Ui::open_with(|repo| {
+        repo.commit_all("PROJ-17 fix login\n\nSee PROJ-17 and OPS-9.");
+        repo.git(&[
+            "worktree",
+            "add",
+            "-b",
+            "PROJ-17-login",
+            linked.to_str().expect("worktree path"),
+        ]);
+    })
+    .await;
+
+    let _ = ui.right_click("PROJ-17-login").await;
+    assert!(ui.app.menu.is_some());
+    assert!(!ui.shows("Open PROJ-17 in Jira"));
+    let _ = ui.send(Message::Menu(context_menu::Message::Close)).await;
+    let _ = ui.right_click("PROJ-17 fix login").await;
+    assert!(ui.app.menu.is_some());
+    assert!(!ui.shows("Open PROJ-17 in Jira"));
+    let _ = ui.send(Message::Menu(context_menu::Message::Close)).await;
+
+    let _ = ui.send(Message::Key(Shortcut::Settings)).await;
+    let _ = ui.click("INTEGRATIONS").await;
+    assert!(ui.shows("Jira links are off for this repository."));
+    let _ = ui.click("[ Set up Jira links ]").await;
+    for (i, text) in ["https://team.atlassian.net", "PROJ, OPS"]
+        .into_iter()
+        .enumerate()
+    {
+        let _ = ui
+            .send(Message::Dialog(dialog::Message::Field(i, text.into())))
+            .await;
+    }
+    let _ = ui.send(Message::Dialog(dialog::Message::Submit)).await;
+    assert!(ui.app.dialog.is_none(), "{:?}", ui.app.dialog);
+    let saved = Settings::load(&ui.app.paths.settings_file()).expect("saved settings");
+    assert_eq!(saved.jira, ui.app.settings.jira);
+    assert_eq!(saved.jira.len(), 1);
+    let _ = ui
+        .send(Message::Settings(settings_view::Message::Close))
+        .await;
+    assert!(!ui.app.settings_open);
+
+    let click = ui.right_click("PROJ-17-login").await;
+    assert!(
+        ui.shows("Open PROJ-17 in Jira"),
+        "click: {:?}, menu: {:?}",
+        click.messages,
+        ui.app.menu
+    );
+    let _ = ui.send(Message::Menu(context_menu::Message::Close)).await;
+    let _ = ui.right_click("PROJ-17 fix login").await;
+    assert!(ui.shows("Open PROJ-17 in Jira"));
+    assert!(ui.shows("Open OPS-9 in Jira"));
+    let mut menu = ui.app.menu.clone().expect("commit menu");
+    assert!(matches!(
+        menu.key(context_menu::Key::Char('j')),
+        context_menu::Outcome::Run(Message::OpenJiraIssue(_, key)) if key == "PROJ-17"
+    ));
+    let _ = ui.click("Open OPS-9 in Jira").await;
+    assert!(ui.app.menu.is_none());
+
+    let _ = ui.send(Message::Open(linked)).await;
+    assert_eq!(ui.app.tabs.len(), 2);
+    assert_eq!(
+        ui.app.active_jira().map(gf_config::JiraSettings::site),
+        Some("https://team.atlassian.net")
+    );
+    let _ = ui.send(Message::Key(Shortcut::Settings)).await;
+    let _ = ui.click("[ Disable Jira links ]").await;
+    assert_eq!(
+        ui.app.dialog.as_ref().expect("confirmation").severity,
+        dialog::Severity::Delete,
+    );
+    let _ = ui.send(Message::Dialog(dialog::Message::Submit)).await;
+    assert!(ui.shows("Jira links are off for this repository."));
+    let saved = Settings::load(&ui.app.paths.settings_file()).expect("saved settings");
+    assert!(saved.jira.is_empty());
+}
+
+#[tokio::test]
 async fn settings_from_the_welcome_screen_apply_and_remember_the_theme() {
     let mut ui = Ui::welcome().await;
     let _ = ui.click("[ Settings ⌘, ]").await;

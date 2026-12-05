@@ -177,6 +177,8 @@ pub enum Purpose {
     },
     /// Field: one of the TOOLS settings (Settings → TOOLS).
     SetTool(super::settings::Tool),
+    SetJira(std::path::PathBuf),
+    DisableJira(std::path::PathBuf),
     /// Fields: name, email; set as git's global `user.name`/`user.email`.
     SetIdentity,
     SkipOperation,
@@ -262,6 +264,7 @@ pub struct Confirm {
     label: String,
     review: Vec<String>,
     checks: Vec<(String, bool)>,
+    fields: Vec<(&'static str, String, &'static str)>,
     then: Purpose,
     /// ⌘Z can undo it.
     undoable: bool,
@@ -285,6 +288,7 @@ impl Confirm {
             label: label.into(),
             review: Vec::new(),
             checks: Vec::new(),
+            fields: Vec::new(),
             then,
             undoable: false,
             skip: false,
@@ -308,6 +312,7 @@ impl Confirm {
             label: label.into(),
             review: Vec::new(),
             checks: Vec::new(),
+            fields: Vec::new(),
             then,
             undoable: false,
             skip: false,
@@ -343,6 +348,12 @@ impl Confirm {
         self.checks.push((label.into(), value));
         self
     }
+
+    /// Adds input to a confirmation that must be filled before it can run.
+    pub fn field(mut self, label: &'static str, value: String, placeholder: &'static str) -> Self {
+        self.fields.push((label, value, placeholder));
+        self
+    }
 }
 
 impl App {
@@ -354,13 +365,16 @@ impl App {
         let skipped = c
             .key
             .is_some_and(|key| self.settings.confirm.is_skipped(key));
-        if c.severity == Severity::Change && (c.skip || skipped) {
+        if c.fields.is_empty() && c.severity == Severity::Change && (c.skip || skipped) {
             let checks = c.checks.iter().map(|(_, v)| *v).collect();
             return self.run_purpose(c.then, Vec::new(), checks);
         }
         let mut dialog = Dialog::confirm(c.title, c.body, c.label, c.then)
             .severity(c.severity)
             .review(c.review);
+        for (label, value, placeholder) in c.fields {
+            dialog = dialog.field(label, value, placeholder);
+        }
         for (label, value) in c.checks {
             dialog = dialog.check(label, value);
         }
@@ -1012,6 +1026,16 @@ impl App {
                 self.use_credential_helper(helper, then)
             }
             Purpose::SetTool(tool) => self.set_tool(tool, &value(0)),
+            Purpose::SetJira(repository) => {
+                match gf_config::JiraSettings::new(&value(0), &value(1)) {
+                    Ok(jira) => self.save_jira(repository, Some(jira)),
+                    Err(error) => {
+                        self.flash(NoteKind::Error, error);
+                        Task::none()
+                    }
+                }
+            }
+            Purpose::DisableJira(repository) => self.save_jira(repository, None),
             Purpose::SetIdentity => self.set_identity(value(0), value(1)),
             Purpose::Squash { repo, ids } => {
                 let message = super::advanced::commit_message(&value(0), &value(1));
@@ -1298,6 +1322,12 @@ fn validate(purpose: &Purpose, values: &[String]) -> Option<String> {
             updating, service, ..
         } => super::settings::check_login(values, updating.as_ref(), *service),
         Purpose::SetTool(tool) => super::settings::check_tool(*tool, first),
+        Purpose::SetJira(_) => gf_config::JiraSettings::new(
+            first,
+            values.get(1).map(String::as_str).unwrap_or_default(),
+        )
+        .err()
+        .map(str::to_owned),
         Purpose::SetIdentity => super::identity::check_identity(values),
         Purpose::Clone => super::clone::check_clone(values),
         Purpose::Publish { .. } if first.is_empty() => Some("choose a remote".into()),

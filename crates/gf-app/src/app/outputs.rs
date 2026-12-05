@@ -606,9 +606,18 @@ impl App {
             )),
             history::Output::Act(action, oid) => self.on_commit_action(action, oid),
             history::Output::ShowRange(commits) => self.show_range(commits),
-            history::Output::Menu { show, menu } => {
+            history::Output::Menu { show, commit, menu } => {
+                let mut menu = menu.map(Message::History);
+                if self.active_jira().is_some()
+                    && let Some(id) = commit
+                    && let Some(tab) = self.active_tab()
+                    && let Some(snapshot) = &tab.snapshot
+                    && let Some(commit) = tab.history.menu_commit(snapshot, &id)
+                {
+                    self.add_jira_items(&mut menu, [commit.summary.as_str(), commit.body.as_str()]);
+                }
                 let show = show.map_or_else(Task::none, |oid| self.show_history_commit(oid));
-                let open = self.open_menu(menu.map(Message::History));
+                let open = self.open_menu(menu);
                 Task::batch([show, open])
             }
             history::Output::Batch(action, commits) => self.on_batch(action, commits),
@@ -664,7 +673,11 @@ impl App {
                     }
                     _ => Task::none(),
                 };
-                let open = self.open_menu(menu.map(Message::Sidebar));
+                let mut menu = menu.map(Message::Sidebar);
+                if let Some(branch) = self.active_tab().and_then(|tab| tab.sidebar.menu_branch()) {
+                    self.add_jira_items(&mut menu, [branch]);
+                }
+                let open = self.open_menu(menu);
                 Task::batch([shown, open])
             }
             sidebar::Output::NewBranch { from, branch_here } => {

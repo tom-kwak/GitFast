@@ -75,6 +75,9 @@ impl App {
                 offer_helper: crate::platform::CREDENTIAL_HELPER,
                 keymap: &self.keymap,
                 editor: self.editor_row(),
+                jira: self
+                    .active_tab()
+                    .map(|tab| (tab.name(), self.active_jira())),
             },
         )
     }
@@ -302,6 +305,8 @@ impl App {
         }
         match message {
             M::Section(section) => self.show_settings_section(section),
+            M::EditJira => self.edit_jira(),
+            M::DisableJira => self.disable_jira(),
             M::SetTheme(name) => {
                 self.set_theme(name);
                 Task::none()
