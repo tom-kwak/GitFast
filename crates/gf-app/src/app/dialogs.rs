@@ -76,6 +76,8 @@ pub enum Purpose {
     OpenWorktreeTab(PathBuf),
     /// Close the terminal card with this id, stopping what runs in it.
     CloseTerminal(u64),
+    /// Put gf's hook into this agent's settings (`true`), or take it out.
+    AgentHook(&'static str, bool),
     /// A linked tree asked for its base: look at it detached (`rev`), or
     /// with the check ticked, go to the main tree's tab.
     LinkedBase {
@@ -877,6 +879,7 @@ impl App {
             ),
             Purpose::OpenWorktreeTab(path) => self.update(Message::Open(path)),
             Purpose::CloseTerminal(id) => self.close_terminal(id),
+            Purpose::AgentHook(key, install) => self.apply_agent_hook(key, install),
             Purpose::LinkedBase {
                 main: Some(main), ..
             } if check(0) => self.update(Message::Open(main)),

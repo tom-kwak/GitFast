@@ -35,6 +35,7 @@ impl App {
                     self.open_repository(path, super::OpenView::Terminal)
                 }
             }
+            Output::Agent(shell) => self.show_agent_shell(shell),
             Output::Reveal(path) => Task::perform(
                 async move {
                     tokio::task::spawn_blocking(move || crate::platform::reveal(&path))

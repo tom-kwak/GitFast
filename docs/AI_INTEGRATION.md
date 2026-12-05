@@ -1,6 +1,6 @@
 # AI 에이전트 연동 계획
 
-> 상태: P0 완료(§7), P1 진행 전. 특정 AI 전용이 아니라 **공통 기능 + 제공자(provider)** 구조로 만듭니다.
+> 상태: P0 완료(§7), P1 구현(§8). 특정 AI 전용이 아니라 **공통 기능 + 제공자(provider)** 구조로 만듭니다.
 > 조사 시점: 2026-12. 외부 도구의 이벤트 이름과 필드는 각 문서 기준이며, 구현 전에 P0에서 다시 확인합니다.
 
 ---
@@ -45,64 +45,64 @@ gf는 이미 AI 코딩 에이전트가 일하는 자리입니다. 사용자는 �
 
 ## 3. 구조
 
-`gf-hosting`과 같은 모양(공통 크레이트 + 제공자 크레이트 + gf-app에서 등록)을 따릅니다.
+P0에서 본 세 CLI의 hook 입력은 모양이 같고 이름만 다릅니다. 그래서 hooks 제공자는 크레이트나 trait이 아니라 **이름 표**(`Provider`)입니다. 새 hooks 에이전트는 표 한 줄로 추가합니다. ACP 에이전트(P3)는 `gf-agent-acp`가 맡습니다.
 
 ```
 crates/
-├─ gf-agent            공통 모델과 제공자 인터페이스 (UI 의존 금지)
-│   ├─ transport.rs    gf ↔ 브리지 로컬 소켓(✅ P0). 에이전트 크레이트의 운영체제별 코드는 여기에만 둠
+├─ gf-agent            공통 모델과 제공자 (UI 의존 금지)
+│   ├─ transport.rs    gf ↔ 브리지 로컬 소켓. 에이전트 쪽 운영체제별 코드는 여기에만 둠
 │   ├─ bin/gf-agent-hook.rs
-│   │                  hook 브리지 바이너리(✅ P0). 에이전트가 hook으로 부르면 stdin을 gf로 넘기고 바로 끝남
-│   ├─ event.rs        AgentEvent: 정규화된 이벤트
-│   ├─ session.rs      AgentSession 상태 기계(세션·서브 에이전트 트리·턴·건드린 파일)
-│   ├─ provider.rs     AgentProvider trait, Capabilities
-│   └─ bus.rs          transport 수신 → AgentEvent 스트림
-├─ gf-agent-acp        ACP 클라이언트(agent-client-protocol 크레이트), Drive 모드
-└─ gf-agent-{claude,codex,gemini}
-                       hooks JSON → AgentEvent 변환, hook 설치 정보, 실행 파일 찾기, ACP 실행 명령
+│   │                  hook 브리지. 에이전트가 hook으로 부르면 stdin을 gf로 넘기고 바로 끝남
+│   ├─ provider.rs     Provider 표: 키, 이름, 프로그램 이름, 이벤트 이름, 도구 이름(파일 쓰기·패치·서브 에이전트)
+│   ├─ event.rs        hook JSON → AgentEvent (모르는 이벤트는 None)
+│   ├─ session.rs      Session: 활동(작업 중 / 권한 대기 / 프롬프트 대기 / 끝), 지금 도구, 서브 에이전트(최대 32)
+│   └─ install.rs      에이전트 설정 파일에 hook 넣기·빼기(JSON 키 순서, TOML 주석 유지)
+└─ gf-agent-acp        (P3) ACP 클라이언트(agent-client-protocol 크레이트), Drive 모드
+
+crates/gf-app/src/
+├─ app/agents.rs       소켓 구독, 이벤트 → 셸, TOOLS → AGENTS 설치·제거
+└─ features/terminal/  셸마다 `agent: Option<gf_agent::Session>`, 목록·제목·탭 표시
 ```
 
-### 3.1 제공자 인터페이스
+### 3.1 제공자
 
 ```rust
-pub trait AgentProvider: Debug + Sync {
-    fn kind(&self) -> AgentKind;               // claude, codex, gemini, other(acp)
-    fn name(&self) -> &'static str;
-    fn capabilities(&self) -> Capabilities;    // hooks, subagents, acp, permission_events …
-
-    /// 터미널의 foreground 프로세스 이름으로 이 에이전트인지 추측(`claude`, `codex`, `gemini`).
-    fn matches_process(&self, name: &str) -> bool;
-
-    /// hooks JSON 한 건을 공통 이벤트로. 모르는 이벤트는 None(버전이 올라도 깨지지 않게).
-    fn parse_hook(&self, raw: &serde_json::Value) -> Option<AgentEvent>;
-
-    /// hook을 어디에 어떤 내용으로 넣는지(설정 파일 경로와 병합할 조각). 설치는 gf-app이 확인 후 실행.
-    fn hook_install(&self) -> Option<HookInstall>;
-
-    /// ACP로 띄우는 명령(`gemini --acp`, `npx codex-acp` …). 없으면 Drive 모드 불가.
-    fn acp_command(&self) -> Option<AcpCommand>;
+pub struct Provider {
+    pub key: &'static str,            // hook 명령과 설정의 키: gf-agent-hook claude
+    pub name: &'static str,           // Claude Code
+    pub programs: &'static [&'static str],
+    pub events: Events,               // 의미별 이벤트 이름: tool_start = ["PreToolUse"] …
+    pub tools: Tools,                 // writes(경로를 입력에 적는 도구), patches(apply_patch), spawns(서브 에이전트)
 }
 ```
 
-`Capabilities`로 화면이 기능을 켜고 끕니다. 예를 들어 Gemini는 hooks에 서브 에이전트 이벤트가 없으므로 서브 에이전트 트리를 그리지 않습니다. 목록에 없는 ACP 에이전트는 사용자가 명령만 적어 `other`로 씁니다(외부 에디터의 `custom command…`와 같은 방식).
+| | 프롬프트 | 도구 시작/끝 | 권한 | 서브 에이전트 | 턴 끝 | 설정 파일 |
+|---|---|---|---|---|---|---|
+| claude | `UserPromptSubmit` | `PreToolUse` / `PostToolUse` | `PermissionRequest`, `Notification`(`permission`) | `SubagentStart/Stop`, 도구 `Agent` | `Stop` | `$CLAUDE_CONFIG_DIR` 또는 `~/.claude/settings.json` |
+| codex | `UserPromptSubmit` | `PreToolUse` / `PostToolUse` | `PermissionRequest` | `SubagentStart/Stop`, 도구 `collaborationspawn_agent` | `Stop` | `$CODEX_HOME` 또는 `~/.codex/config.toml`의 `[hooks]` |
+| gemini | `BeforeAgent` | `BeforeTool` / `AfterTool` | `Notification`(`permission`) | 없음 | `AfterAgent` | `~/.gemini/settings.json` |
+
+Codex의 `hooks.json`은 인증 없이 확인할 수 없어(hook 전에 멈춤) P0에서 확인한 `config.toml [hooks]`에 넣습니다. Gemini는 matcher를 정규식으로 읽으므로 gf 항목에 matcher를 넣지 않습니다(`*`는 잘못된 정규식).
 
 ### 3.2 공통 이벤트
 
 ```rust
-pub enum AgentEvent {
-    SessionStarted { session, cwd, model },
-    TurnStarted    { session, prompt_preview },
-    SubagentStarted{ session, agent, agent_type, parent },
-    SubagentStopped{ session, agent, last_message },
-    ToolStarted    { session, agent, tool, summary },        // "Edit src/x.rs", "Bash cargo test"
-    ToolFinished   { session, agent, tool, files: Vec<PathBuf>, ok },
-    NeedsPermission{ session, agent, tool, summary },
-    TurnEnded      { session, last_message },
-    SessionEnded   { session },
+pub struct AgentEvent {
+    pub session: String,                  // session_id
+    pub subagent: Option<SubagentRef>,    // agent_id, agent_type (서브 에이전트 안에서 일어난 일)
+    pub cwd: Option<PathBuf>,
+    pub kind: EventKind,
+}
+pub enum EventKind {
+    SessionStarted, PromptSubmitted,
+    ToolStarted(Tool), ToolFinished(Tool),   // Tool { name, summary: "Edit src/x.rs", files, spawns }
+    PermissionAsked(Option<Tool>),
+    SubagentStarted, SubagentStopped { message },
+    TurnEnded { message }, SessionEnded,
 }
 ```
 
-`files`는 Edit/Write 계열 도구의 입력에서 뽑은 경로입니다. Bash처럼 경로를 알 수 없는 도구는 비워 두고, 실제 변경은 기존 저장소 감시기(gf-watch)가 잡습니다.
+`files`는 쓰기 도구의 입력 경로와 `apply_patch`의 `*** Update File:` 줄에서 뽑습니다. Bash처럼 경로를 알 수 없는 도구는 비워 두고, 실제 변경은 기존 저장소 감시기(gf-watch)가 잡습니다. 요약은 80자, 에이전트 메시지는 600자에서 자릅니다.
 
 ### 3.3 Observe 경로: hook 브리지
 
@@ -134,10 +134,12 @@ PLAN.md §4-1(터미널 스타일), §4-2(상호작용 원칙)를 따릅니다. 
 
 | 위치 | 표시 | 단계 |
 |---|---|---|
-| 터미널 셸 목록(`terminal/list.rs`) | 셸 이름 대신 `claude`, 상태 표시: `●` 실행, `?` 권한 대기(warning 색), `✓` 턴 끝. 서브 에이전트 수 `claude ·3` | P1 |
-| 보이지 않는 탭·셸 | 권한 대기면 탭 이름에 `?`, 기존 `•` 규칙 확장 | P1 |
-| 에이전트 패널(터미널 옆, 셸 목록처럼 접힘) | 세션 → 서브 에이전트 트리, 각 줄에 지금 도구(`Edit src/x.rs`), 경과 시간, 마지막 메시지 툴팁 | P1 |
-| WORKTREES 패널 | `EDITING` 옆에 에이전트 이름·상태. 행에서 `a`로 그 워크트리의 에이전트 패널 열기 | P2 |
+| 터미널 셸 목록(`terminal/list.rs`) | ✅ 셸 이름 대신 제공자 키(`claude`). 표시: `●` 작업 중(accent), `?` 권한 대기(warning), `❯` 프롬프트 대기(accent). 실행 중인 서브 에이전트 수 `claude ·3`. 툴팁: 지금 하는 일, 턴이 끝났으면 마지막 메시지 첫 줄, 서브 에이전트마다 `↳ explorer · Read x` / `↳ … · done · 답` | P1 |
+| 셸 하나일 때 패널 제목 | ✅ `TERMINAL · claude · Edit src/x.rs`, `… · asks to run Bash rm x`, `… · waiting for a prompt` | P1 |
+| 보이지 않는 탭·셸 | ✅ 권한 대기면 탭 이름 앞에 `?`(warning)와 툴팁 문구, 보이지 않는 셸은 기존 `•` 표시 | P1 |
+| Settings → TOOLS → AGENTS(맨 아래) | ✅ 에이전트마다 `● reports to gf` / `hook not installed` / `<이름> not found`, `[ Install ]`·`[ Remove ]`(둘 다 `Confirm::change`). 아래 줄에 설정 파일, Codex는 `/hooks`에서 신뢰 안내 | P1 |
+| 에이전트 패널(터미널 옆) | 세션 → 서브 에이전트 트리, 경과 시간. P1에서는 툴팁으로 대신했고, 패널은 P2에서 WORKTREES 연동과 함께 만듭니다 | P2 |
+| WORKTREES 카드 | ✅ gf 셸의 에이전트가 일하는 워크트리(에이전트 `cwd`를 담은 가장 깊은 트리) 카드에 에이전트 줄이 하나 더 생깁니다. 배치는 에이전트 세션 목록들(Orca 사이드바, Claude Code agent view, Conductor)의 공통 형태를 따릅니다: 왼쪽 끝(트리 표식 `●`/`◉` 열)에 상태 기호, 그 옆에 하는 일 한 줄, 오른쪽에 에이전트 이름 태그와 그 상태로 지낸 시간(`CLAUDE 2m`). 태그는 트리 줄의 `EDITING`과 같은 `status_tag`로 그려서(Modern은 알약, Terminal은 대문자 글자) 흐린 글자 한 줄만으로는 AI 줄인지 알기 어려운 문제를 막고, 상태 색을 따릅니다. 로고는 상표와 터미널 스타일 때문에 쓰지 않습니다. 기호는 모양으로도 구분합니다: `◐` 작업 중(accent, 글자 흐리게), `?` 권한 대기(warning, 요청한 도구 `Bash rm x`), `✓` 안 본 완료(success, 답 첫 줄을 밝게), `○` 대기(흐리게, 마지막 답). 제공자 전체 이름과 서브 에이전트는 툴팁에 둡니다. 테두리는 볼 필요가 있는 카드에만: 권한 대기 warning 2px, 안 본 완료 success 1px(Orca가 "needs you"·"done"만 칠하는 것과 같은 원칙). 목록이 한 높이를 쓰므로 어느 트리에든 에이전트가 있으면 모든 카드가 한 줄 커지고(base 트리는 원래 있던 빈 줄을 먼저 씁니다), 에이전트가 없는 카드는 그 줄이 빕니다. 한 트리에 여럿이면 권한 대기 > 완료 > 작업 중 > 대기 순으로 하나를 보이고 오른쪽에 `+N`. "완료"는 그 셸을 보거나 카드를 고르면 사라집니다(셸 목록도 `✓`). `a`·메뉴 "show agent"로 그 셸로 이동 | P1 |
 | 변경 목록(changes) | 에이전트가 건드린 파일에 표시(`◆`), 필터 "이 턴의 변경만" | P2 |
 | undo 목록 | 에이전트 턴마다 체크포인트: 턴 시작 시 `git stash create`로 작업 트리를 커밋 객체로 남기고 `refs/gf/agent/<session>/<turn>`에 고정. "이 턴 되돌리기"는 `Confirm::change` 후 복원 | P2 |
 | 프롬프트 명령 | `:agent` 패널 토글, `:agent new <provider> [task]` 새 워크트리 + 에이전트 시작 | P2/P3 |
@@ -200,3 +202,18 @@ P1만으로도 "어느 워크트리에서 어떤 에이전트가 권한을 기�
 
   목표(10ms 미만)를 만족합니다. 셸 조건문은 이득이 없어 쓰지 않습니다(결정 2).
 - **ACP 크레이트**: `agent-client-protocol` 5.6.1(2026-11-25), Apache-2.0. `deny.toml` 허용 목록 안입니다.
+
+## 8. P1 결과 (2026-12-05)
+
+- 셸을 띄울 때 `GF_AGENT_SOCKET`(이 gf의 소켓, `<임시 폴더>/gf-<pid>.sock`, Linux는 `$XDG_RUNTIME_DIR`)과 `GF_TERMINAL_ID`(셸 id)를 넣습니다. gf는 시작할 때 소켓을 열고(`app/agents.rs`의 구독), 이벤트를 그 id의 셸에 넘깁니다. 다른 gf나 gf 밖에서 온 이벤트, 모르는 제공자는 버립니다. 로그에는 이벤트 종류만 남깁니다.
+- 셸이 프롬프트로 돌아오면(에이전트가 죽었어도) 에이전트 상태를 지웁니다. `SessionEnd`에서도 지웁니다. 같은 셸에서 세션 id가 바뀌면(`/clear`, 다른 에이전트) 새 세션으로 바꿉니다.
+- 설치: `[ Install ]` → 확인 → 앱 옆의 `gf-agent-hook`을 데이터 폴더 `bin/`에 복사(임시 파일 → 이름 바꾸기) → 설정 파일에 절대 경로로 넣음(공백이 있으면 따옴표, Claude·Codex 모두 확인). 처음 바꿀 때의 파일을 `<파일>.gf-backup`으로 남기고, 새 파일은 임시 파일에서 이름을 바꿔 통째로 교체합니다. 이전에 넣은 gf 항목은 지우고 다시 넣습니다. `[ Remove ]`는 gf 항목만 지우고, 비게 된 목록·`hooks` 키도 지웁니다.
+- 배포: `package-macos.sh`·`package-windows.ps1`가 `gf-agent-hook`을 함께 빌드해 `gf` 옆에 둡니다. 개발 빌드는 `cargo build -p gf-agent`로 따로 만들어야 하고, 없으면 설치가 그 이유를 보여 줍니다.
+- 테스트는 사용자 홈을 읽지도 쓰지도 않습니다(`agents::Home`이 `cfg(test)`에서 비어 있고, UI 테스트는 임시 홈을 줌). UI 스윕이 `[ Install ]`을 눌러도 개발자의 설정은 바뀌지 않습니다.
+
+남은 일:
+- **권한 대기 이벤트 실측**: Claude `PermissionRequest`/`Notification`, Codex `PermissionRequest`의 실제 입력을 받아 픽스처로 추가합니다(사람이 TUI에서 권한 질문을 띄워야 함).
+- gf가 업데이트되면 데이터 폴더의 브리지 복사본을 새것으로 바꾸기(지금은 다시 Install할 때만 바뀜. 프로토콜 `gf-agent/1`이 같으면 옛 복사본도 동작).
+- Windows에서 named pipe와 `.cmd`로 설치된 CLI 감지 실기 확인.
+
+WORKTREES 카드(P1 이후 추가): 셸마다 "보이지 않을 때 턴이 끝남"(`done`)을 따로 들고, 앱이 메시지마다 모든 탭의 셸 에이전트를 모아 각 탭의 WORKTREES에 넘깁니다(`App::refresh_agent_cards` → `worktrees::State::set_agents`, 바뀌었을 때만 카드 배정을 다시 계산). `view()`는 미리 계산한 배정만 읽습니다.

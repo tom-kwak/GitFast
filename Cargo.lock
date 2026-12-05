@@ -1407,8 +1407,10 @@ dependencies = [
 name = "gf-agent"
 version = "0.2.0"
 dependencies = [
+ "serde_json",
  "tempfile",
  "tokio",
+ "toml_edit",
 ]
 
 [[package]]
@@ -1418,6 +1420,7 @@ dependencies = [
  "anyhow",
  "cap",
  "embed-resource",
+ "gf-agent",
  "gf-config",
  "gf-core",
  "gf-git",
@@ -5018,6 +5021,8 @@ version = "1.0.154"
 source = "registry+https://github.com/rust-lang/crates.io-index"
 checksum = "e7e9cc8b1b85264074fbcc02a88680c4096b1e47df8f739dceb03bf482f04bd6"
 dependencies = [
+ "foldhash 0.2.0",
+ "indexmap",
  "itoa",
  "memchr",
  "serde",
@@ -5663,6 +5668,7 @@ dependencies = [
  "indexmap",
  "toml_datetime",
  "toml_parser",
+ "toml_writer",
  "winnow 1.0.5",
 ]
 

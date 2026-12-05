@@ -365,17 +365,22 @@ pub fn row_button(
 /// A multi-line card in a list (worktrees). Only the selected one gets a
 /// background: hovering leaves a card as it is, so a card under the
 /// pointer never looks selected.
+///
+/// `mark`: a border (color, width) that calls for a look, as an AI agent
+/// asking in the tree.
 pub fn card_button(
     t: &Tokens,
     selected: bool,
+    mark: Option<(Color, f32)>,
 ) -> impl Fn(&Theme, button::Status) -> button::Style + '_ {
     move |_, status| {
         let background = (selected || status == button::Status::Pressed)
             .then_some(Background::Color(t.selection));
+        let (color, width) = mark.unwrap_or((Color::TRANSPARENT, 0.0));
         button::Style {
             background,
             text_color: t.fg,
-            border: control_border(t, Color::TRANSPARENT, 0.0),
+            border: control_border(t, color, width),
             ..button::Style::default()
         }
     }

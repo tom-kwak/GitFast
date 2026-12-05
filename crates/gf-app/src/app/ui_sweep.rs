@@ -832,6 +832,8 @@ impl Ui {
             .with_env(fixture.repo.env());
         // Never asks a real hosting service.
         app.hosting_api = crate::hosting::HostingApi::off();
+        // Never reads or changes the developer's agent settings.
+        app.agent_home = agents::Home::at(home.path(), None);
         Self {
             app,
             fixture,
@@ -9193,4 +9195,333 @@ async fn shots_of_the_external_editor() {
         ui.app.settings.editor.path = None;
         std::fs::create_dir(apps.path().join("Zed.app")).expect("reinstall");
     }
+}
+
+// The shell's environment is read back through the POSIX shell.
+#[cfg(unix)]
+#[test]
+fn an_agent_in_a_shell_shows_what_it_does_and_when_it_asks() {
+    use iced_term::BackendCommand;
+    use iced_term::Event::BackendCall;
+    let runtime = tokio::runtime::Runtime::new().expect("runtime");
+    let _entered = runtime.enter();
+    pollster::block_on(async {
+        let mut ui = Ui::open().await;
+        let _ = ui.click("▣ terminal").await;
+        let id = ui.app.tabs[0].terminal.id().expect("a shell");
+
+        // The shell tells agents where gf listens and which shell they run in.
+        let _ = ui
+            .send(Message::Terminal(BackendCall(
+                id,
+                BackendCommand::Write(b"echo \"<$GF_TERMINAL_ID|$GF_AGENT_SOCKET>\"\r".to_vec()),
+            )))
+            .await;
+        let subscription = ui.app.tabs[0]
+            .terminal
+            .subscriptions()
+            .next()
+            .expect("running");
+        let mut events = iced::advanced::subscription::into_recipes(subscription)
+            .pop()
+            .expect("terminal subscription")
+            .stream(iced::futures::stream::pending().boxed());
+        let expected = format!("<{id}|{}>", ui.app.agent_socket.display());
+        tokio::time::timeout(Duration::from_secs(15), async {
+            while !ui.app.tabs[0].terminal.screen_text(id).contains(&expected) {
+                if let Some(event) = events.next().await {
+                    let _ = ui.send(Message::Terminal(event)).await;
+                }
+            }
+        })
+        .await
+        .expect("the shell has the agent variables");
+
+        let hook = |json: &str| {
+            Message::Agent(gf_agent::transport::Envelope {
+                provider: "claude".into(),
+                terminal: Some(id.to_string()),
+                payload: json.as_bytes().to_vec(),
+            })
+        };
+        let base = r#""session_id":"s","cwd":"/work/repo""#;
+        let tool = r#""tool_name":"Bash","tool_input":{"command":"rm x"}"#;
+        let _ = ui
+            .send(hook(&format!(
+                r#"{{{base},"hook_event_name":"PreToolUse",{tool}}}"#
+            )))
+            .await;
+        assert!(ui.shows("TERMINAL · claude · Bash rm x"));
+        assert!(!ui.app.tabs[0].terminal.asking());
+
+        let _ = ui
+            .send(hook(&format!(
+                r#"{{{base},"hook_event_name":"PermissionRequest",{tool}}}"#
+            )))
+            .await;
+        assert!(ui.shows("TERMINAL · claude · asks to run Bash rm x"));
+        assert!(ui.app.tabs[0].terminal.asking(), "the tab is marked");
+
+        // Allowed: the tool runs, the question is gone.
+        let _ = ui
+            .send(hook(&format!(
+                r#"{{{base},"hook_event_name":"PostToolUse",{tool}}}"#
+            )))
+            .await;
+        assert!(!ui.app.tabs[0].terminal.asking());
+        let _ = ui
+            .send(hook(&format!(
+                r#"{{{base},"hook_event_name":"SessionEnd","reason":"exit"}}"#
+            )))
+            .await;
+        assert!(!ui.shows("TERMINAL · claude"));
+        // Events for shells gf does not have are dropped.
+        let _ = ui
+            .send(Message::Agent(gf_agent::transport::Envelope {
+                provider: "claude".into(),
+                terminal: Some("999999".into()),
+                payload: br#"{"session_id":"s","hook_event_name":"Stop"}"#.to_vec(),
+            }))
+            .await;
+        assert!(!ui.shows("claude"));
+    });
+}
+
+#[tokio::test]
+async fn settings_connect_an_agent_and_disconnect_it() {
+    use crate::features::settings_view::Probe;
+    use gf_agent::install::HookState;
+    let mut ui = Ui::welcome().await;
+    let home = tempfile::tempdir().expect("home");
+    let shipped = home.path().join("shipped-bridge");
+    std::fs::write(&shipped, "bridge").expect("bridge");
+    ui.app.agent_home = agents::Home::at(home.path(), Some(shipped));
+    let file = home.path().join(".claude").join("settings.json");
+    std::fs::create_dir_all(file.parent().expect("folder")).expect("folder");
+    std::fs::write(&file, "{\"model\": \"opus\"}").expect("settings");
+    let claude = |ui: &Ui| {
+        ui.app
+            .settings_page
+            .agents
+            .iter()
+            .find(|r| r.provider.key == "claude")
+            .map(|r| r.hook.clone())
+    };
+
+    let _ = ui.send(Message::Key(Shortcut::Settings)).await;
+    let _ = ui
+        .send(Message::Settings(settings_view::Message::Section(
+            settings_view::Section::Tools,
+        )))
+        .await;
+    // (At the bottom of TOOLS, below the test window's fold.)
+    assert_eq!(ui.app.settings_page.agents.len(), 3);
+    assert_eq!(claude(&ui), Some(Probe::Known(HookState::Absent)));
+
+    // Asked first; then the bridge is copied to gf's data folder and named
+    // in Claude's settings, the user's own settings kept.
+    let _ = ui
+        .send(Message::Settings(settings_view::Message::AgentHook(
+            "claude", true,
+        )))
+        .await;
+    assert_eq!(
+        ui.app.dialog.as_ref().map(|d| d.title.as_str()),
+        Some("Connect Claude Code")
+    );
+    assert!(
+        !std::fs::read_to_string(&file)
+            .expect("settings")
+            .contains("gf-agent-hook")
+    );
+    let _ = ui.send(Message::Dialog(dialog::Message::Submit)).await;
+    let placed = ui
+        .app
+        .paths
+        .data_dir()
+        .join("bin")
+        .join(format!("gf-agent-hook{}", std::env::consts::EXE_SUFFIX));
+    assert_eq!(std::fs::read_to_string(&placed).expect("copied"), "bridge");
+    let text = std::fs::read_to_string(&file).expect("settings");
+    assert!(text.contains("\"model\": \"opus\""), "{text}");
+    assert!(text.contains(&*placed.to_string_lossy()), "{text}");
+    assert!(matches!(
+        claude(&ui),
+        Some(Probe::Known(HookState::Installed(_)))
+    ));
+    assert!(ui.shows("Claude Code reports to gf from its next start"));
+
+    let _ = ui
+        .send(Message::Settings(settings_view::Message::AgentHook(
+            "claude", false,
+        )))
+        .await;
+    let _ = ui.send(Message::Dialog(dialog::Message::Submit)).await;
+    let text = std::fs::read_to_string(&file).expect("settings");
+    assert!(!text.contains("gf-agent-hook"), "{text}");
+    assert_eq!(claude(&ui), Some(Probe::Known(HookState::Absent)));
+    assert!(ui.shows("Claude Code no longer reports to gf"));
+}
+
+// The shell runs on a PTY; agents report through it (POSIX shells here).
+#[cfg(unix)]
+#[test]
+fn worktree_cards_show_the_agent_working_in_them() {
+    let runtime = tokio::runtime::Runtime::new().expect("runtime");
+    let _entered = runtime.enter();
+    pollster::block_on(async {
+        let mut ui = Ui::open().await;
+        let _ = ui.click("▣ terminal").await;
+        let id = ui.app.tabs[0].terminal.id().expect("a shell");
+        let _ = ui
+            .send(Message::RefsMode(worktrees::RefsMode::Worktrees))
+            .await;
+        let tree = ui.app.tabs[0].worktrees.cards()[0].tree.path.clone();
+        let cwd = tree.join("src").to_string_lossy().into_owned();
+        let hook = |event: &str, extra: serde_json::Value| {
+            let mut raw = serde_json::json!({
+                "session_id": "s",
+                "cwd": cwd,
+                "hook_event_name": event,
+            });
+            for (k, v) in extra.as_object().expect("object") {
+                raw[k] = v.clone();
+            }
+            Message::Agent(gf_agent::transport::Envelope {
+                provider: "claude".into(),
+                terminal: Some(id.to_string()),
+                payload: raw.to_string().into_bytes(),
+            })
+        };
+        let bash = serde_json::json!({"tool_name": "Bash", "tool_input": {"command": "rm x"}});
+        // The state the card's border and last line are drawn from.
+        let state = |ui: &Ui| ui.app.tabs[0].worktrees.agent_on(&tree).map(|a| a.state);
+        assert_eq!(state(&ui), None);
+        // `GF_SHOT_DIR=… cargo test … worktree_cards_show` saves each state.
+        let shot = |ui: &Ui, name: &str| {
+            if let Some(dir) = std::env::var_os("GF_SHOT_DIR") {
+                let dir = PathBuf::from(dir);
+                std::fs::create_dir_all(&dir).expect("shot dir");
+                ui.shoot(&dir, &format!("agent-{name}"));
+            }
+        };
+
+        // At work: the agent on a line of its own.
+        let _ = ui.send(hook("PreToolUse", bash.clone())).await;
+        assert_eq!(state(&ui), Some(worktrees::AgentState::Working));
+        assert!(ui.shows("◐"), "the state's mark at the left edge");
+        shot(&ui, "working");
+        let subject = ui.app.tabs[0].worktrees.cards()[0]
+            .status
+            .as_ref()
+            .and_then(|s| s.last_commit.as_ref())
+            .map(|c| c.subject.clone())
+            .expect("the last commit");
+        assert!(
+            ui.shows(&subject),
+            "the last commit stays, the agent gets a line of its own"
+        );
+        assert!(ui.shows("Bash rm x"));
+        // Asking: the question.
+        let _ = ui.send(hook("PermissionRequest", bash.clone())).await;
+        assert_eq!(state(&ui), Some(worktrees::AgentState::Asking));
+        assert!(ui.shows("?"), "asking has a shape, not only a color");
+        shot(&ui, "asking");
+        if std::env::var_os("GF_SHOT_DIR").is_some() {
+            // The theme that draws tags as pills.
+            let before = ui.app.settings.appearance.theme.clone();
+            ui.app.set_theme("modern-dark");
+            ui.settle();
+            shot(&ui, "asking-pills");
+            ui.app.set_theme(&before);
+            ui.settle();
+        }
+        assert!(ui.shows("Bash rm x"));
+        // A turn that ends in view is seen at once.
+        let _ = ui
+            .send(hook(
+                "Stop",
+                serde_json::json!({"last_assistant_message": "Removed it"}),
+            ))
+            .await;
+        assert_eq!(
+            state(&ui),
+            Some(worktrees::AgentState::Waiting),
+            "no border"
+        );
+        assert!(ui.shows("○"));
+        shot(&ui, "waiting");
+        assert!(
+            ui.shows("Removed it"),
+            "at rest it still says what it answered"
+        );
+
+        // Out of sight: done until looked at.
+        let _ = ui.click("▣ terminal").await;
+        assert!(!ui.app.tabs[0].terminal.visible);
+        let _ = ui
+            .send(hook(
+                "UserPromptSubmit",
+                serde_json::json!({"prompt": "go"}),
+            ))
+            .await;
+        let _ = ui
+            .send(hook(
+                "Stop",
+                serde_json::json!({"last_assistant_message": "Fixed it\nand more"}),
+            ))
+            .await;
+        assert_eq!(state(&ui), Some(worktrees::AgentState::Done));
+        assert!(ui.shows("✓"));
+        shot(&ui, "done");
+        assert!(ui.shows("Fixed it"));
+        assert!(!ui.shows("and more"), "one line");
+        assert!(
+            ui.app.tabs[0]
+                .terminal
+                .session(id)
+                .is_some_and(|s| s.done()),
+            "the shell too"
+        );
+
+        // Picking its card is looking at it.
+        let _ = ui
+            .send(Message::Worktrees(worktrees::Message::Select(tree.clone())))
+            .await;
+        assert_eq!(state(&ui), Some(worktrees::AgentState::Waiting));
+
+        // `a` on the card goes to the agent's shell, which counts as seen.
+        let _ = ui
+            .send(hook(
+                "UserPromptSubmit",
+                serde_json::json!({"prompt": "go"}),
+            ))
+            .await;
+        let _ = ui.send(hook("Stop", serde_json::json!({}))).await;
+        assert_eq!(
+            state(&ui),
+            Some(worktrees::AgentState::Done),
+            "ended while hidden"
+        );
+        let _ = ui
+            .send(Message::Worktrees(worktrees::Message::Act(
+                worktrees::Action::Agent,
+            )))
+            .await;
+        assert!(ui.app.tabs[0].terminal.visible, "its shell is shown");
+        assert_eq!(ui.app.tabs[0].terminal.id(), Some(id));
+        assert_eq!(
+            state(&ui),
+            Some(worktrees::AgentState::Waiting),
+            "and the finished turn seen"
+        );
+
+        // When the agent quits, its line goes.
+        let _ = ui
+            .send(hook("SessionEnd", serde_json::json!({"reason": "exit"})))
+            .await;
+        assert_eq!(state(&ui), None);
+        assert!(!ui.shows("claude"));
+        assert!(!ui.shows("Fixed it"));
+    });
 }

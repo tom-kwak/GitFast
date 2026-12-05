@@ -190,7 +190,7 @@ trait PipelineApi    { list_for_ref, get, jobs, retry, cancel }
 | **M7 호스팅** | gf-auth, gf-hosting, GitLab(repo/MR/pipeline), Clone 다이얼로그, GitHub repo/clone | |
 | **M8 macOS 배포** | 아키텍처별 .dmg, `install.sh`, 태그 기반 릴리스 워크플로 ✅ · 남음: 코드 서명·공증, 자동 업데이트, ko/en | 일부 |
 | **M9 크로스플랫폼** | Windows x64(0.0.8부터, zip + `install.ps1`, CI 매트릭스) ✅ · 남음: Windows 실기 점검(한글 IME, DPI·다중 모니터), 코드 서명·MSI·winget, Linux | 일부 |
-| **M10 AI 에이전트 연동** | 공통 이벤트 모델 + 제공자(Claude Code·Codex·Gemini, ACP 에이전트). hooks로 관찰 → git 연결(건드린 파일, 턴 되돌리기) → ACP로 구동 → git 작업 맡기기([docs/AI_INTEGRATION.md](docs/AI_INTEGRATION.md)) | P0 ✅ |
+| **M10 AI 에이전트 연동** | 공통 이벤트 모델 + 제공자(Claude Code·Codex·Gemini, ACP 에이전트). hooks로 관찰 → git 연결(건드린 파일, 턴 되돌리기) → ACP로 구동 → git 작업 맡기기([docs/AI_INTEGRATION.md](docs/AI_INTEGRATION.md)) | P0·P1 ✅ |
 
 M6(Flow), M7(호스팅), M10(AI 에이전트)은 서로 독립이라 병렬로 진행할 수 있습니다.
 

@@ -80,12 +80,23 @@ pub struct Session {
     /// Output it printed while another shell was shown.
     unseen: bool,
     last_output: Option<Instant>,
+    /// The AI agent running in it, from its hook events.
+    agent: Option<gf_agent::Session>,
+    /// Its agent finished a turn while the user looked elsewhere.
+    done: bool,
 }
 
 impl Session {
     /// Its name in the list: the program it runs, else the shell (as
     /// VS Code's `${process}`).
     pub fn name(&self) -> String {
+        if let Some(agent) = &self.agent {
+            // Subagents at work: `claude ·2`.
+            return match agent.running_subagents() {
+                0 => agent.provider.key.to_owned(),
+                n => format!("{} ·{n}", agent.provider.key),
+            };
+        }
         match self.job() {
             Job::Running(Some(program)) => program,
             _ => self.shell.clone(),
@@ -95,6 +106,9 @@ impl Session {
     /// The hover text of its line: its folder when that is away from the
     /// tab's repository, else the title the shell set (often its folder).
     pub fn hint(&self) -> String {
+        if let Some(agent) = &self.agent {
+            return agent_hint(agent);
+        }
         if let Some(label) = self.label().filter(|l| l.away) {
             return label.text;
         }
@@ -138,6 +152,78 @@ impl Session {
         Self::job_for(&self.term.foreground())
     }
 
+    /// Takes what holds the shell now. Back at its prompt, the agent that
+    /// ran in it is gone (it may have been killed before saying so).
+    /// Returns whether it changed.
+    fn set_foreground(&mut self, foreground: Foreground) -> bool {
+        if foreground == self.foreground {
+            return false;
+        }
+        if foreground == Foreground::Shell {
+            self.agent = None;
+            self.done = false;
+        }
+        self.foreground = foreground;
+        true
+    }
+
+    /// The AI agent running in it, when its hooks reach gf.
+    pub fn agent(&self) -> Option<&gf_agent::Session> {
+        self.agent.as_ref()
+    }
+
+    /// Whether its agent finished a turn the user has not looked at.
+    pub fn done(&self) -> bool {
+        self.done
+    }
+
+    /// Its agent as the worktree cards show it.
+    fn agent_card(&self) -> Option<crate::features::worktrees::AgentCard> {
+        use crate::features::worktrees::{AgentCard, AgentState};
+        use gf_agent::Activity;
+        let agent = self.agent.as_ref()?;
+        let (state, status) = match &agent.activity {
+            Activity::Asking(what) => (AgentState::Asking, what.clone()),
+            Activity::Working => (AgentState::Working, agent.tool.clone().unwrap_or_default()),
+            // Done or at rest, it says what it answered (quietly at rest).
+            Activity::Waiting => (
+                if self.done {
+                    AgentState::Done
+                } else {
+                    AgentState::Waiting
+                },
+                agent.message.as_deref().map(one_line).unwrap_or_default(),
+            ),
+            Activity::Ended => return None,
+        };
+        Some(AgentCard {
+            shell: self.id,
+            folder: agent
+                .cwd
+                .clone()
+                .or_else(|| self.cwd.clone())
+                .unwrap_or_else(|| self.root.clone()),
+            key: agent.provider.key,
+            state,
+            status,
+            subagents: agent.running_subagents(),
+            since: agent.since,
+            tip: match state {
+                AgentState::Done => {
+                    format!("{}\nfinished while you looked elsewhere", agent_hint(agent))
+                }
+                _ => agent_hint(agent),
+            },
+        })
+    }
+
+    /// Whether its agent waits for the user to allow a tool.
+    pub fn asking(&self) -> bool {
+        self.agent
+            .as_ref()
+            .is_some_and(|a| matches!(a.activity, gf_agent::Activity::Asking(_)))
+    }
+
     fn job_for(foreground: &Foreground) -> Job {
         match foreground {
             Foreground::Shell => Job::Idle,
@@ -145,6 +231,31 @@ impl Session {
             Foreground::Unknown => Job::Alive,
         }
     }
+}
+
+/// An agent's hover text: what it does, then each subagent of the turn.
+fn agent_hint(agent: &gf_agent::Session) -> String {
+    let mut lines = vec![format!("{} · {}", agent.provider.name, agent.status())];
+    if let (gf_agent::Activity::Waiting, Some(message)) = (&agent.activity, &agent.message) {
+        lines.push(format!("  {}", one_line(message)));
+    }
+    for sub in &agent.subagents {
+        let kind = sub.kind.as_deref().unwrap_or("subagent");
+        let what = match (sub.running, &sub.tool, &sub.message) {
+            (true, Some(tool), _) => tool.clone(),
+            (true, None, _) => "working".to_owned(),
+            (false, _, Some(message)) => format!("done · {}", one_line(message)),
+            (false, _, None) => "done".to_owned(),
+        };
+        lines.push(format!("↳ {kind} · {what}"));
+    }
+    lines.join("\n")
+}
+
+/// The first line of an agent's message, short enough for a tooltip.
+fn one_line(message: &str) -> String {
+    let line = message.trim().lines().next().unwrap_or_default();
+    crate::widgets::format::truncate_columns(line, 60)
 }
 
 /// The gap between the shell and the list of shells.
@@ -179,6 +290,8 @@ pub struct Launch<'a> {
     pub scrollback: usize,
     /// ⌥ + a key is Meta (`terminal.option_as_meta`).
     pub option_as_meta: bool,
+    /// Where agents' hooks reach gf (`GF_AGENT_SOCKET`), when it listens.
+    pub agent_socket: Option<&'a Path>,
 }
 
 /// `layout`: the widget size the shell will get, when known.
@@ -188,8 +301,21 @@ fn start(launch: &Launch<'_>, layout: Option<iced::Size<f32>>) -> std::io::Resul
         tokens,
         scrollback,
         option_as_meta,
+        agent_socket,
     } = *launch;
     static NEXT: AtomicU64 = AtomicU64::new(1);
+    let id = NEXT.fetch_add(1, Ordering::Relaxed);
+    // An agent started in this shell sends its hook events to gf, naming
+    // the shell (docs/AI_INTEGRATION.md §3.3).
+    let agent_env = agent_socket.into_iter().flat_map(|socket| {
+        [
+            (
+                gf_agent::transport::SOCKET_ENV.to_owned(),
+                socket.to_string_lossy().into_owned(),
+            ),
+            (gf_agent::transport::TERMINAL_ENV.to_owned(), id.to_string()),
+        ]
+    });
     let settings = Settings {
         backend: BackendSettings {
             program: platform::terminal_shell(),
@@ -207,13 +333,14 @@ fn start(launch: &Launch<'_>, layout: Option<iced::Size<f32>>) -> std::io::Resul
             ]
             .into_iter()
             .chain(platform::terminal_locale().map(|(k, v)| (k.to_owned(), v.to_owned())))
+            .chain(agent_env)
             .collect(),
             ..BackendSettings::default()
         },
         font: font(tokens),
         theme: ThemeSettings::new(Box::new(palette(tokens))),
     };
-    let mut term = Terminal::new(NEXT.fetch_add(1, Ordering::Relaxed), settings)?;
+    let mut term = Terminal::new(id, settings)?;
     term.set_option_as_meta(option_as_meta);
     Ok(term)
 }
@@ -247,6 +374,8 @@ impl State {
                     foreground,
                     unseen: false,
                     last_output: None,
+                    agent: None,
+                    done: false,
                 });
                 self.status = None;
                 self.select(id)
@@ -358,6 +487,85 @@ impl State {
         self.selected_index().map(|i| &self.sessions[i])
     }
 
+    /// Takes an agent's hook event from shell `id`. Returns whether the
+    /// shell's line changed.
+    /// `in_view`: this tab is the one on screen.
+    pub fn agent_event(
+        &mut self,
+        id: u64,
+        provider: &'static gf_agent::Provider,
+        event: &gf_agent::AgentEvent,
+        in_view: bool,
+        now: Instant,
+    ) -> bool {
+        let shown = in_view && self.selected == Some(id) && self.visible;
+        let Some(s) = self.sessions.iter_mut().find(|s| s.id == id) else {
+            return false;
+        };
+        if event.kind == gf_agent::EventKind::SessionEnded {
+            s.done = false;
+            return s.agent.take().is_some();
+        }
+        let changed = match &mut s.agent {
+            Some(agent) if agent.id == event.session && agent.provider == provider => {
+                agent.apply(event, now)
+            }
+            // A new session in the same shell (`/clear`, another agent).
+            _ => {
+                s.agent = Some(gf_agent::Session::new(provider, event, now));
+                true
+            }
+        };
+        // A question in a shell not in view is marked like unseen output.
+        if s.asking() && !shown {
+            s.unseen = true;
+        }
+        // A turn that ends out of sight stays marked done until looked at.
+        let waiting = s
+            .agent
+            .as_ref()
+            .is_some_and(|a| a.activity == gf_agent::Activity::Waiting);
+        let ended_turn = matches!(event.kind, gf_agent::EventKind::TurnEnded { .. });
+        let done = waiting && (s.done || (ended_turn && !shown));
+        let changed = changed || done != s.done;
+        s.done = done;
+        changed
+    }
+
+    /// The shown shell is in view: its finished turn has been seen.
+    /// Returns whether that changed anything.
+    pub fn seen(&mut self) -> bool {
+        let selected = self.selected;
+        match self.sessions.iter_mut().find(|s| Some(s.id) == selected) {
+            Some(s) if self.visible && s.done => {
+                s.done = false;
+                true
+            }
+            _ => false,
+        }
+    }
+
+    /// The finished turns of these shells have been seen (their tree was
+    /// looked at). Returns whether that changed anything.
+    pub fn clear_done(&mut self, ids: &[u64]) -> bool {
+        let mut changed = false;
+        for s in self.sessions.iter_mut().filter(|s| ids.contains(&s.id)) {
+            changed |= std::mem::take(&mut s.done);
+        }
+        changed
+    }
+
+    /// The agents in this tab's shells, as the worktree cards show them.
+    pub fn agent_cards(&self) -> impl Iterator<Item = crate::features::worktrees::AgentCard> + '_ {
+        self.sessions.iter().filter_map(Session::agent_card)
+    }
+
+    /// Whether an agent in one of this tab's shells waits for the user to
+    /// allow a tool.
+    pub fn asking(&self) -> bool {
+        self.sessions.iter().any(Session::asking)
+    }
+
     /// Whether the shell `id` is one of this tab's.
     pub fn owns(&self, id: u64) -> bool {
         self.sessions.iter().any(|s| s.id == id)
@@ -403,10 +611,14 @@ impl State {
         list::actions(t, self.selected)
     }
 
-    /// The panel title: with one shell, what it runs (`TERMINAL · zsh`).
+    /// The panel title: with one shell, what it runs (`TERMINAL · zsh`),
+    /// and what its agent does (`TERMINAL · claude · Edit src/x.rs`).
     pub fn title(&self) -> String {
         match self.lone() {
-            Some(s) => format!("TERMINAL · {}", s.name()),
+            Some(s) => match s.agent() {
+                Some(agent) => format!("TERMINAL · {} · {}", s.name(), agent.status()),
+                None => format!("TERMINAL · {}", s.name()),
+            },
             None => "TERMINAL".to_owned(),
         }
     }
@@ -491,11 +703,7 @@ impl State {
     pub fn refresh(&mut self, now: Instant) -> bool {
         let mut changed = false;
         for s in &mut self.sessions {
-            let foreground = s.term.foreground();
-            if foreground != s.foreground {
-                s.foreground = foreground;
-                changed = true;
-            }
+            changed |= s.set_foreground(s.term.foreground());
             changed |= s.read_cwd();
             if s.last_output
                 .is_some_and(|at| now.duration_since(at) >= SETTLE)
@@ -521,7 +729,7 @@ impl State {
                     session.unseen = true;
                 }
                 session.last_output = Some(Instant::now());
-                session.foreground = session.term.foreground();
+                session.set_foreground(session.term.foreground());
                 session.read_cwd();
                 return None;
             }
@@ -677,6 +885,7 @@ mod tests {
             tokens,
             scrollback: gf_config::DEFAULT_SCROLLBACK,
             option_as_meta: false,
+            agent_socket: None,
         }
     }
 
@@ -891,6 +1100,7 @@ mod tests {
             tokens: &tokens,
             scrollback: 300,
             option_as_meta: false,
+            agent_socket: None,
         });
         let id = state.id().expect("shell");
         // Its events are read, as the app's subscription does.
@@ -928,6 +1138,12 @@ mod tests {
         let mark = |job| list::mark(&t, &job);
         assert_eq!(mark(Job::Idle), ("❯", t.dim));
         assert_eq!(mark(Job::Running(Some("vim".into()))), ("●", t.accent()));
+        let agent = |a| list::agent_mark(&t, &a);
+        assert_eq!(
+            agent(gf_agent::Activity::Asking("Bash rm x".into())),
+            ("?", t.warning())
+        );
+        assert_eq!(agent(gf_agent::Activity::Waiting), ("❯", t.accent()));
     }
 
     // POSIX job control: the program is the terminal's foreground group.

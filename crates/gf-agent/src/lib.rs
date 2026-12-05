@@ -2,6 +2,15 @@
 //!
 //! Agents such as Claude Code, Codex and Gemini CLI run hooks on their
 //! events. gf installs `gf-agent-hook` as that hook; it forwards each event
-//! over a local socket ([`transport`]) to the gf that started the terminal.
+//! over a local socket ([`transport`]) to the gf that started the terminal,
+//! which reads it ([`event`]) into what the agent is doing ([`session`]).
 
+pub mod event;
+pub mod install;
+pub mod provider;
+pub mod session;
 pub mod transport;
+
+pub use event::{AgentEvent, EventKind, SubagentRef, Tool};
+pub use provider::Provider;
+pub use session::{Activity, Session, Subagent};

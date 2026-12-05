@@ -175,6 +175,19 @@ pub struct Page {
     pub editor_open: bool,
     /// Why the editor did not open (shown under its row until a pick).
     pub editor_error: Option<String>,
+    /// TOOLS → AGENTS: each agent and whether gf's hook is in its settings.
+    pub agents: Vec<AgentRow>,
+}
+
+/// TOOLS → AGENTS: one agent CLI.
+#[derive(Debug, Clone)]
+pub struct AgentRow {
+    pub provider: &'static gf_agent::Provider,
+    /// Its settings file, where the hook goes.
+    pub file: PathBuf,
+    /// The CLI is on the `PATH` gf gives its shells.
+    pub found: bool,
+    pub hook: Probe<gf_agent::install::HookState>,
 }
 
 impl Page {
@@ -288,6 +301,9 @@ pub enum Message {
     ToggleOptionAsMeta,
     /// Turn copying `.worktreeinclude` files into new worktrees on or off.
     ToggleCopyIncluded,
+    /// Put gf's hook into this agent's settings (`true`), or take it out
+    /// (asks first).
+    AgentHook(&'static str, bool),
     /// Wait for the next ⌘ key press as this shortcut's key.
     ChangeKey(Action),
     /// Stop waiting for a key press.
@@ -961,9 +977,56 @@ fn tools<'a>(t: &'a Tokens, p: &Props<'a>) -> Element<'a, Message> {
                 ),
             ]
         ),
+        agents(t, &p.page.agents),
     ]
     .spacing(10)
     .into()
+}
+
+/// TOOLS → AGENTS: per agent CLI, whether its hook reports to gf, and the
+/// button that puts it in or takes it out.
+fn agents<'a>(t: &'a Tokens, rows: &'a [AgentRow]) -> Element<'a, Message> {
+    use gf_agent::install::HookState;
+    let mut col = Column::new().spacing(10).push(heading(
+        t,
+        "AGENTS",
+        Some("agents in gf's terminals show what they do"),
+        None,
+    ));
+    for row in rows {
+        let key = row.provider.key;
+        let (state, button): (Element<'a, Message>, Option<(&str, bool)>) = match &row.hook {
+            Probe::Checking => (dim(t, "checking…").into(), None),
+            Probe::Known(HookState::Installed(_)) => (
+                colored(t, "● reports to gf", t.success()).into(),
+                Some(("Remove", false)),
+            ),
+            Probe::Known(_) if !row.found => (
+                dim(t, format!("{} not found", row.provider.name)).into(),
+                Some(("Install", true)),
+            ),
+            Probe::Known(_) => (dim(t, "hook not installed").into(), Some(("Install", true))),
+            Probe::Failed(error) => (
+                colored(t, format!("✗ {error}"), t.error()).into(),
+                Some(("Install", true)),
+            ),
+        };
+        let button = button.map(|(label, install)| {
+            widgets::text_button(t, label, None, Some(Message::AgentHook(key, install)))
+        });
+        let mut note = format!("in {}", widgets::format::tilde(&row.file));
+        if key == "codex" && matches!(row.hook, Probe::Known(HookState::Installed(_))) {
+            note.push_str(" · Codex asks once to trust it (/hooks)");
+        }
+        col = col.push(
+            column![
+                labeled(t, key, row![state, space().width(Length::Fill), button]),
+                row![space().width(t.cols(15)), dim(t, note)].spacing(8),
+            ]
+            .spacing(2),
+        );
+    }
+    col.into()
 }
 
 fn keys<'a>(t: &'a Tokens, page: &'a Page, keymap: &Keymap) -> Element<'a, Message> {
