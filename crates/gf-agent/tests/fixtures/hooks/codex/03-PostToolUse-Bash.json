@@ -1,0 +1,15 @@
+{
+  "session_id": "01a24394-f09f-77a0-bab3-97fb8190f3a1",
+  "turn_id": "01a24394-f62b-7393-9857-fc78ca96f459",
+  "transcript_path": "/Users/me/.codex/sessions/2026/12/05/rollout-2026-12-05T09-22-44-01a24394-f09f-77a0-bab3-97fb8190f3a1.jsonl",
+  "cwd": "/work/repo",
+  "hook_event_name": "PostToolUse",
+  "model": "gpt-6.2-sol",
+  "permission_mode": "bypassPermissions",
+  "tool_name": "Bash",
+  "tool_input": {
+    "command": "printf '%s' hello > codex.txt"
+  },
+  "tool_response": "",
+  "tool_use_id": "exec-25c08992-8944-4511-b635-47fce63c3609"
+}

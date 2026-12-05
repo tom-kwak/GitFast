@@ -15,6 +15,7 @@ gf-core = { path = "crates/gf-core" }
 gf-git = { path = "crates/gf-git" }
 # gf-commands = { path = "crates/gf-commands" }
 # gf-flow = { path = "crates/gf-flow" }
+# gf-agent = { path = "crates/gf-agent" }
 gf-hosting = { path = "crates/gf-hosting" }
 gf-hosting-github = { path = "crates/gf-hosting-github" }
 gf-hosting-gitlab = { path = "crates/gf-hosting-gitlab" }

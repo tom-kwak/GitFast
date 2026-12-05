@@ -1,0 +1,88 @@
+{
+  "session_id": "49b5b78c-9b36-442b-9790-cb822ebed378",
+  "transcript_path": "/Users/me/.claude/projects/-work-repo/49b5b78c-9b36-442b-9790-cb822ebed378.jsonl",
+  "cwd": "/work/repo",
+  "prompt_id": "866a3882-4b2d-4fef-ad7b-2a11d313f58c",
+  "permission_mode": "acceptEdits",
+  "effort": {
+    "level": "medium"
+  },
+  "hook_event_name": "PostToolUse",
+  "tool_name": "Agent",
+  "tool_input": {
+    "description": "Read notes.txt and reply with content",
+    "prompt": "Use the Read tool to read the file at /work/repo/notes.txt. Then reply with exactly its content and nothing else.",
+    "subagent_type": "general-purpose",
+    "run_in_background": false
+  },
+  "tool_response": {
+    "status": "completed",
+    "prompt": "Use the Read tool to read the file at /work/repo/notes.txt. Then reply with exactly its content and nothing else.",
+    "agentId": "a5621cc2fea6d84f2",
+    "agentType": "general-purpose",
+    "toolsUsed": [
+      "Read"
+    ],
+    "harnessNoteCount": 0,
+    "harnessTailCount": 0,
+    "adviceNotes": [],
+    "harnessSectionHash": "0e3665196b9a91a2",
+    "content": [
+      {
+        "type": "text",
+        "text": "hello"
+      }
+    ],
+    "resolvedModel": "claude-haiku-5-5",
+    "totalDurationMs": 2665,
+    "totalTokens": 19526,
+    "totalToolUseCount": 1,
+    "usage": {
+      "output_tokens_details": {
+        "thinking_tokens": 54
+      },
+      "input_tokens": 2,
+      "cache_creation_input_tokens": 2365,
+      "cache_read_input_tokens": 17101,
+      "output_tokens": 58,
+      "server_tool_use": {
+        "web_search_requests": 0,
+        "web_fetch_requests": 0
+      },
+      "service_tier": "standard",
+      "cache_creation": {
+        "ephemeral_1h_input_tokens": 0,
+        "ephemeral_5m_input_tokens": 2365
+      },
+      "inference_geo": "global",
+      "iterations": [
+        {
+          "input_tokens": 2,
+          "output_tokens": 58,
+          "cache_read_input_tokens": 17101,
+          "cache_creation_input_tokens": 2365,
+          "cache_creation": {
+            "ephemeral_5m_input_tokens": 2365,
+            "ephemeral_1h_input_tokens": 0
+          },
+          "type": "message"
+        }
+      ],
+      "speed": "standard",
+      "fallback_credit": null
+    },
+    "toolStats": {
+      "readCount": 1,
+      "searchCount": 0,
+      "bashCount": 0,
+      "editFileCount": 0,
+      "linesAdded": 0,
+      "linesRemoved": 0,
+      "otherToolCount": 0
+    },
+    "toolsUsedLine": "<tools-used-before-summary>Read</tools-used-before-summary>",
+    "canContinueAgent": true
+  },
+  "tool_use_id": "toolu_018Ksqe9TSLaAQiyqeb88fcx",
+  "duration_ms": 2667
+}

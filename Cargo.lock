@@ -1404,6 +1404,14 @@ dependencies = [
 ]
 
 [[package]]
+name = "gf-agent"
+version = "0.2.0"
+dependencies = [
+ "tempfile",
+ "tokio",
+]
+
+[[package]]
 name = "gf-app"
 version = "0.2.0"
 dependencies = [

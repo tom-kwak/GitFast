@@ -1,0 +1,18 @@
+[package]
+name = "gf-agent"
+description = "AI coding agent integration: events, providers and the hook bridge."
+version.workspace = true
+edition.workspace = true
+rust-version.workspace = true
+license.workspace = true
+publish.workspace = true
+
+[dependencies]
+tokio = { workspace = true, features = ["net", "io-util", "time"] }
+
+[dev-dependencies]
+tokio = { workspace = true, features = ["net", "io-util", "time", "macros", "rt"] }
+tempfile.workspace = true
+
+[lints]
+workspace = true

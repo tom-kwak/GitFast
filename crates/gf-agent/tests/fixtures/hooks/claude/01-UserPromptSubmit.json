@@ -1,0 +1,9 @@
+{
+  "session_id": "49b5b78c-9b36-442b-9790-cb822ebed378",
+  "transcript_path": "/Users/me/.claude/projects/-work-repo/49b5b78c-9b36-442b-9790-cb822ebed378.jsonl",
+  "cwd": "/work/repo",
+  "prompt_id": "866a3882-4b2d-4fef-ad7b-2a11d313f58c",
+  "permission_mode": "acceptEdits",
+  "hook_event_name": "UserPromptSubmit",
+  "prompt": "Use the Write tool to create notes.txt containing 'hello'. Then use the Agent tool to start one general-purpose subagent that reads notes.txt with the Read tool and replies with its content. Then answer 'done'."
+}

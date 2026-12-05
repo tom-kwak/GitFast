@@ -1,0 +1,16 @@
+{
+  "session_id": "01a24394-f09f-77a0-bab3-97fb8190f3a1",
+  "turn_id": "01a24394-f62b-7393-9857-fc78ca96f459",
+  "transcript_path": "/Users/me/.codex/sessions/2026/12/05/rollout-2026-12-05T09-22-44-01a24394-f09f-77a0-bab3-97fb8190f3a1.jsonl",
+  "cwd": "/work/repo",
+  "hook_event_name": "PostToolUse",
+  "model": "gpt-6.2-sol",
+  "permission_mode": "bypassPermissions",
+  "tool_name": "collaborationspawn_agent",
+  "tool_input": {
+    "task_name": "read_file",
+    "message": "gAAAAABrE1lh09R8nq79c1ro6QhVjpXgqcFkrkOg2sMb_wjit3bPGGZPrTcVDIuvD7gheLrll0QSjBZFe_4LWf_FvgRzC5yEJ64jazPhRzzLgYM5iGomp61K1gKBgCBXNHUPc4W5v_i9gHHljs4szyed82jmE0owx3vkPvTypRHAIxUEBskaHFL7us35PVt-SvFT8EieqgT4"
+  },
+  "tool_response": "{\"task_name\":\"/root/read_file\"}",
+  "tool_use_id": "call_3a2ccaee4bee4853bf9cee50060c02bf"
+}
