@@ -58,10 +58,10 @@ pub struct Provider {
 }
 ```
 
-| | 프롬프트 | 도구 시작/끝 | 권한 | 서브 에이전트 | 턴 끝 | 설정 파일 |
+| | 프롬프트 | 도구 시작/끝 | 권한 | 서브 에이전트 | 턴 끝·중단 | 설정 파일 |
 |---|---|---|---|---|---|---|
-| claude | `UserPromptSubmit` | `PreToolUse` / `PostToolUse` | `PermissionRequest`, `Notification`(`permission`) | `SubagentStart/Stop`, 도구 `Agent` | `Stop` | `$CLAUDE_CONFIG_DIR` 또는 `~/.claude/settings.json` |
-| codex | `UserPromptSubmit` | `PreToolUse` / `PostToolUse` | `PermissionRequest` | `SubagentStart/Stop`, 도구 `collaborationspawn_agent` | `Stop` | `$CODEX_HOME` 또는 `~/.codex/config.toml`의 `[hooks]` |
+| claude | `UserPromptSubmit` | `PreToolUse` / `PostToolUse` | `PermissionRequest`, `Notification`(`permission`) | `SubagentStart/Stop`, 도구 `Agent` | `Stop`, 중단 `StopFailure` | `$CLAUDE_CONFIG_DIR` 또는 `~/.claude/settings.json` |
+| codex | `UserPromptSubmit` | `PreToolUse` / `PostToolUse` | `PermissionRequest` | `SubagentStart/Stop`, 도구 `collaborationspawn_agent` | `Stop`, 중단 `Interrupt` | `$CODEX_HOME` 또는 `~/.codex/config.toml`의 `[hooks]` |
 
 Codex의 `hooks.json`은 인증 없이 확인할 수 없어(hook 전에 멈춤) P0에서 확인한 `config.toml [hooks]`에 넣습니다.
 
@@ -162,7 +162,7 @@ PLAN.md §4-1(터미널 스타일), §4-2(상호작용 원칙)를 따릅니다. 
 | 세션마다 hook 넣기 | `--settings '<json>'` | `-c 'hooks.<Event>=[…]'` + 신뢰(`--dangerously-bypass-hook-trust` 또는 `/hooks`에서 승인) |
 
 - **권한 대기 이벤트는 P0에서 받지 못했습니다.** 시험한 명령이 허용 경로라 질문 없이 실행됐습니다. Claude의 대화형 TUI에서 후속으로 확인한 순서는 §8에 기록했습니다.
-- **Gemini CLI·Antigravity**: Gemini CLI는 무료 티어가 끝나 이 계정에서 도구 호출 이벤트를 받지 못했고, 후속 CLI `agy` 1.2.2의 `--help`에는 hooks와 ACP 옵션이 없습니다. hook으로 상태를 받을 수 없어 gf는 지원하지 않습니다(Settings → AGENTS에도 없음). `agy`가 hooks를 지원하면 이름 표(`Provider`) 한 줄로 추가합니다.
+- **Gemini CLI·Antigravity**: Gemini CLI는 무료 티어가 끝나 이 계정에서 도구 호출 이벤트를 받지 못했고, 후속 CLI `agy` 1.2.2의 `--help`에는 hooks와 ACP 옵션이 없습니다. hook으로 상태를 받을 수 없어 gf는 지원하지 않습니다(Settings → AGENTS에도 없음). 다만 0.3.x에서 연결해 `~/.gemini/settings.json`에 남은 gf hook이 있으면 AGENTS에 "old gf hook" 줄이 나타나고 Remove로 지울 수 있습니다(`provider::LEGACY`, 제거 전용). `agy`가 hooks를 지원하면 이름 표(`Provider`) 한 줄로 추가합니다.
 - **브리지 오버헤드**: release 바이너리 340 KB. 842바이트 이벤트를 200번씩 보낸 평균입니다(이 Mac, 프로세스 시작 포함).
 
   | 경우 | 1회 |

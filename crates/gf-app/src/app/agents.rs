@@ -67,8 +67,26 @@ impl Home {
             .collect()
     }
 
+    /// Agents gf no longer follows: their settings may still hold the hook
+    /// of an older gf.
+    fn legacy_targets(&self) -> Vec<Target> {
+        let Some(dir) = &self.dir else {
+            return Vec::new();
+        };
+        let env = self.env;
+        gf_agent::provider::LEGACY
+            .into_iter()
+            .filter_map(|p| {
+                install::target(p, dir, |var| env.then(|| std::env::var_os(var)).flatten())
+            })
+            .collect()
+    }
+
     fn target(&self, key: &str) -> Option<Target> {
-        self.targets().into_iter().find(|t| t.provider.key == key)
+        self.targets()
+            .into_iter()
+            .chain(self.legacy_targets())
+            .find(|t| t.provider.key == key)
     }
 }
 
@@ -282,6 +300,7 @@ impl App {
     /// has gf's hook (Settings → AGENTS).
     pub(super) fn probe_agent_hooks(&mut self) -> Task<Message> {
         let targets = self.agent_home.targets();
+        let legacy = self.agent_home.legacy_targets();
         if self.settings_page.agents.is_empty() {
             self.settings_page.agents = targets
                 .iter()
@@ -296,9 +315,16 @@ impl App {
         }
         Task::perform(
             async move {
-                tokio::task::spawn_blocking(move || targets.iter().map(read_row).collect())
-                    .await
-                    .unwrap_or_default()
+                tokio::task::spawn_blocking(move || {
+                    let mut rows: Vec<AgentRow> = targets.iter().map(read_row).collect();
+                    // An old agent is listed only while its hook is there.
+                    rows.extend(legacy.iter().map(read_row).filter(|row| {
+                        matches!(row.hook, Probe::Known(install::HookState::Installed(_)))
+                    }));
+                    rows
+                })
+                .await
+                .unwrap_or_default()
             },
             Message::AgentHooks,
         )
@@ -380,7 +406,13 @@ impl App {
         install: bool,
         result: Result<(), String>,
     ) -> Task<Message> {
-        let name = gf_agent::provider::find(key).map_or(key, |p| p.name);
+        let name = gf_agent::provider::find(key)
+            .or_else(|| {
+                gf_agent::provider::LEGACY
+                    .into_iter()
+                    .find(|p| p.key == key)
+            })
+            .map_or(key, |p| p.name);
         match result {
             Ok(()) if install => self.flash(
                 NoteKind::Info,
@@ -511,6 +543,34 @@ mod tests {
         let claude = home.target("claude").expect("claude");
         assert!(claude.file.starts_with(dir.path()));
         assert_eq!(home.targets().len(), gf_agent::provider::ALL.len());
+    }
+
+    #[test]
+    fn a_hook_of_an_agent_gf_dropped_can_still_be_taken_out() {
+        let dir = tempfile::tempdir().expect("dir");
+        let home = Home::at(dir.path(), None);
+        let gemini = home.target("gemini").expect("legacy target");
+        assert!(
+            !home.targets().iter().any(|t| t.provider.key == "gemini"),
+            "not an agent gf follows"
+        );
+        std::fs::create_dir_all(gemini.file.parent().expect("dir")).expect("folder");
+        std::fs::write(
+            &gemini.file,
+            r#"{"model":"x","hooks":{"BeforeTool":[{"hooks":[{"type":"command","command":"/p/gf-agent-hook gemini"}]}]}}"#,
+        )
+        .expect("old settings");
+        assert!(matches!(
+            read_row(&gemini).hook,
+            Probe::Known(install::HookState::Installed(_))
+        ));
+        install::apply(&gemini, &Change::Remove).expect("remove");
+        assert!(matches!(
+            read_row(&gemini).hook,
+            Probe::Known(install::HookState::Absent)
+        ));
+        let left = std::fs::read_to_string(&gemini.file).expect("settings");
+        assert!(left.contains("\"model\""));
     }
 
     #[test]

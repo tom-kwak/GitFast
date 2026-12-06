@@ -550,12 +550,15 @@ impl State {
         !self.sessions.is_empty()
     }
 
-    /// The shells that started in or moved into one of `folders` (or below).
+    /// The shells now in one of `folders` (or below); one whose folder is not
+    /// known yet counts by where it started.
     fn ids_in(&self, folders: &[PathBuf]) -> Vec<u64> {
         let inside = |p: &Path| folders.iter().any(|f| p.starts_with(f));
+        // Where a shell is now, not where it started: one that has left the
+        // folder holds nothing of it.
         self.sessions
             .iter()
-            .filter(|s| inside(&s.root) || s.cwd.as_deref().is_some_and(inside))
+            .filter(|s| s.cwd.as_deref().map_or_else(|| inside(&s.root), inside))
             .map(|s| s.id)
             .collect()
     }
@@ -655,10 +658,15 @@ impl State {
         {
             s.permission = None;
         }
-        let was_waiting = s
-            .agent
-            .as_ref()
-            .is_some_and(|a| a.activity == gf_agent::Activity::Waiting);
+        // Only a session that was at work can end a turn: a new one (an
+        // agent that just started, `/clear`) begins by waiting.
+        let was_active = same
+            && s.agent.as_ref().is_some_and(|a| {
+                matches!(
+                    a.activity,
+                    gf_agent::Activity::Working | gf_agent::Activity::Asking(_)
+                )
+            });
         let changed = match &mut s.agent {
             Some(agent) if agent.id == event.session && agent.provider == provider => {
                 agent.apply(event, now)
@@ -678,9 +686,12 @@ impl State {
             .agent
             .as_ref()
             .is_some_and(|a| a.activity == gf_agent::Activity::Waiting);
-        let ended_turn = matches!(event.kind, gf_agent::EventKind::TurnEnded { .. });
+        let ended_turn = matches!(
+            event.kind,
+            gf_agent::EventKind::TurnEnded { .. } | gf_agent::EventKind::TurnAborted { .. }
+        );
         // The turn's last subagent can be what ends it.
-        let ended = ended_turn || !was_waiting;
+        let ended = ended_turn || was_active;
         let done = waiting && (s.done || (ended && !shown));
         let changed = changed || done != s.done;
         s.done = done;
@@ -1374,6 +1385,92 @@ mod tests {
             ("?", t.warning())
         );
         assert_eq!(agent(gf_agent::Activity::Waiting), ("❯", t.accent()));
+    }
+
+    fn hook(kind: gf_agent::EventKind, sub: Option<&str>) -> gf_agent::AgentEvent {
+        gf_agent::AgentEvent {
+            session: "s".into(),
+            subagent: sub.map(|id| gf_agent::SubagentRef {
+                id: id.into(),
+                kind: None,
+            }),
+            cwd: None,
+            kind,
+        }
+    }
+
+    /// Feeds shell `id` the events of an agent out of sight; whether it
+    /// ends up marked done.
+    fn done_after(kinds: Vec<(gf_agent::EventKind, Option<&str>)>) -> bool {
+        let (mut state, ids) = three_shells();
+        let now = Instant::now();
+        for (kind, sub) in kinds {
+            state.agent_event(
+                ids[0],
+                &gf_agent::provider::CLAUDE,
+                &hook(kind, sub),
+                false,
+                now,
+            );
+        }
+        state.session(ids[0]).expect("shell").done
+    }
+
+    #[test]
+    fn an_agent_that_only_starts_out_of_sight_is_not_marked_done() {
+        use gf_agent::EventKind::*;
+        assert!(!done_after(vec![(SessionStarted, None)]));
+        // `/clear` over a working agent starts a new, waiting session.
+        let (mut state, ids) = three_shells();
+        let now = Instant::now();
+        let claude = &gf_agent::provider::CLAUDE;
+        state.agent_event(ids[0], claude, &hook(PromptSubmitted, None), false, now);
+        let mut cleared = hook(SessionStarted, None);
+        cleared.session = "other".into();
+        state.agent_event(ids[0], claude, &cleared, false, now);
+        assert!(!state.session(ids[0]).expect("shell").done);
+    }
+
+    #[test]
+    fn a_turn_that_ends_out_of_sight_is_marked_done() {
+        use gf_agent::EventKind::*;
+        assert!(done_after(vec![
+            (PromptSubmitted, None),
+            (TurnEnded { message: None }, None),
+        ]));
+        assert!(done_after(vec![
+            (PromptSubmitted, None),
+            (TurnAborted { message: None }, None),
+        ]));
+    }
+
+    #[test]
+    fn the_last_subagent_after_the_turn_marks_the_shell_done() {
+        use gf_agent::EventKind::*;
+        let start = || {
+            vec![
+                (PromptSubmitted, None),
+                (SubagentStarted, Some("bg")),
+                (TurnEnded { message: None }, None),
+            ]
+        };
+        assert!(!done_after(start()), "still working on a subagent");
+        let mut all = start();
+        all.push((SubagentStopped { message: None }, Some("bg")));
+        assert!(done_after(all));
+    }
+
+    #[test]
+    fn shells_that_left_a_folder_are_not_closed_with_it() {
+        let (mut state, ids) = three_shells();
+        let tree = state.sessions[0].root.clone();
+        let set = |state: &mut State, i: usize, cwd: Option<PathBuf>| state.sessions[i].cwd = cwd;
+        set(&mut state, 0, None);
+        set(&mut state, 1, Some(tree.join("src")));
+        set(&mut state, 2, Some(PathBuf::from("/somewhere/else")));
+        let folders = [tree];
+        assert_eq!(state.ids_in(&folders), vec![ids[0], ids[1]]);
+        assert_eq!(state.count_in(&folders), 2);
     }
 
     // POSIX job control: the program is the terminal's foreground group.

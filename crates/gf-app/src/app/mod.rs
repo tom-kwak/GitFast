@@ -240,6 +240,8 @@ pub enum Message {
     LoggedOut(gf_hosting::Account, Result<(), String>),
     /// Something the settings screen reads in the background.
     SettingsProbed(settings::Probed),
+    /// The trees of a cleanup were checked (off the UI thread).
+    CleanupChecked(Box<worktree_ops::CleanupCheck>),
     /// AGENTS read again (off the UI thread).
     AgentHooks(Vec<settings_view::AgentRow>),
     /// gf's hook was put into (`true`) or taken out of an agent's settings.
@@ -782,6 +784,7 @@ impl App {
             Message::LoggedIn(done) => self.logged_in(*done),
             Message::LoggedOut(account, result) => self.logged_out(account, result),
             Message::SettingsProbed(probed) => self.settings_probed(probed),
+            Message::CleanupChecked(check) => self.cleanup_checked(*check),
             Message::AgentHooks(rows) => {
                 self.settings_page.agents = rows;
                 Task::none()
