@@ -1,0 +1,117 @@
+<!DOCTYPE html>
+<html lang="en">
+<head>
+  <meta charset="utf-8">
+  <meta name="viewport" content="width=device-width, initial-scale=1">
+  <title>Download gf</title>
+  <meta name="description" content="Install gf on macOS or Windows with one command.">
+  <link rel="icon" href="assets/gf-icon.png">
+  <link rel="preconnect" href="https://fonts.googleapis.com">
+  <link rel="preconnect" href="https://fonts.gstatic.com" crossorigin>
+  <link href="https://fonts.googleapis.com/css2?family=Geist:wght@400;500;600&family=Geist+Mono:wght@400;500;600&display=swap" rel="stylesheet">
+  <link rel="stylesheet" href="site.css?v=6">
+</head>
+<body>
+  <header class="nav">
+    <div class="wrap">
+      <a class="brand" href="index.html"><img src="assets/gf-icon.png" alt="">gf</a>
+      <nav class="nav-links" aria-label="Main">
+        <a class="hide-sm" href="index.html#speed">Performance</a>
+        <a class="hide-sm" href="index.html#git">Features</a>
+        <a class="hide-sm" href="index.html#agents">Agents</a>
+        <a href="docs.html">Docs</a>
+        <a class="hide-sm" href="https://github.com/tom-kwak/GitFast">GitHub</a>
+        <a class="btn primary" href="download.html" aria-current="page">Download</a>
+      </nav>
+    </div>
+  </header>
+
+  <main>
+    <div class="wrap dl-hero">
+      <h1>Install gf</h1>
+      <p class="lede">Copy one line into your terminal. It downloads the latest release, installs it, and updates it the next time you run it.</p>
+    </div>
+
+    <div class="wrap">
+      <div class="platforms">
+        <article class="platform" data-platform="macos">
+          <header><h2>macOS</h2><span class="tag">11+ · Apple silicon or Intel</span></header>
+          <p>Installs <code>gf.app</code> into <code>/Applications</code>, or <code>~/Applications</code> when that is not writable.</p>
+          <div class="label">Terminal</div>
+          <div class="install-line" data-cmd="unix"><span class="prompt">$</span><code></code></div>
+          <ul>
+            <li>Picks the <code>.dmg</code> for your architecture (arm64 or x86_64).</li>
+            <li>Downloading with <code>curl</code> leaves the app unquarantined, so the unnotarized build opens without a Gatekeeper refusal.</li>
+          </ul>
+        </article>
+
+        <article class="platform" data-platform="windows">
+          <header><h2>Windows</h2><span class="tag">10+ · x64</span></header>
+          <p>Installs for the current user into <code>%LOCALAPPDATA%\Programs\gf</code>. No administrator rights needed.</p>
+          <div class="label">PowerShell</div>
+          <div class="install-line" data-cmd="ps"><span class="prompt">PS&gt;</span><code></code></div>
+          <div class="label">or Git Bash</div>
+          <div class="install-line" data-cmd="unix"><span class="prompt">$</span><code></code></div>
+          <ul>
+            <li>Adds the folder to your user <code>PATH</code> and a Start menu shortcut.</li>
+            <li>In Git Bash, <code>install.sh</code> hands over to <code>install.ps1</code> for you.</li>
+          </ul>
+        </article>
+      </div>
+    </div>
+
+    <section style="padding-bottom: var(--s7)">
+      <div class="wrap">
+        <ol class="steps">
+          <li><b>Copy</b>Press Copy, or <kbd>c</kbd> anywhere on this page.</li>
+          <li><b>Paste and run</b>In Terminal, Git Bash or PowerShell. It needs Git 2.43.1 or later.</li>
+          <li><b>Update the same way</b>Run the same command again to get the latest release.</li>
+        </ol>
+      </div>
+    </section>
+
+    <hr class="rule">
+
+    <section>
+      <div class="wrap split">
+        <div class="section-head" style="margin:0">
+          <h2>Questions</h2>
+          <p>Read the scripts before you run them: <a href="https://github.com/tom-kwak/GitFast/blob/main/scripts/install.sh" style="color:var(--accent)">install.sh</a> · <a href="https://github.com/tom-kwak/GitFast/blob/main/scripts/install.ps1" style="color:var(--accent)">install.ps1</a></p>
+        </div>
+        <div class="faq">
+          <details open>
+            <summary>Can I install a specific version?</summary>
+            <p>Each release carries its own copy of the script, which installs that release, a pre-release too: replace <code>latest/download</code> with <code>download/release-&lt;version&gt;</code> in the command.</p>
+          </details>
+          <details>
+            <summary>Where do the files come from?</summary>
+            <p>From the assets of the <a href="https://github.com/tom-kwak/GitFast/releases" style="color:var(--accent)">GitHub release</a>: a <code>.dmg</code> per architecture on macOS and a <code>.zip</code> on Windows. You can download them there by hand.</p>
+          </details>
+          <details>
+            <summary>Does gf replace my git?</summary>
+            <p>No. gf reads with gitoxide but writes through the <code>git</code> on your machine, so hooks, credential helpers, LFS, signing and your <code>.gitconfig</code> behave as they do in your terminal.</p>
+          </details>
+          <details>
+            <summary>What about Linux?</summary>
+            <p>Linux support is planned. The installer stops with a message on other systems for now.</p>
+          </details>
+        </div>
+      </div>
+    </section>
+  </main>
+
+  <footer>
+    <div class="wrap">
+      <a class="brand" href="index.html"><img src="assets/gf-icon.png" alt="">gf</a>
+      <span>© 2026 tom-kwak · Apache-2.0</span>
+      <nav aria-label="Footer">
+        <a href="docs.html">Docs</a>
+        <a href="download.html">Download</a>
+        <a href="https://github.com/tom-kwak/GitFast/releases">Releases</a>
+        <a href="https://github.com/tom-kwak/GitFast">GitHub</a>
+      </nav>
+    </div>
+  </footer>
+  <script src="site.js?v=3"></script>
+</body>
+</html>
