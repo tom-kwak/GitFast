@@ -1,21 +1,17 @@
 # AI 에이전트 연동 계획
 
-> 상태: P0 완료(§7), P1 구현(§8). 특정 AI 전용이 아니라 **공통 기능 + 제공자(provider)** 구조로 만듭니다.
+> 상태: P0 조사(§7), P1 터미널 연동(§8), P2 변경 파일 표시(§9) 완료.
 > 조사 시점: 2026-12. 외부 도구의 이벤트 이름과 필드는 각 문서 기준이며, 구현 전에 P0에서 다시 확인합니다.
 
 ---
 
 ## 1. 목표
 
-gf는 이미 AI 코딩 에이전트가 일하는 자리입니다. 사용자는 워크트리마다 gf 내장 터미널에서 Claude Code·Codex 같은 TUI를 띄웁니다(DEVELOPMENT.md §3.4의 `↻` Redraw도 이 용도입니다). 지금 gf가 아는 것은 "셸에서 무언가 실행 중(`●`)"과 "워크트리 파일이 바뀌는 중(`EDITING`)"뿐입니다.
+워크트리의 gf 내장 터미널에서 Claude Code, Codex 또는 Gemini CLI를 직접 실행합니다. gf는 hook으로 어느 워크트리에서 작업하는지, 어떤 도구를 실행 중인지, 응답이나 권한 결정을 기다리는지 보여 줍니다. 권한 요청에는 에이전트가 실행 중인 터미널에서 응답합니다.
 
-이 계획은 다음 질문에 gf가 답하게 만듭니다.
-
-1. **어느 워크트리에서 어떤 에이전트가 무엇을 하고 있나** (서브 에이전트 포함, 실행 중 / 권한 대기 / 끝남)
-2. **이 변경은 어느 에이전트의 어느 턴이 만들었나**, 그리고 그 턴만 되돌릴 수 있나
-3. **에이전트에게 git 작업을 맡길 수 있나** (커밋 메시지, 충돌 해결 제안, 새 워크트리에서 작업 시작)
-
-에디터(Zed 등)가 이미 하는 "AI 채팅 패널"을 다시 만드는 것은 목표가 아닙니다. gf만 할 수 있는 것은 **에이전트 활동과 git 상태(워크트리, 변경, 커밋, undo)를 잇는 일**입니다.
+1. **Settings → TOOLS → AGENTS**에서 원하는 CLI의 **Install**을 누릅니다.
+2. 워크트리의 내장 터미널을 열고 `claude`, `codex`, `gemini` 중 하나를 실행합니다. Codex에서 gf hook의 신뢰를 요청하면 Codex의 `/hooks`에서 확인합니다.
+3. **WORKTREES**에서 상태를 확인합니다. 카드에 포커스가 있을 때 `a` 또는 메뉴의 **show agent**로 해당 터미널을 엽니다.
 
 ## 2. 조사 결과: 공개된 연동 방법
 
@@ -25,42 +21,28 @@ gf는 이미 AI 코딩 에이전트가 일하는 자리입니다. 사용자는 �
 | 서브 에이전트 이벤트 | `SubagentStart`/`SubagentStop` (`agent_id`, `agent_type`) | `SubagentStart`/`SubagentStop` (`agent_id`, `agent_type`) | 없음(서브 에이전트는 실험 기능) | |
 | 도구 호출 이벤트 | `PreToolUse`/`PostToolUse` (`tool_name`, `tool_input`, `tool_response`, 서브 에이전트 안이면 `agent_id`) | `PreToolUse`/`PostToolUse`/`PermissionRequest` | `BeforeTool`/`AfterTool` | |
 | 턴 종료 | `Stop` (`last_assistant_message`) | `Stop` | `AfterAgent` | |
-| ACP | 어댑터 `claude-agent-acp`(Agent SDK 기반) | 어댑터 `codex-acp` | 기본 내장 `gemini --acp` | JSON-RPC 2.0 over stdio |
-| 자체 임베드 API | Agent SDK, `-p --output-format stream-json` | `codex app-server`(JSON-RPC), `exec --json` | — | 제공자마다 다름 |
-| OpenTelemetry | ✅ (`agent_id`, `parent_agent_id`) | ✅ | ✅ | 무거움(OTLP 수신기 필요) |
-| 대화 기록 파일 | 있음, **형식 비공개** | 형식 비공개 | 위치 미확인 | 쓰지 않음 |
+| 대화 기록 파일 | 있음, 형식 비공개 | 형식 비공개 | 위치 미확인 | Claude의 권한 거절을 확인할 때만 읽습니다(§8) |
 
-**ACP(Agent Client Protocol)** 는 에디터와 에이전트 사이의 표준 프로토콜입니다(LSP와 비슷합니다). 에이전트를 자식 프로세스로 띄우고 stdio로 JSON-RPC를 주고받습니다.
-- 클라이언트가 받는 것: `session/update` (`agent_message_chunk`, `tool_call`, `tool_call_update`, `plan`, `subagent_update`, `usage_update` …), `session/request_permission`
-- 클라이언트가 대신 해 주는 것(선택): `fs/read_text_file`, `fs/write_text_file`, `terminal/*`
-- 지원 에이전트: Claude(어댑터), Codex(어댑터), Gemini, GitHub Copilot CLI, OpenCode, Cursor, Kiro, Qwen Code 등
-- 지원 클라이언트: Zed, JetBrains, Neovim, Emacs 등
-- 공식 Rust 크레이트: `agent-client-protocol` (Zed가 사용)
-
-**결론**: 범용 연동의 축은 두 개입니다.
-- **관찰(Observe)**: 사용자가 터미널에서 에이전트 TUI를 직접 쓰고, gf는 **hooks**로 이벤트를 받아 보여 줍니다. 세 에이전트 모두 hooks의 모양이 거의 같아서 제공자별 차이는 이벤트 이름과 필드 변환 정도입니다.
-- **구동(Drive)**: gf가 **ACP**로 에이전트를 직접 띄우고 대화합니다. 하나의 ACP 클라이언트로 십여 개 에이전트를 지원합니다.
-
-대화 기록 파일(jsonl)과 OpenTelemetry는 쓰지 않습니다. 앞의 것은 공개 형식이 아니고, 뒤의 것은 gf가 OTLP 수신기가 되어야 해서 무겁습니다.
+세 CLI의 hook은 제공자별 이벤트 이름과 필드를 공통 모델로 변환합니다.
 
 ## 3. 구조
 
-P0에서 본 세 CLI의 hook 입력은 모양이 같고 이름만 다릅니다. 그래서 hooks 제공자는 크레이트나 trait이 아니라 **이름 표**(`Provider`)입니다. 새 hooks 에이전트는 표 한 줄로 추가합니다. ACP 에이전트(P3)는 `gf-agent-acp`가 맡습니다.
+P0에서 본 세 CLI의 hook 입력은 모양이 같고 이름만 다릅니다. 그래서 hooks 제공자는 크레이트나 trait이 아니라 **이름 표**(`Provider`)입니다. 새 hooks 에이전트는 표 한 줄로 추가합니다.
 
 ```
 crates/
-├─ gf-agent            공통 모델과 제공자 (UI 의존 금지)
-│   ├─ transport.rs    gf ↔ 브리지 로컬 소켓. 에이전트 쪽 운영체제별 코드는 여기에만 둠
-│   ├─ bin/gf-agent-hook.rs
-│   │                  hook 브리지. 에이전트가 hook으로 부르면 stdin을 gf로 넘기고 바로 끝남
-│   ├─ provider.rs     Provider 표: 키, 이름, 프로그램 이름, 이벤트 이름, 도구 이름(파일 쓰기·패치·서브 에이전트)
-│   ├─ event.rs        hook JSON → AgentEvent (모르는 이벤트는 None)
-│   ├─ session.rs      Session: 활동(작업 중 / 권한 대기 / 프롬프트 대기 / 끝), 지금 도구, 서브 에이전트(최대 32)
-│   └─ install.rs      에이전트 설정 파일에 hook 넣기·빼기(JSON 키 순서, TOML 주석 유지)
-└─ gf-agent-acp        (P3) ACP 클라이언트(agent-client-protocol 크레이트), Drive 모드
+└─ gf-agent            공통 모델과 제공자 (UI 의존 금지)
+    ├─ transport.rs    gf ↔ 브리지 로컬 소켓. 에이전트 쪽 운영체제별 코드는 여기에만 둠
+    ├─ bin/gf-agent-hook.rs
+                       hook 브리지. 에이전트가 hook으로 부르면 stdin을 gf로 넘기고 바로 끝남
+    ├─ provider.rs     Provider 표: 키, 이름, 프로그램 이름, 이벤트 이름, 도구 이름(파일 쓰기·패치·서브 에이전트)
+    ├─ event.rs        hook JSON → AgentEvent (모르는 이벤트는 None)
+    ├─ session.rs      Session: 활동(작업 중 / 권한 대기 / 프롬프트 대기 / 끝), 지금 도구, 서브 에이전트(최대 32)
+    └─ install.rs      에이전트 설정 파일에 hook 넣기·빼기(JSON 키 순서, TOML 주석 유지)
 
 crates/gf-app/src/
 ├─ app/agents.rs       소켓 구독, 이벤트 → 셸, TOOLS → AGENTS 설치·제거
+├─ app/claude_permission.rs  권한 요청 중 Claude가 기록한 사용자 거절 확인
 └─ features/terminal/  셸마다 `agent: Option<gf_agent::Session>`, 목록·제목·탭 표시
 ```
 
@@ -108,25 +90,17 @@ pub enum EventKind {
 
 ```
 에이전트 ──hook──▶ gf-agent-hook <provider>
-                    │ GF_AGENT_SOCKET 없음 → 바로 exit 0 (gf 밖에서 쓰는 에이전트에 영향 없음)
+                    │ GF_AGENT_SOCKET 없음 → stdin을 소비하고 exit 0
                     │ 있음 → stdin + GF_TERMINAL_ID를 로컬 소켓으로 보내고 exit 0
                       ▼
-                  gf(bus.rs) → provider.parse_hook → AgentSession 갱신 → UI
+                  gf(app/agents.rs) → event::parse → Session 갱신 → UI
 ```
 
-- gf 내장 터미널은 셸을 띄울 때 `GF_AGENT_SOCKET`과 `GF_TERMINAL_ID`를 환경 변수로 넣습니다. 그래서 이벤트가 **정확히 어느 탭의 어느 셸**에서 왔는지 압니다. 다른 터미널 앱에서 띄운 에이전트는 `cwd`로 워크트리 탭을 찾습니다(선택 기능).
-- hook은 에이전트를 막을 수 있으므로 브리지는 **절대 막지 않습니다**. 항상 exit 0, 출력 없음, 소켓 연결은 50ms 안에 포기. 프로세스 시작이 빨라야 하므로 iced 없는 별도 바이너리로 만들고 의존성을 최소로 둡니다.
-- 소켓: macOS·Linux는 Unix 도메인 소켓, Windows는 named pipe(`gf_agent::transport`). 연결 하나에 이벤트 하나를 보냅니다: 머리 줄 `gf-agent/1 <provider> <terminal|->` 다음에 hook JSON 원문. 4 MiB를 넘거나 1초 안에 다 오지 않은 연결은 버립니다.
-- hook 명령은 셸을 거치지 않는 절대 경로입니다(§7의 결정 2). gf는 시작할 때 브리지를 데이터 폴더(`<data>/bin/gf-agent-hook`)에 복사해 두고, 설정에는 그 경로를 넣습니다. 앱을 옮기거나 업데이트해도 경로가 그대로입니다.
+- gf 내장 터미널은 셸을 띄울 때 `GF_AGENT_SOCKET`과 `GF_TERMINAL_ID`를 환경 변수로 넣습니다. 이벤트는 이 셸 id에 따라 전달되며, WORKTREES 카드는 에이전트가 보낸 `cwd`를 사용합니다.
+- 브리지는 항상 exit 0으로 끝나고 출력하지 않습니다. Unix에서는 비동기 소켓 연결과 쓰기를 합쳐 최대 50ms 기다립니다. Windows에서는 named pipe가 없으면 바로 종료하고, 모든 인스턴스가 사용 중(`ERROR_PIPE_BUSY`)이면 같은 50ms 안에서 다시 엽니다. 프로세스 시작이 빨라야 하므로 iced 없는 별도 바이너리로 만들고 의존성을 최소로 둡니다.
+- 소켓: macOS·Linux는 Unix 도메인 소켓, Windows는 named pipe(`gf_agent::transport`). 연결 하나에 이벤트 하나를 보냅니다: 머리 줄 `gf-agent/1 <provider> <terminal|->` 다음에 hook JSON 원문. 4 MiB를 넘거나 1초 안에 다 오지 않은 연결은 버립니다. gf는 별도 태스크에서 연결을 계속 받고 연결마다 따로 읽으므로(동시에 최대 16개) 느린 연결 하나가 다른 hook을 막지 않습니다. accept나 pipe 생성이 실패하면(파일 디스크립터 부족 등) 100ms 뒤 다시 시도하고, 수신을 끝내지 않습니다.
+- hook 명령에는 브리지의 절대 경로를 넣습니다(§6). gf는 사용자가 설치할 때 브리지를 데이터 폴더(`<data>/bin/gf-agent-hook`)에 복사하고, 설정에 그 경로를 넣습니다. 앱을 옮기거나 업데이트해도 경로가 그대로입니다. 시작할 때 기존 복사본과 동봉본의 내용이 다르면 백그라운드에서 교체합니다. 교체에 실패하면 기존 파일을 보존하고 다음 시작 때 다시 시도합니다.
 - hook 설치는 사용자의 에이전트 설정 파일(`~/.claude/settings.json` 등)을 바꾸므로 `Confirm::change`로 확인하고, 어떤 파일의 어떤 키를 바꾸는지 보여 줍니다. 제거 버튼도 둡니다. 설치는 한 번이면 되고, gf 밖에서는 브리지가 아무 일도 하지 않습니다.
-
-### 3.4 Drive 경로: ACP
-
-- gf가 `acp_command`로 에이전트를 자식 프로세스로 띄웁니다. 실행은 tokio 태스크에서 하고 UI 스레드는 이벤트만 받습니다.
-- `session/update`를 같은 `AgentEvent`로 바꿉니다. Observe와 Drive가 **같은 상태 기계와 같은 화면**을 씁니다.
-- `session/request_permission` → gf 다이얼로그. 파일 삭제나 셸 명령처럼 위험한 도구는 `Confirm::delete`, 나머지는 `Confirm::change` 모양을 따릅니다.
-- **`fs/write_text_file`을 gf가 대신 처리**합니다(ACP의 선택 기능). 에이전트의 파일 쓰기가 gf를 거치므로, 쓰기 전 내용을 undo 기록에 남기고 diff 뷰로 보여 줄 수 있습니다. 에디터가 아닌 Git GUI가 이 기능을 갖는 것이 gf의 차별점입니다.
-- `terminal/*` 요청은 gf 내장 터미널의 새 셸로 엽니다. 사용자가 에이전트의 명령 출력을 그대로 봅니다.
 
 ## 4. 화면과 git 연결
 
@@ -138,41 +112,26 @@ PLAN.md §4-1(터미널 스타일), §4-2(상호작용 원칙)를 따릅니다. 
 | 셸 하나일 때 패널 제목 | ✅ `TERMINAL · claude · Edit src/x.rs`, `… · asks to run Bash rm x`, `… · waiting for a prompt` | P1 |
 | 보이지 않는 탭·셸 | ✅ 권한 대기면 탭 이름 앞에 `?`(warning)와 툴팁 문구, 보이지 않는 셸은 기존 `•` 표시 | P1 |
 | Settings → TOOLS → AGENTS(맨 아래) | ✅ 에이전트마다 `● reports to gf` / `hook not installed` / `<이름> not found`, `[ Install ]`·`[ Remove ]`(둘 다 `Confirm::change`). 아래 줄에 설정 파일, Codex는 `/hooks`에서 신뢰 안내 | P1 |
-| 에이전트 패널(터미널 옆) | 세션 → 서브 에이전트 트리, 경과 시간. P1에서는 툴팁으로 대신했고, 패널은 P2에서 WORKTREES 연동과 함께 만듭니다 | P2 |
 | WORKTREES 카드 | ✅ gf 셸의 에이전트가 일하는 워크트리(에이전트 `cwd`를 담은 가장 깊은 트리) 카드에 에이전트 줄이 하나 더 생깁니다. 배치는 에이전트 세션 목록들(Orca 사이드바, Claude Code agent view, Conductor)의 공통 형태를 따릅니다: 왼쪽 끝(트리 표식 `●`/`◉` 열)에 상태 기호, 그 옆에 하는 일 한 줄, 오른쪽에 에이전트 이름 태그와 그 상태로 지낸 시간(`CLAUDE 2m`). 태그는 트리 줄의 `EDITING`과 같은 `status_tag`로 그려서(Modern은 알약, Terminal은 대문자 글자) 흐린 글자 한 줄만으로는 AI 줄인지 알기 어려운 문제를 막고, 상태 색을 따릅니다. 로고는 상표와 터미널 스타일 때문에 쓰지 않습니다. 기호는 모양으로도 구분합니다: `◐` 작업 중(accent, 글자 흐리게), `?` 권한 대기(warning, 요청한 도구 `Bash rm x`), `✓` 안 본 완료(success, 답 첫 줄을 밝게), `○` 대기(흐리게, 마지막 답). 제공자 전체 이름과 서브 에이전트는 툴팁에 둡니다. 테두리는 볼 필요가 있는 카드에만: 권한 대기 warning 2px, 안 본 완료 success 1px(Orca가 "needs you"·"done"만 칠하는 것과 같은 원칙). 목록이 한 높이를 쓰므로 어느 트리에든 에이전트가 있으면 모든 카드가 한 줄 커지고(base 트리는 원래 있던 빈 줄을 먼저 씁니다), 에이전트가 없는 카드는 그 줄이 빕니다. 한 트리에 여럿이면 권한 대기 > 완료 > 작업 중 > 대기 순으로 하나를 보이고 오른쪽에 `+N`. "완료"는 그 셸을 보거나 카드를 고르면 사라집니다(셸 목록도 `✓`). `a`·메뉴 "show agent"로 그 셸로 이동 | P1 |
-| 변경 목록(changes) | 에이전트가 건드린 파일에 표시(`◆`), 필터 "이 턴의 변경만" | P2 |
-| undo 목록 | 에이전트 턴마다 체크포인트: 턴 시작 시 `git stash create`로 작업 트리를 커밋 객체로 남기고 `refs/gf/agent/<session>/<turn>`에 고정. "이 턴 되돌리기"는 `Confirm::change` 후 복원 | P2 |
-| 프롬프트 명령 | `:agent` 패널 토글, `:agent new <provider> [task]` 새 워크트리 + 에이전트 시작 | P2/P3 |
-| 커밋 박스 | `✦ message` 버튼: staged diff로 커밋 메시지 제안(입력칸에 넣기만, 커밋은 사용자가) | P4 |
-| 충돌 해결기 | 충돌 hunk에 "제안 받기": 결과를 미리 보여 주고 `save & stage`와 같은 ⌘Z 규칙 | P4 |
+| 변경 목록(changes) | ✅ 최근 턴의 쓰기 hook과 에이전트가 작업 중일 때 감시기가 보고한 변경 경로에 `◆` 표시. 패널 헤더의 `◆` 또는 `a`로 이 파일만 표시 | P2 |
 
 ### 4.1 성능·개인정보 규칙
 
-- 이벤트는 세션마다 최근 N건(기본 500)만 링 버퍼로 보관합니다. `view()`는 보이는 세션만 그립니다(DEVELOPMENT.md §7).
-- 이벤트에는 프롬프트와 코드가 들어 있습니다. **메모리에만 두고 디스크·로그 파일에 쓰지 않습니다.** tracing에는 이벤트 종류와 세션 ID만 남깁니다.
-- 에이전트 파일 변경에 따른 새로고침은 기존처럼 감시기 → `request_touched`가 맡습니다. hook 이벤트로 따로 새로고침을 요청하지 않습니다(중복 로드 방지). 체크포인트용 `git stash create`만 턴 시작 이벤트에서 실행합니다.
-- 체크포인트 ref는 세션이 끝나고 일정 기간이 지나면 정리합니다(`refs/gf/` 아래만).
+- 각 셸의 세션에는 현재 활동, 마지막 답변 요약, 최대 32개 서브 에이전트를 보관합니다. WORKTREES의 `view()`는 미리 계산한 카드 배정을 읽습니다(DEVELOPMENT.md §7).
+- 이벤트에는 프롬프트와 코드가 들어 있습니다. **메모리에만 두고 디스크·로그 파일에 쓰지 않습니다.** tracing에는 제공자, 셸 ID와 이벤트 종류만 남깁니다.
+- 에이전트 파일 변경에 따른 새로고침은 기존처럼 감시기 → `request_touched`가 맡습니다. hook 이벤트는 변경 행에 표시를 추가하며, 새로고침을 요청하지 않습니다.
 
 ## 5. 단계
 
-| 단계 | 내용 | 완료 기준 |
+| 단계 | 내용 | 확인 |
 |---|---|---|
-| **P0 확인** | ① 세 CLI의 hooks 필드를 실제로 찍어 픽스처로 저장(`tests/fixtures/hooks/<provider>/*.json`). ② 설정 파일을 건드리지 않고 세션 단위로 hook을 넣는 방법이 있는지 확인(Claude `--settings`, Codex `-c` 등). ③ 브리지 바이너리의 hook 1회 오버헤드 측정(목표 < 10ms). ④ `agent-client-protocol` 크레이트 버전과 라이선스(`deny.toml`) 확인 | 픽스처와 측정값을 이 문서에 기록 |
-| **P1 Observe** | `gf-agent`, `gf-agent-hook`, Claude·Codex·Gemini 제공자(parse_hook), 소켓 수신, 셸 목록 상태 표시, 에이전트 패널, 권한 대기 알림, Settings → AGENTS(감지된 CLI, hook 설치/제거) | 파서 단위 테스트(픽스처), 브리지 통합 테스트, UI 테스트 |
-| **P2 git 연결** | 건드린 파일 표시, 턴 체크포인트와 되돌리기, WORKTREES 연동, `:agent new`(워크트리 만들고 셸에서 에이전트 실행) | TestRepo 시나리오 테스트(체크포인트 → 변경 → 되돌리기) |
-| **P3 Drive(ACP)** | `gf-agent-acp`, 에이전트 패널에서 프롬프트 입력, 권한 다이얼로그, `fs/write_text_file` 중개와 diff 미리보기, `terminal/*` → 내장 터미널 | 가짜 ACP 에이전트로 계약 테스트 |
-| **P4 git 작업 맡기기** | 커밋 메시지 제안, 충돌 해결 제안, 커밋 설명. ACP 세션에 일회성 프롬프트로 보냄(API 키를 gf가 따로 다루지 않음) | 응답을 고정한 가짜 에이전트로 테스트 |
+| **P0 조사** | 실제 hook 입력과 설치 방식 확인, 브리지 1회 오버헤드 측정 | §7의 픽스처와 측정값 |
+| **P1 터미널 연동** | 제공자 표, hook 브리지, 설치·제거, WORKTREES·탭·터미널 상태와 권한 대기 | 파서 픽스처, 브리지 통합 테스트, 앱 테스트 |
+| **P2 변경 파일 표시** | 최근 턴에서 hook 또는 파일 감시기가 알려 준 변경 파일을 표시하고 필터링 | 앱 테스트 |
 
-P1만으로도 "어느 워크트리에서 어떤 에이전트가 권한을 기다리나"가 보이므로, 여러 워크트리에서 에이전트를 병렬로 돌리는 사용자에게 바로 쓸모가 있습니다.
+## 6. hook 설치 방식
 
-## 6. 결정
-
-| 항목 | 결정 |
-|---|---|
-| 1. P4의 모델 호출 경로 | ACP 에이전트로만 부릅니다. gf는 API 키를 다루지 않습니다. 필요해지면 `ModelProvider`를 따로 추가합니다 |
-| 2. hook 설치 방식 | **전역 설정에 한 번 설치**합니다. 사용자가 셸에 직접 친 `claude`에는 gf가 플래그를 붙일 수 없어서, 세션마다 넣는 방식은 Observe에 쓸 수 없습니다(§7). 브리지는 gf 밖에서 아무 일도 하지 않으므로(약 3ms) 셸 조건문 없이 절대 경로로 넣습니다 |
-| 3. 에이전트 패널 위치 | 터미널 패널 안, 셸 목록 옆 |
-| 4. 마일스톤 | PLAN.md §8의 M10. M5~M7과 독립이라 병렬로 진행할 수 있습니다 |
+사용자 CLI 설정에 한 번 설치합니다. 내장 터미널에서 실행한 CLI가 hook을 호출하면 브리지는 환경 변수의 소켓과 셸 id를 사용합니다. gf 밖에서는 전달할 소켓이 없으므로 바로 종료합니다. 설정 파일에는 브리지의 절대 경로를 넣습니다.
 
 ## 7. P0 결과 (2026-12-05, macOS)
 
@@ -188,7 +147,7 @@ P1만으로도 "어느 워크트리에서 어떤 에이전트가 권한을 기�
 | 파일 쓰기 | `Write`의 `tool_input.file_path` | **Bash로 씀**(`printf … > codex.txt`). 경로를 알 수 없으므로 감시기에 맡김 | — |
 | 세션마다 hook 넣기 | `--settings '<json>'` | `-c 'hooks.<Event>=[…]'` + 신뢰(`--dangerously-bypass-hook-trust` 또는 `/hooks`에서 승인) | 환경 변수 `GEMINI_CLI_SYSTEM_SETTINGS_PATH` |
 
-- **권한 대기 이벤트는 아직 받지 못했습니다.** Claude의 `PermissionRequest`·`Notification`은 대화형 TUI에서 실제로 권한을 물을 때만 나옵니다. 시험한 명령이 허용 경로라 묻지 않고 실행됐습니다. Codex `PermissionRequest`도 같습니다. P1 첫 작업으로 사람이 직접 띄워 받습니다.
+- **권한 대기 이벤트는 P0에서 받지 못했습니다.** 시험한 명령이 허용 경로라 질문 없이 실행됐습니다. Claude의 대화형 TUI에서 후속으로 확인한 순서는 §8에 기록했습니다.
 - **Gemini**: 이 계정의 무료 티어가 끝나 모델 호출이 거절됐습니다(`IneligibleTierError`, Antigravity로 이전 안내). 그래서 도구 호출 이벤트는 받지 못했습니다. 후속 CLI `agy` 1.2.2의 `--help`에는 hooks와 ACP 옵션이 없습니다. P1에서 Gemini는 문서 기준 이벤트 이름(`BeforeTool`/`AfterTool`/`AfterAgent`)으로 구현하고, `agy`는 프로세스 이름 감지만 합니다.
 - **브리지 오버헤드**: release 바이너리 340 KB. 842바이트 이벤트를 200번씩 보낸 평균입니다(이 Mac, 프로세스 시작 포함).
 
@@ -200,20 +159,28 @@ P1만으로도 "어느 워크트리에서 어떤 에이전트가 권한을 기�
   | 브리지, gf가 받는 중 | 2.8 ms |
   | `sh -c` 조건문 + 브리지 | 3.5~7.6 ms |
 
-  목표(10ms 미만)를 만족합니다. 셸 조건문은 이득이 없어 쓰지 않습니다(결정 2).
-- **ACP 크레이트**: `agent-client-protocol` 5.6.1(2026-11-25), Apache-2.0. `deny.toml` 허용 목록 안입니다.
+  목표(10ms 미만)를 만족합니다. 셸 조건문은 이득이 없어 쓰지 않습니다(§6).
 
 ## 8. P1 결과 (2026-12-05)
 
-- 셸을 띄울 때 `GF_AGENT_SOCKET`(이 gf의 소켓, `<임시 폴더>/gf-<pid>.sock`, Linux는 `$XDG_RUNTIME_DIR`)과 `GF_TERMINAL_ID`(셸 id)를 넣습니다. gf는 시작할 때 소켓을 열고(`app/agents.rs`의 구독), 이벤트를 그 id의 셸에 넘깁니다. 다른 gf나 gf 밖에서 온 이벤트, 모르는 제공자는 버립니다. 로그에는 이벤트 종류만 남깁니다.
+- 셸을 띄울 때 `GF_AGENT_SOCKET`(이 gf의 소켓)과 `GF_TERMINAL_ID`(셸 id)를 넣습니다. 소켓 이름은 `gf-<pid>-<임의 64비트>.sock`(Windows는 `\\.\pipe\gf-agent-<pid>-<임의 64비트>`)이라 다른 사용자가 미리 만들어 둘 수 없습니다. 폴더는 사용자 전용입니다: macOS는 사용자별 임시 폴더, Linux는 `$XDG_RUNTIME_DIR`, 없으면 gf 데이터 폴더의 `run/`(공유 `/tmp`는 쓰지 않음). gf는 그 폴더를 0700으로 만들거나 맞추고, 맞출 수 없으면 소켓을 열지 않습니다. Windows는 첫 인스턴스로만 pipe를 만들어 이미 있는 이름이면 실패합니다. gf는 시작할 때 소켓을 열고(`app/agents.rs`의 구독), 연 뒤에 띄운 셸에만 `GF_AGENT_SOCKET`을 넣습니다. 이벤트는 그 id의 셸에 넘깁니다. 다른 gf나 gf 밖에서 온 이벤트, 모르는 제공자는 버립니다. 로그에는 이벤트 종류만 남깁니다.
 - 셸이 프롬프트로 돌아오면(에이전트가 죽었어도) 에이전트 상태를 지웁니다. `SessionEnd`에서도 지웁니다. 같은 셸에서 세션 id가 바뀌면(`/clear`, 다른 에이전트) 새 세션으로 바꿉니다.
-- 설치: `[ Install ]` → 확인 → 앱 옆의 `gf-agent-hook`을 데이터 폴더 `bin/`에 복사(임시 파일 → 이름 바꾸기) → 설정 파일에 절대 경로로 넣음(공백이 있으면 따옴표, Claude·Codex 모두 확인). 처음 바꿀 때의 파일을 `<파일>.gf-backup`으로 남기고, 새 파일은 임시 파일에서 이름을 바꿔 통째로 교체합니다. 이전에 넣은 gf 항목은 지우고 다시 넣습니다. `[ Remove ]`는 gf 항목만 지우고, 비게 된 목록·`hooks` 키도 지웁니다.
+- 설치: `[ Install ]` → 확인 → 앱 옆의 `gf-agent-hook`을 데이터 폴더 `bin/`에 복사(임시 파일 → 이름 바꾸기) → 설정 파일에 절대 경로로 넣음. hook은 셸(sh, Windows의 Git Bash, cmd, PowerShell)이 실행하므로 Windows 경로는 `/`로 바꾸고(모든 셸이 읽고 sh가 이스케이프로 보지 않음), sh가 나누거나 펼칠 글자(공백, `$` 등)가 있을 때만 따옴표로 감쌉니다(PowerShell은 따옴표 문자열을 실행하지 않음). 처음 바꿀 때의 파일을 `<파일>.gf-backup`으로 남기고, 새 파일은 같은 폴더의 임시 파일(처음부터 0600)에 쓴 뒤 원래 파일의 권한을 주고 이름을 바꿔 통째로 교체합니다. 백업도 같은 권한을 받습니다. 설정 파일이 심볼릭 링크(dotfiles)면 링크가 가리키는 파일을 고치고 링크는 그대로 둡니다. 링크 대상을 읽을 수 없으면 고치지 않습니다. 이전에 넣은 gf 항목은 지우고 다시 넣습니다. `[ Remove ]`는 gf 항목만 지우고, 비게 된 목록·`hooks` 키도 지웁니다.
 - 배포: `package-macos.sh`·`package-windows.ps1`가 `gf-agent-hook`을 함께 빌드해 `gf` 옆에 둡니다. 개발 빌드는 `cargo build -p gf-agent`로 따로 만들어야 하고, 없으면 설치가 그 이유를 보여 줍니다.
 - 테스트는 사용자 홈을 읽지도 쓰지도 않습니다(`agents::Home`이 `cfg(test)`에서 비어 있고, UI 테스트는 임시 홈을 줌). UI 스윕이 `[ Install ]`을 눌러도 개발자의 설정은 바뀌지 않습니다.
+- **Claude 권한 대기**: macOS에서 Claude Code 2.1.337을 실제 TUI로 실행하고, 로컬 테스트 서버가 `Write` 도구 호출을 돌려주도록 했습니다. `PreToolUse` → `PermissionRequest` → 약 6초 뒤 `Notification(permission_prompt)` 순서였습니다. 승인하면 `PostToolUse`와 `Stop`이 왔습니다. `PermissionRequest`에는 도구와 입력이 있고, `Notification`에는 도구 정보가 없습니다. 캡처 입력은 `crates/gf-agent/tests/fixtures/claude-permission/`에 두었습니다. 테스트에서는 앞선 `PreToolUse`가 빠져도 알림이 이미 받은 요청의 도구명을 보존하는지 확인합니다. 같은 조건에서 `No` 또는 Esc로 닫았을 때는 도구 종료나 `Stop` hook이 오지 않았습니다. 두 경우 모두 Claude의 JSONL 대화 기록에 실행 전 사용자 거절이 남았습니다. gf는 권한 요청이 표시되는 동안 해당 파일의 끝 256 KiB를 400ms 간격으로 확인하고, 같은 세션·프롬프트의 구조화된 거절 항목을 찾으면 대기 표시를 해제합니다. 기록 형식이 다르거나 파일을 쓸 수 없는 경우에는 후속 hook으로 상태가 갱신됩니다. gf는 대화 기록을 복사하거나 로그에 남기지 않습니다.
+- **Codex 권한 대기**: macOS의 Codex CLI 0.174.0 TUI에 로컬 테스트 응답으로 권한이 필요한 명령을 요청했습니다. `PreToolUse` → `PermissionRequest`가 오고 Ctrl+C로 취소하면 `Interrupt`가 왔습니다. `crates/gf-agent/tests/fixtures/codex-permission/`의 입력을 재생해 취소 시 대기 표시가 해제되는지 검증합니다. Settings의 Codex 행은 `config.toml`과 같은 폴더의 `hooks.json` 양쪽에서 gf hook이 발견되면 추가 파일을 표시합니다. gf가 터미널의 실행 프로그램을 확인할 수 있으면 그 CLI와 제공자 이름이 다른 hook은 표시 상태에 반영하지 않습니다.
+- **전송 제한 확인**: 읽지 않는 테스트 수신기에 4 MiB 이벤트를 보내면 타임아웃으로 끝나는지 검증합니다. macOS에서 842바이트 이벤트를 로컬 수신기에 보낸 시간은 release 빌드의 프로세스 시작을 포함해 평균 2.47ms였습니다. 기존 설치본과 번갈아 각 100회 측정했고, 기존 설치본은 평균 2.32ms였습니다.
 
-남은 일:
-- **권한 대기 이벤트 실측**: Claude `PermissionRequest`/`Notification`, Codex `PermissionRequest`의 실제 입력을 받아 픽스처로 추가합니다(사람이 TUI에서 권한 질문을 띄워야 함).
-- gf가 업데이트되면 데이터 폴더의 브리지 복사본을 새것으로 바꾸기(지금은 다시 Install할 때만 바뀜. 프로토콜 `gf-agent/1`이 같으면 옛 복사본도 동작).
-- Windows에서 named pipe와 `.cmd`로 설치된 CLI 감지 실기 확인.
+2026-12-06에 macOS 앱을 임시 설정과 저장소로 실행해 화면에서 확인했습니다. 실제 Claude Code 2.1.337에서 **No**와 **Esc**로 각각 쓰기 요청을 거절하자 WORKTREES와 탭의 `?`가 사라지고 터미널 제목이 프롬프트 대기로 돌아왔습니다. 두 파일 모두 생성되지 않았습니다.
+터미널 연동만 남긴 빌드에서도 Claude Code를 내장 터미널에서 직접 실행해 WORKTREES의 대기 → 작업 중 → 권한 대기 표시와 Esc 거절 후 대기 복귀를 확인했습니다.
+
+공개 `PermissionDenied` hook은 자동 모드의 분류기가 도구를 거절할 때만 실행됩니다. [Claude Code hooks 문서](https://code.claude.com/docs/en/hooks#permissiondenied)
+
+macOS에서 `x86_64-pc-windows-msvc` 타깃으로 앱과 테스트를 포함한 워크스페이스 전체를 교차 검사했습니다. Windows 패키지의 내장 터미널에서 직접 실행한 CLI의 hook이 named pipe를 거쳐 WORKTREES까지 도달하는 실기 검증은 남아 있습니다.
 
 WORKTREES 카드(P1 이후 추가): 셸마다 "보이지 않을 때 턴이 끝남"(`done`)을 따로 들고, 앱이 메시지마다 모든 탭의 셸 에이전트를 모아 각 탭의 WORKTREES에 넘깁니다(`App::refresh_agent_cards` → `worktrees::State::set_agents`, 바뀌었을 때만 카드 배정을 다시 계산). `view()`는 미리 계산한 배정만 읽습니다.
+
+## 9. P2 파일 표시
+
+가장 최근 프롬프트의 쓰기 도구가 성공 이벤트로 경로를 알려 주거나, 에이전트가 작업 중일 때 파일 감시기가 변경 경로를 알려 주면 WORKING TREE의 해당 변경 행에 `◆`를 붙입니다. 감시기로 잡은 셸 명령의 변경이나 사용자의 동시 편집도 여기에 포함될 수 있습니다. 툴팁에서 도구가 직접 알려 준 경로인지 볼 수 있습니다. 감시기 알림이 턴 종료 뒤 도착하면 표시하지 않습니다. 한 번에 너무 많은 파일이 바뀌어(gf-watch 기준 200개 초과) 알림에 개별 경로가 없으면 그 턴의 기록은 불완전하다고 보고, 필터를 켜도 바뀐 파일을 모두 보여 줍니다(헤더 `◆` 툴팁이 이유를 알림). 표시 범위는 프롬프트가 시작된 열린 워크트리이며 다음 프롬프트에서 초기화합니다. 헤더의 `◆` 또는 WORKING TREE에 포커스가 있을 때 `a`로 이 파일만 볼 수 있습니다. 필터가 켜져 있으면 전체 stage·unstage를 비활성화합니다.

@@ -61,6 +61,12 @@ pub enum Job {
 /// program that starts without printing shows up in that time.
 const SETTLE: Duration = Duration::from_secs(2);
 
+/// How long a working agent may go without a hook event or a character on
+/// screen before its turn counts as interrupted. Agents send no hook when
+/// the user stops a turn (Esc), but while they work their screen ticks
+/// (a spinner, a timer) at least every second.
+pub const AGENT_QUIET: Duration = Duration::from_secs(10);
+
 /// One shell and its line in the list.
 pub struct Session {
     /// Its terminal's id.
@@ -82,10 +88,20 @@ pub struct Session {
     /// Output it printed while another shell was shown.
     unseen: bool,
     last_output: Option<Instant>,
+    /// When it last printed or its agent last sent an event, for
+    /// [`AGENT_QUIET`].
+    last_sign: Instant,
     /// The AI agent running in it, from its hook events.
     agent: Option<gf_agent::Session>,
+    permission: Option<ClaudePermission>,
     /// Its agent finished a turn while the user looked elsewhere.
     done: bool,
+}
+
+/// One permission watch in this shell. Dropping the sender stops its reader.
+struct ClaudePermission {
+    watch: u64,
+    stop: Option<tokio::sync::oneshot::Sender<()>>,
 }
 
 impl Session {
@@ -163,6 +179,7 @@ impl Session {
         }
         if foreground == Foreground::Shell {
             self.agent = None;
+            self.permission = None;
             self.done = false;
         }
         self.foreground = foreground;
@@ -434,7 +451,9 @@ impl State {
                     foreground,
                     unseen: false,
                     last_output: None,
+                    last_sign: Instant::now(),
                     agent: None,
+                    permission: None,
                     done: false,
                 });
                 self.status = None;
@@ -547,6 +566,20 @@ impl State {
         self.selected_index().map(|i| &self.sessions[i])
     }
 
+    /// Checks a hook's provider against the agent program when the PTY identifies it.
+    pub fn accepts_agent_hook(&self, id: u64, provider: &gf_agent::Provider) -> bool {
+        let Some(session) = self.session(id) else {
+            return false;
+        };
+        let Foreground::Program(Some(program)) = session.term.foreground() else {
+            return true;
+        };
+        gf_agent::provider::ALL
+            .iter()
+            .find(|p| p.key == program || p.programs.contains(&program.as_str()))
+            .is_none_or(|expected| *expected == provider)
+    }
+
     /// Takes an agent's hook event from shell `id`. Returns whether the
     /// shell's line changed.
     /// `in_view`: this tab is the one on screen.
@@ -562,9 +595,36 @@ impl State {
         let Some(s) = self.sessions.iter_mut().find(|s| s.id == id) else {
             return false;
         };
+        s.last_sign = now;
         if event.kind == gf_agent::EventKind::SessionEnded {
-            s.done = false;
-            return s.agent.take().is_some();
+            let removed = s
+                .agent
+                .take_if(|agent| agent.id == event.session && agent.provider == provider);
+            if removed.is_some() {
+                s.done = false;
+                s.permission = None;
+                return true;
+            }
+            return false;
+        }
+        let same = s
+            .agent
+            .as_ref()
+            .is_some_and(|agent| agent.id == event.session && agent.provider == provider);
+        if same
+            && matches!(event.kind, gf_agent::EventKind::PermissionAsked(None))
+            && s.permission
+                .as_ref()
+                .is_some_and(|permission| permission.stop.is_none())
+        {
+            // Claude may have queued the generic notification before recording the denial.
+            return false;
+        }
+        if !same
+            || (event.subagent.is_none()
+                && !matches!(event.kind, gf_agent::EventKind::PermissionAsked(None)))
+        {
+            s.permission = None;
         }
         let changed = match &mut s.agent {
             Some(agent) if agent.id == event.session && agent.provider == provider => {
@@ -590,6 +650,45 @@ impl State {
         let changed = changed || done != s.done;
         s.done = done;
         changed
+    }
+
+    /// Replaces the transcript watch when this shell receives a fresh permission request.
+    pub(crate) fn watch_claude_permission(
+        &mut self,
+        id: u64,
+        watch: u64,
+        stop: tokio::sync::oneshot::Sender<()>,
+    ) {
+        if let Some(shell) = self.sessions.iter_mut().find(|shell| shell.id == id) {
+            shell.permission = Some(ClaudePermission {
+                watch,
+                stop: Some(stop),
+            });
+        }
+    }
+
+    /// A result from an earlier permission request cannot affect this one.
+    pub(crate) fn claude_permission_rejected(&mut self, id: u64, watch: u64, now: Instant) -> bool {
+        let Some(shell) = self.sessions.iter_mut().find(|shell| shell.id == id) else {
+            return false;
+        };
+        let Some(permission) = shell
+            .permission
+            .as_mut()
+            .filter(|permission| permission.watch == watch)
+        else {
+            return false;
+        };
+        if shell
+            .agent
+            .as_mut()
+            .is_some_and(|agent| agent.permission_rejected(now))
+        {
+            permission.stop = None;
+            true
+        } else {
+            false
+        }
     }
 
     /// The shown shell is in view: its finished turn has been seen.
@@ -632,6 +731,41 @@ impl State {
     /// Whether the shell `id` is one of this tab's.
     pub fn owns(&self, id: u64) -> bool {
         self.sessions.iter().any(|s| s.id == id)
+    }
+
+    /// Whether an agent in one of this tab's shells is working (so its
+    /// turn may need ending: [`State::end_quiet_turns`]).
+    pub fn agents_working(&self) -> bool {
+        self.sessions.iter().any(|s| {
+            s.agent
+                .as_ref()
+                .is_some_and(|a| a.activity == gf_agent::Activity::Working)
+        })
+    }
+
+    /// Ends the turns of working agents quiet for [`AGENT_QUIET`]: the user
+    /// stopped them. A later event of the same turn makes them work again.
+    /// Returns whether a shell changed.
+    pub fn end_quiet_turns(&mut self, now: Instant) -> bool {
+        let mut changed = false;
+        for s in &mut self.sessions {
+            if now.duration_since(s.last_sign) >= AGENT_QUIET
+                && let Some(agent) = &mut s.agent
+            {
+                changed |= agent.interrupted(now);
+            }
+        }
+        changed
+    }
+
+    pub(crate) fn agent_is_working(&self, id: u64, session: &str) -> bool {
+        self.sessions
+            .iter()
+            .find(|shell| shell.id == id)
+            .and_then(Session::agent)
+            .is_some_and(|agent| {
+                agent.id == session && agent.activity == gf_agent::Activity::Working
+            })
     }
 
     /// Focuses the shown shell with a widget operation in the caller's task.
@@ -791,7 +925,9 @@ impl State {
                 } else {
                     session.unseen = true;
                 }
-                session.last_output = Some(Instant::now());
+                let now = Instant::now();
+                session.last_output = Some(now);
+                session.last_sign = now;
                 session.set_foreground(session.term.foreground());
                 session.read_cwd();
                 return None;

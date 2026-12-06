@@ -39,6 +39,7 @@ pub enum EventKind {
     PromptSubmitted,
     ToolStarted(Tool),
     ToolFinished(Tool),
+    ToolFailed(Tool),
     /// It waits for the user to allow a tool (the tool, when told).
     PermissionAsked(Option<Tool>),
     SubagentStarted,
@@ -60,6 +61,7 @@ impl EventKind {
             Self::PromptSubmitted => "prompt",
             Self::ToolStarted(_) => "tool started",
             Self::ToolFinished(_) => "tool finished",
+            Self::ToolFailed(_) => "tool failed",
             Self::PermissionAsked(_) => "permission asked",
             Self::SubagentStarted => "subagent started",
             Self::SubagentStopped { .. } => "subagent stopped",
@@ -105,6 +107,8 @@ pub fn parse(provider: &Provider, payload: &[u8]) -> Option<AgentEvent> {
         EventKind::ToolStarted(tool()?)
     } else if is(ev.tool_end) {
         EventKind::ToolFinished(tool()?)
+    } else if is(ev.tool_failure) {
+        EventKind::ToolFailed(tool()?)
     } else if is(ev.permission) {
         EventKind::PermissionAsked(tool())
     } else if is(ev.notification) {

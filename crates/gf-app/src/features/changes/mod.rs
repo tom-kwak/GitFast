@@ -33,12 +33,14 @@ pub enum Group {
     Untracked,
 }
 
+type VisibleKey = (memo::Same<FileLists>, bool, u64, Option<u64>);
+
 #[derive(Debug, Default)]
 pub struct State {
     selected: Option<(PathBuf, Group)>,
     scroll: ScrollPos,
     folders: file_tree::Folders<()>,
-    visible: Memo<(memo::Same<FileLists>, bool, u64), Rc<[files::Row]>>,
+    visible: Memo<VisibleKey, Rc<[files::Row]>>,
     pending_stage: HashMap<PathBuf, bool>,
     partial_menu: Option<Group>,
     /// Widest entry of the status shown, in columns.
@@ -49,6 +51,26 @@ pub struct State {
     marks: BTreeSet<PathBuf>,
     /// Where a ⇧-click range starts.
     mark_anchor: Option<PathBuf>,
+    agent_turn: Option<AgentTurn>,
+    agent_only: bool,
+    agent_revision: u64,
+}
+
+#[derive(Debug)]
+struct AgentTurn {
+    shell: u64,
+    session: String,
+    files: HashMap<PathBuf, AgentFile>,
+    /// Files changed that the watcher could not name (too many at once):
+    /// `files` may miss some of the turn's.
+    incomplete: bool,
+    finished: bool,
+}
+
+#[derive(Debug, Clone, Copy, PartialEq, Eq)]
+pub(crate) enum AgentFile {
+    Observed,
+    Reported,
 }
 
 #[derive(Debug, Clone)]
@@ -64,6 +86,7 @@ pub enum Message {
     FocusFolder(PathBuf),
     ToggleFolder(PathBuf),
     SetTree(bool),
+    ToggleAgentFiles,
     Stage(PathBuf),
     Unstage(PathBuf),
     Discard(PathBuf, Group),
@@ -345,6 +368,100 @@ pub(crate) fn diff_source(path: PathBuf, group: Group) -> DiffSource {
 }
 
 impl State {
+    /// Starts the latest observed prompt in this worktree.
+    pub(crate) fn start_agent_turn(&mut self, shell: u64, session: &str) {
+        if self.agent_only {
+            self.clear_marks();
+            self.selected = None;
+            self.folders.focused = None;
+        }
+        self.agent_revision = self.agent_revision.wrapping_add(1);
+        self.agent_turn = Some(AgentTurn {
+            shell,
+            session: session.to_owned(),
+            files: HashMap::new(),
+            incomplete: false,
+            finished: false,
+        });
+    }
+
+    pub(crate) fn finish_agent_turn(&mut self, shell: u64, session: &str) {
+        if let Some(turn) = &mut self.agent_turn
+            && turn.shell == shell
+            && turn.session == session
+        {
+            turn.finished = true;
+        }
+    }
+
+    pub(crate) fn note_agent_files<'a>(
+        &mut self,
+        shell: u64,
+        session: &str,
+        paths: impl Iterator<Item = &'a Path>,
+        source: AgentFile,
+    ) {
+        const MAX_AGENT_FILES: usize = 4096;
+        let Some(turn) = &mut self.agent_turn else {
+            return;
+        };
+        if turn.finished || turn.shell != shell || turn.session != session {
+            return;
+        }
+        let before = turn.files.len();
+        for path in paths {
+            if let Some(existing) = turn.files.get_mut(path) {
+                if source == AgentFile::Reported {
+                    *existing = source;
+                }
+            } else if turn.files.len() < MAX_AGENT_FILES {
+                turn.files.insert(path.to_owned(), source);
+            }
+        }
+        if turn.files.len() != before {
+            self.agent_revision = self.agent_revision.wrapping_add(1);
+        }
+    }
+
+    /// Files changed during the turn that nobody named: the filter can no
+    /// longer tell which changes are the agent's, so it shows them all.
+    pub(crate) fn lose_agent_files(&mut self, shell: u64, session: &str) {
+        if let Some(turn) = &mut self.agent_turn
+            && !turn.finished
+            && turn.shell == shell
+            && turn.session == session
+            && !turn.incomplete
+        {
+            turn.incomplete = true;
+            self.agent_revision = self.agent_revision.wrapping_add(1);
+        }
+    }
+
+    /// Whether the list leaves out changes not recorded for the agent:
+    /// asked for, and the turn's record is whole.
+    fn agent_filtering(&self) -> bool {
+        self.agent_only && !self.agent_turn.as_ref().is_some_and(|turn| turn.incomplete)
+    }
+
+    pub(crate) fn active_agent_turn(&self) -> Option<(u64, &str)> {
+        let turn = self.agent_turn.as_ref().filter(|turn| !turn.finished)?;
+        Some((turn.shell, &turn.session))
+    }
+
+    fn agent_file_marked(&self, path: &Path) -> bool {
+        self.agent_turn
+            .as_ref()
+            .is_some_and(|turn| turn.files.contains_key(path))
+    }
+
+    fn has_agent_filter(&self) -> bool {
+        self.agent_only
+            || self
+                .agent_turn
+                .as_ref()
+                .is_some_and(|turn| turn.incomplete || !turn.files.is_empty())
+    }
+
     /// Whether this is the file and diff already open in the pane.
     pub(crate) fn is_selected(&self, path: &Path, group: Group) -> bool {
         self.selected
@@ -496,6 +613,23 @@ impl State {
         if let Some(d) = detail {
             line = line.push(dim(t, d).wrapping(Wrapping::None));
         }
+        if let Some(source) = self
+            .agent_turn
+            .as_ref()
+            .and_then(|turn| turn.files.get(path))
+        {
+            let note = match source {
+                AgentFile::Reported => {
+                    "An agent tool reported writing this file during its last observed turn"
+                }
+                AgentFile::Observed => "A file change was observed while the agent was working",
+            };
+            line = line.push(widgets::tip(
+                t,
+                widgets::colored(t, "◆", t.accent()),
+                note.into(),
+            ));
+        }
         let selected = self.is_selected_path(path) || self.marks.contains(path);
         let main = iced::widget::mouse_area(widgets::list_row(
             t,
@@ -590,6 +724,13 @@ impl State {
                 }
                 Message::MarkAll => {
                     self.marks = snap.change_files.paths(&snap.status.entries);
+                    if self.agent_filtering() {
+                        if let Some(turn) = &self.agent_turn {
+                            self.marks.retain(|path| turn.files.contains_key(path));
+                        } else {
+                            self.marks.clear();
+                        }
+                    }
                     self.mark_anchor = self.selected.as_ref().map(|(p, _)| p.clone());
                     return Update::none();
                 }
@@ -668,6 +809,14 @@ impl Feature for State {
 
     fn update(&mut self, message: Message) -> Update<Message, Output> {
         match message {
+            Message::ToggleAgentFiles => {
+                self.agent_only = !self.agent_only;
+                self.clear_marks();
+                self.selected = None;
+                self.folders.focused = None;
+                self.scroll = ScrollPos::default();
+                Update::task(nav::scroll_y(LIST_ID, 0.0))
+            }
             Message::SetTree(tree) => {
                 self.folders.focused = None;
                 self.scroll = ScrollPos::default();
@@ -730,6 +879,7 @@ impl Feature for State {
                 tracked: vec![p],
                 untracked: Vec::new(),
             }),
+            Message::StageAll | Message::UnstageAll if self.agent_only => Update::none(),
             Message::StageAll => Update::output(Output::StageAll),
             Message::UnstageAll => Update::output(Output::UnstageAll),
             Message::Scrolled(pos) => {
