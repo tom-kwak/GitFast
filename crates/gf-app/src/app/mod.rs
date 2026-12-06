@@ -169,6 +169,7 @@ pub enum OpenView {
 #[derive(Debug, Clone)]
 pub enum Message {
     OpenJiraIssue(RepoId, String),
+    MoreJiraIssues(RepoId, Vec<String>),
     Tabs(tabs::Message),
     Toolbar(toolbar::Message),
     Welcome(welcome::Message),
@@ -1042,6 +1043,7 @@ impl App {
             }
             Message::Dialog(dialog::Message::OpenLink(url)) => self.open_url(&url),
             Message::OpenJiraIssue(repo, key) => self.open_jira_issue(repo, &key),
+            Message::MoreJiraIssues(repo, keys) => self.more_jira_issues(repo, keys),
             Message::Dialog(m) => {
                 let Some(dialog) = self.dialog.as_mut() else {
                     return Task::none();

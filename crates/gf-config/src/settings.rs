@@ -343,6 +343,21 @@ mod tests {
     }
 
     #[test]
+    fn an_incomplete_jira_entry_keeps_the_rest_of_the_settings() {
+        let dir = tempfile::tempdir().expect("tempdir");
+        let path = dir.path().join("settings.toml");
+        std::fs::write(
+            &path,
+            "[repos]\nrecent = ['/a']\n[jira.'/a/.git']\nsite = 'https://team.atlassian.net'\n",
+        )
+        .expect("write");
+        let settings = Settings::load(&path).expect("load");
+        assert_eq!(settings.repos.recent, [PathBuf::from("/a")]);
+        settings.save(&path).expect("save");
+        assert_eq!(Settings::load(&path).expect("reload"), settings);
+    }
+
+    #[test]
     fn missing_file_gives_defaults() {
         let dir = tempfile::tempdir().expect("tempdir");
         let s = Settings::load(&dir.path().join("nope.toml")).expect("load");

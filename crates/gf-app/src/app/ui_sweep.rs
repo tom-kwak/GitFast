@@ -5267,6 +5267,47 @@ async fn jira_links_are_opt_in_and_shared_by_worktrees() {
 }
 
 #[tokio::test]
+async fn jira_menus_page_through_many_issues_and_explain_a_bad_site() {
+    let mut ui = Ui::open_with(|repo| {
+        let keys: Vec<String> = (1..=20).map(|n| format!("PROJ-{n}")).collect();
+        repo.commit_all(&format!("squash the release\n\n{}", keys.join(" ")));
+    })
+    .await;
+    // As if `settings.toml` had been edited by hand.
+    let repo = ui.app.active_tab().expect("tab").repo.common_dir();
+    let text = format!(
+        "[jira.'{}']\nsite = 'http://team.atlassian.net'\nprojects = ['proj']\n",
+        repo.display()
+    );
+    let file = ui.app.paths.settings_file();
+    std::fs::write(&file, text).expect("write settings");
+    ui.app.settings.jira = Settings::load(&file).expect("hand-written settings").jira;
+
+    let _ = ui.right_click("squash the release").await;
+    assert!(ui.shows("Open PROJ-5 in Jira"));
+    assert!(!ui.shows("Open PROJ-6 in Jira"));
+    let _ = ui.click("More Jira issues (15)…").await;
+    assert!(ui.shows("Open PROJ-6 in Jira"));
+    assert!(ui.shows("Open PROJ-15 in Jira"));
+    assert!(!ui.shows("Open PROJ-16 in Jira"));
+    let _ = ui.click("More Jira issues (5)…").await;
+    assert!(ui.shows("Open PROJ-20 in Jira"));
+    assert!(!ui.shows("More Jira issues"));
+
+    let _ = ui.click("Open PROJ-20 in Jira").await;
+    assert!(ui.app.menu.is_none());
+    assert!(
+        ui.flash()
+            .contains("could not open PROJ-20: enter an HTTPS Jira site URL"),
+        "{}",
+        ui.flash()
+    );
+    let _ = ui.send(Message::Key(Shortcut::Settings)).await;
+    let _ = ui.click("INTEGRATIONS").await;
+    assert!(ui.shows("enter an HTTPS Jira site URL"));
+}
+
+#[tokio::test]
 async fn settings_from_the_welcome_screen_apply_and_remember_the_theme() {
     let mut ui = Ui::welcome().await;
     let _ = ui.click("[ Settings ⌘, ]").await;

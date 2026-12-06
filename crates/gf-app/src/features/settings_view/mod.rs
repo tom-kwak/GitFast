@@ -837,6 +837,10 @@ fn integrations<'a>(
             .push(mono(t, jira.site().to_owned()))
             .push(dim(t, jira.projects().collect::<Vec<_>>().join(", ")))
             .push(
+                jira.problem()
+                    .map(|problem| colored(t, problem, t.warning())),
+            )
+            .push(
                 row![
                     widgets::text_button(t, "Edit Jira links", None, Some(Message::EditJira)),
                     widgets::text_button(t, "Disable Jira links", None, Some(Message::DisableJira)),

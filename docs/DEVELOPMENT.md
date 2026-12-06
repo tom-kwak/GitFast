@@ -266,9 +266,9 @@ mod tests { /* update/nav 단위 테스트 */ }
 
 ### Jira 티켓 링크
 
-Settings → Integrations에서 현재 저장소의 HTTPS Jira 사이트 URL과 프로젝트 키를 저장하면 링크가 켜집니다. 기본값은 꺼짐입니다. 설정은 Git 공통 디렉터리(`Repository::common_dir()`)를 기준으로 연결된 워크트리에서 공유합니다. `Disable Jira links`를 확인하면 해당 저장소의 링크 설정이 삭제됩니다.
+Settings → Integrations에서 현재 저장소의 HTTPS Jira 사이트 URL과 프로젝트 키를 저장하면 링크가 켜집니다. Jira Cloud(`https://team.atlassian.net`)와 자체 서버를 지원하며, 자체 서버는 컨텍스트 경로(`https://company.com/jira`)를 둘 수 있습니다. 이슈·보드 페이지 주소(`browse`·`projects`·`secure` 경로, Cloud는 모든 경로)는 사이트 주소로 받지 않습니다. 기본값은 꺼짐입니다. 설정은 Git 공통 디렉터리(`Repository::common_dir()`)를 기준으로 연결된 워크트리에서 공유합니다. `Disable Jira links`를 확인하면 해당 저장소의 링크 설정이 삭제됩니다.
 
-브랜치 이름과 커밋 제목·본문에 설정된 프로젝트의 키가 있으면 우클릭 또는 패널 액션 메뉴에서 Jira 티켓을 열 수 있습니다. 여러 키는 처음 나온 순서로 표시하고 중복은 제거합니다. 키는 메뉴를 열 때만 찾습니다. 티켓 URL은 기본 브라우저에서 열고 Jira 로그인도 브라우저에서 합니다.
+브랜치 이름과 커밋 제목·본문에 설정된 프로젝트의 키가 있으면 우클릭 또는 패널 액션 메뉴에서 Jira 티켓을 열 수 있습니다. 키 앞뒤는 ASCII 영문·숫자만 붙은 것으로 보므로 `fix_PROJ-12`, `PROJ-123_login`, `PROJ-123을`도 인식합니다. 여러 키는 처음 나온 순서로 표시하고 중복은 제거합니다. 메뉴에는 5개까지 보이고 나머지는 `More Jira issues`(`n`)에서 10개씩 봅니다(컨텍스트 메뉴는 스크롤되지 않습니다). 키는 메뉴를 열 때만 찾습니다. `settings.toml`을 직접 고쳐 항목이 빠지거나 틀려도 나머지 설정은 그대로 읽고, Settings → Integrations와 티켓 열기에서 무엇이 틀렸는지 알립니다. 소문자 프로젝트 키는 대문자로 읽습니다. 티켓 URL은 기본 브라우저에서 열고 Jira 로그인도 브라우저에서 합니다.
 
 ## 5. 키보드 (패널 포커스 모델)
 

@@ -11,6 +11,13 @@ use super::{App, Message};
 use crate::features::command_log::NoteKind;
 use crate::features::context_menu::{Entry, Menu};
 
+/// Issues listed in a branch or commit menu before the rest move behind a
+/// "more" entry; the menu does not scroll, so a squash commit naming dozens
+/// would run off the window.
+const INLINE_ISSUES: usize = 5;
+/// Issues on each following page.
+const PAGE_ISSUES: usize = 10;
+
 impl App {
     pub(super) fn active_jira(&self) -> Option<&JiraSettings> {
         self.settings.jira.get(self.active_tab()?.repo.common_dir())
@@ -101,25 +108,64 @@ impl App {
         if keys.is_empty() {
             return;
         }
-        let repo = tab.repo.id();
         menu.entries.push(Entry::Separator);
+        let keys = keys.into_iter().map(str::to_owned).collect();
         menu.entries
-            .extend(keys.into_iter().enumerate().map(|(i, key)| {
-                Entry::item(
-                    if i == 0 { 'j' } else { ' ' },
-                    format!("Open {key} in Jira"),
-                    "open the issue in the browser",
-                    Message::OpenJiraIssue(repo, key.to_owned()),
-                )
-            }));
+            .extend(issue_entries(tab.repo.id(), keys, INLINE_ISSUES));
+    }
+
+    /// The next page of issues that did not fit in the menu before.
+    pub(super) fn more_jira_issues(&mut self, repo: RepoId, keys: Vec<String>) -> Task<Message> {
+        if self.active_tab().is_none_or(|tab| tab.repo.id() != repo) {
+            return Task::none();
+        }
+        self.open_menu(Menu {
+            title: "Jira issues".into(),
+            entries: issue_entries(repo, keys, PAGE_ISSUES),
+        })
     }
 
     pub(super) fn open_jira_issue(&mut self, repo: RepoId, key: &str) -> Task<Message> {
-        if self.active_tab().is_some_and(|tab| tab.repo.id() == repo)
-            && let Some(url) = self.active_jira().and_then(|jira| jira.issue_url(key))
-        {
-            return self.open_url(url.as_str());
+        if self.active_tab().is_none_or(|tab| tab.repo.id() != repo) {
+            return Task::none();
         }
-        Task::none()
+        let Some(jira) = self.active_jira() else {
+            return Task::none();
+        };
+        match jira.issue_url(key) {
+            Some(url) => self.open_url(url.as_str()),
+            None => {
+                let problem = jira.problem().unwrap_or("this key is not configured");
+                self.flash(NoteKind::Error, format!("could not open {key}: {problem}"));
+                Task::none()
+            }
+        }
     }
+}
+
+/// Up to `limit` issues, then one entry that opens the others. `j` opens the
+/// first and `n` the rest.
+fn issue_entries(repo: RepoId, mut keys: Vec<String>, limit: usize) -> Vec<Entry<Message>> {
+    let rest = keys.split_off(keys.len().min(limit));
+    let mut entries: Vec<_> = keys
+        .into_iter()
+        .enumerate()
+        .map(|(i, key)| {
+            Entry::item(
+                if i == 0 { 'j' } else { ' ' },
+                format!("Open {key} in Jira"),
+                "open the issue in the browser",
+                Message::OpenJiraIssue(repo, key),
+            )
+        })
+        .collect();
+    if !rest.is_empty() {
+        entries.push(Entry::item(
+            'n',
+            format!("More Jira issues ({})…", rest.len()),
+            "list the other issues",
+            Message::MoreJiraIssues(repo, rest),
+        ));
+    }
+    entries
 }
