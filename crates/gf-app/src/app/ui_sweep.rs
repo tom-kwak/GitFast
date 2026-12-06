@@ -8191,6 +8191,36 @@ fn the_shell_panel_stays_open_when_switching_repository_tabs() {
 }
 
 #[test]
+fn the_maximized_shell_follows_when_switching_repository_tabs() {
+    let runtime = tokio::runtime::Runtime::new().expect("runtime");
+    let _entered = runtime.enter();
+    pollster::block_on(async {
+        let mut ui = Ui::open().await;
+        ui.measure = false;
+        let _ = ui.click("▣ terminal").await;
+        let _ = ui.click("⛶").await;
+        let other = Fixture::new();
+        let path = other.repo.path().to_owned();
+        ui.others.push(other);
+        let _ = ui.send(Message::Open(path)).await;
+        assert!(!ui.app.tabs[1].terminal.visible());
+        let _ = ui.send(Message::Tabs(tabs::Message::Select(0))).await;
+        let _ = ui.send(Message::Tabs(tabs::Message::Select(1))).await;
+        assert!(ui.app.tabs[1].terminal.tab_selected());
+        assert!(ui.app.tabs[0].terminal.tab_selected());
+
+        // A tab whose maximized shell was left behind comes back as it was.
+        let _ = ui.click("● WORKING TREE").await;
+        assert!(ui.app.tabs[1].terminal.has_tab() && !ui.app.tabs[1].terminal.visible());
+        let _ = ui.send(Message::Tabs(tabs::Message::Select(0))).await;
+        let _ = ui.send(Message::Tabs(tabs::Message::Select(1))).await;
+        assert!(ui.app.tabs[1].terminal.tab_selected());
+        let _ = ui.send(Message::Tabs(tabs::Message::Select(0))).await;
+        assert!(ui.app.tabs[0].terminal.tab_selected());
+    });
+}
+
+#[test]
 fn the_terminal_moves_to_a_repository_tab_and_back_with_the_same_shell() {
     let runtime = tokio::runtime::Runtime::new().expect("runtime");
     let _entered = runtime.enter();
@@ -8231,6 +8261,10 @@ fn the_terminal_moves_to_a_repository_tab_and_back_with_the_same_shell() {
         ui.others.push(other);
         let _ = ui.send(Message::Open(path)).await;
         assert!(!ui.app.tabs[1].terminal.has_tab());
+        // Switching to a tab without a shell brings the maximized one along.
+        let _ = ui.send(Message::Tabs(tabs::Message::Select(0))).await;
+        let _ = ui.send(Message::Tabs(tabs::Message::Select(1))).await;
+        assert!(ui.app.tabs[1].terminal.tab_selected());
         let _ = ui.send(Message::Tabs(tabs::Message::Select(0))).await;
         assert!(ui.app.tabs[0].terminal.tab_selected());
         assert!(ui.app.terminal_has_focus());
