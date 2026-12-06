@@ -1159,7 +1159,6 @@ impl App {
                 Task::none()
             }
             Message::Core(CoreEvent::WorkTreeChanged { repo, paths }) => {
-                self.observe_agent_watch_paths(repo, &paths);
                 let parts = self.worktree_parts(repo, &paths);
                 self.request_touched(repo, parts, crate::repo_tab::Touched::paths(&paths))
             }

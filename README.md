@@ -211,8 +211,7 @@ shell, start your agent there, and watch its card change beside it:
 - **Agent status on the card**: connect Claude Code, Codex or Gemini CLI in
   Settings → TOOLS → AGENTS, and the card of the tree an agent works in
   shows whether it is working (`◐`), asking for permission (`?`), done
-  (`✓`) or waiting (`○`), with the tool it runs. `a` opens its shell, and
-  the working tree marks the files changed during its turn (`◆`).
+  (`✓`) or waiting (`○`), with the tool it runs. `a` opens its shell.
 
 ## Shortcuts
 

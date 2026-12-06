@@ -16,7 +16,6 @@ use iced::futures::{SinkExt, Stream};
 use super::claude_permission;
 use super::dialogs::{Confirm, Purpose};
 use super::{App, Message};
-use crate::features::changes::AgentFile;
 use crate::features::command_log::NoteKind;
 use crate::features::settings_view::{AgentRow, Probe};
 use crate::widgets::format::tilde;
@@ -192,7 +191,6 @@ impl App {
             if changed {
                 self.refresh_agent_cards();
             }
-            self.observe_agent_files(id, &event);
             return watch;
         }
         Task::none()
@@ -225,89 +223,6 @@ impl App {
             self.refresh_agent_cards();
         }
         Task::none()
-    }
-
-    fn observe_agent_files(&mut self, shell: u64, event: &gf_agent::AgentEvent) {
-        use gf_agent::EventKind;
-
-        match &event.kind {
-            EventKind::TurnEnded { .. } | EventKind::SessionEnded if event.subagent.is_none() => {
-                for tab in &mut self.tabs {
-                    tab.changes.finish_agent_turn(shell, &event.session);
-                }
-            }
-            EventKind::PromptSubmitted | EventKind::ToolFinished(_) => {
-                let Some(cwd) = &event.cwd else {
-                    return;
-                };
-                let Some(tab) = self
-                    .tabs
-                    .iter_mut()
-                    .filter(|tab| cwd.starts_with(tab.repo.cwd()))
-                    .max_by_key(|tab| tab.repo.cwd().components().count())
-                else {
-                    return;
-                };
-                match &event.kind {
-                    EventKind::PromptSubmitted if event.subagent.is_none() => {
-                        tab.changes.start_agent_turn(shell, &event.session);
-                    }
-                    EventKind::ToolFinished(tool) => {
-                        let paths = tool.files.iter().filter_map(|path| {
-                            let relative = path.strip_prefix(tab.repo.cwd()).ok()?;
-                            (!relative.as_os_str().is_empty()
-                                && relative.components().all(|component| {
-                                    matches!(component, std::path::Component::Normal(_))
-                                }))
-                            .then_some(relative)
-                        });
-                        tab.changes.note_agent_files(
-                            shell,
-                            &event.session,
-                            paths,
-                            AgentFile::Reported,
-                        );
-                    }
-                    _ => {}
-                }
-            }
-            _ => {}
-        }
-    }
-
-    /// Watcher paths are relative to their worktree. They may include the
-    /// user's own changes, so the list distinguishes them from tool reports.
-    /// No paths means too many changed to list: which ones were the
-    /// agent's is then unknown.
-    pub(super) fn observe_agent_watch_paths(
-        &mut self,
-        repo: gf_core::model::RepoId,
-        paths: &[PathBuf],
-    ) {
-        let Some(index) = self.tabs.iter().position(|tab| tab.repo.id() == repo) else {
-            return;
-        };
-        let Some((shell, session)) = self.tabs[index].changes.active_agent_turn() else {
-            return;
-        };
-        if self
-            .tabs
-            .iter()
-            .any(|tab| tab.terminal.agent_is_working(shell, session))
-        {
-            let session = session.to_owned();
-            let changes = &mut self.tabs[index].changes;
-            if paths.is_empty() {
-                changes.lose_agent_files(shell, &session);
-            } else {
-                changes.note_agent_files(
-                    shell,
-                    &session,
-                    paths.iter().map(PathBuf::as_path),
-                    AgentFile::Observed,
-                );
-            }
-        }
     }
 
     /// Hands the agents in every tab's shells to every tab's worktree
