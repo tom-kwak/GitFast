@@ -301,6 +301,60 @@ pub fn agent_socket_dir(data_dir: &std::path::Path) -> std::path::PathBuf {
     }
 }
 
+/// `path` as an agent's hook command can name it bare. Agents run hooks
+/// through sh, cmd or PowerShell, and no quoting suits all three:
+/// PowerShell does not run a quoted path. So on Windows a path with spaces
+/// (a user folder like `C:\Users\Jane Doe`) is given by its 8.3 short
+/// name, when the volume keeps them. Otherwise `path` itself, which
+/// `gf_agent::install` quotes. Blocking: it may run `cmd`.
+pub fn hook_path(path: &Path) -> PathBuf {
+    #[cfg(windows)]
+    {
+        if path.to_string_lossy().contains(char::is_whitespace)
+            && let Some(short) = short_path(path)
+        {
+            return short;
+        }
+    }
+    path.to_owned()
+}
+
+/// The 8.3 name of an existing `path`, from `cmd`'s `%~s` (gf forbids the
+/// unsafe code a direct `GetShortPathNameW` call needs). Used only when it
+/// names the same file and has no spaces; `None` otherwise.
+#[cfg(windows)]
+fn short_path(path: &Path) -> Option<PathBuf> {
+    use std::os::windows::process::CommandExt;
+    let text = path.to_str()?;
+    // `%` and `"` would be read by cmd itself (`"` cannot be in a Windows
+    // path anyway).
+    if text.contains(['%', '"']) {
+        return None;
+    }
+    let mut cmd = std::process::Command::new("cmd");
+    cmd.raw_arg(format!(r#"/d /c for %I in ("{text}") do @echo %~sI"#));
+    gf_core::tool_path::hide_console(&mut cmd);
+    let output = cmd.output().ok()?;
+    if !output.status.success() {
+        return None;
+    }
+    // cmd prints in the console's code page; a short name that came out
+    // wrong fails the checks below.
+    let short = PathBuf::from(String::from_utf8(output.stdout).ok()?.trim());
+    let same = |a: &Path, b: &Path| {
+        std::fs::canonicalize(a).ok().is_some_and(|a| {
+            std::fs::canonicalize(b).ok().is_some_and(|b| {
+                a.to_string_lossy()
+                    .eq_ignore_ascii_case(&b.to_string_lossy())
+            })
+        })
+    };
+    (!short.as_os_str().is_empty()
+        && !short.to_string_lossy().contains(char::is_whitespace)
+        && same(&short, path))
+    .then_some(short)
+}
+
 pub fn terminal_shell() -> String {
     #[cfg(windows)]
     {
@@ -318,6 +372,41 @@ pub fn terminal_shell() -> String {
 #[cfg(test)]
 mod tests {
     use super::*;
+
+    #[test]
+    fn a_hook_path_without_spaces_is_kept() {
+        let dir = tempfile::tempdir().expect("tempdir");
+        let file = dir.path().join("gf-agent-hook");
+        std::fs::write(&file, b"").expect("file");
+        assert_eq!(hook_path(&file), file);
+    }
+
+    /// Elsewhere the path is kept as it is: gf_agent quotes it for sh.
+    #[cfg(not(windows))]
+    #[test]
+    fn a_hook_path_with_spaces_is_kept_off_windows() {
+        let file = Path::new("/home/Jane Doe/gf-agent-hook");
+        assert_eq!(hook_path(file), file);
+    }
+
+    /// The 8.3 name when the volume keeps them, else the path as it is.
+    #[cfg(windows)]
+    #[test]
+    fn a_hook_path_with_spaces_is_one_every_shell_runs() {
+        let dir = tempfile::tempdir().expect("tempdir");
+        let folder = dir.path().join("Jane Doe (x)");
+        std::fs::create_dir(&folder).expect("folder");
+        let file = folder.join("gf-agent-hook.exe");
+        std::fs::write(&file, b"").expect("file");
+        let got = hook_path(&file);
+        if got != file {
+            assert!(!got.to_string_lossy().contains(' '), "{}", got.display());
+            assert_eq!(
+                std::fs::canonicalize(&got).expect("short"),
+                std::fs::canonicalize(&file).expect("long")
+            );
+        }
+    }
 
     #[test]
     fn shell_gets_a_utf8_locale_only_when_none_is_set() {

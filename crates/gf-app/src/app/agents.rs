@@ -445,7 +445,8 @@ impl App {
             async move {
                 tokio::task::spawn_blocking(move || {
                     let change = if install {
-                        Change::Install(place_bridge(shipped.as_deref(), &bin)?)
+                        let placed = place_bridge(shipped.as_deref(), &bin)?;
+                        Change::Install(crate::platform::hook_path(&placed))
                     } else {
                         Change::Remove
                     };
