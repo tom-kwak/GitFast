@@ -133,6 +133,23 @@ PLAN.md §4-1(터미널 스타일), §4-2(상호작용 원칙)를 따릅니다. 
 
 사용자 CLI 설정에 한 번 설치합니다. 내장 터미널에서 실행한 CLI가 hook을 호출하면 브리지는 환경 변수의 소켓과 셸 id를 사용합니다. gf 밖에서는 전달할 소켓이 없으므로 바로 종료합니다. 설정 파일에는 브리지의 절대 경로를 넣습니다.
 
+### 6.1 TODO: 설정 파일을 고치지 않는 세션 주입
+
+사용자 설정 파일(`settings.json`, `config.toml`)을 수정하는 점이 부담이 될 수 있습니다. Orca 등 비슷한 도구도 설정 파일에 hook을 등록하므로 업계 관행이지만, gf는 내장 터미널에서 실행할 때만 hook을 붙이는 방식으로 바꿀 수 있습니다. 이벤트를 받아 처리하는 경로(브리지 → 소켓 → `event::parse` → `Session` → UI)는 그대로 둡니다. 바뀌는 것은 hook을 등록하는 방법뿐입니다.
+
+| | 주입 방법 | 난이도 |
+|---|---|---|
+| Claude | `claude --settings '<json>'` | 쉬움. 사용자 hook과 합쳐지는지 먼저 검증 |
+| Gemini | `GEMINI_CLI_SYSTEM_SETTINGS_PATH`가 가리키는 임시 JSON | 보통. 기존 system settings와 합쳐야 함 |
+| Codex | `-c 'hooks.<Event>=[…]'` | 어려움. hook 신뢰 승인이 남아 Install을 병행 |
+
+- **방식**: 내장 터미널이 `claude`/`codex`/`gemini`를 감싸 플래그나 환경 변수를 붙입니다. 래퍼는 PATH shim(`<data>/shims/<이름>`)을 권장합니다. 셸 함수는 셸마다 따로 만들어야 합니다. 운영체제·셸별 코드는 `platform/`에 둡니다.
+- **바뀌는 곳**: TOOLS → AGENTS의 `[ Install ]`·`[ Remove ]`와 `Confirm::change`가 주입 대상 제공자에서는 사라지고 상태 표시만 남습니다. `install.rs`의 백업·원자적 교체는 주입 대상에서 필요 없고, 항목 JSON 생성부는 재사용합니다.
+- **잃는 것**: 래퍼를 거치지 않는 실행(절대 경로, 스크립트 안)은 상태가 보이지 않습니다.
+- **마이그레이션**: 이미 Install한 사용자는 같은 이벤트가 두 번 옵니다. 기존 항목을 제거하도록 안내하거나 같은 세션의 중복 이벤트를 걸러야 합니다.
+- **순서**: ① Claude `--settings` 합침 실험 → ② Claude·Gemini 주입을 기본값으로 → ③ Codex는 신뢰 문제를 확인할 때까지 Install 유지.
+- **다른 IDE와 비교(조사 2026-12)**: VS Code·JetBrains의 IDE 서버 접속(`CLAUDE_CODE_SSE_PORT`, lock 파일)은 열린 파일·diff 전달용이라 에이전트 상태 이벤트를 주지 않습니다. Zed의 ACP는 에이전트를 서브프로세스로 띄우는 채팅 패널 방식이라 터미널 직접 실행과 맞지 않습니다. 둘 다 이 과제의 대안이 아닙니다.
+
 ## 7. P0 결과 (2026-12-05, macOS)
 
 픽스처: `crates/gf-agent/tests/fixtures/hooks/<provider>/`. 각 CLI에 "파일 하나 쓰기, 서브 에이전트 하나 띄우기"를 시켜 받은 hook 입력 원본이며, 개인 경로는 `/Users/me`, 작업 폴더는 `/work/repo`로 바꿨습니다.
