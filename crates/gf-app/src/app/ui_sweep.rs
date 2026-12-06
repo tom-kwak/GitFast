@@ -912,11 +912,15 @@ impl Ui {
         }
     }
 
-    /// Native windows (the folder chooser) cannot open in a test: they
-    /// count as what the click did, and the chooser is cancelled.
+    /// Count requests that hand control to a native dialog or another app.
     fn handle_native(&mut self, m: Message, fx: &mut Effects) -> Task<Message> {
         match m {
-            Message::PickFolder => {
+            Message::PickFolder
+            | Message::Welcome(
+                welcome::Message::GetGit
+                | welcome::Message::OpenGitHub
+                | welcome::Message::EmailSupport,
+            ) => {
                 fx.window += 1;
                 Task::none()
             }
@@ -5402,7 +5406,7 @@ async fn history_and_command_log_can_be_collapsed_and_reopened_by_clicking() {
 #[tokio::test]
 async fn clear_is_disabled_while_the_log_has_nothing_to_clear() {
     let mut ui = Ui::welcome().await;
-    let _ = ui.click("≡ log").await;
+    let _ = ui.send(Message::Key(Shortcut::ToggleLog)).await;
     ui.settle();
     let clear = ui
         .targets()
@@ -6357,11 +6361,11 @@ fn chord_press(key: char, shift: bool) -> Message {
 async fn a_shortcut_moved_in_settings_runs_and_is_named_by_its_new_key() {
     use crate::keymap::Action;
     let mut ui = Ui::welcome().await;
-    assert!(ui.shows("⌘J"));
-    assert!(!ui.shows("⌘K"));
     let _ = ui.send(Message::Key(Shortcut::Settings)).await;
     let _ = ui.click("KEYS").await;
     assert_eq!(ui.app.settings_page.section, settings_view::Section::Keys);
+    assert!(ui.shows("⌘J"));
+    assert!(!ui.shows("⌘K"));
     let _ = ui
         .send(Message::Settings(settings_view::Message::ChangeKey(
             Action::ToggleLog,
@@ -6382,9 +6386,9 @@ async fn a_shortcut_moved_in_settings_runs_and_is_named_by_its_new_key() {
         Some("⌘K")
     );
     assert!(ui.flash().contains("show or hide the command log"));
+    assert!(ui.shows("⌘K"));
 
-    // Closed: ⌘K shows the log, ⌘J does nothing now; the welcome screen
-    // says ⌘K (`shows` names keys as moved too, so only ⌘K is asked).
+    // Closed: ⌘K shows the log and the previous key no longer toggles it.
     let _ = ui.send(Message::Key(Shortcut::Escape)).await;
     assert!(!ui.app.settings_open);
     let shown = ui.app.settings.appearance.show_command_log;
@@ -6392,7 +6396,6 @@ async fn a_shortcut_moved_in_settings_runs_and_is_named_by_its_new_key() {
     assert_eq!(ui.app.settings.appearance.show_command_log, shown);
     let _ = ui.send(chord_press('k', false)).await;
     assert_eq!(ui.app.settings.appearance.show_command_log, !shown);
-    assert!(ui.shows("⌘K"));
 
     // Reset: back on ⌘J, and nothing moved is saved.
     let _ = ui.send(Message::Key(Shortcut::Settings)).await;
@@ -6402,7 +6405,7 @@ async fn a_shortcut_moved_in_settings_runs_and_is_named_by_its_new_key() {
         )))
         .await;
     assert!(ui.app.settings.keys.is_empty());
-    let _ = ui.send(Message::Key(Shortcut::Escape)).await;
+    assert!(ui.shows("⌘J"));
     assert!(!ui.shows("⌘K"));
 }
 
@@ -7076,32 +7079,84 @@ async fn editing_a_clone_url_updates_the_suggested_folder_until_it_is_customized
 }
 
 #[tokio::test]
+async fn recent_repositories_scroll_past_the_first_ten_on_the_welcome_screen() {
+    let mut ui = Ui::welcome().await;
+    let last = ui.fixture.repo.path().to_path_buf();
+    let last_name = last.file_name().expect("repository name").to_string_lossy();
+    let recent = &mut ui.app.settings.repos.recent;
+    for i in 0..32 {
+        recent.insert(i, ui._home.path().join(format!("project-{i:02}")));
+    }
+    let first = nearest(&ui, "project-00", Point::ORIGIN);
+    assert!(!ui.shows(&last_name));
+    let messages = {
+        let mut sim = ui.simulator();
+        sim.point_at(first);
+        sim.simulate([iced::Event::Mouse(mouse::Event::WheelScrolled {
+            delta: mouse::ScrollDelta::Pixels { x: 0.0, y: -4000.0 },
+        })]);
+        sim.into_messages().collect()
+    };
+    let _ = ui.run(messages, false).await;
+    assert!(ui.app.welcome_recent_scroll.offset > 0.0);
+    assert!(
+        ui.shows("Open repository…"),
+        "only the recent list scrolled"
+    );
+    assert!(!ui.shows("project-00"));
+
+    let at = nearest(&ui, &last_name, Point::ORIGIN);
+    let messages = {
+        let mut sim = ui.simulator();
+        sim.point_at(at);
+        sim.simulate([
+            iced::Event::Mouse(mouse::Event::ButtonPressed(mouse::Button::Left)),
+            iced::Event::Mouse(mouse::Event::ButtonReleased(mouse::Button::Left)),
+        ]);
+        sim.into_messages().collect()
+    };
+    let _ = ui.run(messages, false).await;
+    assert_eq!(ui.app.tabs.len(), 1, "the last recent repository opened");
+    assert_eq!(ui.app.welcome_recent_scroll.offset, 0.0);
+}
+
+#[tokio::test]
 async fn a_missing_recent_folder_can_be_removed_from_the_welcome_screen() {
     let mut ui = Ui::welcome().await;
     let missing = ui._home.path().join("moved-repository");
     ui.app.settings.remember_repo(&missing);
     let _ = ui.send(Message::WindowFocus(true)).await;
-    assert!(ui.shows("Folder not found"));
-    assert!(ui.shows("Remove from list"));
+    assert!(ui.shows("Missing"));
+    assert!(ui.shows("×"));
 
     // A folder that returns while gf is unfocused can be opened again.
     std::fs::create_dir(&missing).expect("restore the folder");
     let _ = ui.send(Message::WindowFocus(true)).await;
-    assert!(!ui.shows("Folder not found"));
-    assert!(!ui.shows("Remove from list"));
+    assert!(!ui.shows("Missing"));
+    assert!(!ui.shows("×"));
 
     std::fs::rename(&missing, missing.with_extension("old")).expect("move the folder again");
     let _ = ui.send(Message::WindowFocus(true)).await;
-    let _ = ui.click("Remove from list").await;
+    let _ = ui.click("×").await;
     assert!(ui.flash().contains("moved-repository"), "removal feedback");
-    assert!(!ui.shows("Folder not found"));
-    assert!(!ui.shows("Remove from list"));
+    assert!(!ui.shows("Missing"));
+    assert!(!ui.shows("×"));
     assert!(ui.app.tabs.is_empty());
     let settings = gf_config::Settings::load(&ui.app.paths.settings_file()).expect("saved recents");
     assert_eq!(
         settings.repos.recent,
         [ui.fixture.repo.path().to_path_buf()]
     );
+}
+
+#[tokio::test]
+async fn welcome_links_open_the_project_and_the_support_inbox() {
+    let mut ui = Ui::welcome().await;
+    assert!(!ui.shows("⌘L command prompt"));
+    assert!(!ui.shows("⌘J command log"));
+    assert_eq!(ui.click("GitHub ↗").await.window, 1);
+    assert!(ui.shows("Feedback & help"));
+    assert_eq!(ui.click(welcome::SUPPORT_EMAIL).await.window, 1);
 }
 
 #[tokio::test]
@@ -9013,7 +9068,7 @@ async fn modern_working_tree_names_use_fixed_width_letters() {
     }
 }
 
-/// Captures the empty welcome screen and a recent list with a missing folder.
+/// Captures empty, short, and scrolling recent lists on the welcome screen.
 #[tokio::test]
 #[ignore = "writes screenshots; run by hand"]
 async fn shots_of_welcome() {
@@ -9031,8 +9086,24 @@ async fn shots_of_welcome() {
     ui.app.settings.repos.recent = recent;
     ui.app.settings.repos.recent.push(missing);
     let _ = ui.send(Message::WindowFocus(true)).await;
-    assert!(ui.shows("Remove from list"));
+    assert!(ui.shows("MISSING"));
+    assert!(ui.shows("×"));
     ui.shoot(&dir, "welcome-centered-recent");
+
+    let samples = tempfile::tempdir_in(&dir).expect("example workspace");
+    for name in [
+        "dashboard",
+        "design-system",
+        "website",
+        "api",
+        "docs",
+        "tools",
+    ] {
+        let path = samples.path().join(name);
+        std::fs::create_dir(&path).expect("example folder");
+        ui.app.settings.repos.recent.push(path);
+    }
+    ui.shoot(&dir, "welcome-scrolling-recent");
 }
 
 /// Draws the main screens in every fixed theme preset, without a

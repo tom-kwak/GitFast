@@ -101,8 +101,8 @@ pub struct UndoBar<M> {
 /// asked for.
 #[derive(Debug, Clone)]
 pub struct Panels<M> {
-    /// Opens the shell panel; `None` without a repository.
-    pub on_terminal: Option<M>,
+    /// Opens the shell panel for the active repository.
+    pub on_terminal: M,
     pub terminal_open: bool,
     /// Shows or hides the command log (and the prompt with it).
     pub on_log: M,
@@ -234,7 +234,7 @@ pub fn view<'a, M: Clone + 'a>(
     running: Option<Running<M>>,
     flash: Option<&'a Flash>,
     undo: Option<UndoBar<M>>,
-    panels: Panels<M>,
+    panels: Option<Panels<M>>,
     actions: Actions<M>,
 ) -> Element<'a, M> {
     let mut left = Row::new().spacing(10).align_y(iced::Alignment::Center);
@@ -307,36 +307,19 @@ pub fn view<'a, M: Clone + 'a>(
 
     let mut right = Row::new().spacing(10).align_y(iced::Alignment::Center);
 
-    // The panel toggles: always there, always in the same place.
-    let toggle = |label: &'static str, lit: bool, key: &str, on: Option<M>, what: &str| {
+    let toggle = |label: &'static str, lit: bool, key: &str, on: M, what: &str| {
         widgets::tip_top(
             t,
             button(mono(t, label))
                 .padding(Padding::from([1, 4]))
                 .style(style::mode_toggle(t, lit))
-                .on_press_maybe(on),
+                .on_press(on),
             format!("{} {what}  {key}", if lit { "hide" } else { "show" }),
         )
     };
-    let toggles = row![
-        toggle(
-            "▣ terminal",
-            panels.terminal_open,
-            crate::platform::keys::TERMINAL,
-            panels.on_terminal,
-            "the shell",
-        ),
-        toggle(
-            "≡ log",
-            panels.log_open,
-            "⌘J",
-            Some(panels.on_log),
-            "the command log and prompt",
-        ),
-    ]
-    .spacing(2)
-    .align_y(iced::Alignment::Center);
-    used += 20;
+    if panels.is_some() {
+        used += 20;
+    }
 
     // One activity at a time, the most pressing first.
     if let Some(r) = running {
@@ -426,7 +409,28 @@ pub fn view<'a, M: Clone + 'a>(
     } else if tab.is_none() {
         right = right.push(dim(t, "⌘O open · ? help").wrapping(iced::widget::text::Wrapping::None));
     }
-    right = right.push(toggles);
+    if let Some(panels) = panels {
+        right = right.push(
+            row![
+                toggle(
+                    "▣ terminal",
+                    panels.terminal_open,
+                    crate::platform::keys::TERMINAL,
+                    panels.on_terminal,
+                    "the shell",
+                ),
+                toggle(
+                    "≡ log",
+                    panels.log_open,
+                    "⌘J",
+                    panels.on_log,
+                    "the command log and prompt",
+                ),
+            ]
+            .spacing(2)
+            .align_y(iced::Alignment::Center),
+        );
+    }
 
     container(
         row![left, space().width(Length::Fill), right]

@@ -174,6 +174,7 @@ impl App {
         // Histories saved before the copies were kept: protect them now.
         let pin = undoing::pin_undo_copies(&tab);
         self.tabs.push(tab);
+        self.welcome_recent_scroll = Default::default();
         self.active = self.tabs.len() - 1;
         self.note_active();
         self.settings.remember_repo(&cwd);
