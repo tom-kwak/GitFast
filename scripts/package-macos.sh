@@ -57,6 +57,18 @@ cp -R "$APP" "$STAGE/"
 ln -s /Applications "$STAGE/Applications"
 cp LICENSE NOTICE "$STAGE/"
 rm -f "$DMG"
-hdiutil create -quiet -volname "$NAME $VERSION" -srcfolder "$STAGE" \
-  -fs HFS+ -format UDZO "$DMG"
+# hdiutil on CI Macs now and then fails with "Resource busy" while the
+# disk image service is still settling; it works when tried again.
+for attempt in 1 2 3 4 5; do
+  if hdiutil create -quiet -volname "$NAME $VERSION" -srcfolder "$STAGE" \
+    -fs HFS+ -format UDZO "$DMG" >&2; then
+    break
+  fi
+  if [ "$attempt" = 5 ]; then
+    echo "hdiutil create failed $attempt times" >&2
+    exit 1
+  fi
+  rm -f "$DMG"
+  sleep $((attempt * 10))
+done
 echo "$DMG"
