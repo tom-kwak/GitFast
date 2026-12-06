@@ -195,7 +195,7 @@ impl App {
             return Task::none();
         }
         if let Some(tab) = self.active_tab_mut() {
-            tab.code_view = crate::features::diff_view::Role::Commit;
+            tab.show_code_view(crate::features::diff_view::Role::Commit);
         }
         self.expand_history();
         self.open_file_search()

@@ -228,7 +228,13 @@ impl App {
         });
         let tokens: Vec<_> = tokens.collect();
         let defaults: Vec<_> = defaults.collect();
-        let probes = Task::batch(helpers.into_iter().chain(tokens).chain(defaults));
+        let probes = Task::batch(
+            helpers
+                .into_iter()
+                .chain(tokens)
+                .chain(defaults)
+                .chain([self.probe_agent_hooks()]),
+        );
         if check_access {
             probes.chain(Task::done(Message::SettingsProbed(Probed::Refreshed {
                 generation,
@@ -421,6 +427,7 @@ impl App {
                 );
                 Task::none()
             }
+            M::AgentHook(key, install) => self.ask_agent_hook(key, install),
             M::ToggleCopyIncluded => {
                 let on = !self.settings.worktrees.copy_included;
                 self.settings.worktrees.copy_included = on;

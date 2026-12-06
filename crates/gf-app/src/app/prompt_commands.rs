@@ -163,7 +163,7 @@ impl App {
                     crate::platform::keys::TERMINAL
                 ));
                 lines.push(
-                    "terminal: ⌘⇧T another shell · ⌘⇧↑/↓ previous/next shell · × closes a shell · exit removes it"
+                    "terminal: ⇧F12 move between panel and tab · ⌘⇧T another shell · ⌘⇧↑/↓ previous/next shell · × closes a shell · exit removes it"
                         .into(),
                 );
                 use crate::platform::keys::{

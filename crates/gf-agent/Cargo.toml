@@ -1,0 +1,23 @@
+[package]
+name = "gf-agent"
+description = "AI coding agent integration: events, providers and the hook bridge."
+version.workspace = true
+edition.workspace = true
+rust-version.workspace = true
+license.workspace = true
+publish.workspace = true
+
+[dependencies]
+# Keeps the key order of the agents' settings files it edits.
+serde_json = { workspace = true, features = ["preserve_order"] }
+# Edits Codex's config.toml keeping its comments and layout.
+toml_edit = "0.25"
+tokio = { workspace = true, features = ["net", "io-util", "time", "rt", "sync"] }
+# Writes settings files beside themselves, private until they are whole.
+tempfile.workspace = true
+
+[dev-dependencies]
+tokio = { workspace = true, features = ["net", "io-util", "time", "macros", "rt"] }
+
+[lints]
+workspace = true

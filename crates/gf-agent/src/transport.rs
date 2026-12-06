@@ -1,0 +1,508 @@
+//! The local socket between gf and `gf-agent-hook`: a Unix domain socket on
+//! macOS and Linux, a named pipe on Windows. This module is the agent
+//! crates' one place for operating system differences (DEVELOPMENT.md §4-1).
+//!
+//! One connection carries one event: a header line, then the hook's JSON
+//! exactly as the agent wrote it.
+//!
+//! ```text
+//! gf-agent/1 <provider> <terminal or ->\n
+//! {"session_id": …}
+//! ```
+
+use std::io;
+use std::path::{Path, PathBuf};
+use std::time::Duration;
+
+/// Where the bridge sends events; set by gf in the shells it starts.
+pub const SOCKET_ENV: &str = "GF_AGENT_SOCKET";
+/// Which gf shell the agent runs in; set by gf in the shells it starts.
+pub const TERMINAL_ENV: &str = "GF_TERMINAL_ID";
+/// Events past this size are dropped (a hook's tool output can be large).
+pub const MAX_EVENT: usize = 4 << 20;
+/// How long the bridge waits on gf before giving up. The agent waits for
+/// its hook, so the bridge must never hold it up.
+pub const SEND_TIMEOUT: Duration = Duration::from_millis(50);
+/// How long gf waits for one connection to finish sending.
+const RECEIVE_TIMEOUT: Duration = Duration::from_secs(1);
+
+const MAGIC: &str = "gf-agent/1";
+/// Room for the header line on top of [`MAX_EVENT`].
+const MAX_HEADER: usize = 256;
+
+/// One event as received from the bridge.
+#[derive(Debug, Clone, PartialEq, Eq)]
+pub struct Envelope {
+    /// The provider key the hook was installed with (`claude`, `codex` …).
+    pub provider: String,
+    /// The gf shell the agent runs in, when it runs in one.
+    pub terminal: Option<String>,
+    /// The hook's JSON input.
+    pub payload: Vec<u8>,
+}
+
+impl Envelope {
+    /// Whether `name` can travel in the header: short, lower-case ASCII,
+    /// digits and `-`/`_`.
+    pub fn valid_name(name: &str) -> bool {
+        (1..=64).contains(&name.len())
+            && name
+                .bytes()
+                .all(|b| b.is_ascii_lowercase() || b.is_ascii_digit() || b == b'-' || b == b'_')
+    }
+
+    pub fn encode(&self) -> Vec<u8> {
+        let terminal = self.terminal.as_deref().unwrap_or("-");
+        let mut out = format!("{MAGIC} {} {terminal}\n", self.provider).into_bytes();
+        out.extend_from_slice(&self.payload);
+        out
+    }
+
+    /// `None` for anything that is not a well-formed event.
+    pub fn decode(bytes: &[u8]) -> Option<Self> {
+        let end = bytes.iter().position(|&b| b == b'\n')?;
+        let header = std::str::from_utf8(&bytes[..end]).ok()?;
+        let mut parts = header.split(' ');
+        if parts.next()? != MAGIC {
+            return None;
+        }
+        let provider = parts.next()?;
+        let terminal = parts.next()?;
+        if parts.next().is_some() || !Self::valid_name(provider) {
+            return None;
+        }
+        let terminal = match terminal {
+            "-" => None,
+            name if Self::valid_name(name) => Some(name.to_owned()),
+            _ => return None,
+        };
+        Some(Self {
+            provider: provider.to_owned(),
+            terminal,
+            payload: bytes[end + 1..].to_vec(),
+        })
+    }
+}
+
+/// A fresh endpoint for the gf process `pid`. The name ends in a random
+/// part so that nobody can take it before gf does. On Unix the socket
+/// lives in `dir`, which must be private to the user ([`Listener::bind`]
+/// refuses one that is not); Windows pipes have their own namespace and
+/// ignore it.
+pub fn endpoint(dir: &Path, pid: u32) -> PathBuf {
+    let nonce = nonce();
+    #[cfg(unix)]
+    {
+        dir.join(format!("gf-{pid}-{nonce:016x}.sock"))
+    }
+    #[cfg(windows)]
+    {
+        let _ = dir;
+        PathBuf::from(format!(r"\\.\pipe\gf-agent-{pid}-{nonce:016x}"))
+    }
+}
+
+/// 64 bits from the operating system's random source (std seeds its
+/// hasher keys from it).
+fn nonce() -> u64 {
+    use std::hash::{BuildHasher, Hasher};
+    std::collections::hash_map::RandomState::new()
+        .build_hasher()
+        .finish()
+}
+
+/// Sends one event (blocking, for the bridge). Fails fast when nothing
+/// listens.
+pub fn send(endpoint: &Path, envelope: &Envelope) -> io::Result<()> {
+    use tokio::io::AsyncWriteExt;
+
+    let bytes = envelope.encode();
+    let runtime = tokio::runtime::Builder::new_current_thread()
+        .enable_io()
+        .enable_time()
+        .build()?;
+    runtime.block_on(async {
+        tokio::time::timeout(SEND_TIMEOUT, async {
+            #[cfg(unix)]
+            let mut stream = tokio::net::UnixStream::connect(endpoint).await?;
+            #[cfg(windows)]
+            let mut stream = open_pipe(endpoint).await?;
+            // Dropping the stream marks EOF, including when the send times out.
+            stream.write_all(&bytes).await
+        })
+        .await
+        .map_err(|error| io::Error::new(io::ErrorKind::TimedOut, error))?
+    })
+}
+
+/// Opens the pipe, waiting while every instance is busy: gf makes the next
+/// one as soon as a connection arrives. The caller's timeout bounds the wait.
+#[cfg(windows)]
+async fn open_pipe(
+    endpoint: &Path,
+) -> io::Result<tokio::net::windows::named_pipe::NamedPipeClient> {
+    /// `ERROR_PIPE_BUSY`.
+    const PIPE_BUSY: i32 = 231;
+    loop {
+        match tokio::net::windows::named_pipe::ClientOptions::new()
+            .read(false)
+            .open(endpoint)
+        {
+            Err(e) if e.raw_os_error() == Some(PIPE_BUSY) => {
+                tokio::time::sleep(Duration::from_millis(1)).await;
+            }
+            result => return result,
+        }
+    }
+}
+
+/// Connections read at the same time; more wait to be accepted.
+const MAX_READING: usize = 16;
+/// Events received but not yet taken by [`Listener::next`].
+const QUEUE: usize = 256;
+/// The pause after a failed accept (out of file descriptors …) before the
+/// next try.
+const RETRY: Duration = Duration::from_millis(100);
+
+/// gf's side: accepts connections and reads one event from each. A task
+/// accepts all the time and reads each connection on its own, so one slow
+/// sender never holds up the others, and a failed accept is retried
+/// rather than ending the listener.
+#[derive(Debug)]
+pub struct Listener {
+    path: PathBuf,
+    events: tokio::sync::mpsc::Receiver<Envelope>,
+    task: tokio::task::JoinHandle<()>,
+}
+
+impl Listener {
+    /// Listens at `endpoint`. On Unix its folder must be private to the
+    /// user, and a socket file left by a gf that crashed is replaced. Must
+    /// be called inside a tokio runtime.
+    pub fn bind(endpoint: &Path) -> io::Result<Self> {
+        let accept = Accept::bind(endpoint)?;
+        let (sender, events) = tokio::sync::mpsc::channel(QUEUE);
+        let task = tokio::spawn(accept.run(sender));
+        Ok(Self {
+            path: endpoint.to_owned(),
+            events,
+            task,
+        })
+    }
+
+    pub fn path(&self) -> &Path {
+        &self.path
+    }
+
+    /// The next well-formed event. Connections that send garbage, too
+    /// much, or stall are skipped. `None` only if the accepting task died.
+    pub async fn next(&mut self) -> Option<Envelope> {
+        self.events.recv().await
+    }
+}
+
+impl Drop for Listener {
+    fn drop(&mut self) {
+        self.task.abort();
+        #[cfg(unix)]
+        let _ = std::fs::remove_file(&self.path);
+    }
+}
+
+/// The accepting end, owned by the listener's task.
+struct Accept {
+    #[cfg(unix)]
+    inner: tokio::net::UnixListener,
+    #[cfg(windows)]
+    path: PathBuf,
+    /// The pipe instance the next client connects to.
+    #[cfg(windows)]
+    inner: tokio::net::windows::named_pipe::NamedPipeServer,
+}
+
+impl Accept {
+    fn bind(endpoint: &Path) -> io::Result<Self> {
+        #[cfg(unix)]
+        {
+            let dir = endpoint
+                .parent()
+                .ok_or_else(|| io::Error::new(io::ErrorKind::InvalidInput, "no folder"))?;
+            private_dir(dir)?;
+            match std::fs::remove_file(endpoint) {
+                Err(e) if e.kind() != io::ErrorKind::NotFound => return Err(e),
+                _ => {}
+            }
+            Ok(Self {
+                inner: tokio::net::UnixListener::bind(endpoint)?,
+            })
+        }
+        #[cfg(windows)]
+        {
+            // Fails when the name is taken, so nobody else's pipe is used.
+            let inner = tokio::net::windows::named_pipe::ServerOptions::new()
+                .first_pipe_instance(true)
+                .create(endpoint)?;
+            Ok(Self {
+                path: endpoint.to_owned(),
+                inner,
+            })
+        }
+    }
+
+    async fn run(mut self, events: tokio::sync::mpsc::Sender<Envelope>) {
+        let reading = std::sync::Arc::new(tokio::sync::Semaphore::new(MAX_READING));
+        loop {
+            let Ok(permit) = reading.clone().acquire_owned().await else {
+                return;
+            };
+            if events.is_closed() {
+                return;
+            }
+            match self.accept().await {
+                Ok(stream) => {
+                    let events = events.clone();
+                    tokio::spawn(async move {
+                        let _permit = permit;
+                        if let Some(envelope) = read(stream).await {
+                            let _ = events.send(envelope).await;
+                        }
+                    });
+                }
+                // Out of file descriptors and the like: they come back.
+                Err(_) => tokio::time::sleep(RETRY).await,
+            }
+        }
+    }
+
+    #[cfg(unix)]
+    async fn accept(&mut self) -> io::Result<tokio::net::UnixStream> {
+        Ok(self.inner.accept().await?.0)
+    }
+
+    /// Hands out the connected instance and leaves a new one waiting. A
+    /// broken instance is replaced too.
+    #[cfg(windows)]
+    async fn accept(&mut self) -> io::Result<tokio::net::windows::named_pipe::NamedPipeServer> {
+        use tokio::net::windows::named_pipe::ServerOptions;
+        if let Err(e) = self.inner.connect().await {
+            if let Ok(fresh) = ServerOptions::new().create(&self.path) {
+                self.inner = fresh;
+            }
+            return Err(e);
+        }
+        let next = ServerOptions::new().create(&self.path)?;
+        Ok(std::mem::replace(&mut self.inner, next))
+    }
+}
+
+/// Makes `dir` if needed and closes it to everyone but the user: whoever
+/// can reach the socket can feed gf events. A folder the user does not own
+/// cannot be closed, and is refused.
+#[cfg(unix)]
+fn private_dir(dir: &Path) -> io::Result<()> {
+    use std::os::unix::fs::{DirBuilderExt, PermissionsExt};
+    std::fs::DirBuilder::new()
+        .recursive(true)
+        .mode(0o700)
+        .create(dir)?;
+    let meta = std::fs::symlink_metadata(dir)?;
+    if !meta.is_dir() {
+        return Err(io::Error::new(
+            io::ErrorKind::InvalidInput,
+            format!("{} is not a folder", dir.display()),
+        ));
+    }
+    if meta.permissions().mode() & 0o077 != 0 {
+        std::fs::set_permissions(dir, std::fs::Permissions::from_mode(0o700)).map_err(|e| {
+            io::Error::new(
+                io::ErrorKind::PermissionDenied,
+                format!("{} cannot be made private: {e}", dir.display()),
+            )
+        })?;
+    }
+    Ok(())
+}
+
+/// One connection's event, or `None` for garbage, too much, or a stall.
+async fn read(stream: impl tokio::io::AsyncRead + Unpin) -> Option<Envelope> {
+    use tokio::io::AsyncReadExt;
+    let mut bytes = Vec::new();
+    let mut limited = stream.take((MAX_EVENT + MAX_HEADER + 1) as u64);
+    let read = limited.read_to_end(&mut bytes);
+    let complete = matches!(tokio::time::timeout(RECEIVE_TIMEOUT, read).await, Ok(Ok(_)));
+    (complete && bytes.len() <= MAX_EVENT + MAX_HEADER)
+        .then(|| Envelope::decode(&bytes))
+        .flatten()
+}
+
+#[cfg(test)]
+mod tests {
+    use super::*;
+
+    fn event(terminal: Option<&str>) -> Envelope {
+        Envelope {
+            provider: "claude".into(),
+            terminal: terminal.map(Into::into),
+            payload: br#"{"hook_event_name":"Stop"}"#.to_vec(),
+        }
+    }
+
+    #[test]
+    fn an_event_survives_encoding() {
+        for terminal in [None, Some("t-3")] {
+            let sent = event(terminal);
+            assert_eq!(Envelope::decode(&sent.encode()), Some(sent));
+        }
+    }
+
+    #[test]
+    fn malformed_headers_are_refused() {
+        for bytes in [
+            &b"gf-agent/2 claude -\n{}"[..],
+            b"gf-agent/1 Claude -\n{}",
+            b"gf-agent/1 claude - extra\n{}",
+            b"gf-agent/1 claude\n{}",
+            b"gf-agent/1 claude ../x\n{}",
+            b"no newline",
+        ] {
+            assert_eq!(
+                Envelope::decode(bytes),
+                None,
+                "{:?}",
+                String::from_utf8_lossy(bytes)
+            );
+        }
+    }
+
+    #[tokio::test]
+    async fn the_listener_receives_what_the_bridge_sends() {
+        let dir = tempfile::tempdir().expect("tempdir");
+        let path = endpoint(dir.path(), unique_id());
+        let mut listener = Listener::bind(&path).expect("bind");
+        let sent = event(Some("t-1"));
+        let to_send = sent.clone();
+        let sender = std::thread::spawn(move || send(&path, &to_send));
+        let got = tokio::time::timeout(Duration::from_secs(5), listener.next())
+            .await
+            .expect("in time")
+            .expect("event");
+        sender.join().expect("thread").expect("sent");
+        assert_eq!(got, sent);
+    }
+
+    #[tokio::test]
+    async fn a_stalled_sender_does_not_hold_up_the_next() {
+        let dir = tempfile::tempdir().expect("tempdir");
+        let path = endpoint(dir.path(), unique_id());
+        let mut listener = Listener::bind(&path).expect("bind");
+        // Connects and never finishes (as a hook killed mid-send).
+        #[cfg(unix)]
+        let stalled = tokio::net::UnixStream::connect(&path).await.expect("stall");
+        #[cfg(windows)]
+        let stalled = open_pipe(&path).await.expect("stall");
+        let sent = event(Some("t-2"));
+        let to_send = sent.clone();
+        let sender = std::thread::spawn(move || send(&path, &to_send));
+        // Well before the stalled connection's receive timeout.
+        let got = tokio::time::timeout(RECEIVE_TIMEOUT / 2, listener.next())
+            .await
+            .expect("not held up by the stalled connection")
+            .expect("event");
+        sender.join().expect("thread").expect("sent");
+        assert_eq!(got, sent);
+        drop(stalled);
+    }
+
+    #[tokio::test]
+    async fn many_senders_at_once_all_arrive() {
+        let dir = tempfile::tempdir().expect("tempdir");
+        let path = endpoint(dir.path(), unique_id());
+        let mut listener = Listener::bind(&path).expect("bind");
+        let senders: Vec<_> = (0..8)
+            .map(|i| {
+                let path = path.clone();
+                std::thread::spawn(move || send(&path, &event(Some(&format!("t-{i}")))))
+            })
+            .collect();
+        let mut got = Vec::new();
+        for _ in 0..8 {
+            let envelope = tokio::time::timeout(Duration::from_secs(5), listener.next())
+                .await
+                .expect("in time")
+                .expect("event");
+            got.push(envelope.terminal.expect("terminal"));
+        }
+        for sender in senders {
+            sender.join().expect("thread").expect("sent");
+        }
+        got.sort();
+        let want: Vec<_> = (0..8).map(|i| format!("t-{i}")).collect();
+        assert_eq!(got, want);
+    }
+
+    #[test]
+    fn endpoints_are_not_predictable() {
+        let dir = Path::new("/run/user/1000");
+        assert_ne!(endpoint(dir, 7), endpoint(dir, 7));
+    }
+
+    #[cfg(unix)]
+    #[tokio::test]
+    async fn the_socket_folder_is_closed_to_others() {
+        use std::os::unix::fs::PermissionsExt;
+        let dir = tempfile::tempdir().expect("tempdir");
+        let mode = |path: &Path| {
+            std::fs::metadata(path)
+                .expect("folder")
+                .permissions()
+                .mode()
+        };
+        std::fs::set_permissions(dir.path(), std::fs::Permissions::from_mode(0o755))
+            .expect("open up");
+        let _open = Listener::bind(&endpoint(dir.path(), unique_id())).expect("bind");
+        assert_eq!(mode(dir.path()) & 0o777, 0o700);
+        let made = dir.path().join("run");
+        let _made = Listener::bind(&endpoint(&made, unique_id())).expect("bind");
+        assert_eq!(mode(&made) & 0o777, 0o700);
+    }
+
+    #[test]
+    fn sending_with_nobody_listening_fails_fast() {
+        let dir = tempfile::tempdir().expect("tempdir");
+        let path = endpoint(dir.path(), unique_id());
+        let start = std::time::Instant::now();
+        assert!(send(&path, &event(None)).is_err());
+        assert!(start.elapsed() < Duration::from_secs(1));
+    }
+
+    #[tokio::test]
+    async fn sending_times_out_when_the_listener_never_reads() {
+        let dir = tempfile::tempdir().expect("tempdir");
+        let path = endpoint(dir.path(), unique_id());
+        // Holds the endpoint but never accepts (a gf that hangs).
+        let listener = Accept::bind(&path).expect("bind");
+        let mut sent = event(None);
+        sent.payload.resize(MAX_EVENT, b' ');
+        let sender = std::thread::spawn(move || send(&path, &sent));
+        let result = tokio::time::timeout(Duration::from_secs(2), async {
+            while !sender.is_finished() {
+                tokio::time::sleep(Duration::from_millis(5)).await;
+            }
+        })
+        .await;
+        drop(listener);
+        result.expect("sending must stop even while the listener is open");
+        let error = sender.join().expect("thread").expect_err("send timed out");
+        assert_eq!(error.kind(), io::ErrorKind::TimedOut);
+    }
+
+    /// A pid-like number no other test or gf instance uses (pipes are global
+    /// on Windows).
+    fn unique_id() -> u32 {
+        use std::sync::atomic::{AtomicU32, Ordering};
+        static NEXT: AtomicU32 = AtomicU32::new(0);
+        std::process::id()
+            .wrapping_mul(1000)
+            .wrapping_add(NEXT.fetch_add(1, Ordering::Relaxed))
+    }
+}

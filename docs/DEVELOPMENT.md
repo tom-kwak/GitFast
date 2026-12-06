@@ -41,7 +41,7 @@ cargo test --workspace
   `Ui::open_prepared`로 준비된 저장소를 한 번만 만들고 이후에는 복사해 씁니다.
 - 화면을 디스플레이 없이 보려면 `GF_SHOT_DIR=<폴더> cargo test -p gf-app -- --ignored shots_of_each_look`를 씁니다. 고정 프리셋 5개로 히스토리·커밋 선택·작업 트리·설정 화면을 2× RGBA(`<이름>-<가로>x<세로>.rgba`)로 저장합니다(`Ui::shoot`). PNG로 바꿔 보면 배치와 색을 확인할 수 있습니다. `GF_SHOT_REPO=<저장소>`를 주면 그 저장소의 히스토리(복잡한 그래프)도 찍습니다. `shots_of_worktrees`는 대표 테마 3개에서 워크트리 패널을 케이스별(메인만, 작업 중·detached·잠김·폴더 삭제, 선택, 연결된 워크트리 탭)로 찍습니다.
 - UI는 테스트로 확인할 수 없는 부분(배치, 색, 실제 키 입력)이 있습니다. 앱을 띄워 확인하지 않았다면 결과 보고에 **"화면 미확인"**을 명시합니다.
-- 웰컴 화면의 빈 목록과 찾을 수 없는 폴더는 `GF_SHOT_DIR=<폴더> cargo test -p gf-app -- --ignored shots_of_welcome`로 캡처합니다.
+- 웰컴 화면의 빈 목록, 찾을 수 없는 폴더와 스크롤이 필요한 목록은 `GF_SHOT_DIR=<폴더> cargo test -p gf-app -- --ignored shots_of_welcome`로 캡처합니다.
 - 커밋은 사용자가 요청할 때만 합니다.
 
 ---
@@ -56,6 +56,7 @@ cargo test --workspace
 | `gf-git` | git 백엔드. `backend/`는 영역별 인터페이스(trait)와 `CliBackend`, `backend/gix_*.rs`는 gix 구현, `ops/*.rs`는 영역별 타입·파서·CLI 구현, `routes.rs`는 명령별 백엔드 선택, `cli/`는 실행기(`GitRunner`)와 porcelain 파서 | 명령별 백엔드는 [GIX_MIGRATION.md](GIX_MIGRATION.md) 표를 따릅니다. 모든 명령은 CLI 구현을 가집니다 |
 | `gf-hosting` | 공통 계정 모델, 제공자 식별과 토큰 설정 인터페이스, 토큰 주인을 묻는 API 호출(`api`) | 개별 제공자 크레이트나 UI에 의존하지 않습니다. HTTP는 gix가 이미 쓰는 reqwest(native-tls)를 씁니다 |
 | `gf-hosting-{github,gitlab}` | 호스트 판별, 토큰 생성 주소와 권한, 사용자 API 주소 등 제공자별 정책 | `gf-hosting`의 인터페이스를 구현합니다. 새 제공자는 `gf-app/src/hosting.rs`에서 등록합니다 |
+| `gf-agent` | AI 코딩 에이전트 연동([AI_INTEGRATION.md](AI_INTEGRATION.md)). 제공자 표(`provider`), hook 입력 해석(`event`), 세션 상태(`session`), 에이전트 설정 파일에 hook 넣기·빼기(`install`), gf ↔ hook 브리지 로컬 소켓(`transport`)과 브리지 바이너리 `gf-agent-hook` | 브리지는 항상 exit 0, 출력 없음(에이전트가 hook의 종료 코드와 출력을 지시로 읽음). UI 의존 금지 |
 | `gf-config` | 설정(`Settings`), 경로(`AppPaths`), 호스팅 계정 메타데이터와 저장소별 Jira 링크 설정 | serde + toml. Git 호스팅 토큰은 Git credential helper가 보관합니다 |
 | `gf-watch` | 파일 감시 → `CoreEvent` | |
 | `gf-test-support` | 테스트용 임시 저장소 | |
@@ -86,6 +87,7 @@ src/
 │  ├─ events.rs      iced의 키, 입력기, 창 이벤트를 App 메시지로 변환(전역 키 → KeyInput)
 │  ├─ layout.rs      창의 패널과 오버레이 배치, 구분선 드래그와 크기 저장
 │  ├─ repo_tabs.rs   저장소 탭 열기·전환·정렬·닫기, 최근 목록과 세션 복원
+│  ├─ claude_permission.rs  권한 대기 중 Claude 대화 기록에서 사용자 거절 확인
 │  ├─ prompt_commands.rs  프롬프트 입력, 내장 명령, 직접 입력한 git 명령 실행과 결과 처리
 │  ├─ outputs.rs     피처 Output 처리(on_history, on_sidebar …)
 │  ├─ checkout.rs    브랜치 전환 대상과 연결 워크트리 확인, 충돌 경로 조회, 전환 확인창
@@ -194,9 +196,13 @@ mod tests { /* update/nav 단위 테스트 */ }
 
 외부 에디터 연동은 GitHub Desktop의 External editor를 따릅니다(`app/editor.rs`, `platform/editors.rs`). 시작할 때 백그라운드에서 설치된 에디터를 찾습니다. macOS는 `/Applications`·`~/Applications`(JetBrains Toolbox, Setapp 포함)의 `.app`을 읽어 `Info.plist`의 번들 ID로, Windows는 레지스트리 Uninstall 항목의 `DisplayName`·`Publisher`로 알아보고 실행 파일 위치를 `InstallLocation`·`DisplayIcon`·`UninstallString`에서 얻습니다. 목록 순서(VS Code, Cursor, Zed, Windsurf, JetBrains …)가 우선순위이고, 아무것도 고르지 않으면(`[editor] app = ""`) 처음 찾은 에디터를 씁니다. Settings → TOOLS → OPEN IN의 `editor`는 드롭다운입니다(`[ Visual Studio Code ▾ ]`, `widgets::dropdown`). 목록은 `automatic`, 찾은 에디터마다 한 줄(오른쪽에 경로), `custom command…` 순이고, 고르면 바로 저장합니다(`App::on_editor_setting`). `custom command…`는 명령 입력 대화상자를 띄웁니다. 명령에서는 `%TARGET_PATH%`가 경로로 바뀌고, 없으면 경로를 맨 뒤에 붙입니다. 드롭다운을 열 때마다 에디터를 다시 찾습니다. 에디터의 위치는 설정 화면에 늘 보이지 않습니다. 드롭다운의 `change location…`(오른쪽에 지금 위치)으로 다른 위치를 줄 수 있고(`[editor] path`), 직접 준 위치일 때만 editor 줄 아래에 `at <경로>`로 보입니다. 경로는 저장 전에 있는지 확인합니다. gf가 찾지 못한 알려진 에디터도 이렇게 위치를 주면 씁니다(목록에서 고른 이름과 대소문자까지 같을 때만 그 에디터로 봅니다. `cursor`는 명령, `Cursor`는 에디터). 경로는 그 에디터의 것이라, 다른 에디터를 고르면 지웁니다. `automatic`에서 경로를 주면 그때의 에디터로 고정합니다. `:editor <이름|명령|auto>`도 같은 설정을 바꿉니다. ⌘⇧A(GitHub Desktop과 같은 키, Settings → KEYS에서 옮길 수 있음)는 현재 탭의 작업 트리를, 변경 파일·diff 파일 메뉴의 `x`는 그 파일을, WORKTREES의 `e`는 그 트리를 엽니다. 메뉴 항목은 `context_menu::OPEN_IN_EDITOR`로 만들고, 메뉴를 열 때 `App::name_editor_items`가 에디터 이름을 넣습니다("open in Zed"). macOS는 `open -a <앱>`으로, Windows는 실행 파일을 직접 실행합니다. 열기에 실패하거나 에디터가 없으면 GitHub Desktop처럼 설정으로 보냅니다. gf는 Settings → TOOLS를 열고 드롭다운을 펼친 채, 그 위에 이유를 빨간 줄로 보여 줍니다(`App::show_editor_setting`). 드롭다운 목록은 오버레이라서 UI 테스트의 `click`이 글자를 찾지 못합니다. 테스트에서는 `settings_view::Message::PickEditor`를 직접 보냅니다. 예전 `[worktrees] editor`는 읽을 때 `[editor] app`으로 옮기고, 예전 기본값 `code`는 '고르지 않음'으로 봅니다.
 
+터미널 헤더의 확대 버튼(`⛶`) 또는 ⇧F12는 하단 패널의 셸 목록을 메인 영역의 `Working Tree` 오른쪽 `Terminal` 탭으로 옮기고 바로 선택합니다. 복원 버튼(`❐`) 또는 ⇧F12로 하단 패널에 되돌립니다. 배치는 저장소 탭별로 유지합니다. `History`나 `Working Tree`를 선택하면 터미널 탭은 뒤에 남고 셸은 계속 실행됩니다. F12(macOS에서는 ⌘T도)로 터미널 탭을 표시하거나 직전 Git 화면으로 돌아갑니다. 옮길 때 셸을 다시 시작하지 않으며, PTY 크기는 표시 영역에 맞춥니다. 마지막 셸이 종료되면 터미널 탭도 사라집니다.
+
 셸 안의 키는 macOS 터미널(Terminal.app, iTerm2) 관례를 따릅니다(`vendor/iced_term/src/bindings.rs`). ⌘C/⌘V는 복사·붙여넣기, ⌘K는 스크롤백과 커서 줄 위의 화면을 지우고 프롬프트 줄을 맨 위로 올립니다(셸에 아무것도 보내지 않고, 전체 화면 프로그램에서는 스크롤백만 지웁니다). Windows에서는 Windows Terminal처럼 Ctrl+Shift+C/V/K가 복사·붙여넣기·지우기이고, Ctrl+C/V/K는 셸에 제어 문자(`^C` 인터럽트 등)로 갑니다. 메뉴와 도움말의 문구는 `platform::keys::TERMINAL_COPY`/`TERMINAL_PASTE`/`TERMINAL_CLEAR`/`TERMINAL_MOVEMENT`에서 가져옵니다. ⇧Enter는 Enter(`CR`)와 다르게 `ESC CR`을 보내고, 프로그램이 kitty 키보드 프로토콜을 켜면 `CSI 13;2u`를 보냅니다. 이 프로토콜 요청을 받도록 Alacritty 설정의 `kitty_keyboard`를 켭니다(기본값 false면 요청을 무시합니다). 지금 kitty 형식으로 보내는 키는 ⇧Enter뿐이고 나머지는 기존 시퀀스를 보냅니다. ⌘←/→는 줄 처음·끝(`^A`/`^E`), ⌘⌫는 줄 지우기(`^U`), ⌥←/→는 단어 이동(`ESC b`/`ESC f`), ⌥⌦는 다음 단어 지우기(`ESC d`), Ctrl+화살표는 `CSI 1;5x`입니다. 매핑에 없는 ⌘ 조합은 셸에 글자를 넣지 않고 gf에 넘깁니다. ⌥+글자는 기본으로 자판의 문자(`∫`)를 넣고, Settings → TOOLS → TERMINAL의 `option key`를 켜면(`terminal.option_as_meta`) Meta로 `ESC`+키를 보냅니다(한글 입력기에서도 키 위치로). 셸을 오른쪽 클릭하면 Copy(선택이 있을 때)·Paste·Clear 메뉴가 뜹니다. 마우스를 직접 받는 프로그램(vim, htop)이 실행 중이면 메뉴를 띄우지 않습니다. 테스트는 `shell_keys_paste_and_the_right_click_menu`가 키마다 셸로 가는 바이트를 확인합니다.
 
 `RepoTab`이 터미널 상태(셸 목록)를 소유하고, App은 세션 ID로 출력과 종료 이벤트를 해당 셸에 전달합니다. 셸마다 보관하는 스크롤백은 Settings → TOOLS → TERMINAL의 `scrollback`(`settings.toml`의 `[terminal] scrollback`, 기본 1000줄, 100~100,000)으로 정합니다. 바꾸면 열린 셸에도 바로 적용하고, 줄이면 오래된 줄부터 버립니다(`Terminal::set_scrollback`). 파일에 범위 밖 값이 있으면 `TerminalSettings::scrollback_lines`가 범위 안으로 맞춥니다. iced_term은 그리기용으로 지금 보이는 화면의 셀만 복사해 둡니다(`RenderableContent`, 줄 수 × 칸 수). 스크롤백 크기와 상관없이 키 입력과 출력마다 드는 복사량이 같습니다. 위치는 원래 grid의 좌표를 그대로 써서 스크롤한 상태에서도 선택·링크 범위와 맞습니다. 링크를 열 때는 이 복사본이 아니라 원래 grid에서 URL을 다시 찾으므로, 화면 밖으로 이어진 줄도 읽습니다. 보이지 않는 셸은 이 복사본을 버리고(`Terminal::release_snapshot`), 다시 보일 때 바로 새로 복사합니다(`Terminal::refresh`). 셸이 끝나거나 닫혀 채널이 닫히면 구독 스트림도 끝납니다(panic하거나 계속 돌지 않음). 셸을 닫으면 alacritty는 PTY 읽기를 멈춘 뒤 셸이 끝나기를 기다립니다. 그런데 macOS에서는 읽히지 않은 출력이 남은 셸이 tty가 비워지기를 기다리며 종료하지 못합니다(bash가 `E` 상태로 멈춤). 그래서 닫을 때 PTY 마스터의 복사본을 별도 스레드에서 끝까지 읽어 버립니다(`Watch::drain_on_close`, `closing_a_running_shell_ends_its_event_stream`). 휠과 트랙패드는 같은 방향으로 스크롤합니다. 셸 오른쪽의 스크롤 막대(`terminal/scrollbar.rs`)가 출력 기록에서 지금 보는 위치를 보여 줍니다. 막대를 끌거나 빈 곳을 클릭해 이동합니다. 기록이 없을 때(새 셸, 전체 화면 프로그램)는 빈칸으로 자리만 지켜 셸 폭과 PTY 크기를 유지합니다. 마우스 보고를 켠 대화형 프로그램에는 포인터가 놓인 셀의 휠 이벤트를 보내고, 일반 셸에서는 출력 기록을 이동합니다. ⌘C·⌘V·Ctrl 단축키는 입력된 글자가 아니라 키 위치로 찾으므로 한글 입력 중에도 동작하고, 셸이 처리한 ⌘C는 diff 복사(전역 ⌘C)로 넘어가지 않습니다. 이 처리는 `vendor/iced_term`의 0.8.0 패치에 있습니다. 셸의 파일·ref 변경은 기존 저장소 감시기가 반영합니다. gf 버튼으로 실행한 작업은 기존 커맨드 로그와 undo 경로를 사용하며, 셸이 직접 실행한 명령은 셸 기록에 남습니다.
+
+셸에서 AI 에이전트(Claude Code·Codex·Gemini CLI)가 돌고 그 에이전트에 gf의 hook이 설치돼 있으면(Settings → TOOLS → AGENTS), 셸 목록과 제목이 에이전트를 따릅니다([AI_INTEGRATION.md](AI_INTEGRATION.md) §4). gf는 셸마다 `GF_AGENT_SOCKET`·`GF_TERMINAL_ID`를 넣고, hook 이벤트를 그 셸의 `agent`(`gf_agent::Session`)에 넘깁니다(`App::on_agent_event`, `State::agent_event`). 이름은 제공자 키(`claude ·2`: 실행 중인 서브 에이전트 2개), 표시는 `●` 작업 중·`?` 권한 대기(warning)·`❯` 프롬프트 대기이고, 툴팁에 지금 도구와 서브 에이전트를 줄마다 보여 줍니다. 셸이 하나면 제목이 `TERMINAL · claude · asks to run Bash rm x`가 됩니다. 권한을 기다리는 에이전트가 있는 탭은 이름 앞에 `?`가 붙습니다(`State::asking`). 셸이 프롬프트로 돌아오거나 `SessionEnd`가 오면 에이전트 상태를 지웁니다. 사용자가 Esc로 턴을 멈추면 에이전트가 턴 종료 hook을 보내지 않으므로, 작업 중인 에이전트가 hook도 화면 출력도 없이 10초(`AGENT_QUIET`) 지나면 프롬프트 대기로 돌립니다(`State::end_quiet_turns`, 작업 중인 에이전트가 있을 때만 2초마다 확인). 일하는 동안에는 스피너·경과 시간이 매초 화면을 바꾸므로 긴 도구 실행과 구분됩니다. 같은 턴의 이벤트가 다시 오면 작업 중으로 돌아갑니다. 메인 턴이 끝난 뒤 백그라운드 서브 에이전트가 도구를 써도 메인 에이전트는 대기 상태로 남습니다. 같은 에이전트는 WORKTREES 카드에도 나옵니다: 일하는 트리의 카드에 에이전트 줄이 하나 더 생기고(에이전트가 있는 동안은 목록의 모든 카드가 한 줄 커짐, `State::row_height`), 권한 대기·작업 중·안 본 완료면 테두리가 생깁니다(`features/worktrees/agents.rs`, `style::card_button`의 `mark`). `a`가 그 셸로 갑니다.
 
 셸이 bracketed paste 모드를 요청하면 클립보드 텍스트를 붙여넣기 시작·종료 시퀀스로 감싸 PTY에 전달합니다. 복사는 Alacritty의 선택 영역을 사용해 실제 줄바꿈과 결합 문자를 보존합니다. 선택한 텍스트가 있을 때만 클립보드를 갱신합니다.
 
@@ -249,7 +255,7 @@ mod tests { /* update/nav 단위 테스트 */ }
 
 ### 4-1. 운영체제별 차이 (macOS · Windows)
 
-- 운영체제마다 달라지는 동작은 **gf-app 안에서는 `gf-app/src/platform/`에, 하위 크레이트(gf-git, gf-watch …)에서는 `gf_core::tool_path`에** 둡니다. 피처 코드(`features/`, `app/`, `widgets/`)에서 `cfg!(target_os = …)`·`cfg!(windows)`를 쓰지 않고 `platform::`의 함수를 부릅니다.
+- 운영체제마다 달라지는 동작은 **gf-app 안에서는 `gf-app/src/platform/`에, 하위 크레이트(gf-git, gf-watch …)에서는 `gf_core::tool_path`에** 둡니다. 예외로 gf ↔ 에이전트 hook 브리지의 소켓(Unix 소켓 / named pipe)은 `gf_agent::transport`에 둡니다(브리지가 gf-core 없이 작게 빌드되도록). 피처 코드(`features/`, `app/`, `widgets/`)에서 `cfg!(target_os = …)`·`cfg!(windows)`를 쓰지 않고 `platform::`의 함수를 부릅니다.
   - 홈 폴더 `platform::home_dir()`(`HOME`을 직접 읽지 않음), 입력 경로 구분자 `is_path_sep`, 경로처럼 보이는 입력 `looks_like_path`
   - 파일 관리자 `reveal`·`FILE_MANAGER`("reveal in {FILE_MANAGER}"), 브라우저 `open_url`, 창 설정 `window_settings`, 글꼴 `mono_font`
   - 외부 에디터 `platform::editors`(`detect`는 막히는 호출이라 백그라운드에서, `open`은 폴더·파일 모두)

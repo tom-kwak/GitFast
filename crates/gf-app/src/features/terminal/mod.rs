@@ -27,6 +27,8 @@ pub use place::{Label, Place, locate};
 pub enum Message {
     /// Start another shell in the tab's folder and show it.
     New,
+    /// Move the terminal between the bottom panel and the main area.
+    Move,
     /// Show this shell.
     Select(u64),
     /// Close this shell (asks first while a program runs there).
@@ -59,6 +61,12 @@ pub enum Job {
 /// program that starts without printing shows up in that time.
 const SETTLE: Duration = Duration::from_secs(2);
 
+/// How long a working agent may go without a hook event or a character on
+/// screen before its turn counts as interrupted. Agents send no hook when
+/// the user stops a turn (Esc), but while they work their screen ticks
+/// (a spinner, a timer) at least every second.
+pub const AGENT_QUIET: Duration = Duration::from_secs(10);
+
 /// One shell and its line in the list.
 pub struct Session {
     /// Its terminal's id.
@@ -80,12 +88,33 @@ pub struct Session {
     /// Output it printed while another shell was shown.
     unseen: bool,
     last_output: Option<Instant>,
+    /// When it last printed or its agent last sent an event, for
+    /// [`AGENT_QUIET`].
+    last_sign: Instant,
+    /// The AI agent running in it, from its hook events.
+    agent: Option<gf_agent::Session>,
+    permission: Option<ClaudePermission>,
+    /// Its agent finished a turn while the user looked elsewhere.
+    done: bool,
+}
+
+/// One permission watch in this shell. Dropping the sender stops its reader.
+struct ClaudePermission {
+    watch: u64,
+    stop: Option<tokio::sync::oneshot::Sender<()>>,
 }
 
 impl Session {
     /// Its name in the list: the program it runs, else the shell (as
     /// VS Code's `${process}`).
     pub fn name(&self) -> String {
+        if let Some(agent) = &self.agent {
+            // Subagents at work: `claude ·2`.
+            return match agent.running_subagents() {
+                0 => agent.provider.key.to_owned(),
+                n => format!("{} ·{n}", agent.provider.key),
+            };
+        }
         match self.job() {
             Job::Running(Some(program)) => program,
             _ => self.shell.clone(),
@@ -95,6 +124,9 @@ impl Session {
     /// The hover text of its line: its folder when that is away from the
     /// tab's repository, else the title the shell set (often its folder).
     pub fn hint(&self) -> String {
+        if let Some(agent) = &self.agent {
+            return agent_hint(agent);
+        }
         if let Some(label) = self.label().filter(|l| l.away) {
             return label.text;
         }
@@ -138,6 +170,79 @@ impl Session {
         Self::job_for(&self.term.foreground())
     }
 
+    /// Takes what holds the shell now. Back at its prompt, the agent that
+    /// ran in it is gone (it may have been killed before saying so).
+    /// Returns whether it changed.
+    fn set_foreground(&mut self, foreground: Foreground) -> bool {
+        if foreground == self.foreground {
+            return false;
+        }
+        if foreground == Foreground::Shell {
+            self.agent = None;
+            self.permission = None;
+            self.done = false;
+        }
+        self.foreground = foreground;
+        true
+    }
+
+    /// The AI agent running in it, when its hooks reach gf.
+    pub fn agent(&self) -> Option<&gf_agent::Session> {
+        self.agent.as_ref()
+    }
+
+    /// Whether its agent finished a turn the user has not looked at.
+    pub fn done(&self) -> bool {
+        self.done
+    }
+
+    /// Its agent as the worktree cards show it.
+    fn agent_card(&self) -> Option<crate::features::worktrees::AgentCard> {
+        use crate::features::worktrees::{AgentCard, AgentState};
+        use gf_agent::Activity;
+        let agent = self.agent.as_ref()?;
+        let (state, status) = match &agent.activity {
+            Activity::Asking(what) => (AgentState::Asking, what.clone()),
+            Activity::Working => (AgentState::Working, agent.tool.clone().unwrap_or_default()),
+            // Done or at rest, it says what it answered (quietly at rest).
+            Activity::Waiting => (
+                if self.done {
+                    AgentState::Done
+                } else {
+                    AgentState::Waiting
+                },
+                agent.message.as_deref().map(one_line).unwrap_or_default(),
+            ),
+            Activity::Ended => return None,
+        };
+        Some(AgentCard {
+            shell: self.id,
+            folder: agent
+                .cwd
+                .clone()
+                .or_else(|| self.cwd.clone())
+                .unwrap_or_else(|| self.root.clone()),
+            key: agent.provider.key,
+            state,
+            status,
+            subagents: agent.running_subagents(),
+            since: agent.since,
+            tip: match state {
+                AgentState::Done => {
+                    format!("{}\nfinished while you looked elsewhere", agent_hint(agent))
+                }
+                _ => agent_hint(agent),
+            },
+        })
+    }
+
+    /// Whether its agent waits for the user to allow a tool.
+    pub fn asking(&self) -> bool {
+        self.agent
+            .as_ref()
+            .is_some_and(|a| matches!(a.activity, gf_agent::Activity::Asking(_)))
+    }
+
     fn job_for(foreground: &Foreground) -> Job {
         match foreground {
             Foreground::Shell => Job::Idle,
@@ -147,12 +252,46 @@ impl Session {
     }
 }
 
+/// An agent's hover text: what it does, then each subagent of the turn.
+fn agent_hint(agent: &gf_agent::Session) -> String {
+    let mut lines = vec![format!("{} · {}", agent.provider.name, agent.status())];
+    if let (gf_agent::Activity::Waiting, Some(message)) = (&agent.activity, &agent.message) {
+        lines.push(format!("  {}", one_line(message)));
+    }
+    for sub in &agent.subagents {
+        let kind = sub.kind.as_deref().unwrap_or("subagent");
+        let what = match (sub.running, &sub.tool, &sub.message) {
+            (true, Some(tool), _) => tool.clone(),
+            (true, None, _) => "working".to_owned(),
+            (false, _, Some(message)) => format!("done · {}", one_line(message)),
+            (false, _, None) => "done".to_owned(),
+        };
+        lines.push(format!("↳ {kind} · {what}"));
+    }
+    lines.join("\n")
+}
+
+/// The first line of an agent's message, short enough for a tooltip.
+fn one_line(message: &str) -> String {
+    let line = message.trim().lines().next().unwrap_or_default();
+    crate::widgets::format::truncate_columns(line, 60)
+}
+
 /// The gap between the shell and the list of shells.
 pub use list::GAP_OUTSIDE as LIST_GAP;
 
+#[derive(Debug, Default, PartialEq, Eq)]
+enum Placement {
+    #[default]
+    Hidden,
+    Panel,
+    BackgroundTab,
+    ActiveTab,
+}
+
 #[derive(Default)]
 pub struct State {
-    pub visible: bool,
+    placement: Placement,
     sessions: Vec<Session>,
     /// The shown shell's id.
     selected: Option<u64>,
@@ -179,6 +318,8 @@ pub struct Launch<'a> {
     pub scrollback: usize,
     /// ⌥ + a key is Meta (`terminal.option_as_meta`).
     pub option_as_meta: bool,
+    /// Where agents' hooks reach gf (`GF_AGENT_SOCKET`), when it listens.
+    pub agent_socket: Option<&'a Path>,
 }
 
 /// `layout`: the widget size the shell will get, when known.
@@ -188,8 +329,21 @@ fn start(launch: &Launch<'_>, layout: Option<iced::Size<f32>>) -> std::io::Resul
         tokens,
         scrollback,
         option_as_meta,
+        agent_socket,
     } = *launch;
     static NEXT: AtomicU64 = AtomicU64::new(1);
+    let id = NEXT.fetch_add(1, Ordering::Relaxed);
+    // An agent started in this shell sends its hook events to gf, naming
+    // the shell (docs/AI_INTEGRATION.md §3.3).
+    let agent_env = agent_socket.into_iter().flat_map(|socket| {
+        [
+            (
+                gf_agent::transport::SOCKET_ENV.to_owned(),
+                socket.to_string_lossy().into_owned(),
+            ),
+            (gf_agent::transport::TERMINAL_ENV.to_owned(), id.to_string()),
+        ]
+    });
     let settings = Settings {
         backend: BackendSettings {
             program: platform::terminal_shell(),
@@ -207,21 +361,71 @@ fn start(launch: &Launch<'_>, layout: Option<iced::Size<f32>>) -> std::io::Resul
             ]
             .into_iter()
             .chain(platform::terminal_locale().map(|(k, v)| (k.to_owned(), v.to_owned())))
+            .chain(agent_env)
             .collect(),
             ..BackendSettings::default()
         },
         font: font(tokens),
         theme: ThemeSettings::new(Box::new(palette(tokens))),
     };
-    let mut term = Terminal::new(NEXT.fetch_add(1, Ordering::Relaxed), settings)?;
+    let mut term = Terminal::new(id, settings)?;
     term.set_option_as_meta(option_as_meta);
     Ok(term)
 }
 
 impl State {
+    pub fn visible(&self) -> bool {
+        self.in_panel() || self.tab_selected()
+    }
+
+    pub fn in_panel(&self) -> bool {
+        self.placement == Placement::Panel
+    }
+
+    pub fn has_tab(&self) -> bool {
+        matches!(
+            self.placement,
+            Placement::ActiveTab | Placement::BackgroundTab
+        )
+    }
+
+    pub fn tab_selected(&self) -> bool {
+        self.placement == Placement::ActiveTab
+    }
+
+    pub fn leave_tab(&mut self) {
+        if self.tab_selected() {
+            self.placement = Placement::BackgroundTab;
+        }
+    }
+
+    pub fn move_placement(&mut self) {
+        self.placement = match self.placement {
+            Placement::Panel => Placement::ActiveTab,
+            Placement::ActiveTab => Placement::Panel,
+            Placement::Hidden | Placement::BackgroundTab => return,
+        };
+    }
+
+    pub fn hide(&mut self) {
+        self.placement = if self.has_tab() {
+            Placement::BackgroundTab
+        } else {
+            Placement::Hidden
+        };
+    }
+
+    pub fn show(&mut self) {
+        self.placement = if self.has_tab() {
+            Placement::ActiveTab
+        } else {
+            Placement::Panel
+        };
+    }
+
     /// Shows the panel, starting the tab's first shell if it has none.
     pub fn open<M: 'static>(&mut self, launch: &Launch<'_>) -> Task<M> {
-        self.visible = true;
+        self.show();
         if self.sessions.is_empty() {
             return self.spawn(launch);
         }
@@ -230,7 +434,7 @@ impl State {
 
     /// Starts another shell in `directory` and shows it.
     pub fn spawn<M: 'static>(&mut self, launch: &Launch<'_>) -> Task<M> {
-        self.visible = true;
+        self.show();
         match start(launch, self.next_layout(launch.tokens)) {
             Ok(term) => {
                 let id = term.id;
@@ -247,6 +451,10 @@ impl State {
                     foreground,
                     unseen: false,
                     last_output: None,
+                    last_sign: Instant::now(),
+                    agent: None,
+                    permission: None,
+                    done: false,
                 });
                 self.status = None;
                 self.select(id)
@@ -333,7 +541,7 @@ impl State {
             }
         }
         if self.sessions.is_empty() {
-            self.visible = false;
+            self.placement = Placement::Hidden;
         }
         !self.sessions.is_empty()
     }
@@ -358,15 +566,212 @@ impl State {
         self.selected_index().map(|i| &self.sessions[i])
     }
 
+    /// Checks a hook's provider against the agent program when the PTY identifies it.
+    pub fn accepts_agent_hook(&self, id: u64, provider: &gf_agent::Provider) -> bool {
+        let Some(session) = self.session(id) else {
+            return false;
+        };
+        let Foreground::Program(Some(program)) = session.term.foreground() else {
+            return true;
+        };
+        gf_agent::provider::ALL
+            .iter()
+            .find(|p| p.key == program || p.programs.contains(&program.as_str()))
+            .is_none_or(|expected| *expected == provider)
+    }
+
+    /// Takes an agent's hook event from shell `id`. Returns whether the
+    /// shell's line changed.
+    /// `in_view`: this tab is the one on screen.
+    pub fn agent_event(
+        &mut self,
+        id: u64,
+        provider: &'static gf_agent::Provider,
+        event: &gf_agent::AgentEvent,
+        in_view: bool,
+        now: Instant,
+    ) -> bool {
+        let shown = in_view && self.selected == Some(id) && self.visible();
+        let Some(s) = self.sessions.iter_mut().find(|s| s.id == id) else {
+            return false;
+        };
+        s.last_sign = now;
+        if event.kind == gf_agent::EventKind::SessionEnded {
+            let removed = s
+                .agent
+                .take_if(|agent| agent.id == event.session && agent.provider == provider);
+            if removed.is_some() {
+                s.done = false;
+                s.permission = None;
+                return true;
+            }
+            return false;
+        }
+        let same = s
+            .agent
+            .as_ref()
+            .is_some_and(|agent| agent.id == event.session && agent.provider == provider);
+        if same
+            && matches!(event.kind, gf_agent::EventKind::PermissionAsked(None))
+            && s.permission
+                .as_ref()
+                .is_some_and(|permission| permission.stop.is_none())
+        {
+            // Claude may have queued the generic notification before recording the denial.
+            return false;
+        }
+        if !same
+            || (event.subagent.is_none()
+                && !matches!(event.kind, gf_agent::EventKind::PermissionAsked(None)))
+        {
+            s.permission = None;
+        }
+        let changed = match &mut s.agent {
+            Some(agent) if agent.id == event.session && agent.provider == provider => {
+                agent.apply(event, now)
+            }
+            // A new session in the same shell (`/clear`, another agent).
+            _ => {
+                s.agent = Some(gf_agent::Session::new(provider, event, now));
+                true
+            }
+        };
+        // A question in a shell not in view is marked like unseen output.
+        if s.asking() && !shown {
+            s.unseen = true;
+        }
+        // A turn that ends out of sight stays marked done until looked at.
+        let waiting = s
+            .agent
+            .as_ref()
+            .is_some_and(|a| a.activity == gf_agent::Activity::Waiting);
+        let ended_turn = matches!(event.kind, gf_agent::EventKind::TurnEnded { .. });
+        let done = waiting && (s.done || (ended_turn && !shown));
+        let changed = changed || done != s.done;
+        s.done = done;
+        changed
+    }
+
+    /// Replaces the transcript watch when this shell receives a fresh permission request.
+    pub(crate) fn watch_claude_permission(
+        &mut self,
+        id: u64,
+        watch: u64,
+        stop: tokio::sync::oneshot::Sender<()>,
+    ) {
+        if let Some(shell) = self.sessions.iter_mut().find(|shell| shell.id == id) {
+            shell.permission = Some(ClaudePermission {
+                watch,
+                stop: Some(stop),
+            });
+        }
+    }
+
+    /// A result from an earlier permission request cannot affect this one.
+    pub(crate) fn claude_permission_rejected(&mut self, id: u64, watch: u64, now: Instant) -> bool {
+        let Some(shell) = self.sessions.iter_mut().find(|shell| shell.id == id) else {
+            return false;
+        };
+        let Some(permission) = shell
+            .permission
+            .as_mut()
+            .filter(|permission| permission.watch == watch)
+        else {
+            return false;
+        };
+        if shell
+            .agent
+            .as_mut()
+            .is_some_and(|agent| agent.permission_rejected(now))
+        {
+            permission.stop = None;
+            true
+        } else {
+            false
+        }
+    }
+
+    /// The shown shell is in view: its finished turn has been seen.
+    /// Returns whether that changed anything.
+    pub fn seen(&mut self) -> bool {
+        if !self.visible() {
+            return false;
+        }
+        let selected = self.selected;
+        match self.sessions.iter_mut().find(|s| Some(s.id) == selected) {
+            Some(s) if s.done => {
+                s.done = false;
+                true
+            }
+            _ => false,
+        }
+    }
+
+    /// The finished turns of these shells have been seen (their tree was
+    /// looked at). Returns whether that changed anything.
+    pub fn clear_done(&mut self, ids: &[u64]) -> bool {
+        let mut changed = false;
+        for s in self.sessions.iter_mut().filter(|s| ids.contains(&s.id)) {
+            changed |= std::mem::take(&mut s.done);
+        }
+        changed
+    }
+
+    /// The agents in this tab's shells, as the worktree cards show them.
+    pub fn agent_cards(&self) -> impl Iterator<Item = crate::features::worktrees::AgentCard> + '_ {
+        self.sessions.iter().filter_map(Session::agent_card)
+    }
+
+    /// Whether an agent in one of this tab's shells waits for the user to
+    /// allow a tool.
+    pub fn asking(&self) -> bool {
+        self.sessions.iter().any(Session::asking)
+    }
+
     /// Whether the shell `id` is one of this tab's.
     pub fn owns(&self, id: u64) -> bool {
         self.sessions.iter().any(|s| s.id == id)
     }
 
+    /// Whether an agent in one of this tab's shells is working (so its
+    /// turn may need ending: [`State::end_quiet_turns`]).
+    pub fn agents_working(&self) -> bool {
+        self.sessions.iter().any(|s| {
+            s.agent
+                .as_ref()
+                .is_some_and(|a| a.activity == gf_agent::Activity::Working)
+        })
+    }
+
+    /// Ends the turns of working agents quiet for [`AGENT_QUIET`]: the user
+    /// stopped them. A later event of the same turn makes them work again.
+    /// Returns whether a shell changed.
+    pub fn end_quiet_turns(&mut self, now: Instant) -> bool {
+        let mut changed = false;
+        for s in &mut self.sessions {
+            if now.duration_since(s.last_sign) >= AGENT_QUIET
+                && let Some(agent) = &mut s.agent
+            {
+                changed |= agent.interrupted(now);
+            }
+        }
+        changed
+    }
+
+    pub(crate) fn agent_is_working(&self, id: u64, session: &str) -> bool {
+        self.sessions
+            .iter()
+            .find(|shell| shell.id == id)
+            .and_then(Session::agent)
+            .is_some_and(|agent| {
+                agent.id == session && agent.activity == gf_agent::Activity::Working
+            })
+    }
+
     /// Focuses the shown shell with a widget operation in the caller's task.
     pub fn focus<M: 'static>(&self) -> Task<M> {
         self.shown()
-            .filter(|_| self.visible)
+            .filter(|_| self.visible())
             .map_or_else(Task::none, |s| {
                 TerminalView::focus(s.term.widget_id().clone())
             })
@@ -400,13 +805,17 @@ impl State {
 
     /// The panel header's buttons (redraw and close the shown shell, another shell).
     pub fn actions<'a>(&'a self, t: &'a Tokens) -> Element<'a, Message> {
-        list::actions(t, self.selected)
+        list::actions(t, self.selected, self.tab_selected())
     }
 
-    /// The panel title: with one shell, what it runs (`TERMINAL · zsh`).
+    /// The panel title: with one shell, what it runs (`TERMINAL · zsh`),
+    /// and what its agent does (`TERMINAL · claude · Edit src/x.rs`).
     pub fn title(&self) -> String {
         match self.lone() {
-            Some(s) => format!("TERMINAL · {}", s.name()),
+            Some(s) => match s.agent() {
+                Some(agent) => format!("TERMINAL · {} · {}", s.name(), agent.status()),
+                None => format!("TERMINAL · {}", s.name()),
+            },
             None => "TERMINAL".to_owned(),
         }
     }
@@ -450,7 +859,7 @@ impl State {
     }
 
     pub fn needs_paint(&self) -> bool {
-        self.visible && self.dirty && self.id().is_some()
+        self.visible() && self.dirty && self.id().is_some()
     }
 
     /// The widget size the shown shell's grid was last fitted to (tests).
@@ -491,11 +900,7 @@ impl State {
     pub fn refresh(&mut self, now: Instant) -> bool {
         let mut changed = false;
         for s in &mut self.sessions {
-            let foreground = s.term.foreground();
-            if foreground != s.foreground {
-                s.foreground = foreground;
-                changed = true;
-            }
+            changed |= s.set_foreground(s.term.foreground());
             changed |= s.read_cwd();
             if s.last_output
                 .is_some_and(|at| now.duration_since(at) >= SETTLE)
@@ -520,8 +925,10 @@ impl State {
                 } else {
                     session.unseen = true;
                 }
-                session.last_output = Some(Instant::now());
-                session.foreground = session.term.foreground();
+                let now = Instant::now();
+                session.last_output = Some(now);
+                session.last_sign = now;
+                session.set_foreground(session.term.foreground());
                 session.read_cwd();
                 return None;
             }
@@ -677,6 +1084,7 @@ mod tests {
             tokens,
             scrollback: gf_config::DEFAULT_SCROLLBACK,
             option_as_meta: false,
+            agent_socket: None,
         }
     }
 
@@ -708,7 +1116,7 @@ mod tests {
         let shell = platform::shell_name();
         let names: Vec<String> = state.sessions.iter().map(Session::name).collect();
         assert_eq!(names, [shell.clone(), shell.clone(), shell]);
-        assert!(state.visible);
+        assert!(state.visible());
     }
 
     #[test]
@@ -725,7 +1133,7 @@ mod tests {
         assert_eq!(state.id(), Some(ids[0]), "or the one above at the end");
         assert!(!state.close(ids[0]));
         assert_eq!(state.id(), None);
-        assert!(!state.visible, "no shell left: back to gf's prompt");
+        assert!(!state.visible(), "no shell left: back to gf's prompt");
     }
 
     #[test]
@@ -776,7 +1184,7 @@ mod tests {
             state.update(ids[2], event(AlacrittyEvent::Exit)),
             Some(false)
         );
-        assert!(!state.visible);
+        assert!(!state.visible());
     }
 
     #[test]
@@ -891,6 +1299,7 @@ mod tests {
             tokens: &tokens,
             scrollback: 300,
             option_as_meta: false,
+            agent_socket: None,
         });
         let id = state.id().expect("shell");
         // Its events are read, as the app's subscription does.
@@ -928,6 +1337,12 @@ mod tests {
         let mark = |job| list::mark(&t, &job);
         assert_eq!(mark(Job::Idle), ("❯", t.dim));
         assert_eq!(mark(Job::Running(Some("vim".into()))), ("●", t.accent()));
+        let agent = |a| list::agent_mark(&t, &a);
+        assert_eq!(
+            agent(gf_agent::Activity::Asking("Bash rm x".into())),
+            ("?", t.warning())
+        );
+        assert_eq!(agent(gf_agent::Activity::Waiting), ("❯", t.accent()));
     }
 
     // POSIX job control: the program is the terminal's foreground group.

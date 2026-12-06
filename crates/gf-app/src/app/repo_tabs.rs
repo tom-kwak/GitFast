@@ -174,6 +174,7 @@ impl App {
         // Histories saved before the copies were kept: protect them now.
         let pin = undoing::pin_undo_copies(&tab);
         self.tabs.push(tab);
+        self.welcome_recent_scroll = Default::default();
         self.active = self.tabs.len() - 1;
         self.note_active();
         self.settings.remember_repo(&cwd);
@@ -208,13 +209,19 @@ impl App {
             self.tabs[self.active].history.close_file_search();
             self.dismiss_repo_overlays();
             self.active = i;
+            if self.tabs[i].terminal.tab_selected() {
+                self.terminal_focused = true;
+                self.typing = false;
+            }
             self.note_active();
             // The worktrees view shows the new tab's trees: read them now.
             let id = self.tabs[i].repo.id();
             let poll = self.request_worktrees(id);
             let scroll = self
                 .active_tab()
-                .filter(|tab| tab.code_view == diff_view::Role::Local)
+                .filter(|tab| {
+                    !tab.terminal.tab_selected() && tab.code_view == diff_view::Role::Local
+                })
                 .and_then(|tab| tab.conflict.as_ref())
                 .map_or_else(Task::none, |conflict| {
                     conflict.restore_scroll().map(Message::Conflict)

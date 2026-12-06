@@ -467,6 +467,8 @@ async fn the_undo_shortcut_closes_the_history_and_undoes_one_step() {
 async fn the_welcome_prompt_opens_on_demand_and_can_open_a_recent_repository() {
     let mut ui = Ui::welcome().await;
     assert!(!ui.shows("gf ❯"), "hidden on startup");
+    assert!(!ui.shows("≡ log"));
+    assert!(!ui.shows("▣ terminal"));
 
     chord(&mut ui, Shortcut::FocusPrompt).await;
     assert!(ui.shows("gf ❯"));
@@ -485,10 +487,12 @@ async fn the_welcome_prompt_opens_on_demand_and_can_open_a_recent_repository() {
         .await;
     let _ = ui.send(Message::Prompt(prompt::Message::Submit)).await;
     assert_eq!(ui.app.tabs.len(), 1, "the first recent repository opened");
+    assert!(ui.shows("≡ log"));
 
     chord(&mut ui, Shortcut::CloseTab).await;
     assert!(ui.app.tabs.is_empty());
     assert!(!ui.shows("gf ❯"), "hidden after closing the last tab");
+    assert!(!ui.shows("≡ log"));
 }
 
 #[tokio::test]

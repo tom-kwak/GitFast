@@ -24,7 +24,7 @@ impl App {
         };
         // Picking a file or commit brings its view to the front.
         let role = source.role();
-        tab.code_view = role;
+        tab.show_code_view(role);
         // Repeated clicks on the same commit must not re-run git.
         if tab.diff(role).is_current(&source) {
             return Task::none();
@@ -451,7 +451,7 @@ impl App {
         let Some(tab) = self.active_tab_mut() else {
             return Task::none();
         };
-        tab.code_view = diff_view::Role::Local;
+        tab.show_code_view(diff_view::Role::Local);
         let recall = amend && tab.commit.is_empty();
         let staged = tab.snapshot.as_ref().map_or(0, |s| s.staged_count());
         let note = if amend {
@@ -635,7 +635,7 @@ impl App {
                     return Task::none();
                 };
                 // A branch/tag's history is only visible in HISTORY mode.
-                tab.code_view = diff_view::Role::Commit;
+                tab.show_code_view(diff_view::Role::Commit);
                 tab.history.set_revision(rev.clone());
                 let task = rev.map_or_else(Task::none, |r| load_history(tab, r));
                 self.expand_history();
