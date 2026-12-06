@@ -203,6 +203,7 @@ impl<M: Clone> State<M> {
                 Outcome::None
             }
             Key::Enter => self.active.map_or(Outcome::None, |i| self.run(i)),
+            Key::Char(' ') => Outcome::None,
             Key::Char(c) => {
                 let c = c.to_ascii_lowercase();
                 let hit = self.menu.entries.iter().position(

@@ -23,6 +23,9 @@ pub struct Settings {
     pub confirm: ConfirmSettings,
     pub git: GitSettings,
     pub repos: RepoSettings,
+    /// Explicit Jira links, keyed by the shared Git directory of a repository.
+    #[serde(skip_serializing_if = "BTreeMap::is_empty")]
+    pub jira: BTreeMap<PathBuf, crate::JiraSettings>,
     pub worktrees: WorktreeSettings,
     pub terminal: TerminalSettings,
     pub editor: EditorSettings,
@@ -337,6 +340,21 @@ mod tests {
         )
         .expect("write");
         assert_eq!(Settings::load(&path).expect("load").editor.app, "Zed");
+    }
+
+    #[test]
+    fn an_incomplete_jira_entry_keeps_the_rest_of_the_settings() {
+        let dir = tempfile::tempdir().expect("tempdir");
+        let path = dir.path().join("settings.toml");
+        std::fs::write(
+            &path,
+            "[repos]\nrecent = ['/a']\n[jira.'/a/.git']\nsite = 'https://team.atlassian.net'\n",
+        )
+        .expect("write");
+        let settings = Settings::load(&path).expect("load");
+        assert_eq!(settings.repos.recent, [PathBuf::from("/a")]);
+        settings.save(&path).expect("save");
+        assert_eq!(Settings::load(&path).expect("reload"), settings);
     }
 
     #[test]

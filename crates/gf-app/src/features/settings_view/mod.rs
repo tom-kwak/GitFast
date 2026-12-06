@@ -1,4 +1,4 @@
-//! App-wide preferences: a section list on the left (↑/↓, ⌘1–⌘5) and the
+//! App-wide preferences: a section list on the left (↑/↓, ⌘1–⌘6) and the
 //! chosen section on the right.
 //!
 //! ACCOUNTS shows saved HTTPS logins and the servers used by open
@@ -11,7 +11,7 @@ mod appearance;
 use std::collections::{BTreeMap, BTreeSet};
 use std::path::{Path, PathBuf};
 
-use gf_config::{DEFAULT_CLONE_ROOT, Settings};
+use gf_config::{DEFAULT_CLONE_ROOT, JiraSettings, Settings};
 use gf_hosting::Account;
 use iced::widget::{Column, Row, button, column, container, row, space};
 use iced::{Alignment, Element, Length, Padding};
@@ -31,15 +31,17 @@ pub enum Section {
     Tools,
     Confirmations,
     Keys,
+    Integrations,
 }
 
 impl Section {
-    pub const ALL: [Self; 5] = [
+    pub const ALL: [Self; 6] = [
         Self::Accounts,
         Self::Appearance,
         Self::Tools,
         Self::Confirmations,
         Self::Keys,
+        Self::Integrations,
     ];
 
     pub fn title(self) -> &'static str {
@@ -49,10 +51,11 @@ impl Section {
             Self::Tools => "TOOLS",
             Self::Keys => "KEYS",
             Self::Confirmations => "CONFIRMATIONS",
+            Self::Integrations => "INTEGRATIONS",
         }
     }
 
-    /// The `n`th section (0-based), for ⌘1–⌘5.
+    /// The `n`th section (0-based), for ⌘1–⌘6.
     pub fn nth(n: usize) -> Option<Self> {
         Self::ALL.get(n).copied()
     }
@@ -230,6 +233,8 @@ pub struct Props<'a> {
     pub offer_helper: Option<(&'static str, &'static str)>,
     pub keymap: &'a Keymap,
     pub editor: EditorRow,
+    /// The active repository and its saved Jira link settings.
+    pub jira: Option<(String, Option<&'a JiraSettings>)>,
 }
 
 /// TOOLS → editor: what is chosen and what the dropdown offers.
@@ -267,6 +272,8 @@ pub enum EditorPick {
 #[derive(Debug, Clone)]
 pub enum Message {
     Section(Section),
+    EditJira,
+    DisableJira,
     SetTheme(&'static str),
     EnterThemeCard(&'static str),
     LeaveThemeCard(&'static str),
@@ -354,6 +361,7 @@ pub fn view<'a>(t: &'a Tokens, p: Props<'a>) -> Element<'a, Message> {
         Section::Tools => tools(t, &p),
         Section::Keys => keys(t, p.page, p.keymap),
         Section::Confirmations => confirmations(t, p.settings),
+        Section::Integrations => integrations(t, p.jira),
     };
     let body = row![
         container(nav).width(t.cols(20)).height(Length::Fill),
@@ -830,6 +838,45 @@ fn editor_list<'a>(t: &'a Tokens, options: Vec<EditorOption>) -> Element<'a, Mes
         .into()
 }
 
+fn integrations<'a>(
+    t: &'a Tokens,
+    repository: Option<(String, Option<&JiraSettings>)>,
+) -> Element<'a, Message> {
+    let content = column![colored(t, "Jira", t.accent())].spacing(10);
+    let Some((name, jira)) = repository else {
+        return content
+            .push(dim(t, "Open a repository to set up Jira links."))
+            .into();
+    };
+    let content = content.push(mono(t, name));
+    match jira {
+        Some(jira) => content
+            .push(mono(t, jira.site().to_owned()))
+            .push(dim(t, jira.projects().collect::<Vec<_>>().join(", ")))
+            .push(
+                jira.problem()
+                    .map(|problem| colored(t, problem, t.warning())),
+            )
+            .push(
+                row![
+                    widgets::text_button(t, "Edit Jira links", None, Some(Message::EditJira)),
+                    widgets::text_button(t, "Disable Jira links", None, Some(Message::DisableJira)),
+                ]
+                .spacing(8),
+            )
+            .into(),
+        None => content
+            .push(dim(t, "Jira links are off for this repository."))
+            .push(widgets::text_button(
+                t,
+                "Set up Jira links",
+                None,
+                Some(Message::EditJira),
+            ))
+            .into(),
+    }
+}
+
 fn tools<'a>(t: &'a Tokens, p: &Props<'a>) -> Element<'a, Message> {
     let wt = &p.settings.worktrees;
     let clone_root = p
@@ -1185,9 +1232,11 @@ mod tests {
     fn sections_step_and_stop_at_the_ends() {
         assert_eq!(Section::Accounts.step(true), Section::Accounts);
         assert_eq!(Section::Accounts.step(false), Section::Appearance);
-        assert_eq!(Section::Keys.step(false), Section::Keys);
+        assert_eq!(Section::Keys.step(false), Section::Integrations);
+        assert_eq!(Section::Integrations.step(false), Section::Integrations);
         assert_eq!(Section::nth(3), Some(Section::Confirmations));
         assert_eq!(Section::nth(4), Some(Section::Keys));
-        assert_eq!(Section::nth(5), None);
+        assert_eq!(Section::nth(5), Some(Section::Integrations));
+        assert_eq!(Section::nth(6), None);
     }
 }

@@ -407,6 +407,20 @@ impl State {
         self.selected = None;
     }
 
+    /// Branch behind a single-item menu, with any remote prefix removed.
+    pub fn menu_branch(&self) -> Option<&str> {
+        let Some(Selection::Ref(name)) = &self.selected else {
+            return None;
+        };
+        if !self.marked_branches.is_empty() {
+            return None;
+        }
+        name.strip_prefix("refs/heads/").or_else(|| {
+            name.strip_prefix("refs/remotes/")
+                .and_then(|remote| remote.split_once('/').map(|(_, branch)| branch))
+        })
+    }
+
     /// Select and reveal the local branch that already has the remote checked out.
     pub fn select_local_branch(
         &mut self,
