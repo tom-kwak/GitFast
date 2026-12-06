@@ -275,9 +275,6 @@ pub enum Message {
     EditJira,
     DisableJira,
     SetTheme(&'static str),
-    EnterThemeCard(&'static str),
-    LeaveThemeCard(&'static str),
-    PreviewTheme(u64),
     /// Font size one step smaller (`-1`) or larger (`1`).
     FontSize(i8),
     /// Open the log-in dialog with the current repository's host if available.

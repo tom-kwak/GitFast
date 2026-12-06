@@ -1041,15 +1041,6 @@ impl Ui {
         // Hovering is the pointer passing by, not what the click did.
         sim.into_messages()
             .filter(|m| {
-                if matches!(
-                    m,
-                    Message::Settings(
-                        settings_view::Message::EnterThemeCard(_)
-                            | settings_view::Message::LeaveThemeCard(_)
-                    )
-                ) {
-                    return false;
-                }
                 let m = format!("{m:?}");
                 !m.contains("(Hover(") && !m.ends_with("(DragEnd)")
             })
@@ -5353,27 +5344,7 @@ async fn settings_from_the_welcome_screen_apply_and_remember_the_theme() {
 }
 
 #[tokio::test]
-async fn hovering_a_theme_previews_it_until_the_pointer_leaves_or_the_user_selects_it() {
-    fn move_pointer(ui: &mut Ui, at: Point) -> Task<Message> {
-        let messages: Vec<_> = {
-            let mut sim = ui.simulator();
-            sim.point_at(at);
-            sim.simulate([iced::Event::Mouse(mouse::Event::CursorMoved {
-                position: at,
-            })]);
-            sim.into_messages().collect()
-        };
-        Task::batch(messages.into_iter().map(|message| ui.app.update(message)))
-    }
-
-    fn target(ui: &Ui, label: &str) -> Point {
-        ui.targets()
-            .into_iter()
-            .find(|target| target.label == label)
-            .expect("theme card")
-            .at
-    }
-
+async fn clicking_a_theme_card_selects_and_saves_it() {
     let mut ui = Ui::welcome().await;
     ui.app.set_theme("dark");
     let _ = ui.send(Message::Key(Shortcut::Settings)).await;
@@ -5382,40 +5353,7 @@ async fn hovering_a_theme_previews_it_until_the_pointer_leaves_or_the_user_selec
             settings_view::Section::Appearance,
         )))
         .await;
-
-    let dark = target(&ui, "Dark");
-    let light = target(&ui, "Light");
-    let first = move_pointer(&mut ui, dark);
-    let second = move_pointer(&mut ui, light);
-    let current = move_pointer(&mut ui, dark);
-    let _ = ui.finish(first).await;
-    let _ = ui.finish(second).await;
-    assert_eq!(
-        ui.app.tokens.name, "dark",
-        "old timers cannot apply a preview"
-    );
-    let _ = ui.finish(current).await;
-    assert_eq!(ui.app.tokens.name, "modern-dark");
-    assert_eq!(target(&ui, "Dark"), dark, "preview keeps the card in place");
-    let saved = Settings::load(&ui.app.paths.settings_file()).expect("saved settings");
-    assert_eq!(saved.appearance.theme, "dark");
-
-    let leave = move_pointer(&mut ui, Point::ORIGIN);
-    let _ = ui.finish(leave).await;
-    assert_eq!(ui.app.tokens.name, "dark");
-
-    let hover = move_pointer(&mut ui, light);
-    let _ = ui.finish(hover).await;
-    assert_eq!(ui.app.tokens.name, "modern-light");
-    let _ = ui.send(Message::Key(Shortcut::Escape)).await;
-    assert_eq!(ui.app.tokens.name, "dark");
-
-    let _ = ui.send(Message::Key(Shortcut::Settings)).await;
-    let hover = move_pointer(&mut ui, light);
-    let _ = ui.finish(hover).await;
     let _ = ui.click("Light").await;
-    let leave = move_pointer(&mut ui, Point::ORIGIN);
-    let _ = ui.finish(leave).await;
     assert_eq!(ui.app.tokens.name, "modern-light");
     let saved = Settings::load(&ui.app.paths.settings_file()).expect("saved settings");
     assert_eq!(saved.appearance.theme, "modern-light");
