@@ -9,7 +9,7 @@
   <link rel="preconnect" href="https://fonts.googleapis.com">
   <link rel="preconnect" href="https://fonts.gstatic.com" crossorigin>
   <link href="https://fonts.googleapis.com/css2?family=Geist:wght@400;500;600&family=Geist+Mono:wght@400;500;600&display=swap" rel="stylesheet">
-  <link rel="stylesheet" href="site.css?v=6">
+  <link rel="stylesheet" href="site.css?v=7">
 </head>
 <body>
   <header class="nav">
@@ -17,8 +17,8 @@
       <a class="brand" href="index.html"><img src="assets/gf-icon.png" alt="">gf</a>
       <nav class="nav-links" aria-label="Main">
         <a class="hide-sm" href="index.html#speed">Performance</a>
-        <a class="hide-sm" href="index.html#git">Features</a>
-        <a class="hide-sm" href="index.html#agents">Agents</a>
+        <a class="hide-sm" href="index.html#git">Git</a>
+        <a class="hide-sm" href="index.html#worktrees">Worktrees</a>
         <a href="docs.html" aria-current="page">Docs</a>
         <a class="hide-sm" href="https://github.com/tom-kwak/GitFast">GitHub</a>
         <a class="btn primary" href="download.html">Download</a>
@@ -42,7 +42,7 @@
       <p>Going further</p>
       <a href="#rewrite">Rewriting history</a>
       <a href="#conflicts">Conflicts</a>
-      <a href="#worktrees">Worktrees and agents</a>
+      <a href="#worktrees">Parallel worktrees</a>
       <a href="#undo">Undo and safety</a>
       <p>Reference</p>
       <a href="#settings">Settings and themes</a>
@@ -51,7 +51,7 @@
 
     <article class="prose">
       <h1>Documentation</h1>
-      <p class="lede">gf is a native Git GUI for macOS and Windows. It reads your repository in-process with gitoxide and runs every write through your own <code>git</code>. Everything here works without an AI agent; <a href="#agents">connecting one</a> is optional.</p>
+      <p class="lede">gf is a native Git GUI for macOS and Windows. It reads your repository in-process with gitoxide, runs every write through your own <code>git</code>, and gives each branch you work on its own <a href="#worktrees">worktree</a>, tab and terminal. Everything here works without an AI agent; <a href="#agents">connecting one</a> is optional.</p>
 
       <h2 id="install">Install</h2>
       <p>Copy the command for your system and paste it into a terminal. Run the same command again to update.</p>
@@ -129,7 +129,7 @@
         <li>Run <code>claude</code> or <code>codex</code>. If Codex asks you to trust the gf hook, confirm it in Codex's <code>/hooks</code>.</li>
       </ol>
       <p>The hook is a small program that passes the agent's events to gf over a local socket. Outside gf's shells it does nothing. Events can contain prompts and code, so gf keeps them in memory only and never writes them to disk or logs.</p>
-      <figure class="shot-wrap"><div class="shot"><img src="assets/agent.png" width="3024" height="1898" loading="lazy" alt="Claude Code working in the feature/dark-mode worktree's shell; the worktree card reads working, CLAUDE"></div></figure>
+      <figure class="shot-wrap"><div class="shot"><img src="assets/agents.png" width="3024" height="1898" loading="lazy" alt="Three Claude Code sessions, one per worktree: feature/checkout asks for approval, feature/dark-mode is done, feature/search is working"></div></figure>
       <h3>What you see</h3>
       <table>
         <thead><tr><th>Mark</th><th>State</th><th>Shown with it</th></tr></thead>
@@ -164,8 +164,14 @@
       </table>
       <p>Saving stages the file and opens the next one.</p>
 
-      <h2 id="worktrees">Worktrees and agents</h2>
-      <p>Running several coding agents on one repository works best when each has its own worktree and branch. The worktrees panel (<kbd>⌘⇧B</kbd>) keeps all of them in one place.</p>
+      <h2 id="worktrees">Parallel worktrees</h2>
+      <p>A worktree checks a branch out in its own folder, so you can work on several branches at once without stashing or switching. gf makes them, opens each in a tab, and keeps all of them in the worktrees panel (<kbd>⌘⇧B</kbd>).</p>
+      <ol>
+        <li><strong>Branch out</strong>: press <kbd>n</kbd> in the worktrees panel, or <kbd>w</kbd> on a branch in the refs panel, and name a new or existing branch. Git-ignored files listed in <code>.worktreeinclude</code>, such as <code>.env</code>, are copied in.</li>
+        <li><strong>Work side by side</strong>: each worktree opens in its own tab, restored at launch. <kbd>t</kbd> opens its shell, <kbd>e</kbd> your editor.</li>
+        <li><strong>See them all</strong>: the panel shows each worktree's state, what it has to merge, and which files it shares with another.</li>
+        <li><strong>Bring it back</strong>: <kbd>c</kbd> compares it with its base, <kbd>u</kbd> takes the base's new commits, <kbd>m</kbd> merges it and removes the worktree and its branch. <code>clean N</code> removes the merged ones.</li>
+      </ol>
       <figure class="shot-wrap"><div class="shot"><img src="assets/worktrees.png" width="3024" height="1898" loading="lazy" alt="The worktrees panel with six worktrees in different states, beside the history graph"></div></figure>
       <h3>States</h3>
       <table>
@@ -188,6 +194,7 @@
       <table>
         <thead><tr><th>Key</th><th>Action</th></tr></thead>
         <tbody>
+          <tr><td><kbd>n</kbd></td><td>New worktree</td></tr>
           <tr><td><kbd>t</kbd></td><td>Open it in a tab with its shell</td></tr>
           <tr><td><kbd>e</kbd></td><td>Open it in your editor</td></tr>
           <tr><td><kbd>a</kbd></td><td>Open the agent's shell</td></tr>
