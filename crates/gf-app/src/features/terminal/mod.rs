@@ -765,16 +765,6 @@ impl State {
         changed
     }
 
-    pub(crate) fn agent_is_working(&self, id: u64, session: &str) -> bool {
-        self.sessions
-            .iter()
-            .find(|shell| shell.id == id)
-            .and_then(Session::agent)
-            .is_some_and(|agent| {
-                agent.id == session && agent.activity == gf_agent::Activity::Working
-            })
-    }
-
     /// Focuses the shown shell with a widget operation in the caller's task.
     pub fn focus<M: 'static>(&self) -> Task<M> {
         self.shown()
