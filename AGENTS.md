@@ -15,6 +15,7 @@ gf(Git Fast)는 Rust + iced 0.14로 만든 Git GUI 클라이언트입니다. mac
 | git 명령을 추가·변경할 때 | [docs/GIX_MIGRATION.md](docs/GIX_MIGRATION.md): 명령별 백엔드(gix/CLI) 표와 계약 테스트 |
 | AI 에이전트 연동을 다룰 때 | [docs/AI_INTEGRATION.md](docs/AI_INTEGRATION.md): 제공자 구조, hook 브리지, 단계와 P0 결과 |
 | 메모리를 잴 때 | [tools/mem-bench/README.md](tools/mem-bench/README.md), 다른 Git GUI와 비교는 [tools/gui-bench/README.md](tools/gui-bench/README.md) |
+| 웹사이트(`website/`)·스크린샷을 다룰 때 | [docs/WEBSITE.md](docs/WEBSITE.md): 구조, 디자인 결정, 스크린샷 촬영 절차, Pages 배포, 남은 일 |
 | 릴리스할 때 | [docs/RELEASING.md](docs/RELEASING.md), `docs/release-notes/<version>.md` |
 
 문서와 코드가 다르면 **코드가 기준**입니다. 다른 점을 발견하면 같은 작업에서 문서를 고칩니다.
