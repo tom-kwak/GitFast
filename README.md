@@ -5,8 +5,9 @@
 <h1 align="center">gf</h1>
 
 <p align="center">
-  <b>Git Fast.</b> A native Git GUI that reads your repository faster than <code>git</code> itself,<br>
-  with parallel worktree management for developers who run several AI agents at once.
+  <b>Git Fast.</b> A native Git GUI built on <a href="https://github.com/GitoxideLabs/gitoxide">gitoxide</a>.<br>
+  It reads your repository faster than <code>git</code> itself and writes through the <code>git</code> you already use.<br>
+  Fast on its own, and ready for the AI agents you run beside it.
 </p>
 
 <p align="center">
@@ -17,22 +18,25 @@
 </p>
 
 <p align="center">
-  <img src="docs/assets/worktrees.png" alt="The worktrees panel: one worktree ready to merge, two being edited that share files, and one already merged, beside the history graph and a commit's diff" width="900">
+  <img src="docs/assets/history.png" alt="The history graph of a repository with several branches and tags, a commit's diff, and its actions menu: cherry-pick, revert, squash, interactive rebase, bisect and reset" width="900">
 </p>
 
-- **Parallel worktrees for AI agents**: give each agent its own worktree and
-  watch them all in one panel: which one is editing, which files two agents
-  both touch, what is ready to merge, and what already landed. Merge it and
-  clean it up with one key each.
 - **Fast**: status, history and branches are read in-process with
   [gitoxide](https://github.com/GitoxideLabs/gitoxide), 3× to 590× faster than
-  the `git` CLI. Writes still go through your own `git`.
+  the `git` CLI. Writes still go through your own `git`, so hooks,
+  credentials, LFS and signing behave as they do in your terminal.
 - **Light**: an 80,000-commit history takes about 117 MB, and redrawing the
   screen stays under a millisecond however far you scroll.
+- **A complete Git client**: stage hunks or single lines, commit, rebase,
+  cherry-pick, bisect and resolve conflicts. No account, no cloud, no AI
+  required.
 - **Keyboard and mouse alike**: every action has a key, every git command gf
   runs is logged, and anything else can be typed on the `gf ❯` line.
 - **Safe**: `⌘Z` undoes commits, resets, checkouts, pulls and discarded
   changes, even after a restart.
+- **Worktrees and AI agents**: every worktree in one panel, a terminal in
+  every tab, and, if you run Claude Code or Codex there, each agent's state
+  on its worktree's card.
 
 ## Install
 
@@ -50,92 +54,6 @@ irm https://github.com/tom-kwak/GitFast/releases/latest/download/install.ps1 | i
 
 Requires macOS 11+ (Apple silicon or Intel) or Windows 10+ x64, and Git
 2.43.1+. Run the same command again to update.
-
-## Features
-
-### Everyday Git
-
-- **History graph** drawn in text with branch and tag labels. Long parent
-  lines fold into arrows (`↓`, `↑N`) so the graph stays narrow. `⌘F` finds a
-  file's history or a commit by message or hash.
-- **Working tree**: stage files, hunks or single lines. `⌘↩` commits, and
-  the commit box can amend. `commit` typed on the `gf ❯` line opens the
-  commit box too. If git has no name and email yet, gf asks for them before
-  the first commit.
-- **Diffs** with syntax highlighting, and **blame** for any file. In file
-  view, copy unified diffs with their `+` and `-` markers, or copy source
-  text from either side of a side-by-side comparison.
-- **Branches, tags and stashes** in the refs panel (`⌘B`): checkout, compare
-  with current (`c`), new worktree (`w`), delete.
-- **Fetch, pull and push** from the toolbar. A pull that needs a merge or
-  rebase asks first, and so does a push that would force.
-- **Shells in every tab**: `F12` (`⌘T` on macOS) or `Terminal` in the
-  status line shows and hides the tab's shells. Open as many as you like
-  (`⌘⇧T`) and move between them with `⌘⇧↑` / `⌘⇧↓`; the list beside them
-  shows what each one runs, such as `claude` or `codex`, and closing one
-  that still runs a program asks first. The panel title shows the shell's
-  folder and warns when it is outside the tab's repository (macOS).
-  `⇧F12` moves the shells into a tab of the main area and back.
-- **Open in your editor**: `⌘⇧A` opens the repository, and a file's menu
-  opens the file, in VS Code, Cursor, Zed, a JetBrains IDE or another editor
-  gf finds installed. Pick one, give it another location, or use a command
-  of your own in Settings → TOOLS.
-- **Jira links**: give a repository its Jira site and project keys in
-  Settings → INTEGRATIONS, and branches and commits that mention an issue
-  key (`PROJ-17`) open it from their context menu.
-
-### Rewriting history
-
-<p align="center">
-  <img src="docs/assets/history.png" alt="The history graph with branches in the refs panel, a merge commit's diff, and its actions menu: cherry-pick, revert, squash, interactive rebase, bisect and reset" width="900">
-</p>
-
-- From a commit's menu: cherry-pick, revert, reset to it, squash it into its
-  parent, check it out, **interactive rebase** (reorder, squash, reword,
-  drop) and **bisect**.
-- **Drag and drop**: drop a branch on the checked-out branch to merge it or
-  rebase onto it, or a commit to cherry-pick it.
-- **Conflict resolver** for merges, rebases and cherry-picks. Both sides of
-  the whole file scroll together with the result between them. Take a side
-  with `1` / `2`, edit a block (`e`) or the whole result (`f`), and step
-  through your choices with `⌘Z` / `⌘⇧Z`. Saving stages the file and opens
-  the next one; after the last, `⏎` continues the operation.
-- **Submodules** and **Git LFS** (track, untrack, pull).
-
-### Many repositories and trees
-
-- **Tabs**, one per repository or worktree, restored at launch. `⌘1`–`⌘9`,
-  `⌃⇥` and `⌘P` switch between them.
-- **Worktrees panel** (`⌘⇧B`): see
-  [Parallel worktrees for AI agents](#parallel-worktrees-for-ai-agents).
-- **Welcome screen**: open or drag in a local repository, clone by URL, or
-  reopen a recent repository. Remove missing folders from the recent list
-  directly. Press `⌘L` to reveal the command prompt.
-- **Clone by URL** from the welcome screen or `⌘O`. Clones run in the
-  background, into `~/gf-workspace` by default.
-- **HTTPS accounts**: several logins per host. For GitHub and GitLab gf
-  links to the token page and asks the service whose token it is before
-  saving it. Tokens go to Git's credential helper, so terminal `git` uses
-  them too.
-
-### Safe by default
-
-- Deleting anything asks first and needs a click; Enter does not confirm it.
-- **Undo** (`⌘Z` / `⌘⇧Z`) also covers stashes, branch and tag deletes and
-  conflict resolutions, and survives `git gc`. Push and fetch are not
-  recorded, and undoing pushed commits asks first.
-- The **command log** (`⌘J`) shows every git command gf ran, with its
-  output, exit status and duration.
-
-Settings → Appearance (`⌘,`) shows a miniature repository view for each
-theme. Hover over a card to preview it across the app and click to keep it.
-Modern is the default and follows the OS appearance. Dark and Light
-use fixed colors with indigo accents and rounded controls. Classic System,
-Classic Dark, and Classic Light use warm colors and square controls.
-Dracula is also available. All themes use monospace text.
-
-Use `:theme modern`, `:theme dark`, `:theme light`, `:theme classic-system`,
-`:theme classic-dark`, `:theme classic-light`, or `:theme dracula` to switch.
 
 ## Performance
 
@@ -180,16 +98,104 @@ at a time and the graph keeps only what it draws.
 Diffs over 20,000 lines or 1 MiB wait until you ask for them, and diffs over
 32 MiB are refused, so one huge file never stalls the window.
 
-## Parallel worktrees for AI agents
+## Features
 
-Running several coding agents on one repository works best when each has its
-own worktree and branch. gf keeps all of them in one panel (`⌘⇧B`), so you can
-see at a glance which agent is still working, where two of them collide, and
-what is ready to merge. Press `t` on a worktree to open it in a tab with its
-shell, start your agent there, and watch its card change beside it:
+### Everyday Git
 
 <p align="center">
-  <img src="docs/assets/worktrees-agent.png" alt="Claude Code running in the feature/dark-mode worktree's shell inside gf, beside the worktrees panel: feature/checkout is ready to merge, feature/dark-mode and feature/search have uncommitted changes that share 2 files, and fix/cart-total is merged" width="900">
+  <img src="docs/assets/working-tree.png" alt="The working tree: README.md staged, cart.ts selected with its diff, and a commit summary in the commit box" width="900">
+</p>
+
+- **History graph** drawn in text with branch and tag labels. Long parent
+  lines fold into arrows (`↓`, `↑N`) so the graph stays narrow. `⌘F` finds a
+  file's history or a commit by message or hash.
+- **Working tree**: stage files, hunks or single lines. `⌘↩` commits, and
+  the commit box can amend. `commit` typed on the `gf ❯` line opens the
+  commit box too. If git has no name and email yet, gf asks for them before
+  the first commit.
+- **Diffs** with syntax highlighting, and **blame** for any file. In file
+  view, copy unified diffs with their `+` and `-` markers, or copy source
+  text from either side of a side-by-side comparison.
+- **Branches, tags and stashes** in the refs panel (`⌘B`): checkout, compare
+  with current (`c`), new worktree (`w`), delete.
+- **Fetch, pull and push** from the toolbar. A pull that needs a merge or
+  rebase asks first, and so does a push that would force.
+- **Shells in every tab**: `F12` (`⌘T` on macOS) or `Terminal` in the
+  status line shows and hides the tab's shells. Open as many as you like
+  (`⌘⇧T`) and move between them with `⌘⇧↑` / `⌘⇧↓`; the list beside them
+  shows what each one runs, such as `claude` or `codex`, and closing one
+  that still runs a program asks first. The panel title shows the shell's
+  folder and warns when it is outside the tab's repository (macOS).
+  `⇧F12` moves the shells into a tab of the main area and back.
+- **Open in your editor**: `⌘⇧A` opens the repository, and a file's menu
+  opens the file, in VS Code, Cursor, Zed, a JetBrains IDE or another editor
+  gf finds installed. Pick one, give it another location, or use a command
+  of your own in Settings → TOOLS.
+- **Jira links**: give a repository its Jira site and project keys in
+  Settings → INTEGRATIONS, and branches and commits that mention an issue
+  key (`PROJ-17`) open it from their context menu.
+
+### Rewriting history
+
+- From a commit's menu: cherry-pick, revert, reset to it, squash it into its
+  parent, check it out, **interactive rebase** (reorder, squash, reword,
+  drop) and **bisect**.
+- **Drag and drop**: drop a branch on the checked-out branch to merge it or
+  rebase onto it, or a commit to cherry-pick it.
+- **Conflict resolver** for merges, rebases and cherry-picks. Both sides of
+  the whole file scroll together with the result between them. Take a side
+  with `1` / `2`, edit a block (`e`) or the whole result (`f`), and step
+  through your choices with `⌘Z` / `⌘⇧Z`. Saving stages the file and opens
+  the next one; after the last, `⏎` continues the operation.
+- **Submodules** and **Git LFS** (track, untrack, pull).
+
+### Many repositories and trees
+
+- **Tabs**, one per repository or worktree, restored at launch. `⌘1`–`⌘9`,
+  `⌃⇥` and `⌘P` switch between them.
+- **Worktrees panel** (`⌘⇧B`): see
+  [Worktrees and AI agents](#worktrees-and-ai-agents).
+- **Welcome screen**: open or drag in a local repository, clone by URL, or
+  reopen a recent repository. Remove missing folders from the recent list
+  directly. Press `⌘L` to reveal the command prompt.
+- **Clone by URL** from the welcome screen or `⌘O`. Clones run in the
+  background, into `~/gf-workspace` by default.
+- **HTTPS accounts**: several logins per host. For GitHub and GitLab gf
+  links to the token page and asks the service whose token it is before
+  saving it. Tokens go to Git's credential helper, so terminal `git` uses
+  them too.
+
+### Safe by default
+
+- Deleting anything asks first and needs a click; Enter does not confirm it.
+- **Undo** (`⌘Z` / `⌘⇧Z`) also covers stashes, branch and tag deletes and
+  conflict resolutions, and survives `git gc`. Push and fetch are not
+  recorded, and undoing pushed commits asks first.
+- The **command log** (`⌘J`) shows every git command gf ran, with its
+  output, exit status and duration.
+
+Settings → Appearance (`⌘,`) shows a miniature repository view for each
+theme. Hover over a card to preview it across the app and click to keep it.
+Modern is the default and follows the OS appearance. Dark and Light
+use fixed colors with indigo accents and rounded controls. Classic System,
+Classic Dark, and Classic Light use warm colors and square controls.
+Dracula is also available. All themes use monospace text.
+
+<p align="center">
+  <img src="docs/assets/themes.png" alt="Settings, Appearance: miniature previews of the Modern, Dark, Light, Classic System, Classic Dark, Classic Light and Dracula themes" width="900">
+</p>
+
+Use `:theme modern`, `:theme dark`, `:theme light`, `:theme classic-system`,
+`:theme classic-dark`, `:theme classic-light`, or `:theme dracula` to switch.
+
+## Worktrees and AI agents
+
+Work on several branches at once, each in its own worktree. gf keeps all of
+them in one panel (`⌘⇧B`), so you can see at a glance which one is still
+being edited, where two of them collide, and what is ready to merge:
+
+<p align="center">
+  <img src="docs/assets/worktrees.png" alt="The worktrees panel: feature/checkout ready to merge, feature/dark-mode being edited, feature/pricing in conflict, feature/search sharing files with dark-mode, and fix/cart-total merged" width="900">
 </p>
 
 - **State at a glance**: `EDITING` (changed in the last 2 minutes),
@@ -208,10 +214,28 @@ shell, start your agent there, and watch its card change beside it:
   merge it (`m`) and remove the worktree and its branch.
 - **Ready to run**: a new worktree gets the git-ignored files (`.env` …)
   listed in `.worktreeinclude`. `clean N` removes the merged ones.
-- **Agent status on the card**: connect Claude Code or Codex in
-  Settings → AGENTS, and the card of the tree an agent works in
-  shows whether it is working (`◐`), asking for permission (`?`), done
-  (`✓`) or waiting (`○`), with the tool it runs. `a` opens its shell.
+
+### A terminal in every worktree, an agent in every terminal
+
+Running several coding agents on one repository works best when each has its
+own worktree. Press `t` on a worktree to open it in a tab with its shell, run
+`claude` or `codex` there, and watch its card while it works:
+
+<p align="center">
+  <img src="docs/assets/agent.png" alt="Claude Code working in the feature/dark-mode worktree's shell inside gf; the worktree's card reads working, CLAUDE, and the working tree above shows the files it is changing" width="900">
+</p>
+
+- **Agent status on the card**: the card of the tree an agent works in shows
+  whether it is working (`◐`), asking for permission (`?`), done (`✓`) or
+  waiting (`○`), with the tool it runs or the first line of its answer.
+  `a` opens its shell.
+- **Shell list**: a shell running an agent is named after it (`claude`),
+  with the number of its running sub-agents (`claude ·3`). A tab whose agent
+  asks for permission gets a `?` before its name.
+- **Set up once**: connect Claude Code or Codex in Settings → AGENTS. gf adds
+  its hook to the agent's settings file and asks before changing it; Remove
+  takes it out. Outside gf's shells the hook does nothing, and gf keeps the
+  agent's events in memory only.
 
 ## Shortcuts
 
