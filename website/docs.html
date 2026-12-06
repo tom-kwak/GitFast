@@ -1,0 +1,264 @@
+<!DOCTYPE html>
+<html lang="en">
+<head>
+  <meta charset="utf-8">
+  <meta name="viewport" content="width=device-width, initial-scale=1">
+  <title>gf documentation</title>
+  <meta name="description" content="How to install and use gf, the native Git GUI.">
+  <link rel="icon" href="assets/gf-icon.png">
+  <link rel="preconnect" href="https://fonts.googleapis.com">
+  <link rel="preconnect" href="https://fonts.gstatic.com" crossorigin>
+  <link href="https://fonts.googleapis.com/css2?family=Geist:wght@400;500;600&family=Geist+Mono:wght@400;500;600&display=swap" rel="stylesheet">
+  <link rel="stylesheet" href="site.css?v=6">
+</head>
+<body>
+  <header class="nav">
+    <div class="wrap">
+      <a class="brand" href="index.html"><img src="assets/gf-icon.png" alt="">gf</a>
+      <nav class="nav-links" aria-label="Main">
+        <a class="hide-sm" href="index.html#speed">Performance</a>
+        <a class="hide-sm" href="index.html#git">Features</a>
+        <a class="hide-sm" href="index.html#agents">Agents</a>
+        <a href="docs.html" aria-current="page">Docs</a>
+        <a class="hide-sm" href="https://github.com/tom-kwak/GitFast">GitHub</a>
+        <a class="btn primary" href="download.html">Download</a>
+      </nav>
+    </div>
+  </header>
+
+  <div class="wrap docs">
+    <aside class="toc" aria-label="On this page">
+      <p>Getting started</p>
+      <a href="#install">Install</a>
+      <a href="#open">Open a repository</a>
+      <a href="#layout">The window</a>
+      <p>Everyday Git</p>
+      <a href="#history">History</a>
+      <a href="#working-tree">Working tree</a>
+      <a href="#refs">Branches, tags, stashes</a>
+      <a href="#remote">Fetch, pull, push</a>
+      <a href="#shells">Shells</a>
+      <a href="#agents">AI agents</a>
+      <p>Going further</p>
+      <a href="#rewrite">Rewriting history</a>
+      <a href="#conflicts">Conflicts</a>
+      <a href="#worktrees">Worktrees and agents</a>
+      <a href="#undo">Undo and safety</a>
+      <p>Reference</p>
+      <a href="#settings">Settings and themes</a>
+      <a href="#shortcuts">Shortcuts</a>
+    </aside>
+
+    <article class="prose">
+      <h1>Documentation</h1>
+      <p class="lede">gf is a native Git GUI for macOS and Windows. It reads your repository in-process with gitoxide and runs every write through your own <code>git</code>. Everything here works without an AI agent; <a href="#agents">connecting one</a> is optional.</p>
+
+      <h2 id="install">Install</h2>
+      <p>Copy the command for your system and paste it into a terminal. Run the same command again to update.</p>
+      <div class="install" data-install>
+        <div class="install-tabs" role="tablist" aria-label="Platform">
+          <button type="button" role="tab" data-os="unix">macOS · Git Bash</button>
+          <button type="button" role="tab" data-os="ps">Windows PowerShell</button>
+        </div>
+        <div class="install-line"><span class="prompt">$</span><code></code></div>
+      </div>
+      <table>
+        <thead><tr><th>System</th><th>Requires</th><th>Installs to</th></tr></thead>
+        <tbody>
+          <tr><td>macOS</td><td>11+, Apple silicon or Intel</td><td><code>/Applications</code>, or <code>~/Applications</code></td></tr>
+          <tr><td>Windows</td><td>10+ x64</td><td><code>%LOCALAPPDATA%\Programs\gf</code>, added to <code>PATH</code></td></tr>
+        </tbody>
+      </table>
+      <p>Both need Git 2.43.1 or later. Each release also has its own copy of the script that installs that exact release; see <a href="download.html">Download</a>.</p>
+
+      <h2 id="open">Open a repository</h2>
+      <p>The welcome screen opens a local repository, takes one dragged in, clones by URL, or reopens a recent one. Missing folders can be removed from the recent list right there.</p>
+      <ul>
+        <li><kbd>⌘O</kbd> opens or clones from anywhere. Clones run in the background, into <code>~/gf-workspace</code> by default.</li>
+        <li>Each repository or worktree opens in its own <strong>tab</strong>, and tabs are restored at launch.</li>
+        <li><kbd>⌘1</kbd>–<kbd>⌘9</kbd>, <kbd>⌃⇥</kbd> and <kbd>⌘P</kbd> switch between tabs.</li>
+      </ul>
+
+      <h2 id="layout">The window</h2>
+      <p>All text in gf is monospace and every panel can be driven by keyboard or mouse.</p>
+      <ul>
+        <li>The <strong>status line</strong> at the bottom shows the branch and the number of changes; click the count to open the working tree.</li>
+        <li>The <strong><code>gf ❯</code> line</strong> (<kbd>⌘L</kbd>) runs commands such as <code>commit</code> or <code>:theme dark</code>. Type <code>?</code> there to list every key.</li>
+        <li>The <strong>command log</strong> (<kbd>⌘J</kbd>) shows every git command gf ran, with its output, exit status and duration.</li>
+      </ul>
+
+      <h2 id="history">History</h2>
+      <p>The history graph is drawn in text with branch and tag labels. Parent lines that would run far fold into arrows, <code>↓</code> on the child and <code>↑N</code> on the parent, so the graph stays narrow on large repositories. Click an arrow to jump to that commit.</p>
+      <p><kbd>⌘F</kbd> finds a file's history, or a commit by message or hash. <kbd>⌘G</kbd> / <kbd>⌘⇧G</kbd> go to the next and previous match.</p>
+      <figure class="shot-wrap"><div class="shot"><img src="assets/history.png" width="3024" height="1898" loading="lazy" alt="The history graph with branches in the refs panel, a merge commit's diff, and its actions menu"></div></figure>
+
+      <h2 id="working-tree">Working tree</h2>
+      <p><kbd>⌘E</kbd> switches between history and the working tree.</p>
+      <ul>
+        <li>Stage files, hunks or single lines.</li>
+        <li><kbd>⌘↩</kbd> commits; the commit box can amend. If git has no name and email yet, gf asks for them before the first commit.</li>
+        <li>Diffs are syntax-highlighted, and any file has <strong>blame</strong>. In file view you can copy unified diffs with their <code>+</code> and <code>-</code> markers.</li>
+        <li>Diffs over 20,000 lines or 1 MiB wait until you ask for them; diffs over 32 MiB are refused.</li>
+      </ul>
+      <figure class="shot-wrap"><div class="shot"><img src="assets/working-tree.png" width="3024" height="1898" loading="lazy" alt="The working tree: README.md staged, cart.ts selected with its diff, and a commit summary typed in the commit box"></div></figure>
+
+      <h2 id="refs">Branches, tags and stashes</h2>
+      <p>The refs panel (<kbd>⌘B</kbd>) lists them. Checkout, compare with the current branch (<kbd>c</kbd>), create a worktree (<kbd>w</kbd>), or delete.</p>
+      <p>Drag and drop works too: drop a branch on the checked-out branch to merge it or rebase onto it, or drop a commit to cherry-pick it.</p>
+
+      <h2 id="remote">Fetch, pull and push</h2>
+      <p>The toolbar runs fetch, pull and push. A pull that needs a merge or rebase asks first, and so does a push that would force.</p>
+      <p>Settings → ACCOUNTS holds several HTTPS logins per host. For GitHub and GitLab, gf links to the token page and checks whose token it is before saving it. Tokens go to Git's credential helper, so terminal <code>git</code> uses them too.</p>
+
+      <h2 id="shells">Shells</h2>
+      <p>Every tab, so every repository and worktree, has its own shells that start in its folder.</p>
+      <ul>
+        <li><kbd>F12</kbd> (<kbd>⌘T</kbd> on macOS) shows and hides the tab's shells.</li>
+        <li><kbd>⌘⇧T</kbd> opens another; <kbd>⌘⇧↑</kbd> / <kbd>⌘⇧↓</kbd> move between them. The list beside them shows what each one runs, such as <code>claude</code> or <code>codex</code>.</li>
+        <li><kbd>⇧F12</kbd> moves the shells into a tab of the main area and back.</li>
+        <li>Closing a shell that still runs a program asks first. The panel title warns when the shell's folder is outside the tab's repository (macOS).</li>
+        <li><kbd>⌘⇧A</kbd> opens the repository in VS Code, Cursor, Zed, a JetBrains IDE or another editor gf finds.</li>
+      </ul>
+
+      <h2 id="agents">AI agents</h2>
+      <p>Run Claude Code or Codex in a worktree's shell and gf shows what it is doing, on the shell and on the worktree's card.</p>
+      <h3>Connect an agent</h3>
+      <ol>
+        <li>Open Settings → AGENTS (<kbd>⌘,</kbd>) and press <strong>Install</strong> next to Claude Code or Codex. gf shows which file and key it will change and asks first; <strong>Remove</strong> takes it out again.</li>
+        <li>Press <kbd>t</kbd> on a worktree card to open it in a tab with its shell.</li>
+        <li>Run <code>claude</code> or <code>codex</code>. If Codex asks you to trust the gf hook, confirm it in Codex's <code>/hooks</code>.</li>
+      </ol>
+      <p>The hook is a small program that passes the agent's events to gf over a local socket. Outside gf's shells it does nothing. Events can contain prompts and code, so gf keeps them in memory only and never writes them to disk or logs.</p>
+      <figure class="shot-wrap"><div class="shot"><img src="assets/agent.png" width="3024" height="1898" loading="lazy" alt="Claude Code working in the feature/dark-mode worktree's shell; the worktree card reads working, CLAUDE"></div></figure>
+      <h3>What you see</h3>
+      <table>
+        <thead><tr><th>Mark</th><th>State</th><th>Shown with it</th></tr></thead>
+        <tbody>
+          <tr><td><code>◐</code></td><td>Working</td><td>The tool it runs, such as <code>Edit src/theme.ts</code></td></tr>
+          <tr><td><code>?</code></td><td>Asking for permission</td><td>The command it wants to run; the card gets a warning border</td></tr>
+          <tr><td><code>✓</code></td><td>Done, not yet seen</td><td>The first line of its answer; clears when you look at the shell or pick the card</td></tr>
+          <tr><td><code>○</code></td><td>Waiting for a prompt</td><td>Its last answer</td></tr>
+        </tbody>
+      </table>
+      <ul>
+        <li>The card's agent line has a tag with the agent's name and how long it has been in that state, such as <code>CLAUDE 2m</code>.</li>
+        <li>In the shell list the shell's name becomes the agent's (<code>claude</code>), with the number of running sub-agents (<code>claude ·3</code>).</li>
+        <li>A tab whose agent asks for permission gets a <code>?</code> before its name, so you see it from any tab.</li>
+        <li><kbd>a</kbd> on a card, or <strong>show agent</strong> in its menu, opens that agent's shell. Answer permission requests in the agent's own shell.</li>
+      </ul>
+
+      <h2 id="rewrite">Rewriting history</h2>
+      <p>A commit's menu offers cherry-pick, revert, reset to it, squash into its parent, check it out, <strong>interactive rebase</strong> (reorder, squash, reword, drop) and <strong>bisect</strong>.</p>
+
+      <h2 id="conflicts">Conflicts</h2>
+      <p>The conflict resolver opens for merges, rebases and cherry-picks. Both sides of the whole file scroll together with the result between them.</p>
+      <table>
+        <thead><tr><th>Key</th><th>Action</th></tr></thead>
+        <tbody>
+          <tr><td><kbd>1</kbd> / <kbd>2</kbd></td><td>Take a side</td></tr>
+          <tr><td><kbd>e</kbd></td><td>Edit the block</td></tr>
+          <tr><td><kbd>f</kbd></td><td>Edit the whole result</td></tr>
+          <tr><td><kbd>⌘Z</kbd> / <kbd>⌘⇧Z</kbd></td><td>Step through your choices</td></tr>
+          <tr><td><kbd>⏎</kbd></td><td>After the last file, continue the operation</td></tr>
+        </tbody>
+      </table>
+      <p>Saving stages the file and opens the next one.</p>
+
+      <h2 id="worktrees">Worktrees and agents</h2>
+      <p>Running several coding agents on one repository works best when each has its own worktree and branch. The worktrees panel (<kbd>⌘⇧B</kbd>) keeps all of them in one place.</p>
+      <figure class="shot-wrap"><div class="shot"><img src="assets/worktrees.png" width="3024" height="1898" loading="lazy" alt="The worktrees panel with six worktrees in different states, beside the history graph"></div></figure>
+      <h3>States</h3>
+      <table>
+        <thead><tr><th>State</th><th>Meaning</th></tr></thead>
+        <tbody>
+          <tr><td><span class="state edit">EDITING</span></td><td>Changed in the last 2 minutes</td></tr>
+          <tr><td><span class="state unc">UNCOMMITTED</span></td><td>Has changes that are not committed</td></tr>
+          <tr><td><span class="state ready">READY</span></td><td>Has commits to merge into its base</td></tr>
+          <tr><td><span class="state merged">MERGED</span></td><td>Already landed, including squash merges, rebase merges and cherry-picks</td></tr>
+          <tr><td><span class="state behind">BEHIND</span>, <span class="state clean">CLEAN</span>, <span class="state conflict">CONFLICT</span>, <span class="state missing">MISSING</span></td><td>Behind its base, nothing to do, in conflict, or its folder is gone</td></tr>
+        </tbody>
+      </table>
+      <h3>On each card</h3>
+      <ul>
+        <li><strong>Overlap warnings</strong>, such as <code>⚠ 2 files also changed in feature/search</code>, when another worktree changed the same files since the two split.</li>
+        <li><strong>Branch status</strong>: commits to merge, commits the base got since (<code>new</code>), and the upstream distance (<code>↑2 ↓1</code>, <code>⊘</code> when never pushed).</li>
+        <li><strong>Agent status</strong>: <a href="#agents">connect Claude Code or Codex</a>, and the card shows whether the agent is working (<code>◐</code>), asking for permission (<code>?</code>), done (<code>✓</code>) or waiting (<code>○</code>).</li>
+      </ul>
+      <h3>Keys</h3>
+      <table>
+        <thead><tr><th>Key</th><th>Action</th></tr></thead>
+        <tbody>
+          <tr><td><kbd>t</kbd></td><td>Open it in a tab with its shell</td></tr>
+          <tr><td><kbd>e</kbd></td><td>Open it in your editor</td></tr>
+          <tr><td><kbd>a</kbd></td><td>Open the agent's shell</td></tr>
+          <tr><td><kbd>c</kbd></td><td>Compare with its base</td></tr>
+          <tr><td><kbd>u</kbd></td><td>Bring in the base's new commits</td></tr>
+          <tr><td><kbd>m</kbd></td><td>Merge it, then remove the worktree and its branch</td></tr>
+        </tbody>
+      </table>
+      <p>A new worktree gets the git-ignored files (such as <code>.env</code>) listed in <code>.worktreeinclude</code>. <code>clean N</code> removes the merged ones.</p>
+
+      <h2 id="undo">Undo and safety</h2>
+      <ul>
+        <li><kbd>⌘Z</kbd> / <kbd>⌘⇧Z</kbd> undo and redo commits, resets, checkouts, pulls, discarded changes, stashes, branch and tag deletes and conflict resolutions. The history survives a restart and <code>git gc</code>.</li>
+        <li>Push and fetch are not recorded, and undoing pushed commits asks first.</li>
+        <li>Deleting anything asks first and needs a click; <kbd>Enter</kbd> does not confirm it.</li>
+      </ul>
+
+      <h2 id="settings">Settings and themes</h2>
+      <p><kbd>⌘,</kbd> opens Settings. Appearance shows a miniature repository view for each theme; hover over a card to preview it across the app and click to keep it.</p>
+      <table>
+        <thead><tr><th>Theme</th><th>Look</th></tr></thead>
+        <tbody>
+          <tr><td><code>modern</code></td><td>Default. Follows the OS between dark and light</td></tr>
+          <tr><td><code>dark</code>, <code>light</code></td><td>Fixed colors, indigo accents, rounded controls</td></tr>
+          <tr><td><code>classic-system</code>, <code>classic-dark</code>, <code>classic-light</code></td><td>Warm colors and square controls</td></tr>
+          <tr><td><code>dracula</code></td><td>Dracula colors</td></tr>
+        </tbody>
+      </table>
+      <figure class="shot-wrap"><div class="shot"><img src="assets/themes.png" width="3024" height="1898" loading="lazy" alt="Settings, Appearance: miniature previews of the Modern, Dark, Light, Classic and Dracula themes"></div></figure>
+      <p>Switch from the command line with <code>:theme &lt;name&gt;</code>. Other sections: TOOLS (editor command), KEYS (rebind keys), INTEGRATIONS (Jira links), ACCOUNTS and AGENTS.</p>
+
+      <h2 id="shortcuts">Shortcuts</h2>
+      <p>On Windows, <kbd>⌘</kbd> is <kbd>Ctrl</kbd>.</p>
+      <table>
+        <thead><tr><th>Keys</th><th>Action</th></tr></thead>
+        <tbody>
+          <tr><td><kbd>⌘Z</kbd> / <kbd>⌘⇧Z</kbd></td><td>Undo / redo</td></tr>
+          <tr><td><kbd>⌘↩</kbd></td><td>Commit</td></tr>
+          <tr><td><kbd>⌘R</kbd></td><td>Refresh</td></tr>
+          <tr><td><kbd>⌘⇧A</kbd></td><td>Open the repository in your editor</td></tr>
+          <tr><td><kbd>⌘O</kbd></td><td>Open or clone a repository</td></tr>
+          <tr><td><kbd>⌘W</kbd></td><td>Close the tab</td></tr>
+          <tr><td><kbd>⌘1</kbd>–<kbd>⌘9</kbd>, <kbd>⌘⇧[</kbd> / <kbd>⌘⇧]</kbd></td><td>Go to a tab</td></tr>
+          <tr><td><kbd>⌃⇥</kbd>, <kbd>⌘P</kbd></td><td>Recent tabs, all tabs</td></tr>
+          <tr><td><kbd>⌘E</kbd></td><td>History ⇄ working tree</td></tr>
+          <tr><td><kbd>⌘B</kbd> / <kbd>⌘⇧B</kbd></td><td>Refs panel / refs ⇄ worktrees</td></tr>
+          <tr><td><kbd>⌘J</kbd></td><td>Command log</td></tr>
+          <tr><td><kbd>F12</kbd> (<kbd>⌘T</kbd> on macOS)</td><td>Show / hide the tab's shells</td></tr>
+          <tr><td><kbd>⇧F12</kbd></td><td>Move the shells to a tab and back</td></tr>
+          <tr><td><kbd>⌘⇧T</kbd>, <kbd>⌘⇧↑</kbd> / <kbd>⌘⇧↓</kbd></td><td>New shell, previous / next shell</td></tr>
+          <tr><td><kbd>⌘L</kbd></td><td>The <code>gf ❯</code> command line</td></tr>
+          <tr><td><kbd>⌘F</kbd>, <kbd>⌘G</kbd> / <kbd>⌘⇧G</kbd></td><td>Find, next / previous match</td></tr>
+          <tr><td><kbd>⌘,</kbd></td><td>Settings</td></tr>
+        </tbody>
+      </table>
+      <div class="callout"><b>?</b>Type <code>?</code> on the <code>gf ❯</code> line to list every key, including the ones for each panel.</div>
+    </article>
+  </div>
+
+  <footer>
+    <div class="wrap">
+      <a class="brand" href="index.html"><img src="assets/gf-icon.png" alt="">gf</a>
+      <span>© 2026 tom-kwak · Apache-2.0</span>
+      <nav aria-label="Footer">
+        <a href="docs.html">Docs</a>
+        <a href="download.html">Download</a>
+        <a href="https://github.com/tom-kwak/GitFast/releases">Releases</a>
+        <a href="https://github.com/tom-kwak/GitFast">GitHub</a>
+      </nav>
+    </div>
+  </footer>
+  <script src="site.js?v=3"></script>
+</body>
+</html>

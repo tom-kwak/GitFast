@@ -1,0 +1,48 @@
+name: Website
+
+# Publishes website/ to GitHub Pages (https://tom-kwak.github.io/GitFast/)
+# when main gets a change to it, so the site moves with releases. Run it by
+# hand (Actions → Website → Run workflow) to publish main again.
+#
+# One-time setup: Settings → Pages → Source: GitHub Actions.
+on:
+  push:
+    branches: [main]
+    paths:
+      - "website/**"
+      - ".github/workflows/pages.yml"
+  workflow_dispatch:
+
+permissions:
+  contents: read
+  pages: write
+  id-token: write
+
+# One deploy at a time; a newer push replaces one still waiting.
+concurrency:
+  group: pages
+  cancel-in-progress: false
+
+jobs:
+  deploy:
+    name: Publish website/
+    runs-on: ubuntu-latest
+    timeout-minutes: 10
+    environment:
+      name: github-pages
+      url: ${{ steps.deploy.outputs.page_url }}
+    steps:
+      - uses: actions/checkout@v4
+      # demo/ holds the script that builds the screenshot repository; it is
+      # not part of the site.
+      - name: Collect the site
+        run: |
+          mkdir -p _site
+          cp -R website/. _site/
+          rm -rf _site/demo
+      - uses: actions/configure-pages@v5
+      - uses: actions/upload-pages-artifact@v3
+        with:
+          path: _site
+      - id: deploy
+        uses: actions/deploy-pages@v4
