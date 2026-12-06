@@ -8234,6 +8234,51 @@ fn the_terminal_moves_to_a_repository_tab_and_back_with_the_same_shell() {
     });
 }
 
+#[tokio::test]
+async fn the_maximized_shell_stays_when_opening_a_worktree_and_coming_back() {
+    let mut ui = Ui::open().await;
+    ui.measure = false;
+    let folder = tempfile::tempdir().expect("worktree parent");
+    let path = folder
+        .path()
+        .canonicalize()
+        .map(gf_test_support::without_verbatim_prefix)
+        .expect("worktree parent path")
+        .join("wt");
+    ui.fixture.repo.git(&[
+        "worktree",
+        "add",
+        "-q",
+        path.to_str().expect("path"),
+        "feature",
+    ]);
+    let _ = ui.send(Message::Toolbar(toolbar::Message::Refresh)).await;
+    let _ = ui
+        .send(Message::RefsMode(worktrees::RefsMode::Worktrees))
+        .await;
+    let _ = ui.click("▣ terminal").await;
+    let _ = ui.click("⛶").await;
+    assert!(ui.app.tabs[0].terminal.tab_selected());
+
+    // Picking the card (the first click of a double click) and opening it.
+    let _ = ui
+        .send(Message::Worktrees(worktrees::Message::Select(path.clone())))
+        .await;
+    assert!(
+        ui.app.tabs[0].terminal.tab_selected(),
+        "selecting a worktree card must not pull the maximized shell away"
+    );
+    let _ = ui
+        .send(Message::Worktrees(worktrees::Message::Act(
+            worktrees::Action::Open,
+        )))
+        .await;
+    assert_eq!(ui.app.active, 1);
+    let _ = ui.send(Message::Tabs(tabs::Message::Select(0))).await;
+    assert!(ui.app.tabs[0].terminal.tab_selected());
+    assert!(ui.app.terminal_has_focus());
+}
+
 #[test]
 fn terminals_keep_their_shell_and_worktree_when_switching_panels_and_tabs() {
     // The desktop event thread enters Tokio for tasks but is not an async worker.
