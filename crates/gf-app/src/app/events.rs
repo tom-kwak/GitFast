@@ -37,6 +37,7 @@ pub enum Shortcut {
     FocusPrompt,
     ToggleLog,
     ToggleTerminal,
+    MoveTerminal,
     /// ⌘⇧T: another shell in the tab.
     NewTerminal,
     /// ⌘⇧↑ / ⌘⇧↓: the terminal card above / below.
@@ -201,6 +202,7 @@ fn shortcut(
     use keyboard::key::{Code, Key, Named, Physical};
     match crate::platform::keys::terminal_key(key, modifiers, physical) {
         Some(TerminalKey::Toggle) => return Some(Shortcut::ToggleTerminal),
+        Some(TerminalKey::Move) => return Some(Shortcut::MoveTerminal),
         Some(TerminalKey::New) => return Some(Shortcut::NewTerminal),
         Some(TerminalKey::Cycle { back }) => return Some(Shortcut::CycleTerminal { back }),
         None => {}

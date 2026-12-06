@@ -86,7 +86,7 @@ impl App {
     fn active_conflict(&self) -> Option<(&RepoTab, &conflict_view::State)> {
         let tab = self
             .active_tab()
-            .filter(|tab| tab.code_view == Role::Local)?;
+            .filter(|tab| !tab.terminal.tab_selected() && tab.code_view == Role::Local)?;
         Some((tab, tab.conflict.as_ref()?))
     }
 
@@ -101,6 +101,9 @@ impl App {
         let mut panes = Vec::new();
         if self.settings.appearance.show_refs {
             panes.push(Pane::Sidebar);
+        }
+        if tab.terminal.tab_selected() {
+            return panes;
         }
         match tab.code_view {
             Role::Commit => {
@@ -154,14 +157,18 @@ impl App {
     /// screen and nothing covers it.
     pub(super) fn terminal_has_focus(&self) -> bool {
         self.terminal_focused
-            && self.active_tab().is_some_and(|tab| tab.terminal.visible)
+            && self.active_tab().is_some_and(|tab| tab.terminal.visible())
             && self.terminal_accepts_input()
     }
 
     /// The panel with the accent border: none while the shell has the
     /// keyboard.
     pub(super) fn framed_pane(&self) -> Option<Pane> {
-        (!self.terminal_has_focus()).then(|| self.pane())
+        if self.terminal_has_focus() {
+            return None;
+        }
+        let pane = self.pane();
+        self.panes().contains(&pane).then_some(pane)
     }
 
     /// After a dialog, menu or command: back to the prompt only if the user
@@ -202,7 +209,7 @@ impl App {
     /// panel that had them before, not to the (hidden) prompt.
     pub(super) fn hide_terminal(&mut self) -> Task<Message> {
         if let Some(tab) = self.active_tab_mut() {
-            tab.terminal.visible = false;
+            tab.terminal.hide();
         }
         self.typing = false;
         self.terminal_focused = false;
@@ -211,7 +218,7 @@ impl App {
 
     pub(super) fn focus_prompt(&mut self) -> Task<Message> {
         if let Some(tab) = self.active_tab_mut() {
-            tab.terminal.visible = false;
+            tab.terminal.hide();
         }
         self.typing = true;
         self.terminal_focused = false;
@@ -225,7 +232,7 @@ impl App {
         if let Field::Named(id) = self.pointer.field_at_key()
             && self
                 .active_tab()
-                .is_some_and(|tab| tab.terminal.visible && tab.terminal.widget_id() == Some(&id))
+                .is_some_and(|tab| tab.terminal.visible() && tab.terminal.widget_id() == Some(&id))
             && self.terminal_accepts_input()
         {
             return run(
@@ -234,6 +241,7 @@ impl App {
                     matches!(
                         s,
                         Shortcut::ToggleTerminal
+                            | Shortcut::MoveTerminal
                             | Shortcut::NewTerminal
                             | Shortcut::CycleTerminal { .. }
                     )
@@ -390,7 +398,7 @@ impl App {
         }
         if let Some(blame) = self
             .active_tab()
-            .filter(|tab| tab.code_view == Role::Commit)
+            .filter(|tab| !tab.terminal.tab_selected() && tab.code_view == Role::Commit)
             .and_then(|tab| tab.blame.as_ref())
         {
             use crate::features::blame_view::{FIND_FIELD_ID, Message as Blame};
@@ -667,7 +675,9 @@ impl App {
         if n.key == Key::Char('/') {
             return Some(self.focus_prompt());
         }
-        self.active_tab()?;
+        if self.panes().is_empty() {
+            return None;
+        }
         if n.key == Key::Tab {
             return Some(self.move_pane(if n.shift { -1 } else { 1 }, true));
         }

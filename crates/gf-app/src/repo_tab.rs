@@ -942,6 +942,12 @@ pub struct RepoTab {
 }
 
 impl RepoTab {
+    /// Brings a Git view forward, leaving any terminal tab available.
+    pub fn show_code_view(&mut self, role: diff_view::Role) {
+        self.terminal.leave_tab();
+        self.code_view = role;
+    }
+
     pub fn new(repo: Repository, watcher: Option<RepoWatcher>) -> Self {
         let undo = crate::undo::History::load(&repo.handle().git_dir);
         Self {

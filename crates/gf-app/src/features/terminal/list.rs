@@ -122,8 +122,13 @@ pub(super) fn view<'a>(
 pub const REDRAW_HINT: &str = "redraw: the program repaints its screen at this size";
 
 /// The panel header's buttons, small icons as in VS Code's terminal title
-/// bar: redrawing the shown shell, another shell, and closing the shown one.
-pub(super) fn actions<'a>(t: &'a Tokens, shown: Option<u64>) -> Element<'a, Message> {
+/// bar: redraw, new shell, move between the panel and tab, and close.
+pub(super) fn actions(t: &Tokens, shown: Option<u64>, in_tab: bool) -> Element<'_, Message> {
+    let (move_icon, move_hint) = if in_tab {
+        ("❐", "restore terminal panel ⇧F12")
+    } else {
+        ("⛶", "maximize terminal ⇧F12")
+    };
     row![
         widgets::icon_button_maybe(t, "↻", t.fg, REDRAW_HINT, shown.map(Message::Redraw)),
         widgets::icon_button(
@@ -133,6 +138,7 @@ pub(super) fn actions<'a>(t: &'a Tokens, shown: Option<u64>) -> Element<'a, Mess
             format!("new terminal {NEW_KEY}"),
             Message::New,
         ),
+        widgets::icon_button(t, move_icon, t.fg, move_hint, Message::Move),
         widgets::icon_button_maybe(
             t,
             "×",

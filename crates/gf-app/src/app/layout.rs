@@ -178,6 +178,43 @@ impl App {
         }
     }
 
+    fn terminal_panel<'a>(&'a self, tab: &'a RepoTab) -> Element<'a, Message> {
+        let t = &self.tokens;
+        let interactive = self.terminal_accepts_input();
+        let shell: Element<'_, Message> = if let Some(view) = tab.terminal.view(interactive, t) {
+            let shell =
+                iced::widget::keyed_column([(tab.terminal.id(), view.map(Message::Terminal))]);
+            let menu = Message::Terminals(terminal::Message::Menu);
+            iced::widget::mouse_area(shell).on_right_press(menu).into()
+        } else {
+            // No shell: the last one could not start.
+            let status = tab.terminal.status.as_deref().unwrap_or("No shell");
+            row![
+                widgets::dim(t, status),
+                widgets::text_button(
+                    t,
+                    "Retry",
+                    None,
+                    Some(Message::Terminals(terminal::Message::New))
+                )
+            ]
+            .spacing(8)
+            .into()
+        };
+        let body = match tab.terminal.list(t) {
+            Some(list) => row![shell, list.map(Message::Terminals)].spacing(terminal::LIST_GAP),
+            None => row![shell],
+        };
+        let actions = tab.terminal.actions(t).map(Message::Terminals);
+        let panel = focus::focus_border(
+            t,
+            self.terminal_has_focus(),
+            widgets::panel_with_header(t, terminal_title(t, &tab.terminal), actions, body),
+        );
+        // The outer window clears shell focus first, so presses inside retake it.
+        widgets::press::on_press_first(panel, Some(Message::TerminalFocus(true)))
+    }
+
     /// Keeps the window's widget tree and overlay layers stable across updates.
     pub fn view(&self) -> Element<'_, Message> {
         let t = &self.tokens;
@@ -270,8 +307,18 @@ impl App {
                 for banner in op.into_iter().chain(left_here) {
                     main = main.push(banner.map(Message::Banner));
                 }
-                let main: Element<'_, Message> =
-                    main.push(main_area(t, tab, cx, active, appearance)).into();
+                let main: Element<'_, Message> = main
+                    .push(main_area(
+                        t,
+                        tab,
+                        cx,
+                        active,
+                        appearance,
+                        tab.terminal
+                            .tab_selected()
+                            .then(|| self.terminal_panel(tab)),
+                    ))
+                    .into();
                 if appearance.show_refs {
                     // The divider takes the place of the gap.
                     let divider = Divider::Refs.widget(t, identity);
@@ -297,55 +344,16 @@ impl App {
                 .padding(Padding::from([4, 4]))
                 .height(Length::Fill),
         );
-        if let Some(tab) = tab.filter(|tab| tab.terminal.visible) {
-            let interactive = self.terminal_accepts_input();
-            let shell: Element<'_, Message> = if let Some(view) = tab.terminal.view(interactive, t)
-            {
-                let shell =
-                    iced::widget::keyed_column([(tab.terminal.id(), view.map(Message::Terminal))]);
-                let menu = Message::Terminals(terminal::Message::Menu);
-                iced::widget::mouse_area(shell).on_right_press(menu).into()
-            } else {
-                // No shell: the last one could not start.
-                let status = tab.terminal.status.as_deref().unwrap_or("No shell");
-                row![
-                    widgets::dim(t, status),
-                    widgets::text_button(
-                        t,
-                        "Retry",
-                        None,
-                        Some(Message::Terminals(terminal::Message::New))
+        if let Some(tab) = tab.filter(|tab| tab.terminal.in_panel()) {
+            layout = layout.push(Divider::Terminal.widget(t, identity)).push(
+                container(self.terminal_panel(tab))
+                    .height(
+                        self.splitters
+                            .terminal_height(self.settings.appearance.terminal_height, t.font_size),
                     )
-                ]
-                .spacing(8)
-                .into()
-            };
-            let body = match tab.terminal.list(t) {
-                Some(list) => row![shell, list.map(Message::Terminals)].spacing(terminal::LIST_GAP),
-                None => row![shell],
-            };
-            let back = tab.terminal.actions(t).map(Message::Terminals);
-            let divider = Divider::Terminal.widget(t, identity);
-            let panel = focus::focus_border(
-                t,
-                self.terminal_has_focus(),
-                widgets::panel_with_header(t, terminal_title(t, &tab.terminal), back, body),
+                    .padding(Padding::from([0, 4])),
             );
-            layout = layout.push(divider).push(
-                // Always sent: while the shell has the keys, the window's
-                // own press (outside, sent first) gives them back, and this
-                // one must take them again.
-                container(widgets::press::on_press_first(
-                    panel,
-                    Some(Message::TerminalFocus(true)),
-                ))
-                .height(
-                    self.splitters
-                        .terminal_height(self.settings.appearance.terminal_height, t.font_size),
-                )
-                .padding(Padding::from([0, 4])),
-            );
-        } else {
+        } else if !tab.is_some_and(|tab| tab.terminal.tab_selected()) {
             if self.settings.appearance.show_command_log {
                 layout = layout.push(
                     container(self.log.view(cx).map(Message::Log))
@@ -391,14 +399,16 @@ impl App {
             }),
             status_line::Panels {
                 on_terminal: tab.map(|_| Message::Key(Shortcut::ToggleTerminal)),
-                terminal_open: tab.is_some_and(|tab| tab.terminal.visible),
+                terminal_open: tab.is_some_and(|tab| tab.terminal.visible()),
                 on_log: Message::Key(Shortcut::ToggleLog),
                 log_open: self.settings.appearance.show_command_log
-                    && !tab.is_some_and(|tab| tab.terminal.visible),
+                    && !tab.is_some_and(|tab| tab.terminal.visible()),
             },
             status_line::Actions {
                 on_changes: tab
-                    .is_some_and(|tab| tab.code_view == diff_view::Role::Commit)
+                    .is_some_and(|tab| {
+                        tab.terminal.tab_selected() || tab.code_view == diff_view::Role::Commit
+                    })
                     .then_some(Message::ShowChanges),
                 on_flash: Message::FlashPressed,
             },
@@ -570,7 +580,8 @@ fn refs_mode_tabs<'a>(
     .into()
 }
 
-/// The main area, in one of two modes chosen by the tabs on top (⌘E):
+/// The main area shows History, Working Tree, or the terminal moved here.
+/// ⌘E switches between the two Git views:
 ///
 /// ```text
 /// [◆ HISTORY] [● WORKING TREE · 3]      [◆ HISTORY] [● WORKING TREE · 3]
@@ -591,6 +602,7 @@ fn main_area<'a>(
     cx: Cx<'a>,
     active: Option<Pane>,
     appearance: &gf_config::AppearanceSettings,
+    terminal_panel: Option<Element<'a, Message>>,
 ) -> Element<'a, Message> {
     let list_cols = appearance.list_cols;
     let frame = move |pane: Pane, content: Element<'a, Message>| {
@@ -598,15 +610,15 @@ fn main_area<'a>(
     };
     use diff_view::Role;
     let changed = cx.snapshot.map_or(0, |s| s.change_files.changed_count());
-    let mode_tab = |role: Role, label: String, hint: &str| {
+    let mode_tab = |message, label: String, hint: &str, accent, selected| {
         widgets::tip(
             t,
             iced::widget::button(
                 widgets::mono(t, t.title(&label)).wrapping(iced::widget::text::Wrapping::None),
             )
             .padding(Padding::from([2, 10]))
-            .style(style::code_tab(t, role.accent(t), tab.code_view == role))
-            .on_press(Message::CodeView(role)),
+            .style(style::code_tab(t, accent, selected))
+            .on_press(message),
             hint.into(),
         )
     };
@@ -619,21 +631,39 @@ fn main_area<'a>(
         Role::Commit => "open the working tree ⌘E",
         Role::Local => "back to history ⌘E",
     };
-    let tabs = row![
+    let selected = |role| terminal_panel.is_none() && tab.code_view == role;
+    let mut tabs = row![
         mode_tab(
-            Role::Commit,
+            Message::CodeView(Role::Commit),
             "◆ HISTORY".into(),
-            "history and what each commit changed ⌘["
+            "history and what each commit changed ⌘[",
+            Role::Commit.accent(t),
+            selected(Role::Commit),
         ),
         mode_tab(
-            Role::Local,
+            Message::CodeView(Role::Local),
             working_label,
-            "your uncommitted work: stage, commit ⌘]"
+            "your uncommitted work: stage, commit ⌘]",
+            Role::Local.accent(t),
+            selected(Role::Local),
         ),
-        widgets::dim(t, format!("  {open_close}")),
-    ]
-    .spacing(2)
-    .align_y(iced::Alignment::Center);
+    ];
+    if tab.terminal.has_tab() {
+        tabs = tabs.push(mode_tab(
+            Message::ShowTerminalTab,
+            "▣ TERMINAL".into(),
+            "show this repository's terminal",
+            t.accent(),
+            terminal_panel.is_some(),
+        ));
+    }
+    if terminal_panel.is_none() {
+        tabs = tabs.push(widgets::dim(t, format!("  {open_close}")));
+    }
+    let tabs = tabs.spacing(2).align_y(iced::Alignment::Center);
+    if let Some(panel) = terminal_panel {
+        return column![tabs, panel].spacing(4).width(Length::Fill).into();
+    }
 
     match tab.code_view {
         Role::Commit => {
