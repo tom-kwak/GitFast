@@ -146,7 +146,6 @@ pub(super) fn actions(t: &Tokens, shown: Option<u64>, in_tab: bool) -> Element<'
             "close this terminal; stops what runs in it",
             shown.map(Message::Close),
         ),
-        widgets::dim(t, "│"),
     ]
     // Apart enough that `+` is not taken for the `×` beside it.
     .spacing(8)

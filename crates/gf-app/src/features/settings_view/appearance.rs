@@ -1,7 +1,7 @@
 //! Theme selection with miniature previews of the repository view.
 
 use gf_config::AppearanceSettings;
-use iced::widget::{Column, Row, button, column, container, mouse_area, row, space};
+use iced::widget::{Column, Row, button, column, container, row, space};
 use iced::{Alignment, Color, Element, Length};
 
 use super::{FONT_SIZES, Message, heading};
@@ -38,7 +38,7 @@ pub(super) fn view<'a>(
     .spacing(8)
     .align_y(Alignment::Center);
     column![
-        heading(t, "THEME", Some("Hover to preview · ←/→ to change"), None),
+        heading(t, "THEME", Some("←/→ to change"), None),
         themes,
         heading(t, "FONT SIZE", None, None),
         font,
@@ -83,10 +83,7 @@ fn theme_card<'a>(
             ..row_style(theme, status)
         })
         .on_press_maybe((!selected).then_some(Message::SetTheme(choice.key)));
-    mouse_area(card)
-        .on_enter(Message::EnterThemeCard(choice.key))
-        .on_exit(Message::LeaveThemeCard(choice.key))
-        .into()
+    card.into()
 }
 
 fn miniature(t: &Tokens) -> Element<'static, Message> {
