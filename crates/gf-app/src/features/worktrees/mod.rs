@@ -661,8 +661,9 @@ impl State {
         true
     }
 
-    /// The agent the card of the tree at `path` shows (for the UI tests).
-    #[cfg(test)]
+    /// The agent the card of the tree at `path` shows (for the UI tests,
+    /// which run shells and so are Unix-only).
+    #[cfg(all(test, unix))]
     pub fn agent_on(&self, path: &Path) -> Option<&AgentCard> {
         self.on_cards.get(path).map(|on| &on.agent)
     }

@@ -9614,7 +9614,16 @@ async fn settings_connect_an_agent_and_disconnect_it() {
     assert_eq!(std::fs::read_to_string(&placed).expect("copied"), "bridge");
     let text = std::fs::read_to_string(&file).expect("settings");
     assert!(text.contains("\"model\": \"opus\""), "{text}");
-    assert!(text.contains(&*placed.to_string_lossy()), "{text}");
+    // The command as written for the platform (`/` and a short name on
+    // Windows).
+    let command = gf_agent::install::command(
+        &crate::platform::hook_path(&placed),
+        gf_agent::provider::find("claude").expect("claude"),
+    );
+    assert!(
+        text.contains(&format!("\"command\": \"{command}\"")),
+        "{text}"
+    );
     assert!(matches!(
         claude(&ui),
         Some(Probe::Known(HookState::Installed(_)))
