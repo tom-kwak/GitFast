@@ -149,6 +149,8 @@ jobs:
       - name: Build gf.app and .dmg (${{ matrix.arch }})
         id: package
         run: |
+          # Stop here when the script fails, not at the mv below.
+          set -o pipefail
           dmg="$(scripts/package-macos.sh "${{ steps.version.outputs.version }}" | tail -1)"
           # A fixed name, so .../releases/latest/download/<name> always
           # gets the newest one (scripts/install.sh relies on it).

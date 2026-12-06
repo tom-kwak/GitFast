@@ -57,7 +57,7 @@ cargo test --workspace
 | `gf-hosting` | 공통 계정 모델, 제공자 식별과 토큰 설정 인터페이스, 토큰 주인을 묻는 API 호출(`api`) | 개별 제공자 크레이트나 UI에 의존하지 않습니다. HTTP는 gix가 이미 쓰는 reqwest(native-tls)를 씁니다 |
 | `gf-hosting-{github,gitlab}` | 호스트 판별, 토큰 생성 주소와 권한, 사용자 API 주소 등 제공자별 정책 | `gf-hosting`의 인터페이스를 구현합니다. 새 제공자는 `gf-app/src/hosting.rs`에서 등록합니다 |
 | `gf-agent` | AI 코딩 에이전트 연동([AI_INTEGRATION.md](AI_INTEGRATION.md)). 제공자 표(`provider`), hook 입력 해석(`event`), 세션 상태(`session`), 에이전트 설정 파일에 hook 넣기·빼기(`install`), gf ↔ hook 브리지 로컬 소켓(`transport`)과 브리지 바이너리 `gf-agent-hook` | 브리지는 항상 exit 0, 출력 없음(에이전트가 hook의 종료 코드와 출력을 지시로 읽음). UI 의존 금지 |
-| `gf-config` | 설정(`Settings`), 경로(`AppPaths`), 호스팅 계정 메타데이터 저장 | serde + toml. 토큰은 Git credential helper가 보관합니다 |
+| `gf-config` | 설정(`Settings`), 경로(`AppPaths`), 호스팅 계정 메타데이터와 저장소별 Jira 링크 설정 | serde + toml. Git 호스팅 토큰은 Git credential helper가 보관합니다 |
 | `gf-watch` | 파일 감시 → `CoreEvent` | |
 | `gf-test-support` | 테스트용 임시 저장소 | |
 | `gf-app` | iced 0.14 앱(바이너리) | 코어를 부르기만 하고 git 로직을 넣지 않습니다 |
@@ -269,6 +269,12 @@ mod tests { /* update/nav 단위 테스트 */ }
   - `GIT_EDITOR`·`GIT_SEQUENCE_EDITOR`는 Git for Windows의 내장 sh로 실행됩니다. 에디터 명령을 바꾸면 백슬래시·한글·공백 경로에서 interactive rebase(reword/squash)를 확인합니다.
   - 폴더를 실제 경로로 바꿀 때는 `std::fs::canonicalize` 대신 `platform::canonicalize`를 씁니다. Windows의 `\\?\` 접두어를 지워서 git·탭의 경로와 같아집니다(테스트는 `gf_test_support::without_verbatim_prefix`).
 - Windows 개발 환경: Visual Studio Build Tools 2022(C++ 데스크톱 개발, onig 빌드에 필요), rustup stable, Git for Windows. 저장소는 짧은 경로에 두고 `core.longpaths true`, `core.autocrlf false`를 켭니다(줄끝은 `.gitattributes`가 정합니다).
+
+### Jira 티켓 링크
+
+Settings → Integrations에서 현재 저장소의 HTTPS Jira 사이트 URL과 프로젝트 키를 저장하면 링크가 켜집니다. Jira Cloud(`https://team.atlassian.net`)와 자체 서버를 지원하며, 자체 서버는 컨텍스트 경로(`https://company.com/jira`)를 둘 수 있습니다. 이슈·보드 페이지 주소(`browse`·`projects`·`secure` 경로, Cloud는 모든 경로)는 사이트 주소로 받지 않습니다. 기본값은 꺼짐입니다. 설정은 Git 공통 디렉터리(`Repository::common_dir()`)를 기준으로 연결된 워크트리에서 공유합니다. `Disable Jira links`를 확인하면 해당 저장소의 링크 설정이 삭제됩니다.
+
+브랜치 이름과 커밋 제목·본문에 설정된 프로젝트의 키가 있으면 우클릭 또는 패널 액션 메뉴에서 Jira 티켓을 열 수 있습니다. 키 앞뒤는 ASCII 영문·숫자만 붙은 것으로 보므로 `fix_PROJ-12`, `PROJ-123_login`, `PROJ-123을`도 인식합니다. 여러 키는 처음 나온 순서로 표시하고 중복은 제거합니다. 메뉴에는 5개까지 보이고 나머지는 `More Jira issues`(`n`)에서 10개씩 봅니다(컨텍스트 메뉴는 스크롤되지 않습니다). 키는 메뉴를 열 때만 찾습니다. `settings.toml`을 직접 고쳐 항목이 빠지거나 틀려도 나머지 설정은 그대로 읽고, Settings → Integrations와 티켓 열기에서 무엇이 틀렸는지 알립니다. 소문자 프로젝트 키는 대문자로 읽습니다. 티켓 URL은 기본 브라우저에서 열고 Jira 로그인도 브라우저에서 합니다.
 
 ## 5. 키보드 (패널 포커스 모델)
 

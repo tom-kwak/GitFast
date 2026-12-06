@@ -178,6 +178,7 @@ pub enum Output {
     /// Open the actions menu; `show` is a newly selected commit to display.
     Menu {
         show: Option<Oid>,
+        commit: Option<Oid>,
         menu: Menu<Message>,
     },
     /// Reload the history being shown with the (already raised) limit:
@@ -279,6 +280,16 @@ impl State {
     #[cfg(test)]
     pub fn selected(&self) -> Option<&Oid> {
         self.selected.as_ref()
+    }
+
+    /// The commit behind a single-item menu, from the history being shown.
+    pub fn menu_commit<'a>(&'a self, snapshot: &'a Snapshot, id: &Oid) -> Option<&'a Commit> {
+        let history = if self.revision.is_some() {
+            self.data.as_deref()?
+        } else {
+            &snapshot.history
+        };
+        history.commits.iter().find(|commit| &commit.id == id)
     }
 
     /// Selects `oid` and scrolls the list to it (centered when it was out
@@ -498,6 +509,7 @@ impl State {
             Message::RightClick(oid) if self.marked.len() > 1 && self.marked.contains(&oid) => {
                 Update::output(Output::Menu {
                     show: None,
+                    commit: None,
                     menu: batch_menu(&self.marked_commits(commits)),
                 })
             }
@@ -510,12 +522,14 @@ impl State {
                 self.selected = Some(oid.clone());
                 self.marked.clear();
                 Update::output(Output::Menu {
-                    show: changed.then_some(oid),
+                    show: changed.then(|| oid.clone()),
+                    commit: Some(oid),
                     menu: commit_menu(c, self.head.as_ref() == Some(&c.id)),
                 })
             }
             Message::OpenActions if self.marked.len() > 1 => Update::output(Output::Menu {
                 show: None,
+                commit: None,
                 menu: batch_menu(&self.marked_commits(commits)),
             }),
             Message::OpenActions => {
@@ -526,6 +540,7 @@ impl State {
                 match c {
                     Some(c) => Update::output(Output::Menu {
                         show: None,
+                        commit: Some(c.id.clone()),
                         menu: commit_menu(c, self.head.as_ref() == Some(&c.id)),
                     }),
                     None => Update::none(),
@@ -1797,7 +1812,7 @@ mod tests {
 
     fn menu_title(out: Option<Output>) -> (Option<Oid>, String) {
         match out {
-            Some(Output::Menu { show, menu }) => (show, menu.title),
+            Some(Output::Menu { show, menu, .. }) => (show, menu.title),
             other => panic!("expected a menu, got {other:?}"),
         }
     }

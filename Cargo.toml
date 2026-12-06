@@ -3,7 +3,7 @@ resolver = "3"
 members = ["crates/*"]
 
 [workspace.package]
-version = "0.3.0"
+version = "0.3.1"
 edition = "2024"
 rust-version = "1.92"
 license = "Apache-2.0"
@@ -40,6 +40,7 @@ notify = "8"
 syntect = { version = "5.3", default-features = false, features = ["default-onig"] }
 two-face = { version = "0.5", default-features = false, features = ["syntect-onig"] }
 serde_json = "1"
+url = "2"
 # The HTTP client gix already builds (native TLS); the hosting APIs reuse it.
 reqwest = { version = "0.13", default-features = false, features = ["native-tls", "http2", "charset"] }
 notify-debouncer-mini = "0.7"
