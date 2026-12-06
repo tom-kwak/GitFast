@@ -364,7 +364,7 @@ impl App {
 
 impl App {
     /// Reads, off the UI thread, whether each agent CLI is installed and
-    /// has gf's hook (TOOLS → AGENTS).
+    /// has gf's hook (Settings → AGENTS).
     pub(super) fn probe_agent_hooks(&mut self) -> Task<Message> {
         let targets = self.agent_home.targets();
         if self.settings_page.agents.is_empty() {

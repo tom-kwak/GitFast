@@ -209,7 +209,7 @@ shell, start your agent there, and watch its card change beside it:
 - **Ready to run**: a new worktree gets the git-ignored files (`.env` …)
   listed in `.worktreeinclude`. `clean N` removes the merged ones.
 - **Agent status on the card**: connect Claude Code or Codex in
-  Settings → TOOLS → AGENTS, and the card of the tree an agent works in
+  Settings → AGENTS, and the card of the tree an agent works in
   shows whether it is working (`◐`), asking for permission (`?`), done
   (`✓`) or waiting (`○`), with the tool it runs. `a` opens its shell, and
   the working tree marks the files changed during its turn (`◆`).

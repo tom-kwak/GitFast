@@ -240,7 +240,7 @@ pub enum Message {
     LoggedOut(gf_hosting::Account, Result<(), String>),
     /// Something the settings screen reads in the background.
     SettingsProbed(settings::Probed),
-    /// TOOLS → AGENTS read again (off the UI thread).
+    /// AGENTS read again (off the UI thread).
     AgentHooks(Vec<settings_view::AgentRow>),
     /// gf's hook was put into (`true`) or taken out of an agent's settings.
     AgentHookApplied(&'static str, bool, Result<(), String>),
@@ -525,7 +525,7 @@ pub struct App {
     /// gf listens at [`Self::agent_socket`]: only then do new shells name
     /// it to their agents.
     agent_socket_ready: bool,
-    /// Whose agent settings TOOLS → AGENTS reads and changes (tests use a
+    /// Whose agent settings AGENTS reads and changes (tests use a
     /// folder of their own).
     agent_home: agents::Home,
 }

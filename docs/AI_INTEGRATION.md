@@ -9,7 +9,7 @@
 
 워크트리의 gf 내장 터미널에서 Claude Code 또는 Codex를 직접 실행합니다. gf는 hook으로 어느 워크트리에서 작업하는지, 어떤 도구를 실행 중인지, 응답이나 권한 결정을 기다리는지 보여 줍니다. 권한 요청에는 에이전트가 실행 중인 터미널에서 응답합니다.
 
-1. **Settings → TOOLS → AGENTS**에서 원하는 CLI의 **Install**을 누릅니다.
+1. **Settings → AGENTS**에서 원하는 CLI의 **Install**을 누릅니다.
 2. 워크트리의 내장 터미널을 열고 `claude`, `codex` 중 하나를 실행합니다. Codex에서 gf hook의 신뢰를 요청하면 Codex의 `/hooks`에서 확인합니다.
 3. **WORKTREES**에서 상태를 확인합니다. 카드에 포커스가 있을 때 `a` 또는 메뉴의 **show agent**로 해당 터미널을 엽니다.
 
@@ -41,7 +41,7 @@ crates/
     └─ install.rs      에이전트 설정 파일에 hook 넣기·빼기(JSON 키 순서, TOML 주석 유지)
 
 crates/gf-app/src/
-├─ app/agents.rs       소켓 구독, 이벤트 → 셸, TOOLS → AGENTS 설치·제거
+├─ app/agents.rs       소켓 구독, 이벤트 → 셸, AGENTS 설치·제거
 ├─ app/claude_permission.rs  권한 요청 중 Claude가 기록한 사용자 거절 확인
 └─ features/terminal/  셸마다 `agent: Option<gf_agent::Session>`, 목록·제목·탭 표시
 ```
@@ -110,7 +110,7 @@ PLAN.md §4-1(터미널 스타일), §4-2(상호작용 원칙)를 따릅니다. 
 | 터미널 셸 목록(`terminal/list.rs`) | ✅ 셸 이름 대신 제공자 키(`claude`). 표시: `●` 작업 중(accent), `?` 권한 대기(warning), `❯` 프롬프트 대기(accent). 실행 중인 서브 에이전트 수 `claude ·3`. 툴팁: 지금 하는 일, 턴이 끝났으면 마지막 메시지 첫 줄, 서브 에이전트마다 `↳ explorer · Read x` / `↳ … · done · 답` | P1 |
 | 셸 하나일 때 패널 제목 | ✅ `TERMINAL · claude · Edit src/x.rs`, `… · asks to run Bash rm x`, `… · waiting for a prompt` | P1 |
 | 보이지 않는 탭·셸 | ✅ 권한 대기면 탭 이름 앞에 `?`(warning)와 툴팁 문구, 보이지 않는 셸은 기존 `•` 표시 | P1 |
-| Settings → TOOLS → AGENTS(맨 아래) | ✅ 에이전트마다 `● reports to gf` / `hook not installed` / `<이름> not found`, `[ Install ]`·`[ Remove ]`(둘 다 `Confirm::change`). 아래 줄에 설정 파일, Codex는 `/hooks`에서 신뢰 안내 | P1 |
+| Settings → AGENTS | ✅ 에이전트마다 `● reports to gf` / `hook not installed` / `<이름> not found`, `[ Install ]`·`[ Remove ]`(둘 다 `Confirm::change`). 아래 줄에 설정 파일, Codex는 `/hooks`에서 신뢰 안내 | P1 |
 | WORKTREES 카드 | ✅ gf 셸의 에이전트가 일하는 워크트리(에이전트 `cwd`를 담은 가장 깊은 트리) 카드에 에이전트 줄이 하나 더 생깁니다. 배치는 에이전트 세션 목록들(Orca 사이드바, Claude Code agent view, Conductor)의 공통 형태를 따릅니다: 왼쪽 끝(트리 표식 `●`/`◉` 열)에 상태 기호, 그 옆에 하는 일 한 줄, 오른쪽에 에이전트 이름 태그와 그 상태로 지낸 시간(`CLAUDE 2m`). 태그는 트리 줄의 `EDITING`과 같은 `status_tag`로 그려서(Modern은 알약, Terminal은 대문자 글자) 흐린 글자 한 줄만으로는 AI 줄인지 알기 어려운 문제를 막고, 상태 색을 따릅니다. 로고는 상표와 터미널 스타일 때문에 쓰지 않습니다. 기호는 모양으로도 구분합니다: `◐` 작업 중(accent, 글자 흐리게), `?` 권한 대기(warning, 요청한 도구 `Bash rm x`), `✓` 안 본 완료(success, 답 첫 줄을 밝게), `○` 대기(흐리게, 마지막 답). 제공자 전체 이름과 서브 에이전트는 툴팁에 둡니다. 테두리는 볼 필요가 있는 카드에만: 권한 대기 warning 2px, 안 본 완료 success 1px(Orca가 "needs you"·"done"만 칠하는 것과 같은 원칙). 목록이 한 높이를 쓰므로 어느 트리에든 에이전트가 있으면 모든 카드가 한 줄 커지고(base 트리는 원래 있던 빈 줄을 먼저 씁니다), 에이전트가 없는 카드는 그 줄이 빕니다. 한 트리에 여럿이면 권한 대기 > 완료 > 작업 중 > 대기 순으로 하나를 보이고 오른쪽에 `+N`. "완료"는 그 셸을 보거나 카드를 고르면 사라집니다(셸 목록도 `✓`). `a`·메뉴 "show agent"로 그 셸로 이동 | P1 |
 | 변경 목록(changes) | ✅ 최근 턴의 쓰기 hook과 에이전트가 작업 중일 때 감시기가 보고한 변경 경로에 `◆` 표시. 패널 헤더의 `◆` 또는 `a`로 이 파일만 표시 | P2 |
 
@@ -142,7 +142,7 @@ PLAN.md §4-1(터미널 스타일), §4-2(상호작용 원칙)를 따릅니다. 
 | Codex | `-c 'hooks.<Event>=[…]'` | 어려움. hook 신뢰 승인이 남아 Install을 병행 |
 
 - **방식**: 내장 터미널이 `claude`/`codex`를 감싸 플래그나 환경 변수를 붙입니다. 래퍼는 PATH shim(`<data>/shims/<이름>`)을 권장합니다. 셸 함수는 셸마다 따로 만들어야 합니다. 운영체제·셸별 코드는 `platform/`에 둡니다.
-- **바뀌는 곳**: TOOLS → AGENTS의 `[ Install ]`·`[ Remove ]`와 `Confirm::change`가 주입 대상 제공자에서는 사라지고 상태 표시만 남습니다. `install.rs`의 백업·원자적 교체는 주입 대상에서 필요 없고, 항목 JSON 생성부는 재사용합니다.
+- **바뀌는 곳**: AGENTS의 `[ Install ]`·`[ Remove ]`와 `Confirm::change`가 주입 대상 제공자에서는 사라지고 상태 표시만 남습니다. `install.rs`의 백업·원자적 교체는 주입 대상에서 필요 없고, 항목 JSON 생성부는 재사용합니다.
 - **잃는 것**: 래퍼를 거치지 않는 실행(절대 경로, 스크립트 안)은 상태가 보이지 않습니다.
 - **마이그레이션**: 이미 Install한 사용자는 같은 이벤트가 두 번 옵니다. 기존 항목을 제거하도록 안내하거나 같은 세션의 중복 이벤트를 걸러야 합니다.
 - **순서**: ① Claude `--settings` 합침 실험 → ② Claude 주입을 기본값으로 → ③ Codex는 신뢰 문제를 확인할 때까지 Install 유지.
