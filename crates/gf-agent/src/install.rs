@@ -89,7 +89,8 @@ pub fn command(bridge: &Path, provider: &Provider) -> String {
 /// Agents run hooks through a shell: sh (Git Bash on Windows), cmd or
 /// PowerShell. Windows paths take `/`, which all of them accept and sh does
 /// not read as escapes; a path stays bare unless sh would split or expand
-/// it, as PowerShell does not run a quoted string.
+/// it, as PowerShell does not run a quoted string. gf hands Windows paths
+/// with spaces over by their short name, so they stay bare there too.
 fn command_line(path: &str, separator: char, key: &str) -> String {
     let path = if separator == '\\' {
         path.replace('\\', "/")

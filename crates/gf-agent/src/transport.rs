@@ -2,11 +2,13 @@
 //! macOS and Linux, a named pipe on Windows. This module is the agent
 //! crates' one place for operating system differences (DEVELOPMENT.md §4-1).
 //!
-//! One connection carries one event: a header line, then the hook's JSON
-//! exactly as the agent wrote it.
+//! One connection carries one event: a header line with the payload's
+//! length, then the hook's JSON exactly as the agent wrote it. The length
+//! lets gf refuse an event cut short (a bridge that timed out or was
+//! killed mid-send) instead of reading what arrived as all of it.
 //!
 //! ```text
-//! gf-agent/1 <provider> <terminal or ->\n
+//! gf-agent/2 <provider> <terminal or -> <payload bytes>\n
 //! {"session_id": …}
 //! ```
 
@@ -26,7 +28,9 @@ pub const SEND_TIMEOUT: Duration = Duration::from_millis(50);
 /// How long gf waits for one connection to finish sending.
 const RECEIVE_TIMEOUT: Duration = Duration::from_secs(1);
 
-const MAGIC: &str = "gf-agent/1";
+/// Version 2 added the payload length. Version 1 is refused: its events
+/// cannot be told whole from cut short.
+const MAGIC: &str = "gf-agent/2";
 /// Room for the header line on top of [`MAX_EVENT`].
 const MAX_HEADER: usize = 256;
 
@@ -53,12 +57,17 @@ impl Envelope {
 
     pub fn encode(&self) -> Vec<u8> {
         let terminal = self.terminal.as_deref().unwrap_or("-");
-        let mut out = format!("{MAGIC} {} {terminal}\n", self.provider).into_bytes();
+        let mut out = format!(
+            "{MAGIC} {} {terminal} {}\n",
+            self.provider,
+            self.payload.len()
+        )
+        .into_bytes();
         out.extend_from_slice(&self.payload);
         out
     }
 
-    /// `None` for anything that is not a well-formed event.
+    /// `None` for anything that is not a well-formed, whole event.
     pub fn decode(bytes: &[u8]) -> Option<Self> {
         let end = bytes.iter().position(|&b| b == b'\n')?;
         let header = std::str::from_utf8(&bytes[..end]).ok()?;
@@ -68,7 +77,16 @@ impl Envelope {
         }
         let provider = parts.next()?;
         let terminal = parts.next()?;
+        let length = parts.next()?;
         if parts.next().is_some() || !Self::valid_name(provider) {
+            return None;
+        }
+        // Digits only: `parse` would also take a leading `+`.
+        if length.is_empty() || !length.bytes().all(|b| b.is_ascii_digit()) {
+            return None;
+        }
+        let payload = &bytes[end + 1..];
+        if length.parse::<usize>().ok()? != payload.len() {
             return None;
         }
         let terminal = match terminal {
@@ -79,7 +97,7 @@ impl Envelope {
         Some(Self {
             provider: provider.to_owned(),
             terminal,
-            payload: bytes[end + 1..].to_vec(),
+            payload: payload.to_vec(),
         })
     }
 }
@@ -128,11 +146,29 @@ pub fn send(endpoint: &Path, envelope: &Envelope) -> io::Result<()> {
             #[cfg(windows)]
             let mut stream = open_pipe(endpoint).await?;
             // Dropping the stream marks EOF, including when the send times out.
-            stream.write_all(&bytes).await
+            stream.write_all(&bytes).await?;
+            #[cfg(windows)]
+            written(&stream).await?;
+            Ok(())
         })
         .await
         .map_err(|error| io::Error::new(io::ErrorKind::TimedOut, error))?
     })
+}
+
+/// Waits until the pipe has taken everything written. A pipe write returns
+/// as soon as it is queued (mio), and the bridge exits right after
+/// sending, which would cut the queued bytes off. An empty write reports
+/// busy until the queued one is done.
+#[cfg(windows)]
+async fn written(stream: &tokio::net::windows::named_pipe::NamedPipeClient) -> io::Result<()> {
+    loop {
+        stream.writable().await?;
+        match stream.try_write(&[]) {
+            Err(e) if e.kind() == io::ErrorKind::WouldBlock => {}
+            result => return result.map(drop),
+        }
+    }
 }
 
 /// Opens the pipe, waiting while every instance is busy: gf makes the next
@@ -358,11 +394,15 @@ mod tests {
     #[test]
     fn malformed_headers_are_refused() {
         for bytes in [
-            &b"gf-agent/2 claude -\n{}"[..],
-            b"gf-agent/1 Claude -\n{}",
-            b"gf-agent/1 claude - extra\n{}",
-            b"gf-agent/1 claude\n{}",
-            b"gf-agent/1 claude ../x\n{}",
+            &b"gf-agent/1 claude -\n{}"[..],
+            b"gf-agent/3 claude - 2\n{}",
+            b"gf-agent/2 Claude - 2\n{}",
+            b"gf-agent/2 claude - 2 extra\n{}",
+            b"gf-agent/2 claude -\n{}",
+            b"gf-agent/2 claude 2\n{}",
+            b"gf-agent/2 claude ../x 2\n{}",
+            b"gf-agent/2 claude - +2\n{}",
+            b"gf-agent/2 claude - x\n{}",
             b"no newline",
         ] {
             assert_eq!(
@@ -372,6 +412,35 @@ mod tests {
                 String::from_utf8_lossy(bytes)
             );
         }
+    }
+
+    #[test]
+    fn an_event_cut_short_or_padded_is_refused() {
+        let whole = event(None).encode();
+        assert!(Envelope::decode(&whole).is_some());
+        assert_eq!(Envelope::decode(&whole[..whole.len() - 1]), None);
+        let mut padded = whole.clone();
+        padded.push(b' ');
+        assert_eq!(Envelope::decode(&padded), None);
+    }
+
+    /// The bridge exits as soon as `send` returns, so `send` must return
+    /// only once the event is on its way whole (Windows pipes queue writes).
+    #[tokio::test]
+    async fn a_large_event_arrives_whole() {
+        let dir = tempfile::tempdir().expect("tempdir");
+        let path = endpoint(dir.path(), unique_id());
+        let mut listener = Listener::bind(&path).expect("bind");
+        let mut sent = event(Some("t-4"));
+        sent.payload.resize(1 << 20, b' ');
+        let to_send = sent.clone();
+        let sender = std::thread::spawn(move || send(&path, &to_send));
+        let got = tokio::time::timeout(Duration::from_secs(5), listener.next())
+            .await
+            .expect("in time")
+            .expect("event");
+        sender.join().expect("thread").expect("sent");
+        assert_eq!(got, sent);
     }
 
     #[tokio::test]
