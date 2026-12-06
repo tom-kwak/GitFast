@@ -80,6 +80,9 @@ Requires macOS 11+ (Apple silicon or Intel) or Windows 10+ x64, and Git
   opens the file, in VS Code, Cursor, Zed, a JetBrains IDE or another editor
   gf finds installed. Pick one, give it another location, or use a command
   of your own in Settings → TOOLS.
+- **Jira links**: give a repository its Jira site and project keys in
+  Settings → INTEGRATIONS, and branches and commits that mention an issue
+  key (`PROJ-17`) open it from their context menu.
 
 ### Rewriting history
 
