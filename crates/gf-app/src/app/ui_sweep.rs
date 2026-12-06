@@ -5391,12 +5391,12 @@ async fn settings_keys_change_the_theme_without_navigating_the_repository() {
     assert!(ui.targets().iter().any(|target| target.label == "Theme"));
     assert!(!ui.shows("─ THEME"));
     assert_eq!(ui.app.pane(), active);
-    let _ = ui.send(Message::Key(Shortcut::SelectTab(3))).await;
+    let _ = ui.send(Message::Key(Shortcut::SelectTab(4))).await;
     assert_eq!(
         ui.app.settings_page.section,
         settings_view::Section::Confirmations
     );
-    assert_eq!(ui.app.active, 0, "⌘4 did not switch tabs");
+    assert_eq!(ui.app.active, 0, "⌘5 did not switch tabs");
 
     let _ = ui.send(Message::Key(Shortcut::Escape)).await;
     assert!(!ui.app.settings_open);
@@ -9519,11 +9519,10 @@ async fn settings_connect_an_agent_and_disconnect_it() {
     let _ = ui.send(Message::Key(Shortcut::Settings)).await;
     let _ = ui
         .send(Message::Settings(settings_view::Message::Section(
-            settings_view::Section::Tools,
+            settings_view::Section::Agents,
         )))
         .await;
-    // (At the bottom of TOOLS, below the test window's fold.)
-    assert_eq!(ui.app.settings_page.agents.len(), 3);
+    assert_eq!(ui.app.settings_page.agents.len(), 2);
     assert_eq!(claude(&ui), Some(Probe::Known(HookState::Absent)));
 
     // Asked first; then the bridge is copied to gf's data folder and named

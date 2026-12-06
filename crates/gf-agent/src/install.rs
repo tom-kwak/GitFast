@@ -22,7 +22,7 @@ pub const BRIDGE: &str = "gf-agent-hook";
 #[derive(Debug, Clone, Copy, PartialEq, Eq)]
 pub enum Format {
     /// `{"hooks": {"<Event>": [{"matcher": …, "hooks": [{"type": "command", "command": …}]}]}}`
-    /// (Claude Code, Gemini CLI).
+    /// (Claude Code).
     Json,
     /// The same shape under `[hooks]` in `config.toml` (Codex).
     Toml,
@@ -67,7 +67,6 @@ pub fn target(
             dir("CODEX_HOME", ".codex").join("config.toml"),
             Format::Toml,
         ),
-        "gemini" => (home.join(".gemini").join("settings.json"), Format::Json),
         _ => return None,
     };
     Some(Target {
@@ -133,12 +132,8 @@ pub fn events(provider: &Provider) -> Vec<&'static str> {
     names
 }
 
-/// The matcher of gf's entries: all tools. Gemini reads matchers as
-/// regular expressions, where `*` is not valid; its entries go without
-/// one (all events).
-fn matcher(provider: &Provider) -> Option<&'static str> {
-    (provider.key != "gemini").then_some("*")
-}
+/// The matcher of gf's entries: all tools.
+const MATCHER: &str = "*";
 
 fn is_ours(command: &str) -> bool {
     command.contains(BRIDGE)
@@ -210,10 +205,10 @@ pub fn install(
                     .or_insert_with(|| Value::Array(Vec::new()))
                     .as_array_mut()
                     .ok_or_else(|| invalid(&format!("`hooks.{event}` is not a list")))?;
-                let mut group = json!({"hooks": [{"type": "command", "command": command}]});
-                if let Some(m) = matcher(provider) {
-                    group["matcher"] = json!(m);
-                }
+                let group = json!({
+                    "matcher": MATCHER,
+                    "hooks": [{"type": "command", "command": command}],
+                });
                 groups.push(group);
             }
             write_json(&root)
@@ -236,9 +231,7 @@ pub fn install(
                 let mut list = Array::new();
                 list.push(TValue::InlineTable(hook));
                 let mut group = InlineTable::new();
-                if let Some(m) = matcher(provider) {
-                    group.insert("matcher", m.into());
-                }
+                group.insert("matcher", MATCHER.into());
                 group.insert("hooks", TValue::Array(list));
                 match hooks.get_mut(event) {
                     None => {
@@ -539,7 +532,7 @@ pub fn backup_path(file: &Path) -> PathBuf {
 #[cfg(test)]
 mod tests {
     use super::*;
-    use crate::provider::{CLAUDE, CODEX, GEMINI};
+    use crate::provider::{CLAUDE, CODEX};
 
     const BRIDGE_PATH: &str = "/Users/me/Library/Application Support/gf/bin/gf-agent-hook";
 
@@ -559,10 +552,6 @@ mod tests {
         .expect("codex");
         assert_eq!(moved.file, PathBuf::from("/x/codex/config.toml"));
         assert_eq!(moved.format, Format::Toml);
-        assert_eq!(
-            target(&GEMINI, home, none).expect("gemini").file,
-            home.join(".gemini/settings.json")
-        );
     }
 
     #[test]
@@ -695,12 +684,7 @@ mod tests {
     #[test]
     fn json_without_hooks_loses_the_key_again_and_untouched_files_stay_byte_for_byte() {
         let user = "{\n  \"model\": \"opus\"\n}\n";
-        let installed = install(user, Format::Json, &GEMINI, &bridge()).expect("install");
-        let v: Value = serde_json::from_str(&installed).expect("json");
-        assert!(
-            v["hooks"]["BeforeTool"][0].get("matcher").is_none(),
-            "no regex for gemini"
-        );
+        let installed = install(user, Format::Json, &CLAUDE, &bridge()).expect("install");
         let removed = remove(&installed, Format::Json).expect("remove");
         assert_eq!(removed, user);
         let odd = "{ \"model\":\"opus\" }";

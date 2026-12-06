@@ -247,7 +247,7 @@ pub(crate) fn clip(s: &str, max: usize) -> String {
 #[cfg(test)]
 mod tests {
     use super::*;
-    use crate::provider::{CLAUDE, CODEX, GEMINI};
+    use crate::provider::{CLAUDE, CODEX};
     use serde_json::json;
 
     fn event(provider: &Provider, raw: Value) -> Option<AgentEvent> {
@@ -327,11 +327,6 @@ mod tests {
             json!({"notification_type": "idle_prompt"}),
         );
         assert_eq!(event(&CLAUDE, idle), None);
-        let gemini = with(
-            base("Notification"),
-            json!({"notification_type": "ToolPermission"}),
-        );
-        assert!(event(&GEMINI, gemini).is_some());
     }
 
     #[test]
