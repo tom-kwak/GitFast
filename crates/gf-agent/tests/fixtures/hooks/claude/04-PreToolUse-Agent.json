@@ -1,0 +1,19 @@
+{
+  "session_id": "49b5b78c-9b36-442b-9790-cb822ebed378",
+  "transcript_path": "/Users/me/.claude/projects/-work-repo/49b5b78c-9b36-442b-9790-cb822ebed378.jsonl",
+  "cwd": "/work/repo",
+  "prompt_id": "866a3882-4b2d-4fef-ad7b-2a11d313f58c",
+  "permission_mode": "acceptEdits",
+  "effort": {
+    "level": "medium"
+  },
+  "hook_event_name": "PreToolUse",
+  "tool_name": "Agent",
+  "tool_input": {
+    "description": "Read notes.txt and reply with content",
+    "prompt": "Use the Read tool to read the file at /work/repo/notes.txt. Then reply with exactly its content and nothing else.",
+    "subagent_type": "general-purpose",
+    "run_in_background": false
+  },
+  "tool_use_id": "toolu_018Ksqe9TSLaAQiyqeb88fcx"
+}

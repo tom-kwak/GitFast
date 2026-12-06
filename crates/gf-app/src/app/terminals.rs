@@ -29,6 +29,9 @@ impl App {
             tokens: &self.tokens,
             scrollback: self.settings.terminal.scrollback_lines(),
             option_as_meta: self.settings.terminal.option_as_meta,
+            agent_socket: self
+                .agent_socket_ready
+                .then_some(self.agent_socket.as_path()),
         })
     }
 
@@ -43,9 +46,20 @@ impl App {
             tokens: &self.tokens,
             scrollback: self.settings.terminal.scrollback_lines(),
             option_as_meta: self.settings.terminal.option_as_meta,
+            agent_socket: self
+                .agent_socket_ready
+                .then_some(self.agent_socket.as_path()),
         };
         match m {
-            terminal::Message::New => tab.terminal.spawn(&launch),
+            terminal::Message::Move => {
+                tab.terminal.move_placement();
+                self.terminal_focused = tab.terminal.visible();
+                tab.terminal.focus()
+            }
+            terminal::Message::New => {
+                self.terminal_focused = true;
+                tab.terminal.spawn(&launch)
+            }
             terminal::Message::Select(id) => tab.terminal.select(id),
             terminal::Message::Menu => {
                 // A program that takes the mouse (vim, htop) gets the click.

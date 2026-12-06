@@ -1,0 +1,9 @@
+{
+  "session_id": "session-permission",
+  "transcript_path": "/Users/me/.claude/projects/work-repo/session.jsonl",
+  "cwd": "/work/repo",
+  "prompt_id": "prompt-permission",
+  "hook_event_name": "Notification",
+  "message": "Claude needs your permission",
+  "notification_type": "permission_prompt"
+}

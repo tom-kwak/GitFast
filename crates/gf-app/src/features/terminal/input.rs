@@ -1,5 +1,5 @@
 //! Bridges iced IME events to the PTY and reserves the panel's keys
-//! (F12 / ⌘T on macOS, ⌘⇧T, ⌘⇧↑↓) for gf.
+//! (F12 / ⌘T on macOS, ⇧F12, ⌘⇧T, ⌘⇧↑↓) for gf.
 
 use iced::advanced::widget::{Operation, Tree, operation::Focusable, tree};
 use iced::advanced::{Clipboard, Layout, Shell, Widget, input_method, layout, mouse, renderer};

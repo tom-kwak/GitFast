@@ -1,0 +1,14 @@
+{
+  "session_id": "codex-permission-session",
+  "turn_id": "codex-permission-turn",
+  "transcript_path": "/Users/me/.codex/sessions/session.jsonl",
+  "cwd": "/work/repo",
+  "hook_event_name": "PreToolUse",
+  "model": "gpt-6.2-sol",
+  "permission_mode": "default",
+  "tool_name": "Bash",
+  "tool_input": {
+    "command": "printf gf-permission-probe"
+  },
+  "tool_use_id": "call_fixture"
+}

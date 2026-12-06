@@ -1,0 +1,10 @@
+{
+  "session_id": "01a24394-f09f-77a0-bab3-97fb8190f3a1",
+  "turn_id": "01a24394-f62b-7393-9857-fc78ca96f459",
+  "transcript_path": "/Users/me/.codex/sessions/2026/12/05/rollout-2026-12-05T09-22-44-01a24394-f09f-77a0-bab3-97fb8190f3a1.jsonl",
+  "cwd": "/work/repo",
+  "hook_event_name": "UserPromptSubmit",
+  "model": "gpt-6.2-sol",
+  "permission_mode": "bypassPermissions",
+  "prompt": "Create codex.txt containing 'hello'. Then spawn one subagent that reads codex.txt and reports its content. Then answer 'done'."
+}

@@ -61,6 +61,8 @@ fn toggles_terminal_on(mac: bool, k: &Key, modifiers: Modifiers, physical: key::
 pub enum TerminalKey {
     /// F12 (⌘T on macOS): between gf's prompt and the shell.
     Toggle,
+    /// ⇧F12: move the terminal between the panel and the main area.
+    Move,
     /// ⌘⇧T: another shell in the tab.
     New,
     /// ⌘⇧↑ / ⌘⇧↓: the card above / below.
@@ -79,6 +81,9 @@ fn terminal_key_on(
 ) -> Option<TerminalKey> {
     if toggles_terminal_on(mac, k, modifiers, physical) {
         return Some(TerminalKey::Toggle);
+    }
+    if modifiers == Modifiers::SHIFT && k.as_ref() == Key::Named(key::Named::F12) {
+        return Some(TerminalKey::Move);
     }
     let command = if mac {
         Modifiers::LOGO
@@ -237,6 +242,10 @@ mod tests {
         let key_t = Physical::Code(Code::KeyT);
         for mac in [true, false] {
             assert!(toggles_terminal_on(mac, &f12, Modifiers::empty(), any));
+            assert_eq!(
+                terminal_key_on(mac, &f12, Modifiers::SHIFT, any),
+                Some(TerminalKey::Move)
+            );
             assert!(!toggles_terminal_on(mac, &f12, Modifiers::SHIFT, any));
             assert!(!toggles_terminal_on(mac, &t, Modifiers::CTRL, key_t));
             assert!(!toggles_terminal_on(mac, &t, Modifiers::empty(), key_t));

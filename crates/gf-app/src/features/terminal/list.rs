@@ -6,6 +6,8 @@ use iced::widget::text::Wrapping;
 use iced::widget::{button, column, container, row, scrollable, space};
 use iced::{Alignment, Color, Element, Length, Padding};
 
+use gf_agent::Activity;
+
 use super::{Job, Message, Session};
 use crate::theme::{Tokens, style};
 use crate::widgets::{self, format};
@@ -38,6 +40,29 @@ pub fn mark(t: &Tokens, job: &Job) -> (&'static str, Color) {
     }
 }
 
+/// The glyph before an AI agent's name: `●` while it works, `?` while it
+/// waits for the user to allow a tool, `❯` at its own prompt (`✓` while a
+/// turn that ended out of sight is not looked at, see [`session_mark`]).
+pub fn agent_mark(t: &Tokens, activity: &Activity) -> (&'static str, Color) {
+    match activity {
+        Activity::Working => ("●", t.accent()),
+        Activity::Asking(_) => ("?", t.warning()),
+        Activity::Waiting => ("❯", t.accent()),
+        Activity::Ended => ("●", t.dim),
+    }
+}
+
+/// A shell's line mark: its agent's when one runs there.
+pub fn session_mark(t: &Tokens, s: &Session) -> (&'static str, Color) {
+    if s.done() {
+        return ("✓", t.success());
+    }
+    match s.agent() {
+        Some(agent) => agent_mark(t, &agent.activity),
+        None => mark(t, &s.job()),
+    }
+}
+
 pub(super) fn view<'a>(
     t: &'a Tokens,
     sessions: &'a [Session],
@@ -46,8 +71,7 @@ pub(super) fn view<'a>(
     // Mark, space, name, the unseen dot and the close button.
     let name_cols = COLUMNS - 6;
     let rows = sessions.iter().map(|s| {
-        let job = s.job();
-        let (glyph, color) = mark(t, &job);
+        let (glyph, color) = session_mark(t, s);
         // `≠` after the name: away from the tab's repository.
         let away = s.label().is_some_and(|l| l.away);
         let name_cols = if away { name_cols - 2 } else { name_cols };
@@ -98,8 +122,13 @@ pub(super) fn view<'a>(
 pub const REDRAW_HINT: &str = "redraw: the program repaints its screen at this size";
 
 /// The panel header's buttons, small icons as in VS Code's terminal title
-/// bar: redrawing the shown shell, another shell, and closing the shown one.
-pub(super) fn actions<'a>(t: &'a Tokens, shown: Option<u64>) -> Element<'a, Message> {
+/// bar: redraw, new shell, move between the panel and tab, and close.
+pub(super) fn actions(t: &Tokens, shown: Option<u64>, in_tab: bool) -> Element<'_, Message> {
+    let (move_icon, move_hint) = if in_tab {
+        ("❐", "restore terminal panel ⇧F12")
+    } else {
+        ("⛶", "maximize terminal ⇧F12")
+    };
     row![
         widgets::icon_button_maybe(t, "↻", t.fg, REDRAW_HINT, shown.map(Message::Redraw)),
         widgets::icon_button(
@@ -109,6 +138,7 @@ pub(super) fn actions<'a>(t: &'a Tokens, shown: Option<u64>) -> Element<'a, Mess
             format!("new terminal {NEW_KEY}"),
             Message::New,
         ),
+        widgets::icon_button(t, move_icon, t.fg, move_hint, Message::Move),
         widgets::icon_button_maybe(
             t,
             "×",

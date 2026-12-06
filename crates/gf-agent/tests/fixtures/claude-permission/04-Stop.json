@@ -1,0 +1,15 @@
+{
+  "session_id": "session-permission",
+  "transcript_path": "/Users/me/.claude/projects/work-repo/session.jsonl",
+  "cwd": "/work/repo",
+  "prompt_id": "prompt-permission",
+  "permission_mode": "default",
+  "effort": {
+    "level": "medium"
+  },
+  "hook_event_name": "Stop",
+  "stop_hook_active": false,
+  "last_assistant_message": "Done.",
+  "background_tasks": [],
+  "session_crons": []
+}

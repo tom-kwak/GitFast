@@ -17,8 +17,10 @@
 //! outputs, `dialogs` owns confirmation/input dialogs.
 
 mod advanced;
+mod agents;
 mod branch_delete;
 mod checkout;
+mod claude_permission;
 mod clone;
 mod dialogs;
 mod drag;
@@ -173,6 +175,13 @@ pub enum Message {
     Prompt(prompt::Message),
     Log(command_log::Message),
     Terminal(iced_term::Event),
+    /// An AI agent's hook event, from a shell's agent.
+    Agent(gf_agent::transport::Envelope),
+    /// gf started (`true`) or stopped listening for agents' events.
+    AgentSocket(bool),
+    /// Ends the turns of agents that went quiet ([`terminal::AGENT_QUIET`]).
+    AgentQuiet,
+    ClaudePermissionRejected(u64, u64),
     /// Clicks on the terminal cards.
     Terminals(terminal::Message),
     PaintTerminal,
@@ -208,6 +217,7 @@ pub enum Message {
     CommitDiff(diff_view::Message),
     /// Switch the code view between local and commit changes.
     CodeView(diff_view::Role),
+    ShowTerminalTab,
     Commit(commit_box::Message),
     Dialog(dialog::Message),
     CodeDialog(code_view::Message),
@@ -227,6 +237,10 @@ pub enum Message {
     LoggedOut(gf_hosting::Account, Result<(), String>),
     /// Something the settings screen reads in the background.
     SettingsProbed(settings::Probed),
+    /// TOOLS → AGENTS read again (off the UI thread).
+    AgentHooks(Vec<settings_view::AgentRow>),
+    /// gf's hook was put into (`true`) or taken out of an agent's settings.
+    AgentHookApplied(&'static str, bool, Result<(), String>),
     /// Show the open-repository window (⌘O, `+ open`).
     OpenPicker,
     /// Missing recent folders found by the latest welcome screen check.
@@ -472,6 +486,7 @@ pub struct App {
     drop_hover: bool,
     missing_recent_folders: HashSet<PathBuf>,
     recent_folder_check: u64,
+    welcome_recent_scroll: crate::widgets::virtual_list::ScrollPos,
     /// `git --version` failed at startup: the welcome screen says how to get git.
     git_missing: bool,
     /// The system is in dark mode (what the `system` theme follows);
@@ -504,10 +519,22 @@ pub struct App {
     menu_by_key: bool,
     /// Editors found installed; `None` until the first look ends.
     editors: Option<Vec<crate::platform::editors::Found>>,
+    /// Where agents' hook events reach this gf (docs/AI_INTEGRATION.md).
+    agent_socket: PathBuf,
+    /// gf listens at [`Self::agent_socket`]: only then do new shells name
+    /// it to their agents.
+    agent_socket_ready: bool,
+    /// Whose agent settings TOOLS → AGENTS reads and changes (tests use a
+    /// folder of their own).
+    agent_home: agents::Home,
 }
 
 impl App {
     pub fn boot(paths: AppPaths, settings: Settings) -> (Self, Task<Message>) {
+        let agent_socket = gf_agent::transport::endpoint(
+            &crate::platform::agent_socket_dir(paths.data_dir()),
+            std::process::id(),
+        );
         let bus = EventBus::default();
         let mut runner = GitRunner::new()
             .with_event_bus(bus.clone())
@@ -562,6 +589,7 @@ impl App {
             drop_hover: false,
             missing_recent_folders: HashSet::new(),
             recent_folder_check: 0,
+            welcome_recent_scroll: crate::widgets::virtual_list::ScrollPos::default(),
             git_missing: false,
             system_dark: true,
             theme_hover: None,
@@ -577,6 +605,9 @@ impl App {
             terminal_focused: false,
             menu_by_key: false,
             editors: None,
+            agent_socket,
+            agent_socket_ready: false,
+            agent_home: agents::Home::user(),
         };
         let git_check = Task::perform(
             async {
@@ -596,9 +627,17 @@ impl App {
         let system_theme = iced::system::theme().map(Message::SystemTheme);
         let editors = Self::detect_editors();
         let recent_folders = app.check_recent_folders();
+        let agent_bridge = app.refresh_agent_bridge();
         (
             app,
-            Task::batch([restore, git_check, system_theme, editors, recent_folders]),
+            Task::batch([
+                restore,
+                git_check,
+                system_theme,
+                editors,
+                recent_folders,
+                agent_bridge,
+            ]),
         )
     }
 
@@ -690,6 +729,7 @@ impl App {
     pub fn update(&mut self, message: Message) -> Task<Message> {
         let task = self.handle(message);
         // Any message may have brought a tab to the front or queued a read.
+        self.settle_agents();
         let task = Task::batch([task, self.sync_history_search(), self.load_due()]);
         self.busy_since = if self.busy() {
             self.busy_since.or_else(|| Some(Instant::now()))
@@ -717,14 +757,18 @@ impl App {
             Message::Welcome(m) => match m {
                 welcome::Message::OpenRecent(p) => self.update(Message::Open(p)),
                 welcome::Message::ForgetRecent(p) => self.forget_recent(&p),
-                welcome::Message::Open => self.update(Message::OpenPicker),
-                welcome::Message::Clone => self.clone_dialog(String::new()),
-                welcome::Message::GetGit => {
-                    if let Err(e) = crate::platform::open_url(crate::platform::GIT_DOWNLOAD_URL) {
-                        self.flash(NoteKind::Error, format!("could not open the browser: {e}"));
-                    }
+                welcome::Message::ScrollRecent(pos) => {
+                    self.welcome_recent_scroll = pos;
                     Task::none()
                 }
+                welcome::Message::Open => self.update(Message::OpenPicker),
+                welcome::Message::Clone => self.clone_dialog(String::new()),
+                welcome::Message::OpenGitHub => self.open_url(welcome::GITHUB_URL),
+                welcome::Message::EmailSupport => self.open_url(&format!(
+                    "mailto:{}?subject=Git%20Fast",
+                    welcome::SUPPORT_EMAIL
+                )),
+                welcome::Message::GetGit => self.open_url(crate::platform::GIT_DOWNLOAD_URL),
             },
             Message::Modifiers(m) => {
                 self.modifiers = m;
@@ -739,6 +783,13 @@ impl App {
             Message::LoggedIn(done) => self.logged_in(*done),
             Message::LoggedOut(account, result) => self.logged_out(account, result),
             Message::SettingsProbed(probed) => self.settings_probed(probed),
+            Message::AgentHooks(rows) => {
+                self.settings_page.agents = rows;
+                Task::none()
+            }
+            Message::AgentHookApplied(key, install, result) => {
+                self.agent_hook_applied(key, install, result)
+            }
             Message::CodeDialog(m) => self.on_code_view(m),
             Message::EditorsFound(found) => self.editors_found(found),
             Message::EditorOpened(label, result) => self.editor_opened(label, result),
@@ -778,6 +829,18 @@ impl App {
                 Task::none()
             }
             Message::Terminals(m) => self.on_terminal_card(m),
+            Message::Agent(envelope) => self.on_agent_event(&envelope),
+            Message::AgentSocket(ready) => {
+                self.agent_socket_ready = ready;
+                Task::none()
+            }
+            Message::AgentQuiet => {
+                self.end_quiet_agent_turns();
+                Task::none()
+            }
+            Message::ClaudePermissionRejected(shell, watch) => {
+                self.on_claude_permission_rejected(shell, watch)
+            }
             Message::TerminalJobs => {
                 let now = std::time::Instant::now();
                 for tab in &mut self.tabs {
@@ -886,6 +949,9 @@ impl App {
                         | worktrees::Message::RightClick(_)
                 ) {
                     self.focus_pane(Pane::Sidebar);
+                }
+                if let worktrees::Message::Click(path) | worktrees::Message::Select(path) = &m {
+                    self.tree_seen(path);
                 }
                 let Some(tab) = self.active_tab_mut() else {
                     return Task::none();
@@ -1019,10 +1085,18 @@ impl App {
             Message::CommitDiff(m) => self.on_diff_message(diff_view::Role::Commit, m),
             Message::CodeView(role) => {
                 if let Some(tab) = self.active_tab_mut() {
-                    tab.code_view = role;
+                    let leaving_terminal = tab.terminal.tab_selected();
+                    tab.show_code_view(role);
+                    if leaving_terminal {
+                        self.focus_pane(match role {
+                            diff_view::Role::Commit => Pane::History,
+                            diff_view::Role::Local => Pane::Changes,
+                        });
+                    }
                 }
                 Task::none()
             }
+            Message::ShowTerminalTab => self.open_terminal(),
             Message::Commit(m) => {
                 let Some(tab) = self.active_tab_mut() else {
                     return Task::none();
@@ -1080,6 +1154,7 @@ impl App {
                 Task::none()
             }
             Message::Core(CoreEvent::WorkTreeChanged { repo, paths }) => {
+                self.observe_agent_watch_paths(repo, &paths);
                 let parts = self.worktree_parts(repo, &paths);
                 self.request_touched(repo, parts, crate::repo_tab::Touched::paths(&paths))
             }
@@ -1417,7 +1492,7 @@ impl App {
             }
             Message::ShowChanges => {
                 if let Some(tab) = self.active_tab_mut() {
-                    tab.code_view = diff_view::Role::Local;
+                    tab.show_code_view(diff_view::Role::Local);
                 }
                 self.focus_pane(Pane::Changes);
                 Task::none()
@@ -1425,7 +1500,7 @@ impl App {
             Message::FlashPressed => {
                 self.flash = None;
                 let log_shown = self.settings.appearance.show_command_log
-                    && !self.active_tab().is_some_and(|tab| tab.terminal.visible);
+                    && !self.active_tab().is_some_and(|tab| tab.terminal.visible());
                 if log_shown {
                     Task::none()
                 } else {
@@ -1510,7 +1585,7 @@ impl App {
         self.menu = None;
         // Esc on the shell's menu goes back to typing in the shell.
         if std::mem::take(&mut self.menu_from_terminal)
-            && let Some(tab) = self.active_tab().filter(|tab| tab.terminal.visible)
+            && let Some(tab) = self.active_tab().filter(|tab| tab.terminal.visible())
         {
             return tab.terminal.focus();
         }
@@ -1633,33 +1708,44 @@ impl App {
             }
             // ⌘E opens/closes the working tree (swaps the main area mode).
             Shortcut::ToggleLocal => {
-                if let Some(tab) = self.active_tab_mut() {
-                    tab.code_view = match tab.code_view {
-                        diff_view::Role::Commit => diff_view::Role::Local,
-                        diff_view::Role::Local => diff_view::Role::Commit,
-                    };
-                }
-                Task::none()
+                let Some(tab) = self.active_tab() else {
+                    return Task::none();
+                };
+                let role = match tab.code_view {
+                    diff_view::Role::Commit => diff_view::Role::Local,
+                    diff_view::Role::Local => diff_view::Role::Commit,
+                };
+                self.update(Message::CodeView(role))
             }
-            Shortcut::ToggleTerminal | Shortcut::NewTerminal | Shortcut::CycleTerminal { .. }
+            Shortcut::ToggleTerminal
+            | Shortcut::MoveTerminal
+            | Shortcut::NewTerminal
+            | Shortcut::CycleTerminal { .. }
                 if !self.terminal_accepts_input() =>
             {
                 Task::none()
             }
+            Shortcut::MoveTerminal => {
+                if self.active_tab().is_some_and(|tab| tab.terminal.visible()) {
+                    self.update(Message::Terminals(terminal::Message::Move))
+                } else {
+                    Task::none()
+                }
+            }
             Shortcut::NewTerminal => self.update(Message::Terminals(terminal::Message::New)),
             Shortcut::CycleTerminal { back } => match self.active_tab_mut() {
-                Some(tab) if tab.terminal.visible => tab.terminal.cycle(back),
+                Some(tab) if tab.terminal.visible() => tab.terminal.cycle(back),
                 _ => Task::none(),
             },
             Shortcut::ToggleTerminal => {
-                if self.active_tab().is_some_and(|tab| tab.terminal.visible) {
+                if self.active_tab().is_some_and(|tab| tab.terminal.visible()) {
                     self.hide_terminal()
                 } else {
                     self.open_terminal()
                 }
             }
             Shortcut::ToggleLog => {
-                if self.active_tab().is_some_and(|tab| tab.terminal.visible) {
+                if self.active_tab().is_some_and(|tab| tab.terminal.visible()) {
                     let hide = self.hide_terminal();
                     self.settings.appearance.show_command_log = true;
                     self.save_settings();
@@ -1743,6 +1829,7 @@ impl App {
                     .filter_map(|e| async move { e.ok() })
                     .map(Message::Core)
             }),
+            Subscription::run_with(agents::Socket(self.agent_socket.clone()), agents::events),
             event::listen_with(events::global_event),
             iced::system::theme_changes().map(Message::SystemTheme),
         ];
@@ -1782,6 +1869,9 @@ impl App {
                 .flat_map(|tab| tab.terminal.subscriptions())
                 .map(|s| s.map(Message::Terminal)),
         );
+        if self.tabs.iter().any(|tab| tab.terminal.agents_working()) {
+            subs.push(iced::time::every(Duration::from_secs(2)).map(|_| Message::AgentQuiet));
+        }
         let now = Instant::now();
         if self.tabs.iter().any(|tab| tab.terminal.settling(now)) {
             subs.push(iced::time::every(Duration::from_millis(400)).map(|_| Message::TerminalJobs));

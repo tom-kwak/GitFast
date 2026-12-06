@@ -19,6 +19,7 @@ gf-hosting.workspace = true
 gf-hosting-github.workspace = true
 gf-hosting-gitlab.workspace = true
 gf-watch.workspace = true
+gf-agent.workspace = true
 anyhow.workspace = true
 tracing.workspace = true
 tracing-subscriber.workspace = true
@@ -36,6 +37,7 @@ tokio = { workspace = true, features = ["sync", "macros"] }
 tokio-stream = { workspace = true, features = ["sync"] }
 unicode-segmentation = "1"
 regex = "1"
+tempfile.workspace = true
 # Only for the memory benchmark (`mem-bench` feature, tools/mem-bench/).
 cap = { version = "0.1", features = ["stats"], optional = true }
 memory-stats = { version = "1", optional = true }
@@ -59,7 +61,6 @@ embed-resource = "3"
 pollster = "1"
 iced_test = "0.14"
 gf-test-support.workspace = true
-tempfile.workspace = true
 
 [lints]
 workspace = true

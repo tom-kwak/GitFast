@@ -1,0 +1,14 @@
+{
+  "session_id": "01a24394-f09f-77a0-bab3-97fb8190f3a1",
+  "turn_id": "01a24394-f62b-7393-9857-fc78ca96f459",
+  "transcript_path": "/Users/me/.codex/sessions/2026/12/05/rollout-2026-12-05T09-22-44-01a24394-f09f-77a0-bab3-97fb8190f3a1.jsonl",
+  "cwd": "/work/repo",
+  "hook_event_name": "PreToolUse",
+  "model": "gpt-6.2-sol",
+  "permission_mode": "bypassPermissions",
+  "tool_name": "collaborationwait_agent",
+  "tool_input": {
+    "timeout_ms": 30000
+  },
+  "tool_use_id": "call_6bd3f8be775545d1a3dcd2ab905f3225"
+}

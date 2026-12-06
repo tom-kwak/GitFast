@@ -1,0 +1,14 @@
+{
+  "session_id": "01a24394-f09f-77a0-bab3-97fb8190f3a1",
+  "turn_id": "01a24395-2712-7983-ba9b-f144c347619b",
+  "transcript_path": "/Users/me/.codex/sessions/2026/12/05/rollout-2026-12-05T09-22-44-01a24394-f09f-77a0-bab3-97fb8190f3a1.jsonl",
+  "agent_transcript_path": "/Users/me/.codex/sessions/2026/12/05/rollout-2026-12-05T09-22-58-01a24395-26d6-7fa2-b4ea-73431c3eca9b.jsonl",
+  "cwd": "/work/repo",
+  "hook_event_name": "SubagentStop",
+  "model": "gpt-6.2-sol",
+  "permission_mode": "bypassPermissions",
+  "stop_hook_active": false,
+  "agent_id": "01a24395-26d6-7fa2-b4ea-73431c3eca9b",
+  "agent_type": "default",
+  "last_assistant_message": "`codex.txt` contains `hello`."
+}
