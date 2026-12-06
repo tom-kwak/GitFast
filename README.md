@@ -11,6 +11,12 @@
 </p>
 
 <p align="center">
+  <a href="https://tom-kwak.github.io/GitFast/"><b>Website</b></a> ·
+  <a href="https://tom-kwak.github.io/GitFast/docs.html">Docs</a> ·
+  <a href="https://tom-kwak.github.io/GitFast/download.html">Download</a>
+</p>
+
+<p align="center">
   <a href="https://github.com/tom-kwak/GitFast/releases/latest"><img alt="Latest release" src="https://img.shields.io/github/v/release/tom-kwak/GitFast?label=release"></a>
   <img alt="macOS 11+" src="https://img.shields.io/badge/macOS-11%2B-black">
   <img alt="Windows 10+" src="https://img.shields.io/badge/Windows-10%2B%20x64-blue">
