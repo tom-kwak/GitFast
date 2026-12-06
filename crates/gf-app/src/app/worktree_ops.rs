@@ -83,6 +83,8 @@ impl App {
                 Purpose::PruneWorktrees,
             )),
             Output::Cleanup { base, trees } => {
+                let paths: Vec<PathBuf> = trees.iter().map(|(p, _)| p.clone()).collect();
+                let shells = self.shells_line(&paths);
                 let review = trees
                     .iter()
                     .map(|(p, b)| b.clone().unwrap_or_else(|| worktree_label(p)))
@@ -96,7 +98,10 @@ impl App {
                                 format::count(trees.len() as u64, "worktree")
                             ),
                             "Only ones with no uncommitted changes.".into(),
-                        ],
+                        ]
+                        .into_iter()
+                        .chain(shells)
+                        .collect(),
                         "Remove",
                         Purpose::CleanupWorktrees { base, trees },
                     )
@@ -342,6 +347,31 @@ impl App {
     /// Asks before removing a working tree, saying only what applies to it:
     /// uncommitted changes (and the force needed to drop them), commits on
     /// no branch.
+    /// `paths` and their resolved forms: tabs and shells keep resolved paths.
+    pub(super) fn folders_of(&self, paths: &[PathBuf]) -> Vec<PathBuf> {
+        paths
+            .iter()
+            .flat_map(|p| std::iter::once(p.clone()).chain(crate::platform::canonicalize(p)))
+            .collect()
+    }
+
+    /// The line a removal's dialog adds when shells run in the trees.
+    fn shells_line(&self, paths: &[PathBuf]) -> Option<String> {
+        let folders = self.folders_of(paths);
+        let n: usize = self
+            .tabs
+            .iter()
+            .map(|t| t.terminal.count_in(&folders))
+            .sum();
+        (n > 0).then(|| {
+            format!(
+                "{} running in {} will be closed.",
+                format::count(n as u64, "terminal"),
+                if paths.len() == 1 { "it" } else { "them" }
+            )
+        })
+    }
+
     fn remove_worktree_dialog(&mut self, removal: worktrees::Removal) -> Task<Message> {
         let worktrees::Removal {
             path,
@@ -362,6 +392,9 @@ impl App {
                 "{} there are lost too.",
                 format::count(n as u64, "uncommitted change")
             ));
+        }
+        if let Some(line) = self.shells_line(std::slice::from_ref(&path)) {
+            lines.push(line);
         }
         let confirm = Confirm::delete(
             "Remove worktree",

@@ -642,6 +642,12 @@ impl App {
             {
                 tab.worktrees.start_removing(paths);
             }
+            // Whatever runs in the folders would hold them (and die with
+            // them): the shells are closed first.
+            let folders = self.folders_of(paths);
+            for tab in &mut self.tabs {
+                tab.terminal.close_in(&folders);
+            }
         }
         Self::recorded_task(repo, label, kind, record, f)
     }
