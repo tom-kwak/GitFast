@@ -208,21 +208,7 @@ impl App {
         if i < self.tabs.len() && i != self.active {
             self.tabs[self.active].history.close_file_search();
             self.dismiss_repo_overlays();
-            // The shell follows the user: leaving it open in one tab, in the
-            // bottom panel or maximized, must not drop them on the command
-            // log in the next.
-            let from = &self.tabs[self.active].terminal;
-            let to = &self.tabs[i].terminal;
-            let carry_panel = from.in_panel() && !to.visible() && !to.has_tab();
-            let carry_tab = from.tab_selected() && !to.visible();
             self.active = i;
-            let opened = (carry_panel || carry_tab).then(|| {
-                let task = self.open_terminal();
-                if carry_tab {
-                    self.tabs[i].terminal.maximize();
-                }
-                task
-            });
             if self.tabs[i].terminal.tab_selected() {
                 self.terminal_focused = true;
                 self.typing = false;
@@ -245,7 +231,6 @@ impl App {
                 poll,
                 scroll,
                 self.tabs[i].terminal.focus(),
-                opened.unwrap_or_else(Task::none),
             ]);
         }
         self.reveal_active_tab()

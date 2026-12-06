@@ -407,13 +407,6 @@ impl State {
         };
     }
 
-    /// Moves a shown panel into the main area, as the header's ⛶ does.
-    pub fn maximize(&mut self) {
-        if self.in_panel() {
-            self.placement = Placement::ActiveTab;
-        }
-    }
-
     pub fn hide(&mut self) {
         self.placement = if self.has_tab() {
             Placement::BackgroundTab
