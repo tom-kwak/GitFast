@@ -67,6 +67,10 @@ const SETTLE: Duration = Duration::from_secs(2);
 /// (a spinner, a timer) at least every second.
 pub const AGENT_QUIET: Duration = Duration::from_secs(10);
 
+/// The same while a subagent runs: the main screen may stand still while it
+/// waits for one, and a subagent sends no hook during a long tool.
+pub const AGENT_QUIET_SUBAGENTS: Duration = Duration::from_secs(90);
+
 /// One shell and its line in the list.
 pub struct Session {
     /// Its terminal's id.
@@ -553,6 +557,31 @@ impl State {
         !self.sessions.is_empty()
     }
 
+    /// The shells that started in or moved into one of `folders` (or below).
+    fn ids_in(&self, folders: &[PathBuf]) -> Vec<u64> {
+        let inside = |p: &Path| folders.iter().any(|f| p.starts_with(f));
+        self.sessions
+            .iter()
+            .filter(|s| inside(&s.root) || s.cwd.as_deref().is_some_and(inside))
+            .map(|s| s.id)
+            .collect()
+    }
+
+    /// How many shells [`Self::close_in`] would close.
+    pub fn count_in(&self, folders: &[PathBuf]) -> usize {
+        self.ids_in(folders).len()
+    }
+
+    /// Closes the shells in `folders` (a worktree about to be deleted),
+    /// hanging up whatever runs in them. Returns how many.
+    pub fn close_in(&mut self, folders: &[PathBuf]) -> usize {
+        let ids = self.ids_in(folders);
+        for id in &ids {
+            self.close(*id);
+        }
+        ids.len()
+    }
+
     /// Whether the list of shells is shown: with more than one (VS Code's
     /// `hideCondition: singleTerminal`).
     pub fn list_shown(&self) -> bool {
@@ -633,6 +662,10 @@ impl State {
         {
             s.permission = None;
         }
+        let was_waiting = s
+            .agent
+            .as_ref()
+            .is_some_and(|a| a.activity == gf_agent::Activity::Waiting);
         let changed = match &mut s.agent {
             Some(agent) if agent.id == event.session && agent.provider == provider => {
                 agent.apply(event, now)
@@ -653,7 +686,9 @@ impl State {
             .as_ref()
             .is_some_and(|a| a.activity == gf_agent::Activity::Waiting);
         let ended_turn = matches!(event.kind, gf_agent::EventKind::TurnEnded { .. });
-        let done = waiting && (s.done || (ended_turn && !shown));
+        // The turn's last subagent can be what ends it.
+        let ended = ended_turn || !was_waiting;
+        let done = waiting && (s.done || (ended && !shown));
         let changed = changed || done != s.done;
         s.done = done;
         changed
@@ -756,10 +791,16 @@ impl State {
     pub fn end_quiet_turns(&mut self, now: Instant) -> bool {
         let mut changed = false;
         for s in &mut self.sessions {
-            if now.duration_since(s.last_sign) >= AGENT_QUIET
-                && let Some(agent) = &mut s.agent
-            {
-                changed |= agent.interrupted(now);
+            let quiet = now.duration_since(s.last_sign);
+            if let Some(agent) = &mut s.agent {
+                let limit = if agent.running_subagents() > 0 {
+                    AGENT_QUIET_SUBAGENTS
+                } else {
+                    AGENT_QUIET
+                };
+                if quiet >= limit {
+                    changed |= agent.interrupted(now);
+                }
             }
         }
         changed

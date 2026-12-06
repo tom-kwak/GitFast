@@ -133,6 +133,10 @@ impl Session {
                 s.running = false;
                 s.tool = None;
                 s.message = message.clone();
+                // The last subagent of an ended turn was what kept it working.
+                if !self.in_turn && self.running_subagents() == 0 {
+                    self.set(Activity::Waiting);
+                }
                 true
             }
             (EventKind::SubagentStarted | EventKind::SubagentStopped { .. }, None) => false,
@@ -140,7 +144,8 @@ impl Session {
                 self.tool = None;
                 self.message = message.clone();
                 self.in_turn = false;
-                self.set(Activity::Waiting)
+                // Subagents running in the background keep it working.
+                self.set(self.after_turn())
             }
             (EventKind::SessionEnded, _) => {
                 self.tool = None;
@@ -176,6 +181,10 @@ impl Session {
         }
         self.tool = None;
         self.in_turn = false;
+        for s in &mut self.subagents {
+            s.running = false;
+            s.tool = None;
+        }
         self.since = now;
         self.set(Activity::Waiting)
     }
@@ -187,10 +196,29 @@ impl Session {
     /// One line: what it does now.
     pub fn status(&self) -> String {
         match &self.activity {
-            Activity::Working => self.tool.clone().unwrap_or_else(|| "working".to_owned()),
+            Activity::Working => self
+                .tool
+                .clone()
+                .or_else(|| {
+                    self.subagents
+                        .iter()
+                        .filter(|s| s.running)
+                        .find_map(|s| s.tool.clone())
+                })
+                .unwrap_or_else(|| "working".to_owned()),
             Activity::Asking(what) => format!("asks to run {what}"),
             Activity::Waiting => "waiting for a prompt".to_owned(),
             Activity::Ended => "ended".to_owned(),
+        }
+    }
+
+    /// What the agent does when its turn has ended: it works on while a
+    /// subagent runs.
+    fn after_turn(&self) -> Activity {
+        if self.running_subagents() > 0 {
+            Activity::Working
+        } else {
+            Activity::Waiting
         }
     }
 
@@ -217,7 +245,7 @@ impl Session {
             let back = if self.in_turn {
                 Activity::Working
             } else {
-                Activity::Waiting
+                self.after_turn()
             };
             self.set(back);
         }
@@ -324,26 +352,41 @@ mod tests {
         );
         s.apply(&ev(EventKind::SubagentStarted, Some("bg")), now);
         s.apply(&ev(EventKind::TurnEnded { message: None }, None), now);
-        assert_eq!(s.activity, Activity::Waiting);
         s.apply(&ev(EventKind::PromptSubmitted, None), now);
         let ids: Vec<_> = s.subagents.iter().map(|x| x.id.as_str()).collect();
         assert_eq!(ids, ["bg"]);
     }
 
     #[test]
-    fn a_subagent_working_after_the_turn_leaves_the_agent_waiting() {
+    fn a_subagent_working_after_the_turn_keeps_the_agent_working() {
         let now = Instant::now();
         let mut s = Session::new(&CLAUDE, &ev(EventKind::PromptSubmitted, None), now);
         s.apply(&ev(EventKind::SubagentStarted, Some("bg")), now);
         s.apply(&ev(EventKind::TurnEnded { message: None }, None), now);
+        assert_eq!(s.activity, Activity::Working);
         s.apply(&ev(EventKind::ToolStarted(tool("Read x")), Some("bg")), now);
-        assert_eq!(s.activity, Activity::Waiting);
-        assert_eq!(s.subagents[0].tool.as_deref(), Some("Read x"));
+        assert_eq!(s.activity, Activity::Working);
+        assert_eq!(s.status(), "Read x");
         s.apply(&ev(EventKind::PermissionAsked(None), Some("bg")), now);
         s.apply(
             &ev(EventKind::ToolFinished(tool("Read x")), Some("bg")),
             now,
         );
+        assert_eq!(s.activity, Activity::Working);
+        s.apply(
+            &ev(EventKind::SubagentStopped { message: None }, Some("bg")),
+            now,
+        );
+        assert_eq!(s.activity, Activity::Waiting);
+    }
+
+    #[test]
+    fn an_interrupt_stops_the_subagents_too() {
+        let now = Instant::now();
+        let mut s = Session::new(&CLAUDE, &ev(EventKind::PromptSubmitted, None), now);
+        s.apply(&ev(EventKind::SubagentStarted, Some("a1")), now);
+        assert!(s.interrupted(now));
+        assert_eq!(s.running_subagents(), 0);
         assert_eq!(s.activity, Activity::Waiting);
     }
 
