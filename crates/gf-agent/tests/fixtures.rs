@@ -123,10 +123,3 @@ fn a_codex_session_with_a_subagent() {
     assert_eq!(session.subagents.len(), 1);
     assert_eq!(session.subagents[0].kind.as_deref(), Some("default"));
 }
-
-#[test]
-fn a_gemini_session_starts_and_ends() {
-    let (kinds, session) = replay(&provider::GEMINI);
-    assert_eq!(kinds, [EventKind::SessionStarted, EventKind::SessionEnded]);
-    assert_eq!(session.activity, Activity::Ended);
-}

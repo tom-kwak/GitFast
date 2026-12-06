@@ -9583,7 +9583,7 @@ async fn settings_connect_an_agent_and_disconnect_it() {
         )))
         .await;
     // (At the bottom of TOOLS, below the test window's fold.)
-    assert_eq!(ui.app.settings_page.agents.len(), 3);
+    assert_eq!(ui.app.settings_page.agents.len(), 2);
     assert_eq!(claude(&ui), Some(Probe::Known(HookState::Absent)));
 
     // Asked first; then the bridge is copied to gf's data folder and named

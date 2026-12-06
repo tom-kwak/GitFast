@@ -96,33 +96,7 @@ pub const CODEX: Provider = Provider {
     },
 };
 
-/// Event names from the Gemini CLI hook reference; only the session events
-/// were seen live (P0).
-pub const GEMINI: Provider = Provider {
-    key: "gemini",
-    name: "Gemini CLI",
-    programs: &["gemini"],
-    events: Events {
-        session_start: &["SessionStart"],
-        prompt: &["BeforeAgent"],
-        tool_start: &["BeforeTool"],
-        tool_end: &["AfterTool"],
-        tool_failure: &[],
-        permission: &[],
-        notification: &["Notification"],
-        subagent_start: &[],
-        subagent_stop: &[],
-        turn_end: &["AfterAgent"],
-        session_end: &["SessionEnd"],
-    },
-    tools: Tools {
-        writes: &["write_file", "replace"],
-        patches: &[],
-        spawns: &[],
-    },
-};
-
-pub const ALL: [&Provider; 3] = [&CLAUDE, &CODEX, &GEMINI];
+pub const ALL: [&Provider; 2] = [&CLAUDE, &CODEX];
 
 /// The provider with this key.
 pub fn find(key: &str) -> Option<&'static Provider> {
