@@ -11,14 +11,15 @@ use super::{App, Message, OpKind, RepoId, Shortcut};
 use crate::features::command_log::NoteKind;
 use crate::features::dialog::{Dialog, Suggestion};
 use crate::features::diff_view::DiffSource;
-use crate::features::{sidebar, worktrees};
+use crate::features::worktrees;
 use crate::widgets::format::{self, tilde};
 
 impl App {
     pub(super) fn on_worktrees(&mut self, out: worktrees::Output) -> Task<Message> {
         use worktrees::Output;
         match out {
-            Output::ShowRevision(rev) => self.on_sidebar(sidebar::Output::ShowRevision(Some(rev))),
+            // Picking a card on the way to opening it keeps a maximized shell.
+            Output::ShowRevision(rev) => self.show_revision(Some(rev), true),
             Output::OpenRepo(path) => self.update(Message::Open(path)),
             Output::Compare { from, to, count } => self.show_diff(DiffSource::Range {
                 from: from.to_string(),
@@ -189,9 +190,7 @@ impl App {
             Output::New => self.new_worktree_dialog(None),
             Output::Collapse => self.on_shortcut(Shortcut::ToggleRefs),
             Output::Menu { show, menu } => {
-                let task = show.map_or_else(Task::none, |rev| {
-                    self.on_sidebar(sidebar::Output::ShowRevision(Some(rev)))
-                });
+                let task = show.map_or_else(Task::none, |rev| self.show_revision(Some(rev), true));
                 Task::batch([task, self.open_menu(menu.map(Message::Worktrees))])
             }
         }
