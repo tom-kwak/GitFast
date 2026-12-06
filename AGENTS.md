@@ -37,7 +37,7 @@ gf(Git Fast)는 Rust + iced 0.14로 만든 Git GUI 클라이언트입니다. mac
 
 - **브랜치**: `develop`에서 `feature/<이름>`을 따서 작업하고 `develop`에 merge합니다. `main`은 릴리스용입니다. `release-<version>` 태그가 릴리스를 만듭니다.
 - **커밋은 사용자가 요청할 때만** 합니다. 푸시도 같습니다.
-  - 화면의 기능이나 상호작용을 바꾼 커밋이면, 커밋 직전에 UI 스윕(`cargo test -p gf-app -- --ignored sweep_`)을 돌립니다.
+  - 화면의 기능이나 상호작용을 바꾼 커밋이면, 커밋 직전에 바뀐 파일에 해당하는 UI 스윕(`tools/sweep/run.sh`)을 돌립니다. 전체 스윕(`tools/sweep/run.sh --all`)은 릴리스 전에 로컬에서 돌립니다(CI는 스윕을 돌리지 않습니다: [docs/RELEASING.md](docs/RELEASING.md)).
 - **커밋 메시지**: 영어로 씁니다. 첫 줄은 사용자가 보는 동작을 설명하는 짧은 명령문입니다.
   - 예: `Hold back large diffs until asked, and refuse ones past 32 MiB`
   - 영역 접두어는 선택입니다: `gf-git: …`, `history: …`, `fix(tags): …`

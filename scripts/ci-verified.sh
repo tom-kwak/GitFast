@@ -1,20 +1,18 @@
 #!/usr/bin/env bash
-# Usage: scripts/ci-verified.sh ci|sweep <commit>
+# Usage: scripts/ci-verified.sh ci <commit>
 #
 # Exit 0 when <commit> has the same code (everything except *.md and docs/)
-# as a commit that already passed that check, so running it again would
-# prove nothing; exit 1 otherwise. Needs full git history, `gh`, GH_TOKEN
-# and GITHUB_REPOSITORY. Any failure to look runs up means "not verified".
+# as a commit that already passed CI, so running it again would prove
+# nothing; exit 1 otherwise. Needs full git history, `gh` and GH_TOKEN. Any
+# failure to look runs up means "not verified".
 #
 #   ci     fmt / clippy / test: a successful ci.yml run. When none passed
 #          yet but a ci.yml run on the same code is still going (develop
 #          pushed together with the release), it waits for that run and
 #          counts it if it passes.
-#   sweep  UI sweep: a release.yml run whose UI sweep job passed (a run
-#          with nothing to release succeeds without sweeping).
 set -uo pipefail
 
-kind="${1:?ci or sweep}"
+kind="${1:?ci}"
 target="$(git rev-parse "${2:?commit}^{commit}")" || exit 1
 
 # Whether <sha> has the same code as the target.
@@ -28,15 +26,6 @@ candidates() {
     ci)
       gh run list --workflow ci.yml --status success --limit 100 \
         --json headSha -q '.[].headSha'
-      ;;
-    sweep)
-      gh run list --workflow release.yml --limit 30 \
-        --json databaseId,headSha -q '.[] | "\(.databaseId) \(.headSha)"' |
-        while read -r id sha; do
-          passed="$(gh api "repos/${GITHUB_REPOSITORY:?}/actions/runs/$id/jobs" \
-            -q '[.jobs[] | select((.name | startswith("UI sweep")) and .conclusion == "success")] | length')"
-          [ "${passed:-0}" -gt 0 ] && echo "$sha"
-        done
       ;;
     *) echo "unknown kind: $kind" >&2; exit 1 ;;
   esac
