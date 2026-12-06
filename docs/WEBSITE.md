@@ -20,13 +20,17 @@
 
 ## 2. 포지셔닝 (사용자 결정)
 
-1. **gf는 AI 없이도 쓰는 빠른 Git GUI입니다.** gitoxide로 읽기를 프로세스 안에서 하고, 쓰기는 사용자의 `git`으로 합니다. 이것이 첫 메시지입니다.
-2. **워크트리별 터미널과 AI 에이전트 연동은 핵심 부가 기능**입니다. "선택 사항이지만 내장"으로 소개합니다.
+gf는 **최고 성능으로 동작하는 일반 Git GUI**이면서 **워크트리 병렬 개발을 처음부터 끝까지 지원**합니다. 이 두 축이 메시지의 전부입니다.
 
-랜딩(`index.html`)과 README의 순서가 이를 따릅니다.
+1. **빠른 Git GUI**: gitoxide로 읽기를 프로세스 안에서 하고(git CLI 대비 3×–590×), 쓰기는 사용자의 `git`으로 합니다. 계정·클라우드·AI가 필요 없습니다.
+2. **병렬 워크트리**: 브랜치마다 워크트리·탭·터미널을 따로 두고, 한 패널에서 전부의 상태를 봅니다. 흐름은 네 단계입니다: 만들기(`n`, refs 패널의 `w`) → 나란히 작업(탭, `t` 터미널, `e` 편집기) → 한눈에 보기(상태, 겹침 경고) → 되돌려 합치기(`c` 비교, `u` 갱신, `m` merge 후 정리).
+3. AI 에이전트는 **워크트리 안의 선택 기능**입니다. 독립 섹션이나 메뉴 항목으로 내세우지 않고, 워크트리 섹션 안에 "An agent in each, if you like"로 둡니다(`#agents` 앵커는 유지).
 
-- 랜딩: 히어로("Git at native speed", history 스크린샷) → 성능 비교 → A complete Git client(working tree) → 기능 목록 → 워크트리 패널 → AI 에이전트(◐ ? ✓ ○) → 키보드 → 설치
-- README: 소개·핵심 bullet → Install → Performance → Features → Worktrees and AI agents(워크트리 패널 → 터미널의 에이전트) → Shortcuts …
+랜딩(`index.html`), 문서, README가 이 순서를 따릅니다.
+
+- 랜딩: 히어로("Fast Git. Parallel worktrees.", 오른쪽에 워크트리 패널을 글자로 그린 장식, worktrees 스크린샷) → 성능 비교 → A complete Git client(history 스크린샷) → 기능 목록 → Parallel development(4단계 → 패널 설명 + working-tree 스크린샷 → 에이전트 + agents 스크린샷) → 키보드 → 설치
+- 메뉴(세 페이지 공통): Performance · Git · Worktrees · Docs · GitHub · Download
+- README: 소개(두 축) + worktrees 스크린샷 → bullet(Fast, Parallel worktrees, …) → Install → Performance → Features(Rewriting history에 history 스크린샷) → Parallel worktrees(4단계, 패널) → An agent in each worktree → Shortcuts …
 
 ## 3. 구조
 
@@ -43,7 +47,7 @@ website/
 
 - 빌드 도구 없음. HTML·CSS·JS를 직접 씁니다. 언어는 영어(README와 같음).
 - **헤더·푸터는 세 파일에 복사되어 있습니다.** 메뉴를 바꾸면 세 파일을 같이 고칩니다.
-- **캐시 무효화**: HTML이 `site.css?v=6`, `site.js?v=3`으로 부릅니다. CSS·JS를 고치면 숫자를 올립니다(세 파일 모두).
+- **캐시 무효화**: HTML이 `site.css?v=7`, `site.js?v=3`으로 부릅니다. CSS·JS를 고치면 숫자를 올립니다(세 파일 모두).
 
 ### 3.1 디자인
 
@@ -70,15 +74,14 @@ website/
 
 ## 4. 스크린샷 만드는 법
 
-README(`docs/assets/`)와 사이트(`website/assets/`)가 같은 파일을 씁니다(사이트에만 `agent-done.png`가 더 있음).
+README(`docs/assets/`)와 사이트(`website/assets/`)가 같은 파일을 씁니다.
 
 | 파일 | 화면 | 쓰는 곳 |
 |---|---|---|
-| `history.png` | 메인 탭, Refs 패널, 커밋 actions 메뉴 열림 | 랜딩 히어로, README 맨 위, docs History |
-| `working-tree.png` | 메인 탭 Working tree, `cart.ts` diff, 커밋 요약 입력 | 랜딩, README Everyday Git, docs |
-| `worktrees.png` | Worktrees 패널 6개(READY·EDITING·CONFLICT·UNCOMMITTED·MERGED) | 랜딩, README, docs |
-| `agent.png` | dark-mode 워크트리 탭, 셸에서 Claude Code 작업 중, 카드 `◐ working · CLAUDE` | 랜딩, README, docs AI agents |
-| `agent-done.png` | 같은 탭, Claude 완료 후 카드에 답 첫 줄, `theme.ts` diff | 랜딩 AI 에이전트 절 |
+| `history.png` | 메인 탭, Refs 패널, 커밋 actions 메뉴 열림 | 랜딩 Git 절, README Rewriting history, docs History |
+| `working-tree.png` | 메인 탭 Working tree, `cart.ts` diff, 커밋 요약 입력 | 랜딩 워크트리 절(한 워크트리 탭 안), README Everyday Git, docs |
+| `worktrees.png` | Worktrees 패널 6개(READY·EDITING·CONFLICT·UNCOMMITTED·MERGED), 탭 3개, history | 랜딩 히어로, README 맨 위, docs Parallel worktrees |
+| `agents.png` | checkout·dark-mode·search 워크트리에 Claude 하나씩. checkout 탭(터미널 전체 높이)에서 권한 승인 대기 `?`, 패널에 dark-mode `✓ 완료`, search `◐ working` | 랜딩 에이전트 절, README, docs AI agents |
 | `themes.png` | Settings → Appearance | README, docs |
 
 ### 4.1 절차
@@ -90,7 +93,7 @@ README(`docs/assets/`)와 사이트(`website/assets/`)가 같은 파일을 씁�
    - `<GF_HOME>/config/settings.toml`: `[appearance] theme = "modern-dark"`(`"dark"`는 Classic(터미널 모양) 테마이므로 반드시 `modern-dark`), `[repos] open = [저장소, 워크트리…]`, `active = N`으로 탭을 미리 엽니다.
 3. 창 크기: 제목 표시줄을 더블클릭해 화면을 채웁니다(macOS zoom). **macOS 전체 화면(초록 버튼)은 쓰지 않습니다**: 창이 다른 Space로 가서 `screencapture -l`이 실패하고 백그라운드 조작도 막힙니다.
 4. 캡처: `screencapture -x -o -l <CGWindowID> out.png`(그림자·커서 없음, 3024×1898). 창 ID는 computer-use의 `app_list_windows` 등으로 얻습니다.
-5. 에이전트 화면: 워크트리 탭에서 `t` → 셸에서 `claude` → 영어로 작은 작업을 줍니다(예: "Add a dark mode toggle button to the header…"). 작업 중 몇 초 간격으로 여러 장 찍어 카드가 `◐ working`인 것을 고릅니다. 사용자의 Claude Code에는 gf hook이 이미 설치되어 있어 카드 상태가 실제로 나옵니다.
+5. 에이전트 화면: 워크트리 탭에서 `t` → 셸에서 `claude` → 영어로 작은 작업을 줍니다(예: "Add a dark mode toggle button to the header…"). 작업 중 몇 초 간격으로 여러 장 찍어 카드가 `◐ working`인 것을 고릅니다. `agents.png`는 워크트리 셋에서 Claude를 하나씩 띄우고, 하나는 Claude 안에서 shift+tab으로 manual 모드로 바꿔 권한을 묻게 해서(`?`) 찍었습니다. 권한 요청은 승인하지 않고 둡니다. 사용자의 Claude Code에는 gf hook이 이미 설치되어 있어 카드 상태가 실제로 나옵니다.
 
 ### 4.2 찍지 않은 것과 이유
 
