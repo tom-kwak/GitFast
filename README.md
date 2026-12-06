@@ -5,9 +5,9 @@
 <h1 align="center">gf</h1>
 
 <p align="center">
-  <b>Git Fast.</b> A native Git GUI built on <a href="https://github.com/GitoxideLabs/gitoxide">gitoxide</a>.<br>
-  It reads your repository faster than <code>git</code> itself and writes through the <code>git</code> you already use.<br>
-  Fast on its own, and ready for the AI agents you run beside it.
+  <b>Git Fast.</b> A native Git GUI built on <a href="https://github.com/GitoxideLabs/gitoxide">gitoxide</a>, for working on many branches at once.<br>
+  It reads your repository faster than <code>git</code> itself, writes through the <code>git</code> you already use,<br>
+  and gives every branch its own worktree, tab and terminal, all of them in one panel.
 </p>
 
 <p align="center">
@@ -18,13 +18,17 @@
 </p>
 
 <p align="center">
-  <img src="docs/assets/history.png" alt="The history graph of a repository with several branches and tags, a commit's diff, and its actions menu: cherry-pick, revert, squash, interactive rebase, bisect and reset" width="900">
+  <img src="docs/assets/worktrees.png" alt="gf with three tabs open: the worktrees panel lists six worktrees of one repository (ready, editing, in conflict, two sharing files, merged) beside the history graph and a commit's diff" width="900">
 </p>
 
 - **Fast**: status, history and branches are read in-process with
   [gitoxide](https://github.com/GitoxideLabs/gitoxide), 3× to 590× faster than
   the `git` CLI. Writes still go through your own `git`, so hooks,
   credentials, LFS and signing behave as they do in your terminal.
+- **Parallel worktrees**: every branch you work on can have its own
+  worktree, tab and terminal. One panel shows which are being edited, which
+  share files, and which are ready to merge, and `m` merges one and cleans it
+  up. [More](#parallel-worktrees)
 - **Light**: an 80,000-commit history takes about 117 MB, and redrawing the
   screen stays under a millisecond however far you scroll.
 - **A complete Git client**: stage hunks or single lines, commit, rebase,
@@ -34,9 +38,8 @@
   runs is logged, and anything else can be typed on the `gf ❯` line.
 - **Safe**: `⌘Z` undoes commits, resets, checkouts, pulls and discarded
   changes, even after a restart.
-- **Worktrees and AI agents**: every worktree in one panel, a terminal in
-  every tab, and, if you run Claude Code or Codex there, each agent's state
-  on its worktree's card.
+- **Agents, if you use them**: run Claude Code or Codex in a worktree's
+  terminal and its state shows on that worktree's card.
 
 ## Install
 
@@ -137,6 +140,10 @@ Diffs over 20,000 lines or 1 MiB wait until you ask for them, and diffs over
 
 ### Rewriting history
 
+<p align="center">
+  <img src="docs/assets/history.png" alt="The history graph of a repository with several branches and tags, a commit's diff, and its actions menu: cherry-pick, revert, squash, interactive rebase, bisect and reset" width="900">
+</p>
+
 - From a commit's menu: cherry-pick, revert, reset to it, squash it into its
   parent, check it out, **interactive rebase** (reorder, squash, reword,
   drop) and **bisect**.
@@ -154,7 +161,7 @@ Diffs over 20,000 lines or 1 MiB wait until you ask for them, and diffs over
 - **Tabs**, one per repository or worktree, restored at launch. `⌘1`–`⌘9`,
   `⌃⇥` and `⌘P` switch between them.
 - **Worktrees panel** (`⌘⇧B`): see
-  [Worktrees and AI agents](#worktrees-and-ai-agents).
+  [Parallel worktrees](#parallel-worktrees).
 - **Welcome screen**: open or drag in a local repository, clone by URL, or
   reopen a recent repository. Remove missing folders from the recent list
   directly. Press `⌘L` to reveal the command prompt.
@@ -188,15 +195,22 @@ Dracula is also available. All themes use monospace text.
 Use `:theme modern`, `:theme dark`, `:theme light`, `:theme classic-system`,
 `:theme classic-dark`, `:theme classic-light`, or `:theme dracula` to switch.
 
-## Worktrees and AI agents
+## Parallel worktrees
 
-Work on several branches at once, each in its own worktree. gf keeps all of
-them in one panel (`⌘⇧B`), so you can see at a glance which one is still
-being edited, where two of them collide, and what is ready to merge:
+Git worktrees let several branches be checked out at once, each in its own
+folder. gf takes them from start to merge:
 
-<p align="center">
-  <img src="docs/assets/worktrees.png" alt="The worktrees panel: feature/checkout ready to merge, feature/dark-mode being edited, feature/pricing in conflict, feature/search sharing files with dark-mode, and fix/cart-total merged" width="900">
-</p>
+1. **Branch out**: `n` in the worktrees panel, or `w` on a branch in the refs
+   panel, checks a new or existing branch out in its own folder.
+2. **Work side by side**: each worktree opens in its own tab, restored at
+   launch. `t` opens its terminal in the right folder, `e` your editor.
+3. **See them all**: the worktrees panel (`⌘⇧B`, the left side of the
+   screenshot at the top) shows every worktree's state, what it has to
+   merge, and which files it shares with another.
+4. **Bring it back**: `c` compares it with its base, `u` takes the base's
+   new commits, `m` merges it and removes the worktree and its branch.
+
+In the panel:
 
 - **State at a glance**: `EDITING` (changed in the last 2 minutes),
   `UNCOMMITTED`, `READY`, `MERGED`, `BEHIND`, `CLEAN`, `CONFLICT` or
@@ -209,20 +223,17 @@ being edited, where two of them collide, and what is ready to merge:
 - **Branch status**: commits not yet in the base (`to merge`), commits the
   base got since (`new`), and the upstream distance (`↑2 ↓1`, `⊘` when never
   pushed).
-- **One key per action**: open it in your editor (`e`) or its shell (`t`),
-  compare it with its base (`c`), bring in the base's new commits (`u`), or
-  merge it (`m`) and remove the worktree and its branch.
 - **Ready to run**: a new worktree gets the git-ignored files (`.env` …)
   listed in `.worktreeinclude`. `clean N` removes the merged ones.
 
-### A terminal in every worktree, an agent in every terminal
+### An agent in each worktree, if you like
 
 Running several coding agents on one repository works best when each has its
 own worktree. Press `t` on a worktree to open it in a tab with its shell, run
 `claude` or `codex` there, and watch its card while it works:
 
 <p align="center">
-  <img src="docs/assets/agent.png" alt="Claude Code working in the feature/dark-mode worktree's shell inside gf; the worktree's card reads working, CLAUDE, and the working tree above shows the files it is changing" width="900">
+  <img src="docs/assets/agents.png" alt="Three Claude Code sessions, one per worktree: the feature/checkout tab, marked ?, shows Claude asking to run a command in its full-height terminal, while the worktrees panel shows Claude done in feature/dark-mode and working in feature/search" width="900">
 </p>
 
 - **Agent status on the card**: the card of the tree an agent works in shows

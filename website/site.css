@@ -391,3 +391,12 @@ footer a:hover { color: var(--fg); }
 .toast b { color: var(--green); font-weight: 500; }
 
 @media (max-width: 600px) { .prose :not(pre) > code { white-space: normal; overflow-wrap: anywhere; } }
+
+/* Parallel worktrees: a four-step flow, sub-heads inside one section, the hero's text panel */
+.steps.four { grid-template-columns: repeat(4, minmax(0, 1fr)); }
+@media (max-width: 1100px) { .steps.four { grid-template-columns: repeat(2, minmax(0, 1fr)); } }
+@media (max-width: 600px) { .steps.four { grid-template-columns: minmax(0, 1fr); } }
+.section-head h3.sub { font-size: clamp(22px, 2.6vw, 30px); }
+.graph .r { color: var(--red); }
+.graph.panel { mask-image: none; -webkit-mask-image: none; border-left: 1px solid var(--border); padding-left: var(--s5); }
+.hero h1.tight { font-size: clamp(30px, 4vw, 56px); }
