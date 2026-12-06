@@ -75,6 +75,7 @@ Requires macOS 11+ (Apple silicon or Intel) or Windows 10+ x64, and Git
   shows what each one runs, such as `claude` or `codex`, and closing one
   that still runs a program asks first. The panel title shows the shell's
   folder and warns when it is outside the tab's repository (macOS).
+  `⇧F12` moves the shells into a tab of the main area and back.
 - **Open in your editor**: `⌘⇧A` opens the repository, and a file's menu
   opens the file, in VS Code, Cursor, Zed, a JetBrains IDE or another editor
   gf finds installed. Pick one, give it another location, or use a command
@@ -204,6 +205,11 @@ shell, start your agent there, and watch its card change beside it:
   merge it (`m`) and remove the worktree and its branch.
 - **Ready to run**: a new worktree gets the git-ignored files (`.env` …)
   listed in `.worktreeinclude`. `clean N` removes the merged ones.
+- **Agent status on the card**: connect Claude Code, Codex or Gemini CLI in
+  Settings → TOOLS → AGENTS, and the card of the tree an agent works in
+  shows whether it is working (`◐`), asking for permission (`?`), done
+  (`✓`) or waiting (`○`), with the tool it runs. `a` opens its shell, and
+  the working tree marks the files changed during its turn (`◆`).
 
 ## Shortcuts
 
@@ -223,6 +229,7 @@ On Windows, `⌘` is `Ctrl`.
 | `⌘B` / `⌘⇧B` | Refs panel / refs ⇄ worktrees |
 | `⌘J` | Command log |
 | `F12` (`⌘T` on macOS) | Show / hide the tab's shells |
+| `⇧F12` | Move the shells to a tab and back |
 | `⌘⇧T`, `⌘⇧↑` / `⌘⇧↓` | New shell, previous / next shell |
 | `⌘L` | The `gf ❯` command line |
 | `⌘F`, `⌘G` / `⌘⇧G` | Find, next / previous match |
