@@ -1,6 +1,6 @@
 //! One path per row in the working tree list or directory tree.
 
-use std::collections::{BTreeMap, HashSet};
+use std::collections::BTreeMap;
 
 use iced::widget::row;
 
@@ -132,55 +132,19 @@ pub(super) enum Row {
 impl State {
     fn visible(&self, snap: &Snapshot, tree: bool) -> Rc<[Row]> {
         let lists = &snap.change_files;
-        let entries = &snap.status.entries;
-        let key = (
-            memo::Same(lists.clone()),
-            tree,
-            self.folders.revision,
-            self.agent_only.then_some(self.agent_revision),
-        );
+        let key = (memo::Same(lists.clone()), tree, self.folders.revision);
         self.visible.get(key, || {
             if tree {
-                let agent_folders: HashSet<&Path> = self
-                    .agent_turn
-                    .iter()
-                    .filter(|_| self.agent_filtering())
-                    .flat_map(|turn| turn.files.keys())
-                    .filter(|path| lists.find(entries, path).is_some())
-                    .flat_map(|path| path.ancestors().skip(1))
-                    .collect();
                 lists
                     .tree
                     .visible(|path| self.folders.open((), path))
-                    .filter_map(|i| match lists.tree.row(i) {
-                        file_tree::Row::Folder { path, .. }
-                            if !self.agent_filtering()
-                                || agent_folders.contains(path.as_path()) =>
-                        {
-                            Some(Row::Folder(i))
-                        }
-                        file_tree::Row::File { index, depth }
-                            if !self.agent_filtering()
-                                || self.agent_file_marked(
-                                    entries[lists.files[*index].entry].path(),
-                                ) =>
-                        {
-                            Some(Row::File(*index, Some(*depth)))
-                        }
-                        _ => None,
+                    .map(|i| match lists.tree.row(i) {
+                        file_tree::Row::Folder { .. } => Row::Folder(i),
+                        file_tree::Row::File { index, depth } => Row::File(*index, Some(*depth)),
                     })
                     .collect()
             } else {
-                lists
-                    .files
-                    .iter()
-                    .enumerate()
-                    .filter_map(|(i, file)| {
-                        (!self.agent_filtering()
-                            || self.agent_file_marked(entries[file.entry].path()))
-                        .then_some(Row::File(i, None))
-                    })
-                    .collect()
+                (0..lists.files.len()).map(|i| Row::File(i, None)).collect()
             }
         })
     }
@@ -193,9 +157,6 @@ impl State {
         }
         let lists = &snap.change_files;
         let entries = &snap.status.entries;
-        if n.key == Key::Char('a') && self.has_agent_filter() {
-            return Some(Moved::message(Message::ToggleAgentFiles));
-        }
         let visible = self.visible(snap, tree);
         let focused = self.folders.focused.as_ref().filter(|_| tree);
         let current = visible.iter().position(|&row| match row {
@@ -434,29 +395,6 @@ impl State {
     pub(super) fn files_view<'a>(&'a self, cx: Cx<'a>) -> Element<'a, Message> {
         let t = cx.tokens;
         let mode = file_tree::mode_button(t, cx.file_tree, Message::SetTree);
-        let mode = if self.has_agent_filter() {
-            row![
-                widgets::icon_button_maybe(
-                    t,
-                    "◆",
-                    if self.agent_only { t.accent() } else { t.dim },
-                    if self.agent_only && !self.agent_filtering() {
-                        "too many files changed at once during the agent turn to tell \
-                         which were its: showing all changed files (a)"
-                    } else if self.agent_only {
-                        "show all changed files (a)"
-                    } else {
-                        "show only changes recorded during the agent turn (a)"
-                    },
-                    Some(Message::ToggleAgentFiles),
-                ),
-                mode,
-            ]
-            .align_y(iced::Alignment::Center)
-            .into()
-        } else {
-            mode
-        };
         let Some(snap) = cx.snapshot else {
             return widgets::panel_with_action(
                 t,
@@ -468,19 +406,12 @@ impl State {
         let lists = &snap.change_files;
         let total = lists.changed_count();
         let visible = self.visible(snap, cx.file_tree);
-        if total == 0 || (self.agent_filtering() && visible.is_empty()) {
+        if total == 0 {
             return widgets::panel_with_action(
                 t,
                 "WORKING TREE".into(),
                 mode,
-                widgets::empty_hint(
-                    t,
-                    if self.agent_filtering() {
-                        "No changed files recorded during this agent turn"
-                    } else {
-                        "✓ clean — edit files and they appear here"
-                    },
-                ),
+                widgets::empty_hint(t, "✓ clean — edit files and they appear here"),
             );
         }
         let key = memo::identity(&snap.status, snap.status.entries.len());
@@ -511,16 +442,7 @@ impl State {
                 .max()
                 .unwrap_or(0)
         });
-        let extra = if cx.file_tree { 10 } else { 0 }
-            + if self
-                .agent_turn
-                .as_ref()
-                .is_some_and(|turn| !turn.files.is_empty())
-            {
-                2
-            } else {
-                0
-            };
+        let extra = if cx.file_tree { 10 } else { 0 };
         let list = virtual_list(
             LIST_ID,
             visible.len(),
@@ -570,7 +492,7 @@ impl State {
             },
             Message::Scrolled,
         );
-        let busy = cx.staging || !self.pending_stage.is_empty() || self.agent_only;
+        let busy = cx.staging || !self.pending_stage.is_empty();
         let actions = row![
             widgets::icon_button_maybe(
                 t,

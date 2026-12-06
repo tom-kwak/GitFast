@@ -1,33 +1,33 @@
 # AI 에이전트 연동 계획
 
-> 상태: P0 조사(§7), P1 터미널 연동(§8), P2 변경 파일 표시(§9) 완료.
+> 상태: P0 조사(§7), P1 터미널 연동(§8) 완료. P2 변경 파일 표시(§9)는 철회.
 > 조사 시점: 2026-12. 외부 도구의 이벤트 이름과 필드는 각 문서 기준이며, 구현 전에 P0에서 다시 확인합니다.
 
 ---
 
 ## 1. 목표
 
-워크트리의 gf 내장 터미널에서 Claude Code, Codex 또는 Gemini CLI를 직접 실행합니다. gf는 hook으로 어느 워크트리에서 작업하는지, 어떤 도구를 실행 중인지, 응답이나 권한 결정을 기다리는지 보여 줍니다. 권한 요청에는 에이전트가 실행 중인 터미널에서 응답합니다.
+워크트리의 gf 내장 터미널에서 Claude Code 또는 Codex를 직접 실행합니다. gf는 hook으로 어느 워크트리에서 작업하는지, 어떤 도구를 실행 중인지, 응답이나 권한 결정을 기다리는지 보여 줍니다. 권한 요청에는 에이전트가 실행 중인 터미널에서 응답합니다.
 
-1. **Settings → TOOLS → AGENTS**에서 원하는 CLI의 **Install**을 누릅니다.
-2. 워크트리의 내장 터미널을 열고 `claude`, `codex`, `gemini` 중 하나를 실행합니다. Codex에서 gf hook의 신뢰를 요청하면 Codex의 `/hooks`에서 확인합니다.
+1. **Settings → AGENTS**에서 원하는 CLI의 **Install**을 누릅니다.
+2. 워크트리의 내장 터미널을 열고 `claude`, `codex` 중 하나를 실행합니다. Codex에서 gf hook의 신뢰를 요청하면 Codex의 `/hooks`에서 확인합니다.
 3. **WORKTREES**에서 상태를 확인합니다. 카드에 포커스가 있을 때 `a` 또는 메뉴의 **show agent**로 해당 터미널을 엽니다.
 
 ## 2. 조사 결과: 공개된 연동 방법
 
-| | Claude Code | Codex CLI | Gemini CLI | 공통점 |
-|---|---|---|---|---|
-| Hooks | ✅ `settings.json` | ✅ `hooks.json` / `config.toml [hooks]` | ✅ `settings.json` `hooks` | stdin JSON에 `session_id`, `transcript_path`, `cwd`, `hook_event_name` |
-| 서브 에이전트 이벤트 | `SubagentStart`/`SubagentStop` (`agent_id`, `agent_type`) | `SubagentStart`/`SubagentStop` (`agent_id`, `agent_type`) | 없음(서브 에이전트는 실험 기능) | |
-| 도구 호출 이벤트 | `PreToolUse`/`PostToolUse` (`tool_name`, `tool_input`, `tool_response`, 서브 에이전트 안이면 `agent_id`) | `PreToolUse`/`PostToolUse`/`PermissionRequest` | `BeforeTool`/`AfterTool` | |
-| 턴 종료 | `Stop` (`last_assistant_message`) | `Stop` | `AfterAgent` | |
-| 대화 기록 파일 | 있음, 형식 비공개 | 형식 비공개 | 위치 미확인 | Claude의 권한 거절을 확인할 때만 읽습니다(§8) |
+| | Claude Code | Codex CLI | 공통점 |
+|---|---|---|---|
+| Hooks | ✅ `settings.json` | ✅ `hooks.json` / `config.toml [hooks]` | stdin JSON에 `session_id`, `transcript_path`, `cwd`, `hook_event_name` |
+| 서브 에이전트 이벤트 | `SubagentStart`/`SubagentStop` (`agent_id`, `agent_type`) | `SubagentStart`/`SubagentStop` (`agent_id`, `agent_type`) | |
+| 도구 호출 이벤트 | `PreToolUse`/`PostToolUse` (`tool_name`, `tool_input`, `tool_response`, 서브 에이전트 안이면 `agent_id`) | `PreToolUse`/`PostToolUse`/`PermissionRequest` | |
+| 턴 종료 | `Stop` (`last_assistant_message`) | `Stop` | |
+| 대화 기록 파일 | 있음, 형식 비공개 | 형식 비공개 | Claude의 권한 거절을 확인할 때만 읽습니다(§8) |
 
-세 CLI의 hook은 제공자별 이벤트 이름과 필드를 공통 모델로 변환합니다.
+두 CLI의 hook은 제공자별 이벤트 이름과 필드를 공통 모델로 변환합니다.
 
 ## 3. 구조
 
-P0에서 본 세 CLI의 hook 입력은 모양이 같고 이름만 다릅니다. 그래서 hooks 제공자는 크레이트나 trait이 아니라 **이름 표**(`Provider`)입니다. 새 hooks 에이전트는 표 한 줄로 추가합니다.
+P0에서 본 두 CLI의 hook 입력은 모양이 같고 이름만 다릅니다. 그래서 hooks 제공자는 크레이트나 trait이 아니라 **이름 표**(`Provider`)입니다. 새 hooks 에이전트는 표 한 줄로 추가합니다.
 
 ```
 crates/
@@ -41,7 +41,7 @@ crates/
     └─ install.rs      에이전트 설정 파일에 hook 넣기·빼기(JSON 키 순서, TOML 주석 유지)
 
 crates/gf-app/src/
-├─ app/agents.rs       소켓 구독, 이벤트 → 셸, TOOLS → AGENTS 설치·제거
+├─ app/agents.rs       소켓 구독, 이벤트 → 셸, AGENTS 설치·제거
 ├─ app/claude_permission.rs  권한 요청 중 Claude가 기록한 사용자 거절 확인
 └─ features/terminal/  셸마다 `agent: Option<gf_agent::Session>`, 목록·제목·탭 표시
 ```
@@ -58,13 +58,12 @@ pub struct Provider {
 }
 ```
 
-| | 프롬프트 | 도구 시작/끝 | 권한 | 서브 에이전트 | 턴 끝 | 설정 파일 |
+| | 프롬프트 | 도구 시작/끝 | 권한 | 서브 에이전트 | 턴 끝·중단 | 설정 파일 |
 |---|---|---|---|---|---|---|
-| claude | `UserPromptSubmit` | `PreToolUse` / `PostToolUse` | `PermissionRequest`, `Notification`(`permission`) | `SubagentStart/Stop`, 도구 `Agent` | `Stop` | `$CLAUDE_CONFIG_DIR` 또는 `~/.claude/settings.json` |
-| codex | `UserPromptSubmit` | `PreToolUse` / `PostToolUse` | `PermissionRequest` | `SubagentStart/Stop`, 도구 `collaborationspawn_agent` | `Stop` | `$CODEX_HOME` 또는 `~/.codex/config.toml`의 `[hooks]` |
-| gemini | `BeforeAgent` | `BeforeTool` / `AfterTool` | `Notification`(`permission`) | 없음 | `AfterAgent` | `~/.gemini/settings.json` |
+| claude | `UserPromptSubmit` | `PreToolUse` / `PostToolUse` | `PermissionRequest`, `Notification`(`permission`) | `SubagentStart/Stop`, 도구 `Agent` | `Stop`, 중단 `StopFailure` | `$CLAUDE_CONFIG_DIR` 또는 `~/.claude/settings.json` |
+| codex | `UserPromptSubmit` | `PreToolUse` / `PostToolUse` | `PermissionRequest` | `SubagentStart/Stop`, 도구 `collaborationspawn_agent` | `Stop`, 중단 `Interrupt` | `$CODEX_HOME` 또는 `~/.codex/config.toml`의 `[hooks]` |
 
-Codex의 `hooks.json`은 인증 없이 확인할 수 없어(hook 전에 멈춤) P0에서 확인한 `config.toml [hooks]`에 넣습니다. Gemini는 matcher를 정규식으로 읽으므로 gf 항목에 matcher를 넣지 않습니다(`*`는 잘못된 정규식).
+Codex의 `hooks.json`은 인증 없이 확인할 수 없어(hook 전에 멈춤) P0에서 확인한 `config.toml [hooks]`에 넣습니다.
 
 ### 3.2 공통 이벤트
 
@@ -111,9 +110,8 @@ PLAN.md §4-1(터미널 스타일), §4-2(상호작용 원칙)를 따릅니다. 
 | 터미널 셸 목록(`terminal/list.rs`) | ✅ 셸 이름 대신 제공자 키(`claude`). 표시: `●` 작업 중(accent), `?` 권한 대기(warning), `❯` 프롬프트 대기(accent). 실행 중인 서브 에이전트 수 `claude ·3`. 툴팁: 지금 하는 일, 턴이 끝났으면 마지막 메시지 첫 줄, 서브 에이전트마다 `↳ explorer · Read x` / `↳ … · done · 답` | P1 |
 | 셸 하나일 때 패널 제목 | ✅ `TERMINAL · claude · Edit src/x.rs`, `… · asks to run Bash rm x`, `… · waiting for a prompt` | P1 |
 | 보이지 않는 탭·셸 | ✅ 권한 대기면 탭 이름 앞에 `?`(warning)와 툴팁 문구, 보이지 않는 셸은 기존 `•` 표시 | P1 |
-| Settings → TOOLS → AGENTS(맨 아래) | ✅ 에이전트마다 `● reports to gf` / `hook not installed` / `<이름> not found`, `[ Install ]`·`[ Remove ]`(둘 다 `Confirm::change`). 아래 줄에 설정 파일, Codex는 `/hooks`에서 신뢰 안내 | P1 |
+| Settings → AGENTS | ✅ 에이전트마다 `● reports to gf` / `hook not installed` / `<이름> not found`, `[ Install ]`·`[ Remove ]`(둘 다 `Confirm::change`). 아래 줄에 설정 파일, Codex는 `/hooks`에서 신뢰 안내 | P1 |
 | WORKTREES 카드 | ✅ gf 셸의 에이전트가 일하는 워크트리(에이전트 `cwd`를 담은 가장 깊은 트리) 카드에 에이전트 줄이 하나 더 생깁니다. 배치는 에이전트 세션 목록들(Orca 사이드바, Claude Code agent view, Conductor)의 공통 형태를 따릅니다: 왼쪽 끝(트리 표식 `●`/`◉` 열)에 상태 기호, 그 옆에 하는 일 한 줄, 오른쪽에 에이전트 이름 태그와 그 상태로 지낸 시간(`CLAUDE 2m`). 태그는 트리 줄의 `EDITING`과 같은 `status_tag`로 그려서(Modern은 알약, Terminal은 대문자 글자) 흐린 글자 한 줄만으로는 AI 줄인지 알기 어려운 문제를 막고, 상태 색을 따릅니다. 로고는 상표와 터미널 스타일 때문에 쓰지 않습니다. 기호는 모양으로도 구분합니다: `◐` 작업 중(accent, 글자 흐리게), `?` 권한 대기(warning, 요청한 도구 `Bash rm x`), `✓` 안 본 완료(success, 답 첫 줄을 밝게), `○` 대기(흐리게, 마지막 답). 제공자 전체 이름과 서브 에이전트는 툴팁에 둡니다. 테두리는 볼 필요가 있는 카드에만: 권한 대기 warning 2px, 안 본 완료 success 1px(Orca가 "needs you"·"done"만 칠하는 것과 같은 원칙). 목록이 한 높이를 쓰므로 어느 트리에든 에이전트가 있으면 모든 카드가 한 줄 커지고(base 트리는 원래 있던 빈 줄을 먼저 씁니다), 에이전트가 없는 카드는 그 줄이 빕니다. 한 트리에 여럿이면 권한 대기 > 완료 > 작업 중 > 대기 순으로 하나를 보이고 오른쪽에 `+N`. "완료"는 그 셸을 보거나 카드를 고르면 사라집니다(셸 목록도 `✓`). `a`·메뉴 "show agent"로 그 셸로 이동 | P1 |
-| 변경 목록(changes) | ✅ 최근 턴의 쓰기 hook과 에이전트가 작업 중일 때 감시기가 보고한 변경 경로에 `◆` 표시. 패널 헤더의 `◆` 또는 `a`로 이 파일만 표시 | P2 |
 
 ### 4.1 성능·개인정보 규칙
 
@@ -127,28 +125,44 @@ PLAN.md §4-1(터미널 스타일), §4-2(상호작용 원칙)를 따릅니다. 
 |---|---|---|
 | **P0 조사** | 실제 hook 입력과 설치 방식 확인, 브리지 1회 오버헤드 측정 | §7의 픽스처와 측정값 |
 | **P1 터미널 연동** | 제공자 표, hook 브리지, 설치·제거, WORKTREES·탭·터미널 상태와 권한 대기 | 파서 픽스처, 브리지 통합 테스트, 앱 테스트 |
-| **P2 변경 파일 표시** | 최근 턴에서 hook 또는 파일 감시기가 알려 준 변경 파일을 표시하고 필터링 | 앱 테스트 |
+| **P2 변경 파일 표시** | (철회) 최근 턴의 변경 파일 표시·필터. 감시 비용과 쓸모가 맞지 않아 제거했습니다 | — |
 
 ## 6. hook 설치 방식
 
 사용자 CLI 설정에 한 번 설치합니다. 내장 터미널에서 실행한 CLI가 hook을 호출하면 브리지는 환경 변수의 소켓과 셸 id를 사용합니다. gf 밖에서는 전달할 소켓이 없으므로 바로 종료합니다. 설정 파일에는 브리지의 절대 경로를 넣습니다.
 
+### 6.1 TODO: 설정 파일을 고치지 않는 세션 주입
+
+사용자 설정 파일(`settings.json`, `config.toml`)을 수정하는 점이 부담이 될 수 있습니다. Orca 등 비슷한 도구도 설정 파일에 hook을 등록하므로 업계 관행이지만, gf는 내장 터미널에서 실행할 때만 hook을 붙이는 방식으로 바꿀 수 있습니다. 이벤트를 받아 처리하는 경로(브리지 → 소켓 → `event::parse` → `Session` → UI)는 그대로 둡니다. 바뀌는 것은 hook을 등록하는 방법뿐입니다.
+
+| | 주입 방법 | 난이도 |
+|---|---|---|
+| Claude | `claude --settings '<json>'` | 쉬움. 사용자 hook과 합쳐지는지 먼저 검증 |
+| Codex | `-c 'hooks.<Event>=[…]'` | 어려움. hook 신뢰 승인이 남아 Install을 병행 |
+
+- **방식**: 내장 터미널이 `claude`/`codex`를 감싸 플래그나 환경 변수를 붙입니다. 래퍼는 PATH shim(`<data>/shims/<이름>`)을 권장합니다. 셸 함수는 셸마다 따로 만들어야 합니다. 운영체제·셸별 코드는 `platform/`에 둡니다.
+- **바뀌는 곳**: AGENTS의 `[ Install ]`·`[ Remove ]`와 `Confirm::change`가 주입 대상 제공자에서는 사라지고 상태 표시만 남습니다. `install.rs`의 백업·원자적 교체는 주입 대상에서 필요 없고, 항목 JSON 생성부는 재사용합니다.
+- **잃는 것**: 래퍼를 거치지 않는 실행(절대 경로, 스크립트 안)은 상태가 보이지 않습니다.
+- **마이그레이션**: 이미 Install한 사용자는 같은 이벤트가 두 번 옵니다. 기존 항목을 제거하도록 안내하거나 같은 세션의 중복 이벤트를 걸러야 합니다.
+- **순서**: ① Claude `--settings` 합침 실험 → ② Claude 주입을 기본값으로 → ③ Codex는 신뢰 문제를 확인할 때까지 Install 유지.
+- **다른 IDE와 비교(조사 2026-12)**: VS Code·JetBrains의 IDE 서버 접속(`CLAUDE_CODE_SSE_PORT`, lock 파일)은 열린 파일·diff 전달용이라 에이전트 상태 이벤트를 주지 않습니다. Zed의 ACP는 에이전트를 서브프로세스로 띄우는 채팅 패널 방식이라 터미널 직접 실행과 맞지 않습니다. 둘 다 이 과제의 대안이 아닙니다.
+
 ## 7. P0 결과 (2026-12-05, macOS)
 
 픽스처: `crates/gf-agent/tests/fixtures/hooks/<provider>/`. 각 CLI에 "파일 하나 쓰기, 서브 에이전트 하나 띄우기"를 시켜 받은 hook 입력 원본이며, 개인 경로는 `/Users/me`, 작업 폴더는 `/work/repo`로 바꿨습니다.
 
-| | Claude Code 2.1.337 | Codex CLI 0.173.0 | Gemini CLI 0.55.1 |
-|---|---|---|---|
-| 받은 이벤트 | SessionStart, UserPromptSubmit, Pre/PostToolUse, SubagentStart/Stop, Stop, SessionEnd | 같은 이름, 같은 순서 | SessionStart, SessionEnd만(아래) |
-| 공통 필드 | `session_id`, `transcript_path`, `cwd`, `hook_event_name`, `permission_mode`, `prompt_id` | `session_id`, `transcript_path`, `cwd`, `hook_event_name`, `permission_mode`, `turn_id`, `model` | `session_id`, `transcript_path`, `cwd`, `hook_event_name`, `timestamp` |
-| 서브 에이전트 생성 도구 | `Agent` | `collaborationspawn_agent`(기다림은 `collaborationwait_agent`) | — |
-| 서브 에이전트 안의 도구 호출 | `agent_id`, `agent_type` 붙음 | `agent_id`, `agent_type` 붙음 | — |
-| `agent_id` 모양 | 17자 hex | UUID | — |
-| 파일 쓰기 | `Write`의 `tool_input.file_path` | **Bash로 씀**(`printf … > codex.txt`). 경로를 알 수 없으므로 감시기에 맡김 | — |
-| 세션마다 hook 넣기 | `--settings '<json>'` | `-c 'hooks.<Event>=[…]'` + 신뢰(`--dangerously-bypass-hook-trust` 또는 `/hooks`에서 승인) | 환경 변수 `GEMINI_CLI_SYSTEM_SETTINGS_PATH` |
+| | Claude Code 2.1.337 | Codex CLI 0.173.0 |
+|---|---|---|
+| 받은 이벤트 | SessionStart, UserPromptSubmit, Pre/PostToolUse, SubagentStart/Stop, Stop, SessionEnd | 같은 이름, 같은 순서 |
+| 공통 필드 | `session_id`, `transcript_path`, `cwd`, `hook_event_name`, `permission_mode`, `prompt_id` | `session_id`, `transcript_path`, `cwd`, `hook_event_name`, `permission_mode`, `turn_id`, `model` |
+| 서브 에이전트 생성 도구 | `Agent` | `collaborationspawn_agent`(기다림은 `collaborationwait_agent`) |
+| 서브 에이전트 안의 도구 호출 | `agent_id`, `agent_type` 붙음 | `agent_id`, `agent_type` 붙음 |
+| `agent_id` 모양 | 17자 hex | UUID |
+| 파일 쓰기 | `Write`의 `tool_input.file_path` | **Bash로 씀**(`printf … > codex.txt`). 경로를 알 수 없으므로 감시기에 맡김 |
+| 세션마다 hook 넣기 | `--settings '<json>'` | `-c 'hooks.<Event>=[…]'` + 신뢰(`--dangerously-bypass-hook-trust` 또는 `/hooks`에서 승인) |
 
 - **권한 대기 이벤트는 P0에서 받지 못했습니다.** 시험한 명령이 허용 경로라 질문 없이 실행됐습니다. Claude의 대화형 TUI에서 후속으로 확인한 순서는 §8에 기록했습니다.
-- **Gemini**: 이 계정의 무료 티어가 끝나 모델 호출이 거절됐습니다(`IneligibleTierError`, Antigravity로 이전 안내). 그래서 도구 호출 이벤트는 받지 못했습니다. 후속 CLI `agy` 1.2.2의 `--help`에는 hooks와 ACP 옵션이 없습니다. P1에서 Gemini는 문서 기준 이벤트 이름(`BeforeTool`/`AfterTool`/`AfterAgent`)으로 구현하고, `agy`는 프로세스 이름 감지만 합니다.
+- **Gemini CLI·Antigravity**: Gemini CLI는 무료 티어가 끝나 이 계정에서 도구 호출 이벤트를 받지 못했고, 후속 CLI `agy` 1.2.2의 `--help`에는 hooks와 ACP 옵션이 없습니다. hook으로 상태를 받을 수 없어 gf는 지원하지 않습니다(Settings → AGENTS에도 없음). 다만 0.3.x에서 연결해 `~/.gemini/settings.json`에 남은 gf hook이 있으면 AGENTS에 "old gf hook" 줄이 나타나고 Remove로 지울 수 있습니다(`provider::LEGACY`, 제거 전용). `agy`가 hooks를 지원하면 이름 표(`Provider`) 한 줄로 추가합니다.
 - **브리지 오버헤드**: release 바이너리 340 KB. 842바이트 이벤트를 200번씩 보낸 평균입니다(이 Mac, 프로세스 시작 포함).
 
   | 경우 | 1회 |
@@ -183,4 +197,4 @@ WORKTREES 카드(P1 이후 추가): 셸마다 "보이지 않을 때 턴이 끝�
 
 ## 9. P2 파일 표시
 
-가장 최근 프롬프트의 쓰기 도구가 성공 이벤트로 경로를 알려 주거나, 에이전트가 작업 중일 때 파일 감시기가 변경 경로를 알려 주면 WORKING TREE의 해당 변경 행에 `◆`를 붙입니다. 감시기로 잡은 셸 명령의 변경이나 사용자의 동시 편집도 여기에 포함될 수 있습니다. 툴팁에서 도구가 직접 알려 준 경로인지 볼 수 있습니다. 감시기 알림이 턴 종료 뒤 도착하면 표시하지 않습니다. 한 번에 너무 많은 파일이 바뀌어(gf-watch 기준 200개 초과) 알림에 개별 경로가 없으면 그 턴의 기록은 불완전하다고 보고, 필터를 켜도 바뀐 파일을 모두 보여 줍니다(헤더 `◆` 툴팁이 이유를 알림). 표시 범위는 프롬프트가 시작된 열린 워크트리이며 다음 프롬프트에서 초기화합니다. 헤더의 `◆` 또는 WORKING TREE에 포커스가 있을 때 `a`로 이 파일만 볼 수 있습니다. 필터가 켜져 있으면 전체 stage·unstage를 비활성화합니다.
+변경 파일에 `◆`를 붙이고 `a`로 걸러 보던 기능은 뺐습니다. 에이전트가 일하는 동안 감시기가 보고하는 경로를 따로 모으는 비용에 비해 쓸모가 작았습니다. 워크트리 카드의 에이전트 상태(§8)는 그대로입니다.

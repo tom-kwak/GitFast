@@ -240,7 +240,9 @@ pub enum Message {
     LoggedOut(gf_hosting::Account, Result<(), String>),
     /// Something the settings screen reads in the background.
     SettingsProbed(settings::Probed),
-    /// TOOLS → AGENTS read again (off the UI thread).
+    /// The trees of a cleanup were checked (off the UI thread).
+    CleanupChecked(Box<worktree_ops::CleanupCheck>),
+    /// AGENTS read again (off the UI thread).
     AgentHooks(Vec<settings_view::AgentRow>),
     /// gf's hook was put into (`true`) or taken out of an agent's settings.
     AgentHookApplied(&'static str, bool, Result<(), String>),
@@ -495,8 +497,6 @@ pub struct App {
     /// The system is in dark mode (what the `system` theme follows);
     /// dark until it says otherwise.
     system_dark: bool,
-    theme_hover: Option<settings::ThemeHover>,
-    theme_hover_generation: u64,
     /// While ⌘ is held, characters a text field inserts are shortcut keys,
     /// not typing (see `Message::Prompt`).
     /// Currently held modifiers.
@@ -527,7 +527,7 @@ pub struct App {
     /// gf listens at [`Self::agent_socket`]: only then do new shells name
     /// it to their agents.
     agent_socket_ready: bool,
-    /// Whose agent settings TOOLS → AGENTS reads and changes (tests use a
+    /// Whose agent settings AGENTS reads and changes (tests use a
     /// folder of their own).
     agent_home: agents::Home,
 }
@@ -595,8 +595,6 @@ impl App {
             welcome_recent_scroll: crate::widgets::virtual_list::ScrollPos::default(),
             git_missing: false,
             system_dark: true,
-            theme_hover: None,
-            theme_hover_generation: 0,
             drag: None,
             modifiers: keyboard::Modifiers::empty(),
             window_focused: true,
@@ -786,6 +784,7 @@ impl App {
             Message::LoggedIn(done) => self.logged_in(*done),
             Message::LoggedOut(account, result) => self.logged_out(account, result),
             Message::SettingsProbed(probed) => self.settings_probed(probed),
+            Message::CleanupChecked(check) => self.cleanup_checked(*check),
             Message::AgentHooks(rows) => {
                 self.settings_page.agents = rows;
                 Task::none()
@@ -924,7 +923,6 @@ impl App {
                 self.window_focused = focused;
                 if !focused {
                     self.cancel_drag();
-                    self.cancel_theme_preview();
                 }
                 let task = self.update(Message::Modifiers(keyboard::Modifiers::empty()));
                 // Catch up with what the other trees did meanwhile.
@@ -1159,7 +1157,6 @@ impl App {
                 Task::none()
             }
             Message::Core(CoreEvent::WorkTreeChanged { repo, paths }) => {
-                self.observe_agent_watch_paths(repo, &paths);
                 let parts = self.worktree_parts(repo, &paths);
                 self.request_touched(repo, parts, crate::repo_tab::Touched::paths(&paths))
             }
@@ -1270,7 +1267,6 @@ impl App {
             Message::DragReleased => self.drag_released(),
             Message::DragCancelled => {
                 self.cancel_drag();
-                self.cancel_theme_preview();
                 Task::none()
             }
             Message::Dropped(dropped) => self.on_dropped(dropped),

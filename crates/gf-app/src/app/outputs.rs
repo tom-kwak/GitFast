@@ -628,19 +628,26 @@ impl App {
         }
     }
 
+    /// Points the history at `rev` (`None`: every branch). `keep_shell`
+    /// leaves a maximized shell where it is: the history is ready for when
+    /// they leave it, but the pick alone must not take the shell away.
+    pub(super) fn show_revision(&mut self, rev: Option<String>, keep_shell: bool) -> Task<Message> {
+        let Some(tab) = self.active_tab_mut() else {
+            return Task::none();
+        };
+        // A branch/tag's history is only visible in HISTORY mode.
+        if !(keep_shell && tab.terminal.tab_selected()) {
+            tab.show_code_view(diff_view::Role::Commit);
+        }
+        tab.history.set_revision(rev.clone());
+        let task = rev.map_or_else(Task::none, |r| load_history(tab, r));
+        self.expand_history();
+        task
+    }
+
     pub(super) fn on_sidebar(&mut self, out: sidebar::Output) -> Task<Message> {
         match out {
-            sidebar::Output::ShowRevision(rev) => {
-                let Some(tab) = self.active_tab_mut() else {
-                    return Task::none();
-                };
-                // A branch/tag's history is only visible in HISTORY mode.
-                tab.show_code_view(diff_view::Role::Commit);
-                tab.history.set_revision(rev.clone());
-                let task = rev.map_or_else(Task::none, |r| load_history(tab, r));
-                self.expand_history();
-                task
-            }
+            sidebar::Output::ShowRevision(rev) => self.show_revision(rev, false),
             sidebar::Output::ShowStash(s) => self.show_diff(DiffSource::Stash {
                 index: s.index,
                 id: s.id,

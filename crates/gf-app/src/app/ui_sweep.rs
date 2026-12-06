@@ -1041,15 +1041,6 @@ impl Ui {
         // Hovering is the pointer passing by, not what the click did.
         sim.into_messages()
             .filter(|m| {
-                if matches!(
-                    m,
-                    Message::Settings(
-                        settings_view::Message::EnterThemeCard(_)
-                            | settings_view::Message::LeaveThemeCard(_)
-                    )
-                ) {
-                    return false;
-                }
                 let m = format!("{m:?}");
                 !m.contains("(Hover(") && !m.ends_with("(DragEnd)")
             })
@@ -5353,27 +5344,7 @@ async fn settings_from_the_welcome_screen_apply_and_remember_the_theme() {
 }
 
 #[tokio::test]
-async fn hovering_a_theme_previews_it_until_the_pointer_leaves_or_the_user_selects_it() {
-    fn move_pointer(ui: &mut Ui, at: Point) -> Task<Message> {
-        let messages: Vec<_> = {
-            let mut sim = ui.simulator();
-            sim.point_at(at);
-            sim.simulate([iced::Event::Mouse(mouse::Event::CursorMoved {
-                position: at,
-            })]);
-            sim.into_messages().collect()
-        };
-        Task::batch(messages.into_iter().map(|message| ui.app.update(message)))
-    }
-
-    fn target(ui: &Ui, label: &str) -> Point {
-        ui.targets()
-            .into_iter()
-            .find(|target| target.label == label)
-            .expect("theme card")
-            .at
-    }
-
+async fn clicking_a_theme_card_selects_and_saves_it() {
     let mut ui = Ui::welcome().await;
     ui.app.set_theme("dark");
     let _ = ui.send(Message::Key(Shortcut::Settings)).await;
@@ -5382,40 +5353,7 @@ async fn hovering_a_theme_previews_it_until_the_pointer_leaves_or_the_user_selec
             settings_view::Section::Appearance,
         )))
         .await;
-
-    let dark = target(&ui, "Dark");
-    let light = target(&ui, "Light");
-    let first = move_pointer(&mut ui, dark);
-    let second = move_pointer(&mut ui, light);
-    let current = move_pointer(&mut ui, dark);
-    let _ = ui.finish(first).await;
-    let _ = ui.finish(second).await;
-    assert_eq!(
-        ui.app.tokens.name, "dark",
-        "old timers cannot apply a preview"
-    );
-    let _ = ui.finish(current).await;
-    assert_eq!(ui.app.tokens.name, "modern-dark");
-    assert_eq!(target(&ui, "Dark"), dark, "preview keeps the card in place");
-    let saved = Settings::load(&ui.app.paths.settings_file()).expect("saved settings");
-    assert_eq!(saved.appearance.theme, "dark");
-
-    let leave = move_pointer(&mut ui, Point::ORIGIN);
-    let _ = ui.finish(leave).await;
-    assert_eq!(ui.app.tokens.name, "dark");
-
-    let hover = move_pointer(&mut ui, light);
-    let _ = ui.finish(hover).await;
-    assert_eq!(ui.app.tokens.name, "modern-light");
-    let _ = ui.send(Message::Key(Shortcut::Escape)).await;
-    assert_eq!(ui.app.tokens.name, "dark");
-
-    let _ = ui.send(Message::Key(Shortcut::Settings)).await;
-    let hover = move_pointer(&mut ui, light);
-    let _ = ui.finish(hover).await;
     let _ = ui.click("Light").await;
-    let leave = move_pointer(&mut ui, Point::ORIGIN);
-    let _ = ui.finish(leave).await;
     assert_eq!(ui.app.tokens.name, "modern-light");
     let saved = Settings::load(&ui.app.paths.settings_file()).expect("saved settings");
     assert_eq!(saved.appearance.theme, "modern-light");
@@ -5453,12 +5391,12 @@ async fn settings_keys_change_the_theme_without_navigating_the_repository() {
     assert!(ui.targets().iter().any(|target| target.label == "Theme"));
     assert!(!ui.shows("─ THEME"));
     assert_eq!(ui.app.pane(), active);
-    let _ = ui.send(Message::Key(Shortcut::SelectTab(3))).await;
+    let _ = ui.send(Message::Key(Shortcut::SelectTab(4))).await;
     assert_eq!(
         ui.app.settings_page.section,
         settings_view::Section::Confirmations
     );
-    assert_eq!(ui.app.active, 0, "⌘4 did not switch tabs");
+    assert_eq!(ui.app.active, 0, "⌘5 did not switch tabs");
 
     let _ = ui.send(Message::Key(Shortcut::Escape)).await;
     assert!(!ui.app.settings_open);
@@ -8296,6 +8234,51 @@ fn the_terminal_moves_to_a_repository_tab_and_back_with_the_same_shell() {
     });
 }
 
+#[tokio::test]
+async fn the_maximized_shell_stays_when_opening_a_worktree_and_coming_back() {
+    let mut ui = Ui::open().await;
+    ui.measure = false;
+    let folder = tempfile::tempdir().expect("worktree parent");
+    let path = folder
+        .path()
+        .canonicalize()
+        .map(gf_test_support::without_verbatim_prefix)
+        .expect("worktree parent path")
+        .join("wt");
+    ui.fixture.repo.git(&[
+        "worktree",
+        "add",
+        "-q",
+        path.to_str().expect("path"),
+        "feature",
+    ]);
+    let _ = ui.send(Message::Toolbar(toolbar::Message::Refresh)).await;
+    let _ = ui
+        .send(Message::RefsMode(worktrees::RefsMode::Worktrees))
+        .await;
+    let _ = ui.click("▣ terminal").await;
+    let _ = ui.click("⛶").await;
+    assert!(ui.app.tabs[0].terminal.tab_selected());
+
+    // Picking the card (the first click of a double click) and opening it.
+    let _ = ui
+        .send(Message::Worktrees(worktrees::Message::Select(path.clone())))
+        .await;
+    assert!(
+        ui.app.tabs[0].terminal.tab_selected(),
+        "selecting a worktree card must not pull the maximized shell away"
+    );
+    let _ = ui
+        .send(Message::Worktrees(worktrees::Message::Act(
+            worktrees::Action::Open,
+        )))
+        .await;
+    assert_eq!(ui.app.active, 1);
+    let _ = ui.send(Message::Tabs(tabs::Message::Select(0))).await;
+    assert!(ui.app.tabs[0].terminal.tab_selected());
+    assert!(ui.app.terminal_has_focus());
+}
+
 #[test]
 fn terminals_keep_their_shell_and_worktree_when_switching_panels_and_tabs() {
     // The desktop event thread enters Tokio for tasks but is not an async worker.
@@ -9581,11 +9564,10 @@ async fn settings_connect_an_agent_and_disconnect_it() {
     let _ = ui.send(Message::Key(Shortcut::Settings)).await;
     let _ = ui
         .send(Message::Settings(settings_view::Message::Section(
-            settings_view::Section::Tools,
+            settings_view::Section::Agents,
         )))
         .await;
-    // (At the bottom of TOOLS, below the test window's fold.)
-    assert_eq!(ui.app.settings_page.agents.len(), 3);
+    assert_eq!(ui.app.settings_page.agents.len(), 2);
     assert_eq!(claude(&ui), Some(Probe::Known(HookState::Absent)));
 
     // Asked first; then the bridge is copied to gf's data folder and named
@@ -9640,108 +9622,6 @@ async fn settings_connect_an_agent_and_disconnect_it() {
     assert!(!text.contains("gf-agent-hook"), "{text}");
     assert_eq!(claude(&ui), Some(Probe::Known(HookState::Absent)));
     assert!(ui.shows("Claude Code no longer reports to gf"));
-}
-
-// The shell runs on a PTY; agents report through it (POSIX shells here).
-#[cfg(unix)]
-#[test]
-fn completed_agent_writes_mark_working_tree_rows_until_the_next_prompt() {
-    let runtime = tokio::runtime::Runtime::new().expect("runtime");
-    let _entered = runtime.enter();
-    pollster::block_on(async {
-        let mut ui = working_tree(Ui::open().await).await;
-        let _ = ui.click("▣ terminal").await;
-        let tab = &ui.app.tabs[0];
-        let shell = tab.terminal.id().expect("shell");
-        let root = tab.repo.cwd().to_owned();
-        let hook = |name| {
-            let raw = serde_json::json!({
-                "session_id": "s",
-                "cwd": root,
-                "hook_event_name": name,
-                "tool_name": "Write",
-                "tool_input": {"file_path": root.join("b.txt")},
-            });
-            Message::Agent(gf_agent::transport::Envelope {
-                provider: "claude".into(),
-                terminal: Some(shell.to_string()),
-                payload: raw.to_string().into_bytes(),
-            })
-        };
-
-        let marked = |ui: &Ui| {
-            let targets = ui.targets();
-            let file = targets
-                .iter()
-                .find(|t| t.label == "b.txt")
-                .expect("changed file");
-            targets
-                .iter()
-                .any(|t| t.label == "◆" && (t.at.y - file.at.y).abs() < 2.0 && t.at.x > file.at.x)
-        };
-        let _ = ui.send(hook("UserPromptSubmit")).await;
-        let _ = ui.send(hook("PreToolUse")).await;
-        assert!(!marked(&ui));
-        let _ = ui.send(hook("PostToolUseFailure")).await;
-        assert!(!marked(&ui));
-        let _ = ui.send(hook("PostToolUse")).await;
-        assert!(marked(&ui), "a finished write is marked");
-        let _ = ui
-            .send(Message::Changes(changes::Message::ToggleAgentFiles))
-            .await;
-        assert!(ui.shows("b.txt"));
-        assert!(!ui.shows("c.txt"), "the filter hides unrelated files");
-        let before = ui.fixture.repo.git(&["status", "--porcelain"]);
-        let _ = ui.send(Message::Changes(changes::Message::StageAll)).await;
-        let _ = ui
-            .send(Message::Changes(changes::Message::UnstageAll))
-            .await;
-        assert_eq!(ui.fixture.repo.git(&["status", "--porcelain"]), before);
-        let _ = ui.send(hook("Stop")).await;
-        assert!(marked(&ui), "the finished turn remains visible");
-        let _ = ui.send(hook("UserPromptSubmit")).await;
-        assert!(ui.shows("No changed files recorded during this agent turn"));
-        let _ = ui
-            .send(Message::Changes(changes::Message::ToggleAgentFiles))
-            .await;
-        assert!(ui.shows("c.txt"));
-        assert!(!marked(&ui), "a new prompt clears the previous turn");
-
-        let repo = ui.app.tabs[0].repo.id();
-        let watched = || {
-            Message::Core(CoreEvent::WorkTreeChanged {
-                repo,
-                paths: vec![PathBuf::from("b.txt")],
-            })
-        };
-        let _ = ui.send(watched()).await;
-        assert!(
-            marked(&ui),
-            "the watcher can mark paths a tool did not report"
-        );
-        let _ = ui.send(hook("UserPromptSubmit")).await;
-        let _ = ui.send(hook("Stop")).await;
-        let _ = ui.send(watched()).await;
-        assert!(
-            !marked(&ui),
-            "watcher events after the turn do not mark files"
-        );
-
-        // Too many changes at once to name: the filter cannot tell which
-        // are the agent's, so it shows them all.
-        let _ = ui.send(hook("UserPromptSubmit")).await;
-        let _ = ui
-            .send(Message::Changes(changes::Message::ToggleAgentFiles))
-            .await;
-        assert!(ui.shows("No changed files recorded during this agent turn"));
-        let _ = ui
-            .send(Message::Core(CoreEvent::WorkTreeChanged {
-                repo,
-                paths: Vec::new(),
-            }))
-            .await;
-        assert!(ui.shows("b.txt") && ui.shows("c.txt"));
-    });
 }
 
 // Uses the app's ordinary POSIX shell to replay Claude's captured permission events.

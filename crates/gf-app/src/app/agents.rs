@@ -16,7 +16,6 @@ use iced::futures::{SinkExt, Stream};
 use super::claude_permission;
 use super::dialogs::{Confirm, Purpose};
 use super::{App, Message};
-use crate::features::changes::AgentFile;
 use crate::features::command_log::NoteKind;
 use crate::features::settings_view::{AgentRow, Probe};
 use crate::widgets::format::tilde;
@@ -68,8 +67,26 @@ impl Home {
             .collect()
     }
 
+    /// Agents gf no longer follows: their settings may still hold the hook
+    /// of an older gf.
+    fn legacy_targets(&self) -> Vec<Target> {
+        let Some(dir) = &self.dir else {
+            return Vec::new();
+        };
+        let env = self.env;
+        gf_agent::provider::LEGACY
+            .into_iter()
+            .filter_map(|p| {
+                install::target(p, dir, |var| env.then(|| std::env::var_os(var)).flatten())
+            })
+            .collect()
+    }
+
     fn target(&self, key: &str) -> Option<Target> {
-        self.targets().into_iter().find(|t| t.provider.key == key)
+        self.targets()
+            .into_iter()
+            .chain(self.legacy_targets())
+            .find(|t| t.provider.key == key)
     }
 }
 
@@ -192,7 +209,6 @@ impl App {
             if changed {
                 self.refresh_agent_cards();
             }
-            self.observe_agent_files(id, &event);
             return watch;
         }
         Task::none()
@@ -225,89 +241,6 @@ impl App {
             self.refresh_agent_cards();
         }
         Task::none()
-    }
-
-    fn observe_agent_files(&mut self, shell: u64, event: &gf_agent::AgentEvent) {
-        use gf_agent::EventKind;
-
-        match &event.kind {
-            EventKind::TurnEnded { .. } | EventKind::SessionEnded if event.subagent.is_none() => {
-                for tab in &mut self.tabs {
-                    tab.changes.finish_agent_turn(shell, &event.session);
-                }
-            }
-            EventKind::PromptSubmitted | EventKind::ToolFinished(_) => {
-                let Some(cwd) = &event.cwd else {
-                    return;
-                };
-                let Some(tab) = self
-                    .tabs
-                    .iter_mut()
-                    .filter(|tab| cwd.starts_with(tab.repo.cwd()))
-                    .max_by_key(|tab| tab.repo.cwd().components().count())
-                else {
-                    return;
-                };
-                match &event.kind {
-                    EventKind::PromptSubmitted if event.subagent.is_none() => {
-                        tab.changes.start_agent_turn(shell, &event.session);
-                    }
-                    EventKind::ToolFinished(tool) => {
-                        let paths = tool.files.iter().filter_map(|path| {
-                            let relative = path.strip_prefix(tab.repo.cwd()).ok()?;
-                            (!relative.as_os_str().is_empty()
-                                && relative.components().all(|component| {
-                                    matches!(component, std::path::Component::Normal(_))
-                                }))
-                            .then_some(relative)
-                        });
-                        tab.changes.note_agent_files(
-                            shell,
-                            &event.session,
-                            paths,
-                            AgentFile::Reported,
-                        );
-                    }
-                    _ => {}
-                }
-            }
-            _ => {}
-        }
-    }
-
-    /// Watcher paths are relative to their worktree. They may include the
-    /// user's own changes, so the list distinguishes them from tool reports.
-    /// No paths means too many changed to list: which ones were the
-    /// agent's is then unknown.
-    pub(super) fn observe_agent_watch_paths(
-        &mut self,
-        repo: gf_core::model::RepoId,
-        paths: &[PathBuf],
-    ) {
-        let Some(index) = self.tabs.iter().position(|tab| tab.repo.id() == repo) else {
-            return;
-        };
-        let Some((shell, session)) = self.tabs[index].changes.active_agent_turn() else {
-            return;
-        };
-        if self
-            .tabs
-            .iter()
-            .any(|tab| tab.terminal.agent_is_working(shell, session))
-        {
-            let session = session.to_owned();
-            let changes = &mut self.tabs[index].changes;
-            if paths.is_empty() {
-                changes.lose_agent_files(shell, &session);
-            } else {
-                changes.note_agent_files(
-                    shell,
-                    &session,
-                    paths.iter().map(PathBuf::as_path),
-                    AgentFile::Observed,
-                );
-            }
-        }
     }
 
     /// Hands the agents in every tab's shells to every tab's worktree
@@ -364,9 +297,10 @@ impl App {
 
 impl App {
     /// Reads, off the UI thread, whether each agent CLI is installed and
-    /// has gf's hook (TOOLS → AGENTS).
+    /// has gf's hook (Settings → AGENTS).
     pub(super) fn probe_agent_hooks(&mut self) -> Task<Message> {
         let targets = self.agent_home.targets();
+        let legacy = self.agent_home.legacy_targets();
         if self.settings_page.agents.is_empty() {
             self.settings_page.agents = targets
                 .iter()
@@ -381,9 +315,16 @@ impl App {
         }
         Task::perform(
             async move {
-                tokio::task::spawn_blocking(move || targets.iter().map(read_row).collect())
-                    .await
-                    .unwrap_or_default()
+                tokio::task::spawn_blocking(move || {
+                    let mut rows: Vec<AgentRow> = targets.iter().map(read_row).collect();
+                    // An old agent is listed only while its hook is there.
+                    rows.extend(legacy.iter().map(read_row).filter(|row| {
+                        matches!(row.hook, Probe::Known(install::HookState::Installed(_)))
+                    }));
+                    rows
+                })
+                .await
+                .unwrap_or_default()
             },
             Message::AgentHooks,
         )
@@ -465,7 +406,13 @@ impl App {
         install: bool,
         result: Result<(), String>,
     ) -> Task<Message> {
-        let name = gf_agent::provider::find(key).map_or(key, |p| p.name);
+        let name = gf_agent::provider::find(key)
+            .or_else(|| {
+                gf_agent::provider::LEGACY
+                    .into_iter()
+                    .find(|p| p.key == key)
+            })
+            .map_or(key, |p| p.name);
         match result {
             Ok(()) if install => self.flash(
                 NoteKind::Info,
@@ -596,6 +543,34 @@ mod tests {
         let claude = home.target("claude").expect("claude");
         assert!(claude.file.starts_with(dir.path()));
         assert_eq!(home.targets().len(), gf_agent::provider::ALL.len());
+    }
+
+    #[test]
+    fn a_hook_of_an_agent_gf_dropped_can_still_be_taken_out() {
+        let dir = tempfile::tempdir().expect("dir");
+        let home = Home::at(dir.path(), None);
+        let gemini = home.target("gemini").expect("legacy target");
+        assert!(
+            !home.targets().iter().any(|t| t.provider.key == "gemini"),
+            "not an agent gf follows"
+        );
+        std::fs::create_dir_all(gemini.file.parent().expect("dir")).expect("folder");
+        std::fs::write(
+            &gemini.file,
+            r#"{"model":"x","hooks":{"BeforeTool":[{"hooks":[{"type":"command","command":"/p/gf-agent-hook gemini"}]}]}}"#,
+        )
+        .expect("old settings");
+        assert!(matches!(
+            read_row(&gemini).hook,
+            Probe::Known(install::HookState::Installed(_))
+        ));
+        install::apply(&gemini, &Change::Remove).expect("remove");
+        assert!(matches!(
+            read_row(&gemini).hook,
+            Probe::Known(install::HookState::Absent)
+        ));
+        let left = std::fs::read_to_string(&gemini.file).expect("settings");
+        assert!(left.contains("\"model\""));
     }
 
     #[test]

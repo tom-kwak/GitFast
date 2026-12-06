@@ -390,7 +390,6 @@ impl App {
     }
 
     pub(super) fn open_dialog(&mut self, dialog: Dialog<Purpose>) -> Task<Message> {
-        self.cancel_theme_preview();
         let focus = dialog.has_fields();
         // A background check can open a dialog while Ctrl+Tab is held.
         // Cancel the switch so releasing Ctrl cannot dismiss the dialog.
@@ -1168,18 +1167,27 @@ impl App {
             }
             Purpose::CleanupWorktrees { base, trees } => {
                 let delete_branches = check(0);
-                let paths = trees.iter().map(|(p, _)| p.clone()).collect();
-                self.op(
+                let Some(id) = self.active_tab().map(|t| t.repo.id()) else {
+                    return Task::none();
+                };
+                self.cleanup_trees(
+                    id,
                     format!("remove {} merged worktree(s)", trees.len()),
-                    OpKind::RemoveWorktrees(paths),
-                    move |r| async move { cleanup_worktrees(&r, &base, &trees, delete_branches).await },
+                    base,
+                    trees,
+                    delete_branches,
                 )
             }
-            Purpose::RemoveWorktree { path, force } => self.op(
-                format!("remove worktree {}", worktree_label(&path)),
-                OpKind::RemoveWorktrees(vec![path.clone()]),
-                move |r| async move { r.remove_worktree(&path, force).await },
-            ),
+            Purpose::RemoveWorktree { path, force } => {
+                // Asked and told in the dialog: what runs in the folder
+                // would hold it (and die with it).
+                self.close_shells_in(std::slice::from_ref(&path));
+                self.op(
+                    format!("remove worktree {}", worktree_label(&path)),
+                    OpKind::RemoveWorktrees(vec![path.clone()]),
+                    move |r| async move { r.remove_worktree(&path, force).await },
+                )
+            }
             Purpose::UpdateSubmodules => {
                 // Undo checks the previous commits out again in submodules
                 // that were already there; newly cloned ones stay.

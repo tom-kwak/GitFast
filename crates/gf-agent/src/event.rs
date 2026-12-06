@@ -50,6 +50,11 @@ pub enum EventKind {
     TurnEnded {
         message: Option<String>,
     },
+    /// The turn was cut short (interrupt, API failure): it ended, and what
+    /// it ran in the background did not report that it stopped.
+    TurnAborted {
+        message: Option<String>,
+    },
     SessionEnded,
 }
 
@@ -66,6 +71,7 @@ impl EventKind {
             Self::SubagentStarted => "subagent started",
             Self::SubagentStopped { .. } => "subagent stopped",
             Self::TurnEnded { .. } => "turn ended",
+            Self::TurnAborted { .. } => "turn aborted",
             Self::SessionEnded => "session ended",
         }
     }
@@ -126,6 +132,8 @@ pub fn parse(provider: &Provider, payload: &[u8]) -> Option<AgentEvent> {
         EventKind::SubagentStopped { message: message() }
     } else if is(ev.turn_end) {
         EventKind::TurnEnded { message: message() }
+    } else if is(ev.turn_abort) {
+        EventKind::TurnAborted { message: message() }
     } else if is(ev.session_end) {
         EventKind::SessionEnded
     } else {
@@ -247,7 +255,7 @@ pub(crate) fn clip(s: &str, max: usize) -> String {
 #[cfg(test)]
 mod tests {
     use super::*;
-    use crate::provider::{CLAUDE, CODEX, GEMINI};
+    use crate::provider::{CLAUDE, CODEX};
     use serde_json::json;
 
     fn event(provider: &Provider, raw: Value) -> Option<AgentEvent> {
@@ -327,11 +335,6 @@ mod tests {
             json!({"notification_type": "idle_prompt"}),
         );
         assert_eq!(event(&CLAUDE, idle), None);
-        let gemini = with(
-            base("Notification"),
-            json!({"notification_type": "ToolPermission"}),
-        );
-        assert!(event(&GEMINI, gemini).is_some());
     }
 
     #[test]

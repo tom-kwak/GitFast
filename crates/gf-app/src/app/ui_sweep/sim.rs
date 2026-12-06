@@ -17,7 +17,7 @@ use iced_test::core::{Element, Event, Size, clipboard, mouse, renderer, widget, 
 use iced_test::renderer::Renderer;
 use iced_test::runtime::{UserInterface, user_interface};
 
-use super::{Message, WINDOW};
+use super::{Message, WINDOW, profile};
 
 std::thread_local! {
     /// The thread's renderer while no window holds it.
@@ -128,43 +128,57 @@ impl<'a> Sim<'a> {
     }
 
     /// A hash of the window drawn as `Simulator::snapshot` draws it.
+    ///
+    /// Drawn at 1×, not the 2× of [`Self::pixels`]: a quarter of the pixels
+    /// to rasterize (that is what costs), and a change one shows is shown
+    /// by the other (compared on 476 clicks of six sweeps: no difference).
     pub fn frame(&mut self, theme: &iced::Theme) -> u64 {
-        let (_, rgba) = self.pixels(theme);
-        let mut hasher = std::hash::DefaultHasher::new();
-        rgba.hash(&mut hasher);
-        hasher.finish()
+        let scale = 1.0;
+        let (_, rgba) = self.pixels_at(theme, scale);
+        profile::time("frame › hash", || {
+            let mut hasher = std::hash::DefaultHasher::new();
+            rgba.hash(&mut hasher);
+            hasher.finish()
+        })
     }
 
     /// The window drawn at 2× as RGBA bytes, with its size in pixels.
     pub fn pixels(&mut self, theme: &iced::Theme) -> (Size<u32>, Vec<u8>) {
+        self.pixels_at(theme, 2.0)
+    }
+
+    fn pixels_at(&mut self, theme: &iced::Theme, scale: f32) -> (Size<u32>, Vec<u8>) {
         use iced_test::core::theme::Base;
         let base = theme.base();
         let cursor = self.cursor;
         let ui = self.ui.as_mut().expect("laid out");
         let renderer = self.renderer.as_mut().expect("a renderer");
-        let _ = ui.update(
-            &[Event::Window(window::Event::RedrawRequested(
-                iced_test::core::time::Instant::now(),
-            ))],
-            cursor,
-            renderer,
-            &mut clipboard::Null,
-            &mut self.messages,
-        );
-        ui.draw(
-            renderer,
-            theme,
-            &renderer::Style {
-                text_color: base.text_color,
-            },
-            cursor,
-        );
-        let scale = 2.0;
+        profile::time("frame › layout+draw", || {
+            let _ = ui.update(
+                &[Event::Window(window::Event::RedrawRequested(
+                    iced_test::core::time::Instant::now(),
+                ))],
+                cursor,
+                renderer,
+                &mut clipboard::Null,
+                &mut self.messages,
+            );
+            ui.draw(
+                renderer,
+                theme,
+                &renderer::Style {
+                    text_color: base.text_color,
+                },
+                cursor,
+            );
+        });
         let size = Size::new(
             (WINDOW.width * scale).round() as u32,
             (WINDOW.height * scale).round() as u32,
         );
-        let rgba = renderer.screenshot(size, scale, base.background_color);
+        let rgba = profile::time("frame › screenshot", || {
+            renderer.screenshot(size, scale, base.background_color)
+        });
         (size, rgba)
     }
 

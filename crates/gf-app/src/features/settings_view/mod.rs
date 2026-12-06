@@ -29,16 +29,18 @@ pub enum Section {
     Accounts,
     Appearance,
     Tools,
+    Agents,
     Confirmations,
     Keys,
     Integrations,
 }
 
 impl Section {
-    pub const ALL: [Self; 6] = [
+    pub const ALL: [Self; 7] = [
         Self::Accounts,
         Self::Appearance,
         Self::Tools,
+        Self::Agents,
         Self::Confirmations,
         Self::Keys,
         Self::Integrations,
@@ -49,13 +51,14 @@ impl Section {
             Self::Accounts => "ACCOUNTS",
             Self::Appearance => "APPEARANCE",
             Self::Tools => "TOOLS",
+            Self::Agents => "AGENTS",
             Self::Keys => "KEYS",
             Self::Confirmations => "CONFIRMATIONS",
             Self::Integrations => "INTEGRATIONS",
         }
     }
 
-    /// The `n`th section (0-based), for ⌘1–⌘6.
+    /// The `n`th section (0-based), for ⌘1–⌘7.
     pub fn nth(n: usize) -> Option<Self> {
         Self::ALL.get(n).copied()
     }
@@ -178,11 +181,11 @@ pub struct Page {
     pub editor_open: bool,
     /// Why the editor did not open (shown under its row until a pick).
     pub editor_error: Option<String>,
-    /// TOOLS → AGENTS: each agent and whether gf's hook is in its settings.
+    /// AGENTS: each agent and whether gf's hook is in its settings.
     pub agents: Vec<AgentRow>,
 }
 
-/// TOOLS → AGENTS: one agent CLI.
+/// AGENTS: one agent CLI.
 #[derive(Debug, Clone)]
 pub struct AgentRow {
     pub provider: &'static gf_agent::Provider,
@@ -275,9 +278,6 @@ pub enum Message {
     EditJira,
     DisableJira,
     SetTheme(&'static str),
-    EnterThemeCard(&'static str),
-    LeaveThemeCard(&'static str),
-    PreviewTheme(u64),
     /// Font size one step smaller (`-1`) or larger (`1`).
     FontSize(i8),
     /// Open the log-in dialog with the current repository's host if available.
@@ -359,6 +359,7 @@ pub fn view<'a>(t: &'a Tokens, p: Props<'a>) -> Element<'a, Message> {
         Section::Accounts => accounts(t, &p),
         Section::Appearance => appearance::view(t, &p.settings.appearance, p.system_dark),
         Section::Tools => tools(t, &p),
+        Section::Agents => agents(t, &p.page.agents),
         Section::Keys => keys(t, p.page, p.keymap),
         Section::Confirmations => confirmations(t, p.settings),
         Section::Integrations => integrations(t, p.jira),
@@ -1025,13 +1026,12 @@ fn tools<'a>(t: &'a Tokens, p: &Props<'a>) -> Element<'a, Message> {
                 ),
             ]
         ),
-        agents(t, &p.page.agents),
     ]
     .spacing(10)
     .into()
 }
 
-/// TOOLS → AGENTS: per agent CLI, whether its hook reports to gf, and the
+/// AGENTS: per agent CLI, whether its hook reports to gf, and the
 /// button that puts it in or takes it out.
 fn agents<'a>(t: &'a Tokens, rows: &'a [AgentRow]) -> Element<'a, Message> {
     use gf_agent::install::HookState;
@@ -1043,7 +1043,14 @@ fn agents<'a>(t: &'a Tokens, rows: &'a [AgentRow]) -> Element<'a, Message> {
     ));
     for row in rows {
         let key = row.provider.key;
+        // An agent gf no longer follows, with the hook of an older gf left
+        // in its settings: only to take out.
+        let legacy = gf_agent::provider::find(key).is_none();
         let (state, button): (Element<'a, Message>, Option<(&str, bool)>) = match &row.hook {
+            Probe::Known(HookState::Installed(_)) if legacy => (
+                colored(t, "⚠ old gf hook, no longer used", t.warning()).into(),
+                Some(("Remove", false)),
+            ),
             Probe::Checking => (dim(t, "checking…").into(), None),
             Probe::Known(HookState::Installed(_)) => (
                 colored(t, "● reports to gf", t.success()).into(),
@@ -1234,9 +1241,10 @@ mod tests {
         assert_eq!(Section::Accounts.step(false), Section::Appearance);
         assert_eq!(Section::Keys.step(false), Section::Integrations);
         assert_eq!(Section::Integrations.step(false), Section::Integrations);
-        assert_eq!(Section::nth(3), Some(Section::Confirmations));
-        assert_eq!(Section::nth(4), Some(Section::Keys));
-        assert_eq!(Section::nth(5), Some(Section::Integrations));
-        assert_eq!(Section::nth(6), None);
+        assert_eq!(Section::nth(3), Some(Section::Agents));
+        assert_eq!(Section::nth(4), Some(Section::Confirmations));
+        assert_eq!(Section::nth(5), Some(Section::Keys));
+        assert_eq!(Section::nth(6), Some(Section::Integrations));
+        assert_eq!(Section::nth(7), None);
     }
 }

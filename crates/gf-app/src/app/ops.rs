@@ -631,6 +631,22 @@ impl App {
             return Task::none();
         };
         let repo = tab.repo.clone();
+        self.op_recorded_in(repo, label, kind, record, f)
+    }
+
+    /// [`Self::op_recorded`] on `repo`, not on the active tab's.
+    pub(super) fn op_recorded_in<F, Fut>(
+        &mut self,
+        repo: Repository,
+        label: impl Into<String>,
+        kind: OpKind,
+        record: Option<Record>,
+        f: F,
+    ) -> Task<Message>
+    where
+        F: FnOnce(Repository) -> Fut,
+        Fut: Future<Output = gf_core::Result<()>> + Send + 'static,
+    {
         // Deleting a tree's folder can take seconds: its card says so at
         // once, in every tab on the repository.
         if let OpKind::RemoveWorktrees(paths) = &kind {
