@@ -29,7 +29,9 @@ impl App {
             tokens: &self.tokens,
             scrollback: self.settings.terminal.scrollback_lines(),
             option_as_meta: self.settings.terminal.option_as_meta,
-            agent_socket: Some(&self.agent_socket),
+            agent_socket: self
+                .agent_socket_ready
+                .then_some(self.agent_socket.as_path()),
         })
     }
 
@@ -44,7 +46,9 @@ impl App {
             tokens: &self.tokens,
             scrollback: self.settings.terminal.scrollback_lines(),
             option_as_meta: self.settings.terminal.option_as_meta,
-            agent_socket: Some(&self.agent_socket),
+            agent_socket: self
+                .agent_socket_ready
+                .then_some(self.agent_socket.as_path()),
         };
         match m {
             terminal::Message::New => tab.terminal.spawn(&launch),

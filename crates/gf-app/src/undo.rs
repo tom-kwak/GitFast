@@ -143,14 +143,33 @@ pub fn batch_move(steps: &[Step], redo: bool) -> Option<(&str, &str, Option<&str
 #[derive(Debug, Clone, Default, Serialize, Deserialize)]
 pub struct History {
     /// Oldest first; the last one is undone next.
+    #[serde(deserialize_with = "load_steps")]
     pub undo: Vec<Step>,
     /// Undone steps, the last one is redone next. Saved too, so an undo
     /// can still be redone after gf restarts (each redo is guarded).
-    #[serde(default)]
+    #[serde(default, deserialize_with = "load_steps")]
     pub redo: Vec<Step>,
     /// An operation that stopped on conflicts (see [`Pending`]).
     #[serde(default)]
     pub pending: Option<Pending>,
+}
+
+fn load_steps<'de, D: serde::Deserializer<'de>>(deserializer: D) -> Result<Vec<Step>, D::Error> {
+    #[derive(Deserialize)]
+    struct SavedStep {
+        #[serde(default)]
+        agent_turn: bool,
+        #[serde(flatten)]
+        step: Step,
+    }
+
+    // Experimental agent checkpoints require a restore path that was removed.
+    // Keep the ordinary undo and redo steps around them.
+    Ok(Vec::<SavedStep>::deserialize(deserializer)?
+        .into_iter()
+        .filter(|saved| !saved.agent_turn)
+        .map(|saved| saved.step)
+        .collect())
 }
 
 impl History {
@@ -540,6 +559,22 @@ mod tests {
         std::fs::write(&file, br#"{"undo":[]}"#).expect("write");
         let loaded = History::load(dir.path());
         assert!(loaded.redo.is_empty() && loaded.pending.is_none());
+    }
+
+    #[test]
+    fn experimental_agent_checkpoints_are_skipped_on_load() {
+        let mut checkpoint = serde_json::to_value(step("agent turn")).expect("encode step");
+        checkpoint["agent_turn"] = true.into();
+        let mut ordinary = serde_json::to_value(step("stage")).expect("encode step");
+        ordinary["agent_turn"] = false.into();
+        let saved = serde_json::json!({
+            "undo": [ordinary, checkpoint],
+            "redo": [step("commit"), checkpoint],
+        });
+        let loaded: History = serde_json::from_value(saved).expect("decode history");
+        assert_eq!(loaded.next(false).expect("undo").label, "stage");
+        assert_eq!(loaded.next(true).expect("redo").label, "commit");
+        assert_eq!((loaded.undo.len(), loaded.redo.len()), (1, 1));
     }
 
     #[test]

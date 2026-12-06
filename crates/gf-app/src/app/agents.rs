@@ -3,7 +3,9 @@
 
 use std::ffi::OsString;
 use std::hash::{Hash, Hasher};
+use std::io::{self, Write};
 use std::path::{Path, PathBuf};
+use std::sync::atomic::{AtomicU64, Ordering};
 use std::time::Instant;
 
 use gf_agent::install::{self, BRIDGE, Change, Target};
@@ -11,8 +13,10 @@ use gf_agent::transport::{Envelope, Listener};
 use iced::Task;
 use iced::futures::{SinkExt, Stream};
 
+use super::claude_permission;
 use super::dialogs::{Confirm, Purpose};
 use super::{App, Message};
+use crate::features::changes::AgentFile;
 use crate::features::command_log::NoteKind;
 use crate::features::settings_view::{AgentRow, Probe};
 use crate::widgets::format::tilde;
@@ -79,8 +83,8 @@ impl Hash for Socket {
     }
 }
 
-/// Listens on the socket for as long as gf runs. Without a socket gf
-/// works as before; agents' hooks then find nobody and do nothing.
+/// Listens on the socket for as long as gf runs. Shells name the socket to
+/// their agents only once gf listens; without it gf works as before.
 pub(super) fn events(socket: &Socket) -> impl Stream<Item = Message> + use<> {
     let path = socket.0.clone();
     iced::stream::channel(64, async move |mut out| {
@@ -91,23 +95,43 @@ pub(super) fn events(socket: &Socket) -> impl Stream<Item = Message> + use<> {
                 return;
             }
         };
-        loop {
-            match listener.next().await {
-                Ok(envelope) => {
-                    if out.send(Message::Agent(envelope)).await.is_err() {
-                        return;
-                    }
-                }
-                Err(error) => {
-                    tracing::warn!(%error, "agent socket closed");
-                    return;
-                }
+        if out.send(Message::AgentSocket(true)).await.is_err() {
+            return;
+        }
+        // Failed connections are retried inside; this ends only if the
+        // listener's task died.
+        while let Some(envelope) = listener.next().await {
+            if out.send(Message::Agent(envelope)).await.is_err() {
+                return;
             }
         }
+        tracing::warn!("agent socket closed");
+        let _ = out.send(Message::AgentSocket(false)).await;
     })
 }
 
 impl App {
+    /// Refreshes the existing shared copy without touching agent settings.
+    pub(super) fn refresh_agent_bridge(&self) -> Task<Message> {
+        let Some(shipped) = self
+            .agent_home
+            .bridge
+            .clone()
+            .filter(|_| self.agent_home.dir.is_some())
+        else {
+            return Task::none();
+        };
+        let placed = self.paths.data_dir().join("bin").join(bridge_name());
+        Task::future(async move {
+            match tokio::task::spawn_blocking(move || refresh_bridge(&shipped, &placed)).await {
+                Ok(Ok(())) => {}
+                Ok(Err(error)) => tracing::warn!(%error, "agent bridge refresh failed"),
+                Err(error) => tracing::warn!(%error, "agent bridge refresh task failed"),
+            }
+        })
+        .discard()
+    }
+
     /// Takes an agent's event into the shell it came from. Events from
     /// agents outside gf's shells, of unknown agents, or that gf does not
     /// use are dropped.
@@ -135,13 +159,155 @@ impl App {
             .iter_mut()
             .enumerate()
             .find(|(_, t)| t.terminal.owns(id))
-            && tab
-                .terminal
-                .agent_event(id, provider, &event, i == active, Instant::now())
+        {
+            if !tab.terminal.accepts_agent_hook(id, provider) {
+                return Task::none();
+            }
+            let changed =
+                tab.terminal
+                    .agent_event(id, provider, &event, i == active, Instant::now());
+            let watch = if provider.key == "claude"
+                && event.subagent.is_none()
+                && matches!(event.kind, gf_agent::EventKind::PermissionAsked(Some(_)))
+                && let Some(request) =
+                    claude_permission::Request::from_hook(&envelope.payload, &event.session)
+            {
+                static NEXT_WATCH: AtomicU64 = AtomicU64::new(1);
+                let watch = NEXT_WATCH.fetch_add(1, Ordering::Relaxed);
+                let (stop, watch_stop) = tokio::sync::oneshot::channel();
+                tab.terminal.watch_claude_permission(id, watch, stop);
+                let session = event.session.clone();
+                Task::future(async move { request.denied(&session, watch_stop).await }).then(
+                    move |denied| {
+                        if denied {
+                            Task::done(Message::ClaudePermissionRejected(id, watch))
+                        } else {
+                            Task::none()
+                        }
+                    },
+                )
+            } else {
+                Task::none()
+            };
+            if changed {
+                self.refresh_agent_cards();
+            }
+            self.observe_agent_files(id, &event);
+            return watch;
+        }
+        Task::none()
+    }
+
+    /// Agents that stopped without saying so (Esc) wait for a prompt
+    /// again, so the files the user edits next are not taken for theirs.
+    pub(super) fn end_quiet_agent_turns(&mut self) {
+        let now = Instant::now();
+        let mut changed = false;
+        for tab in &mut self.tabs {
+            changed |= tab.terminal.end_quiet_turns(now);
+        }
+        if changed {
+            self.refresh_agent_cards();
+        }
+    }
+
+    pub(super) fn on_claude_permission_rejected(
+        &mut self,
+        shell: u64,
+        watch: u64,
+    ) -> Task<Message> {
+        let now = Instant::now();
+        if self
+            .tabs
+            .iter_mut()
+            .any(|tab| tab.terminal.claude_permission_rejected(shell, watch, now))
         {
             self.refresh_agent_cards();
         }
         Task::none()
+    }
+
+    fn observe_agent_files(&mut self, shell: u64, event: &gf_agent::AgentEvent) {
+        use gf_agent::EventKind;
+
+        match &event.kind {
+            EventKind::TurnEnded { .. } | EventKind::SessionEnded if event.subagent.is_none() => {
+                for tab in &mut self.tabs {
+                    tab.changes.finish_agent_turn(shell, &event.session);
+                }
+            }
+            EventKind::PromptSubmitted | EventKind::ToolFinished(_) => {
+                let Some(cwd) = &event.cwd else {
+                    return;
+                };
+                let Some(tab) = self
+                    .tabs
+                    .iter_mut()
+                    .filter(|tab| cwd.starts_with(tab.repo.cwd()))
+                    .max_by_key(|tab| tab.repo.cwd().components().count())
+                else {
+                    return;
+                };
+                match &event.kind {
+                    EventKind::PromptSubmitted if event.subagent.is_none() => {
+                        tab.changes.start_agent_turn(shell, &event.session);
+                    }
+                    EventKind::ToolFinished(tool) => {
+                        let paths = tool.files.iter().filter_map(|path| {
+                            let relative = path.strip_prefix(tab.repo.cwd()).ok()?;
+                            (!relative.as_os_str().is_empty()
+                                && relative.components().all(|component| {
+                                    matches!(component, std::path::Component::Normal(_))
+                                }))
+                            .then_some(relative)
+                        });
+                        tab.changes.note_agent_files(
+                            shell,
+                            &event.session,
+                            paths,
+                            AgentFile::Reported,
+                        );
+                    }
+                    _ => {}
+                }
+            }
+            _ => {}
+        }
+    }
+
+    /// Watcher paths are relative to their worktree. They may include the
+    /// user's own changes, so the list distinguishes them from tool reports.
+    /// No paths means too many changed to list: which ones were the
+    /// agent's is then unknown.
+    pub(super) fn observe_agent_watch_paths(
+        &mut self,
+        repo: gf_core::model::RepoId,
+        paths: &[PathBuf],
+    ) {
+        let Some(index) = self.tabs.iter().position(|tab| tab.repo.id() == repo) else {
+            return;
+        };
+        let Some((shell, session)) = self.tabs[index].changes.active_agent_turn() else {
+            return;
+        };
+        if self
+            .tabs
+            .iter()
+            .any(|tab| tab.terminal.agent_is_working(shell, session))
+        {
+            let session = session.to_owned();
+            let changes = &mut self.tabs[index].changes;
+            if paths.is_empty() {
+                changes.lose_agent_files(shell, &session);
+            } else {
+                changes.note_agent_files(
+                    shell,
+                    &session,
+                    paths.iter().map(PathBuf::as_path),
+                    AgentFile::Observed,
+                );
+            }
+        }
     }
 
     /// Hands the agents in every tab's shells to every tab's worktree
@@ -209,6 +375,7 @@ impl App {
                     file: t.file.clone(),
                     found: false,
                     hook: Probe::Checking,
+                    additional_hook_file: None,
                 })
                 .collect();
         }
@@ -312,6 +479,19 @@ impl App {
 
 /// One agent's row, read from disk.
 fn read_row(target: &Target) -> AgentRow {
+    let hook = match install::state(target) {
+        Ok(state) => Probe::Known(state),
+        Err(error) => Probe::Failed(error.to_string()),
+    };
+    let additional_hook_file = (target.provider.key == "codex"
+        && matches!(hook, Probe::Known(install::HookState::Installed(_))))
+    .then(|| target.file.with_file_name("hooks.json"))
+    .filter(|file| {
+        std::fs::read_to_string(file)
+            .ok()
+            .and_then(|text| install::find(&text, install::Format::Json).ok().flatten())
+            .is_some()
+    });
     AgentRow {
         provider: target.provider,
         file: target.file.clone(),
@@ -320,10 +500,8 @@ fn read_row(target: &Target) -> AgentRow {
             .programs
             .iter()
             .any(|p| on_path(p, gf_core::tool_path::tool_path())),
-        hook: match install::state(target) {
-            Ok(state) => Probe::Known(state),
-            Err(error) => Probe::Failed(error.to_string()),
-        },
+        hook,
+        additional_hook_file,
     }
 }
 
@@ -355,11 +533,44 @@ fn place_bridge(shipped: Option<&Path>, bin: &Path) -> Result<PathBuf, String> {
     };
     std::fs::create_dir_all(bin).map_err(|e| e.to_string())?;
     let placed = bin.join(&name);
-    // Replaced whole: an agent may be running the old copy right now.
-    let temp = bin.join(format!("{name}.new"));
-    std::fs::copy(shipped, &temp).map_err(|e| e.to_string())?;
-    std::fs::rename(&temp, &placed).map_err(|e| e.to_string())?;
+    replace_bridge(
+        shipped,
+        &placed,
+        &std::fs::read(shipped).map_err(|e| e.to_string())?,
+    )
+    .map_err(|e| e.to_string())?;
     Ok(placed)
+}
+
+fn refresh_bridge(shipped: &Path, placed: &Path) -> io::Result<()> {
+    if !shipped.is_file() {
+        return Ok(());
+    }
+    let current = match std::fs::read(placed) {
+        Ok(current) => current,
+        Err(e) if e.kind() == io::ErrorKind::NotFound => return Ok(()),
+        Err(e) => return Err(e),
+    };
+    let update = std::fs::read(shipped)?;
+    if current != update {
+        replace_bridge(shipped, placed, &update)?;
+    }
+    Ok(())
+}
+
+fn replace_bridge(shipped: &Path, placed: &Path, bytes: &[u8]) -> io::Result<()> {
+    let bin = placed
+        .parent()
+        .expect("bridge path includes its bin directory");
+    // Unique staging files keep parallel launches and installs from seeing
+    // or overwriting each other's work. A failed replacement leaves the old
+    // copy runnable, and the next startup can retry it.
+    let mut temp = tempfile::NamedTempFile::new_in(bin)?;
+    temp.write_all(bytes)?;
+    temp.as_file()
+        .set_permissions(std::fs::metadata(shipped)?.permissions())?;
+    temp.into_temp_path().persist(placed)?;
+    Ok(())
 }
 
 #[cfg(test)]
@@ -373,6 +584,8 @@ mod tests {
         let path = std::env::join_paths([dir.path()]).expect("path");
         assert!(on_path("claude", &path));
         assert!(!on_path("codex", &path));
+        std::fs::write(dir.path().join("codex.cmd"), "").expect("npm launcher");
+        assert!(on_path("codex", &path));
     }
 
     #[test]
@@ -382,5 +595,58 @@ mod tests {
         let claude = home.target("claude").expect("claude");
         assert!(claude.file.starts_with(dir.path()));
         assert_eq!(home.targets().len(), gf_agent::provider::ALL.len());
+    }
+
+    #[test]
+    fn codex_reports_a_second_file_with_a_gf_hook() {
+        let dir = tempfile::tempdir().expect("dir");
+        let codex = Home::at(dir.path(), None)
+            .target("codex")
+            .expect("Codex target");
+        let bridge = dir.path().join(bridge_name());
+        install::apply(&codex, &Change::Install(bridge)).expect("install inline hooks");
+        let path = codex.file.with_file_name("hooks.json");
+        std::fs::write(
+            &path,
+            r#"{"hooks":{"SessionStart":[{"hooks":[{"command":"other"}]}]}}"#,
+        )
+        .expect("write unrelated hook");
+        assert_eq!(read_row(&codex).additional_hook_file, None);
+        std::fs::write(
+            &path,
+            r#"{"hooks":{"SessionStart":[{"hooks":[{"command":"gf-agent-hook claude"}]}]}}"#,
+        )
+        .expect("write a second gf hook");
+        assert_eq!(read_row(&codex).additional_hook_file, Some(path));
+    }
+
+    #[test]
+    fn startup_refreshes_only_an_existing_bridge_when_the_binary_changes() {
+        let dir = tempfile::tempdir().expect("dir");
+        let shipped = dir.path().join("shipped");
+        let placed = dir.path().join("installed");
+        std::fs::write(&shipped, b"new").expect("write shipped bridge");
+        refresh_bridge(&shipped, &placed).expect("skip a fresh installation");
+        assert!(!placed.exists());
+
+        std::fs::write(&placed, b"old").expect("write old bridge");
+        refresh_bridge(&shipped, &placed).expect("refresh existing bridge");
+        assert_eq!(std::fs::read(&placed).expect("read replacement"), b"new");
+        let updated = std::fs::metadata(&placed)
+            .expect("replacement metadata")
+            .modified();
+        refresh_bridge(&shipped, &placed).expect("skip an identical bridge");
+        assert_eq!(
+            updated.expect("replacement time"),
+            std::fs::metadata(&placed)
+                .expect("bridge metadata")
+                .modified()
+                .expect("bridge time")
+        );
+        refresh_bridge(&dir.path().join("missing"), &placed).expect("skip a missing package");
+        assert_eq!(
+            std::fs::read(&placed).expect("preserve installation"),
+            b"new"
+        );
     }
 }

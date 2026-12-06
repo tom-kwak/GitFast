@@ -55,6 +55,58 @@ fn a_claude_session_with_a_subagent() {
 }
 
 #[test]
+fn claude_keeps_the_permission_request_details_until_the_tool_finishes() {
+    let parse = |payload: &[u8]| event::parse(&provider::CLAUDE, payload).expect("Claude hook");
+    let start = parse(include_bytes!(
+        "fixtures/claude-permission/00-PreToolUse.json"
+    ));
+    let request = parse(include_bytes!(
+        "fixtures/claude-permission/01-PermissionRequest.json"
+    ));
+    let notice = parse(include_bytes!(
+        "fixtures/claude-permission/02-Notification.json"
+    ));
+    let finish = parse(include_bytes!(
+        "fixtures/claude-permission/03-PostToolUse.json"
+    ));
+    let stop = parse(include_bytes!("fixtures/claude-permission/04-Stop.json"));
+    let now = Instant::now();
+    let later = now + std::time::Duration::from_secs(6);
+
+    // The bridge can miss PreToolUse. PermissionRequest still names the tool.
+    for first in [&start, &request] {
+        let mut session = Session::new(&provider::CLAUDE, first, now);
+        session.apply(&request, now);
+        assert_eq!(session.status(), "asks to run Write approval.txt");
+        assert!(!session.apply(&notice, later));
+        assert_eq!(session.status(), "asks to run Write approval.txt");
+        assert_eq!(session.since, now);
+        session.apply(&finish, later);
+        assert_eq!(session.activity, Activity::Working);
+        session.apply(&stop, later);
+        assert_eq!(session.activity, Activity::Waiting);
+    }
+}
+
+#[test]
+fn a_codex_interrupt_clears_a_pending_request() {
+    let start = include_bytes!("fixtures/codex-permission/00-PreToolUse.json");
+    let request = include_bytes!("fixtures/codex-permission/01-PermissionRequest.json");
+    let interrupt = include_bytes!("fixtures/codex-permission/02-Interrupt.json");
+    let parse = |payload: &[u8]| event::parse(&provider::CODEX, payload).expect("Codex hook");
+    let now = Instant::now();
+    let mut session = Session::new(&provider::CODEX, &parse(start), now);
+    session.apply(&parse(request), now);
+    assert_eq!(
+        session.status(),
+        "asks to run Bash printf gf-permission-probe"
+    );
+    session.apply(&parse(interrupt), now);
+    assert_eq!(session.activity, Activity::Waiting);
+    assert!(session.tool.is_none());
+}
+
+#[test]
 fn a_codex_session_with_a_subagent() {
     let (kinds, session) = replay(&provider::CODEX);
     let EventKind::ToolStarted(shell) = &kinds[2] else {

@@ -47,6 +47,9 @@ pub struct Session {
     pub since: Instant,
     /// The folder it works in, from its last event that said.
     pub cwd: Option<std::path::PathBuf>,
+    /// Between the main agent's prompt and the end of its turn. Subagents
+    /// can go on after it (in the background).
+    in_turn: bool,
 }
 
 impl Session {
@@ -62,6 +65,7 @@ impl Session {
             subagents: Vec::new(),
             since: now,
             cwd: None,
+            in_turn: false,
         };
         session.apply(event, now);
         session
@@ -80,32 +84,38 @@ impl Session {
             (EventKind::SessionStarted, _) => {
                 self.subagents.clear();
                 self.tool = None;
+                self.in_turn = false;
                 self.set(Activity::Waiting)
             }
             (EventKind::PromptSubmitted, _) => {
                 self.subagents.retain(|s| s.running);
                 self.message = None;
+                self.in_turn = true;
                 self.set(Activity::Working)
             }
             (EventKind::ToolStarted(tool), Some(sub)) => {
                 let s = self.subagent(&sub.id, sub.kind.as_deref());
                 s.running = true;
                 s.tool = Some(tool.summary.clone());
-                self.resume()
+                self.subagent_resumed()
             }
             (EventKind::ToolStarted(tool), None) => {
                 self.tool = Some(tool.summary.clone());
                 self.resume()
             }
-            (EventKind::ToolFinished(_), Some(sub)) => {
+            (EventKind::ToolFinished(_) | EventKind::ToolFailed(_), Some(sub)) => {
                 self.subagent(&sub.id, sub.kind.as_deref()).tool = None;
-                self.resume()
+                self.subagent_resumed()
             }
-            (EventKind::ToolFinished(_), None) => {
+            (EventKind::ToolFinished(_) | EventKind::ToolFailed(_), None) => {
                 self.tool = None;
                 self.resume()
             }
             (EventKind::PermissionAsked(tool), _) => {
+                // A later notice can omit the tool named by the request.
+                if tool.is_none() && matches!(self.activity, Activity::Asking(_)) {
+                    return false;
+                }
                 let what = tool
                     .as_ref()
                     .map(|t: &Tool| t.summary.clone())
@@ -129,10 +139,12 @@ impl Session {
             (EventKind::TurnEnded { message }, _) => {
                 self.tool = None;
                 self.message = message.clone();
+                self.in_turn = false;
                 self.set(Activity::Waiting)
             }
             (EventKind::SessionEnded, _) => {
                 self.tool = None;
+                self.in_turn = false;
                 for s in &mut self.subagents {
                     s.running = false;
                     s.tool = None;
@@ -144,6 +156,28 @@ impl Session {
             self.since = now;
         }
         changed
+    }
+
+    /// Clears a permission wait when the provider records the user's rejection.
+    pub fn permission_rejected(&mut self, now: Instant) -> bool {
+        if !matches!(self.activity, Activity::Asking(_)) {
+            return false;
+        }
+        self.tool = None;
+        self.since = now;
+        self.set(Activity::Waiting)
+    }
+
+    /// Ends a turn the agent left without saying so: interrupted (Esc)
+    /// turns send no end-of-turn hook. Returns whether it was working.
+    pub fn interrupted(&mut self, now: Instant) -> bool {
+        if self.activity != Activity::Working {
+            return false;
+        }
+        self.tool = None;
+        self.in_turn = false;
+        self.since = now;
+        self.set(Activity::Waiting)
     }
 
     pub fn running_subagents(&self) -> usize {
@@ -166,10 +200,26 @@ impl Session {
         changed
     }
 
-    /// A tool ran, so a permission prompt was answered.
+    /// The main agent ran a tool: it works (a permission prompt was
+    /// answered, or its turn began before gf listened).
     fn resume(&mut self) -> bool {
+        self.in_turn = true;
         if matches!(self.activity, Activity::Asking(_) | Activity::Waiting) {
             self.set(Activity::Working);
+        }
+        true
+    }
+
+    /// A subagent ran a tool: a permission prompt was answered, but the
+    /// main agent works only if its turn is still open.
+    fn subagent_resumed(&mut self) -> bool {
+        if matches!(self.activity, Activity::Asking(_)) {
+            let back = if self.in_turn {
+                Activity::Working
+            } else {
+                Activity::Waiting
+            };
+            self.set(back);
         }
         true
     }
@@ -278,6 +328,56 @@ mod tests {
         s.apply(&ev(EventKind::PromptSubmitted, None), now);
         let ids: Vec<_> = s.subagents.iter().map(|x| x.id.as_str()).collect();
         assert_eq!(ids, ["bg"]);
+    }
+
+    #[test]
+    fn a_subagent_working_after_the_turn_leaves_the_agent_waiting() {
+        let now = Instant::now();
+        let mut s = Session::new(&CLAUDE, &ev(EventKind::PromptSubmitted, None), now);
+        s.apply(&ev(EventKind::SubagentStarted, Some("bg")), now);
+        s.apply(&ev(EventKind::TurnEnded { message: None }, None), now);
+        s.apply(&ev(EventKind::ToolStarted(tool("Read x")), Some("bg")), now);
+        assert_eq!(s.activity, Activity::Waiting);
+        assert_eq!(s.subagents[0].tool.as_deref(), Some("Read x"));
+        s.apply(&ev(EventKind::PermissionAsked(None), Some("bg")), now);
+        s.apply(
+            &ev(EventKind::ToolFinished(tool("Read x")), Some("bg")),
+            now,
+        );
+        assert_eq!(s.activity, Activity::Waiting);
+    }
+
+    #[test]
+    fn a_subagent_answer_in_the_turn_resumes_the_agent() {
+        let now = Instant::now();
+        let mut s = Session::new(&CLAUDE, &ev(EventKind::PromptSubmitted, None), now);
+        s.apply(
+            &ev(
+                EventKind::PermissionAsked(Some(tool("Bash ls"))),
+                Some("a1"),
+            ),
+            now,
+        );
+        assert_eq!(s.activity, Activity::Asking("Bash ls".into()));
+        s.apply(
+            &ev(EventKind::ToolStarted(tool("Bash ls")), Some("a1")),
+            now,
+        );
+        assert_eq!(s.activity, Activity::Working);
+    }
+
+    #[test]
+    fn an_interrupted_turn_waits_for_a_prompt() {
+        let now = Instant::now();
+        let mut s = Session::new(&CLAUDE, &ev(EventKind::PromptSubmitted, None), now);
+        s.apply(
+            &ev(EventKind::ToolStarted(tool("Bash cargo test")), None),
+            now,
+        );
+        assert!(s.interrupted(now));
+        assert_eq!(s.activity, Activity::Waiting);
+        assert_eq!(s.tool, None);
+        assert!(!s.interrupted(now));
     }
 
     #[test]

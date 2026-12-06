@@ -9207,6 +9207,8 @@ fn an_agent_in_a_shell_shows_what_it_does_and_when_it_asks() {
     let _entered = runtime.enter();
     pollster::block_on(async {
         let mut ui = Ui::open().await;
+        // Shells name the socket to their agents once gf listens.
+        let _ = ui.send(Message::AgentSocket(true)).await;
         let _ = ui.click("▣ terminal").await;
         let id = ui.app.tabs[0].terminal.id().expect("a shell");
 
@@ -9227,8 +9229,10 @@ fn an_agent_in_a_shell_shows_what_it_does_and_when_it_asks() {
             .expect("terminal subscription")
             .stream(iced::futures::stream::pending().boxed());
         let expected = format!("<{id}|{}>", ui.app.agent_socket.display());
+        // The socket's path may wrap at the shell's width.
+        let unwrapped = |ui: &Ui| ui.app.tabs[0].terminal.screen_text(id).replace('\n', "");
         tokio::time::timeout(Duration::from_secs(15), async {
-            while !ui.app.tabs[0].terminal.screen_text(id).contains(&expected) {
+            while !unwrapped(&ui).contains(&expected) {
                 if let Some(event) = events.next().await {
                     let _ = ui.send(Message::Terminal(event)).await;
                 }
@@ -9366,6 +9370,161 @@ async fn settings_connect_an_agent_and_disconnect_it() {
 // The shell runs on a PTY; agents report through it (POSIX shells here).
 #[cfg(unix)]
 #[test]
+fn completed_agent_writes_mark_working_tree_rows_until_the_next_prompt() {
+    let runtime = tokio::runtime::Runtime::new().expect("runtime");
+    let _entered = runtime.enter();
+    pollster::block_on(async {
+        let mut ui = working_tree(Ui::open().await).await;
+        let _ = ui.click("▣ terminal").await;
+        let tab = &ui.app.tabs[0];
+        let shell = tab.terminal.id().expect("shell");
+        let root = tab.repo.cwd().to_owned();
+        let hook = |name| {
+            let raw = serde_json::json!({
+                "session_id": "s",
+                "cwd": root,
+                "hook_event_name": name,
+                "tool_name": "Write",
+                "tool_input": {"file_path": root.join("b.txt")},
+            });
+            Message::Agent(gf_agent::transport::Envelope {
+                provider: "claude".into(),
+                terminal: Some(shell.to_string()),
+                payload: raw.to_string().into_bytes(),
+            })
+        };
+
+        let marked = |ui: &Ui| {
+            let targets = ui.targets();
+            let file = targets
+                .iter()
+                .find(|t| t.label == "b.txt")
+                .expect("changed file");
+            targets
+                .iter()
+                .any(|t| t.label == "◆" && (t.at.y - file.at.y).abs() < 2.0 && t.at.x > file.at.x)
+        };
+        let _ = ui.send(hook("UserPromptSubmit")).await;
+        let _ = ui.send(hook("PreToolUse")).await;
+        assert!(!marked(&ui));
+        let _ = ui.send(hook("PostToolUseFailure")).await;
+        assert!(!marked(&ui));
+        let _ = ui.send(hook("PostToolUse")).await;
+        assert!(marked(&ui), "a finished write is marked");
+        let _ = ui
+            .send(Message::Changes(changes::Message::ToggleAgentFiles))
+            .await;
+        assert!(ui.shows("b.txt"));
+        assert!(!ui.shows("c.txt"), "the filter hides unrelated files");
+        let before = ui.fixture.repo.git(&["status", "--porcelain"]);
+        let _ = ui.send(Message::Changes(changes::Message::StageAll)).await;
+        let _ = ui
+            .send(Message::Changes(changes::Message::UnstageAll))
+            .await;
+        assert_eq!(ui.fixture.repo.git(&["status", "--porcelain"]), before);
+        let _ = ui.send(hook("Stop")).await;
+        assert!(marked(&ui), "the finished turn remains visible");
+        let _ = ui.send(hook("UserPromptSubmit")).await;
+        assert!(ui.shows("No changed files recorded during this agent turn"));
+        let _ = ui
+            .send(Message::Changes(changes::Message::ToggleAgentFiles))
+            .await;
+        assert!(ui.shows("c.txt"));
+        assert!(!marked(&ui), "a new prompt clears the previous turn");
+
+        let repo = ui.app.tabs[0].repo.id();
+        let watched = || {
+            Message::Core(CoreEvent::WorkTreeChanged {
+                repo,
+                paths: vec![PathBuf::from("b.txt")],
+            })
+        };
+        let _ = ui.send(watched()).await;
+        assert!(
+            marked(&ui),
+            "the watcher can mark paths a tool did not report"
+        );
+        let _ = ui.send(hook("UserPromptSubmit")).await;
+        let _ = ui.send(hook("Stop")).await;
+        let _ = ui.send(watched()).await;
+        assert!(
+            !marked(&ui),
+            "watcher events after the turn do not mark files"
+        );
+
+        // Too many changes at once to name: the filter cannot tell which
+        // are the agent's, so it shows them all.
+        let _ = ui.send(hook("UserPromptSubmit")).await;
+        let _ = ui
+            .send(Message::Changes(changes::Message::ToggleAgentFiles))
+            .await;
+        assert!(ui.shows("No changed files recorded during this agent turn"));
+        let _ = ui
+            .send(Message::Core(CoreEvent::WorkTreeChanged {
+                repo,
+                paths: Vec::new(),
+            }))
+            .await;
+        assert!(ui.shows("b.txt") && ui.shows("c.txt"));
+    });
+}
+
+// Uses the app's ordinary POSIX shell to replay Claude's captured permission events.
+#[cfg(unix)]
+#[test]
+fn claude_rejection_clears_the_card_and_ignores_a_late_notification() {
+    let runtime = tokio::runtime::Runtime::new().expect("runtime");
+    let _entered = runtime.enter();
+    pollster::block_on(async {
+        let mut ui = Ui::open().await;
+        let _ = ui.click("▣ terminal").await;
+        let shell = ui.app.tabs[0].terminal.id().expect("shell");
+        let root = ui.app.tabs[0].repo.cwd().to_owned();
+        let transcript = tempfile::tempdir().expect("transcript directory");
+        let session = "02a5b78e-1320-46c2-91f6-87de2a9d67a5";
+        let path = transcript.path().join(format!("{session}.jsonl"));
+        let hook = |event| {
+            Message::Agent(gf_agent::transport::Envelope {
+                provider: "claude".into(),
+                terminal: Some(shell.to_string()),
+                payload: serde_json::json!({
+                    "session_id": session,
+                    "cwd": root,
+                    "transcript_path": path,
+                    "prompt_id": "b8209b9c-3afb-4277-a860-6f53d730af5a",
+                    "hook_event_name": event,
+                    "tool_name": (event == "PermissionRequest").then_some("Write"),
+                    "notification_type": "permission_prompt",
+                })
+                .to_string()
+                .into_bytes(),
+            })
+        };
+        let activity = |ui: &Ui| {
+            ui.app.tabs[0]
+                .worktrees
+                .agent_on(&root)
+                .map(|agent| agent.state)
+        };
+        let watch = ui.app.update(hook("PermissionRequest"));
+        assert_eq!(activity(&ui), Some(worktrees::AgentState::Asking));
+        std::fs::write(
+            &path,
+            include_bytes!(
+                "../../../gf-agent/tests/fixtures/claude-permission/05-user-rejected.jsonl"
+            ),
+        )
+        .expect("append real denial fixture");
+        let _ = ui.finish(watch).await;
+        assert_eq!(activity(&ui), Some(worktrees::AgentState::Waiting));
+        let _ = ui.send(hook("Notification")).await;
+        assert_eq!(activity(&ui), Some(worktrees::AgentState::Waiting));
+    });
+}
+
+// The shell runs on a PTY; agents report through it (POSIX shells here).
+#[cfg(unix)]
+#[test]
 fn worktree_cards_show_the_agent_working_in_them() {
     let runtime = tokio::runtime::Runtime::new().expect("runtime");
     let _entered = runtime.enter();
@@ -9422,6 +9581,14 @@ fn worktree_cards_show_the_agent_working_in_them() {
             "the last commit stays, the agent gets a line of its own"
         );
         assert!(ui.shows("Bash rm x"));
+        // Stopped with Esc (no hook): quiet long enough, it waits again,
+        // and its next event makes it work again.
+        let later = Instant::now() + crate::features::terminal::AGENT_QUIET;
+        assert!(ui.app.tabs[0].terminal.end_quiet_turns(later));
+        let _ = ui.send(Message::AgentQuiet).await;
+        assert_eq!(state(&ui), Some(worktrees::AgentState::Waiting));
+        let _ = ui.send(hook("PreToolUse", bash.clone())).await;
+        assert_eq!(state(&ui), Some(worktrees::AgentState::Working));
         // Asking: the question.
         let _ = ui.send(hook("PermissionRequest", bash.clone())).await;
         assert_eq!(state(&ui), Some(worktrees::AgentState::Asking));

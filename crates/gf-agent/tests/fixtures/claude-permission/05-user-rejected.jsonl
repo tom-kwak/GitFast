@@ -1,0 +1,1 @@
+{"type": "user", "sessionId": "02a5b78e-1320-46c2-91f6-87de2a9d67a5", "promptId": "b8209b9c-3afb-4277-a860-6f53d730af5a", "toolDenialKind": "user-rejected", "toolDenialBeforeRun": true, "message": {"role": "user", "content": [{"type": "tool_result", "is_error": true, "tool_use_id": "toolu_fixture_01"}]}}

@@ -1,0 +1,9 @@
+{
+  "session_id": "codex-permission-session",
+  "turn_id": "codex-permission-turn",
+  "transcript_path": "/Users/me/.codex/sessions/session.jsonl",
+  "cwd": "/work/repo",
+  "hook_event_name": "Interrupt",
+  "model": "gpt-6.2-sol",
+  "permission_mode": "default"
+}

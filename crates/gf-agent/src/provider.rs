@@ -23,6 +23,7 @@ pub struct Events {
     pub prompt: &'static [&'static str],
     pub tool_start: &'static [&'static str],
     pub tool_end: &'static [&'static str],
+    pub tool_failure: &'static [&'static str],
     /// Asks the user to allow a tool.
     pub permission: &'static [&'static str],
     /// A notice that may be a permission prompt (`notification_type`).
@@ -53,7 +54,8 @@ pub const CLAUDE: Provider = Provider {
         session_start: &["SessionStart"],
         prompt: &["UserPromptSubmit"],
         tool_start: &["PreToolUse"],
-        tool_end: &["PostToolUse", "PostToolUseFailure"],
+        tool_end: &["PostToolUse"],
+        tool_failure: &["PostToolUseFailure"],
         permission: &["PermissionRequest"],
         notification: &["Notification"],
         subagent_start: &["SubagentStart"],
@@ -77,6 +79,7 @@ pub const CODEX: Provider = Provider {
         prompt: &["UserPromptSubmit"],
         tool_start: &["PreToolUse"],
         tool_end: &["PostToolUse"],
+        tool_failure: &[],
         permission: &["PermissionRequest"],
         notification: &[],
         subagent_start: &["SubagentStart"],
@@ -104,6 +107,7 @@ pub const GEMINI: Provider = Provider {
         prompt: &["BeforeAgent"],
         tool_start: &["BeforeTool"],
         tool_end: &["AfterTool"],
+        tool_failure: &[],
         permission: &[],
         notification: &["Notification"],
         subagent_start: &[],

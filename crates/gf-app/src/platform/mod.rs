@@ -285,11 +285,20 @@ fn missing_locale(
 
 /// The folder for gf's agent socket (`gf_agent::transport::endpoint`):
 /// private to the user. macOS gives each user their own temporary folder;
-/// Linux has the session's runtime folder. Windows pipes ignore it.
-pub fn agent_socket_dir() -> std::path::PathBuf {
-    std::env::var_os("XDG_RUNTIME_DIR")
-        .filter(|d| cfg!(target_os = "linux") && !d.is_empty())
-        .map_or_else(std::env::temp_dir, std::path::PathBuf::from)
+/// Linux has the session's runtime folder, else a folder in gf's data (never
+/// the shared `/tmp`). Windows pipes ignore it.
+pub fn agent_socket_dir(data_dir: &std::path::Path) -> std::path::PathBuf {
+    #[cfg(target_os = "linux")]
+    {
+        std::env::var_os("XDG_RUNTIME_DIR")
+            .filter(|d| !d.is_empty())
+            .map_or_else(|| data_dir.join("run"), std::path::PathBuf::from)
+    }
+    #[cfg(not(target_os = "linux"))]
+    {
+        let _ = data_dir;
+        std::env::temp_dir()
+    }
 }
 
 pub fn terminal_shell() -> String {

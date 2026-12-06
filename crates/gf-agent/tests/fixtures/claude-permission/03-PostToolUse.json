@@ -1,0 +1,26 @@
+{
+  "session_id": "session-permission",
+  "transcript_path": "/Users/me/.claude/projects/work-repo/session.jsonl",
+  "cwd": "/work/repo",
+  "prompt_id": "prompt-permission",
+  "permission_mode": "default",
+  "effort": {
+    "level": "medium"
+  },
+  "hook_event_name": "PostToolUse",
+  "tool_name": "Write",
+  "tool_input": {
+    "file_path": "/work/repo/approval.txt",
+    "content": "hello"
+  },
+  "tool_response": {
+    "type": "create",
+    "filePath": "/work/repo/approval.txt",
+    "content": "hello",
+    "structuredPatch": [],
+    "originalFile": null,
+    "userModified": false
+  },
+  "tool_use_id": "toolu_fixture_01",
+  "duration_ms": 45
+}

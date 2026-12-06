@@ -42,7 +42,7 @@ pub fn index_after_move(i: usize, from: usize, to: usize) -> usize {
 fn hint(tab: &RepoTab, i: usize) -> String {
     let mut hint = format::tilde(tab.repo.cwd());
     if tab.terminal.asking() {
-        hint = format!("an agent in its terminal asks to run a tool · {hint}");
+        hint = format!("an agent is waiting for approval · {hint}");
     }
     if let Some(b) = tab.head_label() {
         hint = format!("{hint} ⎇ {b}");
@@ -111,7 +111,6 @@ pub fn view<'a>(
             String::new()
         };
         let name = title(tab, compact && !is_active);
-        // An agent in one of its shells waits for the user to allow a tool.
         let asking = tab
             .terminal
             .asking()

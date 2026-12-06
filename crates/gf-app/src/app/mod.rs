@@ -20,6 +20,7 @@ mod advanced;
 mod agents;
 mod branch_delete;
 mod checkout;
+mod claude_permission;
 mod clone;
 mod dialogs;
 mod drag;
@@ -176,6 +177,11 @@ pub enum Message {
     Terminal(iced_term::Event),
     /// An AI agent's hook event, from a shell's agent.
     Agent(gf_agent::transport::Envelope),
+    /// gf started (`true`) or stopped listening for agents' events.
+    AgentSocket(bool),
+    /// Ends the turns of agents that went quiet ([`terminal::AGENT_QUIET`]).
+    AgentQuiet,
+    ClaudePermissionRejected(u64, u64),
     /// Clicks on the terminal cards.
     Terminals(terminal::Message),
     PaintTerminal,
@@ -513,6 +519,9 @@ pub struct App {
     editors: Option<Vec<crate::platform::editors::Found>>,
     /// Where agents' hook events reach this gf (docs/AI_INTEGRATION.md).
     agent_socket: PathBuf,
+    /// gf listens at [`Self::agent_socket`]: only then do new shells name
+    /// it to their agents.
+    agent_socket_ready: bool,
     /// Whose agent settings TOOLS → AGENTS reads and changes (tests use a
     /// folder of their own).
     agent_home: agents::Home,
@@ -520,6 +529,10 @@ pub struct App {
 
 impl App {
     pub fn boot(paths: AppPaths, settings: Settings) -> (Self, Task<Message>) {
+        let agent_socket = gf_agent::transport::endpoint(
+            &crate::platform::agent_socket_dir(paths.data_dir()),
+            std::process::id(),
+        );
         let bus = EventBus::default();
         let mut runner = GitRunner::new()
             .with_event_bus(bus.clone())
@@ -589,10 +602,8 @@ impl App {
             terminal_focused: false,
             menu_by_key: false,
             editors: None,
-            agent_socket: gf_agent::transport::endpoint(
-                &crate::platform::agent_socket_dir(),
-                std::process::id(),
-            ),
+            agent_socket,
+            agent_socket_ready: false,
             agent_home: agents::Home::user(),
         };
         let git_check = Task::perform(
@@ -613,9 +624,17 @@ impl App {
         let system_theme = iced::system::theme().map(Message::SystemTheme);
         let editors = Self::detect_editors();
         let recent_folders = app.check_recent_folders();
+        let agent_bridge = app.refresh_agent_bridge();
         (
             app,
-            Task::batch([restore, git_check, system_theme, editors, recent_folders]),
+            Task::batch([
+                restore,
+                git_check,
+                system_theme,
+                editors,
+                recent_folders,
+                agent_bridge,
+            ]),
         )
     }
 
@@ -804,6 +823,17 @@ impl App {
             }
             Message::Terminals(m) => self.on_terminal_card(m),
             Message::Agent(envelope) => self.on_agent_event(&envelope),
+            Message::AgentSocket(ready) => {
+                self.agent_socket_ready = ready;
+                Task::none()
+            }
+            Message::AgentQuiet => {
+                self.end_quiet_agent_turns();
+                Task::none()
+            }
+            Message::ClaudePermissionRejected(shell, watch) => {
+                self.on_claude_permission_rejected(shell, watch)
+            }
             Message::TerminalJobs => {
                 let now = std::time::Instant::now();
                 for tab in &mut self.tabs {
@@ -1109,6 +1139,7 @@ impl App {
                 Task::none()
             }
             Message::Core(CoreEvent::WorkTreeChanged { repo, paths }) => {
+                self.observe_agent_watch_paths(repo, &paths);
                 let parts = self.worktree_parts(repo, &paths);
                 self.request_touched(repo, parts, crate::repo_tab::Touched::paths(&paths))
             }
@@ -1812,6 +1843,9 @@ impl App {
                 .flat_map(|tab| tab.terminal.subscriptions())
                 .map(|s| s.map(Message::Terminal)),
         );
+        if self.tabs.iter().any(|tab| tab.terminal.agents_working()) {
+            subs.push(iced::time::every(Duration::from_secs(2)).map(|_| Message::AgentQuiet));
+        }
         let now = Instant::now();
         if self.tabs.iter().any(|tab| tab.terminal.settling(now)) {
             subs.push(iced::time::every(Duration::from_millis(400)).map(|_| Message::TerminalJobs));

@@ -77,15 +77,37 @@ pub fn target(
     })
 }
 
-/// The hook command: the bridge's absolute path (quoted when it has a
-/// space) and the provider.
+/// The hook command: the bridge's absolute path and the provider.
 pub fn command(bridge: &Path, provider: &Provider) -> String {
-    let path = bridge.to_string_lossy();
-    if path.contains(' ') {
-        format!("\"{path}\" {}", provider.key)
+    command_line(
+        &bridge.to_string_lossy(),
+        std::path::MAIN_SEPARATOR,
+        provider.key,
+    )
+}
+
+/// Agents run hooks through a shell: sh (Git Bash on Windows), cmd or
+/// PowerShell. Windows paths take `/`, which all of them accept and sh does
+/// not read as escapes; a path stays bare unless sh would split or expand
+/// it, as PowerShell does not run a quoted string.
+fn command_line(path: &str, separator: char, key: &str) -> String {
+    let path = if separator == '\\' {
+        path.replace('\\', "/")
     } else {
-        format!("{path} {}", provider.key)
+        path.to_owned()
+    };
+    let special = |c: char| c.is_whitespace() || "\"'\\$`&|;<>()[]{}*?#!".contains(c);
+    if !path.chars().any(special) {
+        return format!("{path} {key}");
     }
+    let mut quoted = String::from('"');
+    for c in path.chars() {
+        if matches!(c, '"' | '\\' | '$' | '`') {
+            quoted.push('\\');
+        }
+        quoted.push(c);
+    }
+    format!("{quoted}\" {key}")
 }
 
 /// Every event the provider's hooks report that gf reads.
@@ -96,6 +118,7 @@ pub fn events(provider: &Provider) -> Vec<&'static str> {
         e.prompt,
         e.tool_start,
         e.tool_end,
+        e.tool_failure,
         e.permission,
         e.notification,
         e.subagent_start,
@@ -437,11 +460,14 @@ pub enum Change {
 
 /// Changes the settings file (blocking). The file as it was before gf's
 /// first change is kept beside it (`settings.json.gf-backup`); the new one
-/// replaces it whole, so an agent never reads half a file.
+/// replaces it whole, so an agent never reads half a file. Both keep the
+/// file's permissions (it may hold tokens), and a settings file that is a
+/// link (dotfiles) stays one: the file it points to is changed.
 pub fn apply(target: &Target, change: &Change) -> io::Result<()> {
-    let text = match std::fs::read_to_string(&target.file) {
-        Ok(text) => Some(text),
-        Err(e) if e.kind() == io::ErrorKind::NotFound => None,
+    let file = real_path(&target.file)?;
+    let (text, permissions) = match std::fs::read_to_string(&file) {
+        Ok(text) => (Some(text), Some(std::fs::metadata(&file)?.permissions())),
+        Err(e) if e.kind() == io::ErrorKind::NotFound => (None, None),
         Err(e) => return Err(e),
     };
     let old = text.as_deref().unwrap_or_default();
@@ -452,20 +478,54 @@ pub fn apply(target: &Target, change: &Change) -> io::Result<()> {
     if text.as_deref() == Some(new.as_str()) || (text.is_none() && *change == Change::Remove) {
         return Ok(());
     }
-    let dir = target
-        .file
+    let dir = file
         .parent()
         .ok_or_else(|| invalid("settings file has no folder"))?;
     std::fs::create_dir_all(dir)?;
     if let Some(text) = &text {
         let backup = backup_path(&target.file);
         if !backup.exists() {
-            std::fs::write(&backup, text)?;
+            replace(&backup, text, permissions.as_ref())?;
         }
     }
-    let temp = target.file.with_extension("gf-tmp");
-    std::fs::write(&temp, new)?;
-    std::fs::rename(&temp, &target.file)
+    replace(&file, &new, permissions.as_ref())
+}
+
+/// The file a settings path names: itself, or where its link points.
+fn real_path(file: &Path) -> io::Result<PathBuf> {
+    match std::fs::symlink_metadata(file) {
+        Ok(meta) if meta.file_type().is_symlink() => std::fs::canonicalize(file).map_err(|e| {
+            io::Error::new(
+                e.kind(),
+                format!(
+                    "{} links to a file that cannot be read: {e}",
+                    file.display()
+                ),
+            )
+        }),
+        _ => Ok(file.to_owned()),
+    }
+}
+
+/// Writes `file` whole through a temporary file beside it. The temporary
+/// file is private from the start and takes `permissions` before it
+/// becomes `file`; a new file stays private to the user.
+fn replace(file: &Path, text: &str, permissions: Option<&std::fs::Permissions>) -> io::Result<()> {
+    use std::io::Write;
+    let dir = file
+        .parent()
+        .ok_or_else(|| invalid("settings file has no folder"))?;
+    let mut temp = tempfile::Builder::new()
+        .prefix(".gf-")
+        .suffix(".tmp")
+        .tempfile_in(dir)?;
+    temp.write_all(text.as_bytes())?;
+    if let Some(permissions) = permissions {
+        temp.as_file().set_permissions(permissions.clone())?;
+    }
+    temp.as_file().sync_all()?;
+    temp.persist(file).map_err(|e| e.error)?;
+    Ok(())
 }
 
 /// Where the file as it was before gf first changed it is kept.
@@ -505,7 +565,7 @@ mod tests {
     }
 
     #[test]
-    fn a_path_with_spaces_is_quoted() {
+    fn paths_a_shell_would_split_are_quoted() {
         assert_eq!(
             command(&bridge(), &CLAUDE),
             format!("\"{BRIDGE_PATH}\" claude")
@@ -513,6 +573,72 @@ mod tests {
         assert_eq!(
             command(Path::new("/opt/gf/gf-agent-hook"), &CODEX),
             "/opt/gf/gf-agent-hook codex"
+        );
+        assert_eq!(
+            command_line("/home/a$b/gf-agent-hook", '/', "claude"),
+            "\"/home/a\\$b/gf-agent-hook\" claude"
+        );
+    }
+
+    #[test]
+    fn windows_paths_use_slashes_every_shell_reads() {
+        assert_eq!(
+            command_line(
+                r"C:\Users\me\AppData\Roaming\gf\bin\gf-agent-hook.exe",
+                '\\',
+                "claude"
+            ),
+            "C:/Users/me/AppData/Roaming/gf/bin/gf-agent-hook.exe claude"
+        );
+        assert_eq!(
+            command_line(r"C:\Users\Kim Lee\gf\gf-agent-hook.exe", '\\', "codex"),
+            "\"C:/Users/Kim Lee/gf/gf-agent-hook.exe\" codex"
+        );
+    }
+
+    #[cfg(unix)]
+    #[test]
+    fn a_private_settings_file_stays_private() {
+        use std::os::unix::fs::PermissionsExt;
+        let dir = tempfile::tempdir().expect("dir");
+        let t = target(&CLAUDE, dir.path(), |_| None).expect("claude");
+        std::fs::create_dir_all(t.file.parent().expect("folder")).expect("folder");
+        std::fs::write(&t.file, "{\"env\":{\"TOKEN\":\"secret\"}}\n").expect("settings");
+        std::fs::set_permissions(&t.file, std::fs::Permissions::from_mode(0o600)).expect("chmod");
+        apply(&t, &Change::Install(bridge())).expect("install");
+        apply(&t, &Change::Remove).expect("remove");
+        for file in [&t.file, &backup_path(&t.file)] {
+            let mode = std::fs::metadata(file).expect("file").permissions().mode();
+            assert_eq!(mode & 0o777, 0o600, "{}", file.display());
+        }
+    }
+
+    #[cfg(unix)]
+    #[test]
+    fn a_linked_settings_file_stays_a_link() {
+        let dir = tempfile::tempdir().expect("dir");
+        let t = target(&CLAUDE, dir.path(), |_| None).expect("claude");
+        let dotfiles = dir.path().join("dotfiles");
+        std::fs::create_dir_all(&dotfiles).expect("dotfiles");
+        let real = dotfiles.join("settings.json");
+        std::fs::write(&real, "{}\n").expect("settings");
+        std::fs::create_dir_all(t.file.parent().expect("folder")).expect("folder");
+        std::os::unix::fs::symlink(&real, &t.file).expect("link");
+        apply(&t, &Change::Install(bridge())).expect("install");
+        let meta = std::fs::symlink_metadata(&t.file).expect("link");
+        assert!(meta.file_type().is_symlink());
+        assert!(
+            std::fs::read_to_string(&real)
+                .expect("real")
+                .contains(BRIDGE)
+        );
+        std::fs::remove_file(&real).expect("break the link");
+        assert!(apply(&t, &Change::Remove).is_err());
+        assert!(
+            std::fs::symlink_metadata(&t.file)
+                .expect("still there")
+                .file_type()
+                .is_symlink()
         );
     }
 

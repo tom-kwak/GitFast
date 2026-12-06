@@ -188,6 +188,7 @@ pub struct AgentRow {
     /// The CLI is on the `PATH` gf gives its shells.
     pub found: bool,
     pub hook: Probe<gf_agent::install::HookState>,
+    pub additional_hook_file: Option<PathBuf>,
 }
 
 impl Page {
@@ -1018,13 +1019,28 @@ fn agents<'a>(t: &'a Tokens, rows: &'a [AgentRow]) -> Element<'a, Message> {
         if key == "codex" && matches!(row.hook, Probe::Known(HookState::Installed(_))) {
             note.push_str(" · Codex asks once to trust it (/hooks)");
         }
-        col = col.push(
-            column![
-                labeled(t, key, row![state, space().width(Length::Fill), button]),
-                row![space().width(t.cols(15)), dim(t, note)].spacing(8),
+        let warning = row.additional_hook_file.as_ref().map(|path| {
+            row![
+                space().width(t.cols(15)),
+                colored(
+                    t,
+                    format!(
+                        "⚠ Codex also loads a gf hook from {}",
+                        widgets::format::tilde(path)
+                    ),
+                    t.warning(),
+                ),
             ]
-            .spacing(2),
-        );
+        });
+        let mut details = column![
+            labeled(t, key, row![state, space().width(Length::Fill), button]),
+            row![space().width(t.cols(15)), dim(t, note)].spacing(8),
+        ]
+        .spacing(2);
+        if let Some(warning) = warning {
+            details = details.push(warning);
+        }
+        col = col.push(details);
     }
     col.into()
 }
