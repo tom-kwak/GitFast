@@ -48,7 +48,12 @@ cat > "$APP/Contents/Info.plist" <<EOF
 </dict>
 </plist>
 EOF
+# Sign the helper first: the bundle's signature covers it, and codesign
+# refuses a bundle with an unsigned executable inside. The arm64 linker
+# ad-hoc signs what it links, the x86_64 one does not.
+codesign --force --sign - "$APP/Contents/MacOS/gf-agent-hook"
 codesign --force --sign - "$APP"
+codesign --verify --strict "$APP"
 
 DMG="$DIST/$NAME-$VERSION-macos-$ARCH.dmg"
 STAGE="$(mktemp -d)"
