@@ -211,6 +211,7 @@ pub enum Message {
     CommitDiff(diff_view::Message),
     /// Switch the code view between local and commit changes.
     CodeView(diff_view::Role),
+    ShowTerminalTab,
     Commit(commit_box::Message),
     Dialog(dialog::Message),
     CodeDialog(code_view::Message),
@@ -1048,10 +1049,18 @@ impl App {
             Message::CommitDiff(m) => self.on_diff_message(diff_view::Role::Commit, m),
             Message::CodeView(role) => {
                 if let Some(tab) = self.active_tab_mut() {
-                    tab.code_view = role;
+                    let leaving_terminal = tab.terminal.tab_selected();
+                    tab.show_code_view(role);
+                    if leaving_terminal {
+                        self.focus_pane(match role {
+                            diff_view::Role::Commit => Pane::History,
+                            diff_view::Role::Local => Pane::Changes,
+                        });
+                    }
                 }
                 Task::none()
             }
+            Message::ShowTerminalTab => self.open_terminal(),
             Message::Commit(m) => {
                 let Some(tab) = self.active_tab_mut() else {
                     return Task::none();
@@ -1446,7 +1455,7 @@ impl App {
             }
             Message::ShowChanges => {
                 if let Some(tab) = self.active_tab_mut() {
-                    tab.code_view = diff_view::Role::Local;
+                    tab.show_code_view(diff_view::Role::Local);
                 }
                 self.focus_pane(Pane::Changes);
                 Task::none()
@@ -1454,7 +1463,7 @@ impl App {
             Message::FlashPressed => {
                 self.flash = None;
                 let log_shown = self.settings.appearance.show_command_log
-                    && !self.active_tab().is_some_and(|tab| tab.terminal.visible);
+                    && !self.active_tab().is_some_and(|tab| tab.terminal.visible());
                 if log_shown {
                     Task::none()
                 } else {
@@ -1539,7 +1548,7 @@ impl App {
         self.menu = None;
         // Esc on the shell's menu goes back to typing in the shell.
         if std::mem::take(&mut self.menu_from_terminal)
-            && let Some(tab) = self.active_tab().filter(|tab| tab.terminal.visible)
+            && let Some(tab) = self.active_tab().filter(|tab| tab.terminal.visible())
         {
             return tab.terminal.focus();
         }
@@ -1662,33 +1671,44 @@ impl App {
             }
             // ⌘E opens/closes the working tree (swaps the main area mode).
             Shortcut::ToggleLocal => {
-                if let Some(tab) = self.active_tab_mut() {
-                    tab.code_view = match tab.code_view {
-                        diff_view::Role::Commit => diff_view::Role::Local,
-                        diff_view::Role::Local => diff_view::Role::Commit,
-                    };
-                }
-                Task::none()
+                let Some(tab) = self.active_tab() else {
+                    return Task::none();
+                };
+                let role = match tab.code_view {
+                    diff_view::Role::Commit => diff_view::Role::Local,
+                    diff_view::Role::Local => diff_view::Role::Commit,
+                };
+                self.update(Message::CodeView(role))
             }
-            Shortcut::ToggleTerminal | Shortcut::NewTerminal | Shortcut::CycleTerminal { .. }
+            Shortcut::ToggleTerminal
+            | Shortcut::MoveTerminal
+            | Shortcut::NewTerminal
+            | Shortcut::CycleTerminal { .. }
                 if !self.terminal_accepts_input() =>
             {
                 Task::none()
             }
+            Shortcut::MoveTerminal => {
+                if self.active_tab().is_some_and(|tab| tab.terminal.visible()) {
+                    self.update(Message::Terminals(terminal::Message::Move))
+                } else {
+                    Task::none()
+                }
+            }
             Shortcut::NewTerminal => self.update(Message::Terminals(terminal::Message::New)),
             Shortcut::CycleTerminal { back } => match self.active_tab_mut() {
-                Some(tab) if tab.terminal.visible => tab.terminal.cycle(back),
+                Some(tab) if tab.terminal.visible() => tab.terminal.cycle(back),
                 _ => Task::none(),
             },
             Shortcut::ToggleTerminal => {
-                if self.active_tab().is_some_and(|tab| tab.terminal.visible) {
+                if self.active_tab().is_some_and(|tab| tab.terminal.visible()) {
                     self.hide_terminal()
                 } else {
                     self.open_terminal()
                 }
             }
             Shortcut::ToggleLog => {
-                if self.active_tab().is_some_and(|tab| tab.terminal.visible) {
+                if self.active_tab().is_some_and(|tab| tab.terminal.visible()) {
                     let hide = self.hide_terminal();
                     self.settings.appearance.show_command_log = true;
                     self.save_settings();

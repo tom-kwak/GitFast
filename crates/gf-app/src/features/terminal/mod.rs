@@ -27,6 +27,8 @@ pub use place::{Label, Place, locate};
 pub enum Message {
     /// Start another shell in the tab's folder and show it.
     New,
+    /// Move the terminal between the bottom panel and the main area.
+    Move,
     /// Show this shell.
     Select(u64),
     /// Close this shell (asks first while a program runs there).
@@ -261,9 +263,18 @@ fn one_line(message: &str) -> String {
 /// The gap between the shell and the list of shells.
 pub use list::GAP_OUTSIDE as LIST_GAP;
 
+#[derive(Debug, Default, PartialEq, Eq)]
+enum Placement {
+    #[default]
+    Hidden,
+    Panel,
+    BackgroundTab,
+    ActiveTab,
+}
+
 #[derive(Default)]
 pub struct State {
-    pub visible: bool,
+    placement: Placement,
     sessions: Vec<Session>,
     /// The shown shell's id.
     selected: Option<u64>,
@@ -346,9 +357,58 @@ fn start(launch: &Launch<'_>, layout: Option<iced::Size<f32>>) -> std::io::Resul
 }
 
 impl State {
+    pub fn visible(&self) -> bool {
+        self.in_panel() || self.tab_selected()
+    }
+
+    pub fn in_panel(&self) -> bool {
+        self.placement == Placement::Panel
+    }
+
+    pub fn has_tab(&self) -> bool {
+        matches!(
+            self.placement,
+            Placement::ActiveTab | Placement::BackgroundTab
+        )
+    }
+
+    pub fn tab_selected(&self) -> bool {
+        self.placement == Placement::ActiveTab
+    }
+
+    pub fn leave_tab(&mut self) {
+        if self.tab_selected() {
+            self.placement = Placement::BackgroundTab;
+        }
+    }
+
+    pub fn move_placement(&mut self) {
+        self.placement = match self.placement {
+            Placement::Panel => Placement::ActiveTab,
+            Placement::ActiveTab => Placement::Panel,
+            Placement::Hidden | Placement::BackgroundTab => return,
+        };
+    }
+
+    pub fn hide(&mut self) {
+        self.placement = if self.has_tab() {
+            Placement::BackgroundTab
+        } else {
+            Placement::Hidden
+        };
+    }
+
+    pub fn show(&mut self) {
+        self.placement = if self.has_tab() {
+            Placement::ActiveTab
+        } else {
+            Placement::Panel
+        };
+    }
+
     /// Shows the panel, starting the tab's first shell if it has none.
     pub fn open<M: 'static>(&mut self, launch: &Launch<'_>) -> Task<M> {
-        self.visible = true;
+        self.show();
         if self.sessions.is_empty() {
             return self.spawn(launch);
         }
@@ -357,7 +417,7 @@ impl State {
 
     /// Starts another shell in `directory` and shows it.
     pub fn spawn<M: 'static>(&mut self, launch: &Launch<'_>) -> Task<M> {
-        self.visible = true;
+        self.show();
         match start(launch, self.next_layout(launch.tokens)) {
             Ok(term) => {
                 let id = term.id;
@@ -462,7 +522,7 @@ impl State {
             }
         }
         if self.sessions.is_empty() {
-            self.visible = false;
+            self.placement = Placement::Hidden;
         }
         !self.sessions.is_empty()
     }
@@ -498,7 +558,7 @@ impl State {
         in_view: bool,
         now: Instant,
     ) -> bool {
-        let shown = in_view && self.selected == Some(id) && self.visible;
+        let shown = in_view && self.selected == Some(id) && self.visible();
         let Some(s) = self.sessions.iter_mut().find(|s| s.id == id) else {
             return false;
         };
@@ -535,9 +595,12 @@ impl State {
     /// The shown shell is in view: its finished turn has been seen.
     /// Returns whether that changed anything.
     pub fn seen(&mut self) -> bool {
+        if !self.visible() {
+            return false;
+        }
         let selected = self.selected;
         match self.sessions.iter_mut().find(|s| Some(s.id) == selected) {
-            Some(s) if self.visible && s.done => {
+            Some(s) if s.done => {
                 s.done = false;
                 true
             }
@@ -574,7 +637,7 @@ impl State {
     /// Focuses the shown shell with a widget operation in the caller's task.
     pub fn focus<M: 'static>(&self) -> Task<M> {
         self.shown()
-            .filter(|_| self.visible)
+            .filter(|_| self.visible())
             .map_or_else(Task::none, |s| {
                 TerminalView::focus(s.term.widget_id().clone())
             })
@@ -608,7 +671,7 @@ impl State {
 
     /// The panel header's buttons (redraw and close the shown shell, another shell).
     pub fn actions<'a>(&'a self, t: &'a Tokens) -> Element<'a, Message> {
-        list::actions(t, self.selected)
+        list::actions(t, self.selected, self.tab_selected())
     }
 
     /// The panel title: with one shell, what it runs (`TERMINAL · zsh`),
@@ -662,7 +725,7 @@ impl State {
     }
 
     pub fn needs_paint(&self) -> bool {
-        self.visible && self.dirty && self.id().is_some()
+        self.visible() && self.dirty && self.id().is_some()
     }
 
     /// The widget size the shown shell's grid was last fitted to (tests).
@@ -917,7 +980,7 @@ mod tests {
         let shell = platform::shell_name();
         let names: Vec<String> = state.sessions.iter().map(Session::name).collect();
         assert_eq!(names, [shell.clone(), shell.clone(), shell]);
-        assert!(state.visible);
+        assert!(state.visible());
     }
 
     #[test]
@@ -934,7 +997,7 @@ mod tests {
         assert_eq!(state.id(), Some(ids[0]), "or the one above at the end");
         assert!(!state.close(ids[0]));
         assert_eq!(state.id(), None);
-        assert!(!state.visible, "no shell left: back to gf's prompt");
+        assert!(!state.visible(), "no shell left: back to gf's prompt");
     }
 
     #[test]
@@ -985,7 +1048,7 @@ mod tests {
             state.update(ids[2], event(AlacrittyEvent::Exit)),
             Some(false)
         );
-        assert!(!state.visible);
+        assert!(!state.visible());
     }
 
     #[test]

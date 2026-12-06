@@ -2516,7 +2516,7 @@ async fn the_shell_takes_the_keyboard_like_a_panel_while_find_is_open() {
         ui.app.terminal_accepts_input(),
         "Find sits in the History panel; it does not cover the shell"
     );
-    ui.app.tabs[0].terminal.visible = true;
+    ui.app.tabs[0].terminal.show();
     let _ = ui.send(Message::TerminalFocus(true)).await;
     assert!(ui.app.terminal_has_focus());
     assert_eq!(ui.app.framed_pane(), None, "only the shell is framed");
@@ -2530,7 +2530,7 @@ async fn the_shell_takes_the_keyboard_like_a_panel_while_find_is_open() {
         "a press elsewhere takes it back"
     );
     let _ = ui.send(Message::TerminalFocus(true)).await;
-    ui.app.tabs[0].terminal.visible = false;
+    ui.app.tabs[0].terminal.hide();
     assert!(!ui.app.terminal_has_focus(), "a hidden shell has no keys");
 }
 
@@ -8047,6 +8047,76 @@ fn a_shell_takes_the_height_set_in_another_tab_when_shown() {
 }
 
 #[test]
+fn the_terminal_moves_to_a_repository_tab_and_back_with_the_same_shell() {
+    let runtime = tokio::runtime::Runtime::new().expect("runtime");
+    let _entered = runtime.enter();
+    pollster::block_on(async {
+        let mut ui = Ui::open().await;
+        ui.measure = false;
+        let _ = ui.click("▣ terminal").await;
+        hover_shell(&mut ui).await;
+        let shell = &ui.app.tabs[0].terminal;
+        let id = shell.id().expect("shell started");
+        let panel_size = shell.layout_size().expect("panel laid out");
+        assert!(shell.in_panel());
+        assert!(!ui.app.tabs[0].terminal.has_tab());
+
+        let _ = ui.click("⛶").await;
+        hover_shell(&mut ui).await;
+        let shell = &ui.app.tabs[0].terminal;
+        let tab_size = shell.layout_size().expect("tab laid out");
+        assert!(
+            tab_size.height > panel_size.height,
+            "{tab_size:?} {panel_size:?}"
+        );
+        assert!(shell.tab_selected());
+        assert_eq!(shell.id(), Some(id));
+        assert!(ui.app.terminal_has_focus());
+
+        let _ = ui.click("● WORKING TREE").await;
+        let shell = &ui.app.tabs[0].terminal;
+        assert!(shell.has_tab());
+        assert!(!shell.visible());
+        assert_eq!(shell.id(), Some(id));
+        assert!(!ui.app.terminal_has_focus());
+
+        let _ = ui.click("▣ TERMINAL").await;
+        assert!(ui.app.tabs[0].terminal.tab_selected());
+        let other = Fixture::new();
+        let path = other.repo.path().to_owned();
+        ui.others.push(other);
+        let _ = ui.send(Message::Open(path)).await;
+        assert!(!ui.app.tabs[1].terminal.has_tab());
+        let _ = ui.send(Message::Tabs(tabs::Message::Select(0))).await;
+        assert!(ui.app.tabs[0].terminal.tab_selected());
+        assert!(ui.app.terminal_has_focus());
+
+        let _ = ui.click("❐").await;
+        hover_shell(&mut ui).await;
+        let shell = &ui.app.tabs[0].terminal;
+        assert!(shell.in_panel());
+        assert!(!shell.has_tab());
+        assert_eq!(shell.layout_size(), Some(panel_size));
+        assert_eq!(shell.id(), Some(id));
+        assert!(ui.app.terminal_has_focus());
+
+        let _ = ui.send(Message::Key(Shortcut::MoveTerminal)).await;
+        let _ = ui.send(Message::Key(Shortcut::ToggleTerminal)).await;
+        assert!(!ui.app.tabs[0].terminal.visible());
+        let _ = ui.send(Message::Key(Shortcut::ToggleTerminal)).await;
+        assert!(ui.app.tabs[0].terminal.tab_selected());
+        let _ = ui
+            .send(Message::Terminal(iced_term::Event::BackendCall(
+                id,
+                iced_term::BackendCommand::ProcessAlacrittyEvent(iced_term::AlacrittyEvent::Exit),
+            )))
+            .await;
+        assert!(!ui.app.tabs[0].terminal.has_tab());
+        assert!(!ui.app.terminal_has_focus());
+    });
+}
+
+#[test]
 fn terminals_keep_their_shell_and_worktree_when_switching_panels_and_tabs() {
     // The desktop event thread enters Tokio for tasks but is not an async worker.
     let runtime = tokio::runtime::Runtime::new().expect("runtime");
@@ -8116,7 +8186,7 @@ fn terminals_keep_their_shell_and_worktree_when_switching_panels_and_tabs() {
             .await;
         assert!((ui.app.settings.appearance.terminal_height - before).abs() < f32::EPSILON);
         let _ = ui.click("▣ terminal").await;
-        assert!(!ui.app.tabs[0].terminal.visible);
+        assert!(!ui.app.tabs[0].terminal.visible());
         assert!(
             !ui.app.shows_prompt(),
             "closing the shell leaves the prompt hidden"
@@ -8128,7 +8198,7 @@ fn terminals_keep_their_shell_and_worktree_when_switching_panels_and_tabs() {
         let path = other.repo.path().to_owned();
         ui.others.push(other);
         let _ = ui.send(Message::Open(path.clone())).await;
-        assert!(!ui.app.tabs[1].terminal.visible);
+        assert!(!ui.app.tabs[1].terminal.visible());
         let _ = ui.click("▣ terminal").await;
         let second = ui.app.tabs[1].terminal.id().expect("second shell");
         assert_ne!(first, second);
@@ -8178,7 +8248,7 @@ fn terminals_keep_their_shell_and_worktree_when_switching_panels_and_tabs() {
         .expect("the active tab shows the shell-created file");
 
         let _ = ui.send(Message::Tabs(tabs::Message::Select(0))).await;
-        assert!(ui.app.tabs[0].terminal.visible);
+        assert!(ui.app.tabs[0].terminal.visible());
         let _ = terminal_header(&ui);
 
         // Consume the actual exit notification, then ensure a late event from
@@ -8208,7 +8278,7 @@ fn terminals_keep_their_shell_and_worktree_when_switching_panels_and_tabs() {
         .expect("shell exit");
         drop(events);
         // An ended shell goes, even with a failing status; it was the last.
-        assert!(!ui.app.tabs[0].terminal.visible);
+        assert!(!ui.app.tabs[0].terminal.visible());
         let _ = ui
             .send(Message::Terminals(crate::features::terminal::Message::New))
             .await;
@@ -8338,7 +8408,7 @@ fn terminal_list_starts_shows_and_closes_shells() {
             )))
             .await;
         tokio::time::timeout(Duration::from_secs(15), async {
-            while ui.app.tabs[0].terminal.visible {
+            while ui.app.tabs[0].terminal.visible() {
                 let event = events.next().await.expect("shell event");
                 let _ = ui.send(Message::Terminal(event)).await;
             }
@@ -8563,7 +8633,7 @@ fn the_worktree_menu_opens_and_reuses_the_selected_trees_terminal() {
             assert_eq!(ui.app.tabs.len(), 2);
             let tab = ui.app.active_tab().expect("worktree tab");
             assert_eq!(tab.repo.cwd(), tree);
-            assert!(tab.terminal.visible);
+            assert!(tab.terminal.visible());
             let session = tab.terminal.id().expect("running shell");
             assert_eq!(session, *first_session.get_or_insert(session));
             assert!(ui.app.tabs[0].terminal.id().is_none());
@@ -9458,7 +9528,7 @@ fn worktree_cards_show_the_agent_working_in_them() {
 
         // Out of sight: done until looked at.
         let _ = ui.click("▣ terminal").await;
-        assert!(!ui.app.tabs[0].terminal.visible);
+        assert!(!ui.app.tabs[0].terminal.visible());
         let _ = ui
             .send(hook(
                 "UserPromptSubmit",
@@ -9508,7 +9578,7 @@ fn worktree_cards_show_the_agent_working_in_them() {
                 worktrees::Action::Agent,
             )))
             .await;
-        assert!(ui.app.tabs[0].terminal.visible, "its shell is shown");
+        assert!(ui.app.tabs[0].terminal.visible(), "its shell is shown");
         assert_eq!(ui.app.tabs[0].terminal.id(), Some(id));
         assert_eq!(
             state(&ui),

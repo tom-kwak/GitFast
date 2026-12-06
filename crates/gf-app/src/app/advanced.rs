@@ -158,7 +158,7 @@ impl App {
             Ok(Integration::Conflicts(n)) => {
                 // Resolving happens in the working tree view.
                 if let Some(tab) = self.tab_mut(id) {
-                    tab.code_view = Role::Local;
+                    tab.show_code_view(Role::Local);
                 }
                 if active {
                     self.flash(
@@ -526,7 +526,7 @@ impl App {
                 let Some(tab) = self.active_tab_mut() else {
                     return Task::none();
                 };
-                tab.code_view = Role::Local;
+                tab.show_code_view(Role::Local);
                 let conflicted = &tab.conflict_files;
                 let open = tab.conflict.as_ref().map(|c| c.path.clone());
                 let next = match open
@@ -885,7 +885,7 @@ impl App {
         let Some(tab) = self.active_tab_mut() else {
             return Task::none();
         };
-        tab.code_view = Role::Local;
+        tab.show_code_view(Role::Local);
         if tab
             .conflict
             .as_ref()
@@ -1139,7 +1139,7 @@ impl App {
         let Some(tab) = self.active_tab_mut() else {
             return Task::none();
         };
-        tab.code_view = Role::Commit;
+        tab.show_code_view(Role::Commit);
         tab.blame_request = tab.blame_request.wrapping_add(1);
         let request = tab.blame_request;
         tab.blame = Some(crate::features::blame_view::State::loading(
@@ -1235,7 +1235,7 @@ impl App {
         let Some(tab) = self.active_tab_mut() else {
             return Task::none();
         };
-        tab.code_view = Role::Commit;
+        tab.show_code_view(Role::Commit);
         // Find File keeps the branch selected: `×` goes back to it.
         if origin.is_none() {
             tab.sidebar.clear_selection();

@@ -47,7 +47,15 @@ impl App {
             agent_socket: Some(&self.agent_socket),
         };
         match m {
-            terminal::Message::New => tab.terminal.spawn(&launch),
+            terminal::Message::Move => {
+                tab.terminal.move_placement();
+                self.terminal_focused = tab.terminal.visible();
+                tab.terminal.focus()
+            }
+            terminal::Message::New => {
+                self.terminal_focused = true;
+                tab.terminal.spawn(&launch)
+            }
             terminal::Message::Select(id) => tab.terminal.select(id),
             terminal::Message::Menu => {
                 // A program that takes the mouse (vim, htop) gets the click.
