@@ -60,6 +60,7 @@ cargo test --workspace
 | `gf-config` | 설정(`Settings`), 경로(`AppPaths`), 호스팅 계정 메타데이터 저장 | serde + toml. 토큰은 Git credential helper가 보관합니다 |
 | `gf-watch` | 파일 감시 → `CoreEvent` | |
 | `gf-test-support` | 테스트용 임시 저장소 | |
+| `gf-macos-quit` | macOS의 `terminate:`(메뉴 Quit·⌘Q, Dock, 로그아웃)를 보류하게 하는 `applicationShouldTerminate:` 추가 | 워크스페이스는 `unsafe_code = "forbid"`라 이 코드만 따로 둡니다. 다른 것은 넣지 않습니다. `gf-app/src/platform/quit.rs`가 부릅니다 |
 | `gf-app` | iced 0.14 앱(바이너리) | 코어를 부르기만 하고 git 로직을 넣지 않습니다 |
 | `gf-commands`, `gf-flow`, `gf-auth` | M5~M7용 자리(현재 비어 있음) | 사용 시작 시 루트 `Cargo.toml`의 주석을 풉니다 |
 
@@ -80,6 +81,7 @@ src/
 ├─ logging.rs        tracing 설정(stderr + 날짜별 로그 파일)
 ├─ platform/         운영체제별 차이를 모두 모은 곳(§4-1)
 │  ├─ mod.rs         홈 폴더, 경로 구분자, 파일 관리자(reveal), 브라우저, 창 설정
+│  ├─ quit.rs        시스템의 종료 요청(macOS 메뉴·Dock·로그아웃)을 앱에 전달
 │  ├─ editors.rs     외부 에디터: 설치된 에디터 찾기(macOS 번들 ID, Windows 레지스트리), 열기, 사용자 명령(`%TARGET_PATH%`)
 │  └─ keys.rs        단축키 표기: macOS `⌘⇧K` → 그 외 `Ctrl+Shift+K`
 ├─ app/              루트 App (메시지 라우팅, 화면 조합, 피처 간 조정)
@@ -95,6 +97,7 @@ src/
 │  ├─ advanced.rs    merge/rebase/cherry-pick/bisect
 │  ├─ undoing.rs     ⌘Z/⌘⇧Z: 가드 확인 → (확인창) → 복원, undo 목록
 │  ├─ dialogs.rs     공통 확인 다이얼로그(Confirm, Purpose)
+│  ├─ quit.rs        종료: ⌘Q·`:quit`·창 닫기·시스템 Quit을 모아, 터미널 프로그램이나 git 작업(fetch/pull/push, clone, 브랜치 전환·삭제, 로그의 쓰기 명령)이 실행 중이면 확인. clone은 취소하고 정리한 뒤 종료. 저장소 탭 닫기의 확인은 repo_tabs.rs
 │  ├─ drag.rs        브랜치·커밋을 체크아웃한 브랜치에 끌어 놓기. 행의 이동 거리는 같은 좌표계로 재고, 마우스를 놓거나 창을 벗어나는 이벤트는 전역에서 받음. 놓으면 merge·rebase·cherry-pick 메뉴(각각 기존 확인을 거침)
 │  ├─ focus.rs       앞에 표시할 모달 판정, 키 라우팅, 포커스 복원, 패널 테두리
 │  ├─ worktree_ops.rs  worktrees 패널의 Output 처리(열기, 제거, merge into base, update from base …)

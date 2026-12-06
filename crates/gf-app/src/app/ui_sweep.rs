@@ -8475,6 +8475,106 @@ fn terminal_list_starts_shows_and_closes_shells() {
     });
 }
 
+/// Types `sleep 30` into the shell `id` and waits until it holds the
+/// terminal.
+#[cfg(unix)]
+async fn start_sleep(ui: &mut Ui, id: u64) {
+    use crate::features::terminal::Job;
+    let _ = ui
+        .send(Message::Terminal(iced_term::Event::BackendCall(
+            id,
+            iced_term::BackendCommand::Write(b"sleep 30\r".to_vec()),
+        )))
+        .await;
+    tokio::time::timeout(Duration::from_secs(15), async {
+        loop {
+            let tab = ui.app.tabs.iter().find(|t| t.terminal.owns(id));
+            let job = tab
+                .and_then(|t| t.terminal.session(id))
+                .map(|s| s.current_job());
+            if job == Some(Job::Running(Some("sleep".into()))) {
+                break;
+            }
+            tokio::time::sleep(Duration::from_millis(20)).await;
+        }
+    })
+    .await
+    .expect("sleep takes the PTY foreground");
+}
+
+#[cfg(unix)]
+#[test]
+fn closing_a_tab_asks_while_its_terminal_runs_a_program() {
+    let runtime = tokio::runtime::Runtime::new().expect("runtime");
+    let _entered = runtime.enter();
+    pollster::block_on(async {
+        let mut ui = Ui::open().await;
+        ui.measure = false;
+        let _ = ui.click("▣ terminal").await;
+        let shell = ui.app.tabs[0].terminal.id().expect("shell started");
+        start_sleep(&mut ui, shell).await;
+        let other = Fixture::new();
+        let path = other.repo.path().to_owned();
+        ui.others.push(other);
+        let _ = ui.send(Message::Open(path)).await;
+        assert_eq!(ui.app.tabs.len(), 2);
+
+        // From the tab bar, for a tab that is not shown.
+        let _ = ui.send(Message::Tabs(tabs::Message::Close(0))).await;
+        assert!(ui.shows("`sleep`"));
+        assert_eq!(ui.app.tabs.len(), 2, "nothing closes before the answer");
+        let _ = ui.send(Message::Dialog(dialog::Message::Cancel)).await;
+        assert!(ui.app.tabs[0].terminal.owns(shell), "cancel keeps it");
+
+        // From the dropdown, which gives way to the question.
+        let _ = ui.send(Message::Key(Shortcut::TabList)).await;
+        let _ = ui
+            .send(Message::TabList(tab_list::Message::CloseTab(0)))
+            .await;
+        assert!(ui.app.tab_list.is_none());
+        // The tab moved meanwhile: the answer still closes that one.
+        let _ = ui.app.move_tab(0, 1);
+        let _ = ui.click("[ Close ]").await;
+        assert_eq!(ui.app.tabs.len(), 1);
+        assert!(!ui.app.tabs[0].terminal.owns(shell));
+
+        // A shell at its prompt does not hold a tab open.
+        let _ = ui.send(Message::Key(Shortcut::CloseTab)).await;
+        assert!(ui.app.dialog.is_none());
+        assert!(ui.app.tabs.is_empty());
+    });
+}
+
+#[cfg(unix)]
+#[test]
+fn quitting_asks_while_a_terminal_runs_a_program() {
+    let runtime = tokio::runtime::Runtime::new().expect("runtime");
+    let _entered = runtime.enter();
+    pollster::block_on(async {
+        let mut ui = Ui::open().await;
+        ui.measure = false;
+        let _ = ui.click("▣ terminal").await;
+        let shell = ui.app.tabs[0].terminal.id().expect("shell started");
+        start_sleep(&mut ui, shell).await;
+
+        // The window's close button and the system's Quit.
+        let fx = ui.send(Message::QuitRequested).await;
+        assert_eq!(fx.window, 0, "gf stays");
+        assert!(ui.shows("`sleep` in a terminal"));
+        let fx = ui.send(Message::Key(Shortcut::Quit)).await;
+        assert_eq!(fx.window, 0, "asking again is not an answer");
+        let _ = ui.send(Message::Dialog(dialog::Message::Cancel)).await;
+        assert!(ui.app.dialog.is_none());
+
+        // ⌘Q asks the same, and so over the settings.
+        let _ = ui.send(Message::Key(Shortcut::Settings)).await;
+        let fx = ui.send(Message::Key(Shortcut::Quit)).await;
+        assert_eq!(fx.window, 0);
+        let fx = ui.click("[ Quit ]").await;
+        assert!(fx.window > 0, "agreed: gf quits");
+    });
+}
+
 // The title says where the lone shell is, and warns once a `git` typed
 // there would not act on the tab's repository.
 #[cfg(unix)]

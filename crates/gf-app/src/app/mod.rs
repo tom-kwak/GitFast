@@ -39,6 +39,7 @@ mod mem_bench;
 mod ops;
 mod outputs;
 mod prompt_commands;
+mod quit;
 #[cfg(test)]
 mod regression_tests;
 mod repo_tabs;
@@ -205,6 +206,10 @@ pub enum Message {
     WorktreePoll,
     /// The window gained (`true`) or lost focus.
     WindowFocus(bool),
+    /// The window is up.
+    WindowOpened,
+    /// The window's close button, or the system's Quit.
+    QuitRequested,
     WindowSize(iced::Size),
     /// The error in the status line was pressed: dismissed, log shown.
     FlashPressed,
@@ -474,6 +479,8 @@ pub struct App {
     sync: Option<(toolbar::Sync, CancellationToken)>,
     /// A clone from the open window, shown in the status line.
     cloning: Option<clone::Cloning>,
+    /// Quitting once the cancelled clone has cleaned up.
+    quitting: bool,
     /// Keyed by worktree git directory so a running switch survives closing its tab.
     checkouts: HashMap<PathBuf, Checkout>,
     stage_files: HashMap<PathBuf, ops::FileStages>,
@@ -580,6 +587,7 @@ impl App {
             pointer: crate::widgets::pointer::Pointer::default(),
             sync: None,
             cloning: None,
+            quitting: false,
             checkouts: HashMap::new(),
             stage_files: HashMap::new(),
             deleting_branches: HashSet::new(),
@@ -731,6 +739,7 @@ impl App {
         // Any message may have brought a tab to the front or queued a read.
         self.settle_agents();
         let task = Task::batch([task, self.sync_history_search(), self.load_due()]);
+        crate::platform::quit::set_at_stake(self.quit_at_stake());
         self.busy_since = if self.busy() {
             self.busy_since.or_else(|| Some(Instant::now()))
         } else {
@@ -1269,6 +1278,11 @@ impl App {
                 Task::none()
             }
             Message::Dropped(dropped) => self.on_dropped(dropped),
+            Message::WindowOpened => {
+                crate::platform::quit::guard();
+                Task::none()
+            }
+            Message::QuitRequested => self.request_quit(),
             Message::Restored(repos, active) => self.on_tabs_restored(repos, active),
             // Tests cannot show the system's folder chooser: it is cancelled.
             Message::PickFolder if cfg!(test) => Task::done(Message::Picked(None)),
@@ -1616,6 +1630,7 @@ impl App {
         // While a dialog is open only its keys apply.
         if self.dialog.is_some() {
             return match k {
+                Shortcut::Quit => self.request_quit(),
                 // Esc closes a dropped-down list before the dialog.
                 Shortcut::Escape if self.dialog.as_ref().is_some_and(Dialog::suggestions_open) => {
                     self.update(Message::Dialog(dialog::Message::CloseSuggestions))
@@ -1642,7 +1657,7 @@ impl App {
         if self.settings_open {
             return match k {
                 Shortcut::Settings | Shortcut::Escape => self.toggle_settings(),
-                Shortcut::Quit => iced::exit(),
+                Shortcut::Quit => self.request_quit(),
                 Shortcut::SelectTab(i) => match settings_view::Section::nth(i) {
                     Some(section) => self.show_settings_section(section),
                     None => Task::none(),
@@ -1816,7 +1831,7 @@ impl App {
                     _ => Task::none(),
                 }
             }
-            Shortcut::Quit => iced::exit(),
+            Shortcut::Quit => self.request_quit(),
         }
     }
 
@@ -1832,6 +1847,9 @@ impl App {
             Subscription::run_with(agents::Socket(self.agent_socket.clone()), agents::events),
             event::listen_with(events::global_event),
             iced::system::theme_changes().map(Message::SystemTheme),
+            window::open_events().map(|_| Message::WindowOpened),
+            window::close_requests().map(|_| Message::QuitRequested),
+            Subscription::run(quit::system_requests),
         ];
         if self.drag.is_some() {
             subs.push(event::listen_with(drag::drag_event));

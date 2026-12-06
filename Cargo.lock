@@ -1427,6 +1427,7 @@ dependencies = [
  "gf-hosting",
  "gf-hosting-github",
  "gf-hosting-gitlab",
+ "gf-macos-quit",
  "gf-test-support",
  "gf-watch",
  "gix-imara-diff",
@@ -1525,6 +1526,15 @@ name = "gf-hosting-gitlab"
 version = "0.3.0"
 dependencies = [
  "gf-hosting",
+]
+
+[[package]]
+name = "gf-macos-quit"
+version = "0.3.0"
+dependencies = [
+ "objc2 0.5.3",
+ "objc2-app-kit 0.2.2",
+ "objc2-foundation 0.2.2",
 ]
 
 [[package]]
