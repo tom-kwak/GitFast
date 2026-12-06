@@ -16,10 +16,12 @@ on:
   push:
     branches: [main]
     tags: ["release-*"]
-    # Changes to docs alone do not run it (tag pushes ignore this filter).
+    # Changes to docs or the website alone do not run it (tag pushes ignore
+    # this filter; pages.yml publishes the website).
     paths-ignore:
       - "**.md"
       - "docs/**"
+      - "website/**"
 
 # One at a time: a push of main and its tag together release once.
 concurrency:

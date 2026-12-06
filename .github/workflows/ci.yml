@@ -1,11 +1,12 @@
 name: CI
 
-# Changes to docs alone (Markdown, docs/) do not run CI.
+# Changes to docs alone (Markdown, docs/, website/) do not run CI.
 on:
   pull_request:
     paths-ignore:
       - "**.md"
       - "docs/**"
+      - "website/**"
   # main gets only merges of develop, whose code CI already checked;
   # release.yml checks a release tag itself (scripts/ci-verified.sh).
   push:
@@ -13,6 +14,7 @@ on:
     paths-ignore:
       - "**.md"
       - "docs/**"
+      - "website/**"
   # release.yml runs this on the commit it is about to release.
   workflow_call:
     inputs:
