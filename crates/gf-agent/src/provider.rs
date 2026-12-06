@@ -31,6 +31,9 @@ pub struct Events {
     pub subagent_start: &'static [&'static str],
     pub subagent_stop: &'static [&'static str],
     pub turn_end: &'static [&'static str],
+    /// The turn was cut short (an interrupt, an API failure): the agent
+    /// aborted what it ran, subagents included, without stopping them.
+    pub turn_abort: &'static [&'static str],
     pub session_end: &'static [&'static str],
 }
 
@@ -60,7 +63,8 @@ pub const CLAUDE: Provider = Provider {
         notification: &["Notification"],
         subagent_start: &["SubagentStart"],
         subagent_stop: &["SubagentStop"],
-        turn_end: &["Stop", "StopFailure"],
+        turn_end: &["Stop"],
+        turn_abort: &["StopFailure"],
         session_end: &["SessionEnd"],
     },
     tools: Tools {
@@ -84,7 +88,8 @@ pub const CODEX: Provider = Provider {
         notification: &[],
         subagent_start: &["SubagentStart"],
         subagent_stop: &["SubagentStop"],
-        turn_end: &["Stop", "Interrupt"],
+        turn_end: &["Stop"],
+        turn_abort: &["Interrupt"],
         session_end: &["SessionEnd"],
     },
     tools: Tools {
@@ -97,6 +102,37 @@ pub const CODEX: Provider = Provider {
 };
 
 pub const ALL: [&Provider; 2] = [&CLAUDE, &CODEX];
+
+/// Gemini CLI, which gf no longer follows (see docs/AI_INTEGRATION.md): kept
+/// only so a hook that gf 0.3.x put into `~/.gemini/settings.json` can still
+/// be taken out. Not in [`ALL`], and [`find`] does not know it.
+pub const LEGACY_GEMINI: Provider = Provider {
+    key: "gemini",
+    name: "Gemini CLI (no longer supported)",
+    programs: &["gemini"],
+    events: Events {
+        session_start: &[],
+        prompt: &[],
+        tool_start: &[],
+        tool_end: &[],
+        tool_failure: &[],
+        permission: &[],
+        notification: &[],
+        subagent_start: &[],
+        subagent_stop: &[],
+        turn_end: &[],
+        turn_abort: &[],
+        session_end: &[],
+    },
+    tools: Tools {
+        writes: &[],
+        patches: &[],
+        spawns: &[],
+    },
+};
+
+/// Providers that are no longer supported but may still have gf's hook.
+pub const LEGACY: [&Provider; 1] = [&LEGACY_GEMINI];
 
 /// The provider with this key.
 pub fn find(key: &str) -> Option<&'static Provider> {
@@ -115,5 +151,13 @@ mod tests {
             assert_eq!(find(p.key), Some(p));
         }
         assert_eq!(find("nope"), None);
+    }
+
+    #[test]
+    fn a_legacy_provider_is_not_followed() {
+        for p in LEGACY {
+            assert_eq!(find(p.key), None, "{}", p.key);
+            assert!(crate::install::events(p).is_empty(), "{}", p.key);
+        }
     }
 }

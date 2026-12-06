@@ -67,6 +67,7 @@ pub fn target(
             dir("CODEX_HOME", ".codex").join("config.toml"),
             Format::Toml,
         ),
+        "gemini" => (home.join(".gemini").join("settings.json"), Format::Json),
         _ => return None,
     };
     Some(Target {
@@ -124,6 +125,7 @@ pub fn events(provider: &Provider) -> Vec<&'static str> {
         e.subagent_start,
         e.subagent_stop,
         e.turn_end,
+        e.turn_abort,
         e.session_end,
     ]
     .concat();

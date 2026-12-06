@@ -125,6 +125,12 @@ impl App {
                     base: base.clone(),
                 });
                 let offer_clean = clean.is_some();
+                // Ticking "then remove" closes what runs in the tree (when
+                // it can go).
+                let shells = clean.as_ref().and_then(|c| {
+                    self.shells_line(std::slice::from_ref(&c.tree))
+                        .map(|line| format!("If you remove the worktree: {line}"))
+                });
                 let mut confirm = Confirm::change(
                     "merge",
                     "Merge",
@@ -132,7 +138,10 @@ impl App {
                         format!("Merge {branch} into {base} ({commits})?"),
                         place,
                         "Fast-forwards when it can; conflicts stop for you to resolve.".into(),
-                    ],
+                    ]
+                    .into_iter()
+                    .chain(shells)
+                    .collect(),
                     "Merge",
                     Purpose::MergeIntoBase {
                         branch: branch.clone(),
@@ -344,15 +353,90 @@ impl App {
         self.open_dialog(dialog)
     }
 
-    /// Asks before removing a working tree, saying only what applies to it:
-    /// uncommitted changes (and the force needed to drop them), commits on
-    /// no branch.
     /// `paths` and their resolved forms: tabs and shells keep resolved paths.
     pub(super) fn folders_of(&self, paths: &[PathBuf]) -> Vec<PathBuf> {
         paths
             .iter()
             .flat_map(|p| std::iter::once(p.clone()).chain(crate::platform::canonicalize(p)))
             .collect()
+    }
+
+    /// Closes the shells in the trees at `paths`: what runs there would hold
+    /// the folders (and die with them).
+    pub(super) fn close_shells_in(&mut self, paths: &[PathBuf]) {
+        let folders = self.folders_of(paths);
+        for tab in &mut self.tabs {
+            tab.terminal.close_in(&folders);
+        }
+    }
+
+    /// Removes the merged `trees` of repository `id` (see
+    /// [`dialogs::cleanup_worktrees`]). A tree with new work, or not merged,
+    /// is left as it is, shells and all: the trees are checked first, off the
+    /// UI thread, and only the ones that will go lose their shells
+    /// ([`Self::cleanup_checked`]).
+    pub(super) fn cleanup_trees(
+        &mut self,
+        id: RepoId,
+        label: String,
+        base: String,
+        trees: Vec<(PathBuf, Option<String>)>,
+        delete_branches: bool,
+    ) -> Task<Message> {
+        let Some(repo) = self
+            .tabs
+            .iter()
+            .find(|t| t.repo.id() == id)
+            .map(|t| t.repo.clone())
+        else {
+            return Task::none();
+        };
+        Task::perform(
+            async move {
+                let mut removable = Vec::new();
+                for (path, _) in &trees {
+                    if let Ok(s) = repo.worktree_status(path, Some(&base)).await
+                        && s.is_clean()
+                        && s.all_in_base()
+                    {
+                        removable.push(path.clone());
+                    }
+                }
+                Box::new(CleanupCheck {
+                    repo,
+                    label,
+                    base,
+                    trees,
+                    delete_branches,
+                    removable,
+                })
+            },
+            Message::CleanupChecked,
+        )
+    }
+
+    /// The trees of a cleanup were checked: closes the shells of those that
+    /// can go, then removes them.
+    pub(super) fn cleanup_checked(&mut self, check: CleanupCheck) -> Task<Message> {
+        let CleanupCheck {
+            repo,
+            label,
+            base,
+            trees,
+            delete_branches,
+            removable,
+        } = check;
+        self.close_shells_in(&removable);
+        let paths = trees.iter().map(|(p, _)| p.clone()).collect();
+        self.op_recorded_in(
+            repo,
+            label,
+            OpKind::RemoveWorktrees(paths),
+            None,
+            move |r| async move {
+                super::dialogs::cleanup_worktrees(&r, &base, &trees, delete_branches).await
+            },
+        )
     }
 
     /// The line a removal's dialog adds when shells run in the trees.
@@ -372,6 +456,9 @@ impl App {
         })
     }
 
+    /// Asks before removing a working tree, saying only what applies to it:
+    /// uncommitted changes (and the force needed to drop them), commits on
+    /// no branch.
     fn remove_worktree_dialog(&mut self, removal: worktrees::Removal) -> Task<Message> {
         let worktrees::Removal {
             path,
@@ -404,6 +491,18 @@ impl App {
         );
         self.confirm(confirm)
     }
+}
+
+/// A cleanup whose trees were checked ([`App::cleanup_trees`]).
+#[derive(Debug, Clone)]
+pub(crate) struct CleanupCheck {
+    repo: gf_git::Repository,
+    label: String,
+    base: String,
+    trees: Vec<(PathBuf, Option<String>)>,
+    delete_branches: bool,
+    /// The trees with nothing to lose: the only ones whose shells close.
+    removable: Vec<PathBuf>,
 }
 
 /// A merge or rebase waiting for its tree's tab
@@ -481,14 +580,8 @@ impl App {
         match result {
             Ok(gf_git::Integration::Done) => {
                 let CleanAfterMerge { tree, branch, base } = clean;
-                let trees = vec![(tree.clone(), Some(branch.clone()))];
-                self.op(
-                    format!("remove worktree {} and branch {branch}", tilde(&tree)),
-                    OpKind::RemoveWorktrees(vec![tree]),
-                    move |r| async move {
-                        super::dialogs::cleanup_worktrees(&r, &base, &trees, true).await
-                    },
-                )
+                let label = format!("remove worktree {} and branch {branch}", tilde(&tree));
+                self.cleanup_trees(id, label, base, vec![(tree, Some(branch))], true)
             }
             Ok(gf_git::Integration::Conflicts(_)) => {
                 self.log.note(

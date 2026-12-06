@@ -1043,7 +1043,14 @@ fn agents<'a>(t: &'a Tokens, rows: &'a [AgentRow]) -> Element<'a, Message> {
     ));
     for row in rows {
         let key = row.provider.key;
+        // An agent gf no longer follows, with the hook of an older gf left
+        // in its settings: only to take out.
+        let legacy = gf_agent::provider::find(key).is_none();
         let (state, button): (Element<'a, Message>, Option<(&str, bool)>) = match &row.hook {
+            Probe::Known(HookState::Installed(_)) if legacy => (
+                colored(t, "⚠ old gf hook, no longer used", t.warning()).into(),
+                Some(("Remove", false)),
+            ),
             Probe::Checking => (dim(t, "checking…").into(), None),
             Probe::Known(HookState::Installed(_)) => (
                 colored(t, "● reports to gf", t.success()).into(),
