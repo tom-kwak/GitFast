@@ -8227,6 +8227,32 @@ fn a_shell_takes_the_height_set_in_another_tab_when_shown() {
 }
 
 #[test]
+fn the_shell_panel_stays_open_when_switching_repository_tabs() {
+    let runtime = tokio::runtime::Runtime::new().expect("runtime");
+    let _entered = runtime.enter();
+    pollster::block_on(async {
+        let mut ui = Ui::open().await;
+        ui.measure = false;
+        let _ = ui.click("▣ terminal").await;
+        let other = Fixture::new();
+        let path = other.repo.path().to_owned();
+        ui.others.push(other);
+        let _ = ui.send(Message::Open(path)).await;
+        assert!(!ui.app.tabs[1].terminal.visible());
+
+        let _ = ui.send(Message::Tabs(tabs::Message::Select(0))).await;
+        assert!(ui.app.tabs[0].terminal.in_panel());
+        let _ = ui.send(Message::Tabs(tabs::Message::Select(1))).await;
+        assert!(ui.app.tabs[1].terminal.in_panel());
+
+        // Closed in the tab left behind, the next one stays closed.
+        let _ = ui.send(Message::Key(Shortcut::ToggleTerminal)).await;
+        let _ = ui.send(Message::Tabs(tabs::Message::Select(0))).await;
+        assert!(ui.app.tabs[0].terminal.in_panel());
+    });
+}
+
+#[test]
 fn the_terminal_moves_to_a_repository_tab_and_back_with_the_same_shell() {
     let runtime = tokio::runtime::Runtime::new().expect("runtime");
     let _entered = runtime.enter();
