@@ -17,6 +17,6 @@ pub use alacritty_terminal::term::TermMode;
 pub use backend::Command as BackendCommand;
 pub use foreground::Foreground;
 pub use backend::{LinkAction, MouseButton};
-pub use terminal::{Command, Event, ScrollPosition, Terminal};
+pub use terminal::{Command, Event, EventSource, ScrollPosition, Terminal};
 pub use theme::{ColorPalette, Theme};
 pub use view::TerminalView;

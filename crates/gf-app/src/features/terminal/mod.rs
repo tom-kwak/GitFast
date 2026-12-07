@@ -4,6 +4,7 @@
 
 mod input;
 mod list;
+mod pace;
 mod place;
 mod scrollbar;
 
@@ -78,6 +79,8 @@ pub struct Session {
     /// The shell program's name (`zsh`, `powershell`).
     shell: String,
     term: Terminal,
+    /// How often its output reaches the app ([`State::pace`]).
+    pace: pace::Pace,
     /// What the shell last set as its title (OSC 0/2).
     title: Option<String>,
     /// The folder it started in: the tab's worktree.
@@ -447,6 +450,7 @@ impl State {
                     id,
                     shell: platform::shell_name(),
                     term,
+                    pace: pace::Pace::default(),
                     title: None,
                     root: launch.directory.to_owned(),
                     cwd: None,
@@ -897,7 +901,23 @@ impl State {
     }
 
     pub fn subscriptions(&self) -> impl Iterator<Item = Subscription<Event>> + '_ {
-        self.sessions.iter().map(|s| s.term.subscription())
+        self.sessions.iter().map(|s| {
+            let paced = pace::Paced {
+                source: s.term.event_source(),
+                pace: s.pace.clone(),
+            };
+            Subscription::run_with(paced, pace::stream)
+        })
+    }
+
+    /// Paces each shell's output to what is on screen: the shown shell of
+    /// the tab in front to the frame, the others to [`pace::HIDDEN`].
+    pub fn pace(&self, in_front: bool) {
+        let drawn = in_front && self.visible();
+        for s in &self.sessions {
+            let shown = drawn && self.selected == Some(s.id);
+            s.pace.set(if shown { pace::SHOWN } else { pace::HIDDEN });
+        }
     }
 
     pub fn needs_paint(&self) -> bool {
