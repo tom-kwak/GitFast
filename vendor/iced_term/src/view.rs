@@ -135,35 +135,18 @@ impl<'a> TerminalView<'a> {
     ) -> Vec<Command> {
         let mut commands = Vec::new();
         let terminal_content = self.term.backend.renderable_content();
-        let terminal_mode = terminal_content.terminal_mode;
 
         match event {
             iced_core::mouse::Event::ButtonPressed(
                 iced_core::mouse::Button::Left,
-            ) => {
-                if !state.is_focused() {
-                    return Vec::default();
-                }
-
-                Self::handle_left_button_pressed(
+            )
+            | iced_core::mouse::Event::CursorMoved { .. } => {
+                return Self::handle_pointer_event(
                     state,
-                    &terminal_mode,
+                    terminal_content,
+                    layout_position,
                     cursor_position,
-                    layout_position,
-                    &mut commands,
-                );
-            },
-            iced_core::mouse::Event::CursorMoved { position } => {
-                if !state.is_focused() {
-                    return Vec::default();
-                }
-
-                Self::handle_cursor_moved(
-                    state,
-                    self.term.backend.renderable_content(),
-                    position,
-                    layout_position,
-                    &mut commands,
+                    event,
                 );
             },
             iced::mouse::Event::WheelScrolled { delta } => {
@@ -182,6 +165,78 @@ impl<'a> TerminalView<'a> {
         }
 
         commands
+    }
+
+    /// gf patch: a left press or a pointer move. The pointer's cell is
+    /// tracked even while the terminal is not focused, so the press that
+    /// focuses it is reported where it happens. It used to be reported at
+    /// the cell the pointer last crossed while focused: a program that
+    /// takes the mouse (Claude Code) saw a drag from there to the click,
+    /// selected the text between and copied it over the clipboard.
+    fn handle_pointer_event(
+        state: &mut TerminalViewState,
+        terminal_content: &RenderableContent,
+        layout_position: Point,
+        cursor_position: Point,
+        event: &iced::mouse::Event,
+    ) -> Vec<Command> {
+        let mut commands = Vec::new();
+        match event {
+            iced_core::mouse::Event::ButtonPressed(
+                iced_core::mouse::Button::Left,
+            ) => {
+                Self::track_pointer(
+                    state,
+                    terminal_content,
+                    &cursor_position,
+                    layout_position,
+                );
+                if state.is_focused() {
+                    Self::handle_left_button_pressed(
+                        state,
+                        &terminal_content.terminal_mode,
+                        cursor_position,
+                        layout_position,
+                        &mut commands,
+                    );
+                }
+            },
+            iced_core::mouse::Event::CursorMoved { position } => {
+                if state.is_focused() {
+                    Self::handle_cursor_moved(
+                        state,
+                        terminal_content,
+                        position,
+                        layout_position,
+                        &mut commands,
+                    );
+                } else {
+                    Self::track_pointer(
+                        state,
+                        terminal_content,
+                        position,
+                        layout_position,
+                    );
+                }
+            },
+            _ => {},
+        }
+        commands
+    }
+
+    /// Records the grid cell under the pointer.
+    fn track_pointer(
+        state: &mut TerminalViewState,
+        terminal_content: &RenderableContent,
+        position: &Point,
+        layout_position: Point,
+    ) {
+        state.mouse_position_on_grid = Backend::selection_point(
+            position.x - layout_position.x,
+            position.y - layout_position.y,
+            &terminal_content.terminal_size,
+            terminal_content.display_offset,
+        );
     }
 
     fn handle_left_button_pressed(
@@ -231,27 +286,26 @@ impl<'a> TerminalView<'a> {
     ) {
         let cursor_x = position.x - layout_position.x;
         let cursor_y = position.y - layout_position.y;
-        state.mouse_position_on_grid = Backend::selection_point(
-            cursor_x,
-            cursor_y,
-            &terminal_content.terminal_size,
-            terminal_content.display_offset,
-        );
+        Self::track_pointer(state, terminal_content, position, layout_position);
 
-        // Handle command or selection update based on terminal mode and modifiers
+        // gf patch: a program that takes the mouse gets the drag when it
+        // asked for drags (1002) or all motion (1003), and nothing when it
+        // asked for clicks only. The press started no selection then, so
+        // updating one would drag out a stale selection of gf's own.
         if state.is_dragged {
             let terminal_mode = terminal_content.terminal_mode;
-            let cmd = if terminal_mode.intersects(TermMode::MOUSE_MOTION) {
-                Command::MouseReport(
+            if terminal_mode
+                .intersects(TermMode::MOUSE_MOTION | TermMode::MOUSE_DRAG)
+            {
+                commands.push(Command::MouseReport(
                     MouseButton::LeftMove,
                     state.keyboard_modifiers,
                     state.mouse_position_on_grid,
                     true,
-                )
-            } else {
-                Command::SelectUpdate((cursor_x, cursor_y))
-            };
-            commands.push(cmd);
+                ));
+            } else if !terminal_mode.intersects(TermMode::MOUSE_MODE) {
+                commands.push(Command::SelectUpdate((cursor_x, cursor_y)));
+            }
         }
 
         // Handle link hover if applicable
@@ -1093,6 +1147,68 @@ mod tests {
         }
     }
 
+    mod handle_pointer_event_tests {
+        use alacritty_terminal::index::{Column, Line};
+
+        use super::*;
+
+        fn pointer(
+            state: &mut TerminalViewState,
+            content: &RenderableContent,
+            event: iced::mouse::Event,
+            at: Point,
+        ) -> Vec<Command> {
+            TerminalView::handle_pointer_event(
+                state,
+                content,
+                Point::ORIGIN,
+                at,
+                &event,
+            )
+        }
+
+        /// A click that focuses the terminal is reported where it lands,
+        /// not where the pointer last was while the terminal had focus:
+        /// a program taking the mouse would see a drag between the two and
+        /// copy the text it selected over the clipboard.
+        #[test]
+        fn the_focusing_click_is_reported_where_it_lands() {
+            let mut content = RenderableContent::default();
+            content.terminal_mode = TermMode::MOUSE_MODE | TermMode::MOUSE_DRAG;
+            let mut state = TerminalViewState::new();
+            state.focus();
+            let near = Point::new(2.0, 2.0);
+            pointer(&mut state, &content, mouse::Event::CursorMoved { position: near }, near);
+
+            // Focus moves elsewhere in gf; the pointer crosses the terminal.
+            state.unfocus();
+            let there = Point::new(30.0, 5.0);
+            let moved =
+                pointer(&mut state, &content, mouse::Event::CursorMoved { position: there }, there);
+            assert!(moved.is_empty(), "an unfocused terminal reports nothing");
+
+            // The click focuses it (`handle_focus` runs first).
+            state.focus();
+            let pressed = pointer(
+                &mut state,
+                &content,
+                mouse::Event::ButtonPressed(mouse::Button::Left),
+                there,
+            );
+            let at = TerminalGridPoint {
+                line: Line(5),
+                column: Column(30),
+            };
+            assert!(
+                matches!(
+                    pressed.as_slice(),
+                    [Command::MouseReport(MouseButton::LeftButton, _, point, true)] if *point == at
+                ),
+                "{pressed:?}"
+            );
+        }
+    }
+
     mod handle_cursor_moved_tests {
         use alacritty_terminal::index::{Column, Line};
 
@@ -1180,6 +1296,37 @@ mod tests {
             assert!(matches!(
                 commands[0],
                 Command::SelectUpdate((95.0, 145.0))
+            ));
+        }
+
+        /// A drag goes to a program that asked for drags only (1002), and
+        /// with clicks only (1000) it neither goes there nor drags out a
+        /// selection of the terminal's own.
+        #[test]
+        fn a_drag_follows_the_mouse_mode_the_program_asked_for() {
+            let drag = |mode| {
+                let mut state = TerminalViewState::new();
+                state.is_dragged = true;
+                let mut content = RenderableContent::default();
+                content.terminal_mode = mode;
+                let mut commands = Vec::new();
+                TerminalView::handle_cursor_moved(
+                    &mut state,
+                    &content,
+                    &Point::new(3.0, 4.0),
+                    Point::ORIGIN,
+                    &mut commands,
+                );
+                commands
+            };
+            assert!(matches!(
+                drag(TermMode::MOUSE_REPORT_CLICK | TermMode::MOUSE_DRAG).as_slice(),
+                [Command::MouseReport(MouseButton::LeftMove, _, _, true)]
+            ));
+            assert!(drag(TermMode::MOUSE_REPORT_CLICK).is_empty());
+            assert!(matches!(
+                drag(TermMode::empty()).as_slice(),
+                [Command::SelectUpdate(_)]
             ));
         }
 
