@@ -810,6 +810,14 @@ impl App {
                 let Some(i) = self.tabs.iter().position(|tab| tab.terminal.owns(id)) else {
                     return Task::none();
                 };
+                let shown = i == self.active
+                    && self.tabs[i].terminal.id() == Some(id)
+                    && self.tabs[i].terminal.visible();
+                // Only the shell on screen may replace the clipboard: a
+                // program in a hidden shell must not change it unseen.
+                let copy = terminal::copy_request(&cmd)
+                    .filter(|_| shown)
+                    .map(|text| iced::clipboard::write(text.to_owned()));
                 // Move focus when the shell that owned the keys went away.
                 // An exit in the background leaves the current field alone.
                 let focused = i == self.active
@@ -820,7 +828,7 @@ impl App {
                     (Some(false), true) => self.hide_terminal(),
                     _ => Task::none(),
                 };
-                Task::batch([task, self.locate_shells()])
+                Task::batch(copy.into_iter().chain([task, self.locate_shells()]))
             }
             Message::ShellLocated(id, cwd, place) => {
                 if let Some(tab) = self.tabs.iter_mut().find(|t| t.terminal.owns(id))

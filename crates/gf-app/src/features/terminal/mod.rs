@@ -955,7 +955,8 @@ impl State {
 
     /// Hands a shell's event or input to it. When the shell ended on its
     /// own (`exit`, ⌃D, a crash) its line goes, whatever its exit status;
-    /// then this returns whether another shell is left.
+    /// then this returns whether another shell is left. A copy the program
+    /// asks for is the app's to make: see [`copy_request`].
     pub fn update(&mut self, id: u64, cmd: iced_term::BackendCommand) -> Option<bool> {
         use iced_term::{AlacrittyEvent, BackendCommand};
         let shown = self.selected == Some(id);
@@ -1061,6 +1062,22 @@ impl State {
     }
 }
 
+/// Text a program in a shell asked to put on the clipboard (OSC 52).
+/// Claude Code copies its mouse selection this way, and also starts
+/// `pbcopy` without waiting for it: without this, ⌘V pressed before
+/// `pbcopy` finishes pastes what was copied before. The selection buffer
+/// (`p`, `s`) is ignored: macOS and Windows have none.
+pub fn copy_request(cmd: &iced_term::BackendCommand) -> Option<&str> {
+    use iced_term::{AlacrittyEvent, BackendCommand, ClipboardType};
+    match cmd {
+        BackendCommand::ProcessAlacrittyEvent(AlacrittyEvent::ClipboardStore(
+            ClipboardType::Clipboard,
+            text,
+        )) => Some(text),
+        _ => None,
+    }
+}
+
 /// How much smaller a shell's text is than the app's: dense output reads
 /// better a step down, as stand-alone terminals default to (11–12 pt).
 const FONT_STEP_DOWN: f32 = 1.0;
@@ -1118,6 +1135,19 @@ mod tests {
 
     fn event(e: AlacrittyEvent) -> BackendCommand {
         BackendCommand::ProcessAlacrittyEvent(e)
+    }
+
+    #[test]
+    fn a_program_copies_to_the_clipboard_but_not_to_the_selection_buffer() {
+        use iced_term::ClipboardType;
+        let store = |kind, text: &str| event(AlacrittyEvent::ClipboardStore(kind, text.into()));
+        assert_eq!(
+            copy_request(&store(ClipboardType::Clipboard, "하나\n둘")),
+            Some("하나\n둘")
+        );
+        assert_eq!(copy_request(&store(ClipboardType::Selection, "x")), None);
+        assert_eq!(copy_request(&event(AlacrittyEvent::Wakeup)), None);
+        assert_eq!(copy_request(&BackendCommand::Paste("x".into())), None);
     }
 
     fn launch<'a>(directory: &'a Path, tokens: &'a Tokens) -> Launch<'a> {

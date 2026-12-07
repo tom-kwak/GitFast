@@ -944,6 +944,37 @@ mod tests {
         assert_eq!(backend.selectable_content(), Some(format!("{first}e\u{301}\nend")));
     }
 
+    /// gf puts a program's OSC 52 copy on the clipboard (Claude Code copies
+    /// its mouse selection this way); reading the clipboard back stays off.
+    #[test]
+    fn programs_may_copy_to_the_clipboard_but_not_read_it() {
+        use alacritty_terminal::term::ClipboardType;
+        use alacritty_terminal::vte::ansi::Processor;
+        use std::sync::Mutex;
+
+        #[derive(Default)]
+        struct Events(Mutex<Vec<Event>>);
+        impl EventListener for &Events {
+            fn send_event(&self, event: Event) {
+                self.0.lock().unwrap().push(event);
+            }
+        }
+
+        let events = Events::default();
+        let mut term = Term::new(scrollback_config(1000), &TerminalSize::default(), &events);
+        let mut parser: Processor = Processor::new();
+        // "하나 two" in base64, then a request to read the clipboard.
+        parser.advance(&mut term, b"\x1b]52;c;7ZWY64KYIHR3bw==\x07\x1b]52;c;?\x07");
+        let events = events.0.into_inner().unwrap();
+        assert!(
+            matches!(
+                events.as_slice(),
+                [Event::ClipboardStore(ClipboardType::Clipboard, text)] if text == "하나 two"
+            ),
+            "{events:?}"
+        );
+    }
+
     #[test]
     fn brackets_only_clipboard_input_when_requested() {
         let text = "하나\n둘\x1b[201~\x03";
