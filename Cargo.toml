@@ -3,7 +3,7 @@ resolver = "3"
 members = ["crates/*"]
 
 [workspace.package]
-version = "0.3.2"
+version = "0.3.3"
 edition = "2024"
 rust-version = "1.92"
 license = "Apache-2.0"
@@ -55,7 +55,8 @@ tokio-stream = { version = "0.1", default-features = false }
 # ⌘C/⌘V that follow the physical key (non-Latin input methods) and stay with the shell,
 # the foreground process (shell or a program it started) for the terminal cards,
 # a drawing copy that hidden cards let go of, a stream that ends with its terminal,
-# and wide characters (Hangul, CJK) drawn across both of their columns.
+# wide characters (Hangul, CJK) drawn across both of their columns, and its event
+# channel exposed (`Terminal::event_source`) so gf can pace output wakeups.
 iced_term = { path = "vendor/iced_term" }
 # Backport rust-windowing/winit#4478 to 0.30.13 for macOS Korean IME.
 # Remove it when the fix ships in a winit release supported by iced.

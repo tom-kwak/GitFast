@@ -4,6 +4,7 @@
 
 mod input;
 mod list;
+mod pace;
 mod place;
 mod scrollbar;
 
@@ -78,6 +79,8 @@ pub struct Session {
     /// The shell program's name (`zsh`, `powershell`).
     shell: String,
     term: Terminal,
+    /// How often its output reaches the app ([`State::pace`]).
+    pace: pace::Pace,
     /// What the shell last set as its title (OSC 0/2).
     title: Option<String>,
     /// The folder it started in: the tab's worktree.
@@ -447,6 +450,7 @@ impl State {
                     id,
                     shell: platform::shell_name(),
                     term,
+                    pace: pace::Pace::default(),
                     title: None,
                     root: launch.directory.to_owned(),
                     cwd: None,
@@ -897,7 +901,23 @@ impl State {
     }
 
     pub fn subscriptions(&self) -> impl Iterator<Item = Subscription<Event>> + '_ {
-        self.sessions.iter().map(|s| s.term.subscription())
+        self.sessions.iter().map(|s| {
+            let paced = pace::Paced {
+                source: s.term.event_source(),
+                pace: s.pace.clone(),
+            };
+            Subscription::run_with(paced, pace::stream)
+        })
+    }
+
+    /// Paces each shell's output to what is on screen: the shown shell of
+    /// the tab in front to the frame, the others to [`pace::HIDDEN`].
+    pub fn pace(&self, in_front: bool) {
+        let drawn = in_front && self.visible();
+        for s in &self.sessions {
+            let shown = drawn && self.selected == Some(s.id);
+            s.pace.set(if shown { pace::SHOWN } else { pace::HIDDEN });
+        }
     }
 
     pub fn needs_paint(&self) -> bool {
@@ -955,7 +975,8 @@ impl State {
 
     /// Hands a shell's event or input to it. When the shell ended on its
     /// own (`exit`, ⌃D, a crash) its line goes, whatever its exit status;
-    /// then this returns whether another shell is left.
+    /// then this returns whether another shell is left. A copy the program
+    /// asks for is the app's to make: see [`copy_request`].
     pub fn update(&mut self, id: u64, cmd: iced_term::BackendCommand) -> Option<bool> {
         use iced_term::{AlacrittyEvent, BackendCommand};
         let shown = self.selected == Some(id);
@@ -1061,6 +1082,22 @@ impl State {
     }
 }
 
+/// Text a program in a shell asked to put on the clipboard (OSC 52).
+/// Claude Code copies its mouse selection this way, and also starts
+/// `pbcopy` without waiting for it: without this, ⌘V pressed before
+/// `pbcopy` finishes pastes what was copied before. The selection buffer
+/// (`p`, `s`) is ignored: macOS and Windows have none.
+pub fn copy_request(cmd: &iced_term::BackendCommand) -> Option<&str> {
+    use iced_term::{AlacrittyEvent, BackendCommand, ClipboardType};
+    match cmd {
+        BackendCommand::ProcessAlacrittyEvent(AlacrittyEvent::ClipboardStore(
+            ClipboardType::Clipboard,
+            text,
+        )) => Some(text),
+        _ => None,
+    }
+}
+
 /// How much smaller a shell's text is than the app's: dense output reads
 /// better a step down, as stand-alone terminals default to (11–12 pt).
 const FONT_STEP_DOWN: f32 = 1.0;
@@ -1118,6 +1155,19 @@ mod tests {
 
     fn event(e: AlacrittyEvent) -> BackendCommand {
         BackendCommand::ProcessAlacrittyEvent(e)
+    }
+
+    #[test]
+    fn a_program_copies_to_the_clipboard_but_not_to_the_selection_buffer() {
+        use iced_term::ClipboardType;
+        let store = |kind, text: &str| event(AlacrittyEvent::ClipboardStore(kind, text.into()));
+        assert_eq!(
+            copy_request(&store(ClipboardType::Clipboard, "하나\n둘")),
+            Some("하나\n둘")
+        );
+        assert_eq!(copy_request(&store(ClipboardType::Selection, "x")), None);
+        assert_eq!(copy_request(&event(AlacrittyEvent::Wakeup)), None);
+        assert_eq!(copy_request(&BackendCommand::Paste("x".into())), None);
     }
 
     fn launch<'a>(directory: &'a Path, tokens: &'a Tokens) -> Launch<'a> {

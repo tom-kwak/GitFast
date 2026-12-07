@@ -175,6 +175,15 @@ impl Terminal {
         )
     }
 
+    /// gf patch: the terminal's events, for a subscription that paces them
+    /// (gf coalesces `Wakeup`s instead of handling each one).
+    pub fn event_source(&self) -> EventSource {
+        EventSource {
+            id: self.id,
+            receiver: self.backend_event_rx.clone(),
+        }
+    }
+
     pub fn subscription(&self) -> Subscription<Event> {
         let data = TerminalSubscriptionData {
             id: self.id,
@@ -220,6 +229,27 @@ impl Terminal {
 
     fn redraw(&mut self) {
         self.cache.clear();
+    }
+}
+
+/// gf patch: a handle on a terminal's backend events (see
+/// [`Terminal::event_source`]).
+#[derive(Clone)]
+pub struct EventSource {
+    id: u64,
+    receiver: Arc<Mutex<Receiver<AlacrittyEvent>>>,
+}
+
+impl EventSource {
+    /// The terminal's id.
+    pub fn id(&self) -> u64 {
+        self.id
+    }
+
+    /// The next event; `None` once the terminal is gone. Cancel-safe: an
+    /// event is never lost when the future is dropped before it is ready.
+    pub async fn recv(&self) -> Option<AlacrittyEvent> {
+        self.receiver.lock().await.recv().await
     }
 }
 

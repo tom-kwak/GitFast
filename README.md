@@ -136,6 +136,9 @@ Diffs over 20,000 lines or 1 MiB wait until you ask for them, and diffs over
   that still runs a program asks first. The panel title shows the shell's
   folder and warns when it is outside the tab's repository (macOS).
   `⇧F12` moves the shells into a tab of the main area and back.
+  Programs can copy to the clipboard (OSC 52), and a busy shell out of
+  sight costs little: a redrawing program in a hidden shell takes 2.9% gf
+  CPU, down from 18% (M5, 120 Hz, 3 runs).
 - **Open in your editor**: `⌘⇧A` opens the repository, and a file's menu
   opens the file, in VS Code, Cursor, Zed, a JetBrains IDE or another editor
   gf finds installed. Pick one, give it another location, or use a command

@@ -33,7 +33,7 @@ two-face.workspace = true
 serde_json.workspace = true
 reqwest.workspace = true
 serde.workspace = true
-tokio = { workspace = true, features = ["sync", "macros"] }
+tokio = { workspace = true, features = ["sync", "macros", "time"] }
 tokio-stream = { workspace = true, features = ["sync"] }
 unicode-segmentation = "1"
 regex = "1"
@@ -61,6 +61,8 @@ embed-resource = "3"
 pollster = "1"
 iced_test = "0.14"
 gf-test-support.workspace = true
+# Stops the clock in timing tests (`tokio::test(start_paused = true)`).
+tokio = { workspace = true, features = ["test-util", "rt", "macros"] }
 
 [lints]
 workspace = true
