@@ -146,6 +146,14 @@ impl App {
         )
     }
 
+    /// After each message: the shell on screen gets its output every
+    /// frame, the others twice a second (see `terminal::pace`).
+    pub(super) fn pace_shells(&self) {
+        for (i, tab) in self.tabs.iter().enumerate() {
+            tab.terminal.pace(i == self.active);
+        }
+    }
+
     /// Closes the terminal card `id` in whichever tab has it; back to the
     /// panel before it when it was the active tab's last.
     pub(super) fn close_terminal(&mut self, id: u64) -> Task<Message> {

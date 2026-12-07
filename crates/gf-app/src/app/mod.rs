@@ -731,6 +731,7 @@ impl App {
         let task = self.handle(message);
         // Any message may have brought a tab to the front or queued a read.
         self.settle_agents();
+        self.pace_shells();
         let task = Task::batch([task, self.sync_history_search(), self.load_due()]);
         self.busy_since = if self.busy() {
             self.busy_since.or_else(|| Some(Instant::now()))
@@ -810,6 +811,14 @@ impl App {
                 let Some(i) = self.tabs.iter().position(|tab| tab.terminal.owns(id)) else {
                     return Task::none();
                 };
+                let shown = i == self.active
+                    && self.tabs[i].terminal.id() == Some(id)
+                    && self.tabs[i].terminal.visible();
+                // Only the shell on screen may replace the clipboard: a
+                // program in a hidden shell must not change it unseen.
+                let copy = terminal::copy_request(&cmd)
+                    .filter(|_| shown)
+                    .map(|text| iced::clipboard::write(text.to_owned()));
                 // Move focus when the shell that owned the keys went away.
                 // An exit in the background leaves the current field alone.
                 let focused = i == self.active
@@ -820,7 +829,13 @@ impl App {
                     (Some(false), true) => self.hide_terminal(),
                     _ => Task::none(),
                 };
-                Task::batch([task, self.locate_shells()])
+                // Output reaches the app at most once a frame (paced), so
+                // the shown shell is drawn now, in this frame, instead of
+                // in a second one for `PaintTerminal`.
+                if i == self.active && self.tabs[i].terminal.needs_paint() {
+                    self.tabs[i].terminal.paint();
+                }
+                Task::batch(copy.into_iter().chain([task, self.locate_shells()]))
             }
             Message::ShellLocated(id, cwd, place) => {
                 if let Some(tab) = self.tabs.iter_mut().find(|t| t.terminal.owns(id))
@@ -1877,6 +1892,8 @@ impl App {
         if self.tabs.iter().any(|tab| tab.terminal.settling(now)) {
             subs.push(iced::time::every(Duration::from_millis(400)).map(|_| Message::TerminalJobs));
         }
+        // Output is drawn as it comes; this catches a shell that printed
+        // while its tab was behind and is now in front.
         if self
             .active_tab()
             .is_some_and(|tab| tab.terminal.needs_paint())
