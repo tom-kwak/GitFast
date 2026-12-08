@@ -13,11 +13,14 @@ use gf_agent::transport::{Envelope, Listener};
 use iced::Task;
 use iced::futures::{SinkExt, Stream};
 
-use super::claude_permission;
 use super::dialogs::{Confirm, Purpose};
+use super::permission_watch;
 use super::{App, Message};
 use crate::features::command_log::NoteKind;
+use crate::features::context_menu::{Entry, Menu};
 use crate::features::settings_view::{AgentRow, Probe};
+use crate::features::worktrees::{AgentCard, AgentState};
+use crate::features::{status_line, terminal};
 use crate::widgets::format::tilde;
 
 /// Whose agent settings gf reads and changes.
@@ -170,6 +173,20 @@ impl App {
             kind = event.kind.name(),
             "agent event"
         );
+        // Only the main agent's own prompts can be watched for an answer.
+        let request = match (provider.key, &event.kind) {
+            _ if event.subagent.is_some() => None,
+            ("claude", gf_agent::EventKind::PermissionAsked(Some(_))) => {
+                permission_watch::Request::claude(&envelope.payload, &event.session)
+            }
+            ("copilot", gf_agent::EventKind::PermissionAsked(_)) => self
+                .agent_home
+                .target("copilot")
+                // `<COPILOT_HOME>/hooks/gf.json`
+                .and_then(|t| Some(t.file.parent()?.parent()?.to_owned()))
+                .and_then(|home| permission_watch::Request::copilot(&home, &event.session)),
+            _ => None,
+        };
         let active = self.active;
         if let Some((i, tab)) = self
             .tabs
@@ -183,21 +200,16 @@ impl App {
             let changed =
                 tab.terminal
                     .agent_event(id, provider, &event, i == active, Instant::now());
-            let watch = if provider.key == "claude"
-                && event.subagent.is_none()
-                && matches!(event.kind, gf_agent::EventKind::PermissionAsked(Some(_)))
-                && let Some(request) =
-                    claude_permission::Request::from_hook(&envelope.payload, &event.session)
-            {
+            let watch = if let Some(request) = request {
                 static NEXT_WATCH: AtomicU64 = AtomicU64::new(1);
                 let watch = NEXT_WATCH.fetch_add(1, Ordering::Relaxed);
                 let (stop, watch_stop) = tokio::sync::oneshot::channel();
-                tab.terminal.watch_claude_permission(id, watch, stop);
+                tab.terminal.watch_permission(id, watch, stop);
                 let session = event.session.clone();
                 Task::future(async move { request.denied(&session, watch_stop).await }).then(
                     move |denied| {
                         if denied {
-                            Task::done(Message::ClaudePermissionRejected(id, watch))
+                            Task::done(Message::PermissionRejected(id, watch))
                         } else {
                             Task::none()
                         }
@@ -227,16 +239,13 @@ impl App {
         }
     }
 
-    pub(super) fn on_claude_permission_rejected(
-        &mut self,
-        shell: u64,
-        watch: u64,
-    ) -> Task<Message> {
+    /// The user turned down a prompt the agent's hooks do not report.
+    pub(super) fn on_permission_rejected(&mut self, shell: u64, watch: u64) -> Task<Message> {
         let now = Instant::now();
         if self
             .tabs
             .iter_mut()
-            .any(|tab| tab.terminal.claude_permission_rejected(shell, watch, now))
+            .any(|tab| tab.terminal.permission_rejected(shell, watch, now))
         {
             self.refresh_agent_cards();
         }
@@ -255,6 +264,7 @@ impl App {
         for tab in &mut self.tabs {
             tab.worktrees.set_agents(agents.clone());
         }
+        self.agent_cards = agents;
     }
 
     /// After each message: a finished turn shown on screen has been seen,
@@ -296,6 +306,41 @@ impl App {
 }
 
 impl App {
+    /// The status line's button that starts a connected agent: its name
+    /// when one is connected, a menu when several are. Its mark tells how
+    /// the agents in gf's shells are doing; one that asks for permission
+    /// or finished out of sight is what pressing it shows.
+    pub(super) fn agent_button(&self) -> Option<status_line::AgentButton<Message>> {
+        agent_button(
+            &self.settings_page.connected_agents().collect::<Vec<_>>(),
+            &self.agent_cards,
+        )
+    }
+
+    /// The menu of connected agents, each started in a new shell.
+    pub(super) fn agent_menu(&mut self) -> Task<Message> {
+        let entries: Vec<Entry<Message>> = self
+            .settings_page
+            .connected_agents()
+            .zip('1'..='9')
+            .map(|(provider, key)| {
+                Entry::item(
+                    key,
+                    provider.key,
+                    format!("{} in a new shell", provider.name),
+                    Message::Terminals(terminal::Message::Agent(provider.key)),
+                )
+            })
+            .collect();
+        if entries.is_empty() {
+            return Task::none();
+        }
+        self.open_menu(Menu {
+            title: "Start agent".to_owned(),
+            entries,
+        })
+    }
+
     /// Reads, off the UI thread, whether each agent CLI is installed and
     /// has gf's hook (Settings → AGENTS).
     pub(super) fn probe_agent_hooks(&mut self) -> Task<Message> {
@@ -309,6 +354,7 @@ impl App {
                     file: t.file.clone(),
                     found: false,
                     hook: Probe::Checking,
+                    after_install: t.after_install(),
                     additional_hook_file: None,
                 })
                 .collect();
@@ -337,30 +383,43 @@ impl App {
         };
         let file = tilde(&target.file);
         let name = target.provider.name;
+        let owned = target.owned();
         let (title, body, label) = if install {
             let mut body = vec![
-                format!("Add gf's hook to {file}?"),
+                if owned {
+                    format!("Write gf's hook file {file}?")
+                } else {
+                    format!("Add gf's hook to {file}?")
+                },
                 format!(
                     "{name} started in gf's terminals then tells gf what it does: \
                      its tools, subagents and when it asks for permission. \
                      Outside gf the hook does nothing."
                 ),
-                format!(
-                    "The file as it is now is kept as {}. Remove takes the hook out again.",
-                    tilde(&install::backup_path(&target.file))
-                ),
+                if owned {
+                    "Your own settings are not touched. Remove deletes the file again.".into()
+                } else {
+                    format!(
+                        "The file as it is now is kept as {}. Remove takes the hook out again.",
+                        tilde(&install::backup_path(&target.file))
+                    )
+                },
             ];
-            if key == "codex" {
-                body.push("Codex asks once to trust a new hook: approve it in /hooks.".into());
+            if let Some(after) = target.after_install() {
+                body.push(format!("Then: {after}."));
             }
             (format!("Connect {name}"), body, "Install")
         } else {
             (
                 format!("Disconnect {name}"),
-                vec![
-                    format!("Take gf's hook out of {file}?"),
-                    "Your own hooks stay.".into(),
-                ],
+                if owned {
+                    vec![format!("Delete gf's hook file {file}?")]
+                } else {
+                    vec![
+                        format!("Take gf's hook out of {file}?"),
+                        "Your own hooks stay.".into(),
+                    ]
+                },
                 "Remove",
             )
         };
@@ -425,21 +484,78 @@ impl App {
     }
 }
 
+/// The agent button for the `connected` agents and the `cards` of those
+/// running in gf's shells.
+fn agent_button(
+    connected: &[&'static gf_agent::Provider],
+    cards: &[AgentCard],
+) -> Option<status_line::AgentButton<Message>> {
+    let m = |m| Message::Terminals(m);
+    // The most pressing; an agent at its prompt says nothing.
+    let card = cards
+        .iter()
+        .filter(|c| c.state != AgentState::Waiting)
+        .max_by_key(|c| c.state);
+    if let Some(card) = card.filter(|c| c.state.marks_card()) {
+        return Some(status_line::AgentButton {
+            state: Some(card.state),
+            label: card.key.to_owned(),
+            hint: format!("{}: {} — show its shell", card.key, card.text()),
+            on: m(terminal::Message::ShowAgent(card.shell)),
+        });
+    }
+    let (label, start, on) = match connected {
+        [] => return None,
+        [one] => (
+            one.key.to_owned(),
+            format!("start {} in a new shell", one.name),
+            m(terminal::Message::Agent(one.key)),
+        ),
+        _ => (
+            "agent ▾".to_owned(),
+            "start an AI agent in a new shell".to_owned(),
+            m(terminal::Message::Agents),
+        ),
+    };
+    let working = cards
+        .iter()
+        .filter(|c| c.state == AgentState::Working)
+        .count();
+    Some(match card {
+        Some(card) => status_line::AgentButton {
+            state: Some(card.state),
+            label: match working {
+                0 | 1 => label,
+                n => format!("{label} ·{n}"),
+            },
+            hint: format!("{}: {}\n{start}", card.key, card.text()),
+            on,
+        },
+        None => status_line::AgentButton {
+            state: None,
+            label,
+            hint: start,
+            on,
+        },
+    })
+}
+
 /// One agent's row, read from disk.
 fn read_row(target: &Target) -> AgentRow {
     let hook = match install::state(target) {
         Ok(state) => Probe::Known(state),
         Err(error) => Probe::Failed(error.to_string()),
     };
-    let additional_hook_file = (target.provider.key == "codex"
-        && matches!(hook, Probe::Known(install::HookState::Installed(_))))
-    .then(|| target.file.with_file_name("hooks.json"))
-    .filter(|file| {
-        std::fs::read_to_string(file)
-            .ok()
-            .and_then(|text| install::find(&text, install::Format::Json).ok().flatten())
-            .is_some()
-    });
+    let additional_hook_file = target
+        .also_loaded()
+        .filter(|_| matches!(hook, Probe::Known(install::HookState::Installed(_))))
+        .filter(|(file, format)| {
+            std::fs::read_to_string(file)
+                .ok()
+                .and_then(|text| install::find(&text, *format).ok().flatten())
+                .is_some()
+        })
+        .map(|(file, _)| file);
     AgentRow {
         provider: target.provider,
         file: target.file.clone(),
@@ -449,6 +565,7 @@ fn read_row(target: &Target) -> AgentRow {
             .iter()
             .any(|p| on_path(p, gf_core::tool_path::tool_path())),
         hook,
+        after_install: target.after_install(),
         additional_hook_file,
     }
 }
@@ -524,6 +641,103 @@ fn replace_bridge(shipped: &Path, placed: &Path, bytes: &[u8]) -> io::Result<()>
 #[cfg(test)]
 mod tests {
     use super::*;
+
+    fn card(shell: u64, key: &'static str, state: AgentState) -> AgentCard {
+        AgentCard {
+            shell,
+            folder: PathBuf::from("/work/repo"),
+            key,
+            state,
+            status: format!("{key} at work"),
+            subagents: 0,
+            since: Instant::now(),
+            tip: String::new(),
+        }
+    }
+
+    /// The button's mark, label and what pressing it does.
+    fn shown(
+        connected: &[&str],
+        cards: &[AgentCard],
+    ) -> Option<(Option<AgentState>, String, terminal::Message)> {
+        let connected: Vec<_> = connected
+            .iter()
+            .map(|k| gf_agent::provider::find(k).expect("provider"))
+            .collect();
+        agent_button(&connected, cards).map(|b| match b.on {
+            Message::Terminals(m) => (b.state, b.label, m),
+            other => panic!("{other:?}"),
+        })
+    }
+
+    #[test]
+    fn the_agent_button_starts_a_connected_agent() {
+        use terminal::Message::{Agent, Agents};
+        assert!(shown(&[], &[]).is_none());
+        assert_eq!(
+            shown(&["claude"], &[]),
+            Some((None, "claude".into(), Agent("claude")))
+        );
+        assert_eq!(
+            shown(&["claude", "copilot"], &[]),
+            Some((None, "agent ▾".into(), Agents))
+        );
+        // An agent at its prompt needs no mark.
+        let idle = [card(1, "claude", AgentState::Waiting)];
+        assert_eq!(
+            shown(&["claude"], &idle),
+            Some((None, "claude".into(), Agent("claude")))
+        );
+    }
+
+    #[test]
+    fn the_agent_button_marks_work_and_still_starts_another() {
+        use terminal::Message::{Agent, Agents};
+        let one = [card(1, "claude", AgentState::Working)];
+        assert_eq!(
+            shown(&["claude"], &one),
+            Some((Some(AgentState::Working), "claude".into(), Agent("claude")))
+        );
+        let two = [
+            card(1, "claude", AgentState::Working),
+            card(2, "copilot", AgentState::Working),
+        ];
+        assert_eq!(
+            shown(&["claude", "copilot"], &two),
+            Some((Some(AgentState::Working), "agent ▾ ·2".into(), Agents))
+        );
+    }
+
+    #[test]
+    fn the_agent_button_shows_an_agent_that_needs_the_user() {
+        use terminal::Message::ShowAgent;
+        let cards = [
+            card(1, "claude", AgentState::Working),
+            card(2, "copilot", AgentState::Asking),
+            card(3, "claude", AgentState::Done),
+        ];
+        // Asking comes first, then a turn that ended out of sight.
+        assert_eq!(
+            shown(&["claude", "copilot"], &cards),
+            Some((Some(AgentState::Asking), "copilot".into(), ShowAgent(2)))
+        );
+        assert_eq!(
+            shown(
+                &["claude"],
+                &cards[..1]
+                    .iter()
+                    .chain(&cards[2..])
+                    .cloned()
+                    .collect::<Vec<_>>()
+            ),
+            Some((Some(AgentState::Done), "claude".into(), ShowAgent(3)))
+        );
+        // A running agent shows even before the hooks are read.
+        assert_eq!(
+            shown(&[], &cards[1..2]),
+            Some((Some(AgentState::Asking), "copilot".into(), ShowAgent(2)))
+        );
+    }
 
     #[test]
     fn programs_are_found_on_the_path_given() {

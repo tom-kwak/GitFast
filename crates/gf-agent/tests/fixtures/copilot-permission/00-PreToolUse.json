@@ -1,0 +1,12 @@
+{
+  "hook_event_name": "PreToolUse",
+  "session_id": "752aed4b-a25c-42f6-af40-08a6488bfbca",
+  "timestamp": "2026-12-08T01:13:06.170Z",
+  "cwd": "/work/repo",
+  "tool_use_id": "call_8XTKiAKoRAxlc9tC7ZbW8eDY",
+  "tool_name": "Bash",
+  "tool_input": {
+    "command": "touch made-by-copilot.txt",
+    "description": "Create the requested empty file"
+  }
+}

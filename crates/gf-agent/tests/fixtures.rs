@@ -123,3 +123,80 @@ fn a_codex_session_with_a_subagent() {
     assert_eq!(session.subagents.len(), 1);
     assert_eq!(session.subagents[0].kind.as_deref(), Some("default"));
 }
+
+#[test]
+fn a_copilot_session_with_a_subagent() {
+    let (kinds, session) = replay(&provider::COPILOT);
+    let EventKind::ToolStarted(edit) = &kinds[2] else {
+        panic!("{:?}", kinds[2]);
+    };
+    assert_eq!(edit.summary, "Edit copilot.txt", "named by its patch");
+    assert_eq!(edit.files, [PathBuf::from("/work/repo/copilot.txt")]);
+    let EventKind::ToolStarted(spawn) = &kinds[4] else {
+        panic!("{:?}", kinds[4]);
+    };
+    assert!(spawn.spawns);
+    assert_eq!(spawn.summary, "Agent Read README output");
+    assert_eq!(session.activity, Activity::Ended);
+    assert_eq!(session.id, "29037afb-4774-4f2b-a4f0-b42a7f3a8e02");
+    assert_eq!(session.subagents.len(), 1);
+    let sub = &session.subagents[0];
+    assert_eq!(sub.kind.as_deref(), Some("general-purpose"));
+    assert_eq!(sub.message.as_deref(), Some("hi"));
+}
+
+#[test]
+fn a_copilot_subagent_belongs_to_the_session_that_started_it() {
+    let dir = Path::new(env!("CARGO_MANIFEST_DIR")).join("tests/fixtures/hooks/copilot");
+    let parse = |name: &str| {
+        let bytes = std::fs::read(dir.join(name)).expect("fixture");
+        event::parse(&provider::COPILOT, &bytes).expect("Copilot hook")
+    };
+    let now = Instant::now();
+    let mut session = Session::new(&provider::COPILOT, &parse("04-PreToolUse-Agent.json"), now);
+    for name in [
+        "05-UserPromptSubmit-subagent.json",
+        "06-PreToolUse-Bash-subagent.json",
+    ] {
+        let event = parse(name);
+        assert_eq!(event.session, session.id, "{name}");
+        session.apply(&event, now);
+    }
+    assert_eq!(session.running_subagents(), 1);
+    assert_eq!(session.status(), "Agent Read README output");
+    session.apply(&parse("07-PostToolUse-Bash-subagent.json"), now);
+    // The subagent's own Stop does not end the main agent's turn.
+    session.apply(&parse("08-Stop-subagent.json"), now);
+    assert_eq!(session.activity, Activity::Working);
+    session.apply(&parse("09-SubagentStop-subagent.json"), now);
+    assert_eq!(session.running_subagents(), 0);
+    session.apply(&parse("11-Stop.json"), now);
+    assert_eq!(session.activity, Activity::Waiting);
+}
+
+#[test]
+fn copilot_asks_through_its_notification() {
+    let parse = |payload: &[u8]| event::parse(&provider::COPILOT, payload).expect("Copilot hook");
+    let start = parse(include_bytes!(
+        "fixtures/copilot-permission/00-PreToolUse.json"
+    ));
+    let notice = parse(include_bytes!(
+        "fixtures/copilot-permission/01-Notification.json"
+    ));
+    let finish = parse(include_bytes!(
+        "fixtures/copilot-permission/02-PostToolUse.json"
+    ));
+    let stop = parse(include_bytes!("fixtures/copilot-permission/03-Stop.json"));
+    assert_eq!(notice.session, start.session, "camelCase sessionId");
+    let now = Instant::now();
+    let mut session = Session::new(&provider::COPILOT, &start, now);
+    session.apply(&notice, now);
+    assert_eq!(
+        session.status(),
+        "asks to run Bash touch made-by-copilot.txt"
+    );
+    session.apply(&finish, now);
+    assert_eq!(session.activity, Activity::Working);
+    session.apply(&stop, now);
+    assert_eq!(session.activity, Activity::Waiting);
+}

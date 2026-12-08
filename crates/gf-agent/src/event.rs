@@ -95,12 +95,21 @@ pub struct Tool {
 pub fn parse(provider: &Provider, payload: &[u8]) -> Option<AgentEvent> {
     let raw: Value = serde_json::from_slice(payload).ok()?;
     let name = raw.get("hook_event_name")?.as_str()?;
-    let session = raw.get("session_id")?.as_str()?.to_owned();
+    // Copilot keeps its own camelCase on some events (`Notification`).
+    let mut session = field(&raw, "session_id", "sessionId")?.to_owned();
     let cwd = text(&raw, "cwd").map(PathBuf::from);
-    let subagent = text(&raw, "agent_id").map(|id| SubagentRef {
+    let subagent = field(&raw, "agent_id", "agentId").map(|id| SubagentRef {
         id: id.to_owned(),
-        kind: text(&raw, "agent_type").map(str::to_owned),
+        kind: field(&raw, "agent_type", "agentType").map(str::to_owned),
     });
+    // Copilot runs a subagent as a session of its own, named by its id:
+    // its events belong to the session that started it.
+    if let Some(sub) = &subagent
+        && sub.id == session
+        && let Some(parent) = field(&raw, "parent_agent_id", "parentAgentId")
+    {
+        session = parent.to_owned();
+    }
     let ev = &provider.events;
     let is = |names: &[&str]| names.contains(&name);
     let tool = || tool(provider, &raw, cwd.as_deref());
@@ -120,7 +129,7 @@ pub fn parse(provider: &Provider, payload: &[u8]) -> Option<AgentEvent> {
     } else if is(ev.notification) {
         // Only permission prompts; other notices (idle, auth) say nothing
         // the other events do not.
-        let asks = text(&raw, "notification_type")
+        let asks = field(&raw, "notification_type", "notificationType")
             .is_some_and(|t| t.to_ascii_lowercase().contains("permission"));
         if !asks {
             return None;
@@ -153,6 +162,11 @@ fn text<'a>(raw: &'a Value, key: &str) -> Option<&'a str> {
     raw.get(key)?.as_str().filter(|s| !s.is_empty())
 }
 
+/// A field under its Claude Code name, or the camelCase one.
+fn field<'a>(raw: &'a Value, key: &str, camel: &str) -> Option<&'a str> {
+    text(raw, key).or_else(|| text(raw, camel))
+}
+
 fn tool(provider: &Provider, raw: &Value, cwd: Option<&Path>) -> Option<Tool> {
     let name = text(raw, "tool_name")?;
     let input = raw.get("tool_input").unwrap_or(&Value::Null);
@@ -173,7 +187,13 @@ fn tool(provider: &Provider, raw: &Value, cwd: Option<&Path>) -> Option<Tool> {
             .find_map(|k| text(input, k))
             .map(str::to_owned)
     } else {
-        subject(input, cwd)
+        // A patch names its files only in its text.
+        subject(input, cwd).or_else(|| {
+            patch_files(input)
+                .next()
+                .filter(|_| tools.patches.contains(&name))
+                .map(str::to_owned)
+        })
     };
     let summary = match subject {
         Some(s) => clip(&format!("{name} {}", first_line(&s)), SUMMARY_CHARS),

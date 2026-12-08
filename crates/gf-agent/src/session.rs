@@ -87,7 +87,14 @@ impl Session {
                 self.in_turn = false;
                 self.set(Activity::Waiting)
             }
-            (EventKind::PromptSubmitted, _) => {
+            // Copilot hands a subagent its task as a prompt.
+            (EventKind::PromptSubmitted, Some(sub)) => {
+                let s = self.subagent(&sub.id, sub.kind.as_deref());
+                s.running = true;
+                s.message = None;
+                self.subagent_resumed()
+            }
+            (EventKind::PromptSubmitted, None) => {
                 self.subagents.retain(|s| s.running);
                 self.message = None;
                 self.in_turn = true;
@@ -140,14 +147,16 @@ impl Session {
                 true
             }
             (EventKind::SubagentStarted | EventKind::SubagentStopped { .. }, None) => false,
-            (EventKind::TurnEnded { message }, _) => {
+            // A subagent's own turn (Copilot): its SubagentStop follows.
+            (EventKind::TurnEnded { .. } | EventKind::TurnAborted { .. }, Some(_)) => false,
+            (EventKind::TurnEnded { message }, None) => {
                 self.tool = None;
                 self.message = message.clone();
                 self.in_turn = false;
                 // Subagents running in the background keep it working.
                 self.set(self.after_turn())
             }
-            (EventKind::TurnAborted { message }, _) => {
+            (EventKind::TurnAborted { message }, None) => {
                 // The provider stops what ran in the background without a
                 // SubagentStop of its own: none of it is running any more.
                 self.tool = None;

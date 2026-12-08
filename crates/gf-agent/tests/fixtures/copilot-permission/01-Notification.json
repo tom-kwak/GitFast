@@ -1,0 +1,9 @@
+{
+  "sessionId": "752aed4b-a25c-42f6-af40-08a6488bfbca",
+  "timestamp": 1796692386237,
+  "cwd": "/work/repo",
+  "message": "Run command: touch made-by-copilot.txt",
+  "title": "Permission needed",
+  "hook_event_name": "Notification",
+  "notification_type": "permission_prompt"
+}

@@ -1,0 +1,8 @@
+{
+  "hook_event_name": "SessionStart",
+  "session_id": "29037afb-4774-4f2b-a4f0-b42a7f3a8e02",
+  "timestamp": "2026-12-08T01:09:10.000Z",
+  "cwd": "/work/repo",
+  "source": "new",
+  "initial_prompt": "Write copilot.txt, then start a subagent that runs cat README."
+}

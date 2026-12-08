@@ -1,16 +1,16 @@
 # AI 에이전트 연동 계획
 
-> 상태: P0 조사(§7), P1 터미널 연동(§8) 완료. P2 변경 파일 표시(§9)는 철회.
+> 상태: P0 조사(§7), P1 터미널 연동(§8) 완료. P2 변경 파일 표시(§9)는 철회. GitHub Copilot CLI 추가(§10).
 > 조사 시점: 2026-12. 외부 도구의 이벤트 이름과 필드는 각 문서 기준이며, 구현 전에 P0에서 다시 확인합니다.
 
 ---
 
 ## 1. 목표
 
-워크트리의 gf 내장 터미널에서 Claude Code 또는 Codex를 직접 실행합니다. gf는 hook으로 어느 워크트리에서 작업하는지, 어떤 도구를 실행 중인지, 응답이나 권한 결정을 기다리는지 보여 줍니다. 권한 요청에는 에이전트가 실행 중인 터미널에서 응답합니다.
+워크트리의 gf 내장 터미널에서 Claude Code, Codex, GitHub Copilot CLI 중 하나를 직접 실행합니다. gf는 hook으로 어느 워크트리에서 작업하는지, 어떤 도구를 실행 중인지, 응답이나 권한 결정을 기다리는지 보여 줍니다. 권한 요청에는 에이전트가 실행 중인 터미널에서 응답합니다.
 
 1. **Settings → AGENTS**에서 원하는 CLI의 **Install**을 누릅니다.
-2. 워크트리의 내장 터미널을 열고 `claude`, `codex` 중 하나를 실행합니다. Codex에서 gf hook의 신뢰를 요청하면 Codex의 `/hooks`에서 확인합니다.
+2. 워크트리의 내장 터미널을 열고 `claude`, `codex`, `copilot` 중 하나를 실행합니다. Codex에서 gf hook의 신뢰를 요청하면 Codex의 `/hooks`에서 확인합니다.
 3. **WORKTREES**에서 상태를 확인합니다. 카드에 포커스가 있을 때 `a` 또는 메뉴의 **show agent**로 해당 터미널을 엽니다.
 
 ## 2. 조사 결과: 공개된 연동 방법
@@ -23,7 +23,7 @@
 | 턴 종료 | `Stop` (`last_assistant_message`) | `Stop` | |
 | 대화 기록 파일 | 있음, 형식 비공개 | 형식 비공개 | Claude의 권한 거절을 확인할 때만 읽습니다(§8) |
 
-두 CLI의 hook은 제공자별 이벤트 이름과 필드를 공통 모델로 변환합니다.
+두 CLI의 hook은 제공자별 이벤트 이름과 필드를 공통 모델로 변환합니다. GitHub Copilot CLI는 Claude Code 이벤트 이름으로 등록한 hook에 Claude Code 필드를 보내므로 같은 모델로 읽습니다(§10).
 
 ## 3. 구조
 
@@ -42,7 +42,7 @@ crates/
 
 crates/gf-app/src/
 ├─ app/agents.rs       소켓 구독, 이벤트 → 셸, AGENTS 설치·제거
-├─ app/claude_permission.rs  권한 요청 중 Claude가 기록한 사용자 거절 확인
+├─ app/permission_watch.rs   권한 요청 중 hook이 알리지 않는 거절 확인(Claude 대화 기록, Copilot events.jsonl)
 └─ features/terminal/  셸마다 `agent: Option<gf_agent::Session>`, 목록·제목·탭 표시
 ```
 
@@ -62,6 +62,7 @@ pub struct Provider {
 |---|---|---|---|---|---|---|
 | claude | `UserPromptSubmit` | `PreToolUse` / `PostToolUse` | `PermissionRequest`, `Notification`(`permission`) | `SubagentStart/Stop`, 도구 `Agent` | `Stop`, 중단 `StopFailure` | `$CLAUDE_CONFIG_DIR` 또는 `~/.claude/settings.json` |
 | codex | `UserPromptSubmit` | `PreToolUse` / `PostToolUse` | `PermissionRequest` | `SubagentStart/Stop`, 도구 `collaborationspawn_agent` | `Stop`, 중단 `Interrupt` | `$CODEX_HOME` 또는 `~/.codex/config.toml`의 `[hooks]` |
+| copilot | `UserPromptSubmit` | `PreToolUse` / `PostToolUse`, 실패 `PostToolUseFailure` | `Notification`(`permission_prompt`) | 시작은 서브 에이전트의 `UserPromptSubmit`, 끝 `SubagentStop`, 도구 `Agent` | `Stop` | gf 전용 파일 `$COPILOT_HOME/hooks/gf.json`(기본 `~/.copilot`) |
 
 Codex의 `hooks.json`은 인증 없이 확인할 수 없어(hook 전에 멈춤) P0에서 확인한 `config.toml [hooks]`에 넣습니다.
 
@@ -110,6 +111,7 @@ PLAN.md §4-1(터미널 스타일), §4-2(상호작용 원칙)를 따릅니다. 
 | 터미널 셸 목록(`terminal/list.rs`) | ✅ 셸 이름 대신 제공자 키(`claude`). 표시: `●` 작업 중(accent), `?` 권한 대기(warning), `❯` 프롬프트 대기(accent). 실행 중인 서브 에이전트 수 `claude ·3`. 툴팁: 지금 하는 일, 턴이 끝났으면 마지막 메시지 첫 줄, 서브 에이전트마다 `↳ explorer · Read x` / `↳ … · done · 답` | P1 |
 | 셸 하나일 때 패널 제목 | ✅ `TERMINAL · claude · Edit src/x.rs`, `… · asks to run Bash rm x`, `… · waiting for a prompt` | P1 |
 | 보이지 않는 탭·셸 | ✅ 권한 대기면 탭 이름 앞에 `?`(warning)와 툴팁 문구, 보이지 않는 셸은 기존 `•` 표시 | P1 |
+| 상태줄 `▣ terminal` 왼쪽 | ✅ 연결된(설치됐고 gf hook이 있는) 에이전트가 있을 때만 시작 버튼을 보입니다. 하나면 `✦ claude`, 여럿이면 `✦ agent ▾`를 누를 때 메뉴(`Start agent`)에서 고릅니다. 누르면 현재 탭에 새 셸을 열고(`terminal::State::spawn_running`) 프로그램 이름과 Enter를 입력합니다. 그래서 에이전트가 끝나도 셸이 남습니다. 연결 여부는 시작할 때와 Settings에서 연결·해제할 때 읽습니다(`probe_agent_hooks`). `✦` 자리에는 모든 탭의 gf 셸에서 도는 에이전트 중 가장 급한 상태를 WORKTREES 카드와 같은 기호·색으로 보입니다: `◐` 작업 중(accent, 여럿이면 `claude ·2`), `?` 권한 대기(warning), `✓` 안 본 완료(success). 권한 대기와 안 본 완료일 때는 버튼이 그 에이전트 이름이 되고, 누르면 새로 시작하지 않고 그 셸로 이동합니다(`terminal::Message::ShowAgent`). 작업 중이면 누를 때 그대로 새 에이전트를 시작합니다. 툴팁에 지금 하는 일을 적습니다. 에이전트가 몇 분씩 일하므로 스피너 대신 멈춘 기호를 써서 그동안 화면을 다시 그리지 않습니다 | P1 |
 | Settings → AGENTS | ✅ 에이전트마다 `● reports to gf` / `hook not installed` / `<이름> not found`, `[ Install ]`·`[ Remove ]`(둘 다 `Confirm::change`). 아래 줄에 설정 파일, Codex는 `/hooks`에서 신뢰 안내 | P1 |
 | WORKTREES 카드 | ✅ gf 셸의 에이전트가 일하는 워크트리(에이전트 `cwd`를 담은 가장 깊은 트리) 카드에 에이전트 줄이 하나 더 생깁니다. 배치는 에이전트 세션 목록들(Orca 사이드바, Claude Code agent view, Conductor)의 공통 형태를 따릅니다: 왼쪽 끝(트리 표식 `●`/`◉` 열)에 상태 기호, 그 옆에 하는 일 한 줄, 오른쪽에 에이전트 이름 태그와 그 상태로 지낸 시간(`CLAUDE 2m`). 태그는 트리 줄의 `EDITING`과 같은 `status_tag`로 그려서(Modern은 알약, Terminal은 대문자 글자) 흐린 글자 한 줄만으로는 AI 줄인지 알기 어려운 문제를 막고, 상태 색을 따릅니다. 로고는 상표와 터미널 스타일 때문에 쓰지 않습니다. 기호는 모양으로도 구분합니다: `◐` 작업 중(accent, 글자 흐리게), `?` 권한 대기(warning, 요청한 도구 `Bash rm x`), `✓` 안 본 완료(success, 답 첫 줄을 밝게), `○` 대기(흐리게, 마지막 답). 제공자 전체 이름과 서브 에이전트는 툴팁에 둡니다. 테두리는 볼 필요가 있는 카드에만: 권한 대기 warning 2px, 안 본 완료 success 1px(Orca가 "needs you"·"done"만 칠하는 것과 같은 원칙). 목록이 한 높이를 쓰므로 어느 트리에든 에이전트가 있으면 모든 카드가 한 줄 커지고(base 트리는 원래 있던 빈 줄을 먼저 씁니다), 에이전트가 없는 카드는 그 줄이 빕니다. 한 트리에 여럿이면 권한 대기 > 완료 > 작업 중 > 대기 순으로 하나를 보이고 오른쪽에 `+N`. "완료"는 그 셸을 보거나 카드를 고르면 사라집니다(셸 목록도 `✓`). `a`·메뉴 "show agent"로 그 셸로 이동 | P1 |
 
@@ -198,3 +200,17 @@ WORKTREES 카드(P1 이후 추가): 셸마다 "보이지 않을 때 턴이 끝�
 ## 9. P2 파일 표시
 
 변경 파일에 `◆`를 붙이고 `a`로 걸러 보던 기능은 뺐습니다. 에이전트가 일하는 동안 감시기가 보고하는 경로를 따로 모으는 비용에 비해 쓸모가 작았습니다. 워크트리 카드의 에이전트 상태(§8)는 그대로입니다.
+
+## 10. GitHub Copilot CLI (2026-12-08, macOS, Copilot CLI 1.0.118~1.0.122)
+
+픽스처: `crates/gf-agent/tests/fixtures/hooks/copilot/`, `copilot-permission/`. 두 번의 `copilot -p` 실행(파일 쓰기와 서브 에이전트)과 가상 터미널로 띄운 TUI에서 받은 입력을 합쳤고, 경로는 `/work/repo`, `/Users/me`로 바꿨습니다.
+
+- **이벤트 이름과 필드**: `copilot help hooks` 기준으로 Claude Code 이벤트 이름(`PreToolUse`, `Stop` …)으로 등록하면 Copilot 이벤트에 맞춰 실행되고, 입력도 Claude Code 필드(`hook_event_name`, `session_id`, `tool_name`, `tool_input`, `agent_id`)로 옵니다. 도구 이름도 Claude 이름으로 바뀝니다(`bash` → `Bash`, `apply_patch` → `Edit`, `task` → `Agent`). 그래서 제공자 표 한 줄(`provider::COPILOT`)로 추가했습니다.
+- **예외 필드**: `PermissionRequest`·`SubagentStart`는 Claude 이름으로 등록해도 camelCase(`sessionId`, `toolName`)로 오고 `hook_event_name`이 없습니다. `Notification`은 `hook_event_name`은 있지만 `sessionId`가 camelCase입니다. 파서는 `session_id`가 없으면 `sessionId`를 읽고, `agent_id`·`agent_type`·`notification_type`도 camelCase를 함께 읽습니다. 이벤트 이름이 없는 두 이벤트는 설치하지 않습니다.
+- **권한 대기**: `PermissionRequest`는 `--allow-all-tools`로 자동 승인되는 도구에도 옵니다. 그대로 쓰면 편집마다 `?`가 깜빡이고 숨은 셸에 "안 본 출력"이 남으므로, 실제로 물어볼 때만 오는 `Notification(permission_prompt)`을 씁니다. 이 알림에는 도구가 없어서, 앞선 `PreToolUse`의 도구(`Bash touch x`)를 보여 줍니다. TUI 순서: `PreToolUse` → `PermissionRequest` → `Notification`, 승인하면 `PostToolUse`와 `Stop`.
+- **Esc 취소**: hook이 오지 않습니다(`Stop`도 없음). 세션 기록 `$COPILOT_HOME/session-state/<session>/events.jsonl`에 `abort`, `permission.completed`(`result.kind: "cancelled"`), `assistant.turn_end`가 남습니다. 승인은 `"approved"`입니다. gf는 알림을 받은 동안 Claude와 같은 방식(끝 256 KiB, 400ms 간격)으로 이 파일을 확인하고, 마지막 `permission.requested`가 승인이 아닌 결과로 끝났으면 대기 표시를 해제합니다(`app/permission_watch.rs`). 알림에는 기록 경로가 없어 gf가 아는 `COPILOT_HOME`으로 경로를 만듭니다.
+- **서브 에이전트**: 서브 에이전트는 자기 id를 `session_id`로 쓰는 별도 세션처럼 보고합니다(`agent_id`가 같고 `parent_agent_id`가 부모 세션). 파서는 이 경우 세션을 부모로 바꾸고, 터미널은 서브 에이전트 이벤트를 세션 id와 관계없이 셸의 에이전트에 붙입니다(중첩 서브 에이전트). 서브 에이전트는 `SubagentStart` 대신 자기 `UserPromptSubmit`으로 시작을 알리고, 끝날 때 자기 `Stop`과 부모 세션의 `SubagentStop`(`last_assistant_message`)을 보냅니다. 서브 에이전트의 `Stop`은 메인 턴을 끝내지 않습니다.
+- **설치**: 사용자 설정(`~/.copilot/settings.json`)은 Copilot이 직접 고쳐 쓰는 파일이라 건드리지 않습니다. Copilot이 모든 저장소에서 읽는 hook 폴더에 gf 전용 파일 `hooks/gf.json`을 씁니다(`{"version": 1, "hooks": {"<Event>": [{"type": "command", "command": …}]}}`, `install::Format::HookFile`). Copilot은 `matcher`를 정규식으로 읽으므로 넣지 않습니다(없으면 모든 도구). 사용자 폴더의 hook은 폴더 신뢰 없이 실행됩니다. Remove는 gf 항목을 지우고, 남는 것이 없으면 파일을 지웁니다. 백업은 만들지 않습니다.
+- **중복**: Copilot은 저장소의 `.claude/settings.json` hook도 읽지만 사용자 `~/.claude/settings.json`은 읽지 않습니다. gf의 Claude hook은 사용자 설정에 들어가므로 Copilot에서 두 번 오지 않습니다.
+- **Settings → AGENTS 정리**: 제공자별 안내(Codex `/hooks` 신뢰)와 "다른 파일에도 gf hook이 있음" 경고를 UI의 `key == "codex"` 분기에서 `install::Target::after_install`·`also_loaded`로 옮겼습니다. 확인 다이얼로그는 gf 전용 파일이면 "설정을 건드리지 않음, Remove는 파일 삭제"로 안내합니다.
+- **남은 확인**: TUI에서 "No"로 거절했을 때의 `result.kind`, Windows(PowerShell로 hook 실행)에서의 실기 검증.

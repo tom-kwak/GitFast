@@ -1,7 +1,9 @@
-//! Observe confirmed user denials that Claude's interactive hooks omit.
+//! Observe permission prompts the user turned down, which the agents'
+//! interactive hooks leave out: Claude records the denial in its transcript,
+//! Copilot the cancelled request in its session's event log.
 
 use std::io::{self, SeekFrom};
-use std::path::PathBuf;
+use std::path::{Path, PathBuf};
 use std::time::{Duration, SystemTime};
 
 use serde::Deserialize;
@@ -11,24 +13,65 @@ use tokio::sync::oneshot;
 
 const TAIL_BYTES: u64 = 256 * 1024;
 
-#[derive(Deserialize)]
+/// A permission prompt to watch, and where its answer is recorded.
 pub(super) struct Request {
+    kind: Kind,
+    transcript_path: PathBuf,
+}
+
+enum Kind {
+    /// Claude's transcript; denials name the prompt.
+    Claude { prompt_id: String },
+    /// Copilot's `events.jsonl`; the last request is the one asked.
+    Copilot,
+}
+
+#[derive(Deserialize)]
+struct ClaudeHook {
     prompt_id: String,
     transcript_path: PathBuf,
 }
 
 impl Request {
-    pub(super) fn from_hook(payload: &[u8], session: &str) -> Option<Self> {
-        let request: Self = serde_json::from_slice(payload).ok()?;
+    /// From Claude's `PermissionRequest` hook.
+    pub(super) fn claude(payload: &[u8], session: &str) -> Option<Self> {
+        let hook: ClaudeHook = serde_json::from_slice(payload).ok()?;
         if !uuid_like(session)
-            || !uuid_like(&request.prompt_id)
-            || !request.transcript_path.is_absolute()
-            || request.transcript_path.file_stem()?.to_str()? != session
-            || request.transcript_path.extension()?.to_str()? != "jsonl"
+            || !uuid_like(&hook.prompt_id)
+            || !hook.transcript_path.is_absolute()
+            || hook.transcript_path.file_stem()?.to_str()? != session
+            || hook.transcript_path.extension()?.to_str()? != "jsonl"
         {
             return None;
         }
-        Some(request)
+        Some(Self {
+            kind: Kind::Claude {
+                prompt_id: hook.prompt_id,
+            },
+            transcript_path: hook.transcript_path,
+        })
+    }
+
+    /// For Copilot's permission notice in `session`, whose log is in the
+    /// Copilot home folder `home` (its hooks name no log).
+    pub(super) fn copilot(home: &Path, session: &str) -> Option<Self> {
+        if !uuid_like(session) || !home.is_absolute() {
+            return None;
+        }
+        Some(Self {
+            kind: Kind::Copilot,
+            transcript_path: home
+                .join("session-state")
+                .join(session)
+                .join("events.jsonl"),
+        })
+    }
+
+    fn rejected(&self, bytes: &[u8], session: &str) -> bool {
+        match &self.kind {
+            Kind::Claude { prompt_id } => denied(bytes, session, prompt_id),
+            Kind::Copilot => copilot_turned_down(bytes),
+        }
     }
 
     pub(super) async fn denied(self, session: &str, mut stop: oneshot::Receiver<()>) -> bool {
@@ -43,7 +86,7 @@ impl Request {
                     match self.read_changed_tail(seen).await {
                         Ok(Some((revision, bytes))) => {
                             seen = Some(revision);
-                            if denied(&bytes, session, &self.prompt_id) {
+                            if self.rejected(&bytes, session) {
                                 return true;
                             }
                         }
@@ -62,7 +105,7 @@ impl Request {
     ) -> io::Result<Option<(Revision, Vec<u8>)>> {
         let meta = tokio::fs::symlink_metadata(&self.transcript_path).await?;
         if !meta.is_file() {
-            return Err(io::Error::other("Claude transcript is not a regular file"));
+            return Err(io::Error::other("agent transcript is not a regular file"));
         }
         let revision = (meta.len(), meta.modified().ok());
         if seen == Some(revision) {
@@ -122,6 +165,39 @@ fn denied(bytes: &[u8], session: &str, prompt: &str) -> bool {
     })
 }
 
+/// Whether the last permission request in Copilot's event log was answered
+/// other than by approval (Esc cancels it, No denies it).
+fn copilot_turned_down(bytes: &[u8]) -> bool {
+    let mut asked: Option<String> = None;
+    let mut turned_down = false;
+    for line in bytes.split(|&byte| byte == b'\n') {
+        // Skip prompts, output and tool calls before decoding a record.
+        if !line
+            .windows(b"\"permission.".len())
+            .any(|part| part == b"\"permission.")
+        {
+            continue;
+        }
+        let Ok(record) = serde_json::from_slice::<Value>(line) else {
+            continue;
+        };
+        let id = record["data"]["requestId"].as_str();
+        match record["type"].as_str() {
+            Some("permission.requested") => {
+                asked = id.map(str::to_owned);
+                turned_down = false;
+            }
+            Some("permission.completed") if id.is_some() && id == asked.as_deref() => {
+                turned_down = record["data"]["result"]["kind"]
+                    .as_str()
+                    .is_some_and(|kind| kind != "approved");
+            }
+            _ => {}
+        }
+    }
+    turned_down
+}
+
 #[cfg(test)]
 mod tests {
     use super::*;
@@ -141,7 +217,9 @@ mod tests {
             .await
             .expect("initial transcript");
         let request = Request {
-            prompt_id: PROMPT.to_owned(),
+            kind: Kind::Claude {
+                prompt_id: PROMPT.to_owned(),
+            },
             transcript_path: path.clone(),
         };
         let (keep, watch) = oneshot::channel();
@@ -171,5 +249,54 @@ mod tests {
             SESSION,
             PROMPT
         ));
+    }
+
+    const CANCELLED: &[u8] =
+        include_bytes!("../../../gf-agent/tests/fixtures/copilot-permission/04-cancelled.jsonl");
+
+    #[test]
+    fn copilot_turns_down_only_the_last_request_and_not_an_approval() {
+        assert!(copilot_turned_down(CANCELLED));
+        let text = std::str::from_utf8(CANCELLED).expect("UTF-8");
+        let asked: String = text
+            .lines()
+            .take_while(|line| !line.contains("\"abort\""))
+            .map(|line| format!("{line}\n"))
+            .collect();
+        assert!(!copilot_turned_down(asked.as_bytes()), "still asking");
+        let approved = text.replace("\"kind\":\"cancelled\"", "\"kind\":\"approved\"");
+        assert!(!copilot_turned_down(approved.as_bytes()));
+        let asked_again = format!(
+            "{text}{}\n",
+            r#"{"type":"permission.requested","data":{"requestId":"next"}}"#
+        );
+        assert!(
+            !copilot_turned_down(asked_again.as_bytes()),
+            "a new request"
+        );
+    }
+
+    #[tokio::test]
+    async fn wakes_when_copilot_logs_a_cancelled_request() {
+        let home = tempfile::tempdir().expect("temp");
+        let request = Request::copilot(home.path(), SESSION).expect("request");
+        let log = home.path().join("session-state").join(SESSION);
+        std::fs::create_dir_all(&log).expect("session folder");
+        assert_eq!(request.transcript_path, log.join("events.jsonl"));
+        assert!(Request::copilot(home.path(), "../x").is_none());
+        let (keep, watch) = oneshot::channel();
+        let waiting = tokio::spawn(async move { request.denied(SESSION, watch).await });
+        tokio::time::sleep(Duration::from_millis(450)).await;
+        assert!(!waiting.is_finished(), "no log yet");
+        tokio::fs::write(log.join("events.jsonl"), CANCELLED)
+            .await
+            .expect("log");
+        assert!(
+            tokio::time::timeout(Duration::from_secs(3), waiting)
+                .await
+                .expect("watch completed")
+                .expect("watch result")
+        );
+        drop(keep);
     }
 }

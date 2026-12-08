@@ -1,0 +1,21 @@
+{
+  "hook_event_name": "PostToolUse",
+  "session_id": "d5eb4677-7f3b-4331-8025-539119600dfd",
+  "timestamp": "2026-12-08T01:09:17.000Z",
+  "cwd": "/work/repo",
+  "agent_id": "d5eb4677-7f3b-4331-8025-539119600dfd",
+  "agent_type": "general-purpose",
+  "parent_agent_id": "29037afb-4774-4f2b-a4f0-b42a7f3a8e02",
+  "tool_use_id": "call_ahaFWHoaQ0SfMHOEFr5EN93P",
+  "tool_name": "Bash",
+  "tool_input": {
+    "command": "cat README",
+    "description": "Read the README file exactly as requested",
+    "mode": "sync",
+    "initial_wait": 30
+  },
+  "tool_result": {
+    "result_type": "success",
+    "text_result_for_llm": "hi\n<exited with exit code 0>"
+  }
+}

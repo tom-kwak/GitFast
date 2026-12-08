@@ -20,7 +20,6 @@ mod advanced;
 mod agents;
 mod branch_delete;
 mod checkout;
-mod claude_permission;
 mod clone;
 mod dialogs;
 mod drag;
@@ -39,6 +38,7 @@ mod layout;
 mod mem_bench;
 mod ops;
 mod outputs;
+mod permission_watch;
 mod prompt_commands;
 #[cfg(test)]
 mod regression_tests;
@@ -184,7 +184,8 @@ pub enum Message {
     AgentSocket(bool),
     /// Ends the turns of agents that went quiet ([`terminal::AGENT_QUIET`]).
     AgentQuiet,
-    ClaudePermissionRejected(u64, u64),
+    /// The user turned down the permission prompt a shell's watch looks at.
+    PermissionRejected(u64, u64),
     /// Clicks on the terminal cards.
     Terminals(terminal::Message),
     PaintTerminal,
@@ -530,6 +531,8 @@ pub struct App {
     /// Whose agent settings AGENTS reads and changes (tests use a
     /// folder of their own).
     agent_home: agents::Home,
+    /// The agents in every tab's shells (the status line's agent button).
+    agent_cards: Vec<worktrees::AgentCard>,
 }
 
 impl App {
@@ -609,6 +612,7 @@ impl App {
             agent_socket,
             agent_socket_ready: false,
             agent_home: agents::Home::user(),
+            agent_cards: Vec::new(),
         };
         let git_check = Task::perform(
             async {
@@ -629,6 +633,8 @@ impl App {
         let editors = Self::detect_editors();
         let recent_folders = app.check_recent_folders();
         let agent_bridge = app.refresh_agent_bridge();
+        // Which agents are connected: the status line's agent button.
+        let agent_hooks = app.probe_agent_hooks();
         (
             app,
             Task::batch([
@@ -638,6 +644,7 @@ impl App {
                 editors,
                 recent_folders,
                 agent_bridge,
+                agent_hooks,
             ]),
         )
     }
@@ -855,9 +862,7 @@ impl App {
                 self.end_quiet_agent_turns();
                 Task::none()
             }
-            Message::ClaudePermissionRejected(shell, watch) => {
-                self.on_claude_permission_rejected(shell, watch)
-            }
+            Message::PermissionRejected(shell, watch) => self.on_permission_rejected(shell, watch),
             Message::TerminalJobs => {
                 let now = std::time::Instant::now();
                 for tab in &mut self.tabs {
