@@ -305,20 +305,6 @@ pub fn tip_at_cursor<'a, M: 'a>(
     .into()
 }
 
-/// A titled, bordered panel: `─ TITLE ─────` header over its content.
-pub fn panel<'a, M: 'a>(
-    t: &'a Tokens,
-    title: String,
-    content: impl Into<Element<'a, M>>,
-) -> Element<'a, M> {
-    container(column![panel_title(t, &title, None), content.into()].spacing(4))
-        .padding(t.look.panel_padding)
-        .width(Length::Fill)
-        .height(Length::Fill)
-        .style(style::panel(t))
-        .into()
-}
-
 /// A panel's title line: `─ TITLE ` (dim, or `━ TITLE ` in `accent`) in the
 /// terminal look, `Title` in the modern one.
 pub fn panel_title<'a>(t: &Tokens, title: &str, accent: Option<Color>) -> Text<'a> {
@@ -335,8 +321,9 @@ pub fn panel_title<'a>(t: &Tokens, title: &str, accent: Option<Color>) -> Text<'
     }
 }
 
-/// [`panel`] with a control at the right end of its title line (e.g. the
-/// section's own collapse button).
+/// A titled, bordered panel: `─ TITLE ─────` header over its content,
+/// with a control at the right end of the title line (e.g. the section's
+/// own collapse button; `space()` for none).
 pub fn panel_with_action<'a, M: 'a>(
     t: &'a Tokens,
     title: String,
@@ -347,7 +334,7 @@ pub fn panel_with_action<'a, M: 'a>(
 }
 
 /// [`panel_with_action`] with a title line of its own (e.g. part of it
-/// in another color); `title` should start with `─ ` as [`panel`]'s does.
+/// in another color); `title` should start with `─ ` as [`panel_title`]'s does.
 pub fn panel_with_header<'a, M: 'a>(
     t: &'a Tokens,
     title: impl Into<Element<'a, M>>,
@@ -360,6 +347,26 @@ pub fn panel_with_header<'a, M: 'a>(
         .padding(t.look.panel_padding)
         .width(Length::Fill)
         .height(Length::Fill)
+        .style(style::panel(t))
+        .into()
+}
+
+/// [`panel_with_action`] as tall as its content, for a section folded to a
+/// line or two (the rest of the column takes the space).
+pub fn panel_fit_with_action<'a, M: 'a>(
+    t: &'a Tokens,
+    title: String,
+    action: impl Into<Element<'a, M>>,
+    content: impl Into<Element<'a, M>>,
+) -> Element<'a, M> {
+    let header = row![
+        container(panel_title(t, &title, None)).width(Length::Fill),
+        action.into()
+    ]
+    .align_y(iced::Alignment::Center);
+    container(column![header, content.into()].spacing(4))
+        .padding(t.look.panel_padding)
+        .width(Length::Fill)
         .style(style::panel(t))
         .into()
 }
@@ -401,7 +408,8 @@ pub fn toolbar_button<'a, M: Clone + 'a>(
         .into()
 }
 
-/// [`panel`] with a colored border and title, e.g. `━ LOCAL CHANGES`.
+/// [`panel_with_action`] with a colored border and title and no control,
+/// e.g. `━ LOCAL CHANGES`.
 pub fn accent_panel<'a, M: 'a>(
     t: &'a Tokens,
     title: String,

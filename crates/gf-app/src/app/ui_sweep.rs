@@ -6614,6 +6614,7 @@ async fn a_bare_commit_at_the_prompt_goes_to_the_commit_box() {
     let tab = ui.app.active_tab().expect("tab");
     assert_eq!(tab.code_view, diff_view::Role::Local);
     assert!(tab.commit.is_empty());
+    assert!(!tab.commit.details_open(), "a plain commit needs no Amend");
     assert!(ui.flash().contains("commit box"), "{}", ui.flash());
     // Nothing ran: git would have failed for want of an editor.
     assert_eq!(
@@ -6626,6 +6627,7 @@ async fn a_bare_commit_at_the_prompt_goes_to_the_commit_box() {
     let subject = ui.fixture.repo.git(&["log", "-1", "--format=%B"]);
     let tab = ui.app.active_tab().expect("tab");
     assert!(tab.commit.holds(&subject), "{subject:?}");
+    assert!(tab.commit.details_open(), "Amend is with the details");
     assert!(ui.flash().contains("Amend"), "{}", ui.flash());
 
     // With a message, the command runs as typed.
@@ -9244,6 +9246,10 @@ async fn shots_of_each_look() {
             .send(Message::CodeView(crate::features::diff_view::Role::Local))
             .await;
         ui.shoot(&dir, &format!("{theme}-working-tree"));
+        let _ = ui
+            .send(Message::Commit(commit_box::Message::ToggleDetails))
+            .await;
+        ui.shoot(&dir, &format!("{theme}-working-tree-details"));
 
         let _ = ui.send(Message::Key(Shortcut::Settings)).await;
         let _ = ui

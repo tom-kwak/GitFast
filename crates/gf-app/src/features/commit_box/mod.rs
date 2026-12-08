@@ -1,6 +1,8 @@
-//! Commit message: a one-line summary (with the 50/72 length guide) and a
-//! multi-line body for the details, plus Commit (⌘⏎) and Amend — each
-//! enabled only when it can run, the reason on its tooltip.
+//! Commit message: a one-line summary (with the 50/72 length guide) and
+//! Commit (⌘⏎). `▸ details` on the panel's title line opens a multi-line
+//! body for the rest of the message, and with it Amend and ↺ (the last
+//! message, to edit); closed, the box is a line or two tall. Each button
+//! is enabled only when it can run, the reason on its tooltip.
 
 use iced::widget::{row, space, text_editor, text_input};
 use iced::{Element, Length};
@@ -26,6 +28,8 @@ pub struct State {
     summary: String,
     body: text_editor::Content,
     committing: bool,
+    /// The body, Amend and ↺ are showing (`▾ details`).
+    details_open: bool,
     /// git has no name and email to commit as (see
     /// `gf_git::ops::identity`): say so, and offer to set them.
     identity_missing: bool,
@@ -37,6 +41,8 @@ pub enum Message {
     /// Enter in the summary: continue in the body.
     SummaryDone,
     Body(text_editor::Action),
+    /// `▸ details` / `▾ details`: show or hide the body and Amend.
+    ToggleDetails,
     /// Put the last commit's message in the fields (to amend it).
     RecallLast,
     /// `amend: false` commits the staged changes; `true` replaces the last
@@ -96,7 +102,29 @@ impl State {
         !self.has_message() && !self.body_text().trim().is_empty()
     }
 
+    /// Whether the body and Amend are showing; closed, the box needs only
+    /// its own height.
+    pub fn details_open(&self) -> bool {
+        self.details_open
+    }
+
+    /// Show the body and Amend (e.g. for `commit --amend` at the prompt).
+    pub fn open_details(&mut self) {
+        self.details_open = true;
+    }
+
+    /// Lines in the body, counted for the closed `▸ details` label.
+    fn body_lines(&self) -> usize {
+        let body = self.body_text();
+        if body.trim().is_empty() {
+            0
+        } else {
+            body.lines().count()
+        }
+    }
+
     /// Fills the fields from a full message (first paragraph = summary).
+    /// A body opens the details, so no part of the message is hidden.
     pub fn set_last_message(&mut self, message: Option<String>) {
         let Some(m) = message else { return };
         let (summary, body) = match m.split_once("\n\n") {
@@ -105,6 +133,9 @@ impl State {
         };
         self.summary = summary.lines().map(str::trim).collect::<Vec<_>>().join(" ");
         self.body = text_editor::Content::with_text(body);
+        if !body.trim().is_empty() {
+            self.details_open = true;
+        }
     }
 
     /// The fields hold exactly `message` (e.g. put back by an undo).
@@ -193,7 +224,19 @@ impl Feature for State {
                 self.summary = s.replace(['\r', '\n'], " ");
                 Update::none()
             }
-            Message::SummaryDone => Update::task(iced::widget::operation::focus(BODY_ID)),
+            Message::SummaryDone => {
+                // Enter goes on to the details, opening them.
+                self.details_open = true;
+                Update::task(iced::widget::operation::focus(BODY_ID))
+            }
+            Message::ToggleDetails => {
+                self.details_open = !self.details_open;
+                if self.details_open {
+                    Update::task(iced::widget::operation::focus(BODY_ID))
+                } else {
+                    Update::none()
+                }
+            }
             Message::Body(action) => {
                 self.body.perform(action);
                 Update::none()
@@ -249,23 +292,27 @@ impl Feature for State {
         .spacing(6)
         .align_y(iced::Alignment::Center);
 
-        let body = text_editor(&self.body)
-            .id(BODY_ID)
-            .placeholder("details (optional) — why, and what a reviewer should know")
-            .on_action(Message::Body)
-            .size(t.font_size)
-            .height(Length::Fill)
-            .key_binding(|key| {
-                use iced::keyboard::{Key, key::Named};
-                if key.modifiers.command() && matches!(key.key.as_ref(), Key::Named(Named::Enter)) {
-                    Some(text_editor::Binding::Custom(Message::Submit {
-                        amend: false,
-                    }))
-                } else {
-                    text_editor::Binding::from_key_press(key)
-                }
-            })
-            .style(style::text_area(t));
+        let body = self.details_open.then(|| {
+            text_editor(&self.body)
+                .id(BODY_ID)
+                .placeholder("details (optional) — why, and what a reviewer should know")
+                .on_action(Message::Body)
+                .size(t.font_size)
+                .height(Length::Fill)
+                .key_binding(|key| {
+                    use iced::keyboard::{Key, key::Named};
+                    if key.modifiers.command()
+                        && matches!(key.key.as_ref(), Key::Named(Named::Enter))
+                    {
+                        Some(text_editor::Binding::Custom(Message::Submit {
+                            amend: false,
+                        }))
+                    } else {
+                        text_editor::Binding::from_key_press(key)
+                    }
+                })
+                .style(style::text_area(t))
+        });
 
         let loading = Some("loading…");
         let staging = cx.staging.then_some("updating staged changes…");
@@ -277,34 +324,58 @@ impl Feature for State {
         let action = |label: &str, key: Option<&str>, on: Option<Message>, tip: String| {
             widgets::tip(t, widgets::text_button(t, label, key, on), tip)
         };
-        let buttons = row![
-            space().width(Length::Fill),
-            widgets::icon_button(
-                t,
-                "↺",
-                if has_head { t.accent() } else { t.dim },
-                "fill in the last commit's message (to amend it)",
-                Message::RecallLast,
-            ),
-            action(
-                "Amend",
-                None,
-                amend_blocked
-                    .is_none()
-                    .then_some(Message::Submit { amend: true }),
-                amend_blocked.map_or_else(
-                    || {
-                        if self.has_message() {
-                            "replace the last commit: staged changes + this message".to_owned()
-                        } else {
-                            "add the staged changes to the last commit, keeping its message"
-                                .to_owned()
-                        }
-                    },
-                    str::to_owned,
+        // Closed with a body written, say so: it still goes into the commit.
+        let lines = self.body_lines();
+        let details = action(
+            &match (self.details_open, lines) {
+                (true, _) => "▾ details".to_owned(),
+                (false, 0) => "▸ details".to_owned(),
+                (false, 1) => "▸ details · 1 line".to_owned(),
+                (false, n) => format!("▸ details · {n} lines"),
+            },
+            None,
+            Some(Message::ToggleDetails),
+            if self.details_open {
+                "hide the details and Amend"
+            } else {
+                "write details, or amend the last commit"
+            }
+            .to_owned(),
+        );
+        let amend = self.details_open.then(|| {
+            row![
+                widgets::icon_button(
+                    t,
+                    "↺",
+                    if has_head { t.accent() } else { t.dim },
+                    "fill in the last commit's message (to amend it)",
+                    Message::RecallLast,
                 ),
-            ),
-            action(
+                action(
+                    "Amend",
+                    None,
+                    amend_blocked
+                        .is_none()
+                        .then_some(Message::Submit { amend: true }),
+                    amend_blocked.map_or_else(
+                        || {
+                            if self.has_message() {
+                                "replace the last commit: staged changes + this message".to_owned()
+                            } else {
+                                "add the staged changes to the last commit, keeping its message"
+                                    .to_owned()
+                            }
+                        },
+                        str::to_owned,
+                    ),
+                ),
+            ]
+            .spacing(4)
+            .align_y(iced::Alignment::Center)
+        });
+        let buttons = row![space().width(Length::Fill)]
+            .extend(amend.map(Element::from))
+            .push(action(
                 // Only staged changes go into the commit: say how many.
                 &if staged == 0 {
                     "Commit".to_owned()
@@ -319,10 +390,9 @@ impl Feature for State {
                     || "create a new commit from the staged changes · ⌘⏎".to_owned(),
                     str::to_owned,
                 ),
-            ),
-        ]
-        .spacing(4)
-        .align_y(iced::Alignment::Center);
+            ))
+            .spacing(4)
+            .align_y(iced::Alignment::Center);
 
         // Before the first commit fails for want of a name and email.
         let identity = self.identity_missing.then(|| {
@@ -333,16 +403,17 @@ impl Feature for State {
             .spacing(2)
             .into()
         });
-        widgets::panel(
-            t,
-            "COMMIT".into(),
-            iced::widget::Column::new()
-                .extend(identity)
-                .push(summary)
-                .push(body)
-                .push(buttons)
-                .spacing(4),
-        )
+        let content = iced::widget::Column::new()
+            .extend(identity)
+            .push(summary)
+            .extend(body.map(Element::from))
+            .push(buttons)
+            .spacing(4);
+        if self.details_open {
+            widgets::panel_with_action(t, "COMMIT".into(), details, content)
+        } else {
+            widgets::panel_fit_with_action(t, "COMMIT".into(), details, content)
+        }
     }
 }
 
@@ -427,6 +498,40 @@ mod tests {
             s.update(Message::Submit { amend: true }).output,
             Some(Output::Commit { amend: true, ref message }) if message.is_empty()
         ));
+    }
+
+    #[test]
+    fn details_open_and_close_and_enter_opens_them() {
+        let mut s = typed("feat: x");
+        assert!(!s.details_open(), "closed by default");
+        let _ = s.update(Message::ToggleDetails);
+        assert!(s.details_open());
+        let _ = s.update(Message::ToggleDetails);
+        assert!(!s.details_open());
+        // Enter in the summary goes on to the body, opening it.
+        let _ = s.update(Message::SummaryDone);
+        assert!(s.details_open());
+    }
+
+    #[test]
+    fn closed_details_count_the_lines_still_committed() {
+        let mut s = typed("feat: x");
+        assert_eq!(s.body_lines(), 0);
+        s.body = text_editor::Content::with_text("  \n");
+        assert_eq!(s.body_lines(), 0, "blank is nothing");
+        s.body = text_editor::Content::with_text("why\n\nmore\n");
+        assert_eq!(s.body_lines(), 3);
+        // Closing hides the body but keeps it in the message.
+        assert_eq!(s.message(), "feat: x\n\nwhy\n\nmore");
+    }
+
+    #[test]
+    fn a_recalled_body_opens_the_details() {
+        let mut s = State::default();
+        s.set_last_message(Some("summary only".into()));
+        assert!(!s.details_open(), "nothing to show");
+        s.set_last_message(Some("summary\n\nbody".into()));
+        assert!(s.details_open());
     }
 
     #[test]
