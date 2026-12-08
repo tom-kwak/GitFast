@@ -162,7 +162,7 @@ impl Feature for State {
     fn view<'a>(&'a self, cx: Cx<'a>) -> Element<'a, Message> {
         let t = cx.tokens;          // 색·크기는 반드시 토큰에서
         let Some(snap) = cx.snapshot else {
-            return widgets::panel(t, "TITLE".into(), widgets::empty_hint(t, "loading…"));
+            return widgets::panel_with_action(t, "TITLE".into(), space(), widgets::empty_hint(t, "loading…"));
         };
         todo!()
     }
@@ -217,7 +217,7 @@ mod tests { /* update/nav 단위 테스트 */ }
      - 패널·섹션 제목은 대문자로 적고 `widgets::panel_title`에 넘깁니다(`widgets::panel*`은 자동). 장식 없는 제목은 `t.title()`을 씁니다. 목록 행 높이는 `t.row(배율)`로 정해 modern에서 넉넉해지게 합니다.
      - 버튼은 `widgets::text_button` / `danger_button` / `icon_button`을 씁니다. 상황에 따라 의미 색을 지정할 텍스트 버튼은 `widgets::text_button_with_color`, 툴바·탭 바·상태줄 버튼은 `widgets::toolbar_button`을 씁니다. ref 배지는 `widgets::badge`, 이름 옆 짧은 상태 표시(`EDITING now`, `locked`)는 `widgets::status_tag`(경과 시간은 알약 밖에 따로 넘김), 사이드바 패널은 `widgets::side_panel`을 씁니다.
    - 떠 있는 상자는 `style::modal`(다이얼로그·피커) / `floating_panel`(설정 창), 배너는 `style::banner`, 포커스 테두리는 `style::focus_ring`으로 그립니다. 테두리를 직접 만들 때는 `style::box_border` / `control_border`를 씁니다. `Border { radius: 0.0, .. }`를 직접 쓰지 않습니다.
-   - 패널은 `widgets::panel` / `accent_panel` / `panel_with_action`으로 만듭니다. 터미널 모양에서는 직각 상자, modern에서는 둥근 카드입니다.
+   - 패널은 `widgets::panel_with_action` / `accent_panel`로 만듭니다(헤더 컨트롤이 없으면 `space()`). 접어서 내용만큼만 차지하는 패널은 `panel_fit_with_action`을 씁니다(예: details를 닫은 커밋 박스). 터미널 모양에서는 직각 상자, modern에서는 둥근 카드입니다.
    - 작업 트리 파일 행은 모든 테마에서 상태 문자와 stage 체크박스 사이에 6px 이상을 확보합니다. 트리 보기의 상태 칸은 `M`이 들어가도록 글자 크기만큼 확보하고 폴더 들여쓰기도 이 칸에 맞춥니다.
    - 테마는 `presets/mod.rs`의 `PRESETS`와 `CHOICES`에 등록합니다. `CHOICES`는 설정 파일에 쓰는 키, 명령 이름, 화면 표시 이름을 한곳에 둡니다. Classic 및 Dracula 팔레트는 `presets/palettes.rs`에, Modern 팔레트는 `presets/modern.rs`에 둡니다. 새 모양은 `theme/look.rs`에 추가합니다. 시스템 모드를 따르는 키는 `FOLLOW_SYSTEM`에, 이전 설정 키의 별칭은 `gf_config::canonical_theme_name`에 등록합니다.
    - Settings → Appearance의 테마 카드는 각 테마의 토큰으로 저장소 화면을 축소해서 그립니다. 시스템을 따르는 카드는 현재 OS 밝기로 보여 줍니다. 포인터가 카드 위에 200ms 머물면 앱 전체에 임시 적용되고, 카드에서 벗어나거나 설정을 닫으면 선택한 테마로 돌아갑니다. 카드 클릭과 좌우 방향키는 테마를 즉시 적용하고 저장합니다.

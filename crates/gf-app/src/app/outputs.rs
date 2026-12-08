@@ -453,6 +453,10 @@ impl App {
         };
         tab.show_code_view(diff_view::Role::Local);
         let recall = amend && tab.commit.is_empty();
+        if amend {
+            // Amend sits with the details.
+            tab.commit.open_details();
+        }
         let staged = tab.snapshot.as_ref().map_or(0, |s| s.staged_count());
         let note = if amend {
             "edit the message in the commit box, then Amend".to_owned()
