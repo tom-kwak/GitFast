@@ -45,6 +45,12 @@ pub enum Message {
     /// Make the program in this shell redraw its whole screen, at the same
     /// size (as dragging the panel's height does).
     Redraw(u64),
+    /// Start this AI agent (its provider key) in another shell.
+    Agent(&'static str),
+    /// Choose which connected agent to start: its menu.
+    Agents,
+    /// Show the agent's shell `id`, whichever tab it is in.
+    ShowAgent(u64),
 }
 
 /// What the list says a shell is doing.
@@ -472,6 +478,22 @@ impl State {
                 Task::none()
             }
         }
+    }
+
+    /// Starts another shell, shows it and types `line` and Return into it:
+    /// its prompt runs the line as if typed there, and the shell stays
+    /// when the program ends.
+    pub fn spawn_running<M: 'static>(&mut self, launch: &Launch<'_>, line: &str) -> Task<M> {
+        let before = self.sessions.len();
+        let shown = self.spawn(launch);
+        if self.sessions.len() > before
+            && let Some(id) = self.sessions.last().map(|s| s.id)
+        {
+            let mut input = line.as_bytes().to_vec();
+            input.push(b'\r');
+            self.update(id, iced_term::BackendCommand::Write(input));
+        }
+        shown
     }
 
     /// The size a new shell's widget will have: the shown one's, less the
@@ -1420,6 +1442,35 @@ mod tests {
         assert_eq!(history(&mut state), 300, "no more than it was given");
         state.set_scrollback(120);
         assert_eq!(history(&mut state), 120, "the oldest go at once");
+    }
+
+    // A POSIX shell does the arithmetic, so the line ran, not just echoed.
+    #[cfg(unix)]
+    #[test]
+    fn a_shell_started_for_a_program_runs_the_line_typed_into_it() {
+        use iced::futures::StreamExt;
+        let runtime = tokio::runtime::Runtime::new().expect("runtime");
+        let _entered = runtime.enter();
+        let tokens = crate::theme::preset("dark");
+        let dir = tempfile::tempdir().expect("dir");
+        let mut state = State::default();
+        let _ = state.spawn::<()>(&launch(dir.path(), &tokens));
+        let _ = state.spawn_running::<()>(&launch(dir.path(), &tokens), "echo gf-$((40 + 2))");
+        assert_eq!(state.sessions.len(), 2, "another shell, not the first");
+        let id = state.id().expect("shell");
+        assert_eq!(state.sessions.last().map(|s| s.id), Some(id), "shown");
+        let mut events = iced::advanced::subscription::into_recipes(
+            state.subscriptions().last().expect("shell"),
+        )
+        .pop()
+        .expect("recipe")
+        .stream(iced::futures::stream::pending().boxed());
+        runtime.spawn(async move { while events.next().await.is_some() {} });
+        let deadline = Instant::now() + Duration::from_secs(15);
+        while !state.screen_text(id).lines().any(|l| l.trim() == "gf-42") {
+            assert!(Instant::now() < deadline, "{}", state.screen_text(id));
+            std::thread::sleep(Duration::from_millis(20));
+        }
     }
 
     #[test]

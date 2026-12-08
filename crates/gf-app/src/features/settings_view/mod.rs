@@ -201,6 +201,21 @@ pub struct AgentRow {
 }
 
 impl Page {
+    /// The agents gf can start for the user: installed, with gf's hook,
+    /// and not one gf no longer follows.
+    pub fn connected_agents(&self) -> impl Iterator<Item = &'static gf_agent::Provider> + '_ {
+        self.agents
+            .iter()
+            .filter(|row| {
+                row.found
+                    && matches!(
+                        row.hook,
+                        Probe::Known(gf_agent::install::HookState::Installed(_))
+                    )
+            })
+            .filter_map(|row| gf_agent::provider::find(row.provider.key))
+    }
+
     pub fn token(&self, account: &Account) -> &Probe<AccountStatus> {
         static CHECKING: Probe<AccountStatus> = Probe::Checking;
         self.tokens

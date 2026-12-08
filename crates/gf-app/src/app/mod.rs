@@ -531,6 +531,8 @@ pub struct App {
     /// Whose agent settings AGENTS reads and changes (tests use a
     /// folder of their own).
     agent_home: agents::Home,
+    /// The agents in every tab's shells (the status line's agent button).
+    agent_cards: Vec<worktrees::AgentCard>,
 }
 
 impl App {
@@ -610,6 +612,7 @@ impl App {
             agent_socket,
             agent_socket_ready: false,
             agent_home: agents::Home::user(),
+            agent_cards: Vec::new(),
         };
         let git_check = Task::perform(
             async {
@@ -630,6 +633,8 @@ impl App {
         let editors = Self::detect_editors();
         let recent_folders = app.check_recent_folders();
         let agent_bridge = app.refresh_agent_bridge();
+        // Which agents are connected: the status line's agent button.
+        let agent_hooks = app.probe_agent_hooks();
         (
             app,
             Task::batch([
@@ -639,6 +644,7 @@ impl App {
                 editors,
                 recent_folders,
                 agent_bridge,
+                agent_hooks,
             ]),
         )
     }

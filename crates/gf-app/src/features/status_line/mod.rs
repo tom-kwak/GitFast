@@ -16,6 +16,7 @@ use iced::widget::{Row, button, container, row, space};
 use iced::{Element, Length, Padding};
 
 use crate::features::command_log::NoteKind;
+use crate::features::worktrees::{AgentState, agent_color};
 use crate::repo_tab::RepoTab;
 use crate::theme::{Tokens, style};
 use crate::widgets::{self, colored, dim, mono};
@@ -107,6 +108,21 @@ pub struct Panels<M> {
     /// Shows or hides the command log (and the prompt with it).
     pub on_log: M,
     pub log_open: bool,
+    /// Starts a connected AI agent in a new shell; `None` without one.
+    pub agent: Option<AgentButton<M>>,
+}
+
+/// The button that starts an agent: its name when one is connected, a
+/// menu of them when several are, after a mark for how the agents in
+/// gf's shells are doing.
+#[derive(Debug, Clone)]
+pub struct AgentButton<M> {
+    /// The most pressing state of the running agents; `None` (`✦`) when
+    /// none needs a word.
+    pub state: Option<AgentState>,
+    pub label: String,
+    pub hint: String,
+    pub on: M,
 }
 
 /// What pressing parts of the line does.
@@ -317,8 +333,11 @@ pub fn view<'a, M: Clone + 'a>(
             format!("{} {what}  {key}", if lit { "hide" } else { "show" }),
         )
     };
-    if panels.is_some() {
+    if let Some(panels) = &panels {
         used += 20;
+        if let Some(agent) = &panels.agent {
+            used += cols(&agent.label) + 4;
+        }
     }
 
     // One activity at a time, the most pressing first.
@@ -410,8 +429,22 @@ pub fn view<'a, M: Clone + 'a>(
         right = right.push(dim(t, "⌘O open · ? help").wrapping(iced::widget::text::Wrapping::None));
     }
     if let Some(panels) = panels {
+        let agent = panels.agent.map(|agent| {
+            let (mark, color) = agent.state.map_or(("✦", t.fg), |state| {
+                (state.glyph(), agent_color(t, state))
+            });
+            widgets::tip_top(
+                t,
+                button(row![mono(t, mark).color(color), mono(t, agent.label)].spacing(6))
+                    .padding(Padding::from([1, 4]))
+                    .style(style::mode_toggle(t, false))
+                    .on_press(agent.on),
+                agent.hint,
+            )
+        });
         right = right.push(
             row![
+                agent,
                 toggle(
                     "▣ terminal",
                     panels.terminal_open,

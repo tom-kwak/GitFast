@@ -17,7 +17,10 @@ use super::dialogs::{Confirm, Purpose};
 use super::permission_watch;
 use super::{App, Message};
 use crate::features::command_log::NoteKind;
+use crate::features::context_menu::{Entry, Menu};
 use crate::features::settings_view::{AgentRow, Probe};
+use crate::features::worktrees::{AgentCard, AgentState};
+use crate::features::{status_line, terminal};
 use crate::widgets::format::tilde;
 
 /// Whose agent settings gf reads and changes.
@@ -261,6 +264,7 @@ impl App {
         for tab in &mut self.tabs {
             tab.worktrees.set_agents(agents.clone());
         }
+        self.agent_cards = agents;
     }
 
     /// After each message: a finished turn shown on screen has been seen,
@@ -302,6 +306,41 @@ impl App {
 }
 
 impl App {
+    /// The status line's button that starts a connected agent: its name
+    /// when one is connected, a menu when several are. Its mark tells how
+    /// the agents in gf's shells are doing; one that asks for permission
+    /// or finished out of sight is what pressing it shows.
+    pub(super) fn agent_button(&self) -> Option<status_line::AgentButton<Message>> {
+        agent_button(
+            &self.settings_page.connected_agents().collect::<Vec<_>>(),
+            &self.agent_cards,
+        )
+    }
+
+    /// The menu of connected agents, each started in a new shell.
+    pub(super) fn agent_menu(&mut self) -> Task<Message> {
+        let entries: Vec<Entry<Message>> = self
+            .settings_page
+            .connected_agents()
+            .zip('1'..='9')
+            .map(|(provider, key)| {
+                Entry::item(
+                    key,
+                    provider.key,
+                    format!("{} in a new shell", provider.name),
+                    Message::Terminals(terminal::Message::Agent(provider.key)),
+                )
+            })
+            .collect();
+        if entries.is_empty() {
+            return Task::none();
+        }
+        self.open_menu(Menu {
+            title: "Start agent".to_owned(),
+            entries,
+        })
+    }
+
     /// Reads, off the UI thread, whether each agent CLI is installed and
     /// has gf's hook (Settings → AGENTS).
     pub(super) fn probe_agent_hooks(&mut self) -> Task<Message> {
@@ -445,6 +484,62 @@ impl App {
     }
 }
 
+/// The agent button for the `connected` agents and the `cards` of those
+/// running in gf's shells.
+fn agent_button(
+    connected: &[&'static gf_agent::Provider],
+    cards: &[AgentCard],
+) -> Option<status_line::AgentButton<Message>> {
+    let m = |m| Message::Terminals(m);
+    // The most pressing; an agent at its prompt says nothing.
+    let card = cards
+        .iter()
+        .filter(|c| c.state != AgentState::Waiting)
+        .max_by_key(|c| c.state);
+    if let Some(card) = card.filter(|c| c.state.marks_card()) {
+        return Some(status_line::AgentButton {
+            state: Some(card.state),
+            label: card.key.to_owned(),
+            hint: format!("{}: {} — show its shell", card.key, card.text()),
+            on: m(terminal::Message::ShowAgent(card.shell)),
+        });
+    }
+    let (label, start, on) = match connected {
+        [] => return None,
+        [one] => (
+            one.key.to_owned(),
+            format!("start {} in a new shell", one.name),
+            m(terminal::Message::Agent(one.key)),
+        ),
+        _ => (
+            "agent ▾".to_owned(),
+            "start an AI agent in a new shell".to_owned(),
+            m(terminal::Message::Agents),
+        ),
+    };
+    let working = cards
+        .iter()
+        .filter(|c| c.state == AgentState::Working)
+        .count();
+    Some(match card {
+        Some(card) => status_line::AgentButton {
+            state: Some(card.state),
+            label: match working {
+                0 | 1 => label,
+                n => format!("{label} ·{n}"),
+            },
+            hint: format!("{}: {}\n{start}", card.key, card.text()),
+            on,
+        },
+        None => status_line::AgentButton {
+            state: None,
+            label,
+            hint: start,
+            on,
+        },
+    })
+}
+
 /// One agent's row, read from disk.
 fn read_row(target: &Target) -> AgentRow {
     let hook = match install::state(target) {
@@ -546,6 +641,103 @@ fn replace_bridge(shipped: &Path, placed: &Path, bytes: &[u8]) -> io::Result<()>
 #[cfg(test)]
 mod tests {
     use super::*;
+
+    fn card(shell: u64, key: &'static str, state: AgentState) -> AgentCard {
+        AgentCard {
+            shell,
+            folder: PathBuf::from("/work/repo"),
+            key,
+            state,
+            status: format!("{key} at work"),
+            subagents: 0,
+            since: Instant::now(),
+            tip: String::new(),
+        }
+    }
+
+    /// The button's mark, label and what pressing it does.
+    fn shown(
+        connected: &[&str],
+        cards: &[AgentCard],
+    ) -> Option<(Option<AgentState>, String, terminal::Message)> {
+        let connected: Vec<_> = connected
+            .iter()
+            .map(|k| gf_agent::provider::find(k).expect("provider"))
+            .collect();
+        agent_button(&connected, cards).map(|b| match b.on {
+            Message::Terminals(m) => (b.state, b.label, m),
+            other => panic!("{other:?}"),
+        })
+    }
+
+    #[test]
+    fn the_agent_button_starts_a_connected_agent() {
+        use terminal::Message::{Agent, Agents};
+        assert!(shown(&[], &[]).is_none());
+        assert_eq!(
+            shown(&["claude"], &[]),
+            Some((None, "claude".into(), Agent("claude")))
+        );
+        assert_eq!(
+            shown(&["claude", "copilot"], &[]),
+            Some((None, "agent ▾".into(), Agents))
+        );
+        // An agent at its prompt needs no mark.
+        let idle = [card(1, "claude", AgentState::Waiting)];
+        assert_eq!(
+            shown(&["claude"], &idle),
+            Some((None, "claude".into(), Agent("claude")))
+        );
+    }
+
+    #[test]
+    fn the_agent_button_marks_work_and_still_starts_another() {
+        use terminal::Message::{Agent, Agents};
+        let one = [card(1, "claude", AgentState::Working)];
+        assert_eq!(
+            shown(&["claude"], &one),
+            Some((Some(AgentState::Working), "claude".into(), Agent("claude")))
+        );
+        let two = [
+            card(1, "claude", AgentState::Working),
+            card(2, "copilot", AgentState::Working),
+        ];
+        assert_eq!(
+            shown(&["claude", "copilot"], &two),
+            Some((Some(AgentState::Working), "agent ▾ ·2".into(), Agents))
+        );
+    }
+
+    #[test]
+    fn the_agent_button_shows_an_agent_that_needs_the_user() {
+        use terminal::Message::ShowAgent;
+        let cards = [
+            card(1, "claude", AgentState::Working),
+            card(2, "copilot", AgentState::Asking),
+            card(3, "claude", AgentState::Done),
+        ];
+        // Asking comes first, then a turn that ended out of sight.
+        assert_eq!(
+            shown(&["claude", "copilot"], &cards),
+            Some((Some(AgentState::Asking), "copilot".into(), ShowAgent(2)))
+        );
+        assert_eq!(
+            shown(
+                &["claude"],
+                &cards[..1]
+                    .iter()
+                    .chain(&cards[2..])
+                    .cloned()
+                    .collect::<Vec<_>>()
+            ),
+            Some((Some(AgentState::Done), "claude".into(), ShowAgent(3)))
+        );
+        // A running agent shows even before the hooks are read.
+        assert_eq!(
+            shown(&[], &cards[1..2]),
+            Some((Some(AgentState::Asking), "copilot".into(), ShowAgent(2)))
+        );
+    }
 
     #[test]
     fn programs_are_found_on_the_path_given() {

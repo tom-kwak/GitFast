@@ -9541,6 +9541,83 @@ fn an_agent_in_a_shell_shows_what_it_does_and_when_it_asks() {
 }
 
 #[tokio::test]
+async fn the_agent_button_starts_a_connected_agent_or_offers_a_menu() {
+    use crate::features::{context_menu, settings_view::AgentRow, settings_view::Probe};
+    use gf_agent::install::HookState;
+    let mut ui = Ui::open().await;
+    let row = |key: &str, found: bool, hooked: bool| AgentRow {
+        provider: gf_agent::provider::find(key).expect("provider"),
+        file: PathBuf::from("settings.json"),
+        found,
+        hook: Probe::Known(if hooked {
+            HookState::Installed("gf-agent-hook".into())
+        } else {
+            HookState::Absent
+        }),
+        after_install: None,
+        additional_hook_file: None,
+    };
+    let starts = |messages: &[Message], key: &str| {
+        matches!(
+            messages,
+            [Message::Terminals(terminal::Message::Agent(k))] if *k == key
+        )
+    };
+
+    // Not connected, or not installed: no button.
+    ui.app.settings_page.agents = vec![row("claude", true, false), row("codex", false, true)];
+    assert!(!ui.shows("✦"));
+
+    // One: its name, starting it in a new shell.
+    ui.app.settings_page.agents = vec![row("claude", true, true), row("codex", false, true)];
+    let button = |ui: &Ui, mark: &str| {
+        ui.targets()
+            .into_iter()
+            .find(|t| t.label == mark)
+            .expect("the agent button")
+    };
+    assert!(ui.shows("claude"));
+    let at = button(&ui, "✦").at;
+    assert!(starts(&ui.press(at, mouse::Button::Left), "claude"));
+
+    // An agent that asks for permission: its mark, and pressing shows it.
+    ui.app.agent_cards = vec![worktrees::AgentCard {
+        shell: 999,
+        folder: PathBuf::from("/work/repo"),
+        key: "claude",
+        state: worktrees::AgentState::Asking,
+        status: "Bash rm x".into(),
+        subagents: 0,
+        since: std::time::Instant::now(),
+        tip: String::new(),
+    }];
+    let at = button(&ui, "?").at;
+    let pressed = ui.press(at, mouse::Button::Left);
+    assert!(matches!(
+        pressed.as_slice(),
+        [Message::Terminals(terminal::Message::ShowAgent(999))]
+    ));
+    ui.app.agent_cards.clear();
+
+    // Several: a menu of them.
+    ui.app.settings_page.agents = vec![row("claude", true, true), row("copilot", true, true)];
+    let _ = ui.click("agent ▾").await;
+    assert!(ui.shows("Start agent"));
+    assert!(ui.shows("claude"));
+    assert!(ui.shows("copilot"));
+    let picked = ui
+        .app
+        .menu
+        .as_mut()
+        .expect("the agent menu")
+        .update(context_menu::Message::Pick(1));
+    assert!(matches!(
+        picked,
+        context_menu::Outcome::Run(Message::Terminals(terminal::Message::Agent("copilot")))
+    ));
+}
+
+#[tokio::test]
 async fn settings_connect_an_agent_and_disconnect_it() {
     use crate::features::settings_view::Probe;
     use gf_agent::install::HookState;

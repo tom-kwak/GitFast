@@ -1383,7 +1383,7 @@ fn part_color(t: &Tokens, part: Part) -> iced::Color {
 
 /// An agent's color: what needs the user stands out, work in progress is
 /// the accent, an agent at rest is dim.
-fn agent_color(t: &Tokens, state: AgentState) -> iced::Color {
+pub fn agent_color(t: &Tokens, state: AgentState) -> iced::Color {
     match state {
         AgentState::Asking => t.warning(),
         AgentState::Done => t.success(),

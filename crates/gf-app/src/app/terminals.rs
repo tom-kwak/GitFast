@@ -36,6 +36,11 @@ impl App {
     }
 
     pub(super) fn on_terminal_card(&mut self, m: terminal::Message) -> Task<Message> {
+        match m {
+            terminal::Message::Agents => return self.agent_menu(),
+            terminal::Message::ShowAgent(id) => return self.show_agent_shell(id),
+            _ => {}
+        }
         let Some(tab) = self.tabs.get_mut(self.active) else {
             self.flash(NoteKind::Info, "open a repository to start its terminal");
             return Task::none();
@@ -60,6 +65,16 @@ impl App {
                 self.terminal_focused = true;
                 tab.terminal.spawn(&launch)
             }
+            terminal::Message::Agent(key) => {
+                let Some(program) = gf_agent::provider::find(key).and_then(|p| p.programs.first())
+                else {
+                    return Task::none();
+                };
+                self.terminal_focused = true;
+                tab.terminal.spawn_running(&launch, program)
+            }
+            // Done above, before the tab is borrowed.
+            terminal::Message::Agents | terminal::Message::ShowAgent(_) => Task::none(),
             terminal::Message::Select(id) => tab.terminal.select(id),
             terminal::Message::Menu => {
                 // A program that takes the mouse (vim, htop) gets the click.
