@@ -5,7 +5,9 @@
 //! shell around it; outside gf the bridge does nothing. gf's entries are
 //! the ones whose command runs `gf-agent-hook`, so the user's own hooks are
 //! left as they are. Edits keep the rest of the file: key order in JSON,
-//! comments and layout in TOML.
+//! comments and layout in TOML. Where the agent reads a folder of hook
+//! files (Copilot), gf writes a file of its own there instead and leaves the
+//! user's settings alone.
 
 use std::ffi::OsString;
 use std::io;
@@ -26,6 +28,10 @@ pub enum Format {
     Json,
     /// The same shape under `[hooks]` in `config.toml` (Codex).
     Toml,
+    /// A hook file gf owns: `{"version": 1, "hooks": {"<Event>": [{"type":
+    /// "command", "command": …}]}}` (Copilot's `hooks/*.json`). Removing
+    /// gf's hooks removes the file.
+    HookFile,
 }
 
 /// Where a provider keeps its hooks.
@@ -34,6 +40,31 @@ pub struct Target {
     pub provider: &'static Provider,
     pub file: PathBuf,
     pub format: Format,
+}
+
+impl Target {
+    /// The file is gf's own: nothing of the user's to keep or back up.
+    pub fn owned(&self) -> bool {
+        self.format == Format::HookFile
+    }
+
+    /// What the user does once after installing, when the agent asks.
+    pub fn after_install(&self) -> Option<&'static str> {
+        match self.provider.key {
+            "codex" => Some("Codex asks once to trust it (/hooks)"),
+            _ => None,
+        }
+    }
+
+    /// Another file the agent also loads hooks from, where a gf hook would
+    /// report every event twice (Codex reads `hooks.json` beside
+    /// `config.toml`).
+    pub fn also_loaded(&self) -> Option<(PathBuf, Format)> {
+        match self.provider.key {
+            "codex" => Some((self.file.with_file_name("hooks.json"), Format::Json)),
+            _ => None,
+        }
+    }
 }
 
 /// Whether gf's hook is in a settings file.
@@ -66,6 +97,12 @@ pub fn target(
         "codex" => (
             dir("CODEX_HOME", ".codex").join("config.toml"),
             Format::Toml,
+        ),
+        "copilot" => (
+            dir("COPILOT_HOME", ".copilot")
+                .join("hooks")
+                .join("gf.json"),
+            Format::HookFile,
         ),
         "gemini" => (home.join(".gemini").join("settings.json"), Format::Json),
         _ => return None,
@@ -164,6 +201,14 @@ pub fn find(text: &str, format: Format) -> io::Result<Option<String>> {
                 }
             }
         }
+        Format::HookFile => {
+            let root = parse_json(text)?;
+            for hook in file_hooks(&root) {
+                if let Some(c) = file_hook_command(hook) {
+                    found = Some(c.to_owned());
+                }
+            }
+        }
         Format::Toml => {
             let doc = parse_toml(text)?;
             if let Some(hooks) = doc.get("hooks").and_then(|h| h.as_table_like()) {
@@ -212,6 +257,29 @@ pub fn install(
                     "hooks": [{"type": "command", "command": command}],
                 });
                 groups.push(group);
+            }
+            write_json(&root)
+        }
+        Format::HookFile => {
+            let mut root = parse_json(&removed)?;
+            let obj = root
+                .as_object_mut()
+                .ok_or_else(|| invalid("not a JSON object"))?;
+            obj.entry("version").or_insert(json!(1));
+            let hooks = obj
+                .entry("hooks")
+                .or_insert_with(|| Value::Object(Map::new()))
+                .as_object_mut()
+                .ok_or_else(|| invalid("`hooks` is not an object"))?;
+            for event in events(provider) {
+                // No matcher: Copilot reads it as a regular expression, and
+                // without one a hook runs for every tool.
+                hooks
+                    .entry(event)
+                    .or_insert_with(|| Value::Array(Vec::new()))
+                    .as_array_mut()
+                    .ok_or_else(|| invalid(&format!("`hooks.{event}` is not a list")))?
+                    .push(json!({"type": "command", "command": command}));
             }
             write_json(&root)
         }
@@ -292,6 +360,31 @@ pub fn remove(text: &str, format: Format) -> io::Result<String> {
             }
             write_json(&root)
         }
+        Format::HookFile => {
+            let mut root = parse_json(text)?;
+            let Some(hooks) = root.get_mut("hooks").and_then(Value::as_object_mut) else {
+                return Ok(text.to_owned());
+            };
+            let before = hooks.clone();
+            for list in hooks.values_mut().filter_map(Value::as_array_mut) {
+                list.retain(|h| file_hook_command(h).is_none());
+            }
+            hooks.retain(|_, list| list.as_array().is_none_or(|l| !l.is_empty()));
+            if *hooks == before {
+                return Ok(text.to_owned());
+            }
+            let obj = root
+                .as_object_mut()
+                .ok_or_else(|| invalid("not a JSON object"))?;
+            if obj["hooks"].as_object().is_some_and(Map::is_empty) {
+                obj.remove("hooks");
+            }
+            // Only gf's file around gf's hooks: nothing left to keep.
+            if obj.keys().all(|k| k == "version") {
+                return Ok(String::new());
+            }
+            write_json(&root)
+        }
         Format::Toml => {
             use toml_edit::{Item, Value as TValue};
             let mut doc = parse_toml(text)?;
@@ -335,6 +428,25 @@ pub fn remove(text: &str, format: Format) -> io::Result<String> {
             Ok(doc.to_string())
         }
     }
+}
+
+/// The hooks of a hook file, whatever their event.
+fn file_hooks(root: &Value) -> impl Iterator<Item = &Value> {
+    root.get("hooks")
+        .and_then(Value::as_object)
+        .into_iter()
+        .flat_map(|hooks| hooks.values())
+        .filter_map(Value::as_array)
+        .flatten()
+}
+
+/// The command of a hook file's entry when it runs gf's bridge (`command`,
+/// or the per-shell `bash`/`powershell`).
+fn file_hook_command(hook: &Value) -> Option<&str> {
+    ["command", "bash", "powershell"]
+        .iter()
+        .filter_map(|k| hook.get(*k).and_then(Value::as_str))
+        .find(|c| is_ours(c))
 }
 
 /// Whether a TOML group's hooks are all gf's (inline form).
@@ -455,7 +567,8 @@ pub enum Change {
 }
 
 /// Changes the settings file (blocking). The file as it was before gf's
-/// first change is kept beside it (`settings.json.gf-backup`); the new one
+/// first change is kept beside it (`settings.json.gf-backup`), unless it is
+/// gf's own, which goes when its hooks do; the new one
 /// replaces it whole, so an agent never reads half a file. Both keep the
 /// file's permissions (it may hold tokens), and a settings file that is a
 /// link (dotfiles) stays one: the file it points to is changed.
@@ -474,11 +587,14 @@ pub fn apply(target: &Target, change: &Change) -> io::Result<()> {
     if text.as_deref() == Some(new.as_str()) || (text.is_none() && *change == Change::Remove) {
         return Ok(());
     }
+    if target.owned() && new.is_empty() {
+        return std::fs::remove_file(&file);
+    }
     let dir = file
         .parent()
         .ok_or_else(|| invalid("settings file has no folder"))?;
     std::fs::create_dir_all(dir)?;
-    if let Some(text) = &text {
+    if let Some(text) = text.as_ref().filter(|_| !target.owned()) {
         let backup = backup_path(&target.file);
         if !backup.exists() {
             replace(&backup, text, permissions.as_ref())?;
@@ -534,7 +650,7 @@ pub fn backup_path(file: &Path) -> PathBuf {
 #[cfg(test)]
 mod tests {
     use super::*;
-    use crate::provider::{CLAUDE, CODEX};
+    use crate::provider::{CLAUDE, CODEX, COPILOT};
 
     const BRIDGE_PATH: &str = "/Users/me/Library/Application Support/gf/bin/gf-agent-hook";
 
@@ -554,6 +670,69 @@ mod tests {
         .expect("codex");
         assert_eq!(moved.file, PathBuf::from("/x/codex/config.toml"));
         assert_eq!(moved.format, Format::Toml);
+        let copilot = target(&COPILOT, home, |v| {
+            (v == "COPILOT_HOME").then(|| "/x/copilot".into())
+        })
+        .expect("copilot");
+        assert_eq!(copilot.file, PathBuf::from("/x/copilot/hooks/gf.json"));
+        assert!(copilot.owned());
+        assert!(!t.owned());
+    }
+
+    #[test]
+    fn a_copilot_hook_file_has_every_event_without_a_matcher() {
+        let installed = install("", Format::HookFile, &COPILOT, &bridge()).expect("install");
+        let root: Value = serde_json::from_str(&installed).expect("json");
+        assert_eq!(root["version"], 1);
+        let command = command(&bridge(), &COPILOT);
+        for event in events(&COPILOT) {
+            assert_eq!(
+                root["hooks"][event],
+                json!([{"type": "command", "command": command}]),
+                "{event}"
+            );
+        }
+        assert!(root["hooks"].get("PermissionRequest").is_none());
+        assert_eq!(
+            find(&installed, Format::HookFile).expect("read"),
+            Some(command.clone())
+        );
+        // Installing again replaces gf's hooks rather than adding more.
+        let again = install(&installed, Format::HookFile, &COPILOT, &bridge()).expect("again");
+        assert_eq!(again, installed);
+        assert_eq!(remove(&installed, Format::HookFile).expect("remove"), "");
+    }
+
+    #[test]
+    fn a_hook_file_keeps_hooks_someone_added_to_it() {
+        let user =
+            r#"{"version": 1, "hooks": {"Stop": [{"type": "command", "bash": "say done"}]}}"#;
+        let installed = install(user, Format::HookFile, &COPILOT, &bridge()).expect("install");
+        let removed = remove(&installed, Format::HookFile).expect("remove");
+        let root: Value = serde_json::from_str(&removed).expect("json");
+        assert_eq!(
+            root["hooks"],
+            json!({"Stop": [{"type": "command", "bash": "say done"}]})
+        );
+        let theirs = r#"{"hooks": {"Stop": [{"bash": "/p/gf-agent-hook copilot"}]}}"#;
+        assert!(find(theirs, Format::HookFile).expect("read").is_some());
+    }
+
+    #[test]
+    fn removing_gf_hooks_removes_gfs_own_file() {
+        let dir = tempfile::tempdir().expect("dir");
+        let t = target(&COPILOT, dir.path(), |_| None).expect("copilot");
+        apply(&t, &Change::Install(bridge())).expect("install");
+        assert!(matches!(state(&t).expect("state"), HookState::Installed(_)));
+        apply(&t, &Change::Install(bridge())).expect("install again");
+        assert!(
+            !backup_path(&t.file).exists(),
+            "gf's own file is not backed up"
+        );
+        apply(&t, &Change::Remove).expect("remove");
+        assert!(!t.file.exists());
+        assert_eq!(state(&t).expect("state"), HookState::NoFile);
+        assert!(t.file.parent().expect("hooks folder").is_dir());
     }
 
     #[test]

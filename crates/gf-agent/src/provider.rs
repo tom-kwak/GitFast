@@ -101,7 +101,40 @@ pub const CODEX: Provider = Provider {
     },
 };
 
-pub const ALL: [&Provider; 2] = [&CLAUDE, &CODEX];
+/// GitHub Copilot CLI. It runs hooks under Claude Code's event names with
+/// Claude Code's fields, except for a few events (`PermissionRequest`,
+/// `SubagentStart`) that keep its own camelCase fields and carry no event
+/// name: gf leaves those out and reads permission prompts from
+/// `Notification`, which Copilot sends only when it asks (its
+/// `PermissionRequest` also fires for tools that are allowed anyway).
+pub const COPILOT: Provider = Provider {
+    key: "copilot",
+    name: "GitHub Copilot CLI",
+    programs: &["copilot"],
+    events: Events {
+        session_start: &["SessionStart"],
+        prompt: &["UserPromptSubmit"],
+        tool_start: &["PreToolUse"],
+        tool_end: &["PostToolUse"],
+        tool_failure: &["PostToolUseFailure"],
+        permission: &[],
+        notification: &["Notification"],
+        // A subagent's prompt (`UserPromptSubmit` with `agent_id`) starts it.
+        subagent_start: &[],
+        subagent_stop: &["SubagentStop"],
+        turn_end: &["Stop"],
+        turn_abort: &[],
+        session_end: &["SessionEnd"],
+    },
+    tools: Tools {
+        writes: &["Write", "Edit"],
+        // Its `Edit` may carry an `apply_patch` patch instead of a path.
+        patches: &["Edit"],
+        spawns: &["Agent"],
+    },
+};
+
+pub const ALL: [&Provider; 3] = [&CLAUDE, &CODEX, &COPILOT];
 
 /// Gemini CLI, which gf no longer follows (see docs/AI_INTEGRATION.md): kept
 /// only so a hook that gf 0.3.x put into `~/.gemini/settings.json` can still

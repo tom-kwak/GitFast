@@ -100,13 +100,13 @@ pub struct Session {
     last_sign: Instant,
     /// The AI agent running in it, from its hook events.
     agent: Option<gf_agent::Session>,
-    permission: Option<ClaudePermission>,
+    permission: Option<PermissionWatch>,
     /// Its agent finished a turn while the user looked elsewhere.
     done: bool,
 }
 
 /// One permission watch in this shell. Dropping the sender stops its reader.
-struct ClaudePermission {
+struct PermissionWatch {
     watch: u64,
     stop: Option<tokio::sync::oneshot::Sender<()>>,
 }
@@ -643,17 +643,18 @@ impl State {
             }
             return false;
         }
-        let same = s
-            .agent
-            .as_ref()
-            .is_some_and(|agent| agent.id == event.session && agent.provider == provider);
+        // A subagent's events belong to the agent running in the shell, even
+        // when they name a session of their own (Copilot nests subagents).
+        let same = s.agent.as_ref().is_some_and(|agent| {
+            agent.provider == provider && (agent.id == event.session || event.subagent.is_some())
+        });
         if same
             && matches!(event.kind, gf_agent::EventKind::PermissionAsked(None))
             && s.permission
                 .as_ref()
                 .is_some_and(|permission| permission.stop.is_none())
         {
-            // Claude may have queued the generic notification before recording the denial.
+            // The agent may send its generic notice after recording the denial.
             return false;
         }
         if !same
@@ -672,9 +673,7 @@ impl State {
                 )
             });
         let changed = match &mut s.agent {
-            Some(agent) if agent.id == event.session && agent.provider == provider => {
-                agent.apply(event, now)
-            }
+            Some(agent) if same => agent.apply(event, now),
             // A new session in the same shell (`/clear`, another agent).
             _ => {
                 s.agent = Some(gf_agent::Session::new(provider, event, now));
@@ -703,14 +702,14 @@ impl State {
     }
 
     /// Replaces the transcript watch when this shell receives a fresh permission request.
-    pub(crate) fn watch_claude_permission(
+    pub(crate) fn watch_permission(
         &mut self,
         id: u64,
         watch: u64,
         stop: tokio::sync::oneshot::Sender<()>,
     ) {
         if let Some(shell) = self.sessions.iter_mut().find(|shell| shell.id == id) {
-            shell.permission = Some(ClaudePermission {
+            shell.permission = Some(PermissionWatch {
                 watch,
                 stop: Some(stop),
             });
@@ -718,7 +717,7 @@ impl State {
     }
 
     /// A result from an earlier permission request cannot affect this one.
-    pub(crate) fn claude_permission_rejected(&mut self, id: u64, watch: u64, now: Instant) -> bool {
+    pub(crate) fn permission_rejected(&mut self, id: u64, watch: u64, now: Instant) -> bool {
         let Some(shell) = self.sessions.iter_mut().find(|shell| shell.id == id) else {
             return false;
         };

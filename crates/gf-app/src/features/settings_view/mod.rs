@@ -194,6 +194,9 @@ pub struct AgentRow {
     /// The CLI is on the `PATH` gf gives its shells.
     pub found: bool,
     pub hook: Probe<gf_agent::install::HookState>,
+    /// What to do once after installing (Codex: trust it in /hooks).
+    pub after_install: Option<&'static str>,
+    /// Another file the agent loads a gf hook from too.
     pub additional_hook_file: Option<PathBuf>,
 }
 
@@ -1070,8 +1073,11 @@ fn agents<'a>(t: &'a Tokens, rows: &'a [AgentRow]) -> Element<'a, Message> {
             widgets::text_button(t, label, None, Some(Message::AgentHook(key, install)))
         });
         let mut note = format!("in {}", widgets::format::tilde(&row.file));
-        if key == "codex" && matches!(row.hook, Probe::Known(HookState::Installed(_))) {
-            note.push_str(" · Codex asks once to trust it (/hooks)");
+        if let Some(after) = row.after_install
+            && matches!(row.hook, Probe::Known(HookState::Installed(_)))
+        {
+            note.push_str(" · ");
+            note.push_str(after);
         }
         let warning = row.additional_hook_file.as_ref().map(|path| {
             row![
@@ -1079,7 +1085,8 @@ fn agents<'a>(t: &'a Tokens, rows: &'a [AgentRow]) -> Element<'a, Message> {
                 colored(
                     t,
                     format!(
-                        "⚠ Codex also loads a gf hook from {}",
+                        "⚠ {} also loads a gf hook from {}",
+                        row.provider.name,
                         widgets::format::tilde(path)
                     ),
                     t.warning(),

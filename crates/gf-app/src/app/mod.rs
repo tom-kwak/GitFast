@@ -20,7 +20,6 @@ mod advanced;
 mod agents;
 mod branch_delete;
 mod checkout;
-mod claude_permission;
 mod clone;
 mod dialogs;
 mod drag;
@@ -39,6 +38,7 @@ mod layout;
 mod mem_bench;
 mod ops;
 mod outputs;
+mod permission_watch;
 mod prompt_commands;
 #[cfg(test)]
 mod regression_tests;
@@ -184,7 +184,8 @@ pub enum Message {
     AgentSocket(bool),
     /// Ends the turns of agents that went quiet ([`terminal::AGENT_QUIET`]).
     AgentQuiet,
-    ClaudePermissionRejected(u64, u64),
+    /// The user turned down the permission prompt a shell's watch looks at.
+    PermissionRejected(u64, u64),
     /// Clicks on the terminal cards.
     Terminals(terminal::Message),
     PaintTerminal,
@@ -855,9 +856,7 @@ impl App {
                 self.end_quiet_agent_turns();
                 Task::none()
             }
-            Message::ClaudePermissionRejected(shell, watch) => {
-                self.on_claude_permission_rejected(shell, watch)
-            }
+            Message::PermissionRejected(shell, watch) => self.on_permission_rejected(shell, watch),
             Message::TerminalJobs => {
                 let now = std::time::Instant::now();
                 for tab in &mut self.tabs {

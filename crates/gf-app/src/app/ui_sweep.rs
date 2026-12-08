@@ -9567,7 +9567,10 @@ async fn settings_connect_an_agent_and_disconnect_it() {
             settings_view::Section::Agents,
         )))
         .await;
-    assert_eq!(ui.app.settings_page.agents.len(), 2);
+    assert_eq!(
+        ui.app.settings_page.agents.len(),
+        gf_agent::provider::ALL.len()
+    );
     assert_eq!(claude(&ui), Some(Probe::Known(HookState::Absent)));
 
     // Asked first; then the bridge is copied to gf's data folder and named
@@ -9622,6 +9625,148 @@ async fn settings_connect_an_agent_and_disconnect_it() {
     assert!(!text.contains("gf-agent-hook"), "{text}");
     assert_eq!(claude(&ui), Some(Probe::Known(HookState::Absent)));
     assert!(ui.shows("Claude Code no longer reports to gf"));
+}
+
+#[tokio::test]
+async fn settings_connect_copilot_with_a_hook_file_of_gfs_own() {
+    use crate::features::settings_view::Probe;
+    use gf_agent::install::HookState;
+    let mut ui = Ui::welcome().await;
+    let home = tempfile::tempdir().expect("home");
+    let shipped = home.path().join("shipped-bridge");
+    std::fs::write(&shipped, "bridge").expect("bridge");
+    ui.app.agent_home = agents::Home::at(home.path(), Some(shipped));
+    let copilot_home = home.path().join(".copilot");
+    std::fs::create_dir_all(&copilot_home).expect("folder");
+    let settings = copilot_home.join("settings.json");
+    std::fs::write(&settings, "{\"theme\": \"dim\"}").expect("settings");
+    let file = copilot_home.join("hooks").join("gf.json");
+    let copilot = |ui: &Ui| {
+        ui.app
+            .settings_page
+            .agents
+            .iter()
+            .find(|r| r.provider.key == "copilot")
+            .map(|r| r.hook.clone())
+    };
+
+    let _ = ui.send(Message::Key(Shortcut::Settings)).await;
+    let _ = ui
+        .send(Message::Settings(settings_view::Message::Section(
+            settings_view::Section::Agents,
+        )))
+        .await;
+    assert_eq!(copilot(&ui), Some(Probe::Known(HookState::NoFile)));
+    assert!(ui.shows("hooks/gf.json"));
+
+    let _ = ui
+        .send(Message::Settings(settings_view::Message::AgentHook(
+            "copilot", true,
+        )))
+        .await;
+    assert_eq!(
+        ui.app.dialog.as_ref().map(|d| d.title.as_str()),
+        Some("Connect GitHub Copilot CLI")
+    );
+    assert!(ui.shows("Your own settings are not touched"));
+    let _ = ui.send(Message::Dialog(dialog::Message::Submit)).await;
+    let text = std::fs::read_to_string(&file).expect("hook file");
+    assert!(text.contains("\"version\": 1"), "{text}");
+    assert!(text.contains("gf-agent-hook"), "{text}");
+    assert_eq!(
+        std::fs::read_to_string(&settings).expect("settings"),
+        "{\"theme\": \"dim\"}",
+        "the user's settings are left alone"
+    );
+    assert!(matches!(
+        copilot(&ui),
+        Some(Probe::Known(HookState::Installed(_)))
+    ));
+
+    let _ = ui
+        .send(Message::Settings(settings_view::Message::AgentHook(
+            "copilot", false,
+        )))
+        .await;
+    assert!(ui.shows("Delete gf's hook file"));
+    let _ = ui.send(Message::Dialog(dialog::Message::Submit)).await;
+    assert!(!file.exists());
+    assert_eq!(copilot(&ui), Some(Probe::Known(HookState::NoFile)));
+    assert!(ui.shows("GitHub Copilot CLI no longer reports to gf"));
+}
+
+// Replays Copilot's captured permission notice in the app's POSIX shell.
+#[cfg(unix)]
+#[test]
+fn copilot_cancelled_permission_clears_the_card() {
+    let runtime = tokio::runtime::Runtime::new().expect("runtime");
+    let _entered = runtime.enter();
+    pollster::block_on(async {
+        let mut ui = Ui::open().await;
+        let home = tempfile::tempdir().expect("home");
+        ui.app.agent_home = agents::Home::at(home.path(), None);
+        let _ = ui.click("▣ terminal").await;
+        let shell = ui.app.tabs[0].terminal.id().expect("shell");
+        let root = ui.app.tabs[0].repo.cwd().to_owned();
+        let session = "92df4c6d-8e90-40b7-a7f6-6df5ecad680c";
+        let hook = |raw: serde_json::Value| {
+            Message::Agent(gf_agent::transport::Envelope {
+                provider: "copilot".into(),
+                terminal: Some(shell.to_string()),
+                payload: raw.to_string().into_bytes(),
+            })
+        };
+        let activity = |ui: &Ui| {
+            ui.app.tabs[0]
+                .worktrees
+                .agent_on(&root)
+                .map(|agent| agent.state)
+        };
+        let _ = ui
+            .send(hook(serde_json::json!({
+                "hook_event_name": "PreToolUse",
+                "session_id": session,
+                "cwd": root,
+                "tool_name": "Bash",
+                "tool_input": {"command": "touch made-by-copilot.txt"},
+            })))
+            .await;
+        // A nested subagent names its own session; it is still this agent's.
+        let _ = ui
+            .send(hook(serde_json::json!({
+                "hook_event_name": "UserPromptSubmit",
+                "session_id": "inner",
+                "agent_id": "inner",
+                "parent_agent_id": "middle",
+                "cwd": root,
+                "prompt": "look",
+            })))
+            .await;
+        assert_eq!(activity(&ui), Some(worktrees::AgentState::Working));
+        let watch = ui.app.update(hook(serde_json::json!({
+            "hook_event_name": "Notification",
+            "sessionId": session,
+            "cwd": root,
+            "notification_type": "permission_prompt",
+            "message": "Run command: touch made-by-copilot.txt",
+        })));
+        assert_eq!(activity(&ui), Some(worktrees::AgentState::Asking));
+        let log = home
+            .path()
+            .join(".copilot")
+            .join("session-state")
+            .join(session);
+        std::fs::create_dir_all(&log).expect("session folder");
+        std::fs::write(
+            log.join("events.jsonl"),
+            include_bytes!(
+                "../../../gf-agent/tests/fixtures/copilot-permission/04-cancelled.jsonl"
+            ),
+        )
+        .expect("cancelled request");
+        let _ = ui.finish(watch).await;
+        assert_eq!(activity(&ui), Some(worktrees::AgentState::Waiting));
+    });
 }
 
 // Uses the app's ordinary POSIX shell to replay Claude's captured permission events.

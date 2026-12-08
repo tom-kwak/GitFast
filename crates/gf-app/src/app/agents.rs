@@ -13,8 +13,8 @@ use gf_agent::transport::{Envelope, Listener};
 use iced::Task;
 use iced::futures::{SinkExt, Stream};
 
-use super::claude_permission;
 use super::dialogs::{Confirm, Purpose};
+use super::permission_watch;
 use super::{App, Message};
 use crate::features::command_log::NoteKind;
 use crate::features::settings_view::{AgentRow, Probe};
@@ -170,6 +170,20 @@ impl App {
             kind = event.kind.name(),
             "agent event"
         );
+        // Only the main agent's own prompts can be watched for an answer.
+        let request = match (provider.key, &event.kind) {
+            _ if event.subagent.is_some() => None,
+            ("claude", gf_agent::EventKind::PermissionAsked(Some(_))) => {
+                permission_watch::Request::claude(&envelope.payload, &event.session)
+            }
+            ("copilot", gf_agent::EventKind::PermissionAsked(_)) => self
+                .agent_home
+                .target("copilot")
+                // `<COPILOT_HOME>/hooks/gf.json`
+                .and_then(|t| Some(t.file.parent()?.parent()?.to_owned()))
+                .and_then(|home| permission_watch::Request::copilot(&home, &event.session)),
+            _ => None,
+        };
         let active = self.active;
         if let Some((i, tab)) = self
             .tabs
@@ -183,21 +197,16 @@ impl App {
             let changed =
                 tab.terminal
                     .agent_event(id, provider, &event, i == active, Instant::now());
-            let watch = if provider.key == "claude"
-                && event.subagent.is_none()
-                && matches!(event.kind, gf_agent::EventKind::PermissionAsked(Some(_)))
-                && let Some(request) =
-                    claude_permission::Request::from_hook(&envelope.payload, &event.session)
-            {
+            let watch = if let Some(request) = request {
                 static NEXT_WATCH: AtomicU64 = AtomicU64::new(1);
                 let watch = NEXT_WATCH.fetch_add(1, Ordering::Relaxed);
                 let (stop, watch_stop) = tokio::sync::oneshot::channel();
-                tab.terminal.watch_claude_permission(id, watch, stop);
+                tab.terminal.watch_permission(id, watch, stop);
                 let session = event.session.clone();
                 Task::future(async move { request.denied(&session, watch_stop).await }).then(
                     move |denied| {
                         if denied {
-                            Task::done(Message::ClaudePermissionRejected(id, watch))
+                            Task::done(Message::PermissionRejected(id, watch))
                         } else {
                             Task::none()
                         }
@@ -227,16 +236,13 @@ impl App {
         }
     }
 
-    pub(super) fn on_claude_permission_rejected(
-        &mut self,
-        shell: u64,
-        watch: u64,
-    ) -> Task<Message> {
+    /// The user turned down a prompt the agent's hooks do not report.
+    pub(super) fn on_permission_rejected(&mut self, shell: u64, watch: u64) -> Task<Message> {
         let now = Instant::now();
         if self
             .tabs
             .iter_mut()
-            .any(|tab| tab.terminal.claude_permission_rejected(shell, watch, now))
+            .any(|tab| tab.terminal.permission_rejected(shell, watch, now))
         {
             self.refresh_agent_cards();
         }
@@ -309,6 +315,7 @@ impl App {
                     file: t.file.clone(),
                     found: false,
                     hook: Probe::Checking,
+                    after_install: t.after_install(),
                     additional_hook_file: None,
                 })
                 .collect();
@@ -337,30 +344,43 @@ impl App {
         };
         let file = tilde(&target.file);
         let name = target.provider.name;
+        let owned = target.owned();
         let (title, body, label) = if install {
             let mut body = vec![
-                format!("Add gf's hook to {file}?"),
+                if owned {
+                    format!("Write gf's hook file {file}?")
+                } else {
+                    format!("Add gf's hook to {file}?")
+                },
                 format!(
                     "{name} started in gf's terminals then tells gf what it does: \
                      its tools, subagents and when it asks for permission. \
                      Outside gf the hook does nothing."
                 ),
-                format!(
-                    "The file as it is now is kept as {}. Remove takes the hook out again.",
-                    tilde(&install::backup_path(&target.file))
-                ),
+                if owned {
+                    "Your own settings are not touched. Remove deletes the file again.".into()
+                } else {
+                    format!(
+                        "The file as it is now is kept as {}. Remove takes the hook out again.",
+                        tilde(&install::backup_path(&target.file))
+                    )
+                },
             ];
-            if key == "codex" {
-                body.push("Codex asks once to trust a new hook: approve it in /hooks.".into());
+            if let Some(after) = target.after_install() {
+                body.push(format!("Then: {after}."));
             }
             (format!("Connect {name}"), body, "Install")
         } else {
             (
                 format!("Disconnect {name}"),
-                vec![
-                    format!("Take gf's hook out of {file}?"),
-                    "Your own hooks stay.".into(),
-                ],
+                if owned {
+                    vec![format!("Delete gf's hook file {file}?")]
+                } else {
+                    vec![
+                        format!("Take gf's hook out of {file}?"),
+                        "Your own hooks stay.".into(),
+                    ]
+                },
                 "Remove",
             )
         };
@@ -431,15 +451,16 @@ fn read_row(target: &Target) -> AgentRow {
         Ok(state) => Probe::Known(state),
         Err(error) => Probe::Failed(error.to_string()),
     };
-    let additional_hook_file = (target.provider.key == "codex"
-        && matches!(hook, Probe::Known(install::HookState::Installed(_))))
-    .then(|| target.file.with_file_name("hooks.json"))
-    .filter(|file| {
-        std::fs::read_to_string(file)
-            .ok()
-            .and_then(|text| install::find(&text, install::Format::Json).ok().flatten())
-            .is_some()
-    });
+    let additional_hook_file = target
+        .also_loaded()
+        .filter(|_| matches!(hook, Probe::Known(install::HookState::Installed(_))))
+        .filter(|(file, format)| {
+            std::fs::read_to_string(file)
+                .ok()
+                .and_then(|text| install::find(&text, *format).ok().flatten())
+                .is_some()
+        })
+        .map(|(file, _)| file);
     AgentRow {
         provider: target.provider,
         file: target.file.clone(),
@@ -449,6 +470,7 @@ fn read_row(target: &Target) -> AgentRow {
             .iter()
             .any(|p| on_path(p, gf_core::tool_path::tool_path())),
         hook,
+        after_install: target.after_install(),
         additional_hook_file,
     }
 }

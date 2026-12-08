@@ -1,0 +1,15 @@
+{
+  "hook_event_name": "PreToolUse",
+  "session_id": "29037afb-4774-4f2b-a4f0-b42a7f3a8e02",
+  "timestamp": "2026-12-08T01:09:14.000Z",
+  "cwd": "/work/repo",
+  "tool_use_id": "call_VipR1WSQ7Ks7NqrfTqzYPowv",
+  "tool_name": "Agent",
+  "tool_input": {
+    "description": "Read README output",
+    "prompt": "In the current repository working directory, run exactly the shell command `cat README` and report its complete output. Do not modify files or run additional commands.",
+    "agent_type": "general-purpose",
+    "name": "read-readme",
+    "mode": "sync"
+  }
+}
