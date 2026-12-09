@@ -4128,6 +4128,48 @@ async fn removing_a_worktree_closes_its_open_tab() {
     assert_eq!(ui.app.tabs.len(), 1);
 }
 
+/// A linked tree removed outside gf (a terminal, an agent) closes its tab
+/// at the next refresh, whichever tab reads it: the tree's own, whose
+/// folder is gone, or another tree's, which sees the new worktree list.
+#[tokio::test]
+async fn a_worktree_removed_outside_gf_closes_its_tab() {
+    for from_its_own_tab in [false, true] {
+        let mut ui = Ui::open().await;
+        let folder = tempfile::tempdir().expect("worktree parent");
+        let path = folder
+            .path()
+            .canonicalize()
+            .map(gf_test_support::without_verbatim_prefix)
+            .expect("worktree parent path")
+            .join("wt");
+        let repo = &ui.fixture.repo;
+        repo.git(&[
+            "worktree",
+            "add",
+            "-q",
+            path.to_str().expect("path"),
+            "feature",
+        ]);
+        let _ = ui.send(Message::Open(path.clone())).await;
+        assert_eq!(ui.app.tabs.len(), 2);
+        let main = if from_its_own_tab { 1 } else { 0 };
+        let _ = ui.send(Message::Tabs(tabs::Message::Select(main))).await;
+        ui.fixture.repo.git(&[
+            "worktree",
+            "remove",
+            "--force",
+            path.to_str().expect("path"),
+        ]);
+        let _ = ui.send(Message::Toolbar(toolbar::Message::Refresh)).await;
+        assert_eq!(ui.app.tabs.len(), 1, "own tab: {from_its_own_tab}");
+        assert!(!ui.app.tabs[0].repo.is_linked_worktree());
+        assert!(
+            !ui.app.log.has_error(),
+            "a gone folder is not a failed refresh"
+        );
+    }
+}
+
 /// The first target whose press sends exactly `wanted`.
 fn target_sending(ui: &Ui, label: &str, wanted: &Message) -> Target {
     let wanted = format!("{wanted:?}");
