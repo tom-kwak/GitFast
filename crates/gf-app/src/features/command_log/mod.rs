@@ -148,6 +148,14 @@ impl State {
         });
     }
 
+    /// Whether gf noted an error (tests).
+    #[cfg(test)]
+    pub fn has_error(&self) -> bool {
+        self.entries
+            .iter()
+            .any(|e| matches!(e.status, EntryStatus::Note(NoteKind::Error)))
+    }
+
     pub fn has_running(&self) -> bool {
         self.entries
             .iter()

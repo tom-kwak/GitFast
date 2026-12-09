@@ -97,6 +97,12 @@ fn list_remote_tags(repo: Repository, remotes: Vec<String>) -> Task<Message> {
     )
 }
 
+/// A linked tree whose folder no longer exists. An error reading it (no
+/// permission, a slow volume) does not count: only a sure "not there".
+fn folder_gone(repo: &Repository) -> bool {
+    repo.is_linked_worktree() && matches!(repo.cwd().try_exists(), Ok(false))
+}
+
 /// Writes a missing commit-graph (git logs the command, a failure only
 /// leaves the history as fast as it was).
 fn write_commit_graph(repo: Repository) -> Task<Message> {
@@ -473,6 +479,10 @@ impl App {
         }
         let mut tasks = Vec::new();
         let mut reveal = false;
+        let common = tab.repo.common_dir().to_path_buf();
+        // A read that may show a tree removed outside gf (a terminal, an
+        // agent): a new worktree list, or this tree's own failure.
+        let check_gone = result.as_ref().map_or(true, |snap| snap.loaded.refs);
         match result {
             Ok(snap) => {
                 if !tab.sidebar.retain_existing(&snap) && tab.history.revision().is_some() {
@@ -576,8 +586,14 @@ impl App {
             }
             Err(e) => {
                 tab.error = Some(e.clone());
-                self.log.note(NoteKind::Error, "refresh failed", vec![e]);
+                // Its folder is gone: the tab closes below, without an error.
+                if !folder_gone(&tab.repo) {
+                    self.log.note(NoteKind::Error, "refresh failed", vec![e]);
+                }
             }
+        }
+        if check_gone {
+            tasks.extend(self.close_gone_worktree_tabs(&common));
         }
         tasks.push(self.load_due());
         if reveal {
@@ -586,6 +602,21 @@ impl App {
         // Commits and branch moves in any tree show up as ref changes here.
         tasks.push(self.request_worktrees(id));
         Task::batch(tasks)
+    }
+
+    /// Closes the tabs of linked trees of the repository at `common` whose
+    /// folder is gone: removed outside gf, they have nothing left to show.
+    /// (A removal gf ran closes them itself, see `on_op_done`.) A main tree
+    /// is left open: its folder may only be on a volume not mounted now.
+    fn close_gone_worktree_tabs(&mut self, common: &Path) -> Vec<Task<Message>> {
+        let mut tasks = Vec::new();
+        for i in (0..self.tabs.len()).rev() {
+            let repo = &self.tabs[i].repo;
+            if repo.common_dir() == common && folder_gone(repo) {
+                tasks.push(self.drop_tab(i));
+            }
+        }
+        tasks
     }
 
     /// Reads the working trees' statuses for tab `id` when its worktrees
