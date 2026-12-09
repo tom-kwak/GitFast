@@ -44,24 +44,17 @@ const HINT_MAX_REFS: usize = 8;
 /// Start loading the next page this close (px) to the end of the list.
 const NEAR_END_PX: f32 = 200.0;
 
-/// The work of one local branch: the commits it made after it left its
-/// base (`fork..tip`), shown in place of a revision.
+/// The work of one branch: the commits made on its own line (first
+/// parents, merges left out) before it meets its base's, shown in place of
+/// its whole history (see `gf_git::BranchWork`).
 #[derive(Debug, Clone, PartialEq, Eq)]
 pub struct Work {
+    /// Full ref name (`refs/heads/…`, `refs/remotes/…`).
     pub branch: String,
-    pub base: String,
+    /// `None`: the default base itself, or no base found.
+    pub base: Option<String>,
     /// Nothing records the base: it is the nearest usual branch.
     pub base_guessed: bool,
-    pub fork: Oid,
-    pub tip: Oid,
-    pub commits: u32,
-}
-
-impl Work {
-    /// The range the history loads.
-    pub fn revision(&self) -> String {
-        format!("{}..{}", self.fork, self.tip)
-    }
 }
 
 #[derive(Debug, Default)]
@@ -73,6 +66,8 @@ pub struct State {
     pub file_revision: Option<(std::path::PathBuf, Option<Oid>)>,
     /// Previous History revision when a file was picked from Find File.
     file_history_origin: Option<Option<String>>,
+    /// The branch work that origin was, if it was one.
+    file_history_work: Option<Work>,
     /// History for `revision`, loaded by the app.
     data: Option<Arc<History>>,
     /// The commit checked out, as of the last update (menus).
@@ -121,8 +116,6 @@ pub enum Message {
     CopyId,
     BackToHead,
     RestoreFileHistory,
-    /// `all files`: the files the shown work changed, combined.
-    WorkFiles,
     ToggleDetails,
     Act(CommitAction),
     /// Shift-click: everything between the anchor and this commit.
@@ -194,8 +187,6 @@ pub enum Output {
     CopyId(Oid),
     BackToHead,
     RestoreFileHistory,
-    /// Show the files `Work` changed, all its commits combined.
-    WorkFiles(Work),
     Act(CommitAction, Oid),
     /// Several commits selected: show their combined changes. Newest first.
     ShowRange(Vec<Commit>),
@@ -220,6 +211,7 @@ impl State {
     pub fn set_revision(&mut self, revision: Option<String>) {
         self.reveal_pending = None;
         self.file_history_origin = None;
+        self.file_history_work = None;
         self.loading = revision.is_some();
         self.revision = revision;
         self.work = None;
@@ -230,20 +222,21 @@ impl State {
         self.loading_more = false;
     }
 
-    /// Starts showing only `work`'s commits, none selected: the app shows
-    /// their files combined. Returns the revision to load.
-    pub fn set_work(&mut self, work: Work) -> String {
-        let revision = work.revision();
-        self.set_revision(Some(revision.clone()));
-        self.selected = None;
-        self.marked.clear();
-        self.cursor = None;
+    /// Starts showing only `work`'s commits, walking `revision` (see
+    /// `gf_git::BranchWork::revision`).
+    pub fn set_work(&mut self, work: Work, revision: String) {
+        self.set_revision(Some(revision));
         self.work = Some(work);
-        revision
+    }
+
+    /// The work shown found again (a refresh): the list and its selection
+    /// stay; `revision` replaces the one walked when the lines moved.
+    pub fn update_work(&mut self, work: Work, revision: String) {
+        self.revision = Some(revision);
+        self.work = Some(work);
     }
 
     /// The branch work shown, if the history is one.
-    #[cfg(test)]
     pub fn work(&self) -> Option<&Work> {
         self.work.as_ref()
     }
@@ -266,14 +259,18 @@ impl State {
         start: Oid,
         origin: Option<String>,
     ) -> String {
+        let work = self.work.clone();
         let label = self.set_file_revision(path, Some(start));
         self.file_history_origin = Some(origin);
+        self.file_history_work = work;
         label
     }
 
     pub fn restore_file_history(&mut self) -> Option<Option<String>> {
         let origin = self.file_history_origin.take()?;
+        let work = self.file_history_work.take();
         self.set_revision(origin.clone());
+        self.work = work;
         Some(origin)
     }
 
@@ -627,6 +624,7 @@ impl State {
         self.work = None;
         self.file_revision = None;
         self.file_history_origin = None;
+        self.file_history_work = None;
     }
 
     fn history<'a>(&'a self, snap: &'a Snapshot) -> Option<&'a History> {
@@ -1225,16 +1223,6 @@ impl Feature for State {
             }
             Message::BackToHead => Update::output(Output::BackToHead),
             Message::RestoreFileHistory => Update::output(Output::RestoreFileHistory),
-            Message::WorkFiles => {
-                let Some(work) = self.work.clone() else {
-                    return Update::none();
-                };
-                // No commit picked: the files are the whole work's.
-                self.selected = None;
-                self.marked.clear();
-                self.cursor = None;
-                Update::output(Output::WorkFiles(work))
-            }
             Message::Act(action) => {
                 selected.map_or_else(Update::none, |o| Update::output(Output::Act(action, o)))
             }
@@ -1258,7 +1246,10 @@ impl Feature for State {
         let scope = if let (Some((path, _)), Some(origin)) =
             (&self.file_revision, &self.file_history_origin)
         {
-            let base = origin.as_deref().map_or("HEAD", revision_label);
+            let base = match &self.file_history_work {
+                Some(work) => work_label(work),
+                None => origin.as_deref().map_or("HEAD", revision_label).to_owned(),
+            };
             format!("{base} · {}", path.display())
         } else {
             match (&self.work, &self.revision) {
@@ -1280,20 +1271,6 @@ impl Feature for State {
                 Message::RestoreFileHistory,
             ));
         } else if self.revision.is_some() {
-            if self.work.is_some() {
-                // Pressed again with nothing picked, it would change nothing.
-                let picked = self.selected.is_some() || !self.marked.is_empty();
-                toolbar = toolbar.push(widgets::tip(
-                    t,
-                    widgets::toolbar_button(
-                        t,
-                        "all files",
-                        None,
-                        picked.then_some(Message::WorkFiles),
-                    ),
-                    "the files all its commits changed, combined".into(),
-                ));
-            }
             toolbar = toolbar.push(widgets::toolbar_button(
                 t,
                 "back to all",
@@ -1430,13 +1407,14 @@ impl Feature for State {
 
 /// How branch work reads in `showing:`.
 fn work_label(work: &Work) -> String {
-    let guess = if work.base_guessed { " (guessed)" } else { "" };
-    format!(
-        "{} since {}{guess} · {}",
-        work.branch,
-        work.base,
-        format::count(work.commits, "commit")
-    )
+    let branch = revision_label(&work.branch);
+    match &work.base {
+        Some(base) => {
+            let guess = if work.base_guessed { " (guessed)" } else { "" };
+            format!("{branch} work since {base}{guess}")
+        }
+        None => format!("{branch} work · no base to tell it from"),
+    }
 }
 
 /// How a revision reads in `showing:`: a ref by its full short name
@@ -1464,6 +1442,30 @@ mod tests {
         );
         assert_eq!(super::revision_label(&"a".repeat(40)), "aaaaaaa");
         assert_eq!(super::revision_label("HEAD~2"), "HEAD~2");
+    }
+
+    #[test]
+    fn a_branchs_work_comes_back_after_a_files_history() {
+        let mut s = super::State::default();
+        let work = super::Work {
+            branch: "refs/heads/feature".into(),
+            base: Some("main".into()),
+            base_guessed: true,
+        };
+        let revision = format!("{}..refs/heads/feature", "a".repeat(40));
+        s.set_work(work.clone(), revision.clone());
+        assert_eq!(
+            super::work_label(&work),
+            "feature work since main (guessed)"
+        );
+        let start: gf_core::model::Oid = "b".repeat(40).parse().expect("oid");
+        let _ = s.set_file_revision_from_search("f.txt".into(), start, Some(revision.clone()));
+        assert!(s.work().is_none(), "a file's history is not the work");
+        assert_eq!(s.restore_file_history(), Some(Some(revision)));
+        assert_eq!(s.work(), Some(&work), "back to the work, not the range");
+        // Any other revision leaves it.
+        s.set_revision(Some("refs/heads/main".into()));
+        assert!(s.work().is_none());
     }
 
     use super::*;

@@ -22,7 +22,7 @@ use crate::features::history::search;
 use crate::features::status_line::Offer;
 use crate::features::toolbar;
 use crate::git_actions;
-use crate::repo_tab::{History, Parts, RepoTab, Snapshot, StageUpdate, Touched};
+use crate::repo_tab::{History, Parts, RepoTab, Snapshot, StageUpdate, Touched, Walk};
 use crate::undo::Step;
 use crate::widgets::format::truncate;
 use gf_git::{Capture, HeadMode, Scope};
@@ -285,6 +285,12 @@ pub fn load_history(tab: &mut RepoTab, revision: String) -> Task<Message> {
     tab.history_request = tab.history_request.wrapping_add(1);
     let request = tab.history_request;
     let file_revision = tab.history.file_revision.clone();
+    let walk = Walk {
+        revisions: vec![revision.clone()],
+        all_refs: false,
+        // A branch's work: only the commits on its own line.
+        own_line: tab.history.work().is_some(),
+    };
     // The next page of the revision shown reads only the commits past it.
     let shown = tab.history.revision_history(&revision).cloned();
     let badges = tab
@@ -294,17 +300,14 @@ pub fn load_history(tab: &mut RepoTab, revision: String) -> Task<Message> {
         .unwrap_or_default();
     Task::perform(
         {
-            let revision = revision.clone();
             async move {
                 let history = if let Some((path, start)) = file_revision {
                     let start = start.map(|oid| oid.to_string());
                     History::load_path(&repo, path, start, limit, &badges).await
                 } else if let Some(shown) = shown {
-                    shown
-                        .load_more(&repo, vec![revision], false, limit, &badges)
-                        .await
+                    shown.load_more_walk(&repo, walk, limit, &badges).await
                 } else {
-                    History::load(&repo, vec![revision], false, limit, &badges).await
+                    History::load_walk(&repo, walk, limit, &badges).await
                 };
                 history.map(Arc::new).map_err(|e| e.to_string())
             }
@@ -538,7 +541,18 @@ impl App {
                 if let Some(rev) = tab.history.revision().map(str::to_owned)
                     && refs
                 {
-                    tasks.push(load_history(tab, rev));
+                    // A branch's work may now meet its base elsewhere.
+                    let work = tab.history.work().map(|w| w.branch.clone());
+                    tasks.push(match work {
+                        Some(full) if tab.history.file_revision.is_none() => {
+                            super::work_history::find_work(
+                                tab,
+                                full,
+                                super::work_history::Asked::Again,
+                            )
+                        }
+                        _ => load_history(tab, rev),
+                    });
                 }
                 // Work tree diffs may have changed on disk: read the shown
                 // one again if it moved between groups or its file changed
