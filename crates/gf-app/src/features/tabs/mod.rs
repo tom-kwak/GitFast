@@ -67,28 +67,29 @@ fn title(tab: &RepoTab, compact: bool) -> String {
             text.to_owned()
         }
     };
-    if !tab.repo.is_linked_worktree() {
-        return shorten(&tab.name());
-    }
-
-    // Both backends put the main worktree (or bare repository) first.
-    let common = tab.repo.common_dir();
-    let project = tab
-        .snapshot
-        .as_ref()
-        .and_then(|snap| snap.worktrees.first())
-        .map(|worktree| worktree.path.as_path())
-        .unwrap_or_else(|| {
-            if common.ends_with(".git") {
-                common.parent().unwrap_or(common)
-            } else {
-                common
-            }
-        });
-    let name = project
-        .file_name()
-        .map(|name| shorten(&name.to_string_lossy()))
-        .unwrap_or_else(|| shorten(&tab.name()));
+    let name = if tab.repo.is_linked_worktree() {
+        // A linked worktree is named after its project: both backends put
+        // the main worktree (or bare repository) first.
+        let common = tab.repo.common_dir();
+        let project = tab
+            .snapshot
+            .as_ref()
+            .and_then(|snap| snap.worktrees.first())
+            .map(|worktree| worktree.path.as_path())
+            .unwrap_or_else(|| {
+                if common.ends_with(".git") {
+                    common.parent().unwrap_or(common)
+                } else {
+                    common
+                }
+            });
+        project
+            .file_name()
+            .map(|name| shorten(&name.to_string_lossy()))
+            .unwrap_or_else(|| shorten(&tab.name()))
+    } else {
+        shorten(&tab.name())
+    };
     match tab.head_label() {
         Some(head) => format!("{name} ⎇ {}", shorten(&head)),
         None => name,
