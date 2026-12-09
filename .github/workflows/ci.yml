@@ -26,6 +26,10 @@ on:
 env:
   CARGO_TERM_COLOR: always
   RUSTFLAGS: -D warnings
+  # Line tables are enough for panic backtraces and the hang dump's stacks;
+  # full debug info made the test build slower to compile and link. Local
+  # builds keep full debug info for the debugger.
+  CARGO_PROFILE_DEV_DEBUG: line-tables-only
 
 jobs:
   check:

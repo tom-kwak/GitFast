@@ -266,7 +266,7 @@ mod tests { /* update/nav 단위 테스트 */ }
 - git·도구 실행 환경은 `gf_core::tool_path`에 있습니다. git을 동기로 부를 때는 `tool_path::git_command()`(설정의 git 경로 + 확장 PATH + Windows 콘솔 창 숨김)를 씁니다. 새 서브프로세스를 만들면 `hide_console`을 거칩니다.
   - 예외: tokio `Command`를 쓰는 gf-git runner는 `hide_console`(std 전용)을 쓸 수 없어 `#[cfg(windows)]`로 `CREATE_NO_WINDOW`를 직접 넣고, gf-test-support는 테스트 헬퍼라 `cfg`를 직접 씁니다.
 - 저장소 안 경로를 화면에 쓸 때는 `widgets::format::repo_path`(항상 `/`)를 씁니다. `Path::join` 결과의 `display()`는 Windows에서 `\`가 섞입니다.
-- 테스트도 두 OS에서 돌아야 합니다: `/tmp` 같은 고정 경로 대신 `tempfile`을 쓰고, 플랫폼 전용 테스트에는 `#[cfg(...)]`와 이유 주석을 붙입니다. CI는 macOS와 Windows에서 돕니다. `develop` 푸시와 PR에서 돌고, `main` 푸시에서는 돌지 않습니다(main에는 develop merge만 들어갑니다). CI는 테스트를 `cargo nextest run --profile ci`로 돌립니다([.config/nextest.toml](../.config/nextest.toml)). 테스트마다 프로세스가 따로라서, 3분이 지나도 끝나지 않는 테스트는 죽이고 두 번까지 다시 돌립니다. 다시 돌려서 통과한 테스트는 FLAKY로 표시됩니다. Windows에서는 2분이 넘은 테스트의 자식 프로세스와 스레드 스택을 `scripts/ci-hang-dump.ps1`이 기록하고, 테스트가 끝나면 "Hung tests" 단계가 그 기록을 출력합니다. job은 45분이 지나면 멈춥니다. 로컬에서는 지금처럼 `cargo test --workspace`를 씁니다. UI 스윕은 macOS에서만 돕니다. 이미 같은 코드(`*.md`·`docs/` 제외)로 통과한 검사는 `scripts/ci-verified.sh`가 판정해서 다시 돌리지 않습니다(release.yml의 CI·스윕). 같은 코드로 CI가 아직 돌고 있으면 release.yml은 다시 돌리지 않고 그 실행이 끝나기를 기다립니다. UI 스윕과 패키징은 릴리스 태그를 만들 때만 돕니다.
+- 테스트도 두 OS에서 돌아야 합니다: `/tmp` 같은 고정 경로 대신 `tempfile`을 쓰고, 플랫폼 전용 테스트에는 `#[cfg(...)]`와 이유 주석을 붙입니다. CI는 macOS와 Windows에서 돕니다. `develop` 푸시와 PR에서 돌고, `main` 푸시에서는 돌지 않습니다(main에는 develop merge만 들어갑니다). CI는 테스트를 `cargo nextest run --profile ci`로 돌립니다([.config/nextest.toml](../.config/nextest.toml)). 테스트마다 프로세스가 따로라서, 3분이 지나도 끝나지 않는 테스트는 죽이고 두 번까지 다시 돌립니다. 다시 돌려서 통과한 테스트는 FLAKY로 표시됩니다. Windows에서는 2분이 넘은 테스트의 자식 프로세스와 스레드 스택을 `scripts/ci-hang-dump.ps1`이 기록하고, 테스트가 끝나면 "Hung tests" 단계가 그 기록을 출력합니다. job은 45분이 지나면 멈춥니다. CI는 빌드 시간을 줄이려고 debug info를 줄 번호만 남깁니다(`CARGO_PROFILE_DEV_DEBUG=line-tables-only`). 로컬 빌드는 그대로입니다. 로컬에서는 지금처럼 `cargo test --workspace`를 씁니다. UI 스윕은 macOS에서만 돕니다. 이미 같은 코드(`*.md`·`docs/` 제외)로 통과한 검사는 `scripts/ci-verified.sh`가 판정해서 다시 돌리지 않습니다(release.yml의 CI·스윕). 같은 코드로 CI가 아직 돌고 있으면 release.yml은 다시 돌리지 않고 그 실행이 끝나기를 기다립니다. UI 스윕과 패키징은 릴리스 태그를 만들 때만 돕니다.
 - Windows에서 알아둘 차이
   - 실행 비트는 항상 `false`로 기록되고, undo의 심볼릭 링크 복원은 `Unsupported`입니다.
   - `GIT_EDITOR`·`GIT_SEQUENCE_EDITOR`는 Git for Windows의 내장 sh로 실행됩니다. 에디터 명령을 바꾸면 백슬래시·한글·공백 경로에서 interactive rebase(reword/squash)를 확인합니다.
@@ -364,8 +364,9 @@ gf는 성능이 가장 중요합니다. 새 코드는 아래 규칙을 지킵니
   - 토큰이 필요하면 `crate::theme::preset("dark")`를 씁니다.
 - **App 전체(회귀 테스트)**: `ui_sweep::Ui`로 실제 `App`을 창 없이 띄워 사용자처럼 조작하고 git 결과를 확인합니다.
   - `Ui::open_with(|repo| …)`로 fixture 저장소를 준비하고, `ui.click("label")`·`ui.send(Message::…)`로 조작하고, `ui.shows(..)`·`ui.flash()`로 확인합니다.
+  - 클릭이 저장소를 바꿨는지(`Effects::repo_changed()`)는 `ui.watch_repo()`를 먼저 부른 테스트와 스윕에서만 확인합니다. 클릭마다 git을 8번 실행하는 비용이라 기본으로는 꺼져 있고, 부르지 않고 읽으면 테스트가 panic합니다.
   - 저장소를 바꾸는 동작은 `app/regression_tests.rs`, 키 라우팅은 `app/keyboard_tests.rs`(`Message::KeyInput`)에 둡니다. 기존 기능을 바꾸기 전에 지금 동작을 고정하는 테스트를 먼저 추가합니다.
-- **gf-git**: 파서는 실제 git 출력으로 단위 테스트하고, 시나리오는 `crates/gf-git/tests/`에서 `gf-test-support`의 `TestRepo`로 테스트합니다. gix 구현은 `tests/gix_contract.rs`에서 CLI와 결과가 같은지 비교합니다.
+- **gf-git**: 파서는 실제 git 출력으로 단위 테스트하고, 시나리오는 `crates/gf-git/tests/`에서 `gf-test-support`의 `TestRepo`로 테스트합니다. gix 구현은 `tests/gix_contract.rs`에서 CLI와 결과가 같은지 비교합니다. 커밋이 수백 개 필요하면 `commit_all`을 반복하지 말고 `TestRepo::commit_many`로 `git fast-import` 한 번에 만듭니다(Windows는 git 프로세스를 띄우는 비용이 큽니다).
 - **서버 연동(로그인·clone·push·fetch)**: 평소에는 `credential.helper = store --file=<임시 파일>`과 `url.<로컬 경로>.insteadOf`로 네트워크 없이 테스트합니다(`ui_sweep.rs`의 `with_store_helper`, `example_server`). 개발자의 키체인은 건드리지 않습니다.
   - 실제 GitLab으로 확인하려면 `app/ui_sweep/gitlab_e2e.rs`를 씁니다(`--ignored`). 비공개 프로젝트 `<user>/gf-demo`와 큰 `<user>/gf-big`(~150MB)이 필요합니다.
   - 실행: `GF_GITLAB_URL=http://localhost:8929 GF_GITLAB_USER=root GF_GITLAB_TOKEN=<PAT> cargo test -p gf-app gitlab_e2e -- --ignored --test-threads=1`

@@ -720,7 +720,9 @@ pub(super) struct Effects {
     pub screen_changed: bool,
     /// The click selected the same file in the changes list and its view was open.
     change_reselected: bool,
-    pub repo_changed: bool,
+    /// Whether git sees the repository differently afterwards; `None`
+    /// unless [`Ui::watch_repo`] asked to check.
+    repo: Option<bool>,
     pub widget_ops: usize,
     pub clipboard: usize,
     pub window: usize,
@@ -729,10 +731,17 @@ pub(super) struct Effects {
 }
 
 impl Effects {
+    /// Whether the repository changed. Panics unless the test called
+    /// [`Ui::watch_repo`]: unchecked, "unchanged" would pass for any click.
+    pub fn repo_changed(&self) -> bool {
+        self.repo
+            .expect("call Ui::watch_repo() before reading repo_changed")
+    }
+
     fn silent(&self) -> bool {
         !self.messages.is_empty()
             && !self.screen_changed
-            && !self.repo_changed
+            && !self.repo_changed()
             && self.widget_ops == 0
             && self.clipboard == 0
             && self.window == 0
@@ -756,6 +765,10 @@ pub(super) struct Ui {
     /// screen it already reached once: those clicks are not checked, and
     /// measuring them was most of the sweep's time.
     measure: bool,
+    /// Whether a measured click also asks git whether the repository
+    /// changed ([`Effects::repo_changed`]). Off unless a test or a sweep
+    /// asks: it runs git eight times a click, most of the UI tests' time.
+    watch_repo: bool,
     /// The widget state the window was last laid out with, as the running
     /// app keeps it between frames: text is shaped once, not on every
     /// press (that was most of a sweep's time).
@@ -839,10 +852,17 @@ impl Ui {
             fixture,
             others: Vec::new(),
             measure: !REACHING.get(),
+            watch_repo: false,
             widgets: std::cell::RefCell::default(),
             probes: std::cell::RefCell::default(),
             _home: home,
         }
+    }
+
+    /// From now on, every click and message also records whether git sees
+    /// the repository differently afterwards ([`Effects::repo_changed`]).
+    pub fn watch_repo(&mut self) {
+        self.watch_repo = true;
     }
 
     /// Runs a message and every task it starts.
@@ -873,7 +893,9 @@ impl Ui {
         }
         let frame_before = look.then(|| profile::time("measure › render", || self.frame()));
         let state_before = profile::time("measure › state", || self.state());
-        let repo_before = profile::time("measure › repo", || self.repo_state());
+        let repo_before = self
+            .watch_repo
+            .then(|| profile::time("measure › repo", || self.repo_state()));
         let mut tasks = VecDeque::new();
         for m in messages {
             fx.messages.push(short(&m));
@@ -883,7 +905,8 @@ impl Ui {
         fx.state_changed = profile::time("measure › state", || self.state()) != state_before;
         fx.screen_changed = frame_before
             .is_some_and(|before| profile::time("measure › render", || self.frame()) != before);
-        fx.repo_changed = profile::time("measure › repo", || self.repo_state()) != repo_before;
+        fx.repo = repo_before
+            .map(|before| profile::time("measure › repo", || self.repo_state()) != before);
         fx
     }
 
@@ -1372,7 +1395,7 @@ where
             ];
             'follow: {
                 if screen.path.len() >= depth()
-                    || !(fx.state_changed || fx.repo_changed)
+                    || !(fx.state_changed || fx.repo_changed())
                     || elsewhere.iter().any(|e| fx.messages[0].starts_with(e))
                 {
                     break 'follow;
@@ -1439,6 +1462,7 @@ where
     let mut ui = ui?;
     // The click the sweep makes next is checked.
     ui.measure = true;
+    ui.watch_repo = true;
     Some(ui)
 }
 
@@ -1511,9 +1535,10 @@ async fn sweep_history() {
 #[tokio::test]
 async fn squash_into_previous_explains_why_the_root_commit_cannot_be_used() {
     let mut ui = Ui::open().await;
+    ui.watch_repo();
     let _ = ui.right_click("first").await;
     let fx = ui.click("squash into previous").await;
-    assert!(!fx.repo_changed);
+    assert!(!fx.repo_changed());
     assert!(ui.shows("Cannot squash"));
     assert!(ui.shows("first commit has no previous commit"));
     assert!(ui.shows("select it together with the commits after it"));
@@ -1530,9 +1555,10 @@ async fn squash_on_another_branch_explains_which_branch_to_use() {
         repo.git(&["switch", "main"]);
     })
     .await;
+    ui.watch_repo();
     let _ = ui.right_click("feature only commit").await;
     let fx = ui.click("squash into previous").await;
-    assert!(!fx.repo_changed);
+    assert!(!fx.repo_changed());
     assert!(ui.shows("Cannot squash"));
     assert!(ui.shows("not on the current branch"));
     assert!(ui.shows("check out the branch"));
@@ -1541,6 +1567,7 @@ async fn squash_on_another_branch_explains_which_branch_to_use() {
 #[tokio::test]
 async fn squash_in_editor_explains_how_to_include_the_root_commit() {
     let mut ui = Ui::open().await;
+    ui.watch_repo();
     let root = ui
         .fixture
         .repo
@@ -1554,7 +1581,7 @@ async fn squash_in_editor_explains_how_to_include_the_root_commit() {
         .await;
     let _ = ui.right_click("second").await;
     let fx = ui.click("squash in rebase editor").await;
-    assert!(!fx.repo_changed);
+    assert!(!fx.repo_changed());
     assert!(ui.shows("Cannot squash"));
     assert!(ui.shows("needs a commit before the selected range"));
     assert!(ui.shows("use “squash into one” in the selection menu"));
@@ -1916,12 +1943,13 @@ async fn working_tree_leaves_space_between_a_file_status_and_its_checkbox() {
 #[tokio::test]
 async fn staging_checkboxes_commit_only_the_checked_changes() {
     let mut ui = working_tree(Ui::open().await).await;
+    ui.watch_repo();
     for (name, checked) in [("b.txt", true), ("a.txt", false)] {
         ui.settle();
         let effects = ui
             .click_at(&stage_checkbox(&ui, name, checked), mouse::Button::Left)
             .await;
-        assert!(effects.repo_changed, "{name}");
+        assert!(effects.repo_changed(), "{name}");
     }
     let staged = ui.fixture.repo.git(&["show", ":a.txt"]);
     ui.fixture.repo.write("a.txt", "a new unstaged edit\n");
@@ -2837,9 +2865,10 @@ fn code_close_target(ui: &Ui) -> Target {
 #[tokio::test]
 async fn local_view_keeps_keyboard_copy_and_working_tree_menu_opens_plain_file() {
     let mut ui = a_txt_shown().await;
+    ui.watch_repo();
     assert!(!ui.shows("[ View file ]"));
     let opened = ui.click("[ View ]").await;
-    assert!(!opened.repo_changed);
+    assert!(!opened.repo_changed());
     assert!(ui.app.code_dialog.is_some());
     assert!(ui.shows("FILE CHANGES"));
     let mut first_line = ui
@@ -2872,7 +2901,7 @@ async fn local_view_keeps_keyboard_copy_and_working_tree_menu_opens_plain_file()
         }))
         .await;
     assert_eq!(copied.clipboard, 1);
-    assert!(!copied.repo_changed);
+    assert!(!copied.repo_changed());
     let _ = ui
         .send(Message::KeyInput(focus::KeyInput {
             shortcut: Some(Shortcut::Escape),
@@ -2886,7 +2915,7 @@ async fn local_view_keeps_keyboard_copy_and_working_tree_menu_opens_plain_file()
     let _ = ui.right_click("a.txt").await;
     assert!(ui.app.menu.is_some());
     let opened = ui.click("view file").await;
-    assert!(!opened.repo_changed);
+    assert!(!opened.repo_changed());
     assert!(ui.shows("FILE CONTENTS"));
     assert!(!ui.shows("[ Side by side ]"));
     assert!(!ui.shows("FILE CHANGES"));
@@ -2901,10 +2930,11 @@ async fn local_view_keeps_keyboard_copy_and_working_tree_menu_opens_plain_file()
 #[tokio::test]
 async fn history_files_menu_previews_the_clicked_files_commit_version() {
     let mut ui = Ui::open().await;
+    ui.watch_repo();
     let revision = ui.fixture.repo.git(&["rev-parse", "HEAD~2"]);
     let _ = ui.click("first").await;
     let clicked = ui.right_click("lib.rs").await;
-    assert!(!clicked.repo_changed);
+    assert!(!clicked.repo_changed());
     assert!(ui.shows("file history"));
     assert!(ui.shows("blame"));
     assert!(ui.shows(&format!("reveal in {}", crate::platform::FILE_MANAGER)));
@@ -2914,7 +2944,7 @@ async fn history_files_menu_previews_the_clicked_files_commit_version() {
 
     let _ = ui.right_click("lib.rs").await;
     let opened = ui.click("view file").await;
-    assert!(!opened.repo_changed);
+    assert!(!opened.repo_changed());
     assert!(ui.app.code_dialog.is_some());
     assert!(ui.shows("FILE CONTENTS"));
     assert!(ui.shows("src/lib.rs"));
@@ -2935,9 +2965,10 @@ async fn history_files_menu_previews_the_clicked_files_commit_version() {
 #[tokio::test]
 async fn commit_view_compares_the_selected_commit_with_its_parent() {
     let mut ui = Ui::open().await;
+    ui.watch_repo();
     let _ = ui.click("second").await;
     let opened = ui.click("[ View ]").await;
-    assert!(!opened.repo_changed);
+    assert!(!opened.repo_changed());
     assert!(ui.shows("FILE CHANGES"));
     let targets = ui.targets();
     let added = targets
@@ -3108,6 +3139,7 @@ async fn view_file_loads_the_version_for_each_changes_group() {
         .await,
     )
     .await;
+    ui.watch_repo();
     for (path, group, line) in [
         ("a.txt", changes::Group::Staged, "staged version"),
         ("1:staged.txt", changes::Group::Staged, "literal index path"),
@@ -3138,7 +3170,7 @@ async fn view_file_loads_the_version_for_each_changes_group() {
                 .iter()
                 .any(|m| m == "LocalDiff(ViewChanges)")
         );
-        assert!(!opened.repo_changed);
+        assert!(!opened.repo_changed());
         assert!(ui.shows("  1"), "{path} should have a code gutter");
         let viewer = ui.app.code_dialog.as_mut().expect("file dialog");
         let _ = viewer.update(code_view::Message::SelectAll);
@@ -3152,7 +3184,7 @@ async fn view_file_loads_the_version_for_each_changes_group() {
             split.screen_changed,
             "comparison should open for {path} in {group:?}"
         );
-        assert!(!split.repo_changed);
+        assert!(!split.repo_changed());
         let _ = ui
             .send(Message::CodeDialog(code_view::Message::Close))
             .await;
@@ -3162,8 +3194,9 @@ async fn view_file_loads_the_version_for_each_changes_group() {
 #[tokio::test]
 async fn inline_file_changes_copy_both_versions_and_their_markers() {
     let mut ui = a_txt_shown().await;
+    ui.watch_repo();
     let opened = ui.click("[ View ]").await;
-    assert!(!opened.repo_changed);
+    assert!(!opened.repo_changed());
     let labels = ui.targets();
     let marker = labels
         .iter()
@@ -3199,6 +3232,7 @@ async fn inline_file_changes_copy_both_versions_and_their_markers() {
 #[tokio::test]
 async fn file_find_searches_removed_text_and_both_comparison_panes() {
     let mut ui = a_txt_shown().await;
+    ui.watch_repo();
     let _ = ui.click("[ View ]").await;
     let hint = ui.click("Find in file ⌘F").await;
     assert!(hint.messages.is_empty(), "the shortcut hint is plain text");
@@ -3263,7 +3297,7 @@ async fn file_find_searches_removed_text_and_both_comparison_panes() {
     assert!(ui.shows("1 of 1"));
 
     let split = ui.click("[ Side by side ]").await;
-    assert!(!split.repo_changed);
+    assert!(!split.repo_changed());
     assert!(ui.shows("1 of 2"));
     let _ = ui.send(previous()).await;
     assert!(ui.shows("2 of 2"));
@@ -3356,6 +3390,7 @@ async fn side_by_side_aligns_replacements_and_copies_the_selected_side() {
         .await,
     )
     .await;
+    ui.watch_repo();
     let _ = ui
         .send(Message::Changes(changes::Message::Select(
             "a.txt".into(),
@@ -3389,7 +3424,7 @@ async fn side_by_side_aligns_replacements_and_copies_the_selected_side() {
         (after, "one\ntwo\nreplacement\ninserted\nfour\n"),
     ] {
         let clicked = ui.click_at(&target, mouse::Button::Left).await;
-        assert!(!clicked.repo_changed);
+        assert!(!clicked.repo_changed());
         let viewer = ui.app.code_dialog.as_mut().expect("file dialog");
         let _ = viewer.update(code_view::Message::SelectAll);
         assert!(matches!(viewer.update(code_view::Message::Copy).output,
@@ -3561,6 +3596,7 @@ async fn remote_checkout_selects_the_current_tracking_branch_without_switching()
         repo.git(&["branch", "-m", "work/main"]);
     })
     .await;
+    ui.watch_repo();
     let _ = ui
         .send(Message::Sidebar(sidebar::Message::Toggle(
             sidebar::Section::Branches,
@@ -3583,7 +3619,7 @@ async fn remote_checkout_selects_the_current_tracking_branch_without_switching()
         )))
         .await;
 
-    assert!(!fx.repo_changed);
+    assert!(!fx.repo_changed());
     assert!(ui.app.dialog.is_none());
     assert_eq!(
         ui.app.active_tab().expect("tab").history.revision(),
@@ -3610,6 +3646,7 @@ async fn remote_checkout_offers_the_tab_of_a_linked_worktree_holding_the_branch(
         ]);
     })
     .await;
+    ui.watch_repo();
     let _ = ui
         .send(Message::Sidebar(sidebar::Message::Select(
             sidebar::Selection::Ref("refs/remotes/origin/feature".into()),
@@ -3621,7 +3658,7 @@ async fn remote_checkout_offers_the_tab_of_a_linked_worktree_holding_the_branch(
         )))
         .await;
 
-    assert!(!fx.repo_changed);
+    assert!(!fx.repo_changed());
     let dialog = ui.app.dialog.as_ref().expect("asks about the worktree tab");
     assert_eq!(dialog.title, "Branch in another worktree");
     assert!(
@@ -3793,6 +3830,7 @@ fn selected_checkout() -> Message {
 #[tokio::test]
 async fn refs_allows_browsing_but_blocks_checkout_until_the_new_snapshot() {
     let mut ui = checkout_fixture().await;
+    ui.watch_repo();
     let _ = ui.click("feature").await;
     let switch = ui.app.update(selected_checkout());
     assert!(ui.app.checkout_pending());
@@ -3815,13 +3853,13 @@ async fn refs_allows_browsing_but_blocks_checkout_until_the_new_snapshot() {
             chord: None,
         }))
         .await;
-    assert!(!enter.repo_changed, "Enter cannot launch a second switch");
+    assert!(!enter.repo_changed(), "Enter cannot launch a second switch");
     let select = Message::Sidebar(sidebar::Message::Select(sidebar::Selection::Ref(
         "refs/heads/other".into(),
     )));
     let double = ui.run(vec![select.clone(), select], false).await;
     assert!(
-        !double.repo_changed,
+        !double.repo_changed(),
         "a double-click cannot launch a second switch"
     );
     let _ = ui.right_click("other").await;
@@ -3831,7 +3869,7 @@ async fn refs_allows_browsing_but_blocks_checkout_until_the_new_snapshot() {
         "checkout is unavailable in the menu"
     );
     let _ = ui.send(Message::Key(Shortcut::Escape)).await;
-    assert!(!ui.send(selected_checkout()).await.repo_changed);
+    assert!(!ui.send(selected_checkout()).await.repo_changed());
 
     let mut actions = runtime::task::into_stream(switch).expect("switch task");
     let done = loop {
@@ -3860,7 +3898,7 @@ async fn refs_allows_browsing_but_blocks_checkout_until_the_new_snapshot() {
         ui.app.checkout_pending(),
         "the old read must not release the guard"
     );
-    assert!(!ui.send(selected_checkout()).await.repo_changed);
+    assert!(!ui.send(selected_checkout()).await.repo_changed());
     let mut actions = runtime::task::into_stream(refresh).expect("post-checkout refresh");
     let loaded = loop {
         match actions.next().await.expect("snapshot completion") {
@@ -3956,6 +3994,7 @@ async fn refs_can_delete_a_range_after_review_and_keep_checked_out_branches() {
         repo.git(&["worktree", "add", worktree.to_str().expect("path"), "held"]);
     })
     .await;
+    ui.watch_repo();
     let _ = ui.click("aaa").await;
     let _ = ui
         .send(Message::Modifiers(keyboard::Modifiers::SHIFT))
@@ -3979,7 +4018,7 @@ async fn refs_can_delete_a_range_after_review_and_keep_checked_out_branches() {
     }
     let enter = ui.send(Message::Key(Shortcut::Enter)).await;
     assert!(
-        !enter.repo_changed,
+        !enter.repo_changed(),
         "destructive confirmation needs a click"
     );
     assert!(ui.shows("[ Delete 3 ]"));
