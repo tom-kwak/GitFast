@@ -9974,7 +9974,9 @@ async fn settings_connect_copilot_with_a_hook_file_of_gfs_own() {
         )))
         .await;
     assert_eq!(copilot(&ui), Some(Probe::Known(HookState::NoFile)));
-    assert!(ui.shows("hooks/gf.json"));
+    // The path as the system writes it (`hooks\gf.json` on Windows).
+    let shown = format!("hooks{}gf.json", std::path::MAIN_SEPARATOR);
+    assert!(ui.shows(&shown), "{shown}");
 
     let _ = ui
         .send(Message::Settings(settings_view::Message::AgentHook(
