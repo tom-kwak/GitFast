@@ -598,27 +598,91 @@ impl CliBackend {
         })
     }
 
-    /// Where the line `own` (ids, newest first) meets `base`'s first-parent
-    /// line: how many of its commits come before, and the commit it meets.
-    async fn meets_line(
-        &self,
-        dir: &Path,
-        own: &[&[u8]],
-        base: &str,
-    ) -> Result<Option<(usize, Oid)>> {
-        let base_line = self.first_parent_line(dir, base).await?;
-        let on_base: std::collections::HashSet<&[u8]> = base_line
+    /// Where `tip`'s first-parent line meets `base`'s: how many of its
+    /// commits come before, and the commit it meets. `None` when the lines
+    /// never meet.
+    ///
+    /// Reads only what it needs, not both lines whole: the commits only
+    /// `tip` has (its own work), then `base`'s line down to the next commit
+    /// of `tip`'s, which is where they meet in the usual case. Only when
+    /// that commit is reached from `base` through a merge and not on its
+    /// line (the branch was merged in and went on) are the lines compared
+    /// whole from there.
+    async fn meets_line(&self, dir: &Path, tip: &str, base: &str) -> Result<Option<(usize, Oid)>> {
+        let not_base = format!("^{base}");
+        let own_args = [
+            "rev-list",
+            "--first-parent",
+            "--end-of-options",
+            tip,
+            not_base.as_str(),
+        ];
+        let own = self.read_in(dir, &own_args).await.ok_or_else(|| {
+            GfError::parse(
+                "branch line",
+                format!("cannot read the commits {tip} has and {base} has not"),
+            )
+        })?;
+        let ahead = own.split(|b| *b == b'\n').filter(|l| !l.is_empty()).count();
+        // The next commit on `tip`'s line: the first that `base` has.
+        let skip = format!("--skip={ahead}");
+        let next_args = [
+            "rev-list",
+            "--first-parent",
+            "--max-count=1",
+            skip.as_str(),
+            "--end-of-options",
+            tip,
+        ];
+        let Some(next) = self.line_in(dir, &next_args).await else {
+            // Its line ended first: no history shared.
+            return Ok(None);
+        };
+        let next_id: Oid = next
+            .parse()
+            .map_err(|_| GfError::parse("branch line", "not a commit id"))?;
+        let base_args = ["rev-list", "--first-parent", "--end-of-options", base];
+        let cmd = self.command(base_args).current_dir(dir).read_only();
+        let opts = RunOptions {
+            max_stdout: Some(DIFF_LIMIT),
+            stop_at: Some(next.clone().into_bytes()),
+            ..RunOptions::default()
+        };
+        let base_line = self
+            .runner()
+            .run_with(&cmd, opts)
+            .await
+            .map_err(|e| {
+                GfError::parse(
+                    "branch line",
+                    format!("cannot read the first-parent line of {base}: {e}"),
+                )
+            })?
+            .stdout;
+        let on_base = |line: &[u8]| base_line.split(|b| *b == b'\n').any(|l| l == line);
+        if on_base(next.as_bytes()) {
+            return Ok(Some((ahead, next_id)));
+        }
+        // Reached through a merge only: `base_line` is its whole line; go
+        // down `tip`'s from there to the first commit on it.
+        let on_base: HashSet<&[u8]> = base_line
             .split(|b| *b == b'\n')
             .filter(|l| !l.is_empty())
             .collect();
-        let Some(at) = own.iter().position(|l| on_base.contains(l)) else {
+        let rest = self.first_parent_line(dir, &next).await?;
+        let Some((at, line)) = rest
+            .split(|b| *b == b'\n')
+            .filter(|l| !l.is_empty())
+            .enumerate()
+            .find(|(_, l)| on_base.contains(l))
+        else {
             return Ok(None);
         };
-        let id = std::str::from_utf8(own[at])
+        let id = std::str::from_utf8(line)
             .ok()
             .and_then(|l| l.parse().ok())
             .ok_or_else(|| GfError::parse("branch line", "not a commit id"))?;
-        Ok(Some((at, id)))
+        Ok(Some((ahead + at, id)))
     }
 
     /// The revision to measure a branch against for the base `name`: the
@@ -1041,11 +1105,6 @@ impl WorktreeOps for CliBackend {
         let Some(base) = base else {
             return Ok(Some(none));
         };
-        let own_line = self.first_parent_line(&cwd, full).await?;
-        let own: Vec<&[u8]> = own_line
-            .split(|b| *b == b'\n')
-            .filter(|l| !l.is_empty())
-            .collect();
         // A recorded or named base is the one; a guess is the base whose
         // line the branch's meets soonest. Counting commits ahead / behind
         // cannot tell a merged branch's bases apart (none ahead of either),
@@ -1062,13 +1121,29 @@ impl WorktreeOps for CliBackend {
                 }
             }
         }
+        // Measured side by side; the results are taken in the candidates'
+        // order.
+        let mut measures = tokio::task::JoinSet::new();
+        for (i, name) in candidates.into_iter().enumerate() {
+            let (me, cwd, full) = (self.clone(), cwd.clone(), full.to_owned());
+            let remote = remote.map(str::to_owned);
+            measures.spawn(async move {
+                // Gone (a deleted base still recorded): not one to measure by.
+                let Some(rev) = me.base_rev(&cwd, &name, remote.as_deref()).await else {
+                    return (i, name, Ok(None));
+                };
+                let meets = me.meets_line(&cwd, &full, &rev).await;
+                (i, name, meets)
+            });
+        }
+        let mut measured = Vec::new();
+        while let Some(done) = measures.join_next().await {
+            measured.push(done.map_err(|e| GfError::Other(e.to_string()))?);
+        }
+        measured.sort_by_key(|(i, ..)| *i);
         let mut best: Option<(usize, String, Oid)> = None;
-        for name in candidates {
-            // Gone (a deleted base still recorded): not one to measure by.
-            let Some(rev) = self.base_rev(&cwd, &name, remote).await else {
-                continue;
-            };
-            let Some((at, meets)) = self.meets_line(&cwd, &own, &rev).await? else {
+        for (_, name, meets) in measured {
+            let Some((at, meets)) = meets? else {
                 continue;
             };
             // Sooner wins; ties keep the earlier (base_of's pick, then the
