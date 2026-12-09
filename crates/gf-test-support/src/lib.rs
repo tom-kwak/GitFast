@@ -17,6 +17,7 @@
 #![allow(clippy::unwrap_used)]
 
 use std::ffi::OsString;
+use std::io::Write;
 use std::path::{Path, PathBuf};
 use std::process::{Command, Output};
 use std::sync::atomic::{AtomicU32, Ordering};
@@ -104,6 +105,64 @@ impl TestRepo {
         self.clock.fetch_add(1, Ordering::SeqCst);
         self.git(&["commit", "-q", "--allow-empty", "-m", message]);
         self.head()
+    }
+
+    /// Appends `count` commits to the current branch, the i-th setting `file`
+    /// to `"{i}\n"`, with one `git fast-import` instead of hundreds of git
+    /// processes (slow on Windows). The work tree and index follow the new
+    /// tip. Returns the new commit ids, oldest first.
+    pub fn commit_many(&self, file: &str, count: usize) -> Vec<String> {
+        if count == 0 {
+            return Vec::new();
+        }
+        let branch = self.git(&["symbolic-ref", "HEAD"]);
+        let parent = self.git_output(&["rev-parse", "--verify", "-q", "HEAD"]);
+        let parent = parent
+            .status
+            .success()
+            .then(|| String::from_utf8_lossy(&parent.stdout).trim().to_owned());
+
+        let mut stream = String::new();
+        for i in 0..count {
+            let tick = self.clock.fetch_add(1, Ordering::SeqCst) + 1;
+            let when = BASE_EPOCH + tick * 60;
+            let message = format!("{file} {i}\n");
+            let contents = format!("{i}\n");
+            stream += &format!("commit {branch}\n");
+            stream += &format!("author Test Author <author@example.com> {when} +0000\n");
+            stream += &format!("committer Test Committer <committer@example.com> {when} +0000\n");
+            stream += &format!("data {}\n{message}", message.len());
+            if i == 0
+                && let Some(parent) = &parent
+            {
+                stream += &format!("from {parent}\n");
+            }
+            stream += &format!(
+                "M 100644 inline {file}\ndata {}\n{contents}\n",
+                contents.len()
+            );
+        }
+
+        let mut import = self
+            .command()
+            .args(["fast-import", "--quiet"])
+            .stdin(std::process::Stdio::piped())
+            .stdout(std::process::Stdio::piped())
+            .stderr(std::process::Stdio::piped())
+            .spawn()
+            .unwrap();
+        import
+            .stdin
+            .take()
+            .unwrap()
+            .write_all(stream.as_bytes())
+            .unwrap();
+        assert_success(&["fast-import"], &import.wait_with_output().unwrap());
+
+        self.git(&["reset", "-q", "--hard"]);
+        let count = count.to_string();
+        let ids = self.git(&["rev-list", "--reverse", "--max-count", &count, "HEAD"]);
+        ids.lines().map(str::to_owned).collect()
     }
 
     pub fn head(&self) -> String {
@@ -257,6 +316,29 @@ mod tests {
 
         let clone = repo.clone_repo();
         assert_eq!(clone.git(&["rev-parse", "origin/feature"]), repo.head());
+    }
+
+    #[test]
+    fn many_commits_come_from_one_import() {
+        let repo = TestRepo::new();
+        repo.write("a.txt", "a\n");
+        let first = repo.commit_all("first");
+        let ids = repo.commit_many("f.txt", 5);
+        assert_eq!(ids.len(), 5);
+        assert_eq!(ids.last(), Some(&repo.head()));
+        assert_eq!(repo.git(&["rev-parse", &format!("{}^", ids[0])]), first);
+        assert_eq!(repo.git(&["status", "--porcelain"]), "");
+        assert_eq!(
+            std::fs::read_to_string(repo.path().join("f.txt")).unwrap(),
+            "4\n"
+        );
+        // The next ordinary commit follows on with a later date.
+        let next = repo.commit_all("after");
+        assert_eq!(repo.git(&["rev-parse", &format!("{next}^")]), ids[4]);
+
+        let fresh = TestRepo::new();
+        assert_eq!(fresh.commit_many("f.txt", 3).len(), 3);
+        assert_eq!(fresh.git(&["rev-list", "--count", "HEAD"]), "3");
     }
 
     #[test]

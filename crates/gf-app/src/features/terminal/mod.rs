@@ -838,6 +838,19 @@ impl State {
         self.sessions.iter().any(Session::asking)
     }
 
+    /// Whether the agent in shell `id` waits for the user to allow a tool.
+    pub fn agent_asking(&self, id: u64) -> bool {
+        self.session(id).is_some_and(Session::asking)
+    }
+
+    /// Whether shell `id` watches its agent's log for a turned-down prompt.
+    #[cfg(test)]
+    pub(crate) fn watching_permission(&self, id: u64) -> bool {
+        self.session(id)
+            .and_then(|s| s.permission.as_ref())
+            .is_some_and(|p| p.stop.is_some())
+    }
+
     /// Whether the shell `id` is one of this tab's.
     pub fn owns(&self, id: u64) -> bool {
         self.sessions.iter().any(|s| s.id == id)
@@ -1556,6 +1569,7 @@ mod tests {
             }),
             cwd: None,
             kind,
+            sent: None,
         }
     }
 

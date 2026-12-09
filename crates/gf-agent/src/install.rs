@@ -397,20 +397,57 @@ pub fn remove(text: &str, format: Format) -> io::Result<String> {
                 let Some(item) = hooks.get_mut(&event) else {
                     continue;
                 };
-                // (gf's groups were taken out, the list is left empty)
+                // gf's hooks come out of every group, also one the user
+                // shares with theirs; groups left without hooks go.
                 let (removed, empty) = match item {
                     Item::Value(TValue::Array(groups)) => {
-                        let before = groups.len();
-                        groups.retain(|g| {
-                            !g.as_inline_table()
-                                .is_some_and(|t| toml_group_is_ours(t.get("hooks")))
-                        });
-                        (groups.len() != before, groups.is_empty())
+                        let mut removed = false;
+                        for group in groups.iter_mut() {
+                            if let Some(list) = group
+                                .as_inline_table_mut()
+                                .and_then(|t| t.get_mut("hooks"))
+                                .and_then(TValue::as_array_mut)
+                            {
+                                removed |= strip_toml_hooks(list);
+                            }
+                        }
+                        if removed {
+                            groups.retain(|g| {
+                                !g.as_inline_table()
+                                    .and_then(|t| t.get("hooks"))
+                                    .and_then(TValue::as_array)
+                                    .is_some_and(toml_edit::Array::is_empty)
+                            });
+                        }
+                        (removed, groups.is_empty())
                     }
                     Item::ArrayOfTables(groups) => {
-                        let before = groups.len();
-                        groups.retain(|t| !toml_item_group_is_ours(t.get("hooks")));
-                        (groups.len() != before, groups.is_empty())
+                        let mut removed = false;
+                        for group in groups.iter_mut() {
+                            match group.get_mut("hooks") {
+                                Some(Item::Value(TValue::Array(list))) => {
+                                    removed |= strip_toml_hooks(list);
+                                }
+                                Some(Item::ArrayOfTables(list)) => {
+                                    let before = list.len();
+                                    list.retain(|h| {
+                                        !h.get("command")
+                                            .and_then(Item::as_str)
+                                            .is_some_and(is_ours)
+                                    });
+                                    removed |= list.len() != before;
+                                }
+                                _ => {}
+                            }
+                        }
+                        if removed {
+                            groups.retain(|g| match g.get("hooks") {
+                                Some(Item::Value(TValue::Array(list))) => !list.is_empty(),
+                                Some(Item::ArrayOfTables(list)) => !list.is_empty(),
+                                _ => true,
+                            });
+                        }
+                        (removed, groups.is_empty())
                     }
                     _ => (false, false),
                 };
@@ -449,35 +486,17 @@ fn file_hook_command(hook: &Value) -> Option<&str> {
         .find(|c| is_ours(c))
 }
 
-/// Whether a TOML group's hooks are all gf's (inline form).
-fn toml_group_is_ours(hooks: Option<&toml_edit::Value>) -> bool {
-    hooks
-        .and_then(toml_edit::Value::as_array)
-        .is_some_and(|list| {
-            !list.is_empty()
-                && list.iter().all(|h| {
-                    h.as_inline_table()
-                        .and_then(|t| t.get("command"))
-                        .and_then(toml_edit::Value::as_str)
-                        .is_some_and(is_ours)
-                })
-        })
-}
-
-/// Whether a TOML group's hooks are all gf's (table form).
-fn toml_item_group_is_ours(hooks: Option<&toml_edit::Item>) -> bool {
-    match hooks {
-        Some(toml_edit::Item::Value(v)) => toml_group_is_ours(Some(v)),
-        Some(toml_edit::Item::ArrayOfTables(list)) => {
-            !list.is_empty()
-                && list.iter().all(|t| {
-                    t.get("command")
-                        .and_then(toml_edit::Item::as_str)
-                        .is_some_and(is_ours)
-                })
-        }
-        _ => false,
-    }
+/// Takes gf's hooks out of a TOML group's inline list. Returns whether
+/// any were there.
+fn strip_toml_hooks(list: &mut toml_edit::Array) -> bool {
+    let before = list.len();
+    list.retain(|h| {
+        !h.as_inline_table()
+            .and_then(|t| t.get("command"))
+            .and_then(toml_edit::Value::as_str)
+            .is_some_and(is_ours)
+    });
+    list.len() != before
 }
 
 fn for_each_toml_hook(groups: &toml_edit::Item, f: &mut impl FnMut(&str)) {
@@ -939,6 +958,36 @@ mode = "workspace-write"
             1,
             "only the user's event is left"
         );
+    }
+
+    #[test]
+    fn toml_removal_takes_gfs_hook_out_of_a_group_it_shares_with_the_users() {
+        let gf = command(&bridge(), &CODEX).replace('"', "\\\"");
+        for user in [
+            format!(
+                "[[hooks.Stop]]\n[[hooks.Stop.hooks]]\ntype = \"command\"\ncommand = \"notify\"\n\
+                 [[hooks.Stop.hooks]]\ntype = \"command\"\ncommand = \"{gf}\"\n"
+            ),
+            format!(
+                "[hooks]\nStop = [{{ hooks = [{{ type = \"command\", command = \"notify\" }}, \
+                 {{ type = \"command\", command = \"{gf}\" }}] }}]\n"
+            ),
+        ] {
+            assert!(find(&user, Format::Toml).expect("read").is_some(), "{user}");
+            let removed = remove(&user, Format::Toml).expect("remove");
+            assert_eq!(
+                find(&removed, Format::Toml).expect("read"),
+                None,
+                "{removed}"
+            );
+            assert!(removed.contains("notify"), "{removed}");
+            // Installing again leaves one gf hook per event.
+            let installed = install(&user, Format::Toml, &CODEX, &bridge()).expect("install");
+            assert_eq!(
+                installed.matches("gf-agent-hook").count(),
+                events(&CODEX).len()
+            );
+        }
     }
 
     #[test]

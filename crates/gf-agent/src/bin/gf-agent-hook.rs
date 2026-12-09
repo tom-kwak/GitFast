@@ -16,6 +16,9 @@ fn main() -> ExitCode {
 }
 
 fn forward() {
+    // Before reading: the agent runs its hooks one after another, so their
+    // start times keep the events' order.
+    let sent = transport::now();
     let mut payload = Vec::new();
     // Read everything even when not forwarding, so the agent never writes
     // into a closed pipe.
@@ -40,6 +43,7 @@ fn forward() {
         &Envelope {
             provider,
             terminal,
+            sent: Some(sent),
             payload,
         },
     );

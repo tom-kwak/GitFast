@@ -162,9 +162,10 @@ impl App {
         let Some(id) = envelope.terminal.as_deref().and_then(|t| t.parse().ok()) else {
             return Task::none();
         };
-        let Some(event) = gf_agent::event::parse(provider, &envelope.payload) else {
+        let Some(mut event) = gf_agent::event::parse(provider, &envelope.payload) else {
             return Task::none();
         };
+        event.sent = envelope.sent;
         // Only the kind of event goes to the log: the rest holds the
         // user's prompts and code.
         tracing::debug!(
@@ -200,7 +201,9 @@ impl App {
             let changed =
                 tab.terminal
                     .agent_event(id, provider, &event, i == active, Instant::now());
-            let watch = if let Some(request) = request {
+            // Only a prompt still open is watched: a notice the shell let
+            // pass (it follows a recorded denial) must not start another.
+            let watch = if let Some(request) = request.filter(|_| tab.terminal.agent_asking(id)) {
                 static NEXT_WATCH: AtomicU64 = AtomicU64::new(1);
                 let watch = NEXT_WATCH.fetch_add(1, Ordering::Relaxed);
                 let (stop, watch_stop) = tokio::sync::oneshot::channel();
