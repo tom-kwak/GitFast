@@ -753,6 +753,10 @@ impl WorktreeOps for GixBackend {
             .map_err(|e| fail(format!("task: {e}")))?
     }
 
+    async fn branch_work(&self, _: &str) -> Result<Option<crate::ops::worktree::BranchWork>> {
+        unsupported("branch work")
+    }
+
     async fn default_base(&self) -> Result<Option<String>> {
         self.blocking(super::gix_worktree::default_base).await
     }

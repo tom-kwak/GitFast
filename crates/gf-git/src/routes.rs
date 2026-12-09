@@ -32,7 +32,7 @@ use crate::ops::state::RepoState;
 use crate::ops::submodule::Submodule;
 use crate::ops::sync::{PullMode, PushOptions};
 use crate::ops::undo::{Capture, HeadMode, Scope};
-use crate::ops::worktree::{IncludedCopy, Worktree, WorktreeStatus};
+use crate::ops::worktree::{BranchWork, IncludedCopy, Worktree, WorktreeStatus};
 
 /// Calls `Trait::method(args)` on gix when it is available, else (or when
 /// gix answers `Unsupported` or fails) on the git CLI.
@@ -642,6 +642,11 @@ impl Repository {
         let default = self.default_base().await?;
         let here = self.worktree_status(self.cwd(), default.as_deref()).await?;
         Ok(here.base.filter(|_| !here.base_guessed))
+    }
+    /// What local branch `branch` made of its own since it left its base
+    /// (see `WorktreeOps::branch_work`).
+    pub async fn branch_work(&self, branch: &str) -> Result<Option<BranchWork>> {
+        WorktreeOps::branch_work(&self.cli, branch).await
     }
     /// Keeps (or with `None` forgets) the branch `branch` goes back into.
     pub async fn set_branch_base(&self, branch: &str, base: Option<&str>) -> Result<()> {

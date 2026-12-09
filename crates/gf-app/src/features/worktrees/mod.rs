@@ -308,6 +308,9 @@ pub enum Message {
 pub enum Action {
     Open,
     Compare,
+    /// Show only its branch's work: the commits since it left the base and
+    /// the files they changed.
+    WorkHistory,
     Editor,
     Terminal,
     Reveal,
@@ -337,6 +340,9 @@ pub enum Output {
         to: Oid,
         count: usize,
     },
+    /// Show the work of this local branch (short name) since it left its
+    /// base: its commits in the history, their files combined.
+    WorkHistory(String),
     Editor(PathBuf),
     Terminal(PathBuf),
     /// Show this shell: the AI agent working in the tree runs there.
@@ -725,6 +731,11 @@ impl State {
                     count: usize::try_from(s.ahead_of_base).unwrap_or(usize::MAX),
                 }
             }
+            // Only a branch with a base has work of its own to show.
+            Action::WorkHistory => {
+                card.status.as_ref().and_then(|s| s.base.as_ref())?;
+                Output::WorkHistory(card.tree.branch.clone()?)
+            }
             Action::Editor if readable => Output::Editor(path),
             Action::Terminal if readable => Output::Terminal(path),
             Action::Agent => Output::Agent(self.on_cards.get(&path)?.agent.shell),
@@ -816,6 +827,12 @@ impl State {
             "what it changed since it branched off",
             Action::Compare,
         );
+        add(
+            'h',
+            "work history",
+            "only the commits and files made on its branch",
+            Action::WorkHistory,
+        );
         let base = card.status.as_ref().and_then(|s| s.base.clone());
         if let Some(base) = &base {
             let update = format!("update from {base}…");
@@ -905,6 +922,7 @@ impl State {
         match nav.key {
             Key::Enter | Key::Space => return act(Action::Open),
             Key::Char('c') => return act(Action::Compare),
+            Key::Char('h') => return act(Action::WorkHistory),
             Key::Char('e') => return act(Action::Editor),
             Key::Char('t') => return act(Action::Terminal),
             Key::Char('a') => return act(Action::Agent),
@@ -2061,6 +2079,31 @@ mod tests {
             s.output_for(Action::Compare),
             Some(Output::Compare { count: 3, .. })
         ));
+    }
+
+    #[test]
+    fn work_history_needs_a_branch_with_a_base() {
+        let mut s = state();
+        loaded(&mut s, vec![("/a", status(1))]);
+        let _ = s.update(Message::Select("/a".into()));
+        assert!(
+            s.output_for(Action::WorkHistory).is_none(),
+            "no base to measure the work from"
+        );
+        let mut st = status(1);
+        st.base = Some("main".into());
+        loaded(&mut s, vec![("/a", st)]);
+        assert!(matches!(
+            s.output_for(Action::WorkHistory),
+            Some(Output::WorkHistory(ref b)) if b == "a"
+        ));
+        assert!(
+            s.menu()
+                .expect("menu")
+                .entries
+                .iter()
+                .any(|e| matches!(e, Entry::Item { label, .. } if label == "work history"))
+        );
     }
 
     fn text(parts: Vec<(String, Part)>) -> String {

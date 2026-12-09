@@ -747,3 +747,64 @@ async fn a_failure_that_only_mentions_cancelling_is_reported_as_a_failure() {
     assert!(!ui.flash().contains("fetch cancelled"), "{}", ui.flash());
     assert!(ui.app.dialog.is_some(), "the failure is reported");
 }
+
+#[tokio::test]
+async fn work_history_shows_only_what_the_branch_made_and_its_files() {
+    let mut ui = Ui::open_with(feature_with_a_commit).await;
+    let repo = &ui.fixture.repo;
+    let fork = oid(repo, "feature~1");
+    let tip = oid(repo, "feature");
+
+    let _ = ui.right_click("feature").await;
+    assert!(ui.shows("work history"), "the branch menu offers it");
+    let _ = ui.click("work history").await;
+
+    let tab = ui.app.active_tab().expect("tab");
+    let work = tab.history.work().expect("work shown");
+    assert_eq!(
+        (work.branch.as_str(), work.base.as_str()),
+        ("feature", "main")
+    );
+    assert_eq!((&work.fork, &work.tip, work.commits), (&fork, &tip, 1));
+    let combined = DiffSource::Range {
+        from: fork.to_string(),
+        to: tip.clone(),
+        count: 1,
+        contiguous: true,
+    };
+    assert_eq!(tab.diff(diff_view::Role::Commit).source(), Some(&combined));
+    assert!(
+        ui.shows("feature since main"),
+        "the history says whose work"
+    );
+    assert!(ui.shows("feature work"));
+    assert!(!ui.shows("second"), "the base's commits are left out");
+
+    // A commit picked shows its own files; `all files` the whole work's.
+    let _ = ui.click("feature work").await;
+    let tab = ui.app.active_tab().expect("tab");
+    assert_eq!(
+        tab.diff(diff_view::Role::Commit).source(),
+        Some(&DiffSource::Commit(tip.clone()))
+    );
+    let _ = ui.click("all files").await;
+    let tab = ui.app.active_tab().expect("tab");
+    assert_eq!(tab.diff(diff_view::Role::Commit).source(), Some(&combined));
+
+    // Back to the whole history.
+    let _ = ui.click("back to all").await;
+    assert!(ui.app.active_tab().expect("tab").history.work().is_none());
+}
+
+#[tokio::test]
+async fn the_default_base_has_no_work_history_of_its_own() {
+    let mut ui = Ui::open_with(feature_with_a_commit).await;
+    select_branch(&mut ui, "main").await;
+    let _ = ui
+        .send(Message::Sidebar(sidebar::Message::Act(
+            sidebar::Action::WorkHistory,
+        )))
+        .await;
+    assert!(ui.flash().contains("no base"), "{}", ui.flash());
+    assert!(ui.app.active_tab().expect("tab").history.work().is_none());
+}

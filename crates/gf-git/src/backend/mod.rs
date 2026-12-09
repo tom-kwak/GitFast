@@ -516,6 +516,15 @@ pub trait WorktreeOps {
         base: Option<&str>,
     ) -> impl Future<Output = Result<()>> + Send;
 
+    /// What local branch `branch` made of its own since it left its base
+    /// (found like a worktree's: recorded, named at its creation, or
+    /// guessed). `None` when it is the default base itself, or no base
+    /// shares a commit with it.
+    fn branch_work(
+        &self,
+        branch: &str,
+    ) -> impl Future<Output = Result<Option<crate::ops::worktree::BranchWork>>> + Send;
+
     /// The branch work is merged into: the local branch of `origin/HEAD`
     /// (or `origin/HEAD` itself), else `main` or `master`.
     fn default_base(&self) -> impl Future<Output = Result<Option<String>>> + Send;
