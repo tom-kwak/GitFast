@@ -665,7 +665,7 @@ impl App {
             Some(Shortcut::SelectTab(i)) => {
                 return self.update(Message::Picker(repo_picker::Message::Pick(i)));
             }
-            Some(Shortcut::Quit) => return iced::exit(),
+            Some(Shortcut::Quit) => return self.request_quit(),
             _ => None,
         };
         out.map_or_else(Task::none, |out| self.on_picker_output(out))

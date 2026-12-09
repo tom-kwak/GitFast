@@ -1096,7 +1096,8 @@ impl App {
             }
             for i in (0..self.tabs.len()).rev() {
                 if gone.iter().any(|p| self.tabs[i].repo.cwd().starts_with(p)) {
-                    tasks.push(self.close_tab(i));
+                    // Its folder is gone: nothing to ask about.
+                    tasks.push(self.drop_tab(i));
                 }
             }
         }

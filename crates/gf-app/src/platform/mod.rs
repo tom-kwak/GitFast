@@ -12,10 +12,12 @@
 //! - [`mono_font`], [`window_settings`]: the font, the main window (icon)
 //! - [`open_url`], [`GIT_DOWNLOAD_URL`]: the browser, where to get git
 //! - [`editors`]: finding installed editors and opening folders and files in them
+//! - [`quit`]: the system's own ways to quit (macOS menu, Dock, logout)
 //! - [`terminal_shell`], [`terminal_locale`]: the shell in the terminal panel and its locale
 
 pub mod editors;
 pub mod keys;
+pub mod quit;
 
 use std::path::{Path, PathBuf};
 
@@ -86,6 +88,8 @@ pub fn window_settings() -> iced::window::Settings {
         size: iced::Size::new(INITIAL_WINDOW_WIDTH, INITIAL_WINDOW_HEIGHT),
         position: iced::window::Position::Centered,
         icon,
+        // The app closes it itself, after asking (see `App::request_quit`).
+        exit_on_close_request: false,
         ..iced::window::Settings::default()
     }
 }

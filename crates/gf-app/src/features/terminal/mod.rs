@@ -552,6 +552,29 @@ impl State {
         ])
     }
 
+    /// What each shell that is not at its prompt runs now, as a dialog
+    /// names it. Empty when closing them all loses nothing.
+    pub fn running(&self) -> Vec<String> {
+        self.sessions
+            .iter()
+            .filter_map(|s| match s.current_job() {
+                Job::Idle => None,
+                job => Some(match (&s.agent, job) {
+                    // An agent's process can go by another name (`node`).
+                    (Some(agent), _) => format!("`{}`", agent.provider.key),
+                    (None, Job::Running(Some(program))) => format!("`{program}`"),
+                    (None, Job::Alive) => "a shell that may be busy".to_owned(),
+                    (None, _) => "a program".to_owned(),
+                }),
+            })
+            .collect()
+    }
+
+    /// Whether some shell was not at its prompt when last asked.
+    pub fn occupied(&self) -> bool {
+        self.sessions.iter().any(|s| s.job() != Job::Idle)
+    }
+
     /// Closes the shell `id`, stopping its shell; the shell beside it is shown
     /// next. Returns whether any shell is left.
     pub fn close(&mut self, id: u64) -> bool {

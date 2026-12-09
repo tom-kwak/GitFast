@@ -154,6 +154,14 @@ impl State {
             .any(|e| matches!(e.status, EntryStatus::Running { .. }) && !e.background)
     }
 
+    /// The commands [`Self::has_running`] counts, as typed.
+    pub fn running(&self) -> impl Iterator<Item = String> + '_ {
+        self.entries
+            .iter()
+            .filter(|e| matches!(e.status, EntryStatus::Running { .. }) && !e.background)
+            .map(|e| e.title.clone())
+    }
+
     pub fn tick(&mut self) {
         self.tick = self.tick.wrapping_add(1);
     }
