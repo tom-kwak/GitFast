@@ -257,6 +257,9 @@ pub enum Message {
     OpenPicker,
     /// Missing recent folders found by the latest welcome screen check.
     RecentFoldersChecked(u64, HashSet<PathBuf>),
+    /// Tabs of linked trees whose folder is gone, found off the UI thread,
+    /// and a linked tree's failed refresh to report unless it is one.
+    WorktreesGone(Vec<RepoId>, Option<(RepoId, String)>),
     /// An animation frame (only subscribed to while something animates).
     Frame,
 
@@ -466,6 +469,9 @@ pub struct App {
     prompt: prompt::State,
     log: command_log::State,
     dialog: Option<Dialog<Purpose>>,
+    /// The dialog the quit question covers, back once it is cancelled
+    /// (see `App::request_quit`).
+    behind_quit: Option<Dialog<Purpose>>,
     code_dialog: Option<code_view::State>,
     code_dialog_request: u64,
     settings_open: bool,
@@ -588,6 +594,7 @@ impl App {
             prompt: prompt::State::default(),
             log: command_log::State::default(),
             dialog: None,
+            behind_quit: None,
             code_dialog: None,
             code_dialog_request: 0,
             settings_open: false,
@@ -1334,6 +1341,7 @@ impl App {
                 }
                 Task::none()
             }
+            Message::WorktreesGone(gone, failed) => self.on_worktrees_gone(gone, failed),
             Message::Frame => Task::none(),
             Message::Picker(m) => self.on_picker(m),
             Message::Picked(Some(path)) => self.update(Message::Open(path)),

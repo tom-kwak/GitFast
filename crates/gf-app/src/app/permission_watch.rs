@@ -22,8 +22,10 @@ pub(super) struct Request {
 enum Kind {
     /// Claude's transcript; denials name the prompt.
     Claude { prompt_id: String },
-    /// Copilot's `events.jsonl`; the last request is the one asked.
-    Copilot,
+    /// Copilot's `events.jsonl`; the last request is the one asked, unless
+    /// it was answered before the notice came (`since`, Unix milliseconds):
+    /// the notice names no request and may come before it is logged.
+    Copilot { since: i64 },
 }
 
 #[derive(Deserialize)]
@@ -58,8 +60,12 @@ impl Request {
         if !uuid_like(session) || !home.is_absolute() {
             return None;
         }
+        let since = SystemTime::now()
+            .duration_since(SystemTime::UNIX_EPOCH)
+            .ok()
+            .and_then(|d| i64::try_from(d.as_millis()).ok())?;
         Some(Self {
-            kind: Kind::Copilot,
+            kind: Kind::Copilot { since },
             transcript_path: home
                 .join("session-state")
                 .join(session)
@@ -70,7 +76,11 @@ impl Request {
     fn rejected(&self, bytes: &[u8], session: &str) -> bool {
         match &self.kind {
             Kind::Claude { prompt_id } => denied(bytes, session, prompt_id),
-            Kind::Copilot => copilot_turned_down(bytes),
+            Kind::Copilot { since } => copilot_last(bytes).is_some_and(|last| {
+                last.answer == Some(Answer::TurnedDown)
+                    // An earlier prompt's answer, logged before this notice.
+                    && last.answered_at.is_none_or(|at| at >= *since)
+            }),
         }
     }
 
@@ -165,11 +175,26 @@ fn denied(bytes: &[u8], session: &str, prompt: &str) -> bool {
     })
 }
 
-/// Whether the last permission request in Copilot's event log was answered
-/// other than by approval (Esc cancels it, No denies it).
-fn copilot_turned_down(bytes: &[u8]) -> bool {
-    let mut asked: Option<String> = None;
-    let mut turned_down = false;
+#[derive(Debug, PartialEq, Eq)]
+enum Answer {
+    Approved,
+    /// Esc cancels it, No denies it.
+    TurnedDown,
+}
+
+/// The last permission request in Copilot's event log.
+#[derive(Debug, PartialEq, Eq)]
+struct LastRequest {
+    id: String,
+    /// `None` while it is still asked.
+    answer: Option<Answer>,
+    /// When it was answered (Unix milliseconds), if the log says.
+    answered_at: Option<i64>,
+}
+
+/// The last permission request in Copilot's event log, and its answer.
+fn copilot_last(bytes: &[u8]) -> Option<LastRequest> {
+    let mut last: Option<LastRequest> = None;
     for line in bytes.split(|&byte| byte == b'\n') {
         // Skip prompts, output and tool calls before decoding a record.
         if !line
@@ -181,21 +206,72 @@ fn copilot_turned_down(bytes: &[u8]) -> bool {
         let Ok(record) = serde_json::from_slice::<Value>(line) else {
             continue;
         };
-        let id = record["data"]["requestId"].as_str();
+        let Some(id) = record["data"]["requestId"].as_str() else {
+            continue;
+        };
         match record["type"].as_str() {
             Some("permission.requested") => {
-                asked = id.map(str::to_owned);
-                turned_down = false;
+                last = Some(LastRequest {
+                    id: id.to_owned(),
+                    answer: None,
+                    answered_at: None,
+                });
             }
-            Some("permission.completed") if id.is_some() && id == asked.as_deref() => {
-                turned_down = record["data"]["result"]["kind"]
-                    .as_str()
-                    .is_some_and(|kind| kind != "approved");
+            Some("permission.completed") => {
+                if let Some(l) = last.as_mut().filter(|l| l.id == id) {
+                    l.answer = Some(copilot_answer(
+                        record["data"]["result"]["kind"].as_str().unwrap_or(""),
+                    ));
+                    l.answered_at = record["timestamp"].as_str().and_then(unix_millis);
+                }
             }
             _ => {}
         }
     }
-    turned_down
+    last
+}
+
+/// Only a known refusal counts as one: `cancelled` (Esc) or a `denied…`
+/// kind. Any other kind (`approved`, an approval for the session, one not
+/// seen yet) leaves the prompt as it is until the next hook event.
+fn copilot_answer(kind: &str) -> Answer {
+    if kind == "cancelled" || kind.starts_with("denied") {
+        Answer::TurnedDown
+    } else {
+        Answer::Approved
+    }
+}
+
+/// Unix milliseconds of a UTC time as Copilot logs it
+/// (`2026-12-08T01:11:49.246Z`); `None` for any other form.
+fn unix_millis(time: &str) -> Option<i64> {
+    let (date, rest) = time.strip_suffix('Z')?.split_once('T')?;
+    let mut ymd = date.splitn(3, '-').map(str::parse::<i64>);
+    let (y, m, d) = (ymd.next()?.ok()?, ymd.next()?.ok()?, ymd.next()?.ok()?);
+    let (clock, fraction) = rest.split_once('.').unwrap_or((rest, "0"));
+    let mut hms = clock.splitn(3, ':').map(str::parse::<i64>);
+    let (h, min, sec) = (hms.next()?.ok()?, hms.next()?.ok()?, hms.next()?.ok()?);
+    if !(1..=12).contains(&m) || !(1..=31).contains(&d) || fraction.is_empty() {
+        return None;
+    }
+    // Milliseconds: the first three digits of the fraction.
+    let digits: String = fraction.chars().chain("00".chars()).take(3).collect();
+    let millis = digits.parse::<i64>().ok()?;
+    // Days from 1970-01-01 (Howard Hinnant's days_from_civil).
+    let y = if m <= 2 { y - 1 } else { y };
+    let era = y.div_euclid(400);
+    let yoe = y - era * 400;
+    let doy = (153 * (m + if m > 2 { -3 } else { 9 }) + 2) / 5 + d - 1;
+    let doe = yoe * 365 + yoe / 4 - yoe / 100 + doy;
+    let days = era * 146_097 + doe - 719_468;
+    Some(((days * 24 + h) * 60 + min) * 60_000 + sec * 1000 + millis)
+}
+
+/// Whether the last permission request in Copilot's event log was turned
+/// down.
+#[cfg(test)]
+fn copilot_turned_down(bytes: &[u8]) -> bool {
+    copilot_last(bytes).is_some_and(|l| l.answer == Some(Answer::TurnedDown))
 }
 
 #[cfg(test)]
@@ -266,6 +342,15 @@ mod tests {
         assert!(!copilot_turned_down(asked.as_bytes()), "still asking");
         let approved = text.replace("\"kind\":\"cancelled\"", "\"kind\":\"approved\"");
         assert!(!copilot_turned_down(approved.as_bytes()));
+        for kind in ["approved-for-session", "something-new"] {
+            let other = text.replace("\"kind\":\"cancelled\"", &format!("\"kind\":\"{kind}\""));
+            assert!(!copilot_turned_down(other.as_bytes()), "{kind}");
+        }
+        let denied = text.replace(
+            "\"kind\":\"cancelled\"",
+            "\"kind\":\"denied-interactively-by-user\"",
+        );
+        assert!(copilot_turned_down(denied.as_bytes()));
         let asked_again = format!(
             "{text}{}\n",
             r#"{"type":"permission.requested","data":{"requestId":"next"}}"#
@@ -274,6 +359,54 @@ mod tests {
             !copilot_turned_down(asked_again.as_bytes()),
             "a new request"
         );
+    }
+
+    #[test]
+    fn reads_copilot_times() {
+        assert_eq!(unix_millis("1970-01-01T00:00:00.000Z"), Some(0));
+        assert_eq!(
+            unix_millis("2026-12-08T01:11:49.246Z"),
+            Some(1_796_692_309_246)
+        );
+        assert_eq!(unix_millis("2000-03-01T00:00:01Z"), Some(951_868_801_000));
+        assert_eq!(unix_millis("2026-12-08 01:11:49Z"), None);
+        assert_eq!(unix_millis("yesterday"), None);
+    }
+
+    /// The notice for a new prompt may come before Copilot logs it: an
+    /// earlier prompt turned down does not end the new one.
+    #[tokio::test]
+    async fn an_earlier_turned_down_request_does_not_end_a_new_prompt() {
+        let home = tempfile::tempdir().expect("temp");
+        let request = Request::copilot(home.path(), SESSION).expect("request");
+        let log = home.path().join("session-state").join(SESSION);
+        std::fs::create_dir_all(&log).expect("session folder");
+        tokio::fs::write(log.join("events.jsonl"), CANCELLED)
+            .await
+            .expect("log");
+        let (keep, watch) = oneshot::channel();
+        let waiting = tokio::spawn(async move { request.denied(SESSION, watch).await });
+        tokio::time::sleep(Duration::from_millis(450)).await;
+        assert!(
+            !waiting.is_finished(),
+            "the earlier request is not this one"
+        );
+        let text = std::str::from_utf8(CANCELLED).expect("UTF-8");
+        let next = format!(
+            "{text}{}\n{}\n",
+            r#"{"type":"permission.requested","data":{"requestId":"next"}}"#,
+            r#"{"type":"permission.completed","data":{"requestId":"next","result":{"kind":"cancelled"}}}"#
+        );
+        tokio::fs::write(log.join("events.jsonl"), next)
+            .await
+            .expect("log");
+        assert!(
+            tokio::time::timeout(Duration::from_secs(3), waiting)
+                .await
+                .expect("watch completed")
+                .expect("watch result")
+        );
+        drop(keep);
     }
 
     #[tokio::test]
@@ -288,7 +421,11 @@ mod tests {
         let waiting = tokio::spawn(async move { request.denied(SESSION, watch).await });
         tokio::time::sleep(Duration::from_millis(450)).await;
         assert!(!waiting.is_finished(), "no log yet");
-        tokio::fs::write(log.join("events.jsonl"), CANCELLED)
+        // Answered after the notice: the captured log, moved later.
+        let later = std::str::from_utf8(CANCELLED)
+            .expect("UTF-8")
+            .replace("\"2026-12-08T", "\"2999-12-08T");
+        tokio::fs::write(log.join("events.jsonl"), later)
             .await
             .expect("log");
         assert!(

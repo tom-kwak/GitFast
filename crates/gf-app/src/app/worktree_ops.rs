@@ -255,7 +255,6 @@ impl App {
         }
     }
 
-    /// Says where [`Self::integrate_in_tree`] runs for the tree at `path`.
     /// Goes to the tab of the tree a card click picked. That tab's panel
     /// takes the list as this one showed it, so the card stays under the
     /// pointer. With the tab gone meanwhile, the tree opens in a new one.
@@ -275,6 +274,7 @@ impl App {
         Task::batch([self.select_tab(i), scroll])
     }
 
+    /// Says where [`Self::integrate_in_tree`] runs for the tree at `path`.
     fn runs_where(&self, path: &Path, real: Option<&Path>) -> String {
         let shows = |t: &crate::repo_tab::RepoTab| same_folder(t.repo.cwd(), path, real);
         if self.active_tab().is_some_and(shows) {

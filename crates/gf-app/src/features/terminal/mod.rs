@@ -256,12 +256,32 @@ impl Session {
             .is_some_and(|a| matches!(a.activity, gf_agent::Activity::Asking(_)))
     }
 
+    /// What closing this shell while it holds `job` would stop, as a
+    /// dialog names it (see [`at_stake`]).
+    fn at_stake(&self, job: Job) -> Option<String> {
+        at_stake(self.agent.as_ref().map(|a| a.provider.key), job)
+    }
+
     fn job_for(foreground: &Foreground) -> Job {
         match foreground {
             Foreground::Shell => Job::Idle,
             Foreground::Program(name) => Job::Running(name.clone()),
             Foreground::Unknown => Job::Alive,
         }
+    }
+}
+
+/// What closing a shell that holds `job`, with the agent `agent` in it,
+/// would stop, as a dialog names it; `None` when that loses nothing anyone
+/// can tell.
+fn at_stake(agent: Option<&str>, job: Job) -> Option<String> {
+    match (agent, job) {
+        (_, Job::Idle) => None,
+        // An agent's process can go by another name (`node`).
+        (Some(agent), _) => Some(format!("`{agent}`")),
+        (None, Job::Running(Some(program))) => Some(format!("`{program}`")),
+        (None, Job::Running(None)) => Some("a program".to_owned()),
+        (None, Job::Alive) => None,
     }
 }
 
@@ -554,25 +574,21 @@ impl State {
 
     /// What each shell that is not at its prompt runs now, as a dialog
     /// names it. Empty when closing them all loses nothing.
+    ///
+    /// A shell whose foreground is unknown (Windows) counts only with an
+    /// agent in it: otherwise every shell, idle at its prompt too, would
+    /// hold up closing its tab and quitting. Closing that one shell still
+    /// asks (see `App::on_terminal`).
     pub fn running(&self) -> Vec<String> {
         self.sessions
             .iter()
-            .filter_map(|s| match s.current_job() {
-                Job::Idle => None,
-                job => Some(match (&s.agent, job) {
-                    // An agent's process can go by another name (`node`).
-                    (Some(agent), _) => format!("`{}`", agent.provider.key),
-                    (None, Job::Running(Some(program))) => format!("`{program}`"),
-                    (None, Job::Alive) => "a shell that may be busy".to_owned(),
-                    (None, _) => "a program".to_owned(),
-                }),
-            })
+            .filter_map(|s| s.at_stake(s.current_job()))
             .collect()
     }
 
-    /// Whether some shell was not at its prompt when last asked.
-    pub fn occupied(&self) -> bool {
-        self.sessions.iter().any(|s| s.job() != Job::Idle)
+    /// Whether any shell is open.
+    pub fn has_shells(&self) -> bool {
+        !self.sessions.is_empty()
     }
 
     /// Closes the shell `id`, stopping its shell; the shell beside it is shown
@@ -1196,6 +1212,27 @@ fn palette(t: &Tokens) -> ColorPalette {
 mod tests {
     use super::*;
     use iced_term::{AlacrittyEvent, BackendCommand};
+
+    /// A shell whose foreground is unknown (Windows) holds up a tab close
+    /// or a quit only with an agent in it: an idle prompt looks the same.
+    #[test]
+    fn only_known_work_is_at_stake() {
+        assert_eq!(at_stake(None, Job::Idle), None);
+        assert_eq!(at_stake(None, Job::Alive), None);
+        assert_eq!(
+            at_stake(Some("claude"), Job::Alive).as_deref(),
+            Some("`claude`")
+        );
+        assert_eq!(
+            at_stake(None, Job::Running(Some("sleep".into()))).as_deref(),
+            Some("`sleep`")
+        );
+        assert_eq!(
+            at_stake(None, Job::Running(None)).as_deref(),
+            Some("a program")
+        );
+        assert_eq!(at_stake(Some("claude"), Job::Idle), None);
+    }
 
     fn event(e: AlacrittyEvent) -> BackendCommand {
         BackendCommand::ProcessAlacrittyEvent(e)

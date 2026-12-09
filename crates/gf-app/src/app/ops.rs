@@ -97,10 +97,17 @@ fn list_remote_tags(repo: Repository, remotes: Vec<String>) -> Task<Message> {
     )
 }
 
-/// A linked tree whose folder no longer exists. An error reading it (no
-/// permission, a slow volume) does not count: only a sure "not there".
-fn folder_gone(repo: &Repository) -> bool {
-    repo.is_linked_worktree() && matches!(repo.cwd().try_exists(), Ok(false))
+/// A linked tree whose folder was removed. Blocking: run off the UI thread.
+///
+/// Only a sure "not there" counts: an error reading it (no permission, a
+/// stalled volume) does not. A tree on a volume not mounted now is not gone
+/// either: the folder counts as removed only when its parent is still there,
+/// or when git dropped the tree's own admin folder from a common dir that is
+/// still there (`git worktree remove`).
+fn folder_gone(cwd: &Path, git_dir: &Path, common: &Path) -> bool {
+    let missing = |p: &Path| matches!(p.try_exists(), Ok(false));
+    let present = |p: &Path| matches!(p.try_exists(), Ok(true));
+    missing(cwd) && (cwd.parent().is_some_and(present) || (present(common) && missing(git_dir)))
 }
 
 /// Writes a missing commit-graph (git logs the command, a failure only
@@ -483,6 +490,7 @@ impl App {
         // A read that may show a tree removed outside gf (a terminal, an
         // agent): a new worktree list, or this tree's own failure.
         let check_gone = result.as_ref().map_or(true, |snap| snap.loaded.refs);
+        let mut failed = None;
         match result {
             Ok(snap) => {
                 if !tab.sidebar.retain_existing(&snap) && tab.history.revision().is_some() {
@@ -548,18 +556,27 @@ impl App {
                 }
                 tab.snapshot = Some(snap);
                 tab.error = None;
+                tab.folder_gone_noted = false;
                 if let Some(rev) = tab.history.revision().map(str::to_owned)
                     && refs
                 {
                     // A branch's work may now meet its base elsewhere.
                     let work = tab.history.work().map(|w| w.branch.clone());
                     tasks.push(match work {
+                        // Found again only once a branch moved: finding it
+                        // takes a dozen git runs.
                         Some(full) if tab.history.file_revision.is_none() => {
-                            super::work_history::find_work(
-                                tab,
-                                full,
-                                super::work_history::Asked::Again,
-                            )
+                            let tips = super::work_history::branch_tips(tab);
+                            if tab.work_tips == Some(tips) {
+                                Task::none()
+                            } else {
+                                tab.work_tips = Some(tips);
+                                super::work_history::find_work(
+                                    tab,
+                                    full,
+                                    super::work_history::Asked::Again,
+                                )
+                            }
                         }
                         _ => load_history(tab, rev),
                     });
@@ -586,14 +603,17 @@ impl App {
             }
             Err(e) => {
                 tab.error = Some(e.clone());
-                // Its folder is gone: the tab closes below, without an error.
-                if !folder_gone(&tab.repo) {
+                // A linked tree's folder may be gone: then its tab closes,
+                // without an error (see `on_worktrees_gone`).
+                if tab.repo.is_linked_worktree() {
+                    failed = Some((id, e));
+                } else {
                     self.log.note(NoteKind::Error, "refresh failed", vec![e]);
                 }
             }
         }
         if check_gone {
-            tasks.extend(self.close_gone_worktree_tabs(&common));
+            tasks.push(self.check_gone_worktrees(&common, failed));
         }
         tasks.push(self.load_due());
         if reveal {
@@ -604,19 +624,85 @@ impl App {
         Task::batch(tasks)
     }
 
-    /// Closes the tabs of linked trees of the repository at `common` whose
-    /// folder is gone: removed outside gf, they have nothing left to show.
-    /// (A removal gf ran closes them itself, see `on_op_done`.) A main tree
-    /// is left open: its folder may only be on a volume not mounted now.
-    fn close_gone_worktree_tabs(&mut self, common: &Path) -> Vec<Task<Message>> {
+    /// Looks, off the UI thread, for linked trees of the repository at
+    /// `common` whose folder is gone (see `folder_gone`). `failed` is a
+    /// linked tree's failed refresh, reported unless its folder is gone.
+    fn check_gone_worktrees(
+        &self,
+        common: &Path,
+        failed: Option<(RepoId, String)>,
+    ) -> Task<Message> {
+        let trees: Vec<(RepoId, PathBuf, PathBuf)> = self
+            .tabs
+            .iter()
+            .filter(|t| t.repo.is_linked_worktree() && t.repo.common_dir() == common)
+            .map(|t| {
+                let repo = &t.repo;
+                let git_dir = repo.handle().git_dir.clone();
+                (repo.id(), repo.cwd().to_path_buf(), git_dir)
+            })
+            .collect();
+        if trees.is_empty() && failed.is_none() {
+            return Task::none();
+        }
+        let common = common.to_path_buf();
+        Task::perform(
+            async move {
+                tokio::task::spawn_blocking(move || {
+                    trees
+                        .into_iter()
+                        .filter(|(_, cwd, git_dir)| folder_gone(cwd, git_dir, &common))
+                        .map(|(id, _, _)| id)
+                        .collect()
+                })
+                .await
+                .unwrap_or_default()
+            },
+            move |gone| Message::WorktreesGone(gone, failed.clone()),
+        )
+    }
+
+    /// Closes the tabs of linked trees whose folder is gone: removed
+    /// outside gf, they have nothing left to show. (A removal gf ran closes
+    /// them itself, see `on_op_done`.) A tab whose terminal still runs a
+    /// program stays open, noted once, so nothing is stopped unasked.
+    pub(super) fn on_worktrees_gone(
+        &mut self,
+        gone: Vec<RepoId>,
+        failed: Option<(RepoId, String)>,
+    ) -> Task<Message> {
+        if let Some((id, e)) = failed
+            && !gone.contains(&id)
+            && self.tabs.iter().any(|t| t.repo.id() == id)
+        {
+            self.log.note(NoteKind::Error, "refresh failed", vec![e]);
+        }
         let mut tasks = Vec::new();
-        for i in (0..self.tabs.len()).rev() {
-            let repo = &self.tabs[i].repo;
-            if repo.common_dir() == common && folder_gone(repo) {
-                tasks.push(self.drop_tab(i));
+        for id in gone {
+            let Some(i) = self.tabs.iter().position(|t| t.repo.id() == id) else {
+                continue;
+            };
+            let tab = &mut self.tabs[i];
+            let name = tab.name();
+            let running = tab.terminal.running();
+            if running.is_empty() {
+                tasks.push(self.drop_tab_noting(
+                    i,
+                    format!("closed {name} — its folder was removed outside gf"),
+                ));
+            } else if !tab.folder_gone_noted {
+                tab.folder_gone_noted = true;
+                self.log.note(
+                    NoteKind::Error,
+                    format!("{name} was removed outside gf"),
+                    vec![
+                        format!("Still running in its terminal: {}", running.join(", ")),
+                        "The tab stays open: close it when that is done.".to_owned(),
+                    ],
+                );
             }
         }
-        tasks
+        Task::batch(tasks)
     }
 
     /// Reads the working trees' statuses for tab `id` when its worktrees
@@ -1530,6 +1616,38 @@ mod tests {
         Repository::open(repo.path(), runner)
             .await
             .expect("open repository")
+    }
+
+    /// A tree's folder counts as removed only when something around it is
+    /// still there: a volume not mounted now hides the parent as well.
+    #[test]
+    fn a_tree_on_an_unmounted_volume_is_not_gone() {
+        let dir = tempfile::tempdir().expect("dir");
+        let common = dir.path().join("repo/.git");
+        let admin = common.join("worktrees/wt");
+        std::fs::create_dir_all(&admin).expect("admin");
+        let parent = dir.path().join("trees");
+        std::fs::create_dir_all(&parent).expect("parent");
+        // Removed with `rm -rf`: the parent stays, git still lists it.
+        assert!(folder_gone(&parent.join("wt"), &admin, &common));
+        // On a volume not mounted now: neither it nor its parent is there.
+        let unmounted = dir.path().join("Volumes/ssd/wt");
+        assert!(!folder_gone(&unmounted, &admin, &common));
+        // Removed by git: its admin folder went with it.
+        assert!(folder_gone(
+            &unmounted,
+            &common.join("worktrees/old"),
+            &common
+        ));
+        // The whole repository is on that volume: nothing is sure.
+        let elsewhere = dir.path().join("Volumes/ssd/.git");
+        assert!(!folder_gone(
+            &unmounted,
+            &elsewhere.join("worktrees/wt"),
+            &elsewhere
+        ));
+        // Still there.
+        assert!(!folder_gone(&parent, &admin, &common));
     }
 
     /// Restored tabs: the shown one loads first, the others one at a

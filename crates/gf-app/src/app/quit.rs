@@ -17,11 +17,7 @@ impl App {
         if self.quitting {
             return iced::exit();
         }
-        if self
-            .dialog
-            .as_ref()
-            .is_some_and(|d| matches!(d.purpose, Purpose::Quit))
-        {
+        if self.quit_asked() {
             return Task::none();
         }
         let mut body = self.running_work();
@@ -29,12 +25,21 @@ impl App {
             return iced::exit();
         }
         body.push("Quitting stops them.".to_owned());
-        // The question must be in view and have the keys.
+        // The question must be in view and have the keys. A dialog open
+        // now waits behind it, with what was typed in it.
         self.menu = None;
         self.switcher = None;
         self.tab_list = None;
         self.undo_list = None;
+        self.behind_quit = self.dialog.take();
         self.confirm(Confirm::delete("Quit gf", body, "Quit", Purpose::Quit))
+    }
+
+    /// Whether the quit question is open.
+    pub(super) fn quit_asked(&self) -> bool {
+        self.dialog
+            .as_ref()
+            .is_some_and(|d| matches!(d.purpose, Purpose::Quit))
     }
 
     /// The user agreed to quit. A clone is cancelled first and gf leaves
@@ -87,6 +92,8 @@ impl App {
 
     /// Whether the system's Quit should wait for [`Self::request_quit`].
     /// Cheap enough to run after every update: it only reads what is known.
+    /// Any open shell holds it: what a shell runs is read anew there, as
+    /// the status kept between polls may not have seen a program yet.
     pub(super) fn quit_at_stake(&self) -> bool {
         self.sync.is_some()
             || self.cloning.is_some()
@@ -96,7 +103,7 @@ impl App {
                 .any(|c| c.phase == CheckoutPhase::Running)
             || !self.deleting_branches.is_empty()
             || self.log.has_running()
-            || self.tabs.iter().any(|tab| tab.terminal.occupied())
+            || self.tabs.iter().any(|tab| tab.terminal.has_shells())
     }
 }
 
@@ -152,5 +159,35 @@ mod tests {
         let fx = ui.send(Message::QuitRequested).await;
         assert!(fx.window > 0);
         assert!(ui.app.dialog.is_none());
+    }
+
+    /// The quit question covers an open dialog without losing it, and a
+    /// dialog opened in the background waits behind the question.
+    #[tokio::test]
+    async fn the_quit_question_keeps_the_dialog_it_covers() {
+        use crate::features::dialog;
+
+        let mut ui = Ui::open().await;
+        let _ = ui.app.new_branch_dialog(None, false);
+        let _ = ui
+            .send(Message::Dialog(dialog::Message::Field(0, "topic".into())))
+            .await;
+        let token = CancellationToken::new();
+        ui.app.cloning = Some(Cloning::new("clone app".to_owned(), token));
+        let _ = ui.send(Message::QuitRequested).await;
+        assert!(ui.app.quit_asked());
+
+        // A dialog opened in the background does not replace it.
+        let _ = ui.app.confirm(Confirm::delete(
+            "Close tab",
+            vec!["x".to_owned()],
+            "Close",
+            Purpose::CloseTab(ui.app.tabs[0].repo.id()),
+        ));
+        assert!(ui.app.quit_asked(), "the question keeps the keys");
+
+        let _ = ui.send(Message::Dialog(dialog::Message::Cancel)).await;
+        let back = ui.app.dialog.as_ref().expect("the covered dialog is back");
+        assert_eq!(back.fields[0].value, "topic");
     }
 }

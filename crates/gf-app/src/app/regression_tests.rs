@@ -831,6 +831,7 @@ async fn a_late_work_answer_leaves_what_was_picked_since() {
             "refs/heads/feature".into(),
             work_history::Asked::First {
                 shown: Some("refs/heads/feature".into()),
+                request: 0,
             },
             Ok(found),
         ))
@@ -838,4 +839,76 @@ async fn a_late_work_answer_leaves_what_was_picked_since() {
     let tab = ui.app.active_tab().expect("tab");
     assert!(tab.history.work().is_none(), "the late answer is dropped");
     assert_eq!(tab.history.revision(), Some("refs/heads/main"));
+}
+
+/// Two quick work requests: the one asked for last wins, even when the
+/// first one's answer arrives after it.
+#[tokio::test]
+async fn the_last_work_request_wins_whichever_answer_comes_first() {
+    let mut ui = Ui::open_with(feature_with_a_commit).await;
+    let id = ui.app.active_tab().expect("tab").repo.id();
+    let repo = ui.app.active_tab().expect("tab").repo.clone();
+    let feature = repo.branch_work("refs/heads/feature").await.expect("work");
+    let main = repo.branch_work("refs/heads/main").await.expect("work");
+    // feature asked for, then main; feature's answer comes first.
+    let _ = ui.app.show_work_history("refs/heads/feature".into());
+    let _ = ui.app.show_work_history("refs/heads/main".into());
+    let shown = ui
+        .app
+        .active_tab()
+        .expect("tab")
+        .history
+        .revision()
+        .map(str::to_owned);
+    let asked = |request| work_history::Asked::First {
+        shown: shown.clone(),
+        request,
+    };
+    let _ = ui
+        .send(Message::WorkLoaded(
+            id,
+            "refs/heads/feature".into(),
+            asked(1),
+            Ok(feature),
+        ))
+        .await;
+    assert!(ui.app.active_tab().expect("tab").history.work().is_none());
+    let _ = ui
+        .send(Message::WorkLoaded(
+            id,
+            "refs/heads/main".into(),
+            asked(2),
+            Ok(main),
+        ))
+        .await;
+    let work = ui
+        .app
+        .active_tab()
+        .expect("tab")
+        .history
+        .work()
+        .expect("shown");
+    assert_eq!(work.branch, "refs/heads/main");
+}
+
+/// A refresh finds a shown work history again only once a branch moved.
+#[tokio::test]
+async fn a_refresh_finds_the_work_again_only_when_a_branch_moved() {
+    let mut ui = Ui::open_with(feature_with_a_commit).await;
+    select_branch(&mut ui, "feature").await;
+    let _ = ui
+        .send(Message::Sidebar(sidebar::Message::Act(
+            sidebar::Action::WorkHistory,
+        )))
+        .await;
+    let tips = ui.app.active_tab().expect("tab").work_tips;
+    assert!(tips.is_some());
+    let _ = ui.send(Message::Toolbar(toolbar::Message::Refresh)).await;
+    assert_eq!(ui.app.active_tab().expect("tab").work_tips, tips);
+    ui.fixture.repo.write("more.txt", "more\n");
+    ui.fixture.repo.commit_all("more work");
+    let _ = ui.send(Message::Toolbar(toolbar::Message::Refresh)).await;
+    let tab = ui.app.active_tab().expect("tab");
+    assert_ne!(tab.work_tips, tips, "found again after a commit");
+    assert!(tab.history.work().is_some());
 }
