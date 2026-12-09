@@ -8324,6 +8324,54 @@ async fn the_maximized_shell_stays_when_opening_a_worktree_and_coming_back() {
     assert!(ui.app.terminal_has_focus());
 }
 
+#[tokio::test]
+async fn one_click_on_a_worktree_open_in_another_tab_switches_to_it() {
+    let mut ui = Ui::open().await;
+    ui.measure = false;
+    let folder = tempfile::tempdir().expect("worktree parent");
+    let path = folder
+        .path()
+        .canonicalize()
+        .map(gf_test_support::without_verbatim_prefix)
+        .expect("worktree parent path")
+        .join("wt");
+    ui.fixture.repo.git(&[
+        "worktree",
+        "add",
+        "-q",
+        path.to_str().expect("path"),
+        "feature",
+    ]);
+    let _ = ui.send(Message::Toolbar(toolbar::Message::Refresh)).await;
+    let _ = ui
+        .send(Message::RefsMode(worktrees::RefsMode::Worktrees))
+        .await;
+    let home = ui.app.tabs[0].repo.cwd().to_path_buf();
+
+    // No tab shows it yet: one click only picks it.
+    let _ = ui
+        .send(Message::Worktrees(worktrees::Message::Click(path.clone())))
+        .await;
+    assert_eq!(ui.app.tabs.len(), 1, "one click opens no new tab");
+    let _ = ui
+        .send(Message::Worktrees(worktrees::Message::Act(
+            worktrees::Action::Open,
+        )))
+        .await;
+    assert_eq!(ui.app.active, 1);
+
+    // Both trees have tabs now: one click goes either way.
+    let _ = ui
+        .send(Message::Worktrees(worktrees::Message::Click(home)))
+        .await;
+    assert_eq!(ui.app.active, 0);
+    let _ = ui
+        .send(Message::Worktrees(worktrees::Message::Click(path)))
+        .await;
+    assert_eq!(ui.app.active, 1);
+    assert_eq!(ui.app.tabs.len(), 2);
+}
+
 #[test]
 fn terminals_keep_their_shell_and_worktree_when_switching_panels_and_tabs() {
     // The desktop event thread enters Tokio for tasks but is not an async worker.
