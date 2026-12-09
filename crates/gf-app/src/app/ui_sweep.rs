@@ -4196,7 +4196,8 @@ async fn new_worktree_goes_beside_the_repository_and_opens_in_a_tab() {
         .join("agent-one");
     assert!(expected.exists(), "{} was created", expected.display());
     assert_eq!(ui.app.tabs.len(), 2, "and opened in a tab");
-    assert!(ui.shows(&format!("1:{name}")));
+    let main = ui.app.tabs[0].head_label().expect("main tree's branch");
+    assert!(ui.shows(&format!("1:{name} ⎇ {main}")));
     assert!(ui.shows(&format!("2:{name} ⎇ agent/one")));
     let _ = std::fs::remove_dir_all(expected.parent().expect("root"));
 }
