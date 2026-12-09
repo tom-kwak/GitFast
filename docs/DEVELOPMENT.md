@@ -100,7 +100,7 @@ src/
 │  ├─ quit.rs        종료: ⌘Q·`:quit`·창 닫기·시스템 Quit을 모아, 터미널 프로그램이나 git 작업(fetch/pull/push, clone, 브랜치 전환·삭제, 로그의 쓰기 명령)이 실행 중이면 확인. clone은 취소하고 정리한 뒤 종료. 저장소 탭 닫기의 확인은 repo_tabs.rs
 │  ├─ drag.rs        브랜치·커밋을 체크아웃한 브랜치에 끌어 놓기. 행의 이동 거리는 같은 좌표계로 재고, 마우스를 놓거나 창을 벗어나는 이벤트는 전역에서 받음. 놓으면 merge·rebase·cherry-pick 메뉴(각각 기존 확인을 거침)
 │  ├─ focus.rs       앞에 표시할 모달 판정, 키 라우팅, 포커스 복원, 패널 테두리
-│  ├─ worktree_ops.rs  worktrees 패널의 Output 처리(열기, 제거, merge into base, update from base …)
+│  ├─ worktree_ops.rs  worktrees 패널의 Output 처리(열기, 열린 탭으로 전환, 제거, merge into base, update from base …)
 │  ├─ branch_delete.rs 여러 ref를 골라 한 번에 삭제
 │  ├─ reveal.rs      blame 등에서 커밋을 히스토리에서 찾아 선택·스크롤
 │  ├─ settings.rs    설정 화면(섹션별) → 공유 설정, 서버별 HTTPS 계정(ACCOUNTS: 사용자별 토큰 보관 상태·새로 확인)과 인증 실패 시 로그인 후 재실행

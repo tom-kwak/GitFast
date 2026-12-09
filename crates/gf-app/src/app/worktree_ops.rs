@@ -21,6 +21,7 @@ impl App {
             // Picking a card on the way to opening it keeps a maximized shell.
             Output::ShowRevision(rev) => self.show_revision(Some(rev), true),
             Output::OpenRepo(path) => self.update(Message::Open(path)),
+            Output::SwitchTab { path, real } => self.switch_to_tree(path, real.as_deref()),
             Output::Compare { from, to, count } => self.show_diff(DiffSource::Range {
                 from: from.to_string(),
                 to,
@@ -255,6 +256,25 @@ impl App {
     }
 
     /// Says where [`Self::integrate_in_tree`] runs for the tree at `path`.
+    /// Goes to the tab of the tree a card click picked. That tab's panel
+    /// takes the list as this one showed it, so the card stays under the
+    /// pointer. With the tab gone meanwhile, the tree opens in a new one.
+    fn switch_to_tree(&mut self, path: PathBuf, real: Option<&Path>) -> Task<Message> {
+        let Some(i) = self
+            .tabs
+            .iter()
+            .position(|t| same_folder(t.repo.cwd(), &path, real))
+        else {
+            return self.update(Message::Open(path));
+        };
+        if i == self.active {
+            return Task::none();
+        }
+        let handoff = self.tabs.get(self.active).map(|t| t.worktrees.handoff());
+        let scroll = handoff.map_or_else(Task::none, |h| self.tabs[i].worktrees.take_over(h));
+        Task::batch([self.select_tab(i), scroll])
+    }
+
     fn runs_where(&self, path: &Path, real: Option<&Path>) -> String {
         let shows = |t: &crate::repo_tab::RepoTab| same_folder(t.repo.cwd(), path, real);
         if self.active_tab().is_some_and(shows) {
