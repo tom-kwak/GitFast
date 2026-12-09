@@ -844,7 +844,8 @@ impl State {
     }
 
     /// Whether shell `id` watches its agent's log for a turned-down prompt.
-    #[cfg(test)]
+    // Only the Unix UI tests replay Copilot in a shell.
+    #[cfg(all(test, unix))]
     pub(crate) fn watching_permission(&self, id: u64) -> bool {
         self.session(id)
             .and_then(|s| s.permission.as_ref())
