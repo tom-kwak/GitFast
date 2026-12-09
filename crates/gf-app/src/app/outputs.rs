@@ -801,6 +801,7 @@ impl App {
             sidebar::Output::RebaseOnto(onto) => self.ask_rebase_onto(onto),
             sidebar::Output::Compare(branch) => self.show_compare(&branch),
             sidebar::Output::NewWorktree(branch) => self.new_worktree_dialog(Some(branch)),
+            sidebar::Output::CopyName(name) => self.copy_text(name.clone(), &name),
             sidebar::Output::Collapse => self.on_shortcut(Shortcut::ToggleRefs),
             sidebar::Output::Drag(branch) => {
                 self.start_drag(super::drag::Dragged::Branch(branch));
