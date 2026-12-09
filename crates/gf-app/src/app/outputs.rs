@@ -453,6 +453,10 @@ impl App {
         };
         tab.show_code_view(diff_view::Role::Local);
         let recall = amend && tab.commit.is_empty();
+        if amend {
+            // Amend sits with the details.
+            tab.commit.open_details();
+        }
         let staged = tab.snapshot.as_ref().map_or(0, |s| s.staged_count());
         let note = if amend {
             "edit the message in the commit box, then Amend".to_owned()
@@ -800,7 +804,9 @@ impl App {
             sidebar::Output::Merge(branch) => self.ask_merge(branch),
             sidebar::Output::RebaseOnto(onto) => self.ask_rebase_onto(onto),
             sidebar::Output::Compare(branch) => self.show_compare(&branch),
+            sidebar::Output::WorkHistory(branch) => self.show_work_history(branch),
             sidebar::Output::NewWorktree(branch) => self.new_worktree_dialog(Some(branch)),
+            sidebar::Output::CopyName(name) => self.copy_text(name.clone(), &name),
             sidebar::Output::Collapse => self.on_shortcut(Shortcut::ToggleRefs),
             sidebar::Output::Drag(branch) => {
                 self.start_drag(super::drag::Dragged::Branch(branch));

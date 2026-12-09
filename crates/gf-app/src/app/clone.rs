@@ -189,6 +189,9 @@ impl App {
             .cloning
             .take()
             .map_or_else(|| "clone".to_owned(), |c| c.label);
+        if self.quitting {
+            return iced::exit();
+        }
         match done.result {
             Ok(()) => {
                 self.flash(NoteKind::Info, format!("✓ {label}"));

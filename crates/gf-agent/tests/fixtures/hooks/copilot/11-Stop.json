@@ -1,0 +1,9 @@
+{
+  "hook_event_name": "Stop",
+  "session_id": "29037afb-4774-4f2b-a4f0-b42a7f3a8e02",
+  "timestamp": "2026-12-08T01:09:21.000Z",
+  "cwd": "/work/repo",
+  "transcript_path": "/Users/me/.copilot/session-state/29037afb-4774-4f2b-a4f0-b42a7f3a8e02/events.jsonl",
+  "stop_reason": "end_turn",
+  "stop_hook_active": false
+}

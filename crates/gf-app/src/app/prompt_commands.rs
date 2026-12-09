@@ -262,7 +262,7 @@ impl App {
                 self.settings.appearance.show_command_log = true;
                 Task::none()
             }
-            PromptCommand::Quit => iced::exit(),
+            PromptCommand::Quit => self.request_quit(),
         }
     }
 

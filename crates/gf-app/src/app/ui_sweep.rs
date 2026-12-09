@@ -4128,6 +4128,91 @@ async fn removing_a_worktree_closes_its_open_tab() {
     assert_eq!(ui.app.tabs.len(), 1);
 }
 
+/// A linked tree removed outside gf (a terminal, an agent) closes its tab
+/// at the next refresh, whichever tab reads it: the tree's own, whose
+/// folder is gone, or another tree's, which sees the new worktree list.
+#[tokio::test]
+async fn a_worktree_removed_outside_gf_closes_its_tab() {
+    for from_its_own_tab in [false, true] {
+        let mut ui = Ui::open().await;
+        let folder = tempfile::tempdir().expect("worktree parent");
+        let path = folder
+            .path()
+            .canonicalize()
+            .map(gf_test_support::without_verbatim_prefix)
+            .expect("worktree parent path")
+            .join("wt");
+        let repo = &ui.fixture.repo;
+        repo.git(&[
+            "worktree",
+            "add",
+            "-q",
+            path.to_str().expect("path"),
+            "feature",
+        ]);
+        let _ = ui.send(Message::Open(path.clone())).await;
+        assert_eq!(ui.app.tabs.len(), 2);
+        let main = if from_its_own_tab { 1 } else { 0 };
+        let _ = ui.send(Message::Tabs(tabs::Message::Select(main))).await;
+        ui.fixture.repo.git(&[
+            "worktree",
+            "remove",
+            "--force",
+            path.to_str().expect("path"),
+        ]);
+        let _ = ui.send(Message::Toolbar(toolbar::Message::Refresh)).await;
+        assert_eq!(ui.app.tabs.len(), 1, "own tab: {from_its_own_tab}");
+        assert!(!ui.app.tabs[0].repo.is_linked_worktree());
+        assert!(
+            !ui.app.log.has_error(),
+            "a gone folder is not a failed refresh"
+        );
+    }
+}
+
+/// A tree removed outside gf while a program runs in its tab's terminal
+/// keeps its tab: closing it would stop that program unasked.
+#[cfg(unix)]
+#[test]
+fn a_removed_worktree_keeps_its_tab_while_its_terminal_runs_a_program() {
+    let runtime = tokio::runtime::Runtime::new().expect("runtime");
+    let _entered = runtime.enter();
+    pollster::block_on(async {
+        let mut ui = Ui::open().await;
+        ui.measure = false;
+        let folder = tempfile::tempdir().expect("worktree parent");
+        let path = folder
+            .path()
+            .canonicalize()
+            .map(gf_test_support::without_verbatim_prefix)
+            .expect("worktree parent path")
+            .join("wt");
+        ui.fixture.repo.git(&[
+            "worktree",
+            "add",
+            "-q",
+            path.to_str().expect("path"),
+            "feature",
+        ]);
+        let _ = ui.send(Message::Open(path.clone())).await;
+        assert_eq!(ui.app.tabs.len(), 2);
+        let _ = ui.click("▣ terminal").await;
+        let shell = ui.app.tabs[1].terminal.id().expect("shell started");
+        start_sleep(&mut ui, shell).await;
+        let _ = ui.send(Message::Tabs(tabs::Message::Select(0))).await;
+        ui.fixture.repo.git(&[
+            "worktree",
+            "remove",
+            "--force",
+            path.to_str().expect("path"),
+        ]);
+        let _ = ui.send(Message::Toolbar(toolbar::Message::Refresh)).await;
+        assert_eq!(ui.app.tabs.len(), 2, "the busy tab stays open");
+        assert!(ui.app.tabs[1].folder_gone_noted);
+        assert!(ui.app.dialog.is_none(), "nothing asks meanwhile");
+    });
+}
+
 /// The first target whose press sends exactly `wanted`.
 fn target_sending(ui: &Ui, label: &str, wanted: &Message) -> Target {
     let wanted = format!("{wanted:?}");
@@ -4196,7 +4281,8 @@ async fn new_worktree_goes_beside_the_repository_and_opens_in_a_tab() {
         .join("agent-one");
     assert!(expected.exists(), "{} was created", expected.display());
     assert_eq!(ui.app.tabs.len(), 2, "and opened in a tab");
-    assert!(ui.shows(&format!("1:{name}")));
+    let main = ui.app.tabs[0].head_label().expect("main tree's branch");
+    assert!(ui.shows(&format!("1:{name} ⎇ {main}")));
     assert!(ui.shows(&format!("2:{name} ⎇ agent/one")));
     let _ = std::fs::remove_dir_all(expected.parent().expect("root"));
 }
@@ -6614,6 +6700,7 @@ async fn a_bare_commit_at_the_prompt_goes_to_the_commit_box() {
     let tab = ui.app.active_tab().expect("tab");
     assert_eq!(tab.code_view, diff_view::Role::Local);
     assert!(tab.commit.is_empty());
+    assert!(!tab.commit.details_open(), "a plain commit needs no Amend");
     assert!(ui.flash().contains("commit box"), "{}", ui.flash());
     // Nothing ran: git would have failed for want of an editor.
     assert_eq!(
@@ -6626,6 +6713,7 @@ async fn a_bare_commit_at_the_prompt_goes_to_the_commit_box() {
     let subject = ui.fixture.repo.git(&["log", "-1", "--format=%B"]);
     let tab = ui.app.active_tab().expect("tab");
     assert!(tab.commit.holds(&subject), "{subject:?}");
+    assert!(tab.commit.details_open(), "Amend is with the details");
     assert!(ui.flash().contains("Amend"), "{}", ui.flash());
 
     // With a message, the command runs as typed.
@@ -8279,6 +8367,54 @@ async fn the_maximized_shell_stays_when_opening_a_worktree_and_coming_back() {
     assert!(ui.app.terminal_has_focus());
 }
 
+#[tokio::test]
+async fn one_click_on_a_worktree_open_in_another_tab_switches_to_it() {
+    let mut ui = Ui::open().await;
+    ui.measure = false;
+    let folder = tempfile::tempdir().expect("worktree parent");
+    let path = folder
+        .path()
+        .canonicalize()
+        .map(gf_test_support::without_verbatim_prefix)
+        .expect("worktree parent path")
+        .join("wt");
+    ui.fixture.repo.git(&[
+        "worktree",
+        "add",
+        "-q",
+        path.to_str().expect("path"),
+        "feature",
+    ]);
+    let _ = ui.send(Message::Toolbar(toolbar::Message::Refresh)).await;
+    let _ = ui
+        .send(Message::RefsMode(worktrees::RefsMode::Worktrees))
+        .await;
+    let home = ui.app.tabs[0].repo.cwd().to_path_buf();
+
+    // No tab shows it yet: one click only picks it.
+    let _ = ui
+        .send(Message::Worktrees(worktrees::Message::Click(path.clone())))
+        .await;
+    assert_eq!(ui.app.tabs.len(), 1, "one click opens no new tab");
+    let _ = ui
+        .send(Message::Worktrees(worktrees::Message::Act(
+            worktrees::Action::Open,
+        )))
+        .await;
+    assert_eq!(ui.app.active, 1);
+
+    // Both trees have tabs now: one click goes either way.
+    let _ = ui
+        .send(Message::Worktrees(worktrees::Message::Click(home)))
+        .await;
+    assert_eq!(ui.app.active, 0);
+    let _ = ui
+        .send(Message::Worktrees(worktrees::Message::Click(path)))
+        .await;
+    assert_eq!(ui.app.active, 1);
+    assert_eq!(ui.app.tabs.len(), 2);
+}
+
 #[test]
 fn terminals_keep_their_shell_and_worktree_when_switching_panels_and_tabs() {
     // The desktop event thread enters Tokio for tasks but is not an async worker.
@@ -8580,6 +8716,106 @@ fn terminal_list_starts_shows_and_closes_shells() {
         .expect("the shell exits");
         assert!(ui.app.tabs[0].terminal.session(first).is_none());
         assert!(ui.shows("▣ terminal"));
+    });
+}
+
+/// Types `sleep 30` into the shell `id` and waits until it holds the
+/// terminal.
+#[cfg(unix)]
+async fn start_sleep(ui: &mut Ui, id: u64) {
+    use crate::features::terminal::Job;
+    let _ = ui
+        .send(Message::Terminal(iced_term::Event::BackendCall(
+            id,
+            iced_term::BackendCommand::Write(b"sleep 30\r".to_vec()),
+        )))
+        .await;
+    tokio::time::timeout(Duration::from_secs(15), async {
+        loop {
+            let tab = ui.app.tabs.iter().find(|t| t.terminal.owns(id));
+            let job = tab
+                .and_then(|t| t.terminal.session(id))
+                .map(|s| s.current_job());
+            if job == Some(Job::Running(Some("sleep".into()))) {
+                break;
+            }
+            tokio::time::sleep(Duration::from_millis(20)).await;
+        }
+    })
+    .await
+    .expect("sleep takes the PTY foreground");
+}
+
+#[cfg(unix)]
+#[test]
+fn closing_a_tab_asks_while_its_terminal_runs_a_program() {
+    let runtime = tokio::runtime::Runtime::new().expect("runtime");
+    let _entered = runtime.enter();
+    pollster::block_on(async {
+        let mut ui = Ui::open().await;
+        ui.measure = false;
+        let _ = ui.click("▣ terminal").await;
+        let shell = ui.app.tabs[0].terminal.id().expect("shell started");
+        start_sleep(&mut ui, shell).await;
+        let other = Fixture::new();
+        let path = other.repo.path().to_owned();
+        ui.others.push(other);
+        let _ = ui.send(Message::Open(path)).await;
+        assert_eq!(ui.app.tabs.len(), 2);
+
+        // From the tab bar, for a tab that is not shown.
+        let _ = ui.send(Message::Tabs(tabs::Message::Close(0))).await;
+        assert!(ui.shows("`sleep`"));
+        assert_eq!(ui.app.tabs.len(), 2, "nothing closes before the answer");
+        let _ = ui.send(Message::Dialog(dialog::Message::Cancel)).await;
+        assert!(ui.app.tabs[0].terminal.owns(shell), "cancel keeps it");
+
+        // From the dropdown, which gives way to the question.
+        let _ = ui.send(Message::Key(Shortcut::TabList)).await;
+        let _ = ui
+            .send(Message::TabList(tab_list::Message::CloseTab(0)))
+            .await;
+        assert!(ui.app.tab_list.is_none());
+        // The tab moved meanwhile: the answer still closes that one.
+        let _ = ui.app.move_tab(0, 1);
+        let _ = ui.click("[ Close ]").await;
+        assert_eq!(ui.app.tabs.len(), 1);
+        assert!(!ui.app.tabs[0].terminal.owns(shell));
+
+        // A shell at its prompt does not hold a tab open.
+        let _ = ui.send(Message::Key(Shortcut::CloseTab)).await;
+        assert!(ui.app.dialog.is_none());
+        assert!(ui.app.tabs.is_empty());
+    });
+}
+
+#[cfg(unix)]
+#[test]
+fn quitting_asks_while_a_terminal_runs_a_program() {
+    let runtime = tokio::runtime::Runtime::new().expect("runtime");
+    let _entered = runtime.enter();
+    pollster::block_on(async {
+        let mut ui = Ui::open().await;
+        ui.measure = false;
+        let _ = ui.click("▣ terminal").await;
+        let shell = ui.app.tabs[0].terminal.id().expect("shell started");
+        start_sleep(&mut ui, shell).await;
+
+        // The window's close button and the system's Quit.
+        let fx = ui.send(Message::QuitRequested).await;
+        assert_eq!(fx.window, 0, "gf stays");
+        assert!(ui.shows("`sleep` in a terminal"));
+        let fx = ui.send(Message::Key(Shortcut::Quit)).await;
+        assert_eq!(fx.window, 0, "asking again is not an answer");
+        let _ = ui.send(Message::Dialog(dialog::Message::Cancel)).await;
+        assert!(ui.app.dialog.is_none());
+
+        // ⌘Q asks the same, and so over the settings.
+        let _ = ui.send(Message::Key(Shortcut::Settings)).await;
+        let fx = ui.send(Message::Key(Shortcut::Quit)).await;
+        assert_eq!(fx.window, 0);
+        let fx = ui.click("[ Quit ]").await;
+        assert!(fx.window > 0, "agreed: gf quits");
     });
 }
 
@@ -9244,6 +9480,10 @@ async fn shots_of_each_look() {
             .send(Message::CodeView(crate::features::diff_view::Role::Local))
             .await;
         ui.shoot(&dir, &format!("{theme}-working-tree"));
+        let _ = ui
+            .send(Message::Commit(commit_box::Message::ToggleDetails))
+            .await;
+        ui.shoot(&dir, &format!("{theme}-working-tree-details"));
 
         let _ = ui.send(Message::Key(Shortcut::Settings)).await;
         let _ = ui
@@ -9541,6 +9781,83 @@ fn an_agent_in_a_shell_shows_what_it_does_and_when_it_asks() {
 }
 
 #[tokio::test]
+async fn the_agent_button_starts_a_connected_agent_or_offers_a_menu() {
+    use crate::features::{context_menu, settings_view::AgentRow, settings_view::Probe};
+    use gf_agent::install::HookState;
+    let mut ui = Ui::open().await;
+    let row = |key: &str, found: bool, hooked: bool| AgentRow {
+        provider: gf_agent::provider::find(key).expect("provider"),
+        file: PathBuf::from("settings.json"),
+        found,
+        hook: Probe::Known(if hooked {
+            HookState::Installed("gf-agent-hook".into())
+        } else {
+            HookState::Absent
+        }),
+        after_install: None,
+        additional_hook_file: None,
+    };
+    let starts = |messages: &[Message], key: &str| {
+        matches!(
+            messages,
+            [Message::Terminals(terminal::Message::Agent(k))] if *k == key
+        )
+    };
+
+    // Not connected, or not installed: no button.
+    ui.app.settings_page.agents = vec![row("claude", true, false), row("codex", false, true)];
+    assert!(!ui.shows("✦"));
+
+    // One: its name, starting it in a new shell.
+    ui.app.settings_page.agents = vec![row("claude", true, true), row("codex", false, true)];
+    let button = |ui: &Ui, mark: &str| {
+        ui.targets()
+            .into_iter()
+            .find(|t| t.label == mark)
+            .expect("the agent button")
+    };
+    assert!(ui.shows("claude"));
+    let at = button(&ui, "✦").at;
+    assert!(starts(&ui.press(at, mouse::Button::Left), "claude"));
+
+    // An agent that asks for permission: its mark, and pressing shows it.
+    ui.app.agent_cards = vec![worktrees::AgentCard {
+        shell: 999,
+        folder: PathBuf::from("/work/repo"),
+        key: "claude",
+        state: worktrees::AgentState::Asking,
+        status: "Bash rm x".into(),
+        subagents: 0,
+        since: std::time::Instant::now(),
+        tip: String::new(),
+    }];
+    let at = button(&ui, "?").at;
+    let pressed = ui.press(at, mouse::Button::Left);
+    assert!(matches!(
+        pressed.as_slice(),
+        [Message::Terminals(terminal::Message::ShowAgent(999))]
+    ));
+    ui.app.agent_cards.clear();
+
+    // Several: a menu of them.
+    ui.app.settings_page.agents = vec![row("claude", true, true), row("copilot", true, true)];
+    let _ = ui.click("agent ▾").await;
+    assert!(ui.shows("Start agent"));
+    assert!(ui.shows("claude"));
+    assert!(ui.shows("copilot"));
+    let picked = ui
+        .app
+        .menu
+        .as_mut()
+        .expect("the agent menu")
+        .update(context_menu::Message::Pick(1));
+    assert!(matches!(
+        picked,
+        context_menu::Outcome::Run(Message::Terminals(terminal::Message::Agent("copilot")))
+    ));
+}
+
+#[tokio::test]
 async fn settings_connect_an_agent_and_disconnect_it() {
     use crate::features::settings_view::Probe;
     use gf_agent::install::HookState;
@@ -9567,7 +9884,10 @@ async fn settings_connect_an_agent_and_disconnect_it() {
             settings_view::Section::Agents,
         )))
         .await;
-    assert_eq!(ui.app.settings_page.agents.len(), 2);
+    assert_eq!(
+        ui.app.settings_page.agents.len(),
+        gf_agent::provider::ALL.len()
+    );
     assert_eq!(claude(&ui), Some(Probe::Known(HookState::Absent)));
 
     // Asked first; then the bridge is copied to gf's data folder and named
@@ -9622,6 +9942,149 @@ async fn settings_connect_an_agent_and_disconnect_it() {
     assert!(!text.contains("gf-agent-hook"), "{text}");
     assert_eq!(claude(&ui), Some(Probe::Known(HookState::Absent)));
     assert!(ui.shows("Claude Code no longer reports to gf"));
+}
+
+#[tokio::test]
+async fn settings_connect_copilot_with_a_hook_file_of_gfs_own() {
+    use crate::features::settings_view::Probe;
+    use gf_agent::install::HookState;
+    let mut ui = Ui::welcome().await;
+    let home = tempfile::tempdir().expect("home");
+    let shipped = home.path().join("shipped-bridge");
+    std::fs::write(&shipped, "bridge").expect("bridge");
+    ui.app.agent_home = agents::Home::at(home.path(), Some(shipped));
+    let copilot_home = home.path().join(".copilot");
+    std::fs::create_dir_all(&copilot_home).expect("folder");
+    let settings = copilot_home.join("settings.json");
+    std::fs::write(&settings, "{\"theme\": \"dim\"}").expect("settings");
+    let file = copilot_home.join("hooks").join("gf.json");
+    let copilot = |ui: &Ui| {
+        ui.app
+            .settings_page
+            .agents
+            .iter()
+            .find(|r| r.provider.key == "copilot")
+            .map(|r| r.hook.clone())
+    };
+
+    let _ = ui.send(Message::Key(Shortcut::Settings)).await;
+    let _ = ui
+        .send(Message::Settings(settings_view::Message::Section(
+            settings_view::Section::Agents,
+        )))
+        .await;
+    assert_eq!(copilot(&ui), Some(Probe::Known(HookState::NoFile)));
+    assert!(ui.shows("hooks/gf.json"));
+
+    let _ = ui
+        .send(Message::Settings(settings_view::Message::AgentHook(
+            "copilot", true,
+        )))
+        .await;
+    assert_eq!(
+        ui.app.dialog.as_ref().map(|d| d.title.as_str()),
+        Some("Connect GitHub Copilot CLI")
+    );
+    assert!(ui.shows("Your own settings are not touched"));
+    let _ = ui.send(Message::Dialog(dialog::Message::Submit)).await;
+    let text = std::fs::read_to_string(&file).expect("hook file");
+    assert!(text.contains("\"version\": 1"), "{text}");
+    assert!(text.contains("gf-agent-hook"), "{text}");
+    assert_eq!(
+        std::fs::read_to_string(&settings).expect("settings"),
+        "{\"theme\": \"dim\"}",
+        "the user's settings are left alone"
+    );
+    assert!(matches!(
+        copilot(&ui),
+        Some(Probe::Known(HookState::Installed(_)))
+    ));
+
+    let _ = ui
+        .send(Message::Settings(settings_view::Message::AgentHook(
+            "copilot", false,
+        )))
+        .await;
+    assert!(ui.shows("Delete gf's hook file"));
+    let _ = ui.send(Message::Dialog(dialog::Message::Submit)).await;
+    assert!(!file.exists());
+    assert_eq!(copilot(&ui), Some(Probe::Known(HookState::NoFile)));
+    assert!(ui.shows("GitHub Copilot CLI no longer reports to gf"));
+}
+
+// Replays Copilot's captured permission notice in the app's POSIX shell.
+#[cfg(unix)]
+#[test]
+fn copilot_cancelled_permission_clears_the_card() {
+    let runtime = tokio::runtime::Runtime::new().expect("runtime");
+    let _entered = runtime.enter();
+    pollster::block_on(async {
+        let mut ui = Ui::open().await;
+        let home = tempfile::tempdir().expect("home");
+        ui.app.agent_home = agents::Home::at(home.path(), None);
+        let _ = ui.click("▣ terminal").await;
+        let shell = ui.app.tabs[0].terminal.id().expect("shell");
+        let root = ui.app.tabs[0].repo.cwd().to_owned();
+        let session = "92df4c6d-8e90-40b7-a7f6-6df5ecad680c";
+        let hook = |raw: serde_json::Value| {
+            Message::Agent(gf_agent::transport::Envelope {
+                provider: "copilot".into(),
+                terminal: Some(shell.to_string()),
+                payload: raw.to_string().into_bytes(),
+            })
+        };
+        let activity = |ui: &Ui| {
+            ui.app.tabs[0]
+                .worktrees
+                .agent_on(&root)
+                .map(|agent| agent.state)
+        };
+        let _ = ui
+            .send(hook(serde_json::json!({
+                "hook_event_name": "PreToolUse",
+                "session_id": session,
+                "cwd": root,
+                "tool_name": "Bash",
+                "tool_input": {"command": "touch made-by-copilot.txt"},
+            })))
+            .await;
+        // A nested subagent names its own session; it is still this agent's.
+        let _ = ui
+            .send(hook(serde_json::json!({
+                "hook_event_name": "UserPromptSubmit",
+                "session_id": "inner",
+                "agent_id": "inner",
+                "parent_agent_id": "middle",
+                "cwd": root,
+                "prompt": "look",
+            })))
+            .await;
+        assert_eq!(activity(&ui), Some(worktrees::AgentState::Working));
+        let watch = ui.app.update(hook(serde_json::json!({
+            "hook_event_name": "Notification",
+            "sessionId": session,
+            "cwd": root,
+            "notification_type": "permission_prompt",
+            "message": "Run command: touch made-by-copilot.txt",
+        })));
+        assert_eq!(activity(&ui), Some(worktrees::AgentState::Asking));
+        let log = home
+            .path()
+            .join(".copilot")
+            .join("session-state")
+            .join(session);
+        std::fs::create_dir_all(&log).expect("session folder");
+        // Answered after the notice came: the captured log, moved later.
+        let captured =
+            include_str!("../../../gf-agent/tests/fixtures/copilot-permission/04-cancelled.jsonl");
+        std::fs::write(
+            log.join("events.jsonl"),
+            captured.replace("\"2026-12-08T", "\"2999-12-08T"),
+        )
+        .expect("cancelled request");
+        let _ = ui.finish(watch).await;
+        assert_eq!(activity(&ui), Some(worktrees::AgentState::Waiting));
+    });
 }
 
 // Uses the app's ordinary POSIX shell to replay Claude's captured permission events.

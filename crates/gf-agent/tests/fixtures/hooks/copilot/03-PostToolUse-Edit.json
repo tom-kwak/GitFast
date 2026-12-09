@@ -1,0 +1,13 @@
+{
+  "hook_event_name": "PostToolUse",
+  "session_id": "29037afb-4774-4f2b-a4f0-b42a7f3a8e02",
+  "timestamp": "2026-12-08T01:09:13.000Z",
+  "cwd": "/work/repo",
+  "tool_use_id": "custom_call_0fNOKVdns70YxOuEkep2rHbx",
+  "tool_name": "Edit",
+  "tool_input": "*** Begin Patch\n*** Add File: copilot.txt\n+hello\n*** End Patch\n",
+  "tool_result": {
+    "result_type": "success",
+    "text_result_for_llm": "Added 1 file(s): /work/repo/copilot.txt"
+  }
+}

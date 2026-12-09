@@ -47,8 +47,12 @@
 //! Every line has a fixed height and the text is cut to the panel width, so
 //! statuses coming and going never move anything. The order is stable: the
 //! main tree first, then by name. Statuses are read in the background (see
-//! [`State::request`]) only while the view is shown. ⏎ / a double click
-//! opens a tree in a tab, `c` compares it with the base, `m` merges it into
+//! [`State::request`]) only while the view is shown. A click on a tree open
+//! in another tab (`◉`) switches to that tab, taking the list as it is
+//! along ([`State::handoff`]) so nothing moves under the pointer. On any
+//! other card a click shows its branch's history, and ⏎ / a double click
+//! opens the tree in a tab (a new tab costs a repository and a watcher,
+//! so it takes the second click). `c` compares it with the base, `m` merges it into
 //! the base (in the tree that has the base checked out), `b` sets the base,
 //! `e`/`t` open it in the IDE / a terminal, `d` removes it, `.` lists all.
 //!
@@ -285,7 +289,8 @@ struct LoadedStatus {
 
 #[derive(Debug, Clone)]
 pub enum Message {
-    /// A click on a card; a second one on the same card opens it.
+    /// A click on a card: switches to its tab when another tab shows it,
+    /// else selects it, and a second one on the same card opens it.
     Click(PathBuf),
     /// Keyboard selection (never counts as a click).
     Select(PathBuf),
@@ -308,6 +313,8 @@ pub enum Message {
 pub enum Action {
     Open,
     Compare,
+    /// Show only its branch's work: the commits made on its own line.
+    WorkHistory,
     Editor,
     Terminal,
     Reveal,
@@ -331,12 +338,20 @@ pub enum Output {
     /// Show this revision's history (full ref name or commit id).
     ShowRevision(String),
     OpenRepo(PathBuf),
+    /// Go to the tab that shows the tree at `path` (`real`: resolved).
+    SwitchTab {
+        path: PathBuf,
+        real: Option<PathBuf>,
+    },
     /// The work done in a tree: its commits since it left the base.
     Compare {
         from: Oid,
         to: Oid,
         count: usize,
     },
+    /// Show the work of this local branch (short name): the commits it
+    /// made on its own line.
+    WorkHistory(String),
     Editor(PathBuf),
     Terminal(PathBuf),
     /// Show this shell: the AI agent working in the tree runs there.
@@ -386,6 +401,15 @@ pub enum Output {
         show: Option<String>,
         menu: Menu<Message>,
     },
+}
+
+/// The list as one tab's view shows it, for the tab a click switches to
+/// (see [`State::take_over`]).
+#[derive(Debug, Clone)]
+pub struct Handoff {
+    cards: Vec<Card>,
+    base: Option<String>,
+    scroll: ScrollPos,
 }
 
 impl State {
@@ -522,6 +546,28 @@ impl State {
                 .find(|c| c.current)
                 .map(|c| c.tree.path.clone());
         }
+    }
+
+    /// The list as this view shows it: the trees of every tab on the
+    /// repository are the same, and this view's were read last.
+    pub fn handoff(&self) -> Handoff {
+        Handoff {
+            cards: self.cards.clone(),
+            base: self.base.clone(),
+            scroll: self.scroll,
+        }
+    }
+
+    /// Shows the list as another tab's view did (statuses, scroll), marking
+    /// this tab's tree, so switching from a card moves nothing on screen.
+    /// The task puts the list at the same scroll offset.
+    pub fn take_over<M: Send + 'static>(&mut self, from: Handoff) -> Task<M> {
+        self.cards = from.cards;
+        self.base = from.base;
+        self.scroll = from.scroll;
+        self.last_click = None;
+        self.select_here();
+        nav::scroll_y(LIST_ID, self.scroll.offset)
     }
 
     /// Drops the selection so the tree this tab shows is marked again
@@ -703,6 +749,16 @@ impl State {
         self.selected().and_then(Self::show)
     }
 
+    /// Where a click on the card at `path` goes when another tab shows it.
+    fn switch_to(&self, path: &Path) -> Option<Output> {
+        let i = self.index_of(path)?;
+        let card = &self.cards[i];
+        (card.in_tab && !card.current && !card.removing).then(|| Output::SwitchTab {
+            path: card.tree.path.clone(),
+            real: card.real.clone(),
+        })
+    }
+
     fn output_for(&self, action: Action) -> Option<Output> {
         let card = self.selected()?;
         if card.removing {
@@ -725,6 +781,8 @@ impl State {
                     count: usize::try_from(s.ahead_of_base).unwrap_or(usize::MAX),
                 }
             }
+            // A detached tree has no branch to show the work of.
+            Action::WorkHistory => Output::WorkHistory(card.tree.branch.clone()?),
             Action::Editor if readable => Output::Editor(path),
             Action::Terminal if readable => Output::Terminal(path),
             Action::Agent => Output::Agent(self.on_cards.get(&path)?.agent.shell),
@@ -816,6 +874,12 @@ impl State {
             "what it changed since it branched off",
             Action::Compare,
         );
+        add(
+            'h',
+            "branch work history",
+            "only the commits made on its branch",
+            Action::WorkHistory,
+        );
         let base = card.status.as_ref().and_then(|s| s.base.clone());
         if let Some(base) = &base {
             let update = format!("update from {base}…");
@@ -905,6 +969,7 @@ impl State {
         match nav.key {
             Key::Enter | Key::Space => return act(Action::Open),
             Key::Char('c') => return act(Action::Compare),
+            Key::Char('h') => return act(Action::WorkHistory),
             Key::Char('e') => return act(Action::Editor),
             Key::Char('t') => return act(Action::Terminal),
             Key::Char('a') => return act(Action::Agent),
@@ -1028,7 +1093,7 @@ impl State {
             widgets::tip(
                 t,
                 row![elbow(), colored(t, "◉", t.dim)],
-                "open in another tab".into(),
+                "open in another tab · click to switch".into(),
             )
         } else if on_base {
             space::horizontal().into()
@@ -1037,7 +1102,15 @@ impl State {
         };
         let name = c.name();
         let shown = format::truncate_columns(&name, name_cols);
-        let where_tip = format!("{} · right-click for actions", format::tilde(&c.tree.path));
+        let open_hint = if c.in_tab || c.removing {
+            ""
+        } else {
+            " · double-click opens in a tab"
+        };
+        let where_tip = format!(
+            "{}{open_hint} · right-click for actions",
+            format::tilde(&c.tree.path)
+        );
         // A name cut with `…` shows whole in the tooltip.
         let name_tip = if shown == name {
             where_tip
@@ -1383,7 +1456,7 @@ fn part_color(t: &Tokens, part: Part) -> iced::Color {
 
 /// An agent's color: what needs the user stands out, work in progress is
 /// the accent, an agent at rest is dim.
-fn agent_color(t: &Tokens, state: AgentState) -> iced::Color {
+pub fn agent_color(t: &Tokens, state: AgentState) -> iced::Color {
     match state {
         AgentState::Asking => t.warning(),
         AgentState::Done => t.success(),
@@ -1638,6 +1711,10 @@ impl Feature for State {
     fn update(&mut self, message: Message) -> Update<Message, Output> {
         match message {
             Message::Click(path) => {
+                if let Some(out) = self.switch_to(&path) {
+                    self.last_click = None;
+                    return Update::output(out);
+                }
                 let now = Instant::now();
                 let double = self
                     .last_click
@@ -1973,6 +2050,60 @@ mod tests {
     }
 
     #[test]
+    fn a_click_on_a_tree_open_in_another_tab_switches_to_it() {
+        let mut s = state();
+        s.set_tabs(vec!["/r".into(), "/a".into()], "/r".into());
+        let u = s.update(Message::Click("/a".into()));
+        assert!(matches!(
+            u.output,
+            Some(Output::SwitchTab { path, real: None }) if path.as_path() == Path::new("/a")
+        ));
+        assert_eq!(
+            s.selected().map(Card::name).as_deref(),
+            Some("main"),
+            "this tab's selection stays"
+        );
+        // A tree with no tab still takes two clicks to open.
+        let u = s.update(Message::Click("/b".into()));
+        assert!(matches!(u.output, Some(Output::ShowRevision(r)) if r == "refs/heads/b"));
+        // This tab's own tree: nothing to switch to.
+        let u = s.update(Message::Click("/r".into()));
+        assert!(!matches!(u.output, Some(Output::SwitchTab { .. })));
+    }
+
+    #[test]
+    fn a_tree_being_removed_is_not_switched_to() {
+        let mut s = state();
+        s.set_tabs(vec!["/r".into(), "/a".into()], "/r".into());
+        s.start_removing(&paths(&["/a"]));
+        let u = s.update(Message::Click("/a".into()));
+        assert!(!matches!(u.output, Some(Output::SwitchTab { .. })));
+    }
+
+    #[test]
+    fn the_tab_switched_to_shows_the_list_as_it_was() {
+        let mut from = state();
+        from.set_tabs(vec!["/r".into(), "/a".into()], "/r".into());
+        loaded(&mut from, vec![("/b", status(3))]);
+        from.scroll = ScrollPos {
+            offset: 120.0,
+            height: 300.0,
+            content: 900.0,
+        };
+        // The other tab read nothing yet and sits at the top.
+        let mut to = State::default();
+        to.set_worktrees(&[tree("/r", "main"), tree("/b", "b"), tree("/a", "a")]);
+        to.set_tabs(vec!["/r".into(), "/a".into()], "/a".into());
+        let _: Task<()> = to.take_over(from.handoff());
+        assert!((to.scroll.offset - 120.0).abs() < f32::EPSILON);
+        let b = to.cards().iter().find(|c| c.name() == "b");
+        assert!(b.is_some_and(|c| c.status.is_some()), "statuses come along");
+        let here = to.cards().iter().find(|c| c.current).map(Card::name);
+        assert_eq!(here.as_deref(), Some("a"), "the new tab marks its own tree");
+        assert_eq!(to.selected().map(Card::name).as_deref(), Some("a"));
+    }
+
+    #[test]
     fn a_click_after_a_keyboard_selection_does_not_open() {
         let mut s = state();
         let _ = s.update(Message::Select("/a".into()));
@@ -2061,6 +2192,24 @@ mod tests {
             s.output_for(Action::Compare),
             Some(Output::Compare { count: 3, .. })
         ));
+    }
+
+    #[test]
+    fn work_history_shows_the_trees_branch() {
+        let mut s = state();
+        loaded(&mut s, vec![("/a", status(1))]);
+        let _ = s.update(Message::Select("/a".into()));
+        assert!(matches!(
+            s.output_for(Action::WorkHistory),
+            Some(Output::WorkHistory(ref b)) if b == "a"
+        ));
+        assert!(
+            s.menu()
+                .expect("menu")
+                .entries
+                .iter()
+                .any(|e| matches!(e, Entry::Item { label, .. } if label == "branch work history"))
+        );
     }
 
     fn text(parts: Vec<(String, Part)>) -> String {

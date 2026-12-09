@@ -20,7 +20,6 @@ mod advanced;
 mod agents;
 mod branch_delete;
 mod checkout;
-mod claude_permission;
 mod clone;
 mod dialogs;
 mod drag;
@@ -39,7 +38,9 @@ mod layout;
 mod mem_bench;
 mod ops;
 mod outputs;
+mod permission_watch;
 mod prompt_commands;
+mod quit;
 #[cfg(test)]
 mod regression_tests;
 mod repo_tabs;
@@ -49,6 +50,7 @@ mod terminals;
 #[cfg(test)]
 mod ui_sweep;
 mod undoing;
+mod work_history;
 mod worktree_ops;
 
 use std::collections::{HashMap, HashSet};
@@ -184,7 +186,8 @@ pub enum Message {
     AgentSocket(bool),
     /// Ends the turns of agents that went quiet ([`terminal::AGENT_QUIET`]).
     AgentQuiet,
-    ClaudePermissionRejected(u64, u64),
+    /// The user turned down the permission prompt a shell's watch looks at.
+    PermissionRejected(u64, u64),
     /// Clicks on the terminal cards.
     Terminals(terminal::Message),
     PaintTerminal,
@@ -208,6 +211,10 @@ pub enum Message {
     WorktreePoll,
     /// The window gained (`true`) or lost focus.
     WindowFocus(bool),
+    /// The window is up.
+    WindowOpened,
+    /// The window's close button, or the system's Quit.
+    QuitRequested,
     WindowSize(iced::Size),
     /// The error in the status line was pressed: dismissed, log shown.
     FlashPressed,
@@ -250,6 +257,9 @@ pub enum Message {
     OpenPicker,
     /// Missing recent folders found by the latest welcome screen check.
     RecentFoldersChecked(u64, HashSet<PathBuf>),
+    /// Tabs of linked trees whose folder is gone, found off the UI thread,
+    /// and a linked tree's failed refresh to report unless it is one.
+    WorktreesGone(Vec<RepoId>, Option<(RepoId, String)>),
     /// An animation frame (only subscribed to while something animates).
     Frame,
 
@@ -297,6 +307,14 @@ pub enum Message {
     Picked(Option<PathBuf>),
     Loaded(RepoId, Result<Arc<Snapshot>, String>),
     HistoryLoaded(RepoId, u64, String, Result<Arc<History>, String>),
+    /// The work of a branch (full ref name) found, for the request it
+    /// answers.
+    WorkLoaded(
+        RepoId,
+        String,
+        work_history::Asked,
+        Result<Option<gf_git::BranchWork>, String>,
+    ),
     CommitSearchFinished(
         RepoId,
         u64,
@@ -451,6 +469,9 @@ pub struct App {
     prompt: prompt::State,
     log: command_log::State,
     dialog: Option<Dialog<Purpose>>,
+    /// The dialog the quit question covers, back once it is cancelled
+    /// (see `App::request_quit`).
+    behind_quit: Option<Dialog<Purpose>>,
     code_dialog: Option<code_view::State>,
     code_dialog_request: u64,
     settings_open: bool,
@@ -479,6 +500,8 @@ pub struct App {
     sync: Option<(toolbar::Sync, CancellationToken)>,
     /// A clone from the open window, shown in the status line.
     cloning: Option<clone::Cloning>,
+    /// Quitting once the cancelled clone has cleaned up.
+    quitting: bool,
     /// Keyed by worktree git directory so a running switch survives closing its tab.
     checkouts: HashMap<PathBuf, Checkout>,
     stage_files: HashMap<PathBuf, ops::FileStages>,
@@ -530,6 +553,8 @@ pub struct App {
     /// Whose agent settings AGENTS reads and changes (tests use a
     /// folder of their own).
     agent_home: agents::Home,
+    /// The agents in every tab's shells (the status line's agent button).
+    agent_cards: Vec<worktrees::AgentCard>,
 }
 
 impl App {
@@ -569,6 +594,7 @@ impl App {
             prompt: prompt::State::default(),
             log: command_log::State::default(),
             dialog: None,
+            behind_quit: None,
             code_dialog: None,
             code_dialog_request: 0,
             settings_open: false,
@@ -583,6 +609,7 @@ impl App {
             pointer: crate::widgets::pointer::Pointer::default(),
             sync: None,
             cloning: None,
+            quitting: false,
             checkouts: HashMap::new(),
             stage_files: HashMap::new(),
             deleting_branches: HashSet::new(),
@@ -609,6 +636,7 @@ impl App {
             agent_socket,
             agent_socket_ready: false,
             agent_home: agents::Home::user(),
+            agent_cards: Vec::new(),
         };
         let git_check = Task::perform(
             async {
@@ -629,6 +657,8 @@ impl App {
         let editors = Self::detect_editors();
         let recent_folders = app.check_recent_folders();
         let agent_bridge = app.refresh_agent_bridge();
+        // Which agents are connected: the status line's agent button.
+        let agent_hooks = app.probe_agent_hooks();
         (
             app,
             Task::batch([
@@ -638,6 +668,7 @@ impl App {
                 editors,
                 recent_folders,
                 agent_bridge,
+                agent_hooks,
             ]),
         )
     }
@@ -733,6 +764,7 @@ impl App {
         self.settle_agents();
         self.pace_shells();
         let task = Task::batch([task, self.sync_history_search(), self.load_due()]);
+        crate::platform::quit::set_at_stake(self.quit_at_stake());
         self.busy_since = if self.busy() {
             self.busy_since.or_else(|| Some(Instant::now()))
         } else {
@@ -855,9 +887,7 @@ impl App {
                 self.end_quiet_agent_turns();
                 Task::none()
             }
-            Message::ClaudePermissionRejected(shell, watch) => {
-                self.on_claude_permission_rejected(shell, watch)
-            }
+            Message::PermissionRejected(shell, watch) => self.on_permission_rejected(shell, watch),
             Message::TerminalJobs => {
                 let now = std::time::Instant::now();
                 for tab in &mut self.tabs {
@@ -1285,6 +1315,11 @@ impl App {
                 Task::none()
             }
             Message::Dropped(dropped) => self.on_dropped(dropped),
+            Message::WindowOpened => {
+                crate::platform::quit::guard();
+                Task::none()
+            }
+            Message::QuitRequested => self.request_quit(),
             Message::Restored(repos, active) => self.on_tabs_restored(repos, active),
             // Tests cannot show the system's folder chooser: it is cancelled.
             Message::PickFolder if cfg!(test) => Task::done(Message::Picked(None)),
@@ -1306,11 +1341,15 @@ impl App {
                 }
                 Task::none()
             }
+            Message::WorktreesGone(gone, failed) => self.on_worktrees_gone(gone, failed),
             Message::Frame => Task::none(),
             Message::Picker(m) => self.on_picker(m),
             Message::Picked(Some(path)) => self.update(Message::Open(path)),
             Message::Picked(None) => self.restore_focus(),
             Message::Loaded(id, result) => self.on_loaded(id, result),
+            Message::WorkLoaded(id, full, asked, result) => {
+                self.work_loaded(id, full, asked, result)
+            }
             Message::HistoryLoaded(id, request, rev, result) => {
                 let Some(tab) = self
                     .tab_mut(id)
@@ -1632,6 +1671,7 @@ impl App {
         // While a dialog is open only its keys apply.
         if self.dialog.is_some() {
             return match k {
+                Shortcut::Quit => self.request_quit(),
                 // Esc closes a dropped-down list before the dialog.
                 Shortcut::Escape if self.dialog.as_ref().is_some_and(Dialog::suggestions_open) => {
                     self.update(Message::Dialog(dialog::Message::CloseSuggestions))
@@ -1658,7 +1698,7 @@ impl App {
         if self.settings_open {
             return match k {
                 Shortcut::Settings | Shortcut::Escape => self.toggle_settings(),
-                Shortcut::Quit => iced::exit(),
+                Shortcut::Quit => self.request_quit(),
                 Shortcut::SelectTab(i) => match settings_view::Section::nth(i) {
                     Some(section) => self.show_settings_section(section),
                     None => Task::none(),
@@ -1832,7 +1872,7 @@ impl App {
                     _ => Task::none(),
                 }
             }
-            Shortcut::Quit => iced::exit(),
+            Shortcut::Quit => self.request_quit(),
         }
     }
 
@@ -1848,6 +1888,9 @@ impl App {
             Subscription::run_with(agents::Socket(self.agent_socket.clone()), agents::events),
             event::listen_with(events::global_event),
             iced::system::theme_changes().map(Message::SystemTheme),
+            window::open_events().map(|_| Message::WindowOpened),
+            window::close_requests().map(|_| Message::QuitRequested),
+            Subscription::run(quit::system_requests),
         ];
         if self.drag.is_some() {
             subs.push(event::listen_with(drag::drag_event));

@@ -403,6 +403,7 @@ impl App {
                 terminal_open: tab.terminal.visible(),
                 on_log: Message::Key(Shortcut::ToggleLog),
                 log_open: self.settings.appearance.show_command_log && !tab.terminal.visible(),
+                agent: self.agent_button(),
             }),
             status_line::Actions {
                 on_changes: tab
@@ -738,7 +739,15 @@ fn main_area<'a>(
                         .map(Message::Changes)
                 ))
                 .height(Length::FillPortion(3)),
-                container(tab.commit.view(cx).map(Message::Commit)).height(Length::FillPortion(2)),
+                // Folded to its summary line, the commit box leaves the
+                // space to the files.
+                container(tab.commit.view(cx).map(Message::Commit)).height(
+                    if tab.commit.details_open() {
+                        Length::FillPortion(2)
+                    } else {
+                        Length::Shrink
+                    }
+                ),
             ]
             .spacing(4);
             let diff = frame(Pane::Diff, tab.local_diff.view(cx).map(Message::LocalDiff));

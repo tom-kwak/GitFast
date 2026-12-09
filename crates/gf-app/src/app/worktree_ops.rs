@@ -21,12 +21,14 @@ impl App {
             // Picking a card on the way to opening it keeps a maximized shell.
             Output::ShowRevision(rev) => self.show_revision(Some(rev), true),
             Output::OpenRepo(path) => self.update(Message::Open(path)),
+            Output::SwitchTab { path, real } => self.switch_to_tree(path, real.as_deref()),
             Output::Compare { from, to, count } => self.show_diff(DiffSource::Range {
                 from: from.to_string(),
                 to,
                 count,
                 contiguous: true,
             }),
+            Output::WorkHistory(branch) => self.show_work_history(format!("refs/heads/{branch}")),
             Output::Editor(path) => self.open_in_editor(path),
             Output::Terminal(path) => {
                 if let Some(index) = self.tab_index(&path) {
@@ -251,6 +253,25 @@ impl App {
                 self.update(Message::Open(path))
             }
         }
+    }
+
+    /// Goes to the tab of the tree a card click picked. That tab's panel
+    /// takes the list as this one showed it, so the card stays under the
+    /// pointer. With the tab gone meanwhile, the tree opens in a new one.
+    fn switch_to_tree(&mut self, path: PathBuf, real: Option<&Path>) -> Task<Message> {
+        let Some(i) = self
+            .tabs
+            .iter()
+            .position(|t| same_folder(t.repo.cwd(), &path, real))
+        else {
+            return self.update(Message::Open(path));
+        };
+        if i == self.active {
+            return Task::none();
+        }
+        let handoff = self.tabs.get(self.active).map(|t| t.worktrees.handoff());
+        let scroll = handoff.map_or_else(Task::none, |h| self.tabs[i].worktrees.take_over(h));
+        Task::batch([self.select_tab(i), scroll])
     }
 
     /// Says where [`Self::integrate_in_tree`] runs for the tree at `path`.

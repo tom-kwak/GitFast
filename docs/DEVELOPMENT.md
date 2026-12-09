@@ -60,6 +60,7 @@ cargo test --workspace
 | `gf-config` | 설정(`Settings`), 경로(`AppPaths`), 호스팅 계정 메타데이터와 저장소별 Jira 링크 설정 | serde + toml. Git 호스팅 토큰은 Git credential helper가 보관합니다 |
 | `gf-watch` | 파일 감시 → `CoreEvent` | |
 | `gf-test-support` | 테스트용 임시 저장소 | |
+| `gf-macos-quit` | macOS의 `terminate:`(메뉴 Quit·⌘Q, Dock, 로그아웃)를 보류하게 하는 `applicationShouldTerminate:` 추가 | 워크스페이스는 `unsafe_code = "forbid"`라 이 코드만 따로 둡니다. 다른 것은 넣지 않습니다. `gf-app/src/platform/quit.rs`가 부릅니다 |
 | `gf-app` | iced 0.14 앱(바이너리) | 코어를 부르기만 하고 git 로직을 넣지 않습니다 |
 | `gf-commands`, `gf-flow`, `gf-auth` | M5~M7용 자리(현재 비어 있음) | 사용 시작 시 루트 `Cargo.toml`의 주석을 풉니다 |
 
@@ -80,6 +81,7 @@ src/
 ├─ logging.rs        tracing 설정(stderr + 날짜별 로그 파일)
 ├─ platform/         운영체제별 차이를 모두 모은 곳(§4-1)
 │  ├─ mod.rs         홈 폴더, 경로 구분자, 파일 관리자(reveal), 브라우저, 창 설정
+│  ├─ quit.rs        시스템의 종료 요청(macOS 메뉴·Dock·로그아웃)을 앱에 전달
 │  ├─ editors.rs     외부 에디터: 설치된 에디터 찾기(macOS 번들 ID, Windows 레지스트리), 열기, 사용자 명령(`%TARGET_PATH%`)
 │  └─ keys.rs        단축키 표기: macOS `⌘⇧K` → 그 외 `Ctrl+Shift+K`
 ├─ app/              루트 App (메시지 라우팅, 화면 조합, 피처 간 조정)
@@ -87,7 +89,7 @@ src/
 │  ├─ events.rs      iced의 키, 입력기, 창 이벤트를 App 메시지로 변환(전역 키 → KeyInput)
 │  ├─ layout.rs      창의 패널과 오버레이 배치, 구분선 드래그와 크기 저장
 │  ├─ repo_tabs.rs   저장소 탭 열기·전환·정렬·닫기, 최근 목록과 세션 복원
-│  ├─ claude_permission.rs  권한 대기 중 Claude 대화 기록에서 사용자 거절 확인
+│  ├─ permission_watch.rs  권한 대기 중 hook이 알리지 않는 거절 확인(Claude 대화 기록, Copilot `events.jsonl`)
 │  ├─ prompt_commands.rs  프롬프트 입력, 내장 명령, 직접 입력한 git 명령 실행과 결과 처리
 │  ├─ outputs.rs     피처 Output 처리(on_history, on_sidebar …)
 │  ├─ checkout.rs    브랜치 전환 대상과 연결 워크트리 확인, 충돌 경로 조회, 전환 확인창
@@ -95,9 +97,10 @@ src/
 │  ├─ advanced.rs    merge/rebase/cherry-pick/bisect
 │  ├─ undoing.rs     ⌘Z/⌘⇧Z: 가드 확인 → (확인창) → 복원, undo 목록
 │  ├─ dialogs.rs     공통 확인 다이얼로그(Confirm, Purpose)
+│  ├─ quit.rs        종료: ⌘Q·`:quit`·창 닫기·시스템 Quit을 모아, 터미널 프로그램이나 git 작업(fetch/pull/push, clone, 브랜치 전환·삭제, 로그의 쓰기 명령)이 실행 중이면 확인. clone은 취소하고 정리한 뒤 종료. 저장소 탭 닫기의 확인은 repo_tabs.rs
 │  ├─ drag.rs        브랜치·커밋을 체크아웃한 브랜치에 끌어 놓기. 행의 이동 거리는 같은 좌표계로 재고, 마우스를 놓거나 창을 벗어나는 이벤트는 전역에서 받음. 놓으면 merge·rebase·cherry-pick 메뉴(각각 기존 확인을 거침)
 │  ├─ focus.rs       앞에 표시할 모달 판정, 키 라우팅, 포커스 복원, 패널 테두리
-│  ├─ worktree_ops.rs  worktrees 패널의 Output 처리(열기, 제거, merge into base, update from base …)
+│  ├─ worktree_ops.rs  worktrees 패널의 Output 처리(열기, 열린 탭으로 전환, 제거, merge into base, update from base …)
 │  ├─ branch_delete.rs 여러 ref를 골라 한 번에 삭제
 │  ├─ reveal.rs      blame 등에서 커밋을 히스토리에서 찾아 선택·스크롤
 │  ├─ settings.rs    설정 화면(섹션별) → 공유 설정, 서버별 HTTPS 계정(ACCOUNTS: 사용자별 토큰 보관 상태·새로 확인)과 인증 실패 시 로그인 후 재실행
@@ -162,7 +165,7 @@ impl Feature for State {
     fn view<'a>(&'a self, cx: Cx<'a>) -> Element<'a, Message> {
         let t = cx.tokens;          // 색·크기는 반드시 토큰에서
         let Some(snap) = cx.snapshot else {
-            return widgets::panel(t, "TITLE".into(), widgets::empty_hint(t, "loading…"));
+            return widgets::panel_with_action(t, "TITLE".into(), space(), widgets::empty_hint(t, "loading…"));
         };
         todo!()
     }
@@ -202,7 +205,7 @@ mod tests { /* update/nav 단위 테스트 */ }
 
 `RepoTab`이 터미널 상태(셸 목록)를 소유하고, App은 세션 ID로 출력과 종료 이벤트를 해당 셸에 전달합니다. 셸마다 보관하는 스크롤백은 Settings → TOOLS → TERMINAL의 `scrollback`(`settings.toml`의 `[terminal] scrollback`, 기본 1000줄, 100~100,000)으로 정합니다. 바꾸면 열린 셸에도 바로 적용하고, 줄이면 오래된 줄부터 버립니다(`Terminal::set_scrollback`). 파일에 범위 밖 값이 있으면 `TerminalSettings::scrollback_lines`가 범위 안으로 맞춥니다. iced_term은 그리기용으로 지금 보이는 화면의 셀만 복사해 둡니다(`RenderableContent`, 줄 수 × 칸 수). 스크롤백 크기와 상관없이 키 입력과 출력마다 드는 복사량이 같습니다. 위치는 원래 grid의 좌표를 그대로 써서 스크롤한 상태에서도 선택·링크 범위와 맞습니다. 링크를 열 때는 이 복사본이 아니라 원래 grid에서 URL을 다시 찾으므로, 화면 밖으로 이어진 줄도 읽습니다. 보이지 않는 셸은 이 복사본을 버리고(`Terminal::release_snapshot`), 다시 보일 때 바로 새로 복사합니다(`Terminal::refresh`). 셸이 끝나거나 닫혀 채널이 닫히면 구독 스트림도 끝납니다(panic하거나 계속 돌지 않음). 셸 출력의 `Wakeup`은 App에 바로 넘기지 않고 구독 스트림에서 합칩니다(`terminal/pace.rs`). iced는 메시지마다 창 전체를 다시 만들고 그리므로, 출력이 많은 프로그램(에이전트, 빌드)이 보내는 초당 수백 개의 `Wakeup`을 그대로 넘기면 셸을 숨겨도 초당 ~90번 다시 그렸습니다(CPU 22%). 첫 `Wakeup`은 바로 보내고(타이핑이 늦지 않게), 그 뒤로 간격 안에 온 것은 간격이 지나면 하나로 보냅니다. 간격은 앞 탭에서 보이는 셸이 한 프레임(16ms), 나머지 셸은 0.5초입니다(`App::pace_shells`가 메시지마다 `terminal::State::pace`로 정함). 숨은 셸에 필요한 건 출력 표시(`•`)와 실행 중인 프로그램 확인뿐이라 0.5초면 됩니다. 다른 이벤트(제목, 종료, OSC 52 복사, 프로그램에 보내는 응답)는 기다리던 `Wakeup` 뒤에 바로 보냅니다. 보이는 셸의 `Wakeup`은 받은 메시지에서 바로 그립니다(`PaintTerminal`을 기다려 한 번 더 다시 그리지 않음). 수정 전후 바이너리로 같은 작업을 3번씩 잰 결과(M5, 120Hz, 창 1280×852): 색 있는 화면을 9초간 다시 그리는 작업에서 셸이 보일 때 초당 재빌드 116→55번(gf CPU 20→16%), 숨겼을 때 102→4.5번(18→2.9%)입니다. 3만 줄 출력은 2.29초→0.28초로 끝납니다. 전에는 iced_term이 `Wakeup`을 `blocking_send`로 크기 100인 채널에 넣는데 App이 메시지 하나씩 받아 가서, 채널이 차면 PTY 읽기가 멈췄기 때문입니다(지금은 스트림이 바로 비웁니다). 셸을 닫으면 alacritty는 PTY 읽기를 멈춘 뒤 셸이 끝나기를 기다립니다. 그런데 macOS에서는 읽히지 않은 출력이 남은 셸이 tty가 비워지기를 기다리며 종료하지 못합니다(bash가 `E` 상태로 멈춤). 그래서 닫을 때 PTY 마스터의 복사본을 별도 스레드에서 끝까지 읽어 버립니다(`Watch::drain_on_close`, `closing_a_running_shell_ends_its_event_stream`). 휠과 트랙패드는 같은 방향으로 스크롤합니다. 셸 오른쪽의 스크롤 막대(`terminal/scrollbar.rs`)가 출력 기록에서 지금 보는 위치를 보여 줍니다. 막대를 끌거나 빈 곳을 클릭해 이동합니다. 기록이 없을 때(새 셸, 전체 화면 프로그램)는 빈칸으로 자리만 지켜 셸 폭과 PTY 크기를 유지합니다. 마우스 보고를 켠 대화형 프로그램에는 포인터가 놓인 셀의 휠 이벤트를 보내고, 일반 셸에서는 출력 기록을 이동합니다. 셸에 포커스가 없을 때도 포인터가 놓인 셀을 따라가서, 셸에 포커스를 주는 클릭도 실제로 클릭한 셀로 보고합니다. 전에는 포커스가 있을 때 마지막으로 지난 셀로 보고해서, 마우스를 받는 프로그램(Claude Code)이 그 셀부터 클릭한 곳까지를 드래그 선택으로 보고 선택한 글을 클립보드에 덮어썼습니다(gf에서 복사한 글 대신 화면 조각이 붙여넣어짐). 드래그는 프로그램이 드래그(1002)나 모든 움직임(1003) 보고를 켰을 때 프로그램에 보내고, 클릭만(1000) 켰을 때는 보내지 않으며 셸 자체 선택도 늘리지 않습니다(`handle_pointer_event`, `the_focusing_click_is_reported_where_it_lands`). ⌘C·⌘V·Ctrl 단축키는 입력된 글자가 아니라 키 위치로 찾으므로 한글 입력 중에도 동작하고, 셸이 처리한 ⌘C는 diff 복사(전역 ⌘C)로 넘어가지 않습니다. 이 처리는 `vendor/iced_term`의 0.8.0 패치에 있습니다. 셸의 파일·ref 변경은 기존 저장소 감시기가 반영합니다. gf 버튼으로 실행한 작업은 기존 커맨드 로그와 undo 경로를 사용하며, 셸이 직접 실행한 명령은 셸 기록에 남습니다.
 
-셸에서 AI 에이전트(Claude Code·Codex)가 돌고 그 에이전트에 gf의 hook이 설치돼 있으면(Settings → AGENTS), 셸 목록과 제목이 에이전트를 따릅니다([AI_INTEGRATION.md](AI_INTEGRATION.md) §4). gf는 셸마다 `GF_AGENT_SOCKET`·`GF_TERMINAL_ID`를 넣고, hook 이벤트를 그 셸의 `agent`(`gf_agent::Session`)에 넘깁니다(`App::on_agent_event`, `State::agent_event`). 이름은 제공자 키(`claude ·2`: 실행 중인 서브 에이전트 2개), 표시는 `●` 작업 중·`?` 권한 대기(warning)·`❯` 프롬프트 대기이고, 툴팁에 지금 도구와 서브 에이전트를 줄마다 보여 줍니다. 셸이 하나면 제목이 `TERMINAL · claude · asks to run Bash rm x`가 됩니다. 권한을 기다리는 에이전트가 있는 탭은 이름 앞에 `?`가 붙습니다(`State::asking`). 셸이 프롬프트로 돌아오거나 `SessionEnd`가 오면 에이전트 상태를 지웁니다. 사용자가 Esc로 턴을 멈추면 에이전트가 턴 종료 hook을 보내지 않으므로, 작업 중인 에이전트가 hook도 화면 출력도 없이 10초(`AGENT_QUIET`) 지나면 프롬프트 대기로 돌립니다(`State::end_quiet_turns`, 작업 중인 에이전트가 있을 때만 2초마다 확인). 일하는 동안에는 스피너·경과 시간이 매초 화면을 바꾸므로 긴 도구 실행과 구분됩니다. 같은 턴의 이벤트가 다시 오면 작업 중으로 돌아갑니다. 메인 턴이 끝난 뒤에도 백그라운드 서브 에이전트가 돌고 있으면 메인 에이전트는 작업 중으로 남고(`Session::after_turn`), 그 사이 조용한 한도는 90초(`AGENT_QUIET_SUBAGENTS`)입니다. 한도가 지나 대기로 돌아간 뒤에도 서브 에이전트의 이벤트가 다시 오면 작업 중으로 돌아가고, 마지막 서브 에이전트가 멈추면 숨은 셸에 "끝남" 표시가 붙습니다. `Interrupt`·`StopFailure` 같은 턴 중단(`EventKind::TurnAborted`)은 서브 에이전트의 `SubagentStop` 없이 오므로 실행 중 표시를 모두 지웁니다. 에이전트가 막 시작했거나 `/clear`로 새 세션이 시작된 것은 턴 종료로 세지 않습니다. 같은 에이전트는 WORKTREES 카드에도 나옵니다: 일하는 트리의 카드에 에이전트 줄이 하나 더 생기고(에이전트가 있는 동안은 목록의 모든 카드가 한 줄 커짐, `State::row_height`), 권한 대기·작업 중·안 본 완료면 테두리가 생깁니다(`features/worktrees/agents.rs`, `style::card_button`의 `mark`). `a`가 그 셸로 갑니다.
+셸에서 AI 에이전트(Claude Code·Codex·GitHub Copilot CLI)가 돌고 그 에이전트에 gf의 hook이 설치돼 있으면(Settings → AGENTS), 셸 목록과 제목이 에이전트를 따릅니다([AI_INTEGRATION.md](AI_INTEGRATION.md) §4). gf는 셸마다 `GF_AGENT_SOCKET`·`GF_TERMINAL_ID`를 넣고, hook 이벤트를 그 셸의 `agent`(`gf_agent::Session`)에 넘깁니다(`App::on_agent_event`, `State::agent_event`). 이름은 제공자 키(`claude ·2`: 실행 중인 서브 에이전트 2개), 표시는 `●` 작업 중·`?` 권한 대기(warning)·`❯` 프롬프트 대기이고, 툴팁에 지금 도구와 서브 에이전트를 줄마다 보여 줍니다. 셸이 하나면 제목이 `TERMINAL · claude · asks to run Bash rm x`가 됩니다. 권한을 기다리는 에이전트가 있는 탭은 이름 앞에 `?`가 붙습니다(`State::asking`). 셸이 프롬프트로 돌아오거나 `SessionEnd`가 오면 에이전트 상태를 지웁니다. 사용자가 Esc로 턴을 멈추면 에이전트가 턴 종료 hook을 보내지 않으므로, 작업 중인 에이전트가 hook도 화면 출력도 없이 10초(`AGENT_QUIET`) 지나면 프롬프트 대기로 돌립니다(`State::end_quiet_turns`, 작업 중인 에이전트가 있을 때만 2초마다 확인). 일하는 동안에는 스피너·경과 시간이 매초 화면을 바꾸므로 긴 도구 실행과 구분됩니다. 같은 턴의 이벤트가 다시 오면 작업 중으로 돌아갑니다. 메인 턴이 끝난 뒤에도 백그라운드 서브 에이전트가 돌고 있으면 메인 에이전트는 작업 중으로 남고(`Session::after_turn`), 그 사이 조용한 한도는 90초(`AGENT_QUIET_SUBAGENTS`)입니다. 한도가 지나 대기로 돌아간 뒤에도 서브 에이전트의 이벤트가 다시 오면 작업 중으로 돌아가고, 마지막 서브 에이전트가 멈추면 숨은 셸에 "끝남" 표시가 붙습니다. `Interrupt`·`StopFailure` 같은 턴 중단(`EventKind::TurnAborted`)은 서브 에이전트의 `SubagentStop` 없이 오므로 실행 중 표시를 모두 지웁니다. 에이전트가 막 시작했거나 `/clear`로 새 세션이 시작된 것은 턴 종료로 세지 않습니다. 같은 에이전트는 WORKTREES 카드에도 나옵니다: 일하는 트리의 카드에 에이전트 줄이 하나 더 생기고(에이전트가 있는 동안은 목록의 모든 카드가 한 줄 커짐, `State::row_height`), 권한 대기·작업 중·안 본 완료면 테두리가 생깁니다(`features/worktrees/agents.rs`, `style::card_button`의 `mark`). `a`가 그 셸로 갑니다.
 
 셸이 bracketed paste 모드를 요청하면 클립보드 텍스트를 붙여넣기 시작·종료 시퀀스로 감싸 PTY에 전달합니다. 복사는 Alacritty의 선택 영역을 사용해 실제 줄바꿈과 결합 문자를 보존합니다. 선택한 텍스트가 있을 때만 클립보드를 갱신합니다. 셸 안의 프로그램이 OSC 52로 복사를 요청하면(`ESC ] 52 ; c ; <base64> BEL`) 그 텍스트를 시스템 클립보드에 씁니다(`terminal::copy_request`). Claude Code는 마우스로 고른 출력을 이 방법으로 복사하면서 `pbcopy`도 기다리지 않고 띄우므로, 이 요청을 버리면 `pbcopy`가 끝나기 전에 누른 ⌘V가 이전 클립보드 내용을 붙여 넣습니다. 지금 화면에 보이는 셸의 요청만 받고, 숨은 셸의 요청과 선택 버퍼(`p`·`s`)는 무시합니다. 프로그램이 클립보드를 읽어 가는 요청(`52;c;?`)은 Alacritty 기본값(`Osc52::OnlyCopy`)대로 받지 않습니다(`programs_may_copy_to_the_clipboard_but_not_read_it`).
 
@@ -217,7 +220,7 @@ mod tests { /* update/nav 단위 테스트 */ }
      - 패널·섹션 제목은 대문자로 적고 `widgets::panel_title`에 넘깁니다(`widgets::panel*`은 자동). 장식 없는 제목은 `t.title()`을 씁니다. 목록 행 높이는 `t.row(배율)`로 정해 modern에서 넉넉해지게 합니다.
      - 버튼은 `widgets::text_button` / `danger_button` / `icon_button`을 씁니다. 상황에 따라 의미 색을 지정할 텍스트 버튼은 `widgets::text_button_with_color`, 툴바·탭 바·상태줄 버튼은 `widgets::toolbar_button`을 씁니다. ref 배지는 `widgets::badge`, 이름 옆 짧은 상태 표시(`EDITING now`, `locked`)는 `widgets::status_tag`(경과 시간은 알약 밖에 따로 넘김), 사이드바 패널은 `widgets::side_panel`을 씁니다.
    - 떠 있는 상자는 `style::modal`(다이얼로그·피커) / `floating_panel`(설정 창), 배너는 `style::banner`, 포커스 테두리는 `style::focus_ring`으로 그립니다. 테두리를 직접 만들 때는 `style::box_border` / `control_border`를 씁니다. `Border { radius: 0.0, .. }`를 직접 쓰지 않습니다.
-   - 패널은 `widgets::panel` / `accent_panel` / `panel_with_action`으로 만듭니다. 터미널 모양에서는 직각 상자, modern에서는 둥근 카드입니다.
+   - 패널은 `widgets::panel_with_action` / `accent_panel`로 만듭니다(헤더 컨트롤이 없으면 `space()`). 접어서 내용만큼만 차지하는 패널은 `panel_fit_with_action`을 씁니다(예: details를 닫은 커밋 박스). 터미널 모양에서는 직각 상자, modern에서는 둥근 카드입니다.
    - 작업 트리 파일 행은 모든 테마에서 상태 문자와 stage 체크박스 사이에 6px 이상을 확보합니다. 트리 보기의 상태 칸은 `M`이 들어가도록 글자 크기만큼 확보하고 폴더 들여쓰기도 이 칸에 맞춥니다.
    - 테마는 `presets/mod.rs`의 `PRESETS`와 `CHOICES`에 등록합니다. `CHOICES`는 설정 파일에 쓰는 키, 명령 이름, 화면 표시 이름을 한곳에 둡니다. Classic 및 Dracula 팔레트는 `presets/palettes.rs`에, Modern 팔레트는 `presets/modern.rs`에 둡니다. 새 모양은 `theme/look.rs`에 추가합니다. 시스템 모드를 따르는 키는 `FOLLOW_SYSTEM`에, 이전 설정 키의 별칭은 `gf_config::canonical_theme_name`에 등록합니다.
    - Settings → Appearance의 테마 카드는 각 테마의 토큰으로 저장소 화면을 축소해서 그립니다. 시스템을 따르는 카드는 현재 OS 밝기로 보여 줍니다. 포인터가 카드 위에 200ms 머물면 앱 전체에 임시 적용되고, 카드에서 벗어나거나 설정을 닫으면 선택한 테마로 돌아갑니다. 카드 클릭과 좌우 방향키는 테마를 즉시 적용하고 저장합니다.

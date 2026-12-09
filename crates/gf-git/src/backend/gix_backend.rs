@@ -219,6 +219,9 @@ pub(super) fn count(repo: &gix::Repository, tip: ObjectId, hidden: ObjectId) -> 
 }
 
 fn walk_log(repo: &gix::Repository, q: &LogQuery) -> Result<Vec<Commit>> {
+    if q.no_merges {
+        return unsupported("log without merges");
+    }
     let mut tips = Vec::new();
     let mut hidden = Vec::new();
     if q.all_refs {
@@ -751,6 +754,10 @@ impl WorktreeOps for GixBackend {
         tokio::task::spawn_blocking(move || super::gix_worktree::pull_rebases(&path, &branch))
             .await
             .map_err(|e| fail(format!("task: {e}")))?
+    }
+
+    async fn branch_work(&self, _: &str) -> Result<Option<crate::ops::worktree::BranchWork>> {
+        unsupported("branch work")
     }
 
     async fn default_base(&self) -> Result<Option<String>> {

@@ -3,10 +3,12 @@
 use std::path::{Path, PathBuf};
 
 use gf_config::RepoSettings;
+use gf_core::model::RepoId;
 use gf_git::{GitRunner, Repository};
 use iced::Task;
 use iced::widget::operation;
 
+use super::dialogs::{Confirm, Purpose};
 use super::{App, CheckoutPhase, Message, OpenView, undoing};
 use crate::feature::{Feature, Update};
 use crate::features::command_log::NoteKind;
@@ -188,10 +190,21 @@ impl App {
     }
 
     /// A pending repository open can switch tabs even while a modal is visible.
+    /// The quit question stays: only the dialog behind it is cancelled.
     fn dismiss_repo_overlays(&mut self) {
         self.menu = None;
         self.code_dialog = None;
-        let _ = self.handle(Message::Dialog(dialog::Message::Cancel));
+        let Some(quit) = self.dialog.take_if(|d| matches!(d.purpose, Purpose::Quit)) else {
+            let _ = self.handle(Message::Dialog(dialog::Message::Cancel));
+            return;
+        };
+        if let Some(behind) = self.behind_quit.take() {
+            self.dialog = Some(behind);
+            let _ = self.handle(Message::Dialog(dialog::Message::Cancel));
+            // A cancel may lead to another dialog (a login after a helper).
+            self.behind_quit = self.dialog.take();
+        }
+        self.dialog = Some(quit);
     }
 
     /// Selects a tab and remembers the selection for the next session.
@@ -339,6 +352,15 @@ impl App {
     /// Closes a tab from the dropdown; the dropdown stays open on the
     /// remaining tabs (closes itself when one is left).
     pub(super) fn close_tab_from_list(&mut self, i: usize) -> Task<Message> {
+        // A confirmation takes over from the dropdown.
+        let asks = self
+            .tabs
+            .get(i)
+            .is_some_and(|tab| !tab.terminal.running().is_empty());
+        if asks {
+            let close = self.close_tab_list();
+            return Task::batch([close, self.close_tab(i)]);
+        }
         let task = self.close_tab(i);
         if self.tabs.len() < 2 {
             return Task::batch([task, self.close_tab_list()]);
@@ -472,7 +494,46 @@ impl App {
         self.reveal_active_tab()
     }
 
+    /// Closes tab `i`, asking first while a program runs in its terminals.
     pub(super) fn close_tab(&mut self, i: usize) -> Task<Message> {
+        let Some(tab) = self.tabs.get(i) else {
+            return Task::none();
+        };
+        let running = tab.terminal.running();
+        if running.is_empty() {
+            return self.drop_tab(i);
+        }
+        let body = vec![
+            format!("Still running in {}: {}", tab.name(), running.join(", ")),
+            "Closing the tab stops it.".to_owned(),
+        ];
+        let repo = tab.repo.id();
+        self.confirm(Confirm::delete(
+            "Close tab",
+            body,
+            "Close",
+            Purpose::CloseTab(repo),
+        ))
+    }
+
+    /// The tab the user agreed to close, wherever it moved meanwhile.
+    pub(super) fn close_confirmed_tab(&mut self, repo: RepoId) -> Task<Message> {
+        match self.tabs.iter().position(|t| t.repo.id() == repo) {
+            Some(i) => self.drop_tab(i),
+            None => Task::none(),
+        }
+    }
+
+    /// Closes tab `i` and its shells without asking.
+    pub(super) fn drop_tab(&mut self, i: usize) -> Task<Message> {
+        let Some(name) = self.tabs.get(i).map(|t| t.name()) else {
+            return Task::none();
+        };
+        self.drop_tab_noting(i, format!("closed {name} — reopen from Recent or ⌘O"))
+    }
+
+    /// [`Self::drop_tab`] that flashes `note` once it is closed.
+    pub(super) fn drop_tab_noting(&mut self, i: usize, note: String) -> Task<Message> {
         if i >= self.tabs.len() {
             return Task::none();
         }
@@ -493,10 +554,7 @@ impl App {
         }
         // The tab now shown counts as used (⌃⇥ order).
         self.note_active();
-        self.flash(
-            NoteKind::Info,
-            format!("closed {} — reopen from Recent or ⌘O", closed.name()),
-        );
+        self.flash(NoteKind::Info, note);
         self.save_settings();
         Task::batch([self.restore_focus(), self.check_recent_folders()])
     }

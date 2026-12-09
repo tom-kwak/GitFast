@@ -1405,7 +1405,7 @@ dependencies = [
 
 [[package]]
 name = "gf-agent"
-version = "0.3.3"
+version = "0.4.0"
 dependencies = [
  "serde_json",
  "tempfile",
@@ -1415,7 +1415,7 @@ dependencies = [
 
 [[package]]
 name = "gf-app"
-version = "0.3.3"
+version = "0.4.0"
 dependencies = [
  "anyhow",
  "cap",
@@ -1427,6 +1427,7 @@ dependencies = [
  "gf-hosting",
  "gf-hosting-github",
  "gf-hosting-gitlab",
+ "gf-macos-quit",
  "gf-test-support",
  "gf-watch",
  "gix-imara-diff",
@@ -1455,15 +1456,15 @@ dependencies = [
 
 [[package]]
 name = "gf-auth"
-version = "0.3.3"
+version = "0.4.0"
 
 [[package]]
 name = "gf-commands"
-version = "0.3.3"
+version = "0.4.0"
 
 [[package]]
 name = "gf-config"
-version = "0.3.3"
+version = "0.4.0"
 dependencies = [
  "directories",
  "gf-core",
@@ -1476,7 +1477,7 @@ dependencies = [
 
 [[package]]
 name = "gf-core"
-version = "0.3.3"
+version = "0.4.0"
 dependencies = [
  "thiserror 2.0.21",
  "tokio",
@@ -1485,11 +1486,11 @@ dependencies = [
 
 [[package]]
 name = "gf-flow"
-version = "0.3.3"
+version = "0.4.0"
 
 [[package]]
 name = "gf-git"
-version = "0.3.3"
+version = "0.4.0"
 dependencies = [
  "gf-core",
  "gf-test-support",
@@ -1506,7 +1507,7 @@ dependencies = [
 
 [[package]]
 name = "gf-hosting"
-version = "0.3.3"
+version = "0.4.0"
 dependencies = [
  "reqwest",
  "serde",
@@ -1516,28 +1517,37 @@ dependencies = [
 
 [[package]]
 name = "gf-hosting-github"
-version = "0.3.3"
+version = "0.4.0"
 dependencies = [
  "gf-hosting",
 ]
 
 [[package]]
 name = "gf-hosting-gitlab"
-version = "0.3.3"
+version = "0.4.0"
 dependencies = [
  "gf-hosting",
 ]
 
 [[package]]
+name = "gf-macos-quit"
+version = "0.4.0"
+dependencies = [
+ "objc2 0.5.3",
+ "objc2-app-kit 0.2.2",
+ "objc2-foundation 0.2.2",
+]
+
+[[package]]
 name = "gf-test-support"
-version = "0.3.3"
+version = "0.4.0"
 dependencies = [
  "tempfile",
 ]
 
 [[package]]
 name = "gf-watch"
-version = "0.3.3"
+version = "0.4.0"
 dependencies = [
  "gf-core",
  "gf-test-support",

@@ -76,6 +76,10 @@ pub enum Purpose {
     OpenWorktreeTab(PathBuf),
     /// Close the terminal card with this id, stopping what runs in it.
     CloseTerminal(u64),
+    /// Close this repository's tab, stopping what runs in its terminals.
+    CloseTab(gf_core::model::RepoId),
+    /// Quit gf, stopping what still runs.
+    Quit,
     /// Put gf's hook into this agent's settings (`true`), or take it out.
     AgentHook(&'static str, bool),
     /// A linked tree asked for its base: look at it detached (`rev`), or
@@ -390,6 +394,15 @@ impl App {
     }
 
     pub(super) fn open_dialog(&mut self, dialog: Dialog<Purpose>) -> Task<Message> {
+        // A dialog opened in the background (a failure report) waits behind
+        // the quit question, which keeps the keys; one the user was filling
+        // in stays there before it.
+        if self.quit_asked() && !matches!(dialog.purpose, Purpose::Quit) {
+            if self.behind_quit.is_none() {
+                self.behind_quit = Some(dialog);
+            }
+            return Task::none();
+        }
         let focus = dialog.has_fields();
         // A background check can open a dialog while Ctrl+Tab is held.
         // Cancel the switch so releasing Ctrl cannot dismiss the dialog.
@@ -677,6 +690,12 @@ impl App {
             }
             Outcome::Cancelled { purpose } => {
                 self.dialog = None;
+                // Not quitting: the dialog it covered is back as it was.
+                if matches!(purpose, Purpose::Quit)
+                    && let Some(behind) = self.behind_quit.take()
+                {
+                    return self.open_dialog(behind);
+                }
                 // The commit box waits for the amend to run; release it.
                 if matches!(purpose, Purpose::Amend { .. })
                     && let Some(tab) = self.active_tab_mut()
@@ -892,6 +911,8 @@ impl App {
             ),
             Purpose::OpenWorktreeTab(path) => self.update(Message::Open(path)),
             Purpose::CloseTerminal(id) => self.close_terminal(id),
+            Purpose::CloseTab(repo) => self.close_confirmed_tab(repo),
+            Purpose::Quit => self.quit_confirmed(),
             Purpose::AgentHook(key, install) => self.apply_agent_hook(key, install),
             Purpose::LinkedBase {
                 main: Some(main), ..
@@ -1156,6 +1177,10 @@ impl App {
                     Some(base) => format!("base of {branch}: {base}"),
                     None => format!("forget the base of {branch}"),
                 };
+                // No branch moves: a work history shown is found again.
+                if let Some(tab) = self.active_tab_mut() {
+                    tab.work_tips = None;
+                }
                 self.op(label, OpKind::Generic, move |r| async move {
                     r.set_branch_base(&branch, base.as_deref()).await
                 })

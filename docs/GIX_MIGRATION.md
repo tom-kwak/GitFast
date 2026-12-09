@@ -49,7 +49,7 @@ gf-git/src/
 |---|---|---|---|
 | LogOps | log: 기본 순서, `--first-parent`, 범위(`a..b`, `^a`), `--all`, skip/max-count | **gix** ✅ | `--all`은 `HIDDEN_REFS`(`refs/stash`, `refs/prefetch/`, `refs/original/`, `refs/notes/`)를 뺍니다. CLI는 `--exclude`로, gix는 ref 목록에서 거릅니다 |
 | | log: `--topo-order`·`--date-order` | **gix** ✅ (commit-graph가 있을 때만) | commit-graph가 있으면 gix가 빠르고(3배), 없으면 git이 3배 빠릅니다. 단, git.git(8.3만 커밋, commit-graph 있음)에서는 gix가 더 느립니다(§5). shallow 저장소는 CLI |
-| | log: 경로 필터, `--follow`, `--author`, `--grep`, `-S`, `a...b` | CLI | gix가 `Unsupported` 반환 |
+| | log: 경로 필터, `--follow`, `--author`, `--grep`, `-S`, `--no-merges`, `a...b` | CLI | gix가 `Unsupported` 반환 |
 | | head_exists | **gix** ✅ | |
 | RefOps / RemoteOps | branches(upstream·ahead/behind·gone 포함), tags, remotes, unpushed_count, unpushed | **gix** ✅ | gix-ref·config 안정화 후보. 서명된 태그, `insteadOf`, URL이 여러 개인 remote는 CLI |
 | | 히스토리 커밋 검색(메시지·해시) | CLI | 메시지는 대소문자 무시 고정 문자열 grep, 해시는 같은 범위의 rev-list에서 접두어를 비교합니다. 해시 일치를 먼저 보여주고 중복을 제거합니다 |
@@ -62,6 +62,7 @@ gf-git/src/
 | | changed_between | **gix** ✅ | 두 커밋 트리 사이에 바뀐 경로(정렬, 이름 변경은 양쪽 경로). CLI는 `diff --name-only -z --no-renames`(32 MiB 제한). 워크트리 겹침 경고에서 base 워크트리가 갈라진 뒤 바꾼 파일을 읽을 때 씁니다 |
 | | pull_rebases | **gix** ✅ | 그 트리를 열어 `branch.<b>.rebase`, 없으면 `pull.rebase`를 읽습니다. git의 false 값(`false`·`no`·`off`·`0`)만 merge이고 `merges`·`interactive`는 rebase입니다. worktree의 "update from base" 기본값에만 씁니다 |
 | | work_base (`Repository` 조합) | **gix** ✅ | default_base + 현재 트리의 worktree_status를 그대로 씁니다. 추측한 base(`base_guessed`)는 돌려주지 않습니다. linked 트리에서 base로 switch할 때만 읽습니다 |
+| | branch_work | CLI | 브랜치(로컬·원격)와 워크트리 메뉴의 "branch work history"에서만 읽습니다. base는 워크트리와 같은 순서로 찾고(`branch.<b>.gf-base`·`gh-merge-base` → 로컬 브랜치의 reflog 생성 기록 → 추측, `base_of`에 tip으로 브랜치 ref를 넘김), 원격 브랜치는 같은 원격의 base(`origin/<base>`)가 있으면 그것과 비교합니다. base가 추측이면 기본 브랜치와 흔한 base 후보 가운데 브랜치 줄기가 가장 먼저 닿는 줄기의 브랜치를 고릅니다(합쳐진 브랜치는 앞섬/뒤처짐 수로는 구별이 안 됩니다). `rev-list --first-parent`로 브랜치 줄기와 base 줄기를 읽어 브랜치 줄기에서 처음 base 줄기에 닿는 커밋(`meets`)을 찾습니다. 히스토리는 `meets..<ref>`를 `--first-parent --no-merges`로 읽습니다(`log`의 `no_merges`는 gix가 CLI로 넘김). base 브랜치(기본 base, `develop`·`trunk` 같은 흔한 base 이름. 다른 브랜치가 base로 기록한 브랜치는 아님: 쌓은 브랜치도 자기 작업이 있음)이거나, base가 없거나(기록된 base가 지워짐 포함) 어느 base 줄기와도 만나지 않으면 `base: None`(빈 목록). 줄기 출력이 읽기 한도를 넘거나 읽지 못하면 오류(전체 브랜치를 작업으로 보이지 않음). 커밋 검색과 위치 찾기(`log_position`)도 같은 `--first-parent --no-merges`로 걷습니다, 브랜치가 아니면 `None` |
 | | add, remove, prune, lock/unlock | CLI | |
 | | copy_included (`.worktreeinclude`) | CLI | 설정(`worktrees.copy_included`, 기본 켬)이 켜져 있으면 새 worktree를 만든 다음 별도 작업으로 실행합니다. 무시된 파일을 훑느라 몇 초 걸릴 수 있어서, worktree 추가와 탭 열기는 이 작업을 기다리지 않습니다. 패턴 해석은 git에 맡깁니다: `ls-files -z --others --ignored --exclude-from=.worktreeinclude`로 고른 파일 중 `check-ignore -z --stdin`이 무시한다고 한 것만 복사합니다. 복사는 프로세스 안에서 하고(일반 파일만, 이미 있는 파일은 두고, 링크 폴더를 지나지 않음) 결과는 `report_in_process`로 명령 로그에 남깁니다(실패한 파일은 별도 항목). 한 파일이라도 복사하지 못하면 작업이 실패로 끝나 알림에 뜹니다 |
 | SubmoduleOps | 목록: submodule이 없을 때 | **gix** ✅ | `git submodule status`는 index의 gitlink를 나열하므로, gitlink가 없으면 프로세스 없이 빈 목록입니다(`.gitmodules`만 남은 경우·커밋 없는 저장소 포함). 셸 스크립트라 git을 8번 띄워 약 50ms가 걸렸고, 저장소를 열 때와 refs를 새로 읽을 때마다 실행됐습니다. bare 저장소는 CLI(git의 오류를 그대로) |

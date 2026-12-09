@@ -3,7 +3,7 @@ resolver = "3"
 members = ["crates/*"]
 
 [workspace.package]
-version = "0.3.3"
+version = "0.4.0"
 edition = "2024"
 rust-version = "1.92"
 license = "Apache-2.0"
@@ -16,6 +16,7 @@ gf-git = { path = "crates/gf-git" }
 # gf-commands = { path = "crates/gf-commands" }
 # gf-flow = { path = "crates/gf-flow" }
 gf-agent = { path = "crates/gf-agent" }
+gf-macos-quit = { path = "crates/gf-macos-quit" }
 gf-hosting = { path = "crates/gf-hosting" }
 gf-hosting-github = { path = "crates/gf-hosting-github" }
 gf-hosting-gitlab = { path = "crates/gf-hosting-gitlab" }

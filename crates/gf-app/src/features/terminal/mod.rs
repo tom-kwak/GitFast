@@ -45,6 +45,12 @@ pub enum Message {
     /// Make the program in this shell redraw its whole screen, at the same
     /// size (as dragging the panel's height does).
     Redraw(u64),
+    /// Start this AI agent (its provider key) in another shell.
+    Agent(&'static str),
+    /// Choose which connected agent to start: its menu.
+    Agents,
+    /// Show the agent's shell `id`, whichever tab it is in.
+    ShowAgent(u64),
 }
 
 /// What the list says a shell is doing.
@@ -100,13 +106,13 @@ pub struct Session {
     last_sign: Instant,
     /// The AI agent running in it, from its hook events.
     agent: Option<gf_agent::Session>,
-    permission: Option<ClaudePermission>,
+    permission: Option<PermissionWatch>,
     /// Its agent finished a turn while the user looked elsewhere.
     done: bool,
 }
 
 /// One permission watch in this shell. Dropping the sender stops its reader.
-struct ClaudePermission {
+struct PermissionWatch {
     watch: u64,
     stop: Option<tokio::sync::oneshot::Sender<()>>,
 }
@@ -250,12 +256,32 @@ impl Session {
             .is_some_and(|a| matches!(a.activity, gf_agent::Activity::Asking(_)))
     }
 
+    /// What closing this shell while it holds `job` would stop, as a
+    /// dialog names it (see [`at_stake`]).
+    fn at_stake(&self, job: Job) -> Option<String> {
+        at_stake(self.agent.as_ref().map(|a| a.provider.key), job)
+    }
+
     fn job_for(foreground: &Foreground) -> Job {
         match foreground {
             Foreground::Shell => Job::Idle,
             Foreground::Program(name) => Job::Running(name.clone()),
             Foreground::Unknown => Job::Alive,
         }
+    }
+}
+
+/// What closing a shell that holds `job`, with the agent `agent` in it,
+/// would stop, as a dialog names it; `None` when that loses nothing anyone
+/// can tell.
+fn at_stake(agent: Option<&str>, job: Job) -> Option<String> {
+    match (agent, job) {
+        (_, Job::Idle) => None,
+        // An agent's process can go by another name (`node`).
+        (Some(agent), _) => Some(format!("`{agent}`")),
+        (None, Job::Running(Some(program))) => Some(format!("`{program}`")),
+        (None, Job::Running(None)) => Some("a program".to_owned()),
+        (None, Job::Alive) => None,
     }
 }
 
@@ -474,6 +500,22 @@ impl State {
         }
     }
 
+    /// Starts another shell, shows it and types `line` and Return into it:
+    /// its prompt runs the line as if typed there, and the shell stays
+    /// when the program ends.
+    pub fn spawn_running<M: 'static>(&mut self, launch: &Launch<'_>, line: &str) -> Task<M> {
+        let before = self.sessions.len();
+        let shown = self.spawn(launch);
+        if self.sessions.len() > before
+            && let Some(id) = self.sessions.last().map(|s| s.id)
+        {
+            let mut input = line.as_bytes().to_vec();
+            input.push(b'\r');
+            self.update(id, iced_term::BackendCommand::Write(input));
+        }
+        shown
+    }
+
     /// The size a new shell's widget will have: the shown one's, less the
     /// list when this shell makes it appear. A shell started at its real
     /// size draws its prompt (and a program run at once) for it, not for
@@ -528,6 +570,25 @@ impl State {
                 iced::widget::scrollable::RelativeOffset { x: 0.0, y },
             ),
         ])
+    }
+
+    /// What each shell that is not at its prompt runs now, as a dialog
+    /// names it. Empty when closing them all loses nothing.
+    ///
+    /// A shell whose foreground is unknown (Windows) counts only with an
+    /// agent in it: otherwise every shell, idle at its prompt too, would
+    /// hold up closing its tab and quitting. Closing that one shell still
+    /// asks (see `App::on_terminal`).
+    pub fn running(&self) -> Vec<String> {
+        self.sessions
+            .iter()
+            .filter_map(|s| s.at_stake(s.current_job()))
+            .collect()
+    }
+
+    /// Whether any shell is open.
+    pub fn has_shells(&self) -> bool {
+        !self.sessions.is_empty()
     }
 
     /// Closes the shell `id`, stopping its shell; the shell beside it is shown
@@ -643,17 +704,18 @@ impl State {
             }
             return false;
         }
-        let same = s
-            .agent
-            .as_ref()
-            .is_some_and(|agent| agent.id == event.session && agent.provider == provider);
+        // A subagent's events belong to the agent running in the shell, even
+        // when they name a session of their own (Copilot nests subagents).
+        let same = s.agent.as_ref().is_some_and(|agent| {
+            agent.provider == provider && (agent.id == event.session || event.subagent.is_some())
+        });
         if same
             && matches!(event.kind, gf_agent::EventKind::PermissionAsked(None))
             && s.permission
                 .as_ref()
                 .is_some_and(|permission| permission.stop.is_none())
         {
-            // Claude may have queued the generic notification before recording the denial.
+            // The agent may send its generic notice after recording the denial.
             return false;
         }
         if !same
@@ -672,9 +734,7 @@ impl State {
                 )
             });
         let changed = match &mut s.agent {
-            Some(agent) if agent.id == event.session && agent.provider == provider => {
-                agent.apply(event, now)
-            }
+            Some(agent) if same => agent.apply(event, now),
             // A new session in the same shell (`/clear`, another agent).
             _ => {
                 s.agent = Some(gf_agent::Session::new(provider, event, now));
@@ -703,14 +763,14 @@ impl State {
     }
 
     /// Replaces the transcript watch when this shell receives a fresh permission request.
-    pub(crate) fn watch_claude_permission(
+    pub(crate) fn watch_permission(
         &mut self,
         id: u64,
         watch: u64,
         stop: tokio::sync::oneshot::Sender<()>,
     ) {
         if let Some(shell) = self.sessions.iter_mut().find(|shell| shell.id == id) {
-            shell.permission = Some(ClaudePermission {
+            shell.permission = Some(PermissionWatch {
                 watch,
                 stop: Some(stop),
             });
@@ -718,7 +778,7 @@ impl State {
     }
 
     /// A result from an earlier permission request cannot affect this one.
-    pub(crate) fn claude_permission_rejected(&mut self, id: u64, watch: u64, now: Instant) -> bool {
+    pub(crate) fn permission_rejected(&mut self, id: u64, watch: u64, now: Instant) -> bool {
         let Some(shell) = self.sessions.iter_mut().find(|shell| shell.id == id) else {
             return false;
         };
@@ -1153,6 +1213,27 @@ mod tests {
     use super::*;
     use iced_term::{AlacrittyEvent, BackendCommand};
 
+    /// A shell whose foreground is unknown (Windows) holds up a tab close
+    /// or a quit only with an agent in it: an idle prompt looks the same.
+    #[test]
+    fn only_known_work_is_at_stake() {
+        assert_eq!(at_stake(None, Job::Idle), None);
+        assert_eq!(at_stake(None, Job::Alive), None);
+        assert_eq!(
+            at_stake(Some("claude"), Job::Alive).as_deref(),
+            Some("`claude`")
+        );
+        assert_eq!(
+            at_stake(None, Job::Running(Some("sleep".into()))).as_deref(),
+            Some("`sleep`")
+        );
+        assert_eq!(
+            at_stake(None, Job::Running(None)).as_deref(),
+            Some("a program")
+        );
+        assert_eq!(at_stake(Some("claude"), Job::Idle), None);
+    }
+
     fn event(e: AlacrittyEvent) -> BackendCommand {
         BackendCommand::ProcessAlacrittyEvent(e)
     }
@@ -1421,6 +1502,35 @@ mod tests {
         assert_eq!(history(&mut state), 300, "no more than it was given");
         state.set_scrollback(120);
         assert_eq!(history(&mut state), 120, "the oldest go at once");
+    }
+
+    // A POSIX shell does the arithmetic, so the line ran, not just echoed.
+    #[cfg(unix)]
+    #[test]
+    fn a_shell_started_for_a_program_runs_the_line_typed_into_it() {
+        use iced::futures::StreamExt;
+        let runtime = tokio::runtime::Runtime::new().expect("runtime");
+        let _entered = runtime.enter();
+        let tokens = crate::theme::preset("dark");
+        let dir = tempfile::tempdir().expect("dir");
+        let mut state = State::default();
+        let _ = state.spawn::<()>(&launch(dir.path(), &tokens));
+        let _ = state.spawn_running::<()>(&launch(dir.path(), &tokens), "echo gf-$((40 + 2))");
+        assert_eq!(state.sessions.len(), 2, "another shell, not the first");
+        let id = state.id().expect("shell");
+        assert_eq!(state.sessions.last().map(|s| s.id), Some(id), "shown");
+        let mut events = iced::advanced::subscription::into_recipes(
+            state.subscriptions().last().expect("shell"),
+        )
+        .pop()
+        .expect("recipe")
+        .stream(iced::futures::stream::pending().boxed());
+        runtime.spawn(async move { while events.next().await.is_some() {} });
+        let deadline = Instant::now() + Duration::from_secs(15);
+        while !state.screen_text(id).lines().any(|l| l.trim() == "gf-42") {
+            assert!(Instant::now() < deadline, "{}", state.screen_text(id));
+            std::thread::sleep(Duration::from_millis(20));
+        }
     }
 
     #[test]

@@ -18,6 +18,7 @@ fn scope(tab: &RepoTab) -> Scope {
     Scope {
         revision: tab.history.revision().map(str::to_owned),
         all_branches: tab.history.revision().is_none() && tab.all_branches,
+        own_line: tab.history.work().is_some(),
         refs_key: tab.snapshot.as_ref().map(|snap| snap.history_key),
     }
 }

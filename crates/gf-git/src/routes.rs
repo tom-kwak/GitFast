@@ -32,7 +32,7 @@ use crate::ops::state::RepoState;
 use crate::ops::submodule::Submodule;
 use crate::ops::sync::{PullMode, PushOptions};
 use crate::ops::undo::{Capture, HeadMode, Scope};
-use crate::ops::worktree::{IncludedCopy, Worktree, WorktreeStatus};
+use crate::ops::worktree::{BranchWork, IncludedCopy, Worktree, WorktreeStatus};
 
 /// Calls `Trait::method(args)` on gix when it is available, else (or when
 /// gix answers `Unsupported` or fails) on the git CLI.
@@ -193,7 +193,8 @@ impl Repository {
     }
     /// Row of `oid` in the history `query` lists (0 = newest), found by
     /// reading commit ids until it comes up; `None` when it is not in that
-    /// history. Limit, skip and filters of `query` are ignored.
+    /// history. Limit, skip and path / message filters of `query` are
+    /// ignored; `first_parent` and `no_merges` are kept.
     pub async fn log_position(&self, query: &LogQuery, oid: &Oid) -> Result<Option<usize>> {
         self.cli.log_position(query, oid.as_str(), None).await
     }
@@ -642,6 +643,11 @@ impl Repository {
         let default = self.default_base().await?;
         let here = self.worktree_status(self.cwd(), default.as_deref()).await?;
         Ok(here.base.filter(|_| !here.base_guessed))
+    }
+    /// What the branch `full` made on its own line before it meets its
+    /// base's (see `WorktreeOps::branch_work`).
+    pub async fn branch_work(&self, full: &str) -> Result<Option<BranchWork>> {
+        WorktreeOps::branch_work(&self.cli, full).await
     }
     /// Keeps (or with `None` forgets) the branch `branch` goes back into.
     pub async fn set_branch_base(&self, branch: &str, base: Option<&str>) -> Result<()> {
