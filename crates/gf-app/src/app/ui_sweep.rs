@@ -9734,6 +9734,7 @@ fn an_agent_in_a_shell_shows_what_it_does_and_when_it_asks() {
             Message::Agent(gf_agent::transport::Envelope {
                 provider: "claude".into(),
                 terminal: Some(id.to_string()),
+                sent: None,
                 payload: json.as_bytes().to_vec(),
             })
         };
@@ -9773,6 +9774,7 @@ fn an_agent_in_a_shell_shows_what_it_does_and_when_it_asks() {
             .send(Message::Agent(gf_agent::transport::Envelope {
                 provider: "claude".into(),
                 terminal: Some("999999".into()),
+                sent: None,
                 payload: br#"{"session_id":"s","hook_event_name":"Stop"}"#.to_vec(),
             }))
             .await;
@@ -10032,6 +10034,7 @@ fn copilot_cancelled_permission_clears_the_card() {
             Message::Agent(gf_agent::transport::Envelope {
                 provider: "copilot".into(),
                 terminal: Some(shell.to_string()),
+                sent: None,
                 payload: raw.to_string().into_bytes(),
             })
         };
@@ -10086,6 +10089,19 @@ fn copilot_cancelled_permission_clears_the_card() {
         .expect("cancelled request");
         let _ = ui.finish(watch).await;
         assert_eq!(activity(&ui), Some(worktrees::AgentState::Waiting));
+        // Copilot's notice after the cancel neither asks again nor starts
+        // another watch on the log.
+        let _ = ui
+            .send(hook(serde_json::json!({
+                "hook_event_name": "Notification",
+                "sessionId": session,
+                "cwd": root,
+                "notification_type": "permission_prompt",
+                "message": "Run command: touch made-by-copilot.txt",
+            })))
+            .await;
+        assert_eq!(activity(&ui), Some(worktrees::AgentState::Waiting));
+        assert!(!ui.app.tabs[0].terminal.watching_permission(shell));
     });
 }
 
@@ -10107,6 +10123,7 @@ fn claude_rejection_clears_the_card_and_ignores_a_late_notification() {
             Message::Agent(gf_agent::transport::Envelope {
                 provider: "claude".into(),
                 terminal: Some(shell.to_string()),
+                sent: None,
                 payload: serde_json::json!({
                     "session_id": session,
                     "cwd": root,
@@ -10169,6 +10186,7 @@ fn worktree_cards_show_the_agent_working_in_them() {
             Message::Agent(gf_agent::transport::Envelope {
                 provider: "claude".into(),
                 terminal: Some(id.to_string()),
+                sent: None,
                 payload: raw.to_string().into_bytes(),
             })
         };

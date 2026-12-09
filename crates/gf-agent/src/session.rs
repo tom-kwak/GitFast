@@ -50,6 +50,9 @@ pub struct Session {
     /// Between the main agent's prompt and the end of its turn. Subagents
     /// can go on after it (in the background).
     in_turn: bool,
+    /// When the last turn boundary (prompt, end of turn, session start or
+    /// end) was sent: an event sent before it arrived late and is dropped.
+    boundary: Option<u64>,
 }
 
 impl Session {
@@ -66,6 +69,7 @@ impl Session {
             since: now,
             cwd: None,
             in_turn: false,
+            boundary: None,
         };
         session.apply(event, now);
         session
@@ -74,6 +78,16 @@ impl Session {
     /// Takes in an event of this session. Returns whether anything shown
     /// changed.
     pub fn apply(&mut self, event: &AgentEvent, now: Instant) -> bool {
+        // gf reads the bridge's connections side by side, so a large event
+        // (a tool's output) can arrive after the end of the turn it was in.
+        if let (Some(sent), Some(boundary)) = (event.sent, self.boundary)
+            && sent < boundary
+        {
+            return false;
+        }
+        if Self::is_boundary(event) {
+            self.boundary = event.sent.or(self.boundary);
+        }
         let before = self.activity.clone();
         if event.subagent.is_none()
             && let Some(cwd) = &event.cwd
@@ -81,6 +95,14 @@ impl Session {
             self.cwd = Some(cwd.clone());
         }
         let changed = match (&event.kind, &event.subagent) {
+            // The same session starting again mid-turn: Claude Code compacts
+            // its context or resumes, and the turn goes on.
+            (EventKind::SessionStarted, _)
+                if self.activity != Activity::Ended
+                    && (self.in_turn || self.running_subagents() > 0) =>
+            {
+                false
+            }
             (EventKind::SessionStarted, _) => {
                 self.subagents.clear();
                 self.tool = None;
@@ -176,6 +198,17 @@ impl Session {
             self.since = now;
         }
         changed
+    }
+
+    /// Whether `event` opens or closes a turn of the main agent.
+    fn is_boundary(event: &AgentEvent) -> bool {
+        match event.kind {
+            EventKind::SessionStarted | EventKind::SessionEnded => true,
+            EventKind::PromptSubmitted
+            | EventKind::TurnEnded { .. }
+            | EventKind::TurnAborted { .. } => event.subagent.is_none(),
+            _ => false,
+        }
     }
 
     /// Clears a permission wait when the provider records the user's rejection.
@@ -323,7 +356,13 @@ mod tests {
             }),
             cwd: None,
             kind,
+            sent: None,
         }
+    }
+
+    fn at(mut event: AgentEvent, sent: u64) -> AgentEvent {
+        event.sent = Some(sent);
+        event
     }
 
     fn tool(summary: &str) -> Tool {
@@ -498,5 +537,59 @@ mod tests {
         }
         assert_eq!(s.subagents.len(), MAX_SUBAGENTS);
         assert!(s.subagents.iter().any(|x| x.id == "keep" && x.running));
+    }
+
+    #[test]
+    fn compacting_mid_turn_keeps_the_turn_and_its_subagents() {
+        let now = Instant::now();
+        let mut s = Session::new(&CLAUDE, &ev(EventKind::SessionStarted, None), now);
+        s.apply(&ev(EventKind::PromptSubmitted, None), now);
+        s.apply(&ev(EventKind::SubagentStarted, Some("bg")), now);
+        assert!(!s.apply(&ev(EventKind::SessionStarted, None), now));
+        assert_eq!(s.activity, Activity::Working);
+        assert_eq!(s.running_subagents(), 1);
+        s.apply(&ev(EventKind::TurnEnded { message: None }, None), now);
+        assert_eq!(s.activity, Activity::Working, "the subagent still runs");
+    }
+
+    #[test]
+    fn a_session_starting_again_after_its_turn_starts_afresh() {
+        let now = Instant::now();
+        let mut s = Session::new(&CLAUDE, &ev(EventKind::PromptSubmitted, None), now);
+        s.apply(&ev(EventKind::SubagentStarted, Some("a1")), now);
+        s.apply(&ev(EventKind::SessionEnded, None), now);
+        assert_eq!(s.activity, Activity::Ended);
+        s.apply(&ev(EventKind::SessionStarted, None), now);
+        assert_eq!(s.activity, Activity::Waiting);
+        assert!(s.subagents.is_empty());
+    }
+
+    #[test]
+    fn an_event_that_arrives_after_its_turn_ended_is_dropped() {
+        let now = Instant::now();
+        let mut s = Session::new(&CLAUDE, &at(ev(EventKind::PromptSubmitted, None), 1), now);
+        s.apply(
+            &at(ev(EventKind::ToolStarted(tool("Read x")), None), 2),
+            now,
+        );
+        s.apply(
+            &at(ev(EventKind::TurnEnded { message: None }, None), 4),
+            now,
+        );
+        // The tool's end, sent before the turn's, read after it.
+        assert!(!s.apply(
+            &at(ev(EventKind::ToolFinished(tool("Read x")), None), 3),
+            now
+        ));
+        assert_eq!(s.activity, Activity::Waiting);
+        // A late subagent event (sent before the end) is dropped too; one
+        // sent after it still counts.
+        s.apply(&at(ev(EventKind::SubagentStarted, Some("bg")), 3), now);
+        assert_eq!(s.running_subagents(), 0);
+        s.apply(&at(ev(EventKind::SubagentStarted, Some("bg")), 5), now);
+        assert_eq!(s.running_subagents(), 1);
+        // Events with no time (an older bridge) are taken as they come.
+        s.apply(&ev(EventKind::PromptSubmitted, None), now);
+        assert_eq!(s.activity, Activity::Working);
     }
 }
