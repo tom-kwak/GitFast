@@ -571,7 +571,8 @@ pub enum Change {
 /// gf's own, which goes when its hooks do; the new one
 /// replaces it whole, so an agent never reads half a file. Both keep the
 /// file's permissions (it may hold tokens), and a settings file that is a
-/// link (dotfiles) stays one: the file it points to is changed.
+/// link (dotfiles) stays one: the file it points to is changed. Removing
+/// gf's own file through a link removes only the link.
 pub fn apply(target: &Target, change: &Change) -> io::Result<()> {
     let file = real_path(&target.file)?;
     let (text, permissions) = match std::fs::read_to_string(&file) {
@@ -587,8 +588,10 @@ pub fn apply(target: &Target, change: &Change) -> io::Result<()> {
     if text.as_deref() == Some(new.as_str()) || (text.is_none() && *change == Change::Remove) {
         return Ok(());
     }
+    // gf's own file goes; when it is a link, only the link does, and the
+    // file it points to (in a dotfiles folder) is left alone.
     if target.owned() && new.is_empty() {
-        return std::fs::remove_file(&file);
+        return std::fs::remove_file(&target.file);
     }
     let dir = file
         .parent()
@@ -811,6 +814,26 @@ mod tests {
                 .file_type()
                 .is_symlink()
         );
+    }
+
+    #[cfg(unix)]
+    #[test]
+    fn removing_gfs_own_linked_file_removes_only_the_link() {
+        let dir = tempfile::tempdir().expect("dir");
+        let t = target(&COPILOT, dir.path(), |_| None).expect("copilot");
+        let dotfiles = dir.path().join("dotfiles");
+        std::fs::create_dir_all(&dotfiles).expect("dotfiles");
+        let real = dotfiles.join("gf.json");
+        std::fs::write(&real, "{}\n").expect("hook file");
+        std::fs::create_dir_all(t.file.parent().expect("folder")).expect("folder");
+        std::os::unix::fs::symlink(&real, &t.file).expect("link");
+        apply(&t, &Change::Install(bridge())).expect("install");
+        apply(&t, &Change::Remove).expect("remove");
+        assert!(
+            std::fs::symlink_metadata(&t.file).is_err(),
+            "the link is gone"
+        );
+        assert!(real.exists(), "the dotfiles file stays");
     }
 
     #[test]

@@ -988,6 +988,15 @@ pub struct RepoTab {
     /// Remotes whose tags this session listed (see `App::on_loaded`):
     /// each once, so a remote added later is listed too.
     pub remote_tags_listed: std::collections::HashSet<String>,
+    /// Its folder was removed outside gf while a program ran in its
+    /// terminal, and that was noted (see `App::on_worktrees_gone`).
+    pub folder_gone_noted: bool,
+    /// The latest branch work history asked for from a menu (see
+    /// `work_history::Asked::First`).
+    pub work_request: u64,
+    /// The branch tips the work shown was asked for with (see
+    /// `work_history::branch_tips`).
+    pub work_tips: Option<u64>,
 }
 
 impl RepoTab {
@@ -1030,6 +1039,9 @@ impl RepoTab {
             left_dismissed: Vec::new(),
             graph_checked: false,
             remote_tags_listed: std::collections::HashSet::new(),
+            folder_gone_noted: false,
+            work_request: 0,
+            work_tips: None,
             commit: commit_box::State::default(),
             identity: None,
             stage_update: None,

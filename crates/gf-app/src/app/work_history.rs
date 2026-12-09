@@ -14,9 +14,10 @@ use crate::repo_tab::RepoTab;
 /// Who asked for a branch's work.
 #[derive(Debug, Clone, PartialEq, Eq)]
 pub enum Asked {
-    /// The menu, while History showed this revision: the answer counts only
-    /// if nothing else was picked meanwhile.
-    First { shown: Option<String> },
+    /// The menu, while History showed this revision, as the tab's
+    /// `request`th work request: the answer counts only if nothing else was
+    /// picked or asked for meanwhile, whichever answer arrives first.
+    First { shown: Option<String>, request: u64 },
     /// A refresh, the work being shown: it counts while it still is.
     Again,
 }
@@ -34,13 +35,31 @@ pub(super) fn find_work(tab: &RepoTab, full: String, asked: Asked) -> Task<Messa
     )
 }
 
+/// The branches' tips the work shown was found with: it is found again only
+/// once they move (see `App::on_loaded`). Any branch counts, as a guessed
+/// base may be any usual one, local or remote.
+pub(super) fn branch_tips(tab: &RepoTab) -> u64 {
+    use std::hash::{Hash, Hasher};
+    let mut hasher = std::collections::hash_map::DefaultHasher::new();
+    if let Some(snap) = &tab.snapshot {
+        for branch in snap.branches.iter() {
+            branch.name.as_str().hash(&mut hasher);
+            branch.target.as_str().hash(&mut hasher);
+        }
+    }
+    hasher.finish()
+}
+
 impl App {
     /// Shows the work of the branch `full` once it is found
     /// ([`Self::work_loaded`]).
     pub(super) fn show_work_history(&mut self, full: String) -> Task<Message> {
-        self.active_tab().map_or_else(Task::none, |tab| {
+        self.active_tab_mut().map_or_else(Task::none, |tab| {
+            tab.work_request += 1;
+            tab.work_tips = Some(branch_tips(tab));
+            let request = tab.work_request;
             let shown = tab.history.revision().map(str::to_owned);
-            find_work(tab, full, Asked::First { shown })
+            find_work(tab, full, Asked::First { shown, request })
         })
     }
 
@@ -60,9 +79,11 @@ impl App {
         let tab = match &asked {
             // Another tab came to the front, or another revision was picked
             // meanwhile: what the user turned to stays.
-            Asked::First { shown } => self
-                .active_tab_mut()
-                .filter(|t| t.repo.id() == id && t.history.revision() == shown.as_deref()),
+            Asked::First { shown, request } => self.active_tab_mut().filter(|t| {
+                t.repo.id() == id
+                    && t.work_request == *request
+                    && t.history.revision() == shown.as_deref()
+            }),
             Asked::Again => self
                 .tab_mut(id)
                 .filter(|t| t.history.work().map(|w| w.branch.as_str()) == Some(full.as_str())),
@@ -83,6 +104,8 @@ impl App {
                 return Task::none();
             }
             Err(e) => {
+                // Asked again at the next refresh.
+                tab.work_tips = None;
                 // A refresh keeps the lines it had.
                 let reload = match tab.history.revision().map(str::to_owned) {
                     Some(revision) if again => load_history(tab, revision),

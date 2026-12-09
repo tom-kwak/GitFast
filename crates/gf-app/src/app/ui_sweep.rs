@@ -4170,6 +4170,49 @@ async fn a_worktree_removed_outside_gf_closes_its_tab() {
     }
 }
 
+/// A tree removed outside gf while a program runs in its tab's terminal
+/// keeps its tab: closing it would stop that program unasked.
+#[cfg(unix)]
+#[test]
+fn a_removed_worktree_keeps_its_tab_while_its_terminal_runs_a_program() {
+    let runtime = tokio::runtime::Runtime::new().expect("runtime");
+    let _entered = runtime.enter();
+    pollster::block_on(async {
+        let mut ui = Ui::open().await;
+        ui.measure = false;
+        let folder = tempfile::tempdir().expect("worktree parent");
+        let path = folder
+            .path()
+            .canonicalize()
+            .map(gf_test_support::without_verbatim_prefix)
+            .expect("worktree parent path")
+            .join("wt");
+        ui.fixture.repo.git(&[
+            "worktree",
+            "add",
+            "-q",
+            path.to_str().expect("path"),
+            "feature",
+        ]);
+        let _ = ui.send(Message::Open(path.clone())).await;
+        assert_eq!(ui.app.tabs.len(), 2);
+        let _ = ui.click("▣ terminal").await;
+        let shell = ui.app.tabs[1].terminal.id().expect("shell started");
+        start_sleep(&mut ui, shell).await;
+        let _ = ui.send(Message::Tabs(tabs::Message::Select(0))).await;
+        ui.fixture.repo.git(&[
+            "worktree",
+            "remove",
+            "--force",
+            path.to_str().expect("path"),
+        ]);
+        let _ = ui.send(Message::Toolbar(toolbar::Message::Refresh)).await;
+        assert_eq!(ui.app.tabs.len(), 2, "the busy tab stays open");
+        assert!(ui.app.tabs[1].folder_gone_noted);
+        assert!(ui.app.dialog.is_none(), "nothing asks meanwhile");
+    });
+}
+
 /// The first target whose press sends exactly `wanted`.
 fn target_sending(ui: &Ui, label: &str, wanted: &Message) -> Target {
     let wanted = format!("{wanted:?}");
@@ -10031,11 +10074,12 @@ fn copilot_cancelled_permission_clears_the_card() {
             .join("session-state")
             .join(session);
         std::fs::create_dir_all(&log).expect("session folder");
+        // Answered after the notice came: the captured log, moved later.
+        let captured =
+            include_str!("../../../gf-agent/tests/fixtures/copilot-permission/04-cancelled.jsonl");
         std::fs::write(
             log.join("events.jsonl"),
-            include_bytes!(
-                "../../../gf-agent/tests/fixtures/copilot-permission/04-cancelled.jsonl"
-            ),
+            captured.replace("\"2026-12-08T", "\"2999-12-08T"),
         )
         .expect("cancelled request");
         let _ = ui.finish(watch).await;
