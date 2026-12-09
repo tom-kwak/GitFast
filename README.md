@@ -44,8 +44,8 @@
   runs is logged, and anything else can be typed on the `gf ❯` line.
 - **Safe**: `⌘Z` undoes commits, resets, checkouts, pulls and discarded
   changes, even after a restart.
-- **Agents, if you use them**: run Claude Code or Codex in a worktree's
-  terminal and its state shows on that worktree's card.
+- **Agents, if you use them**: run Claude Code, Codex or Copilot CLI in a
+  worktree's terminal and its state shows on that worktree's card.
 
 ## Install
 
@@ -118,15 +118,18 @@ Diffs over 20,000 lines or 1 MiB wait until you ask for them, and diffs over
 - **History graph** drawn in text with branch and tag labels. Long parent
   lines fold into arrows (`↓`, `↑N`) so the graph stays narrow. `⌘F` finds a
   file's history or a commit by message or hash.
-- **Working tree**: stage files, hunks or single lines. `⌘↩` commits, and
-  the commit box can amend. `commit` typed on the `gf ❯` line opens the
+- **Working tree**: stage files, hunks or single lines. `⌘↩` commits; the
+  commit box's `▸ details` holds the message body and Amend. `commit` typed on the `gf ❯` line opens the
   commit box too. If git has no name and email yet, gf asks for them before
   the first commit.
 - **Diffs** with syntax highlighting, and **blame** for any file. In file
   view, copy unified diffs with their `+` and `-` markers, or copy source
   text from either side of a side-by-side comparison.
 - **Branches, tags and stashes** in the refs panel (`⌘B`): checkout, compare
-  with current (`c`), new worktree (`w`), delete.
+  with current (`c`), new worktree (`w`), copy name (`y`), delete.
+- **Branch work history**: a branch's or worktree's menu lists only the
+  commits the branch made on its own line since it left its base, merges
+  left out.
 - **Fetch, pull and push** from the toolbar. A pull that needs a merge or
   rebase asks first, and so does a push that would force.
 - **Shells in every tab**: `F12` (`⌘T` on macOS) or `Terminal` in the
@@ -167,8 +170,8 @@ Diffs over 20,000 lines or 1 MiB wait until you ask for them, and diffs over
 
 ### Many repositories and trees
 
-- **Tabs**, one per repository or worktree, restored at launch. `⌘1`–`⌘9`,
-  `⌃⇥` and `⌘P` switch between them.
+- **Tabs**, one per repository or worktree, restored at launch, each
+  showing its branch. `⌘1`–`⌘9`, `⌃⇥` and `⌘P` switch between them.
 - **Worktrees panel** (`⌘⇧B`): see
   [Parallel worktrees](#parallel-worktrees).
 - **Welcome screen**: open or drag in a local repository, clone by URL, or
@@ -184,6 +187,8 @@ Diffs over 20,000 lines or 1 MiB wait until you ask for them, and diffs over
 ### Safe by default
 
 - Deleting anything asks first and needs a click; Enter does not confirm it.
+- Quitting asks first while a shell runs a program or a git operation is
+  still running, and closing a tab while its shell runs one.
 - **Undo** (`⌘Z` / `⌘⇧Z`) also covers stashes, branch and tag deletes and
   conflict resolutions, and survives `git gc`. Push and fetch are not
   recorded, and undoing pushed commits asks first.
@@ -239,7 +244,7 @@ In the panel:
 
 Running several coding agents on one repository works best when each has its
 own worktree. Press `t` on a worktree to open it in a tab with its shell, run
-`claude` or `codex` there, and watch its card while it works:
+`claude`, `codex` or `copilot` there, and watch its card while it works:
 
 <p align="center">
   <img src="docs/assets/agents.png" alt="Three Claude Code sessions, one per worktree: the feature/checkout tab, marked ?, shows Claude asking to run a command in its full-height terminal, while the worktrees panel shows Claude done in feature/dark-mode and working in feature/search" width="900">
@@ -252,9 +257,12 @@ own worktree. Press `t` on a worktree to open it in a tab with its shell, run
 - **Shell list**: a shell running an agent is named after it (`claude`),
   with the number of its running sub-agents (`claude ·3`). A tab whose agent
   asks for permission gets a `?` before its name.
-- **Set up once**: connect Claude Code or Codex in Settings → AGENTS. gf adds
-  its hook to the agent's settings file and asks before changing it; Remove
-  takes it out. Outside gf's shells the hook does nothing, and gf keeps the
+- **Start from the status line**: the agent's button (`claude`, or
+  `agent ▾` for several) opens a shell in the current tab and starts it
+  there. Its mark shows the most pressing state of the agents in all tabs.
+- **Set up once**: connect Claude Code, Codex or Copilot CLI in Settings →
+  AGENTS. gf adds its hook to the agent's settings file and asks before
+  changing it (Copilot gets a hook file of gf's own); Remove takes it out. Outside gf's shells the hook does nothing, and gf keeps the
   agent's events in memory only.
 
 ## Shortcuts
