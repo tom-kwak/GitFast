@@ -287,6 +287,9 @@ pub enum Action {
     RebaseOnto,
     /// Show the diff between the current branch and the selected one.
     Compare,
+    /// Show only what the selected local branch made since it left its
+    /// base: its commits and the files they changed.
+    WorkHistory,
     /// Check the selected branch out in a new worktree.
     NewWorktree,
     /// Open the selected submodule in a new tab.
@@ -335,6 +338,9 @@ pub enum Output {
     RebaseOnto(String),
     /// Diff the checked-out commit against this branch.
     Compare(Branch),
+    /// Show the work of this local branch (short name) since it left its
+    /// base.
+    WorkHistory(String),
     /// Ask for a new worktree with this (local) branch checked out.
     NewWorktree(String),
     /// Open a repository folder (a submodule) in a new tab.
@@ -1189,6 +1195,14 @@ impl State {
                 Action::Compare,
             )
         };
+        let work_history = || {
+            item(
+                'h',
+                "work history",
+                "only the commits and files made on it",
+                Action::WorkHistory,
+            )
+        };
         let branch_here = || {
             item(
                 'b',
@@ -1200,6 +1214,7 @@ impl State {
         let entries = match self.selected.as_ref()? {
             Selection::Ref(r) => match snap.branches.iter().find(|b| b.name.as_str() == r) {
                 Some(b) if b.name.kind() == RefKind::LocalBranch && b.is_head => vec![
+                    work_history(),
                     branch_here(),
                     item('r', "rename…", "change the branch name", Action::Rename),
                     item('p', "push", "send its commits to the remote", Action::Push),
@@ -1210,6 +1225,7 @@ impl State {
                     Some(merge()),
                     Some(rebase()),
                     Some(compare()),
+                    Some(work_history()),
                     Some(Entry::Separator),
                     Some(item(
                         'r',
@@ -1349,6 +1365,9 @@ impl State {
                         Action::Merge => Some(Output::Merge(b.name.short().to_owned())),
                         Action::RebaseOnto => Some(Output::RebaseOnto(b.name.short().to_owned())),
                         Action::Compare if !b.is_head => Some(Output::Compare(b.clone())),
+                        Action::WorkHistory if b.name.kind() == RefKind::LocalBranch => {
+                            Some(Output::WorkHistory(b.name.short().to_owned()))
+                        }
                         Action::NewWorktree if !b.is_head => {
                             let short = b.name.short();
                             let local = match b.name.kind() {
@@ -1815,7 +1834,12 @@ mod tests {
                 Entry::Separator => None,
             })
             .collect();
-        assert_eq!(keys, vec!['o', 'w', 'm', 'e', 'c', 'r', 'p', 'd']);
+        assert_eq!(keys, vec!['o', 'w', 'm', 'e', 'c', 'h', 'r', 'p', 'd']);
+        // Its work history names the branch.
+        assert!(matches!(
+            s.update_with(Message::Act(Action::WorkHistory), Some(&snap)).output,
+            Some(Output::WorkHistory(ref b)) if b == "dev"
+        ));
         // The checked-out branch cannot be merged into itself.
         let _ = s.update_with(
             Message::RightClick(Selection::Ref("refs/heads/main".into())),
@@ -1839,6 +1863,12 @@ mod tests {
                 .iter()
                 .any(|e| matches!(e, Entry::Item { key: 'c', .. })),
             "the checked-out branch cannot be compared with itself"
+        );
+        // Its own work it can show.
+        assert!(
+            menu.entries
+                .iter()
+                .any(|e| matches!(e, Entry::Item { key: 'h', .. }))
         );
     }
 

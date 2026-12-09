@@ -27,6 +27,7 @@ impl App {
                 count,
                 contiguous: true,
             }),
+            Output::WorkHistory(branch) => self.show_work_history(branch),
             Output::Editor(path) => self.open_in_editor(path),
             Output::Terminal(path) => {
                 if let Some(index) = self.tab_index(&path) {

@@ -49,6 +49,7 @@ mod terminals;
 #[cfg(test)]
 mod ui_sweep;
 mod undoing;
+mod work_history;
 mod worktree_ops;
 
 use std::collections::{HashMap, HashSet};
@@ -298,6 +299,8 @@ pub enum Message {
     Picked(Option<PathBuf>),
     Loaded(RepoId, Result<Arc<Snapshot>, String>),
     HistoryLoaded(RepoId, u64, String, Result<Arc<History>, String>),
+    /// Where a local branch (short name) left its base: its work history.
+    WorkLoaded(RepoId, String, Result<Option<gf_git::BranchWork>, String>),
     CommitSearchFinished(
         RepoId,
         u64,
@@ -1316,6 +1319,7 @@ impl App {
             Message::Picked(Some(path)) => self.update(Message::Open(path)),
             Message::Picked(None) => self.restore_focus(),
             Message::Loaded(id, result) => self.on_loaded(id, result),
+            Message::WorkLoaded(id, branch, result) => self.work_loaded(id, branch, result),
             Message::HistoryLoaded(id, request, rev, result) => {
                 let Some(tab) = self
                     .tab_mut(id)

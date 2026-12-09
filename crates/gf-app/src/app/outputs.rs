@@ -570,6 +570,7 @@ impl App {
                     }
                 }
             }
+            history::Output::WorkFiles(work) => self.show_work_files(&work),
             history::Output::RestoreFileHistory => {
                 let Some(tab) = self.active_tab_mut() else {
                     return Task::none();
@@ -804,6 +805,7 @@ impl App {
             sidebar::Output::Merge(branch) => self.ask_merge(branch),
             sidebar::Output::RebaseOnto(onto) => self.ask_rebase_onto(onto),
             sidebar::Output::Compare(branch) => self.show_compare(&branch),
+            sidebar::Output::WorkHistory(branch) => self.show_work_history(branch),
             sidebar::Output::NewWorktree(branch) => self.new_worktree_dialog(Some(branch)),
             sidebar::Output::Collapse => self.on_shortcut(Shortcut::ToggleRefs),
             sidebar::Output::Drag(branch) => {

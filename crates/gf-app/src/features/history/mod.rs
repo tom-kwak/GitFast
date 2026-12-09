@@ -44,10 +44,32 @@ const HINT_MAX_REFS: usize = 8;
 /// Start loading the next page this close (px) to the end of the list.
 const NEAR_END_PX: f32 = 200.0;
 
+/// The work of one local branch: the commits it made after it left its
+/// base (`fork..tip`), shown in place of a revision.
+#[derive(Debug, Clone, PartialEq, Eq)]
+pub struct Work {
+    pub branch: String,
+    pub base: String,
+    /// Nothing records the base: it is the nearest usual branch.
+    pub base_guessed: bool,
+    pub fork: Oid,
+    pub tip: Oid,
+    pub commits: u32,
+}
+
+impl Work {
+    /// The range the history loads.
+    pub fn revision(&self) -> String {
+        format!("{}..{}", self.fork, self.tip)
+    }
+}
+
 #[derive(Debug, Default)]
 pub struct State {
     /// Revision being shown; `None` = the snapshot's history.
     revision: Option<String>,
+    /// The branch work `revision` is (see [`Self::set_work`]).
+    work: Option<Work>,
     pub file_revision: Option<(std::path::PathBuf, Option<Oid>)>,
     /// Previous History revision when a file was picked from Find File.
     file_history_origin: Option<Option<String>>,
@@ -99,6 +121,8 @@ pub enum Message {
     CopyId,
     BackToHead,
     RestoreFileHistory,
+    /// `all files`: the files the shown work changed, combined.
+    WorkFiles,
     ToggleDetails,
     Act(CommitAction),
     /// Shift-click: everything between the anchor and this commit.
@@ -170,6 +194,8 @@ pub enum Output {
     CopyId(Oid),
     BackToHead,
     RestoreFileHistory,
+    /// Show the files `Work` changed, all its commits combined.
+    WorkFiles(Work),
     Act(CommitAction, Oid),
     /// Several commits selected: show their combined changes. Newest first.
     ShowRange(Vec<Commit>),
@@ -196,11 +222,30 @@ impl State {
         self.file_history_origin = None;
         self.loading = revision.is_some();
         self.revision = revision;
+        self.work = None;
         self.file_revision = None;
         self.data = None;
         self.scroll = ScrollPos::default();
         self.revision_limit = 0;
         self.loading_more = false;
+    }
+
+    /// Starts showing only `work`'s commits, none selected: the app shows
+    /// their files combined. Returns the revision to load.
+    pub fn set_work(&mut self, work: Work) -> String {
+        let revision = work.revision();
+        self.set_revision(Some(revision.clone()));
+        self.selected = None;
+        self.marked.clear();
+        self.cursor = None;
+        self.work = Some(work);
+        revision
+    }
+
+    /// The branch work shown, if the history is one.
+    #[cfg(test)]
+    pub fn work(&self) -> Option<&Work> {
+        self.work.as_ref()
     }
 
     /// Keep the native path for Git, including names that cannot be displayed losslessly.
@@ -579,6 +624,7 @@ impl State {
         }
         self.loading = false;
         self.revision = None;
+        self.work = None;
         self.file_revision = None;
         self.file_history_origin = None;
     }
@@ -1179,6 +1225,16 @@ impl Feature for State {
             }
             Message::BackToHead => Update::output(Output::BackToHead),
             Message::RestoreFileHistory => Update::output(Output::RestoreFileHistory),
+            Message::WorkFiles => {
+                let Some(work) = self.work.clone() else {
+                    return Update::none();
+                };
+                // No commit picked: the files are the whole work's.
+                self.selected = None;
+                self.marked.clear();
+                self.cursor = None;
+                Update::output(Output::WorkFiles(work))
+            }
             Message::Act(action) => {
                 selected.map_or_else(Update::none, |o| Update::output(Output::Act(action, o)))
             }
@@ -1205,10 +1261,11 @@ impl Feature for State {
             let base = origin.as_deref().map_or("HEAD", revision_label);
             format!("{base} · {}", path.display())
         } else {
-            match &self.revision {
-                Some(r) => revision_label(r).to_owned(),
-                None if all => "all branches".into(),
-                None => "HEAD".into(),
+            match (&self.work, &self.revision) {
+                (Some(w), _) => work_label(w),
+                (None, Some(r)) => revision_label(r).to_owned(),
+                (None, None) if all => "all branches".into(),
+                (None, None) => "HEAD".into(),
             }
         };
         let mut toolbar = row![dim(t, format!("showing: {scope}")).width(Length::Fill)]
@@ -1223,6 +1280,20 @@ impl Feature for State {
                 Message::RestoreFileHistory,
             ));
         } else if self.revision.is_some() {
+            if self.work.is_some() {
+                // Pressed again with nothing picked, it would change nothing.
+                let picked = self.selected.is_some() || !self.marked.is_empty();
+                toolbar = toolbar.push(widgets::tip(
+                    t,
+                    widgets::toolbar_button(
+                        t,
+                        "all files",
+                        None,
+                        picked.then_some(Message::WorkFiles),
+                    ),
+                    "the files all its commits changed, combined".into(),
+                ));
+            }
             toolbar = toolbar.push(widgets::toolbar_button(
                 t,
                 "back to all",
@@ -1355,6 +1426,17 @@ impl Feature for State {
         let more = if history.more { "+" } else { "" };
         panel(format!("HISTORY ({count}{more})"), content.into())
     }
+}
+
+/// How branch work reads in `showing:`.
+fn work_label(work: &Work) -> String {
+    let guess = if work.base_guessed { " (guessed)" } else { "" };
+    format!(
+        "{} since {}{guess} · {}",
+        work.branch,
+        work.base,
+        format::count(work.commits, "commit")
+    )
 }
 
 /// How a revision reads in `showing:`: a ref by its full short name

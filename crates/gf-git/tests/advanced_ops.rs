@@ -564,6 +564,47 @@ async fn a_trees_base_is_the_branch_it_was_made_from() {
 }
 
 #[tokio::test]
+async fn a_branchs_work_is_what_it_made_since_it_left_its_base() {
+    let repo = TestRepo::new();
+    repo.git(&["branch", "-M", "main"]);
+    repo.write("a.txt", "a\n");
+    repo.commit_all("a");
+    repo.git(&["switch", "-q", "-c", "develop"]);
+    repo.write("d.txt", "d\n");
+    repo.commit_all("develop work");
+    let fork = repo.head();
+    // Named in its creation; not checked out anywhere.
+    repo.git(&["branch", "feature", "develop"]);
+    repo.git(&["switch", "-q", "feature"]);
+    repo.write("f.txt", "1\n");
+    repo.commit_all("feature one");
+    repo.write("f.txt", "2\n");
+    repo.commit_all("feature two");
+    let tip = repo.head();
+    repo.git(&["switch", "-q", "develop"]);
+    // The base moves on: not the branch's work.
+    repo.write("d.txt", "d2\n");
+    repo.commit_all("develop moves on");
+    let r = open(&repo).await;
+
+    let work = r.branch_work("feature").await.unwrap().unwrap();
+    assert_eq!((work.base.as_str(), work.base_guessed), ("develop", false));
+    assert_eq!(work.fork.to_string(), fork);
+    assert_eq!(work.tip.to_string(), tip);
+    assert_eq!(work.commits, 2);
+
+    // Recorded by the user: that one wins, and the fork follows it.
+    r.set_branch_base("feature", Some("main")).await.unwrap();
+    let work = r.branch_work("feature").await.unwrap().unwrap();
+    assert_eq!(work.base, "main");
+    assert_eq!(work.commits, 3);
+
+    // The default base has no work of its own; an unknown branch none.
+    assert_eq!(r.branch_work("main").await.unwrap(), None);
+    assert_eq!(r.branch_work("nope").await.unwrap(), None);
+}
+
+#[tokio::test]
 async fn submodules() {
     let sub = TestRepo::new();
     sub.write("lib.txt", "lib\n");

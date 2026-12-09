@@ -165,6 +165,23 @@ impl WorktreeStatus {
     }
 }
 
+/// The work a branch holds of its own: the commits it made after it left
+/// its base, `fork..tip`.
+#[derive(Debug, Clone, PartialEq, Eq)]
+pub struct BranchWork {
+    /// The branch the work goes into (see [`CliBackend::base_of`]).
+    pub base: String,
+    /// Nothing records where the branch came from: [`Self::base`] is a
+    /// guess.
+    pub base_guessed: bool,
+    /// Where the branch left the base (`git merge-base`).
+    pub fork: Oid,
+    /// The branch's newest commit.
+    pub tip: Oid,
+    /// Commits in `fork..tip`, merges included: the rows the history shows.
+    pub commits: u32,
+}
+
 /// The commit HEAD points at.
 #[derive(Debug, Clone, PartialEq, Eq)]
 pub struct LastCommit {
@@ -551,18 +568,20 @@ impl CliBackend {
         Some(remote.to_owned())
     }
 
-    /// The branch `branch` was made from, and whether that is a guess:
+    /// The branch `branch` (at `tip`: `HEAD` in its own tree, or its full
+    /// ref) was made from, and whether that is a guess:
     ///
     /// 1. the one recorded for it: `branch.<b>.gf-base` (set by gf when it
     ///    makes the branch, or by the user), else gh's `gh-merge-base`;
     /// 2. the one its creation names (`created`, the oldest reflog entry);
-    /// 3. a guess: of the default and the usual branches, the one HEAD has
+    /// 3. a guess: of the default and the usual branches, the one `tip` has
     ///    the fewest own commits against (then the fewest missing ones) —
     ///    where it most likely left. Last, the default itself.
     pub(crate) async fn base_of(
         &self,
         dir: &Path,
         branch: &str,
+        tip: &str,
         created: Option<&str>,
         default: Option<&str>,
     ) -> (Option<String>, bool) {
@@ -592,7 +611,7 @@ impl CliBackend {
             } else {
                 format!("refs/heads/{name}")
             };
-            let range = format!("{rev}...HEAD");
+            let range = format!("{rev}...{tip}");
             let args = [
                 "rev-list",
                 "--left-right",
@@ -806,7 +825,7 @@ impl WorktreeOps for CliBackend {
             _ if on_default || s.last_commit.is_none() => (None, false),
             Some(branch) => {
                 let created = reflog.last().map(|(_, m)| m.as_str());
-                self.base_of(path, branch, created, base).await
+                self.base_of(path, branch, "HEAD", created, base).await
             }
             None => (base.map(str::to_owned), true),
         };
@@ -890,6 +909,65 @@ impl WorktreeOps for CliBackend {
             }
         };
         Ok(value.as_deref().is_some_and(rebases))
+    }
+
+    async fn branch_work(&self, branch: &str) -> Result<Option<BranchWork>> {
+        let cwd = self.cwd().to_path_buf();
+        let full = format!("refs/heads/{branch}");
+        let commit = format!("{full}^{{commit}}");
+        let Some(tip) = self
+            .line_in(&cwd, &["rev-parse", "--verify", "-q", &commit])
+            .await
+            .and_then(|l| l.parse::<Oid>().ok())
+        else {
+            return Ok(None);
+        };
+        let default = self.default_base().await?;
+        // The default base itself goes nowhere.
+        if default.as_deref() == Some(branch) {
+            return Ok(None);
+        }
+        let reflog_args = [
+            "reflog",
+            "show",
+            "--format=%H%x00%gs",
+            "--end-of-options",
+            &full,
+        ];
+        let reflog = self
+            .read_in(&cwd, &reflog_args)
+            .await
+            .map_or_else(Vec::new, |o| parse_reflog(&o));
+        let created = reflog.last().map(|(_, m)| m.as_str());
+        let (base, base_guessed) = self
+            .base_of(&cwd, branch, &full, created, default.as_deref())
+            .await;
+        let Some(base) = base else {
+            return Ok(None);
+        };
+        let fork_args = ["merge-base", "--end-of-options", &base, &full];
+        let Some(fork) = self
+            .line_in(&cwd, &fork_args)
+            .await
+            .and_then(|l| l.parse::<Oid>().ok())
+        else {
+            // Nothing in common: no point the work started from.
+            return Ok(None);
+        };
+        let range = format!("{fork}..{tip}");
+        let count_args = ["rev-list", "--count", "--end-of-options", &range];
+        let commits = self
+            .line_in(&cwd, &count_args)
+            .await
+            .and_then(|l| l.parse().ok())
+            .unwrap_or(0);
+        Ok(Some(BranchWork {
+            base,
+            base_guessed,
+            fork,
+            tip,
+            commits,
+        }))
     }
 
     async fn changed_between(&self, from: &Oid, to: &Oid) -> Result<Vec<PathBuf>> {
