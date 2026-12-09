@@ -297,6 +297,8 @@ pub enum Action {
     UpdateSubmodules,
     TrackLfs,
     LfsPull,
+    /// Copy the selected branch or tag name to the clipboard.
+    CopyName,
 }
 
 impl Action {
@@ -351,6 +353,8 @@ pub enum Output {
     LfsPull,
     DeleteTag(String),
     PushTag(String),
+    /// Put this branch or tag name on the clipboard.
+    CopyName(String),
     StashApply(usize),
     StashPop(usize),
     StashDrop(usize),
@@ -1211,6 +1215,14 @@ impl State {
                 Action::BranchHere,
             )
         };
+        let copy_name = || {
+            item(
+                'y',
+                "copy name",
+                "copy the name to the clipboard",
+                Action::CopyName,
+            )
+        };
         let entries = match self.selected.as_ref()? {
             Selection::Ref(r) => match snap.branches.iter().find(|b| b.name.as_str() == r) {
                 Some(b) if b.name.kind() == RefKind::LocalBranch && b.is_head => vec![
@@ -1218,6 +1230,8 @@ impl State {
                     branch_here(),
                     item('r', "rename…", "change the branch name", Action::Rename),
                     item('p', "push", "send its commits to the remote", Action::Push),
+                    Entry::Separator,
+                    copy_name(),
                 ],
                 Some(b) if b.name.kind() == RefKind::LocalBranch => [
                     Some(checkout()),
@@ -1239,6 +1253,7 @@ impl State {
                         "send its commits to the remote",
                         Action::Push,
                     )),
+                    Some(copy_name()),
                     Some(Entry::Separator),
                     Some(danger('d', "delete…", "remove the branch", Action::Delete)),
                 ]
@@ -1252,6 +1267,7 @@ impl State {
                     Some(rebase()),
                     Some(compare()),
                     Some(branch_here()),
+                    Some(copy_name()),
                     Some(Entry::Separator),
                     Some(danger(
                         'd',
@@ -1265,6 +1281,7 @@ impl State {
                 .collect(),
                 None => vec![
                     item('p', "push", "publish the tag to the remote", Action::Push),
+                    copy_name(),
                     Entry::Separator,
                     danger('d', "delete…", "remove the local tag", Action::Delete),
                 ],
@@ -1358,6 +1375,7 @@ impl State {
             Selection::Ref(r) => {
                 if let Some(b) = snap.branches.iter().find(|b| b.name.as_str() == r) {
                     match action {
+                        Action::CopyName => Some(Output::CopyName(b.name.short().to_owned())),
                         Action::Checkout => Some(Output::Checkout(b.clone())),
                         Action::Rename => Some(Output::RenameBranch(b.name.short().to_owned())),
                         Action::Delete => Some(Output::DeleteBranches(vec![b.clone()])),
@@ -1385,6 +1403,7 @@ impl State {
                     match action {
                         Action::Delete => Some(Output::DeleteTag(tag)),
                         Action::Push => Some(Output::PushTag(tag)),
+                        Action::CopyName => Some(Output::CopyName(tag)),
                         _ => None,
                     }
                 }
@@ -1834,11 +1853,16 @@ mod tests {
                 Entry::Separator => None,
             })
             .collect();
-        assert_eq!(keys, vec!['o', 'w', 'm', 'e', 'c', 'h', 'r', 'p', 'd']);
+        assert_eq!(keys, vec!['o', 'w', 'm', 'e', 'c', 'h', 'r', 'p', 'y', 'd']);
         // Its work history names the branch.
         assert!(matches!(
             s.update_with(Message::Act(Action::WorkHistory), Some(&snap)).output,
             Some(Output::WorkHistory(ref b)) if b == "dev"
+        ));
+        // `copy name` hands the short branch name to the app.
+        assert!(matches!(
+            s.update_with(Message::Act(Action::CopyName), Some(&snap)).output,
+            Some(Output::CopyName(ref n)) if n == "dev"
         ));
         // The checked-out branch cannot be merged into itself.
         let _ = s.update_with(
@@ -1924,6 +1948,45 @@ mod tests {
         let _ = s.update_with(Message::Toggle(Section::Branches), Some(&snap));
         let _ = s.update_with(Message::Act(Action::NewBranch), Some(&snap));
         assert!(!s.collapsed.contains(&Section::Branches));
+    }
+
+    #[test]
+    fn copy_name_gives_the_short_name_of_every_ref_kind() {
+        let snap = Snapshot {
+            branches: [
+                branch("main", true),
+                branch("dev", false),
+                remote("origin/main"),
+            ]
+            .into(),
+            ..Snapshot::default()
+        };
+        let copied = |r: &str| {
+            let mut s = State::default();
+            let Some(Output::Menu { menu, .. }) = s
+                .update_with(Message::RightClick(Selection::Ref(r.into())), Some(&snap))
+                .output
+            else {
+                panic!("menu expected for {r}");
+            };
+            assert!(
+                menu.entries
+                    .iter()
+                    .any(|e| matches!(e, Entry::Item { key: 'y', .. })),
+                "{r} offers copy name"
+            );
+            match s
+                .update_with(Message::Act(Action::CopyName), Some(&snap))
+                .output
+            {
+                Some(Output::CopyName(n)) => n,
+                other => panic!("copy name expected for {r}, got {other:?}"),
+            }
+        };
+        assert_eq!(copied("refs/heads/main"), "main");
+        assert_eq!(copied("refs/heads/dev"), "dev");
+        assert_eq!(copied("refs/remotes/origin/main"), "origin/main");
+        assert_eq!(copied("refs/tags/v1.0"), "v1.0");
     }
 
     fn remote(name: &str) -> Branch {
