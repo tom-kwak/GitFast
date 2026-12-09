@@ -152,11 +152,7 @@ async fn reports_clone_progress() {
 #[tokio::test]
 async fn stops_reading_at_the_line_asked_for() {
     let repo = TestRepo::new();
-    let mut ids = Vec::new();
-    for i in 0..300 {
-        repo.write("f.txt", &format!("{i}\n"));
-        ids.push(repo.commit_all(&format!("c{i}")));
-    }
+    let ids = repo.commit_many("f.txt", 300);
     // rev-list lists newest first: stop at the 11th.
     let target = ids[ids.len() - 11].clone();
     let cmd = GitCommand::new(["rev-list", "HEAD"])
@@ -200,10 +196,7 @@ async fn stops_reading_at_the_line_asked_for() {
 #[tokio::test]
 async fn stops_git_once_stdout_passes_the_limit() {
     let repo = TestRepo::new();
-    for i in 0..300 {
-        repo.write("f.txt", &format!("{i}\n"));
-        repo.commit_all(&format!("c{i}"));
-    }
+    repo.commit_many("f.txt", 300);
     let cmd = GitCommand::new(["rev-list", "HEAD"])
         .current_dir(repo.path())
         .read_only();

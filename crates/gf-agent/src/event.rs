@@ -23,6 +23,11 @@ pub struct AgentEvent {
     pub subagent: Option<SubagentRef>,
     pub cwd: Option<PathBuf>,
     pub kind: EventKind,
+    /// When the bridge sent it (Unix nanoseconds, [`Envelope::sent`]), to
+    /// tell an event that arrived late; `None` when not known.
+    ///
+    /// [`Envelope::sent`]: crate::transport::Envelope::sent
+    pub sent: Option<u64>,
 }
 
 /// Which subagent (`agent_id`, `agent_type`).
@@ -155,6 +160,7 @@ pub fn parse(provider: &Provider, payload: &[u8]) -> Option<AgentEvent> {
         subagent,
         cwd,
         kind,
+        sent: None,
     })
 }
 
@@ -187,13 +193,13 @@ fn tool(provider: &Provider, raw: &Value, cwd: Option<&Path>) -> Option<Tool> {
             .find_map(|k| text(input, k))
             .map(str::to_owned)
     } else {
-        // A patch names its files only in its text.
-        subject(input, cwd).or_else(|| {
-            patch_files(input)
-                .next()
-                .filter(|_| tools.patches.contains(&name))
-                .map(str::to_owned)
-        })
+        // A patch names its files only in its text, which may sit under
+        // `command` like a shell's.
+        patch_files(input)
+            .next()
+            .filter(|_| tools.patches.contains(&name))
+            .map(str::to_owned)
+            .or_else(|| subject(input, cwd))
     };
     let summary = match subject {
         Some(s) => clip(&format!("{name} {}", first_line(&s)), SUMMARY_CHARS),
@@ -338,6 +344,20 @@ mod tests {
                 PathBuf::from("/work/repo/b/c.rs")
             ]
         );
+    }
+
+    #[test]
+    fn a_patch_under_command_is_named_by_its_file() {
+        let patch = "*** Begin Patch\n*** Update File: src/a.rs\n@@\n*** End Patch";
+        let raw = with(
+            base("PreToolUse"),
+            json!({"tool_name": "apply_patch", "tool_input": {"command": patch}}),
+        );
+        let Some(EventKind::ToolStarted(tool)) = event(&CODEX, raw).map(|e| e.kind) else {
+            panic!("tool start");
+        };
+        assert_eq!(tool.summary, "apply_patch src/a.rs");
+        assert_eq!(tool.files, [PathBuf::from("/work/repo/src/a.rs")]);
     }
 
     #[test]

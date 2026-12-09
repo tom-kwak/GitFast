@@ -2,13 +2,16 @@
 //! macOS and Linux, a named pipe on Windows. This module is the agent
 //! crates' one place for operating system differences (DEVELOPMENT.md §4-1).
 //!
-//! One connection carries one event: a header line with the payload's
-//! length, then the hook's JSON exactly as the agent wrote it. The length
-//! lets gf refuse an event cut short (a bridge that timed out or was
-//! killed mid-send) instead of reading what arrived as all of it.
+//! One connection carries one event: a header line with when the bridge
+//! started and the payload's length, then the hook's JSON exactly as the
+//! agent wrote it. The length lets gf refuse an event cut short (a bridge
+//! that timed out or was killed mid-send) instead of reading what arrived
+//! as all of it. The time puts events back in order: gf reads connections
+//! side by side, so a large event can arrive after the small one the agent
+//! sent next.
 //!
 //! ```text
-//! gf-agent/2 <provider> <terminal or -> <payload bytes>\n
+//! gf-agent/3 <provider> <terminal or -> <sent, Unix ns> <payload bytes>\n
 //! {"session_id": …}
 //! ```
 
@@ -28,9 +31,11 @@ pub const SEND_TIMEOUT: Duration = Duration::from_millis(50);
 /// How long gf waits for one connection to finish sending.
 const RECEIVE_TIMEOUT: Duration = Duration::from_secs(1);
 
-/// Version 2 added the payload length. Version 1 is refused: its events
-/// cannot be told whole from cut short.
-const MAGIC: &str = "gf-agent/2";
+/// Version 3 added when the bridge started. Version 2 (no time) is still
+/// read, from a bridge copy an older gf placed. Version 1 is refused: its
+/// events cannot be told whole from cut short.
+const MAGIC: &str = "gf-agent/3";
+const MAGIC_V2: &str = "gf-agent/2";
 /// Room for the header line on top of [`MAX_EVENT`].
 const MAX_HEADER: usize = 256;
 
@@ -41,6 +46,9 @@ pub struct Envelope {
     pub provider: String,
     /// The gf shell the agent runs in, when it runs in one.
     pub terminal: Option<String>,
+    /// When the bridge started (Unix nanoseconds); `None` from a version 2
+    /// bridge.
+    pub sent: Option<u64>,
     /// The hook's JSON input.
     pub payload: Vec<u8>,
 }
@@ -57,11 +65,12 @@ impl Envelope {
 
     pub fn encode(&self) -> Vec<u8> {
         let terminal = self.terminal.as_deref().unwrap_or("-");
-        let mut out = format!(
-            "{MAGIC} {} {terminal} {}\n",
-            self.provider,
-            self.payload.len()
-        )
+        let provider = &self.provider;
+        let length = self.payload.len();
+        let mut out = match self.sent {
+            Some(sent) => format!("{MAGIC} {provider} {terminal} {sent} {length}\n"),
+            None => format!("{MAGIC_V2} {provider} {terminal} {length}\n"),
+        }
         .into_bytes();
         out.extend_from_slice(&self.payload);
         out
@@ -72,21 +81,24 @@ impl Envelope {
         let end = bytes.iter().position(|&b| b == b'\n')?;
         let header = std::str::from_utf8(&bytes[..end]).ok()?;
         let mut parts = header.split(' ');
-        if parts.next()? != MAGIC {
-            return None;
-        }
+        let timed = match parts.next()? {
+            MAGIC => true,
+            MAGIC_V2 => false,
+            _ => return None,
+        };
         let provider = parts.next()?;
         let terminal = parts.next()?;
+        let sent = if timed {
+            Some(number(parts.next()?)?)
+        } else {
+            None
+        };
         let length = parts.next()?;
         if parts.next().is_some() || !Self::valid_name(provider) {
             return None;
         }
-        // Digits only: `parse` would also take a leading `+`.
-        if length.is_empty() || !length.bytes().all(|b| b.is_ascii_digit()) {
-            return None;
-        }
         let payload = &bytes[end + 1..];
-        if length.parse::<usize>().ok()? != payload.len() {
+        if usize::try_from(number(length)?).ok()? != payload.len() {
             return None;
         }
         let terminal = match terminal {
@@ -97,9 +109,25 @@ impl Envelope {
         Some(Self {
             provider: provider.to_owned(),
             terminal,
+            sent,
             payload: payload.to_vec(),
         })
     }
+}
+
+/// A decimal number of digits only: `parse` would also take a leading `+`.
+fn number(text: &str) -> Option<u64> {
+    if text.is_empty() || !text.bytes().all(|b| b.is_ascii_digit()) {
+        return None;
+    }
+    text.parse().ok()
+}
+
+/// Now, in Unix nanoseconds, for [`Envelope::sent`].
+pub fn now() -> u64 {
+    std::time::SystemTime::now()
+        .duration_since(std::time::UNIX_EPOCH)
+        .map_or(0, |d| u64::try_from(d.as_nanos()).unwrap_or(u64::MAX))
 }
 
 /// A fresh endpoint for the gf process `pid`. The name ends in a random
@@ -379,6 +407,7 @@ mod tests {
         Envelope {
             provider: "claude".into(),
             terminal: terminal.map(Into::into),
+            sent: Some(1_700_000_000_000_000_000),
             payload: br#"{"hook_event_name":"Stop"}"#.to_vec(),
         }
     }
@@ -395,7 +424,10 @@ mod tests {
     fn malformed_headers_are_refused() {
         for bytes in [
             &b"gf-agent/1 claude -\n{}"[..],
+            b"gf-agent/4 claude - 1 2\n{}",
             b"gf-agent/3 claude - 2\n{}",
+            b"gf-agent/3 claude - +1 2\n{}",
+            b"gf-agent/3 claude - 1 2 3\n{}",
             b"gf-agent/2 Claude - 2\n{}",
             b"gf-agent/2 claude - 2 extra\n{}",
             b"gf-agent/2 claude -\n{}",
@@ -412,6 +444,15 @@ mod tests {
                 String::from_utf8_lossy(bytes)
             );
         }
+    }
+
+    #[test]
+    fn an_event_from_an_older_bridge_is_read_without_its_time() {
+        let mut sent = event(Some("t-3"));
+        sent.sent = None;
+        let bytes = sent.encode();
+        assert!(bytes.starts_with(b"gf-agent/2 claude t-3 "));
+        assert_eq!(Envelope::decode(&bytes), Some(sent));
     }
 
     #[test]
