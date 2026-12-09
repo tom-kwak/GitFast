@@ -570,7 +570,6 @@ impl App {
                     }
                 }
             }
-            history::Output::WorkFiles(work) => self.show_work_files(&work),
             history::Output::RestoreFileHistory => {
                 let Some(tab) = self.active_tab_mut() else {
                     return Task::none();

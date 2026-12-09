@@ -112,12 +112,19 @@ impl History {
         limit: usize,
         badges: &Badges,
     ) -> gf_core::Result<Self> {
+        Self::load_walk(repo, Walk::new(revisions, all_refs), limit, badges).await
+    }
+
+    /// [`Self::load`] of any [`Walk`].
+    pub async fn load_walk(
+        repo: &Repository,
+        walk: Walk,
+        limit: usize,
+        badges: &Badges,
+    ) -> gf_core::Result<Self> {
         let query = LogQuery {
-            revisions,
-            all_refs,
             max_count: Some(limit + 1),
-            order: LogOrder::Topo,
-            ..LogQuery::default()
+            ..walk.query()
         };
         Ok(Self::limited(repo.log(&query).await?, limit, badges))
     }
@@ -136,25 +143,34 @@ impl History {
         limit: usize,
         badges: &Badges,
     ) -> gf_core::Result<Self> {
+        self.load_more_walk(repo, Walk::new(revisions, all_refs), limit, badges)
+            .await
+    }
+
+    /// [`Self::load_more`] of any [`Walk`].
+    pub async fn load_more_walk(
+        &self,
+        repo: &Repository,
+        walk: Walk,
+        limit: usize,
+        badges: &Badges,
+    ) -> gf_core::Result<Self> {
         let have = self.commits.len();
         let Some(last) = self.commits.last().filter(|_| self.more && limit > have) else {
-            return Self::load(repo, revisions, all_refs, limit, badges).await;
+            return Self::load_walk(repo, walk, limit, badges).await;
         };
         let wanted = limit - have;
         let query = LogQuery {
-            revisions: revisions.clone(),
-            all_refs,
             // From the last commit loaded (the check), then one extra to
             // tell whether there is more.
             skip: have - 1,
             max_count: Some(wanted + 2),
-            order: LogOrder::Topo,
-            ..LogQuery::default()
+            ..walk.query()
         };
         let mut page = repo.log(&query).await?;
         if page.first().map(|c| &c.id) != Some(&last.id) {
             tracing::debug!("history moved under the next page; loading it whole");
-            return Self::load(repo, revisions, all_refs, limit, badges).await;
+            return Self::load_walk(repo, walk, limit, badges).await;
         }
         page.remove(0);
         let more = page.len() > wanted;
@@ -171,6 +187,39 @@ impl History {
             lanes,
             widest,
         })
+    }
+}
+
+/// What a [`History`] walks.
+#[derive(Debug, Clone, Default)]
+pub struct Walk {
+    /// Revisions or ranges; HEAD when empty.
+    pub revisions: Vec<String>,
+    pub all_refs: bool,
+    /// Only a branch's own line: first parents, no merges (its work).
+    pub own_line: bool,
+}
+
+impl Walk {
+    pub fn new(revisions: Vec<String>, all_refs: bool) -> Self {
+        Self {
+            revisions,
+            all_refs,
+            own_line: false,
+        }
+    }
+
+    /// The query of the whole walk, in topological order: a longer load
+    /// extends a shorter one.
+    fn query(&self) -> LogQuery {
+        LogQuery {
+            revisions: self.revisions.clone(),
+            all_refs: self.all_refs,
+            first_parent: self.own_line,
+            no_merges: self.own_line,
+            order: LogOrder::Topo,
+            ..LogQuery::default()
+        }
     }
 }
 

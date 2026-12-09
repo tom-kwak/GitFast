@@ -63,6 +63,8 @@ pub struct LogQuery {
     pub skip: usize,
     pub order: LogOrder,
     pub first_parent: bool,
+    /// `--no-merges`: leave out commits with more than one parent.
+    pub no_merges: bool,
     /// Only commits touching these paths.
     pub paths: Vec<PathBuf>,
     /// `--follow`: track a single file across renames.
@@ -89,6 +91,7 @@ impl LogQuery {
         self.order == LogOrder::Default
             && !self.all_refs
             && !self.first_parent
+            && !self.no_merges
             && self.paths.is_empty()
             && self.author.is_none()
             && self.grep.is_none()
@@ -115,6 +118,9 @@ impl LogQuery {
         }
         if self.first_parent {
             args.push("--first-parent".into());
+        }
+        if self.no_merges {
+            args.push("--no-merges".into());
         }
         if self.follow && self.paths.len() == 1 {
             args.push("--follow".into());
@@ -152,6 +158,9 @@ impl LogQuery {
         if self.first_parent {
             args.push("--first-parent".into());
         }
+        if self.no_merges {
+            args.push("--no-merges".into());
+        }
         if self.all_refs {
             push_all_refs(&mut args);
         }
@@ -185,6 +194,9 @@ impl CliBackend {
             revisions: scope.revisions.clone(),
             all_refs: scope.all_refs,
             order: scope.order,
+            // The commits the list walks (a branch's own line), no others.
+            first_parent: scope.first_parent,
+            no_merges: scope.no_merges,
             max_count: Some(COMMIT_SEARCH_LIMIT + 1),
             grep: Some(term.to_owned()),
             ..LogQuery::default()

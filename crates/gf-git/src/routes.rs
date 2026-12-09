@@ -193,7 +193,8 @@ impl Repository {
     }
     /// Row of `oid` in the history `query` lists (0 = newest), found by
     /// reading commit ids until it comes up; `None` when it is not in that
-    /// history. Limit, skip and filters of `query` are ignored.
+    /// history. Limit, skip and path / message filters of `query` are
+    /// ignored; `first_parent` and `no_merges` are kept.
     pub async fn log_position(&self, query: &LogQuery, oid: &Oid) -> Result<Option<usize>> {
         self.cli.log_position(query, oid.as_str(), None).await
     }
@@ -643,10 +644,10 @@ impl Repository {
         let here = self.worktree_status(self.cwd(), default.as_deref()).await?;
         Ok(here.base.filter(|_| !here.base_guessed))
     }
-    /// What local branch `branch` made of its own since it left its base
-    /// (see `WorktreeOps::branch_work`).
-    pub async fn branch_work(&self, branch: &str) -> Result<Option<BranchWork>> {
-        WorktreeOps::branch_work(&self.cli, branch).await
+    /// What the branch `full` made on its own line before it meets its
+    /// base's (see `WorktreeOps::branch_work`).
+    pub async fn branch_work(&self, full: &str) -> Result<Option<BranchWork>> {
+        WorktreeOps::branch_work(&self.cli, full).await
     }
     /// Keeps (or with `None` forgets) the branch `branch` goes back into.
     pub async fn set_branch_base(&self, branch: &str, base: Option<&str>) -> Result<()> {

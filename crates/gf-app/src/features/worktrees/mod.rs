@@ -308,8 +308,7 @@ pub enum Message {
 pub enum Action {
     Open,
     Compare,
-    /// Show only its branch's work: the commits since it left the base and
-    /// the files they changed.
+    /// Show only its branch's work: the commits made on its own line.
     WorkHistory,
     Editor,
     Terminal,
@@ -340,8 +339,8 @@ pub enum Output {
         to: Oid,
         count: usize,
     },
-    /// Show the work of this local branch (short name) since it left its
-    /// base: its commits in the history, their files combined.
+    /// Show the work of this local branch (short name): the commits it
+    /// made on its own line.
     WorkHistory(String),
     Editor(PathBuf),
     Terminal(PathBuf),
@@ -731,11 +730,8 @@ impl State {
                     count: usize::try_from(s.ahead_of_base).unwrap_or(usize::MAX),
                 }
             }
-            // Only a branch with a base has work of its own to show.
-            Action::WorkHistory => {
-                card.status.as_ref().and_then(|s| s.base.as_ref())?;
-                Output::WorkHistory(card.tree.branch.clone()?)
-            }
+            // A detached tree has no branch to show the work of.
+            Action::WorkHistory => Output::WorkHistory(card.tree.branch.clone()?),
             Action::Editor if readable => Output::Editor(path),
             Action::Terminal if readable => Output::Terminal(path),
             Action::Agent => Output::Agent(self.on_cards.get(&path)?.agent.shell),
@@ -829,8 +825,8 @@ impl State {
         );
         add(
             'h',
-            "work history",
-            "only the commits and files made on its branch",
+            "branch work history",
+            "only the commits made on its branch",
             Action::WorkHistory,
         );
         let base = card.status.as_ref().and_then(|s| s.base.clone());
@@ -2082,17 +2078,10 @@ mod tests {
     }
 
     #[test]
-    fn work_history_needs_a_branch_with_a_base() {
+    fn work_history_shows_the_trees_branch() {
         let mut s = state();
         loaded(&mut s, vec![("/a", status(1))]);
         let _ = s.update(Message::Select("/a".into()));
-        assert!(
-            s.output_for(Action::WorkHistory).is_none(),
-            "no base to measure the work from"
-        );
-        let mut st = status(1);
-        st.base = Some("main".into());
-        loaded(&mut s, vec![("/a", st)]);
         assert!(matches!(
             s.output_for(Action::WorkHistory),
             Some(Output::WorkHistory(ref b)) if b == "a"
@@ -2102,7 +2091,7 @@ mod tests {
                 .expect("menu")
                 .entries
                 .iter()
-                .any(|e| matches!(e, Entry::Item { label, .. } if label == "work history"))
+                .any(|e| matches!(e, Entry::Item { label, .. } if label == "branch work history"))
         );
     }
 

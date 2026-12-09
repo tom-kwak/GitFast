@@ -299,8 +299,14 @@ pub enum Message {
     Picked(Option<PathBuf>),
     Loaded(RepoId, Result<Arc<Snapshot>, String>),
     HistoryLoaded(RepoId, u64, String, Result<Arc<History>, String>),
-    /// Where a local branch (short name) left its base: its work history.
-    WorkLoaded(RepoId, String, Result<Option<gf_git::BranchWork>, String>),
+    /// The work of a branch (full ref name) found, for the request it
+    /// answers.
+    WorkLoaded(
+        RepoId,
+        String,
+        work_history::Asked,
+        Result<Option<gf_git::BranchWork>, String>,
+    ),
     CommitSearchFinished(
         RepoId,
         u64,
@@ -1319,7 +1325,9 @@ impl App {
             Message::Picked(Some(path)) => self.update(Message::Open(path)),
             Message::Picked(None) => self.restore_focus(),
             Message::Loaded(id, result) => self.on_loaded(id, result),
-            Message::WorkLoaded(id, branch, result) => self.work_loaded(id, branch, result),
+            Message::WorkLoaded(id, full, asked, result) => {
+                self.work_loaded(id, full, asked, result)
+            }
             Message::HistoryLoaded(id, request, rev, result) => {
                 let Some(tab) = self
                     .tab_mut(id)

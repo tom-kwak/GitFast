@@ -516,13 +516,13 @@ pub trait WorktreeOps {
         base: Option<&str>,
     ) -> impl Future<Output = Result<()>> + Send;
 
-    /// What local branch `branch` made of its own since it left its base
-    /// (found like a worktree's: recorded, named at its creation, or
-    /// guessed). `None` when it is the default base itself, or no base
-    /// shares a commit with it.
+    /// What the branch `full` (`refs/heads/…` or `refs/remotes/…`) made
+    /// on its own line before it meets its base's (the base found like a
+    /// worktree's: recorded, named at its creation, or guessed). `None`
+    /// when `full` is no branch.
     fn branch_work(
         &self,
-        branch: &str,
+        full: &str,
     ) -> impl Future<Output = Result<Option<crate::ops::worktree::BranchWork>>> + Send;
 
     /// The branch work is merged into: the local branch of `origin/HEAD`

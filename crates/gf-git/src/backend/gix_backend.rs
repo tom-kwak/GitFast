@@ -219,6 +219,9 @@ pub(super) fn count(repo: &gix::Repository, tip: ObjectId, hidden: ObjectId) -> 
 }
 
 fn walk_log(repo: &gix::Repository, q: &LogQuery) -> Result<Vec<Commit>> {
+    if q.no_merges {
+        return unsupported("log without merges");
+    }
     let mut tips = Vec::new();
     let mut hidden = Vec::new();
     if q.all_refs {

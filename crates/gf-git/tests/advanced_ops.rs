@@ -563,8 +563,26 @@ async fn a_trees_base_is_the_branch_it_was_made_from() {
     assert_eq!(main.base, None);
 }
 
+/// Summaries of what History shows for the work of the branch `full`.
+async fn work_of(r: &gf_git::Repository, full: &str) -> Vec<String> {
+    let work = r.branch_work(full).await.unwrap().expect("a branch");
+    let query = LogQuery {
+        revisions: vec![work.revision(full)],
+        first_parent: true,
+        no_merges: true,
+        ..LogQuery::default()
+    };
+    // The CLI walks it (gix leaves `--no-merges` to it).
+    r.log(&query)
+        .await
+        .unwrap()
+        .into_iter()
+        .map(|c| c.summary)
+        .collect()
+}
+
 #[tokio::test]
-async fn a_branchs_work_is_what_it_made_since_it_left_its_base() {
+async fn a_branchs_work_is_the_commits_on_its_own_line() {
     let repo = TestRepo::new();
     repo.git(&["branch", "-M", "main"]);
     repo.write("a.txt", "a\n");
@@ -572,36 +590,125 @@ async fn a_branchs_work_is_what_it_made_since_it_left_its_base() {
     repo.git(&["switch", "-q", "-c", "develop"]);
     repo.write("d.txt", "d\n");
     repo.commit_all("develop work");
-    let fork = repo.head();
     // Named in its creation; not checked out anywhere.
     repo.git(&["branch", "feature", "develop"]);
     repo.git(&["switch", "-q", "feature"]);
     repo.write("f.txt", "1\n");
     repo.commit_all("feature one");
+    repo.git(&["switch", "-q", "develop"]);
+    repo.write("d.txt", "d2\n");
+    repo.commit_all("develop moves on");
+    // The base merged into the branch: what came in is not its work.
+    repo.git(&["switch", "-q", "feature"]);
+    repo.git(&["merge", "-q", "--no-edit", "develop"]);
     repo.write("f.txt", "2\n");
     repo.commit_all("feature two");
-    let tip = repo.head();
     repo.git(&["switch", "-q", "develop"]);
-    // The base moves on: not the branch's work.
+    let r = open(&repo).await;
+
+    let work = r.branch_work("refs/heads/feature").await.unwrap().unwrap();
+    assert_eq!(
+        (work.base.as_deref(), work.base_guessed),
+        (Some("develop"), false)
+    );
+    assert_eq!(
+        work_of(&r, "refs/heads/feature").await,
+        ["feature two", "feature one"]
+    );
+
+    // Merged into its base, it keeps its work.
+    repo.git(&["merge", "-q", "--no-ff", "--no-edit", "feature"]);
+    assert_eq!(
+        work_of(&r, "refs/heads/feature").await,
+        ["feature two", "feature one"]
+    );
+
+    // A fast-forward puts the work on the base's line: nothing to tell.
+    repo.git(&["switch", "-q", "-c", "quick"]);
+    repo.write("q.txt", "q\n");
+    repo.commit_all("quick work");
+    repo.git(&["switch", "-q", "develop"]);
+    repo.git(&["merge", "-q", "--ff-only", "quick"]);
+    assert!(work_of(&r, "refs/heads/quick").await.is_empty());
+
+    // Base branches have no work of its own: the default, a usual base
+    // name. An unknown branch none.
+    let main = r.branch_work("refs/heads/main").await.unwrap().unwrap();
+    assert_eq!(main.base, None);
+    assert!(work_of(&r, "refs/heads/main").await.is_empty());
+    let develop = r.branch_work("refs/heads/develop").await.unwrap().unwrap();
+    assert_eq!(develop.base, None);
+    assert!(work_of(&r, "refs/heads/develop").await.is_empty());
+    // A branch another is stacked on keeps its own work.
+    r.set_branch_base("quick", Some("feature")).await.unwrap();
+    r.set_branch_base("feature", Some("develop")).await.unwrap();
+    let feature = r.branch_work("refs/heads/feature").await.unwrap().unwrap();
+    assert_eq!(feature.base.as_deref(), Some("develop"));
+    // Its recorded base deleted: no base to tell work from, so none (not
+    // the whole branch).
+    r.set_branch_base("feature", Some("gone")).await.unwrap();
+    let orphaned = r.branch_work("refs/heads/feature").await.unwrap().unwrap();
+    assert_eq!((orphaned.base, orphaned.meets), (None, None));
+    assert!(work_of(&r, "refs/heads/feature").await.is_empty());
+    assert_eq!(r.branch_work("refs/heads/nope").await.unwrap(), None);
+    assert_eq!(r.branch_work("refs/tags/nope").await.unwrap(), None);
+}
+
+#[tokio::test]
+async fn a_guessed_base_is_the_one_whose_line_the_branch_meets_first() {
+    let repo = TestRepo::new();
+    repo.git(&["branch", "-M", "main"]);
+    repo.write("a.txt", "a\n");
+    repo.commit_all("a");
+    repo.git(&["switch", "-q", "-c", "develop"]);
+    repo.write("d.txt", "d\n");
+    repo.commit_all("develop work");
+    // Made from HEAD: its creation names no base.
+    repo.git(&["switch", "-q", "-c", "feature"]);
+    repo.write("f.txt", "f\n");
+    repo.commit_all("feature work");
+    repo.git(&["switch", "-q", "develop"]);
+    repo.git(&["merge", "-q", "--no-ff", "--no-edit", "feature"]);
+    // Released, then develop moves on: by commits ahead / behind main
+    // looks nearer (none ahead of either, fewer behind main).
+    repo.git(&["switch", "-q", "main"]);
+    repo.git(&["merge", "-q", "--no-ff", "--no-edit", "develop"]);
+    repo.git(&["switch", "-q", "develop"]);
     repo.write("d.txt", "d2\n");
     repo.commit_all("develop moves on");
     let r = open(&repo).await;
 
-    let work = r.branch_work("feature").await.unwrap().unwrap();
-    assert_eq!((work.base.as_str(), work.base_guessed), ("develop", false));
-    assert_eq!(work.fork.to_string(), fork);
-    assert_eq!(work.tip.to_string(), tip);
-    assert_eq!(work.commits, 2);
+    let work = r.branch_work("refs/heads/feature").await.unwrap().unwrap();
+    assert_eq!(
+        (work.base.as_deref(), work.base_guessed),
+        (Some("develop"), true)
+    );
+    assert_eq!(work_of(&r, "refs/heads/feature").await, ["feature work"]);
+}
 
-    // Recorded by the user: that one wins, and the fork follows it.
-    r.set_branch_base("feature", Some("main")).await.unwrap();
-    let work = r.branch_work("feature").await.unwrap().unwrap();
-    assert_eq!(work.base, "main");
-    assert_eq!(work.commits, 3);
+#[tokio::test]
+async fn a_remote_branchs_work_is_measured_against_the_remote_base() {
+    let upstream = TestRepo::new();
+    upstream.git(&["branch", "-M", "main"]);
+    upstream.write("a.txt", "a\n");
+    upstream.commit_all("a");
+    upstream.git(&["switch", "-q", "-c", "topic"]);
+    upstream.write("t.txt", "t\n");
+    upstream.commit_all("topic work");
+    upstream.git(&["switch", "-q", "main"]);
+    upstream.write("a.txt", "a2\n");
+    upstream.commit_all("main moves on");
+    let repo = TestRepo::new();
+    let url = upstream.path().to_string_lossy().into_owned();
+    repo.git(&["remote", "add", "origin", &url]);
+    repo.git(&["fetch", "-q", "origin"]);
+    repo.git(&["checkout", "-q", "-B", "main", "origin/main"]);
+    let r = open(&repo).await;
 
-    // The default base has no work of its own; an unknown branch none.
-    assert_eq!(r.branch_work("main").await.unwrap(), None);
-    assert_eq!(r.branch_work("nope").await.unwrap(), None);
+    assert_eq!(
+        work_of(&r, "refs/remotes/origin/topic").await,
+        ["topic work"]
+    );
 }
 
 #[tokio::test]

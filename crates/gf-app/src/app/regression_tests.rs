@@ -749,47 +749,46 @@ async fn a_failure_that_only_mentions_cancelling_is_reported_as_a_failure() {
 }
 
 #[tokio::test]
-async fn work_history_shows_only_what_the_branch_made_and_its_files() {
+async fn branch_work_history_shows_only_the_commits_made_on_the_branch() {
     let mut ui = Ui::open_with(feature_with_a_commit).await;
-    let repo = &ui.fixture.repo;
-    let fork = oid(repo, "feature~1");
-    let tip = oid(repo, "feature");
+    let tip = oid(&ui.fixture.repo, "feature");
+
+    // A left click still shows the branch's whole history.
+    select_branch(&mut ui, "feature").await;
+    assert!(ui.app.active_tab().expect("tab").history.work().is_none());
+    assert!(ui.shows("second"));
 
     let _ = ui.right_click("feature").await;
-    assert!(ui.shows("work history"), "the branch menu offers it");
-    let _ = ui.click("work history").await;
-
+    assert!(ui.shows("branch work history"), "the branch menu offers it");
+    let _ = ui.click("branch work history").await;
     let tab = ui.app.active_tab().expect("tab");
-    let work = tab.history.work().expect("work shown");
+    let work = tab.history.work().expect("its work shown");
     assert_eq!(
-        (work.branch.as_str(), work.base.as_str()),
-        ("feature", "main")
+        (work.branch.as_str(), work.base.as_deref()),
+        ("refs/heads/feature", Some("main"))
     );
-    assert_eq!((&work.fork, &work.tip, work.commits), (&fork, &tip, 1));
-    let combined = DiffSource::Range {
-        from: fork.to_string(),
-        to: tip.clone(),
-        count: 1,
-        contiguous: true,
-    };
-    assert_eq!(tab.diff(diff_view::Role::Commit).source(), Some(&combined));
     assert!(
-        ui.shows("feature since main"),
-        "the history says whose work"
+        ui.shows("feature work since main"),
+        "the history says whose"
     );
     assert!(ui.shows("feature work"));
     assert!(!ui.shows("second"), "the base's commits are left out");
 
-    // A commit picked shows its own files; `all files` the whole work's.
+    // A commit picked shows its own files, as anywhere in History.
     let _ = ui.click("feature work").await;
     let tab = ui.app.active_tab().expect("tab");
     assert_eq!(
         tab.diff(diff_view::Role::Commit).source(),
-        Some(&DiffSource::Commit(tip.clone()))
+        Some(&DiffSource::Commit(tip))
     );
-    let _ = ui.click("all files").await;
-    let tab = ui.app.active_tab().expect("tab");
-    assert_eq!(tab.diff(diff_view::Role::Commit).source(), Some(&combined));
+
+    // A new commit on it shows after a refresh.
+    ui.fixture.repo.write("more.txt", "more\n");
+    ui.fixture.repo.commit_all("more work");
+    let _ = ui.click("[ ↻ refresh").await;
+    assert!(ui.shows("more work"), "the list follows the branch");
+    assert!(!ui.shows("second"));
+    assert!(ui.app.active_tab().expect("tab").history.work().is_some());
 
     // Back to the whole history.
     let _ = ui.click("back to all").await;
@@ -797,7 +796,7 @@ async fn work_history_shows_only_what_the_branch_made_and_its_files() {
 }
 
 #[tokio::test]
-async fn the_default_base_has_no_work_history_of_its_own() {
+async fn the_default_bases_work_history_is_empty() {
     let mut ui = Ui::open_with(feature_with_a_commit).await;
     select_branch(&mut ui, "main").await;
     let _ = ui
@@ -805,6 +804,38 @@ async fn the_default_base_has_no_work_history_of_its_own() {
             sidebar::Action::WorkHistory,
         )))
         .await;
-    assert!(ui.flash().contains("no base"), "{}", ui.flash());
-    assert!(ui.app.active_tab().expect("tab").history.work().is_none());
+    let tab = ui.app.active_tab().expect("tab");
+    let work = tab.history.work().expect("shown, empty");
+    assert_eq!(work.base, None);
+    assert!(ui.shows("no base to tell it from"), "it says why");
+    assert!(!ui.shows("second"), "none of main's commits");
+}
+
+#[tokio::test]
+async fn a_late_work_answer_leaves_what_was_picked_since() {
+    let mut ui = Ui::open_with(feature_with_a_commit).await;
+    let id = ui.app.active_tab().expect("tab").repo.id();
+    let found = ui
+        .app
+        .active_tab()
+        .expect("tab")
+        .repo
+        .branch_work("refs/heads/feature")
+        .await
+        .expect("branch work");
+    // Asked while feature's whole history showed; main picked since.
+    select_branch(&mut ui, "main").await;
+    let _ = ui
+        .send(Message::WorkLoaded(
+            id,
+            "refs/heads/feature".into(),
+            work_history::Asked::First {
+                shown: Some("refs/heads/feature".into()),
+            },
+            Ok(found),
+        ))
+        .await;
+    let tab = ui.app.active_tab().expect("tab");
+    assert!(tab.history.work().is_none(), "the late answer is dropped");
+    assert_eq!(tab.history.revision(), Some("refs/heads/main"));
 }

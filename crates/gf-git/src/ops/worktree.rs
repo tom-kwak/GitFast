@@ -165,21 +165,37 @@ impl WorktreeStatus {
     }
 }
 
-/// The work a branch holds of its own: the commits it made after it left
-/// its base, `fork..tip`.
+/// The work a branch holds of its own: the commits made on its own line
+/// (first parents from its tip, merges left out) before that line meets
+/// its base's line. A branch merged into its base keeps them: a merge puts
+/// them on the base's second-parent side, not on its line. A fast-forward
+/// puts them on the base's line, and then nothing is told apart.
 #[derive(Debug, Clone, PartialEq, Eq)]
 pub struct BranchWork {
-    /// The branch the work goes into (see [`CliBackend::base_of`]).
-    pub base: String,
+    /// The branch the work goes into (see [`CliBackend::base_of`]); `None`
+    /// for a base branch itself (the default, `develop` …), or when no base
+    /// shares a line with it: no work of its own to tell apart.
+    pub base: Option<String>,
     /// Nothing records where the branch came from: [`Self::base`] is a
     /// guess.
     pub base_guessed: bool,
-    /// Where the branch left the base (`git merge-base`).
-    pub fork: Oid,
-    /// The branch's newest commit.
-    pub tip: Oid,
-    /// Commits in `fork..tip`, merges included: the rows the history shows.
-    pub commits: u32,
+    /// The newest commit of the branch's line that is also on its base's
+    /// line: the work is the commits after it. `None` exactly when
+    /// [`Self::base`] is.
+    pub meets: Option<Oid>,
+}
+
+impl BranchWork {
+    /// What to walk, with `--first-parent --no-merges`, for the work of
+    /// the branch `full` (its full ref name): a range that follows the ref,
+    /// so a new commit on it shows on the next load.
+    pub fn revision(&self, full: &str) -> String {
+        match &self.meets {
+            Some(meets) => format!("{meets}..{full}"),
+            // Nothing of its own: an empty range.
+            None => format!("{full}..{full}"),
+        }
+    }
 }
 
 /// The commit HEAD points at.
@@ -568,6 +584,61 @@ impl CliBackend {
         Some(remote.to_owned())
     }
 
+    /// The commits on `rev`'s first-parent line, newest first (ids).
+    /// An error when it cannot be read whole (failed, or past the read
+    /// limit): a cut line would put the meeting point nowhere and show the
+    /// whole branch as its work.
+    async fn first_parent_line(&self, dir: &Path, rev: &str) -> Result<Vec<u8>> {
+        let args = ["rev-list", "--first-parent", "--end-of-options", rev];
+        self.read_in(dir, &args).await.ok_or_else(|| {
+            GfError::parse(
+                "branch line",
+                format!("cannot read the first-parent line of {rev} whole"),
+            )
+        })
+    }
+
+    /// Where the line `own` (ids, newest first) meets `base`'s first-parent
+    /// line: how many of its commits come before, and the commit it meets.
+    async fn meets_line(
+        &self,
+        dir: &Path,
+        own: &[&[u8]],
+        base: &str,
+    ) -> Result<Option<(usize, Oid)>> {
+        let base_line = self.first_parent_line(dir, base).await?;
+        let on_base: std::collections::HashSet<&[u8]> = base_line
+            .split(|b| *b == b'\n')
+            .filter(|l| !l.is_empty())
+            .collect();
+        let Some(at) = own.iter().position(|l| on_base.contains(l)) else {
+            return Ok(None);
+        };
+        let id = std::str::from_utf8(own[at])
+            .ok()
+            .and_then(|l| l.parse().ok())
+            .ok_or_else(|| GfError::parse("branch line", "not a commit id"))?;
+        Ok(Some((at, id)))
+    }
+
+    /// The revision to measure a branch against for the base `name`: the
+    /// same remote's copy for a remote branch when it has one, else `name`
+    /// itself; `None` when neither exists.
+    async fn base_rev(&self, dir: &Path, name: &str, remote: Option<&str>) -> Option<String> {
+        let exists = |rev: String| async move {
+            let commit = format!("{rev}^{{commit}}");
+            self.line_in(dir, &["rev-parse", "--verify", "-q", &commit])
+                .await
+                .map(|_| rev)
+        };
+        if let Some(remote) = remote
+            && let Some(theirs) = exists(format!("refs/remotes/{remote}/{name}")).await
+        {
+            return Some(theirs);
+        }
+        exists(name.to_owned()).await
+    }
+
     /// The branch `branch` (at `tip`: `HEAD` in its own tree, or its full
     /// ref) was made from, and whether that is a guess:
     ///
@@ -911,62 +982,110 @@ impl WorktreeOps for CliBackend {
         Ok(value.as_deref().is_some_and(rebases))
     }
 
-    async fn branch_work(&self, branch: &str) -> Result<Option<BranchWork>> {
+    async fn branch_work(&self, full: &str) -> Result<Option<BranchWork>> {
         let cwd = self.cwd().to_path_buf();
-        let full = format!("refs/heads/{branch}");
+        let (short, remote) = if let Some(short) = full.strip_prefix("refs/heads/") {
+            (short, None)
+        } else if let Some((remote, short)) = full
+            .strip_prefix("refs/remotes/")
+            .and_then(|r| r.split_once('/'))
+        {
+            (short, Some(remote))
+        } else {
+            return Ok(None);
+        };
         let commit = format!("{full}^{{commit}}");
-        let Some(tip) = self
+        if self
             .line_in(&cwd, &["rev-parse", "--verify", "-q", &commit])
             .await
-            .and_then(|l| l.parse::<Oid>().ok())
-        else {
-            return Ok(None);
-        };
-        let default = self.default_base().await?;
-        // The default base itself goes nowhere.
-        if default.as_deref() == Some(branch) {
+            .is_none()
+        {
             return Ok(None);
         }
-        let reflog_args = [
-            "reflog",
-            "show",
-            "--format=%H%x00%gs",
-            "--end-of-options",
-            &full,
-        ];
-        let reflog = self
-            .read_in(&cwd, &reflog_args)
-            .await
-            .map_or_else(Vec::new, |o| parse_reflog(&o));
-        let created = reflog.last().map(|(_, m)| m.as_str());
+        let none = BranchWork {
+            base: None,
+            base_guessed: false,
+            meets: None,
+        };
+        let default = self.default_base().await?;
+        // A base branch (or its remote copy) has no work of its own: what
+        // it holds came in from the branches made from it.
+        let remote_name = remote.map(|r| format!("{r}/{short}"));
+        let is_default = default
+            .as_deref()
+            .is_some_and(|d| d == short || Some(d) == remote_name.as_deref());
+        // A branch recorded as another's base is not one of these: a
+        // stacked branch has work of its own.
+        if is_default || USUAL_BASES.contains(&short) {
+            return Ok(Some(none));
+        }
+        let created = if remote.is_none() {
+            let reflog_args = [
+                "reflog",
+                "show",
+                "--format=%H%x00%gs",
+                "--end-of-options",
+                full,
+            ];
+            let reflog = self
+                .read_in(&cwd, &reflog_args)
+                .await
+                .map_or_else(Vec::new, |o| parse_reflog(&o));
+            reflog.last().map(|(_, m)| m.clone())
+        } else {
+            None
+        };
         let (base, base_guessed) = self
-            .base_of(&cwd, branch, &full, created, default.as_deref())
+            .base_of(&cwd, short, full, created.as_deref(), default.as_deref())
             .await;
         let Some(base) = base else {
-            return Ok(None);
+            return Ok(Some(none));
         };
-        let fork_args = ["merge-base", "--end-of-options", &base, &full];
-        let Some(fork) = self
-            .line_in(&cwd, &fork_args)
-            .await
-            .and_then(|l| l.parse::<Oid>().ok())
-        else {
-            // Nothing in common: no point the work started from.
-            return Ok(None);
+        let own_line = self.first_parent_line(&cwd, full).await?;
+        let own: Vec<&[u8]> = own_line
+            .split(|b| *b == b'\n')
+            .filter(|l| !l.is_empty())
+            .collect();
+        // A recorded or named base is the one; a guess is the base whose
+        // line the branch's meets soonest. Counting commits ahead / behind
+        // cannot tell a merged branch's bases apart (none ahead of either),
+        // and the wrong one shows the other's commits as the branch's.
+        let mut candidates = vec![base.clone()];
+        if base_guessed {
+            for name in default.iter().map(String::as_str).chain(USUAL_BASES) {
+                let theirs = remote.map(|r| format!("{r}/{short}"));
+                if name != short
+                    && Some(name) != theirs.as_deref()
+                    && !candidates.iter().any(|c| c == name)
+                {
+                    candidates.push(name.to_owned());
+                }
+            }
+        }
+        let mut best: Option<(usize, String, Oid)> = None;
+        for name in candidates {
+            // Gone (a deleted base still recorded): not one to measure by.
+            let Some(rev) = self.base_rev(&cwd, &name, remote).await else {
+                continue;
+            };
+            let Some((at, meets)) = self.meets_line(&cwd, &own, &rev).await? else {
+                continue;
+            };
+            // Sooner wins; ties keep the earlier (base_of's pick, then the
+            // default).
+            if best.as_ref().is_none_or(|(d, ..)| at < *d) {
+                best = Some((at, name, meets));
+            }
+        }
+        // No base to tell its work from (none left, or no history shared):
+        // nothing of its own, not all of it.
+        let Some((_, base, meets)) = best else {
+            return Ok(Some(none));
         };
-        let range = format!("{fork}..{tip}");
-        let count_args = ["rev-list", "--count", "--end-of-options", &range];
-        let commits = self
-            .line_in(&cwd, &count_args)
-            .await
-            .and_then(|l| l.parse().ok())
-            .unwrap_or(0);
         Ok(Some(BranchWork {
-            base,
+            base: Some(base),
             base_guessed,
-            fork,
-            tip,
-            commits,
+            meets: Some(meets),
         }))
     }
 

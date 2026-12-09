@@ -64,3 +64,44 @@ async fn an_unborn_history_is_empty_for_both_search_kinds() {
         );
     }
 }
+
+#[tokio::test]
+async fn a_branchs_own_line_is_searched_as_it_is_listed() {
+    let fixture = TestRepo::new();
+    fixture.write("file", "root");
+    let root = fixture.commit_all("root");
+    fixture.git(&["switch", "-q", "-c", "feature"]);
+    fixture.write("f", "1");
+    let own = fixture.commit_all("needle on feature");
+    fixture.git(&["switch", "-q", "main"]);
+    fixture.write("file", "main");
+    let merged_in = fixture.commit_all("needle on main");
+    fixture.git(&["switch", "-q", "feature"]);
+    fixture.git(&["merge", "-q", "--no-edit", "main"]);
+    let repo = open(&fixture).await;
+    let line = LogQuery {
+        revisions: vec![format!("{root}..refs/heads/feature")],
+        first_parent: true,
+        no_merges: true,
+        order: LogOrder::Topo,
+        ..LogQuery::default()
+    };
+
+    let hits = find(&repo, &line, "needle").await;
+    let ids: Vec<&str> = hits.iter().map(|c| c.id.as_str()).collect();
+    assert_eq!(
+        ids,
+        [own.as_str()],
+        "what came in by the merge is not on it"
+    );
+    let own_id: gf_core::model::Oid = own.parse().expect("oid");
+    let in_id: gf_core::model::Oid = merged_in.parse().expect("oid");
+    assert_eq!(
+        repo.log_position(&line, &own_id).await.expect("position"),
+        Some(0)
+    );
+    assert_eq!(
+        repo.log_position(&line, &in_id).await.expect("position"),
+        None
+    );
+}

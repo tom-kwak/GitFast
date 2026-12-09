@@ -14,6 +14,8 @@ use crate::widgets;
 pub struct Scope {
     pub revision: Option<String>,
     pub all_branches: bool,
+    /// A branch's work: only its own line, as the list walks it.
+    pub own_line: bool,
     pub refs_key: Option<u64>,
 }
 
@@ -22,6 +24,8 @@ impl Scope {
         LogQuery {
             revisions: self.revision.clone().into_iter().collect(),
             all_refs: self.all_branches && self.revision.is_none(),
+            first_parent: self.own_line,
+            no_merges: self.own_line,
             order: LogOrder::Topo,
             ..LogQuery::default()
         }

@@ -287,8 +287,7 @@ pub enum Action {
     RebaseOnto,
     /// Show the diff between the current branch and the selected one.
     Compare,
-    /// Show only what the selected local branch made since it left its
-    /// base: its commits and the files they changed.
+    /// Show only the commits the selected branch made on its own line.
     WorkHistory,
     /// Check the selected branch out in a new worktree.
     NewWorktree,
@@ -340,8 +339,8 @@ pub enum Output {
     RebaseOnto(String),
     /// Diff the checked-out commit against this branch.
     Compare(Branch),
-    /// Show the work of this local branch (short name) since it left its
-    /// base.
+    /// Show the work of this branch (full ref name): the commits it made
+    /// on its own line.
     WorkHistory(String),
     /// Ask for a new worktree with this (local) branch checked out.
     NewWorktree(String),
@@ -1202,8 +1201,8 @@ impl State {
         let work_history = || {
             item(
                 'h',
-                "work history",
-                "only the commits and files made on it",
+                "branch work history",
+                "only the commits made on it",
                 Action::WorkHistory,
             )
         };
@@ -1266,6 +1265,7 @@ impl State {
                     Some(merge()),
                     Some(rebase()),
                     Some(compare()),
+                    Some(work_history()),
                     Some(branch_here()),
                     Some(copy_name()),
                     Some(Entry::Separator),
@@ -1383,8 +1383,8 @@ impl State {
                         Action::Merge => Some(Output::Merge(b.name.short().to_owned())),
                         Action::RebaseOnto => Some(Output::RebaseOnto(b.name.short().to_owned())),
                         Action::Compare if !b.is_head => Some(Output::Compare(b.clone())),
-                        Action::WorkHistory if b.name.kind() == RefKind::LocalBranch => {
-                            Some(Output::WorkHistory(b.name.short().to_owned()))
+                        Action::WorkHistory => {
+                            Some(Output::WorkHistory(b.name.as_str().to_owned()))
                         }
                         Action::NewWorktree if !b.is_head => {
                             let short = b.name.short();
@@ -1857,7 +1857,7 @@ mod tests {
         // Its work history names the branch.
         assert!(matches!(
             s.update_with(Message::Act(Action::WorkHistory), Some(&snap)).output,
-            Some(Output::WorkHistory(ref b)) if b == "dev"
+            Some(Output::WorkHistory(ref b)) if b == "refs/heads/dev"
         ));
         // `copy name` hands the short branch name to the app.
         assert!(matches!(
