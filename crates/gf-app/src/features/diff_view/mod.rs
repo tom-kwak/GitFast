@@ -1091,9 +1091,20 @@ impl State {
             self.last_click = None;
             let mut entries = Vec::new();
             if self.has_selection() {
-                entries.push(Entry::item('c', "copy", "⌘C", Message::Copy));
+                entries.push(
+                    Entry::item('c', "copy", "copy the selected text", Message::Copy)
+                        .shortcut("⌘C"),
+                );
             }
-            entries.push(Entry::item('a', "select all", "⌘A", Message::SelectAll));
+            entries.push(
+                Entry::item(
+                    'a',
+                    "select all",
+                    "select the whole diff",
+                    Message::SelectAll,
+                )
+                .shortcut("⌘A"),
+            );
             return Update::output(Output::Menu(Menu {
                 title: "Diff".into(),
                 entries,

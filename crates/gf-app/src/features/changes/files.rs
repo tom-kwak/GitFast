@@ -368,12 +368,15 @@ impl State {
         if !entries.is_empty() {
             entries.push(Entry::Separator);
         }
-        entries.push(Entry::item(
-            'c',
-            "clear selection",
-            "unmark the selected files (Esc)",
-            Message::ClearMarks,
-        ));
+        entries.push(
+            Entry::item(
+                'c',
+                "clear selection",
+                "unmark the selected files",
+                Message::ClearMarks,
+            )
+            .shortcut("Esc"),
+        );
         // Destructive actions go last, on their own.
         if marked.can_discard() {
             let n = marked.tracked.len() + marked.untracked.len();

@@ -9252,6 +9252,9 @@ fn shell_keys_paste_and_the_right_click_menu() {
         assert!(item(&ui, "paste"));
         assert!(item(&ui, "clear"));
         assert!(!item(&ui, "copy"));
+        // Each with the key that does the same in the shell.
+        assert!(ui.shows(crate::platform::keys::TERMINAL_PASTE));
+        assert!(ui.shows(crate::platform::keys::TERMINAL_CLEAR));
 
         // Clear drops the scrollback.
         let _ = ui

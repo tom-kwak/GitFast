@@ -35,6 +35,9 @@ pub enum Entry<M> {
         label: String,
         hint: String,
         tone: Tone,
+        /// The key that does the same outside the menu (`⌘C`), shown at
+        /// the right of the row.
+        shortcut: Option<String>,
         on: M,
     },
     Separator,
@@ -47,27 +50,26 @@ impl<M> Entry<M> {
             label: label.into(),
             hint: hint.into(),
             tone: Tone::Normal,
+            shortcut: None,
             on,
         }
     }
 
     pub fn caution(key: char, label: impl Into<String>, hint: impl Into<String>, on: M) -> Self {
-        match Self::item(key, label, hint, on) {
-            Self::Item {
-                key,
-                label,
-                hint,
-                on,
-                ..
-            } => Self::Item {
-                key,
-                label,
-                hint,
-                tone: Tone::Caution,
-                on,
-            },
-            sep => sep,
+        let mut entry = Self::item(key, label, hint, on);
+        if let Self::Item { tone, .. } = &mut entry {
+            *tone = Tone::Caution;
         }
+        entry
+    }
+
+    /// Shows `keys` (mac glyphs, as everywhere) at the right of the row.
+    #[must_use]
+    pub fn shortcut(mut self, keys: impl Into<String>) -> Self {
+        if let Self::Item { shortcut, .. } = &mut self {
+            *shortcut = Some(keys.into());
+        }
+        self
     }
 }
 
@@ -138,12 +140,14 @@ impl<M> Menu<M> {
                         label,
                         hint,
                         tone,
+                        shortcut,
                         on,
                     } => Entry::Item {
                         key,
                         label,
                         hint,
                         tone,
+                        shortcut,
                         on: f(on),
                     },
                     Entry::Separator => Entry::Separator,
@@ -292,6 +296,19 @@ impl<M: Clone> State<M> {
             .chain(std::iter::once(columns(&self.menu.title)))
             .max()
             .unwrap_or(10);
+        // Shortcuts get a column of their own, two columns from the labels.
+        let shortcut_cols = self
+            .menu
+            .entries
+            .iter()
+            .filter_map(|e| match e {
+                Entry::Item {
+                    shortcut: Some(s), ..
+                } => Some(columns(&shortcut_text(s)) + 2),
+                _ => None,
+            })
+            .max()
+            .unwrap_or(0);
         let height = self
             .menu
             .entries
@@ -303,7 +320,7 @@ impl<M: Clone> State<M> {
             .sum::<f32>()
             + row_h
             + 8.0;
-        (t.cols(label_cols) + 24.0, height)
+        (t.cols(label_cols + shortcut_cols) + 24.0, height)
     }
 
     fn menu_box<'a>(&'a self, t: &'a Tokens, width: f32) -> Element<'a, Message> {
@@ -333,6 +350,7 @@ impl<M: Clone> State<M> {
                     label,
                     tone,
                     hint,
+                    shortcut,
                     ..
                 } => {
                     let color = match tone {
@@ -341,9 +359,17 @@ impl<M: Clone> State<M> {
                     };
                     let line = row![
                         colored(t, key.to_string(), t.accent()),
-                        colored(t, label.clone(), color).wrapping(Wrapping::None),
+                        colored(t, label.clone(), color)
+                            .wrapping(Wrapping::None)
+                            .width(Length::Fill),
                     ]
-                    .spacing(10);
+                    .push(
+                        shortcut
+                            .as_ref()
+                            .map(|s| dim(t, shortcut_text(s)).wrapping(Wrapping::None)),
+                    )
+                    .spacing(10)
+                    .align_y(iced::alignment::Vertical::Center);
                     let item = mouse_area(
                         button(line)
                             .width(Length::Fill)
@@ -419,6 +445,11 @@ fn place(at: Option<Point>, width: f32, height: f32, size: Size) -> Point {
 }
 
 const SEPARATOR_H: f32 = 9.0;
+
+/// A shortcut as this platform and the user's key settings name it.
+fn shortcut_text(keys: &str) -> String {
+    crate::platform::keys::local(keys.into()).into_owned()
+}
 
 #[cfg(test)]
 mod tests {
@@ -546,5 +577,32 @@ mod tests {
             Point::new(300.0, 100.0),
             "centered from the keyboard"
         );
+    }
+
+    #[test]
+    fn shortcuts_get_a_column_of_their_own() {
+        let t = crate::theme::preset("dark");
+        let plain = menu();
+        let mut with_keys = menu();
+        let Some(Entry::Item { shortcut, .. }) = with_keys.menu.entries.first_mut() else {
+            panic!("an item first");
+        };
+        *shortcut = Some("⌘B".into());
+        let (narrow, height) = plain.extent(&t);
+        let (wide, same) = with_keys.extent(&t);
+        assert!(wide > narrow, "{wide} > {narrow}");
+        assert!((height - same).abs() < f32::EPSILON, "no extra row");
+        assert!(matches!(
+            Entry::caution('d', "delete", "", 1).shortcut("⌫"),
+            Entry::Item {
+                tone: Tone::Caution,
+                shortcut: Some(_),
+                ..
+            }
+        ));
+        assert!(matches!(
+            Entry::<u8>::Separator.shortcut("⌫"),
+            Entry::Separator
+        ));
     }
 }
