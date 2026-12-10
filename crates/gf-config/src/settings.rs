@@ -65,6 +65,9 @@ pub struct AppearanceSettings {
     pub history_share: f32,
     /// Preferred terminal panel height in font-size units.
     pub terminal_height: f32,
+    /// The list of shells beside the terminal is narrowed to each shell's
+    /// mark (its name on hover), leaving the width to the shells.
+    pub terminal_list_narrow: bool,
     /// Directory tree in the working tree's changes list.
     pub working_tree_dirs: bool,
     /// Directory tree in the history commit's file list.
@@ -103,6 +106,7 @@ impl Default for AppearanceSettings {
             refs_cols: DEFAULT_REFS_COLS,
             history_share: DEFAULT_HISTORY_SHARE,
             terminal_height: 14.0,
+            terminal_list_narrow: false,
             working_tree_dirs: false,
             history_file_dirs: true,
             worktrees_view: false,

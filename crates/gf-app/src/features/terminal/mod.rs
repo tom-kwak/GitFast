@@ -1,6 +1,10 @@
 //! The shells of a repository tab: opened lazily, as many as wanted, and
 //! listed right of the shown one once there are several (see [`list`]),
 //! as VS Code's terminal panel does.
+//!
+//! A shell can be split: the new one starts beside it, in its folder, and
+//! the two make a group shown side by side (VS Code's terminal groups).
+//! The list keeps a group's shells together, in pane order.
 
 mod input;
 mod list;
@@ -34,8 +38,12 @@ pub enum Message {
     Select(u64),
     /// Close this shell (asks first while a program runs there).
     Close(u64),
-    /// The shown shell was right-clicked: its menu.
-    Menu,
+    /// This shell was right-clicked: its menu.
+    Menu(u64),
+    /// Start another shell beside this one, in its folder.
+    Split(u64),
+    /// The divider right of this shell is dragged.
+    Divide(u64, Drag),
     /// Copy this shell's selected text.
     Copy(u64),
     /// Paste the clipboard into this shell.
@@ -45,12 +53,25 @@ pub enum Message {
     /// Make the program in this shell redraw its whole screen, at the same
     /// size (as dragging the panel's height does).
     Redraw(u64),
+    /// Narrow the list of shells to their marks, or widen it back.
+    ToggleList,
     /// Start this AI agent (its provider key) in another shell.
     Agent(&'static str),
     /// Choose which connected agent to start: its menu.
     Agents,
     /// Show the agent's shell `id`, whichever tab it is in.
     ShowAgent(u64),
+}
+
+/// A drag of the divider between two shells of a split.
+#[derive(Debug, Clone, Copy, PartialEq, Eq)]
+pub enum Drag {
+    Start,
+    /// Pixels from where the drag started.
+    Moved(i32),
+    Done,
+    /// Double-click: every shell of the split as wide as the others.
+    Reset,
 }
 
 /// What the list says a shell is doing.
@@ -109,6 +130,13 @@ pub struct Session {
     permission: Option<PermissionWatch>,
     /// Its agent finished a turn while the user looked elsewhere.
     done: bool,
+    /// The split it is in: the id of the shell the split began from. A
+    /// group's shells stand together in [`State::sessions`].
+    group: u64,
+    /// Its part of the split's width, against the others'.
+    share: f32,
+    /// Output came that is not drawn yet ([`State::paint`]).
+    dirty: bool,
 }
 
 /// One permission watch in this shell. Dropping the sender stops its reader.
@@ -325,13 +353,31 @@ enum Placement {
 #[derive(Default)]
 pub struct State {
     placement: Placement,
+    /// In list order: a split's shells together, left to right.
     sessions: Vec<Session>,
-    /// The shown shell's id.
+    /// The shown shell's id (in a split, the one with the keyboard).
     selected: Option<u64>,
-    dirty: bool,
+    /// A divider being dragged.
+    drag: Option<PaneDrag>,
     /// Why the last shell could not start.
     pub status: Option<String>,
 }
+
+/// Where a divider drag started: the shells either side, their widths and
+/// shares then.
+#[derive(Debug, Clone, Copy)]
+struct PaneDrag {
+    left: u64,
+    right: u64,
+    widths: (f32, f32),
+    shares: (f32, f32),
+}
+
+/// The narrowest a shell of a split gets by dragging, in columns.
+const MIN_PANE_COLS: usize = 12;
+
+/// The gap a divider takes between two shells of a split.
+const DIVIDER: f32 = crate::widgets::splitter::WIDTH;
 
 impl fmt::Debug for State {
     fn fmt(&self, f: &mut fmt::Formatter<'_>) -> fmt::Result {
@@ -353,16 +399,25 @@ pub struct Launch<'a> {
     pub option_as_meta: bool,
     /// Where agents' hooks reach gf (`GF_AGENT_SOCKET`), when it listens.
     pub agent_socket: Option<&'a Path>,
+    /// The list of shells is narrowed (`appearance.terminal_list_narrow`):
+    /// what it takes from a new shell's width.
+    pub narrow_list: bool,
 }
 
-/// `layout`: the widget size the shell will get, when known.
-fn start(launch: &Launch<'_>, layout: Option<iced::Size<f32>>) -> std::io::Result<Terminal> {
+/// Starts a shell in `folder`. `layout`: the widget size it will get, when
+/// known.
+fn start(
+    launch: &Launch<'_>,
+    folder: &Path,
+    layout: Option<iced::Size<f32>>,
+) -> std::io::Result<Terminal> {
     let Launch {
-        directory,
+        directory: _,
         tokens,
         scrollback,
         option_as_meta,
         agent_socket,
+        narrow_list: _,
     } = *launch;
     static NEXT: AtomicU64 = AtomicU64::new(1);
     let id = NEXT.fetch_add(1, Ordering::Relaxed);
@@ -380,7 +435,7 @@ fn start(launch: &Launch<'_>, layout: Option<iced::Size<f32>>) -> std::io::Resul
     let settings = Settings {
         backend: BackendSettings {
             program: platform::terminal_shell(),
-            working_directory: Some(directory.to_owned()),
+            working_directory: Some(folder.to_owned()),
             scrollback,
             layout,
             env: [
@@ -467,29 +522,75 @@ impl State {
 
     /// Starts another shell in `directory` and shows it.
     pub fn spawn<M: 'static>(&mut self, launch: &Launch<'_>) -> Task<M> {
+        let layout = self.next_layout(launch, 1);
+        self.start_at(launch, launch.directory, layout, None)
+    }
+
+    /// Starts another shell beside shell `id`, in that shell's folder (VS
+    /// Code's `splitCwd: inherited`), and shows the two side by side. Where
+    /// the folder is not known (Windows), or is gone, it starts in the
+    /// tab's folder.
+    pub fn split<M: 'static>(&mut self, id: u64, launch: &Launch<'_>) -> Task<M> {
+        let Some(at) = self.sessions.iter().position(|s| s.id == id) else {
+            return Task::none();
+        };
+        let s = &self.sessions[at];
+        let group = s.group;
+        let folder = s
+            .cwd
+            .clone()
+            .filter(|cwd| cwd.is_dir())
+            .unwrap_or_else(|| s.root.clone());
+        // Shown, so its size is what the split shares.
+        let _ = self.select::<()>(id);
+        let panes = self.panes().count() + 1;
+        let layout = self.next_layout(launch, panes);
+        self.start_at(launch, &folder, layout, Some((group, at + 1)))
+    }
+
+    /// Starts a shell in `folder` and shows it: alone at the end of the
+    /// list, or in `split` (its group, and where it goes in the list), the
+    /// split's shells then all as wide.
+    fn start_at<M: 'static>(
+        &mut self,
+        launch: &Launch<'_>,
+        folder: &Path,
+        layout: Option<iced::Size<f32>>,
+        split: Option<(u64, usize)>,
+    ) -> Task<M> {
         self.show();
-        match start(launch, self.next_layout(launch.tokens)) {
+        match start(launch, folder, layout) {
             Ok(term) => {
                 let id = term.id;
                 let foreground = term.foreground();
-                self.sessions.push(Session {
-                    id,
-                    shell: platform::shell_name(),
-                    term,
-                    pace: pace::Pace::default(),
-                    title: None,
-                    root: launch.directory.to_owned(),
-                    cwd: None,
-                    place: None,
-                    asked: None,
-                    foreground,
-                    unseen: false,
-                    last_output: None,
-                    last_sign: Instant::now(),
-                    agent: None,
-                    permission: None,
-                    done: false,
-                });
+                let (group, at) = split.unwrap_or((id, self.sessions.len()));
+                self.sessions.insert(
+                    at,
+                    Session {
+                        id,
+                        shell: platform::shell_name(),
+                        term,
+                        pace: pace::Pace::default(),
+                        title: None,
+                        root: launch.directory.to_owned(),
+                        cwd: None,
+                        place: None,
+                        asked: None,
+                        foreground,
+                        unseen: false,
+                        last_output: None,
+                        last_sign: Instant::now(),
+                        agent: None,
+                        permission: None,
+                        done: false,
+                        group,
+                        share: 1.0,
+                        dirty: false,
+                    },
+                );
+                for s in self.sessions.iter_mut().filter(|s| s.group == group) {
+                    s.share = 1.0;
+                }
                 self.status = None;
                 self.select(id)
             }
@@ -507,7 +608,7 @@ impl State {
         let before = self.sessions.len();
         let shown = self.spawn(launch);
         if self.sessions.len() > before
-            && let Some(id) = self.sessions.last().map(|s| s.id)
+            && let Some(id) = self.selected
         {
             let mut input = line.as_bytes().to_vec();
             input.push(b'\r');
@@ -516,16 +617,119 @@ impl State {
         shown
     }
 
-    /// The size a new shell's widget will have: the shown one's, less the
+    /// The size a new shell's widget will have, as one of `panes` that
+    /// share the width the shown shell (with its split) has now, less the
     /// list when this shell makes it appear. A shell started at its real
     /// size draws its prompt (and a program run at once) for it, not for
     /// 80 x 50 until the widget is first laid out.
-    fn next_layout(&self, t: &Tokens) -> Option<iced::Size<f32>> {
+    fn next_layout(&self, launch: &Launch<'_>, panes: usize) -> Option<iced::Size<f32>> {
         let mut size = self.shown()?.term.layout_size()?;
-        if !self.list_shown() {
-            size.width -= list::width(t);
+        let shown: Vec<_> = self.panes().map(|s| s.term.layout_size()).collect();
+        let dividers = |n: usize| DIVIDER * n.saturating_sub(1) as f32;
+        let mut width = dividers(shown.len());
+        for pane in shown {
+            width += pane?.width;
         }
+        if !self.list_shown() {
+            width -= list::width(launch.tokens, launch.narrow_list);
+        }
+        #[allow(clippy::cast_precision_loss)]
+        let each = (width - dividers(panes)) / panes as f32;
+        size.width = each.max(1.0);
         Some(size)
+    }
+
+    /// The shells on screen together: the shown one's split, left to right.
+    fn panes(&self) -> impl Iterator<Item = &Session> + '_ {
+        let group = self.shown().map(|s| s.group);
+        self.sessions.iter().filter(move |s| Some(s.group) == group)
+    }
+
+    /// Whether shell `id` is the shown one or beside it in its split.
+    fn beside(&self, id: u64) -> bool {
+        self.panes().any(|s| s.id == id)
+    }
+
+    /// Whether shell `id` is on screen (when this tab is).
+    pub fn in_view(&self, id: u64) -> bool {
+        self.visible() && self.beside(id)
+    }
+
+    /// Whether `id` is the widget of a shell on screen.
+    pub fn shows_widget(&self, id: &iced::widget::Id) -> bool {
+        self.visible() && self.panes().any(|s| s.term.widget_id() == id)
+    }
+
+    /// Gives the keyboard to the shell left (`back`) or right of the shown
+    /// one in its split, wrapping around.
+    pub fn step_pane<M: 'static>(&mut self, back: bool) -> Task<M> {
+        let ids: Vec<u64> = self.panes().map(|s| s.id).collect();
+        let len = ids.len();
+        let Some(at) = ids
+            .iter()
+            .position(|&id| Some(id) == self.selected)
+            .filter(|_| len > 1)
+        else {
+            return Task::none();
+        };
+        let next = if back {
+            (at + len - 1) % len
+        } else {
+            (at + 1) % len
+        };
+        self.select(ids[next])
+    }
+
+    /// A drag of the divider right of shell `id`: the shells either side
+    /// trade width, neither narrower than [`MIN_PANE_COLS`].
+    pub fn divide(&mut self, id: u64, drag: Drag, t: &Tokens) {
+        match drag {
+            Drag::Start => {
+                let Some(at) = self.sessions.iter().position(|s| s.id == id) else {
+                    return;
+                };
+                let (Some(left), Some(right)) = (self.sessions.get(at), self.sessions.get(at + 1))
+                else {
+                    return;
+                };
+                if left.group != right.group {
+                    return;
+                }
+                self.drag = left
+                    .term
+                    .layout_size()
+                    .zip(right.term.layout_size())
+                    .map(|(l, r)| PaneDrag {
+                        left: left.id,
+                        right: right.id,
+                        widths: (l.width, r.width),
+                        shares: (left.share, right.share),
+                    });
+            }
+            Drag::Moved(dx) => {
+                let Some(d) = self.drag.filter(|d| d.left == id) else {
+                    return;
+                };
+                #[allow(clippy::cast_precision_loss)]
+                let (left, right) =
+                    resized_shares(d.widths, d.shares, dx as f32, t.cols(MIN_PANE_COLS));
+                for s in &mut self.sessions {
+                    if s.id == d.left {
+                        s.share = left;
+                    } else if s.id == d.right {
+                        s.share = right;
+                    }
+                }
+            }
+            Drag::Done => self.drag = None,
+            Drag::Reset => {
+                self.drag = None;
+                let group = self.session(id).map(|s| s.group);
+                for s in self.sessions.iter_mut().filter(|s| Some(s.group) == group) {
+                    s.share = 1.0;
+                }
+            }
+        }
     }
 
     /// Shows the shell `id`.
@@ -533,14 +737,18 @@ impl State {
         if !self.owns(id) {
             return Task::none();
         }
-        let previous = self.selected.replace(id);
+        let before: Vec<u64> = self.panes().map(|s| s.id).collect();
+        self.selected = Some(id);
+        let group = self.shown().map(|s| s.group);
         for s in &mut self.sessions {
-            if s.id == id {
+            if Some(s.group) == group {
                 s.unseen = false;
                 // Its grid moved on while hidden (and its copy was let go):
                 // take it as it is now, before it is drawn.
-                s.term.refresh();
-            } else if Some(s.id) == previous {
+                if s.id == id || !before.contains(&s.id) {
+                    s.term.refresh();
+                }
+            } else if before.contains(&s.id) {
                 // Hidden shells keep no drawing copy of their scrollback.
                 s.term.release_snapshot();
             }
@@ -598,11 +806,23 @@ impl State {
             return !self.sessions.is_empty();
         };
         // Dropping the terminal hangs up its PTY.
-        self.sessions.remove(at);
+        let group = self.sessions.remove(at).group;
+        if self.drag.is_some_and(|d| d.left == id || d.right == id) {
+            self.drag = None;
+        }
         if self.selected == Some(id) {
+            // The shell beside it in its split, else the one below.
+            let near = |s: &&Session| s.group == group;
             self.selected = self
                 .sessions
                 .get(at)
+                .filter(near)
+                .or_else(|| {
+                    at.checked_sub(1)
+                        .and_then(|i| self.sessions.get(i))
+                        .filter(near)
+                })
+                .or_else(|| self.sessions.get(at))
                 .or_else(|| self.sessions.last())
                 .map(|s| s.id);
             if let Some(next) = self.selected {
@@ -688,7 +908,7 @@ impl State {
         in_view: bool,
         now: Instant,
     ) -> bool {
-        let shown = in_view && self.selected == Some(id) && self.visible();
+        let shown = in_view && self.in_view(id);
         let Some(s) = self.sessions.iter_mut().find(|s| s.id == id) else {
             return false;
         };
@@ -801,20 +1021,18 @@ impl State {
         }
     }
 
-    /// The shown shell is in view: its finished turn has been seen.
-    /// Returns whether that changed anything.
+    /// The shells on screen are in view: their finished turns have been
+    /// seen. Returns whether that changed anything.
     pub fn seen(&mut self) -> bool {
         if !self.visible() {
             return false;
         }
-        let selected = self.selected;
-        match self.sessions.iter_mut().find(|s| Some(s.id) == selected) {
-            Some(s) if s.done => {
-                s.done = false;
-                true
-            }
-            _ => false,
+        let group = self.shown().map(|s| s.group);
+        let mut changed = false;
+        for s in self.sessions.iter_mut().filter(|s| Some(s.group) == group) {
+            changed |= std::mem::take(&mut s.done);
         }
+        changed
     }
 
     /// The finished turns of these shells have been seen (their tree was
@@ -897,35 +1115,73 @@ impl State {
             })
     }
 
-    pub fn widget_id(&self) -> Option<&iced::widget::Id> {
-        self.shown().map(|s| s.term.widget_id())
-    }
-
     /// The shown shell's id.
     pub fn id(&self) -> Option<u64> {
         self.selected
     }
 
-    /// The shown shell, with its scroll position on the right once it has history.
-    pub fn view(&self, interactive: bool, t: &Tokens) -> Option<Element<'_, Event>> {
-        self.shown().map(|s| {
-            iced::widget::row![
+    /// The shown shell with the rest of its split, left to right, each with
+    /// its scroll position on the right once it has history. A press on a
+    /// shell gives it the keyboard; a right-click asks for its menu.
+    pub fn view<'a, M: Clone + 'static>(
+        &'a self,
+        interactive: bool,
+        t: &'a Tokens,
+        on_event: fn(Event) -> M,
+        on_card: fn(Message) -> M,
+    ) -> Option<Element<'a, M>> {
+        self.shown()?;
+        let mut panes = iced::widget::Row::new();
+        let mut left: Option<u64> = None;
+        for s in self.panes() {
+            if let Some(left) = left {
+                let divide = move |drag| on_card(Message::Divide(left, drag));
+                #[allow(clippy::cast_possible_truncation)]
+                let divider = crate::widgets::splitter::Splitter::new(
+                    move |dx: f32| divide(Drag::Moved(dx.round() as i32)),
+                    t.border,
+                    t.accent(),
+                )
+                .on_press(divide(Drag::Start))
+                .on_release(divide(Drag::Done))
+                .on_reset(divide(Drag::Reset));
+                panes = panes.push(divider);
+            }
+            left = Some(s.id);
+            let shell: Element<'a, Event> = iced::widget::row![
                 input::view(&s.term, interactive),
                 scrollbar::view(s.id, s.term.scroll_position(), t.dim)
             ]
-            .into()
-        })
+            .into();
+            // Keyed: a shell keeps its widget state wherever it is drawn.
+            let shell = iced::widget::keyed_column([(s.id, shell.map(on_event))]);
+            let shell =
+                iced::widget::mouse_area(shell).on_right_press(on_card(Message::Menu(s.id)));
+            let shell = crate::widgets::press::on_press_first(
+                shell,
+                (self.selected != Some(s.id)).then(|| on_card(Message::Select(s.id))),
+            );
+            panes = panes.push(
+                iced::widget::container(shell)
+                    .width(iced::Length::FillPortion(portion(s.share)))
+                    .height(iced::Length::Fill),
+            );
+        }
+        Some(panes.into())
     }
 
-    /// The list of shells, newest last, while there are several.
-    pub fn list<'a>(&'a self, t: &'a Tokens) -> Option<Element<'a, Message>> {
+    /// The list of shells, newest last, while there are several; `narrow`:
+    /// only each shell's mark.
+    pub fn list<'a>(&'a self, t: &'a Tokens, narrow: bool) -> Option<Element<'a, Message>> {
         self.list_shown()
-            .then(|| list::view(t, &self.sessions, self.selected))
+            .then(|| list::view(t, &self.sessions, self.selected, narrow))
     }
 
-    /// The panel header's buttons (redraw and close the shown shell, another shell).
-    pub fn actions<'a>(&'a self, t: &'a Tokens) -> Element<'a, Message> {
-        list::actions(t, self.selected, self.tab_selected())
+    /// The panel header's buttons (narrow or widen the list while there is
+    /// one; redraw, split and close the shown shell; another shell).
+    pub fn actions<'a>(&'a self, t: &'a Tokens, narrow: bool) -> Element<'a, Message> {
+        let list = self.list_shown().then_some(narrow);
+        list::actions(t, self.selected, self.tab_selected(), list)
     }
 
     /// The panel title: with one shell, what it runs (`TERMINAL · zsh`),
@@ -974,6 +1230,11 @@ impl State {
         }
     }
 
+    #[cfg(test)]
+    fn ids(&self) -> Vec<u64> {
+        self.sessions.iter().map(|s| s.id).collect()
+    }
+
     pub fn subscriptions(&self) -> impl Iterator<Item = Subscription<Event>> + '_ {
         self.sessions.iter().map(|s| {
             let paced = pace::Paced {
@@ -984,18 +1245,19 @@ impl State {
         })
     }
 
-    /// Paces each shell's output to what is on screen: the shown shell of
+    /// Paces each shell's output to what is on screen: the shells shown in
     /// the tab in front to the frame, the others to [`pace::HIDDEN`].
     pub fn pace(&self, in_front: bool) {
         let drawn = in_front && self.visible();
+        let group = self.shown().map(|s| s.group);
         for s in &self.sessions {
-            let shown = drawn && self.selected == Some(s.id);
+            let shown = drawn && Some(s.group) == group;
             s.pace.set(if shown { pace::SHOWN } else { pace::HIDDEN });
         }
     }
 
     pub fn needs_paint(&self) -> bool {
-        self.visible() && self.dirty && self.id().is_some()
+        self.visible() && self.panes().any(|s| s.dirty)
     }
 
     /// The widget size the shown shell's grid was last fitted to (tests).
@@ -1007,19 +1269,25 @@ impl State {
     /// Takes the shown shell's grid for drawing now (tests).
     #[cfg(all(test, unix))]
     fn paint_now(&mut self) {
-        self.dirty = true;
+        let selected = self.selected;
+        for s in self.sessions.iter_mut().filter(|s| Some(s.id) == selected) {
+            s.dirty = true;
+        }
         self.paint();
     }
 
+    /// Takes the grid of each shell on screen that printed since it was
+    /// last drawn.
     pub fn paint(&mut self) {
-        if !std::mem::take(&mut self.dirty) {
-            return;
-        }
-        let selected = self.selected;
-        if let Some(s) = self.sessions.iter_mut().find(|s| Some(s.id) == selected) {
-            s.term.handle(Command::ProxyToBackend(
-                iced_term::BackendCommand::ProcessAlacrittyEvent(iced_term::AlacrittyEvent::Wakeup),
-            ));
+        let group = self.shown().map(|s| s.group);
+        for s in self.sessions.iter_mut().filter(|s| Some(s.group) == group) {
+            if std::mem::take(&mut s.dirty) {
+                s.term.handle(Command::ProxyToBackend(
+                    iced_term::BackendCommand::ProcessAlacrittyEvent(
+                        iced_term::AlacrittyEvent::Wakeup,
+                    ),
+                ));
+            }
         }
     }
 
@@ -1053,12 +1321,12 @@ impl State {
     /// asks for is the app's to make: see [`copy_request`].
     pub fn update(&mut self, id: u64, cmd: iced_term::BackendCommand) -> Option<bool> {
         use iced_term::{AlacrittyEvent, BackendCommand};
-        let shown = self.selected == Some(id);
+        let shown = self.beside(id);
         let session = self.sessions.iter_mut().find(|s| s.id == id)?;
         match &cmd {
             BackendCommand::ProcessAlacrittyEvent(AlacrittyEvent::Wakeup) => {
                 if shown {
-                    self.dirty = true;
+                    session.dirty = true;
                 } else {
                     session.unseen = true;
                 }
@@ -1125,35 +1393,58 @@ impl State {
         self.session(id)?.term.selection()
     }
 
-    /// Whether the shown shell runs a program that takes mouse clicks
-    /// itself (its right-click is the program's, not gf's menu).
-    pub fn mouse_reporting(&self) -> bool {
-        self.shown().is_some_and(|s| s.term.mouse_reporting())
+    /// Whether shell `id` runs a program that takes mouse clicks itself
+    /// (its right-click is the program's, not gf's menu).
+    pub fn mouse_reporting(&self, id: u64) -> bool {
+        self.session(id).is_some_and(|s| s.term.mouse_reporting())
     }
 
     /// Keeps `lines` of scrollback in each open shell from now on.
     pub fn set_scrollback(&mut self, lines: usize) {
-        let selected = self.selected;
+        let group = self.shown().map(|s| s.group);
         for s in &mut self.sessions {
             s.term.set_scrollback(lines);
-            if Some(s.id) != selected {
+            if Some(s.group) != group {
                 s.term.release_snapshot();
             }
         }
     }
 
     pub fn restyle(&mut self, t: &Tokens, previous: &Tokens) {
-        let selected = self.selected;
+        let group = self.shown().map(|s| s.group);
         for s in &mut self.sessions {
             s.term.handle(Command::ChangeTheme(Box::new(palette(t))));
             if t.font_size != previous.font_size {
                 s.term.handle(Command::ChangeFont(font(t)));
             }
-            if Some(s.id) != selected {
+            if Some(s.group) != group {
                 s.term.release_snapshot();
             }
         }
     }
+}
+
+/// A share of a split's width as `FillPortion` takes it.
+fn portion(share: f32) -> u16 {
+    #[allow(clippy::cast_possible_truncation, clippy::cast_sign_loss)]
+    let portion = (share * 1000.0).round().clamp(1.0, f32::from(u16::MAX)) as u16;
+    portion
+}
+
+/// The shares of two shells either side of a divider dragged `dx` pixels
+/// from where it was, when they were `widths` wide with `shares`: the
+/// divider follows the pointer, and neither gets narrower than `min`
+/// (when both can be that wide).
+fn resized_shares(widths: (f32, f32), shares: (f32, f32), dx: f32, min: f32) -> (f32, f32) {
+    let total = widths.0 + widths.1;
+    let share = shares.0 + shares.1;
+    if total <= 0.0 {
+        return shares;
+    }
+    let min = min.min(total / 2.0);
+    let left = (widths.0 + dx).clamp(min, total - min);
+    let left = share * left / total;
+    (left, share - left)
 }
 
 /// Text a program in a shell asked to put on the clipboard (OSC 52).
@@ -1272,6 +1563,7 @@ mod tests {
             scrollback: gf_config::DEFAULT_SCROLLBACK,
             option_as_meta: false,
             agent_socket: None,
+            narrow_list: false,
         }
     }
 
@@ -1284,6 +1576,172 @@ mod tests {
         let _ = state.spawn::<()>(&launch(dir.path(), &tokens));
         let ids = state.sessions.iter().map(|s| s.id).collect();
         (state, ids)
+    }
+
+    /// The list's tree marks, one per line (`-` for a shell alone).
+    fn trees(state: &State) -> String {
+        (0..state.sessions.len())
+            .map(|i| list::tree(&state.sessions, i).unwrap_or("-"))
+            .collect()
+    }
+
+    fn pane_ids(state: &State) -> Vec<u64> {
+        state.panes().map(|s| s.id).collect()
+    }
+
+    #[test]
+    fn a_split_starts_beside_its_shell_and_the_list_keeps_the_group_together() {
+        let tokens = crate::theme::preset("dark");
+        let dir = tempfile::tempdir().expect("dir");
+        let (mut state, ids) = three_shells();
+        // Split the first shell: the new one goes right after it.
+        let _ = state.split::<()>(ids[0], &launch(dir.path(), &tokens));
+        let new = state.id().expect("shown");
+        assert_eq!(state.ids(), [ids[0], new, ids[1], ids[2]]);
+        assert_eq!(pane_ids(&state), [ids[0], new], "the two side by side");
+        assert_eq!(trees(&state), "┌└--");
+        assert!(state.in_view(ids[0]) && !state.in_view(ids[1]));
+        // Again from the first: in the middle of its group.
+        let _ = state.split::<()>(ids[0], &launch(dir.path(), &tokens));
+        let third = state.id().expect("shown");
+        assert_eq!(pane_ids(&state), [ids[0], third, new]);
+        assert_eq!(trees(&state), "┌├└--");
+        // ⌘⇧↓ walks the list into the next group, which shows alone.
+        let _ = state.cycle::<()>(false);
+        assert_eq!(state.id(), Some(new));
+        let _ = state.cycle::<()>(false);
+        assert_eq!(pane_ids(&state), [ids[1]]);
+    }
+
+    // Only macOS and Linux tell a shell's folder.
+    #[cfg(unix)]
+    #[test]
+    fn a_split_starts_in_its_shells_folder_or_the_tabs_when_that_is_gone() {
+        let tokens = crate::theme::preset("dark");
+        let dir = tempfile::tempdir().expect("dir");
+        let sub = dir.path().join("sub");
+        std::fs::create_dir(&sub).expect("sub");
+        let mut state = State::default();
+        let _ = state.open::<()>(&launch(dir.path(), &tokens));
+        let first = state.id().expect("shell");
+        let folder_of = |state: &State, id| {
+            let deadline = Instant::now() + Duration::from_secs(15);
+            loop {
+                if let Some(cwd) = state.session(id).and_then(|s| s.term.cwd()) {
+                    return cwd.canonicalize().expect("cwd");
+                }
+                assert!(Instant::now() < deadline, "no folder");
+                std::thread::sleep(Duration::from_millis(20));
+            }
+        };
+        // As if the shell had `cd sub`.
+        state.sessions[0].cwd = Some(sub.clone());
+        let _ = state.split::<()>(first, &launch(dir.path(), &tokens));
+        let second = state.id().expect("split");
+        assert_eq!(folder_of(&state, second), sub.canonicalize().expect("sub"));
+        assert_eq!(
+            state.session(second).expect("split").root,
+            dir.path(),
+            "it belongs to the tab's worktree all the same"
+        );
+        std::fs::remove_dir(&sub).expect("rm");
+        let _ = state.split::<()>(first, &launch(dir.path(), &tokens));
+        let third = state.id().expect("split");
+        assert_eq!(
+            folder_of(&state, third),
+            dir.path().canonicalize().expect("dir")
+        );
+    }
+
+    #[test]
+    fn pane_keys_move_within_the_split_and_wrap() {
+        let tokens = crate::theme::preset("dark");
+        let dir = tempfile::tempdir().expect("dir");
+        let (mut state, ids) = three_shells();
+        let _ = state.split::<()>(ids[2], &launch(dir.path(), &tokens));
+        let new = state.id().expect("shown");
+        let _ = state.step_pane::<()>(true);
+        assert_eq!(state.id(), Some(ids[2]));
+        let _ = state.step_pane::<()>(true);
+        assert_eq!(state.id(), Some(new), "wraps around");
+        let _ = state.select::<()>(ids[0]);
+        let _ = state.step_pane::<()>(false);
+        assert_eq!(state.id(), Some(ids[0]), "a shell alone stays");
+    }
+
+    #[test]
+    fn closing_a_shell_of_a_split_shows_the_one_beside_it() {
+        let tokens = crate::theme::preset("dark");
+        let dir = tempfile::tempdir().expect("dir");
+        let (mut state, ids) = three_shells();
+        let _ = state.split::<()>(ids[0], &launch(dir.path(), &tokens));
+        let new = state.id().expect("shown");
+        // The last of its group: the one left of it, not the next group.
+        assert!(state.close(new));
+        assert_eq!(state.id(), Some(ids[0]));
+        assert_eq!(trees(&state), "---", "a split of one is no split");
+        let _ = state.split::<()>(ids[0], &launch(dir.path(), &tokens));
+        let new = state.id().expect("shown");
+        let _ = state.select::<()>(ids[0]);
+        assert!(state.close(ids[0]));
+        assert_eq!(state.id(), Some(new), "the one right of it");
+    }
+
+    #[test]
+    fn shells_of_a_split_are_all_drawn_and_paced_and_the_rest_let_go() {
+        let tokens = crate::theme::preset("dark");
+        let dir = tempfile::tempdir().expect("dir");
+        let (mut state, ids) = three_shells();
+        let _ = state.split::<()>(ids[0], &launch(dir.path(), &tokens));
+        let new = state.id().expect("shown");
+        let screen = |state: &State, id| {
+            state
+                .session(id)
+                .expect("shell")
+                .term
+                .scroll_position()
+                .screen
+        };
+        assert!(screen(&state, ids[0]) > 1, "beside the shown one: drawn");
+        assert!(screen(&state, new) > 1);
+        assert_eq!(screen(&state, ids[2]), 1, "the group left: let go");
+        // Output from the other shell of the split is drawn, not marked.
+        state.update(ids[0], event(AlacrittyEvent::Wakeup));
+        assert!(!state.session(ids[0]).expect("shell").unseen);
+        assert!(state.needs_paint());
+        state.paint();
+        assert!(!state.needs_paint());
+        state.pace(true);
+        let paces: Vec<Duration> = state.sessions.iter().map(|s| s.pace.get()).collect();
+        assert_eq!(
+            paces,
+            [pace::SHOWN, pace::SHOWN, pace::HIDDEN, pace::HIDDEN]
+        );
+    }
+
+    #[test]
+    fn the_narrow_list_takes_less_and_names_a_shell_on_hover() {
+        let t = crate::theme::preset("dark");
+        assert!(list::width(&t, true) < list::width(&t, false));
+        assert_eq!(list::narrow_hint("zsh", "zsh".into()), "zsh");
+        assert_eq!(
+            list::narrow_hint("claude", "Claude Code · working".into()),
+            "claude · Claude Code · working"
+        );
+    }
+
+    #[test]
+    fn a_divider_follows_the_pointer_but_leaves_each_side_its_minimum() {
+        // Two shells 300 and 100 px wide, shares 1 and 1.
+        let (l, r) = resized_shares((300.0, 100.0), (1.0, 1.0), -100.0, 50.0);
+        assert!((l - 1.0).abs() < 1e-6 && (r - 1.0).abs() < 1e-6, "200/200");
+        let (l, r) = resized_shares((300.0, 100.0), (1.0, 1.0), 500.0, 50.0);
+        assert!((l - 1.75).abs() < 1e-6 && (r - 0.25).abs() < 1e-6, "350/50");
+        // Too narrow for two minimums: halves at most.
+        let (l, _) = resized_shares((30.0, 30.0), (1.0, 1.0), -30.0, 50.0);
+        assert!((l - 1.0).abs() < 1e-6);
+        assert_eq!(portion(1.0), 1000);
+        assert_eq!(portion(0.0), 1, "never nothing");
     }
 
     #[test]
@@ -1487,6 +1945,7 @@ mod tests {
             scrollback: 300,
             option_as_meta: false,
             agent_socket: None,
+            narrow_list: false,
         });
         let id = state.id().expect("shell");
         // Its events are read, as the app's subscription does.
