@@ -200,11 +200,30 @@ impl App {
             }
             Output::New => self.new_worktree_dialog(None),
             Output::Collapse => self.on_shortcut(Shortcut::ToggleRefs),
+            Output::Reordered(order) => {
+                self.reorder_worktrees(order);
+                Task::none()
+            }
             Output::Menu { show, menu } => {
                 let task = show.map_or_else(Task::none, |rev| self.show_revision(Some(rev), true));
                 Task::batch([task, self.open_menu(menu.map(Message::Worktrees))])
             }
         }
+    }
+
+    /// The active tab's cards were put in `order`: every tab on the
+    /// repository shows it, and it is kept for the next start.
+    fn reorder_worktrees(&mut self, order: Vec<PathBuf>) {
+        let Some(common) = self.active_tab().map(|t| t.repo.common_dir().to_path_buf()) else {
+            return;
+        };
+        for tab in &mut self.tabs {
+            if tab.repo.common_dir() == common {
+                tab.worktrees.set_order(order.clone());
+            }
+        }
+        self.settings.worktrees.order.insert(common, order);
+        self.save_settings();
     }
 
     /// Merges `branch` in the tab of the tree at `into` (opening it first

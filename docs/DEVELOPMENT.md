@@ -109,7 +109,7 @@ src/
 │  ├─ ui_sweep.rs    헤드리스 앱 드라이버(`Ui`)와 UI 스윕(§1, §8)
 │  └─ regression_tests.rs, keyboard_tests.rs   실제 App으로 돌리는 회귀 테스트
 ├─ features/<name>/mod.rs   피처 하나 = 폴더 하나
-├─ widgets/          재사용 위젯(virtual_list, pointer, reorder(끌어서 순서 바꾸기), drag(끌기 시작만 알리는 행 래퍼), graph_canvas, format …)
+├─ widgets/          재사용 위젯(virtual_list, pointer, reorder(끌어서 순서 바꾸기: 탭은 가로, 워크트리 카드는 세로), drag(끌기 시작만 알리는 행 래퍼), graph_canvas, format …)
 ├─ theme/            색·폰트 토큰(Tokens), 모양(look.rs), 스타일 함수(style.rs), 프리셋(presets/: 팔레트와 모양의 조합)
 └─ highlight/        syntect 구문 강조
 ```
