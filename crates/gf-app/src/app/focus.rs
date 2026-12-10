@@ -232,7 +232,7 @@ impl App {
         if let Field::Named(id) = self.pointer.field_at_key()
             && self
                 .active_tab()
-                .is_some_and(|tab| tab.terminal.visible() && tab.terminal.widget_id() == Some(&id))
+                .is_some_and(|tab| tab.terminal.shows_widget(&id))
             && self.terminal_accepts_input()
         {
             return run(
@@ -244,6 +244,8 @@ impl App {
                             | Shortcut::MoveTerminal
                             | Shortcut::NewTerminal
                             | Shortcut::CycleTerminal { .. }
+                            | Shortcut::SplitTerminal
+                            | Shortcut::PaneTerminal { .. }
                     )
                 }),
             );

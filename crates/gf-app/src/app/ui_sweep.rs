@@ -8758,6 +8758,108 @@ fn terminal_list_starts_shows_and_closes_shells() {
     });
 }
 
+#[cfg(unix)]
+#[test]
+fn shells_split_side_by_side_from_the_key_the_header_and_the_menu() {
+    use crate::features::terminal;
+    let runtime = tokio::runtime::Runtime::new().expect("runtime");
+    let _entered = runtime.enter();
+    pollster::block_on(async {
+        let mut ui = Ui::open().await;
+        let _ = ui.click("▣ terminal").await;
+        let first = ui.app.tabs[0].terminal.id().expect("first shell");
+        // ⌘\ from inside the shell: another one beside it.
+        let _ = ui.send(Message::Key(Shortcut::SplitTerminal)).await;
+        let second = ui.app.tabs[0].terminal.id().expect("split");
+        assert_ne!(first, second);
+        let term = &ui.app.tabs[0].terminal;
+        assert!(
+            term.in_view(first) && term.in_view(second),
+            "both on screen"
+        );
+        assert!(ui.app.terminal_has_focus(), "the new one has the keys");
+        // The list draws the split as a tree.
+        assert!(ui.shows("┌"));
+        assert!(ui.shows("└"));
+
+        // ⌘⌥←: back to the first, still side by side.
+        let _ = ui
+            .send(Message::Key(Shortcut::PaneTerminal { back: true }))
+            .await;
+        assert_eq!(ui.app.tabs[0].terminal.id(), Some(first));
+        assert!(ui.app.tabs[0].terminal.in_view(second));
+
+        // The header's split button splits the shell with the keys.
+        let split = ui
+            .targets()
+            .into_iter()
+            .filter(|t| t.label.trim() == "◫")
+            .min_by(|a, b| a.at.y.total_cmp(&b.at.y))
+            .expect("the header's split button");
+        let _ = ui.click_at(&split, mouse::Button::Left).await;
+        let third = ui.app.tabs[0].terminal.id().expect("split again");
+        assert!(
+            [first, second, third]
+                .iter()
+                .all(|&id| ui.app.tabs[0].terminal.in_view(id))
+        );
+        assert!(ui.shows("├"), "three in the group");
+
+        // A right-click names the shell it lands on; its menu splits that one.
+        let _ = ui
+            .send(Message::Terminals(terminal::Message::Menu(second)))
+            .await;
+        assert_eq!(
+            ui.app.tabs[0].terminal.id(),
+            Some(second),
+            "it takes the keys"
+        );
+        let _ = ui.click("Split").await;
+        let fourth = ui.app.tabs[0].terminal.id().expect("split from the menu");
+        assert!(ui.app.tabs[0].terminal.in_view(fourth));
+
+        // A new shell (⌘⇧T) stands alone: the split leaves the screen.
+        let _ = ui.send(Message::Key(Shortcut::NewTerminal)).await;
+        let alone = ui.app.tabs[0].terminal.id().expect("new");
+        assert!(!ui.app.tabs[0].terminal.in_view(first));
+        assert!(ui.app.tabs[0].terminal.in_view(alone));
+    });
+}
+
+#[cfg(unix)]
+#[test]
+fn the_list_of_shells_narrows_to_its_marks_and_remembers_it() {
+    let runtime = tokio::runtime::Runtime::new().expect("runtime");
+    let _entered = runtime.enter();
+    pollster::block_on(async {
+        let mut ui = Ui::open().await;
+        let _ = ui.click("▣ terminal").await;
+        let shell = crate::platform::shell_name();
+        let names = |ui: &Ui| {
+            ui.targets()
+                .iter()
+                .filter(|t| t.label.trim() == shell)
+                .count()
+        };
+        // One shell: no list, nothing to narrow.
+        assert!(!ui.shows("›"));
+        let _ = ui.send(Message::Key(Shortcut::SplitTerminal)).await;
+        assert_eq!(names(&ui), 2, "a line per shell, by name");
+
+        let _ = ui.click("›").await;
+        assert!(ui.app.settings.appearance.terminal_list_narrow);
+        assert_eq!(names(&ui), 0, "the names go");
+        assert!(ui.shows("┌"), "the tree and the marks stay");
+        assert!(ui.app.terminal_has_focus(), "the shell keeps the keys");
+        let saved = gf_config::Settings::load(&ui.app.paths.settings_file()).expect("saved");
+        assert!(saved.appearance.terminal_list_narrow, "kept for next time");
+
+        let _ = ui.click("‹").await;
+        assert!(!ui.app.settings.appearance.terminal_list_narrow);
+        assert_eq!(names(&ui), 2);
+    });
+}
+
 /// Types `sleep 30` into the shell `id` and waits until it holds the
 /// terminal.
 #[cfg(unix)]
@@ -9217,10 +9319,12 @@ fn shell_keys_paste_and_the_right_click_menu() {
         ))]);
         let menu: Vec<_> = sim
             .into_messages()
-            .filter(|m| matches!(m, Message::Terminals(terminal::Message::Menu)))
+            .filter(|m| matches!(m, Message::Terminals(terminal::Message::Menu(_))))
             .collect();
         assert_eq!(menu.len(), 1);
-        let _ = ui.send(Message::Terminals(terminal::Message::Menu)).await;
+        let _ = ui
+            .send(Message::Terminals(terminal::Message::Menu(id)))
+            .await;
         assert!(ui.shows("Paste"));
         assert!(ui.shows("Clear"));
         assert!(!ui.shows("Copy"));
@@ -9545,6 +9649,40 @@ async fn shots_of_each_look() {
             ui.shoot(&dir, &format!("{theme}-busy-tall"));
         }
     }
+}
+
+/// Draws a terminal split three ways, with the list's tree, wide and
+/// narrowed, in each look.
+/// `GF_SHOT_DIR=<dir> cargo test -p gf-app -- --ignored shots_of_split_terminal`.
+#[cfg(unix)]
+#[test]
+#[ignore = "writes screenshots; run by hand"]
+fn shots_of_split_terminal() {
+    let Some(dir) = std::env::var_os("GF_SHOT_DIR") else {
+        return;
+    };
+    let dir = std::path::PathBuf::from(dir);
+    std::fs::create_dir_all(&dir).expect("shot dir");
+    let runtime = tokio::runtime::Runtime::new().expect("runtime");
+    let _entered = runtime.enter();
+    pollster::block_on(async {
+        for theme in ["dark", "modern-dark", "modern-light"] {
+            let mut ui = Ui::open().await;
+            ui.app.set_theme(theme);
+            let _ = ui.click("▣ terminal").await;
+            let _ = ui.send(Message::Key(Shortcut::SplitTerminal)).await;
+            let _ = ui.send(Message::Key(Shortcut::SplitTerminal)).await;
+            let _ = ui.send(Message::Key(Shortcut::NewTerminal)).await;
+            let _ = ui
+                .send(Message::Key(Shortcut::CycleTerminal { back: true }))
+                .await;
+            ui.settle();
+            ui.shoot(&dir, &format!("{theme}-split-terminal"));
+            let _ = ui.click("›").await;
+            ui.settle();
+            ui.shoot(&dir, &format!("{theme}-split-terminal-narrow"));
+        }
+    });
 }
 
 /// Draws the worktrees panel in each look, case by case: only the main

@@ -38,6 +38,22 @@ pub const TERMINAL_CLEAR: &str = if cfg!(target_os = "macos") {
     "⌃⇧K"
 };
 
+/// Splits the shown shell: ⌘\ on macOS, VS Code's Ctrl+Shift+5
+/// elsewhere (Ctrl+\ is SIGQUIT in a POSIX shell, as in Git Bash).
+pub const TERMINAL_SPLIT: &str = if cfg!(target_os = "macos") {
+    "⌘\\"
+} else {
+    "⌃⇧5"
+};
+
+/// Moves between the shells of a split: VS Code's keys (and iTerm2's,
+/// Windows Terminal's).
+pub const TERMINAL_PANE: &str = if cfg!(target_os = "macos") {
+    "⌘⌥←/→"
+} else {
+    "⌥←/→"
+};
+
 /// Line-editing shortcuts depend on which keys the terminal sends.
 pub const TERMINAL_MOVEMENT: &str = if cfg!(target_os = "macos") {
     "⌘←/→ line start/end · ⌥←/→ word"
@@ -67,6 +83,10 @@ pub enum TerminalKey {
     New,
     /// ⌘⇧↑ / ⌘⇧↓: the card above / below.
     Cycle { back: bool },
+    /// [`TERMINAL_SPLIT`]: another shell beside the shown one.
+    Split,
+    /// [`TERMINAL_PANE`]: the shell left / right in the split.
+    Pane { back: bool },
 }
 
 pub fn terminal_key(k: &Key, modifiers: Modifiers, physical: key::Physical) -> Option<TerminalKey> {
@@ -90,6 +110,9 @@ fn terminal_key_on(
     } else {
         Modifiers::CTRL
     };
+    if let Some(split) = split_key_on(mac, k, modifiers, physical) {
+        return Some(split);
+    }
     if modifiers != command | Modifiers::SHIFT {
         return None;
     }
@@ -98,6 +121,39 @@ fn terminal_key_on(
         Key::Named(key::Named::ArrowDown) => Some(TerminalKey::Cycle { back: false }),
         // By layout-independent key, like ⌘T.
         _ => matches!(k.to_latin(physical), Some('t' | 'T')).then_some(TerminalKey::New),
+    }
+}
+
+/// The split keys ([`TERMINAL_SPLIT`], [`TERMINAL_PANE`]), by key
+/// position: the Korean layout types `₩` on the backslash key.
+fn split_key_on(
+    mac: bool,
+    k: &Key,
+    modifiers: Modifiers,
+    physical: key::Physical,
+) -> Option<TerminalKey> {
+    use key::{Code, Named, Physical};
+    let (split, pane) = if mac {
+        (
+            (Modifiers::LOGO, Code::Backslash),
+            Modifiers::LOGO | Modifiers::ALT,
+        )
+    } else {
+        (
+            (Modifiers::CTRL | Modifiers::SHIFT, Code::Digit5),
+            Modifiers::ALT,
+        )
+    };
+    if modifiers == split.0 && physical == Physical::Code(split.1) {
+        return Some(TerminalKey::Split);
+    }
+    if modifiers != pane {
+        return None;
+    }
+    match k.as_ref() {
+        Key::Named(Named::ArrowLeft) => Some(TerminalKey::Pane { back: true }),
+        Key::Named(Named::ArrowRight) => Some(TerminalKey::Pane { back: false }),
+        _ => None,
     }
 }
 
@@ -259,6 +315,43 @@ mod tests {
             key_t
         ));
         assert!(!toggles_terminal_on(false, &t, Modifiers::LOGO, key_t));
+    }
+
+    #[test]
+    fn the_split_keys_follow_vs_code_on_each_platform() {
+        use key::{Code, Named, Physical};
+        let backslash = Physical::Code(Code::Backslash);
+        let five = Physical::Code(Code::Digit5);
+        let won = Key::Character("₩".into());
+        let percent = Key::Character("%".into());
+        // ⌘\ on macOS, by position (Korean layouts type ₩ there).
+        assert_eq!(
+            terminal_key_on(true, &won, Modifiers::LOGO, backslash),
+            Some(TerminalKey::Split)
+        );
+        // Ctrl+\ is the shell's (SIGQUIT) on PCs; Ctrl+Shift+5 splits.
+        assert_eq!(
+            terminal_key_on(false, &won, Modifiers::CTRL, backslash),
+            None
+        );
+        assert_eq!(
+            terminal_key_on(false, &percent, Modifiers::CTRL | Modifiers::SHIFT, five),
+            Some(TerminalKey::Split)
+        );
+        let left = Key::Named(Named::ArrowLeft);
+        let right = Key::Named(Named::ArrowRight);
+        let arrow = Physical::Code(Code::ArrowLeft);
+        let mac_pane = Modifiers::LOGO | Modifiers::ALT;
+        assert_eq!(
+            terminal_key_on(true, &left, mac_pane, arrow),
+            Some(TerminalKey::Pane { back: true })
+        );
+        assert_eq!(
+            terminal_key_on(false, &right, Modifiers::ALT, arrow),
+            Some(TerminalKey::Pane { back: false })
+        );
+        // ⌥←/→ moves by word in a macOS shell.
+        assert_eq!(terminal_key_on(true, &left, Modifiers::ALT, arrow), None);
     }
 
     #[test]

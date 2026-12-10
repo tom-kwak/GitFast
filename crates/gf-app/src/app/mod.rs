@@ -843,9 +843,7 @@ impl App {
                 let Some(i) = self.tabs.iter().position(|tab| tab.terminal.owns(id)) else {
                     return Task::none();
                 };
-                let shown = i == self.active
-                    && self.tabs[i].terminal.id() == Some(id)
-                    && self.tabs[i].terminal.visible();
+                let shown = i == self.active && self.tabs[i].terminal.in_view(id);
                 // Only the shell on screen may replace the clipboard: a
                 // program in a hidden shell must not change it unseen.
                 let copy = terminal::copy_request(&cmd)
@@ -1777,6 +1775,8 @@ impl App {
             | Shortcut::MoveTerminal
             | Shortcut::NewTerminal
             | Shortcut::CycleTerminal { .. }
+            | Shortcut::SplitTerminal
+            | Shortcut::PaneTerminal { .. }
                 if !self.terminal_accepts_input() =>
             {
                 Task::none()
@@ -1791,6 +1791,18 @@ impl App {
             Shortcut::NewTerminal => self.update(Message::Terminals(terminal::Message::New)),
             Shortcut::CycleTerminal { back } => match self.active_tab_mut() {
                 Some(tab) if tab.terminal.visible() => tab.terminal.cycle(back),
+                _ => Task::none(),
+            },
+            // Splits the shell on screen; with none, it opens one.
+            Shortcut::SplitTerminal => match self.active_tab().map(|tab| tab.terminal.id()) {
+                Some(Some(id)) if self.active_tab().is_some_and(|t| t.terminal.visible()) => {
+                    self.update(Message::Terminals(terminal::Message::Split(id)))
+                }
+                Some(_) => self.open_terminal(),
+                None => Task::none(),
+            },
+            Shortcut::PaneTerminal { back } => match self.active_tab_mut() {
+                Some(tab) if tab.terminal.visible() => tab.terminal.step_pane(back),
                 _ => Task::none(),
             },
             Shortcut::ToggleTerminal => {

@@ -32,12 +32,21 @@ impl App {
             agent_socket: self
                 .agent_socket_ready
                 .then_some(self.agent_socket.as_path()),
+            narrow_list: self.settings.appearance.terminal_list_narrow,
         })
     }
 
     pub(super) fn on_terminal_card(&mut self, m: terminal::Message) -> Task<Message> {
         match m {
             terminal::Message::Agents => return self.agent_menu(),
+            terminal::Message::ToggleList => {
+                let narrow = &mut self.settings.appearance.terminal_list_narrow;
+                *narrow = !*narrow;
+                self.save_settings();
+                return self
+                    .active_tab()
+                    .map_or_else(Task::none, |tab| tab.terminal.focus());
+            }
             terminal::Message::ShowAgent(id) => return self.show_agent_shell(id),
             _ => {}
         }
@@ -54,6 +63,7 @@ impl App {
             agent_socket: self
                 .agent_socket_ready
                 .then_some(self.agent_socket.as_path()),
+            narrow_list: self.settings.appearance.terminal_list_narrow,
         };
         match m {
             terminal::Message::Move => {
@@ -65,6 +75,14 @@ impl App {
                 self.terminal_focused = true;
                 tab.terminal.spawn(&launch)
             }
+            terminal::Message::Split(id) => {
+                self.terminal_focused = true;
+                tab.terminal.split(id, &launch)
+            }
+            terminal::Message::Divide(id, drag) => {
+                tab.terminal.divide(id, drag, &self.tokens);
+                Task::none()
+            }
             terminal::Message::Agent(key) => {
                 let Some(program) = gf_agent::provider::find(key).and_then(|p| p.programs.first())
                 else {
@@ -74,20 +92,20 @@ impl App {
                 tab.terminal.spawn_running(&launch, program)
             }
             // Done above, before the tab is borrowed.
-            terminal::Message::Agents | terminal::Message::ShowAgent(_) => Task::none(),
+            terminal::Message::Agents
+            | terminal::Message::ShowAgent(_)
+            | terminal::Message::ToggleList => Task::none(),
             terminal::Message::Select(id) => tab.terminal.select(id),
-            terminal::Message::Menu => {
+            terminal::Message::Menu(id) => {
                 // A program that takes the mouse (vim, htop) gets the click.
-                let Some(id) = tab
-                    .terminal
-                    .id()
-                    .filter(|_| !tab.terminal.mouse_reporting())
-                else {
+                if !tab.terminal.owns(id) || tab.terminal.mouse_reporting(id) {
                     return Task::none();
-                };
+                }
+                // The menu acts on the shell clicked: it takes the keyboard.
+                let select = tab.terminal.select(id);
                 let copy = tab.terminal.selection(id).is_some();
                 self.menu_from_terminal = true;
-                self.open_menu(terminal_menu(id, copy))
+                Task::batch([select, self.open_menu(terminal_menu(id, copy))])
             }
             terminal::Message::Copy(id) => {
                 let copied = tab.terminal.selection(id).map(iced::clipboard::write);
@@ -204,6 +222,16 @@ fn terminal_menu(id: u64, copy: bool) -> Menu<Message> {
     ));
     entries.push(Entry::Separator);
     entries.push(Entry::item(
+        's',
+        "Split",
+        format!(
+            "{} · another terminal beside this one, in its folder",
+            keys::TERMINAL_SPLIT
+        ),
+        m(terminal::Message::Split(id)),
+    ));
+    entries.push(Entry::Separator);
+    entries.push(Entry::item(
         'k',
         "Clear",
         format!("{} · the scrollback and the screen", keys::TERMINAL_CLEAR),
@@ -240,11 +268,11 @@ mod tests {
     fn the_shell_menu_offers_copy_only_with_a_selection() {
         assert_eq!(
             labels(&terminal_menu(1, true)),
-            ["Copy", "Paste", "Clear", "Redraw"]
+            ["Copy", "Paste", "Split", "Clear", "Redraw"]
         );
         assert_eq!(
             labels(&terminal_menu(1, false)),
-            ["Paste", "Clear", "Redraw"]
+            ["Paste", "Split", "Clear", "Redraw"]
         );
     }
 }
