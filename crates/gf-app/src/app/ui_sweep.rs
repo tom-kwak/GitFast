@@ -10078,7 +10078,7 @@ async fn settings_connect_an_agent_and_disconnect_it() {
         .await;
     assert_eq!(
         ui.app.dialog.as_ref().map(|d| d.title.as_str()),
-        Some("Connect Claude Code")
+        Some("Enable Claude Code")
     );
     assert!(
         !std::fs::read_to_string(&file)
@@ -10164,7 +10164,7 @@ async fn settings_connect_copilot_with_a_hook_file_of_gfs_own() {
         .await;
     assert_eq!(
         ui.app.dialog.as_ref().map(|d| d.title.as_str()),
-        Some("Connect GitHub Copilot CLI")
+        Some("Enable GitHub Copilot CLI")
     );
     assert!(ui.shows("Your own settings are not touched"));
     let _ = ui.send(Message::Dialog(dialog::Message::Submit)).await;
