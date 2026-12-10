@@ -1569,11 +1569,13 @@ mod tests {
 
     fn three_shells() -> (State, Vec<u64>) {
         let tokens = crate::theme::preset("dark");
-        let dir = tempfile::tempdir().expect("dir");
+        // A folder that outlives the shells: a split starts in it, and
+        // Windows refuses to start a shell in a folder that is gone.
+        let dir = std::env::temp_dir();
         let mut state = State::default();
-        let _ = state.open::<()>(&launch(dir.path(), &tokens));
-        let _ = state.spawn::<()>(&launch(dir.path(), &tokens));
-        let _ = state.spawn::<()>(&launch(dir.path(), &tokens));
+        let _ = state.open::<()>(&launch(&dir, &tokens));
+        let _ = state.spawn::<()>(&launch(&dir, &tokens));
+        let _ = state.spawn::<()>(&launch(&dir, &tokens));
         let ids = state.sessions.iter().map(|s| s.id).collect();
         (state, ids)
     }

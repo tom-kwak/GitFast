@@ -4330,7 +4330,11 @@ async fn a_worktree_card_dragged_up_takes_its_place_and_keeps_it() {
     let shots = std::env::var_os("GF_SHOT_DIR").map(PathBuf::from);
     let mut ui = Ui::open().await;
     let root = tempfile::tempdir().expect("trees");
-    let base = root.path().canonicalize().expect("real path");
+    let base = root
+        .path()
+        .canonicalize()
+        .map(gf_test_support::without_verbatim_prefix)
+        .expect("real path");
     for name in ["alpha", "beta", "gamma"] {
         let at = base.join(name);
         ui.fixture.repo.git(&[
