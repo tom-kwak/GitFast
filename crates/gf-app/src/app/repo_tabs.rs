@@ -12,6 +12,7 @@ use super::dialogs::{Confirm, Purpose};
 use super::{App, CheckoutPhase, Message, OpenView, undoing};
 use crate::feature::{Feature, Update};
 use crate::features::command_log::NoteKind;
+use crate::features::context_menu::{self, Entry, Menu};
 use crate::features::{dialog, diff_view, repo_picker, tab_list, tab_switcher, tabs};
 use crate::nav::Pane;
 use crate::repo_tab::RepoTab;
@@ -560,6 +561,188 @@ impl App {
     }
 }
 
+/// What a tab's right-click menu does with its tab.
+#[derive(Debug, Clone, Copy, PartialEq, Eq)]
+pub enum TabAction {
+    Close,
+    CloseOthers,
+    CloseRight,
+    CopyPath,
+    Reveal,
+    Editor,
+}
+
+/// Shows `path` in the file manager, off the UI thread.
+pub(super) fn reveal(path: PathBuf) -> Task<Message> {
+    Task::perform(
+        async move {
+            tokio::task::spawn_blocking(move || crate::platform::reveal(&path))
+                .await
+                .map_err(|e| e.to_string())?
+                .map_err(|e| e.to_string())
+        },
+        Message::PathRevealed,
+    )
+}
+
+/// The menu of tab `i` of `count`; `active`: it is the tab shown.
+fn tab_menu(name: String, repo: RepoId, i: usize, count: usize, active: bool) -> Menu<Message> {
+    let on = |a| Message::TabAction(repo, a);
+    let mut close = Entry::item('w', "close", "close this tab", on(TabAction::Close));
+    let mut editor = Entry::item(
+        'x',
+        context_menu::OPEN_IN_EDITOR,
+        "its folder in your external editor",
+        on(TabAction::Editor),
+    );
+    // The keys work on the tab shown only.
+    if active {
+        close = close.shortcut("⌘W");
+        editor = editor.shortcut("⌘⇧A");
+    }
+    let mut entries = vec![
+        Entry::item(
+            'y',
+            "copy path",
+            "copy its folder's full path",
+            on(TabAction::CopyPath),
+        ),
+        Entry::item(
+            'f',
+            format!("reveal in {}", crate::platform::FILE_MANAGER),
+            "show its folder",
+            on(TabAction::Reveal),
+        ),
+        editor,
+        Entry::Separator,
+        close,
+    ];
+    if count > 1 {
+        entries.push(Entry::item(
+            'o',
+            "close others",
+            "close every tab but this one",
+            on(TabAction::CloseOthers),
+        ));
+    }
+    if i + 1 < count {
+        entries.push(Entry::item(
+            'r',
+            "close tabs to the right",
+            "close the tabs after this one",
+            on(TabAction::CloseRight),
+        ));
+    }
+    Menu {
+        title: name,
+        entries,
+    }
+}
+
+impl App {
+    /// A right-click on tab `i`.
+    pub(super) fn tab_menu(&mut self, i: usize) -> Task<Message> {
+        let Some(tab) = self.tabs.get(i) else {
+            return Task::none();
+        };
+        let menu = tab_menu(
+            tab.name(),
+            tab.repo.id(),
+            i,
+            self.tabs.len(),
+            i == self.active,
+        );
+        self.open_menu(menu)
+    }
+
+    pub(super) fn on_tab_action(&mut self, repo: &RepoId, action: TabAction) -> Task<Message> {
+        let Some(i) = self.tabs.iter().position(|t| &t.repo.id() == repo) else {
+            return Task::none();
+        };
+        let path = self.tabs[i].repo.cwd().to_path_buf();
+        let ids = |tabs: &[RepoTab]| tabs.iter().map(|t| t.repo.id()).collect::<Vec<_>>();
+        match action {
+            TabAction::Close => self.close_tab(i),
+            TabAction::CloseOthers => {
+                let others = ids(&self.tabs)
+                    .into_iter()
+                    .filter(|id| id != repo)
+                    .collect();
+                self.close_tabs(others)
+            }
+            TabAction::CloseRight => {
+                let right = ids(&self.tabs[i + 1..]);
+                self.close_tabs(right)
+            }
+            TabAction::CopyPath => {
+                self.flash(
+                    NoteKind::Info,
+                    format!("copied {}", widgets::format::tilde(&path)),
+                );
+                iced::clipboard::write(path.display().to_string())
+            }
+            TabAction::Reveal => reveal(path),
+            TabAction::Editor => self.open_in_editor(path),
+        }
+    }
+
+    /// Closes the tabs of `repos`. Those with nothing running close at
+    /// once; the others are listed in one confirmation, not one each.
+    pub(super) fn close_tabs(&mut self, repos: Vec<RepoId>) -> Task<Message> {
+        let (busy, idle): (Vec<_>, Vec<_>) = repos.into_iter().partition(|id| {
+            self.tabs
+                .iter()
+                .find(|t| &t.repo.id() == id)
+                .is_some_and(|t| !t.terminal.running().is_empty())
+        });
+        let closed = self.drop_tabs(&idle);
+        if busy.is_empty() {
+            return closed;
+        }
+        let mut body: Vec<String> = self
+            .tabs
+            .iter()
+            .filter(|t| busy.contains(&t.repo.id()))
+            .map(|t| {
+                format!(
+                    "Still running in {}: {}",
+                    t.name(),
+                    t.terminal.running().join(", ")
+                )
+            })
+            .collect();
+        body.push("Closing the tabs stops them.".to_owned());
+        let ask = self.confirm(Confirm::delete(
+            "Close tabs",
+            body,
+            "Close",
+            Purpose::CloseTabs(busy),
+        ));
+        Task::batch([closed, ask])
+    }
+
+    /// Closes the tabs of `repos` without asking, wherever they are now.
+    pub(super) fn drop_tabs(&mut self, repos: &[RepoId]) -> Task<Message> {
+        let note = match repos.len() {
+            0 => return Task::none(),
+            1 => None,
+            n => Some(format!("closed {n} tabs — reopen from Recent or ⌘O")),
+        };
+        let tasks: Vec<_> = repos
+            .iter()
+            .filter_map(|id| self.tabs.iter().position(|t| &t.repo.id() == id))
+            .collect::<Vec<_>>()
+            .into_iter()
+            .rev()
+            .map(|i| match &note {
+                Some(note) => self.drop_tab_noting(i, note.clone()),
+                None => self.drop_tab(i),
+            })
+            .collect();
+        Task::batch(tasks)
+    }
+}
+
 #[cfg(test)]
 mod tests {
     use super::super::ui_sweep::{Fixture, Ui};
@@ -590,5 +773,75 @@ mod tests {
             gf_config::Settings::load(&ui.app.paths.settings_file()).expect("saved session");
         assert_eq!(saved.repos.open, [first, second_path]);
         assert_eq!(saved.repos.active, Some(0));
+    }
+
+    fn keys(menu: &Menu<Message>) -> String {
+        menu.entries
+            .iter()
+            .filter_map(|e| match e {
+                Entry::Item { key, .. } => Some(*key),
+                Entry::Separator => None,
+            })
+            .collect()
+    }
+
+    #[test]
+    fn a_tabs_menu_offers_only_the_closes_that_close_something() {
+        let repo = RepoId::default();
+        let name = || "gf".to_owned();
+        assert_eq!(keys(&tab_menu(name(), repo, 0, 1, true)), "yfxw");
+        assert_eq!(keys(&tab_menu(name(), repo, 0, 3, true)), "yfxwor");
+        assert_eq!(keys(&tab_menu(name(), repo, 2, 3, false)), "yfxwo");
+        // The keys work on the tab shown, so only its menu names them.
+        let shortcuts = |active| {
+            tab_menu(name(), repo, 0, 2, active)
+                .entries
+                .iter()
+                .filter(|e| {
+                    matches!(
+                        e,
+                        Entry::Item {
+                            shortcut: Some(_),
+                            ..
+                        }
+                    )
+                })
+                .count()
+        };
+        assert_eq!((shortcuts(true), shortcuts(false)), (2, 0));
+    }
+
+    async fn three_tabs() -> Ui {
+        let mut ui = Ui::open().await;
+        for _ in 0..2 {
+            let other = Fixture::new();
+            let path = other.repo.path().to_path_buf();
+            ui.others.push(other);
+            let _ = ui.send(Message::Open(path)).await;
+        }
+        let _ = ui.send(Message::Tabs(tabs::Message::Select(0))).await;
+        assert_eq!((ui.app.tabs.len(), ui.app.active), (3, 0));
+        ui
+    }
+
+    #[tokio::test]
+    async fn right_clicking_a_tab_closes_the_others_or_those_to_its_right() {
+        let mut ui = three_tabs().await;
+        let second = ui.app.tabs[1].repo.id();
+        // The tab bar names the tabs "1:…", "2:…".
+        let _ = ui.right_click("2:").await;
+        let menu = ui.app.menu.as_ref().expect("the tab's menu");
+        assert_eq!(menu.title(), ui.app.tabs[1].name());
+        let _ = ui.click("close tabs to the right").await;
+        assert_eq!(ui.app.tabs.len(), 2);
+        assert_eq!(ui.app.tabs[1].repo.id(), second, "the third went");
+
+        let _ = ui.right_click("2:").await;
+        let _ = ui.click("close others").await;
+        assert_eq!(ui.app.tabs.len(), 1);
+        assert_eq!(ui.app.tabs[0].repo.id(), second);
+        assert_eq!(ui.app.active, 0);
+        assert!(ui.app.dialog.is_none(), "nothing ran: no question");
+        assert!(ui.flash().starts_with("closed"), "{}", ui.flash());
     }
 }

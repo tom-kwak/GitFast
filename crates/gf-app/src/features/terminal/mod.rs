@@ -36,6 +36,8 @@ pub enum Message {
     Close(u64),
     /// The shown shell was right-clicked: its menu.
     Menu,
+    /// A shell's line in the list was right-clicked: that shell's menu.
+    ListMenu(u64),
     /// Copy this shell's selected text.
     Copy(u64),
     /// Paste the clipboard into this shell.

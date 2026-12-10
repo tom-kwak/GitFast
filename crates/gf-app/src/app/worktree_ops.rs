@@ -39,15 +39,7 @@ impl App {
                 }
             }
             Output::Agent(shell) => self.show_agent_shell(shell),
-            Output::Reveal(path) => Task::perform(
-                async move {
-                    tokio::task::spawn_blocking(move || crate::platform::reveal(&path))
-                        .await
-                        .map_err(|e| e.to_string())?
-                        .map_err(|e| e.to_string())
-                },
-                Message::PathRevealed,
-            ),
+            Output::Reveal(path) => super::repo_tabs::reveal(path),
             Output::Copy(path) => {
                 self.flash(NoteKind::Info, format!("copied {}", tilde(&path)));
                 iced::clipboard::write(path.display().to_string())

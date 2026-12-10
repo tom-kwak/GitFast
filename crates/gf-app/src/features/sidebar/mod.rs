@@ -140,6 +140,105 @@ fn depth(row: &SideRow) -> usize {
     }
 }
 
+/// What a section header's right-click offers: the header's `+` and what
+/// acts on the whole section. `None` when there is nothing.
+fn section_menu(section: Section, snap: &Snapshot) -> Option<Menu<Message>> {
+    let act = |key, label: &str, hint: &str, a| Entry::item(key, label, hint, Message::Act(a));
+    let (title, entries) = match section {
+        Section::Branches => (
+            "BRANCHES",
+            vec![act(
+                'n',
+                "new branch…",
+                "create a branch",
+                Action::NewBranch,
+            )],
+        ),
+        Section::Remotes => (
+            "REMOTES",
+            if snap.remotes.is_empty() {
+                Vec::new()
+            } else {
+                vec![Entry::item(
+                    'f',
+                    "fetch all remotes",
+                    "get every remote's new commits, branches and tags",
+                    Message::Fetch(None),
+                )]
+            },
+        ),
+        Section::Tags => (
+            "TAGS",
+            vec![act(
+                'n',
+                "new tag on HEAD…",
+                "tag the checked-out commit",
+                Action::NewTag,
+            )],
+        ),
+        Section::Stashes => (
+            "STASHES",
+            vec![act(
+                'n',
+                "stash changes…",
+                "put your changes aside",
+                Action::NewStash,
+            )],
+        ),
+        Section::Submodules => (
+            "SUBMODULES",
+            vec![act(
+                'u',
+                "update all",
+                "check out the recorded commits",
+                Action::UpdateSubmodules,
+            )],
+        ),
+        Section::Lfs => (
+            "LFS",
+            vec![
+                act(
+                    'n',
+                    "track a pattern…",
+                    "store matching files in LFS",
+                    Action::TrackLfs,
+                ),
+                act(
+                    'p',
+                    "lfs pull",
+                    "download the file contents",
+                    Action::LfsPull,
+                ),
+            ],
+        ),
+    };
+    (!entries.is_empty()).then(|| Menu {
+        title: title.to_owned(),
+        entries,
+    })
+}
+
+/// A remote folder's right-click menu.
+fn remote_menu(name: String) -> Menu<Message> {
+    Menu {
+        title: name.clone(),
+        entries: vec![
+            Entry::item(
+                'f',
+                format!("fetch {name}"),
+                "get its new commits, branches and tags",
+                Message::Fetch(Some(name.clone())),
+            ),
+            Entry::item(
+                'y',
+                "copy name",
+                "copy the remote's name",
+                Message::CopyRemote(name.clone()),
+            ),
+        ],
+    }
+}
+
 /// Branches of one section as a tree of `/` folders: `feature/a` and
 /// `feature/b` are listed under a `feature/` folder (remote branches under
 /// their remote's folder first). `folded` folders hide their contents;
@@ -260,6 +359,14 @@ pub enum Message {
     OpenActions,
     /// Right-click on an item: select it and open its menu.
     RightClick(Selection),
+    /// Right-click on a section header: what the whole section offers.
+    SectionMenu(Section),
+    /// Right-click on a remote's folder in REMOTES.
+    RemoteMenu(String),
+    /// Fetch this remote; `None`: every remote.
+    Fetch(Option<String>),
+    /// Copy a remote's name.
+    CopyRemote(String),
     Scrolled(ScrollPos),
     /// The section's `«` button: hide the sidebar.
     Collapse,
@@ -365,6 +472,10 @@ pub enum Output {
         show: Option<Selection>,
         menu: Menu<Message>,
     },
+    /// A header's or a remote's menu: about no selected item.
+    SectionMenu(Menu<Message>),
+    /// Fetch this remote; `None`: every remote.
+    Fetch(Option<String>),
 }
 
 impl State {
@@ -1524,6 +1635,14 @@ impl State {
                     None => Update::none(),
                 }
             }
+            Message::SectionMenu(section) => snap
+                .and_then(|s| section_menu(section, s))
+                .map_or_else(Update::none, |menu| {
+                    Update::output(Output::SectionMenu(menu))
+                }),
+            Message::RemoteMenu(name) => Update::output(Output::SectionMenu(remote_menu(name))),
+            Message::Fetch(remote) => Update::output(Output::Fetch(remote)),
+            Message::CopyRemote(name) => Update::output(Output::CopyName(name)),
             Message::Act(action) => {
                 // Creating something (`+`, "branch from here…") opens the
                 // section it will appear in, so the new item shows there.
@@ -1622,6 +1741,17 @@ impl State {
                     Some(Item::Pick(sel, _)) => iced::widget::mouse_area(el)
                         .on_right_press(Message::RightClick(sel))
                         .into(),
+                    Some(Item::Fold(Fold::Section(section))) => iced::widget::mouse_area(el)
+                        .on_right_press(Message::SectionMenu(section))
+                        .into(),
+                    // A remote's own folder: `origin/`, not `origin/feature/`.
+                    Some(Item::Fold(Fold::Folder(Section::Remotes, path)))
+                        if !path.contains('/') =>
+                    {
+                        iced::widget::mouse_area(el)
+                            .on_right_press(Message::RemoteMenu(path))
+                            .into()
+                    }
                     _ => el,
                 }
             },

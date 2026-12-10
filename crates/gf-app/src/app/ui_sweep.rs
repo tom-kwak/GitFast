@@ -116,6 +116,34 @@ fn advance_fixture_remote(repo: &TestRepo) -> String {
 }
 
 #[tokio::test]
+async fn a_remotes_folder_fetches_just_that_remote_and_headers_have_menus() {
+    let mut tip = String::new();
+    let mut ui = Ui::open_with(|repo| tip = advance_fixture_remote(repo)).await;
+    ui.watch_repo();
+    let tracked = |ui: &Ui| ui.fixture.repo.git(&["rev-parse", "origin/main"]);
+    assert_ne!(tracked(&ui).trim(), tip.trim(), "not fetched yet");
+
+    // REMOTES starts folded.
+    let _ = ui.click("REMOTES").await;
+    let _ = ui.right_click("origin/").await;
+    let title = |ui: &Ui| ui.app.menu.as_ref().map(|m| m.title().to_owned());
+    assert_eq!(title(&ui).as_deref(), Some("origin"));
+    let fx = ui.click("fetch origin").await;
+    assert!(fx.repo_changed());
+    assert_eq!(tracked(&ui).trim(), tip.trim());
+
+    // A header's menu is about its section, not the selected branch.
+    let _ = ui.right_click("BRANCHES").await;
+    assert_eq!(title(&ui).as_deref(), Some("BRANCHES"));
+    assert!(ui.shows("new branch"));
+    let _ = ui.send(Message::Menu(context_menu::Message::Close)).await;
+    let _ = ui.right_click("STASHES").await;
+    assert_eq!(title(&ui).as_deref(), Some("STASHES"));
+    let _ = ui.click("stash changes").await;
+    assert!(ui.app.dialog.is_some(), "the stash dialog, as `+` opens");
+}
+
+#[tokio::test]
 async fn sync_pull_runs_quietly_when_the_remote_can_fast_forward() {
     let mut incoming = String::new();
     let mut ui = Ui::open_with(|repo| incoming = advance_fixture_remote(repo)).await;

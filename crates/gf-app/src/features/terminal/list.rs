@@ -3,7 +3,7 @@
 //! the tab has more than one shell.
 
 use iced::widget::text::Wrapping;
-use iced::widget::{button, column, container, row, scrollable, space};
+use iced::widget::{button, column, container, mouse_area, row, scrollable, space};
 use iced::{Alignment, Color, Element, Length, Padding};
 
 use gf_agent::Activity;
@@ -102,7 +102,9 @@ pub(super) fn view<'a>(
             "close this terminal; stops what runs in it",
             Message::Close(s.id),
         );
-        widgets::tip(t, row![body, close].align_y(Alignment::Center), s.hint())
+        let item = mouse_area(row![body, close].align_y(Alignment::Center))
+            .on_right_press(Message::ListMenu(s.id));
+        widgets::tip(t, item, s.hint())
     });
     let list = scrollable(column(rows).spacing(1))
         .id(SCROLL_ID)
