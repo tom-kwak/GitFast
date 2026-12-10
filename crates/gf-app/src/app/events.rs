@@ -44,6 +44,12 @@ pub enum Shortcut {
     CycleTerminal {
         back: bool,
     },
+    /// ⌘\ (Ctrl+Shift+5 on PCs): another shell beside the shown one.
+    SplitTerminal,
+    /// ⌘⌥← / ⌘⌥→ (Alt+←/→ on PCs): the shell left / right in the split.
+    PaneTerminal {
+        back: bool,
+    },
     ToggleRefs,
     /// ⌘⇧B: REFS ⇄ WORKTREES in the refs panel.
     RefsMode,
@@ -188,7 +194,7 @@ impl Shortcut {
     /// Whether holding the keys down runs the shortcut again. Opening a
     /// shell is not: a held ⌘⇧T would start one shell per key repeat.
     fn repeats(&self) -> bool {
-        !matches!(self, Shortcut::NewTerminal)
+        !matches!(self, Shortcut::NewTerminal | Shortcut::SplitTerminal)
     }
 }
 
@@ -205,6 +211,8 @@ fn shortcut(
         Some(TerminalKey::Move) => return Some(Shortcut::MoveTerminal),
         Some(TerminalKey::New) => return Some(Shortcut::NewTerminal),
         Some(TerminalKey::Cycle { back }) => return Some(Shortcut::CycleTerminal { back }),
+        Some(TerminalKey::Split) => return Some(Shortcut::SplitTerminal),
+        Some(TerminalKey::Pane { back }) => return Some(Shortcut::PaneTerminal { back }),
         None => {}
     }
     // ⌃⇥ (Ctrl+Tab everywhere; on macOS ⌘ is a different key).

@@ -162,10 +162,13 @@ impl App {
                     "{} switches between the command log and this tab’s shell",
                     crate::platform::keys::TERMINAL
                 ));
-                lines.push(
-                    "terminal: ⇧F12 move between panel and tab · ⌘⇧T another shell · ⌘⇧↑/↓ previous/next shell · × closes a shell · exit removes it"
-                        .into(),
-                );
+                lines.push(format!(
+                    "terminal: ⇧F12 move between panel and tab · ⌘⇧T another shell · {} split \
+                     · {} shell left/right in a split · ⌘⇧↑/↓ previous/next shell \
+                     · × closes a shell · exit removes it",
+                    crate::platform::keys::TERMINAL_SPLIT,
+                    crate::platform::keys::TERMINAL_PANE,
+                ));
                 use crate::platform::keys::{
                     TERMINAL_CLEAR, TERMINAL_COPY, TERMINAL_MOVEMENT, TERMINAL_PASTE,
                 };

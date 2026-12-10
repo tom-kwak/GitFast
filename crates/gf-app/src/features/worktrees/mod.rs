@@ -46,7 +46,10 @@
 //!
 //! Every line has a fixed height and the text is cut to the panel width, so
 //! statuses coming and going never move anything. The order is stable: the
-//! main tree first, then by name. Statuses are read in the background (see
+//! main tree first, then by name, until cards are dragged into another
+//! order (like the tabs) or moved with ⇧↑ / ⇧↓. That order is kept per
+//! repository (`[worktrees.order]` in the settings) and shared by its
+//! tabs; new trees go after the ordered ones. Statuses are read in the background (see
 //! [`State::request`]) only while the view is shown. A click on a tree open
 //! in another tab (`◉`) switches to that tab, taking the list as it is
 //! along ([`State::handoff`]) so nothing moves under the pointer. On any
@@ -73,7 +76,7 @@ use crate::feature::{Cx, Feature, Update};
 use crate::features::context_menu::{self, Entry, Menu};
 use crate::nav::{self, Key, Moved, Nav};
 use crate::theme::{Tokens, style};
-use crate::widgets::virtual_list::{SCROLLBAR, ScrollPos, columns, virtual_list};
+use crate::widgets::virtual_list::{SCROLLBAR, ScrollPos, columns, virtual_list_reorder};
 use crate::widgets::{self, colored, format};
 
 mod agents;
@@ -249,8 +252,11 @@ pub struct Removal {
 
 #[derive(Debug, Default)]
 pub struct State {
-    /// In display order: the main tree, then by name.
+    /// In display order: as in `order`, then the main tree, then by name.
     cards: Vec<Card>,
+    /// The order the user put the cards in (worktree folders), empty until
+    /// they move one. Kept by the app, per repository.
+    order: Vec<PathBuf>,
     /// The branch work goes into, as last read.
     base: Option<String>,
     selected: Option<PathBuf>,
@@ -298,6 +304,8 @@ pub enum Message {
     RightClick(PathBuf),
     /// Action on the selected card (buttons, keys, menu).
     Act(Action),
+    /// The card at `from` was dragged (or moved with ⇧↑ / ⇧↓) to `to`.
+    Moved(usize, usize),
     /// `.`: the menu of the selected card.
     OpenActions,
     New,
@@ -395,6 +403,9 @@ pub enum Output {
     New,
     /// Hide the refs panel (⌘B).
     Collapse,
+    /// The cards were put in this order (worktree folders): remember it for
+    /// the repository and show it in its other tabs.
+    Reordered(Vec<PathBuf>),
     /// A card's menu; `show` is the history to show first (the card was
     /// just selected by the right-click).
     Menu {
@@ -408,6 +419,7 @@ pub enum Output {
 #[derive(Debug, Clone)]
 pub struct Handoff {
     cards: Vec<Card>,
+    order: Vec<PathBuf>,
     base: Option<String>,
     scroll: ScrollPos,
 }
@@ -465,12 +477,7 @@ impl State {
                 card.overlap = None;
             }
         }
-        self.cards.sort_by(|a, b| {
-            b.main
-                .cmp(&a.main)
-                .then_with(|| a.name().to_lowercase().cmp(&b.name().to_lowercase()))
-                .then_with(|| a.tree.path.cmp(&b.tree.path))
-        });
+        self.sort();
         self.mark_tabs();
         self.on_cards = agents::assign(&self.cards, &self.agents);
         if self
@@ -480,6 +487,45 @@ impl State {
         {
             self.selected = None;
         }
+    }
+
+    /// Takes the order the user put the cards in (from the settings, or
+    /// another tab on the repository), and shows the cards so.
+    pub fn set_order(&mut self, order: Vec<PathBuf>) {
+        if order != self.order {
+            self.order = order;
+            self.sort();
+        }
+    }
+
+    /// Puts the cards in display order: those the user ordered as they
+    /// put them, then the main tree, then by name.
+    fn sort(&mut self) {
+        let order = &self.order;
+        let rank = |c: &Card| order.iter().position(|p| *p == c.tree.path);
+        self.cards.sort_by(|a, b| match (rank(a), rank(b)) {
+            (Some(x), Some(y)) => x.cmp(&y),
+            (Some(_), None) => std::cmp::Ordering::Less,
+            (None, Some(_)) => std::cmp::Ordering::Greater,
+            (None, None) => b
+                .main
+                .cmp(&a.main)
+                .then_with(|| a.name().to_lowercase().cmp(&b.name().to_lowercase()))
+                .then_with(|| a.tree.path.cmp(&b.tree.path)),
+        });
+    }
+
+    /// Moves the card at `from` to `to` and remembers the order; the
+    /// order to save, `None` when nothing moved.
+    fn move_card(&mut self, from: usize, to: usize) -> Option<Vec<PathBuf>> {
+        let n = self.cards.len();
+        if from >= n || to >= n || from == to {
+            return None;
+        }
+        let card = self.cards.remove(from);
+        self.cards.insert(to, card);
+        self.order = self.cards.iter().map(|c| c.tree.path.clone()).collect();
+        Some(self.order.clone())
     }
 
     /// Marks `paths` as being removed at once, so the panel answers the
@@ -553,6 +599,7 @@ impl State {
     pub fn handoff(&self) -> Handoff {
         Handoff {
             cards: self.cards.clone(),
+            order: self.order.clone(),
             base: self.base.clone(),
             scroll: self.scroll,
         }
@@ -563,6 +610,7 @@ impl State {
     /// The task puts the list at the same scroll offset.
     pub fn take_over<M: Send + 'static>(&mut self, from: Handoff) -> Task<M> {
         self.cards = from.cards;
+        self.order = from.order;
         self.base = from.base;
         self.scroll = from.scroll;
         self.last_click = None;
@@ -998,6 +1046,23 @@ impl State {
                 );
             }
             Key::Left | Key::Right | Key::Tab | Key::Char(_) => return None,
+            Key::Up | Key::Down if nav.shift => {
+                let h = self.row_height(t);
+                let i = self.selected.as_deref().and_then(|p| self.index_of(p))?;
+                let to = if nav.key == Key::Up {
+                    i.checked_sub(1)
+                } else {
+                    Some(i + 1).filter(|&to| to < self.cards.len())
+                };
+                return Some(to.map_or_else(Moved::stay, |to| {
+                    Moved::message(Message::Moved(i, to)).with_task(nav::reveal(
+                        LIST_ID,
+                        self.scroll,
+                        to,
+                        h,
+                    ))
+                }));
+            }
             _ => {}
         }
         let h = self.row_height(t);
@@ -1749,6 +1814,12 @@ impl Feature for State {
                 Update::output(Output::Menu { show: None, menu })
             }),
             Message::Act(a) => self.output_for(a).map_or_else(Update::none, Update::output),
+            Message::Moved(from, to) => {
+                self.last_click = None;
+                self.move_card(from, to).map_or_else(Update::none, |order| {
+                    Update::output(Output::Reordered(order))
+                })
+            }
             Message::New => Update::output(Output::New),
             Message::Prune => Update::output(Output::Prune),
             Message::Collapse => Update::output(Output::Collapse),
@@ -1830,7 +1901,7 @@ impl Feature for State {
                 ]
                 .into();
             }
-            virtual_list(
+            virtual_list_reorder(
                 LIST_ID,
                 self.cards.len(),
                 self.row_height(t),
@@ -1838,6 +1909,7 @@ impl Feature for State {
                 self.scroll,
                 move |i| self.card(t, &self.cards[i], cols, now),
                 Message::Scrolled,
+                Message::Moved,
             )
         });
         widgets::side_panel(t, title, actions, list)
@@ -2511,6 +2583,56 @@ mod tests {
             s.nav(Nav::plain(Key::Left), &t).is_none(),
             "left moves panes"
         );
+    }
+
+    #[test]
+    fn a_dragged_card_keeps_its_place_through_refreshes() {
+        let mut s = state();
+        let order = |s: &State| s.cards().iter().map(Card::name).collect::<Vec<_>>();
+        let up = s.update(Message::Moved(2, 0));
+        assert!(matches!(
+            up.output,
+            Some(Output::Reordered(ref o)) if *o == paths(&["/b", "/r", "/a"])
+        ));
+        assert_eq!(order(&s), ["b", "main", "a"]);
+        assert!(
+            s.update(Message::Moved(1, 1)).output.is_none(),
+            "nothing moved"
+        );
+        // A refresh keeps the order and puts a new tree after it.
+        s.set_worktrees(&[
+            tree("/r", "main"),
+            tree("/c", "c"),
+            tree("/a", "a"),
+            tree("/b", "b"),
+        ]);
+        assert_eq!(order(&s), ["b", "main", "a", "c"]);
+        // The order kept for the repository, in another tab.
+        let mut other = State::default();
+        other.set_worktrees(&[tree("/r", "main"), tree("/a", "a"), tree("/b", "b")]);
+        other.set_order(paths(&["/b", "/r", "/a"]));
+        assert_eq!(order(&other), ["b", "main", "a"]);
+        other.set_order(Vec::new());
+        assert_eq!(
+            order(&other),
+            ["main", "a", "b"],
+            "no order: main, then by name"
+        );
+    }
+
+    #[test]
+    fn shift_arrows_move_the_selected_card() {
+        let t = crate::theme::preset("dark");
+        let mut s = state();
+        let shift = |key| Nav { key, shift: true };
+        let _ = s.update(Message::Select("/a".into()));
+        let m = s.nav(shift(Key::Down), &t).expect("used");
+        assert!(matches!(m.message, Some(Message::Moved(1, 2))));
+        let m = s.nav(shift(Key::Up), &t).expect("used");
+        assert!(matches!(m.message, Some(Message::Moved(1, 0))));
+        let _ = s.update(Message::Select("/b".into()));
+        let m = s.nav(shift(Key::Down), &t).expect("used");
+        assert!(m.message.is_none(), "already last");
     }
 
     #[test]

@@ -400,10 +400,10 @@ impl App {
                      Outside gf the hook does nothing."
                 ),
                 if owned {
-                    "Your own settings are not touched. Remove deletes the file again.".into()
+                    "Your own settings are not touched. Disable deletes the file again.".into()
                 } else {
                     format!(
-                        "The file as it is now is kept as {}. Remove takes the hook out again.",
+                        "The file as it is now is kept as {}. Disable takes the hook out again.",
                         tilde(&install::backup_path(&target.file))
                     )
                 },
@@ -411,10 +411,16 @@ impl App {
             if let Some(after) = target.after_install() {
                 body.push(format!("Then: {after}."));
             }
-            (format!("Connect {name}"), body, "Install")
+            (format!("Enable {name}"), body, "Enable")
         } else {
+            // A legacy agent's old hook is only taken out, never enabled again.
+            let verb = if gf_agent::provider::find(key).is_some() {
+                "Disable"
+            } else {
+                "Remove"
+            };
             (
-                format!("Disconnect {name}"),
+                format!("{verb} {name}"),
                 if owned {
                     vec![format!("Delete gf's hook file {file}?")]
                 } else {
@@ -423,7 +429,7 @@ impl App {
                         "Your own hooks stay.".into(),
                     ]
                 },
-                "Remove",
+                verb,
             )
         };
         self.confirm(Confirm::change(

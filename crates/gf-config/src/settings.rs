@@ -65,6 +65,9 @@ pub struct AppearanceSettings {
     pub history_share: f32,
     /// Preferred terminal panel height in font-size units.
     pub terminal_height: f32,
+    /// The list of shells beside the terminal is narrowed to each shell's
+    /// mark (its name on hover), leaving the width to the shells.
+    pub terminal_list_narrow: bool,
     /// Directory tree in the working tree's changes list.
     pub working_tree_dirs: bool,
     /// Directory tree in the history commit's file list.
@@ -103,6 +106,7 @@ impl Default for AppearanceSettings {
             refs_cols: DEFAULT_REFS_COLS,
             history_share: DEFAULT_HISTORY_SHARE,
             terminal_height: 14.0,
+            terminal_list_narrow: false,
             working_tree_dirs: false,
             history_file_dirs: true,
             worktrees_view: false,
@@ -227,6 +231,11 @@ pub struct WorktreeSettings {
     /// (`.env` …) into each new worktree, as Claude Code, Conductor and
     /// other worktree tools do.
     pub copy_included: bool,
+    /// The order the cards were dragged into, keyed by the shared Git
+    /// directory of a repository: worktree folders as git lists them.
+    /// Trees not listed (new ones) follow, main tree first, then by name.
+    #[serde(skip_serializing_if = "BTreeMap::is_empty")]
+    pub order: BTreeMap<PathBuf, Vec<PathBuf>>,
 }
 
 impl Default for WorktreeSettings {
@@ -236,6 +245,7 @@ impl Default for WorktreeSettings {
             root: None,
             poll_secs: 5,
             copy_included: true,
+            order: BTreeMap::new(),
         }
     }
 }
@@ -408,6 +418,10 @@ mod tests {
         s.editor.path = Some("/Volumes/Tools/Cursor.app".into());
         s.worktrees.root = Some("/w".into());
         s.worktrees.copy_included = false;
+        s.worktrees.order.insert(
+            "/repo/.git".into(),
+            vec!["/repo-worktrees/b".into(), "/repo".into()],
+        );
         s.terminal.scrollback = 5000;
         s.accounts = vec![Account {
             protocol: "https".into(),

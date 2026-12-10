@@ -136,7 +136,10 @@ Diffs over 20,000 lines or 1 MiB wait until you ask for them, and diffs over
   status line shows and hides the tab's shells. Open as many as you like
   (`⌘⇧T`) and move between them with `⌘⇧↑` / `⌘⇧↓`; the list beside them
   shows what each one runs, such as `claude` or `codex`, and closing one
-  that still runs a program asks first. The panel title shows the shell's
+  that still runs a program asks first. `⌘\` (`Ctrl+Shift+5` on Windows)
+  splits a shell side by side, `⌘⌥←` / `⌘⌥→` (`Alt+←` / `Alt+→` on
+  Windows) moves between the split's shells, and `›` narrows the list to
+  its marks. The panel title shows the shell's
   folder and warns when it is outside the tab's repository (macOS).
   `⇧F12` moves the shells into a tab of the main area and back.
   Programs can copy to the clipboard (OSC 52), and a busy shell out of
@@ -173,7 +176,8 @@ Diffs over 20,000 lines or 1 MiB wait until you ask for them, and diffs over
 - **Tabs**, one per repository or worktree, restored at launch, each
   showing its branch. `⌘1`–`⌘9`, `⌃⇥` and `⌘P` switch between them.
 - **Worktrees panel** (`⌘⇧B`): see
-  [Parallel worktrees](#parallel-worktrees).
+  [Parallel worktrees](#parallel-worktrees). Drag a card, or press
+  `⇧↑` / `⇧↓`, to put the worktrees in your own order; gf keeps it.
 - **Welcome screen**: open or drag in a local repository, clone by URL, or
   reopen a recent repository. Remove missing folders from the recent list
   directly. Press `⌘L` to reveal the command prompt.
@@ -261,8 +265,8 @@ own worktree. Press `t` on a worktree to open it in a tab with its shell, run
   `agent ▾` for several) opens a shell in the current tab and starts it
   there. Its mark shows the most pressing state of the agents in all tabs.
 - **Set up once**: connect Claude Code, Codex or Copilot CLI in Settings →
-  AGENTS. gf adds its hook to the agent's settings file and asks before
-  changing it (Copilot gets a hook file of gf's own); Remove takes it out. Outside gf's shells the hook does nothing, and gf keeps the
+  AGENTS: Enable an agent and gf adds its hook to the agent's settings file and asks before
+  changing it (Copilot gets a hook file of gf's own); Disable takes it out. Outside gf's shells the hook does nothing, and gf keeps the
   agent's events in memory only.
 
 ## Shortcuts
@@ -285,6 +289,7 @@ On Windows, `⌘` is `Ctrl`.
 | `F12` (`⌘T` on macOS) | Show / hide the tab's shells |
 | `⇧F12` | Move the shells to a tab and back |
 | `⌘⇧T`, `⌘⇧↑` / `⌘⇧↓` | New shell, previous / next shell |
+| `⌘\` (`Ctrl+Shift+5`), `⌘⌥←` / `⌘⌥→` (`Alt+←` / `Alt+→`) | Split the shell, move between split shells |
 | `⌘L` | The `gf ❯` command line |
 | `⌘F`, `⌘G` / `⌘⇧G` | Find, next / previous match |
 | `⌘,` | Settings |

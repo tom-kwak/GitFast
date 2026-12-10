@@ -467,6 +467,14 @@ impl App {
         {
             self.checkouts.remove(&tab.repo.handle().git_dir);
         }
+        // The order the user put the repository's worktree cards in.
+        let worktree_order = self
+            .tabs
+            .iter()
+            .find(|t| t.repo.id() == id)
+            .and_then(|t| self.settings.worktrees.order.get(t.repo.common_dir()))
+            .cloned()
+            .unwrap_or_default();
         let Some(tab) = self.tab_mut(id) else {
             return Task::none();
         };
@@ -552,6 +560,7 @@ impl App {
                 let refs = snap.loaded.refs;
                 let status = snap.loaded.status;
                 if refs {
+                    tab.worktrees.set_order(worktree_order);
                     tab.worktrees.set_worktrees(&snap.worktrees);
                 }
                 tab.snapshot = Some(snap);

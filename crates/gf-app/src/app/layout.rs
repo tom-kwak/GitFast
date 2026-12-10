@@ -181,11 +181,11 @@ impl App {
     fn terminal_panel<'a>(&'a self, tab: &'a RepoTab) -> Element<'a, Message> {
         let t = &self.tokens;
         let interactive = self.terminal_accepts_input();
-        let shell: Element<'_, Message> = if let Some(view) = tab.terminal.view(interactive, t) {
-            let shell =
-                iced::widget::keyed_column([(tab.terminal.id(), view.map(Message::Terminal))]);
-            let menu = Message::Terminals(terminal::Message::Menu);
-            iced::widget::mouse_area(shell).on_right_press(menu).into()
+        let shell: Element<'_, Message> = if let Some(view) =
+            tab.terminal
+                .view(interactive, t, Message::Terminal, Message::Terminals)
+        {
+            view
         } else {
             // No shell: the last one could not start.
             let status = tab.terminal.status.as_deref().unwrap_or("No shell");
@@ -201,11 +201,12 @@ impl App {
             .spacing(8)
             .into()
         };
-        let body = match tab.terminal.list(t) {
+        let narrow = self.settings.appearance.terminal_list_narrow;
+        let body = match tab.terminal.list(t, narrow) {
             Some(list) => row![shell, list.map(Message::Terminals)].spacing(terminal::LIST_GAP),
             None => row![shell],
         };
-        let actions = tab.terminal.actions(t).map(Message::Terminals);
+        let actions = tab.terminal.actions(t, narrow).map(Message::Terminals);
         let panel = focus::focus_border(
             t,
             self.terminal_has_focus(),

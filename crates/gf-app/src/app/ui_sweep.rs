@@ -4297,6 +4297,114 @@ async fn worktrees_panel_closes_like_refs_and_each_closed_tab_reopens_its_own() 
     assert_eq!(ui.app.refs_mode(), worktrees::RefsMode::Worktrees);
 }
 
+/// Where the text `name` is drawn, the first text equal to it.
+fn text_center(ui: &Ui, name: &str) -> Point {
+    ui.simulator()
+        .find(move |candidate: Candidate<'_>| match candidate {
+            Candidate::Text {
+                content,
+                visible_bounds: Some(bounds),
+                ..
+            } if content.trim() == name => Some(bounds.center()),
+            _ => None,
+        })
+        .unwrap_or_else(|| panic!("{name:?} is not shown"))
+}
+
+/// One pointer step, drawn again afterwards as the window would be.
+async fn pointer(ui: &mut Ui, at: Point, event: mouse::Event) {
+    let messages: Vec<Message> = {
+        let mut sim = ui.simulator();
+        sim.point_at(at);
+        sim.simulate([
+            iced::Event::Mouse(mouse::Event::CursorMoved { position: at }),
+            iced::Event::Mouse(event),
+        ]);
+        sim.into_messages().collect()
+    };
+    let _ = ui.run(messages, true).await;
+}
+
+#[tokio::test]
+async fn a_worktree_card_dragged_up_takes_its_place_and_keeps_it() {
+    let shots = std::env::var_os("GF_SHOT_DIR").map(PathBuf::from);
+    let mut ui = Ui::open().await;
+    let root = tempfile::tempdir().expect("trees");
+    let base = root.path().canonicalize().expect("real path");
+    for name in ["alpha", "beta", "gamma"] {
+        let at = base.join(name);
+        ui.fixture.repo.git(&[
+            "worktree",
+            "add",
+            "-q",
+            "-b",
+            name,
+            at.to_str().expect("path"),
+            "main",
+        ]);
+    }
+    let _ = ui.send(Message::Toolbar(toolbar::Message::Refresh)).await;
+    let _ = ui
+        .send(Message::RefsMode(worktrees::RefsMode::Worktrees))
+        .await;
+    ui.settle();
+    let names = |ui: &Ui| -> Vec<String> {
+        ui.app.tabs[0]
+            .worktrees
+            .cards()
+            .iter()
+            .filter_map(|c| c.tree.branch.clone())
+            .collect()
+    };
+    assert_eq!(names(&ui), ["main", "alpha", "beta", "gamma"]);
+    let shoot = |ui: &Ui, name: &str| {
+        if let Some(dir) = &shots {
+            std::fs::create_dir_all(dir).expect("shot dir");
+            ui.shoot(dir, name);
+        }
+    };
+    shoot(&ui, "reorder-0-before");
+
+    // Pick gamma up and hold it over alpha: it follows the pointer and
+    // alpha and beta make room.
+    let gamma = text_center(&ui, "gamma");
+    let alpha = text_center(&ui, "alpha");
+    pointer(
+        &mut ui,
+        gamma,
+        mouse::Event::ButtonPressed(mouse::Button::Left),
+    )
+    .await;
+    let nudge = Point::new(gamma.x, gamma.y - 10.0);
+    pointer(
+        &mut ui,
+        nudge,
+        mouse::Event::CursorMoved { position: nudge },
+    )
+    .await;
+    let over = Point::new(gamma.x, alpha.y - 5.0);
+    pointer(&mut ui, over, mouse::Event::CursorMoved { position: over }).await;
+    assert_eq!(names(&ui), ["main", "alpha", "beta", "gamma"], "not yet");
+    shoot(&ui, "reorder-1-held");
+
+    pointer(
+        &mut ui,
+        over,
+        mouse::Event::ButtonReleased(mouse::Button::Left),
+    )
+    .await;
+    ui.settle();
+    assert_eq!(names(&ui), ["main", "gamma", "alpha", "beta"]);
+    shoot(&ui, "reorder-2-dropped");
+    let common = ui.app.tabs[0].repo.common_dir().to_path_buf();
+    let kept = ui.app.settings.worktrees.order.get(&common).expect("kept");
+    assert_eq!(kept.len(), 4);
+
+    // A refresh keeps the order.
+    let _ = ui.send(Message::Toolbar(toolbar::Message::Refresh)).await;
+    assert_eq!(names(&ui), ["main", "gamma", "alpha", "beta"]);
+}
+
 #[tokio::test]
 async fn new_worktree_goes_beside_the_repository_and_opens_in_a_tab() {
     let mut ui = Ui::open().await;
@@ -8758,6 +8866,108 @@ fn terminal_list_starts_shows_and_closes_shells() {
     });
 }
 
+#[cfg(unix)]
+#[test]
+fn shells_split_side_by_side_from_the_key_the_header_and_the_menu() {
+    use crate::features::terminal;
+    let runtime = tokio::runtime::Runtime::new().expect("runtime");
+    let _entered = runtime.enter();
+    pollster::block_on(async {
+        let mut ui = Ui::open().await;
+        let _ = ui.click("▣ terminal").await;
+        let first = ui.app.tabs[0].terminal.id().expect("first shell");
+        // ⌘\ from inside the shell: another one beside it.
+        let _ = ui.send(Message::Key(Shortcut::SplitTerminal)).await;
+        let second = ui.app.tabs[0].terminal.id().expect("split");
+        assert_ne!(first, second);
+        let term = &ui.app.tabs[0].terminal;
+        assert!(
+            term.in_view(first) && term.in_view(second),
+            "both on screen"
+        );
+        assert!(ui.app.terminal_has_focus(), "the new one has the keys");
+        // The list draws the split as a tree.
+        assert!(ui.shows("┌"));
+        assert!(ui.shows("└"));
+
+        // ⌘⌥←: back to the first, still side by side.
+        let _ = ui
+            .send(Message::Key(Shortcut::PaneTerminal { back: true }))
+            .await;
+        assert_eq!(ui.app.tabs[0].terminal.id(), Some(first));
+        assert!(ui.app.tabs[0].terminal.in_view(second));
+
+        // The header's split button splits the shell with the keys.
+        let split = ui
+            .targets()
+            .into_iter()
+            .filter(|t| t.label.trim() == "◫")
+            .min_by(|a, b| a.at.y.total_cmp(&b.at.y))
+            .expect("the header's split button");
+        let _ = ui.click_at(&split, mouse::Button::Left).await;
+        let third = ui.app.tabs[0].terminal.id().expect("split again");
+        assert!(
+            [first, second, third]
+                .iter()
+                .all(|&id| ui.app.tabs[0].terminal.in_view(id))
+        );
+        assert!(ui.shows("├"), "three in the group");
+
+        // A right-click names the shell it lands on; its menu splits that one.
+        let _ = ui
+            .send(Message::Terminals(terminal::Message::Menu(second)))
+            .await;
+        assert_eq!(
+            ui.app.tabs[0].terminal.id(),
+            Some(second),
+            "it takes the keys"
+        );
+        let _ = ui.click("Split").await;
+        let fourth = ui.app.tabs[0].terminal.id().expect("split from the menu");
+        assert!(ui.app.tabs[0].terminal.in_view(fourth));
+
+        // A new shell (⌘⇧T) stands alone: the split leaves the screen.
+        let _ = ui.send(Message::Key(Shortcut::NewTerminal)).await;
+        let alone = ui.app.tabs[0].terminal.id().expect("new");
+        assert!(!ui.app.tabs[0].terminal.in_view(first));
+        assert!(ui.app.tabs[0].terminal.in_view(alone));
+    });
+}
+
+#[cfg(unix)]
+#[test]
+fn the_list_of_shells_narrows_to_its_marks_and_remembers_it() {
+    let runtime = tokio::runtime::Runtime::new().expect("runtime");
+    let _entered = runtime.enter();
+    pollster::block_on(async {
+        let mut ui = Ui::open().await;
+        let _ = ui.click("▣ terminal").await;
+        let shell = crate::platform::shell_name();
+        let names = |ui: &Ui| {
+            ui.targets()
+                .iter()
+                .filter(|t| t.label.trim() == shell)
+                .count()
+        };
+        // One shell: no list, nothing to narrow.
+        assert!(!ui.shows("›"));
+        let _ = ui.send(Message::Key(Shortcut::SplitTerminal)).await;
+        assert_eq!(names(&ui), 2, "a line per shell, by name");
+
+        let _ = ui.click("›").await;
+        assert!(ui.app.settings.appearance.terminal_list_narrow);
+        assert_eq!(names(&ui), 0, "the names go");
+        assert!(ui.shows("┌"), "the tree and the marks stay");
+        assert!(ui.app.terminal_has_focus(), "the shell keeps the keys");
+        let saved = gf_config::Settings::load(&ui.app.paths.settings_file()).expect("saved");
+        assert!(saved.appearance.terminal_list_narrow, "kept for next time");
+
+        let _ = ui.click("‹").await;
+        assert!(!ui.app.settings.appearance.terminal_list_narrow);
+        assert_eq!(names(&ui), 2);
+    });
+}
+
 /// Types `sleep 30` into the shell `id` and waits until it holds the
 /// terminal.
 #[cfg(unix)]
@@ -9217,10 +9427,12 @@ fn shell_keys_paste_and_the_right_click_menu() {
         ))]);
         let menu: Vec<_> = sim
             .into_messages()
-            .filter(|m| matches!(m, Message::Terminals(terminal::Message::Menu)))
+            .filter(|m| matches!(m, Message::Terminals(terminal::Message::Menu(_))))
             .collect();
         assert_eq!(menu.len(), 1);
-        let _ = ui.send(Message::Terminals(terminal::Message::Menu)).await;
+        let _ = ui
+            .send(Message::Terminals(terminal::Message::Menu(id)))
+            .await;
         assert!(ui.shows("Paste"));
         assert!(ui.shows("Clear"));
         assert!(!ui.shows("Copy"));
@@ -9545,6 +9757,40 @@ async fn shots_of_each_look() {
             ui.shoot(&dir, &format!("{theme}-busy-tall"));
         }
     }
+}
+
+/// Draws a terminal split three ways, with the list's tree, wide and
+/// narrowed, in each look.
+/// `GF_SHOT_DIR=<dir> cargo test -p gf-app -- --ignored shots_of_split_terminal`.
+#[cfg(unix)]
+#[test]
+#[ignore = "writes screenshots; run by hand"]
+fn shots_of_split_terminal() {
+    let Some(dir) = std::env::var_os("GF_SHOT_DIR") else {
+        return;
+    };
+    let dir = std::path::PathBuf::from(dir);
+    std::fs::create_dir_all(&dir).expect("shot dir");
+    let runtime = tokio::runtime::Runtime::new().expect("runtime");
+    let _entered = runtime.enter();
+    pollster::block_on(async {
+        for theme in ["dark", "modern-dark", "modern-light"] {
+            let mut ui = Ui::open().await;
+            ui.app.set_theme(theme);
+            let _ = ui.click("▣ terminal").await;
+            let _ = ui.send(Message::Key(Shortcut::SplitTerminal)).await;
+            let _ = ui.send(Message::Key(Shortcut::SplitTerminal)).await;
+            let _ = ui.send(Message::Key(Shortcut::NewTerminal)).await;
+            let _ = ui
+                .send(Message::Key(Shortcut::CycleTerminal { back: true }))
+                .await;
+            ui.settle();
+            ui.shoot(&dir, &format!("{theme}-split-terminal"));
+            let _ = ui.click("›").await;
+            ui.settle();
+            ui.shoot(&dir, &format!("{theme}-split-terminal-narrow"));
+        }
+    });
 }
 
 /// Draws the worktrees panel in each look, case by case: only the main
@@ -9940,7 +10186,7 @@ async fn settings_connect_an_agent_and_disconnect_it() {
         .await;
     assert_eq!(
         ui.app.dialog.as_ref().map(|d| d.title.as_str()),
-        Some("Connect Claude Code")
+        Some("Enable Claude Code")
     );
     assert!(
         !std::fs::read_to_string(&file)
@@ -10026,7 +10272,7 @@ async fn settings_connect_copilot_with_a_hook_file_of_gfs_own() {
         .await;
     assert_eq!(
         ui.app.dialog.as_ref().map(|d| d.title.as_str()),
-        Some("Connect GitHub Copilot CLI")
+        Some("Enable GitHub Copilot CLI")
     );
     assert!(ui.shows("Your own settings are not touched"));
     let _ = ui.send(Message::Dialog(dialog::Message::Submit)).await;
