@@ -1049,8 +1049,8 @@ fn tools<'a>(t: &'a Tokens, p: &Props<'a>) -> Element<'a, Message> {
     .into()
 }
 
-/// AGENTS: per agent CLI, whether its hook reports to gf, and the
-/// button that puts it in or takes it out.
+/// AGENTS: per agent CLI, whether its hook reports to gf (on/off), and
+/// the button that enables or disables it.
 fn agents<'a>(t: &'a Tokens, rows: &'a [AgentRow]) -> Element<'a, Message> {
     use gf_agent::install::HookState;
     let mut col = Column::new().spacing(10).push(heading(
@@ -1071,17 +1071,17 @@ fn agents<'a>(t: &'a Tokens, rows: &'a [AgentRow]) -> Element<'a, Message> {
             ),
             Probe::Checking => (dim(t, "checking…").into(), None),
             Probe::Known(HookState::Installed(_)) => (
-                colored(t, "● reports to gf", t.success()).into(),
-                Some(("Remove", false)),
+                colored(t, "● on · reports to gf", t.success()).into(),
+                Some(("Disable", false)),
             ),
             Probe::Known(_) if !row.found => (
-                dim(t, format!("{} not found", row.provider.name)).into(),
-                Some(("Install", true)),
+                dim(t, format!("off · {} not found", row.provider.name)).into(),
+                Some(("Enable", true)),
             ),
-            Probe::Known(_) => (dim(t, "hook not installed").into(), Some(("Install", true))),
+            Probe::Known(_) => (dim(t, "○ off").into(), Some(("Enable", true))),
             Probe::Failed(error) => (
                 colored(t, format!("✗ {error}"), t.error()).into(),
-                Some(("Install", true)),
+                Some(("Enable", true)),
             ),
         };
         let button = button.map(|(label, install)| {
