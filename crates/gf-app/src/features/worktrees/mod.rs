@@ -904,7 +904,7 @@ impl State {
             Action::SetBase,
         );
         add(
-            'e',
+            'x',
             context_menu::OPEN_IN_EDITOR,
             "the folder in your external editor",
             Action::Editor,
@@ -922,7 +922,7 @@ impl State {
             Action::Agent,
         );
         let reveal = format!("reveal in {}", crate::platform::FILE_MANAGER);
-        add('r', &reveal, "show the folder", Action::Reveal);
+        add('f', &reveal, "show the folder", Action::Reveal);
         add('y', "copy path", "the folder's full path", Action::CopyPath);
         add(
             'l',
@@ -970,10 +970,10 @@ impl State {
             Key::Enter | Key::Space => return act(Action::Open),
             Key::Char('c') => return act(Action::Compare),
             Key::Char('h') => return act(Action::WorkHistory),
-            Key::Char('e') => return act(Action::Editor),
+            Key::Char('x') => return act(Action::Editor),
             Key::Char('t') => return act(Action::Terminal),
             Key::Char('a') => return act(Action::Agent),
-            Key::Char('r') => return act(Action::Reveal),
+            Key::Char('f') => return act(Action::Reveal),
             Key::Char('d') => return act(Action::Remove),
             Key::Char('y') => return act(Action::CopyPath),
             Key::Char('m') => return act(Action::Merge),
@@ -2491,6 +2491,33 @@ mod tests {
             }],
         })));
         assert!(s.cards().iter().any(|c| c.in_tab && c.name() == "a"));
+    }
+
+    #[test]
+    fn every_menu_letter_is_also_the_panels_key() {
+        let t = crate::theme::preset("dark");
+        let mut s = state();
+        let _ = s.update(Message::Select("/a".into()));
+        let menu = s.menu().expect("menu");
+        let mut checked = 0;
+        for entry in &menu.entries {
+            let Entry::Item { key, on, .. } = entry else {
+                continue;
+            };
+            // Open is Enter in the panel; `o` is only the menu's.
+            if matches!(on, Message::Act(Action::Open)) {
+                continue;
+            }
+            let pressed = s
+                .nav(Nav::plain(Key::Char(*key)), &t)
+                .and_then(|m| m.message);
+            let (Some(Message::Act(pressed)), Message::Act(listed)) = (pressed, on) else {
+                panic!("{key}: no action");
+            };
+            assert_eq!(pressed, *listed, "{key}");
+            checked += 1;
+        }
+        assert!(checked > 5, "only {checked} entries checked");
     }
 
     #[test]

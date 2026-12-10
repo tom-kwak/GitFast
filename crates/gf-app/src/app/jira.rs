@@ -152,7 +152,7 @@ fn issue_entries(repo: RepoId, mut keys: Vec<String>, limit: usize) -> Vec<Entry
         .map(|(i, key)| {
             Entry::item(
                 if i == 0 { 'j' } else { ' ' },
-                format!("Open {key} in Jira"),
+                format!("open {key} in Jira"),
                 "open the issue in the browser",
                 Message::OpenJiraIssue(repo, key),
             )
@@ -161,7 +161,7 @@ fn issue_entries(repo: RepoId, mut keys: Vec<String>, limit: usize) -> Vec<Entry
     if !rest.is_empty() {
         entries.push(Entry::item(
             'n',
-            format!("More Jira issues ({})…", rest.len()),
+            format!("more Jira issues ({})…", rest.len()),
             "list the other issues",
             Message::MoreJiraIssues(repo, rest),
         ));

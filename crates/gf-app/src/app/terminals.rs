@@ -191,27 +191,27 @@ fn terminal_menu(id: u64, copy: bool) -> Menu<Message> {
     if copy {
         entries.push(Entry::item(
             'c',
-            "Copy",
+            "copy",
             format!("{} · the selected text", keys::TERMINAL_COPY),
             m(terminal::Message::Copy(id)),
         ));
     }
     entries.push(Entry::item(
         'p',
-        "Paste",
+        "paste",
         format!("{} · the clipboard into the shell", keys::TERMINAL_PASTE),
         m(terminal::Message::Paste(id)),
     ));
     entries.push(Entry::Separator);
     entries.push(Entry::item(
         'k',
-        "Clear",
+        "clear",
         format!("{} · the scrollback and the screen", keys::TERMINAL_CLEAR),
         m(terminal::Message::Clear(id)),
     ));
     entries.push(Entry::item(
         'r',
-        "Redraw",
+        "redraw",
         "the program repaints its screen at this size",
         m(terminal::Message::Redraw(id)),
     ));
@@ -240,11 +240,11 @@ mod tests {
     fn the_shell_menu_offers_copy_only_with_a_selection() {
         assert_eq!(
             labels(&terminal_menu(1, true)),
-            ["Copy", "Paste", "Clear", "Redraw"]
+            ["copy", "paste", "clear", "redraw"]
         );
         assert_eq!(
             labels(&terminal_menu(1, false)),
-            ["Paste", "Clear", "Redraw"]
+            ["paste", "clear", "redraw"]
         );
     }
 }

@@ -1054,7 +1054,7 @@ fn batch_menu(commits: &[Commit]) -> Menu<Message> {
             ),
             Entry::Separator,
             Entry::item(
-                'x',
+                'c',
                 "clear selection",
                 "back to a single commit",
                 b(BatchAction::Clear),

@@ -5348,11 +5348,11 @@ async fn jira_links_are_opt_in_and_shared_by_worktrees() {
 
     let _ = ui.right_click("PROJ-17-login").await;
     assert!(ui.app.menu.is_some());
-    assert!(!ui.shows("Open PROJ-17 in Jira"));
+    assert!(!ui.shows("open PROJ-17 in Jira"));
     let _ = ui.send(Message::Menu(context_menu::Message::Close)).await;
     let _ = ui.right_click("PROJ-17 fix login").await;
     assert!(ui.app.menu.is_some());
-    assert!(!ui.shows("Open PROJ-17 in Jira"));
+    assert!(!ui.shows("open PROJ-17 in Jira"));
     let _ = ui.send(Message::Menu(context_menu::Message::Close)).await;
 
     let _ = ui.send(Message::Key(Shortcut::Settings)).await;
@@ -5379,21 +5379,21 @@ async fn jira_links_are_opt_in_and_shared_by_worktrees() {
 
     let click = ui.right_click("PROJ-17-login").await;
     assert!(
-        ui.shows("Open PROJ-17 in Jira"),
+        ui.shows("open PROJ-17 in Jira"),
         "click: {:?}, menu: {:?}",
         click.messages,
         ui.app.menu
     );
     let _ = ui.send(Message::Menu(context_menu::Message::Close)).await;
     let _ = ui.right_click("PROJ-17 fix login").await;
-    assert!(ui.shows("Open PROJ-17 in Jira"));
-    assert!(ui.shows("Open OPS-9 in Jira"));
+    assert!(ui.shows("open PROJ-17 in Jira"));
+    assert!(ui.shows("open OPS-9 in Jira"));
     let mut menu = ui.app.menu.clone().expect("commit menu");
     assert!(matches!(
         menu.key(context_menu::Key::Char('j')),
         context_menu::Outcome::Run(Message::OpenJiraIssue(_, key)) if key == "PROJ-17"
     ));
-    let _ = ui.click("Open OPS-9 in Jira").await;
+    let _ = ui.click("open OPS-9 in Jira").await;
     assert!(ui.app.menu.is_none());
 
     let _ = ui.send(Message::Open(linked)).await;
@@ -5432,17 +5432,17 @@ async fn jira_menus_page_through_many_issues_and_explain_a_bad_site() {
     ui.app.settings.jira = Settings::load(&file).expect("hand-written settings").jira;
 
     let _ = ui.right_click("squash the release").await;
-    assert!(ui.shows("Open PROJ-5 in Jira"));
-    assert!(!ui.shows("Open PROJ-6 in Jira"));
-    let _ = ui.click("More Jira issues (15)…").await;
-    assert!(ui.shows("Open PROJ-6 in Jira"));
-    assert!(ui.shows("Open PROJ-15 in Jira"));
-    assert!(!ui.shows("Open PROJ-16 in Jira"));
-    let _ = ui.click("More Jira issues (5)…").await;
-    assert!(ui.shows("Open PROJ-20 in Jira"));
-    assert!(!ui.shows("More Jira issues"));
+    assert!(ui.shows("open PROJ-5 in Jira"));
+    assert!(!ui.shows("open PROJ-6 in Jira"));
+    let _ = ui.click("more Jira issues (15)…").await;
+    assert!(ui.shows("open PROJ-6 in Jira"));
+    assert!(ui.shows("open PROJ-15 in Jira"));
+    assert!(!ui.shows("open PROJ-16 in Jira"));
+    let _ = ui.click("more Jira issues (5)…").await;
+    assert!(ui.shows("open PROJ-20 in Jira"));
+    assert!(!ui.shows("more Jira issues"));
 
-    let _ = ui.click("Open PROJ-20 in Jira").await;
+    let _ = ui.click("open PROJ-20 in Jira").await;
     assert!(ui.app.menu.is_none());
     assert!(
         ui.flash()
@@ -9235,7 +9235,7 @@ fn shell_keys_paste_and_the_right_click_menu() {
             vec!["\x1bb"]
         );
 
-        // Right-click: the shell's menu (no selection, so no Copy).
+        // Right-click: the shell's menu (no selection, so no copy).
         let mut sim = ui.simulator();
         sim.point_at(inside);
         sim.simulate([iced::Event::Mouse(mouse::Event::ButtonPressed(
@@ -9247,9 +9247,11 @@ fn shell_keys_paste_and_the_right_click_menu() {
             .collect();
         assert_eq!(menu.len(), 1);
         let _ = ui.send(Message::Terminals(terminal::Message::Menu)).await;
-        assert!(ui.shows("Paste"));
-        assert!(ui.shows("Clear"));
-        assert!(!ui.shows("Copy"));
+        // Whole labels: lower case, they are also parts of other words.
+        let item = |ui: &Ui, label: &str| ui.targets().iter().any(|t| t.label == label);
+        assert!(item(&ui, "paste"));
+        assert!(item(&ui, "clear"));
+        assert!(!item(&ui, "copy"));
 
         // Clear drops the scrollback.
         let _ = ui
@@ -9283,7 +9285,7 @@ fn shell_keys_paste_and_the_right_click_menu() {
         })
         .await
         .expect("output past the screen");
-        let _ = ui.click("Clear").await;
+        let _ = ui.click("clear").await;
         assert!(ui.app.menu.is_none());
         assert_eq!(ui.app.tabs[0].terminal.history_lines(id), 0);
     });
