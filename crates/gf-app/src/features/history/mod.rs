@@ -948,74 +948,76 @@ fn actions_button(t: &Tokens) -> Element<'_, Message> {
 /// Actions for one commit; `is_head`: it is the commit checked out.
 fn commit_menu(c: &Commit, is_head: bool) -> Menu<Message> {
     let act = |a| Message::Act(a);
-    let mut menu = Menu {
-        title: format!("{} {}", c.id.short(), format::truncate(&c.summary, 40)),
-        entries: vec![
-            Entry::item(
-                'b',
-                "branch here…",
-                "create a branch at this commit",
-                Message::BranchHere,
-            ),
-            Entry::item(
-                't',
-                "tag here…",
-                "create a tag at this commit",
-                Message::TagHere,
-            ),
-            Entry::item(
-                'o',
-                "checkout (detached)",
-                "switch your files to this commit without a branch",
-                Message::Checkout,
-            ),
-            Entry::Separator,
-            Entry::item(
-                'p',
-                "cherry-pick",
-                "apply this commit on top of your branch",
-                act(CommitAction::CherryPick),
-            ),
-            Entry::item(
-                'r',
-                "revert",
-                "add a new commit that undoes this one",
-                act(CommitAction::Revert),
-            ),
-            Entry::caution(
-                'q',
-                "squash into previous…",
-                "meld this commit into the one before it",
-                act(CommitAction::SquashIntoPrevious),
-            ),
-            Entry::caution(
-                'i',
-                "rebase -i from here…",
-                "reorder / squash / reword / drop the commits after this one",
-                act(CommitAction::RebaseFrom),
-            ),
-            Entry::item(
-                's',
-                "bisect from here",
-                "find the commit that broke something: HEAD is bad, this one is good",
-                act(CommitAction::BisectFrom),
-            ),
-            Entry::caution(
-                'e',
-                "reset branch here…",
-                "move the current branch to this commit (soft, mixed or hard)",
-                act(CommitAction::Reset),
-            ),
-            Entry::Separator,
-            Entry::item('y', "copy id", "copy the full commit id", Message::CopyId),
-        ],
-    };
+    let mut entries = vec![
+        Entry::item(
+            'b',
+            "branch here…",
+            "create a branch at this commit",
+            Message::BranchHere,
+        ),
+        Entry::item(
+            't',
+            "tag here…",
+            "create a tag at this commit",
+            Message::TagHere,
+        ),
+        Entry::item(
+            'o',
+            "checkout (detached)",
+            "switch your files to this commit without a branch",
+            Message::Checkout,
+        ),
+    ];
     // Bisecting needs a good commit before HEAD (the bad one).
-    if is_head {
-        menu.entries
-            .retain(|e| !matches!(e, Entry::Item { key: 's', .. }));
+    if !is_head {
+        entries.push(Entry::item(
+            's',
+            "bisect from here",
+            "find the commit that broke something: HEAD is bad, this one is good",
+            act(CommitAction::BisectFrom),
+        ));
     }
-    menu
+    entries.extend([
+        Entry::Separator,
+        Entry::item(
+            'p',
+            "cherry-pick",
+            "apply this commit on top of your branch",
+            act(CommitAction::CherryPick),
+        ),
+        Entry::item(
+            'r',
+            "revert",
+            "add a new commit that undoes this one",
+            act(CommitAction::Revert),
+        ),
+        Entry::Separator,
+        Entry::item('y', "copy id", "copy the full commit id", Message::CopyId),
+        // History rewrites go last, on their own.
+        Entry::Separator,
+        Entry::caution(
+            'q',
+            "squash into previous…",
+            "meld this commit into the one before it",
+            act(CommitAction::SquashIntoPrevious),
+        ),
+        Entry::caution(
+            'i',
+            "rebase -i from here…",
+            "reorder / squash / reword / drop the commits after this one",
+            act(CommitAction::RebaseFrom),
+        ),
+        Entry::caution(
+            'e',
+            "reset branch here…",
+            "move the current branch to this commit (soft, mixed or hard)",
+            act(CommitAction::Reset),
+        ),
+    ]);
+    Menu {
+        title: format!("{} {}", c.id.short(), format::truncate(&c.summary, 40)),
+        entries,
+    }
 }
 
 /// Actions for several commits (newest first).
@@ -1037,18 +1039,6 @@ fn batch_menu(commits: &[Commit]) -> Menu<Message> {
                 "add commits that undo them, newest first",
                 b(BatchAction::Revert),
             ),
-            Entry::caution(
-                'q',
-                format!("squash {n} into one…"),
-                "meld them into a single commit with a new message",
-                b(BatchAction::Squash),
-            ),
-            Entry::caution(
-                'i',
-                "squash in rebase editor…",
-                "the full plan: reorder, reword or drop the others too",
-                b(BatchAction::SquashInEditor),
-            ),
             Entry::Separator,
             Entry::item(
                 'b',
@@ -1068,6 +1058,20 @@ fn batch_menu(commits: &[Commit]) -> Menu<Message> {
                 "clear selection",
                 "back to a single commit",
                 b(BatchAction::Clear),
+            ),
+            // History rewrites go last, on their own.
+            Entry::Separator,
+            Entry::caution(
+                'q',
+                format!("squash {n} into one…"),
+                "meld them into a single commit with a new message",
+                b(BatchAction::Squash),
+            ),
+            Entry::caution(
+                'i',
+                "squash in rebase editor…",
+                "the full plan: reorder, reword or drop the others too",
+                b(BatchAction::SquashInEditor),
             ),
         ],
     }
@@ -1651,6 +1655,14 @@ mod tests {
         assert!(keys(commit_menu(c, false)).contains('s'));
         // HEAD would be both the bad and the good commit: git refuses.
         assert!(!keys(commit_menu(c, true)).contains('s'));
+    }
+
+    #[test]
+    fn history_rewrites_come_last() {
+        let list = commits(3);
+        assert!(commit_menu(&list[0], false).caution_last());
+        assert!(commit_menu(&list[0], true).caution_last());
+        assert!(batch_menu(&list).caution_last());
     }
 
     fn commits(n: u8) -> Vec<Commit> {

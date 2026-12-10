@@ -108,10 +108,9 @@ impl App {
         if keys.is_empty() {
             return;
         }
-        menu.entries.push(Entry::Separator);
         let keys = keys.into_iter().map(str::to_owned).collect();
-        menu.entries
-            .extend(issue_entries(tab.repo.id(), keys, INLINE_ISSUES));
+        // Above delete…: destructive actions stay last.
+        menu.add_group(issue_entries(tab.repo.id(), keys, INLINE_ISSUES));
     }
 
     /// The next page of issues that did not fit in the menu before.

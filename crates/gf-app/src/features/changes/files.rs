@@ -365,8 +365,19 @@ impl State {
                 act(Output::StashFiles(marked.stash.clone())),
             ));
         }
+        if !entries.is_empty() {
+            entries.push(Entry::Separator);
+        }
+        entries.push(Entry::item(
+            'c',
+            "clear selection",
+            "unmark the selected files (Esc)",
+            Message::ClearMarks,
+        ));
+        // Destructive actions go last, on their own.
         if marked.can_discard() {
             let n = marked.tracked.len() + marked.untracked.len();
+            entries.push(Entry::Separator);
             entries.push(Entry::caution(
                 'd',
                 format!("discard changes… ({n})"),
@@ -377,15 +388,6 @@ impl State {
                 }),
             ));
         }
-        if !entries.is_empty() {
-            entries.push(Entry::Separator);
-        }
-        entries.push(Entry::item(
-            'c',
-            "clear selection",
-            "unmark the selected files (Esc)",
-            Message::ClearMarks,
-        ));
         Menu {
             title: format!("{} files selected", self.marks.len()),
             entries,

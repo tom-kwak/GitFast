@@ -75,7 +75,54 @@ pub struct Menu<M> {
     pub entries: Vec<Entry<M>>,
 }
 
+impl<M> Entry<M> {
+    fn is_caution(&self) -> bool {
+        matches!(
+            self,
+            Self::Item {
+                tone: Tone::Caution,
+                ..
+            }
+        )
+    }
+}
+
 impl<M> Menu<M> {
+    /// Adds `group` behind a separator, but above the trailing caution
+    /// group (delete, discard, reset …): destructive actions stay last.
+    pub fn add_group(&mut self, group: impl IntoIterator<Item = Entry<M>>) {
+        let mut added: Vec<Entry<M>> = group.into_iter().collect();
+        if added.is_empty() {
+            return;
+        }
+        let entries = &mut self.entries;
+        // Right after the last item that is not a caution one.
+        let at = entries
+            .iter()
+            .rposition(|e| !e.is_caution() && !matches!(e, Entry::Separator))
+            .map_or(0, |i| i + 1);
+        if at > 0 {
+            added.insert(0, Entry::Separator);
+        }
+        if entries
+            .get(at)
+            .is_some_and(|e| !matches!(e, Entry::Separator))
+        {
+            added.push(Entry::Separator);
+        }
+        entries.splice(at..at, added);
+    }
+
+    /// Whether every caution item comes after all the others.
+    #[cfg(test)]
+    pub fn caution_last(&self) -> bool {
+        let items = self
+            .entries
+            .iter()
+            .filter(|e| !matches!(e, Entry::Separator));
+        items.skip_while(|e| !e.is_caution()).all(Entry::is_caution)
+    }
+
     pub fn map<N>(self, f: impl Fn(M) -> N) -> Menu<N> {
         Menu {
             title: self.title,
@@ -398,5 +445,53 @@ mod tests {
                 ..
             }
         ));
+    }
+
+    fn keys(m: &Menu<u8>) -> String {
+        m.entries
+            .iter()
+            .map(|e| match e {
+                Entry::Item { key, .. } => *key,
+                Entry::Separator => '-',
+            })
+            .collect()
+    }
+
+    #[test]
+    fn an_added_group_goes_above_the_caution_group() {
+        let mut m = Menu {
+            title: "t".into(),
+            entries: vec![
+                Entry::item('b', "branch", "", 1),
+                Entry::Separator,
+                Entry::item('y', "copy", "", 3),
+                Entry::Separator,
+                Entry::caution('d', "delete", "", 4),
+            ],
+        };
+        m.add_group([Entry::item('j', "jira", "", 5)]);
+        assert_eq!(keys(&m), "b-y-j-d");
+        assert!(m.caution_last());
+    }
+
+    #[test]
+    fn an_added_group_goes_last_without_a_caution_group() {
+        let mut m = Menu {
+            title: "t".into(),
+            entries: vec![Entry::item('b', "branch", "", 1)],
+        };
+        m.add_group([Entry::item('j', "jira", "", 5)]);
+        assert_eq!(keys(&m), "b-j");
+        let mut only_danger = Menu {
+            title: "t".into(),
+            entries: vec![Entry::caution('d', "delete", "", 4)],
+        };
+        only_danger.add_group([Entry::item('j', "jira", "", 5)]);
+        assert_eq!(keys(&only_danger), "j-d");
+    }
+
+    #[test]
+    fn caution_last_spots_a_caution_item_in_the_middle() {
+        assert!(!menu().menu.caution_last(), "revert sits above copy");
     }
 }

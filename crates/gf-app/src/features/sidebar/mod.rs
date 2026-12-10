@@ -1126,17 +1126,18 @@ impl State {
             return Some(Menu {
                 title: format!("{n} branches selected"),
                 entries: vec![
-                    Entry::caution(
-                        'd',
-                        "delete selected branches…",
-                        "review the branches before deleting",
-                        Message::Act(Action::Delete),
-                    ),
                     Entry::item(
                         'c',
                         "clear selection",
                         "unmark the selected branches",
                         Message::ClearBranchMarks,
+                    ),
+                    Entry::Separator,
+                    Entry::caution(
+                        'd',
+                        "delete selected branches…",
+                        "review the branches before deleting",
+                        Message::Act(Action::Delete),
                     ),
                 ],
             });
@@ -1854,6 +1855,7 @@ mod tests {
             })
             .collect();
         assert_eq!(keys, vec!['o', 'w', 'm', 'e', 'c', 'h', 'r', 'p', 'y', 'd']);
+        assert!(menu.caution_last());
         // Its work history names the branch.
         assert!(matches!(
             s.update_with(Message::Act(Action::WorkHistory), Some(&snap)).output,
@@ -1948,6 +1950,20 @@ mod tests {
         let _ = s.update_with(Message::Toggle(Section::Branches), Some(&snap));
         let _ = s.update_with(Message::Act(Action::NewBranch), Some(&snap));
         assert!(!s.collapsed.contains(&Section::Branches));
+    }
+
+    #[test]
+    fn deleting_several_branches_comes_last() {
+        let snap = Snapshot {
+            branches: [branch("main", true), branch("dev", false)].into(),
+            ..Snapshot::default()
+        };
+        let s = State {
+            marked_branches: ["refs/heads/dev".to_owned()].into(),
+            ..State::default()
+        };
+        let menu = s.menu(&snap).expect("menu");
+        assert!(menu.caution_last());
     }
 
     #[test]
