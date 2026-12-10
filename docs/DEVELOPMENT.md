@@ -246,6 +246,7 @@ mod tests { /* update/nav 단위 테스트 */ }
    - `Menu { title, entries: vec![Entry::item(key, label, hint, msg), Entry::Separator, Entry::caution(..)] }`를 `Output`으로 넘깁니다.
    - App은 `open_menu(menu.map(Message::X))`로 엽니다.
    - 위험한 작업(`Entry::caution`: delete, discard, reset, squash 등)은 구분선 아래 **맨 마지막 그룹**에만 둡니다. 나중에 항목을 덧붙일 때(Jira 등)는 `Menu::add_group`을 써서 이 그룹 위에 넣습니다. 메뉴 테스트에서 `menu.caution_last()`로 확인합니다.
+   - 열린 메뉴는 `opaque` 대신 자기 레이어(`context_menu/layer.rs`)에 그립니다. 메뉴 밖을 왼쪽 클릭하면 닫기만 합니다. 메뉴 밖을 오른쪽 클릭하면 메뉴를 닫고 그 클릭을 아래 행에 넘겨서, 그 행의 메뉴가 바로 열립니다(macOS·Windows 기본 메뉴와 같음). 항목에서 마우스가 나가면 강조를 지웁니다.
 9. **긴 작업은 비동기**로 처리합니다. 진행 표시는 스피너와 상태줄, 결과는 명령 로그와 flash에 남깁니다.
 10. **안내 문구**(다이얼로그·툴팁·메뉴 힌트·빈 상태)는 처음 보는 사람이 한 번에 이해하게 씁니다.
     - **화면에 보이는 이름만** 씁니다: 브랜치 이름, 폴더 경로(`widgets::format::tilde`). "main tree", "linked" 같은 내부 용어는 쓰지 않습니다. `main` 브랜치와 헷갈리는 말도 피합니다.

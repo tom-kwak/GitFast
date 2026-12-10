@@ -501,7 +501,9 @@ impl App {
             .as_ref()
             .zip(self.active_tab().map(|t| &t.undo));
         let menu_layer: Element<'_, Message> = match (&self.menu, &self.tab_list, undo_list) {
-            (Some(menu), _, _) => opaque(menu.view(t).map(Message::Menu)),
+            // Its own layer takes presses like `opaque`, but lets a right-click
+            // outside the menu through to the row it lands on.
+            (Some(menu), _, _) => menu.view(t).map(Message::Menu),
             (None, Some(list), _) => {
                 opaque(list.view(t, &self.tabs, self.active).map(Message::TabList))
             }

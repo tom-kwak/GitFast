@@ -1545,6 +1545,32 @@ async fn squash_into_previous_explains_why_the_root_commit_cannot_be_used() {
 }
 
 #[tokio::test]
+async fn right_clicking_another_row_while_a_menu_is_open_opens_its_menu() {
+    let mut ui = Ui::open().await;
+    ui.watch_repo();
+    let title = |ui: &Ui| ui.app.menu.as_ref().map(|m| m.title().to_owned());
+    let _ = ui.right_click("first").await;
+    assert!(title(&ui).is_some_and(|t| t.ends_with("first")));
+    // At once, without a click to close the first menu.
+    let _ = ui.right_click("second").await;
+    assert!(title(&ui).is_some_and(|t| t.ends_with("second")));
+    // A right-click on the menu itself keeps it.
+    let _ = ui.right_click("revert").await;
+    assert!(title(&ui).is_some_and(|t| t.ends_with("second")));
+    // A left click outside only closes it: "third" is not selected.
+    let second = ui.fixture.repo.git(&["rev-parse", "HEAD~1"]);
+    let fx = ui.click("third").await;
+    assert!(ui.app.menu.is_none());
+    assert!(!fx.repo_changed());
+    let selected = ui
+        .app
+        .active_tab()
+        .and_then(|tab| tab.history.selected())
+        .map(ToString::to_string);
+    assert_eq!(selected.as_deref(), Some(second.trim()));
+}
+
+#[tokio::test]
 async fn squash_on_another_branch_explains_which_branch_to_use() {
     let mut ui = Ui::open_with(|repo| {
         repo.git(&["reset", "--hard"]);

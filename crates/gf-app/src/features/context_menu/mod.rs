@@ -3,13 +3,16 @@
 //! app maps them and shows the menu where the mouse was pressed.
 //!
 //! Keyboard: the letter shown before an entry runs it, ↑/↓ + Enter choose,
-//! Esc or a click outside closes.
+//! Esc or a click outside closes. A right-click outside closes it and
+//! goes on to what is under it, which may open that row's menu.
 
 use iced::widget::text::Wrapping;
 use iced::widget::{Column, Space, button, container, mouse_area, responsive, row, stack};
-use iced::{Color, Element, Length, Padding, Point};
+use iced::{Color, Element, Length, Padding, Point, Rectangle, Size};
 
 use crate::theme::{Tokens, style};
+
+mod layer;
 use crate::widgets::virtual_list::columns;
 use crate::widgets::{colored, dim};
 
@@ -164,6 +167,8 @@ pub enum Key {
 pub enum Message {
     Pick(usize),
     Hover(usize),
+    /// The mouse left the entry.
+    Unhover(usize),
     Close,
 }
 
@@ -193,6 +198,11 @@ impl<M: Clone> State<M> {
             menu,
             active: None,
         }
+    }
+
+    #[cfg(test)]
+    pub fn title(&self) -> &str {
+        &self.menu.title
     }
 
     /// Opened from the keyboard: centered, first item highlighted.
@@ -228,6 +238,12 @@ impl<M: Clone> State<M> {
             Message::Pick(i) => self.run(i),
             Message::Hover(i) => {
                 self.active = Some(i);
+                Outcome::None
+            }
+            Message::Unhover(i) => {
+                if self.active == Some(i) {
+                    self.active = None;
+                }
                 Outcome::None
             }
             Message::Close => Outcome::Close,
@@ -336,7 +352,8 @@ impl<M: Clone> State<M> {
                             .style(style::row_button(t, self.active == Some(i)))
                             .on_press(Message::Pick(i)),
                     )
-                    .on_enter(Message::Hover(i));
+                    .on_enter(Message::Hover(i))
+                    .on_exit(Message::Unhover(i));
                     crate::widgets::tip_right(t, item, hint.clone())
                 }
             });
@@ -353,21 +370,7 @@ impl<M: Clone> State<M> {
         let (width, height) = self.extent(t);
         let at = self.at;
         let placed = responsive(move |size| {
-            let (x, y) = match at {
-                // Keep the whole menu on screen: shift left, or open upwards.
-                Some(at) => (
-                    at.x.min(size.width - width - 4.0).max(0.0),
-                    if at.y + height > size.height {
-                        (at.y - height).max(0.0)
-                    } else {
-                        at.y
-                    },
-                ),
-                None => (
-                    ((size.width - width) / 2.0).max(0.0),
-                    ((size.height - height) / 3.0).max(0.0),
-                ),
-            };
+            let Point { x, y } = place(at, width, height, size);
             container(self.menu_box(t, width))
                 .padding(Padding {
                     top: y,
@@ -386,9 +389,32 @@ impl<M: Clone> State<M> {
                     ..container::Style::default()
                 }),
         )
-        .on_press(Message::Close)
-        .on_right_press(Message::Close);
-        stack![backdrop, placed].into()
+        .on_press(Message::Close);
+        layer::layer(
+            stack![backdrop, placed],
+            move |size| Rectangle::new(place(at, width, height, size), Size::new(width, height)),
+            Message::Close,
+        )
+    }
+}
+
+/// Where a `width` × `height` menu goes in a window of `size`: at the
+/// press, shifted left or opened upwards to stay on screen; centered
+/// (a third down) when opened from the keyboard.
+fn place(at: Option<Point>, width: f32, height: f32, size: Size) -> Point {
+    match at {
+        Some(at) => Point::new(
+            at.x.min(size.width - width - 4.0).max(0.0),
+            if at.y + height > size.height {
+                (at.y - height).max(0.0)
+            } else {
+                at.y
+            },
+        ),
+        None => Point::new(
+            ((size.width - width) / 2.0).max(0.0),
+            ((size.height - height) / 3.0).max(0.0),
+        ),
     }
 }
 
@@ -493,5 +519,32 @@ mod tests {
     #[test]
     fn caution_last_spots_a_caution_item_in_the_middle() {
         assert!(!menu().menu.caution_last(), "revert sits above copy");
+    }
+
+    #[test]
+    fn leaving_an_entry_clears_its_highlight_only() {
+        let mut m = menu();
+        let _ = m.update(Message::Hover(0));
+        let _ = m.update(Message::Hover(2));
+        let _ = m.update(Message::Unhover(0));
+        assert_eq!(m.active, Some(2), "a late exit from the last entry");
+        let _ = m.update(Message::Unhover(2));
+        assert_eq!(m.active, None);
+        assert_eq!(m.key(Key::Enter), Outcome::None);
+    }
+
+    #[test]
+    fn the_menu_stays_inside_the_window() {
+        let size = Size::new(800.0, 600.0);
+        let at = |x, y| place(Some(Point::new(x, y)), 200.0, 300.0, size);
+        assert_eq!(at(10.0, 20.0), Point::new(10.0, 20.0));
+        assert_eq!(at(700.0, 20.0), Point::new(596.0, 20.0), "shifted left");
+        assert_eq!(at(10.0, 500.0), Point::new(10.0, 200.0), "opens upwards");
+        assert_eq!(at(10.0, 200.0), Point::new(10.0, 200.0), "fits exactly");
+        assert_eq!(
+            place(None, 200.0, 300.0, size),
+            Point::new(300.0, 100.0),
+            "centered from the keyboard"
+        );
     }
 }
