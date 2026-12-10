@@ -9,11 +9,18 @@
 //!   scrolls sideways when content is wider — nothing wraps or gets cut.
 
 use std::ops::Range;
+use std::rc::Rc;
 
 use iced::advanced::widget::{Operation, Tree, tree};
 use iced::advanced::{Clipboard, Layout, Shell, Widget, layout, mouse, overlay, renderer};
 use iced::widget::{Column, container, responsive, scrollable, space};
 use iced::{Element, Event, Length, Rectangle, Renderer, Size, Theme, Vector};
+
+use super::reorder::Reorder;
+
+/// Reports a row dragged from one index to another (see
+/// [`virtual_list_reorder`]).
+type OnReorder<'a, M> = Rc<dyn Fn(usize, usize) -> M + 'a>;
 
 /// Rows built beyond each edge of the viewport, so fast scrolling does not
 /// show blank space for a frame.
@@ -104,9 +111,69 @@ pub fn virtual_list_with_rail<'a, M: 'a>(
     on_scroll: impl Fn(ScrollPos) -> M + Clone + 'a,
     horizontal: scrollable::Scrollbar,
 ) -> Element<'a, M> {
+    list(
+        id,
+        total,
+        row_height,
+        content_width,
+        pos,
+        render,
+        on_scroll,
+        horizontal,
+        None,
+    )
+}
+
+/// A [`virtual_list`] whose rows can be dragged into another order, like
+/// the tabs (see [`Reorder`]): `on_reorder(from, to)` reports a row let go
+/// at another place, by row index. Only the rows built (those on screen)
+/// take part, and the list does not scroll while one is held.
+#[allow(clippy::too_many_arguments)]
+pub fn virtual_list_reorder<'a, M: 'a>(
+    id: &'static str,
+    total: usize,
+    row_height: f32,
+    content_width: f32,
+    pos: ScrollPos,
+    render: impl Fn(usize) -> Element<'a, M> + 'a,
+    on_scroll: impl Fn(ScrollPos) -> M + Clone + 'a,
+    on_reorder: impl Fn(usize, usize) -> M + 'a,
+) -> Element<'a, M> {
+    list(
+        id,
+        total,
+        row_height,
+        content_width,
+        pos,
+        render,
+        on_scroll,
+        scrollable::Scrollbar::new().width(6).scroller_width(6),
+        Some(Rc::new(on_reorder)),
+    )
+}
+
+#[allow(clippy::too_many_arguments)]
+fn list<'a, M: 'a>(
+    id: &'static str,
+    total: usize,
+    row_height: f32,
+    content_width: f32,
+    pos: ScrollPos,
+    render: impl Fn(usize) -> Element<'a, M> + 'a,
+    on_scroll: impl Fn(ScrollPos) -> M + Clone + 'a,
+    horizontal: scrollable::Scrollbar,
+    on_reorder: Option<OnReorder<'a, M>>,
+) -> Element<'a, M> {
     responsive(move |size| {
         let width = content_width.max(size.width - SCROLLBAR);
-        let col = virtual_rows(total, row_height, Length::Fixed(width), pos, &render);
+        let col = virtual_rows(
+            total,
+            row_height,
+            Length::Fixed(width),
+            pos,
+            &render,
+            on_reorder.clone(),
+        );
         let on_scroll = on_scroll.clone();
         scrollable(col)
             .id(id)
@@ -139,6 +206,7 @@ pub fn virtual_gutter<'a, M: 'a>(
         Length::Fixed(width),
         pos,
         render,
+        None,
     ))
     .id(id)
     .direction(scrollable::Direction::Vertical(
@@ -163,13 +231,20 @@ pub fn virtual_column<'a, M: 'a>(
     on_scroll: impl Fn(ScrollPos, f32) -> M + 'a,
     vertical: scrollable::Scrollbar,
 ) -> Element<'a, M> {
-    scrollable(virtual_rows(total, row_height, Length::Fill, pos, render))
-        .id(id)
-        .direction(scrollable::Direction::Vertical(vertical))
-        .on_scroll(move |v| on_scroll(ScrollPos::from_viewport(v), v.bounds().width))
-        .width(Length::Fill)
-        .height(Length::Fill)
-        .into()
+    scrollable(virtual_rows(
+        total,
+        row_height,
+        Length::Fill,
+        pos,
+        render,
+        None,
+    ))
+    .id(id)
+    .direction(scrollable::Direction::Vertical(vertical))
+    .on_scroll(move |v| on_scroll(ScrollPos::from_viewport(v), v.bounds().width))
+    .width(Length::Fill)
+    .height(Length::Fill)
+    .into()
 }
 
 fn virtual_rows<'a, M: 'a>(
@@ -178,46 +253,64 @@ fn virtual_rows<'a, M: 'a>(
     width: Length,
     pos: ScrollPos,
     render: impl Fn(usize) -> Element<'a, M>,
+    on_reorder: Option<OnReorder<'a, M>>,
 ) -> Element<'a, M> {
     let range = pos.visible(total, row_height);
     #[allow(clippy::cast_precision_loss)]
     let px = |rows: usize| rows as f32 * row_height;
+    let rows = range.clone().map(|i| {
+        container(render(i))
+            .height(Length::Fixed(row_height))
+            .width(width)
+            .clip(true)
+            .into()
+    });
     let mut children = Vec::with_capacity(range.len() + 2);
     children.push(space().height(Length::Fixed(px(range.start))).into());
-    for i in range.clone() {
+    let reorder = on_reorder.is_some();
+    if let Some(on_reorder) = on_reorder {
+        // The rows sit in one widget that moves them; it reports places
+        // within the rows built, which start at `range.start`.
+        let start = range.start;
         children.push(
-            container(render(i))
-                .height(Length::Fixed(row_height))
-                .width(width)
-                .clip(true)
+            Reorder::column(rows.collect())
+                .on_drop(move |from, to| on_reorder(start + from, start + to))
                 .into(),
         );
+    } else {
+        children.extend(rows);
     }
     children.push(space().height(Length::Fixed(px(total - range.end))).into());
     // Column::push skips zero-height spacers, but their slots are fixed.
     let column = Column::from_vec(children).width(width);
-    Element::new(VisibleRows { range, column })
+    Element::new(VisibleRows {
+        range,
+        reorder,
+        column,
+    })
 }
 
 /// Keep each visible row's widget state (including text layout) attached
 /// to its row index as the viewport shifts. The column holds a spacer at
-/// each end, so actual rows always begin at child index one.
+/// each end, so actual rows always begin at child index one; with
+/// `reorder` they are the children of the column's middle child instead.
 struct VisibleRows<'a, M> {
     range: Range<usize>,
+    reorder: bool,
     column: Column<'a, M>,
 }
 
 struct VisibleRange(Range<usize>);
 
-fn reconcile_row_states(children: &mut Vec<Tree>, previous: &Range<usize>, next: &Range<usize>) {
+/// `children` are the states of the rows in `previous`; afterwards they
+/// are those of `next`, the rows of both kept and empty ones for the new.
+fn reconcile_rows(children: &mut Vec<Tree>, previous: &Range<usize>, next: &Range<usize>) {
     struct NewRow;
 
-    let mut old = std::mem::take(children).into_iter();
-    let top = old.next().expect("top spacer");
-    let bottom = old.next_back().expect("bottom spacer");
-    let mut old = old.skip(next.start.saturating_sub(previous.start));
-    children.reserve(next.len() + 2);
-    children.push(top);
+    let mut old = std::mem::take(children)
+        .into_iter()
+        .skip(next.start.saturating_sub(previous.start));
+    children.reserve(next.len());
     children.extend(next.clone().map(|index| {
         if previous.contains(&index) {
             old.next().expect("overlapping row")
@@ -228,6 +321,14 @@ fn reconcile_row_states(children: &mut Vec<Tree>, previous: &Range<usize>, next:
             }
         }
     }));
+}
+
+/// [`reconcile_rows`] for a column with a spacer at each end.
+fn reconcile_row_states(children: &mut Vec<Tree>, previous: &Range<usize>, next: &Range<usize>) {
+    let bottom = children.pop().expect("bottom spacer");
+    let mut rows = children.split_off(1);
+    reconcile_rows(&mut rows, previous, next);
+    children.append(&mut rows);
     children.push(bottom);
 }
 
@@ -247,7 +348,13 @@ impl<M> Widget<M, Theme, Renderer> for VisibleRows<'_, M> {
     fn diff(&self, tree: &mut Tree) {
         let previous = &mut tree.state.downcast_mut::<VisibleRange>().0;
         if *previous != self.range {
-            reconcile_row_states(&mut tree.children, previous, &self.range);
+            if !self.reorder {
+                reconcile_row_states(&mut tree.children, previous, &self.range);
+            } else if let Some(rows) = tree.children.get_mut(1)
+                && rows.children.len() == previous.len()
+            {
+                reconcile_rows(&mut rows.children, previous, &self.range);
+            }
             *previous = self.range.clone();
         }
         self.column.diff(tree);

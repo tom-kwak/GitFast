@@ -4297,6 +4297,114 @@ async fn worktrees_panel_closes_like_refs_and_each_closed_tab_reopens_its_own() 
     assert_eq!(ui.app.refs_mode(), worktrees::RefsMode::Worktrees);
 }
 
+/// Where the text `name` is drawn, the first text equal to it.
+fn text_center(ui: &Ui, name: &str) -> Point {
+    ui.simulator()
+        .find(move |candidate: Candidate<'_>| match candidate {
+            Candidate::Text {
+                content,
+                visible_bounds: Some(bounds),
+                ..
+            } if content.trim() == name => Some(bounds.center()),
+            _ => None,
+        })
+        .unwrap_or_else(|| panic!("{name:?} is not shown"))
+}
+
+/// One pointer step, drawn again afterwards as the window would be.
+async fn pointer(ui: &mut Ui, at: Point, event: mouse::Event) {
+    let messages: Vec<Message> = {
+        let mut sim = ui.simulator();
+        sim.point_at(at);
+        sim.simulate([
+            iced::Event::Mouse(mouse::Event::CursorMoved { position: at }),
+            iced::Event::Mouse(event),
+        ]);
+        sim.into_messages().collect()
+    };
+    let _ = ui.run(messages, true).await;
+}
+
+#[tokio::test]
+async fn a_worktree_card_dragged_up_takes_its_place_and_keeps_it() {
+    let shots = std::env::var_os("GF_SHOT_DIR").map(PathBuf::from);
+    let mut ui = Ui::open().await;
+    let root = tempfile::tempdir().expect("trees");
+    let base = root.path().canonicalize().expect("real path");
+    for name in ["alpha", "beta", "gamma"] {
+        let at = base.join(name);
+        ui.fixture.repo.git(&[
+            "worktree",
+            "add",
+            "-q",
+            "-b",
+            name,
+            at.to_str().expect("path"),
+            "main",
+        ]);
+    }
+    let _ = ui.send(Message::Toolbar(toolbar::Message::Refresh)).await;
+    let _ = ui
+        .send(Message::RefsMode(worktrees::RefsMode::Worktrees))
+        .await;
+    ui.settle();
+    let names = |ui: &Ui| -> Vec<String> {
+        ui.app.tabs[0]
+            .worktrees
+            .cards()
+            .iter()
+            .filter_map(|c| c.tree.branch.clone())
+            .collect()
+    };
+    assert_eq!(names(&ui), ["main", "alpha", "beta", "gamma"]);
+    let shoot = |ui: &Ui, name: &str| {
+        if let Some(dir) = &shots {
+            std::fs::create_dir_all(dir).expect("shot dir");
+            ui.shoot(dir, name);
+        }
+    };
+    shoot(&ui, "reorder-0-before");
+
+    // Pick gamma up and hold it over alpha: it follows the pointer and
+    // alpha and beta make room.
+    let gamma = text_center(&ui, "gamma");
+    let alpha = text_center(&ui, "alpha");
+    pointer(
+        &mut ui,
+        gamma,
+        mouse::Event::ButtonPressed(mouse::Button::Left),
+    )
+    .await;
+    let nudge = Point::new(gamma.x, gamma.y - 10.0);
+    pointer(
+        &mut ui,
+        nudge,
+        mouse::Event::CursorMoved { position: nudge },
+    )
+    .await;
+    let over = Point::new(gamma.x, alpha.y - 5.0);
+    pointer(&mut ui, over, mouse::Event::CursorMoved { position: over }).await;
+    assert_eq!(names(&ui), ["main", "alpha", "beta", "gamma"], "not yet");
+    shoot(&ui, "reorder-1-held");
+
+    pointer(
+        &mut ui,
+        over,
+        mouse::Event::ButtonReleased(mouse::Button::Left),
+    )
+    .await;
+    ui.settle();
+    assert_eq!(names(&ui), ["main", "gamma", "alpha", "beta"]);
+    shoot(&ui, "reorder-2-dropped");
+    let common = ui.app.tabs[0].repo.common_dir().to_path_buf();
+    let kept = ui.app.settings.worktrees.order.get(&common).expect("kept");
+    assert_eq!(kept.len(), 4);
+
+    // A refresh keeps the order.
+    let _ = ui.send(Message::Toolbar(toolbar::Message::Refresh)).await;
+    assert_eq!(names(&ui), ["main", "gamma", "alpha", "beta"]);
+}
+
 #[tokio::test]
 async fn new_worktree_goes_beside_the_repository_and_opens_in_a_tab() {
     let mut ui = Ui::open().await;

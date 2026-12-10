@@ -231,6 +231,11 @@ pub struct WorktreeSettings {
     /// (`.env` …) into each new worktree, as Claude Code, Conductor and
     /// other worktree tools do.
     pub copy_included: bool,
+    /// The order the cards were dragged into, keyed by the shared Git
+    /// directory of a repository: worktree folders as git lists them.
+    /// Trees not listed (new ones) follow, main tree first, then by name.
+    #[serde(skip_serializing_if = "BTreeMap::is_empty")]
+    pub order: BTreeMap<PathBuf, Vec<PathBuf>>,
 }
 
 impl Default for WorktreeSettings {
@@ -240,6 +245,7 @@ impl Default for WorktreeSettings {
             root: None,
             poll_secs: 5,
             copy_included: true,
+            order: BTreeMap::new(),
         }
     }
 }
@@ -412,6 +418,10 @@ mod tests {
         s.editor.path = Some("/Volumes/Tools/Cursor.app".into());
         s.worktrees.root = Some("/w".into());
         s.worktrees.copy_included = false;
+        s.worktrees.order.insert(
+            "/repo/.git".into(),
+            vec!["/repo-worktrees/b".into(), "/repo".into()],
+        );
         s.terminal.scrollback = 5000;
         s.accounts = vec![Account {
             protocol: "https".into(),

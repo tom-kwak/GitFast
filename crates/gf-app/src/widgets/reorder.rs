@@ -1,4 +1,5 @@
-//! A row whose items can be dragged into another order, like browser tabs.
+//! A row (or column) whose items can be dragged into another order, like
+//! browser tabs.
 //!
 //! A press that moves a few pixels picks the item up: it follows the
 //! cursor and the others slide aside to show where it will land. Letting
@@ -7,7 +8,8 @@
 //! it as usual). Esc or the window losing focus puts the item back.
 //! While an item is held its children see no mouse events, so nothing
 //! under the cursor lights up, opens a tooltip or takes the release as a
-//! click.
+//! click. Wheel scrolling is held off too, so the list under the item
+//! does not shift.
 
 use iced::advanced::widget::{Operation, Tree, tree};
 use iced::advanced::{
@@ -18,8 +20,33 @@ use iced::{Element, Event, Length, Point, Rectangle, Size, Vector, keyboard, win
 /// How far (pixels) a press moves before it becomes a drag.
 const THRESHOLD: f32 = 4.0;
 
+/// Which way the items are laid out and dragged.
+#[derive(Debug, Clone, Copy, PartialEq, Eq)]
+enum Axis {
+    Row,
+    Column,
+}
+
+impl Axis {
+    /// `p`'s coordinate along the axis.
+    fn along(self, p: Point) -> f32 {
+        match self {
+            Self::Row => p.x,
+            Self::Column => p.y,
+        }
+    }
+
+    fn vector(self, d: f32) -> Vector {
+        match self {
+            Self::Row => Vector::new(d, 0.0),
+            Self::Column => Vector::new(0.0, d),
+        }
+    }
+}
+
 pub struct Reorder<'a, M> {
     items: Vec<Element<'a, M>>,
+    axis: Axis,
     spacing: f32,
     on_pick: Option<Box<dyn Fn(usize) -> M + 'a>>,
     on_drop: Option<Box<dyn Fn(usize, usize) -> M + 'a>>,
@@ -35,16 +62,29 @@ impl<M> std::fmt::Debug for Reorder<'_, M> {
 enum State {
     #[default]
     Idle,
-    /// Pressed on item `index` at `x`, not moved far enough yet.
-    Pressed { index: usize, x: f32 },
-    /// Item `index` follows the cursor, `dx` from where it was.
-    Dragging { index: usize, x: f32, dx: f32 },
+    /// Pressed on item `index` at `at` (along the axis), not moved far
+    /// enough yet.
+    Pressed { index: usize, at: f32 },
+    /// Item `index` follows the cursor, `d` from where it was.
+    Dragging { index: usize, at: f32, d: f32 },
 }
 
 impl<'a, M> Reorder<'a, M> {
+    /// Items side by side, dragged sideways (the tab bar).
     pub fn new(items: Vec<Element<'a, M>>) -> Self {
+        Self::with_axis(items, Axis::Row)
+    }
+
+    /// Items stacked, dragged up and down (the worktree cards). The column
+    /// is as wide as it is allowed to be.
+    pub fn column(items: Vec<Element<'a, M>>) -> Self {
+        Self::with_axis(items, Axis::Column)
+    }
+
+    fn with_axis(items: Vec<Element<'a, M>>, axis: Axis) -> Self {
         Self {
             items,
+            axis,
             spacing: 0.0,
             on_pick: None,
             on_drop: None,
@@ -69,11 +109,11 @@ impl<'a, M> Reorder<'a, M> {
     }
 }
 
-/// Where the item `from` lands when its left edge is at `left`. Like
-/// browser tabs, it passes an item on its right once its right edge is
-/// past that item's middle, and one on its left once its left edge is, so
-/// it reaches either end even when it is wider than the item there.
-/// `spans` are each item's `(x, width)`.
+/// Where the item `from` lands when its leading edge (left, or top) is at
+/// `left`. Like browser tabs, it passes an item after it once its trailing
+/// edge is past that item's middle, and one before it once its leading
+/// edge is, so it reaches either end even when it is longer than the item
+/// there. `spans` are each item's `(start, length)` along the axis.
 fn landing(spans: &[(f32, f32)], from: usize, left: f32) -> usize {
     let right = left + spans[from].1;
     let middle = |&(x, w): &(f32, f32)| x + w / 2.0;
@@ -96,7 +136,7 @@ fn slide(j: usize, from: usize, to: usize, by: f32) -> f32 {
     }
 }
 
-/// `dx` kept so the held item stays within the row.
+/// `dx` kept so the held item stays within the row (or column).
 fn clamp_dx(spans: &[(f32, f32)], from: usize, dx: f32) -> f32 {
     let (Some(first), Some(last)) = (spans.first(), spans.last()) else {
         return 0.0;
@@ -107,11 +147,27 @@ fn clamp_dx(spans: &[(f32, f32)], from: usize, dx: f32) -> f32 {
     dx.clamp(min, max.max(min))
 }
 
-fn spans(layout: Layout<'_>) -> Vec<(f32, f32)> {
+/// Each item's `(start, length)` along `axis`.
+fn spans(layout: Layout<'_>, axis: Axis) -> Vec<(f32, f32)> {
     layout
         .children()
-        .map(|c| (c.bounds().x, c.bounds().width))
+        .map(|c| {
+            let b = c.bounds();
+            match axis {
+                Axis::Row => (b.x, b.width),
+                Axis::Column => (b.y, b.height),
+            }
+        })
         .collect()
+}
+
+/// Where the cursor is, also when it is outside the scrollable holding the
+/// list (which then reports it as levitating): a held item keeps following.
+fn point(cursor: mouse::Cursor) -> Option<Point> {
+    match cursor {
+        mouse::Cursor::Available(p) | mouse::Cursor::Levitating(p) => Some(p),
+        mouse::Cursor::Unavailable => None,
+    }
 }
 
 impl<M> Widget<M, iced::Theme, iced::Renderer> for Reorder<'_, M> {
@@ -132,7 +188,10 @@ impl<M> Widget<M, iced::Theme, iced::Renderer> for Reorder<'_, M> {
     }
 
     fn size(&self) -> Size<Length> {
-        Size::new(Length::Shrink, Length::Shrink)
+        match self.axis {
+            Axis::Row => Size::new(Length::Shrink, Length::Shrink),
+            Axis::Column => Size::new(Length::Fill, Length::Shrink),
+        }
     }
 
     fn layout(
@@ -141,26 +200,47 @@ impl<M> Widget<M, iced::Theme, iced::Renderer> for Reorder<'_, M> {
         renderer: &iced::Renderer,
         limits: &layout::Limits,
     ) -> layout::Node {
-        let child_limits =
-            layout::Limits::new(Size::ZERO, Size::new(f32::INFINITY, limits.max().height));
+        let child_limits = match self.axis {
+            Axis::Row => {
+                layout::Limits::new(Size::ZERO, Size::new(f32::INFINITY, limits.max().height))
+            }
+            Axis::Column => {
+                layout::Limits::new(Size::ZERO, Size::new(limits.max().width, f32::INFINITY))
+            }
+        };
         let mut nodes: Vec<layout::Node> = self
             .items
             .iter_mut()
             .zip(&mut tree.children)
             .map(|(item, tree)| item.as_widget_mut().layout(tree, renderer, &child_limits))
             .collect();
-        let height = nodes.iter().map(|n| n.size().height).fold(0.0, f32::max);
-        let mut x = 0.0;
-        for node in &mut nodes {
-            let size = node.size();
-            node.move_to_mut(Point::new(x, (height - size.height) / 2.0));
-            x += size.width + self.spacing;
-        }
-        let width = (x - self.spacing).max(0.0);
-        layout::Node::with_children(
-            limits.resolve(Length::Shrink, Length::Shrink, Size::new(width, height)),
-            nodes,
-        )
+        let size = match self.axis {
+            Axis::Row => {
+                let height = nodes.iter().map(|n| n.size().height).fold(0.0, f32::max);
+                let mut x = 0.0;
+                for node in &mut nodes {
+                    let size = node.size();
+                    node.move_to_mut(Point::new(x, (height - size.height) / 2.0));
+                    x += size.width + self.spacing;
+                }
+                Size::new((x - self.spacing).max(0.0), height)
+            }
+            Axis::Column => {
+                let width = nodes.iter().map(|n| n.size().width).fold(0.0, f32::max);
+                let mut y = 0.0;
+                for node in &mut nodes {
+                    let size = node.size();
+                    node.move_to_mut(Point::new(0.0, y));
+                    y += size.height + self.spacing;
+                }
+                Size::new(width, (y - self.spacing).max(0.0))
+            }
+        };
+        let (width, height) = match self.axis {
+            Axis::Row => (Length::Shrink, Length::Shrink),
+            Axis::Column => (Length::Fill, Length::Shrink),
+        };
+        layout::Node::with_children(limits.resolve(width, height, size), nodes)
     }
 
     fn operate(
@@ -192,6 +272,7 @@ impl<M> Widget<M, iced::Theme, iced::Renderer> for Reorder<'_, M> {
         shell: &mut Shell<'_, M>,
         viewport: &Rectangle,
     ) {
+        let axis = self.axis;
         let state = *tree.state.downcast_ref::<State>();
         let mut next = state;
         // Children see the event as usual unless an item is held.
@@ -201,13 +282,16 @@ impl<M> Widget<M, iced::Theme, iced::Renderer> for Reorder<'_, M> {
                 if let Some(p) = cursor.position()
                     && let Some(index) = layout.children().position(|c| c.bounds().contains(p))
                 {
-                    next = State::Pressed { index, x: p.x };
+                    next = State::Pressed {
+                        index,
+                        at: axis.along(p),
+                    };
                 }
             }
-            (State::Pressed { index, x }, Event::Mouse(mouse::Event::CursorMoved { position }))
-                if (position.x - x).abs() >= THRESHOLD =>
+            (State::Pressed { index, at }, Event::Mouse(mouse::Event::CursorMoved { .. }))
+                if point(cursor).is_some_and(|p| (axis.along(p) - at).abs() >= THRESHOLD) =>
             {
-                next = State::Dragging { index, x, dx: 0.0 };
+                next = State::Dragging { index, at, d: 0.0 };
                 if let Some(f) = &self.on_pick {
                     shell.publish(f(index));
                 }
@@ -217,22 +301,23 @@ impl<M> Widget<M, iced::Theme, iced::Renderer> for Reorder<'_, M> {
             (State::Pressed { .. }, Event::Mouse(mouse::Event::ButtonReleased(_))) => {
                 next = State::Idle;
             }
-            (
-                State::Dragging { index, x, .. },
-                Event::Mouse(mouse::Event::CursorMoved { position }),
-            ) => {
-                next = State::Dragging {
-                    index,
-                    x,
-                    dx: clamp_dx(&spans(layout), index, position.x - x),
-                };
-                shell.request_redraw();
+            (State::Dragging { index, at, .. }, Event::Mouse(mouse::Event::CursorMoved { .. })) => {
+                // The cursor as the list sees it (scrollables move it by
+                // their offset), the same as the press.
+                if let Some(p) = point(cursor) {
+                    next = State::Dragging {
+                        index,
+                        at,
+                        d: clamp_dx(&spans(layout, axis), index, axis.along(p) - at),
+                    };
+                    shell.request_redraw();
+                }
                 forward = None;
             }
-            (State::Dragging { index, dx, .. }, Event::Mouse(mouse::Event::ButtonReleased(_))) => {
+            (State::Dragging { index, d, .. }, Event::Mouse(mouse::Event::ButtonReleased(_))) => {
                 next = State::Idle;
-                let spans = spans(layout);
-                let to = landing(&spans, index, spans[index].0 + dx);
+                let spans = spans(layout, axis);
+                let to = landing(&spans, index, spans[index].0 + d);
                 if to != index
                     && let Some(f) = &self.on_drop
                 {
@@ -256,7 +341,13 @@ impl<M> Widget<M, iced::Theme, iced::Renderer> for Reorder<'_, M> {
                 shell.request_redraw();
                 forward = None;
             }
-            (State::Dragging { .. }, Event::Mouse(_)) => forward = None,
+            (State::Dragging { .. }, Event::Mouse(e)) => {
+                // A scroll would move the items under the held one.
+                if let mouse::Event::WheelScrolled { .. } = e {
+                    shell.capture_event();
+                }
+                forward = None;
+            }
             _ => {}
         }
         *tree.state.downcast_mut::<State>() = next;
@@ -309,10 +400,10 @@ impl<M> Widget<M, iced::Theme, iced::Renderer> for Reorder<'_, M> {
         viewport: &Rectangle,
     ) {
         let held = match *tree.state.downcast_ref::<State>() {
-            State::Dragging { index, dx, .. } => Some((index, dx)),
+            State::Dragging { index, d, .. } => Some((index, d)),
             _ => None,
         };
-        let Some((from, dx)) = held else {
+        let Some((from, d)) = held else {
             for ((item, tree), layout) in
                 self.items.iter().zip(&tree.children).zip(layout.children())
             {
@@ -321,8 +412,8 @@ impl<M> Widget<M, iced::Theme, iced::Renderer> for Reorder<'_, M> {
             }
             return;
         };
-        let spans = spans(layout);
-        let to = landing(&spans, from, spans[from].0 + dx);
+        let spans = spans(layout, self.axis);
+        let to = landing(&spans, from, spans[from].0 + d);
         let by = spans[from].1 + self.spacing;
         // No hover look while an item is held.
         let cursor = mouse::Cursor::Unavailable;
@@ -336,7 +427,7 @@ impl<M> Widget<M, iced::Theme, iced::Renderer> for Reorder<'_, M> {
             if j == from {
                 continue;
             }
-            let shift = Vector::new(slide(j, from, to, by), 0.0);
+            let shift = self.axis.vector(slide(j, from, to, by));
             renderer.with_translation(shift, |r| {
                 item.as_widget()
                     .draw(tree, r, theme, style, layout, cursor, viewport);
@@ -349,7 +440,7 @@ impl<M> Widget<M, iced::Theme, iced::Renderer> for Reorder<'_, M> {
             layout.children().nth(from),
         ) {
             renderer.with_layer(*viewport, |r| {
-                r.with_translation(Vector::new(dx, 0.0), |r| {
+                r.with_translation(self.axis.vector(d), |r| {
                     item.as_widget()
                         .draw(tree, r, theme, style, layout, cursor, viewport);
                 });
@@ -427,6 +518,13 @@ mod tests {
         assert_eq!(slide(1, 2, 0, 101.0), 101.0);
         // Not between: stays.
         assert_eq!(slide(2, 0, 1, 101.0), 0.0);
+    }
+
+    #[test]
+    fn a_column_lays_out_and_moves_along_y() {
+        assert_eq!(Axis::Column.along(Point::new(3.0, 40.0)), 40.0);
+        assert_eq!(Axis::Column.vector(5.0), Vector::new(0.0, 5.0));
+        assert_eq!(Axis::Row.vector(5.0), Vector::new(5.0, 0.0));
     }
 
     #[test]
