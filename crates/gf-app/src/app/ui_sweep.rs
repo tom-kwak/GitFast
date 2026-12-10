@@ -1376,7 +1376,15 @@ where
                 if k.is_empty() {
                     continue;
                 }
-                let key = (k.join(" "), button_name);
+                // A right-click past an open menu closes it and does what it
+                // does on the screen below, which that screen's sweep tries:
+                // one such click stands for all of them.
+                let passes_through = k.len() > 1 && k[0] == "Menu(Close)";
+                let key = if passes_through {
+                    ("Menu(Close) · the screen below".to_owned(), button_name)
+                } else {
+                    (k.join(" "), button_name)
+                };
                 let n = by_kind.entry(key.clone()).or_default();
                 *n += 1;
                 // One row of a kind (a commit, a file), every button; once
