@@ -9764,7 +9764,7 @@ async fn shots_of_each_look() {
 }
 
 /// Draws a terminal split three ways, with the list's tree, wide and
-/// narrowed, in each look.
+/// narrowed, and with the keys elsewhere, in each look.
 /// `GF_SHOT_DIR=<dir> cargo test -p gf-app -- --ignored shots_of_split_terminal`.
 #[cfg(unix)]
 #[test]
@@ -9790,6 +9790,11 @@ fn shots_of_split_terminal() {
                 .await;
             ui.settle();
             ui.shoot(&dir, &format!("{theme}-split-terminal"));
+            // Another panel has the keys: the split's shell keeps a dim ring.
+            let _ = ui.send(Message::TerminalFocus(false)).await;
+            ui.settle();
+            ui.shoot(&dir, &format!("{theme}-split-terminal-unfocused"));
+            let _ = ui.send(Message::TerminalFocus(true)).await;
             let _ = ui.click("›").await;
             ui.settle();
             ui.shoot(&dir, &format!("{theme}-split-terminal-narrow"));

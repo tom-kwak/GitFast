@@ -379,6 +379,42 @@ const MIN_PANE_COLS: usize = 12;
 /// The gap a divider takes between two shells of a split.
 const DIVIDER: f32 = crate::widgets::splitter::WIDTH;
 
+/// The room a shell of a split keeps on each side for its focus ring, so
+/// nothing moves when the keyboard goes to another shell.
+const RING: f32 = 1.0;
+
+/// How a shell on screen is outlined.
+#[derive(Debug, Clone, Copy, PartialEq, Eq)]
+enum Ring {
+    /// Alone, or beside the one that would get the keys.
+    None,
+    /// The split's shell that gets the keys once the panel has them.
+    Dim,
+    /// The split's shell typing goes to now.
+    Accent,
+}
+
+impl Ring {
+    /// The ring of a shell among `panes` on screen: only a split marks
+    /// which of its shells is `selected`, in the accent while the panel
+    /// has the keyboard (`focused`).
+    fn of(panes: usize, selected: bool, focused: bool) -> Self {
+        match (panes > 1 && selected, focused) {
+            (false, _) => Self::None,
+            (true, false) => Self::Dim,
+            (true, true) => Self::Accent,
+        }
+    }
+
+    fn color(self, t: &Tokens) -> iced::Color {
+        match self {
+            Self::None => iced::Color::TRANSPARENT,
+            Self::Dim => t.dim,
+            Self::Accent => t.accent(),
+        }
+    }
+}
+
 impl fmt::Debug for State {
     fn fmt(&self, f: &mut fmt::Formatter<'_>) -> fmt::Result {
         f.debug_struct("Terminal")
@@ -628,13 +664,13 @@ impl State {
         let dividers = |n: usize| DIVIDER * n.saturating_sub(1) as f32;
         let mut width = dividers(shown.len());
         for pane in shown {
-            width += pane?.width;
+            width += pane?.width + 2.0 * RING;
         }
         if !self.list_shown() {
             width -= list::width(launch.tokens, launch.narrow_list);
         }
         #[allow(clippy::cast_precision_loss)]
-        let each = (width - dividers(panes)) / panes as f32;
+        let each = (width - dividers(panes)) / panes as f32 - 2.0 * RING;
         size.width = each.max(1.0);
         Some(size)
     }
@@ -1121,16 +1157,20 @@ impl State {
     }
 
     /// The shown shell with the rest of its split, left to right, each with
-    /// its scroll position on the right once it has history. A press on a
-    /// shell gives it the keyboard; a right-click asks for its menu.
+    /// its scroll position on the right once it has history. In a split
+    /// the shell with the keyboard is outlined: in the accent while the
+    /// panel has the keys (`focused`), dimly otherwise. A press on a shell
+    /// gives it the keyboard; a right-click asks for its menu.
     pub fn view<'a, M: Clone + 'static>(
         &'a self,
         interactive: bool,
+        focused: bool,
         t: &'a Tokens,
         on_event: fn(Event) -> M,
         on_card: fn(Message) -> M,
     ) -> Option<Element<'a, M>> {
         self.shown()?;
+        let count = self.panes().count();
         let mut panes = iced::widget::Row::new();
         let mut left: Option<u64> = None;
         for s in self.panes() {
@@ -1161,8 +1201,11 @@ impl State {
                 shell,
                 (self.selected != Some(s.id)).then(|| on_card(Message::Select(s.id))),
             );
+            let ring = Ring::of(count, self.selected == Some(s.id), focused);
             panes = panes.push(
                 iced::widget::container(shell)
+                    .padding(RING)
+                    .style(crate::theme::style::focus_ring(t, ring.color(t)))
                     .width(iced::Length::FillPortion(portion(s.share)))
                     .height(iced::Length::Fill),
             );
@@ -1730,6 +1773,14 @@ mod tests {
             list::narrow_hint("claude", "Claude Code · working".into()),
             "claude · Claude Code · working"
         );
+    }
+
+    #[test]
+    fn only_a_split_outlines_the_shell_with_the_keyboard() {
+        assert_eq!(Ring::of(1, true, true), Ring::None, "a lone shell");
+        assert_eq!(Ring::of(2, false, true), Ring::None, "beside it");
+        assert_eq!(Ring::of(2, true, true), Ring::Accent);
+        assert_eq!(Ring::of(3, true, false), Ring::Dim, "panel unfocused");
     }
 
     #[test]
