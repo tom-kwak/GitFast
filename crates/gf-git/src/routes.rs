@@ -335,6 +335,11 @@ impl Repository {
     pub async fn discard(&self, tracked: &[PathBuf], untracked: &[PathBuf]) -> Result<()> {
         IndexOps::discard(&self.cli, tracked, untracked).await
     }
+    /// Puts the index entries and work tree files of `paths` back to HEAD;
+    /// files new in the index are deleted. Callers must confirm first.
+    pub async fn discard_staged(&self, paths: &[PathBuf]) -> Result<()> {
+        IndexOps::discard_staged(&self.cli, paths).await
+    }
     /// Applies a patch to the index (`cached`) or the working tree.
     /// `reverse` un-applies it. Used for hunk and line staging with patches
     /// from [`crate::patch`].

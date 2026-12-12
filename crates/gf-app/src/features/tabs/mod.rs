@@ -3,9 +3,10 @@
 //! or the `▾ N tabs` dropdown (⌘P, see `tab_list`), and closed by `×` or
 //! ⌘W. Many tabs scroll sideways and draw compact. A tab is moved by
 //! dragging it like a browser tab (it follows the cursor, the others make
-//! room; see `widgets::reorder`) or with ⌘⌥⇧[ / ⌘⌥⇧].
+//! room; see `widgets::reorder`) or with ⌘⌥⇧[ / ⌘⌥⇧]. A right-click opens
+//! the tab's menu (close, close others, its folder).
 
-use iced::widget::{button, container, row, scrollable};
+use iced::widget::{button, container, mouse_area, row, scrollable};
 use iced::{Element, Length, Padding};
 
 use crate::repo_tab::RepoTab;
@@ -17,6 +18,8 @@ use crate::widgets::{self, format};
 pub enum Message {
     Select(usize),
     Close(usize),
+    /// Right-click on tab `i`: its menu.
+    Menu(usize),
     Open,
     Settings,
     /// `▾ N tabs`: open (or close) the tab dropdown.
@@ -124,7 +127,8 @@ pub fn view<'a>(
             .padding(Padding::from([2, 6]))
             .style(style::tab(t, is_active))
             .on_press(Message::Close(i));
-        items.push(widgets::tip(t, row![label, close], hint(tab, i)));
+        let item = mouse_area(row![label, close]).on_right_press(Message::Menu(i));
+        items.push(widgets::tip(t, item, hint(tab, i)));
     }
     // A picked-up tab is shown at once, like a browser tab.
     let bar = Reorder::new(items)

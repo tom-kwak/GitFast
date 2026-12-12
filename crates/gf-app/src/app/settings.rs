@@ -401,6 +401,24 @@ impl App {
                 );
                 Task::none()
             }
+            M::ToggleUpdateCheck => {
+                let on = !self.settings.updates.check;
+                self.settings.updates.check = on;
+                self.save_settings();
+                self.flash(
+                    NoteKind::Info,
+                    if on {
+                        "gf looks for new versions"
+                    } else {
+                        "gf no longer looks for new versions by itself"
+                    },
+                );
+                if on {
+                    return self.check_for_update(false);
+                }
+                Task::none()
+            }
+            M::CheckForUpdates => self.check_for_update(true),
             M::ChangeKey(action) => {
                 self.settings_page.capturing = Some(action);
                 self.settings_page.capture_error = None;

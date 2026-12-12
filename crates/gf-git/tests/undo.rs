@@ -75,6 +75,32 @@ async fn discarded_files_and_untracked_folders_come_back() {
 }
 
 #[tokio::test]
+async fn discarded_staged_changes_come_back_staged() {
+    let repo = TestRepo::new();
+    repo.write("a.txt", "a\n");
+    repo.commit_all("init");
+    repo.write("a.txt", "staged\n");
+    repo.write("new.txt", "n\n");
+    repo.git(&["add", "a.txt", "new.txt"]);
+    let r = open(&repo).await;
+
+    let files = vec![p("a.txt"), p("new.txt")];
+    let scope = Scope {
+        index: files.clone(),
+        files: files.clone(),
+        ..Scope::default()
+    };
+    let rec = recorded(&r, &scope, || async { r.discard_staged(&files).await }).await;
+    assert_eq!(read(&repo, "a.txt").as_deref(), Some("a\n"));
+    assert!(!repo.path().join("new.txt").exists());
+
+    undo_redo(&r, &scope, &rec, HeadMode::Keep).await;
+    assert_eq!(read(&repo, "a.txt").as_deref(), Some("staged\n"));
+    assert_eq!(read(&repo, "new.txt").as_deref(), Some("n\n"));
+    assert_eq!(repo.git(&["status", "--porcelain"]), "M  a.txt\nA  new.txt");
+}
+
+#[tokio::test]
 async fn a_changed_file_fails_the_guard() {
     let repo = TestRepo::new();
     repo.write("a.txt", "a\n");

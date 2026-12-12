@@ -68,6 +68,143 @@ async fn discard_puts_a_submodule_back_on_its_recorded_commit() {
 }
 
 #[tokio::test]
+async fn discard_staged_puts_index_and_work_tree_back_to_head() {
+    let repo = TestRepo::new();
+    repo.write("a.txt", "a\n");
+    repo.write("old.txt", "o\n");
+    repo.commit_all("init");
+    repo.write("a.txt", "A\n");
+    repo.write("new.txt", "n\n");
+    repo.git(&["add", "a.txt", "new.txt"]);
+    repo.git(&["mv", "old.txt", "moved.txt"]);
+    repo.write("a.txt", "unstaged on top\n");
+    let r = open(&repo).await;
+
+    r.discard_staged(&paths(&["a.txt", "new.txt", "moved.txt", "old.txt"]))
+        .await
+        .unwrap();
+    assert_eq!(
+        std::fs::read_to_string(repo.path().join("a.txt")).unwrap(),
+        "a\n"
+    );
+    assert!(!repo.path().join("new.txt").exists(), "added file goes");
+    assert!(!repo.path().join("moved.txt").exists());
+    assert!(repo.path().join("old.txt").exists(), "rename undone");
+    assert!(repo.git(&["status", "--porcelain"]).is_empty());
+}
+
+#[tokio::test]
+async fn discard_staged_before_the_first_commit_removes_the_files() {
+    let repo = TestRepo::new();
+    repo.write("a.txt", "a\n");
+    repo.git(&["add", "a.txt"]);
+    let r = open(&repo).await;
+
+    r.discard_staged(&paths(&["a.txt"])).await.unwrap();
+    assert!(!repo.path().join("a.txt").exists());
+    assert!(repo.git(&["status", "--porcelain"]).is_empty());
+}
+
+#[tokio::test]
+async fn discard_staged_drops_a_staged_submodule_commit() {
+    let sub = TestRepo::new();
+    sub.write("lib.txt", "one\n");
+    let recorded = sub.commit_all("one");
+    sub.write("lib.txt", "two\n");
+    let bumped = sub.commit_all("two");
+
+    let repo = TestRepo::new();
+    repo.write("README.md", "hi\n");
+    repo.commit_all("init");
+    repo.git(
+        &["-c", "protocol.file.allow=always", "submodule", "add", "-q"]
+            .into_iter()
+            .chain([sub.path().to_str().unwrap(), "lib"])
+            .collect::<Vec<_>>(),
+    );
+    let in_sub = |args: &[&str]| {
+        let out = repo
+            .command()
+            .current_dir(repo.path().join("lib"))
+            .args(args)
+            .output()
+            .unwrap();
+        assert!(out.status.success(), "{args:?}: {out:?}");
+        String::from_utf8_lossy(&out.stdout).trim().to_owned()
+    };
+    in_sub(&["checkout", "-q", &recorded]);
+    repo.git(&["add", "lib"]);
+    repo.commit_all("add lib");
+    in_sub(&["checkout", "-q", &bumped]);
+    repo.git(&["add", "lib"]);
+    assert!(!repo.git(&["status", "--porcelain"]).is_empty());
+
+    let r = open(&repo).await;
+    r.discard_staged(&paths(&["lib"])).await.unwrap();
+    assert_eq!(in_sub(&["rev-parse", "HEAD"]), recorded);
+    assert!(repo.git(&["status", "--porcelain"]).is_empty());
+}
+
+#[cfg(unix)] // `[` and `*` can't be in a Windows file name.
+#[tokio::test]
+async fn paths_with_glob_characters_are_taken_literally() {
+    let repo = TestRepo::new();
+    for f in [
+        "app/[id]/page.txt",
+        "app/i/page.txt",
+        "app/d/page.txt",
+        "x*",
+        "xy",
+    ] {
+        repo.write(f, "a\n");
+    }
+    repo.commit_all("init");
+    let all = [
+        "app/[id]/page.txt",
+        "app/i/page.txt",
+        "app/d/page.txt",
+        "x*",
+        "xy",
+    ];
+    for f in all {
+        repo.write(f, "edited\n");
+    }
+    repo.git(&["add", "-A"]);
+    for f in all {
+        repo.write(f, "edited again\n");
+    }
+    let r = open(&repo).await;
+    let others = |repo: &TestRepo| {
+        ["app/i/page.txt", "app/d/page.txt", "xy"]
+            .map(|f| std::fs::read_to_string(repo.path().join(f)).unwrap())
+    };
+
+    r.discard_staged(&paths(&["app/[id]/page.txt", "x*"]))
+        .await
+        .unwrap();
+    assert_eq!(others(&repo), ["edited again\n"; 3], "others untouched");
+    assert_eq!(
+        repo.git(&["status", "--porcelain"]),
+        "MM app/d/page.txt\nMM app/i/page.txt\nMM xy"
+    );
+
+    repo.write("app/[id]/page.txt", "third\n");
+    repo.write("x*", "third\n");
+    r.stage(&paths(&["app/[id]/page.txt", "x*"])).await.unwrap();
+    r.unstage(&paths(&["app/[id]/page.txt", "x*"]))
+        .await
+        .unwrap();
+    r.discard(&paths(&["app/[id]/page.txt", "x*"]), &[])
+        .await
+        .unwrap();
+    assert_eq!(others(&repo), ["edited again\n"; 3], "others untouched");
+    assert_eq!(
+        repo.git(&["status", "--porcelain"]),
+        "MM app/d/page.txt\nMM app/i/page.txt\nMM xy"
+    );
+}
+
+#[tokio::test]
 async fn stage_unstage_and_discard() {
     let repo = TestRepo::new();
     repo.write("a.txt", "a\n");

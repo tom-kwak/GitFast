@@ -225,6 +225,11 @@ pub trait IndexOps {
         untracked: &[PathBuf],
     ) -> impl Future<Output = Result<()>> + Send;
 
+    /// Puts both the index entries and the work tree files of `paths` back
+    /// to HEAD: staged and unstaged changes go, and files new in the index
+    /// are deleted. Irreversible: callers must confirm with the user.
+    fn discard_staged(&self, paths: &[PathBuf]) -> impl Future<Output = Result<()>> + Send;
+
     /// Applies a patch to the index (`cached`) or the working tree.
     /// `reverse` un-applies it. Used for hunk and line staging with patches
     /// from [`crate::patch`].

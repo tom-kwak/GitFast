@@ -62,7 +62,10 @@ irm https://github.com/tom-kwak/GitFast/releases/latest/download/install.ps1 | i
 ```
 
 Requires macOS 11+ (Apple silicon or Intel) or Windows 10+ x64, and Git
-2.43.1+. Run the same command again to update.
+2.43.1+. From 0.6.0 on, gf shows a newer release as `↑ gf x.y.z` in the
+status line and updates itself when you press it: the download is checked
+against the release's SHA-256 checksum. Running the install command again
+also updates.
 
 ## Performance
 
@@ -149,6 +152,9 @@ Diffs over 20,000 lines or 1 MiB wait until you ask for them, and diffs over
   opens the file, in VS Code, Cursor, Zed, a JetBrains IDE or another editor
   gf finds installed. Pick one, give it another location, or use a command
   of your own in Settings → TOOLS.
+- **Right-click menus** on every row, repository tab, sidebar section
+  header, remote folder and shell. Each entry shows its shortcut, and
+  destructive entries always come last.
 - **Jira links**: give a repository its Jira site and project keys in
   Settings → INTEGRATIONS, and branches and commits that mention an issue
   key (`PROJ-17`) open it from their context menu.

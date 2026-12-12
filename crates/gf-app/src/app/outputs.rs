@@ -155,8 +155,9 @@ impl App {
                     r.unstage_all().await
                 })
             }
-            changes::Output::Discard { tracked, untracked } => {
-                self.confirm_discard(tracked, untracked)
+            changes::Output::Discard { files, untracked } => {
+                let staged = self.with_rename_sources(files);
+                self.confirm_discard(Vec::new(), staged, untracked)
             }
             changes::Output::Menu { show, menu } => {
                 // A right-clicked file shows its diff like a click.
@@ -210,6 +211,7 @@ impl App {
     fn confirm_discard(
         &mut self,
         tracked: Vec<std::path::PathBuf>,
+        staged: Vec<std::path::PathBuf>,
         untracked: Vec<std::path::PathBuf>,
     ) -> Task<Message> {
         // Whether a copy fits is measured off the UI thread: an untracked
@@ -221,7 +223,12 @@ impl App {
             return Task::none();
         };
         let workdir = Some(workdir);
-        let files: Vec<_> = tracked.iter().chain(&untracked).cloned().collect();
+        let files: Vec<_> = tracked
+            .iter()
+            .chain(&staged)
+            .chain(&untracked)
+            .cloned()
+            .collect();
         Task::perform(
             async move {
                 tokio::task::spawn_blocking(move || {
@@ -237,6 +244,7 @@ impl App {
             move |fits| Message::DiscardMeasured {
                 repo,
                 tracked: tracked.clone(),
+                staged: staged.clone(),
                 untracked: untracked.clone(),
                 fits,
             },
@@ -249,6 +257,7 @@ impl App {
         &mut self,
         repo: gf_core::model::RepoId,
         tracked: Vec<std::path::PathBuf>,
+        staged: Vec<std::path::PathBuf>,
         untracked: Vec<std::path::PathBuf>,
         fits: bool,
     ) -> Task<Message> {
@@ -263,6 +272,9 @@ impl App {
                 .is_some_and(|s| s.submodules.iter().any(|m| &m.path == p))
         };
         let (subs, files): (Vec<_>, Vec<_>) = tracked.iter().cloned().partition(is_submodule);
+        let (staged_subs, staged_files): (Vec<_>, Vec<_>) =
+            staged.iter().cloned().partition(is_submodule);
+        let subs = [subs, staged_subs.clone()].concat();
         let mut body = Vec::new();
         if !files.is_empty() {
             body.push(format!("Throw away unstaged changes in {}?", names(&files)));
@@ -277,10 +289,21 @@ impl App {
                     .into(),
             );
         }
+        if !staged_subs.is_empty() {
+            body.push("A staged change of its commit goes back to HEAD's too.".into());
+        }
+        if !staged_files.is_empty() {
+            body.push(format!(
+                "Throw away all changes, staged and unstaged, in {}? Files new in the index are deleted.",
+                names(&staged_files)
+            ));
+        }
         if !untracked.is_empty() {
             body.push(format!("Delete untracked {}?", names(&untracked)));
         }
-        body.push("Staged changes are kept.".into());
+        if !files.is_empty() {
+            body.push("Staged changes are kept.".into());
+        }
         // Discarded content is saved for undo unless there is too much.
         if !fits {
             body.push(
@@ -298,6 +321,7 @@ impl App {
             "Discard",
             Purpose::Discard {
                 tracked,
+                staged,
                 untracked,
                 saved: fits,
             },
@@ -358,7 +382,7 @@ impl App {
                 diff_view::Role::Commit => Message::CommitDiff(m),
             })),
             diff_view::Output::DiscardSubmodule(path) => {
-                self.confirm_discard(vec![path], Vec::new())
+                self.confirm_discard(vec![path], Vec::new(), Vec::new())
             }
             diff_view::Output::ViewChanges {
                 source,
@@ -807,6 +831,22 @@ impl App {
             sidebar::Output::WorkHistory(branch) => self.show_work_history(branch),
             sidebar::Output::NewWorktree(branch) => self.new_worktree_dialog(Some(branch)),
             sidebar::Output::CopyName(name) => self.copy_text(name.clone(), &name),
+            sidebar::Output::SectionMenu(menu) => self.open_menu(menu.map(Message::Sidebar)),
+            sidebar::Output::Fetch(None) => self.on_toolbar(toolbar::Message::Fetch),
+            sidebar::Output::Fetch(Some(remote)) => {
+                self.sync_op(
+                    format!("fetch {remote}"),
+                    OpKind::Fetch,
+                    |r, opts| async move {
+                        r.fetch(Some(&remote), opts).await?;
+                        // As for fetching all: the tags push compares with.
+                        if let Err(e) = r.record_remote_tags(&remote).await {
+                            tracing::warn!(%remote, error = %e, "could not list remote tags");
+                        }
+                        Ok(())
+                    },
+                )
+            }
             sidebar::Output::Collapse => self.on_shortcut(Shortcut::ToggleRefs),
             sidebar::Output::Drag(branch) => {
                 self.start_drag(super::drag::Dragged::Branch(branch));
@@ -1059,15 +1099,7 @@ impl App {
         let Some(abs) = self.active_tab().map(|tab| tab.repo.cwd().join(path)) else {
             return Task::none();
         };
-        Task::perform(
-            async move {
-                tokio::task::spawn_blocking(move || crate::platform::reveal(&abs))
-                    .await
-                    .map_err(|e| e.to_string())?
-                    .map_err(|e| e.to_string())
-            },
-            Message::PathRevealed,
-        )
+        super::repo_tabs::reveal(abs)
     }
 
     fn copy_text(&mut self, text: String, what: &str) -> Task<Message> {

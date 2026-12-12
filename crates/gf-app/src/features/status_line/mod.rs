@@ -125,6 +125,23 @@ pub struct AgentButton<M> {
     pub on: M,
 }
 
+/// A newer gf: out, downloading, or installed and waiting for a restart.
+#[derive(Debug, Clone)]
+pub struct UpdateButton<M> {
+    pub label: String,
+    pub hint: String,
+    pub tone: UpdateTone,
+    /// `None` while it downloads (nothing to press).
+    pub on: Option<M>,
+}
+
+#[derive(Debug, Clone, Copy, PartialEq, Eq)]
+pub enum UpdateTone {
+    Available,
+    Working,
+    Ready,
+}
+
 /// What pressing parts of the line does.
 #[derive(Debug, Clone)]
 pub struct Actions<M> {
@@ -251,6 +268,7 @@ pub fn view<'a, M: Clone + 'a>(
     flash: Option<&'a Flash>,
     undo: Option<UndoBar<M>>,
     panels: Option<Panels<M>>,
+    update: Option<UpdateButton<M>>,
     actions: Actions<M>,
 ) -> Element<'a, M> {
     let mut left = Row::new().spacing(10).align_y(iced::Alignment::Center);
@@ -333,6 +351,9 @@ pub fn view<'a, M: Clone + 'a>(
             format!("{} {what}  {key}", if lit { "hide" } else { "show" }),
         )
     };
+    if let Some(update) = &update {
+        used += cols(&update.label) + 4;
+    }
     if let Some(panels) = &panels {
         used += 20;
         if let Some(agent) = &panels.agent {
@@ -427,6 +448,21 @@ pub fn view<'a, M: Clone + 'a>(
         }
     } else if tab.is_none() {
         right = right.push(dim(t, "⌘O open · ? help").wrapping(iced::widget::text::Wrapping::None));
+    }
+    if let Some(update) = update {
+        let color = match update.tone {
+            UpdateTone::Available => t.accent(),
+            UpdateTone::Working => t.warning(),
+            UpdateTone::Ready => t.success(),
+        };
+        right = right.push(widgets::tip_top(
+            t,
+            button(mono(t, update.label).color(color))
+                .padding(Padding::from([1, 4]))
+                .style(style::mode_toggle(t, false))
+                .on_press_maybe(update.on),
+            update.hint,
+        ));
     }
     if let Some(panels) = panels {
         let agent = panels.agent.map(|agent| {

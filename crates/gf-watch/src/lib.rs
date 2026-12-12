@@ -1,6 +1,7 @@
 //! Watches a repository on disk and publishes what changed to the
 //! [`EventBus`]: working tree files, the index, refs (branches, tags, HEAD)
-//! or config. Events are debounced so a burst of writes (a build, a checkout)
+//! or config. A linked worktree also watches the refs and config it shares
+//! with the other trees, in the repository's common git dir. Events are debounced so a burst of writes (a build, a checkout)
 //! produces one refresh.
 
 use std::collections::HashSet;
@@ -26,12 +27,21 @@ pub enum Change {
     WorkTree(PathBuf),
     Index,
     Refs,
+    /// Refs shared with the other worktrees (branches, tags, the main
+    /// tree's HEAD) changed in the common git dir of a linked worktree.
+    SharedRefs,
     Config,
 }
 
 /// Classifies one changed path. `None` for files that never affect what gf
-/// shows (objects, logs, lock files).
-pub fn classify(path: &Path, workdir: Option<&Path>, git_dir: &Path) -> Option<Change> {
+/// shows (objects, logs, lock files). `common_dir` is the repository's
+/// common git dir, given only for a linked worktree.
+pub fn classify(
+    path: &Path,
+    workdir: Option<&Path>,
+    git_dir: &Path,
+    common_dir: Option<&Path>,
+) -> Option<Change> {
     if let Ok(rel) = path.strip_prefix(git_dir) {
         let first = rel.components().next()?;
         let Component::Normal(first) = first else {
@@ -45,20 +55,24 @@ pub fn classify(path: &Path, workdir: Option<&Path>, git_dir: &Path) -> Option<C
             | "REVERT_HEAD" | "BISECT_LOG" | "rebase-merge" | "rebase-apply" | "packed-refs"
             | "refs" | "reftable" | "shallow" => Some(Change::Refs),
             "config" => Some(Change::Config),
-            // Another tree added or removed (its `gitdir`), locked, or
-            // switched: the list of worktrees. Only these files count: its
-            // index and logs change at every status read there.
-            "worktrees" => {
-                let mut rest = rel.components().skip(2);
-                match (rest.next(), rest.next()) {
-                    (Some(Component::Normal(f)), None)
-                        if f == "gitdir" || f == "locked" || f == "HEAD" =>
-                    {
-                        Some(Change::Refs)
-                    }
-                    _ => None,
-                }
-            }
+            "worktrees" => worktree_listed(rel).then_some(Change::Refs),
+            _ => None,
+        };
+    }
+    // A linked worktree's branches live in the common dir: a commit there
+    // moves `refs/heads/<branch>` and nothing in its own git dir but the
+    // index. Its other files are the main tree's own (index, merge
+    // markers) and change nothing here.
+    if let Some(common) = common_dir
+        && let Ok(rel) = path.strip_prefix(common)
+    {
+        let Some(Component::Normal(first)) = rel.components().next() else {
+            return None;
+        };
+        return match first.to_str()? {
+            "HEAD" | "packed-refs" | "refs" | "reftable" => Some(Change::SharedRefs),
+            "worktrees" => worktree_listed(rel).then_some(Change::SharedRefs),
+            "config" => Some(Change::Config),
             _ => None,
         };
     }
@@ -67,6 +81,18 @@ pub fn classify(path: &Path, workdir: Option<&Path>, git_dir: &Path) -> Option<C
         return None;
     }
     Some(Change::WorkTree(rel.to_path_buf()))
+}
+
+/// Whether `rel` (`worktrees/<name>/<file>` under a git dir) changes the
+/// list of worktrees: a tree added or removed (its `gitdir`), locked, or
+/// switched. Only these files count: its index and logs change at every
+/// status read there.
+fn worktree_listed(rel: &Path) -> bool {
+    let mut rest = rel.components().skip(2);
+    matches!(
+        (rest.next(), rest.next()),
+        (Some(Component::Normal(f)), None) if f == "gitdir" || f == "locked" || f == "HEAD"
+    )
 }
 
 /// Paths `git check-ignore` already reported as ignored, so a build that
@@ -212,14 +238,17 @@ impl std::fmt::Debug for RepoWatcher {
 
 impl RepoWatcher {
     /// Starts watching. Paths should be canonical (as `git rev-parse`
-    /// reports them) so they match what the OS reports.
+    /// reports them) so they match what the OS reports. `common_dir` is
+    /// the repository's common git dir, given only for a linked worktree.
     pub fn start(
         repo: RepoId,
         workdir: Option<PathBuf>,
         git_dir: PathBuf,
+        common_dir: Option<PathBuf>,
         bus: EventBus,
     ) -> Result<Self> {
         let handler_git_dir = git_dir.clone();
+        let handler_common_dir = common_dir.clone();
         let handler_workdir = workdir.clone();
         let mut ignore_cache = IgnoreCache::default();
         let mut debouncer = new_debouncer(DEBOUNCE, move |result: DebounceEventResult| {
@@ -230,10 +259,15 @@ impl RepoWatcher {
                     return;
                 }
             };
-            let (mut paths, mut index, mut refs, mut config, mut many) =
-                (Vec::new(), false, false, false, false);
+            let (mut paths, mut index, mut refs, mut shared, mut config, mut many) =
+                (Vec::new(), false, false, false, false, false);
             for e in &events {
-                match classify(&e.path, handler_workdir.as_deref(), &handler_git_dir) {
+                match classify(
+                    &e.path,
+                    handler_workdir.as_deref(),
+                    &handler_git_dir,
+                    handler_common_dir.as_deref(),
+                ) {
                     Some(Change::WorkTree(p)) => {
                         if paths.len() < MAX_CHECKED {
                             paths.push(p);
@@ -243,6 +277,7 @@ impl RepoWatcher {
                     }
                     Some(Change::Index) => index = true,
                     Some(Change::Refs) => refs = true,
+                    Some(Change::SharedRefs) => shared = true,
                     Some(Change::Config) => config = true,
                     None => {}
                 }
@@ -272,8 +307,11 @@ impl RepoWatcher {
             if index {
                 bus.publish(CoreEvent::IndexChanged(repo));
             }
+            // Reading this tree's refs reads the shared ones too.
             if refs {
                 bus.publish(CoreEvent::RefsChanged(repo));
+            } else if shared {
+                bus.publish(CoreEvent::SharedRefsChanged(repo));
             }
             if config {
                 bus.publish(CoreEvent::ConfigChanged(repo));
@@ -295,6 +333,18 @@ impl RepoWatcher {
                 }
             }
             None => watch(&mut debouncer, &git_dir)?,
+        }
+        // A linked worktree: the shared refs and config. The whole common
+        // dir, as a main tree watches its whole git dir, so refs stored in
+        // a way that starts later (`git refs migrate` adds `reftable/`)
+        // are seen too; `classify` drops the rest. Its own git dir is
+        // watched above in the form `git_dir` is spelled, and it is inside
+        // this one: an event may come twice, in one batch.
+        // Optional: without it this tree's own files are still watched.
+        if let Some(common) = &common_dir
+            && let Err(e) = watch(&mut debouncer, common)
+        {
+            tracing::warn!(error = %e, "shared refs of this worktree are not watched");
         }
         Ok(Self {
             _debouncer: debouncer,
@@ -357,39 +407,45 @@ mod tests {
         let w = Path::new("/r");
         let g = Path::new("/r/.git");
         assert_eq!(
-            classify(Path::new("/r/src/a.rs"), Some(w), g),
+            classify(Path::new("/r/src/a.rs"), Some(w), g, None),
             Some(Change::WorkTree("src/a.rs".into()))
         );
         assert_eq!(
-            classify(Path::new("/r/.git/index"), Some(w), g),
+            classify(Path::new("/r/.git/index"), Some(w), g, None),
             Some(Change::Index)
         );
         assert_eq!(
-            classify(Path::new("/r/.git/refs/heads/main"), Some(w), g),
+            classify(Path::new("/r/.git/refs/heads/main"), Some(w), g, None),
             Some(Change::Refs)
         );
         assert_eq!(
-            classify(Path::new("/r/.git/HEAD"), Some(w), g),
+            classify(Path::new("/r/.git/HEAD"), Some(w), g, None),
             Some(Change::Refs)
         );
         assert_eq!(
-            classify(Path::new("/r/.git/config"), Some(w), g),
+            classify(Path::new("/r/.git/config"), Some(w), g, None),
             Some(Change::Config)
         );
         assert_eq!(
-            classify(Path::new("/r/.git/objects/ab/cd"), Some(w), g),
+            classify(Path::new("/r/.git/objects/ab/cd"), Some(w), g, None),
             None
         );
         for path in ["/r/.git/shallow", "/r/.git/reftable/tables.list"] {
-            assert_eq!(classify(Path::new(path), Some(w), g), Some(Change::Refs));
+            assert_eq!(
+                classify(Path::new(path), Some(w), g, None),
+                Some(Change::Refs)
+            );
         }
-        assert_eq!(classify(Path::new("/r/.git/index.lock"), Some(w), g), None);
         assert_eq!(
-            classify(Path::new("/r/.git/rebase-merge/done"), Some(w), g),
+            classify(Path::new("/r/.git/index.lock"), Some(w), g, None),
+            None
+        );
+        assert_eq!(
+            classify(Path::new("/r/.git/rebase-merge/done"), Some(w), g, None),
             Some(Change::Refs)
         );
         assert_eq!(
-            classify(Path::new("/r/.git/CHERRY_PICK_HEAD"), Some(w), g),
+            classify(Path::new("/r/.git/CHERRY_PICK_HEAD"), Some(w), g, None),
             Some(Change::Refs)
         );
         for path in [
@@ -398,7 +454,7 @@ mod tests {
             "/r/.git/worktrees/feat/HEAD",
         ] {
             assert_eq!(
-                classify(Path::new(path), Some(w), g),
+                classify(Path::new(path), Some(w), g, None),
                 Some(Change::Refs),
                 "{path}"
             );
@@ -408,10 +464,47 @@ mod tests {
             "/r/.git/worktrees/feat/index",
             "/r/.git/worktrees/feat/logs/HEAD",
         ] {
-            assert_eq!(classify(Path::new(path), Some(w), g), None, "{path}");
+            assert_eq!(classify(Path::new(path), Some(w), g, None), None, "{path}");
         }
-        assert_eq!(classify(Path::new("/elsewhere/x"), Some(w), g), None);
-        assert_eq!(classify(Path::new("/r"), Some(w), g), None);
+        assert_eq!(classify(Path::new("/elsewhere/x"), Some(w), g, None), None);
+        assert_eq!(classify(Path::new("/r"), Some(w), g, None), None);
+    }
+
+    #[test]
+    fn classifies_the_common_dir_of_a_linked_worktree() {
+        let w = Path::new("/wt");
+        let common = Path::new("/r/.git");
+        let g = Path::new("/r/.git/worktrees/wt");
+        let at = |p: &str| classify(Path::new(p), Some(w), g, Some(common));
+        assert_eq!(at("/r/.git/worktrees/wt/index"), Some(Change::Index));
+        assert_eq!(at("/r/.git/worktrees/wt/HEAD"), Some(Change::Refs));
+        for path in [
+            "/r/.git/refs/heads/feat",
+            "/r/.git/refs/tags/v1",
+            "/r/.git/packed-refs",
+            "/r/.git/reftable/tables.list",
+            "/r/.git/HEAD",
+            "/r/.git/worktrees/other/gitdir",
+            "/r/.git/worktrees/other/HEAD",
+        ] {
+            assert_eq!(at(path), Some(Change::SharedRefs), "{path}");
+        }
+        assert_eq!(at("/r/.git/config"), Some(Change::Config));
+        for path in [
+            "/r/.git/objects/ab/cd",
+            "/r/.git/logs/refs/heads/feat",
+            "/r/.git/index",
+            "/r/.git/MERGE_HEAD",
+            "/r/.git/worktrees/other/index",
+            "/r/.git/worktrees/wt/logs/HEAD",
+            "/r/.git",
+        ] {
+            assert_eq!(at(path), None, "{path}");
+        }
+        assert_eq!(
+            at("/wt/src/a.rs"),
+            Some(Change::WorkTree("src/a.rs".into()))
+        );
     }
 
     #[tokio::test]
@@ -425,7 +518,8 @@ mod tests {
         let bus = EventBus::default();
         let mut rx = bus.subscribe();
         let id = RepoId::new();
-        let _w = RepoWatcher::start(id, Some(root.clone()), root.join(".git"), bus).unwrap();
+        let git_dir = root.join(".git");
+        let _w = RepoWatcher::start(id, Some(root.clone()), git_dir, None, bus).unwrap();
         // FSEvents needs a moment before it reports changes.
         tokio::time::sleep(Duration::from_millis(500)).await;
 
@@ -458,5 +552,45 @@ mod tests {
             wait_for(&|e| matches!(e, CoreEvent::RefsChanged(r) if *r == id)).await,
             "refs change"
         );
+    }
+
+    /// A commit in a linked worktree moves its branch in the common dir,
+    /// outside the worktree's own git dir: it must still be reported.
+    #[tokio::test]
+    async fn reports_shared_ref_changes_in_a_linked_worktree() {
+        use gf_test_support::TestRepo;
+
+        let repo = TestRepo::new();
+        repo.commit_all("init");
+        repo.git(&["worktree", "add", "-q", "-b", "feat", "wt"]);
+        let root = repo.path().canonicalize().unwrap();
+        let wt = root.join("wt");
+        let common = root.join(".git");
+        let git_dir = common.join("worktrees").join("wt");
+        let bus = EventBus::default();
+        let mut rx = bus.subscribe();
+        let id = RepoId::new();
+        let _w = RepoWatcher::start(id, Some(wt.clone()), git_dir, Some(common), bus).unwrap();
+        tokio::time::sleep(Duration::from_millis(500)).await;
+
+        let mut wait_for_shared = async || {
+            tokio::time::timeout(Duration::from_secs(10), async {
+                loop {
+                    if rx.recv().await.unwrap() == CoreEvent::SharedRefsChanged(id) {
+                        return;
+                    }
+                }
+            })
+            .await
+            .is_ok()
+        };
+
+        let wt_arg = wt.to_str().unwrap();
+        repo.git(&["-C", wt_arg, "commit", "-q", "--allow-empty", "-m", "in wt"]);
+        assert!(wait_for_shared().await, "commit in the worktree");
+        // Moved from the main checkout: nothing changes in the worktree's
+        // own git dir.
+        repo.git(&["update-ref", "refs/heads/feat", "main"]);
+        assert!(wait_for_shared().await, "branch moved elsewhere");
     }
 }

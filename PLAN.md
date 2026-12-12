@@ -188,7 +188,7 @@ trait PipelineApi    { list_for_ref, get, jobs, retry, cancel }
 | **M5 전 명령 지원** | CommandSpec, 자동 폼, 커맨드 팔레트, 내장 터미널, 커스텀 액션 | 다음 |
 | **M6 Git Flow** | init 다이얼로그, start/finish/publish, Flow 사이드바 | |
 | **M7 호스팅** | gf-auth, gf-hosting, GitLab(repo/MR/pipeline), Clone 다이얼로그, GitHub repo/clone | |
-| **M8 macOS 배포** | 아키텍처별 .dmg, `install.sh`, 태그 기반 릴리스 워크플로 ✅ · 남음: 코드 서명·공증, 자동 업데이트, ko/en | 일부 |
+| **M8 macOS 배포** | 아키텍처별 .dmg, `install.sh`, 태그 기반 릴리스 워크플로, 앱 안 업데이트(새 버전 알림 → 다운로드·SHA-256 확인 → 교체 → 다시 시작, macOS·Windows) ✅ · 남음: 코드 서명·공증, ko/en | 일부 |
 | **M9 크로스플랫폼** | Windows x64(0.0.8부터, zip + `install.ps1`, CI 매트릭스) ✅ · 남음: Windows 실기 점검(한글 IME, DPI·다중 모니터), 코드 서명·MSI·winget, Linux | 일부 |
 | **M10 AI 에이전트 연동** | 내장 터미널에서 직접 실행한 Claude Code·Codex·GitHub Copilot CLI의 hook을 받아 WORKTREES·탭·터미널에 상태를 표시하고 최근 턴에 변경된 파일을 표시합니다([docs/AI_INTEGRATION.md](docs/AI_INTEGRATION.md)) | P0 조사 · P1 터미널 연동 · P2 파일 표시 완료 |
 

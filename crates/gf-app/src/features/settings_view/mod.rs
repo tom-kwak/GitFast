@@ -327,6 +327,10 @@ pub enum Message {
     ToggleOptionAsMeta,
     /// Turn copying `.worktreeinclude` files into new worktrees on or off.
     ToggleCopyIncluded,
+    /// Turn looking for new versions by itself on or off.
+    ToggleUpdateCheck,
+    /// Look for a new version now.
+    CheckForUpdates,
     /// Put gf's hook into this agent's settings (`true`), or take it out
     /// (asks first).
     AgentHook(&'static str, bool),
@@ -347,6 +351,11 @@ pub fn view<'a>(t: &'a Tokens, p: Props<'a>) -> Element<'a, Message> {
     let header = row![
         colored(t, "Settings", t.accent()),
         dim(t, concat!("gf v", env!("CARGO_PKG_VERSION"))),
+        widgets::tip(
+            t,
+            widgets::text_button(t, "Check for updates", None, Some(Message::CheckForUpdates),),
+            "ask GitHub now whether a newer gf is out".into(),
+        ),
         space().width(Length::Fill),
         widgets::icon_button(t, "×", t.dim, "close  esc", Message::Close),
     ]
@@ -1044,6 +1053,40 @@ fn tools<'a>(t: &'a Tokens, p: &Props<'a>) -> Element<'a, Message> {
                 ),
             ]
         ),
+        heading(t, "UPDATES", None, None),
+        column![
+            labeled(
+                t,
+                "new versions",
+                row![
+                    if p.settings.updates.check {
+                        mono(t, "look for them on GitHub")
+                    } else {
+                        dim(t, "not looked for")
+                    },
+                    space().width(Length::Fill),
+                    widgets::text_button(
+                        t,
+                        if p.settings.updates.check {
+                            "Off"
+                        } else {
+                            "On"
+                        },
+                        None,
+                        Some(Message::ToggleUpdateCheck),
+                    ),
+                ]
+            ),
+            row![
+                space().width(t.cols(15)),
+                dim(
+                    t,
+                    "at start and once a week; Check for updates (above) asks at once"
+                ),
+            ]
+            .spacing(8),
+        ]
+        .spacing(2),
     ]
     .spacing(10)
     .into()

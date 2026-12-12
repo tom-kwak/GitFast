@@ -190,7 +190,7 @@ impl App {
             .take()
             .map_or_else(|| "clone".to_owned(), |c| c.label);
         if self.quitting {
-            return iced::exit();
+            return self.exit();
         }
         match done.result {
             Ok(()) => {

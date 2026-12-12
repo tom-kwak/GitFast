@@ -108,10 +108,9 @@ impl App {
         if keys.is_empty() {
             return;
         }
-        menu.entries.push(Entry::Separator);
         let keys = keys.into_iter().map(str::to_owned).collect();
-        menu.entries
-            .extend(issue_entries(tab.repo.id(), keys, INLINE_ISSUES));
+        // Above delete…: destructive actions stay last.
+        menu.add_group(issue_entries(tab.repo.id(), keys, INLINE_ISSUES));
     }
 
     /// The next page of issues that did not fit in the menu before.
@@ -153,7 +152,7 @@ fn issue_entries(repo: RepoId, mut keys: Vec<String>, limit: usize) -> Vec<Entry
         .map(|(i, key)| {
             Entry::item(
                 if i == 0 { 'j' } else { ' ' },
-                format!("Open {key} in Jira"),
+                format!("open {key} in Jira"),
                 "open the issue in the browser",
                 Message::OpenJiraIssue(repo, key),
             )
@@ -162,7 +161,7 @@ fn issue_entries(repo: RepoId, mut keys: Vec<String>, limit: usize) -> Vec<Entry
     if !rest.is_empty() {
         entries.push(Entry::item(
             'n',
-            format!("More Jira issues ({})…", rest.len()),
+            format!("more Jira issues ({})…", rest.len()),
             "list the other issues",
             Message::MoreJiraIssues(repo, rest),
         ));

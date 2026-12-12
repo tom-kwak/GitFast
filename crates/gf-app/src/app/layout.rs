@@ -181,10 +181,14 @@ impl App {
     fn terminal_panel<'a>(&'a self, tab: &'a RepoTab) -> Element<'a, Message> {
         let t = &self.tokens;
         let interactive = self.terminal_accepts_input();
-        let shell: Element<'_, Message> = if let Some(view) =
-            tab.terminal
-                .view(interactive, t, Message::Terminal, Message::Terminals)
-        {
+        let focused = self.terminal_has_focus();
+        let shell: Element<'_, Message> = if let Some(view) = tab.terminal.view(
+            interactive,
+            focused,
+            t,
+            Message::Terminal,
+            Message::Terminals,
+        ) {
             view
         } else {
             // No shell: the last one could not start.
@@ -209,7 +213,7 @@ impl App {
         let actions = tab.terminal.actions(t, narrow).map(Message::Terminals);
         let panel = focus::focus_border(
             t,
-            self.terminal_has_focus(),
+            focused,
             widgets::panel_with_header(t, terminal_title(t, &tab.terminal), actions, body),
         );
         // The outer window clears shell focus first, so presses inside retake it.
@@ -406,6 +410,7 @@ impl App {
                 log_open: self.settings.appearance.show_command_log && !tab.terminal.visible(),
                 agent: self.agent_button(),
             }),
+            self.update_button(),
             status_line::Actions {
                 on_changes: tab
                     .is_some_and(|tab| {
@@ -502,7 +507,9 @@ impl App {
             .as_ref()
             .zip(self.active_tab().map(|t| &t.undo));
         let menu_layer: Element<'_, Message> = match (&self.menu, &self.tab_list, undo_list) {
-            (Some(menu), _, _) => opaque(menu.view(t).map(Message::Menu)),
+            // Its own layer takes presses like `opaque`, but lets a right-click
+            // outside the menu through to the row it lands on.
+            (Some(menu), _, _) => menu.view(t).map(Message::Menu),
             (None, Some(list), _) => {
                 opaque(list.view(t, &self.tabs, self.active).map(Message::TabList))
             }

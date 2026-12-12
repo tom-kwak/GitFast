@@ -1405,7 +1405,7 @@ dependencies = [
 
 [[package]]
 name = "gf-agent"
-version = "0.5.0"
+version = "0.6.0"
 dependencies = [
  "serde_json",
  "tempfile",
@@ -1415,7 +1415,7 @@ dependencies = [
 
 [[package]]
 name = "gf-app"
-version = "0.5.0"
+version = "0.6.0"
 dependencies = [
  "anyhow",
  "cap",
@@ -1429,6 +1429,7 @@ dependencies = [
  "gf-hosting-gitlab",
  "gf-macos-quit",
  "gf-test-support",
+ "gf-update",
  "gf-watch",
  "gix-imara-diff",
  "iced",
@@ -1456,15 +1457,15 @@ dependencies = [
 
 [[package]]
 name = "gf-auth"
-version = "0.5.0"
+version = "0.6.0"
 
 [[package]]
 name = "gf-commands"
-version = "0.5.0"
+version = "0.6.0"
 
 [[package]]
 name = "gf-config"
-version = "0.5.0"
+version = "0.6.0"
 dependencies = [
  "directories",
  "gf-core",
@@ -1477,7 +1478,7 @@ dependencies = [
 
 [[package]]
 name = "gf-core"
-version = "0.5.0"
+version = "0.6.0"
 dependencies = [
  "thiserror 2.0.21",
  "tokio",
@@ -1486,11 +1487,11 @@ dependencies = [
 
 [[package]]
 name = "gf-flow"
-version = "0.5.0"
+version = "0.6.0"
 
 [[package]]
 name = "gf-git"
-version = "0.5.0"
+version = "0.6.0"
 dependencies = [
  "gf-core",
  "gf-test-support",
@@ -1507,7 +1508,7 @@ dependencies = [
 
 [[package]]
 name = "gf-hosting"
-version = "0.5.0"
+version = "0.6.0"
 dependencies = [
  "reqwest",
  "serde",
@@ -1517,21 +1518,21 @@ dependencies = [
 
 [[package]]
 name = "gf-hosting-github"
-version = "0.5.0"
+version = "0.6.0"
 dependencies = [
  "gf-hosting",
 ]
 
 [[package]]
 name = "gf-hosting-gitlab"
-version = "0.5.0"
+version = "0.6.0"
 dependencies = [
  "gf-hosting",
 ]
 
 [[package]]
 name = "gf-macos-quit"
-version = "0.5.0"
+version = "0.6.0"
 dependencies = [
  "objc2 0.5.3",
  "objc2-app-kit 0.2.2",
@@ -1540,14 +1541,27 @@ dependencies = [
 
 [[package]]
 name = "gf-test-support"
-version = "0.5.0"
+version = "0.6.0"
 dependencies = [
  "tempfile",
 ]
 
 [[package]]
+name = "gf-update"
+version = "0.6.0"
+dependencies = [
+ "reqwest",
+ "semver",
+ "serde",
+ "serde_json",
+ "sha2",
+ "tempfile",
+ "tokio",
+]
+
+[[package]]
 name = "gf-watch"
-version = "0.5.0"
+version = "0.6.0"
 dependencies = [
  "gf-core",
  "gf-test-support",
@@ -4358,9 +4372,9 @@ dependencies = [
 
 [[package]]
 name = "owned_ttf_parser"
-version = "0.25.1"
+version = "0.25.3"
 source = "registry+https://github.com/rust-lang/crates.io-index"
-checksum = "36820e9051aca1014ddc75770aab4d68bc1e9e632f0f5627c4086bc216fb583b"
+checksum = "9940e65afd456f5d960fb31337ddc19f3ab0d29683527145bde9b68d6a1cf17f"
 dependencies = [
  "ttf-parser",
 ]

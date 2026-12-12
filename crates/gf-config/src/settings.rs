@@ -39,6 +39,29 @@ pub struct Settings {
     /// Shortcuts moved from their default key: action name (`open`,
     /// `refresh`, …) → key in mac glyphs (`⌘⇧O`). See `gf-app`'s keymap.
     pub keys: BTreeMap<String, String>,
+    pub updates: UpdateSettings,
+}
+
+/// New versions of gf (Settings → TOOLS → UPDATES).
+#[derive(Debug, Clone, PartialEq, Serialize, Deserialize)]
+#[serde(default)]
+pub struct UpdateSettings {
+    /// Ask GitHub for a newer release at start and once a week while it runs, and
+    /// show it in the status line. Nothing is downloaded until asked.
+    pub check: bool,
+    /// When GitHub last answered a check (seconds since the Unix epoch):
+    /// the weekly check counts from it, across restarts and sleep.
+    #[serde(skip_serializing_if = "Option::is_none")]
+    pub last_check: Option<u64>,
+}
+
+impl Default for UpdateSettings {
+    fn default() -> Self {
+        Self {
+            check: true,
+            last_check: None,
+        }
+    }
 }
 
 #[derive(Debug, Clone, PartialEq, Serialize, Deserialize)]
@@ -373,6 +396,16 @@ mod tests {
         let s = Settings::load(&dir.path().join("nope.toml")).expect("load");
         assert_eq!(s, Settings::default());
         assert_eq!(s.appearance.theme, "modern");
+    }
+
+    #[test]
+    fn update_checks_are_on_unless_turned_off() {
+        let dir = tempfile::tempdir().expect("tempdir");
+        let path = dir.path().join("settings.toml");
+        std::fs::write(&path, "[updates]\n").expect("write");
+        assert!(Settings::load(&path).expect("load").updates.check);
+        std::fs::write(&path, "[updates]\ncheck = false\n").expect("write");
+        assert!(!Settings::load(&path).expect("load").updates.check);
     }
 
     #[test]

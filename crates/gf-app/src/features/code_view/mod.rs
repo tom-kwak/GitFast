@@ -530,9 +530,20 @@ impl Feature for State {
                 self.dragging = false;
                 let mut entries = Vec::new();
                 if !self.selection().is_empty() {
-                    entries.push(Entry::item('c', "Copy", "⌘C", Message::Copy));
+                    entries.push(
+                        Entry::item('c', "copy", "copy the selected text", Message::Copy)
+                            .shortcut("⌘C"),
+                    );
                 }
-                entries.push(Entry::item('a', "Select All", "⌘A", Message::SelectAll));
+                entries.push(
+                    Entry::item(
+                        'a',
+                        "select all",
+                        "select the whole file",
+                        Message::SelectAll,
+                    )
+                    .shortcut("⌘A"),
+                );
                 return Update::output(Output::Menu(Menu {
                     title: "File contents".into(),
                     entries,

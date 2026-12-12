@@ -140,6 +140,113 @@ fn depth(row: &SideRow) -> usize {
     }
 }
 
+/// What a section header's right-click offers: the header's `+` and what
+/// acts on the whole section. `None` when there is nothing.
+fn section_menu(section: Section, snap: &Snapshot) -> Option<Menu<Message>> {
+    let act = |key, label: &str, hint: &str, a| Entry::item(key, label, hint, Message::Act(a));
+    let (title, entries) = match section {
+        Section::Branches => (
+            "BRANCHES",
+            vec![act(
+                'n',
+                "new branch…",
+                "create a branch",
+                Action::NewBranch,
+            )],
+        ),
+        Section::Remotes => (
+            "REMOTES",
+            if snap.remotes.is_empty() {
+                Vec::new()
+            } else {
+                vec![Entry::item(
+                    'f',
+                    "fetch all remotes",
+                    "get every remote's new commits, branches and tags",
+                    Message::Fetch(None),
+                )]
+            },
+        ),
+        Section::Tags => (
+            "TAGS",
+            vec![act(
+                'n',
+                "new tag on HEAD…",
+                "tag the checked-out commit",
+                Action::NewTag,
+            )],
+        ),
+        Section::Stashes => (
+            "STASHES",
+            vec![act(
+                'n',
+                "stash changes…",
+                "put your changes aside",
+                Action::NewStash,
+            )],
+        ),
+        Section::Submodules => (
+            "SUBMODULES",
+            vec![act(
+                'u',
+                "update all",
+                "check out the recorded commits",
+                Action::UpdateSubmodules,
+            )],
+        ),
+        Section::Lfs => (
+            "LFS",
+            vec![
+                act(
+                    'n',
+                    "track a pattern…",
+                    "store matching files in LFS",
+                    Action::TrackLfs,
+                ),
+                act(
+                    'p',
+                    "lfs pull",
+                    "download the file contents",
+                    Action::LfsPull,
+                ),
+            ],
+        ),
+    };
+    (!entries.is_empty()).then(|| Menu {
+        title: title.to_owned(),
+        entries,
+    })
+}
+
+/// A remote folder's right-click menu.
+/// Whether the REMOTES folder at `path` is a configured remote's own
+/// folder. Remote names may hold `/` (`my/fork`), and refs of a removed
+/// remote can linger, so the folder is matched against `snap.remotes`
+/// instead of being taken as the first path segment.
+fn is_remote_folder(snap: &Snapshot, path: &str) -> bool {
+    snap.remotes.iter().any(|r| r.name == path)
+}
+
+fn remote_menu(name: String) -> Menu<Message> {
+    Menu {
+        title: name.clone(),
+        entries: vec![
+            Entry::item(
+                'f',
+                format!("fetch {name}"),
+                "get its new commits, branches and tags",
+                Message::Fetch(Some(name.clone())),
+            ),
+            Entry::item(
+                'y',
+                "copy name",
+                "copy the remote's name",
+                Message::CopyRemote(name.clone()),
+            ),
+        ],
+    }
+}
+
 /// Branches of one section as a tree of `/` folders: `feature/a` and
 /// `feature/b` are listed under a `feature/` folder (remote branches under
 /// their remote's folder first). `folded` folders hide their contents;
@@ -260,6 +367,14 @@ pub enum Message {
     OpenActions,
     /// Right-click on an item: select it and open its menu.
     RightClick(Selection),
+    /// Right-click on a section header: what the whole section offers.
+    SectionMenu(Section),
+    /// Right-click on a remote's folder in REMOTES.
+    RemoteMenu(String),
+    /// Fetch this remote; `None`: every remote.
+    Fetch(Option<String>),
+    /// Copy a remote's name.
+    CopyRemote(String),
     Scrolled(ScrollPos),
     /// The section's `«` button: hide the sidebar.
     Collapse,
@@ -365,6 +480,10 @@ pub enum Output {
         show: Option<Selection>,
         menu: Menu<Message>,
     },
+    /// A header's or a remote's menu: about no selected item.
+    SectionMenu(Menu<Message>),
+    /// Fetch this remote; `None`: every remote.
+    Fetch(Option<String>),
 }
 
 impl State {
@@ -1126,17 +1245,18 @@ impl State {
             return Some(Menu {
                 title: format!("{n} branches selected"),
                 entries: vec![
-                    Entry::caution(
-                        'd',
-                        "delete selected branches…",
-                        "review the branches before deleting",
-                        Message::Act(Action::Delete),
-                    ),
                     Entry::item(
                         'c',
                         "clear selection",
                         "unmark the selected branches",
                         Message::ClearBranchMarks,
+                    ),
+                    Entry::Separator,
+                    Entry::caution(
+                        'd',
+                        "delete selected branches…",
+                        "review the branches before deleting",
+                        Message::Act(Action::Delete),
                     ),
                 ],
             });
@@ -1523,6 +1643,14 @@ impl State {
                     None => Update::none(),
                 }
             }
+            Message::SectionMenu(section) => snap
+                .and_then(|s| section_menu(section, s))
+                .map_or_else(Update::none, |menu| {
+                    Update::output(Output::SectionMenu(menu))
+                }),
+            Message::RemoteMenu(name) => Update::output(Output::SectionMenu(remote_menu(name))),
+            Message::Fetch(remote) => Update::output(Output::Fetch(remote)),
+            Message::CopyRemote(name) => Update::output(Output::CopyName(name)),
             Message::Act(action) => {
                 // Creating something (`+`, "branch from here…") opens the
                 // section it will appear in, so the new item shows there.
@@ -1621,6 +1749,17 @@ impl State {
                     Some(Item::Pick(sel, _)) => iced::widget::mouse_area(el)
                         .on_right_press(Message::RightClick(sel))
                         .into(),
+                    Some(Item::Fold(Fold::Section(section))) => iced::widget::mouse_area(el)
+                        .on_right_press(Message::SectionMenu(section))
+                        .into(),
+                    // A remote's own folder: `origin/`, not `origin/feature/`.
+                    Some(Item::Fold(Fold::Folder(Section::Remotes, path)))
+                        if is_remote_folder(snap, &path) =>
+                    {
+                        iced::widget::mouse_area(el)
+                            .on_right_press(Message::RemoteMenu(path))
+                            .into()
+                    }
                     _ => el,
                 }
             },
@@ -1854,6 +1993,7 @@ mod tests {
             })
             .collect();
         assert_eq!(keys, vec!['o', 'w', 'm', 'e', 'c', 'h', 'r', 'p', 'y', 'd']);
+        assert!(menu.caution_last());
         // Its work history names the branch.
         assert!(matches!(
             s.update_with(Message::Act(Action::WorkHistory), Some(&snap)).output,
@@ -1948,6 +2088,20 @@ mod tests {
         let _ = s.update_with(Message::Toggle(Section::Branches), Some(&snap));
         let _ = s.update_with(Message::Act(Action::NewBranch), Some(&snap));
         assert!(!s.collapsed.contains(&Section::Branches));
+    }
+
+    #[test]
+    fn deleting_several_branches_comes_last() {
+        let snap = Snapshot {
+            branches: [branch("main", true), branch("dev", false)].into(),
+            ..Snapshot::default()
+        };
+        let s = State {
+            marked_branches: ["refs/heads/dev".to_owned()].into(),
+            ..State::default()
+        };
+        let menu = s.menu(&snap).expect("menu");
+        assert!(menu.caution_last());
     }
 
     #[test]
@@ -2092,5 +2246,26 @@ mod tests {
         };
         let _ = s.update_with(m, Some(&snap));
         assert!(s.is_folded(&folder));
+    }
+
+    #[test]
+    fn only_a_configured_remotes_own_folder_is_a_remote() {
+        let remote = |name: &str| gf_core::model::Remote {
+            name: name.to_owned(),
+            fetch_url: String::new(),
+            fetch_refspecs: Vec::new(),
+            push_url: None,
+        };
+        let snap = Snapshot {
+            remotes: vec![remote("origin"), remote("my/fork")],
+            ..Snapshot::default()
+        };
+        assert!(is_remote_folder(&snap, "origin"));
+        assert!(is_remote_folder(&snap, "my/fork"));
+        // A folder inside a remote, the first segment of a `/` name, and
+        // the leftover refs of a removed remote are not remotes.
+        assert!(!is_remote_folder(&snap, "origin/feature"));
+        assert!(!is_remote_folder(&snap, "my"));
+        assert!(!is_remote_folder(&snap, "old"));
     }
 }

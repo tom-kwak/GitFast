@@ -25,6 +25,9 @@ pub enum CoreEvent {
     IndexChanged(RepoId),
     /// Branches, tags, HEAD or remote refs changed.
     RefsChanged(RepoId),
+    /// Refs this linked worktree shares with the others (branches, tags)
+    /// changed in the common git dir, not in its own.
+    SharedRefsChanged(RepoId),
     ConfigChanged(RepoId),
     Command(CommandEvent),
 }

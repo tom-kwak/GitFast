@@ -38,6 +38,8 @@ use crate::undo;
 pub enum Purpose {
     Discard {
         tracked: Vec<PathBuf>,
+        /// Index and work tree go back to HEAD.
+        staged: Vec<PathBuf>,
         untracked: Vec<PathBuf>,
         /// The dialog promised ⌘Z: refuse to run without a saved copy.
         saved: bool,
@@ -78,8 +80,15 @@ pub enum Purpose {
     CloseTerminal(u64),
     /// Close this repository's tab, stopping what runs in its terminals.
     CloseTab(gf_core::model::RepoId),
-    /// Quit gf, stopping what still runs.
+    /// Close these tabs at once (a tab menu's close others / to the right).
+    CloseTabs(Vec<gf_core::model::RepoId>),
+    /// Quit gf, stopping what still runs (and start the installed
+    /// update, when that was asked for: `App::restart_into`).
     Quit,
+    /// Download the newer gf the status line offers and put it in place.
+    UpdateApp,
+    /// Open a release's page (this copy cannot update itself).
+    OpenReleasePage(String),
     /// Put gf's hook into this agent's settings (`true`), or take it out.
     AgentHook(&'static str, bool),
     /// A linked tree asked for its base: look at it detached (`rev`), or
@@ -690,6 +699,10 @@ impl App {
             }
             Outcome::Cancelled { purpose } => {
                 self.dialog = None;
+                // Not quitting: a later quit only quits.
+                if matches!(purpose, Purpose::Quit) {
+                    self.restart_into = None;
+                }
                 // Not quitting: the dialog it covered is back as it was.
                 if matches!(purpose, Purpose::Quit)
                     && let Some(behind) = self.behind_quit.take()
@@ -754,13 +767,16 @@ impl App {
         match purpose {
             Purpose::Discard {
                 tracked,
+                staged,
                 untracked,
                 saved,
             } => {
-                let subs = self.submodule_paths(&tracked);
+                let subs = self.submodule_paths(&[tracked.clone(), staged.clone()].concat());
                 let scope = gf_git::Scope {
+                    index: staged.clone(),
                     files: tracked
                         .iter()
+                        .chain(&staged)
                         .chain(&untracked)
                         .filter(|p| !subs.contains(p))
                         .cloned()
@@ -771,7 +787,7 @@ impl App {
                 self.op_recorded(
                     format!(
                         "discard {}",
-                        names(&[tracked.clone(), untracked.clone()].concat())
+                        names(&[tracked.clone(), staged.clone(), untracked.clone()].concat())
                     ),
                     OpKind::Generic,
                     Some(if saved {
@@ -779,7 +795,10 @@ impl App {
                     } else {
                         Record::new(scope)
                     }),
-                    move |r| async move { r.discard(&tracked, &untracked).await },
+                    move |r| async move {
+                        r.discard(&tracked, &untracked).await?;
+                        r.discard_staged(&staged).await
+                    },
                 )
             }
             Purpose::ApplyPatches {
@@ -912,7 +931,10 @@ impl App {
             Purpose::OpenWorktreeTab(path) => self.update(Message::Open(path)),
             Purpose::CloseTerminal(id) => self.close_terminal(id),
             Purpose::CloseTab(repo) => self.close_confirmed_tab(repo),
+            Purpose::CloseTabs(repos) => self.drop_tabs(&repos),
             Purpose::Quit => self.quit_confirmed(),
+            Purpose::UpdateApp => self.start_update(),
+            Purpose::OpenReleasePage(url) => self.open_url(&url),
             Purpose::AgentHook(key, install) => self.apply_agent_hook(key, install),
             Purpose::LinkedBase {
                 main: Some(main), ..
