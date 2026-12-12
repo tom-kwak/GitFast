@@ -3,13 +3,16 @@
 //! app maps them and shows the menu where the mouse was pressed.
 //!
 //! Keyboard: the letter shown before an entry runs it, ↑/↓ + Enter choose,
-//! Esc or a click outside closes.
+//! Esc or a click outside closes. A right-click outside closes it and
+//! goes on to what is under it, which may open that row's menu.
 
 use iced::widget::text::Wrapping;
 use iced::widget::{Column, Space, button, container, mouse_area, responsive, row, stack};
-use iced::{Color, Element, Length, Padding, Point};
+use iced::{Color, Element, Length, Padding, Point, Size};
 
 use crate::theme::{Tokens, style};
+
+mod layer;
 use crate::widgets::virtual_list::columns;
 use crate::widgets::{colored, dim};
 
@@ -32,6 +35,9 @@ pub enum Entry<M> {
         label: String,
         hint: String,
         tone: Tone,
+        /// The key that does the same outside the menu (`⌘C`), shown at
+        /// the right of the row.
+        shortcut: Option<String>,
         on: M,
     },
     Separator,
@@ -44,27 +50,26 @@ impl<M> Entry<M> {
             label: label.into(),
             hint: hint.into(),
             tone: Tone::Normal,
+            shortcut: None,
             on,
         }
     }
 
     pub fn caution(key: char, label: impl Into<String>, hint: impl Into<String>, on: M) -> Self {
-        match Self::item(key, label, hint, on) {
-            Self::Item {
-                key,
-                label,
-                hint,
-                on,
-                ..
-            } => Self::Item {
-                key,
-                label,
-                hint,
-                tone: Tone::Caution,
-                on,
-            },
-            sep => sep,
+        let mut entry = Self::item(key, label, hint, on);
+        if let Self::Item { tone, .. } = &mut entry {
+            *tone = Tone::Caution;
         }
+        entry
+    }
+
+    /// Shows `keys` (mac glyphs, as everywhere) at the right of the row.
+    #[must_use]
+    pub fn shortcut(mut self, keys: impl Into<String>) -> Self {
+        if let Self::Item { shortcut, .. } = &mut self {
+            *shortcut = Some(keys.into());
+        }
+        self
     }
 }
 
@@ -75,7 +80,54 @@ pub struct Menu<M> {
     pub entries: Vec<Entry<M>>,
 }
 
+impl<M> Entry<M> {
+    fn is_caution(&self) -> bool {
+        matches!(
+            self,
+            Self::Item {
+                tone: Tone::Caution,
+                ..
+            }
+        )
+    }
+}
+
 impl<M> Menu<M> {
+    /// Adds `group` behind a separator, but above the trailing caution
+    /// group (delete, discard, reset …): destructive actions stay last.
+    pub fn add_group(&mut self, group: impl IntoIterator<Item = Entry<M>>) {
+        let mut added: Vec<Entry<M>> = group.into_iter().collect();
+        if added.is_empty() {
+            return;
+        }
+        let entries = &mut self.entries;
+        // Right after the last item that is not a caution one.
+        let at = entries
+            .iter()
+            .rposition(|e| !e.is_caution() && !matches!(e, Entry::Separator))
+            .map_or(0, |i| i + 1);
+        if at > 0 {
+            added.insert(0, Entry::Separator);
+        }
+        if entries
+            .get(at)
+            .is_some_and(|e| !matches!(e, Entry::Separator))
+        {
+            added.push(Entry::Separator);
+        }
+        entries.splice(at..at, added);
+    }
+
+    /// Whether every caution item comes after all the others.
+    #[cfg(test)]
+    pub fn caution_last(&self) -> bool {
+        let items = self
+            .entries
+            .iter()
+            .filter(|e| !matches!(e, Entry::Separator));
+        items.skip_while(|e| !e.is_caution()).all(Entry::is_caution)
+    }
+
     pub fn map<N>(self, f: impl Fn(M) -> N) -> Menu<N> {
         Menu {
             title: self.title,
@@ -88,12 +140,14 @@ impl<M> Menu<M> {
                         label,
                         hint,
                         tone,
+                        shortcut,
                         on,
                     } => Entry::Item {
                         key,
                         label,
                         hint,
                         tone,
+                        shortcut,
                         on: f(on),
                     },
                     Entry::Separator => Entry::Separator,
@@ -117,6 +171,8 @@ pub enum Key {
 pub enum Message {
     Pick(usize),
     Hover(usize),
+    /// The mouse left the entry.
+    Unhover(usize),
     Close,
 }
 
@@ -146,6 +202,11 @@ impl<M: Clone> State<M> {
             menu,
             active: None,
         }
+    }
+
+    #[cfg(test)]
+    pub fn title(&self) -> &str {
+        &self.menu.title
     }
 
     /// Opened from the keyboard: centered, first item highlighted.
@@ -181,6 +242,12 @@ impl<M: Clone> State<M> {
             Message::Pick(i) => self.run(i),
             Message::Hover(i) => {
                 self.active = Some(i);
+                Outcome::None
+            }
+            Message::Unhover(i) => {
+                if self.active == Some(i) {
+                    self.active = None;
+                }
                 Outcome::None
             }
             Message::Close => Outcome::Close,
@@ -229,6 +296,19 @@ impl<M: Clone> State<M> {
             .chain(std::iter::once(columns(&self.menu.title)))
             .max()
             .unwrap_or(10);
+        // Shortcuts get a column of their own, two columns from the labels.
+        let shortcut_cols = self
+            .menu
+            .entries
+            .iter()
+            .filter_map(|e| match e {
+                Entry::Item {
+                    shortcut: Some(s), ..
+                } => Some(columns(&shortcut_text(s)) + 2),
+                _ => None,
+            })
+            .max()
+            .unwrap_or(0);
         let height = self
             .menu
             .entries
@@ -240,7 +320,7 @@ impl<M: Clone> State<M> {
             .sum::<f32>()
             + row_h
             + 8.0;
-        (t.cols(label_cols) + 24.0, height)
+        (t.cols(label_cols + shortcut_cols) + 24.0, height)
     }
 
     fn menu_box<'a>(&'a self, t: &'a Tokens, width: f32) -> Element<'a, Message> {
@@ -270,6 +350,7 @@ impl<M: Clone> State<M> {
                     label,
                     tone,
                     hint,
+                    shortcut,
                     ..
                 } => {
                     let color = match tone {
@@ -278,9 +359,17 @@ impl<M: Clone> State<M> {
                     };
                     let line = row![
                         colored(t, key.to_string(), t.accent()),
-                        colored(t, label.clone(), color).wrapping(Wrapping::None),
+                        colored(t, label.clone(), color)
+                            .wrapping(Wrapping::None)
+                            .width(Length::Fill),
                     ]
-                    .spacing(10);
+                    .push(
+                        shortcut
+                            .as_ref()
+                            .map(|s| dim(t, shortcut_text(s)).wrapping(Wrapping::None)),
+                    )
+                    .spacing(10)
+                    .align_y(iced::alignment::Vertical::Center);
                     let item = mouse_area(
                         button(line)
                             .width(Length::Fill)
@@ -289,7 +378,8 @@ impl<M: Clone> State<M> {
                             .style(style::row_button(t, self.active == Some(i)))
                             .on_press(Message::Pick(i)),
                     )
-                    .on_enter(Message::Hover(i));
+                    .on_enter(Message::Hover(i))
+                    .on_exit(Message::Unhover(i));
                     crate::widgets::tip_right(t, item, hint.clone())
                 }
             });
@@ -306,21 +396,7 @@ impl<M: Clone> State<M> {
         let (width, height) = self.extent(t);
         let at = self.at;
         let placed = responsive(move |size| {
-            let (x, y) = match at {
-                // Keep the whole menu on screen: shift left, or open upwards.
-                Some(at) => (
-                    at.x.min(size.width - width - 4.0).max(0.0),
-                    if at.y + height > size.height {
-                        (at.y - height).max(0.0)
-                    } else {
-                        at.y
-                    },
-                ),
-                None => (
-                    ((size.width - width) / 2.0).max(0.0),
-                    ((size.height - height) / 3.0).max(0.0),
-                ),
-            };
+            let Point { x, y } = place(at, width, height, size);
             container(self.menu_box(t, width))
                 .padding(Padding {
                     top: y,
@@ -339,13 +415,46 @@ impl<M: Clone> State<M> {
                     ..container::Style::default()
                 }),
         )
-        .on_press(Message::Close)
-        .on_right_press(Message::Close);
-        stack![backdrop, placed].into()
+        .on_press(Message::Close);
+        layer::layer(
+            stack![backdrop, placed],
+            // stack → `placed` (responsive) → its padded container → menu box.
+            |layout| {
+                let placed = layout.children().nth(1)?;
+                let padded = placed.children().next()?;
+                padded.children().next().map(|menu| menu.bounds())
+            },
+            Message::Close,
+        )
+    }
+}
+
+/// Where a `width` × `height` menu goes in a window of `size`: at the
+/// press, shifted left or opened upwards to stay on screen; centered
+/// (a third down) when opened from the keyboard.
+fn place(at: Option<Point>, width: f32, height: f32, size: Size) -> Point {
+    match at {
+        Some(at) => Point::new(
+            at.x.min(size.width - width - 4.0).max(0.0),
+            if at.y + height > size.height {
+                (at.y - height).max(0.0)
+            } else {
+                at.y
+            },
+        ),
+        None => Point::new(
+            ((size.width - width) / 2.0).max(0.0),
+            ((size.height - height) / 3.0).max(0.0),
+        ),
     }
 }
 
 const SEPARATOR_H: f32 = 9.0;
+
+/// A shortcut as this platform and the user's key settings name it.
+fn shortcut_text(keys: &str) -> String {
+    crate::platform::keys::local(keys.into()).into_owned()
+}
 
 #[cfg(test)]
 mod tests {
@@ -397,6 +506,108 @@ mod tests {
                 tone: Tone::Caution,
                 ..
             }
+        ));
+    }
+
+    fn keys(m: &Menu<u8>) -> String {
+        m.entries
+            .iter()
+            .map(|e| match e {
+                Entry::Item { key, .. } => *key,
+                Entry::Separator => '-',
+            })
+            .collect()
+    }
+
+    #[test]
+    fn an_added_group_goes_above_the_caution_group() {
+        let mut m = Menu {
+            title: "t".into(),
+            entries: vec![
+                Entry::item('b', "branch", "", 1),
+                Entry::Separator,
+                Entry::item('y', "copy", "", 3),
+                Entry::Separator,
+                Entry::caution('d', "delete", "", 4),
+            ],
+        };
+        m.add_group([Entry::item('j', "jira", "", 5)]);
+        assert_eq!(keys(&m), "b-y-j-d");
+        assert!(m.caution_last());
+    }
+
+    #[test]
+    fn an_added_group_goes_last_without_a_caution_group() {
+        let mut m = Menu {
+            title: "t".into(),
+            entries: vec![Entry::item('b', "branch", "", 1)],
+        };
+        m.add_group([Entry::item('j', "jira", "", 5)]);
+        assert_eq!(keys(&m), "b-j");
+        let mut only_danger = Menu {
+            title: "t".into(),
+            entries: vec![Entry::caution('d', "delete", "", 4)],
+        };
+        only_danger.add_group([Entry::item('j', "jira", "", 5)]);
+        assert_eq!(keys(&only_danger), "j-d");
+    }
+
+    #[test]
+    fn caution_last_spots_a_caution_item_in_the_middle() {
+        assert!(!menu().menu.caution_last(), "revert sits above copy");
+    }
+
+    #[test]
+    fn leaving_an_entry_clears_its_highlight_only() {
+        let mut m = menu();
+        let _ = m.update(Message::Hover(0));
+        let _ = m.update(Message::Hover(2));
+        let _ = m.update(Message::Unhover(0));
+        assert_eq!(m.active, Some(2), "a late exit from the last entry");
+        let _ = m.update(Message::Unhover(2));
+        assert_eq!(m.active, None);
+        assert_eq!(m.key(Key::Enter), Outcome::None);
+    }
+
+    #[test]
+    fn the_menu_stays_inside_the_window() {
+        let size = Size::new(800.0, 600.0);
+        let at = |x, y| place(Some(Point::new(x, y)), 200.0, 300.0, size);
+        assert_eq!(at(10.0, 20.0), Point::new(10.0, 20.0));
+        assert_eq!(at(700.0, 20.0), Point::new(596.0, 20.0), "shifted left");
+        assert_eq!(at(10.0, 500.0), Point::new(10.0, 200.0), "opens upwards");
+        assert_eq!(at(10.0, 200.0), Point::new(10.0, 200.0), "fits exactly");
+        assert_eq!(
+            place(None, 200.0, 300.0, size),
+            Point::new(300.0, 100.0),
+            "centered from the keyboard"
+        );
+    }
+
+    #[test]
+    fn shortcuts_get_a_column_of_their_own() {
+        let t = crate::theme::preset("dark");
+        let plain = menu();
+        let mut with_keys = menu();
+        let Some(Entry::Item { shortcut, .. }) = with_keys.menu.entries.first_mut() else {
+            panic!("an item first");
+        };
+        *shortcut = Some("⌘B".into());
+        let (narrow, height) = plain.extent(&t);
+        let (wide, same) = with_keys.extent(&t);
+        assert!(wide > narrow, "{wide} > {narrow}");
+        assert!((height - same).abs() < f32::EPSILON, "no extra row");
+        assert!(matches!(
+            Entry::caution('d', "delete", "", 1).shortcut("⌫"),
+            Entry::Item {
+                tone: Tone::Caution,
+                shortcut: Some(_),
+                ..
+            }
+        ));
+        assert!(matches!(
+            Entry::<u8>::Separator.shortcut("⌫"),
+            Entry::Separator
         ));
     }
 }

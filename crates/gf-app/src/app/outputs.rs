@@ -831,6 +831,22 @@ impl App {
             sidebar::Output::WorkHistory(branch) => self.show_work_history(branch),
             sidebar::Output::NewWorktree(branch) => self.new_worktree_dialog(Some(branch)),
             sidebar::Output::CopyName(name) => self.copy_text(name.clone(), &name),
+            sidebar::Output::SectionMenu(menu) => self.open_menu(menu.map(Message::Sidebar)),
+            sidebar::Output::Fetch(None) => self.on_toolbar(toolbar::Message::Fetch),
+            sidebar::Output::Fetch(Some(remote)) => {
+                self.sync_op(
+                    format!("fetch {remote}"),
+                    OpKind::Fetch,
+                    |r, opts| async move {
+                        r.fetch(Some(&remote), opts).await?;
+                        // As for fetching all: the tags push compares with.
+                        if let Err(e) = r.record_remote_tags(&remote).await {
+                            tracing::warn!(%remote, error = %e, "could not list remote tags");
+                        }
+                        Ok(())
+                    },
+                )
+            }
             sidebar::Output::Collapse => self.on_shortcut(Shortcut::ToggleRefs),
             sidebar::Output::Drag(branch) => {
                 self.start_drag(super::drag::Dragged::Branch(branch));
@@ -1083,15 +1099,7 @@ impl App {
         let Some(abs) = self.active_tab().map(|tab| tab.repo.cwd().join(path)) else {
             return Task::none();
         };
-        Task::perform(
-            async move {
-                tokio::task::spawn_blocking(move || crate::platform::reveal(&abs))
-                    .await
-                    .map_err(|e| e.to_string())?
-                    .map_err(|e| e.to_string())
-            },
-            Message::PathRevealed,
-        )
+        super::repo_tabs::reveal(abs)
     }
 
     fn copy_text(&mut self, text: String, what: &str) -> Task<Message> {

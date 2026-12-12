@@ -175,6 +175,8 @@ pub enum Message {
     OpenJiraIssue(RepoId, String),
     MoreJiraIssues(RepoId, Vec<String>),
     Tabs(tabs::Message),
+    /// A tab menu's entry, for the tab of this repository.
+    TabAction(RepoId, repo_tabs::TabAction),
     Toolbar(toolbar::Message),
     Welcome(welcome::Message),
     Prompt(prompt::Message),
@@ -783,11 +785,13 @@ impl App {
             Message::Tabs(m) => match m {
                 tabs::Message::Select(i) => self.select_tab(i),
                 tabs::Message::Close(i) => self.close_tab(i),
+                tabs::Message::Menu(i) => self.tab_menu(i),
                 tabs::Message::Open => self.update(Message::OpenPicker),
                 tabs::Message::Settings => self.toggle_settings(),
                 tabs::Message::List => self.toggle_tab_list(),
                 tabs::Message::Moved(from, to) => self.move_tab(from, to),
             },
+            Message::TabAction(repo, action) => self.on_tab_action(&repo, action),
             Message::Toolbar(m) => self.on_toolbar(m),
             Message::Welcome(m) => match m {
                 welcome::Message::OpenRecent(p) => self.update(Message::Open(p)),

@@ -48,6 +48,7 @@ impl App {
                     .map_or_else(Task::none, |tab| tab.terminal.focus());
             }
             terminal::Message::ShowAgent(id) => return self.show_agent_shell(id),
+            terminal::Message::ListMenu(id) => return self.shell_list_menu(id),
             _ => {}
         }
         let Some(tab) = self.tabs.get_mut(self.active) else {
@@ -94,7 +95,8 @@ impl App {
             // Done above, before the tab is borrowed.
             terminal::Message::Agents
             | terminal::Message::ShowAgent(_)
-            | terminal::Message::ToggleList => Task::none(),
+            | terminal::Message::ToggleList
+            | terminal::Message::ListMenu(_) => Task::none(),
             terminal::Message::Select(id) => tab.terminal.select(id),
             terminal::Message::Menu(id) => {
                 // A program that takes the mouse (vim, htop) gets the click.
@@ -202,44 +204,110 @@ impl App {
     }
 }
 
-/// The shell's right-click menu; Copy only with text selected.
+impl App {
+    /// The menu of shell `id`'s line in the list.
+    fn shell_list_menu(&mut self, id: u64) -> Task<Message> {
+        let Some(tab) = self.active_tab() else {
+            return Task::none();
+        };
+        let Some(session) = tab.terminal.session(id) else {
+            return Task::none();
+        };
+        let menu = shell_list_menu(id, session.name(), tab.terminal.id() == Some(id));
+        self.open_menu(menu)
+    }
+}
+
+/// A shell's menu in the list; `shown`: it is the shell on screen, which
+/// the shell keys and redrawing act on.
+fn shell_list_menu(id: u64, name: String, shown: bool) -> Menu<Message> {
+    let m = |m| Message::Terminals(m);
+    let mut entries = Vec::new();
+    if !shown {
+        entries.push(Entry::item(
+            'o',
+            "show",
+            "show this terminal",
+            m(terminal::Message::Select(id)),
+        ));
+    }
+    let clear = Entry::item(
+        'k',
+        "clear",
+        "the scrollback and the screen",
+        m(terminal::Message::Clear(id)),
+    );
+    if shown {
+        entries.push(clear.shortcut(keys::TERMINAL_CLEAR));
+        entries.push(Entry::item(
+            'r',
+            "redraw",
+            "the program repaints its screen at this size",
+            m(terminal::Message::Redraw(id)),
+        ));
+    } else {
+        entries.push(clear);
+    }
+    entries.push(Entry::Separator);
+    entries.push(Entry::caution(
+        'w',
+        "close",
+        "close this terminal; stops what runs in it",
+        m(terminal::Message::Close(id)),
+    ));
+    Menu {
+        title: name,
+        entries,
+    }
+}
+
+/// The shell's right-click menu; copy only with text selected.
 fn terminal_menu(id: u64, copy: bool) -> Menu<Message> {
     let m = |m| Message::Terminals(m);
     let mut entries = Vec::new();
     if copy {
-        entries.push(Entry::item(
-            'c',
-            "Copy",
-            format!("{} · the selected text", keys::TERMINAL_COPY),
-            m(terminal::Message::Copy(id)),
-        ));
+        entries.push(
+            Entry::item(
+                'c',
+                "copy",
+                "the selected text",
+                m(terminal::Message::Copy(id)),
+            )
+            .shortcut(keys::TERMINAL_COPY),
+        );
     }
-    entries.push(Entry::item(
-        'p',
-        "Paste",
-        format!("{} · the clipboard into the shell", keys::TERMINAL_PASTE),
-        m(terminal::Message::Paste(id)),
-    ));
+    entries.push(
+        Entry::item(
+            'p',
+            "paste",
+            "the clipboard into the shell",
+            m(terminal::Message::Paste(id)),
+        )
+        .shortcut(keys::TERMINAL_PASTE),
+    );
     entries.push(Entry::Separator);
-    entries.push(Entry::item(
-        's',
-        "Split",
-        format!(
-            "{} · another terminal beside this one, in its folder",
-            keys::TERMINAL_SPLIT
-        ),
-        m(terminal::Message::Split(id)),
-    ));
+    entries.push(
+        Entry::item(
+            's',
+            "split",
+            "another terminal beside this one, in its folder",
+            m(terminal::Message::Split(id)),
+        )
+        .shortcut(keys::TERMINAL_SPLIT),
+    );
     entries.push(Entry::Separator);
-    entries.push(Entry::item(
-        'k',
-        "Clear",
-        format!("{} · the scrollback and the screen", keys::TERMINAL_CLEAR),
-        m(terminal::Message::Clear(id)),
-    ));
+    entries.push(
+        Entry::item(
+            'k',
+            "clear",
+            "the scrollback and the screen",
+            m(terminal::Message::Clear(id)),
+        )
+        .shortcut(keys::TERMINAL_CLEAR),
+    );
     entries.push(Entry::item(
         'r',
-        "Redraw",
+        "redraw",
         "the program repaints its screen at this size",
         m(terminal::Message::Redraw(id)),
     ));
@@ -265,14 +333,40 @@ mod tests {
     }
 
     #[test]
+    fn a_listed_shells_menu_shows_it_or_acts_on_it_and_closes_it_last() {
+        let keys = |menu: &Menu<Message>| -> String {
+            menu.entries
+                .iter()
+                .filter_map(|e| match e {
+                    Entry::Item { key, .. } => Some(*key),
+                    Entry::Separator => None,
+                })
+                .collect()
+        };
+        let shown = shell_list_menu(1, "zsh".into(), true);
+        assert_eq!(keys(&shown), "krw");
+        assert!(shown.caution_last());
+        // A hidden shell can be shown; redraw is for the one on screen.
+        let hidden = shell_list_menu(2, "zsh".into(), false);
+        assert_eq!(keys(&hidden), "okw");
+        assert!(matches!(
+            hidden.entries.first(),
+            Some(Entry::Item {
+                on: Message::Terminals(terminal::Message::Select(2)),
+                ..
+            })
+        ));
+    }
+
+    #[test]
     fn the_shell_menu_offers_copy_only_with_a_selection() {
         assert_eq!(
             labels(&terminal_menu(1, true)),
-            ["Copy", "Paste", "Split", "Clear", "Redraw"]
+            ["copy", "paste", "split", "clear", "redraw"]
         );
         assert_eq!(
             labels(&terminal_menu(1, false)),
-            ["Paste", "Split", "Clear", "Redraw"]
+            ["paste", "split", "clear", "redraw"]
         );
     }
 }

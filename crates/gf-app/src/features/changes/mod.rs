@@ -155,12 +155,6 @@ fn file_menu(path: &Path, group: Group, in_head: bool) -> Menu<Message> {
                 format!("git stash push -- {p}"),
                 act(Output::StashFiles(vec![pb.clone()])),
             ),
-            Entry::caution(
-                'd',
-                "discard changes…",
-                format!("git restore --staged --worktree -- {p}"),
-                Message::Discard(pb.clone(), group),
-            ),
         ],
         Group::Staged => vec![
             Entry::item(
@@ -175,22 +169,6 @@ fn file_menu(path: &Path, group: Group, in_head: bool) -> Menu<Message> {
                 format!("git stash push -- {p}"),
                 act(Output::StashFiles(vec![pb.clone()])),
             ),
-            // A file new in the index has nothing to go back to: it goes.
-            if in_head {
-                Entry::caution(
-                    'd',
-                    "discard changes…",
-                    format!("git restore --staged --worktree -- {p}"),
-                    Message::Discard(pb.clone(), group),
-                )
-            } else {
-                Entry::caution(
-                    'd',
-                    "delete file…",
-                    format!("git rm -f -- {p}"),
-                    Message::Discard(pb.clone(), group),
-                )
-            },
         ],
         Group::Untracked => {
             let mut v = vec![Entry::item(
@@ -199,6 +177,7 @@ fn file_menu(path: &Path, group: Group, in_head: bool) -> Menu<Message> {
                 format!("git add -- {p}"),
                 Message::Stage(pb.clone()),
             )];
+            v.push(Entry::Separator);
             v.extend(ignore_patterns(path).into_iter().map(|(k, label, pat)| {
                 Entry::item(
                     k,
@@ -207,12 +186,6 @@ fn file_menu(path: &Path, group: Group, in_head: bool) -> Menu<Message> {
                     act(Output::Ignore(pat)),
                 )
             }));
-            v.push(Entry::caution(
-                'd',
-                "delete file…",
-                format!("rm {p}"),
-                Message::Discard(pb.clone(), group),
-            ));
             v
         }
         Group::Conflicts => vec![
@@ -280,8 +253,41 @@ fn file_menu(path: &Path, group: Group, in_head: bool) -> Menu<Message> {
         'f',
         format!("reveal in {}", crate::platform::FILE_MANAGER),
         "show it in its folder",
-        act(Output::Reveal(pb)),
+        act(Output::Reveal(pb.clone())),
     ));
+    // Destructive actions go last, on their own.
+    let danger = match group {
+        Group::Unstaged => Some(Entry::caution(
+            'd',
+            "discard changes…",
+            format!("git restore --staged --worktree -- {p}"),
+            Message::Discard(pb, group),
+        )),
+        // A file new in the index has nothing to go back to: it goes.
+        Group::Staged if in_head => Some(Entry::caution(
+            'd',
+            "discard changes…",
+            format!("git restore --staged --worktree -- {p}"),
+            Message::Discard(pb, group),
+        )),
+        Group::Staged => Some(Entry::caution(
+            'd',
+            "delete file…",
+            format!("git rm -f -- {p}"),
+            Message::Discard(pb, group),
+        )),
+        Group::Untracked => Some(Entry::caution(
+            'd',
+            "delete file…",
+            format!("rm {p}"),
+            Message::Discard(pb, group),
+        )),
+        Group::Conflicts => None,
+    };
+    if let Some(danger) = danger {
+        entries.push(Entry::Separator);
+        entries.push(danger);
+    }
     Menu { title: p, entries }
 }
 
@@ -822,7 +828,7 @@ mod tests {
             Some(DiffSource::WorkTree("src/a.rs".into())),
             "diff follows"
         );
-        assert_eq!(keys(&menu), "szdvhbxyf");
+        assert_eq!(keys(&menu), "szvhbxyfd");
         // Again on the same row: nothing new to show.
         let out = s
             .update(Message::RightClick("src/a.rs".into(), Group::Unstaged))
@@ -836,7 +842,7 @@ mod tests {
 
         assert_eq!(
             keys(&file_menu("a.rs".as_ref(), Group::Staged, true)),
-            "uzdvhbxyf"
+            "uzvhbxyfd"
         );
         assert_eq!(
             keys(&file_menu("a.rs".as_ref(), Group::Conflicts, true)),
@@ -844,12 +850,28 @@ mod tests {
         );
         assert_eq!(
             keys(&file_menu("logs/x.log".as_ref(), Group::Untracked, true)),
-            "siegdvxyf"
+            "siegvxyfd"
         );
+        assert_eq!(
+            keys(&file_menu("a.rs".as_ref(), Group::Unstaged, true)),
+            "szvhbxyfd"
+        );
+        // Discard and delete come last, under their own separator.
+        for group in [
+            Group::Unstaged,
+            Group::Staged,
+            Group::Untracked,
+            Group::Conflicts,
+        ] {
+            assert!(
+                file_menu("a.rs".as_ref(), group, true).caution_last(),
+                "{group:?}"
+            );
+        }
         // A file new in the index has no history or blame to show yet.
         assert_eq!(
             keys(&file_menu("a.rs".as_ref(), Group::Staged, false)),
-            "uzdvxyf"
+            "uzvxyfd"
         );
     }
 
@@ -952,8 +974,9 @@ mod tests {
         else {
             panic!("menu");
         };
+        assert!(menu.caution_last(), "discard comes after clear selection");
         assert_eq!(menu.title, "2 files selected");
-        assert_eq!(keys(&menu), "szdc", "no unstage: nothing staged is marked");
+        assert_eq!(keys(&menu), "szcd", "no unstage: nothing staged is marked");
         assert!(matches!(
             key(&s, Nav::plain(Key::Space)),
             Some(Message::Act(Output::Stage(paths))) if paths == [p("a"), p("c")]

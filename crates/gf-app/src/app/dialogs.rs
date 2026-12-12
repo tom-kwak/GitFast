@@ -80,6 +80,8 @@ pub enum Purpose {
     CloseTerminal(u64),
     /// Close this repository's tab, stopping what runs in its terminals.
     CloseTab(gf_core::model::RepoId),
+    /// Close these tabs at once (a tab menu's close others / to the right).
+    CloseTabs(Vec<gf_core::model::RepoId>),
     /// Quit gf, stopping what still runs.
     Quit,
     /// Put gf's hook into this agent's settings (`true`), or take it out.
@@ -920,6 +922,7 @@ impl App {
             Purpose::OpenWorktreeTab(path) => self.update(Message::Open(path)),
             Purpose::CloseTerminal(id) => self.close_terminal(id),
             Purpose::CloseTab(repo) => self.close_confirmed_tab(repo),
+            Purpose::CloseTabs(repos) => self.drop_tabs(&repos),
             Purpose::Quit => self.quit_confirmed(),
             Purpose::AgentHook(key, install) => self.apply_agent_hook(key, install),
             Purpose::LinkedBase {

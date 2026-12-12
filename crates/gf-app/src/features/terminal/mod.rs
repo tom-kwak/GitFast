@@ -40,6 +40,8 @@ pub enum Message {
     Close(u64),
     /// This shell was right-clicked: its menu.
     Menu(u64),
+    /// A shell's line in the list was right-clicked: that shell's menu.
+    ListMenu(u64),
     /// Start another shell beside this one, in its folder.
     Split(u64),
     /// The divider right of this shell is dragged.

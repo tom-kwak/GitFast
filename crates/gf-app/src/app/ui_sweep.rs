@@ -116,6 +116,34 @@ fn advance_fixture_remote(repo: &TestRepo) -> String {
 }
 
 #[tokio::test]
+async fn a_remotes_folder_fetches_just_that_remote_and_headers_have_menus() {
+    let mut tip = String::new();
+    let mut ui = Ui::open_with(|repo| tip = advance_fixture_remote(repo)).await;
+    ui.watch_repo();
+    let tracked = |ui: &Ui| ui.fixture.repo.git(&["rev-parse", "origin/main"]);
+    assert_ne!(tracked(&ui).trim(), tip.trim(), "not fetched yet");
+
+    // REMOTES starts folded.
+    let _ = ui.click("REMOTES").await;
+    let _ = ui.right_click("origin/").await;
+    let title = |ui: &Ui| ui.app.menu.as_ref().map(|m| m.title().to_owned());
+    assert_eq!(title(&ui).as_deref(), Some("origin"));
+    let fx = ui.click("fetch origin").await;
+    assert!(fx.repo_changed());
+    assert_eq!(tracked(&ui).trim(), tip.trim());
+
+    // A header's menu is about its section, not the selected branch.
+    let _ = ui.right_click("BRANCHES").await;
+    assert_eq!(title(&ui).as_deref(), Some("BRANCHES"));
+    assert!(ui.shows("new branch"));
+    let _ = ui.send(Message::Menu(context_menu::Message::Close)).await;
+    let _ = ui.right_click("STASHES").await;
+    assert_eq!(title(&ui).as_deref(), Some("STASHES"));
+    let _ = ui.click("stash changes").await;
+    assert!(ui.app.dialog.is_some(), "the stash dialog, as `+` opens");
+}
+
+#[tokio::test]
 async fn sync_pull_runs_quietly_when_the_remote_can_fast_forward() {
     let mut incoming = String::new();
     let mut ui = Ui::open_with(|repo| incoming = advance_fixture_remote(repo)).await;
@@ -1348,7 +1376,15 @@ where
                 if k.is_empty() {
                     continue;
                 }
-                let key = (k.join(" "), button_name);
+                // A right-click past an open menu closes it and does what it
+                // does on the screen below, which that screen's sweep tries:
+                // one such click stands for all of them.
+                let passes_through = k.len() > 1 && k[0] == "Menu(Close)";
+                let key = if passes_through {
+                    ("Menu(Close) · the screen below".to_owned(), button_name)
+                } else {
+                    (k.join(" "), button_name)
+                };
                 let n = by_kind.entry(key.clone()).or_default();
                 *n += 1;
                 // One row of a kind (a commit, a file), every button; once
@@ -1542,6 +1578,32 @@ async fn squash_into_previous_explains_why_the_root_commit_cannot_be_used() {
     assert!(ui.shows("Cannot squash"));
     assert!(ui.shows("first commit has no previous commit"));
     assert!(ui.shows("select it together with the commits after it"));
+}
+
+#[tokio::test]
+async fn right_clicking_another_row_while_a_menu_is_open_opens_its_menu() {
+    let mut ui = Ui::open().await;
+    ui.watch_repo();
+    let title = |ui: &Ui| ui.app.menu.as_ref().map(|m| m.title().to_owned());
+    let _ = ui.right_click("first").await;
+    assert!(title(&ui).is_some_and(|t| t.ends_with("first")));
+    // At once, without a click to close the first menu.
+    let _ = ui.right_click("second").await;
+    assert!(title(&ui).is_some_and(|t| t.ends_with("second")));
+    // A right-click on the menu itself keeps it.
+    let _ = ui.right_click("revert").await;
+    assert!(title(&ui).is_some_and(|t| t.ends_with("second")));
+    // A left click outside only closes it: "third" is not selected.
+    let second = ui.fixture.repo.git(&["rev-parse", "HEAD~1"]);
+    let fx = ui.click("third").await;
+    assert!(ui.app.menu.is_none());
+    assert!(!fx.repo_changed());
+    let selected = ui
+        .app
+        .active_tab()
+        .and_then(|tab| tab.history.selected())
+        .map(ToString::to_string);
+    assert_eq!(selected.as_deref(), Some(second.trim()));
 }
 
 #[tokio::test]
@@ -5434,11 +5496,11 @@ async fn jira_links_are_opt_in_and_shared_by_worktrees() {
 
     let _ = ui.right_click("PROJ-17-login").await;
     assert!(ui.app.menu.is_some());
-    assert!(!ui.shows("Open PROJ-17 in Jira"));
+    assert!(!ui.shows("open PROJ-17 in Jira"));
     let _ = ui.send(Message::Menu(context_menu::Message::Close)).await;
     let _ = ui.right_click("PROJ-17 fix login").await;
     assert!(ui.app.menu.is_some());
-    assert!(!ui.shows("Open PROJ-17 in Jira"));
+    assert!(!ui.shows("open PROJ-17 in Jira"));
     let _ = ui.send(Message::Menu(context_menu::Message::Close)).await;
 
     let _ = ui.send(Message::Key(Shortcut::Settings)).await;
@@ -5465,21 +5527,21 @@ async fn jira_links_are_opt_in_and_shared_by_worktrees() {
 
     let click = ui.right_click("PROJ-17-login").await;
     assert!(
-        ui.shows("Open PROJ-17 in Jira"),
+        ui.shows("open PROJ-17 in Jira"),
         "click: {:?}, menu: {:?}",
         click.messages,
         ui.app.menu
     );
     let _ = ui.send(Message::Menu(context_menu::Message::Close)).await;
     let _ = ui.right_click("PROJ-17 fix login").await;
-    assert!(ui.shows("Open PROJ-17 in Jira"));
-    assert!(ui.shows("Open OPS-9 in Jira"));
+    assert!(ui.shows("open PROJ-17 in Jira"));
+    assert!(ui.shows("open OPS-9 in Jira"));
     let mut menu = ui.app.menu.clone().expect("commit menu");
     assert!(matches!(
         menu.key(context_menu::Key::Char('j')),
         context_menu::Outcome::Run(Message::OpenJiraIssue(_, key)) if key == "PROJ-17"
     ));
-    let _ = ui.click("Open OPS-9 in Jira").await;
+    let _ = ui.click("open OPS-9 in Jira").await;
     assert!(ui.app.menu.is_none());
 
     let _ = ui.send(Message::Open(linked)).await;
@@ -5518,17 +5580,17 @@ async fn jira_menus_page_through_many_issues_and_explain_a_bad_site() {
     ui.app.settings.jira = Settings::load(&file).expect("hand-written settings").jira;
 
     let _ = ui.right_click("squash the release").await;
-    assert!(ui.shows("Open PROJ-5 in Jira"));
-    assert!(!ui.shows("Open PROJ-6 in Jira"));
-    let _ = ui.click("More Jira issues (15)…").await;
-    assert!(ui.shows("Open PROJ-6 in Jira"));
-    assert!(ui.shows("Open PROJ-15 in Jira"));
-    assert!(!ui.shows("Open PROJ-16 in Jira"));
-    let _ = ui.click("More Jira issues (5)…").await;
-    assert!(ui.shows("Open PROJ-20 in Jira"));
-    assert!(!ui.shows("More Jira issues"));
+    assert!(ui.shows("open PROJ-5 in Jira"));
+    assert!(!ui.shows("open PROJ-6 in Jira"));
+    let _ = ui.click("more Jira issues (15)…").await;
+    assert!(ui.shows("open PROJ-6 in Jira"));
+    assert!(ui.shows("open PROJ-15 in Jira"));
+    assert!(!ui.shows("open PROJ-16 in Jira"));
+    let _ = ui.click("more Jira issues (5)…").await;
+    assert!(ui.shows("open PROJ-20 in Jira"));
+    assert!(!ui.shows("more Jira issues"));
 
-    let _ = ui.click("Open PROJ-20 in Jira").await;
+    let _ = ui.click("open PROJ-20 in Jira").await;
     assert!(ui.app.menu.is_none());
     assert!(
         ui.flash()
@@ -8926,7 +8988,7 @@ fn shells_split_side_by_side_from_the_key_the_header_and_the_menu() {
             Some(second),
             "it takes the keys"
         );
-        let _ = ui.click("Split").await;
+        let _ = ui.click("split").await;
         let fourth = ui.app.tabs[0].terminal.id().expect("split from the menu");
         assert!(ui.app.tabs[0].terminal.in_view(fourth));
 
@@ -9423,7 +9485,7 @@ fn shell_keys_paste_and_the_right_click_menu() {
             vec!["\x1bb"]
         );
 
-        // Right-click: the shell's menu (no selection, so no Copy).
+        // Right-click: the shell's menu (no selection, so no copy).
         let mut sim = ui.simulator();
         sim.point_at(inside);
         sim.simulate([iced::Event::Mouse(mouse::Event::ButtonPressed(
@@ -9437,9 +9499,14 @@ fn shell_keys_paste_and_the_right_click_menu() {
         let _ = ui
             .send(Message::Terminals(terminal::Message::Menu(id)))
             .await;
-        assert!(ui.shows("Paste"));
-        assert!(ui.shows("Clear"));
-        assert!(!ui.shows("Copy"));
+        // Whole labels: lower case, they are also parts of other words.
+        let item = |ui: &Ui, label: &str| ui.targets().iter().any(|t| t.label == label);
+        assert!(item(&ui, "paste"));
+        assert!(item(&ui, "clear"));
+        assert!(!item(&ui, "copy"));
+        // Each with the key that does the same in the shell.
+        assert!(ui.shows(crate::platform::keys::TERMINAL_PASTE));
+        assert!(ui.shows(crate::platform::keys::TERMINAL_CLEAR));
 
         // Clear drops the scrollback.
         let _ = ui
@@ -9473,7 +9540,7 @@ fn shell_keys_paste_and_the_right_click_menu() {
         })
         .await
         .expect("output past the screen");
-        let _ = ui.click("Clear").await;
+        let _ = ui.click("clear").await;
         assert!(ui.app.menu.is_none());
         assert_eq!(ui.app.tabs[0].terminal.history_lines(id), 0);
     });
