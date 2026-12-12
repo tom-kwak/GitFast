@@ -38,6 +38,8 @@ use crate::undo;
 pub enum Purpose {
     Discard {
         tracked: Vec<PathBuf>,
+        /// Index and work tree go back to HEAD.
+        staged: Vec<PathBuf>,
         untracked: Vec<PathBuf>,
         /// The dialog promised ⌘Z: refuse to run without a saved copy.
         saved: bool,
@@ -754,13 +756,16 @@ impl App {
         match purpose {
             Purpose::Discard {
                 tracked,
+                staged,
                 untracked,
                 saved,
             } => {
-                let subs = self.submodule_paths(&tracked);
+                let subs = self.submodule_paths(&[tracked.clone(), staged.clone()].concat());
                 let scope = gf_git::Scope {
+                    index: staged.clone(),
                     files: tracked
                         .iter()
+                        .chain(&staged)
                         .chain(&untracked)
                         .filter(|p| !subs.contains(p))
                         .cloned()
@@ -771,7 +776,7 @@ impl App {
                 self.op_recorded(
                     format!(
                         "discard {}",
-                        names(&[tracked.clone(), untracked.clone()].concat())
+                        names(&[tracked.clone(), staged.clone(), untracked.clone()].concat())
                     ),
                     OpKind::Generic,
                     Some(if saved {
@@ -779,7 +784,10 @@ impl App {
                     } else {
                         Record::new(scope)
                     }),
-                    move |r| async move { r.discard(&tracked, &untracked).await },
+                    move |r| async move {
+                        r.discard(&tracked, &untracked).await?;
+                        r.discard_staged(&staged).await
+                    },
                 )
             }
             Purpose::ApplyPatches {

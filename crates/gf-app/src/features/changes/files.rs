@@ -111,15 +111,22 @@ pub(super) struct Marked {
     pub(super) stage: Vec<PathBuf>,
     pub(super) unstage: Vec<PathBuf>,
     pub(super) stash: Vec<PathBuf>,
-    /// Changed files `discard` restores.
-    pub(super) tracked: Vec<PathBuf>,
+    /// Changed files `discard` puts back to HEAD, staged changes too.
+    pub(super) files: Vec<PathBuf>,
     /// New files `discard` deletes.
     pub(super) untracked: Vec<PathBuf>,
 }
 
 impl Marked {
     pub(super) fn can_discard(&self) -> bool {
-        !self.tracked.is_empty() || !self.untracked.is_empty()
+        !self.files.is_empty() || !self.untracked.is_empty()
+    }
+
+    fn discard(self) -> Output {
+        Output::Discard {
+            files: self.files,
+            untracked: self.untracked,
+        }
     }
 }
 
@@ -187,10 +194,7 @@ impl State {
                 Key::Space if !marked.unstage.is_empty() => {
                     Some(Message::Act(Output::Unstage(marked.unstage)))
                 }
-                Key::Char('d') if marked.can_discard() => Some(Message::Act(Output::Discard {
-                    tracked: marked.tracked,
-                    untracked: marked.untracked,
-                })),
+                Key::Char('d') if marked.can_discard() => Some(Message::Act(marked.discard())),
                 _ => None,
             };
             return Some(message.map_or_else(Moved::stay, Moved::message));
@@ -205,10 +209,10 @@ impl State {
                 Key::Space => Some(self.stage_message(path, file)),
                 Key::Char('.') => Some(Message::OpenActions),
                 Key::Char('d') => match group {
-                    Group::Unstaged | Group::Untracked => {
+                    Group::Unstaged | Group::Untracked | Group::Staged => {
                         Some(Message::Discard(path.clone(), group))
                     }
-                    Group::Conflicts | Group::Staged => return Some(Moved::stay()),
+                    Group::Conflicts => return Some(Moved::stay()),
                 },
                 _ => None,
             };
@@ -290,12 +294,12 @@ impl State {
                 StatusEntry::Changed { .. } => {
                     if file.unstaged {
                         marked.stage.push(path.clone());
-                        marked.tracked.push(path.clone());
                     }
                     if file.staged {
                         marked.unstage.push(path.clone());
                     }
                     marked.stash.push(path.clone());
+                    marked.files.push(path.clone());
                 }
             }
         }
@@ -366,15 +370,12 @@ impl State {
             ));
         }
         if marked.can_discard() {
-            let n = marked.tracked.len() + marked.untracked.len();
+            let n = marked.files.len() + marked.untracked.len();
             entries.push(Entry::caution(
                 'd',
                 format!("discard changes… ({n})"),
                 "restore changed files, delete new ones",
-                act(Output::Discard {
-                    tracked: marked.tracked,
-                    untracked: marked.untracked,
-                }),
+                act(marked.discard()),
             ));
         }
         if !entries.is_empty() {
