@@ -8,7 +8,7 @@
 
 use iced::widget::text::Wrapping;
 use iced::widget::{Column, Space, button, container, mouse_area, responsive, row, stack};
-use iced::{Color, Element, Length, Padding, Point, Rectangle, Size};
+use iced::{Color, Element, Length, Padding, Point, Size};
 
 use crate::theme::{Tokens, style};
 
@@ -418,7 +418,12 @@ impl<M: Clone> State<M> {
         .on_press(Message::Close);
         layer::layer(
             stack![backdrop, placed],
-            move |size| Rectangle::new(place(at, width, height, size), Size::new(width, height)),
+            // stack → `placed` (responsive) → its padded container → menu box.
+            |layout| {
+                let placed = layout.children().nth(1)?;
+                let padded = placed.children().next()?;
+                padded.children().next().map(|menu| menu.bounds())
+            },
             Message::Close,
         )
     }

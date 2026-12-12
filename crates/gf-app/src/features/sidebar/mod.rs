@@ -219,6 +219,14 @@ fn section_menu(section: Section, snap: &Snapshot) -> Option<Menu<Message>> {
 }
 
 /// A remote folder's right-click menu.
+/// Whether the REMOTES folder at `path` is a configured remote's own
+/// folder. Remote names may hold `/` (`my/fork`), and refs of a removed
+/// remote can linger, so the folder is matched against `snap.remotes`
+/// instead of being taken as the first path segment.
+fn is_remote_folder(snap: &Snapshot, path: &str) -> bool {
+    snap.remotes.iter().any(|r| r.name == path)
+}
+
 fn remote_menu(name: String) -> Menu<Message> {
     Menu {
         title: name.clone(),
@@ -1746,7 +1754,7 @@ impl State {
                         .into(),
                     // A remote's own folder: `origin/`, not `origin/feature/`.
                     Some(Item::Fold(Fold::Folder(Section::Remotes, path)))
-                        if !path.contains('/') =>
+                        if is_remote_folder(snap, &path) =>
                     {
                         iced::widget::mouse_area(el)
                             .on_right_press(Message::RemoteMenu(path))
@@ -2238,5 +2246,26 @@ mod tests {
         };
         let _ = s.update_with(m, Some(&snap));
         assert!(s.is_folded(&folder));
+    }
+
+    #[test]
+    fn only_a_configured_remotes_own_folder_is_a_remote() {
+        let remote = |name: &str| gf_core::model::Remote {
+            name: name.to_owned(),
+            fetch_url: String::new(),
+            fetch_refspecs: Vec::new(),
+            push_url: None,
+        };
+        let snap = Snapshot {
+            remotes: vec![remote("origin"), remote("my/fork")],
+            ..Snapshot::default()
+        };
+        assert!(is_remote_folder(&snap, "origin"));
+        assert!(is_remote_folder(&snap, "my/fork"));
+        // A folder inside a remote, the first segment of a `/` name, and
+        // the leftover refs of a removed remote are not remotes.
+        assert!(!is_remote_folder(&snap, "origin/feature"));
+        assert!(!is_remote_folder(&snap, "my"));
+        assert!(!is_remote_folder(&snap, "old"));
     }
 }

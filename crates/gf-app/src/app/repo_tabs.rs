@@ -686,23 +686,18 @@ impl App {
         }
     }
 
-    /// Closes the tabs of `repos`. Those with nothing running close at
-    /// once; the others are listed in one confirmation, not one each.
+    /// Closes the tabs of `repos`. With nothing running in any of them they
+    /// close at once; otherwise one confirmation covers them all, so
+    /// cancelling it leaves every tab open.
     pub(super) fn close_tabs(&mut self, repos: Vec<RepoId>) -> Task<Message> {
-        let (busy, idle): (Vec<_>, Vec<_>) = repos.into_iter().partition(|id| {
-            self.tabs
-                .iter()
-                .find(|t| &t.repo.id() == id)
-                .is_some_and(|t| !t.terminal.running().is_empty())
-        });
-        let closed = self.drop_tabs(&idle);
-        if busy.is_empty() {
-            return closed;
-        }
-        let mut body: Vec<String> = self
+        let closing: Vec<_> = self
             .tabs
             .iter()
-            .filter(|t| busy.contains(&t.repo.id()))
+            .filter(|t| repos.contains(&t.repo.id()))
+            .collect();
+        let mut body: Vec<String> = closing
+            .iter()
+            .filter(|t| !t.terminal.running().is_empty())
             .map(|t| {
                 format!(
                     "Still running in {}: {}",
@@ -711,14 +706,24 @@ impl App {
                 )
             })
             .collect();
+        if body.is_empty() {
+            return self.drop_tabs(&repos);
+        }
+        let idle: Vec<String> = closing
+            .iter()
+            .filter(|t| t.terminal.running().is_empty())
+            .map(|t| t.name())
+            .collect();
+        if !idle.is_empty() {
+            body.push(format!("Also closes: {}", idle.join(", ")));
+        }
         body.push("Closing the tabs stops them.".to_owned());
-        let ask = self.confirm(Confirm::delete(
+        self.confirm(Confirm::delete(
             "Close tabs",
             body,
             "Close",
-            Purpose::CloseTabs(busy),
-        ));
-        Task::batch([closed, ask])
+            Purpose::CloseTabs(repos),
+        ))
     }
 
     /// Closes the tabs of `repos` without asking, wherever they are now.

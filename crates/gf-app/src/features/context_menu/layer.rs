@@ -8,11 +8,13 @@ use iced::advanced::widget::{Operation, Tree, tree};
 use iced::advanced::{Clipboard, Layout, Shell, Widget, layout, mouse, overlay, renderer};
 use iced::{Element, Event, Length, Rectangle, Size, Vector};
 
-/// `content` covers the window; `menu` gives the menu box for the
-/// window's size; `close` is sent when a right press passes through.
+/// `content` covers the window; `menu` finds the menu box as drawn in
+/// `content`'s layout, so the box that keeps a right press is the one on
+/// screen, not a size worked out beside it; `close` is sent when a right
+/// press passes through. Without a box nothing passes through.
 pub fn layer<'a, M: Clone + 'a>(
     content: impl Into<Element<'a, M>>,
-    menu: impl Fn(Size) -> Rectangle + 'a,
+    menu: impl Fn(Layout<'_>) -> Option<Rectangle> + 'a,
     close: M,
 ) -> Element<'a, M> {
     Element::new(Layer {
@@ -24,7 +26,7 @@ pub fn layer<'a, M: Clone + 'a>(
 
 struct Layer<'a, M> {
     content: Element<'a, M>,
-    menu: Box<dyn Fn(Size) -> Rectangle + 'a>,
+    menu: Box<dyn Fn(Layout<'_>) -> Option<Rectangle> + 'a>,
     close: M,
 }
 
@@ -38,16 +40,12 @@ impl<M> Layer<'_, M> {
         let Event::Mouse(mouse::Event::ButtonPressed(mouse::Button::Right)) = event else {
             return false;
         };
-        let bounds = layout.bounds();
-        let menu = (self.menu)(bounds.size());
-        let menu = Rectangle {
-            x: bounds.x + menu.x,
-            y: bounds.y + menu.y,
-            ..menu
+        let Some(menu) = (self.menu)(layout) else {
+            return false;
         };
         cursor
             .position()
-            .is_some_and(|p| bounds.contains(p) && !menu.contains(p))
+            .is_some_and(|p| layout.bounds().contains(p) && !menu.contains(p))
     }
 }
 
