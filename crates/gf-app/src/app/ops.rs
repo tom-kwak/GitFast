@@ -80,6 +80,27 @@ fn remotes_to_list(snap: &Snapshot, listed: &std::collections::HashSet<String>) 
         .collect()
 }
 
+/// What `new` kept from before although HEAD moved (another commit or
+/// branch): the refs (branches, tags, the history) if it read only the
+/// status, the submodules' recorded commits if it did not read them.
+/// Covers whatever moved HEAD without asking for these: a status-only
+/// refresh (a refs event missed, a watcher that could not start), or the
+/// shared refs of a linked worktree.
+fn parts_behind_head(old: Option<&Snapshot>, new: &Snapshot) -> Parts {
+    let Some(old) = old else {
+        return Parts::default();
+    };
+    let (was, now) = (&old.status.head, &new.status.head);
+    if !new.loaded.status || (was.oid == now.oid && was.branch == now.branch) {
+        return Parts::default();
+    }
+    Parts {
+        refs: !new.loaded.refs,
+        modules: !new.loaded.modules,
+        ..Parts::default()
+    }
+}
+
 /// Lists the tags of `remotes` (network, read-only) and reloads the refs
 /// so the push count includes unpublished tags. A remote that cannot be
 /// reached stays unlisted: its tags are listed at the next fetch.
@@ -562,6 +583,10 @@ impl App {
                 if refs {
                     tab.worktrees.set_order(worktree_order);
                     tab.worktrees.set_worktrees(&snap.worktrees);
+                }
+                let behind = parts_behind_head(tab.snapshot.as_deref(), &snap);
+                if !behind.is_empty() {
+                    tab.refresh.queue(behind, Touched::default());
                 }
                 tab.snapshot = Some(snap);
                 tab.error = None;
@@ -1619,6 +1644,59 @@ mod tests {
     use gf_git::GitRunner;
     use gf_test_support::TestRepo;
     use std::path::PathBuf;
+
+    #[test]
+    fn a_read_that_finds_head_moved_asks_for_what_it_kept() {
+        let at = |oid: &str, loaded: Parts| {
+            let mut snap = Snapshot::default();
+            snap.status.head.oid = Some(oid.repeat(40).parse().expect("oid"));
+            snap.status.head.branch = Some("feat".into());
+            snap.loaded = loaded;
+            snap
+        };
+        let refs_and_modules = Parts {
+            refs: true,
+            modules: true,
+            ..Parts::default()
+        };
+        let old = at("a", Parts::RELOAD);
+        assert_eq!(
+            parts_behind_head(Some(&old), &at("b", Parts::STATUS)),
+            refs_and_modules
+        );
+        // The shared refs of a linked worktree read without submodules
+        // (reading the refs reads the status too).
+        let shared = Parts {
+            refs: true,
+            ..Parts::STATUS
+        };
+        assert_eq!(
+            parts_behind_head(Some(&old), &at("b", shared)),
+            Parts {
+                modules: true,
+                ..Parts::default()
+            }
+        );
+        assert!(
+            parts_behind_head(Some(&old), &at("b", Parts::ALL)).is_empty(),
+            "read all"
+        );
+        let file_edit = parts_behind_head(Some(&old), &at("a", Parts::STATUS));
+        assert!(file_edit.is_empty(), "file edit");
+        assert!(
+            parts_behind_head(None, &at("b", Parts::STATUS)).is_empty(),
+            "first load"
+        );
+        let page = parts_behind_head(Some(&old), &at("b", Parts::HISTORY));
+        assert!(page.is_empty(), "status not read");
+        let mut switched = at("a", Parts::STATUS);
+        switched.status.head.branch = Some("main".into());
+        assert_eq!(
+            parts_behind_head(Some(&old), &switched),
+            refs_and_modules,
+            "same commit, other branch"
+        );
+    }
 
     async fn open(repo: &TestRepo) -> Repository {
         let runner = GitRunner::new().with_cleared_env().with_env(repo.env());

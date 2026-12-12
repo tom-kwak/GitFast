@@ -330,7 +330,9 @@ gf는 성능이 가장 중요합니다. 새 코드는 아래 규칙을 지킵니
      - 세션 복원은 저장된 활성 탭을 Git이 찾은 작업 디렉터리로 선택합니다. 앞선 탭을 열지 못해 목록의 위치가 바뀌어도 같은 저장소를 선택합니다. 저장된 활성 탭을 열지 못하면 마지막으로 복원된 탭을 표시합니다.
      - 백그라운드 탭은 파일·index 변경을 탭이 보일 때까지 미룹니다. refs·config 변경은 바로 읽습니다(탭에 브랜치 이름이 보이므로).
      - 탭의 새로고침 상태는 대기 중인 요청과 진행 중인 요청을 따로 보관합니다. 로드 중 들어온 파일 변경은 다음 로드에 넘깁니다.
-     - 같은 저장소의 다른 워크트리 탭은 refs·워크트리 목록을 공유하지만, 감시기는 탭마다 자기 git dir만 봅니다. 한 탭에서 refs가 바뀌면(작업 완료, 감시기의 `RefsChanged`) `App::request_shared_refs`가 다른 트리 탭의 새로고침 상태에 공유 refs 변경을 표시하고, 그 탭이 앞으로 올 때 refs를 읽습니다. 백그라운드 탭의 이름은 자기 HEAD라서 미뤄도 됩니다(`Repository::common_dir`로 같은 저장소를 판별).
+     - 같은 저장소의 다른 워크트리 탭은 refs·워크트리 목록을 공유합니다. 한 탭에서 refs가 바뀌면(작업 완료, 감시기의 `RefsChanged`) `App::request_shared_refs`가 다른 트리 탭의 새로고침 상태에 공유 refs 변경을 표시하고, 그 탭이 앞으로 올 때 refs를 읽습니다. 백그라운드 탭의 이름은 자기 HEAD라서 미뤄도 됩니다(`Repository::common_dir`로 같은 저장소를 판별).
+     - 연결된 워크트리 탭의 감시기는 자기 git dir에 더해 공통 디렉터리 전체를 재귀로 봅니다. 그 트리에서 한 커밋도 브랜치 ref는 공통 디렉터리에 쓰기 때문입니다(자기 git dir에는 index만 바뀝니다). 메인 탭이 `.git` 전체를 보는 것과 같은 범위이고, `classify`가 `refs/`·`reftable/`·`packed-refs`·`HEAD`·다른 트리의 `worktrees/<이름>/{gitdir,locked,HEAD}`만 `SharedRefsChanged`로, `config`는 `ConfigChanged`로 보고 나머지(`objects/`, 메인 트리의 index 등)는 버립니다. linked인지는 경로 비교가 아니라 `Repository::is_linked_worktree`로 정합니다(`common_dir`은 canonicalize된 경로라 Windows에서 `\\?\` 접두어가 붙어 git dir과 모양이 다릅니다). 공통 디렉터리 감시가 실패해도 경고만 남기고 자기 트리는 계속 봅니다. 앱은 `SharedRefsChanged`를 위와 같이 공유 refs 변경으로 표시합니다(보이는 탭은 바로 읽습니다).
+     - 안전망: HEAD(커밋이나 브랜치)가 바뀐 로드가 refs나 submodules를 읽지 않았으면 빠진 것을 이어서 읽습니다(`parts_behind_head`). 상태만 읽은 새로고침(감시기가 refs 이벤트를 놓친 경우)과 linked 트리의 공유 refs 로드가 여기에 해당합니다.
    - WORKTREES의 `EDITING`은 미커밋 변경이 있는 워크트리에서 최근 2분 안에 파일이 수정됐거나 연속 조회 사이에 경로별 Git 상태가 바뀌었을 때 표시합니다. 첫 조회와 2분 이상 끊겼다가 재개한 조회에서는 파일 수정 시각만 근거로 사용합니다. 같은 상태를 다시 읽어도 활동 시각은 갱신하지 않습니다.
 2. **필요한 부분만 다시 읽습니다.**
    - 바뀐 것에 맞는 `Parts`만 요청합니다. 히스토리는 `history_key`가 같으면 다시 읽지 않습니다.

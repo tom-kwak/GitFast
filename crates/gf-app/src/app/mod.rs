@@ -1227,6 +1227,15 @@ impl App {
                 );
                 Task::batch([here, self.request_shared_refs(repo)])
             }
+            // Another tree moved a branch or tag: read them when shown, as
+            // after an operation in another tab (`request_shared_refs`).
+            Message::Core(CoreEvent::SharedRefsChanged(repo)) => match self.tab_mut(repo) {
+                Some(tab) => {
+                    tab.refresh.defer_shared_refs();
+                    self.load_due()
+                }
+                None => Task::none(),
+            },
             Message::Core(CoreEvent::ConfigChanged(repo)) => self.request_parts(
                 repo,
                 crate::repo_tab::Parts {
