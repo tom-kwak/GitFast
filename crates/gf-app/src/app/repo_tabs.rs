@@ -148,6 +148,10 @@ impl App {
             repo.id(),
             handle.workdir.clone(),
             handle.git_dir.clone(),
+            // Not compared with the git dir: the common dir is canonical
+            // (`\\?\C:\…` on Windows), the git dir as git spells it.
+            repo.is_linked_worktree()
+                .then(|| repo.common_dir().to_path_buf()),
             self.bus.clone(),
         )
         .map_err(|e| {
