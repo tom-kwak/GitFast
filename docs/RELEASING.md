@@ -13,6 +13,8 @@ git push --atomic origin main release-0.0.16
 
 [release workflow](../.github/workflows/release.yml)가 태그된 커밋을 검증(fmt·clippy·test)하고, macOS·Windows 패키지를 릴리스 노트와 함께 게시합니다. 버전에 `-rc.1` 같은 접미사를 붙이면 별도 설치 스크립트를 가진 프리릴리스가 됩니다.
 
+앱 안 업데이트(`crates/gf-update`, `gf-app/src/platform/update.rs`)는 릴리스의 파일 이름(`gf-macos-arm64.dmg`, `gf-macos-x86_64.dmg`, `gf-windows-x64.zip`)과 옆의 `.sha256`, zip 안의 `VERSION` 파일, `.dmg` 안의 `gf.app`에 기대므로 이것을 바꾸면 앱도 같이 고칩니다. 프리릴리스는 알리지 않습니다(GitHub `releases/latest`가 빼므로).
+
 사용자에게 보이는 기능이 바뀌었으면 README의 기능·성능 섹션도 같은 릴리스에서 고칩니다. 수치에는 출처와 측정 조건을 붙입니다(AGENTS.md "문서 갱신").
 
 ## 웹사이트

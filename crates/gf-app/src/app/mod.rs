@@ -50,6 +50,7 @@ mod terminals;
 #[cfg(test)]
 mod ui_sweep;
 mod undoing;
+mod update;
 mod work_history;
 mod worktree_ops;
 
@@ -234,6 +235,23 @@ pub enum Message {
     Dialog(dialog::Message),
     CodeDialog(code_view::Message),
     PathRevealed(Result<(), String>),
+    /// Ask GitHub whether a newer gf is out; `manual` (Settings' check
+    /// now) also says when there is none.
+    UpdateCheck {
+        manual: bool,
+    },
+    UpdateChecked {
+        manual: bool,
+        result: Result<Box<gf_update::Release>, String>,
+    },
+    /// Hourly: ask GitHub when a week has passed since it last answered.
+    UpdatePoll,
+    /// The status line's update button.
+    UpdatePressed,
+    /// Bytes of the new version downloaded so far, of the total.
+    UpdateProgress(u64, Option<u64>),
+    /// The new version is in place (or why not).
+    UpdateInstalled(Result<(), String>),
     /// The editors installed here (looked for in the background).
     EditorsFound(Vec<crate::platform::editors::Found>),
     /// Opening something in the editor (named) ended.
@@ -467,6 +485,13 @@ pub struct App {
     runner: GitRunner,
     /// Asks hosting services whose token it is (log-in checks).
     hosting_api: crate::hosting::HostingApi,
+    /// Asks GitHub for new releases and downloads them.
+    updates_api: update::UpdateApi,
+    /// A newer gf, from noticed to installed.
+    update: update::UpdateState,
+    /// Start the installed gf once this one has quit (the update's
+    /// restart was asked for).
+    restart_into: Option<crate::platform::update::Target>,
     tabs: Vec<RepoTab>,
     active: usize,
     prompt: prompt::State,
@@ -592,6 +617,9 @@ impl App {
             bus,
             runner,
             hosting_api: crate::hosting::HostingApi::new(),
+            updates_api: update::UpdateApi::new(),
+            update: update::UpdateState::Idle,
+            restart_into: None,
             tabs: Vec::new(),
             active: 0,
             prompt: prompt::State::default(),
@@ -662,6 +690,7 @@ impl App {
         let agent_bridge = app.refresh_agent_bridge();
         // Which agents are connected: the status line's agent button.
         let agent_hooks = app.probe_agent_hooks();
+        let update_check = app.first_update_check();
         (
             app,
             Task::batch([
@@ -672,6 +701,7 @@ impl App {
                 recent_folders,
                 agent_bridge,
                 agent_hooks,
+                update_check,
             ]),
         )
     }
@@ -832,6 +862,12 @@ impl App {
             }
             Message::CodeDialog(m) => self.on_code_view(m),
             Message::EditorsFound(found) => self.editors_found(found),
+            Message::UpdateCheck { manual } => self.check_for_update(manual),
+            Message::UpdateChecked { manual, result } => self.update_checked(manual, result),
+            Message::UpdatePoll => self.update_poll_tick(),
+            Message::UpdatePressed => self.update_pressed(),
+            Message::UpdateProgress(done, total) => self.update_progress(done, total),
+            Message::UpdateInstalled(result) => self.update_installed(result),
             Message::EditorOpened(label, result) => self.editor_opened(label, result),
             Message::PathRevealed(result) => {
                 if let Err(e) = result {
@@ -1955,6 +1991,9 @@ impl App {
                 .flat_map(|tab| tab.terminal.subscriptions())
                 .map(|s| s.map(Message::Terminal)),
         );
+        if let Some(every) = self.update_poll() {
+            subs.push(iced::time::every(every).map(|_| Message::UpdatePoll));
+        }
         if self.tabs.iter().any(|tab| tab.terminal.agents_working()) {
             subs.push(iced::time::every(Duration::from_secs(2)).map(|_| Message::AgentQuiet));
         }

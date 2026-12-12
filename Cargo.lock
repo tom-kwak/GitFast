@@ -1429,6 +1429,7 @@ dependencies = [
  "gf-hosting-gitlab",
  "gf-macos-quit",
  "gf-test-support",
+ "gf-update",
  "gf-watch",
  "gix-imara-diff",
  "iced",
@@ -1543,6 +1544,19 @@ name = "gf-test-support"
 version = "0.5.0"
 dependencies = [
  "tempfile",
+]
+
+[[package]]
+name = "gf-update"
+version = "0.5.0"
+dependencies = [
+ "reqwest",
+ "semver",
+ "serde",
+ "serde_json",
+ "sha2",
+ "tempfile",
+ "tokio",
 ]
 
 [[package]]
