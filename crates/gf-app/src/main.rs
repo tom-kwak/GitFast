@@ -41,6 +41,8 @@ fn main() -> anyhow::Result<()> {
     // <config>/syntaxes (VS Code *.tmLanguage.json or *.sublime-syntax).
     let syntaxes = paths.config_dir().join("syntaxes");
     let _ = std::fs::create_dir_all(&syntaxes);
+    // What an earlier update left beside this copy (Windows' `.old` files).
+    std::thread::spawn(platform::update::clean_up);
     std::thread::spawn(move || {
         for warning in highlight::init(Some(&syntaxes)) {
             tracing::warn!(%warning, "grammar not loaded");

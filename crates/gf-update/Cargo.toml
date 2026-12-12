@@ -1,0 +1,22 @@
+[package]
+name = "gf-update"
+description = "Finds a newer gf release on GitHub and downloads it, checksum verified."
+version.workspace = true
+edition.workspace = true
+rust-version.workspace = true
+license.workspace = true
+publish.workspace = true
+
+[dependencies]
+reqwest.workspace = true
+serde.workspace = true
+serde_json.workspace = true
+semver = "1"
+sha2 = "0.10"
+
+[dev-dependencies]
+tempfile.workspace = true
+tokio = { workspace = true, features = ["macros", "rt"] }
+
+[lints]
+workspace = true

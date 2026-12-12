@@ -82,8 +82,13 @@ pub enum Purpose {
     CloseTab(gf_core::model::RepoId),
     /// Close these tabs at once (a tab menu's close others / to the right).
     CloseTabs(Vec<gf_core::model::RepoId>),
-    /// Quit gf, stopping what still runs.
+    /// Quit gf, stopping what still runs (and start the installed
+    /// update, when that was asked for: `App::restart_into`).
     Quit,
+    /// Download the newer gf the status line offers and put it in place.
+    UpdateApp,
+    /// Open a release's page (this copy cannot update itself).
+    OpenReleasePage(String),
     /// Put gf's hook into this agent's settings (`true`), or take it out.
     AgentHook(&'static str, bool),
     /// A linked tree asked for its base: look at it detached (`rev`), or
@@ -694,6 +699,10 @@ impl App {
             }
             Outcome::Cancelled { purpose } => {
                 self.dialog = None;
+                // Not quitting: a later quit only quits.
+                if matches!(purpose, Purpose::Quit) {
+                    self.restart_into = None;
+                }
                 // Not quitting: the dialog it covered is back as it was.
                 if matches!(purpose, Purpose::Quit)
                     && let Some(behind) = self.behind_quit.take()
@@ -924,6 +933,8 @@ impl App {
             Purpose::CloseTab(repo) => self.close_confirmed_tab(repo),
             Purpose::CloseTabs(repos) => self.drop_tabs(&repos),
             Purpose::Quit => self.quit_confirmed(),
+            Purpose::UpdateApp => self.start_update(),
+            Purpose::OpenReleasePage(url) => self.open_url(&url),
             Purpose::AgentHook(key, install) => self.apply_agent_hook(key, install),
             Purpose::LinkedBase {
                 main: Some(main), ..

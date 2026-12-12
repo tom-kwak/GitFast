@@ -15,16 +15,21 @@ impl App {
     pub(super) fn request_quit(&mut self) -> Task<Message> {
         // Asked again while a cancelled clone cleans up: leave now.
         if self.quitting {
-            return iced::exit();
+            return self.exit();
         }
         if self.quit_asked() {
             return Task::none();
         }
         let mut body = self.running_work();
         if body.is_empty() {
-            return iced::exit();
+            return self.exit();
         }
-        body.push("Quitting stops them.".to_owned());
+        let (title, label, stops) = if self.restart_into.is_some() {
+            ("Restart gf", "Restart", "Restarting stops them.")
+        } else {
+            ("Quit gf", "Quit", "Quitting stops them.")
+        };
+        body.push(stops.to_owned());
         // The question must be in view and have the keys. A dialog open
         // now waits behind it, with what was typed in it.
         self.menu = None;
@@ -32,7 +37,7 @@ impl App {
         self.tab_list = None;
         self.undo_list = None;
         self.behind_quit = self.dialog.take();
-        self.confirm(Confirm::delete("Quit gf", body, "Quit", Purpose::Quit))
+        self.confirm(Confirm::delete(title, body, label, Purpose::Quit))
     }
 
     /// Whether the quit question is open.
@@ -49,7 +54,7 @@ impl App {
             self.quitting = true;
             return Task::none();
         }
-        iced::exit()
+        self.exit()
     }
 
     /// What quitting now would stop, one line each. Reads every shell anew:
@@ -80,6 +85,8 @@ impl App {
         if lines.len() == shells {
             lines.extend(self.log.running());
         }
+        // Not git, so never in the log.
+        lines.extend(self.update_running());
         lines
     }
 
@@ -102,6 +109,7 @@ impl App {
                 .values()
                 .any(|c| c.phase == CheckoutPhase::Running)
             || !self.deleting_branches.is_empty()
+            || self.update_running().is_some()
             || self.log.has_running()
             || self.tabs.iter().any(|tab| tab.terminal.has_shells())
     }

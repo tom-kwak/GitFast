@@ -410,6 +410,7 @@ impl App {
                 log_open: self.settings.appearance.show_command_log && !tab.terminal.visible(),
                 agent: self.agent_button(),
             }),
+            self.update_button(),
             status_line::Actions {
                 on_changes: tab
                     .is_some_and(|tab| {

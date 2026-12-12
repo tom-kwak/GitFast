@@ -14,10 +14,12 @@
 //! - [`editors`]: finding installed editors and opening folders and files in them
 //! - [`quit`]: the system's own ways to quit (macOS menu, Dock, logout)
 //! - [`terminal_shell`], [`terminal_locale`]: the shell in the terminal panel and its locale
+//! - [`update`]: installing a downloaded release over the running gf, and restarting
 
 pub mod editors;
 pub mod keys;
 pub mod quit;
+pub mod update;
 
 use std::path::{Path, PathBuf};
 

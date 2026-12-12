@@ -873,6 +873,8 @@ impl Ui {
             .with_env(fixture.repo.env());
         // Never asks a real hosting service.
         app.hosting_api = crate::hosting::HostingApi::off();
+        // Never asks GitHub for releases.
+        app.updates_api = super::update::UpdateApi::off();
         // Never reads or changes the developer's agent settings.
         app.agent_home = agents::Home::at(home.path(), None);
         Self {

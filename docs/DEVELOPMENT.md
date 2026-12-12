@@ -57,6 +57,7 @@ cargo test --workspace
 | `gf-hosting` | 공통 계정 모델, 제공자 식별과 토큰 설정 인터페이스, 토큰 주인을 묻는 API 호출(`api`) | 개별 제공자 크레이트나 UI에 의존하지 않습니다. HTTP는 gix가 이미 쓰는 reqwest(native-tls)를 씁니다 |
 | `gf-hosting-{github,gitlab}` | 호스트 판별, 토큰 생성 주소와 권한, 사용자 API 주소 등 제공자별 정책 | `gf-hosting`의 인터페이스를 구현합니다. 새 제공자는 `gf-app/src/hosting.rs`에서 등록합니다 |
 | `gf-agent` | AI 코딩 에이전트 연동([AI_INTEGRATION.md](AI_INTEGRATION.md)). 제공자 표(`provider`), hook 입력 해석(`event`), 세션 상태(`session`), 에이전트 설정 파일에 hook 넣기·빼기(`install`), gf ↔ hook 브리지 로컬 소켓(`transport`)과 브리지 바이너리 `gf-agent-hook` | 브리지는 항상 exit 0, 출력 없음(에이전트가 hook의 종료 코드와 출력을 지시로 읽음). UI 의존 금지 |
+| `gf-update` | 새 릴리스 확인(GitHub `releases/latest`, `release-<version>` 태그), 버전 비교, 패키지 다운로드와 `.sha256` 확인 | 설치는 하지 않습니다. 운영체제별 설치·다시 시작은 `gf-app/src/platform/update.rs`에 둡니다 |
 | `gf-config` | 설정(`Settings`), 경로(`AppPaths`), 호스팅 계정 메타데이터와 저장소별 Jira 링크 설정 | serde + toml. Git 호스팅 토큰은 Git credential helper가 보관합니다 |
 | `gf-watch` | 파일 감시 → `CoreEvent` | |
 | `gf-test-support` | 테스트용 임시 저장소 | |
@@ -82,6 +83,7 @@ src/
 ├─ platform/         운영체제별 차이를 모두 모은 곳(§4-1)
 │  ├─ mod.rs         홈 폴더, 경로 구분자, 파일 관리자(reveal), 브라우저, 창 설정
 │  ├─ quit.rs        시스템의 종료 요청(macOS 메뉴·Dock·로그아웃)을 앱에 전달
+│  ├─ update.rs      받은 릴리스를 실행 중인 gf 자리에 설치(macOS: .dmg의 gf.app과 교체, Windows: zip을 풀고 쓰던 파일은 `.old`로), 종료 후 새 gf 실행
 │  ├─ editors.rs     외부 에디터: 설치된 에디터 찾기(macOS 번들 ID, Windows 레지스트리), 열기, 사용자 명령(`%TARGET_PATH%`)
 │  └─ keys.rs        단축키 표기: macOS `⌘⇧K` → 그 외 `Ctrl+Shift+K`
 ├─ app/              루트 App (메시지 라우팅, 화면 조합, 피처 간 조정)
@@ -97,6 +99,7 @@ src/
 │  ├─ advanced.rs    merge/rebase/cherry-pick/bisect
 │  ├─ undoing.rs     ⌘Z/⌘⇧Z: 가드 확인 → (확인창) → 복원, undo 목록
 │  ├─ dialogs.rs     공통 확인 다이얼로그(Confirm, Purpose)
+│  ├─ update.rs      새 버전: 시작 5초 뒤에 확인하고, 그 뒤로는 GitHub가 마지막으로 답한 때(`[updates] last_check`, 벽시계)부터 7일이 지나면 확인(1시간마다 봄. Mac이 잠자도 늦어지지 않음)(Settings → TOOLS → UPDATES, `[updates] check`. 설정 창 머리글의 `Check for updates`는 설정과 상관없이 바로 확인), 상태줄 `↑ gf x.y.z` → 확인창(릴리스 노트 제목) → 다운로드·설치 → `↻ restart`. 설치 중 종료는 확인을 거침. 모든 종료는 `App::exit`를 거쳐 새 gf를 띄움. 임시 폴더 이름에는 프로세스 ID를 붙이고, Windows는 업데이트가 만든 `.old`만(`.gf-old-files`에 적은 것) 지움. 릴리스로 설치하지 않은 사본은 릴리스 페이지를 엶
 │  ├─ quit.rs        종료: ⌘Q·`:quit`·창 닫기·시스템 Quit을 모아, 터미널 프로그램이나 git 작업(fetch/pull/push, clone, 브랜치 전환·삭제, 로그의 쓰기 명령)이 실행 중이면 확인. clone은 취소하고 정리한 뒤 종료. 저장소 탭 닫기의 확인은 repo_tabs.rs
 │  ├─ drag.rs        브랜치·커밋을 체크아웃한 브랜치에 끌어 놓기. 행의 이동 거리는 같은 좌표계로 재고, 마우스를 놓거나 창을 벗어나는 이벤트는 전역에서 받음. 놓으면 merge·rebase·cherry-pick 메뉴(각각 기존 확인을 거침)
 │  ├─ focus.rs       앞에 표시할 모달 판정, 키 라우팅, 포커스 복원, 패널 테두리
