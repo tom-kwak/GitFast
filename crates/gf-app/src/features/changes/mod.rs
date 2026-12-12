@@ -90,7 +90,8 @@ pub enum Output {
     Unstage(Vec<PathBuf>),
     /// Needs confirmation by the app before running.
     Discard {
-        tracked: Vec<PathBuf>,
+        /// Tracked files: staged and unstaged changes both go.
+        files: Vec<PathBuf>,
         untracked: Vec<PathBuf>,
     },
     StageAll,
@@ -157,7 +158,7 @@ fn file_menu(path: &Path, group: Group, in_head: bool) -> Menu<Message> {
             Entry::caution(
                 'd',
                 "discard changes…",
-                format!("git restore -- {p}"),
+                format!("git restore --staged --worktree -- {p}"),
                 Message::Discard(pb.clone(), group),
             ),
         ],
@@ -174,6 +175,22 @@ fn file_menu(path: &Path, group: Group, in_head: bool) -> Menu<Message> {
                 format!("git stash push -- {p}"),
                 act(Output::StashFiles(vec![pb.clone()])),
             ),
+            // A file new in the index has nothing to go back to: it goes.
+            if in_head {
+                Entry::caution(
+                    'd',
+                    "discard changes…",
+                    format!("git restore --staged --worktree -- {p}"),
+                    Message::Discard(pb.clone(), group),
+                )
+            } else {
+                Entry::caution(
+                    'd',
+                    "delete file…",
+                    format!("git rm -f -- {p}"),
+                    Message::Discard(pb.clone(), group),
+                )
+            },
         ],
         Group::Untracked => {
             let mut v = vec![Entry::item(
@@ -725,11 +742,11 @@ impl Feature for State {
             Message::Stage(p) => Update::output(Output::Stage(vec![p])),
             Message::Unstage(p) => Update::output(Output::Unstage(vec![p])),
             Message::Discard(p, Group::Untracked) => Update::output(Output::Discard {
-                tracked: Vec::new(),
+                files: Vec::new(),
                 untracked: vec![p],
             }),
             Message::Discard(p, _) => Update::output(Output::Discard {
-                tracked: vec![p],
+                files: vec![p],
                 untracked: Vec::new(),
             }),
             Message::StageAll => Update::output(Output::StageAll),
@@ -819,7 +836,7 @@ mod tests {
 
         assert_eq!(
             keys(&file_menu("a.rs".as_ref(), Group::Staged, true)),
-            "uzvhbxyf"
+            "uzdvhbxyf"
         );
         assert_eq!(
             keys(&file_menu("a.rs".as_ref(), Group::Conflicts, true)),
@@ -832,7 +849,7 @@ mod tests {
         // A file new in the index has no history or blame to show yet.
         assert_eq!(
             keys(&file_menu("a.rs".as_ref(), Group::Staged, false)),
-            "uzvxyf"
+            "uzdvxyf"
         );
     }
 
@@ -886,8 +903,19 @@ mod tests {
             .update(Message::Discard("u".into(), Group::Untracked))
             .output;
         assert!(
-            matches!(out, Some(Output::Discard { tracked, untracked }) if tracked.is_empty() && untracked.len() == 1)
+            matches!(out, Some(Output::Discard { files, untracked }) if files.is_empty() && untracked.len() == 1)
         );
+    }
+
+    #[test]
+    fn discard_of_a_staged_file_drops_its_changes() {
+        let mut s = State::default();
+        let out = s.update(Message::Discard("s".into(), Group::Staged)).output;
+        assert!(
+            matches!(out, Some(Output::Discard { files, untracked }) if untracked.is_empty() && files == [PathBuf::from("s")])
+        );
+        let menu = s.menu(Path::new("s"), Group::Staged);
+        assert!(keys(&menu).contains('d'), "staged row offers discard");
     }
 
     #[test]
@@ -932,8 +960,8 @@ mod tests {
         ));
         assert!(matches!(
             key(&s, Nav::plain(Key::Char('d'))),
-            Some(Message::Act(Output::Discard { tracked, untracked }))
-                if tracked == [p("a")] && untracked == [p("c")]
+            Some(Message::Act(Output::Discard { files, untracked }))
+                if files == [p("a")] && untracked == [p("c")]
         ));
 
         // ⇧-click marks everything between the anchor and the clicked file.
@@ -957,6 +985,12 @@ mod tests {
         // ⌘A marks every file.
         let _ = s.update_with(Message::MarkAll, Some(&snap), false);
         assert_eq!(s.marks, [p("a"), p("b"), p("c")].into());
+        // Discard takes staged files along: they go back to HEAD too.
+        assert!(matches!(
+            key(&s, Nav::plain(Key::Char('d'))),
+            Some(Message::Act(Output::Discard { files, untracked }))
+                if files == [p("a"), p("b")] && untracked == [p("c")]
+        ));
 
         // A right-click off the marks acts on that file alone.
         let _ = s.update(Message::ClearMarks);
@@ -1017,6 +1051,11 @@ mod tests {
         assert!(matches!(
             msg(&s, Key::Char('d')),
             Some(Message::Discard(_, Group::Untracked))
+        ));
+        let _ = s.update(Message::Select("s".into(), Group::Staged));
+        assert!(matches!(
+            msg(&s, Key::Char('d')),
+            Some(Message::Discard(_, Group::Staged))
         ));
         let _ = s.update(Message::Select("u".into(), Group::Unstaged));
         assert!(msg(&s, Key::Down).is_none(), "already last: stays");

@@ -5,6 +5,7 @@ use std::path::PathBuf;
 use gf_core::Result;
 
 use crate::backend::{CliBackend, IndexOps, LogOps};
+use crate::cli::GitCommand;
 
 /// Paths of submodules (gitlinks, mode 160000) in `git ls-files -s -z`
 /// output: `<mode> <oid> <stage>\t<path>\0`.
@@ -18,9 +19,52 @@ fn parse_gitlinks(out: &[u8]) -> Vec<PathBuf> {
         .collect()
 }
 
+impl CliBackend {
+    /// A command over the user's paths, taken as they are: `app/[id]` is
+    /// that folder, not a glob that also matches `app/i`.
+    fn on_paths<I, S>(
+        &self,
+        args: I,
+        paths: impl IntoIterator<Item = impl AsRef<std::path::Path>>,
+    ) -> GitCommand
+    where
+        I: IntoIterator<Item = S>,
+        S: AsRef<std::ffi::OsStr>,
+    {
+        self.command(args)
+            .paths(paths)
+            .env("GIT_LITERAL_PATHSPECS", "1")
+    }
+
+    /// The submodules (gitlinks) among `paths`, as the index has them.
+    async fn gitlinks(&self, paths: &[PathBuf]) -> Result<Vec<PathBuf>> {
+        if paths.is_empty() {
+            return Ok(Vec::new());
+        }
+        Ok(parse_gitlinks(
+            &self
+                .read(self.on_paths(["ls-files", "-s", "-z"], paths))
+                .await?,
+        ))
+    }
+
+    /// Checks out the commit the index records in these submodules and the
+    /// ones nested in them.
+    async fn update_submodules(&self, gitlinks: &[PathBuf]) -> Result<()> {
+        if !gitlinks.is_empty() {
+            self.exec(self.on_paths(
+                ["submodule", "update", "--init", "--recursive", "--force"],
+                gitlinks,
+            ))
+            .await?;
+        }
+        Ok(())
+    }
+}
+
 impl IndexOps for CliBackend {
     async fn stage(&self, paths: &[PathBuf]) -> Result<()> {
-        self.exec(self.command(["add", "-A"]).paths(paths)).await?;
+        self.exec(self.on_paths(["add", "-A"], paths)).await?;
         Ok(())
     }
 
@@ -31,11 +75,10 @@ impl IndexOps for CliBackend {
 
     async fn unstage(&self, paths: &[PathBuf]) -> Result<()> {
         let cmd = if self.head_exists().await? {
-            self.command(["restore", "--staged"]).paths(paths)
+            self.on_paths(["restore", "--staged"], paths)
         } else {
             // Before the first commit there is no HEAD to restore from.
-            self.command(["rm", "--cached", "-r", "--quiet"])
-                .paths(paths)
+            self.on_paths(["rm", "--cached", "-r", "--quiet"], paths)
         };
         self.exec(cmd).await?;
         Ok(())
@@ -56,32 +99,39 @@ impl IndexOps for CliBackend {
         // succeeds on a submodule but leaves it as it is: a submodule is
         // put back by checking out the commit the superproject records,
         // in it and in the submodules nested inside it.
-        let gitlinks = if tracked.is_empty() {
-            Vec::new()
-        } else {
-            parse_gitlinks(
-                &self
-                    .read(self.command(["ls-files", "-s", "-z"]).paths(tracked))
-                    .await?,
-            )
-        };
+        let gitlinks = self.gitlinks(tracked).await?;
         let files: Vec<&PathBuf> = tracked.iter().filter(|p| !gitlinks.contains(p)).collect();
         if !files.is_empty() {
-            self.exec(self.command(["restore", "--worktree"]).paths(files))
+            self.exec(self.on_paths(["restore", "--worktree"], files))
                 .await?;
         }
-        if !gitlinks.is_empty() {
-            self.exec(
-                self.command(["submodule", "update", "--init", "--recursive", "--force"])
-                    .paths(&gitlinks),
-            )
-            .await?;
-        }
+        self.update_submodules(&gitlinks).await?;
         if !untracked.is_empty() {
-            self.exec(self.command(["clean", "-f", "-d"]).paths(untracked))
+            self.exec(self.on_paths(["clean", "-f", "-d"], untracked))
                 .await?;
         }
         Ok(())
+    }
+
+    async fn discard_staged(&self, paths: &[PathBuf]) -> Result<()> {
+        if paths.is_empty() {
+            return Ok(());
+        }
+        if !self.head_exists().await? {
+            // Before the first commit everything staged is new.
+            self.exec(self.on_paths(["rm", "-r", "-f", "--quiet"], paths))
+                .await?;
+            return Ok(());
+        }
+        // A path HEAD lacks (added in the index) leaves both. A submodule's
+        // index entry goes back to HEAD's commit, but its checkout stays:
+        // that commit is checked out in it next.
+        self.exec(self.on_paths(
+            ["restore", "--source=HEAD", "--staged", "--worktree"],
+            paths,
+        ))
+        .await?;
+        self.update_submodules(&self.gitlinks(paths).await?).await
     }
 
     async fn apply_patch(&self, patch: String, cached: bool, reverse: bool) -> Result<()> {

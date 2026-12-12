@@ -416,6 +416,7 @@ pub enum Message {
     DiscardMeasured {
         repo: RepoId,
         tracked: Vec<std::path::PathBuf>,
+        staged: Vec<std::path::PathBuf>,
         untracked: Vec<std::path::PathBuf>,
         fits: bool,
     },
@@ -1456,9 +1457,10 @@ impl App {
             Message::DiscardMeasured {
                 repo,
                 tracked,
+                staged,
                 untracked,
                 fits,
-            } => self.show_discard(repo, tracked, untracked, fits),
+            } => self.show_discard(repo, tracked, staged, untracked, fits),
             Message::CommitLocated { repo, oid, result } => {
                 self.on_commit_located(repo, oid, result)
             }

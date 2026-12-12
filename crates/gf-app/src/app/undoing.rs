@@ -529,6 +529,32 @@ impl App {
             .collect()
     }
 
+    /// `paths` plus the source path of each staged rename among them:
+    /// putting a rename back to HEAD restores both ends.
+    pub(super) fn with_rename_sources(
+        &self,
+        mut paths: Vec<std::path::PathBuf>,
+    ) -> Vec<std::path::PathBuf> {
+        let Some(s) = self.active_tab().and_then(|t| t.snapshot.as_ref()) else {
+            return paths;
+        };
+        let sources: Vec<_> = s
+            .status
+            .entries
+            .iter()
+            .filter_map(|e| match e {
+                gf_core::model::StatusEntry::Changed {
+                    path,
+                    orig_path: Some(orig),
+                    ..
+                } if paths.contains(path) && !paths.contains(orig) => Some(orig.clone()),
+                _ => None,
+            })
+            .collect();
+        paths.extend(sources);
+        paths
+    }
+
     // ------------------------------------------------------- history list
 
     pub(super) fn toggle_undo_list(&mut self) -> Task<Message> {
