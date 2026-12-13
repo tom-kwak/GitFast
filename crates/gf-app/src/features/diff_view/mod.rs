@@ -999,7 +999,7 @@ impl State {
                     cell: t.char_width(),
                     size: t.font_size,
                 };
-                widgets::selectable_line::selectable_line(
+                let line = widgets::selectable_line::selectable_line(
                     container(text_row).width(Length::Fill).height(Length::Fill),
                     code,
                     geometry,
@@ -1009,8 +1009,9 @@ impl State {
                 .selected(spans, t.diff_selection, marker)
                 .on_drag(self.dragging, move |pointer| {
                     Message::LineDragged(key, pointer)
-                })
-                .into()
+                });
+                // Line numbers and the marker stay put when scrolled sideways.
+                widgets::pin::pin(line, geometry.code_x, t.bg)
             }
         }
     }

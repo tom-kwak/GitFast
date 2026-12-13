@@ -26,6 +26,11 @@ pub(crate) const INFO_COLUMNS: usize = 34;
 const ROW_GAP: f32 = 8.0;
 const ROW_PADDING: f32 = 6.0;
 
+/// Where a row's code starts: after the commit info and the line number.
+fn code_x(t: &Tokens, digits: usize) -> f32 {
+    t.cols(INFO_COLUMNS + digits) + 2.0 * ROW_GAP + ROW_PADDING
+}
+
 #[derive(Debug, Clone)]
 pub struct State {
     pub path: PathBuf,
@@ -270,7 +275,7 @@ impl State {
         let Some((hit, lines)) = self.find.active_match().zip(self.lines.as_ref()) else {
             return Task::none();
         };
-        let code_x = t.cols(INFO_COLUMNS + self.number_columns()) + 2.0 * ROW_GAP + ROW_PADDING;
+        let code_x = code_x(t, self.number_columns());
         file_search::reveal_match(
             hit,
             &lines[hit.row as usize].content,
@@ -339,12 +344,18 @@ impl State {
                             ),
                         ]
                         .spacing(ROW_GAP);
+                        // Who wrote a line and its number stay put when
+                        // scrolled sideways.
+                        let pinned = code_x(t, digits);
                         if uncommitted {
                             // Nothing to find: a local change, not a commit.
-                            return iced::widget::container(line)
-                                .padding(iced::Padding::from([1.0, ROW_PADDING]))
-                                .width(Length::Fill)
-                                .into();
+                            return widgets::pin::pin(
+                                iced::widget::container(line)
+                                    .padding(iced::Padding::from([1.0, ROW_PADDING]))
+                                    .width(Length::Fill),
+                                pinned,
+                                t.bg,
+                            );
                         }
                         let row =
                             widgets::list_row(t, line, false, Message::Select(l.commit.clone()));
@@ -352,7 +363,11 @@ impl State {
                         // the first of its block. The row is as wide as the
                         // longest line, so the tip follows the mouse instead
                         // of sitting under the row's middle.
-                        widgets::tip_at_cursor(t, row, hover(l, now))
+                        widgets::pin::pin(
+                            widgets::tip_at_cursor(t, row, hover(l, now)),
+                            pinned,
+                            t.bg,
+                        )
                     },
                     Message::Scrolled,
                 )

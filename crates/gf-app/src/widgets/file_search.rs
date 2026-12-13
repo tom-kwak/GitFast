@@ -250,7 +250,8 @@ pub fn reveal_match<M: Send + 'static, P>(
     });
     iced::advanced::widget::operate(Reveal {
         target: Id::from(list),
-        x: code_x + x.start..code_x + x.end,
+        x,
+        pinned: code_x,
         y: y..y + row_height,
     })
 }
@@ -358,7 +359,12 @@ pub fn code_text<'a, M: 'a>(
 
 struct Reveal {
     target: Id,
+    /// The match, from the start of the code.
     x: Range<f32>,
+    /// Width of the columns before the code, which stay in place when the
+    /// list has room (see [`crate::widgets::pin`]) and so hide what
+    /// scrolls under them.
+    pinned: f32,
     y: Range<f32>,
 }
 
@@ -391,7 +397,16 @@ impl<M> Operation<M> for Reveal {
             } else {
                 0.0
             };
-        let x = reveal_axis(&self.x, translation.x, width);
+        // The code shows in what pinned columns leave of the width; columns
+        // too wide to pin scroll with it (as the pin decides, by the whole
+        // viewport).
+        let pinned = crate::widgets::pin::pinned_width(self.pinned, bounds.width);
+        let lead = self.pinned - pinned;
+        let x = reveal_axis(
+            &(self.x.start + lead..self.x.end + lead),
+            translation.x,
+            width - pinned,
+        );
         let y = reveal_axis(&self.y, translation.y, height)
             .map(|_| ((self.y.start + self.y.end - height) / 2.0).max(0.0));
         if x.is_some() || y.is_some() {
