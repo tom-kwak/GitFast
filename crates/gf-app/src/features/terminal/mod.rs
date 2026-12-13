@@ -1116,6 +1116,13 @@ impl State {
         self.sessions.iter().any(Session::asking)
     }
 
+    /// What the agent in shell `id` is doing; `None` without one.
+    pub fn agent_activity(&self, id: u64) -> Option<gf_agent::Activity> {
+        self.session(id)
+            .and_then(Session::agent)
+            .map(|a| a.activity.clone())
+    }
+
     /// Whether the agent in shell `id` waits for the user to allow a tool.
     pub fn agent_asking(&self, id: u64) -> bool {
         self.session(id).is_some_and(Session::asking)
