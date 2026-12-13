@@ -4,7 +4,7 @@ use std::sync::Arc;
 
 use iced::Task;
 
-use super::{Code, Document, LIST_ID, Message, Output, Pane, State, row_height};
+use super::{Code, Document, LIST_ID, Message, Output, Pane, Reveal, State, row_height};
 use crate::feature::Update;
 use crate::theme::Tokens;
 use crate::widgets::file_search::{self, Hit};
@@ -59,15 +59,92 @@ impl State {
         hits: Arc<[Hit<Pane>]>,
     ) -> Update<Message, Output> {
         if self.request == request && self.find.accept(generation, hits) {
+            // Opened at a line: its match, not the file's first one.
+            if let Some(reveal) = self.reveal.take() {
+                self.find.select_near(
+                    reveal.line.saturating_sub(1),
+                    reveal.column.saturating_sub(1) as usize,
+                );
+            }
             Update::output(Output::RevealMatch)
         } else {
             Update::none()
         }
     }
 
+    /// Show this line once the file is loaded ([`Reveal`]).
+    pub fn reveal_on_load(&mut self, reveal: Reveal) {
+        self.reveal = Some(reveal);
+    }
+
+    /// The file just loaded: to the line asked for, if any. With text to
+    /// find, its search starts and its match on the line is picked when
+    /// the results come ([`Self::find_results`]); without, the line is
+    /// selected.
+    pub(super) fn loaded_reveal(&mut self) -> Update<Message, Output> {
+        let Some(reveal) = self.reveal.clone() else {
+            return Update::task(self.search());
+        };
+        let row = reveal.line.saturating_sub(1) as usize;
+        let Some(line) = self.code().and_then(|_| self.line_at(Pane::After, row)) else {
+            self.reveal = None;
+            return Update::task(self.search());
+        };
+        let (first, last) = (line.first_column(), line.last_column());
+        match reveal.find {
+            Some(query) if !query.is_empty() => {
+                self.find.open();
+                self.find.set_query(query);
+            }
+            _ => {
+                self.anchor = (row, first);
+                self.head = (row, last);
+            }
+        }
+        // To the line now; to its match once the search is done.
+        Update {
+            task: self.search(),
+            output: Some(Output::RevealMatch),
+        }
+    }
+
+    /// What the file's search looks for and the row of its active match.
+    #[cfg(test)]
+    pub fn find_state(&self) -> (bool, String, Option<u32>) {
+        (
+            self.find.is_open(),
+            self.find.query().to_owned(),
+            self.find.active_match().map(|hit| hit.row),
+        )
+    }
+
+    #[cfg(test)]
+    pub fn shown(&self) -> (&std::path::Path, &gf_git::FileVersion) {
+        (&self.path, &self.version)
+    }
+
+    /// The selected text when it is on one line (⌘⇧F searches for it).
+    pub fn selected_line(&self) -> Option<String> {
+        let text = self.copy_selection()?;
+        let text = text.strip_suffix('\n').unwrap_or(&text);
+        let text = text.strip_suffix('\r').unwrap_or(text);
+        (!text.is_empty() && !text.contains('\n')).then(|| text.to_owned())
+    }
+
     /// Reveal the active match using the target pane's actual viewport dimensions.
     pub(crate) fn reveal_match(&self, t: &Tokens) -> Task<Message> {
-        let Some((hit, code)) = self.find.active_match().zip(self.code()) else {
+        let line_hit;
+        let active = match (self.find.active_match(), &self.reveal) {
+            (Some(hit), _) => Some(hit),
+            // Still waiting for the search: the line asked for.
+            // (Its start: the file may have changed since it was searched.)
+            (None, Some(reveal)) => {
+                line_hit = Hit::at(reveal.line.saturating_sub(1), Pane::After, 0..0);
+                Some(&line_hit)
+            }
+            (None, None) => None,
+        };
+        let Some((hit, code)) = active.zip(self.code()) else {
             return Task::none();
         };
         let row = hit.row as usize;
@@ -77,7 +154,11 @@ impl State {
         let (gutter, list) = if self.split {
             (3, hit.pane.list_id())
         } else {
-            (code.max_line_number.to_string().len().max(3) + 3, LIST_ID)
+            let blame = self.shown_blame().map_or(0, |_| super::blame::BLAME_COLS);
+            (
+                blame + code.max_line_number.to_string().len().max(3) + 3,
+                LIST_ID,
+            )
         };
         file_search::reveal_match(hit, line.text, t, list, t.cols(gutter), row_height(t))
     }

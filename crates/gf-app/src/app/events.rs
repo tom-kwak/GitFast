@@ -3,7 +3,7 @@
 use iced::{event, keyboard, mouse, window};
 
 use super::{Message, focus};
-use crate::features::{context_menu, diff_view, history};
+use crate::features::{context_menu, diff_view};
 use crate::nav::{Key, Nav};
 
 #[derive(Debug, Clone, Copy, PartialEq, Eq)]
@@ -64,6 +64,10 @@ pub enum Shortcut {
     /// ⌘[ / ⌘]: HISTORY / WORKING TREE mode of the main area.
     CodeView(diff_view::Role),
     FindInFile,
+    /// ⌘⇧F: search the text of every file.
+    FindInFiles,
+    /// ⌥⌘B: blame beside the file in the file viewer.
+    BlameInViewer,
     FindMatch {
         back: bool,
     },
@@ -96,14 +100,19 @@ pub(super) fn global_event(
             modifiers,
             physical_key,
             repeat,
+            text,
             ..
         }) => {
+            // AltGr typing (Ctrl+Alt off macOS) is text for the field.
+            let chord = (!crate::platform::keys::types_with_alt_gr(modifiers, text.as_deref()))
+                .then(|| crate::keymap::Chord::of_press(&key, modifiers, physical_key))
+                .flatten();
             let input = focus::KeyInput {
                 shortcut: shortcut(&key, modifiers, physical_key, status)
                     .filter(|s| !repeat || s.repeats()),
                 menu: menu_key(&key, modifiers, physical_key),
                 nav: nav_key(&key, modifiers, physical_key),
-                chord: crate::keymap::Chord::of_press(&key, modifiers, physical_key),
+                chord,
             };
             (input.shortcut.is_some()
                 || input.menu.is_some()
@@ -112,14 +121,10 @@ pub(super) fn global_event(
             .then_some(Message::KeyInput(input))
         }
         iced::Event::InputMethod(iced::advanced::input_method::Event::Preedit(text, _)) => {
-            Some(Message::History(history::Message::Search(
-                history::search::Message::Composing(!text.is_empty()),
-            )))
+            Some(Message::Composing(!text.is_empty()))
         }
         iced::Event::InputMethod(iced::advanced::input_method::Event::Closed) => {
-            Some(Message::History(history::Message::Search(
-                history::search::Message::Composing(false),
-            )))
+            Some(Message::Composing(false))
         }
         // Native dialogs can swallow the key-up of ⌘; never keep it stuck.
         iced::Event::Window(window::Event::Opened { size, .. } | window::Event::Resized(size)) => {

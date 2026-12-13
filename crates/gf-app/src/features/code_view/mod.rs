@@ -3,6 +3,7 @@
 
 #[cfg(test)]
 mod benchmark;
+mod blame;
 mod comparison;
 pub(crate) mod find;
 mod lines;
@@ -15,8 +16,8 @@ use std::sync::Arc;
 
 use self::lines::Position;
 use gf_core::GfError;
-use gf_core::model::{FileChange, FileDiff, LineKind};
-use gf_git::{FILE_PREVIEW_LIMIT, FileVersion, Repository};
+use gf_core::model::{FileChange, FileDiff, LineKind, Oid};
+use gf_git::{BlameLine, FILE_PREVIEW_LIMIT, FileVersion, Repository};
 use iced::advanced::mouse::{Click, click};
 use iced::mouse::Button;
 use iced::widget::{column, container, responsive, row};
@@ -204,6 +205,17 @@ impl Code {
     }
 }
 
+/// A line to show once the file is loaded (picked in Find in Files).
+#[derive(Debug, Clone, PartialEq, Eq)]
+pub struct Reveal {
+    /// 1-based.
+    pub line: u32,
+    /// 1-based byte offset of the first match in the line.
+    pub column: u32,
+    /// Text to search for in the file; its match on the line is selected.
+    pub find: Option<String>,
+}
+
 /// State for a single opening of the dialog, identified by its request ID.
 #[derive(Debug)]
 pub struct State {
@@ -220,6 +232,9 @@ pub struct State {
     split: bool,
     active_pane: Pane,
     find: Search<Pane>,
+    /// The line to show: set until the file is loaded and shown there.
+    reveal: Option<Reveal>,
+    blame: blame::Blame,
 }
 
 #[derive(Debug, Default, Clone, Copy, PartialEq, Eq)]
@@ -247,7 +262,9 @@ pub enum Message {
     FindOpen,
     FindClose,
     FindQuery(String),
-    FindMove { back: bool },
+    FindMove {
+        back: bool,
+    },
     FindResults(u64, u64, Arc<[Hit<Pane>]>),
     Pressed(Pane, usize, TextPointer),
     Extend(Pane, usize, TextPointer),
@@ -255,6 +272,11 @@ pub enum Message {
     DragEnd,
     SelectAll,
     Copy,
+    /// Shows or hides the blame column (⌥⌘B).
+    ToggleBlame,
+    BlameLoaded(u64, Result<Arc<Vec<BlameLine>>, String>),
+    /// A blamed line's commit, to find in the history.
+    BlameSelect(Oid),
     Close,
 }
 
@@ -263,6 +285,10 @@ pub enum Output {
     RevealMatch,
     Copy(String),
     Menu(Menu<Message>),
+    /// Run [`State::load_blame`] with the tab's repository.
+    LoadBlame,
+    /// Find this commit in the history (the viewer closes).
+    ShowCommit(Oid),
     Close,
 }
 
@@ -294,6 +320,8 @@ impl State {
             split: false,
             active_pane: Pane::After,
             find: Search::default(),
+            reveal: None,
+            blame: blame::Blame::default(),
         };
         (state, task)
     }
@@ -453,12 +481,16 @@ impl Feature for State {
             Message::Loaded(request, result) if request == self.request => {
                 self.loaded = Some(result);
                 self.clear_selection();
-                return Update::task(self.search());
+                return self.loaded_reveal();
             }
             Message::Loaded(..) => {}
             Message::FindOpen => return self.open_find(),
-            Message::FindClose => self.find.close(),
+            Message::FindClose => {
+                self.reveal = None;
+                self.find.close();
+            }
             Message::FindQuery(query) => {
+                self.reveal = None;
                 self.find.set_query(query);
                 return Update::task(self.search());
             }
@@ -578,6 +610,12 @@ impl Feature for State {
                     return Update::output(Output::Copy(text));
                 }
             }
+            Message::ToggleBlame => return self.toggle_blame(),
+            Message::BlameLoaded(request, result) if request == self.request => {
+                self.blame_loaded(result);
+            }
+            Message::BlameLoaded(..) => {}
+            Message::BlameSelect(oid) => return Update::output(Output::ShowCommit(oid)),
             Message::Close => return Update::output(Output::Close),
         }
         Update::none()
@@ -626,6 +664,9 @@ impl State {
                 ),
                 hint.into(),
             ));
+        }
+        if self.can_blame() {
+            header = header.push(self.blame_button(t));
         }
         if self.code().is_some() && !self.find_is_open() {
             header = header.push(dim(t, "Find in file ⌘F"));
@@ -685,6 +726,9 @@ impl State {
                 Message::FindClose,
             ));
         }
+        if let Some(status) = self.blame_status(t) {
+            content = content.push(status);
+        }
         let width_ratio = if self.comparison_labels.is_some() {
             0.96
         } else {
@@ -726,6 +770,8 @@ mod tests {
             split: false,
             active_pane: Pane::After,
             find: Search::default(),
+            reveal: None,
+            blame: blame::Blame::default(),
         }
     }
 

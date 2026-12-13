@@ -11,6 +11,7 @@ pub mod conflict_view;
 pub mod context_menu;
 pub mod dialog;
 pub mod diff_view;
+pub mod find_in_files;
 pub mod history;
 pub mod op_banner;
 pub mod prompt;

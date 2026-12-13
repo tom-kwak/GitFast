@@ -37,6 +37,14 @@ impl Chord {
         }
     }
 
+    const fn cmd_alt(key: char) -> Self {
+        Self {
+            alt: true,
+            shift: false,
+            key,
+        }
+    }
+
     const fn cmd_shift(key: char) -> Self {
         Self {
             alt: false,
@@ -157,6 +165,8 @@ pub enum Action {
     RefsMode,
     ToggleLocal,
     FindInFile,
+    FindInFiles,
+    BlameInViewer,
     Settings,
 }
 
@@ -174,6 +184,8 @@ pub const ACTIONS: &[Action] = &[
     Action::RefsMode,
     Action::ToggleLocal,
     Action::FindInFile,
+    Action::FindInFiles,
+    Action::BlameInViewer,
     Action::Settings,
 ];
 
@@ -193,6 +205,8 @@ impl Action {
             Self::RefsMode => "worktrees",
             Self::ToggleLocal => "working-tree",
             Self::FindInFile => "find",
+            Self::FindInFiles => "find-in-files",
+            Self::BlameInViewer => "blame-in-viewer",
             Self::Settings => "settings",
         }
     }
@@ -212,6 +226,8 @@ impl Action {
             Self::RefsMode => "refs ⇄ worktrees",
             Self::ToggleLocal => "history ⇄ working tree",
             Self::FindInFile => "find",
+            Self::FindInFiles => "find in files",
+            Self::BlameInViewer => "blame in the file viewer",
             Self::Settings => "settings",
         }
     }
@@ -230,6 +246,8 @@ impl Action {
             Self::RefsMode => Chord::cmd_shift('b'),
             Self::ToggleLocal => Chord::cmd('e'),
             Self::FindInFile => Chord::cmd('f'),
+            Self::FindInFiles => Chord::cmd_shift('f'),
+            Self::BlameInViewer => Chord::cmd_alt('b'),
             Self::Settings => Chord::cmd(','),
         }
     }
@@ -248,6 +266,8 @@ impl Action {
             Self::RefsMode => Shortcut::RefsMode,
             Self::ToggleLocal => Shortcut::ToggleLocal,
             Self::FindInFile => Shortcut::FindInFile,
+            Self::FindInFiles => Shortcut::FindInFiles,
+            Self::BlameInViewer => Shortcut::BlameInViewer,
             Self::Settings => Shortcut::Settings,
         }
     }

@@ -20,7 +20,7 @@ use crate::features::history::{self, search};
 use crate::features::prompt::PROMPT_ID;
 use crate::features::sidebar::REFS_FILTER_ID;
 use crate::features::{
-    code_view, conflict_view, dialog::Dialog, rebase_editor, repo_picker, tab_list,
+    code_view, conflict_view, dialog::Dialog, find_in_files, rebase_editor, repo_picker, tab_list,
 };
 use crate::nav::{Key, Moved, Nav, Pane};
 use crate::repo_tab::RepoTab;
@@ -34,6 +34,7 @@ pub(super) enum Modal<'a> {
     Settings,
     Picker(&'a repo_picker::State),
     Switcher(usize),
+    FindInFiles(&'a find_in_files::State),
     Rebase(&'a rebase_editor::State),
     Conflict(&'a RepoTab, &'a conflict_view::State),
 }
@@ -75,6 +76,8 @@ impl App {
             Some(Modal::Picker(picker))
         } else if let Some(selected) = self.switcher {
             Some(Modal::Switcher(selected))
+        } else if let Some(tab) = self.active_tab().filter(|_| self.find_in_files_open) {
+            Some(Modal::FindInFiles(&tab.find_in_files))
         } else if let Some(rebase) = self.rebase_editor() {
             Some(Modal::Rebase(rebase))
         } else {
@@ -177,6 +180,7 @@ impl App {
         match self.modal() {
             Some(Modal::Settings | Modal::Code(_) | Modal::Dialog(_)) => return Task::none(),
             Some(Modal::Picker(_)) => return operation::focus(repo_picker::FILTER_ID),
+            Some(Modal::FindInFiles(_)) => return operation::focus(find_in_files::INPUT_ID),
             _ => {}
         }
         if self.terminal_has_focus()
@@ -262,9 +266,19 @@ impl App {
         let modal = self.modal();
         if let Some(Modal::Code(viewer)) = modal {
             use crate::features::code_view::Message as Code;
+            // ⌘⇧F: the selected text (one line of it) in every file.
+            if k.shortcut == Some(Shortcut::FindInFiles) {
+                let query = viewer.selected_line();
+                self.code_dialog = None;
+                return self.open_find_in_files(query);
+            }
             let action = match k.shortcut {
                 Some(Shortcut::FindInFile) => Some(Code::FindOpen),
-                Some(Shortcut::Escape) if viewer.find_is_open() => Some(Code::FindClose),
+                Some(Shortcut::BlameInViewer) => Some(Code::ToggleBlame),
+                // Opened from Find in Files: Esc goes straight back there.
+                Some(Shortcut::Escape) if viewer.find_is_open() && !self.find_return => {
+                    Some(Code::FindClose)
+                }
                 Some(Shortcut::Escape) => Some(Code::Close),
                 Some(Shortcut::FindMatch { back }) if viewer.find_is_open() => {
                     Some(Code::FindMove { back })
@@ -317,6 +331,9 @@ impl App {
         }
         if self.dialog.is_none() && self.picker.is_some() {
             return self.picker_key(k);
+        }
+        if self.dialog.is_none() && matches!(modal, Some(Modal::FindInFiles(_))) {
+            return self.find_in_files_key(k);
         }
         if self.dialog.is_none()
             && self

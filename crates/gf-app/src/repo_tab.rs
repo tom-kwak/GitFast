@@ -997,6 +997,9 @@ pub struct RepoTab {
     /// The branch tips the work shown was asked for with (see
     /// `work_history::branch_tips`).
     pub work_tips: Option<u64>,
+    /// Find in Files (⌘⇧F): the last search, kept while the window is
+    /// closed.
+    pub find_in_files: crate::features::find_in_files::State,
 }
 
 impl RepoTab {
@@ -1042,6 +1045,7 @@ impl RepoTab {
             folder_gone_noted: false,
             work_request: 0,
             work_tips: None,
+            find_in_files: Default::default(),
             commit: commit_box::State::default(),
             identity: None,
             stage_update: None,

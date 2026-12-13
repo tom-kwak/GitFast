@@ -1040,6 +1040,7 @@ impl App {
                         progress: Some(ptx),
                         stop_at: None,
                         max_stdout: None,
+                        line_limit: None,
                     },
                 );
                 tokio::pin!(fut);

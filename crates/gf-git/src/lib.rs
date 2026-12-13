@@ -23,13 +23,16 @@ mod repository;
 mod routes;
 
 pub use cli::parse::numstat::LineCounts;
-pub use cli::{GIT_MESSAGE_LANGUAGE, GitCommand, GitOutput, GitRunner, Progress, RunOptions};
+pub use cli::{
+    GIT_MESSAGE_LANGUAGE, GitCommand, GitOutput, GitRunner, LineLimit, Progress, RunOptions,
+};
 pub use ops::bisect::{BisectProgress, Verdict};
 pub use ops::blame::BlameLine;
 pub use ops::branch::{left_on, left_on_branch, switch_blockers};
 pub use ops::commit::CommitOptions;
 pub use ops::conflict::{ConflictDocument, Side};
 pub use ops::diff::{DIFF_LIMIT, DiffOptions, DiffTarget, FILE_PREVIEW_LIMIT, FileVersion};
+pub use ops::grep::{GREP_LIMIT, GREP_LINE_BYTES, GrepMatch, GrepQuery, GrepResult};
 pub use ops::integrate::{Integration, MergeStyle};
 pub use ops::lfs::LfsFile;
 pub use ops::log::{COMMIT_SEARCH_LIMIT, HIDDEN_REFS, LogOrder, LogQuery};

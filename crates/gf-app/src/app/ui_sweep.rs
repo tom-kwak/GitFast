@@ -1516,6 +1516,8 @@ fn modal(app: &App) -> Option<&'static str> {
         Some("settings")
     } else if app.picker.is_some() {
         Some("picker")
+    } else if app.find_in_files_open {
+        Some("find in files")
     } else if app.tab_list.is_some() {
         Some("tab list")
     } else if app.undo_list.is_some() {
@@ -3504,6 +3506,99 @@ async fn side_by_side_aligns_replacements_and_copies_the_selected_side() {
     }
     assert!(ui.click("[ Side by side ]").await.screen_changed);
     assert!((code_close_target(&ui).at.x - initial_close).abs() < 1.0);
+}
+
+/// Find in Files open with matches in two files.
+async fn find_in_files_shown() -> Ui {
+    let mut ui = Ui::open().await;
+    let _ = ui.send(Message::Key(Shortcut::FindInFiles)).await;
+    let _ = ui
+        .send(Message::FindInFiles(
+            crate::features::find_in_files::Message::Query("o".into()),
+        ))
+        .await;
+    assert!(ui.app.find_in_files_open);
+    ui
+}
+
+/// `GF_SHOT_DIR=<dir> cargo test -p gf-app shots_of_find_in_files`: the
+/// window in the terminal and the modern look.
+#[tokio::test]
+async fn shots_of_find_in_files() {
+    let Some(dir) = std::env::var_os("GF_SHOT_DIR").map(PathBuf::from) else {
+        return;
+    };
+    std::fs::create_dir_all(&dir).expect("shot directory");
+    let mut ui = Ui::open_with(|repo| {
+        repo.write(
+            "src/needle.rs",
+            "fn main() {\n\tlet needle = find_needle();\n}\n\nfn find_needle() -> u32 { 42 }\n",
+        );
+        repo.write(
+            "web/app.min.js",
+            &format!("{}needle{}\n", "var a=1;".repeat(60), ";b=2".repeat(80)),
+        );
+    })
+    .await;
+    let _ = ui.send(Message::Key(Shortcut::FindInFiles)).await;
+    let _ = ui
+        .send(Message::FindInFiles(
+            crate::features::find_in_files::Message::Query("needle".into()),
+        ))
+        .await;
+    ui.settle();
+    ui.shoot(&dir, "find-in-files-dark");
+    ui.app.set_theme("modern-light");
+    ui.settle();
+    ui.shoot(&dir, "find-in-files-modern-light");
+}
+
+/// `GF_SHOT_DIR=<dir> cargo test -p gf-app shots_of_blame_in_the_file_viewer`
+#[tokio::test]
+async fn shots_of_blame_in_the_file_viewer() {
+    let Some(dir) = std::env::var_os("GF_SHOT_DIR").map(PathBuf::from) else {
+        return;
+    };
+    std::fs::create_dir_all(&dir).expect("shot directory");
+    let mut ui = Ui::open_with(|repo| {
+        repo.write("src/lib.rs", "pub fn add(a: u32, b: u32) -> u32 {\n    a + b\n}\n");
+        repo.commit_all("Add add");
+        repo.write(
+            "src/lib.rs",
+            "pub fn add(a: u32, b: u32) -> u32 {\n    a + b\n}\n\npub fn twice(a: u32) -> u32 {\n    add(a, a)\n}\n",
+        );
+        repo.commit_all("Add twice");
+        repo.write(
+            "src/lib.rs",
+            "pub fn add(a: u32, b: u32) -> u32 {\n    a.saturating_add(b)\n}\n\npub fn twice(a: u32) -> u32 {\n    add(a, a)\n}\n",
+        );
+    })
+    .await;
+    let task = ui
+        .app
+        .open_code_view("src/lib.rs".into(), gf_git::FileVersion::WorkTree, None);
+    let _ = ui.finish(task).await;
+    let _ = ui
+        .send(Message::CodeDialog(
+            crate::features::code_view::Message::ToggleBlame,
+        ))
+        .await;
+    ui.settle();
+    ui.shoot(&dir, "blame-in-viewer-dark");
+    ui.app.set_theme("modern-light");
+    ui.settle();
+    ui.shoot(&dir, "blame-in-viewer-modern-light");
+}
+
+#[tokio::test]
+#[ignore = "UI sweep, minutes: cargo test -p gf-app -- --ignored sweep_"]
+async fn sweep_find_in_files() {
+    let silent = sweep("find in files", find_in_files_shown).await;
+    assert!(
+        silent.is_empty(),
+        "clicks that did nothing:\n{}",
+        report(&silent)
+    );
 }
 
 #[tokio::test]
