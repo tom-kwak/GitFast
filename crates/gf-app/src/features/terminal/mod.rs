@@ -359,6 +359,20 @@ fn agent_hint(agent: &gf_agent::Session) -> String {
     if let (gf_agent::Activity::Waiting, Some(message)) = (&agent.activity, &agent.message) {
         lines.push(format!("  {}", one_line(message)));
     }
+    // How the turn went: its latest tool calls, the count of all of them.
+    let (steps, count) = agent.steps();
+    if count > 0 {
+        let turn = match agent.activity {
+            gf_agent::Activity::Working | gf_agent::Activity::Asking(_) => "this turn",
+            _ => "last turn",
+        };
+        let plural = if count == 1 { "" } else { "s" };
+        lines.push(format!("{turn} · {count} step{plural}"));
+        if count > gf_agent::MAX_STEPS {
+            lines.push("  …".to_owned());
+        }
+        lines.extend(steps.map(|step| format!("  {}", one_line(step))));
+    }
     for sub in &agent.subagents {
         let kind = sub.kind.as_deref().unwrap_or("subagent");
         let what = match (sub.running, &sub.tool, &sub.message) {
@@ -2234,6 +2248,40 @@ mod tests {
             assert_ne!(glyph, mark(Job::Idle).0);
             assert_ne!(glyph, mark(Job::Running(None)).0);
         }
+    }
+
+    #[test]
+    fn the_hint_says_how_the_turn_went() {
+        use gf_agent::EventKind;
+        let now = Instant::now();
+        let tool = |summary: &str| gf_agent::Tool {
+            name: "Read".into(),
+            summary: summary.into(),
+            files: Vec::new(),
+            spawns: false,
+        };
+        let mut agent = gf_agent::Session::new(
+            &gf_agent::provider::CLAUDE,
+            &hook(EventKind::PromptSubmitted, None),
+            now,
+        );
+        assert!(!agent_hint(&agent).contains("step"));
+        agent.apply(&hook(EventKind::ToolStarted(tool("Read a.rs")), None), now);
+        assert!(agent_hint(&agent).contains("this turn · 1 step\n  Read a.rs"));
+        for i in 0..6 {
+            agent.apply(
+                &hook(EventKind::ToolStarted(tool(&format!("Edit {i}.rs"))), None),
+                now,
+            );
+        }
+        agent.apply(&hook(EventKind::TurnEnded { message: None }, None), now);
+        let hint = agent_hint(&agent);
+        // The older steps fold into `…`; the latest show, oldest first.
+        assert!(
+            hint.contains("last turn · 7 steps\n  …\n  Edit 1.rs"),
+            "{hint}"
+        );
+        assert!(hint.ends_with("  Edit 5.rs"), "{hint}");
     }
 
     fn hook(kind: gf_agent::EventKind, sub: Option<&str>) -> gf_agent::AgentEvent {

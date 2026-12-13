@@ -8,6 +8,9 @@ use crate::provider::Provider;
 /// Subagents kept per session; the oldest finished ones go first.
 const MAX_SUBAGENTS: usize = 32;
 
+/// The main agent's latest tool calls kept per turn ([`Session::steps`]).
+pub const MAX_STEPS: usize = 5;
+
 /// What the agent is doing.
 #[derive(Debug, Clone, PartialEq, Eq)]
 pub enum Activity {
@@ -47,6 +50,11 @@ pub struct Session {
     pub since: Instant,
     /// The folder it works in, from its last event that said.
     pub cwd: Option<std::path::PathBuf>,
+    /// The main agent's latest tool calls in its current or last turn,
+    /// oldest first (at most [`MAX_STEPS`]): how the turn went, at a glance.
+    steps: std::collections::VecDeque<String>,
+    /// How many tool calls the main agent made in that turn.
+    step_count: usize,
     /// Between the main agent's prompt and the end of its turn. Subagents
     /// can go on after it (in the background).
     in_turn: bool,
@@ -68,6 +76,8 @@ impl Session {
             subagents: Vec::new(),
             since: now,
             cwd: None,
+            steps: std::collections::VecDeque::new(),
+            step_count: 0,
             in_turn: false,
             boundary: None,
         };
@@ -105,6 +115,7 @@ impl Session {
             }
             (EventKind::SessionStarted, _) => {
                 self.subagents.clear();
+                self.clear_steps();
                 self.tool = None;
                 self.in_turn = false;
                 self.set(Activity::Waiting)
@@ -118,6 +129,7 @@ impl Session {
             }
             (EventKind::PromptSubmitted, None) => {
                 self.subagents.retain(|s| s.running);
+                self.clear_steps();
                 self.message = None;
                 self.in_turn = true;
                 self.set(Activity::Working)
@@ -130,6 +142,7 @@ impl Session {
             }
             (EventKind::ToolStarted(tool), None) => {
                 self.tool = Some(tool.summary.clone());
+                self.step(&tool.summary);
                 self.resume()
             }
             (EventKind::ToolFinished(_) | EventKind::ToolFailed(_), Some(sub)) => {
@@ -238,6 +251,25 @@ impl Session {
     /// opposed to working on only because a subagent runs.
     pub fn in_turn(&self) -> bool {
         self.in_turn
+    }
+
+    /// The main agent's latest tool calls in its current or last turn,
+    /// oldest first, and how many it made in all.
+    pub fn steps(&self) -> (impl Iterator<Item = &str>, usize) {
+        (self.steps.iter().map(String::as_str), self.step_count)
+    }
+
+    fn step(&mut self, summary: &str) {
+        self.step_count += 1;
+        if self.steps.len() == MAX_STEPS {
+            self.steps.pop_front();
+        }
+        self.steps.push_back(summary.to_owned());
+    }
+
+    fn clear_steps(&mut self) {
+        self.steps.clear();
+        self.step_count = 0;
     }
 
     fn stop_subagents(&mut self) {
@@ -372,6 +404,34 @@ mod tests {
             files: Vec::new(),
             spawns: false,
         }
+    }
+
+    #[test]
+    fn a_turn_keeps_its_latest_steps_until_the_next_prompt() {
+        let now = Instant::now();
+        let mut s = Session::new(&CLAUDE, &ev(EventKind::PromptSubmitted, None), now);
+        let steps = |s: &Session| {
+            let (steps, count) = s.steps();
+            (steps.map(str::to_owned).collect::<Vec<_>>(), count)
+        };
+        for i in 0..7 {
+            s.apply(
+                &ev(EventKind::ToolStarted(tool(&format!("Read {i}"))), None),
+                now,
+            );
+        }
+        // A subagent's tools are its own, not the main agent's steps.
+        s.apply(&ev(EventKind::ToolStarted(tool("Grep x")), Some("a1")), now);
+        let (kept, count) = steps(&s);
+        assert_eq!(count, 7);
+        assert_eq!(kept.len(), MAX_STEPS);
+        assert_eq!(kept.first().map(String::as_str), Some("Read 2"));
+        assert_eq!(kept.last().map(String::as_str), Some("Read 6"));
+        // The ended turn keeps them; the next prompt starts over.
+        s.apply(&ev(EventKind::TurnEnded { message: None }, None), now);
+        assert_eq!(steps(&s).1, 7);
+        s.apply(&ev(EventKind::PromptSubmitted, None), now);
+        assert_eq!(steps(&s), (Vec::new(), 0));
     }
 
     #[test]
