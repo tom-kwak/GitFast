@@ -191,7 +191,7 @@ trait PipelineApi    { list_for_ref, get, jobs, retry, cancel }
 | **M7 호스팅** | gf-auth, gf-hosting, GitLab(repo/MR/pipeline), Clone 다이얼로그, GitHub repo/clone | |
 | **M8 macOS 배포** | 아키텍처별 .dmg, `install.sh`, 태그 기반 릴리스 워크플로, 앱 안 업데이트(새 버전 알림 → 다운로드·SHA-256 확인 → 교체 → 다시 시작, macOS·Windows) ✅ · 남음: 코드 서명·공증, ko/en | 일부 |
 | **M9 크로스플랫폼** | Windows x64(0.0.8부터, zip + `install.ps1`, CI 매트릭스) ✅ · 남음: Windows 실기 점검(한글 IME, DPI·다중 모니터), 코드 서명·MSI·winget, Linux | 일부 |
-| **M10 AI 에이전트 연동** | 내장 터미널에서 직접 실행한 Claude Code·Codex·GitHub Copilot CLI의 hook을 받아 WORKTREES·탭·터미널에 상태를 표시하고 최근 턴에 변경된 파일을 표시합니다([docs/AI_INTEGRATION.md](docs/AI_INTEGRATION.md)) | P0 조사 · P1 터미널 연동 · P2 파일 표시 완료 |
+| **M10 AI 에이전트 연동** | 내장 터미널에서 직접 실행한 Claude Code·Codex·GitHub Copilot CLI의 hook을 받아 WORKTREES·탭·터미널에 상태를 표시하고 최근 턴에 변경된 파일을 표시합니다([docs/AI_INTEGRATION.md](docs/AI_INTEGRATION.md)) | P0 조사 · P1 터미널 연동 · P2 파일 표시 완료. 다음: 설정 파일을 고치지 않는 세션 주입(AI_INTEGRATION.md §6.1, 실험과 셸별 PATH 문제로 보류) |
 
 M6(Flow), M7(호스팅), M10(AI 에이전트)은 서로 독립이라 병렬로 진행할 수 있습니다.
 

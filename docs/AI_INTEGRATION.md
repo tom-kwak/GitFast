@@ -149,8 +149,11 @@ gf 창에 포커스가 없을 때 에이전트가 권한을 요청하면(다른 
 - **방식**: 내장 터미널이 `claude`/`codex`를 감싸 플래그나 환경 변수를 붙입니다. 래퍼는 PATH shim(`<data>/shims/<이름>`)을 권장합니다. 셸 함수는 셸마다 따로 만들어야 합니다. 운영체제·셸별 코드는 `platform/`에 둡니다.
 - **바뀌는 곳**: AGENTS의 `[ Install ]`·`[ Remove ]`와 `Confirm::change`가 주입 대상 제공자에서는 사라지고 상태 표시만 남습니다. `install.rs`의 백업·원자적 교체는 주입 대상에서 필요 없고, 항목 JSON 생성부는 재사용합니다.
 - **잃는 것**: 래퍼를 거치지 않는 실행(절대 경로, 스크립트 안)은 상태가 보이지 않습니다.
+- **PATH shim이 밀려나는 문제(확인 2026-12-13)**: gf는 셸을 띄울 때 환경 변수만 넣고(`platform/mod.rs`의 `cmd.env`), 그 뒤 셸이 rc 파일을 읽습니다. `.zshrc`가 PATH 앞에 폴더를 붙이면(nvm이 그렇게 합니다) shim이 뒤로 밀려, gf 터미널에서 `claude`를 직접 쳐도 shim을 거치지 않습니다. `alias claude=…`도 같습니다. 지금의 Install 방식은 hook이 CLI 설정에 있으므로 실행 경로와 상관없이 신호를 받습니다.
+  - 막으려면 rc를 읽은 **뒤에** shim을 PATH 맨 앞에 다시 두어야 합니다: zsh는 `ZDOTDIR`로 gf의 `.zshrc`를 먼저 읽히고 그 안에서 사용자 rc를 `source`한 뒤 PATH를 고칩니다. bash는 `--rcfile`, fish·PowerShell은 각자 방식이 필요합니다(모두 `platform/`).
+  - 남은 우회(절대 경로, alias, 스크립트)를 감지하려면, 에이전트 프로세스가 떴는데 hook이 오지 않을 때 "이 실행은 gf에 보이지 않습니다" 같은 안내가 필요합니다.
 - **마이그레이션**: 이미 Install한 사용자는 같은 이벤트가 두 번 옵니다. 기존 항목을 제거하도록 안내하거나 같은 세션의 중복 이벤트를 걸러야 합니다.
-- **순서**: ① Claude `--settings` 합침 실험 → ② Claude 주입을 기본값으로 → ③ Codex는 신뢰 문제를 확인할 때까지 Install 유지.
+- **순서**: ① Claude `--settings` 합침 실험(사용자 hook과 합쳐지는지, 덮어쓰는지) → ② 셸별 rc 뒤 PATH 재설정(zsh부터), nvm 환경에서 shim이 잡히는지 확인 → ③ Claude 주입을 기본값으로 → ④ Codex는 신뢰 문제를 확인할 때까지 Install 유지. ①이나 ②가 막히면 Install 방식을 유지합니다(2026-12-13 보류: 지금은 상태줄의 `connect agent`로 한 번만 연결하면 됩니다).
 - **다른 IDE와 비교(조사 2026-12)**: VS Code·JetBrains의 IDE 서버 접속(`CLAUDE_CODE_SSE_PORT`, lock 파일)은 열린 파일·diff 전달용이라 에이전트 상태 이벤트를 주지 않습니다. Zed의 ACP는 에이전트를 서브프로세스로 띄우는 채팅 패널 방식이라 터미널 직접 실행과 맞지 않습니다. 둘 다 이 과제의 대안이 아닙니다.
 
 ## 7. P0 결과 (2026-12-05, macOS)
