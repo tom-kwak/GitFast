@@ -12,6 +12,7 @@ use iced::{Alignment, Color, Element, Length, Padding};
 use gf_agent::Activity;
 
 use super::{Job, Message, Session};
+use crate::features::worktrees::{AgentState, agent_color};
 use crate::theme::{Tokens, style};
 use crate::widgets::{self, format};
 
@@ -77,22 +78,26 @@ pub fn mark(t: &Tokens, job: &Job) -> (&'static str, Color) {
     }
 }
 
-/// The glyph before an AI agent's name: `●` while it works, `?` while it
-/// waits for the user to allow a tool, `❯` at its own prompt (`✓` while a
+/// The glyph before an AI agent's name, the same mark and color as on the
+/// worktree cards and the status line: `◐` while it works, `?` while it
+/// waits for the user to allow a tool, `○` at its own prompt (`✓` while a
 /// turn that ended out of sight is not looked at, see [`session_mark`]).
+/// Not a shell's `●` / `❯`, so an agent never reads as just a program or
+/// an empty prompt.
 pub fn agent_mark(t: &Tokens, activity: &Activity) -> (&'static str, Color) {
-    match activity {
-        Activity::Working => ("●", t.accent()),
-        Activity::Asking(_) => ("?", t.warning()),
-        Activity::Waiting => ("❯", t.accent()),
-        Activity::Ended => ("●", t.dim),
-    }
+    let state = match activity {
+        Activity::Working => AgentState::Working,
+        Activity::Asking(_) => AgentState::Asking,
+        Activity::Waiting | Activity::Ended => AgentState::Waiting,
+    };
+    (state.glyph(), agent_color(t, state))
 }
 
 /// A shell's line mark: its agent's when one runs there.
 pub fn session_mark(t: &Tokens, s: &Session) -> (&'static str, Color) {
     if s.done() {
-        return ("✓", t.success());
+        let state = AgentState::Done;
+        return (state.glyph(), agent_color(t, state));
     }
     match s.agent() {
         Some(agent) => agent_mark(t, &agent.activity),

@@ -2129,7 +2129,19 @@ mod tests {
             agent(gf_agent::Activity::Asking("Bash rm x".into())),
             ("?", t.warning())
         );
-        assert_eq!(agent(gf_agent::Activity::Waiting), ("❯", t.accent()));
+        // An agent uses the cards' marks, never a shell's `●` / `❯`.
+        assert_eq!(agent(gf_agent::Activity::Working), ("◐", t.accent()));
+        assert_eq!(agent(gf_agent::Activity::Waiting), ("○", t.dim));
+        assert_eq!(agent(gf_agent::Activity::Ended), ("○", t.dim));
+        for activity in [
+            gf_agent::Activity::Working,
+            gf_agent::Activity::Waiting,
+            gf_agent::Activity::Ended,
+        ] {
+            let (glyph, _) = agent(activity);
+            assert_ne!(glyph, mark(Job::Idle).0);
+            assert_ne!(glyph, mark(Job::Running(None)).0);
+        }
     }
 
     fn hook(kind: gf_agent::EventKind, sub: Option<&str>) -> gf_agent::AgentEvent {
