@@ -214,6 +214,9 @@ pub struct TerminalSettings {
     /// ⌥ (Alt) + a key sends ESC and the key (a Meta key, for readline's
     /// word keys) instead of the character the layout gives it (`∫`).
     pub option_as_meta: bool,
+    /// Settings → AGENTS has been shown, so the status line stops offering
+    /// to connect an agent CLI that is installed but does not report to gf.
+    pub agents_seen: bool,
 }
 
 /// Default scrollback of a shell, in lines.
@@ -226,6 +229,7 @@ impl Default for TerminalSettings {
         Self {
             scrollback: DEFAULT_SCROLLBACK,
             option_as_meta: false,
+            agents_seen: false,
         }
     }
 }

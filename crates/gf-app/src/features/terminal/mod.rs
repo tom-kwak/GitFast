@@ -132,6 +132,9 @@ pub struct Session {
     permission: Option<PermissionWatch>,
     /// Its agent finished a turn while the user looked elsewhere.
     done: bool,
+    /// The working tree when its agent got the last prompt and when it
+    /// answered, to show what the turn changed.
+    turn: Turn,
     /// The split it is in: the id of the shell the split began from. A
     /// group's shells stand together in [`State::sessions`].
     group: u64,
@@ -139,6 +142,44 @@ pub struct Session {
     share: f32,
     /// Output came that is not drawn yet ([`State::paint`]).
     dirty: bool,
+}
+
+/// An agent's turn as two snapshots of its working tree
+/// (`Repository::snapshot_tree`), taken in the background: when it got the
+/// prompt and when it answered. `id` counts the prompts, so a snapshot that
+/// comes back after the next prompt is dropped.
+#[derive(Debug, Clone, Default)]
+struct Turn {
+    id: u64,
+    /// The tree both snapshots are of, as it was at the prompt: an agent
+    /// that moves to another tree mid-turn must not be compared across two.
+    folder: Option<PathBuf>,
+    /// How many end snapshots were asked for: a turn can end twice (taken
+    /// for interrupted while quiet, then answered), and only the latest
+    /// counts, whichever comes back last.
+    ends: u64,
+    start: Option<gf_core::model::Oid>,
+    end: Option<gf_core::model::Oid>,
+}
+
+impl Turn {
+    /// What it changed, once both snapshots are in and differ.
+    fn changes(&self) -> Option<(gf_core::model::Oid, gf_core::model::Oid)> {
+        match (&self.start, &self.end) {
+            (Some(start), Some(end)) if start != end => Some((start.clone(), end.clone())),
+            _ => None,
+        }
+    }
+}
+
+/// A snapshot of an agent's working tree to take for a turn.
+#[derive(Debug, Clone)]
+pub struct TurnSnap {
+    pub shell: u64,
+    pub turn: u64,
+    /// 0 at the prompt, else which end of the turn (see `Turn::ends`).
+    pub end: u64,
+    pub folder: PathBuf,
 }
 
 /// One permission watch in this shell. Dropping the sender stops its reader.
@@ -258,25 +299,39 @@ impl Session {
             ),
             Activity::Ended => return None,
         };
+        let turn = matches!(state, AgentState::Done | AgentState::Waiting)
+            .then(|| self.turn.changes())
+            .flatten();
+        let mut tip = match state {
+            AgentState::Done => {
+                format!("{}\nfinished while you looked elsewhere", agent_hint(agent))
+            }
+            _ => agent_hint(agent),
+        };
+        if turn.is_some() {
+            tip.push_str("\nv: view what its last turn changed");
+        }
         Some(AgentCard {
             shell: self.id,
-            folder: agent
-                .cwd
-                .clone()
-                .or_else(|| self.cwd.clone())
-                .unwrap_or_else(|| self.root.clone()),
+            folder: self.agent_folder(),
             key: agent.provider.key,
             state,
             status,
             subagents: agent.running_subagents(),
             since: agent.since,
-            tip: match state {
-                AgentState::Done => {
-                    format!("{}\nfinished while you looked elsewhere", agent_hint(agent))
-                }
-                _ => agent_hint(agent),
-            },
+            tip,
+            turn,
         })
+    }
+
+    /// Where its agent works: the folder the agent reports, else the
+    /// shell's.
+    fn agent_folder(&self) -> PathBuf {
+        self.agent
+            .as_ref()
+            .and_then(|a| a.cwd.clone())
+            .or_else(|| self.cwd.clone())
+            .unwrap_or_else(|| self.root.clone())
     }
 
     /// Whether its agent waits for the user to allow a tool.
@@ -320,6 +375,20 @@ fn agent_hint(agent: &gf_agent::Session) -> String {
     let mut lines = vec![format!("{} · {}", agent.provider.name, agent.status())];
     if let (gf_agent::Activity::Waiting, Some(message)) = (&agent.activity, &agent.message) {
         lines.push(format!("  {}", one_line(message)));
+    }
+    // How the turn went: its latest tool calls, the count of all of them.
+    let (steps, count) = agent.steps();
+    if count > 0 {
+        let turn = match agent.activity {
+            gf_agent::Activity::Working | gf_agent::Activity::Asking(_) => "this turn",
+            _ => "last turn",
+        };
+        let plural = if count == 1 { "" } else { "s" };
+        lines.push(format!("{turn} · {count} step{plural}"));
+        if count > gf_agent::MAX_STEPS {
+            lines.push("  …".to_owned());
+        }
+        lines.extend(steps.map(|step| format!("  {}", one_line(step))));
     }
     for sub in &agent.subagents {
         let kind = sub.kind.as_deref().unwrap_or("subagent");
@@ -643,6 +712,7 @@ impl State {
                         agent: None,
                         permission: None,
                         done: false,
+                        turn: Turn::default(),
                         group,
                         share: 1.0,
                         dirty: false,
@@ -1114,6 +1184,72 @@ impl State {
     /// allow a tool.
     pub fn asking(&self) -> bool {
         self.sessions.iter().any(Session::asking)
+    }
+
+    /// Starts a new turn for the agent in shell `id` (it got a prompt):
+    /// what it changed so far is forgotten. Returns the snapshot to take.
+    pub fn begin_turn(&mut self, id: u64) -> Option<TurnSnap> {
+        let s = self.sessions.iter_mut().find(|s| s.id == id)?;
+        s.agent.as_ref()?;
+        let folder = s.agent_folder();
+        s.turn = Turn {
+            id: s.turn.id + 1,
+            folder: Some(folder.clone()),
+            ..Turn::default()
+        };
+        Some(TurnSnap {
+            shell: id,
+            turn: s.turn.id,
+            end: 0,
+            folder,
+        })
+    }
+
+    /// The snapshot to take now that the turn of the agent in shell `id`
+    /// ended; `None` when no turn began in gf's sight.
+    pub fn end_turn(&mut self, id: u64) -> Option<TurnSnap> {
+        let s = self.sessions.iter_mut().find(|s| s.id == id)?;
+        let folder = s.turn.folder.clone()?;
+        s.turn.end = None;
+        s.turn.ends += 1;
+        Some(TurnSnap {
+            shell: id,
+            turn: s.turn.id,
+            end: s.turn.ends,
+            folder,
+        })
+    }
+
+    /// Keeps the tree a snapshot `snap` came back with. Returns whether it
+    /// was kept: not when a newer turn or end began since.
+    pub fn turn_snapshot(&mut self, snap: &TurnSnap, tree: Option<gf_core::model::Oid>) -> bool {
+        let Some(s) = self.sessions.iter_mut().find(|s| s.id == snap.shell) else {
+            return false;
+        };
+        if s.turn.id != snap.turn {
+            return false;
+        }
+        match snap.end {
+            0 => s.turn.start = tree,
+            n if n == s.turn.ends => s.turn.end = tree,
+            _ => return false,
+        }
+        true
+    }
+
+    /// The session of the agent in shell `id` and how many prompts it took
+    /// in; `None` without one.
+    pub fn agent_prompts(&self, id: u64) -> Option<(String, u64)> {
+        self.session(id)
+            .and_then(Session::agent)
+            .map(|a| (a.id.clone(), a.prompts()))
+    }
+
+    /// What the agent in shell `id` is doing; `None` without one.
+    pub fn agent_activity(&self, id: u64) -> Option<gf_agent::Activity> {
+        self.session(id)
+            .and_then(Session::agent)
+            .map(|a| a.activity.clone())
     }
 
     /// Whether the agent in shell `id` waits for the user to allow a tool.
@@ -2129,7 +2265,88 @@ mod tests {
             agent(gf_agent::Activity::Asking("Bash rm x".into())),
             ("?", t.warning())
         );
-        assert_eq!(agent(gf_agent::Activity::Waiting), ("❯", t.accent()));
+        // An agent uses the cards' marks, never a shell's `●` / `❯`.
+        assert_eq!(agent(gf_agent::Activity::Working), ("◐", t.accent()));
+        assert_eq!(agent(gf_agent::Activity::Waiting), ("○", t.dim));
+        assert_eq!(agent(gf_agent::Activity::Ended), ("○", t.dim));
+        for activity in [
+            gf_agent::Activity::Working,
+            gf_agent::Activity::Waiting,
+            gf_agent::Activity::Ended,
+        ] {
+            let (glyph, _) = agent(activity);
+            assert_ne!(glyph, mark(Job::Idle).0);
+            assert_ne!(glyph, mark(Job::Running(None)).0);
+        }
+    }
+
+    #[test]
+    fn the_hint_says_how_the_turn_went() {
+        use gf_agent::EventKind;
+        let now = Instant::now();
+        let tool = |summary: &str| gf_agent::Tool {
+            name: "Read".into(),
+            summary: summary.into(),
+            files: Vec::new(),
+            spawns: false,
+        };
+        let mut agent = gf_agent::Session::new(
+            &gf_agent::provider::CLAUDE,
+            &hook(EventKind::PromptSubmitted, None),
+            now,
+        );
+        assert!(!agent_hint(&agent).contains("step"));
+        agent.apply(&hook(EventKind::ToolStarted(tool("Read a.rs")), None), now);
+        assert!(agent_hint(&agent).contains("this turn · 1 step\n  Read a.rs"));
+        for i in 0..6 {
+            agent.apply(
+                &hook(EventKind::ToolStarted(tool(&format!("Edit {i}.rs"))), None),
+                now,
+            );
+        }
+        agent.apply(&hook(EventKind::TurnEnded { message: None }, None), now);
+        let hint = agent_hint(&agent);
+        // The older steps fold into `…`; the latest show, oldest first.
+        assert!(
+            hint.contains("last turn · 7 steps\n  …\n  Edit 1.rs"),
+            "{hint}"
+        );
+        assert!(hint.ends_with("  Edit 5.rs"), "{hint}");
+    }
+
+    #[test]
+    fn a_turn_compares_one_tree_and_keeps_its_latest_end() {
+        use gf_agent::EventKind::*;
+        let (mut state, ids) = three_shells();
+        let now = Instant::now();
+        let claude = &gf_agent::provider::CLAUDE;
+        let tree =
+            |c: char| -> gf_core::model::Oid { c.to_string().repeat(40).parse().expect("oid") };
+        let mut prompt = hook(PromptSubmitted, None);
+        prompt.cwd = Some(PathBuf::from("/work/main"));
+        state.agent_event(ids[0], claude, &prompt, true, now);
+        let start = state.begin_turn(ids[0]).expect("a turn");
+        assert_eq!(start.end, 0);
+        // The agent moves to another tree mid-turn: still the first one.
+        let edit = gf_agent::Tool {
+            name: "Edit".into(),
+            summary: "Edit b.rs".into(),
+            files: Vec::new(),
+            spawns: false,
+        };
+        let mut moved = hook(ToolStarted(edit), None);
+        moved.cwd = Some(PathBuf::from("/work/feature"));
+        state.agent_event(ids[0], claude, &moved, true, now);
+        let first = state.end_turn(ids[0]).expect("an end");
+        let second = state.end_turn(ids[0]).expect("an end");
+        assert_eq!(first.folder, PathBuf::from("/work/main"));
+        assert_eq!(second.folder, PathBuf::from("/work/main"));
+        assert!(state.turn_snapshot(&start, Some(tree('a'))));
+        // The later end comes back first; the earlier one no longer counts.
+        assert!(state.turn_snapshot(&second, Some(tree('c'))));
+        assert!(!state.turn_snapshot(&first, Some(tree('b'))));
+        let turn = &state.session(ids[0]).expect("shell").turn;
+        assert_eq!(turn.changes(), Some((tree('a'), tree('c'))));
     }
 
     fn hook(kind: gf_agent::EventKind, sub: Option<&str>) -> gf_agent::AgentEvent {

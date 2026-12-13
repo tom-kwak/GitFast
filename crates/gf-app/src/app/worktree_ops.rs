@@ -39,6 +39,11 @@ impl App {
                 }
             }
             Output::Agent(shell) => self.show_agent_shell(shell),
+            Output::AgentTurn { agent, from, to } => self.show_diff(DiffSource::Turn {
+                agent: agent.to_owned(),
+                from,
+                to,
+            }),
             Output::Reveal(path) => super::repo_tabs::reveal(path),
             Output::Copy(path) => {
                 self.flash(NoteKind::Info, format!("copied {}", tilde(&path)));

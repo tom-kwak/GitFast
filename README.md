@@ -267,17 +267,29 @@ own worktree. Press `t` on a worktree to open it in a tab with its shell, run
 - **Agent status on the card**: the card of the tree an agent works in shows
   whether it is working (`◐`), asking for permission (`?`), done (`✓`) or
   waiting (`○`), with the tool it runs or the first line of its answer.
-  `a` opens its shell.
+  `a` opens its shell. Hovering its shell shows how many steps its turn
+  took and the latest ones.
+- **What its last turn changed**: `v` on the card opens a diff of the
+  files the agent changed between your prompt and its answer, untracked
+  files included, apart from the changes that were there before.
 - **Shell list**: a shell running an agent is named after it (`claude`),
-  with the number of its running sub-agents (`claude ·3`). A tab whose agent
-  asks for permission gets a `?` before its name.
+  with the number of its running sub-agents (`claude ·3`), and marked as on
+  its card. A tab whose agent asks for permission gets a `?` before its
+  name.
+- **Called back**: when gf is in the background, an agent asking for
+  permission bounces gf's Dock icon (flashes its taskbar button on
+  Windows) until you come back, and a finished turn does so once.
 - **Start from the status line**: the agent's button (`claude`, or
   `agent ▾` for several) opens a shell in the current tab and starts it
   there. Its mark shows the most pressing state of the agents in all tabs.
+  The New worktree dialog can start a connected agent in the new tree's
+  shell as well.
 - **Set up once**: connect Claude Code, Codex or Copilot CLI in Settings →
-  AGENTS: Enable an agent and gf adds its hook to the agent's settings file and asks before
-  changing it (Copilot gets a hook file of gf's own); Disable takes it out. Outside gf's shells the hook does nothing, and gf keeps the
-  agent's events in memory only.
+  AGENTS (when one is installed but not connected, the status line offers
+  `connect agent`, which opens that page). Enable an agent and gf adds its
+  hook to the agent's settings file and asks before changing it (Copilot
+  gets a hook file of gf's own); Disable takes it out. Outside gf's shells
+  the hook does nothing, and gf keeps the agent's events in memory only.
 
 ## Shortcuts
 

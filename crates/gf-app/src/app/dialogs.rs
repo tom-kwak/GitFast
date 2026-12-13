@@ -221,7 +221,8 @@ pub enum Purpose {
     },
     MarkResolved(PathBuf),
     /// Fields: branch, folder (empty: `root/<branch>`). Choice: start a
-    /// new branch at HEAD or `base`. Check: open it in a tab. A branch in
+    /// new branch at HEAD or `base`. Checks: open it in a tab, then one per
+    /// connected AI agent in `agents`: start it there. A branch in
     /// `existing` (local, or a remote's) is checked out, not created; one
     /// in `checked_out` is refused (git allows a branch in one tree only).
     AddWorktree {
@@ -229,6 +230,7 @@ pub enum Purpose {
         base: Option<String>,
         existing: Vec<String>,
         checked_out: Vec<String>,
+        agents: Vec<&'static str>,
     },
     /// `force` drops the uncommitted changes the dialog told about.
     RemoveWorktree {
@@ -541,6 +543,13 @@ impl App {
         );
         // An existing branch was picked: where a new one starts is moot.
         let picked = branch.is_some();
+        // Each agent the status line can start: a new tree is where an
+        // agent's task goes, so it can start there in the same step.
+        let agents: Vec<&'static str> = self
+            .settings_page
+            .connected_agents()
+            .map(|p| p.key)
+            .collect();
         let mut dialog = Dialog::confirm(
             "New worktree",
             vec![body],
@@ -550,6 +559,7 @@ impl App {
                 base: base.clone(),
                 existing,
                 checked_out,
+                agents: agents.clone(),
             },
         )
         .field(
@@ -568,6 +578,9 @@ impl App {
             ),
         )
         .check("open it in a tab", true);
+        for key in agents {
+            dialog = dialog.check(format!("start {key} in its terminal"), false);
+        }
         if let Some(base) = base.filter(|_| !picked) {
             // From a branch work goes into (develop), start there; from a
             // feature branch, at the base.
@@ -641,11 +654,13 @@ impl App {
                         base,
                         existing,
                         checked_out,
+                        agents,
                     } => Purpose::AddWorktree {
                         root,
                         base: base.filter(|_| choice == Some(1)),
                         existing,
                         checked_out,
+                        agents,
                     },
                     Purpose::NewBranch { from, unborn } => Purpose::NewBranch {
                         from: from.filter(|_| choice == Some(1)),
@@ -1140,6 +1155,7 @@ impl App {
                 root,
                 base,
                 existing,
+                agents,
                 ..
             } => {
                 let branch = value(0);
@@ -1148,7 +1164,9 @@ impl App {
                     f => crate::widgets::format::expand_tilde(&f),
                 };
                 let new_branch = !existing.contains(&branch);
-                let open = check(0);
+                let agents = picked_agents(agents, |i| check(i + 1));
+                // An agent runs in the tree's tab, so it opens one.
+                let open = check(0) || !agents.is_empty();
                 let path = folder.clone();
                 let include = self.settings.worktrees.copy_included;
                 self.op(
@@ -1157,6 +1175,7 @@ impl App {
                         path,
                         open,
                         include,
+                        agents,
                     },
                     move |r| async move {
                         r.add_worktree(&folder, &branch, new_branch, base.as_deref())
@@ -1531,9 +1550,28 @@ fn short_ref(full: &str) -> &str {
         .unwrap_or(full)
 }
 
+/// The agents of the New worktree dialog whose box is ticked: `ticked(i)`
+/// for the `i`th agent's box.
+fn picked_agents(agents: Vec<&'static str>, ticked: impl Fn(usize) -> bool) -> Vec<&'static str> {
+    agents
+        .into_iter()
+        .enumerate()
+        .filter(|&(i, _)| ticked(i))
+        .map(|(_, key)| key)
+        .collect()
+}
+
 #[cfg(test)]
 mod tests {
     use super::*;
+
+    #[test]
+    fn a_new_worktree_starts_the_ticked_agents() {
+        let agents = vec!["claude", "codex", "copilot"];
+        assert_eq!(picked_agents(agents.clone(), |i| i == 1), ["codex"]);
+        assert_eq!(picked_agents(agents.clone(), |_| true), agents);
+        assert!(picked_agents(agents, |_| false).is_empty());
+    }
 
     #[test]
     fn worktree_branch_suggestions_list_local_then_remote_only_ones() {

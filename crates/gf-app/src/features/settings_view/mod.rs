@@ -219,6 +219,22 @@ impl Page {
             .filter_map(|row| gf_agent::provider::find(row.provider.key))
     }
 
+    /// The agents installed on this machine that do not report to gf yet:
+    /// what the status line offers to connect.
+    pub fn unconnected_agents(&self) -> impl Iterator<Item = &'static gf_agent::Provider> + '_ {
+        use gf_agent::install::HookState;
+        self.agents
+            .iter()
+            .filter(|row| {
+                row.found
+                    && matches!(
+                        row.hook,
+                        Probe::Known(HookState::NoFile | HookState::Absent)
+                    )
+            })
+            .filter_map(|row| gf_agent::provider::find(row.provider.key))
+    }
+
     pub fn token(&self, account: &Account) -> &Probe<AccountStatus> {
         static CHECKING: Probe<AccountStatus> = Probe::Checking;
         self.tokens

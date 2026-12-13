@@ -62,7 +62,7 @@ use std::sync::Arc;
 use std::time::{Duration, Instant};
 
 use gf_config::{AppPaths, Settings};
-use gf_core::model::RepoId;
+use gf_core::model::{Oid, RepoId};
 use gf_core::{CoreEvent, EventBus};
 use gf_git::{CancellationToken, GitRunner, Progress, Repository};
 use iced::futures::StreamExt;
@@ -102,11 +102,13 @@ pub enum OpKind {
     /// Close the tabs of these trees once removed.
     RemoveWorktrees(Vec<PathBuf>),
     /// Open the new tree in a tab when `open`; then copy the files
-    /// `.worktreeinclude` lists into it when `include`.
+    /// `.worktreeinclude` lists into it when `include`, and start these
+    /// AI agents (provider keys) in its shells.
     AddWorktree {
         path: PathBuf,
         open: bool,
         include: bool,
+        agents: Vec<&'static str>,
     },
     /// Copying `.worktreeinclude` files into a new tree: it runs after the
     /// tree opens, so the add never waits on the walk of ignored files.
@@ -192,6 +194,12 @@ pub enum Message {
     AgentQuiet,
     /// The user turned down the permission prompt a shell's watch looks at.
     PermissionRejected(u64, u64),
+    /// A snapshot of an agent's working tree for one of its turns, `None`
+    /// when none could be taken.
+    TurnSnapshot {
+        snap: terminal::TurnSnap,
+        tree: Option<Oid>,
+    },
     /// Clicks on the terminal cards.
     Terminals(terminal::Message),
     PaintTerminal,
@@ -270,6 +278,9 @@ pub enum Message {
     Switcher(tab_switcher::Message),
     TabList(tab_list::Message),
     Settings(settings_view::Message),
+    /// The status line's offer to connect an installed agent CLI: opens
+    /// Settings → AGENTS.
+    ConnectAgents,
     /// A login was saved in Git's credential helper, with the result of
     /// the read check (`Err`: not saved).
     LoggedIn(Box<settings::LoggedIn>),
@@ -573,6 +584,10 @@ pub struct App {
     /// A merge to run once the tree it runs in is open in a tab (merging a
     /// worktree's branch into its base, from the worktrees view).
     integrate_after_open: Option<worktree_ops::IntegrateAfterOpen>,
+    /// AI agents (provider keys) to start in the tree at the path once its
+    /// tab opens: picked in the New worktree dialog, one entry per tree
+    /// still opening.
+    agents_after_open: Vec<(PathBuf, Vec<&'static str>)>,
     /// A tree to remove once the merge running in that tab goes through.
     clean_after_merge: Option<(RepoId, worktree_ops::CleanAfterMerge)>,
     /// Repositories being opened (for the busy indicator).
@@ -599,6 +614,9 @@ pub struct App {
     agent_home: agents::Home,
     /// The agents in every tab's shells (the status line's agent button).
     agent_cards: Vec<worktrees::AgentCard>,
+    /// Shells whose agent just finished a turn: their working tree is
+    /// snapshotted after the message ([`App::snapshot_ended_turns`]).
+    turns_ended: Vec<u64>,
 }
 
 impl App {
@@ -676,6 +694,7 @@ impl App {
             modifiers: keyboard::Modifiers::empty(),
             window_focused: true,
             integrate_after_open: None,
+            agents_after_open: Vec::new(),
             clean_after_merge: None,
             opening: 0,
             focus: Pane::default(),
@@ -687,6 +706,7 @@ impl App {
             agent_socket_ready: false,
             agent_home: agents::Home::user(),
             agent_cards: Vec::new(),
+            turns_ended: Vec::new(),
         };
         let git_check = Task::perform(
             async {
@@ -815,7 +835,12 @@ impl App {
         // Any message may have brought a tab to the front or queued a read.
         self.settle_agents();
         self.pace_shells();
-        let task = Task::batch([task, self.sync_history_search(), self.load_due()]);
+        let task = Task::batch([
+            task,
+            self.snapshot_ended_turns(),
+            self.sync_history_search(),
+            self.load_due(),
+        ]);
         crate::platform::quit::set_at_stake(self.quit_at_stake());
         self.busy_since = if self.busy() {
             self.busy_since.or_else(|| Some(Instant::now()))
@@ -868,6 +893,7 @@ impl App {
             }
             Message::TabList(m) => self.on_tab_list(m),
             Message::Settings(m) => self.on_settings(m),
+            Message::ConnectAgents => self.connect_agents(),
             Message::LoggedIn(done) => self.logged_in(*done),
             Message::LoggedOut(account, result) => self.logged_out(account, result),
             Message::SettingsProbed(probed) => self.settings_probed(probed),
@@ -958,6 +984,7 @@ impl App {
                 Task::none()
             }
             Message::PermissionRejected(shell, watch) => self.on_permission_rejected(shell, watch),
+            Message::TurnSnapshot { snap, tree } => self.on_turn_snapshot(&snap, tree),
             Message::TerminalJobs => {
                 let now = std::time::Instant::now();
                 for tab in &mut self.tabs {
