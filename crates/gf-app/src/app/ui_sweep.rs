@@ -11059,15 +11059,20 @@ async fn a_new_worktree_offers_to_start_a_connected_agent_in_it() {
     assert!(ui.shows("start claude in its terminal"));
     let _ = ui.send(Message::Dialog(dialog::Message::Cancel)).await;
 
-    // Once the tree's tab opens, its agents start there; another tree's
-    // opening leaves them waiting.
+    // Once a tree's tab opens, its agents start there; another tree's
+    // opening leaves them waiting, and two trees opening together each keep
+    // their own.
     let tree = PathBuf::from("/work/other-tree");
-    ui.app.agents_after_open = Some((tree.clone(), vec!["claude"]));
+    let second = PathBuf::from("/work/second-tree");
+    ui.app.agents_after_open = vec![
+        (tree.clone(), vec!["claude"]),
+        (second.clone(), vec!["codex"]),
+    ];
     let elsewhere = ui.fixture.repo.path().to_path_buf();
     let _ = ui.send(Message::Open(elsewhere)).await;
     assert_eq!(
         ui.app.agents_after_open,
-        Some((tree, vec!["claude"])),
-        "kept for its own tree"
+        [(tree, vec!["claude"]), (second, vec!["codex"])],
+        "kept for their own trees"
     );
 }

@@ -585,8 +585,9 @@ pub struct App {
     /// worktree's branch into its base, from the worktrees view).
     integrate_after_open: Option<worktree_ops::IntegrateAfterOpen>,
     /// AI agents (provider keys) to start in the tree at the path once its
-    /// tab opens: picked in the New worktree dialog.
-    agents_after_open: Option<(PathBuf, Vec<&'static str>)>,
+    /// tab opens: picked in the New worktree dialog, one entry per tree
+    /// still opening.
+    agents_after_open: Vec<(PathBuf, Vec<&'static str>)>,
     /// A tree to remove once the merge running in that tab goes through.
     clean_after_merge: Option<(RepoId, worktree_ops::CleanAfterMerge)>,
     /// Repositories being opened (for the busy indicator).
@@ -693,7 +694,7 @@ impl App {
             modifiers: keyboard::Modifiers::empty(),
             window_focused: true,
             integrate_after_open: None,
-            agents_after_open: None,
+            agents_after_open: Vec::new(),
             clean_after_merge: None,
             opening: 0,
             focus: Pane::default(),

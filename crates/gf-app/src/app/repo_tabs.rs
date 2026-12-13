@@ -70,8 +70,9 @@ impl App {
             .take_if(|m| view == OpenView::Repository && m.path == path);
         let agents = self
             .agents_after_open
-            .take_if(|(at, _)| view == OpenView::Repository && *at == path)
-            .map(|(_, agents)| agents);
+            .iter()
+            .position(|(at, _)| view == OpenView::Repository && *at == path)
+            .map(|i| self.agents_after_open.remove(i).1);
         match result {
             Ok(repo) => {
                 let tab = self.add_tab(*repo);
