@@ -106,6 +106,7 @@ src/
 │  ├─ worktree_ops.rs  worktrees 패널의 Output 처리(열기, 열린 탭으로 전환, 제거, merge into base, update from base …)
 │  ├─ branch_delete.rs 여러 ref를 골라 한 번에 삭제
 │  ├─ reveal.rs      blame 등에서 커밋을 히스토리에서 찾아 선택·스크롤
+│  ├─ find_in_files.rs  Find in Files(⌘⇧F) 창 열기·닫기, 탭의 저장소로 검색 실행, 고른 줄을 파일 보기로 열고 Esc로 결과에 돌아오기
 │  ├─ settings.rs    설정 화면(섹션별) → 공유 설정, 서버별 HTTPS 계정(ACCOUNTS: 사용자별 토큰 보관 상태·새로 확인)과 인증 실패 시 로그인 후 재실행
 │  ├─ identity.rs    커밋할 이름·이메일: 탭을 열 때(없으면 창에 돌아올 때도) 확인하고, 없으면 커밋 박스가 경고와 [ Set name & email ](`git config --global`)을 보여 줌
 │  ├─ clone.rs       웰컴 화면과 open 창의 URL clone(`repos.clone_root` 또는 `~/gf-workspace` 아래에 경로 제안 → 백그라운드 clone → 탭으로 열기)
@@ -127,11 +128,15 @@ src/
 - 상태가 있으면 `Feature`를 구현합니다. 상태가 없으면 `pub fn view(...)` 함수만 둡니다.
 - 비동기 작업은 `Update::task(Task)`로 돌려줍니다. UI 스레드에서 git이나 파일 I/O를 하지 않습니다.
 
+Find in Files(⌘⇧F, `:find`)는 작업 트리 전체의 파일 내용을 찾는 창입니다(`features/find_in_files`). 검색은 `git grep`(`Repository::grep`)이 하고, 입력이 150ms 멈추면 시작하며, 새 검색어·옵션·파일 마스크가 이전 검색을 취소합니다. 같은 조건의 파일 목록(`Repository::searched_files`)도 동시에 읽어, 경로가 검색어와 맞는 파일을 내용과 상관없이 맨 위 FILES 묶음에 보여 줍니다(파일 이름 일치가 폴더 이름 일치보다 위, 최대 50개, 열 수 없는 항목(디스크에서 지워진 추적 파일, 서브모듈, 폴더 링크)은 제외). FILES의 파일은 파일 보기를 처음부터 엽니다. 결과는 탭마다 보관하고 응답은 `RepoId`와 검색 세대로 확인합니다. 한 줄 안의 일치 위치는 git이 주지 않으므로 같은 조건의 Rust 정규식으로 워커에서 다시 계산하고, 정규식이 Rust 문법과 맞지 않으면 git의 `--column` 위치만 표시합니다. 고른 줄은 `code_view::Reveal`로 파일 보기를 그 줄에서 열고, 정규식이 아니면 같은 검색어를 파일 안 찾기에 넣어 그 줄의 일치를 고릅니다. 파일 보기에서 Esc를 누르면 결과 창으로 돌아갑니다(`App::find_return`). 옵션 키 ⌥⌘C/W/R은 창 안에서만 듣습니다. macOS 밖에서 AltGr로 문자를 입력하면 Ctrl+Alt로 들어오므로, 문자를 만든 입력은 ⌘⌥ 조합으로 보지 않습니다(`platform::keys::types_with_alt_gr`). 창을 다시 그리면(다시 열기, 파일 보기에서 돌아오기) 목록 위젯이 맨 위에서 시작하므로 저장해 둔 위치로 다시 스크롤하고(`State::reshown`), 새 결과가 오면 맨 위로 올립니다. 결과는 2,000줄에서 멈춥니다(`gf_git::GREP_LIMIT`).
+
 히스토리 Find는 파일과 커밋 모드에서 같은 검색창과 목록 키를 씁니다. 파일 검색은 기준 커밋의 트리를 조회합니다. 커밋 검색은 현재 그래프 범위를 사용하며 `app/history_search.rs`가 저장소·검색 모드·범위·요청 세대를 확인합니다. 검색어, 모드, 범위를 바꿀 때 기존 커밋 조회는 취소합니다. 선택한 커밋이 화면에 로드되기 전이면 현재 범위의 이력을 늘려 그 위치를 표시합니다. 검색 규칙과 화면 예시는 [히스토리 검색 설계안](HISTORY_SEARCH.md)에 있습니다.
 
 diff 로딩을 바꿀 때는 `features/diff_view/loading.rs`에서 요청 생성과 결과 수락 조건을 함께 확인합니다. App은 `RepoId`와 패널 역할로 결과를 전달합니다. 같은 파일을 다시 읽어도 최신 요청만 본문을 교체하며, 추가 구문 강조는 계산에 사용한 diff에만 붙입니다. `cargo test -p gf-app features::diff_view`로 응답 순서, 선택·복사, 부분 stage를 검증합니다.
 
 파일 변경 보기(`features/code_view`)는 인라인과 좌우 비교 모두 코드·줄 번호·변경 기호를 고정폭으로 표시합니다. 추가·삭제 줄에 옅은 배경을 깔고, 짝이 맞는 교체 줄은 공통 앞뒤 문자를 뺀 구간을 더 진한 배경으로 표시합니다. 이 구간은 파일을 읽을 때 계산하며 텍스트를 검색하거나 선택하면 해당 강조가 위에 그려집니다. `GF_SHOT_DIR=<폴더> cargo test -p gf-app full_file_comparison_draws_change_blocks`로 두 형태의 렌더링을 확인할 수 있습니다.
+
+파일 보기의 blame 열(⌥⌘B, 헤더의 Blame)은 `code_view/blame.rs`에 있습니다. 작업 트리 파일과 리비전에서만 켜지고, 스테이지 버전(git blame에 index가 없음)과 변경 비교에서는 숨깁니다. 처음 켤 때 `Output::LoadBlame`으로 앱이 탭의 저장소에서 `Repository::blame`을 돌리고, 결과는 그 열람 동안 보관해 다시 켜도 돌리지 않습니다. blame 줄 수가 읽어 둔 파일과 다르면 그사이 파일이 바뀐 것이므로 그리지 않고 다시 열라고 알립니다. 커밋 칸 그리기(`blame_view::info`)와 마우스를 올렸을 때의 설명(`blame_view::hover`)은 blame 패널과 같이 씁니다. 커밋을 누르면 파일 보기를 닫고 히스토리에서 그 커밋을 고릅니다(`jump_to_commit`).
 
 파일 변경 보기의 드래그와 ⌘A는 표시 순서대로 줄을 선택합니다. 인라인은 삭제·추가 줄을 한 번에 선택할 수 있고, 선택 범위의 변경 기호는 ASCII `-`·`+`로 복사합니다. 좌우 비교는 활성 열에서 선택한 파일 원문을 복사하며, 변경 기호와 줄 번호는 화면에 표시합니다. 원래 줄바꿈을 사용하고, 인라인에서 개행 없이 끝난 이전 줄 뒤에 새 줄이 표시되면 두 줄 사이에 줄바꿈을 넣습니다.
 

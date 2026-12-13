@@ -37,6 +37,16 @@ pub struct Hit<P> {
 }
 
 impl<P> Hit<P> {
+    /// A place in row `row` that is no search match (a line to reveal).
+    pub fn at(row: u32, pane: P, range: Range<u32>) -> Self {
+        Self {
+            row,
+            pane,
+            start: range.start,
+            end: range.end,
+        }
+    }
+
     pub fn range(&self) -> Range<usize> {
         self.start as usize..self.end as usize
     }
@@ -73,6 +83,11 @@ impl<P: PartialEq> Search<P> {
         self.query = query;
     }
 
+    #[cfg(test)]
+    pub fn query(&self) -> &str {
+        &self.query
+    }
+
     pub fn restart(&mut self) -> Option<(u64, String)> {
         self.clear_results();
         if !self.open || self.query.is_empty() {
@@ -102,6 +117,18 @@ impl<P: PartialEq> Search<P> {
             (self.active + 1) % len
         };
         true
+    }
+
+    /// Makes the first match at or after byte `byte` of row `row` the
+    /// active one (the last match when none comes after it).
+    pub fn select_near(&mut self, row: u32, byte: usize) {
+        if self.hits.is_empty() {
+            return;
+        }
+        let after = self
+            .hits
+            .partition_point(|hit| (hit.row, hit.start as usize) < (row, byte));
+        self.active = after.min(self.hits.len() - 1);
     }
 
     pub fn active_match(&self) -> Option<&Hit<P>> {

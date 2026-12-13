@@ -21,7 +21,8 @@ use crate::widgets::{self, colored, dim, format};
 
 pub(crate) const FIND_FIELD_ID: &str = "gf-blame-find";
 const LIST_ID: &str = "gf-blame";
-const INFO_COLUMNS: usize = 34;
+/// Columns of the commit column ([`info`]).
+pub(crate) const INFO_COLUMNS: usize = 34;
 const ROW_GAP: f32 = 8.0;
 const ROW_PADDING: f32 = 6.0;
 
@@ -60,7 +61,7 @@ pub enum Output {
 }
 
 /// Lane-palette index for a commit, so neighbouring blocks differ in color.
-fn color_index(id: &Oid) -> usize {
+pub(crate) fn color_index(id: &Oid) -> usize {
     usize::from(id.as_str().as_bytes().first().copied().unwrap_or(0))
 }
 
@@ -71,7 +72,7 @@ fn color_index(id: &Oid) -> usize {
 /// Kim Jihoon <jihoon@example.com>
 /// 2023-11-15 09:53 · 2y ago
 /// ```
-fn hover(l: &BlameLine, now: i64) -> String {
+pub(crate) fn hover(l: &BlameLine, now: i64) -> String {
     let who = if l.author_email.is_empty() {
         l.author.clone()
     } else {
@@ -90,6 +91,44 @@ fn hover(l: &BlameLine, now: i64) -> String {
         l.summary,
         format::datetime(l.time)
     )
+}
+
+/// Seconds since the epoch, for [`hover`]'s "2y ago".
+pub(crate) fn now() -> i64 {
+    std::time::SystemTime::now()
+        .duration_since(std::time::UNIX_EPOCH)
+        .map_or(0, |d| i64::try_from(d.as_secs()).unwrap_or(0))
+}
+
+/// The commit column of line `i`: the commit, author and date on the
+/// first line of a block of lines from one commit, a bar in the commit's
+/// color below it; "not committed yet" for local changes.
+pub(crate) fn info<'a, M: 'a>(t: &Tokens, lines: &'a [BlameLine], i: usize) -> Element<'a, M> {
+    let l = &lines[i];
+    let first_of_block = i == 0 || lines[i - 1].commit != l.commit;
+    if first_of_block && l.commit.is_null() {
+        dim(t, "not committed yet").into()
+    } else if first_of_block {
+        row![
+            colored(t, l.commit.short(), t.lane(color_index(&l.commit))),
+            dim(t, format::truncate_columns(&l.author, 12))
+                .wrapping(Wrapping::None)
+                .width(Length::Fixed(t.cols(12))),
+            dim(
+                t,
+                format::datetime(l.time)
+                    .chars()
+                    .take(10)
+                    .collect::<String>()
+            )
+            .wrapping(Wrapping::None)
+            .width(Length::Fixed(t.cols(10))),
+        ]
+        .spacing(6)
+        .into()
+    } else {
+        colored(t, "│", t.lane(color_index(&l.commit))).into()
+    }
 }
 
 /// Files longer than this are shown without highlighting.
@@ -268,9 +307,7 @@ impl State {
             .align_y(iced::Alignment::Center);
 
         let spans = self.spans.as_deref();
-        let now = std::time::SystemTime::now()
-            .duration_since(std::time::UNIX_EPOCH)
-            .map_or(0, |d| i64::try_from(d.as_secs()).unwrap_or(0));
+        let now = now();
         let body: Element<'a, Message> = match (&self.lines, &self.error) {
             (_, Some(e)) => colored(t, format!("  ⚠ {e}"), t.error()).into(),
             (None, None) => widgets::empty_hint(t, "running blame…"),
@@ -287,31 +324,8 @@ impl State {
                     self.scroll,
                     move |i| {
                         let l = &lines[i];
-                        let first_of_block = i == 0 || lines[i - 1].commit != l.commit;
                         let uncommitted = l.commit.is_null();
-                        let info: Element<'a, Message> = if first_of_block && uncommitted {
-                            dim(t, "not committed yet").into()
-                        } else if first_of_block {
-                            row![
-                                colored(t, l.commit.short(), t.lane(color_index(&l.commit))),
-                                dim(t, format::truncate_columns(&l.author, 12))
-                                    .wrapping(Wrapping::None)
-                                    .width(Length::Fixed(t.cols(12))),
-                                dim(
-                                    t,
-                                    format::datetime(l.time)
-                                        .chars()
-                                        .take(10)
-                                        .collect::<String>()
-                                )
-                                .wrapping(Wrapping::None)
-                                .width(Length::Fixed(t.cols(10))),
-                            ]
-                            .spacing(6)
-                            .into()
-                        } else {
-                            colored(t, "│", t.lane(color_index(&l.commit))).into()
-                        };
+                        let info = info(t, lines, i);
                         let line = row![
                             iced::widget::container(info)
                                 .width(Length::Fixed(t.cols(INFO_COLUMNS))),

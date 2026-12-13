@@ -25,6 +25,7 @@ mod dialogs;
 mod drag;
 mod editor;
 mod events;
+mod find_in_files;
 mod focus;
 mod history_search;
 mod identity;
@@ -234,6 +235,15 @@ pub enum Message {
     Commit(commit_box::Message),
     Dialog(dialog::Message),
     CodeDialog(code_view::Message),
+    FindInFiles(crate::features::find_in_files::Message),
+    /// A Find in Files search of tab `RepoId` ended (search generation).
+    FindInFilesFound(
+        RepoId,
+        u64,
+        Result<Arc<crate::features::find_in_files::Results>, String>,
+    ),
+    /// The input method started (`true`) or stopped composing text.
+    Composing(bool),
     PathRevealed(Result<(), String>),
     /// Ask GitHub whether a newer gf is out; `manual` (Settings' check
     /// now) also says when there is none.
@@ -504,6 +514,10 @@ pub struct App {
     behind_quit: Option<Dialog<Purpose>>,
     code_dialog: Option<code_view::State>,
     code_dialog_request: u64,
+    /// The Find in Files window is up (its search lives in the tab).
+    find_in_files_open: bool,
+    /// The file viewer was opened from Find in Files: closing it goes back.
+    find_return: bool,
     settings_open: bool,
     /// The settings screen's section and what it read in the background.
     settings_page: settings_view::Page,
@@ -631,6 +645,8 @@ impl App {
             behind_quit: None,
             code_dialog: None,
             code_dialog_request: 0,
+            find_in_files_open: false,
+            find_return: false,
             settings_open: false,
             settings_page: settings_view::Page::default(),
             picker: None,
@@ -864,6 +880,18 @@ impl App {
                 self.agent_hook_applied(key, install, result)
             }
             Message::CodeDialog(m) => self.on_code_view(m),
+            Message::FindInFiles(m) => self.on_find_in_files(m),
+            Message::FindInFilesFound(id, generation, result) => {
+                self.find_in_files_found(id, generation, result)
+            }
+            Message::Composing(active) => {
+                if let Some(tab) = self.active_tab_mut() {
+                    tab.find_in_files.composing = active;
+                }
+                self.update(Message::History(history::Message::Search(
+                    history::search::Message::Composing(active),
+                )))
+            }
             Message::EditorsFound(found) => self.editors_found(found),
             Message::UpdateCheck { manual } => self.check_for_update(manual),
             Message::UpdateChecked { manual, result } => self.update_checked(manual, result),
@@ -1922,6 +1950,9 @@ impl App {
             // The file viewer and blame take ⌘F themselves (see `focus`); in the
             // main window it searches the history's files.
             Shortcut::FindInFile => self.find_file_shortcut(),
+            Shortcut::FindInFiles => self.open_find_in_files(None),
+            // Taken by the file viewer (see `focus`).
+            Shortcut::BlameInViewer => Task::none(),
             Shortcut::Enter | Shortcut::FindMatch { .. } => Task::none(),
             Shortcut::CodeView(role) => self.update(Message::CodeView(role)),
             Shortcut::Copy => self.copy_diff_selection(),

@@ -65,6 +65,70 @@ pub struct RunOptions {
     /// returns [`GfError::OutputTooLarge`], so a huge output never sits in
     /// memory whole.
     pub max_stdout: Option<usize>,
+    /// Read at most this many lines, each cut to a length: git is stopped
+    /// at the limit and the run counts as a success. For listings that may
+    /// be endless or have endless lines (`git grep` in minified files).
+    pub line_limit: Option<LineLimit>,
+}
+
+/// See [`RunOptions::line_limit`].
+#[derive(Debug, Clone, Copy, PartialEq, Eq)]
+pub struct LineLimit {
+    /// Lines to read; the run stops once this many ended.
+    pub lines: usize,
+    /// Bytes kept of each line (its newline not counted); the rest of a
+    /// longer line is dropped as it streams in.
+    pub line_bytes: usize,
+    /// The byte ending a line: `\n`, or `\0` for `-z` output.
+    pub separator: u8,
+}
+
+/// Keeps the first [`LineLimit::lines`] lines of a stream, each cut to
+/// [`LineLimit::line_bytes`].
+#[derive(Debug)]
+struct LineCapper {
+    limit: LineLimit,
+    /// Lines ended so far.
+    lines: usize,
+    /// Bytes of the current line seen so far (kept or not).
+    current: usize,
+}
+
+impl LineCapper {
+    fn new(limit: LineLimit) -> Self {
+        Self {
+            limit,
+            lines: 0,
+            current: 0,
+        }
+    }
+
+    /// Appends what to keep of `chunk` to `out`; `true` once the line
+    /// limit is reached (the rest of `chunk` is dropped).
+    fn feed(&mut self, chunk: &[u8], out: &mut Vec<u8>) -> bool {
+        if self.lines >= self.limit.lines {
+            return true;
+        }
+        let sep = self.limit.separator;
+        for part in chunk.split_inclusive(|&b| b == sep) {
+            let (body, ends) = match part.split_last() {
+                Some((&last, body)) if last == sep => (body, true),
+                _ => (part, false),
+            };
+            let room = self.limit.line_bytes.saturating_sub(self.current);
+            out.extend_from_slice(&body[..body.len().min(room)]);
+            self.current += body.len();
+            if ends {
+                out.push(sep);
+                self.current = 0;
+                self.lines += 1;
+                if self.lines >= self.limit.lines {
+                    return true;
+                }
+            }
+        }
+        false
+    }
 }
 
 /// Why the stdout reader stopped before git ended.
@@ -291,8 +355,24 @@ impl GitRunner {
             let echo = cmd.echo_stdout.then(|| self.line_sink(id, cmd, false));
             let stop_at = opts.stop_at.clone().filter(|l| !l.is_empty());
             let max_stdout = opts.max_stdout;
+            let line_limit = opts.line_limit;
             tokio::spawn(async move {
                 let mut buf = Vec::new();
+                if let Some(limit) = line_limit {
+                    let mut capper = LineCapper::new(limit);
+                    let mut chunk = [0u8; 16 * 1024];
+                    loop {
+                        let n = pipe.read(&mut chunk).await?;
+                        if n == 0 {
+                            break;
+                        }
+                        if capper.feed(&chunk[..n], &mut buf) {
+                            let _ = found_tx.send(Stop::Found);
+                            break;
+                        }
+                    }
+                    return Ok((buf, None));
+                }
                 if let Some((prefix, limit)) = oid_prefix {
                     let mut pipe = BufReader::new(pipe);
                     let mut line = Vec::new();
@@ -553,6 +633,32 @@ mod tests {
             !has_line(b"abc\nzzzz\n", b"abc", 9),
             "only new data is searched"
         );
+    }
+
+    #[test]
+    fn line_capper_cuts_long_lines_and_stops_at_the_limit() {
+        let mut capper = LineCapper::new(LineLimit {
+            lines: 3,
+            line_bytes: 4,
+            separator: b'\n',
+        });
+        let mut out = Vec::new();
+        assert!(!capper.feed(b"ab\nabcdef", &mut out));
+        // The long line goes on in the next read: still cut at 4 bytes.
+        assert!(!capper.feed(b"ghij\nxy", &mut out));
+        assert!(capper.feed(b"z\nnot read\n", &mut out));
+        assert_eq!(out, b"ab\nabcd\nxyz\n");
+        assert!(capper.feed(b"more\n", &mut out), "stays stopped");
+        assert_eq!(out, b"ab\nabcd\nxyz\n");
+
+        let mut capper = LineCapper::new(LineLimit {
+            lines: 2,
+            line_bytes: 8,
+            separator: 0,
+        });
+        let mut out = Vec::new();
+        assert!(capper.feed(b"a\nb\0c\0d\0", &mut out));
+        assert_eq!(out, b"a\nb\0c\0", "a newline inside a -z record is kept");
     }
 
     #[test]

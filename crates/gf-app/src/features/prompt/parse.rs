@@ -47,6 +47,8 @@ pub enum PromptCommand {
     Editor(Option<String>),
     /// Open the current repository tab’s shell.
     Terminal,
+    /// `:find [text]`: Find in Files (⌘⇧F), searching for `text`.
+    FindInFiles(Option<String>),
 }
 
 /// Shell commands people type out of terminal habit that are not git
@@ -106,6 +108,10 @@ pub const BUILTINS: &[(&str, &str)] = &[
     (
         ":terminal",
         "open this tab’s gf terminal                     F12",
+    ),
+    (
+        ":find",
+        ":find [text] — find text in every file          ⌘⇧F",
     ),
     (":clear", "clear the command log"),
     (":help", "show this help                                ?"),
@@ -212,6 +218,9 @@ pub fn parse(line: &str) -> Result<Option<PromptCommand>, String> {
             "editor" => PromptCommand::Editor((words.len() > 1).then(|| words[1..].join(" "))),
             "terminal" if arg.is_none() => PromptCommand::Terminal,
             "terminal" => return Err("use `:terminal` to open this tab’s gf terminal".into()),
+            "find" | "f" => {
+                PromptCommand::FindInFiles((words.len() > 1).then(|| words[1..].join(" ")))
+            }
             "local" => PromptCommand::ToggleLocal,
             "clear" => PromptCommand::ClearLog,
             "help" | "h" => PromptCommand::Help,
@@ -484,6 +493,17 @@ mod tests {
         );
         assert_eq!(parse(":terminal"), Ok(Some(PromptCommand::Terminal)));
         assert!(parse(":terminal iTerm").is_err());
+    }
+
+    #[test]
+    fn find_takes_the_rest_of_the_line() {
+        assert_eq!(parse(":find"), Ok(Some(PromptCommand::FindInFiles(None))));
+        assert_eq!(
+            parse(":f open code_view"),
+            Ok(Some(PromptCommand::FindInFiles(Some(
+                "open code_view".into()
+            ))))
+        );
     }
 
     #[test]

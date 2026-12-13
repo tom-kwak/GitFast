@@ -199,6 +199,11 @@ impl App {
     fn dismiss_repo_overlays(&mut self) {
         self.menu = None;
         self.code_dialog = None;
+        self.find_in_files_open = false;
+        self.find_return = false;
+        if let Some(tab) = self.active_tab_mut() {
+            tab.find_in_files.pause();
+        }
         let Some(quit) = self.dialog.take_if(|d| matches!(d.purpose, Purpose::Quit)) else {
             let _ = self.handle(Message::Dialog(dialog::Message::Cancel));
             return;

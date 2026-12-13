@@ -183,6 +183,8 @@ impl App {
                 lines.push("working tree . then v opens the full file · code view ⌘A select all · ⌘C copy · Esc close".into());
                 lines.push("working tree ⌘-click / ⇧-click / ⇧↑/↓ selects several files · ⌘A all · right-click, Space or d acts on all · Esc clears".into());
                 lines.push("file viewer / blame ⌘F find · Enter / ⌘G next · ⇧Enter / ⌘⇧G previous · Esc closes search".into());
+                lines.push("file viewer ⌥⌘B blame beside the lines · click a commit to find it in the history".into());
+                lines.push("⌘⇧F find in files · ↑/↓ matches · Enter opens the line (Esc comes back) · ⌘⏎ editor · ⌥⌘C/W/R case/word/regex · ⇥ file mask · Esc closes".into());
                 lines.push("conflict resolver: 1/2 use ours/theirs · [/] previous/next conflict · p/n previous/next difference · j next unresolved · e edit block · f edit result · ⌘Z / ⌘⇧Z undo/redo a choice · ⏎ continue once all are staged · ↑/↓ PgUp/PgDn scroll · Esc closes".into());
                 lines.push(
                     "click a ref for its history · click diff lines to stage just those".into(),
@@ -217,6 +219,7 @@ impl App {
                 Task::none()
             }
             PromptCommand::Worktrees => self.on_shortcut(Shortcut::RefsMode),
+            PromptCommand::FindInFiles(text) => self.open_find_in_files(text),
             PromptCommand::Editor(cmd) => {
                 if let Some(cmd) = cmd {
                     // `:editor auto` goes back to the first editor found.

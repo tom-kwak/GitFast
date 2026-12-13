@@ -1,0 +1,279 @@
+//! Blame beside the file (⌥⌘B, or the header's Blame): who last changed
+//! each line, in a column left of the line numbers.
+//!
+//! ```text
+//! c956bdc Kim Jihoon   2023-11-15   12  fn main() {
+//! │                                 13      run();
+//! not committed yet                 14  }
+//! ```
+//!
+//! - Shown and hidden without leaving the file: the scroll position, the
+//!   selection and the file's search stay.
+//! - Run once, on first showing, then kept for this opening of the file.
+//! - Clicking a committed line closes the viewer and finds the commit in
+//!   the history; hovering says who wrote it and when.
+//! - The working tree file and revisions only: not the staged version
+//!   (git blames no index) nor a comparison of changes.
+
+use std::sync::Arc;
+
+use gf_core::model::Oid;
+use gf_git::{BlameLine, FileVersion, Repository};
+use iced::widget::container;
+use iced::{Element, Length, Padding, Task};
+
+use super::{Message, Output, State};
+use crate::feature::Update;
+use crate::features::blame_view;
+use crate::theme::Tokens;
+use crate::widgets;
+
+/// Columns of the blame column: the commit column and a gap each side.
+pub(super) const BLAME_COLS: usize = blame_view::INFO_COLUMNS + 2;
+
+/// Side padding of `widgets::list_row_flush`.
+const ROW_BUTTON_PADDING: f32 = 6.0;
+
+/// The blame of the open file, kept while the viewer stays open.
+#[derive(Debug, Default)]
+pub(super) struct Blame {
+    shown: bool,
+    loading: bool,
+    lines: Option<Result<Arc<Vec<BlameLine>>, String>>,
+}
+
+impl State {
+    /// The file can be blamed: a text file from the working tree or a
+    /// revision, not a comparison.
+    pub fn can_blame(&self) -> bool {
+        self.comparison_labels.is_none()
+            && !matches!(self.version, FileVersion::Index)
+            && self.code().is_some()
+    }
+
+    #[cfg(test)]
+    pub fn blame_shown(&self) -> bool {
+        self.blame.shown
+    }
+
+    /// Runs git blame on the file the viewer shows (asked for by
+    /// [`Output::LoadBlame`]).
+    pub fn load_blame(&self, repo: Repository) -> Task<Message> {
+        let request = self.request;
+        let path = self.path.clone();
+        let rev = match &self.version {
+            FileVersion::Revision(rev) => Some(rev.clone()),
+            FileVersion::WorkTree | FileVersion::Index => None,
+        };
+        Task::perform(
+            async move {
+                repo.blame(&path, rev.as_deref())
+                    .await
+                    .map(Arc::new)
+                    .map_err(|e| e.to_string())
+            },
+            move |result| Message::BlameLoaded(request, result),
+        )
+    }
+
+    pub(super) fn toggle_blame(&mut self) -> Update<Message, Output> {
+        if !self.can_blame() {
+            return Update::none();
+        }
+        self.blame.shown = !self.blame.shown;
+        if self.blame.shown && self.blame.lines.is_none() && !self.blame.loading {
+            self.blame.loading = true;
+            return Update::output(Output::LoadBlame);
+        }
+        Update::none()
+    }
+
+    pub(super) fn blame_loaded(&mut self, result: Result<Arc<Vec<BlameLine>>, String>) {
+        self.blame.loading = false;
+        let lines = self.code().map_or(0, |code| code.lines.len());
+        self.blame.lines = Some(result.and_then(|blame| {
+            // Blamed after the viewer read the file: the lines would not
+            // be the ones on screen.
+            if blame.len() == lines {
+                Ok(blame)
+            } else {
+                Err("the file changed since it was opened: reopen it to blame".into())
+            }
+        }));
+    }
+
+    /// The commits of the shown blame, by line.
+    #[cfg(test)]
+    pub fn blamed_commits(&self) -> Option<Vec<Oid>> {
+        self.shown_blame()
+            .map(|lines| lines.iter().map(|l| l.commit.clone()).collect())
+    }
+
+    /// The blame to draw beside the lines, when shown and loaded.
+    pub(super) fn shown_blame(&self) -> Option<&[BlameLine]> {
+        match &self.blame.lines {
+            Some(Ok(lines)) if self.blame.shown => Some(lines),
+            _ => None,
+        }
+    }
+
+    /// What the blame is doing, when it is shown but not drawn.
+    pub(super) fn blame_status<'a>(&'a self, t: &Tokens) -> Option<Element<'a, Message>> {
+        if !self.blame.shown {
+            return None;
+        }
+        match &self.blame.lines {
+            _ if self.blame.loading => Some(widgets::dim(t, "running blame…").into()),
+            Some(Err(error)) => {
+                Some(widgets::colored(t, format!("blame: {error}"), t.error()).into())
+            }
+            _ => None,
+        }
+    }
+
+    /// The header's Blame toggle.
+    pub(super) fn blame_button<'a>(&self, t: &'a Tokens) -> Element<'a, Message> {
+        let (color, hint) = if self.blame.shown {
+            (t.accent(), "Hide blame")
+        } else {
+            (t.dim, "Show who last changed each line")
+        };
+        widgets::tip(
+            t,
+            widgets::text_button_with_color(
+                t,
+                "Blame",
+                Some("⌥⌘B"),
+                color,
+                Some(Message::ToggleBlame),
+            ),
+            hint.into(),
+        )
+    }
+}
+
+/// The blame column of file line `index`.
+pub(super) fn cell<'a>(
+    t: &'a Tokens,
+    blame: &'a [BlameLine],
+    index: usize,
+    now: i64,
+) -> Element<'a, Message> {
+    let width = Length::Fixed(t.cols(BLAME_COLS));
+    let Some(line) = blame.get(index) else {
+        return iced::widget::space().width(width).into();
+    };
+    let info = container(blame_view::info(t, blame, index))
+        .padding(Padding::from([0.0, t.char_width()]))
+        .height(Length::Fill)
+        .align_y(iced::Alignment::Center);
+    if line.commit.is_null() {
+        // Lined up with the committed lines, inside their row buttons.
+        return container(info)
+            .padding(Padding::from([0.0, ROW_BUTTON_PADDING]))
+            .width(width)
+            .into();
+    }
+    let commit: Oid = line.commit.clone();
+    let row = widgets::list_row_flush(t, info, false, Message::BlameSelect(commit));
+    container(widgets::tip_at_cursor(t, row, blame_view::hover(line, now)))
+        .width(width)
+        .into()
+}
+
+#[cfg(test)]
+mod tests {
+    use super::super::tests::state;
+    use super::super::{Document, Message, Output};
+    use super::*;
+    use crate::feature::Feature;
+
+    fn blamed(lines: usize) -> Arc<Vec<BlameLine>> {
+        Arc::new(
+            (1..=lines)
+                .map(|line| BlameLine {
+                    commit: "c956bdcabe00fc3430c440c570037b38a77d8676"
+                        .parse()
+                        .expect("oid"),
+                    line: u32::try_from(line).expect("small"),
+                    content: format!("line {line}"),
+                    author: "Kim".into(),
+                    author_email: String::new(),
+                    time: gf_core::model::Timestamp {
+                        seconds: 0,
+                        offset_minutes: 0,
+                    },
+                    summary: "init".into(),
+                })
+                .collect(),
+        )
+    }
+
+    fn loaded(text: &str) -> State {
+        let mut state = state();
+        let document = Document::from_bytes(&state.path, text.as_bytes().to_vec());
+        let _ = state.update(Message::Loaded(2, Ok(Arc::new(document))));
+        state
+    }
+
+    #[test]
+    fn blame_runs_once_and_toggles_without_running_again() {
+        let mut state = loaded("line 1\nline 2\n");
+        assert!(state.can_blame());
+        assert!(matches!(
+            state.update(Message::ToggleBlame).output,
+            Some(Output::LoadBlame)
+        ));
+        assert!(state.blame_shown());
+        // A second press while it runs hides it without asking again.
+        assert!(state.update(Message::ToggleBlame).output.is_none());
+        assert!(!state.blame_shown());
+        assert!(state.update(Message::ToggleBlame).output.is_none());
+        let _ = state.update(Message::BlameLoaded(2, Ok(blamed(2))));
+        assert_eq!(state.shown_blame().map(<[_]>::len), Some(2));
+
+        let _ = state.update(Message::ToggleBlame);
+        assert!(state.shown_blame().is_none());
+        assert!(state.update(Message::ToggleBlame).output.is_none(), "kept");
+        assert_eq!(state.shown_blame().map(<[_]>::len), Some(2));
+    }
+
+    #[test]
+    fn an_older_opening_or_a_changed_file_is_not_drawn() {
+        let mut state = loaded("line 1\nline 2\n");
+        let _ = state.update(Message::ToggleBlame);
+        let _ = state.update(Message::BlameLoaded(1, Ok(blamed(2))));
+        assert!(state.shown_blame().is_none(), "another opening's blame");
+        let _ = state.update(Message::BlameLoaded(2, Ok(blamed(3))));
+        assert!(state.shown_blame().is_none());
+        assert!(matches!(
+            &state.blame.lines,
+            Some(Err(e)) if e.contains("changed since it was opened")
+        ));
+    }
+
+    #[test]
+    fn the_staged_version_and_binary_files_cannot_be_blamed() {
+        let mut state = loaded("a\n");
+        state.version = FileVersion::Index;
+        assert!(!state.can_blame());
+        assert!(state.update(Message::ToggleBlame).output.is_none());
+        assert!(!state.blame_shown());
+
+        let mut binary = super::super::tests::state();
+        let _ = binary.update(Message::Loaded(2, Ok(Arc::new(Document::Binary))));
+        assert!(!binary.can_blame());
+    }
+
+    #[test]
+    fn a_committed_line_finds_its_commit() {
+        let mut state = loaded("a\n");
+        let oid: Oid = "c956bdcabe00fc3430c440c570037b38a77d8676"
+            .parse()
+            .expect("oid");
+        assert!(matches!(
+            state.update(Message::BlameSelect(oid.clone())).output,
+            Some(Output::ShowCommit(found)) if found == oid
+        ));
+    }
+}
