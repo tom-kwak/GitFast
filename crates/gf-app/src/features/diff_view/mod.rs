@@ -685,7 +685,8 @@ impl State {
     }
 
     /// The paths of the files the diff has.
-    #[cfg(test)]
+    // Only the Unix UI tests replay an agent's turn.
+    #[cfg(all(test, unix))]
     pub fn file_paths(&self) -> Vec<PathBuf> {
         self.diff
             .files
