@@ -11024,3 +11024,41 @@ fn an_agents_last_turn_shows_what_it_changed() {
         assert_eq!(agent(&ui).and_then(|a| a.turn), None);
     });
 }
+
+#[tokio::test]
+async fn a_new_worktree_offers_to_start_a_connected_agent_in_it() {
+    use crate::features::settings_view::{AgentRow, Probe};
+    use gf_agent::install::HookState;
+    let mut ui = Ui::open().await;
+    let _ = ui
+        .send(Message::RefsMode(worktrees::RefsMode::Worktrees))
+        .await;
+    // Nothing connected: no such box.
+    let _ = ui.send(Message::Worktrees(worktrees::Message::New)).await;
+    assert!(!ui.shows("start claude in its terminal"));
+    let _ = ui.send(Message::Dialog(dialog::Message::Cancel)).await;
+
+    ui.app.settings_page.agents = vec![AgentRow {
+        provider: gf_agent::provider::find("claude").expect("provider"),
+        file: PathBuf::from("settings.json"),
+        found: true,
+        hook: Probe::Known(HookState::Installed("gf-agent-hook".into())),
+        after_install: None,
+        additional_hook_file: None,
+    }];
+    let _ = ui.send(Message::Worktrees(worktrees::Message::New)).await;
+    assert!(ui.shows("start claude in its terminal"));
+    let _ = ui.send(Message::Dialog(dialog::Message::Cancel)).await;
+
+    // Once the tree's tab opens, its agents start there; another tree's
+    // opening leaves them waiting.
+    let tree = PathBuf::from("/work/other-tree");
+    ui.app.agents_after_open = Some((tree.clone(), vec!["claude"]));
+    let elsewhere = ui.fixture.repo.path().to_path_buf();
+    let _ = ui.send(Message::Open(elsewhere)).await;
+    assert_eq!(
+        ui.app.agents_after_open,
+        Some((tree, vec!["claude"])),
+        "kept for its own tree"
+    );
+}

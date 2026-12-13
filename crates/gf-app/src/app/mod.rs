@@ -102,11 +102,13 @@ pub enum OpKind {
     /// Close the tabs of these trees once removed.
     RemoveWorktrees(Vec<PathBuf>),
     /// Open the new tree in a tab when `open`; then copy the files
-    /// `.worktreeinclude` lists into it when `include`.
+    /// `.worktreeinclude` lists into it when `include`, and start these
+    /// AI agents (provider keys) in its shells.
     AddWorktree {
         path: PathBuf,
         open: bool,
         include: bool,
+        agents: Vec<&'static str>,
     },
     /// Copying `.worktreeinclude` files into a new tree: it runs after the
     /// tree opens, so the add never waits on the walk of ignored files.
@@ -585,6 +587,9 @@ pub struct App {
     /// A merge to run once the tree it runs in is open in a tab (merging a
     /// worktree's branch into its base, from the worktrees view).
     integrate_after_open: Option<worktree_ops::IntegrateAfterOpen>,
+    /// AI agents (provider keys) to start in the tree at the path once its
+    /// tab opens: picked in the New worktree dialog.
+    agents_after_open: Option<(PathBuf, Vec<&'static str>)>,
     /// A tree to remove once the merge running in that tab goes through.
     clean_after_merge: Option<(RepoId, worktree_ops::CleanAfterMerge)>,
     /// Repositories being opened (for the busy indicator).
@@ -691,6 +696,7 @@ impl App {
             modifiers: keyboard::Modifiers::empty(),
             window_focused: true,
             integrate_after_open: None,
+            agents_after_open: None,
             clean_after_merge: None,
             opening: 0,
             focus: Pane::default(),
