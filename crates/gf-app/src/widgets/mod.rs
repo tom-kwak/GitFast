@@ -9,6 +9,7 @@ pub mod format;
 pub mod fuzzy;
 pub mod graph_canvas;
 pub mod memo;
+pub mod pin;
 pub mod pointer;
 pub mod press;
 pub mod reorder;

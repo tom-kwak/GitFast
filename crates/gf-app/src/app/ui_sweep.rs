@@ -10833,3 +10833,78 @@ fn worktree_cards_show_the_agent_working_in_them() {
         assert!(!ui.shows("Fixed it"));
     });
 }
+
+/// The line numbers and markers of a diff stay where they are while its
+/// code scrolls sideways: the strip left of the code draws the same pixels
+/// before and after.
+#[tokio::test]
+async fn diff_line_numbers_stay_put_when_the_code_scrolls_sideways() {
+    let long: String = (0..40)
+        .map(|i| format!("line-content-{i:02}-{}\n", "abcdefghij".repeat(40)))
+        .collect();
+    let mut ui = working_tree(
+        Ui::open_with(move |repo| {
+            repo.write("long.txt", &long);
+        })
+        .await,
+    )
+    .await;
+    let _ = ui.click("long.txt").await;
+    let number = |ui: &Ui| {
+        ui.simulator()
+            .find(|candidate: Candidate<'_>| match candidate {
+                Candidate::Text {
+                    bounds,
+                    content: "    6",
+                    ..
+                } => Some(bounds),
+                _ => None,
+            })
+            .expect("the sixth line's number")
+    };
+    let before = number(&ui);
+    let t = &ui.app.tokens;
+    // Both line numbers and the marker, up to the code (inside the row's
+    // edges, which fall between pixels).
+    let gutter = iced::Rectangle {
+        x: before.x - t.cols(5) + 1.0,
+        width: t.cols(13) - 2.0,
+        ..before
+    };
+    let at = Point::new(gutter.x + gutter.width + 100.0, before.center_y());
+    let code = iced::Rectangle {
+        x: gutter.x + gutter.width + 1.0,
+        width: 300.0,
+        ..gutter
+    };
+    let strip = |ui: &Ui, area: iced::Rectangle| {
+        let gutter = area;
+        let mut sim = ui.simulator();
+        sim.point_at(at);
+        let (size, rgba) = sim.pixels(&ui.app.theme());
+        let scale = size.width as f32 / WINDOW.width;
+        #[allow(clippy::cast_possible_truncation, clippy::cast_sign_loss)]
+        let px = |v: f32| (v * scale) as usize;
+        let mut pixels = Vec::new();
+        for y in px(gutter.y)..px(gutter.y + gutter.height) {
+            let row = y * size.width as usize * 4;
+            pixels.extend_from_slice(
+                &rgba[row + px(gutter.x) * 4..row + px(gutter.x + gutter.width) * 4],
+            );
+        }
+        pixels
+    };
+    let numbers = strip(&ui, gutter);
+    let text = strip(&ui, code);
+    let messages: Vec<_> = {
+        let mut sim = ui.simulator();
+        sim.point_at(at);
+        sim.simulate([iced::Event::Mouse(mouse::Event::WheelScrolled {
+            delta: mouse::ScrollDelta::Pixels { x: -320.0, y: 0.0 },
+        })]);
+        sim.into_messages().collect()
+    };
+    let _ = ui.run(messages, true).await;
+    assert!(text != strip(&ui, code), "the code scrolled");
+    assert!(numbers == strip(&ui, gutter), "the line numbers moved");
+}
