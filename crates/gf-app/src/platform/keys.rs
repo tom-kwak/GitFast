@@ -89,6 +89,19 @@ pub enum TerminalKey {
     Pane { back: bool },
 }
 
+/// Whether this press is AltGr typing a character. Off macOS, AltGr comes
+/// as Ctrl+Alt: with a character to type (`|`, `ć`, `@` on many layouts)
+/// it is text, not a ⌘⌥ chord such as ⌥⌘W.
+pub fn types_with_alt_gr(modifiers: Modifiers, text: Option<&str>) -> bool {
+    alt_gr_on(!cfg!(target_os = "macos"), modifiers, text)
+}
+
+fn alt_gr_on(pc: bool, modifiers: Modifiers, text: Option<&str>) -> bool {
+    pc && modifiers.control()
+        && modifiers.alt()
+        && text.is_some_and(|t| t.chars().any(|c| !c.is_control()))
+}
+
 pub fn terminal_key(k: &Key, modifiers: Modifiers, physical: key::Physical) -> Option<TerminalKey> {
     terminal_key_on(cfg!(target_os = "macos"), k, modifiers, physical)
 }
@@ -392,6 +405,20 @@ mod tests {
     }
 
     #[cfg(target_os = "macos")]
+    #[test]
+    fn alt_gr_typing_is_no_chord_off_macos() {
+        let ctrl_alt = Modifiers::CTRL | Modifiers::ALT;
+        assert!(alt_gr_on(true, ctrl_alt, Some("|")), "AltGr+W, Hungarian");
+        assert!(alt_gr_on(true, ctrl_alt, Some("ć")), "AltGr+C, Polish");
+        assert!(
+            !alt_gr_on(true, ctrl_alt, None),
+            "Ctrl+Alt+W typing nothing"
+        );
+        assert!(!alt_gr_on(true, ctrl_alt, Some("\u{17}")), "a control code");
+        assert!(!alt_gr_on(true, Modifiers::CTRL, Some("w")));
+        assert!(!alt_gr_on(false, ctrl_alt, Some("|")), "macOS has no AltGr");
+    }
+
     #[test]
     fn macos_keeps_the_glyphs() {
         assert_eq!(local(Cow::Borrowed("⌘⇧K")), "⌘⇧K");

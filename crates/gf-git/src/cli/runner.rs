@@ -79,6 +79,8 @@ pub struct LineLimit {
     /// Bytes kept of each line (its newline not counted); the rest of a
     /// longer line is dropped as it streams in.
     pub line_bytes: usize,
+    /// The byte ending a line: `\n`, or `\0` for `-z` output.
+    pub separator: u8,
 }
 
 /// Keeps the first [`LineLimit::lines`] lines of a stream, each cut to
@@ -107,16 +109,17 @@ impl LineCapper {
         if self.lines >= self.limit.lines {
             return true;
         }
-        for part in chunk.split_inclusive(|&b| b == b'\n') {
+        let sep = self.limit.separator;
+        for part in chunk.split_inclusive(|&b| b == sep) {
             let (body, ends) = match part.split_last() {
-                Some((b'\n', body)) => (body, true),
+                Some((&last, body)) if last == sep => (body, true),
                 _ => (part, false),
             };
             let room = self.limit.line_bytes.saturating_sub(self.current);
             out.extend_from_slice(&body[..body.len().min(room)]);
             self.current += body.len();
             if ends {
-                out.push(b'\n');
+                out.push(sep);
                 self.current = 0;
                 self.lines += 1;
                 if self.lines >= self.limit.lines {
@@ -637,6 +640,7 @@ mod tests {
         let mut capper = LineCapper::new(LineLimit {
             lines: 3,
             line_bytes: 4,
+            separator: b'\n',
         });
         let mut out = Vec::new();
         assert!(!capper.feed(b"ab\nabcdef", &mut out));
@@ -646,6 +650,15 @@ mod tests {
         assert_eq!(out, b"ab\nabcd\nxyz\n");
         assert!(capper.feed(b"more\n", &mut out), "stays stopped");
         assert_eq!(out, b"ab\nabcd\nxyz\n");
+
+        let mut capper = LineCapper::new(LineLimit {
+            lines: 2,
+            line_bytes: 8,
+            separator: 0,
+        });
+        let mut out = Vec::new();
+        assert!(capper.feed(b"a\nb\0c\0d\0", &mut out));
+        assert_eq!(out, b"a\nb\0c\0", "a newline inside a -z record is kept");
     }
 
     #[test]

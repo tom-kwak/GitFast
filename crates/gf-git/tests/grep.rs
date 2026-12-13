@@ -136,6 +136,24 @@ async fn no_match_is_empty_and_a_broken_pattern_says_why() {
     }
 }
 
+/// A folder git cannot read makes it warn; with no match that is still
+/// "nothing found", not an error.
+#[cfg(unix)]
+#[tokio::test]
+async fn a_warning_with_no_match_is_still_no_match() {
+    use std::os::unix::fs::PermissionsExt;
+    let fixture = TestRepo::new();
+    fixture.write("a.txt", "x\n");
+    fixture.commit_all("init");
+    fixture.write("locked/b.txt", "y\n");
+    let locked = fixture.path().join("locked");
+    std::fs::set_permissions(&locked, std::fs::Permissions::from_mode(0o000)).expect("chmod");
+    let repo = open(&fixture).await;
+    let result = repo.grep(&text("absent"), CancellationToken::new()).await;
+    std::fs::set_permissions(&locked, std::fs::Permissions::from_mode(0o755)).expect("chmod");
+    assert_eq!(result.expect("no match"), GrepResult::default());
+}
+
 #[tokio::test]
 async fn stops_at_the_limit_and_cuts_long_lines() {
     let fixture = TestRepo::new();
@@ -228,6 +246,17 @@ async fn searched_files_are_the_files_grep_looks_in() {
         .await
         .expect("list");
     assert_eq!(names(files), [".gitignore", "docs/b.md", "src/needle.rs"]);
+    // Masks work as in grep: globs and excludes (ls-tree takes neither).
+    let masked = repo
+        .searched_files(&["*.rs".into(), ":!docs/".into()], CancellationToken::new())
+        .await
+        .expect("list");
+    assert_eq!(names(masked), ["src/needle.rs"]);
+    let none = repo
+        .searched_files(&["*.none".into()], CancellationToken::new())
+        .await
+        .expect("no file is no error");
+    assert!(none.is_empty());
     let empty = TestRepo::new_bare();
     let repo = open(&empty).await;
     assert!(

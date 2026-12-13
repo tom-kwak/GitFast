@@ -22,6 +22,9 @@ pub const GREP_LINE_BYTES: usize = 4096;
 
 /// The revision searched in a bare repository.
 const BARE_REVISION: &str = "HEAD";
+/// Paths read at most for Find in Files' name matches: a listing past it
+/// (a huge monorepo) is cut instead of failing the search.
+pub const FILE_LIST_LIMIT: usize = 200_000;
 
 /// What to search for, and where.
 #[derive(Debug, Clone, Default, PartialEq, Eq)]
@@ -126,12 +129,13 @@ fn parse_number(field: &[u8]) -> Option<u32> {
     std::str::from_utf8(field).ok()?.parse().ok()
 }
 
-/// The paths in `git ls-files -z` output, each once (a conflicted file is
-/// listed once per stage).
-pub fn parse_file_list(out: &[u8]) -> Vec<PathBuf> {
+/// The paths in `git ls-files -z` (or `grep -l -z`) output, each once (a
+/// conflicted file is listed once per stage), without `prefix` (grep's
+/// `HEAD:`).
+pub fn parse_file_list(out: &[u8], prefix: &[u8]) -> Vec<PathBuf> {
     let mut paths: Vec<PathBuf> = Vec::new();
     for record in split_records(out, 0) {
-        let path = bytes_to_path(record);
+        let path = bytes_to_path(record.strip_prefix(prefix).unwrap_or(record));
         if paths.last() != Some(&path) {
             paths.push(path);
         }
@@ -153,10 +157,21 @@ impl CliBackend {
         if bare && !self.head_exists().await? {
             return Ok(Vec::new());
         }
+        // `ls-tree` takes no pathspec magic (`:!x`) nor globs: in a bare
+        // repository, grep lists the files of HEAD that a mask selects.
         let mut args: Vec<String> = if bare {
-            ["ls-tree", "-r", "-z", "--name-only", BARE_REVISION]
-                .map(str::to_owned)
-                .to_vec()
+            [
+                "grep",
+                "-l",
+                "-z",
+                "--no-color",
+                "--no-recurse-submodules",
+                "-e",
+                "",
+                BARE_REVISION,
+            ]
+            .map(str::to_owned)
+            .to_vec()
         } else {
             [
                 "ls-files",
@@ -170,19 +185,35 @@ impl CliBackend {
         };
         args.push("--".into());
         args.extend(paths.iter().cloned());
-        let cmd = self.command(args).read_only();
+        // grep's exit code 1: no file (an empty mask match).
+        let cmd = self.command(args).read_only().allow_failure();
         let out = self
             .runner()
             .run_with(
                 &cmd,
                 RunOptions {
                     cancel: Some(cancel),
-                    max_stdout: Some(crate::DIFF_LIMIT),
+                    line_limit: Some(LineLimit {
+                        lines: FILE_LIST_LIMIT,
+                        line_bytes: 4096,
+                        separator: 0,
+                    }),
                     ..RunOptions::default()
                 },
             )
             .await?;
-        let mut files = parse_file_list(&out.stdout);
+        if !matches!(out.exit_code, Some(0 | 1) | None) {
+            let reason = out.stderr.trim();
+            return Err(GfError::Other(
+                reason.strip_prefix("fatal: ").unwrap_or(reason).to_owned(),
+            ));
+        }
+        let prefix = if bare {
+            format!("{BARE_REVISION}:")
+        } else {
+            String::new()
+        };
+        let mut files = parse_file_list(&out.stdout, prefix.as_bytes());
         // `--cached` and `--others` each list in path order.
         files.sort();
         files.dedup();
@@ -214,6 +245,7 @@ impl CliBackend {
                     line_limit: Some(LineLimit {
                         lines: GREP_LIMIT + 1,
                         line_bytes: GREP_LINE_BYTES,
+                        separator: b'\n',
                     }),
                     ..RunOptions::default()
                 },
@@ -221,8 +253,9 @@ impl CliBackend {
             .await?;
         match out.exit_code {
             Some(0) => {}
-            // Nothing matched.
-            Some(1) if out.stderr.trim().is_empty() => return Ok(GrepResult::default()),
+            // Nothing matched (stderr may still hold warnings, such as an
+            // untracked folder git could not read).
+            Some(1) => return Ok(GrepResult::default()),
             // A bare repository without commits has no tree to search.
             _ if bare && !self.head_exists().await? => return Ok(GrepResult::default()),
             _ => {
@@ -283,7 +316,7 @@ sub/\xed\x95\x9c \xea\xb8\x80.txt\x001\x003\x00x hello\n";
 
     #[test]
     fn file_lists_name_each_file_once() {
-        let files = parse_file_list("a.rs\0c.rs\0c.rs\0c.rs\0한 글.txt\0".as_bytes());
+        let files = parse_file_list("a.rs\0c.rs\0c.rs\0c.rs\0한 글.txt\0".as_bytes(), b"");
         assert_eq!(
             files,
             [
@@ -291,6 +324,10 @@ sub/\xed\x95\x9c \xea\xb8\x80.txt\x001\x003\x00x hello\n";
                 PathBuf::from("c.rs"),
                 PathBuf::from("한 글.txt")
             ]
+        );
+        assert_eq!(
+            parse_file_list(b"HEAD:src/a.rs\0", b"HEAD:"),
+            [PathBuf::from("src/a.rs")]
         );
     }
 

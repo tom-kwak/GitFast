@@ -169,7 +169,8 @@ impl Results {
 /// Picks the `files` whose path matches and groups `result` by file,
 /// cutting each matching line to the part around its matches. `root`: the
 /// working tree, where a listed file must still be (tracked files deleted
-/// from the disk are left out); `None` in a bare repository. Runs on a
+/// from the disk, submodules and links to folders are left out); `None`
+/// in a bare repository. Runs on a
 /// blocking worker: it looks at every path and match.
 pub fn prepare(
     result: GrepResult,
@@ -244,7 +245,9 @@ fn named(files: Vec<PathBuf>, re: &Regex, root: Option<&Path>) -> (Vec<Named>, b
         if tier.len() > NAME_LIMIT {
             continue;
         }
-        if root.is_some_and(|root| !root.join(&path).exists()) {
+        // A file to open: not gone from the disk, nor a folder (a
+        // submodule or a link to a folder; a link to a file is fine).
+        if root.is_some_and(|root| !root.join(&path).metadata().is_ok_and(|m| m.is_file())) {
             continue;
         }
         tier.push(Named { path, label, marks });
@@ -398,7 +401,12 @@ pub fn search(repo: Repository, request: Request) -> Task<(u64, Result<Arc<Resul
                 repo.searched_files(&query.paths, cancel)
             );
             let result = result.map_err(|e| e.to_string())?;
-            let files = files.map_err(|e| e.to_string())?;
+            // The name matches are extra: their failure keeps the content
+            // matches (a cancel still stops the search above).
+            let files = files.unwrap_or_else(|e| {
+                tracing::warn!(error = %e, "find in files: listing files failed");
+                Vec::new()
+            });
             let root = (!repo.handle().is_bare()).then(|| repo.cwd().to_path_buf());
             let pattern = query.pattern;
             tokio::task::spawn_blocking(move || {
@@ -619,11 +627,20 @@ impl State {
         ])
     }
 
-    /// Scrolls the selected row into view (back from the opened file).
-    pub fn reveal_selected<M: Send + 'static>(&self, t: &Tokens) -> Task<M> {
-        self.selected.map_or_else(Task::none, |row| {
+    /// The window is drawn again (reopened, or back from the opened file):
+    /// its list starts at the top, so it is scrolled back to where it was,
+    /// then to the selected row.
+    pub fn reshown<M: Send + 'static>(&self, t: &Tokens) -> Task<M> {
+        let reveal = self.selected.map_or_else(Task::none, |row| {
             nav::reveal(LIST_ID, self.scroll, row, row_height(t))
-        })
+        });
+        Task::batch([nav::scroll_y(LIST_ID, self.scroll.offset), reveal])
+    }
+
+    /// New results start at the top: the list widget is still scrolled to
+    /// where the old ones were.
+    pub fn to_top<M: Send + 'static>() -> Task<M> {
+        nav::scroll_y(LIST_ID, 0.0)
     }
 
     /// What `row` opens; on a heading, the first row under it.
@@ -1270,7 +1287,7 @@ mod tests {
     }
 
     #[test]
-    fn file_names_stop_at_the_limit_and_skip_files_gone_from_the_disk() {
+    fn file_names_stop_at_the_limit_and_skip_what_cannot_be_opened() {
         let files: Vec<String> = (0..NAME_LIMIT + 5).map(|i| format!("n{i:03}.rs")).collect();
         let refs: Vec<&str> = files.iter().map(String::as_str).collect();
         let r = by_name(&refs, "n", Options::default());
@@ -1279,9 +1296,11 @@ mod tests {
 
         let dir = tempfile::tempdir().unwrap();
         std::fs::write(dir.path().join("kept.rs"), "").unwrap();
+        // A submodule or a link to a folder: listed by git, not a file.
+        std::fs::create_dir(dir.path().join("module.rs")).unwrap();
         let r = prepare(
             GrepResult::default(),
-            vec!["gone.rs".into(), "kept.rs".into()],
+            vec!["gone.rs".into(), "kept.rs".into(), "module.rs".into()],
             ".rs",
             Options::default(),
             Some(dir.path()),

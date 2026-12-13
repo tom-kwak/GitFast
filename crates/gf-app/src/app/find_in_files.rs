@@ -21,6 +21,7 @@ impl App {
     /// (files may have changed since). `query` replaces the text (the
     /// file viewer's selection).
     pub(super) fn open_find_in_files(&mut self, query: Option<String>) -> Task<Message> {
+        let tokens = self.tokens.clone();
         let Some(tab) = self.active_tab_mut() else {
             self.flash(
                 NoteKind::Info,
@@ -32,10 +33,12 @@ impl App {
         if let Some(query) = query {
             state.set_query(query);
         }
+        let reshown = state.reshown(&tokens);
         let search = state.restart().map(|request| self.run_find(request));
         self.find_in_files_open = true;
         self.find_return = false;
         Task::batch([
+            reshown,
             search.unwrap_or_else(Task::none),
             operation::focus(INPUT_ID),
             operation::select_all(INPUT_ID),
@@ -57,10 +60,15 @@ impl App {
         generation: u64,
         result: Result<Arc<Results>, String>,
     ) -> Task<Message> {
-        if let Some(tab) = self.tab_mut(id) {
-            tab.find_in_files.found(generation, result);
+        let open = self.find_in_files_open && self.active_tab().is_some_and(|t| t.repo.id() == id);
+        let taken = self
+            .tab_mut(id)
+            .is_some_and(|tab| tab.find_in_files.found(generation, result));
+        if taken && open {
+            find_in_files::State::to_top()
+        } else {
+            Task::none()
         }
-        Task::none()
     }
 
     pub(super) fn on_find_in_files(&mut self, m: find_in_files::Message) -> Task<Message> {
@@ -144,7 +152,7 @@ impl App {
         self.find_in_files_open = true;
         let reveal = self
             .active_tab()
-            .map(|tab| tab.find_in_files.reveal_selected(&self.tokens))
+            .map(|tab| tab.find_in_files.reshown(&self.tokens))
             .unwrap_or_else(Task::none);
         Task::batch([reveal, operation::focus(INPUT_ID)])
     }

@@ -100,14 +100,19 @@ pub(super) fn global_event(
             modifiers,
             physical_key,
             repeat,
+            text,
             ..
         }) => {
+            // AltGr typing (Ctrl+Alt off macOS) is text for the field.
+            let chord = (!crate::platform::keys::types_with_alt_gr(modifiers, text.as_deref()))
+                .then(|| crate::keymap::Chord::of_press(&key, modifiers, physical_key))
+                .flatten();
             let input = focus::KeyInput {
                 shortcut: shortcut(&key, modifiers, physical_key, status)
                     .filter(|s| !repeat || s.repeats()),
                 menu: menu_key(&key, modifiers, physical_key),
                 nav: nav_key(&key, modifiers, physical_key),
-                chord: crate::keymap::Chord::of_press(&key, modifiers, physical_key),
+                chord,
             };
             (input.shortcut.is_some()
                 || input.menu.is_some()
