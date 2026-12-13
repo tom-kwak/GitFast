@@ -131,7 +131,9 @@ async fn no_match_is_empty_and_a_broken_pattern_says_why() {
         )
         .await;
     match broken {
-        Err(GfError::Other(why)) => assert!(why.contains("parentheses"), "{why}"),
+        // git's wording differs by build ("parentheses not balanced",
+        // "Unmatched ( or \\(" on Windows): it names the pattern.
+        Err(GfError::Other(why)) => assert!(why.contains('('), "{why}"),
         other => panic!("expected git's reason, got {other:?}"),
     }
 }

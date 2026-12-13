@@ -404,7 +404,6 @@ mod tests {
         );
     }
 
-    #[cfg(target_os = "macos")]
     #[test]
     fn alt_gr_typing_is_no_chord_off_macos() {
         let ctrl_alt = Modifiers::CTRL | Modifiers::ALT;
@@ -419,6 +418,7 @@ mod tests {
         assert!(!alt_gr_on(false, ctrl_alt, Some("|")), "macOS has no AltGr");
     }
 
+    #[cfg(target_os = "macos")]
     #[test]
     fn macos_keeps_the_glyphs() {
         assert_eq!(local(Cow::Borrowed("⌘⇧K")), "⌘⇧K");
