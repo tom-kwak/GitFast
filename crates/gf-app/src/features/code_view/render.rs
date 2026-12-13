@@ -12,6 +12,7 @@ use super::{
 };
 use crate::theme::{Tokens, style};
 use crate::widgets::file_search::code_text;
+use crate::widgets::pin::pin;
 use crate::widgets::selectable_line::{Geometry, selectable_line};
 use crate::widgets::virtual_list::{virtual_gutter, virtual_list};
 use crate::widgets::{self, dim};
@@ -34,12 +35,13 @@ impl State {
                     |line| {
                         let index = line.index;
                         let line = self.line_view(t, code, row, Pane::After, Some(digits), line);
-                        match blame {
+                        let line = match blame {
                             Some(blame) => {
                                 row![super::blame::cell(t, blame, index, now), line].into()
                             }
                             None => line,
-                        }
+                        };
+                        pin(line, t.cols(blame_cols + digits + 3), t.bg)
                     },
                 )
             },
@@ -128,7 +130,10 @@ impl State {
                 move |row| {
                     code.compared_line(row, side).map_or_else(
                         || iced::widget::space().into(),
-                        |line| self.line_view(t, code, row, side, None, line),
+                        |line| {
+                            let line = self.line_view(t, code, row, side, None, line);
+                            pin(line, t.cols(3), t.bg)
+                        },
                     )
                 },
                 move |pos| Message::CompareScrolled(id, pos),

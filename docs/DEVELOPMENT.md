@@ -241,6 +241,7 @@ mod tests { /* update/nav 단위 테스트 */ }
 3. **긴 목록은 `widgets::virtual_list::virtual_list`**를 씁니다.
    - 줄 높이는 함수 하나(`row_height(t)`)로 정의해 뷰와 키보드 이동이 같은 값을 씁니다.
    - 스크롤 id는 `const` 하나로 둡니다.
+   - 파일 내용을 보여 주는 목록(diff, 파일 보기, blame)은 행을 `widgets::pin::pin(row, code_x, t.bg)`로 감싸서 줄 번호·변경 기호·blame 칸이 가로 스크롤에도 제자리에 있게 합니다. 행은 평소대로 그려지고, 스크롤된 만큼 앞쪽 `code_x` 폭을 왼쪽 끝에 한 번 더 그립니다. 그 띠 위의 포인터는 원래 칸으로 전달되고(띠 위에서 뜨는 tooltip도 포인터 옆에 뜹니다), 드래그 중에는 화면에 보이는 첫 코드 칸으로 전달되어 선택이 가려진 줄 앞부분으로 튀지 않습니다. 고정할 칸이 목록 폭의 절반을 넘으면(`pin::pinned_width`) 고정하지 않고 코드와 함께 스크롤해서, 좁은 창에서도 코드가 보입니다. 찾기로 일치 항목을 드러낼 때(`file_search::reveal_match`)는 고정된 폭을 뺀 나머지에 보이도록 스크롤합니다. 충돌 해결기는 `widgets::shift`로 코드만 옮깁니다.
 4. **빈 상태는 안내로** 채웁니다: `widgets::empty_hint(t, "무엇을 하면 채워지는지")`.
 5. **단축키는 발견 가능하게** 합니다. 툴팁(`widgets::tip`)과 `:help`(`app/prompt_commands.rs`의 help 줄)에 적습니다.
    - 문구에는 **mac 글리프로** 씁니다(`⌘⇧Z`, `⌃⇥`, `⏎`). 화면에 그릴 때 `widgets::mono`/`dim`이 `platform::keys::local`을 거쳐 macOS 밖에서는 `Ctrl+Shift+Z`로 바꿉니다. `text()`를 직접 부르지 말고 이 헬퍼를 씁니다.
