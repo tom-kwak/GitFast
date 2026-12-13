@@ -89,7 +89,7 @@ if [ -z "$chosen" ]; then
   exit 0
 fi
 count=$(echo $chosen | wc -w | tr -d ' ')
-echo "Sweeps ($count of 13): $chosen"
+echo "Sweeps ($count of $(echo $ALL | wc -w | tr -d " ")): $chosen"
 [ "$mode" = list ] && exit 0
 
 filters=()
