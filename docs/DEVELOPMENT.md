@@ -99,7 +99,7 @@ src/
 │  ├─ advanced.rs    merge/rebase/cherry-pick/bisect
 │  ├─ undoing.rs     ⌘Z/⌘⇧Z: 가드 확인 → (확인창) → 복원, undo 목록
 │  ├─ dialogs.rs     공통 확인 다이얼로그(Confirm, Purpose)
-│  ├─ update.rs      새 버전: 시작 5초 뒤에 확인하고, 그 뒤로는 GitHub가 마지막으로 답한 때(`[updates] last_check`, 벽시계)부터 7일이 지나면 확인(1시간마다 봄. Mac이 잠자도 늦어지지 않음)(Settings → TOOLS → UPDATES, `[updates] check`. 설정 창 머리글의 `Check for updates`는 설정과 상관없이 바로 확인), 상태줄 `↑ gf x.y.z` → 확인창(릴리스 노트 제목) → 다운로드·설치 → `↻ restart`. 설치 중 종료는 확인을 거침. 모든 종료는 `App::exit`를 거쳐 새 gf를 띄움. 임시 폴더 이름에는 프로세스 ID를 붙이고, Windows는 업데이트가 만든 `.old`만(`.gf-old-files`에 적은 것) 지움. 릴리스로 설치하지 않은 사본은 릴리스 페이지를 엶
+│  ├─ update.rs      새 버전: 시작 5초 뒤에 확인하고, 그 뒤로는 GitHub가 마지막으로 답한 때(`[updates] last_check`, 벽시계)부터 7일이 지나면 확인(1시간마다 봄. Mac이 잠자도 늦어지지 않음)(Settings → VERSION, `[updates] check`. 같은 섹션의 `Check for updates`는 설정과 상관없이 바로 확인하고, 옆에 마지막 결과(`✓ up to date`·`✗ could not check`·`↑ gf x.y.z is out`)를 남김), 상태줄 `↑ gf x.y.z` → 확인창(릴리스 노트 제목) → 다운로드·설치 → `↻ restart`. 설치 중 종료는 확인을 거침. 모든 종료는 `App::exit`를 거쳐 새 gf를 띄움. 임시 폴더 이름에는 프로세스 ID를 붙이고, Windows는 업데이트가 만든 `.old`만(`.gf-old-files`에 적은 것) 지움. 릴리스로 설치하지 않은 사본은 릴리스 페이지를 엶
 │  ├─ quit.rs        종료: ⌘Q·`:quit`·창 닫기·시스템 Quit을 모아, 터미널 프로그램이나 git 작업(fetch/pull/push, clone, 브랜치 전환·삭제, 로그의 쓰기 명령)이 실행 중이면 확인. clone은 취소하고 정리한 뒤 종료. 저장소 탭 닫기의 확인은 repo_tabs.rs
 │  ├─ drag.rs        브랜치·커밋을 체크아웃한 브랜치에 끌어 놓기. 행의 이동 거리는 같은 좌표계로 재고, 마우스를 놓거나 창을 벗어나는 이벤트는 전역에서 받음. 놓으면 merge·rebase·cherry-pick 메뉴(각각 기존 확인을 거침)
 │  ├─ focus.rs       앞에 표시할 모달 판정, 키 라우팅, 포커스 복원, 패널 테두리

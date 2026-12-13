@@ -5610,7 +5610,8 @@ async fn settings_from_the_welcome_screen_apply_and_remember_the_theme() {
     let mut ui = Ui::welcome().await;
     let _ = ui.click("[ Settings ⌘, ]").await;
     assert!(ui.app.settings_open);
-    assert!(ui.shows(concat!("v", env!("CARGO_PKG_VERSION"))));
+    let _ = ui.click("VERSION").await;
+    assert!(ui.shows(concat!("gf ", env!("CARGO_PKG_VERSION"))));
     let _ = ui.click("APPEARANCE").await;
     for (label, key) in [
         ("Dracula", "dracula"),
