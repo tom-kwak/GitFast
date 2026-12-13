@@ -9,7 +9,8 @@
 set -euo pipefail
 
 ALL="welcome history working_tree merge_conflict rebase_stopped bisect two_tabs_and_undo \
-file_diff selected_lines rebase_editor left_changes conflict_resolver rebase_resolved"
+file_diff selected_lines rebase_editor left_changes conflict_resolver rebase_resolved \
+find_in_files"
 
 # The sweeps a changed file can affect. The first matching rule wins; a file
 # no rule knows runs everything, so a new shared file is never skipped.
@@ -21,6 +22,8 @@ sweeps_for() {
     crates/gf-app/src/app/ui_sweep*) echo "$ALL" ;;
     crates/gf-app/src/features/welcome/*|crates/gf-app/src/features/repo_picker/*)
       echo "welcome" ;;
+    crates/gf-app/src/features/find_in_files/*|crates/gf-app/src/app/find_in_files.rs)
+      echo "find_in_files" ;;
     crates/gf-app/src/features/rebase_editor/*)
       echo "rebase_editor rebase_stopped rebase_resolved" ;;
     crates/gf-app/src/features/conflict_view/*)
@@ -28,7 +31,7 @@ sweeps_for() {
     crates/gf-app/src/features/op_banner/*)
       echo "merge_conflict rebase_stopped rebase_resolved bisect left_changes" ;;
     crates/gf-app/src/features/diff_view/*|crates/gf-app/src/features/code_view/*|crates/gf-app/src/features/blame_view/*)
-      echo "file_diff selected_lines working_tree" ;;
+      echo "file_diff selected_lines working_tree find_in_files" ;;
     crates/gf-app/src/features/changes/*|crates/gf-app/src/features/commit_box/*)
       echo "working_tree file_diff selected_lines merge_conflict" ;;
     crates/gf-app/src/features/history/*|crates/gf-app/src/features/sidebar/*)

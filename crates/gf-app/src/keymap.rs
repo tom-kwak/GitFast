@@ -157,6 +157,7 @@ pub enum Action {
     RefsMode,
     ToggleLocal,
     FindInFile,
+    FindInFiles,
     Settings,
 }
 
@@ -174,6 +175,7 @@ pub const ACTIONS: &[Action] = &[
     Action::RefsMode,
     Action::ToggleLocal,
     Action::FindInFile,
+    Action::FindInFiles,
     Action::Settings,
 ];
 
@@ -193,6 +195,7 @@ impl Action {
             Self::RefsMode => "worktrees",
             Self::ToggleLocal => "working-tree",
             Self::FindInFile => "find",
+            Self::FindInFiles => "find-in-files",
             Self::Settings => "settings",
         }
     }
@@ -212,6 +215,7 @@ impl Action {
             Self::RefsMode => "refs ⇄ worktrees",
             Self::ToggleLocal => "history ⇄ working tree",
             Self::FindInFile => "find",
+            Self::FindInFiles => "find in files",
             Self::Settings => "settings",
         }
     }
@@ -230,6 +234,7 @@ impl Action {
             Self::RefsMode => Chord::cmd_shift('b'),
             Self::ToggleLocal => Chord::cmd('e'),
             Self::FindInFile => Chord::cmd('f'),
+            Self::FindInFiles => Chord::cmd_shift('f'),
             Self::Settings => Chord::cmd(','),
         }
     }
@@ -248,6 +253,7 @@ impl Action {
             Self::RefsMode => Shortcut::RefsMode,
             Self::ToggleLocal => Shortcut::ToggleLocal,
             Self::FindInFile => Shortcut::FindInFile,
+            Self::FindInFiles => Shortcut::FindInFiles,
             Self::Settings => Shortcut::Settings,
         }
     }

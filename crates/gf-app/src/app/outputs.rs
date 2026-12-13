@@ -112,12 +112,13 @@ impl App {
         };
         let update = viewer.update(m);
         match update.output {
-            Some(code_view::Output::RevealMatch) => {
-                viewer.reveal_match(&self.tokens).map(Message::CodeDialog)
-            }
+            Some(code_view::Output::RevealMatch) => Task::batch([
+                viewer.reveal_match(&self.tokens).map(Message::CodeDialog),
+                update.task.map(Message::CodeDialog),
+            ]),
             Some(code_view::Output::Close) => {
                 self.code_dialog = None;
-                self.restore_focus()
+                self.code_view_closed()
             }
             Some(code_view::Output::Copy(text)) => self.copy_text(text, "code"),
             Some(code_view::Output::Menu(menu)) => self.open_menu(menu.map(Message::CodeDialog)),
@@ -1102,7 +1103,7 @@ impl App {
         super::repo_tabs::reveal(abs)
     }
 
-    fn copy_text(&mut self, text: String, what: &str) -> Task<Message> {
+    pub(super) fn copy_text(&mut self, text: String, what: &str) -> Task<Message> {
         self.flash(NoteKind::Info, format!("copied {what}"));
         iced::clipboard::write(text)
     }

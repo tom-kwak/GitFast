@@ -433,11 +433,18 @@ impl App {
 
         let modal = self.modal();
         // Clicking the shade around the open window closes it.
-        let close_on_shade = matches!(&modal, Some(Modal::Picker(_)));
+        let close_on_shade = match &modal {
+            Some(Modal::Picker(_)) => Some(Message::Picker(repo_picker::Message::Close)),
+            Some(Modal::FindInFiles(_)) => Some(Message::FindInFiles(
+                crate::features::find_in_files::Message::Close,
+            )),
+            _ => None,
+        };
         let modal: Option<Element<'_, Message>> = match modal {
             Some(Modal::Dialog(dialog)) => Some(dialog.view(t).map(Message::Dialog)),
             Some(Modal::Code(code)) => Some(code.view(cx).map(Message::CodeDialog)),
             Some(Modal::Picker(picker)) => Some(picker.view(cx).map(Message::Picker)),
+            Some(Modal::FindInFiles(find)) => Some(find.view(cx).map(Message::FindInFiles)),
             Some(Modal::Switcher(selected)) => Some(
                 tab_switcher::view(t, &self.tabs, &self.mru_order(), selected)
                     .map(Message::Switcher),
@@ -468,7 +475,7 @@ impl App {
         fn shaded<'a>(
             t: &Tokens,
             content: Element<'a, Message>,
-            close_on_shade: bool,
+            close_on_shade: Option<Message>,
         ) -> Element<'a, Message> {
             let shade = t.modal_shade();
             let backdrop = container(iced::widget::space())
@@ -478,12 +485,10 @@ impl App {
                     background: Some(Background::Color(shade)),
                     ..container::Style::default()
                 });
-            let (backdrop, content) = if close_on_shade {
-                // The picker marks its visible window opaque; its margins pass clicks here.
+            let (backdrop, content) = if let Some(close) = close_on_shade {
+                // The window is marked opaque; its margins pass clicks here.
                 (
-                    iced::widget::mouse_area(backdrop)
-                        .on_press(Message::Picker(repo_picker::Message::Close))
-                        .into(),
+                    iced::widget::mouse_area(backdrop).on_press(close).into(),
                     content,
                 )
             } else {
@@ -494,7 +499,7 @@ impl App {
         // Settings stays in view under a dialog it opened (log in, remove a
         // login), so the dialog keeps its context.
         let settings_layer: Element<'_, Message> = if self.settings_open {
-            shaded(t, self.settings_view(t).map(Message::Settings), false)
+            shaded(t, self.settings_view(t).map(Message::Settings), None)
         } else {
             empty()
         };

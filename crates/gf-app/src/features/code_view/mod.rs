@@ -204,6 +204,17 @@ impl Code {
     }
 }
 
+/// A line to show once the file is loaded (picked in Find in Files).
+#[derive(Debug, Clone, PartialEq, Eq)]
+pub struct Reveal {
+    /// 1-based.
+    pub line: u32,
+    /// 1-based byte offset of the first match in the line.
+    pub column: u32,
+    /// Text to search for in the file; its match on the line is selected.
+    pub find: Option<String>,
+}
+
 /// State for a single opening of the dialog, identified by its request ID.
 #[derive(Debug)]
 pub struct State {
@@ -220,6 +231,8 @@ pub struct State {
     split: bool,
     active_pane: Pane,
     find: Search<Pane>,
+    /// The line to show: set until the file is loaded and shown there.
+    reveal: Option<Reveal>,
 }
 
 #[derive(Debug, Default, Clone, Copy, PartialEq, Eq)]
@@ -294,6 +307,7 @@ impl State {
             split: false,
             active_pane: Pane::After,
             find: Search::default(),
+            reveal: None,
         };
         (state, task)
     }
@@ -453,12 +467,16 @@ impl Feature for State {
             Message::Loaded(request, result) if request == self.request => {
                 self.loaded = Some(result);
                 self.clear_selection();
-                return Update::task(self.search());
+                return self.loaded_reveal();
             }
             Message::Loaded(..) => {}
             Message::FindOpen => return self.open_find(),
-            Message::FindClose => self.find.close(),
+            Message::FindClose => {
+                self.reveal = None;
+                self.find.close();
+            }
             Message::FindQuery(query) => {
+                self.reveal = None;
                 self.find.set_query(query);
                 return Update::task(self.search());
             }
@@ -726,6 +744,7 @@ mod tests {
             split: false,
             active_pane: Pane::After,
             find: Search::default(),
+            reveal: None,
         }
     }
 

@@ -696,3 +696,156 @@ async fn quit_works_from_the_welcome_screen_the_picker_and_the_settings() {
     let fx = ui.send(input(Some(Shortcut::Quit), None)).await;
     assert!(fx.window > 0, "quit from the settings");
 }
+
+// ----------------------------------------------------------- find in files
+
+fn find_state(ui: &Ui) -> &crate::features::find_in_files::State {
+    &ui.app.tabs[ui.app.active].find_in_files
+}
+
+async fn find_text(ui: &mut Ui, text: &str) {
+    use crate::features::find_in_files::Message as Find;
+    let _ = ui
+        .send(Message::FindInFiles(Find::Query(text.into())))
+        .await;
+    assert!(!find_state(ui).is_searching(), "the search ran");
+}
+
+/// ⌥⌘ and a letter.
+async fn alt_chord(ui: &mut Ui, key: char) {
+    let input = Message::KeyInput(focus::KeyInput {
+        shortcut: None,
+        menu: None,
+        nav: None,
+        chord: Some(crate::keymap::Chord {
+            alt: true,
+            shift: false,
+            key,
+        }),
+    });
+    let _ = ui.send(input).await;
+}
+
+#[tokio::test]
+async fn find_in_files_opens_the_picked_line_and_esc_comes_back_to_the_results() {
+    let mut ui = Ui::open_with(|repo| {
+        // Untracked: found too.
+        repo.write(
+            "docs/notes.md",
+            "intro\nthe Needle here\nend\nneedle again\n",
+        );
+    })
+    .await;
+    chord(&mut ui, Shortcut::FindInFiles).await;
+    assert!(matches!(ui.app.modal(), Some(focus::Modal::FindInFiles(_))));
+    find_text(&mut ui, "needle").await;
+    assert_eq!(find_state(&ui).results().match_count(), 2);
+    assert_eq!(
+        find_state(&ui).selected_target().and_then(|t| t.line),
+        Some(2)
+    );
+
+    press(&mut ui, Key::Down).await;
+    press(&mut ui, Key::Enter).await;
+    assert!(!ui.app.find_in_files_open);
+    let viewer = ui.app.code_dialog.as_ref().expect("the file viewer opens");
+    assert_eq!(
+        viewer.shown(),
+        (
+            std::path::Path::new("docs/notes.md"),
+            &gf_git::FileVersion::WorkTree
+        )
+    );
+    // The same text is searched in the file; the picked line's match is
+    // the active one (row 3 is line 4).
+    assert_eq!(viewer.find_state(), (true, "needle".into(), Some(3)));
+
+    chord(&mut ui, Shortcut::Escape).await;
+    assert!(ui.app.code_dialog.is_none());
+    assert!(
+        matches!(ui.app.modal(), Some(focus::Modal::FindInFiles(_))),
+        "back to the results"
+    );
+    assert_eq!(
+        find_state(&ui).selected_target().and_then(|t| t.line),
+        Some(4)
+    );
+
+    chord(&mut ui, Shortcut::Escape).await;
+    assert!(ui.app.modal().is_none());
+    assert_eq!(find_state(&ui).query(), "needle", "kept for next time");
+}
+
+#[tokio::test]
+async fn a_file_found_by_name_opens_at_its_top_even_without_the_text_inside() {
+    let mut ui = Ui::open_with(|repo| {
+        repo.write("src/widget_factory.rs", "fn build() {}\n");
+        repo.write("notes.md", "see the widget factory\n");
+    })
+    .await;
+    chord(&mut ui, Shortcut::FindInFiles).await;
+    find_text(&mut ui, "factory").await;
+    let results = find_state(&ui).results();
+    assert_eq!(results.name_count(), 1);
+    assert_eq!(results.match_count(), 1);
+    let target = find_state(&ui).selected_target().expect("a file is picked");
+    assert_eq!(target.path, std::path::Path::new("src/widget_factory.rs"));
+    assert_eq!(target.line, None);
+
+    press(&mut ui, Key::Enter).await;
+    let viewer = ui.app.code_dialog.as_ref().expect("the file viewer opens");
+    assert_eq!(
+        viewer.shown().0,
+        std::path::Path::new("src/widget_factory.rs")
+    );
+    assert_eq!(viewer.find_state(), (false, String::new(), None));
+    chord(&mut ui, Shortcut::Escape).await;
+    assert!(
+        matches!(ui.app.modal(), Some(focus::Modal::FindInFiles(_))),
+        "back to the results"
+    );
+}
+
+#[tokio::test]
+async fn option_keys_search_again_and_the_input_method_keeps_its_keys() {
+    let mut ui = Ui::open_with(|repo| {
+        repo.write("notes.md", "Needle\nneedle\nneedles\n");
+    })
+    .await;
+    chord(&mut ui, Shortcut::FindInFiles).await;
+    find_text(&mut ui, "needle").await;
+    assert_eq!(find_state(&ui).results().match_count(), 3);
+    alt_chord(&mut ui, 'w').await;
+    assert!(find_state(&ui).options().whole_word);
+    assert_eq!(find_state(&ui).results().match_count(), 2);
+    alt_chord(&mut ui, 'c').await;
+    assert_eq!(find_state(&ui).results().match_count(), 1);
+
+    // Esc while the input method composes is its own.
+    let _ = ui.send(Message::Composing(true)).await;
+    chord(&mut ui, Shortcut::Escape).await;
+    assert!(ui.app.find_in_files_open);
+    let _ = ui.send(Message::Composing(false)).await;
+    chord(&mut ui, Shortcut::Escape).await;
+    assert!(!ui.app.find_in_files_open);
+}
+
+#[tokio::test]
+async fn find_in_files_from_the_file_viewer_searches_the_selected_text() {
+    let mut ui = Ui::open_with(|repo| {
+        repo.write("solo.txt", "solo needle\n");
+    })
+    .await;
+    let open = ui
+        .app
+        .open_code_view("solo.txt".into(), gf_git::FileVersion::WorkTree, None);
+    let _ = ui.finish(open).await;
+    let _ = ui
+        .send(Message::CodeDialog(code_view::Message::SelectAll))
+        .await;
+    chord(&mut ui, Shortcut::FindInFiles).await;
+    assert!(ui.app.code_dialog.is_none());
+    assert!(ui.app.find_in_files_open);
+    assert_eq!(find_state(&ui).query(), "solo needle");
+    assert_eq!(find_state(&ui).results().match_count(), 1);
+}

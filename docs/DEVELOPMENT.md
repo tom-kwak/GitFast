@@ -106,6 +106,7 @@ src/
 │  ├─ worktree_ops.rs  worktrees 패널의 Output 처리(열기, 열린 탭으로 전환, 제거, merge into base, update from base …)
 │  ├─ branch_delete.rs 여러 ref를 골라 한 번에 삭제
 │  ├─ reveal.rs      blame 등에서 커밋을 히스토리에서 찾아 선택·스크롤
+│  ├─ find_in_files.rs  Find in Files(⌘⇧F) 창 열기·닫기, 탭의 저장소로 검색 실행, 고른 줄을 파일 보기로 열고 Esc로 결과에 돌아오기
 │  ├─ settings.rs    설정 화면(섹션별) → 공유 설정, 서버별 HTTPS 계정(ACCOUNTS: 사용자별 토큰 보관 상태·새로 확인)과 인증 실패 시 로그인 후 재실행
 │  ├─ identity.rs    커밋할 이름·이메일: 탭을 열 때(없으면 창에 돌아올 때도) 확인하고, 없으면 커밋 박스가 경고와 [ Set name & email ](`git config --global`)을 보여 줌
 │  ├─ clone.rs       웰컴 화면과 open 창의 URL clone(`repos.clone_root` 또는 `~/gf-workspace` 아래에 경로 제안 → 백그라운드 clone → 탭으로 열기)
@@ -126,6 +127,8 @@ src/
 - 피처는 **다른 피처를 직접 건드리지 않습니다.** 피처 밖의 일(git 실행, 다른 피처 변경, 다이얼로그)은 `Output`으로 요청하고 App이 처리합니다.
 - 상태가 있으면 `Feature`를 구현합니다. 상태가 없으면 `pub fn view(...)` 함수만 둡니다.
 - 비동기 작업은 `Update::task(Task)`로 돌려줍니다. UI 스레드에서 git이나 파일 I/O를 하지 않습니다.
+
+Find in Files(⌘⇧F, `:find`)는 작업 트리 전체의 파일 내용을 찾는 창입니다(`features/find_in_files`). 검색은 `git grep`(`Repository::grep`)이 하고, 입력이 150ms 멈추면 시작하며, 새 검색어·옵션·파일 마스크가 이전 검색을 취소합니다. 같은 조건의 파일 목록(`Repository::searched_files`)도 동시에 읽어, 경로가 검색어와 맞는 파일을 내용과 상관없이 맨 위 FILES 묶음에 보여 줍니다(파일 이름 일치가 폴더 이름 일치보다 위, 최대 50개, 디스크에서 지워진 추적 파일은 제외). FILES의 파일은 파일 보기를 처음부터 엽니다. 결과는 탭마다 보관하고 응답은 `RepoId`와 검색 세대로 확인합니다. 한 줄 안의 일치 위치는 git이 주지 않으므로 같은 조건의 Rust 정규식으로 워커에서 다시 계산하고, 정규식이 Rust 문법과 맞지 않으면 git의 `--column` 위치만 표시합니다. 고른 줄은 `code_view::Reveal`로 파일 보기를 그 줄에서 열고, 정규식이 아니면 같은 검색어를 파일 안 찾기에 넣어 그 줄의 일치를 고릅니다. 파일 보기에서 Esc를 누르면 결과 창으로 돌아갑니다(`App::find_return`). 옵션 키 ⌥⌘C/W/R은 창 안에서만 듣습니다. 결과는 2,000줄에서 멈춥니다(`gf_git::GREP_LIMIT`).
 
 히스토리 Find는 파일과 커밋 모드에서 같은 검색창과 목록 키를 씁니다. 파일 검색은 기준 커밋의 트리를 조회합니다. 커밋 검색은 현재 그래프 범위를 사용하며 `app/history_search.rs`가 저장소·검색 모드·범위·요청 세대를 확인합니다. 검색어, 모드, 범위를 바꿀 때 기존 커밋 조회는 취소합니다. 선택한 커밋이 화면에 로드되기 전이면 현재 범위의 이력을 늘려 그 위치를 표시합니다. 검색 규칙과 화면 예시는 [히스토리 검색 설계안](HISTORY_SEARCH.md)에 있습니다.
 

@@ -3,7 +3,7 @@
 use iced::{event, keyboard, mouse, window};
 
 use super::{Message, focus};
-use crate::features::{context_menu, diff_view, history};
+use crate::features::{context_menu, diff_view};
 use crate::nav::{Key, Nav};
 
 #[derive(Debug, Clone, Copy, PartialEq, Eq)]
@@ -64,6 +64,8 @@ pub enum Shortcut {
     /// ⌘[ / ⌘]: HISTORY / WORKING TREE mode of the main area.
     CodeView(diff_view::Role),
     FindInFile,
+    /// ⌘⇧F: search the text of every file.
+    FindInFiles,
     FindMatch {
         back: bool,
     },
@@ -112,14 +114,10 @@ pub(super) fn global_event(
             .then_some(Message::KeyInput(input))
         }
         iced::Event::InputMethod(iced::advanced::input_method::Event::Preedit(text, _)) => {
-            Some(Message::History(history::Message::Search(
-                history::search::Message::Composing(!text.is_empty()),
-            )))
+            Some(Message::Composing(!text.is_empty()))
         }
         iced::Event::InputMethod(iced::advanced::input_method::Event::Closed) => {
-            Some(Message::History(history::Message::Search(
-                history::search::Message::Composing(false),
-            )))
+            Some(Message::Composing(false))
         }
         // Native dialogs can swallow the key-up of ⌘; never keep it stuck.
         iced::Event::Window(window::Event::Opened { size, .. } | window::Event::Resized(size)) => {
