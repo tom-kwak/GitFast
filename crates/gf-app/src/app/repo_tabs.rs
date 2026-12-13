@@ -68,12 +68,27 @@ impl App {
         let after = self
             .integrate_after_open
             .take_if(|m| view == OpenView::Repository && m.path == path);
+        let agents = self
+            .agents_after_open
+            .iter()
+            .position(|(at, _)| view == OpenView::Repository && *at == path)
+            .map(|i| self.agents_after_open.remove(i).1);
         match result {
             Ok(repo) => {
                 let tab = self.add_tab(*repo);
                 self.save_settings();
                 if view == OpenView::Terminal {
                     return Task::batch([tab, self.open_terminal()]);
+                }
+                if let Some(agents) = agents {
+                    // In the new tab, now the active one: each in a shell.
+                    let start = agents.into_iter().map(|key| {
+                        self.update(Message::Terminals(
+                            crate::features::terminal::Message::Agent(key),
+                        ))
+                    });
+                    let start: Vec<_> = start.collect();
+                    return Task::batch(std::iter::once(tab).chain(start));
                 }
                 match after {
                     Some(a) => Task::batch([tab, self.integrate_here(a.what)]),

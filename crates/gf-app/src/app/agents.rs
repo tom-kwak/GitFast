@@ -10,6 +10,7 @@ use std::time::Instant;
 
 use gf_agent::install::{self, BRIDGE, Change, Target};
 use gf_agent::transport::{Envelope, Listener};
+use gf_core::model::Oid;
 use iced::Task;
 use iced::futures::{SinkExt, Stream};
 
@@ -198,9 +199,29 @@ impl App {
             if !tab.terminal.accepts_agent_hook(id, provider) {
                 return Task::none();
             }
+            let before = tab.terminal.agent_activity(id);
+            let prompts = tab.terminal.agent_prompts(id);
             let changed =
                 tab.terminal
                     .agent_event(id, provider, &event, i == active, Instant::now());
+            // A prompt the main agent took in (not a late one it dropped)
+            // starts what its turn changes.
+            let took = tab.terminal.agent_prompts(id);
+            let begin = if took != prompts && took.is_some_and(|(_, n)| n > 0) {
+                tab.terminal
+                    .begin_turn(id)
+                    .map(|snap| snapshot(&tab.repo, snap))
+            } else {
+                None
+            };
+            let after = tab.terminal.agent_activity(id);
+            let attention = attention(before.as_ref(), after.as_ref())
+                .filter(|_| !self.window_focused)
+                .map_or_else(Task::none, |kind| {
+                    iced::window::latest().and_then(move |window| {
+                        iced::window::request_user_attention(window, Some(kind))
+                    })
+                });
             // Only a prompt still open is watched: a notice the shell let
             // pass (it follows a recorded denial) must not start another.
             let watch = if let Some(request) = request.filter(|_| tab.terminal.agent_asking(id)) {
@@ -224,7 +245,7 @@ impl App {
             if changed {
                 self.refresh_agent_cards();
             }
-            return watch;
+            return Task::batch([watch, attention, begin.unwrap_or_else(Task::none)]);
         }
         Task::none()
     }
@@ -240,6 +261,33 @@ impl App {
         if changed {
             self.refresh_agent_cards();
         }
+    }
+
+    /// Snapshots the working trees of the agents whose turn just ended
+    /// (see [`Self::refresh_agent_cards`]), in the background.
+    pub(super) fn snapshot_ended_turns(&mut self) -> Task<Message> {
+        let shells = std::mem::take(&mut self.turns_ended);
+        Task::batch(shells.into_iter().filter_map(|shell| {
+            let tab = self.tabs.iter_mut().find(|t| t.terminal.owns(shell))?;
+            let snap = tab.terminal.end_turn(shell)?;
+            Some(snapshot(&tab.repo, snap))
+        }))
+    }
+
+    /// A snapshot of an agent's turn came back.
+    pub(super) fn on_turn_snapshot(
+        &mut self,
+        snap: &terminal::TurnSnap,
+        tree: Option<Oid>,
+    ) -> Task<Message> {
+        if self
+            .tabs
+            .iter_mut()
+            .any(|tab| tab.terminal.turn_snapshot(snap, tree.clone()))
+        {
+            self.refresh_agent_cards();
+        }
+        Task::none()
     }
 
     /// The user turned down a prompt the agent's hooks do not report.
@@ -264,6 +312,8 @@ impl App {
             .iter()
             .flat_map(|t| t.terminal.agent_cards())
             .collect();
+        self.turns_ended
+            .extend(turns_ended(&self.agent_cards, &agents));
         for tab in &mut self.tabs {
             tab.worktrees.set_agents(agents.clone());
         }
@@ -314,8 +364,14 @@ impl App {
     /// the agents in gf's shells are doing; one that asks for permission
     /// or finished out of sight is what pressing it shows.
     pub(super) fn agent_button(&self) -> Option<status_line::AgentButton<Message>> {
+        let offer: Vec<_> = if self.settings.terminal.agents_seen {
+            Vec::new()
+        } else {
+            self.settings_page.unconnected_agents().collect()
+        };
         agent_button(
             &self.settings_page.connected_agents().collect::<Vec<_>>(),
+            &offer,
             &self.agent_cards,
         )
     }
@@ -493,10 +549,67 @@ impl App {
     }
 }
 
+/// Takes snapshot `snap` of an agent's working tree off the UI thread
+/// (`Repository::snapshot_tree`).
+fn snapshot(repo: &gf_git::Repository, snap: terminal::TurnSnap) -> Task<Message> {
+    let repo = repo.clone();
+    let folder = snap.folder.clone();
+    Task::perform(
+        async move {
+            repo.snapshot_tree(&folder).await.unwrap_or_else(|error| {
+                tracing::debug!(%error, "no snapshot of the agent's tree");
+                None
+            })
+        },
+        move |tree| Message::TurnSnapshot {
+            snap: snap.clone(),
+            tree,
+        },
+    )
+}
+
+/// The shells whose agent was at work in `before` and is at rest in
+/// `after`: its turn ended (answered, stopped or interrupted).
+fn turns_ended(before: &[AgentCard], after: &[AgentCard]) -> Vec<u64> {
+    let busy = |state| matches!(state, AgentState::Working | AgentState::Asking);
+    after
+        .iter()
+        .filter(|card| !busy(card.state))
+        .filter(|card| {
+            before
+                .iter()
+                .any(|b| b.shell == card.shell && busy(b.state))
+        })
+        .map(|card| card.shell)
+        .collect()
+}
+
+/// How to call the user back to gf when an agent's state moves from
+/// `before` to `after` while gf is in the background: insistently when it
+/// asks to run a tool (it waits for them; the macOS Dock icon bounces until
+/// gf is in front, Windows flashes the taskbar), once when it finished its
+/// turn. Other moves need nothing.
+fn attention(
+    before: Option<&gf_agent::Activity>,
+    after: Option<&gf_agent::Activity>,
+) -> Option<iced::window::UserAttention> {
+    use gf_agent::Activity::{Asking, Waiting, Working};
+    use iced::window::UserAttention::{Critical, Informational};
+    match (before, after?) {
+        (Some(Asking(_)), Asking(_)) => None,
+        (_, Asking(_)) => Some(Critical),
+        (Some(Working), Waiting) => Some(Informational),
+        _ => None,
+    }
+}
+
 /// The agent button for the `connected` agents and the `cards` of those
-/// running in gf's shells.
+/// running in gf's shells. With none connected, it offers to connect the
+/// installed ones (`offer`, until Settings → AGENTS has been seen): else a
+/// first-time user would not know gf can follow an agent at all.
 fn agent_button(
     connected: &[&'static gf_agent::Provider],
+    offer: &[&'static gf_agent::Provider],
     cards: &[AgentCard],
 ) -> Option<status_line::AgentButton<Message>> {
     let m = |m| Message::Terminals(m);
@@ -514,7 +627,7 @@ fn agent_button(
         });
     }
     let (label, start, on) = match connected {
-        [] => return None,
+        [] => return connect_button(offer),
         [one] => (
             one.key.to_owned(),
             format!("start {} in a new shell", one.name),
@@ -546,6 +659,34 @@ fn agent_button(
             hint: start,
             on,
         },
+    })
+}
+
+/// The offer to connect the `installed` agent CLIs that do not report to
+/// gf: Settings → AGENTS, where enabling is asked first.
+fn connect_button(
+    installed: &[&'static gf_agent::Provider],
+) -> Option<status_line::AgentButton<Message>> {
+    let (names, verb) = match installed {
+        [] => return None,
+        [one] => (one.name.to_owned(), "is"),
+        several => (
+            several
+                .iter()
+                .map(|p| p.name)
+                .collect::<Vec<_>>()
+                .join(", "),
+            "are",
+        ),
+    };
+    Some(status_line::AgentButton {
+        state: None,
+        label: "connect agent".to_owned(),
+        hint: format!(
+            "{names} {verb} installed: connect to see on the worktree cards \
+             whether an agent works, asks or is done — opens Settings → AGENTS"
+        ),
+        on: Message::ConnectAgents,
     })
 }
 
@@ -661,6 +802,7 @@ mod tests {
             subagents: 0,
             since: Instant::now(),
             tip: String::new(),
+            turn: None,
         }
     }
 
@@ -673,10 +815,83 @@ mod tests {
             .iter()
             .map(|k| gf_agent::provider::find(k).expect("provider"))
             .collect();
-        agent_button(&connected, cards).map(|b| match b.on {
+        agent_button(&connected, &[], cards).map(|b| match b.on {
             Message::Terminals(m) => (b.state, b.label, m),
             other => panic!("{other:?}"),
         })
+    }
+
+    #[test]
+    fn a_turn_ends_when_a_busy_agent_comes_to_rest() {
+        let cards = |states: &[(u64, AgentState)]| -> Vec<AgentCard> {
+            states
+                .iter()
+                .map(|&(shell, s)| card(shell, "claude", s))
+                .collect()
+        };
+        use AgentState::{Asking, Done, Waiting, Working};
+        let before = cards(&[(1, Working), (2, Asking), (3, Waiting), (4, Working)]);
+        let after = cards(&[(1, Done), (2, Waiting), (3, Done), (4, Asking)]);
+        // 3 was already at rest (seen → done is no new turn); 4 still works.
+        assert_eq!(turns_ended(&before, &after), [1, 2]);
+        // A new agent at rest, or one gone, ends nothing.
+        assert!(turns_ended(&[], &cards(&[(5, Waiting)])).is_empty());
+        assert!(turns_ended(&before, &[]).is_empty());
+    }
+
+    #[test]
+    fn an_agent_calls_the_user_back_when_it_asks_or_finishes() {
+        use gf_agent::Activity::{Asking, Ended, Waiting, Working};
+        use iced::window::UserAttention::{Critical, Informational};
+        let ask = || Asking("Bash rm x".into());
+        let called = |before: Option<gf_agent::Activity>, after: Option<gf_agent::Activity>| {
+            attention(before.as_ref(), after.as_ref())
+        };
+        assert!(matches!(called(Some(Working), Some(ask())), Some(Critical)));
+        assert!(matches!(called(None, Some(ask())), Some(Critical)));
+        assert!(matches!(called(Some(Waiting), Some(ask())), Some(Critical)));
+        assert!(matches!(
+            called(Some(Working), Some(Waiting)),
+            Some(Informational)
+        ));
+        // Still asking (the notice after the request), starting work, an
+        // answer the user gave, or a session that went away: nothing new.
+        assert!(called(Some(ask()), Some(ask())).is_none());
+        assert!(called(Some(Waiting), Some(Working)).is_none());
+        assert!(called(Some(ask()), Some(Working)).is_none());
+        assert!(called(Some(Working), Some(Working)).is_none());
+        assert!(called(Some(Working), Some(Ended)).is_none());
+        assert!(called(Some(Working), None).is_none());
+        assert!(called(None, Some(Waiting)).is_none());
+    }
+
+    #[test]
+    fn the_agent_button_offers_to_connect_an_installed_agent() {
+        let claude = gf_agent::provider::find("claude").expect("provider");
+        let codex = gf_agent::provider::find("codex").expect("provider");
+        let offer = |connected: &[_], offer: &[_]| {
+            agent_button(connected, offer, &[]).map(|b| (b.state, b.label, b.on, b.hint))
+        };
+        assert!(offer(&[], &[]).is_none());
+        let Some((None, label, Message::ConnectAgents, hint)) = offer(&[], &[claude]) else {
+            panic!("no offer");
+        };
+        assert_eq!(label, "connect agent");
+        assert!(hint.starts_with("Claude Code is installed"), "{hint}");
+        let Some((_, _, _, hint)) = offer(&[], &[claude, codex]) else {
+            panic!("no offer");
+        };
+        assert!(hint.contains(" are installed"), "{hint}");
+        // A connected agent is started instead.
+        assert!(matches!(
+            offer(&[claude], &[codex]),
+            Some((
+                _,
+                _,
+                Message::Terminals(terminal::Message::Agent("claude")),
+                _
+            ))
+        ));
     }
 
     #[test]

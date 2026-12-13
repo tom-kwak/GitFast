@@ -17,6 +17,8 @@ use std::collections::HashMap;
 use std::path::{Path, PathBuf};
 use std::time::Instant;
 
+use gf_core::model::Oid;
+
 use super::Card;
 
 /// What an agent needs from the user, least first: the card shows the most
@@ -81,6 +83,11 @@ pub struct AgentCard {
     pub since: Instant,
     /// The hover text: the agent, what it does and each subagent.
     pub tip: String,
+    /// What its last finished turn changed: the working tree when it got
+    /// the prompt and when it answered (`v` shows the difference). `None`
+    /// while working, before the snapshots are in, or when the turn
+    /// changed no file.
+    pub turn: Option<(Oid, Oid)>,
 }
 
 impl AgentCard {
@@ -175,6 +182,7 @@ mod tests {
             subagents: 0,
             since: ago(secs),
             tip: String::new(),
+            turn: None,
         }
     }
 

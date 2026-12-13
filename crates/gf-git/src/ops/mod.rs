@@ -20,6 +20,7 @@ pub mod rebase_interactive;
 pub mod reflog;
 pub mod refs;
 pub mod remote;
+pub mod snapshot;
 pub mod stash;
 pub mod state;
 pub mod status;

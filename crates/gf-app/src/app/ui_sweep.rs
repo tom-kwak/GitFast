@@ -10309,8 +10309,25 @@ async fn the_agent_button_starts_a_connected_agent_or_offers_a_menu() {
         )
     };
 
-    // Not connected, or not installed: no button.
+    // Installed but not connected: an offer to connect it, leading to
+    // Settings → AGENTS, until that page has been seen.
     ui.app.settings_page.agents = vec![row("claude", true, false), row("codex", false, true)];
+    assert!(ui.shows("connect agent"));
+    let offer = ui
+        .targets()
+        .into_iter()
+        .find(|t| t.label == "✦")
+        .expect("the offer")
+        .at;
+    assert!(matches!(
+        ui.press(offer, mouse::Button::Left).as_slice(),
+        [Message::ConnectAgents]
+    ));
+    ui.app.settings.terminal.agents_seen = true;
+    assert!(!ui.shows("✦"));
+    // Not installed: nothing to offer.
+    ui.app.settings.terminal.agents_seen = false;
+    ui.app.settings_page.agents = vec![row("codex", false, false)];
     assert!(!ui.shows("✦"));
 
     // One: its name, starting it in a new shell.
@@ -10335,6 +10352,7 @@ async fn the_agent_button_starts_a_connected_agent_or_offers_a_menu() {
         subagents: 0,
         since: std::time::Instant::now(),
         tip: String::new(),
+        turn: None,
     }];
     let at = button(&ui, "?").at;
     let pressed = ui.press(at, mouse::Button::Left);
@@ -10360,6 +10378,20 @@ async fn the_agent_button_starts_a_connected_agent_or_offers_a_menu() {
         picked,
         context_menu::Outcome::Run(Message::Terminals(terminal::Message::Agent("copilot")))
     ));
+}
+
+#[tokio::test]
+async fn the_offer_to_connect_an_agent_opens_agents_once() {
+    let mut ui = Ui::welcome().await;
+    assert!(!ui.app.settings.terminal.agents_seen);
+    let _ = ui.send(Message::ConnectAgents).await;
+    assert!(ui.app.settings_open);
+    assert_eq!(ui.app.settings_page.section, settings_view::Section::Agents);
+    // Seen: the status line no longer offers it.
+    assert!(ui.app.settings.terminal.agents_seen);
+    // Pressed again while Settings is open, it stays open.
+    let _ = ui.send(Message::ConnectAgents).await;
+    assert!(ui.app.settings_open);
 }
 
 #[tokio::test]
@@ -10907,4 +10939,140 @@ async fn diff_line_numbers_stay_put_when_the_code_scrolls_sideways() {
     let _ = ui.run(messages, true).await;
     assert!(text != strip(&ui, code), "the code scrolled");
     assert!(numbers == strip(&ui, gutter), "the line numbers moved");
+}
+
+// Replays a Claude Code turn in the app's POSIX shell: the files it
+// changed between its prompt and its answer, and only those, show with `v`.
+#[cfg(unix)]
+#[test]
+fn an_agents_last_turn_shows_what_it_changed() {
+    let runtime = tokio::runtime::Runtime::new().expect("runtime");
+    let _entered = runtime.enter();
+    pollster::block_on(async {
+        let mut ui = Ui::open().await;
+        let _ = ui.click("▣ terminal").await;
+        let shell = ui.app.tabs[0].terminal.id().expect("shell");
+        let root = ui.app.tabs[0].repo.cwd().to_owned();
+        let hook = |raw: serde_json::Value| {
+            Message::Agent(gf_agent::transport::Envelope {
+                provider: "claude".into(),
+                terminal: Some(shell.to_string()),
+                sent: None,
+                payload: raw.to_string().into_bytes(),
+            })
+        };
+        let agent = |ui: &Ui| ui.app.tabs[0].worktrees.agent_on(&root).cloned();
+        // The user's own change, from before the prompt: not the turn's.
+        std::fs::write(root.join("mine.txt"), "mine\n").expect("write");
+        let _ = ui
+            .send(hook(serde_json::json!({
+                "hook_event_name": "UserPromptSubmit",
+                "session_id": "s",
+                "cwd": root,
+                "prompt": "add a file",
+            })))
+            .await;
+        assert_eq!(
+            agent(&ui).map(|a| a.state),
+            Some(worktrees::AgentState::Working)
+        );
+        assert_eq!(agent(&ui).and_then(|a| a.turn), None, "not before it ends");
+        std::fs::write(root.join("made-by-claude.txt"), "hello\n").expect("write");
+        let _ = ui
+            .send(hook(serde_json::json!({
+                "hook_event_name": "Stop",
+                "session_id": "s",
+                "cwd": root,
+                "last_assistant_message": "Added it.",
+            })))
+            .await;
+        let card = agent(&ui).expect("the agent on its card");
+        assert!(card.turn.is_some(), "{card:?}");
+
+        let _ = ui
+            .send(Message::Worktrees(worktrees::Message::Select(root.clone())))
+            .await;
+        let _ = ui
+            .send(Message::Worktrees(worktrees::Message::Act(
+                worktrees::Action::AgentTurn,
+            )))
+            .await;
+        let diff = ui.app.tabs[0].diff(diff_view::Role::Commit);
+        assert!(matches!(
+            diff.source(),
+            Some(diff_view::DiffSource::Turn { agent, .. }) if agent == "claude"
+        ));
+        assert_eq!(diff.file_paths(), [PathBuf::from("made-by-claude.txt")]);
+        // Its sides are trees: the file can be viewed, not blamed or
+        // followed through history (both take a commit).
+        let _ = ui
+            .send(Message::CommitDiff(diff_view::Message::FileMenu(0)))
+            .await;
+        assert!(ui.shows("view file"));
+        assert!(!ui.shows("blame"));
+        assert!(!ui.shows("file history"));
+        let _ = ui.send(Message::Menu(context_menu::Message::Close)).await;
+
+        // A turn that changes nothing offers nothing to view.
+        let _ = ui
+            .send(hook(serde_json::json!({
+                "hook_event_name": "UserPromptSubmit",
+                "session_id": "s",
+                "cwd": root,
+                "prompt": "just answer",
+            })))
+            .await;
+        let _ = ui
+            .send(hook(serde_json::json!({
+                "hook_event_name": "Stop",
+                "session_id": "s",
+                "cwd": root,
+                "last_assistant_message": "Nothing to do.",
+            })))
+            .await;
+        assert_eq!(agent(&ui).and_then(|a| a.turn), None);
+    });
+}
+
+#[tokio::test]
+async fn a_new_worktree_offers_to_start_a_connected_agent_in_it() {
+    use crate::features::settings_view::{AgentRow, Probe};
+    use gf_agent::install::HookState;
+    let mut ui = Ui::open().await;
+    let _ = ui
+        .send(Message::RefsMode(worktrees::RefsMode::Worktrees))
+        .await;
+    // Nothing connected: no such box.
+    let _ = ui.send(Message::Worktrees(worktrees::Message::New)).await;
+    assert!(!ui.shows("start claude in its terminal"));
+    let _ = ui.send(Message::Dialog(dialog::Message::Cancel)).await;
+
+    ui.app.settings_page.agents = vec![AgentRow {
+        provider: gf_agent::provider::find("claude").expect("provider"),
+        file: PathBuf::from("settings.json"),
+        found: true,
+        hook: Probe::Known(HookState::Installed("gf-agent-hook".into())),
+        after_install: None,
+        additional_hook_file: None,
+    }];
+    let _ = ui.send(Message::Worktrees(worktrees::Message::New)).await;
+    assert!(ui.shows("start claude in its terminal"));
+    let _ = ui.send(Message::Dialog(dialog::Message::Cancel)).await;
+
+    // Once a tree's tab opens, its agents start there; another tree's
+    // opening leaves them waiting, and two trees opening together each keep
+    // their own.
+    let tree = PathBuf::from("/work/other-tree");
+    let second = PathBuf::from("/work/second-tree");
+    ui.app.agents_after_open = vec![
+        (tree.clone(), vec!["claude"]),
+        (second.clone(), vec!["codex"]),
+    ];
+    let elsewhere = ui.fixture.repo.path().to_path_buf();
+    let _ = ui.send(Message::Open(elsewhere)).await;
+    assert_eq!(
+        ui.app.agents_after_open,
+        [(tree, vec!["claude"]), (second, vec!["codex"])],
+        "kept for their own trees"
+    );
 }
