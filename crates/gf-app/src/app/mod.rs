@@ -489,6 +489,8 @@ pub struct App {
     updates_api: update::UpdateApi,
     /// A newer gf, from noticed to installed.
     update: update::UpdateState,
+    /// How the last look for a new gf went, for Settings.
+    update_check: update::CheckState,
     /// Start the installed gf once this one has quit (the update's
     /// restart was asked for).
     restart_into: Option<crate::platform::update::Target>,
@@ -619,6 +621,7 @@ impl App {
             hosting_api: crate::hosting::HostingApi::new(),
             updates_api: update::UpdateApi::new(),
             update: update::UpdateState::Idle,
+            update_check: update::CheckState::NotYet,
             restart_into: None,
             tabs: Vec::new(),
             active: 0,
