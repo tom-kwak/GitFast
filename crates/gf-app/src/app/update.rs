@@ -4,8 +4,10 @@
 //! gf asks a few seconds after it starts and again once [`WEEK`] has
 //! passed on the clock since GitHub last answered (looked at every
 //! [`WAKE`], so a Mac that sleeps does not stretch the week), unless
-//! Settings → TOOLS → UPDATES turns it off. Settings' `Check for updates`
-//! asks at once. A newer release shows
+//! Settings → VERSION turns it off. There `Check for updates` asks at
+//! once, and the line beside it keeps what the last answer was
+//! (`✓ up to date`, `✗ could not check`, `↑ gf 0.6.0 is out`). A newer
+//! release shows
 //! as `↑ gf 0.6.0` in the status line. Pressing it shows what is new and
 //! asks first. The package is then downloaded, checked against its
 //! `.sha256` and put in place of the running copy (`platform::update`),
@@ -22,6 +24,7 @@ use iced::futures::SinkExt;
 use super::dialogs::{Confirm, Purpose};
 use super::{App, Message};
 use crate::features::command_log::NoteKind;
+use crate::features::settings_view::UpdateStatus;
 use crate::features::status_line::{UpdateButton, UpdateTone};
 use crate::platform;
 
@@ -72,6 +75,32 @@ pub(super) enum UpdateState {
         release: Box<Release>,
         target: platform::update::Target,
     },
+}
+
+/// How the last look for a new gf went, for Settings' line beside
+/// `Check for updates`.
+#[derive(Debug, Clone, Default, PartialEq, Eq)]
+pub(super) enum CheckState {
+    #[default]
+    NotYet,
+    /// `Check for updates` was pressed and GitHub has not answered.
+    Checking,
+    /// GitHub answered (what it said is in [`UpdateState`]).
+    Answered,
+    /// `Check for updates` could not reach GitHub.
+    Failed(String),
+}
+
+impl UpdateState {
+    /// The newer version, once one was noticed.
+    fn release(&self) -> Option<&Release> {
+        match self {
+            Self::Idle => None,
+            Self::Available(release)
+            | Self::Downloading { release, .. }
+            | Self::Ready { release, .. } => Some(release),
+        }
+    }
 }
 
 /// Asks GitHub for releases and downloads them. Off in tests, which point
@@ -189,6 +218,7 @@ impl App {
         }
         if manual {
             self.flash(NoteKind::Info, "looking for a newer gf…");
+            self.update_check = CheckState::Checking;
         }
         Task::perform(self.updates_api.clone().latest(), move |result| {
             Message::UpdateChecked { manual, result }
@@ -201,9 +231,15 @@ impl App {
         result: Result<Box<Release>, String>,
     ) -> Task<Message> {
         let current = env!("CARGO_PKG_VERSION");
-        if result.is_ok() {
-            self.settings.updates.last_check = Some(now_secs());
-            self.save_settings();
+        match &result {
+            Ok(_) => {
+                self.settings.updates.last_check = Some(now_secs());
+                self.save_settings();
+                self.update_check = CheckState::Answered;
+            }
+            // A check by itself that fails leaves the last answer shown.
+            Err(e) if manual => self.update_check = CheckState::Failed(e.clone()),
+            Err(_) => {}
         }
         match result {
             Ok(release) if release.is_newer_than(current) => {
@@ -378,6 +414,23 @@ impl App {
             }
         }
         Task::none()
+    }
+
+    /// Settings' line beside `Check for updates`.
+    pub(super) fn update_status(&self) -> UpdateStatus {
+        if let Some(release) = self.update.release() {
+            return UpdateStatus::Out(release.version.to_string());
+        }
+        match &self.update_check {
+            CheckState::NotYet => UpdateStatus::Unknown,
+            CheckState::Checking => UpdateStatus::Checking,
+            CheckState::Failed(e) => UpdateStatus::Failed(e.clone()),
+            CheckState::Answered => UpdateStatus::Newest {
+                ago: crate::widgets::format::age(Duration::from_secs(
+                    now_secs().saturating_sub(self.settings.updates.last_check.unwrap_or(0)),
+                )),
+            },
+        }
     }
 
     /// The status line's button for a newer version, if there is one.
@@ -566,7 +619,7 @@ mod tests {
         assert!(ui.flash().starts_with("could not check for updates"));
     }
 
-    /// Settings' `Check for updates` (beside the version) asks at once,
+    /// Settings → VERSION's `Check for updates` asks at once,
     /// even with the checks turned off, and shows a newer version right
     /// away.
     #[tokio::test]
@@ -580,12 +633,59 @@ mod tests {
         let _ = ui.send(Message::Key(Shortcut::Settings)).await;
         let _ = ui
             .send(Message::Settings(settings_view::Message::Section(
-                settings_view::Section::Keys,
+                settings_view::Section::Version,
             )))
             .await;
         let _ = ui.click("Check for updates").await;
         assert!(ui.shows("gf 99.0.0 is out"), "the question opens");
         assert!(ui.shows("↑ gf 99.0.0"));
+    }
+
+    /// Settings says what the last look found, beside the button, until
+    /// the next one: nothing newer, a failure, or the version that is out.
+    #[tokio::test]
+    async fn settings_shows_what_the_check_found() {
+        use super::super::events::Shortcut;
+
+        use crate::features::settings_view;
+
+        let mut ui = Ui::welcome().await;
+        let _ = ui.send(Message::Key(Shortcut::Settings)).await;
+        let _ = ui
+            .send(Message::Settings(settings_view::Message::Section(
+                settings_view::Section::Version,
+            )))
+            .await;
+        assert!(ui.shows("not checked yet"));
+        assert!(!ui.shows("up to date"));
+
+        let task = ui.app.check_for_update(true);
+        assert!(ui.shows("checking…"));
+        let _ = ui.finish(task).await;
+        assert!(ui.shows("✗ could not check"), "UpdateApi is off in tests");
+
+        let current = env!("CARGO_PKG_VERSION");
+        let _ = ui
+            .send(Message::UpdateChecked {
+                manual: true,
+                result: Ok(release(current)),
+            })
+            .await;
+        assert!(ui.shows("✓ up to date"));
+        assert!(ui.shows("checked just now"));
+
+        // A check by itself that fails keeps the last answer.
+        let _ = ui.send(Message::UpdateCheck { manual: false }).await;
+        assert!(ui.shows("✓ up to date"));
+
+        let _ = ui
+            .send(Message::UpdateChecked {
+                manual: false,
+                result: Ok(release("99.0.0")),
+            })
+            .await;
+        assert!(ui.shows("↑ gf 99.0.0 is out"));
+        assert!(!ui.shows("up to date"));
     }
 
     #[test]

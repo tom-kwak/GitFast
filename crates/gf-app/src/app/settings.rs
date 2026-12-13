@@ -67,6 +67,7 @@ impl App {
                 jira: self
                     .active_tab()
                     .map(|tab| (tab.name(), self.active_jira())),
+                update: self.update_status(),
             },
         )
     }

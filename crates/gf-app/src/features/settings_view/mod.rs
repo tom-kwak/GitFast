@@ -1,4 +1,4 @@
-//! App-wide preferences: a section list on the left (↑/↓, ⌘1–⌘6) and the
+//! App-wide preferences: a section list on the left (↑/↓, ⌘1–⌘8) and the
 //! chosen section on the right.
 //!
 //! ACCOUNTS shows saved HTTPS logins and the servers used by open
@@ -33,10 +33,11 @@ pub enum Section {
     Confirmations,
     Keys,
     Integrations,
+    Version,
 }
 
 impl Section {
-    pub const ALL: [Self; 7] = [
+    pub const ALL: [Self; 8] = [
         Self::Accounts,
         Self::Appearance,
         Self::Tools,
@@ -44,6 +45,7 @@ impl Section {
         Self::Confirmations,
         Self::Keys,
         Self::Integrations,
+        Self::Version,
     ];
 
     pub fn title(self) -> &'static str {
@@ -55,10 +57,11 @@ impl Section {
             Self::Keys => "KEYS",
             Self::Confirmations => "CONFIRMATIONS",
             Self::Integrations => "INTEGRATIONS",
+            Self::Version => "VERSION",
         }
     }
 
-    /// The `n`th section (0-based), for ⌘1–⌘7.
+    /// The `n`th section (0-based), for ⌘1–⌘8.
     pub fn nth(n: usize) -> Option<Self> {
         Self::ALL.get(n).copied()
     }
@@ -256,6 +259,110 @@ pub struct Props<'a> {
     pub editor: EditorRow,
     /// The active repository and its saved Jira link settings.
     pub jira: Option<(String, Option<&'a JiraSettings>)>,
+    /// What `Check for updates` found, shown beside it.
+    pub update: UpdateStatus,
+}
+
+/// Beside `Check for updates`: what the last look for a new gf found.
+#[derive(Debug, Clone, PartialEq, Eq, Default)]
+pub enum UpdateStatus {
+    /// Not looked yet since gf started.
+    #[default]
+    Unknown,
+    Checking,
+    /// Nothing newer; how long ago GitHub said so (`5m`).
+    Newest {
+        ago: String,
+    },
+    /// This version is out (the status line's button updates).
+    Out(String),
+    /// Asked for, and GitHub could not be reached.
+    Failed(String),
+}
+
+fn update_status<'a>(t: &'a Tokens, status: &UpdateStatus) -> Element<'a, Message> {
+    match status {
+        UpdateStatus::Unknown => dim(t, "not checked yet").into(),
+        UpdateStatus::Checking => dim(t, "checking…").into(),
+        UpdateStatus::Newest { ago } => widgets::tip(
+            t,
+            row![
+                colored(t, "✓ up to date", t.success()),
+                dim(
+                    t,
+                    if ago == "now" {
+                        "checked just now".to_owned()
+                    } else {
+                        format!("checked {ago} ago")
+                    }
+                ),
+            ]
+            .spacing(6),
+            format!("gf {} is the newest version", env!("CARGO_PKG_VERSION")),
+        ),
+        UpdateStatus::Out(version) => widgets::tip(
+            t,
+            colored(t, format!("↑ gf {version} is out"), t.accent()),
+            "the ↑ button in the status line updates".into(),
+        ),
+        UpdateStatus::Failed(e) => {
+            widgets::tip(t, colored(t, "✗ could not check", t.error()), e.clone())
+        }
+    }
+}
+
+/// VERSION: this gf, what the last look for a newer one found, and
+/// whether gf looks by itself.
+fn version<'a>(t: &'a Tokens, p: &Props<'a>) -> Element<'a, Message> {
+    let check = p.settings.updates.check;
+    column![
+        heading(t, "VERSION", None, None),
+        labeled(
+            t,
+            "this copy",
+            mono(t, concat!("gf ", env!("CARGO_PKG_VERSION")))
+        ),
+        labeled(
+            t,
+            "latest",
+            row![
+                update_status(t, &p.update),
+                space().width(Length::Fill),
+                widgets::tip(
+                    t,
+                    widgets::text_button(
+                        t,
+                        "Check for updates",
+                        None,
+                        (p.update != UpdateStatus::Checking).then_some(Message::CheckForUpdates),
+                    ),
+                    "ask GitHub now whether a newer gf is out".into(),
+                ),
+            ]
+            .spacing(8)
+            .align_y(Alignment::Center)
+        ),
+        labeled(
+            t,
+            "check by itself",
+            row![
+                if check {
+                    mono(t, "at start and once a week")
+                } else {
+                    dim(t, "only when asked")
+                },
+                space().width(Length::Fill),
+                widgets::text_button(
+                    t,
+                    if check { "Off" } else { "On" },
+                    None,
+                    Some(Message::ToggleUpdateCheck),
+                ),
+            ]
+        ),
+    ]
+    .spacing(10)
+    .into()
 }
 
 /// TOOLS → editor: what is chosen and what the dropdown offers.
@@ -350,12 +457,6 @@ pub enum Message {
 pub fn view<'a>(t: &'a Tokens, p: Props<'a>) -> Element<'a, Message> {
     let header = row![
         colored(t, "Settings", t.accent()),
-        dim(t, concat!("gf v", env!("CARGO_PKG_VERSION"))),
-        widgets::tip(
-            t,
-            widgets::text_button(t, "Check for updates", None, Some(Message::CheckForUpdates),),
-            "ask GitHub now whether a newer gf is out".into(),
-        ),
         space().width(Length::Fill),
         widgets::icon_button(t, "×", t.dim, "close  esc", Message::Close),
     ]
@@ -390,6 +491,7 @@ pub fn view<'a>(t: &'a Tokens, p: Props<'a>) -> Element<'a, Message> {
         Section::Keys => keys(t, p.page, p.keymap),
         Section::Confirmations => confirmations(t, p.settings),
         Section::Integrations => integrations(t, p.jira),
+        Section::Version => version(t, &p),
     };
     let body = row![
         container(nav).width(t.cols(20)).height(Length::Fill),
@@ -1053,40 +1155,6 @@ fn tools<'a>(t: &'a Tokens, p: &Props<'a>) -> Element<'a, Message> {
                 ),
             ]
         ),
-        heading(t, "UPDATES", None, None),
-        column![
-            labeled(
-                t,
-                "new versions",
-                row![
-                    if p.settings.updates.check {
-                        mono(t, "look for them on GitHub")
-                    } else {
-                        dim(t, "not looked for")
-                    },
-                    space().width(Length::Fill),
-                    widgets::text_button(
-                        t,
-                        if p.settings.updates.check {
-                            "Off"
-                        } else {
-                            "On"
-                        },
-                        None,
-                        Some(Message::ToggleUpdateCheck),
-                    ),
-                ]
-            ),
-            row![
-                space().width(t.cols(15)),
-                dim(
-                    t,
-                    "at start and once a week; Check for updates (above) asks at once"
-                ),
-            ]
-            .spacing(8),
-        ]
-        .spacing(2),
     ]
     .spacing(10)
     .into()
@@ -1305,11 +1373,13 @@ mod tests {
         assert_eq!(Section::Accounts.step(true), Section::Accounts);
         assert_eq!(Section::Accounts.step(false), Section::Appearance);
         assert_eq!(Section::Keys.step(false), Section::Integrations);
-        assert_eq!(Section::Integrations.step(false), Section::Integrations);
+        assert_eq!(Section::Integrations.step(false), Section::Version);
+        assert_eq!(Section::Version.step(false), Section::Version);
         assert_eq!(Section::nth(3), Some(Section::Agents));
         assert_eq!(Section::nth(4), Some(Section::Confirmations));
         assert_eq!(Section::nth(5), Some(Section::Keys));
         assert_eq!(Section::nth(6), Some(Section::Integrations));
-        assert_eq!(Section::nth(7), None);
+        assert_eq!(Section::nth(7), Some(Section::Version));
+        assert_eq!(Section::nth(8), None);
     }
 }

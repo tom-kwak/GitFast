@@ -42,7 +42,7 @@ pub struct Settings {
     pub updates: UpdateSettings,
 }
 
-/// New versions of gf (Settings → TOOLS → UPDATES).
+/// New versions of gf (Settings → VERSION).
 #[derive(Debug, Clone, PartialEq, Serialize, Deserialize)]
 #[serde(default)]
 pub struct UpdateSettings {
@@ -91,6 +91,9 @@ pub struct AppearanceSettings {
     /// The list of shells beside the terminal is narrowed to each shell's
     /// mark (its name on hover), leaving the width to the shells.
     pub terminal_list_narrow: bool,
+    /// The terminal shows in the main area as its own TERMINAL tab (⇧F12)
+    /// instead of the bottom panel; every repository tab follows it.
+    pub terminal_in_tab: bool,
     /// Directory tree in the working tree's changes list.
     pub working_tree_dirs: bool,
     /// Directory tree in the history commit's file list.
@@ -130,6 +133,7 @@ impl Default for AppearanceSettings {
             history_share: DEFAULT_HISTORY_SHARE,
             terminal_height: 14.0,
             terminal_list_narrow: false,
+            terminal_in_tab: false,
             working_tree_dirs: false,
             history_file_dirs: true,
             worktrees_view: false,
@@ -443,6 +447,7 @@ mod tests {
         s.appearance.font_size = 15;
         s.appearance.show_command_log = true;
         s.appearance.show_history = false;
+        s.appearance.terminal_in_tab = true;
         s.git.executable = Some("/opt/git/bin/git".into());
         s.repos.open = vec!["/a".into(), "/b".into()];
         s.repos.active = Some(1);
@@ -508,6 +513,8 @@ username = "work"
         assert_eq!(s.appearance.font_size, 16);
         assert!(s.appearance.show_history);
         assert!(!s.appearance.show_command_log);
+        // Files from before the setting existed keep the bottom panel.
+        assert!(!s.appearance.terminal_in_tab);
         assert_eq!(s.appearance.theme, "modern");
         assert_eq!(s.repos.clone_root, None);
         // Files from before the setting existed copy included files.

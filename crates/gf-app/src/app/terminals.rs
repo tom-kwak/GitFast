@@ -33,6 +33,7 @@ impl App {
                 .agent_socket_ready
                 .then_some(self.agent_socket.as_path()),
             narrow_list: self.settings.appearance.terminal_list_narrow,
+            in_tab: self.settings.appearance.terminal_in_tab,
         })
     }
 
@@ -65,12 +66,17 @@ impl App {
                 .agent_socket_ready
                 .then_some(self.agent_socket.as_path()),
             narrow_list: self.settings.appearance.terminal_list_narrow,
+            in_tab: self.settings.appearance.terminal_in_tab,
         };
         match m {
             terminal::Message::Move => {
-                tab.terminal.move_placement();
+                let moved = tab.terminal.move_placement();
                 self.terminal_focused = tab.terminal.visible();
-                tab.terminal.focus()
+                let focus = tab.terminal.focus();
+                if let Some(in_tab) = moved {
+                    self.set_terminal_mode(in_tab);
+                }
+                focus
             }
             terminal::Message::New => {
                 self.terminal_focused = true;
@@ -165,6 +171,21 @@ impl App {
 
     /// Works out, off the UI thread, where shells that changed folder are
     /// against their tab's repository.
+    /// Keeps the terminal where the user last moved it, in every tab: the
+    /// active tab moved already, the others follow, and new terminals open
+    /// there (`appearance.terminal_in_tab`).
+    fn set_terminal_mode(&mut self, in_tab: bool) {
+        for (i, tab) in self.tabs.iter_mut().enumerate() {
+            if i != self.active {
+                tab.terminal.set_mode(in_tab);
+            }
+        }
+        if self.settings.appearance.terminal_in_tab != in_tab {
+            self.settings.appearance.terminal_in_tab = in_tab;
+            self.save_settings();
+        }
+    }
+
     pub(super) fn locate_shells(&mut self) -> Task<Message> {
         Task::batch(
             self.tabs
