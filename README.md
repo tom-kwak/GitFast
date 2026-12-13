@@ -127,7 +127,11 @@ Diffs over 20,000 lines or 1 MiB wait until you ask for them, and diffs over
   the first commit.
 - **Diffs** with syntax highlighting, and **blame** for any file. In file
   view, copy unified diffs with their `+` and `-` markers, or copy source
-  text from either side of a side-by-side comparison.
+  text from either side of a side-by-side comparison. `⌥⌘B` shows blame
+  beside the lines of the file you are reading.
+- **Find in Files** (`⌘⇧F`) searches the text of every file in the working
+  tree as you type, with files whose name matches listed first. Pick a
+  match to read the file at that line; `Esc` goes back to the results.
 - **Branches, tags and stashes** in the refs panel (`⌘B`): checkout, compare
   with current (`c`), new worktree (`w`), copy name (`y`), delete.
 - **Branch work history**: a branch's or worktree's menu lists only the
@@ -298,11 +302,14 @@ On Windows, `⌘` is `Ctrl`.
 | `⌘\` (`Ctrl+Shift+5`), `⌘⌥←` / `⌘⌥→` (`Alt+←` / `Alt+→`) | Split the shell, move between split shells |
 | `⌘L` | The `gf ❯` command line |
 | `⌘F`, `⌘G` / `⌘⇧G` | Find, next / previous match |
+| `⌘⇧F` | Find in Files |
+| `⌥⌘B` | Blame in the file viewer |
 | `⌘,` | Settings |
 
 `?` on the `gf ❯` line lists every key, including the ones for each panel.
 In Settings → KEYS you can move open, the tab list, close, refresh, open in
-your editor, the panel toggles, the command line, find and settings to other keys.
+your editor, the panel toggles, the command line, find, Find in Files, blame in
+the file viewer and settings to other keys.
 
 ## Status
 
