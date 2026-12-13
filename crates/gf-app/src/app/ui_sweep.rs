@@ -2603,7 +2603,7 @@ async fn the_shell_takes_the_keyboard_like_a_panel_while_find_is_open() {
         ui.app.terminal_accepts_input(),
         "Find sits in the History panel; it does not cover the shell"
     );
-    ui.app.tabs[0].terminal.show();
+    ui.app.tabs[0].terminal.show(false);
     let _ = ui.send(Message::TerminalFocus(true)).await;
     assert!(ui.app.terminal_has_focus());
     assert_eq!(ui.app.framed_pane(), None, "only the shell is framed");
@@ -9034,6 +9034,50 @@ fn the_list_of_shells_narrows_to_its_marks_and_remembers_it() {
         assert!(!ui.app.settings.appearance.terminal_list_narrow);
         assert_eq!(names(&ui), 2);
     });
+}
+
+#[tokio::test]
+async fn moving_the_terminal_in_one_tab_moves_it_in_every_tab_and_is_remembered() {
+    let mut ui = Ui::open().await;
+    ui.measure = false;
+    let _ = ui.click("▣ terminal").await;
+    let _ = ui.click("⛶").await;
+    assert!(ui.app.tabs[0].terminal.tab_selected());
+    assert!(ui.app.settings.appearance.terminal_in_tab);
+    let saved = gf_config::Settings::load(&ui.app.paths.settings_file()).expect("saved");
+    assert!(saved.appearance.terminal_in_tab, "kept for next time");
+
+    // A tab that never had a terminal opens it where the last one went.
+    let other = Fixture::new();
+    let path = other.repo.path().to_path_buf();
+    ui.others.push(other);
+    let _ = ui.send(Message::Open(path)).await;
+    assert_eq!(ui.app.active, 1);
+    let _ = ui.click("▣ terminal").await;
+    assert!(ui.app.tabs[1].terminal.tab_selected());
+
+    // Back to the panel: the first tab's terminal follows.
+    let _ = ui.click("❐").await;
+    assert!(ui.app.tabs[1].terminal.in_panel());
+    assert!(ui.app.tabs[0].terminal.in_panel());
+    assert!(!ui.app.settings.appearance.terminal_in_tab);
+
+    // A terminal waiting behind the TERMINAL tab is put away, not laid
+    // over the view the user went to.
+    let _ = ui.click("⛶").await;
+    assert!(ui.app.tabs[0].terminal.tab_selected());
+    let _ = ui.send(Message::Tabs(tabs::Message::Select(0))).await;
+    let _ = ui.send(Message::CodeView(diff_view::Role::Local)).await;
+    assert!(ui.app.tabs[0].terminal.has_tab() && !ui.app.tabs[0].terminal.visible());
+    let _ = ui.send(Message::Tabs(tabs::Message::Select(1))).await;
+    let _ = ui.click("❐").await;
+    assert!(ui.app.tabs[1].terminal.in_panel());
+    assert!(!ui.app.tabs[0].terminal.visible());
+    assert!(!ui.app.tabs[0].terminal.has_tab());
+    assert!(
+        ui.app.tabs[0].terminal.has_shells(),
+        "its shells keep running"
+    );
 }
 
 /// Types `sleep 30` into the shell `id` and waits until it holds the

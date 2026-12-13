@@ -440,6 +440,9 @@ pub struct Launch<'a> {
     /// The list of shells is narrowed (`appearance.terminal_list_narrow`):
     /// what it takes from a new shell's width.
     pub narrow_list: bool,
+    /// The terminal shows in the main area (`appearance.terminal_in_tab`),
+    /// else in the bottom panel.
+    pub in_tab: bool,
 }
 
 /// Starts a shell in `folder`. `layout`: the widget size it will get, when
@@ -456,6 +459,7 @@ fn start(
         option_as_meta,
         agent_socket,
         narrow_list: _,
+        in_tab: _,
     } = *launch;
     static NEXT: AtomicU64 = AtomicU64::new(1);
     let id = NEXT.fetch_add(1, Ordering::Relaxed);
@@ -525,11 +529,27 @@ impl State {
         }
     }
 
-    pub fn move_placement(&mut self) {
+    /// Moves the shown terminal between the bottom panel and the main area.
+    /// Returns where it went (`true`: the main area), or `None` when it is
+    /// not on screen.
+    pub fn move_placement(&mut self) -> Option<bool> {
         self.placement = match self.placement {
             Placement::Panel => Placement::ActiveTab,
             Placement::ActiveTab => Placement::Panel,
-            Placement::Hidden | Placement::BackgroundTab => return,
+            Placement::Hidden | Placement::BackgroundTab => return None,
+        };
+        Some(self.tab_selected())
+    }
+
+    /// Follows the place another tab moved its terminal to (`in_tab`: the
+    /// main area). A shown terminal moves there; one waiting behind the
+    /// TERMINAL tab is put away rather than laid over the view in front.
+    pub fn set_mode(&mut self, in_tab: bool) {
+        self.placement = match (&self.placement, in_tab) {
+            (Placement::Panel, true) => Placement::ActiveTab,
+            (Placement::ActiveTab, false) => Placement::Panel,
+            (Placement::BackgroundTab, false) => Placement::Hidden,
+            _ => return,
         };
     }
 
@@ -541,8 +561,10 @@ impl State {
         };
     }
 
-    pub fn show(&mut self) {
-        self.placement = if self.has_tab() {
+    /// Shows the terminal where every tab keeps it (`in_tab`: the main
+    /// area, else the bottom panel).
+    pub fn show(&mut self, in_tab: bool) {
+        self.placement = if in_tab {
             Placement::ActiveTab
         } else {
             Placement::Panel
@@ -551,7 +573,7 @@ impl State {
 
     /// Shows the panel, starting the tab's first shell if it has none.
     pub fn open<M: 'static>(&mut self, launch: &Launch<'_>) -> Task<M> {
-        self.show();
+        self.show(launch.in_tab);
         if self.sessions.is_empty() {
             return self.spawn(launch);
         }
@@ -596,7 +618,7 @@ impl State {
         layout: Option<iced::Size<f32>>,
         split: Option<(u64, usize)>,
     ) -> Task<M> {
-        self.show();
+        self.show(launch.in_tab);
         match start(launch, folder, layout) {
             Ok(term) => {
                 let id = term.id;
@@ -1609,7 +1631,41 @@ mod tests {
             option_as_meta: false,
             agent_socket: None,
             narrow_list: false,
+            in_tab: false,
         }
+    }
+
+    #[test]
+    fn a_terminal_opens_where_every_tab_keeps_it_and_follows_a_move() {
+        let mut state = State::default();
+        state.show(true);
+        assert!(state.tab_selected());
+        state.show(false);
+        assert!(state.in_panel());
+
+        // Shown: it moves along.
+        state.set_mode(true);
+        assert!(state.tab_selected());
+        state.set_mode(false);
+        assert!(state.in_panel());
+
+        // Behind the TERMINAL tab: put away when the panel is chosen.
+        state.show(true);
+        state.leave_tab();
+        state.set_mode(true);
+        assert!(state.has_tab() && !state.visible());
+        state.set_mode(false);
+        assert!(!state.has_tab() && !state.visible());
+
+        // Put away: stays so.
+        state.set_mode(true);
+        assert!(!state.visible());
+
+        // Only a shown terminal moves itself, and says where it went.
+        assert_eq!(state.move_placement(), None);
+        state.show(false);
+        assert_eq!(state.move_placement(), Some(true));
+        assert_eq!(state.move_placement(), Some(false));
     }
 
     fn three_shells() -> (State, Vec<u64>) {
@@ -2001,6 +2057,7 @@ mod tests {
             option_as_meta: false,
             agent_socket: None,
             narrow_list: false,
+            in_tab: false,
         });
         let id = state.id().expect("shell");
         // Its events are read, as the app's subscription does.
