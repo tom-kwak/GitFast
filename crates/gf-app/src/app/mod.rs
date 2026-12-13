@@ -270,6 +270,9 @@ pub enum Message {
     Switcher(tab_switcher::Message),
     TabList(tab_list::Message),
     Settings(settings_view::Message),
+    /// The status line's offer to connect an installed agent CLI: opens
+    /// Settings → AGENTS.
+    ConnectAgents,
     /// A login was saved in Git's credential helper, with the result of
     /// the read check (`Err`: not saved).
     LoggedIn(Box<settings::LoggedIn>),
@@ -868,6 +871,7 @@ impl App {
             }
             Message::TabList(m) => self.on_tab_list(m),
             Message::Settings(m) => self.on_settings(m),
+            Message::ConnectAgents => self.connect_agents(),
             Message::LoggedIn(done) => self.logged_in(*done),
             Message::LoggedOut(account, result) => self.logged_out(account, result),
             Message::SettingsProbed(probed) => self.settings_probed(probed),

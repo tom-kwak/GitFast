@@ -10309,8 +10309,25 @@ async fn the_agent_button_starts_a_connected_agent_or_offers_a_menu() {
         )
     };
 
-    // Not connected, or not installed: no button.
+    // Installed but not connected: an offer to connect it, leading to
+    // Settings → AGENTS, until that page has been seen.
     ui.app.settings_page.agents = vec![row("claude", true, false), row("codex", false, true)];
+    assert!(ui.shows("connect agent"));
+    let offer = ui
+        .targets()
+        .into_iter()
+        .find(|t| t.label == "✦")
+        .expect("the offer")
+        .at;
+    assert!(matches!(
+        ui.press(offer, mouse::Button::Left).as_slice(),
+        [Message::ConnectAgents]
+    ));
+    ui.app.settings.terminal.agents_seen = true;
+    assert!(!ui.shows("✦"));
+    // Not installed: nothing to offer.
+    ui.app.settings.terminal.agents_seen = false;
+    ui.app.settings_page.agents = vec![row("codex", false, false)];
     assert!(!ui.shows("✦"));
 
     // One: its name, starting it in a new shell.
@@ -10360,6 +10377,20 @@ async fn the_agent_button_starts_a_connected_agent_or_offers_a_menu() {
         picked,
         context_menu::Outcome::Run(Message::Terminals(terminal::Message::Agent("copilot")))
     ));
+}
+
+#[tokio::test]
+async fn the_offer_to_connect_an_agent_opens_agents_once() {
+    let mut ui = Ui::welcome().await;
+    assert!(!ui.app.settings.terminal.agents_seen);
+    let _ = ui.send(Message::ConnectAgents).await;
+    assert!(ui.app.settings_open);
+    assert_eq!(ui.app.settings_page.section, settings_view::Section::Agents);
+    // Seen: the status line no longer offers it.
+    assert!(ui.app.settings.terminal.agents_seen);
+    // Pressed again while Settings is open, it stays open.
+    let _ = ui.send(Message::ConnectAgents).await;
+    assert!(ui.app.settings_open);
 }
 
 #[tokio::test]

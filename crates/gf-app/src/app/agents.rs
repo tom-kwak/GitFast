@@ -314,8 +314,14 @@ impl App {
     /// the agents in gf's shells are doing; one that asks for permission
     /// or finished out of sight is what pressing it shows.
     pub(super) fn agent_button(&self) -> Option<status_line::AgentButton<Message>> {
+        let offer: Vec<_> = if self.settings.terminal.agents_seen {
+            Vec::new()
+        } else {
+            self.settings_page.unconnected_agents().collect()
+        };
         agent_button(
             &self.settings_page.connected_agents().collect::<Vec<_>>(),
+            &offer,
             &self.agent_cards,
         )
     }
@@ -494,9 +500,12 @@ impl App {
 }
 
 /// The agent button for the `connected` agents and the `cards` of those
-/// running in gf's shells.
+/// running in gf's shells. With none connected, it offers to connect the
+/// installed ones (`offer`, until Settings → AGENTS has been seen): else a
+/// first-time user would not know gf can follow an agent at all.
 fn agent_button(
     connected: &[&'static gf_agent::Provider],
+    offer: &[&'static gf_agent::Provider],
     cards: &[AgentCard],
 ) -> Option<status_line::AgentButton<Message>> {
     let m = |m| Message::Terminals(m);
@@ -514,7 +523,7 @@ fn agent_button(
         });
     }
     let (label, start, on) = match connected {
-        [] => return None,
+        [] => return connect_button(offer),
         [one] => (
             one.key.to_owned(),
             format!("start {} in a new shell", one.name),
@@ -546,6 +555,34 @@ fn agent_button(
             hint: start,
             on,
         },
+    })
+}
+
+/// The offer to connect the `installed` agent CLIs that do not report to
+/// gf: Settings → AGENTS, where enabling is asked first.
+fn connect_button(
+    installed: &[&'static gf_agent::Provider],
+) -> Option<status_line::AgentButton<Message>> {
+    let (names, verb) = match installed {
+        [] => return None,
+        [one] => (one.name.to_owned(), "is"),
+        several => (
+            several
+                .iter()
+                .map(|p| p.name)
+                .collect::<Vec<_>>()
+                .join(", "),
+            "are",
+        ),
+    };
+    Some(status_line::AgentButton {
+        state: None,
+        label: "connect agent".to_owned(),
+        hint: format!(
+            "{names} {verb} installed: connect to see on the worktree cards \
+             whether an agent works, asks or is done — opens Settings → AGENTS"
+        ),
+        on: Message::ConnectAgents,
     })
 }
 
@@ -673,10 +710,39 @@ mod tests {
             .iter()
             .map(|k| gf_agent::provider::find(k).expect("provider"))
             .collect();
-        agent_button(&connected, cards).map(|b| match b.on {
+        agent_button(&connected, &[], cards).map(|b| match b.on {
             Message::Terminals(m) => (b.state, b.label, m),
             other => panic!("{other:?}"),
         })
+    }
+
+    #[test]
+    fn the_agent_button_offers_to_connect_an_installed_agent() {
+        let claude = gf_agent::provider::find("claude").expect("provider");
+        let codex = gf_agent::provider::find("codex").expect("provider");
+        let offer = |connected: &[_], offer: &[_]| {
+            agent_button(connected, offer, &[]).map(|b| (b.state, b.label, b.on, b.hint))
+        };
+        assert!(offer(&[], &[]).is_none());
+        let Some((None, label, Message::ConnectAgents, hint)) = offer(&[], &[claude]) else {
+            panic!("no offer");
+        };
+        assert_eq!(label, "connect agent");
+        assert!(hint.starts_with("Claude Code is installed"), "{hint}");
+        let Some((_, _, _, hint)) = offer(&[], &[claude, codex]) else {
+            panic!("no offer");
+        };
+        assert!(hint.contains(" are installed"), "{hint}");
+        // A connected agent is started instead.
+        assert!(matches!(
+            offer(&[claude], &[codex]),
+            Some((
+                _,
+                _,
+                Message::Terminals(terminal::Message::Agent("claude")),
+                _
+            ))
+        ));
     }
 
     #[test]

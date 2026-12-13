@@ -40,6 +40,7 @@ impl App {
         if self.settings_open {
             self.tab_list = None;
             self.undo_list = None;
+            self.saw_agents_section();
             Task::batch([
                 iced::advanced::widget::operate(focusable::unfocus()),
                 self.refresh_settings_page(false),
@@ -74,7 +75,35 @@ impl App {
 
     pub(super) fn show_settings_section(&mut self, section: Section) -> Task<Message> {
         self.settings_page.section = section;
+        self.saw_agents_section();
         Task::none()
+    }
+
+    /// Opens Settings at AGENTS: where the status line's offer to connect
+    /// an installed agent CLI leads.
+    pub(super) fn connect_agents(&mut self) -> Task<Message> {
+        let open = if self.settings_open {
+            Task::none()
+        } else {
+            self.toggle_settings()
+        };
+        if !self.settings_open {
+            // A dialog or menu kept it shut.
+            return open;
+        }
+        Task::batch([open, self.show_settings_section(Section::Agents)])
+    }
+
+    /// Once AGENTS has been shown the user knows where agents are
+    /// connected, so the status line stops offering it.
+    fn saw_agents_section(&mut self) {
+        if self.settings_open
+            && self.settings_page.section == Section::Agents
+            && !self.settings.terminal.agents_seen
+        {
+            self.settings.terminal.agents_seen = true;
+            self.save_settings();
+        }
     }
 
     /// Reads again what the settings screen shows from outside gf: the
