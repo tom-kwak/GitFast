@@ -17,42 +17,89 @@
 use std::path::{Path, PathBuf};
 
 use gf_core::model::Oid;
-use gf_core::{GfError, Result};
+use gf_core::{GfError, IoResultExt, Result};
 
 use crate::backend::CliBackend;
 use crate::ops::undo::{MAX_SAVED_BYTES, MAX_SAVED_FILES};
 
 impl CliBackend {
-    /// The working tree at `dir` as a tree object; `None` when its
-    /// untracked files are past [`MAX_SAVED_FILES`] / [`MAX_SAVED_BYTES`].
+    /// The whole working tree that holds `dir` as a tree object; `None`
+    /// when its untracked files are past [`MAX_SAVED_FILES`] /
+    /// [`MAX_SAVED_BYTES`]. Fails when `dir` belongs to another repository
+    /// (a submodule): its trees would not be in this one.
     pub(crate) async fn snapshot_tree(&self, dir: &Path) -> Result<Option<Oid>> {
-        let read = |args: &[&str]| self.command(args.iter().copied()).current_dir(dir);
-        let untracked = self
+        let at = |folder: &Path, args: &[&str]| {
+            self.command(args.iter().copied())
+                .current_dir(folder)
+                .read_only()
+        };
+        let found = self
             .runner()
-            .run(&read(&["ls-files", "--others", "--exclude-standard", "-z"]).read_only())
-            .await?
-            .stdout;
-        if !untracked_fit(dir, &untracked) {
-            return Ok(None);
-        }
-        let index = self
-            .runner()
-            .run(&read(&["rev-parse", "--path-format=absolute", "--git-path", "index"]).read_only())
+            .run(&at(
+                dir,
+                &[
+                    "rev-parse",
+                    "--path-format=absolute",
+                    "--show-toplevel",
+                    "--git-common-dir",
+                    "--git-path",
+                    "index",
+                ],
+            ))
             .await?
             .stdout_str();
-        let index = PathBuf::from(index.trim());
+        let mut lines = found.lines();
+        let (Some(top), Some(common), Some(index)) = (lines.next(), lines.next(), lines.next())
+        else {
+            return Err(GfError::parse("rev-parse", found));
+        };
+        let ours = self
+            .runner()
+            .run(&at(
+                self.cwd(),
+                &["rev-parse", "--path-format=absolute", "--git-common-dir"],
+            ))
+            .await?
+            .stdout_str();
+        if !same_path(Path::new(common), Path::new(ours.trim())).await {
+            return Err(GfError::NotARepository(dir.to_path_buf()));
+        }
+        // From the top, as `add --all` takes in the whole tree whatever
+        // folder it runs in.
+        let top = PathBuf::from(top);
+        let untracked = self
+            .runner()
+            .run(&at(
+                &top,
+                &["ls-files", "--others", "--exclude-standard", "-z"],
+            ))
+            .await?
+            .stdout;
+        let root = top.clone();
+        let fit = tokio::task::spawn_blocking(move || untracked_fit(&root, &untracked))
+            .await
+            .map_err(|e| GfError::parse("snapshot", e.to_string()))?;
+        if !fit {
+            return Ok(None);
+        }
+        let index = PathBuf::from(index);
         let temp = tempfile::Builder::new()
             .prefix("gf-snapshot-")
             .tempfile()
             .map_err(|e| GfError::parse("snapshot", e.to_string()))?;
         let temp_path = temp.path().to_owned();
-        if tokio::fs::copy(&index, &temp_path).await.is_err() {
+        match tokio::fs::copy(&index, &temp_path).await {
+            Ok(_) => {}
             // No index yet (nothing ever added): git starts an empty one,
             // but not from an empty file.
-            let _ = tokio::fs::remove_file(&temp_path).await;
+            Err(e) if e.kind() == std::io::ErrorKind::NotFound => {
+                let _ = tokio::fs::remove_file(&temp_path).await;
+            }
+            // Without its stat cache every tracked file would be hashed again.
+            Err(e) => return Err(e).at(&index),
         }
         // Background work in the command log: nothing the user sees changes.
-        let with_index = |args: &[&str]| read(args).env("GIT_INDEX_FILE", &temp_path).read_only();
+        let with_index = |args: &[&str]| at(&top, args).env("GIT_INDEX_FILE", &temp_path);
         self.runner().run(&with_index(&["add", "--all"])).await?;
         let tree = self
             .runner()
@@ -67,8 +114,19 @@ impl CliBackend {
     }
 }
 
+/// Whether two paths git printed name the same folder (one may go
+/// through a symlink, as macOS's `/tmp`).
+async fn same_path(a: &Path, b: &Path) -> bool {
+    let real = |p: &Path| {
+        let p = p.to_owned();
+        async move { tokio::fs::canonicalize(&p).await.unwrap_or(p) }
+    };
+    real(a).await == real(b).await
+}
+
 /// Whether the untracked files git listed (`ls-files -z`, relative to
-/// `dir`) are few and small enough to hash.
+/// `dir`) are few and small enough to hash. Blocking: it reads each file's
+/// size.
 fn untracked_fit(dir: &Path, listed: &[u8]) -> bool {
     let mut files = 0;
     let mut bytes = 0u64;

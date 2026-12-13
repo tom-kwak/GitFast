@@ -61,6 +61,8 @@ pub struct Session {
     /// When the last turn boundary (prompt, end of turn, session start or
     /// end) was sent: an event sent before it arrived late and is dropped.
     boundary: Option<u64>,
+    /// How many prompts the main agent took in.
+    prompts: u64,
 }
 
 impl Session {
@@ -80,9 +82,16 @@ impl Session {
             step_count: 0,
             in_turn: false,
             boundary: None,
+            prompts: 0,
         };
         session.apply(event, now);
         session
+    }
+
+    /// How many prompts the main agent took in: a new one starts a turn,
+    /// a late one it dropped does not count.
+    pub fn prompts(&self) -> u64 {
+        self.prompts
     }
 
     /// Takes in an event of this session. Returns whether anything shown
@@ -128,6 +137,7 @@ impl Session {
                 self.subagent_resumed()
             }
             (EventKind::PromptSubmitted, None) => {
+                self.prompts += 1;
                 self.subagents.retain(|s| s.running);
                 self.clear_steps();
                 self.message = None;
@@ -622,6 +632,21 @@ mod tests {
         s.apply(&ev(EventKind::SessionStarted, None), now);
         assert_eq!(s.activity, Activity::Waiting);
         assert!(s.subagents.is_empty());
+    }
+
+    #[test]
+    fn a_late_prompt_does_not_count() {
+        let now = Instant::now();
+        let mut s = Session::new(&CLAUDE, &at(ev(EventKind::PromptSubmitted, None), 1), now);
+        assert_eq!(s.prompts(), 1);
+        s.apply(
+            &at(ev(EventKind::TurnEnded { message: None }, None), 4),
+            now,
+        );
+        s.apply(&at(ev(EventKind::PromptSubmitted, None), 3), now);
+        assert_eq!(s.prompts(), 1);
+        s.apply(&at(ev(EventKind::PromptSubmitted, None), 5), now);
+        assert_eq!(s.prompts(), 2);
     }
 
     #[test]

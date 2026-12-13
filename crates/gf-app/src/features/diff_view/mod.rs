@@ -223,13 +223,14 @@ impl DiffSource {
         }
     }
 
+    /// The commit its newer side is; `None` for a turn (its sides are
+    /// trees, which blame and `log` do not take) and the working tree.
     fn end_revision(&self) -> Option<&Oid> {
         match self {
             Self::Commit(oid)
             | Self::Stash { id: oid, .. }
             | Self::Range { to: oid, .. }
-            | Self::Compare { to: oid, .. }
-            | Self::Turn { to: oid, .. } => Some(oid),
+            | Self::Compare { to: oid, .. } => Some(oid),
             _ => None,
         }
     }
@@ -1169,7 +1170,11 @@ impl State {
         let file = self.diff.files.get(i)?;
         let path = file.display_path()?;
         let source = self.source.as_ref()?;
-        let end = source.end_revision()?;
+        let end = source.end_revision();
+        let turn = matches!(source, DiffSource::Turn { .. });
+        if end.is_none() && !turn {
+            return None;
+        }
         let title = path.display().to_string();
         let mut entries = Vec::new();
         if let Some((path, revision)) = self.historical_preview(i) {
@@ -1182,7 +1187,7 @@ impl State {
                     FileVersion::Revision(revision.clone()),
                 )),
             ));
-            if !file.is_binary {
+            if !file.is_binary && !turn {
                 entries.push(Entry::item(
                     'b',
                     "blame",
@@ -1191,13 +1196,15 @@ impl State {
                 ));
             }
         }
-        entries.extend([
-            Entry::item(
+        if let Some(end) = end {
+            entries.push(Entry::item(
                 'h',
                 "file history",
                 format!("git log --follow {} -- {title}", end.short()),
                 Message::FileAction(FileAction::History(path.clone(), end.clone())),
-            ),
+            ));
+        }
+        entries.extend([
             Entry::item(
                 'x',
                 context_menu::OPEN_IN_EDITOR,

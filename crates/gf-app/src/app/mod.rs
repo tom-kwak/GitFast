@@ -194,13 +194,10 @@ pub enum Message {
     AgentQuiet,
     /// The user turned down the permission prompt a shell's watch looks at.
     PermissionRejected(u64, u64),
-    /// A snapshot of an agent's working tree for turn `turn` of shell
-    /// `shell` (`at_start`: when it got the prompt), `None` when none could
-    /// be taken.
+    /// A snapshot of an agent's working tree for one of its turns, `None`
+    /// when none could be taken.
     TurnSnapshot {
-        shell: u64,
-        turn: u64,
-        at_start: bool,
+        snap: terminal::TurnSnap,
         tree: Option<Oid>,
     },
     /// Clicks on the terminal cards.
@@ -986,12 +983,7 @@ impl App {
                 Task::none()
             }
             Message::PermissionRejected(shell, watch) => self.on_permission_rejected(shell, watch),
-            Message::TurnSnapshot {
-                shell,
-                turn,
-                at_start,
-                tree,
-            } => self.on_turn_snapshot(shell, turn, at_start, tree),
+            Message::TurnSnapshot { snap, tree } => self.on_turn_snapshot(&snap, tree),
             Message::TerminalJobs => {
                 let now = std::time::Instant::now();
                 for tab in &mut self.tabs {

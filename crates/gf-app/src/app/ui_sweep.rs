@@ -11003,6 +11003,15 @@ fn an_agents_last_turn_shows_what_it_changed() {
             Some(diff_view::DiffSource::Turn { agent, .. }) if agent == "claude"
         ));
         assert_eq!(diff.file_paths(), [PathBuf::from("made-by-claude.txt")]);
+        // Its sides are trees: the file can be viewed, not blamed or
+        // followed through history (both take a commit).
+        let _ = ui
+            .send(Message::CommitDiff(diff_view::Message::FileMenu(0)))
+            .await;
+        assert!(ui.shows("view file"));
+        assert!(!ui.shows("blame"));
+        assert!(!ui.shows("file history"));
+        let _ = ui.send(Message::Menu(context_menu::Message::Close)).await;
 
         // A turn that changes nothing offers nothing to view.
         let _ = ui

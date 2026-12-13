@@ -151,6 +151,13 @@ pub struct Session {
 #[derive(Debug, Clone, Default)]
 struct Turn {
     id: u64,
+    /// The tree both snapshots are of, as it was at the prompt: an agent
+    /// that moves to another tree mid-turn must not be compared across two.
+    folder: Option<PathBuf>,
+    /// How many end snapshots were asked for: a turn can end twice (taken
+    /// for interrupted while quiet, then answered), and only the latest
+    /// counts, whichever comes back last.
+    ends: u64,
     start: Option<gf_core::model::Oid>,
     end: Option<gf_core::model::Oid>,
 }
@@ -163,6 +170,16 @@ impl Turn {
             _ => None,
         }
     }
+}
+
+/// A snapshot of an agent's working tree to take for a turn.
+#[derive(Debug, Clone)]
+pub struct TurnSnap {
+    pub shell: u64,
+    pub turn: u64,
+    /// 0 at the prompt, else which end of the turn (see `Turn::ends`).
+    pub end: u64,
+    pub folder: PathBuf,
 }
 
 /// One permission watch in this shell. Dropping the sender stops its reader.
@@ -1170,49 +1187,62 @@ impl State {
     }
 
     /// Starts a new turn for the agent in shell `id` (it got a prompt):
-    /// what it changed so far is forgotten. Returns the turn's id and the
-    /// folder to snapshot.
-    pub fn begin_turn(&mut self, id: u64) -> Option<(u64, PathBuf)> {
+    /// what it changed so far is forgotten. Returns the snapshot to take.
+    pub fn begin_turn(&mut self, id: u64) -> Option<TurnSnap> {
         let s = self.sessions.iter_mut().find(|s| s.id == id)?;
         s.agent.as_ref()?;
+        let folder = s.agent_folder();
         s.turn = Turn {
             id: s.turn.id + 1,
+            folder: Some(folder.clone()),
             ..Turn::default()
         };
-        Some((s.turn.id, s.agent_folder()))
-    }
-
-    /// The turn of the agent in shell `id` that just ended, and the folder
-    /// to snapshot; `None` when no turn began in gf's sight.
-    pub fn end_turn(&mut self, id: u64) -> Option<(u64, PathBuf)> {
-        let s = self.sessions.iter_mut().find(|s| s.id == id)?;
-        (s.turn.id > 0).then(|| {
-            s.turn.end = None;
-            (s.turn.id, s.agent_folder())
+        Some(TurnSnap {
+            shell: id,
+            turn: s.turn.id,
+            end: 0,
+            folder,
         })
     }
 
-    /// Keeps a snapshot of turn `turn` of shell `id` (`at_start`: the one
-    /// from its prompt). Returns whether it was kept.
-    pub fn turn_snapshot(
-        &mut self,
-        id: u64,
-        turn: u64,
-        at_start: bool,
-        tree: Option<gf_core::model::Oid>,
-    ) -> bool {
-        let Some(s) = self.sessions.iter_mut().find(|s| s.id == id) else {
+    /// The snapshot to take now that the turn of the agent in shell `id`
+    /// ended; `None` when no turn began in gf's sight.
+    pub fn end_turn(&mut self, id: u64) -> Option<TurnSnap> {
+        let s = self.sessions.iter_mut().find(|s| s.id == id)?;
+        let folder = s.turn.folder.clone()?;
+        s.turn.end = None;
+        s.turn.ends += 1;
+        Some(TurnSnap {
+            shell: id,
+            turn: s.turn.id,
+            end: s.turn.ends,
+            folder,
+        })
+    }
+
+    /// Keeps the tree a snapshot `snap` came back with. Returns whether it
+    /// was kept: not when a newer turn or end began since.
+    pub fn turn_snapshot(&mut self, snap: &TurnSnap, tree: Option<gf_core::model::Oid>) -> bool {
+        let Some(s) = self.sessions.iter_mut().find(|s| s.id == snap.shell) else {
             return false;
         };
-        if s.turn.id != turn {
+        if s.turn.id != snap.turn {
             return false;
         }
-        if at_start {
-            s.turn.start = tree;
-        } else {
-            s.turn.end = tree;
+        match snap.end {
+            0 => s.turn.start = tree,
+            n if n == s.turn.ends => s.turn.end = tree,
+            _ => return false,
         }
         true
+    }
+
+    /// The session of the agent in shell `id` and how many prompts it took
+    /// in; `None` without one.
+    pub fn agent_prompts(&self, id: u64) -> Option<(String, u64)> {
+        self.session(id)
+            .and_then(Session::agent)
+            .map(|a| (a.id.clone(), a.prompts()))
     }
 
     /// What the agent in shell `id` is doing; `None` without one.
@@ -2282,6 +2312,41 @@ mod tests {
             "{hint}"
         );
         assert!(hint.ends_with("  Edit 5.rs"), "{hint}");
+    }
+
+    #[test]
+    fn a_turn_compares_one_tree_and_keeps_its_latest_end() {
+        use gf_agent::EventKind::*;
+        let (mut state, ids) = three_shells();
+        let now = Instant::now();
+        let claude = &gf_agent::provider::CLAUDE;
+        let tree =
+            |c: char| -> gf_core::model::Oid { c.to_string().repeat(40).parse().expect("oid") };
+        let mut prompt = hook(PromptSubmitted, None);
+        prompt.cwd = Some(PathBuf::from("/work/main"));
+        state.agent_event(ids[0], claude, &prompt, true, now);
+        let start = state.begin_turn(ids[0]).expect("a turn");
+        assert_eq!(start.end, 0);
+        // The agent moves to another tree mid-turn: still the first one.
+        let edit = gf_agent::Tool {
+            name: "Edit".into(),
+            summary: "Edit b.rs".into(),
+            files: Vec::new(),
+            spawns: false,
+        };
+        let mut moved = hook(ToolStarted(edit), None);
+        moved.cwd = Some(PathBuf::from("/work/feature"));
+        state.agent_event(ids[0], claude, &moved, true, now);
+        let first = state.end_turn(ids[0]).expect("an end");
+        let second = state.end_turn(ids[0]).expect("an end");
+        assert_eq!(first.folder, PathBuf::from("/work/main"));
+        assert_eq!(second.folder, PathBuf::from("/work/main"));
+        assert!(state.turn_snapshot(&start, Some(tree('a'))));
+        // The later end comes back first; the earlier one no longer counts.
+        assert!(state.turn_snapshot(&second, Some(tree('c'))));
+        assert!(!state.turn_snapshot(&first, Some(tree('b'))));
+        let turn = &state.session(ids[0]).expect("shell").turn;
+        assert_eq!(turn.changes(), Some((tree('a'), tree('c'))));
     }
 
     fn hook(kind: gf_agent::EventKind, sub: Option<&str>) -> gf_agent::AgentEvent {

@@ -200,16 +200,17 @@ impl App {
                 return Task::none();
             }
             let before = tab.terminal.agent_activity(id);
+            let prompts = tab.terminal.agent_prompts(id);
             let changed =
                 tab.terminal
                     .agent_event(id, provider, &event, i == active, Instant::now());
-            // A prompt to the main agent starts what its turn changes.
-            let begin = if event.subagent.is_none()
-                && matches!(event.kind, gf_agent::EventKind::PromptSubmitted)
-            {
+            // A prompt the main agent took in (not a late one it dropped)
+            // starts what its turn changes.
+            let took = tab.terminal.agent_prompts(id);
+            let begin = if took != prompts && took.is_some_and(|(_, n)| n > 0) {
                 tab.terminal
                     .begin_turn(id)
-                    .map(|(turn, folder)| snapshot(&tab.repo, id, turn, folder, true))
+                    .map(|snap| snapshot(&tab.repo, snap))
             } else {
                 None
             };
@@ -268,23 +269,22 @@ impl App {
         let shells = std::mem::take(&mut self.turns_ended);
         Task::batch(shells.into_iter().filter_map(|shell| {
             let tab = self.tabs.iter_mut().find(|t| t.terminal.owns(shell))?;
-            let (turn, folder) = tab.terminal.end_turn(shell)?;
-            Some(snapshot(&tab.repo, shell, turn, folder, false))
+            let snap = tab.terminal.end_turn(shell)?;
+            Some(snapshot(&tab.repo, snap))
         }))
     }
 
     /// A snapshot of an agent's turn came back.
     pub(super) fn on_turn_snapshot(
         &mut self,
-        shell: u64,
-        turn: u64,
-        at_start: bool,
+        snap: &terminal::TurnSnap,
         tree: Option<Oid>,
     ) -> Task<Message> {
-        if self.tabs.iter_mut().any(|tab| {
-            tab.terminal
-                .turn_snapshot(shell, turn, at_start, tree.clone())
-        }) {
+        if self
+            .tabs
+            .iter_mut()
+            .any(|tab| tab.terminal.turn_snapshot(snap, tree.clone()))
+        {
             self.refresh_agent_cards();
         }
         Task::none()
@@ -549,16 +549,11 @@ impl App {
     }
 }
 
-/// Snapshots the working tree at `folder` for turn `turn` of `shell`, off
-/// the UI thread (`Repository::snapshot_tree`).
-fn snapshot(
-    repo: &gf_git::Repository,
-    shell: u64,
-    turn: u64,
-    folder: PathBuf,
-    at_start: bool,
-) -> Task<Message> {
+/// Takes snapshot `snap` of an agent's working tree off the UI thread
+/// (`Repository::snapshot_tree`).
+fn snapshot(repo: &gf_git::Repository, snap: terminal::TurnSnap) -> Task<Message> {
     let repo = repo.clone();
+    let folder = snap.folder.clone();
     Task::perform(
         async move {
             repo.snapshot_tree(&folder).await.unwrap_or_else(|error| {
@@ -567,9 +562,7 @@ fn snapshot(
             })
         },
         move |tree| Message::TurnSnapshot {
-            shell,
-            turn,
-            at_start,
+            snap: snap.clone(),
             tree,
         },
     )
