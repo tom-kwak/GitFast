@@ -195,6 +195,15 @@ pub enum DiffSource {
         from: Oid,
         to: Oid,
     },
+    /// What an AI agent changed in its last turn: the working tree as a
+    /// tree object when it got the prompt (`from`) and when it answered
+    /// (`to`), untracked files included (`Repository::snapshot_tree`).
+    Turn {
+        /// Its provider's key (`claude`).
+        agent: String,
+        from: Oid,
+        to: Oid,
+    },
 }
 
 /// `git hash-object -t tree /dev/null`: the parent of a root commit.
@@ -206,9 +215,11 @@ impl DiffSource {
     pub fn role(&self) -> Role {
         match self {
             Self::WorkTree(_) | Self::Staged(_) | Self::Untracked(_) => Role::Local,
-            Self::Commit(_) | Self::Stash { .. } | Self::Range { .. } | Self::Compare { .. } => {
-                Role::Commit
-            }
+            Self::Commit(_)
+            | Self::Stash { .. }
+            | Self::Range { .. }
+            | Self::Compare { .. }
+            | Self::Turn { .. } => Role::Commit,
         }
     }
 
@@ -217,7 +228,8 @@ impl DiffSource {
             Self::Commit(oid)
             | Self::Stash { id: oid, .. }
             | Self::Range { to: oid, .. }
-            | Self::Compare { to: oid, .. } => Some(oid),
+            | Self::Compare { to: oid, .. }
+            | Self::Turn { to: oid, .. } => Some(oid),
             _ => None,
         }
     }
@@ -262,6 +274,11 @@ impl DiffSource {
                 Revision(to.to_string()),
                 ["Current", "Branch"],
             ),
+            Self::Turn { from, to, .. } => (
+                Revision(from.to_string()),
+                Revision(to.to_string()),
+                ["Before", "After"],
+            ),
         }
     }
 
@@ -285,7 +302,7 @@ impl DiffSource {
                 },
                 Vec::new(),
             ),
-            Self::Compare { from, to, .. } => (
+            Self::Compare { from, to, .. } | Self::Turn { from, to, .. } => (
                 DiffTarget::Range {
                     from: from.to_string(),
                     to: to.to_string(),
@@ -302,6 +319,7 @@ impl DiffSource {
             Self::Commit(_) => String::new(),
             Self::Stash { index, .. } => format!("stash@{{{index}}}"),
             Self::Compare { base, other, .. } => format!("{base} → {other}"),
+            Self::Turn { agent, .. } => format!("{agent} · last turn"),
             Self::Range {
                 count, contiguous, ..
             } => {
@@ -661,7 +679,18 @@ impl State {
                             | DiffSource::Stash { .. }
                             | DiffSource::Range { .. }
                             | DiffSource::Compare { .. }
+                            | DiffSource::Turn { .. }
                     )))
+    }
+
+    /// The paths of the files the diff has.
+    #[cfg(test)]
+    pub fn file_paths(&self) -> Vec<PathBuf> {
+        self.diff
+            .files
+            .iter()
+            .filter_map(|f| f.display_path().cloned())
+            .collect()
     }
 
     /// Path of the file being shown (new side, or old side if deleted).

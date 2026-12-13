@@ -10,6 +10,7 @@ use std::time::Instant;
 
 use gf_agent::install::{self, BRIDGE, Change, Target};
 use gf_agent::transport::{Envelope, Listener};
+use gf_core::model::Oid;
 use iced::Task;
 use iced::futures::{SinkExt, Stream};
 
@@ -202,6 +203,16 @@ impl App {
             let changed =
                 tab.terminal
                     .agent_event(id, provider, &event, i == active, Instant::now());
+            // A prompt to the main agent starts what its turn changes.
+            let begin = if event.subagent.is_none()
+                && matches!(event.kind, gf_agent::EventKind::PromptSubmitted)
+            {
+                tab.terminal
+                    .begin_turn(id)
+                    .map(|(turn, folder)| snapshot(&tab.repo, id, turn, folder, true))
+            } else {
+                None
+            };
             let after = tab.terminal.agent_activity(id);
             let attention = attention(before.as_ref(), after.as_ref())
                 .filter(|_| !self.window_focused)
@@ -233,7 +244,7 @@ impl App {
             if changed {
                 self.refresh_agent_cards();
             }
-            return Task::batch([watch, attention]);
+            return Task::batch([watch, attention, begin.unwrap_or_else(Task::none)]);
         }
         Task::none()
     }
@@ -249,6 +260,34 @@ impl App {
         if changed {
             self.refresh_agent_cards();
         }
+    }
+
+    /// Snapshots the working trees of the agents whose turn just ended
+    /// (see [`Self::refresh_agent_cards`]), in the background.
+    pub(super) fn snapshot_ended_turns(&mut self) -> Task<Message> {
+        let shells = std::mem::take(&mut self.turns_ended);
+        Task::batch(shells.into_iter().filter_map(|shell| {
+            let tab = self.tabs.iter_mut().find(|t| t.terminal.owns(shell))?;
+            let (turn, folder) = tab.terminal.end_turn(shell)?;
+            Some(snapshot(&tab.repo, shell, turn, folder, false))
+        }))
+    }
+
+    /// A snapshot of an agent's turn came back.
+    pub(super) fn on_turn_snapshot(
+        &mut self,
+        shell: u64,
+        turn: u64,
+        at_start: bool,
+        tree: Option<Oid>,
+    ) -> Task<Message> {
+        if self.tabs.iter_mut().any(|tab| {
+            tab.terminal
+                .turn_snapshot(shell, turn, at_start, tree.clone())
+        }) {
+            self.refresh_agent_cards();
+        }
+        Task::none()
     }
 
     /// The user turned down a prompt the agent's hooks do not report.
@@ -273,6 +312,8 @@ impl App {
             .iter()
             .flat_map(|t| t.terminal.agent_cards())
             .collect();
+        self.turns_ended
+            .extend(turns_ended(&self.agent_cards, &agents));
         for tab in &mut self.tabs {
             tab.worktrees.set_agents(agents.clone());
         }
@@ -508,6 +549,48 @@ impl App {
     }
 }
 
+/// Snapshots the working tree at `folder` for turn `turn` of `shell`, off
+/// the UI thread (`Repository::snapshot_tree`).
+fn snapshot(
+    repo: &gf_git::Repository,
+    shell: u64,
+    turn: u64,
+    folder: PathBuf,
+    at_start: bool,
+) -> Task<Message> {
+    let repo = repo.clone();
+    Task::perform(
+        async move {
+            repo.snapshot_tree(&folder).await.unwrap_or_else(|error| {
+                tracing::debug!(%error, "no snapshot of the agent's tree");
+                None
+            })
+        },
+        move |tree| Message::TurnSnapshot {
+            shell,
+            turn,
+            at_start,
+            tree,
+        },
+    )
+}
+
+/// The shells whose agent was at work in `before` and is at rest in
+/// `after`: its turn ended (answered, stopped or interrupted).
+fn turns_ended(before: &[AgentCard], after: &[AgentCard]) -> Vec<u64> {
+    let busy = |state| matches!(state, AgentState::Working | AgentState::Asking);
+    after
+        .iter()
+        .filter(|card| !busy(card.state))
+        .filter(|card| {
+            before
+                .iter()
+                .any(|b| b.shell == card.shell && busy(b.state))
+        })
+        .map(|card| card.shell)
+        .collect()
+}
+
 /// How to call the user back to gf when an agent's state moves from
 /// `before` to `after` while gf is in the background: insistently when it
 /// asks to run a tool (it waits for them; the macOS Dock icon bounces until
@@ -726,6 +809,7 @@ mod tests {
             subagents: 0,
             since: Instant::now(),
             tip: String::new(),
+            turn: None,
         }
     }
 
@@ -742,6 +826,24 @@ mod tests {
             Message::Terminals(m) => (b.state, b.label, m),
             other => panic!("{other:?}"),
         })
+    }
+
+    #[test]
+    fn a_turn_ends_when_a_busy_agent_comes_to_rest() {
+        let cards = |states: &[(u64, AgentState)]| -> Vec<AgentCard> {
+            states
+                .iter()
+                .map(|&(shell, s)| card(shell, "claude", s))
+                .collect()
+        };
+        use AgentState::{Asking, Done, Waiting, Working};
+        let before = cards(&[(1, Working), (2, Asking), (3, Waiting), (4, Working)]);
+        let after = cards(&[(1, Done), (2, Waiting), (3, Done), (4, Asking)]);
+        // 3 was already at rest (seen → done is no new turn); 4 still works.
+        assert_eq!(turns_ended(&before, &after), [1, 2]);
+        // A new agent at rest, or one gone, ends nothing.
+        assert!(turns_ended(&[], &cards(&[(5, Waiting)])).is_empty());
+        assert!(turns_ended(&before, &[]).is_empty());
     }
 
     #[test]

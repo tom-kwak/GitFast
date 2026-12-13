@@ -10352,6 +10352,7 @@ async fn the_agent_button_starts_a_connected_agent_or_offers_a_menu() {
         subagents: 0,
         since: std::time::Instant::now(),
         tip: String::new(),
+        turn: None,
     }];
     let at = button(&ui, "?").at;
     let pressed = ui.press(at, mouse::Button::Left);
@@ -10938,4 +10939,88 @@ async fn diff_line_numbers_stay_put_when_the_code_scrolls_sideways() {
     let _ = ui.run(messages, true).await;
     assert!(text != strip(&ui, code), "the code scrolled");
     assert!(numbers == strip(&ui, gutter), "the line numbers moved");
+}
+
+// Replays a Claude Code turn in the app's POSIX shell: the files it
+// changed between its prompt and its answer, and only those, show with `v`.
+#[cfg(unix)]
+#[test]
+fn an_agents_last_turn_shows_what_it_changed() {
+    let runtime = tokio::runtime::Runtime::new().expect("runtime");
+    let _entered = runtime.enter();
+    pollster::block_on(async {
+        let mut ui = Ui::open().await;
+        let _ = ui.click("▣ terminal").await;
+        let shell = ui.app.tabs[0].terminal.id().expect("shell");
+        let root = ui.app.tabs[0].repo.cwd().to_owned();
+        let hook = |raw: serde_json::Value| {
+            Message::Agent(gf_agent::transport::Envelope {
+                provider: "claude".into(),
+                terminal: Some(shell.to_string()),
+                sent: None,
+                payload: raw.to_string().into_bytes(),
+            })
+        };
+        let agent = |ui: &Ui| ui.app.tabs[0].worktrees.agent_on(&root).cloned();
+        // The user's own change, from before the prompt: not the turn's.
+        std::fs::write(root.join("mine.txt"), "mine\n").expect("write");
+        let _ = ui
+            .send(hook(serde_json::json!({
+                "hook_event_name": "UserPromptSubmit",
+                "session_id": "s",
+                "cwd": root,
+                "prompt": "add a file",
+            })))
+            .await;
+        assert_eq!(
+            agent(&ui).map(|a| a.state),
+            Some(worktrees::AgentState::Working)
+        );
+        assert_eq!(agent(&ui).and_then(|a| a.turn), None, "not before it ends");
+        std::fs::write(root.join("made-by-claude.txt"), "hello\n").expect("write");
+        let _ = ui
+            .send(hook(serde_json::json!({
+                "hook_event_name": "Stop",
+                "session_id": "s",
+                "cwd": root,
+                "last_assistant_message": "Added it.",
+            })))
+            .await;
+        let card = agent(&ui).expect("the agent on its card");
+        assert!(card.turn.is_some(), "{card:?}");
+
+        let _ = ui
+            .send(Message::Worktrees(worktrees::Message::Select(root.clone())))
+            .await;
+        let _ = ui
+            .send(Message::Worktrees(worktrees::Message::Act(
+                worktrees::Action::AgentTurn,
+            )))
+            .await;
+        let diff = ui.app.tabs[0].diff(diff_view::Role::Commit);
+        assert!(matches!(
+            diff.source(),
+            Some(diff_view::DiffSource::Turn { agent, .. }) if agent == "claude"
+        ));
+        assert_eq!(diff.file_paths(), [PathBuf::from("made-by-claude.txt")]);
+
+        // A turn that changes nothing offers nothing to view.
+        let _ = ui
+            .send(hook(serde_json::json!({
+                "hook_event_name": "UserPromptSubmit",
+                "session_id": "s",
+                "cwd": root,
+                "prompt": "just answer",
+            })))
+            .await;
+        let _ = ui
+            .send(hook(serde_json::json!({
+                "hook_event_name": "Stop",
+                "session_id": "s",
+                "cwd": root,
+                "last_assistant_message": "Nothing to do.",
+            })))
+            .await;
+        assert_eq!(agent(&ui).and_then(|a| a.turn), None);
+    });
 }

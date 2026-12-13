@@ -338,6 +338,8 @@ pub enum Action {
     Update,
     /// Go to the shell of the AI agent working in it.
     Agent,
+    /// Show what that agent's last turn changed.
+    AgentTurn,
 }
 
 /// Requests to the app. Removing and locking are confirmed there.
@@ -364,6 +366,13 @@ pub enum Output {
     Terminal(PathBuf),
     /// Show this shell: the AI agent working in the tree runs there.
     Agent(u64),
+    /// Show what the agent (its provider's key) changed in its last turn:
+    /// the working tree from `from` to `to`.
+    AgentTurn {
+        agent: &'static str,
+        from: Oid,
+        to: Oid,
+    },
     Reveal(PathBuf),
     Copy(PathBuf),
     Lock(PathBuf, bool),
@@ -834,6 +843,15 @@ impl State {
             Action::Editor if readable => Output::Editor(path),
             Action::Terminal if readable => Output::Terminal(path),
             Action::Agent => Output::Agent(self.on_cards.get(&path)?.agent.shell),
+            Action::AgentTurn => {
+                let agent = &self.on_cards.get(&path)?.agent;
+                let (from, to) = agent.turn.clone()?;
+                Output::AgentTurn {
+                    agent: agent.key,
+                    from,
+                    to,
+                }
+            }
             Action::Reveal if readable => Output::Reveal(path),
             Action::CopyPath => Output::Copy(path),
             Action::Lock if !card.main && !card.tree.locked => Output::Lock(path, true),
@@ -969,6 +987,12 @@ impl State {
             "the shell of the AI agent working here",
             Action::Agent,
         );
+        add(
+            'v',
+            "view agent's last turn",
+            "the files its last answer changed",
+            Action::AgentTurn,
+        );
         let reveal = format!("reveal in {}", crate::platform::FILE_MANAGER);
         add('f', &reveal, "show the folder", Action::Reveal);
         add('y', "copy path", "the folder's full path", Action::CopyPath);
@@ -1021,6 +1045,7 @@ impl State {
             Key::Char('x') => return act(Action::Editor),
             Key::Char('t') => return act(Action::Terminal),
             Key::Char('a') => return act(Action::Agent),
+            Key::Char('v') => return act(Action::AgentTurn),
             Key::Char('f') => return act(Action::Reveal),
             Key::Char('d') => return act(Action::Remove),
             Key::Char('y') => return act(Action::CopyPath),

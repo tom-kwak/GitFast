@@ -62,7 +62,7 @@ use std::sync::Arc;
 use std::time::{Duration, Instant};
 
 use gf_config::{AppPaths, Settings};
-use gf_core::model::RepoId;
+use gf_core::model::{Oid, RepoId};
 use gf_core::{CoreEvent, EventBus};
 use gf_git::{CancellationToken, GitRunner, Progress, Repository};
 use iced::futures::StreamExt;
@@ -192,6 +192,15 @@ pub enum Message {
     AgentQuiet,
     /// The user turned down the permission prompt a shell's watch looks at.
     PermissionRejected(u64, u64),
+    /// A snapshot of an agent's working tree for turn `turn` of shell
+    /// `shell` (`at_start`: when it got the prompt), `None` when none could
+    /// be taken.
+    TurnSnapshot {
+        shell: u64,
+        turn: u64,
+        at_start: bool,
+        tree: Option<Oid>,
+    },
     /// Clicks on the terminal cards.
     Terminals(terminal::Message),
     PaintTerminal,
@@ -602,6 +611,9 @@ pub struct App {
     agent_home: agents::Home,
     /// The agents in every tab's shells (the status line's agent button).
     agent_cards: Vec<worktrees::AgentCard>,
+    /// Shells whose agent just finished a turn: their working tree is
+    /// snapshotted after the message ([`App::snapshot_ended_turns`]).
+    turns_ended: Vec<u64>,
 }
 
 impl App {
@@ -690,6 +702,7 @@ impl App {
             agent_socket_ready: false,
             agent_home: agents::Home::user(),
             agent_cards: Vec::new(),
+            turns_ended: Vec::new(),
         };
         let git_check = Task::perform(
             async {
@@ -818,7 +831,12 @@ impl App {
         // Any message may have brought a tab to the front or queued a read.
         self.settle_agents();
         self.pace_shells();
-        let task = Task::batch([task, self.sync_history_search(), self.load_due()]);
+        let task = Task::batch([
+            task,
+            self.snapshot_ended_turns(),
+            self.sync_history_search(),
+            self.load_due(),
+        ]);
         crate::platform::quit::set_at_stake(self.quit_at_stake());
         self.busy_since = if self.busy() {
             self.busy_since.or_else(|| Some(Instant::now()))
@@ -962,6 +980,12 @@ impl App {
                 Task::none()
             }
             Message::PermissionRejected(shell, watch) => self.on_permission_rejected(shell, watch),
+            Message::TurnSnapshot {
+                shell,
+                turn,
+                at_start,
+                tree,
+            } => self.on_turn_snapshot(shell, turn, at_start, tree),
             Message::TerminalJobs => {
                 let now = std::time::Instant::now();
                 for tab in &mut self.tabs {

@@ -639,6 +639,13 @@ impl Repository {
     ) -> Result<()> {
         WorktreeOps::add_worktree(&self.cli, path, branch, new_branch, start).await
     }
+    /// The working tree at `dir` (any tree of this repository) as a tree
+    /// object, untracked files included, without touching the index; `None`
+    /// when its untracked files are too many or too large (see
+    /// `ops::snapshot`). CLI only: it writes objects.
+    pub async fn snapshot_tree(&self, dir: &Path) -> Result<Option<Oid>> {
+        self.cli.snapshot_tree(dir).await
+    }
     /// What the tree at `path` is doing; gix opens that tree on its own.
     pub async fn worktree_status(&self, path: &Path, base: Option<&str>) -> Result<WorktreeStatus> {
         gix_then_cli!(self, WorktreeOps::worktree_status(path, base))
