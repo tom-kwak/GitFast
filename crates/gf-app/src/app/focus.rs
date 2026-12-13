@@ -274,6 +274,7 @@ impl App {
             }
             let action = match k.shortcut {
                 Some(Shortcut::FindInFile) => Some(Code::FindOpen),
+                Some(Shortcut::BlameInViewer) => Some(Code::ToggleBlame),
                 // Opened from Find in Files: Esc goes straight back there.
                 Some(Shortcut::Escape) if viewer.find_is_open() && !self.find_return => {
                     Some(Code::FindClose)

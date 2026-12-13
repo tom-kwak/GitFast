@@ -849,3 +849,41 @@ async fn find_in_files_from_the_file_viewer_searches_the_selected_text() {
     assert_eq!(find_state(&ui).query(), "solo needle");
     assert_eq!(find_state(&ui).results().match_count(), 1);
 }
+
+#[tokio::test]
+async fn blame_in_the_file_viewer_toggles_and_a_commit_is_found_in_the_history() {
+    let mut ui = Ui::open_with(|repo| {
+        repo.write("blamed.txt", "first\nsecond\n");
+        repo.commit_all("add blamed");
+        repo.write("blamed.txt", "first\nsecond\nlocal\n");
+    })
+    .await;
+    let head: gf_core::model::Oid = ui.fixture.repo.head().parse().expect("oid");
+    let task = ui
+        .app
+        .open_code_view("blamed.txt".into(), gf_git::FileVersion::WorkTree, None);
+    let _ = ui.finish(task).await;
+    let viewer = ui.app.code_dialog.as_ref().expect("the file viewer opens");
+    assert!(viewer.can_blame());
+    assert!(!viewer.blame_shown());
+
+    chord(&mut ui, Shortcut::BlameInViewer).await;
+    let viewer = ui.app.code_dialog.as_ref().expect("still open");
+    let commits = viewer.blamed_commits().expect("blame shown");
+    assert_eq!(commits.len(), 3);
+    assert_eq!(commits[0], head);
+    assert!(commits[2].is_null(), "the local line is not committed yet");
+
+    chord(&mut ui, Shortcut::BlameInViewer).await;
+    assert!(!ui.app.code_dialog.as_ref().expect("open").blame_shown());
+    chord(&mut ui, Shortcut::BlameInViewer).await;
+
+    let _ = ui
+        .send(Message::CodeDialog(code_view::Message::BlameSelect(
+            head.clone(),
+        )))
+        .await;
+    assert!(ui.app.code_dialog.is_none(), "the viewer gives way");
+    let tab = ui.app.active_tab().expect("tab");
+    assert_eq!(tab.history.selected(), Some(&head));
+}

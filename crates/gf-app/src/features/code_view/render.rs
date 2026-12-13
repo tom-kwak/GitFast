@@ -19,16 +19,28 @@ use crate::widgets::{self, dim};
 impl State {
     pub(super) fn lines<'a>(&'a self, t: &'a Tokens, code: &'a Code) -> Element<'a, Message> {
         let digits = code.max_line_number.to_string().len().max(3);
+        let blame = self.shown_blame();
+        let blame_cols = blame.map_or(0, |_| super::blame::BLAME_COLS);
+        let now = crate::features::blame_view::now();
         let list = virtual_list(
             LIST_ID,
             code.inline_len(),
             row_height(t),
-            t.cols(digits + code.widest + 5),
+            t.cols(blame_cols + digits + code.widest + 5),
             self.scroll,
             move |row| {
                 code.inline_line(row).map_or_else(
                     || iced::widget::space().into(),
-                    |line| self.line_view(t, code, row, Pane::After, Some(digits), line),
+                    |line| {
+                        let index = line.index;
+                        let line = self.line_view(t, code, row, Pane::After, Some(digits), line);
+                        match blame {
+                            Some(blame) => {
+                                row![super::blame::cell(t, blame, index, now), line].into()
+                            }
+                            None => line,
+                        }
+                    },
                 )
             },
             Message::Scrolled,

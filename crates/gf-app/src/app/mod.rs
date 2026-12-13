@@ -1948,6 +1948,8 @@ impl App {
             // main window it searches the history's files.
             Shortcut::FindInFile => self.find_file_shortcut(),
             Shortcut::FindInFiles => self.open_find_in_files(None),
+            // Taken by the file viewer (see `focus`).
+            Shortcut::BlameInViewer => Task::none(),
             Shortcut::Enter | Shortcut::FindMatch { .. } => Task::none(),
             Shortcut::CodeView(role) => self.update(Message::CodeView(role)),
             Shortcut::Copy => self.copy_diff_selection(),

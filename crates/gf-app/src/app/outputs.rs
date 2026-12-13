@@ -122,6 +122,22 @@ impl App {
             }
             Some(code_view::Output::Copy(text)) => self.copy_text(text, "code"),
             Some(code_view::Output::Menu(menu)) => self.open_menu(menu.map(Message::CodeDialog)),
+            Some(code_view::Output::LoadBlame) => {
+                let repo = self.active_tab().map(|tab| tab.repo.clone());
+                self.code_dialog
+                    .as_ref()
+                    .zip(repo)
+                    .map_or_else(Task::none, |(viewer, repo)| {
+                        viewer.load_blame(repo).map(Message::CodeDialog)
+                    })
+            }
+            // The history is under the viewer: close it, not come back.
+            Some(code_view::Output::ShowCommit(oid)) => {
+                self.code_dialog = None;
+                self.find_return = false;
+                self.find_in_files_open = false;
+                Task::batch([self.restore_focus(), self.jump_to_commit(oid)])
+            }
             None => update.task.map(Message::CodeDialog),
         }
     }

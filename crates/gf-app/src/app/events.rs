@@ -66,6 +66,8 @@ pub enum Shortcut {
     FindInFile,
     /// ⌘⇧F: search the text of every file.
     FindInFiles,
+    /// ⌥⌘B: blame beside the file in the file viewer.
+    BlameInViewer,
     FindMatch {
         back: bool,
     },

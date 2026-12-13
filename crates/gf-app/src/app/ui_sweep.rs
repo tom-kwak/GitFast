@@ -3553,6 +3553,43 @@ async fn shots_of_find_in_files() {
     ui.shoot(&dir, "find-in-files-modern-light");
 }
 
+/// `GF_SHOT_DIR=<dir> cargo test -p gf-app shots_of_blame_in_the_file_viewer`
+#[tokio::test]
+async fn shots_of_blame_in_the_file_viewer() {
+    let Some(dir) = std::env::var_os("GF_SHOT_DIR").map(PathBuf::from) else {
+        return;
+    };
+    std::fs::create_dir_all(&dir).expect("shot directory");
+    let mut ui = Ui::open_with(|repo| {
+        repo.write("src/lib.rs", "pub fn add(a: u32, b: u32) -> u32 {\n    a + b\n}\n");
+        repo.commit_all("Add add");
+        repo.write(
+            "src/lib.rs",
+            "pub fn add(a: u32, b: u32) -> u32 {\n    a + b\n}\n\npub fn twice(a: u32) -> u32 {\n    add(a, a)\n}\n",
+        );
+        repo.commit_all("Add twice");
+        repo.write(
+            "src/lib.rs",
+            "pub fn add(a: u32, b: u32) -> u32 {\n    a.saturating_add(b)\n}\n\npub fn twice(a: u32) -> u32 {\n    add(a, a)\n}\n",
+        );
+    })
+    .await;
+    let task = ui
+        .app
+        .open_code_view("src/lib.rs".into(), gf_git::FileVersion::WorkTree, None);
+    let _ = ui.finish(task).await;
+    let _ = ui
+        .send(Message::CodeDialog(
+            crate::features::code_view::Message::ToggleBlame,
+        ))
+        .await;
+    ui.settle();
+    ui.shoot(&dir, "blame-in-viewer-dark");
+    ui.app.set_theme("modern-light");
+    ui.settle();
+    ui.shoot(&dir, "blame-in-viewer-modern-light");
+}
+
 #[tokio::test]
 #[ignore = "UI sweep, minutes: cargo test -p gf-app -- --ignored sweep_"]
 async fn sweep_find_in_files() {

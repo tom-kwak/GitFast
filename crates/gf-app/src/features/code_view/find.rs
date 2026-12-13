@@ -154,7 +154,11 @@ impl State {
         let (gutter, list) = if self.split {
             (3, hit.pane.list_id())
         } else {
-            (code.max_line_number.to_string().len().max(3) + 3, LIST_ID)
+            let blame = self.shown_blame().map_or(0, |_| super::blame::BLAME_COLS);
+            (
+                blame + code.max_line_number.to_string().len().max(3) + 3,
+                LIST_ID,
+            )
         };
         file_search::reveal_match(hit, line.text, t, list, t.cols(gutter), row_height(t))
     }
