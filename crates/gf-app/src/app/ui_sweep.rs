@@ -11167,3 +11167,76 @@ async fn a_new_worktree_offers_to_start_a_connected_agent_in_it() {
         "kept for their own trees"
     );
 }
+
+/// Drags across the diff header's path `path` and presses ⌘C, twice:
+/// from its first character to its middle, then from its last character
+/// to past its start. What each copy sends.
+fn copied_from_diff_header(ui: &Ui, path: &str) -> Vec<String> {
+    use keyboard::key::Code;
+    use keyboard::{Key, Modifiers};
+    let at = ui
+        .targets()
+        .into_iter()
+        .filter(|t| t.label == path)
+        .max_by(|a, b| a.at.x.total_cmp(&b.at.x))
+        .unwrap_or_else(|| panic!("{path} in a diff header"))
+        .at;
+    let half = ui.app.tokens.cols(path.chars().count()) / 2.0;
+    let mut copies = Vec::new();
+    for (from, to) in [
+        (Point::new(at.x - half + 1.0, at.y), at),
+        (Point::new(at.x + half - 1.0, at.y), Point::new(0.0, at.y)),
+    ] {
+        let mut sim = ui.simulator();
+        sim.point_at(from);
+        sim.simulate([
+            iced::Event::Mouse(mouse::Event::CursorMoved { position: from }),
+            iced::Event::Mouse(mouse::Event::ButtonPressed(mouse::Button::Left)),
+            iced::Event::Mouse(mouse::Event::CursorMoved { position: to }),
+            iced::Event::Mouse(mouse::Event::ButtonReleased(mouse::Button::Left)),
+            key_press(Key::Character("c".into()), Code::KeyC, Modifiers::COMMAND),
+        ]);
+        copies.extend(sim.into_messages().filter_map(|m| match m {
+            Message::LocalDiff(diff_view::Message::CopyText(text))
+            | Message::CommitDiff(diff_view::Message::CopyText(text)) => Some(text),
+            _ => None,
+        }));
+    }
+    copies
+}
+
+#[tokio::test]
+async fn a_diff_header_path_can_be_drag_selected_and_copied() {
+    let mut ui = Ui::open().await;
+    let _ = ui.click("third").await;
+    ui.settle();
+    let path = "src/lib.rs";
+    let copies = copied_from_diff_header(&ui, path);
+    let [part, all] = &copies[..] else {
+        panic!("two copies of {path}");
+    };
+    assert!(
+        !part.is_empty() && part.len() < path.len() && path.starts_with(part.as_str()),
+        "the start of {path}: {part:?}"
+    );
+    assert_eq!(all, path);
+    let copied = ui
+        .send(Message::CommitDiff(diff_view::Message::CopyText(
+            "src/".into(),
+        )))
+        .await;
+    assert_eq!(copied.clipboard, 1);
+    assert_eq!(ui.flash(), "copied src/");
+
+    // The working tree's diff has the same header.
+    let mut ui = working_tree(ui).await;
+    let _ = ui.click("a.txt").await;
+    ui.settle();
+    assert!(ui.shows("modified"), "a.txt's diff is open");
+    let copies = copied_from_diff_header(&ui, "a.txt");
+    assert_eq!(
+        copies.last().map(String::as_str),
+        Some("a.txt"),
+        "{copies:?}"
+    );
+}

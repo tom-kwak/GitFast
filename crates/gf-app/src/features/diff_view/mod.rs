@@ -567,6 +567,8 @@ pub enum Message {
     SelectAll,
     /// Copy the selected diff text.
     Copy,
+    /// ⌘C on text selected in the path above a file's diff.
+    CopyText(String),
     ClearSelection,
     Hunk {
         hunk: usize,
@@ -890,8 +892,19 @@ impl State {
                     ),
                     FileChange::Copied { similarity } => format!("copied ({similarity}%)"),
                 };
+                // The path can be drag-selected and copied with ⌘C.
+                let path = row![
+                    colored(t, "── ", self.role.accent(t)).wrapping(Wrapping::None),
+                    widgets::selectable_text::selectable_text(
+                        path,
+                        t.font_size,
+                        Some(self.role.accent(t)),
+                        t.diff_selection,
+                        Message::CopyText,
+                    ),
+                ];
                 let mut header = row![
-                    colored(t, format!("── {path}"), self.role.accent(t)).wrapping(Wrapping::None),
+                    path,
                     dim(t, change).wrapping(Wrapping::None),
                     colored(t, format!("+{added}"), t.added()),
                     colored(t, format!("−{removed}"), t.removed()),
@@ -1317,6 +1330,10 @@ impl State {
                 }
                 Update::none()
             }
+            Message::CopyText(text) => Update::output(Output::Copy {
+                what: text.clone(),
+                text,
+            }),
             Message::Copy => match self.selected_text() {
                 Some((text, what)) => Update::output(Output::Copy { text, what }),
                 None => Update::none(),

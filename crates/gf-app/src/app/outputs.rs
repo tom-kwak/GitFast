@@ -121,6 +121,7 @@ impl App {
                 self.code_view_closed()
             }
             Some(code_view::Output::Copy(text)) => self.copy_text(text, "code"),
+            Some(code_view::Output::CopyPath(text)) => self.copy_text(text.clone(), &text),
             Some(code_view::Output::Menu(menu)) => self.open_menu(menu.map(Message::CodeDialog)),
             Some(code_view::Output::LoadBlame) => {
                 let repo = self.active_tab().map(|tab| tab.repo.clone());
