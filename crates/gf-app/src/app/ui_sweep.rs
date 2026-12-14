@@ -10011,6 +10011,97 @@ fn shots_of_split_terminal() {
     });
 }
 
+/// Draws each agent's mark where gf names an agent: the terminal list, the
+/// worktree cards, the status line, the agent menu and Settings → AGENTS.
+/// `GF_SHOT_DIR=<dir> cargo test -p gf-app -- --ignored shots_of_agent_logos`.
+#[cfg(unix)]
+#[test]
+#[ignore = "writes screenshots; run by hand"]
+fn shots_of_agent_logos() {
+    use crate::features::settings_view::{self, AgentRow, Probe};
+    use gf_agent::install::HookState;
+    let Some(dir) = std::env::var_os("GF_SHOT_DIR") else {
+        return;
+    };
+    let dir = std::path::PathBuf::from(dir);
+    std::fs::create_dir_all(&dir).expect("shot dir");
+    let runtime = tokio::runtime::Runtime::new().expect("runtime");
+    let _entered = runtime.enter();
+    let keys = ["claude", "codex", "copilot"];
+    let row = |key: &str| AgentRow {
+        provider: gf_agent::provider::find(key).expect("provider"),
+        file: PathBuf::from("settings.json"),
+        found: true,
+        hook: Probe::Known(HookState::Installed("gf-agent-hook".into())),
+        after_install: None,
+        additional_hook_file: None,
+    };
+    pollster::block_on(async {
+        for theme in ["dark", "modern-dark", "modern-light"] {
+            let mut ui = Ui::open().await;
+            ui.app.set_theme(theme);
+            ui.app.settings.terminal.agents_seen = true;
+            ui.app.settings_page.agents = keys.iter().map(|k| row(k)).collect();
+
+            // A tree per agent: the main one and two linked trees.
+            let root = tempfile::tempdir().expect("trees");
+            let base = root.path().canonicalize().expect("real path");
+            let main = ui.fixture.repo.path().canonicalize().expect("real path");
+            let mut trees = vec![main];
+            for name in ["login", "search"] {
+                let tree = base.join(name);
+                let at = tree.to_str().expect("path").to_owned();
+                ui.fixture
+                    .repo
+                    .git(&["worktree", "add", "-q", "-b", name, &at, "main"]);
+                trees.push(tree);
+            }
+            let _ = ui.send(Message::Toolbar(toolbar::Message::Refresh)).await;
+
+            // A shell per agent, each told it runs one.
+            let _ = ui.click("▣ terminal").await;
+            for (i, key) in keys.iter().enumerate() {
+                if i > 0 {
+                    let _ = ui.send(Message::Key(Shortcut::NewTerminal)).await;
+                }
+                let id = ui.app.tabs[0].terminal.id().expect("a shell");
+                let _ = ui
+                    .send(Message::Agent(gf_agent::transport::Envelope {
+                        provider: (*key).into(),
+                        terminal: Some(id.to_string()),
+                        sent: None,
+                        payload: format!(
+                            r#"{{"session_id":"s{i}","cwd":"{}","hook_event_name":"PreToolUse","tool_name":"Bash","tool_input":{{"command":"cargo test"}}}}"#,
+                            trees[i].display()
+                        )
+                        .into_bytes(),
+                    }))
+                    .await;
+            }
+            let _ = ui
+                .send(Message::RefsMode(worktrees::RefsMode::Worktrees))
+                .await;
+            ui.settle();
+            ui.shoot(&dir, &format!("{theme}-agent-logos"));
+
+            let _ = ui.send(Message::Terminals(terminal::Message::Agents)).await;
+            ui.settle();
+            ui.shoot(&dir, &format!("{theme}-agent-logos-menu"));
+            ui.app.menu = None;
+
+            let _ = ui.send(Message::Key(Shortcut::Settings)).await;
+            let _ = ui
+                .send(Message::Settings(settings_view::Message::Section(
+                    settings_view::Section::Agents,
+                )))
+                .await;
+            ui.app.settings_page.agents = keys.iter().map(|k| row(k)).collect();
+            ui.settle();
+            ui.shoot(&dir, &format!("{theme}-agent-logos-settings"));
+        }
+    });
+}
+
 /// Draws the worktrees panel in each look, case by case: only the main
 /// tree; then linked trees on a branch with work of its own (open in a tab,
 /// touching a file main also changed), detached, locked, and one whose

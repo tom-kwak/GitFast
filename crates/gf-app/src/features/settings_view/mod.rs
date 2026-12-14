@@ -1236,7 +1236,17 @@ fn agents<'a>(t: &'a Tokens, rows: &'a [AgentRow]) -> Element<'a, Message> {
             ]
         });
         let mut details = column![
-            labeled(t, key, row![state, space().width(Length::Fill), button]),
+            row![
+                container(
+                    row![widgets::agent_logo(t, key), dim(t, key)]
+                        .spacing(6)
+                        .align_y(Alignment::Center),
+                )
+                .width(t.cols(15)),
+                row![state, space().width(Length::Fill), button].align_y(Alignment::Center),
+            ]
+            .spacing(8)
+            .align_y(Alignment::Center),
             row![space().width(t.cols(15)), dim(t, note)].spacing(8),
         ]
         .spacing(2);

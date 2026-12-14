@@ -39,7 +39,7 @@ cargo test --workspace
   위젯 상태를 유지합니다(실제 앱처럼 글자 shaping을 한 번만 합니다). `press`(클릭 미리보기)는 위젯
   상태를 따로 둬서 다음 실제 클릭이 더블클릭으로 잡히지 않게 합니다. 준비 단계가 있는 스윕은
   `Ui::open_prepared`로 준비된 저장소를 한 번만 만들고 이후에는 복사해 씁니다.
-- 화면을 디스플레이 없이 보려면 `GF_SHOT_DIR=<폴더> cargo test -p gf-app -- --ignored shots_of_each_look`를 씁니다. 고정 프리셋 5개로 히스토리·커밋 선택·작업 트리·설정 화면을 2× RGBA(`<이름>-<가로>x<세로>.rgba`)로 저장합니다(`Ui::shoot`). PNG로 바꿔 보면 배치와 색을 확인할 수 있습니다. `GF_SHOT_REPO=<저장소>`를 주면 그 저장소의 히스토리(복잡한 그래프)도 찍습니다. `shots_of_worktrees`는 대표 테마 3개에서 워크트리 패널을 케이스별(메인만, 작업 중·detached·잠김·폴더 삭제, 선택, 연결된 워크트리 탭)로 찍습니다.
+- 화면을 디스플레이 없이 보려면 `GF_SHOT_DIR=<폴더> cargo test -p gf-app -- --ignored shots_of_each_look`를 씁니다. 고정 프리셋 5개로 히스토리·커밋 선택·작업 트리·설정 화면을 2× RGBA(`<이름>-<가로>x<세로>.rgba`)로 저장합니다(`Ui::shoot`). PNG로 바꿔 보면 배치와 색을 확인할 수 있습니다. `GF_SHOT_REPO=<저장소>`를 주면 그 저장소의 히스토리(복잡한 그래프)도 찍습니다. `shots_of_worktrees`는 대표 테마 3개에서 워크트리 패널을 케이스별(메인만, 작업 중·detached·잠김·폴더 삭제, 선택, 연결된 워크트리 탭)로 찍습니다. `shots_of_agent_logos`는 에이전트 셋의 제품 마크를 셸 목록·카드·메뉴·Settings → AGENTS에서 찍습니다.
 - UI는 테스트로 확인할 수 없는 부분(배치, 색, 실제 키 입력)이 있습니다. 앱을 띄워 확인하지 않았다면 결과 보고에 **"화면 미확인"**을 명시합니다.
 - 웰컴 화면의 빈 목록, 찾을 수 없는 폴더와 스크롤이 필요한 목록은 `GF_SHOT_DIR=<폴더> cargo test -p gf-app -- --ignored shots_of_welcome`로 캡처합니다.
 - 커밋은 사용자가 요청할 때만 합니다.
@@ -235,6 +235,7 @@ mod tests { /* update/nav 단위 테스트 */ }
    - 테마는 `presets/mod.rs`의 `PRESETS`와 `CHOICES`에 등록합니다. `CHOICES`는 설정 파일에 쓰는 키, 명령 이름, 화면 표시 이름을 한곳에 둡니다. Classic 및 Dracula 팔레트는 `presets/palettes.rs`에, Modern 팔레트는 `presets/modern.rs`에 둡니다. 새 모양은 `theme/look.rs`에 추가합니다. 시스템 모드를 따르는 키는 `FOLLOW_SYSTEM`에, 이전 설정 키의 별칭은 `gf_config::canonical_theme_name`에 등록합니다.
    - Settings → Appearance의 테마 카드는 각 테마의 토큰으로 저장소 화면을 축소해서 그립니다. 시스템을 따르는 카드는 현재 OS 밝기로 보여 줍니다. 포인터가 카드 위에 200ms 머물면 앱 전체에 임시 적용되고, 카드에서 벗어나거나 설정을 닫으면 선택한 테마로 돌아갑니다. 카드 클릭과 좌우 방향키는 테마를 즉시 적용하고 저장합니다.
 2. **색은 토큰만** 씁니다. 색 상수를 직접 쓰지 않습니다.
+   - 예외: 에이전트 제품 마크(`widgets::agent_logo`)는 브랜드 색 그대로 그립니다. 색을 바꾸면 브랜드 마크가 아니게 되기 때문입니다([AI_INTEGRATION.md](AI_INTEGRATION.md) §4 "제품 마크").
    - 의미 색: `t.added()`, `t.removed()`, `t.warning()`, `t.error()`, `t.accent()`, `t.branch()`, `t.tag()`, `t.head()`, `t.dim`
    - 파일 상태 글자 색은 반드시 `widgets::change_color(t, code)`로 정합니다. 워킹트리와 히스토리가 같은 색이어야 합니다.
    - 기본 배경·표면의 보조 문구와 추가 상태, diff 선택 글자, `modern-light`에서 채워진 상태의 텍스트 버튼은 4.5:1 이상의 대비를 테스트합니다.

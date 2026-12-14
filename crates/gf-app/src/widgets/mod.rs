@@ -1,6 +1,7 @@
 //! Reusable terminal-style building blocks. Features compose these instead
 //! of styling raw iced widgets, so the look stays consistent.
 
+pub mod agent_logo;
 pub mod drag;
 pub mod dropdown;
 pub mod file_search;
@@ -22,6 +23,8 @@ use iced::widget::{Text, button, column, container, row, scrollable, text, toolt
 use iced::{Color, Element, Length, Padding};
 
 use crate::theme::{Tokens, style};
+
+pub use agent_logo::agent_logo;
 
 pub(crate) const PUSH_ARROW: &str = "⇡";
 

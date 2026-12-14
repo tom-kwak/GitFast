@@ -123,6 +123,15 @@ pub(super) fn view<'a>(
         // `≠` after the name: away from the tab's repository.
         let away = s.label().is_some_and(|l| l.away);
         let name_cols = if away { name_cols - 2 } else { name_cols };
+        // An agent's mark before its name: which agent, at a glance.
+        let logo = s
+            .agent()
+            .and_then(|agent| widgets::agent_logo(t, agent.provider.key));
+        let name_cols = if logo.is_some() {
+            name_cols - 2
+        } else {
+            name_cols
+        };
         let name = format::truncate_columns(&s.name(), name_cols);
         let name = if s.unseen {
             widgets::colored(t, name, t.accent())
@@ -132,6 +141,7 @@ pub(super) fn view<'a>(
         let line = row![
             split.then(|| widgets::dim(t, tree(sessions, i).unwrap_or(" "))),
             widgets::colored(t, glyph, color),
+            logo,
             name.wrapping(Wrapping::None),
             away.then(|| widgets::colored(t, "≠", t.warning())),
             space::horizontal(),

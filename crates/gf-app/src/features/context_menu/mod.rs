@@ -38,6 +38,9 @@ pub enum Entry<M> {
         /// The key that does the same outside the menu (`⌘C`), shown at
         /// the right of the row.
         shortcut: Option<String>,
+        /// The key of the AI agent it names, whose mark goes before the
+        /// label.
+        logo: Option<&'static str>,
         on: M,
     },
     Separator,
@@ -51,6 +54,7 @@ impl<M> Entry<M> {
             hint: hint.into(),
             tone: Tone::Normal,
             shortcut: None,
+            logo: None,
             on,
         }
     }
@@ -68,6 +72,15 @@ impl<M> Entry<M> {
     pub fn shortcut(mut self, keys: impl Into<String>) -> Self {
         if let Self::Item { shortcut, .. } = &mut self {
             *shortcut = Some(keys.into());
+        }
+        self
+    }
+
+    /// Puts the mark of the AI agent with this key before the label.
+    #[must_use]
+    pub fn logo(mut self, key: &'static str) -> Self {
+        if let Self::Item { logo, .. } = &mut self {
+            *logo = Some(key);
         }
         self
     }
@@ -141,6 +154,7 @@ impl<M> Menu<M> {
                         hint,
                         tone,
                         shortcut,
+                        logo,
                         on,
                     } => Entry::Item {
                         key,
@@ -148,6 +162,7 @@ impl<M> Menu<M> {
                         hint,
                         tone,
                         shortcut,
+                        logo,
                         on: f(on),
                     },
                     Entry::Separator => Entry::Separator,
@@ -290,7 +305,9 @@ impl<M: Clone> State<M> {
             .iter()
             .map(|e| match e {
                 // Wide characters (Hangul, CJK) take two columns.
-                Entry::Item { label, .. } => columns(label) + 3,
+                Entry::Item { label, logo, .. } => {
+                    columns(label) + 3 + if logo.is_some() { 2 } else { 0 }
+                }
                 Entry::Separator => 0,
             })
             .chain(std::iter::once(columns(&self.menu.title)))
@@ -351,6 +368,7 @@ impl<M: Clone> State<M> {
                     tone,
                     hint,
                     shortcut,
+                    logo,
                     ..
                 } => {
                     let color = match tone {
@@ -359,6 +377,7 @@ impl<M: Clone> State<M> {
                     };
                     let line = row![
                         colored(t, key.to_string(), t.accent()),
+                        logo.and_then(|logo| crate::widgets::agent_logo(t, logo)),
                         colored(t, label.clone(), color)
                             .wrapping(Wrapping::None)
                             .width(Length::Fill),
