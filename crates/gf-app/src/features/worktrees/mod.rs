@@ -1302,6 +1302,11 @@ impl State {
                 let right_cols = others.as_deref().map_or(0, |o| columns(o) + 1)
                     + columns(a.key)
                     + 2
+                    + if widgets::agent_logo::has(a.key) {
+                        2
+                    } else {
+                        0
+                    }
                     + columns(&age)
                     + 1;
                 let mut tip = vec![a.tip.clone()];
@@ -1331,6 +1336,12 @@ impl State {
                             .into()
                     })
                     .into_iter()
+                    // The agent's mark before its name: which agent, at a
+                    // glance.
+                    .chain(
+                        widgets::agent_logo(t, a.key)
+                            .map(|logo| logo.width(t.small()).height(t.small()).into()),
+                    )
                     .chain([widgets::status_tag(
                         t,
                         a.key.to_uppercase(),

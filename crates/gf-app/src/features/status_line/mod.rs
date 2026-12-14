@@ -13,7 +13,7 @@ use std::time::{Duration, Instant};
 
 use gf_core::model::{HeadInfo, StatusEntry};
 use iced::widget::{Row, button, container, row, space};
-use iced::{Element, Length, Padding};
+use iced::{Alignment, Element, Length, Padding};
 
 use crate::features::command_log::NoteKind;
 use crate::features::worktrees::{AgentState, agent_color};
@@ -120,6 +120,9 @@ pub struct AgentButton<M> {
     /// The most pressing state of the running agents; `None` (`✦`) when
     /// none needs a word.
     pub state: Option<AgentState>,
+    /// The key of the agent it names, whose mark goes before the label;
+    /// `None` when it names none (a menu of several, the offer to connect).
+    pub logo: Option<&'static str>,
     pub label: String,
     pub hint: String,
     pub on: M,
@@ -357,7 +360,7 @@ pub fn view<'a, M: Clone + 'a>(
     if let Some(panels) = &panels {
         used += 20;
         if let Some(agent) = &panels.agent {
-            used += cols(&agent.label) + 4;
+            used += cols(&agent.label) + 4 + if agent.logo.is_some() { 2 } else { 0 };
         }
     }
 
@@ -471,10 +474,18 @@ pub fn view<'a, M: Clone + 'a>(
             });
             widgets::tip_top(
                 t,
-                button(row![mono(t, mark).color(color), mono(t, agent.label)].spacing(6))
-                    .padding(Padding::from([1, 4]))
-                    .style(style::mode_toggle(t, false))
-                    .on_press(agent.on),
+                button(
+                    row![
+                        mono(t, mark).color(color),
+                        agent.logo.and_then(|key| widgets::agent_logo(t, key)),
+                        mono(t, agent.label),
+                    ]
+                    .spacing(6)
+                    .align_y(Alignment::Center),
+                )
+                .padding(Padding::from([1, 4]))
+                .style(style::mode_toggle(t, false))
+                .on_press(agent.on),
                 agent.hint,
             )
         });
