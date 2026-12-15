@@ -5509,6 +5509,7 @@ async fn dragging_the_refs_divider_resizes_the_refs_panel_and_remembers_it() {
 #[tokio::test]
 async fn dragging_the_history_divider_resizes_history_and_remembers_it() {
     let mut ui = Ui::open().await;
+    let _ = ui.click("second").await;
     ui.settle();
     // The divider runs across the main area between HISTORY and the
     // commit's changes: scan down the middle for where a press starts it.
@@ -5803,6 +5804,7 @@ async fn settings_keys_change_the_theme_without_navigating_the_repository() {
 #[tokio::test]
 async fn history_and_command_log_can_be_collapsed_and_reopened_by_clicking() {
     let mut ui = Ui::open().await;
+    let _ = ui.click("second").await;
     ui.app.focus_pane(Pane::History);
     assert!(!ui.app.settings.appearance.show_command_log);
     for (id, arg, read_only) in [(1, "status", false), (2, "rev-parse", true)] {
@@ -6664,7 +6666,7 @@ async fn a_commit_dropped_on_the_current_branch_offers_cherry_pick() {
 #[tokio::test]
 async fn a_click_with_slight_movement_in_scrolled_history_only_selects_the_commit() {
     let mut ui = Ui::open_with(|repo| {
-        for i in 0..24 {
+        for i in 0..40 {
             repo.git(&["commit", "--allow-empty", "-m", &format!("history row {i}")]);
         }
     })

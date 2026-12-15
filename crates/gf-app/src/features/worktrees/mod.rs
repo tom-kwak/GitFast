@@ -7,27 +7,19 @@
 //!      clean
 //!      Bump version 2h
 //!
-//! main ← 4 to merge · 2 new
-//! └◉ feature/payment              EDITING 1m
+//!  ◉ feature/payment              EDITING 1m
 //!      3 uncommitted · ⚠ 1 file also changed in main
-//!      ↑2 · Add refund flow 15m
+//!      main ← 4 to merge · 2 new
 //! ```
 //!
-//! Each card hangs (`└─`) from a title naming the branch it merges into,
-//! whether or not a worktree has that branch checked out (it may be only
-//! a ref, or a remote branch). Most text is dim: color is kept for the
-//! names and for what needs attention (the state word, conflicts, `⚠`).
+//! The third line shows progress against the base. Selecting a card shows
+//! the upstream and latest commit there. Hover for both sets of details.
 //!
-//! - Title: the base and how the tree stands against it: commits not in
-//!   it yet (`to merge`), commits it got since (`new`), or `all merged`.
-//!   Its tooltip says when nothing recorded where the branch came from (a
-//!   guess `b` corrects). The tree on the base itself has no title and no
-//!   `└─`: the others hang below it.
 //! - Name line: branch, lock, and one word for what the tree is up to
 //!   ([`Phase`]: `CONFLICT`, `EDITING` for file or staging changes in the last
 //!   2 minutes, `UNCOMMITTED`, `READY` to merge, `MERGED`, `BEHIND`, `CLEAN`,
 //!   `MISSING` / `ERROR`, or `REMOVING…` from the confirmation until git
-//!   has deleted its folder, which can take seconds). After the `└`, `●`
+//!   has deleted its folder, which can take seconds). `●`
 //!   marks the tree this tab shows and a dim `◉` marks one open in another
 //!   tab. The current tab's
 //!   tree is also the selected card until another is picked, and again
@@ -101,19 +93,15 @@ const GAP: f32 = 4.0;
 /// Space between a card's columns (mark, text, badges).
 const SPACING: f32 = 4.0;
 
-/// Columns before a tree's name for the `⎇` of a branch.
-const BRANCH_MARK_COLS: usize = 2;
-
-/// Heights of a card's lines: the name at the base size, the three detail
-/// lines at the small size. Fixed, so badges never move the text.
+/// Fixed line heights keep badges and drag targets aligned.
 fn line_heights(t: &Tokens) -> (f32, f32) {
     ((t.font_size * 1.35).ceil(), (t.small() * 1.35).ceil())
 }
 
-/// A card: four lines, its padding and the gap to the next one.
+/// A card: three lines, its padding and the gap to the next one.
 pub fn row_height(t: &Tokens) -> f32 {
     let (big, small) = line_heights(t);
-    big + 3.0 * small + 2.0 * PAD_Y + 2.0 + GAP
+    big + 2.0 * small + 2.0 * PAD_Y + 2.0 + GAP
 }
 
 /// A card with the line of an AI agent below (see [`State::row_height`]).
@@ -121,10 +109,9 @@ fn row_height_with_agents(t: &Tokens) -> f32 {
     row_height(t) + line_heights(t).1
 }
 
-/// Width of the column in front of the name: the `└─` tying the card to
-/// its title, with `●` / `◉` for a tree open in a tab.
+/// Reserve the same space on each row for the open-tab indicator.
 fn gutter(t: &Tokens) -> f32 {
-    t.char_width() * 2.5
+    t.char_width() * 1.5
 }
 
 /// Small-size columns a card line has for text and badges when the list
@@ -1127,6 +1114,7 @@ impl State {
             .and_then(|s| s.base.as_deref())
             .or(self.base.as_deref());
 
+        let name = c.name();
         // Line 1: mark, name, lock, tab, and what the tree is up to.
         let mut tags: Vec<(Element<'a, Message>, usize)> = Vec::new();
         if c.tree.locked {
@@ -1146,9 +1134,14 @@ impl State {
                 Phase::Merged => (p.word(), t.success()),
                 Phase::Removing | Phase::Ready | Phase::Behind | Phase::Clean => (p.word(), t.dim),
             };
+            let word = if p == Phase::Uncommitted && cols < 24 {
+                "CHANGED"
+            } else {
+                word
+            };
             // How long ago the tree was last edited goes beside the word,
             // not into it: it changes as time passes, the word does not.
-            let ago = (p == Phase::Editing)
+            let ago = (p == Phase::Editing && columns(&name) + columns(word) + 8 <= cols)
                 .then(|| c.activity_age(now).map(format::age))
                 .flatten();
             let n_cols = columns(word) + ago.as_deref().map_or(0, |a| 1 + columns(a));
@@ -1162,36 +1155,21 @@ impl State {
             ));
         }
         let used: usize = tags.iter().map(|(_, n)| n + 1).sum();
-        let on_branch = c.tree.branch.is_some();
-        let mark_cols = if on_branch { BRANCH_MARK_COLS } else { 0 };
-        let name_cols = scale_columns(
-            cols.saturating_sub(used + 1 + mark_cols),
-            t.small() / t.font_size,
-        );
+        let name_cols = scale_columns(cols.saturating_sub(used + 1), t.small() / t.font_size);
         let name_color = if c.removing { t.dim } else { t.branch() };
-        // The tree on the base heads the others: no title, nothing to hang
-        // from.
         let on_base = self.base.is_some() && c.tree.branch == self.base;
-        let elbow = || colored(t, if on_base { " " } else { "└" }, t.dim).wrapping(Wrapping::None);
-        let mark: Element<'a, Message> = if c.current {
-            widgets::tip(
-                t,
-                row![elbow(), colored(t, "●", t.head())],
-                "open in this tab".into(),
-            )
+        let mark = if c.current {
+            widgets::tip(t, colored(t, "●", t.head()), "open in this tab".into())
         } else if c.in_tab {
             widgets::tip(
                 t,
-                row![elbow(), colored(t, "◉", t.dim)],
+                colored(t, "◉", t.dim),
                 "open in another tab · click to switch".into(),
             )
-        } else if on_base {
-            space::horizontal().into()
         } else {
-            colored(t, "└─", t.dim).wrapping(Wrapping::None).into()
+            space::horizontal().into()
         };
-        let name = c.name();
-        let shown = format::truncate_columns(&name, name_cols);
+        let shown = compact_name(&name, name_cols);
         let open_hint = if c.in_tab || c.removing {
             ""
         } else {
@@ -1207,19 +1185,13 @@ impl State {
         } else {
             format!("{name}\n{where_tip}")
         };
-        // `⎇` before a branch's name, like the status line. A detached
-        // tree has no branch to mark: its commit starts where the mark would.
-        let branch_mark = container(colored(t, "⎇", t.dim).wrapping(Wrapping::None))
-            .width(Length::Fixed(t.cols(mark_cols)));
         let first = line(
             t,
             big,
             mark,
             widgets::tip(
                 t,
-                Row::new()
-                    .extend(on_branch.then(|| branch_mark.into()))
-                    .push(colored(t, shown, name_color).wrapping(Wrapping::None)),
+                colored(t, shown, name_color).wrapping(Wrapping::None),
                 name_tip,
             ),
             tags.into_iter().map(|(e, _)| e).collect(),
@@ -1258,42 +1230,42 @@ impl State {
         }
         let second = detail(changes_parts(c, cols), tip.join("\n"));
 
-        // Line 4: the upstream and the last commit.
-        let (parts, tip) = match &c.status {
-            Some(s) => {
-                let parts = remote_parts(s, now);
-                let mut tip = sync_tip(s);
-                if let Some(lc) = &s.last_commit {
-                    tip.push(format!(
-                        "last commit {} {}",
-                        lc.id.short(),
-                        format::truncate(&lc.subject, 120)
-                    ));
-                }
-                (parts, tip.join("\n"))
+        // Switching the last line keeps the list and reorder geometry stable.
+        let mut parts = title_parts(c);
+        let mut hints = Vec::new();
+        if let Some(s) = &c.status {
+            if !on_base {
+                hints.push(if s.base.is_some() {
+                    self.base_tip(s)
+                } else {
+                    "b sets the branch this one merges into".to_owned()
+                });
             }
-            None => (Vec::new(), String::new()),
-        };
-        let fourth = detail(parts, tip);
+            hints.extend(sync_tip(s));
+            if let Some(lc) = &s.last_commit {
+                hints.push(format!(
+                    "last commit {} {}",
+                    lc.id.short(),
+                    format::truncate(&lc.subject, 120)
+                ));
+            }
+            if (selected || on_base) && !c.tree.prunable && c.error.is_none() {
+                parts = remote_parts(s, now);
+            }
+        }
+        let third = detail(parts, hints.join("\n"));
 
-        // Line 5, while an AI agent works in any tree of the list: the one
-        // at work in this tree (blank in the others, cards stay as tall).
-        // As agent session lists lay it out: the state's mark at the left
-        // edge, under the tree's mark; what it does; how long, at the right.
-        // The tree on the base has a spare line: the agent's goes there.
         // The agent's name is a tag, so the line reads as an AI's at a
         // glance; its subagents are in the tooltip.
         let agent = self.on_cards.get(&c.tree.path);
-        let fifth = (!self.on_cards.is_empty()).then(|| match agent {
+        let agent_line = (!self.on_cards.is_empty()).then(|| match agent {
             Some(on) => {
                 let a = &on.agent;
                 let color = agent_color(t, a.state);
                 // In the column of the tree's own `●` / `◉`, as large.
-                let mark = row![
-                    colored(t, " ", t.dim).wrapping(Wrapping::None),
-                    colored(t, a.state.glyph(), color).wrapping(Wrapping::None),
-                ]
-                .into();
+                let mark = colored(t, a.state.glyph(), color)
+                    .wrapping(Wrapping::None)
+                    .into();
                 let what = vec![(a.text().to_owned(), Part::Agent(a.state))];
                 // Other agents in the tree, then which agent works here and
                 // how long it is in its state, as the tree's own tag above.
@@ -1354,47 +1326,7 @@ impl State {
             None => space::vertical().height(small).into(),
         });
 
-        // Title: the branch it goes into and how it stands against it.
-        let parts = title_parts(c);
-        let shown: Element<'a, Message> =
-            Row::with_children(fit_parts(parts, title_columns(t, cols)).into_iter().map(
-                |(s, part)| {
-                    colored(t, s, part_color(t, part))
-                        .size(t.small())
-                        .wrapping(Wrapping::None)
-                        .into()
-                },
-            ))
-            .into();
-        let tip = match &c.status {
-            Some(s) if s.base.is_some() => self.base_tip(s),
-            Some(_) => "b sets the branch this one merges into".to_owned(),
-            None => String::new(),
-        };
-        let title = container(if tip.is_empty() {
-            shown
-        } else {
-            widgets::tip(t, shown, tip)
-        })
-        .width(Length::Fill)
-        .height(Length::Fixed(small))
-        .align_y(Alignment::Center)
-        .clip(true);
-
-        // Every card is as tall, for the list: the tree on the base keeps
-        // the title's line as space below.
-        // The agent's line takes that space first.
-        let lines = if on_base {
-            let spare = || space::vertical().height(small).into();
-            let (agent_line, below): (Element<'a, Message>, Option<Element<'a, Message>>) =
-                match fifth {
-                    Some(line) => (line, Some(spare())),
-                    None => (spare(), None),
-                };
-            column![first, second, fourth, agent_line].push(below)
-        } else {
-            column![title, first, second, fourth].push(fifth)
-        };
+        let lines = column![first, second, third].push(agent_line);
         let body = button(lines)
             .width(Length::Fill)
             .padding(Padding::from([PAD_Y, PAD_X]))
@@ -1628,11 +1560,26 @@ fn changes_parts(c: &Card, room: usize) -> Vec<(String, Part)> {
         // `parts` is never empty here: it has `clean` at least.
         let used: usize = parts.iter().map(|(s, _)| columns(s)).sum();
         let long = o.badge();
-        let badge = if used + columns(SEP) + columns(&long) <= room {
+        let mut badge = if used + columns(SEP) + columns(&long) <= room {
             long
         } else {
             o.short_badge()
         };
+        if used + columns(SEP) + columns(&badge) > room {
+            // Never let a shortened changes line drop the shared-file warning.
+            if s.conflicts > 0 {
+                parts.truncate(1);
+            } else if changed > 0 {
+                parts[0].0 = format!("{changed} changed");
+            }
+            if columns(&parts[0].0) + columns(SEP) + columns(&badge) > room {
+                badge = format!("⚠ {}", o.files);
+                parts[0].0 = format::truncate_columns(
+                    &parts[0].0,
+                    room.saturating_sub(columns(SEP) + columns(&badge)),
+                );
+            }
+        }
         parts.push((SEP.into(), Part::Dim));
         parts.push((badge, Part::Warn));
     }
@@ -1732,12 +1679,21 @@ fn remote_parts(s: &WorktreeStatus, now: SystemTime) -> Vec<(String, Part)> {
     parts
 }
 
-/// Columns of the title, which is not indented: those of the other lines
-/// (`cols`) and the indent's.
-fn title_columns(t: &Tokens, cols: usize) -> usize {
-    #[allow(clippy::cast_possible_truncation, clippy::cast_sign_loss)]
-    let indent = ((gutter(t) + SPACING) / (t.small() * 0.61)).floor() as usize;
-    cols + indent
+/// Keep the distinguishing end of a hierarchical branch name visible.
+fn compact_name(name: &str, room: usize) -> String {
+    if columns(name) > room
+        && let Some((_, leaf)) = name.rsplit_once('/')
+    {
+        if columns(leaf) + 2 <= room {
+            return format!("…/{leaf}");
+        }
+        let reversed: String = leaf.chars().rev().collect();
+        return format::truncate_columns(&reversed, room)
+            .chars()
+            .rev()
+            .collect();
+    }
+    format::truncate_columns(name, room)
 }
 
 /// `parts` cut to `room` columns: a commit subject is shortened with `…`
@@ -2325,6 +2281,13 @@ mod tests {
     }
 
     #[test]
+    fn compact_names_keep_the_branch_leaf_within_the_available_columns() {
+        assert_eq!(compact_name("feature/search", 14), "feature/search");
+        assert_eq!(compact_name("feature/search", 10), "…/search");
+        assert_eq!(compact_name("feature/결제수정", 5), "…수정");
+    }
+
+    #[test]
     fn the_title_names_the_base_and_what_is_left_to_merge() {
         let mut s = state();
         let title = |s: &State, i: usize| text(title_parts(&s.cards()[i]));
@@ -2421,6 +2384,14 @@ mod tests {
             text(changes_parts(&c, 40)),
             "1 conflict · 3 uncommitted · ⚠ 2 shared",
             "a narrow card keeps the short badge"
+        );
+        assert_eq!(
+            text(fit_parts(changes_parts(&c, 24), 24)),
+            "1 conflict · ⚠ 2 shared"
+        );
+        assert_eq!(
+            text(fit_parts(changes_parts(&c, 18), 18)),
+            "1 conflict · ⚠ 2"
         );
         c.tree.prunable = true;
         assert_eq!(text(changes_parts(&c, usize::MAX)), "folder deleted");
