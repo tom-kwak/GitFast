@@ -250,7 +250,7 @@ pub fn reveal_match<M: Send + 'static, P>(
     });
     iced::advanced::widget::operate(Reveal {
         target: Id::from(list),
-        x,
+        x: Some(x),
         pinned: code_x,
         y: y..y + row_height,
     })
@@ -357,10 +357,23 @@ pub fn code_text<'a, M: 'a>(
         .into()
 }
 
+/// The viewport can shrink when a selection opens a details panel.
+/// Measure it after layout and leave the horizontal scroll untouched.
+pub fn reveal_row<M: Send + 'static>(list: &'static str, index: usize, height: f32) -> Task<M> {
+    #[allow(clippy::cast_precision_loss)]
+    let y = index as f32 * height;
+    iced::advanced::widget::operate(Reveal {
+        target: Id::from(list),
+        x: None,
+        pinned: 0.0,
+        y: y..y + height,
+    })
+}
+
 struct Reveal {
     target: Id,
     /// The match, from the start of the code.
-    x: Range<f32>,
+    x: Option<Range<f32>>,
     /// Width of the columns before the code, which stay in place when the
     /// list has room (see [`crate::widgets::pin`]) and so hide what
     /// scrolls under them.
@@ -402,11 +415,13 @@ impl<M> Operation<M> for Reveal {
         // viewport).
         let pinned = crate::widgets::pin::pinned_width(self.pinned, bounds.width);
         let lead = self.pinned - pinned;
-        let x = reveal_axis(
-            &(self.x.start + lead..self.x.end + lead),
-            translation.x,
-            width - pinned,
-        );
+        let x = self.x.as_ref().and_then(|x| {
+            reveal_axis(
+                &(x.start + lead..x.end + lead),
+                translation.x,
+                width - pinned,
+            )
+        });
         let y = reveal_axis(&self.y, translation.y, height)
             .map(|_| ((self.y.start + self.y.end - height) / 2.0).max(0.0));
         if x.is_some() || y.is_some() {

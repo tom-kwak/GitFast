@@ -389,6 +389,7 @@ impl App {
                     format!("{} in a new shell", provider.name),
                     Message::Terminals(terminal::Message::Agent(provider.key)),
                 )
+                .logo(provider.key)
             })
             .collect();
         if entries.is_empty() {
@@ -621,19 +622,22 @@ fn agent_button(
     if let Some(card) = card.filter(|c| c.state.marks_card()) {
         return Some(status_line::AgentButton {
             state: Some(card.state),
+            logo: Some(card.key),
             label: card.key.to_owned(),
             hint: format!("{}: {} — show its shell", card.key, card.text()),
             on: m(terminal::Message::ShowAgent(card.shell)),
         });
     }
-    let (label, start, on) = match connected {
+    let (logo, label, start, on) = match connected {
         [] => return connect_button(offer),
         [one] => (
+            Some(one.key),
             one.key.to_owned(),
             format!("start {} in a new shell", one.name),
             m(terminal::Message::Agent(one.key)),
         ),
         _ => (
+            None,
             "agent ▾".to_owned(),
             "start an AI agent in a new shell".to_owned(),
             m(terminal::Message::Agents),
@@ -646,6 +650,7 @@ fn agent_button(
     Some(match card {
         Some(card) => status_line::AgentButton {
             state: Some(card.state),
+            logo,
             label: match working {
                 0 | 1 => label,
                 n => format!("{label} ·{n}"),
@@ -655,6 +660,7 @@ fn agent_button(
         },
         None => status_line::AgentButton {
             state: None,
+            logo,
             label,
             hint: start,
             on,
@@ -681,6 +687,7 @@ fn connect_button(
     };
     Some(status_line::AgentButton {
         state: None,
+        logo: None,
         label: "connect agent".to_owned(),
         hint: format!(
             "{names} {verb} installed: connect to see on the worktree cards \

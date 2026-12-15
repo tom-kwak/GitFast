@@ -157,6 +157,13 @@ impl UpdateApi {
         }
     }
 
+    fn latest_page_url(&self) -> String {
+        match &self.origin {
+            Some(origin) => format!("{origin}/latest-page"),
+            None => gf_update::latest_page_url(),
+        }
+    }
+
     fn asset_url(&self, release: &Release, asset: &str) -> String {
         match &self.origin {
             Some(origin) => format!("{origin}/{asset}"),
@@ -166,7 +173,7 @@ impl UpdateApi {
 
     async fn latest(self) -> Result<Box<Release>, String> {
         let client = self.client()?;
-        gf_update::latest(&client, &self.latest_url())
+        gf_update::newest(&client, &self.latest_url(), &self.latest_page_url())
             .await
             .map(Box::new)
             .map_err(|e| e.to_string())
@@ -299,11 +306,15 @@ impl App {
 
     fn ask_to_update(&mut self, release: &Release) -> Task<Message> {
         let version = &release.version;
-        let review: Vec<String> = release
+        let mut review: Vec<String> = release
             .highlights(HIGHLIGHTS)
             .into_iter()
             .map(|h| format!("+ {h}"))
             .collect();
+        // Read from the release page, not the API: no notes to show here.
+        if review.is_empty() {
+            review.push(format!("Release notes: {}", release.page));
+        }
         let confirm = match platform::update::target() {
             Some(target) => Confirm::change(
                 "update",
@@ -584,6 +595,21 @@ mod tests {
         assert!(ui.shows("+ Faster history"));
         let _ = ui.click("Open release page").await;
         assert!(ui.app.dialog.is_none());
+    }
+
+    #[tokio::test]
+    async fn a_release_without_notes_links_to_them() {
+        let mut ui = Ui::welcome().await;
+        let mut newer = release("99.0.0");
+        newer.notes.clear();
+        let _ = ui
+            .send(Message::UpdateChecked {
+                manual: false,
+                result: Ok(newer),
+            })
+            .await;
+        let _ = ui.click("↑ gf 99.0.0").await;
+        assert!(ui.shows("Release notes: https://example.com/r"));
     }
 
     #[tokio::test]

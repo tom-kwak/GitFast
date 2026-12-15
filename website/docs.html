@@ -88,6 +88,7 @@
       </ul>
 
       <h2 id="history">History</h2>
+      <p>The graph fills the main area until you pick a commit. Drag the divider to resize the graph and changes, or double-click it to restore the 60/40 split.</p>
       <p>The history graph is drawn in text with branch and tag labels. Parent lines that would run far fold into arrows, <code>↓</code> on the child and <code>↑N</code> on the parent, so the graph stays narrow on large repositories. Click an arrow to jump to that commit.</p>
       <p><kbd>⌘F</kbd> finds a file's history, or a commit by message or hash. <kbd>⌘G</kbd> / <kbd>⌘⇧G</kbd> go to the next and previous match.</p>
       <figure class="shot-wrap"><div class="shot"><img src="assets/history.png" width="3024" height="1898" loading="lazy" alt="The history graph with branches in the refs panel, a merge commit's diff, and its actions menu"></div></figure>
@@ -187,7 +188,7 @@
       <h3>On each card</h3>
       <ul>
         <li><strong>Overlap warnings</strong>, such as <code>⚠ 2 files also changed in feature/search</code>, when another worktree changed the same files since the two split.</li>
-        <li><strong>Branch status</strong>: commits to merge, commits the base got since (<code>new</code>), and the upstream distance (<code>↑2 ↓1</code>, <code>⊘</code> when never pushed).</li>
+        <li><strong>Branch status</strong> shows commits to merge and new commits on the base. The selected card and the base show the latest commit and upstream distance (<code>↑2 ↓1</code>, <code>⊘</code> when never pushed). Hover over the branch details for more information. A narrow card shortens <code>UNCOMMITTED</code> to <code>CHANGED</code> and uses <code>⚠ 2</code> for two shared files.</li>
         <li><strong>Agent status</strong>: <a href="#agents">connect Claude Code or Codex</a>, and the card shows whether the agent is working (<code>◐</code>), asking for permission (<code>?</code>), done (<code>✓</code>) or waiting (<code>○</code>).</li>
       </ul>
       <h3>Keys</h3>

@@ -28,6 +28,14 @@ pub fn latest_url() -> String {
     format!("https://api.github.com/repos/{REPO}/releases/latest")
 }
 
+/// The web address that redirects to the newest stable release's page
+/// (`…/releases/tag/release-0.6.0`). It is not the API, so the API's
+/// rate limit (60 an hour per address without a token, often spent on a
+/// shared office address) does not apply to it.
+pub fn latest_page_url() -> String {
+    format!("https://github.com/{REPO}/releases/latest")
+}
+
 /// A published release.
 #[derive(Debug, Clone, PartialEq, Eq)]
 pub struct Release {
@@ -174,6 +182,52 @@ pub async fn latest(client: &reqwest::Client, url: &str) -> Result<Release, Erro
     }
     let body = response.bytes().await.map_err(unavailable)?;
     parse_release(&body)
+}
+
+/// Reads the release from its page address,
+/// `https://github.com/<repo>/releases/tag/release-0.6.0`. The page
+/// carries no notes: [`Release::notes`] is empty.
+pub fn release_from_page(url: &str) -> Result<Release, Error> {
+    let url = url.split(['?', '#']).next().unwrap_or(url);
+    let tag = url
+        .split_once("/releases/tag/")
+        .map(|(_, tag)| tag.trim_end_matches('/'))
+        .filter(|tag| !tag.is_empty() && !tag.contains('/'))
+        .ok_or_else(|| Error::Invalid(format!("{url} is no release page")))?;
+    let version = tag
+        .strip_prefix(TAG_PREFIX)
+        .and_then(|v| Version::parse(v).ok())
+        .ok_or_else(|| Error::Invalid(format!("{tag} names no version")))?;
+    Ok(Release {
+        version,
+        tag: tag.to_owned(),
+        page: url.to_owned(),
+        notes: String::new(),
+    })
+}
+
+/// Asks `url` (normally [`latest_page_url`]) where it redirects, and reads
+/// the release from there.
+pub async fn latest_from_page(client: &reqwest::Client, url: &str) -> Result<Release, Error> {
+    let response = client.head(url).send().await.map_err(unavailable)?;
+    let status = response.status().as_u16();
+    if !(200..300).contains(&status) {
+        return Err(Error::Unavailable(format!("GitHub answered {status}")));
+    }
+    release_from_page(response.url().as_str())
+}
+
+/// Asks the API at `api` for the newest release, notes included. When it
+/// gives no answer (a rate limit, a blocked address), asks the release
+/// page at `page` instead, which has no notes. When both fail, the API's
+/// error is the one returned.
+pub async fn newest(client: &reqwest::Client, api: &str, page: &str) -> Result<Release, Error> {
+    match latest(client, api).await {
+        Err(Error::Unavailable(why)) => latest_from_page(client, page)
+            .await
+            .map_err(|_| Error::Unavailable(why)),
+        other => other,
+    }
 }
 
 /// The hash in a `.sha256` file (`<hash>  <file name>`, as `sha256sum`
@@ -408,6 +462,49 @@ mod tests {
         ]);
         let err = latest(&reqwest::Client::new(), &format!("{origin}/latest")).await;
         assert_eq!(err, Err(Error::Unavailable("GitHub answered 404".into())));
+    }
+
+    #[test]
+    fn a_release_page_gives_its_version_and_no_notes() {
+        let page = "https://github.com/tom-kwak/GitFast/releases/tag/release-0.6.4";
+        let r = release_from_page(page).expect("a release page");
+        assert_eq!(r.version, Version::new(0, 6, 4));
+        assert_eq!(r.tag, "release-0.6.4");
+        assert_eq!(r.page, page);
+        assert!(r.notes.is_empty());
+        assert!(r.highlights(8).is_empty());
+
+        assert!(release_from_page("https://github.com/tom-kwak/GitFast/releases").is_err());
+        assert!(release_from_page("https://github.com/x/y/releases/tag/v1").is_err());
+    }
+
+    #[tokio::test]
+    async fn a_refused_api_falls_back_to_the_release_page() {
+        let refused =
+            b"HTTP/1.1 403 Forbidden\r\nContent-Length: 0\r\nConnection: close\r\n\r\n".to_vec();
+        let redirect = b"HTTP/1.1 302 Found\r\nLocation: /x/releases/tag/release-0.7.0\r\n\
+                         Content-Length: 0\r\nConnection: close\r\n\r\n"
+            .to_vec();
+        let origin = serve(vec![refused.clone(), redirect, ok(b"")]);
+        let r = newest(
+            &reqwest::Client::new(),
+            &format!("{origin}/api"),
+            &format!("{origin}/x/releases/latest"),
+        )
+        .await
+        .expect("the page answers");
+        assert_eq!(r.version, Version::new(0, 7, 0));
+        assert!(r.notes.is_empty());
+
+        // Both refused: the API's answer is the one told.
+        let origin = serve(vec![refused.clone(), refused]);
+        let err = newest(
+            &reqwest::Client::new(),
+            &format!("{origin}/api"),
+            &format!("{origin}/page"),
+        )
+        .await;
+        assert_eq!(err, Err(Error::Unavailable("GitHub answered 403".into())));
     }
 
     #[tokio::test]

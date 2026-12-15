@@ -273,8 +273,8 @@ own worktree. Press `t` on a worktree to open it in a tab with its shell, run
   files the agent changed between your prompt and its answer, untracked
   files included, apart from the changes that were there before.
 - **Shell list**: a shell running an agent is named after it (`claude`),
-  with the number of its running sub-agents (`claude ·3`), and marked as on
-  its card. A tab whose agent asks for permission gets a `?` before its
+  with the agent's product mark before the name and the number of its
+  running sub-agents after it (`claude ·3`), and marked as on its card. A tab whose agent asks for permission gets a `?` before its
   name.
 - **Called back**: when gf is in the background, an agent asking for
   permission bounces gf's Dock icon (flashes its taskbar button on

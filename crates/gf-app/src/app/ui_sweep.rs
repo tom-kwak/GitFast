@@ -5509,6 +5509,7 @@ async fn dragging_the_refs_divider_resizes_the_refs_panel_and_remembers_it() {
 #[tokio::test]
 async fn dragging_the_history_divider_resizes_history_and_remembers_it() {
     let mut ui = Ui::open().await;
+    let _ = ui.click("second").await;
     ui.settle();
     // The divider runs across the main area between HISTORY and the
     // commit's changes: scan down the middle for where a press starts it.
@@ -5803,6 +5804,7 @@ async fn settings_keys_change_the_theme_without_navigating_the_repository() {
 #[tokio::test]
 async fn history_and_command_log_can_be_collapsed_and_reopened_by_clicking() {
     let mut ui = Ui::open().await;
+    let _ = ui.click("second").await;
     ui.app.focus_pane(Pane::History);
     assert!(!ui.app.settings.appearance.show_command_log);
     for (id, arg, read_only) in [(1, "status", false), (2, "rev-parse", true)] {
@@ -6664,7 +6666,7 @@ async fn a_commit_dropped_on_the_current_branch_offers_cherry_pick() {
 #[tokio::test]
 async fn a_click_with_slight_movement_in_scrolled_history_only_selects_the_commit() {
     let mut ui = Ui::open_with(|repo| {
-        for i in 0..24 {
+        for i in 0..40 {
             repo.git(&["commit", "--allow-empty", "-m", &format!("history row {i}")]);
         }
     })
@@ -10007,6 +10009,97 @@ fn shots_of_split_terminal() {
             let _ = ui.click("›").await;
             ui.settle();
             ui.shoot(&dir, &format!("{theme}-split-terminal-narrow"));
+        }
+    });
+}
+
+/// Draws each agent's mark where gf names an agent: the terminal list, the
+/// worktree cards, the status line, the agent menu and Settings → AGENTS.
+/// `GF_SHOT_DIR=<dir> cargo test -p gf-app -- --ignored shots_of_agent_logos`.
+#[cfg(unix)]
+#[test]
+#[ignore = "writes screenshots; run by hand"]
+fn shots_of_agent_logos() {
+    use crate::features::settings_view::{self, AgentRow, Probe};
+    use gf_agent::install::HookState;
+    let Some(dir) = std::env::var_os("GF_SHOT_DIR") else {
+        return;
+    };
+    let dir = std::path::PathBuf::from(dir);
+    std::fs::create_dir_all(&dir).expect("shot dir");
+    let runtime = tokio::runtime::Runtime::new().expect("runtime");
+    let _entered = runtime.enter();
+    let keys = ["claude", "codex", "copilot"];
+    let row = |key: &str| AgentRow {
+        provider: gf_agent::provider::find(key).expect("provider"),
+        file: PathBuf::from("settings.json"),
+        found: true,
+        hook: Probe::Known(HookState::Installed("gf-agent-hook".into())),
+        after_install: None,
+        additional_hook_file: None,
+    };
+    pollster::block_on(async {
+        for theme in ["dark", "modern-dark", "modern-light"] {
+            let mut ui = Ui::open().await;
+            ui.app.set_theme(theme);
+            ui.app.settings.terminal.agents_seen = true;
+            ui.app.settings_page.agents = keys.iter().map(|k| row(k)).collect();
+
+            // A tree per agent: the main one and two linked trees.
+            let root = tempfile::tempdir().expect("trees");
+            let base = root.path().canonicalize().expect("real path");
+            let main = ui.fixture.repo.path().canonicalize().expect("real path");
+            let mut trees = vec![main];
+            for name in ["login", "search"] {
+                let tree = base.join(name);
+                let at = tree.to_str().expect("path").to_owned();
+                ui.fixture
+                    .repo
+                    .git(&["worktree", "add", "-q", "-b", name, &at, "main"]);
+                trees.push(tree);
+            }
+            let _ = ui.send(Message::Toolbar(toolbar::Message::Refresh)).await;
+
+            // A shell per agent, each told it runs one.
+            let _ = ui.click("▣ terminal").await;
+            for (i, key) in keys.iter().enumerate() {
+                if i > 0 {
+                    let _ = ui.send(Message::Key(Shortcut::NewTerminal)).await;
+                }
+                let id = ui.app.tabs[0].terminal.id().expect("a shell");
+                let _ = ui
+                    .send(Message::Agent(gf_agent::transport::Envelope {
+                        provider: (*key).into(),
+                        terminal: Some(id.to_string()),
+                        sent: None,
+                        payload: format!(
+                            r#"{{"session_id":"s{i}","cwd":"{}","hook_event_name":"PreToolUse","tool_name":"Bash","tool_input":{{"command":"cargo test"}}}}"#,
+                            trees[i].display()
+                        )
+                        .into_bytes(),
+                    }))
+                    .await;
+            }
+            let _ = ui
+                .send(Message::RefsMode(worktrees::RefsMode::Worktrees))
+                .await;
+            ui.settle();
+            ui.shoot(&dir, &format!("{theme}-agent-logos"));
+
+            let _ = ui.send(Message::Terminals(terminal::Message::Agents)).await;
+            ui.settle();
+            ui.shoot(&dir, &format!("{theme}-agent-logos-menu"));
+            ui.app.menu = None;
+
+            let _ = ui.send(Message::Key(Shortcut::Settings)).await;
+            let _ = ui
+                .send(Message::Settings(settings_view::Message::Section(
+                    settings_view::Section::Agents,
+                )))
+                .await;
+            ui.app.settings_page.agents = keys.iter().map(|k| row(k)).collect();
+            ui.settle();
+            ui.shoot(&dir, &format!("{theme}-agent-logos-settings"));
         }
     });
 }

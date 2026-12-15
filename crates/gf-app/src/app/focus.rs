@@ -110,6 +110,10 @@ impl App {
         }
         match tab.code_view {
             Role::Commit => {
+                if !tab.has_history_details() {
+                    panes.push(Pane::History);
+                    return panes;
+                }
                 if self.settings.appearance.show_history {
                     panes.push(Pane::History);
                 }
@@ -126,20 +130,14 @@ impl App {
     /// The active panel; falls back to the list of the current mode when
     /// the remembered one is not on screen.
     pub(super) fn pane(&self) -> Pane {
-        if self.panes().contains(&self.focus) {
+        let panes = self.panes();
+        if panes.contains(&self.focus) {
             return self.focus;
         }
-        match self.active_tab().map(|t| t.code_view) {
-            Some(Role::Local) => Pane::Changes,
-            Some(Role::Commit) if !self.settings.appearance.show_history => {
-                if self.active_tab().is_some_and(|tab| tab.blame.is_some()) {
-                    Pane::Diff
-                } else {
-                    Pane::Files
-                }
-            }
-            _ => Pane::History,
+        if let Some(first) = panes.iter().find(|p| **p != Pane::Sidebar) {
+            return *first;
         }
+        panes.first().copied().unwrap_or(Pane::History)
     }
 
     pub(super) fn focus_pane(&mut self, pane: Pane) {

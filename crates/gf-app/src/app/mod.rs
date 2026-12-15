@@ -1216,11 +1216,22 @@ impl App {
                 ) {
                     tab.blame = None;
                 }
+                let opening = !tab.has_history_details();
                 let snap = tab.snapshot.clone();
                 let Update { task, output } = tab.history.update_with(m, snap.as_deref());
                 let task = task.map(Message::History);
                 match output {
-                    Some(o) => Task::batch([task, self.on_history(o)]),
+                    Some(o) => {
+                        let update = self.on_history(o);
+                        let reveal = self
+                            .active_tab()
+                            .filter(|tab| opening && tab.has_history_details())
+                            .zip(snap.as_deref())
+                            .map_or_else(Task::none, |(tab, snap)| {
+                                tab.history.reveal_after_split(snap, &self.tokens)
+                            });
+                        Task::batch([task, update, reveal])
+                    }
                     None => task,
                 }
             }
@@ -1858,6 +1869,12 @@ impl App {
                 self.update(Message::RefsMode(mode))
             }
             Shortcut::ToggleHistory => {
+                if self
+                    .active_tab()
+                    .is_none_or(|tab| !tab.has_history_details())
+                {
+                    return Task::none();
+                }
                 self.settings.appearance.show_history = !self.settings.appearance.show_history;
                 self.save_settings();
                 self.active_tab()

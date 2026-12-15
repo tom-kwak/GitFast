@@ -85,6 +85,16 @@ impl Splitters {
         self.window_width = size.width;
     }
 
+    // Leave a readable code column. The saved widths are preferences:
+    // shrinking a window never overwrites them.
+    fn column_limits(&self, col_px: f32, refs: bool) -> (f32, f32) {
+        let room = (self.window_width - 24.0) / col_px;
+        let lists = room - (room * 0.50).min(64.0);
+        let sidebar = (lists * 0.5).clamp(MIN_REFS_COLS, MAX_REFS_COLS);
+        let files = if refs { lists - sidebar } else { lists - 4.0 };
+        (sidebar, files.clamp(MIN_LIST_COLS, MAX_LIST_COLS))
+    }
+
     fn terminal_height(&self, units: f32, font_size: f32) -> f32 {
         // Keep the header and a few shell lines visible, and leave room above for git.
         (units * font_size)
@@ -145,20 +155,31 @@ impl App {
     pub(super) fn resize_divider(&mut self, divider: Divider, event: Resize) {
         let appearance = &mut self.settings.appearance;
         let col_px = self.tokens.cols(1);
+        let (refs_limit, files_limit) = self.splitters.column_limits(col_px, appearance.show_refs);
         match divider {
             Divider::Files => resize_split(
                 &mut self.splitters.files,
                 &mut appearance.list_cols,
                 gf_config::DEFAULT_LIST_COLS,
                 event,
-                |start, dx| resized_cols(start, dx, col_px, MIN_LIST_COLS, MAX_LIST_COLS),
+                |start, dx| {
+                    resized_cols(
+                        start.min(files_limit),
+                        dx,
+                        col_px,
+                        MIN_LIST_COLS,
+                        files_limit,
+                    )
+                },
             ),
             Divider::Refs => resize_split(
                 &mut self.splitters.refs,
                 &mut appearance.refs_cols,
                 gf_config::DEFAULT_REFS_COLS,
                 event,
-                |start, dx| resized_cols(start, dx, col_px, MIN_REFS_COLS, MAX_REFS_COLS),
+                |start, dx| {
+                    resized_cols(start.min(refs_limit), dx, col_px, MIN_REFS_COLS, refs_limit)
+                },
             ),
             Divider::History => resize_split(
                 &mut self.splitters.history,
@@ -248,6 +269,9 @@ impl App {
             Some(tab) => {
                 let appearance = &self.settings.appearance;
                 let active = self.framed_pane();
+                let (refs_limit, files_limit) = self
+                    .splitters
+                    .column_limits(t.char_width(), appearance.show_refs);
                 let left: Element<'_, Message> = if appearance.show_refs {
                     let mode = self.refs_mode();
                     let list = match mode {
@@ -266,7 +290,9 @@ impl App {
                         ]
                         .spacing(2),
                     )
-                    .width(Length::Fixed(t.cols(1) * appearance.refs_cols))
+                    .width(Length::Fixed(
+                        t.cols(1) * appearance.refs_cols.min(refs_limit),
+                    ))
                     .into()
                 } else {
                     // One strip per tab, so either opens straight away.
@@ -320,6 +346,7 @@ impl App {
                         cx,
                         active,
                         appearance,
+                        appearance.list_cols.min(files_limit),
                         tab.terminal
                             .tab_selected()
                             .then(|| self.terminal_panel(tab)),
@@ -616,9 +643,9 @@ fn main_area<'a>(
     cx: Cx<'a>,
     active: Option<Pane>,
     appearance: &gf_config::AppearanceSettings,
+    list_cols: f32,
     terminal_panel: Option<Element<'a, Message>>,
 ) -> Element<'a, Message> {
-    let list_cols = appearance.list_cols;
     let frame = move |pane: Pane, content: Element<'a, Message>| {
         focus::pane_frame(t, pane, active, content)
     };
@@ -702,39 +729,47 @@ fn main_area<'a>(
                     ),
                 }
             };
-            let split: Element<'a, Message> = if appearance.show_history {
-                let (top_part, bottom_part) = history_portions(appearance.history_share);
-                // The drag is turned into a share of the height the two
-                // split, which only the layout knows.
-                iced::widget::responsive(move |size| {
-                    let height = size.height.max(1.0);
-                    let divider = Divider::History.widget(t, move |dy| dy / height);
-                    column![
-                        container(frame(
+            let split: Element<'a, Message> =
+                if appearance.show_history || !tab.has_history_details() {
+                    let (top_part, bottom_part) = history_portions(appearance.history_share);
+                    // The drag is turned into a share of the height the two
+                    // split, which only the layout knows.
+                    iced::widget::responsive(move |size| {
+                        let details = tab.has_history_details();
+                        let graph = frame(
                             Pane::History,
-                            tab.history.view(cx).map(Message::History),
-                        ))
-                        .height(Length::FillPortion(top_part)),
-                        divider,
-                        container(changes()).height(Length::FillPortion(bottom_part)),
-                    ]
-                    .height(Length::Fill)
+                            tab.history
+                                .view_with_details(cx, details)
+                                .map(Message::History),
+                        );
+                        let top = container(graph).height(Length::FillPortion(top_part));
+                        if !details {
+                            return column![top].height(Length::Fill).into();
+                        }
+                        let height = size.height.max(1.0);
+                        let divider = Divider::History.widget(t, move |dy| dy / height);
+                        column![
+                            top,
+                            divider,
+                            container(changes()).height(Length::FillPortion(bottom_part)),
+                        ]
+                        .height(Length::Fill)
+                        .into()
+                    })
                     .into()
-                })
-                .into()
-            } else {
-                column![
-                    widgets::collapsed_bar(
-                        t,
-                        widgets::colored(t, "▾ HISTORY", t.accent()),
-                        "show history ⌘⇧H",
-                        Message::Key(Shortcut::ToggleHistory),
-                    ),
-                    container(changes()).height(Length::Fill),
-                ]
-                .spacing(4)
-                .into()
-            };
+                } else {
+                    column![
+                        widgets::collapsed_bar(
+                            t,
+                            widgets::colored(t, "▾ HISTORY", t.accent()),
+                            "show history ⌘⇧H",
+                            Message::Key(Shortcut::ToggleHistory),
+                        ),
+                        container(changes()).height(Length::Fill),
+                    ]
+                    .spacing(4)
+                    .into()
+                };
             column![tabs, split].spacing(4).width(Length::Fill).into()
         }
         // WORKING TREE: changed files over the commit box on the left, the
@@ -795,6 +830,18 @@ fn terminal_title<'a>(t: &Tokens, state: &terminal::State) -> Element<'a, Messag
 #[cfg(test)]
 mod tests {
     use super::*;
+
+    #[test]
+    fn narrow_windows_bound_both_lists_without_changing_the_preferences() {
+        let mut s = Splitters::default();
+        s.set_window_size(iced::Size::new(984.0, 600.0));
+        assert_eq!(s.column_limits(8.0, true), (30.0, 30.0));
+        assert_eq!(s.column_limits(8.0, false), (30.0, 56.0));
+        s.set_window_size(iced::Size::new(1280.0, 820.0));
+        let (refs, files) = s.column_limits(8.0, true);
+        assert!(refs > gf_config::DEFAULT_REFS_COLS && files > gf_config::DEFAULT_LIST_COLS);
+        assert_eq!(s.column_limits(32.0, true), (MIN_REFS_COLS, MIN_LIST_COLS));
+    }
 
     #[test]
     fn a_clamped_drag_keeps_its_original_width() {
