@@ -1003,6 +1003,10 @@ pub struct RepoTab {
 }
 
 impl RepoTab {
+    pub fn has_history_details(&self) -> bool {
+        self.blame.is_some() || self.commit_diff.source().is_some()
+    }
+
     /// Brings a Git view forward, leaving any terminal tab available.
     pub fn show_code_view(&mut self, role: diff_view::Role) {
         self.terminal.leave_tab();

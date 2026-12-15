@@ -269,10 +269,18 @@ pub fn view<'a>(
     .spacing(4)
     .align_y(iced::Alignment::Center);
 
-    if !has_remote {
-        bar = bar.push(dim(t, "no remote — add one with `remote add origin <url>`"));
+    if has_remote {
+        bar = bar.push(space().width(Length::Fill));
+    } else {
+        let hint = "no remote — add one with `remote add origin <url>`";
+        bar = bar.push(widgets::tip(
+            t,
+            container(dim(t, hint).wrapping(iced::widget::text::Wrapping::None))
+                .width(Length::Fill)
+                .clip(true),
+            hint.into(),
+        ));
     }
-    bar = bar.push(space().width(Length::Fill));
 
     if let Some(s) = sync {
         let progress = match &s.progress {

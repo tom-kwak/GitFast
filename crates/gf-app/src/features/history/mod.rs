@@ -311,6 +311,18 @@ impl State {
         nav::scroll_y(LIST_ID, self.scroll.offset)
     }
 
+    pub fn reveal_after_split<M: Send + 'static>(&self, snap: &Snapshot, t: &Tokens) -> Task<M> {
+        let Some(index) = self.cursor.as_ref().and_then(|oid| {
+            self.history(snap)?
+                .commits
+                .iter()
+                .position(|c| &c.id == oid)
+        }) else {
+            return Task::none();
+        };
+        widgets::file_search::reveal_row(LIST_ID, index, row_height(t))
+    }
+
     /// Highlights `oid` in the list (e.g. picked from blame).
     pub fn select(&mut self, oid: Oid) {
         self.cursor = Some(oid.clone());
@@ -1245,6 +1257,12 @@ impl Feature for State {
     }
 
     fn view<'a>(&'a self, cx: Cx<'a>) -> Element<'a, Message> {
+        self.view_with_details(cx, true)
+    }
+}
+
+impl State {
+    pub fn view_with_details<'a>(&'a self, cx: Cx<'a>, has_details: bool) -> Element<'a, Message> {
         let t = cx.tokens;
         let all = cx.all_branches;
         let scope = if let (Some((path, _)), Some(origin)) =
@@ -1305,7 +1323,9 @@ impl Feature for State {
             widgets::panel_with_action(
                 t,
                 title,
-                widgets::icon_button(t, "▴", t.accent(), "hide history ⌘⇧H", Message::Collapse),
+                row![].push(has_details.then(|| {
+                    widgets::icon_button(t, "▴", t.accent(), "hide history ⌘⇧H", Message::Collapse)
+                })),
                 content,
             )
         };

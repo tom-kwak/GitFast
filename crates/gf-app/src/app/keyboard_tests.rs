@@ -67,7 +67,7 @@ fn dialog_title(ui: &Ui) -> Option<&str> {
 async fn tab_moves_through_the_panels_and_shift_tab_goes_back() {
     let mut ui = Ui::open().await;
     let panes = ui.app.panes();
-    assert!(panes.len() > 2, "{panes:?}");
+    assert_eq!(panes, [Pane::Sidebar, Pane::History]);
     let start = ui.app.pane();
     let at = panes.iter().position(|p| *p == start).expect("shown pane");
 
@@ -81,6 +81,22 @@ async fn tab_moves_through_the_panels_and_shift_tab_goes_back() {
         panes[(at + panes.len() - 1) % panes.len()],
         "⇧⇥ wraps from the first panel to the last"
     );
+}
+
+#[tokio::test]
+async fn history_details_join_keyboard_navigation_only_while_visible() {
+    let mut ui = Ui::open().await;
+    assert_eq!(ui.app.panes(), [Pane::Sidebar, Pane::History]);
+    let _ = ui.click("second").await;
+    let panes = ui.app.panes();
+    assert_eq!(
+        panes,
+        [Pane::Sidebar, Pane::History, Pane::Files, Pane::Diff]
+    );
+    let _ = ui
+        .send(Message::CommitDiff(diff_view::Message::Close))
+        .await;
+    assert_eq!(ui.app.panes(), [Pane::Sidebar, Pane::History]);
 }
 
 #[tokio::test]
@@ -99,6 +115,7 @@ async fn clicking_a_panel_makes_it_the_one_the_keys_drive() {
     let mut ui = Ui::open().await;
     let _ = ui.send(Message::FocusPane(Pane::Sidebar)).await;
     assert_eq!(ui.app.pane(), Pane::Sidebar);
+    let _ = ui.click("second").await;
     let _ = ui.send(Message::FocusPane(Pane::Diff)).await;
     assert_eq!(ui.app.pane(), Pane::Diff);
 }

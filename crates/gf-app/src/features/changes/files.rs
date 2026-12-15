@@ -517,6 +517,6 @@ impl State {
             mode,
         ]
         .align_y(iced::Alignment::Center);
-        widgets::panel_with_action(t, format!("WORKING TREE ({total})"), actions, list)
+        widgets::panel_with_action(t, format!("FILES ({total})"), actions, list)
     }
 }
