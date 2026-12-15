@@ -567,7 +567,17 @@ fn start(
         font: font(tokens),
         theme: ThemeSettings::new(Box::new(palette(tokens))),
     };
-    let mut term = Terminal::new(id, settings)?;
+    // macOS's openpty(3) names the new pty through ptsname(3), which keeps
+    // it in one buffer for the whole process: two shells opened at once
+    // could fail with a bogus error (seen as tests running in parallel
+    // losing a shell). One at a time.
+    let mut term = {
+        static OPENING: std::sync::Mutex<()> = std::sync::Mutex::new(());
+        let _one = OPENING
+            .lock()
+            .unwrap_or_else(std::sync::PoisonError::into_inner);
+        Terminal::new(id, settings)?
+    };
     term.set_option_as_meta(option_as_meta);
     Ok(term)
 }
