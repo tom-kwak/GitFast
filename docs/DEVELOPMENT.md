@@ -223,6 +223,13 @@ mod tests { /* update/nav 단위 테스트 */ }
 
 ## 4. UI 규칙 (위반 시 리뷰 반려)
 
+저장소 화면 배치(`app/layout.rs`)는 아래 기준을 따릅니다.
+
+- History는 표시할 diff나 blame이 없으면 메인 영역 전체를 씁니다. 상세 영역을 열면 기본 비율은 목록 60%, 상세 40%이고 저장된 비율이 있으면 그 값을 우선합니다. 가로 구분선을 두 번 클릭하면 기본값으로 돌아갑니다. 첫 선택 뒤에는 줄어든 목록의 실제 높이로 선택 행을 다시 표시합니다.
+- 창이 좁아지면 Refs/Worktrees와 파일 목록의 표시 폭을 제한합니다(`Splitters::column_limits`). 글꼴 크기와 두 패널의 최소 폭을 고려해 diff에 가능한 한 창 너비의 절반 또는 64글자 너비 중 작은 쪽을 남깁니다. 창 크기만 바꿀 때 저장한 폭과 사이드바 열림 상태는 유지합니다.
+- diff 헤더 한 줄에 경로, 추가·삭제 수, 파일 이동과 보기 도구를 둡니다. 선택한 텍스트가 있으면 같은 높이에서 복사·부분 스테이징 도구를 보여 줍니다. 이름 변경과 모드 변경 등은 본문에 별도로 남깁니다.
+- 워크트리 카드는 이름·상태, 변경·겹침 경고, 기준 브랜치와의 차이를 세 줄로 보여 줍니다. 선택한 카드와 기준 브랜치 카드는 셋째 줄에 원격 동기화 상태와 최근 커밋을 보여 줍니다. 셋째 줄에 마우스를 올리면 상세 정보를 볼 수 있습니다. 에이전트가 있으면 모든 카드에 한 줄을 더 확보해 목록과 드래그 위치를 맞춥니다.
+
 1. **모양은 Look이 정합니다** (PLAN.md §4-1)
    - 테마는 색 구성과 모양(`theme::Look`)의 조합입니다. 기본 테마 Modern은 시스템 밝기를 따르며 Dark, Light와 함께 `Look::MODERN`(둥근 모서리, 옅게 채운 버튼, 알약 배지)을 씁니다. Classic 계열과 Dracula는 `Look::TERMINAL`(직각, 그림자 없음, `[ OK ]` 버튼)을 씁니다.
    - 피처 코드는 글꼴·모서리·그림자·괄호를 직접 정하지 않습니다.
@@ -280,7 +287,7 @@ mod tests { /* update/nav 단위 테스트 */ }
   - 파일 관리자 `reveal`·`FILE_MANAGER`("reveal in {FILE_MANAGER}"), 브라우저 `open_url`, 창 설정 `window_settings`, 글꼴 `mono_font`
   - 외부 에디터 `platform::editors`(`detect`는 막히는 호출이라 백그라운드에서, `open`은 폴더·파일 모두)
   - 단축키 표기 `platform::keys::local`. `widgets::mono`/`dim`은 자동으로 거치지만, `text_input` placeholder처럼 이 헬퍼를 지나지 않는 문구는 직접 변환합니다.
-- git·도구 실행 환경은 `gf_core::tool_path`에 있습니다. git을 동기로 부를 때는 `tool_path::git_command()`(설정의 git 경로 + 확장 PATH + Windows 콘솔 창 숨김)를 씁니다. 새 서브프로세스를 만들면 `hide_console`을 거칩니다.
+- git·도구 실행 환경은 `gf_core::tool_path`에 있습니다. Finder·Dock에서 띄운 앱은 셸의 PATH를 받지 못하므로, `tool_path()`는 물려받은 PATH 뒤에 로그인 셸(`$SHELL -ilc`, 5초 제한)이 더하는 폴더(nvm, `~/.local/bin` 등)와 `/opt/homebrew/bin`·`/usr/local/bin`을 붙입니다. 처음 부를 때 셸을 실행하므로 `main`에서 `tool_path::warm()`으로 백그라운드에서 미리 계산합니다. Settings → AGENTS의 설치 여부(`found`)와 상태줄 agent 버튼도 이 PATH로 찾습니다. git을 동기로 부를 때는 `tool_path::git_command()`(설정의 git 경로 + 확장 PATH + Windows 콘솔 창 숨김)를 씁니다. 새 서브프로세스를 만들면 `hide_console`을 거칩니다.
   - 예외: tokio `Command`를 쓰는 gf-git runner는 `hide_console`(std 전용)을 쓸 수 없어 `#[cfg(windows)]`로 `CREATE_NO_WINDOW`를 직접 넣고, gf-test-support는 테스트 헬퍼라 `cfg`를 직접 씁니다.
 - 저장소 안 경로를 화면에 쓸 때는 `widgets::format::repo_path`(항상 `/`)를 씁니다. `Path::join` 결과의 `display()`는 Windows에서 `\`가 섞입니다.
 - 테스트도 두 OS에서 돌아야 합니다: `/tmp` 같은 고정 경로 대신 `tempfile`을 쓰고, 플랫폼 전용 테스트에는 `#[cfg(...)]`와 이유 주석을 붙입니다. CI는 macOS와 Windows에서 돕니다. `develop` 푸시와 PR에서 돌고, `main` 푸시에서는 돌지 않습니다(main에는 develop merge만 들어갑니다). CI는 테스트를 `cargo nextest run --profile ci`로 돌립니다([.config/nextest.toml](../.config/nextest.toml)). 테스트마다 프로세스가 따로라서, 3분이 지나도 끝나지 않는 테스트는 죽이고 두 번까지 다시 돌립니다. 다시 돌려서 통과한 테스트는 FLAKY로 표시됩니다. Windows에서는 2분이 넘은 테스트의 자식 프로세스와 스레드 스택을 `scripts/ci-hang-dump.ps1`이 기록하고, 테스트가 끝나면 "Hung tests" 단계가 그 기록을 출력합니다. job은 45분이 지나면 멈춥니다. CI는 빌드 시간을 줄이려고 debug info를 줄 번호만 남깁니다(`CARGO_PROFILE_DEV_DEBUG=line-tables-only`). 로컬 빌드는 의존성만 줄 번호로 남기고(`Cargo.toml`의 `[profile.dev.package."*"]`, `target/` 크기를 줄입니다), gf 자체 크레이트는 디버그 정보를 모두 남깁니다. 의존성 안쪽 변수까지 봐야 하면 그때만 `cargo --config 'profile.dev.package."*".debug=true' run -p gf-app`으로 켭니다. 로컬에서는 지금처럼 `cargo test --workspace`를 씁니다. UI 스윕은 macOS에서만 돕니다. 이미 같은 코드(`*.md`·`docs/` 제외)로 통과한 검사는 `scripts/ci-verified.sh`가 판정해서 다시 돌리지 않습니다(release.yml의 CI·스윕). 같은 코드로 CI가 아직 돌고 있으면 release.yml은 다시 돌리지 않고 그 실행이 끝나기를 기다립니다. UI 스윕과 패키징은 릴리스 태그를 만들 때만 돕니다.

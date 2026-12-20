@@ -109,7 +109,7 @@ pub const DEFAULT_LIST_COLS: f32 = 34.0;
 pub const DEFAULT_REFS_COLS: f32 = 36.0;
 
 /// Default share of the HISTORY mode's height the commit list takes.
-pub const DEFAULT_HISTORY_SHARE: f32 = 0.4;
+pub const DEFAULT_HISTORY_SHARE: f32 = 0.6;
 
 /// Maps saved theme aliases from older versions to the current names.
 pub fn canonical_theme_name(name: &str) -> &str {

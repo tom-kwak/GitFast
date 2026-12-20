@@ -49,7 +49,8 @@ pub struct FileLists {
     files: Vec<File>,
     tree: file_tree::Tree,
     can_stage: bool,
-    can_unstage: bool,
+    staged_count: usize,
+    has_conflicts: bool,
 }
 
 impl FileLists {
@@ -65,10 +66,12 @@ impl FileLists {
     /// separate entries when it was deleted in the index and recreated.
     pub fn new(entries: &[StatusEntry]) -> Self {
         let mut files = BTreeMap::new();
+        let mut has_conflicts = false;
         for (i, entry) in entries.iter().enumerate() {
             if matches!(entry, StatusEntry::Ignored { .. }) {
                 continue;
             }
+            has_conflicts |= matches!(entry, StatusEntry::Conflicted { .. });
             let file = files.entry(entry.path().as_path()).or_insert(File {
                 entry: i,
                 staged: false,
@@ -82,18 +85,23 @@ impl FileLists {
         }
         let tree = file_tree::Tree::new(files.keys().copied().enumerate());
         let can_stage = files.values().any(|file| file.unstaged);
-        let can_unstage = files.values().any(|file| file.staged);
+        let staged_count = files.values().filter(|file| file.staged).count();
         Self {
             files: files.into_values().collect(),
             tree,
             can_stage,
-            can_unstage,
+            staged_count,
+            has_conflicts,
         }
     }
 
     /// Count each changed path once, including partially staged files.
     pub fn changed_count(&self) -> usize {
         self.files.len()
+    }
+
+    pub fn staged_count(&self) -> usize {
+        self.staged_count
     }
 
     pub(super) fn find(&self, entries: &[StatusEntry], path: &Path) -> Option<File> {
@@ -512,11 +520,19 @@ impl State {
                 "−",
                 t.removed(),
                 "unstage all changes",
-                (lists.can_unstage && !busy).then_some(Message::UnstageAll)
+                (lists.staged_count > 0 && !busy).then_some(Message::UnstageAll)
             ),
             mode,
         ]
         .align_y(iced::Alignment::Center);
-        widgets::panel_with_action(t, format!("WORKING TREE ({total})"), actions, list)
+        let hint = (lists.staged_count == 0 && !lists.has_conflicts && !busy)
+            .then(|| dim(t, "Check files to commit"));
+        // Below the list, so showing or hiding it never moves a row the
+        // pointer is aiming at.
+        let content = iced::widget::Column::new()
+            .push(list)
+            .extend(hint.map(Element::from))
+            .height(Length::Fill);
+        widgets::panel_with_action(t, format!("FILES ({total})"), actions, content)
     }
 }

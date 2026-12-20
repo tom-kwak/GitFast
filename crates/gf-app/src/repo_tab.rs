@@ -856,7 +856,7 @@ impl Snapshot {
     }
 
     pub fn staged_count(&self) -> usize {
-        self.status.entries.iter().filter(|e| e.is_staged()).count()
+        self.change_files.staged_count()
     }
 
     pub fn conflict_count(&self) -> usize {
@@ -1003,6 +1003,10 @@ pub struct RepoTab {
 }
 
 impl RepoTab {
+    pub fn has_history_details(&self) -> bool {
+        self.blame.is_some() || self.commit_diff.source().is_some()
+    }
+
     /// Brings a Git view forward, leaving any terminal tab available.
     pub fn show_code_view(&mut self, role: diff_view::Role) {
         self.terminal.leave_tab();

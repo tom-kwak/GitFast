@@ -17,7 +17,7 @@ const SUMMARY_SOFT: usize = 50;
 const SUMMARY_HARD: usize = 72;
 
 /// Why committing waits while git has no name and email.
-const NO_IDENTITY: &str = "set the name and email git commits as first (Set name & email)";
+const NO_IDENTITY: &str = "Set your commit name and email";
 
 /// Widget ids, so Enter in the summary moves to the body.
 pub const SUMMARY_ID: &str = "gf-commit-summary";
@@ -179,7 +179,7 @@ impl State {
         } else if self.identity_missing {
             Some(NO_IDENTITY)
         } else if repo.staged == 0 {
-            Some("nothing staged — check files to include them (Space)")
+            Some("No files staged")
         } else if !self.has_message() {
             Some("write a summary line")
         } else {
@@ -295,7 +295,7 @@ impl Feature for State {
         let body = self.details_open.then(|| {
             text_editor(&self.body)
                 .id(BODY_ID)
-                .placeholder("details (optional) — why, and what a reviewer should know")
+                .placeholder("Description (optional)")
                 .on_action(Message::Body)
                 .size(t.font_size)
                 .height(Length::Fill)
@@ -377,10 +377,10 @@ impl Feature for State {
             .extend(amend.map(Element::from))
             .push(action(
                 // Only staged changes go into the commit: say how many.
-                &if staged == 0 {
-                    "Commit".to_owned()
-                } else {
-                    format!("Commit {staged}")
+                &match staged {
+                    0 => "Commit".to_owned(),
+                    1 => "Commit 1 file".to_owned(),
+                    n => format!("Commit {n} files"),
                 },
                 None,
                 commit_blocked
@@ -397,7 +397,7 @@ impl Feature for State {
         // Before the first commit fails for want of a name and email.
         let identity = self.identity_missing.then(|| {
             iced::widget::column![
-                colored(t, "⚠ git doesn't know who you are yet", t.warning()),
+                colored(t, "⚠ Commit author required", t.warning()),
                 widgets::text_button(t, "Set name & email", None, Some(Message::SetIdentity)),
             ]
             .spacing(2)

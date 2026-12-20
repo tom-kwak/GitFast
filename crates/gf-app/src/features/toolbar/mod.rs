@@ -228,11 +228,16 @@ pub fn view<'a>(
         std::time::SystemTime::now(),
     );
 
+    let remote_hint = |hint: String| match &tab.snapshot {
+        None => "Loading remotes…".into(),
+        Some(_) if !has_remote => "No remote configured · remote add origin <url>".into(),
+        Some(_) => hint,
+    };
     let mut bar = row![
         widgets::tip(
             t,
             widgets::toolbar_button(t, &fetch.0, None, enabled(Message::Fetch)),
-            fetch.1,
+            remote_hint(fetch.1),
         ),
         widgets::tip(
             t,
@@ -242,7 +247,7 @@ pub fn view<'a>(
                 None,
                 enabled(Message::Pull).filter(|_| pull)
             ),
-            counts.pull_hint.clone(),
+            remote_hint(counts.pull_hint),
         ),
         widgets::tip(
             t,
@@ -252,7 +257,7 @@ pub fn view<'a>(
                 None,
                 enabled(Message::Push).filter(|_| push)
             ),
-            counts.push_hint.clone(),
+            remote_hint(counts.push_hint),
         ),
         dim(t, "│"),
         widgets::tip(
@@ -269,10 +274,18 @@ pub fn view<'a>(
     .spacing(4)
     .align_y(iced::Alignment::Center);
 
-    if !has_remote {
-        bar = bar.push(dim(t, "no remote — add one with `remote add origin <url>`"));
+    if has_remote {
+        bar = bar.push(space().width(Length::Fill));
+    } else {
+        let hint = "no remote — add one with `remote add origin <url>`";
+        bar = bar.push(widgets::tip(
+            t,
+            container(dim(t, hint).wrapping(iced::widget::text::Wrapping::None))
+                .width(Length::Fill)
+                .clip(true),
+            hint.into(),
+        ));
     }
-    bar = bar.push(space().width(Length::Fill));
 
     if let Some(s) = sync {
         let progress = match &s.progress {

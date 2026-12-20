@@ -2037,11 +2037,7 @@ async fn staging_checkboxes_commit_only_the_checked_changes() {
             "commit the checked file".into(),
         )))
         .await;
-    let _ = ui
-        .send(Message::Commit(commit_box::Message::Submit {
-            amend: false,
-        }))
-        .await;
+    let _ = ui.click("[ Commit 1 file ]").await;
     assert_eq!(
         ui.fixture
             .repo
@@ -5509,6 +5505,7 @@ async fn dragging_the_refs_divider_resizes_the_refs_panel_and_remembers_it() {
 #[tokio::test]
 async fn dragging_the_history_divider_resizes_history_and_remembers_it() {
     let mut ui = Ui::open().await;
+    let _ = ui.click("second").await;
     ui.settle();
     // The divider runs across the main area between HISTORY and the
     // commit's changes: scan down the middle for where a press starts it.
@@ -5803,6 +5800,7 @@ async fn settings_keys_change_the_theme_without_navigating_the_repository() {
 #[tokio::test]
 async fn history_and_command_log_can_be_collapsed_and_reopened_by_clicking() {
     let mut ui = Ui::open().await;
+    let _ = ui.click("second").await;
     ui.app.focus_pane(Pane::History);
     assert!(!ui.app.settings.appearance.show_command_log);
     for (id, arg, read_only) in [(1, "status", false), (2, "rev-parse", true)] {
@@ -5895,6 +5893,7 @@ async fn the_conflicts_button_opens_the_next_conflicted_file() {
         .await,
     )
     .await;
+    assert!(!ui.shows("Check files to commit"));
     // Already in the working tree, where it used to do nothing.
     let _ = ui.click("[ 1 conflict").await;
     let open = ui.app.active_tab().and_then(|t| t.conflict.as_ref());
@@ -5944,13 +5943,19 @@ async fn commit_button_counts_the_staged_files() {
         .expect("status")
         .staged_count();
     assert!(staged >= 2);
-    assert!(ui.shows(&format!("[ Commit {staged} ]")));
+    assert!(ui.shows(&format!("[ Commit {staged} files ]")));
+    assert!(!ui.shows("Check files to commit"));
 
     let _ = ui
         .send(Message::Changes(changes::Message::UnstageAll))
         .await;
     ui.settle();
     assert!(ui.shows("[ Commit ]"), "nothing staged: no count");
+    assert!(ui.shows("Check files to commit"));
+    let checkbox = stage_checkbox(&ui, "one.txt", false);
+    let _ = ui.click_at(&checkbox, mouse::Button::Left).await;
+    assert!(ui.shows("[ Commit 1 file ]"));
+    assert!(!ui.shows("Check files to commit"));
 }
 
 #[tokio::test]
@@ -6664,7 +6669,7 @@ async fn a_commit_dropped_on_the_current_branch_offers_cherry_pick() {
 #[tokio::test]
 async fn a_click_with_slight_movement_in_scrolled_history_only_selects_the_commit() {
     let mut ui = Ui::open_with(|repo| {
-        for i in 0..24 {
+        for i in 0..40 {
             repo.git(&["commit", "--allow-empty", "-m", &format!("history row {i}")]);
         }
     })
@@ -6896,7 +6901,7 @@ async fn without_a_name_and_email_the_commit_box_asks_for_them() {
     ui.app.active_tab_mut().expect("tab").code_view = diff_view::Role::Local;
 
     assert!(ui.app.active_tab().expect("tab").commit.identity_missing());
-    assert!(ui.shows("⚠ git doesn't know who you are yet"));
+    assert!(ui.shows("⚠ Commit author required"));
     // ⌘⏎ asks for them too, instead of a commit that would fail.
     let _ = ui
         .send(Message::Commit(commit_box::Message::Summary("msg".into())))
@@ -6904,7 +6909,7 @@ async fn without_a_name_and_email_the_commit_box_asks_for_them() {
     let _ = ui.send(Message::Key(Shortcut::Commit)).await;
     assert_eq!(
         ui.app.dialog.as_ref().map(|d| d.title.as_str()),
-        Some("Who are you?")
+        Some("Set commit author")
     );
     let _ = ui.send(Message::Dialog(dialog::Message::Cancel)).await;
 
@@ -6929,7 +6934,7 @@ async fn without_a_name_and_email_the_commit_box_asks_for_them() {
         ui.flash()
     );
     assert!(!ui.app.active_tab().expect("tab").commit.identity_missing());
-    assert!(!ui.shows("⚠ git doesn't know who you are yet"));
+    assert!(!ui.shows("⚠ Commit author required"));
     let saved = std::fs::read_to_string(&config).expect("gitconfig");
     assert!(saved.contains("ada@example.com"), "{saved}");
 }
@@ -11168,10 +11173,10 @@ async fn a_new_worktree_offers_to_start_a_connected_agent_in_it() {
     );
 }
 
-/// Drags across the diff header's path `path` and presses ⌘C, twice:
+/// Drags across the diff title's path `path` and presses ⌘C, twice:
 /// from its first character to its middle, then from its last character
 /// to past its start. What each copy sends.
-fn copied_from_diff_header(ui: &Ui, path: &str) -> Vec<String> {
+fn copied_from_diff_title(ui: &Ui, path: &str) -> Vec<String> {
     use keyboard::key::Code;
     use keyboard::{Key, Modifiers};
     let at = ui
@@ -11179,7 +11184,7 @@ fn copied_from_diff_header(ui: &Ui, path: &str) -> Vec<String> {
         .into_iter()
         .filter(|t| t.label == path)
         .max_by(|a, b| a.at.x.total_cmp(&b.at.x))
-        .unwrap_or_else(|| panic!("{path} in a diff header"))
+        .unwrap_or_else(|| panic!("{path} in a diff title"))
         .at;
     let half = ui.app.tokens.cols(path.chars().count()) / 2.0;
     let mut copies = Vec::new();
@@ -11210,14 +11215,14 @@ fn copied_from_diff_header(ui: &Ui, path: &str) -> Vec<String> {
 }
 
 #[tokio::test]
-async fn a_diff_header_path_can_be_drag_selected_and_copied() {
+async fn a_diff_title_path_can_be_drag_selected_and_copied() {
     use keyboard::key::Code;
     use keyboard::{Key, Modifiers};
     let mut ui = Ui::open().await;
     let _ = ui.click("third").await;
     ui.settle();
     let path = "src/lib.rs";
-    let copies = copied_from_diff_header(&ui, path);
+    let copies = copied_from_diff_title(&ui, path);
     let [part, all] = &copies[..] else {
         panic!("two copies of {path}");
     };
@@ -11299,12 +11304,11 @@ async fn a_diff_header_path_can_be_drag_selected_and_copied() {
         assert!(copied.is_empty(), "⌘{key} then ⌘C: {copied:?}");
     }
 
-    // The working tree's diff has the same header.
+    // The working tree's diff has the same title.
     let mut ui = working_tree(ui).await;
     let _ = ui.click("a.txt").await;
     ui.settle();
-    assert!(ui.shows("modified"), "a.txt's diff is open");
-    let copies = copied_from_diff_header(&ui, "a.txt");
+    let copies = copied_from_diff_title(&ui, "a.txt");
     assert_eq!(
         copies.last().map(String::as_str),
         Some("a.txt"),

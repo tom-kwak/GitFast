@@ -37,6 +37,9 @@ pub struct SelectableText<M> {
     colors: (Color, Color),
     on_copy: fn(String) -> M,
     on_select: M,
+    /// The text from this byte offset on is drawn in this color (a path's
+    /// file name after its folder).
+    emphasis: Option<(usize, Color)>,
 }
 
 /// `text` at `size`, in `color` or the theme's text color; `colors` are
@@ -57,6 +60,16 @@ pub fn selectable_text<M>(
         colors,
         on_copy,
         on_select,
+        emphasis: None,
+    }
+}
+
+impl<M> SelectableText<M> {
+    /// Draws the text from byte offset `at` on in `color`.
+    #[must_use]
+    pub fn emphasize_from(mut self, at: usize, color: Color) -> Self {
+        self.emphasis = Some((at, color));
+        self
     }
 }
 
@@ -492,6 +505,22 @@ impl<M: Clone> Widget<M, iced::Theme, iced::Renderer> for SelectableText<M> {
             self.color.unwrap_or(style.text_color),
             visible,
         );
+        if let Some((at, color)) = self.emphasis
+            && at < self.text.len()
+        {
+            let (from, _) = laid.elided.shown_range((at, self.text.len()));
+            let x = bounds.x + x_of(&laid.shown, &laid.paragraph, from);
+            let tail = Rectangle {
+                x,
+                width: (bounds.x + bounds.width - x).max(0.0),
+                ..bounds
+            };
+            if let Some(clip) = tail.intersection(&visible) {
+                renderer.with_layer(clip, |renderer| {
+                    renderer.fill_paragraph(&laid.paragraph, bounds.position(), color, clip);
+                });
+            }
+        }
         let Some(selected) = state.selected() else {
             return;
         };

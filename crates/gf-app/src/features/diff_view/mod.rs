@@ -25,7 +25,7 @@ use gf_core::model::{DiffLine, FileChange, FileDiff, Hunk, LineKind, Oid};
 use gf_git::{DiffTarget, FileVersion, patch};
 use iced::advanced::mouse::{Button, Click, click};
 use iced::widget::text::{Shaping, Wrapping};
-use iced::widget::{Space, button, column, container, row};
+use iced::widget::{button, column, container, row};
 use iced::{Color, Element, Length, Padding, Task};
 
 use crate::feature::{Cx, Update};
@@ -113,7 +113,7 @@ impl Role {
     }
 }
 
-/// The line under a diff's header holds the selection buttons when needed.
+/// The selection controls replace the file toolbar during a drag.
 /// Always the same height, so selecting the first
 /// line of a drag does not push the code down under the mouse.
 fn bar_line<'a>(t: &Tokens, content: impl Into<Element<'a, Message>>) -> Element<'a, Message> {
@@ -165,6 +165,15 @@ impl Title {
     /// The whole title on one line (the hover text).
     fn full(&self) -> String {
         format!("{}{}{}", self.lead, self.name, self.rest)
+    }
+
+    /// A historical file's path in path order, and where its name starts.
+    fn path(&self) -> Option<(String, usize)> {
+        if self.name.is_empty() {
+            return None;
+        }
+        let dir = self.rest.trim_start();
+        Some((format!("{dir}{}", self.name), dir.len()))
     }
 }
 
@@ -851,7 +860,10 @@ impl State {
     }
 
     fn rows(f: &FileDiff) -> Vec<DiffRow> {
-        let mut rows = vec![DiffRow::FileHeader];
+        let mut rows = Vec::new();
+        if !matches!(f.change, FileChange::Modified) || f.mode_changed() {
+            rows.push(DiffRow::FileHeader);
+        }
         if f.is_binary {
             rows.push(DiffRow::Notice("binary file — no text diff"));
         } else if f.hunks.is_empty() {
@@ -874,11 +886,6 @@ impl State {
         let partial = !actions.is_empty() && patch::supports_partial(f);
         match r {
             DiffRow::FileHeader => {
-                let path = f
-                    .display_path()
-                    .map(|p| p.display().to_string())
-                    .unwrap_or_default();
-                let (added, removed) = f.line_stats();
                 let change = match f.change {
                     FileChange::Added => "new file".to_owned(),
                     FileChange::Deleted => "deleted".to_owned(),
@@ -892,25 +899,7 @@ impl State {
                     ),
                     FileChange::Copied { similarity } => format!("copied ({similarity}%)"),
                 };
-                // The path can be drag-selected and copied with ⌘C.
-                let path = row![
-                    colored(t, "── ", self.role.accent(t)).wrapping(Wrapping::None),
-                    widgets::selectable_text::selectable_text(
-                        path,
-                        t.font_size,
-                        Some(self.role.accent(t)),
-                        t.diff_selection,
-                        Message::CopyText,
-                        Message::ClearSelection,
-                    ),
-                ];
-                let mut header = row![
-                    path,
-                    dim(t, change).wrapping(Wrapping::None),
-                    colored(t, format!("+{added}"), t.added()),
-                    colored(t, format!("−{removed}"), t.removed()),
-                ]
-                .spacing(8);
+                let mut header = row![dim(t, change).wrapping(Wrapping::None)].spacing(8);
                 if f.mode_changed() {
                     header = header.push(dim(
                         t,
@@ -1499,21 +1488,49 @@ impl State {
             }
             _ => files.get(self.file).and_then(|f| f.display_path().cloned()),
         };
-        let title = Title::of(source, shown_path.as_deref());
+        let mut title = Title::of(source, shown_path.as_deref());
+        if title.lead.is_empty() && title.name.is_empty() {
+            title.lead = t.title(self.role.title());
+        }
         // Clip to leave room for the buttons. Hover shows the full title.
-        let title_cell = container(
-            row![
-                mono(t, title.lead.clone()).wrapping(Wrapping::None),
-                mono(t, title.name.clone()).wrapping(Wrapping::None),
-                dim(t, title.rest.clone()).wrapping(Wrapping::None),
+        // A file's path can be drag-selected and copied with ⌘C; too long
+        // for the room, it starts with `…` and keeps the file name.
+        let selectable = |text: String, color: Option<Color>| {
+            widgets::selectable_text::selectable_text(
+                text,
+                t.font_size,
+                color,
+                t.diff_selection,
+                Message::CopyText,
+                Message::ClearSelection,
+            )
+        };
+        let title_row: Element<'_, Message> = match (title.path(), source) {
+            (Some((path, name_at)), _) => row![
+                colored(t, title.lead.clone(), accent).wrapping(Wrapping::None),
+                selectable(path, Some(t.dim)).emphasize_from(name_at, accent),
             ]
-            .align_y(iced::Alignment::Center),
-        )
-        .width(Length::Fill)
-        .clip(true);
-        let mut header = row![widgets::tip(t, title_cell, title.full())]
+            .align_y(iced::Alignment::Center)
+            .into(),
+            (None, DiffSource::WorkTree(_) | DiffSource::Staged(_) | DiffSource::Untracked(_)) => {
+                selectable(title.lead.clone(), Some(accent)).into()
+            }
+            (None, _) => colored(t, title.lead.clone(), accent)
+                .wrapping(Wrapping::None)
+                .into(),
+        };
+        let title_cell = container(title_row).width(Length::Fill).clip(true);
+        let hover = title
+            .path()
+            .map_or_else(|| title.full(), |(path, _)| format!("{}{path}", title.lead));
+        let mut header = row![widgets::tip(t, title_cell, hover)]
             .spacing(4)
             .align_y(iced::Alignment::Center);
+        if let Some(Some(Some(counts))) = self.diff.entry_counts.get(self.file) {
+            header = header
+                .push(colored(t, format!("+{}", counts.added), t.added()))
+                .push(colored(t, format!("−{}", counts.removed), t.removed()));
+        }
         if files.len() > 1 {
             header = header
                 .push(dim(t, format!("{}/{}", self.file + 1, files.len())))
@@ -1564,19 +1581,13 @@ impl State {
             ))
             .push(widgets::icon_button(t, "✕", t.dim, "close", Message::Close));
 
-        let mut toolbar = column![header];
-        if self.has_selection() {
+        let tools = if self.has_selection() {
             let (selected, changes) = self.diff.line_counts[self.file].selected(&self.ranges);
-            let mut sel = row![colored(
-                t,
-                format!(
-                    "{selected} line{} selected",
-                    if selected == 1 { "" } else { "s" }
-                ),
-                t.accent()
-            )]
-            .spacing(4)
-            .align_y(iced::Alignment::Center);
+            let summary = format!(
+                "{selected} line{} selected",
+                if selected == 1 { "" } else { "s" }
+            );
+            let mut sel = row![].spacing(4).align_y(iced::Alignment::Center);
             sel = sel.push(widgets::tip(
                 t,
                 widgets::text_button(t, "copy", Some("⌘C"), Some(Message::Copy)),
@@ -1591,7 +1602,11 @@ impl State {
                 .iter()
                 .filter(|a| **a != Action::Discard && partial && changes > 0)
             {
-                let label = format!("{} {changes} changed", a.label());
+                let label = format!(
+                    "{} {changes} line{}",
+                    a.label(),
+                    if changes == 1 { "" } else { "s" }
+                );
                 sel = sel.push(widgets::text_button(
                     t,
                     &label,
@@ -1605,19 +1620,19 @@ impl State {
                 None,
                 Some(Message::ClearSelection),
             ));
-            toolbar = toolbar.push(bar_line(t, sel));
-        } else if !files.is_empty() {
-            toolbar = toolbar.push(match self.role {
-                Role::Local => bar_line(t, Space::new()),
-                Role::Commit => bar_line(
-                    t,
-                    dim(
-                        t,
-                        "drag to select · double-click a word · ⇧ extends · ⌘A all",
-                    ),
-                ),
-            });
-        }
+            sel.push(widgets::tip(
+                t,
+                container(
+                    colored(t, format!("{selected} selected"), t.accent()).wrapping(Wrapping::None),
+                )
+                .width(Length::Fill)
+                .clip(true),
+                summary,
+            ))
+        } else {
+            header
+        };
+        let toolbar = bar_line(t, container(tools).width(Length::Fill).clip(true));
 
         let body: Element<'a, Message> = if let Some(e) = &self.error {
             colored(t, format!("  ⚠ {e}"), t.error()).into()
@@ -1654,12 +1669,7 @@ impl State {
             widgets::empty_hint(t, hint)
         };
 
-        widgets::accent_panel(
-            t,
-            self.role.title().into(),
-            accent,
-            column![toolbar, body].spacing(4),
-        )
+        widgets::panel_with_header(t, toolbar, iced::widget::space(), body)
     }
 }
 
@@ -1950,8 +1960,8 @@ index 1111111..2222222 100644
     fn rows_flatten_the_selected_file() {
         let files = parse_diff(DIFF.as_bytes()).expect("parse");
         let rows = State::rows(&files[0]);
-        // header + hunk header + 4 lines
-        assert_eq!(rows.len(), 6);
+        // Hunk header + 4 lines. The path lives in the toolbar.
+        assert_eq!(rows.len(), 5);
     }
 
     #[test]
@@ -2012,9 +2022,20 @@ index 1111111..2222222 100644
         assert_eq!(t.name, "mod.rs");
         assert_eq!(t.rest, "  crates/gf-app/src/");
         assert_eq!(t.full(), "mod.rs  crates/gf-app/src/");
+        // Selectable and copied in path order, the name picked out.
+        assert_eq!(
+            t.path(),
+            Some((
+                "crates/gf-app/src/mod.rs".into(),
+                "crates/gf-app/src/".len()
+            ))
+        );
+        let top = Title::of(&DiffSource::Commit(oid.clone()), Some(Path::new("a.rs")));
+        assert_eq!(top.path(), Some(("a.rs".into(), 0)));
 
         let t = Title::of(&DiffSource::Commit(oid), None);
         assert!(t.full().is_empty());
+        assert_eq!(t.path(), None, "no file: nothing to select");
     }
 
     #[test]
