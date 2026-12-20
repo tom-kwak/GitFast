@@ -119,6 +119,9 @@ pub struct Session {
     /// The folder last handed out to be located ([`State::unlocated`]).
     asked: Option<PathBuf>,
     foreground: Foreground,
+    /// When `foreground` last changed: how long an agent has run before
+    /// its hooks said a word.
+    held_since: Instant,
     /// Output it printed while another shell was shown.
     unseen: bool,
     last_output: Option<Instant>,
@@ -265,6 +268,7 @@ impl Session {
             self.done = false;
         }
         self.foreground = foreground;
+        self.held_since = Instant::now();
         true
     }
 
@@ -278,11 +282,15 @@ impl Session {
         self.done
     }
 
-    /// Its agent as the worktree cards show it.
-    fn agent_card(&self) -> Option<crate::features::worktrees::AgentCard> {
+    /// Its agent as the worktree cards show it. `connected`: the agents
+    /// whose hooks report to gf, the only ones a card shows before their
+    /// first event.
+    fn agent_card(&self, connected: &[&str]) -> Option<crate::features::worktrees::AgentCard> {
         use crate::features::worktrees::{AgentCard, AgentState};
         use gf_agent::Activity;
-        let agent = self.agent.as_ref()?;
+        let Some(agent) = self.agent.as_ref() else {
+            return self.quiet_agent_card(connected);
+        };
         let (state, status) = match &agent.activity {
             Activity::Asking(what) => (AgentState::Asking, what.clone()),
             Activity::Working => (AgentState::Working, agent.tool.clone().unwrap_or_default()),
@@ -320,6 +328,43 @@ impl Session {
             tip,
             turn,
         })
+    }
+
+    /// An agent program that holds the shell before its hooks said a
+    /// word: Codex sends its first event with the first prompt, so until
+    /// then the card shows it waiting. Only for an agent whose hooks are
+    /// connected: another would stay "ready" however it works.
+    fn quiet_agent_card(
+        &self,
+        connected: &[&str],
+    ) -> Option<crate::features::worktrees::AgentCard> {
+        let provider = self
+            .agent_program()
+            .filter(|p| connected.contains(&p.key))?;
+        Some(crate::features::worktrees::AgentCard {
+            shell: self.id,
+            folder: self.agent_folder(),
+            key: provider.key,
+            state: crate::features::worktrees::AgentState::Waiting,
+            status: "ready".to_owned(),
+            subagents: 0,
+            since: self.held_since,
+            tip: format!(
+                "{} · started\nits work shows here from its first prompt",
+                provider.name
+            ),
+            turn: None,
+        })
+    }
+
+    /// The agent whose program holds the shell, by the program's name.
+    fn agent_program(&self) -> Option<&'static gf_agent::Provider> {
+        let Foreground::Program(Some(program)) = &self.foreground else {
+            return None;
+        };
+        gf_agent::provider::ALL
+            .into_iter()
+            .find(|p| p.programs.contains(&program.as_str()))
     }
 
     /// Where its agent works: the folder the agent reports, else the
@@ -714,6 +759,7 @@ impl State {
                         place: None,
                         asked: None,
                         foreground,
+                        held_since: Instant::now(),
                         unseen: false,
                         last_output: None,
                         last_sign: Instant::now(),
@@ -1184,8 +1230,12 @@ impl State {
     }
 
     /// The agents in this tab's shells, as the worktree cards show them.
-    pub fn agent_cards(&self) -> impl Iterator<Item = crate::features::worktrees::AgentCard> + '_ {
-        self.sessions.iter().filter_map(Session::agent_card)
+    /// `connected`: see [`Session::agent_card`].
+    pub fn agent_cards<'a>(
+        &'a self,
+        connected: &'a [&str],
+    ) -> impl Iterator<Item = crate::features::worktrees::AgentCard> + 'a {
+        self.sessions.iter().filter_map(|s| s.agent_card(connected))
     }
 
     /// Whether an agent in one of this tab's shells waits for the user to
@@ -2400,6 +2450,60 @@ mod tests {
         cleared.session = "other".into();
         state.agent_event(ids[0], claude, &cleared, false, now);
         assert!(!state.session(ids[0]).expect("shell").done);
+    }
+
+    /// Codex says nothing until its first prompt: the card shows a
+    /// connected agent from the program that holds the shell.
+    #[test]
+    fn an_agent_program_gets_a_card_before_its_first_hook() {
+        use crate::features::worktrees::AgentState;
+        use gf_agent::EventKind::*;
+        let (mut state, ids) = three_shells();
+        let program = |name: &str| Foreground::Program(Some(name.into()));
+        let card = |state: &State| state.agent_cards(&["codex"]).find(|c| c.shell == ids[0]);
+        let shell = state
+            .sessions
+            .iter_mut()
+            .find(|s| s.id == ids[0])
+            .expect("shell");
+        shell.set_foreground(program("vim"));
+        assert!(card(&state).is_none());
+        // An agent whose hooks are not connected would only ever be "ready".
+        let shell = state
+            .sessions
+            .iter_mut()
+            .find(|s| s.id == ids[0])
+            .expect("shell");
+        shell.set_foreground(program("copilot"));
+        assert!(card(&state).is_none());
+
+        let shell = state
+            .sessions
+            .iter_mut()
+            .find(|s| s.id == ids[0])
+            .expect("shell");
+        shell.set_foreground(program("codex"));
+        let quiet = card(&state).expect("a card");
+        assert_eq!(
+            (quiet.key, quiet.state, quiet.text()),
+            ("codex", AgentState::Waiting, "ready")
+        );
+
+        // Its first event takes over the card.
+        let codex = &gf_agent::provider::CODEX;
+        let now = Instant::now();
+        state.agent_event(ids[0], codex, &hook(PromptSubmitted, None), true, now);
+        let working = card(&state).expect("a card");
+        assert_eq!((working.key, working.state), ("codex", AgentState::Working));
+
+        // Back at the prompt, both are gone.
+        let shell = state
+            .sessions
+            .iter_mut()
+            .find(|s| s.id == ids[0])
+            .expect("shell");
+        shell.set_foreground(Foreground::Shell);
+        assert!(card(&state).is_none());
     }
 
     #[test]

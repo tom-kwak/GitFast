@@ -306,18 +306,18 @@ impl App {
     /// cards (a tab's cards show all trees of its repository, whichever
     /// tab their agents run in).
     pub(super) fn refresh_agent_cards(&mut self) {
-        let agents: Vec<_> = self
-            .tabs
-            .iter()
-            .flat_map(|t| t.terminal.agent_cards())
-            .collect();
-        self.turns_ended
-            .extend(turns_ended(&self.agent_cards, &agents));
         let starters: Vec<_> = self
             .settings_page
             .connected_agents()
             .map(|p| p.key)
             .collect();
+        let agents: Vec<_> = self
+            .tabs
+            .iter()
+            .flat_map(|t| t.terminal.agent_cards(&starters))
+            .collect();
+        self.turns_ended
+            .extend(turns_ended(&self.agent_cards, &agents));
         for tab in &mut self.tabs {
             tab.worktrees.set_agents(agents.clone());
             tab.worktrees.set_starters(starters.clone());
