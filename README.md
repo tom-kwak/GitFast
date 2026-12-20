@@ -128,7 +128,8 @@ Diffs over 20,000 lines or 1 MiB wait until you ask for them, and diffs over
 - **Diffs** with syntax highlighting, and **blame** for any file. In file
   view, copy unified diffs with their `+` and `-` markers, or copy source
   text from either side of a side-by-side comparison. `⌥⌘B` shows blame
-  beside the lines of the file you are reading.
+  beside the lines of the file you are reading. The path above a diff can be
+  selected and copied.
 - **Find in Files** (`⌘⇧F`) searches the text of every file in the working
   tree as you type, with files whose name matches listed first. Pick a
   match to read the file at that line; `Esc` goes back to the results.
@@ -231,7 +232,8 @@ folder. gf takes them from start to merge:
 1. **Branch out**: `n` in the worktrees panel, or `w` on a branch in the refs
    panel, checks a new or existing branch out in its own folder.
 2. **Work side by side**: each worktree opens in its own tab, restored at
-   launch. `t` opens its terminal in the right folder, `e` your editor.
+   launch; a click on its card opens it. `t` opens its terminal in the
+   right folder, `e` your editor.
 3. **See them all**: the worktrees panel (`⌘⇧B`, the left side of the
    screenshot at the top) shows every worktree's state, what it has to
    merge, and which files it shares with another.
@@ -279,11 +281,14 @@ own worktree. Press `t` on a worktree to open it in a tab with its shell, run
 - **Called back**: when gf is in the background, an agent asking for
   permission bounces gf's Dock icon (flashes its taskbar button on
   Windows) until you come back, and a finished turn does so once.
-- **Start from the status line**: the agent's button (`claude`, or
-  `agent ▾` for several) opens a shell in the current tab and starts it
-  there. Its mark shows the most pressing state of the agents in all tabs.
-  The New worktree dialog can start a connected agent in the new tree's
-  shell as well.
+- **Start from the card**: each worktree card has a button for the
+  connected agents (`claude`, or `agent ▾` for several; `s` from the
+  keyboard) that starts one in a new shell of that tree's tab, opening the
+  tab first if none shows the tree. A card with an agent at work gets a
+  `+` to start another. The New worktree dialog can start a connected
+  agent in the new tree's shell as well.
+- **Status line**: its agent button shows the most pressing state of the
+  agents in all tabs, and a click goes to that agent's shell.
 - **Set up once**: connect Claude Code, Codex or Copilot CLI in Settings →
   AGENTS (when one is installed but not connected, the status line offers
   `connect agent`, which opens that page). Enable an agent and gf adds its

@@ -2037,11 +2037,7 @@ async fn staging_checkboxes_commit_only_the_checked_changes() {
             "commit the checked file".into(),
         )))
         .await;
-    let _ = ui
-        .send(Message::Commit(commit_box::Message::Submit {
-            amend: false,
-        }))
-        .await;
+    let _ = ui.click("[ Commit 1 file ]").await;
     assert_eq!(
         ui.fixture
             .repo
@@ -5897,6 +5893,7 @@ async fn the_conflicts_button_opens_the_next_conflicted_file() {
         .await,
     )
     .await;
+    assert!(!ui.shows("Check files to commit"));
     // Already in the working tree, where it used to do nothing.
     let _ = ui.click("[ 1 conflict").await;
     let open = ui.app.active_tab().and_then(|t| t.conflict.as_ref());
@@ -5946,13 +5943,19 @@ async fn commit_button_counts_the_staged_files() {
         .expect("status")
         .staged_count();
     assert!(staged >= 2);
-    assert!(ui.shows(&format!("[ Commit {staged} ]")));
+    assert!(ui.shows(&format!("[ Commit {staged} files ]")));
+    assert!(!ui.shows("Check files to commit"));
 
     let _ = ui
         .send(Message::Changes(changes::Message::UnstageAll))
         .await;
     ui.settle();
     assert!(ui.shows("[ Commit ]"), "nothing staged: no count");
+    assert!(ui.shows("Check files to commit"));
+    let checkbox = stage_checkbox(&ui, "one.txt", false);
+    let _ = ui.click_at(&checkbox, mouse::Button::Left).await;
+    assert!(ui.shows("[ Commit 1 file ]"));
+    assert!(!ui.shows("Check files to commit"));
 }
 
 #[tokio::test]
@@ -6898,7 +6901,7 @@ async fn without_a_name_and_email_the_commit_box_asks_for_them() {
     ui.app.active_tab_mut().expect("tab").code_view = diff_view::Role::Local;
 
     assert!(ui.app.active_tab().expect("tab").commit.identity_missing());
-    assert!(ui.shows("⚠ git doesn't know who you are yet"));
+    assert!(ui.shows("⚠ Commit author required"));
     // ⌘⏎ asks for them too, instead of a commit that would fail.
     let _ = ui
         .send(Message::Commit(commit_box::Message::Summary("msg".into())))
@@ -6906,7 +6909,7 @@ async fn without_a_name_and_email_the_commit_box_asks_for_them() {
     let _ = ui.send(Message::Key(Shortcut::Commit)).await;
     assert_eq!(
         ui.app.dialog.as_ref().map(|d| d.title.as_str()),
-        Some("Who are you?")
+        Some("Set commit author")
     );
     let _ = ui.send(Message::Dialog(dialog::Message::Cancel)).await;
 
@@ -6931,7 +6934,7 @@ async fn without_a_name_and_email_the_commit_box_asks_for_them() {
         ui.flash()
     );
     assert!(!ui.app.active_tab().expect("tab").commit.identity_missing());
-    assert!(!ui.shows("⚠ git doesn't know who you are yet"));
+    assert!(!ui.shows("⚠ Commit author required"));
     let saved = std::fs::read_to_string(&config).expect("gitconfig");
     assert!(saved.contains("ada@example.com"), "{saved}");
 }
@@ -8661,7 +8664,7 @@ async fn the_maximized_shell_stays_when_opening_a_worktree_and_coming_back() {
     let _ = ui.click("⛶").await;
     assert!(ui.app.tabs[0].terminal.tab_selected());
 
-    // Picking the card (the first click of a double click) and opening it.
+    // Picking the card from the keyboard and opening it.
     let _ = ui
         .send(Message::Worktrees(worktrees::Message::Select(path.clone())))
         .await;
@@ -8704,16 +8707,11 @@ async fn one_click_on_a_worktree_open_in_another_tab_switches_to_it() {
         .await;
     let home = ui.app.tabs[0].repo.cwd().to_path_buf();
 
-    // No tab shows it yet: one click only picks it.
+    // No tab shows it yet: one click opens it in a new tab.
     let _ = ui
         .send(Message::Worktrees(worktrees::Message::Click(path.clone())))
         .await;
-    assert_eq!(ui.app.tabs.len(), 1, "one click opens no new tab");
-    let _ = ui
-        .send(Message::Worktrees(worktrees::Message::Act(
-            worktrees::Action::Open,
-        )))
-        .await;
+    assert_eq!(ui.app.tabs.len(), 2, "one click opens a new tab");
     assert_eq!(ui.app.active, 1);
 
     // Both trees have tabs now: one click goes either way.
@@ -9502,7 +9500,6 @@ fn the_worktree_menu_opens_and_reuses_the_selected_trees_terminal() {
 }
 
 /// A key press as the window delivers it.
-#[cfg(target_os = "macos")]
 fn key_press(
     key: keyboard::Key,
     code: keyboard::key::Code,
@@ -10086,7 +10083,11 @@ fn shots_of_agent_logos() {
             ui.settle();
             ui.shoot(&dir, &format!("{theme}-agent-logos"));
 
-            let _ = ui.send(Message::Terminals(terminal::Message::Agents)).await;
+            // The menu a worktree card opens to start one.
+            let main = ui.app.tabs[0].repo.cwd().to_path_buf();
+            let _ = ui
+                .send(Message::Worktrees(worktrees::Message::StartAgentAt(main)))
+                .await;
             ui.settle();
             ui.shoot(&dir, &format!("{theme}-agent-logos-menu"));
             ui.app.menu = None;
@@ -10100,6 +10101,144 @@ fn shots_of_agent_logos() {
             ui.app.settings_page.agents = keys.iter().map(|k| row(k)).collect();
             ui.settle();
             ui.shoot(&dir, &format!("{theme}-agent-logos-settings"));
+        }
+    });
+}
+
+/// A worktree card's agent button starts the connected agent in a new
+/// shell of that tree: in its tab, or in a tab opened for it.
+#[cfg(unix)]
+#[test]
+fn a_worktree_card_starts_an_agent_in_its_tree() {
+    // Shells block on their own runtime: not inside a tokio test.
+    let runtime = tokio::runtime::Runtime::new().expect("runtime");
+    let _entered = runtime.enter();
+    pollster::block_on(card_starts_an_agent());
+}
+
+#[cfg(unix)]
+async fn card_starts_an_agent() {
+    use crate::features::settings_view::{AgentRow, Probe};
+    use gf_agent::install::HookState;
+    let mut ui = Ui::open().await;
+    ui.app.settings_page.agents = vec![AgentRow {
+        provider: gf_agent::provider::find("claude").expect("provider"),
+        file: PathBuf::from("settings.json"),
+        found: true,
+        hook: Probe::Known(HookState::Installed("gf-agent-hook".into())),
+        after_install: None,
+        additional_hook_file: None,
+    }];
+    let root = tempfile::tempdir().expect("trees");
+    let login = root.path().canonicalize().expect("real path").join("login");
+    let at = login.to_str().expect("path").to_owned();
+    ui.fixture
+        .repo
+        .git(&["worktree", "add", "-q", "-b", "login", &at, "main"]);
+    let _ = ui.send(Message::Toolbar(toolbar::Message::Refresh)).await;
+    let _ = ui
+        .send(Message::RefsMode(worktrees::RefsMode::Worktrees))
+        .await;
+    ui.settle();
+    assert!(ui.shows("✦ claude"), "the card offers the connected agent");
+
+    // This tab's own tree: a shell in this tab.
+    let main = ui.app.tabs[0].repo.cwd().to_path_buf();
+    assert!(ui.app.tabs[0].terminal.id().is_none());
+    let _ = ui
+        .send(Message::Worktrees(worktrees::Message::StartAgentAt(main)))
+        .await;
+    assert!(ui.app.tabs[0].terminal.id().is_some(), "a shell started");
+
+    // A tree with no tab: opened, then started there.
+    let _ = ui
+        .send(Message::Worktrees(worktrees::Message::StartAgentAt(
+            login.clone(),
+        )))
+        .await;
+    ui.settle();
+    assert_eq!(ui.app.tabs.len(), 2, "a tab for the tree");
+    assert_eq!(ui.app.tabs[1].repo.cwd(), login.as_path());
+    assert!(
+        ui.app.tabs[1].terminal.id().is_some(),
+        "a shell started there"
+    );
+}
+
+/// Draws worktree cards with the agent button: none at work (the button on
+/// each card), then an agent at work in one (its line and `+`).
+/// `GF_SHOT_DIR=<dir> cargo test -p gf-app -- --ignored shots_of_card_agent_button`.
+#[cfg(unix)]
+#[test]
+#[ignore = "writes screenshots; run by hand"]
+fn shots_of_card_agent_button() {
+    use crate::features::settings_view::{AgentRow, Probe};
+    use gf_agent::install::HookState;
+    let Some(dir) = std::env::var_os("GF_SHOT_DIR") else {
+        return;
+    };
+    let dir = std::path::PathBuf::from(dir);
+    std::fs::create_dir_all(&dir).expect("shot dir");
+    let runtime = tokio::runtime::Runtime::new().expect("runtime");
+    let _entered = runtime.enter();
+    let row = |key: &str| AgentRow {
+        provider: gf_agent::provider::find(key).expect("provider"),
+        file: PathBuf::from("settings.json"),
+        found: true,
+        hook: Probe::Known(HookState::Installed("gf-agent-hook".into())),
+        after_install: None,
+        additional_hook_file: None,
+    };
+    pollster::block_on(async {
+        for (theme, keys) in [
+            ("dark", vec!["claude"]),
+            ("modern-dark", vec!["claude", "codex"]),
+            ("modern-light", vec!["claude", "codex"]),
+        ] {
+            let mut ui = Ui::open().await;
+            ui.app.set_theme(theme);
+            ui.app.settings.terminal.agents_seen = true;
+            ui.app.settings_page.agents = keys.iter().map(|k| row(k)).collect();
+            let root = tempfile::tempdir().expect("trees");
+            let base = root.path().canonicalize().expect("real path");
+            for name in ["login", "search"] {
+                let at = base.join(name).to_str().expect("path").to_owned();
+                ui.fixture
+                    .repo
+                    .git(&["worktree", "add", "-q", "-b", name, &at, "main"]);
+            }
+            let _ = ui.send(Message::Toolbar(toolbar::Message::Refresh)).await;
+            let _ = ui
+                .send(Message::RefsMode(worktrees::RefsMode::Worktrees))
+                .await;
+            ui.settle();
+            ui.shoot(&dir, &format!("{theme}-card-agent-button"));
+
+            let _ = ui.click("▣ terminal").await;
+            let id = ui.app.tabs[0].terminal.id().expect("a shell");
+            let _ = ui
+                .send(Message::Agent(gf_agent::transport::Envelope {
+                    provider: "claude".into(),
+                    terminal: Some(id.to_string()),
+                    sent: None,
+                    payload: format!(
+                        r#"{{"session_id":"s","cwd":"{}","hook_event_name":"PreToolUse","tool_name":"Edit","tool_input":{{"file_path":"src/app.rs"}}}}"#,
+                        base.join("login").display()
+                    )
+                    .into_bytes(),
+                }))
+                .await;
+            ui.settle();
+            ui.shoot(&dir, &format!("{theme}-card-agent-button-busy"));
+            if keys.len() > 1 {
+                let main = ui.app.tabs[0].repo.cwd().to_path_buf();
+                let _ = ui
+                    .send(Message::Worktrees(worktrees::Message::StartAgentAt(main)))
+                    .await;
+                ui.settle();
+                ui.shoot(&dir, &format!("{theme}-card-agent-button-menu"));
+                ui.app.menu = None;
+            }
         }
     });
 }
@@ -10379,8 +10518,8 @@ fn an_agent_in_a_shell_shows_what_it_does_and_when_it_asks() {
 }
 
 #[tokio::test]
-async fn the_agent_button_starts_a_connected_agent_or_offers_a_menu() {
-    use crate::features::{context_menu, settings_view::AgentRow, settings_view::Probe};
+async fn the_agent_button_offers_to_connect_and_shows_agents_at_work() {
+    use crate::features::settings_view::{AgentRow, Probe};
     use gf_agent::install::HookState;
     let mut ui = Ui::open().await;
     let row = |key: &str, found: bool, hooked: bool| AgentRow {
@@ -10395,13 +10534,6 @@ async fn the_agent_button_starts_a_connected_agent_or_offers_a_menu() {
         after_install: None,
         additional_hook_file: None,
     };
-    let starts = |messages: &[Message], key: &str| {
-        matches!(
-            messages,
-            [Message::Terminals(terminal::Message::Agent(k))] if *k == key
-        )
-    };
-
     // Installed but not connected: an offer to connect it, leading to
     // Settings → AGENTS, until that page has been seen.
     ui.app.settings_page.agents = vec![row("claude", true, false), row("codex", false, true)];
@@ -10423,54 +10555,44 @@ async fn the_agent_button_starts_a_connected_agent_or_offers_a_menu() {
     ui.app.settings_page.agents = vec![row("codex", false, false)];
     assert!(!ui.shows("✦"));
 
-    // One: its name, starting it in a new shell.
+    // Connected, none at work: nothing here (agents start from the
+    // worktree cards).
     ui.app.settings_page.agents = vec![row("claude", true, true), row("codex", false, true)];
+    assert!(!ui.shows("✦"));
     let button = |ui: &Ui, mark: &str| {
         ui.targets()
             .into_iter()
             .find(|t| t.label == mark)
             .expect("the agent button")
     };
-    assert!(ui.shows("claude"));
-    let at = button(&ui, "✦").at;
-    assert!(starts(&ui.press(at, mouse::Button::Left), "claude"));
-
-    // An agent that asks for permission: its mark, and pressing shows it.
-    ui.app.agent_cards = vec![worktrees::AgentCard {
+    let agent = |state| worktrees::AgentCard {
         shell: 999,
         folder: PathBuf::from("/work/repo"),
         key: "claude",
-        state: worktrees::AgentState::Asking,
+        state,
         status: "Bash rm x".into(),
         subagents: 0,
         since: std::time::Instant::now(),
         tip: String::new(),
         turn: None,
-    }];
+    };
+
+    // An agent that asks for permission: its mark, and pressing shows it.
+    ui.app.agent_cards = vec![agent(worktrees::AgentState::Asking)];
     let at = button(&ui, "?").at;
-    let pressed = ui.press(at, mouse::Button::Left);
     assert!(matches!(
-        pressed.as_slice(),
+        ui.press(at, mouse::Button::Left).as_slice(),
+        [Message::Terminals(terminal::Message::ShowAgent(999))]
+    ));
+    // At work: the same, with the working mark.
+    ui.app.agent_cards = vec![agent(worktrees::AgentState::Working)];
+    let at = button(&ui, "◐").at;
+    assert!(matches!(
+        ui.press(at, mouse::Button::Left).as_slice(),
         [Message::Terminals(terminal::Message::ShowAgent(999))]
     ));
     ui.app.agent_cards.clear();
-
-    // Several: a menu of them.
-    ui.app.settings_page.agents = vec![row("claude", true, true), row("copilot", true, true)];
-    let _ = ui.click("agent ▾").await;
-    assert!(ui.shows("Start agent"));
-    assert!(ui.shows("claude"));
-    assert!(ui.shows("copilot"));
-    let picked = ui
-        .app
-        .menu
-        .as_mut()
-        .expect("the agent menu")
-        .update(context_menu::Message::Pick(1));
-    assert!(matches!(
-        picked,
-        context_menu::Outcome::Run(Message::Terminals(terminal::Message::Agent("copilot")))
-    ));
+    assert!(!ui.shows("claude"));
 }
 
 #[tokio::test]
@@ -11167,5 +11289,152 @@ async fn a_new_worktree_offers_to_start_a_connected_agent_in_it() {
         ui.app.agents_after_open,
         [(tree, vec!["claude"]), (second, vec!["codex"])],
         "kept for their own trees"
+    );
+}
+
+/// Drags across the diff title's path `path` and presses ⌘C, twice:
+/// from its first character to its middle, then from its last character
+/// to past its start. What each copy sends.
+fn copied_from_diff_title(ui: &Ui, path: &str) -> Vec<String> {
+    use keyboard::key::Code;
+    use keyboard::{Key, Modifiers};
+    let at = ui
+        .targets()
+        .into_iter()
+        .filter(|t| t.label == path)
+        .max_by(|a, b| a.at.x.total_cmp(&b.at.x))
+        .unwrap_or_else(|| panic!("{path} in a diff title"))
+        .at;
+    let half = ui.app.tokens.cols(path.chars().count()) / 2.0;
+    // A quarter column in from each end: still on the first or last
+    // character, and inside the label even where the font draws it a
+    // little narrower than the grid (Windows).
+    let inset = ui.app.tokens.cols(1) / 4.0;
+    let mut copies = Vec::new();
+    for (from, to) in [
+        (Point::new(at.x - half + inset, at.y), at),
+        (Point::new(at.x + half - inset, at.y), Point::new(0.0, at.y)),
+    ] {
+        let mut sim = ui.simulator();
+        sim.point_at(from);
+        sim.simulate([
+            iced::Event::Mouse(mouse::Event::CursorMoved { position: from }),
+            iced::Event::Mouse(mouse::Event::ButtonPressed(mouse::Button::Left)),
+        ]);
+        // The widget follows the cursor, as the runtime moves it.
+        sim.point_at(to);
+        sim.simulate([
+            iced::Event::Mouse(mouse::Event::CursorMoved { position: to }),
+            iced::Event::Mouse(mouse::Event::ButtonReleased(mouse::Button::Left)),
+            key_press(Key::Character("c".into()), Code::KeyC, Modifiers::COMMAND),
+        ]);
+        copies.extend(sim.into_messages().filter_map(|m| match m {
+            Message::LocalDiff(diff_view::Message::CopyText(text))
+            | Message::CommitDiff(diff_view::Message::CopyText(text)) => Some(text),
+            _ => None,
+        }));
+    }
+    copies
+}
+
+#[tokio::test]
+async fn a_diff_title_path_can_be_drag_selected_and_copied() {
+    use keyboard::key::Code;
+    use keyboard::{Key, Modifiers};
+    let mut ui = Ui::open().await;
+    let _ = ui.click("third").await;
+    ui.settle();
+    let path = "src/lib.rs";
+    let copies = copied_from_diff_title(&ui, path);
+    let [part, all] = &copies[..] else {
+        panic!("two copies of {path}: {copies:?}");
+    };
+    assert!(
+        !part.is_empty() && part.len() < path.len() && path.starts_with(part.as_str()),
+        "the start of {path}: {part:?}"
+    );
+    assert_eq!(all, path);
+    // Selecting there drops the diff lines' selection: only one shows,
+    // and it is the one ⌘C copies. A plain click selects nothing there,
+    // so it leaves the lines alone.
+    let at = ui
+        .targets()
+        .into_iter()
+        .filter(|t| t.label == path)
+        .max_by(|a, b| a.at.x.total_cmp(&b.at.x))
+        .expect("the path")
+        .at;
+    let clears = |m: &Message| matches!(m, Message::CommitDiff(diff_view::Message::ClearSelection));
+    assert!(
+        !ui.press(at, mouse::Button::Left).iter().any(clears),
+        "a click on the path keeps the lines"
+    );
+    let mut sim = ui.simulator();
+    sim.point_at(at);
+    sim.simulate([
+        iced::Event::Mouse(mouse::Event::CursorMoved { position: at }),
+        iced::Event::Mouse(mouse::Event::ButtonPressed(mouse::Button::Left)),
+    ]);
+    let to = Point::new(at.x + 20.0, at.y);
+    sim.point_at(to);
+    sim.simulate([
+        iced::Event::Mouse(mouse::Event::CursorMoved { position: to }),
+        iced::Event::Mouse(mouse::Event::ButtonReleased(mouse::Button::Left)),
+    ]);
+    assert!(
+        sim.into_messages().filter(|m| clears(m)).count() == 1,
+        "a drag across the path clears the lines, once"
+    );
+    let copied = ui
+        .send(Message::CommitDiff(diff_view::Message::CopyText(
+            "src/".into(),
+        )))
+        .await;
+    assert_eq!(copied.clipboard, 1);
+    assert_eq!(ui.flash(), "copied src/");
+
+    // Any other key ends the selection: ⌘A then ⌘C copies the diff, and
+    // a dialog opened by a key leaves no hidden selection to take ⌘C.
+    let at = ui
+        .targets()
+        .into_iter()
+        .filter(|t| t.label == path)
+        .max_by(|a, b| a.at.x.total_cmp(&b.at.x))
+        .expect("the path")
+        .at;
+    for (key, code, modifiers) in [
+        ("a", Code::KeyA, Modifiers::COMMAND),
+        ("]", Code::BracketRight, Modifiers::COMMAND),
+    ] {
+        let mut sim = ui.simulator();
+        sim.point_at(at);
+        sim.simulate([
+            iced::Event::Mouse(mouse::Event::CursorMoved { position: at }),
+            iced::Event::Mouse(mouse::Event::ButtonPressed(mouse::Button::Left)),
+            iced::Event::Mouse(mouse::Event::ButtonReleased(mouse::Button::Left)),
+            iced::Event::Mouse(mouse::Event::ButtonPressed(mouse::Button::Left)),
+            iced::Event::Mouse(mouse::Event::ButtonReleased(mouse::Button::Left)),
+            key_press(Key::Character(key.into()), code, modifiers),
+            key_press(Key::Character("c".into()), Code::KeyC, Modifiers::COMMAND),
+            // ⌘ let go, as the window reports it: else the next press is
+            // a ⌘-click, which starts no selection.
+            iced::Event::Keyboard(keyboard::Event::ModifiersChanged(Modifiers::empty())),
+        ]);
+        let copied: Vec<_> = sim
+            .into_messages()
+            .filter(|m| matches!(m, Message::CommitDiff(diff_view::Message::CopyText(_))))
+            .collect();
+        assert!(copied.is_empty(), "⌘{key} then ⌘C: {copied:?}");
+    }
+
+    // The working tree's diff has the same title.
+    let mut ui = working_tree(ui).await;
+    let _ = ui.click("a.txt").await;
+    ui.settle();
+    let copies = copied_from_diff_title(&ui, "a.txt");
+    assert_eq!(
+        copies.last().map(String::as_str),
+        Some("a.txt"),
+        "{copies:?}"
     );
 }

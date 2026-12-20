@@ -272,6 +272,10 @@ pub enum Message {
     DragEnd,
     SelectAll,
     Copy,
+    /// ⌘C on text selected in the path above the file.
+    CopyText(String),
+    /// A selection started in the path: the lines' selection goes.
+    PathSelected,
     /// Shows or hides the blame column (⌥⌘B).
     ToggleBlame,
     BlameLoaded(u64, Result<Arc<Vec<BlameLine>>, String>),
@@ -284,6 +288,8 @@ pub enum Message {
 pub enum Output {
     RevealMatch,
     Copy(String),
+    /// Text selected in the file's path.
+    CopyPath(String),
     Menu(Menu<Message>),
     /// Run [`State::load_blame`] with the tab's repository.
     LoadBlame,
@@ -610,6 +616,8 @@ impl Feature for State {
                     return Update::output(Output::Copy(text));
                 }
             }
+            Message::CopyText(text) => return Update::output(Output::CopyPath(text)),
+            Message::PathSelected => self.clear_selection(),
             Message::ToggleBlame => return self.toggle_blame(),
             Message::BlameLoaded(request, result) if request == self.request => {
                 self.blame_loaded(result);
@@ -715,7 +723,17 @@ impl State {
                 Document::Text(code) => self.lines(t, code),
             },
         };
-        let path = widgets::mono(t, self.path.display().to_string()).width(Length::Fill);
+        // The path can be drag-selected and copied with ⌘C. Too long for
+        // the dialog, it starts with `…` and keeps the file name.
+        let path = container(widgets::selectable_text::selectable_text(
+            self.path.display().to_string(),
+            t.font_size,
+            None,
+            t.diff_selection,
+            Message::CopyText,
+            Message::PathSelected,
+        ))
+        .width(Length::Fill);
         let mut content = column![header, path].spacing(8);
         if self.find_is_open() {
             content = content.push(self.find.view(
@@ -817,6 +835,24 @@ mod tests {
         assert!(
             matches!(state.update(Message::Copy).output, Some(Output::Copy(text)) if text == original)
         );
+    }
+
+    #[test]
+    fn text_selected_in_the_path_is_copied_as_a_path() {
+        let mut state = state();
+        assert!(matches!(
+            state.update(Message::CopyText("src".into())).output,
+            Some(Output::CopyPath(text)) if text == "src"
+        ));
+    }
+
+    #[test]
+    fn a_selection_started_in_the_path_drops_the_lines_selection() {
+        let mut state = state();
+        state.head = (3, 0);
+        assert!(!state.selection().is_empty());
+        let _ = state.update(Message::PathSelected);
+        assert!(state.selection().is_empty(), "one selection at a time");
     }
 
     #[test]

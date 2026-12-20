@@ -15,6 +15,7 @@ pub mod pointer;
 pub mod press;
 pub mod reorder;
 pub mod selectable_line;
+pub mod selectable_text;
 pub mod shift;
 pub mod splitter;
 pub mod virtual_list;

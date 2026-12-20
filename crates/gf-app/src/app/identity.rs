@@ -48,13 +48,8 @@ impl App {
             (i.name.unwrap_or_default(), i.email.unwrap_or_default())
         });
         let dialog = Dialog::confirm(
-            "Who are you?",
-            vec![
-                "git records a name and email with every commit.".into(),
-                "Saved with `git config --global` for all your repositories, \
-                 and used by git in the terminal too."
-                    .into(),
-            ],
+            "Set commit author",
+            vec!["Sets the default name and email for all your Git repositories.".into()],
             "Save",
             Purpose::SetIdentity,
         )

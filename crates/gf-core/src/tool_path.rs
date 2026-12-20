@@ -5,11 +5,16 @@
 //! (`/usr/bin:/bin:/usr/sbin:/sbin`), not the shell's, so Homebrew's git,
 //! git-lfs or `gh` would not be found. On Windows, Git for Windows may be
 //! installed without being added to `PATH`. gf runs git with its own `PATH`
-//! plus the usual install folders it lacks. Computed once.
+//! plus the folders the user's login shell adds (nvm, `~/.local/bin`, asdf:
+//! where agent CLIs such as `claude` or `codex` live) and the usual install
+//! folders it lacks. Computed once; the first call may run the login shell,
+//! so gf warms it on a background thread at startup ([`warm`]).
 
 use std::ffi::{OsStr, OsString};
 use std::path::{Path, PathBuf};
 use std::sync::OnceLock;
+#[cfg(not(windows))]
+use std::time::Duration;
 
 /// `CREATE_NO_WINDOW`: a console child of a GUI app opens no console window.
 #[cfg(windows)]
@@ -42,10 +47,91 @@ fn extra_dirs() -> Vec<PathBuf> {
     dirs
 }
 
-/// The `PATH` to run git with.
+/// The `PATH` to run git with: the inherited one, then the folders only
+/// the login shell has, then [`extra_dirs`].
 pub fn tool_path() -> &'static OsStr {
     static PATH: OnceLock<OsString> = OnceLock::new();
-    PATH.get_or_init(|| with_extra(std::env::var_os("PATH"), &extra_dirs()))
+    PATH.get_or_init(|| {
+        let shell: Vec<PathBuf> = login_shell_path()
+            .map(|p| std::env::split_paths(&p).collect())
+            .unwrap_or_default();
+        let extra: Vec<PathBuf> = shell.into_iter().chain(extra_dirs()).collect();
+        with_extra(std::env::var_os("PATH"), &extra)
+    })
+}
+
+/// Computes [`tool_path`] on a background thread, so that the login shell
+/// it may run does not hold up the first caller (the UI thread).
+pub fn warm() {
+    std::thread::spawn(|| {
+        tool_path();
+    });
+}
+
+/// How long the login shell may take to print its `PATH`: a slow rc file
+/// must not keep git from starting.
+#[cfg(not(windows))]
+const LOGIN_SHELL_TIMEOUT: Duration = Duration::from_secs(5);
+
+/// The `PATH` the user's login shell (`$SHELL`) sets up, or `None` when it
+/// has none, fails or is too slow. Windows apps inherit the user's `PATH`.
+#[cfg(not(windows))]
+fn login_shell_path() -> Option<OsString> {
+    if cfg!(test) {
+        return None;
+    }
+    let shell = std::env::var_os("SHELL").filter(|s| !s.is_empty())?;
+    shell_path(Path::new(&shell), LOGIN_SHELL_TIMEOUT)
+}
+
+#[cfg(windows)]
+fn login_shell_path() -> Option<OsString> {
+    None
+}
+
+#[cfg(not(windows))]
+const START: &str = "__gf_path_start__";
+#[cfg(not(windows))]
+const END: &str = "__gf_path_end__";
+
+/// Runs `shell` as an interactive login shell (`-ilc`, as a terminal does:
+/// nvm sets `PATH` in `.zshrc`) and reads the `PATH` it prints between
+/// markers, past whatever its rc files print. Killed after `timeout`.
+#[cfg(not(windows))]
+fn shell_path(shell: &Path, timeout: Duration) -> Option<OsString> {
+    use std::io::Read;
+    use std::process::{Command, Stdio};
+    // fish joins a quoted path variable with `:` too.
+    let script = format!("printf '{START}%s{END}' \"$PATH\"");
+    let mut child = Command::new(shell)
+        .args(["-i", "-l", "-c", &script])
+        .stdin(Stdio::null())
+        .stdout(Stdio::piped())
+        .stderr(Stdio::null())
+        .spawn()
+        .ok()?;
+    let mut stdout = child.stdout.take()?;
+    let (send, receive) = std::sync::mpsc::channel();
+    // A process the rc files leave behind may hold stdout open: read on a
+    // thread of its own and stop waiting at the deadline.
+    std::thread::spawn(move || {
+        let mut out = Vec::new();
+        let _ = stdout.read_to_end(&mut out);
+        let _ = send.send(out);
+    });
+    let out = receive.recv_timeout(timeout).ok();
+    let _ = child.kill();
+    let _ = child.wait();
+    parse_marked(&String::from_utf8_lossy(&out?))
+}
+
+/// The text between the last pair of markers, if not empty.
+#[cfg(not(windows))]
+fn parse_marked(out: &str) -> Option<OsString> {
+    let start = out.rfind(START)? + START.len();
+    let len = out[start..].find(END)?;
+    let path = out[start..start + len].trim();
+    (!path.is_empty()).then(|| path.into())
 }
 
 static GIT: OnceLock<PathBuf> = OnceLock::new();
@@ -174,6 +260,45 @@ mod tests {
         let p = with_extra(Some(r"c:\program files\git\cmd\;C:\bin".into()), &extra);
         assert_eq!(p, r"c:\program files\git\cmd\;C:\bin");
         assert_eq!(with_extra(None, &extra), r"C:\Program Files\Git\cmd");
+    }
+
+    #[cfg(not(windows))]
+    #[test]
+    fn the_path_is_read_between_the_markers() {
+        let out = format!("motd\n{START}/a:/b{END}\nbye");
+        assert_eq!(parse_marked(&out), Some("/a:/b".into()));
+        assert_eq!(parse_marked(&format!("{START}{END}")), None);
+        assert_eq!(parse_marked(&format!("{START}/a")), None);
+        assert_eq!(parse_marked("no markers"), None);
+    }
+
+    #[cfg(not(windows))]
+    #[test]
+    fn a_login_shell_prints_its_path() {
+        let path = shell_path(Path::new("/bin/sh"), LOGIN_SHELL_TIMEOUT).expect("sh");
+        assert!(
+            std::env::split_paths(&path).any(|d| d.join("sh").is_file()),
+            "{path:?}"
+        );
+        assert_eq!(
+            shell_path(Path::new("/no/such/shell"), LOGIN_SHELL_TIMEOUT),
+            None
+        );
+    }
+
+    #[cfg(not(windows))]
+    #[test]
+    fn a_shell_that_hangs_is_given_up() {
+        let dir = std::env::temp_dir().join(format!("gf-shell-{}", std::process::id()));
+        std::fs::create_dir_all(&dir).expect("dir");
+        let shell = dir.join("slow-shell");
+        std::fs::write(&shell, "#!/bin/sh\nsleep 30\n").expect("write");
+        use std::os::unix::fs::PermissionsExt;
+        std::fs::set_permissions(&shell, std::fs::Permissions::from_mode(0o755)).expect("chmod");
+        let started = std::time::Instant::now();
+        assert_eq!(shell_path(&shell, Duration::from_millis(200)), None);
+        assert!(started.elapsed() < Duration::from_secs(5));
+        let _ = std::fs::remove_dir_all(&dir);
     }
 
     #[test]

@@ -44,10 +44,11 @@
 //! tabs; new trees go after the ordered ones. Statuses are read in the background (see
 //! [`State::request`]) only while the view is shown. A click on a tree open
 //! in another tab (`◉`) switches to that tab, taking the list as it is
-//! along ([`State::handoff`]) so nothing moves under the pointer. On any
-//! other card a click shows its branch's history, and ⏎ / a double click
-//! opens the tree in a tab (a new tab costs a repository and a watcher,
-//! so it takes the second click). `c` compares it with the base, `m` merges it into
+//! along ([`State::handoff`]) so nothing moves under the pointer. A click
+//! on a tree no tab shows opens it in a new tab, like ⏎. A click on this
+//! tab's own tree (or one gf cannot open) selects it and shows its branch's
+//! history; the keyboard and right-click select without opening.
+//! `c` compares it with the base, `m` merges it into
 //! the base (in the tree that has the base checked out), `b` sets the base,
 //! `e`/`t` open it in the IDE / a terminal, `d` removes it, `.` lists all.
 //!
@@ -79,9 +80,6 @@ pub use overlap::Overlap;
 
 /// Scrollable id of the card list.
 const LIST_ID: &str = "gf-worktrees";
-
-/// Two clicks on the same card within this time open it.
-const DOUBLE_CLICK: Duration = Duration::from_millis(400);
 
 /// How long a file or staging change keeps a dirty tree marked as editing.
 const ACTIVE_FOR: Duration = Duration::from_secs(120);
@@ -251,7 +249,6 @@ pub struct State {
     /// Id of the latest status read; older results are dropped.
     request: u64,
     loading: bool,
-    last_click: Option<(PathBuf, Instant)>,
     /// Folders gf tabs show, and the one of this view's tab.
     tabs: Vec<PathBuf>,
     here: PathBuf,
@@ -262,6 +259,9 @@ pub struct State {
     /// when either changes, not while drawing).
     agents: Vec<AgentCard>,
     on_cards: std::collections::HashMap<PathBuf, agents::OnCard>,
+    /// The agents a card can start (connected in Settings → AGENTS): each
+    /// card gets its agent line, with a button that starts one there.
+    starters: Vec<&'static str>,
 }
 
 /// Statuses read in the background, for [`Message::Loaded`].
@@ -283,7 +283,7 @@ struct LoadedStatus {
 #[derive(Debug, Clone)]
 pub enum Message {
     /// A click on a card: switches to its tab when another tab shows it,
-    /// else selects it, and a second one on the same card opens it.
+    /// opens it in a new tab when none does, and selects this tab's own.
     Click(PathBuf),
     /// Keyboard selection (never counts as a click).
     Select(PathBuf),
@@ -291,6 +291,8 @@ pub enum Message {
     RightClick(PathBuf),
     /// Action on the selected card (buttons, keys, menu).
     Act(Action),
+    /// The card's agent button: select the card, then start an agent.
+    StartAgentAt(PathBuf),
     /// The card at `from` was dragged (or moved with ⇧↑ / ⇧↓) to `to`.
     Moved(usize, usize),
     /// `.`: the menu of the selected card.
@@ -327,6 +329,9 @@ pub enum Action {
     Agent,
     /// Show what that agent's last turn changed.
     AgentTurn,
+    /// Start an AI agent in the tree: this one, or (`None`) the only one
+    /// connected, else a menu of them.
+    StartAgent(Option<&'static str>),
 }
 
 /// Requests to the app. Removing and locking are confirmed there.
@@ -353,6 +358,12 @@ pub enum Output {
     Terminal(PathBuf),
     /// Show this shell: the AI agent working in the tree runs there.
     Agent(u64),
+    /// Start agent `key` in a new shell of the tree at `path` (its tab,
+    /// opened first when there is none).
+    StartAgent {
+        path: PathBuf,
+        key: &'static str,
+    },
     /// Show what the agent (its provider's key) changed in its last turn:
     /// the working tree from `from` to `to`.
     AgentTurn {
@@ -609,7 +620,6 @@ impl State {
         self.order = from.order;
         self.base = from.base;
         self.scroll = from.scroll;
-        self.last_click = None;
         self.select_here();
         nav::scroll_y(LIST_ID, self.scroll.offset)
     }
@@ -734,10 +744,48 @@ impl State {
     /// Height of every card: one line more while an AI agent works in any
     /// of the trees, so the list keeps one height for all.
     fn row_height(&self, t: &Tokens) -> f32 {
-        if self.on_cards.is_empty() {
+        if !self.agent_line() {
             row_height(t)
         } else {
             row_height_with_agents(t)
+        }
+    }
+
+    /// Whether the cards have their agent line: an agent works in a tree,
+    /// or one can be started.
+    fn agent_line(&self) -> bool {
+        !self.on_cards.is_empty() || !self.starters.is_empty()
+    }
+
+    /// Takes the agents a card can start. Returns whether that changed.
+    pub fn set_starters(&mut self, keys: Vec<&'static str>) -> bool {
+        if keys == self.starters {
+            return false;
+        }
+        self.starters = keys;
+        true
+    }
+
+    /// The menu of the agents a card can start, each by its number.
+    fn start_menu(&self, title: String) -> Menu<Message> {
+        let entries = self
+            .starters
+            .iter()
+            .zip('1'..='9')
+            .map(|(&key, n)| {
+                let name = gf_agent::provider::find(key).map_or(key, |p| p.name);
+                Entry::item(
+                    n,
+                    key,
+                    format!("{name} in a new shell of this worktree"),
+                    Message::Act(Action::StartAgent(Some(key))),
+                )
+                .logo(key)
+            })
+            .collect();
+        Menu {
+            title: format!("Start agent in {title}"),
+            entries,
         }
     }
 
@@ -793,14 +841,23 @@ impl State {
         self.selected().and_then(Self::show)
     }
 
-    /// Where a click on the card at `path` goes when another tab shows it.
-    fn switch_to(&self, path: &Path) -> Option<Output> {
+    /// Where a click on the card at `path` goes: the tab that shows it,
+    /// or a new tab when none does. `None` for this tab's own tree and for
+    /// trees gf cannot open (missing, bare, being removed).
+    fn click_target(&self, path: &Path) -> Option<Output> {
         let i = self.index_of(path)?;
         let card = &self.cards[i];
-        (card.in_tab && !card.current && !card.removing).then(|| Output::SwitchTab {
-            path: card.tree.path.clone(),
-            real: card.real.clone(),
-        })
+        if card.current || card.removing {
+            return None;
+        }
+        if card.in_tab {
+            return Some(Output::SwitchTab {
+                path: card.tree.path.clone(),
+                real: card.real.clone(),
+            });
+        }
+        card.readable()
+            .then(|| Output::OpenRepo(card.tree.path.clone()))
     }
 
     fn output_for(&self, action: Action) -> Option<Output> {
@@ -830,6 +887,15 @@ impl State {
             Action::Editor if readable => Output::Editor(path),
             Action::Terminal if readable => Output::Terminal(path),
             Action::Agent => Output::Agent(self.on_cards.get(&path)?.agent.shell),
+            Action::StartAgent(_) if !readable || self.starters.is_empty() => return None,
+            Action::StartAgent(Some(key)) => Output::StartAgent { path, key },
+            Action::StartAgent(None) => match self.starters.as_slice() {
+                [key] => Output::StartAgent { path, key },
+                _ => Output::Menu {
+                    show: None,
+                    menu: self.start_menu(card.name()),
+                },
+            },
             Action::AgentTurn => {
                 let agent = &self.on_cards.get(&path)?.agent;
                 let (from, to) = agent.turn.clone()?;
@@ -974,6 +1040,16 @@ impl State {
             "the shell of the AI agent working here",
             Action::Agent,
         );
+        let start = match self.starters.as_slice() {
+            [key] => format!("start {key} here"),
+            _ => "start agent here…".to_owned(),
+        };
+        add(
+            's',
+            &start,
+            "a new shell in this worktree, running the agent",
+            Action::StartAgent(None),
+        );
         add(
             'v',
             "view agent's last turn",
@@ -1031,7 +1107,19 @@ impl State {
             Key::Char('h') => return act(Action::WorkHistory),
             Key::Char('x') => return act(Action::Editor),
             Key::Char('t') => return act(Action::Terminal),
-            Key::Char('a') => return act(Action::Agent),
+            // Its agent's shell; with none there, start one.
+            Key::Char('a') => {
+                let busy = self
+                    .selected
+                    .as_ref()
+                    .is_some_and(|p| self.on_cards.contains_key(p));
+                return act(if busy {
+                    Action::Agent
+                } else {
+                    Action::StartAgent(None)
+                });
+            }
+            Key::Char('s') => return act(Action::StartAgent(None)),
             Key::Char('v') => return act(Action::AgentTurn),
             Key::Char('f') => return act(Action::Reveal),
             Key::Char('d') => return act(Action::Remove),
@@ -1170,10 +1258,10 @@ impl State {
             space::horizontal().into()
         };
         let shown = compact_name(&name, name_cols);
-        let open_hint = if c.in_tab || c.removing {
+        let open_hint = if c.in_tab || !c.readable() {
             ""
         } else {
-            " · double-click opens in a tab"
+            " · click to open in a new tab"
         };
         let where_tip = format!(
             "{}{open_hint} · right-click for actions",
@@ -1258,7 +1346,29 @@ impl State {
         // The agent's name is a tag, so the line reads as an AI's at a
         // glance; its subagents are in the tooltip.
         let agent = self.on_cards.get(&c.tree.path);
-        let agent_line = (!self.on_cards.is_empty()).then(|| match agent {
+        // The button that starts an agent here (connected ones only).
+        let can_start = !self.starters.is_empty() && c.readable() && !c.removing;
+        let start = |label: String, hint: String| -> Element<'a, Message> {
+            // Calm on other cards; in the accent on the selected one.
+            let color = if selected { t.accent() } else { t.dim };
+            widgets::tip(
+                t,
+                button(
+                    colored(t, label, color)
+                        .size(t.small())
+                        .wrapping(Wrapping::None),
+                )
+                .padding(Padding::from([0, 4]))
+                .style(style::quiet_button(t, color))
+                .on_press(Message::StartAgentAt(c.tree.path.clone())),
+                hint,
+            )
+        };
+        let start_hint = match self.starters.as_slice() {
+            [key] => format!("start {key} in a new shell of this worktree · a"),
+            _ => "choose an agent to start in this worktree · a".to_owned(),
+        };
+        let agent_line = self.agent_line().then(|| match agent {
             Some(on) => {
                 let a = &on.agent;
                 let color = agent_color(t, a.state);
@@ -1280,7 +1390,9 @@ impl State {
                         0
                     }
                     + columns(&age)
-                    + 1;
+                    + 1
+                    // The `+` that starts another.
+                    + if can_start { 3 } else { 0 };
                 let mut tip = vec![a.tip.clone()];
                 if on.others > 0 {
                     tip.push(format!(
@@ -1320,8 +1432,28 @@ impl State {
                         Some(age),
                         color,
                     )])
+                    // Another agent in the same tree.
+                    .chain(can_start.then(|| {
+                        start(
+                            "+".to_owned(),
+                            "start another agent in this worktree · s".to_owned(),
+                        )
+                    }))
                     .collect();
                 line(t, small, mark, widgets::tip(t, text, tip.join("\n")), right)
+            }
+            None if can_start => {
+                let label = match self.starters.as_slice() {
+                    [key] => format!("✦ {key}"),
+                    _ => "✦ agent ▾".to_owned(),
+                };
+                line(
+                    t,
+                    small,
+                    space::horizontal().into(),
+                    space::horizontal().into(),
+                    vec![start(label, start_hint)],
+                )
             }
             None => space::vertical().height(small).into(),
         });
@@ -1768,32 +1900,16 @@ impl Feature for State {
     fn update(&mut self, message: Message) -> Update<Message, Output> {
         match message {
             Message::Click(path) => {
-                if let Some(out) = self.switch_to(&path) {
-                    self.last_click = None;
+                if let Some(out) = self.click_target(&path) {
                     return Update::output(out);
                 }
-                let now = Instant::now();
-                let double = self
-                    .last_click
-                    .as_ref()
-                    .is_some_and(|(p, at)| *p == path && now.duration_since(*at) < DOUBLE_CLICK);
-                if double {
-                    self.last_click = None;
-                    return self
-                        .output_for(Action::Open)
-                        .map_or_else(Update::none, Update::output);
-                }
-                self.last_click = Some((path.clone(), now));
                 self.select(path)
                     .map_or_else(Update::none, |r| Update::output(Output::ShowRevision(r)))
             }
-            Message::Select(path) => {
-                self.last_click = None;
-                self.select(path)
-                    .map_or_else(Update::none, |r| Update::output(Output::ShowRevision(r)))
-            }
+            Message::Select(path) => self
+                .select(path)
+                .map_or_else(Update::none, |r| Update::output(Output::ShowRevision(r))),
             Message::RightClick(path) => {
-                self.last_click = None;
                 let show = self.select(path);
                 match self.menu() {
                     Some(menu) => Update::output(Output::Menu { show, menu }),
@@ -1806,8 +1922,22 @@ impl Feature for State {
                 Update::output(Output::Menu { show: None, menu })
             }),
             Message::Act(a) => self.output_for(a).map_or_else(Update::none, Update::output),
+            Message::StartAgentAt(path) => {
+                let show = self.select(path);
+                let start = self.output_for(Action::StartAgent(None));
+                match (show, start) {
+                    // The history first, as a keyboard selection does; the
+                    // start follows from the menu or right away.
+                    (Some(r), Some(Output::Menu { menu, .. })) => Update::output(Output::Menu {
+                        show: Some(r),
+                        menu,
+                    }),
+                    (_, Some(out)) => Update::output(out),
+                    (Some(r), None) => Update::output(Output::ShowRevision(r)),
+                    (None, None) => Update::none(),
+                }
+            }
             Message::Moved(from, to) => {
-                self.last_click = None;
                 self.move_card(from, to).map_or_else(Update::none, |order| {
                     Update::output(Output::Reordered(order))
                 })
@@ -2105,12 +2235,40 @@ mod tests {
     }
 
     #[test]
-    fn a_click_shows_the_branch_and_a_second_click_opens_it() {
+    fn a_click_on_a_tree_no_tab_shows_opens_it_in_a_new_tab() {
         let mut s = state();
         let u = s.update(Message::Click("/a".into()));
-        assert!(matches!(u.output, Some(Output::ShowRevision(r)) if r == "refs/heads/a"));
-        let u = s.update(Message::Click("/a".into()));
         assert!(matches!(u.output, Some(Output::OpenRepo(p)) if p.as_path() == Path::new("/a")));
+        assert_eq!(
+            s.selected().map(Card::name).as_deref(),
+            Some("main"),
+            "this tab's selection stays"
+        );
+    }
+
+    #[test]
+    fn a_click_on_this_tabs_tree_shows_its_branch() {
+        let mut s = state();
+        let _ = s.update(Message::Select("/a".into()));
+        let u = s.update(Message::Click("/r".into()));
+        assert!(matches!(u.output, Some(Output::ShowRevision(r)) if r == "refs/heads/main"));
+        let u = s.update(Message::Click("/r".into()));
+        assert!(u.output.is_none(), "a second click opens nothing");
+    }
+
+    #[test]
+    fn a_click_on_a_tree_gf_cannot_open_only_selects_it() {
+        let mut s = State::default();
+        let mut gone = tree("/a", "a");
+        gone.prunable = true;
+        s.set_worktrees(&[tree("/r", "main"), gone]);
+        s.set_tabs(vec!["/r".into()], "/r".into());
+        let u = s.update(Message::Click("/a".into()));
+        assert!(!matches!(u.output, Some(Output::OpenRepo(_))));
+        assert_eq!(s.selected().map(Card::name).as_deref(), Some("a"));
+        s.start_removing(&paths(&["/a"]));
+        let u = s.update(Message::Click("/a".into()));
+        assert!(!matches!(u.output, Some(Output::OpenRepo(_))));
     }
 
     #[test]
@@ -2127,9 +2285,9 @@ mod tests {
             Some("main"),
             "this tab's selection stays"
         );
-        // A tree with no tab still takes two clicks to open.
+        // A tree with no tab opens in a new one.
         let u = s.update(Message::Click("/b".into()));
-        assert!(matches!(u.output, Some(Output::ShowRevision(r)) if r == "refs/heads/b"));
+        assert!(matches!(u.output, Some(Output::OpenRepo(p)) if p.as_path() == Path::new("/b")));
         // This tab's own tree: nothing to switch to.
         let u = s.update(Message::Click("/r".into()));
         assert!(!matches!(u.output, Some(Output::SwitchTab { .. })));
@@ -2165,14 +2323,6 @@ mod tests {
         let here = to.cards().iter().find(|c| c.current).map(Card::name);
         assert_eq!(here.as_deref(), Some("a"), "the new tab marks its own tree");
         assert_eq!(to.selected().map(Card::name).as_deref(), Some("a"));
-    }
-
-    #[test]
-    fn a_click_after_a_keyboard_selection_does_not_open() {
-        let mut s = state();
-        let _ = s.update(Message::Select("/a".into()));
-        let u = s.update(Message::Click("/a".into()));
-        assert!(u.output.is_none(), "already selected, not a double click");
     }
 
     #[test]
@@ -2597,6 +2747,68 @@ mod tests {
             checked += 1;
         }
         assert!(checked > 5, "only {checked} entries checked");
+    }
+
+    #[test]
+    fn a_card_starts_the_one_connected_agent_or_offers_a_menu() {
+        let t = crate::theme::preset("dark");
+        let mut s = state();
+        // Nothing connected: no agent line, no start.
+        let u = s.update(Message::StartAgentAt("/a".into()));
+        assert!(matches!(u.output, Some(Output::ShowRevision(_))));
+        assert!(!s.agent_line());
+
+        // One: the button starts it in the card's tree.
+        assert!(s.set_starters(vec!["claude"]));
+        assert!(!s.set_starters(vec!["claude"]), "unchanged");
+        assert!(s.agent_line());
+        let u = s.update(Message::StartAgentAt("/b".into()));
+        assert!(matches!(
+            u.output,
+            Some(Output::StartAgent { path, key: "claude" }) if path.as_path() == Path::new("/b")
+        ));
+        assert_eq!(s.selected.as_deref(), Some(Path::new("/b")));
+        // `a` starts it while no agent works there; `s` always.
+        let m = s.nav(Nav::plain(Key::Char('a')), &t).expect("used");
+        assert!(matches!(
+            m.message,
+            Some(Message::Act(Action::StartAgent(None)))
+        ));
+        let m = s.nav(Nav::plain(Key::Char('s')), &t).expect("used");
+        assert!(matches!(
+            m.message,
+            Some(Message::Act(Action::StartAgent(None)))
+        ));
+        let menu = s.menu().expect("menu");
+        assert!(
+            menu.entries
+                .iter()
+                .any(|e| matches!(e, Entry::Item { key: 's', .. }))
+        );
+
+        // Several: a menu of them, each starting its own.
+        s.set_starters(vec!["claude", "codex"]);
+        let u = s.update(Message::Act(Action::StartAgent(None)));
+        let Some(Output::Menu { menu, .. }) = u.output else {
+            panic!("a menu");
+        };
+        let picks: Vec<_> = menu
+            .entries
+            .iter()
+            .filter_map(|e| match e {
+                Entry::Item {
+                    on: Message::Act(Action::StartAgent(Some(key))),
+                    ..
+                } => Some(*key),
+                _ => None,
+            })
+            .collect();
+        assert_eq!(picks, ["claude", "codex"]);
+        let u = s.update(Message::Act(Action::StartAgent(Some("codex"))));
+        assert!(matches!(
+            u.output,
+            Some(Output::StartAgent { key: "codex", .. })
+        ));
     }
 
     #[test]

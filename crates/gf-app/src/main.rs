@@ -41,6 +41,8 @@ fn main() -> anyhow::Result<()> {
     // <config>/syntaxes (VS Code *.tmLanguage.json or *.sublime-syntax).
     let syntaxes = paths.config_dir().join("syntaxes");
     let _ = std::fs::create_dir_all(&syntaxes);
+    // The login shell's PATH, read before anything starts git or a shell.
+    gf_core::tool_path::warm();
     // What an earlier update left beside this copy (Windows' `.old` files).
     std::thread::spawn(platform::update::clean_up);
     std::thread::spawn(move || {
