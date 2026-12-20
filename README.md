@@ -281,11 +281,14 @@ own worktree. Press `t` on a worktree to open it in a tab with its shell, run
 - **Called back**: when gf is in the background, an agent asking for
   permission bounces gf's Dock icon (flashes its taskbar button on
   Windows) until you come back, and a finished turn does so once.
-- **Start from the status line**: the agent's button (`claude`, or
-  `agent ▾` for several) opens a shell in the current tab and starts it
-  there. Its mark shows the most pressing state of the agents in all tabs.
-  The New worktree dialog can start a connected agent in the new tree's
-  shell as well.
+- **Start from the card**: each worktree card has a button for the
+  connected agents (`claude`, or `agent ▾` for several; `s` from the
+  keyboard) that starts one in a new shell of that tree's tab, opening the
+  tab first if none shows the tree. A card with an agent at work gets a
+  `+` to start another. The New worktree dialog can start a connected
+  agent in the new tree's shell as well.
+- **Status line**: its agent button shows the most pressing state of the
+  agents in all tabs, and a click goes to that agent's shell.
 - **Set up once**: connect Claude Code, Codex or Copilot CLI in Settings →
   AGENTS (when one is installed but not connected, the status line offers
   `connect agent`, which opens that page). Enable an agent and gf adds its
