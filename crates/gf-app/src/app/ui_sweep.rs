@@ -10089,7 +10089,11 @@ fn shots_of_agent_logos() {
             ui.settle();
             ui.shoot(&dir, &format!("{theme}-agent-logos"));
 
-            let _ = ui.send(Message::Terminals(terminal::Message::Agents)).await;
+            // The menu a worktree card opens to start one.
+            let main = ui.app.tabs[0].repo.cwd().to_path_buf();
+            let _ = ui
+                .send(Message::Worktrees(worktrees::Message::StartAgentAt(main)))
+                .await;
             ui.settle();
             ui.shoot(&dir, &format!("{theme}-agent-logos-menu"));
             ui.app.menu = None;
@@ -10103,6 +10107,144 @@ fn shots_of_agent_logos() {
             ui.app.settings_page.agents = keys.iter().map(|k| row(k)).collect();
             ui.settle();
             ui.shoot(&dir, &format!("{theme}-agent-logos-settings"));
+        }
+    });
+}
+
+/// A worktree card's agent button starts the connected agent in a new
+/// shell of that tree: in its tab, or in a tab opened for it.
+#[cfg(unix)]
+#[test]
+fn a_worktree_card_starts_an_agent_in_its_tree() {
+    // Shells block on their own runtime: not inside a tokio test.
+    let runtime = tokio::runtime::Runtime::new().expect("runtime");
+    let _entered = runtime.enter();
+    pollster::block_on(card_starts_an_agent());
+}
+
+#[cfg(unix)]
+async fn card_starts_an_agent() {
+    use crate::features::settings_view::{AgentRow, Probe};
+    use gf_agent::install::HookState;
+    let mut ui = Ui::open().await;
+    ui.app.settings_page.agents = vec![AgentRow {
+        provider: gf_agent::provider::find("claude").expect("provider"),
+        file: PathBuf::from("settings.json"),
+        found: true,
+        hook: Probe::Known(HookState::Installed("gf-agent-hook".into())),
+        after_install: None,
+        additional_hook_file: None,
+    }];
+    let root = tempfile::tempdir().expect("trees");
+    let login = root.path().canonicalize().expect("real path").join("login");
+    let at = login.to_str().expect("path").to_owned();
+    ui.fixture
+        .repo
+        .git(&["worktree", "add", "-q", "-b", "login", &at, "main"]);
+    let _ = ui.send(Message::Toolbar(toolbar::Message::Refresh)).await;
+    let _ = ui
+        .send(Message::RefsMode(worktrees::RefsMode::Worktrees))
+        .await;
+    ui.settle();
+    assert!(ui.shows("✦ claude"), "the card offers the connected agent");
+
+    // This tab's own tree: a shell in this tab.
+    let main = ui.app.tabs[0].repo.cwd().to_path_buf();
+    assert!(ui.app.tabs[0].terminal.id().is_none());
+    let _ = ui
+        .send(Message::Worktrees(worktrees::Message::StartAgentAt(main)))
+        .await;
+    assert!(ui.app.tabs[0].terminal.id().is_some(), "a shell started");
+
+    // A tree with no tab: opened, then started there.
+    let _ = ui
+        .send(Message::Worktrees(worktrees::Message::StartAgentAt(
+            login.clone(),
+        )))
+        .await;
+    ui.settle();
+    assert_eq!(ui.app.tabs.len(), 2, "a tab for the tree");
+    assert_eq!(ui.app.tabs[1].repo.cwd(), login.as_path());
+    assert!(
+        ui.app.tabs[1].terminal.id().is_some(),
+        "a shell started there"
+    );
+}
+
+/// Draws worktree cards with the agent button: none at work (the button on
+/// each card), then an agent at work in one (its line and `+`).
+/// `GF_SHOT_DIR=<dir> cargo test -p gf-app -- --ignored shots_of_card_agent_button`.
+#[cfg(unix)]
+#[test]
+#[ignore = "writes screenshots; run by hand"]
+fn shots_of_card_agent_button() {
+    use crate::features::settings_view::{AgentRow, Probe};
+    use gf_agent::install::HookState;
+    let Some(dir) = std::env::var_os("GF_SHOT_DIR") else {
+        return;
+    };
+    let dir = std::path::PathBuf::from(dir);
+    std::fs::create_dir_all(&dir).expect("shot dir");
+    let runtime = tokio::runtime::Runtime::new().expect("runtime");
+    let _entered = runtime.enter();
+    let row = |key: &str| AgentRow {
+        provider: gf_agent::provider::find(key).expect("provider"),
+        file: PathBuf::from("settings.json"),
+        found: true,
+        hook: Probe::Known(HookState::Installed("gf-agent-hook".into())),
+        after_install: None,
+        additional_hook_file: None,
+    };
+    pollster::block_on(async {
+        for (theme, keys) in [
+            ("dark", vec!["claude"]),
+            ("modern-dark", vec!["claude", "codex"]),
+            ("modern-light", vec!["claude", "codex"]),
+        ] {
+            let mut ui = Ui::open().await;
+            ui.app.set_theme(theme);
+            ui.app.settings.terminal.agents_seen = true;
+            ui.app.settings_page.agents = keys.iter().map(|k| row(k)).collect();
+            let root = tempfile::tempdir().expect("trees");
+            let base = root.path().canonicalize().expect("real path");
+            for name in ["login", "search"] {
+                let at = base.join(name).to_str().expect("path").to_owned();
+                ui.fixture
+                    .repo
+                    .git(&["worktree", "add", "-q", "-b", name, &at, "main"]);
+            }
+            let _ = ui.send(Message::Toolbar(toolbar::Message::Refresh)).await;
+            let _ = ui
+                .send(Message::RefsMode(worktrees::RefsMode::Worktrees))
+                .await;
+            ui.settle();
+            ui.shoot(&dir, &format!("{theme}-card-agent-button"));
+
+            let _ = ui.click("▣ terminal").await;
+            let id = ui.app.tabs[0].terminal.id().expect("a shell");
+            let _ = ui
+                .send(Message::Agent(gf_agent::transport::Envelope {
+                    provider: "claude".into(),
+                    terminal: Some(id.to_string()),
+                    sent: None,
+                    payload: format!(
+                        r#"{{"session_id":"s","cwd":"{}","hook_event_name":"PreToolUse","tool_name":"Edit","tool_input":{{"file_path":"src/app.rs"}}}}"#,
+                        base.join("login").display()
+                    )
+                    .into_bytes(),
+                }))
+                .await;
+            ui.settle();
+            ui.shoot(&dir, &format!("{theme}-card-agent-button-busy"));
+            if keys.len() > 1 {
+                let main = ui.app.tabs[0].repo.cwd().to_path_buf();
+                let _ = ui
+                    .send(Message::Worktrees(worktrees::Message::StartAgentAt(main)))
+                    .await;
+                ui.settle();
+                ui.shoot(&dir, &format!("{theme}-card-agent-button-menu"));
+                ui.app.menu = None;
+            }
         }
     });
 }
@@ -10382,8 +10524,8 @@ fn an_agent_in_a_shell_shows_what_it_does_and_when_it_asks() {
 }
 
 #[tokio::test]
-async fn the_agent_button_starts_a_connected_agent_or_offers_a_menu() {
-    use crate::features::{context_menu, settings_view::AgentRow, settings_view::Probe};
+async fn the_agent_button_offers_to_connect_and_shows_agents_at_work() {
+    use crate::features::settings_view::{AgentRow, Probe};
     use gf_agent::install::HookState;
     let mut ui = Ui::open().await;
     let row = |key: &str, found: bool, hooked: bool| AgentRow {
@@ -10398,13 +10540,6 @@ async fn the_agent_button_starts_a_connected_agent_or_offers_a_menu() {
         after_install: None,
         additional_hook_file: None,
     };
-    let starts = |messages: &[Message], key: &str| {
-        matches!(
-            messages,
-            [Message::Terminals(terminal::Message::Agent(k))] if *k == key
-        )
-    };
-
     // Installed but not connected: an offer to connect it, leading to
     // Settings → AGENTS, until that page has been seen.
     ui.app.settings_page.agents = vec![row("claude", true, false), row("codex", false, true)];
@@ -10426,54 +10561,44 @@ async fn the_agent_button_starts_a_connected_agent_or_offers_a_menu() {
     ui.app.settings_page.agents = vec![row("codex", false, false)];
     assert!(!ui.shows("✦"));
 
-    // One: its name, starting it in a new shell.
+    // Connected, none at work: nothing here (agents start from the
+    // worktree cards).
     ui.app.settings_page.agents = vec![row("claude", true, true), row("codex", false, true)];
+    assert!(!ui.shows("✦"));
     let button = |ui: &Ui, mark: &str| {
         ui.targets()
             .into_iter()
             .find(|t| t.label == mark)
             .expect("the agent button")
     };
-    assert!(ui.shows("claude"));
-    let at = button(&ui, "✦").at;
-    assert!(starts(&ui.press(at, mouse::Button::Left), "claude"));
-
-    // An agent that asks for permission: its mark, and pressing shows it.
-    ui.app.agent_cards = vec![worktrees::AgentCard {
+    let agent = |state| worktrees::AgentCard {
         shell: 999,
         folder: PathBuf::from("/work/repo"),
         key: "claude",
-        state: worktrees::AgentState::Asking,
+        state,
         status: "Bash rm x".into(),
         subagents: 0,
         since: std::time::Instant::now(),
         tip: String::new(),
         turn: None,
-    }];
+    };
+
+    // An agent that asks for permission: its mark, and pressing shows it.
+    ui.app.agent_cards = vec![agent(worktrees::AgentState::Asking)];
     let at = button(&ui, "?").at;
-    let pressed = ui.press(at, mouse::Button::Left);
     assert!(matches!(
-        pressed.as_slice(),
+        ui.press(at, mouse::Button::Left).as_slice(),
+        [Message::Terminals(terminal::Message::ShowAgent(999))]
+    ));
+    // At work: the same, with the working mark.
+    ui.app.agent_cards = vec![agent(worktrees::AgentState::Working)];
+    let at = button(&ui, "◐").at;
+    assert!(matches!(
+        ui.press(at, mouse::Button::Left).as_slice(),
         [Message::Terminals(terminal::Message::ShowAgent(999))]
     ));
     ui.app.agent_cards.clear();
-
-    // Several: a menu of them.
-    ui.app.settings_page.agents = vec![row("claude", true, true), row("copilot", true, true)];
-    let _ = ui.click("agent ▾").await;
-    assert!(ui.shows("Start agent"));
-    assert!(ui.shows("claude"));
-    assert!(ui.shows("copilot"));
-    let picked = ui
-        .app
-        .menu
-        .as_mut()
-        .expect("the agent menu")
-        .update(context_menu::Message::Pick(1));
-    assert!(matches!(
-        picked,
-        context_menu::Outcome::Run(Message::Terminals(terminal::Message::Agent("copilot")))
-    ));
+    assert!(!ui.shows("claude"));
 }
 
 #[tokio::test]

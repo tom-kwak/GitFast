@@ -59,8 +59,6 @@ pub enum Message {
     ToggleList,
     /// Start this AI agent (its provider key) in another shell.
     Agent(&'static str),
-    /// Choose which connected agent to start: its menu.
-    Agents,
     /// Show the agent's shell `id`, whichever tab it is in.
     ShowAgent(u64),
 }

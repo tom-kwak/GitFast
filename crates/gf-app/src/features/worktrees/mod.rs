@@ -262,6 +262,9 @@ pub struct State {
     /// when either changes, not while drawing).
     agents: Vec<AgentCard>,
     on_cards: std::collections::HashMap<PathBuf, agents::OnCard>,
+    /// The agents a card can start (connected in Settings → AGENTS): each
+    /// card gets its agent line, with a button that starts one there.
+    starters: Vec<&'static str>,
 }
 
 /// Statuses read in the background, for [`Message::Loaded`].
@@ -291,6 +294,8 @@ pub enum Message {
     RightClick(PathBuf),
     /// Action on the selected card (buttons, keys, menu).
     Act(Action),
+    /// The card's agent button: select the card, then start an agent.
+    StartAgentAt(PathBuf),
     /// The card at `from` was dragged (or moved with ⇧↑ / ⇧↓) to `to`.
     Moved(usize, usize),
     /// `.`: the menu of the selected card.
@@ -327,6 +332,9 @@ pub enum Action {
     Agent,
     /// Show what that agent's last turn changed.
     AgentTurn,
+    /// Start an AI agent in the tree: this one, or (`None`) the only one
+    /// connected, else a menu of them.
+    StartAgent(Option<&'static str>),
 }
 
 /// Requests to the app. Removing and locking are confirmed there.
@@ -353,6 +361,12 @@ pub enum Output {
     Terminal(PathBuf),
     /// Show this shell: the AI agent working in the tree runs there.
     Agent(u64),
+    /// Start agent `key` in a new shell of the tree at `path` (its tab,
+    /// opened first when there is none).
+    StartAgent {
+        path: PathBuf,
+        key: &'static str,
+    },
     /// Show what the agent (its provider's key) changed in its last turn:
     /// the working tree from `from` to `to`.
     AgentTurn {
@@ -734,10 +748,48 @@ impl State {
     /// Height of every card: one line more while an AI agent works in any
     /// of the trees, so the list keeps one height for all.
     fn row_height(&self, t: &Tokens) -> f32 {
-        if self.on_cards.is_empty() {
+        if !self.agent_line() {
             row_height(t)
         } else {
             row_height_with_agents(t)
+        }
+    }
+
+    /// Whether the cards have their agent line: an agent works in a tree,
+    /// or one can be started.
+    fn agent_line(&self) -> bool {
+        !self.on_cards.is_empty() || !self.starters.is_empty()
+    }
+
+    /// Takes the agents a card can start. Returns whether that changed.
+    pub fn set_starters(&mut self, keys: Vec<&'static str>) -> bool {
+        if keys == self.starters {
+            return false;
+        }
+        self.starters = keys;
+        true
+    }
+
+    /// The menu of the agents a card can start, each by its number.
+    fn start_menu(&self, title: String) -> Menu<Message> {
+        let entries = self
+            .starters
+            .iter()
+            .zip('1'..='9')
+            .map(|(&key, n)| {
+                let name = gf_agent::provider::find(key).map_or(key, |p| p.name);
+                Entry::item(
+                    n,
+                    key,
+                    format!("{name} in a new shell of this worktree"),
+                    Message::Act(Action::StartAgent(Some(key))),
+                )
+                .logo(key)
+            })
+            .collect();
+        Menu {
+            title: format!("Start agent in {title}"),
+            entries,
         }
     }
 
@@ -830,6 +882,15 @@ impl State {
             Action::Editor if readable => Output::Editor(path),
             Action::Terminal if readable => Output::Terminal(path),
             Action::Agent => Output::Agent(self.on_cards.get(&path)?.agent.shell),
+            Action::StartAgent(_) if !readable || self.starters.is_empty() => return None,
+            Action::StartAgent(Some(key)) => Output::StartAgent { path, key },
+            Action::StartAgent(None) => match self.starters.as_slice() {
+                [key] => Output::StartAgent { path, key },
+                _ => Output::Menu {
+                    show: None,
+                    menu: self.start_menu(card.name()),
+                },
+            },
             Action::AgentTurn => {
                 let agent = &self.on_cards.get(&path)?.agent;
                 let (from, to) = agent.turn.clone()?;
@@ -974,6 +1035,16 @@ impl State {
             "the shell of the AI agent working here",
             Action::Agent,
         );
+        let start = match self.starters.as_slice() {
+            [key] => format!("start {key} here"),
+            _ => "start agent here…".to_owned(),
+        };
+        add(
+            's',
+            &start,
+            "a new shell in this worktree, running the agent",
+            Action::StartAgent(None),
+        );
         add(
             'v',
             "view agent's last turn",
@@ -1031,7 +1102,19 @@ impl State {
             Key::Char('h') => return act(Action::WorkHistory),
             Key::Char('x') => return act(Action::Editor),
             Key::Char('t') => return act(Action::Terminal),
-            Key::Char('a') => return act(Action::Agent),
+            // Its agent's shell; with none there, start one.
+            Key::Char('a') => {
+                let busy = self
+                    .selected
+                    .as_ref()
+                    .is_some_and(|p| self.on_cards.contains_key(p));
+                return act(if busy {
+                    Action::Agent
+                } else {
+                    Action::StartAgent(None)
+                });
+            }
+            Key::Char('s') => return act(Action::StartAgent(None)),
             Key::Char('v') => return act(Action::AgentTurn),
             Key::Char('f') => return act(Action::Reveal),
             Key::Char('d') => return act(Action::Remove),
@@ -1258,7 +1341,29 @@ impl State {
         // The agent's name is a tag, so the line reads as an AI's at a
         // glance; its subagents are in the tooltip.
         let agent = self.on_cards.get(&c.tree.path);
-        let agent_line = (!self.on_cards.is_empty()).then(|| match agent {
+        // The button that starts an agent here (connected ones only).
+        let can_start = !self.starters.is_empty() && c.readable() && !c.removing;
+        let start = |label: String, hint: String| -> Element<'a, Message> {
+            // Calm on other cards; in the accent on the selected one.
+            let color = if selected { t.accent() } else { t.dim };
+            widgets::tip(
+                t,
+                button(
+                    colored(t, label, color)
+                        .size(t.small())
+                        .wrapping(Wrapping::None),
+                )
+                .padding(Padding::from([0, 4]))
+                .style(style::quiet_button(t, color))
+                .on_press(Message::StartAgentAt(c.tree.path.clone())),
+                hint,
+            )
+        };
+        let start_hint = match self.starters.as_slice() {
+            [key] => format!("start {key} in a new shell of this worktree · a"),
+            _ => "choose an agent to start in this worktree · a".to_owned(),
+        };
+        let agent_line = self.agent_line().then(|| match agent {
             Some(on) => {
                 let a = &on.agent;
                 let color = agent_color(t, a.state);
@@ -1280,7 +1385,9 @@ impl State {
                         0
                     }
                     + columns(&age)
-                    + 1;
+                    + 1
+                    // The `+` that starts another.
+                    + if can_start { 3 } else { 0 };
                 let mut tip = vec![a.tip.clone()];
                 if on.others > 0 {
                     tip.push(format!(
@@ -1320,8 +1427,28 @@ impl State {
                         Some(age),
                         color,
                     )])
+                    // Another agent in the same tree.
+                    .chain(can_start.then(|| {
+                        start(
+                            "+".to_owned(),
+                            "start another agent in this worktree · s".to_owned(),
+                        )
+                    }))
                     .collect();
                 line(t, small, mark, widgets::tip(t, text, tip.join("\n")), right)
+            }
+            None if can_start => {
+                let label = match self.starters.as_slice() {
+                    [key] => format!("✦ {key}"),
+                    _ => "✦ agent ▾".to_owned(),
+                };
+                line(
+                    t,
+                    small,
+                    space::horizontal().into(),
+                    space::horizontal().into(),
+                    vec![start(label, start_hint)],
+                )
             }
             None => space::vertical().height(small).into(),
         });
@@ -1806,6 +1933,22 @@ impl Feature for State {
                 Update::output(Output::Menu { show: None, menu })
             }),
             Message::Act(a) => self.output_for(a).map_or_else(Update::none, Update::output),
+            Message::StartAgentAt(path) => {
+                self.last_click = None;
+                let show = self.select(path);
+                let start = self.output_for(Action::StartAgent(None));
+                match (show, start) {
+                    // The history first, as a keyboard selection does; the
+                    // start follows from the menu or right away.
+                    (Some(r), Some(Output::Menu { menu, .. })) => Update::output(Output::Menu {
+                        show: Some(r),
+                        menu,
+                    }),
+                    (_, Some(out)) => Update::output(out),
+                    (Some(r), None) => Update::output(Output::ShowRevision(r)),
+                    (None, None) => Update::none(),
+                }
+            }
             Message::Moved(from, to) => {
                 self.last_click = None;
                 self.move_card(from, to).map_or_else(Update::none, |order| {
@@ -2597,6 +2740,68 @@ mod tests {
             checked += 1;
         }
         assert!(checked > 5, "only {checked} entries checked");
+    }
+
+    #[test]
+    fn a_card_starts_the_one_connected_agent_or_offers_a_menu() {
+        let t = crate::theme::preset("dark");
+        let mut s = state();
+        // Nothing connected: no agent line, no start.
+        let u = s.update(Message::StartAgentAt("/a".into()));
+        assert!(matches!(u.output, Some(Output::ShowRevision(_))));
+        assert!(!s.agent_line());
+
+        // One: the button starts it in the card's tree.
+        assert!(s.set_starters(vec!["claude"]));
+        assert!(!s.set_starters(vec!["claude"]), "unchanged");
+        assert!(s.agent_line());
+        let u = s.update(Message::StartAgentAt("/b".into()));
+        assert!(matches!(
+            u.output,
+            Some(Output::StartAgent { path, key: "claude" }) if path.as_path() == Path::new("/b")
+        ));
+        assert_eq!(s.selected.as_deref(), Some(Path::new("/b")));
+        // `a` starts it while no agent works there; `s` always.
+        let m = s.nav(Nav::plain(Key::Char('a')), &t).expect("used");
+        assert!(matches!(
+            m.message,
+            Some(Message::Act(Action::StartAgent(None)))
+        ));
+        let m = s.nav(Nav::plain(Key::Char('s')), &t).expect("used");
+        assert!(matches!(
+            m.message,
+            Some(Message::Act(Action::StartAgent(None)))
+        ));
+        let menu = s.menu().expect("menu");
+        assert!(
+            menu.entries
+                .iter()
+                .any(|e| matches!(e, Entry::Item { key: 's', .. }))
+        );
+
+        // Several: a menu of them, each starting its own.
+        s.set_starters(vec!["claude", "codex"]);
+        let u = s.update(Message::Act(Action::StartAgent(None)));
+        let Some(Output::Menu { menu, .. }) = u.output else {
+            panic!("a menu");
+        };
+        let picks: Vec<_> = menu
+            .entries
+            .iter()
+            .filter_map(|e| match e {
+                Entry::Item {
+                    on: Message::Act(Action::StartAgent(Some(key))),
+                    ..
+                } => Some(*key),
+                _ => None,
+            })
+            .collect();
+        assert_eq!(picks, ["claude", "codex"]);
+        let u = s.update(Message::Act(Action::StartAgent(Some("codex"))));
+        assert!(matches!(
+            u.output,
+            Some(Output::StartAgent { key: "codex", .. })
+        ));
     }
 
     #[test]
