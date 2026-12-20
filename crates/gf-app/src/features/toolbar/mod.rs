@@ -228,6 +228,12 @@ pub fn view<'a>(
         std::time::SystemTime::now(),
     );
 
+    // Disabled buttons only explain themselves on hover, so say it on the button.
+    let fetch = if tab.snapshot.is_some() && !has_remote {
+        ("⟳ fetch (no remote)".to_owned(), fetch.1)
+    } else {
+        fetch
+    };
     let remote_hint = |hint: String| match &tab.snapshot {
         None => "Loading remotes…".into(),
         Some(_) if !has_remote => "No remote configured · remote add origin <url>".into(),

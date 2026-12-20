@@ -527,9 +527,12 @@ impl State {
         .align_y(iced::Alignment::Center);
         let hint = (lists.staged_count == 0 && !lists.has_conflicts && !busy)
             .then(|| dim(t, "Check files to commit"));
+        // Below the list, so showing or hiding it never moves a row the
+        // pointer is aiming at.
         let content = iced::widget::Column::new()
+            .push(list)
             .extend(hint.map(Element::from))
-            .push(list);
+            .height(Length::Fill);
         widgets::panel_with_action(t, format!("WORKING TREE ({total})"), actions, content)
     }
 }
