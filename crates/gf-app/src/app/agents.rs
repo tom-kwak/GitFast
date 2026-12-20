@@ -18,7 +18,6 @@ use super::dialogs::{Confirm, Purpose};
 use super::permission_watch;
 use super::{App, Message};
 use crate::features::command_log::NoteKind;
-use crate::features::context_menu::{Entry, Menu};
 use crate::features::settings_view::{AgentRow, Probe};
 use crate::features::worktrees::{AgentCard, AgentState};
 use crate::features::{status_line, terminal};
@@ -307,15 +306,21 @@ impl App {
     /// cards (a tab's cards show all trees of its repository, whichever
     /// tab their agents run in).
     pub(super) fn refresh_agent_cards(&mut self) {
+        let starters: Vec<_> = self
+            .settings_page
+            .connected_agents()
+            .map(|p| p.key)
+            .collect();
         let agents: Vec<_> = self
             .tabs
             .iter()
-            .flat_map(|t| t.terminal.agent_cards())
+            .flat_map(|t| t.terminal.agent_cards(&starters))
             .collect();
         self.turns_ended
             .extend(turns_ended(&self.agent_cards, &agents));
         for tab in &mut self.tabs {
             tab.worktrees.set_agents(agents.clone());
+            tab.worktrees.set_starters(starters.clone());
         }
         self.agent_cards = agents;
     }
@@ -343,6 +348,18 @@ impl App {
         for tab in &mut self.tabs {
             tab.terminal.clear_done(&shells);
         }
+    }
+
+    /// Starts agent `key` in a new shell of the tree at `path`: in its tab,
+    /// or in a tab opened for it first (`agents_after_open`).
+    pub(super) fn start_agent_in(&mut self, path: PathBuf, key: &'static str) -> Task<Message> {
+        if let Some(index) = self.tab_index(&path) {
+            let select = self.select_tab(index);
+            let start = self.update(Message::Terminals(terminal::Message::Agent(key)));
+            return Task::batch([select, start]);
+        }
+        self.agents_after_open.push((path.clone(), vec![key]));
+        self.update(Message::Open(path))
     }
 
     /// Shows the shell `id` (an agent's) in its tab, with the keys.
@@ -374,31 +391,6 @@ impl App {
             &offer,
             &self.agent_cards,
         )
-    }
-
-    /// The menu of connected agents, each started in a new shell.
-    pub(super) fn agent_menu(&mut self) -> Task<Message> {
-        let entries: Vec<Entry<Message>> = self
-            .settings_page
-            .connected_agents()
-            .zip('1'..='9')
-            .map(|(provider, key)| {
-                Entry::item(
-                    key,
-                    provider.key,
-                    format!("{} in a new shell", provider.name),
-                    Message::Terminals(terminal::Message::Agent(provider.key)),
-                )
-                .logo(provider.key)
-            })
-            .collect();
-        if entries.is_empty() {
-            return Task::none();
-        }
-        self.open_menu(Menu {
-            title: "Start agent".to_owned(),
-            entries,
-        })
     }
 
     /// Reads, off the UI thread, whether each agent CLI is installed and
@@ -628,44 +620,30 @@ fn agent_button(
             on: m(terminal::Message::ShowAgent(card.shell)),
         });
     }
-    let (logo, label, start, on) = match connected {
-        [] => return connect_button(offer),
-        [one] => (
-            Some(one.key),
-            one.key.to_owned(),
-            format!("start {} in a new shell", one.name),
-            m(terminal::Message::Agent(one.key)),
-        ),
-        _ => (
-            None,
-            "agent ▾".to_owned(),
-            "start an AI agent in a new shell".to_owned(),
-            m(terminal::Message::Agents),
-        ),
-    };
-    let working = cards
-        .iter()
-        .filter(|c| c.state == AgentState::Working)
-        .count();
-    Some(match card {
-        Some(card) => status_line::AgentButton {
+    // At work: the busiest's name, and pressing shows its shell. Agents
+    // are started from the worktree cards, not here.
+    if let Some(card) = card {
+        let working = cards
+            .iter()
+            .filter(|c| c.state == AgentState::Working)
+            .count();
+        return Some(status_line::AgentButton {
             state: Some(card.state),
-            logo,
+            logo: Some(card.key),
             label: match working {
-                0 | 1 => label,
-                n => format!("{label} ·{n}"),
+                0 | 1 => card.key.to_owned(),
+                n => format!("{} ·{n}", card.key),
             },
-            hint: format!("{}: {}\n{start}", card.key, card.text()),
-            on,
-        },
-        None => status_line::AgentButton {
-            state: None,
-            logo,
-            label,
-            hint: start,
-            on,
-        },
-    })
+            hint: format!("{}: {} — show its shell", card.key, card.text()),
+            on: m(terminal::Message::ShowAgent(card.shell)),
+        });
+    }
+    // Nothing at work: only the offer to connect, while none is.
+    if connected.is_empty() {
+        connect_button(offer)
+    } else {
+        None
+    }
 }
 
 /// The offer to connect the `installed` agent CLIs that do not report to
@@ -889,45 +867,28 @@ mod tests {
             panic!("no offer");
         };
         assert!(hint.contains(" are installed"), "{hint}");
-        // A connected agent is started instead.
-        assert!(matches!(
-            offer(&[claude], &[codex]),
-            Some((
-                _,
-                _,
-                Message::Terminals(terminal::Message::Agent("claude")),
-                _
-            ))
-        ));
+        // Once one is connected, the cards start agents: no offer here.
+        assert!(offer(&[claude], &[codex]).is_none());
     }
 
     #[test]
-    fn the_agent_button_starts_a_connected_agent() {
-        use terminal::Message::{Agent, Agents};
+    fn the_agent_button_stays_away_while_no_agent_works() {
+        // Agents start from the worktree cards: nothing to show here.
         assert!(shown(&[], &[]).is_none());
-        assert_eq!(
-            shown(&["claude"], &[]),
-            Some((None, "claude".into(), Agent("claude")))
-        );
-        assert_eq!(
-            shown(&["claude", "copilot"], &[]),
-            Some((None, "agent ▾".into(), Agents))
-        );
+        assert!(shown(&["claude"], &[]).is_none());
+        assert!(shown(&["claude", "copilot"], &[]).is_none());
         // An agent at its prompt needs no mark.
         let idle = [card(1, "claude", AgentState::Waiting)];
-        assert_eq!(
-            shown(&["claude"], &idle),
-            Some((None, "claude".into(), Agent("claude")))
-        );
+        assert!(shown(&["claude"], &idle).is_none());
     }
 
     #[test]
-    fn the_agent_button_marks_work_and_still_starts_another() {
-        use terminal::Message::{Agent, Agents};
+    fn the_agent_button_marks_work_and_shows_its_shell() {
+        use terminal::Message::ShowAgent;
         let one = [card(1, "claude", AgentState::Working)];
         assert_eq!(
             shown(&["claude"], &one),
-            Some((Some(AgentState::Working), "claude".into(), Agent("claude")))
+            Some((Some(AgentState::Working), "claude".into(), ShowAgent(1)))
         );
         let two = [
             card(1, "claude", AgentState::Working),
@@ -935,7 +896,7 @@ mod tests {
         ];
         assert_eq!(
             shown(&["claude", "copilot"], &two),
-            Some((Some(AgentState::Working), "agent ▾ ·2".into(), Agents))
+            Some((Some(AgentState::Working), "copilot ·2".into(), ShowAgent(2)))
         );
     }
 

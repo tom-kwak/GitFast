@@ -39,6 +39,7 @@ impl App {
                 }
             }
             Output::Agent(shell) => self.show_agent_shell(shell),
+            Output::StartAgent { path, key } => self.start_agent_in(path, key),
             Output::AgentTurn { agent, from, to } => self.show_diff(DiffSource::Turn {
                 agent: agent.to_owned(),
                 from,

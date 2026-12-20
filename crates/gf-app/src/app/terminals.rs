@@ -39,7 +39,6 @@ impl App {
 
     pub(super) fn on_terminal_card(&mut self, m: terminal::Message) -> Task<Message> {
         match m {
-            terminal::Message::Agents => return self.agent_menu(),
             terminal::Message::ToggleList => {
                 let narrow = &mut self.settings.appearance.terminal_list_narrow;
                 *narrow = !*narrow;
@@ -99,8 +98,7 @@ impl App {
                 tab.terminal.spawn_running(&launch, program)
             }
             // Done above, before the tab is borrowed.
-            terminal::Message::Agents
-            | terminal::Message::ShowAgent(_)
+            terminal::Message::ShowAgent(_)
             | terminal::Message::ToggleList
             | terminal::Message::ListMenu(_) => Task::none(),
             terminal::Message::Select(id) => tab.terminal.select(id),
