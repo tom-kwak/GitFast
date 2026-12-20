@@ -11181,10 +11181,14 @@ fn copied_from_diff_title(ui: &Ui, path: &str) -> Vec<String> {
         .unwrap_or_else(|| panic!("{path} in a diff title"))
         .at;
     let half = ui.app.tokens.cols(path.chars().count()) / 2.0;
+    // A quarter column in from each end: still on the first or last
+    // character, and inside the label even where the font draws it a
+    // little narrower than the grid (Windows).
+    let inset = ui.app.tokens.cols(1) / 4.0;
     let mut copies = Vec::new();
     for (from, to) in [
-        (Point::new(at.x - half + 1.0, at.y), at),
-        (Point::new(at.x + half - 1.0, at.y), Point::new(0.0, at.y)),
+        (Point::new(at.x - half + inset, at.y), at),
+        (Point::new(at.x + half - inset, at.y), Point::new(0.0, at.y)),
     ] {
         let mut sim = ui.simulator();
         sim.point_at(from);
@@ -11218,7 +11222,7 @@ async fn a_diff_title_path_can_be_drag_selected_and_copied() {
     let path = "src/lib.rs";
     let copies = copied_from_diff_title(&ui, path);
     let [part, all] = &copies[..] else {
-        panic!("two copies of {path}");
+        panic!("two copies of {path}: {copies:?}");
     };
     assert!(
         !part.is_empty() && part.len() < path.len() && path.starts_with(part.as_str()),
