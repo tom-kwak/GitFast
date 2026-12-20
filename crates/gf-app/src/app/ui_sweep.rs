@@ -8661,7 +8661,7 @@ async fn the_maximized_shell_stays_when_opening_a_worktree_and_coming_back() {
     let _ = ui.click("⛶").await;
     assert!(ui.app.tabs[0].terminal.tab_selected());
 
-    // Picking the card (the first click of a double click) and opening it.
+    // Picking the card from the keyboard and opening it.
     let _ = ui
         .send(Message::Worktrees(worktrees::Message::Select(path.clone())))
         .await;
@@ -8704,16 +8704,11 @@ async fn one_click_on_a_worktree_open_in_another_tab_switches_to_it() {
         .await;
     let home = ui.app.tabs[0].repo.cwd().to_path_buf();
 
-    // No tab shows it yet: one click only picks it.
+    // No tab shows it yet: one click opens it in a new tab.
     let _ = ui
         .send(Message::Worktrees(worktrees::Message::Click(path.clone())))
         .await;
-    assert_eq!(ui.app.tabs.len(), 1, "one click opens no new tab");
-    let _ = ui
-        .send(Message::Worktrees(worktrees::Message::Act(
-            worktrees::Action::Open,
-        )))
-        .await;
+    assert_eq!(ui.app.tabs.len(), 2, "one click opens a new tab");
     assert_eq!(ui.app.active, 1);
 
     // Both trees have tabs now: one click goes either way.

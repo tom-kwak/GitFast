@@ -44,10 +44,11 @@
 //! tabs; new trees go after the ordered ones. Statuses are read in the background (see
 //! [`State::request`]) only while the view is shown. A click on a tree open
 //! in another tab (`◉`) switches to that tab, taking the list as it is
-//! along ([`State::handoff`]) so nothing moves under the pointer. On any
-//! other card a click shows its branch's history, and ⏎ / a double click
-//! opens the tree in a tab (a new tab costs a repository and a watcher,
-//! so it takes the second click). `c` compares it with the base, `m` merges it into
+//! along ([`State::handoff`]) so nothing moves under the pointer. A click
+//! on a tree no tab shows opens it in a new tab, like ⏎. A click on this
+//! tab's own tree (or one gf cannot open) selects it and shows its branch's
+//! history; the keyboard and right-click select without opening.
+//! `c` compares it with the base, `m` merges it into
 //! the base (in the tree that has the base checked out), `b` sets the base,
 //! `e`/`t` open it in the IDE / a terminal, `d` removes it, `.` lists all.
 //!
@@ -79,9 +80,6 @@ pub use overlap::Overlap;
 
 /// Scrollable id of the card list.
 const LIST_ID: &str = "gf-worktrees";
-
-/// Two clicks on the same card within this time open it.
-const DOUBLE_CLICK: Duration = Duration::from_millis(400);
 
 /// How long a file or staging change keeps a dirty tree marked as editing.
 const ACTIVE_FOR: Duration = Duration::from_secs(120);
@@ -251,7 +249,6 @@ pub struct State {
     /// Id of the latest status read; older results are dropped.
     request: u64,
     loading: bool,
-    last_click: Option<(PathBuf, Instant)>,
     /// Folders gf tabs show, and the one of this view's tab.
     tabs: Vec<PathBuf>,
     here: PathBuf,
@@ -283,7 +280,7 @@ struct LoadedStatus {
 #[derive(Debug, Clone)]
 pub enum Message {
     /// A click on a card: switches to its tab when another tab shows it,
-    /// else selects it, and a second one on the same card opens it.
+    /// opens it in a new tab when none does, and selects this tab's own.
     Click(PathBuf),
     /// Keyboard selection (never counts as a click).
     Select(PathBuf),
@@ -609,7 +606,6 @@ impl State {
         self.order = from.order;
         self.base = from.base;
         self.scroll = from.scroll;
-        self.last_click = None;
         self.select_here();
         nav::scroll_y(LIST_ID, self.scroll.offset)
     }
@@ -793,14 +789,23 @@ impl State {
         self.selected().and_then(Self::show)
     }
 
-    /// Where a click on the card at `path` goes when another tab shows it.
-    fn switch_to(&self, path: &Path) -> Option<Output> {
+    /// Where a click on the card at `path` goes: the tab that shows it,
+    /// or a new tab when none does. `None` for this tab's own tree and for
+    /// trees gf cannot open (missing, bare, being removed).
+    fn click_target(&self, path: &Path) -> Option<Output> {
         let i = self.index_of(path)?;
         let card = &self.cards[i];
-        (card.in_tab && !card.current && !card.removing).then(|| Output::SwitchTab {
-            path: card.tree.path.clone(),
-            real: card.real.clone(),
-        })
+        if card.current || card.removing {
+            return None;
+        }
+        if card.in_tab {
+            return Some(Output::SwitchTab {
+                path: card.tree.path.clone(),
+                real: card.real.clone(),
+            });
+        }
+        card.readable()
+            .then(|| Output::OpenRepo(card.tree.path.clone()))
     }
 
     fn output_for(&self, action: Action) -> Option<Output> {
@@ -1170,10 +1175,10 @@ impl State {
             space::horizontal().into()
         };
         let shown = compact_name(&name, name_cols);
-        let open_hint = if c.in_tab || c.removing {
+        let open_hint = if c.in_tab || !c.readable() {
             ""
         } else {
-            " · double-click opens in a tab"
+            " · click to open in a new tab"
         };
         let where_tip = format!(
             "{}{open_hint} · right-click for actions",
@@ -1768,32 +1773,16 @@ impl Feature for State {
     fn update(&mut self, message: Message) -> Update<Message, Output> {
         match message {
             Message::Click(path) => {
-                if let Some(out) = self.switch_to(&path) {
-                    self.last_click = None;
+                if let Some(out) = self.click_target(&path) {
                     return Update::output(out);
                 }
-                let now = Instant::now();
-                let double = self
-                    .last_click
-                    .as_ref()
-                    .is_some_and(|(p, at)| *p == path && now.duration_since(*at) < DOUBLE_CLICK);
-                if double {
-                    self.last_click = None;
-                    return self
-                        .output_for(Action::Open)
-                        .map_or_else(Update::none, Update::output);
-                }
-                self.last_click = Some((path.clone(), now));
                 self.select(path)
                     .map_or_else(Update::none, |r| Update::output(Output::ShowRevision(r)))
             }
-            Message::Select(path) => {
-                self.last_click = None;
-                self.select(path)
-                    .map_or_else(Update::none, |r| Update::output(Output::ShowRevision(r)))
-            }
+            Message::Select(path) => self
+                .select(path)
+                .map_or_else(Update::none, |r| Update::output(Output::ShowRevision(r))),
             Message::RightClick(path) => {
-                self.last_click = None;
                 let show = self.select(path);
                 match self.menu() {
                     Some(menu) => Update::output(Output::Menu { show, menu }),
@@ -1807,7 +1796,6 @@ impl Feature for State {
             }),
             Message::Act(a) => self.output_for(a).map_or_else(Update::none, Update::output),
             Message::Moved(from, to) => {
-                self.last_click = None;
                 self.move_card(from, to).map_or_else(Update::none, |order| {
                     Update::output(Output::Reordered(order))
                 })
@@ -2105,12 +2093,40 @@ mod tests {
     }
 
     #[test]
-    fn a_click_shows_the_branch_and_a_second_click_opens_it() {
+    fn a_click_on_a_tree_no_tab_shows_opens_it_in_a_new_tab() {
         let mut s = state();
         let u = s.update(Message::Click("/a".into()));
-        assert!(matches!(u.output, Some(Output::ShowRevision(r)) if r == "refs/heads/a"));
-        let u = s.update(Message::Click("/a".into()));
         assert!(matches!(u.output, Some(Output::OpenRepo(p)) if p.as_path() == Path::new("/a")));
+        assert_eq!(
+            s.selected().map(Card::name).as_deref(),
+            Some("main"),
+            "this tab's selection stays"
+        );
+    }
+
+    #[test]
+    fn a_click_on_this_tabs_tree_shows_its_branch() {
+        let mut s = state();
+        let _ = s.update(Message::Select("/a".into()));
+        let u = s.update(Message::Click("/r".into()));
+        assert!(matches!(u.output, Some(Output::ShowRevision(r)) if r == "refs/heads/main"));
+        let u = s.update(Message::Click("/r".into()));
+        assert!(u.output.is_none(), "a second click opens nothing");
+    }
+
+    #[test]
+    fn a_click_on_a_tree_gf_cannot_open_only_selects_it() {
+        let mut s = State::default();
+        let mut gone = tree("/a", "a");
+        gone.prunable = true;
+        s.set_worktrees(&[tree("/r", "main"), gone]);
+        s.set_tabs(vec!["/r".into()], "/r".into());
+        let u = s.update(Message::Click("/a".into()));
+        assert!(!matches!(u.output, Some(Output::OpenRepo(_))));
+        assert_eq!(s.selected().map(Card::name).as_deref(), Some("a"));
+        s.start_removing(&paths(&["/a"]));
+        let u = s.update(Message::Click("/a".into()));
+        assert!(!matches!(u.output, Some(Output::OpenRepo(_))));
     }
 
     #[test]
@@ -2127,9 +2143,9 @@ mod tests {
             Some("main"),
             "this tab's selection stays"
         );
-        // A tree with no tab still takes two clicks to open.
+        // A tree with no tab opens in a new one.
         let u = s.update(Message::Click("/b".into()));
-        assert!(matches!(u.output, Some(Output::ShowRevision(r)) if r == "refs/heads/b"));
+        assert!(matches!(u.output, Some(Output::OpenRepo(p)) if p.as_path() == Path::new("/b")));
         // This tab's own tree: nothing to switch to.
         let u = s.update(Message::Click("/r".into()));
         assert!(!matches!(u.output, Some(Output::SwitchTab { .. })));
@@ -2165,14 +2181,6 @@ mod tests {
         let here = to.cards().iter().find(|c| c.current).map(Card::name);
         assert_eq!(here.as_deref(), Some("a"), "the new tab marks its own tree");
         assert_eq!(to.selected().map(Card::name).as_deref(), Some("a"));
-    }
-
-    #[test]
-    fn a_click_after_a_keyboard_selection_does_not_open() {
-        let mut s = state();
-        let _ = s.update(Message::Select("/a".into()));
-        let u = s.update(Message::Click("/a".into()));
-        assert!(u.output.is_none(), "already selected, not a double click");
     }
 
     #[test]
