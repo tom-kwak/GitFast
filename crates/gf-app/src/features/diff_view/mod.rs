@@ -901,6 +901,7 @@ impl State {
                         Some(self.role.accent(t)),
                         t.diff_selection,
                         Message::CopyText,
+                        Message::ClearSelection,
                     ),
                 ];
                 let mut header = row![

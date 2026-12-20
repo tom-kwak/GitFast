@@ -274,6 +274,8 @@ pub enum Message {
     Copy,
     /// ⌘C on text selected in the path above the file.
     CopyText(String),
+    /// A selection started in the path: the lines' selection goes.
+    PathSelected,
     /// Shows or hides the blame column (⌥⌘B).
     ToggleBlame,
     BlameLoaded(u64, Result<Arc<Vec<BlameLine>>, String>),
@@ -615,6 +617,7 @@ impl Feature for State {
                 }
             }
             Message::CopyText(text) => return Update::output(Output::CopyPath(text)),
+            Message::PathSelected => self.clear_selection(),
             Message::ToggleBlame => return self.toggle_blame(),
             Message::BlameLoaded(request, result) if request == self.request => {
                 self.blame_loaded(result);
@@ -720,13 +723,15 @@ impl State {
                 Document::Text(code) => self.lines(t, code),
             },
         };
-        // The path can be drag-selected and copied with ⌘C.
+        // The path can be drag-selected and copied with ⌘C. Too long for
+        // the dialog, it starts with `…` and keeps the file name.
         let path = container(widgets::selectable_text::selectable_text(
             self.path.display().to_string(),
             t.font_size,
             None,
             t.diff_selection,
             Message::CopyText,
+            Message::PathSelected,
         ))
         .width(Length::Fill);
         let mut content = column![header, path].spacing(8);
@@ -839,6 +844,15 @@ mod tests {
             state.update(Message::CopyText("src".into())).output,
             Some(Output::CopyPath(text)) if text == "src"
         ));
+    }
+
+    #[test]
+    fn a_selection_started_in_the_path_drops_the_lines_selection() {
+        let mut state = state();
+        state.head = (3, 0);
+        assert!(!state.selection().is_empty());
+        let _ = state.update(Message::PathSelected);
+        assert!(state.selection().is_empty(), "one selection at a time");
     }
 
     #[test]

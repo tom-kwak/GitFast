@@ -4,53 +4,63 @@
 //! it. A press is not captured, so whatever holds the label still gets
 //! its click.
 //!
-//! The selection lives in the widget, not in the owner's state: only one
-//! label holds one at a time, because a press anywhere else clears it.
+//! The selection lives in the widget, not in the owner's state. It is
+//! short-lived: any mouse press other than one starting a new selection
+//! here, and any key press other than ⌘C, clears it. Every way to open a
+//! dialog or menu above the label, or to move to another selection, goes
+//! through one of those, so a hidden or stale selection never takes ⌘C.
 //! ⌘C is captured only while this label has a selection, so the app's own
-//! ⌘C keeps working everywhere else.
+//! ⌘C keeps working everywhere else. When text gets selected here the
+//! owner gets `on_select`, so it can drop a selection of its own: only one
+//! selection shows, and it is the one ⌘C copies. A plain click selects
+//! nothing and sends nothing.
+//!
+//! A label wider than the space it has drops the start of its text behind
+//! `…`, so a path keeps its file name. Selecting the `…` selects the part
+//! it hides.
 
 use iced::advanced::text::{self, Paragraph as _};
 use iced::advanced::widget::{Operation, Tree, tree};
 use iced::advanced::{Clipboard, Layout, Shell, Widget, layout, mouse, renderer};
-use iced::{Color, Element, Event, Length, Pixels, Point, Rectangle, Size, keyboard};
+use iced::{Color, Element, Event, Length, Pixels, Point, Rectangle, Size, keyboard, window};
 use unicode_segmentation::UnicodeSegmentation;
 
 type Paragraph = <iced::Renderer as text::Renderer>::Paragraph;
 
-pub struct SelectableText<'a, M> {
-    content: Element<'a, M>,
+const ELLIPSIS: &str = "…";
+
+pub struct SelectableText<M> {
     text: String,
     size: f32,
+    color: Option<Color>,
     /// Selection background and text.
     colors: (Color, Color),
     on_copy: fn(String) -> M,
+    on_select: M,
 }
 
 /// `text` at `size`, in `color` or the theme's text color; `colors` are
 /// the selection's background and text. ⌘C on a selection sends
-/// `on_copy(selected text)`.
-pub fn selectable_text<'a, M: 'a>(
+/// `on_copy(selected text)`; text getting selected sends `on_select`.
+pub fn selectable_text<M>(
     text: String,
     size: f32,
     color: Option<Color>,
     colors: (Color, Color),
     on_copy: fn(String) -> M,
-) -> SelectableText<'a, M> {
-    let content = iced::widget::text(text.clone())
-        .size(size)
-        .color_maybe(color)
-        .shaping(text::Shaping::Advanced)
-        .wrapping(text::Wrapping::None);
+    on_select: M,
+) -> SelectableText<M> {
     SelectableText {
-        content: content.into(),
         text,
         size,
+        color,
         colors,
         on_copy,
+        on_select,
     }
 }
 
-impl<M> std::fmt::Debug for SelectableText<'_, M> {
+impl<M> std::fmt::Debug for SelectableText<M> {
     fn fmt(&self, f: &mut std::fmt::Formatter<'_>) -> std::fmt::Result {
         f.debug_struct("SelectableText")
             .field("text", &self.text)
@@ -58,34 +68,124 @@ impl<M> std::fmt::Debug for SelectableText<'_, M> {
     }
 }
 
+/// How the text is shown: whole, or with its first `cut` bytes behind `…`.
+#[derive(Debug, Clone, Copy, Default, PartialEq)]
+struct Elided {
+    cut: usize,
+}
+
+impl Elided {
+    /// The text's byte offset for a caret at `shown` in the shown text.
+    fn to_text(self, shown: usize) -> usize {
+        match self.cut {
+            0 => shown,
+            cut if shown < ELLIPSIS.len() => cut.min(shown),
+            cut => cut + shown - ELLIPSIS.len(),
+        }
+    }
+
+    /// The shown range for the text's selected `(start, end)`. A
+    /// selection reaching into the hidden part covers the `…`.
+    fn shown_range(self, (start, end): (usize, usize)) -> (usize, usize) {
+        let cut = self.cut;
+        let at = |o: usize, inside: usize| {
+            if cut == 0 || o == 0 {
+                o
+            } else if o < cut {
+                inside
+            } else {
+                o - cut + ELLIPSIS.len()
+            }
+        };
+        (at(start, 0), at(end, ELLIPSIS.len()))
+    }
+}
+
+/// What the last layout made of the text.
+struct Laid {
+    text: String,
+    size: f32,
+    max_width: f32,
+    elided: Elided,
+    shown: String,
+    paragraph: Paragraph,
+}
+
 #[derive(Default)]
 struct State {
-    laid_out: Option<(String, f32, Paragraph)>,
-    /// `(anchor, head)` byte offsets on character boundaries.
+    laid: Option<Laid>,
+    /// `(anchor, head)` byte offsets into the text, on character
+    /// boundaries.
     selection: Option<(usize, usize)>,
     dragging: bool,
     modifiers: keyboard::Modifiers,
     last_click: Option<mouse::Click>,
 }
 
+fn paragraph(content: &str, size: f32, font: iced::Font) -> Paragraph {
+    Paragraph::with_text(text::Text {
+        content,
+        bounds: Size::INFINITE,
+        size: Pixels(size),
+        line_height: text::LineHeight::default(),
+        font,
+        align_x: text::Alignment::Default,
+        align_y: iced::alignment::Vertical::Top,
+        shaping: text::Shaping::Advanced,
+        wrapping: text::Wrapping::None,
+    })
+}
+
+/// How many bytes of `text` to hide behind `…` so the rest fits in
+/// `max_width`: `x_of(cut)` is where the text after `cut` starts.
+fn cut_to_fit(
+    text: &str,
+    full_width: f32,
+    ellipsis_width: f32,
+    max_width: f32,
+    x_of: impl Fn(usize) -> f32,
+) -> usize {
+    if full_width <= max_width {
+        return 0;
+    }
+    text.grapheme_indices(true)
+        .map(|(i, g)| i + g.len())
+        .find(|&cut| ellipsis_width + full_width - x_of(cut) <= max_width)
+        .unwrap_or(text.len())
+}
+
 impl State {
-    fn lay_out(&mut self, text: &str, size: f32, font: iced::Font) -> &Paragraph {
-        let stale = !matches!(&self.laid_out, Some((t, s, _)) if t == text && *s == size);
+    fn lay_out(&mut self, text: &str, size: f32, max_width: f32, font: iced::Font) -> &Laid {
+        let stale = !matches!(&self.laid,
+            Some(l) if l.text == text && l.size == size && l.max_width == max_width);
         if stale {
-            let paragraph = Paragraph::with_text(text::Text {
-                content: text,
-                bounds: Size::INFINITE,
-                size: Pixels(size),
-                line_height: text::LineHeight::default(),
-                font,
-                align_x: text::Alignment::Default,
-                align_y: iced::alignment::Vertical::Top,
-                shaping: text::Shaping::Advanced,
-                wrapping: text::Wrapping::None,
+            let full = paragraph(text, size, font);
+            let full_width = full.min_width();
+            let cut = if full_width <= max_width {
+                0
+            } else {
+                let ellipsis = paragraph(ELLIPSIS, size, font).min_width();
+                cut_to_fit(text, full_width, ellipsis, max_width, |at| {
+                    x_of(text, &full, at)
+                })
+            };
+            let (shown, paragraph) = if cut == 0 {
+                (text.to_owned(), full)
+            } else {
+                let shown = format!("{ELLIPSIS}{}", &text[cut..]);
+                let p = paragraph(&shown, size, font);
+                (shown, p)
+            };
+            self.laid = Some(Laid {
+                text: text.to_owned(),
+                size,
+                max_width,
+                elided: Elided { cut },
+                shown,
+                paragraph,
             });
-            self.laid_out = Some((text.to_owned(), size, paragraph));
         }
-        &self.laid_out.as_ref().expect("laid out above").2
+        self.laid.as_ref().expect("laid out above")
     }
 
     fn selected(&self) -> Option<(usize, usize)> {
@@ -163,7 +263,31 @@ fn x_of(text: &str, paragraph: &Paragraph, at: usize) -> f32 {
         .map_or_else(|| paragraph.min_width(), |p| p.x)
 }
 
-impl<M> Widget<M, iced::Theme, iced::Renderer> for SelectableText<'_, M> {
+/// Keys that only change the modifiers: pressing ⌘ on the way to ⌘C must
+/// not clear the selection.
+fn is_modifier(key: &keyboard::Key) -> bool {
+    use keyboard::key::Named;
+    matches!(
+        key,
+        keyboard::Key::Named(
+            Named::Shift
+                | Named::Control
+                | Named::Alt
+                | Named::AltGraph
+                | Named::Super
+                | Named::Meta
+                | Named::Hyper
+                | Named::Fn
+                | Named::FnLock
+                | Named::CapsLock
+                | Named::NumLock
+                | Named::Symbol
+                | Named::SymbolLock
+        )
+    )
+}
+
+impl<M: Clone> Widget<M, iced::Theme, iced::Renderer> for SelectableText<M> {
     fn tag(&self) -> tree::Tag {
         tree::Tag::of::<State>()
     }
@@ -172,16 +296,8 @@ impl<M> Widget<M, iced::Theme, iced::Renderer> for SelectableText<'_, M> {
         tree::State::new(State::default())
     }
 
-    fn children(&self) -> Vec<Tree> {
-        vec![Tree::new(&self.content)]
-    }
-
-    fn diff(&self, tree: &mut Tree) {
-        tree.diff_children(std::slice::from_ref(&self.content));
-    }
-
     fn size(&self) -> Size<Length> {
-        self.content.as_widget().size()
+        Size::new(Length::Shrink, Length::Shrink)
     }
 
     fn layout(
@@ -194,26 +310,26 @@ impl<M> Widget<M, iced::Theme, iced::Renderer> for SelectableText<'_, M> {
         let state = tree.state.downcast_mut::<State>();
         // A list row reused for another text must not keep the old one's
         // selection.
-        if !matches!(&state.laid_out, Some((t, _, _)) if *t == self.text) {
+        if !matches!(&state.laid, Some(l) if l.text == self.text) {
             state.clear();
             state.last_click = None;
         }
-        state.lay_out(&self.text, self.size, renderer.default_font());
-        self.content
-            .as_widget_mut()
-            .layout(&mut tree.children[0], renderer, limits)
+        let max_width = limits.max().width;
+        let laid = state.lay_out(&self.text, self.size, max_width, renderer.default_font());
+        let natural = Size::new(laid.paragraph.min_width(), laid.paragraph.min_height());
+        layout::Node::new(limits.resolve(Length::Shrink, Length::Shrink, natural))
     }
 
     fn operate(
         &mut self,
         tree: &mut Tree,
         layout: Layout<'_>,
-        renderer: &iced::Renderer,
+        _renderer: &iced::Renderer,
         operation: &mut dyn Operation,
     ) {
-        self.content
-            .as_widget_mut()
-            .operate(&mut tree.children[0], layout, renderer, operation);
+        let state = tree.state.downcast_ref::<State>();
+        let shown = state.laid.as_ref().map_or(&self.text, |l| &l.shown);
+        operation.text(None, layout.bounds(), shown);
     }
 
     fn update(
@@ -222,21 +338,26 @@ impl<M> Widget<M, iced::Theme, iced::Renderer> for SelectableText<'_, M> {
         event: &Event,
         layout: Layout<'_>,
         cursor: mouse::Cursor,
-        renderer: &iced::Renderer,
+        _renderer: &iced::Renderer,
         _clipboard: &mut dyn Clipboard,
         shell: &mut Shell<'_, M>,
         viewport: &Rectangle,
     ) {
-        use iced::advanced::text::Renderer as _;
         let state = tree.state.downcast_mut::<State>();
         let bounds = layout.bounds();
-        let font = renderer.default_font();
-        let offset = |state: &mut State, p: Point| {
-            let paragraph = state.lay_out(&self.text, self.size, font);
-            offset_at(&self.text, paragraph, p.x - bounds.x, self.size)
+        // The caret under `p`, in the shown text and in the text.
+        let offset = |state: &State, p: Point| {
+            let laid = state.laid.as_ref()?;
+            let shown = offset_at(&laid.shown, &laid.paragraph, p.x - bounds.x, self.size);
+            Some((shown, laid.elided.to_text(shown), laid.elided))
         };
         match event {
             Event::Keyboard(keyboard::Event::ModifiersChanged(m)) => state.modifiers = *m,
+            // A key-up swallowed while away (⌘Tab, a native dialog) must
+            // not leave ⌘ or ⇧ held.
+            Event::Window(window::Event::Focused | window::Event::Unfocused) => {
+                state.modifiers = keyboard::Modifiers::default();
+            }
             Event::Mouse(mouse::Event::ButtonPressed(button)) => {
                 let over = bounds
                     .intersection(viewport)
@@ -246,16 +367,23 @@ impl<M> Widget<M, iced::Theme, iced::Renderer> for SelectableText<'_, M> {
                     (mouse::Button::Left, Some(p))
                         if !state.modifiers.shift() && !state.modifiers.command() =>
                     {
+                        let Some((shown, at, elided)) = offset(state, p) else {
+                            return;
+                        };
                         let click = mouse::Click::new(p, mouse::Button::Left, state.last_click);
                         state.last_click = Some(click);
-                        let at = offset(state, p);
                         match click.kind() {
                             mouse::click::Kind::Single => {
                                 state.selection = Some((at, at));
                                 state.dragging = true;
                             }
                             mouse::click::Kind::Double => {
-                                state.selection = Some(word_at(&self.text, at));
+                                // On the `…`: the part it hides.
+                                state.selection = Some(if elided.cut > 0 && shown == 0 {
+                                    (0, elided.cut)
+                                } else {
+                                    word_at(&self.text, at)
+                                });
                                 state.dragging = false;
                             }
                             mouse::click::Kind::Triple => {
@@ -263,10 +391,11 @@ impl<M> Widget<M, iced::Theme, iced::Renderer> for SelectableText<'_, M> {
                                 state.dragging = false;
                             }
                         }
+                        if state.selected().is_some() {
+                            shell.publish(self.on_select.clone());
+                        }
                         shell.request_redraw();
                     }
-                    // A right-click on the selection keeps it for the menu.
-                    (mouse::Button::Right, Some(_)) => {}
                     _ => {
                         if state.clear() {
                             shell.request_redraw();
@@ -274,12 +403,21 @@ impl<M> Widget<M, iced::Theme, iced::Renderer> for SelectableText<'_, M> {
                     }
                 }
             }
-            Event::Mouse(mouse::Event::CursorMoved { position }) if state.dragging => {
-                let at = offset(state, *position);
+            Event::Mouse(mouse::Event::CursorMoved { .. }) if state.dragging => {
+                // The cursor, not the event's window position: inside a
+                // scrolled list only the cursor carries the scroll offset.
+                let Some((_, at, _)) = cursor.land().position().and_then(|p| offset(state, p))
+                else {
+                    return;
+                };
                 if let Some((anchor, head)) = state.selection
                     && head != at
                 {
+                    let was_empty = state.selected().is_none();
                     state.selection = Some((anchor, at));
+                    if was_empty && state.selected().is_some() {
+                        shell.publish(self.on_select.clone());
+                    }
                     shell.request_redraw();
                 }
             }
@@ -294,13 +432,37 @@ impl<M> Widget<M, iced::Theme, iced::Renderer> for SelectableText<'_, M> {
                 modifiers,
                 physical_key,
                 ..
-            }) if modifiers.command() && key.to_latin(*physical_key) == Some('c') => {
-                if let Some((s, e)) = state.selected() {
-                    shell.publish((self.on_copy)(self.text[s..e].to_owned()));
-                    shell.capture_event();
+            }) => {
+                if modifiers.command() && key.to_latin(*physical_key) == Some('c') {
+                    if let Some((s, e)) = state.selected() {
+                        shell.publish((self.on_copy)(self.text[s..e].to_owned()));
+                        shell.capture_event();
+                    }
+                } else if !is_modifier(key) {
+                    state.modifiers = *modifiers;
+                    // ⌘A, Esc, ⌘] opening a dialog, ⇥ to a field: the
+                    // selection is done with.
+                    if state.clear() {
+                        shell.request_redraw();
+                    }
                 }
             }
             _ => {}
+        }
+    }
+
+    fn mouse_interaction(
+        &self,
+        _tree: &Tree,
+        layout: Layout<'_>,
+        cursor: mouse::Cursor,
+        _viewport: &Rectangle,
+        _renderer: &iced::Renderer,
+    ) -> mouse::Interaction {
+        if cursor.is_over(layout.bounds()) {
+            mouse::Interaction::Text
+        } else {
+            mouse::Interaction::default()
         }
     }
 
@@ -308,37 +470,41 @@ impl<M> Widget<M, iced::Theme, iced::Renderer> for SelectableText<'_, M> {
         &self,
         tree: &Tree,
         renderer: &mut iced::Renderer,
-        theme: &iced::Theme,
+        _theme: &iced::Theme,
         style: &renderer::Style,
         layout: Layout<'_>,
-        cursor: mouse::Cursor,
+        _cursor: mouse::Cursor,
         viewport: &Rectangle,
     ) {
         use iced::advanced::Renderer as _;
         use iced::advanced::text::Renderer as _;
-        self.content.as_widget().draw(
-            &tree.children[0],
-            renderer,
-            theme,
-            style,
-            layout,
-            cursor,
-            viewport,
-        );
         let state = tree.state.downcast_ref::<State>();
-        let (Some((s, e)), Some((_, _, paragraph))) = (state.selected(), &state.laid_out) else {
+        let Some(laid) = &state.laid else {
             return;
         };
         let bounds = layout.bounds();
-        let from = x_of(&self.text, paragraph, s);
-        let to = x_of(&self.text, paragraph, e);
+        let Some(visible) = bounds.intersection(viewport) else {
+            return;
+        };
+        renderer.fill_paragraph(
+            &laid.paragraph,
+            bounds.position(),
+            self.color.unwrap_or(style.text_color),
+            visible,
+        );
+        let Some(selected) = state.selected() else {
+            return;
+        };
+        let (s, e) = laid.elided.shown_range(selected);
+        let from = x_of(&laid.shown, &laid.paragraph, s);
+        let to = x_of(&laid.shown, &laid.paragraph, e);
         let selection = Rectangle {
             x: bounds.x + from,
             y: bounds.y,
             width: to - from,
             height: bounds.height,
         };
-        if let Some(clip) = selection.intersection(viewport) {
+        if let Some(clip) = selection.intersection(&visible) {
             renderer.with_layer(clip, |renderer| {
                 renderer.fill_quad(
                     renderer::Quad {
@@ -347,14 +513,14 @@ impl<M> Widget<M, iced::Theme, iced::Renderer> for SelectableText<'_, M> {
                     },
                     self.colors.0,
                 );
-                renderer.fill_paragraph(paragraph, bounds.position(), self.colors.1, clip);
+                renderer.fill_paragraph(&laid.paragraph, bounds.position(), self.colors.1, clip);
             });
         }
     }
 }
 
-impl<'a, M: 'a> From<SelectableText<'a, M>> for Element<'a, M> {
-    fn from(w: SelectableText<'a, M>) -> Self {
+impl<'a, M: Clone + 'a> From<SelectableText<M>> for Element<'a, M> {
+    fn from(w: SelectableText<M>) -> Self {
         Element::new(w)
     }
 }
@@ -408,5 +574,39 @@ mod tests {
             "an empty caret still counts as something to clear"
         );
         assert!(!s.clear());
+    }
+
+    #[test]
+    fn a_path_too_wide_hides_as_little_of_its_start_as_fits() {
+        // Ten pixels a character, the `…` too.
+        let path = "src/features/mod.rs";
+        let width = |chars: usize| chars as f32 * 10.0;
+        let x = |at: usize| width(path[..at].chars().count());
+        let full = width(path.chars().count());
+        assert_eq!(cut_to_fit(path, full, 10.0, full, x), 0, "fits whole");
+        // Room for the `…` and the last 9 characters: `…es/mod.rs`.
+        let cut = cut_to_fit(path, full, 10.0, width(10), x);
+        assert_eq!(&path[cut..], "es/mod.rs");
+        assert_eq!(
+            cut_to_fit(path, full, 10.0, 5.0, x),
+            path.len(),
+            "no room: only the `…`"
+        );
+    }
+
+    #[test]
+    fn the_ellipsis_stands_for_the_hidden_start() {
+        // "src/features/mod.rs" shown as "…mod.rs".
+        let elided = Elided { cut: 13 };
+        let e = ELLIPSIS.len();
+        assert_eq!(elided.to_text(0), 0, "before the `…`: the very start");
+        assert_eq!(elided.to_text(e), 13, "after it: the first shown byte");
+        assert_eq!(elided.to_text(e + 3), 16);
+        assert_eq!(elided.shown_range((0, 19)), (0, e + 6), "all of it");
+        assert_eq!(elided.shown_range((4, 8)), (0, e), "only hidden: the `…`");
+        assert_eq!(elided.shown_range((14, 16)), (e + 1, e + 3));
+        let whole = Elided::default();
+        assert_eq!(whole.to_text(5), 5);
+        assert_eq!(whole.shown_range((2, 7)), (2, 7));
     }
 }
