@@ -13,6 +13,7 @@
 use std::ffi::{OsStr, OsString};
 use std::path::{Path, PathBuf};
 use std::sync::OnceLock;
+#[cfg(not(windows))]
 use std::time::Duration;
 
 /// `CREATE_NO_WINDOW`: a console child of a GUI app opens no console window.
@@ -69,6 +70,7 @@ pub fn warm() {
 
 /// How long the login shell may take to print its `PATH`: a slow rc file
 /// must not keep git from starting.
+#[cfg(not(windows))]
 const LOGIN_SHELL_TIMEOUT: Duration = Duration::from_secs(5);
 
 /// The `PATH` the user's login shell (`$SHELL`) sets up, or `None` when it
@@ -87,7 +89,9 @@ fn login_shell_path() -> Option<OsString> {
     None
 }
 
+#[cfg(not(windows))]
 const START: &str = "__gf_path_start__";
+#[cfg(not(windows))]
 const END: &str = "__gf_path_end__";
 
 /// Runs `shell` as an interactive login shell (`-ilc`, as a terminal does:
@@ -122,6 +126,7 @@ fn shell_path(shell: &Path, timeout: Duration) -> Option<OsString> {
 }
 
 /// The text between the last pair of markers, if not empty.
+#[cfg(not(windows))]
 fn parse_marked(out: &str) -> Option<OsString> {
     let start = out.rfind(START)? + START.len();
     let len = out[start..].find(END)?;
@@ -257,6 +262,7 @@ mod tests {
         assert_eq!(with_extra(None, &extra), r"C:\Program Files\Git\cmd");
     }
 
+    #[cfg(not(windows))]
     #[test]
     fn the_path_is_read_between_the_markers() {
         let out = format!("motd\n{START}/a:/b{END}\nbye");
