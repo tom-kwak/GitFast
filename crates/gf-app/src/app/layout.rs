@@ -668,23 +668,27 @@ fn main_area<'a>(
     } else {
         format!("● WORKING TREE · {changed} changed")
     };
-    let open_close = match tab.code_view {
-        Role::Commit => "open the working tree ⌘E",
-        Role::Local => "back to history ⌘E",
-    };
     let selected = |role| terminal_panel.is_none() && tab.code_view == role;
     let mut tabs = row![
         mode_tab(
             Message::CodeView(Role::Commit),
             "◆ HISTORY".into(),
-            "history and what each commit changed ⌘[",
+            if terminal_panel.is_none() && tab.code_view == Role::Local {
+                "Commit history · ⌘[ or ⌘E"
+            } else {
+                "Commit history · ⌘["
+            },
             Role::Commit.accent(t),
             selected(Role::Commit),
         ),
         mode_tab(
             Message::CodeView(Role::Local),
             working_label,
-            "your uncommitted work: stage, commit ⌘]",
+            if terminal_panel.is_none() && tab.code_view == Role::Commit {
+                "Uncommitted changes · ⌘] or ⌘E"
+            } else {
+                "Uncommitted changes · ⌘]"
+            },
             Role::Local.accent(t),
             selected(Role::Local),
         ),
@@ -697,9 +701,6 @@ fn main_area<'a>(
             t.accent(),
             terminal_panel.is_some(),
         ));
-    }
-    if terminal_panel.is_none() {
-        tabs = tabs.push(widgets::dim(t, format!("  {open_close}")));
     }
     let tabs = tabs.spacing(2).align_y(iced::Alignment::Center);
     if let Some(panel) = terminal_panel {

@@ -2037,11 +2037,7 @@ async fn staging_checkboxes_commit_only_the_checked_changes() {
             "commit the checked file".into(),
         )))
         .await;
-    let _ = ui
-        .send(Message::Commit(commit_box::Message::Submit {
-            amend: false,
-        }))
-        .await;
+    let _ = ui.click("[ Commit 1 file ]").await;
     assert_eq!(
         ui.fixture
             .repo
@@ -5897,6 +5893,7 @@ async fn the_conflicts_button_opens_the_next_conflicted_file() {
         .await,
     )
     .await;
+    assert!(!ui.shows("Check files to commit"));
     // Already in the working tree, where it used to do nothing.
     let _ = ui.click("[ 1 conflict").await;
     let open = ui.app.active_tab().and_then(|t| t.conflict.as_ref());
@@ -5946,13 +5943,19 @@ async fn commit_button_counts_the_staged_files() {
         .expect("status")
         .staged_count();
     assert!(staged >= 2);
-    assert!(ui.shows(&format!("[ Commit {staged} ]")));
+    assert!(ui.shows(&format!("[ Commit {staged} files ]")));
+    assert!(!ui.shows("Check files to commit"));
 
     let _ = ui
         .send(Message::Changes(changes::Message::UnstageAll))
         .await;
     ui.settle();
     assert!(ui.shows("[ Commit ]"), "nothing staged: no count");
+    assert!(ui.shows("Check files to commit"));
+    let checkbox = stage_checkbox(&ui, "one.txt", false);
+    let _ = ui.click_at(&checkbox, mouse::Button::Left).await;
+    assert!(ui.shows("[ Commit 1 file ]"));
+    assert!(!ui.shows("Check files to commit"));
 }
 
 #[tokio::test]
@@ -6898,7 +6901,7 @@ async fn without_a_name_and_email_the_commit_box_asks_for_them() {
     ui.app.active_tab_mut().expect("tab").code_view = diff_view::Role::Local;
 
     assert!(ui.app.active_tab().expect("tab").commit.identity_missing());
-    assert!(ui.shows("⚠ git doesn't know who you are yet"));
+    assert!(ui.shows("⚠ Commit author required"));
     // ⌘⏎ asks for them too, instead of a commit that would fail.
     let _ = ui
         .send(Message::Commit(commit_box::Message::Summary("msg".into())))
@@ -6906,7 +6909,7 @@ async fn without_a_name_and_email_the_commit_box_asks_for_them() {
     let _ = ui.send(Message::Key(Shortcut::Commit)).await;
     assert_eq!(
         ui.app.dialog.as_ref().map(|d| d.title.as_str()),
-        Some("Who are you?")
+        Some("Set commit author")
     );
     let _ = ui.send(Message::Dialog(dialog::Message::Cancel)).await;
 
@@ -6931,7 +6934,7 @@ async fn without_a_name_and_email_the_commit_box_asks_for_them() {
         ui.flash()
     );
     assert!(!ui.app.active_tab().expect("tab").commit.identity_missing());
-    assert!(!ui.shows("⚠ git doesn't know who you are yet"));
+    assert!(!ui.shows("⚠ Commit author required"));
     let saved = std::fs::read_to_string(&config).expect("gitconfig");
     assert!(saved.contains("ada@example.com"), "{saved}");
 }

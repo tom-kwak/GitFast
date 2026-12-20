@@ -856,7 +856,7 @@ impl Snapshot {
     }
 
     pub fn staged_count(&self) -> usize {
-        self.status.entries.iter().filter(|e| e.is_staged()).count()
+        self.change_files.staged_count()
     }
 
     pub fn conflict_count(&self) -> usize {
