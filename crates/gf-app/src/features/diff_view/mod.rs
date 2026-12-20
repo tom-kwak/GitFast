@@ -166,6 +166,15 @@ impl Title {
     fn full(&self) -> String {
         format!("{}{}{}", self.lead, self.name, self.rest)
     }
+
+    /// A historical file's path in path order, and where its name starts.
+    fn path(&self) -> Option<(String, usize)> {
+        if self.name.is_empty() {
+            return None;
+        }
+        let dir = self.rest.trim_start();
+        Some((format!("{dir}{}", self.name), dir.len()))
+    }
 }
 
 #[derive(Debug, Clone, PartialEq, Eq)]
@@ -567,6 +576,8 @@ pub enum Message {
     SelectAll,
     /// Copy the selected diff text.
     Copy,
+    /// ⌘C on text selected in the path above a file's diff.
+    CopyText(String),
     ClearSelection,
     Hunk {
         hunk: usize,
@@ -1309,6 +1320,10 @@ impl State {
                 }
                 Update::none()
             }
+            Message::CopyText(text) => Update::output(Output::Copy {
+                what: text.clone(),
+                text,
+            }),
             Message::Copy => match self.selected_text() {
                 Some((text, what)) => Update::output(Output::Copy { text, what }),
                 None => Update::none(),
@@ -1478,17 +1493,37 @@ impl State {
             title.lead = t.title(self.role.title());
         }
         // Clip to leave room for the buttons. Hover shows the full title.
-        let title_cell = container(
-            row![
+        // A file's path can be drag-selected and copied with ⌘C; too long
+        // for the room, it starts with `…` and keeps the file name.
+        let selectable = |text: String, color: Option<Color>| {
+            widgets::selectable_text::selectable_text(
+                text,
+                t.font_size,
+                color,
+                t.diff_selection,
+                Message::CopyText,
+                Message::ClearSelection,
+            )
+        };
+        let title_row: Element<'_, Message> = match (title.path(), source) {
+            (Some((path, name_at)), _) => row![
                 colored(t, title.lead.clone(), accent).wrapping(Wrapping::None),
-                colored(t, title.name.clone(), accent).wrapping(Wrapping::None),
-                dim(t, title.rest.clone()).wrapping(Wrapping::None),
+                selectable(path, Some(t.dim)).emphasize_from(name_at, accent),
             ]
-            .align_y(iced::Alignment::Center),
-        )
-        .width(Length::Fill)
-        .clip(true);
-        let mut header = row![widgets::tip(t, title_cell, title.full())]
+            .align_y(iced::Alignment::Center)
+            .into(),
+            (None, DiffSource::WorkTree(_) | DiffSource::Staged(_) | DiffSource::Untracked(_)) => {
+                selectable(title.lead.clone(), Some(accent)).into()
+            }
+            (None, _) => colored(t, title.lead.clone(), accent)
+                .wrapping(Wrapping::None)
+                .into(),
+        };
+        let title_cell = container(title_row).width(Length::Fill).clip(true);
+        let hover = title
+            .path()
+            .map_or_else(|| title.full(), |(path, _)| format!("{}{path}", title.lead));
+        let mut header = row![widgets::tip(t, title_cell, hover)]
             .spacing(4)
             .align_y(iced::Alignment::Center);
         if let Some(Some(Some(counts))) = self.diff.entry_counts.get(self.file) {
@@ -1987,9 +2022,20 @@ index 1111111..2222222 100644
         assert_eq!(t.name, "mod.rs");
         assert_eq!(t.rest, "  crates/gf-app/src/");
         assert_eq!(t.full(), "mod.rs  crates/gf-app/src/");
+        // Selectable and copied in path order, the name picked out.
+        assert_eq!(
+            t.path(),
+            Some((
+                "crates/gf-app/src/mod.rs".into(),
+                "crates/gf-app/src/".len()
+            ))
+        );
+        let top = Title::of(&DiffSource::Commit(oid.clone()), Some(Path::new("a.rs")));
+        assert_eq!(top.path(), Some(("a.rs".into(), 0)));
 
         let t = Title::of(&DiffSource::Commit(oid), None);
         assert!(t.full().is_empty());
+        assert_eq!(t.path(), None, "no file: nothing to select");
     }
 
     #[test]

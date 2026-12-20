@@ -11167,3 +11167,146 @@ async fn a_new_worktree_offers_to_start_a_connected_agent_in_it() {
         "kept for their own trees"
     );
 }
+
+/// Drags across the diff title's path `path` and presses ⌘C, twice:
+/// from its first character to its middle, then from its last character
+/// to past its start. What each copy sends.
+fn copied_from_diff_title(ui: &Ui, path: &str) -> Vec<String> {
+    use keyboard::key::Code;
+    use keyboard::{Key, Modifiers};
+    let at = ui
+        .targets()
+        .into_iter()
+        .filter(|t| t.label == path)
+        .max_by(|a, b| a.at.x.total_cmp(&b.at.x))
+        .unwrap_or_else(|| panic!("{path} in a diff title"))
+        .at;
+    let half = ui.app.tokens.cols(path.chars().count()) / 2.0;
+    let mut copies = Vec::new();
+    for (from, to) in [
+        (Point::new(at.x - half + 1.0, at.y), at),
+        (Point::new(at.x + half - 1.0, at.y), Point::new(0.0, at.y)),
+    ] {
+        let mut sim = ui.simulator();
+        sim.point_at(from);
+        sim.simulate([
+            iced::Event::Mouse(mouse::Event::CursorMoved { position: from }),
+            iced::Event::Mouse(mouse::Event::ButtonPressed(mouse::Button::Left)),
+        ]);
+        // The widget follows the cursor, as the runtime moves it.
+        sim.point_at(to);
+        sim.simulate([
+            iced::Event::Mouse(mouse::Event::CursorMoved { position: to }),
+            iced::Event::Mouse(mouse::Event::ButtonReleased(mouse::Button::Left)),
+            key_press(Key::Character("c".into()), Code::KeyC, Modifiers::COMMAND),
+        ]);
+        copies.extend(sim.into_messages().filter_map(|m| match m {
+            Message::LocalDiff(diff_view::Message::CopyText(text))
+            | Message::CommitDiff(diff_view::Message::CopyText(text)) => Some(text),
+            _ => None,
+        }));
+    }
+    copies
+}
+
+#[tokio::test]
+async fn a_diff_title_path_can_be_drag_selected_and_copied() {
+    use keyboard::key::Code;
+    use keyboard::{Key, Modifiers};
+    let mut ui = Ui::open().await;
+    let _ = ui.click("third").await;
+    ui.settle();
+    let path = "src/lib.rs";
+    let copies = copied_from_diff_title(&ui, path);
+    let [part, all] = &copies[..] else {
+        panic!("two copies of {path}");
+    };
+    assert!(
+        !part.is_empty() && part.len() < path.len() && path.starts_with(part.as_str()),
+        "the start of {path}: {part:?}"
+    );
+    assert_eq!(all, path);
+    // Selecting there drops the diff lines' selection: only one shows,
+    // and it is the one ⌘C copies. A plain click selects nothing there,
+    // so it leaves the lines alone.
+    let at = ui
+        .targets()
+        .into_iter()
+        .filter(|t| t.label == path)
+        .max_by(|a, b| a.at.x.total_cmp(&b.at.x))
+        .expect("the path")
+        .at;
+    let clears = |m: &Message| matches!(m, Message::CommitDiff(diff_view::Message::ClearSelection));
+    assert!(
+        !ui.press(at, mouse::Button::Left).iter().any(clears),
+        "a click on the path keeps the lines"
+    );
+    let mut sim = ui.simulator();
+    sim.point_at(at);
+    sim.simulate([
+        iced::Event::Mouse(mouse::Event::CursorMoved { position: at }),
+        iced::Event::Mouse(mouse::Event::ButtonPressed(mouse::Button::Left)),
+    ]);
+    let to = Point::new(at.x + 20.0, at.y);
+    sim.point_at(to);
+    sim.simulate([
+        iced::Event::Mouse(mouse::Event::CursorMoved { position: to }),
+        iced::Event::Mouse(mouse::Event::ButtonReleased(mouse::Button::Left)),
+    ]);
+    assert!(
+        sim.into_messages().filter(|m| clears(m)).count() == 1,
+        "a drag across the path clears the lines, once"
+    );
+    let copied = ui
+        .send(Message::CommitDiff(diff_view::Message::CopyText(
+            "src/".into(),
+        )))
+        .await;
+    assert_eq!(copied.clipboard, 1);
+    assert_eq!(ui.flash(), "copied src/");
+
+    // Any other key ends the selection: ⌘A then ⌘C copies the diff, and
+    // a dialog opened by a key leaves no hidden selection to take ⌘C.
+    let at = ui
+        .targets()
+        .into_iter()
+        .filter(|t| t.label == path)
+        .max_by(|a, b| a.at.x.total_cmp(&b.at.x))
+        .expect("the path")
+        .at;
+    for (key, code, modifiers) in [
+        ("a", Code::KeyA, Modifiers::COMMAND),
+        ("]", Code::BracketRight, Modifiers::COMMAND),
+    ] {
+        let mut sim = ui.simulator();
+        sim.point_at(at);
+        sim.simulate([
+            iced::Event::Mouse(mouse::Event::CursorMoved { position: at }),
+            iced::Event::Mouse(mouse::Event::ButtonPressed(mouse::Button::Left)),
+            iced::Event::Mouse(mouse::Event::ButtonReleased(mouse::Button::Left)),
+            iced::Event::Mouse(mouse::Event::ButtonPressed(mouse::Button::Left)),
+            iced::Event::Mouse(mouse::Event::ButtonReleased(mouse::Button::Left)),
+            key_press(Key::Character(key.into()), code, modifiers),
+            key_press(Key::Character("c".into()), Code::KeyC, Modifiers::COMMAND),
+            // ⌘ let go, as the window reports it: else the next press is
+            // a ⌘-click, which starts no selection.
+            iced::Event::Keyboard(keyboard::Event::ModifiersChanged(Modifiers::empty())),
+        ]);
+        let copied: Vec<_> = sim
+            .into_messages()
+            .filter(|m| matches!(m, Message::CommitDiff(diff_view::Message::CopyText(_))))
+            .collect();
+        assert!(copied.is_empty(), "⌘{key} then ⌘C: {copied:?}");
+    }
+
+    // The working tree's diff has the same title.
+    let mut ui = working_tree(ui).await;
+    let _ = ui.click("a.txt").await;
+    ui.settle();
+    let copies = copied_from_diff_title(&ui, "a.txt");
+    assert_eq!(
+        copies.last().map(String::as_str),
+        Some("a.txt"),
+        "{copies:?}"
+    );
+}
