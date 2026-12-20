@@ -1934,7 +1934,6 @@ impl Feature for State {
             }),
             Message::Act(a) => self.output_for(a).map_or_else(Update::none, Update::output),
             Message::StartAgentAt(path) => {
-                self.last_click = None;
                 let show = self.select(path);
                 let start = self.output_for(Action::StartAgent(None));
                 match (show, start) {
