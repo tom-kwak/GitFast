@@ -835,6 +835,12 @@ impl Ui {
         ui
     }
 
+    /// Puts new terminals in the bottom panel, for tests of the panel and
+    /// of moving to the TERMINAL tab; they open as a tab by default.
+    pub fn terminal_in_panel(&mut self) {
+        self.app.settings.appearance.terminal_in_tab = false;
+    }
+
     /// gf with no tab open; the fixture is in the recent list.
     pub async fn welcome() -> Self {
         Self::welcome_to(Fixture::new())
@@ -8526,6 +8532,7 @@ fn a_shell_takes_the_height_set_in_another_tab_when_shown() {
     let _entered = runtime.enter();
     pollster::block_on(async {
         let mut ui = Ui::open().await;
+        ui.terminal_in_panel();
         // Frames drawn to compare clicks would take the shell's size and
         // drop what it sends; here only the hovers lay it out.
         ui.measure = false;
@@ -8574,6 +8581,7 @@ fn the_terminal_moves_to_a_repository_tab_and_back_with_the_same_shell() {
     let _entered = runtime.enter();
     pollster::block_on(async {
         let mut ui = Ui::open().await;
+        ui.terminal_in_panel();
         ui.measure = false;
         let _ = ui.click("▣ terminal").await;
         hover_shell(&mut ui).await;
@@ -8641,6 +8649,7 @@ fn the_terminal_moves_to_a_repository_tab_and_back_with_the_same_shell() {
 #[tokio::test]
 async fn the_maximized_shell_stays_when_opening_a_worktree_and_coming_back() {
     let mut ui = Ui::open().await;
+    ui.terminal_in_panel();
     ui.measure = false;
     let folder = tempfile::tempdir().expect("worktree parent");
     let path = folder
@@ -8733,6 +8742,7 @@ fn terminals_keep_their_shell_and_worktree_when_switching_panels_and_tabs() {
     let _entered = runtime.enter();
     pollster::block_on(async {
         let mut ui = Ui::open().await;
+        ui.terminal_in_panel();
         let _ = ui.click("▣ terminal").await;
         let first = ui.app.tabs[0].terminal.id().expect("first shell");
         let header = terminal_header(&ui);
@@ -8913,6 +8923,7 @@ fn terminal_list_starts_shows_and_closes_shells() {
     let _entered = runtime.enter();
     pollster::block_on(async {
         let mut ui = Ui::open().await;
+        ui.terminal_in_panel();
         let _ = ui.click("▣ terminal").await;
         let shell = crate::platform::shell_name();
         let first = ui.app.tabs[0].terminal.id().expect("first shell");
@@ -9133,8 +9144,26 @@ fn the_list_of_shells_narrows_to_its_marks_and_remembers_it() {
 }
 
 #[tokio::test]
+async fn the_terminal_opens_as_a_tab_by_default() {
+    let mut ui = Ui::open().await;
+    ui.measure = false;
+    let _ = ui.click("▣ terminal").await;
+    assert!(ui.app.tabs[0].terminal.tab_selected());
+    assert!(ui.app.terminal_has_focus(), "the shell takes the keys");
+
+    let _ = ui.click("❐").await;
+    assert!(ui.app.tabs[0].terminal.in_panel());
+    let saved = gf_config::Settings::load(&ui.app.paths.settings_file()).expect("saved");
+    assert!(
+        !saved.appearance.terminal_in_tab,
+        "the panel is kept for next time"
+    );
+}
+
+#[tokio::test]
 async fn moving_the_terminal_in_one_tab_moves_it_in_every_tab_and_is_remembered() {
     let mut ui = Ui::open().await;
+    ui.terminal_in_panel();
     ui.measure = false;
     let _ = ui.click("▣ terminal").await;
     let _ = ui.click("⛶").await;
@@ -9343,6 +9372,7 @@ async fn shell_exits_leave_history_find_focused() {
     use iced_term::{AlacrittyEvent, BackendCommand, Event::BackendCall};
 
     let mut ui = Ui::open_with(renamed_file_repo).await;
+    ui.terminal_in_panel();
     let _ = ui.send(Message::Terminals(terminal::Message::New)).await;
     let first = ui.app.tabs[0].terminal.id().expect("first shell");
     let _ = ui.send(Message::Terminals(terminal::Message::New)).await;
@@ -9395,6 +9425,7 @@ fn interactive_terminal_program_receives_wheel_buttons_at_the_pointer() {
     let _entered = runtime.enter();
     pollster::block_on(async {
         let mut ui = Ui::open().await;
+        ui.terminal_in_panel();
         let _ = ui.click("▣ terminal").await;
         let shell = &ui.app.tabs[0].terminal;
         let id = shell.id().expect("shell");
@@ -9539,6 +9570,7 @@ fn shell_keys_paste_and_the_right_click_menu() {
     let _entered = runtime.enter();
     pollster::block_on(async {
         let mut ui = Ui::open().await;
+        ui.terminal_in_panel();
         let _ = ui.click("▣ terminal").await;
         let id = ui.app.tabs[0].terminal.id().expect("a shell");
         let header = terminal_header(&ui);
