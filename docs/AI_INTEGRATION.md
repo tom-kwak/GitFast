@@ -10,7 +10,7 @@
 워크트리의 gf 내장 터미널에서 Claude Code, Codex, GitHub Copilot CLI 중 하나를 직접 실행합니다. gf는 hook으로 어느 워크트리에서 작업하는지, 어떤 도구를 실행 중인지, 응답이나 권한 결정을 기다리는지 보여 줍니다. 권한 요청에는 에이전트가 실행 중인 터미널에서 응답합니다.
 
 1. **Settings → AGENTS**에서 원하는 CLI의 **Install**을 누릅니다.
-2. 워크트리의 내장 터미널을 열고 `claude`, `codex`, `copilot` 중 하나를 실행합니다. 새 워크트리라면 **New worktree** 다이얼로그에서 연결된 에이전트마다 있는 `start <key> in its terminal`(기본 꺼짐)을 체크하면 트리를 만들고 탭을 연 뒤 그 탭의 새 셸에서 바로 시작합니다(`App::agents_after_open`, 체크하면 "open it in a tab"이 꺼져 있어도 탭을 엽니다). Codex에서 gf hook의 신뢰를 요청하면 Codex의 `/hooks`에서 확인합니다.
+2. 워크트리의 내장 터미널을 열고 `claude`, `codex`, `copilot` 중 하나를 실행합니다. 워크트리 카드의 에이전트 버튼(`s`)은 그 트리의 탭에서 새 셸을 열어 바로 시작하고, 탭이 없으면 먼저 엽니다(`App::agents_after_open`). **New worktree** 다이얼로그는 에이전트를 시작하지 않습니다. Codex에서 gf hook의 신뢰를 요청하면 Codex의 `/hooks`에서 확인합니다.
 3. **WORKTREES**에서 상태를 확인합니다. 카드에 포커스가 있을 때 `a` 또는 메뉴의 **show agent**로 해당 터미널을 엽니다. 연결된 에이전트가 있으면 카드마다 시작 버튼(`✦ claude`, 여럿이면 `✦ agent ▾`)이 있어 그 워크트리에서 바로 시작합니다(아래 §4 WORKTREES 카드).
 
 ## 2. 조사 결과: 공개된 연동 방법

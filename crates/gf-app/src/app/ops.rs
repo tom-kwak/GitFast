@@ -1269,14 +1269,10 @@ impl App {
                     path,
                     open,
                     include,
-                    agents,
                 } = &kind
                 {
                     if *include {
                         tasks.push(self.copy_included(id, path.clone()));
-                    }
-                    if !agents.is_empty() {
-                        self.agents_after_open.push((path.clone(), agents.clone()));
                     }
                     if *open {
                         tasks.push(self.update(Message::Open(path.clone())));

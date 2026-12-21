@@ -4688,6 +4688,41 @@ async fn a_new_worktree_checks_an_existing_branch_out_instead_of_failing() {
 }
 
 #[tokio::test]
+async fn the_new_worktree_dialog_follows_the_branch_typed_in() {
+    let mut ui = Ui::open_with(|r| {
+        r.git(&["branch", "side"]);
+    })
+    .await;
+    let _ = ui
+        .send(Message::RefsMode(worktrees::RefsMode::Worktrees))
+        .await;
+    let _ = ui.send(Message::Worktrees(worktrees::Message::New)).await;
+    let name = ui.app.tabs[0].name();
+    let placeholder = |ui: &Ui| {
+        ui.app.dialog.as_ref().expect("dialog").fields[1]
+            .placeholder
+            .clone()
+    };
+    assert!(ui.shows("Check a branch out in its own folder."));
+    assert!(placeholder(&ui).ends_with(&format!("{name}-worktrees/<branch>")));
+
+    let _ = ui
+        .send(Message::Dialog(dialog::Message::Field(
+            0,
+            "feature/x".into(),
+        )))
+        .await;
+    assert!(ui.shows("Start the new branch feature/x in its own folder."));
+    assert!(placeholder(&ui).ends_with(&format!("{name}-worktrees/feature-x")));
+
+    let _ = ui
+        .send(Message::Dialog(dialog::Message::Field(0, "side".into())))
+        .await;
+    assert!(ui.shows("Check side out in its own folder."));
+    assert!(placeholder(&ui).ends_with(&format!("{name}-worktrees/side")));
+}
+
+#[tokio::test]
 async fn a_worktrees_branch_merges_into_its_base_in_the_tab_of_the_base() {
     let mut ui = Ui::open_with(|_| {}).await;
     let _ = ui
@@ -11282,18 +11317,13 @@ fn an_agents_last_turn_shows_what_it_changed() {
 }
 
 #[tokio::test]
-async fn a_new_worktree_offers_to_start_a_connected_agent_in_it() {
+async fn agents_wait_for_their_own_trees_tab_to_open() {
     use crate::features::settings_view::{AgentRow, Probe};
     use gf_agent::install::HookState;
     let mut ui = Ui::open().await;
     let _ = ui
         .send(Message::RefsMode(worktrees::RefsMode::Worktrees))
         .await;
-    // Nothing connected: no such box.
-    let _ = ui.send(Message::Worktrees(worktrees::Message::New)).await;
-    assert!(!ui.shows("start claude in its terminal"));
-    let _ = ui.send(Message::Dialog(dialog::Message::Cancel)).await;
-
     ui.app.settings_page.agents = vec![AgentRow {
         provider: gf_agent::provider::find("claude").expect("provider"),
         file: PathBuf::from("settings.json"),
@@ -11302,8 +11332,10 @@ async fn a_new_worktree_offers_to_start_a_connected_agent_in_it() {
         after_install: None,
         additional_hook_file: None,
     }];
+    // The New worktree dialog does not start agents: the card does.
     let _ = ui.send(Message::Worktrees(worktrees::Message::New)).await;
-    assert!(ui.shows("start claude in its terminal"));
+    assert!(ui.shows("New worktree"));
+    assert!(!ui.shows("in its terminal"));
     let _ = ui.send(Message::Dialog(dialog::Message::Cancel)).await;
 
     // Once a tree's tab opens, its agents start there; another tree's

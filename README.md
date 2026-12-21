@@ -285,8 +285,7 @@ own worktree. Press `t` on a worktree to open it in a tab with its shell, run
   connected agents (`claude`, or `agent ▾` for several; `s` from the
   keyboard) that starts one in a new shell of that tree's tab, opening the
   tab first if none shows the tree. A card with an agent at work gets a
-  `+` to start another. The New worktree dialog can start a connected
-  agent in the new tree's shell as well.
+  `+` to start another.
 - **Status line**: its agent button shows the most pressing state of the
   agents in all tabs, and a click goes to that agent's shell.
 - **Set up once**: connect Claude Code, Codex or Copilot CLI in Settings →
