@@ -30,7 +30,7 @@ use crate::features::context_menu::{Entry, Menu};
 use crate::nav::{self, Key, Moved, Nav};
 use crate::paged::Paged;
 use crate::repo_tab::{HISTORY_PAGE, History, Snapshot};
-use crate::theme::{Tokens, style};
+use crate::theme::{TextWidth, Tokens, style};
 use crate::widgets::graph_canvas;
 use crate::widgets::virtual_list::{self, ScrollPos, columns, virtual_list};
 use crate::widgets::{self, colored, dim, format, mono};
@@ -691,39 +691,25 @@ const MIN_TEXT_COLS: usize = 10;
 /// Badges and summary as one text line, cut to fit `budget` columns.
 struct SummaryLine {
     parts: Vec<(String, Option<badges::Kind>)>,
-    /// Display width in columns.
-    cols: usize,
     /// Whether the summary ends in `…`.
     cut: bool,
 }
 
-/// The badges of `c` (each label cut at [`BADGE_COLS`]) and its summary,
-/// cut with `…` where the line would pass `budget` columns.
-/// `usize::MAX` measures the line uncut.
-/// Columns of `c`'s summary line with all the room it wants: what the list
-/// needs to show the whole of it.
-pub(crate) fn summary_cols(c: &Commit, badges: Option<&Vec<Badge>>) -> usize {
-    summary_line(c, badges, usize::MAX, letter).cols
+/// Width of `c`'s summary line with all the room it wants, in each font:
+/// what the list needs to show the whole of it.
+pub(crate) fn summary_width(c: &Commit, badges: Option<&Vec<Badge>>) -> TextWidth {
+    let badges = badge_parts(badges)
+        .iter()
+        // Badges keep the room of their columns (see `summary_line`).
+        .map(|(s, _)| TextWidth::cols(columns(s)).max(TextWidth::of(s)))
+        .fold(TextWidth::default(), |all, badge| all + badge);
+    badges + TextWidth::of(&c.summary)
 }
 
-/// Columns of a letter in monospace text.
-fn letter(c: char) -> f32 {
-    if crate::widgets::virtual_list::char_columns(c) == 2 {
-        2.0
-    } else {
-        1.0
-    }
-}
-
-/// `letter_cols`: the width of a letter as drawn, in columns
-/// ([`Tokens::letter_cols`]).
-fn summary_line(
-    c: &Commit,
-    badges: Option<&Vec<Badge>>,
-    budget: usize,
-    letter_cols: impl Fn(char) -> f32,
-) -> SummaryLine {
-    let mut parts: Vec<(String, Option<badges::Kind>)> = Vec::new();
+/// The badges of a line, each label cut at [`BADGE_COLS`], then the count
+/// of those folded.
+fn badge_parts(badges: Option<&Vec<Badge>>) -> Vec<(String, Option<badges::Kind>)> {
+    let mut parts = Vec::new();
     if let Some(refs) = badges {
         for b in refs.iter().take(MAX_BADGES) {
             parts.push((
@@ -735,7 +721,20 @@ fn summary_line(
             parts.push((format!("+{} ", refs.len() - MAX_BADGES), None));
         }
     }
-    let badge_cols: usize = parts.iter().map(|(s, _)| columns(s)).sum();
+    parts
+}
+
+/// The badges of `c` ([`badge_parts`]) and its summary, cut with `…` where
+/// the line would pass `budget` columns.
+/// `letter_cols`: the width of a letter as drawn, in columns
+/// ([`Tokens::letter_cols`]).
+fn summary_line(
+    c: &Commit,
+    badges: Option<&Vec<Badge>>,
+    budget: usize,
+    letter_cols: impl Fn(char) -> f32,
+) -> SummaryLine {
+    let mut parts = badge_parts(badges);
     // Capitals may run wider than their columns.
     #[allow(clippy::cast_precision_loss)]
     let badge_room = parts
@@ -746,9 +745,8 @@ fn summary_line(
     let room = (budget as f32 - badge_room).max(MIN_TEXT_COLS as f32);
     let text = format::truncate_measured(&c.summary, room, letter_cols);
     let cut = text != c.summary;
-    let cols = badge_cols + columns(&text);
     parts.push((text, None));
-    SummaryLine { parts, cols, cut }
+    SummaryLine { parts, cut }
 }
 
 #[allow(clippy::too_many_arguments)]
@@ -1414,7 +1412,7 @@ impl State {
         let decor = &snap.badges;
         // Worked out while the history loaded (walking every commit here
         // took 50 ms on the first frame of an 80 000-commit history).
-        let (lanes, widest) = (history.lanes, history.widest);
+        let (lanes, widest) = (history.lanes, t.text_cols(history.widest));
         let graph_px = graph_canvas::width_for(lanes);
         // graph, hash, marker, author, date + gaps and padding: all but the summary.
         let fixed_px = graph_px + t.cols(8 + AUTHOR_COLS + DATE_COLS) + 5.0 * 6.0 + 12.0;
@@ -1752,6 +1750,20 @@ mod tests {
             .collect()
     }
 
+    /// Columns of a letter in monospace text.
+    fn letter(c: char) -> f32 {
+        if crate::widgets::virtual_list::char_columns(c) == 2 {
+            2.0
+        } else {
+            1.0
+        }
+    }
+
+    /// Columns a line takes in monospace text.
+    fn cols(line: &SummaryLine) -> usize {
+        line.parts.iter().map(|(s, _)| columns(s)).sum()
+    }
+
     #[test]
     fn summaries_are_cut_to_the_room_and_shown_whole_on_hover() {
         let mut c = commits(1).remove(0);
@@ -1765,7 +1777,7 @@ mod tests {
 
         let narrow = summary_line(&c, None, 30, letter);
         assert!(narrow.cut);
-        assert_eq!(narrow.cols, 30);
+        assert_eq!(cols(&narrow), 30);
         assert!(narrow.parts[0].0.ends_with('…'));
         c.body = "why".into();
         // Only the summary line: the body is in the detail box.
@@ -1775,7 +1787,41 @@ mod tests {
         c.summary = "가".repeat(20);
         assert!(summary_line(&c, None, 39, letter).cut);
         assert!(!summary_line(&c, None, 40, letter).cut);
-        assert_eq!(summary_line(&c, None, usize::MAX, letter).cols, 40);
+        assert_eq!(cols(&summary_line(&c, None, usize::MAX, letter)), 40);
+    }
+
+    /// What the list makes room for is what the row needs, in every font.
+    #[test]
+    fn the_widest_summary_is_shown_whole() {
+        let refs = vec![Badge {
+            label: "Вепрь/WWW".into(),
+            kind: badges::Kind::Branch,
+        }];
+        let mut c = commits(1).remove(0);
+        for summary in [
+            "Исправить ошибку входа при пустом пароле и добавить тест",
+            "Διόρθωση σφάλματος σύνδεσης με κενό κωδικό",
+            "Corrige l’échec à l’ouverture — déjà vu…",
+            "WWWWWWWWWWWWMMMMMMMMMMMM@@@@@@",
+            "illicit little lists fill till ill",
+            "로그인 오류 수정",
+        ] {
+            c.summary = summary.into();
+            for name in ["dark", "modern-dark", "studio-dark"] {
+                let t = crate::theme::preset(name);
+                for refs in [None, Some(&refs)] {
+                    let cols = t.text_cols(summary_width(&c, refs));
+                    let line = summary_line(&c, refs, cols, |c| t.letter_cols(c));
+                    assert!(!line.cut, "{name}: {summary}");
+                }
+            }
+        }
+        // Not much more than its letters take: Cyrillic counted as wide as
+        // can be took over 90 columns.
+        c.summary = "Исправить ошибку входа при пустом пароле и добавить тест".into();
+        let t = crate::theme::preset("studio-dark");
+        let cols = t.text_cols(summary_width(&c, None));
+        assert!(cols <= c.summary.chars().count() + 5, "{cols}");
     }
 
     #[test]
@@ -1788,11 +1834,11 @@ mod tests {
         }];
         // `(main) ` is 7 columns: 23 left for the summary.
         let line = summary_line(&c, Some(&refs), 30, letter);
-        assert_eq!(line.cols, 30);
+        assert_eq!(cols(&line), 30);
         assert!(line.cut);
         // However narrow, the summary keeps MIN_TEXT_COLS.
         let line = summary_line(&c, Some(&refs), 0, letter);
-        assert_eq!(line.cols, 7 + MIN_TEXT_COLS);
+        assert_eq!(cols(&line), 7 + MIN_TEXT_COLS);
     }
 
     #[test]

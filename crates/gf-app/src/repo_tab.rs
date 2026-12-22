@@ -19,6 +19,7 @@ use gf_watch::RepoWatcher;
 use crate::badges::Badges;
 use crate::features::{changes, commit_box, diff_view, history, sidebar, worktrees};
 use crate::paged::Paged;
+use crate::theme::TextWidth;
 
 use refresh::Refresh;
 
@@ -44,10 +45,10 @@ pub struct History {
     pub(crate) layout: graph::Layout,
     /// Most lanes a row touches (the graph column's width).
     pub lanes: usize,
-    /// Columns of the widest summary line, badges included (see
-    /// [`history::summary_cols`]): the list's width, worked out here off
+    /// The widest summary line, badges included (see
+    /// [`history::summary_width`]): the list's width, worked out here off
     /// the UI thread rather than by walking every commit in `view`.
-    pub widest: usize,
+    pub widest: TextWidth,
 }
 
 impl History {
@@ -228,13 +229,12 @@ fn lanes(rows: &[GraphRow]) -> usize {
     rows.iter().map(|g| g.width).max().unwrap_or(1)
 }
 
-/// Columns of the widest summary line of `commits`.
-fn widest(commits: &[Commit], badges: &Badges) -> usize {
+/// The widest summary line of `commits`, in each font.
+fn widest(commits: &[Commit], badges: &Badges) -> TextWidth {
     commits
         .iter()
-        .map(|c| history::summary_cols(c, badges.get(&c.id)))
-        .max()
-        .unwrap_or(0)
+        .map(|c| history::summary_width(c, badges.get(&c.id)))
+        .fold(TextWidth::default(), TextWidth::max)
 }
 
 /// Which parts of a [`Snapshot`] a refresh reads again; the rest is kept
@@ -1670,6 +1670,6 @@ mod tests {
         let bare = History::load(&r, Vec::new(), true, 20, &Badges::default())
             .await
             .expect("bare");
-        assert!(longer.history.widest > bare.widest);
+        assert!(longer.history.widest.columns > bare.widest.columns);
     }
 }

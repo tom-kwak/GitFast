@@ -271,6 +271,19 @@ impl Tokens {
         }
     }
 
+    /// The same in monospace columns, whole ones that surely hold it.
+    pub fn text_cols(&self, width: TextWidth) -> usize {
+        if self.look.ui_font {
+            // One more than the whole part: a sum of letters may come out
+            // a hair wider than the sum it is compared with.
+            #[allow(clippy::cast_possible_truncation, clippy::cast_sign_loss)]
+            let whole = (self.text_width(width) / self.char_width()) as usize;
+            whole + 1
+        } else {
+            width.columns
+        }
+    }
+
     /// Height of a list row that is `factor` × the font size in the
     /// terminal look; the look's `row_scale` makes it roomier.
     pub fn row(&self, factor: f32) -> f32 {
