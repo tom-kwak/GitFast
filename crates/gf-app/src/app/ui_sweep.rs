@@ -10345,6 +10345,26 @@ fn an_agent_session_is_remembered_by_its_title_and_can_be_continued() {
                 .map(|r| r.title.clone())
         };
 
+        // Stands in for the agent: at its prompt, titles are the shell's.
+        let _ = ui
+            .send(Message::Terminal(iced_term::Event::BackendCall(
+                shell,
+                iced_term::BackendCommand::Write(b"sleep 300\r".to_vec()),
+            )))
+            .await;
+        let deadline = std::time::Instant::now() + Duration::from_secs(15);
+        while !matches!(
+            ui.app.tabs[0]
+                .terminal
+                .session(shell)
+                .expect("shell")
+                .current_job(),
+            crate::features::terminal::Job::Running(Some(program)) if program == "sleep"
+        ) {
+            assert!(std::time::Instant::now() < deadline, "it never ran");
+            tokio::time::sleep(Duration::from_millis(20)).await;
+        }
+
         // One that only started has nothing to go back to.
         let _ = ui.send(hook("SessionStart")).await;
         assert_eq!(title(&ui), None);
@@ -10413,6 +10433,7 @@ fn an_agent_session_is_remembered_by_its_title_and_can_be_continued() {
             cwd: tree.clone(),
             transcript: None,
             used: 1,
+            seen: 1,
         });
         let _ = ui.send(Message::AgentSessions(other)).await;
         let _ = ui.send(hook("UserPromptSubmit")).await;
@@ -10560,6 +10581,10 @@ fn an_agent_session_run_outside_gf_can_be_continued_here() {
         let _ = ui.send(resume("old")).await;
         assert!(!ui.shows("Continue agent session"));
         let shell = ui.app.tabs[0].terminal.id().expect("a shell");
+        // Picked again before the agent is up: the same shell, no second one.
+        let _ = ui.send(resume("old")).await;
+        assert_eq!(ui.app.tabs[0].terminal.id(), Some(shell));
+        assert!(!ui.app.tabs[0].terminal.list_shown(), "one shell");
 
         // Its next prompt here makes it gf's own, under the name it had.
         let _ = ui
@@ -10585,9 +10610,55 @@ fn an_agent_session_run_outside_gf_can_be_continued_here() {
         let forget = ui.app.forget_agent_session(&tree, "claude", "late", None);
         let _ = ui.finish(forget).await;
         let _ = ui.send(Message::WindowFocus(true)).await;
-        let found = &ui.app.sessions.outside;
-        assert_eq!(found.len(), 1, "{found:?}");
-        assert_eq!(found[0].session, "fresh");
+        // `old` is gf's now, and still looked at.
+        let mut found: Vec<_> = ui
+            .app
+            .sessions
+            .outside
+            .iter()
+            .map(|r| r.session.as_str())
+            .collect();
+        found.sort_unstable();
+        assert_eq!(found, ["fresh", "old"]);
+
+        // After a restart: both ran in gf, one went on elsewhere since.
+        write("moved", "Moved on", 60);
+        write("rested", "Rested", 60);
+        let now = std::time::SystemTime::now()
+            .duration_since(std::time::UNIX_EPOCH)
+            .expect("time")
+            .as_secs();
+        let mut history = History::default();
+        for (id, seen) in [("moved", now - 300), ("rested", now - 58)] {
+            history.prompted(gf_agent::history::Record {
+                agent: "claude".into(),
+                session: id.into(),
+                title: String::new(),
+                titled: false,
+                cwd: tree.clone(),
+                transcript: Some(logs.join(format!("{id}.jsonl"))),
+                used: now - 300,
+                seen,
+            });
+        }
+        let _ = ui.send(Message::AgentSessions(history)).await;
+        let _ = ui.send(Message::WindowFocus(true)).await;
+        // Named by the agent's file again, as gf's file has no prompts.
+        let title = |ui: &Ui, id: &str| {
+            let ours = ui.app.sessions.history.find("claude", id);
+            ours.expect("kept").title.clone()
+        };
+        assert_eq!(title(&ui, "moved"), "Moved on");
+        assert_eq!(title(&ui, "rested"), "Rested");
+        // It may still be open there: asked, though it is gf's own.
+        let _ = ui.send(resume("moved")).await;
+        assert!(ui.shows("Continue agent session"));
+        assert_eq!(ui.app.tabs[0].terminal.id(), Some(shell));
+        let _ = ui.send(Message::Dialog(dialog::Message::Cancel)).await;
+        // What the agent wrote as gf's own shell left it is no use elsewhere.
+        let _ = ui.send(resume("rested")).await;
+        assert!(!ui.shows("Continue agent session"));
+        assert_ne!(ui.app.tabs[0].terminal.id(), Some(shell));
     });
 }
 

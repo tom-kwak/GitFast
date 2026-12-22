@@ -26,12 +26,18 @@ use crate::install::Target;
 use crate::provider::{Provider, valid_session};
 use crate::title;
 
-/// Conversations read per folder of Claude Code's, the latest first: more
+/// Sessions listed per folder of Claude Code's, the latest first: more
 /// than a menu shows.
-const PER_FOLDER: usize = 30;
-/// Conversations looked at of an agent that keeps those of all folders
-/// together, the latest first.
-const PER_AGENT: usize = 500;
+const PER_FOLDER: Limits = Limits {
+    kept: 30,
+    looked: 500,
+};
+/// Sessions listed of an agent that keeps those of all folders together,
+/// the latest first.
+const PER_AGENT: Limits = Limits {
+    kept: 500,
+    looked: 2000,
+};
 /// How far into a conversation its folder and first prompt are looked for.
 /// Attached files come before them at times (250 KB was seen).
 const HEAD: u64 = 1024 * 1024;
@@ -40,6 +46,28 @@ const HEAD: u64 = 1024 * 1024;
 const TAIL: u64 = 128 * 1024;
 /// Claude Code cuts longer folder names and adds a hash.
 const FOLDER_NAME_MAX: usize = 200;
+
+/// Where a search ends.
+#[derive(Clone, Copy)]
+struct Limits {
+    /// Sessions that can be continued.
+    kept: usize,
+    /// Conversations looked at for them: scripts may leave any number of
+    /// their own (`claude -p`) in between.
+    looked: usize,
+}
+
+/// How the caller wants a session listed.
+#[derive(Debug, Clone, Copy, PartialEq, Eq)]
+pub enum Want {
+    /// As one found here.
+    Listed,
+    /// gf has it already, and asks what became of it: it does not count
+    /// towards the limits.
+    Known,
+    /// Not at all.
+    Skipped,
+}
 
 /// What was read of each conversation, so the next scan reads only those
 /// that changed since.
@@ -59,15 +87,20 @@ struct Known {
 struct Found {
     path: PathBuf,
     session: String,
+    want: Want,
     modified: SystemTime,
     len: u64,
 }
 
 impl Found {
-    fn new(path: PathBuf, session: &str) -> Option<Self> {
+    fn new(path: PathBuf, session: &str, want: Want) -> Option<Self> {
+        if want == Want::Skipped {
+            return None;
+        }
         let meta = fs::metadata(&path).ok().filter(fs::Metadata::is_file)?;
         Some(Self {
             session: session.to_owned(),
+            want,
             modified: meta.modified().ok()?,
             len: meta.len(),
             path,
@@ -86,25 +119,25 @@ impl Found {
                 .modified
                 .duration_since(UNIX_EPOCH)
                 .map_or(0, |d| d.as_secs()),
+            seen: 0,
         }
     }
 }
 
 /// The sessions the agents of `targets` ran in `folders` or below them.
-/// `skip` names those not wanted (agent key, session), which then do not
-/// count towards the limits.
+/// `want` says how to take each (agent key, session).
 ///
 /// Reads files: not for the UI thread.
 pub fn scan(
     targets: &[Target],
     folders: &[PathBuf],
-    skip: impl Fn(&str, &str) -> bool,
+    want: impl Fn(&str, &str) -> Want,
     cache: &mut Cache,
 ) -> Vec<Record> {
     let folders: HashSet<&PathBuf> = folders.iter().collect();
     let before = std::mem::take(&mut cache.read);
     let mut scan = Scan {
-        skip: &skip,
+        want: &want,
         before,
         after: HashMap::new(),
     };
@@ -127,15 +160,49 @@ pub fn scan(
 }
 
 struct Scan<'a> {
-    skip: &'a dyn Fn(&str, &str) -> bool,
+    want: &'a dyn Fn(&str, &str) -> Want,
     before: HashMap<PathBuf, Known>,
     after: HashMap<PathBuf, Known>,
 }
 
 impl Scan<'_> {
-    /// Whether `session` can be continued and is wanted.
-    fn wants(&self, provider: &Provider, session: &str) -> bool {
-        valid_session(session) && !(self.skip)(provider.key, session)
+    fn want(&self, provider: &Provider, session: &str) -> Want {
+        if valid_session(session) {
+            (self.want)(provider.key, session)
+        } else {
+            Want::Skipped
+        }
+    }
+
+    /// What `read` makes of the conversations `found`, up to `limits`.
+    /// Those `read` leaves out only count as looked at.
+    fn up_to(
+        &mut self,
+        limits: Limits,
+        found: impl IntoIterator<Item = Found>,
+        mut read: impl FnMut(&mut Self, &Found) -> Option<Record>,
+    ) -> Vec<Record> {
+        let Limits {
+            mut kept,
+            mut looked,
+        } = limits;
+        let mut records = Vec::new();
+        for f in found {
+            let counts = f.want == Want::Listed;
+            if counts {
+                looked -= 1;
+            }
+            if let Some(record) = read(self, &f) {
+                records.push(record);
+                if counts {
+                    kept -= 1;
+                }
+            }
+            if kept == 0 || looked == 0 {
+                break;
+            }
+        }
+        records
     }
 
     /// What `read` makes of the file, unless it did not change since.
@@ -174,68 +241,55 @@ impl Scan<'_> {
                 .filter(|p| p.extension().is_some_and(|e| e == "jsonl"))
                 .filter_map(|p| {
                     let session = p.file_stem()?.to_str()?.to_owned();
-                    self.wants(target.provider, &session)
-                        .then(|| Found::new(p, &session))?
+                    let want = self.want(target.provider, &session);
+                    Found::new(p, &session, want)
                 })
                 .collect();
-            keep_latest(&mut found, PER_FOLDER);
-            for f in &found {
-                records.extend(self.cached(f, |f| read_claude(target.provider, f, name)));
-            }
+            known_then_latest(&mut found);
+            records.extend(self.up_to(PER_FOLDER, found, |scan, f| {
+                scan.cached(f, |f| read_claude(target.provider, f, name))
+            }));
         }
         Ok(records)
     }
 
     fn codex(&mut self, target: &Target) -> io::Result<Vec<Record>> {
-        let mut found = Vec::new();
-        // The days' folders, the latest first.
-        'days: for year in latest_first(&target.home().join("sessions"))? {
-            for month in latest_first(&year).unwrap_or_default() {
-                for day in latest_first(&month).unwrap_or_default() {
-                    for path in latest_first(&day).unwrap_or_default() {
-                        let Some(session) = rollout_session(&path) else {
-                            continue;
-                        };
-                        if self.wants(target.provider, &session) {
-                            found.extend(Found::new(path, &session));
-                        }
-                        if found.len() == PER_AGENT {
-                            break 'days;
-                        }
-                    }
-                }
-            }
-        }
         let titles = codex_titles(&target.home().join("session_index.jsonl"));
-        let mut records = Vec::new();
-        for f in &found {
-            let named = titles.get(&f.session);
-            if let Some(mut record) = self.cached(f, |f| read_codex(target.provider, f)) {
-                if let Some(title) = named {
-                    record.title.clone_from(title);
-                    record.titled = true;
-                }
-                records.push(record);
+        // The days' folders, the latest first, each read when it is reached.
+        let below = |dir: PathBuf| latest_first(&dir).unwrap_or_default();
+        let want = self.want;
+        let found = latest_first(&target.home().join("sessions"))?
+            .into_iter()
+            .flat_map(below)
+            .flat_map(below)
+            .flat_map(below)
+            .filter_map(|path| {
+                let session = rollout_session(&path).filter(|s| valid_session(s))?;
+                let want = want(target.provider.key, &session);
+                Found::new(path, &session, want)
+            });
+        Ok(self.up_to(PER_AGENT, found, |scan, f| {
+            let mut record = scan.cached(f, |f| read_codex(target.provider, f))?;
+            if let Some(title) = titles.get(&f.session) {
+                record.title.clone_from(title);
+                record.titled = true;
             }
-        }
-        Ok(records)
+            Some(record)
+        }))
     }
 
-    fn copilot(&self, target: &Target) -> io::Result<Vec<Record>> {
+    fn copilot(&mut self, target: &Target) -> io::Result<Vec<Record>> {
         let mut found: Vec<Found> = entries(&target.home().join("session-state"))?
             .into_iter()
             .filter_map(|dir| {
                 let session = dir.file_name()?.to_str()?;
                 // Without events there is no conversation to go back to.
-                self.wants(target.provider, session)
-                    .then(|| Found::new(dir.join("events.jsonl"), session))?
+                let want = self.want(target.provider, session);
+                Found::new(dir.join("events.jsonl"), session, want)
             })
             .collect();
-        keep_latest(&mut found, PER_AGENT);
-        Ok(found
-            .iter()
-            .filter_map(|f| read_copilot(target.provider, f))
-            .collect())
+        known_then_latest(&mut found);
+        Ok(self.up_to(PER_AGENT, found, |_, f| read_copilot(target.provider, f)))
     }
 }
 
@@ -250,9 +304,10 @@ fn latest_first(dir: &Path) -> io::Result<Vec<PathBuf>> {
     Ok(paths)
 }
 
-fn keep_latest(found: &mut Vec<Found>, most: usize) {
-    found.sort_by_key(|f| std::cmp::Reverse(f.modified));
-    found.truncate(most);
+/// The order to look in: those gf asks about, before a limit ends the
+/// search, then the latest first.
+fn known_then_latest(found: &mut [Found]) {
+    found.sort_by_key(|f| (f.want != Want::Known, std::cmp::Reverse(f.modified)));
 }
 
 /// The lines in the first [`HEAD`] bytes of a file that read as `T`.
@@ -540,19 +595,19 @@ mod tests {
         }
 
         fn scan(&mut self, folder: &str) -> Vec<(String, String, bool)> {
-            self.scan_without(folder, |_, _| false)
+            self.scan_for(folder, |_, _| Want::Listed)
         }
 
-        fn scan_without(
+        fn scan_for(
             &mut self,
             folder: &str,
-            skip: impl Fn(&str, &str) -> bool,
+            want: impl Fn(&str, &str) -> Want,
         ) -> Vec<(String, String, bool)> {
             let targets: Vec<_> = ALL
                 .into_iter()
                 .filter_map(|p| install::target(p, self.home.path(), |_| None))
                 .collect();
-            let mut found = scan(&targets, &[folder.into()], skip, &mut self.cache);
+            let mut found = scan(&targets, &[folder.into()], want, &mut self.cache);
             found.sort_by(|a, b| (&a.agent, &a.session).cmp(&(&b.agent, &b.session)));
             found
                 .into_iter()
@@ -749,19 +804,119 @@ mod tests {
         );
     }
 
+    /// Makes `path` last changed `idle` seconds ago.
+    fn set_idle(path: &Path, idle: u64) {
+        File::options()
+            .write(true)
+            .open(path)
+            .and_then(|f| f.set_modified(SystemTime::now() - std::time::Duration::from_secs(idle)))
+            .expect("set time");
+    }
+
     #[test]
     fn unwanted_sessions_do_not_take_the_place_of_others() {
         let mut f = Fixture::new();
-        for i in 0..PER_FOLDER + 5 {
+        for i in 0..PER_FOLDER.kept + 5 {
             f.write(
                 &format!(".claude/projects/-w-app/s{i}.jsonl"),
                 &[user("/w/app", "x")],
             );
         }
-        assert_eq!(f.scan("/w/app").len(), PER_FOLDER);
-        let wanted = |id: &str| id.ends_with('3');
-        let left = f.scan_without("/w/app", |agent, id| agent == "claude" && !wanted(id));
+        assert_eq!(f.scan("/w/app").len(), PER_FOLDER.kept);
+        let left = f.scan_for("/w/app", |_, id| {
+            if id.ends_with('3') {
+                Want::Listed
+            } else {
+                Want::Skipped
+            }
+        });
         assert_eq!(left.len(), 4, "s3, s13, s23, s33");
+    }
+
+    #[test]
+    fn sessions_gf_has_are_read_beside_the_others() {
+        let mut f = Fixture::new();
+        for i in 0..PER_FOLDER.kept + 5 {
+            let path = f.write(
+                &format!(".claude/projects/-w-app/s{i}.jsonl"),
+                &[user("/w/app", "x")],
+            );
+            set_idle(&path, i as u64);
+        }
+        // The oldest two are gf's: listed too, and the others still full.
+        let ours = [PER_FOLDER.kept + 3, PER_FOLDER.kept + 4].map(|i| format!("s{i}"));
+        let found = f.scan_for("/w/app", |_, id| {
+            if ours.iter().any(|o| o == id) {
+                Want::Known
+            } else {
+                Want::Listed
+            }
+        });
+        assert_eq!(found.len(), PER_FOLDER.kept + 2);
+        for id in &ours {
+            assert!(found.iter().any(|(s, ..)| s == id), "{id}");
+        }
+    }
+
+    #[test]
+    fn runs_by_programs_do_not_take_the_place_of_the_users_sessions() {
+        let mut f = Fixture::new();
+        let mine = f.write(
+            ".claude/projects/-w-app/mine.jsonl",
+            &[user("/w/app", "mine")],
+        );
+        set_idle(&mine, 3600);
+        let mut run = user("/w/app", "x");
+        run["entrypoint"] = "sdk-cli".into();
+        for i in 0..PER_FOLDER.kept + 5 {
+            f.write(
+                &format!(".claude/projects/-w-app/run{i}.jsonl"),
+                std::slice::from_ref(&run),
+            );
+        }
+        // Codex: by the date in the names.
+        f.write(
+            &format!(".codex/sessions/2026/12/01/rollout-2026-12-01T10-00-00-{ID}.jsonl"),
+            &[meta(&json!("cli")), says("mine too")],
+        );
+        for i in 0..PER_AGENT.kept + 5 {
+            let id = format!("01a22a05-0d6b-71c1-be77-{i:012}");
+            f.write(&rollout(&id), &[meta(&json!("exec")), says("x")]);
+        }
+        assert_eq!(
+            f.scan("/w/app"),
+            [entry("mine", "mine", false), entry(ID, "mine too", false)]
+        );
+    }
+
+    #[test]
+    fn a_search_ends_among_any_number_of_runs() {
+        let mut scan = Scan {
+            want: &|_, _| Want::Listed,
+            before: HashMap::new(),
+            after: HashMap::new(),
+        };
+        let limits = Limits { kept: 2, looked: 5 };
+        let found = || {
+            std::iter::repeat_with(|| Found {
+                path: PathBuf::new(),
+                session: "s".into(),
+                want: Want::Listed,
+                modified: UNIX_EPOCH,
+                len: 0,
+            })
+        };
+        let mut read = 0;
+        let none = scan.up_to(limits, found(), |_, _| {
+            read += 1;
+            None
+        });
+        assert_eq!((none.len(), read), (0, 5));
+        let provider = crate::provider::find("claude").expect("provider");
+        let two = scan.up_to(limits, found(), |_, f| {
+            Some(f.record(provider, "/w".into(), None))
+        });
+        assert_eq!(two.len(), 2);
     }
 
     #[test]

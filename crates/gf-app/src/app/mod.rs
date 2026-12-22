@@ -850,6 +850,7 @@ impl App {
             task,
             self.snapshot_ended_turns(),
             self.follow_agent_titles(),
+            self.follow_live_sessions(),
             self.follow_agent_folders(),
             self.sync_history_search(),
             self.load_due(),
