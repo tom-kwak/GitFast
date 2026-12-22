@@ -94,6 +94,7 @@ src/
 │  ├─ events.rs      iced의 키, 입력기, 창 이벤트를 App 메시지로 변환(전역 키 → KeyInput)
 │  ├─ layout.rs      창의 패널과 오버레이 배치, 구분선 드래그와 크기 저장
 │  ├─ repo_tabs.rs   저장소 탭 열기·전환·정렬·닫기, 최근 목록과 세션 복원
+│  ├─ agent_sessions.rs  에이전트 세션 기록(`agent-sessions.json`)과 이어가기([AI_INTEGRATION.md](AI_INTEGRATION.md) §11)
 │  ├─ permission_watch.rs  권한 대기 중 hook이 알리지 않는 거절 확인(Claude 대화 기록, Copilot `events.jsonl`)
 │  ├─ prompt_commands.rs  프롬프트 입력, 내장 명령, 직접 입력한 git 명령 실행과 결과 처리
 │  ├─ outputs.rs     피처 Output 처리(on_history, on_sidebar …)

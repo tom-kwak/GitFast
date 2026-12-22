@@ -14,6 +14,12 @@ pub struct Provider {
     pub programs: &'static [&'static str],
     pub events: Events,
     pub tools: Tools,
+    /// What continues a session, before its id: `claude --resume `.
+    pub resume: &'static str,
+    /// Its terminal titles end in the project's name (`task | gf`).
+    pub project_in_title: bool,
+    /// Terminal titles that name no task.
+    pub idle_titles: &'static [&'static str],
 }
 
 /// Hook event names, per meaning. An event may have several names.
@@ -53,6 +59,9 @@ pub const CLAUDE: Provider = Provider {
     key: "claude",
     name: "Claude Code",
     programs: &["claude"],
+    resume: "claude --resume ",
+    project_in_title: false,
+    idle_titles: &["Claude Code"],
     events: Events {
         session_start: &["SessionStart"],
         prompt: &["UserPromptSubmit"],
@@ -78,6 +87,9 @@ pub const CODEX: Provider = Provider {
     key: "codex",
     name: "Codex",
     programs: &["codex"],
+    resume: "codex resume ",
+    project_in_title: true,
+    idle_titles: &[],
     events: Events {
         session_start: &["SessionStart"],
         prompt: &["UserPromptSubmit"],
@@ -111,6 +123,9 @@ pub const COPILOT: Provider = Provider {
     key: "copilot",
     name: "GitHub Copilot CLI",
     programs: &["copilot"],
+    resume: "copilot --resume=",
+    project_in_title: false,
+    idle_titles: &["GitHub Copilot"],
     events: Events {
         session_start: &["SessionStart"],
         prompt: &["UserPromptSubmit"],
@@ -143,6 +158,9 @@ pub const LEGACY_GEMINI: Provider = Provider {
     key: "gemini",
     name: "Gemini CLI (no longer supported)",
     programs: &["gemini"],
+    resume: "",
+    project_in_title: false,
+    idle_titles: &[],
     events: Events {
         session_start: &[],
         prompt: &[],
@@ -167,6 +185,31 @@ pub const LEGACY_GEMINI: Provider = Provider {
 /// Providers that are no longer supported but may still have gf's hook.
 pub const LEGACY: [&Provider; 1] = [&LEGACY_GEMINI];
 
+/// Whether an agent's session id can be put into a command line as it is.
+pub fn valid_session(id: &str) -> bool {
+    (1..=128).contains(&id.len())
+        && !id.starts_with('-')
+        && id
+            .bytes()
+            .all(|b| b.is_ascii_alphanumeric() || b == b'-' || b == b'_')
+}
+
+impl Provider {
+    /// Whether `program`, as a shell names what it runs, is this agent.
+    /// Claude Code's npm package runs as `claude.exe` on macOS too.
+    pub fn runs_as(&self, program: &str) -> bool {
+        self.programs
+            .contains(&program.strip_suffix(".exe").unwrap_or(program))
+    }
+
+    /// The command line that continues `session`; `None` for an id that is
+    /// not safe to type into a shell.
+    pub fn resume_line(&self, session: &str) -> Option<String> {
+        (!self.resume.is_empty() && valid_session(session))
+            .then(|| format!("{}{session}", self.resume))
+    }
+}
+
 /// The provider with this key.
 pub fn find(key: &str) -> Option<&'static Provider> {
     ALL.into_iter().find(|p| p.key == key)
@@ -184,6 +227,31 @@ mod tests {
             assert_eq!(find(p.key), Some(p));
         }
         assert_eq!(find("nope"), None);
+    }
+
+    #[test]
+    fn an_agent_is_known_by_its_program() {
+        assert!(CLAUDE.runs_as("claude"));
+        assert!(CLAUDE.runs_as("claude.exe"));
+        assert!(!CLAUDE.runs_as("codex"));
+        assert!(!CLAUDE.runs_as("claude-desktop"));
+    }
+
+    #[test]
+    fn a_session_is_continued_by_its_id_only() {
+        let id = "22fefaa4-7f03-41ac-9cfe-44b7979b7178";
+        let lines = ALL.map(|p| p.resume_line(id).expect("a line"));
+        assert_eq!(
+            lines,
+            [
+                format!("claude --resume {id}"),
+                format!("codex resume {id}"),
+                format!("copilot --resume={id}"),
+            ]
+        );
+        for bad in ["", "a b", "a;b", "$(x)", "-r", "a\rb", "../a"] {
+            assert_eq!(CLAUDE.resume_line(bad), None, "{bad:?}");
+        }
     }
 
     #[test]

@@ -97,6 +97,16 @@ impl App {
                 self.terminal_focused = true;
                 tab.terminal.spawn_running(&launch, program)
             }
+            terminal::Message::Resume { key, session, cwd } => {
+                let Some(line) =
+                    gf_agent::provider::find(key).and_then(|p| p.resume_line(&session))
+                else {
+                    return Task::none();
+                };
+                self.terminal_focused = true;
+                tab.terminal
+                    .spawn_resuming(&launch, (key, session), &cwd, &line)
+            }
             // Done above, before the tab is borrowed.
             terminal::Message::ShowAgent(_)
             | terminal::Message::ToggleList
