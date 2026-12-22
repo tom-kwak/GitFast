@@ -42,7 +42,7 @@ cargo test --workspace
   위젯 상태를 유지합니다(실제 앱처럼 글자 shaping을 한 번만 합니다). `press`(클릭 미리보기)는 위젯
   상태를 따로 둬서 다음 실제 클릭이 더블클릭으로 잡히지 않게 합니다. 준비 단계가 있는 스윕은
   `Ui::open_prepared`로 준비된 저장소를 한 번만 만들고 이후에는 복사해 씁니다.
-- 화면을 디스플레이 없이 보려면 `GF_SHOT_DIR=<폴더> cargo test -p gf-app -- --ignored shots_of_each_look`를 씁니다. 고정 프리셋 5개로 히스토리·커밋 선택·작업 트리·설정 화면을 2× RGBA(`<이름>-<가로>x<세로>.rgba`)로 저장합니다(`Ui::shoot`). PNG로 바꿔 보면 배치와 색을 확인할 수 있습니다. `GF_SHOT_REPO=<저장소>`를 주면 그 저장소의 히스토리(복잡한 그래프)도 찍습니다. `shots_of_worktrees`는 대표 테마 3개에서 워크트리 패널을 케이스별(메인만, 작업 중·detached·잠김·폴더 삭제, 선택, 연결된 워크트리 탭)로 찍습니다. `shots_of_agent_logos`는 에이전트 셋의 제품 마크를 셸 목록·카드·메뉴·Settings → AGENTS에서 찍습니다.
+- 화면을 디스플레이 없이 보려면 `GF_SHOT_DIR=<폴더> cargo test -p gf-app -- --ignored shots_of_each_look`를 씁니다. 고정 프리셋 5개로 히스토리·커밋 선택·작업 트리·설정 화면을 2× RGBA(`<이름>-<가로>x<세로>.rgba`)로 저장합니다(`Ui::shoot`). PNG로 바꿔 보면 배치와 색을 확인할 수 있습니다. `GF_SHOT_REPO=<저장소>`를 주면 그 저장소의 히스토리(복잡한 그래프)도 찍습니다. `shots_of_worktrees`는 대표 테마 3개에서 워크트리 패널을 케이스별(메인만, 작업 중·detached·잠김·폴더 삭제, 선택, 연결된 워크트리 탭)로 찍습니다. `shots_of_studio`는 Studio의 메뉴·다이얼로그·창과 목록·편집기(되돌리기 목록, 탭 목록, 탭 전환기, 리베이스 편집기, 충돌 해결기)를 찍습니다. `shots_of_agent_logos`는 에이전트 셋의 제품 마크를 셸 목록·카드·메뉴·Settings → AGENTS에서 찍습니다.
 - UI는 테스트로 확인할 수 없는 부분(배치, 색, 실제 키 입력)이 있습니다. 앱을 띄워 확인하지 않았다면 결과 보고에 **"화면 미확인"**을 명시합니다.
 - 웰컴 화면의 빈 목록, 찾을 수 없는 폴더와 스크롤이 필요한 목록은 `GF_SHOT_DIR=<폴더> cargo test -p gf-app -- --ignored shots_of_welcome`로 캡처합니다.
 - 커밋은 사용자가 요청할 때만 합니다.
@@ -244,6 +244,11 @@ mod tests { /* update/nav 단위 테스트 */ }
      - 버튼 문구는 Studio에서 첫 글자가 대문자가 됩니다(`t.action()`). 브랜치·서버처럼 **이름으로 시작하는 버튼은 `widgets::named_button`**을 써서 원문을 지킵니다.
      - 여백은 `t.pad(y, x)`로 줍니다. 인자는 터미널 모양의 값이고 Look이 여유를 더합니다. 창·다이얼로그 제목은 `widgets::window_title`, 다이얼로그 본문 줄은 `widgets::box_line`을 씁니다.
      - 패널·섹션 제목은 대문자로 적고 `widgets::panel_title`에 넘깁니다(`widgets::panel*`은 자동). 장식 없는 제목은 `t.title()`을 씁니다. 목록 행 높이는 `t.row(배율)`로 정해 modern에서 넉넉해지게 합니다.
+     - 글자와 글자 사이 간격은 `.spacing(t.gap(6.0))`으로 줍니다. 터미널 모양에서는 공백 한 칸이던 자리가 가변폭 글꼴에서 붙어 보이지 않게 Look이 더합니다. 높이가 정해진 행은 `t.pad_x(x)`(좌우만), 창 안쪽 여백은 `t.window_pad()`를 씁니다.
+     - 목록의 가로 스크롤 폭은 글자 수가 아니라 `TextWidth`로 모읍니다(`TextWidth::of(글자)`, 고정폭 칸은 `TextWidth::cols(n)`). 데이터가 바뀔 때 한 번 재고, `view()`에서는 `t.text_width(폭)`으로 픽셀로 바꾸기만 합니다.
+     - 세로로 늘어선 행 앞의 한 글자(상태 `A`/`M`, 선택 표시)는 `widgets::code`나 고정된 폭의 칸(`widgets::current_mark`)에 둡니다. 가변폭이면 뒤의 이름이 행마다 어긋납니다. 일부 글자만 강조한 이름은 `widgets::marked_name`으로 그립니다(글자마다 위젯을 만들지 않습니다).
+     - 테두리가 둥근 상자 안에 상자를 둘 때는 안쪽이 모서리를 덮지 않게 합니다. 패널 안의 띠는 `style::inset`, 테두리 바로 안에 들어가는 내용은 `t.ring_room()`(포커스 링은 `t.focus_room()`)만큼 띄웁니다.
+     - 창 안의 목록이 짧을 때 창도 짧아야 하면 `widgets::scroll` 대신 `widgets::scroll_up_to(내용, 최대 높이)`를 씁니다.
      - 버튼은 `widgets::text_button` / `danger_button` / `icon_button`을 씁니다. 화면의 주 동작 하나(`Commit`, 다이얼로그 확인)는 `primary_button`, diff 줄 안의 버튼은 `inline_button`입니다. 상황에 따라 의미 색을 지정할 텍스트 버튼은 `widgets::text_button_with_color`, 툴바·탭 바·상태줄 버튼은 `widgets::toolbar_button`을 씁니다. ref 배지는 `widgets::badge`, 이름 옆 짧은 상태 표시(`EDITING now`, `locked`)는 `widgets::status_tag`(경과 시간은 알약 밖에 따로 넘김), 사이드바 패널은 `widgets::side_panel`을 씁니다.
    - 떠 있는 상자는 `style::modal`(다이얼로그·피커) / `floating_panel`(설정 창), 배너는 `style::banner`, 포커스 테두리는 `style::focus_ring`으로 그립니다. 테두리를 직접 만들 때는 `style::box_border` / `control_border`를 씁니다. `Border { radius: 0.0, .. }`를 직접 쓰지 않습니다.
    - 패널은 `widgets::panel_with_action` / `accent_panel`로 만듭니다(헤더 컨트롤이 없으면 `space()`). 접어서 내용만큼만 차지하는 패널은 `panel_fit_with_action`을 씁니다(예: details를 닫은 커밋 박스). 터미널 모양에서는 직각 상자, modern에서는 둥근 카드입니다.
@@ -391,6 +396,7 @@ gf는 성능이 가장 중요합니다. 새 코드는 아래 규칙을 지킵니
    - gix와 CLI 비교는 `tests/gix_bench.rs`로 합니다.
    - 메모리(탭 여러 개, 큰 diff, 깊은 히스토리)는 [tools/mem-bench](../tools/mem-bench/README.md)로 잽니다. macOS에서는 `rss`·`heap` 외에 `footprint -p <pid>`의 phys_footprint도 봅니다. 할당자가 반납하지 않은 블록은 힙에는 안 잡히고 여기에만 보입니다.
    - 다른 Git GUI(GitHub Desktop 등)와의 메모리 비교는 [tools/gui-bench](../tools/gui-bench/README.md)로 잽니다(macOS, 사람이 직접 조작).
+   - 테마별 프레임 시간(view, layout, draw, 히스토리 스크롤)은 `GF_SHOT_REPO=<저장소> cargo test --release -p gf-app -- --ignored --nocapture times_of_a_frame`으로 잽니다. GPU가 그리는 시간은 들어 있지 않습니다.
    - 최적화는 결과가 같다는 테스트와 함께 넣습니다.
 
 ## 8. 테스트 작성법

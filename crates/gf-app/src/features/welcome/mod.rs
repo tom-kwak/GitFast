@@ -91,7 +91,9 @@ fn recent_row<'a>(
     );
     let details = column![heading, dim(t, shown_path.clone()).wrapping(Wrapping::None),].spacing(2);
     let line = row![
-        dim(t, format!("{:>3}", index + 1)),
+        dim(t, (index + 1).to_string())
+            .width(Length::Fixed(t.cols(3)))
+            .align_x(Alignment::End),
         widgets::tip(
             t,
             container(details).width(Length::Fill).clip(true),
@@ -113,7 +115,7 @@ fn recent_row<'a>(
         .spacing(8)
         .align_y(Alignment::Center);
         container(missing_row)
-            .padding([0, 6])
+            .padding(t.pad_x(6.0))
             .center_y(Length::Fill)
             .into()
     } else {

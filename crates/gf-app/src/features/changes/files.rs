@@ -5,7 +5,7 @@ use std::collections::BTreeMap;
 use iced::widget::row;
 
 use super::*;
-use crate::widgets::virtual_list::{columns, virtual_list};
+use crate::widgets::virtual_list::virtual_list;
 
 /// Space between the staging control and the adjacent status or file name.
 pub(super) const ROW_GAP: f32 = 6.0;
@@ -429,39 +429,40 @@ impl State {
             );
         }
         let key = memo::identity(&snap.status, snap.status.entries.len());
-        let cols = self.widest.get(key, || {
-            snap.status
-                .entries
-                .iter()
-                .map(|e| {
-                    let extra = match e {
-                        StatusEntry::Changed {
-                            orig_path: Some(o), ..
-                        } => columns(&o.display().to_string()) + 3,
-                        StatusEntry::Conflicted { .. } => 16,
-                        _ => 0,
-                    };
-                    let counts = [Group::Staged, Group::Unstaged, Group::Untracked]
-                        .into_iter()
-                        .map(|group| {
-                            widgets::file_entry_columns(
-                                e.path(),
-                                entry_counts(&snap.lines, e.path(), group),
-                            )
-                        })
-                        .max()
-                        .unwrap_or(0);
-                    counts + extra
+        let width = self.widest.get((key, cx.file_tree), || {
+            let entry = |e: &StatusEntry, name: &Path| {
+                let extra = match e {
+                    StatusEntry::Changed {
+                        orig_path: Some(o), ..
+                    } => TextWidth::of(&o.display().to_string()) + TextWidth::cols(3),
+                    StatusEntry::Conflicted { .. } => TextWidth::cols(16),
+                    _ => TextWidth::default(),
+                };
+                let counts = [Group::Staged, Group::Unstaged, Group::Untracked]
+                    .into_iter()
+                    .map(|group| entry_counts(&snap.lines, e.path(), group))
+                    .map(|counts| widgets::file_entry_width(name, counts))
+                    .fold(TextWidth::default(), TextWidth::max);
+                counts + extra
+            };
+            let entries = &snap.status.entries;
+            if cx.file_tree {
+                lists.tree.text_width(|i| {
+                    let e = &entries[lists.files[i].entry];
+                    entry(e, Path::new(&widgets::file_name_label(e.path())))
                 })
-                .max()
-                .unwrap_or(0)
+            } else {
+                entries
+                    .iter()
+                    .map(|e| entry(e, e.path()))
+                    .fold(TextWidth::default(), TextWidth::max)
+            }
         });
-        let extra = if cx.file_tree { 10 } else { 0 };
         let list = virtual_list(
             LIST_ID,
             visible.len(),
             row_height(t),
-            88.0 + t.cols(cols + extra),
+            88.0 + t.text_width(width),
             self.scroll,
             move |i| match visible[i] {
                 Row::File(index, depth) => {

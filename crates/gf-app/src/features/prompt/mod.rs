@@ -148,7 +148,12 @@ impl Feature for State {
             .on_input(Message::Input)
             .on_submit(Message::Submit)
             .size(t.font_size)
-            .padding(Padding::from([4, 0]))
+            // The text of a filled field keeps off its edge.
+            .padding(if t.look.neutral_controls {
+                t.pad(4.0, 6.0)
+            } else {
+                Padding::from([4, 0])
+            })
             .style(style::prompt_input(t));
 
         let prompt = row![colored(t, "gf ❯", t.accent()), input]

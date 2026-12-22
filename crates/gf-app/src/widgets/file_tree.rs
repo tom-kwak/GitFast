@@ -11,7 +11,7 @@ use iced::widget::canvas::{self, Geometry, LineJoin, Path as CanvasPath, Stroke}
 use iced::widget::{row, space, text::Wrapping};
 use iced::{Color, Element, Length, Point, Rectangle, Renderer, Theme, mouse};
 
-use crate::theme::{Tokens, style};
+use crate::theme::{TextWidth, Tokens, style};
 use crate::widgets;
 
 #[derive(Debug, Default)]
@@ -112,6 +112,26 @@ impl Tree {
             })
             .collect();
         Some((at, folders))
+    }
+
+    /// What the widest row needs, `file` being the text of a file's row
+    /// (by its index in the list) after its indent.
+    pub fn text_width(&self, file: impl Fn(usize) -> TextWidth) -> TextWidth {
+        self.0
+            .iter()
+            .map(|row| match row {
+                Row::Folder {
+                    label,
+                    depth,
+                    count,
+                    ..
+                } => {
+                    TextWidth::cols(2 * depth + 6)
+                        + TextWidth::of(&format!("{}/ ({count})", label.display()))
+                }
+                Row::File { index, depth } => TextWidth::cols(2 * depth) + file(*index),
+            })
+            .fold(TextWidth::default(), TextWidth::max)
     }
 
     pub fn row(&self, index: usize) -> &Row {
@@ -320,9 +340,12 @@ pub fn folder<'a, M: Clone + 'a>(
     } else {
         widgets::colored(t, if open { "▾ " } else { "▸ " }, t.folder()).into()
     };
+    // Beside a line icon the folder needs a gap of its own; `▾ ` has one.
+    let gap = if t.look.line_icons { 4.0 } else { 0.0 };
     let line = row![
         space().width(indent(t, depth)),
         arrow,
+        space().width(gap),
         folder_icon(t, open),
         space().width(Length::Fixed(t.cols(1) * 0.6)),
         // The trailing slash marks a folder even where colors are hard to tell apart.

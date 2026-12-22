@@ -161,11 +161,12 @@ impl State {
             );
             let entry = widgets::file_entry_details(t, name, None, counts);
             row![
-                colored(t, code, color),
+                // Monospace: `A` and `M` must not start the names apart.
+                widgets::code(t, code).color(color),
                 iced::widget::space().width(file_tree::indent(t, depth)),
                 entry
             ]
-            .spacing(3)
+            .spacing(t.gap(3.0))
             .align_y(iced::Alignment::Center)
         } else {
             widgets::file_entry(t, code, color, path, counts)
@@ -202,16 +203,16 @@ impl State {
             widgets::empty_hint(t, "no file changes")
         } else {
             let visible = cx.file_tree.then(|| self.visible_files());
-            let (len, columns) = visible
+            let (len, width) = visible
                 .as_ref()
-                .map_or((files.len(), self.diff.file_list_columns), |rows| {
-                    (rows.len(), self.diff.file_tree_columns)
+                .map_or((files.len(), self.diff.file_list_width), |rows| {
+                    (rows.len(), self.diff.file_tree_width)
                 });
             virtual_list(
                 FILES_ID,
                 len,
                 row_height(t),
-                t.cols(columns) + 30.0,
+                t.text_width(width) + 30.0,
                 self.files_scroll,
                 move |i| match &visible {
                     None => self.file_row(t, i, None),
@@ -226,7 +227,10 @@ impl State {
                             count,
                             ..
                         } => row![
-                            iced::widget::space().width(Length::Fixed(t.cols(1) + 6.0)),
+                            // Under the files' names: past a status code
+                            // and the gaps around it.
+                            iced::widget::space()
+                                .width(Length::Fixed(t.cols(1) + 2.0 * t.gap(3.0))),
                             file_tree::folder(
                                 t,
                                 label,

@@ -273,12 +273,13 @@ impl State {
                 .width(Length::Fill),
             status,
         ]
-        .spacing(6);
+        .spacing(6)
+        .align_y(iced::Alignment::Center);
 
         // Clicking the header folds/unfolds long output.
         let header = button(header)
             .width(Length::Fill)
-            .padding(Padding::from([1, 4]))
+            .padding(t.pad(1.0, 4.0))
             .style(style::row_button(t, false))
             .on_press(Message::ToggleEntry(index));
 
@@ -303,6 +304,22 @@ impl State {
         }
         col.into()
     }
+}
+
+/// Room around the log: a card's own, or a tight box so more lines show.
+fn padding(t: &Tokens) -> Padding {
+    if t.look.neutral_controls {
+        t.look.panel_padding
+    } else {
+        Padding::from([2, 6])
+    }
+}
+
+/// Height of the open log.
+pub fn height(t: &Tokens) -> f32 {
+    // Eleven lines of text with the terminal look's padding.
+    let padding = padding(t);
+    t.font_size * 11.0 + padding.top + padding.bottom - 4.0
 }
 
 impl Feature for State {
@@ -396,8 +413,8 @@ impl Feature for State {
                 .into()
         };
 
-        iced::widget::container(column![toolbar, body].spacing(2))
-            .padding(Padding::from([2, 6]))
+        iced::widget::container(column![toolbar, body].spacing(t.gap(2.0)))
+            .padding(padding(t))
             .width(Length::Fill)
             .height(Length::Fill)
             .style(style::panel(t))

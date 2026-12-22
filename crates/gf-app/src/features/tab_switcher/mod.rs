@@ -16,7 +16,7 @@
 
 use gf_core::model::RepoId;
 use iced::widget::{Column, button, column, container, row, space};
-use iced::{Element, Length, Padding};
+use iced::{Element, Length};
 
 use crate::repo_tab::RepoTab;
 use crate::theme::{Tokens, style};
@@ -86,26 +86,27 @@ pub fn view<'a>(
         let line = row![
             widgets::pointer_mark(t, selected),
             dim(t, format!("{:>2}", i + 1)).width(Length::Fixed(t.cols(3))),
-            colored(t, format::truncate(&tab.name(), 26), t.branch())
+            colored(t, format::truncate(&tab.name(), 26), t.ref_name(t.branch()))
                 .width(Length::Fixed(t.cols(27))),
-            colored(
-                t,
-                tab.head_label()
-                    .map(|h| format!("⎇ {}", format::truncate(&h, 22)))
-                    .unwrap_or_default(),
-                t.head(),
-            )
+            container(tab.head_label().map(|h| {
+                let head = format!("⎇ {}", format::truncate(&h, 22));
+                widgets::icon_text(t, &head, t.font_size, t.head(), Some(t.head()))
+            }))
             .width(Length::Fixed(t.cols(25))),
-            dim(t, format::tilde(tab.repo.cwd()))
-                .width(Length::Fill)
-                .wrapping(iced::widget::text::Wrapping::None),
+            // What is left of the window beside the columns before it.
+            dim(
+                t,
+                format::truncate_front(&format::tilde(tab.repo.cwd()), 42)
+            )
+            .width(Length::Fill)
+            .wrapping(iced::widget::text::Wrapping::None),
         ]
         .spacing(8)
         .align_y(iced::Alignment::Center);
         list = list.push(
             button(line)
                 .width(Length::Fill)
-                .padding(Padding::from([2, 6]))
+                .padding(t.pad(2.0, 6.0))
                 .style(style::row_button(t, selected))
                 .on_press(Message::Pick(i)),
         );
@@ -120,8 +121,10 @@ pub fn view<'a>(
         ),
     ]
     .spacing(6);
-    container(column![header, list, mono(t, "")].spacing(6))
-        .padding(Padding::from([10, 14]))
+    // The empty last line of a terminal box.
+    let foot = (!t.look.neutral_controls).then(|| mono(t, ""));
+    container(column![header, list, foot].spacing(6))
+        .padding(t.window_pad())
         .width(Length::Fixed(t.cols(110)))
         .style(crate::theme::style::modal(t, accent))
         .into()

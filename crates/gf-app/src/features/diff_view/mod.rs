@@ -17,7 +17,7 @@ mod select;
 pub use loading::Completion;
 
 use std::collections::{BTreeSet, HashMap};
-use std::path::PathBuf;
+use std::path::{Path, PathBuf};
 use std::rc::Rc;
 use std::sync::Arc;
 
@@ -32,7 +32,7 @@ use crate::feature::{Cx, Update};
 use crate::features::context_menu::{self, Entry, Menu};
 use crate::highlight::{self, Spans};
 use crate::nav::{self, Key, Moved, Nav};
-use crate::theme::{Tokens, style};
+use crate::theme::{TextWidth, Tokens, style};
 use crate::widgets::file_tree;
 use crate::widgets::memo::{self, Memo};
 use crate::widgets::selectable_line::TextPointer;
@@ -397,9 +397,9 @@ pub struct LoadedDiff {
     sizes: Vec<DiffSize>,
     line_counts: Vec<select::LineCounts>,
     entry_counts: Vec<widgets::EntryCounts>,
-    file_list_columns: usize,
+    file_list_width: TextWidth,
     file_tree: file_tree::Tree,
-    file_tree_columns: usize,
+    file_tree_width: TextWidth,
     submodules: Vec<bool>,
 }
 
@@ -436,23 +436,25 @@ impl LoadedDiff {
                 }))
             })
             .collect();
-        let (file_list_columns, file_tree_columns) =
-            files
-                .iter()
-                .zip(&entry_counts)
-                .fold((0, 0), |(list, tree), (file, &counts)| {
-                    let path = files::display_path(file);
-                    let width = widgets::file_entry_columns(path, counts);
-                    let old = files::original_name(file)
-                        .map_or(0, |name| columns(&name.to_string_lossy()) + 3);
-                    (list.max(width), tree.max(width + old + 10))
-                });
+        let file_list_width = files
+            .iter()
+            .zip(&entry_counts)
+            .map(|(file, &counts)| widgets::file_entry_width(files::display_path(file), counts))
+            .fold(TextWidth::default(), TextWidth::max);
         let file_tree = file_tree::Tree::new(
             files
                 .iter()
                 .enumerate()
                 .map(|(i, file)| (i, files::display_path(file))),
         );
+        let file_tree_width = file_tree.text_width(|i| {
+            let file = &files[i];
+            let old = files::original_name(file).map_or_else(TextWidth::default, |name| {
+                TextWidth::of(&name.to_string_lossy()) + TextWidth::cols(3)
+            });
+            let name = widgets::file_name_label(files::display_path(file));
+            old + widgets::file_entry_width(Path::new(&name), entry_counts[i])
+        });
         let submodules = files.iter().map(FileDiff::is_submodule).collect();
         Self {
             files,
@@ -461,9 +463,9 @@ impl LoadedDiff {
             sizes,
             line_counts,
             entry_counts,
-            file_list_columns,
+            file_list_width,
             file_tree,
-            file_tree_columns,
+            file_tree_width,
             submodules,
         }
     }
@@ -916,7 +918,7 @@ impl State {
             DiffRow::Hunk(hi) => {
                 let h = &f.hunks[hi];
                 // Buttons first: they stay visible however wide the file is.
-                let mut bar = row![].spacing(2).align_y(iced::Alignment::Center);
+                let mut bar = row![].spacing(t.gap(2.0)).align_y(iced::Alignment::Center);
                 if !partial && f.is_submodule() && actions.contains(&Action::Discard) {
                     bar = bar.push(widgets::tip(
                         t,
@@ -956,8 +958,8 @@ impl State {
                     .width(Length::Fill)
                     .height(Length::Fill)
                     .align_y(iced::Alignment::Center)
-                    .padding(Padding::from([0, 4]))
-                    .style(style::bar(t))
+                    .padding(t.pad_x(4.0))
+                    .style(style::inset(t))
                     .into()
             }
             DiffRow::Line(hi, li) => {
@@ -1524,7 +1526,7 @@ impl State {
             .path()
             .map_or_else(|| title.full(), |(path, _)| format!("{}{path}", title.lead));
         let mut header = row![widgets::tip(t, title_cell, hover)]
-            .spacing(4)
+            .spacing(t.gap(4.0))
             .align_y(iced::Alignment::Center);
         if let Some(Some(Some(counts))) = self.diff.entry_counts.get(self.file) {
             header = header
@@ -1569,10 +1571,14 @@ impl State {
         header = header
             .push(widgets::tip(
                 t,
-                button(mono(t, "[␣]"))
-                    .padding(Padding::from([1, 2]))
-                    .style(style::glyph_button(t, whitespace_color))
-                    .on_press(Message::ToggleWhitespace),
+                if t.look.line_icons {
+                    button(widgets::glyph(t, "␣", t.control(whitespace_color)))
+                        .padding(Padding::from([1, 5]))
+                } else {
+                    button(mono(t, "[␣]")).padding(Padding::from([1, 2]))
+                }
+                .style(style::glyph_button(t, whitespace_color))
+                .on_press(Message::ToggleWhitespace),
                 if self.ignore_whitespace {
                     "Show whitespace changes".into()
                 } else {

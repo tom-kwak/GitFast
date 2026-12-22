@@ -356,7 +356,12 @@ impl State {
                 divider(t),
                 title(t, mono(t, names[1].clone()).into(), PORTIONS[2]),
             ]
-            .height(row_height(t));
+            // The result's title has buttons, taller than a line of code.
+            .height(if t.look.neutral_controls {
+                t.row(1.9)
+            } else {
+                row_height(t)
+            });
             let mut content = column![titles, column![list, rails].height(Length::Fill)].spacing(2);
             if self.block_actions && self.can_edit_block() {
                 let mut options = row![
@@ -503,7 +508,7 @@ impl State {
                 self.can_apply().then_some(Message::Apply)
             ),
         ]
-        .spacing(4)
+        .spacing(t.gap(4.0))
         .align_y(iced::Alignment::Center);
         if let Some(finish) = finish {
             footer = footer.push(widgets::text_button(
@@ -559,7 +564,7 @@ impl State {
             } else {
                 ("whole file: ours", "whole file: theirs")
             };
-            let mut actions = row![].spacing(4);
+            let mut actions = row![].spacing(t.gap(4.0));
             for (label, message) in [
                 (ours, take(Side::Ours, 1)),
                 (theirs, take(Side::Theirs, 2)),
@@ -636,7 +641,7 @@ impl State {
     }
 
     fn result_title<'a>(&'a self, t: &'a Tokens, head: Option<&'a str>) -> Element<'a, Message> {
-        let mut tools = row![].spacing(4).align_y(iced::Alignment::Center);
+        let mut tools = row![].spacing(t.gap(4.0)).align_y(iced::Alignment::Center);
         let label = if self.edit.is_some() {
             tools = tools
                 .push(action(
