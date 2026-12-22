@@ -4641,7 +4641,7 @@ async fn settings_from_the_welcome_screen_apply_and_remember_the_theme() {
     assert!(ui.shows(concat!("gf ", env!("CARGO_PKG_VERSION"))));
     let _ = ui.click("APPEARANCE").await;
     for (label, key) in [
-        ("Dracula", "dracula"),
+        ("Classic Dark", "dark"),
         ("Mono Dark", "modern-dark"),
         ("Mono Light", "modern-light"),
     ] {
@@ -4709,7 +4709,7 @@ async fn settings_keys_change_the_theme_without_navigating_the_repository() {
         settings_view::Section::Appearance
     );
     assert!(ui.shows("─ THEME"));
-    // From Classic Dark, ← selects Classic System, then Mono Light.
+    // From Classic Dark, ← selects Classic, then Mono Light.
     let _ = ui.send(key(Key::Left)).await;
     assert_eq!(ui.app.settings.appearance.theme, "system");
     assert_eq!(ui.app.tokens.name, "dark");
@@ -5890,7 +5890,7 @@ async fn the_system_theme_follows_the_system_mode() {
         )))
         .await;
     assert!(ui.shows("auto"));
-    let _ = ui.click("Classic System").await;
+    let _ = ui.click("Classic").await;
     assert_eq!(ui.app.settings.appearance.theme, "system");
     assert_eq!(ui.app.tokens.name, "dark");
 
@@ -5900,9 +5900,9 @@ async fn the_system_theme_follows_the_system_mode() {
 
     // A chosen preset stays whatever the system does.
     let _ = ui.send(Message::Key(Shortcut::Settings)).await;
-    at_prompt(&mut ui, ":theme dracula").await;
+    at_prompt(&mut ui, ":theme classic-light").await;
     let _ = ui.send(Message::SystemTheme(Mode::Dark)).await;
-    assert_eq!(ui.app.tokens.name, "dracula");
+    assert_eq!(ui.app.tokens.name, "light");
     // … and the system mode is still known when following it again.
     at_prompt(&mut ui, ":theme system").await;
     assert_eq!(ui.app.tokens.name, "dark");

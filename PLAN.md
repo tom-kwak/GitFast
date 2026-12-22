@@ -69,8 +69,8 @@
   - 창 바탕·막대·사이드바는 한 면이고 본문 패널만 둥근 카드입니다. 컨트롤은 회색이며, 강조색(클레이)은 주 동작 버튼(`Commit`)과 입력 포커스 등에만 씁니다.
 
 - **폰트**: Studio를 뺀 테마는 전 화면 고정폭 단일 폰트(macOS 시스템 고정폭, Windows Cascadia Mono → Consolas)입니다. 크기는 모든 테마에서 본문 13, 보조 글자 12가 기본입니다.
-- **색상과 선택**: Mono는 OS에 따라 Mono Dark와 Mono Light 사이를 전환합니다. 두 테마는 중성 회색과 흰색 바탕에 인디고를 강조색으로 씁니다. Classic Dark와 Classic Light는 따뜻한 차콜·크림 바탕에 테라코타를 강조색으로 쓰고, Classic System은 OS에 따라 둘 사이를 전환합니다. Studio Dark와 Studio Light는 따뜻한 회색·종이색 바탕을 쓰고, Studio는 OS에 따라 둘 사이를 전환합니다. Dracula도 고를 수 있습니다. Settings → Appearance에서 테마별 저장소 화면을 축소해 보고 선택합니다. 상태색은 ANSI 기반입니다(추가=green, 삭제=red, 브랜치=cyan, 태그=yellow, HEAD=magenta).
-- **Classic·Dracula 레이아웃**: 직각 패널을 1px 선으로 구분하고, 여백을 줄여 정보를 촘촘하게 배치합니다.
+- **색상과 선택**: Mono는 OS에 따라 Mono Dark와 Mono Light 사이를 전환합니다. 두 테마는 중성 회색과 흰색 바탕에 인디고를 강조색으로 씁니다. Classic Dark와 Classic Light는 따뜻한 차콜·크림 바탕에 테라코타를 강조색으로 쓰고, Classic은 OS에 따라 둘 사이를 전환합니다. Studio Dark와 Studio Light는 따뜻한 회색·종이색 바탕을 쓰고, Studio는 OS에 따라 둘 사이를 전환합니다. Settings → Appearance에서 테마별 저장소 화면을 축소해 보고 선택합니다. 상태색은 ANSI 기반입니다(추가=green, 삭제=red, 브랜치=cyan, 태그=yellow, HEAD=magenta).
+- **Classic 레이아웃**: 직각 패널을 1px 선으로 구분하고, 여백을 줄여 정보를 촘촘하게 배치합니다.
 - **커밋 그래프**: `● │ ├─ ╮ ╯` 같은 문자 기반
   - 50행보다 먼 부모로 가는 선은 긋지 않고 화살표로 끊습니다. 행에는 `↓부모해시`, 부모 쪽에는 `↑자식해시`를 표시합니다(두 개까지, 나머지는 `↑+N`). 오래된 커밋에서 갈라진 topic이 많은 저장소(git.git)에서도 레인이 몇 개로 유지됩니다(끊지 않으면 수백 개).
   - `↓부모해시`·`↑자식해시`를 누르면 그 커밋으로, `↑+N`을 누르면 접힌 자식 중 가장 가까운 것부터 차례로 이동합니다. 부모가 아직 로드되지 않았으면 메인 히스토리는 그 행까지 불러오고(blame에서 커밋을 찾을 때와 같음), 브랜치 보기에서는 스크롤해서 더 불러오라고 알립니다.
