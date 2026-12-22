@@ -48,7 +48,7 @@ pub fn from_prompt(prompt: &str) -> Option<String> {
 }
 
 /// One line without control characters, at most [`MAX_CHARS`] long.
-fn clip(text: &str) -> Option<String> {
+pub(crate) fn clip(text: &str) -> Option<String> {
     let text: String = text.chars().filter(|c| !c.is_control()).collect();
     let text = text.trim();
     if text.is_empty() {

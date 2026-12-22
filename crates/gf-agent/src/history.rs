@@ -11,6 +11,8 @@ use crate::provider::valid_session;
 
 /// Sessions kept; the ones unused the longest go first.
 const MAX_RECORDS: usize = 200;
+/// Forgotten sessions remembered as such; the ones forgotten first go first.
+const MAX_HIDDEN: usize = 1000;
 
 #[derive(Debug, Clone, PartialEq, Eq, Serialize, Deserialize)]
 pub struct Record {
@@ -50,6 +52,22 @@ impl Record {
 pub struct History {
     #[serde(default)]
     sessions: Vec<Record>,
+    /// Sessions the user took off the list: the agent still has them, so
+    /// [`crate::outside`] would find them again. The last one is the latest.
+    #[serde(default, skip_serializing_if = "Vec::is_empty")]
+    hidden: Vec<Hidden>,
+}
+
+#[derive(Debug, Clone, PartialEq, Eq, Serialize, Deserialize)]
+struct Hidden {
+    agent: String,
+    session: String,
+}
+
+impl Hidden {
+    fn is(&self, agent: &str, session: &str) -> bool {
+        self.agent == agent && self.session == session
+    }
 }
 
 impl History {
@@ -93,7 +111,12 @@ impl History {
         self.sessions.iter().find(|r| r.is(agent, session))
     }
 
-    /// A session got a prompt: it goes first. One seen before keeps its
+    /// Whether the user took the session off the list.
+    pub fn hides(&self, agent: &str, session: &str) -> bool {
+        self.hidden.iter().any(|h| h.is(agent, session))
+    }
+
+    /// A session got a prompt: it goes first, forgotten before or not. One seen before keeps its
     /// folder, and its title unless `record` has the agent's own.
     pub fn prompted(&mut self, mut record: Record) {
         if !valid_session(&record.session) {
@@ -112,6 +135,8 @@ impl History {
                 record.titled = old.titled;
             }
         }
+        self.hidden
+            .retain(|h| !h.is(&record.agent, &record.session));
         self.sessions.push(record);
         self.settle();
     }
@@ -137,16 +162,36 @@ impl History {
                 self.sessions.push(record);
             }
         }
+        let mut hidden = older.hidden;
+        hidden.retain(|h| self.find(&h.agent, &h.session).is_none());
+        hidden.append(&mut self.hidden);
+        self.hidden = hidden;
         self.settle();
     }
 
-    pub fn forget(&mut self, agent: &str, session: &str) {
+    /// Takes a session the agent no longer has off the list.
+    pub fn remove(&mut self, agent: &str, session: &str) {
         self.sessions.retain(|r| !r.is(agent, session));
+    }
+
+    /// Takes a session off the list for the user, until it gets a prompt in
+    /// gf again.
+    pub fn forget(&mut self, agent: &str, session: &str) {
+        self.remove(agent, session);
+        if !self.hides(agent, session) {
+            self.hidden.push(Hidden {
+                agent: agent.to_owned(),
+                session: session.to_owned(),
+            });
+        }
+        self.settle();
     }
 
     fn settle(&mut self) {
         self.sessions.sort_by_key(|r| std::cmp::Reverse(r.used));
         self.sessions.truncate(MAX_RECORDS);
+        let extra = self.hidden.len().saturating_sub(MAX_HIDDEN);
+        self.hidden.drain(..extra);
     }
 }
 
@@ -254,5 +299,36 @@ mod tests {
         assert!(h.find("claude", "s0").is_none(), "the oldest went");
         h.forget("claude", "now");
         assert!(h.find("claude", "now").is_none());
+    }
+
+    #[test]
+    fn a_forgotten_session_stays_hidden_until_it_gets_a_prompt() {
+        let dir = tempfile::tempdir().expect("dir");
+        let path = dir.path().join("agent-sessions.json");
+        let mut h = History::default();
+        h.prompted(record("a", "x", 1));
+        h.forget("claude", "a");
+        // One found outside gf was never on this list.
+        h.forget("claude", "b");
+        h.save(&path).expect("save");
+
+        let mut later = History::default();
+        later.prompted(record("b", "x", 2));
+        later.merge(History::load(&path).expect("load"));
+        assert!(later.hides("claude", "a"));
+        assert!(!later.hides("codex", "a"), "another agent's");
+        assert!(!later.hides("claude", "b"), "in use again");
+        later.prompted(record("a", "x", 3));
+        assert!(!later.hides("claude", "a"));
+
+        // One the agent deleted needs no hiding.
+        later.remove("claude", "a");
+        assert!(later.find("claude", "a").is_none() && !later.hides("claude", "a"));
+
+        for i in 0..=MAX_HIDDEN {
+            later.forget("claude", &format!("s{i}"));
+        }
+        assert_eq!(later.hidden.len(), MAX_HIDDEN);
+        assert!(!later.hides("claude", "s0"), "the first one went");
     }
 }

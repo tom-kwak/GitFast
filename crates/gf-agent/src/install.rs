@@ -67,6 +67,19 @@ impl Target {
     }
 }
 
+impl Target {
+    /// The agent's own folder (`~/.claude`), where it also keeps its
+    /// conversations.
+    pub fn home(&self) -> &Path {
+        let dir = self.file.parent().unwrap_or(Path::new(""));
+        match self.format {
+            // One file of several in `hooks`.
+            Format::HookFile => dir.parent().unwrap_or(dir),
+            Format::Json | Format::Toml => dir,
+        }
+    }
+}
+
 /// Whether gf's hook is in a settings file.
 #[derive(Debug, Clone, PartialEq, Eq)]
 pub enum HookState {

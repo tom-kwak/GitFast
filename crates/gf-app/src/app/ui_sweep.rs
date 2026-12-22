@@ -7,7 +7,7 @@
 
 use std::collections::VecDeque;
 use std::path::PathBuf;
-use std::time::Duration;
+use std::time::{Duration, SystemTime};
 
 use gf_test_support::TestRepo;
 use iced::futures::StreamExt;
@@ -10223,7 +10223,130 @@ fn an_agent_session_is_remembered_by_its_title_and_can_be_continued() {
         let _ = ui.send(Message::Dialog(dialog::Message::Submit)).await;
         assert!(ui.app.menu.is_none());
         assert!(!ui.shows("▾"));
-        assert_eq!(History::load(&file).expect("saved"), History::default());
+        let saved = History::load(&file).expect("saved");
+        assert_eq!(saved.iter().count(), 0);
+        assert!(saved.hides("claude", "s1") && saved.hides("claude", "s2"));
+    });
+}
+
+// The shell runs on a PTY; agents report through it (POSIX shells here).
+#[cfg(unix)]
+#[test]
+fn an_agent_session_run_outside_gf_can_be_continued_here() {
+    use crate::features::settings_view::{AgentRow, Probe};
+    use gf_agent::history::History;
+    let runtime = tokio::runtime::Runtime::new().expect("runtime");
+    let _entered = runtime.enter();
+    pollster::block_on(async {
+        let mut ui = Ui::open().await;
+        let tree = ui.app.tabs[0].worktrees.cards()[0].tree.path.clone();
+        let home = tempfile::tempdir().expect("home");
+        let folder: String = tree
+            .to_string_lossy()
+            .chars()
+            .map(|c| if c.is_ascii_alphanumeric() { c } else { '-' })
+            .collect();
+        let logs = home.path().join(".claude/projects").join(folder);
+        std::fs::create_dir_all(&logs).expect("logs");
+        let write = |id: &str, title: &str, idle: u64| {
+            let lines = [
+                serde_json::json!({"type": "user", "cwd": tree, "message": {"content": "hi"}}),
+                serde_json::json!({"type": "ai-title", "aiTitle": title}),
+            ];
+            let path = logs.join(format!("{id}.jsonl"));
+            let text: String = lines.iter().map(|l| format!("{l}\n")).collect();
+            std::fs::write(&path, text).expect("log");
+            std::fs::File::options()
+                .write(true)
+                .open(&path)
+                .and_then(|f| f.set_modified(SystemTime::now() - Duration::from_secs(idle)))
+                .expect("time");
+        };
+        write("old", "Old task", 7200);
+        write("fresh", "Fresh task", 60);
+
+        // Found once the agent is connected and the history was read.
+        ui.app.agent_home = agents::Home::at(home.path(), None);
+        ui.app.settings_page.agents = vec![AgentRow {
+            provider: gf_agent::provider::find("claude").expect("provider"),
+            file: PathBuf::from("settings.json"),
+            found: true,
+            hook: Probe::Known(gf_agent::install::HookState::Installed(
+                "gf-agent-hook".into(),
+            )),
+            after_install: None,
+            additional_hook_file: None,
+        }];
+        let _ = ui
+            .send(Message::RefsMode(worktrees::RefsMode::Worktrees))
+            .await;
+        let _ = ui.send(Message::AgentSessions(History::default())).await;
+        assert_eq!(ui.app.sessions.outside.len(), 2);
+        let _ = ui.click("▾").await;
+        assert!(ui.shows("Fresh task") && ui.shows("Old task"));
+        assert!(ui.shows("external · 2h"));
+        if let Some(dir) = std::env::var_os("GF_SHOT_DIR") {
+            let dir = PathBuf::from(dir);
+            std::fs::create_dir_all(&dir).expect("shot dir");
+            let theme = ui.app.tokens.name;
+            for name in ["dark", "studio-dark", "studio-light"] {
+                ui.app.set_theme(name);
+                ui.settle();
+                ui.shoot(&dir, &format!("outside-sessions-{name}"));
+            }
+            ui.app.set_theme(theme);
+            ui.settle();
+        }
+        let _ = ui.send(Message::Menu(context_menu::Message::Close)).await;
+
+        // One left in another terminal meanwhile is there on coming back.
+        write("late", "Late task", 3600);
+        let _ = ui.send(Message::WindowFocus(true)).await;
+        assert_eq!(ui.app.sessions.outside.len(), 3);
+
+        let resume = |session: &str| {
+            Message::Worktrees(worktrees::Message::Resume {
+                path: tree.clone(),
+                key: "claude",
+                session: session.into(),
+            })
+        };
+        // Used a minute ago, it may still be open there: asked first.
+        let _ = ui.send(resume("fresh")).await;
+        assert!(ui.shows("Continue agent session"));
+        assert!(ui.app.tabs[0].terminal.id().is_none());
+        let _ = ui.send(Message::Dialog(dialog::Message::Cancel)).await;
+        let _ = ui.send(resume("old")).await;
+        assert!(!ui.shows("Continue agent session"));
+        let shell = ui.app.tabs[0].terminal.id().expect("a shell");
+
+        // Its next prompt here makes it gf's own, under the name it had.
+        let _ = ui
+            .send(Message::Agent(gf_agent::transport::Envelope {
+                provider: "claude".into(),
+                terminal: Some(shell.to_string()),
+                sent: None,
+                payload: serde_json::json!({
+                    "session_id": "old",
+                    "cwd": tree.join("src"),
+                    "hook_event_name": "UserPromptSubmit",
+                    "prompt": "go on",
+                })
+                .to_string()
+                .into_bytes(),
+            }))
+            .await;
+        let ours = ui.app.sessions.history.find("claude", "old");
+        let ours = ours.expect("kept").clone();
+        assert_eq!((ours.title.as_str(), &ours.cwd), ("Old task", &tree));
+
+        // Forgotten, it is not found again.
+        let forget = ui.app.forget_agent_session(&tree, "claude", "late", None);
+        let _ = ui.finish(forget).await;
+        let _ = ui.send(Message::WindowFocus(true)).await;
+        let found = &ui.app.sessions.outside;
+        assert_eq!(found.len(), 1, "{found:?}");
+        assert_eq!(found[0].session, "fresh");
     });
 }
 

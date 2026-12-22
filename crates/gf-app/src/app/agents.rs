@@ -57,7 +57,7 @@ impl Home {
         }
     }
 
-    fn targets(&self) -> Vec<Target> {
+    pub(super) fn targets(&self) -> Vec<Target> {
         let Some(dir) = &self.dir else {
             return Vec::new();
         };
@@ -327,7 +327,8 @@ impl App {
         for tab in &mut self.tabs {
             tab.worktrees.set_agents(agents.clone());
             tab.worktrees.set_starters(starters.clone());
-            tab.worktrees.set_sessions(&self.sessions.history);
+            tab.worktrees
+                .set_sessions(&self.sessions.history, &self.sessions.outside);
         }
         self.agent_cards = agents;
     }
