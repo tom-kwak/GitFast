@@ -3944,35 +3944,95 @@ async fn a_linked_worktree_can_open_the_main_tree_instead_of_its_base() {
     );
 }
 
-#[tokio::test]
-async fn a_linked_worktree_switches_to_other_branches_as_usual() {
-    let folder = tempfile::tempdir().expect("worktree parent");
-    let mut ui = linked_from_feature(folder.path()).await;
+fn linked_branch(ui: &Ui, folder: &std::path::Path) -> String {
+    let linked = folder.join("linked");
+    let args = [
+        "-C",
+        linked.to_str().expect("path"),
+        "branch",
+        "--show-current",
+    ];
+    ui.fixture.repo.git(&args).trim().to_owned()
+}
+
+async fn select_other(ui: &mut Ui) {
     let _ = ui
         .send(Message::Sidebar(sidebar::Message::Select(
             sidebar::Selection::Ref("refs/heads/other".into()),
         )))
         .await;
+}
+
+#[tokio::test]
+async fn a_linked_worktree_asks_before_it_leaves_its_branch() {
+    let folder = tempfile::tempdir().expect("worktree parent");
+    let mut ui = linked_from_feature(folder.path()).await;
+    // Skipping the plain switch question does not skip this one.
+    ui.app.settings.confirm.skip = vec!["checkout".into()];
+    select_other(&mut ui).await;
     let _ = ui.send(selected_checkout()).await;
-    if let Some(d) = ui.app.dialog.as_ref() {
-        assert_ne!(d.title, "Switch to the base branch");
-        let _ = ui.send(Message::Dialog(dialog::Message::Submit)).await;
-    }
-    let linked = folder.path().join("linked");
-    assert_eq!(
-        ui.fixture
-            .repo
-            .git(&[
-                "-C",
-                linked.to_str().expect("path"),
-                "branch",
-                "--show-current"
-            ])
-            .trim(),
-        "other"
-    );
+    let dialog = ui.app.dialog.as_ref().expect("asks with nothing changed");
+    assert_eq!(dialog.title, "Switch this worktree's branch");
+    assert!(dialog.body[0].starts_with("work is checked out in its own worktree"));
+    let _ = ui.send(Message::Dialog(dialog::Message::Cancel)).await;
+    assert_eq!(linked_branch(&ui, folder.path()), "work");
+
+    let _ = ui.send(selected_checkout()).await;
+    let _ = ui.send(Message::Dialog(dialog::Message::Submit)).await;
+    assert_eq!(linked_branch(&ui, folder.path()), "other");
     let project = ui.app.tabs[0].name();
     assert!(ui.shows(&format!("2:{project} ⎇ other")));
+}
+
+#[tokio::test]
+async fn a_linked_worktree_with_changes_is_asked_once() {
+    let folder = tempfile::tempdir().expect("worktree parent");
+    let mut ui = linked_from_feature(folder.path()).await;
+    std::fs::write(folder.path().join("linked/new.txt"), "new\n").expect("write");
+    let id = ui.app.active_tab().expect("tab").repo.id();
+    let load = ui.app.request_parts(id, crate::repo_tab::Parts::STATUS);
+    ui.finish(load).await;
+    select_other(&mut ui).await;
+    let _ = ui.send(selected_checkout()).await;
+    let dialog = ui.app.dialog.as_ref().expect("asks about the changes");
+    assert!(dialog.choice.is_some(), "{}", dialog.title);
+    assert!(dialog.body[0].starts_with("work is checked out in its own worktree"));
+    let _ = ui.send(Message::Dialog(dialog::Message::Submit)).await;
+    assert!(ui.app.dialog.is_none());
+    assert_eq!(linked_branch(&ui, folder.path()), "other");
+}
+
+#[tokio::test]
+async fn a_new_branch_in_a_linked_worktree_asks_before_switching() {
+    // (switch ticked in the first dialog, "without switching" in the second)
+    for (switch, only_create) in [(true, false), (true, true), (false, false)] {
+        let folder = tempfile::tempdir().expect("worktree parent");
+        let mut ui = linked_from_feature(folder.path()).await;
+        let _ = ui.app.new_branch_dialog(None, false);
+        let name = dialog::Message::Field(0, "fresh".into());
+        let _ = ui.send(Message::Dialog(name)).await;
+        if !switch {
+            let _ = ui.send(Message::Dialog(dialog::Message::Check(0))).await;
+        }
+        let _ = ui.send(Message::Dialog(dialog::Message::Submit)).await;
+        if switch {
+            let dialog = ui.app.dialog.as_ref().expect("asks before switching");
+            assert_eq!(dialog.title, "Switch this worktree to a new branch");
+            assert_eq!(ui.fixture.repo.git(&["branch", "--list", "fresh"]), "");
+            if only_create {
+                let _ = ui.send(Message::Dialog(dialog::Message::Check(0))).await;
+            }
+            let _ = ui.send(Message::Dialog(dialog::Message::Submit)).await;
+        }
+        assert!(ui.app.dialog.is_none());
+        assert_ne!(ui.fixture.repo.git(&["branch", "--list", "fresh"]), "");
+        let on = if switch && !only_create {
+            "fresh"
+        } else {
+            "work"
+        };
+        assert_eq!(linked_branch(&ui, folder.path()), on);
+    }
 }
 
 async fn checkout_fixture() -> Ui {

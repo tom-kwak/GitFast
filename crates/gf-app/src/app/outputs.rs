@@ -636,20 +636,30 @@ impl App {
             }
             history::Output::NewTagAt(oid) => self.new_tag_dialog(Some(oid.to_string())),
             history::Output::CheckoutDetached(_) if self.checkout_pending() => Task::none(),
-            history::Output::CheckoutDetached(oid) => self.confirm(Confirm::change(
-                "checkout",
-                "Check out commit",
-                vec![
+            history::Output::CheckoutDetached(oid) => {
+                let mut body = vec![
                     format!(
                         "Switch to {} without a branch (detached HEAD)?",
                         oid.short()
                     ),
                     "Your files change to that commit. Good for looking around;".into(),
                     "to keep new commits, create a branch.".into(),
-                ],
-                "Check out",
-                Purpose::CheckoutDetached(oid.to_string()),
-            )),
+                ];
+                let key = match self.leaves_worktree_branch() {
+                    Some(leaves) => {
+                        body.insert(0, leaves);
+                        super::checkout::WORKTREE_CHECKOUT
+                    }
+                    None => "checkout",
+                };
+                self.confirm(Confirm::change(
+                    key,
+                    "Check out commit",
+                    body,
+                    "Check out",
+                    Purpose::CheckoutDetached(oid.to_string()),
+                ))
+            }
             history::Output::Act(action, oid) => self.on_commit_action(action, oid),
             history::Output::ShowRange(commits) => self.show_range(commits),
             history::Output::Menu { show, commit, menu } => {

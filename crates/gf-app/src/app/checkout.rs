@@ -12,7 +12,46 @@ use crate::features::sidebar;
 use crate::repo_tab::Snapshot;
 use crate::undo;
 
+/// "Don't ask again" key for leaving the branch a worktree was made for.
+/// Apart from `checkout`, so skipping that one does not skip this.
+pub(super) const WORKTREE_CHECKOUT: &str = "worktree-checkout";
+
 impl App {
+    /// What to say before the active tab leaves its branch, when it is a
+    /// linked worktree on one: the folder was set apart for that branch.
+    /// `None` in the main tree and on a detached HEAD.
+    pub(super) fn leaves_worktree_branch(&self) -> Option<String> {
+        let tab = self.active_tab()?;
+        if !tab.repo.is_linked_worktree() {
+            return None;
+        }
+        let branch = tab.snapshot.as_ref()?.status.head.branch.as_deref()?;
+        let folder = tab.repo.handle().workdir.as_deref()?;
+        Some(format!(
+            "{branch} is checked out in its own worktree, {}.",
+            crate::widgets::format::tilde(folder)
+        ))
+    }
+
+    /// Creates `name` and switches to it. A linked worktree asks first, as
+    /// that takes its folder off the branch it was made for.
+    pub(super) fn start_branch(&mut self, name: String, from: Option<String>) -> Task<Message> {
+        let Some(leaves) = self.leaves_worktree_branch() else {
+            return self.create_branch(name, from, true);
+        };
+        self.confirm(
+            Confirm::change(
+                WORKTREE_CHECKOUT,
+                "Switch this worktree to a new branch",
+                vec![leaves, format!("This folder will be on {name} instead.")],
+                "Create and switch",
+                Purpose::StartBranch { name, from },
+            )
+            .check("create it without switching", false)
+            .undoable(),
+        )
+    }
+
     /// Starts the branch switch or offers the worktree already holding it.
     pub(super) fn checkout(&mut self, b: Branch) -> Task<Message> {
         if self.checkout_pending() {
@@ -182,7 +221,8 @@ impl App {
         if let Some((from, changed)) = leave {
             return self.measure_switch(target, name, remote, from, changed);
         }
-        let body = if remote {
+        let leaves = self.leaves_worktree_branch();
+        let mut body = if remote {
             let local = name.split_once('/').map_or(name.as_str(), |(_, b)| b);
             vec![format!("{name} → new local branch {local}")]
         } else {
@@ -191,16 +231,28 @@ impl App {
             )]
         };
         // Nothing to bring along or to leave behind: just switch (⌘Z goes
-        // back). A remote branch also creates a local one, so it asks.
+        // back). A remote branch also creates a local one, so it asks, and
+        // so does a worktree set apart for the branch it is on.
         let quiet = !remote
+            && leaves.is_none()
             && self
                 .active_tab()
                 .and_then(|t| t.snapshot.as_deref())
                 .is_some_and(Snapshot::can_switch_quietly);
+        let (key, title) = match leaves {
+            Some(leaves) => {
+                if !remote {
+                    body = vec![format!("This folder will be on {name} instead.")];
+                }
+                body.insert(0, leaves);
+                (WORKTREE_CHECKOUT, "Switch this worktree's branch")
+            }
+            None => ("checkout", "Switch branch"),
+        };
         self.confirm(
             Confirm::change(
-                "checkout",
-                "Switch branch",
+                key,
+                title,
                 body,
                 "Switch",
                 Purpose::Checkout {
@@ -320,11 +372,12 @@ impl App {
         } else {
             name.clone()
         };
+        let body = self.leaves_worktree_branch().into_iter().collect();
         self.menu = None;
         self.open_dialog(
             Dialog::confirm(
                 format!("{from} → {to} · {changed} changed"),
-                Vec::new(),
+                body,
                 "Switch",
                 Purpose::Checkout {
                     target,
