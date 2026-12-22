@@ -94,22 +94,26 @@ const LIST_ID: &str = "gf-worktrees";
 /// How long a file or staging change keeps a dirty tree marked as editing.
 const ACTIVE_FOR: Duration = Duration::from_secs(120);
 
-/// Padding inside a card (vertical, horizontal) and the gap below it.
-const PAD_Y: f32 = 3.0;
-const PAD_X: f32 = 6.0;
+/// Padding inside a card.
+fn padding(t: &Tokens) -> Padding {
+    t.pad(3.0, 6.0)
+}
+
+/// The gap below a card.
 const GAP: f32 = 4.0;
 /// Space between a card's columns (mark, text, badges).
 const SPACING: f32 = 4.0;
 
 /// Fixed line heights keep badges and drag targets aligned.
 fn line_heights(t: &Tokens) -> (f32, f32) {
-    ((t.font_size * 1.35).ceil(), (t.small() * 1.35).ceil())
+    let factor = if t.look.neutral_controls { 1.5 } else { 1.35 };
+    ((t.font_size * factor).ceil(), (t.small() * factor).ceil())
 }
 
 /// A card: three lines, its padding and the gap to the next one.
 pub fn row_height(t: &Tokens) -> f32 {
     let (big, small) = line_heights(t);
-    big + 2.0 * small + 2.0 * PAD_Y + 2.0 + GAP
+    big + 2.0 * small + 2.0 * padding(t).top + 2.0 + GAP
 }
 
 /// What a card's button asks for once the card is selected: its history
@@ -158,8 +162,10 @@ fn divider<'a>(t: &Tokens) -> Element<'a, Message> {
 /// Small-size columns a card line has for text and badges when the list
 /// is `width` wide.
 fn line_columns(t: &Tokens, width: f32) -> usize {
-    let inner = width - SCROLLBAR - 2.0 * PAD_X - 2.0 - gutter(t) - SPACING;
-    let col = t.small() * 0.61;
+    let inner = width - SCROLLBAR - 2.0 * padding(t).left - 2.0 - gutter(t) - SPACING;
+    // A letter of the proportional font is narrower on average; a line of
+    // wide ones is clipped at the card's edge.
+    let col = t.small() * if t.look.ui_font { 0.56 } else { 0.61 };
     #[allow(clippy::cast_possible_truncation, clippy::cast_sign_loss)]
     let n = (inner / col).floor().max(8.0) as usize;
     n
@@ -310,7 +316,9 @@ pub struct State {
     /// The agent sessions seen, and those of each card's tree (worked out
     /// when either changes).
     history: Arc<History>,
-    sessions: HashMap<PathBuf, Vec<Record>>,
+    /// Those the agents ran outside gf.
+    outside: Arc<Vec<Record>>,
+    sessions: HashMap<PathBuf, Vec<sessions::Past>>,
 }
 
 /// Statuses read in the background, for [`Message::Loaded`].
@@ -877,20 +885,21 @@ impl State {
         true
     }
 
-    /// Takes the agent sessions seen so far.
-    pub fn set_sessions(&mut self, history: &Arc<History>) {
-        if !Arc::ptr_eq(&self.history, history) {
+    /// Takes the agent sessions seen so far, and those found `outside` gf.
+    pub fn set_sessions(&mut self, history: &Arc<History>, outside: &Arc<Vec<Record>>) {
+        if !Arc::ptr_eq(&self.history, history) || !Arc::ptr_eq(&self.outside, outside) {
             self.history = Arc::clone(history);
+            self.outside = Arc::clone(outside);
             self.place_sessions();
         }
     }
 
     fn place_sessions(&mut self) {
-        self.sessions = sessions::assign(&self.cards, &self.history, &self.starters);
+        self.sessions = sessions::assign(&self.cards, &self.history, &self.outside, &self.starters);
     }
 
     /// The past agent sessions of the tree at `path`, the latest first.
-    fn sessions_in(&self, path: &Path) -> &[Record] {
+    fn sessions_in(&self, path: &Path) -> &[sessions::Past] {
         self.sessions.get(path).map_or(&[], Vec::as_slice)
     }
 
@@ -1400,7 +1409,7 @@ impl State {
         } else if c.in_tab {
             widgets::tip(
                 t,
-                colored(t, "◉", t.dim),
+                widgets::glyph(t, "◉", t.dim),
                 "open in another tab · click to switch".into(),
             )
         } else {
@@ -1435,14 +1444,12 @@ impl State {
         );
 
         let detail = |parts: Vec<(String, Part)>, tip: String| {
-            let text: Element<'a, Message> =
-                Row::with_children(fit_parts(parts, cols).into_iter().map(|(s, part)| {
-                    colored(t, s, part_color(t, part))
-                        .size(t.small())
-                        .wrapping(Wrapping::None)
-                        .into()
-                }))
-                .into();
+            let text: Element<'a, Message> = Row::with_children(
+                fit_parts(parts, cols)
+                    .into_iter()
+                    .map(|(s, part)| part_text(t, s, part)),
+            )
+            .into();
             let body = if tip.is_empty() {
                 text
             } else {
@@ -1545,9 +1552,7 @@ impl State {
                 let a = &on.agent;
                 let color = agent_color(t, a.state);
                 // In the column of the tree's own `●` / `◉`, as large.
-                let mark = colored(t, a.state.glyph(), color)
-                    .wrapping(Wrapping::None)
-                    .into();
+                let mark = agent_glyph(t, a.state, color);
                 let what = vec![(a.text().to_owned(), Part::Agent(a.state))];
                 // Other agents in the tree, then which agent works here and
                 // how long it is in its state, as the tree's own tag above.
@@ -1577,12 +1582,7 @@ impl State {
                 let text: Element<'a, Message> = Row::with_children(
                     fit_parts(what, cols.saturating_sub(right_cols + 1))
                         .into_iter()
-                        .map(|(s, part)| {
-                            colored(t, s, part_color(t, part))
-                                .size(t.small())
-                                .wrapping(Wrapping::None)
-                                .into()
-                        }),
+                        .map(|(s, part)| part_text(t, s, part)),
                 )
                 .into();
                 let right = others
@@ -1599,9 +1599,9 @@ impl State {
                         widgets::agent_logo(t, a.key)
                             .map(|logo| logo.width(t.small()).height(t.small()).into()),
                     )
-                    .chain([widgets::status_tag(
+                    .chain([widgets::name_tag(
                         t,
-                        a.key.to_uppercase(),
+                        format::capitalized(a.key),
                         Some(age),
                         color,
                     )])
@@ -1638,7 +1638,7 @@ impl State {
         let lines = column![first, second, third].push(agent_line);
         let body = button(lines)
             .width(Length::Fill)
-            .padding(Padding::from([PAD_Y, PAD_X]))
+            .padding(padding(t))
             .style(style::card_button(
                 t,
                 selected,
@@ -1786,6 +1786,19 @@ enum Part {
     Agent(AgentState),
 }
 
+/// A piece of a detail line. Only gf's own marks may become line icons: a
+/// commit subject or an agent's words that start with one stay as written.
+fn part_text<'a>(t: &Tokens, s: String, part: Part) -> Element<'a, Message> {
+    let color = part_color(t, part);
+    if part == Part::Warn || s == NO_UPSTREAM {
+        return widgets::icon_text(t, &s, t.small(), color, Some(color));
+    }
+    colored(t, s, color)
+        .size(t.small())
+        .wrapping(Wrapping::None)
+        .into()
+}
+
 fn part_color(t: &Tokens, part: Part) -> iced::Color {
     match part {
         Part::Dim | Part::Subject => t.dim,
@@ -1804,6 +1817,16 @@ pub fn agent_color(t: &Tokens, state: AgentState) -> iced::Color {
         AgentState::Done => t.success(),
         AgentState::Working => t.accent(),
         AgentState::Waiting => t.dim,
+    }
+}
+
+/// An agent's state mark in `color` (its [`agent_color`], as a rule), the
+/// same everywhere gf shows one; it blinks while the agent works.
+pub fn agent_glyph<'a, M: 'a>(t: &Tokens, state: AgentState, color: iced::Color) -> Element<'a, M> {
+    if state == AgentState::Working {
+        widgets::blinking_glyph(t, state.glyph(), color)
+    } else {
+        widgets::glyph(t, state.glyph(), color)
     }
 }
 
@@ -1828,6 +1851,8 @@ fn agent_border(t: &Tokens, state: AgentState) -> (iced::Color, f32) {
 }
 
 const SEP: &str = " · ";
+/// The branch has no upstream.
+const NO_UPSTREAM: &str = "⊘";
 /// Between the base and how the tree stands against it in the title.
 const ARROW: &str = " ← ";
 
@@ -1965,7 +1990,7 @@ fn sync_tip(s: &WorktreeStatus) -> Vec<String> {
 fn remote_parts(s: &WorktreeStatus, now: SystemTime) -> Vec<(String, Part)> {
     let mut parts = Vec::new();
     let sync = match (&s.upstream, s.ahead, s.behind) {
-        (None, ..) => Some("⊘".to_owned()),
+        (None, ..) => Some(NO_UPSTREAM.to_owned()),
         (Some(_), 0, 0) => None,
         (Some(_), a, 0) => Some(format!("↑{a}")),
         (Some(_), 0, b) => Some(format!("↓{b}")),
@@ -3012,6 +3037,7 @@ mod tests {
                 cwd: cwd.into(),
                 transcript: None,
                 used: 1000 - i,
+                seen: 1000 - i,
             });
         }
     }
@@ -3039,7 +3065,7 @@ mod tests {
         past(&mut history, "claude", "/a/src", 12);
         past(&mut history, "codex", "/a", 1);
         past(&mut history, "claude", "/removed", 3);
-        s.set_sessions(&Arc::new(history));
+        s.set_sessions(&Arc::new(history), &Arc::default());
         assert_eq!(s.sessions_in(Path::new("/a")).len(), 12);
         assert!(s.sessions_in(Path::new("/b")).is_empty());
 
@@ -3089,6 +3115,49 @@ mod tests {
         // Another agent connected: its sessions are listed too.
         s.set_starters(vec!["claude", "codex"]);
         assert_eq!(s.sessions_in(Path::new("/a")).len(), 13);
+    }
+
+    #[test]
+    fn a_card_lists_the_sessions_run_outside_gf_too() {
+        let mut s = state();
+        s.set_starters(vec!["claude"]);
+        let session = |id: &str, title: &str, cwd: &str, used| Record {
+            agent: "claude".into(),
+            session: id.into(),
+            title: title.into(),
+            titled: true,
+            cwd: cwd.into(),
+            transcript: None,
+            used,
+            seen: used,
+        };
+        let mut history = History::default();
+        history.prompted(session("ours", "in gf", "/a", 20));
+        history.forget("claude", "forgotten");
+        let outside = Arc::new(vec![
+            session("old", "older", "/a/src", 10),
+            session("new", "newer", "/a", 30),
+            session("ours", "found again", "/a", 40),
+            session("forgotten", "forgotten", "/a", 50),
+            session("else", "elsewhere", "/removed", 60),
+        ]);
+        s.set_sessions(&Arc::new(history), &outside);
+        let menu = s.sessions_menu(Path::new("/a")).expect("a menu");
+        assert_eq!(
+            labels(&menu),
+            // Used outside gf after gf's last prompt: that counts.
+            ["1 new claude session", "2 in gf", "3 newer", "4 older"]
+        );
+        let marked: Vec<_> = menu
+            .entries
+            .iter()
+            .filter_map(|e| match e {
+                Entry::Item { shortcut, .. } => shortcut.as_deref(),
+                Entry::Separator => None,
+            })
+            .map(|age| age.starts_with("external · "))
+            .collect();
+        assert_eq!(marked, [false, true, true]);
     }
 
     #[test]

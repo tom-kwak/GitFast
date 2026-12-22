@@ -25,6 +25,7 @@ const TAG: &str = r#"<path d="M2.5 3.5v4.1a1 1 0 0 0 .3.7l5.2 5.2a1 1 0 0 0 1.4 
 const DOWN: &str = r#"<path d="M4.5 6.3L8 9.8l3.5-3.5"/>"#;
 const UP: &str = r#"<path d="M4.5 9.7L8 6.2l3.5 3.5"/>"#;
 const RIGHT: &str = r#"<path d="M6.3 4.5L9.8 8l-3.5 3.5"/>"#;
+const LEFT: &str = r#"<path d="M9.7 4.5L6.2 8l3.5 3.5"/>"#;
 
 const ICONS: &[Icon] = &[
     ('⟳', "", REFRESH),
@@ -81,6 +82,21 @@ const ICONS: &[Icon] = &[
     ('▾', "", DOWN),
     ('▴', "", UP),
     ('▸', "", RIGHT),
+    ('›', "", RIGHT),
+    ('❯', "", RIGHT),
+    ('◂', "", LEFT),
+    ('‹', "", LEFT),
+    (
+        '⛶',
+        "",
+        r#"<path d="M6 2.8H2.8V6M10 2.8h3.2V6M6 13.2H2.8V10M10 13.2h3.2V10"/>"#,
+    ),
+    (
+        '❐',
+        "",
+        r#"<path d="M2.8 6H6V2.8M13.2 6H10V2.8M2.8 10H6v3.2M13.2 10H10v3.2"/>"#,
+    ),
+    ('␣', "", r#"<path d="M3 6.8v3.4h10V6.8"/>"#),
     (
         '«',
         "",
@@ -112,6 +128,16 @@ const ICONS: &[Icon] = &[
         r#"<circle cx="8" cy="8" r="5.6"/><circle cx="8" cy="8" r="1.6" fill="black"/>"#,
     ),
     ('○', "", r#"<circle cx="8" cy="8" r="5.6"/>"#),
+    (
+        '⊘',
+        "",
+        r#"<circle cx="8" cy="8" r="5.6"/><path d="M4.1 11.9l7.8-7.8"/>"#,
+    ),
+    (
+        '◐',
+        "",
+        r#"<circle cx="8" cy="8" r="5.6"/><path d="M8 2.4a5.6 5.6 0 0 0 0 11.2z" fill="black"/>"#,
+    ),
     ('✗', "", CLOSE),
     ('✓', "", r#"<path d="M3.2 8.4l3.2 3.2 6.4-7"/>"#),
     (
@@ -160,14 +186,19 @@ fn find(glyph: char, label: &str) -> Option<usize> {
     })
 }
 
-/// The icon for `glyph` written before `label`, `size` pixels square.
+/// The icon for `glyph` written before `label`, `size` pixels square. The
+/// renderers ignore the alpha of an SVG's color, so it is passed as the
+/// icon's opacity: a faint color draws a faint icon, as it does text.
 pub(super) fn icon<'a>(glyph: char, label: &str, size: f32, color: Color) -> Option<Svg<'a>> {
     let handle = HANDLES[find(glyph, label)?].clone();
     Some(
         Svg::new(handle)
             .width(Length::Fixed(size))
             .height(Length::Fixed(size))
-            .style(move |_, _| svg::Style { color: Some(color) }),
+            .opacity(color.a)
+            .style(move |_, _| svg::Style {
+                color: Some(Color { a: 1.0, ..color }),
+            }),
     )
 }
 

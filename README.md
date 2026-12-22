@@ -24,7 +24,7 @@
 </p>
 
 <p align="center">
-  <img src="docs/assets/worktrees.png" alt="gf with three tabs open: the worktrees panel lists six worktrees of one repository (ready, editing, in conflict, two sharing files, merged) beside the history graph and a commit's diff" width="900">
+  <img src="docs/assets/worktrees.png" alt="gf with three tabs open: the worktrees panel lists six worktrees of one repository (ready, editing, in conflict, uncommitted, merged) beside the history graph and a commit's diff" width="900">
 </p>
 
 - **Fast**: status, history and branches are read in-process with
@@ -271,7 +271,7 @@ own worktree. Press `t` on a worktree to open it in a tab with its shell, run
 </p>
 
 - **Agent status on the card**: the card of the tree an agent works in shows
-  whether it is working (`◐`), asking for permission (`?`), done (`✓`) or
+  whether it is working (a blinking `◐`), asking for permission (`?`), done (`✓`) or
   waiting (`○`), with the tool it runs or the first line of its answer.
   `a` opens its shell. Hovering its shell shows how many steps its turn
   took and the latest ones.
@@ -292,7 +292,10 @@ own worktree. Press `t` on a worktree to open it in a tab with its shell, run
   `+` to start another.
 - **Continue a past session**: the menu that starts an agent also lists the
   sessions gf saw in that worktree, by title. Picking one resumes it in a
-  new shell, or shows the shell it still runs in.
+  new shell, or shows the shell it still runs in. Sessions run outside gf,
+  in another terminal or the agent's own app, are listed too, marked
+  `external`; gf finds them in the agent's conversation files, which it
+  only reads.
 - **Status line**: its agent button shows the most pressing state of the
   agents in all tabs, and a click goes to that agent's shell.
 - **Set up once**: connect Claude Code, Codex or Copilot CLI in Settings →

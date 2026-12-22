@@ -297,6 +297,7 @@ impl Feature for State {
             text_editor(&self.body)
                 .id(BODY_ID)
                 .placeholder("Description (optional)")
+                .padding(t.pad(5.0, 4.0))
                 .on_action(Message::Body)
                 .font(widgets::text_font(t))
                 .size(t.font_size)

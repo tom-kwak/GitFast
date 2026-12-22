@@ -10,7 +10,7 @@
 //!   opened) last, it has the keys and the accent border, until a press
 //!   lands anywhere else.
 
-use iced::widget::{container, mouse_area, operation};
+use iced::widget::{container, mouse_area, operation, space};
 use iced::{Element, Task};
 
 use super::{App, Message, Shortcut, dialogs::Purpose};
@@ -800,7 +800,8 @@ pub(super) fn pane_frame<'a>(
 }
 
 /// An accent border around `content` while it has the keyboard; the same
-/// space stays empty otherwise, so nothing moves when focus does.
+/// space stays empty otherwise, so nothing moves when focus does. A card
+/// wears it on its own edge, so the two never read as a double line.
 pub(super) fn focus_border<'a>(
     t: &Tokens,
     focused: bool,
@@ -811,8 +812,9 @@ pub(super) fn focus_border<'a>(
     } else {
         iced::Color::TRANSPARENT
     };
-    container(content)
-        .padding(1)
-        .style(crate::theme::style::focus_ring(t, color))
-        .into()
+    let ring = container(space())
+        .width(iced::Length::Fill)
+        .height(iced::Length::Fill)
+        .style(crate::theme::style::focus_ring(t, color));
+    iced::widget::stack![container(content).padding(t.focus_room()), ring].into()
 }

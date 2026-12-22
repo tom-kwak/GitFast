@@ -84,18 +84,29 @@ README(`docs/assets/`)와 사이트(`website/assets/`)가 같은 파일을 씁�
 | `agents.png` | checkout·dark-mode·search 워크트리에 Claude 하나씩. checkout 탭(터미널 전체 높이)에서 권한 승인 대기 `?`, 패널에 dark-mode `✓ 완료`, search `◐ working` | 랜딩 에이전트 절, README, docs AI agents |
 | `themes.png` | Settings → Appearance 창(Studio Dark). 앱을 띄우지 않고 `GF_SHOT_DIR=<폴더> cargo test -p gf-app -- --ignored shots_of_each_look`가 만든 `studio-dark-settings-*.rgba`를 PNG로 바꿔 설정 창만 잘라 씁니다 | README, docs |
 
-### 4.1 절차
+### 4.1 앱을 띄우지 않고 찍기 (`worktrees.png`·`history.png`·`working-tree.png`)
 
-1. 데모 저장소: `bash website/demo/make-demo.sh <폴더>` → `<폴더>/shopfront`와 `<폴더>/shopfront.worktrees/{checkout,dark-mode,search,pricing,cart-total}`. pricing은 merge 충돌 중, dark-mode·search는 같은 파일을 고친 상태로 만들어집니다.
+```bash
+bash website/demo/make-demo.sh "$PWD/target/site-demo"
+GF_SHOT_DIR=<폴더> GF_SHOT_REPO="$PWD/target/site-demo/shopfront" \
+  cargo test -p gf-app -- --ignored shots_for_the_website
+ffmpeg -f rawvideo -pix_fmt rgba -s 2560x1640 -i <폴더>/worktrees-2560x1640.rgba -frames:v 1 worktrees.png
+```
+
+Studio Dark로 그리며 창 제목 표시줄은 없습니다. `EDITING`은 2분 안에 바뀐 파일이 있어야 보이므로 데모를 만든 직후에 찍습니다. 새 PNG는 `docs/assets/`와 `website/assets/`에 똑같이 넣습니다.
+
+### 4.2 앱 창을 찍기 (`agents.png`)
+
+1. 데모 저장소: `bash website/demo/make-demo.sh <폴더>` → `<폴더>/shopfront`와 `<폴더>/shopfront-worktrees/{checkout,dark-mode,search,pricing,cart-total}`. pricing은 merge 충돌 중, dark-mode·search는 같은 파일을 고친 상태로 만들어집니다.
    - **Claude Code를 띄울 거면 폴더를 신뢰된 위치에 둡니다.** 이번에는 `target/site-demo`에 만들었습니다. 그래도 처음 `claude` 실행 때 폴더 신뢰 질문이 뜨면 **사용자가 직접** 승인해야 합니다(에이전트는 승인하지 않음).
    - `EDITING`은 2분 안에 바뀐 파일이 있어야 보입니다. 찍기 직전에 해당 워크트리 파일을 `touch`합니다.
 2. 앱: 릴리스 빌드(`cargo build --release -p gf-app`)를 `/Applications/gf.app`을 복사한 번들에 넣고 번들 ID를 바꿔(`io.github.tom-kwak.gf.shots`) 실제 gf와 섞이지 않게 합니다. `open -n --env GF_HOME=<임시 폴더> <번들>`로 띄웁니다.
-   - `<GF_HOME>/config/settings.toml`: `[appearance] theme = "modern-dark"`(`"dark"`는 Classic(터미널 모양) 테마이므로 반드시 `modern-dark`), `[repos] open = [저장소, 워크트리…]`, `active = N`으로 탭을 미리 엽니다.
+   - `<GF_HOME>/config/settings.toml`: `[appearance] theme = "studio-dark"`, `[repos] open = [저장소, 워크트리…]`, `active = N`으로 탭을 미리 엽니다.
 3. 창 크기: 제목 표시줄을 더블클릭해 화면을 채웁니다(macOS zoom). **macOS 전체 화면(초록 버튼)은 쓰지 않습니다**: 창이 다른 Space로 가서 `screencapture -l`이 실패하고 백그라운드 조작도 막힙니다.
 4. 캡처: `screencapture -x -o -l <CGWindowID> out.png`(그림자·커서 없음, 3024×1898). 창 ID는 computer-use의 `app_list_windows` 등으로 얻습니다.
 5. 에이전트 화면: 워크트리 탭에서 `t` → 셸에서 `claude` → 영어로 작은 작업을 줍니다(예: "Add a dark mode toggle button to the header…"). 작업 중 몇 초 간격으로 여러 장 찍어 카드가 `◐ working`인 것을 고릅니다. `agents.png`는 워크트리 셋에서 Claude를 하나씩 띄우고, 하나는 Claude 안에서 shift+tab으로 manual 모드로 바꿔 권한을 묻게 해서(`?`) 찍었습니다. 권한 요청은 승인하지 않고 둡니다. 사용자의 Claude Code에는 gf hook이 이미 설치되어 있어 카드 상태가 실제로 나옵니다.
 
-### 4.2 찍지 않은 것과 이유
+### 4.3 찍지 않은 것과 이유
 
 - **Settings → Agents**: 사용자의 로컬 Codex·Gemini 설정 경고가 그대로 보여서 공개 화면에서 뺐습니다.
 - **충돌 해결기**: 데모의 `pricing.ts`가 5줄이라 화면 대부분이 비었습니다. 찍으려면 `make-demo.sh`에서 충돌 파일을 길게(양쪽에 여러 블록) 만들어야 합니다.
@@ -111,11 +122,13 @@ README(`docs/assets/`)와 사이트(`website/assets/`)가 같은 파일을 씁�
 
 우선순위 순입니다.
 
+0. **`agents.png`를 Studio Dark로 다시 찍기**(§4.2): 아직 Mono Dark 화면입니다. 실제 Claude Code 세션과 화면 녹화 권한이 필요합니다.
+
 1. **Pages 켜기**(사용자, 저장소 설정) → `feature/website`를 `develop`에 merge → `main` merge 때 첫 배포. 배포 뒤 실제 주소에서 세 페이지와 복사 버튼을 확인합니다.
 2. **README에 사이트 링크** 추가(배포 확인 뒤). 소개 아래나 배지 줄.
 3. **이미지 최적화**: PNG 3024px, 장당 400~750KB(사이트 합계 약 3.7MB). 1600~2000px로 줄이거나 WebP/AVIF를 `<picture>`로 함께 제공합니다. README는 GitHub가 축소해 보여 주므로 그대로 둬도 됩니다.
 4. **공유 메타데이터**: `og:title`, `og:description`, `og:image`(1200×630 이미지 새로 만들기), `twitter:card`, canonical URL. 지금은 `<title>`과 `description`만 있습니다.
 5. **라이트 모드 확인**: CSS는 Modern Light 값으로 바뀌지만 스크린샷은 다크뿐입니다. 라이트에서 어색하면 스크린샷 주변 그림자·배경을 조정합니다.
-6. **충돌 해결기 스크린샷**(§4.2)을 찍어 docs Conflicts 절과 README Rewriting history에 넣기.
+6. **충돌 해결기 스크린샷**(§4.3)을 찍어 docs Conflicts 절과 README Rewriting history에 넣기.
 7. 헤더·푸터 중복(§3): 페이지가 늘면 작은 빌드 스크립트나 JS include로 합칠지 결정합니다. 지금 세 장이면 복사가 더 단순합니다.
 8. 기능이 바뀌는 릴리스마다 `docs.html`의 내용도 README와 함께 고칩니다(AGENTS.md "문서 갱신"에 사이트 추가 검토).

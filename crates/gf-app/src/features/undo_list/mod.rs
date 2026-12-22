@@ -93,7 +93,7 @@ impl State {
             if !r.redo && !now_drawn {
                 now_drawn = true;
                 if i > 0 {
-                    list = list.push(dim(t, "── now ── ⌘⇧Z redo · ⌘Z undo ──"));
+                    list = list.push(now_line(t, "⌘⇧Z redo · ⌘Z undo"));
                 }
             }
             let is_sel = i == selected;
@@ -104,7 +104,7 @@ impl State {
             };
             let line = row![
                 widgets::pointer_mark(t, is_sel),
-                colored(t, icon, color),
+                widgets::glyph(t, icon, color),
                 colored(
                     t,
                     format::truncate(&r.label, 60),
@@ -114,12 +114,13 @@ impl State {
                 .wrapping(iced::widget::text::Wrapping::None),
                 dim(t, age(r.at)),
             ]
-            .spacing(8);
+            .spacing(8)
+            .align_y(iced::Alignment::Center);
             list = list.push(
                 mouse_area(
                     button(line)
                         .width(Length::Fill)
-                        .padding(Padding::from([2, 6]))
+                        .padding(t.pad(2.0, 6.0))
                         .style(style::row_button(t, is_sel))
                         .on_press(Message::Pick(i)),
                 )
@@ -127,10 +128,14 @@ impl State {
             );
         }
         if !now_drawn && !rows.is_empty() {
-            list = list.push(dim(t, "── now ── nothing left to undo ──"));
+            list = list.push(now_line(t, "nothing left to undo"));
         }
         let header = row![
-            colored(t, "UNDO HISTORY", t.accent()),
+            if t.look.neutral_controls {
+                widgets::window_title(t, "Undo history", t.accent())
+            } else {
+                colored(t, "UNDO HISTORY", t.accent())
+            },
             space().width(Length::Fill),
             dim(t, "⏎ go back to here · esc"),
         ]
@@ -147,7 +152,7 @@ impl State {
         let panel = container(
             Column::with_children([header.into(), list.into(), footer.into()]).spacing(6),
         )
-        .padding(Padding::from([6, 8]))
+        .padding(Padding::from([t.gap(6.0), t.gap(8.0)]))
         .width(Length::Fill)
         .max_width(t.cols(80))
         .style(style::tooltip(t));
@@ -176,6 +181,22 @@ impl State {
         .on_right_press(Message::Dismiss);
         stack![backdrop, placed].into()
     }
+}
+
+/// Where the tree is now, between what redo and undo would do.
+fn now_line<'a>(t: &'a Tokens, hint: &'static str) -> Element<'a, Message> {
+    if !t.look.neutral_controls {
+        return dim(t, format!("── now ── {hint} ──")).into();
+    }
+    row![
+        dim(t, "Now"),
+        container(space().width(Length::Fill).height(1)).style(style::rule(t)),
+        dim(t, hint),
+    ]
+    .spacing(8)
+    .padding(t.pad(1.0, 6.0))
+    .align_y(iced::Alignment::Center)
+    .into()
 }
 
 #[cfg(test)]

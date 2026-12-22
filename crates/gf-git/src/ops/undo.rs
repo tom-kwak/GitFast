@@ -22,9 +22,21 @@
 //!
 //! Blobs written for the work tree are not referenced by any ref, and
 //! `git gc` removes such objects after two weeks (`gc.pruneExpire`). The
-//! app keeps the ones its history still needs through [`UNDO_REF`], a ref
-//! to a tree of them (not a commit, so no log or graph shows it).
+//! app keeps the ones its history still needs through a ref to a tree of
+//! them (not a commit, so no log or graph shows it).
+//!
+//! The history is saved per worktree ([`undo_history_file`]), so each has a
+//! ref of its own under `refs/gf/undo-copies/`. They are ordinary refs, shared by all
+//! worktrees, and not `refs/worktree/*`: `git gc` does not look at those of
+//! the *other* worktrees. It would prune the copies, and the ref left behind
+//! points at nothing, which then fails `git gc` and `git log --all`.
+//!
+//! Up to 0.7.0 all worktrees wrote the one `refs/gf/undo`. The first
+//! pin that finds it hands what it holds to every worktree with a history
+//! and no ref yet, and removes it; each trims its ref to what it needs when
+//! it is opened.
 
+use std::ffi::OsStr;
 use std::path::{Path, PathBuf};
 
 use gf_core::{GfError, IoResultExt, Result};
@@ -32,9 +44,53 @@ use serde::{Deserialize, Serialize};
 
 use crate::backend::{CliBackend, UndoOps};
 use crate::cli::GitCommand;
+use crate::remote_tags::common_dir;
 
-/// Ref that keeps saved work tree copies from `git gc`.
-pub const UNDO_REF: &str = "refs/gf/undo";
+/// Refs that keep saved work tree copies from `git gc`: `main` for the main
+/// worktree, `worktrees/<name>` for the linked ones.
+const UNDO_REFS: &str = "refs/gf/undo-copies";
+
+/// The one ref all worktrees used to overwrite. (`UNDO_REFS` cannot be
+/// inside it: a ref cannot be a folder too.)
+const SHARED_UNDO_REF: &str = "refs/gf/undo";
+
+/// Where the app saves the undo history of the worktree with this git dir.
+pub fn undo_history_file(git_dir: &Path) -> PathBuf {
+    git_dir.join("gf").join("undo.json")
+}
+
+/// The undo ref of the linked worktree git keeps in `worktrees/<name>`.
+fn linked_undo_ref(name: &OsStr) -> String {
+    use std::fmt::Write as _;
+
+    let mut out = format!("{UNDO_REFS}/worktrees/");
+    // Any other byte (`.lock`, `..`, a space) could make it an invalid ref.
+    for &b in name.as_encoded_bytes() {
+        if b.is_ascii_alphanumeric() || matches!(b, b'-' | b'_') {
+            out.push(char::from(b));
+        } else {
+            let _ = write!(out, "%{b:02X}");
+        }
+    }
+    out
+}
+
+/// Every linked worktree of the repository: its undo ref and git dir.
+fn linked_worktrees(common_dir: &Path) -> Result<Vec<(String, PathBuf)>> {
+    let dir = common_dir.join("worktrees");
+    let entries = match std::fs::read_dir(&dir) {
+        Ok(entries) => entries,
+        // Git removes the folder with the last worktree.
+        Err(e) if e.kind() == std::io::ErrorKind::NotFound => return Ok(Vec::new()),
+        Err(e) => return Err(e).at(&dir),
+    };
+    entries
+        .map(|entry| {
+            let entry = entry.at(&dir)?;
+            Ok((linked_undo_ref(&entry.file_name()), entry.path()))
+        })
+        .collect()
+}
 
 /// Work tree files larger than this in total are not saved: the operation
 /// runs without an undo step (the app says so before it runs).
@@ -465,6 +521,79 @@ impl CliBackend {
         }
         out
     }
+
+    /// The ref this worktree's saved copies are kept with.
+    fn own_undo_ref(&self) -> String {
+        let git_dir = &self.handle().git_dir;
+        match git_dir.file_name() {
+            Some(name) if git_dir.join("commondir").exists() => linked_undo_ref(name),
+            _ => format!("{UNDO_REFS}/main"),
+        }
+    }
+
+    /// The undo refs there are, of all worktrees, with the ids they hold.
+    async fn undo_refs(&self) -> Result<Vec<(String, String)>> {
+        let out = self
+            .read(
+                self.command(["for-each-ref", "--format=%(refname) %(objectname)"])
+                    .args([UNDO_REFS, SHARED_UNDO_REF]),
+            )
+            .await?;
+        Ok(String::from_utf8_lossy(&out)
+            .lines()
+            .filter_map(|l| l.split_once(' '))
+            .map(|(name, id)| (name.to_owned(), id.to_owned()))
+            .collect())
+    }
+
+    /// Replaces the ref all worktrees shared with one for each that may
+    /// still need it, and drops the refs of removed worktrees (their history
+    /// went with their git dir). `own` is this worktree's, just written.
+    async fn tidy_undo_refs(
+        &self,
+        common_dir: &Path,
+        own: &str,
+        refs: &[(String, String)],
+    ) -> Result<()> {
+        let worktrees = linked_worktrees(common_dir)?;
+        let main = format!("{UNDO_REFS}/main");
+        let mut changes = String::new();
+        for (name, id) in refs {
+            if name == SHARED_UNDO_REF {
+                let main = (main.clone(), common_dir.to_path_buf());
+                for (heir, git_dir) in std::iter::once(&main).chain(&worktrees) {
+                    if heir != own
+                        && !refs.iter().any(|(name, _)| name == heir)
+                        // Cannot tell: as if there is one.
+                        && undo_history_file(git_dir).try_exists().unwrap_or(true)
+                    {
+                        changes.push_str(&format!("create {heir} {id}\n"));
+                    }
+                }
+            } else if *name == main
+                || name == own
+                || worktrees.iter().any(|(worktree, _)| worktree == name)
+            {
+                continue;
+            }
+            changes.push_str(&format!("delete {name} {id}\n"));
+        }
+        if changes.is_empty() {
+            return Ok(());
+        }
+        // One transaction, so the shared ref goes only once its heirs have
+        // theirs. It fails as a whole when another tab or gf wrote one of
+        // them meanwhile; the next pin tries again.
+        self.runner()
+            .run(
+                &self
+                    .command(["update-ref", "--stdin"])
+                    .stdin(changes)
+                    .allow_failure(),
+            )
+            .await?;
+        Ok(())
+    }
 }
 
 impl UndoOps for CliBackend {
@@ -553,28 +682,28 @@ impl UndoOps for CliBackend {
                     .filter_map(|l| l.strip_suffix(" blob").map(str::to_owned)),
             );
         }
-        if kept.is_empty() {
-            // Nothing left to keep: no ref (and no error when there is none).
-            self.runner()
-                .run(&self.command(["update-ref", "-d", UNDO_REF]).allow_failure())
+        let common = common_dir(&self.handle().git_dir).await;
+        let own = self.own_undo_ref();
+        let refs = self.undo_refs().await?;
+        if !kept.is_empty() {
+            // Each blob named by its own id: unique, and nothing to escape.
+            let entries: String = kept
+                .iter()
+                .map(|o| format!("100644 blob {o}\t{o}\0"))
+                .collect();
+            let tree = self
+                .read(self.command(["mktree", "-z"]).stdin(entries))
                 .await?;
-            return Ok(());
-        }
-        // Each blob named by its own id: unique, and nothing to escape.
-        let entries: String = kept
-            .iter()
-            .map(|o| format!("100644 blob {o}\t{o}\0"))
-            .collect();
-        let tree = self
-            .read(self.command(["mktree", "-z"]).stdin(entries))
+            let tree = String::from_utf8_lossy(&tree).trim().to_owned();
+            self.exec(
+                self.command(["update-ref", "-m", "gf: keep undo copies"])
+                    .args([&own, &tree]),
+            )
             .await?;
-        let tree = String::from_utf8_lossy(&tree).trim().to_owned();
-        self.exec(
-            self.command(["update-ref", "-m", "gf: keep undo copies", UNDO_REF])
-                .arg(tree),
-        )
-        .await?;
-        Ok(())
+        } else if refs.iter().any(|(name, _)| *name == own) {
+            self.exec(self.command(["update-ref", "-d", &own])).await?;
+        }
+        self.tidy_undo_refs(&common, &own, &refs).await
     }
 
     async fn published_leaving(&self, branch: &str, from: &str, to: Option<&str>) -> Result<usize> {
@@ -1045,6 +1174,23 @@ fn remove_empty_parents(root: &Path, file: &Path) {
 #[cfg(test)]
 mod tests {
     use super::*;
+
+    #[test]
+    fn undo_refs_are_valid_for_any_worktree_name() {
+        assert_eq!(
+            linked_undo_ref(OsStr::new("great-davinci_42")),
+            "refs/gf/undo-copies/worktrees/great-davinci_42"
+        );
+        // Escaped, and still different from each other.
+        assert_eq!(
+            linked_undo_ref(OsStr::new("a..b c.lock")),
+            "refs/gf/undo-copies/worktrees/a%2E%2Eb%20c%2Elock"
+        );
+        assert_eq!(
+            linked_undo_ref(OsStr::new("a%2E")),
+            "refs/gf/undo-copies/worktrees/a%252E"
+        );
+    }
 
     #[test]
     fn escapes_config_sections() {

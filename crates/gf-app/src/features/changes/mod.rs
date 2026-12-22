@@ -18,7 +18,7 @@ use crate::features::context_menu::{self, Entry, Menu};
 use crate::features::diff_view::DiffSource;
 use crate::nav::{self, Key, Moved, Nav};
 use crate::repo_tab::{LineStats, Snapshot};
-use crate::theme::Tokens;
+use crate::theme::{TextWidth, Tokens};
 use crate::widgets::file_tree;
 use crate::widgets::memo::{self, Memo};
 use crate::widgets::virtual_list::ScrollPos;
@@ -43,8 +43,8 @@ pub struct State {
     visible: Memo<VisibleKey, Rc<[files::Row]>>,
     pending_stage: HashMap<PathBuf, bool>,
     partial_menu: Option<Group>,
-    /// Widest entry of the status shown, in columns.
-    widest: Memo<memo::Id, usize>,
+    /// Widest entry of the status shown, in the flat list or the tree.
+    widest: Memo<(memo::Id, bool), TextWidth>,
     /// Whether the current menu's file is absent from HEAD.
     menu_new_file: bool,
     /// Files picked with ⌘-click or ⇧-click, acted on together.

@@ -2,6 +2,7 @@
 //! of styling raw iced widgets, so the look stays consistent.
 
 pub mod agent_logo;
+pub mod blink;
 pub mod drag;
 pub mod dropdown;
 pub mod file_search;
@@ -24,9 +25,10 @@ pub mod virtual_list;
 use iced::widget::{Text, button, column, container, row, scrollable, text, tooltip};
 use iced::{Color, Element, Length, Padding};
 
-use crate::theme::{Tokens, style};
+use crate::theme::{TextWidth, Tokens, style};
 
 pub use agent_logo::agent_logo;
+pub use blink::blink;
 
 pub(crate) const PUSH_ARROW: &str = "⇡";
 
@@ -75,6 +77,11 @@ pub fn glyph<'a, M: 'a>(t: &Tokens, glyph: &'a str, color: Color) -> Element<'a,
         return icon.into();
     }
     colored(t, glyph, color).into()
+}
+
+/// [`glyph`] that blinks: what it marks is at work right now.
+pub fn blinking_glyph<'a, M: 'a>(t: &Tokens, mark: &'a str, color: Color) -> Element<'a, M> {
+    blink(color, |color| glyph(t, mark, color))
 }
 
 /// The `×` of a tab or a row, inside its button: an icon in `color` where
@@ -173,6 +180,14 @@ pub fn pointer_mark<'a>(t: &Tokens, selected: bool) -> Text<'a> {
     colored(t, if shown { "▸" } else { " " }, t.accent())
 }
 
+/// The `›` before the current one of a list's choices; the others keep its
+/// room, so the names line up in a proportional font too.
+pub fn current_mark<'a, M: 'a>(t: &Tokens, current: bool) -> Element<'a, M> {
+    container(glyph(t, if current { "›" } else { " " }, t.accent()))
+        .width(Length::Fixed(t.glyph_width()))
+        .into()
+}
+
 /// A thin line between two groups on a bar: `│`, or a short rule.
 pub fn separator<'a, M: 'a>(t: &Tokens) -> Element<'a, M> {
     if !t.look.neutral_controls {
@@ -202,6 +217,35 @@ pub fn dim_as_is<'a>(t: &Tokens, s: impl text::IntoFragment<'a>) -> Text<'a> {
         .font(text_font(t))
         .size(t.small())
         .color(t.dim)
+}
+
+/// A name with the letters a filter matched (`marks`, by index) in the
+/// accent and the rest in `base`. Letters of one color are one text: each
+/// on its own costs a widget and loses the font's spacing.
+pub fn marked_name<'a, M: 'a>(
+    t: &Tokens,
+    name: &str,
+    marks: &[usize],
+    base: Color,
+) -> iced::widget::Row<'a, M> {
+    iced::widget::Row::with_children(marked_runs(name, marks).into_iter().map(|(run, marked)| {
+        colored(t, run, if marked { t.accent() } else { base })
+            .wrapping(text::Wrapping::None)
+            .into()
+    }))
+}
+
+/// `name` cut where its letters turn from marked to unmarked or back.
+fn marked_runs(name: &str, marks: &[usize]) -> Vec<(String, bool)> {
+    let mut runs: Vec<(String, bool)> = Vec::new();
+    for (i, c) in name.chars().enumerate() {
+        let marked = marks.contains(&i);
+        match runs.last_mut() {
+            Some((run, last)) if *last == marked => run.push(c),
+            _ => runs.push((c.into(), marked)),
+        }
+    }
+    runs
 }
 
 /// Secondary (dim) text.
@@ -292,10 +336,12 @@ pub fn inline_button<'a, M: Clone + 'a>(
     on_press: M,
 ) -> Element<'a, M> {
     let padding = t.look.button_padding;
+    // A pixel of the row stays free around a filled button.
+    let y = if t.look.neutral_controls { 1.0 } else { 2.0 };
     button(button_label(t, &t.action(label), None, t.control(color)))
         .padding(Padding {
-            top: padding.top.min(2.0),
-            bottom: padding.bottom.min(2.0),
+            top: padding.top.min(y),
+            bottom: padding.bottom.min(y),
             ..padding
         })
         .style(style::text_button(t, color))
@@ -389,15 +435,30 @@ pub fn status_tag<'a, M: 'a>(
     age: Option<String>,
     color: Color,
 ) -> Element<'a, M> {
+    let word = if t.look.paren_badges {
+        word
+    } else {
+        word.to_uppercase()
+    };
+    name_tag(t, word, age, color)
+}
+
+/// [`status_tag`] for a name (`Claude 2m`): written as given in every look.
+pub fn name_tag<'a, M: 'a>(
+    t: &'a Tokens,
+    name: String,
+    age: Option<String>,
+    color: Color,
+) -> Element<'a, M> {
     if t.look.paren_badges {
         let text = match age {
-            Some(age) => format!("{word} {age}"),
-            None => word,
+            Some(age) => format!("{name} {age}"),
+            None => name,
         };
         return colored(t, text, color).size(t.small()).into();
     }
     let pill = container(
-        colored(t, word.to_uppercase(), color)
+        colored(t, name, color)
             .size((t.small() - 1.5).max(8.0))
             .wrapping(text::Wrapping::None),
     )
@@ -456,11 +517,7 @@ pub fn list_row_flush<'a, M: Clone + 'a>(
     button(content)
         .width(Length::Fill)
         .height(Length::Fill)
-        .padding(Padding {
-            top: 0.0,
-            bottom: 0.0,
-            ..t.pad(0.0, 6.0)
-        })
+        .padding(t.pad_x(6.0))
         .style(style::row_button(t, selected))
         .on_press(on_press)
         .into()
@@ -572,6 +629,17 @@ pub fn panel_title<'a>(t: &Tokens, title: &str, accent: Option<Color>) -> Text<'
     }
 }
 
+/// Height of a panel's title line. As tall as a text button where the look
+/// gives those room, so the titles of panels side by side are level whatever
+/// controls they have.
+fn header_height(t: &Tokens) -> Length {
+    if t.look.neutral_controls {
+        Length::Fixed((t.font_size * 1.9).round())
+    } else {
+        Length::Shrink
+    }
+}
+
 /// A titled, bordered panel: `─ TITLE ─────` header over its content,
 /// with a control at the right end of the title line (e.g. the section's
 /// own collapse button; `space()` for none).
@@ -592,8 +660,9 @@ pub fn panel_with_header<'a, M: 'a>(
     action: impl Into<Element<'a, M>>,
     content: impl Into<Element<'a, M>>,
 ) -> Element<'a, M> {
-    let header =
-        row![container(title).width(Length::Fill), action.into()].align_y(iced::Alignment::Center);
+    let header = row![container(title).width(Length::Fill), action.into()]
+        .height(header_height(t))
+        .align_y(iced::Alignment::Center);
     container(column![header, content.into()].spacing(4))
         .padding(t.look.panel_padding)
         .width(Length::Fill)
@@ -614,6 +683,7 @@ pub fn panel_fit_with_action<'a, M: 'a>(
         container(panel_title(t, &title, None)).width(Length::Fill),
         action.into()
     ]
+    .height(header_height(t))
     .align_y(iced::Alignment::Center);
     container(column![header, content.into()].spacing(4))
         .padding(t.look.panel_padding)
@@ -634,6 +704,7 @@ pub fn side_panel<'a, M: 'a>(
         container(panel_title(t, &title, None)).width(Length::Fill),
         action.into()
     ]
+    .height(header_height(t))
     .align_y(iced::Alignment::Center);
     container(column![header, content.into()].spacing(4))
         .padding(t.look.panel_padding)
@@ -668,7 +739,8 @@ pub fn accent_panel<'a, M: 'a>(
     accent: Color,
     content: impl Into<Element<'a, M>>,
 ) -> Element<'a, M> {
-    container(column![panel_title(t, &title, Some(accent)), content.into()].spacing(4))
+    let title = container(panel_title(t, &title, Some(accent))).center_y(header_height(t));
+    container(column![title, content.into()].spacing(4))
         .padding(t.look.panel_padding)
         .width(Length::Fill)
         .height(Length::Fill)
@@ -688,6 +760,7 @@ pub fn accent_panel_with_action<'a, M: 'a>(
         panel_title(t, &title, Some(accent)).width(Length::Fill),
         action,
     ]
+    .height(header_height(t))
     .align_y(iced::Alignment::Center);
     container(column![header, content].spacing(4))
         .padding(t.look.panel_padding)
@@ -747,7 +820,7 @@ pub fn collapsed_bar<'a, M: Clone + 'a>(
         button(content)
             .clip(true)
             .width(Length::Fill)
-            .padding(Padding::from([2, 6]))
+            .padding(t.pad(2.0, 6.0))
             .style(style::row_button(t, false))
             .on_press(on_press),
         hint.into(),
@@ -756,13 +829,23 @@ pub fn collapsed_bar<'a, M: Clone + 'a>(
 
 /// A vertical scroll area with a thin, terminal-like scrollbar.
 pub fn scroll<'a, M: 'a>(content: impl Into<Element<'a, M>>) -> Element<'a, M> {
+    vertical_scroll(content).height(Length::Fill).into()
+}
+
+/// [`scroll`] as tall as its content, up to `max`: a window around it is no
+/// taller than what it lists.
+pub fn scroll_up_to<'a, M: 'a>(content: impl Into<Element<'a, M>>, max: f32) -> Element<'a, M> {
+    container(vertical_scroll(content)).max_height(max).into()
+}
+
+fn vertical_scroll<'a, M: 'a>(
+    content: impl Into<Element<'a, M>>,
+) -> iced::widget::Scrollable<'a, M> {
     scrollable(content)
         .direction(scrollable::Direction::Vertical(
             scrollable::Scrollbar::new().width(6).scroller_width(6),
         ))
         .width(Length::Fill)
-        .height(Length::Fill)
-        .into()
 }
 
 /// One-line hint shown in place of an empty list, telling the user what
@@ -794,18 +877,18 @@ pub fn segment<'a, M: 'a>(
 }
 
 /// Line counts for [`file_entry`]: `None` = unknown (nothing shown),
-/// `Some(None)` = binary, `Some(Some(c))` = `+added -removed`.
+/// `Some(None)` = binary, `Some(Some(c))` = `+added −removed`.
 pub type EntryCounts = Option<Option<gf_git::LineCounts>>;
 
 fn counts_text(counts: EntryCounts) -> Option<(String, String)> {
     match counts? {
-        Some(c) => Some((format!("+{}", c.added), format!("-{}", c.removed))),
+        Some(c) => Some((format!("+{}", c.added), format!("−{}", c.removed))),
         None => Some(("bin".into(), String::new())),
     }
 }
 
 /// One file in a list, the same everywhere (commit files, working tree):
-/// `M  main.rs  +3 -1  src/app` — status code, file name, line counts,
+/// `M  main.rs  +3 −1  src/app` — status code, file name, line counts,
 /// then the folder dimmed.
 /// Color of a one-letter change code (`A`, `M`, `D`, ...), the same in
 /// the working tree and in commit file lists.
@@ -838,7 +921,7 @@ pub fn file_entry<'a, M: 'a>(
         self::code(t, code.to_owned()).color(code_color),
         file_entry_details(t, file_name_label(path), path.parent(), counts),
     ]
-    .spacing(6)
+    .spacing(t.gap(6.0))
     .align_y(iced::Alignment::Center)
 }
 
@@ -851,7 +934,7 @@ pub fn file_entry_details<'a, M: 'a>(
 ) -> iced::widget::Row<'a, M> {
     use iced::widget::text::Wrapping;
     let mut line = row![mono(t, name).wrapping(Wrapping::None)]
-        .spacing(6)
+        .spacing(t.gap(6.0))
         .align_y(iced::Alignment::Center);
     match counts_text(counts) {
         Some((added, removed)) if removed.is_empty() => {
@@ -874,11 +957,13 @@ pub fn file_entry_details<'a, M: 'a>(
     line
 }
 
-/// Monospace columns [`file_entry`] needs (for horizontal scrolling).
-pub fn file_entry_columns(path: &std::path::Path, counts: EntryCounts) -> usize {
-    let stats = counts_text(counts).map_or(0, |(a, r)| a.len() + r.len() + 2);
+/// What [`file_entry`] needs (for horizontal scrolling).
+pub fn file_entry_width(path: &std::path::Path, counts: EntryCounts) -> TextWidth {
+    let stats = counts_text(counts).map_or_else(TextWidth::default, |(a, r)| {
+        TextWidth::of(&a) + TextWidth::of(&r) + TextWidth::cols(2)
+    });
     // code + gaps + name + stats + folder
-    2 + 2 + virtual_list::columns(&path.display().to_string()) + stats + 2
+    TextWidth::cols(6) + TextWidth::of(&path.display().to_string()) + stats
 }
 
 /// One syntax-highlighted line (tabs shown as four spaces), not wrapped:
@@ -924,6 +1009,22 @@ mod tests {
     }
 
     #[test]
+    fn a_marked_name_is_cut_only_where_its_color_changes() {
+        let run = |s: &str, marked| (s.to_owned(), marked);
+        assert_eq!(marked_runs("main", &[]), [run("main", false)]);
+        assert_eq!(
+            marked_runs("기능/login", &[0, 1, 4]),
+            [
+                run("기능", true),
+                run("/l", false),
+                run("o", true),
+                run("gin", false)
+            ]
+        );
+        assert_eq!(marked_runs("", &[0]), []);
+    }
+
+    #[test]
     fn entry_counts_text() {
         let c = |a, r| {
             Some(Some(gf_git::LineCounts {
@@ -931,27 +1032,34 @@ mod tests {
                 removed: r,
             }))
         };
-        assert_eq!(counts_text(c(3, 1)), Some(("+3".into(), "-1".into())));
+        assert_eq!(counts_text(c(3, 1)), Some(("+3".into(), "−1".into())));
         assert_eq!(counts_text(Some(None)), Some(("bin".into(), String::new())));
         assert_eq!(counts_text(None), None);
     }
 
     #[test]
     fn entry_width_counts_name_stats_and_folder() {
-        let p = std::path::Path::new("src/app/main.rs");
-        assert!(
-            file_entry_columns(
-                p,
-                Some(Some(gf_git::LineCounts {
-                    added: 12,
-                    removed: 3
-                }))
-            ) > file_entry_columns(p, None)
-        );
+        let width = |path: &str, counts| file_entry_width(std::path::Path::new(path), counts);
+        let p = "src/app/main.rs";
+        let counts = Some(Some(gf_git::LineCounts {
+            added: 12,
+            removed: 3,
+        }));
+        assert!(width(p, counts).columns > width(p, None).columns);
+        assert!(width(p, counts).em > width(p, None).em);
         // Hangul file names are double width.
-        assert!(
-            file_entry_columns(std::path::Path::new("문서.md"), None)
-                > file_entry_columns(std::path::Path::new("ab.md"), None)
-        );
+        assert!(width("문서.md", None).columns > width("ab.md", None).columns);
+    }
+
+    /// Too narrow cuts the row, much too wide leaves a list that scrolls
+    /// sideways over nothing.
+    #[test]
+    fn a_proportional_name_is_not_measured_in_monospace_columns() {
+        let path = std::path::Path::new("crates/gf-app/src/features/diff_view/files.rs");
+        let studio = crate::theme::preset("studio-dark");
+        let width = file_entry_width(path, None);
+        assert!(studio.text_width(width) < studio.cols(width.columns) * 0.92);
+        let classic = crate::theme::preset("dark");
+        assert!((classic.text_width(width) - classic.cols(width.columns)).abs() < 0.01);
     }
 }

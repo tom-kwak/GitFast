@@ -803,7 +803,7 @@ impl Feature for State {
         };
         let o = self.options;
         let input = row![
-            colored(t, "❯", accent),
+            widgets::glyph(t, "❯", accent),
             text_input("text to find in every file…", &self.query)
                 .id(INPUT_ID)
                 .on_input(Message::Query)
@@ -819,7 +819,7 @@ impl Feature for State {
         .spacing(6)
         .align_y(iced::Alignment::Center);
         let mask = row![
-            dim(t, "in").width(Length::Fixed(t.cols(2))),
+            dim(t, "in").width(Length::Fixed(t.glyph_width().max(t.cols(2)))),
             text_input(
                 "file mask: *.rs, src/, !tests/ — empty: every file  (⇥)",
                 &self.mask,
@@ -913,7 +913,7 @@ impl Feature for State {
             accent
         };
         let window = container(body)
-            .padding(Padding::from([10, 14]))
+            .padding(t.window_pad())
             .width(Length::Fill)
             .max_width(t.cols(150))
             .height(Length::Fill)
@@ -941,7 +941,7 @@ impl State {
                     results.names.len().to_string()
                 };
                 row![
-                    widgets::code(t, "FILES")
+                    widgets::code(t, t.title("FILES"))
                         .color(if ready { t.accent() } else { t.dim })
                         .width(Length::Fill),
                     dim(t, count),
@@ -956,7 +956,7 @@ impl State {
                 let split = named.label.rfind('/').map_or(0, |i| i + 1);
                 let name_color = if ready { t.branch() } else { t.dim };
                 row![
-                    colored(t, if selected { "›" } else { " " }, t.accent()),
+                    widgets::current_mark(t, selected),
                     marked(
                         t,
                         &named.label,
@@ -1026,7 +1026,7 @@ impl State {
                     );
                 }
                 row![
-                    colored(t, if selected { "›" } else { " " }, t.accent()),
+                    widgets::current_mark(t, selected),
                     widgets::code(t, format!("{:>w$}", found.line, w = NUMBER_COLS - 1))
                         .color(t.dim)
                         .width(Length::Fixed(t.cols(NUMBER_COLS))),
@@ -1044,7 +1044,7 @@ impl State {
         let button = iced::widget::button(content)
             .width(Length::Fill)
             .height(Length::Fixed(row_height(t)))
-            .padding(Padding::from([0, 6]))
+            .padding(t.pad_x(6.0))
             .style(style::row_button(t, selected))
             .on_press_maybe(ready.then_some(Message::Activate(row)));
         mouse_area(button)

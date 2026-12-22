@@ -6,13 +6,13 @@
 //! in a hidden shell still shows; the name is on hover.
 
 use iced::widget::text::Wrapping;
-use iced::widget::{button, column, container, mouse_area, row, scrollable, space};
+use iced::widget::{button, canvas, column, container, mouse_area, row, scrollable, space};
 use iced::{Alignment, Color, Element, Length, Padding};
 
 use gf_agent::Activity;
 
 use super::{Job, Message, Session};
-use crate::features::worktrees::{AgentState, agent_color};
+use crate::features::worktrees::{AgentState, agent_color, agent_glyph};
 use crate::theme::{Tokens, style};
 use crate::widgets::{self, format};
 
@@ -24,10 +24,13 @@ pub const NARROW_COLUMNS: usize = 5;
 
 pub const SCROLL_ID: &str = "terminal-list";
 
-/// Gaps beside the list: the panel row's, and the one inside the list's
-/// border line.
+/// The gap beside the list: the panel row's.
 pub const GAP_OUTSIDE: f32 = 6.0;
-const GAP_INSIDE: f32 = 4.0;
+
+/// The gap inside the list's border line.
+fn gap_inside(t: &Tokens) -> f32 {
+    t.gap(4.0)
+}
 
 fn columns(narrow: bool) -> usize {
     if narrow { NARROW_COLUMNS } else { COLUMNS }
@@ -35,7 +38,7 @@ fn columns(narrow: bool) -> usize {
 
 /// How much the list takes from the shell beside it.
 pub fn width(t: &Tokens, narrow: bool) -> f32 {
-    t.cols(columns(narrow)) + GAP_INSIDE + 1.0 + GAP_OUTSIDE
+    t.cols(columns(narrow)) + gap_inside(t) + 1.0 + GAP_OUTSIDE
 }
 
 /// Starts another shell in the tab (also from inside a shell).
@@ -68,6 +71,70 @@ pub fn tree(sessions: &[Session], at: usize) -> Option<&'static str> {
     }
 }
 
+/// The `┌ ├ └` of a line as a bracket as tall as its row, for looks with
+/// line icons: rows of theirs have room around the text, where the
+/// characters would leave the line broken.
+struct Bracket {
+    color: Color,
+    above: bool,
+    below: bool,
+}
+
+impl<M> canvas::Program<M> for Bracket {
+    type State = ();
+
+    fn draw(
+        &self,
+        (): &(),
+        renderer: &iced::Renderer,
+        _: &iced::Theme,
+        bounds: iced::Rectangle,
+        _: iced::mouse::Cursor,
+    ) -> Vec<canvas::Geometry> {
+        let mut frame = canvas::Frame::new(renderer, bounds.size());
+        // On half pixels, so a line one pixel wide is sharp.
+        let x = 2.5;
+        let middle = (bounds.height / 2.0).floor() + 0.5;
+        let top = if self.above { 0.0 } else { middle };
+        let bottom = if self.below { bounds.height } else { middle };
+        let line = canvas::Path::new(|p| {
+            p.move_to(iced::Point::new(x, top));
+            p.line_to(iced::Point::new(x, bottom));
+            p.move_to(iced::Point::new(x, middle));
+            p.line_to(iced::Point::new(bounds.width, middle));
+        });
+        frame.stroke(
+            &line,
+            canvas::Stroke::default()
+                .with_width(1.0)
+                .with_color(self.color),
+        );
+        vec![frame.into_geometry()]
+    }
+}
+
+/// Whether a split is drawn as [`Bracket`]s beside the rows, not as
+/// characters in them.
+fn draws_brackets(t: &Tokens) -> bool {
+    t.look.line_icons
+}
+
+/// The bracket beside line `i`, or its room while another shell is split.
+fn bracket<'a>(t: &Tokens, sessions: &[Session], i: usize) -> Element<'a, Message> {
+    let width = Length::Fixed(t.char_width());
+    match tree(sessions, i) {
+        Some(part) => canvas::Canvas::new(Bracket {
+            color: style::tint(t.border, t.dim, 0.5),
+            above: part != "┌",
+            below: part != "└",
+        })
+        .width(width)
+        .height(Length::Fill)
+        .into(),
+        None => space().width(width).into(),
+    }
+}
+
 /// The glyph before a shell's name, and its color: `❯` at the prompt,
 /// `●` while a program runs.
 pub fn mark(t: &Tokens, job: &Job) -> (&'static str, Color) {
@@ -78,31 +145,34 @@ pub fn mark(t: &Tokens, job: &Job) -> (&'static str, Color) {
     }
 }
 
-/// The glyph before an AI agent's name, the same mark and color as on the
-/// worktree cards and the status line: `◐` while it works, `?` while it
-/// waits for the user to allow a tool, `○` at its own prompt (`✓` while a
-/// turn that ended out of sight is not looked at, see [`session_mark`]).
+/// The state whose glyph goes before an AI agent's name, the same mark and
+/// color as on the worktree cards and the status line: `◐` while it works,
+/// `?` while it waits for the user to allow a tool, `○` at its own prompt
+/// (`✓` while a turn that ended out of sight is not looked at, see
+/// [`session_mark`]).
 /// Not a shell's `●` / `❯`, so an agent never reads as just a program or
 /// an empty prompt.
-pub fn agent_mark(t: &Tokens, activity: &Activity) -> (&'static str, Color) {
-    let state = match activity {
+pub fn agent_state(activity: &Activity) -> AgentState {
+    match activity {
         Activity::Working => AgentState::Working,
         Activity::Asking(_) => AgentState::Asking,
         Activity::Waiting | Activity::Ended => AgentState::Waiting,
-    };
-    (state.glyph(), agent_color(t, state))
+    }
 }
 
-/// A shell's line mark: its agent's when one runs there.
-pub fn session_mark(t: &Tokens, s: &Session) -> (&'static str, Color) {
-    if s.done() {
-        let state = AgentState::Done;
-        return (state.glyph(), agent_color(t, state));
+/// A shell's line mark: its agent's when one runs there (blinking while it
+/// works), in `tint` instead of its own color if given.
+fn session_mark<'a>(t: &Tokens, s: &Session, tint: Option<Color>) -> Element<'a, Message> {
+    let agent = if s.done() {
+        Some(AgentState::Done)
+    } else {
+        s.agent().map(|agent| agent_state(&agent.activity))
+    };
+    if let Some(state) = agent {
+        return agent_glyph(t, state, tint.unwrap_or_else(|| agent_color(t, state)));
     }
-    match s.agent() {
-        Some(agent) => agent_mark(t, &agent.activity),
-        None => mark(t, &s.job()),
-    }
+    let (glyph, color) = mark(t, &s.job());
+    widgets::glyph(t, glyph, tint.unwrap_or(color))
 }
 
 pub(super) fn view<'a>(
@@ -119,7 +189,6 @@ pub(super) fn view<'a>(
         if narrow {
             return narrow_line(t, sessions, i, selected, split);
         }
-        let (glyph, color) = session_mark(t, s);
         // `≠` after the name: away from the tab's repository.
         let away = s.label().is_some_and(|l| l.away);
         let name_cols = if away { name_cols - 2 } else { name_cols };
@@ -139,8 +208,9 @@ pub(super) fn view<'a>(
             widgets::mono(t, name)
         };
         let line = row![
-            split.then(|| widgets::dim(t, tree(sessions, i).unwrap_or(" "))),
-            widgets::colored(t, glyph, color),
+            (split && !draws_brackets(t))
+                .then(|| widgets::dim(t, tree(sessions, i).unwrap_or(" "))),
+            session_mark(t, s, None),
             logo,
             name.wrapping(Wrapping::None),
             away.then(|| widgets::colored(t, "≠", t.warning())),
@@ -151,9 +221,10 @@ pub(super) fn view<'a>(
         .align_y(Alignment::Center);
         let body = button(line)
             .width(Length::Fill)
-            .padding(Padding::from([1, 6]))
+            .padding(t.pad(1.0, 6.0))
             .style(style::row_button(t, Some(s.id) == selected))
             .on_press(Message::Select(s.id));
+        let bracket = (split && draws_brackets(t)).then(|| bracket(t, sessions, i));
         let split = widgets::icon_button(t, SPLIT_ICON, t.dim, split_hint(), Message::Split(s.id));
         let close = widgets::icon_button(
             t,
@@ -162,11 +233,13 @@ pub(super) fn view<'a>(
             "close this terminal; stops what runs in it",
             Message::Close(s.id),
         );
-        let item = mouse_area(row![body, split, close].align_y(Alignment::Center))
+        let item = mouse_area(row![bracket, body, split, close].align_y(Alignment::Center))
             .on_right_press(Message::ListMenu(s.id));
         widgets::tip(t, item, s.hint())
     });
-    let list = scrollable(column(rows).spacing(1))
+    // Brackets of one split run through its rows.
+    let gap = if draws_brackets(t) { 0.0 } else { 1.0 };
+    let list = scrollable(column(rows).spacing(gap))
         .id(SCROLL_ID)
         .direction(scrollable::Direction::Vertical(
             scrollable::Scrollbar::new().width(4).scroller_width(4),
@@ -177,7 +250,7 @@ pub(super) fn view<'a>(
     let border = t.border;
     let line = container(space().width(1).height(Length::Fill))
         .style(move |_| container::Style::default().background(border));
-    row![line, list].spacing(GAP_INSIDE).into()
+    row![line, list].spacing(gap_inside(t)).into()
 }
 
 /// A line of the narrowed list: the tree, the mark, and after it the
@@ -191,10 +264,9 @@ fn narrow_line<'a>(
     split: bool,
 ) -> Element<'a, Message> {
     let s = &sessions[i];
-    let (glyph, color) = session_mark(t, s);
     let line = row![
-        split.then(|| widgets::dim(t, tree(sessions, i).unwrap_or(" "))),
-        widgets::colored(t, glyph, if s.unseen { t.accent() } else { color }),
+        (split && !draws_brackets(t)).then(|| widgets::dim(t, tree(sessions, i).unwrap_or(" "))),
+        session_mark(t, s, s.unseen.then(|| t.accent())),
         if s.unseen {
             widgets::colored(t, "•", t.accent())
         } else if s.label().is_some_and(|l| l.away) {
@@ -207,10 +279,19 @@ fn narrow_line<'a>(
     .align_y(Alignment::Center);
     let body = button(line)
         .width(Length::Fill)
-        .padding(Padding::from([1, 4]))
+        .padding(Padding {
+            left: 4.0,
+            right: 4.0,
+            ..t.pad(1.0, 0.0)
+        })
         .style(style::row_button(t, Some(s.id) == selected))
         .on_press(Message::Select(s.id));
-    widgets::tip(t, body, narrow_hint(&s.name(), s.hint()))
+    let bracket = (split && draws_brackets(t)).then(|| bracket(t, sessions, i));
+    widgets::tip(
+        t,
+        row![bracket, body].align_y(Alignment::Center),
+        narrow_hint(&s.name(), s.hint()),
+    )
 }
 
 /// The hover text of a narrowed line: the name the wide list shows, then

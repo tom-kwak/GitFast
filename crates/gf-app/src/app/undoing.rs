@@ -29,7 +29,7 @@ use crate::features::undo_list;
 use crate::undo::{Queue, Step, batch_move};
 use crate::widgets::format::truncate;
 
-/// Points the repository's undo ref at every file copy `tab`'s history
+/// Points the worktree's undo ref at every file copy `tab`'s history
 /// can still write back (dropping the ones it no longer can).
 pub(super) fn pin_undo_copies(tab: &crate::repo_tab::RepoTab) -> Task<Message> {
     let blobs = tab.undo.saved_blobs();

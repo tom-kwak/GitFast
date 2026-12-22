@@ -374,9 +374,12 @@ impl<M: Clone> State<M> {
             })
             .sum::<f32>()
             + row_h
+            + 2.0 * t.look.extra_gap
             + 8.0;
+        // The look's room beside the rows and inside them.
+        let beside = 2.0 * (t.look.extra_gap + t.look.extra_padding[1]);
         (
-            t.cols(label_cols + shortcut_cols + remove_cols) + 24.0,
+            t.cols(label_cols + shortcut_cols + remove_cols) + 24.0 + beside,
             height,
         )
     }
@@ -399,10 +402,10 @@ impl<M: Clone> State<M> {
         let mut list = Column::new()
             .push(
                 container(dim(t, self.menu.title.clone()).wrapping(Wrapping::None))
-                    .height(Length::Fixed(row_h))
-                    .padding(Padding::from([2, 8])),
+                    .center_y(Length::Fixed(row_h))
+                    .padding(t.pad(0.0, 8.0)),
             )
-            .width(Length::Fixed(width));
+            .width(Length::Fixed(width - 2.0 * t.look.extra_gap));
         let line = if t.look.neutral_controls {
             t.border
         } else {
@@ -482,7 +485,7 @@ impl<M: Clone> State<M> {
                         button(line)
                             .width(Length::Fill)
                             .height(Length::Fixed(row_h))
-                            .padding(Padding::from([1, 8]))
+                            .padding(t.pad(1.0, 8.0))
                             .style(style::row_button(t, self.active == Some(i)))
                             .on_press(Message::Pick(i)),
                     )
@@ -492,8 +495,10 @@ impl<M: Clone> State<M> {
                 }
             });
         }
+        // Where rows have round corners, a highlighted one keeps off the
+        // box's edge.
         container(list)
-            .padding(Padding::from([2, 0]))
+            .padding(Padding::from([t.gap(2.0), t.gap(0.0)]))
             .style(style::tooltip(t))
             .into()
     }

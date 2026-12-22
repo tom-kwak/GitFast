@@ -99,7 +99,7 @@ impl Repository {
 
 /// The git dir shared by all worktrees: a linked worktree's git dir names
 /// it in its `commondir` file.
-async fn common_dir(git_dir: &std::path::Path) -> PathBuf {
+pub(crate) async fn common_dir(git_dir: &std::path::Path) -> PathBuf {
     match tokio::fs::read_to_string(git_dir.join("commondir")).await {
         Ok(rel) => git_dir.join(rel.trim()),
         Err(_) => git_dir.to_path_buf(),

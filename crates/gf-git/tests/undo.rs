@@ -692,15 +692,13 @@ async fn pinned_copies_survive_gc_until_unpinned() {
     let saved = r.capture(&scope).await.unwrap();
     let blobs: Vec<String> = saved.blobs().map(str::to_owned).collect();
     assert_eq!(blobs.len(), 1);
-    let exists = |oid: &str| repo.git_output(&["cat-file", "-e", oid]).status.success();
-
     // A missing id is left out instead of failing the whole pin.
     let missing = "0".repeat(blobs[0].len());
     r.pin_saved_files(&[blobs[0].clone(), missing])
         .await
         .unwrap();
     repo.git(&["gc", "-q", "--prune=now"]);
-    assert!(exists(&blobs[0]), "kept by {}", gf_git::UNDO_REF);
+    assert!(exists(&repo, &blobs[0]), "kept by a ref");
     // Not a commit: no log shows it.
     assert!(
         !repo
@@ -709,13 +707,212 @@ async fn pinned_copies_survive_gc_until_unpinned() {
     );
 
     r.pin_saved_files(&[]).await.unwrap();
-    assert!(
-        repo.git_output(&["rev-parse", "-q", "--verify", gf_git::UNDO_REF])
-            .stdout
-            .is_empty()
-    );
+    assert!(gf_refs(&repo).is_empty());
     // Unpinning twice is fine.
     r.pin_saved_files(&[]).await.unwrap();
     repo.git(&["gc", "-q", "--prune=now"]);
-    assert!(!exists(&blobs[0]), "no longer kept");
+    assert!(!exists(&repo, &blobs[0]), "no longer kept");
+}
+
+/// `text` stored as a blob nothing refers to, like a saved copy.
+async fn saved_copy(r: &Repository, dir: &Path, text: &str) -> String {
+    std::fs::write(dir.join("copy.txt"), text).unwrap();
+    let scope = Scope {
+        files: vec![p("copy.txt")],
+        ..Scope::default()
+    };
+    let saved = r.capture(&scope).await.unwrap();
+    let blob = saved.blobs().next().unwrap().to_owned();
+    std::fs::remove_file(dir.join("copy.txt")).unwrap();
+    blob
+}
+
+/// A repository with a commit, and a linked worktree of it for each name.
+async fn with_worktrees(names: &[&str]) -> (TestRepo, tempfile::TempDir, Vec<Repository>) {
+    let repo = TestRepo::new();
+    repo.write("a.txt", "a\n");
+    repo.commit_all("init");
+    let main = open(&repo).await;
+    let dir = tempfile::tempdir().unwrap();
+    let mut trees = Vec::new();
+    for name in names {
+        let path = dir.path().join(name);
+        main.add_worktree(&path, name, true, None).await.unwrap();
+        trees.push(
+            Repository::open(&path, common::runner(&repo))
+                .await
+                .unwrap(),
+        );
+    }
+    trees.insert(0, main);
+    (repo, dir, trees)
+}
+
+fn exists(repo: &TestRepo, oid: &str) -> bool {
+    repo.git_output(&["cat-file", "-e", oid]).status.success()
+}
+
+fn gf_refs(repo: &TestRepo) -> Vec<String> {
+    repo.git(&["for-each-ref", "--format=%(refname)", "refs/gf"])
+        .lines()
+        .map(str::to_owned)
+        .collect()
+}
+
+#[tokio::test]
+async fn copies_of_every_worktree_survive_gc_run_in_any_of_them() {
+    let (repo, dir, trees) = with_worktrees(&["one", "two", "none"]).await;
+    let [main, one, two, none] = &trees[..] else {
+        panic!("four trees");
+    };
+    let in_main = saved_copy(main, repo.path(), "saved in main\n").await;
+    let in_one = saved_copy(one, &dir.path().join("one"), "saved in one\n").await;
+    let in_two = saved_copy(two, &dir.path().join("two"), "saved in two\n").await;
+
+    main.pin_saved_files(std::slice::from_ref(&in_main))
+        .await
+        .unwrap();
+    one.pin_saved_files(std::slice::from_ref(&in_one))
+        .await
+        .unwrap();
+    two.pin_saved_files(std::slice::from_ref(&in_two))
+        .await
+        .unwrap();
+    // Opening a worktree without any history.
+    none.pin_saved_files(&[]).await.unwrap();
+
+    for tree in ["one", "two", "none"].map(|n| dir.path().join(n)) {
+        repo.git(&["-C", tree.to_str().unwrap(), "gc", "-q", "--prune=now"]);
+    }
+    repo.git(&["gc", "-q", "--prune=now"]);
+    assert!(exists(&repo, &in_main), "main's copy");
+    assert!(exists(&repo, &in_one), "one's copy");
+    assert!(exists(&repo, &in_two), "two's copy");
+
+    // Each lets go of its own copies only.
+    main.pin_saved_files(&[]).await.unwrap();
+    repo.git(&["gc", "-q", "--prune=now"]);
+    assert!(!exists(&repo, &in_main));
+    assert!(exists(&repo, &in_one));
+    assert!(exists(&repo, &in_two));
+
+    // Nor does a removed worktree's history keep anything.
+    main.remove_worktree(&dir.path().join("one"), true)
+        .await
+        .unwrap();
+    main.pin_saved_files(&[]).await.unwrap();
+    repo.git(&["gc", "-q", "--prune=now"]);
+    assert!(!exists(&repo, &in_one));
+    assert!(exists(&repo, &in_two));
+}
+
+/// Makes `refs/gf/undo` as gf up to 0.7.0 did, holding `blobs`.
+fn pin_like_0_7(repo: &TestRepo, blobs: &[&str]) {
+    let list = repo.path().join(".git/list");
+    let entries: String = blobs
+        .iter()
+        .map(|b| format!("100644 blob {b}\t{b}\n"))
+        .collect();
+    std::fs::write(&list, entries).unwrap();
+    let out = repo
+        .command()
+        .arg("mktree")
+        .stdin(std::fs::File::open(&list).unwrap())
+        .output()
+        .unwrap();
+    assert!(out.status.success());
+    let tree = String::from_utf8(out.stdout).unwrap();
+    repo.git(&["update-ref", "refs/gf/undo", tree.trim()]);
+}
+
+#[tokio::test]
+async fn the_ref_worktrees_shared_goes_to_those_with_a_history() {
+    let (repo, dir, trees) = with_worktrees(&["one", "no.history"]).await;
+    let [main, one, _] = &trees[..] else {
+        panic!("three trees");
+    };
+    let in_main = saved_copy(main, repo.path(), "saved in main\n").await;
+    let in_one = saved_copy(one, &dir.path().join("one"), "saved in one\n").await;
+    // Not opened since the update; the ref was last written for `one`.
+    let history = gf_git::undo_history_file(&one.handle().git_dir);
+    std::fs::create_dir_all(history.parent().unwrap()).unwrap();
+    std::fs::write(&history, "{}").unwrap();
+    pin_like_0_7(&repo, &[&in_one]);
+
+    main.pin_saved_files(std::slice::from_ref(&in_main))
+        .await
+        .unwrap();
+    assert_eq!(
+        gf_refs(&repo),
+        [
+            "refs/gf/undo-copies/main",
+            "refs/gf/undo-copies/worktrees/one"
+        ]
+    );
+    repo.git(&["gc", "-q", "--prune=now"]);
+    assert!(exists(&repo, &in_main));
+    assert!(exists(&repo, &in_one), "still there for `one`");
+
+    // Opened at last, with a history that needs none of it.
+    one.pin_saved_files(&[]).await.unwrap();
+    assert_eq!(gf_refs(&repo), ["refs/gf/undo-copies/main"]);
+
+    // An older gf used once more: its ref does not replace a newer one.
+    pin_like_0_7(&repo, &[&in_one]);
+    one.pin_saved_files(&[]).await.unwrap();
+    assert_eq!(gf_refs(&repo), ["refs/gf/undo-copies/main"]);
+    repo.git(&["gc", "-q", "--prune=now"]);
+    assert!(exists(&repo, &in_main));
+    assert!(!exists(&repo, &in_one));
+}
+
+#[tokio::test]
+async fn undo_refs_are_not_shown_or_pushed() {
+    let (repo, dir, trees) = with_worktrees(&["one"]).await;
+    let [main, one] = &trees[..] else {
+        panic!("two trees");
+    };
+    let in_main = saved_copy(main, repo.path(), "saved in main\n").await;
+    let in_one = saved_copy(one, &dir.path().join("one"), "saved in one\n").await;
+    let remote = TestRepo::new_bare();
+    repo.git(&["remote", "add", "origin", remote.path().to_str().unwrap()]);
+    let all = gf_git::LogQuery {
+        all_refs: true,
+        ..gf_git::LogQuery::default()
+    };
+    let mut before = Vec::new();
+    for tree in [main, one] {
+        before.push((
+            tree.log(&all).await.unwrap(),
+            tree.branches().await.unwrap(),
+            tree.tags().await.unwrap(),
+        ));
+    }
+    let git_log = repo.git(&["log", "--all", "--format=%H %D"]);
+
+    main.pin_saved_files(&[in_main]).await.unwrap();
+    one.pin_saved_files(&[in_one]).await.unwrap();
+    assert_eq!(gf_refs(&repo).len(), 2);
+    for (tree, before) in [main, one].into_iter().zip(before) {
+        assert_eq!(tree.log(&all).await.unwrap(), before.0);
+        assert_eq!(tree.branches().await.unwrap(), before.1);
+        assert_eq!(tree.tags().await.unwrap(), before.2);
+    }
+    assert_eq!(repo.git(&["log", "--all", "--format=%H %D"]), git_log);
+
+    let push = gf_git::PushOptions {
+        remote: Some("origin".into()),
+        branch: Some("main".into()),
+        tags: true,
+        ..gf_git::PushOptions::default()
+    };
+    main.push(&push, gf_git::RunOptions::default())
+        .await
+        .unwrap();
+    repo.git(&["push", "-q", "--all", "origin"]);
+    let pushed = remote.git(&["for-each-ref", "--format=%(refname)"]);
+    assert_eq!(
+        pushed.lines().collect::<Vec<_>>(),
+        ["refs/heads/main", "refs/heads/one"]
+    );
 }

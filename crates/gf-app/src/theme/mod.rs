@@ -185,7 +185,7 @@ impl Tokens {
 
     /// Width of one monospace column at the base font size.
     pub fn char_width(&self) -> f32 {
-        self.font_size * 0.61
+        self.font_size * COLUMN
     }
 
     /// Width of `n` monospace columns.
@@ -228,6 +228,62 @@ impl Tokens {
         iced::Padding::from([y + more_y, x + more_x])
     }
 
+    /// [`Self::pad`] beside the content only, for rows of a fixed height.
+    pub fn pad_x(&self, x: f32) -> iced::Padding {
+        iced::Padding::from([0.0, x + self.look.extra_padding[1]])
+    }
+
+    /// Room around the content of a dialog-like window.
+    pub fn window_pad(&self) -> iced::Padding {
+        iced::Padding::from([self.gap(10.0), self.gap(14.0)])
+    }
+
+    /// Room between two things: what the terminal look gives it and what
+    /// this look adds.
+    pub fn gap(&self, room: f32) -> f32 {
+        room + self.look.extra_gap
+    }
+
+    /// Room content without a padding of its own (a shell's cells) keeps
+    /// from the ring drawn around it, so its square corners stay inside the
+    /// ring's round ones.
+    pub fn ring_room(&self) -> f32 {
+        // A square's corner clears an arc of radius r at r × (1 − 1/√2).
+        1.0 + (self.look.panel_radius.unwrap_or_default() * 0.3).ceil()
+    }
+
+    /// Room a panel leaves for the focus ring around it: a card wears the
+    /// ring on its own edge, a square panel just outside its outline.
+    pub fn focus_room(&self) -> f32 {
+        if self.look.panel_radius.is_some() {
+            0.0
+        } else {
+            1.0
+        }
+    }
+
+    /// Width of text outside code, from its [`TextWidth`].
+    pub fn text_width(&self, width: TextWidth) -> f32 {
+        if self.look.ui_font {
+            width.em * self.font_size
+        } else {
+            self.cols(width.columns)
+        }
+    }
+
+    /// The same in monospace columns, whole ones that surely hold it.
+    pub fn text_cols(&self, width: TextWidth) -> usize {
+        if self.look.ui_font {
+            // One more than the whole part: a sum of letters may come out
+            // a hair wider than the sum it is compared with.
+            #[allow(clippy::cast_possible_truncation, clippy::cast_sign_loss)]
+            let whole = (self.text_width(width) / self.char_width()) as usize;
+            whole + 1
+        } else {
+            width.columns
+        }
+    }
+
     /// Height of a list row that is `factor` × the font size in the
     /// terminal look; the look's `row_scale` makes it roomier.
     pub fn row(&self, factor: f32) -> f32 {
@@ -263,6 +319,55 @@ impl Tokens {
                 danger: self.error(),
             },
         )
+    }
+}
+
+/// Width of a monospace column, as a share of the font size.
+const COLUMN: f32 = 0.61;
+
+/// How wide a text is in either font: measured once per change of the data
+/// and read by [`Tokens::text_width`] for the theme in use.
+#[derive(Debug, Clone, Copy, Default, PartialEq)]
+pub struct TextWidth {
+    /// Monospace columns.
+    pub columns: usize,
+    /// In [`font::UI`], as a share of the font size.
+    pub em: f32,
+}
+
+impl TextWidth {
+    /// `n` monospace columns in every look: an indent, a mark, a gap.
+    pub fn cols(n: usize) -> Self {
+        #[allow(clippy::cast_precision_loss)]
+        let em = n as f32 * COLUMN;
+        Self { columns: n, em }
+    }
+
+    pub fn of(text: &str) -> Self {
+        text.chars().fold(Self::default(), |width, c| Self {
+            columns: width.columns + crate::widgets::virtual_list::char_columns(c),
+            em: width.em + font::advance(c),
+        })
+    }
+
+    /// The wider of the two, in each font.
+    #[must_use]
+    pub fn max(self, other: Self) -> Self {
+        Self {
+            columns: self.columns.max(other.columns),
+            em: self.em.max(other.em),
+        }
+    }
+}
+
+impl std::ops::Add for TextWidth {
+    type Output = Self;
+
+    fn add(self, other: Self) -> Self {
+        Self {
+            columns: self.columns + other.columns,
+            em: self.em + other.em,
+        }
     }
 }
 

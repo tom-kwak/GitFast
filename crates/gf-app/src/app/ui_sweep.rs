@@ -4283,6 +4283,47 @@ async fn diff_exposes_copy_only_for_a_selection() {
 }
 
 #[tokio::test]
+async fn the_rebase_window_is_as_tall_as_its_commits() {
+    let mut ui = Ui::open_with(|repo| {
+        repo.git(&["reset", "--hard"]);
+        repo.git(&["clean", "-fd"]);
+    })
+    .await;
+    let base = ui.fixture.repo.git(&["rev-parse", "HEAD~2"]);
+    let base = base.trim().parse().expect("base oid");
+    let task = ui.app.open_rebase_editor(base);
+    let _ = ui.finish(task).await;
+    for theme in ["dark", "studio-dark"] {
+        ui.app.set_theme(theme);
+        let y = |part: &str| {
+            let found = ui.targets().into_iter().find(|t| t.label.contains(part));
+            found.unwrap_or_else(|| panic!("no {part}")).at.y
+        };
+        let height = y("Start rebase") - y("Interactive rebase");
+        assert!(height < WINDOW.height / 2.0, "{theme}: {height}");
+    }
+}
+
+#[tokio::test]
+async fn the_switcher_keeps_a_deep_path_inside_the_window() {
+    let mut ui = Ui::open().await;
+    let other = Fixture::new();
+    // Deep on its own: the temporary folder may be short (`~\AppData…`).
+    let deep = "a-folder-with-quite-a-long-name/and-another-one-below-it/repo";
+    other.repo.git(&["init", "-q", deep]);
+    let path = other.repo.path().join(deep);
+    ui.others.push(other);
+    let _ = ui.send(Message::Open(path.clone())).await;
+    let _ = ui.send(Message::Modifiers(keyboard::Modifiers::CTRL)).await;
+    let cycle = Message::Key(Shortcut::CycleTab { back: false });
+    let _ = ui.send(cycle).await;
+    assert!(ui.app.switcher.is_some());
+    let name = path.file_name().expect("name").to_string_lossy();
+    let shown = |label: &str| label.starts_with('…') && label.ends_with(&*name);
+    assert!(ui.targets().iter().any(|t| shown(&t.label)));
+}
+
+#[tokio::test]
 async fn clicking_a_tab_in_the_switcher_shows_it() {
     let mut ui = Ui::open().await;
     let other = Fixture::new();
@@ -8870,6 +8911,189 @@ async fn shots_of_welcome() {
     ui.shoot(&dir, "welcome-studio-dark");
 }
 
+/// Draws the README's and the website's screens from the demo repository
+/// (`website/demo/make-demo.sh`), in Studio Dark (docs/WEBSITE.md §4):
+/// `GF_SHOT_DIR=<dir> GF_SHOT_REPO=<demo>/shopfront cargo test -p gf-app --
+/// --ignored shots_for_the_website`.
+#[tokio::test]
+#[ignore = "writes screenshots; run by hand"]
+async fn shots_for_the_website() {
+    let (Some(dir), Some(repo)) = (
+        std::env::var_os("GF_SHOT_DIR").map(PathBuf::from),
+        std::env::var_os("GF_SHOT_REPO").map(PathBuf::from),
+    ) else {
+        return;
+    };
+    std::fs::create_dir_all(&dir).expect("shot dir");
+    let trees = repo.with_file_name("shopfront-worktrees");
+    let mut ui = Ui::welcome().await;
+    ui.app.set_theme("studio-dark");
+    for path in [&repo, &trees.join("pricing"), &trees.join("dark-mode")] {
+        let _ = ui.send(Message::Open(path.clone())).await;
+    }
+    let _ = ui.send(Message::Tabs(tabs::Message::Select(0))).await;
+
+    let _ = ui
+        .send(Message::RefsMode(worktrees::RefsMode::Worktrees))
+        .await;
+    let _ = ui.click("Show the cart amount in the header").await;
+    ui.settle();
+    ui.shoot(&dir, "worktrees");
+
+    let _ = ui.send(Message::RefsMode(worktrees::RefsMode::Refs)).await;
+    let _ = ui.click("Show sold-out products in the catalog").await;
+    let _ = ui.click("Actions").await;
+    ui.settle();
+    ui.shoot(&dir, "history");
+    let _ = ui.send(Message::Key(Shortcut::Escape)).await;
+
+    let _ = ui
+        .send(Message::CodeView(crate::features::diff_view::Role::Local))
+        .await;
+    let _ = ui.click("cart.ts").await;
+    let _ = ui
+        .send(Message::Commit(commit_box::Message::Summary(
+            "Count items in the cart".into(),
+        )))
+        .await;
+    ui.settle();
+    ui.shoot(&dir, "working-tree");
+}
+
+#[tokio::test]
+async fn file_names_start_level_whatever_the_status_letter() {
+    let mut ui = Ui::open_with(|repo| {
+        repo.write("src/modified.rs", "a\n");
+        repo.write("src/deleted.rs", "b\n");
+        repo.commit_all("before");
+        repo.write("src/modified.rs", "changed\n");
+        repo.write("src/added.rs", "new\n");
+        std::fs::remove_file(repo.path().join("src/deleted.rs")).expect("remove");
+        repo.commit_all("every status");
+    })
+    .await;
+    ui.app.set_theme("studio-dark");
+    let _ = ui.click("every status").await;
+    let left = |name: &'static str| {
+        ui.simulator()
+            .find(move |c: Candidate<'_>| match c {
+                Candidate::Text {
+                    bounds, content, ..
+                } if content == name => Some(bounds.x),
+                _ => None,
+            })
+            .unwrap_or_else(|| panic!("no {name} in the commit's files"))
+    };
+    let names = ["added.rs", "deleted.rs", "modified.rs"].map(left);
+    assert!(
+        names.iter().all(|x| (x - names[0]).abs() < 0.01),
+        "names start at {names:?}"
+    );
+}
+
+/// How long a frame takes in each look on the repository `GF_SHOT_REPO`:
+/// building the view, laying it out and drawing it (the renderer's own work
+/// on the GPU is not in it), as after every message.
+/// `GF_SHOT_REPO=<repo> cargo test --release -p gf-app -- --ignored --nocapture times_of_a_frame`.
+#[tokio::test]
+#[ignore = "prints timings; run by hand"]
+async fn times_of_a_frame() {
+    const FRAMES: usize = 100;
+    let Some(repo) = std::env::var_os("GF_SHOT_REPO") else {
+        return;
+    };
+    let median = |mut times: Vec<Duration>| {
+        times.sort_unstable();
+        times[times.len() / 2].as_secs_f64() * 1e3
+    };
+    for theme in ["dark", "modern-dark", "studio-dark"] {
+        let mut ui = Ui::welcome().await;
+        ui.app.set_theme(theme);
+        let _ = ui.send(Message::Open(repo.clone().into())).await;
+        ui.settle();
+        let snap = ui.app.active_tab().and_then(|tab| tab.snapshot.as_ref());
+        let head = snap.expect("a snapshot").history.commits[0].id.clone();
+        times_of_a_scroll(&mut ui, theme, median).await;
+        for (scene, message) in [
+            ("history", None),
+            (
+                "commit",
+                Some(Message::History(crate::features::history::Message::Select(
+                    head,
+                ))),
+            ),
+            (
+                "worktrees",
+                Some(Message::RefsMode(
+                    crate::features::worktrees::RefsMode::Worktrees,
+                )),
+            ),
+            (
+                "working tree",
+                Some(Message::CodeView(crate::features::diff_view::Role::Local)),
+            ),
+            ("picker", Some(Message::OpenPicker)),
+        ] {
+            if let Some(message) = message {
+                let _ = ui.send(message).await;
+                ui.settle();
+            }
+            if let Some(dir) = std::env::var_os("GF_SHOT_DIR") {
+                ui.shoot(
+                    std::path::Path::new(&dir),
+                    &format!("{theme}-frame-{scene}"),
+                );
+            }
+            let mut times = [const { Vec::new() }; 4];
+            let look = ui.app.theme();
+            for _ in 0..FRAMES {
+                let start = std::time::Instant::now();
+                let view = ui.app.view();
+                times[0].push(start.elapsed());
+                let start = std::time::Instant::now();
+                let mut sim = sim::Sim::new(view, &ui.widgets);
+                times[1].push(start.elapsed());
+                let start = std::time::Instant::now();
+                sim.draw(&look);
+                times[2].push(start.elapsed());
+                let start = std::time::Instant::now();
+                let _ = sim.pixels(&look);
+                times[3].push(start.elapsed());
+            }
+            let [view, layout, draw, pixels] = times.map(median);
+            println!(
+                "{theme:<12} {scene:<13} view {view:5.2}  layout {layout:5.2}  draw {draw:5.2}  \
+                 pixels {pixels:5.2} ms"
+            );
+        }
+    }
+}
+
+/// The same for frames that bring new rows in: the history scrolled by a
+/// wheel step per frame.
+async fn times_of_a_scroll(ui: &mut Ui, theme: &str, median: impl Fn(Vec<Duration>) -> f64) {
+    let look = ui.app.theme();
+    let at = Point::new(WINDOW.width * 0.6, WINDOW.height * 0.4);
+    let mut frames = Vec::new();
+    for _ in 0..60 {
+        let messages = {
+            let mut sim = ui.simulator();
+            sim.point_at(at);
+            sim.simulate([iced::Event::Mouse(mouse::Event::WheelScrolled {
+                delta: mouse::ScrollDelta::Pixels { x: 0.0, y: -90.0 },
+            })]);
+            sim.into_messages().collect::<Vec<_>>()
+        };
+        assert!(!messages.is_empty(), "the history did not scroll");
+        let _ = ui.run(messages, false).await;
+        let start = std::time::Instant::now();
+        ui.simulator().draw(&look);
+        frames.push(start.elapsed());
+    }
+    let frame = median(frames);
+    println!("{theme:<12} scrolling     view+layout+draw {frame:5.2} ms");
+}
+
 /// Draws the main screens in every fixed theme preset, without a
 /// display: `GF_SHOT_DIR=<dir> cargo test -p gf-app -- --ignored shots_`.
 /// With `GF_SHOT_REPO=<repository>` it also draws that repository's history
@@ -8985,6 +9209,71 @@ async fn long_branch_options_stay_inside_the_dialog() {
     }
 }
 
+/// The lists and editors over the main screen in the studio look, like
+/// `shots_of_studio_windows`.
+#[tokio::test]
+#[ignore = "writes screenshots; run by hand"]
+async fn shots_of_studio_lists_and_editors() {
+    let Some(dir) = std::env::var_os("GF_SHOT_DIR").map(PathBuf::from) else {
+        return;
+    };
+    std::fs::create_dir_all(&dir).expect("shot dir");
+    for theme in ["studio-dark", "studio-light"] {
+        let mut ui = Ui::open_with(|repo| {
+            repo.git(&["reset", "--hard"]);
+            repo.git(&["clean", "-fd"]);
+        })
+        .await;
+        ui.app.set_theme(theme);
+        record_commits(&mut ui, 3).await;
+        let toggle = || Message::UndoList(crate::features::undo_list::Message::Toggle);
+        let _ = ui.send(toggle()).await;
+        ui.settle();
+        ui.shoot(&dir, &format!("{theme}-undo-list"));
+        let _ = ui.send(toggle()).await;
+
+        let other = Fixture::new();
+        let path = other.repo.path().to_path_buf();
+        ui.others.push(other);
+        let _ = ui.send(Message::Open(path)).await;
+        let _ = ui.send(Message::Key(Shortcut::TabList)).await;
+        ui.settle();
+        ui.shoot(&dir, &format!("{theme}-tab-list"));
+        let _ = ui.send(Message::Key(Shortcut::TabList)).await;
+        let _ = ui.send(Message::Modifiers(keyboard::Modifiers::CTRL)).await;
+        let cycle = Message::Key(Shortcut::CycleTab { back: false });
+        let _ = ui.send(cycle).await;
+        ui.settle();
+        ui.shoot(&dir, &format!("{theme}-tab-switcher"));
+
+        let mut ui = Ui::open_with(|repo| {
+            repo.git(&["reset", "--hard"]);
+            repo.git(&["clean", "-fd"]);
+        })
+        .await;
+        ui.app.set_theme(theme);
+        let base = ui.fixture.repo.git(&["rev-parse", "HEAD~2"]);
+        let base = base.trim().parse().expect("base oid");
+        let task = ui.app.open_rebase_editor(base);
+        let _ = ui.finish(task).await;
+        ui.settle();
+        ui.shoot(&dir, &format!("{theme}-rebase-editor"));
+
+        let mut ui = working_tree(
+            Ui::open_with(|repo| {
+                diverged(repo);
+                let _ = repo.git_output(&["merge", "feature"]);
+            })
+            .await,
+        )
+        .await;
+        ui.app.set_theme(theme);
+        let _ = ui.click("a.txt").await;
+        ui.settle();
+        ui.shoot(&dir, &format!("{theme}-conflict"));
+    }
+}
+
 /// Draws the menus, dialogs and windows over the main screen in the studio
 /// look: `GF_SHOT_DIR=<dir> cargo test -p gf-app -- --ignored shots_of_studio`.
 #[tokio::test]
@@ -9072,7 +9361,9 @@ fn shots_of_split_terminal() {
             ui.settle();
             ui.shoot(&dir, &format!("{theme}-split-terminal-unfocused"));
             let _ = ui.send(Message::TerminalFocus(true)).await;
-            let _ = ui.click("›").await;
+            // `›` is an icon in some looks, so not a text to click.
+            let narrow = crate::features::terminal::Message::ToggleList;
+            let _ = ui.send(Message::Terminals(narrow)).await;
             ui.settle();
             ui.shoot(&dir, &format!("{theme}-split-terminal-narrow"));
         }
@@ -9573,7 +9864,7 @@ fn an_agent_in_a_shell_shows_what_it_does_and_when_it_asks() {
                 r#"{{{base},"hook_event_name":"PreToolUse",{tool}}}"#
             )))
             .await;
-        assert!(ui.shows("TERMINAL · claude · Bash rm x"));
+        assert!(ui.shows("TERMINAL · Claude · Bash rm x"));
         assert!(!ui.app.tabs[0].terminal.asking());
 
         let _ = ui
@@ -9581,7 +9872,7 @@ fn an_agent_in_a_shell_shows_what_it_does_and_when_it_asks() {
                 r#"{{{base},"hook_event_name":"PermissionRequest",{tool}}}"#
             )))
             .await;
-        assert!(ui.shows("TERMINAL · claude · asks to run Bash rm x"));
+        assert!(ui.shows("TERMINAL · Claude · asks to run Bash rm x"));
         assert!(ui.app.tabs[0].terminal.asking(), "the tab is marked");
 
         // Allowed: the tool runs, the question is gone.
@@ -9596,7 +9887,7 @@ fn an_agent_in_a_shell_shows_what_it_does_and_when_it_asks() {
                 r#"{{{base},"hook_event_name":"SessionEnd","reason":"exit"}}"#
             )))
             .await;
-        assert!(!ui.shows("TERMINAL · claude"));
+        assert!(!ui.shows("TERMINAL · Claude"));
         // Events for shells gf does not have are dropped.
         let _ = ui
             .send(Message::Agent(gf_agent::transport::Envelope {
@@ -9606,7 +9897,7 @@ fn an_agent_in_a_shell_shows_what_it_does_and_when_it_asks() {
                 payload: br#"{"session_id":"s","hook_event_name":"Stop"}"#.to_vec(),
             }))
             .await;
-        assert!(!ui.shows("claude"));
+        assert!(!ui.shows("claude") && !ui.shows("Claude"));
     });
 }
 
@@ -9685,7 +9976,7 @@ async fn the_agent_button_offers_to_connect_and_shows_agents_at_work() {
         [Message::Terminals(terminal::Message::ShowAgent(999))]
     ));
     ui.app.agent_cards.clear();
-    assert!(!ui.shows("claude"));
+    assert!(!ui.shows("claude") && !ui.shows("Claude"));
 }
 
 #[tokio::test]
@@ -10057,6 +10348,26 @@ fn an_agent_session_is_remembered_by_its_title_and_can_be_continued() {
                 .map(|r| r.title.clone())
         };
 
+        // Stands in for the agent: at its prompt, titles are the shell's.
+        let _ = ui
+            .send(Message::Terminal(iced_term::Event::BackendCall(
+                shell,
+                iced_term::BackendCommand::Write(b"sleep 300\r".to_vec()),
+            )))
+            .await;
+        let deadline = std::time::Instant::now() + Duration::from_secs(15);
+        while !matches!(
+            ui.app.tabs[0]
+                .terminal
+                .session(shell)
+                .expect("shell")
+                .current_job(),
+            crate::features::terminal::Job::Running(Some(program)) if program == "sleep"
+        ) {
+            assert!(std::time::Instant::now() < deadline, "it never ran");
+            tokio::time::sleep(Duration::from_millis(20)).await;
+        }
+
         // One that only started has nothing to go back to.
         let _ = ui.send(hook("SessionStart")).await;
         assert_eq!(title(&ui), None);
@@ -10125,6 +10436,7 @@ fn an_agent_session_is_remembered_by_its_title_and_can_be_continued() {
             cwd: tree.clone(),
             transcript: None,
             used: 1,
+            seen: 1,
         });
         let _ = ui.send(Message::AgentSessions(other)).await;
         let _ = ui.send(hook("UserPromptSubmit")).await;
@@ -10174,7 +10486,182 @@ fn an_agent_session_is_remembered_by_its_title_and_can_be_continued() {
         let _ = ui.send(Message::Dialog(dialog::Message::Submit)).await;
         assert!(ui.app.menu.is_none());
         assert!(!ui.shows("▾"));
-        assert_eq!(History::load(&file).expect("saved"), History::default());
+        let saved = History::load(&file).expect("saved");
+        assert_eq!(saved.iter().count(), 0);
+        assert!(saved.hides("claude", "s1") && saved.hides("claude", "s2"));
+    });
+}
+
+// The shell runs on a PTY; agents report through it (POSIX shells here).
+#[cfg(unix)]
+#[test]
+fn an_agent_session_run_outside_gf_can_be_continued_here() {
+    use crate::features::settings_view::{AgentRow, Probe};
+    use gf_agent::history::History;
+    let runtime = tokio::runtime::Runtime::new().expect("runtime");
+    let _entered = runtime.enter();
+    pollster::block_on(async {
+        let mut ui = Ui::open().await;
+        let tree = ui.app.tabs[0].worktrees.cards()[0].tree.path.clone();
+        let home = tempfile::tempdir().expect("home");
+        let folder: String = tree
+            .to_string_lossy()
+            .chars()
+            .map(|c| if c.is_ascii_alphanumeric() { c } else { '-' })
+            .collect();
+        let logs = home.path().join(".claude/projects").join(folder);
+        std::fs::create_dir_all(&logs).expect("logs");
+        let write = |id: &str, title: &str, idle: u64| {
+            let lines = [
+                serde_json::json!({"type": "user", "cwd": tree, "message": {"content": "hi"}}),
+                serde_json::json!({"type": "ai-title", "aiTitle": title}),
+            ];
+            let path = logs.join(format!("{id}.jsonl"));
+            let text: String = lines.iter().map(|l| format!("{l}\n")).collect();
+            std::fs::write(&path, text).expect("log");
+            std::fs::File::options()
+                .write(true)
+                .open(&path)
+                .and_then(|f| {
+                    f.set_modified(std::time::SystemTime::now() - Duration::from_secs(idle))
+                })
+                .expect("time");
+        };
+        write("old", "Old task", 7200);
+        write("fresh", "Fresh task", 60);
+
+        // Found once the agent is connected and the history was read.
+        ui.app.agent_home = agents::Home::at(home.path(), None);
+        ui.app.settings_page.agents = vec![AgentRow {
+            provider: gf_agent::provider::find("claude").expect("provider"),
+            file: PathBuf::from("settings.json"),
+            found: true,
+            hook: Probe::Known(gf_agent::install::HookState::Installed(
+                "gf-agent-hook".into(),
+            )),
+            after_install: None,
+            additional_hook_file: None,
+        }];
+        let _ = ui
+            .send(Message::RefsMode(worktrees::RefsMode::Worktrees))
+            .await;
+        let _ = ui.send(Message::AgentSessions(History::default())).await;
+        assert_eq!(ui.app.sessions.outside.len(), 2);
+        let _ = ui.click("▾").await;
+        assert!(ui.shows("Fresh task") && ui.shows("Old task"));
+        assert!(ui.shows("external · 2h"));
+        if let Some(dir) = std::env::var_os("GF_SHOT_DIR") {
+            let dir = PathBuf::from(dir);
+            std::fs::create_dir_all(&dir).expect("shot dir");
+            let theme = ui.app.tokens.name;
+            for name in ["dark", "studio-dark", "studio-light"] {
+                ui.app.set_theme(name);
+                ui.settle();
+                ui.shoot(&dir, &format!("outside-sessions-{name}"));
+            }
+            ui.app.set_theme(theme);
+            ui.settle();
+        }
+        let _ = ui.send(Message::Menu(context_menu::Message::Close)).await;
+
+        // One left in another terminal meanwhile is there on coming back.
+        write("late", "Late task", 3600);
+        let _ = ui.send(Message::WindowFocus(true)).await;
+        assert_eq!(ui.app.sessions.outside.len(), 3);
+
+        let resume = |session: &str| {
+            Message::Worktrees(worktrees::Message::Resume {
+                path: tree.clone(),
+                key: "claude",
+                session: session.into(),
+            })
+        };
+        // Used a minute ago, it may still be open there: asked first.
+        let _ = ui.send(resume("fresh")).await;
+        assert!(ui.shows("Continue agent session"));
+        assert!(ui.app.tabs[0].terminal.id().is_none());
+        let _ = ui.send(Message::Dialog(dialog::Message::Cancel)).await;
+        let _ = ui.send(resume("old")).await;
+        assert!(!ui.shows("Continue agent session"));
+        let shell = ui.app.tabs[0].terminal.id().expect("a shell");
+        // Picked again before the agent is up: the same shell, no second one.
+        let _ = ui.send(resume("old")).await;
+        assert_eq!(ui.app.tabs[0].terminal.id(), Some(shell));
+        assert!(!ui.app.tabs[0].terminal.list_shown(), "one shell");
+
+        // Its next prompt here makes it gf's own, under the name it had.
+        let _ = ui
+            .send(Message::Agent(gf_agent::transport::Envelope {
+                provider: "claude".into(),
+                terminal: Some(shell.to_string()),
+                sent: None,
+                payload: serde_json::json!({
+                    "session_id": "old",
+                    "cwd": tree.join("src"),
+                    "hook_event_name": "UserPromptSubmit",
+                    "prompt": "go on",
+                })
+                .to_string()
+                .into_bytes(),
+            }))
+            .await;
+        let ours = ui.app.sessions.history.find("claude", "old");
+        let ours = ours.expect("kept").clone();
+        assert_eq!((ours.title.as_str(), &ours.cwd), ("Old task", &tree));
+
+        // Forgotten, it is not found again.
+        let forget = ui.app.forget_agent_session(&tree, "claude", "late", None);
+        let _ = ui.finish(forget).await;
+        let _ = ui.send(Message::WindowFocus(true)).await;
+        // `old` is gf's now, and still looked at.
+        let mut found: Vec<_> = ui
+            .app
+            .sessions
+            .outside
+            .iter()
+            .map(|r| r.session.as_str())
+            .collect();
+        found.sort_unstable();
+        assert_eq!(found, ["fresh", "old"]);
+
+        // After a restart: both ran in gf, one went on elsewhere since.
+        write("moved", "Moved on", 60);
+        write("rested", "Rested", 60);
+        let now = std::time::SystemTime::now()
+            .duration_since(std::time::UNIX_EPOCH)
+            .expect("time")
+            .as_secs();
+        let mut history = History::default();
+        for (id, seen) in [("moved", now - 300), ("rested", now - 58)] {
+            history.prompted(gf_agent::history::Record {
+                agent: "claude".into(),
+                session: id.into(),
+                title: String::new(),
+                titled: false,
+                cwd: tree.clone(),
+                transcript: Some(logs.join(format!("{id}.jsonl"))),
+                used: now - 300,
+                seen,
+            });
+        }
+        let _ = ui.send(Message::AgentSessions(history)).await;
+        let _ = ui.send(Message::WindowFocus(true)).await;
+        // Named by the agent's file again, as gf's file has no prompts.
+        let title = |ui: &Ui, id: &str| {
+            let ours = ui.app.sessions.history.find("claude", id);
+            ours.expect("kept").title.clone()
+        };
+        assert_eq!(title(&ui, "moved"), "Moved on");
+        assert_eq!(title(&ui, "rested"), "Rested");
+        // It may still be open there: asked, though it is gf's own.
+        let _ = ui.send(resume("moved")).await;
+        assert!(ui.shows("Continue agent session"));
+        assert_eq!(ui.app.tabs[0].terminal.id(), Some(shell));
+        let _ = ui.send(Message::Dialog(dialog::Message::Cancel)).await;
+        // What the agent wrote as gf's own shell left it is no use elsewhere.
+        let _ = ui.send(resume("rested")).await;
+        assert!(!ui.shows("Continue agent session"));
+        assert_ne!(ui.app.tabs[0].terminal.id(), Some(shell));
     });
 }
 
@@ -10226,7 +10713,46 @@ fn worktree_cards_show_the_agent_working_in_them() {
         let _ = ui.send(hook("PreToolUse", bash.clone())).await;
         assert_eq!(state(&ui), Some(worktrees::AgentState::Working));
         assert!(ui.shows("◐"), "the state's mark at the left edge");
+        assert!(ui.shows("Claude"), "its name, not in capitals");
+        assert!(!ui.shows("CLAUDE"));
         shot(&ui, "working");
+        // The mark blinks: the window asks for its own redraws, only when
+        // the mark changes, and a blink sends the app nothing.
+        let phase = Duration::from_millis(600);
+        let settle: Vec<_> = {
+            // The first redraw fits the shell to its room.
+            let mut sim = ui.simulator();
+            let _ = sim.next_redraw(std::time::Instant::now());
+            sim.into_messages().collect()
+        };
+        for message in settle {
+            let _ = ui.send(message).await;
+        }
+        {
+            use iced::window::RedrawRequest::At;
+            let mut sim = ui.simulator();
+            let now = std::time::Instant::now();
+            let (At(first), 0) = sim.next_redraw(now) else {
+                panic!("a mark at work blinks, without a message");
+            };
+            assert!(first > now && first <= now + phase);
+            assert_eq!(sim.next_redraw(first), (At(first + phase), 0));
+        }
+        // And it is seen to: as a character and as a line icon.
+        let theme = std::mem::replace(&mut ui.app.tokens, crate::theme::preset("dark"));
+        for look in ["dark", "studio-dark"] {
+            ui.app.tokens = crate::theme::preset(look);
+            let colors = ui.app.theme();
+            let mut sim = ui.simulator();
+            let now = std::time::Instant::now();
+            let [one, other, again] = [0, 1, 2].map(|n| {
+                sim.set_time(now + n * phase);
+                sim.frame(&colors)
+            });
+            assert_ne!(one, other, "{look}: the mark changes");
+            assert_eq!(one, again, "{look}: and nothing else does");
+        }
+        ui.app.tokens = theme;
         let subject = ui.app.tabs[0].worktrees.cards()[0]
             .status
             .as_ref()
@@ -10244,6 +10770,11 @@ fn worktree_cards_show_the_agent_working_in_them() {
         assert!(ui.app.tabs[0].terminal.end_quiet_turns(later));
         let _ = ui.send(Message::AgentQuiet).await;
         assert_eq!(state(&ui), Some(worktrees::AgentState::Waiting));
+        assert_eq!(
+            ui.simulator().next_redraw(std::time::Instant::now()).0,
+            iced::window::RedrawRequest::Wait,
+            "nothing blinks at rest"
+        );
         let _ = ui.send(hook("PreToolUse", bash.clone())).await;
         assert_eq!(state(&ui), Some(worktrees::AgentState::Working));
         // Asking: the question.
@@ -10345,7 +10876,7 @@ fn worktree_cards_show_the_agent_working_in_them() {
             .send(hook("SessionEnd", serde_json::json!({"reason": "exit"})))
             .await;
         assert_eq!(state(&ui), None);
-        assert!(!ui.shows("claude"));
+        assert!(!ui.shows("claude") && !ui.shows("Claude"));
         assert!(!ui.shows("Fixed it"));
     });
 }

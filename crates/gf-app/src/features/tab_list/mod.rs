@@ -14,7 +14,7 @@
 //! - ↑/↓, PgUp/PgDn move, ⏎ or a click switches, ⌘W or `×` closes that
 //!   tab, Esc clears the filter then closes, a click outside closes.
 
-use iced::widget::{Column, Row, button, container, mouse_area, row, stack, text_input};
+use iced::widget::{Column, button, container, mouse_area, row, stack, text_input};
 use iced::{Color, Element, Length, Padding, mouse};
 
 use crate::repo_tab::RepoTab;
@@ -168,7 +168,7 @@ impl State {
     ) -> Element<'a, Message> {
         let accent = t.accent();
         let filter = row![
-            colored(t, "❯", accent),
+            widgets::glyph(t, "❯", accent),
             text_input("filter tabs", &self.filter)
                 .id(FILTER_ID)
                 .on_input(Message::Filter)
@@ -206,7 +206,7 @@ impl State {
         let footer = dim(t, format!("{range}↑↓ move · ⏎ switch · ⌘W close tab · esc"));
 
         let panel = container(column_of(vec![filter.into(), list, footer.into()]))
-            .padding(Padding::from([6, 8]))
+            .padding(Padding::from([t.gap(6.0), t.gap(8.0)]))
             .width(Length::Fill)
             .max_width(t.cols(96))
             .style(style::tooltip(t));
@@ -216,7 +216,7 @@ impl State {
             .width(Length::Fill)
             .align_x(iced::alignment::Horizontal::Right)
             .padding(Padding {
-                top: (t.font_size * 2.0).round(),
+                top: t.row(2.0),
                 right: t.cols(13) + 12.0,
                 bottom: 0.0,
                 left: 0.0,
@@ -243,16 +243,8 @@ impl State {
         selected: bool,
         active: bool,
     ) -> Element<'a, Message> {
-        let mut name = Row::new();
         let shown = format::truncate(&tab.name(), 26);
-        for (i, ch) in shown.chars().enumerate() {
-            let color = if hit.marks.contains(&i) {
-                t.accent()
-            } else {
-                t.branch()
-            };
-            name = name.push(colored(t, ch.to_string(), color));
-        }
+        let name = widgets::marked_name(t, &shown, &hit.marks, t.ref_name(t.branch()));
         let number = if hit.tab < 9 {
             format!("⌘{}", hit.tab + 1)
         } else {
@@ -260,18 +252,15 @@ impl State {
         };
         let line = row![
             widgets::pointer_mark(t, selected),
-            colored(t, if active { "●" } else { " " }, t.accent()),
+            colored(t, if active { "●" } else { " " }, t.accent())
+                .width(Length::Fixed(t.char_width())),
             dim(t, number).width(Length::Fixed(t.cols(3))),
             container(name).width(Length::Fixed(t.cols(27))),
-            colored(
-                t,
-                tab.head_label()
-                    .map(|h| format!("⎇ {}", format::truncate(&h, 20)))
-                    .unwrap_or_default(),
-                t.head(),
-            )
-            .width(Length::Fixed(t.cols(23)))
-            .wrapping(iced::widget::text::Wrapping::None),
+            container(tab.head_label().map(|h| {
+                let head = format!("⎇ {}", format::truncate(&h, 20));
+                widgets::icon_text(t, &head, t.font_size, t.head(), Some(t.head()))
+            }))
+            .width(Length::Fixed(t.cols(23))),
             dim(
                 t,
                 format::truncate_front(&format::tilde(tab.repo.cwd()), 34)
@@ -283,13 +272,13 @@ impl State {
         .align_y(iced::Alignment::Center);
         let pick = button(line)
             .width(Length::Fill)
-            .padding(Padding::from([2, 4]))
+            .padding(t.pad(2.0, 4.0))
             .style(style::row_button(t, selected))
             .on_press(Message::Pick(hit.tab));
         let close = widgets::tip(
             t,
             button(widgets::close_mark(t, t.dim))
-                .padding(Padding::from([2, 6]))
+                .padding(t.pad(2.0, 6.0))
                 .style(style::row_button(t, selected))
                 .on_press(Message::CloseTab(hit.tab)),
             "close this tab".into(),
