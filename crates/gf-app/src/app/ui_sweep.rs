@@ -7,7 +7,7 @@
 
 use std::collections::VecDeque;
 use std::path::PathBuf;
-use std::time::{Duration, SystemTime};
+use std::time::Duration;
 
 use gf_test_support::TestRepo;
 use iced::futures::StreamExt;
@@ -10498,7 +10498,9 @@ fn an_agent_session_run_outside_gf_can_be_continued_here() {
             std::fs::File::options()
                 .write(true)
                 .open(&path)
-                .and_then(|f| f.set_modified(SystemTime::now() - Duration::from_secs(idle)))
+                .and_then(|f| {
+                    f.set_modified(std::time::SystemTime::now() - Duration::from_secs(idle))
+                })
                 .expect("time");
         };
         write("old", "Old task", 7200);
