@@ -238,7 +238,7 @@ c "Lower tax rate for the launch sale" "Sara Kim"
 git switch -q main
 
 # worktrees
-W="$ROOT/shopfront.worktrees"
+W="$ROOT/shopfront-worktrees"
 mkdir -p "$W"
 git worktree add -q "$W/checkout" feature/checkout
 git worktree add -q "$W/dark-mode" feature/dark-mode

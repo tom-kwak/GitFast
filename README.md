@@ -24,7 +24,7 @@
 </p>
 
 <p align="center">
-  <img src="docs/assets/worktrees.png" alt="gf with three tabs open: the worktrees panel lists six worktrees of one repository (ready, editing, in conflict, two sharing files, merged) beside the history graph and a commit's diff" width="900">
+  <img src="docs/assets/worktrees.png" alt="gf with three tabs open: the worktrees panel lists six worktrees of one repository (ready, editing, in conflict, uncommitted, merged) beside the history graph and a commit's diff" width="900">
 </p>
 
 - **Fast**: status, history and branches are read in-process with
