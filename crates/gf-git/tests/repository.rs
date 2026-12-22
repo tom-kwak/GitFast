@@ -114,6 +114,16 @@ async fn every_tree_knows_the_main_one() {
     assert_eq!(main_tree(&repo, &bare).await, main);
     assert_eq!(main_tree(&repo, &at("of-bare")).await, main);
 
+    // `core.worktree` names the tree of a git dir called `.git`.
+    let (dot, tree) = (at("dot"), at("tree"));
+    std::fs::create_dir(&tree).unwrap();
+    repo.git(&["clone", "-q", source, dot.to_str().unwrap()]);
+    git(&dot, &["config", "core.worktree", tree.to_str().unwrap()]);
+    link(&dot, "of-dot");
+    let main = MainTree::Folder(canonical(&tree));
+    assert_eq!(main_tree(&repo, &dot).await, main);
+    assert_eq!(main_tree(&repo, &at("of-dot")).await, main);
+
     // Git keeps no way back from a separate git dir to its tree.
     let (sep, sep_git) = (at("sep"), at("sep-git"));
     let separate = format!("--separate-git-dir={}", sep_git.display());

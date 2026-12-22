@@ -209,31 +209,32 @@ fn cli_only() -> bool {
 }
 
 /// The main tree of the repository whose git dir is `common`, asked from a
-/// linked tree. `<repo>/.git` is in its tree; for any other git dir (a
-/// submodule's in `.git/modules`, a bare one) git is asked.
+/// linked tree. Git is asked, as `core.worktree` may name any folder (a
+/// submodule's git dir is in `.git/modules`; a `.git` can have one too).
 async fn main_tree_of(common: &Path, runner: &GitRunner) -> MainTree {
     let common = without_verbatim(common.to_path_buf());
-    if common.file_name().is_some_and(|n| n == ".git")
-        && let Some(parent) = common.parent()
-    {
-        return MainTree::Folder(parent.to_path_buf());
-    }
-    // Answers `core.worktree` when set (submodules), else the folder it
-    // runs in: the git dir itself.
+    // Without `core.worktree`, git answers the folder it runs in: the git
+    // dir itself.
     let probe = GitCommand::new(["rev-parse", "--is-bare-repository", "--show-toplevel"])
         .current_dir(&common)
         .env("GIT_DIR", &common)
         .read_only()
         .allow_failure();
-    let Ok(out) = runner.run(&probe).await else {
-        return MainTree::Unknown;
-    };
-    let stdout = out.stdout_str();
+    let out = runner.run(&probe).await;
+    let stdout = out.map(|o| o.stdout_str()).unwrap_or_default();
     let mut lines = stdout.lines();
     match (lines.next(), lines.next()) {
-        (Some("true"), _) => MainTree::Bare(common),
+        (Some("true"), _) => return MainTree::Bare(common),
         (Some("false"), Some(top)) if Path::new(top) != common => {
-            MainTree::Folder(PathBuf::from(top))
+            return MainTree::Folder(PathBuf::from(top));
+        }
+        _ => {}
+    }
+    // `<repo>/.git` is in its tree. (A `--separate-git-dir` that is itself
+    // named `.git` looks the same: git does not record the difference.)
+    match common.parent() {
+        Some(parent) if common.file_name().is_some_and(|n| n == ".git") => {
+            MainTree::Folder(parent.to_path_buf())
         }
         _ => MainTree::Unknown,
     }
