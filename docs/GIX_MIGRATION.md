@@ -88,7 +88,8 @@ gf-git/src/
 | | ↳ CLI로 보내는 경우 | CLI | shallow 저장소, submodule 있음(git은 필요 시 submodule도 fetch), `src/*:dst/*` 외 refspec, `--all`에서 제외 설정된 remote, 등록되지 않은 URL, `followRemoteHEAD=always`, gix 오류(인증 실패 등) |
 | | pull, push | CLI | 고수준 push 없음 |
 | UndoOps | capture | **gix** ✅ | 기록되는 쓰기 작업마다 전후로 실행합니다. HEAD·index(`ls-files -s`처럼 리터럴 경로)·작업 트리 파일(`hash-object -w --no-filters`와 같은 blob)·ref·stash·config 섹션(`--local`, include 없음). SHA-256 저장소, sparse index, 평범하지 않은 경로(`..`, 절대 경로), symbolic ref, 구식 섹션 헤더(`[a.b]`), 값이 없거나 빈 config 키는 CLI |
-| | stash_paths, restore, pin_saved_files, published_leaving | CLI | 쓰기, 또는 자주 불리지 않음 |
+| | stash_paths, restore, published_leaving | CLI | 쓰기, 또는 자주 불리지 않음 |
+| | pin_saved_files(`for-each-ref`, `mktree`, `update-ref`) | CLI | 쓰기. undo 사본을 worktree마다 자기 ref(`refs/gf/undo-copies/main`, `…/worktrees/<이름>`)로 `git gc`에서 지킵니다. `refs/worktree/*`는 쓰지 않습니다. 다른 worktree에서 돌린 `git gc`가 보지 않아 사본을 지우고, 깨진 ref가 `git gc`와 `git log --all`을 실패시킵니다(git 2.50.1에서 확인). 0.7.0까지 함께 쓰던 `refs/gf/undo`는 처음 pin할 때 undo 기록이 있는 worktree에 나눠 주고 지웁니다 |
 | BisectOps / LfsOps | 전부 | CLI | 미구현 |
 | (ops::grep) | Find in Files의 텍스트 검색(`grep -z -n --column -I --untracked --exclude-standard`, `-i`·`-w`·`-F`/`-E`, pathspec) | CLI | 작업 트리의 추적 파일과 ignore되지 않은 미추적 파일을 찾고 바이너리는 건너뜁니다. bare 저장소는 `HEAD` 트리를 찾습니다. `RunOptions::line_limit`으로 2001줄째에서 git을 멈추고 줄마다 4 KiB만 남깁니다(압축된 파일의 긴 줄). 종료 코드 1은 stderr에 경고가 있어도 일치 없음입니다. gix에는 grep이 없습니다 |
 | (ops::grep) `searched_files` | Find in Files의 이름 일치용 파일 목록(`ls-files -z --cached --others --exclude-standard`, bare는 `grep -l -z -e '' HEAD`, pathspec) | CLI | grep이 찾는 파일과 같은 범위를 같은 pathspec으로 얻습니다. bare에서 `ls-tree`를 쓰지 않는 이유는 pathspec 마법(`:!x`)과 glob을 받지 않기 때문입니다(빈 파일은 빠집니다). grep과 동시에 돌리고, `RunOptions::line_limit`(구분 바이트 `\0`)으로 20만 개에서 끊습니다. 실패해도 내용 결과는 그대로 보여 줍니다 |

@@ -480,8 +480,9 @@ pub trait UndoOps {
     /// `to` (`None`: unborn) are already on its upstream — undoing them
     /// locally does not take them off the remote. 0 without an upstream.
     /// Keeps the saved work tree copies `blobs` from `git gc` by pointing
-    /// [`crate::UNDO_REF`] at a tree of them (deleted when there are
-    /// none). Ids that no longer exist are left out.
+    /// this worktree's undo ref at a tree of them (deleted when there are
+    /// none). Ids that no longer exist are left out, and the copies other
+    /// worktrees keep are left alone (see [`crate::ops::undo`]).
     fn pin_saved_files(&self, blobs: &[String]) -> impl Future<Output = Result<()>> + Send;
     fn published_leaving(
         &self,
