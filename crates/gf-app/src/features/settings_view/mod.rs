@@ -471,7 +471,7 @@ pub enum Message {
 
 pub fn view<'a>(t: &'a Tokens, p: Props<'a>) -> Element<'a, Message> {
     let header = row![
-        colored(t, "Settings", t.accent()),
+        settings_title(t),
         space().width(Length::Fill),
         widgets::icon_button(t, "×", t.dim, "close  esc", Message::Close),
     ]
@@ -482,11 +482,7 @@ pub fn view<'a>(t: &'a Tokens, p: Props<'a>) -> Element<'a, Message> {
     let nav = Column::with_children(Section::ALL.iter().enumerate().map(|(i, &s)| {
         let selected = s == section;
         let label = row![
-            colored(
-                t,
-                if selected { "▸" } else { " " },
-                if selected { t.accent() } else { t.dim }
-            ),
+            widgets::pointer_mark(t, selected),
             mono(t, t.title(s.title())),
             space().width(Length::Fill),
             dim(t, format!("⌘{}", i + 1)),
@@ -519,7 +515,7 @@ pub fn view<'a>(t: &'a Tokens, p: Props<'a>) -> Element<'a, Message> {
         })),
     ]
     .spacing(12)
-    .height(Length::Fixed((t.font_size * 30.0).round()));
+    .height(Length::Fixed((t.font_size * 32.0).round()));
 
     // gf can't do anything without git: say so above every section.
     let missing = p.git_missing.then(|| {
@@ -545,6 +541,15 @@ pub fn view<'a>(t: &'a Tokens, p: Props<'a>) -> Element<'a, Message> {
     .max_width(t.cols(104))
     .style(style::floating_panel(t, t.accent()))
     .into()
+}
+
+/// The window's own title: it has no `┌─` before it, unlike the others.
+fn settings_title<'a>(t: &Tokens) -> iced::widget::Text<'a> {
+    if t.look.neutral_controls {
+        widgets::window_title(t, "Settings", t.accent())
+    } else {
+        colored(t, "Settings", t.accent())
+    }
 }
 
 fn hline<'a>(t: &'a Tokens) -> Element<'a, Message> {
@@ -587,9 +592,12 @@ fn labeled<'a>(
     label: &'a str,
     value: impl Into<Element<'a, Message>>,
 ) -> Row<'a, Message> {
-    row![container(dim(t, label)).width(t.cols(15)), value.into()]
-        .spacing(8)
-        .align_y(Alignment::Center)
+    row![
+        container(dim(t, t.action(label))).width(t.cols(15)),
+        value.into()
+    ]
+    .spacing(8)
+    .align_y(Alignment::Center)
 }
 
 fn accounts<'a>(t: &'a Tokens, p: &Props<'a>) -> Element<'a, Message> {

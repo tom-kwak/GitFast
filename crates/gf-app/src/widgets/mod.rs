@@ -9,6 +9,7 @@ pub mod file_tree;
 pub mod format;
 pub mod fuzzy;
 pub mod graph_canvas;
+pub mod icon;
 pub mod memo;
 pub mod pin;
 pub mod pointer;
@@ -29,12 +30,157 @@ pub use agent_logo::agent_logo;
 
 pub(crate) const PUSH_ARROW: &str = "⇡";
 
-/// Monospace UI text at the base size.
+/// UI text at the base size, in the look's text font ([`text_font`]):
+/// monospace, or the system UI font. For code, hashes and anything aligned
+/// by columns use [`code`].
 ///
 /// Shortcut glyphs (`⌘⇧K`) are drawn in the platform's notation
 /// ([`crate::platform::keys::local`]); the same holds for [`dim`].
 pub fn mono<'a>(t: &Tokens, s: impl text::IntoFragment<'a>) -> Text<'a> {
-    text(crate::platform::keys::local(s.into_fragment())).size(t.font_size)
+    text(crate::platform::keys::local(s.into_fragment()))
+        .font(text_font(t))
+        .size(t.font_size)
+}
+
+/// The font of text outside code; text fields use it too.
+pub fn text_font(t: &Tokens) -> iced::Font {
+    if t.look.ui_font {
+        crate::theme::font::UI
+    } else {
+        crate::platform::mono_font()
+    }
+}
+
+/// [`text_font`] for titles: semibold where the look has a UI font.
+fn title_font(t: &Tokens) -> iced::Font {
+    let font = text_font(t);
+    if t.look.ui_font {
+        iced::Font {
+            weight: iced::font::Weight::Semibold,
+            ..font
+        }
+    } else {
+        font
+    }
+}
+
+/// `glyph` in `color`: a line icon where the look draws them and has one
+/// for it, else the character.
+pub fn glyph<'a, M: 'a>(t: &Tokens, glyph: &'a str, color: Color) -> Element<'a, M> {
+    let mut chars = glyph.chars();
+    if t.look.line_icons
+        && let (Some(c), None) = (chars.next(), chars.next())
+        && let Some(icon) = icon::icon(c, "", t.icon_size(), color)
+    {
+        return icon.into();
+    }
+    colored(t, glyph, color).into()
+}
+
+/// The `×` of a tab or a row, inside its button: an icon in `color` where
+/// the look draws them, else text in the color the button's style gives.
+pub fn close_mark<'a, M: 'a>(t: &Tokens, color: Color) -> Element<'a, M> {
+    if t.look.line_icons {
+        glyph(t, "×", color)
+    } else {
+        mono(t, "×").into()
+    }
+}
+
+/// The text of a control with icon glyphs in it (`⇣ pull`, `actions ▾`):
+/// as written, or with line icons in `color` where the look draws them.
+/// The words take the color of the button around them.
+pub fn label<'a, M: 'a>(t: &Tokens, written: &str, color: Color) -> Element<'a, M> {
+    icon_text(t, &t.action(written), t.font_size, color, None)
+}
+
+/// Text with icon glyphs around it, its words exactly as written (a
+/// branch: `⎇ main`): the glyphs become line icons in `icon_color` where
+/// the look draws them. Without `text_color` the words take the color of
+/// the button around them.
+pub fn icon_text<'a, M: 'a>(
+    t: &Tokens,
+    written: &str,
+    size: f32,
+    icon_color: Color,
+    text_color: Option<Color>,
+) -> Element<'a, M> {
+    icon_words(
+        t,
+        written,
+        size,
+        icon_color,
+        text_color,
+        text::Wrapping::None,
+    )
+}
+
+/// [`icon_text`] whose words wrap as given.
+fn icon_words<'a, M: 'a>(
+    t: &Tokens,
+    written: &str,
+    size: f32,
+    icon_color: Color,
+    text_color: Option<Color>,
+    wrapping: text::Wrapping,
+) -> Element<'a, M> {
+    let words = |s: &str| {
+        mono(t, s.to_owned())
+            .size(size)
+            .color_maybe(text_color)
+            .wrapping(wrapping)
+    };
+    if !t.look.line_icons {
+        return words(written).into();
+    }
+    let (lead, rest, trail) = icon::split(written);
+    let side = (size * 1.1).round();
+    row![
+        lead.and_then(|c| icon::icon(c, rest, side, icon_color)),
+        (!rest.is_empty()).then(|| words(rest)),
+        trail.and_then(|c| icon::icon(c, "", side, icon_color)),
+    ]
+    .spacing(6)
+    .align_y(iced::Alignment::Center)
+    .into()
+}
+
+/// Title of a floating window or dialog: `┌─ TITLE ` in `color` as a TUI
+/// box starts, or a plain semibold title.
+pub fn window_title<'a>(t: &Tokens, title: &str, color: Color) -> Text<'a> {
+    if t.look.neutral_controls {
+        let color = if color == t.accent() { t.fg } else { color };
+        return colored(t, title.to_owned(), color)
+            .font(title_font(t))
+            .size(t.font_size + 1.0);
+    }
+    colored(t, format!("┌─ {title} "), color)
+}
+
+/// A line of a dialog: behind the box's `│` in a TUI, else as it is.
+pub fn box_line(t: &Tokens, line: impl std::fmt::Display) -> String {
+    if t.look.neutral_controls {
+        line.to_string().trim_start().to_owned()
+    } else {
+        format!("│ {line}")
+    }
+}
+
+/// The `▸` before the selected row of a list. A neutral look leaves it to
+/// the row's highlight.
+pub fn pointer_mark<'a>(t: &Tokens, selected: bool) -> Text<'a> {
+    let shown = selected && !t.look.neutral_controls;
+    colored(t, if shown { "▸" } else { " " }, t.accent())
+}
+
+/// A thin line between two groups on a bar: `│`, or a short rule.
+pub fn separator<'a, M: 'a>(t: &Tokens) -> Element<'a, M> {
+    if !t.look.neutral_controls {
+        return dim(t, "│").into();
+    }
+    container(iced::widget::space().width(1).height(t.font_size))
+        .style(style::rule(t))
+        .into()
 }
 
 /// Monospace text at the base size in every look: code, hashes, dates in
@@ -53,6 +199,7 @@ pub fn colored<'a>(t: &Tokens, s: impl text::IntoFragment<'a>, color: Color) -> 
 /// [`dim`], naming shortcuts as written even where the user moved them.
 pub fn dim_as_is<'a>(t: &Tokens, s: impl text::IntoFragment<'a>) -> Text<'a> {
     text(crate::platform::keys::as_is(s.into_fragment()))
+        .font(text_font(t))
         .size(t.small())
         .color(t.dim)
 }
@@ -60,6 +207,7 @@ pub fn dim_as_is<'a>(t: &Tokens, s: impl text::IntoFragment<'a>) -> Text<'a> {
 /// Secondary (dim) text.
 pub fn dim<'a>(t: &Tokens, s: impl text::IntoFragment<'a>) -> Text<'a> {
     text(crate::platform::keys::local(s.into_fragment()))
+        .font(text_font(t))
         .size(t.small())
         .color(t.dim)
 }
@@ -67,7 +215,15 @@ pub fn dim<'a>(t: &Tokens, s: impl text::IntoFragment<'a>) -> Text<'a> {
 /// The label of a text button: `[ label ⌘O ]` in the terminal look,
 /// `label ⌘O` (shortcut smaller) in the modern one. `shortcut` is shown with
 /// the label so it is discoverable without opening any help.
-fn button_label<'a, M: 'a>(t: &'a Tokens, label: &str, shortcut: Option<&str>) -> Element<'a, M> {
+///
+/// `label` is drawn as given ([`Tokens::action`] is the caller's), and
+/// `color` is its color, for the icons a look may draw in it.
+fn button_label<'a, M: 'a>(
+    t: &'a Tokens,
+    label: &str,
+    shortcut: Option<&str>,
+    color: Color,
+) -> Element<'a, M> {
     if t.look.bracketed_labels {
         let label = match shortcut {
             Some(k) => format!("[ {label} {k} ]"),
@@ -75,13 +231,29 @@ fn button_label<'a, M: 'a>(t: &'a Tokens, label: &str, shortcut: Option<&str>) -
         };
         return mono(t, label).into();
     }
-    let label = mono(t, label.to_owned());
+    // Wraps: a dialog's option may be a branch name wider than the box.
+    let label = icon_words(
+        t,
+        label,
+        t.font_size,
+        color,
+        None,
+        text::Wrapping::default(),
+    );
     match shortcut {
-        Some(k) => row![label, mono(t, k.to_owned()).size(t.small())]
-            .spacing(6)
-            .align_y(iced::Alignment::Center)
-            .into(),
-        None => label.into(),
+        Some(k) => {
+            let key = mono(t, k.to_owned()).size(t.small());
+            let key = if t.look.neutral_controls {
+                key.color(t.dim)
+            } else {
+                key
+            };
+            row![label, key]
+                .spacing(6)
+                .align_y(iced::Alignment::Center)
+                .into()
+        }
+        None => label,
     }
 }
 
@@ -103,11 +275,78 @@ pub fn text_button_with_color<'a, M: Clone + 'a>(
     color: Color,
     on_press: Option<M>,
 ) -> Element<'a, M> {
-    button(button_label(t, label, shortcut))
+    let shown = icon_color(t, color, on_press.is_some());
+    button(button_label(t, &t.action(label), shortcut, shown))
         .padding(t.look.button_padding)
         .style(style::text_button(t, color))
         .on_press_maybe(on_press)
         .into()
+}
+
+/// [`text_button`] low enough for a line of code, for buttons inside the
+/// rows of a diff.
+pub fn inline_button<'a, M: Clone + 'a>(
+    t: &'a Tokens,
+    label: &str,
+    color: Color,
+    on_press: M,
+) -> Element<'a, M> {
+    let padding = t.look.button_padding;
+    button(button_label(t, &t.action(label), None, t.control(color)))
+        .padding(Padding {
+            top: padding.top.min(2.0),
+            bottom: padding.bottom.min(2.0),
+            ..padding
+        })
+        .style(style::text_button(t, color))
+        .on_press(on_press)
+        .into()
+}
+
+/// [`text_button`] whose label is or starts with a name (a branch, a
+/// server, an address): written exactly as given in every look.
+pub fn named_button<'a, M: Clone + 'a>(
+    t: &'a Tokens,
+    label: &str,
+    on_press: Option<M>,
+) -> Element<'a, M> {
+    let color = t.accent();
+    let shown = icon_color(t, color, on_press.is_some());
+    button(button_label(t, label, None, shown))
+        .padding(t.look.button_padding)
+        .style(style::text_button(t, color))
+        .on_press_maybe(on_press)
+        .into()
+}
+
+/// The color a control in `color` draws its icon with.
+fn icon_color(t: &Tokens, color: Color, enabled: bool) -> Color {
+    if enabled { t.control(color) } else { t.dim }
+}
+
+/// The main action of a view, one per view (`Commit`): set apart from the
+/// other buttons where the look has a solid button for it.
+pub fn primary_button<'a, M: Clone + 'a>(
+    t: &'a Tokens,
+    label: &str,
+    shortcut: Option<&str>,
+    on_press: Option<M>,
+) -> Element<'a, M> {
+    if !t.look.neutral_controls {
+        return text_button(t, label, shortcut, on_press);
+    }
+    let shown = if on_press.is_some() { t.bg } else { t.dim };
+    // The key takes the button's text color: gray would be lost on the fill.
+    let key = shortcut.map(|k| mono(t, k.to_owned()).size(t.small()));
+    button(
+        row![self::label(t, label, shown), key]
+            .spacing(6)
+            .align_y(iced::Alignment::Center),
+    )
+    .padding(t.look.button_padding)
+    .style(style::primary_button(t))
+    .on_press_maybe(on_press)
+    .into()
 }
 
 /// Text button drawn in the error color, for destructive actions.
@@ -195,10 +434,10 @@ pub fn icon_button_maybe<'a, M: Clone + 'a>(
     hint: impl Into<String>,
     on_press: Option<M>,
 ) -> Element<'a, M> {
-    let color = if on_press.is_some() { color } else { t.dim };
+    let color = icon_color(t, color, on_press.is_some());
     tip(
         t,
-        button(mono(t, glyph))
+        button(self::glyph(t, glyph, color))
             .padding(Padding::from([1, 5]))
             .style(style::glyph_button(t, color))
             .on_press_maybe(on_press),
@@ -217,7 +456,11 @@ pub fn list_row_flush<'a, M: Clone + 'a>(
     button(content)
         .width(Length::Fill)
         .height(Length::Fill)
-        .padding(Padding::from([0, 6]))
+        .padding(Padding {
+            top: 0.0,
+            bottom: 0.0,
+            ..t.pad(0.0, 6.0)
+        })
         .style(style::row_button(t, selected))
         .on_press(on_press)
         .into()
@@ -232,7 +475,7 @@ pub fn list_row<'a, M: Clone + 'a>(
 ) -> Element<'a, M> {
     button(content)
         .width(Length::Fill)
-        .padding(Padding::from([1, 6]))
+        .padding(t.pad(1.0, 6.0))
         .style(style::row_button(t, selected))
         .on_press(on_press)
         .into()
@@ -250,7 +493,7 @@ pub fn tip_right<'a, M: 'a>(
     tooltip(
         content,
         container(dim(t, hint))
-            .padding(Padding::from([2, 6]))
+            .padding(t.pad(2.0, 6.0))
             .style(style::tooltip(t)),
         tooltip::Position::Right,
     )
@@ -267,7 +510,7 @@ pub fn tip<'a, M: 'a>(
     tooltip(
         content,
         container(dim(t, hint))
-            .padding(Padding::from([2, 6]))
+            .padding(t.pad(2.0, 6.0))
             .style(style::tooltip(t)),
         tooltip::Position::Bottom,
     )
@@ -285,7 +528,7 @@ pub fn tip_top<'a, M: 'a>(
     tooltip(
         content,
         container(dim(t, hint))
-            .padding(Padding::from([2, 6]))
+            .padding(t.pad(2.0, 6.0))
             .style(style::tooltip(t)),
         tooltip::Position::Top,
     )
@@ -303,7 +546,7 @@ pub fn tip_at_cursor<'a, M: 'a>(
     tooltip(
         content,
         container(dim(t, hint))
-            .padding(Padding::from([2, 6]))
+            .padding(t.pad(2.0, 6.0))
             .style(style::tooltip(t)),
         tooltip::Position::FollowCursor,
     )
@@ -313,6 +556,9 @@ pub fn tip_at_cursor<'a, M: 'a>(
 /// A panel's title line: `─ TITLE ` (dim, or `━ TITLE ` in `accent`) in the
 /// terminal look, `Title` in the modern one.
 pub fn panel_title<'a>(t: &Tokens, title: &str, accent: Option<Color>) -> Text<'a> {
+    if t.look.neutral_controls {
+        return mono(t, t.title(title)).font(title_font(t)).color(t.fg);
+    }
     if t.look.sentence_case {
         let label = mono(t, t.title(title)).size(t.small());
         return match accent {
@@ -406,7 +652,8 @@ pub fn toolbar_button<'a, M: Clone + 'a>(
     on_press: Option<M>,
 ) -> Element<'a, M> {
     let color = t.accent();
-    button(button_label(t, label, shortcut))
+    let shown = icon_color(t, color, on_press.is_some());
+    button(button_label(t, &t.action(label), shortcut, shown))
         .padding(t.look.button_padding)
         .style(style::quiet_button(t, color))
         .on_press_maybe(on_press)
@@ -469,7 +716,7 @@ pub fn collapsed_strips<'a, M: Clone + 'a>(
     let mut stack = column![].spacing(4).height(Length::Fill);
     for tab in tabs {
         let arrow_color = if tab.current { t.accent() } else { t.dim };
-        let mut col = column![colored(t, arrow, arrow_color)]
+        let mut col = column![glyph(t, arrow, arrow_color)]
             .spacing(0)
             .align_x(iced::Alignment::Center);
         for ch in tab.label.chars() {
@@ -521,7 +768,7 @@ pub fn scroll<'a, M: 'a>(content: impl Into<Element<'a, M>>) -> Element<'a, M> {
 /// One-line hint shown in place of an empty list, telling the user what
 /// would fill it (PLAN.md §4-2, "empty states guide").
 pub fn empty_hint<'a, M: 'a>(t: &Tokens, hint: impl Into<String>) -> Element<'a, M> {
-    container(dim(t, format!("  {}", hint.into())))
+    container(dim(t, format!("  {}", t.action(&hint.into()))))
         .padding(Padding::from([4, 0]))
         .into()
 }
@@ -540,8 +787,9 @@ pub fn segment<'a, M: 'a>(
     value: String,
     color: Color,
 ) -> Element<'a, M> {
-    row![dim(t, icon), colored(t, value, color)]
+    row![glyph(t, icon, t.dim), colored(t, value, t.ref_name(color))]
         .spacing(4)
+        .align_y(iced::Alignment::Center)
         .into()
 }
 
@@ -587,7 +835,7 @@ pub fn file_entry<'a, M: 'a>(
     counts: EntryCounts,
 ) -> iced::widget::Row<'a, M> {
     row![
-        colored(t, code.to_owned(), code_color),
+        self::code(t, code.to_owned()).color(code_color),
         file_entry_details(t, file_name_label(path), path.parent(), counts),
     ]
     .spacing(6)

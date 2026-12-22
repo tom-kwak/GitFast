@@ -59,10 +59,29 @@ fn floating_shadow(t: &Tokens) -> Shadow {
 pub fn modal(t: &Tokens, border: Color) -> impl Fn(&Theme) -> container::Style + '_ {
     move |_| container::Style {
         text_color: Some(t.fg),
-        background: Some(Background::Color(t.surface)),
-        border: box_border(t, border, 1.0),
+        background: Some(Background::Color(floating_color(t))),
+        border: box_border(t, frame_color(t, border), 1.0),
         shadow: floating_shadow(t),
         ..container::Style::default()
+    }
+}
+
+/// Behind a floating box: a card's background where the window itself is
+/// the surface color, so the box stands out from it.
+fn floating_color(t: &Tokens) -> Color {
+    if t.look.neutral_controls {
+        t.bg
+    } else {
+        t.surface
+    }
+}
+
+/// `color` for the outline of a box, or the quiet border in a neutral look.
+fn frame_color(t: &Tokens, color: Color) -> Color {
+    if t.look.neutral_controls {
+        t.border
+    } else {
+        color
     }
 }
 
@@ -80,6 +99,7 @@ pub fn banner(t: &Tokens, color: Color, amount: f32) -> impl Fn(&Theme) -> conta
 /// The ring around the focused panel: `color` while focused, transparent
 /// otherwise so the layout does not move.
 pub fn focus_ring(t: &Tokens, color: Color) -> impl Fn(&Theme) -> container::Style + use<> {
+    let color = t.control(color);
     let color = Color {
         a: color.a * t.look.focus_opacity,
         ..color
@@ -112,9 +132,20 @@ pub fn staged_checkbox(t: &Tokens) -> impl Fn(&Theme, checkbox::Status) -> check
             checkbox::Status::Disabled { .. } => t.border,
             checkbox::Status::Active { is_checked: false } => t.dim,
         };
+        let checked = matches!(
+            status,
+            checkbox::Status::Active { is_checked: true }
+                | checkbox::Status::Hovered { is_checked: true }
+        );
+        // A neutral look fills the box, as desktop apps do.
+        let (background, icon_color) = if t.look.neutral_controls && checked {
+            (color, t.bg)
+        } else {
+            (t.bg, color)
+        };
         checkbox::Style {
-            background: Background::Color(t.bg),
-            icon_color: color,
+            background: Background::Color(background),
+            icon_color,
             border: Border {
                 radius: t.look.control_radius.min(3.0).into(),
                 ..square(color, 1.0)
@@ -128,7 +159,7 @@ pub fn staged_checkbox(t: &Tokens) -> impl Fn(&Theme, checkbox::Status) -> check
 pub fn app(t: &Tokens) -> impl Fn(&Theme) -> container::Style + '_ {
     move |_| container::Style {
         text_color: Some(t.fg),
-        background: Some(Background::Color(t.bg)),
+        background: Some(Background::Color(t.window())),
         ..container::Style::default()
     }
 }
@@ -196,7 +227,7 @@ pub fn floating_panel(t: &Tokens, accent: Color) -> impl Fn(&Theme) -> container
     move |_| container::Style {
         text_color: Some(t.fg),
         background: Some(Background::Color(t.bg)),
-        border: box_border(t, tint(t.border, accent, 0.7), 1.0),
+        border: box_border(t, frame_color(t, tint(t.border, accent, 0.7)), 1.0),
         shadow: floating_shadow(t),
         ..container::Style::default()
     }
@@ -225,10 +256,14 @@ pub fn bar(t: &Tokens) -> impl Fn(&Theme) -> container::Style + '_ {
 /// active tab above it, so it reads as that tab's toolbar and stands apart
 /// from the tab strip.
 pub fn toolbar(t: &Tokens) -> impl Fn(&Theme) -> container::Style + '_ {
-    let amount = if t.dark { 0.10 } else { 0.12 };
+    let background = match (t.look.neutral_controls, t.dark) {
+        (true, _) => t.surface,
+        (false, true) => tint(t.bg, t.accent(), 0.10),
+        (false, false) => tint(t.bg, t.accent(), 0.12),
+    };
     move |_| container::Style {
         text_color: Some(t.fg),
-        background: Some(Background::Color(tint(t.bg, t.accent(), amount))),
+        background: Some(Background::Color(background)),
         ..container::Style::default()
     }
 }
@@ -237,7 +272,7 @@ pub fn toolbar(t: &Tokens) -> impl Fn(&Theme) -> container::Style + '_ {
 pub fn tooltip(t: &Tokens) -> impl Fn(&Theme) -> container::Style + '_ {
     move |_| container::Style {
         text_color: Some(t.fg),
-        background: Some(Background::Color(t.surface)),
+        background: Some(Background::Color(floating_color(t))),
         border: box_border(t, if t.look.shadow { t.border } else { t.dim }, 1.0),
         shadow: floating_shadow(t),
         ..container::Style::default()
@@ -271,7 +306,13 @@ fn label_button(
 ) -> button::Style {
     use button::Status::{Active, Disabled, Hovered, Pressed};
 
-    let fill = t.look.button_fill;
+    let neutral = t.look.neutral_controls;
+    let color = t.control(color);
+    // Fainter there, so the pressed fill still leaves its label legible.
+    let fill = t
+        .look
+        .button_fill
+        .map(|amount| if neutral { amount * 0.75 } else { amount });
     let background = match (fill, status) {
         (Some(amount), Active) if resting_fill => Some(tint(t.bg, color, amount)),
         (Some(amount), Hovered) => Some(tint(t.bg, color, amount * 1.8)),
@@ -282,7 +323,7 @@ fn label_button(
     };
     let text_color = if status == Disabled {
         t.dim
-    } else if fill.is_some() && background.is_some() && !t.dark {
+    } else if fill.is_some() && background.is_some() && (!t.dark || neutral) {
         // Keep the action hue legible against the stronger pressed tint.
         tint(color, t.fg, 0.35)
     } else {
@@ -293,6 +334,28 @@ fn label_button(
         text_color,
         border: control_border(t, Color::TRANSPARENT, 0.0),
         ..button::Style::default()
+    }
+}
+
+/// The one button of a view that does what the view is for (Commit): solid
+/// accent in a neutral look, [`text_button`] in the others.
+pub fn primary_button(t: &Tokens) -> impl Fn(&Theme, button::Status) -> button::Style + '_ {
+    move |_, status| {
+        if !t.look.neutral_controls {
+            return label_button(t, t.accent(), status, true);
+        }
+        let (background, text_color) = match status {
+            button::Status::Active => (t.accent(), t.bg),
+            button::Status::Hovered => (tint(t.accent(), t.fg, 0.12), t.bg),
+            button::Status::Pressed => (tint(t.accent(), t.fg, 0.22), t.bg),
+            button::Status::Disabled => (tint(t.bg, t.fg, 0.06), t.dim),
+        };
+        button::Style {
+            background: Some(Background::Color(background)),
+            text_color,
+            border: control_border(t, Color::TRANSPARENT, 0.0),
+            ..button::Style::default()
+        }
     }
 }
 
@@ -326,6 +389,7 @@ pub fn glyph_button(
 pub fn mode_toggle(t: &Tokens, lit: bool) -> impl Fn(&Theme, button::Status) -> button::Style + '_ {
     move |_, status| {
         let (background, text_color) = match (lit, status) {
+            (true, _) if t.look.neutral_controls => (Some(Background::Color(t.selection)), t.fg),
             (true, _) => (Some(Background::Color(t.selection)), t.accent()),
             (false, button::Status::Hovered | button::Status::Pressed) => {
                 (Some(Background::Color(t.surface)), t.fg)
@@ -341,6 +405,16 @@ pub fn mode_toggle(t: &Tokens, lit: bool) -> impl Fn(&Theme, button::Status) -> 
     }
 }
 
+/// The background of a row or tab under the pointer. In a neutral look it
+/// shows both on the window surface and on a card, halfway to selected.
+fn hover_color(t: &Tokens, resting: Color) -> Color {
+    if t.look.neutral_controls {
+        tint(t.window(), t.selection, 0.6)
+    } else {
+        resting
+    }
+}
+
 /// A full-width list row: highlighted when selected or hovered.
 pub fn row_button(
     t: &Tokens,
@@ -349,7 +423,7 @@ pub fn row_button(
     move |_, status| {
         let background = match (selected, status) {
             (true, _) => Some(Background::Color(t.selection)),
-            (false, button::Status::Hovered) => Some(Background::Color(t.surface)),
+            (false, button::Status::Hovered) => Some(Background::Color(hover_color(t, t.surface))),
             (false, button::Status::Pressed) => Some(Background::Color(t.selection)),
             _ => None,
         };
@@ -391,13 +465,14 @@ pub fn card_button(
 pub fn tab(t: &Tokens, active: bool) -> impl Fn(&Theme, button::Status) -> button::Style + '_ {
     move |_, status| {
         let (background, text_color) = match (active, status) {
+            (true, _) if t.look.neutral_controls => (Some(Background::Color(t.selection)), t.fg),
             (true, _) if t.look.soft_tabs => (
                 Some(Background::Color(tint(t.surface, t.accent(), 0.22))),
                 t.fg,
             ),
             (true, _) => (Some(Background::Color(t.accent())), t.bg),
             (false, button::Status::Hovered | button::Status::Pressed) => {
-                (Some(Background::Color(t.selection)), t.fg)
+                (Some(Background::Color(hover_color(t, t.selection))), t.fg)
             }
             (false, _) => (None, t.dim),
         };
@@ -410,6 +485,27 @@ pub fn tab(t: &Tokens, active: bool) -> impl Fn(&Theme, button::Status) -> butto
     }
 }
 
+/// [`tab`] made of two buttons side by side, its name and its `×`: only the
+/// outer corners are rounded, so they read as one chip.
+pub fn tab_half(
+    t: &Tokens,
+    active: bool,
+    first: bool,
+) -> impl Fn(&Theme, button::Status) -> button::Style + '_ {
+    let whole = tab(t, active);
+    let r = t.look.control_radius;
+    let radius = if first {
+        iced::border::left(r)
+    } else {
+        iced::border::right(r)
+    };
+    move |theme, status| {
+        let mut style = whole(theme, status);
+        style.border.radius = radius;
+        style
+    }
+}
+
 /// A tab of the code view (LOCAL / COMMIT): filled with the view's accent
 /// when active, accent-colored text otherwise.
 pub fn code_tab(
@@ -419,6 +515,15 @@ pub fn code_tab(
 ) -> impl Fn(&Theme, button::Status) -> button::Style + '_ {
     move |_, status| {
         let (background, text_color) = match (active, status) {
+            (true, _) if t.look.neutral_controls => (Some(Background::Color(t.selection)), t.fg),
+            (false, button::Status::Active | button::Status::Disabled)
+                if t.look.neutral_controls =>
+            {
+                (None, t.dim)
+            }
+            (false, _) if t.look.neutral_controls => {
+                (Some(Background::Color(hover_color(t, t.selection))), t.fg)
+            }
             (true, _) if t.look.soft_tabs => {
                 (Some(Background::Color(tint(t.bg, accent, 0.2))), t.fg)
             }
@@ -488,6 +593,12 @@ pub fn text_area(t: &Tokens) -> impl Fn(&Theme, text_editor::Status) -> text_edi
     }
 }
 
+/// A thin rule between two groups on a bar, or two groups of a menu.
+pub fn rule(t: &Tokens) -> impl Fn(&Theme) -> container::Style + use<> {
+    let color = tint(t.border, t.dim, 0.25);
+    move |_| container::Style::default().background(color)
+}
+
 /// `base` blended towards `over` by `amount` (0–1).
 pub fn tint(base: Color, over: Color, amount: f32) -> Color {
     Color {
@@ -522,27 +633,37 @@ mod tests {
     use crate::theme::{contrast_ratio, preset};
 
     #[test]
-    fn light_modern_button_labels_contrast_with_their_fill() {
+    fn filled_button_labels_contrast_with_their_fill() {
         use button::Status::{Active, Hovered, Pressed};
 
-        let t = preset("modern-light");
-        let theme = t.iced_theme();
-        for color in [t.accent(), t.error(), t.dim] {
-            let normal = text_button(&t, color);
-            let quiet = quiet_button(&t, color);
-            assert!(quiet(&theme, Active).background.is_none());
-            for (style, status) in [
-                (normal(&theme, Active), Active),
-                (normal(&theme, Hovered), Hovered),
-                (normal(&theme, Pressed), Pressed),
-                (quiet(&theme, Hovered), Hovered),
-                (quiet(&theme, Pressed), Pressed),
-            ] {
+        for name in ["modern-light", "studio-light", "studio-dark"] {
+            let t = preset(name);
+            let theme = t.iced_theme();
+            for color in [t.accent(), t.error(), t.dim] {
+                let normal = text_button(&t, color);
+                let quiet = quiet_button(&t, color);
+                assert!(quiet(&theme, Active).background.is_none());
+                for (style, status) in [
+                    (normal(&theme, Active), Active),
+                    (normal(&theme, Hovered), Hovered),
+                    (normal(&theme, Pressed), Pressed),
+                    (quiet(&theme, Hovered), Hovered),
+                    (quiet(&theme, Pressed), Pressed),
+                ] {
+                    let Some(Background::Color(bg)) = style.background else {
+                        panic!("missing fill for {status:?}");
+                    };
+                    let ratio = contrast_ratio(style.text_color, bg);
+                    assert!(ratio >= 4.5, "{name} {color:?} {status:?}: {ratio:.2}");
+                }
+            }
+            for status in [Active, Hovered, Pressed] {
+                let style = primary_button(&t)(&theme, status);
                 let Some(Background::Color(bg)) = style.background else {
                     panic!("missing fill for {status:?}");
                 };
                 let ratio = contrast_ratio(style.text_color, bg);
-                assert!(ratio >= 4.5, "{color:?} {status:?}: {ratio:.2}");
+                assert!(ratio >= 4.5, "{name} primary {status:?}: {ratio:.2}");
             }
         }
     }

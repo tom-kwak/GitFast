@@ -416,7 +416,7 @@ impl State {
                     t.cols(section.map_or(file.base_width, |block| block.base_width) + 1),
                     self.base_scroll,
                     |i| {
-                        mono(t, widgets::format::code_line(&lines[i]))
+                        widgets::code(t, widgets::format::code_line(&lines[i]))
                             .wrapping(Wrapping::None)
                             .into()
                     },

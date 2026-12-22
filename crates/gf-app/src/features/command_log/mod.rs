@@ -266,9 +266,11 @@ impl State {
         };
         let title_color = if e.background { t.dim } else { t.fg };
         let header = row![
-            dim(t, fold),
-            colored(t, marker, marker_color),
-            colored(t, &e.title, title_color).width(Length::Fill),
+            widgets::glyph(t, fold, t.dim),
+            widgets::code(t, marker).color(marker_color),
+            widgets::code(t, &e.title)
+                .color(title_color)
+                .width(Length::Fill),
             status,
         ]
         .spacing(6);
@@ -288,7 +290,7 @@ impl State {
                     (true, false) => t.dim,
                     (false, _) => t.fg,
                 };
-                col = col.push(colored(t, format!("    {line}"), color));
+                col = col.push(widgets::code(t, format!("    {line}")).color(color));
             }
             if e.truncated > 0 {
                 col = col.push(dim(t, format!("    … {} more lines not kept", e.truncated)));
@@ -333,7 +335,7 @@ impl Feature for State {
         let t = cx.tokens;
         let hidden = self.entries.iter().filter(|e| e.background).count();
         let toolbar = row![
-            dim(t, "─ COMMAND LOG ").width(Length::Fill),
+            widgets::panel_title(t, "COMMAND LOG", None).width(Length::Fill),
             widgets::text_button(
                 t,
                 if self.show_background {

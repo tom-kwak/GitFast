@@ -1290,7 +1290,11 @@ impl State {
         }
         let used: usize = tags.iter().map(|(_, n)| n + 1).sum();
         let name_cols = scale_columns(cols.saturating_sub(used + 1), t.small() / t.font_size);
-        let name_color = if c.removing { t.dim } else { t.branch() };
+        let name_color = if c.removing {
+            t.dim
+        } else {
+            t.ref_name(t.branch())
+        };
         let on_base = self.base.is_some() && c.tree.branch == self.base;
         let mark = if c.current {
             widgets::tip(t, colored(t, "●", t.head()), "open in this tab".into())
@@ -1405,11 +1409,13 @@ impl State {
             let color = if selected { t.accent() } else { t.dim };
             widgets::tip(
                 t,
-                button(
-                    colored(t, label, color)
-                        .size(t.small())
-                        .wrapping(Wrapping::None),
-                )
+                button(widgets::icon_text(
+                    t,
+                    &label,
+                    t.small(),
+                    t.control(color),
+                    None,
+                ))
                 .padding(Padding::from([0, 4]))
                 .style(style::quiet_button(t, color))
                 .on_press(Message::StartAgentAt(c.tree.path.clone())),

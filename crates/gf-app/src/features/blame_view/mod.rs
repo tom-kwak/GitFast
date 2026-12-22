@@ -115,7 +115,7 @@ pub(crate) fn info<'a, M: 'a>(t: &Tokens, lines: &'a [BlameLine], i: usize) -> E
         dim(t, "not committed yet").into()
     } else if first_of_block {
         row![
-            colored(t, l.commit.short(), t.lane(color_index(&l.commit))),
+            widgets::code(t, l.commit.short()).color(t.lane(color_index(&l.commit))),
             dim(t, format::truncate_columns(&l.author, 12))
                 .wrapping(Wrapping::None)
                 .width(Length::Fixed(t.cols(12))),
@@ -334,7 +334,10 @@ impl State {
                         let line = row![
                             iced::widget::container(info)
                                 .width(Length::Fixed(t.cols(INFO_COLUMNS))),
-                            dim(t, format!("{:>digits$}", l.line)).width(t.cols(digits)),
+                            widgets::code(t, format!("{:>digits$}", l.line))
+                                .size(t.small())
+                                .color(t.dim)
+                                .width(t.cols(digits)),
                             file_search::code_text(
                                 t,
                                 &l.content,

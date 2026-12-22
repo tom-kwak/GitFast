@@ -285,6 +285,7 @@ impl State {
                         text_editor(editor)
                             .placeholder("commit message — first line is the summary")
                             .on_action(move |a| Message::Edit(i, a))
+                            .font(widgets::text_font(t))
                             .size(t.font_size)
                             .height(Length::Fixed(height))
                             .style(style::text_area(t)),
@@ -296,27 +297,34 @@ impl State {
         }
 
         let mut col = column![
-            colored(
+            widgets::window_title(
                 t,
-                format!("┌─ ? Interactive rebase onto {}", self.base.short()),
+                &format!("? Interactive rebase onto {}", self.base.short()),
                 accent
             ),
             mono(
                 t,
-                "│ oldest first · click an action to change it · ↑/↓ to reorder"
+                widgets::box_line(
+                    t,
+                    "oldest first · click an action to change it · ↑/↓ to reorder"
+                )
             ),
             container(widgets::scroll(list)).max_height(t.font_size * 30.0),
-            dim(t, format!("│ {}", self.summary())),
+            dim(t, widgets::box_line(t, self.summary())),
         ]
         .spacing(6);
         if let Some(e) = &self.error {
-            col = col.push(colored(t, format!("│ ⚠ {e}"), t.error()));
+            col = col.push(colored(
+                t,
+                widgets::box_line(t, format!("⚠ {e}")),
+                t.error(),
+            ));
         }
         col = col.push(
             row![
                 space().width(Length::Fill),
                 widgets::text_button(t, "Cancel", Some("Esc"), Some(Message::Cancel)),
-                widgets::text_button(t, "Start rebase", None, Some(Message::Start)),
+                widgets::primary_button(t, "Start rebase", None, Some(Message::Start)),
             ]
             .spacing(6),
         );

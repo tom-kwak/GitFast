@@ -349,12 +349,17 @@ impl<M: Clone> State<M> {
                     .padding(Padding::from([2, 8])),
             )
             .width(Length::Fixed(width));
+        let line = if t.look.neutral_controls {
+            t.border
+        } else {
+            t.dim
+        };
         for (i, e) in self.menu.entries.iter().enumerate() {
             list = list.push(match e {
                 Entry::Separator => container(
                     container(Space::new().width(Length::Fill).height(1.0)).style(move |_| {
                         container::Style {
-                            background: Some(t.dim.into()),
+                            background: Some(line.into()),
                             ..container::Style::default()
                         }
                     }),
@@ -375,10 +380,18 @@ impl<M: Clone> State<M> {
                         Tone::Normal => t.fg,
                         Tone::Caution => t.warning(),
                     };
+                    let key = colored(t, key.to_string(), t.control(t.accent()));
+                    // The key leads as in a TUI, or ends the row as a
+                    // desktop menu's shortcut does.
+                    let (lead, trail) = if t.look.neutral_controls {
+                        (None, Some(key.size(t.small()).color(t.dim)))
+                    } else {
+                        (Some(key), None)
+                    };
                     let line = row![
-                        colored(t, key.to_string(), t.accent()),
+                        lead,
                         logo.and_then(|logo| crate::widgets::agent_logo(t, logo)),
-                        colored(t, label.clone(), color)
+                        colored(t, t.action(label), color)
                             .wrapping(Wrapping::None)
                             .width(Length::Fill),
                     ]
@@ -387,6 +400,7 @@ impl<M: Clone> State<M> {
                             .as_ref()
                             .map(|s| dim(t, shortcut_text(s)).wrapping(Wrapping::None)),
                     )
+                    .push(trail)
                     .spacing(10)
                     .align_y(iced::alignment::Vertical::Center);
                     let item = mouse_area(

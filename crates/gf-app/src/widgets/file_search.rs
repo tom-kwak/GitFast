@@ -171,8 +171,9 @@ impl<P: PartialEq> Search<P> {
             text_input("Find in file…", &self.query)
                 .id(field)
                 .on_input(query)
+                .font(widgets::text_font(t))
                 .size(t.font_size)
-                .padding(4)
+                .padding(t.pad(4.0, 4.0))
                 .width(Length::Fill)
                 .style(style::field_input(t)),
             dim(t, count),

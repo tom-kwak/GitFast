@@ -424,6 +424,15 @@ impl State {
     }
 }
 
+/// The window's title: it has no `┌─` before it, unlike the dialogs.
+fn code_title<'a>(t: &Tokens, title: &'static str) -> iced::widget::Text<'a> {
+    if t.look.neutral_controls {
+        widgets::window_title(t, &t.title(title), t.accent())
+    } else {
+        colored(t, title, t.accent())
+    }
+}
+
 fn row_height(t: &Tokens) -> f32 {
     (t.font_size * 1.6).round()
 }
@@ -651,10 +660,7 @@ impl State {
         } else {
             "FILE CONTENTS"
         };
-        let mut header = row![
-            colored(t, title, t.accent()),
-            dim(t, version).width(Length::Fill),
-        ];
+        let mut header = row![code_title(t, title), dim(t, version).width(Length::Fill),];
         if self.code().is_some_and(|code| code.comparison.is_some()) {
             let (color, hint) = if self.split {
                 (t.accent(), "Show inline changes")

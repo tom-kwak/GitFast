@@ -57,7 +57,7 @@ fn main() -> anyhow::Result<()> {
         "gf starting"
     );
 
-    iced::application(
+    let app = iced::application(
         move || app::App::boot(paths.clone(), settings.clone()),
         app::App::update,
         app::App::view,
@@ -66,8 +66,11 @@ fn main() -> anyhow::Result<()> {
     .theme(app::App::theme)
     .subscription(app::App::subscription)
     .default_font(platform::mono_font())
-    .window(platform::window_settings())
-    .run()
-    .context("running the UI")?;
+    .window(platform::window_settings());
+    theme::font::FILES
+        .into_iter()
+        .fold(app, |app, file| app.font(file))
+        .run()
+        .context("running the UI")?;
     Ok(())
 }

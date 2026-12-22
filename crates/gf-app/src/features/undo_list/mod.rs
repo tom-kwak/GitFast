@@ -16,7 +16,7 @@ use iced::{Color, Element, Length, Padding};
 
 use crate::theme::{Tokens, style};
 use crate::undo::{History, age};
-use crate::widgets::{colored, dim, format};
+use crate::widgets::{self, colored, dim, format};
 
 /// Rows shown at once (the newest ones; older steps are rarely wanted).
 const ROWS: usize = 18;
@@ -103,7 +103,7 @@ impl State {
                 ("↶", t.accent())
             };
             let line = row![
-                colored(t, if is_sel { "▸" } else { " " }, t.accent()),
+                widgets::pointer_mark(t, is_sel),
                 colored(t, icon, color),
                 colored(
                     t,
