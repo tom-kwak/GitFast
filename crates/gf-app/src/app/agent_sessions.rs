@@ -4,12 +4,12 @@
 //! them, and become gf's own with their next prompt here.
 
 use std::path::{Path, PathBuf};
-use std::sync::{Arc, Mutex, PoisonError};
+use std::sync::{Arc, Mutex, MutexGuard, PoisonError};
 use std::time::{Duration, SystemTime, UNIX_EPOCH};
 
 use gf_agent::Provider;
-use gf_agent::history::{History, Record};
-use gf_agent::outside;
+use gf_agent::history::{Change, History, Record};
+use gf_agent::outside::{self, Want};
 use iced::Task;
 
 use super::dialogs::{Confirm, Purpose};
@@ -21,21 +21,27 @@ use crate::widgets::format;
 /// A session used outside gf this recently may still be open there.
 const MAYBE_OPEN: Duration = Duration::from_secs(10 * 60);
 
+/// An agent may write to its file a little after gf saw it at work last.
+const SETTLED: u64 = 10;
+
 /// The sessions, and how far they are written.
 #[derive(Debug, Default)]
 pub(super) struct Sessions {
     /// Shared with every tab's worktree cards; a change makes a new one.
     pub(super) history: Arc<History>,
-    /// The file was read. Until then nothing is written: that would drop
-    /// what it holds.
+    /// The file was read, or could not be.
     loaded: bool,
-    /// Counts the writes asked for, and the latest one done: they run in
-    /// the background, and an older one must not end up last.
-    asked: u64,
-    written: Arc<Mutex<u64>>,
-    /// The sessions the agents ran outside gf, as last found; some may be
-    /// in `history` too.
+    /// Changes to the history no write has taken yet.
+    changes: Arc<Mutex<Vec<Change>>>,
+    /// Changes a write took, in order, until they are in the file. Held by
+    /// the write that runs, in the background.
+    writing: Arc<Mutex<Vec<Change>>>,
+    /// The sessions the agents' own files tell of, as last found; some may
+    /// be in `history` too.
     pub(super) outside: Arc<Vec<Record>>,
+    /// The agents' sessions in gf's shells (agent, session), and whether
+    /// each is at work.
+    live: Vec<(&'static str, String, bool)>,
     search: Search,
 }
 
@@ -72,14 +78,14 @@ impl App {
 
     pub(super) fn on_agent_sessions(&mut self, read: History) -> Task<Message> {
         // Prompts may have come in before the file was read.
-        let before = self.sessions.history.iter().next().is_some();
-        self.sessions.loaded = true;
-        self.change_agent_sessions(|h| h.merge(read));
-        if before {
-            self.save_agent_sessions()
-        } else {
-            Task::none()
+        let before = lock(&self.sessions.changes).clone();
+        let mut history = read;
+        for change in &before {
+            history.apply(change);
         }
+        self.sessions.history = Arc::new(history);
+        self.sessions.loaded = true;
+        self.save_agent_sessions()
     }
 
     /// After each message: looks for sessions run outside gf once the
@@ -123,11 +129,16 @@ impl App {
         let history = Arc::clone(&self.sessions.history);
         Task::perform(
             tokio::task::spawn_blocking(move || {
-                let mut cache = cache.lock().unwrap_or_else(PoisonError::into_inner);
-                let known = |agent: &str, session: &str| {
-                    history.find(agent, session).is_some() || history.hides(agent, session)
+                let want = |agent: &str, session: &str| {
+                    if history.find(agent, session).is_some() {
+                        Want::Known
+                    } else if history.hides(agent, session) {
+                        Want::Skipped
+                    } else {
+                        Want::Listed
+                    }
                 };
-                outside::scan(&targets, &trees, known, &mut cache)
+                outside::scan(&targets, &trees, want, &mut lock(&cache))
             }),
             |found| {
                 Message::OutsideSessions(found.unwrap_or_else(|error| {
@@ -139,6 +150,21 @@ impl App {
     }
 
     pub(super) fn on_outside_sessions(&mut self, found: Vec<Record>) -> Task<Message> {
+        // Names taken from prompts are not in gf's file: after a restart
+        // they come from the agents' files again.
+        let history = &self.sessions.history;
+        let nameless = |r: &&Record| {
+            !r.title.is_empty()
+                && history
+                    .find(&r.agent, &r.session)
+                    .is_some_and(|ours| ours.title.is_empty())
+        };
+        if found.iter().any(|r| nameless(&r)) {
+            let history = Arc::make_mut(&mut self.sessions.history);
+            for r in &found {
+                history.name(&r.agent, &r.session, &r.title, r.titled);
+            }
+        }
         // The same as before moves nothing on the cards.
         if *self.sessions.outside != found {
             self.sessions.outside = Arc::new(found);
@@ -162,30 +188,36 @@ impl App {
         })
     }
 
-    fn change_agent_sessions(&mut self, change: impl FnOnce(&mut History)) {
-        let mut history = History::clone(&self.sessions.history);
-        change(&mut history);
-        self.sessions.history = Arc::new(history);
+    /// Makes `changes` here, and in the file with the next write.
+    fn change_agent_sessions(&mut self, changes: Vec<Change>) {
+        let history = Arc::make_mut(&mut self.sessions.history);
+        for change in &changes {
+            history.apply(change);
+        }
+        lock(&self.sessions.changes).extend(changes);
         // The cards take it in `refresh_agent_cards`, after each message.
     }
 
+    /// Writes the changes made since the last write. Those of a write that
+    /// failed go with the next one.
     fn save_agent_sessions(&mut self) -> Task<Message> {
-        if !self.sessions.loaded {
+        if !self.sessions.loaded || lock(&self.sessions.changes).is_empty() {
             return Task::none();
         }
-        self.sessions.asked += 1;
-        let turn = self.sessions.asked;
-        let written = Arc::clone(&self.sessions.written);
-        let history = Arc::clone(&self.sessions.history);
+        let changes = Arc::clone(&self.sessions.changes);
+        let writing = Arc::clone(&self.sessions.writing);
         let path = self.agent_sessions_file();
         Task::future(async move {
             let save = tokio::task::spawn_blocking(move || {
-                let mut written = written.lock().unwrap_or_else(PoisonError::into_inner);
-                if *written < turn {
-                    match history.save(&path) {
-                        Ok(()) => *written = turn,
-                        Err(error) => tracing::warn!(%error, "agent sessions not saved"),
-                    }
+                let mut writing = lock(&writing);
+                writing.append(&mut lock(&changes));
+                if writing.is_empty() {
+                    // An earlier write took them along.
+                    return;
+                }
+                match History::update(&path, &writing) {
+                    Ok(()) => writing.clear(),
+                    Err(error) => tracing::warn!(%error, "agent sessions not saved"),
                 }
             });
             if let Err(error) = save.await {
@@ -193,6 +225,42 @@ impl App {
             }
         })
         .discard()
+    }
+
+    /// After each message: agents that stopped working or left their shell
+    /// were last seen now. What is written to their conversations later is
+    /// from outside gf.
+    pub(super) fn follow_live_sessions(&mut self) -> Task<Message> {
+        let live = || self.tabs.iter().flat_map(|t| t.terminal.agent_sessions());
+        let before = &self.sessions.live;
+        if live().eq(before.iter().map(|(a, s, busy)| (*a, s.as_str(), *busy))) {
+            return Task::none();
+        }
+        let now_live: Vec<_> = live()
+            .map(|(agent, session, busy)| (agent, session.to_owned(), busy))
+            .collect();
+        let at = now();
+        let rested: Vec<_> = before
+            .iter()
+            .filter(|(agent, session, busy)| {
+                match now_live.iter().find(|(a, s, _)| a == agent && s == session) {
+                    Some((.., busy_now)) => *busy && !busy_now,
+                    None => true,
+                }
+            })
+            .filter(|(agent, session, _)| self.sessions.history.find(agent, session).is_some())
+            .map(|(agent, session, _)| Change::Seen {
+                agent: (*agent).to_owned(),
+                session: session.clone(),
+                at,
+            })
+            .collect();
+        self.sessions.live = now_live;
+        if rested.is_empty() {
+            return Task::none();
+        }
+        self.change_agent_sessions(rested);
+        self.save_agent_sessions()
     }
 
     /// The agent in `shell` took in a prompt: its session can be continued
@@ -220,6 +288,7 @@ impl App {
             .find_map(|t| t.terminal.session(shell)?.agent_title().map(str::to_owned));
         let titled = own.is_some();
         let title = own.or_else(|| gf_agent::title::from_prompt(hook.prompt.as_deref()?));
+        let now = now();
         let record = Record {
             agent: provider.key.to_owned(),
             session: event.session.clone(),
@@ -227,16 +296,18 @@ impl App {
             titled,
             cwd,
             transcript: hook.transcript_path.filter(|p| p.is_absolute()),
-            used: now(),
+            used: now,
+            seen: now,
         };
         // One from outside gf keeps its name and folder.
         let before = self.agent_session(&record.agent, &record.session).cloned();
-        self.change_agent_sessions(|h| {
-            if let Some(before) = before {
-                h.prompted(before);
-            }
-            h.prompted(record);
-        });
+        self.change_agent_sessions(
+            before
+                .into_iter()
+                .chain([record])
+                .map(Change::Prompted)
+                .collect(),
+        );
         self.save_agent_sessions()
     }
 
@@ -248,16 +319,16 @@ impl App {
             .iter()
             .flat_map(|t| t.terminal.agent_titles())
             .filter(|(agent, session, title)| history.retitles(agent, session, title))
-            .map(|(agent, session, title)| (agent, session.to_owned(), title.to_owned()))
+            .map(|(agent, session, title)| Change::Retitled {
+                agent: agent.to_owned(),
+                session: session.to_owned(),
+                title: title.to_owned(),
+            })
             .collect();
         if new.is_empty() {
             return Task::none();
         }
-        self.change_agent_sessions(|h| {
-            for (agent, session, title) in &new {
-                h.retitle(agent, session, title);
-            }
-        });
+        self.change_agent_sessions(new);
         self.save_agent_sessions()
     }
 
@@ -284,22 +355,26 @@ impl App {
                 NoteKind::Info,
                 format!("{key} no longer has this session; taken off the list"),
             );
-            self.change_agent_sessions(|h| h.remove(key, &session));
+            self.change_agent_sessions(vec![Change::Removed {
+                agent: key.to_owned(),
+                session: session.clone(),
+            }]);
             Arc::make_mut(&mut self.sessions.outside)
                 .retain(|r| !(r.agent == key && r.session == session));
             return self.save_agent_sessions();
         }
         let cwd = record.cwd.clone();
-        // gf cannot see whether it is still open outside its shells.
-        let idle = Duration::from_secs(now().saturating_sub(record.used));
-        let ours = self.sessions.history.find(key, &session).is_some();
+        // gf cannot see whether it is still open outside its shells, only
+        // that it was used there.
+        let elsewhere = self.used_elsewhere(key, &session);
+        let idle = Duration::from_secs(now().saturating_sub(elsewhere.unwrap_or_default()));
         self.confirm(
             Confirm::change(
                 "resume-outside-session",
                 "Continue agent session",
                 vec![
                     format!(
-                        "This {key} session ran outside gf (last used: {}).",
+                        "This {key} session was used outside gf (last used: {}).",
                         format::age(idle)
                     ),
                     "If it is still open there, quit it first: in two places at once, \
@@ -314,8 +389,31 @@ impl App {
                     cwd,
                 },
             )
-            .skip_if(ours || idle >= MAYBE_OPEN),
+            .skip_if(elsewhere.is_none() || idle >= MAYBE_OPEN),
         )
+    }
+
+    /// When the session was last used outside gf's shells (Unix seconds);
+    /// `None` when all that gf knows of happened in them.
+    fn used_elsewhere(&self, key: &str, session: &str) -> Option<u64> {
+        let ours = self.sessions.history.find(key, session);
+        let found = self
+            .sessions
+            .outside
+            .iter()
+            .find(|r| r.agent == key && r.session == session);
+        // The files may have changed since the last search.
+        let changed = [ours, found]
+            .into_iter()
+            .flatten()
+            .filter_map(|r| r.transcript.as_ref()?.metadata().ok()?.modified().ok())
+            .map(unix_seconds)
+            .chain(found.map(|r| r.used))
+            .max()?;
+        match ours {
+            Some(ours) => (changed > ours.used.max(ours.seen) + SETTLED).then_some(changed),
+            None => Some(changed),
+        }
     }
 
     /// Asks before a session is taken off a tree's list.
@@ -358,7 +456,10 @@ impl App {
         session: &str,
         at: Option<iced::Point>,
     ) -> Task<Message> {
-        self.change_agent_sessions(|h| h.forget(key, session));
+        self.change_agent_sessions(vec![Change::Forgotten {
+            agent: key.to_owned(),
+            session: session.to_owned(),
+        }]);
         self.refresh_agent_cards();
         let save = self.save_agent_sessions();
         let left = self
@@ -379,7 +480,13 @@ impl App {
 }
 
 fn now() -> u64 {
-    SystemTime::now()
-        .duration_since(UNIX_EPOCH)
-        .map_or(0, |d| d.as_secs())
+    unix_seconds(SystemTime::now())
+}
+
+fn unix_seconds(time: SystemTime) -> u64 {
+    time.duration_since(UNIX_EPOCH).map_or(0, |d| d.as_secs())
+}
+
+fn lock<T>(mutex: &Mutex<T>) -> MutexGuard<'_, T> {
+    mutex.lock().unwrap_or_else(PoisonError::into_inner)
 }

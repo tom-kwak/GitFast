@@ -35,7 +35,8 @@ pub enum Origin {
 
 /// Which card each session belongs to, as [`agents::assign`], the last used
 /// first; only those of the agents a card can start. Sessions of removed
-/// trees are on none, nor are those of `outside` that `history` has or hides.
+/// trees are on none, nor are those of `outside` that `history` hides. One
+/// in both is gf's, last used when either says.
 pub fn assign(
     cards: &[Card],
     history: &History,
@@ -43,6 +44,10 @@ pub fn assign(
     starters: &[&'static str],
 ) -> HashMap<PathBuf, Vec<Past>> {
     let mut on: HashMap<PathBuf, Vec<Past>> = HashMap::new();
+    let elsewhere: HashMap<(&str, &str), u64> = outside
+        .iter()
+        .map(|r| ((r.agent.as_str(), r.session.as_str()), r.used))
+        .collect();
     let unseen = outside.iter().filter(|r| {
         history.find(&r.agent, &r.session).is_none() && !history.hides(&r.agent, &r.session)
     });
@@ -54,10 +59,13 @@ pub fn assign(
         if starters.contains(&record.agent.as_str())
             && let Some(card) = agents::holder(cards, &record.cwd)
         {
-            on.entry(card.tree.path.clone()).or_default().push(Past {
-                record: record.clone(),
-                origin,
-            });
+            let mut record = record.clone();
+            if let Some(&used) = elsewhere.get(&(record.agent.as_str(), record.session.as_str())) {
+                record.used = record.used.max(used);
+            }
+            on.entry(card.tree.path.clone())
+                .or_default()
+                .push(Past { record, origin });
         }
     }
     for sessions in on.values_mut() {

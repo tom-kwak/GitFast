@@ -3027,6 +3027,7 @@ mod tests {
                 cwd: cwd.into(),
                 transcript: None,
                 used: 1000 - i,
+                seen: 1000 - i,
             });
         }
     }
@@ -3118,6 +3119,7 @@ mod tests {
             cwd: cwd.into(),
             transcript: None,
             used,
+            seen: used,
         };
         let mut history = History::default();
         history.prompted(session("ours", "in gf", "/a", 20));
@@ -3133,7 +3135,8 @@ mod tests {
         let menu = s.sessions_menu(Path::new("/a")).expect("a menu");
         assert_eq!(
             labels(&menu),
-            ["1 new claude session", "2 newer", "3 in gf", "4 older"]
+            // Used outside gf after gf's last prompt: that counts.
+            ["1 new claude session", "2 in gf", "3 newer", "4 older"]
         );
         let marked: Vec<_> = menu
             .entries
@@ -3144,7 +3147,7 @@ mod tests {
             })
             .map(|age| age.starts_with("external · "))
             .collect();
-        assert_eq!(marked, [true, false, true]);
+        assert_eq!(marked, [false, true, true]);
     }
 
     #[test]

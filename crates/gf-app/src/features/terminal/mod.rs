@@ -106,6 +106,27 @@ pub const AGENT_QUIET: Duration = Duration::from_secs(10);
 /// waits for one, and a subagent sends no hook during a long tool.
 pub const AGENT_QUIET_SUBAGENTS: Duration = Duration::from_secs(90);
 
+/// How long an agent told to continue a session may take to appear: the
+/// shell's startup files run first.
+const RESUME_START: Duration = Duration::from_secs(15);
+
+/// The agent session a shell was started to continue.
+struct Resumed {
+    key: &'static str,
+    session: String,
+    at: Instant,
+    /// The agent was seen in the shell.
+    ran: bool,
+}
+
+impl Resumed {
+    /// The agent is not to be expected any more once the shell is at its
+    /// prompt.
+    fn over(&self) -> bool {
+        self.ran || self.at.elapsed() >= RESUME_START
+    }
+}
+
 /// One shell and its line in the list.
 pub struct Session {
     /// Its terminal's id.
@@ -139,9 +160,9 @@ pub struct Session {
     agent: Option<gf_agent::Session>,
     /// What that agent says it works on, from its terminal title.
     agent_title: Option<String>,
-    /// The agent and session it was started to continue: known before the
-    /// agent's first event (Codex sends none until a prompt).
-    resumed: Option<(&'static str, String)>,
+    /// The session it was started to continue: known before the agent's
+    /// first event (Codex sends none until a prompt).
+    resumed: Option<Resumed>,
     permission: Option<PermissionWatch>,
     /// Its agent finished a turn while the user looked elsewhere.
     done: bool,
@@ -271,18 +292,26 @@ impl Session {
     /// ran in it is gone (it may have been killed before saying so).
     /// Returns whether it changed.
     fn set_foreground(&mut self, foreground: Foreground) -> bool {
+        // A program of the shell's startup files may come and go before the
+        // agent does.
+        if foreground == Foreground::Shell {
+            self.resumed.take_if(|r| r.over());
+        }
         if foreground == self.foreground {
             return false;
         }
         if foreground == Foreground::Shell {
             self.agent = None;
             self.agent_title = None;
-            self.resumed = None;
             self.permission = None;
             self.done = false;
         }
         self.foreground = foreground;
         self.held_since = Instant::now();
+        let program = self.agent_program().map(|p| p.key);
+        if let Some(resumed) = &mut self.resumed {
+            resumed.ran |= program == Some(resumed.key);
+        }
         true
     }
 
@@ -297,9 +326,13 @@ impl Session {
     }
 
     /// Takes the title a program set. One that names no task keeps the last
-    /// (Codex says `Action Required` while it asks).
+    /// (Codex says `Action Required` while it asks). At its prompt, the
+    /// shell set it.
     fn set_title(&mut self, title: &str) {
         self.title = Some(title.to_owned());
+        if self.foreground == Foreground::Shell {
+            return;
+        }
         let provider = self
             .agent
             .as_ref()
@@ -851,7 +884,12 @@ impl State {
         let folder = if cwd.is_dir() { cwd } else { launch.directory };
         let (started, shown) = self.spawn_running_in(launch, folder, line);
         if let Some(s) = self.sessions.iter_mut().find(|s| Some(s.id) == started) {
-            s.resumed = Some((key, session));
+            s.resumed = Some(Resumed {
+                key,
+                session,
+                at: Instant::now(),
+                ran: false,
+            });
         }
         shown
     }
@@ -875,20 +913,31 @@ impl State {
         (started, shown)
     }
 
-    /// The shell in which `session` of agent `key` runs.
+    /// The shell in which `session` of agent `key` runs, or is about to.
     pub fn shell_of_session(&self, key: &str, session: &str) -> Option<u64> {
         self.sessions
             .iter()
             .find(|s| match &s.agent {
                 Some(agent) => agent.provider.key == key && agent.id == session,
-                None => {
-                    matches!(s.foreground, Foreground::Program(_))
-                        && s.resumed
-                            .as_ref()
-                            .is_some_and(|(k, id)| *k == key && id == session)
-                }
+                None => s.resumed.as_ref().is_some_and(|r| {
+                    r.key == key
+                        && r.session == session
+                        && (matches!(s.foreground, Foreground::Program(_)) || !r.over())
+                }),
             })
             .map(|s| s.id)
+    }
+
+    /// The agents' sessions: provider key, session id, whether at work.
+    pub fn agent_sessions(&self) -> impl Iterator<Item = (&'static str, &str, bool)> {
+        self.sessions.iter().filter_map(|s| {
+            let agent = s.agent.as_ref()?;
+            let busy = !matches!(
+                agent.activity,
+                gf_agent::Activity::Waiting | gf_agent::Activity::Ended
+            );
+            Some((agent.provider.key, agent.id.as_str(), busy))
+        })
     }
 
     /// What the agents say they work on: provider key, session id, title.
@@ -1198,6 +1247,10 @@ impl State {
             return false;
         };
         s.last_sign = now;
+        // Also one whose program has another name (`node`).
+        if let Some(resumed) = s.resumed.as_mut().filter(|r| r.key == provider.key) {
+            resumed.ran = true;
+        }
         if event.kind == gf_agent::EventKind::SessionEnded {
             let removed = s
                 .agent
@@ -1711,6 +1764,9 @@ impl State {
                 return None;
             }
             BackendCommand::ProcessAlacrittyEvent(AlacrittyEvent::Title(title)) => {
+                // Titles come before the `Wakeup` of the same output, so
+                // who holds the shell may have changed.
+                session.set_foreground(session.term.foreground());
                 session.set_title(title);
                 return None;
             }
@@ -2442,6 +2498,8 @@ mod tests {
         };
         // A shell's own title is no agent's.
         say(&mut state, "~/work");
+        #[cfg(unix)]
+        run_sleep(&mut state, id);
         let mut first = hook(PromptSubmitted, None);
         first.session = "one".into();
         let now = Instant::now();
@@ -2460,6 +2518,56 @@ mod tests {
         assert_eq!(state.shell_of_session("codex", "one"), None);
     }
 
+    /// Runs a program in shell `id`, as an agent would, and waits for it to
+    /// hold the terminal. gf is not told: no `Wakeup` is passed on.
+    #[cfg(unix)]
+    fn run_sleep(state: &mut State, id: u64) {
+        state.update(id, BackendCommand::Write(b"sleep 300\r".to_vec()));
+        wait_for(state, id, &Foreground::Program(Some("sleep".into())));
+    }
+
+    #[cfg(unix)]
+    fn wait_for(state: &State, id: u64, foreground: &Foreground) {
+        let deadline = Instant::now() + Duration::from_secs(15);
+        let shell = state.session(id).expect("shell");
+        while shell.term.foreground() != *foreground {
+            assert!(Instant::now() < deadline, "never {foreground:?}");
+            std::thread::sleep(Duration::from_millis(20));
+        }
+    }
+
+    // Windows does not tell what holds a shell.
+    #[cfg(unix)]
+    #[test]
+    fn a_prompt_that_sets_a_title_does_not_rename_the_session_that_ended() {
+        let runtime = tokio::runtime::Runtime::new().expect("runtime");
+        let _entered = runtime.enter();
+        let tokens = crate::theme::preset("dark");
+        let dir = tempfile::tempdir().expect("dir");
+        let mut state = State::default();
+        let _ = state.spawn::<()>(&launch(dir.path(), &tokens));
+        let id = state.id().expect("shell");
+        run_sleep(&mut state, id);
+        let say = |state: &mut State, title: &str| {
+            state.update(id, event(AlacrittyEvent::Title(title.into())));
+        };
+        let claude = &gf_agent::provider::CLAUDE;
+        let prompt = hook(gf_agent::EventKind::PromptSubmitted, None);
+        state.agent_event(id, claude, &prompt, true, Instant::now());
+        say(&mut state, "✳ Fix the login");
+        assert_eq!(state.agent_titles().count(), 1);
+
+        // Stopped: the shell's title arrives before any `Wakeup`.
+        state.update(id, BackendCommand::Write(vec![0x03]));
+        wait_for(&state, id, &Foreground::Shell);
+        say(&mut state, "user@host: ~/repo");
+        assert_eq!(state.agent_titles().count(), 0);
+        // An event sent before it was stopped comes late.
+        state.agent_event(id, claude, &prompt, true, Instant::now());
+        say(&mut state, "user@host: ~/repo");
+        assert_eq!(state.agent_titles().count(), 0);
+    }
+
     #[test]
     fn a_session_goes_on_in_its_folder_or_the_tabs_when_that_is_gone() {
         let runtime = tokio::runtime::Runtime::new().expect("runtime");
@@ -2476,16 +2584,41 @@ mod tests {
             );
         }
         assert_eq!(state.sessions.len(), 2, "both started");
-        assert_eq!(
-            state.shell_of_session("codex", "one"),
-            None,
-            "at its prompt"
-        );
+        let program = |name: &str| Foreground::Program(Some(name.into()));
+        state.sessions.remove(0);
+        let id = state.sessions[0].id;
+        let shell = |state: &State| state.shell_of_session("codex", "one");
+        assert_eq!(shell(&state), Some(id), "about to start");
+        // The shell's startup files run a program first.
+        state.sessions[0].set_foreground(program("git"));
+        state.sessions[0].set_foreground(Foreground::Shell);
+        assert_eq!(shell(&state), Some(id), "still about to start");
         // Codex says nothing before its first prompt, but holds the shell.
-        state.sessions[1].foreground = Foreground::Program(Some("codex".into()));
-        let second = state.sessions[1].id;
-        assert_eq!(state.shell_of_session("codex", "one"), Some(second));
-        state.sessions[1].set_foreground(Foreground::Shell);
+        state.sessions[0].set_foreground(program("codex"));
+        assert_eq!(shell(&state), Some(id));
+        state.sessions[0].set_foreground(Foreground::Shell);
+        assert_eq!(shell(&state), None, "it ended");
+    }
+
+    #[test]
+    fn an_agent_that_never_starts_is_not_waited_for_long() {
+        let (mut state, ids) = three_shells();
+        state.sessions[0].foreground = Foreground::Shell;
+        state.sessions[0].resumed = Some(Resumed {
+            key: "codex",
+            session: "one".into(),
+            at: Instant::now(),
+            ran: false,
+        });
+        assert_eq!(state.shell_of_session("codex", "one"), Some(ids[0]));
+        let late = Instant::now()
+            .checked_sub(RESUME_START)
+            .expect("the machine is up that long");
+        state.sessions[0].resumed.as_mut().expect("resumed").at = late;
+        assert_eq!(state.shell_of_session("codex", "one"), None);
+        // What runs there next is not the agent either.
+        state.sessions[0].set_foreground(Foreground::Shell);
+        state.sessions[0].set_foreground(Foreground::Program(Some("vim".into())));
         assert_eq!(state.shell_of_session("codex", "one"), None);
     }
 

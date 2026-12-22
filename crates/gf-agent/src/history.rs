@@ -4,6 +4,7 @@
 
 use std::io::{self, Write};
 use std::path::{Path, PathBuf};
+use std::time::{SystemTime, UNIX_EPOCH};
 
 use serde::{Deserialize, Serialize};
 
@@ -34,6 +35,10 @@ pub struct Record {
     pub transcript: Option<PathBuf>,
     /// When it last got a prompt (Unix seconds).
     pub used: u64,
+    /// When gf last saw it at work in one of its shells (Unix seconds): the
+    /// agent's file changed after that was changed elsewhere.
+    #[serde(default)]
+    pub seen: u64,
 }
 
 impl Record {
@@ -45,6 +50,30 @@ impl Record {
     fn is(&self, agent: &str, session: &str) -> bool {
         self.agent == agent && self.session == session
     }
+}
+
+/// One change to the list. Kept until written, as the file is shared with
+/// other gfs that run: each writes what it changed, not its whole list.
+#[derive(Debug, Clone, PartialEq, Eq)]
+pub enum Change {
+    /// [`History::prompted`].
+    Prompted(Record),
+    /// [`History::retitle`].
+    Retitled {
+        agent: String,
+        session: String,
+        title: String,
+    },
+    /// [`History::seen`].
+    Seen {
+        agent: String,
+        session: String,
+        at: u64,
+    },
+    /// [`History::remove`].
+    Removed { agent: String, session: String },
+    /// [`History::forget`].
+    Forgotten { agent: String, session: String },
 }
 
 /// The sessions, the last used first.
@@ -87,10 +116,56 @@ impl History {
         Ok(history)
     }
 
+    /// Makes `changes` to the file as it is now, one gf at a time. A file
+    /// that does not read as a history is set aside, not written over; one
+    /// that cannot be read stays as it is, and the changes are to be tried
+    /// again.
+    pub fn update(path: &Path, changes: &[Change]) -> io::Result<()> {
+        let dir = path.parent().unwrap_or(Path::new("."));
+        std::fs::create_dir_all(dir)?;
+        // Beside the file, which is replaced with every write. The lock goes
+        // with the handle.
+        let lock = std::fs::File::create(path.with_extension("lock"))?;
+        match lock.lock() {
+            Err(e) if e.kind() != io::ErrorKind::Unsupported => return Err(e),
+            _ => {}
+        }
+        let mut history = match Self::load(path) {
+            Err(e)
+                if matches!(
+                    e.kind(),
+                    io::ErrorKind::InvalidData | io::ErrorKind::UnexpectedEof
+                ) =>
+            {
+                set_aside(path)?;
+                Self::default()
+            }
+            read => read?,
+        };
+        for change in changes {
+            history.apply(change);
+        }
+        history.save(path)
+    }
+
+    pub fn apply(&mut self, change: &Change) {
+        match change {
+            Change::Prompted(record) => self.prompted(record.clone()),
+            Change::Retitled {
+                agent,
+                session,
+                title,
+            } => self.retitle(agent, session, title),
+            Change::Seen { agent, session, at } => self.seen(agent, session, *at),
+            Change::Removed { agent, session } => self.remove(agent, session),
+            Change::Forgotten { agent, session } => self.forget(agent, session),
+        }
+    }
+
     /// Writes the file whole or not at all, readable by the user only.
     /// Prompts are never written: a session named by one is saved without
     /// a name.
-    pub fn save(&self, path: &Path) -> io::Result<()> {
+    fn save(&self, path: &Path) -> io::Result<()> {
         let mut kept = self.clone();
         for record in kept.sessions.iter_mut().filter(|r| !r.titled) {
             record.title.clear();
@@ -155,18 +230,24 @@ impl History {
         }
     }
 
-    /// Adds the sessions of `older` it does not have.
-    pub fn merge(&mut self, older: Self) {
-        for record in older.sessions {
-            if self.find(&record.agent, &record.session).is_none() {
-                self.sessions.push(record);
-            }
+    /// Names a session that has no name, as its first prompt is not in the
+    /// file. `titled`: the name is the agent's own.
+    pub fn name(&mut self, agent: &str, session: &str, title: &str, titled: bool) {
+        if let Some(r) = self
+            .sessions
+            .iter_mut()
+            .find(|r| r.is(agent, session) && r.title.is_empty())
+        {
+            title.clone_into(&mut r.title);
+            r.titled = titled;
         }
-        let mut hidden = older.hidden;
-        hidden.retain(|h| self.find(&h.agent, &h.session).is_none());
-        hidden.append(&mut self.hidden);
-        self.hidden = hidden;
-        self.settle();
+    }
+
+    /// gf saw the session in one of its shells at `at`.
+    pub fn seen(&mut self, agent: &str, session: &str, at: u64) {
+        if let Some(r) = self.sessions.iter_mut().find(|r| r.is(agent, session)) {
+            r.seen = r.seen.max(at);
+        }
     }
 
     /// Takes a session the agent no longer has off the list.
@@ -195,6 +276,14 @@ impl History {
     }
 }
 
+/// Moves a file that does not read as a history out of the way.
+fn set_aside(path: &Path) -> io::Result<()> {
+    let now = SystemTime::now()
+        .duration_since(UNIX_EPOCH)
+        .map_or(0, |d| d.as_nanos());
+    std::fs::rename(path, path.with_extension(format!("unreadable-{now}.json")))
+}
+
 #[cfg(test)]
 mod tests {
     use super::*;
@@ -208,6 +297,7 @@ mod tests {
             cwd: "/r".into(),
             transcript: None,
             used,
+            seen: used,
         }
     }
 
@@ -284,21 +374,119 @@ mod tests {
     }
 
     #[test]
-    fn what_was_kept_before_is_added_behind_and_the_oldest_go() {
-        let mut older = History::default();
-        for i in 0..MAX_RECORDS as u64 {
-            older.prompted(record(&format!("s{i}"), "old", i));
-        }
+    fn the_oldest_go() {
         let mut h = History::default();
-        h.prompted(record("s5", "new", 1000));
-        h.prompted(record("now", "new", 1001));
-        h.merge(older);
+        for i in 0..=MAX_RECORDS as u64 {
+            h.prompted(record(&format!("s{i}"), "x", i));
+        }
         assert_eq!(h.iter().count(), MAX_RECORDS);
-        assert_eq!(&ids(&h)[..2], ["now", "s5"]);
-        assert_eq!(h.find("claude", "s5").expect("s5").title, "new");
         assert!(h.find("claude", "s0").is_none(), "the oldest went");
-        h.forget("claude", "now");
-        assert!(h.find("claude", "now").is_none());
+    }
+
+    fn forgotten(session: &str) -> Change {
+        Change::Forgotten {
+            agent: "claude".into(),
+            session: session.into(),
+        }
+    }
+
+    fn names(dir: &Path) -> Vec<String> {
+        let mut names: Vec<String> = std::fs::read_dir(dir)
+            .expect("dir")
+            .map(|e| e.expect("entry").file_name().into_string().expect("name"))
+            .collect();
+        names.sort();
+        names
+    }
+
+    #[test]
+    fn two_gfs_keep_each_others_sessions() {
+        let dir = tempfile::tempdir().expect("dir");
+        let path = dir.path().join("agent-sessions.json");
+        let update = |changes: &[Change]| History::update(&path, changes).expect("update");
+        update(&[
+            Change::Prompted(record("old", "x", 1)),
+            Change::Prompted(record("both", "x", 2)),
+        ]);
+        // Both have read the two. One adds a session and forgets one, then
+        // the other writes.
+        update(&[Change::Prompted(record("a", "x", 3)), forgotten("old")]);
+        update(&[
+            Change::Prompted(record("b", "x", 4)),
+            // Forgotten meanwhile: a title or a look does not bring it back.
+            Change::Retitled {
+                agent: "claude".into(),
+                session: "old".into(),
+                title: "New".into(),
+            },
+            Change::Seen {
+                agent: "claude".into(),
+                session: "old".into(),
+                at: 9,
+            },
+        ]);
+        let kept = History::load(&path).expect("load");
+        assert_eq!(ids(&kept), ["b", "a", "both"]);
+        assert!(kept.hides("claude", "old"));
+        // A prompt does.
+        update(&[Change::Prompted(record("old", "x", 5))]);
+        assert_eq!(ids(&History::load(&path).expect("load"))[0], "old");
+    }
+
+    #[test]
+    fn updates_at_the_same_time_are_all_kept() {
+        let dir = tempfile::tempdir().expect("dir");
+        let path = dir.path().join("agent-sessions.json");
+        std::thread::scope(|threads| {
+            for i in 0..16 {
+                let path = &path;
+                threads.spawn(move || {
+                    let change = Change::Prompted(record(&format!("s{i}"), "x", i));
+                    History::update(path, &[change]).expect("update");
+                });
+            }
+        });
+        assert_eq!(History::load(&path).expect("load").iter().count(), 16);
+    }
+
+    #[test]
+    fn a_file_that_cannot_be_read_is_never_written_over() {
+        // One entry lacks a field; cut short.
+        for text in [
+            r#"{"sessions": [{"agent": "claude"}]}"#,
+            r#"{"sessions": ["#,
+        ] {
+            let dir = tempfile::tempdir().expect("dir");
+            let path = dir.path().join("agent-sessions.json");
+            std::fs::write(&path, text).expect("write");
+            assert!(History::load(&path).is_err());
+            let change = Change::Prompted(record("a", "x", 1));
+            History::update(&path, std::slice::from_ref(&change)).expect("update");
+            assert_eq!(ids(&History::load(&path).expect("load")), ["a"]);
+            let names = names(dir.path());
+            let aside = names.iter().find(|n| n.contains("unreadable"));
+            let aside = dir.path().join(aside.expect("set aside"));
+            assert_eq!(std::fs::read_to_string(aside).expect("read"), text);
+        }
+        // Not a file at all: nothing is moved, and the caller tries again.
+        let dir = tempfile::tempdir().expect("dir");
+        let path = dir.path().join("agent-sessions.json");
+        std::fs::create_dir(&path).expect("in the way");
+        assert!(History::update(&path, &[forgotten("a")]).is_err());
+        assert!(path.is_dir());
+        assert!(names(dir.path()).iter().all(|n| !n.contains("unreadable")));
+    }
+
+    #[test]
+    fn only_a_session_without_a_name_is_named() {
+        let mut h = History::default();
+        h.prompted(record("a", "", 1));
+        h.prompted(record("b", "its own", 1));
+        for session in ["a", "b"] {
+            h.name("claude", session, "found", false);
+        }
+        let title = |s: &str| h.find("claude", s).expect("kept").title.clone();
+        assert_eq!((title("a"), title("b")), ("found".into(), "its own".into()));
     }
 
     #[test]
@@ -312,9 +500,8 @@ mod tests {
         h.forget("claude", "b");
         h.save(&path).expect("save");
 
-        let mut later = History::default();
+        let mut later = History::load(&path).expect("load");
         later.prompted(record("b", "x", 2));
-        later.merge(History::load(&path).expect("load"));
         assert!(later.hides("claude", "a"));
         assert!(!later.hides("codex", "a"), "another agent's");
         assert!(!later.hides("claude", "b"), "in use again");
