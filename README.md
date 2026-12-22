@@ -149,7 +149,8 @@ Diffs over 20,000 lines or 1 MiB wait until you ask for them, and diffs over
   Windows) moves between the split's shells, and `›` narrows the list to
   its marks. The panel title shows the shell's
   folder and warns when it is outside the tab's repository (macOS).
-  `⇧F12` moves the shells into a tab of the main area and back.
+  They open as a tab beside the working tree; `⇧F12` moves them to a
+  bottom panel and back.
   Programs can copy to the clipboard (OSC 52), and a busy shell out of
   sight costs little: a redrawing program in a hidden shell takes 2.9% gf
   CPU, down from 18% (M5, 120 Hz, 3 runs).
@@ -212,17 +213,17 @@ Diffs over 20,000 lines or 1 MiB wait until you ask for them, and diffs over
 
 Settings → Appearance (`⌘,`) shows a miniature repository view for each
 theme. Hover over a card to preview it across the app and click to keep it.
-Modern is the default and follows the OS appearance. Dark and Light
-use fixed colors with indigo accents and rounded controls. Classic System,
-Classic Dark, and Classic Light use warm colors and square controls.
-Dracula is also available. All themes use monospace text.
+Studio is the default: proportional text outside code, gray controls and
+line icons. Mono uses monospace text, indigo accents and rounded controls;
+Classic is a terminal look with warm colors and square controls. Each
+follows the OS appearance, or stays fixed as its Dark or Light version.
 
 <p align="center">
-  <img src="docs/assets/themes.png" alt="Settings, Appearance: miniature previews of the Modern, Dark, Light, Classic System, Classic Dark, Classic Light and Dracula themes" width="900">
+  <img src="docs/assets/themes.png" alt="Settings, Appearance: miniature previews of the Studio, Mono and Classic themes" width="900">
 </p>
 
-Use `:theme modern`, `:theme dark`, `:theme light`, `:theme classic-system`,
-`:theme classic-dark`, `:theme classic-light`, or `:theme dracula` to switch.
+`:theme studio`, `:theme mono` and `:theme classic` switch from the command
+line; add `-dark` or `-light` for a fixed one.
 
 ## Parallel worktrees
 
@@ -230,7 +231,8 @@ Git worktrees let several branches be checked out at once, each in its own
 folder. gf takes them from start to merge:
 
 1. **Branch out**: `n` in the worktrees panel, or `w` on a branch in the refs
-   panel, checks a new or existing branch out in its own folder.
+   panel, checks a new or existing branch out in its own folder, in
+   `<repository>-worktrees/` beside the main tree unless you pick another.
 2. **Work side by side**: each worktree opens in its own tab, restored at
    launch; a click on its card opens it. `t` opens its terminal in the
    right folder, `e` your editor.
@@ -247,12 +249,14 @@ In the panel:
   `MISSING`. `MERGED` also catches squash merges, rebase merges and
   cherry-picks.
 - **Overlap warnings**: `⚠ 2 files also changed in feature/search` when
-  another worktree changed the same files since the two split, so merging
-  may conflict. A worktree is also warned when its base branch, checked
+  another worktree changed the same files since the two split and they still
+  differ, so merging may conflict. A worktree is also warned when its base branch, checked
   out in another worktree, changed the files it edits.
 - **Branch status**: commits not yet in the base (`to merge`), commits the
   base got since (`new`), and the upstream distance (`↑2 ↓1`, `⊘` when never
   pushed).
+- **Stays on its branch**: gf asks before a linked worktree switches to
+  another branch, and can create a new branch without switching.
 - **Ready to run**: a new worktree gets the git-ignored files (`.env` …)
   listed in `.worktreeinclude`. `clean N` removes the merged ones.
 
@@ -286,6 +290,9 @@ own worktree. Press `t` on a worktree to open it in a tab with its shell, run
   keyboard) that starts one in a new shell of that tree's tab, opening the
   tab first if none shows the tree. A card with an agent at work gets a
   `+` to start another.
+- **Continue a past session**: the menu that starts an agent also lists the
+  sessions gf saw in that worktree, by title. Picking one resumes it in a
+  new shell, or shows the shell it still runs in.
 - **Status line**: its agent button shows the most pressing state of the
   agents in all tabs, and a click goes to that agent's shell.
 - **Set up once**: connect Claude Code, Codex or Copilot CLI in Settings →
@@ -293,7 +300,9 @@ own worktree. Press `t` on a worktree to open it in a tab with its shell, run
   `connect agent`, which opens that page). Enable an agent and gf adds its
   hook to the agent's settings file and asks before changing it (Copilot
   gets a hook file of gf's own); Disable takes it out. Outside gf's shells
-  the hook does nothing, and gf keeps the agent's events in memory only.
+  the hook does nothing. gf keeps the agent's events, prompts included, in
+  memory only; for the session list it saves session ids, titles and
+  folders.
 
 ## Shortcuts
 

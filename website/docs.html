@@ -80,10 +80,10 @@
       </ul>
 
       <h2 id="layout">The window</h2>
-      <p>All text in gf is monospace and every panel can be driven by keyboard or mouse.</p>
+      <p>Every panel can be driven by keyboard or mouse.</p>
       <ul>
         <li>The <strong>status line</strong> at the bottom shows the branch and the number of changes; click the count to open the working tree.</li>
-        <li>The <strong><code>gf ❯</code> line</strong> (<kbd>⌘L</kbd>) runs commands such as <code>commit</code> or <code>:theme dark</code>. Type <code>?</code> there to list every key.</li>
+        <li>The <strong><code>gf ❯</code> line</strong> (<kbd>⌘L</kbd>) runs commands such as <code>commit</code> or <code>:theme mono-dark</code>. Type <code>?</code> there to list every key.</li>
         <li>The <strong>command log</strong> (<kbd>⌘J</kbd>) shows every git command gf ran, with its output, exit status and duration.</li>
       </ul>
 
@@ -116,7 +116,7 @@
       <ul>
         <li><kbd>F12</kbd> (<kbd>⌘T</kbd> on macOS) shows and hides the tab's shells.</li>
         <li><kbd>⌘⇧T</kbd> opens another; <kbd>⌘⇧↑</kbd> / <kbd>⌘⇧↓</kbd> move between them. The list beside them shows what each one runs, such as <code>claude</code> or <code>codex</code>.</li>
-        <li><kbd>⇧F12</kbd> moves the shells into a tab of the main area and back.</li>
+        <li><kbd>⇧F12</kbd> moves the shells between their tab beside the working tree (the default) and a bottom panel.</li>
         <li>Closing a shell that still runs a program asks first. The panel title warns when the shell's folder is outside the tab's repository (macOS).</li>
         <li><kbd>⌘⇧A</kbd> opens the repository in VS Code, Cursor, Zed, a JetBrains IDE or another editor gf finds.</li>
       </ul>
@@ -125,11 +125,11 @@
       <p>Run Claude Code or Codex in a worktree's shell and gf shows what it is doing, on the shell and on the worktree's card.</p>
       <h3>Connect an agent</h3>
       <ol>
-        <li>Open Settings → AGENTS (<kbd>⌘,</kbd>) and press <strong>Install</strong> next to Claude Code or Codex. gf shows which file and key it will change and asks first; <strong>Remove</strong> takes it out again.</li>
+        <li>Open Settings → AGENTS (<kbd>⌘,</kbd>) and press <strong>Enable</strong> next to Claude Code or Codex. gf shows which file and key it will change and asks first; <strong>Disable</strong> takes it out again.</li>
         <li>Press <kbd>t</kbd> on a worktree card to open it in a tab with its shell.</li>
         <li>Run <code>claude</code> or <code>codex</code>. If Codex asks you to trust the gf hook, confirm it in Codex's <code>/hooks</code>.</li>
       </ol>
-      <p>The hook is a small program that passes the agent's events to gf over a local socket. Outside gf's shells it does nothing. Events can contain prompts and code, so gf keeps them in memory only and never writes them to disk or logs.</p>
+      <p>The hook is a small program that passes the agent's events to gf over a local socket. Outside gf's shells it does nothing. Events can contain prompts and code, so gf keeps them in memory only and never writes them to disk or logs. For the list of past sessions it saves only session ids, titles and folders.</p>
       <figure class="shot-wrap"><div class="shot"><img src="assets/agents.png" width="3024" height="1898" loading="lazy" alt="Three Claude Code sessions, one per worktree: feature/checkout asks for approval, feature/dark-mode is done, feature/search is working"></div></figure>
       <h3>What you see</h3>
       <table>
@@ -146,6 +146,7 @@
         <li>In the shell list the shell's name becomes the agent's (<code>claude</code>), with the number of running sub-agents (<code>claude ·3</code>).</li>
         <li>A tab whose agent asks for permission gets a <code>?</code> before its name, so you see it from any tab.</li>
         <li><kbd>a</kbd> on a card, or <strong>show agent</strong> in its menu, opens that agent's shell. Answer permission requests in the agent's own shell.</li>
+        <li>The menu that starts an agent on a card also lists the <strong>past sessions</strong> gf saw in that worktree. Picking one resumes it in a new shell, or shows the shell it still runs in.</li>
       </ul>
 
       <h2 id="rewrite">Rewriting history</h2>
@@ -168,7 +169,7 @@
       <h2 id="worktrees">Parallel worktrees</h2>
       <p>A worktree checks a branch out in its own folder, so you can work on several branches at once without stashing or switching. gf makes them, opens each in a tab, and keeps all of them in the worktrees panel (<kbd>⌘⇧B</kbd>).</p>
       <ol>
-        <li><strong>Branch out</strong>: press <kbd>n</kbd> in the worktrees panel, or <kbd>w</kbd> on a branch in the refs panel, and name a new or existing branch. Git-ignored files listed in <code>.worktreeinclude</code>, such as <code>.env</code>, are copied in.</li>
+        <li><strong>Branch out</strong>: press <kbd>n</kbd> in the worktrees panel, or <kbd>w</kbd> on a branch in the refs panel, and name a new or existing branch. Git-ignored files listed in <code>.worktreeinclude</code>, such as <code>.env</code>, are copied in. The folder goes in <code>&lt;repository&gt;-worktrees/</code> beside the main tree unless you pick another.</li>
         <li><strong>Work side by side</strong>: each worktree opens in its own tab, restored at launch. <kbd>t</kbd> opens its shell, <kbd>e</kbd> your editor.</li>
         <li><strong>See them all</strong>: the panel shows each worktree's state, what it has to merge, and which files it shares with another.</li>
         <li><strong>Bring it back</strong>: <kbd>c</kbd> compares it with its base, <kbd>u</kbd> takes the base's new commits, <kbd>m</kbd> merges it and removes the worktree and its branch. <code>clean N</code> removes the merged ones.</li>
@@ -187,7 +188,7 @@
       </table>
       <h3>On each card</h3>
       <ul>
-        <li><strong>Overlap warnings</strong>, such as <code>⚠ 2 files also changed in feature/search</code>, when another worktree changed the same files since the two split.</li>
+        <li><strong>Overlap warnings</strong>, such as <code>⚠ 2 files also changed in feature/search</code>, when another worktree changed the same files since the two split and they still differ.</li>
         <li><strong>Branch status</strong> shows commits to merge and new commits on the base. The selected card and the base show the latest commit and upstream distance (<code>↑2 ↓1</code>, <code>⊘</code> when never pushed). Hover over the branch details for more information. A narrow card shortens <code>UNCOMMITTED</code> to <code>CHANGED</code> and uses <code>⚠ 2</code> for two shared files.</li>
         <li><strong>Agent status</strong>: <a href="#agents">connect Claude Code or Codex</a>, and the card shows whether the agent is working (<code>◐</code>), asking for permission (<code>?</code>), done (<code>✓</code>) or waiting (<code>○</code>).</li>
       </ul>
@@ -218,14 +219,13 @@
       <table>
         <thead><tr><th>Theme</th><th>Look</th></tr></thead>
         <tbody>
-          <tr><td><code>modern</code></td><td>Default. Follows the OS between dark and light</td></tr>
-          <tr><td><code>dark</code>, <code>light</code></td><td>Fixed colors, indigo accents, rounded controls</td></tr>
-          <tr><td><code>classic-system</code>, <code>classic-dark</code>, <code>classic-light</code></td><td>Warm colors and square controls</td></tr>
-          <tr><td><code>dracula</code></td><td>Dracula colors</td></tr>
+          <tr><td><code>studio</code>, <code>studio-dark</code>, <code>studio-light</code></td><td>Default. Proportional text outside code, gray controls, line icons</td></tr>
+          <tr><td><code>mono</code>, <code>mono-dark</code>, <code>mono-light</code></td><td>Monospace text, indigo accents, rounded controls</td></tr>
+          <tr><td><code>classic</code>, <code>classic-dark</code>, <code>classic-light</code></td><td>Terminal look with warm colors and square controls</td></tr>
         </tbody>
       </table>
-      <figure class="shot-wrap"><div class="shot"><img src="assets/themes.png" width="3024" height="1898" loading="lazy" alt="Settings, Appearance: miniature previews of the Modern, Dark, Light, Classic and Dracula themes"></div></figure>
-      <p>Switch from the command line with <code>:theme &lt;name&gt;</code>. Other sections: TOOLS (editor command), KEYS (rebind keys), INTEGRATIONS (Jira links), ACCOUNTS and AGENTS.</p>
+      <figure class="shot-wrap"><div class="shot"><img src="assets/themes.png" width="1680" height="990" loading="lazy" alt="Settings, Appearance: miniature previews of the Studio, Mono and Classic themes"></div></figure>
+      <p>The names without <code>-dark</code> or <code>-light</code> follow the OS appearance. Switch from the command line with <code>:theme &lt;name&gt;</code>. Other sections: TOOLS (editor command), KEYS (rebind keys), INTEGRATIONS (Jira links), ACCOUNTS and AGENTS.</p>
 
       <h2 id="shortcuts">Shortcuts</h2>
       <p>On Windows, <kbd>⌘</kbd> is <kbd>Ctrl</kbd>.</p>
