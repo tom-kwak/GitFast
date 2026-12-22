@@ -232,26 +232,29 @@ mod tests { /* update/nav 단위 테스트 */ }
 - History는 표시할 diff나 blame이 없으면 메인 영역 전체를 씁니다. 상세 영역을 열면 기본 비율은 목록 60%, 상세 40%이고 저장된 비율이 있으면 그 값을 우선합니다. 가로 구분선을 두 번 클릭하면 기본값으로 돌아갑니다. 첫 선택 뒤에는 줄어든 목록의 실제 높이로 선택 행을 다시 표시합니다.
 - 창이 좁아지면 Refs/Worktrees와 파일 목록의 표시 폭을 제한합니다(`Splitters::column_limits`). 글꼴 크기와 두 패널의 최소 폭을 고려해 diff에 가능한 한 창 너비의 절반 또는 64글자 너비 중 작은 쪽을 남깁니다. 창 크기만 바꿀 때 저장한 폭과 사이드바 열림 상태는 유지합니다.
 - diff 헤더 한 줄에 경로, 추가·삭제 수, 파일 이동과 보기 도구를 둡니다. 선택한 텍스트가 있으면 같은 높이에서 복사·부분 스테이징 도구를 보여 줍니다. 이름 변경과 모드 변경 등은 본문에 별도로 남깁니다.
-- 워크트리 패널은 메인 워크트리 카드를 맨 위에 고정하고, 연결된 워크트리는 구분선 아래 목록으로 나눕니다. 목록만 스크롤되고, 드래그와 ⇧↑/⇧↓는 연결된 카드끼리만 됩니다. 메인이 base라는 오해를 주지 않도록 트리 선으로 잇지 않습니다. 새 워크트리 폴더(`worktrees_home`) 밖에 있는 워크트리만 둘째 줄 끝에 경로를 보여 줍니다.
-- 연결된 워크트리의 탭에서 브랜치를 떠날 때(다른 브랜치로 전환, 새 브랜치를 만들며 전환, 커밋 체크아웃)는 변경이 없어도 한 번 묻습니다(`App::leaves_worktree_branch`). "don't ask again" 키는 `checkout`과 별개인 `worktree-checkout`입니다. base 전환 확인과 변경 처리(stash·가져가기) 확인은 이미 묻는 창이므로 창을 더 띄우지 않습니다. 메인 워크트리와 detached HEAD는 해당하지 않습니다.
+- 워크트리 패널은 메인 워크트리 카드를 맨 위에 고정하고, 연결된 워크트리는 구분선 아래 목록으로 나눕니다. 목록만 스크롤되고, 드래그와 ⇧↑/⇧↓는 연결된 카드끼리만 됩니다. 메인이 base라는 오해를 주지 않도록 트리 선으로 잇지 않습니다. 새 워크트리 폴더(`worktrees_home`) 밖에 있는 워크트리만 둘째 줄 끝에 경로를 보여 줍니다. 이 폴더는 메인 트리 옆의 `<repo>-worktrees`입니다. 서브모듈은 부모 저장소에 추적되지 않는 파일로 잡히지 않도록 가장 바깥 부모 옆의 `<parent>-<서브모듈 경로>-worktrees`를 씁니다.
+- 연결된 워크트리의 탭에서 브랜치를 떠날 때(다른 브랜치로 전환, 새 브랜치를 만들며 전환, 커밋 체크아웃)는 변경이 없어도 한 번 묻습니다(`App::leaves_worktree_branch`). "don't ask again" 키는 `checkout`과 별개인 `worktree-checkout`입니다. 새 브랜치 확인은 전환하지 않고 만드는 선택지가 있어 항상 묻습니다(`Confirm::always`). base 전환 확인과 변경 처리(stash·가져가기) 확인은 이미 묻는 창이므로 창을 더 띄우지 않습니다. 메인 워크트리와 detached HEAD는 해당하지 않습니다.
 - 워크트리 카드는 이름·상태, 변경·겹침 경고, 기준 브랜치와의 차이를 세 줄로 보여 줍니다. 선택한 카드와 기준 브랜치 카드는 셋째 줄에 원격 동기화 상태와 최근 커밋을 보여 줍니다. 셋째 줄에 마우스를 올리면 상세 정보를 볼 수 있습니다. 에이전트가 있으면 모든 카드에 한 줄을 더 확보해 목록과 드래그 위치를 맞춥니다.
 
 1. **모양은 Look이 정합니다** (PLAN.md §4-1)
-   - 테마는 색 구성과 모양(`theme::Look`)의 조합입니다. 기본 테마 Modern은 시스템 밝기를 따르며 Dark, Light와 함께 `Look::MODERN`(둥근 모서리, 옅게 채운 버튼, 알약 배지)을 씁니다. Classic 계열과 Dracula는 `Look::TERMINAL`(직각, 그림자 없음, `[ OK ]` 버튼)을 씁니다.
+   - 테마는 색 구성과 모양(`theme::Look`)의 조합입니다. 기본 테마 Studio는 시스템 밝기를 따르며 Studio Dark, Studio Light와 함께 `Look::STUDIO`(Inter 글꼴, 선 아이콘, 회색 컨트롤)를 씁니다. Mono 계열(예전 이름 Modern, 코드와 설정 키는 `modern*`)은 `Look::MODERN`(고정폭 글꼴, 둥근 모서리, 옅게 채운 버튼, 알약 배지, 선 아이콘)을 씁니다. Classic 계열과 Dracula는 `Look::TERMINAL`(직각, 그림자 없음, `[ OK ]` 버튼)을 씁니다.
    - 피처 코드는 글꼴·모서리·그림자·괄호를 직접 정하지 않습니다.
-     - 글자는 `widgets::mono` / `dim` / `colored`로 씁니다. 목록·버튼·입력창은 모든 테마에서 앱의 고정폭 기본 글꼴을 따릅니다. 단축키 표기 변환 없이 원문을 보여 주는 코드와 해시는 `widgets::code`를 씁니다.
+     - 글자는 `widgets::mono` / `dim` / `colored`로 씁니다. 이 글자들은 Look에 따라 고정폭이거나 Inter(`theme/font.rs`, 파일은 `assets/fonts/`)이므로 **공백으로 열을 맞추지 않습니다**. 코드·해시·줄 번호·명령 출력처럼 항상 고정폭이어야 하는 글자는 `widgets::code`를 씁니다. 입력창에는 `.font(widgets::text_font(t))`를 붙입니다. 글자를 폭에 맞춰 자를 때는 평균이 아니라 실제 글자 폭 `t.letter_cols(c)`로 재고(`format::truncate_measured`), 문자 아이콘 하나가 들어갈 칸은 `t.glyph_width()`로 잡습니다.
+     - 아이콘은 터미널 모양의 문자로 적고(`⇣ pull`, `▾`) `widgets::label`(버튼 문구) / `icon_text`(이름이 든 글자, `⎇ main`) / `glyph`(문자 하나)로 그립니다. Mono와 Studio에서는 `widgets/icon.rs`의 선 아이콘으로 바뀌고, 표에 없는 문자는 그대로 나옵니다.
+     - 버튼 문구는 Studio에서 첫 글자가 대문자가 됩니다(`t.action()`). 브랜치·서버처럼 **이름으로 시작하는 버튼은 `widgets::named_button`**을 써서 원문을 지킵니다.
+     - 여백은 `t.pad(y, x)`로 줍니다. 인자는 터미널 모양의 값이고 Look이 여유를 더합니다. 창·다이얼로그 제목은 `widgets::window_title`, 다이얼로그 본문 줄은 `widgets::box_line`을 씁니다.
      - 패널·섹션 제목은 대문자로 적고 `widgets::panel_title`에 넘깁니다(`widgets::panel*`은 자동). 장식 없는 제목은 `t.title()`을 씁니다. 목록 행 높이는 `t.row(배율)`로 정해 modern에서 넉넉해지게 합니다.
-     - 버튼은 `widgets::text_button` / `danger_button` / `icon_button`을 씁니다. 상황에 따라 의미 색을 지정할 텍스트 버튼은 `widgets::text_button_with_color`, 툴바·탭 바·상태줄 버튼은 `widgets::toolbar_button`을 씁니다. ref 배지는 `widgets::badge`, 이름 옆 짧은 상태 표시(`EDITING now`, `locked`)는 `widgets::status_tag`(경과 시간은 알약 밖에 따로 넘김), 사이드바 패널은 `widgets::side_panel`을 씁니다.
+     - 버튼은 `widgets::text_button` / `danger_button` / `icon_button`을 씁니다. 화면의 주 동작 하나(`Commit`, 다이얼로그 확인)는 `primary_button`, diff 줄 안의 버튼은 `inline_button`입니다. 상황에 따라 의미 색을 지정할 텍스트 버튼은 `widgets::text_button_with_color`, 툴바·탭 바·상태줄 버튼은 `widgets::toolbar_button`을 씁니다. ref 배지는 `widgets::badge`, 이름 옆 짧은 상태 표시(`EDITING now`, `locked`)는 `widgets::status_tag`(경과 시간은 알약 밖에 따로 넘김), 사이드바 패널은 `widgets::side_panel`을 씁니다.
    - 떠 있는 상자는 `style::modal`(다이얼로그·피커) / `floating_panel`(설정 창), 배너는 `style::banner`, 포커스 테두리는 `style::focus_ring`으로 그립니다. 테두리를 직접 만들 때는 `style::box_border` / `control_border`를 씁니다. `Border { radius: 0.0, .. }`를 직접 쓰지 않습니다.
    - 패널은 `widgets::panel_with_action` / `accent_panel`로 만듭니다(헤더 컨트롤이 없으면 `space()`). 접어서 내용만큼만 차지하는 패널은 `panel_fit_with_action`을 씁니다(예: details를 닫은 커밋 박스). 터미널 모양에서는 직각 상자, modern에서는 둥근 카드입니다.
    - 작업 트리 파일 행은 모든 테마에서 상태 문자와 stage 체크박스 사이에 6px 이상을 확보합니다. 트리 보기의 상태 칸은 `M`이 들어가도록 글자 크기만큼 확보하고 폴더 들여쓰기도 이 칸에 맞춥니다.
-   - 테마는 `presets/mod.rs`의 `PRESETS`와 `CHOICES`에 등록합니다. `CHOICES`는 설정 파일에 쓰는 키, 명령 이름, 화면 표시 이름을 한곳에 둡니다. Classic 및 Dracula 팔레트는 `presets/palettes.rs`에, Modern 팔레트는 `presets/modern.rs`에 둡니다. 새 모양은 `theme/look.rs`에 추가합니다. 시스템 모드를 따르는 키는 `FOLLOW_SYSTEM`에, 이전 설정 키의 별칭은 `gf_config::canonical_theme_name`에 등록합니다.
-   - Settings → Appearance의 테마 카드는 각 테마의 토큰으로 저장소 화면을 축소해서 그립니다. 시스템을 따르는 카드는 현재 OS 밝기로 보여 줍니다. 포인터가 카드 위에 200ms 머물면 앱 전체에 임시 적용되고, 카드에서 벗어나거나 설정을 닫으면 선택한 테마로 돌아갑니다. 카드 클릭과 좌우 방향키는 테마를 즉시 적용하고 저장합니다.
+   - 테마는 `presets/mod.rs`의 `PRESETS`와 `CHOICES`에 등록합니다. `CHOICES`는 설정 파일에 쓰는 키, 명령 이름, 화면 표시 이름을 한곳에 둡니다. Classic 및 Dracula 팔레트는 `presets/palettes.rs`에, Mono 팔레트는 `presets/modern.rs`에, Studio 팔레트는 `presets/studio.rs`에 둡니다. 새 모양은 `theme/look.rs`에 추가합니다. 시스템 모드를 따르는 키는 `FOLLOW_SYSTEM`에, 이전 설정 키의 별칭은 `gf_config::canonical_theme_name`에 등록합니다.
+   - Settings → Appearance의 테마 카드는 각 테마의 토큰으로 저장소 화면을 축소해서 그립니다. 시스템을 따르는 카드는 이름 옆에 `auto`를 붙이고 현재 OS 밝기로 보여 줍니다. 카드 클릭과 좌우 방향키는 테마를 즉시 적용하고 저장합니다.
 2. **색은 토큰만** 씁니다. 색 상수를 직접 쓰지 않습니다.
    - 예외: 에이전트 제품 마크(`widgets::agent_logo`)는 브랜드 색 그대로 그립니다. 색을 바꾸면 브랜드 마크가 아니게 되기 때문입니다([AI_INTEGRATION.md](AI_INTEGRATION.md) §4 "제품 마크").
    - 의미 색: `t.added()`, `t.removed()`, `t.warning()`, `t.error()`, `t.accent()`, `t.branch()`, `t.tag()`, `t.head()`, `t.dim`
    - 파일 상태 글자 색은 반드시 `widgets::change_color(t, code)`로 정합니다. 워킹트리와 히스토리가 같은 색이어야 합니다.
-   - 기본 배경·표면의 보조 문구와 추가 상태, diff 선택 글자, `modern-light`에서 채워진 상태의 텍스트 버튼은 4.5:1 이상의 대비를 테스트합니다.
+   - 기본 배경·표면의 보조 문구와 추가 상태, diff 선택 글자, `modern-light`와 Studio 계열에서 채워진 상태의 버튼은 4.5:1 이상의 대비를 테스트합니다.
 3. **긴 목록은 `widgets::virtual_list::virtual_list`**를 씁니다.
    - 줄 높이는 함수 하나(`row_height(t)`)로 정의해 뷰와 키보드 이동이 같은 값을 씁니다.
    - 스크롤 id는 `const` 하나로 둡니다.

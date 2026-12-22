@@ -24,8 +24,22 @@ std::thread_local! {
     static RENDERER: RefCell<Option<Renderer>> = const { RefCell::new(None) };
 }
 
+/// The app's own font files, as `main` loads them: once for all threads.
+fn load_fonts() {
+    static LOADED: std::sync::Once = std::sync::Once::new();
+    LOADED.call_once(|| {
+        let mut system = iced_test::renderer::graphics::text::font_system()
+            .write()
+            .expect("the font system");
+        for file in crate::theme::font::FILES {
+            system.load_font(file.into());
+        }
+    });
+}
+
 fn renderer() -> Renderer {
     RENDERER.take().unwrap_or_else(|| {
+        load_fonts();
         let backend = std::env::var("ICED_TEST_BACKEND").ok();
         iced::futures::executor::block_on(Renderer::new(
             crate::platform::mono_font(),

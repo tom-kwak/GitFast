@@ -2492,6 +2492,9 @@ async fn shots_of_find_in_files() {
     ui.app.set_theme("modern-light");
     ui.settle();
     ui.shoot(&dir, "find-in-files-modern-light");
+    ui.app.set_theme("studio-light");
+    ui.settle();
+    ui.shoot(&dir, "find-in-files-studio-light");
 }
 
 /// `GF_SHOT_DIR=<dir> cargo test -p gf-app shots_of_blame_in_the_file_viewer`
@@ -2529,6 +2532,9 @@ async fn shots_of_blame_in_the_file_viewer() {
     ui.app.set_theme("modern-light");
     ui.settle();
     ui.shoot(&dir, "blame-in-viewer-modern-light");
+    ui.app.set_theme("studio-light");
+    ui.settle();
+    ui.shoot(&dir, "blame-in-viewer-studio-light");
 }
 
 #[tokio::test]
@@ -2843,6 +2849,9 @@ async fn a_new_branch_in_a_linked_worktree_asks_before_switching() {
     for (switch, only_create) in [(true, false), (true, true), (false, false)] {
         let folder = tempfile::tempdir().expect("worktree parent");
         let mut ui = linked_from_feature(folder.path()).await;
+        // Skipping the question for other switches does not skip this one,
+        // which has a choice to make.
+        ui.app.settings.confirm.skip = vec!["worktree-checkout".into()];
         let _ = ui.app.new_branch_dialog(None, false);
         let name = dialog::Message::Field(0, "fresh".into());
         let _ = ui.send(Message::Dialog(name)).await;
@@ -4633,8 +4642,8 @@ async fn settings_from_the_welcome_screen_apply_and_remember_the_theme() {
     let _ = ui.click("APPEARANCE").await;
     for (label, key) in [
         ("Dracula", "dracula"),
-        ("Dark", "modern-dark"),
-        ("Light", "modern-light"),
+        ("Mono Dark", "modern-dark"),
+        ("Mono Light", "modern-light"),
     ] {
         let _ = ui.click(label).await;
         assert_eq!(ui.app.tokens.name, key);
@@ -4651,7 +4660,7 @@ async fn settings_from_the_welcome_screen_apply_and_remember_the_theme() {
     let selected = ui
         .targets()
         .into_iter()
-        .find(|target| target.label == "Light")
+        .find(|target| target.label == "Mono Light")
         .expect("selected theme");
     assert!(ui.press(selected.at, mouse::Button::Left).is_empty());
 
@@ -4659,7 +4668,7 @@ async fn settings_from_the_welcome_screen_apply_and_remember_the_theme() {
     let (reopened, _) = App::boot(ui.app.paths.clone(), saved);
     assert_eq!(reopened.tokens.name, "modern-light");
 
-    let _ = ui.click("×").await;
+    let _ = ui.send(Message::Key(Shortcut::Escape)).await;
     assert!(!ui.app.settings_open);
 }
 
@@ -4673,7 +4682,7 @@ async fn clicking_a_theme_card_selects_and_saves_it() {
             settings_view::Section::Appearance,
         )))
         .await;
-    let _ = ui.click("Light").await;
+    let _ = ui.click("Mono Light").await;
     assert_eq!(ui.app.tokens.name, "modern-light");
     let saved = Settings::load(&ui.app.paths.settings_file()).expect("saved settings");
     assert_eq!(saved.appearance.theme, "modern-light");
@@ -4700,7 +4709,7 @@ async fn settings_keys_change_the_theme_without_navigating_the_repository() {
         settings_view::Section::Appearance
     );
     assert!(ui.shows("─ THEME"));
-    // From Classic Dark, ← selects Classic System, then Light.
+    // From Classic Dark, ← selects Classic System, then Mono Light.
     let _ = ui.send(key(Key::Left)).await;
     assert_eq!(ui.app.settings.appearance.theme, "system");
     assert_eq!(ui.app.tokens.name, "dark");
@@ -5869,10 +5878,10 @@ async fn without_a_name_and_email_the_commit_box_asks_for_them() {
 async fn the_system_theme_follows_the_system_mode() {
     use iced::theme::Mode;
     let mut ui = Ui::welcome_with_settings(Fixture::new(), Settings::default());
-    assert_eq!(ui.app.settings.appearance.theme, "modern");
-    assert_eq!(ui.app.tokens.name, "modern-dark");
+    assert_eq!(ui.app.settings.appearance.theme, "studio");
+    assert_eq!(ui.app.tokens.name, "studio-dark");
     let _ = ui.send(Message::SystemTheme(Mode::Light)).await;
-    assert_eq!(ui.app.tokens.name, "modern-light");
+    assert_eq!(ui.app.tokens.name, "studio-light");
     let _ = ui.send(Message::SystemTheme(Mode::Dark)).await;
     let _ = ui.send(Message::Key(Shortcut::Settings)).await;
     let _ = ui
@@ -5880,7 +5889,7 @@ async fn the_system_theme_follows_the_system_mode() {
             settings_view::Section::Appearance,
         )))
         .await;
-    assert!(ui.shows("Follows system"));
+    assert!(ui.shows("auto"));
     let _ = ui.click("Classic System").await;
     assert_eq!(ui.app.settings.appearance.theme, "system");
     assert_eq!(ui.app.tokens.name, "dark");
@@ -5898,7 +5907,7 @@ async fn the_system_theme_follows_the_system_mode() {
     at_prompt(&mut ui, ":theme system").await;
     assert_eq!(ui.app.tokens.name, "dark");
 
-    at_prompt(&mut ui, ":theme modern").await;
+    at_prompt(&mut ui, ":theme mono").await;
     assert_eq!(ui.app.tokens.name, "modern-dark");
     let _ = ui.send(Message::SystemTheme(Mode::Light)).await;
     assert_eq!(ui.app.tokens.name, "modern-light");
@@ -5910,7 +5919,7 @@ async fn the_theme_command_saves_old_names_under_the_current_names() {
     let mut ui = Ui::welcome().await;
     for (command, current, label) in [
         (":theme gf-light", "light", "Classic Light"),
-        (":theme dark", "modern-dark", "Dark"),
+        (":theme dark", "modern-dark", "Mono Dark"),
         (":theme cd-dark", "dark", "Classic Dark"),
     ] {
         at_prompt(&mut ui, command).await;
@@ -8840,7 +8849,6 @@ async fn shots_of_welcome() {
     ui.app.settings.repos.recent.push(missing);
     let _ = ui.send(Message::WindowFocus(true)).await;
     assert!(ui.shows("MISSING"));
-    assert!(ui.shows("×"));
     ui.shoot(&dir, "welcome-centered-recent");
 
     let samples = tempfile::tempdir_in(&dir).expect("example workspace");
@@ -8857,6 +8865,9 @@ async fn shots_of_welcome() {
         ui.app.settings.repos.recent.push(path);
     }
     ui.shoot(&dir, "welcome-scrolling-recent");
+    ui.app.set_theme("studio-dark");
+    ui.settle();
+    ui.shoot(&dir, "welcome-studio-dark");
 }
 
 /// Draws the main screens in every fixed theme preset, without a
@@ -8917,6 +8928,112 @@ async fn shots_of_each_look() {
     }
 }
 
+/// The studio look writes what a control does with a capital, but never
+/// touches a name, and its controls still work.
+#[tokio::test]
+async fn studio_capitalizes_actions_and_keeps_names_as_they_are() {
+    let mut ui = Ui::open().await;
+    for theme in ["studio-dark", "studio-light"] {
+        ui.app.set_theme(theme);
+        ui.settle();
+        assert!(ui.shows("Refresh") && !ui.shows("↻ refresh"), "{theme}");
+        assert!(ui.shows("feature") && !ui.shows("Feature"), "{theme}");
+
+        let act = sidebar::Message::Act(sidebar::Action::NewBranch);
+        let _ = ui.send(Message::Sidebar(act)).await;
+        assert!(ui.shows("main (HEAD)"), "{theme}: a branch as it is named");
+        assert!(!ui.shows("Main (HEAD)"), "{theme}");
+        let _ = ui.click("Cancel").await;
+        assert!(!ui.shows("main (HEAD)"), "{theme}: closed by its button");
+    }
+    ui.app.set_theme("modern-dark");
+    ui.settle();
+    assert!(ui.shows("refresh") && !ui.shows("↻ refresh"), "icons");
+    ui.app.set_theme("dark");
+    ui.settle();
+    assert!(ui.shows("↻ refresh"), "the terminal look keeps the glyphs");
+}
+
+/// A branch name wider than the dialog wraps inside its option, and the
+/// field's `▾` has room for its icon.
+#[tokio::test]
+async fn long_branch_options_stay_inside_the_dialog() {
+    let long = format!("fix/{}end", "long-branch-name-".repeat(6));
+    let mut ui = Ui::open_with(|repo| {
+        repo.git(&["checkout", "-b", &long]);
+    })
+    .await;
+    for theme in ["dark", "modern-dark", "studio-dark"] {
+        ui.app.set_theme(theme);
+        ui.settle();
+        let t = &ui.app.tokens;
+        assert!(!t.look.line_icons || t.glyph_width() >= t.icon_size());
+        let act = sidebar::Message::Act(sidebar::Action::NewBranch);
+        let _ = ui.send(Message::Sidebar(act)).await;
+        let mut sim = ui.simulator();
+        let option = sim
+            .find(|candidate: Candidate<'_>| match candidate {
+                Candidate::Text {
+                    content, bounds, ..
+                } if content.contains(&long) && content.contains("(HEAD)") => Some(bounds),
+                _ => None,
+            })
+            .expect("the option");
+        assert!(option.width < 640.0, "{theme}: {option:?}");
+        drop(sim);
+        let _ = ui.send(Message::Key(Shortcut::Escape)).await;
+    }
+}
+
+/// Draws the menus, dialogs and windows over the main screen in the studio
+/// look: `GF_SHOT_DIR=<dir> cargo test -p gf-app -- --ignored shots_of_studio`.
+#[tokio::test]
+#[ignore = "writes screenshots; run by hand"]
+async fn shots_of_studio_windows() {
+    let Some(dir) = std::env::var_os("GF_SHOT_DIR").map(PathBuf::from) else {
+        return;
+    };
+    std::fs::create_dir_all(&dir).expect("shot dir");
+    let feature = || sidebar::Selection::Ref("refs/heads/feature".into());
+    for theme in ["studio-dark", "studio-light"] {
+        let mut ui = Ui::open().await;
+        ui.app.set_theme(theme);
+        ui.settle();
+        let menu = Message::Sidebar(sidebar::Message::RightClick(feature()));
+        let _ = ui.send(menu).await;
+        ui.shoot(&dir, &format!("{theme}-window-menu"));
+        let _ = ui.send(Message::Key(Shortcut::Escape)).await;
+        for (name, action) in [
+            ("new-branch", sidebar::Action::NewBranch),
+            ("delete", sidebar::Action::Delete),
+            ("merge", sidebar::Action::Merge),
+        ] {
+            let _ = ui
+                .send(Message::Sidebar(sidebar::Message::Act(action)))
+                .await;
+            ui.shoot(&dir, &format!("{theme}-window-{name}"));
+            let _ = ui.send(Message::Key(Shortcut::Escape)).await;
+        }
+        let _ = ui.send(Message::Key(Shortcut::Open)).await;
+        ui.shoot(&dir, &format!("{theme}-window-open"));
+        let _ = ui
+            .send(Message::Picker(
+                crate::features::repo_picker::Message::Close,
+            ))
+            .await;
+        let _ = ui.send(Message::Key(Shortcut::ToggleLog)).await;
+        let _ = ui
+            .send(Message::CodeView(crate::features::diff_view::Role::Local))
+            .await;
+        let _ = ui
+            .send(Message::Commit(commit_box::Message::Summary(
+                "Add a studio theme".into(),
+            )))
+            .await;
+        ui.shoot(&dir, &format!("{theme}-window-log"));
+    }
+}
+
 /// Draws a terminal split three ways, with the list's tree, wide and
 /// narrowed, and with the keys elsewhere, in each look.
 /// `GF_SHOT_DIR=<dir> cargo test -p gf-app -- --ignored shots_of_split_terminal`.
@@ -8932,10 +9049,16 @@ fn shots_of_split_terminal() {
     let runtime = tokio::runtime::Runtime::new().expect("runtime");
     let _entered = runtime.enter();
     pollster::block_on(async {
-        for theme in ["dark", "modern-dark", "modern-light"] {
+        for theme in [
+            "dark",
+            "modern-dark",
+            "modern-light",
+            "studio-dark",
+            "studio-light",
+        ] {
             let mut ui = Ui::open().await;
             ui.app.set_theme(theme);
-            let _ = ui.click("▣ terminal").await;
+            let _ = ui.send(Message::Key(Shortcut::ToggleTerminal)).await;
             let _ = ui.send(Message::Key(Shortcut::SplitTerminal)).await;
             let _ = ui.send(Message::Key(Shortcut::SplitTerminal)).await;
             let _ = ui.send(Message::Key(Shortcut::NewTerminal)).await;
@@ -8982,7 +9105,13 @@ fn shots_of_agent_logos() {
         additional_hook_file: None,
     };
     pollster::block_on(async {
-        for theme in ["dark", "modern-dark", "modern-light"] {
+        for theme in [
+            "dark",
+            "modern-dark",
+            "modern-light",
+            "studio-dark",
+            "studio-light",
+        ] {
             let mut ui = Ui::open().await;
             ui.app.set_theme(theme);
             ui.app.settings.terminal.agents_seen = true;
@@ -9004,7 +9133,7 @@ fn shots_of_agent_logos() {
             let _ = ui.send(Message::Toolbar(toolbar::Message::Refresh)).await;
 
             // A shell per agent, each told it runs one.
-            let _ = ui.click("▣ terminal").await;
+            let _ = ui.send(Message::Key(Shortcut::ToggleTerminal)).await;
             for (i, key) in keys.iter().enumerate() {
                 if i > 0 {
                     let _ = ui.send(Message::Key(Shortcut::NewTerminal)).await;
@@ -9140,6 +9269,7 @@ fn shots_of_card_agent_button() {
             ("dark", vec!["claude"]),
             ("modern-dark", vec!["claude", "codex"]),
             ("modern-light", vec!["claude", "codex"]),
+            ("studio-dark", vec!["claude", "codex"]),
         ] {
             let mut ui = Ui::open().await;
             ui.app.set_theme(theme);
@@ -9160,7 +9290,7 @@ fn shots_of_card_agent_button() {
             ui.settle();
             ui.shoot(&dir, &format!("{theme}-card-agent-button"));
 
-            let _ = ui.click("▣ terminal").await;
+            let _ = ui.send(Message::Key(Shortcut::ToggleTerminal)).await;
             let id = ui.app.tabs[0].terminal.id().expect("a shell");
             let _ = ui
                 .send(Message::Agent(gf_agent::transport::Envelope {
@@ -9202,7 +9332,13 @@ async fn shots_of_worktrees() {
     };
     let dir = std::path::PathBuf::from(dir);
     std::fs::create_dir_all(&dir).expect("shot dir");
-    for theme in ["dark", "modern-dark", "modern-light"] {
+    for theme in [
+        "dark",
+        "modern-dark",
+        "modern-light",
+        "studio-dark",
+        "studio-light",
+    ] {
         let mut ui = Ui::open().await;
         ui.app.set_theme(theme);
         let _ = ui
@@ -9304,7 +9440,13 @@ async fn shots_of_the_external_editor() {
             }
         })
         .collect();
-    for theme in ["dark", "modern-dark", "modern-light"] {
+    for theme in [
+        "dark",
+        "modern-dark",
+        "modern-light",
+        "studio-dark",
+        "studio-light",
+    ] {
         let mut ui = a_txt_shown().await;
         ui.app.set_theme(theme);
         let _ = ui.send(Message::EditorsFound(found.clone())).await;
@@ -9314,7 +9456,12 @@ async fn shots_of_the_external_editor() {
         let _ = ui.send(Message::Key(Shortcut::Escape)).await;
 
         let _ = ui.send(Message::Key(Shortcut::Settings)).await;
-        let _ = ui.click("TOOLS").await;
+        // Written `Tools` in some looks.
+        let _ = ui
+            .send(Message::Settings(settings_view::Message::Section(
+                settings_view::Section::Tools,
+            )))
+            .await;
         ui.settle();
         ui.shoot(&dir, &format!("{theme}-editor-settings"));
 
@@ -9957,11 +10104,6 @@ fn an_agent_session_is_remembered_by_its_title_and_can_be_continued() {
         let _ = ui.click("▾").await;
         assert!(ui.shows("Fix the login"));
         assert!(ui.shows("new claude session"));
-        if let Some(dir) = std::env::var_os("GF_SHOT_DIR") {
-            let dir = PathBuf::from(dir);
-            std::fs::create_dir_all(&dir).expect("shot dir");
-            ui.shoot(&dir, "agent-sessions");
-        }
         let _ = ui.send(Message::Menu(context_menu::Message::Close)).await;
 
         // The agent deleted it: said so, and off the list.
@@ -9990,6 +10132,20 @@ fn an_agent_session_is_remembered_by_its_title_and_can_be_continued() {
         let _ = ui.click("▾").await;
         let at = ui.app.menu.as_ref().expect("menu").at();
         assert!(at.is_some());
+        // Every look keeps a session's name as written.
+        let theme = ui.app.tokens.name;
+        for name in ["dark", "modern-dark", "studio-dark", "studio-light"] {
+            ui.app.set_theme(name);
+            ui.settle();
+            assert!(ui.shows("please look at the login"), "{name}");
+            if let Some(dir) = std::env::var_os("GF_SHOT_DIR") {
+                let dir = PathBuf::from(dir);
+                std::fs::create_dir_all(&dir).expect("shot dir");
+                ui.shoot(&dir, &format!("agent-sessions-{name}"));
+            }
+        }
+        ui.app.set_theme(theme);
+        ui.settle();
         let cross = |ui: &Ui, row: &str| {
             let targets = ui.targets();
             let y = targets

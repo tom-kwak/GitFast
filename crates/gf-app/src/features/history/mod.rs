@@ -703,10 +703,26 @@ struct SummaryLine {
 /// Columns of `c`'s summary line with all the room it wants: what the list
 /// needs to show the whole of it.
 pub(crate) fn summary_cols(c: &Commit, badges: Option<&Vec<Badge>>) -> usize {
-    summary_line(c, badges, usize::MAX).cols
+    summary_line(c, badges, usize::MAX, letter).cols
 }
 
-fn summary_line(c: &Commit, badges: Option<&Vec<Badge>>, budget: usize) -> SummaryLine {
+/// Columns of a letter in monospace text.
+fn letter(c: char) -> f32 {
+    if crate::widgets::virtual_list::char_columns(c) == 2 {
+        2.0
+    } else {
+        1.0
+    }
+}
+
+/// `letter_cols`: the width of a letter as drawn, in columns
+/// ([`Tokens::letter_cols`]).
+fn summary_line(
+    c: &Commit,
+    badges: Option<&Vec<Badge>>,
+    budget: usize,
+    letter_cols: impl Fn(char) -> f32,
+) -> SummaryLine {
     let mut parts: Vec<(String, Option<badges::Kind>)> = Vec::new();
     if let Some(refs) = badges {
         for b in refs.iter().take(MAX_BADGES) {
@@ -720,8 +736,15 @@ fn summary_line(c: &Commit, badges: Option<&Vec<Badge>>, budget: usize) -> Summa
         }
     }
     let badge_cols: usize = parts.iter().map(|(s, _)| columns(s)).sum();
-    let room = budget.saturating_sub(badge_cols).max(MIN_TEXT_COLS);
-    let text = format::truncate_columns(&c.summary, room);
+    // Capitals may run wider than their columns.
+    #[allow(clippy::cast_precision_loss)]
+    let badge_room = parts
+        .iter()
+        .map(|(s, _)| (columns(s) as f32).max(s.chars().map(&letter_cols).sum()))
+        .sum::<f32>();
+    #[allow(clippy::cast_precision_loss)]
+    let room = (budget as f32 - badge_room).max(MIN_TEXT_COLS as f32);
+    let text = format::truncate_measured(&c.summary, room, letter_cols);
     let cut = text != c.summary;
     let cols = badge_cols + columns(&text);
     parts.push((text, None));
@@ -749,7 +772,7 @@ fn commit_row<'a>(
     }
     line = line.push(
         widgets::code(t, c.id.short())
-            .color(t.warning())
+            .color(t.hash())
             .wrapping(Wrapping::None),
     );
     let marker = container(
@@ -772,7 +795,7 @@ fn commit_row<'a>(
         marker.into()
     });
 
-    let line_text = summary_line(c, badges, summary_cols);
+    let line_text = summary_line(c, badges, summary_cols, |c| t.letter_cols(c));
     let marks = g.and_then(|g| cut_marks(c, g));
     let mut hint = row_hint(c, badges, line_text.cut);
     if let Some(m) = &marks {
@@ -1128,7 +1151,7 @@ fn detail<'a>(
     open: bool,
 ) -> Element<'a, Message> {
     let bar = row![
-        colored(t, c.id.short(), t.warning()),
+        widgets::code(t, c.id.short()).color(t.hash()),
         mono(t, c.summary.clone())
             .wrapping(Wrapping::None)
             .width(Length::Fill),
@@ -1162,7 +1185,9 @@ fn detail<'a>(
     }
 
     let mut col = column![
-        colored(t, format!("commit {}", c.id), t.warning()).wrapping(Wrapping::None),
+        widgets::code(t, format!("commit {}", c.id))
+            .color(t.hash())
+            .wrapping(Wrapping::None),
         mono(t, format!("Author: {} <{}>", c.author.name, c.author.email)),
         mono(t, format!("Date:   {}", format::datetime(c.author.time))),
     ];
@@ -1281,7 +1306,7 @@ impl State {
                 (None, None) => "HEAD".into(),
             }
         };
-        let mut toolbar = row![dim(t, format!("showing: {scope}")).width(Length::Fill)]
+        let mut toolbar = row![dim(t, t.action(&format!("showing: {scope}"))).width(Length::Fill)]
             .spacing(4)
             .align_y(iced::Alignment::Center);
         if self.file_history_origin.is_some() {
@@ -1710,11 +1735,14 @@ mod tests {
     fn summaries_are_cut_to_the_room_and_shown_whole_on_hover() {
         let mut c = commits(1).remove(0);
         c.summary = "x".repeat(40);
-        let fit = summary_line(&c, None, 40);
+        let fit = summary_line(&c, None, 40, letter);
         assert!(!fit.cut);
         assert_eq!(row_hint(&c, None, fit.cut), None, "it fits: no hover");
+        // A proportional font fits as many letters as their widths allow.
+        assert!(!summary_line(&c, None, 36, |_| 0.87).cut, "narrow letters");
+        assert!(summary_line(&c, None, 40, |_| 1.1).cut, "wide letters");
 
-        let narrow = summary_line(&c, None, 30);
+        let narrow = summary_line(&c, None, 30, letter);
         assert!(narrow.cut);
         assert_eq!(narrow.cols, 30);
         assert!(narrow.parts[0].0.ends_with('…'));
@@ -1724,9 +1752,9 @@ mod tests {
 
         // Korean takes two columns a character.
         c.summary = "가".repeat(20);
-        assert!(summary_line(&c, None, 39).cut);
-        assert!(!summary_line(&c, None, 40).cut);
-        assert_eq!(summary_line(&c, None, usize::MAX).cols, 40);
+        assert!(summary_line(&c, None, 39, letter).cut);
+        assert!(!summary_line(&c, None, 40, letter).cut);
+        assert_eq!(summary_line(&c, None, usize::MAX, letter).cols, 40);
     }
 
     #[test]
@@ -1738,11 +1766,11 @@ mod tests {
             kind: badges::Kind::Branch,
         }];
         // `(main) ` is 7 columns: 23 left for the summary.
-        let line = summary_line(&c, Some(&refs), 30);
+        let line = summary_line(&c, Some(&refs), 30, letter);
         assert_eq!(line.cols, 30);
         assert!(line.cut);
         // However narrow, the summary keeps MIN_TEXT_COLS.
-        let line = summary_line(&c, Some(&refs), 0);
+        let line = summary_line(&c, Some(&refs), 0, letter);
         assert_eq!(line.cols, 7 + MIN_TEXT_COLS);
     }
 
@@ -1768,7 +1796,7 @@ mod tests {
         assert_eq!(row_hint(&c, Some(&refs), false), None);
         let refs = vec![badge("a"), badge(&long)];
         assert_eq!(row_hint(&c, Some(&refs), false), Some(long.clone()));
-        let line = summary_line(&c, Some(&refs), usize::MAX);
+        let line = summary_line(&c, Some(&refs), usize::MAX, letter);
         assert!(line.parts[1].0.ends_with("…) "));
     }
 

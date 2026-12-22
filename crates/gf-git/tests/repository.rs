@@ -135,6 +135,49 @@ async fn every_tree_knows_the_main_one() {
 }
 
 #[tokio::test]
+async fn a_submodule_knows_the_outermost_tree_it_is_in() {
+    let add = |to: &TestRepo, source: &TestRepo, name: &str| {
+        let source = source.path().to_str().unwrap();
+        let allow = ["-c", "protocol.file.allow=always"];
+        to.git(&[&allow[..], &["submodule", "add", "-q", source, name]].concat());
+        to.commit_all("add a submodule");
+    };
+    let leaf = TestRepo::new();
+    leaf.write("a.txt", "x\n");
+    leaf.commit_all("init");
+    let middle = TestRepo::new();
+    add(&middle, &leaf, "leaf");
+    let top = TestRepo::new();
+    add(&top, &middle, "middle");
+    let allow = ["-c", "protocol.file.allow=always"];
+    top.git(
+        &[
+            &allow[..],
+            &["submodule", "update", "-q", "--init", "--recursive"],
+        ]
+        .concat(),
+    );
+
+    let superproject = async |path: &Path| {
+        let opened = Repository::open(path, runner(&top)).await.unwrap();
+        opened.superproject().map(canonical)
+    };
+    let outer = Some(canonical(top.path()));
+    let middle_tree = top.path().join("middle");
+    let leaf_tree = middle_tree.join("leaf");
+    assert_eq!(superproject(top.path()).await, None);
+    assert_eq!(superproject(&middle_tree).await, outer);
+    assert_eq!(superproject(&leaf_tree).await, outer);
+
+    // A linked tree of a submodule is outside of the superproject.
+    let dir = tempfile_dir();
+    let linked = dir.path().join("linked");
+    let (at, to) = (leaf_tree.to_str().unwrap(), linked.to_str().unwrap());
+    top.git(&["-C", at, "worktree", "add", "-q", "-b", "linked", to]);
+    assert_eq!(superproject(&linked).await, outer);
+}
+
+#[tokio::test]
 async fn commit_file_paths_use_the_requested_tree_and_ignore_worktree_files() {
     let repo = TestRepo::new();
     repo.write("shared.txt", "base\n");

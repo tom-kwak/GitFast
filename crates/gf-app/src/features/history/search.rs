@@ -206,8 +206,9 @@ impl State {
             )
             .id(INPUT_ID)
             .on_input(Message::QueryChanged)
+            .font(widgets::text_font(t))
             .size(t.font_size)
-            .padding(4)
+            .padding(t.pad(4.0, 4.0))
             .style(style::field_input(t)),
         ]
         .spacing(6)

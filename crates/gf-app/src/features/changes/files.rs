@@ -13,7 +13,7 @@ pub(super) const ROW_GAP: f32 = 6.0;
 /// The stage checkbox, or the one-glyph resolve button of a conflict,
 /// aligned across groups.
 pub(super) fn action_width(t: &Tokens) -> f32 {
-    t.font_size.max(t.cols(1) + 10.0)
+    t.font_size.max(t.glyph_width() + 10.0)
 }
 
 pub(super) fn groups(entry: &StatusEntry) -> [Option<Group>; 2] {

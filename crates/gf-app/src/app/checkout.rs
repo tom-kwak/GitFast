@@ -48,6 +48,8 @@ impl App {
                 Purpose::StartBranch { name, from },
             )
             .check("create it without switching", false)
+            // Skipped, it would switch even for someone who ticked the box.
+            .always()
             .undoable(),
         )
     }

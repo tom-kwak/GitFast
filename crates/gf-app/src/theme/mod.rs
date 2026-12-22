@@ -3,8 +3,9 @@
 //! Every color and size used by the UI comes from [`Tokens`]; widgets never
 //! hard-code colors. A theme is a color scheme (background, foreground and
 //! the 8 ANSI colors, plus a few derived surface colors) and a [`Look`]
-//! that shapes the widgets (terminal or modern).
+//! that shapes the widgets (terminal, modern or studio).
 
+pub mod font;
 mod look;
 mod presets;
 pub mod style;
@@ -12,7 +13,7 @@ pub mod style;
 use iced::Color;
 use iced::theme::Palette;
 
-pub use look::{Look, title_case};
+pub use look::{Look, action_case, title_case};
 pub use presets::{CHOICES, ThemeChoice, choice, follows_system, label, preset, resolve};
 
 /// The 8 standard ANSI colors.
@@ -91,6 +92,51 @@ impl Tokens {
     pub fn accent(&self) -> Color {
         self.accent
     }
+    /// `color` as this look gives it to a control or a title: where controls
+    /// are neutral, the accent turns into a quiet gray. Other colors carry a
+    /// meaning and stay.
+    pub fn control(&self, color: Color) -> Color {
+        if self.look.neutral_controls && color == self.accent {
+            style::tint(self.dim, self.fg, 0.45)
+        } else {
+            color
+        }
+    }
+    /// The name of a ref in a list. Its icon and section already say its
+    /// kind, so a neutral look writes it as plain text.
+    pub fn ref_name(&self, color: Color) -> Color {
+        if self.look.neutral_controls {
+            self.fg
+        } else {
+            color
+        }
+    }
+    /// Commit ids in lists.
+    pub fn hash(&self) -> Color {
+        if self.look.neutral_controls {
+            self.dim
+        } else {
+            self.warning()
+        }
+    }
+    /// Behind the panels: one surface with the bars and the side bar in a
+    /// neutral look, else the panels' own background.
+    pub fn window(&self) -> Color {
+        if self.look.neutral_controls {
+            self.surface
+        } else {
+            self.bg
+        }
+    }
+    /// The resting line of the divider between two panels; cards on a
+    /// neutral surface are told apart by the gap alone.
+    pub fn divider(&self) -> Color {
+        if self.look.neutral_controls {
+            Color::TRANSPARENT
+        } else {
+            self.border
+        }
+    }
     /// Directory rows in file trees: faded so the files they hold stand out.
     pub fn folder(&self) -> Color {
         self.dim
@@ -149,6 +195,39 @@ impl Tokens {
         n * self.char_width()
     }
 
+    /// Width of a letter outside code, in monospace columns.
+    pub fn letter_cols(&self, c: char) -> f32 {
+        if self.look.ui_font {
+            font::advance(c) * self.font_size / self.char_width()
+        } else if crate::widgets::virtual_list::char_columns(c) == 2 {
+            2.0
+        } else {
+            1.0
+        }
+    }
+
+    /// Room for one glyph drawn by [`crate::widgets::glyph`]: a character,
+    /// or the line icon in its place.
+    pub fn glyph_width(&self) -> f32 {
+        if self.look.line_icons {
+            self.icon_size()
+        } else {
+            self.char_width()
+        }
+    }
+
+    /// Side of a line icon beside text of the base size.
+    pub fn icon_size(&self) -> f32 {
+        (self.font_size * 1.1).round()
+    }
+
+    /// Padding `[y, x]` of a row, field, tab, bar or tooltip: what the
+    /// terminal look gives it and what this look adds.
+    pub fn pad(&self, y: f32, x: f32) -> iced::Padding {
+        let [more_y, more_x] = self.look.extra_padding;
+        iced::Padding::from([y + more_y, x + more_x])
+    }
+
     /// Height of a list row that is `factor` × the font size in the
     /// terminal look; the look's `row_scale` makes it roomier.
     pub fn row(&self, factor: f32) -> f32 {
@@ -158,6 +237,11 @@ impl Tokens {
     /// A section title as the look writes it ([`title_case`]).
     pub fn title(&self, title: &str) -> String {
         title_case(&self.look, title)
+    }
+
+    /// What a control does, as the look writes it ([`action_case`]).
+    pub fn action(&self, label: &str) -> String {
+        action_case(&self.look, label)
     }
 
     /// Font size for secondary text.

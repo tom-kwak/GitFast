@@ -59,12 +59,17 @@
 
 ## 4-1. 디자인 방향: 터미널 스타일
 
-앱 전체에서 터미널에 익숙한 고정폭 글꼴과 키보드 조작을 씁니다. 기본 Modern 테마는 시스템의 밝기 설정을 따릅니다.
+앱 전체에서 터미널에 익숙한 키보드 조작을 쓰고, Studio를 뺀 모든 테마는 고정폭 글꼴을 씁니다. 기본 Studio 테마는 시스템의 밝기 설정을 따릅니다.
 
-- **Modern 모양**: Modern, Dark, Light에 적용합니다. 제목은 문장형(`Working tree`, `─ ` 없음)으로 씁니다. 패널은 옅은 테두리의 둥근 카드, 사이드바는 surface 색 카드, 행은 1.15배 높이, 버튼은 옅게 채운 모양(`Open ⌘O`, 툴바는 호버할 때만 채움), ref 배지는 알약, 떠 있는 상자는 그림자를 씁니다.
+- **Mono 모양**: Mono, Mono Dark, Mono Light에 적용합니다(예전 이름은 Modern, Dark, Light이고 설정 키는 `modern*` 그대로). 제목은 문장형(`Working tree`, `─ ` 없음)으로 씁니다. 패널은 옅은 테두리의 둥근 카드, 사이드바는 surface 색 카드, 행은 1.15배 높이, 버튼은 옅게 채운 모양(`Open ⌘O`, 툴바는 호버할 때만 채움), ref 배지는 알약, 떠 있는 상자는 그림자를 씁니다. `⇣ ≡ ▾ ×` 같은 문자 아이콘 대신 선 아이콘을 그립니다(Studio도 같음).
 
-- **폰트**: 전 화면 고정폭 단일 폰트(macOS 시스템 고정폭, Windows Cascadia Mono → Consolas). 크기 단계는 최소로
-- **색상과 선택**: Modern은 OS에 따라 Dark와 Light 사이를 전환합니다. 두 테마는 중성 회색과 흰색 바탕에 인디고를 강조색으로 씁니다. Classic Dark와 Classic Light는 따뜻한 차콜·크림 바탕에 테라코타를 강조색으로 쓰고, Classic System은 OS에 따라 둘 사이를 전환합니다. Dracula도 고를 수 있습니다. Settings → Appearance에서 테마별 저장소 화면을 축소해 보고 선택합니다. 상태색은 ANSI 기반입니다(추가=green, 삭제=red, 브랜치=cyan, 태그=yellow, HEAD=magenta).
+- **Studio 모양**: Studio, Studio Dark, Studio Light에 적용합니다. 터미널보다 데스크톱 앱(Claude Desktop, Orca)에 가깝게 보이려는 사용자를 위한 테마입니다.
+  - 글자는 앱에 넣은 Inter로 쓰고, 코드·diff·해시·명령 로그·프롬프트는 고정폭을 유지합니다.
+  - 버튼과 메뉴 문구는 대문자로 시작합니다(브랜치 등 이름은 그대로).
+  - 창 바탕·막대·사이드바는 한 면이고 본문 패널만 둥근 카드입니다. 컨트롤은 회색이며, 강조색(클레이)은 주 동작 버튼(`Commit`)과 입력 포커스 등에만 씁니다.
+
+- **폰트**: Studio를 뺀 테마는 전 화면 고정폭 단일 폰트(macOS 시스템 고정폭, Windows Cascadia Mono → Consolas)입니다. 크기는 모든 테마에서 본문 13, 보조 글자 12가 기본입니다.
+- **색상과 선택**: Mono는 OS에 따라 Mono Dark와 Mono Light 사이를 전환합니다. 두 테마는 중성 회색과 흰색 바탕에 인디고를 강조색으로 씁니다. Classic Dark와 Classic Light는 따뜻한 차콜·크림 바탕에 테라코타를 강조색으로 쓰고, Classic System은 OS에 따라 둘 사이를 전환합니다. Studio Dark와 Studio Light는 따뜻한 회색·종이색 바탕을 쓰고, Studio는 OS에 따라 둘 사이를 전환합니다. Dracula도 고를 수 있습니다. Settings → Appearance에서 테마별 저장소 화면을 축소해 보고 선택합니다. 상태색은 ANSI 기반입니다(추가=green, 삭제=red, 브랜치=cyan, 태그=yellow, HEAD=magenta).
 - **Classic·Dracula 레이아웃**: 직각 패널을 1px 선으로 구분하고, 여백을 줄여 정보를 촘촘하게 배치합니다.
 - **커밋 그래프**: `● │ ├─ ╮ ╯` 같은 문자 기반
   - 50행보다 먼 부모로 가는 선은 긋지 않고 화살표로 끊습니다. 행에는 `↓부모해시`, 부모 쪽에는 `↑자식해시`를 표시합니다(두 개까지, 나머지는 `↑+N`). 오래된 커밋에서 갈라진 topic이 많은 저장소(git.git)에서도 레인이 몇 개로 유지됩니다(끊지 않으면 수백 개).

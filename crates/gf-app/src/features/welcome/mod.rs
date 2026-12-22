@@ -52,6 +52,15 @@ fn git_missing_banner<'a>(t: &'a Tokens) -> Element<'a, Message> {
     .into()
 }
 
+/// The support address: a quiet button, written as it is.
+fn support_button<'a>(t: &'a Tokens) -> Element<'a, Message> {
+    iced::widget::button(mono(t, SUPPORT_EMAIL))
+        .padding(t.look.button_padding)
+        .style(style::quiet_button(t, t.accent()))
+        .on_press(Message::EmailSupport)
+        .into()
+}
+
 fn recent_row<'a>(
     t: &'a Tokens,
     path: &Path,
@@ -72,7 +81,11 @@ fn recent_row<'a>(
         colored(
             t,
             name.into_owned(),
-            if missing { t.dim } else { t.branch() },
+            if missing {
+                t.dim
+            } else {
+                t.ref_name(t.branch())
+            },
         )
         .wrapping(Wrapping::None),
     );
@@ -209,7 +222,7 @@ pub fn view<'a>(
             .push(
                 column![
                     row![
-                        widgets::text_button(
+                        widgets::primary_button(
                             t,
                             "Open repository…",
                             Some("⌘O"),
@@ -235,19 +248,11 @@ pub fn view<'a>(
             .push(
                 row![
                     widgets::toolbar_button(t, "GitHub ↗", None, Some(Message::OpenGitHub)),
-                    row![
-                        dim(t, "Feedback & help"),
-                        widgets::toolbar_button(
-                            t,
-                            SUPPORT_EMAIL,
-                            None,
-                            Some(Message::EmailSupport)
-                        ),
-                    ]
-                    .spacing(4)
-                    .align_y(Alignment::Center)
-                    .wrap()
-                    .align_x(Alignment::Center),
+                    row![dim(t, "Feedback & help"), support_button(t),]
+                        .spacing(4)
+                        .align_y(Alignment::Center)
+                        .wrap()
+                        .align_x(Alignment::Center),
                 ]
                 .spacing(16)
                 .align_y(Alignment::Center)
