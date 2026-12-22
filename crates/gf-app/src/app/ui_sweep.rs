@@ -2843,6 +2843,9 @@ async fn a_new_branch_in_a_linked_worktree_asks_before_switching() {
     for (switch, only_create) in [(true, false), (true, true), (false, false)] {
         let folder = tempfile::tempdir().expect("worktree parent");
         let mut ui = linked_from_feature(folder.path()).await;
+        // Skipping the question for other switches does not skip this one,
+        // which has a choice to make.
+        ui.app.settings.confirm.skip = vec!["worktree-checkout".into()];
         let _ = ui.app.new_branch_dialog(None, false);
         let name = dialog::Message::Field(0, "fresh".into());
         let _ = ui.send(Message::Dialog(name)).await;
