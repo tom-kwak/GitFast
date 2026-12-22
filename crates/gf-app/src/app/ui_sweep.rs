@@ -4308,7 +4308,10 @@ async fn the_rebase_window_is_as_tall_as_its_commits() {
 async fn the_switcher_keeps_a_deep_path_inside_the_window() {
     let mut ui = Ui::open().await;
     let other = Fixture::new();
-    let path = other.repo.path().to_path_buf();
+    // Deep on its own: the temporary folder may be short (`~\AppData…`).
+    let deep = "a-folder-with-quite-a-long-name/and-another-one-below-it/repo";
+    other.repo.git(&["init", "-q", deep]);
+    let path = other.repo.path().join(deep);
     ui.others.push(other);
     let _ = ui.send(Message::Open(path.clone())).await;
     let _ = ui.send(Message::Modifiers(keyboard::Modifiers::CTRL)).await;
