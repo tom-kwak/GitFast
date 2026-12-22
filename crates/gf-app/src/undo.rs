@@ -6,7 +6,7 @@
 //! restores `after`; each first checks the repository still matches the
 //! other side, so later changes are never overwritten without asking.
 //!
-//! The undo stack is saved in the repository's git dir (`gf/undo.json`)
+//! The undo stack is saved in the worktree's own git dir (`gf/undo.json`)
 //! so a discard can still be brought back after gf restarts.
 
 use std::collections::HashMap;
@@ -14,7 +14,7 @@ use std::path::{Path, PathBuf};
 use std::time::{SystemTime, UNIX_EPOCH};
 
 use gf_core::model::{StatusEntry, StatusReport};
-use gf_git::{Capture, HeadMode, Scope};
+use gf_git::{Capture, HeadMode, Scope, undo_history_file};
 use serde::{Deserialize, Serialize};
 
 /// Steps kept per repository.
@@ -233,13 +233,9 @@ impl History {
         }
     }
 
-    fn file(git_dir: &Path) -> PathBuf {
-        git_dir.join("gf").join("undo.json")
-    }
-
     /// The saved history; empty when there is none or it cannot be read.
     pub fn load(git_dir: &Path) -> Self {
-        std::fs::read(Self::file(git_dir))
+        std::fs::read(undo_history_file(git_dir))
             .ok()
             .and_then(|b| serde_json::from_slice(&b).ok())
             .unwrap_or_default()
@@ -256,7 +252,7 @@ impl History {
             std::sync::Mutex::new(None);
 
         let seq = NEXT.fetch_add(1, Ordering::Relaxed);
-        let path = Self::file(git_dir);
+        let path = undo_history_file(git_dir);
         let history = self.clone();
         std::thread::spawn(move || {
             let mut written = WRITTEN
@@ -543,7 +539,7 @@ mod tests {
             before: Capture::default(),
             mode: HeadMode::Keep,
         });
-        h.write(&History::file(dir.path())).expect("write");
+        h.write(&undo_history_file(dir.path())).expect("write");
         let loaded = History::load(dir.path());
         assert_eq!(loaded.undo, h.undo);
         assert_eq!(loaded.redo, h.redo);
@@ -554,7 +550,7 @@ mod tests {
     #[test]
     fn histories_saved_before_redo_was_kept_still_load() {
         let dir = tempfile::tempdir().expect("tempdir");
-        let file = History::file(dir.path());
+        let file = undo_history_file(dir.path());
         std::fs::create_dir_all(file.parent().expect("parent")).expect("mkdir");
         std::fs::write(&file, br#"{"undo":[]}"#).expect("write");
         let loaded = History::load(dir.path());
