@@ -27,6 +27,31 @@ pub struct TerminalView<'a> {
     term: &'a Terminal,
 }
 
+/// The font of a cell: `base` in the weight and slant its flags ask for.
+///
+/// The text engine only falls back to fonts of the exact style asked for, and
+/// the systems' fonts for Hangul, Han and kana have no italic: asking for one
+/// draws an empty box. Characters outside the scripts that monospace fonts
+/// slant stay upright.
+fn cell_font(base: iced::Font, cell: &cell::Cell) -> iced::Font {
+    let mut font = base;
+    if cell
+        .flags
+        .intersects(cell::Flags::BOLD | cell::Flags::DIM_BOLD)
+    {
+        font.weight = FontWeight::Bold;
+    }
+    if cell.flags.contains(cell::Flags::ITALIC) && has_italic(cell.c) {
+        font.style = FontStyle::Italic;
+    }
+    font
+}
+
+/// Whether `c` is Latin, Greek or Cyrillic, or common punctuation.
+fn has_italic(c: char) -> bool {
+    matches!(c, '\0'..='\u{52F}' | '\u{1E00}'..='\u{1FFF}' | '\u{2010}'..='\u{2027}')
+}
+
 /// How many columns a cell's glyph spans: two for a wide character
 /// (Hangul, CJK, most emoji), whose right half is a spacer cell.
 fn glyph_columns(cell: &cell::Cell) -> f32 {
@@ -712,18 +737,7 @@ impl Widget<Event, Theme, iced::Renderer> for TerminalView<'_> {
 
                 // Draw the base character and its combining marks as one glyph cluster.
                 if let Some(content) = cell_text(indexed.cell) {
-                    // Resolve font style (bold/italic) from cell flags
-                    let mut font = self.term.font.font_type;
-                    if indexed
-                        .cell
-                        .flags
-                        .intersects(cell::Flags::BOLD | cell::Flags::DIM_BOLD)
-                    {
-                        font.weight = FontWeight::Bold;
-                    }
-                    if indexed.cell.flags.contains(cell::Flags::ITALIC) {
-                        font.style = FontStyle::Italic;
-                    }
+                    let font = cell_font(self.term.font.font_type, indexed.cell);
                     // A wide glyph is centred on both of its columns, or it
                     // spills half a column over the character before it.
                     let glyph_center_x =
@@ -992,6 +1006,58 @@ mod tests {
         cell.c = '한';
         cell.flags.insert(cell::Flags::WIDE_CHAR);
         assert_eq!(glyph_columns(&cell), 2.0);
+    }
+
+    #[test]
+    fn only_scripts_with_an_italic_are_slanted() {
+        let mut cell = cell::Cell::default();
+        cell.flags.insert(cell::Flags::BOLD_ITALIC);
+        for (c, style) in [
+            ('G', FontStyle::Italic),
+            ('é', FontStyle::Italic),
+            ('한', FontStyle::Normal),
+            ('漢', FontStyle::Normal),
+            ('か', FontStyle::Normal),
+            ('→', FontStyle::Normal),
+        ] {
+            cell.c = c;
+            let font = cell_font(iced::Font::MONOSPACE, &cell);
+            assert_eq!(font.style, style, "{c}");
+            assert_eq!(font.weight, FontWeight::Bold, "{c}");
+        }
+    }
+
+    /// Against the system's fonts, as the app draws them.
+    #[cfg(target_os = "macos")]
+    #[test]
+    fn italic_hangul_finds_a_glyph() {
+        use iced_graphics::text::{cosmic_text, font_system, to_attributes};
+
+        let mut cell = cell::Cell::default();
+        cell.c = '한';
+        for flags in [cell::Flags::ITALIC, cell::Flags::BOLD_ITALIC] {
+            cell.flags = flags;
+            let font = cell_font(iced::Font::MONOSPACE, &cell);
+            let mut system = font_system().write().expect("the font system");
+            let mut buffer = cosmic_text::Buffer::new(
+                system.raw(),
+                cosmic_text::Metrics::new(14.0, 18.0),
+            );
+            buffer.set_text(
+                system.raw(),
+                "한",
+                &to_attributes(font),
+                cosmic_text::Shaping::Advanced,
+                None,
+            );
+            buffer.shape_until_scroll(system.raw(), false);
+            let glyphs: Vec<u16> = buffer
+                .layout_runs()
+                .flat_map(|run| run.glyphs.iter().map(|g| g.glyph_id))
+                .collect();
+            // Glyph 0 is the empty box.
+            assert!(!glyphs.is_empty() && !glyphs.contains(&0), "{glyphs:?}");
+        }
     }
 
     mod character_binding_tests {
