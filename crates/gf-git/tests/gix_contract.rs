@@ -1158,6 +1158,137 @@ async fn changed_between_lists_both_sides_of_moves_deletes_and_nested_paths() {
     assert_eq!(found, want);
 }
 
+/// Every kind of file, in two trees whose commits split at `fork`.
+#[tokio::test]
+async fn both_changed_matches_the_git_cli() {
+    let work = TestRepo::new();
+    let linked = TestRepo::new();
+    let topic = linked.path().join("topic");
+    let topic_path = topic.to_str().unwrap();
+    work.write(".gitattributes", "*.crlf text\n");
+    for name in ["ours", "theirs", "both", "gone", "gone-one", "d/undone"] {
+        work.write(name, "fork\n");
+    }
+    work.commit_all("fork");
+    work.git(&["worktree", "add", "-q", "-b", "topic", topic_path]);
+    let put = |name: &str, ours: &str, theirs: &str| {
+        work.write(name, ours);
+        std::fs::write(topic.join(name), theirs).unwrap();
+    };
+    put("both", "ours\n", "theirs\n");
+    put("same", "same\n", "same\n");
+    put("half", "same\n", "other\n");
+    work.write("ours", "ours\n");
+    work.write("d/undone", "ours\n");
+    std::fs::write(topic.join("theirs"), "theirs\n").unwrap();
+    let commit_both = || {
+        work.commit_all("ours");
+        work.git(&["-C", topic_path, "add", "-A"]);
+        work.git(&["-C", topic_path, "commit", "-qm", "theirs"]);
+    };
+    commit_both();
+    // Uncommitted from here on.
+    put("half", "same\n", "same\n");
+    put("한글.txt", "ours\n", "theirs\n");
+    put("한글 same.txt", "same\n", "same\n");
+    put("eol.crlf", "a\r\nb\r\n", "a\nb\n");
+    let large = "x".repeat(1024 * 1024 + 1);
+    put("large", &large, &large);
+    for tree in [work.path(), topic.as_path()] {
+        std::fs::remove_file(tree.join("gone")).unwrap();
+    }
+    work.write("gone-one", "ours\n");
+    std::fs::remove_file(topic.join("gone-one")).unwrap();
+
+    let repo = open(&work).await;
+    let all = paths(&[
+        "both",
+        "d/undone",
+        "eol.crlf",
+        "gone",
+        "gone-one",
+        "half",
+        "large",
+        "ours",
+        "same",
+        "theirs",
+        "한글 same.txt",
+        "한글.txt",
+    ]);
+    let at = |path: &std::path::Path| {
+        let (repo, path, all) = (&repo, path.to_path_buf(), &all);
+        async move {
+            let s = repo.worktree_status(&path, Some("main")).await.unwrap();
+            gf_git::TreeAt {
+                path,
+                head: s.last_commit.map(|c| c.id),
+                uncommitted: s
+                    .uncommitted
+                    .into_iter()
+                    .filter(|p| all.contains(p))
+                    .collect(),
+            }
+        }
+    };
+    let (ours, theirs) = (at(work.path()).await, at(&topic).await);
+    let pair = |ours: &gf_git::TreeAt, theirs: &gf_git::TreeAt| gf_git::TreePair {
+        ours: ours.clone(),
+        theirs: theirs.clone(),
+        paths: all.clone(),
+    };
+    let unborn = gf_git::TreeAt {
+        head: None,
+        ..ours.clone()
+    };
+    let pairs = [
+        pair(&ours, &theirs),
+        pair(&theirs, &ours),
+        pair(&unborn, &theirs),
+    ];
+    let pairs = pairs.as_slice();
+    served(&repo, "both_changed", |b| async move {
+        call!(b, WorktreeOps::both_changed(pairs))
+    })
+    .await;
+    let found = repo.both_changed(pairs).await.unwrap();
+    let want = paths(&["both", "gone-one", "large", "한글.txt"]);
+    assert_eq!(found[0], want);
+    assert_eq!(found[1], want, "either way around");
+
+    // Hashing the files must not leave objects behind.
+    let loose = work.git_output(&["count-objects"]);
+    repo.both_changed(pairs).await.unwrap();
+    let after = work.git_output(&["count-objects"]);
+    assert_eq!(after.stdout, loose.stdout);
+}
+
+#[tokio::test]
+async fn a_tree_detached_by_a_bisect_or_rebase_names_its_branch() {
+    let work = TestRepo::new();
+    for i in 0..4 {
+        work.write("a.txt", &format!("{i}\n"));
+        work.commit_all("step");
+    }
+    let repo = open(&work).await;
+    let tree = [work.path().to_path_buf()];
+    let held = || async {
+        let status = repo.worktree_status(&tree[0], None).await.unwrap();
+        status.held.map(|(branch, _)| branch)
+    };
+    assert_eq!(held().await, None, "on the branch");
+    work.git(&["bisect", "start", "HEAD", "HEAD~3"]);
+    worktree_statuses_match(&repo, &tree, "bisect").await;
+    assert_eq!(held().await.as_deref(), Some("main"));
+    work.git(&["bisect", "reset"]);
+    work.git(&["rebase", "-q", "--exec", "true", "HEAD~1"]);
+    work.git_output(&["rebase", "-q", "--exec", "false", "HEAD~1"]);
+    worktree_statuses_match(&repo, &tree, "rebase").await;
+    assert_eq!(held().await.as_deref(), Some("main"));
+    work.git(&["rebase", "--abort"]);
+    work.git(&["checkout", "-q", "--detach"]);
+    assert_eq!(held().await, None, "detached by hand");
+}
+
 #[tokio::test]
 async fn worktree_status_of_a_conflict_matches() {
     let repo = TestRepo::new();

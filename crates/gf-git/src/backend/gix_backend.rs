@@ -770,6 +770,15 @@ impl WorktreeOps for GixBackend {
             .await
     }
 
+    async fn both_changed(
+        &self,
+        pairs: &[crate::ops::both_changed::TreePair],
+    ) -> Result<Vec<Vec<PathBuf>>> {
+        let pairs = pairs.to_vec();
+        self.blocking(move |repo| super::gix_worktree::both_changed(repo, &pairs))
+            .await
+    }
+
     async fn lock_worktree(&self, _: &std::path::Path, _: bool) -> Result<()> {
         unsupported("worktree lock")
     }

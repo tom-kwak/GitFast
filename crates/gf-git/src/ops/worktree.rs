@@ -13,6 +13,7 @@ use gix_imara_diff::{Algorithm, Diff, InternedInput};
 use crate::backend::{CliBackend, WorktreeOps};
 use crate::cli::parse::bytes_to_path;
 use crate::cli::parse::status::parse_status;
+use crate::ops::both_changed::TreePair;
 use crate::{DIFF_LIMIT, RunOptions};
 
 #[derive(Debug, Clone, PartialEq, Eq)]
@@ -112,6 +113,9 @@ pub struct WorktreeStatus {
     /// rename, individual untracked files): what a tree whose base is
     /// checked out here would collide with besides the base's commits.
     pub uncommitted: Vec<PathBuf>,
+    /// HEAD is detached by a rebase or bisect: the branch it returns to and
+    /// that branch's commit.
+    pub held: Option<(String, Oid)>,
 }
 
 /// Sorted, unique paths of the uncommitted changes in `report`.
@@ -422,12 +426,12 @@ pub(crate) const ACTIVITY_SAMPLE: usize = 256;
 impl CliBackend {
     /// Reads a command's stdout in `dir`, up to the byte limit used for
     /// diffs. A failed or truncated read yields no paths.
-    async fn read_in(&self, dir: &Path, args: &[&str]) -> Option<Vec<u8>> {
+    pub(crate) async fn read_in(&self, dir: &Path, args: &[&str]) -> Option<Vec<u8>> {
         self.read_command_in(dir, self.command(args.iter().copied()), DIFF_LIMIT)
             .await
     }
 
-    async fn read_command_in(
+    pub(crate) async fn read_command_in(
         &self,
         dir: &Path,
         cmd: crate::GitCommand,
@@ -549,7 +553,7 @@ impl CliBackend {
 
     /// A command's first output line in `dir`, when git succeeds and it
     /// is not empty.
-    async fn line_in(&self, dir: &Path, args: &[&str]) -> Option<String> {
+    pub(crate) async fn line_in(&self, dir: &Path, args: &[&str]) -> Option<String> {
         let out = self.read_in(dir, args).await?;
         let line = String::from_utf8_lossy(&out)
             .lines()
@@ -934,6 +938,19 @@ impl WorktreeOps for CliBackend {
         let report = parse_status(&status)?;
         let mut s = status_counts(&report);
         s.last_commit = last.as_deref().and_then(parse_last_commit);
+        if report.head.branch.is_none()
+            && let Some(dir) = self
+                .line_in(path, &["rev-parse", "--absolute-git-dir"])
+                .await
+            && let Some(branch) = super::state::held_branch(Path::new(&dir))
+        {
+            let full = format!("refs/heads/{branch}");
+            s.held = self
+                .line_in(path, &["rev-parse", "--verify", "-q", &full])
+                .await
+                .and_then(|id| id.parse().ok())
+                .map(|id| (branch, id));
+        }
         // The branch's reflog, newest first: its creation is the last line.
         let reflog: Vec<(String, String)> = match report.head.branch.as_deref() {
             Some(branch) => {
@@ -1184,6 +1201,10 @@ impl WorktreeOps for CliBackend {
         paths.sort_unstable();
         paths.dedup();
         Ok(paths)
+    }
+
+    async fn both_changed(&self, pairs: &[TreePair]) -> Result<Vec<Vec<PathBuf>>> {
+        self.both_changed_cli(pairs).await
     }
 
     async fn default_base(&self) -> Result<Option<String>> {

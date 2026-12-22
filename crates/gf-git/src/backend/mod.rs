@@ -543,6 +543,13 @@ pub trait WorktreeOps {
         to: &Oid,
     ) -> impl Future<Output = Result<Vec<PathBuf>>> + Send;
 
+    /// For each pair, those of its paths both trees changed since their
+    /// commits split and that differ between them now.
+    fn both_changed(
+        &self,
+        pairs: &[crate::ops::both_changed::TreePair],
+    ) -> impl Future<Output = Result<Vec<Vec<PathBuf>>>> + Send;
+
     /// Whether `git pull` on `branch` in the tree at `path` rebases:
     /// `branch.<branch>.rebase`, else `pull.rebase`, read there; unset is
     /// a merge. `merges` and `interactive` rebase too.

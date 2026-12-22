@@ -103,6 +103,17 @@ pub fn detect(git_dir: &Path) -> RepoState {
     RepoState::Clean
 }
 
+/// The branch a detached HEAD goes back to once the rebase or bisect in
+/// `git_dir` ends. A bisect started detached names a commit instead.
+pub(crate) fn held_branch(git_dir: &Path) -> Option<String> {
+    match detect(git_dir) {
+        RepoState::Rebasing { branch, .. } => branch,
+        RepoState::Bisecting => read_trimmed(&git_dir.join("BISECT_START")),
+        _ => None,
+    }
+    .filter(|b| !b.is_empty())
+}
+
 impl StateOps for CliBackend {
     async fn state(&self) -> Result<RepoState> {
         Ok(detect(&self.handle().git_dir))
