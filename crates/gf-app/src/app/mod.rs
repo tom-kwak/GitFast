@@ -102,13 +102,11 @@ pub enum OpKind {
     /// Close the tabs of these trees once removed.
     RemoveWorktrees(Vec<PathBuf>),
     /// Open the new tree in a tab when `open`; then copy the files
-    /// `.worktreeinclude` lists into it when `include`, and start these
-    /// AI agents (provider keys) in its shells.
+    /// `.worktreeinclude` lists into it when `include`.
     AddWorktree {
         path: PathBuf,
         open: bool,
         include: bool,
-        agents: Vec<&'static str>,
     },
     /// Copying `.worktreeinclude` files into a new tree: it runs after the
     /// tree opens, so the add never waits on the walk of ignored files.
@@ -1280,6 +1278,7 @@ impl App {
                 }
                 self.sync_login_dialog(before.first().map(String::as_str));
                 self.sync_clone_destination(before.first().map(String::as_str));
+                self.sync_worktree_dialog();
                 let Some(dialog) = self.dialog.as_ref() else {
                     return Task::none();
                 };

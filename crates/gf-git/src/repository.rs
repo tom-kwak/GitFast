@@ -2,10 +2,23 @@ use std::ffi::OsStr;
 use std::path::{Path, PathBuf};
 
 use gf_core::model::{RepoHandle, RepoId};
+use gf_core::tool_path::without_verbatim;
 use gf_core::{GfError, Result};
 
 use crate::backend::CliBackend;
 use crate::cli::{GitCommand, GitOutput, GitRunner, RunOptions};
+
+/// Where a repository's main working tree is.
+#[derive(Debug, Clone, PartialEq, Eq)]
+pub enum MainTree {
+    /// Its folder.
+    Folder(PathBuf),
+    /// There is none: the repository is bare, in this folder.
+    Bare(PathBuf),
+    /// Git does not record it: this is a linked tree of a repository made
+    /// with `--separate-git-dir`.
+    Unknown,
+}
 
 /// An opened repository: the UI's entry point. Each git command is a method
 /// (see `routes.rs`) served by the backend chosen for it — the git CLI or
@@ -24,6 +37,7 @@ pub struct Repository {
     /// The git dir every tree of the repository shares (refs, the list of
     /// worktrees), with symlinks resolved so trees can be matched.
     pub(crate) common_dir: PathBuf,
+    pub(crate) main_tree: MainTree,
 }
 
 impl Repository {
@@ -88,6 +102,11 @@ impl Repository {
         let common_dir = tokio::fs::canonicalize(&common_dir)
             .await
             .unwrap_or(common_dir);
+        let main_tree = match &workdir {
+            Some(_) if linked => main_tree_of(&common_dir, &runner).await,
+            Some(top) => MainTree::Folder(top.clone()),
+            None => MainTree::Bare(without_verbatim(common_dir.clone())),
+        };
         let handle = RepoHandle {
             id: RepoId::new(),
             workdir,
@@ -104,6 +123,7 @@ impl Repository {
             gix_fetch: false,
             linked,
             common_dir,
+            main_tree,
         })
     }
 
@@ -124,6 +144,12 @@ impl Repository {
     /// of its main tree and of its linked trees.
     pub fn common_dir(&self) -> &Path {
         &self.common_dir
+    }
+
+    /// The repository's main working tree, whichever tree this is. Paths
+    /// are in the form git takes (unlike [`Self::common_dir`] on Windows).
+    pub fn main_tree(&self) -> &MainTree {
+        &self.main_tree
     }
 
     pub fn handle(&self) -> &RepoHandle {
@@ -180,4 +206,36 @@ impl Repository {
 #[cfg(feature = "gix")]
 fn cli_only() -> bool {
     std::env::var("GF_GIT_BACKEND").is_ok_and(|v| v.eq_ignore_ascii_case("cli"))
+}
+
+/// The main tree of the repository whose git dir is `common`, asked from a
+/// linked tree. Git is asked, as `core.worktree` may name any folder (a
+/// submodule's git dir is in `.git/modules`; a `.git` can have one too).
+async fn main_tree_of(common: &Path, runner: &GitRunner) -> MainTree {
+    let common = without_verbatim(common.to_path_buf());
+    // Without `core.worktree`, git answers the folder it runs in: the git
+    // dir itself.
+    let probe = GitCommand::new(["rev-parse", "--is-bare-repository", "--show-toplevel"])
+        .current_dir(&common)
+        .env("GIT_DIR", &common)
+        .read_only()
+        .allow_failure();
+    let out = runner.run(&probe).await;
+    let stdout = out.map(|o| o.stdout_str()).unwrap_or_default();
+    let mut lines = stdout.lines();
+    match (lines.next(), lines.next()) {
+        (Some("true"), _) => return MainTree::Bare(common),
+        (Some("false"), Some(top)) if Path::new(top) != common => {
+            return MainTree::Folder(PathBuf::from(top));
+        }
+        _ => {}
+    }
+    // `<repo>/.git` is in its tree. (A `--separate-git-dir` that is itself
+    // named `.git` looks the same: git does not record the difference.)
+    match common.parent() {
+        Some(parent) if common.file_name().is_some_and(|n| n == ".git") => {
+            MainTree::Folder(parent.to_path_buf())
+        }
+        _ => MainTree::Unknown,
+    }
 }

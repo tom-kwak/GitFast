@@ -244,8 +244,9 @@ impl TerminalSettings {
     }
 }
 
-/// The worktrees view (refs panel, ⌘⇧B): how to open a tree elsewhere
-/// and where new trees go.
+/// The worktrees view (refs panel, ⌘⇧B). New trees always go in
+/// `<repo>-worktrees/` beside the main one: a `root` that files saved by
+/// 0.6.6 and older may carry is ignored.
 #[derive(Debug, Clone, PartialEq, Serialize, Deserialize)]
 #[serde(default)]
 pub struct WorktreeSettings {
@@ -253,9 +254,6 @@ pub struct WorktreeSettings {
     /// [`Settings::load`] and moved there, never written.
     #[serde(skip_serializing)]
     pub editor: Option<String>,
-    /// Folder new worktrees go in; `None` puts them in
-    /// `<repo>-worktrees/` beside the repository.
-    pub root: Option<PathBuf>,
     /// Seconds between status reads of the other trees while the view is
     /// shown (their files are not watched).
     pub poll_secs: u64,
@@ -274,7 +272,6 @@ impl Default for WorktreeSettings {
     fn default() -> Self {
         Self {
             editor: None,
-            root: None,
             poll_secs: 5,
             copy_included: true,
             order: BTreeMap::new(),
@@ -459,7 +456,6 @@ mod tests {
         s.repos.clone_root = Some("/clones".into());
         s.editor.app = "Cursor".into();
         s.editor.path = Some("/Volumes/Tools/Cursor.app".into());
-        s.worktrees.root = Some("/w".into());
         s.worktrees.copy_included = false;
         s.worktrees.order.insert(
             "/repo/.git".into(),
@@ -511,7 +507,8 @@ username = "work"
         let path = dir.path().join("settings.toml");
         std::fs::write(
             &path,
-            "[appearance]\nfont_size = 16\nfuture_key = 1\n[unknown]\nx = 2\n",
+            "[appearance]\nfont_size = 16\nfuture_key = 1\n[unknown]\nx = 2\n\
+             [worktrees]\nroot = \"/w\"\npoll_secs = 9\n",
         )
         .expect("write");
         let s = Settings::load(&path).expect("load");
@@ -523,6 +520,8 @@ username = "work"
         assert!(s.appearance.terminal_in_tab);
         assert_eq!(s.appearance.theme, "modern");
         assert_eq!(s.repos.clone_root, None);
+        // The folder for new worktrees is no longer a setting.
+        assert_eq!(s.worktrees.poll_secs, 9);
         // Files from before the setting existed copy included files.
         assert!(s.worktrees.copy_included);
         assert_eq!(s.terminal.scrollback, DEFAULT_SCROLLBACK);

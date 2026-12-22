@@ -582,6 +582,8 @@ impl App {
                 let status = snap.loaded.status;
                 if refs {
                     tab.worktrees.set_order(worktree_order);
+                    tab.worktrees
+                        .set_home(super::dialogs::worktrees_home(&tab.repo));
                     tab.worktrees.set_worktrees(&snap.worktrees);
                 }
                 let behind = parts_behind_head(tab.snapshot.as_deref(), &snap);
@@ -1269,14 +1271,10 @@ impl App {
                     path,
                     open,
                     include,
-                    agents,
                 } = &kind
                 {
                     if *include {
                         tasks.push(self.copy_included(id, path.clone()));
-                    }
-                    if !agents.is_empty() {
-                        self.agents_after_open.push((path.clone(), agents.clone()));
                     }
                     if *open {
                         tasks.push(self.update(Message::Open(path.clone())));

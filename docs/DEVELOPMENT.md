@@ -228,6 +228,7 @@ mod tests { /* update/nav 단위 테스트 */ }
 - History는 표시할 diff나 blame이 없으면 메인 영역 전체를 씁니다. 상세 영역을 열면 기본 비율은 목록 60%, 상세 40%이고 저장된 비율이 있으면 그 값을 우선합니다. 가로 구분선을 두 번 클릭하면 기본값으로 돌아갑니다. 첫 선택 뒤에는 줄어든 목록의 실제 높이로 선택 행을 다시 표시합니다.
 - 창이 좁아지면 Refs/Worktrees와 파일 목록의 표시 폭을 제한합니다(`Splitters::column_limits`). 글꼴 크기와 두 패널의 최소 폭을 고려해 diff에 가능한 한 창 너비의 절반 또는 64글자 너비 중 작은 쪽을 남깁니다. 창 크기만 바꿀 때 저장한 폭과 사이드바 열림 상태는 유지합니다.
 - diff 헤더 한 줄에 경로, 추가·삭제 수, 파일 이동과 보기 도구를 둡니다. 선택한 텍스트가 있으면 같은 높이에서 복사·부분 스테이징 도구를 보여 줍니다. 이름 변경과 모드 변경 등은 본문에 별도로 남깁니다.
+- 워크트리 패널은 메인 워크트리 카드를 맨 위에 고정하고, 연결된 워크트리는 구분선 아래 목록으로 나눕니다. 목록만 스크롤되고, 드래그와 ⇧↑/⇧↓는 연결된 카드끼리만 됩니다. 메인이 base라는 오해를 주지 않도록 트리 선으로 잇지 않습니다. 새 워크트리 폴더(`worktrees_home`) 밖에 있는 워크트리만 둘째 줄 끝에 경로를 보여 줍니다.
 - 워크트리 카드는 이름·상태, 변경·겹침 경고, 기준 브랜치와의 차이를 세 줄로 보여 줍니다. 선택한 카드와 기준 브랜치 카드는 셋째 줄에 원격 동기화 상태와 최근 커밋을 보여 줍니다. 셋째 줄에 마우스를 올리면 상세 정보를 볼 수 있습니다. 에이전트가 있으면 모든 카드에 한 줄을 더 확보해 목록과 드래그 위치를 맞춥니다.
 
 1. **모양은 Look이 정합니다** (PLAN.md §4-1)
@@ -294,7 +295,7 @@ mod tests { /* update/nav 단위 테스트 */ }
 - Windows에서 알아둘 차이
   - 실행 비트는 항상 `false`로 기록되고, undo의 심볼릭 링크 복원은 `Unsupported`입니다.
   - `GIT_EDITOR`·`GIT_SEQUENCE_EDITOR`는 Git for Windows의 내장 sh로 실행됩니다. 에디터 명령을 바꾸면 백슬래시·한글·공백 경로에서 interactive rebase(reword/squash)를 확인합니다.
-  - 폴더를 실제 경로로 바꿀 때는 `std::fs::canonicalize` 대신 `platform::canonicalize`를 씁니다. Windows의 `\\?\` 접두어를 지워서 git·탭의 경로와 같아집니다(테스트는 `gf_test_support::without_verbatim_prefix`).
+  - 폴더를 실제 경로로 바꿀 때는 `std::fs::canonicalize` 대신 `platform::canonicalize`를 씁니다. Windows의 `\\?\` 접두어를 지워서 git·탭의 경로와 같아집니다(하위 크레이트는 `gf_core::tool_path::without_verbatim`, 테스트는 `gf_test_support::without_verbatim_prefix`). `Repository::common_dir()`은 접두어가 남은 경로이고 설정 파일의 키로도 쓰므로 git에 넘기지 않습니다. 메인 워크트리의 위치는 `Repository::main_tree()`로 묻습니다.
 - Windows 개발 환경: Visual Studio Build Tools 2022(C++ 데스크톱 개발, onig 빌드에 필요), rustup stable, Git for Windows. 저장소는 짧은 경로에 두고 `core.longpaths true`, `core.autocrlf false`를 켭니다(줄끝은 `.gitattributes`가 정합니다).
 
 ### Jira 티켓 링크

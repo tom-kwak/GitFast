@@ -4688,6 +4688,88 @@ async fn a_new_worktree_checks_an_existing_branch_out_instead_of_failing() {
 }
 
 #[tokio::test]
+async fn new_worktrees_go_in_one_folder_whichever_tree_makes_them() {
+    let mut ui = Ui::open_with(|r| {
+        let linked = r.path().with_extension("linked");
+        r.git(&[
+            "worktree",
+            "add",
+            "-q",
+            "-b",
+            "feat",
+            &linked.display().to_string(),
+        ]);
+    })
+    .await;
+    let repo = ui.fixture.repo.path().to_path_buf();
+    let linked = repo.with_extension("linked");
+    let name = repo
+        .file_name()
+        .expect("name")
+        .to_string_lossy()
+        .into_owned();
+    let _ = ui.send(Message::Open(linked.clone())).await;
+    assert_eq!(ui.app.tabs.len(), 2, "the linked tree opened in a tab");
+    let _ = ui
+        .send(Message::RefsMode(worktrees::RefsMode::Worktrees))
+        .await;
+    let _ = ui.send(Message::Worktrees(worktrees::Message::New)).await;
+    let _ = ui
+        .send(Message::Dialog(dialog::Message::Field(0, "next".into())))
+        .await;
+    let placeholder = ui.app.dialog.as_ref().expect("dialog").fields[1]
+        .placeholder
+        .clone();
+    // The part joined on has the system's separator.
+    let folder = PathBuf::from(&placeholder);
+    assert!(
+        folder.ends_with(PathBuf::from(format!("{name}-worktrees")).join("next")),
+        "beside the main tree, not in the linked one's folder: {placeholder}"
+    );
+    let _ = ui.send(Message::Dialog(dialog::Message::Submit)).await;
+    let root = repo.with_file_name(format!("{name}-worktrees"));
+    assert!(root.join("next").exists(), "{} was created", root.display());
+    let _ = std::fs::remove_dir_all(root);
+    let _ = std::fs::remove_dir_all(linked);
+}
+
+#[tokio::test]
+async fn the_new_worktree_dialog_follows_the_branch_typed_in() {
+    let mut ui = Ui::open_with(|r| {
+        r.git(&["branch", "side"]);
+    })
+    .await;
+    let _ = ui
+        .send(Message::RefsMode(worktrees::RefsMode::Worktrees))
+        .await;
+    let _ = ui.send(Message::Worktrees(worktrees::Message::New)).await;
+    let name = ui.app.tabs[0].name();
+    let placeholder = |ui: &Ui| {
+        ui.app.dialog.as_ref().expect("dialog").fields[1]
+            .placeholder
+            .clone()
+    };
+    assert!(ui.shows("Check a branch out in its own folder."));
+    assert!(placeholder(&ui).ends_with(&format!("{name}-worktrees/<branch>")));
+
+    let _ = ui
+        .send(Message::Dialog(dialog::Message::Field(
+            0,
+            "feature/x".into(),
+        )))
+        .await;
+    assert!(ui.shows("Start the new branch feature/x in its own folder."));
+    let folder = |branch: &str| PathBuf::from(format!("{name}-worktrees")).join(branch);
+    assert!(PathBuf::from(placeholder(&ui)).ends_with(folder("feature-x")));
+
+    let _ = ui
+        .send(Message::Dialog(dialog::Message::Field(0, "side".into())))
+        .await;
+    assert!(ui.shows("Check side out in its own folder."));
+    assert!(PathBuf::from(placeholder(&ui)).ends_with(folder("side")));
+}
+
+#[tokio::test]
 async fn a_worktrees_branch_merges_into_its_base_in_the_tab_of_the_base() {
     let mut ui = Ui::open_with(|_| {}).await;
     let _ = ui
@@ -8248,11 +8330,9 @@ async fn the_credential_helper_is_checked_for_every_server_in_use() {
 }
 
 #[tokio::test]
-async fn settings_set_and_reset_the_clone_folder_independently_of_worktrees() {
+async fn settings_set_and_reset_the_clone_folder() {
     let mut ui = Ui::open().await;
     let clone_root = ui._home.path().join("My repositories");
-    let worktree_root = ui._home.path().join("worktrees");
-    ui.app.settings.worktrees.root = Some(worktree_root.clone());
     let url = "git@git.example.com:team/app.git";
     let default_root = crate::widgets::format::expand_tilde(gf_config::DEFAULT_CLONE_ROOT);
 
@@ -8280,10 +8360,6 @@ async fn settings_set_and_reset_the_clone_folder_independently_of_worktrees() {
             .await;
         let _ = ui.send(Message::Dialog(dialog::Message::Submit)).await;
         let saved = Settings::load(&ui.app.paths.settings_file()).expect("saved settings");
-        assert_eq!(
-            saved.worktrees.root.as_deref(),
-            Some(worktree_root.as_path())
-        );
         assert_eq!(
             saved.repos.clone_root.as_deref(),
             (expected == clone_root).then_some(clone_root.as_path())
@@ -11282,18 +11358,13 @@ fn an_agents_last_turn_shows_what_it_changed() {
 }
 
 #[tokio::test]
-async fn a_new_worktree_offers_to_start_a_connected_agent_in_it() {
+async fn agents_wait_for_their_own_trees_tab_to_open() {
     use crate::features::settings_view::{AgentRow, Probe};
     use gf_agent::install::HookState;
     let mut ui = Ui::open().await;
     let _ = ui
         .send(Message::RefsMode(worktrees::RefsMode::Worktrees))
         .await;
-    // Nothing connected: no such box.
-    let _ = ui.send(Message::Worktrees(worktrees::Message::New)).await;
-    assert!(!ui.shows("start claude in its terminal"));
-    let _ = ui.send(Message::Dialog(dialog::Message::Cancel)).await;
-
     ui.app.settings_page.agents = vec![AgentRow {
         provider: gf_agent::provider::find("claude").expect("provider"),
         file: PathBuf::from("settings.json"),
@@ -11302,8 +11373,10 @@ async fn a_new_worktree_offers_to_start_a_connected_agent_in_it() {
         after_install: None,
         additional_hook_file: None,
     }];
+    // The New worktree dialog does not start agents: the card does.
     let _ = ui.send(Message::Worktrees(worktrees::Message::New)).await;
-    assert!(ui.shows("start claude in its terminal"));
+    assert!(ui.shows("New worktree"));
+    assert!(!ui.shows("in its terminal"));
     let _ = ui.send(Message::Dialog(dialog::Message::Cancel)).await;
 
     // Once a tree's tab opens, its agents start there; another tree's
