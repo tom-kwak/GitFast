@@ -5,11 +5,13 @@
 //! over a local socket ([`transport`]) to the gf that started the terminal,
 //! which reads it ([`event`]) into what the agent is doing ([`session`]).
 //! Sessions are remembered ([`history`]) by the title the agent gives them
-//! ([`title`]), to be continued later.
+//! ([`title`]), to be continued later, and those started elsewhere are found
+//! in the agents' own files ([`outside`]).
 
 pub mod event;
 pub mod history;
 pub mod install;
+pub mod outside;
 pub mod provider;
 pub mod session;
 pub mod title;

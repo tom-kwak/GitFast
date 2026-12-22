@@ -189,6 +189,8 @@ pub enum Message {
     Agent(gf_agent::transport::Envelope),
     /// The agent sessions of earlier runs were read.
     AgentSessions(gf_agent::history::History),
+    /// The agent sessions run outside gf were looked for.
+    OutsideSessions(Vec<gf_agent::history::Record>),
     /// gf started (`true`) or stopped listening for agents' events.
     AgentSocket(bool),
     /// Ends the turns of agents that went quiet ([`terminal::AGENT_QUIET`]).
@@ -848,6 +850,7 @@ impl App {
             task,
             self.snapshot_ended_turns(),
             self.follow_agent_titles(),
+            self.follow_agent_folders(),
             self.sync_history_search(),
             self.load_due(),
         ]);
@@ -986,6 +989,7 @@ impl App {
             Message::Terminals(m) => self.on_terminal_card(m),
             Message::Agent(envelope) => self.on_agent_event(&envelope),
             Message::AgentSessions(read) => self.on_agent_sessions(read),
+            Message::OutsideSessions(found) => self.on_outside_sessions(found),
             Message::AgentSocket(ready) => {
                 self.agent_socket_ready = ready;
                 Task::none()
@@ -1093,7 +1097,13 @@ impl App {
                 } else {
                     Task::none()
                 };
-                Task::batch([task, poll, identity, recent_folders])
+                // One may have been left in another terminal to go on here.
+                let sessions = if focused {
+                    self.find_outside_sessions()
+                } else {
+                    Task::none()
+                };
+                Task::batch([task, poll, identity, recent_folders, sessions])
             }
             Message::Worktrees(m) => {
                 if matches!(

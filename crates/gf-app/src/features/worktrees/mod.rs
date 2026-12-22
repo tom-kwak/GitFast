@@ -310,7 +310,9 @@ pub struct State {
     /// The agent sessions seen, and those of each card's tree (worked out
     /// when either changes).
     history: Arc<History>,
-    sessions: HashMap<PathBuf, Vec<Record>>,
+    /// Those the agents ran outside gf.
+    outside: Arc<Vec<Record>>,
+    sessions: HashMap<PathBuf, Vec<sessions::Past>>,
 }
 
 /// Statuses read in the background, for [`Message::Loaded`].
@@ -877,20 +879,21 @@ impl State {
         true
     }
 
-    /// Takes the agent sessions seen so far.
-    pub fn set_sessions(&mut self, history: &Arc<History>) {
-        if !Arc::ptr_eq(&self.history, history) {
+    /// Takes the agent sessions seen so far, and those found `outside` gf.
+    pub fn set_sessions(&mut self, history: &Arc<History>, outside: &Arc<Vec<Record>>) {
+        if !Arc::ptr_eq(&self.history, history) || !Arc::ptr_eq(&self.outside, outside) {
             self.history = Arc::clone(history);
+            self.outside = Arc::clone(outside);
             self.place_sessions();
         }
     }
 
     fn place_sessions(&mut self) {
-        self.sessions = sessions::assign(&self.cards, &self.history, &self.starters);
+        self.sessions = sessions::assign(&self.cards, &self.history, &self.outside, &self.starters);
     }
 
     /// The past agent sessions of the tree at `path`, the latest first.
-    fn sessions_in(&self, path: &Path) -> &[Record] {
+    fn sessions_in(&self, path: &Path) -> &[sessions::Past] {
         self.sessions.get(path).map_or(&[], Vec::as_slice)
     }
 
@@ -3039,7 +3042,7 @@ mod tests {
         past(&mut history, "claude", "/a/src", 12);
         past(&mut history, "codex", "/a", 1);
         past(&mut history, "claude", "/removed", 3);
-        s.set_sessions(&Arc::new(history));
+        s.set_sessions(&Arc::new(history), &Arc::default());
         assert_eq!(s.sessions_in(Path::new("/a")).len(), 12);
         assert!(s.sessions_in(Path::new("/b")).is_empty());
 
@@ -3089,6 +3092,47 @@ mod tests {
         // Another agent connected: its sessions are listed too.
         s.set_starters(vec!["claude", "codex"]);
         assert_eq!(s.sessions_in(Path::new("/a")).len(), 13);
+    }
+
+    #[test]
+    fn a_card_lists_the_sessions_run_outside_gf_too() {
+        let mut s = state();
+        s.set_starters(vec!["claude"]);
+        let session = |id: &str, title: &str, cwd: &str, used| Record {
+            agent: "claude".into(),
+            session: id.into(),
+            title: title.into(),
+            titled: true,
+            cwd: cwd.into(),
+            transcript: None,
+            used,
+        };
+        let mut history = History::default();
+        history.prompted(session("ours", "in gf", "/a", 20));
+        history.forget("claude", "forgotten");
+        let outside = Arc::new(vec![
+            session("old", "older", "/a/src", 10),
+            session("new", "newer", "/a", 30),
+            session("ours", "found again", "/a", 40),
+            session("forgotten", "forgotten", "/a", 50),
+            session("else", "elsewhere", "/removed", 60),
+        ]);
+        s.set_sessions(&Arc::new(history), &outside);
+        let menu = s.sessions_menu(Path::new("/a")).expect("a menu");
+        assert_eq!(
+            labels(&menu),
+            ["1 new claude session", "2 newer", "3 in gf", "4 older"]
+        );
+        let marked: Vec<_> = menu
+            .entries
+            .iter()
+            .filter_map(|e| match e {
+                Entry::Item { shortcut, .. } => shortcut.as_deref(),
+                Entry::Separator => None,
+            })
+            .map(|age| age.starts_with("external · "))
+            .collect();
+        assert_eq!(marked, [true, false, true]);
     }
 
     #[test]

@@ -208,6 +208,13 @@ pub enum Purpose {
         session: String,
         at: Option<iced::Point>,
     },
+    /// Continue this session of agent `key` in a shell of the tree at `path`.
+    ResumeAgentSession {
+        path: std::path::PathBuf,
+        key: &'static str,
+        session: String,
+        cwd: std::path::PathBuf,
+    },
     /// Fields: name, email; set as git's global `user.name`/`user.email`.
     SetIdentity,
     SkipOperation,
@@ -1134,6 +1141,15 @@ impl App {
                 session,
                 at,
             } => self.forget_agent_session(&path, key, &session, at),
+            Purpose::ResumeAgentSession {
+                path,
+                key,
+                session,
+                cwd,
+            } => self.run_agent_in(
+                path,
+                crate::features::terminal::Message::Resume { key, session, cwd },
+            ),
             Purpose::SetIdentity => self.set_identity(value(0), value(1)),
             Purpose::Squash { repo, ids } => {
                 let message = super::advanced::commit_message(&value(0), &value(1));
