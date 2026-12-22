@@ -8330,11 +8330,9 @@ async fn the_credential_helper_is_checked_for_every_server_in_use() {
 }
 
 #[tokio::test]
-async fn settings_set_and_reset_the_clone_folder_independently_of_worktrees() {
+async fn settings_set_and_reset_the_clone_folder() {
     let mut ui = Ui::open().await;
     let clone_root = ui._home.path().join("My repositories");
-    let worktree_root = ui._home.path().join("worktrees");
-    ui.app.settings.worktrees.root = Some(worktree_root.clone());
     let url = "git@git.example.com:team/app.git";
     let default_root = crate::widgets::format::expand_tilde(gf_config::DEFAULT_CLONE_ROOT);
 
@@ -8362,10 +8360,6 @@ async fn settings_set_and_reset_the_clone_folder_independently_of_worktrees() {
             .await;
         let _ = ui.send(Message::Dialog(dialog::Message::Submit)).await;
         let saved = Settings::load(&ui.app.paths.settings_file()).expect("saved settings");
-        assert_eq!(
-            saved.worktrees.root.as_deref(),
-            Some(worktree_root.as_path())
-        );
         assert_eq!(
             saved.repos.clone_root.as_deref(),
             (expected == clone_root).then_some(clone_root.as_path())

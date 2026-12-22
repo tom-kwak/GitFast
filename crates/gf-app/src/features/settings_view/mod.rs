@@ -443,7 +443,6 @@ pub enum Message {
     CloseEditors,
     PickEditor(EditorPick),
     EditCloneRoot,
-    EditWorktreeRoot,
     /// Ask for the lines of scrollback each shell keeps.
     EditScrollback,
     /// ⌥ as Meta in the shells, or the layout's characters.
@@ -1032,10 +1031,6 @@ fn tools<'a>(t: &'a Tokens, p: &Props<'a>) -> Element<'a, Message> {
         .as_deref()
         .map_or_else(|| DEFAULT_CLONE_ROOT.to_owned(), widgets::format::tilde);
     let change = |m: Message| widgets::text_button(t, "Change", None, Some(m));
-    let root = match &wt.root {
-        Some(root) => mono(t, widgets::format::tilde(root)),
-        None => mono(t, "<repository>-worktrees/ beside each repository"),
-    };
     let item = |label: &'a str, value: Element<'a, Message>, note: String, m: Message| {
         column![
             labeled(
@@ -1103,12 +1098,6 @@ fn tools<'a>(t: &'a Tokens, p: &Props<'a>) -> Element<'a, Message> {
             mono(t, "gf terminal · in the worktree’s tab")
         ),
         heading(t, "NEW WORKTREES", None, None),
-        item(
-            "folder",
-            root.into(),
-            "where `worktree add` puts new trees".into(),
-            Message::EditWorktreeRoot,
-        ),
         column![
             labeled(
                 t,
