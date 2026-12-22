@@ -73,6 +73,12 @@ pub enum Purpose {
         to: Option<super::PushTo>,
     },
     PullStrategy(gf_core::model::RepoId),
+    /// Create `name` and switch this worktree to it, once asked (see
+    /// `App::start_branch`). Check: only create it.
+    StartBranch {
+        name: String,
+        from: Option<String>,
+    },
     CheckoutDetached(String),
     /// Go to the tab of the worktree that has a branch checked out.
     OpenWorktreeTab(PathBuf),
@@ -766,6 +772,34 @@ impl App {
         self.run_purpose(purpose, values, checks)
     }
 
+    pub(super) fn create_branch(
+        &mut self,
+        name: String,
+        from: Option<String>,
+        checkout: bool,
+    ) -> Task<Message> {
+        self.run_create_branch(format!("create branch {name}"), name, from, checkout)
+    }
+
+    fn run_create_branch(
+        &mut self,
+        label: String,
+        name: String,
+        from: Option<String>,
+        checkout: bool,
+    ) -> Task<Message> {
+        let target = format!("refs/heads/{name}");
+        let record = Record::new(undo::branches(&[&name], checkout));
+        let create = move |r: gf_git::Repository| async move {
+            r.create_branch(&name, from.as_deref(), checkout).await
+        };
+        if checkout {
+            self.checkout_op(target, label, record, create)
+        } else {
+            self.op_recorded(label, OpKind::Generic, Some(record), create)
+        }
+    }
+
     /// Runs a confirmed action. `values`/`checks` are the dialog's fields
     /// and check boxes, in order.
     pub(super) fn run_purpose(
@@ -820,23 +854,16 @@ impl App {
             } => self.apply_patches(patches, action, description),
             Purpose::NewBranch { from, unborn } => {
                 let name = value(0);
-                let checkout = unborn || check(0);
-                let label = if unborn {
-                    format!("next commit goes on {name}")
+                if unborn {
+                    let label = format!("next commit goes on {name}");
+                    self.run_create_branch(label, name, from, true)
+                } else if check(0) {
+                    self.start_branch(name, from)
                 } else {
-                    format!("create branch {name}")
-                };
-                let target = format!("refs/heads/{name}");
-                let record = Record::new(undo::branches(&[&name], checkout));
-                let create = move |r: gf_git::Repository| async move {
-                    r.create_branch(&name, from.as_deref(), checkout).await
-                };
-                if checkout {
-                    self.checkout_op(target, label, record, create)
-                } else {
-                    self.op_recorded(label, OpKind::Generic, Some(record), create)
+                    self.create_branch(name, from, false)
                 }
             }
+            Purpose::StartBranch { name, from } => self.create_branch(name, from, !check(0)),
             Purpose::RenameBranch { old } => {
                 let new = value(0);
                 self.op_recorded(
