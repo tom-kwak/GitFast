@@ -1,4 +1,4 @@
-//! Design tokens (PLAN.md §4-1).
+//! Design tokens (docs/DEVELOPMENT.md §4-2).
 //!
 //! Every color and size used by the UI comes from [`Tokens`]; widgets never
 //! hard-code colors. A theme is a color scheme (background, foreground and
