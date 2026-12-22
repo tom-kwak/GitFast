@@ -501,12 +501,7 @@ impl App {
             .map(str::to_owned);
         // All of a repository's trees in one folder, from whichever tree
         // this is: never nested in a linked tree.
-        let root = self
-            .settings
-            .worktrees
-            .root
-            .clone()
-            .unwrap_or_else(|| worktrees_root(tab.repo.main_tree(), tab.repo.cwd()));
+        let root = worktrees_home(&self.settings, &tab.repo);
         // Branches that exist: local ones, and remote ones by their short
         // name (git creates the local branch tracking it).
         let existing: Vec<String> = tab
@@ -1525,6 +1520,12 @@ fn worktree_dialog_line(branch: &str, is_new: bool) -> String {
         b if is_new => format!("Start the new branch {b} in its own folder."),
         b => format!("Check {b} out in its own folder."),
     }
+}
+
+/// The folder `repo`'s new worktrees go in.
+pub(super) fn worktrees_home(settings: &gf_config::Settings, repo: &gf_git::Repository) -> PathBuf {
+    let set = settings.worktrees.root.clone();
+    set.unwrap_or_else(|| worktrees_root(repo.main_tree(), repo.cwd()))
 }
 
 /// Where new worktrees go when the settings name no folder: one

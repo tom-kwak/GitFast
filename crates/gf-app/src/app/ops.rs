@@ -496,6 +496,12 @@ impl App {
             .and_then(|t| self.settings.worktrees.order.get(t.repo.common_dir()))
             .cloned()
             .unwrap_or_default();
+        let worktree_home = self
+            .tabs
+            .iter()
+            .find(|t| t.repo.id() == id)
+            .map(|t| super::dialogs::worktrees_home(&self.settings, &t.repo))
+            .unwrap_or_default();
         let Some(tab) = self.tab_mut(id) else {
             return Task::none();
         };
@@ -582,6 +588,7 @@ impl App {
                 let status = snap.loaded.status;
                 if refs {
                     tab.worktrees.set_order(worktree_order);
+                    tab.worktrees.set_home(worktree_home);
                     tab.worktrees.set_worktrees(&snap.worktrees);
                 }
                 let behind = parts_behind_head(tab.snapshot.as_deref(), &snap);

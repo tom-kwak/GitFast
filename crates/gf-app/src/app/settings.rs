@@ -695,6 +695,12 @@ impl App {
                 }
             }
         };
+        if tool == Tool::WorktreeRoot {
+            for tab in &mut self.tabs {
+                let home = super::dialogs::worktrees_home(&self.settings, &tab.repo);
+                tab.worktrees.set_home(home);
+            }
+        }
         self.save_settings();
         self.flash(NoteKind::Info, text);
         Task::none()
