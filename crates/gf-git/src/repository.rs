@@ -38,6 +38,8 @@ pub struct Repository {
     /// worktrees), with symlinks resolved so trees can be matched.
     pub(crate) common_dir: PathBuf,
     pub(crate) main_tree: MainTree,
+    /// The tree of the outermost repository this one is a submodule in.
+    pub(crate) superproject: Option<PathBuf>,
 }
 
 impl Repository {
@@ -45,14 +47,15 @@ impl Repository {
     /// working tree, the working tree root, or a bare repository).
     pub async fn open(path: impl AsRef<Path>, runner: GitRunner) -> Result<Self> {
         let path = path.as_ref();
-        // One process for all three: in a bare repository (or inside
+        // One process for all four: in a bare repository (or inside
         // `.git`) git prints the first two answers, then fails on
-        // `--show-toplevel`.
+        // `--show-toplevel`. The last prints nothing outside a submodule.
         let probe = GitCommand::new([
             "rev-parse",
             "--is-bare-repository",
             "--absolute-git-dir",
             "--show-toplevel",
+            "--show-superproject-working-tree",
         ])
         .current_dir(path)
         .read_only()
@@ -107,6 +110,16 @@ impl Repository {
             Some(top) => MainTree::Folder(top.clone()),
             None => MainTree::Bare(without_verbatim(common_dir.clone())),
         };
+        let superproject = match &main_tree {
+            MainTree::Folder(_) if !linked && out.success() => lines.next().map(PathBuf::from),
+            // The probe ran in another folder than the main tree.
+            MainTree::Folder(top) => superproject_of(top, &runner).await,
+            MainTree::Bare(_) | MainTree::Unknown => None,
+        };
+        let superproject = match superproject {
+            Some(parent) => Some(outermost(parent, &runner).await),
+            None => None,
+        };
         let handle = RepoHandle {
             id: RepoId::new(),
             workdir,
@@ -124,6 +137,7 @@ impl Repository {
             linked,
             common_dir,
             main_tree,
+            superproject,
         })
     }
 
@@ -150,6 +164,12 @@ impl Repository {
     /// are in the form git takes (unlike [`Self::common_dir`] on Windows).
     pub fn main_tree(&self) -> &MainTree {
         &self.main_tree
+    }
+
+    /// The working tree this repository's main tree is inside of as a
+    /// submodule: the outermost one, when submodules are nested.
+    pub fn superproject(&self) -> Option<&Path> {
+        self.superproject.as_deref()
     }
 
     pub fn handle(&self) -> &RepoHandle {
@@ -206,6 +226,24 @@ impl Repository {
 #[cfg(feature = "gix")]
 fn cli_only() -> bool {
     std::env::var("GF_GIT_BACKEND").is_ok_and(|v| v.eq_ignore_ascii_case("cli"))
+}
+
+/// The working tree that has the one at `tree` as a submodule.
+async fn superproject_of(tree: &Path, runner: &GitRunner) -> Option<PathBuf> {
+    let probe = GitCommand::new(["rev-parse", "--show-superproject-working-tree"])
+        .current_dir(tree)
+        .read_only()
+        .allow_failure();
+    let out = runner.run(&probe).await.ok()?;
+    out.stdout_str().lines().next().map(PathBuf::from)
+}
+
+/// Follows submodules up from `tree` to the repository that is not one.
+async fn outermost(mut tree: PathBuf, runner: &GitRunner) -> PathBuf {
+    while let Some(parent) = superproject_of(&tree, runner).await {
+        tree = parent;
+    }
+    tree
 }
 
 /// The main tree of the repository whose git dir is `common`, asked from a
