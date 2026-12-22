@@ -13,6 +13,11 @@
 //! - **Otherwise** (`feature/a` and `feature/b`, both from `develop`):
 //!   each tree's own work against the other's, shown on both, since either
 //!   may be merged first.
+//!
+//! The paths found so are candidates. [`Repository::both_changed`] then
+//! compares the two trees with each other: a file counts only when both
+//! changed it since *their* commits split (not when one tree has the
+//! other's commits) and it is not the same in both by now.
 
 use std::collections::{HashMap, HashSet};
 use std::future::Future;
@@ -20,7 +25,7 @@ use std::path::{Path, PathBuf};
 use std::sync::Arc;
 
 use gf_core::model::Oid;
-use gf_git::{Repository, WorktreeStatus};
+use gf_git::{Repository, TreeAt, TreePair, WorktreeStatus};
 
 use crate::widgets::format;
 
@@ -49,16 +54,15 @@ impl Overlap {
     }
 }
 
-/// One tree, as [`overlaps`] compares it.
+/// One tree, as [`pairs`] compares it.
 #[derive(Debug, Default)]
-pub struct Side<'a> {
-    pub name: &'a str,
+struct Side<'a> {
     /// Its work: files changed by its commits since its base and by its
     /// uncommitted changes, sorted. `None` when unknown.
-    pub touched: Option<&'a [PathBuf]>,
+    touched: Option<&'a [PathBuf]>,
     /// The tree that has this tree's base checked out, and the sorted files
     /// that tree changed after this one split off from it.
-    pub base: Option<BaseSide>,
+    base: Option<BaseSide>,
 }
 
 type BaseSide = (usize, Arc<[PathBuf]>);
@@ -66,58 +70,93 @@ type BaseSide = (usize, Arc<[PathBuf]>);
 /// Shared files shown per other tree before `(+n)`.
 const SHOWN: usize = 3;
 
-/// For each tree, the exact paths it changes that other trees change too,
-/// by tree (see the module docs for which changes count).
-pub fn overlaps(sides: &[Side<'_>]) -> Vec<Option<Overlap>> {
-    sides
+/// Two trees whose work has paths in common.
+#[derive(Debug, Clone, PartialEq, Eq)]
+struct Pair {
+    ours: usize,
+    theirs: usize,
+    /// `theirs` has the base of `ours` checked out: only `ours` is warned.
+    base: bool,
+    paths: Vec<PathBuf>,
+}
+
+/// Every two trees that change the same paths (see the module docs for
+/// which changes count).
+fn pairs(sides: &[Side<'_>]) -> Vec<Pair> {
+    let base_of = |i: usize| sides[i].base.as_ref().map(|(b, _)| *b);
+    let mut pairs = Vec::new();
+    for (i, side) in sides.iter().enumerate() {
+        let Some(mine) = side.touched else {
+            continue;
+        };
+        for (j, other) in sides.iter().enumerate().filter(|(j, _)| *j != i) {
+            let (theirs, base) = match &side.base {
+                Some((b, theirs)) if *b == j => (Some(&**theirs), true),
+                // `other` merges into this tree: the warning is its own.
+                _ if base_of(j) == Some(i) => continue,
+                // Seen from the other side already.
+                _ if j < i => continue,
+                _ => (other.touched, false),
+            };
+            let paths = theirs.map_or_else(Vec::new, |theirs| shared_files(mine, theirs));
+            if !paths.is_empty() {
+                pairs.push(Pair {
+                    ours: i,
+                    theirs: j,
+                    base,
+                    paths: paths.into_iter().map(Path::to_path_buf).collect(),
+                });
+            }
+        }
+    }
+    pairs
+}
+
+/// The warning of each tree in `names`, from the pairs it is in.
+fn overlaps(names: &[String], pairs: &[Pair]) -> Vec<Option<Overlap>> {
+    names
         .iter()
         .enumerate()
-        .map(|(i, side)| {
-            let mine = side.touched?;
-            let mut all = std::collections::HashSet::new();
-            let mut lines = Vec::new();
+        .map(|(i, _)| {
+            // The other tree, whether it is the base, and the files.
+            let mut others: Vec<_> = pairs
+                .iter()
+                .filter(|p| !p.paths.is_empty())
+                .filter_map(|p| match p {
+                    p if p.ours == i => Some((p.theirs, p.base, &p.paths)),
+                    p if p.theirs == i && !p.base => Some((p.ours, false, &p.paths)),
+                    _ => None,
+                })
+                .collect();
+            others.sort_unstable_by_key(|(other, ..)| *other);
+            let with = match others.as_slice() {
+                [] => return None,
+                [(other, ..)] => names[*other].clone(),
+                _ => format!("{} worktrees", others.len()),
+            };
+            let mut all = HashSet::new();
             let mut base = None;
-            for (j, other) in sides.iter().enumerate().filter(|(j, _)| *j != i) {
-                let is_base = side.base.as_ref().is_some_and(|(b, _)| *b == j);
-                let (shared, label) = match &side.base {
-                    Some((_, theirs)) if is_base => {
-                        let label = format!("{}, since this branch split off", other.name);
-                        (shared_files(mine, theirs), label)
-                    }
-                    // `other` merges into this tree: the warning is its own.
-                    _ if other.base.as_ref().is_some_and(|(b, _)| *b == i) => continue,
-                    _ => match other.touched {
-                        Some(theirs) => (shared_files(mine, theirs), other.name.to_owned()),
-                        None => continue,
-                    },
-                };
-                if shared.is_empty() {
-                    continue;
-                }
-                if is_base {
-                    base = Some(other.name);
-                }
-                let shown: Vec<String> = shared
+            let mut tip = vec!["other worktrees changed these files too".to_owned()];
+            for (other, is_base, paths) in others {
+                let name = &names[other];
+                let shown: Vec<String> = paths
                     .iter()
                     .take(SHOWN)
                     .map(|p| format::repo_path(p))
                     .collect();
-                let more = match shared.len().saturating_sub(SHOWN) {
+                let more = match paths.len().saturating_sub(SHOWN) {
                     0 => String::new(),
                     n => format!(" (+{n})"),
                 };
-                lines.push((other.name, format!("{label}: {}{more}", shown.join(", "))));
-                all.extend(shared);
+                let since = if is_base {
+                    base = Some(name);
+                    ", since this branch split off"
+                } else {
+                    ""
+                };
+                tip.push(format!("{name}{since}: {}{more}", shown.join(", ")));
+                all.extend(paths);
             }
-            if all.is_empty() {
-                return None;
-            }
-            let with = match lines.as_slice() {
-                [(name, _)] => (*name).to_owned(),
-                _ => format!("{} worktrees", lines.len()),
-            };
-            let mut tip = vec!["other worktrees changed these files too".to_owned()];
-            tip.extend(lines.into_iter().map(|(_, line)| line));
             tip.push(match base {
                 Some(base) => format!("merging may conflict: update from {base} first"),
                 None => "merging both may conflict".to_owned(),
@@ -131,41 +170,127 @@ pub fn overlaps(sides: &[Side<'_>]) -> Vec<Option<Overlap>> {
         .collect()
 }
 
+/// A tree read for its card.
+pub struct Tree {
+    pub path: PathBuf,
+    pub name: String,
+    /// The branch checked out there.
+    pub branch: Option<String>,
+    pub status: Result<WorktreeStatus, String>,
+}
+
+/// The warning of each tree, in the order of `trees`, which it hands back.
+pub async fn find(repo: &Repository, trees: Vec<Tree>) -> (Vec<Tree>, Vec<Option<Overlap>>) {
+    let bases = base_sides(repo, &trees).await;
+    let count = trees.len();
+    // Large trees have long lists: not on the async threads.
+    let found = tokio::task::spawn_blocking(move || {
+        let sides: Vec<_> = trees
+            .iter()
+            .zip(bases)
+            .map(|(t, base)| Side {
+                touched: t.status.as_ref().ok().and_then(|s| s.touched.as_deref()),
+                base,
+            })
+            .collect();
+        let pairs = pairs(&sides);
+        let compare: Vec<_> = pairs.iter().map(|p| tree_pair(&trees, p)).collect();
+        (trees, pairs, compare)
+    })
+    .await;
+    let Ok((trees, mut pairs, compare)) = found else {
+        return (Vec::new(), vec![None; count]);
+    };
+    if !pairs.is_empty() {
+        match repo.both_changed(&compare).await {
+            Ok(paths) => {
+                for (pair, paths) in pairs.iter_mut().zip(paths) {
+                    pair.paths = paths;
+                }
+            }
+            // Warn about too many files rather than none.
+            Err(e) => tracing::warn!(error = %e, "shared files compared by path only"),
+        }
+    }
+    let names: Vec<_> = trees.iter().map(|t| t.name.clone()).collect();
+    let overlaps = overlaps(&names, &pairs);
+    (trees, overlaps)
+}
+
+fn tree_pair(trees: &[Tree], pair: &Pair) -> TreePair {
+    let at = |i: usize, as_base: bool| {
+        let status = trees[i].status.as_ref().ok();
+        let head = status.and_then(|s| {
+            if as_base {
+                base_tip(s)
+            } else {
+                s.last_commit.as_ref().map(|c| &c.id)
+            }
+        });
+        TreeAt {
+            path: trees[i].path.clone(),
+            head: head.cloned(),
+            uncommitted: status.map_or_else(HashSet::new, |s| {
+                shared_files(&pair.paths, &s.uncommitted)
+                    .into_iter()
+                    .map(Path::to_path_buf)
+                    .collect()
+            }),
+        }
+    };
+    TreePair {
+        ours: at(pair.ours, false),
+        theirs: at(pair.theirs, pair.base),
+        paths: pair.paths.clone(),
+    }
+}
+
+/// The commit of the branch a tree has checked out. During a rebase or
+/// bisect HEAD is elsewhere for a while, but the branch is not.
+fn base_tip(status: &WorktreeStatus) -> Option<&Oid> {
+    status
+        .held
+        .as_ref()
+        .map(|(_, tip)| tip)
+        .or_else(|| status.last_commit.as_ref().map(|c| &c.id))
+}
+
 /// For each tree whose base is checked out in another tree, that tree and
 /// the files it changed after this one split off: its commits since the
-/// merge base and its uncommitted changes. `branches` are the trees'
-/// checked-out branches. Compatible comparisons share their path lists
-/// for this poll, including a single diff per pair of commit IDs.
-pub async fn base_sides(
-    repo: &Repository,
-    statuses: &[Result<WorktreeStatus, String>],
-    branches: &[Option<String>],
-) -> Vec<Option<BaseSide>> {
-    read_base_sides(statuses, branches, |fork, head| async move {
+/// merge base and its uncommitted changes. Compatible comparisons share
+/// their path lists for this poll, including a single diff per pair of
+/// commit IDs.
+async fn base_sides(repo: &Repository, trees: &[Tree]) -> Vec<Option<BaseSide>> {
+    read_base_sides(trees, |fork, head| async move {
         repo.changed_between(fork, head).await.ok()
     })
     .await
 }
 
 async fn read_base_sides<'a, Read>(
-    statuses: &'a [Result<WorktreeStatus, String>],
-    branches: &[Option<String>],
+    trees: &'a [Tree],
     read_diff: impl Fn(&'a Oid, &'a Oid) -> Read,
 ) -> Vec<Option<BaseSide>>
 where
     Read: Future<Output = Option<Vec<PathBuf>>>,
 {
-    let comparisons: Vec<_> = statuses
+    let holds = |tree: &Tree, base: &str| {
+        let held = tree.status.as_ref().ok().and_then(|s| s.held.as_ref());
+        held.is_some_and(|(branch, _)| branch == base)
+    };
+    let comparisons: Vec<_> = trees
         .iter()
-        .map(|status| {
-            let status = status.as_ref().ok()?;
+        .enumerate()
+        .map(|(i, tree)| {
+            let status = tree.status.as_ref().ok()?;
             let fork = status.merge_base.as_ref()?;
             let base = status.base.as_deref()?;
-            let index = branches
+            let index = trees
                 .iter()
-                .position(|branch| branch.as_deref() == Some(base))?;
-            let there = statuses.get(index)?.as_ref().ok()?;
-            let head = &there.last_commit.as_ref()?.id;
+                .position(|t| t.branch.as_deref() == Some(base) || holds(t, base))
+                .filter(|index| *index != i)?;
+            let there = trees[index].status.as_ref().ok()?;
+            let head = base_tip(there)?;
             Some((index, (fork, head), &there.uncommitted))
         })
         .collect();
@@ -229,9 +354,21 @@ mod tests {
         list.iter().map(PathBuf::from).collect()
     }
 
-    fn side<'a>(name: &'a str, touched: &'a [PathBuf]) -> Side<'a> {
+    /// The warnings when every candidate stands.
+    fn overlaps_of(sides: &[(&str, Side<'_>)]) -> Vec<Option<Overlap>> {
+        let names: Vec<_> = sides.iter().map(|(name, _)| (*name).to_owned()).collect();
+        let sides: Vec<_> = sides
+            .iter()
+            .map(|(_, s)| Side {
+                touched: s.touched,
+                base: s.base.clone(),
+            })
+            .collect();
+        overlaps(&names, &pairs(&sides))
+    }
+
+    fn side(touched: &[PathBuf]) -> Side<'_> {
         Side {
-            name,
             touched: Some(touched),
             base: None,
         }
@@ -268,15 +405,19 @@ mod tests {
             topic("main"),
             topic("develop"),
         ];
-        let branches = [
-            Some("main".into()),
-            Some("develop".into()),
-            None,
-            None,
-            None,
-        ];
+        let branches = [Some("main"), Some("develop"), None, None, None];
+        let trees: Vec<_> = statuses
+            .into_iter()
+            .zip(branches)
+            .map(|(status, branch)| Tree {
+                path: PathBuf::new(),
+                name: String::new(),
+                branch: branch.map(str::to_owned),
+                status,
+            })
+            .collect();
         let reads = AtomicUsize::new(0);
-        let sides = read_base_sides(&statuses, &branches, |from, to| {
+        let sides = read_base_sides(&trees, |from, to| {
             let (fork, head, reads) = (&fork, &head, &reads);
             async move {
                 assert_eq!(from, fork);
@@ -312,12 +453,14 @@ mod tests {
         let b = paths(&["f1", "f2", "f3", "f4"]);
         let c = paths(&["f1", "x"]);
         let d = paths(&["y"]);
-        let mut sides = vec![side("a", &a), side("b", &b), side("c", &c), side("d", &d)];
-        sides.push(Side {
-            name: "e",
-            ..Side::default()
-        });
-        let found = overlaps(&sides);
+        let mut sides = vec![
+            ("a", side(&a)),
+            ("b", side(&b)),
+            ("c", side(&c)),
+            ("d", side(&d)),
+        ];
+        sides.push(("e", Side::default()));
+        let found = overlaps_of(&sides);
         let a = found[0].as_ref().expect("a overlaps");
         assert_eq!(a.files, 4);
         assert_eq!(a.badge(), "⚠ 4 files also changed in 2 worktrees");
@@ -344,17 +487,23 @@ mod tests {
         let feature = paths(&["old.rs", "term.rs"]);
         let sibling = paths(&["old.rs"]);
         let sides = [
-            side("develop", &develop),
-            Side {
-                base: Some((0, paths(&["new.rs", "term.rs"]).into())),
-                ..side("feature", &feature)
-            },
-            Side {
-                base: Some((0, paths(&["new.rs"]).into())),
-                ..side("sibling", &sibling)
-            },
+            ("develop", side(&develop)),
+            (
+                "feature",
+                Side {
+                    base: Some((0, paths(&["new.rs", "term.rs"]).into())),
+                    ..side(&feature)
+                },
+            ),
+            (
+                "sibling",
+                Side {
+                    base: Some((0, paths(&["new.rs"]).into())),
+                    ..side(&sibling)
+                },
+            ),
         ];
-        let found = overlaps(&sides);
+        let found = overlaps_of(&sides);
         assert!(found[0].is_none(), "the base is not warned: {:?}", found[0]);
         let feature = found[1].as_ref().expect("feature overlaps");
         assert_eq!(feature.badge(), "⚠ 2 files also changed in 2 worktrees");
@@ -375,12 +524,15 @@ mod tests {
         let develop = paths(&["term.rs"]);
         let feature = paths(&["term.rs"]);
         let sides = [
-            side("develop", &develop),
-            Side {
-                base: Some((0, Arc::default())),
-                ..side("feature", &feature)
-            },
+            ("develop", side(&develop)),
+            (
+                "feature",
+                Side {
+                    base: Some((0, Arc::default())),
+                    ..side(&feature)
+                },
+            ),
         ];
-        assert_eq!(overlaps(&sides), [None, None]);
+        assert_eq!(overlaps_of(&sides), [None, None]);
     }
 }

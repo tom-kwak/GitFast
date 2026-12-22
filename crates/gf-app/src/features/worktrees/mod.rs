@@ -203,7 +203,7 @@ pub struct Card {
     /// The tab this view belongs to shows this tree.
     pub current: bool,
     /// Files this tree's work shares with other trees' (worked out once
-    /// the statuses are read, see [`overlap::overlaps`]).
+    /// the statuses are read, see [`overlap::find`]).
     pub overlap: Option<Overlap>,
     /// Being removed: shown as such and offering nothing until git is done
     /// (deleting a large folder takes seconds).
@@ -785,38 +785,34 @@ impl State {
                     }
                 });
                 let statuses = iced::futures::future::join_all(reads).await;
-                let bases = overlap::base_sides(&repo, &statuses, &branches).await;
+                let trees = paths
+                    .into_iter()
+                    .zip(names)
+                    .zip(branches)
+                    .zip(statuses)
+                    .map(|(((path, name), branch), status)| overlap::Tree {
+                        path,
+                        name,
+                        branch,
+                        status,
+                    })
+                    .collect();
+                let (trees, overlaps) = overlap::find(&repo, trees).await;
                 let real = resolve.await.unwrap_or_default();
                 Loaded {
                     request,
                     base,
-                    statuses: tokio::task::spawn_blocking(move || {
-                        let sides: Vec<_> = statuses
-                            .iter()
-                            .zip(&names)
-                            .zip(bases)
-                            .map(|((s, name), base)| overlap::Side {
-                                name,
-                                touched: s.as_ref().ok().and_then(|s| s.touched.as_deref()),
-                                base,
-                            })
-                            .collect();
-                        let overlaps = overlap::overlaps(&sides);
-                        paths
-                            .into_iter()
-                            .zip(statuses)
-                            .zip(overlaps)
-                            .enumerate()
-                            .map(|(i, ((path, status), overlap))| LoadedStatus {
-                                path,
-                                status,
-                                real: real.get(i).cloned().flatten(),
-                                overlap,
-                            })
-                            .collect()
-                    })
-                    .await
-                    .unwrap_or_default(),
+                    statuses: trees
+                        .into_iter()
+                        .zip(overlaps)
+                        .enumerate()
+                        .map(|(i, (tree, overlap))| LoadedStatus {
+                            path: tree.path,
+                            status: tree.status,
+                            real: real.get(i).cloned().flatten(),
+                            overlap,
+                        })
+                        .collect(),
                 }
             },
             |l| Message::Loaded(Box::new(l)),

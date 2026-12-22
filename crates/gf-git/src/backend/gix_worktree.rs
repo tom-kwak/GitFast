@@ -3,7 +3,8 @@
 //! CLI needs six to a dozen git processes per tree for it. Must equal the
 //! CLI's `WorktreeOps` (see `tests/gix_contract.rs`).
 
-use std::path::Path;
+use std::collections::HashMap;
+use std::path::{Path, PathBuf};
 use std::time::SystemTime;
 
 use gf_core::Result;
@@ -15,6 +16,10 @@ use gix::refs::TargetRef;
 use super::gix_backend::{count, err, head_id, oid, resolve, text, unsupported};
 use super::gix_status::status_with;
 use crate::cli::parse::log::split_message;
+use crate::ops::both_changed::{
+    Content, Files, Objects, TreePair, both_changed as shared_paths, content_without_reading,
+    files_to_read,
+};
 use crate::ops::worktree::{
     ACTIVITY_SAMPLE, LastCommit, MADE_HERE_CHECKED, SQUASH_TEXT_LIMIT, USUAL_BASES, WorktreeStatus,
     contains_text_changes, made_here, parse_created_from, status_counts, touched,
@@ -162,6 +167,12 @@ pub(super) fn worktree_status(path: &Path, base: Option<&str>) -> Result<Worktre
     let head = head_id(&repo)?;
     if let Some(head) = head {
         s.last_commit = Some(last_commit(&repo, head)?);
+    }
+    if report.head.branch.is_none()
+        && let Some(branch) = crate::ops::state::held_branch(repo.git_dir())
+        && let Ok(tip) = repo.rev_parse_single(format!("refs/heads/{branch}").as_str())
+    {
+        s.held = Some((branch, oid(tip.detach())));
     }
     let reflog = match report.head.branch.as_deref() {
         Some(branch) => branch_reflog(&repo, branch)?,
@@ -363,7 +374,84 @@ pub(super) fn changed_between(
     Ok(paths)
 }
 
-/// See `CliBackend::default_base`.
+/// See `WorktreeOps::both_changed`.
+pub(super) fn both_changed(
+    repo: &gix::Repository,
+    pairs: &[TreePair],
+) -> Result<Vec<Vec<PathBuf>>> {
+    let files: Files = files_to_read(pairs)
+        .into_iter()
+        .map(|(tree, paths)| (tree.to_path_buf(), contents(tree, &paths)))
+        .collect();
+    let id = |id: &gf_core::model::Oid| ObjectId::from_hex(id.as_str().as_bytes()).map_err(err);
+    let mut out = Vec::with_capacity(pairs.len());
+    for pair in pairs {
+        let objects = |commit: Option<ObjectId>| -> Result<Objects> {
+            let mut objects = Objects::new();
+            let Some(commit) = commit else {
+                return Ok(objects);
+            };
+            let tree = repo.find_commit(commit).map_err(err)?.tree().map_err(err)?;
+            for path in &pair.paths {
+                if let Some(entry) = tree.lookup_entry_by_path(path).map_err(err)? {
+                    objects.insert(path.clone(), entry.object_id().to_string());
+                }
+            }
+            Ok(objects)
+        };
+        let ours = pair.ours.head.as_ref().map(id).transpose()?;
+        let theirs = pair.theirs.head.as_ref().map(id).transpose()?;
+        let fork = ours
+            .zip(theirs)
+            .and_then(|(a, b)| repo.merge_base(a, b).ok().flatten())
+            .map(gix::Id::detach);
+        let fork = fork.map(|f| objects(Some(f))).transpose()?;
+        out.push(shared_paths(
+            pair,
+            fork.as_ref(),
+            &objects(ours)?,
+            &objects(theirs)?,
+            &files,
+        ));
+    }
+    Ok(out)
+}
+
+/// What the files at `paths` in the tree at `dir` hold, as git would store
+/// them. Files that cannot be read are left out: unknown.
+fn contents(dir: &Path, paths: &[&Path]) -> HashMap<PathBuf, Content> {
+    let mut found = HashMap::new();
+    let mut to_hash = Vec::new();
+    for path in paths {
+        match content_without_reading(&dir.join(path)) {
+            Some(content) => {
+                found.insert(path.to_path_buf(), content);
+            }
+            None => to_hash.push(*path),
+        }
+    }
+    if to_hash.is_empty() {
+        return found;
+    }
+    // Hashing goes through the object database: keep it off the disk.
+    let Ok(repo) = gix::open(dir).map(gix::Repository::with_object_memory) else {
+        return found;
+    };
+    let Ok((mut filters, index)) = repo.filter_pipeline(None) else {
+        return found;
+    };
+    for path in to_hash {
+        let Ok(name) = gix::path::into_bstr(path) else {
+            continue;
+        };
+        let name = gix::path::to_unix_separators_on_windows(name);
+        if let Ok(Some((id, ..))) = filters.worktree_file_to_object(name.as_ref(), &index) {
+            found.insert(path.to_path_buf(), Content::Object(id.to_string()));
+        }
+    }
+    found
+}
+
 /// See `WorktreeOps::pull_rebases`.
 pub(super) fn pull_rebases(path: &Path, branch: &str) -> Result<bool> {
     let repo = gix::open(path).map_err(err)?;
@@ -379,6 +467,7 @@ pub(super) fn pull_rebases(path: &Path, branch: &str) -> Result<bool> {
     Ok(value.as_deref().is_some_and(crate::ops::worktree::rebases))
 }
 
+/// See `CliBackend::default_base`.
 pub(super) fn default_base(repo: &gix::Repository) -> Result<Option<String>> {
     let local = |name: &str| exists(repo, &format!("refs/heads/{name}")).then(|| name.to_owned());
     if let Some(r) = repo
