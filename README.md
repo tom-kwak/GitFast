@@ -292,7 +292,10 @@ own worktree. Press `t` on a worktree to open it in a tab with its shell, run
   `+` to start another.
 - **Continue a past session**: the menu that starts an agent also lists the
   sessions gf saw in that worktree, by title. Picking one resumes it in a
-  new shell, or shows the shell it still runs in.
+  new shell, or shows the shell it still runs in. Sessions run outside gf,
+  in another terminal or the agent's own app, are listed too, marked
+  `external`; gf finds them in the agent's conversation files, which it
+  only reads.
 - **Status line**: its agent button shows the most pressing state of the
   agents in all tabs, and a click goes to that agent's shell.
 - **Set up once**: connect Claude Code, Codex or Copilot CLI in Settings →
