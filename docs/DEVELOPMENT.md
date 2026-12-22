@@ -294,7 +294,7 @@ mod tests { /* update/nav 단위 테스트 */ }
 - Windows에서 알아둘 차이
   - 실행 비트는 항상 `false`로 기록되고, undo의 심볼릭 링크 복원은 `Unsupported`입니다.
   - `GIT_EDITOR`·`GIT_SEQUENCE_EDITOR`는 Git for Windows의 내장 sh로 실행됩니다. 에디터 명령을 바꾸면 백슬래시·한글·공백 경로에서 interactive rebase(reword/squash)를 확인합니다.
-  - 폴더를 실제 경로로 바꿀 때는 `std::fs::canonicalize` 대신 `platform::canonicalize`를 씁니다. Windows의 `\\?\` 접두어를 지워서 git·탭의 경로와 같아집니다(테스트는 `gf_test_support::without_verbatim_prefix`).
+  - 폴더를 실제 경로로 바꿀 때는 `std::fs::canonicalize` 대신 `platform::canonicalize`를 씁니다. Windows의 `\\?\` 접두어를 지워서 git·탭의 경로와 같아집니다(하위 크레이트는 `gf_core::tool_path::without_verbatim`, 테스트는 `gf_test_support::without_verbatim_prefix`). `Repository::common_dir()`은 접두어가 남은 경로이고 설정 파일의 키로도 쓰므로 git에 넘기지 않습니다. 메인 워크트리의 위치는 `Repository::main_tree()`로 묻습니다.
 - Windows 개발 환경: Visual Studio Build Tools 2022(C++ 데스크톱 개발, onig 빌드에 필요), rustup stable, Git for Windows. 저장소는 짧은 경로에 두고 `core.longpaths true`, `core.autocrlf false`를 켭니다(줄끝은 `.gitattributes`가 정합니다).
 
 ### Jira 티켓 링크

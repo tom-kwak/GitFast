@@ -253,8 +253,8 @@ pub struct WorktreeSettings {
     /// [`Settings::load`] and moved there, never written.
     #[serde(skip_serializing)]
     pub editor: Option<String>,
-    /// Folder new worktrees go in; `None` puts them in
-    /// `<repo>-worktrees/` beside the repository.
+    /// Folder new worktrees go in; `None` puts all of a repository's in
+    /// `<repo>-worktrees/` beside its main tree, whichever tree adds them.
     pub root: Option<PathBuf>,
     /// Seconds between status reads of the other trees while the view is
     /// shown (their files are not watched).

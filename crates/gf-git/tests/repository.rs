@@ -7,7 +7,7 @@ use std::path::{Path, PathBuf};
 use common::{open, repo_with_merge, runner};
 use gf_core::GfError;
 use gf_core::model::{ChangeKind, ConflictKind, FileChange, RefKind, StatusEntry};
-use gf_git::{DiffOptions, DiffTarget, LogOrder, LogQuery, Repository};
+use gf_git::{DiffOptions, DiffTarget, LogOrder, LogQuery, MainTree, Repository};
 use gf_test_support::TestRepo;
 
 fn canonical(p: &Path) -> PathBuf {
@@ -61,6 +61,67 @@ async fn a_linked_tree_shares_the_main_trees_common_dir() {
     assert_ne!(main.handle().git_dir, other.handle().git_dir);
     assert_eq!(main.common_dir(), other.common_dir());
     assert_eq!(main.common_dir(), canonical(&repo.path().join(".git")));
+}
+
+/// The main tree as opened from `path`, with symlinks resolved.
+async fn main_tree(repo: &TestRepo, path: &Path) -> MainTree {
+    let opened = Repository::open(path, runner(repo)).await.unwrap();
+    match opened.main_tree() {
+        MainTree::Folder(p) => MainTree::Folder(canonical(p)),
+        MainTree::Bare(p) => MainTree::Bare(canonical(p)),
+        MainTree::Unknown => MainTree::Unknown,
+    }
+}
+
+#[tokio::test]
+async fn every_tree_knows_the_main_one() {
+    let repo = TestRepo::new();
+    repo.write("a.txt", "x\n");
+    repo.commit_all("init");
+    let dir = tempfile_dir();
+    let at = |name: &str| dir.path().join(name);
+    let git = |cwd: &Path, args: &[&str]| {
+        let mut all = vec!["-C", cwd.to_str().unwrap()];
+        all.extend(args);
+        repo.git(&all);
+    };
+    let link = |cwd: &Path, name: &str| {
+        let to = at(name);
+        let to = to.to_str().unwrap();
+        git(cwd, &["worktree", "add", "-q", "-b", name, to]);
+    };
+    let source = repo.path().to_str().unwrap();
+
+    link(repo.path(), "linked");
+    let main = MainTree::Folder(canonical(repo.path()));
+    assert_eq!(main_tree(&repo, repo.path()).await, main);
+    assert_eq!(main_tree(&repo, &at("linked")).await, main);
+
+    // A submodule's git dir is inside the parent's `.git`.
+    let parent = TestRepo::new();
+    let add = ["submodule", "add", "-q", source, "lib"];
+    parent.git(&[&["-c", "protocol.file.allow=always"], &add[..]].concat());
+    let lib = parent.path().join("lib");
+    link(&lib, "of-lib");
+    let main = MainTree::Folder(canonical(&lib));
+    assert_eq!(main_tree(&repo, &lib).await, main);
+    assert_eq!(main_tree(&repo, &at("of-lib")).await, main);
+
+    let bare = at("bare.git");
+    repo.git(&["clone", "-q", "--bare", source, bare.to_str().unwrap()]);
+    link(&bare, "of-bare");
+    let main = MainTree::Bare(canonical(&bare));
+    assert_eq!(main_tree(&repo, &bare).await, main);
+    assert_eq!(main_tree(&repo, &at("of-bare")).await, main);
+
+    // Git keeps no way back from a separate git dir to its tree.
+    let (sep, sep_git) = (at("sep"), at("sep-git"));
+    let separate = format!("--separate-git-dir={}", sep_git.display());
+    repo.git(&["clone", "-q", &separate, source, sep.to_str().unwrap()]);
+    link(&sep, "of-sep");
+    let main = MainTree::Folder(canonical(&sep));
+    assert_eq!(main_tree(&repo, &sep).await, main);
+    assert_eq!(main_tree(&repo, &at("of-sep")).await, MainTree::Unknown);
 }
 
 #[tokio::test]

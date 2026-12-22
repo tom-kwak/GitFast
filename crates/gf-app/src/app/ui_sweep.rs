@@ -4688,6 +4688,52 @@ async fn a_new_worktree_checks_an_existing_branch_out_instead_of_failing() {
 }
 
 #[tokio::test]
+async fn new_worktrees_go_in_one_folder_whichever_tree_makes_them() {
+    let mut ui = Ui::open_with(|r| {
+        let linked = r.path().with_extension("linked");
+        r.git(&[
+            "worktree",
+            "add",
+            "-q",
+            "-b",
+            "feat",
+            &linked.display().to_string(),
+        ]);
+    })
+    .await;
+    let repo = ui.fixture.repo.path().to_path_buf();
+    let linked = repo.with_extension("linked");
+    let name = repo
+        .file_name()
+        .expect("name")
+        .to_string_lossy()
+        .into_owned();
+    let _ = ui.send(Message::Open(linked.clone())).await;
+    assert_eq!(ui.app.tabs.len(), 2, "the linked tree opened in a tab");
+    let _ = ui
+        .send(Message::RefsMode(worktrees::RefsMode::Worktrees))
+        .await;
+    let _ = ui.send(Message::Worktrees(worktrees::Message::New)).await;
+    let _ = ui
+        .send(Message::Dialog(dialog::Message::Field(0, "next".into())))
+        .await;
+    let placeholder = ui.app.dialog.as_ref().expect("dialog").fields[1]
+        .placeholder
+        .clone();
+    // The part joined on has the system's separator.
+    let folder = PathBuf::from(&placeholder);
+    assert!(
+        folder.ends_with(PathBuf::from(format!("{name}-worktrees")).join("next")),
+        "beside the main tree, not in the linked one's folder: {placeholder}"
+    );
+    let _ = ui.send(Message::Dialog(dialog::Message::Submit)).await;
+    let root = repo.with_file_name(format!("{name}-worktrees"));
+    assert!(root.join("next").exists(), "{} was created", root.display());
+    let _ = std::fs::remove_dir_all(root);
+    let _ = std::fs::remove_dir_all(linked);
+}
+
+#[tokio::test]
 async fn the_new_worktree_dialog_follows_the_branch_typed_in() {
     let mut ui = Ui::open_with(|r| {
         r.git(&["branch", "side"]);
@@ -4713,13 +4759,14 @@ async fn the_new_worktree_dialog_follows_the_branch_typed_in() {
         )))
         .await;
     assert!(ui.shows("Start the new branch feature/x in its own folder."));
-    assert!(placeholder(&ui).ends_with(&format!("{name}-worktrees/feature-x")));
+    let folder = |branch: &str| PathBuf::from(format!("{name}-worktrees")).join(branch);
+    assert!(PathBuf::from(placeholder(&ui)).ends_with(folder("feature-x")));
 
     let _ = ui
         .send(Message::Dialog(dialog::Message::Field(0, "side".into())))
         .await;
     assert!(ui.shows("Check side out in its own folder."));
-    assert!(placeholder(&ui).ends_with(&format!("{name}-worktrees/side")));
+    assert!(PathBuf::from(placeholder(&ui)).ends_with(folder("side")));
 }
 
 #[tokio::test]

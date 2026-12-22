@@ -221,7 +221,9 @@ pub enum Purpose {
     },
     MarkResolved(PathBuf),
     /// Fields: branch, folder (empty: `root/<branch>`). Choice: start a
-    /// new branch at HEAD or `base`. Check: open it in a tab. A branch in
+    /// new branch at HEAD or `base`. `root`: one folder for all the
+    /// repository's trees (see [`worktrees_root`]). Check: open it in a
+    /// tab. A branch in
     /// `existing` (local, or a remote's) is checked out, not created; one
     /// in `checked_out` is refused (git allows a branch in one tree only).
     AddWorktree {
@@ -491,18 +493,20 @@ impl App {
         let Some(tab) = self.active_tab() else {
             return Task::none();
         };
-        let root = self.settings.worktrees.root.clone().unwrap_or_else(|| {
-            let cwd = tab.repo.cwd();
-            cwd.parent()
-                .unwrap_or(cwd)
-                .join(format!("{}-worktrees", tab.name()))
-        });
         let head = tab.head_label().unwrap_or_else(|| "HEAD".into());
         let base = tab
             .worktrees
             .base()
             .filter(|b| tab.head_label().as_deref() != Some(*b))
             .map(str::to_owned);
+        // All of a repository's trees in one folder, from whichever tree
+        // this is: never nested in a linked tree.
+        let root = self
+            .settings
+            .worktrees
+            .root
+            .clone()
+            .unwrap_or_else(|| worktrees_root(tab.repo.main_tree(), tab.repo.cwd()));
         // Branches that exist: local ones, and remote ones by their short
         // name (git creates the local branch tracking it).
         let existing: Vec<String> = tab
@@ -1523,6 +1527,38 @@ fn worktree_dialog_line(branch: &str, is_new: bool) -> String {
     }
 }
 
+/// Where new worktrees go when the settings name no folder: one
+/// `<repo>-worktrees` folder beside the main tree, whichever tree asks.
+/// `cwd`: the asking tree, for when the main one is not known.
+fn worktrees_root(main: &gf_git::MainTree, cwd: &std::path::Path) -> PathBuf {
+    use gf_git::MainTree;
+    let name_of = |p: &std::path::Path| {
+        p.file_name()
+            .map(|n| n.to_string_lossy().into_owned())
+            .unwrap_or_default()
+    };
+    let (repo, name) = match main {
+        MainTree::Folder(top) => (top.as_path(), name_of(top)),
+        MainTree::Bare(dir) => match (name_of(dir), dir.parent()) {
+            // `gf/.bare` with its trees beside it: the repository is `gf`.
+            (name, Some(parent)) if name == ".git" || name == ".bare" => (parent, name_of(parent)),
+            // Not a hidden folder for `.dotfiles`. `gf.git` keeps its
+            // name: a clone `gf` may be beside it.
+            (name, _) => (dir.as_path(), name.trim_start_matches('.').to_owned()),
+        },
+        MainTree::Unknown => match cwd.parent() {
+            // Made here before: its siblings go beside it.
+            Some(parent) if name_of(parent).ends_with("-worktrees") => {
+                return parent.to_path_buf();
+            }
+            _ => (cwd, name_of(cwd)),
+        },
+    };
+    repo.parent()
+        .unwrap_or(repo)
+        .join(format!("{name}-worktrees"))
+}
+
 /// The folder a new worktree of `branch` gets, shown in the empty folder
 /// field.
 fn worktree_folder_hint(root: &std::path::Path, branch: &str) -> String {
@@ -1626,13 +1662,37 @@ mod tests {
     }
 
     #[test]
+    fn all_trees_of_a_repository_go_in_one_folder_beside_it() {
+        use gf_git::MainTree::{Bare, Folder, Unknown};
+        let root = |main, cwd: &str| worktrees_root(&main, std::path::Path::new(cwd));
+        let gf = PathBuf::from("/w/gf-worktrees");
+        assert_eq!(root(Folder("/w/gf".into()), "/w/gf"), gf);
+        assert_eq!(root(Folder("/w/gf".into()), "/x/linked"), gf);
+        // Bare in a folder of its own, its trees beside it.
+        assert_eq!(root(Bare("/w/gf/.bare".into()), "/w/gf/main"), gf);
+        assert_eq!(root(Bare("/w/gf/.git".into()), "/w/gf/.git"), gf);
+        // Not shared with a clone `gf` beside it.
+        assert_eq!(
+            root(Bare("/w/gf.git".into()), "/w/gf.git"),
+            PathBuf::from("/w/gf.git-worktrees")
+        );
+        assert_eq!(
+            root(Bare("/home/me/.dotfiles".into()), "/x/linked"),
+            PathBuf::from("/home/me/dotfiles-worktrees")
+        );
+        // Main tree unknown: beside this one, without nesting.
+        assert_eq!(root(Unknown, "/w/gf"), gf);
+        assert_eq!(root(Unknown, "/w/gf-worktrees/x"), gf);
+    }
+
+    #[test]
     fn the_folder_hint_follows_the_branch() {
         let root = std::path::Path::new("/w/gf-worktrees");
         assert_eq!(worktree_folder_hint(root, ""), "/w/gf-worktrees/<branch>");
         assert_eq!(worktree_folder_hint(root, "/"), "/w/gf-worktrees/<branch>");
         assert_eq!(
             worktree_folder_hint(root, "feature/x"),
-            "/w/gf-worktrees/feature-x"
+            root.join("feature-x").display().to_string()
         );
     }
 

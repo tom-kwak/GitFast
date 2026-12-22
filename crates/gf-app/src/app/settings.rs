@@ -610,7 +610,7 @@ impl App {
             ),
             Tool::WorktreeRoot => (
                 "Folder for new worktrees",
-                "Leave it empty to put them in <repository>-worktrees/ beside each repository.",
+                "Leave it empty to put all of a repository's worktrees in <repository>-worktrees/ beside it.",
                 "folder",
                 wt.root
                     .as_deref()
