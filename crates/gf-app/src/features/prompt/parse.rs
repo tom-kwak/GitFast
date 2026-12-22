@@ -412,8 +412,8 @@ mod tests {
         assert_eq!(parse(":settings"), Ok(Some(PromptCommand::Settings)));
         assert!(parse(":tab 0").is_err());
         assert_eq!(
-            parse(":theme dracula"),
-            Ok(Some(PromptCommand::Theme(Some("dracula".into()))))
+            parse(":theme mono"),
+            Ok(Some(PromptCommand::Theme(Some("mono".into()))))
         );
         assert_eq!(parse("?"), Ok(Some(PromptCommand::Help)));
         assert_eq!(parse(":q"), Ok(Some(PromptCommand::Quit)));

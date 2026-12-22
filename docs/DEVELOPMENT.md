@@ -237,7 +237,7 @@ mod tests { /* update/nav 단위 테스트 */ }
 - 워크트리 카드는 이름·상태, 변경·겹침 경고, 기준 브랜치와의 차이를 세 줄로 보여 줍니다. 선택한 카드와 기준 브랜치 카드는 셋째 줄에 원격 동기화 상태와 최근 커밋을 보여 줍니다. 셋째 줄에 마우스를 올리면 상세 정보를 볼 수 있습니다. 에이전트가 있으면 모든 카드에 한 줄을 더 확보해 목록과 드래그 위치를 맞춥니다.
 
 1. **모양은 Look이 정합니다** (PLAN.md §4-1)
-   - 테마는 색 구성과 모양(`theme::Look`)의 조합입니다. 기본 테마 Studio는 시스템 밝기를 따르며 Studio Dark, Studio Light와 함께 `Look::STUDIO`(Inter 글꼴, 선 아이콘, 회색 컨트롤)를 씁니다. Mono 계열(예전 이름 Modern, 코드와 설정 키는 `modern*`)은 `Look::MODERN`(고정폭 글꼴, 둥근 모서리, 옅게 채운 버튼, 알약 배지, 선 아이콘)을 씁니다. Classic 계열과 Dracula는 `Look::TERMINAL`(직각, 그림자 없음, `[ OK ]` 버튼)을 씁니다.
+   - 테마는 색 구성과 모양(`theme::Look`)의 조합입니다. 기본 테마 Studio는 시스템 밝기를 따르며 Studio Dark, Studio Light와 함께 `Look::STUDIO`(Inter 글꼴, 선 아이콘, 회색 컨트롤)를 씁니다. Mono 계열(예전 이름 Modern, 코드와 설정 키는 `modern*`)은 `Look::MODERN`(고정폭 글꼴, 둥근 모서리, 옅게 채운 버튼, 알약 배지, 선 아이콘)을 씁니다. Classic 계열은 `Look::TERMINAL`(직각, 그림자 없음, `[ OK ]` 버튼)을 씁니다.
    - 피처 코드는 글꼴·모서리·그림자·괄호를 직접 정하지 않습니다.
      - 글자는 `widgets::mono` / `dim` / `colored`로 씁니다. 이 글자들은 Look에 따라 고정폭이거나 Inter(`theme/font.rs`, 파일은 `assets/fonts/`)이므로 **공백으로 열을 맞추지 않습니다**. 코드·해시·줄 번호·명령 출력처럼 항상 고정폭이어야 하는 글자는 `widgets::code`를 씁니다. 입력창에는 `.font(widgets::text_font(t))`를 붙입니다. 글자를 폭에 맞춰 자를 때는 평균이 아니라 실제 글자 폭 `t.letter_cols(c)`로 재고(`format::truncate_measured`), 문자 아이콘 하나가 들어갈 칸은 `t.glyph_width()`로 잡습니다.
      - 아이콘은 터미널 모양의 문자로 적고(`⇣ pull`, `▾`) `widgets::label`(버튼 문구) / `icon_text`(이름이 든 글자, `⎇ main`) / `glyph`(문자 하나)로 그립니다. Mono와 Studio에서는 `widgets/icon.rs`의 선 아이콘으로 바뀌고, 표에 없는 문자는 그대로 나옵니다.
@@ -248,7 +248,7 @@ mod tests { /* update/nav 단위 테스트 */ }
    - 떠 있는 상자는 `style::modal`(다이얼로그·피커) / `floating_panel`(설정 창), 배너는 `style::banner`, 포커스 테두리는 `style::focus_ring`으로 그립니다. 테두리를 직접 만들 때는 `style::box_border` / `control_border`를 씁니다. `Border { radius: 0.0, .. }`를 직접 쓰지 않습니다.
    - 패널은 `widgets::panel_with_action` / `accent_panel`로 만듭니다(헤더 컨트롤이 없으면 `space()`). 접어서 내용만큼만 차지하는 패널은 `panel_fit_with_action`을 씁니다(예: details를 닫은 커밋 박스). 터미널 모양에서는 직각 상자, modern에서는 둥근 카드입니다.
    - 작업 트리 파일 행은 모든 테마에서 상태 문자와 stage 체크박스 사이에 6px 이상을 확보합니다. 트리 보기의 상태 칸은 `M`이 들어가도록 글자 크기만큼 확보하고 폴더 들여쓰기도 이 칸에 맞춥니다.
-   - 테마는 `presets/mod.rs`의 `PRESETS`와 `CHOICES`에 등록합니다. `CHOICES`는 설정 파일에 쓰는 키, 명령 이름, 화면 표시 이름을 한곳에 둡니다. Classic 및 Dracula 팔레트는 `presets/palettes.rs`에, Mono 팔레트는 `presets/modern.rs`에, Studio 팔레트는 `presets/studio.rs`에 둡니다. 새 모양은 `theme/look.rs`에 추가합니다. 시스템 모드를 따르는 키는 `FOLLOW_SYSTEM`에, 이전 설정 키의 별칭은 `gf_config::canonical_theme_name`에 등록합니다.
+   - 테마는 `presets/mod.rs`의 `PRESETS`와 `CHOICES`에 등록합니다. `CHOICES`는 설정 파일에 쓰는 키, 명령 이름, 화면 표시 이름을 한곳에 둡니다. Classic 팔레트는 `presets/palettes.rs`에, Mono 팔레트는 `presets/modern.rs`에, Studio 팔레트는 `presets/studio.rs`에 둡니다. 새 모양은 `theme/look.rs`에 추가합니다. 시스템 모드를 따르는 키는 `FOLLOW_SYSTEM`에, 이전 설정 키와 없앤 테마의 별칭은 `gf_config::canonical_theme_name`에 등록합니다.
    - Settings → Appearance의 테마 카드는 각 테마의 토큰으로 저장소 화면을 축소해서 그립니다. 시스템을 따르는 카드는 이름 옆에 `auto`를 붙이고 현재 OS 밝기로 보여 줍니다. 카드 클릭과 좌우 방향키는 테마를 즉시 적용하고 저장합니다.
 2. **색은 토큰만** 씁니다. 색 상수를 직접 쓰지 않습니다.
    - 예외: 에이전트 제품 마크(`widgets::agent_logo`)는 브랜드 색 그대로 그립니다. 색을 바꾸면 브랜드 마크가 아니게 되기 때문입니다([AI_INTEGRATION.md](AI_INTEGRATION.md) §4 "제품 마크").

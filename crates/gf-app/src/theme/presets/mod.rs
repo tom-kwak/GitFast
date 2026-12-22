@@ -11,7 +11,7 @@ use iced::Color;
 
 use super::{Look, Tokens};
 
-/// Saved key for Classic System.
+/// Saved key for Classic, which follows the system mode.
 const SYSTEM: &str = "system";
 
 /// Theme settings that follow the system mode: `(name, dark, light)`.
@@ -60,11 +60,6 @@ const PRESETS: &[Preset] = &[
         look: Look::STUDIO,
         build: studio::studio_light,
     },
-    Preset {
-        name: "dracula",
-        look: Look::TERMINAL,
-        build: palettes::dracula,
-    },
 ];
 
 /// A theme selection with a stable settings key and user-facing names.
@@ -110,8 +105,8 @@ pub const CHOICES: &[ThemeChoice] = &[
     },
     ThemeChoice {
         key: SYSTEM,
-        command: "classic-system",
-        label: "Classic System",
+        command: "classic",
+        label: "Classic",
     },
     ThemeChoice {
         key: "dark",
@@ -123,16 +118,15 @@ pub const CHOICES: &[ThemeChoice] = &[
         command: "classic-light",
         label: "Classic Light",
     },
-    ThemeChoice {
-        key: "dracula",
-        command: "dracula",
-        label: "Dracula",
-    },
 ];
 
-/// Command names the Mono themes had before; as keys, `dark` and `light`
+/// Command names the Mono and Classic themes had before; as keys, `dark` and `light`
 /// are the classic ones.
-const OLD_COMMANDS: &[(&str, &str)] = &[("dark", "modern-dark"), ("light", "modern-light")];
+const OLD_COMMANDS: &[(&str, &str)] = &[
+    ("dark", "modern-dark"),
+    ("light", "modern-light"),
+    ("classic-system", SYSTEM),
+];
 
 /// Resolves a command name or legacy alias to its settings key.
 pub fn choice(name: &str) -> Option<&'static str> {
@@ -223,6 +217,9 @@ mod tests {
                 assert!(CHOICES.iter().all(|choice| choice.command != old));
             }
         }
+        // Dracula was removed: a saved choice draws the nearest theme.
+        assert_eq!(choice("dracula"), Some("dark"));
+        assert_eq!(preset("dracula"), preset("dark"));
         assert_eq!(choice("nope"), None);
     }
 
@@ -232,7 +229,7 @@ mod tests {
         assert_eq!(resolve(SYSTEM, false), "light");
         assert_eq!(resolve("modern", true), "modern-dark");
         assert_eq!(resolve("modern", false), "modern-light");
-        assert_eq!(resolve("dracula", false), "dracula");
+        assert_eq!(resolve("dark", false), "dark");
         assert!(follows_system(SYSTEM) && follows_system("modern"));
         assert!(!follows_system("modern-dark"));
     }
@@ -261,14 +258,15 @@ mod tests {
         for old in ["light", "modern-light"] {
             assert_eq!(choice(old), choice("mono-light"));
         }
-        assert_eq!(choice("system"), choice("classic-system"));
+        for old in ["system", "classic-system"] {
+            assert_eq!(choice(old), choice("classic"));
+        }
     }
 
     #[test]
     fn each_theme_carries_the_look_of_its_family() {
         assert_eq!(preset("dark").look, Look::TERMINAL);
         assert_eq!(preset("light").look, Look::TERMINAL);
-        assert_eq!(preset("dracula").look, Look::TERMINAL);
         assert_eq!(preset("modern-dark").look, Look::MODERN);
         assert_eq!(preset("modern-light").look, Look::MODERN);
         assert_eq!(preset("studio-dark").look, Look::STUDIO);

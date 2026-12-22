@@ -112,10 +112,11 @@ pub const DEFAULT_REFS_COLS: f32 = 36.0;
 /// Default share of the HISTORY mode's height the commit list takes.
 pub const DEFAULT_HISTORY_SHARE: f32 = 0.6;
 
-/// Maps saved theme aliases from older versions to the current names.
+/// Maps theme names saved by older versions to the current names. The removed
+/// Dracula theme becomes Classic Dark, the dark theme with the same look.
 pub fn canonical_theme_name(name: &str) -> &str {
     match name {
-        "gf-dark" | "cd-dark" | "claude-dark" => "dark",
+        "gf-dark" | "cd-dark" | "claude-dark" | "dracula" => "dark",
         "gf-light" | "cd-light" | "claude-light" => "light",
         _ => name,
     }
@@ -422,6 +423,7 @@ mod tests {
             ("gf-dark", "dark"),
             ("cd-dark", "dark"),
             ("claude-dark", "dark"),
+            ("dracula", "dark"),
             ("gf-light", "light"),
             ("cd-light", "light"),
             ("claude-light", "light"),
