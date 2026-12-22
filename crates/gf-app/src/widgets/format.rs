@@ -229,8 +229,22 @@ pub fn changed_range(a: &str, b: &str) -> std::ops::Range<usize> {
     prefix..a.len() - suffix
 }
 
+/// `s` with its first letter in upper case: `claude` → `Claude`.
+pub fn capitalized(s: &str) -> String {
+    let mut chars = s.chars();
+    chars.next().map_or_else(String::new, |first| {
+        first.to_uppercase().chain(chars).collect()
+    })
+}
+
 #[cfg(test)]
 mod tests {
+    #[test]
+    fn a_name_starts_with_a_capital() {
+        assert_eq!(super::capitalized("claude"), "Claude");
+        assert_eq!(super::capitalized(""), "");
+    }
+
     #[test]
     fn counts_say_one_or_many() {
         assert_eq!(super::count(1u32, "commit"), "1 commit");

@@ -227,10 +227,11 @@ impl Session {
     /// VS Code's `${process}`).
     pub fn name(&self) -> String {
         if let Some(agent) = &self.agent {
-            // Subagents at work: `claude ·2`.
+            // Subagents at work: `Claude ·2`.
+            let name = crate::widgets::format::capitalized(agent.provider.key);
             return match agent.running_subagents() {
-                0 => agent.provider.key.to_owned(),
-                n => format!("{} ·{n}", agent.provider.key),
+                0 => name,
+                n => format!("{name} ·{n}"),
             };
         }
         match self.job() {
@@ -1606,7 +1607,7 @@ impl State {
     }
 
     /// The panel title: with one shell, what it runs (`TERMINAL · zsh`),
-    /// and what its agent does (`TERMINAL · claude · Edit src/x.rs`).
+    /// and what its agent does (`TERMINAL · Claude · Edit src/x.rs`).
     pub fn title(&self) -> String {
         match self.lone() {
             Some(s) => match s.agent() {
@@ -2190,8 +2191,8 @@ mod tests {
         assert!(list::width(&t, true) < list::width(&t, false));
         assert_eq!(list::narrow_hint("zsh", "zsh".into()), "zsh");
         assert_eq!(
-            list::narrow_hint("claude", "Claude Code · working".into()),
-            "claude · Claude Code · working"
+            list::narrow_hint("Claude", "Claude Code · working".into()),
+            "Claude · Claude Code · working"
         );
     }
 
@@ -2628,7 +2629,13 @@ mod tests {
         let mark = |job| list::mark(&t, &job);
         assert_eq!(mark(Job::Idle), ("❯", t.dim));
         assert_eq!(mark(Job::Running(Some("vim".into()))), ("●", t.accent()));
-        let agent = |a| list::agent_mark(&t, &a);
+        let agent = |a| {
+            let state = list::agent_state(&a);
+            (
+                state.glyph(),
+                crate::features::worktrees::agent_color(&t, state),
+            )
+        };
         assert_eq!(
             agent(gf_agent::Activity::Asking("Bash rm x".into())),
             ("?", t.warning())

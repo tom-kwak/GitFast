@@ -16,7 +16,7 @@ use iced::widget::{Row, button, container, row, space};
 use iced::{Alignment, Element, Length, Padding};
 
 use crate::features::command_log::NoteKind;
-use crate::features::worktrees::{AgentState, agent_color};
+use crate::features::worktrees::{AgentState, agent_color, agent_glyph};
 use crate::repo_tab::RepoTab;
 use crate::theme::{Tokens, style};
 use crate::widgets::{self, colored, dim, mono};
@@ -476,14 +476,15 @@ pub fn view<'a, M: Clone + 'a>(
     }
     if let Some(panels) = panels {
         let agent = panels.agent.map(|agent| {
-            let (mark, color) = agent.state.map_or(("✦", t.fg), |state| {
-                (state.glyph(), agent_color(t, state))
-            });
+            let mark = agent.state.map_or_else(
+                || widgets::glyph(t, "✦", t.fg),
+                |state| agent_glyph(t, state, agent_color(t, state)),
+            );
             widgets::tip_top(
                 t,
                 button(
                     row![
-                        widgets::glyph(t, mark, color),
+                        mark,
                         agent.logo.and_then(|key| widgets::agent_logo(t, key)),
                         mono(t, t.action(&agent.label)),
                     ]

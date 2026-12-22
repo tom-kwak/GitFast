@@ -1552,7 +1552,7 @@ impl State {
                 let a = &on.agent;
                 let color = agent_color(t, a.state);
                 // In the column of the tree's own `●` / `◉`, as large.
-                let mark = widgets::glyph(t, a.state.glyph(), color);
+                let mark = agent_glyph(t, a.state, color);
                 let what = vec![(a.text().to_owned(), Part::Agent(a.state))];
                 // Other agents in the tree, then which agent works here and
                 // how long it is in its state, as the tree's own tag above.
@@ -1599,9 +1599,9 @@ impl State {
                         widgets::agent_logo(t, a.key)
                             .map(|logo| logo.width(t.small()).height(t.small()).into()),
                     )
-                    .chain([widgets::status_tag(
+                    .chain([widgets::name_tag(
                         t,
-                        a.key.to_uppercase(),
+                        format::capitalized(a.key),
                         Some(age),
                         color,
                     )])
@@ -1817,6 +1817,16 @@ pub fn agent_color(t: &Tokens, state: AgentState) -> iced::Color {
         AgentState::Done => t.success(),
         AgentState::Working => t.accent(),
         AgentState::Waiting => t.dim,
+    }
+}
+
+/// An agent's state mark in `color` (its [`agent_color`], as a rule), the
+/// same everywhere gf shows one; it blinks while the agent works.
+pub fn agent_glyph<'a, M: 'a>(t: &Tokens, state: AgentState, color: iced::Color) -> Element<'a, M> {
+    if state == AgentState::Working {
+        widgets::blinking_glyph(t, state.glyph(), color)
+    } else {
+        widgets::glyph(t, state.glyph(), color)
     }
 }
 

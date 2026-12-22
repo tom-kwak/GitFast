@@ -9,7 +9,7 @@
 //! │ └● ⎇ feature/payment     EDITING 12s  │
 //! │      3 uncommitted                    │
 //! │      ↑2 · Fix rounding in totals 3h   │
-//! │  ?   Bash rm -rf build    [CLAUDE] 2m │
+//! │  ?   Bash rm -rf build    [Claude] 2m │
 //! ╰───────────────────────────────────────╯
 //! ```
 
