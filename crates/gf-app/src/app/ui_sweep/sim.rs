@@ -116,6 +116,7 @@ impl<'a> Sim<'a> {
     }
 
     /// Draws the window as at `now` from here on, for what moves by itself.
+    #[cfg(unix)] // Its one caller runs a shell.
     pub fn set_time(&mut self, now: iced_test::core::time::Instant) {
         self.now = Some(now);
     }
@@ -171,6 +172,7 @@ impl<'a> Sim<'a> {
 
     /// Redraws the window at `now`: when it asks to be redrawn next, and
     /// how many messages that sent.
+    #[cfg(unix)] // Its one caller runs a shell.
     pub fn next_redraw(
         &mut self,
         now: iced_test::core::time::Instant,
