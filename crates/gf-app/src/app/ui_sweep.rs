@@ -8870,6 +8870,55 @@ async fn shots_of_welcome() {
     ui.shoot(&dir, "welcome-studio-dark");
 }
 
+/// Draws the README's and the website's screens from the demo repository
+/// (`website/demo/make-demo.sh`), in Studio Dark (docs/WEBSITE.md §4):
+/// `GF_SHOT_DIR=<dir> GF_SHOT_REPO=<demo>/shopfront cargo test -p gf-app --
+/// --ignored shots_for_the_website`.
+#[tokio::test]
+#[ignore = "writes screenshots; run by hand"]
+async fn shots_for_the_website() {
+    let (Some(dir), Some(repo)) = (
+        std::env::var_os("GF_SHOT_DIR").map(PathBuf::from),
+        std::env::var_os("GF_SHOT_REPO").map(PathBuf::from),
+    ) else {
+        return;
+    };
+    std::fs::create_dir_all(&dir).expect("shot dir");
+    let trees = repo.with_file_name("shopfront-worktrees");
+    let mut ui = Ui::welcome().await;
+    ui.app.set_theme("studio-dark");
+    for path in [&repo, &trees.join("pricing"), &trees.join("dark-mode")] {
+        let _ = ui.send(Message::Open(path.clone())).await;
+    }
+    let _ = ui.send(Message::Tabs(tabs::Message::Select(0))).await;
+
+    let _ = ui
+        .send(Message::RefsMode(worktrees::RefsMode::Worktrees))
+        .await;
+    let _ = ui.click("Show the cart amount in the header").await;
+    ui.settle();
+    ui.shoot(&dir, "worktrees");
+
+    let _ = ui.send(Message::RefsMode(worktrees::RefsMode::Refs)).await;
+    let _ = ui.click("Show sold-out products in the catalog").await;
+    let _ = ui.click("Actions").await;
+    ui.settle();
+    ui.shoot(&dir, "history");
+    let _ = ui.send(Message::Key(Shortcut::Escape)).await;
+
+    let _ = ui
+        .send(Message::CodeView(crate::features::diff_view::Role::Local))
+        .await;
+    let _ = ui.click("cart.ts").await;
+    let _ = ui
+        .send(Message::Commit(commit_box::Message::Summary(
+            "Count items in the cart".into(),
+        )))
+        .await;
+    ui.settle();
+    ui.shoot(&dir, "working-tree");
+}
+
 /// Draws the main screens in every fixed theme preset, without a
 /// display: `GF_SHOT_DIR=<dir> cargo test -p gf-app -- --ignored shots_`.
 /// With `GF_SHOT_REPO=<repository>` it also draws that repository's history
