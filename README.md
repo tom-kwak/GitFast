@@ -271,7 +271,7 @@ own worktree. Press `t` on a worktree to open it in a tab with its shell, run
 </p>
 
 - **Agent status on the card**: the card of the tree an agent works in shows
-  whether it is working (`◐`), asking for permission (`?`), done (`✓`) or
+  whether it is working (a blinking `◐`), asking for permission (`?`), done (`✓`) or
   waiting (`○`), with the tool it runs or the first line of its answer.
   `a` opens its shell. Hovering its shell shows how many steps its turn
   took and the latest ones.

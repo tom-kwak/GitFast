@@ -135,15 +135,15 @@
       <table>
         <thead><tr><th>Mark</th><th>State</th><th>Shown with it</th></tr></thead>
         <tbody>
-          <tr><td><code>◐</code></td><td>Working</td><td>The tool it runs, such as <code>Edit src/theme.ts</code></td></tr>
+          <tr><td><code>◐</code> (blinking)</td><td>Working</td><td>The tool it runs, such as <code>Edit src/theme.ts</code></td></tr>
           <tr><td><code>?</code></td><td>Asking for permission</td><td>The command it wants to run; the card gets a warning border</td></tr>
           <tr><td><code>✓</code></td><td>Done, not yet seen</td><td>The first line of its answer; clears when you look at the shell or pick the card</td></tr>
           <tr><td><code>○</code></td><td>Waiting for a prompt</td><td>Its last answer</td></tr>
         </tbody>
       </table>
       <ul>
-        <li>The card's agent line has a tag with the agent's name and how long it has been in that state, such as <code>CLAUDE 2m</code>.</li>
-        <li>In the shell list the shell's name becomes the agent's (<code>claude</code>), with the number of running sub-agents (<code>claude ·3</code>).</li>
+        <li>The card's agent line has a tag with the agent's name and how long it has been in that state, such as <code>Claude 2m</code>.</li>
+        <li>In the shell list the shell's name becomes the agent's (<code>Claude</code>), with the number of running sub-agents (<code>Claude ·3</code>).</li>
         <li>A tab whose agent asks for permission gets a <code>?</code> before its name, so you see it from any tab.</li>
         <li><kbd>a</kbd> on a card, or <strong>show agent</strong> in its menu, opens that agent's shell. Answer permission requests in the agent's own shell.</li>
         <li>The menu that starts an agent on a card also lists the <strong>past sessions</strong> gf saw in that worktree. Picking one resumes it in a new shell, or shows the shell it still runs in. Sessions run outside gf, in another terminal or the agent's own app, are listed too, marked <code>external</code>; gf finds them in the agent's conversation files, which it only reads.</li>
