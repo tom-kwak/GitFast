@@ -807,8 +807,9 @@ impl Feature for State {
             text_input("text to find in every file…", &self.query)
                 .id(INPUT_ID)
                 .on_input(Message::Query)
+                .font(widgets::text_font(t))
                 .size(t.font_size)
-                .padding(4)
+                .padding(t.pad(4.0, 4.0))
                 .width(Length::Fill)
                 .style(style::field_input(t)),
             toggle("Aa", o.case_sensitive, Toggle::Case, "match case", "⌥⌘C"),
@@ -825,8 +826,9 @@ impl Feature for State {
             )
             .id(MASK_ID)
             .on_input(Message::Mask)
+            .font(widgets::text_font(t))
             .size(t.small())
-            .padding(3)
+            .padding(t.pad(3.0, 3.0))
             .width(Length::Fill)
             .style(style::field_input(t)),
         ]
@@ -888,7 +890,7 @@ impl Feature for State {
         let footer = dim(t, footer).wrapping(iced::widget::text::Wrapping::Word);
 
         let header = row![
-            colored(t, "┌─ FIND IN FILES ", accent),
+            widgets::window_title(t, &t.title("FIND IN FILES"), accent),
             dim(t, "working tree"),
             space().width(Length::Fill),
             widgets::icon_button(t, "×", t.dim, "close  esc", Message::Close),

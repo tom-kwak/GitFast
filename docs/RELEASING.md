@@ -24,4 +24,4 @@ git push --atomic origin main release-0.0.16
 - 처음 한 번: 저장소 Settings → Pages → Source를 **GitHub Actions**로 둡니다.
 - `main`을 다시 게시하려면 Actions → Website → Run workflow를 누릅니다.
 - 로컬에서 보려면 `python3 -m http.server 8765 --directory website`를 띄웁니다.
-- 스크린샷을 다시 찍을 때는 `website/demo/make-demo.sh <폴더>`로 데모 저장소를 만들고, 앱을 Modern Dark 테마로 띄워 찍습니다. README의 스크린샷(`docs/assets/`)도 같은 것을 씁니다.
+- 스크린샷을 다시 찍을 때는 `website/demo/make-demo.sh <폴더>`로 데모 저장소를 만들고, 앱을 Mono Dark(`modern-dark`) 테마로 띄워 찍습니다. README의 스크린샷(`docs/assets/`)도 같은 것을 씁니다.

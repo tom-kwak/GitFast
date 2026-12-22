@@ -124,7 +124,7 @@ pub fn canonical_theme_name(name: &str) -> &str {
 impl Default for AppearanceSettings {
     fn default() -> Self {
         Self {
-            theme: "modern".into(),
+            theme: "studio".into(),
             font_size: 13,
             show_command_log: false,
             show_refs: true,
@@ -401,7 +401,7 @@ mod tests {
         let dir = tempfile::tempdir().expect("tempdir");
         let s = Settings::load(&dir.path().join("nope.toml")).expect("load");
         assert_eq!(s, Settings::default());
-        assert_eq!(s.appearance.theme, "modern");
+        assert_eq!(s.appearance.theme, "studio");
     }
 
     #[test]
@@ -518,7 +518,7 @@ username = "work"
         // A file without the key opens the terminal as a tab; files saved
         // since the setting existed carry `false` for the bottom panel.
         assert!(s.appearance.terminal_in_tab);
-        assert_eq!(s.appearance.theme, "modern");
+        assert_eq!(s.appearance.theme, "studio");
         assert_eq!(s.repos.clone_root, None);
         // The folder for new worktrees is no longer a setting.
         assert_eq!(s.worktrees.poll_secs, 9);

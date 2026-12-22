@@ -956,12 +956,13 @@ impl State {
         };
         let toggle = button(
             row![
-                dim(t, arrow),
+                widgets::glyph(t, arrow, t.dim),
                 dim(t, t.title(&format!("{label} ({count})")))
             ]
-            .spacing(ARROW_GAP),
+            .spacing(ARROW_GAP)
+            .align_y(iced::Alignment::Center),
         )
-        .padding(Padding::from([1, 6]))
+        .padding(t.pad(1.0, 6.0))
         .style(style::row_button(
             t,
             self.cursor == Some(Fold::Section(section)),
@@ -992,7 +993,7 @@ impl State {
         let name = path.rsplit('/').next().unwrap_or(path);
         let line = row![
             indent(t, depth),
-            dim(t, arrow),
+            widgets::glyph(t, arrow, t.dim),
             colored(t, format!("{name}/"), t.fg).wrapping(Wrapping::None),
             dim(t, format!("({count})")),
         ]
@@ -1033,7 +1034,7 @@ impl State {
         let mut line = row![
             indent(t, depth),
             colored(t, marker, marker_color),
-            colored(t, leaf, name_color).wrapping(Wrapping::None)
+            colored(t, leaf, t.ref_name(name_color)).wrapping(Wrapping::None)
         ]
         .spacing(6);
         if let Some(frame) = switching {
@@ -1106,8 +1107,8 @@ impl State {
         let full = tag.name.as_str();
         let line = row![
             indent(t, 0),
-            colored(t, "◆", t.tag()),
-            colored(t, tag.name.short(), t.tag()).wrapping(Wrapping::None)
+            widgets::glyph(t, "◆", t.tag()),
+            colored(t, tag.name.short(), t.ref_name(t.tag())).wrapping(Wrapping::None)
         ]
         .spacing(6);
         let row = widgets::list_row(
@@ -1135,7 +1136,7 @@ impl State {
     fn stash_row<'a>(&self, t: &'a Tokens, s: &'a StashEntry) -> Element<'a, Message> {
         let line = row![
             indent(t, 0),
-            colored(t, "≡", t.accent()),
+            widgets::glyph(t, "≡", t.control(t.accent())),
             colored(t, s.message.clone(), t.fg).wrapping(Wrapping::None)
         ]
         .spacing(6);
@@ -1193,7 +1194,7 @@ impl State {
     fn lfs_row<'a>(&self, t: &'a Tokens, pattern: &'a str) -> Element<'a, Message> {
         let line = row![
             indent(t, 0),
-            colored(t, "▣", t.tag()),
+            widgets::glyph(t, "▣", t.tag()),
             colored(t, pattern.to_owned(), t.fg).wrapping(Wrapping::None)
         ]
         .spacing(6);
@@ -1694,11 +1695,12 @@ impl State {
                 .map(|(_, frame)| frame)
         };
         let t = cx.tokens;
-        let filter = text_input("filter refs…", &self.filter)
+        let filter = text_input(&t.action("filter refs…"), &self.filter)
             .id(REFS_FILTER_ID)
             .on_input(Message::Filter)
+            .font(widgets::text_font(t))
             .size(t.small())
-            .padding(3)
+            .padding(t.pad(3.0, 3.0))
             .style(style::field_input(t));
 
         let Some(snap) = cx.snapshot else {

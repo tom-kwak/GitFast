@@ -936,9 +936,9 @@ impl State {
                         };
                         let label = a.label();
                         bar = bar.push(if a == Action::Discard {
-                            widgets::danger_button(t, label, Some(msg))
+                            widgets::inline_button(t, label, t.error(), msg)
                         } else {
-                            widgets::text_button(t, label, None, Some(msg))
+                            widgets::inline_button(t, label, t.accent(), msg)
                         });
                     }
                 }

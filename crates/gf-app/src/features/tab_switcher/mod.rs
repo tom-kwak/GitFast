@@ -20,7 +20,7 @@ use iced::{Element, Length, Padding};
 
 use crate::repo_tab::RepoTab;
 use crate::theme::{Tokens, style};
-use crate::widgets::{colored, dim, format, mono};
+use crate::widgets::{self, colored, dim, format, mono};
 
 /// Tabs by when they were last active, most recent first.
 #[derive(Debug, Clone, Default)]
@@ -84,7 +84,7 @@ pub fn view<'a>(
         let Some(tab) = tabs.get(i) else { continue };
         let selected = k == pos;
         let line = row![
-            colored(t, if selected { "▸" } else { " " }, accent),
+            widgets::pointer_mark(t, selected),
             dim(t, format!("{:>2}", i + 1)).width(Length::Fixed(t.cols(3))),
             colored(t, format::truncate(&tab.name(), 26), t.branch())
                 .width(Length::Fixed(t.cols(27))),
@@ -111,7 +111,7 @@ pub fn view<'a>(
         );
     }
     let header = row![
-        colored(t, "┌─ SWITCH TAB ", accent),
+        widgets::window_title(t, &t.title("SWITCH TAB"), accent),
         dim(t, format!("{} open", tabs.len())),
         space().width(Length::Fill),
         dim(

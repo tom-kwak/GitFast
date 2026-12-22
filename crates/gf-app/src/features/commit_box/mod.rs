@@ -280,12 +280,13 @@ impl Feature for State {
             t.dim
         };
         let summary = row![
-            text_input("summary — what changed", &self.summary)
+            text_input(&t.action("summary — what changed"), &self.summary)
                 .id(SUMMARY_ID)
                 .on_input(Message::Summary)
                 .on_submit(Message::SummaryDone)
+                .font(widgets::text_font(t))
                 .size(t.font_size)
-                .padding(4)
+                .padding(t.pad(4.0, 4.0))
                 .style(style::field_input(t)),
             colored(t, format!("{len}/{SUMMARY_SOFT}"), len_color),
         ]
@@ -297,6 +298,7 @@ impl Feature for State {
                 .id(BODY_ID)
                 .placeholder("Description (optional)")
                 .on_action(Message::Body)
+                .font(widgets::text_font(t))
                 .size(t.font_size)
                 .height(Length::Fill)
                 .key_binding(|key| {
@@ -375,17 +377,21 @@ impl Feature for State {
         });
         let buttons = row![space().width(Length::Fill)]
             .extend(amend.map(Element::from))
-            .push(action(
-                // Only staged changes go into the commit: say how many.
-                &match staged {
-                    0 => "Commit".to_owned(),
-                    1 => "Commit 1 file".to_owned(),
-                    n => format!("Commit {n} files"),
-                },
-                None,
-                commit_blocked
-                    .is_none()
-                    .then_some(Message::Submit { amend: false }),
+            .push(widgets::tip(
+                t,
+                widgets::primary_button(
+                    t,
+                    // Only staged changes go into the commit: say how many.
+                    &match staged {
+                        0 => "Commit".to_owned(),
+                        1 => "Commit 1 file".to_owned(),
+                        n => format!("Commit {n} files"),
+                    },
+                    None,
+                    commit_blocked
+                        .is_none()
+                        .then_some(Message::Submit { amend: false }),
+                ),
                 commit_blocked.map_or_else(
                     || "create a new commit from the staged changes · ⌘⏎".to_owned(),
                     str::to_owned,

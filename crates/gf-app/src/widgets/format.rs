@@ -156,6 +156,25 @@ pub fn truncate_columns(s: &str, max: usize) -> String {
     out
 }
 
+/// [`truncate_columns`] for a proportional font: `width` gives how many
+/// columns a letter takes.
+pub fn truncate_measured(s: &str, max: f32, width: impl Fn(char) -> f32) -> String {
+    if s.chars().map(&width).sum::<f32>() <= max {
+        return s.to_owned();
+    }
+    let room = max - width('…');
+    let mut used = 0.0;
+    let mut out: String = s
+        .chars()
+        .take_while(|&c| {
+            used += width(c);
+            used <= room
+        })
+        .collect();
+    out.push('…');
+    out
+}
+
 /// A line of file content ready to draw: tabs expanded, the line's own
 /// trailing `\r` (CRLF files) dropped, other control characters shown as
 /// their Unicode pictures (`␜`, `␍` …).
