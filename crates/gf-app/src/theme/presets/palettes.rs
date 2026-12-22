@@ -1,4 +1,4 @@
-//! The warm Classic color palettes (PLAN.md §4-1).
+//! The warm Classic color palettes (docs/DEVELOPMENT.md §4-2).
 
 use super::{DEFAULT_FONT_SIZE, rgb};
 use crate::theme::{Ansi, Look, Tokens};

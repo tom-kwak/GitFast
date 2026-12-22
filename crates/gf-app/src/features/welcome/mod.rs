@@ -1,5 +1,5 @@
 //! Empty state shown when no repository is open: how to open one, recent
-//! repositories, and the most useful shortcuts (PLAN.md §4-2).
+//! repositories, and the most useful shortcuts (docs/DEVELOPMENT.md §4-3).
 
 mod logo;
 
