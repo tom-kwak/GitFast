@@ -1551,29 +1551,47 @@ fn worktree_dialog_line(branch: &str, is_new: bool) -> String {
 
 /// The folder `repo`'s new worktrees go in.
 pub(super) fn worktrees_home(repo: &gf_git::Repository) -> PathBuf {
-    worktrees_root(repo.main_tree(), repo.cwd())
+    worktrees_root(repo.main_tree(), repo.superproject(), repo.cwd())
 }
 
 /// Where new worktrees go: one
 /// `<repo>-worktrees` folder beside the main tree, whichever tree asks.
+/// For a submodule that would be inside `superproject`, which would see it
+/// as untracked files: it goes beside that one, with a name of its own
+/// (`parent-lib-worktrees`) as a clone `lib` may be there.
 /// `cwd`: the asking tree, for when the main one is not known.
-fn worktrees_root(main: &gf_git::MainTree, cwd: &std::path::Path) -> PathBuf {
+fn worktrees_root(
+    main: &gf_git::MainTree,
+    superproject: Option<&std::path::Path>,
+    cwd: &std::path::Path,
+) -> PathBuf {
     use gf_git::MainTree;
     let name_of = |p: &std::path::Path| {
         p.file_name()
             .map(|n| n.to_string_lossy().into_owned())
             .unwrap_or_default()
     };
-    let (repo, name) = match main {
-        MainTree::Folder(top) => (top.as_path(), name_of(top)),
-        MainTree::Bare(dir) => match (name_of(dir), dir.parent()) {
+    let (repo, name) = match (main, superproject) {
+        (MainTree::Folder(top), Some(outer)) => {
+            let inside = top.strip_prefix(outer);
+            let inside = inside
+                .unwrap_or_else(|_| std::path::Path::new(top.file_name().unwrap_or_default()));
+            let parts = inside.components().filter_map(|c| match c {
+                std::path::Component::Normal(part) => Some(part.to_string_lossy()),
+                _ => None,
+            });
+            let name = parts.fold(name_of(outer), |name, part| format!("{name}-{part}"));
+            (outer, name)
+        }
+        (MainTree::Folder(top), None) => (top.as_path(), name_of(top)),
+        (MainTree::Bare(dir), _) => match (name_of(dir), dir.parent()) {
             // `gf/.bare` with its trees beside it: the repository is `gf`.
             (name, Some(parent)) if name == ".git" || name == ".bare" => (parent, name_of(parent)),
             // Not a hidden folder for `.dotfiles`. `gf.git` keeps its
             // name: a clone `gf` may be beside it.
             (name, _) => (dir.as_path(), name.trim_start_matches('.').to_owned()),
         },
-        MainTree::Unknown => match cwd.parent() {
+        (MainTree::Unknown, _) => match cwd.parent() {
             // Made here before: its siblings go beside it.
             Some(parent) if name_of(parent).ends_with("-worktrees") => {
                 return parent.to_path_buf();
@@ -1691,7 +1709,7 @@ mod tests {
     #[test]
     fn all_trees_of_a_repository_go_in_one_folder_beside_it() {
         use gf_git::MainTree::{Bare, Folder, Unknown};
-        let root = |main, cwd: &str| worktrees_root(&main, std::path::Path::new(cwd));
+        let root = |main, cwd: &str| worktrees_root(&main, None, std::path::Path::new(cwd));
         let gf = PathBuf::from("/w/gf-worktrees");
         assert_eq!(root(Folder("/w/gf".into()), "/w/gf"), gf);
         assert_eq!(root(Folder("/w/gf".into()), "/x/linked"), gf);
@@ -1710,6 +1728,22 @@ mod tests {
         // Main tree unknown: beside this one, without nesting.
         assert_eq!(root(Unknown, "/w/gf"), gf);
         assert_eq!(root(Unknown, "/w/gf-worktrees/x"), gf);
+    }
+
+    #[test]
+    fn trees_of_a_submodule_go_beside_the_repository_it_is_in() {
+        use std::path::Path;
+        let root = |main: &str, cwd: &str| {
+            let main = gf_git::MainTree::Folder(main.into());
+            worktrees_root(&main, Some(Path::new("/w/parent")), Path::new(cwd))
+        };
+        let lib = PathBuf::from("/w/parent-lib-worktrees");
+        assert_eq!(root("/w/parent/lib", "/w/parent/lib"), lib);
+        assert_eq!(root("/w/parent/lib", "/x/linked"), lib);
+        assert_eq!(
+            root("/w/parent/vendor/lib", "/w/parent/vendor/lib"),
+            PathBuf::from("/w/parent-vendor-lib-worktrees")
+        );
     }
 
     #[test]
