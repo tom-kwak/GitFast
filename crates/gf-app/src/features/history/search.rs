@@ -5,12 +5,12 @@
 //! rows. Moving, activating and closing are the same for any result kind.
 
 use iced::widget::{button, column, row, text_input};
-use iced::{Element, Length, Padding, Task};
+use iced::{Element, Length, Task};
 
 use crate::nav::{self, Key};
 use crate::theme::{Tokens, style};
 use crate::widgets::virtual_list::{ScrollPos, virtual_list};
-use crate::widgets::{self, colored, dim};
+use crate::widgets::{self, dim};
 
 pub const INPUT_ID: &str = "gf-history-file-search";
 pub const LIST_ID: &str = "gf-history-file-results";
@@ -195,7 +195,7 @@ impl State {
         .spacing(6)
         .align_y(iced::Alignment::Center);
         let input = row![
-            colored(t, "❯", t.accent()),
+            widgets::glyph(t, "❯", t.accent()),
             text_input(
                 if mode == Mode::Files {
                     "file name or path…"
@@ -233,14 +233,14 @@ impl State {
                     let selected = self.results_ready && index == self.selected;
                     button(
                         row![
-                            colored(t, if selected { "›" } else { " " }, t.accent()),
+                            widgets::current_mark(t, selected),
                             render(index, self.results_ready && !locating),
                         ]
                         .spacing(4)
                         .align_y(iced::Alignment::Center),
                     )
                     .width(Length::Fill)
-                    .padding(Padding::from([2, 4]))
+                    .padding(t.pad(2.0, 4.0))
                     .style(style::row_button(t, selected))
                     .on_press_maybe(
                         (self.results_ready && !locating).then_some(Message::Activate(index)),

@@ -15,8 +15,8 @@ use crate::feature::{Cx, Feature, Update};
 use crate::features::context_menu::{Entry, Menu};
 use crate::nav::{self, Key, Moved, Nav};
 use crate::repo_tab::Snapshot;
-use crate::theme::{Tokens, style};
-use crate::widgets::virtual_list::{ScrollPos, columns, virtual_list};
+use crate::theme::{TextWidth, Tokens, style};
+use crate::widgets::virtual_list::{ScrollPos, virtual_list};
 use crate::widgets::{self, colored, dim, format};
 
 #[derive(Debug, Clone, Copy, PartialEq, Eq, Hash)]
@@ -41,7 +41,7 @@ pub enum Selection {
 
 #[derive(Debug)]
 pub struct State {
-    layout: OnceCell<(Vec<SideRow>, usize)>,
+    layout: OnceCell<(Vec<SideRow>, TextWidth)>,
     collapsed: HashSet<Section>,
     filter: String,
     selected: Option<Selection>,
@@ -688,27 +688,34 @@ impl State {
         }
     }
 
-    fn layout(&self, snap: &Snapshot) -> &(Vec<SideRow>, usize) {
+    fn layout(&self, snap: &Snapshot) -> &(Vec<SideRow>, TextWidth) {
         self.layout.get_or_init(|| {
             let rows = self.rows(snap);
-            let name_cols = rows
+            let widest = rows
                 .iter()
                 .map(|r| match r {
-                    SideRow::Branch(b, d) => columns(b.name.short()) + 12 + d * 2,
-                    SideRow::Folder { path, depth, .. } => columns(path) + 12 + depth * 2,
-                    SideRow::Tag(tg) => columns(tg.name.short()),
-                    SideRow::Stash(s) => columns(&s.message),
-                    SideRow::Submodule(m) => columns(&m.path.display().to_string()) + 24,
-                    SideRow::Lfs(p) => columns(p),
-                    SideRow::Hint(h) => columns(h),
-                    SideRow::UnbornBranch(name) => columns(name) + columns("●  (no commits yet)"),
-                    SideRow::Header(..) => 16,
+                    SideRow::Branch(b, d) => {
+                        TextWidth::of(b.name.short()) + TextWidth::cols(12 + d * 2)
+                    }
+                    SideRow::Folder { path, depth, .. } => {
+                        TextWidth::of(path) + TextWidth::cols(12 + depth * 2)
+                    }
+                    SideRow::Tag(tg) => TextWidth::of(tg.name.short()),
+                    SideRow::Stash(s) => TextWidth::of(&s.message),
+                    SideRow::Submodule(m) => {
+                        TextWidth::of(&m.path.display().to_string()) + TextWidth::cols(24)
+                    }
+                    SideRow::Lfs(p) => TextWidth::of(p),
+                    SideRow::Hint(h) => TextWidth::of(h),
+                    SideRow::UnbornBranch(name) => {
+                        TextWidth::of(name) + TextWidth::of("●  (no commits yet)")
+                    }
+                    SideRow::Header(..) => TextWidth::cols(16),
                 })
-                .max()
-                .unwrap_or(0)
-                // Every row under a header is indented (`indent`).
-                + 2;
-            (rows, name_cols)
+                .fold(TextWidth::default(), TextWidth::max);
+            // Every row under a header is indented (`indent`).
+            let widest = widest + TextWidth::cols(2);
+            (rows, widest)
         })
     }
 
@@ -1712,9 +1719,10 @@ impl State {
             );
         };
 
-        let (rows, name_cols) = self.layout(snap);
-        let indicator_cols = checkout.map_or(0, |_| columns("   Switching…"));
-        let content_width = t.cols(4 + name_cols + indicator_cols) + 16.0;
+        let (rows, widest) = self.layout(snap);
+        let indicator =
+            checkout.map_or_else(TextWidth::default, |_| TextWidth::of("   Switching…"));
+        let content_width = t.text_width(TextWidth::cols(4) + *widest + indicator) + 16.0;
         let list = virtual_list(
             LIST_ID,
             rows.len(),

@@ -32,7 +32,7 @@ use std::path::{Path, PathBuf};
 use std::time::{Duration, Instant};
 
 use iced::widget::{
-    Column, Row, button, column, container, mouse_area, responsive, row, space, text_input,
+    Column, button, column, container, mouse_area, responsive, row, space, text_input,
 };
 use iced::{Element, Length, Padding, mouse};
 
@@ -621,7 +621,7 @@ impl Feature for State {
         let t = cx.tokens;
         let accent = t.accent();
         let filter = row![
-            colored(t, "❯", accent),
+            widgets::glyph(t, "❯", accent),
             text_input(
                 "type to filter · a folder like ~/work/ lists the repositories in it · a URL clones it",
                 &self.filter
@@ -727,7 +727,7 @@ impl Feature for State {
             accent
         };
         let window = container(body.push(container(list).height(Length::Fill)).push(footer))
-            .padding(Padding::from([10, 14]))
+            .padding(t.window_pad())
             .width(Length::Fill)
             .max_width(t.cols(150))
             .height(Length::Fill)
@@ -762,13 +762,10 @@ impl State {
             },
         )
         .width(Length::Fixed(t.cols(3)));
-        let name_of = |name: &'a str, marks: &[usize], base: iced::Color| {
-            let mut out = Row::new();
-            for (i, ch) in name.chars().enumerate() {
-                let color = if marks.contains(&i) { t.accent() } else { base };
-                out = out.push(colored(t, ch.to_string(), color));
-            }
-            container(out).width(Length::Fixed(t.cols(28)))
+        let name_of = |name: &str, marks: &[usize], base: iced::Color| {
+            container(widgets::marked_name(t, name, marks, base))
+                .width(Length::Fixed(t.cols(28)))
+                .clip(true)
         };
         let branch = |h: &Option<String>| -> Element<'a, Message> {
             let color = t.head();
@@ -829,18 +826,9 @@ impl State {
                 } else {
                     format!("{}/", f.name)
                 };
-                let mut chars = Row::new();
-                for (i, ch) in name.chars().enumerate() {
-                    let color = if f.marks.contains(&i) {
-                        t.accent()
-                    } else {
-                        base
-                    };
-                    chars = chars.push(colored(t, ch.to_string(), color));
-                }
                 row![
                     pointer,
-                    container(chars).width(Length::Fixed(t.cols(28))),
+                    name_of(&name, &f.marks, base),
                     container(kind).width(Length::Fixed(t.cols(21))),
                     path_col(&f.path),
                     key,
@@ -896,7 +884,7 @@ impl State {
         )
         .width(Length::Fill)
         .height(Length::Fixed(row_height(t)))
-        .padding(Padding::from([0, 6]))
+        .padding(t.pad_x(6.0))
         .style(style::row_button(t, selected))
         .on_press(Message::Pick(row))
         .into()

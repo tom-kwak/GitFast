@@ -4283,6 +4283,44 @@ async fn diff_exposes_copy_only_for_a_selection() {
 }
 
 #[tokio::test]
+async fn the_rebase_window_is_as_tall_as_its_commits() {
+    let mut ui = Ui::open_with(|repo| {
+        repo.git(&["reset", "--hard"]);
+        repo.git(&["clean", "-fd"]);
+    })
+    .await;
+    let base = ui.fixture.repo.git(&["rev-parse", "HEAD~2"]);
+    let base = base.trim().parse().expect("base oid");
+    let task = ui.app.open_rebase_editor(base);
+    let _ = ui.finish(task).await;
+    for theme in ["dark", "studio-dark"] {
+        ui.app.set_theme(theme);
+        let y = |part: &str| {
+            let found = ui.targets().into_iter().find(|t| t.label.contains(part));
+            found.unwrap_or_else(|| panic!("no {part}")).at.y
+        };
+        let height = y("Start rebase") - y("Interactive rebase");
+        assert!(height < WINDOW.height / 2.0, "{theme}: {height}");
+    }
+}
+
+#[tokio::test]
+async fn the_switcher_keeps_a_deep_path_inside_the_window() {
+    let mut ui = Ui::open().await;
+    let other = Fixture::new();
+    let path = other.repo.path().to_path_buf();
+    ui.others.push(other);
+    let _ = ui.send(Message::Open(path.clone())).await;
+    let _ = ui.send(Message::Modifiers(keyboard::Modifiers::CTRL)).await;
+    let cycle = Message::Key(Shortcut::CycleTab { back: false });
+    let _ = ui.send(cycle).await;
+    assert!(ui.app.switcher.is_some());
+    let name = path.file_name().expect("name").to_string_lossy();
+    let shown = |label: &str| label.starts_with('…') && label.ends_with(&*name);
+    assert!(ui.targets().iter().any(|t| shown(&t.label)));
+}
+
+#[tokio::test]
 async fn clicking_a_tab_in_the_switcher_shows_it() {
     let mut ui = Ui::open().await;
     let other = Fixture::new();
@@ -8870,6 +8908,140 @@ async fn shots_of_welcome() {
     ui.shoot(&dir, "welcome-studio-dark");
 }
 
+#[tokio::test]
+async fn file_names_start_level_whatever_the_status_letter() {
+    let mut ui = Ui::open_with(|repo| {
+        repo.write("src/modified.rs", "a\n");
+        repo.write("src/deleted.rs", "b\n");
+        repo.commit_all("before");
+        repo.write("src/modified.rs", "changed\n");
+        repo.write("src/added.rs", "new\n");
+        std::fs::remove_file(repo.path().join("src/deleted.rs")).expect("remove");
+        repo.commit_all("every status");
+    })
+    .await;
+    ui.app.set_theme("studio-dark");
+    let _ = ui.click("every status").await;
+    let left = |name: &'static str| {
+        ui.simulator()
+            .find(move |c: Candidate<'_>| match c {
+                Candidate::Text {
+                    bounds, content, ..
+                } if content == name => Some(bounds.x),
+                _ => None,
+            })
+            .unwrap_or_else(|| panic!("no {name} in the commit's files"))
+    };
+    let names = ["added.rs", "deleted.rs", "modified.rs"].map(left);
+    assert!(
+        names.iter().all(|x| (x - names[0]).abs() < 0.01),
+        "names start at {names:?}"
+    );
+}
+
+/// How long a frame takes in each look on the repository `GF_SHOT_REPO`:
+/// building the view, laying it out and drawing it (the renderer's own work
+/// on the GPU is not in it), as after every message.
+/// `GF_SHOT_REPO=<repo> cargo test --release -p gf-app -- --ignored --nocapture times_of_a_frame`.
+#[tokio::test]
+#[ignore = "prints timings; run by hand"]
+async fn times_of_a_frame() {
+    const FRAMES: usize = 100;
+    let Some(repo) = std::env::var_os("GF_SHOT_REPO") else {
+        return;
+    };
+    let median = |mut times: Vec<Duration>| {
+        times.sort_unstable();
+        times[times.len() / 2].as_secs_f64() * 1e3
+    };
+    for theme in ["dark", "modern-dark", "studio-dark"] {
+        let mut ui = Ui::welcome().await;
+        ui.app.set_theme(theme);
+        let _ = ui.send(Message::Open(repo.clone().into())).await;
+        ui.settle();
+        let snap = ui.app.active_tab().and_then(|tab| tab.snapshot.as_ref());
+        let head = snap.expect("a snapshot").history.commits[0].id.clone();
+        times_of_a_scroll(&mut ui, theme, median).await;
+        for (scene, message) in [
+            ("history", None),
+            (
+                "commit",
+                Some(Message::History(crate::features::history::Message::Select(
+                    head,
+                ))),
+            ),
+            (
+                "worktrees",
+                Some(Message::RefsMode(
+                    crate::features::worktrees::RefsMode::Worktrees,
+                )),
+            ),
+            (
+                "working tree",
+                Some(Message::CodeView(crate::features::diff_view::Role::Local)),
+            ),
+            ("picker", Some(Message::OpenPicker)),
+        ] {
+            if let Some(message) = message {
+                let _ = ui.send(message).await;
+                ui.settle();
+            }
+            if let Some(dir) = std::env::var_os("GF_SHOT_DIR") {
+                ui.shoot(
+                    std::path::Path::new(&dir),
+                    &format!("{theme}-frame-{scene}"),
+                );
+            }
+            let mut times = [const { Vec::new() }; 4];
+            let look = ui.app.theme();
+            for _ in 0..FRAMES {
+                let start = std::time::Instant::now();
+                let view = ui.app.view();
+                times[0].push(start.elapsed());
+                let start = std::time::Instant::now();
+                let mut sim = sim::Sim::new(view, &ui.widgets);
+                times[1].push(start.elapsed());
+                let start = std::time::Instant::now();
+                sim.draw(&look);
+                times[2].push(start.elapsed());
+                let start = std::time::Instant::now();
+                let _ = sim.pixels(&look);
+                times[3].push(start.elapsed());
+            }
+            let [view, layout, draw, pixels] = times.map(median);
+            println!(
+                "{theme:<12} {scene:<13} view {view:5.2}  layout {layout:5.2}  draw {draw:5.2}  \
+                 pixels {pixels:5.2} ms"
+            );
+        }
+    }
+}
+
+/// The same for frames that bring new rows in: the history scrolled by a
+/// wheel step per frame.
+async fn times_of_a_scroll(ui: &mut Ui, theme: &str, median: impl Fn(Vec<Duration>) -> f64) {
+    let look = ui.app.theme();
+    let at = Point::new(WINDOW.width * 0.6, WINDOW.height * 0.4);
+    let mut frames = Vec::new();
+    for _ in 0..60 {
+        let messages = {
+            let mut sim = ui.simulator();
+            sim.point_at(at);
+            sim.simulate([iced::Event::Mouse(mouse::Event::WheelScrolled {
+                delta: mouse::ScrollDelta::Pixels { x: 0.0, y: -90.0 },
+            })]);
+            sim.into_messages().collect::<Vec<_>>()
+        };
+        assert!(!messages.is_empty(), "the history did not scroll");
+        let _ = ui.run(messages, false).await;
+        let start = std::time::Instant::now();
+        ui.simulator().draw(&look);
+        frames.push(start.elapsed());
+    }
+    let frame = median(frames);
+    println!("{theme:<12} scrolling     view+layout+draw {frame:5.2} ms");
+}
+
 /// Draws the main screens in every fixed theme preset, without a
 /// display: `GF_SHOT_DIR=<dir> cargo test -p gf-app -- --ignored shots_`.
 /// With `GF_SHOT_REPO=<repository>` it also draws that repository's history
@@ -8985,6 +9157,71 @@ async fn long_branch_options_stay_inside_the_dialog() {
     }
 }
 
+/// The lists and editors over the main screen in the studio look, like
+/// `shots_of_studio_windows`.
+#[tokio::test]
+#[ignore = "writes screenshots; run by hand"]
+async fn shots_of_studio_lists_and_editors() {
+    let Some(dir) = std::env::var_os("GF_SHOT_DIR").map(PathBuf::from) else {
+        return;
+    };
+    std::fs::create_dir_all(&dir).expect("shot dir");
+    for theme in ["studio-dark", "studio-light"] {
+        let mut ui = Ui::open_with(|repo| {
+            repo.git(&["reset", "--hard"]);
+            repo.git(&["clean", "-fd"]);
+        })
+        .await;
+        ui.app.set_theme(theme);
+        record_commits(&mut ui, 3).await;
+        let toggle = || Message::UndoList(crate::features::undo_list::Message::Toggle);
+        let _ = ui.send(toggle()).await;
+        ui.settle();
+        ui.shoot(&dir, &format!("{theme}-undo-list"));
+        let _ = ui.send(toggle()).await;
+
+        let other = Fixture::new();
+        let path = other.repo.path().to_path_buf();
+        ui.others.push(other);
+        let _ = ui.send(Message::Open(path)).await;
+        let _ = ui.send(Message::Key(Shortcut::TabList)).await;
+        ui.settle();
+        ui.shoot(&dir, &format!("{theme}-tab-list"));
+        let _ = ui.send(Message::Key(Shortcut::TabList)).await;
+        let _ = ui.send(Message::Modifiers(keyboard::Modifiers::CTRL)).await;
+        let cycle = Message::Key(Shortcut::CycleTab { back: false });
+        let _ = ui.send(cycle).await;
+        ui.settle();
+        ui.shoot(&dir, &format!("{theme}-tab-switcher"));
+
+        let mut ui = Ui::open_with(|repo| {
+            repo.git(&["reset", "--hard"]);
+            repo.git(&["clean", "-fd"]);
+        })
+        .await;
+        ui.app.set_theme(theme);
+        let base = ui.fixture.repo.git(&["rev-parse", "HEAD~2"]);
+        let base = base.trim().parse().expect("base oid");
+        let task = ui.app.open_rebase_editor(base);
+        let _ = ui.finish(task).await;
+        ui.settle();
+        ui.shoot(&dir, &format!("{theme}-rebase-editor"));
+
+        let mut ui = working_tree(
+            Ui::open_with(|repo| {
+                diverged(repo);
+                let _ = repo.git_output(&["merge", "feature"]);
+            })
+            .await,
+        )
+        .await;
+        ui.app.set_theme(theme);
+        let _ = ui.click("a.txt").await;
+        ui.settle();
+        ui.shoot(&dir, &format!("{theme}-conflict"));
+    }
+}
+
 /// Draws the menus, dialogs and windows over the main screen in the studio
 /// look: `GF_SHOT_DIR=<dir> cargo test -p gf-app -- --ignored shots_of_studio`.
 #[tokio::test]
@@ -9072,7 +9309,9 @@ fn shots_of_split_terminal() {
             ui.settle();
             ui.shoot(&dir, &format!("{theme}-split-terminal-unfocused"));
             let _ = ui.send(Message::TerminalFocus(true)).await;
-            let _ = ui.click("›").await;
+            // `›` is an icon in some looks, so not a text to click.
+            let narrow = crate::features::terminal::Message::ToggleList;
+            let _ = ui.send(Message::Terminals(narrow)).await;
             ui.settle();
             ui.shoot(&dir, &format!("{theme}-split-terminal-narrow"));
         }

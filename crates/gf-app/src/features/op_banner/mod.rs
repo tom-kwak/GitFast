@@ -5,7 +5,7 @@
 
 use gf_git::{BisectProgress, RepoState};
 use iced::widget::{container, row, space};
-use iced::{Element, Length, Padding};
+use iced::{Element, Length};
 
 use crate::theme::{Tokens, style};
 use crate::widgets::{self, colored, dim};
@@ -49,7 +49,7 @@ pub fn left_changes<'a>(t: &'a Tokens, stash: &gf_core::model::StashEntry) -> El
     .spacing(8)
     .align_y(iced::Alignment::Center);
     container(bar)
-        .padding(Padding::from([3, 8]))
+        .padding(t.pad(3.0, 8.0))
         .width(Length::Fill)
         .style(style::banner(t, t.accent(), 0.12))
         .into()
@@ -161,7 +161,7 @@ pub fn view<'a>(
 
     Some(
         container(bar)
-            .padding(Padding::from([3, 8]))
+            .padding(t.pad(3.0, 8.0))
             .width(Length::Fill)
             .style(style::banner(t, t.warning(), 0.15))
             .into(),

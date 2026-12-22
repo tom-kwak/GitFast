@@ -288,7 +288,8 @@ impl App {
                             refs_mode_tabs(t, tab, mode),
                             focus::pane_frame(t, Pane::Sidebar, active, list)
                         ]
-                        .spacing(2),
+                        // Level with the main area's tabs and panel.
+                        .spacing(if t.look.neutral_controls { 4 } else { 2 }),
                     )
                     .width(Length::Fixed(
                         t.cols(1) * appearance.refs_cols.min(refs_limit),
@@ -391,7 +392,7 @@ impl App {
                 layout = layout.push(
                     container(self.log.view(cx).map(Message::Log))
                         .padding(Padding::from([0.0, t.look.window_padding]))
-                        .height(Length::Fixed(t.font_size * 11.0)),
+                        .height(Length::Fixed(crate::features::command_log::height(t))),
                 );
             }
             if self.shows_prompt() {

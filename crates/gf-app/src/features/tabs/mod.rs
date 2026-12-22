@@ -7,7 +7,7 @@
 //! the tab's menu (close, close others, its folder).
 
 use iced::widget::{button, container, mouse_area, row, scrollable};
-use iced::{Element, Length, Padding};
+use iced::{Element, Length};
 
 use crate::repo_tab::RepoTab;
 use crate::theme::{Tokens, style};
@@ -174,12 +174,16 @@ pub fn view<'a>(
     if tabs.len() > 1 {
         line = line.push(widgets::tip(
             t,
-            button(widgets::label(
-                t,
-                &format!("▾ {} tabs ⌘P", tabs.len()),
-                t.dim,
-            ))
-            .padding(Padding::from([2, 8]))
+            button(if t.look.neutral_controls {
+                let count = format!("▾ {} tabs", tabs.len());
+                row![widgets::label(t, &count, t.dim), widgets::dim(t, "⌘P")]
+                    .spacing(6)
+                    .align_y(iced::Alignment::Center)
+                    .into()
+            } else {
+                widgets::label(t, &format!("▾ {} tabs ⌘P", tabs.len()), t.dim)
+            })
+            .padding(t.pad(2.0, 8.0))
             .style(style::tab(t, list_open))
             .on_press(Message::List),
             "all tabs in a list, type to filter · ⌃⇥ previous tab · ⌘⇧[ ⌘⇧] left / right · ⌘1–9"

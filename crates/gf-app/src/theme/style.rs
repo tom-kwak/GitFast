@@ -252,6 +252,15 @@ pub fn bar(t: &Tokens) -> impl Fn(&Theme) -> container::Style + '_ {
     }
 }
 
+/// A strip inside a panel (the details of a commit, the header of a hunk):
+/// [`bar`] with the corners of a control, so it sits in a rounded card.
+pub fn inset(t: &Tokens) -> impl Fn(&Theme) -> container::Style + '_ {
+    move |theme| container::Style {
+        border: control_border(t, Color::TRANSPARENT, 0.0),
+        ..bar(t)(theme)
+    }
+}
+
 /// The toolbar under the tab bar: faintly tinted with the accent of the
 /// active tab above it, so it reads as that tab's toolbar and stands apart
 /// from the tab strip.

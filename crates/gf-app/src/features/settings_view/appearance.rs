@@ -2,9 +2,9 @@
 
 use gf_config::AppearanceSettings;
 use iced::widget::{Column, Row, button, column, container, row, space};
-use iced::{Alignment, Color, Element, Length};
+use iced::{Alignment, Color, Element, Length, border};
 
-use super::{FONT_SIZES, Message, heading};
+use super::{FONT_SIZES, Message, heading, next_heading};
 use crate::theme::{self, ThemeChoice, Tokens, style};
 use crate::widgets::{self, colored, dim, mono};
 
@@ -40,7 +40,7 @@ pub(super) fn view<'a>(
     column![
         heading(t, "THEME", Some("←/→ to change"), None),
         themes,
-        heading(t, "FONT SIZE", None, None),
+        next_heading(t, "FONT SIZE", None, None),
         font,
     ]
     .spacing(10)
@@ -118,10 +118,16 @@ fn miniature(t: &Tokens) -> Element<'static, Message> {
     .spacing(4);
     let main = column![history, diff].padding(4).spacing(4);
     // Its main area is a card on the window's surface.
+    // What fills a corner of the card is round as it, inside its line.
+    let corner = (t.look.control_radius - 1.0).max(0.0);
     let card = container::Style::default()
         .background(t.bg)
         .border(iced::Border {
-            radius: if neutral { 4.0 } else { 0.0 }.into(),
+            radius: if neutral {
+                4.0.into()
+            } else {
+                border::bottom_right(corner)
+            },
             ..style::control_border(t, t.divider(), 0.0)
         });
     let card = move |_: &iced::Theme| card;
@@ -129,7 +135,7 @@ fn miniature(t: &Tokens) -> Element<'static, Message> {
         container(sidebar)
             .width(Length::FillPortion(1))
             .height(Length::Fill)
-            .style(surface(t.surface)),
+            .style(rounded(t.surface, border::bottom_left(corner))),
         container(main)
             .width(Length::FillPortion(2))
             .height(Length::Fill)
@@ -140,16 +146,18 @@ fn miniature(t: &Tokens) -> Element<'static, Message> {
     } else {
         iced::Padding::ZERO
     })
-    .height(33);
+    .height(31);
     let background = t.window();
-    let border = style::control_border(t, t.border, 1.0);
-    container(column![container(toolbar).style(surface(t.surface)), body])
+    let outline = style::control_border(t, t.border, 1.0);
+    let toolbar = container(toolbar).style(rounded(t.surface, border::top(corner)));
+    container(column![toolbar, body])
+        .padding(1)
         .width(Length::Fill)
         .clip(true)
         .style(move |_| {
             container::Style::default()
                 .background(background)
-                .border(border)
+                .border(outline)
         })
         .into()
 }
@@ -158,6 +166,17 @@ fn block(color: Color, width: u32, height: u32) -> Element<'static, Message> {
     container(space().width(width).height(height))
         .style(surface(color))
         .into()
+}
+
+fn rounded(color: Color, radius: border::Radius) -> impl Fn(&iced::Theme) -> container::Style {
+    move |_| {
+        container::Style::default()
+            .background(color)
+            .border(iced::Border {
+                radius,
+                ..iced::Border::default()
+            })
+    }
 }
 
 fn surface(color: Color) -> impl Fn(&iced::Theme) -> container::Style {

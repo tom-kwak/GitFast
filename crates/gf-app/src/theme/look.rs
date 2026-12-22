@@ -86,6 +86,10 @@ pub struct Look {
     /// Added above/below and beside the content of rows, fields, tabs, bars
     /// and tooltips, over what the terminal look gives them ([`super::Tokens::pad`]).
     pub extra_padding: [f32; 2],
+    /// Added between lines and groups that belong to different things (a
+    /// title and its content, two fields of a dialog), over what the
+    /// terminal look gives them ([`super::Tokens::gap`]).
+    pub extra_gap: f32,
     /// Room between the window's edge and its panels.
     pub window_padding: f32,
 }
@@ -121,6 +125,7 @@ impl Look {
         line_icons: false,
         neutral_controls: false,
         extra_padding: [0.0, 0.0],
+        extra_gap: 0.0,
         window_padding: 4.0,
     };
 
@@ -154,6 +159,7 @@ impl Look {
         line_icons: true,
         neutral_controls: false,
         extra_padding: [0.0, 0.0],
+        extra_gap: 0.0,
         window_padding: 4.0,
     };
 
@@ -187,6 +193,7 @@ impl Look {
         line_icons: true,
         neutral_controls: true,
         extra_padding: [2.0, 3.0],
+        extra_gap: 4.0,
         window_padding: 8.0,
     };
 }

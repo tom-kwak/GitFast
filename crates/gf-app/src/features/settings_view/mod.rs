@@ -536,7 +536,7 @@ pub fn view<'a>(t: &'a Tokens, p: Props<'a>) -> Element<'a, Message> {
             .push(body)
             .spacing(10),
     )
-    .padding(Padding::from([12, 16]))
+    .padding(Padding::from([t.gap(12.0), t.gap(16.0)]))
     .width(Length::Fill)
     .max_width(t.cols(104))
     .style(style::floating_panel(t, t.accent()))
@@ -584,6 +584,21 @@ fn heading<'a>(
         line = line.push(action);
     }
     line.into()
+}
+
+/// [`heading`] of a section below another one, set apart from it.
+fn next_heading<'a>(
+    t: &'a Tokens,
+    title: &'a str,
+    note: Option<&'a str>,
+    action: Option<Element<'a, Message>>,
+) -> Element<'a, Message> {
+    container(heading(t, title, note, action))
+        .padding(Padding {
+            top: 2.0 * t.look.extra_gap,
+            ..Padding::ZERO
+        })
+        .into()
 }
 
 /// A label column so values line up.
@@ -653,13 +668,13 @@ fn accounts<'a>(t: &'a Tokens, p: &Props<'a>) -> Element<'a, Message> {
         })
         .collect();
     if !others.is_empty() {
-        col = col.push(heading(t, "OTHER HTTPS REMOTES", None, None));
+        col = col.push(next_heading(t, "OTHER HTTPS REMOTES", None, None));
         for server in others {
             col = col.push(server_card(t, page, services, server));
         }
     }
     if !page.ssh.is_empty() {
-        col = col.push(heading(t, "SSH REMOTES", None, None));
+        col = col.push(next_heading(t, "SSH REMOTES", None, None));
         for server in &page.ssh {
             col = col.push(
                 column![mono(t, server.host.as_str())]
@@ -965,28 +980,38 @@ fn editor_row<'a>(t: &'a Tokens, page: &'a Page, row_: &EditorRow) -> Element<'a
     col.into()
 }
 
+/// Columns the editors' paths are cut at in their list.
+const HINT_COLS: usize = 48;
+
 fn editor_list<'a>(t: &'a Tokens, options: Vec<EditorOption>) -> Element<'a, Message> {
-    let height = t.font_size * 1.9;
+    let height = t.row(1.9);
     let rows = options.into_iter().map(|o| {
         let line = row![
-            colored(t, if o.current { "›" } else { " " }, t.accent()),
-            colored(t, o.label, if o.current { t.accent() } else { t.fg }),
-            space().width(Length::Fill),
-            dim(t, o.hint).wrapping(iced::widget::text::Wrapping::None),
+            widgets::current_mark(t, o.current),
+            colored(t, o.label, if o.current { t.accent() } else { t.fg })
+                .wrapping(iced::widget::text::Wrapping::None),
+            // A long path is cut where the row ends.
+            container(
+                dim(t, widgets::format::truncate_front(&o.hint, HINT_COLS))
+                    .wrapping(iced::widget::text::Wrapping::None)
+            )
+            .width(Length::Fill)
+            .align_x(Alignment::End)
+            .clip(true),
         ]
         .spacing(6)
         .align_y(Alignment::Center);
-        button(line)
+        button(container(line).center_y(Length::Fill))
             .width(Length::Fill)
             .height(Length::Fixed(height))
-            .padding(Padding::from([0, 6]))
+            .padding(t.pad_x(6.0))
             .style(style::row_button(t, false))
             .on_press(Message::PickEditor(o.pick))
             .into()
     });
     container(Column::with_children(rows))
         .width(Length::Fill)
-        .padding(1)
+        .padding(t.gap(1.0))
         .style(crate::theme::style::modal(t, t.accent()))
         .into()
 }
@@ -1044,7 +1069,7 @@ fn tools<'a>(t: &'a Tokens, p: &Props<'a>) -> Element<'a, Message> {
             labeled(
                 t,
                 label,
-                row![value, space().width(Length::Fill), change(m)]
+                row![value, space().width(Length::Fill), change(m)].align_y(Alignment::Center)
             ),
             row![space().width(t.cols(15)), dim(t, note)].spacing(8),
         ]
@@ -1084,6 +1109,7 @@ fn tools<'a>(t: &'a Tokens, p: &Props<'a>) -> Element<'a, Message> {
                 space().width(Length::Fill),
                 change(Message::EditGit)
             ]
+            .align_y(Alignment::Center)
         ),
         row![space().width(t.cols(15)), git_note].spacing(8),
     ]
@@ -1091,21 +1117,26 @@ fn tools<'a>(t: &'a Tokens, p: &Props<'a>) -> Element<'a, Message> {
     column![
         heading(t, "GIT", None, None),
         git,
-        heading(t, "CLONE", None, Some(change(Message::EditCloneRoot))),
+        next_heading(t, "CLONE", None, Some(change(Message::EditCloneRoot))),
         row![
-            container(dim(t, "Default workspace")).width(t.cols(19)),
+            // In a proportional font the label fits the others' column.
+            container(dim(t, "Default workspace")).width(t.cols(if t.look.ui_font {
+                15
+            } else {
+                19
+            })),
             mono(t, clone_root),
         ]
         .spacing(8)
         .align_y(Alignment::Center),
-        heading(t, "OPEN IN", None, None),
+        next_heading(t, "OPEN IN", None, None),
         editor_row(t, p.page, &p.editor),
         labeled(
             t,
             "terminal",
             mono(t, "gf terminal · in the worktree’s tab")
         ),
-        heading(t, "NEW WORKTREES", None, None),
+        next_heading(t, "NEW WORKTREES", None, None),
         column![
             labeled(
                 t,
@@ -1124,6 +1155,7 @@ fn tools<'a>(t: &'a Tokens, p: &Props<'a>) -> Element<'a, Message> {
                         Some(Message::ToggleCopyIncluded),
                     ),
                 ]
+                .align_y(Alignment::Center)
             ),
             row![
                 space().width(t.cols(15)),
@@ -1135,7 +1167,7 @@ fn tools<'a>(t: &'a Tokens, p: &Props<'a>) -> Element<'a, Message> {
             .spacing(8),
         ]
         .spacing(2),
-        heading(t, "TERMINAL", None, None),
+        next_heading(t, "TERMINAL", None, None),
         item(
             "scrollback",
             mono(
@@ -1167,6 +1199,7 @@ fn tools<'a>(t: &'a Tokens, p: &Props<'a>) -> Element<'a, Message> {
                     Some(Message::ToggleOptionAsMeta),
                 ),
             ]
+            .align_y(Alignment::Center)
         ),
     ]
     .spacing(10)

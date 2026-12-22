@@ -859,11 +859,13 @@ impl<P: Clone> Dialog<P> {
         let severity = self.effective_severity();
         let danger = severity == Severity::Delete;
         let accent = severity.accent(t);
-        let mut col = Column::new().spacing(6).push(widgets::window_title(
-            t,
-            &format!("{}{}", severity.glyph(), self.title),
-            accent,
-        ));
+        let mut col = Column::new()
+            .spacing(t.gap(6.0))
+            .push(widgets::window_title(
+                t,
+                &format!("{}{}", severity.glyph(), self.title),
+                accent,
+            ));
         for line in &self.body {
             col = col.push(mono(t, widgets::box_line(t, line)));
         }
@@ -955,7 +957,7 @@ impl<P: Clone> Dialog<P> {
             } else {
                 dim(t, widgets::box_line(t, t.action(&f.label))).into()
             };
-            col = col.push(column![label, input].spacing(2));
+            col = col.push(column![label, input].spacing(t.gap(2.0)));
             if f.quick_suggestions > 0 && f.value.is_empty() {
                 let presets = f
                     .suggestions
@@ -980,13 +982,15 @@ impl<P: Clone> Dialog<P> {
             let editor = text_editor(&area.content)
                 .id(AREA_ID)
                 .placeholder(area.placeholder.as_str())
+                .padding(t.pad(5.0, 4.0))
                 .on_action(Message::Area)
                 .font(widgets::text_font(t))
                 .size(t.font_size)
                 .height(Length::Fixed(t.font_size * 9.0))
                 .style(style::text_area(t));
             col = col.push(
-                column![dim(t, widgets::box_line(t, t.action(&area.label))), editor].spacing(2),
+                column![dim(t, widgets::box_line(t, t.action(&area.label))), editor]
+                    .spacing(t.gap(2.0)),
             );
         }
         let inline = self.choice.as_ref().filter(|c| c.inline);
@@ -1004,7 +1008,8 @@ impl<P: Clone> Dialog<P> {
                 let key = o.key.map(|k| format!("[{k}] ")).unwrap_or_default();
                 let text = format!("{} {key}{}", radio(t, picked), o.label);
                 let pick = (!o.disabled).then_some(Message::Choose(i));
-                col = col.push(if o.dangerous && picked {
+                // An option and what it means are one group.
+                let mut option = Column::new().spacing(6).push(if o.dangerous && picked {
                     widgets::danger_button(t, &text, pick)
                 } else {
                     widgets::named_button(t, &text, pick)
@@ -1014,12 +1019,18 @@ impl<P: Clone> Dialog<P> {
                         Tone::Hint => t.dim,
                         Tone::Problem => t.error(),
                     };
-                    col = col.push(colored(
-                        t,
-                        widgets::box_line(t, format!("      {line}")),
-                        color,
-                    ));
+                    let line = colored(t, widgets::box_line(t, format!("      {line}")), color);
+                    option = option.push(if t.look.neutral_controls {
+                        // Under the option's words, past its radio mark.
+                        container(line.size(t.small())).padding(Padding {
+                            left: t.look.button_padding.left + t.icon_size() + 6.0,
+                            ..Padding::ZERO
+                        })
+                    } else {
+                        container(line)
+                    });
                 }
+                col = col.push(option);
             }
         }
         if let Some(link) = &self.link {
@@ -1083,7 +1094,11 @@ impl<P: Clone> Dialog<P> {
                 Some(Message::Cancel),
             ));
         }
-        col = col.push(buttons.push(confirm));
+        // The actions stand apart from what they act on.
+        col = col.push(container(buttons.push(confirm)).padding(Padding {
+            top: t.look.extra_gap,
+            ..Padding::ZERO
+        }));
         if danger {
             let note = if self.undoable {
                 "⌘Z undoes it afterwards — click the red button to proceed"
@@ -1139,7 +1154,7 @@ fn suggestion_list<'a>(t: &'a Tokens, i: usize, f: &'a Field) -> Element<'a, Mes
     let note = |text: String| {
         container(dim(t, text))
             .height(Length::Fixed(height))
-            .padding(Padding::from([0, 6]))
+            .padding(t.pad_x(6.0))
             .align_y(iced::Alignment::Center)
     };
     let mut col = Column::new();
@@ -1167,7 +1182,7 @@ fn suggestion_list<'a>(t: &'a Tokens, i: usize, f: &'a Field) -> Element<'a, Mes
             );
         }
         let line = row![
-            colored(t, if lit || exact { "›" } else { " " }, t.accent()).size(t.small()),
+            widgets::current_mark(t, lit || exact),
             name,
             space().width(Length::Fill),
             dim(t, s.hint.as_str()).wrapping(iced::widget::text::Wrapping::None),
@@ -1179,7 +1194,7 @@ fn suggestion_list<'a>(t: &'a Tokens, i: usize, f: &'a Field) -> Element<'a, Mes
             iced::widget::button(line)
                 .width(Length::Fill)
                 .height(Length::Fixed(height))
-                .padding(Padding::from([0, 6]))
+                .padding(t.pad_x(6.0))
                 .style(style::row_button(t, lit))
                 .on_press_maybe(pick),
         );
@@ -1189,7 +1204,7 @@ fn suggestion_list<'a>(t: &'a Tokens, i: usize, f: &'a Field) -> Element<'a, Mes
     }
     container(col)
         .width(Length::Fill)
-        .padding(1)
+        .padding(t.gap(1.0))
         .style(crate::theme::style::modal(t, t.accent()))
         .into()
 }

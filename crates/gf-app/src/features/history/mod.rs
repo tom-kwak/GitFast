@@ -20,8 +20,8 @@ use std::sync::Arc;
 use gf_core::model::{Commit, Oid};
 use gf_git::graph::GraphRow;
 use iced::widget::text::Wrapping;
-use iced::widget::{Row, column, container, row};
-use iced::{Color, Element, Length, Padding, Task};
+use iced::widget::{Row, column, container, row, space};
+use iced::{Color, Element, Length, Task};
 
 use crate::badges::{self, Badge};
 
@@ -806,12 +806,21 @@ fn commit_row<'a>(
         });
     }
     let mut summary = Row::new();
-    for (text, kind) in line_text.parts {
+    let count_color = if t.look.neutral_controls { t.dim } else { t.fg };
+    let mut parts = line_text.parts.into_iter().peekable();
+    while let Some((text, kind)) = parts.next() {
         if let (None, Some(m)) = (kind, &marks) {
             summary = summary.push(cut_mark_links(t, c, m));
         }
         summary = summary.push(match kind {
             Some(kind) => widgets::badge(t, &text, badge_color(t, kind)),
+            // The count of folded badges: its trailing space is a column
+            // in every font, not the thin space of a proportional one.
+            None if parts.peek().is_some() => row![
+                colored(t, text.trim_end().to_owned(), count_color).wrapping(Wrapping::None),
+                space().width(Length::Fixed(t.char_width())),
+            ]
+            .into(),
             None => mono(t, text).wrapping(Wrapping::None).into(),
         });
     }
@@ -894,7 +903,7 @@ fn cut_mark_links<'a>(t: &Tokens, c: &Commit, m: &CutMarks) -> Element<'a, Messa
     for id in &m.down {
         marks = marks.push(link(format!("↓{}", id.short()), Message::Jump(id.clone())));
     }
-    row![marks, mono(t, " ")].into()
+    row![marks, space().width(Length::Fixed(t.char_width()))].into()
 }
 
 /// What the cut marks of a row mean, for its hover hint.
@@ -1132,12 +1141,13 @@ fn batch_bar<'a>(t: &'a Tokens, commits: &[Commit]) -> Element<'a, Message> {
             Message::Batch(BatchAction::Clear)
         ),
     ]
-    .spacing(8);
+    .spacing(8)
+    .align_y(iced::Alignment::Center);
     container(head)
-        .padding(Padding::from([2, 6]))
+        .padding(t.pad(2.0, 6.0))
         .width(Length::Fill)
         .clip(true)
-        .style(style::bar(t))
+        .style(style::inset(t))
         .into()
 }
 
@@ -1172,15 +1182,15 @@ fn detail<'a>(
             .into(),
         ),
     ]
-    .spacing(4)
+    .spacing(t.gap(4.0))
     .align_y(iced::Alignment::Center);
 
     if !open {
         return container(bar)
-            .padding(Padding::from([2, 6]))
+            .padding(t.pad(2.0, 6.0))
             .width(Length::Fill)
             .clip(true)
-            .style(style::bar(t))
+            .style(style::inset(t))
             .into();
     }
 
@@ -1188,12 +1198,16 @@ fn detail<'a>(
         widgets::code(t, format!("commit {}", c.id))
             .color(t.hash())
             .wrapping(Wrapping::None),
-        mono(t, format!("Author: {} <{}>", c.author.name, c.author.email)),
-        mono(t, format!("Date:   {}", format::datetime(c.author.time))),
+        field(
+            t,
+            "Author:",
+            mono(t, format!("{} <{}>", c.author.name, c.author.email))
+        ),
+        field(t, "Date:", mono(t, format::datetime(c.author.time))),
     ];
     if c.is_merge() {
         let parents: Vec<_> = c.parents.iter().map(Oid::short).collect();
-        col = col.push(mono(t, format!("Merge:  {}", parents.join(" "))));
+        col = col.push(field(t, "Merge:", widgets::code(t, parents.join(" "))));
     }
     if c.committer.email != c.author.email {
         col = col.push(dim(
@@ -1202,23 +1216,30 @@ fn detail<'a>(
         ));
     }
     for (i, b) in refs.into_iter().flatten().enumerate() {
-        let head = if i == 0 { "Refs:   " } else { "        " };
-        col = col.push(colored(
-            t,
-            format!("{head}{}", b.label),
-            badge_color(t, b.kind),
-        ));
+        let head = if i == 0 { "Refs:" } else { "" };
+        let name = colored(t, b.label.clone(), badge_color(t, b.kind));
+        col = col.push(field(t, head, name));
     }
     col = col.push(mono(t, format!("\n    {}", c.summary)));
     for line in c.body.lines() {
         col = col.push(mono(t, format!("    {line}")));
     }
-    container(column![bar, widgets::scroll(col.spacing(1))].spacing(4))
-        .padding(Padding::from([4, 6]))
+    container(column![bar, widgets::scroll(col.spacing(t.gap(1.0).min(3.0)))].spacing(t.gap(4.0)))
+        .padding(t.pad(4.0, 6.0))
         .width(Length::Fill)
-        .height(Length::Fixed(t.font_size * 10.0))
-        .style(style::bar(t))
+        .height(Length::Fixed(t.row(10.0)))
+        .style(style::inset(t))
         .into()
+}
+
+/// A line of the commit details, its value in one column with the others'.
+fn field<'a>(t: &Tokens, label: &'static str, value: iced::widget::Text<'a>) -> Row<'a, Message> {
+    let label = if t.look.neutral_controls {
+        dim(t, label.trim_end_matches(':'))
+    } else {
+        mono(t, label)
+    };
+    row![label.width(Length::Fixed(t.cols(8))), value].align_y(iced::Alignment::Center)
 }
 
 impl Feature for State {

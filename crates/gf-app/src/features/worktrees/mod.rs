@@ -94,22 +94,26 @@ const LIST_ID: &str = "gf-worktrees";
 /// How long a file or staging change keeps a dirty tree marked as editing.
 const ACTIVE_FOR: Duration = Duration::from_secs(120);
 
-/// Padding inside a card (vertical, horizontal) and the gap below it.
-const PAD_Y: f32 = 3.0;
-const PAD_X: f32 = 6.0;
+/// Padding inside a card.
+fn padding(t: &Tokens) -> Padding {
+    t.pad(3.0, 6.0)
+}
+
+/// The gap below a card.
 const GAP: f32 = 4.0;
 /// Space between a card's columns (mark, text, badges).
 const SPACING: f32 = 4.0;
 
 /// Fixed line heights keep badges and drag targets aligned.
 fn line_heights(t: &Tokens) -> (f32, f32) {
-    ((t.font_size * 1.35).ceil(), (t.small() * 1.35).ceil())
+    let factor = if t.look.neutral_controls { 1.5 } else { 1.35 };
+    ((t.font_size * factor).ceil(), (t.small() * factor).ceil())
 }
 
 /// A card: three lines, its padding and the gap to the next one.
 pub fn row_height(t: &Tokens) -> f32 {
     let (big, small) = line_heights(t);
-    big + 2.0 * small + 2.0 * PAD_Y + 2.0 + GAP
+    big + 2.0 * small + 2.0 * padding(t).top + 2.0 + GAP
 }
 
 /// What a card's button asks for once the card is selected: its history
@@ -158,8 +162,10 @@ fn divider<'a>(t: &Tokens) -> Element<'a, Message> {
 /// Small-size columns a card line has for text and badges when the list
 /// is `width` wide.
 fn line_columns(t: &Tokens, width: f32) -> usize {
-    let inner = width - SCROLLBAR - 2.0 * PAD_X - 2.0 - gutter(t) - SPACING;
-    let col = t.small() * 0.61;
+    let inner = width - SCROLLBAR - 2.0 * padding(t).left - 2.0 - gutter(t) - SPACING;
+    // A letter of the proportional font is narrower on average; a line of
+    // wide ones is clipped at the card's edge.
+    let col = t.small() * if t.look.ui_font { 0.56 } else { 0.61 };
     #[allow(clippy::cast_possible_truncation, clippy::cast_sign_loss)]
     let n = (inner / col).floor().max(8.0) as usize;
     n
@@ -1400,7 +1406,7 @@ impl State {
         } else if c.in_tab {
             widgets::tip(
                 t,
-                colored(t, "◉", t.dim),
+                widgets::glyph(t, "◉", t.dim),
                 "open in another tab · click to switch".into(),
             )
         } else {
@@ -1435,14 +1441,12 @@ impl State {
         );
 
         let detail = |parts: Vec<(String, Part)>, tip: String| {
-            let text: Element<'a, Message> =
-                Row::with_children(fit_parts(parts, cols).into_iter().map(|(s, part)| {
-                    colored(t, s, part_color(t, part))
-                        .size(t.small())
-                        .wrapping(Wrapping::None)
-                        .into()
-                }))
-                .into();
+            let text: Element<'a, Message> = Row::with_children(
+                fit_parts(parts, cols)
+                    .into_iter()
+                    .map(|(s, part)| part_text(t, s, part)),
+            )
+            .into();
             let body = if tip.is_empty() {
                 text
             } else {
@@ -1545,9 +1549,7 @@ impl State {
                 let a = &on.agent;
                 let color = agent_color(t, a.state);
                 // In the column of the tree's own `●` / `◉`, as large.
-                let mark = colored(t, a.state.glyph(), color)
-                    .wrapping(Wrapping::None)
-                    .into();
+                let mark = widgets::glyph(t, a.state.glyph(), color);
                 let what = vec![(a.text().to_owned(), Part::Agent(a.state))];
                 // Other agents in the tree, then which agent works here and
                 // how long it is in its state, as the tree's own tag above.
@@ -1577,12 +1579,7 @@ impl State {
                 let text: Element<'a, Message> = Row::with_children(
                     fit_parts(what, cols.saturating_sub(right_cols + 1))
                         .into_iter()
-                        .map(|(s, part)| {
-                            colored(t, s, part_color(t, part))
-                                .size(t.small())
-                                .wrapping(Wrapping::None)
-                                .into()
-                        }),
+                        .map(|(s, part)| part_text(t, s, part)),
                 )
                 .into();
                 let right = others
@@ -1638,7 +1635,7 @@ impl State {
         let lines = column![first, second, third].push(agent_line);
         let body = button(lines)
             .width(Length::Fill)
-            .padding(Padding::from([PAD_Y, PAD_X]))
+            .padding(padding(t))
             .style(style::card_button(
                 t,
                 selected,
@@ -1786,6 +1783,19 @@ enum Part {
     Agent(AgentState),
 }
 
+/// A piece of a detail line. Only gf's own marks may become line icons: a
+/// commit subject or an agent's words that start with one stay as written.
+fn part_text<'a>(t: &Tokens, s: String, part: Part) -> Element<'a, Message> {
+    let color = part_color(t, part);
+    if part == Part::Warn || s == NO_UPSTREAM {
+        return widgets::icon_text(t, &s, t.small(), color, Some(color));
+    }
+    colored(t, s, color)
+        .size(t.small())
+        .wrapping(Wrapping::None)
+        .into()
+}
+
 fn part_color(t: &Tokens, part: Part) -> iced::Color {
     match part {
         Part::Dim | Part::Subject => t.dim,
@@ -1828,6 +1838,8 @@ fn agent_border(t: &Tokens, state: AgentState) -> (iced::Color, f32) {
 }
 
 const SEP: &str = " · ";
+/// The branch has no upstream.
+const NO_UPSTREAM: &str = "⊘";
 /// Between the base and how the tree stands against it in the title.
 const ARROW: &str = " ← ";
 
@@ -1965,7 +1977,7 @@ fn sync_tip(s: &WorktreeStatus) -> Vec<String> {
 fn remote_parts(s: &WorktreeStatus, now: SystemTime) -> Vec<(String, Part)> {
     let mut parts = Vec::new();
     let sync = match (&s.upstream, s.ahead, s.behind) {
-        (None, ..) => Some("⊘".to_owned()),
+        (None, ..) => Some(NO_UPSTREAM.to_owned()),
         (Some(_), 0, 0) => None,
         (Some(_), a, 0) => Some(format!("↑{a}")),
         (Some(_), 0, b) => Some(format!("↓{b}")),

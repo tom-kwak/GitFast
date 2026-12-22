@@ -542,10 +542,6 @@ const MIN_PANE_COLS: usize = 12;
 /// The gap a divider takes between two shells of a split.
 const DIVIDER: f32 = crate::widgets::splitter::WIDTH;
 
-/// The room a shell of a split keeps on each side for its focus ring, so
-/// nothing moves when the keyboard goes to another shell.
-const RING: f32 = 1.0;
-
 /// How a shell on screen is outlined.
 #[derive(Debug, Clone, Copy, PartialEq, Eq)]
 enum Ring {
@@ -912,15 +908,18 @@ impl State {
         let mut size = self.shown()?.term.layout_size()?;
         let shown: Vec<_> = self.panes().map(|s| s.term.layout_size()).collect();
         let dividers = |n: usize| DIVIDER * n.saturating_sub(1) as f32;
+        // Every shell keeps the room for its ring, so nothing moves when
+        // the keyboard goes to another one.
+        let ring = launch.tokens.ring_room();
         let mut width = dividers(shown.len());
         for pane in shown {
-            width += pane?.width + 2.0 * RING;
+            width += pane?.width + 2.0 * ring;
         }
         if !self.list_shown() {
             width -= list::width(launch.tokens, launch.narrow_list);
         }
         #[allow(clippy::cast_precision_loss)]
-        let each = (width - dividers(panes)) / panes as f32 - 2.0 * RING;
+        let each = (width - dividers(panes)) / panes as f32 - 2.0 * ring;
         size.width = each.max(1.0);
         Some(size)
     }
@@ -1530,7 +1529,7 @@ impl State {
             let ring = Ring::of(count, self.selected == Some(s.id), focused);
             panes = panes.push(
                 iced::widget::container(shell)
-                    .padding(RING)
+                    .padding(t.ring_room())
                     .style(crate::theme::style::focus_ring(t, ring.color(t)))
                     .width(iced::Length::FillPortion(portion(s.share)))
                     .height(iced::Length::Fill),

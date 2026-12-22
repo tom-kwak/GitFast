@@ -9,7 +9,7 @@ use gf_core::model::Oid;
 use gf_git::{TodoAction, TodoItem};
 use iced::widget::text::Wrapping;
 use iced::widget::{Column, button, column, container, row, space, text_editor};
-use iced::{Element, Length, Padding};
+use iced::{Element, Length};
 
 use crate::theme::{Tokens, style};
 use crate::widgets::{self, colored, dim, mono};
@@ -236,10 +236,14 @@ impl State {
             };
             let action = widgets::tip(
                 t,
-                button(colored(t, format!("[{label} ▸]"), color))
-                    .padding(Padding::from([1, 2]))
-                    .style(style::glyph_button(t, color))
-                    .on_press(Message::Cycle(i)),
+                button(if t.look.neutral_controls {
+                    widgets::label(t, &format!("{label} ▸"), color)
+                } else {
+                    colored(t, format!("[{label} ▸]"), color).into()
+                })
+                .padding(t.pad(1.0, 2.0))
+                .style(style::glyph_button(t, color))
+                .on_press(Message::Cycle(i)),
                 format!("{hint} — click to change"),
             );
             let summary_color = if item.action == TodoAction::Drop {
@@ -249,7 +253,7 @@ impl State {
             };
             let mut line = row![
                 action,
-                colored(t, item.commit.id.short(), t.warning()),
+                widgets::code(t, item.commit.id.short()).color(t.hash()),
                 colored(t, item.commit.summary.clone(), summary_color)
                     .wrapping(Wrapping::None)
                     .width(Length::Fill),
@@ -269,7 +273,7 @@ impl State {
                     (i + 1 < self.items.len()).then_some(Message::MoveDown(i)),
                 ),
             ]
-            .spacing(6)
+            .spacing(t.gap(6.0))
             .align_y(iced::Alignment::Center);
             if item.action == TodoAction::Drop {
                 line = line.push(dim(t, "removed"));
@@ -284,6 +288,7 @@ impl State {
                         dim(t, "      message"),
                         text_editor(editor)
                             .placeholder("commit message — first line is the summary")
+                            .padding(t.pad(5.0, 4.0))
                             .on_action(move |a| Message::Edit(i, a))
                             .font(widgets::text_font(t))
                             .size(t.font_size)
@@ -309,10 +314,10 @@ impl State {
                     "oldest first · click an action to change it · ↑/↓ to reorder"
                 )
             ),
-            container(widgets::scroll(list)).max_height(t.font_size * 30.0),
+            widgets::scroll_up_to(list, t.font_size * 30.0),
             dim(t, widgets::box_line(t, self.summary())),
         ]
-        .spacing(6);
+        .spacing(t.gap(6.0));
         if let Some(e) = &self.error {
             col = col.push(colored(
                 t,
@@ -330,7 +335,7 @@ impl State {
         );
 
         container(col)
-            .padding(Padding::from([10, 14]))
+            .padding(t.window_pad())
             .max_width(900)
             .style(crate::theme::style::modal(t, accent))
             .into()

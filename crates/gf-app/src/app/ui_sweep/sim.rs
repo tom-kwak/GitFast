@@ -161,7 +161,8 @@ impl<'a> Sim<'a> {
         self.pixels_at(theme, 2.0)
     }
 
-    fn pixels_at(&mut self, theme: &iced::Theme, scale: f32) -> (Size<u32>, Vec<u8>) {
+    /// Hands the window to the renderer, without turning it into pixels.
+    pub fn draw(&mut self, theme: &iced::Theme) {
         use iced_test::core::theme::Base;
         let base = theme.base();
         let cursor = self.cursor;
@@ -186,6 +187,13 @@ impl<'a> Sim<'a> {
                 cursor,
             );
         });
+    }
+
+    fn pixels_at(&mut self, theme: &iced::Theme, scale: f32) -> (Size<u32>, Vec<u8>) {
+        use iced_test::core::theme::Base;
+        let base = theme.base();
+        self.draw(theme);
+        let renderer = self.renderer.as_mut().expect("a renderer");
         let size = Size::new(
             (WINDOW.width * scale).round() as u32,
             (WINDOW.height * scale).round() as u32,
