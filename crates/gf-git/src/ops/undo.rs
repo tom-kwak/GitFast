@@ -972,7 +972,7 @@ fn in_section(key: &str, section: &str) -> bool {
 
 /// Paths `hash-object --stdin-paths` would misread (one path per line, a
 /// leading `"` is unquoted): hashed one at a time instead.
-fn needs_own_hash(p: &Path) -> bool {
+pub(crate) fn needs_own_hash(p: &Path) -> bool {
     p.to_str()
         .is_none_or(|s| s.contains(['\n', '\r']) || s.starts_with('"'))
 }

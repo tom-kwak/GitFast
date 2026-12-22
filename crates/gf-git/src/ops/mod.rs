@@ -4,6 +4,7 @@
 
 pub mod bisect;
 pub mod blame;
+pub mod both_changed;
 pub mod branch;
 pub mod commit;
 pub mod conflict;

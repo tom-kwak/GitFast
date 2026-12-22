@@ -54,8 +54,11 @@ fn theme_card<'a>(
     system_dark: bool,
 ) -> Element<'a, Message> {
     let preview = theme::preset(theme::resolve(choice.key, system_dark));
+    // On the label's line, so every theme and the font size fit at once.
+    let follows = theme::follows_system(choice.key).then(|| dim(t, "auto"));
     let label = row![
         mono(t, choice.label),
+        follows,
         space().width(Length::Fill),
         colored(
             t,
@@ -63,17 +66,9 @@ fn theme_card<'a>(
             if selected { t.accent() } else { t.dim }
         ),
     ]
-    .spacing(4)
+    .spacing(6)
     .align_y(Alignment::Center);
-    let note = dim(
-        t,
-        if theme::follows_system(choice.key) {
-            "Follows system"
-        } else {
-            ""
-        },
-    );
-    let content = column![miniature(&preview), label, note].spacing(3);
+    let content = column![miniature(&preview), label].spacing(3);
     let row_style = style::row_button(t, selected);
     let card = button(content)
         .width(Length::Fill)
@@ -83,12 +78,21 @@ fn theme_card<'a>(
             ..row_style(theme, status)
         })
         .on_press_maybe((!selected).then_some(Message::SetTheme(choice.key)));
+    if theme::follows_system(choice.key) {
+        let hint = "light or dark, as the system is";
+        return container(widgets::tip(t, card, hint.into()))
+            .width(Length::Fill)
+            .into();
+    }
     card.into()
 }
 
 fn miniature(t: &Tokens) -> Element<'static, Message> {
+    // A neutral look keeps the accent for its one solid button.
+    let neutral = t.look.neutral_controls;
+    let lead = if neutral { t.fg } else { t.accent() };
     let toolbar = row![
-        block(t.accent(), 17, 4),
+        block(lead, 17, 4),
         block(t.dim, 8, 4),
         block(t.dim, 8, 4),
         space().width(Length::Fill),
@@ -97,29 +101,47 @@ fn miniature(t: &Tokens) -> Element<'static, Message> {
     .spacing(4)
     .padding([3, 5]);
 
-    let sidebar = column![
-        block(t.accent(), 16, 3),
-        block(t.dim, 12, 3),
-        block(t.dim, 18, 3),
-    ]
-    .padding(4)
-    .spacing(3);
+    let sidebar = column![block(lead, 16, 3), block(t.dim, 12, 3), block(t.dim, 18, 3),]
+        .padding(4)
+        .spacing(3);
     let history = column![
         row![block(t.branch(), 4, 4), block(t.dim, 29, 3)].spacing(4),
         row![block(t.head(), 4, 4), block(t.dim, 21, 3)].spacing(4),
     ]
     .spacing(3);
-    let diff = row![block(t.added(), 20, 3), block(t.removed(), 14, 3),].spacing(4);
+    let diff = row![
+        block(t.added(), 20, 3),
+        block(t.removed(), 14, 3),
+        space().width(Length::Fill),
+        neutral.then(|| block(t.accent(), 14, 5)),
+    ]
+    .spacing(4);
     let main = column![history, diff].padding(4).spacing(4);
+    // Its main area is a card on the window's surface.
+    let card = container::Style::default()
+        .background(t.bg)
+        .border(iced::Border {
+            radius: if neutral { 4.0 } else { 0.0 }.into(),
+            ..style::control_border(t, t.divider(), 0.0)
+        });
+    let card = move |_: &iced::Theme| card;
     let body = row![
         container(sidebar)
             .width(Length::FillPortion(1))
             .height(Length::Fill)
             .style(surface(t.surface)),
-        container(main).width(Length::FillPortion(2)),
+        container(main)
+            .width(Length::FillPortion(2))
+            .height(Length::Fill)
+            .style(card),
     ]
+    .padding(if neutral {
+        iced::Padding::ZERO.right(3).bottom(3)
+    } else {
+        iced::Padding::ZERO
+    })
     .height(33);
-    let background = t.bg;
+    let background = t.window();
     let border = style::control_border(t, t.border, 1.0);
     container(column![container(toolbar).style(surface(t.surface)), body])
         .width(Length::Fill)

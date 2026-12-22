@@ -82,7 +82,7 @@ README(`docs/assets/`)와 사이트(`website/assets/`)가 같은 파일을 씁�
 | `working-tree.png` | 메인 탭 Working tree, `cart.ts` diff, 커밋 요약 입력 | 랜딩 워크트리 절(한 워크트리 탭 안), README Everyday Git, docs |
 | `worktrees.png` | Worktrees 패널 6개(READY·EDITING·CONFLICT·UNCOMMITTED·MERGED), 탭 3개, history | 랜딩 히어로, README 맨 위, docs Parallel worktrees |
 | `agents.png` | checkout·dark-mode·search 워크트리에 Claude 하나씩. checkout 탭(터미널 전체 높이)에서 권한 승인 대기 `?`, 패널에 dark-mode `✓ 완료`, search `◐ working` | 랜딩 에이전트 절, README, docs AI agents |
-| `themes.png` | Settings → Appearance | README, docs |
+| `themes.png` | Settings → Appearance 창(Studio Dark). 앱을 띄우지 않고 `GF_SHOT_DIR=<폴더> cargo test -p gf-app -- --ignored shots_of_each_look`가 만든 `studio-dark-settings-*.rgba`를 PNG로 바꿔 설정 창만 잘라 씁니다 | README, docs |
 
 ### 4.1 절차
 

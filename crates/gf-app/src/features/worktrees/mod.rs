@@ -6,11 +6,14 @@
 //!  ● main                               CLEAN
 //!      clean
 //!      Bump version 2h
-//!
+//! ───────────────────────────────────────
 //!  ◉ feature/payment              EDITING 1m
 //!      3 uncommitted · ⚠ 1 file also changed in main
 //!      main ← 4 to merge · 2 new
 //! ```
+//!
+//! The main tree stays on top; the linked ones scroll below a
+//! line. They are not drawn as its branches: it need not be their base.
 //!
 //! The third line shows progress against the base. Selecting a card shows
 //! the upstream and latest commit there. Hover for both sets of details.
@@ -31,15 +34,18 @@
 //!   `⊘` with no upstream; the tooltip says it in words), then the last
 //!   commit and its age. Narrow panels cut the subject first.
 //!
-//! The folder is not shown: the branch tells trees apart. Hovering the name
-//! shows it; `y` copies it and `r` reveals it. Every action is in the
-//! right-click menu (`.` from the keyboard), so the panel has no buttons
+//! The folder is shown (after the changes) only for a tree outside the
+//! folder new worktrees go in: the branch tells trees apart. Hovering the
+//! name shows it; `y` copies it and `f` reveals it. `r` lists the tree's
+//! past agent sessions to continue one ([`sessions`]). Every action but
+//! starting an agent (the card's own button, or `s`) is in the right-click
+//! menu (`.` from the keyboard), so the panel has no buttons
 //! beyond `+` (and `prune` / `clean N` when they apply).
 //!
 //! Every line has a fixed height and the text is cut to the panel width, so
 //! statuses coming and going never move anything. The order is stable: the
-//! main tree first, then by name, until cards are dragged into another
-//! order (like the tabs) or moved with ⇧↑ / ⇧↓. That order is kept per
+//! main tree first, then by name, until the linked trees' cards are
+//! dragged into another order (like the tabs) or moved with ⇧↑ / ⇧↓. That order is kept per
 //! repository (`[worktrees.order]` in the settings) and shared by its
 //! tabs; new trees go after the ordered ones. Statuses are read in the background (see
 //! [`State::request`]) only while the view is shown. A click on a tree open
@@ -56,9 +62,12 @@
 //! makes the branch, else read from git, else guessed; see
 //! `gf_git::WorktreeStatus::base`).
 
+use std::collections::HashMap;
 use std::path::{Path, PathBuf};
+use std::sync::Arc;
 use std::time::{Duration, Instant, SystemTime};
 
+use gf_agent::history::{History, Record};
 use gf_core::model::Oid;
 use gf_git::{Repository, Worktree, WorktreeStatus};
 use iced::widget::text::Wrapping;
@@ -74,6 +83,7 @@ use crate::widgets::{self, colored, format};
 
 mod agents;
 mod overlap;
+mod sessions;
 
 pub use agents::{AgentCard, AgentState};
 pub use overlap::Overlap;
@@ -102,6 +112,21 @@ pub fn row_height(t: &Tokens) -> f32 {
     big + 2.0 * small + 2.0 * PAD_Y + 2.0 + GAP
 }
 
+/// What a card's button asks for once the card is selected: its history
+/// first, as a keyboard selection does; the start follows from the menu or
+/// right away.
+fn after_selecting(show: Option<String>, out: Option<Output>) -> Update<Message, Output> {
+    match (show, out) {
+        (Some(r), Some(Output::Menu { menu, .. })) => Update::output(Output::Menu {
+            show: Some(r),
+            menu,
+        }),
+        (_, Some(out)) => Update::output(out),
+        (Some(r), None) => Update::output(Output::ShowRevision(r)),
+        (None, None) => Update::none(),
+    }
+}
+
 /// A card with the line of an AI agent below (see [`State::row_height`]).
 fn row_height_with_agents(t: &Tokens) -> f32 {
     row_height(t) + line_heights(t).1
@@ -110,6 +135,24 @@ fn row_height_with_agents(t: &Tokens) -> f32 {
 /// Reserve the same space on each row for the open-tab indicator.
 fn gutter(t: &Tokens) -> f32 {
     t.char_width() * 1.5
+}
+
+/// The line between the main tree's card and the linked ones, as wide as
+/// the cards.
+fn divider<'a>(t: &Tokens) -> Element<'a, Message> {
+    let color = t.border;
+    let rule = container(space())
+        .width(Length::Fill)
+        .height(Length::Fixed(1.0))
+        .style(move |_| container::background(color));
+    container(rule)
+        .padding(Padding {
+            top: GAP,
+            right: SCROLLBAR,
+            bottom: 2.0 * GAP,
+            left: 0.0,
+        })
+        .into()
 }
 
 /// Small-size columns a card line has for text and badges when the list
@@ -160,7 +203,7 @@ pub struct Card {
     /// The tab this view belongs to shows this tree.
     pub current: bool,
     /// Files this tree's work shares with other trees' (worked out once
-    /// the statuses are read, see [`overlap::overlaps`]).
+    /// the statuses are read, see [`overlap::find`]).
     pub overlap: Option<Overlap>,
     /// Being removed: shown as such and offering nothing until git is done
     /// (deleting a large folder takes seconds).
@@ -237,11 +280,13 @@ pub struct Removal {
 
 #[derive(Debug, Default)]
 pub struct State {
-    /// In display order: as in `order`, then the main tree, then by name.
+    /// In display order: the main tree, then as in `order`, then by name.
     cards: Vec<Card>,
     /// The order the user put the cards in (worktree folders), empty until
     /// they move one. Kept by the app, per repository.
     order: Vec<PathBuf>,
+    /// The folder new worktrees go in; trees elsewhere say where they are.
+    home: PathBuf,
     /// The branch work goes into, as last read.
     base: Option<String>,
     selected: Option<PathBuf>,
@@ -258,10 +303,14 @@ pub struct State {
     /// AI agents in gf's shells, and the one each card shows (worked out
     /// when either changes, not while drawing).
     agents: Vec<AgentCard>,
-    on_cards: std::collections::HashMap<PathBuf, agents::OnCard>,
+    on_cards: HashMap<PathBuf, agents::OnCard>,
     /// The agents a card can start (connected in Settings → AGENTS): each
     /// card gets its agent line, with a button that starts one there.
     starters: Vec<&'static str>,
+    /// The agent sessions seen, and those of each card's tree (worked out
+    /// when either changes).
+    history: Arc<History>,
+    sessions: HashMap<PathBuf, Vec<Record>>,
 }
 
 /// Statuses read in the background, for [`Message::Loaded`].
@@ -293,6 +342,20 @@ pub enum Message {
     Act(Action),
     /// The card's agent button: select the card, then start an agent.
     StartAgentAt(PathBuf),
+    /// The card's `▾`: select the card, then the menu of its past sessions.
+    SessionsAt(PathBuf),
+    /// Continue a session of agent `key` in the tree at `path`.
+    Resume {
+        path: PathBuf,
+        key: &'static str,
+        session: String,
+    },
+    /// Take a session off the tree's list (asked first).
+    ForgetSession {
+        path: PathBuf,
+        key: &'static str,
+        session: String,
+    },
     /// The card at `from` was dragged (or moved with ⇧↑ / ⇧↓) to `to`.
     Moved(usize, usize),
     /// `.`: the menu of the selected card.
@@ -332,6 +395,8 @@ pub enum Action {
     /// Start an AI agent in the tree: this one, or (`None`) the only one
     /// connected, else a menu of them.
     StartAgent(Option<&'static str>),
+    /// The start menu with its past agent sessions, to continue one.
+    Sessions,
 }
 
 /// Requests to the app. Removing and locking are confirmed there.
@@ -363,6 +428,19 @@ pub enum Output {
     StartAgent {
         path: PathBuf,
         key: &'static str,
+    },
+    /// Continue `session` of agent `key` in the tree at `path`, or show the
+    /// shell it still runs in.
+    ResumeAgent {
+        path: PathBuf,
+        key: &'static str,
+        session: String,
+    },
+    /// Take `session` of agent `key` off the list of the tree at `path`.
+    ForgetSession {
+        path: PathBuf,
+        key: &'static str,
+        session: String,
     },
     /// Show what the agent (its provider's key) changed in its last turn:
     /// the working tree from `from` to `to`.
@@ -487,6 +565,7 @@ impl State {
         self.sort();
         self.mark_tabs();
         self.on_cards = agents::assign(&self.cards, &self.agents);
+        self.place_sessions();
         if self
             .selected
             .as_ref()
@@ -505,28 +584,62 @@ impl State {
         }
     }
 
-    /// Puts the cards in display order: those the user ordered as they
-    /// put them, then the main tree, then by name.
+    /// Takes the folder new worktrees go in.
+    pub fn set_home(&mut self, home: PathBuf) {
+        self.home = home;
+    }
+
+    /// Where a linked tree outside [`Self::set_home`]'s folder is, short:
+    /// from the main tree when inside it, else the end of a long path (the
+    /// tooltip has it whole).
+    fn elsewhere(&self, c: &Card) -> Option<String> {
+        let inside = |p: &Path| p.starts_with(&self.home);
+        if c.main || inside(&c.tree.path) || c.real.as_deref().is_some_and(inside) {
+            return None;
+        }
+        let path = &c.tree.path;
+        let main = self.cards.iter().find(|c| c.main);
+        if let Some(rel) = main.and_then(|m| path.strip_prefix(&m.tree.path).ok()) {
+            return Some(format::repo_path(rel));
+        }
+        let whole = format::tilde(path);
+        let shown = Path::new(&whole);
+        let n = shown.components().count();
+        if n <= 3 {
+            return Some(whole);
+        }
+        let end: PathBuf = shown.components().skip(n - 2).collect();
+        Some(format!("…/{}", format::repo_path(&end)))
+    }
+
+    /// How many cards at the top stay there: the main tree's.
+    fn pinned(&self) -> usize {
+        usize::from(self.cards.first().is_some_and(|c| c.main))
+    }
+
+    /// Puts the cards in display order: the main tree, then those the user
+    /// ordered as they put them, then by name.
     fn sort(&mut self) {
         let order = &self.order;
         let rank = |c: &Card| order.iter().position(|p| *p == c.tree.path);
-        self.cards.sort_by(|a, b| match (rank(a), rank(b)) {
-            (Some(x), Some(y)) => x.cmp(&y),
-            (Some(_), None) => std::cmp::Ordering::Less,
-            (None, Some(_)) => std::cmp::Ordering::Greater,
-            (None, None) => b
-                .main
+        self.cards.sort_by(|a, b| {
+            b.main
                 .cmp(&a.main)
-                .then_with(|| a.name().to_lowercase().cmp(&b.name().to_lowercase()))
-                .then_with(|| a.tree.path.cmp(&b.tree.path)),
+                .then_with(|| match (rank(a), rank(b)) {
+                    (Some(x), Some(y)) => x.cmp(&y),
+                    (Some(_), None) => std::cmp::Ordering::Less,
+                    (None, Some(_)) => std::cmp::Ordering::Greater,
+                    (None, None) => a.name().to_lowercase().cmp(&b.name().to_lowercase()),
+                })
+                .then_with(|| a.tree.path.cmp(&b.tree.path))
         });
     }
 
     /// Moves the card at `from` to `to` and remembers the order; the
-    /// order to save, `None` when nothing moved.
+    /// order to save, `None` when nothing moved. The main tree stays first.
     fn move_card(&mut self, from: usize, to: usize) -> Option<Vec<PathBuf>> {
         let n = self.cards.len();
-        if from >= n || to >= n || from == to {
+        if from >= n || to >= n || from == to || from.min(to) < self.pinned() {
             return None;
         }
         let card = self.cards.remove(from);
@@ -672,38 +785,34 @@ impl State {
                     }
                 });
                 let statuses = iced::futures::future::join_all(reads).await;
-                let bases = overlap::base_sides(&repo, &statuses, &branches).await;
+                let trees = paths
+                    .into_iter()
+                    .zip(names)
+                    .zip(branches)
+                    .zip(statuses)
+                    .map(|(((path, name), branch), status)| overlap::Tree {
+                        path,
+                        name,
+                        branch,
+                        status,
+                    })
+                    .collect();
+                let (trees, overlaps) = overlap::find(&repo, trees).await;
                 let real = resolve.await.unwrap_or_default();
                 Loaded {
                     request,
                     base,
-                    statuses: tokio::task::spawn_blocking(move || {
-                        let sides: Vec<_> = statuses
-                            .iter()
-                            .zip(&names)
-                            .zip(bases)
-                            .map(|((s, name), base)| overlap::Side {
-                                name,
-                                touched: s.as_ref().ok().and_then(|s| s.touched.as_deref()),
-                                base,
-                            })
-                            .collect();
-                        let overlaps = overlap::overlaps(&sides);
-                        paths
-                            .into_iter()
-                            .zip(statuses)
-                            .zip(overlaps)
-                            .enumerate()
-                            .map(|(i, ((path, status), overlap))| LoadedStatus {
-                                path,
-                                status,
-                                real: real.get(i).cloned().flatten(),
-                                overlap,
-                            })
-                            .collect()
-                    })
-                    .await
-                    .unwrap_or_default(),
+                    statuses: trees
+                        .into_iter()
+                        .zip(overlaps)
+                        .enumerate()
+                        .map(|(i, (tree, overlap))| LoadedStatus {
+                            path: tree.path,
+                            status: tree.status,
+                            real: real.get(i).cloned().flatten(),
+                            overlap,
+                        })
+                        .collect(),
                 }
             },
             |l| Message::Loaded(Box::new(l)),
@@ -739,6 +848,7 @@ impl State {
         self.mark_tabs();
         // Resolved folders may now hold agents.
         self.on_cards = agents::assign(&self.cards, &self.agents);
+        self.place_sessions();
     }
 
     /// Height of every card: one line more while an AI agent works in any
@@ -763,12 +873,38 @@ impl State {
             return false;
         }
         self.starters = keys;
+        self.place_sessions();
         true
     }
 
-    /// The menu of the agents a card can start, each by its number.
-    fn start_menu(&self, title: String) -> Menu<Message> {
-        let entries = self
+    /// Takes the agent sessions seen so far.
+    pub fn set_sessions(&mut self, history: &Arc<History>) {
+        if !Arc::ptr_eq(&self.history, history) {
+            self.history = Arc::clone(history);
+            self.place_sessions();
+        }
+    }
+
+    fn place_sessions(&mut self) {
+        self.sessions = sessions::assign(&self.cards, &self.history, &self.starters);
+    }
+
+    /// The past agent sessions of the tree at `path`, the latest first.
+    fn sessions_in(&self, path: &Path) -> &[Record] {
+        self.sessions.get(path).map_or(&[], Vec::as_slice)
+    }
+
+    /// The start menu of the tree at `path` while it has sessions.
+    pub fn sessions_menu(&self, path: &Path) -> Option<Menu<Message>> {
+        let card = self.card_at(path)?;
+        (!self.sessions_in(path).is_empty()).then(|| self.start_menu(card.name(), path))
+    }
+
+    /// The menu of the agents a card can start, each by its number, and
+    /// the sessions that can go on.
+    fn start_menu(&self, title: String, path: &Path) -> Menu<Message> {
+        let past = self.sessions_in(path);
+        let mut entries: Vec<_> = self
             .starters
             .iter()
             .zip('1'..='9')
@@ -776,13 +912,19 @@ impl State {
                 let name = gf_agent::provider::find(key).map_or(key, |p| p.name);
                 Entry::item(
                     n,
-                    key,
+                    // Told apart from the sessions below it.
+                    if past.is_empty() {
+                        key.to_owned()
+                    } else {
+                        format!("new {key} session")
+                    },
                     format!("{name} in a new shell of this worktree"),
                     Message::Act(Action::StartAgent(Some(key))),
                 )
                 .logo(key)
             })
             .collect();
+        entries.extend(sessions::recent(path, past, entries.len()));
         Menu {
             title: format!("Start agent in {title}"),
             entries,
@@ -804,6 +946,10 @@ impl State {
     #[cfg(all(test, unix))]
     pub fn agent_on(&self, path: &Path) -> Option<&AgentCard> {
         self.on_cards.get(path).map(|on| &on.agent)
+    }
+
+    fn card_at(&self, path: &Path) -> Option<&Card> {
+        self.cards.iter().find(|c| c.tree.path == path)
     }
 
     /// The shells of the agents working in the tree at `path`.
@@ -893,8 +1039,13 @@ impl State {
                 [key] => Output::StartAgent { path, key },
                 _ => Output::Menu {
                     show: None,
-                    menu: self.start_menu(card.name()),
+                    menu: self.start_menu(card.name(), &path),
                 },
+            },
+            Action::Sessions if !readable => return None,
+            Action::Sessions => Output::Menu {
+                show: None,
+                menu: self.sessions_menu(&path)?,
             },
             Action::AgentTurn => {
                 let agent = &self.on_cards.get(&path)?.agent;
@@ -1040,21 +1191,17 @@ impl State {
             "the shell of the AI agent working here",
             Action::Agent,
         );
-        let start = match self.starters.as_slice() {
-            [key] => format!("start {key} here"),
-            _ => "start agent here…".to_owned(),
-        };
-        add(
-            's',
-            &start,
-            "a new shell in this worktree, running the agent",
-            Action::StartAgent(None),
-        );
         add(
             'v',
             "view agent's last turn",
             "the files its last answer changed",
             Action::AgentTurn,
+        );
+        add(
+            'r',
+            "agent sessions…",
+            "continue an earlier session of an agent",
+            Action::Sessions,
         );
         let reveal = format!("reveal in {}", crate::platform::FILE_MANAGER);
         add('f', &reveal, "show the folder", Action::Reveal);
@@ -1120,6 +1267,7 @@ impl State {
                 });
             }
             Key::Char('s') => return act(Action::StartAgent(None)),
+            Key::Char('r') => return act(Action::Sessions),
             Key::Char('v') => return act(Action::AgentTurn),
             Key::Char('f') => return act(Action::Reveal),
             Key::Char('d') => return act(Action::Remove),
@@ -1153,14 +1301,10 @@ impl State {
                     i.checked_sub(1)
                 } else {
                     Some(i + 1).filter(|&to| to < self.cards.len())
-                };
+                }
+                .filter(|&to| i.min(to) >= self.pinned());
                 return Some(to.map_or_else(Moved::stay, |to| {
-                    Moved::message(Message::Moved(i, to)).with_task(nav::reveal(
-                        LIST_ID,
-                        self.scroll,
-                        to,
-                        h,
-                    ))
+                    Moved::message(Message::Moved(i, to)).with_task(self.reveal(to, h))
                 }));
             }
             _ => {}
@@ -1177,12 +1321,13 @@ impl State {
             return Some(Moved::stay());
         }
         let path = self.cards[i].tree.path.clone();
-        Some(Moved::message(Message::Select(path)).with_task(nav::reveal(
-            LIST_ID,
-            self.scroll,
-            i,
-            h,
-        )))
+        Some(Moved::message(Message::Select(path)).with_task(self.reveal(i, h)))
+    }
+
+    /// Scrolls the card at `i` into view; the main tree's always is.
+    fn reveal(&self, i: usize, h: f32) -> Task<Message> {
+        i.checked_sub(self.pinned())
+            .map_or_else(Task::none, |row| nav::reveal(LIST_ID, self.scroll, row, h))
     }
 
     /// One card, its text cut to `cols` small-size columns per line.
@@ -1244,7 +1389,11 @@ impl State {
         }
         let used: usize = tags.iter().map(|(_, n)| n + 1).sum();
         let name_cols = scale_columns(cols.saturating_sub(used + 1), t.small() / t.font_size);
-        let name_color = if c.removing { t.dim } else { t.branch() };
+        let name_color = if c.removing {
+            t.dim
+        } else {
+            t.ref_name(t.branch())
+        };
         let on_base = self.base.is_some() && c.tree.branch == self.base;
         let mark = if c.current {
             widgets::tip(t, colored(t, "●", t.head()), "open in this tab".into())
@@ -1316,7 +1465,13 @@ impl State {
         if let Some(o) = &c.overlap {
             tip.push(o.tip.clone());
         }
-        let second = detail(changes_parts(c, cols), tip.join("\n"));
+        let mut parts = changes_parts(c, cols);
+        if let Some(place) = self.elsewhere(c) {
+            tip.push(format!("in {}", format::tilde(&c.tree.path)));
+            parts.push((SEP.into(), Part::Dim));
+            parts.push((place, Part::Subject));
+        }
+        let second = detail(parts, tip.join("\n"));
 
         // Switching the last line keeps the list and reorder geometry stable.
         let mut parts = title_parts(c);
@@ -1348,21 +1503,38 @@ impl State {
         let agent = self.on_cards.get(&c.tree.path);
         // The button that starts an agent here (connected ones only).
         let can_start = !self.starters.is_empty() && c.readable() && !c.removing;
-        let start = |label: String, hint: String| -> Element<'a, Message> {
+        // With one agent its button starts it at once, so the sessions to
+        // continue have a button of their own; with several, all are in
+        // the one menu.
+        let has_sessions =
+            can_start && self.starters.len() == 1 && !self.sessions_in(&c.tree.path).is_empty();
+        let start = |label: String, hint: String, on: Message| -> Element<'a, Message> {
             // Calm on other cards; in the accent on the selected one.
             let color = if selected { t.accent() } else { t.dim };
             widgets::tip(
                 t,
-                button(
-                    colored(t, label, color)
-                        .size(t.small())
-                        .wrapping(Wrapping::None),
-                )
+                button(widgets::icon_text(
+                    t,
+                    &label,
+                    t.small(),
+                    t.control(color),
+                    None,
+                ))
                 .padding(Padding::from([0, 4]))
                 .style(style::quiet_button(t, color))
-                .on_press(Message::StartAgentAt(c.tree.path.clone())),
+                .on_press(on),
                 hint,
             )
+        };
+        let start_new = || Message::StartAgentAt(c.tree.path.clone());
+        let past = || {
+            has_sessions.then(|| {
+                start(
+                    "▾".to_owned(),
+                    "continue an earlier session · r".to_owned(),
+                    Message::SessionsAt(c.tree.path.clone()),
+                )
+            })
         };
         let start_hint = match self.starters.as_slice() {
             [key] => format!("start {key} in a new shell of this worktree · a"),
@@ -1392,7 +1564,8 @@ impl State {
                     + columns(&age)
                     + 1
                     // The `+` that starts another.
-                    + if can_start { 3 } else { 0 };
+                    + if can_start { 3 } else { 0 }
+                    + if has_sessions { 3 } else { 0 };
                 let mut tip = vec![a.tip.clone()];
                 if on.others > 0 {
                     tip.push(format!(
@@ -1437,8 +1610,10 @@ impl State {
                         start(
                             "+".to_owned(),
                             "start another agent in this worktree · s".to_owned(),
+                            start_new(),
                         )
                     }))
+                    .chain(past())
                     .collect();
                 line(t, small, mark, widgets::tip(t, text, tip.join("\n")), right)
             }
@@ -1452,7 +1627,9 @@ impl State {
                     small,
                     space::horizontal().into(),
                     space::horizontal().into(),
-                    vec![start(label, start_hint)],
+                    std::iter::once(start(label, start_hint, start_new()))
+                        .chain(past())
+                        .collect(),
                 )
             }
             None => space::vertical().height(small).into(),
@@ -1925,17 +2102,19 @@ impl Feature for State {
             Message::StartAgentAt(path) => {
                 let show = self.select(path);
                 let start = self.output_for(Action::StartAgent(None));
-                match (show, start) {
-                    // The history first, as a keyboard selection does; the
-                    // start follows from the menu or right away.
-                    (Some(r), Some(Output::Menu { menu, .. })) => Update::output(Output::Menu {
-                        show: Some(r),
-                        menu,
-                    }),
-                    (_, Some(out)) => Update::output(out),
-                    (Some(r), None) => Update::output(Output::ShowRevision(r)),
-                    (None, None) => Update::none(),
-                }
+                after_selecting(show, start)
+            }
+            Message::SessionsAt(path) => {
+                let menu = self
+                    .sessions_menu(&path)
+                    .map(|menu| Output::Menu { show: None, menu });
+                after_selecting(self.select(path), menu)
+            }
+            Message::Resume { path, key, session } => {
+                Update::output(Output::ResumeAgent { path, key, session })
+            }
+            Message::ForgetSession { path, key, session } => {
+                Update::output(Output::ForgetSession { path, key, session })
             }
             Message::Moved(from, to) => {
                 self.move_card(from, to).map_or_else(Update::none, |order| {
@@ -2011,28 +2190,37 @@ impl Feature for State {
         }
         let alone = self.cards.len() <= 1;
         let list = responsive(move |size| {
-            let cols = line_columns(t, size.width);
             let now = SystemTime::now();
             if alone {
                 return column![
                     self.cards.first().map_or_else(
                         || space::vertical().height(0).into(),
-                        |c| { self.card(t, c, cols, now) }
+                        |c| self.card(t, c, line_columns(t, size.width), now)
                     ),
                     widgets::empty_hint(t, "no other worktrees — + (n) adds one"),
                 ]
                 .into();
             }
-            virtual_list_reorder(
+            let cols = line_columns(t, size.width);
+            let pinned = self.pinned();
+            let linked = virtual_list_reorder(
                 LIST_ID,
-                self.cards.len(),
+                self.cards.len() - pinned,
                 self.row_height(t),
                 0.0,
                 self.scroll,
-                move |i| self.card(t, &self.cards[i], cols, now),
+                move |i| self.card(t, &self.cards[pinned + i], cols, now),
                 Message::Scrolled,
-                Message::Moved,
-            )
+                move |from, to| Message::Moved(pinned + from, pinned + to),
+            );
+            // As wide as the cards below, which leave room to scroll.
+            let main = self.cards.first().filter(|c| c.main).map(|c| {
+                container(self.card(t, c, cols, now)).padding(Padding {
+                    right: SCROLLBAR,
+                    ..Padding::ZERO
+                })
+            });
+            column![].push(main).push(divider(t)).push(linked).into()
         });
         widgets::side_panel(t, title, actions, list)
     }
@@ -2781,9 +2969,11 @@ mod tests {
         ));
         let menu = s.menu().expect("menu");
         assert!(
-            menu.entries
+            !menu
+                .entries
                 .iter()
-                .any(|e| matches!(e, Entry::Item { key: 's', .. }))
+                .any(|e| matches!(e, Entry::Item { key: 's', .. })),
+            "the card's button starts it, not its menu"
         );
 
         // Several: a menu of them, each starting its own.
@@ -2811,6 +3001,96 @@ mod tests {
         ));
     }
 
+    /// `n` sessions of `agent` in the tree at `cwd`, `<agent>0` the latest.
+    fn past(history: &mut History, agent: &str, cwd: &str, n: u64) {
+        for i in 0..n {
+            history.prompted(Record {
+                agent: agent.into(),
+                session: format!("{agent}{i}"),
+                title: format!("task {i}"),
+                titled: true,
+                cwd: cwd.into(),
+                transcript: None,
+                used: 1000 - i,
+            });
+        }
+    }
+
+    fn labels(menu: &Menu<Message>) -> Vec<String> {
+        menu.entries
+            .iter()
+            .filter_map(|e| match e {
+                Entry::Item { key, label, .. } => Some(format!("{key} {label}")),
+                Entry::Separator => None,
+            })
+            .collect()
+    }
+
+    #[test]
+    fn a_card_lists_the_sessions_of_its_tree_to_continue() {
+        let t = crate::theme::preset("dark");
+        let mut s = state();
+        s.set_starters(vec!["claude"]);
+        let _ = s.update(Message::Select("/a".into()));
+        // None yet: nothing to list.
+        assert!(s.output_for(Action::Sessions).is_none());
+
+        let mut history = History::default();
+        past(&mut history, "claude", "/a/src", 12);
+        past(&mut history, "codex", "/a", 1);
+        past(&mut history, "claude", "/removed", 3);
+        s.set_sessions(&Arc::new(history));
+        assert_eq!(s.sessions_in(Path::new("/a")).len(), 12);
+        assert!(s.sessions_in(Path::new("/b")).is_empty());
+
+        // One agent: its button still starts it at once; `▾` lists.
+        let u = s.update(Message::StartAgentAt("/a".into()));
+        assert!(matches!(u.output, Some(Output::StartAgent { .. })));
+        let u = s.update(Message::SessionsAt("/a".into()));
+        let Some(Output::Menu { menu, .. }) = u.output else {
+            panic!("a menu");
+        };
+        let shown = labels(&menu);
+        assert_eq!(shown.len(), 1 + 10, "the latest ones");
+        assert_eq!(shown[..2], ["1 new claude session", "2 task 0"]);
+        assert_eq!(shown[8..], ["9 task 7", "  task 8", "  task 9"]);
+        let Entry::Item { on, .. } = &menu.entries[2] else {
+            panic!("a session");
+        };
+        let u = s.update(on.clone());
+        assert!(matches!(
+            u.output,
+            Some(Output::ResumeAgent { path, key: "claude", session })
+                if path.as_path() == Path::new("/a") && session == "claude0"
+        ));
+
+        // Its `×` asks to forget it.
+        let Entry::Item {
+            remove: Some(remove),
+            ..
+        } = &menu.entries[2]
+        else {
+            panic!("a session has a cross");
+        };
+        let u = s.update(remove.clone());
+        assert!(matches!(
+            u.output,
+            Some(Output::ForgetSession { session, .. }) if session == "claude0"
+        ));
+
+        // `r` opens the same menu.
+        let m = s.nav(Nav::plain(Key::Char('r')), &t).expect("used");
+        let u = s.update(m.message.expect("message"));
+        let Some(Output::Menu { menu, .. }) = u.output else {
+            panic!("a menu");
+        };
+        assert_eq!(labels(&menu), shown);
+
+        // Another agent connected: its sessions are listed too.
+        s.set_starters(vec!["claude", "codex"]);
+        assert_eq!(s.sessions_in(Path::new("/a")).len(), 13);
+    }
+
     #[test]
     fn keys_move_and_act_on_the_selection() {
         let t = crate::theme::preset("dark");
@@ -2835,12 +3115,16 @@ mod tests {
     fn a_dragged_card_keeps_its_place_through_refreshes() {
         let mut s = state();
         let order = |s: &State| s.cards().iter().map(Card::name).collect::<Vec<_>>();
-        let up = s.update(Message::Moved(2, 0));
+        let up = s.update(Message::Moved(2, 1));
         assert!(matches!(
             up.output,
-            Some(Output::Reordered(ref o)) if *o == paths(&["/b", "/r", "/a"])
+            Some(Output::Reordered(ref o)) if *o == paths(&["/r", "/b", "/a"])
         ));
-        assert_eq!(order(&s), ["b", "main", "a"]);
+        assert_eq!(order(&s), ["main", "b", "a"]);
+        for (from, to) in [(2, 0), (0, 1)] {
+            let up = s.update(Message::Moved(from, to));
+            assert!(up.output.is_none(), "the main tree stays on top");
+        }
         assert!(
             s.update(Message::Moved(1, 1)).output.is_none(),
             "nothing moved"
@@ -2852,17 +3136,43 @@ mod tests {
             tree("/a", "a"),
             tree("/b", "b"),
         ]);
-        assert_eq!(order(&s), ["b", "main", "a", "c"]);
-        // The order kept for the repository, in another tab.
+        assert_eq!(order(&s), ["main", "b", "a", "c"]);
+        // The order kept for the repository, in another tab; one kept
+        // before the main tree was pinned has it elsewhere.
         let mut other = State::default();
         other.set_worktrees(&[tree("/r", "main"), tree("/a", "a"), tree("/b", "b")]);
         other.set_order(paths(&["/b", "/r", "/a"]));
-        assert_eq!(order(&other), ["b", "main", "a"]);
+        assert_eq!(order(&other), ["main", "b", "a"]);
         other.set_order(Vec::new());
         assert_eq!(
             order(&other),
             ["main", "a", "b"],
             "no order: main, then by name"
+        );
+    }
+
+    #[test]
+    fn only_trees_outside_the_usual_folder_say_where_they_are() {
+        let mut s = State::default();
+        s.set_worktrees(&[
+            tree("/w/gf", "main"),
+            tree("/w/gf-worktrees/a", "a"),
+            tree("/w/gf/.claude/b", "b"),
+            tree("/x/c", "c"),
+            tree("/x/y/z/d", "d"),
+        ]);
+        s.set_home("/w/gf-worktrees".into());
+        let places: Vec<_> = s.cards().iter().map(|c| s.elsewhere(c)).collect();
+        let elsewhere = format::tilde(Path::new("/x/c"));
+        assert_eq!(
+            places,
+            [
+                None,
+                None,
+                Some(".claude/b".into()),
+                Some(elsewhere),
+                Some("…/z/d".into())
+            ]
         );
     }
 
@@ -2875,7 +3185,10 @@ mod tests {
         let m = s.nav(shift(Key::Down), &t).expect("used");
         assert!(matches!(m.message, Some(Message::Moved(1, 2))));
         let m = s.nav(shift(Key::Up), &t).expect("used");
-        assert!(matches!(m.message, Some(Message::Moved(1, 0))));
+        assert!(m.message.is_none(), "the main tree stays on top");
+        let _ = s.update(Message::Select("/r".into()));
+        let m = s.nav(shift(Key::Down), &t).expect("used");
+        assert!(m.message.is_none(), "and is not moved itself");
         let _ = s.update(Message::Select("/b".into()));
         let m = s.nav(shift(Key::Down), &t).expect("used");
         assert!(m.message.is_none(), "already last");

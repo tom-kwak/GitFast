@@ -4,13 +4,24 @@
 #
 #   tools/sweep/run.sh                 changes against develop (committed or not)
 #   tools/sweep/run.sh <ref>           changes against <ref>
-#   tools/sweep/run.sh --all           every sweep (what the release does)
+#   tools/sweep/run.sh --all           every sweep, every click (before a release)
 #   tools/sweep/run.sh --list [<ref>]  print the choice, run nothing
 set -euo pipefail
 
-ALL="welcome history working_tree merge_conflict rebase_stopped bisect two_tabs_and_undo \
-file_diff selected_lines rebase_editor left_changes conflict_resolver rebase_resolved \
-find_in_files"
+# The slowest first, so none is left running alone at the end.
+ALL="two_tabs_and_undo working_tree history merge_conflict file_diff rebase_stopped \
+selected_lines bisect find_in_files left_changes rebase_resolved rebase_editor \
+conflict_resolver welcome"
+
+# The sweep that clicks what this one leaves to it (`sweep_beyond` in
+# ui_sweep/sweeps.rs): it has to run too.
+beyond() {
+  case "$1" in
+    selected_lines) echo "file_diff working_tree history" ;;
+    file_diff|merge_conflict|rebase_stopped|rebase_resolved) echo "working_tree history" ;;
+    working_tree|bisect|left_changes|two_tabs_and_undo) echo "history" ;;
+  esac
+}
 
 # The sweeps a changed file can affect. The first matching rule wins; a file
 # no rule knows runs everything, so a new shared file is never skipped.
@@ -18,8 +29,11 @@ sweeps_for() {
   case "$1" in
     # Not part of the running app.
     docs/*|*.md|tools/*|.github/*|LICENSE*|*.toml|*.lock) echo "" ;;
-    # The sweeps themselves.
-    crates/gf-app/src/app/ui_sweep*) echo "$ALL" ;;
+    # UI tests, which `cargo test` runs; the sweeps and what drives them
+    # are the other files of ui_sweep/.
+    crates/gf-app/src/app/ui_sweep.rs|crates/gf-app/src/app/ui_sweep/gitlab_e2e.rs|crates/gf-app/src/app/ui_sweep/worktree_overlap.rs|crates/gf-app/src/app/*_tests.rs|crates/*/tests/*)
+      echo "" ;;
+    crates/gf-app/src/app/ui_sweep/*) echo "$ALL" ;;
     crates/gf-app/src/features/welcome/*|crates/gf-app/src/features/repo_picker/*)
       echo "welcome" ;;
     crates/gf-app/src/features/find_in_files/*|crates/gf-app/src/app/find_in_files.rs)
@@ -80,7 +94,12 @@ else
     [ -n "$file" ] || continue
     chosen="$chosen $(sweeps_for "$file")"
   done <<< "$files"
-  chosen=$(printf '%s\n' $chosen | sort -u | tr '\n' ' ')
+  for name in $chosen; do chosen="$chosen $(beyond "$name")"; done
+  picked=" $(echo $chosen) "
+  chosen=""
+  for name in $ALL; do
+    case "$picked" in *" $name "*) chosen="$chosen $name" ;; esac
+  done
 fi
 
 chosen=$(echo $chosen)
@@ -92,6 +111,43 @@ count=$(echo $chosen | wc -w | tr -d ' ')
 echo "Sweeps ($count of $(echo $ALL | wc -w | tr -d " ")): $chosen"
 [ "$mode" = list ] && exit 0
 
-filters=()
-for name in $chosen; do filters+=("sweep_$name"); done
-exec cargo test -p gf-app -- --ignored "${filters[@]}"
+# With the environment cleared, as tests run it, macOS' /usr/bin/git looks
+# Xcode up each time (over 200 ms a command where the real git takes 6).
+if [ "$(command -v git)" = /usr/bin/git ] && command -v xcrun >/dev/null; then
+  real=$(xcrun -f git 2>/dev/null || true)
+  [ -x "$real" ] && export PATH="$(dirname "$real"):$PATH"
+fi
+
+[ "$mode" = all ] || export GF_SWEEP_QUICK=1
+
+# Built once; then each sweep is a process of its own, some at a time.
+cargo test -q -p gf-app --no-run
+cores=$(getconf _NPROCESSORS_ONLN 2>/dev/null || echo "${NUMBER_OF_PROCESSORS:-4}")
+jobs=${GF_SWEEP_JOBS:-$((cores * 7 / 10))}
+[ "$jobs" -ge 1 ] || jobs=1
+logs=$(mktemp -d)
+export logs
+started=$(date +%s)
+one='
+  start=$(date +%s)
+  test=app::ui_sweep::sweeps::sweep_$1
+  if cargo test -q -p gf-app -- --ignored --nocapture --exact "$test" >"$logs/$1" 2>&1 \
+    && grep -q "1 passed" "$logs/$1"; then
+    echo "ok      $1 ($(($(date +%s) - start))s)"
+  else
+    touch "$logs/$1.failed"
+    echo "FAILED  $1 ($(($(date +%s) - start))s)"
+  fi'
+printf '%s\n' $chosen | xargs -P "$jobs" -n 1 bash -c "$one" sweep
+echo "$count sweeps in $(($(date +%s) - started))s"
+
+failed=0
+for mark in "$logs"/*.failed; do
+  [ -e "$mark" ] || continue
+  failed=1
+  echo
+  echo "== $(basename "$mark" .failed): last lines of ${mark%.failed}"
+  tail -n 40 "${mark%.failed}"
+done
+[ "$failed" = 0 ] && rm -rf "$logs"
+exit "$failed"

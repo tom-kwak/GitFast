@@ -40,6 +40,10 @@ impl App {
             }
             Output::Agent(shell) => self.show_agent_shell(shell),
             Output::StartAgent { path, key } => self.start_agent_in(path, key),
+            Output::ResumeAgent { path, key, session } => self.resume_agent_in(path, key, session),
+            Output::ForgetSession { path, key, session } => {
+                self.forget_agent_session_dialog(path, key, session)
+            }
             Output::AgentTurn { agent, from, to } => self.show_diff(DiffSource::Turn {
                 agent: agent.to_owned(),
                 from,

@@ -256,6 +256,11 @@ fn flash_room(line_cols: usize, used_cols: usize) -> Option<usize> {
         .filter(|&n| n >= FLASH_MIN_CHARS)
 }
 
+/// Room around a toggle's label at the right end of the line.
+fn control_padding(t: &Tokens) -> Padding {
+    t.pad(1.0, 4.0)
+}
+
 /// Columns a piece of text takes.
 fn cols(s: &str) -> usize {
     s.chars().count()
@@ -317,12 +322,14 @@ pub fn view<'a, M: Clone + 'a>(
                         n => format!("✗ {n} conflicts"),
                     };
                     used += cols(&label) + 3;
-                    left = left.push(dim(t, "│")).push(colored(t, label, t.error()));
+                    left = left
+                        .push(widgets::separator(t))
+                        .push(colored(t, label, t.error()));
                 }
                 let files = changed_files(&snap.status.entries);
                 let label = changes.label(files);
                 used += cols(&label) + 3;
-                left = left.push(dim(t, "│"));
+                left = left.push(widgets::separator(t));
                 left = left.push(match (files, actions.on_changes) {
                     (0, _) => Element::from(colored(t, label, t.success())),
                     (_, Some(on)) => widgets::tip_top(
@@ -347,8 +354,8 @@ pub fn view<'a, M: Clone + 'a>(
     let toggle = |label: &'static str, lit: bool, key: &str, on: M, what: &str| {
         widgets::tip_top(
             t,
-            button(mono(t, label))
-                .padding(Padding::from([1, 4]))
+            button(widgets::label(t, label, if lit { t.fg } else { t.dim }))
+                .padding(control_padding(t))
                 .style(style::mode_toggle(t, lit))
                 .on_press(on),
             format!("{} {what}  {key}", if lit { "hide" } else { "show" }),
@@ -460,8 +467,8 @@ pub fn view<'a, M: Clone + 'a>(
         };
         right = right.push(widgets::tip_top(
             t,
-            button(mono(t, update.label).color(color))
-                .padding(Padding::from([1, 4]))
+            button(widgets::colored(t, t.action(&update.label), color))
+                .padding(control_padding(t))
                 .style(style::mode_toggle(t, false))
                 .on_press_maybe(update.on),
             update.hint,
@@ -476,14 +483,14 @@ pub fn view<'a, M: Clone + 'a>(
                 t,
                 button(
                     row![
-                        mono(t, mark).color(color),
+                        widgets::glyph(t, mark, color),
                         agent.logo.and_then(|key| widgets::agent_logo(t, key)),
-                        mono(t, agent.label),
+                        mono(t, t.action(&agent.label)),
                     ]
                     .spacing(6)
                     .align_y(Alignment::Center),
                 )
-                .padding(Padding::from([1, 4]))
+                .padding(control_padding(t))
                 .style(style::mode_toggle(t, false))
                 .on_press(agent.on),
                 agent.hint,
@@ -517,7 +524,7 @@ pub fn view<'a, M: Clone + 'a>(
             .spacing(10)
             .align_y(iced::Alignment::Center),
     )
-    .padding(Padding::from([3, 8]))
+    .padding(Padding::from([3.0, 4.0 + t.look.window_padding]))
     .width(Length::Fill)
     .clip(true)
     .style(style::bar(t))

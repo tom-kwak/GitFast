@@ -139,8 +139,9 @@ pub(super) fn global_event(
     }
 }
 
-/// Keys an open menu understands: letters (by physical key, so the Korean
-/// input method works too), ↑/↓ and Enter, without modifiers.
+/// Keys an open menu understands: letters and digits (by physical
+/// key, so the Korean input method works too), ↑/↓ and Enter, without
+/// modifiers.
 fn menu_key(
     key: &keyboard::Key,
     modifiers: keyboard::Modifiers,
@@ -156,7 +157,7 @@ fn menu_key(
         Key::Named(Named::Enter) => Some(context_menu::Key::Enter),
         _ => key
             .to_latin(physical)
-            .filter(char::is_ascii_alphabetic)
+            .filter(char::is_ascii_alphanumeric)
             .map(context_menu::Key::Char),
     }
 }
@@ -643,12 +644,17 @@ mod tests {
     }
 
     #[test]
-    fn menu_keys_are_plain_letters_arrows_and_enter() {
+    fn menu_keys_are_plain_letters_digits_arrows_and_enter() {
         let none = keyboard::Modifiers::empty();
         let k = |key: Key, code: Code, m| menu_key(&key, m, keyboard::key::Physical::Code(code));
         assert_eq!(
             k(Key::Character("p".into()), Code::KeyP, none),
             Some(context_menu::Key::Char('p'))
+        );
+        // Entries can be numbered.
+        assert_eq!(
+            k(Key::Character("2".into()), Code::Digit2, none),
+            Some(context_menu::Key::Char('2'))
         );
         // Korean input method: physical key decides.
         assert_eq!(
@@ -667,7 +673,15 @@ mod tests {
             ),
             None
         );
-        assert_eq!(k(Key::Character("1".into()), Code::Digit1, none), None);
+        // ⌘1 goes to a tab.
+        assert_eq!(
+            k(
+                Key::Character("1".into()),
+                Code::Digit1,
+                keyboard::Modifiers::COMMAND
+            ),
+            None
+        );
     }
 
     #[test]

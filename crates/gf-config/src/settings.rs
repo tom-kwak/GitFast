@@ -91,8 +91,9 @@ pub struct AppearanceSettings {
     /// The list of shells beside the terminal is narrowed to each shell's
     /// mark (its name on hover), leaving the width to the shells.
     pub terminal_list_narrow: bool,
-    /// The terminal shows in the main area as its own TERMINAL tab (⇧F12)
-    /// instead of the bottom panel; every repository tab follows it.
+    /// The terminal shows in the main area as its own TERMINAL tab (the
+    /// default) or, moved there with ⇧F12, in the bottom panel; every
+    /// repository tab follows it.
     pub terminal_in_tab: bool,
     /// Directory tree in the working tree's changes list.
     pub working_tree_dirs: bool,
@@ -111,10 +112,11 @@ pub const DEFAULT_REFS_COLS: f32 = 36.0;
 /// Default share of the HISTORY mode's height the commit list takes.
 pub const DEFAULT_HISTORY_SHARE: f32 = 0.6;
 
-/// Maps saved theme aliases from older versions to the current names.
+/// Maps theme names saved by older versions to the current names. The removed
+/// Dracula theme becomes Classic Dark, the dark theme with the same look.
 pub fn canonical_theme_name(name: &str) -> &str {
     match name {
-        "gf-dark" | "cd-dark" | "claude-dark" => "dark",
+        "gf-dark" | "cd-dark" | "claude-dark" | "dracula" => "dark",
         "gf-light" | "cd-light" | "claude-light" => "light",
         _ => name,
     }
@@ -123,7 +125,7 @@ pub fn canonical_theme_name(name: &str) -> &str {
 impl Default for AppearanceSettings {
     fn default() -> Self {
         Self {
-            theme: "modern".into(),
+            theme: "studio".into(),
             font_size: 13,
             show_command_log: false,
             show_refs: true,
@@ -133,7 +135,7 @@ impl Default for AppearanceSettings {
             history_share: DEFAULT_HISTORY_SHARE,
             terminal_height: 14.0,
             terminal_list_narrow: false,
-            terminal_in_tab: false,
+            terminal_in_tab: true,
             working_tree_dirs: false,
             history_file_dirs: true,
             worktrees_view: false,
@@ -243,8 +245,9 @@ impl TerminalSettings {
     }
 }
 
-/// The worktrees view (refs panel, ⌘⇧B): how to open a tree elsewhere
-/// and where new trees go.
+/// The worktrees view (refs panel, ⌘⇧B). New trees always go in
+/// `<repo>-worktrees/` beside the main one: a `root` that files saved by
+/// 0.6.6 and older may carry is ignored.
 #[derive(Debug, Clone, PartialEq, Serialize, Deserialize)]
 #[serde(default)]
 pub struct WorktreeSettings {
@@ -252,9 +255,6 @@ pub struct WorktreeSettings {
     /// [`Settings::load`] and moved there, never written.
     #[serde(skip_serializing)]
     pub editor: Option<String>,
-    /// Folder new worktrees go in; `None` puts them in
-    /// `<repo>-worktrees/` beside the repository.
-    pub root: Option<PathBuf>,
     /// Seconds between status reads of the other trees while the view is
     /// shown (their files are not watched).
     pub poll_secs: u64,
@@ -273,7 +273,6 @@ impl Default for WorktreeSettings {
     fn default() -> Self {
         Self {
             editor: None,
-            root: None,
             poll_secs: 5,
             copy_included: true,
             order: BTreeMap::new(),
@@ -403,7 +402,7 @@ mod tests {
         let dir = tempfile::tempdir().expect("tempdir");
         let s = Settings::load(&dir.path().join("nope.toml")).expect("load");
         assert_eq!(s, Settings::default());
-        assert_eq!(s.appearance.theme, "modern");
+        assert_eq!(s.appearance.theme, "studio");
     }
 
     #[test]
@@ -424,6 +423,7 @@ mod tests {
             ("gf-dark", "dark"),
             ("cd-dark", "dark"),
             ("claude-dark", "dark"),
+            ("dracula", "dark"),
             ("gf-light", "light"),
             ("cd-light", "light"),
             ("claude-light", "light"),
@@ -451,14 +451,13 @@ mod tests {
         s.appearance.font_size = 15;
         s.appearance.show_command_log = true;
         s.appearance.show_history = false;
-        s.appearance.terminal_in_tab = true;
+        s.appearance.terminal_in_tab = false;
         s.git.executable = Some("/opt/git/bin/git".into());
         s.repos.open = vec!["/a".into(), "/b".into()];
         s.repos.active = Some(1);
         s.repos.clone_root = Some("/clones".into());
         s.editor.app = "Cursor".into();
         s.editor.path = Some("/Volumes/Tools/Cursor.app".into());
-        s.worktrees.root = Some("/w".into());
         s.worktrees.copy_included = false;
         s.worktrees.order.insert(
             "/repo/.git".into(),
@@ -510,17 +509,21 @@ username = "work"
         let path = dir.path().join("settings.toml");
         std::fs::write(
             &path,
-            "[appearance]\nfont_size = 16\nfuture_key = 1\n[unknown]\nx = 2\n",
+            "[appearance]\nfont_size = 16\nfuture_key = 1\n[unknown]\nx = 2\n\
+             [worktrees]\nroot = \"/w\"\npoll_secs = 9\n",
         )
         .expect("write");
         let s = Settings::load(&path).expect("load");
         assert_eq!(s.appearance.font_size, 16);
         assert!(s.appearance.show_history);
         assert!(!s.appearance.show_command_log);
-        // Files from before the setting existed keep the bottom panel.
-        assert!(!s.appearance.terminal_in_tab);
-        assert_eq!(s.appearance.theme, "modern");
+        // A file without the key opens the terminal as a tab; files saved
+        // since the setting existed carry `false` for the bottom panel.
+        assert!(s.appearance.terminal_in_tab);
+        assert_eq!(s.appearance.theme, "studio");
         assert_eq!(s.repos.clone_root, None);
+        // The folder for new worktrees is no longer a setting.
+        assert_eq!(s.worktrees.poll_secs, 9);
         // Files from before the setting existed copy included files.
         assert!(s.worktrees.copy_included);
         assert_eq!(s.terminal.scrollback, DEFAULT_SCROLLBACK);

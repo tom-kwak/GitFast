@@ -4,18 +4,20 @@
 
 mod modern;
 mod palettes;
+mod studio;
 
 use gf_config::canonical_theme_name;
 use iced::Color;
 
 use super::{Look, Tokens};
 
-/// Saved key for Classic System.
+/// Saved key for Classic, which follows the system mode.
 const SYSTEM: &str = "system";
 
 /// Theme settings that follow the system mode: `(name, dark, light)`.
 const FOLLOW_SYSTEM: &[(&str, &str, &str)] = &[
     ("modern", "modern-dark", "modern-light"),
+    ("studio", "studio-dark", "studio-light"),
     (SYSTEM, "dark", "light"),
 ];
 
@@ -49,9 +51,14 @@ const PRESETS: &[Preset] = &[
         build: modern::modern_light,
     },
     Preset {
-        name: "dracula",
-        look: Look::TERMINAL,
-        build: palettes::dracula,
+        name: "studio-dark",
+        look: Look::STUDIO,
+        build: studio::studio_dark,
+    },
+    Preset {
+        name: "studio-light",
+        look: Look::STUDIO,
+        build: studio::studio_light,
     },
 ];
 
@@ -63,27 +70,43 @@ pub struct ThemeChoice {
     pub label: &'static str,
 }
 
-/// Display and keyboard cycling order in Appearance.
+/// Display and keyboard cycling order in Appearance. The Mono themes were
+/// called Modern, Dark and Light: their keys stay, for saved settings.
 pub const CHOICES: &[ThemeChoice] = &[
     ThemeChoice {
+        key: "studio",
+        command: "studio",
+        label: "Studio",
+    },
+    ThemeChoice {
+        key: "studio-dark",
+        command: "studio-dark",
+        label: "Studio Dark",
+    },
+    ThemeChoice {
+        key: "studio-light",
+        command: "studio-light",
+        label: "Studio Light",
+    },
+    ThemeChoice {
         key: "modern",
-        command: "modern",
-        label: "Modern",
+        command: "mono",
+        label: "Mono",
     },
     ThemeChoice {
         key: "modern-dark",
-        command: "dark",
-        label: "Dark",
+        command: "mono-dark",
+        label: "Mono Dark",
     },
     ThemeChoice {
         key: "modern-light",
-        command: "light",
-        label: "Light",
+        command: "mono-light",
+        label: "Mono Light",
     },
     ThemeChoice {
         key: SYSTEM,
-        command: "classic-system",
-        label: "Classic System",
+        command: "classic",
+        label: "Classic",
     },
     ThemeChoice {
         key: "dark",
@@ -95,15 +118,21 @@ pub const CHOICES: &[ThemeChoice] = &[
         command: "classic-light",
         label: "Classic Light",
     },
-    ThemeChoice {
-        key: "dracula",
-        command: "dracula",
-        label: "Dracula",
-    },
+];
+
+/// Command names the Mono and Classic themes had before; as keys, `dark` and `light`
+/// are the classic ones.
+const OLD_COMMANDS: &[(&str, &str)] = &[
+    ("dark", "modern-dark"),
+    ("light", "modern-light"),
+    ("classic-system", SYSTEM),
 ];
 
 /// Resolves a command name or legacy alias to its settings key.
 pub fn choice(name: &str) -> Option<&'static str> {
+    if let Some((_, key)) = OLD_COMMANDS.iter().find(|(old, _)| *old == name) {
+        return Some(key);
+    }
     if let Some(found) = CHOICES.iter().find(|choice| choice.command == name) {
         return Some(found.key);
     }
@@ -188,6 +217,9 @@ mod tests {
                 assert!(CHOICES.iter().all(|choice| choice.command != old));
             }
         }
+        // Dracula was removed: a saved choice draws the nearest theme.
+        assert_eq!(choice("dracula"), Some("dark"));
+        assert_eq!(preset("dracula"), preset("dark"));
         assert_eq!(choice("nope"), None);
     }
 
@@ -197,7 +229,7 @@ mod tests {
         assert_eq!(resolve(SYSTEM, false), "light");
         assert_eq!(resolve("modern", true), "modern-dark");
         assert_eq!(resolve("modern", false), "modern-light");
-        assert_eq!(resolve("dracula", false), "dracula");
+        assert_eq!(resolve("dark", false), "dark");
         assert!(follows_system(SYSTEM) && follows_system("modern"));
         assert!(!follows_system("modern-dark"));
     }
@@ -218,18 +250,27 @@ mod tests {
             assert_eq!(preset(light).name, *light);
             assert!(preset(dark).dark && !preset(light).dark);
         }
-        assert_eq!(choice("modern-dark"), choice("dark"));
-        assert_eq!(choice("modern-light"), choice("light"));
-        assert_eq!(choice("system"), choice("classic-system"));
+        // The Mono themes still answer to the names they had.
+        assert_eq!(choice("modern"), choice("mono"));
+        for old in ["dark", "modern-dark"] {
+            assert_eq!(choice(old), choice("mono-dark"));
+        }
+        for old in ["light", "modern-light"] {
+            assert_eq!(choice(old), choice("mono-light"));
+        }
+        for old in ["system", "classic-system"] {
+            assert_eq!(choice(old), choice("classic"));
+        }
     }
 
     #[test]
     fn each_theme_carries_the_look_of_its_family() {
         assert_eq!(preset("dark").look, Look::TERMINAL);
         assert_eq!(preset("light").look, Look::TERMINAL);
-        assert_eq!(preset("dracula").look, Look::TERMINAL);
         assert_eq!(preset("modern-dark").look, Look::MODERN);
         assert_eq!(preset("modern-light").look, Look::MODERN);
+        assert_eq!(preset("studio-dark").look, Look::STUDIO);
+        assert_eq!(preset("studio-light").look, Look::STUDIO);
     }
 
     #[test]

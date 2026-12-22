@@ -172,8 +172,9 @@ impl State {
             text_input("filter tabs", &self.filter)
                 .id(FILTER_ID)
                 .on_input(Message::Filter)
+                .font(widgets::text_font(t))
                 .size(t.font_size)
-                .padding(3)
+                .padding(t.pad(3.0, 3.0))
                 .style(style::field_input(t)),
         ]
         .spacing(6)
@@ -258,7 +259,7 @@ impl State {
             format!("{:>2}", hit.tab + 1)
         };
         let line = row![
-            colored(t, if selected { "▸" } else { " " }, t.accent()),
+            widgets::pointer_mark(t, selected),
             colored(t, if active { "●" } else { " " }, t.accent()),
             dim(t, number).width(Length::Fixed(t.cols(3))),
             container(name).width(Length::Fixed(t.cols(27))),
@@ -287,7 +288,7 @@ impl State {
             .on_press(Message::Pick(hit.tab));
         let close = widgets::tip(
             t,
-            button(widgets::mono(t, "×"))
+            button(widgets::close_mark(t, t.dim))
                 .padding(Padding::from([2, 6]))
                 .style(style::row_button(t, selected))
                 .on_press(Message::CloseTab(hit.tab)),

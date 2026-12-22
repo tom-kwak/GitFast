@@ -40,7 +40,7 @@ impl Divider {
     fn widget(self, t: &Tokens, delta: impl Fn(f32) -> f32 + 'static) -> Splitter<Message> {
         let splitter = Splitter::new(
             move |distance| Message::Resize(self, Resize::Moved(delta(distance))),
-            t.border,
+            t.divider(),
             t.accent(),
         )
         .on_press(Message::Resize(self, Resize::Start))
@@ -374,7 +374,7 @@ impl App {
         }
         layout = layout.push(
             container(body)
-                .padding(Padding::from([4, 4]))
+                .padding(t.look.window_padding)
                 .height(Length::Fill),
         );
         if let Some(tab) = tab.filter(|tab| tab.terminal.in_panel()) {
@@ -384,13 +384,13 @@ impl App {
                         self.splitters
                             .terminal_height(self.settings.appearance.terminal_height, t.font_size),
                     )
-                    .padding(Padding::from([0, 4])),
+                    .padding(Padding::from([0.0, t.look.window_padding])),
             );
         } else if !tab.is_some_and(|tab| tab.terminal.tab_selected()) {
             if self.settings.appearance.show_command_log {
                 layout = layout.push(
                     container(self.log.view(cx).map(Message::Log))
-                        .padding(Padding::from([0, 4]))
+                        .padding(Padding::from([0.0, t.look.window_padding]))
                         .height(Length::Fixed(t.font_size * 11.0)),
                 );
             }
@@ -580,6 +580,11 @@ fn list_split<'a>(
     .into()
 }
 
+/// Icon of a tab above a panel, as its text: lit when current.
+fn tab_icon_color(t: &Tokens, current: bool) -> iced::Color {
+    if current { t.fg } else { t.dim }
+}
+
 /// `[≡ REFS] [⌂ WORKTREES 3]` above the refs panel (⌘⇧B switches).
 fn refs_mode_tabs<'a>(
     t: &'a Tokens,
@@ -592,10 +597,12 @@ fn refs_mode_tabs<'a>(
         // Above: below would cover the panel's own header buttons.
         widgets::tip_top(
             t,
-            iced::widget::button(
-                widgets::mono(t, t.title(&label)).wrapping(iced::widget::text::Wrapping::None),
-            )
-            .padding(Padding::from([2, 8]))
+            iced::widget::button(widgets::label(
+                t,
+                &t.title(&label),
+                tab_icon_color(t, current == mode),
+            ))
+            .padding(t.pad(2.0, 8.0))
             .style(style::code_tab(t, t.accent(), current == mode))
             .on_press(Message::RefsMode(mode)),
             hint.into(),
@@ -654,10 +661,12 @@ fn main_area<'a>(
     let mode_tab = |message, label: String, hint: &str, accent, selected| {
         widgets::tip(
             t,
-            iced::widget::button(
-                widgets::mono(t, t.title(&label)).wrapping(iced::widget::text::Wrapping::None),
-            )
-            .padding(Padding::from([2, 10]))
+            iced::widget::button(widgets::label(
+                t,
+                &t.title(&label),
+                tab_icon_color(t, selected),
+            ))
+            .padding(t.pad(2.0, 10.0))
             .style(style::code_tab(t, accent, selected))
             .on_press(message),
             hint.into(),
@@ -762,7 +771,7 @@ fn main_area<'a>(
                     column![
                         widgets::collapsed_bar(
                             t,
-                            widgets::colored(t, "▾ HISTORY", t.accent()),
+                            widgets::label(t, &t.title("▾ HISTORY"), t.accent()),
                             "show history ⌘⇧H",
                             Message::Key(Shortcut::ToggleHistory),
                         ),
@@ -812,8 +821,20 @@ fn main_area<'a>(
 /// when a `git` there would not act on the tab's repository.
 fn terminal_title<'a>(t: &Tokens, state: &terminal::State) -> Element<'a, Message> {
     let title = state.title();
+    let plain_title = |title: &str| -> Element<'a, Message> {
+        if !t.look.neutral_controls {
+            return widgets::dim(t, format!("─ {title} ")).into();
+        }
+        // The shell's name and its agent's status are drawn as they are.
+        let (word, names) = title.split_once(" · ").unwrap_or((title, ""));
+        row![
+            widgets::panel_title(t, word, None),
+            (!names.is_empty()).then(|| widgets::mono(t, format!(" · {names} "))),
+        ]
+        .into()
+    };
     let Some(label) = state.location() else {
-        return widgets::dim(t, format!("─ {title} ")).into();
+        return plain_title(&title);
     };
     let place = if label.away {
         widgets::colored(t, label.text, t.warning()).size(t.small())
@@ -821,7 +842,8 @@ fn terminal_title<'a>(t: &Tokens, state: &terminal::State) -> Element<'a, Messag
         widgets::dim(t, label.text)
     };
     row![
-        widgets::dim(t, format!("─ {title} · ")),
+        plain_title(&title),
+        widgets::dim(t, "· "),
         place.wrapping(iced::widget::text::Wrapping::None),
         widgets::dim(t, " "),
     ]

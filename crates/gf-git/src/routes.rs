@@ -19,6 +19,7 @@ use crate::cli::RunOptions;
 use crate::conflict::{Choice, Segment};
 use crate::ops::bisect::{BisectProgress, Verdict};
 use crate::ops::blame::BlameLine;
+use crate::ops::both_changed::TreePair;
 use crate::ops::commit::CommitOptions;
 use crate::ops::conflict::{ConflictDocument, Side};
 use crate::ops::diff::{DiffOptions, DiffTarget, FileVersion};
@@ -657,6 +658,11 @@ impl Repository {
     /// `WorktreeOps::changed_between`).
     pub async fn changed_between(&self, from: &Oid, to: &Oid) -> Result<Vec<PathBuf>> {
         gix_then_cli!(self, WorktreeOps::changed_between(from, to))
+    }
+    /// For each pair of trees, the paths that may conflict (see
+    /// `WorktreeOps::both_changed`).
+    pub async fn both_changed(&self, pairs: &[TreePair]) -> Result<Vec<Vec<PathBuf>>> {
+        gix_then_cli!(self, WorktreeOps::both_changed(pairs))
     }
     /// Whether `git pull` on `branch` in the tree at `path` rebases (see
     /// `WorktreeOps::pull_rebases`).

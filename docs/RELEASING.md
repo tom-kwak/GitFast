@@ -2,7 +2,7 @@
 
 1. `Cargo.toml`의 workspace 버전을 올리고 `Cargo.lock`도 갱신합니다.
 2. `docs/release-notes/<version>.md`를 씁니다(영어).
-3. **전체 UI 스윕을 로컬에서 돌립니다**: `tools/sweep/run.sh --all`(`cargo test -p gf-app -- --ignored sweep_`와 같습니다). 릴리스할 `develop`의 커밋에서 돌리고, 하나라도 실패하면 릴리스하지 않습니다. release workflow는 스윕을 돌리지 않으므로 이 단계가 유일한 확인입니다.
+3. **전체 UI 스윕을 로컬에서 돌립니다**: `tools/sweep/run.sh --all`(merge 전의 빠른 스윕과 달리 겹치는 버튼도 모두 누릅니다). 릴리스할 `develop`의 커밋에서 돌리고, 하나라도 실패하면 릴리스하지 않습니다. release workflow는 스윕을 돌리지 않으므로 이 단계가 유일한 확인입니다.
 4. 릴리스 변경을 `develop`에서 `main`으로 merge합니다.
 5. merge 커밋에 workspace 버전으로 태그를 달고, `main`과 태그를 함께 푸시합니다.
 
@@ -24,4 +24,4 @@ git push --atomic origin main release-0.0.16
 - 처음 한 번: 저장소 Settings → Pages → Source를 **GitHub Actions**로 둡니다.
 - `main`을 다시 게시하려면 Actions → Website → Run workflow를 누릅니다.
 - 로컬에서 보려면 `python3 -m http.server 8765 --directory website`를 띄웁니다.
-- 스크린샷을 다시 찍을 때는 `website/demo/make-demo.sh <폴더>`로 데모 저장소를 만들고, 앱을 Modern Dark 테마로 띄워 찍습니다. README의 스크린샷(`docs/assets/`)도 같은 것을 씁니다.
+- 스크린샷을 다시 찍을 때는 `website/demo/make-demo.sh <폴더>`로 데모 저장소를 만들고, 앱을 Mono Dark(`modern-dark`) 테마로 띄워 찍습니다. README의 스크린샷(`docs/assets/`)도 같은 것을 씁니다.

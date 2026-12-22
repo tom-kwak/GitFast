@@ -148,6 +148,28 @@ pub fn git_program() -> &'static Path {
     GIT.get().map_or(Path::new("git"), PathBuf::as_path)
 }
 
+/// `path` as git writes it: without the verbatim prefix `canonicalize`
+/// adds on Windows, which git does not understand (`\\?\C:\x` → `C:\x`,
+/// `\\?\UNC\server\share` → `\\server\share`). Unchanged elsewhere.
+pub fn without_verbatim(path: PathBuf) -> PathBuf {
+    if !cfg!(windows) {
+        return path;
+    }
+    match strip_verbatim(&path.to_string_lossy()) {
+        Some(plain) => PathBuf::from(plain),
+        None => path,
+    }
+}
+
+/// `None`: no verbatim prefix.
+fn strip_verbatim(path: &str) -> Option<String> {
+    let rest = path.strip_prefix(r"\\?\")?;
+    Some(match rest.strip_prefix(r"UNC\") {
+        Some(share) => format!(r"\\{share}"),
+        None => rest.to_owned(),
+    })
+}
+
 /// Keeps a console program started by gf (git, mostly) from opening a
 /// console window on Windows. Does nothing elsewhere.
 pub fn hide_console(cmd: &mut std::process::Command) {
@@ -228,6 +250,18 @@ fn same_dir(a: &Path, b: &Path) -> bool {
 #[cfg(test)]
 mod tests {
     use super::*;
+
+    #[test]
+    fn verbatim_prefixes_are_dropped_for_drives_and_shares() {
+        let strip = |p| strip_verbatim(p);
+        assert_eq!(strip(r"\\?\C:\w\gf").as_deref(), Some(r"C:\w\gf"));
+        assert_eq!(
+            strip(r"\\?\UNC\server\share\gf").as_deref(),
+            Some(r"\\server\share\gf")
+        );
+        assert_eq!(strip(r"C:\w\gf"), None);
+        assert_eq!(strip(r"\\server\share"), None);
+    }
 
     #[test]
     fn git_version_names_a_working_git_only() {

@@ -73,6 +73,12 @@ pub enum Purpose {
         to: Option<super::PushTo>,
     },
     PullStrategy(gf_core::model::RepoId),
+    /// Create `name` and switch this worktree to it, once asked (see
+    /// `App::start_branch`). Check: only create it.
+    StartBranch {
+        name: String,
+        from: Option<String>,
+    },
     CheckoutDetached(String),
     /// Go to the tab of the worktree that has a branch checked out.
     OpenWorktreeTab(PathBuf),
@@ -194,6 +200,14 @@ pub enum Purpose {
     SetTool(super::settings::Tool),
     SetJira(std::path::PathBuf),
     DisableJira(std::path::PathBuf),
+    /// Take this session of agent `key` off the list of the tree at `path`,
+    /// then show the list again where it was (`None`: centered).
+    ForgetAgentSession {
+        path: std::path::PathBuf,
+        key: &'static str,
+        session: String,
+        at: Option<iced::Point>,
+    },
     /// Fields: name, email; set as git's global `user.name`/`user.email`.
     SetIdentity,
     SkipOperation,
@@ -221,8 +235,9 @@ pub enum Purpose {
     },
     MarkResolved(PathBuf),
     /// Fields: branch, folder (empty: `root/<branch>`). Choice: start a
-    /// new branch at HEAD or `base`. Checks: open it in a tab, then one per
-    /// connected AI agent in `agents`: start it there. A branch in
+    /// new branch at HEAD or `base`. `root`: one folder for all the
+    /// repository's trees (see [`worktrees_root`]). Check: open it in a
+    /// tab. A branch in
     /// `existing` (local, or a remote's) is checked out, not created; one
     /// in `checked_out` is refused (git allows a branch in one tree only).
     AddWorktree {
@@ -230,7 +245,6 @@ pub enum Purpose {
         base: Option<String>,
         existing: Vec<String>,
         checked_out: Vec<String>,
-        agents: Vec<&'static str>,
     },
     /// `force` drops the uncommitted changes the dialog told about.
     RemoveWorktree {
@@ -493,21 +507,18 @@ impl App {
         let Some(tab) = self.active_tab() else {
             return Task::none();
         };
-        let root = self.settings.worktrees.root.clone().unwrap_or_else(|| {
-            let cwd = tab.repo.cwd();
-            cwd.parent()
-                .unwrap_or(cwd)
-                .join(format!("{}-worktrees", tab.name()))
-        });
         let head = tab.head_label().unwrap_or_else(|| "HEAD".into());
         let base = tab
             .worktrees
             .base()
             .filter(|b| tab.head_label().as_deref() != Some(*b))
             .map(str::to_owned);
+        // All of a repository's trees in one folder, from whichever tree
+        // this is: never nested in a linked tree.
+        let root = worktrees_home(&tab.repo);
         // Branches that exist: local ones, and remote ones by their short
         // name (git creates the local branch tracking it).
-        let existing = tab
+        let existing: Vec<String> = tab
             .snapshot
             .as_ref()
             .map(|snap| {
@@ -537,29 +548,17 @@ impl App {
             .as_ref()
             .map(|snap| branch_suggestions(&snap.branches, &checked_out))
             .unwrap_or_default();
-        let body = branch.as_ref().map_or_else(
-            || "Check a branch out in its own folder.".to_owned(),
-            |b| format!("Check {b} out in its own folder."),
-        );
-        // An existing branch was picked: where a new one starts is moot.
-        let picked = branch.is_some();
-        // Each agent the status line can start: a new tree is where an
-        // agent's task goes, so it can start there in the same step.
-        let agents: Vec<&'static str> = self
-            .settings_page
-            .connected_agents()
-            .map(|p| p.key)
-            .collect();
+        let typed = branch.clone().unwrap_or_default();
+        let is_new = !typed.is_empty() && !existing.contains(&typed);
         let mut dialog = Dialog::confirm(
             "New worktree",
-            vec![body],
+            vec![worktree_dialog_line(&typed, is_new)],
             "Add",
             Purpose::AddWorktree {
                 root: root.clone(),
                 base: base.clone(),
                 existing,
                 checked_out,
-                agents: agents.clone(),
             },
         )
         .field(
@@ -568,20 +567,9 @@ impl App {
             "new or existing branch",
         )
         .suggest(suggestions, "new branch")
-        .field(
-            "folder",
-            "",
-            // The folder it gets, once the branch is known.
-            branch.as_deref().map_or_else(
-                || format!("{}/<branch>", crate::widgets::format::tilde(&root)),
-                |b| crate::widgets::format::tilde(&root.join(worktree_folder_name(b))),
-            ),
-        )
+        .field("folder", "", worktree_folder_hint(&root, &typed))
         .check("open it in a tab", true);
-        for key in agents {
-            dialog = dialog.check(format!("start {key} in its terminal"), false);
-        }
-        if let Some(base) = base.filter(|_| !picked) {
+        if let Some(base) = base {
             // From a branch work goes into (develop), start there; from a
             // feature branch, at the base.
             let at_head = ["main", "master", "develop", "development", "dev", "trunk"]
@@ -591,8 +579,33 @@ impl App {
                 vec![(format!("{head} (HEAD)"), false), (base, false)],
                 usize::from(!at_head),
             );
+            set_start_at_enabled(&mut dialog, is_new || typed.is_empty());
         }
         self.open_dialog(dialog)
+    }
+
+    /// Keeps the New worktree dialog in step with its branch field: the
+    /// line says whether a branch is created or checked out, the folder's
+    /// placeholder shows the folder it gets, and where a new branch starts
+    /// can be picked only for a new one.
+    pub(super) fn sync_worktree_dialog(&mut self) {
+        let Some(dialog) = self.dialog.as_mut() else {
+            return;
+        };
+        let Purpose::AddWorktree { root, existing, .. } = &dialog.purpose else {
+            return;
+        };
+        let Some(branch) = dialog.fields.first().map(|f| f.value.trim().to_owned()) else {
+            return;
+        };
+        let is_new = !branch.is_empty() && !existing.contains(&branch);
+        let line = worktree_dialog_line(&branch, is_new);
+        let hint = worktree_folder_hint(root, &branch);
+        dialog.body = vec![line];
+        if let Some(folder) = dialog.fields.get_mut(1) {
+            folder.placeholder = hint;
+        }
+        set_start_at_enabled(dialog, is_new || branch.is_empty());
     }
 
     pub(super) fn new_tag_dialog(&mut self, at: Option<String>) -> Task<Message> {
@@ -654,13 +667,11 @@ impl App {
                         base,
                         existing,
                         checked_out,
-                        agents,
                     } => Purpose::AddWorktree {
                         root,
                         base: base.filter(|_| choice == Some(1)),
                         existing,
                         checked_out,
-                        agents,
                     },
                     Purpose::NewBranch { from, unborn } => Purpose::NewBranch {
                         from: from.filter(|_| choice == Some(1)),
@@ -769,6 +780,34 @@ impl App {
         self.run_purpose(purpose, values, checks)
     }
 
+    pub(super) fn create_branch(
+        &mut self,
+        name: String,
+        from: Option<String>,
+        checkout: bool,
+    ) -> Task<Message> {
+        self.run_create_branch(format!("create branch {name}"), name, from, checkout)
+    }
+
+    fn run_create_branch(
+        &mut self,
+        label: String,
+        name: String,
+        from: Option<String>,
+        checkout: bool,
+    ) -> Task<Message> {
+        let target = format!("refs/heads/{name}");
+        let record = Record::new(undo::branches(&[&name], checkout));
+        let create = move |r: gf_git::Repository| async move {
+            r.create_branch(&name, from.as_deref(), checkout).await
+        };
+        if checkout {
+            self.checkout_op(target, label, record, create)
+        } else {
+            self.op_recorded(label, OpKind::Generic, Some(record), create)
+        }
+    }
+
     /// Runs a confirmed action. `values`/`checks` are the dialog's fields
     /// and check boxes, in order.
     pub(super) fn run_purpose(
@@ -823,23 +862,16 @@ impl App {
             } => self.apply_patches(patches, action, description),
             Purpose::NewBranch { from, unborn } => {
                 let name = value(0);
-                let checkout = unborn || check(0);
-                let label = if unborn {
-                    format!("next commit goes on {name}")
+                if unborn {
+                    let label = format!("next commit goes on {name}");
+                    self.run_create_branch(label, name, from, true)
+                } else if check(0) {
+                    self.start_branch(name, from)
                 } else {
-                    format!("create branch {name}")
-                };
-                let target = format!("refs/heads/{name}");
-                let record = Record::new(undo::branches(&[&name], checkout));
-                let create = move |r: gf_git::Repository| async move {
-                    r.create_branch(&name, from.as_deref(), checkout).await
-                };
-                if checkout {
-                    self.checkout_op(target, label, record, create)
-                } else {
-                    self.op_recorded(label, OpKind::Generic, Some(record), create)
+                    self.create_branch(name, from, false)
                 }
             }
+            Purpose::StartBranch { name, from } => self.create_branch(name, from, !check(0)),
             Purpose::RenameBranch { old } => {
                 let new = value(0);
                 self.op_recorded(
@@ -1096,6 +1128,12 @@ impl App {
                 }
             }
             Purpose::DisableJira(repository) => self.save_jira(repository, None),
+            Purpose::ForgetAgentSession {
+                path,
+                key,
+                session,
+                at,
+            } => self.forget_agent_session(&path, key, &session, at),
             Purpose::SetIdentity => self.set_identity(value(0), value(1)),
             Purpose::Squash { repo, ids } => {
                 let message = super::advanced::commit_message(&value(0), &value(1));
@@ -1155,7 +1193,6 @@ impl App {
                 root,
                 base,
                 existing,
-                agents,
                 ..
             } => {
                 let branch = value(0);
@@ -1164,9 +1201,7 @@ impl App {
                     f => crate::widgets::format::expand_tilde(&f),
                 };
                 let new_branch = !existing.contains(&branch);
-                let agents = picked_agents(agents, |i| check(i + 1));
-                // An agent runs in the tree's tab, so it opens one.
-                let open = check(0) || !agents.is_empty();
+                let open = check(0);
                 let path = folder.clone();
                 let include = self.settings.worktrees.copy_included;
                 self.op(
@@ -1175,7 +1210,6 @@ impl App {
                         path,
                         open,
                         include,
-                        agents,
                     },
                     move |r| async move {
                         r.add_worktree(&folder, &branch, new_branch, base.as_deref())
@@ -1520,6 +1554,89 @@ pub(super) async fn cleanup_worktrees(
     }
 }
 
+/// The New worktree dialog's line for the branch typed in.
+fn worktree_dialog_line(branch: &str, is_new: bool) -> String {
+    match branch {
+        "" => "Check a branch out in its own folder.".to_owned(),
+        b if is_new => format!("Start the new branch {b} in its own folder."),
+        b => format!("Check {b} out in its own folder."),
+    }
+}
+
+/// The folder `repo`'s new worktrees go in.
+pub(super) fn worktrees_home(repo: &gf_git::Repository) -> PathBuf {
+    worktrees_root(repo.main_tree(), repo.superproject(), repo.cwd())
+}
+
+/// Where new worktrees go: one
+/// `<repo>-worktrees` folder beside the main tree, whichever tree asks.
+/// For a submodule that would be inside `superproject`, which would see it
+/// as untracked files: it goes beside that one, with a name of its own
+/// (`parent-lib-worktrees`) as a clone `lib` may be there.
+/// `cwd`: the asking tree, for when the main one is not known.
+fn worktrees_root(
+    main: &gf_git::MainTree,
+    superproject: Option<&std::path::Path>,
+    cwd: &std::path::Path,
+) -> PathBuf {
+    use gf_git::MainTree;
+    let name_of = |p: &std::path::Path| {
+        p.file_name()
+            .map(|n| n.to_string_lossy().into_owned())
+            .unwrap_or_default()
+    };
+    let (repo, name) = match (main, superproject) {
+        (MainTree::Folder(top), Some(outer)) => {
+            let inside = top.strip_prefix(outer);
+            let inside = inside
+                .unwrap_or_else(|_| std::path::Path::new(top.file_name().unwrap_or_default()));
+            let parts = inside.components().filter_map(|c| match c {
+                std::path::Component::Normal(part) => Some(part.to_string_lossy()),
+                _ => None,
+            });
+            let name = parts.fold(name_of(outer), |name, part| format!("{name}-{part}"));
+            (outer, name)
+        }
+        (MainTree::Folder(top), None) => (top.as_path(), name_of(top)),
+        (MainTree::Bare(dir), _) => match (name_of(dir), dir.parent()) {
+            // `gf/.bare` with its trees beside it: the repository is `gf`.
+            (name, Some(parent)) if name == ".git" || name == ".bare" => (parent, name_of(parent)),
+            // Not a hidden folder for `.dotfiles`. `gf.git` keeps its
+            // name: a clone `gf` may be beside it.
+            (name, _) => (dir.as_path(), name.trim_start_matches('.').to_owned()),
+        },
+        (MainTree::Unknown, _) => match cwd.parent() {
+            // Made here before: its siblings go beside it.
+            Some(parent) if name_of(parent).ends_with("-worktrees") => {
+                return parent.to_path_buf();
+            }
+            _ => (cwd, name_of(cwd)),
+        },
+    };
+    repo.parent()
+        .unwrap_or(repo)
+        .join(format!("{name}-worktrees"))
+}
+
+/// The folder a new worktree of `branch` gets, shown in the empty folder
+/// field.
+fn worktree_folder_hint(root: &std::path::Path, branch: &str) -> String {
+    match worktree_folder_name(branch) {
+        name if name.is_empty() => format!("{}/<branch>", crate::widgets::format::tilde(root)),
+        name => crate::widgets::format::tilde(&root.join(name)),
+    }
+}
+
+/// Where a new branch starts matters only for a new one: an existing
+/// branch keeps its commits.
+fn set_start_at_enabled(dialog: &mut Dialog<Purpose>, enabled: bool) {
+    if let Some(choice) = dialog.choice.as_mut() {
+        for option in &mut choice.options {
+            option.disabled = !enabled;
+        }
+    }
+}
+
 /// Folder name for a new worktree of `branch`: `feature/x` → `feature-x`.
 pub(super) fn worktree_folder_name(branch: &str) -> String {
     let name: String = branch
@@ -1550,27 +1667,108 @@ fn short_ref(full: &str) -> &str {
         .unwrap_or(full)
 }
 
-/// The agents of the New worktree dialog whose box is ticked: `ticked(i)`
-/// for the `i`th agent's box.
-fn picked_agents(agents: Vec<&'static str>, ticked: impl Fn(usize) -> bool) -> Vec<&'static str> {
-    agents
-        .into_iter()
-        .enumerate()
-        .filter(|&(i, _)| ticked(i))
-        .map(|(_, key)| key)
-        .collect()
-}
-
 #[cfg(test)]
 mod tests {
     use super::*;
 
     #[test]
-    fn a_new_worktree_starts_the_ticked_agents() {
-        let agents = vec!["claude", "codex", "copilot"];
-        assert_eq!(picked_agents(agents.clone(), |i| i == 1), ["codex"]);
-        assert_eq!(picked_agents(agents.clone(), |_| true), agents);
-        assert!(picked_agents(agents, |_| false).is_empty());
+    fn the_new_worktree_line_says_whether_the_branch_is_created() {
+        assert_eq!(
+            worktree_dialog_line("", false),
+            "Check a branch out in its own folder."
+        );
+        assert_eq!(
+            worktree_dialog_line("feature/x", true),
+            "Start the new branch feature/x in its own folder."
+        );
+        assert_eq!(
+            worktree_dialog_line("main", false),
+            "Check main out in its own folder."
+        );
+    }
+
+    #[test]
+    fn where_a_branch_starts_is_picked_only_for_a_new_one() {
+        let mut dialog = Dialog::confirm(
+            "New worktree",
+            vec![],
+            "Add",
+            Purpose::AddWorktree {
+                root: PathBuf::new(),
+                base: Some("develop".into()),
+                existing: vec![],
+                checked_out: vec![],
+            },
+        )
+        .choice(
+            "a new branch starts at",
+            vec![("main (HEAD)".into(), false), ("develop".into(), false)],
+            1,
+        );
+        let disabled = |d: &Dialog<Purpose>| {
+            d.choice
+                .as_ref()
+                .expect("choice")
+                .options
+                .iter()
+                .map(|o| o.disabled)
+                .collect::<Vec<_>>()
+        };
+        set_start_at_enabled(&mut dialog, false);
+        assert_eq!(disabled(&dialog), [true, true]);
+        set_start_at_enabled(&mut dialog, true);
+        assert_eq!(disabled(&dialog), [false, false]);
+    }
+
+    #[test]
+    fn all_trees_of_a_repository_go_in_one_folder_beside_it() {
+        use gf_git::MainTree::{Bare, Folder, Unknown};
+        let root = |main, cwd: &str| worktrees_root(&main, None, std::path::Path::new(cwd));
+        let gf = PathBuf::from("/w/gf-worktrees");
+        assert_eq!(root(Folder("/w/gf".into()), "/w/gf"), gf);
+        assert_eq!(root(Folder("/w/gf".into()), "/x/linked"), gf);
+        // Bare in a folder of its own, its trees beside it.
+        assert_eq!(root(Bare("/w/gf/.bare".into()), "/w/gf/main"), gf);
+        assert_eq!(root(Bare("/w/gf/.git".into()), "/w/gf/.git"), gf);
+        // Not shared with a clone `gf` beside it.
+        assert_eq!(
+            root(Bare("/w/gf.git".into()), "/w/gf.git"),
+            PathBuf::from("/w/gf.git-worktrees")
+        );
+        assert_eq!(
+            root(Bare("/home/me/.dotfiles".into()), "/x/linked"),
+            PathBuf::from("/home/me/dotfiles-worktrees")
+        );
+        // Main tree unknown: beside this one, without nesting.
+        assert_eq!(root(Unknown, "/w/gf"), gf);
+        assert_eq!(root(Unknown, "/w/gf-worktrees/x"), gf);
+    }
+
+    #[test]
+    fn trees_of_a_submodule_go_beside_the_repository_it_is_in() {
+        use std::path::Path;
+        let root = |main: &str, cwd: &str| {
+            let main = gf_git::MainTree::Folder(main.into());
+            worktrees_root(&main, Some(Path::new("/w/parent")), Path::new(cwd))
+        };
+        let lib = PathBuf::from("/w/parent-lib-worktrees");
+        assert_eq!(root("/w/parent/lib", "/w/parent/lib"), lib);
+        assert_eq!(root("/w/parent/lib", "/x/linked"), lib);
+        assert_eq!(
+            root("/w/parent/vendor/lib", "/w/parent/vendor/lib"),
+            PathBuf::from("/w/parent-vendor-lib-worktrees")
+        );
+    }
+
+    #[test]
+    fn the_folder_hint_follows_the_branch() {
+        let root = std::path::Path::new("/w/gf-worktrees");
+        assert_eq!(worktree_folder_hint(root, ""), "/w/gf-worktrees/<branch>");
+        assert_eq!(worktree_folder_hint(root, "/"), "/w/gf-worktrees/<branch>");
+        assert_eq!(
+            worktree_folder_hint(root, "feature/x"),
+            root.join("feature-x").display().to_string()
+        );
     }
 
     #[test]

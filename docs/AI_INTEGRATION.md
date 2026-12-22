@@ -10,7 +10,7 @@
 워크트리의 gf 내장 터미널에서 Claude Code, Codex, GitHub Copilot CLI 중 하나를 직접 실행합니다. gf는 hook으로 어느 워크트리에서 작업하는지, 어떤 도구를 실행 중인지, 응답이나 권한 결정을 기다리는지 보여 줍니다. 권한 요청에는 에이전트가 실행 중인 터미널에서 응답합니다.
 
 1. **Settings → AGENTS**에서 원하는 CLI의 **Install**을 누릅니다.
-2. 워크트리의 내장 터미널을 열고 `claude`, `codex`, `copilot` 중 하나를 실행합니다. 새 워크트리라면 **New worktree** 다이얼로그에서 연결된 에이전트마다 있는 `start <key> in its terminal`(기본 꺼짐)을 체크하면 트리를 만들고 탭을 연 뒤 그 탭의 새 셸에서 바로 시작합니다(`App::agents_after_open`, 체크하면 "open it in a tab"이 꺼져 있어도 탭을 엽니다). Codex에서 gf hook의 신뢰를 요청하면 Codex의 `/hooks`에서 확인합니다.
+2. 워크트리의 내장 터미널을 열고 `claude`, `codex`, `copilot` 중 하나를 실행합니다. 워크트리 카드의 에이전트 버튼(`s`)은 그 트리의 탭에서 새 셸을 열어 바로 시작하고, 탭이 없으면 먼저 엽니다(`App::agents_after_open`). **New worktree** 다이얼로그는 에이전트를 시작하지 않습니다. Codex에서 gf hook의 신뢰를 요청하면 Codex의 `/hooks`에서 확인합니다.
 3. **WORKTREES**에서 상태를 확인합니다. 카드에 포커스가 있을 때 `a` 또는 메뉴의 **show agent**로 해당 터미널을 엽니다. 연결된 에이전트가 있으면 카드마다 시작 버튼(`✦ claude`, 여럿이면 `✦ agent ▾`)이 있어 그 워크트리에서 바로 시작합니다(아래 §4 WORKTREES 카드).
 
 ## 2. 조사 결과: 공개된 연동 방법
@@ -38,10 +38,13 @@ crates/
     ├─ provider.rs     Provider 표: 키, 이름, 프로그램 이름, 이벤트 이름, 도구 이름(파일 쓰기·패치·서브 에이전트)
     ├─ event.rs        hook JSON → AgentEvent (모르는 이벤트는 None)
     ├─ session.rs      Session: 활동(작업 중 / 권한 대기 / 프롬프트 대기 / 끝), 지금 도구, 서브 에이전트(최대 32)
+    ├─ title.rs        터미널 타이틀(OSC 0/2) → 작업 이름 (§11)
+    ├─ history.rs      본 세션 기록(`agent-sessions.json`) (§11)
     └─ install.rs      에이전트 설정 파일에 hook 넣기·빼기(JSON 키 순서, TOML 주석 유지)
 
 crates/gf-app/src/
 ├─ app/agents.rs       소켓 구독, 이벤트 → 셸, AGENTS 설치·제거
+├─ app/agent_sessions.rs     세션 기록 읽기·저장, 이어가기 (§11)
 ├─ app/permission_watch.rs   권한 요청 중 hook이 알리지 않는 거절 확인(Claude 대화 기록, Copilot events.jsonl)
 └─ features/terminal/  셸마다 `agent: Option<gf_agent::Session>`, 목록·제목·탭 표시
 ```
@@ -55,6 +58,9 @@ pub struct Provider {
     pub programs: &'static [&'static str],
     pub events: Events,               // 의미별 이벤트 이름: tool_start = ["PreToolUse"] …
     pub tools: Tools,                 // writes(경로를 입력에 적는 도구), patches(apply_patch), spawns(서브 에이전트)
+    pub resume: &'static str,         // 세션을 이어가는 명령의 앞부분: "claude --resume "
+    pub project_in_title: bool,       // 타이틀 끝에 " | 프로젝트"가 붙음 (Codex)
+    pub idle_titles: &'static [&'static str], // 작업 이름이 아닌 타이틀: "Claude Code"
 }
 ```
 
@@ -109,11 +115,11 @@ PLAN.md §4-1(터미널 스타일), §4-2(상호작용 원칙)를 따릅니다. 
 | 위치 | 표시 | 단계 |
 |---|---|---|
 | 터미널 셸 목록(`terminal/list.rs`) | ✅ 셸 이름 대신 제품 마크와 제공자 키(`✺ claude`, 아래 "제품 마크"). 표시는 WORKTREES 카드·상태줄과 같은 기호·색입니다: `◐` 작업 중(accent), `?` 권한 대기(warning), `○` 프롬프트 대기(흐리게), `✓` 안 본 완료(success). 셸의 `●`(프로그램 실행)·`❯`(프롬프트)와 겹치지 않아 에이전트가 일반 프로그램이나 빈 프롬프트로 보이지 않습니다. 실행 중인 서브 에이전트 수 `claude ·3`. 툴팁: 지금 하는 일, 턴이 끝났으면 마지막 메시지 첫 줄, 이번(끝났으면 지난) 턴의 메인 에이전트 도구 호출 수와 최근 5개(`this turn · 7 steps`, 더 있으면 `…`, `gf_agent::Session::steps`, 다음 프롬프트에서 비움), 서브 에이전트마다 `↳ explorer · Read x` / `↳ … · done · 답` | P1 |
-| 셸 하나일 때 패널 제목 | ✅ `TERMINAL · claude · Edit src/x.rs`, `… · asks to run Bash rm x`, `… · waiting for a prompt` | P1 |
+| 셸 하나일 때 패널 제목 | ✅ `TERMINAL · claude · Edit src/x.rs`, `… · asks to run Bash rm x`, `… · waiting for a prompt`. 작업 타이틀을 알면 이름 뒤에 넣음(`TERMINAL · claude · Fix the login · Edit src/x.rs`, §11) | P1 |
 | 보이지 않는 탭·셸 | ✅ 권한 대기면 탭 이름 앞에 `?`(warning)와 툴팁 문구, 보이지 않는 셸은 기존 `•` 표시 | P1 |
 | 상태줄 `▣ terminal` 왼쪽 | ✅ 상태 알림 전용입니다. 모든 탭의 gf 셸에서 도는 에이전트 중 가장 급한 하나를 WORKTREES 카드와 같은 기호·색으로 보입니다: `?` 권한 대기(warning), `✓` 안 본 완료(success), `◐` 작업 중(accent, 여럿이면 `claude ·2`). 누르면 그 셸로 이동하고(`terminal::Message::ShowAgent`), 툴팁에 지금 하는 일을 적습니다. 모두 프롬프트에서 쉬거나 에이전트가 없으면 버튼이 없습니다. 에이전트 시작은 WORKTREES 카드가 맡습니다(예전의 `✦ claude`·`✦ agent ▾` 시작 버튼과 `Start agent` 메뉴는 카드 버튼과 겹쳐 뺐습니다). 연결된 에이전트가 하나도 없고 PATH에 설치된 CLI가 있으면 처음 쓰는 사용자가 기능을 알 수 있도록 `✦ connect agent`를 보이고, 누르면 Settings → AGENTS를 엽니다(`Message::ConnectAgents`). 연결은 그 화면의 `[ Enable ]`과 `Confirm::change`를 그대로 거칩니다. AGENTS 화면을 한 번 보면(어느 경로로든) `[terminal] agents_seen`을 저장하고 이 제안은 다시 나오지 않습니다. 연결 여부는 시작할 때와 Settings에서 연결·해제할 때 읽습니다(`probe_agent_hooks`). 에이전트가 몇 분씩 일하므로 스피너 대신 멈춘 기호를 써서 그동안 화면을 다시 그리지 않습니다 | P1 |
 | Settings → AGENTS | ✅ 에이전트마다 제품 마크와 키, `● on · reports to gf` / `○ off` / `off · <이름> not found`, `[ Enable ]`·`[ Disable ]`(모두 `Confirm::change`, 예전 gf hook은 `[ Remove ]`). 아래 줄에 설정 파일, Codex는 `/hooks`에서 신뢰 안내 | P1 |
-| WORKTREES 카드 | ✅ gf 셸의 에이전트가 일하는 워크트리(에이전트 `cwd`를 담은 가장 깊은 트리) 카드에 에이전트 줄이 하나 더 생깁니다. 배치는 에이전트 세션 목록들(Orca 사이드바, Claude Code agent view, Conductor)의 공통 형태를 따릅니다: 왼쪽 끝(트리 표식 `●`/`◉` 열)에 상태 기호, 그 옆에 하는 일 한 줄, 오른쪽에 제품 마크, 에이전트 이름 태그와 그 상태로 지낸 시간(`✺ CLAUDE 2m`). 태그는 트리 줄의 `EDITING`과 같은 `status_tag`로 그려서(Modern은 알약, Terminal은 대문자 글자) 흐린 글자 한 줄만으로는 AI 줄인지 알기 어려운 문제를 막고, 상태 색을 따릅니다. 기호는 모양으로도 구분합니다: `◐` 작업 중(accent, 글자 흐리게), `?` 권한 대기(warning, 요청한 도구 `Bash rm x`), `✓` 안 본 완료(success, 답 첫 줄을 밝게), `○` 대기(흐리게, 마지막 답). **hook 전 표시**: Codex는 실행만 해서는 hook을 보내지 않고 첫 프롬프트에서 `SessionStart`를 보냅니다(2026-12-20 Codex 0.179.0으로 확인, Copilot은 미확인). 그동안 셸을 차지한 프로그램 이름이 연결된(`connected_agents`) 제공자의 `programs`이면 그 카드에 `○ ready`를 보이고(연결 안 된 에이전트는 hook이 오지 않아 계속 ready로 남으므로 보이지 않습니다)(`Session::quiet_agent_card`), 첫 이벤트가 오면 실제 세션으로 바뀌며, 셸이 프롬프트로 돌아오면 사라집니다. 제공자 전체 이름과 서브 에이전트는 툴팁에 둡니다. 테두리는 볼 필요가 있는 카드에만: 권한 대기 warning 2px, 안 본 완료 success 1px(Orca가 "needs you"·"done"만 칠하는 것과 같은 원칙). 목록이 한 높이를 쓰므로 어느 트리에든 에이전트가 있으면 모든 카드가 한 줄 커지고(base 트리는 원래 있던 빈 줄을 먼저 씁니다), 에이전트가 없는 카드는 그 줄이 빕니다. 한 트리에 여럿이면 권한 대기 > 완료 > 작업 중 > 대기 순으로 하나를 보이고 오른쪽에 `+N`. "완료"는 그 셸을 보거나 카드를 고르면 사라집니다(셸 목록도 `✓`). `a`·메뉴 "show agent"로 그 셸로 이동. **시작 버튼**: 연결된 에이전트(`connected_agents`)가 하나라도 있으면 모든 카드에 에이전트 줄이 생기고, 에이전트가 없는 카드는 그 줄 오른쪽에 `✦ claude`(여럿이면 `✦ agent ▾`, 숫자로 고르는 메뉴)를, 있는 카드는 태그 옆에 `+`를 둡니다. 누르면 그 카드를 고르고 그 워크트리의 탭(없으면 열고, `agents_after_open`)에서 새 셸로 시작합니다. 평소에는 흐리게, 고른 카드에서만 accent로 그립니다. 키: 에이전트가 없는 카드의 `a`, 언제나 `s`, 메뉴 "start … here". 시프트 글자는 패널로 오지 않아(`events::nav_key`) `⇧A` 대신 `s`를 씁니다 | P1 |
+| WORKTREES 카드 | ✅ gf 셸의 에이전트가 일하는 워크트리(에이전트 `cwd`를 담은 가장 깊은 트리) 카드에 에이전트 줄이 하나 더 생깁니다. 배치는 에이전트 세션 목록들(Orca 사이드바, Claude Code agent view, Conductor)의 공통 형태를 따릅니다: 왼쪽 끝(트리 표식 `●`/`◉` 열)에 상태 기호, 그 옆에 하는 일 한 줄, 오른쪽에 제품 마크, 에이전트 이름 태그와 그 상태로 지낸 시간(`✺ CLAUDE 2m`). 태그는 트리 줄의 `EDITING`과 같은 `status_tag`로 그려서(Modern은 알약, Terminal은 대문자 글자) 흐린 글자 한 줄만으로는 AI 줄인지 알기 어려운 문제를 막고, 상태 색을 따릅니다. 기호는 모양으로도 구분합니다: `◐` 작업 중(accent, 글자 흐리게), `?` 권한 대기(warning, 요청한 도구 `Bash rm x`), `✓` 안 본 완료(success, 답 첫 줄을 밝게), `○` 대기(흐리게, 작업 타이틀, 없으면 마지막 답). 도구를 쓰지 않는 작업 중에도 타이틀을 보입니다(§11). **hook 전 표시**: Codex는 실행만 해서는 hook을 보내지 않고 첫 프롬프트에서 `SessionStart`를 보냅니다(2026-12-20 Codex 0.179.0으로 확인, Copilot은 미확인). 그동안 셸을 차지한 프로그램 이름이 연결된(`connected_agents`) 제공자의 `programs`이면 그 카드에 `○ ready`를 보이고(연결 안 된 에이전트는 hook이 오지 않아 계속 ready로 남으므로 보이지 않습니다)(`Session::quiet_agent_card`), 첫 이벤트가 오면 실제 세션으로 바뀌며, 셸이 프롬프트로 돌아오면 사라집니다. 제공자 전체 이름과 서브 에이전트는 툴팁에 둡니다. 테두리는 볼 필요가 있는 카드에만: 권한 대기 warning 2px, 안 본 완료 success 1px(Orca가 "needs you"·"done"만 칠하는 것과 같은 원칙). 목록이 한 높이를 쓰므로 어느 트리에든 에이전트가 있으면 모든 카드가 한 줄 커지고(base 트리는 원래 있던 빈 줄을 먼저 씁니다), 에이전트가 없는 카드는 그 줄이 빕니다. 한 트리에 여럿이면 권한 대기 > 완료 > 작업 중 > 대기 순으로 하나를 보이고 오른쪽에 `+N`. "완료"는 그 셸을 보거나 카드를 고르면 사라집니다(셸 목록도 `✓`). `a`·메뉴 "show agent"로 그 셸로 이동. **시작 버튼**: 연결된 에이전트(`connected_agents`)가 하나라도 있으면 모든 카드에 에이전트 줄이 생기고, 에이전트가 없는 카드는 그 줄 오른쪽에 `✦ claude`(여럿이면 `✦ agent ▾`, 숫자로 고르는 메뉴)를, 있는 카드는 태그 옆에 `+`를 둡니다. 누르면 그 카드를 고르고 그 워크트리의 탭(없으면 열고, `agents_after_open`)에서 새 셸로 시작합니다. 평소에는 흐리게, 고른 카드에서만 accent로 그립니다. 키: 에이전트가 없는 카드의 `a`, 언제나 `s`, 메뉴 "start … here". 시프트 글자는 패널로 오지 않아(`events::nav_key`) `⇧A` 대신 `s`를 씁니다 | P1 |
 
 **제품 마크.** 에이전트 이름 앞에는 그 제품의 마크(Claude, OpenAI, GitHub Copilot)를 글자 높이로 그립니다(`widgets::agent_logo`). 키 글자만으로는 어떤 에이전트인지 바로 알기 어려워서 넣었습니다. 이름은 그대로 둡니다. 마크는 Simple Icons(CC0)의 SVG이고 `crates/gf-app/assets/agents/`에 있습니다. 상표는 각 회사의 것이며 출처와 고지는 같은 폴더의 `NOTICE.md`에 적었습니다. 색은 브랜드 색 그대로 둡니다(Claude `#D97757`). 검은 마크(OpenAI, Copilot)는 어두운 테마에서 브랜드가 주는 흰색 판을 씁니다. 그래서 이 마크들은 "색은 토큰만" 규칙의 예외입니다(DEVELOPMENT.md §4 2). SVG 핸들은 처음 한 번만 만듭니다(핸들 id가 바이트 해시라 매 프레임 만들면 매번 해시합니다). 마크가 없는 제공자(더 이상 따르지 않는 Gemini)는 글자만 보입니다. 화면은 `GF_SHOT_DIR=<폴더> cargo test -p gf-app -- --ignored shots_of_agent_logos`로 찍어 볼 수 있습니다.
 
@@ -124,7 +130,7 @@ gf 창에 포커스가 없을 때 에이전트가 권한을 요청하면(다른 
 ### 4.2 성능·개인정보 규칙
 
 - 각 셸의 세션에는 현재 활동, 마지막 답변 요약, 최대 32개 서브 에이전트, 최근 도구 요약 5개(`MAX_STEPS`)를 보관합니다. WORKTREES의 `view()`는 미리 계산한 카드 배정을 읽습니다(DEVELOPMENT.md §7).
-- 이벤트에는 프롬프트와 코드가 들어 있습니다. **메모리에만 두고 디스크·로그 파일에 쓰지 않습니다.** tracing에는 제공자, 셸 ID와 이벤트 종류만 남깁니다.
+- 이벤트에는 프롬프트와 코드가 들어 있습니다. **메모리에만 두고 디스크·로그 파일에 쓰지 않습니다.** 예외는 에이전트가 스스로 붙인 세션 타이틀입니다(§11). tracing에는 제공자, 셸 ID와 이벤트 종류만 남깁니다.
 - 에이전트 파일 변경에 따른 새로고침은 기존처럼 감시기 → `request_touched`가 맡습니다. hook 이벤트는 변경 행에 표시를 추가하며, 새로고침을 요청하지 않습니다.
 
 ## 5. 단계
@@ -235,3 +241,25 @@ WORKTREES 카드(P1 이후 추가): 셸마다 "보이지 않을 때 턴이 끝�
 - **중복**: Copilot은 저장소의 `.claude/settings.json` hook도 읽지만 사용자 `~/.claude/settings.json`은 읽지 않습니다. gf의 Claude hook은 사용자 설정에 들어가므로 Copilot에서 두 번 오지 않습니다.
 - **Settings → AGENTS 정리**: 제공자별 안내(Codex `/hooks` 신뢰)와 "다른 파일에도 gf hook이 있음" 경고를 UI의 `key == "codex"` 분기에서 `install::Target::after_install`·`also_loaded`로 옮겼습니다. 확인 다이얼로그는 gf 전용 파일이면 "설정을 건드리지 않음, Remove는 파일 삭제"로 안내합니다.
 - **남은 확인**: TUI에서 "No"로 거절했을 때의 `result.kind`, Windows(PowerShell로 hook 실행)에서의 실기 검증.
+
+## 11. 세션 타이틀과 이어가기 (2026-12-22, macOS)
+
+**타이틀.** 에이전트가 터미널 타이틀(OSC 0/2)로 알리는 작업 이름을 씁니다. 대화 기록 파일에도 있지만 형식이 비공개라 읽지 않습니다. `gf_agent::title::task`가 상태 기호와 프로젝트 이름을 떼고, 작업 이름이 아니면 버립니다(그동안 앞 타이틀을 유지).
+
+| 에이전트 | 프롬프트 전 | 작업 중 | 완료 후 |
+|---|---|---|---|
+| Claude Code 2.1.355 | `✳ Claude Code` | `◐ Git rebase explained` | `✳ Git rebase explained` |
+| Codex 0.179.0 | `gf` | `⠧ <프롬프트 앞부분>... \| gf` | `Explain git rebase \| gf` |
+| Copilot CLI | `GitHub Copilot` | 미확인 | 미확인 |
+
+Codex의 `[ ! ] Action Required`는 실행 파일 안의 문자열로만 확인했습니다.
+
+**기록.** 메인 에이전트가 프롬프트를 받으면 제공자, 세션 ID, 타이틀, 처음 본 `cwd`, 대화 기록 경로, 시각을 데이터 폴더의 `agent-sessions.json`에 남깁니다(최근 200개). 시작만 하고 프롬프트가 없던 세션은 남기지 않습니다. 타이틀이 오기 전에는 첫 프롬프트의 첫 줄을 이름으로 쓰지만 메모리에만 두며, 파일에는 이름 없이 저장합니다. Codex는 요약 전에 프롬프트 앞부분을 타이틀로 보내므로 그동안은 그 값이 파일에 들어갑니다. 읽기와 쓰기는 UI 스레드 밖에서 하고, 대화 기록 파일이 없어진 세션은 읽을 때 뺍니다.
+
+**이어가기.** 세션은 `cwd`를 담은 가장 깊은 워크트리 카드에 속하고, 연결된 에이전트의 것만 보입니다.
+
+- 연결된 에이전트가 하나면 `✦ claude`는 지금처럼 바로 시작하고, 기록이 있을 때 옆에 `▾`가 생깁니다. 여럿이면 `✦ agent ▾` 메뉴에 함께 나옵니다. `r`이나 카드 메뉴의 `agent sessions…`도 같은 메뉴를 엽니다. 최근 10개를 보이고, 지우면 더 오래된 세션이 올라옵니다.
+- 줄 끝의 `×`(키보드는 고른 줄에서 `⌘⌫`)는 그 세션을 gf 목록에서 뺍니다. 에이전트의 대화는 지우지 않으므로 `Confirm::change`로 묻고 다시 묻지 않게 할 수 있습니다. 뺀 뒤에는 남은 목록을 같은 자리에 다시 보입니다.
+- 고르면 새 셸을 세션의 `cwd`에서 열고(없어졌으면 워크트리) `claude --resume <id>`, `codex resume <id>`, `copilot --resume=<id>`를 입력합니다. Claude는 세션을 폴더별로 찾으므로 `cwd`가 중요합니다. gf 셸에서 아직 실행 중이면 그 셸을 보여 줍니다. gf 밖에서 실행 중인지는 알 수 없습니다.
+- ID는 셸에 입력되므로 영문, 숫자, `-`, `_`만 받습니다(`provider::valid_session`).
+- Claude와 Codex는 이어간 뒤에도 세션 ID가 같은 것을 확인했습니다. Copilot은 확인하지 않았습니다.

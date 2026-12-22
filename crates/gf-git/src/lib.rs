@@ -28,6 +28,7 @@ pub use cli::{
 };
 pub use ops::bisect::{BisectProgress, Verdict};
 pub use ops::blame::BlameLine;
+pub use ops::both_changed::{TreeAt, TreePair};
 pub use ops::branch::{left_on, left_on_branch, switch_blockers};
 pub use ops::commit::CommitOptions;
 pub use ops::conflict::{ConflictDocument, Side};
@@ -49,5 +50,5 @@ pub use ops::undo::{Capture, FileContent, Head, HeadMode, Scope, UNDO_REF};
 pub use ops::worktree::{
     BranchWork, INCLUDE_FILE, IncludedCopy, LastCommit, Worktree, WorktreeStatus,
 };
-pub use repository::Repository;
+pub use repository::{MainTree, Repository};
 pub use tokio_util::sync::CancellationToken;

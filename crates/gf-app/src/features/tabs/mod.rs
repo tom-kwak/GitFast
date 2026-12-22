@@ -99,6 +99,25 @@ fn title(tab: &RepoTab, compact: bool) -> String {
     }
 }
 
+/// Height of a line of text (iced's default line height).
+fn line_height(t: &Tokens) -> f32 {
+    t.font_size * 1.3
+}
+
+/// A tab's title; its branch mark is an icon where the look draws them.
+fn title_label<'a>(t: &Tokens, title: String) -> Element<'a, Message> {
+    match title.split_once(" ⎇ ").filter(|_| t.look.line_icons) {
+        Some((name, head)) => row![
+            widgets::mono(t, name.to_owned()),
+            widgets::icon_text(t, &format!("⎇ {head}"), t.font_size, t.dim, None),
+        ]
+        .spacing(8)
+        .align_y(iced::Alignment::Center)
+        .into(),
+        None => widgets::mono(t, title).into(),
+    }
+}
+
 pub fn view<'a>(
     t: &'a Tokens,
     tabs: &'a [RepoTab],
@@ -109,7 +128,8 @@ pub fn view<'a>(
     let mut items = Vec::with_capacity(tabs.len());
     for (i, tab) in tabs.iter().enumerate() {
         let is_active = i == active;
-        let shortcut = if i < 9 {
+        // A neutral look leaves the number to the tooltip.
+        let shortcut = if i < 9 && !t.look.neutral_controls {
             format!("{}:", i + 1)
         } else {
             String::new()
@@ -119,13 +139,20 @@ pub fn view<'a>(
             .terminal
             .asking()
             .then(|| widgets::colored(t, "?", t.warning()));
-        let label = button(row![asking, widgets::mono(t, format!("{shortcut}{name}"))].spacing(4))
-            .padding(Padding::from([2, 8]))
-            .style(style::tab(t, is_active))
-            .on_press(Message::Select(i));
-        let close = button(widgets::mono(t, "×"))
-            .padding(Padding::from([2, 6]))
-            .style(style::tab(t, is_active))
+        let label = button(
+            row![asking, title_label(t, format!("{shortcut}{name}"))]
+                .spacing(4)
+                .height(line_height(t))
+                .align_y(iced::Alignment::Center),
+        )
+        .padding(t.pad(2.0, 8.0))
+        .style(style::tab_half(t, is_active, true))
+        .on_press(Message::Select(i));
+        // As tall as the title's line, so the two halves are one chip.
+        let close = widgets::close_mark(t, if is_active { t.fg } else { t.dim });
+        let close = button(container(close).center_y(line_height(t)))
+            .padding(t.pad(2.0, 6.0))
+            .style(style::tab_half(t, is_active, false))
             .on_press(Message::Close(i));
         let item = mouse_area(row![label, close]).on_right_press(Message::Menu(i));
         items.push(widgets::tip(t, item, hint(tab, i)));
@@ -147,10 +174,14 @@ pub fn view<'a>(
     if tabs.len() > 1 {
         line = line.push(widgets::tip(
             t,
-            button(widgets::mono(t, format!("▾ {} tabs ⌘P", tabs.len())))
-                .padding(Padding::from([2, 8]))
-                .style(style::tab(t, list_open))
-                .on_press(Message::List),
+            button(widgets::label(
+                t,
+                &format!("▾ {} tabs ⌘P", tabs.len()),
+                t.dim,
+            ))
+            .padding(Padding::from([2, 8]))
+            .style(style::tab(t, list_open))
+            .on_press(Message::List),
             "all tabs in a list, type to filter · ⌃⇥ previous tab · ⌘⇧[ ⌘⇧] left / right · ⌘1–9"
                 .into(),
         ));
@@ -170,7 +201,7 @@ pub fn view<'a>(
     ));
 
     container(line)
-        .padding(Padding::from([2, 4]))
+        .padding(t.pad(2.0, 4.0))
         .width(Length::Fill)
         .style(style::bar(t))
         .into()

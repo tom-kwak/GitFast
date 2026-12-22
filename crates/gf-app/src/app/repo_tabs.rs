@@ -82,11 +82,9 @@ impl App {
                 }
                 if let Some(agents) = agents {
                     // In the new tab, now the active one: each in a shell.
-                    let start = agents.into_iter().map(|key| {
-                        self.update(Message::Terminals(
-                            crate::features::terminal::Message::Agent(key),
-                        ))
-                    });
+                    let start = agents
+                        .into_iter()
+                        .map(|start| self.update(Message::Terminals(start)));
                     let start: Vec<_> = start.collect();
                     return Task::batch(std::iter::once(tab).chain(start));
                 }

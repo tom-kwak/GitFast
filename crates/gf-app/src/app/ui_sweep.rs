@@ -1,21 +1,17 @@
-//! Clicks every button gf shows and checks that each one does something.
+//! UI tests: the whole app without a window, driven by clicks and messages
+//! ([`harness::Ui`]).
 //!
-//! The real view is laid out headless (`iced_test`), every visible piece of
-//! text is clicked (left and right button) and the messages it produces
-//! run through [`App::update`] with their tasks, like the runtime would.
-//! A click that produces a message but changes nothing (app state, the
-//! repository, focus, clipboard) is a button that "silently does nothing".
-//!
-//! Screens with their own buttons (dialogs, menus, the open window, ...)
-//! are reached by clicking from the base screens, then swept the same way.
+//! The sweeps, which click every button and take minutes, are apart in
+//! `ui_sweep/sweeps.rs`: `tools/sweep/run.sh` runs all of them when that
+//! file or the harness changes, and none for a test added here.
 
-use std::collections::{BTreeMap, VecDeque};
+use std::collections::VecDeque;
 use std::path::PathBuf;
 use std::time::Duration;
 
 use gf_test_support::TestRepo;
 use iced::futures::StreamExt;
-use iced_test::core::{Point, Size, mouse};
+use iced_test::core::{Point, mouse};
 use iced_test::runtime::{self, Action};
 use iced_test::selector::Candidate;
 
@@ -28,85 +24,14 @@ use crate::repo_tab::{Parts, Touched};
 use crate::widgets::file_tree;
 
 mod gitlab_e2e;
+mod harness;
 mod profile;
 mod sim;
+mod sweeps;
 mod worktree_overlap;
 
-const WINDOW: Size = Size::new(1280.0, 820.0);
-
-/// Longest a single task may take before it counts as still running.
-const TASK_TIMEOUT: Duration = Duration::from_secs(20);
-
-/// A repository with something in every list: commits on two branches, a
-/// tag, a stash, a remote with a pushed branch, and staged, modified and
-/// untracked files.
-pub(super) struct Fixture {
-    pub repo: TestRepo,
-}
-
-impl Fixture {
-    /// A fresh copy of the fixture (built once, then copied: tests click
-    /// hundreds of times, each from a fresh repository).
-    pub fn new() -> Self {
-        static TEMPLATE: std::sync::OnceLock<Fixture> = std::sync::OnceLock::new();
-        let template = TEMPLATE.get_or_init(Self::build);
-        Self {
-            repo: profile::time("fixture copy", || template.repo.duplicate()),
-        }
-    }
-
-    /// A fresh copy of the fixture after `setup` changed it: `setup` runs
-    /// once per `key`, then its result is copied (a sweep gets back to its
-    /// screen hundreds of times, and a merge or rebase each time added up).
-    /// `key` names what `setup` does: the same key, the same setup.
-    pub fn prepared(key: &'static str, setup: fn(&TestRepo)) -> Self {
-        static TEMPLATES: std::sync::Mutex<BTreeMap<&'static str, Fixture>> =
-            std::sync::Mutex::new(BTreeMap::new());
-        let mut templates = TEMPLATES.lock().unwrap_or_else(|e| e.into_inner());
-        let template = templates.entry(key).or_insert_with(|| {
-            let fixture = Self::new();
-            profile::time("setup", || setup(&fixture.repo));
-            fixture
-        });
-        Self {
-            repo: profile::time("fixture copy", || template.repo.duplicate()),
-        }
-    }
-
-    fn build() -> Self {
-        let repo = TestRepo::new();
-        // The remote lives inside `.git` (a relative url), so one copy of
-        // the folder copies both; no hook samples to copy either.
-        let _ = std::fs::remove_dir_all(repo.path().join(".git/hooks"));
-        let remote = repo.path().join(".git/remote.git");
-        let out = repo
-            .command()
-            .args(["init", "-q", "--bare", "-b", "main"])
-            .arg(&remote)
-            .output()
-            .expect("git init");
-        assert!(out.status.success(), "{out:?}");
-        let _ = std::fs::remove_dir_all(remote.join("hooks"));
-        repo.write("a.txt", "one\ntwo\nthree\n");
-        repo.write("src/lib.rs", "fn main() {}\n");
-        repo.commit_all("first");
-        repo.write("a.txt", "one\ntwo\nthree\nfour\n");
-        repo.commit_all("second");
-        repo.git(&["tag", "v1"]);
-        repo.git(&["branch", "feature"]);
-        repo.write("src/lib.rs", "fn main() {\n    println!(\"hi\");\n}\n");
-        repo.commit_all("third");
-        repo.git(&["remote", "add", "origin", "./.git/remote.git"]);
-        repo.git(&["push", "-q", "-u", "origin", "main", "feature"]);
-        repo.write("a.txt", "stashed\n");
-        repo.git(&["stash", "push", "-q", "-m", "wip"]);
-        repo.write("a.txt", "one\ntwo\nchanged\nfour\n");
-        repo.write("b.txt", "new staged\n");
-        repo.git(&["add", "b.txt"]);
-        repo.write("c.txt", "untracked\n");
-        Self { repo }
-    }
-}
+use harness::*;
+pub(super) use harness::{Fixture, Ui};
 
 fn advance_fixture_remote(repo: &TestRepo) -> String {
     let tip = repo.git(&["commit-tree", "HEAD^{tree}", "-p", "HEAD", "-m", "incoming"]);
@@ -738,840 +663,6 @@ async fn sync_toolbar_disables_pull_and_push_when_up_to_date() {
     assert!(effects.messages.is_empty(), "{:?}", effects.messages);
 }
 
-/// What running a click (or a message) did.
-#[derive(Debug, Default)]
-pub(super) struct Effects {
-    /// Messages handled, the clicked ones first, then task outputs.
-    pub messages: Vec<String>,
-    pub state_changed: bool,
-    /// The window looks different afterwards (checked for clicks only).
-    pub screen_changed: bool,
-    /// The click selected the same file in the changes list and its view was open.
-    change_reselected: bool,
-    /// Whether git sees the repository differently afterwards; `None`
-    /// unless [`Ui::watch_repo`] asked to check.
-    repo: Option<bool>,
-    pub widget_ops: usize,
-    pub clipboard: usize,
-    pub window: usize,
-    /// A task was still running after [`TASK_TIMEOUT`].
-    pub timed_out: bool,
-}
-
-impl Effects {
-    /// Whether the repository changed. Panics unless the test called
-    /// [`Ui::watch_repo`]: unchecked, "unchanged" would pass for any click.
-    pub fn repo_changed(&self) -> bool {
-        self.repo
-            .expect("call Ui::watch_repo() before reading repo_changed")
-    }
-
-    fn silent(&self) -> bool {
-        !self.messages.is_empty()
-            && !self.screen_changed
-            && !self.repo_changed()
-            && self.widget_ops == 0
-            && self.clipboard == 0
-            && self.window == 0
-    }
-}
-
-/// A clickable spot: a piece of text and where it is.
-#[derive(Debug, Clone)]
-pub(super) struct Target {
-    pub label: String,
-    pub at: Point,
-}
-
-pub(super) struct Ui {
-    pub app: App,
-    pub fixture: Fixture,
-    /// More repositories open in other tabs.
-    pub others: Vec<Fixture>,
-    /// Whether [`Self::run`] works out what a click changed (the window,
-    /// the app, the repository). Off while the sweep only gets back to a
-    /// screen it already reached once: those clicks are not checked, and
-    /// measuring them was most of the sweep's time.
-    measure: bool,
-    /// Whether a measured click also asks git whether the repository
-    /// changed ([`Effects::repo_changed`]). Off unless a test or a sweep
-    /// asks: it runs git eight times a click, most of the UI tests' time.
-    watch_repo: bool,
-    /// The widget state the window was last laid out with, as the running
-    /// app keeps it between frames: text is shaped once, not on every
-    /// press (that was most of a sweep's time).
-    widgets: std::cell::RefCell<Option<iced_test::runtime::user_interface::Cache>>,
-    /// The same for [`Self::press`], kept apart: a press only asks what a
-    /// click would send, and must not leave a click behind (the next real
-    /// click on that spot would count as a double-click).
-    probes: std::cell::RefCell<Option<iced_test::runtime::user_interface::Cache>>,
-    _home: tempfile::TempDir,
-}
-
-std::thread_local! {
-    /// Set while [`reach`] rebuilds a screen: the [`Ui`]s made then start
-    /// with [`Ui::measure`] off. (Tests run on one thread each.)
-    static REACHING: std::cell::Cell<bool> = const { std::cell::Cell::new(false) };
-}
-
-impl Ui {
-    /// gf with the fixture repository open in a tab, fully loaded.
-    pub async fn open() -> Self {
-        let mut ui = Self::welcome().await;
-        let path = ui.fixture.repo.path().to_path_buf();
-        let _ = profile::time_async("open", ui.send(Message::Open(path))).await;
-        assert_eq!(ui.app.tabs.len(), 1, "the fixture opens in a tab");
-        ui
-    }
-
-    /// gf with the fixture open after `setup` changed it (a conflict, a
-    /// bisect, ...).
-    pub async fn open_with(setup: impl FnOnce(&TestRepo)) -> Self {
-        let mut ui = Self::welcome().await;
-        profile::time("setup", || setup(&ui.fixture.repo));
-        let path = ui.fixture.repo.path().to_path_buf();
-        let _ = profile::time_async("open", ui.send(Message::Open(path))).await;
-        assert_eq!(ui.app.tabs.len(), 1, "the fixture opens in a tab");
-        ui
-    }
-
-    /// gf with no tab open; the fixture is in the recent list.
-    pub async fn welcome() -> Self {
-        Self::welcome_to(Fixture::new())
-    }
-
-    /// gf with the fixture open after `setup` changed it, `setup` run once
-    /// per `key` ([`Fixture::prepared`]): for a sweep, which gets back to
-    /// the same screen many times.
-    pub async fn open_prepared(key: &'static str, setup: fn(&TestRepo)) -> Self {
-        let mut ui = Self::welcome_to(Fixture::prepared(key, setup));
-        let path = ui.fixture.repo.path().to_path_buf();
-        let _ = profile::time_async("open", ui.send(Message::Open(path))).await;
-        assert_eq!(ui.app.tabs.len(), 1, "the fixture opens in a tab");
-        ui
-    }
-
-    /// gf with no tab open; `fixture` is in the recent list.
-    fn welcome_to(fixture: Fixture) -> Self {
-        let mut settings = Settings::default();
-        // Most screen assertions use the classic theme's bracketed labels.
-        settings.appearance.theme = "dark".into();
-        Self::welcome_with_settings(fixture, settings)
-    }
-
-    fn welcome_with_settings(fixture: Fixture, mut settings: Settings) -> Self {
-        let home = tempfile::tempdir().expect("home");
-        settings.remember_repo(fixture.repo.path());
-        let (mut app, _boot) = profile::time("boot", || {
-            App::boot(gf_config::AppPaths::under(home.path()), settings)
-        });
-        // git runs isolated from the developer's config, as in every test.
-        app.runner = app
-            .runner
-            .clone()
-            .with_cleared_env()
-            .with_env(fixture.repo.env());
-        // Never asks a real hosting service.
-        app.hosting_api = crate::hosting::HostingApi::off();
-        // Never asks GitHub for releases.
-        app.updates_api = super::update::UpdateApi::off();
-        // Never reads or changes the developer's agent settings.
-        app.agent_home = agents::Home::at(home.path(), None);
-        Self {
-            app,
-            fixture,
-            others: Vec::new(),
-            measure: !REACHING.get(),
-            watch_repo: false,
-            widgets: std::cell::RefCell::default(),
-            probes: std::cell::RefCell::default(),
-            _home: home,
-        }
-    }
-
-    /// From now on, every click and message also records whether git sees
-    /// the repository differently afterwards ([`Effects::repo_changed`]).
-    pub fn watch_repo(&mut self) {
-        self.watch_repo = true;
-    }
-
-    /// Runs a message and every task it starts.
-    pub async fn send(&mut self, message: Message) -> Effects {
-        self.run(vec![message], false).await
-    }
-
-    /// Runs a task `App::update` returned (and every task it starts), for
-    /// a test that looks at the app before the work behind it is done.
-    pub async fn finish(&mut self, task: Task<Message>) -> Effects {
-        let mut fx = Effects::default();
-        self.run_tasks(VecDeque::from([task]), &mut fx).await;
-        fx
-    }
-
-    /// Runs `messages` and their tasks; `look` compares the window before
-    /// and after (a click must show something).
-    async fn run(&mut self, messages: Vec<Message>, look: bool) -> Effects {
-        let mut fx = Effects::default();
-        if !self.measure {
-            let mut tasks = VecDeque::new();
-            for m in messages {
-                fx.messages.push(short(&m));
-                tasks.push_back(self.handle_native(m, &mut fx));
-            }
-            profile::time_async("tasks", self.run_tasks(tasks, &mut fx)).await;
-            return fx;
-        }
-        let frame_before = look.then(|| profile::time("measure › render", || self.frame()));
-        let state_before = profile::time("measure › state", || self.state());
-        let repo_before = self
-            .watch_repo
-            .then(|| profile::time("measure › repo", || self.repo_state()));
-        let mut tasks = VecDeque::new();
-        for m in messages {
-            fx.messages.push(short(&m));
-            tasks.push_back(self.handle_native(m, &mut fx));
-        }
-        profile::time_async("tasks", self.run_tasks(tasks, &mut fx)).await;
-        fx.state_changed = profile::time("measure › state", || self.state()) != state_before;
-        fx.screen_changed = frame_before
-            .is_some_and(|before| profile::time("measure › render", || self.frame()) != before);
-        fx.repo = repo_before
-            .map(|before| profile::time("measure › repo", || self.repo_state()) != before);
-        fx
-    }
-
-    async fn run_tasks(&mut self, mut tasks: VecDeque<Task<Message>>, fx: &mut Effects) {
-        while let Some(task) = tasks.pop_front() {
-            let Some(mut stream) = runtime::task::into_stream(task) else {
-                continue;
-            };
-            loop {
-                match tokio::time::timeout(TASK_TIMEOUT, stream.next()).await {
-                    Ok(Some(Action::Output(m))) => {
-                        fx.messages.push(short(&m));
-                        tasks.push_back(self.handle_native(m, fx));
-                    }
-                    Ok(Some(Action::Widget(_))) => fx.widget_ops += 1,
-                    Ok(Some(Action::Clipboard(_))) => fx.clipboard += 1,
-                    Ok(Some(Action::Window(_) | Action::Exit)) => fx.window += 1,
-                    Ok(Some(_)) => {}
-                    Ok(None) => break,
-                    Err(_) => {
-                        fx.timed_out = true;
-                        break;
-                    }
-                }
-            }
-        }
-    }
-
-    /// Count requests that hand control to a native dialog or another app.
-    fn handle_native(&mut self, m: Message, fx: &mut Effects) -> Task<Message> {
-        match m {
-            Message::PickFolder
-            | Message::Welcome(
-                welcome::Message::GetGit
-                | welcome::Message::OpenGitHub
-                | welcome::Message::EmailSupport,
-            ) => {
-                fx.window += 1;
-                Task::none()
-            }
-            m => self.app.update(m),
-        }
-    }
-
-    /// A hash of the window as drawn.
-    fn frame(&self) -> u64 {
-        self.simulator().frame(&self.app.theme())
-    }
-
-    /// Saves the window as drawn to `<dir>/<name>-<w>x<h>.rgba` (raw RGBA
-    /// at 2×), for looking at a screen without a display.
-    pub fn shoot(&self, dir: &std::path::Path, name: &str) {
-        let (size, rgba) = self.simulator().pixels(&self.app.theme());
-        let path = dir.join(format!("{name}-{}x{}.rgba", size.width, size.height));
-        std::fs::write(&path, rgba).expect("write the shot");
-    }
-
-    /// Everything the app holds, as text (the pointer is left out: every
-    /// click moves it).
-    fn state(&self) -> String {
-        let mut s = format!("{:?}", self.app);
-        if let Some(start) = s.find("pointer: Pointer {")
-            && let Some(len) = s[start..].find("}, ")
-        {
-            s.replace_range(start..start + len, "");
-        }
-        s
-    }
-
-    /// The repository as git sees it: refs, index and working tree, stashes.
-    fn repo_state(&self) -> String {
-        let r = &self.fixture.repo;
-        // The git commands run at the same time: every click runs them twice.
-        let children = [
-            &["for-each-ref", "--format=%(refname) %(objectname)"][..],
-            &["status", "--porcelain=v2", "--untracked-files=all"],
-            &["stash", "list"],
-            &["config", "--local", "--list"],
-        ]
-        .map(|args| {
-            let child = r
-                .command()
-                .args(args)
-                .stdout(std::process::Stdio::piped())
-                .stderr(std::process::Stdio::piped())
-                .spawn()
-                .expect("run git");
-            (args, child)
-        });
-        // The branch HEAD names (`symbolic-ref`); detached (bisect, rebase):
-        // none, not an error.
-        let head = std::fs::read_to_string(r.path().join(".git/HEAD")).expect("read HEAD");
-        let mut state = vec![
-            head.strip_prefix("ref: ")
-                .unwrap_or_default()
-                .trim_end()
-                .to_owned(),
-        ];
-        for (args, child) in children {
-            let out = child.wait_with_output().expect("run git");
-            assert!(out.status.success(), "git {args:?}: {out:?}");
-            state.push(String::from_utf8_lossy(&out.stdout).into_owned());
-        }
-        state.join("\n")
-    }
-
-    fn simulator(&self) -> sim::Sim<'_> {
-        sim::Sim::new(self.app.view(), &self.widgets)
-    }
-
-    /// Every piece of text shown, where it can be clicked.
-    pub fn targets(&self) -> Vec<Target> {
-        profile::time("targets", || self.find_targets())
-    }
-
-    fn find_targets(&self) -> Vec<Target> {
-        let mut found = Vec::new();
-        {
-            let found = &mut found;
-            let mut sim = self.simulator();
-            let _ = sim.find(move |c: Candidate<'_>| -> Option<()> {
-                if let Candidate::Text {
-                    visible_bounds: Some(b),
-                    content,
-                    ..
-                } = c
-                    && !content.trim().is_empty()
-                    && b.width >= 1.0
-                    && b.height >= 1.0
-                {
-                    found.push(Target {
-                        label: content.to_owned(),
-                        at: b.center(),
-                    });
-                }
-                None
-            });
-        }
-        found
-    }
-
-    /// The messages a press of `button` at `at` produces (nothing runs).
-    pub fn press(&self, at: Point, button: mouse::Button) -> Vec<Message> {
-        profile::time("press", || self.press_messages(at, button))
-    }
-
-    fn press_messages(&self, at: Point, button: mouse::Button) -> Vec<Message> {
-        let mut sim = sim::Sim::new(self.app.view(), &self.probes);
-        sim.point_at(at);
-        sim.simulate([
-            iced::Event::Mouse(mouse::Event::CursorMoved { position: at }),
-            iced::Event::Mouse(mouse::Event::ButtonPressed(button)),
-            iced::Event::Mouse(mouse::Event::ButtonReleased(button)),
-        ]);
-        // Hovering is the pointer passing by, not what the click did.
-        sim.into_messages()
-            .filter(|m| {
-                let m = format!("{m:?}");
-                !m.contains("(Hover(") && !m.ends_with("(DragEnd)")
-            })
-            .collect()
-    }
-
-    /// Drags the mouse from `from` to `to` (a text selection) and runs
-    /// what it does.
-    /// Drags in one go, without drawing the window in between (for a
-    /// widget that follows the drag itself, like the divider).
-    pub async fn drag_through(&mut self, from: Point, to: Point) -> Effects {
-        let messages = {
-            let mut sim = self.simulator();
-            sim.point_at(from);
-            sim.simulate([
-                iced::Event::Mouse(mouse::Event::CursorMoved { position: from }),
-                iced::Event::Mouse(mouse::Event::ButtonPressed(mouse::Button::Left)),
-            ]);
-            sim.point_at(to);
-            sim.simulate([
-                iced::Event::Mouse(mouse::Event::CursorMoved { position: to }),
-                iced::Event::Mouse(mouse::Event::ButtonReleased(mouse::Button::Left)),
-            ]);
-            sim.into_messages().collect()
-        };
-        self.run(messages, true).await
-    }
-
-    pub async fn drag(&mut self, from: Point, to: Point) -> Effects {
-        // The window is drawn again between the steps, as it would be.
-        let step = |ui: &Self, at: Point, event: mouse::Event| -> Vec<Message> {
-            let mut sim = ui.simulator();
-            sim.point_at(at);
-            sim.simulate([
-                iced::Event::Mouse(mouse::Event::CursorMoved { position: at }),
-                iced::Event::Mouse(event),
-            ]);
-            sim.into_messages().collect()
-        };
-        let pressed = step(self, from, mouse::Event::ButtonPressed(mouse::Button::Left));
-        let mut fx = self.run(pressed, true).await;
-        let moved = step(self, to, mouse::Event::CursorMoved { position: to });
-        let released = step(self, to, mouse::Event::ButtonReleased(mouse::Button::Left));
-        let end = self
-            .run(moved.into_iter().chain(released).collect(), true)
-            .await;
-        fx.messages.extend(end.messages);
-        fx.screen_changed |= end.screen_changed;
-        fx
-    }
-
-    /// Clicks the first text equal to `label` (or starting with it) and
-    /// runs what it does.
-    pub async fn click(&mut self, label: &str) -> Effects {
-        self.click_with(label, mouse::Button::Left).await
-    }
-
-    pub async fn right_click(&mut self, label: &str) -> Effects {
-        self.click_with(label, mouse::Button::Right).await
-    }
-
-    async fn click_with(&mut self, label: &str, button: mouse::Button) -> Effects {
-        self.settle();
-        // Tests name shortcuts with mac glyphs, as the code writes them.
-        let label = &*crate::platform::keys::local(label.into());
-        let targets = self.targets();
-        let target = targets
-            .iter()
-            .find(|t| t.label == label)
-            .or_else(|| targets.iter().find(|t| t.label.trim().starts_with(label)))
-            .or_else(|| targets.iter().find(|t| t.label.contains(label)))
-            .unwrap_or_else(|| {
-                panic!(
-                    "no {label:?} on screen; shown: {:?}",
-                    targets.iter().map(|t| &t.label).collect::<Vec<_>>()
-                )
-            })
-            .clone();
-        self.click_at(&target, button).await
-    }
-
-    pub async fn click_at(&mut self, target: &Target, button: mouse::Button) -> Effects {
-        let messages = self.press(target.at, button);
-        let change_reselected = self.reselects_open_change(&messages);
-        let mut effects = self.run(messages, true).await;
-        effects.change_reselected = change_reselected;
-        effects
-    }
-
-    fn reselects_open_change(&self, messages: &[Message]) -> bool {
-        let [Message::Changes(changes::Message::Select(path, group))] = messages else {
-            return false;
-        };
-        self.app.active_tab().is_some_and(|tab| {
-            tab.code_view == diff_view::Role::Local
-                && tab.changes.is_selected(path, *group)
-                && match (&tab.conflict, group) {
-                    (Some(conflict), changes::Group::Conflicts) => conflict.path == *path,
-                    (None, changes::Group::Conflicts) | (Some(_), _) => false,
-                    (None, group) => {
-                        tab.local_diff.source() == Some(&changes::diff_source(path.clone(), *group))
-                    }
-                }
-        })
-    }
-
-    /// Clears the flash: one already shown would hide one the next click
-    /// shows again. Done before looking for targets, as the status line
-    /// is laid out differently with a flash.
-    pub fn settle(&mut self) {
-        self.app.flash = None;
-    }
-
-    pub fn shows(&self, label: &str) -> bool {
-        let label = &*crate::platform::keys::local(label.into());
-        self.targets().iter().any(|t| t.label.contains(label))
-    }
-
-    pub fn flash(&self) -> String {
-        self.app
-            .flash
-            .as_ref()
-            .map(|f| f.text.clone())
-            .unwrap_or_default()
-    }
-}
-
-/// A message, shortened for reports.
-fn short(m: &Message) -> String {
-    let s = format!("{m:?}");
-    if s.len() > 160 {
-        let cut = (0..=160)
-            .rev()
-            .find(|i| s.is_char_boundary(*i))
-            .unwrap_or(0);
-        format!("{}…", &s[..cut])
-    } else {
-        s
-    }
-}
-
-/// What kind of click a message is, to try a few of many alike rows (a
-/// commit, a file, a branch) but every distinct button.
-fn kind(m: &str) -> String {
-    let row_like = ["Oid(", "Ref(", "\"", "Point {"];
-    if !row_like.iter().any(|p| m.contains(p)) {
-        return m.to_owned();
-    }
-    let mut depth = 0;
-    let mut end = m.len();
-    for (i, c) in m.char_indices() {
-        if c == '(' || c == '{' || c == ' ' {
-            depth += 1;
-            if depth == 2 {
-                end = i;
-                break;
-            }
-        }
-    }
-    m[..end].to_owned()
-}
-
-/// Picking what is already picked (the shown tab, the mode or pane in
-/// use, the chosen option) rightly changes nothing.
-fn reselect(messages: &[String]) -> bool {
-    let picks = [
-        "Tabs(Select(",
-        "CodeView(",
-        "FocusPane(",
-        "Dialog(Choose(",
-        "History(Select(",
-        "Sidebar(Select(",
-        // The tab's own tree is the selected card until another is
-        // picked; a click on it also starts a double-click (open).
-        "Worktrees(Click(",
-        "Worktrees(Select(",
-        "CommitDiff(SelectFile(",
-        "LocalDiff(SelectFile(",
-        "Blame(Select(",
-        "CodeDialog(Pressed(",
-        "Settings(Section(",
-        "TerminalFocus(true)",
-    ];
-    // A press in the shell that has the keys: the window gives them back
-    // and the shell takes them again (a reselect of the shell).
-    let retaken = messages.iter().any(|m| m == "TerminalFocus(true)");
-    let mut clicked = messages
-        .iter()
-        .filter(|m| !layout_message(m) && !(retaken && m.as_str() == "TerminalFocus(false)"));
-    match (clicked.next(), clicked.next()) {
-        (Some(m), None) => picks.iter().any(|p| m.starts_with(p)),
-        _ => false,
-    }
-}
-
-/// A shown terminal takes its size on layout (again on each event here, as
-/// the frames drawn to compare clicks drop what it sends): not what the
-/// click did.
-fn layout_message(message: &str) -> bool {
-    message.starts_with("Terminal(BackendCall(") && message.contains(", Resize(")
-}
-
-/// One click that did nothing.
-#[derive(Debug)]
-pub(super) struct Silent {
-    pub screen: String,
-    pub label: String,
-    pub button: &'static str,
-    pub messages: Vec<String>,
-}
-
-/// How to get to a screen from the base one: the clicks, by label.
-type Path = Vec<(String, mouse::Button)>;
-
-struct Screen {
-    name: String,
-    path: Path,
-    /// Labels the screen it was reached from already had: only the new
-    /// ones are tried (the rest were, there).
-    known: Option<std::collections::HashSet<String>>,
-}
-
-/// How many screens deep from the base screen clicks are followed: one
-/// by default (the dialogs and menus the base screen opens),
-/// `GF_SWEEP_DEPTH=2` for what those open too (about ten minutes).
-fn depth() -> usize {
-    std::env::var("GF_SWEEP_DEPTH")
-        .ok()
-        .and_then(|d| d.parse().ok())
-        .unwrap_or(1)
-}
-
-/// Sweeps the screen `build` gives and the screens its clicks lead to
-/// (dialogs, menus, a selected commit's files, ...). Returns the clicks
-/// that did nothing.
-pub(super) async fn sweep<F, Fut>(name: &str, build: F) -> Vec<Silent>
-where
-    F: Fn() -> Fut,
-    Fut: std::future::Future<Output = Ui>,
-{
-    let started = std::time::Instant::now();
-    let _ = profile::take();
-    let mut silent = Vec::new();
-    let mut screens = VecDeque::from([Screen {
-        name: name.to_owned(),
-        path: Vec::new(),
-        known: None,
-    }]);
-    let mut seen_screens = std::collections::HashSet::new();
-    let mut tried = std::collections::HashSet::new();
-    let mut first = true;
-    while let Some(screen) = screens.pop_front() {
-        let Some(base) = reach(&build, &screen.path, std::mem::take(&mut first)).await else {
-            continue;
-        };
-        let plan_started = std::time::Instant::now();
-        let targets = base.targets();
-        let labels: std::collections::HashSet<String> =
-            targets.iter().map(|t| t.label.clone()).collect();
-        // Which spots react at all, a couple per kind of message.
-        let mut by_kind: BTreeMap<(String, &'static str), usize> = BTreeMap::new();
-        let mut plan = Vec::new();
-        for target in &targets {
-            if screen
-                .known
-                .as_ref()
-                .is_some_and(|k| k.contains(&target.label))
-            {
-                continue;
-            }
-            for (button, button_name) in [
-                (mouse::Button::Left, "click"),
-                (mouse::Button::Right, "right-click"),
-            ] {
-                let messages = base.press(target.at, button);
-                let k: Vec<String> = messages
-                    .iter()
-                    .map(short)
-                    .filter(|m| !layout_message(m))
-                    .map(|m| kind(&m))
-                    .collect();
-                if k.is_empty() {
-                    continue;
-                }
-                // A right-click past an open menu closes it and does what it
-                // does on the screen below, which that screen's sweep tries:
-                // one such click stands for all of them.
-                let passes_through = k.len() > 1 && k[0] == "Menu(Close)";
-                let key = if passes_through {
-                    ("Menu(Close) · the screen below".to_owned(), button_name)
-                } else {
-                    (k.join(" "), button_name)
-                };
-                let n = by_kind.entry(key.clone()).or_default();
-                *n += 1;
-                // One row of a kind (a commit, a file), every button; once
-                // overall when it does not depend on the screen.
-                if *n > 1 || (screen.known.is_some() && tried.contains(&key)) {
-                    continue;
-                }
-                plan.push((target.clone(), button, button_name, key));
-            }
-        }
-        let modal_before = modal(&base.app);
-        profile::record("plan", plan_started.elapsed());
-        profile::time("drop", || drop(base));
-        for (target, button, button_name, key) in plan {
-            let _ = tried.insert(key.clone());
-            let Some(mut ui) = reach(&build, &screen.path, false).await else {
-                continue;
-            };
-            let fx = profile::time_async("click", ui.click_at(&target, button)).await;
-            let quiet = fx.silent() && !fx.change_reselected && !reselect(&fx.messages);
-            println!(
-                "{} › {button_name} {:?} → {}{}",
-                screen.name,
-                target.label.trim(),
-                fx.messages.join(" · "),
-                if quiet { "  [SILENT]" } else { "" }
-            );
-            if quiet {
-                silent.push(Silent {
-                    screen: screen.name.clone(),
-                    label: target.label.clone(),
-                    button: button_name,
-                    messages: fx.messages.clone(),
-                });
-            }
-            // Another tab is another screen, swept by its own test.
-            let elsewhere = [
-                "Welcome(OpenRecent",
-                "Tabs(Select",
-                "Tabs(Close",
-                "TabList(Pick",
-                "TabList(CloseTab",
-                "Picker(Pick",
-            ];
-            'follow: {
-                if screen.path.len() >= depth()
-                    || !(fx.state_changed || fx.repo_changed())
-                    || elsewhere.iter().any(|e| fx.messages[0].starts_with(e))
-                {
-                    break 'follow;
-                }
-                // Follow clicks that show new buttons: a dialog or menu, or
-                // what a selection brings up.
-                ui.settle();
-                let opened = modal(&ui.app);
-                let new_labels = ui.targets().iter().any(|t| !labels.contains(&t.label));
-                if !(new_labels || opened != modal_before) {
-                    break 'follow;
-                }
-                let id = format!("{opened:?} {}", key.0);
-                if seen_screens.insert(id) {
-                    let mut path = screen.path.clone();
-                    path.push((target.label.clone(), button));
-                    screens.push_back(Screen {
-                        name: format!("{} › {button_name} {:?}", screen.name, target.label.trim()),
-                        path,
-                        known: (opened == modal_before).then(|| labels.clone()),
-                    });
-                }
-            }
-            // The temp folders go with it.
-            profile::time("drop", || drop(ui));
-        }
-    }
-    if profile::enabled() {
-        println!(
-            "{}",
-            profile::report(name, started.elapsed(), &profile::take())
-        );
-    }
-    silent
-}
-
-/// The base screen, then the clicks along `path`; `first` for the sweep's
-/// first build.
-async fn reach<F, Fut>(build: &F, path: &Path, first: bool) -> Option<Ui>
-where
-    F: Fn() -> Fut,
-    Fut: std::future::Future<Output = Ui>,
-{
-    // Only the first build is measured (it checks what `build` asserts
-    // about its clicks); later ones only get back to the same screen.
-    REACHING.set(!first);
-    let ui = profile::time_async("reach", async {
-        let mut ui = profile::time_async("reach › build", build()).await;
-        ui.settle();
-        profile::time_async("reach › path", async {
-            for (label, button) in path {
-                let targets = ui.targets();
-                let target = targets.iter().find(|t| &t.label == label)?.clone();
-                let _ = ui.click_at(&target, *button).await;
-                ui.settle();
-            }
-            Some(())
-        })
-        .await?;
-        Some(ui)
-    })
-    .await;
-    REACHING.set(false);
-    let mut ui = ui?;
-    // The click the sweep makes next is checked.
-    ui.measure = true;
-    ui.watch_repo = true;
-    Some(ui)
-}
-
-/// Which layer above the main window is open, if any.
-fn modal(app: &App) -> Option<&'static str> {
-    if app.dialog.is_some() {
-        Some("dialog")
-    } else if app.menu.is_some() {
-        Some("menu")
-    } else if app.code_dialog.is_some() {
-        Some("code dialog")
-    } else if app.settings_open {
-        Some("settings")
-    } else if app.picker.is_some() {
-        Some("picker")
-    } else if app.find_in_files_open {
-        Some("find in files")
-    } else if app.tab_list.is_some() {
-        Some("tab list")
-    } else if app.undo_list.is_some() {
-        Some("undo list")
-    } else if app.rebase_editor().is_some() {
-        Some("rebase editor")
-    } else if app
-        .active_tab()
-        .is_some_and(|tab| tab.code_view == diff_view::Role::Local && tab.conflict.is_some())
-    {
-        Some("conflict resolver")
-    } else {
-        None
-    }
-}
-
-pub(super) fn report(silent: &[Silent]) -> String {
-    silent
-        .iter()
-        .map(|s| {
-            format!(
-                "{} › {} {:?}\n    {}",
-                s.screen,
-                s.button,
-                s.label.trim(),
-                s.messages.join("\n    ")
-            )
-        })
-        .collect::<Vec<_>>()
-        .join("\n")
-}
-
-#[tokio::test]
-#[ignore = "UI sweep, minutes: cargo test -p gf-app -- --ignored sweep_"]
-async fn sweep_welcome() {
-    let silent = sweep("welcome", Ui::welcome).await;
-    assert!(
-        silent.is_empty(),
-        "clicks that did nothing:\n{}",
-        report(&silent)
-    );
-}
-
-#[tokio::test]
-#[ignore = "UI sweep, minutes: cargo test -p gf-app -- --ignored sweep_"]
-async fn sweep_history() {
-    let silent = sweep("history", Ui::open).await;
-    assert!(
-        silent.is_empty(),
-        "clicks that did nothing:\n{}",
-        report(&silent)
-    );
-}
-
 #[tokio::test]
 async fn squash_into_previous_explains_why_the_root_commit_cannot_be_used() {
     let mut ui = Ui::open().await;
@@ -1651,41 +742,6 @@ async fn squash_in_editor_explains_how_to_include_the_root_commit() {
     assert!(ui.shows("Cannot squash"));
     assert!(ui.shows("needs a commit before the selected range"));
     assert!(ui.shows("use “squash into one” in the selection menu"));
-}
-
-#[tokio::test]
-#[ignore = "UI sweep, minutes: cargo test -p gf-app -- --ignored sweep_"]
-async fn sweep_working_tree() {
-    let silent = sweep("working tree", || async {
-        let mut ui = Ui::open().await;
-        let _ = ui.send(Message::CodeView(diff_view::Role::Local)).await;
-        ui
-    })
-    .await;
-    assert!(
-        silent.is_empty(),
-        "clicks that did nothing:\n{}",
-        report(&silent)
-    );
-}
-
-/// Main and `feature` both change the first line of `a.txt`; the work
-/// tree is clean.
-fn diverged(repo: &TestRepo) {
-    repo.git(&["reset", "-q", "--hard"]);
-    repo.git(&["clean", "-qfd"]);
-    repo.git(&["switch", "-q", "feature"]);
-    repo.write("a.txt", "feature\n");
-    repo.commit_all("feature edit");
-    repo.git(&["switch", "-q", "main"]);
-    repo.write("a.txt", "main\n");
-    repo.commit_all("main edit");
-}
-
-async fn working_tree(ui: Ui) -> Ui {
-    let mut ui = ui;
-    let _ = ui.send(Message::CodeView(diff_view::Role::Local)).await;
-    ui
 }
 
 fn file_status_x(ui: &Ui, filename: &str, code: &str) -> f32 {
@@ -2811,104 +1867,6 @@ async fn editing_a_conflict_survives_file_switching_and_stages_only_that_file() 
     );
 }
 
-#[tokio::test]
-#[ignore = "UI sweep, minutes: cargo test -p gf-app -- --ignored sweep_"]
-async fn sweep_merge_conflict() {
-    let silent = sweep("merge conflict", || async {
-        working_tree(
-            Ui::open_prepared("merged", |r| {
-                diverged(r);
-                let _ = r.git_output(&["merge", "feature"]);
-            })
-            .await,
-        )
-        .await
-    })
-    .await;
-    assert!(
-        silent.is_empty(),
-        "clicks that did nothing:\n{}",
-        report(&silent)
-    );
-}
-
-#[tokio::test]
-#[ignore = "UI sweep, minutes: cargo test -p gf-app -- --ignored sweep_"]
-async fn sweep_rebase_stopped() {
-    let silent = sweep("rebase stopped", || async {
-        working_tree(
-            Ui::open_prepared("rebase stopped", |r| {
-                diverged(r);
-                let _ = r.git_output(&["rebase", "feature"]);
-            })
-            .await,
-        )
-        .await
-    })
-    .await;
-    assert!(
-        silent.is_empty(),
-        "clicks that did nothing:\n{}",
-        report(&silent)
-    );
-}
-
-#[tokio::test]
-#[ignore = "UI sweep, minutes: cargo test -p gf-app -- --ignored sweep_"]
-async fn sweep_bisect() {
-    let silent = sweep("bisect", || async {
-        Ui::open_prepared("bisecting", |r| {
-            r.git(&["reset", "-q", "--hard"]);
-            r.git(&["clean", "-qfd"]);
-            r.git(&["bisect", "start", "HEAD", "HEAD~2"]);
-        })
-        .await
-    })
-    .await;
-    assert!(
-        silent.is_empty(),
-        "clicks that did nothing:\n{}",
-        report(&silent)
-    );
-}
-
-#[tokio::test]
-#[ignore = "UI sweep, minutes: cargo test -p gf-app -- --ignored sweep_"]
-async fn sweep_two_tabs_and_undo() {
-    let silent = sweep("two tabs, undo", || async {
-        let mut ui = Ui::open().await;
-        // A second tab, then back to the first.
-        let other = Fixture::new();
-        let path = other.repo.path().to_path_buf();
-        ui.others.push(other);
-        let _ = ui.send(Message::Open(path)).await;
-        let _ = ui.send(Message::Tabs(tabs::Message::Select(0))).await;
-        let _ = ui
-            .send(Message::Changes(changes::Message::Stage("a.txt".into())))
-            .await;
-        assert!(ui.app.tabs.len() == 2, "two tabs");
-        ui
-    })
-    .await;
-    assert!(
-        silent.is_empty(),
-        "clicks that did nothing:\n{}",
-        report(&silent)
-    );
-}
-
-/// The working tree with `a.txt`'s unstaged changes shown.
-async fn a_txt_shown() -> Ui {
-    let mut ui = working_tree(Ui::open().await).await;
-    let _ = ui
-        .send(Message::Changes(changes::Message::Select(
-            "a.txt".into(),
-            changes::Group::Unstaged,
-        )))
-        .await;
-    ui
-}
-
 fn code_close_target(ui: &Ui) -> Target {
     ui.targets()
         .into_iter()
@@ -3504,19 +2462,6 @@ async fn side_by_side_aligns_replacements_and_copies_the_selected_side() {
     assert!((code_close_target(&ui).at.x - initial_close).abs() < 1.0);
 }
 
-/// Find in Files open with matches in two files.
-async fn find_in_files_shown() -> Ui {
-    let mut ui = Ui::open().await;
-    let _ = ui.send(Message::Key(Shortcut::FindInFiles)).await;
-    let _ = ui
-        .send(Message::FindInFiles(
-            crate::features::find_in_files::Message::Query("o".into()),
-        ))
-        .await;
-    assert!(ui.app.find_in_files_open);
-    ui
-}
-
 /// `GF_SHOT_DIR=<dir> cargo test -p gf-app shots_of_find_in_files`: the
 /// window in the terminal and the modern look.
 #[tokio::test]
@@ -3547,6 +2492,9 @@ async fn shots_of_find_in_files() {
     ui.app.set_theme("modern-light");
     ui.settle();
     ui.shoot(&dir, "find-in-files-modern-light");
+    ui.app.set_theme("studio-light");
+    ui.settle();
+    ui.shoot(&dir, "find-in-files-studio-light");
 }
 
 /// `GF_SHOT_DIR=<dir> cargo test -p gf-app shots_of_blame_in_the_file_viewer`
@@ -3584,110 +2532,9 @@ async fn shots_of_blame_in_the_file_viewer() {
     ui.app.set_theme("modern-light");
     ui.settle();
     ui.shoot(&dir, "blame-in-viewer-modern-light");
-}
-
-#[tokio::test]
-#[ignore = "UI sweep, minutes: cargo test -p gf-app -- --ignored sweep_"]
-async fn sweep_find_in_files() {
-    let silent = sweep("find in files", find_in_files_shown).await;
-    assert!(
-        silent.is_empty(),
-        "clicks that did nothing:\n{}",
-        report(&silent)
-    );
-}
-
-#[tokio::test]
-#[ignore = "UI sweep, minutes: cargo test -p gf-app -- --ignored sweep_"]
-async fn sweep_file_diff() {
-    let silent = sweep("a.txt diff", a_txt_shown).await;
-    assert!(
-        silent.is_empty(),
-        "clicks that did nothing:\n{}",
-        report(&silent)
-    );
-}
-
-#[tokio::test]
-#[ignore = "UI sweep, minutes: cargo test -p gf-app -- --ignored sweep_"]
-async fn sweep_selected_lines() {
-    let silent = sweep("selected lines", drag_selected).await;
-    assert!(
-        silent.is_empty(),
-        "clicks that did nothing:\n{}",
-        report(&silent)
-    );
-}
-
-#[tokio::test]
-#[ignore = "UI sweep, minutes: cargo test -p gf-app -- --ignored sweep_"]
-async fn sweep_rebase_editor() {
-    let silent = sweep("rebase editor", || async {
-        let mut ui = Ui::open_prepared("clean", |r| {
-            r.git(&["reset", "-q", "--hard"]);
-            r.git(&["clean", "-qfd"]);
-        })
-        .await;
-        let _ = ui.right_click("first").await;
-        let _ = ui.click("rebase -i from here").await;
-        assert!(ui.app.rebase_editor().is_some(), "the rebase editor opens");
-        ui
-    })
-    .await;
-    assert!(
-        silent.is_empty(),
-        "clicks that did nothing:\n{}",
-        report(&silent)
-    );
-}
-
-#[tokio::test]
-#[ignore = "UI sweep, minutes: cargo test -p gf-app -- --ignored sweep_"]
-async fn sweep_left_changes() {
-    let silent = sweep("left changes", || async {
-        let ui = Ui::open_prepared("left on main", |r| {
-            r.git(&["reset", "-q", "--hard"]);
-            r.git(&["clean", "-qfd"]);
-            r.write("a.txt", "left behind\n");
-            r.git(&["stash", "push", "-q", "-m", "gf: left on main"]);
-        })
-        .await;
-        assert!(
-            ui.shows("left on main") || ui.shows("left"),
-            "the banner shows"
-        );
-        ui
-    })
-    .await;
-    assert!(
-        silent.is_empty(),
-        "clicks that did nothing:\n{}",
-        report(&silent)
-    );
-}
-
-async fn drag_selected() -> Ui {
-    let mut ui = a_txt_shown().await;
+    ui.app.set_theme("studio-light");
     ui.settle();
-    // The first and last diff lines: pressed from each end, not every
-    // text on screen (each press lays the window out again).
-    let is_line = |t: &&Target| {
-        ui.press(t.at, mouse::Button::Left)
-            .iter()
-            .any(|m| matches!(m, Message::LocalDiff(diff_view::Message::LineClicked(..))))
-    };
-    let targets = ui.targets();
-    let (first, last) = (
-        targets.iter().find(is_line).expect("diff lines"),
-        targets.iter().rev().find(is_line).expect("diff lines"),
-    );
-    let fx = ui.drag(first.at, last.at).await;
-    // Unmeasured while a sweep gets back here (checked on its first build).
-    assert!(
-        !ui.measure || fx.screen_changed,
-        "dragging selects lines: {fx:?}"
-    );
-    ui
+    ui.shoot(&dir, "blame-in-viewer-studio-light");
 }
 
 #[tokio::test]
@@ -3938,35 +2785,98 @@ async fn a_linked_worktree_can_open_the_main_tree_instead_of_its_base() {
     );
 }
 
-#[tokio::test]
-async fn a_linked_worktree_switches_to_other_branches_as_usual() {
-    let folder = tempfile::tempdir().expect("worktree parent");
-    let mut ui = linked_from_feature(folder.path()).await;
+fn linked_branch(ui: &Ui, folder: &std::path::Path) -> String {
+    let linked = folder.join("linked");
+    let args = [
+        "-C",
+        linked.to_str().expect("path"),
+        "branch",
+        "--show-current",
+    ];
+    ui.fixture.repo.git(&args).trim().to_owned()
+}
+
+async fn select_other(ui: &mut Ui) {
     let _ = ui
         .send(Message::Sidebar(sidebar::Message::Select(
             sidebar::Selection::Ref("refs/heads/other".into()),
         )))
         .await;
+}
+
+#[tokio::test]
+async fn a_linked_worktree_asks_before_it_leaves_its_branch() {
+    let folder = tempfile::tempdir().expect("worktree parent");
+    let mut ui = linked_from_feature(folder.path()).await;
+    // Skipping the plain switch question does not skip this one.
+    ui.app.settings.confirm.skip = vec!["checkout".into()];
+    select_other(&mut ui).await;
     let _ = ui.send(selected_checkout()).await;
-    if let Some(d) = ui.app.dialog.as_ref() {
-        assert_ne!(d.title, "Switch to the base branch");
-        let _ = ui.send(Message::Dialog(dialog::Message::Submit)).await;
-    }
-    let linked = folder.path().join("linked");
-    assert_eq!(
-        ui.fixture
-            .repo
-            .git(&[
-                "-C",
-                linked.to_str().expect("path"),
-                "branch",
-                "--show-current"
-            ])
-            .trim(),
-        "other"
-    );
+    let dialog = ui.app.dialog.as_ref().expect("asks with nothing changed");
+    assert_eq!(dialog.title, "Switch this worktree's branch");
+    assert!(dialog.body[0].starts_with("work is checked out in its own worktree"));
+    let _ = ui.send(Message::Dialog(dialog::Message::Cancel)).await;
+    assert_eq!(linked_branch(&ui, folder.path()), "work");
+
+    let _ = ui.send(selected_checkout()).await;
+    let _ = ui.send(Message::Dialog(dialog::Message::Submit)).await;
+    assert_eq!(linked_branch(&ui, folder.path()), "other");
     let project = ui.app.tabs[0].name();
     assert!(ui.shows(&format!("2:{project} ⎇ other")));
+}
+
+#[tokio::test]
+async fn a_linked_worktree_with_changes_is_asked_once() {
+    let folder = tempfile::tempdir().expect("worktree parent");
+    let mut ui = linked_from_feature(folder.path()).await;
+    std::fs::write(folder.path().join("linked/new.txt"), "new\n").expect("write");
+    let id = ui.app.active_tab().expect("tab").repo.id();
+    let load = ui.app.request_parts(id, crate::repo_tab::Parts::STATUS);
+    ui.finish(load).await;
+    select_other(&mut ui).await;
+    let _ = ui.send(selected_checkout()).await;
+    let dialog = ui.app.dialog.as_ref().expect("asks about the changes");
+    assert!(dialog.choice.is_some(), "{}", dialog.title);
+    assert!(dialog.body[0].starts_with("work is checked out in its own worktree"));
+    let _ = ui.send(Message::Dialog(dialog::Message::Submit)).await;
+    assert!(ui.app.dialog.is_none());
+    assert_eq!(linked_branch(&ui, folder.path()), "other");
+}
+
+#[tokio::test]
+async fn a_new_branch_in_a_linked_worktree_asks_before_switching() {
+    // (switch ticked in the first dialog, "without switching" in the second)
+    for (switch, only_create) in [(true, false), (true, true), (false, false)] {
+        let folder = tempfile::tempdir().expect("worktree parent");
+        let mut ui = linked_from_feature(folder.path()).await;
+        // Skipping the question for other switches does not skip this one,
+        // which has a choice to make.
+        ui.app.settings.confirm.skip = vec!["worktree-checkout".into()];
+        let _ = ui.app.new_branch_dialog(None, false);
+        let name = dialog::Message::Field(0, "fresh".into());
+        let _ = ui.send(Message::Dialog(name)).await;
+        if !switch {
+            let _ = ui.send(Message::Dialog(dialog::Message::Check(0))).await;
+        }
+        let _ = ui.send(Message::Dialog(dialog::Message::Submit)).await;
+        if switch {
+            let dialog = ui.app.dialog.as_ref().expect("asks before switching");
+            assert_eq!(dialog.title, "Switch this worktree to a new branch");
+            assert_eq!(ui.fixture.repo.git(&["branch", "--list", "fresh"]), "");
+            if only_create {
+                let _ = ui.send(Message::Dialog(dialog::Message::Check(0))).await;
+            }
+            let _ = ui.send(Message::Dialog(dialog::Message::Submit)).await;
+        }
+        assert!(ui.app.dialog.is_none());
+        assert_ne!(ui.fixture.repo.git(&["branch", "--list", "fresh"]), "");
+        let on = if switch && !only_create {
+            "fresh"
+        } else {
+            "work"
+        };
+        assert_eq!(linked_branch(&ui, folder.path()), on);
+    }
 }
 
 async fn checkout_fixture() -> Ui {
@@ -4682,6 +3592,88 @@ async fn a_new_worktree_checks_an_existing_branch_out_instead_of_failing() {
 }
 
 #[tokio::test]
+async fn new_worktrees_go_in_one_folder_whichever_tree_makes_them() {
+    let mut ui = Ui::open_with(|r| {
+        let linked = r.path().with_extension("linked");
+        r.git(&[
+            "worktree",
+            "add",
+            "-q",
+            "-b",
+            "feat",
+            &linked.display().to_string(),
+        ]);
+    })
+    .await;
+    let repo = ui.fixture.repo.path().to_path_buf();
+    let linked = repo.with_extension("linked");
+    let name = repo
+        .file_name()
+        .expect("name")
+        .to_string_lossy()
+        .into_owned();
+    let _ = ui.send(Message::Open(linked.clone())).await;
+    assert_eq!(ui.app.tabs.len(), 2, "the linked tree opened in a tab");
+    let _ = ui
+        .send(Message::RefsMode(worktrees::RefsMode::Worktrees))
+        .await;
+    let _ = ui.send(Message::Worktrees(worktrees::Message::New)).await;
+    let _ = ui
+        .send(Message::Dialog(dialog::Message::Field(0, "next".into())))
+        .await;
+    let placeholder = ui.app.dialog.as_ref().expect("dialog").fields[1]
+        .placeholder
+        .clone();
+    // The part joined on has the system's separator.
+    let folder = PathBuf::from(&placeholder);
+    assert!(
+        folder.ends_with(PathBuf::from(format!("{name}-worktrees")).join("next")),
+        "beside the main tree, not in the linked one's folder: {placeholder}"
+    );
+    let _ = ui.send(Message::Dialog(dialog::Message::Submit)).await;
+    let root = repo.with_file_name(format!("{name}-worktrees"));
+    assert!(root.join("next").exists(), "{} was created", root.display());
+    let _ = std::fs::remove_dir_all(root);
+    let _ = std::fs::remove_dir_all(linked);
+}
+
+#[tokio::test]
+async fn the_new_worktree_dialog_follows_the_branch_typed_in() {
+    let mut ui = Ui::open_with(|r| {
+        r.git(&["branch", "side"]);
+    })
+    .await;
+    let _ = ui
+        .send(Message::RefsMode(worktrees::RefsMode::Worktrees))
+        .await;
+    let _ = ui.send(Message::Worktrees(worktrees::Message::New)).await;
+    let name = ui.app.tabs[0].name();
+    let placeholder = |ui: &Ui| {
+        ui.app.dialog.as_ref().expect("dialog").fields[1]
+            .placeholder
+            .clone()
+    };
+    assert!(ui.shows("Check a branch out in its own folder."));
+    assert!(placeholder(&ui).ends_with(&format!("{name}-worktrees/<branch>")));
+
+    let _ = ui
+        .send(Message::Dialog(dialog::Message::Field(
+            0,
+            "feature/x".into(),
+        )))
+        .await;
+    assert!(ui.shows("Start the new branch feature/x in its own folder."));
+    let folder = |branch: &str| PathBuf::from(format!("{name}-worktrees")).join(branch);
+    assert!(PathBuf::from(placeholder(&ui)).ends_with(folder("feature-x")));
+
+    let _ = ui
+        .send(Message::Dialog(dialog::Message::Field(0, "side".into())))
+        .await;
+    assert!(ui.shows("Check side out in its own folder."));
+    assert!(PathBuf::from(placeholder(&ui)).ends_with(folder("side")));
+}
+
+#[tokio::test]
 async fn a_worktrees_branch_merges_into_its_base_in_the_tab_of_the_base() {
     let mut ui = Ui::open_with(|_| {}).await;
     let _ = ui
@@ -5291,63 +4283,6 @@ async fn diff_exposes_copy_only_for_a_selection() {
 }
 
 #[tokio::test]
-#[ignore = "UI sweep, minutes: cargo test -p gf-app -- --ignored sweep_"]
-async fn sweep_conflict_resolver() {
-    let silent = sweep("conflict resolver", || async {
-        let mut ui = working_tree(
-            Ui::open_prepared("merged", |r| {
-                diverged(r);
-                let _ = r.git_output(&["merge", "feature"]);
-            })
-            .await,
-        )
-        .await;
-        let _ = ui
-            .send(Message::Changes(changes::Message::Select(
-                "a.txt".into(),
-                changes::Group::Conflicts,
-            )))
-            .await;
-        // One choice made: Apply can run.
-        let _ = ui
-            .send(Message::Conflict(
-                crate::features::conflict_view::Message::Choose(0, gf_git::conflict::Choice::Ours),
-            ))
-            .await;
-        ui
-    })
-    .await;
-    assert!(
-        silent.is_empty(),
-        "clicks that did nothing:\n{}",
-        report(&silent)
-    );
-}
-
-#[tokio::test]
-#[ignore = "UI sweep, minutes: cargo test -p gf-app -- --ignored sweep_"]
-async fn sweep_rebase_resolved() {
-    let silent = sweep("rebase resolved", || async {
-        working_tree(
-            Ui::open_prepared("rebase resolved", |r| {
-                diverged(r);
-                let _ = r.git_output(&["rebase", "feature"]);
-                r.write("a.txt", "resolved\n");
-                r.git(&["add", "a.txt"]);
-            })
-            .await,
-        )
-        .await
-    })
-    .await;
-    assert!(
-        silent.is_empty(),
-        "clicks that did nothing:\n{}",
-        report(&silent)
-    );
-}
-
-#[tokio::test]
 async fn clicking_a_tab_in_the_switcher_shows_it() {
     let mut ui = Ui::open().await;
     let other = Fixture::new();
@@ -5706,9 +4641,9 @@ async fn settings_from_the_welcome_screen_apply_and_remember_the_theme() {
     assert!(ui.shows(concat!("gf ", env!("CARGO_PKG_VERSION"))));
     let _ = ui.click("APPEARANCE").await;
     for (label, key) in [
-        ("Dracula", "dracula"),
-        ("Dark", "modern-dark"),
-        ("Light", "modern-light"),
+        ("Classic Dark", "dark"),
+        ("Mono Dark", "modern-dark"),
+        ("Mono Light", "modern-light"),
     ] {
         let _ = ui.click(label).await;
         assert_eq!(ui.app.tokens.name, key);
@@ -5725,7 +4660,7 @@ async fn settings_from_the_welcome_screen_apply_and_remember_the_theme() {
     let selected = ui
         .targets()
         .into_iter()
-        .find(|target| target.label == "Light")
+        .find(|target| target.label == "Mono Light")
         .expect("selected theme");
     assert!(ui.press(selected.at, mouse::Button::Left).is_empty());
 
@@ -5733,7 +4668,7 @@ async fn settings_from_the_welcome_screen_apply_and_remember_the_theme() {
     let (reopened, _) = App::boot(ui.app.paths.clone(), saved);
     assert_eq!(reopened.tokens.name, "modern-light");
 
-    let _ = ui.click("×").await;
+    let _ = ui.send(Message::Key(Shortcut::Escape)).await;
     assert!(!ui.app.settings_open);
 }
 
@@ -5747,7 +4682,7 @@ async fn clicking_a_theme_card_selects_and_saves_it() {
             settings_view::Section::Appearance,
         )))
         .await;
-    let _ = ui.click("Light").await;
+    let _ = ui.click("Mono Light").await;
     assert_eq!(ui.app.tokens.name, "modern-light");
     let saved = Settings::load(&ui.app.paths.settings_file()).expect("saved settings");
     assert_eq!(saved.appearance.theme, "modern-light");
@@ -5774,7 +4709,7 @@ async fn settings_keys_change_the_theme_without_navigating_the_repository() {
         settings_view::Section::Appearance
     );
     assert!(ui.shows("─ THEME"));
-    // From Classic Dark, ← selects Classic System, then Light.
+    // From Classic Dark, ← selects Classic, then Mono Light.
     let _ = ui.send(key(Key::Left)).await;
     assert_eq!(ui.app.settings.appearance.theme, "system");
     assert_eq!(ui.app.tokens.name, "dark");
@@ -6943,10 +5878,10 @@ async fn without_a_name_and_email_the_commit_box_asks_for_them() {
 async fn the_system_theme_follows_the_system_mode() {
     use iced::theme::Mode;
     let mut ui = Ui::welcome_with_settings(Fixture::new(), Settings::default());
-    assert_eq!(ui.app.settings.appearance.theme, "modern");
-    assert_eq!(ui.app.tokens.name, "modern-dark");
+    assert_eq!(ui.app.settings.appearance.theme, "studio");
+    assert_eq!(ui.app.tokens.name, "studio-dark");
     let _ = ui.send(Message::SystemTheme(Mode::Light)).await;
-    assert_eq!(ui.app.tokens.name, "modern-light");
+    assert_eq!(ui.app.tokens.name, "studio-light");
     let _ = ui.send(Message::SystemTheme(Mode::Dark)).await;
     let _ = ui.send(Message::Key(Shortcut::Settings)).await;
     let _ = ui
@@ -6954,8 +5889,8 @@ async fn the_system_theme_follows_the_system_mode() {
             settings_view::Section::Appearance,
         )))
         .await;
-    assert!(ui.shows("Follows system"));
-    let _ = ui.click("Classic System").await;
+    assert!(ui.shows("auto"));
+    let _ = ui.click("Classic").await;
     assert_eq!(ui.app.settings.appearance.theme, "system");
     assert_eq!(ui.app.tokens.name, "dark");
 
@@ -6965,14 +5900,14 @@ async fn the_system_theme_follows_the_system_mode() {
 
     // A chosen preset stays whatever the system does.
     let _ = ui.send(Message::Key(Shortcut::Settings)).await;
-    at_prompt(&mut ui, ":theme dracula").await;
+    at_prompt(&mut ui, ":theme classic-light").await;
     let _ = ui.send(Message::SystemTheme(Mode::Dark)).await;
-    assert_eq!(ui.app.tokens.name, "dracula");
+    assert_eq!(ui.app.tokens.name, "light");
     // … and the system mode is still known when following it again.
     at_prompt(&mut ui, ":theme system").await;
     assert_eq!(ui.app.tokens.name, "dark");
 
-    at_prompt(&mut ui, ":theme modern").await;
+    at_prompt(&mut ui, ":theme mono").await;
     assert_eq!(ui.app.tokens.name, "modern-dark");
     let _ = ui.send(Message::SystemTheme(Mode::Light)).await;
     assert_eq!(ui.app.tokens.name, "modern-light");
@@ -6984,7 +5919,7 @@ async fn the_theme_command_saves_old_names_under_the_current_names() {
     let mut ui = Ui::welcome().await;
     for (command, current, label) in [
         (":theme gf-light", "light", "Classic Light"),
-        (":theme dark", "modern-dark", "Dark"),
+        (":theme dark", "modern-dark", "Mono Dark"),
         (":theme cd-dark", "dark", "Classic Dark"),
     ] {
         at_prompt(&mut ui, command).await;
@@ -8242,11 +7177,9 @@ async fn the_credential_helper_is_checked_for_every_server_in_use() {
 }
 
 #[tokio::test]
-async fn settings_set_and_reset_the_clone_folder_independently_of_worktrees() {
+async fn settings_set_and_reset_the_clone_folder() {
     let mut ui = Ui::open().await;
     let clone_root = ui._home.path().join("My repositories");
-    let worktree_root = ui._home.path().join("worktrees");
-    ui.app.settings.worktrees.root = Some(worktree_root.clone());
     let url = "git@git.example.com:team/app.git";
     let default_root = crate::widgets::format::expand_tilde(gf_config::DEFAULT_CLONE_ROOT);
 
@@ -8274,10 +7207,6 @@ async fn settings_set_and_reset_the_clone_folder_independently_of_worktrees() {
             .await;
         let _ = ui.send(Message::Dialog(dialog::Message::Submit)).await;
         let saved = Settings::load(&ui.app.paths.settings_file()).expect("saved settings");
-        assert_eq!(
-            saved.worktrees.root.as_deref(),
-            Some(worktree_root.as_path())
-        );
         assert_eq!(
             saved.repos.clone_root.as_deref(),
             (expected == clone_root).then_some(clone_root.as_path())
@@ -8526,6 +7455,7 @@ fn a_shell_takes_the_height_set_in_another_tab_when_shown() {
     let _entered = runtime.enter();
     pollster::block_on(async {
         let mut ui = Ui::open().await;
+        ui.terminal_in_panel();
         // Frames drawn to compare clicks would take the shell's size and
         // drop what it sends; here only the hovers lay it out.
         ui.measure = false;
@@ -8574,6 +7504,7 @@ fn the_terminal_moves_to_a_repository_tab_and_back_with_the_same_shell() {
     let _entered = runtime.enter();
     pollster::block_on(async {
         let mut ui = Ui::open().await;
+        ui.terminal_in_panel();
         ui.measure = false;
         let _ = ui.click("▣ terminal").await;
         hover_shell(&mut ui).await;
@@ -8641,6 +7572,7 @@ fn the_terminal_moves_to_a_repository_tab_and_back_with_the_same_shell() {
 #[tokio::test]
 async fn the_maximized_shell_stays_when_opening_a_worktree_and_coming_back() {
     let mut ui = Ui::open().await;
+    ui.terminal_in_panel();
     ui.measure = false;
     let folder = tempfile::tempdir().expect("worktree parent");
     let path = folder
@@ -8733,6 +7665,7 @@ fn terminals_keep_their_shell_and_worktree_when_switching_panels_and_tabs() {
     let _entered = runtime.enter();
     pollster::block_on(async {
         let mut ui = Ui::open().await;
+        ui.terminal_in_panel();
         let _ = ui.click("▣ terminal").await;
         let first = ui.app.tabs[0].terminal.id().expect("first shell");
         let header = terminal_header(&ui);
@@ -8913,6 +7846,7 @@ fn terminal_list_starts_shows_and_closes_shells() {
     let _entered = runtime.enter();
     pollster::block_on(async {
         let mut ui = Ui::open().await;
+        ui.terminal_in_panel();
         let _ = ui.click("▣ terminal").await;
         let shell = crate::platform::shell_name();
         let first = ui.app.tabs[0].terminal.id().expect("first shell");
@@ -9133,8 +8067,26 @@ fn the_list_of_shells_narrows_to_its_marks_and_remembers_it() {
 }
 
 #[tokio::test]
+async fn the_terminal_opens_as_a_tab_by_default() {
+    let mut ui = Ui::open().await;
+    ui.measure = false;
+    let _ = ui.click("▣ terminal").await;
+    assert!(ui.app.tabs[0].terminal.tab_selected());
+    assert!(ui.app.terminal_has_focus(), "the shell takes the keys");
+
+    let _ = ui.click("❐").await;
+    assert!(ui.app.tabs[0].terminal.in_panel());
+    let saved = gf_config::Settings::load(&ui.app.paths.settings_file()).expect("saved");
+    assert!(
+        !saved.appearance.terminal_in_tab,
+        "the panel is kept for next time"
+    );
+}
+
+#[tokio::test]
 async fn moving_the_terminal_in_one_tab_moves_it_in_every_tab_and_is_remembered() {
     let mut ui = Ui::open().await;
+    ui.terminal_in_panel();
     ui.measure = false;
     let _ = ui.click("▣ terminal").await;
     let _ = ui.click("⛶").await;
@@ -9343,6 +8295,7 @@ async fn shell_exits_leave_history_find_focused() {
     use iced_term::{AlacrittyEvent, BackendCommand, Event::BackendCall};
 
     let mut ui = Ui::open_with(renamed_file_repo).await;
+    ui.terminal_in_panel();
     let _ = ui.send(Message::Terminals(terminal::Message::New)).await;
     let first = ui.app.tabs[0].terminal.id().expect("first shell");
     let _ = ui.send(Message::Terminals(terminal::Message::New)).await;
@@ -9395,6 +8348,7 @@ fn interactive_terminal_program_receives_wheel_buttons_at_the_pointer() {
     let _entered = runtime.enter();
     pollster::block_on(async {
         let mut ui = Ui::open().await;
+        ui.terminal_in_panel();
         let _ = ui.click("▣ terminal").await;
         let shell = &ui.app.tabs[0].terminal;
         let id = shell.id().expect("shell");
@@ -9539,6 +8493,7 @@ fn shell_keys_paste_and_the_right_click_menu() {
     let _entered = runtime.enter();
     pollster::block_on(async {
         let mut ui = Ui::open().await;
+        ui.terminal_in_panel();
         let _ = ui.click("▣ terminal").await;
         let id = ui.app.tabs[0].terminal.id().expect("a shell");
         let header = terminal_header(&ui);
@@ -9894,7 +8849,6 @@ async fn shots_of_welcome() {
     ui.app.settings.repos.recent.push(missing);
     let _ = ui.send(Message::WindowFocus(true)).await;
     assert!(ui.shows("MISSING"));
-    assert!(ui.shows("×"));
     ui.shoot(&dir, "welcome-centered-recent");
 
     let samples = tempfile::tempdir_in(&dir).expect("example workspace");
@@ -9911,6 +8865,9 @@ async fn shots_of_welcome() {
         ui.app.settings.repos.recent.push(path);
     }
     ui.shoot(&dir, "welcome-scrolling-recent");
+    ui.app.set_theme("studio-dark");
+    ui.settle();
+    ui.shoot(&dir, "welcome-studio-dark");
 }
 
 /// Draws the main screens in every fixed theme preset, without a
@@ -9971,6 +8928,112 @@ async fn shots_of_each_look() {
     }
 }
 
+/// The studio look writes what a control does with a capital, but never
+/// touches a name, and its controls still work.
+#[tokio::test]
+async fn studio_capitalizes_actions_and_keeps_names_as_they_are() {
+    let mut ui = Ui::open().await;
+    for theme in ["studio-dark", "studio-light"] {
+        ui.app.set_theme(theme);
+        ui.settle();
+        assert!(ui.shows("Refresh") && !ui.shows("↻ refresh"), "{theme}");
+        assert!(ui.shows("feature") && !ui.shows("Feature"), "{theme}");
+
+        let act = sidebar::Message::Act(sidebar::Action::NewBranch);
+        let _ = ui.send(Message::Sidebar(act)).await;
+        assert!(ui.shows("main (HEAD)"), "{theme}: a branch as it is named");
+        assert!(!ui.shows("Main (HEAD)"), "{theme}");
+        let _ = ui.click("Cancel").await;
+        assert!(!ui.shows("main (HEAD)"), "{theme}: closed by its button");
+    }
+    ui.app.set_theme("modern-dark");
+    ui.settle();
+    assert!(ui.shows("refresh") && !ui.shows("↻ refresh"), "icons");
+    ui.app.set_theme("dark");
+    ui.settle();
+    assert!(ui.shows("↻ refresh"), "the terminal look keeps the glyphs");
+}
+
+/// A branch name wider than the dialog wraps inside its option, and the
+/// field's `▾` has room for its icon.
+#[tokio::test]
+async fn long_branch_options_stay_inside_the_dialog() {
+    let long = format!("fix/{}end", "long-branch-name-".repeat(6));
+    let mut ui = Ui::open_with(|repo| {
+        repo.git(&["checkout", "-b", &long]);
+    })
+    .await;
+    for theme in ["dark", "modern-dark", "studio-dark"] {
+        ui.app.set_theme(theme);
+        ui.settle();
+        let t = &ui.app.tokens;
+        assert!(!t.look.line_icons || t.glyph_width() >= t.icon_size());
+        let act = sidebar::Message::Act(sidebar::Action::NewBranch);
+        let _ = ui.send(Message::Sidebar(act)).await;
+        let mut sim = ui.simulator();
+        let option = sim
+            .find(|candidate: Candidate<'_>| match candidate {
+                Candidate::Text {
+                    content, bounds, ..
+                } if content.contains(&long) && content.contains("(HEAD)") => Some(bounds),
+                _ => None,
+            })
+            .expect("the option");
+        assert!(option.width < 640.0, "{theme}: {option:?}");
+        drop(sim);
+        let _ = ui.send(Message::Key(Shortcut::Escape)).await;
+    }
+}
+
+/// Draws the menus, dialogs and windows over the main screen in the studio
+/// look: `GF_SHOT_DIR=<dir> cargo test -p gf-app -- --ignored shots_of_studio`.
+#[tokio::test]
+#[ignore = "writes screenshots; run by hand"]
+async fn shots_of_studio_windows() {
+    let Some(dir) = std::env::var_os("GF_SHOT_DIR").map(PathBuf::from) else {
+        return;
+    };
+    std::fs::create_dir_all(&dir).expect("shot dir");
+    let feature = || sidebar::Selection::Ref("refs/heads/feature".into());
+    for theme in ["studio-dark", "studio-light"] {
+        let mut ui = Ui::open().await;
+        ui.app.set_theme(theme);
+        ui.settle();
+        let menu = Message::Sidebar(sidebar::Message::RightClick(feature()));
+        let _ = ui.send(menu).await;
+        ui.shoot(&dir, &format!("{theme}-window-menu"));
+        let _ = ui.send(Message::Key(Shortcut::Escape)).await;
+        for (name, action) in [
+            ("new-branch", sidebar::Action::NewBranch),
+            ("delete", sidebar::Action::Delete),
+            ("merge", sidebar::Action::Merge),
+        ] {
+            let _ = ui
+                .send(Message::Sidebar(sidebar::Message::Act(action)))
+                .await;
+            ui.shoot(&dir, &format!("{theme}-window-{name}"));
+            let _ = ui.send(Message::Key(Shortcut::Escape)).await;
+        }
+        let _ = ui.send(Message::Key(Shortcut::Open)).await;
+        ui.shoot(&dir, &format!("{theme}-window-open"));
+        let _ = ui
+            .send(Message::Picker(
+                crate::features::repo_picker::Message::Close,
+            ))
+            .await;
+        let _ = ui.send(Message::Key(Shortcut::ToggleLog)).await;
+        let _ = ui
+            .send(Message::CodeView(crate::features::diff_view::Role::Local))
+            .await;
+        let _ = ui
+            .send(Message::Commit(commit_box::Message::Summary(
+                "Add a studio theme".into(),
+            )))
+            .await;
+        ui.shoot(&dir, &format!("{theme}-window-log"));
+    }
+}
+
 /// Draws a terminal split three ways, with the list's tree, wide and
 /// narrowed, and with the keys elsewhere, in each look.
 /// `GF_SHOT_DIR=<dir> cargo test -p gf-app -- --ignored shots_of_split_terminal`.
@@ -9986,10 +9049,16 @@ fn shots_of_split_terminal() {
     let runtime = tokio::runtime::Runtime::new().expect("runtime");
     let _entered = runtime.enter();
     pollster::block_on(async {
-        for theme in ["dark", "modern-dark", "modern-light"] {
+        for theme in [
+            "dark",
+            "modern-dark",
+            "modern-light",
+            "studio-dark",
+            "studio-light",
+        ] {
             let mut ui = Ui::open().await;
             ui.app.set_theme(theme);
-            let _ = ui.click("▣ terminal").await;
+            let _ = ui.send(Message::Key(Shortcut::ToggleTerminal)).await;
             let _ = ui.send(Message::Key(Shortcut::SplitTerminal)).await;
             let _ = ui.send(Message::Key(Shortcut::SplitTerminal)).await;
             let _ = ui.send(Message::Key(Shortcut::NewTerminal)).await;
@@ -10036,7 +9105,13 @@ fn shots_of_agent_logos() {
         additional_hook_file: None,
     };
     pollster::block_on(async {
-        for theme in ["dark", "modern-dark", "modern-light"] {
+        for theme in [
+            "dark",
+            "modern-dark",
+            "modern-light",
+            "studio-dark",
+            "studio-light",
+        ] {
             let mut ui = Ui::open().await;
             ui.app.set_theme(theme);
             ui.app.settings.terminal.agents_seen = true;
@@ -10058,7 +9133,7 @@ fn shots_of_agent_logos() {
             let _ = ui.send(Message::Toolbar(toolbar::Message::Refresh)).await;
 
             // A shell per agent, each told it runs one.
-            let _ = ui.click("▣ terminal").await;
+            let _ = ui.send(Message::Key(Shortcut::ToggleTerminal)).await;
             for (i, key) in keys.iter().enumerate() {
                 if i > 0 {
                     let _ = ui.send(Message::Key(Shortcut::NewTerminal)).await;
@@ -10194,6 +9269,7 @@ fn shots_of_card_agent_button() {
             ("dark", vec!["claude"]),
             ("modern-dark", vec!["claude", "codex"]),
             ("modern-light", vec!["claude", "codex"]),
+            ("studio-dark", vec!["claude", "codex"]),
         ] {
             let mut ui = Ui::open().await;
             ui.app.set_theme(theme);
@@ -10214,7 +9290,7 @@ fn shots_of_card_agent_button() {
             ui.settle();
             ui.shoot(&dir, &format!("{theme}-card-agent-button"));
 
-            let _ = ui.click("▣ terminal").await;
+            let _ = ui.send(Message::Key(Shortcut::ToggleTerminal)).await;
             let id = ui.app.tabs[0].terminal.id().expect("a shell");
             let _ = ui
                 .send(Message::Agent(gf_agent::transport::Envelope {
@@ -10256,7 +9332,13 @@ async fn shots_of_worktrees() {
     };
     let dir = std::path::PathBuf::from(dir);
     std::fs::create_dir_all(&dir).expect("shot dir");
-    for theme in ["dark", "modern-dark", "modern-light"] {
+    for theme in [
+        "dark",
+        "modern-dark",
+        "modern-light",
+        "studio-dark",
+        "studio-light",
+    ] {
         let mut ui = Ui::open().await;
         ui.app.set_theme(theme);
         let _ = ui
@@ -10358,7 +9440,13 @@ async fn shots_of_the_external_editor() {
             }
         })
         .collect();
-    for theme in ["dark", "modern-dark", "modern-light"] {
+    for theme in [
+        "dark",
+        "modern-dark",
+        "modern-light",
+        "studio-dark",
+        "studio-light",
+    ] {
         let mut ui = a_txt_shown().await;
         ui.app.set_theme(theme);
         let _ = ui.send(Message::EditorsFound(found.clone())).await;
@@ -10368,7 +9456,12 @@ async fn shots_of_the_external_editor() {
         let _ = ui.send(Message::Key(Shortcut::Escape)).await;
 
         let _ = ui.send(Message::Key(Shortcut::Settings)).await;
-        let _ = ui.click("TOOLS").await;
+        // Written `Tools` in some looks.
+        let _ = ui
+            .send(Message::Settings(settings_view::Message::Section(
+                settings_view::Section::Tools,
+            )))
+            .await;
         ui.settle();
         ui.shoot(&dir, &format!("{theme}-editor-settings"));
 
@@ -10912,6 +10005,182 @@ fn claude_rejection_clears_the_card_and_ignores_a_late_notification() {
 // The shell runs on a PTY; agents report through it (POSIX shells here).
 #[cfg(unix)]
 #[test]
+fn an_agent_session_is_remembered_by_its_title_and_can_be_continued() {
+    use crate::features::settings_view::{AgentRow, Probe};
+    use gf_agent::history::History;
+    let runtime = tokio::runtime::Runtime::new().expect("runtime");
+    let _entered = runtime.enter();
+    pollster::block_on(async {
+        let mut ui = Ui::open().await;
+        ui.app.settings_page.agents = vec![AgentRow {
+            provider: gf_agent::provider::find("claude").expect("provider"),
+            file: PathBuf::from("settings.json"),
+            found: true,
+            hook: Probe::Known(gf_agent::install::HookState::Installed(
+                "gf-agent-hook".into(),
+            )),
+            after_install: None,
+            additional_hook_file: None,
+        }];
+        let _ = ui.click("▣ terminal").await;
+        let shell = ui.app.tabs[0].terminal.id().expect("a shell");
+        let _ = ui
+            .send(Message::RefsMode(worktrees::RefsMode::Worktrees))
+            .await;
+        let _ = ui.send(Message::AgentSessions(History::default())).await;
+        let tree = ui.app.tabs[0].worktrees.cards()[0].tree.path.clone();
+        let logs = tempfile::tempdir().expect("transcripts");
+        let transcript = logs.path().join("s1.jsonl");
+        std::fs::write(&transcript, "").expect("transcript");
+        let hook = |event: &str| {
+            Message::Agent(gf_agent::transport::Envelope {
+                provider: "claude".into(),
+                terminal: Some(shell.to_string()),
+                sent: None,
+                payload: serde_json::json!({
+                    "session_id": "s1",
+                    "cwd": tree,
+                    "hook_event_name": event,
+                    "transcript_path": transcript,
+                    "prompt": "please look at the login",
+                })
+                .to_string()
+                .into_bytes(),
+            })
+        };
+        let file = ui.app.paths.data_dir().join("agent-sessions.json");
+        let title = |ui: &Ui| {
+            ui.app
+                .sessions
+                .history
+                .find("claude", "s1")
+                .map(|r| r.title.clone())
+        };
+
+        // One that only started has nothing to go back to.
+        let _ = ui.send(hook("SessionStart")).await;
+        assert_eq!(title(&ui), None);
+        assert!(!ui.shows("▾"));
+        // Its first prompt names it, until the agent does.
+        let _ = ui.send(hook("UserPromptSubmit")).await;
+        assert_eq!(title(&ui).as_deref(), Some("please look at the login"));
+        let _ = ui
+            .send(Message::Terminal(iced_term::Event::BackendCall(
+                shell,
+                iced_term::BackendCommand::ProcessAlacrittyEvent(iced_term::AlacrittyEvent::Title(
+                    "◐ Fix the login".into(),
+                )),
+            )))
+            .await;
+        assert_eq!(title(&ui).as_deref(), Some("Fix the login"));
+        assert!(
+            ui.app.tabs[0]
+                .terminal
+                .title()
+                .contains("· Fix the login ·")
+        );
+        assert!(ui.shows("Fix the login"), "the card says what it is about");
+        let saved = History::load(&file).expect("saved");
+        assert_eq!(
+            saved.find("claude", "s1").map(|r| r.title.as_str()),
+            Some("Fix the login")
+        );
+
+        // Still running: continuing it shows its shell, not a second one.
+        let resume = || {
+            Message::Worktrees(worktrees::Message::Resume {
+                path: tree.clone(),
+                key: "claude",
+                session: "s1".into(),
+            })
+        };
+        let _ = ui.send(resume()).await;
+        assert_eq!(ui.app.tabs[0].terminal.id(), Some(shell));
+        assert!(!ui.app.tabs[0].terminal.list_shown(), "one shell");
+
+        // Ended, the card's button lists it.
+        let _ = ui.send(hook("SessionEnd")).await;
+        assert!(ui.shows("✦ claude"));
+        let _ = ui.click("▾").await;
+        assert!(ui.shows("Fix the login"));
+        assert!(ui.shows("new claude session"));
+        let _ = ui.send(Message::Menu(context_menu::Message::Close)).await;
+
+        // The agent deleted it: said so, and off the list.
+        std::fs::remove_file(&transcript).expect("delete");
+        let _ = ui.send(resume()).await;
+        assert_eq!(title(&ui), None);
+        assert!(!ui.app.tabs[0].terminal.list_shown(), "no shell started");
+        assert_eq!(History::load(&file).expect("saved"), History::default());
+
+        // The `×` of a session asks, forgets it and shows the rest, where
+        // the menu was.
+        std::fs::write(&transcript, "").expect("transcript");
+        let mut other = History::default();
+        other.prompted(gf_agent::history::Record {
+            agent: "claude".into(),
+            session: "s2".into(),
+            title: "Another task".into(),
+            titled: true,
+            cwd: tree.clone(),
+            transcript: None,
+            used: 1,
+        });
+        let _ = ui.send(Message::AgentSessions(other)).await;
+        let _ = ui.send(hook("UserPromptSubmit")).await;
+        let _ = ui.send(hook("SessionEnd")).await;
+        let _ = ui.click("▾").await;
+        let at = ui.app.menu.as_ref().expect("menu").at();
+        assert!(at.is_some());
+        // Every look keeps a session's name as written.
+        let theme = ui.app.tokens.name;
+        for name in ["dark", "modern-dark", "studio-dark", "studio-light"] {
+            ui.app.set_theme(name);
+            ui.settle();
+            assert!(ui.shows("please look at the login"), "{name}");
+            if let Some(dir) = std::env::var_os("GF_SHOT_DIR") {
+                let dir = PathBuf::from(dir);
+                std::fs::create_dir_all(&dir).expect("shot dir");
+                ui.shoot(&dir, &format!("agent-sessions-{name}"));
+            }
+        }
+        ui.app.set_theme(theme);
+        ui.settle();
+        let cross = |ui: &Ui, row: &str| {
+            let targets = ui.targets();
+            let y = targets
+                .iter()
+                .find(|t| t.label == row)
+                .expect("the row")
+                .at
+                .y;
+            targets
+                .iter()
+                .find(|t| t.label == "×" && (t.at.y - y).abs() < 4.0)
+                .expect("its cross")
+                .clone()
+        };
+        let target = cross(&ui, "please look at the login");
+        let _ = ui.click_at(&target, mouse::Button::Left).await;
+        assert!(ui.shows("Forget agent session"));
+        assert!(title(&ui).is_some(), "asked first");
+        let _ = ui.send(Message::Dialog(dialog::Message::Submit)).await;
+        assert_eq!(title(&ui), None);
+        assert!(ui.shows("Another task"), "the list stays open");
+        assert_eq!(ui.app.menu.as_ref().expect("menu").at(), at);
+        // The last one gone, there is no list to show.
+        let target = cross(&ui, "Another task");
+        let _ = ui.click_at(&target, mouse::Button::Left).await;
+        let _ = ui.send(Message::Dialog(dialog::Message::Submit)).await;
+        assert!(ui.app.menu.is_none());
+        assert!(!ui.shows("▾"));
+        assert_eq!(History::load(&file).expect("saved"), History::default());
+    });
+}
+
+// The shell runs on a PTY; agents report through it (POSIX shells here).
+#[cfg(unix)]
+#[test]
 fn worktree_cards_show_the_agent_working_in_them() {
     let runtime = tokio::runtime::Runtime::new().expect("runtime");
     let _entered = runtime.enter();
@@ -11250,18 +10519,13 @@ fn an_agents_last_turn_shows_what_it_changed() {
 }
 
 #[tokio::test]
-async fn a_new_worktree_offers_to_start_a_connected_agent_in_it() {
+async fn agents_wait_for_their_own_trees_tab_to_open() {
     use crate::features::settings_view::{AgentRow, Probe};
     use gf_agent::install::HookState;
     let mut ui = Ui::open().await;
     let _ = ui
         .send(Message::RefsMode(worktrees::RefsMode::Worktrees))
         .await;
-    // Nothing connected: no such box.
-    let _ = ui.send(Message::Worktrees(worktrees::Message::New)).await;
-    assert!(!ui.shows("start claude in its terminal"));
-    let _ = ui.send(Message::Dialog(dialog::Message::Cancel)).await;
-
     ui.app.settings_page.agents = vec![AgentRow {
         provider: gf_agent::provider::find("claude").expect("provider"),
         file: PathBuf::from("settings.json"),
@@ -11270,8 +10534,10 @@ async fn a_new_worktree_offers_to_start_a_connected_agent_in_it() {
         after_install: None,
         additional_hook_file: None,
     }];
+    // The New worktree dialog does not start agents: the card does.
     let _ = ui.send(Message::Worktrees(worktrees::Message::New)).await;
-    assert!(ui.shows("start claude in its terminal"));
+    assert!(ui.shows("New worktree"));
+    assert!(!ui.shows("in its terminal"));
     let _ = ui.send(Message::Dialog(dialog::Message::Cancel)).await;
 
     // Once a tree's tab opens, its agents start there; another tree's
@@ -11279,15 +10545,19 @@ async fn a_new_worktree_offers_to_start_a_connected_agent_in_it() {
     // their own.
     let tree = PathBuf::from("/work/other-tree");
     let second = PathBuf::from("/work/second-tree");
+    let start = terminal::Message::Agent;
     ui.app.agents_after_open = vec![
-        (tree.clone(), vec!["claude"]),
-        (second.clone(), vec!["codex"]),
+        (tree.clone(), vec![start("claude")]),
+        (second.clone(), vec![start("codex")]),
     ];
     let elsewhere = ui.fixture.repo.path().to_path_buf();
     let _ = ui.send(Message::Open(elsewhere)).await;
     assert_eq!(
         ui.app.agents_after_open,
-        [(tree, vec!["claude"]), (second, vec!["codex"])],
+        [
+            (tree, vec![start("claude")]),
+            (second, vec![start("codex")])
+        ],
         "kept for their own trees"
     );
 }

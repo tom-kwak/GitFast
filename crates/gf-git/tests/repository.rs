@@ -7,7 +7,7 @@ use std::path::{Path, PathBuf};
 use common::{open, repo_with_merge, runner};
 use gf_core::GfError;
 use gf_core::model::{ChangeKind, ConflictKind, FileChange, RefKind, StatusEntry};
-use gf_git::{DiffOptions, DiffTarget, LogOrder, LogQuery, Repository};
+use gf_git::{DiffOptions, DiffTarget, LogOrder, LogQuery, MainTree, Repository};
 use gf_test_support::TestRepo;
 
 fn canonical(p: &Path) -> PathBuf {
@@ -61,6 +61,120 @@ async fn a_linked_tree_shares_the_main_trees_common_dir() {
     assert_ne!(main.handle().git_dir, other.handle().git_dir);
     assert_eq!(main.common_dir(), other.common_dir());
     assert_eq!(main.common_dir(), canonical(&repo.path().join(".git")));
+}
+
+/// The main tree as opened from `path`, with symlinks resolved.
+async fn main_tree(repo: &TestRepo, path: &Path) -> MainTree {
+    let opened = Repository::open(path, runner(repo)).await.unwrap();
+    match opened.main_tree() {
+        MainTree::Folder(p) => MainTree::Folder(canonical(p)),
+        MainTree::Bare(p) => MainTree::Bare(canonical(p)),
+        MainTree::Unknown => MainTree::Unknown,
+    }
+}
+
+#[tokio::test]
+async fn every_tree_knows_the_main_one() {
+    let repo = TestRepo::new();
+    repo.write("a.txt", "x\n");
+    repo.commit_all("init");
+    let dir = tempfile_dir();
+    let at = |name: &str| dir.path().join(name);
+    let git = |cwd: &Path, args: &[&str]| {
+        let mut all = vec!["-C", cwd.to_str().unwrap()];
+        all.extend(args);
+        repo.git(&all);
+    };
+    let link = |cwd: &Path, name: &str| {
+        let to = at(name);
+        let to = to.to_str().unwrap();
+        git(cwd, &["worktree", "add", "-q", "-b", name, to]);
+    };
+    let source = repo.path().to_str().unwrap();
+
+    link(repo.path(), "linked");
+    let main = MainTree::Folder(canonical(repo.path()));
+    assert_eq!(main_tree(&repo, repo.path()).await, main);
+    assert_eq!(main_tree(&repo, &at("linked")).await, main);
+
+    // A submodule's git dir is inside the parent's `.git`.
+    let parent = TestRepo::new();
+    let add = ["submodule", "add", "-q", source, "lib"];
+    parent.git(&[&["-c", "protocol.file.allow=always"], &add[..]].concat());
+    let lib = parent.path().join("lib");
+    link(&lib, "of-lib");
+    let main = MainTree::Folder(canonical(&lib));
+    assert_eq!(main_tree(&repo, &lib).await, main);
+    assert_eq!(main_tree(&repo, &at("of-lib")).await, main);
+
+    let bare = at("bare.git");
+    repo.git(&["clone", "-q", "--bare", source, bare.to_str().unwrap()]);
+    link(&bare, "of-bare");
+    let main = MainTree::Bare(canonical(&bare));
+    assert_eq!(main_tree(&repo, &bare).await, main);
+    assert_eq!(main_tree(&repo, &at("of-bare")).await, main);
+
+    // `core.worktree` names the tree of a git dir called `.git`.
+    let (dot, tree) = (at("dot"), at("tree"));
+    std::fs::create_dir(&tree).unwrap();
+    repo.git(&["clone", "-q", source, dot.to_str().unwrap()]);
+    git(&dot, &["config", "core.worktree", tree.to_str().unwrap()]);
+    link(&dot, "of-dot");
+    let main = MainTree::Folder(canonical(&tree));
+    assert_eq!(main_tree(&repo, &dot).await, main);
+    assert_eq!(main_tree(&repo, &at("of-dot")).await, main);
+
+    // Git keeps no way back from a separate git dir to its tree.
+    let (sep, sep_git) = (at("sep"), at("sep-git"));
+    let separate = format!("--separate-git-dir={}", sep_git.display());
+    repo.git(&["clone", "-q", &separate, source, sep.to_str().unwrap()]);
+    link(&sep, "of-sep");
+    let main = MainTree::Folder(canonical(&sep));
+    assert_eq!(main_tree(&repo, &sep).await, main);
+    assert_eq!(main_tree(&repo, &at("of-sep")).await, MainTree::Unknown);
+}
+
+#[tokio::test]
+async fn a_submodule_knows_the_outermost_tree_it_is_in() {
+    let add = |to: &TestRepo, source: &TestRepo, name: &str| {
+        let source = source.path().to_str().unwrap();
+        let allow = ["-c", "protocol.file.allow=always"];
+        to.git(&[&allow[..], &["submodule", "add", "-q", source, name]].concat());
+        to.commit_all("add a submodule");
+    };
+    let leaf = TestRepo::new();
+    leaf.write("a.txt", "x\n");
+    leaf.commit_all("init");
+    let middle = TestRepo::new();
+    add(&middle, &leaf, "leaf");
+    let top = TestRepo::new();
+    add(&top, &middle, "middle");
+    let allow = ["-c", "protocol.file.allow=always"];
+    top.git(
+        &[
+            &allow[..],
+            &["submodule", "update", "-q", "--init", "--recursive"],
+        ]
+        .concat(),
+    );
+
+    let superproject = async |path: &Path| {
+        let opened = Repository::open(path, runner(&top)).await.unwrap();
+        opened.superproject().map(canonical)
+    };
+    let outer = Some(canonical(top.path()));
+    let middle_tree = top.path().join("middle");
+    let leaf_tree = middle_tree.join("leaf");
+    assert_eq!(superproject(top.path()).await, None);
+    assert_eq!(superproject(&middle_tree).await, outer);
+    assert_eq!(superproject(&leaf_tree).await, outer);
+
+    // A linked tree of a submodule is outside of the superproject.
+    let dir = tempfile_dir();
+    let linked = dir.path().join("linked");
+    let (at, to) = (leaf_tree.to_str().unwrap(), linked.to_str().unwrap());
+    top.git(&["-C", at, "worktree", "add", "-q", "-b", "linked", to]);
+    assert_eq!(superproject(&linked).await, outer);
 }
 
 #[tokio::test]

@@ -59,13 +59,18 @@
 
 ## 4-1. 디자인 방향: 터미널 스타일
 
-앱 전체에서 터미널에 익숙한 고정폭 글꼴과 키보드 조작을 씁니다. 기본 Modern 테마는 시스템의 밝기 설정을 따릅니다.
+앱 전체에서 터미널에 익숙한 키보드 조작을 쓰고, Studio를 뺀 모든 테마는 고정폭 글꼴을 씁니다. 기본 Studio 테마는 시스템의 밝기 설정을 따릅니다.
 
-- **Modern 모양**: Modern, Dark, Light에 적용합니다. 제목은 문장형(`Working tree`, `─ ` 없음)으로 씁니다. 패널은 옅은 테두리의 둥근 카드, 사이드바는 surface 색 카드, 행은 1.15배 높이, 버튼은 옅게 채운 모양(`Open ⌘O`, 툴바는 호버할 때만 채움), ref 배지는 알약, 떠 있는 상자는 그림자를 씁니다.
+- **Mono 모양**: Mono, Mono Dark, Mono Light에 적용합니다(예전 이름은 Modern, Dark, Light이고 설정 키는 `modern*` 그대로). 제목은 문장형(`Working tree`, `─ ` 없음)으로 씁니다. 패널은 옅은 테두리의 둥근 카드, 사이드바는 surface 색 카드, 행은 1.15배 높이, 버튼은 옅게 채운 모양(`Open ⌘O`, 툴바는 호버할 때만 채움), ref 배지는 알약, 떠 있는 상자는 그림자를 씁니다. `⇣ ≡ ▾ ×` 같은 문자 아이콘 대신 선 아이콘을 그립니다(Studio도 같음).
 
-- **폰트**: 전 화면 고정폭 단일 폰트(macOS 시스템 고정폭, Windows Cascadia Mono → Consolas). 크기 단계는 최소로
-- **색상과 선택**: Modern은 OS에 따라 Dark와 Light 사이를 전환합니다. 두 테마는 중성 회색과 흰색 바탕에 인디고를 강조색으로 씁니다. Classic Dark와 Classic Light는 따뜻한 차콜·크림 바탕에 테라코타를 강조색으로 쓰고, Classic System은 OS에 따라 둘 사이를 전환합니다. Dracula도 고를 수 있습니다. Settings → Appearance에서 테마별 저장소 화면을 축소해 보고 선택합니다. 상태색은 ANSI 기반입니다(추가=green, 삭제=red, 브랜치=cyan, 태그=yellow, HEAD=magenta).
-- **Classic·Dracula 레이아웃**: 직각 패널을 1px 선으로 구분하고, 여백을 줄여 정보를 촘촘하게 배치합니다.
+- **Studio 모양**: Studio, Studio Dark, Studio Light에 적용합니다. 터미널보다 데스크톱 앱(Claude Desktop, Orca)에 가깝게 보이려는 사용자를 위한 테마입니다.
+  - 글자는 앱에 넣은 Inter로 쓰고, 코드·diff·해시·명령 로그·프롬프트는 고정폭을 유지합니다.
+  - 버튼과 메뉴 문구는 대문자로 시작합니다(브랜치 등 이름은 그대로).
+  - 창 바탕·막대·사이드바는 한 면이고 본문 패널만 둥근 카드입니다. 컨트롤은 회색이며, 강조색(클레이)은 주 동작 버튼(`Commit`)과 입력 포커스 등에만 씁니다.
+
+- **폰트**: Studio를 뺀 테마는 전 화면 고정폭 단일 폰트(macOS 시스템 고정폭, Windows Cascadia Mono → Consolas)입니다. 크기는 모든 테마에서 본문 13, 보조 글자 12가 기본입니다.
+- **색상과 선택**: Mono는 OS에 따라 Mono Dark와 Mono Light 사이를 전환합니다. 두 테마는 중성 회색과 흰색 바탕에 인디고를 강조색으로 씁니다. Classic Dark와 Classic Light는 따뜻한 차콜·크림 바탕에 테라코타를 강조색으로 쓰고, Classic은 OS에 따라 둘 사이를 전환합니다. Studio Dark와 Studio Light는 따뜻한 회색·종이색 바탕을 쓰고, Studio는 OS에 따라 둘 사이를 전환합니다. Settings → Appearance에서 테마별 저장소 화면을 축소해 보고 선택합니다. 상태색은 ANSI 기반입니다(추가=green, 삭제=red, 브랜치=cyan, 태그=yellow, HEAD=magenta).
+- **Classic 레이아웃**: 직각 패널을 1px 선으로 구분하고, 여백을 줄여 정보를 촘촘하게 배치합니다.
 - **커밋 그래프**: `● │ ├─ ╮ ╯` 같은 문자 기반
   - 50행보다 먼 부모로 가는 선은 긋지 않고 화살표로 끊습니다. 행에는 `↓부모해시`, 부모 쪽에는 `↑자식해시`를 표시합니다(두 개까지, 나머지는 `↑+N`). 오래된 커밋에서 갈라진 topic이 많은 저장소(git.git)에서도 레인이 몇 개로 유지됩니다(끊지 않으면 수백 개).
   - `↓부모해시`·`↑자식해시`를 누르면 그 커밋으로, `↑+N`을 누르면 접힌 자식 중 가장 가까운 것부터 차례로 이동합니다. 부모가 아직 로드되지 않았으면 메인 히스토리는 그 행까지 불러오고(blame에서 커밋을 찾을 때와 같음), 브랜치 보기에서는 스크롤해서 더 불러오라고 알립니다.
@@ -149,7 +154,7 @@ trait PipelineApi    { list_for_ref, get, jobs, retry, cancel }
   - 로그인 창의 Server URL에는 `https://git.example.com` 같은 주소나 `github.com` 같은 호스트를 입력합니다. 스킴이 없으면 https로 봅니다. 열린 원격과 주요 서비스 주소를 고를 수 있으며, 주소가 정해지면 그 아래에 서비스(GitHub·GitLab·other)를 이름으로 추측해 골라 두고, 이름이 틀리면 바로 바꿀 수 있습니다. 주소가 정해지면 토큰 입력 안내를 표시합니다. 인증 대상 서버를 바꾸면 입력했던 토큰을 지웁니다.
   - 로그인할 때 확인할 주소가 있으면 `git ls-remote --heads`로 읽기 접근을 시도합니다. 거절된 작업을 다시 실행하는 로그인은 그 작업의 주소(clone URL 등)를, 아니면 같은 서버의 열린 원격을 씁니다. 후보 토큰만 받는 일회용 helper를 사용하므로 거절되면 기존 토큰이 보존됩니다. 공개 저장소는 토큰 없이 도달할 수 있으므로 성공 시 저장소 도달 여부만 표시합니다. 다른 서버 오류가 나면 토큰을 저장하고 접근을 확인하지 못했다고 표시합니다.
   - 계정과 열린 원격의 서버마다 Git credential helper를 확인하고(URL별 설정이 있을 수 있음), helper가 없는 서버를 모두 경고에 적습니다. 이때 플랫폼 helper(macOS Keychain, Git Credential Manager)를 `--global`로 설정하는 버튼을 표시합니다. 적용 전에 확인합니다. helper가 없어 로그인을 저장하지 못하면 그 자리에서 같은 확인을 띄우고, 승인하면 helper를 설정한 뒤 그 로그인을 이어서 저장합니다. 거절하면 이유와 함께 로그인 창으로 돌아갑니다.
-- ✅ 설정 화면: 왼쪽 섹션 목록(ACCOUNTS·APPEARANCE·TOOLS·AGENTS·CONFIRMATIONS·KEYS·INTEGRATIONS·VERSION, ↑/↓·⌘1–⌘8). git을 못 찾으면 모든 섹션 위에 경고를 보입니다. APPEARANCE는 테마(←/→)·글꼴 크기, TOOLS는 git 실행 파일(경로를 고르면 `--version`으로 실행되는지 확인한 뒤 저장, 재시작 후 적용)과 기본 clone 폴더, 외부 에디터(설치된 에디터를 찾아 이름으로 고르거나 명령 입력, ⌘⇧A)·새 worktree 폴더, 터미널 스크롤백 줄 수(기본 1000, 열린 셸에도 바로 적용), CONFIRMATIONS는 "다시 묻지 않기"로 건너뛴 확인을 항목별로 되돌립니다. VERSION은 현재 버전, `Check for updates`와 마지막 확인 결과, 자동 확인 켜기·끄기를 보입니다. KEYS는 전역 ⌘ 단축키(열기·탭 목록·탭 닫기·새로고침·에디터로 열기·프롬프트·명령 로그·커밋 목록·refs 패널·worktrees·작업 트리·찾기·파일 내용 찾기·파일 보기 blame·설정)를 다른 키로 옮깁니다. [ Change ] 뒤에 누른 ⌘ 조합을 받고, 플랫폼 관례 키(⌘C·⌘A·⌘Z·⌘Q·⌘1–9)와 짝을 이루는 키(⌘G·⌘[·⌘])나 다른 단축키가 쓰는 키는 거절합니다. 바꾼 키만 `settings.toml`의 `[keys]`에 저장하고(`refresh = "⌘⇧R"`), 화면의 단축키 문구도 새 키로 그립니다(`keymap::relabel`)
+- ✅ 설정 화면: 왼쪽 섹션 목록(ACCOUNTS·APPEARANCE·TOOLS·AGENTS·CONFIRMATIONS·KEYS·INTEGRATIONS·VERSION, ↑/↓·⌘1–⌘8). git을 못 찾으면 모든 섹션 위에 경고를 보입니다. APPEARANCE는 테마(←/→)·글꼴 크기, TOOLS는 git 실행 파일(경로를 고르면 `--version`으로 실행되는지 확인한 뒤 저장, 재시작 후 적용)과 기본 clone 폴더, 외부 에디터(설치된 에디터를 찾아 이름으로 고르거나 명령 입력, ⌘⇧A), 터미널 스크롤백 줄 수(기본 1000, 열린 셸에도 바로 적용), CONFIRMATIONS는 "다시 묻지 않기"로 건너뛴 확인을 항목별로 되돌립니다. VERSION은 현재 버전, `Check for updates`와 마지막 확인 결과, 자동 확인 켜기·끄기를 보입니다. KEYS는 전역 ⌘ 단축키(열기·탭 목록·탭 닫기·새로고침·에디터로 열기·프롬프트·명령 로그·커밋 목록·refs 패널·worktrees·작업 트리·찾기·파일 내용 찾기·파일 보기 blame·설정)를 다른 키로 옮깁니다. [ Change ] 뒤에 누른 ⌘ 조합을 받고, 플랫폼 관례 키(⌘C·⌘A·⌘Z·⌘Q·⌘1–9)와 짝을 이루는 키(⌘G·⌘[·⌘])나 다른 단축키가 쓰는 키는 거절합니다. 바꾼 키만 `settings.toml`의 `[keys]`에 저장하고(`refresh = "⌘⇧R"`), 화면의 단축키 문구도 새 키로 그립니다(`keymap::relabel`)
 - ✅ 서버에 접속하는 작업이 HTTPS 인증 실패로 끝나면 실패 알림 대신 그 서버로 채운 로그인 다이얼로그를 띄우고, 로그인하면 같은 작업을 다시 실행합니다: fetch·pull·push(publish·force push 포함)·태그 push·submodule update·LFS pull·프롬프트의 git 명령·clone. 브랜치 삭제(원격 포함)는 로그인만 받고 다시 실행하지 않습니다. SSH 키 거부는 기존 실패 알림
 - ✅ 서비스 API로 토큰 확인: 로그인할 때와 [ Refresh ] 때 GitHub(`/user`)·GitLab(`/api/v4/user`)에 토큰 주인을 묻습니다. 401이면 저장하지 않고, 열린 저장소가 없어도 "Token accepted"로 표시합니다. GitHub은 사용자명을 비워 두면 토큰 주인으로 채우고, classic 토큰에 `repo` 권한이 없으면 경고합니다. GitLab은 저장소 권한만 있는 토큰이 사용자를 못 읽으므로(403) 토큰이 유효하다고만 보고 사용자명은 입력받습니다. API에 닿지 못하면 이전처럼 저장소 읽기로만 확인합니다
 - 남음: OAuth Device Flow

@@ -397,7 +397,6 @@ impl App {
                 self.on_editor_setting(m)
             }
             M::EditCloneRoot => self.tool_dialog(Tool::CloneRoot),
-            M::EditWorktreeRoot => self.tool_dialog(Tool::WorktreeRoot),
             M::EditScrollback => self.tool_dialog(Tool::Scrollback),
             M::ToggleOptionAsMeta => {
                 let on = !self.settings.terminal.option_as_meta;
@@ -579,7 +578,6 @@ impl App {
         typed: Option<String>,
         error: Option<String>,
     ) -> Task<Message> {
-        let wt = &self.settings.worktrees;
         let (title, body, label, value, placeholder) = match tool {
             Tool::Git => (
                 "Git program",
@@ -608,16 +606,6 @@ impl App {
                     .unwrap_or_default(),
                 DEFAULT_CLONE_ROOT,
             ),
-            Tool::WorktreeRoot => (
-                "Folder for new worktrees",
-                "Leave it empty to put them in <repository>-worktrees/ beside each repository.",
-                "folder",
-                wt.root
-                    .as_deref()
-                    .map(crate::widgets::format::tilde)
-                    .unwrap_or_default(),
-                "~/worktrees",
-            ),
             Tool::Scrollback => (
                 "Terminal scrollback",
                 "Lines of output each shell keeps to scroll back to. Open shells \
@@ -635,7 +623,6 @@ impl App {
 
     pub(super) fn set_tool(&mut self, tool: Tool, value: &str) -> Task<Message> {
         let value = value.trim();
-        let wt = &mut self.settings.worktrees;
         let text = match tool {
             Tool::Git if value.is_empty() => {
                 self.settings.git.executable = None;
@@ -683,16 +670,6 @@ impl App {
                     tab.terminal.set_scrollback(lines);
                 }
                 format!("terminal scrollback: {lines} lines")
-            }
-            Tool::WorktreeRoot => {
-                wt.root = (!value.is_empty()).then(|| crate::widgets::format::expand_tilde(value));
-                match &wt.root {
-                    Some(root) => format!(
-                        "new worktrees go in {}",
-                        crate::widgets::format::tilde(root)
-                    ),
-                    None => "new worktrees go beside their repository".to_owned(),
-                }
             }
         };
         self.save_settings();
@@ -1634,7 +1611,6 @@ pub enum Tool {
     /// Where the chosen editor is (`editor.path`).
     EditorPath,
     CloneRoot,
-    WorktreeRoot,
     /// Lines of scrollback each shell keeps (`terminal.scrollback`).
     Scrollback,
 }
