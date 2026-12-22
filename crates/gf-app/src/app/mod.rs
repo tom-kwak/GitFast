@@ -17,6 +17,7 @@
 //! outputs, `dialogs` owns confirmation/input dialogs.
 
 mod advanced;
+mod agent_sessions;
 mod agents;
 mod branch_delete;
 mod checkout;
@@ -186,6 +187,8 @@ pub enum Message {
     Terminal(iced_term::Event),
     /// An AI agent's hook event, from a shell's agent.
     Agent(gf_agent::transport::Envelope),
+    /// The agent sessions of earlier runs were read.
+    AgentSessions(gf_agent::history::History),
     /// gf started (`true`) or stopped listening for agents' events.
     AgentSocket(bool),
     /// Ends the turns of agents that went quiet ([`terminal::AGENT_QUIET`]).
@@ -585,7 +588,11 @@ pub struct App {
     /// AI agents (provider keys) to start in the tree at the path once its
     /// tab opens: picked in the New worktree dialog, one entry per tree
     /// still opening.
-    agents_after_open: Vec<(PathBuf, Vec<&'static str>)>,
+    agents_after_open: Vec<(PathBuf, Vec<terminal::Message>)>,
+    /// The agent sessions seen, to continue one.
+    sessions: agent_sessions::Sessions,
+    /// Where the menu an entry last ran from was opened (`None`: by key).
+    last_menu_at: Option<iced::Point>,
     /// A tree to remove once the merge running in that tab goes through.
     clean_after_merge: Option<(RepoId, worktree_ops::CleanAfterMerge)>,
     /// Repositories being opened (for the busy indicator).
@@ -693,6 +700,8 @@ impl App {
             window_focused: true,
             integrate_after_open: None,
             agents_after_open: Vec::new(),
+            sessions: agent_sessions::Sessions::default(),
+            last_menu_at: None,
             clean_after_merge: None,
             opening: 0,
             focus: Pane::default(),
@@ -727,6 +736,7 @@ impl App {
         let agent_bridge = app.refresh_agent_bridge();
         // Which agents are connected: the status line's agent button.
         let agent_hooks = app.probe_agent_hooks();
+        let agent_sessions = app.load_agent_sessions();
         let update_check = app.first_update_check();
         (
             app,
@@ -738,6 +748,7 @@ impl App {
                 recent_folders,
                 agent_bridge,
                 agent_hooks,
+                agent_sessions,
                 update_check,
             ]),
         )
@@ -836,6 +847,7 @@ impl App {
         let task = Task::batch([
             task,
             self.snapshot_ended_turns(),
+            self.follow_agent_titles(),
             self.sync_history_search(),
             self.load_due(),
         ]);
@@ -973,6 +985,7 @@ impl App {
             }
             Message::Terminals(m) => self.on_terminal_card(m),
             Message::Agent(envelope) => self.on_agent_event(&envelope),
+            Message::AgentSessions(read) => self.on_agent_sessions(read),
             Message::AgentSocket(ready) => {
                 self.agent_socket_ready = ready;
                 Task::none()
@@ -1769,7 +1782,7 @@ impl App {
             context_menu::Outcome::None => Task::none(),
             context_menu::Outcome::Close => self.close_menu(),
             context_menu::Outcome::Run(m) => {
-                self.menu = None;
+                self.last_menu_at = self.menu.take().and_then(|menu| menu.at());
                 self.menu_from_terminal = false;
                 let action = self.update(m);
                 Task::batch([self.restore_focus(), action])
@@ -1778,9 +1791,13 @@ impl App {
     }
 
     fn on_shortcut(&mut self, k: Shortcut) -> Task<Message> {
-        if self.menu.is_some() {
+        if let Some(menu) = &self.menu {
             return match k {
                 Shortcut::Escape => self.close_menu(),
+                Shortcut::Forget => {
+                    let outcome = menu.remove_active();
+                    self.on_menu_outcome(outcome)
+                }
                 // Everything else waits until the menu is closed.
                 _ => Task::none(),
             };

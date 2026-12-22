@@ -10005,6 +10005,182 @@ fn claude_rejection_clears_the_card_and_ignores_a_late_notification() {
 // The shell runs on a PTY; agents report through it (POSIX shells here).
 #[cfg(unix)]
 #[test]
+fn an_agent_session_is_remembered_by_its_title_and_can_be_continued() {
+    use crate::features::settings_view::{AgentRow, Probe};
+    use gf_agent::history::History;
+    let runtime = tokio::runtime::Runtime::new().expect("runtime");
+    let _entered = runtime.enter();
+    pollster::block_on(async {
+        let mut ui = Ui::open().await;
+        ui.app.settings_page.agents = vec![AgentRow {
+            provider: gf_agent::provider::find("claude").expect("provider"),
+            file: PathBuf::from("settings.json"),
+            found: true,
+            hook: Probe::Known(gf_agent::install::HookState::Installed(
+                "gf-agent-hook".into(),
+            )),
+            after_install: None,
+            additional_hook_file: None,
+        }];
+        let _ = ui.click("▣ terminal").await;
+        let shell = ui.app.tabs[0].terminal.id().expect("a shell");
+        let _ = ui
+            .send(Message::RefsMode(worktrees::RefsMode::Worktrees))
+            .await;
+        let _ = ui.send(Message::AgentSessions(History::default())).await;
+        let tree = ui.app.tabs[0].worktrees.cards()[0].tree.path.clone();
+        let logs = tempfile::tempdir().expect("transcripts");
+        let transcript = logs.path().join("s1.jsonl");
+        std::fs::write(&transcript, "").expect("transcript");
+        let hook = |event: &str| {
+            Message::Agent(gf_agent::transport::Envelope {
+                provider: "claude".into(),
+                terminal: Some(shell.to_string()),
+                sent: None,
+                payload: serde_json::json!({
+                    "session_id": "s1",
+                    "cwd": tree,
+                    "hook_event_name": event,
+                    "transcript_path": transcript,
+                    "prompt": "please look at the login",
+                })
+                .to_string()
+                .into_bytes(),
+            })
+        };
+        let file = ui.app.paths.data_dir().join("agent-sessions.json");
+        let title = |ui: &Ui| {
+            ui.app
+                .sessions
+                .history
+                .find("claude", "s1")
+                .map(|r| r.title.clone())
+        };
+
+        // One that only started has nothing to go back to.
+        let _ = ui.send(hook("SessionStart")).await;
+        assert_eq!(title(&ui), None);
+        assert!(!ui.shows("▾"));
+        // Its first prompt names it, until the agent does.
+        let _ = ui.send(hook("UserPromptSubmit")).await;
+        assert_eq!(title(&ui).as_deref(), Some("please look at the login"));
+        let _ = ui
+            .send(Message::Terminal(iced_term::Event::BackendCall(
+                shell,
+                iced_term::BackendCommand::ProcessAlacrittyEvent(iced_term::AlacrittyEvent::Title(
+                    "◐ Fix the login".into(),
+                )),
+            )))
+            .await;
+        assert_eq!(title(&ui).as_deref(), Some("Fix the login"));
+        assert!(
+            ui.app.tabs[0]
+                .terminal
+                .title()
+                .contains("· Fix the login ·")
+        );
+        assert!(ui.shows("Fix the login"), "the card says what it is about");
+        let saved = History::load(&file).expect("saved");
+        assert_eq!(
+            saved.find("claude", "s1").map(|r| r.title.as_str()),
+            Some("Fix the login")
+        );
+
+        // Still running: continuing it shows its shell, not a second one.
+        let resume = || {
+            Message::Worktrees(worktrees::Message::Resume {
+                path: tree.clone(),
+                key: "claude",
+                session: "s1".into(),
+            })
+        };
+        let _ = ui.send(resume()).await;
+        assert_eq!(ui.app.tabs[0].terminal.id(), Some(shell));
+        assert!(!ui.app.tabs[0].terminal.list_shown(), "one shell");
+
+        // Ended, the card's button lists it.
+        let _ = ui.send(hook("SessionEnd")).await;
+        assert!(ui.shows("✦ claude"));
+        let _ = ui.click("▾").await;
+        assert!(ui.shows("Fix the login"));
+        assert!(ui.shows("new claude session"));
+        let _ = ui.send(Message::Menu(context_menu::Message::Close)).await;
+
+        // The agent deleted it: said so, and off the list.
+        std::fs::remove_file(&transcript).expect("delete");
+        let _ = ui.send(resume()).await;
+        assert_eq!(title(&ui), None);
+        assert!(!ui.app.tabs[0].terminal.list_shown(), "no shell started");
+        assert_eq!(History::load(&file).expect("saved"), History::default());
+
+        // The `×` of a session asks, forgets it and shows the rest, where
+        // the menu was.
+        std::fs::write(&transcript, "").expect("transcript");
+        let mut other = History::default();
+        other.prompted(gf_agent::history::Record {
+            agent: "claude".into(),
+            session: "s2".into(),
+            title: "Another task".into(),
+            titled: true,
+            cwd: tree.clone(),
+            transcript: None,
+            used: 1,
+        });
+        let _ = ui.send(Message::AgentSessions(other)).await;
+        let _ = ui.send(hook("UserPromptSubmit")).await;
+        let _ = ui.send(hook("SessionEnd")).await;
+        let _ = ui.click("▾").await;
+        let at = ui.app.menu.as_ref().expect("menu").at();
+        assert!(at.is_some());
+        // Every look keeps a session's name as written.
+        let theme = ui.app.tokens.name;
+        for name in ["dark", "modern-dark", "studio-dark", "studio-light"] {
+            ui.app.set_theme(name);
+            ui.settle();
+            assert!(ui.shows("please look at the login"), "{name}");
+            if let Some(dir) = std::env::var_os("GF_SHOT_DIR") {
+                let dir = PathBuf::from(dir);
+                std::fs::create_dir_all(&dir).expect("shot dir");
+                ui.shoot(&dir, &format!("agent-sessions-{name}"));
+            }
+        }
+        ui.app.set_theme(theme);
+        ui.settle();
+        let cross = |ui: &Ui, row: &str| {
+            let targets = ui.targets();
+            let y = targets
+                .iter()
+                .find(|t| t.label == row)
+                .expect("the row")
+                .at
+                .y;
+            targets
+                .iter()
+                .find(|t| t.label == "×" && (t.at.y - y).abs() < 4.0)
+                .expect("its cross")
+                .clone()
+        };
+        let target = cross(&ui, "please look at the login");
+        let _ = ui.click_at(&target, mouse::Button::Left).await;
+        assert!(ui.shows("Forget agent session"));
+        assert!(title(&ui).is_some(), "asked first");
+        let _ = ui.send(Message::Dialog(dialog::Message::Submit)).await;
+        assert_eq!(title(&ui), None);
+        assert!(ui.shows("Another task"), "the list stays open");
+        assert_eq!(ui.app.menu.as_ref().expect("menu").at(), at);
+        // The last one gone, there is no list to show.
+        let target = cross(&ui, "Another task");
+        let _ = ui.click_at(&target, mouse::Button::Left).await;
+        let _ = ui.send(Message::Dialog(dialog::Message::Submit)).await;
+        assert!(ui.app.menu.is_none());
+        assert!(!ui.shows("▾"));
+        assert_eq!(History::load(&file).expect("saved"), History::default());
+    });
+}
+
+// The shell runs on a PTY; agents report through it (POSIX shells here).
+#[cfg(unix)]
+#[test]
 fn worktree_cards_show_the_agent_working_in_them() {
     let runtime = tokio::runtime::Runtime::new().expect("runtime");
     let _entered = runtime.enter();
@@ -10369,15 +10545,19 @@ async fn agents_wait_for_their_own_trees_tab_to_open() {
     // their own.
     let tree = PathBuf::from("/work/other-tree");
     let second = PathBuf::from("/work/second-tree");
+    let start = terminal::Message::Agent;
     ui.app.agents_after_open = vec![
-        (tree.clone(), vec!["claude"]),
-        (second.clone(), vec!["codex"]),
+        (tree.clone(), vec![start("claude")]),
+        (second.clone(), vec![start("codex")]),
     ];
     let elsewhere = ui.fixture.repo.path().to_path_buf();
     let _ = ui.send(Message::Open(elsewhere)).await;
     assert_eq!(
         ui.app.agents_after_open,
-        [(tree, vec!["claude"]), (second, vec!["codex"])],
+        [
+            (tree, vec![start("claude")]),
+            (second, vec![start("codex")])
+        ],
         "kept for their own trees"
     );
 }

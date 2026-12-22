@@ -200,6 +200,14 @@ pub enum Purpose {
     SetTool(super::settings::Tool),
     SetJira(std::path::PathBuf),
     DisableJira(std::path::PathBuf),
+    /// Take this session of agent `key` off the list of the tree at `path`,
+    /// then show the list again where it was (`None`: centered).
+    ForgetAgentSession {
+        path: std::path::PathBuf,
+        key: &'static str,
+        session: String,
+        at: Option<iced::Point>,
+    },
     /// Fields: name, email; set as git's global `user.name`/`user.email`.
     SetIdentity,
     SkipOperation,
@@ -1120,6 +1128,12 @@ impl App {
                 }
             }
             Purpose::DisableJira(repository) => self.save_jira(repository, None),
+            Purpose::ForgetAgentSession {
+                path,
+                key,
+                session,
+                at,
+            } => self.forget_agent_session(&path, key, &session, at),
             Purpose::SetIdentity => self.set_identity(value(0), value(1)),
             Purpose::Squash { repo, ids } => {
                 let message = super::advanced::commit_message(&value(0), &value(1));

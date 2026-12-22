@@ -206,7 +206,8 @@ impl App {
             // A prompt the main agent took in (not a late one it dropped)
             // starts what its turn changes.
             let took = tab.terminal.agent_prompts(id);
-            let begin = if took != prompts && took.is_some_and(|(_, n)| n > 0) {
+            let prompted = took != prompts && took.is_some_and(|(_, n)| n > 0);
+            let begin = if prompted {
                 tab.terminal
                     .begin_turn(id)
                     .map(|snap| snapshot(&tab.repo, snap))
@@ -244,7 +245,12 @@ impl App {
             if changed {
                 self.refresh_agent_cards();
             }
-            return Task::batch([watch, attention, begin.unwrap_or_else(Task::none)]);
+            let remember = if prompted && event.kind == gf_agent::EventKind::PromptSubmitted {
+                self.remember_agent_session(provider, &event, &envelope.payload, id)
+            } else {
+                Task::none()
+            };
+            return Task::batch([watch, attention, begin.unwrap_or_else(Task::none), remember]);
         }
         Task::none()
     }
@@ -321,6 +327,7 @@ impl App {
         for tab in &mut self.tabs {
             tab.worktrees.set_agents(agents.clone());
             tab.worktrees.set_starters(starters.clone());
+            tab.worktrees.set_sessions(&self.sessions.history);
         }
         self.agent_cards = agents;
     }
@@ -353,12 +360,22 @@ impl App {
     /// Starts agent `key` in a new shell of the tree at `path`: in its tab,
     /// or in a tab opened for it first (`agents_after_open`).
     pub(super) fn start_agent_in(&mut self, path: PathBuf, key: &'static str) -> Task<Message> {
+        self.run_agent_in(path, terminal::Message::Agent(key))
+    }
+
+    /// Sends `start` (an agent to start or continue) to the tab of the tree
+    /// at `path`, once it is open.
+    pub(super) fn run_agent_in(
+        &mut self,
+        path: PathBuf,
+        start: terminal::Message,
+    ) -> Task<Message> {
         if let Some(index) = self.tab_index(&path) {
             let select = self.select_tab(index);
-            let start = self.update(Message::Terminals(terminal::Message::Agent(key)));
+            let start = self.update(Message::Terminals(start));
             return Task::batch([select, start]);
         }
-        self.agents_after_open.push((path.clone(), vec![key]));
+        self.agents_after_open.push((path.clone(), vec![start]));
         self.update(Message::Open(path))
     }
 

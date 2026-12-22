@@ -59,6 +59,13 @@ pub enum Message {
     ToggleList,
     /// Start this AI agent (its provider key) in another shell.
     Agent(&'static str),
+    /// Continue this session of agent `key` in another shell, started in
+    /// the folder the session ran in.
+    Resume {
+        key: &'static str,
+        session: String,
+        cwd: PathBuf,
+    },
     /// Show the agent's shell `id`, whichever tab it is in.
     ShowAgent(u64),
 }
@@ -130,6 +137,11 @@ pub struct Session {
     last_sign: Instant,
     /// The AI agent running in it, from its hook events.
     agent: Option<gf_agent::Session>,
+    /// What that agent says it works on, from its terminal title.
+    agent_title: Option<String>,
+    /// The agent and session it was started to continue: known before the
+    /// agent's first event (Codex sends none until a prompt).
+    resumed: Option<(&'static str, String)>,
     permission: Option<PermissionWatch>,
     /// Its agent finished a turn while the user looked elsewhere.
     done: bool,
@@ -210,7 +222,7 @@ impl Session {
     /// tab's repository, else the title the shell set (often its folder).
     pub fn hint(&self) -> String {
         if let Some(agent) = &self.agent {
-            return agent_hint(agent);
+            return agent_hint(agent, self.agent_title());
         }
         if let Some(label) = self.label().filter(|l| l.away) {
             return label.text;
@@ -264,6 +276,8 @@ impl Session {
         }
         if foreground == Foreground::Shell {
             self.agent = None;
+            self.agent_title = None;
+            self.resumed = None;
             self.permission = None;
             self.done = false;
         }
@@ -275,6 +289,25 @@ impl Session {
     /// The AI agent running in it, when its hooks reach gf.
     pub fn agent(&self) -> Option<&gf_agent::Session> {
         self.agent.as_ref()
+    }
+
+    /// What its agent says it works on.
+    pub fn agent_title(&self) -> Option<&str> {
+        self.agent_title.as_deref()
+    }
+
+    /// Takes the title a program set. One that names no task keeps the last
+    /// (Codex says `Action Required` while it asks).
+    fn set_title(&mut self, title: &str) {
+        self.title = Some(title.to_owned());
+        let provider = self
+            .agent
+            .as_ref()
+            .map(|a| a.provider)
+            .or_else(|| self.agent_program());
+        if let Some(task) = provider.and_then(|p| gf_agent::title::task(p, title)) {
+            self.agent_title = Some(task);
+        }
     }
 
     /// Whether its agent finished a turn the user has not looked at.
@@ -293,16 +326,24 @@ impl Session {
         };
         let (state, status) = match &agent.activity {
             Activity::Asking(what) => (AgentState::Asking, what.clone()),
-            Activity::Working => (AgentState::Working, agent.tool.clone().unwrap_or_default()),
-            // Done or at rest, it says what it answered (quietly at rest).
-            Activity::Waiting => (
-                if self.done {
-                    AgentState::Done
-                } else {
-                    AgentState::Waiting
-                },
-                agent.message.as_deref().map(one_line).unwrap_or_default(),
+            Activity::Working => (
+                AgentState::Working,
+                agent
+                    .tool
+                    .clone()
+                    .or_else(|| self.agent_title.clone())
+                    .unwrap_or_default(),
             ),
+            // Done, it says what it answered; at rest, what it was about.
+            Activity::Waiting => {
+                let answer = agent.message.as_deref().map(one_line);
+                let title = self.agent_title.clone();
+                if self.done {
+                    (AgentState::Done, answer.or(title).unwrap_or_default())
+                } else {
+                    (AgentState::Waiting, title.or(answer).unwrap_or_default())
+                }
+            }
             Activity::Ended => return None,
         };
         let turn = matches!(state, AgentState::Done | AgentState::Waiting)
@@ -310,9 +351,12 @@ impl Session {
             .flatten();
         let mut tip = match state {
             AgentState::Done => {
-                format!("{}\nfinished while you looked elsewhere", agent_hint(agent))
+                format!(
+                    "{}\nfinished while you looked elsewhere",
+                    agent_hint(agent, self.agent_title())
+                )
             }
-            _ => agent_hint(agent),
+            _ => agent_hint(agent, self.agent_title()),
         };
         if turn.is_some() {
             tip.push_str("\nv: view what its last turn changed");
@@ -346,7 +390,10 @@ impl Session {
             folder: self.agent_folder(),
             key: provider.key,
             state: crate::features::worktrees::AgentState::Waiting,
-            status: "ready".to_owned(),
+            status: self
+                .agent_title
+                .clone()
+                .unwrap_or_else(|| "ready".to_owned()),
             subagents: 0,
             since: self.held_since,
             tip: format!(
@@ -364,7 +411,7 @@ impl Session {
         };
         gf_agent::provider::ALL
             .into_iter()
-            .find(|p| p.programs.contains(&program.as_str()))
+            .find(|p| p.runs_as(program))
     }
 
     /// Where its agent works: the folder the agent reports, else the
@@ -413,9 +460,11 @@ fn at_stake(agent: Option<&str>, job: Job) -> Option<String> {
     }
 }
 
-/// An agent's hover text: what it does, then each subagent of the turn.
-fn agent_hint(agent: &gf_agent::Session) -> String {
+/// An agent's hover text: what it does, what its session is about, then
+/// each subagent of the turn.
+fn agent_hint(agent: &gf_agent::Session, title: Option<&str>) -> String {
     let mut lines = vec![format!("{} · {}", agent.provider.name, agent.status())];
+    lines.extend(title.map(|title| format!("“{}”", one_line(title))));
     if let (gf_agent::Activity::Waiting, Some(message)) = (&agent.activity, &agent.message) {
         lines.push(format!("  {}", one_line(message)));
     }
@@ -764,6 +813,8 @@ impl State {
                         last_output: None,
                         last_sign: Instant::now(),
                         agent: None,
+                        agent_title: None,
+                        resumed: None,
                         permission: None,
                         done: false,
                         turn: Turn::default(),
@@ -789,16 +840,67 @@ impl State {
     /// its prompt runs the line as if typed there, and the shell stays
     /// when the program ends.
     pub fn spawn_running<M: 'static>(&mut self, launch: &Launch<'_>, line: &str) -> Task<M> {
+        self.spawn_running_in(launch, launch.directory, line).1
+    }
+
+    /// As [`Self::spawn_running`], for the `line` that continues `session`
+    /// of agent `key`, in the folder it ran in while that exists.
+    pub fn spawn_resuming<M: 'static>(
+        &mut self,
+        launch: &Launch<'_>,
+        (key, session): (&'static str, String),
+        cwd: &Path,
+        line: &str,
+    ) -> Task<M> {
+        let folder = if cwd.is_dir() { cwd } else { launch.directory };
+        let (started, shown) = self.spawn_running_in(launch, folder, line);
+        if let Some(s) = self.sessions.iter_mut().find(|s| Some(s.id) == started) {
+            s.resumed = Some((key, session));
+        }
+        shown
+    }
+
+    /// The new shell's id (`None`: it did not start) and showing it.
+    fn spawn_running_in<M: 'static>(
+        &mut self,
+        launch: &Launch<'_>,
+        folder: &Path,
+        line: &str,
+    ) -> (Option<u64>, Task<M>) {
         let before = self.sessions.len();
-        let shown = self.spawn(launch);
-        if self.sessions.len() > before
-            && let Some(id) = self.selected
-        {
+        let layout = self.next_layout(launch, 1);
+        let shown = self.start_at(launch, folder, layout, None);
+        let started = self.selected.filter(|_| self.sessions.len() > before);
+        if let Some(id) = started {
             let mut input = line.as_bytes().to_vec();
             input.push(b'\r');
             self.update(id, iced_term::BackendCommand::Write(input));
         }
-        shown
+        (started, shown)
+    }
+
+    /// The shell in which `session` of agent `key` runs.
+    pub fn shell_of_session(&self, key: &str, session: &str) -> Option<u64> {
+        self.sessions
+            .iter()
+            .find(|s| match &s.agent {
+                Some(agent) => agent.provider.key == key && agent.id == session,
+                None => {
+                    matches!(s.foreground, Foreground::Program(_))
+                        && s.resumed
+                            .as_ref()
+                            .is_some_and(|(k, id)| *k == key && id == session)
+                }
+            })
+            .map(|s| s.id)
+    }
+
+    /// What the agents say they work on: provider key, session id, title.
+    pub fn agent_titles(&self) -> impl Iterator<Item = (&'static str, &str, &str)> {
+        self.sessions.iter().filter_map(|s| {
+            let agent = s.agent.as_ref()?;
+            Some((agent.provider.key, agent.id.as_str(), s.agent_title()?))
+        })
     }
 
     /// The size a new shell's widget will have, as one of `panes` that
@@ -1077,7 +1179,7 @@ impl State {
         };
         gf_agent::provider::ALL
             .iter()
-            .find(|p| p.key == program || p.programs.contains(&program.as_str()))
+            .find(|p| p.key == program || p.runs_as(&program))
             .is_none_or(|expected| *expected == provider)
     }
 
@@ -1102,6 +1204,7 @@ impl State {
                 .agent
                 .take_if(|agent| agent.id == event.session && agent.provider == provider);
             if removed.is_some() {
+                s.agent_title = None;
                 s.done = false;
                 s.permission = None;
                 return true;
@@ -1141,6 +1244,11 @@ impl State {
             Some(agent) if same => agent.apply(event, now),
             // A new session in the same shell (`/clear`, another agent).
             _ => {
+                // The title read before an agent's first event is its own;
+                // the one of the session before is not.
+                if s.agent.is_some() {
+                    s.agent_title = None;
+                }
                 s.agent = Some(gf_agent::Session::new(provider, event, now));
                 true
             }
@@ -1450,7 +1558,12 @@ impl State {
     pub fn title(&self) -> String {
         match self.lone() {
             Some(s) => match s.agent() {
-                Some(agent) => format!("TERMINAL · {} · {}", s.name(), agent.status()),
+                Some(agent) => {
+                    let title = s.agent_title().map_or_else(String::new, |title| {
+                        format!("{} · ", crate::widgets::format::truncate_columns(title, 40))
+                    });
+                    format!("TERMINAL · {} · {title}{}", s.name(), agent.status())
+                }
                 None => format!("TERMINAL · {}", s.name()),
             },
             None => "TERMINAL".to_owned(),
@@ -1599,7 +1712,7 @@ impl State {
                 return None;
             }
             BackendCommand::ProcessAlacrittyEvent(AlacrittyEvent::Title(title)) => {
-                session.title = Some(title.clone());
+                session.set_title(title);
                 return None;
             }
             BackendCommand::ProcessAlacrittyEvent(AlacrittyEvent::ResetTitle) => {
@@ -2313,6 +2426,71 @@ mod tests {
     }
 
     #[test]
+    fn a_title_is_its_sessions_and_goes_with_it() {
+        use gf_agent::EventKind::{PromptSubmitted, SessionStarted};
+        let runtime = tokio::runtime::Runtime::new().expect("runtime");
+        let _entered = runtime.enter();
+        let tokens = crate::theme::preset("dark");
+        let dir = tempfile::tempdir().expect("dir");
+        let mut state = State::default();
+        let _ = state.spawn::<()>(&launch(dir.path(), &tokens));
+        let id = state.id().expect("shell");
+        let say = |state: &mut State, title: &str| {
+            state.update(id, event(AlacrittyEvent::Title(title.into())));
+        };
+        let titles = |state: &State| -> Vec<String> {
+            state.agent_titles().map(|(_, _, t)| t.to_owned()).collect()
+        };
+        // A shell's own title is no agent's.
+        say(&mut state, "~/work");
+        let mut first = hook(PromptSubmitted, None);
+        first.session = "one".into();
+        let now = Instant::now();
+        state.agent_event(id, &gf_agent::provider::CODEX, &first, true, now);
+        assert!(titles(&state).is_empty());
+        say(&mut state, "⠹ Fix it | gf");
+        say(&mut state, "[ ! ] Action Required | gf");
+        assert_eq!(titles(&state), ["Fix it"], "kept while it asks");
+        assert_eq!(state.shell_of_session("codex", "one"), Some(id));
+        assert_eq!(state.shell_of_session("claude", "one"), None);
+        // `/clear`: another session, not named yet.
+        let mut second = hook(SessionStarted, None);
+        second.session = "two".into();
+        state.agent_event(id, &gf_agent::provider::CODEX, &second, true, now);
+        assert!(titles(&state).is_empty());
+        assert_eq!(state.shell_of_session("codex", "one"), None);
+    }
+
+    #[test]
+    fn a_session_goes_on_in_its_folder_or_the_tabs_when_that_is_gone() {
+        let runtime = tokio::runtime::Runtime::new().expect("runtime");
+        let _entered = runtime.enter();
+        let tokens = crate::theme::preset("dark");
+        let dir = tempfile::tempdir().expect("dir");
+        let mut state = State::default();
+        for cwd in [dir.path().to_owned(), dir.path().join("gone")] {
+            let _ = state.spawn_resuming::<()>(
+                &launch(dir.path(), &tokens),
+                ("codex", "one".into()),
+                &cwd,
+                "echo resumed",
+            );
+        }
+        assert_eq!(state.sessions.len(), 2, "both started");
+        assert_eq!(
+            state.shell_of_session("codex", "one"),
+            None,
+            "at its prompt"
+        );
+        // Codex says nothing before its first prompt, but holds the shell.
+        state.sessions[1].foreground = Foreground::Program(Some("codex".into()));
+        let second = state.sessions[1].id;
+        assert_eq!(state.shell_of_session("codex", "one"), Some(second));
+        state.sessions[1].set_foreground(Foreground::Shell);
+        assert_eq!(state.shell_of_session("codex", "one"), None);
+    }
+
+    #[test]
     fn marks_tell_the_prompt_from_a_program() {
         let t = crate::theme::preset("dark");
         let mark = |job| list::mark(&t, &job);
@@ -2353,9 +2531,9 @@ mod tests {
             &hook(EventKind::PromptSubmitted, None),
             now,
         );
-        assert!(!agent_hint(&agent).contains("step"));
+        assert!(!agent_hint(&agent, None).contains("step"));
         agent.apply(&hook(EventKind::ToolStarted(tool("Read a.rs")), None), now);
-        assert!(agent_hint(&agent).contains("this turn · 1 step\n  Read a.rs"));
+        assert!(agent_hint(&agent, None).contains("this turn · 1 step\n  Read a.rs"));
         for i in 0..6 {
             agent.apply(
                 &hook(EventKind::ToolStarted(tool(&format!("Edit {i}.rs"))), None),
@@ -2363,7 +2541,7 @@ mod tests {
             );
         }
         agent.apply(&hook(EventKind::TurnEnded { message: None }, None), now);
-        let hint = agent_hint(&agent);
+        let hint = agent_hint(&agent, None);
         // The older steps fold into `…`; the latest show, oldest first.
         assert!(
             hint.contains("last turn · 7 steps\n  …\n  Edit 1.rs"),
