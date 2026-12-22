@@ -57,6 +57,8 @@ pub(super) struct Sim<'a> {
     /// Where the widget state goes back when the window is done.
     widgets: &'a RefCell<Option<user_interface::Cache>>,
     cursor: mouse::Cursor,
+    /// When it is drawn; `None`: now.
+    now: Option<iced_test::core::time::Instant>,
     messages: Vec<Message>,
 }
 
@@ -75,6 +77,7 @@ impl<'a> Sim<'a> {
             renderer: Some(renderer),
             widgets,
             cursor: mouse::Cursor::Unavailable,
+            now: None,
             messages: Vec::new(),
         }
     }
@@ -110,6 +113,11 @@ impl<'a> Sim<'a> {
     /// Points the mouse at `at` (without a move event).
     pub fn point_at(&mut self, at: iced_test::core::Point) {
         self.cursor = mouse::Cursor::Available(at);
+    }
+
+    /// Draws the window as at `now` from here on, for what moves by itself.
+    pub fn set_time(&mut self, now: iced_test::core::time::Instant) {
+        self.now = Some(now);
     }
 
     /// Feeds `events` to the window; the messages they produce are kept.
@@ -161,18 +169,41 @@ impl<'a> Sim<'a> {
         self.pixels_at(theme, 2.0)
     }
 
+    /// Redraws the window at `now`: when it asks to be redrawn next, and
+    /// how many messages that sent.
+    pub fn next_redraw(
+        &mut self,
+        now: iced_test::core::time::Instant,
+    ) -> (window::RedrawRequest, usize) {
+        let before = self.messages.len();
+        let cursor = self.cursor;
+        let ui = self.ui.as_mut().expect("laid out");
+        let renderer = self.renderer.as_mut().expect("a renderer");
+        let (state, _) = ui.update(
+            &[Event::Window(window::Event::RedrawRequested(now))],
+            cursor,
+            renderer,
+            &mut clipboard::Null,
+            &mut self.messages,
+        );
+        let request = match state {
+            user_interface::State::Updated { redraw_request, .. } => redraw_request,
+            user_interface::State::Outdated => window::RedrawRequest::NextFrame,
+        };
+        (request, self.messages.len() - before)
+    }
+
     /// Hands the window to the renderer, without turning it into pixels.
     pub fn draw(&mut self, theme: &iced::Theme) {
         use iced_test::core::theme::Base;
         let base = theme.base();
+        let now = self.now.unwrap_or_else(iced_test::core::time::Instant::now);
         let cursor = self.cursor;
         let ui = self.ui.as_mut().expect("laid out");
         let renderer = self.renderer.as_mut().expect("a renderer");
         profile::time("frame › layout+draw", || {
             let _ = ui.update(
-                &[Event::Window(window::Event::RedrawRequested(
-                    iced_test::core::time::Instant::now(),
-                ))],
+                &[Event::Window(window::Event::RedrawRequested(now))],
                 cursor,
                 renderer,
                 &mut clipboard::Null,

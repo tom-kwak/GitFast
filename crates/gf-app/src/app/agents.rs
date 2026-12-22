@@ -629,12 +629,13 @@ fn agent_button(
         .iter()
         .filter(|c| c.state != AgentState::Waiting)
         .max_by_key(|c| c.state);
+    let name = |card: &AgentCard| crate::widgets::format::capitalized(card.key);
     if let Some(card) = card.filter(|c| c.state.marks_card()) {
         return Some(status_line::AgentButton {
             state: Some(card.state),
             logo: Some(card.key),
-            label: card.key.to_owned(),
-            hint: format!("{}: {} — show its shell", card.key, card.text()),
+            label: name(card),
+            hint: format!("{}: {} — show its shell", name(card), card.text()),
             on: m(terminal::Message::ShowAgent(card.shell)),
         });
     }
@@ -649,10 +650,10 @@ fn agent_button(
             state: Some(card.state),
             logo: Some(card.key),
             label: match working {
-                0 | 1 => card.key.to_owned(),
-                n => format!("{} ·{n}", card.key),
+                0 | 1 => name(card),
+                n => format!("{} ·{n}", name(card)),
             },
-            hint: format!("{}: {} — show its shell", card.key, card.text()),
+            hint: format!("{}: {} — show its shell", name(card), card.text()),
             on: m(terminal::Message::ShowAgent(card.shell)),
         });
     }
@@ -906,7 +907,7 @@ mod tests {
         let one = [card(1, "claude", AgentState::Working)];
         assert_eq!(
             shown(&["claude"], &one),
-            Some((Some(AgentState::Working), "claude".into(), ShowAgent(1)))
+            Some((Some(AgentState::Working), "Claude".into(), ShowAgent(1)))
         );
         let two = [
             card(1, "claude", AgentState::Working),
@@ -914,7 +915,7 @@ mod tests {
         ];
         assert_eq!(
             shown(&["claude", "copilot"], &two),
-            Some((Some(AgentState::Working), "copilot ·2".into(), ShowAgent(2)))
+            Some((Some(AgentState::Working), "Copilot ·2".into(), ShowAgent(2)))
         );
     }
 
@@ -929,7 +930,7 @@ mod tests {
         // Asking comes first, then a turn that ended out of sight.
         assert_eq!(
             shown(&["claude", "copilot"], &cards),
-            Some((Some(AgentState::Asking), "copilot".into(), ShowAgent(2)))
+            Some((Some(AgentState::Asking), "Copilot".into(), ShowAgent(2)))
         );
         assert_eq!(
             shown(
@@ -940,12 +941,12 @@ mod tests {
                     .cloned()
                     .collect::<Vec<_>>()
             ),
-            Some((Some(AgentState::Done), "claude".into(), ShowAgent(3)))
+            Some((Some(AgentState::Done), "Claude".into(), ShowAgent(3)))
         );
         // A running agent shows even before the hooks are read.
         assert_eq!(
             shown(&[], &cards[1..2]),
-            Some((Some(AgentState::Asking), "copilot".into(), ShowAgent(2)))
+            Some((Some(AgentState::Asking), "Copilot".into(), ShowAgent(2)))
         );
     }
 

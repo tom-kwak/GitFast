@@ -186,14 +186,19 @@ fn find(glyph: char, label: &str) -> Option<usize> {
     })
 }
 
-/// The icon for `glyph` written before `label`, `size` pixels square.
+/// The icon for `glyph` written before `label`, `size` pixels square. The
+/// renderers ignore the alpha of an SVG's color, so it is passed as the
+/// icon's opacity: a faint color draws a faint icon, as it does text.
 pub(super) fn icon<'a>(glyph: char, label: &str, size: f32, color: Color) -> Option<Svg<'a>> {
     let handle = HANDLES[find(glyph, label)?].clone();
     Some(
         Svg::new(handle)
             .width(Length::Fixed(size))
             .height(Length::Fixed(size))
-            .style(move |_, _| svg::Style { color: Some(color) }),
+            .opacity(color.a)
+            .style(move |_, _| svg::Style {
+                color: Some(Color { a: 1.0, ..color }),
+            }),
     )
 }
 

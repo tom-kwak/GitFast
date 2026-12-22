@@ -2,6 +2,7 @@
 //! of styling raw iced widgets, so the look stays consistent.
 
 pub mod agent_logo;
+pub mod blink;
 pub mod drag;
 pub mod dropdown;
 pub mod file_search;
@@ -27,6 +28,7 @@ use iced::{Color, Element, Length, Padding};
 use crate::theme::{TextWidth, Tokens, style};
 
 pub use agent_logo::agent_logo;
+pub use blink::blink;
 
 pub(crate) const PUSH_ARROW: &str = "⇡";
 
@@ -75,6 +77,11 @@ pub fn glyph<'a, M: 'a>(t: &Tokens, glyph: &'a str, color: Color) -> Element<'a,
         return icon.into();
     }
     colored(t, glyph, color).into()
+}
+
+/// [`glyph`] that blinks: what it marks is at work right now.
+pub fn blinking_glyph<'a, M: 'a>(t: &Tokens, mark: &'a str, color: Color) -> Element<'a, M> {
+    blink(color, |color| glyph(t, mark, color))
 }
 
 /// The `×` of a tab or a row, inside its button: an icon in `color` where
@@ -428,15 +435,30 @@ pub fn status_tag<'a, M: 'a>(
     age: Option<String>,
     color: Color,
 ) -> Element<'a, M> {
+    let word = if t.look.paren_badges {
+        word
+    } else {
+        word.to_uppercase()
+    };
+    name_tag(t, word, age, color)
+}
+
+/// [`status_tag`] for a name (`Claude 2m`): written as given in every look.
+pub fn name_tag<'a, M: 'a>(
+    t: &'a Tokens,
+    name: String,
+    age: Option<String>,
+    color: Color,
+) -> Element<'a, M> {
     if t.look.paren_badges {
         let text = match age {
-            Some(age) => format!("{word} {age}"),
-            None => word,
+            Some(age) => format!("{name} {age}"),
+            None => name,
         };
         return colored(t, text, color).size(t.small()).into();
     }
     let pill = container(
-        colored(t, word.to_uppercase(), color)
+        colored(t, name, color)
             .size((t.small() - 1.5).max(8.0))
             .wrapping(text::Wrapping::None),
     )

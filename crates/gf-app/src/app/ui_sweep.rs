@@ -9864,7 +9864,7 @@ fn an_agent_in_a_shell_shows_what_it_does_and_when_it_asks() {
                 r#"{{{base},"hook_event_name":"PreToolUse",{tool}}}"#
             )))
             .await;
-        assert!(ui.shows("TERMINAL · claude · Bash rm x"));
+        assert!(ui.shows("TERMINAL · Claude · Bash rm x"));
         assert!(!ui.app.tabs[0].terminal.asking());
 
         let _ = ui
@@ -9872,7 +9872,7 @@ fn an_agent_in_a_shell_shows_what_it_does_and_when_it_asks() {
                 r#"{{{base},"hook_event_name":"PermissionRequest",{tool}}}"#
             )))
             .await;
-        assert!(ui.shows("TERMINAL · claude · asks to run Bash rm x"));
+        assert!(ui.shows("TERMINAL · Claude · asks to run Bash rm x"));
         assert!(ui.app.tabs[0].terminal.asking(), "the tab is marked");
 
         // Allowed: the tool runs, the question is gone.
@@ -9887,7 +9887,7 @@ fn an_agent_in_a_shell_shows_what_it_does_and_when_it_asks() {
                 r#"{{{base},"hook_event_name":"SessionEnd","reason":"exit"}}"#
             )))
             .await;
-        assert!(!ui.shows("TERMINAL · claude"));
+        assert!(!ui.shows("TERMINAL · Claude"));
         // Events for shells gf does not have are dropped.
         let _ = ui
             .send(Message::Agent(gf_agent::transport::Envelope {
@@ -9897,7 +9897,7 @@ fn an_agent_in_a_shell_shows_what_it_does_and_when_it_asks() {
                 payload: br#"{"session_id":"s","hook_event_name":"Stop"}"#.to_vec(),
             }))
             .await;
-        assert!(!ui.shows("claude"));
+        assert!(!ui.shows("claude") && !ui.shows("Claude"));
     });
 }
 
@@ -9976,7 +9976,7 @@ async fn the_agent_button_offers_to_connect_and_shows_agents_at_work() {
         [Message::Terminals(terminal::Message::ShowAgent(999))]
     ));
     ui.app.agent_cards.clear();
-    assert!(!ui.shows("claude"));
+    assert!(!ui.shows("claude") && !ui.shows("Claude"));
 }
 
 #[tokio::test]
@@ -10713,7 +10713,46 @@ fn worktree_cards_show_the_agent_working_in_them() {
         let _ = ui.send(hook("PreToolUse", bash.clone())).await;
         assert_eq!(state(&ui), Some(worktrees::AgentState::Working));
         assert!(ui.shows("◐"), "the state's mark at the left edge");
+        assert!(ui.shows("Claude"), "its name, not in capitals");
+        assert!(!ui.shows("CLAUDE"));
         shot(&ui, "working");
+        // The mark blinks: the window asks for its own redraws, only when
+        // the mark changes, and a blink sends the app nothing.
+        let phase = Duration::from_millis(600);
+        let settle: Vec<_> = {
+            // The first redraw fits the shell to its room.
+            let mut sim = ui.simulator();
+            let _ = sim.next_redraw(std::time::Instant::now());
+            sim.into_messages().collect()
+        };
+        for message in settle {
+            let _ = ui.send(message).await;
+        }
+        {
+            use iced::window::RedrawRequest::At;
+            let mut sim = ui.simulator();
+            let now = std::time::Instant::now();
+            let (At(first), 0) = sim.next_redraw(now) else {
+                panic!("a mark at work blinks, without a message");
+            };
+            assert!(first > now && first <= now + phase);
+            assert_eq!(sim.next_redraw(first), (At(first + phase), 0));
+        }
+        // And it is seen to: as a character and as a line icon.
+        let theme = std::mem::replace(&mut ui.app.tokens, crate::theme::preset("dark"));
+        for look in ["dark", "studio-dark"] {
+            ui.app.tokens = crate::theme::preset(look);
+            let colors = ui.app.theme();
+            let mut sim = ui.simulator();
+            let now = std::time::Instant::now();
+            let [one, other, again] = [0, 1, 2].map(|n| {
+                sim.set_time(now + n * phase);
+                sim.frame(&colors)
+            });
+            assert_ne!(one, other, "{look}: the mark changes");
+            assert_eq!(one, again, "{look}: and nothing else does");
+        }
+        ui.app.tokens = theme;
         let subject = ui.app.tabs[0].worktrees.cards()[0]
             .status
             .as_ref()
@@ -10731,6 +10770,11 @@ fn worktree_cards_show_the_agent_working_in_them() {
         assert!(ui.app.tabs[0].terminal.end_quiet_turns(later));
         let _ = ui.send(Message::AgentQuiet).await;
         assert_eq!(state(&ui), Some(worktrees::AgentState::Waiting));
+        assert_eq!(
+            ui.simulator().next_redraw(std::time::Instant::now()).0,
+            iced::window::RedrawRequest::Wait,
+            "nothing blinks at rest"
+        );
         let _ = ui.send(hook("PreToolUse", bash.clone())).await;
         assert_eq!(state(&ui), Some(worktrees::AgentState::Working));
         // Asking: the question.
@@ -10832,7 +10876,7 @@ fn worktree_cards_show_the_agent_working_in_them() {
             .send(hook("SessionEnd", serde_json::json!({"reason": "exit"})))
             .await;
         assert_eq!(state(&ui), None);
-        assert!(!ui.shows("claude"));
+        assert!(!ui.shows("claude") && !ui.shows("Claude"));
         assert!(!ui.shows("Fixed it"));
     });
 }

@@ -12,7 +12,7 @@ use iced::{Alignment, Color, Element, Length, Padding};
 use gf_agent::Activity;
 
 use super::{Job, Message, Session};
-use crate::features::worktrees::{AgentState, agent_color};
+use crate::features::worktrees::{AgentState, agent_color, agent_glyph};
 use crate::theme::{Tokens, style};
 use crate::widgets::{self, format};
 
@@ -145,31 +145,34 @@ pub fn mark(t: &Tokens, job: &Job) -> (&'static str, Color) {
     }
 }
 
-/// The glyph before an AI agent's name, the same mark and color as on the
-/// worktree cards and the status line: `◐` while it works, `?` while it
-/// waits for the user to allow a tool, `○` at its own prompt (`✓` while a
-/// turn that ended out of sight is not looked at, see [`session_mark`]).
+/// The state whose glyph goes before an AI agent's name, the same mark and
+/// color as on the worktree cards and the status line: `◐` while it works,
+/// `?` while it waits for the user to allow a tool, `○` at its own prompt
+/// (`✓` while a turn that ended out of sight is not looked at, see
+/// [`session_mark`]).
 /// Not a shell's `●` / `❯`, so an agent never reads as just a program or
 /// an empty prompt.
-pub fn agent_mark(t: &Tokens, activity: &Activity) -> (&'static str, Color) {
-    let state = match activity {
+pub fn agent_state(activity: &Activity) -> AgentState {
+    match activity {
         Activity::Working => AgentState::Working,
         Activity::Asking(_) => AgentState::Asking,
         Activity::Waiting | Activity::Ended => AgentState::Waiting,
-    };
-    (state.glyph(), agent_color(t, state))
+    }
 }
 
-/// A shell's line mark: its agent's when one runs there.
-pub fn session_mark(t: &Tokens, s: &Session) -> (&'static str, Color) {
-    if s.done() {
-        let state = AgentState::Done;
-        return (state.glyph(), agent_color(t, state));
+/// A shell's line mark: its agent's when one runs there (blinking while it
+/// works), in `tint` instead of its own color if given.
+fn session_mark<'a>(t: &Tokens, s: &Session, tint: Option<Color>) -> Element<'a, Message> {
+    let agent = if s.done() {
+        Some(AgentState::Done)
+    } else {
+        s.agent().map(|agent| agent_state(&agent.activity))
+    };
+    if let Some(state) = agent {
+        return agent_glyph(t, state, tint.unwrap_or_else(|| agent_color(t, state)));
     }
-    match s.agent() {
-        Some(agent) => agent_mark(t, &agent.activity),
-        None => mark(t, &s.job()),
-    }
+    let (glyph, color) = mark(t, &s.job());
+    widgets::glyph(t, glyph, tint.unwrap_or(color))
 }
 
 pub(super) fn view<'a>(
@@ -186,7 +189,6 @@ pub(super) fn view<'a>(
         if narrow {
             return narrow_line(t, sessions, i, selected, split);
         }
-        let (glyph, color) = session_mark(t, s);
         // `≠` after the name: away from the tab's repository.
         let away = s.label().is_some_and(|l| l.away);
         let name_cols = if away { name_cols - 2 } else { name_cols };
@@ -208,7 +210,7 @@ pub(super) fn view<'a>(
         let line = row![
             (split && !draws_brackets(t))
                 .then(|| widgets::dim(t, tree(sessions, i).unwrap_or(" "))),
-            widgets::glyph(t, glyph, color),
+            session_mark(t, s, None),
             logo,
             name.wrapping(Wrapping::None),
             away.then(|| widgets::colored(t, "≠", t.warning())),
@@ -262,10 +264,9 @@ fn narrow_line<'a>(
     split: bool,
 ) -> Element<'a, Message> {
     let s = &sessions[i];
-    let (glyph, color) = session_mark(t, s);
     let line = row![
         (split && !draws_brackets(t)).then(|| widgets::dim(t, tree(sessions, i).unwrap_or(" "))),
-        widgets::glyph(t, glyph, if s.unseen { t.accent() } else { color }),
+        session_mark(t, s, s.unseen.then(|| t.accent())),
         if s.unseen {
             widgets::colored(t, "•", t.accent())
         } else if s.label().is_some_and(|l| l.away) {
