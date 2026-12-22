@@ -575,10 +575,11 @@ impl State {
         let actions = container(actions).width(Length::Fixed(files::action_width(t)));
         let line = if depth.is_some() {
             // A wide proportional glyph such as M needs more than a monospace column.
-            let status =
-                iced::widget::mouse_area(widgets::colored(t, code_text, color).width(t.font_size))
-                    .on_press(Message::Select(path.clone(), group))
-                    .on_right_press(Message::RightClick(path.clone(), group));
+            let status = iced::widget::mouse_area(
+                widgets::code(t, code_text).color(color).width(t.font_size),
+            )
+            .on_press(Message::Select(path.clone(), group))
+            .on_right_press(Message::RightClick(path.clone(), group));
             row![status, actions, main]
         } else {
             row![actions, main]

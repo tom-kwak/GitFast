@@ -628,8 +628,9 @@ impl Feature for State {
             )
             .id(FILTER_ID)
             .on_input(Message::Filter)
+            .font(widgets::text_font(t))
             .size(t.font_size)
-            .padding(4)
+            .padding(t.pad(4.0, 4.0))
             .style(style::field_input(t)),
         ]
         .spacing(6)
@@ -708,7 +709,7 @@ impl Feature for State {
             None => format!("recent {}/{}", self.items.len(), self.entries.len()),
         };
         let header = row![
-            colored(t, "┌─ OPEN REPOSITORY ", accent),
+            widgets::window_title(t, &t.title("OPEN REPOSITORY"), accent),
             dim(t, what),
             space().width(Length::Fill),
             widgets::icon_button(t, "×", t.dim, "close  esc", Message::Close),
@@ -751,7 +752,7 @@ impl Feature for State {
 impl State {
     fn item_row<'a>(&'a self, t: &'a Tokens, row: usize, item: &'a Item) -> Element<'a, Message> {
         let selected = row == self.selected;
-        let pointer = colored(t, if selected { "▸" } else { " " }, t.accent());
+        let pointer = widgets::pointer_mark(t, selected);
         let key = dim(
             t,
             if row < 9 {
@@ -769,9 +770,15 @@ impl State {
             }
             container(out).width(Length::Fixed(t.cols(28)))
         };
-        let branch = |h: &Option<String>| match h {
-            Some(h) => colored(t, format!("⎇ {}", format::truncate(h, 18)), t.head()),
-            None => dim(t, ""),
+        let branch = |h: &Option<String>| -> Element<'a, Message> {
+            let color = t.head();
+            match h {
+                Some(h) => {
+                    let head = format!("⎇ {}", format::truncate(h, 18));
+                    widgets::icon_text(t, &head, t.font_size, color, Some(color))
+                }
+                None => dim(t, "").into(),
+            }
         };
         let path_col = |p: &Path| {
             dim(t, format::truncate_front(&format::tilde(p), PATH_COLS))
@@ -813,7 +820,7 @@ impl State {
             }
             Item::Found(f) => {
                 let (base, kind): (_, Element<'a, Message>) = if f.repo {
-                    (t.branch(), branch(&f.head).into())
+                    (t.ref_name(t.branch()), branch(&f.head))
                 } else {
                     (t.fg, dim(t, "▸ folder").into())
                 };
@@ -844,10 +851,14 @@ impl State {
             }
             Item::Recent { index, marks } => {
                 let e = &self.entries[*index];
-                let base = if e.exists { t.branch() } else { t.dim };
+                let base = if e.exists {
+                    t.ref_name(t.branch())
+                } else {
+                    t.dim
+                };
                 let head: Element<'a, Message> = if e.exists {
                     match &e.head {
-                        Some(_) => branch(&e.head).into(),
+                        Some(_) => branch(&e.head),
                         None => dim(t, "not a repo?").into(),
                     }
                 } else {

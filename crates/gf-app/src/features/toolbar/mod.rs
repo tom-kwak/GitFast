@@ -5,7 +5,7 @@
 
 use gf_git::Progress;
 use iced::widget::{container, row, space};
-use iced::{Element, Length, Padding};
+use iced::{Element, Length};
 
 use crate::repo_tab::{RepoTab, Snapshot};
 use crate::theme::{Tokens, style};
@@ -259,7 +259,7 @@ pub fn view<'a>(
             ),
             remote_hint(counts.push_hint),
         ),
-        dim(t, "│"),
+        widgets::separator(t),
         widgets::tip(
             t,
             widgets::toolbar_button(
@@ -312,7 +312,7 @@ pub fn view<'a>(
     ));
 
     container(bar)
-        .padding(Padding::from([2, 4]))
+        .padding(t.pad(2.0, 4.0))
         .width(Length::Fill)
         .style(style::toolbar(t))
         .into()

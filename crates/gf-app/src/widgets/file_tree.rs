@@ -315,9 +315,14 @@ pub fn folder<'a, M: Clone + 'a>(
     focused: bool,
     message: M,
 ) -> Element<'a, M> {
+    let arrow = if t.look.line_icons {
+        widgets::glyph(t, if open { "▾" } else { "▸" }, t.folder())
+    } else {
+        widgets::colored(t, if open { "▾ " } else { "▸ " }, t.folder()).into()
+    };
     let line = row![
         space().width(indent(t, depth)),
-        widgets::colored(t, if open { "▾ " } else { "▸ " }, t.folder()),
+        arrow,
         folder_icon(t, open),
         space().width(Length::Fixed(t.cols(1) * 0.6)),
         // The trailing slash marks a folder even where colors are hard to tell apart.
@@ -351,10 +356,18 @@ pub fn mode_button<'a, M: Clone + 'a>(
     };
     widgets::tip(
         t,
-        iced::widget::button(widgets::mono(t, MODE_GLYPH))
-            .padding(iced::Padding::from([1, 5]))
-            .style(style::mode_toggle(t, !tree))
-            .on_press(on(!tree)),
+        iced::widget::button(widgets::glyph(
+            t,
+            MODE_GLYPH,
+            match (tree, t.look.neutral_controls) {
+                (true, _) => t.dim,
+                (false, true) => t.fg,
+                (false, false) => t.accent(),
+            },
+        ))
+        .padding(iced::Padding::from([1, 5]))
+        .style(style::mode_toggle(t, !tree))
+        .on_press(on(!tree)),
         hint.into(),
     )
 }
