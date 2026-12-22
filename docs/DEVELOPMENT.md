@@ -25,11 +25,14 @@ cargo test --workspace
 ```
 
 - 새 로직(상태 변경, 파서, git 연산)에는 반드시 테스트를 붙입니다(§8).
-- 화면의 기능이나 상호작용을 바꾼 작업의 커밋을 사용자가 요청했을 때만, 커밋 직전에 UI 스윕을 돌립니다.
-  문구, 색상, 간격처럼 동작에 영향이 없는 사소한 변경은 건너뜁니다. 스윕 명령은 다음과 같습니다.
-  `tools/sweep/run.sh`는 바뀐 파일(develop 기준, 커밋 전후 모두)에 해당하는 스윕만 돌리고, 규칙에 없는 파일(앱 코어·위젯·다른 크레이트)이 있으면 전부 돌립니다(`--list`는 고르기만, `--all`은 전부). 전체는 `cargo test -p gf-app -- --ignored sweep_`와 같고, CI는 돌리지 않으므로 릴리스 전에 로컬에서 돌립니다([RELEASING.md](RELEASING.md)).
+- 화면의 기능이나 상호작용을 바꾼 브랜치는 `develop`에 merge하기 직전에 UI 스윕(`tools/sweep/run.sh`)을 한 번 돌립니다. 커밋마다 돌리지 않습니다.
+  문구, 색상, 간격처럼 동작에 영향이 없는 사소한 변경은 건너뜁니다.
+  `tools/sweep/run.sh`는 바뀐 파일(develop 기준, 커밋 전후 모두)에 해당하는 스윕만 돌리고, 규칙에 없는 파일(앱 코어·위젯·다른 크레이트)이 있으면 14개를 전부 돌립니다(`--list`는 고르기만). 스윕마다 프로세스를 나눠 코어의 70%만큼 동시에 돌립니다(`GF_SWEEP_JOBS`로 바꿈).
+  이때는 `GF_SWEEP_QUICK=1`이라, 자기 화면의 버튼은 모두 누르고 거기서 열린 창·메뉴에서는 기준 스윕(`sweep_beyond`의 `like`)도 보여 주는 버튼을 건너뜁니다. `--all`은 건너뛰지 않고 전부 누르며, CI는 스윕을 돌리지 않으므로 릴리스 전에 로컬에서 돌립니다([RELEASING.md](RELEASING.md)).
+  새 스윕이 다른 스윕을 기준으로 삼으면 `run.sh`의 `beyond`에도 적습니다(기준 스윕을 함께 돌리도록).
+  일반 UI 테스트는 `app/ui_sweep.rs`에, 앱 드라이버는 `ui_sweep/harness.rs`에, 스윕은 `ui_sweep/sweeps.rs`에 둡니다. `ui_sweep.rs`만 바뀌면 스윕을 돌리지 않습니다.
   화면에 보이는 모든 글자를 헤드리스로 클릭(왼쪽·오른쪽)해, 눌러도 화면·저장소·포커스·클립보드
-  어느 것도 바뀌지 않는 "조용한" 버튼을 찾습니다(`app/ui_sweep.rs`). 이미 고른 것을 다시 고르는
+  어느 것도 바뀌지 않는 "조용한" 버튼을 찾습니다(`app/ui_sweep/sweeps.rs`). 이미 고른 것을 다시 고르는
   클릭만 예외입니다. 할 일이 없는 버튼은 비활성(`on_press_maybe(None)`)으로 그립니다.
   `GF_SWEEP_DEPTH=2`로 열린 화면에서 열리는 화면까지 훑습니다(약 10분).
   `GF_SWEEP_PROFILE=1`이면 스윕마다 끝날 때 단계별 시간(fixture 복사, boot, open, 화면 재진입,
@@ -110,7 +113,7 @@ src/
 │  ├─ settings.rs    설정 화면(섹션별) → 공유 설정, 서버별 HTTPS 계정(ACCOUNTS: 사용자별 토큰 보관 상태·새로 확인)과 인증 실패 시 로그인 후 재실행
 │  ├─ identity.rs    커밋할 이름·이메일: 탭을 열 때(없으면 창에 돌아올 때도) 확인하고, 없으면 커밋 박스가 경고와 [ Set name & email ](`git config --global`)을 보여 줌
 │  ├─ clone.rs       웰컴 화면과 open 창의 URL clone(`repos.clone_root` 또는 `~/gf-workspace` 아래에 경로 제안 → 백그라운드 clone → 탭으로 열기)
-│  ├─ ui_sweep.rs    헤드리스 앱 드라이버(`Ui`)와 UI 스윕(§1, §8)
+│  ├─ ui_sweep.rs    UI 테스트. ui_sweep/에 헤드리스 앱 드라이버(harness의 `Ui`)와 UI 스윕(sweeps)(§1, §8)
 │  └─ regression_tests.rs, keyboard_tests.rs   실제 App으로 돌리는 회귀 테스트
 ├─ features/<name>/mod.rs   피처 하나 = 폴더 하나
 ├─ widgets/          재사용 위젯(virtual_list, pointer, reorder(끌어서 순서 바꾸기: 탭은 가로, 워크트리 카드는 세로), drag(끌기 시작만 알리는 행 래퍼), graph_canvas, format …)
