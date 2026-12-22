@@ -36,8 +36,9 @@
 //!
 //! The folder is shown (after the changes) only for a tree outside the
 //! folder new worktrees go in: the branch tells trees apart. Hovering the
-//! name shows it; `y` copies it and `r` reveals it. Every action is in the
-//! right-click menu (`.` from the keyboard), so the panel has no buttons
+//! name shows it; `y` copies it and `r` reveals it. Every action but
+//! starting an agent (the card's own button, or `s`) is in the right-click
+//! menu (`.` from the keyboard), so the panel has no buttons
 //! beyond `+` (and `prune` / `clean N` when they apply).
 //!
 //! Every line has a fixed height and the text is cut to the panel width, so
@@ -1097,16 +1098,6 @@ impl State {
             "show agent",
             "the shell of the AI agent working here",
             Action::Agent,
-        );
-        let start = match self.starters.as_slice() {
-            [key] => format!("start {key} here"),
-            _ => "start agent here…".to_owned(),
-        };
-        add(
-            's',
-            &start,
-            "a new shell in this worktree, running the agent",
-            Action::StartAgent(None),
         );
         add(
             'v',
@@ -2851,9 +2842,11 @@ mod tests {
         ));
         let menu = s.menu().expect("menu");
         assert!(
-            menu.entries
+            !menu
+                .entries
                 .iter()
-                .any(|e| matches!(e, Entry::Item { key: 's', .. }))
+                .any(|e| matches!(e, Entry::Item { key: 's', .. })),
+            "the card's button starts it, not its menu"
         );
 
         // Several: a menu of them, each starting its own.
