@@ -123,6 +123,25 @@ pub fn badge(t: &Tokens, color: Color) -> impl Fn(&Theme) -> container::Style + 
     }
 }
 
+/// The number of local changes on its [`code_tab`]. A solid fill rather than
+/// the faint tint of [`badge`]: the tab under it may be gray, tinted yellow
+/// or hovered. Where the selected tab is itself solid yellow, the number is
+/// cut out of it instead.
+pub fn change_count(t: &Tokens, selected: bool) -> impl Fn(&Theme) -> container::Style + '_ {
+    let on_yellow = selected && !t.look.soft_tabs && !t.look.neutral_controls;
+    let (fill, text) = if on_yellow {
+        (t.bg, t.warning())
+    } else {
+        (t.change_count, if t.dark { t.bg } else { t.fg })
+    };
+    move |_| container::Style {
+        text_color: Some(text),
+        background: Some(Background::Color(fill)),
+        border: control_border(t, Color::TRANSPARENT, 0.0),
+        ..container::Style::default()
+    }
+}
+
 /// The staged checkbox uses the same accent colors as the change list.
 pub fn staged_checkbox(t: &Tokens) -> impl Fn(&Theme, checkbox::Status) -> checkbox::Style + '_ {
     move |_, status| {
@@ -640,6 +659,46 @@ pub fn diff_block_color(t: &Tokens, kind: LineKind) -> Option<Color> {
 mod tests {
     use super::*;
     use crate::theme::{contrast_ratio, preset};
+
+    #[test]
+    fn the_change_count_stands_out_on_its_tab_in_every_theme() {
+        use button::Status::{Active, Hovered, Pressed};
+
+        for name in [
+            "dark",
+            "light",
+            "modern-dark",
+            "modern-light",
+            "studio-dark",
+            "studio-light",
+        ] {
+            let t = preset(name);
+            let theme = t.iced_theme();
+            for selected in [false, true] {
+                let count = change_count(&t, selected)(&theme);
+                let (Some(text), Some(Background::Color(fill))) =
+                    (count.text_color, count.background)
+                else {
+                    panic!("{name}: the count has no color or fill");
+                };
+                let ratio = contrast_ratio(text, fill);
+                assert!(ratio >= 4.5, "{name} selected={selected}: {ratio:.2}");
+                for status in [Active, Hovered, Pressed] {
+                    let tab = code_tab(&t, t.warning(), selected)(&theme, status);
+                    let under = match tab.background {
+                        Some(Background::Color(color)) => color,
+                        _ => t.window(),
+                    };
+                    // The number carries the meaning; its fill has to show.
+                    let ratio = contrast_ratio(fill, under);
+                    assert!(
+                        ratio >= 1.3,
+                        "{name} selected={selected} {status:?}: {ratio:.2}"
+                    );
+                }
+            }
+        }
+    }
 
     #[test]
     fn filled_button_labels_contrast_with_their_fill() {

@@ -9,7 +9,7 @@
 use iced::Padding;
 
 /// `title` as the look writes section titles: as given, or in sentence
-/// case (`WORKING TREE · 3 changed` → `Working tree · 3 changed`).
+/// case (`WORKING TREE` → `Working tree`).
 pub fn title_case(look: &Look, title: &str) -> String {
     if !look.sentence_case {
         return title.to_owned();

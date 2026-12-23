@@ -8830,6 +8830,25 @@ async fn the_change_count_goes_to_the_changes_panel() {
     assert_eq!(ui.app.pane(), Pane::Changes);
 }
 
+#[tokio::test]
+async fn the_working_tree_tab_counts_changes_only_when_there_are_some() {
+    // The text drawn right after the tab's name.
+    let after_name = |ui: &Ui| {
+        ui.targets()
+            .into_iter()
+            .map(|t| t.label)
+            .skip_while(|label| !label.contains("WORKING TREE"))
+            .nth(1)
+    };
+    let mut ui = Ui::open().await;
+    assert_eq!(after_name(&ui).as_deref(), Some("3"));
+
+    let snapshot = ui.app.tabs[0].snapshot.as_mut().expect("loaded");
+    std::sync::Arc::make_mut(snapshot).change_files = Default::default();
+    assert_ne!(after_name(&ui).as_deref(), Some("0"));
+    assert_ne!(after_name(&ui).as_deref(), Some("3"));
+}
+
 /// The button labelled `label`, found without clearing the flash (as
 /// [`Ui::click`] does): for what the flash itself shows.
 fn target(ui: &Ui, label: &str) -> Target {
