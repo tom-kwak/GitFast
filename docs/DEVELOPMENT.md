@@ -108,7 +108,8 @@ git 실행은 모두 `GitRunner`를 거칩니다(로그, 취소, 진행률, 에�
 5. **단축키는 발견 가능하게** 툴팁(`widgets::tip`)과 `:help`(`app/prompt_commands.rs`)에 적습니다.
    - 문구에는 **mac 글리프와 기본 키**를 씁니다(`⌘⇧Z`). `widgets::mono`/`dim`이 다른 운영체제 표기와 사용자가 옮긴 키로 바꿔 그립니다. `text()`를 직접 부르면 바뀌지 않습니다.
    - 새 전역 ⌘ 단축키는 `keymap::ACTIONS`(옮길 수 있음)나 `keymap::reserved`(고정)에 넣습니다.
-6. **툴바에는 git 주요 명령만** 두고 refresh는 맨 오른쪽에 둡니다. 패널 토글은 그 패널 안에 둡니다.
+6. **툴바에는 git 주요 명령만** 두고, 맨 오른쪽에 Find in Files를 둡니다. refresh는 감시기가 대신해 누를 일이 드물어 상태줄 맨 오른쪽에 `↻`로 둡니다. 패널 토글은 그 패널 안에 둡니다.
+   - 두 줄 모두 오른쪽 끝 버튼의 자리를 먼저 잡고 나머지를 잘라, 창이 좁아도 줄 높이와 버튼 위치가 그대로입니다. Find in Files는 자리가 모자라면 단축키, 이름 순으로 줄입니다(`widgets::toolbar_button_width`).
 7. **삭제·변경은 `App::confirm`을 거칩니다.** 실행할 작업은 `dialogs::Purpose` variant로 추가합니다. `delete`·`change`의 구분과 확인하지 않는 경우는 §4-3의 5번에 있습니다.
 8. **메뉴는 `features/context_menu`** 를 재사용합니다.
    - 위험한 항목(`Entry::caution`)은 구분선 아래 맨 마지막 그룹에만 둡니다. 나중에 덧붙이는 항목은 `Menu::add_group`으로 그 위에 넣고, 테스트에서 `menu.caution_last()`를 확인합니다.

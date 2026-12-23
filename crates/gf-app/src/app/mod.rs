@@ -3,14 +3,14 @@
 //!
 //! ```text
 //! ┌ tabs ─────────────────────────────────────────────────────────┐
-//! ├ toolbar: fetch pull push │ branch stash refresh ──────────────┤
+//! ├ toolbar: fetch pull push │ stash ────────────── find-in-files ┤
 //! │ refs     │ history (graph)                  │ working tree     │
 //! │ sidebar  ├──────────────────────────────────┤                  │
 //! │          │ diff                             ├──────────────────┤
 //! │          │                                  │ commit           │
 //! ├ command log (⌘J) ─────────────────────────────────────────────┤
 //! │ gf ❯ prompt                                                   │
-//! └ status line ──────────────────────────────────────────────────┘
+//! └ status line ──────────────────────── terminal log refresh ────┘
 //! ```
 //!
 //! Split by concern: `ops` runs git work, `outputs` reacts to feature

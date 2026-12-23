@@ -261,32 +261,27 @@ pub fn dim<'a>(t: &Tokens, s: impl text::IntoFragment<'a>) -> Text<'a> {
 /// the label so it is discoverable without opening any help.
 ///
 /// `label` is drawn as given ([`Tokens::action`] is the caller's), and
-/// `color` is its color, for the icons a look may draw in it.
+/// `color` is its color, for the icons a look may draw in it. `wrapping`:
+/// a dialog's option wraps (a branch name may be wider than the box), a
+/// bar's button does not.
 fn button_label<'a, M: 'a>(
     t: &'a Tokens,
     label: &str,
     shortcut: Option<&str>,
     color: Color,
+    wrapping: text::Wrapping,
 ) -> Element<'a, M> {
     if t.look.bracketed_labels {
         let label = match shortcut {
             Some(k) => format!("[ {label} {k} ]"),
             None => format!("[ {label} ]"),
         };
-        return mono(t, label).into();
+        return mono(t, label).wrapping(wrapping).into();
     }
-    // Wraps: a dialog's option may be a branch name wider than the box.
-    let label = icon_words(
-        t,
-        label,
-        t.font_size,
-        color,
-        None,
-        text::Wrapping::default(),
-    );
+    let label = icon_words(t, label, t.font_size, color, None, wrapping);
     match shortcut {
         Some(k) => {
-            let key = mono(t, k.to_owned()).size(t.small());
+            let key = mono(t, k.to_owned()).size(t.small()).wrapping(wrapping);
             let key = if t.look.neutral_controls {
                 key.color(t.dim)
             } else {
@@ -320,11 +315,17 @@ pub fn text_button_with_color<'a, M: Clone + 'a>(
     on_press: Option<M>,
 ) -> Element<'a, M> {
     let shown = icon_color(t, color, on_press.is_some());
-    button(button_label(t, &t.action(label), shortcut, shown))
-        .padding(t.look.button_padding)
-        .style(style::text_button(t, color))
-        .on_press_maybe(on_press)
-        .into()
+    button(button_label(
+        t,
+        &t.action(label),
+        shortcut,
+        shown,
+        text::Wrapping::default(),
+    ))
+    .padding(t.look.button_padding)
+    .style(style::text_button(t, color))
+    .on_press_maybe(on_press)
+    .into()
 }
 
 /// [`text_button`] low enough for a line of code, for buttons inside the
@@ -338,15 +339,21 @@ pub fn inline_button<'a, M: Clone + 'a>(
     let padding = t.look.button_padding;
     // A pixel of the row stays free around a filled button.
     let y = if t.look.neutral_controls { 1.0 } else { 2.0 };
-    button(button_label(t, &t.action(label), None, t.control(color)))
-        .padding(Padding {
-            top: padding.top.min(y),
-            bottom: padding.bottom.min(y),
-            ..padding
-        })
-        .style(style::text_button(t, color))
-        .on_press(on_press)
-        .into()
+    button(button_label(
+        t,
+        &t.action(label),
+        None,
+        t.control(color),
+        text::Wrapping::default(),
+    ))
+    .padding(Padding {
+        top: padding.top.min(y),
+        bottom: padding.bottom.min(y),
+        ..padding
+    })
+    .style(style::text_button(t, color))
+    .on_press(on_press)
+    .into()
 }
 
 /// [`text_button`] whose label is or starts with a name (a branch, a
@@ -358,11 +365,17 @@ pub fn named_button<'a, M: Clone + 'a>(
 ) -> Element<'a, M> {
     let color = t.accent();
     let shown = icon_color(t, color, on_press.is_some());
-    button(button_label(t, label, None, shown))
-        .padding(t.look.button_padding)
-        .style(style::text_button(t, color))
-        .on_press_maybe(on_press)
-        .into()
+    button(button_label(
+        t,
+        label,
+        None,
+        shown,
+        text::Wrapping::default(),
+    ))
+    .padding(t.look.button_padding)
+    .style(style::text_button(t, color))
+    .on_press_maybe(on_press)
+    .into()
 }
 
 /// The color a control in `color` draws its icon with.
@@ -728,7 +741,8 @@ pub fn side_panel<'a, M: 'a>(
 }
 
 /// A toolbar button: like [`text_button`], but resting unfilled in the
-/// modern look so a row of them stays calm.
+/// modern look so a row of them stays calm. Never wraps: its bar keeps its
+/// height in a narrow window.
 pub fn toolbar_button<'a, M: Clone + 'a>(
     t: &'a Tokens,
     label: &str,
@@ -737,11 +751,37 @@ pub fn toolbar_button<'a, M: Clone + 'a>(
 ) -> Element<'a, M> {
     let color = t.accent();
     let shown = icon_color(t, color, on_press.is_some());
-    button(button_label(t, &t.action(label), shortcut, shown))
-        .padding(t.look.button_padding)
-        .style(style::quiet_button(t, color))
-        .on_press_maybe(on_press)
-        .into()
+    button(button_label(
+        t,
+        &t.action(label),
+        shortcut,
+        shown,
+        text::Wrapping::None,
+    ))
+    .padding(t.look.button_padding)
+    .clip(true)
+    .style(style::quiet_button(t, color))
+    .on_press_maybe(on_press)
+    .into()
+}
+
+/// Room [`toolbar_button`] takes, to choose what a narrow bar shows.
+pub fn toolbar_button_width(t: &Tokens, label: &str, shortcut: Option<&str>) -> f32 {
+    let words = |s: &str| {
+        let s = crate::platform::keys::local(s.into());
+        s.chars().map(|c| t.letter_cols(c)).sum::<f32>() * t.char_width()
+    };
+    let padding = t.look.button_padding.left + t.look.button_padding.right;
+    let label = t.action(label);
+    if t.look.bracketed_labels {
+        let key = shortcut.map(|k| format!(" {k}")).unwrap_or_default();
+        return padding + words(&format!("[ {label}{key} ]"));
+    }
+    let (lead, rest, trail) = icon::split(&label);
+    let icons = f32::from(u8::from(lead.is_some()) + u8::from(trail.is_some()));
+    let gap = if rest.is_empty() { 0.0 } else { 6.0 };
+    let key = shortcut.map_or(0.0, |k| 6.0 + words(k) * t.small() / t.font_size);
+    padding + icons * (t.icon_size() + gap) + words(rest) + key
 }
 
 /// [`panel_with_action`] with a colored border and title and no control,
@@ -883,7 +923,8 @@ pub fn segment<'a, M: 'a>(
     value: String,
     color: Color,
 ) -> Element<'a, M> {
-    row![glyph(t, icon, t.dim), colored(t, value, t.ref_name(color))]
+    let value = colored(t, value, t.ref_name(color)).wrapping(text::Wrapping::None);
+    row![glyph(t, icon, t.dim), value]
         .spacing(4)
         .align_y(iced::Alignment::Center)
         .into()

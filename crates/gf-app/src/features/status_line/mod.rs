@@ -2,7 +2,8 @@
 //!
 //! - left: the branch and what changed, the state you glance at;
 //! - right: one activity slot (a clone, a switch, or the latest result,
-//!   with its undo button), then the toggles of the bottom panels.
+//!   with its undo button), then the toggles of the bottom panels
+//!   and refresh.
 //!
 //! Everything else lives where it is used: upstream and ahead/behind on the
 //! toolbar's pull/push buttons (and in the branch tooltip), the file lists
@@ -12,6 +13,7 @@
 use std::time::{Duration, Instant};
 
 use gf_core::model::{HeadInfo, StatusEntry};
+use iced::widget::text::Wrapping;
 use iced::widget::{Row, button, container, row, space};
 use iced::{Alignment, Element, Length, Padding};
 
@@ -27,6 +29,9 @@ pub const FLASH_SHOWN: Duration = Duration::from_secs(5);
 
 /// Fewest characters a cut flash keeps; below that it is not worth showing.
 const FLASH_MIN_CHARS: usize = 12;
+
+/// Columns of a running activity's `[ cancel Esc ]` and the gap before it.
+const CANCEL_COLS: usize = 16;
 
 /// Longest branch name shown before it is cut (whole on hover).
 const BRANCH_CHARS: usize = 32;
@@ -99,7 +104,7 @@ pub struct UndoBar<M> {
 }
 
 /// Buttons that open the bottom panels, which stay out of sight until
-/// asked for.
+/// asked for, and refresh at the very end.
 #[derive(Debug, Clone)]
 pub struct Panels<M> {
     /// Opens the shell panel for the active repository.
@@ -110,6 +115,9 @@ pub struct Panels<M> {
     pub log_open: bool,
     /// Starts a connected AI agent in a new shell; `None` without one.
     pub agent: Option<AgentButton<M>>,
+    /// Reloads the repository: for when the file watcher missed a change
+    /// or could not start.
+    pub on_refresh: M,
 }
 
 /// The button that starts an agent: its name when one is connected, a
@@ -294,8 +302,7 @@ pub fn view<'a, M: Clone + 'a>(
                 used += cols(&short) + 2;
                 left = left.push(widgets::tip_top(
                     t,
-                    colored(t, format!("⚠ {short}"), t.error())
-                        .wrapping(iced::widget::text::Wrapping::None),
+                    colored(t, format!("⚠ {short}"), t.error()).wrapping(Wrapping::None),
                     err.clone(),
                 ));
             }
@@ -324,17 +331,19 @@ pub fn view<'a, M: Clone + 'a>(
                     used += cols(&label) + 3;
                     left = left
                         .push(widgets::separator(t))
-                        .push(colored(t, label, t.error()));
+                        .push(colored(t, label, t.error()).wrapping(Wrapping::None));
                 }
                 let files = changed_files(&snap.status.entries);
                 let label = changes.label(files);
                 used += cols(&label) + 3;
                 left = left.push(widgets::separator(t));
                 left = left.push(match (files, actions.on_changes) {
-                    (0, _) => Element::from(colored(t, label, t.success())),
+                    (0, _) => colored(t, label, t.success())
+                        .wrapping(Wrapping::None)
+                        .into(),
                     (_, Some(on)) => widgets::tip_top(
                         t,
-                        button(mono(t, label).color(t.fg))
+                        button(mono(t, label).color(t.fg).wrapping(Wrapping::None))
                             .padding(0)
                             .style(style::glyph_button(t, t.fg))
                             .on_press(on),
@@ -342,14 +351,19 @@ pub fn view<'a, M: Clone + 'a>(
                     ),
                     // The working tree is open already: just the numbers.
                     (_, None) => {
-                        widgets::tip_top(t, mono(t, label).color(t.fg), changes.breakdown_only())
+                        let label = mono(t, label).color(t.fg).wrapping(Wrapping::None);
+                        widgets::tip_top(t, label, changes.breakdown_only())
                     }
                 });
             }
         }
     }
 
-    let mut right = Row::new().spacing(10).align_y(iced::Alignment::Center);
+    // The activity: its text takes what is left of the line and is cut
+    // there; its buttons and the controls at the end keep their room.
+    let mut slot: Element<'a, M> = space().into();
+    let mut buttons = Row::new().spacing(10).align_y(iced::Alignment::Center);
+    let mut controls = Row::new().spacing(10).align_y(iced::Alignment::Center);
 
     let toggle = |label: &'static str, lit: bool, key: &str, on: M, what: &str| {
         widgets::tip_top(
@@ -365,23 +379,28 @@ pub fn view<'a, M: Clone + 'a>(
         used += cols(&update.label) + 4;
     }
     if let Some(panels) = &panels {
-        used += 20;
+        used += 24;
         if let Some(agent) = &panels.agent {
             used += cols(&agent.label) + 4 + if agent.logo.is_some() { 2 } else { 0 };
         }
     }
 
+    let line_cols = (width / t.char_width()).max(0.0) as usize;
     // One activity at a time, the most pressing first.
     if let Some(r) = running {
-        right = right.push(
-            row![
-                colored(t, widgets::format::truncate(&r.text, 70), t.warning())
-                    .wrapping(iced::widget::text::Wrapping::None),
-                widgets::text_button(t, "cancel", Some("Esc"), Some(r.on_cancel)),
-            ]
-            .spacing(4)
-            .align_y(iced::Alignment::Center),
-        );
+        used += CANCEL_COLS;
+        if let Some(room) = flash_room(line_cols, used) {
+            let text = widgets::format::truncate(&r.text, room.min(70));
+            slot = colored(t, text, t.warning())
+                .wrapping(Wrapping::None)
+                .into();
+        }
+        buttons = buttons.push(widgets::text_button(
+            t,
+            "cancel",
+            Some("Esc"),
+            Some(r.on_cancel),
+        ));
     } else if let Some((frame, target)) = busy {
         let text = target.map_or_else(
             || format!("{frame} working"),
@@ -392,8 +411,9 @@ pub fn view<'a, M: Clone + 'a>(
                 )
             },
         );
-        right =
-            right.push(colored(t, text, t.warning()).wrapping(iced::widget::text::Wrapping::None));
+        slot = colored(t, text, t.warning())
+            .wrapping(Wrapping::None)
+            .into();
     } else if let Some(f) = flash {
         let offer = f.offer.zip(undo).and_then(|(offer, bar)| {
             let (label, glyph, key, on) = match offer {
@@ -402,10 +422,11 @@ pub fn view<'a, M: Clone + 'a>(
             };
             Some((offer, label, glyph, key, on, bar.on_list))
         });
-        if offer.is_some() {
-            used += 16;
+        if let Some((_, _, glyph, key, ..)) = &offer {
+            // `[ ↶ undo ⌘Z ]` and `[ ▾ ]`, the keys as this platform
+            // writes them.
+            used += cols(glyph) + cols(&crate::platform::keys::local((*key).into())) + 12;
         }
-        let line_cols = (width / t.char_width()).max(0.0) as usize;
         if let Some(room) = flash_room(line_cols, used) {
             let color = match f.kind {
                 NoteKind::Info => t.success(),
@@ -414,9 +435,9 @@ pub fn view<'a, M: Clone + 'a>(
             // One line, always: a wrapped flash would make the bar taller
             // and move every button above it while the user aims at one.
             let line = colored(t, widgets::format::truncate(&f.text, room), color)
-                .wrapping(iced::widget::text::Wrapping::None);
+                .wrapping(Wrapping::None);
             let cut = cols(&f.text) > room;
-            right = right.push(match f.kind {
+            slot = match f.kind {
                 // An error says the rest in the log: a click shows it.
                 NoteKind::Error => widgets::tip_top(
                     t,
@@ -432,14 +453,14 @@ pub fn view<'a, M: Clone + 'a>(
                 ),
                 NoteKind::Info if cut => widgets::tip_top(t, line, f.text.clone()),
                 NoteKind::Info => line.into(),
-            });
+            };
         }
         if let Some((offer, label, glyph, key, on, on_list)) = offer {
             let verb = match offer {
                 Offer::Undo => "undo",
                 Offer::Redo => "redo",
             };
-            right = right.push(
+            buttons = buttons.push(
                 row![
                     widgets::tip_top(
                         t,
@@ -457,7 +478,7 @@ pub fn view<'a, M: Clone + 'a>(
             );
         }
     } else if tab.is_none() {
-        right = right.push(dim(t, "⌘O open · ? help").wrapping(iced::widget::text::Wrapping::None));
+        slot = dim(t, "⌘O open · ? help").wrapping(Wrapping::None).into();
     }
     if let Some(update) = update {
         let color = match update.tone {
@@ -465,7 +486,7 @@ pub fn view<'a, M: Clone + 'a>(
             UpdateTone::Working => t.warning(),
             UpdateTone::Ready => t.success(),
         };
-        right = right.push(widgets::tip_top(
+        controls = controls.push(widgets::tip_top(
             t,
             button(widgets::colored(t, t.action(&update.label), color))
                 .padding(control_padding(t))
@@ -497,7 +518,7 @@ pub fn view<'a, M: Clone + 'a>(
                 agent.hint,
             )
         });
-        right = right.push(
+        controls = controls.push(
             row![
                 agent,
                 toggle(
@@ -514,16 +535,32 @@ pub fn view<'a, M: Clone + 'a>(
                     panels.on_log,
                     "the command log and prompt",
                 ),
+                widgets::tip_top(
+                    t,
+                    button(widgets::glyph(t, "↻", t.dim))
+                        .padding(control_padding(t))
+                        .style(style::mode_toggle(t, false))
+                        .on_press(panels.on_refresh),
+                    "refresh: reload status, branches and history  ⌘R".into(),
+                ),
             ]
             .spacing(2)
             .align_y(iced::Alignment::Center),
         );
     }
 
+    let activity = container(slot).align_right(Length::Fill).clip(true);
+    let status = row![left, activity]
+        .spacing(10)
+        .align_y(iced::Alignment::Center);
     container(
-        row![left, space().width(Length::Fill), right]
-            .spacing(10)
-            .align_y(iced::Alignment::Center),
+        row![
+            container(status).width(Length::Fill).clip(true),
+            buttons,
+            controls
+        ]
+        .spacing(10)
+        .align_y(iced::Alignment::Center),
     )
     .padding(Padding::from([3.0, 4.0 + t.look.window_padding]))
     .width(Length::Fill)

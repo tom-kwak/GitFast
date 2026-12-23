@@ -158,6 +158,8 @@ pub(in crate::app) struct Ui {
     /// click would send, and must not leave a click behind (the next real
     /// click on that spot would count as a double-click).
     pub(super) probes: std::cell::RefCell<Option<iced_test::runtime::user_interface::Cache>>,
+    /// The size the window is laid out at ([`Self::resize`]).
+    pub(super) window: Size,
     pub(super) _home: tempfile::TempDir,
 }
 
@@ -244,6 +246,7 @@ impl Ui {
             watch_repo: false,
             widgets: std::cell::RefCell::default(),
             probes: std::cell::RefCell::default(),
+            window: WINDOW,
             _home: home,
         }
     }
@@ -340,6 +343,12 @@ impl Ui {
         }
     }
 
+    /// Makes the window `width` wide, as dragging its edge does.
+    pub async fn resize(&mut self, width: f32) {
+        self.window.width = width;
+        let _ = self.send(Message::WindowSize(self.window)).await;
+    }
+
     /// A hash of the window as drawn.
     pub(super) fn frame(&self) -> u64 {
         self.simulator().frame(&self.app.theme())
@@ -403,7 +412,7 @@ impl Ui {
     }
 
     pub(super) fn simulator(&self) -> sim::Sim<'_> {
-        sim::Sim::new(self.app.view(), &self.widgets)
+        sim::Sim::new(self.app.view(), self.window, &self.widgets)
     }
 
     /// Every piece of text shown, where it can be clicked.
@@ -443,7 +452,7 @@ impl Ui {
     }
 
     pub(super) fn press_messages(&self, at: Point, button: mouse::Button) -> Vec<Message> {
-        let mut sim = sim::Sim::new(self.app.view(), &self.probes);
+        let mut sim = sim::Sim::new(self.app.view(), self.window, &self.probes);
         sim.point_at(at);
         sim.simulate([
             iced::Event::Mouse(mouse::Event::CursorMoved { position: at }),

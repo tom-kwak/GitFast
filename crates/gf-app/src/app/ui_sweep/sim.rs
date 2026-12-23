@@ -17,7 +17,7 @@ use iced_test::core::{Element, Event, Size, clipboard, mouse, renderer, widget, 
 use iced_test::renderer::Renderer;
 use iced_test::runtime::{UserInterface, user_interface};
 
-use super::{Message, WINDOW, profile};
+use super::{Message, profile};
 
 std::thread_local! {
     /// The thread's renderer while no window holds it.
@@ -50,10 +50,11 @@ fn renderer() -> Renderer {
     })
 }
 
-/// `view` laid out in a [`WINDOW`]-sized window.
+/// `view` laid out in a window.
 pub(super) struct Sim<'a> {
     ui: Option<UserInterface<'a, Message, iced::Theme, Renderer>>,
     renderer: Option<Renderer>,
+    window: Size,
     /// Where the widget state goes back when the window is done.
     widgets: &'a RefCell<Option<user_interface::Cache>>,
     cursor: mouse::Cursor,
@@ -67,14 +68,16 @@ impl<'a> Sim<'a> {
     /// window), which gets the state back when the window is dropped.
     pub fn new(
         view: Element<'a, Message, iced::Theme, Renderer>,
+        window: Size,
         widgets: &'a RefCell<Option<user_interface::Cache>>,
     ) -> Self {
         let mut renderer = renderer();
         let cache = widgets.take().unwrap_or_default();
-        let ui = UserInterface::build(view, WINDOW, cache, &mut renderer);
+        let ui = UserInterface::build(view, window, cache, &mut renderer);
         Self {
             ui: Some(ui),
             renderer: Some(renderer),
+            window,
             widgets,
             cursor: mouse::Cursor::Unavailable,
             now: None,
@@ -228,8 +231,8 @@ impl<'a> Sim<'a> {
         self.draw(theme);
         let renderer = self.renderer.as_mut().expect("a renderer");
         let size = Size::new(
-            (WINDOW.width * scale).round() as u32,
-            (WINDOW.height * scale).round() as u32,
+            (self.window.width * scale).round() as u32,
+            (self.window.height * scale).round() as u32,
         );
         let rgba = profile::time("frame › screenshot", || {
             renderer.screenshot(size, scale, base.background_color)
