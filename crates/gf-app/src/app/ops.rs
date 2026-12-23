@@ -515,6 +515,7 @@ impl App {
         }
         let mut tasks = Vec::new();
         let mut reveal = false;
+        let mut relink = false;
         let common = tab.repo.common_dir().to_path_buf();
         // A read that may show a tree removed outside gf (a terminal, an
         // agent): a new worktree list, or this tree's own failure.
@@ -580,6 +581,10 @@ impl App {
                 // The branch shown instead of HEAD only moves with refs.
                 let refs = snap.loaded.refs;
                 let status = snap.loaded.status;
+                relink = tab
+                    .snapshot
+                    .as_ref()
+                    .is_none_or(|old| old.remotes != snap.remotes);
                 if refs {
                     tab.worktrees.set_order(worktree_order);
                     tab.worktrees
@@ -654,6 +659,9 @@ impl App {
         tasks.push(self.load_due());
         if reveal {
             tasks.push(self.reveal_pending(id));
+        }
+        if relink {
+            tasks.push(self.relink_requests(&id));
         }
         // Commits and branch moves in any tree show up as ref changes here.
         tasks.push(self.request_worktrees(id));
@@ -1169,7 +1177,10 @@ impl App {
         {
             tab.stage_update = Some(StageUpdate::Refreshing);
         }
-        if matches!(kind, OpKind::Fetch | OpKind::Push { .. } | OpKind::Pull(_)) {
+        if matches!(
+            kind,
+            OpKind::Fetch | OpKind::Push { .. } | OpKind::Pull(_) | OpKind::BringRequest { .. }
+        ) {
             self.sync = None;
         }
         if let OpKind::Checkout(git_dir) = &kind {
@@ -1266,6 +1277,9 @@ impl App {
                         format!("✓ {}", truncate(&label, 60)),
                         recorded.then_some(Offer::Undo),
                     );
+                }
+                if active && let OpKind::BringRequest { branch, head } = &kind {
+                    tasks.push(self.request_brought(branch, head.clone()));
                 }
                 if let OpKind::AddWorktree {
                     path,

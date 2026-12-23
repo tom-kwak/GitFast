@@ -55,6 +55,8 @@ pub enum Shortcut {
     RefsMode,
     ToggleHistory,
     ToggleLocal,
+    /// ⌘⇧P: pull / merge requests.
+    Requests,
     HistoryPrev,
     HistoryNext,
     Complete,

@@ -22,6 +22,10 @@ pub enum Pane {
     Files,
     /// Working tree list.
     Changes,
+    /// Pull or merge requests.
+    Requests,
+    /// The text of the picked one.
+    Request,
     /// The diff (or blame / conflict view) under the list.
     Diff,
 }

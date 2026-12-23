@@ -60,11 +60,11 @@ impl State {
             self.file
         };
         if self.files_scroll.height > 0.0 {
-            return nav::reveal(FILES_ID, self.files_scroll, row, h);
+            return nav::reveal(self.role.files_id(), self.files_scroll, row, h);
         }
         #[allow(clippy::cast_precision_loss)]
         let top = row as f32 * h;
-        nav::scroll_y(FILES_ID, top - 2.0 * h)
+        nav::scroll_y(self.role.files_id(), top - 2.0 * h)
     }
 
     /// Move between visible folders and files, or toggle the focused folder.
@@ -112,7 +112,7 @@ impl State {
                     let at = rows.iter().position(|&row| row == target)?;
                     Some(
                         Moved::message(Message::ToggleFolder(path.to_path_buf()))
-                            .with_task(nav::reveal(FILES_ID, self.files_scroll, at, h)),
+                            .with_task(nav::reveal(self.role.files_id(), self.files_scroll, at, h)),
                     )
                 });
             return Some(moved.unwrap_or_else(Moved::stay));
@@ -138,7 +138,12 @@ impl State {
         } else {
             Message::SelectFile(i)
         };
-        Some(Moved::message(msg).with_task(nav::reveal(FILES_ID, self.files_scroll, i, h)))
+        Some(Moved::message(msg).with_task(nav::reveal(
+            self.role.files_id(),
+            self.files_scroll,
+            i,
+            h,
+        )))
     }
 
     fn file_row<'a>(&self, t: &'a Tokens, i: usize, depth: Option<usize>) -> Element<'a, Message> {
@@ -209,7 +214,7 @@ impl State {
                     (rows.len(), self.diff.file_tree_width)
                 });
             virtual_list(
-                FILES_ID,
+                self.role.files_id(),
                 len,
                 row_height(t),
                 t.text_width(width) + 30.0,

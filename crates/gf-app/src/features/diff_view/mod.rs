@@ -40,7 +40,6 @@ use crate::widgets::virtual_list::{ScrollPos, columns, virtual_list};
 use crate::widgets::{self, colored, dim, mono};
 
 /// Scrollable id of the commit's file list.
-const FILES_ID: &str = "gf-commit-files";
 /// Files larger than this (in diff lines) are shown without highlighting.
 const MAX_HIGHLIGHT_LINES: usize = 20_000;
 /// A file's diff past this many lines or bytes waits for the user to ask
@@ -88,6 +87,8 @@ impl DiffSize {
 pub enum Role {
     Local,
     Commit,
+    /// A pull or merge request.
+    Request,
 }
 
 impl Role {
@@ -95,6 +96,7 @@ impl Role {
         match self {
             Self::Local => "LOCAL CHANGES",
             Self::Commit => "COMMIT CHANGES",
+            Self::Request => "CHANGES",
         }
     }
 
@@ -102,6 +104,7 @@ impl Role {
         match self {
             Self::Local => t.warning(),
             Self::Commit => t.remote(),
+            Self::Request => t.accent(),
         }
     }
 
@@ -109,6 +112,14 @@ impl Role {
         match self {
             Self::Local => "gf-local-diff",
             Self::Commit => "gf-commit-diff",
+            Self::Request => "gf-request-diff",
+        }
+    }
+
+    fn files_id(self) -> &'static str {
+        match self {
+            Self::Local | Self::Commit => "gf-commit-files",
+            Self::Request => "gf-request-files",
         }
     }
 }
@@ -135,7 +146,7 @@ struct Title {
 impl Title {
     fn of(source: &DiffSource, path: Option<&std::path::Path>) -> Self {
         let label = source.label();
-        let Some(path) = path.filter(|_| source.role() == Role::Commit) else {
+        let Some(path) = path.filter(|_| source.role() != Role::Local) else {
             return Self {
                 lead: label,
                 name: String::new(),
@@ -213,6 +224,13 @@ pub enum DiffSource {
         from: Oid,
         to: Oid,
     },
+    /// A pull or merge request: where it left its base to its head.
+    Request {
+        /// `#12`.
+        label: String,
+        from: Oid,
+        to: Oid,
+    },
 }
 
 /// `git hash-object -t tree /dev/null`: the parent of a root commit.
@@ -229,6 +247,7 @@ impl DiffSource {
             | Self::Range { .. }
             | Self::Compare { .. }
             | Self::Turn { .. } => Role::Commit,
+            Self::Request { .. } => Role::Request,
         }
     }
 
@@ -239,7 +258,8 @@ impl DiffSource {
             Self::Commit(oid)
             | Self::Stash { id: oid, .. }
             | Self::Range { to: oid, .. }
-            | Self::Compare { to: oid, .. } => Some(oid),
+            | Self::Compare { to: oid, .. }
+            | Self::Request { to: oid, .. } => Some(oid),
             _ => None,
         }
     }
@@ -289,6 +309,11 @@ impl DiffSource {
                 Revision(to.to_string()),
                 ["Before", "After"],
             ),
+            Self::Request { from, to, .. } => (
+                Revision(from.to_string()),
+                Revision(to.to_string()),
+                ["Base", "Head"],
+            ),
         }
     }
 
@@ -312,7 +337,9 @@ impl DiffSource {
                 },
                 Vec::new(),
             ),
-            Self::Compare { from, to, .. } | Self::Turn { from, to, .. } => (
+            Self::Compare { from, to, .. }
+            | Self::Turn { from, to, .. }
+            | Self::Request { from, to, .. } => (
                 DiffTarget::Range {
                     from: from.to_string(),
                     to: to.to_string(),
@@ -330,6 +357,7 @@ impl DiffSource {
             Self::Stash { index, .. } => format!("stash@{{{index}}}"),
             Self::Compare { base, other, .. } => format!("{base} → {other}"),
             Self::Turn { agent, .. } => format!("{agent} · last turn"),
+            Self::Request { label, .. } => label.clone(),
             Self::Range {
                 count, contiguous, ..
             } => {
@@ -694,6 +722,7 @@ impl State {
                             | DiffSource::Range { .. }
                             | DiffSource::Compare { .. }
                             | DiffSource::Turn { .. }
+                            | DiffSource::Request { .. }
                     )))
     }
 
@@ -1370,7 +1399,7 @@ impl State {
                 self.folders.focused = None;
                 self.files_scroll = ScrollPos::default();
                 Update {
-                    task: nav::scroll_y(FILES_ID, 0.0),
+                    task: nav::scroll_y(self.role.files_id(), 0.0),
                     output: Some(Output::SetTree(tree)),
                 }
             }
@@ -1471,6 +1500,7 @@ impl State {
         let Some(source) = &self.source else {
             let hint = match self.role {
                 Role::Local => "select a file in the working tree to see its changes",
+                Role::Request => "pick a request to see what it changes",
                 Role::Commit => {
                     "select a commit in the history (or a stash) to see what it changed"
                 }
@@ -1585,7 +1615,11 @@ impl State {
                     "Ignore whitespace changes".into()
                 },
             ))
-            .push(widgets::icon_button(t, "✕", t.dim, "close", Message::Close));
+            // A request's diff is a section of its page: nothing to close.
+            .push(
+                (self.role != Role::Request)
+                    .then(|| widgets::icon_button(t, "✕", t.dim, "close", Message::Close)),
+            );
 
         let tools = if self.has_selection() {
             let (selected, changes) = self.diff.line_counts[self.file].selected(&self.ranges);

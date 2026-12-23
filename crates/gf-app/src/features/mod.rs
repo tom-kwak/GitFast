@@ -3,6 +3,7 @@
 //! welcome) are plain functions.
 
 pub mod blame_view;
+pub mod change_requests;
 pub mod changes;
 pub mod code_view;
 pub mod command_log;

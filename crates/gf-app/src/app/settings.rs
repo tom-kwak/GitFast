@@ -387,9 +387,10 @@ impl App {
                         server_label(&account.protocol, &account.host)
                     ),
                 );
-                self.settings.remember_account(account);
+                self.settings.remember_account(account.clone());
                 self.save_settings();
-                self.refresh_settings_page(false)
+                let requests = self.accounts_changed(Some(&account));
+                Task::batch([requests, self.refresh_settings_page(false)])
             }
             M::UseHelper(helper) => self.helper_dialog(helper, None),
             M::EditGit => self.tool_dialog(Tool::Git),
@@ -951,6 +952,7 @@ impl App {
         if let Some(service) = service {
             self.remember_service(host, Some(service));
             self.flash(NoteKind::Info, format!("{host} is {}", service.name()));
+            return self.accounts_changed(None);
         }
         Task::none()
     }
@@ -1169,8 +1171,9 @@ impl App {
                 self.remember_service(&server, service);
                 let (kind, text) = login_note(&account, &check, missing_scope);
                 self.flash(kind, text);
-                self.settings.remember_account(account);
+                self.settings.remember_account(account.clone());
                 self.save_settings();
+                let requests = self.accounts_changed(Some(&account));
                 let refresh = if self.settings_open {
                     self.refresh_settings_page(false)
                 } else {
@@ -1180,7 +1183,7 @@ impl App {
                     Some(retry) => self.run_purpose(retry.purpose, retry.values, Vec::new()),
                     None => Task::none(),
                 };
-                Task::batch([refresh, again])
+                Task::batch([refresh, again, requests])
             }
             Err(error) => self.login_dialog(LoginAsk {
                 updating: (retry.is_none() && self.settings.accounts.contains(&account))
@@ -1231,9 +1234,12 @@ impl App {
                         account.username, account.host
                     ),
                 );
+                self.git_logins.retain(|s, _| s.host != account.host);
+                let requests = self.accounts_changed(None);
                 if self.settings_open {
-                    return self.refresh_settings_page(false);
+                    return Task::batch([requests, self.refresh_settings_page(false)]);
                 }
+                return requests;
             }
             Err(error) => self.flash(
                 NoteKind::Error,

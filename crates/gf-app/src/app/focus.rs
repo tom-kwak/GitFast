@@ -122,6 +122,16 @@ impl App {
                 }
             }
             Role::Local => panes.push(Pane::Changes),
+            Role::Request => {
+                panes.push(Pane::Requests);
+                if !tab.requests.in_files() {
+                    if tab.requests.has_picked() {
+                        panes.push(Pane::Request);
+                    }
+                    return panes;
+                }
+                panes.push(Pane::Files);
+            }
         }
         panes.push(Pane::Diff);
         panes
@@ -749,9 +759,11 @@ impl App {
                 .nav(n, snap.as_deref(), t)?
                 .map(Message::History),
             Pane::Files => tab
-                .commit_diff
+                .diff_mut(tab.code_view)
                 .files_nav(n, t, self.settings.appearance.history_file_dirs)?
-                .map(Message::CommitDiff),
+                .map(super::diff_message(tab.code_view)),
+            Pane::Requests => tab.requests.nav(n, t)?.map(Message::Requests),
+            Pane::Request => tab.requests.body_nav(n, t)?.map(Message::Requests),
             Pane::Changes => tab
                 .changes
                 .nav(
@@ -766,15 +778,14 @@ impl App {
                 let covered = match role {
                     Role::Commit => tab.blame.is_some(),
                     Role::Local => tab.conflict.is_some(),
+                    Role::Request => false,
                 };
                 if covered {
                     return None;
                 }
-                let wrap: fn(_) -> Message = match role {
-                    Role::Local => Message::LocalDiff,
-                    Role::Commit => Message::CommitDiff,
-                };
-                tab.diff_mut(role).diff_nav(n, t)?.map(wrap)
+                tab.diff_mut(role)
+                    .diff_nav(n, t)?
+                    .map(super::diff_message(role))
             }
         };
         // `.` opens the actions menu; from the keyboard it is centered.

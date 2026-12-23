@@ -442,7 +442,7 @@ impl App {
             status_line::Actions {
                 on_changes: tab
                     .is_some_and(|tab| {
-                        tab.terminal.tab_selected() || tab.code_view == diff_view::Role::Commit
+                        tab.terminal.tab_selected() || tab.code_view != diff_view::Role::Local
                     })
                     .then_some(Message::ShowChanges),
                 on_flash: Message::FlashPressed,
@@ -699,7 +699,7 @@ fn main_area<'a>(
             Message::CodeView(Role::Local),
             "● WORKING TREE",
             changed.filter(|&n| n > 0),
-            &if terminal_panel.is_none() && tab.code_view == Role::Commit {
+            &if terminal_panel.is_none() && tab.code_view != Role::Local {
                 format!("{working_hint} · ⌘] or ⌘E")
             } else {
                 format!("{working_hint} · ⌘]")
@@ -708,6 +708,17 @@ fn main_area<'a>(
             selected(Role::Local),
         ),
     ];
+    if let Some(link) = tab.requests.link() {
+        let what = link.terms.change;
+        tabs = tabs.push(mode_tab(
+            Message::CodeView(Role::Request),
+            &format!("⎇ {}S", what.to_uppercase()),
+            None,
+            &format!("{what}s of {} on {} · ⌘⇧P", link.project, link.host),
+            Role::Request.accent(t),
+            selected(Role::Request),
+        ));
+    }
     if tab.terminal.has_tab() {
         tabs = tabs.push(mode_tab(
             Message::ShowTerminalTab,
@@ -817,6 +828,50 @@ fn main_area<'a>(
             .spacing(4);
             let diff = frame(Pane::Diff, tab.local_diff.view(cx).map(Message::LocalDiff));
             column![tabs, list_split(t, list_cols, left.into(), diff),]
+                .spacing(4)
+                .width(Length::Fill)
+                .into()
+        }
+        // The list on the left; the picked one on the right, its files
+        // over the diff so that the diff keeps the width.
+        Role::Request => {
+            let list = frame(
+                Pane::Requests,
+                tab.requests.list_view(cx).map(Message::Requests),
+            );
+            let body: Element<'a, Message> = if tab.requests.in_files() {
+                let files = Cx {
+                    file_tree: appearance.history_file_dirs,
+                    ..cx
+                };
+                column![
+                    container(frame(
+                        Pane::Files,
+                        tab.request_diff.files_view(files).map(Message::RequestDiff),
+                    ))
+                    .height(Length::FillPortion(2)),
+                    container(frame(
+                        Pane::Diff,
+                        tab.request_diff.view(cx).map(Message::RequestDiff),
+                    ))
+                    .height(Length::FillPortion(5)),
+                ]
+                .spacing(4)
+                .into()
+            } else {
+                frame(
+                    Pane::Request,
+                    tab.requests.picked_body(cx).map(Message::Requests),
+                )
+            };
+            let detail = column![
+                tab.requests
+                    .picked_head(cx)
+                    .map(|head| head.map(Message::Requests)),
+                body,
+            ]
+            .spacing(4);
+            column![tabs, list_split(t, list_cols, list, detail.into())]
                 .spacing(4)
                 .width(Length::Fill)
                 .into()

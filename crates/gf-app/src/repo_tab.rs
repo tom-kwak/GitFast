@@ -954,6 +954,10 @@ pub struct RepoTab {
     pub local_diff: diff_view::State,
     /// Changes of a commit or stash (read-only, with a file list).
     pub commit_diff: diff_view::State,
+    /// Pull or merge requests of the project on its hosting service.
+    pub requests: crate::features::change_requests::State,
+    /// Changes of the picked one.
+    pub request_diff: diff_view::State,
     /// Main area mode: `Commit` = HISTORY over CHANGES (default),
     /// `Local` = WORKING TREE over CHANGES. The CHANGES view shows the
     /// matching diff (commit changes / local changes).
@@ -1030,6 +1034,8 @@ impl RepoTab {
             rebase_editor: None,
             local_diff: diff_view::State::new(diff_view::Role::Local),
             commit_diff: diff_view::State::new(diff_view::Role::Commit),
+            requests: Default::default(),
+            request_diff: diff_view::State::new(diff_view::Role::Request),
             code_view: diff_view::Role::Commit,
             blame_request: 0,
             history_request: 0,
@@ -1076,6 +1082,7 @@ impl RepoTab {
         match role {
             diff_view::Role::Local => &self.local_diff,
             diff_view::Role::Commit => &self.commit_diff,
+            diff_view::Role::Request => &self.request_diff,
         }
     }
 
@@ -1083,6 +1090,7 @@ impl RepoTab {
         match role {
             diff_view::Role::Local => &mut self.local_diff,
             diff_view::Role::Commit => &mut self.commit_diff,
+            diff_view::Role::Request => &mut self.request_diff,
         }
     }
 }

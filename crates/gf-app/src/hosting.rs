@@ -1,6 +1,6 @@
 //! Hosting providers registered by the desktop application.
 
-use gf_hosting::{ApiError, Providers, TokenOwner, UserApi};
+use gf_hosting::{ApiError, HostingError, Providers, TokenOwner, UserApi};
 
 pub static PROVIDERS: Providers<'static> =
     Providers::new(&[&gf_hosting_github::GitHub, &gf_hosting_gitlab::GitLab]);
@@ -10,6 +10,8 @@ pub static PROVIDERS: Providers<'static> =
 #[derive(Debug, Clone)]
 pub struct HostingApi {
     client: Option<reqwest::Client>,
+    /// For everything past the token's owner.
+    requests: Result<gf_hosting::http::Client, HostingError>,
     /// Sends every request to this origin instead, the path kept (tests).
     origin: Option<String>,
 }
@@ -21,8 +23,10 @@ impl HostingApi {
             .timeout(std::time::Duration::from_secs(10))
             .build()
             .ok();
+        let requests = gf_hosting::http::Client::new(concat!("gf/", env!("CARGO_PKG_VERSION")));
         Self {
             client,
+            requests,
             origin: None,
         }
     }
@@ -32,6 +36,7 @@ impl HostingApi {
     pub fn off() -> Self {
         Self {
             client: None,
+            requests: Err(HostingError::Unavailable("no hosting API".into())),
             origin: None,
         }
     }
@@ -43,6 +48,15 @@ impl HostingApi {
             origin: Some(origin.into()),
             ..Self::new()
         }
+    }
+
+    /// What a project is opened with.
+    ///
+    /// # Errors
+    ///
+    /// When the system's TLS cannot be set up.
+    pub fn requests(&self) -> Result<gf_hosting::http::Client, HostingError> {
+        self.requests.clone()
     }
 
     pub async fn token_owner(&self, api: &UserApi, token: &str) -> Result<TokenOwner, ApiError> {

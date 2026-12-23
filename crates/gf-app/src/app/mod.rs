@@ -20,6 +20,7 @@ mod advanced;
 mod agent_sessions;
 mod agents;
 mod branch_delete;
+mod change_requests;
 mod checkout;
 mod clone;
 mod dialogs;
@@ -46,6 +47,8 @@ mod quit;
 #[cfg(test)]
 mod regression_tests;
 mod repo_tabs;
+#[cfg(test)]
+mod request_tests;
 mod reveal;
 mod settings;
 mod terminals;
@@ -114,6 +117,11 @@ pub enum OpKind {
     CopyIncluded,
     Commit,
     Fetch,
+    /// Fetching a pull or merge request's branch, to switch to it.
+    BringRequest {
+        branch: String,
+        head: Oid,
+    },
     Push {
         branch: Option<String>,
         /// Explicit destination; `None` pushes the current branch.
@@ -240,6 +248,12 @@ pub enum Message {
     History(history::Message),
     LocalDiff(diff_view::Message),
     CommitDiff(diff_view::Message),
+    RequestDiff(diff_view::Message),
+    /// The active tab's pull or merge requests.
+    Requests(crate::features::change_requests::Message),
+    GitLoginFound(change_requests::GitServer, Option<String>),
+    /// An answer for those of tab `RepoId`.
+    RequestsOf(RepoId, crate::features::change_requests::Message),
     /// Switch the code view between local and commit changes.
     CodeView(diff_view::Role),
     ShowTerminalTab,
@@ -509,6 +523,9 @@ pub struct App {
     runner: GitRunner,
     /// Asks hosting services whose token it is (log-in checks).
     hosting_api: crate::hosting::HostingApi,
+    /// Who git itself logs in as on servers without an account in gf;
+    /// `None`: nobody, or still being asked.
+    git_logins: HashMap<change_requests::GitServer, Option<String>>,
     /// Asks GitHub for new releases and downloads them.
     updates_api: update::UpdateApi,
     /// A newer gf, from noticed to installed.
@@ -626,6 +643,15 @@ pub struct App {
     turns_ended: Vec<u64>,
 }
 
+/// The message a diff of `role` sends.
+fn diff_message(role: diff_view::Role) -> fn(diff_view::Message) -> Message {
+    match role {
+        diff_view::Role::Local => Message::LocalDiff,
+        diff_view::Role::Commit => Message::CommitDiff,
+        diff_view::Role::Request => Message::RequestDiff,
+    }
+}
+
 impl App {
     pub fn boot(paths: AppPaths, settings: Settings) -> (Self, Task<Message>) {
         let agent_socket = gf_agent::transport::endpoint(
@@ -658,6 +684,7 @@ impl App {
             bus,
             runner,
             hosting_api: crate::hosting::HostingApi::new(),
+            git_logins: HashMap::new(),
             updates_api: update::UpdateApi::new(),
             update: update::UpdateState::Idle,
             update_check: update::CheckState::NotYet,
@@ -1259,6 +1286,13 @@ impl App {
             }
             Message::LocalDiff(m) => self.on_diff_message(diff_view::Role::Local, m),
             Message::CommitDiff(m) => self.on_diff_message(diff_view::Role::Commit, m),
+            Message::RequestDiff(m) => self.on_diff_message(diff_view::Role::Request, m),
+            Message::Requests(m) => match self.active_tab().map(|tab| tab.repo.id()) {
+                Some(id) => self.on_requests(id, m),
+                None => Task::none(),
+            },
+            Message::GitLoginFound(server, user) => self.git_login_found(server, user),
+            Message::RequestsOf(id, m) => self.on_requests(id, m),
             Message::CodeView(role) => {
                 if let Some(tab) = self.active_tab_mut() {
                     let leaving_terminal = tab.terminal.tab_selected();
@@ -1267,10 +1301,15 @@ impl App {
                         self.focus_pane(match role {
                             diff_view::Role::Commit => Pane::History,
                             diff_view::Role::Local => Pane::Changes,
+                            diff_view::Role::Request => Pane::Requests,
                         });
                     }
                 }
-                Task::none()
+                if role == diff_view::Role::Request {
+                    self.requests_shown()
+                } else {
+                    Task::none()
+                }
             }
             Message::ShowTerminalTab => self.open_terminal(),
             Message::Commit(m) => {
@@ -1744,10 +1783,7 @@ impl App {
         let Some(tab) = self.active_tab_mut() else {
             return Task::none();
         };
-        let wrap = match role {
-            diff_view::Role::Local => Message::LocalDiff,
-            diff_view::Role::Commit => Message::CommitDiff,
-        };
+        let wrap = diff_message(role);
         let Update { task, output } = tab.diff_mut(role).update(m);
         let task = task.map(wrap);
         match output {
@@ -1913,14 +1949,15 @@ impl App {
                         tab.history.restore_scroll().map(Message::History)
                     })
             }
+            Shortcut::Requests => self.show_requests(),
             // ⌘E opens/closes the working tree (swaps the main area mode).
             Shortcut::ToggleLocal => {
                 let Some(tab) = self.active_tab() else {
                     return Task::none();
                 };
                 let role = match tab.code_view {
-                    diff_view::Role::Commit => diff_view::Role::Local,
                     diff_view::Role::Local => diff_view::Role::Commit,
+                    diff_view::Role::Commit | diff_view::Role::Request => diff_view::Role::Local,
                 };
                 self.update(Message::CodeView(role))
             }

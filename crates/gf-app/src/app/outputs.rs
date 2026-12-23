@@ -395,10 +395,7 @@ impl App {
                     .map(move |done| Message::DiffFinished(id, role, done))
             }
             diff_view::Output::Copy { text, what } => self.copy_text(text, &what),
-            diff_view::Output::Menu(menu) => self.open_menu(menu.map(|m| match role {
-                diff_view::Role::Local => Message::LocalDiff(m),
-                diff_view::Role::Commit => Message::CommitDiff(m),
-            })),
+            diff_view::Output::Menu(menu) => self.open_menu(menu.map(super::diff_message(role))),
             diff_view::Output::DiscardSubmodule(path) => {
                 self.confirm_discard(vec![path], Vec::new(), Vec::new())
             }
@@ -426,7 +423,7 @@ impl App {
                 self.open_code_view(path, version, Some(comparison))
             }
             diff_view::Output::FileMenu { menu, highlight } => {
-                let open = self.open_menu(menu.map(Message::CommitDiff));
+                let open = self.open_menu(menu.map(super::diff_message(role)));
                 let load = highlight.map_or_else(Task::none, |i| {
                     self.on_diff(role, diff_view::Output::Highlight(i))
                 });
@@ -857,7 +854,7 @@ impl App {
             sidebar::Output::RebaseOnto(onto) => self.ask_rebase_onto(onto),
             sidebar::Output::Compare(branch) => self.show_compare(&branch),
             sidebar::Output::WorkHistory(branch) => self.show_work_history(branch),
-            sidebar::Output::NewWorktree(branch) => self.new_worktree_dialog(Some(branch)),
+            sidebar::Output::NewWorktree(branch) => self.new_worktree_dialog(Some(branch), None),
             sidebar::Output::CopyName(name) => self.copy_text(name.clone(), &name),
             sidebar::Output::SectionMenu(menu) => self.open_menu(menu.map(Message::Sidebar)),
             sidebar::Output::Fetch(None) => self.on_toolbar(toolbar::Message::Fetch),
@@ -1100,11 +1097,7 @@ impl App {
         let Some(tab) = self.active_tab() else {
             return Task::none();
         };
-        let diff = match tab.code_view {
-            diff_view::Role::Local => &tab.local_diff,
-            diff_view::Role::Commit => &tab.commit_diff,
-        };
-        match diff.selected_text() {
+        match tab.diff(tab.code_view).selected_text() {
             Some((text, what)) => self.copy_text(text, &what),
             None => Task::none(),
         }
