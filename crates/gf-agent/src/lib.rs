@@ -19,4 +19,4 @@ pub mod transport;
 
 pub use event::{AgentEvent, EventKind, SubagentRef, Tool};
 pub use provider::Provider;
-pub use session::{Activity, MAX_STEPS, Session, Subagent};
+pub use session::{Activity, Ask, MAX_STEPS, Session, Subagent};

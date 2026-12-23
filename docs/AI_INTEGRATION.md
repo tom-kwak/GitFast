@@ -25,7 +25,7 @@ gf 내장 터미널에서 직접 실행한 Claude Code, Codex, GitHub Copilot CL
 
 | | 도구 시작/끝 | 권한 | 서브 에이전트 | 턴 끝·중단 | 설정 파일 |
 |---|---|---|---|---|---|
-| claude | `PreToolUse` / `PostToolUse`, 실패 `PostToolUseFailure` | `PermissionRequest`, `Notification` | `SubagentStart/Stop`, 도구 `Agent` | `Stop`, `StopFailure` | `$CLAUDE_CONFIG_DIR` 또는 `~/.claude`의 `settings.json` |
+| claude | `PreToolUse` / `PostToolUse`, 실패 `PostToolUseFailure`·`PermissionDenied` | `PermissionRequest`, `Notification`(입력 대기는 §3.5) | `SubagentStart/Stop`, 도구 `Agent` | `Stop`, `StopFailure`·`Interrupt` | `$CLAUDE_CONFIG_DIR` 또는 `~/.claude`의 `settings.json` |
 | codex | `PreToolUse` / `PostToolUse` | `PermissionRequest` | `SubagentStart/Stop`, 도구 `collaborationspawn_agent` | `Stop`, `Interrupt` | `$CODEX_HOME` 또는 `~/.codex`의 `config.toml` `[hooks]` |
 | copilot | claude와 같음 | `Notification`(`permission_prompt`) | 시작은 서브 에이전트의 `UserPromptSubmit`, 끝 `SubagentStop`, 도구 `Agent` | `Stop` | gf 전용 `$COPILOT_HOME/hooks/gf.json`(기본 `~/.copilot`) |
 
@@ -60,17 +60,37 @@ gf 내장 터미널에서 직접 실행한 Claude Code, Codex, GitHub Copilot CL
 **소켓**
 
 - 이름에 pid와 임의 64비트를 넣고 폴더는 사용자 전용(0700)입니다. 맞출 수 없으면 열지 않습니다. 공유 `/tmp`는 쓰지 않습니다. Windows는 첫 인스턴스로만 pipe를 만듭니다.
-- 소켓을 연 뒤에 띄운 셸에만 `GF_AGENT_SOCKET`을 넣습니다. 다른 gf, gf 밖, 모르는 제공자의 이벤트는 버립니다.
+- 소켓을 연 뒤에 띄운 셸에만 `GF_AGENT_SOCKET`을 넣습니다. 다른 gf, gf 밖, 모르는 제공자의 이벤트는 버립니다. Codex는 셸 번호를 믿을 수 없어 따로 다룹니다(§3.4).
 
 **설치**
 
-- Settings → AGENTS의 `[ Enable ]`·`[ Disable ]`이 `Confirm::change`를 거쳐 실행합니다. gf 항목만 넣고 지우며 JSON 키 순서와 TOML 주석을 유지합니다.
+- Settings → AGENTS의 `[ Enable ]`·`[ Update ]`·`[ Disable ]`이 `Confirm::change`를 거쳐 실행합니다. gf 항목만 넣고 지우며 JSON 키 순서와 TOML 주석을 유지합니다.
 - 브리지를 `<data>/bin/gf-agent-hook`에 복사하고 그 절대 경로를 설정에 넣습니다. 앱을 옮기거나 업데이트해도 경로가 같습니다. 시작할 때 동봉본과 다르면 교체합니다.
 - 경로에 공백이 있으면 sh, cmd, PowerShell 모두에서 통하는 따옴표가 없습니다. Windows에서는 `/` 구분자와 8.3 짧은 이름을 쓰고, 안 될 때만 따옴표로 감쌉니다(`platform::hook_path`).
 - 처음 바꿀 때 `<파일>.gf-backup`을 남기고, 임시 파일에 쓴 뒤 통째로 교체합니다. 설정 파일이 심볼릭 링크면 대상을 고치고 링크는 둡니다.
 - Copilot의 `settings.json`은 Copilot이 고쳐 쓰므로 건드리지 않습니다. 전용 파일만 쓰고, 빼면 지웁니다. `matcher`는 정규식으로 읽히므로 넣지 않습니다.
 - 패키지 스크립트가 `gf-agent-hook`을 `gf` 옆에 둡니다. 개발 빌드에서는 `cargo build -p gf-agent`가 따로 필요합니다.
 - 테스트는 사용자 홈을 읽지도 쓰지도 않습니다(`agents::Home`이 `cfg(test)`에서 비어 있음).
+
+### 3.4 Codex 공유 서버 (0.179.0, macOS)
+
+Codex는 백그라운드 서버(`codex app-server`) 하나에서 모든 터미널의 세션과 hook을 실행합니다. 그래서 `GF_AGENT_SOCKET`·`GF_TERMINAL_ID`는 **서버를 처음 띄운 셸의 값**이고, 그 gf가 끝나면 이벤트가 없는 소켓으로 갑니다. TUI가 끝나도 `SessionEnd`가 바로 오지 않습니다. `session_id`와 `cwd`는 정확합니다. `Provider::shared_server`인 제공자는 다음과 같이 다룹니다.
+
+- **소켓 찾기**: gf가 소켓 경로를 `<data>/agent-endpoints/<pid>`에 적고(`transport::publish`), 브리지는 환경 변수의 소켓에 보낸 뒤 적힌 나머지 gf에도 셸 번호 없이 보냅니다. gf가 도는 동안 `<pid>.lock`을 잠그므로, 잠금이 풀린 파일은 다음 gf나 브리지가 지웁니다. `GF_HOME`이 다른 gf는 서로 찾지 못합니다.
+- **셸 찾기**(`terminal::State::claim`): 그 세션을 이미 보이는 셸, 이어가려고 연 셸이나 Ctrl+Z로 멈춘 셸 순입니다. 처음 보는 세션은 `SessionStart`·`UserPromptSubmit`일 때만 추정합니다.
+  - Codex가 도는 셸이고, 폴더나 타이틀이 `cwd`와 맞고, hook 실행 전 30초 안에 Return을 눌렀어야 합니다. Return 하나는 프롬프트 하나에만 씁니다.
+  - 프로그램 이름이 `node`(npm)이거나 알 수 없으면(Windows) 타이틀이 `cwd`의 폴더를 가리켜야 합니다.
+  - 맞는 셸이 없으면 gf 밖의 세션으로 보고 버립니다. 한계: 같은 폴더의 쉬는 Codex에 막 Return을 눌렀다면 밖의 세션이 붙을 수 있습니다.
+- **중복 hook**: Codex는 Claude Code 설정을 가져올 때 gf의 Claude hook도 `hooks.json`에 복사합니다. `event::parse`는 Codex 입력(`turn_id`, `rollout-*.jsonl`)이 다른 제공자 이름으로 오면 버립니다. `hooks.json`은 고치지 않습니다: 항목 순서가 바뀌면 다른 도구 hook의 신뢰 기록이 어긋납니다.
+
+### 3.5 Claude Code의 함정 (2.1.356, macOS)
+
+- **버전별 이벤트**: 모르는 이벤트가 설정에 있으면 Claude가 **시작할 때마다 경고 창을 띄웁니다**(2.1.300). 그래서 설치할 때 `claude --version`을 읽어 그 버전이 아는 이벤트만 넣고, 버전을 읽지 못하면 넣지 않습니다(`Provider::newer_events`). `Interrupt`는 2.1.330에 없고 2.1.337에 있습니다.
+- **예전 hook 갱신**: gf가 읽는 이벤트가 설정에 빠져 있으면 `HookState::Outdated`입니다. 설정은 저절로 바꾸지 않고, 상태줄의 `✦ update agent hook`과 AGENTS의 `[ Update ]`로 안내합니다.
+- **입력 대기**: `AskUserQuestion`은 권한 확인을 끈 모드에서도 `PermissionRequest`로 오며, 도구 이름 대신 질문을 보입니다(`Ask::Question`). `Notification`의 `agent_needs_input`, `elicitation_dialog`, `elicitation_url_dialog`도 입력 대기입니다. 쉬는 중에 온 알림은 풀어 줄 이벤트가 없으므로 턴 중에만 받습니다. `elicitation_*`은 문서만 보고 넣었습니다.
+- **시작 없는 `SubagentStop`**: 턴이 끝날 때 내부용 에이전트가 `agent_type`이 빈 `SubagentStop`만 보냅니다. 처음 보는 id이고 종류가 없으면 버립니다.
+- **백그라운드 세션**(`claude --bg`, `/bg`): hook의 `GF_TERMINAL_ID`는 supervisor를 처음 띄운 셸을 가리킵니다. 이런 세션에는 `CLAUDE_JOB_DIR`이 있으므로 브리지가 보내지 않습니다(`Provider::background_env`). `claude attach`로 연 셸은 타이틀로만 작업 중을 알고, 권한 대기는 보이지 않습니다.
+- Claude Code 안에서 gf를 띄워 시험하면 `CLAUDE_CODE_DISABLE_TERMINAL_TITLE`이 넘어와 타이틀이 오지 않습니다. 환경 변수를 비우고 띄웁니다.
 
 ## 4. 화면
 
@@ -87,13 +107,13 @@ gf 내장 터미널에서 직접 실행한 Claude Code, Codex, GitHub Copilot CL
 - **카드 배정**은 에이전트의 `cwd`를 담은 가장 깊은 워크트리입니다. 셸로 보내는 것은 `GF_TERMINAL_ID`입니다. 배정은 `App::refresh_agent_cards`가 미리 계산하고 `view()`는 읽기만 합니다.
 - **시작**은 카드 버튼과 `s`, `a`(에이전트가 없을 때)가 맡습니다. 연결된 에이전트가 있을 때만 보입니다. `⇧A`를 쓰지 않는 이유는 시프트 글자가 패널로 오지 않기 때문입니다(`events::nav_key`).
 - **상태줄**은 알림 전용입니다. 가장 급한 하나만 보이고 누르면 그 셸로 갑니다. 연결된 에이전트 없이 CLI만 설치돼 있으면 AGENTS 화면을 볼 때까지 `✦ connect agent`를 보입니다(`agents_seen`).
-- **hook 전 표시**: Codex는 첫 프롬프트에서야 `SessionStart`를 보냅니다(0.179.0). 그 전에는 셸을 차지한 프로그램 이름으로 `○ ready`를 보입니다(`Session::quiet_agent_card`). 연결하지 않은 에이전트에는 보이지 않습니다.
+- **hook 전 표시**: Codex는 첫 프롬프트에서야 `SessionStart`를 보냅니다(0.179.0). 그 전에는 셸을 차지한 프로그램 이름으로 `○ ready`를 보입니다(`Session::quiet_agent_card`). 연결하지 않은 에이전트에는 보이지 않습니다. hook이 오지 않아도 타이틀 앞에서 작업 기호(`Provider::busy_marks`)가 돌면 작업 중으로 보입니다(`title::busy`).
 - **제품 마크**(`widgets::agent_logo`)는 브랜드 색 그대로 그립니다. "색은 토큰만"의 예외이고 출처는 `assets/agents/NOTICE.md`에 있습니다. SVG 핸들은 한 번만 만듭니다(매 프레임 만들면 바이트를 매번 해시).
 - **gf가 뒤에 있을 때**는 `request_user_attention`을 보냅니다: 권한 요청은 `Critical`, 턴 끝은 `Informational`. 알림 센터 배너는 앱 서명이 필요해 아직 없습니다.
 
 ### 4.1 상태 전이의 함정
 
-- Esc로 턴을 멈추면 에이전트가 hook을 보내지 않습니다. 작업 중인 에이전트가 hook도 화면 출력도 없이 10초(`AGENT_QUIET`)면 대기로 돌립니다. 백그라운드 서브 에이전트가 있으면 90초입니다. 이후 같은 턴의 이벤트가 오면 다시 작업 중이 됩니다.
+- Esc로 턴을 멈추면 Codex와 `Interrupt`가 있는 Claude는 바로 알리지만, 나머지는 hook을 보내지 않습니다. 작업 중인 에이전트가 hook도 화면 출력도 없이 10초(`AGENT_QUIET`)면 대기로 돌립니다. 백그라운드 서브 에이전트가 있으면 90초입니다. 이후 같은 턴의 이벤트가 오면 다시 작업 중이 됩니다.
 - `Interrupt`·`StopFailure`(`EventKind::TurnAborted`)는 `SubagentStop` 없이 오므로 서브 에이전트 표시를 모두 지웁니다.
 - 턴 중에 다시 온 같은 세션의 `SessionStart`(컨텍스트 압축, resume)는 턴을 끝내지 않습니다. 새 세션 시작(`/clear`)도 턴 종료로 세지 않습니다.
 - 셸이 프롬프트로 돌아오거나 `SessionEnd`가 오면 에이전트 상태를 지웁니다.
@@ -105,11 +125,11 @@ gf 내장 터미널에서 직접 실행한 Claude Code, Codex, GitHub Copilot CL
 
 | | 요청 | 거절 |
 |---|---|---|
-| Claude 2.1.337 | `PreToolUse` → `PermissionRequest` → 약 6초 뒤 `Notification`(도구 정보 없음) | No·Esc 모두 hook 없음. JSONL 기록에서 같은 세션·프롬프트의 거절 항목을 찾습니다 |
+| Claude 2.1.356 | `PreToolUse` → `PermissionRequest` → 약 6초 뒤 `Notification`(도구 정보 없음) | `Interrupt`가 바로 옵니다. 설치된 hook에 `Interrupt`가 없으면 No·Esc 모두 hook이 없어, JSONL 기록에서 같은 세션·프롬프트의 거절 항목을 찾습니다 |
 | Codex 0.174.0 | `PreToolUse` → `PermissionRequest` | Ctrl+C에 `Interrupt`가 옵니다 |
 | Copilot 1.0.118~122 | `PreToolUse` → `Notification`(도구 없음, 앞선 도구를 표시) | Esc는 hook 없음. `events.jsonl`에서 마지막 요청의 `permission.completed`가 거절이고 알림보다 뒤인지 봅니다 |
 
-Claude의 공개 `PermissionDenied` hook은 자동 모드의 분류기가 거절할 때만 오므로 쓸 수 없습니다.
+Claude의 `PermissionDenied` hook은 자동 모드의 분류기가 거절할 때만 옵니다. 도구 실패로 읽을 뿐, 사용자의 거절을 아는 데는 쓸 수 없습니다.
 
 ### 4.3 개인정보
 
