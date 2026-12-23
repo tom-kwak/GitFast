@@ -9613,6 +9613,45 @@ fn shots_of_card_agent_button() {
     });
 }
 
+/// Draws Settings → AGENTS with a hook of an older gf, and its offer in the
+/// status line, in each look.
+/// `GF_SHOT_DIR=<dir> cargo test -p gf-app -- --ignored shots_of_an_outdated`.
+#[tokio::test]
+#[ignore = "writes screenshots; run by hand"]
+async fn shots_of_an_outdated_agent_hook() {
+    use crate::features::settings_view::{AgentRow, Probe};
+    use gf_agent::install::HookState;
+    let Some(dir) = std::env::var_os("GF_SHOT_DIR") else {
+        return;
+    };
+    let dir = std::path::PathBuf::from(dir);
+    std::fs::create_dir_all(&dir).expect("shot dir");
+    let row = |key: &str, hook| AgentRow {
+        provider: gf_agent::provider::find(key).expect("provider"),
+        file: PathBuf::from("settings.json"),
+        found: true,
+        hook: Probe::Known(hook),
+        after_install: None,
+        additional_hook_file: None,
+    };
+    for theme in ["dark", "modern-light", "studio-dark"] {
+        let mut ui = Ui::open().await;
+        ui.app.set_theme(theme);
+        let rows = vec![
+            row("claude", HookState::Outdated("gf-agent-hook".into())),
+            row("codex", HookState::Installed("gf-agent-hook".into())),
+            row("copilot", HookState::Absent),
+        ];
+        ui.app.settings_page.agents = rows.clone();
+        ui.settle();
+        ui.shoot(&dir, &format!("{theme}-update-offer"));
+        let _ = ui.send(Message::ConnectAgents).await;
+        ui.app.settings_page.agents = rows;
+        ui.settle();
+        ui.shoot(&dir, &format!("{theme}-update-settings"));
+    }
+}
+
 /// Draws the worktrees panel in each look, case by case: only the main
 /// tree; then linked trees on a branch with work of its own (open in a tab,
 /// touching a file main also changed), detached, locked, and one whose
@@ -10118,6 +10157,52 @@ async fn settings_connect_an_agent_and_disconnect_it() {
     assert!(!text.contains("gf-agent-hook"), "{text}");
     assert_eq!(claude(&ui), Some(Probe::Known(HookState::Absent)));
     assert!(ui.shows("Claude Code no longer reports to gf"));
+}
+
+/// Hooks an older gf put in lack events: the status line and Settings say
+/// so, and Update adds them.
+#[tokio::test]
+async fn settings_update_the_hook_of_an_older_gf() {
+    use gf_agent::install::{self, Change, HookState};
+    let mut ui = Ui::open().await;
+    let home = tempfile::tempdir().expect("home");
+    let shipped = home.path().join("shipped-bridge");
+    std::fs::write(&shipped, "bridge").expect("bridge");
+    ui.app.agent_home = agents::Home::at(home.path(), Some(shipped));
+    let claude = gf_agent::provider::find("claude").expect("claude");
+    let target = install::target(claude, home.path(), |_| None).expect("target");
+    install::apply(&target, &Change::Install("/old/gf-agent-hook".into(), None)).expect("install");
+    let old = std::fs::read_to_string(&target.file)
+        .expect("settings")
+        .replace("\"SubagentStop\"", "\"Setup\"");
+    std::fs::write(&target.file, old).expect("an older gf's hooks");
+
+    let _ = ui.send(Message::Key(Shortcut::Settings)).await;
+    let _ = ui
+        .send(Message::Settings(settings_view::Message::Section(
+            settings_view::Section::Agents,
+        )))
+        .await;
+    assert!(ui.shows("hook of an older gf"));
+    // Offered only for an agent that is here to use them.
+    assert_eq!(ui.app.settings_page.outdated_agents().count(), 0);
+    for row in &mut ui.app.settings_page.agents {
+        row.found = true;
+    }
+    assert!(ui.shows("update agent hook"));
+
+    ui.click("Update").await;
+    assert_eq!(
+        ui.app.dialog.as_ref().map(|d| d.title.as_str()),
+        Some("Update Claude Code")
+    );
+    let _ = ui.send(Message::Dialog(dialog::Message::Submit)).await;
+    let state = install::state(&target, || None).expect("state");
+    assert!(
+        matches!(&state, HookState::Installed(c) if !c.contains("/old/")),
+        "{state:?}"
+    );
+    assert!(!ui.shows("hook of an older gf") && !ui.shows("update agent hook"));
 }
 
 #[tokio::test]

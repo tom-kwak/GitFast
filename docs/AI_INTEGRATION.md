@@ -63,12 +63,15 @@ pub struct Provider {
     pub project_in_title: bool,       // 타이틀 끝에 " | 프로젝트"가 붙음 (Codex)
     pub idle_titles: &'static [&'static str], // 작업 이름이 아닌 타이틀: "Claude Code"
     pub shared_server: bool,          // hook이 터미널들이 함께 쓰는 서버에서 실행됨 (Codex, §3.4)
+    pub background_env: Option<&'static str>, // 백그라운드 세션에만 있는 환경 변수 (Claude, §3.5)
+    pub busy_marks: Option<(char, char)>,     // 작업 중 타이틀 앞에서 도는 기호의 범위
+    pub newer_events: &'static [(&'static str, Version)], // 구버전이 모르는 이벤트와 그 버전 (§3.5)
 }
 ```
 
 | | 프롬프트 | 도구 시작/끝 | 권한 | 서브 에이전트 | 턴 끝·중단 | 설정 파일 |
 |---|---|---|---|---|---|---|
-| claude | `UserPromptSubmit` | `PreToolUse` / `PostToolUse` | `PermissionRequest`, `Notification`(`permission`) | `SubagentStart/Stop`, 도구 `Agent` | `Stop`, 중단 `StopFailure` | `$CLAUDE_CONFIG_DIR` 또는 `~/.claude/settings.json` |
+| claude | `UserPromptSubmit` | `PreToolUse` / `PostToolUse`, 실패 `PostToolUseFailure`·`PermissionDenied` | `PermissionRequest`, `Notification`(`permission`, 입력 대기는 §3.5) | `SubagentStart/Stop`, 도구 `Agent` | `Stop`, 중단 `StopFailure`·`Interrupt` | `$CLAUDE_CONFIG_DIR` 또는 `~/.claude/settings.json` |
 | codex | `UserPromptSubmit` | `PreToolUse` / `PostToolUse` | `PermissionRequest` | `SubagentStart/Stop`, 도구 `collaborationspawn_agent` | `Stop`, 중단 `Interrupt` | `$CODEX_HOME` 또는 `~/.codex/config.toml`의 `[hooks]` |
 | copilot | `UserPromptSubmit` | `PreToolUse` / `PostToolUse`, 실패 `PostToolUseFailure` | `Notification`(`permission_prompt`) | 시작은 서브 에이전트의 `UserPromptSubmit`, 끝 `SubagentStop`, 도구 `Agent` | `Stop` | gf 전용 파일 `$COPILOT_HOME/hooks/gf.json`(기본 `~/.copilot`) |
 
@@ -85,8 +88,9 @@ pub struct AgentEvent {
 }
 pub enum EventKind {
     SessionStarted, PromptSubmitted,
-    ToolStarted(Tool), ToolFinished(Tool),   // Tool { name, summary: "Edit src/x.rs", files, spawns }
+    ToolStarted(Tool), ToolFinished(Tool),   // Tool { name, summary: "Edit src/x.rs", files, spawns, question }
     PermissionAsked(Option<Tool>),
+    InputAsked(Option<String>),              // 권한이 아닌 입력 대기 창 (알림 문구)
     SubagentStarted, SubagentStopped { message },
     TurnEnded { message }, SessionEnded,
 }
@@ -123,6 +127,17 @@ Codex는 기본값(`daemon_auto_start`)으로 백그라운드 서버(`codex app-
 - **타이틀 대비책**: hook이 아직 오지 않은 Codex도 타이틀에 도는 점자 기호와 작업 이름이 있으면(`⠹ Fix it | gf`) 카드가 작업 중으로 깜빡입니다(`title::busy`). hook 신뢰 전에도 동작합니다.
 - **중복 hook**: Codex는 Claude Code 설정을 가져올 때 gf의 Claude hook도 `hooks.json`에 복사합니다. 그러면 같은 이벤트가 `claude`로도 와서, 번호가 가리키는 셸의 Claude를 덮어쓸 수 있습니다. `event::parse`는 Codex 입력(`turn_id`, `rollout-*.jsonl`)이 다른 제공자 이름으로 오면 버립니다. `hooks.json`은 고치지 않습니다: 항목 순서가 바뀌면 다른 도구 hook의 신뢰 기록(`hooks.json:<event>:<순서>`)이 어긋납니다.
 
+### 3.5 Claude Code에서 확인한 것 (2026-12-23, macOS, 2.1.356)
+
+격리한 `CLAUDE_CONFIG_DIR`과 모의 API 서버로 실제 CLI를 돌려 hook을 기록했습니다.
+
+- **중단**: Esc, 권한 창의 Esc와 No는 바로 `Interrupt`를 보냅니다(`reason`은 `stop` 또는 `permission_denied`). 뒤따르는 `Stop`이나 `PostToolUseFailure`는 없었습니다. `TurnAborted`로 읽어 바로 프롬프트 대기로 바꿉니다. `Interrupt`가 없는 버전에서는 10초 조용함(`AGENT_QUIET`)과 대화 기록 확인(`permission_watch.rs`)이 계속 맡습니다.
+- **버전별 이벤트**: `Interrupt`는 2.1.330에 없고 2.1.337에 있습니다. 모르는 버전은 나머지 hook을 실행하지만, **시작할 때마다 설정 경고 창을 띄웁니다**(2.1.300에서 확인). 그래서 설치할 때 `claude --version`을 읽어 그 버전이 아는 이벤트만 넣습니다(`Provider::newer_events`, `install::events`). 버전을 읽지 못하면 넣지 않습니다.
+- **예전 hook 갱신**: gf가 읽는 이벤트가 설정에 빠져 있으면 `HookState::Outdated`입니다. 버전에 달린 이벤트만 빠졌을 때만 CLI를 실행해 버전을 확인합니다. 설정 파일은 저절로 바꾸지 않습니다. 상태줄에 `✦ update agent hook`, Settings → AGENTS에 `⚠ on · hook of an older gf`와 `[ Update ]`를 보이고 `Confirm::change`를 거칩니다.
+- **입력 대기**: `AskUserQuestion`은 `PermissionRequest`로 오며(권한 확인을 끈 모드에서도) 도구 이름 대신 질문을 보입니다(`asks: Which one?`, `Ask::Question`). `Notification`의 `agent_needs_input`, `elicitation_dialog`, `elicitation_url_dialog`도 입력 대기로 읽습니다. 쉬는 중에 온 알림은 풀어 줄 이벤트가 없으므로 턴 중에만 받습니다. `elicitation_*`은 문서만 보고 넣었습니다.
+- **시작 없는 `SubagentStop`**: 턴이 끝날 때 Claude 내부용 에이전트가 `agent_type`이 빈 `SubagentStop`만 보냅니다. 처음 보는 id이고 종류가 없으면 버립니다.
+- **백그라운드 세션**(`claude --bg`, `/bg`): 별도 supervisor가 실행하므로 hook의 `GF_TERMINAL_ID`는 supervisor를 처음 띄운 셸을 가리킵니다. 이런 세션에는 `CLAUDE_JOB_DIR`이 있으므로 브리지가 보내지 않습니다. `claude attach`로 연 셸은 hook이 없어, 타이틀의 `◐`/`◑`로 작업 중을 보입니다. 권한 대기는 보이지 않습니다.
+
 ## 4. 화면과 git 연결
 
 PLAN.md §4-1(터미널 스타일), §4-2(상호작용 원칙)를 따릅니다. 툴바에는 넣지 않습니다(git 명령 전용).
@@ -132,8 +147,8 @@ PLAN.md §4-1(터미널 스타일), §4-2(상호작용 원칙)를 따릅니다. 
 | 터미널 셸 목록(`terminal/list.rs`) | ✅ 셸 이름 대신 제품 마크와 첫 글자를 대문자로 쓴 제공자 키(`✺ Claude`, 아래 "제품 마크"). 표시는 WORKTREES 카드·상태줄과 같은 기호·색입니다: `◐` 작업 중(accent), `?` 권한 대기(warning), `○` 프롬프트 대기(흐리게), `✓` 안 본 완료(success). 셸의 `●`(프로그램 실행)·`❯`(프롬프트)와 겹치지 않아 에이전트가 일반 프로그램이나 빈 프롬프트로 보이지 않습니다. 실행 중인 서브 에이전트 수 `Claude ·3`. 툴팁: 지금 하는 일, 턴이 끝났으면 마지막 메시지 첫 줄, 이번(끝났으면 지난) 턴의 메인 에이전트 도구 호출 수와 최근 5개(`this turn · 7 steps`, 더 있으면 `…`, `gf_agent::Session::steps`, 다음 프롬프트에서 비움), 서브 에이전트마다 `↳ explorer · Read x` / `↳ … · done · 답` | P1 |
 | 셸 하나일 때 패널 제목 | ✅ `TERMINAL · Claude · Edit src/x.rs`, `… · asks to run Bash rm x`, `… · waiting for a prompt`. 작업 타이틀을 알면 이름 뒤에 넣음(`TERMINAL · Claude · Fix the login · Edit src/x.rs`, §11) | P1 |
 | 보이지 않는 탭·셸 | ✅ 권한 대기면 탭 이름 앞에 `?`(warning)와 툴팁 문구, 보이지 않는 셸은 기존 `•` 표시 | P1 |
-| 상태줄 `▣ terminal` 왼쪽 | ✅ 상태 알림 전용입니다. 모든 탭의 gf 셸에서 도는 에이전트 중 가장 급한 하나를 WORKTREES 카드와 같은 기호·색으로 보입니다: `?` 권한 대기(warning), `✓` 안 본 완료(success), `◐` 작업 중(accent, 여럿이면 `Claude ·2`). 누르면 그 셸로 이동하고(`terminal::Message::ShowAgent`), 툴팁에 지금 하는 일을 적습니다. 모두 프롬프트에서 쉬거나 에이전트가 없으면 버튼이 없습니다. 에이전트 시작은 WORKTREES 카드가 맡습니다(예전의 `✦ claude`·`✦ agent ▾` 시작 버튼과 `Start agent` 메뉴는 카드 버튼과 겹쳐 뺐습니다). 연결된 에이전트가 하나도 없고 PATH에 설치된 CLI가 있으면 처음 쓰는 사용자가 기능을 알 수 있도록 `✦ connect agent`를 보이고, 누르면 Settings → AGENTS를 엽니다(`Message::ConnectAgents`). 연결은 그 화면의 `[ Enable ]`과 `Confirm::change`를 그대로 거칩니다. AGENTS 화면을 한 번 보면(어느 경로로든) `[terminal] agents_seen`을 저장하고 이 제안은 다시 나오지 않습니다. 연결 여부는 시작할 때와 Settings에서 연결·해제할 때 읽습니다(`probe_agent_hooks`). 작업 중 `◐`는 0.6초마다 밝게·흐리게 번갈아 깜빡입니다(카드·셸 목록도 같음, `worktrees::agent_glyph` → `widgets::blink`). 에이전트가 몇 분씩 일하므로 초당 10번 도는 스피너는 쓰지 않습니다. 깜빡임은 메시지와 `view()` 재빌드 없이 바뀔 때만 창을 다시 그리고, 기호가 화면에 없으면 멈춥니다 | P1 |
-| Settings → AGENTS | ✅ 에이전트마다 제품 마크와 키, `● on · reports to gf` / `○ off` / `off · <이름> not found`, `[ Enable ]`·`[ Disable ]`(모두 `Confirm::change`, 예전 gf hook은 `[ Remove ]`). 아래 줄에 설정 파일, Codex는 `/hooks`에서 신뢰 안내 | P1 |
+| 상태줄 `▣ terminal` 왼쪽 | ✅ 상태 알림 전용입니다. 모든 탭의 gf 셸에서 도는 에이전트 중 가장 급한 하나를 WORKTREES 카드와 같은 기호·색으로 보입니다: `?` 권한 대기(warning), `✓` 안 본 완료(success), `◐` 작업 중(accent, 여럿이면 `Claude ·2`). 누르면 그 셸로 이동하고(`terminal::Message::ShowAgent`), 툴팁에 지금 하는 일을 적습니다. 모두 프롬프트에서 쉬거나 에이전트가 없으면 버튼이 없습니다. 에이전트 시작은 WORKTREES 카드가 맡습니다(예전의 `✦ claude`·`✦ agent ▾` 시작 버튼과 `Start agent` 메뉴는 카드 버튼과 겹쳐 뺐습니다). 연결된 에이전트가 하나도 없고 PATH에 설치된 CLI가 있으면 처음 쓰는 사용자가 기능을 알 수 있도록 `✦ connect agent`를 보이고, 누르면 Settings → AGENTS를 엽니다(`Message::ConnectAgents`). 연결은 그 화면의 `[ Enable ]`과 `Confirm::change`를 그대로 거칩니다. AGENTS 화면을 한 번 보면(어느 경로로든) `[terminal] agents_seen`을 저장하고 이 제안은 다시 나오지 않습니다. 예전 gf가 넣은 hook이 있으면 일하는 에이전트가 없을 때 `✦ update agent hook`을 갱신할 때까지 보입니다(§3.5). 연결 여부는 시작할 때와 Settings에서 연결·해제할 때 읽습니다(`probe_agent_hooks`). 작업 중 `◐`는 0.6초마다 밝게·흐리게 번갈아 깜빡입니다(카드·셸 목록도 같음, `worktrees::agent_glyph` → `widgets::blink`). 에이전트가 몇 분씩 일하므로 초당 10번 도는 스피너는 쓰지 않습니다. 깜빡임은 메시지와 `view()` 재빌드 없이 바뀔 때만 창을 다시 그리고, 기호가 화면에 없으면 멈춥니다 | P1 |
+| Settings → AGENTS | ✅ 에이전트마다 제품 마크와 키, `● on · reports to gf` / `○ off` / `off · <이름> not found`, `⚠ on · hook of an older gf`(§3.5), `[ Enable ]`·`[ Update ]`·`[ Disable ]`(모두 `Confirm::change`, 예전 gf hook은 `[ Remove ]`). 아래 줄에 설정 파일, Codex는 `/hooks`에서 신뢰 안내 | P1 |
 | WORKTREES 카드 | ✅ gf 셸의 에이전트가 일하는 워크트리(에이전트 `cwd`를 담은 가장 깊은 트리) 카드에 에이전트 줄이 하나 더 생깁니다. 배치는 에이전트 세션 목록들(Orca 사이드바, Claude Code agent view, Conductor)의 공통 형태를 따릅니다: 왼쪽 끝(트리 표식 `●`/`◉` 열)에 상태 기호, 그 옆에 하는 일 한 줄, 오른쪽에 제품 마크, 에이전트 이름 태그와 그 상태로 지낸 시간(`✺ Claude 2m`). 태그는 트리 줄의 `EDITING`과 같은 모양의 `widgets::name_tag`로 그려서(Mono·Studio는 알약, Terminal은 색 글자. 이름은 상태 단어와 달리 모든 테마에서 첫 글자만 대문자) 흐린 글자 한 줄만으로는 AI 줄인지 알기 어려운 문제를 막고, 상태 색을 따릅니다. 기호는 모양으로도 구분합니다: `◐` 작업 중(accent, 글자 흐리게), `?` 권한 대기(warning, 요청한 도구 `Bash rm x`), `✓` 안 본 완료(success, 답 첫 줄을 밝게), `○` 대기(흐리게, 작업 타이틀, 없으면 마지막 답). 도구를 쓰지 않는 작업 중에도 타이틀을 보입니다(§11). **hook 전 표시**: Codex는 실행만 해서는 hook을 보내지 않고 첫 프롬프트에서 `SessionStart`를 보냅니다(2026-12-20 Codex 0.179.0으로 확인, Copilot은 미확인). 그동안 셸을 차지한 프로그램 이름이 연결된(`connected_agents`) 제공자의 `programs`이면 그 카드에 `○ ready`를 보이고(연결 안 된 에이전트는 hook이 오지 않아 계속 ready로 남으므로 보이지 않습니다)(`Session::quiet_agent_card`), 첫 이벤트가 오면 실제 세션으로 바뀌며, 셸이 프롬프트로 돌아오면 사라집니다. 제공자 전체 이름과 서브 에이전트는 툴팁에 둡니다. 테두리는 볼 필요가 있는 카드에만: 권한 대기 warning 2px, 안 본 완료 success 1px(Orca가 "needs you"·"done"만 칠하는 것과 같은 원칙). 목록이 한 높이를 쓰므로 어느 트리에든 에이전트가 있으면 모든 카드가 한 줄 커지고(base 트리는 원래 있던 빈 줄을 먼저 씁니다), 에이전트가 없는 카드는 그 줄이 빕니다. 한 트리에 여럿이면 권한 대기 > 완료 > 작업 중 > 대기 순으로 하나를 보이고 오른쪽에 `+N`. "완료"는 그 셸을 보거나 카드를 고르면 사라집니다(셸 목록도 `✓`). `a`·메뉴 "show agent"로 그 셸로 이동. **시작 버튼**: 연결된 에이전트(`connected_agents`)가 하나라도 있으면 모든 카드에 에이전트 줄이 생기고, 에이전트가 없는 카드는 그 줄 오른쪽에 `✦ claude`(여럿이면 `✦ agent ▾`, 숫자로 고르는 메뉴)를, 있는 카드는 태그 옆에 `+`를 둡니다. 누르면 그 카드를 고르고 그 워크트리의 탭(없으면 열고, `agents_after_open`)에서 새 셸로 시작합니다. 평소에는 흐리게, 고른 카드에서만 accent로 그립니다. 키: 에이전트가 없는 카드의 `a`, 언제나 `s`, 메뉴 "start … here". 시프트 글자는 패널로 오지 않아(`events::nav_key`) `⇧A` 대신 `s`를 씁니다 | P1 |
 
 **제품 마크.** 에이전트 이름 앞에는 그 제품의 마크(Claude, OpenAI, GitHub Copilot)를 글자 높이로 그립니다(`widgets::agent_logo`). 키 글자만으로는 어떤 에이전트인지 바로 알기 어려워서 넣었습니다. 이름은 그대로 둡니다. 마크는 Simple Icons(CC0)의 SVG이고 `crates/gf-app/assets/agents/`에 있습니다. 상표는 각 회사의 것이며 출처와 고지는 같은 폴더의 `NOTICE.md`에 적었습니다. 색은 브랜드 색 그대로 둡니다(Claude `#D97757`). 검은 마크(OpenAI, Copilot)는 어두운 테마에서 브랜드가 주는 흰색 판을 씁니다. 그래서 이 마크들은 "색은 토큰만" 규칙의 예외입니다(DEVELOPMENT.md §4 2). SVG 핸들은 처음 한 번만 만듭니다(핸들 id가 바이트 해시라 매 프레임 만들면 매번 해시합니다). 마크가 없는 제공자(더 이상 따르지 않는 Gemini)는 글자만 보입니다. 화면은 `GF_SHOT_DIR=<폴더> cargo test -p gf-app -- --ignored shots_of_agent_logos`로 찍어 볼 수 있습니다.

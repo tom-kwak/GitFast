@@ -4,9 +4,10 @@
 //! agent, and does nothing outside gf. An agent whose sessions share a
 //! background server (Codex) runs its hooks there, with the environment of
 //! whatever shell started the server: its events go to every running gf,
-//! which drops those of sessions not in its shells. It always exits 0 and prints nothing,
-//! because an agent reads a hook's exit code and output as instructions
-//! (exit 2 blocks a tool call).
+//! which drops those of sessions not in its shells. A session in the
+//! background (`claude --bg`) is in no shell: its events go nowhere. It
+//! always exits 0 and prints nothing, because an agent reads a hook's exit
+//! code and output as instructions (exit 2 blocks a tool call).
 
 use std::io::{self, Read};
 use std::path::PathBuf;
@@ -37,8 +38,17 @@ fn forward() {
     let Some(provider) = std::env::args().nth(1).filter(|p| Envelope::valid_name(p)) else {
         return;
     };
+    let known = provider::find(&provider);
+    // The shell named here only started the background sessions' supervisor.
+    if known
+        .and_then(|p| p.background_env)
+        .and_then(std::env::var_os)
+        .is_some_and(|v| !v.is_empty())
+    {
+        return;
+    }
     let endpoint = std::env::var_os(SOCKET_ENV).map(PathBuf::from);
-    let published = provider::find(&provider)
+    let published = known
         .filter(|p| p.shared_server)
         .and_then(|_| published_beside_bridge());
     if endpoint.is_none() && published.is_none() {

@@ -19,6 +19,7 @@ fn run_bridge(bridge: &Path, provider: &str, env: &[(&str, &std::ffi::OsStr)]) -
         .arg(provider)
         .env_remove(SOCKET_ENV)
         .env_remove(TERMINAL_ENV)
+        .env_remove("CLAUDE_JOB_DIR")
         .stdin(Stdio::piped())
         .stdout(Stdio::piped())
         .stderr(Stdio::piped());
@@ -140,4 +141,36 @@ async fn a_shared_servers_event_reaches_the_gf_that_runs_now() {
     );
     let more = tokio::time::timeout(Duration::from_millis(200), listener.next()).await;
     assert!(more.is_err(), "{more:?}");
+}
+
+/// `claude --bg` runs under a supervisor that keeps the environment of the
+/// shell it was first started from.
+#[tokio::test]
+async fn a_background_sessions_event_reaches_no_shell() {
+    let dir = tempfile::tempdir().expect("tempdir");
+    let endpoint = transport::endpoint(dir.path(), u32::MAX - 5);
+    let mut listener = Listener::bind(&endpoint).expect("bind");
+    let hook = |terminal: &'static str, job: &'static str| {
+        let endpoint = endpoint.clone();
+        tokio::task::spawn_blocking(move || {
+            assert_silent_success(&run_hook(&[
+                (SOCKET_ENV, endpoint.as_os_str()),
+                (TERMINAL_ENV, terminal.as_ref()),
+                ("CLAUDE_JOB_DIR", job.as_ref()),
+            ]));
+        })
+    };
+    hook("1", "/home/me/.claude/jobs/03942d25")
+        .await
+        .expect("hook");
+    hook("2", "").await.expect("hook");
+    let got = tokio::time::timeout(Duration::from_secs(10), listener.next())
+        .await
+        .expect("in time")
+        .expect("event");
+    assert_eq!(
+        got.terminal.as_deref(),
+        Some("2"),
+        "only the one in a shell"
+    );
 }

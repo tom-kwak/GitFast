@@ -97,9 +97,9 @@ pub enum Job {
 const SETTLE: Duration = Duration::from_secs(2);
 
 /// How long a working agent may go without a hook event or a character on
-/// screen before its turn counts as interrupted. Agents send no hook when
-/// the user stops a turn (Esc), but while they work their screen ticks
-/// (a spinner, a timer) at least every second.
+/// screen before its turn counts as interrupted. Not every agent and version
+/// has a hook for a turn the user stops (Esc), but while they work their
+/// screen ticks (a spinner, a timer) at least every second.
 pub const AGENT_QUIET: Duration = Duration::from_secs(10);
 
 /// The same while a subagent runs: the main screen may stand still while it
@@ -411,7 +411,7 @@ impl Session {
             return self.quiet_agent_card(connected);
         };
         let (state, status) = match &agent.activity {
-            Activity::Asking(what) => (AgentState::Asking, what.clone()),
+            Activity::Asking(ask) => (AgentState::Asking, ask.text().to_owned()),
             Activity::Working => (
                 AgentState::Working,
                 agent
@@ -463,7 +463,8 @@ impl Session {
     /// An agent program that holds the shell before its hooks said a
     /// word: Codex sends its first event with the first prompt, so until
     /// then the card shows it waiting. Its title still tells when it works,
-    /// should its hooks not get through (not trusted yet). Only for an agent whose hooks are
+    /// should its hooks not get through: not trusted yet, or run away from
+    /// this shell (`claude attach`). Only for an agent whose hooks are
     /// connected: another would stay "ready" however it works.
     fn quiet_agent_card(
         &self,
@@ -484,7 +485,7 @@ impl Session {
             status: self
                 .agent_title
                 .clone()
-                .unwrap_or_else(|| "ready".to_owned()),
+                .unwrap_or_else(|| if self.title_busy { "working" } else { "ready" }.to_owned()),
             subagents: 0,
             since: self.quiet_since,
             tip: format!(
@@ -1446,6 +1447,16 @@ impl State {
         let same = s.agent.as_ref().is_some_and(|agent| {
             agent.provider == provider && (agent.id == event.session || event.subagent.is_some())
         });
+        // What a session leaves behind, or a notice, starts none: it may come
+        // after the agent is gone.
+        if !same
+            && matches!(
+                event.kind,
+                gf_agent::EventKind::SubagentStopped { .. } | gf_agent::EventKind::InputAsked(_)
+            )
+        {
+            return false;
+        }
         if same
             && matches!(event.kind, gf_agent::EventKind::PermissionAsked(None))
             && s.permission
@@ -1457,7 +1468,10 @@ impl State {
         }
         if !same
             || (event.subagent.is_none()
-                && !matches!(event.kind, gf_agent::EventKind::PermissionAsked(None)))
+                && !matches!(
+                    event.kind,
+                    gf_agent::EventKind::PermissionAsked(None) | gf_agent::EventKind::InputAsked(_)
+                ))
         {
             s.permission = None;
         }
@@ -2836,7 +2850,9 @@ mod tests {
             )
         };
         assert_eq!(
-            agent(gf_agent::Activity::Asking("Bash rm x".into())),
+            agent(gf_agent::Activity::Asking(gf_agent::Ask::Tool(
+                "Bash rm x".into()
+            ))),
             ("?", t.warning())
         );
         // An agent uses the cards' marks, never a shell's `●` / `❯`.
@@ -2863,6 +2879,7 @@ mod tests {
             summary: summary.into(),
             files: Vec::new(),
             spawns: false,
+            question: None,
         };
         let mut agent = gf_agent::Session::new(
             &gf_agent::provider::CLAUDE,
@@ -2907,6 +2924,7 @@ mod tests {
             summary: "Edit b.rs".into(),
             files: Vec::new(),
             spawns: false,
+            question: None,
         };
         let mut moved = hook(ToolStarted(edit), None);
         moved.cwd = Some(PathBuf::from("/work/feature"));
@@ -2921,6 +2939,54 @@ mod tests {
         assert!(!state.turn_snapshot(&first, Some(tree('b'))));
         let turn = &state.session(ids[0]).expect("shell").turn;
         assert_eq!(turn.changes(), Some((tree('a'), tree('c'))));
+    }
+
+    #[test]
+    fn what_a_gone_agent_leaves_behind_starts_no_other() {
+        use gf_agent::EventKind::*;
+        let (mut state, ids) = three_shells();
+        let now = Instant::now();
+        let claude = &gf_agent::provider::CLAUDE;
+        for late in [SubagentStopped { message: None }, InputAsked(None)] {
+            assert!(!state.agent_event(ids[0], claude, &hook(late, None), true, now));
+            assert!(state.session(ids[0]).expect("shell").agent().is_none());
+        }
+        // An interrupt ends the turn at once, also one that asks.
+        state.agent_event(ids[0], claude, &hook(PromptSubmitted, None), true, now);
+        state.agent_event(
+            ids[0],
+            claude,
+            &hook(PermissionAsked(None), None),
+            true,
+            now,
+        );
+        assert!(state.asking());
+        let stop = hook(TurnAborted { message: None }, None);
+        assert!(state.agent_event(ids[0], claude, &stop, true, now));
+        assert_eq!(
+            state.agent_activity(ids[0]),
+            Some(gf_agent::Activity::Waiting)
+        );
+    }
+
+    /// `claude attach`: the session's hooks run elsewhere, its title here.
+    #[test]
+    fn claude_without_hooks_here_works_by_its_title() {
+        use crate::features::worktrees::AgentState;
+        let (mut state, _) = three_shells();
+        let s = &mut state.sessions[0];
+        s.set_foreground(Foreground::Program(Some("claude".into())));
+        for (title, at) in [
+            ("✳ Claude Code", (AgentState::Waiting, "ready")),
+            ("◐ Claude Code", (AgentState::Working, "working")),
+            ("◑ Fix the login", (AgentState::Working, "Fix the login")),
+            ("✳ Fix the login", (AgentState::Waiting, "Fix the login")),
+        ] {
+            s.set_title(title);
+            let card = s.agent_card(&["claude"]).expect("a card");
+            assert_eq!((card.state, card.text()), at, "{title}");
+        }
+        assert!(s.agent_card(&[]).is_none(), "not connected");
     }
 
     /// Three shells running Codex in these folders, Return pressed so many

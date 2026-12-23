@@ -58,13 +58,14 @@ pub fn project<'a>(provider: &Provider, raw: &'a str) -> Option<&'a str> {
         .filter(|p| !p.is_empty())
 }
 
-/// Whether the title `raw` says the agent is at work on a task: Codex puts
-/// a turning braille mark before its name (`⠹ Fix the login error | gf`).
-/// Without a task it only starts up (`⠹ gf`).
+/// Whether the title `raw` says the agent is at work: a mark turns before
+/// its name (`⠹ Fix the login error | gf`, `◐ Claude Code`). Codex with only
+/// its project there starts up (`⠹ gf`).
 pub fn busy(provider: &Provider, raw: &str) -> bool {
-    raw.trim_start()
-        .starts_with(|c| ('\u{2800}'..='\u{28ff}').contains(&c))
-        && task(provider, raw).is_some()
+    provider.busy_marks.is_some_and(|(first, last)| {
+        raw.trim_start()
+            .starts_with(|c| (first..=last).contains(&c))
+    }) && (task(provider, raw).is_some() || provider.idle_titles.contains(&unmarked(raw)))
 }
 
 /// A prompt as the name of its session, until the agent gives it one.
@@ -154,7 +155,12 @@ mod tests {
         assert!(!busy(&CODEX, "Explain git rebase | gf"));
         assert!(!busy(&CODEX, "⠹ gf"), "starting up");
         assert!(!busy(&CODEX, "[ ! ] Action Required | gf"));
+        // Claude Code 2.1.356, also before it has named the task.
+        assert!(busy(&CLAUDE, "◐ Git rebase explained"));
+        assert!(busy(&CLAUDE, "◑ Claude Code"));
         assert!(!busy(&CLAUDE, "✳ Git rebase explained"));
+        assert!(!busy(&CLAUDE, "✳ Claude Code"));
+        assert!(!busy(&COPILOT, "◐ GitHub Copilot"));
     }
 
     #[test]
