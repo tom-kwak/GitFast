@@ -3770,7 +3770,7 @@ async fn new_worktrees_go_in_one_folder_whichever_tree_makes_them() {
     let _ = ui
         .send(Message::Dialog(dialog::Message::Field(0, "next".into())))
         .await;
-    let placeholder = ui.app.dialog.as_ref().expect("dialog").fields[1]
+    let placeholder = ui.app.dialog.as_ref().expect("dialog").fields[2]
         .placeholder
         .clone();
     // The part joined on has the system's separator.
@@ -3798,7 +3798,7 @@ async fn the_new_worktree_dialog_follows_the_branch_typed_in() {
     let _ = ui.send(Message::Worktrees(worktrees::Message::New)).await;
     let name = ui.app.tabs[0].name();
     let placeholder = |ui: &Ui| {
-        ui.app.dialog.as_ref().expect("dialog").fields[1]
+        ui.app.dialog.as_ref().expect("dialog").fields[2]
             .placeholder
             .clone()
     };
@@ -3820,6 +3820,63 @@ async fn the_new_worktree_dialog_follows_the_branch_typed_in() {
         .await;
     assert!(ui.shows("Check side out in its own folder."));
     assert!(PathBuf::from(placeholder(&ui)).ends_with(folder("side")));
+}
+
+#[tokio::test]
+async fn a_new_worktree_starts_at_head_by_default_even_on_a_feature_branch() {
+    let mut ui = Ui::open_with(|r| {
+        r.git(&["switch", "-qc", "topic"]);
+    })
+    .await;
+    let _ = ui
+        .send(Message::RefsMode(worktrees::RefsMode::Worktrees))
+        .await;
+    assert_eq!(ui.app.tabs[0].worktrees.base(), Some("main"));
+    let _ = ui.send(Message::Worktrees(worktrees::Message::New)).await;
+    assert!(ui.shows("(•) topic (HEAD)"));
+    // The base is one click away.
+    let _ = ui.click("( ) another branch").await;
+    assert_eq!(
+        ui.app.dialog.as_ref().expect("dialog").fields[1].value,
+        "main"
+    );
+}
+
+#[tokio::test]
+async fn a_new_worktree_starts_at_a_branch_picked_from_the_list() {
+    let mut ui = Ui::open_with(|r| {
+        r.git(&["branch", "other", "HEAD~1"]);
+    })
+    .await;
+    let _ = ui
+        .send(Message::RefsMode(worktrees::RefsMode::Worktrees))
+        .await;
+    let _ = ui.send(Message::Worktrees(worktrees::Message::New)).await;
+    let _ = ui
+        .send(Message::Dialog(dialog::Message::Field(0, "next".into())))
+        .await;
+    assert!(!ui.shows("start branch"), "at HEAD there is none to pick");
+    let _ = ui.click("( ) another branch").await;
+    assert_eq!(
+        ui.app.dialog.as_ref().expect("dialog").open_field(),
+        Some(1)
+    );
+    // Nothing picked yet: asks for it instead of starting at HEAD.
+    let _ = ui.send(Message::Dialog(dialog::Message::Submit)).await;
+    assert!(ui.shows("⚠ choose the branch to start at"));
+    let pick = dialog::Message::Suggest(1, "other".into());
+    let _ = ui.send(Message::Dialog(pick)).await;
+    let _ = ui.send(Message::Dialog(dialog::Message::Submit)).await;
+    assert_eq!(ui.app.tabs.len(), 2, "the new worktree opened in a tab");
+    let git = &ui.fixture.repo;
+    assert_eq!(
+        git.git(&["rev-parse", "next"]),
+        git.git(&["rev-parse", "other"])
+    );
+    let base = git.git(&["config", "--get-regexp", "^branch\\.next\\."]);
+    assert!(base.contains("other"), "its base is recorded: {base}");
+    let tree = ui.app.tabs[1].repo.cwd().to_path_buf();
+    let _ = std::fs::remove_dir_all(tree.parent().expect("root"));
 }
 
 #[tokio::test]
@@ -3894,10 +3951,6 @@ async fn a_branch_from_the_branch_menu_goes_to_a_new_worktree() {
         )))
         .await;
     assert!(ui.shows("Check feature out in its own folder."));
-    assert!(
-        !ui.shows("a new branch starts at"),
-        "the branch exists: no start to pick"
-    );
     let _ = ui.send(Message::Dialog(dialog::Message::Submit)).await;
     assert_eq!(ui.app.tabs.len(), 2, "the new worktree opened in a tab");
     let tree = ui.app.tabs[1].repo.cwd().to_path_buf();
@@ -3909,6 +3962,161 @@ async fn a_branch_from_the_branch_menu_goes_to_a_new_worktree() {
     ]);
     assert_eq!(head.trim(), "feature");
     let _ = std::fs::remove_dir_all(tree.parent().expect("root"));
+}
+
+#[tokio::test]
+async fn the_button_on_a_branch_row_makes_its_worktree_then_goes_to_it() {
+    let mut ui = Ui::open_with(|_| {}).await;
+    // The `⌂` on the row of `branch`, past its name.
+    let button = |ui: &Ui, branch: &str| {
+        let targets = ui.targets();
+        // The same name is also a badge in the history and in the status line.
+        targets
+            .iter()
+            .filter(|t| t.label == "⌂")
+            .find(|t| {
+                targets.iter().any(|row| {
+                    row.label == branch && row.at.x < t.at.x && (row.at.y - t.at.y).abs() < 6.0
+                })
+            })
+            .expect("button")
+            .clone()
+    };
+    let at = button(&ui, "feature");
+    let selected = format!("{:?}", ui.app.tabs[0].sidebar);
+    let _ = ui.click_at(&at, mouse::Button::Left).await;
+    assert_eq!(
+        format!("{:?}", ui.app.tabs[0].sidebar),
+        selected,
+        "the row is not picked"
+    );
+    assert!(ui.shows("Check feature out in its own folder."));
+    // A new name typed over it starts at that branch, not at HEAD.
+    let dialog = ui.app.dialog.as_ref().expect("dialog");
+    assert_eq!(dialog.fields[1].value, "feature");
+    assert_eq!(dialog.choice.as_ref().map(|c| c.selected), Some(1));
+    let _ = ui.send(Message::Dialog(dialog::Message::Submit)).await;
+    assert_eq!(ui.app.tabs.len(), 2, "made and opened");
+    let tree = ui.app.tabs[1].repo.cwd().to_path_buf();
+
+    // Back in the first tab the same button goes to that tree's tab, its
+    // card selected; without a tab it opens one. On the checked-out branch
+    // it shows this tab's own card.
+    let main = ui.app.tabs[0].repo.cwd().to_path_buf();
+    for (branch, close, active) in [
+        ("feature", false, 1),
+        ("feature", true, 1),
+        ("main", false, 0),
+    ] {
+        if close {
+            let _ = ui.send(Message::Key(Shortcut::SelectTab(1))).await;
+            let _ = ui.send(Message::Key(Shortcut::CloseTab)).await;
+            assert_eq!(ui.app.tabs.len(), 1);
+        }
+        let _ = ui.send(Message::Key(Shortcut::SelectTab(0))).await;
+        let _ = ui.send(Message::RefsMode(worktrees::RefsMode::Refs)).await;
+        let at = button(&ui, branch);
+        let _ = ui.click_at(&at, mouse::Button::Left).await;
+        assert!(ui.app.dialog.is_none(), "nothing to ask");
+        assert_eq!((ui.app.tabs.len(), ui.app.active), (2, active));
+        assert_eq!(ui.app.refs_mode(), worktrees::RefsMode::Worktrees);
+        let trees = &ui.app.tabs[active].worktrees;
+        let shown = trees.selected().and_then(|c| c.tree.branch.as_deref());
+        assert_eq!(shown, Some(branch));
+        // The second press of a double click lands on some card.
+        ui.app.worktree_shown = Some(std::time::Instant::now());
+        let other = if active == 0 { &tree } else { &main };
+        let click = worktrees::Message::Click(other.clone());
+        let _ = ui.send(Message::Worktrees(click)).await;
+        assert_eq!(ui.app.active, active, "a double click goes there once");
+    }
+    let _ = std::fs::remove_dir_all(tree.parent().expect("root"));
+}
+
+#[tokio::test]
+async fn the_presses_after_a_branch_rows_button_do_nothing_on_the_cards() {
+    let trees = tempfile::tempdir().expect("trees");
+    let mut ui = Ui::open_with(|r| {
+        let tree = trees.path().join("other").display().to_string();
+        r.git(&["worktree", "add", "-q", "-b", "other", &tree]);
+    })
+    .await;
+    let press = sidebar::Message::Worktree("refs/heads/main".into());
+    let _ = ui.send(Message::Sidebar(press)).await;
+    let cards = ui.app.tabs[0].worktrees.cards();
+    let other = cards.iter().find(|c| !c.main).expect("card");
+    let other = other.tree.path.clone();
+    // Still within a double click, however slow the machine is.
+    let soon = std::time::Duration::from_secs(60);
+    ui.app.worktree_shown = Some(std::time::Instant::now() + soon);
+    for m in [
+        worktrees::Message::StartAgentAt(other.clone()),
+        worktrees::Message::SessionsAt(other.clone()),
+        worktrees::Message::Click(other.clone()),
+        worktrees::Message::Click(other),
+    ] {
+        let what = format!("{m:?}");
+        let _ = ui.app.update(Message::Worktrees(m));
+        let shown = ui.app.tabs[0].worktrees.selected();
+        let shown = shown.and_then(|c| c.tree.branch.as_deref());
+        assert_eq!(shown, Some("main"), "{what}");
+    }
+}
+
+#[tokio::test]
+async fn a_branch_rows_button_brings_a_card_far_down_into_view() {
+    let trees = tempfile::tempdir().expect("trees");
+    let mut ui = Ui::open_with(|r| {
+        for i in 10..30 {
+            let tree = trees.path().join(format!("t{i}")).display().to_string();
+            r.git(&["worktree", "add", "-q", "-b", &format!("t{i}"), &tree]);
+        }
+    })
+    .await;
+    // First into a new tab, then to that tab.
+    for how in ["opened", "switched to"] {
+        let _ = ui.send(Message::Key(Shortcut::SelectTab(0))).await;
+        let _ = ui.send(Message::RefsMode(worktrees::RefsMode::Refs)).await;
+        let press = sidebar::Message::Worktree("refs/heads/t28".into());
+        let _ = ui.send(Message::Sidebar(press)).await;
+        assert_eq!((ui.app.tabs.len(), ui.app.active), (2, 1));
+        assert!(ui.app.tabs[1].worktrees.scroll().offset > 500.0, "{how}");
+        for tab in &mut ui.app.tabs {
+            let top = worktrees::Message::Scrolled(Default::default());
+            let _ = tab.worktrees.update(top);
+        }
+    }
+}
+
+#[tokio::test]
+async fn picking_a_start_for_an_existing_branch_asks_for_a_new_name() {
+    let mut ui = Ui::open_with(|r| {
+        r.git(&["branch", "other", "HEAD~1"]);
+    })
+    .await;
+    let feature = sidebar::Message::Worktree("refs/heads/feature".into());
+    let _ = ui.send(Message::Sidebar(feature.clone())).await;
+    // Dropping the list down alone changes nothing.
+    let _ = ui.click("(•) another branch").await;
+    let name = |ui: &Ui| {
+        ui.app.dialog.as_ref().expect("dialog").fields[0]
+            .value
+            .clone()
+    };
+    assert_eq!(name(&ui), "feature");
+    let pick = dialog::Message::Suggest(1, "other".into());
+    let _ = ui.send(Message::Dialog(pick)).await;
+    assert_eq!(name(&ui), "", "feature has its commits already");
+    let _ = ui
+        .send(Message::Dialog(dialog::Message::Field(0, "next".into())))
+        .await;
+    let _ = ui.send(Message::Dialog(dialog::Message::Choose(0))).await;
+    assert_eq!(name(&ui), "next", "a new name stays");
+    let _ = ui.send(Message::Dialog(dialog::Message::Cancel)).await;
+
+    let _ = ui.send(Message::Sidebar(feature)).await;
+    let _ = ui.click("( ) main (HEAD)").await;
+    assert_eq!(name(&ui), "");
 }
 
 /// A tree on `feat` (from main, opened in its own tab) with one commit
@@ -9494,6 +9702,77 @@ async fn shots_of_studio_windows() {
             )))
             .await;
         ui.shoot(&dir, &format!("{theme}-window-log"));
+    }
+}
+
+/// Draws the refs panel with a branch another worktree has, a selected
+/// branch and a long name running under the buttons:
+/// `GF_SHOT_DIR=<dir> cargo test -p gf-app -- --ignored shots_of_branch_worktree`.
+#[tokio::test]
+#[ignore = "writes screenshots; run by hand"]
+async fn shots_of_branch_worktree_buttons() {
+    let Some(dir) = std::env::var_os("GF_SHOT_DIR").map(PathBuf::from) else {
+        return;
+    };
+    std::fs::create_dir_all(&dir).expect("shot dir");
+    for theme in ["dark", "modern-dark", "studio-dark", "studio-light"] {
+        for long in [false, true] {
+            let trees = tempfile::tempdir().expect("trees");
+            let mut ui = Ui::open_with(|r| {
+                let tree = trees.path().join("login");
+                r.git(&["branch", "develop"]);
+                let mut login = "fix/login".to_owned();
+                if long {
+                    login += "-with-a-name-far-too-long-for-the-width-of-this-panel";
+                }
+                let tree = tree.display().to_string();
+                r.git(&["worktree", "add", "-q", "-b", &login, &tree]);
+            })
+            .await;
+            ui.app.set_theme(theme);
+            let pick = sidebar::Selection::Ref("refs/heads/develop".into());
+            let _ = ui
+                .send(Message::Sidebar(sidebar::Message::Select(pick)))
+                .await;
+            ui.settle();
+            let kind = if long { "long" } else { "short" };
+            ui.shoot(&dir, &format!("{theme}-branch-worktree-{kind}"));
+        }
+    }
+}
+
+/// Draws the New worktree dialog with its start list dropped down:
+/// `GF_SHOT_DIR=<dir> cargo test -p gf-app -- --ignored shots_of_new_worktree`.
+#[tokio::test]
+#[ignore = "writes screenshots; run by hand"]
+async fn shots_of_new_worktree() {
+    let Some(dir) = std::env::var_os("GF_SHOT_DIR").map(PathBuf::from) else {
+        return;
+    };
+    std::fs::create_dir_all(&dir).expect("shot dir");
+    for theme in ["dark", "modern-dark", "studio-dark", "studio-light"] {
+        let mut ui = Ui::open_with(|r| {
+            for branch in ["develop", "release/0.8", "fix/login"] {
+                r.git(&["branch", branch]);
+            }
+        })
+        .await;
+        ui.app.set_theme(theme);
+        let _ = ui.send(Message::Worktrees(worktrees::Message::New)).await;
+        ui.settle();
+        ui.shoot(&dir, &format!("{theme}-new-worktree-head"));
+        for (name, message) in [
+            ("list", dialog::Message::Choose(1)),
+            ("picked", dialog::Message::Suggest(1, "develop".into())),
+            ("existing", dialog::Message::Field(0, "fix/login".into())),
+        ] {
+            let _ = ui.send(Message::Dialog(message)).await;
+            if name == "existing" {
+                let close = dialog::Message::CloseSuggestions;
+                let _ = ui.send(Message::Dialog(close)).await;
+            }
+            ui.shoot(&dir, &format!("{theme}-new-worktree-{name}"));
+        }
     }
 }
 

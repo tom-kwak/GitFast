@@ -437,6 +437,57 @@ async fn work_base_is_only_the_one_known_for_sure() {
 }
 
 #[tokio::test]
+async fn a_worktree_started_at_a_remote_branch_does_not_track_it() {
+    let repo = TestRepo::new();
+    repo.write("a.txt", "a\n");
+    repo.commit_all("a");
+    repo.git(&["remote", "add", "origin", "https://example.invalid/r.git"]);
+    repo.git(&["update-ref", "refs/remotes/origin/develop", "HEAD"]);
+    let r = open(&repo).await;
+    let extra = tempfile::tempdir().unwrap();
+    let made = extra.path().join("made");
+    r.add_worktree(&made, "feature/x", true, Some("origin/develop"))
+        .await
+        .unwrap();
+    let upstream = repo.git(&[
+        "for-each-ref",
+        "--format=%(upstream)",
+        "refs/heads/feature/x",
+    ]);
+    assert_eq!(upstream.trim(), "", "a push must not aim at develop");
+    let linked = gf_git::Repository::open(&made, common::runner(&repo))
+        .await
+        .unwrap();
+    assert_eq!(
+        linked.work_base().await.unwrap().as_deref(),
+        Some("origin/develop")
+    );
+}
+
+#[tokio::test]
+async fn a_worktree_starts_at_the_branch_not_at_a_tag_of_the_same_name() {
+    let repo = TestRepo::new();
+    repo.write("a.txt", "a\n");
+    repo.commit_all("a");
+    repo.git(&["tag", "rel"]);
+    repo.git(&["tag", "origin/rel"]);
+    repo.write("a.txt", "b\n");
+    repo.commit_all("b");
+    repo.git(&["branch", "rel"]);
+    repo.git(&["remote", "add", "origin", "https://example.invalid/r.git"]);
+    repo.git(&["update-ref", "refs/remotes/origin/rel", "HEAD"]);
+    let r = open(&repo).await;
+    let extra = tempfile::tempdir().unwrap();
+    for (name, start) in [("x", "rel"), ("y", "origin/rel")] {
+        r.add_worktree(&extra.path().join(name), name, true, Some(start))
+            .await
+            .unwrap();
+        let made = repo.git(&["rev-parse", &format!("refs/heads/{name}")]);
+        assert_eq!(made, repo.git(&["rev-parse", "refs/heads/rel"]), "{start}");
+    }
+}
+
+#[tokio::test]
 async fn worktree_status_reports_changes_work_and_merge() {
     let repo = TestRepo::new();
     repo.git(&["branch", "-M", "main"]);

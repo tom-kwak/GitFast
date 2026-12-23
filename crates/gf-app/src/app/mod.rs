@@ -526,6 +526,13 @@ pub struct App {
     /// The dialog the quit question covers, back once it is cancelled
     /// (see `App::request_quit`).
     behind_quit: Option<Dialog<Purpose>>,
+    /// When `⌂` on a branch's row last went to a worktree: the second
+    /// press of a double click lands on whichever card, or button of one,
+    /// is there now.
+    worktree_shown: Option<std::time::Instant>,
+    /// The tree `⌂` opened a tab for: its card is scrolled to once that
+    /// tab has its list.
+    worktree_reveal: Option<PathBuf>,
     code_dialog: Option<code_view::State>,
     code_dialog_request: u64,
     /// The Find in Files window is up (its search lives in the tab).
@@ -668,6 +675,8 @@ impl App {
             log: command_log::State::default(),
             dialog: None,
             behind_quit: None,
+            worktree_shown: None,
+            worktree_reveal: None,
             code_dialog: None,
             code_dialog_request: 0,
             find_in_files_open: false,
@@ -1106,6 +1115,16 @@ impl App {
                 };
                 Task::batch([task, poll, identity, recent_folders, sessions])
             }
+            Message::Worktrees(
+                worktrees::Message::Click(_)
+                | worktrees::Message::StartAgentAt(_)
+                | worktrees::Message::SessionsAt(_),
+            ) if self
+                .worktree_shown
+                .is_some_and(|at| at.elapsed() < sidebar::DOUBLE_CLICK) =>
+            {
+                Task::none()
+            }
             Message::Worktrees(m) => {
                 if matches!(
                     m,
@@ -1296,18 +1315,35 @@ impl App {
                     return Task::none();
                 };
                 let typed = matches!(m, dialog::Message::Field(..));
+                let completing = matches!(m, dialog::Message::Complete);
+                let dropping = matches!(
+                    m,
+                    dialog::Message::ToggleSuggestions(_) | dialog::Message::Choose(_)
+                );
+                let at_head = matches!(m, dialog::Message::Choose(0));
                 let before: Vec<String> = dialog.fields.iter().map(|f| f.value.clone()).collect();
                 if let Some(outcome) = dialog.update(m) {
                     return self.on_dialog_outcome(outcome);
                 }
                 self.sync_login_dialog(before.first().map(String::as_str));
                 self.sync_clone_destination(before.first().map(String::as_str));
-                self.sync_worktree_dialog();
+                self.sync_worktree_dialog(before.get(1).map(String::as_str), at_head);
                 let Some(dialog) = self.dialog.as_ref() else {
                     return Task::none();
                 };
                 if typed {
                     return Task::none();
+                }
+                // A list dropped down with the mouse: type to narrow it.
+                if dropping && let Some(id) = dialog.open_field().and_then(dialog::field_id) {
+                    return Task::batch([operation::focus(id), operation::select_all(id)]);
+                }
+                // ⇥ with nothing to fill in goes on to the next field (not
+                // `focus_next`, which also visits the fields behind).
+                if completing && dialog.fields.iter().map(|f| &f.value).eq(&before) {
+                    return dialog.next_field().map_or_else(Task::none, |id| {
+                        Task::batch([operation::focus(id), operation::select_all(id)])
+                    });
                 }
                 // A suggestion filled a field in: keep typing at its end.
                 dialog
@@ -1835,6 +1871,12 @@ impl App {
                         Shortcut::HistoryNext => dialog::Message::SuggestMove(1),
                         _ => dialog::Message::Complete,
                     };
+                    let field = self.pointer.field_at_key();
+                    if let Some(dialog) = self.dialog.as_mut() {
+                        let focused = (0..dialog.fields.len())
+                            .find(|i| dialog::field_id(*i).is_some_and(|id| field.is(id)));
+                        dialog.set_focused(focused);
+                    }
                     self.update(Message::Dialog(m))
                 }
                 _ => Task::none(),

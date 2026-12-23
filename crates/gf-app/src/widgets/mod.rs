@@ -20,6 +20,7 @@ pub mod selectable_line;
 pub mod selectable_text;
 pub mod shift;
 pub mod splitter;
+pub mod trailing;
 pub mod virtual_list;
 
 use iced::widget::{Text, button, column, container, row, scrollable, text, tooltip};
