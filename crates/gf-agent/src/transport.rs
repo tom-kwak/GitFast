@@ -148,6 +148,118 @@ pub fn endpoint(dir: &Path, pid: u32) -> PathBuf {
     }
 }
 
+/// The folder in gf's data folder where each running gf writes its
+/// endpoint ([`publish`]), for hooks whose environment names none or a gf
+/// that is gone (`Provider::shared_server`). The bridge finds it from where
+/// it is itself installed: `<data>/bin/gf-agent-hook`.
+pub fn published_dir(data_dir: &Path) -> PathBuf {
+    data_dir.join("agent-endpoints")
+}
+
+/// A running gf's endpoint file; dropping it takes the file away. gf may
+/// also end without dropping it (⌘Q, a crash), so a lock beside the file
+/// says whether it still runs: the system releases it with the process.
+#[derive(Debug)]
+pub struct Published {
+    file: PathBuf,
+    _lock: std::fs::File,
+}
+
+impl Drop for Published {
+    fn drop(&mut self) {
+        // The lock last: a file without one is of a gf that is gone.
+        let _ = std::fs::remove_file(&self.file);
+        let _ = std::fs::remove_file(lock_path(&self.file));
+    }
+}
+
+fn lock_path(file: &Path) -> PathBuf {
+    file.with_extension("lock")
+}
+
+/// Writes down that gf process `pid` listens at `endpoint`, and clears away
+/// what gfs that are gone left.
+pub fn publish(dir: &Path, pid: u32, endpoint: &Path) -> io::Result<Published> {
+    use std::io::Write;
+    std::fs::create_dir_all(dir)?;
+    for file in published(dir) {
+        forget_if_gone(&file);
+    }
+    let file = dir.join(pid.to_string());
+    let lock = std::fs::File::create(lock_path(&file))?;
+    lock.lock()?;
+    // Whole or not at all: a bridge may read at any time.
+    let mut temp = tempfile::NamedTempFile::new_in(dir)?;
+    temp.write_all(endpoint.to_string_lossy().as_bytes())?;
+    temp.into_temp_path().persist(&file)?;
+    Ok(Published { file, _lock: lock })
+}
+
+/// The endpoint files in `dir`: those named by a process number, not a lock
+/// or a file half written.
+fn published(dir: &Path) -> Vec<PathBuf> {
+    std::fs::read_dir(dir)
+        .into_iter()
+        .flatten()
+        .flatten()
+        .map(|entry| entry.path())
+        .filter(|path| {
+            path.file_name()
+                .and_then(|n| n.to_str())
+                .is_some_and(|n| number(n).is_some())
+        })
+        .collect()
+}
+
+/// Removes endpoint file `file`, and the socket it names, if its gf no
+/// longer runs. A refused connection would not tell: macOS also refuses
+/// when a busy gf has too many waiting.
+fn forget_if_gone(file: &Path) {
+    let lock = lock_path(file);
+    let gone = match std::fs::File::open(&lock) {
+        Ok(lock) => lock.try_lock().is_ok(),
+        Err(e) => e.kind() == io::ErrorKind::NotFound,
+    };
+    if !gone {
+        return;
+    }
+    #[cfg(unix)]
+    if let Ok(endpoint) = std::fs::read_to_string(file).map(PathBuf::from)
+        && is_socket(&endpoint)
+    {
+        let _ = std::fs::remove_file(endpoint);
+    }
+    let _ = std::fs::remove_file(file);
+    let _ = std::fs::remove_file(lock);
+}
+
+#[cfg(unix)]
+fn is_socket(path: &Path) -> bool {
+    use std::os::unix::fs::FileTypeExt;
+    std::fs::symlink_metadata(path).is_ok_and(|m| m.file_type().is_socket())
+}
+
+/// Sends `envelope` to every published gf except the one at `skip`, side by
+/// side so the agent waits no longer than for one. It names no shell: each
+/// gf finds out whether the session is in one of its own.
+pub fn send_published(dir: &Path, skip: Option<&Path>, envelope: &Envelope) {
+    std::thread::scope(|scope| {
+        for file in published(dir) {
+            let Ok(endpoint) = std::fs::read_to_string(&file).map(PathBuf::from) else {
+                continue;
+            };
+            if skip == Some(endpoint.as_path()) {
+                continue;
+            }
+            scope.spawn(move || {
+                if send(&endpoint, envelope).is_err() {
+                    forget_if_gone(&file);
+                }
+            });
+        }
+    });
+}
+
 /// 64 bits from the operating system's random source (std seeds its
 /// hasher keys from it).
 fn nonce() -> u64 {

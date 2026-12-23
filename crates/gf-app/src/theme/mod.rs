@@ -1,4 +1,4 @@
-//! Design tokens (PLAN.md §4-1).
+//! Design tokens (docs/DEVELOPMENT.md §4-2).
 //!
 //! Every color and size used by the UI comes from [`Tokens`]; widgets never
 //! hard-code colors. A theme is a color scheme (background, foreground and
@@ -48,6 +48,9 @@ pub struct Tokens {
     pub selection: Color,
     /// Background and foreground of selected text in the diff.
     pub diff_selection: (Color, Color),
+    /// Fill behind the number of local changes. Not `warning()`: in a light
+    /// theme that is dark enough to read as text, and a fill of it is brown.
+    change_count: Color,
     pub ansi: Ansi,
     /// Base monospace font size.
     pub font_size: f32,

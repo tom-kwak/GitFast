@@ -203,19 +203,34 @@ pub struct AgentRow {
     pub additional_hook_file: Option<PathBuf>,
 }
 
+impl AgentRow {
+    /// gf's hook is in its settings.
+    pub fn connected(&self) -> bool {
+        matches!(&self.hook, Probe::Known(state) if state.installed())
+    }
+
+    /// That hook lacks events this gf reads.
+    pub fn outdated(&self) -> bool {
+        use gf_agent::install::HookState;
+        matches!(self.hook, Probe::Known(HookState::Outdated(_)))
+    }
+}
+
 impl Page {
     /// The agents gf can start for the user: installed, with gf's hook,
     /// and not one gf no longer follows.
     pub fn connected_agents(&self) -> impl Iterator<Item = &'static gf_agent::Provider> + '_ {
         self.agents
             .iter()
-            .filter(|row| {
-                row.found
-                    && matches!(
-                        row.hook,
-                        Probe::Known(gf_agent::install::HookState::Installed(_))
-                    )
-            })
+            .filter(|row| row.found && row.connected())
+            .filter_map(|row| gf_agent::provider::find(row.provider.key))
+    }
+
+    /// The connected agents whose hooks an older gf put in.
+    pub fn outdated_agents(&self) -> impl Iterator<Item = &'static gf_agent::Provider> + '_ {
+        self.agents
+            .iter()
+            .filter(|row| row.found && row.outdated())
             .filter_map(|row| gf_agent::provider::find(row.provider.key))
     }
 
@@ -1222,13 +1237,17 @@ fn agents<'a>(t: &'a Tokens, rows: &'a [AgentRow]) -> Element<'a, Message> {
         // in its settings: only to take out.
         let legacy = gf_agent::provider::find(key).is_none();
         let (state, button): (Element<'a, Message>, Option<(&str, bool)>) = match &row.hook {
-            Probe::Known(HookState::Installed(_)) if legacy => (
+            Probe::Known(HookState::Installed(_) | HookState::Outdated(_)) if legacy => (
                 colored(t, "⚠ old gf hook, no longer used", t.warning()).into(),
                 Some(("Remove", false)),
             ),
             Probe::Checking => (dim(t, "checking…").into(), None),
             Probe::Known(HookState::Installed(_)) => (
                 colored(t, "● on · reports to gf", t.success()).into(),
+                Some(("Disable", false)),
+            ),
+            Probe::Known(HookState::Outdated(_)) => (
+                colored(t, "⚠ on · hook of an older gf", t.warning()).into(),
                 Some(("Disable", false)),
             ),
             Probe::Known(_) if !row.found => (
@@ -1244,9 +1263,12 @@ fn agents<'a>(t: &'a Tokens, rows: &'a [AgentRow]) -> Element<'a, Message> {
         let button = button.map(|(label, install)| {
             widgets::text_button(t, label, None, Some(Message::AgentHook(key, install)))
         });
+        let update = row
+            .outdated()
+            .then(|| widgets::text_button(t, "Update", None, Some(Message::AgentHook(key, true))));
         let mut note = format!("in {}", widgets::format::tilde(&row.file));
         if let Some(after) = row.after_install
-            && matches!(row.hook, Probe::Known(HookState::Installed(_)))
+            && row.connected()
         {
             note.push_str(" · ");
             note.push_str(after);
@@ -1273,7 +1295,11 @@ fn agents<'a>(t: &'a Tokens, rows: &'a [AgentRow]) -> Element<'a, Message> {
                         .align_y(Alignment::Center),
                 )
                 .width(t.cols(15)),
-                row![state, space().width(Length::Fill), button].align_y(Alignment::Center),
+                row![state, space().width(Length::Fill)]
+                    .push(update)
+                    .push(button)
+                    .spacing(8)
+                    .align_y(Alignment::Center),
             ]
             .spacing(8)
             .align_y(Alignment::Center),

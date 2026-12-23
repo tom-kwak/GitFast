@@ -9,13 +9,13 @@ gf(Git Fast)는 Rust + iced 0.14로 만든 Git GUI 클라이언트입니다. mac
 
 | 언제 | 문서 |
 |---|---|
-| 모든 작업 전 | [docs/DEVELOPMENT.md](docs/DEVELOPMENT.md): 구조, 피처 템플릿, UI·키보드·OS·성능 규칙, 테스트, 완료 기준 |
-| 화면·상호작용을 설계할 때 | [PLAN.md](PLAN.md) §4-1 터미널 스타일, §4-2 상호작용 원칙 |
+| 모든 작업 전 | [docs/DEVELOPMENT.md](docs/DEVELOPMENT.md): 완료 기준, 구조, 피처 추가, UI·키보드·OS·성능 규칙, 테스트. 화면을 설계할 때는 특히 §4-2 디자인 방향, §4-3 상호작용 원칙 |
+| 기존 기능을 고칠 때 | [docs/FEATURES.md](docs/FEATURES.md)에서 **그 기능의 절만**: 워크트리 패널, diff, 충돌 해결기, 검색, 터미널, 에디터, Jira, 로그인, 업데이트의 결정과 함정 |
 | 다음에 무엇을 만들지 볼 때 | [PLAN.md](PLAN.md) §8 마일스톤 |
 | git 명령을 추가·변경할 때 | [docs/GIX_MIGRATION.md](docs/GIX_MIGRATION.md): 명령별 백엔드(gix/CLI) 표와 계약 테스트 |
-| AI 에이전트 연동을 다룰 때 | [docs/AI_INTEGRATION.md](docs/AI_INTEGRATION.md): 제공자 구조, hook 브리지, 단계와 P0 결과 |
+| AI 에이전트 연동을 다룰 때 | [docs/AI_INTEGRATION.md](docs/AI_INTEGRATION.md): 제공자 표, hook 브리지, 상태 전이의 함정, 세션 이어가기 |
 | 메모리를 잴 때 | [tools/mem-bench/README.md](tools/mem-bench/README.md), 다른 Git GUI와 비교는 [tools/gui-bench/README.md](tools/gui-bench/README.md) |
-| 웹사이트(`website/`)·스크린샷을 다룰 때 | [docs/WEBSITE.md](docs/WEBSITE.md): 구조, 디자인 결정, 스크린샷 촬영 절차, Pages 배포, 남은 일 |
+| 웹사이트(`website/`)·스크린샷을 다룰 때 | [docs/WEBSITE.md](docs/WEBSITE.md): 고칠 때 지킬 것, 포지셔닝, 스크린샷 촬영 절차, 배포 |
 | 릴리스할 때 | [docs/RELEASING.md](docs/RELEASING.md), `docs/release-notes/<version>.md` |
 
 문서와 코드가 다르면 **코드가 기준**입니다. 다른 점을 발견하면 같은 작업에서 문서를 고칩니다.
@@ -26,7 +26,7 @@ gf(Git Fast)는 Rust + iced 0.14로 만든 Git GUI 클라이언트입니다. mac
 - **화면 확인**: 앱을 띄워 보지 않은 UI 변경은 결과 보고에 "화면 미확인"이라고 적습니다.
 - **확인 다이얼로그**: 삭제·변경 작업은 공통 확인 다이얼로그 `App::confirm(Confirm::delete | Confirm::change)`를 거칩니다. 예외: 결과를 화면에 미리 보여 주고 ⌘Z로 되돌릴 수 있는 작업(충돌 해결기의 `save & stage`)은 확인 없이 실행합니다.
 - **색**: 테마 토큰(`Tokens`)으로만 지정합니다. 색 상수를 직접 쓰지 않습니다.
-- **툴바**: git 주요 명령만 두고, refresh는 맨 오른쪽에 둡니다. 패널 토글은 그 패널 헤더에 둡니다.
+- **툴바**: git 주요 명령만 두고, 맨 오른쪽에 Find in Files를 둡니다. refresh는 상태줄 맨 오른쪽에 둡니다. 패널 토글은 그 패널 헤더에 둡니다.
 - **성능**(DEVELOPMENT.md §7)
   - 새로고침은 `request_parts`/`request_touched`로 요청만 합니다.
   - `view()`에서 목록 전체를 훑지 않습니다.
@@ -48,8 +48,10 @@ gf(Git Fast)는 Rust + iced 0.14로 만든 Git GUI 클라이언트입니다. mac
   - 사용자에게 하는 말과 `docs/`·`PLAN.md`·이 파일은 한국어로 씁니다.
   - 코드, 주석, 커밋 메시지, README, 릴리스 노트는 영어로 씁니다.
 - **문서 갱신**: 동작을 바꾸면 같은 작업에서 관련 문서를 고칩니다.
+  - 문서의 독자는 AI 에이전트입니다. 코드를 읽으면 알 수 있는 동작 묘사, 완료된 단계, 작업 기록은 쓰지 않습니다. 규칙, 결정의 이유, 함정, 볼 위치만 짧게 적습니다.
   - git 명령의 백엔드 → GIX_MIGRATION.md §2 표
   - 규칙·구조 → DEVELOPMENT.md
+  - 기능의 결정·함정 → FEATURES.md(에이전트 연동은 AI_INTEGRATION.md)
   - 사용자에게 보이는 기능 → 릴리스할 때 README(측정값·기능 섹션)와 release notes. README에는 사실만 쓰고, 수치에는 출처와 측정 조건을 붙입니다
 
 ## 툴체인

@@ -959,7 +959,7 @@ impl App {
                 }
             }
             toolbar::Message::Stash => self.stash_dialog(),
-            toolbar::Message::Refresh => self.refresh_active(),
+            toolbar::Message::FindInFiles => self.open_find_in_files(None),
             toolbar::Message::Cancel => self.on_shortcut(Shortcut::Escape),
         }
     }

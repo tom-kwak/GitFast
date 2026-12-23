@@ -20,6 +20,38 @@ pub struct Provider {
     pub project_in_title: bool,
     /// Terminal titles that name no task.
     pub idle_titles: &'static [&'static str],
+    /// Its sessions may run in one background server shared by every
+    /// terminal, which also runs the hooks: they carry the environment of
+    /// the shell that happened to start the server, so neither the socket
+    /// nor the shell they name can be trusted.
+    pub shared_server: bool,
+    /// The variable it sets for a session it runs in the background, away
+    /// from any terminal, whose hooks also carry the environment of some
+    /// other shell: nothing of it belongs on a shell of gf's.
+    pub background_env: Option<&'static str>,
+    /// The first and last of the marks that turn in its terminal title
+    /// while it works.
+    pub busy_marks: Option<(char, char)>,
+    /// Events that older versions do not know, and the version seen to
+    /// know them: one that does not may complain about its settings at
+    /// every start.
+    pub newer_events: &'static [(&'static str, Version)],
+}
+
+/// An agent's version (`2.1.337`).
+pub type Version = (u32, u32, u32);
+
+/// The version in what `<agent> --version` prints: `2.1.356 (Claude Code)`.
+pub fn version_in(text: &str) -> Option<Version> {
+    text.split_whitespace().find_map(|word| {
+        let mut parts = word.trim_start_matches('v').splitn(3, '.');
+        let mut next = || {
+            let part = parts.next()?;
+            let digits = part.len() - part.trim_start_matches(|c: char| c.is_ascii_digit()).len();
+            part[..digits].parse().ok()
+        };
+        Some((next()?, next()?, next()?))
+    })
 }
 
 /// Hook event names, per meaning. An event may have several names.
@@ -32,7 +64,7 @@ pub struct Events {
     pub tool_failure: &'static [&'static str],
     /// Asks the user to allow a tool.
     pub permission: &'static [&'static str],
-    /// A notice that may be a permission prompt (`notification_type`).
+    /// A notice that may say it waits for the user (`notification_type`).
     pub notification: &'static [&'static str],
     pub subagent_start: &'static [&'static str],
     pub subagent_stop: &'static [&'static str],
@@ -53,6 +85,8 @@ pub struct Tools {
     pub patches: &'static [&'static str],
     /// Tools that start a subagent.
     pub spawns: &'static [&'static str],
+    /// Tools that put a question to the user (`questions[].question`).
+    pub questions: &'static [&'static str],
 }
 
 pub const CLAUDE: Provider = Provider {
@@ -62,24 +96,36 @@ pub const CLAUDE: Provider = Provider {
     resume: "claude --resume ",
     project_in_title: false,
     idle_titles: &["Claude Code"],
+    shared_server: false,
+    // `claude --bg`, `/bg`: run by a supervisor (seen in 2.1.356).
+    background_env: Some("CLAUDE_JOB_DIR"),
+    busy_marks: Some(('◐', '◑')),
+    // 2.1.300 to 2.1.330 warn about `Interrupt` before each session.
+    newer_events: &[
+        ("Interrupt", (2, 1, 337)),
+        ("PermissionDenied", (2, 1, 300)),
+    ],
     events: Events {
         session_start: &["SessionStart"],
         prompt: &["UserPromptSubmit"],
         tool_start: &["PreToolUse"],
         tool_end: &["PostToolUse"],
-        tool_failure: &["PostToolUseFailure"],
+        // `PermissionDenied`: auto mode turned the tool down.
+        tool_failure: &["PostToolUseFailure", "PermissionDenied"],
         permission: &["PermissionRequest"],
         notification: &["Notification"],
         subagent_start: &["SubagentStart"],
         subagent_stop: &["SubagentStop"],
         turn_end: &["Stop"],
-        turn_abort: &["StopFailure"],
+        // `Interrupt`: Esc, also on a permission prompt, or No there.
+        turn_abort: &["StopFailure", "Interrupt"],
         session_end: &["SessionEnd"],
     },
     tools: Tools {
         writes: &["Write", "Edit", "MultiEdit", "NotebookEdit"],
         patches: &[],
         spawns: &["Agent", "Task"],
+        questions: &["AskUserQuestion"],
     },
 };
 
@@ -90,6 +136,11 @@ pub const CODEX: Provider = Provider {
     resume: "codex resume ",
     project_in_title: true,
     idle_titles: &[],
+    // `daemon_auto_start`, on by default (seen in 0.179.0).
+    shared_server: true,
+    background_env: None,
+    busy_marks: Some(('\u{2800}', '\u{28ff}')),
+    newer_events: &[],
     events: Events {
         session_start: &["SessionStart"],
         prompt: &["UserPromptSubmit"],
@@ -110,6 +161,7 @@ pub const CODEX: Provider = Provider {
         // watcher sees those.
         patches: &["apply_patch"],
         spawns: &["collaborationspawn_agent", "spawn_agent"],
+        questions: &[],
     },
 };
 
@@ -126,6 +178,10 @@ pub const COPILOT: Provider = Provider {
     resume: "copilot --resume=",
     project_in_title: false,
     idle_titles: &["GitHub Copilot"],
+    shared_server: false,
+    background_env: None,
+    busy_marks: None,
+    newer_events: &[],
     events: Events {
         session_start: &["SessionStart"],
         prompt: &["UserPromptSubmit"],
@@ -146,6 +202,7 @@ pub const COPILOT: Provider = Provider {
         // Its `Edit` may carry an `apply_patch` patch instead of a path.
         patches: &["Edit"],
         spawns: &["Agent"],
+        questions: &[],
     },
 };
 
@@ -161,6 +218,10 @@ pub const LEGACY_GEMINI: Provider = Provider {
     resume: "",
     project_in_title: false,
     idle_titles: &[],
+    shared_server: false,
+    background_env: None,
+    busy_marks: None,
+    newer_events: &[],
     events: Events {
         session_start: &[],
         prompt: &[],
@@ -179,6 +240,7 @@ pub const LEGACY_GEMINI: Provider = Provider {
         writes: &[],
         patches: &[],
         spawns: &[],
+        questions: &[],
     },
 };
 
@@ -238,6 +300,17 @@ mod tests {
     }
 
     #[test]
+    fn a_version_is_read_from_what_the_agent_prints() {
+        assert_eq!(version_in("2.1.356 (Claude Code)\n"), Some((2, 1, 356)));
+        assert_eq!(version_in("codex-cli 0.179.0-beta.1"), Some((0, 179, 0)));
+        assert_eq!(version_in("v1.2.3"), Some((1, 2, 3)));
+        assert_eq!(version_in("claude 2"), None);
+        assert_eq!(version_in(""), None);
+        // Newer by number, not by letters.
+        assert!((2, 1, 1000) > (2, 1, 337));
+    }
+
+    #[test]
     fn a_session_is_continued_by_its_id_only() {
         let id = "22fefaa4-7f03-41ac-9cfe-44b7979b7178";
         let lines = ALL.map(|p| p.resume_line(id).expect("a line"));
@@ -258,7 +331,7 @@ mod tests {
     fn a_legacy_provider_is_not_followed() {
         for p in LEGACY {
             assert_eq!(find(p.key), None, "{}", p.key);
-            assert!(crate::install::events(p).is_empty(), "{}", p.key);
+            assert!(crate::install::events(p, None).is_empty(), "{}", p.key);
         }
     }
 }

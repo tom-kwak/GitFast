@@ -97,9 +97,9 @@ pub enum Job {
 const SETTLE: Duration = Duration::from_secs(2);
 
 /// How long a working agent may go without a hook event or a character on
-/// screen before its turn counts as interrupted. Agents send no hook when
-/// the user stops a turn (Esc), but while they work their screen ticks
-/// (a spinner, a timer) at least every second.
+/// screen before its turn counts as interrupted. Not every agent and version
+/// has a hook for a turn the user stops (Esc), but while they work their
+/// screen ticks (a spinner, a timer) at least every second.
 pub const AGENT_QUIET: Duration = Duration::from_secs(10);
 
 /// The same while a subagent runs: the main screen may stand still while it
@@ -109,6 +109,33 @@ pub const AGENT_QUIET_SUBAGENTS: Duration = Duration::from_secs(90);
 /// How long an agent told to continue a session may take to appear: the
 /// shell's startup files run first.
 const RESUME_START: Duration = Duration::from_secs(15);
+
+/// How long after Return in a shell a session that appears in its agent may
+/// be the one started there: the prompt's first hook waits for the hooks
+/// before it, and `codex "…"` for the program to load.
+const SUBMIT_WINDOW: Duration = Duration::from_secs(30);
+
+/// Whether a folder of `path` is called `name`.
+fn in_path(path: &Path, name: &str) -> bool {
+    path.iter().any(|part| part == name)
+}
+
+/// How surely an event of an agent with a shared server belongs to a shell
+/// ([`State::claim`]); the greatest wins.
+#[derive(Debug, Clone, Copy, PartialEq, Eq, PartialOrd, Ord)]
+pub enum Claim {
+    /// The agent runs here and Return was pressed at that time: the latest
+    /// is the one most likely to have begun the session.
+    Pressed(Instant),
+    /// So, and its title says it is at work already. Of several, the first
+    /// is meant: the hooks of the others are still to come.
+    AtWork(std::cmp::Reverse<Instant>),
+    /// It was started to continue this session, or showed it before the
+    /// agent was suspended.
+    Resumed,
+    /// It already shows this session.
+    Bound,
+}
 
 /// The agent session a shell was started to continue.
 struct Resumed {
@@ -147,19 +174,26 @@ pub struct Session {
     /// The folder last handed out to be located ([`State::unlocated`]).
     asked: Option<PathBuf>,
     foreground: Foreground,
-    /// When `foreground` last changed: how long an agent has run before
-    /// its hooks said a word.
-    held_since: Instant,
+    /// When `foreground` or `title_busy` last changed: how long an agent
+    /// whose hooks have not said a word is in its state.
+    quiet_since: Instant,
     /// Output it printed while another shell was shown.
     unseen: bool,
     last_output: Option<Instant>,
     /// When it last printed or its agent last sent an event, for
     /// [`AGENT_QUIET`].
     last_sign: Instant,
+    /// When Return was last sent to it, until a prompt accounts for it.
+    submitted: Option<Instant>,
+    /// The agent session (provider key, id) it showed when it went back to
+    /// its prompt: suspended with Ctrl+Z, `fg` brings it back.
+    left: Option<(&'static str, String)>,
     /// The AI agent running in it, from its hook events.
     agent: Option<gf_agent::Session>,
     /// What that agent says it works on, from its terminal title.
     agent_title: Option<String>,
+    /// That title says the agent is at work ([`gf_agent::title::busy`]).
+    title_busy: bool,
     /// The session it was started to continue: known before the agent's
     /// first event (Codex sends none until a prompt).
     resumed: Option<Resumed>,
@@ -302,13 +336,16 @@ impl Session {
             return false;
         }
         if foreground == Foreground::Shell {
-            self.agent = None;
+            if let Some(agent) = self.agent.take() {
+                self.left = Some((agent.provider.key, agent.id));
+            }
             self.agent_title = None;
+            self.title_busy = false;
             self.permission = None;
             self.done = false;
         }
         self.foreground = foreground;
-        self.held_since = Instant::now();
+        self.quiet_since = Instant::now();
         let program = self.agent_program().map(|p| p.key);
         if let Some(resumed) = &mut self.resumed {
             resumed.ran |= program == Some(resumed.key);
@@ -342,6 +379,21 @@ impl Session {
         if let Some(task) = provider.and_then(|p| gf_agent::title::task(p, title)) {
             self.agent_title = Some(task);
         }
+        // Only the project's name: the agent just started, so it is not the
+        // one that was suspended.
+        if let Some((key, _)) = &self.left
+            && let Some(p) = gf_agent::provider::find(key)
+            && gf_agent::title::task(p, title).is_none()
+            && !title.contains(" | ")
+            && gf_agent::title::project(p, title).is_some_and(|n| in_path(&self.agent_folder(), n))
+        {
+            self.left = None;
+        }
+        let busy = provider.is_some_and(|p| gf_agent::title::busy(p, title));
+        if busy != self.title_busy {
+            self.title_busy = busy;
+            self.quiet_since = Instant::now();
+        }
     }
 
     /// Whether its agent finished a turn the user has not looked at.
@@ -359,7 +411,7 @@ impl Session {
             return self.quiet_agent_card(connected);
         };
         let (state, status) = match &agent.activity {
-            Activity::Asking(what) => (AgentState::Asking, what.clone()),
+            Activity::Asking(ask) => (AgentState::Asking, ask.text().to_owned()),
             Activity::Working => (
                 AgentState::Working,
                 agent
@@ -410,7 +462,9 @@ impl Session {
 
     /// An agent program that holds the shell before its hooks said a
     /// word: Codex sends its first event with the first prompt, so until
-    /// then the card shows it waiting. Only for an agent whose hooks are
+    /// then the card shows it waiting. Its title still tells when it works,
+    /// should its hooks not get through: not trusted yet, or run away from
+    /// this shell (`claude attach`). Only for an agent whose hooks are
     /// connected: another would stay "ready" however it works.
     fn quiet_agent_card(
         &self,
@@ -423,18 +477,115 @@ impl Session {
             shell: self.id,
             folder: self.agent_folder(),
             key: provider.key,
-            state: crate::features::worktrees::AgentState::Waiting,
+            state: if self.title_busy {
+                crate::features::worktrees::AgentState::Working
+            } else {
+                crate::features::worktrees::AgentState::Waiting
+            },
             status: self
                 .agent_title
                 .clone()
-                .unwrap_or_else(|| "ready".to_owned()),
+                .unwrap_or_else(|| if self.title_busy { "working" } else { "ready" }.to_owned()),
             subagents: 0,
-            since: self.held_since,
+            since: self.quiet_since,
             tip: format!(
-                "{} · started\nits work shows here from its first prompt",
-                provider.name
+                "{} · {}",
+                provider.name,
+                if self.title_busy {
+                    "working"
+                } else {
+                    "started\nits work shows here from its first prompt"
+                }
             ),
             turn: None,
+        })
+    }
+
+    /// See [`State::claim`].
+    fn claim(
+        &self,
+        provider: &gf_agent::Provider,
+        event: &gf_agent::AgentEvent,
+        now: Instant,
+    ) -> Option<Claim> {
+        if let Some(agent) = &self.agent {
+            if agent.provider != provider {
+                return None;
+            }
+            if agent.id == event.session {
+                return Some(Claim::Bound);
+            }
+        }
+        // At its prompt it runs no agent; one that is gone is not revived
+        // by an event that comes late.
+        if self.foreground == Foreground::Shell {
+            return None;
+        }
+        let resumed = self
+            .resumed
+            .as_ref()
+            .is_some_and(|r| r.key == provider.key && r.session == event.session);
+        if resumed && self.agent.is_none() {
+            return Some(Claim::Resumed);
+        }
+        let cwd = event.cwd.as_ref()?;
+        let title = self.title.as_deref().unwrap_or_default();
+        // The agent names its repository, or its folder outside of one.
+        let project = gf_agent::title::project(provider, title).filter(|p| in_path(cwd, p));
+        let runs = match &self.foreground {
+            Foreground::Program(Some(program)) if provider.runs_as(program) => true,
+            // npm's launcher, or a system that does not tell: the agent's
+            // title has to.
+            Foreground::Program(Some(program)) if program != "node" => false,
+            _ => project.is_some(),
+        };
+        if !runs {
+            return None;
+        }
+        let left = self
+            .left
+            .as_ref()
+            .is_some_and(|(key, id)| *key == provider.key && *id == event.session);
+        if left && self.agent.is_none() {
+            return Some(Claim::Resumed);
+        }
+        // From here on a guess: only for what begins a session, and never
+        // against one at work.
+        let begins = event.subagent.is_none()
+            && matches!(
+                event.kind,
+                gf_agent::EventKind::SessionStarted | gf_agent::EventKind::PromptSubmitted
+            );
+        let at_work = self.agent.as_ref().is_some_and(|a| {
+            matches!(
+                a.activity,
+                gf_agent::Activity::Working | gf_agent::Activity::Asking(_)
+            )
+        });
+        if !begins || at_work {
+            return None;
+        }
+        // gf knows the shell's folder as of its last prompt: `cd x && codex`
+        // is below it, `codex -C x` anywhere, told by a title that the
+        // shell's own folder does not explain.
+        let folder = self.agent_folder();
+        let here = *cwd == folder
+            || project.is_some_and(|p| cwd.starts_with(&folder) || !in_path(&folder, p));
+        // Return came before the hook ran, but not long before.
+        let ran = event
+            .sent
+            .map(|sent| Duration::from_nanos(gf_agent::transport::now().saturating_sub(sent)))
+            .and_then(|age| now.checked_sub(age))
+            .unwrap_or(now);
+        let submitted = self
+            .submitted
+            .filter(|at| *at <= ran && ran.duration_since(*at) <= SUBMIT_WINDOW)?;
+        here.then(|| {
+            if gf_agent::title::busy(provider, title) {
+                Claim::AtWork(std::cmp::Reverse(submitted))
+            } else {
+                Claim::Pressed(submitted)
+            }
         })
     }
 
@@ -838,12 +989,15 @@ impl State {
                         place: None,
                         asked: None,
                         foreground,
-                        held_since: Instant::now(),
+                        quiet_since: Instant::now(),
                         unseen: false,
                         last_output: None,
                         last_sign: Instant::now(),
+                        submitted: None,
+                        left: None,
                         agent: None,
                         agent_title: None,
+                        title_busy: false,
                         resumed: None,
                         permission: None,
                         done: false,
@@ -1218,6 +1372,22 @@ impl State {
         self.selected_index().map(|i| &self.sessions[i])
     }
 
+    /// The shell here that an event of `provider` belongs to, for an agent
+    /// whose hooks cannot tell (`Provider::shared_server`): the one showing
+    /// its session, else, for an event that begins one, the one where the
+    /// agent runs in the event's folder and Return was just pressed.
+    pub fn claim(
+        &self,
+        provider: &gf_agent::Provider,
+        event: &gf_agent::AgentEvent,
+        now: Instant,
+    ) -> Option<(Claim, u64)> {
+        self.sessions
+            .iter()
+            .filter_map(|s| Some((s.claim(provider, event, now)?, s.id)))
+            .max()
+    }
+
     /// Checks a hook's provider against the agent program when the PTY identifies it.
     pub fn accepts_agent_hook(&self, id: u64, provider: &gf_agent::Provider) -> bool {
         let Some(session) = self.session(id) else {
@@ -1248,6 +1418,14 @@ impl State {
             return false;
         };
         s.last_sign = now;
+        if event.subagent.is_none()
+            && matches!(
+                event.kind,
+                gf_agent::EventKind::SessionStarted | gf_agent::EventKind::PromptSubmitted
+            )
+        {
+            s.submitted = None;
+        }
         // Also one whose program has another name (`node`).
         if let Some(resumed) = s.resumed.as_mut().filter(|r| r.key == provider.key) {
             resumed.ran = true;
@@ -1269,6 +1447,16 @@ impl State {
         let same = s.agent.as_ref().is_some_and(|agent| {
             agent.provider == provider && (agent.id == event.session || event.subagent.is_some())
         });
+        // What a session leaves behind, or a notice, starts none: it may come
+        // after the agent is gone.
+        if !same
+            && matches!(
+                event.kind,
+                gf_agent::EventKind::SubagentStopped { .. } | gf_agent::EventKind::InputAsked(_)
+            )
+        {
+            return false;
+        }
         if same
             && matches!(event.kind, gf_agent::EventKind::PermissionAsked(None))
             && s.permission
@@ -1280,7 +1468,10 @@ impl State {
         }
         if !same
             || (event.subagent.is_none()
-                && !matches!(event.kind, gf_agent::EventKind::PermissionAsked(None)))
+                && !matches!(
+                    event.kind,
+                    gf_agent::EventKind::PermissionAsked(None) | gf_agent::EventKind::InputAsked(_)
+                ))
         {
             s.permission = None;
         }
@@ -1781,6 +1972,13 @@ impl State {
             BackendCommand::ProcessAlacrittyEvent(_) => return None,
             // Only route terminal input and output; gf owns external navigation.
             BackendCommand::ProcessLink(_, _) => return None,
+            BackendCommand::Write(input) if input.iter().any(|b| matches!(b, b'\r' | b'\n')) => {
+                session.submitted = Some(Instant::now());
+            }
+            // Runs the line in a shell without bracketed paste.
+            BackendCommand::Paste(text) if text.contains(['\r', '\n']) => {
+                session.submitted = Some(Instant::now());
+            }
             _ => {}
         }
 
@@ -1791,6 +1989,21 @@ impl State {
             return None;
         }
         Some(self.close(id))
+    }
+
+    /// Shell `id` shows `session` of agent `key`, as after its first event
+    /// (tests).
+    #[cfg(test)]
+    pub fn show_session(&mut self, id: u64, key: &str, session: &str) {
+        let provider = gf_agent::provider::find(key).expect("provider");
+        let event = gf_agent::AgentEvent {
+            session: session.to_owned(),
+            subagent: None,
+            cwd: None,
+            kind: gf_agent::EventKind::SessionStarted,
+            sent: None,
+        };
+        self.agent_event(id, provider, &event, true, Instant::now());
     }
 
     /// The visible screen of shell `id` (tests).
@@ -2637,7 +2850,9 @@ mod tests {
             )
         };
         assert_eq!(
-            agent(gf_agent::Activity::Asking("Bash rm x".into())),
+            agent(gf_agent::Activity::Asking(gf_agent::Ask::Tool(
+                "Bash rm x".into()
+            ))),
             ("?", t.warning())
         );
         // An agent uses the cards' marks, never a shell's `●` / `❯`.
@@ -2664,6 +2879,7 @@ mod tests {
             summary: summary.into(),
             files: Vec::new(),
             spawns: false,
+            question: None,
         };
         let mut agent = gf_agent::Session::new(
             &gf_agent::provider::CLAUDE,
@@ -2708,6 +2924,7 @@ mod tests {
             summary: "Edit b.rs".into(),
             files: Vec::new(),
             spawns: false,
+            question: None,
         };
         let mut moved = hook(ToolStarted(edit), None);
         moved.cwd = Some(PathBuf::from("/work/feature"));
@@ -2722,6 +2939,231 @@ mod tests {
         assert!(!state.turn_snapshot(&first, Some(tree('b'))));
         let turn = &state.session(ids[0]).expect("shell").turn;
         assert_eq!(turn.changes(), Some((tree('a'), tree('c'))));
+    }
+
+    #[test]
+    fn what_a_gone_agent_leaves_behind_starts_no_other() {
+        use gf_agent::EventKind::*;
+        let (mut state, ids) = three_shells();
+        let now = Instant::now();
+        let claude = &gf_agent::provider::CLAUDE;
+        for late in [SubagentStopped { message: None }, InputAsked(None)] {
+            assert!(!state.agent_event(ids[0], claude, &hook(late, None), true, now));
+            assert!(state.session(ids[0]).expect("shell").agent().is_none());
+        }
+        // An interrupt ends the turn at once, also one that asks.
+        state.agent_event(ids[0], claude, &hook(PromptSubmitted, None), true, now);
+        state.agent_event(
+            ids[0],
+            claude,
+            &hook(PermissionAsked(None), None),
+            true,
+            now,
+        );
+        assert!(state.asking());
+        let stop = hook(TurnAborted { message: None }, None);
+        assert!(state.agent_event(ids[0], claude, &stop, true, now));
+        assert_eq!(
+            state.agent_activity(ids[0]),
+            Some(gf_agent::Activity::Waiting)
+        );
+    }
+
+    /// `claude attach`: the session's hooks run elsewhere, its title here.
+    #[test]
+    fn claude_without_hooks_here_works_by_its_title() {
+        use crate::features::worktrees::AgentState;
+        let (mut state, _) = three_shells();
+        let s = &mut state.sessions[0];
+        s.set_foreground(Foreground::Program(Some("claude".into())));
+        for (title, at) in [
+            ("✳ Claude Code", (AgentState::Waiting, "ready")),
+            ("◐ Claude Code", (AgentState::Working, "working")),
+            ("◑ Fix the login", (AgentState::Working, "Fix the login")),
+            ("✳ Fix the login", (AgentState::Waiting, "Fix the login")),
+        ] {
+            s.set_title(title);
+            let card = s.agent_card(&["claude"]).expect("a card");
+            assert_eq!((card.state, card.text()), at, "{title}");
+        }
+        assert!(s.agent_card(&[]).is_none(), "not connected");
+    }
+
+    /// Three shells running Codex in these folders, Return pressed so many
+    /// seconds ago.
+    fn codexes(shells: [(&str, u64); 3]) -> (State, Vec<u64>, Instant) {
+        let (mut state, ids) = three_shells();
+        let now = Instant::now();
+        for (s, (folder, ago)) in state.sessions.iter_mut().zip(shells) {
+            s.set_foreground(Foreground::Program(Some("codex".into())));
+            s.cwd = Some(folder.into());
+            s.submitted = now.checked_sub(Duration::from_secs(ago));
+        }
+        (state, ids.to_vec(), now)
+    }
+
+    fn codex_event(kind: gf_agent::EventKind, session: &str, cwd: &str) -> gf_agent::AgentEvent {
+        let mut event = hook(kind, None);
+        event.session = session.into();
+        event.cwd = Some(cwd.into());
+        event
+    }
+
+    /// The shell that takes `event` of Codex, by its place.
+    fn taker(state: &State, event: &gf_agent::AgentEvent, now: Instant) -> Option<usize> {
+        let (_, id) = state.claim(&gf_agent::provider::CODEX, event, now)?;
+        state.sessions.iter().position(|s| s.id == id)
+    }
+
+    #[test]
+    fn a_session_begins_where_return_was_pressed_and_stays_there() {
+        use gf_agent::EventKind::*;
+        let codex = &gf_agent::provider::CODEX;
+        let (mut state, ids, now) = codexes([("/work/a", 20), ("/work/a", 10), ("/work/b", 5)]);
+        let one = codex_event(SessionStarted, "one", "/work/a");
+        assert_eq!(taker(&state, &one, now), Some(1));
+        let two = codex_event(PromptSubmitted, "two", "/work/b");
+        assert_eq!(taker(&state, &two, now), Some(2));
+        state.agent_event(ids[1], codex, &one, true, now);
+        let end = codex_event(TurnEnded { message: None }, "one", "/work/a");
+        assert_eq!(taker(&state, &end, now), Some(1));
+        // That Return is accounted for: the next session is the other's.
+        let three = codex_event(PromptSubmitted, "three", "/work/a");
+        assert_eq!(taker(&state, &three, now), Some(0));
+        // Nothing begins in the middle, or long after Return.
+        let lost = codex_event(TurnEnded { message: None }, "four", "/work/a");
+        assert_eq!(taker(&state, &lost, now), None);
+        let later = now + SUBMIT_WINDOW;
+        assert_eq!(taker(&state, &two, later), None);
+    }
+
+    #[test]
+    fn a_session_from_elsewhere_does_not_take_over_a_shell() {
+        use gf_agent::EventKind::*;
+        let codex = &gf_agent::provider::CODEX;
+        let (mut state, ids, now) = codexes([("/work/gf", 1), ("/x", 90), ("/x", 90)]);
+        let mine = codex_event(PromptSubmitted, "mine", "/work/gf");
+        let other = codex_event(SessionStarted, "other", "/work/gf");
+        // A checkout of the same name.
+        state.sessions[0].set_title("gf");
+        let twin = codex_event(SessionStarted, "twin", "/tmp/review/gf");
+        assert_eq!(taker(&state, &twin, now), None);
+        state.agent_event(ids[0], codex, &mine, true, now);
+        assert_eq!(taker(&state, &other, now), None, "Return is used up");
+        // Return for a message that waits while it works.
+        state.sessions[0].submitted = Some(now);
+        assert_eq!(taker(&state, &other, now), None, "at work");
+        // At rest, `/new` and a prompt begin another here.
+        let end = codex_event(TurnEnded { message: None }, "mine", "/work/gf");
+        state.agent_event(ids[0], codex, &end, true, now);
+        assert_eq!(taker(&state, &other, now), Some(0));
+    }
+
+    #[test]
+    fn prompts_sent_in_quick_succession_keep_their_shells() {
+        use gf_agent::EventKind::*;
+        let codex = &gf_agent::provider::CODEX;
+        let (mut state, ids, now) = codexes([("/work/a", 4), ("/work/a", 3), ("/x", 90)]);
+        for s in &mut state.sessions {
+            s.set_title("⠹ Fix it | a");
+        }
+        // The hooks were slow: both work before the first event is here.
+        let first = codex_event(SessionStarted, "first", "/work/a");
+        assert_eq!(taker(&state, &first, now), Some(0));
+        state.agent_event(ids[0], codex, &first, true, now);
+        let second = codex_event(SessionStarted, "second", "/work/a");
+        assert_eq!(taker(&state, &second, now), Some(1));
+
+        // One whose Return came after the hook ran cannot have begun it.
+        let (state, _, now) = codexes([("/work/a", 4), ("/work/a", 0), ("/x", 90)]);
+        let mut slow = codex_event(SessionStarted, "slow", "/work/a");
+        slow.sent = Some(gf_agent::transport::now() - 2_000_000_000);
+        assert_eq!(taker(&state, &slow, now), Some(0));
+    }
+
+    #[test]
+    fn a_title_tells_codex_and_where_it_works() {
+        use gf_agent::EventKind::SessionStarted;
+        let (mut state, _, now) = codexes([("/work/gf", 1), ("/x", 90), ("/x", 90)]);
+        let at = |cwd| codex_event(SessionStarted, "s", cwd);
+        // `cd crates && codex` names the repository, `codex -C` the other.
+        assert_eq!(taker(&state, &at("/work/gf/crates"), now), None);
+        state.sessions[0].set_title("⠹ gf");
+        assert_eq!(taker(&state, &at("/work/gf/crates"), now), Some(0));
+        state.sessions[0].set_title("other");
+        assert_eq!(taker(&state, &at("/work/other"), now), Some(0));
+        // npm's launcher and Windows do not name the program.
+        for held in [
+            Foreground::Program(Some("node".into())),
+            Foreground::Program(None),
+            Foreground::Unknown,
+        ] {
+            state.sessions[0].set_foreground(held);
+            state.sessions[0].title = None;
+            assert_eq!(taker(&state, &at("/work/gf"), now), None, "a dev server");
+            state.sessions[0].set_title("gf");
+            assert_eq!(taker(&state, &at("/work/gf"), now), Some(0));
+        }
+        for program in ["cargo", "claude"] {
+            state.sessions[0].set_foreground(Foreground::Program(Some(program.into())));
+            assert_eq!(taker(&state, &at("/work/gf"), now), None, "{program}");
+        }
+        state.sessions[0].set_foreground(Foreground::Shell);
+        assert_eq!(taker(&state, &at("/work/gf"), now), None);
+    }
+
+    #[test]
+    fn a_suspended_codex_is_known_again_when_it_comes_back() {
+        use gf_agent::EventKind::*;
+        let codex = &gf_agent::provider::CODEX;
+        let program = |name: &str| Foreground::Program(Some(name.into()));
+        let (mut state, ids, now) = codexes([("/work/a", 1), ("/x", 90), ("/x", 90)]);
+        let prompt = codex_event(PromptSubmitted, "one", "/work/a");
+        state.agent_event(ids[0], codex, &prompt, true, now);
+        let asks = codex_event(PermissionAsked(None), "one", "/work/a");
+        // Ctrl+Z, another program, `fg`.
+        state.sessions[0].set_foreground(Foreground::Shell);
+        assert_eq!(taker(&state, &asks, now), None);
+        state.sessions[0].set_foreground(program("vim"));
+        assert_eq!(taker(&state, &asks, now), None);
+        state.sessions[0].set_foreground(program("codex"));
+        assert_eq!(taker(&state, &asks, now), Some(0));
+        // A new Codex: the old session may still run in the server.
+        state.sessions[0].set_title("⠋ a");
+        assert_eq!(taker(&state, &asks, now), None);
+    }
+
+    /// `codex "…"` pasted with its line end runs at once in some shells.
+    #[test]
+    fn a_pasted_line_counts_as_return() {
+        let (mut state, ids) = three_shells();
+        state.update(ids[0], BackendCommand::Paste("x".into()));
+        assert!(state.sessions[0].submitted.is_none());
+        state.update(ids[0], BackendCommand::Paste("true\n".into()));
+        assert!(state.sessions[0].submitted.is_some());
+    }
+
+    /// Without a hook (not trusted yet) the title still tells.
+    #[test]
+    fn a_quiet_codex_works_while_its_title_turns() {
+        use crate::features::worktrees::AgentState::{Waiting, Working};
+        let (mut state, ids) = three_shells();
+        let s = &mut state.sessions[0];
+        s.set_foreground(Foreground::Program(Some("codex".into())));
+        for (title, want) in [
+            ("⠹ gf", (Waiting, "ready")),
+            ("⠹ Fix it | gf", (Working, "Fix it")),
+            ("Fix it | gf", (Waiting, "Fix it")),
+        ] {
+            s.set_title(title);
+            let card = s.agent_card(&["codex"]).expect("a card");
+            assert_eq!((card.state, card.text()), want, "{title}");
+        }
+        s.set_title("⠹ Fix it | gf");
+        s.set_foreground(Foreground::Shell);
+        s.set_foreground(Foreground::Program(Some("codex".into())));
+        let card = s.agent_card(&["codex"]).expect("a card");
+        assert_eq!((card.shell, card.state), (ids[0], Waiting), "a new run");
     }
 
     fn hook(kind: gf_agent::EventKind, sub: Option<&str>) -> gf_agent::AgentEvent {

@@ -1,4 +1,4 @@
-//! The warm Classic color palettes (PLAN.md §4-1).
+//! The warm Classic color palettes (docs/DEVELOPMENT.md §4-2).
 
 use super::{DEFAULT_FONT_SIZE, rgb};
 use crate::theme::{Ansi, Look, Tokens};
@@ -15,6 +15,7 @@ pub(super) fn warm_dark(name: &'static str, look: Look) -> Tokens {
         border: rgb(0x504b42),
         selection: rgb(0x49352c),
         diff_selection: (rgb(0xd97757), rgb(0x141413)),
+        change_count: rgb(0xdfbc78),
         ansi: Ansi {
             black: rgb(0x292824),
             red: rgb(0xe48880),
@@ -42,6 +43,7 @@ pub(super) fn warm_light(name: &'static str, look: Look) -> Tokens {
         border: rgb(0xd5cec0),
         selection: rgb(0xeedccd),
         diff_selection: (rgb(0x9c5037), rgb(0xfaf9f5)),
+        change_count: rgb(0xd9a441),
         ansi: Ansi {
             black: rgb(0x292722),
             red: rgb(0xa14043),
