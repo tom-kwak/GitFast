@@ -48,6 +48,9 @@ pub struct Tokens {
     pub selection: Color,
     /// Background and foreground of selected text in the diff.
     pub diff_selection: (Color, Color),
+    /// Fill behind the number of local changes. Not `warning()`: in a light
+    /// theme that is dark enough to read as text, and a fill of it is brown.
+    change_count: Color,
     pub ansi: Ansi,
     /// Base monospace font size.
     pub font_size: f32,

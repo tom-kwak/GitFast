@@ -633,7 +633,7 @@ fn refs_mode_tabs<'a>(
 /// ⌘E switches between the two Git views:
 ///
 /// ```text
-/// [◆ HISTORY] [● WORKING TREE · 3]      [◆ HISTORY] [● WORKING TREE · 3]
+/// [◆ HISTORY] [● WORKING TREE 3]        [◆ HISTORY] [● WORKING TREE 3]
 /// ┌ HISTORY ─────────────────┐           ┌ WORKING TREE ─────┬ COMMIT ┐
 /// ├ CHANGES (commit) ────────┤           ├ CHANGES (local) ──┴────────┤
 /// └──────────────────────────┘           └────────────────────────────┘
@@ -658,31 +658,35 @@ fn main_area<'a>(
         focus::pane_frame(t, pane, active, content)
     };
     use diff_view::Role;
-    let changed = cx.snapshot.map_or(0, |s| s.change_files.changed_count());
-    let mode_tab = |message, label: String, hint: &str, accent, selected| {
+    let changed = cx.snapshot.map(|s| s.change_files.changed_count());
+    let mode_tab = |message, label: &str, count: Option<usize>, hint: &str, accent, selected| {
         widgets::tip(
             t,
-            iced::widget::button(widgets::label(
-                t,
-                &t.title(&label),
-                tab_icon_color(t, selected),
-            ))
+            iced::widget::button(
+                row![
+                    widgets::label(t, &t.title(label), tab_icon_color(t, selected)),
+                    count.map(|n| widgets::change_count(t, n, selected)),
+                ]
+                .spacing(t.char_width())
+                .align_y(iced::Alignment::Center),
+            )
             .padding(t.pad(2.0, 10.0))
             .style(style::code_tab(t, accent, selected))
             .on_press(message),
             hint.into(),
         )
     };
-    let working_label = if changed == 0 {
-        "● WORKING TREE · clean".to_owned()
-    } else {
-        format!("● WORKING TREE · {changed} changed")
+    let working_hint = match changed {
+        None => "Uncommitted changes".to_owned(),
+        Some(0) => "No uncommitted changes".to_owned(),
+        Some(n) => widgets::format::count(n as u64, "uncommitted change"),
     };
     let selected = |role| terminal_panel.is_none() && tab.code_view == role;
     let mut tabs = row![
         mode_tab(
             Message::CodeView(Role::Commit),
-            "◆ HISTORY".into(),
+            "◆ HISTORY",
+            None,
             if terminal_panel.is_none() && tab.code_view == Role::Local {
                 "Commit history · ⌘[ or ⌘E"
             } else {
@@ -693,11 +697,12 @@ fn main_area<'a>(
         ),
         mode_tab(
             Message::CodeView(Role::Local),
-            working_label,
-            if terminal_panel.is_none() && tab.code_view == Role::Commit {
-                "Uncommitted changes · ⌘] or ⌘E"
+            "● WORKING TREE",
+            changed.filter(|&n| n > 0),
+            &if terminal_panel.is_none() && tab.code_view == Role::Commit {
+                format!("{working_hint} · ⌘] or ⌘E")
             } else {
-                "Uncommitted changes · ⌘]"
+                format!("{working_hint} · ⌘]")
             },
             Role::Local.accent(t),
             selected(Role::Local),
@@ -706,7 +711,8 @@ fn main_area<'a>(
     if tab.terminal.has_tab() {
         tabs = tabs.push(mode_tab(
             Message::ShowTerminalTab,
-            "▣ TERMINAL".into(),
+            "▣ TERMINAL",
+            None,
             "show this repository's terminal",
             t.accent(),
             terminal_panel.is_some(),
