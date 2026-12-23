@@ -48,7 +48,7 @@ macOS·Windows용 Git GUI(Linux 예정), Rust + iced 0.14. 구조, 코딩 규칙
 
 ### 7.1 원칙: 쓰는 쪽은 제공자를 모른다
 
-공통 계약(`gf-hosting`의 `Hosting`, `HostingAccount`)과 GitHub·GitLab 구현은 있고, 이를 쓰는 화면은 아직 없습니다. 지킬 것:
+공통 계약(`gf-hosting`의 `Hosting`, `HostingAccount`)과 GitHub·GitLab 구현이 있고, 화면은 읽기와 로컬로 받기까지 있습니다. 지킬 것:
 
 - `gf-app`은 `gf-hosting`의 `dyn Hosting`만 씁니다. 제공자를 고르는 곳은 `gf-app/src/hosting.rs`뿐이고, 피처 코드에서 제공자 종류로 분기하지 않습니다.
 - REST, GraphQL, 여러 번의 호출은 제공자 크레이트 안의 일입니다. 메서드는 엔드포인트가 아니라 의도로 나눕니다(`set_draft`, `resolve_thread`).
@@ -75,14 +75,11 @@ HTTPS 토큰 로그인(여러 계정, self-hosted 포함), 토큰 확인, 인증
 
 ### 7.4 PR/MR과 CI
 
-API 계층은 아래 단계를 모두 다룹니다. 남은 것은 `gf-app`의 화면입니다. 실제 GitHub로는 아직 확인하지 않았습니다(GitLab은 19.5로 확인).
+API 계층은 모두 있고, 화면은 연결, 읽기, 로컬로 받기까지 있습니다(docs/FEATURES.md "PR·MR 화면"). 남은 것은 아래 단계의 화면입니다. 실제 GitHub로는 아직 확인하지 않았습니다(GitLab은 19.5로 확인).
 
-1. 연결: 원격에서 프로젝트와 계정 찾기(`gf_hosting::remote`), `support()`를 연결마다 한 번 읽어 두기
-2. 읽기: 목록, 상세, CI 상태, 로컬 diff(merge-base와 head 비교)
-3. 로컬로 받기: 체크아웃, 새 워크트리로 열기(포크 포함, `head_ref`)
-4. 쓰기: 생성, 수정, 승인, 댓글, 머지
-5. 선택 층과 라인 리뷰
-6. 고유 층(`actions`)
+1. 쓰기: 생성, 수정, 승인, 댓글, 머지. `support()`를 연결마다 한 번 읽어 둡니다
+2. 선택 층과 라인 리뷰
+3. 고유 층(`actions`)
 
 ### 7.5 두 API의 차이와 함정
 

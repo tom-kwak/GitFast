@@ -15,6 +15,7 @@
 | [Jira 링크](#jira-링크) | `app/jira.rs`, `gf-config/src/jira.rs` |
 | [계정과 로그인](#계정과-로그인) | `app/settings.rs`, `gf-git/src/ops/credential.rs` |
 | [호스팅 API](#호스팅-api) | `gf-hosting`, `gf-hosting-{github,gitlab}` |
+| [PR·MR 화면](#prmr-화면) | `features/change_requests`, `app/change_requests.rs`, `gf-git/src/ops/incoming.rs` |
 | [앱 업데이트](#앱-업데이트) | `app/update.rs`, `platform/update.rs`, `gf-update` |
 
 에이전트 연동은 [AI_INTEGRATION.md](AI_INTEGRATION.md)에 있습니다.
@@ -142,7 +143,7 @@
 
 ## 호스팅 API
 
-아직 화면은 없습니다. 층을 나눈 원칙은 [PLAN.md](../PLAN.md) §7.1, 두 API의 차이는 §7.5에 있습니다.
+층을 나눈 원칙은 [PLAN.md](../PLAN.md) §7.1, 두 API의 차이는 §7.5에 있습니다.
 
 - 리다이렉트는 `http.rs`가 직접 따라갑니다. reqwest에 맡기면 GitLab의 `PRIVATE-TOKEN` 헤더가 다른 서버(job 로그 저장소)로 넘어갑니다.
 - 여러 번 호출하는 일은 첫 호출 뒤의 실패를 `Done.problems`로 돌려줍니다. 전체를 다시 실행하면 PR이 둘 생기거나 댓글이 겹칩니다.
@@ -153,6 +154,17 @@
 - GitLab "변경 요청"은 19.7부터 지원합니다. 그전에는 웹에서 쓰던 임시 댓글을 모두 게시해야만 됩니다.
 - GitHub 스레드의 새 줄은 모두 `DiffLine::Added`로 옵니다(추가된 줄과 그대로인 줄을 구분해 주지 않음). diff에 놓을 때는 새 줄 번호로 맞춥니다.
 - 하위 경로에 설치한 GitLab(`https://host/gitlab/…`)은 주소만으로 그룹과 구분할 수 없어 지원하지 않습니다.
+- 머지된 요청의 diff는 base 브랜치 끝이 아니라 `ChangeDetail::base_sha`에서 시작합니다. 끝과 비교하면 머지 뒤에는 비어 버립니다.
+
+## PR·MR 화면
+
+- 탭은 원격의 프로젝트에 맞는 로그인이 있을 때만 있습니다(`App::request_link`). gf에 저장된 계정을 먼저 보고, 없으면 Git의 credential helper에 있는 로그인을 씁니다. helper에는 서버마다 한 번만 묻고, 찾은 로그인을 gf 계정으로 저장하지 않습니다. 원격은 `upstream`, `origin`, 나머지 순서로 봅니다. 원격이나 계정이 바뀔 때만 다시 계산합니다. `~/.ssh/config`의 호스트 별칭은 풀지 않으므로 탭이 없습니다.
+- 탭을 처음 열기 전에는 서버에 묻지 않습니다.
+- 목록 행에는 CI 상태가 없습니다. 두 서비스 모두 요청마다 따로 물어야 합니다.
+- 프로젝트 자신의 열린 요청은 같은 이름의 로컬 브랜치로, 포크이거나 닫힌 요청은 `pr/12`·`mr/12`로 받습니다. 포크의 브랜치 이름은 `main`일 수 있습니다.
+- 같은 이름의 로컬 브랜치가 이미 있으면 옮기지 않습니다. 사용자의 커밋이 있을 수 있습니다.
+- 새 워크트리는 다이얼로그를 확인한 뒤에 fetch합니다. 취소하면 아무것도 남지 않습니다.
+- 본문과 댓글은 남이 쓴 글입니다. 링크는 `http(s)`만 열고, 이미지는 읽어 오지 않습니다(읽은 사람이 이미지 서버에 드러남).
 
 ## 앱 업데이트
 
