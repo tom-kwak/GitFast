@@ -81,7 +81,7 @@ Codex는 백그라운드 서버(`codex app-server`) 하나에서 모든 터미�
   - Codex가 도는 셸이고, 폴더나 타이틀이 `cwd`와 맞고, hook 실행 전 30초 안에 Return을 눌렀어야 합니다. Return 하나는 프롬프트 하나에만 씁니다.
   - 프로그램 이름이 `node`(npm)이거나 알 수 없으면(Windows) 타이틀이 `cwd`의 폴더를 가리켜야 합니다.
   - 맞는 셸이 없으면 gf 밖의 세션으로 보고 버립니다. 한계: 같은 폴더의 쉬는 Codex에 막 Return을 눌렀다면 밖의 세션이 붙을 수 있습니다.
-- **중복 hook**: Codex는 Claude Code 설정을 가져올 때 gf의 Claude hook도 `hooks.json`에 복사합니다. `event::parse`는 Codex 입력(`turn_id`, `rollout-*.jsonl`)이 다른 제공자 이름으로 오면 버립니다. `hooks.json`은 고치지 않습니다: 항목 순서가 바뀌면 다른 도구 hook의 신뢰 기록이 어긋납니다.
+- **중복 hook**: Codex는 Claude Code 설정을 가져올 때 gf의 Claude hook도 `hooks.json`에 복사합니다. `event::parse`는 Codex 입력(`turn_id`, `rollout-*.jsonl`)이 Claude의 이름으로 오면 버립니다. `hooks.json`은 고치지 않습니다: 항목 순서가 바뀌면 다른 도구 hook의 신뢰 기록이 어긋납니다.
 
 ### 3.5 Claude Code의 함정 (2.1.356, macOS)
 
