@@ -190,6 +190,10 @@ pub struct ChangeDetail {
     /// Markdown.
     pub body: String,
     pub branches: ChangeBranches,
+    /// A commit of the base: the diff starts where its history and the
+    /// head's part. The base branch's tip will not do once the change is
+    /// merged. `None` when the service does not know (yet).
+    pub base_sha: Option<String>,
     pub assignees: Vec<User>,
     pub reviewers: Vec<Reviewer>,
     pub milestone: Option<Milestone>,

@@ -239,6 +239,7 @@ impl Pull {
         let summary = self.summary();
         ChangeDetail {
             branches: self.branches(),
+            base_sha: Some(self.base.sha),
             body: self.body.unwrap_or_default(),
             assignees: self
                 .assignees

@@ -5,6 +5,7 @@ use std::fmt::Debug;
 use std::sync::Arc;
 
 use crate::http::Connection;
+use crate::model::Terms;
 use crate::{Hosting, HostingAccount, HostingError};
 
 /// A hosting service with a stable key for per-host overrides.
@@ -54,6 +55,12 @@ pub trait HostingProvider: Debug + Sync {
     fn matches_host(&self, name: &str) -> bool;
 
     fn token_setup(&self, protocol: &str, host: &str) -> TokenSetup;
+
+    /// How the service names things, before anything is connected; `None`
+    /// when gf does not know its API.
+    fn terms(&self) -> Option<Terms> {
+        None
+    }
 
     /// How to ask the service whose token it is; `None` when it has no
     /// such API.
@@ -134,6 +141,11 @@ impl<'a> Providers<'a> {
             .iter()
             .find(|provider| provider.kind() == kind)
             .and_then(|provider| provider.user_api(protocol, host))
+    }
+
+    /// How the service names things; `None` when gf cannot open its projects.
+    pub fn terms(&self, kind: ProviderKind) -> Option<Terms> {
+        self.provider(kind).ok()?.terms()
     }
 
     /// The account's view of its server (see [`HostingProvider::account`]).

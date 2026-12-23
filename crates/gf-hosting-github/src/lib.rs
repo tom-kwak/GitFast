@@ -15,6 +15,7 @@ mod wire;
 use std::sync::Arc;
 
 use gf_hosting::http::{Api, Connection};
+use gf_hosting::model::Terms;
 use gf_hosting::{
     Hosting, HostingAccount, HostingError, HostingProvider, ProviderKind, TokenSetup, UserApi,
 };
@@ -70,6 +71,12 @@ fn graphql_api(connection: &Connection) -> Result<Api, HostingError> {
 #[derive(Debug)]
 pub struct GitHub;
 
+const TERMS: Terms = Terms {
+    change: "pull request",
+    short: "PR",
+    sigil: '#',
+};
+
 impl HostingProvider for GitHub {
     fn kind(&self) -> ProviderKind {
         ProviderKind::GitHub
@@ -86,6 +93,10 @@ impl HostingProvider for GitHub {
             )),
             guidance: "GitHub: use a classic token with the `repo` (and `workflow`) scope.",
         }
+    }
+
+    fn terms(&self) -> Option<Terms> {
+        Some(TERMS)
     }
 
     fn user_api(&self, protocol: &str, host: &str) -> Option<UserApi> {

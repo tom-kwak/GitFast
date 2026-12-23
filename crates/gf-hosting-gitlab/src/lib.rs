@@ -18,6 +18,7 @@ mod wire;
 use std::sync::Arc;
 
 use gf_hosting::http::{Api, Connection};
+use gf_hosting::model::Terms;
 use gf_hosting::{
     Hosting, HostingAccount, HostingError, HostingProvider, ProviderKind, Reply, TokenSetup,
     UserApi,
@@ -30,6 +31,12 @@ const AUTH_HEADER: &str = "PRIVATE-TOKEN";
 
 #[derive(Debug)]
 pub struct GitLab;
+
+const TERMS: Terms = Terms {
+    change: "merge request",
+    short: "MR",
+    sigil: '!',
+};
 
 impl HostingProvider for GitLab {
     fn kind(&self) -> ProviderKind {
@@ -47,6 +54,10 @@ impl HostingProvider for GitLab {
             )),
             guidance: "GitLab: use a token with `read_repository` and `write_repository`; merge requests also need `api`.",
         }
+    }
+
+    fn terms(&self) -> Option<Terms> {
+        Some(TERMS)
     }
 
     fn user_api(&self, protocol: &str, host: &str) -> Option<UserApi> {

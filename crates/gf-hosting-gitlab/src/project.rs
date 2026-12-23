@@ -167,11 +167,7 @@ fn version_of(text: &str) -> Option<(u32, u32)> {
 
 impl Hosting for Project {
     fn terms(&self) -> Terms {
-        Terms {
-            change: "merge request",
-            short: "MR",
-            sigil: '!',
-        }
+        crate::TERMS
     }
 
     fn support(&self) -> Reply<'_, Support> {

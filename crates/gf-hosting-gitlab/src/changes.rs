@@ -97,6 +97,7 @@ impl Project {
             mergeability: request.mergeability(),
             auto_merge: request.auto_merge(),
             body: request.description.unwrap_or_default(),
+            base_sha: request.diff_refs.and_then(|refs| refs.base_sha),
             assignees: request.assignees.into_iter().map(User::from).collect(),
             reviewers,
             milestone: request.milestone.map(Milestone::from),

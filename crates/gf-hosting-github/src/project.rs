@@ -104,11 +104,7 @@ impl Project {
 
 impl Hosting for Project {
     fn terms(&self) -> Terms {
-        Terms {
-            change: "pull request",
-            short: "PR",
-            sigil: '#',
-        }
+        crate::TERMS
     }
 
     fn support(&self) -> Reply<'_, Support> {
