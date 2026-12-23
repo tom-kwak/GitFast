@@ -20,6 +20,11 @@ pub struct Provider {
     pub project_in_title: bool,
     /// Terminal titles that name no task.
     pub idle_titles: &'static [&'static str],
+    /// Its sessions may run in one background server shared by every
+    /// terminal, which also runs the hooks: they carry the environment of
+    /// the shell that happened to start the server, so neither the socket
+    /// nor the shell they name can be trusted.
+    pub shared_server: bool,
 }
 
 /// Hook event names, per meaning. An event may have several names.
@@ -62,6 +67,7 @@ pub const CLAUDE: Provider = Provider {
     resume: "claude --resume ",
     project_in_title: false,
     idle_titles: &["Claude Code"],
+    shared_server: false,
     events: Events {
         session_start: &["SessionStart"],
         prompt: &["UserPromptSubmit"],
@@ -90,6 +96,8 @@ pub const CODEX: Provider = Provider {
     resume: "codex resume ",
     project_in_title: true,
     idle_titles: &[],
+    // `daemon_auto_start`, on by default (seen in 0.179.0).
+    shared_server: true,
     events: Events {
         session_start: &["SessionStart"],
         prompt: &["UserPromptSubmit"],
@@ -126,6 +134,7 @@ pub const COPILOT: Provider = Provider {
     resume: "copilot --resume=",
     project_in_title: false,
     idle_titles: &["GitHub Copilot"],
+    shared_server: false,
     events: Events {
         session_start: &["SessionStart"],
         prompt: &["UserPromptSubmit"],
@@ -161,6 +170,7 @@ pub const LEGACY_GEMINI: Provider = Provider {
     resume: "",
     project_in_title: false,
     idle_titles: &[],
+    shared_server: false,
     events: Events {
         session_start: &[],
         prompt: &[],

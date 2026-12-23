@@ -99,6 +99,11 @@ pub struct Tool {
 /// not a hook input.
 pub fn parse(provider: &Provider, payload: &[u8]) -> Option<AgentEvent> {
     let raw: Value = serde_json::from_slice(payload).ok()?;
+    // Codex can import Claude Code's hooks into its own settings, gf's
+    // included, and then reports every event a second time as Claude's.
+    if provider.key != "codex" && from_codex(&raw) {
+        return None;
+    }
     let name = raw.get("hook_event_name")?.as_str()?;
     // Copilot keeps its own camelCase on some events (`Notification`).
     let mut session = field(&raw, "session_id", "sessionId")?.to_owned();
@@ -162,6 +167,17 @@ pub fn parse(provider: &Provider, payload: &[u8]) -> Option<AgentEvent> {
         kind,
         sent: None,
     })
+}
+
+/// Whether Codex wrote this hook input: it names turns, and its transcripts
+/// are `rollout-<time>-<id>.jsonl`, or null for a session it does not keep
+/// (Claude Code always names one).
+fn from_codex(raw: &Value) -> bool {
+    text(raw, "turn_id").is_some()
+        || raw.get("transcript_path").is_some_and(Value::is_null)
+        || text(raw, "transcript_path")
+            .and_then(|p| p.rsplit(['/', '\\']).next())
+            .is_some_and(|file| file.starts_with("rollout-"))
 }
 
 fn text<'a>(raw: &'a Value, key: &str) -> Option<&'a str> {
@@ -375,6 +391,23 @@ mod tests {
             json!({"notification_type": "idle_prompt"}),
         );
         assert_eq!(event(&CLAUDE, idle), None);
+    }
+
+    #[test]
+    fn a_codex_event_from_an_imported_claude_hook_is_skipped() {
+        let start = with(
+            base("SessionStart"),
+            json!({"transcript_path": "/Users/me/.codex/sessions/2026/12/05/rollout-2026-12-05T09-22-44-01a2.jsonl"}),
+        );
+        let stop = with(
+            base("Stop"),
+            json!({"turn_id": "t", "transcript_path": null}),
+        );
+        let unkept = with(base("SessionStart"), json!({"transcript_path": null}));
+        for raw in [start, stop, unkept] {
+            assert_eq!(event(&CLAUDE, raw.clone()), None);
+            assert!(event(&CODEX, raw).is_some());
+        }
     }
 
     #[test]

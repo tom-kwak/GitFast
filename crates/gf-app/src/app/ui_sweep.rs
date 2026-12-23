@@ -9430,6 +9430,9 @@ fn shots_of_agent_logos() {
                     let _ = ui.send(Message::Key(Shortcut::NewTerminal)).await;
                 }
                 let id = ui.app.tabs[0].terminal.id().expect("a shell");
+                ui.app.tabs[0]
+                    .terminal
+                    .show_session(id, key, &format!("s{i}"));
                 let _ = ui
                     .send(Message::Agent(gf_agent::transport::Envelope {
                         provider: (*key).into(),
@@ -9898,6 +9901,43 @@ fn an_agent_in_a_shell_shows_what_it_does_and_when_it_asks() {
             }))
             .await;
         assert!(!ui.shows("claude") && !ui.shows("Claude"));
+    });
+}
+
+/// Codex's hooks run in a server shared by every terminal and name the
+/// shell that started it; Codex may also report as Claude, through hooks it
+/// imported. Neither may touch another shell's agent.
+#[cfg(unix)]
+#[test]
+fn a_codex_event_goes_to_its_session_not_to_the_shell_it_names() {
+    // Shells block on their own runtime: not inside a tokio test.
+    let runtime = tokio::runtime::Runtime::new().expect("runtime");
+    let _entered = runtime.enter();
+    pollster::block_on(async {
+        use gf_agent::Activity::{Waiting, Working};
+        let mut ui = Ui::open().await;
+        let _ = ui.send(Message::Key(Shortcut::ToggleTerminal)).await;
+        let claude = ui.app.tabs[0].terminal.id().expect("a shell");
+        let _ = ui.send(Message::Key(Shortcut::NewTerminal)).await;
+        let codex = ui.app.tabs[0].terminal.id().expect("a shell");
+        let shells = &mut ui.app.tabs[0].terminal;
+        shells.show_session(claude, "claude", "c");
+        shells.show_session(codex, "codex", "x");
+        for (provider, terminal) in [("codex", Some(claude)), ("claude", Some(claude))] {
+            let _ = ui
+                .send(Message::Agent(gf_agent::transport::Envelope {
+                    provider: provider.into(),
+                    terminal: terminal.map(|id| id.to_string()),
+                    sent: None,
+                    payload: br#"{"session_id":"x","turn_id":"t","cwd":"/work/repo","hook_event_name":"UserPromptSubmit"}"#
+                        .to_vec(),
+                }))
+                .await;
+        }
+        let shells = &ui.app.tabs[0].terminal;
+        assert_eq!(shells.agent_activity(codex), Some(Working));
+        assert_eq!(shells.agent_activity(claude), Some(Waiting));
+        assert_eq!(shells.shell_of_session("claude", "c"), Some(claude));
     });
 }
 

@@ -9,7 +9,7 @@ use std::sync::atomic::{AtomicU64, Ordering};
 use std::time::Instant;
 
 use gf_agent::install::{self, BRIDGE, Change, Target};
-use gf_agent::transport::{Envelope, Listener};
+use gf_agent::transport::{self, Envelope, Listener};
 use gf_core::model::Oid;
 use iced::Task;
 use iced::futures::{SinkExt, Stream};
@@ -93,20 +93,25 @@ impl Home {
     }
 }
 
-/// Identity of the socket subscription: its path.
-pub(super) struct Socket(pub PathBuf);
+/// The socket subscription, identified by its path.
+pub(super) struct Socket {
+    pub(super) path: PathBuf,
+    /// Where gf writes that path down for hooks that are not told it.
+    pub(super) published: PathBuf,
+}
 
 impl Hash for Socket {
     fn hash<H: Hasher>(&self, state: &mut H) {
         "gf-agent-socket".hash(state);
-        self.0.hash(state);
+        self.path.hash(state);
     }
 }
 
 /// Listens on the socket for as long as gf runs. Shells name the socket to
 /// their agents only once gf listens; without it gf works as before.
 pub(super) fn events(socket: &Socket) -> impl Stream<Item = Message> + use<> {
-    let path = socket.0.clone();
+    let path = socket.path.clone();
+    let published = socket.published.clone();
     iced::stream::channel(64, async move |mut out| {
         let mut listener = match Listener::bind(&path) {
             Ok(listener) => listener,
@@ -115,6 +120,9 @@ pub(super) fn events(socket: &Socket) -> impl Stream<Item = Message> + use<> {
                 return;
             }
         };
+        // For as long as gf listens.
+        let _published = transport::publish(&published, std::process::id(), &path)
+            .inspect_err(|error| tracing::warn!(%error, "agent socket not published"));
         if out.send(Message::AgentSocket(true)).await.is_err() {
             return;
         }
@@ -159,10 +167,25 @@ impl App {
         let Some(provider) = gf_agent::provider::find(&envelope.provider) else {
             return Task::none();
         };
-        let Some(id) = envelope.terminal.as_deref().and_then(|t| t.parse().ok()) else {
+        let Some(mut event) = gf_agent::event::parse(provider, &envelope.payload) else {
             return Task::none();
         };
-        let Some(mut event) = gf_agent::event::parse(provider, &envelope.payload) else {
+        let id = if provider.shared_server {
+            let now = Instant::now();
+            self.tabs
+                .iter()
+                .filter_map(|t| t.terminal.claim(provider, &event, now))
+                .max()
+                .map(|(_, id)| id)
+        } else {
+            envelope.terminal.as_deref().and_then(|t| t.parse().ok())
+        };
+        let Some(id) = id else {
+            tracing::debug!(
+                agent = provider.key,
+                kind = event.kind.name(),
+                "agent event of no shell here"
+            );
             return Task::none();
         };
         event.sent = envelope.sent;
@@ -463,8 +486,12 @@ impl App {
                 },
                 format!(
                     "{name} started in gf's terminals then tells gf what it does: \
-                     its tools, subagents and when it asks for permission. \
-                     Outside gf the hook does nothing."
+                     its tools, subagents and when it asks for permission. {}",
+                    if target.provider.shared_server {
+                        "gf ignores its sessions in other terminals."
+                    } else {
+                        "Outside gf the hook does nothing."
+                    }
                 ),
                 if owned {
                     "Your own settings are not touched. Disable deletes the file again.".into()

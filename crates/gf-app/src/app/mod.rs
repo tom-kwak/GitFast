@@ -2053,7 +2053,13 @@ impl App {
                     .filter_map(|e| async move { e.ok() })
                     .map(Message::Core)
             }),
-            Subscription::run_with(agents::Socket(self.agent_socket.clone()), agents::events),
+            Subscription::run_with(
+                agents::Socket {
+                    path: self.agent_socket.clone(),
+                    published: gf_agent::transport::published_dir(self.paths.data_dir()),
+                },
+                agents::events,
+            ),
             event::listen_with(events::global_event),
             iced::system::theme_changes().map(Message::SystemTheme),
             window::open_events().map(|_| Message::WindowOpened),

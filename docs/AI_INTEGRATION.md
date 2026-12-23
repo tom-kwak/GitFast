@@ -62,6 +62,7 @@ pub struct Provider {
     pub resume: &'static str,         // 세션을 이어가는 명령의 앞부분: "claude --resume "
     pub project_in_title: bool,       // 타이틀 끝에 " | 프로젝트"가 붙음 (Codex)
     pub idle_titles: &'static [&'static str], // 작업 이름이 아닌 타이틀: "Claude Code"
+    pub shared_server: bool,          // hook이 터미널들이 함께 쓰는 서버에서 실행됨 (Codex, §3.4)
 }
 ```
 
@@ -103,11 +104,24 @@ pub enum EventKind {
                   gf(app/agents.rs) → event::parse → Session 갱신 → UI
 ```
 
-- gf 내장 터미널은 셸을 띄울 때 `GF_AGENT_SOCKET`과 `GF_TERMINAL_ID`를 환경 변수로 넣습니다. 이벤트는 이 셸 id에 따라 전달되며, WORKTREES 카드는 에이전트가 보낸 `cwd`를 사용합니다.
+- gf 내장 터미널은 셸을 띄울 때 `GF_AGENT_SOCKET`과 `GF_TERMINAL_ID`를 환경 변수로 넣습니다. 이벤트는 이 셸 id에 따라 전달되며(Codex는 예외, §3.4), WORKTREES 카드는 에이전트가 보낸 `cwd`를 사용합니다.
 - 브리지는 항상 exit 0으로 끝나고 출력하지 않습니다. Unix에서는 비동기 소켓 연결과 쓰기를 합쳐 최대 50ms 기다립니다. Windows에서는 named pipe가 없으면 바로 종료하고, 모든 인스턴스가 사용 중(`ERROR_PIPE_BUSY`)이면 같은 50ms 안에서 다시 엽니다. 프로세스 시작이 빨라야 하므로 iced 없는 별도 바이너리로 만들고 의존성을 최소로 둡니다.
 - 소켓: macOS·Linux는 Unix 도메인 소켓, Windows는 named pipe(`gf_agent::transport`). 연결 하나에 이벤트 하나를 보냅니다: 머리 줄 `gf-agent/3 <provider> <terminal|-> <브리지 시작 시각, Unix ns> <JSON 바이트 수>` 다음에 hook JSON 원문. 시각은 순서를 되찾는 데 씁니다: gf는 연결을 동시에 읽으므로 큰 이벤트(도구 출력)가 그다음에 보낸 작은 이벤트(Stop)보다 늦게 도착할 수 있고, 세션은 마지막 턴 경계(프롬프트, 턴 끝, 세션 시작·끝)보다 먼저 보낸 이벤트를 버립니다. 이전 gf가 둔 브리지 사본이 보내는 `gf-agent/2`(시각 없음)도 받되 순서 검사는 하지 않습니다. 같은 세션의 `SessionStart`가 턴 중에 다시 오면(Claude Code의 컨텍스트 압축·resume) 턴과 서브에이전트를 그대로 둡니다. 받은 JSON 길이가 머리 줄의 바이트 수와 다르면(브리지가 시간 초과나 종료로 중간에 끊긴 경우) 버립니다. 4 MiB를 넘거나 1초 안에 다 오지 않은 연결도 버립니다. Windows pipe는 쓰기를 큐에 넣는 즉시 성공을 돌려주므로, 브리지는 큐가 다 나갈 때까지 기다린 뒤 종료합니다. gf는 별도 태스크에서 연결을 계속 받고 연결마다 따로 읽으므로(동시에 최대 16개) 느린 연결 하나가 다른 hook을 막지 않습니다. accept나 pipe 생성이 실패하면(파일 디스크립터 부족 등) 100ms 뒤 다시 시도하고, 수신을 끝내지 않습니다.
 - hook 명령에는 브리지의 절대 경로를 넣습니다(§6). gf는 사용자가 설치할 때 브리지를 데이터 폴더(`<data>/bin/gf-agent-hook`)에 복사하고, 설정에 그 경로를 넣습니다. CLI는 hook을 sh, cmd, PowerShell 중 하나로 실행하는데, 공백이 든 경로는 세 셸 모두에서 통하게 감쌀 방법이 없습니다(PowerShell은 따옴표로 감싼 경로를 실행하지 않습니다). 그래서 Windows에서 경로에 공백이 있으면 8.3 짧은 이름을 넣고, 볼륨에 짧은 이름이 없을 때만 따옴표로 감쌉니다(`platform::hook_path`). 앱을 옮기거나 업데이트해도 경로가 그대로입니다. 시작할 때 기존 복사본과 동봉본의 내용이 다르면 백그라운드에서 교체합니다. 교체에 실패하면 기존 파일을 보존하고 다음 시작 때 다시 시도합니다.
-- hook 설치는 사용자의 에이전트 설정 파일(`~/.claude/settings.json` 등)을 바꾸므로 `Confirm::change`로 확인하고, 어떤 파일의 어떤 키를 바꾸는지 보여 줍니다. 제거 버튼도 둡니다. 설치는 한 번이면 되고, gf 밖에서는 브리지가 아무 일도 하지 않습니다.
+- hook 설치는 사용자의 에이전트 설정 파일(`~/.claude/settings.json` 등)을 바꾸므로 `Confirm::change`로 확인하고, 어떤 파일의 어떤 키를 바꾸는지 보여 줍니다. 제거 버튼도 둡니다. 설치는 한 번이면 되고, gf 밖에서는 브리지가 아무 일도 하지 않습니다(Codex 이벤트는 실행 중인 gf로 가고, gf가 자기 셸의 세션이 아니면 버립니다).
+
+### 3.4 Codex 공유 서버 (2026-12-23, macOS, Codex 0.179.0)
+
+Codex는 기본값(`daemon_auto_start`)으로 백그라운드 서버(`codex app-server`) 하나를 띄우고 모든 터미널의 세션을 거기서 실행합니다. hook도 이 서버가 실행하므로 `GF_AGENT_SOCKET`·`GF_TERMINAL_ID`는 **서버를 처음 띄운 셸의 값**입니다. 그 gf가 종료되면 이벤트가 없는 소켓으로 가고, 살아 있어도 다른 셸 번호를 가리킵니다. TUI가 끝나도 `SessionEnd`가 바로 오지 않습니다. hook의 `session_id`와 `cwd`는 정확하고, `codex --no-daemon`에서는 환경 변수도 맞습니다. 그래서 `Provider::shared_server`인 제공자는 다음과 같이 다룹니다.
+
+- **소켓 찾기**: gf는 소켓을 연 뒤 경로를 `<data>/agent-endpoints/<pid>`에 적습니다(`transport::publish`). 브리지(`<data>/bin/gf-agent-hook`)는 환경 변수의 소켓에 보낸 뒤, 이 폴더에 적힌 나머지 gf에도 셸 번호 없이 동시에 보냅니다(`send_published`). gf가 도는 동안 `<pid>.lock`을 잠가 두므로, ⌘Q나 비정상 종료로 남은 파일은 잠금이 풀린 것을 보고 다음 gf나 브리지가 소켓과 함께 지웁니다. 서버를 다시 띄울 필요는 없습니다. `GF_HOME`이 다른 gf는 폴더가 달라 서로 찾지 못합니다.
+- **셸 찾기**(`terminal::State::claim`): 셸 번호를 쓰지 않습니다. 그 세션을 이미 보이는 셸, 이어가려고 연 셸이나 Ctrl+Z로 멈추기 전에 보이던 셸(`fg`) 순으로 고릅니다. 처음 보는 세션은 `SessionStart`·`UserPromptSubmit`일 때만 추정합니다.
+  - Codex가 도는 셸이어야 합니다. 프로그램 이름이 `node`(npm)이거나 알 수 없으면(Windows) 타이틀이 `cwd`의 폴더를 가리켜야 합니다. Codex는 타이틀에 저장소 이름을, 저장소 밖이면 폴더 이름을 씁니다.
+  - 폴더가 `cwd`와 같거나, 타이틀로 하위 폴더(`cd x && codex`) 또는 `codex -C`임을 알 수 있어야 합니다.
+  - hook 실행 전 30초 안에 Return을 눌렀어야 합니다. Return 하나는 프롬프트 하나에만 쓰고, 일하는 중인 세션은 바꾸지 않습니다. 후보가 여럿이면 타이틀이 작업 중인 셸 중 먼저 누른 것, 없으면 가장 최근에 누른 것입니다.
+  - 맞는 셸이 없으면(gf 밖의 세션) 버립니다. 같은 폴더의 gf 셸에서 쉬는 Codex에 막 Return을 눌렀다면 밖의 세션이 붙을 수 있습니다.
+- **타이틀 대비책**: hook이 아직 오지 않은 Codex도 타이틀에 도는 점자 기호와 작업 이름이 있으면(`⠹ Fix it | gf`) 카드가 작업 중으로 깜빡입니다(`title::busy`). hook 신뢰 전에도 동작합니다.
+- **중복 hook**: Codex는 Claude Code 설정을 가져올 때 gf의 Claude hook도 `hooks.json`에 복사합니다. 그러면 같은 이벤트가 `claude`로도 와서, 번호가 가리키는 셸의 Claude를 덮어쓸 수 있습니다. `event::parse`는 Codex 입력(`turn_id`, `rollout-*.jsonl`)이 다른 제공자 이름으로 오면 버립니다. `hooks.json`은 고치지 않습니다: 항목 순서가 바뀌면 다른 도구 hook의 신뢰 기록(`hooks.json:<event>:<순서>`)이 어긋납니다.
 
 ## 4. 화면과 git 연결
 

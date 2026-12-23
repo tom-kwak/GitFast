@@ -1,6 +1,7 @@
 //! Runs the real `gf-agent-hook` binary the way an agent runs a hook.
 
 use std::io::Write;
+use std::path::Path;
 use std::process::{Command, Output, Stdio};
 use std::time::{Duration, Instant};
 
@@ -9,9 +10,13 @@ use gf_agent::transport::{self, Listener, SOCKET_ENV, TERMINAL_ENV};
 const PAYLOAD: &[u8] = br#"{"session_id":"s","hook_event_name":"PreToolUse","tool_name":"Write"}"#;
 
 fn run_hook(env: &[(&str, &std::ffi::OsStr)]) -> Output {
-    let mut command = Command::new(env!("CARGO_BIN_EXE_gf-agent-hook"));
+    run_bridge(env!("CARGO_BIN_EXE_gf-agent-hook").as_ref(), "claude", env)
+}
+
+fn run_bridge(bridge: &Path, provider: &str, env: &[(&str, &std::ffi::OsStr)]) -> Output {
+    let mut command = Command::new(bridge);
     command
-        .arg("claude")
+        .arg(provider)
         .env_remove(SOCKET_ENV)
         .env_remove(TERMINAL_ENV)
         .stdin(Stdio::piped())
@@ -71,4 +76,68 @@ async fn inside_gf_the_event_reaches_gf_with_its_shell() {
     assert_eq!(got.provider, "claude");
     assert_eq!(got.terminal.as_deref(), Some("t-7"));
     assert_eq!(got.payload, PAYLOAD);
+}
+
+/// Codex's background server outlives the gf whose shell started it, and
+/// its hooks keep naming that gf.
+#[tokio::test]
+async fn a_shared_servers_event_reaches_the_gf_that_runs_now() {
+    let data = tempfile::tempdir().expect("tempdir");
+    let bin = data.path().join("bin");
+    std::fs::create_dir(&bin).expect("bin");
+    let source = Path::new(env!("CARGO_BIN_EXE_gf-agent-hook"));
+    let bridge = bin.join(source.file_name().expect("name"));
+    std::fs::copy(source, &bridge).expect("place the bridge");
+
+    let run = data.path().join("run");
+    let gone = transport::endpoint(&run, u32::MAX - 3);
+    let live = transport::endpoint(&run, u32::MAX - 4);
+    let mut listener = Listener::bind(&live).expect("bind");
+    let dir = transport::published_dir(data.path());
+    let _running = transport::publish(&dir, 2, &live).expect("publish");
+    // One ended without taking its files away; one runs but refuses.
+    let end_badly = || {
+        std::fs::write(dir.join("1"), gone.to_string_lossy().as_bytes()).expect("endpoint");
+        std::fs::write(dir.join("1.lock"), "").expect("lock");
+    };
+    end_badly();
+    let busy = transport::publish(&dir, 3, &transport::endpoint(&run, 3)).expect("publish");
+    assert!(!dir.join("1").exists(), "cleared as another gf starts");
+    end_badly();
+
+    let hook = |provider: &'static str, endpoint: &Path| {
+        let (bridge, endpoint) = (bridge.clone(), endpoint.to_owned());
+        tokio::task::spawn_blocking(move || {
+            let env = [
+                (SOCKET_ENV, endpoint.as_os_str()),
+                (TERMINAL_ENV, "1".as_ref()),
+            ];
+            assert_silent_success(&run_bridge(&bridge, provider, &env));
+        })
+    };
+    hook("codex", &gone).await.expect("hook");
+    let got = tokio::time::timeout(Duration::from_secs(10), listener.next())
+        .await
+        .expect("in time")
+        .expect("event");
+    assert_eq!((got.provider.as_str(), got.terminal), ("codex", None));
+    assert!(!dir.join("1").exists() && !dir.join("1.lock").exists());
+    assert!(dir.join("2").exists() && dir.join("3").exists());
+    drop(busy);
+    assert!(!dir.join("3").exists() && !dir.join("3.lock").exists());
+
+    // The gf it names is told once, with the shell; an agent that runs its
+    // own hooks reaches only the gf it names.
+    hook("claude", &gone).await.expect("hook");
+    hook("codex", &live).await.expect("hook");
+    let got = tokio::time::timeout(Duration::from_secs(10), listener.next())
+        .await
+        .expect("in time")
+        .expect("event");
+    assert_eq!(
+        (got.provider.as_str(), got.terminal.as_deref()),
+        ("codex", Some("1"))
+    );
+    let more = tokio::time::timeout(Duration::from_millis(200), listener.next()).await;
+    assert!(more.is_err(), "{more:?}");
 }
