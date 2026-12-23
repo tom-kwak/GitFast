@@ -113,7 +113,7 @@ fn missing_scope(api: &UserApi, listed: Option<&str>) -> Option<&'static str> {
 }
 
 /// reqwest's error without the URL (said elsewhere) or its query.
-fn without_url(error: reqwest::Error) -> String {
+pub(crate) fn without_url(error: reqwest::Error) -> String {
     let error = error.without_url();
     let mut text = error.to_string();
     let mut source = std::error::Error::source(&error);

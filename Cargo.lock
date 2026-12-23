@@ -1535,10 +1535,15 @@ dependencies = [
 name = "gf-hosting"
 version = "0.7.1"
 dependencies = [
+ "gf-hosting",
+ "gf-hosting-github",
+ "gf-hosting-gitlab",
  "reqwest",
  "serde",
  "serde_json",
+ "thiserror 2.0.21",
  "tokio",
+ "url",
 ]
 
 [[package]]
@@ -1546,6 +1551,10 @@ name = "gf-hosting-github"
 version = "0.7.1"
 dependencies = [
  "gf-hosting",
+ "reqwest",
+ "serde",
+ "serde_json",
+ "tokio",
 ]
 
 [[package]]
@@ -1553,6 +1562,11 @@ name = "gf-hosting-gitlab"
 version = "0.7.1"
 dependencies = [
  "gf-hosting",
+ "reqwest",
+ "serde",
+ "serde_json",
+ "tokio",
+ "url",
 ]
 
 [[package]]
