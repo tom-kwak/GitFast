@@ -130,7 +130,7 @@ mod tests {
         assert_eq!(
             page(ProviderKind::GitLab, "http", "gitlab.local:8080").as_deref(),
             Some(
-                "http://gitlab.local:8080/-/user_settings/personal_access_tokens?name=gf&scopes=read_repository,write_repository"
+                "http://gitlab.local:8080/-/user_settings/personal_access_tokens?name=gf&scopes=api,read_repository,write_repository"
             ),
         );
         assert!(
