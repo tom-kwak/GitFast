@@ -615,7 +615,11 @@ impl Repository {
     }
     /// Makes (or moves forward) the local branch of a pull or merge
     /// request (see [`IncomingBranch`]).
-    pub async fn bring_branch(&self, incoming: &IncomingBranch, opts: RunOptions) -> Result<()> {
+    pub async fn bring_branch(
+        &self,
+        incoming: &IncomingBranch,
+        opts: RunOptions,
+    ) -> Result<crate::Brought> {
         self.cli.bring_branch(incoming, opts).await
     }
 

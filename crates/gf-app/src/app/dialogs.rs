@@ -26,6 +26,7 @@ use iced::widget::operation;
 
 use super::ops::{Changes, Record};
 use super::outputs::{names, stash_options};
+use super::worktree_ops::WorktreeBranch;
 use super::{App, Message, OpKind};
 use crate::features::command_log::NoteKind;
 use crate::features::dialog::{Dialog, FIRST_FIELD_ID, Outcome, Severity};
@@ -181,6 +182,8 @@ pub enum Purpose {
     Fetch,
     /// Fetch a pull or merge request's branch, then switch to it.
     CheckOutRequest(crate::features::change_requests::Bring),
+    /// Go on with a request's local branch though it has diverged.
+    UseRequest(String, super::AfterBring),
     /// Run a git command typed at the prompt (a retry after logging in).
     RunGit(super::prompt_commands::GitInvocation),
     /// Fields: URL, folder. Clone it there, then open it.
@@ -1250,33 +1253,28 @@ impl App {
                     f => crate::widgets::format::expand_tilde(&f),
                 };
                 // Another existing branch typed in instead: that one, as it is.
-                let request = request
-                    .map(|bring| bring.incoming)
-                    .filter(|incoming| incoming.branch == branch || !existing.contains(&branch))
-                    .map(|incoming| gf_git::IncomingBranch {
-                        branch: branch.clone(),
-                        ..incoming
-                    });
-                let new_branch = request.is_none() && !existing.contains(&branch);
+                let is_here = existing.contains(&branch);
                 let open = check(0);
-                let path = folder.clone();
-                let include = self.settings.worktrees.copy_included;
-                self.op(
-                    format!("add worktree {branch}"),
-                    OpKind::AddWorktree {
-                        path,
+                if let Some(bring) =
+                    request.filter(|bring| bring.incoming.branch == branch || !is_here)
+                {
+                    let incoming = gf_git::IncomingBranch {
+                        branch,
+                        ..bring.incoming
+                    };
+                    let then = super::AfterBring::Worktree {
+                        path: folder,
+                        base,
                         open,
-                        include,
-                    },
-                    move |r| async move {
-                        if let Some(incoming) = &request {
-                            r.bring_branch(incoming, gf_git::RunOptions::default())
-                                .await?;
-                        }
-                        r.add_worktree(&folder, &branch, new_branch, base.as_deref())
-                            .await
-                    },
-                )
+                    };
+                    return self.fetch_request(&bring.label, incoming, then);
+                }
+                let kind = if is_here {
+                    WorktreeBranch::Existing
+                } else {
+                    WorktreeBranch::New
+                };
+                self.add_worktree(folder, branch, kind, base, open)
             }
             Purpose::LockWorktree(path, locked) => {
                 let verb = if locked { "lock" } else { "unlock" };
@@ -1322,6 +1320,7 @@ impl App {
                 })
             }
             Purpose::CheckOutRequest(bring) => self.bring_request(bring),
+            Purpose::UseRequest(branch, then) => self.use_request(&branch, then),
             Purpose::PruneWorktrees => {
                 self.op("prune worktrees", OpKind::Generic, |r| async move {
                     r.prune_worktrees().await

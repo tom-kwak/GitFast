@@ -178,6 +178,15 @@ impl Fake {
         self.ui.fixture.repo.git(&["config", &key, &url]);
     }
 
+    /// Reads request 7 again until `target` gives this answer: the server
+    /// gives each of its answers once, the last one from then on.
+    async fn answer_next(&mut self, target: &str, status: u16, body: Value) {
+        self.server.on("GET", target, status, body);
+        for _ in 0..2 {
+            let _ = self.ui.send(Message::Requests(Requests::Reload)).await;
+        }
+    }
+
     async fn press(&mut self, key: Key) {
         let _ = self
             .ui
@@ -441,4 +450,110 @@ async fn links_in_a_description_open_web_pages_only() {
     }
     let web = Requests::Link("https://example.com".into());
     assert!(f.ui.app.tabs[0].requests.update(web).output.is_some());
+}
+
+#[tokio::test]
+async fn a_view_dropped_behind_another_tab_connects_when_its_tab_is_shown() {
+    let mut f = Fake::open(json!({})).await;
+    let _ = f.ui.send(Message::Key(Shortcut::Requests)).await;
+    let other = super::ui_sweep::Fixture::new();
+    let path = other.repo.path().to_path_buf();
+    f.ui.others.push(other);
+    let _ = f.ui.send(Message::Open(path)).await;
+    let account = f.ui.app.settings.accounts[0].clone();
+    let renewed = f.ui.app.accounts_changed(Some(&account));
+    let _ = f.ui.finish(renewed).await;
+    let _ = f.ui.send(Message::Tabs(tabs::Message::Select(0))).await;
+    assert!(f.ui.shows("Fix a typo"), "the list is read again");
+
+    // Closing the tab in front shows it too.
+    let _ = f.ui.send(Message::Tabs(tabs::Message::Select(1))).await;
+    let renewed = f.ui.app.accounts_changed(Some(&account));
+    let _ = f.ui.finish(renewed).await;
+    let _ = f.ui.send(Message::Tabs(tabs::Message::Close(1))).await;
+    assert!(f.ui.shows("Fix a typo"));
+}
+
+#[tokio::test]
+async fn a_failed_refresh_keeps_what_was_read_and_still_sees_a_push_after_it() {
+    let mut f = Fake::picked(json!({})).await;
+    f.press(Key::Char('2')).await;
+    assert!(f.ui.shows("cache.rs"));
+    let seven = format!("{P}/merge_requests/7");
+    f.answer_next(&seven, 500, json!({ "message": "down" }))
+        .await;
+    assert!(f.ui.shows("cache.rs"), "the diff stays");
+    assert!(f.ui.shows("[ try again ]"), "and the error is told");
+
+    let repo = &f.ui.fixture.repo;
+    repo.git(&["switch", "-q", "--detach", &f.head]);
+    repo.write("later.rs", "fn later() {}\n");
+    let newer = repo.commit_all("later");
+    repo.git(&["switch", "-q", "main"]);
+    let moved = request(7, "Cache answers", newer.trim(), &f.base);
+    f.answer_next(&seven, 200, moved).await;
+    assert!(f.ui.shows("later.rs"), "the new commit's files");
+    assert!(!f.ui.shows("[ try again ]"));
+}
+
+#[tokio::test]
+async fn a_request_that_goes_into_another_branch_gets_another_diff() {
+    let mut f = Fake::picked(json!({})).await;
+    f.press(Key::Char('2')).await;
+    // Its own first commit as the base: nothing is left to show.
+    let mut moved = request(7, "Cache answers", &f.head, &f.head);
+    moved["target_branch"] = json!("release");
+    f.answer_next(&format!("{P}/merge_requests/7"), 200, moved)
+        .await;
+    let source = f.tab().request_diff.source().cloned();
+    let Some(diff_view::DiffSource::Request { from, .. }) = source else {
+        panic!("{source:?}");
+    };
+    assert_eq!(from.to_string(), f.head);
+}
+
+/// A fork's request checked out as `mr/7`, with a commit of the user's on
+/// it, whose author then rewrote it. Returns the user's commit.
+async fn diverged() -> (Fake, String) {
+    let fork = json!({ "source_project_id": 99, "source_branch": "main" });
+    let mut f = Fake::picked(fork).await;
+    let repo = &f.ui.fixture.repo;
+    repo.git(&["branch", "-q", "mr/7", &f.base]);
+    repo.git(&["switch", "-q", "mr/7"]);
+    repo.write("mine.rs", "fn mine() {}\n");
+    let mine = repo.commit_all("mine").trim().to_owned();
+    repo.git(&["switch", "-q", "main"]);
+    let id = f.tab().repo.id();
+    let refresh = f.ui.app.request_refresh(id);
+    let _ = f.ui.finish(refresh).await;
+    f.serve_git();
+    (f, mine)
+}
+
+#[tokio::test]
+async fn a_diverged_branch_is_switched_to_as_it_is_once_agreed() {
+    let (mut f, mine) = diverged().await;
+    f.press(Key::Char('o')).await;
+    let dialog = f.ui.app.dialog.as_ref().expect("says so");
+    assert_eq!(dialog.title, "Branch has diverged");
+    assert_eq!(f.git(&["branch", "--show-current"]), "main", "not yet");
+    let _ = f.ui.send(Message::Dialog(dialog::Message::Submit)).await;
+    assert_eq!(f.git(&["branch", "--show-current"]), "mr/7");
+    assert_eq!(f.git(&["rev-parse", "mr/7"]), mine);
+}
+
+#[tokio::test]
+async fn a_diverged_branch_gets_its_worktree_once_agreed() {
+    let (mut f, mine) = diverged().await;
+    f.press(Key::Char('w')).await;
+    let tree = f.ui.fixture.repo.path().join(".git/tree");
+    let folder = dialog::Message::Field(1, tree.display().to_string());
+    let _ = f.ui.send(Message::Dialog(folder)).await;
+    let _ = f.ui.send(Message::Dialog(dialog::Message::Submit)).await;
+    let dialog = f.ui.app.dialog.as_ref().expect("says so");
+    assert_eq!(dialog.title, "Branch has diverged");
+    assert!(!tree.exists(), "not yet");
+    let _ = f.ui.send(Message::Dialog(dialog::Message::Submit)).await;
+    assert!(tree.join("mine.rs").exists(), "{}", f.ui.flash());
+    assert_eq!(f.git(&["rev-parse", "mr/7"]), mine);
 }

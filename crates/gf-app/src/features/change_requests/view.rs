@@ -315,7 +315,8 @@ impl State {
             let tab = choice(t, label, self.section == section, Message::Section(section));
             widgets::tip(t, tab, format!("{}  {key}", section.label()))
         });
-        let lines = column![title, about, actions, row(sections).spacing(2)].spacing(6);
+        let stale = picked.stale.as_ref().map(|error| failure(t, error));
+        let lines = column![title, about, stale, actions, row(sections).spacing(2)].spacing(6);
         Some(
             container(lines)
                 .padding(t.look.panel_padding)

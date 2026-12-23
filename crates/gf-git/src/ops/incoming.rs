@@ -31,6 +31,15 @@ pub struct IncomingBranch {
     pub branch: String,
 }
 
+/// What [`CliBackend::bring_branch`] did with the local branch.
+#[derive(Debug, Clone, Copy, PartialEq, Eq)]
+pub enum Brought {
+    /// It has everything the server has, or is the user's own to keep.
+    Ready,
+    /// It has commits of its own and the server others: left as it was.
+    Diverged,
+}
+
 impl CliBackend {
     /// Where the change starts (the merge base) and its head. Writes no ref
     /// but the remote-tracking ones, and not `FETCH_HEAD`, which says when
@@ -78,14 +87,15 @@ impl CliBackend {
     }
 
     /// Creates the branch where the source is and has it track that, so
-    /// pull follows later pushes. One that exists only moves forward, and a
-    /// local branch of the same name as the source is left as it is: it may
-    /// hold work of the user's own.
+    /// pull follows later pushes. One that exists only moves forward, or
+    /// stays where it is ([`Brought::Diverged`]). A local branch of the same
+    /// name as the source is always left as it is: it may hold work of the
+    /// user's own.
     pub(crate) async fn bring_branch(
         &self,
         incoming: &IncomingBranch,
         opts: RunOptions,
-    ) -> Result<()> {
+    ) -> Result<Brought> {
         let IncomingBranch {
             remote,
             source,
@@ -96,8 +106,24 @@ impl CliBackend {
             .line_in(self.cwd(), &["rev-parse", "--verify", "-q", &local])
             .await
             .is_some();
-        if exists && *source == local {
-            return Ok(());
+        if exists {
+            if *source == local {
+                return Ok(Brought::Ready);
+            }
+            // Asked before the fetch: git's refusal to move the branch
+            // cannot be told from other failures.
+            if let Some(tip) = self.tip_on(remote, source, opts.clone()).await? {
+                if !self.has_commit(&tip).await {
+                    self.fetch_refs(remote, std::slice::from_ref(source), opts.clone())
+                        .await?;
+                }
+                if self.contains(&local, tip.as_str()).await {
+                    return Ok(Brought::Ready);
+                }
+                if !self.contains(tip.as_str(), &local).await {
+                    return Ok(Brought::Diverged);
+                }
+            }
         }
         let mut refspecs = vec![format!("{source}:{local}")];
         if *source == local {
@@ -110,7 +136,28 @@ impl CliBackend {
                 self.exec(self.command(["config", &key, value])).await?;
             }
         }
-        Ok(())
+        Ok(Brought::Ready)
+    }
+
+    /// The commit `reference` is at on the server; `None` when it is gone.
+    async fn tip_on(&self, remote: &str, reference: &str, opts: RunOptions) -> Result<Option<Oid>> {
+        let cmd = self
+            .command(["ls-remote", "--end-of-options", remote, reference])
+            .read_only();
+        let out = self.exec_with(cmd, opts).await?;
+        // The name is a pattern: longer refs that end in it are listed too.
+        String::from_utf8_lossy(&out.stdout)
+            .lines()
+            .filter_map(|line| line.split_once('\t'))
+            .find(|(_, name)| *name == reference)
+            .map(|(id, _)| id.parse())
+            .transpose()
+    }
+
+    /// Whether `commit` is in the history of `of`.
+    async fn contains(&self, of: &str, commit: &str) -> bool {
+        let args = ["merge-base", "--is-ancestor", commit, of];
+        self.read_in(self.cwd(), &args).await.is_some()
     }
 
     async fn has_commit(&self, commit: &Oid) -> bool {

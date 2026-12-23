@@ -239,6 +239,8 @@ impl Pull {
         let summary = self.summary();
         ChangeDetail {
             branches: self.branches(),
+            // GitHub moves it with every push to the request, so it is never
+            // older than a base commit merged into the head.
             base_sha: Some(self.base.sha),
             body: self.body.unwrap_or_default(),
             assignees: self

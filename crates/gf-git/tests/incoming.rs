@@ -4,7 +4,7 @@
 mod common;
 
 use common::open;
-use gf_git::{Incoming, IncomingBranch, RunOptions};
+use gf_git::{Brought, Incoming, IncomingBranch, RunOptions};
 use gf_test_support::TestRepo;
 
 const HEAD_REF: &str = "refs/pull/12/head";
@@ -103,6 +103,33 @@ async fn a_fork_s_branch_is_made_then_moves_forward_and_tracks_the_request() {
         .await
         .unwrap();
     assert_eq!(at(), newer);
+}
+
+#[tokio::test]
+async fn a_branch_with_work_of_its_own_stays_when_the_request_moved_apart() {
+    let (server, clone, _, head) = served();
+    let r = open(&clone).await;
+    let incoming = branch(HEAD_REF, "pr/12");
+    let bring = || r.bring_branch(&incoming, RunOptions::default());
+    assert_eq!(bring().await.unwrap(), Brought::Ready);
+
+    clone.git(&["switch", "-q", "pr/12"]);
+    clone.write("mine.txt", "m\n");
+    let mine = clone.commit_all("mine");
+    clone.git(&["switch", "-q", "main"]);
+    let at = || clone.git(&["rev-parse", "pr/12"]).trim().to_owned();
+    assert_eq!(bring().await.unwrap(), Brought::Ready, "only ahead");
+    assert_eq!(at(), mine);
+
+    // The author rewrote it.
+    server.git(&["switch", "-q", "topic"]);
+    server.git(&["commit", "-q", "--amend", "-m", "rewritten"]);
+    let rewritten = server.head();
+    assert_ne!(rewritten, head);
+    server.git(&["update-ref", HEAD_REF, &rewritten]);
+    assert_eq!(bring().await.unwrap(), Brought::Diverged);
+    assert_eq!(at(), mine, "left as it was");
+    assert!(!clone.path().join(".git/FETCH_HEAD").exists());
 }
 
 #[tokio::test]

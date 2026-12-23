@@ -92,6 +92,19 @@ use crate::theme::{self, Tokens};
 /// How long the app is busy before the status line says `working`.
 const BUSY_SHOWN_AFTER: Duration = Duration::from_millis(400);
 
+/// What a pull or merge request's branch is fetched for.
+#[derive(Debug, Clone, PartialEq, Eq)]
+pub enum AfterBring {
+    /// Switch to it; the server's branch was at `head`.
+    CheckOut { head: Oid },
+    Worktree {
+        path: PathBuf,
+        base: Option<String>,
+        /// Open its tab.
+        open: bool,
+    },
+}
+
 /// What to do after an operation finished, besides refreshing.
 #[derive(Debug, Clone, PartialEq, Eq)]
 pub enum OpKind {
@@ -117,10 +130,12 @@ pub enum OpKind {
     CopyIncluded,
     Commit,
     Fetch,
-    /// Fetching a pull or merge request's branch, to switch to it.
+    /// Fetching a pull or merge request's branch, to work on it.
     BringRequest {
         branch: String,
-        head: Oid,
+        then: AfterBring,
+        /// Known once it ran.
+        brought: gf_git::Brought,
     },
     Push {
         branch: Option<String>,

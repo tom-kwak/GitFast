@@ -5,9 +5,9 @@
 //! account saved in gf, else the one git itself uses for the server.
 //! Which service it is matters nowhere but in `hosting::PROVIDERS`.
 
-use gf_core::model::{Branch, Oid, RefName, RepoId};
-use gf_git::GitRunner;
+use gf_core::model::{Branch, RefName, RepoId};
 use gf_git::ops::credential;
+use gf_git::{Brought, GitRunner, IncomingBranch};
 use gf_hosting::http::Connection;
 use gf_hosting::remote::{AccountChoice, HostAliases, RemoteProject, Transport};
 use gf_hosting::{Account, HostingError};
@@ -15,7 +15,8 @@ use iced::Task;
 
 use super::dialogs::{Confirm, Purpose};
 use super::settings::LoginAsk;
-use super::{App, Message, OpKind};
+use super::worktree_ops::WorktreeBranch;
+use super::{AfterBring, App, Message, OpKind};
 use crate::features::change_requests::{Bring, ConnectError, Link, Message as Requests, Output};
 use crate::features::command_log::NoteKind;
 use crate::features::diff_view::{DiffSource, Role};
@@ -192,15 +193,16 @@ impl App {
             }
         }
         let relinked = self.relink_all();
-        let shown = self
-            .active_tab()
-            .is_some_and(|tab| tab.code_view == Role::Request);
-        let shown = if shown {
-            self.requests_shown()
-        } else {
-            Task::none()
-        };
-        Task::batch([relinked, shown])
+        Task::batch([relinked, self.tab_requests_shown()])
+    }
+
+    /// Another tab came to the front (or its connection was dropped): its
+    /// view, when open there, connects or reads an old list again.
+    pub(super) fn tab_requests_shown(&mut self) -> Task<Message> {
+        match self.active_tab() {
+            Some(tab) if tab.code_view == Role::Request => self.requests_shown(),
+            _ => Task::none(),
+        }
     }
 
     /// The active tab's view came to the front.
@@ -390,25 +392,82 @@ impl App {
 
     /// Fetches the branch; [`Self::request_brought`] then switches to it.
     pub(super) fn bring_request(&mut self, bring: Bring) -> Task<Message> {
-        let kind = OpKind::BringRequest {
-            branch: bring.incoming.branch.clone(),
-            head: bring.head,
+        let then = AfterBring::CheckOut { head: bring.head };
+        self.fetch_request(&bring.label, bring.incoming, then)
+    }
+
+    /// Fetches the branch of the request `label` names, then goes on with
+    /// `then`.
+    pub(super) fn fetch_request(
+        &mut self,
+        label: &str,
+        incoming: IncomingBranch,
+        then: AfterBring,
+    ) -> Task<Message> {
+        let kind = move |branch, brought| OpKind::BringRequest {
+            branch,
+            then,
+            brought,
         };
-        let incoming = bring.incoming;
-        self.sync_op(
-            format!("fetch {}", bring.label),
-            kind,
-            move |repo, opts| async move { repo.bring_branch(&incoming, opts).await },
+        self.sync_op_telling(
+            format!("fetch {label}"),
+            kind.clone()(incoming.branch.clone(), Brought::Ready),
+            move |repo, opts| async move {
+                let brought = repo.bring_branch(&incoming, opts).await?;
+                Ok(kind(incoming.branch, brought))
+            },
         )
     }
 
-    pub(super) fn request_brought(&mut self, branch: &str, head: Oid) -> Task<Message> {
-        self.checkout(Branch {
-            name: RefName::local_branch(branch),
-            target: head,
-            upstream: None,
-            is_head: false,
-        })
+    /// The branch is here. One that went another way than the server's is
+    /// used only after saying so.
+    pub(super) fn request_brought(
+        &mut self,
+        branch: String,
+        then: AfterBring,
+        brought: Brought,
+    ) -> Task<Message> {
+        if brought == Brought::Ready {
+            return self.use_request(&branch, then);
+        }
+        let (question, label) = match &then {
+            AfterBring::CheckOut { .. } => ("Switch to it as it is?", "Switch"),
+            AfterBring::Worktree { .. } => ("Add the worktree with it as it is?", "Add"),
+        };
+        let body = vec![
+            format!("{branch} here and the one on the server have diverged."),
+            "Each has commits the other lacks, so yours was left as it was.".into(),
+            question.into(),
+        ];
+        self.confirm(
+            Confirm::change(
+                "request-diverged",
+                "Branch has diverged",
+                body,
+                label,
+                Purpose::UseRequest(branch, then),
+            )
+            .always(),
+        )
+    }
+
+    /// Switches to a request's branch, or adds its worktree.
+    pub(super) fn use_request(&mut self, branch: &str, then: AfterBring) -> Task<Message> {
+        match then {
+            AfterBring::CheckOut { head } => self.checkout(Branch {
+                name: RefName::local_branch(branch),
+                target: head,
+                upstream: None,
+                is_head: false,
+            }),
+            AfterBring::Worktree { path, base, open } => self.add_worktree(
+                path,
+                branch.to_owned(),
+                WorktreeBranch::Existing,
+                base,
+                open,
+            ),
+        }
     }
 
     fn request_worktree(&mut self, bring: Bring) -> Task<Message> {

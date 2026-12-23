@@ -129,6 +129,8 @@ struct ShownThread {
 struct Picked {
     number: ChangeNumber,
     detail: Load<Box<ChangeDetail>>,
+    /// Why reading it again failed; `detail` is then the older answer.
+    stale: Option<HostingError>,
     body: markdown::Content,
     checks: Load<CheckReport>,
     threads: Load<Vec<ShownThread>>,
@@ -142,6 +144,7 @@ impl Picked {
         Self {
             number,
             detail: Load::Idle,
+            stale: None,
             body: markdown::Content::default(),
             checks: Load::Idle,
             threads: Load::Idle,
@@ -367,6 +370,7 @@ impl State {
         self.pick_request += 1;
         let (request, number) = (self.pick_request, picked.number);
         // What is on screen stays until the new answer is here.
+        picked.stale = None;
         if picked.detail().is_none() {
             picked.detail = Load::Loading;
         }
@@ -433,10 +437,13 @@ impl State {
             return Update::none();
         };
         // A push since the last look: its checks and diff are other ones.
-        let moved = picked
-            .detail()
-            .is_some_and(|old| old.branches.head_sha != detail.branches.head_sha);
-        if moved || !matches!(picked.range, Load::Ready(_)) {
+        // So is the diff when it goes into another branch now.
+        let old = picked.detail();
+        let moved = old.is_some_and(|old| old.branches.head_sha != detail.branches.head_sha);
+        let rebased = old.is_some_and(|old| {
+            old.branches.base != detail.branches.base || old.base_sha != detail.base_sha
+        });
+        if moved || rebased || !matches!(picked.range, Load::Ready(_)) {
             picked.range = Load::Idle;
         }
         if moved {
@@ -588,7 +595,12 @@ impl State {
                 Ok(detail) => self.detailed(detail),
                 Err(error) => {
                     if let Some(picked) = &mut self.picked {
-                        picked.detail = Load::Failed(error);
+                        // What was read stays: the next answer is compared
+                        // with it.
+                        match picked.detail {
+                            Load::Ready(_) => picked.stale = Some(error),
+                            _ => picked.detail = Load::Failed(error),
+                        }
                     }
                     Update::none()
                 }

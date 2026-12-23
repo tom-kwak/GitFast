@@ -1013,6 +1013,24 @@ impl App {
         F: FnOnce(Repository, RunOptions) -> Fut + Send + 'static,
         Fut: Future<Output = gf_core::Result<()>> + Send + 'static,
     {
+        let done = kind.clone();
+        self.sync_op_telling(label, kind, move |repo, opts| {
+            let run = f(repo, opts);
+            async move { run.await.map(|()| done) }
+        })
+    }
+
+    /// [`Self::sync_op`] whose success says what to do next.
+    pub(super) fn sync_op_telling<F, Fut>(
+        &mut self,
+        label: impl Into<String>,
+        kind: OpKind,
+        f: F,
+    ) -> Task<Message>
+    where
+        F: FnOnce(Repository, RunOptions) -> Fut + Send + 'static,
+        Fut: Future<Output = gf_core::Result<OpKind>> + Send + 'static,
+    {
         if self.sync.is_some() {
             self.flash(NoteKind::Error, "another fetch/pull/push is still running");
             return Task::none();
@@ -1066,6 +1084,10 @@ impl App {
                 let step = match before {
                     Some(b) => finish(&repo, step_label, b, ok).await,
                     None => None,
+                };
+                let (kind, result) = match result {
+                    Ok(done) => (done, Ok(())),
+                    Err(error) => (kind, Err(error)),
                 };
                 let _ = out
                     .send(Message::OpDone {
@@ -1278,8 +1300,14 @@ impl App {
                         recorded.then_some(Offer::Undo),
                     );
                 }
-                if active && let OpKind::BringRequest { branch, head } = &kind {
-                    tasks.push(self.request_brought(branch, head.clone()));
+                if let OpKind::BringRequest {
+                    branch,
+                    then,
+                    brought,
+                } = &kind
+                    && active
+                {
+                    tasks.push(self.request_brought(branch.clone(), then.clone(), *brought));
                 }
                 if let OpKind::AddWorktree {
                     path,
