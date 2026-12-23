@@ -132,7 +132,7 @@ src/
 - 상태가 있으면 `Feature`를 구현합니다. 상태가 없으면 `pub fn view(...)` 함수만 둡니다.
 - 비동기 작업은 `Update::task(Task)`로 돌려줍니다. UI 스레드에서 git이나 파일 I/O를 하지 않습니다.
 
-Find in Files(⌘⇧F, `:find`)는 작업 트리 전체의 파일 내용을 찾는 창입니다(`features/find_in_files`). 검색은 `git grep`(`Repository::grep`)이 하고, 입력이 150ms 멈추면 시작하며, 새 검색어·옵션·파일 마스크가 이전 검색을 취소합니다. 같은 조건의 파일 목록(`Repository::searched_files`)도 동시에 읽어, 경로가 검색어와 맞는 파일을 내용과 상관없이 맨 위 FILES 묶음에 보여 줍니다(파일 이름 일치가 폴더 이름 일치보다 위, 최대 50개, 열 수 없는 항목(디스크에서 지워진 추적 파일, 서브모듈, 폴더 링크)은 제외). FILES의 파일은 파일 보기를 처음부터 엽니다. 결과는 탭마다 보관하고 응답은 `RepoId`와 검색 세대로 확인합니다. 한 줄 안의 일치 위치는 git이 주지 않으므로 같은 조건의 Rust 정규식으로 워커에서 다시 계산하고, 정규식이 Rust 문법과 맞지 않으면 git의 `--column` 위치만 표시합니다. 고른 줄은 `code_view::Reveal`로 파일 보기를 그 줄에서 열고, 정규식이 아니면 같은 검색어를 파일 안 찾기에 넣어 그 줄의 일치를 고릅니다. 파일 보기에서 Esc를 누르면 결과 창으로 돌아갑니다(`App::find_return`). 옵션 키 ⌥⌘C/W/R은 창 안에서만 듣습니다. macOS 밖에서 AltGr로 문자를 입력하면 Ctrl+Alt로 들어오므로, 문자를 만든 입력은 ⌘⌥ 조합으로 보지 않습니다(`platform::keys::types_with_alt_gr`). 창을 다시 그리면(다시 열기, 파일 보기에서 돌아오기) 목록 위젯이 맨 위에서 시작하므로 저장해 둔 위치로 다시 스크롤하고(`State::reshown`), 새 결과가 오면 맨 위로 올립니다. 결과는 2,000줄에서 멈춥니다(`gf_git::GREP_LIMIT`).
+Find in Files(⌘⇧F, 툴바의 `find in files`, `:find`)는 작업 트리 전체의 파일 내용을 찾는 창입니다(`features/find_in_files`). 검색은 `git grep`(`Repository::grep`)이 하고, 입력이 150ms 멈추면 시작하며, 새 검색어·옵션·파일 마스크가 이전 검색을 취소합니다. 같은 조건의 파일 목록(`Repository::searched_files`)도 동시에 읽어, 경로가 검색어와 맞는 파일을 내용과 상관없이 맨 위 FILES 묶음에 보여 줍니다(파일 이름 일치가 폴더 이름 일치보다 위, 최대 50개, 열 수 없는 항목(디스크에서 지워진 추적 파일, 서브모듈, 폴더 링크)은 제외). FILES의 파일은 파일 보기를 처음부터 엽니다. 결과는 탭마다 보관하고 응답은 `RepoId`와 검색 세대로 확인합니다. 한 줄 안의 일치 위치는 git이 주지 않으므로 같은 조건의 Rust 정규식으로 워커에서 다시 계산하고, 정규식이 Rust 문법과 맞지 않으면 git의 `--column` 위치만 표시합니다. 고른 줄은 `code_view::Reveal`로 파일 보기를 그 줄에서 열고, 정규식이 아니면 같은 검색어를 파일 안 찾기에 넣어 그 줄의 일치를 고릅니다. 파일 보기에서 Esc를 누르면 결과 창으로 돌아갑니다(`App::find_return`). 옵션 키 ⌥⌘C/W/R은 창 안에서만 듣습니다. macOS 밖에서 AltGr로 문자를 입력하면 Ctrl+Alt로 들어오므로, 문자를 만든 입력은 ⌘⌥ 조합으로 보지 않습니다(`platform::keys::types_with_alt_gr`). 창을 다시 그리면(다시 열기, 파일 보기에서 돌아오기) 목록 위젯이 맨 위에서 시작하므로 저장해 둔 위치로 다시 스크롤하고(`State::reshown`), 새 결과가 오면 맨 위로 올립니다. 결과는 2,000줄에서 멈춥니다(`gf_git::GREP_LIMIT`).
 
 히스토리 Find는 파일과 커밋 모드에서 같은 검색창과 목록 키를 씁니다. 파일 검색은 기준 커밋의 트리를 조회합니다. 커밋 검색은 현재 그래프 범위를 사용하며 `app/history_search.rs`가 저장소·검색 모드·범위·요청 세대를 확인합니다. 검색어, 모드, 범위를 바꿀 때 기존 커밋 조회는 취소합니다. 선택한 커밋이 화면에 로드되기 전이면 현재 범위의 이력을 늘려 그 위치를 표시합니다. 검색 규칙과 화면 예시는 [히스토리 검색 설계안](HISTORY_SEARCH.md)에 있습니다.
 
@@ -268,7 +268,7 @@ mod tests { /* update/nav 단위 테스트 */ }
 5. **단축키는 발견 가능하게** 합니다. 툴팁(`widgets::tip`)과 `:help`(`app/prompt_commands.rs`의 help 줄)에 적습니다.
    - 문구에는 **mac 글리프로** 씁니다(`⌘⇧Z`, `⌃⇥`, `⏎`). 화면에 그릴 때 `widgets::mono`/`dim`이 `platform::keys::local`을 거쳐 macOS 밖에서는 `Ctrl+Shift+Z`로 바꿉니다. `text()`를 직접 부르지 말고 이 헬퍼를 씁니다.
    - 문구의 단축키는 **기본 키로** 씁니다. 사용자가 Settings → KEYS에서 옮긴 단축키는 같은 헬퍼가 새 키로 바꿔 그립니다(`keymap::relabel`). 새 전역 ⌘ 단축키는 `keymap::ACTIONS`(옮길 수 있음) 또는 `keymap::reserved`(고정)에 넣습니다. 고정 단축키는 `app/events.rs`의 `shortcut()`이, 옮길 수 있는 단축키는 `App::on_key_press`가 키맵으로 찾습니다.
-6. **툴바에는 git 주요 명령만** 두고 refresh는 맨 오른쪽에 둡니다. 패널 토글은 그 패널 안에 둡니다.
+6. **툴바에는 git 주요 명령만** 두고, 맨 오른쪽에 Find in Files를 둡니다. refresh는 감시기가 대신해 누를 일이 드물어 상태줄 맨 오른쪽에 `↻`로 둡니다. 두 줄 모두 오른쪽 끝 버튼의 자리를 먼저 잡고 나머지를 잘라, 창이 좁아도 줄 높이와 버튼 위치가 그대로입니다. Find in Files는 자리가 모자라면 단축키, 이름 순으로 줄여 아이콘만 남깁니다(`widgets::toolbar_button_width`로 계산). 패널 토글은 그 패널 안에 둡니다.
 7. **삭제·변경은 공통 확인 다이얼로그를 거칩니다.**
    - `App::confirm(Confirm::delete(..) | Confirm::change(key, ..))`를 쓰고, 실행할 작업은 `dialogs::Purpose`에 variant로 추가합니다.
    - `delete`(빨강, 클릭 필수): discard, 브랜치·태그·stash 삭제, force push.
