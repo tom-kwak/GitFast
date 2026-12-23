@@ -1,15 +1,15 @@
 //! AI agents in gf's shells: their hook events arrive on a local socket
 //! (docs/AI_INTEGRATION.md §3.3) and update the shell they run in.
 
-use std::ffi::OsString;
+use std::ffi::{OsStr, OsString};
 use std::hash::{Hash, Hasher};
-use std::io::{self, Write};
+use std::io::{self, Read, Write};
 use std::path::{Path, PathBuf};
 use std::sync::atomic::{AtomicU64, Ordering};
-use std::time::Instant;
+use std::time::{Duration, Instant};
 
 use gf_agent::install::{self, BRIDGE, Change, Target};
-use gf_agent::transport::{Envelope, Listener};
+use gf_agent::transport::{self, Envelope, Listener};
 use gf_core::model::Oid;
 use iced::Task;
 use iced::futures::{SinkExt, Stream};
@@ -32,6 +32,8 @@ pub(super) struct Home {
     pub(super) env: bool,
     /// The bridge shipped with gf, copied from on install.
     pub(super) bridge: Option<PathBuf>,
+    /// Where the agents' programs are looked for (a `PATH`).
+    pub(super) path: OsString,
 }
 
 impl Home {
@@ -44,16 +46,19 @@ impl Home {
             bridge: std::env::current_exe()
                 .ok()
                 .map(|gf| gf.with_file_name(bridge_name())),
+            path: gf_core::tool_path::tool_path().to_owned(),
         }
     }
 
-    /// Only `dir`, whatever the environment says (tests).
+    /// Only `dir`, whatever the environment says, with no agent installed
+    /// (tests).
     #[cfg(test)]
     pub(super) fn at(dir: &Path, bridge: Option<PathBuf>) -> Self {
         Self {
             dir: Some(dir.to_owned()),
             env: false,
             bridge,
+            path: OsString::new(),
         }
     }
 
@@ -93,20 +98,25 @@ impl Home {
     }
 }
 
-/// Identity of the socket subscription: its path.
-pub(super) struct Socket(pub PathBuf);
+/// The socket subscription, identified by its path.
+pub(super) struct Socket {
+    pub(super) path: PathBuf,
+    /// Where gf writes that path down for hooks that are not told it.
+    pub(super) published: PathBuf,
+}
 
 impl Hash for Socket {
     fn hash<H: Hasher>(&self, state: &mut H) {
         "gf-agent-socket".hash(state);
-        self.0.hash(state);
+        self.path.hash(state);
     }
 }
 
 /// Listens on the socket for as long as gf runs. Shells name the socket to
 /// their agents only once gf listens; without it gf works as before.
 pub(super) fn events(socket: &Socket) -> impl Stream<Item = Message> + use<> {
-    let path = socket.0.clone();
+    let path = socket.path.clone();
+    let published = socket.published.clone();
     iced::stream::channel(64, async move |mut out| {
         let mut listener = match Listener::bind(&path) {
             Ok(listener) => listener,
@@ -115,6 +125,9 @@ pub(super) fn events(socket: &Socket) -> impl Stream<Item = Message> + use<> {
                 return;
             }
         };
+        // For as long as gf listens.
+        let _published = transport::publish(&published, std::process::id(), &path)
+            .inspect_err(|error| tracing::warn!(%error, "agent socket not published"));
         if out.send(Message::AgentSocket(true)).await.is_err() {
             return;
         }
@@ -159,10 +172,25 @@ impl App {
         let Some(provider) = gf_agent::provider::find(&envelope.provider) else {
             return Task::none();
         };
-        let Some(id) = envelope.terminal.as_deref().and_then(|t| t.parse().ok()) else {
+        let Some(mut event) = gf_agent::event::parse(provider, &envelope.payload) else {
             return Task::none();
         };
-        let Some(mut event) = gf_agent::event::parse(provider, &envelope.payload) else {
+        let id = if provider.shared_server {
+            let now = Instant::now();
+            self.tabs
+                .iter()
+                .filter_map(|t| t.terminal.claim(provider, &event, now))
+                .max()
+                .map(|(_, id)| id)
+        } else {
+            envelope.terminal.as_deref().and_then(|t| t.parse().ok())
+        };
+        let Some(id) = id else {
+            tracing::debug!(
+                agent = provider.key,
+                kind = event.kind.name(),
+                "agent event of no shell here"
+            );
             return Task::none();
         };
         event.sent = envelope.sent;
@@ -404,11 +432,13 @@ impl App {
         } else {
             self.settings_page.unconnected_agents().collect()
         };
+        let outdated: Vec<_> = self.settings_page.outdated_agents().collect();
         agent_button(
             &self.settings_page.connected_agents().collect::<Vec<_>>(),
             &offer,
             &self.agent_cards,
         )
+        .or_else(|| update_button(&outdated))
     }
 
     /// Reads, off the UI thread, whether each agent CLI is installed and
@@ -416,6 +446,7 @@ impl App {
     pub(super) fn probe_agent_hooks(&mut self) -> Task<Message> {
         let targets = self.agent_home.targets();
         let legacy = self.agent_home.legacy_targets();
+        let path = self.agent_home.path.clone();
         if self.settings_page.agents.is_empty() {
             self.settings_page.agents = targets
                 .iter()
@@ -432,11 +463,10 @@ impl App {
         Task::perform(
             async move {
                 tokio::task::spawn_blocking(move || {
+                    let read_row = |target| read_row(target, &path);
                     let mut rows: Vec<AgentRow> = targets.iter().map(read_row).collect();
                     // An old agent is listed only while its hook is there.
-                    rows.extend(legacy.iter().map(read_row).filter(|row| {
-                        matches!(row.hook, Probe::Known(install::HookState::Installed(_)))
-                    }));
+                    rows.extend(legacy.iter().map(read_row).filter(AgentRow::connected));
                     rows
                 })
                 .await
@@ -454,7 +484,25 @@ impl App {
         let file = tilde(&target.file);
         let name = target.provider.name;
         let owned = target.owned();
-        let (title, body, label) = if install {
+        let outdated = install
+            && self
+                .settings_page
+                .agents
+                .iter()
+                .any(|row| row.provider.key == key && row.outdated());
+        let (title, body, label) = if outdated {
+            let mut body = vec![
+                format!("Write gf's hook in {file} again?"),
+                format!(
+                    "It was added by an older gf and does not tell this one all that {name} \
+                     does. Your own hooks stay."
+                ),
+            ];
+            if let Some(after) = target.after_install() {
+                body.push(format!("Then: {after}."));
+            }
+            (format!("Update {name}"), body, "Update")
+        } else if install {
             let mut body = vec![
                 if owned {
                     format!("Write gf's hook file {file}?")
@@ -463,8 +511,12 @@ impl App {
                 },
                 format!(
                     "{name} started in gf's terminals then tells gf what it does: \
-                     its tools, subagents and when it asks for permission. \
-                     Outside gf the hook does nothing."
+                     its tools, subagents and when it asks for permission. {}",
+                    if target.provider.shared_server {
+                        "gf ignores its sessions in other terminals."
+                    } else {
+                        "Outside gf the hook does nothing."
+                    }
                 ),
                 if owned {
                     "Your own settings are not touched. Disable deletes the file again.".into()
@@ -517,12 +569,16 @@ impl App {
         };
         let bin = self.paths.data_dir().join("bin");
         let shipped = self.agent_home.bridge.clone();
+        let path = self.agent_home.path.clone();
         Task::perform(
             async move {
                 tokio::task::spawn_blocking(move || {
                     let change = if install {
                         let placed = place_bridge(shipped.as_deref(), &bin)?;
-                        Change::Install(crate::platform::hook_path(&placed))
+                        Change::Install(
+                            crate::platform::hook_path(&placed),
+                            version(target.provider, &path),
+                        )
                     } else {
                         Change::Remove
                     };
@@ -694,15 +750,34 @@ fn connect_button(
     })
 }
 
-/// One agent's row, read from disk.
-fn read_row(target: &Target) -> AgentRow {
-    let hook = match install::state(target) {
+/// The offer to add what the hooks of an older gf do not report, once this
+/// gf runs: Settings → AGENTS, where it is asked first.
+fn update_button(
+    outdated: &[&'static gf_agent::Provider],
+) -> Option<status_line::AgentButton<Message>> {
+    let names = outdated.iter().map(|p| p.name).collect::<Vec<_>>();
+    (!names.is_empty()).then(|| status_line::AgentButton {
+        state: None,
+        logo: None,
+        label: "update agent hook".to_owned(),
+        hint: format!(
+            "gf's hook in {} is from an older gf and misses some of what it \
+             does now — opens Settings → AGENTS to update it",
+            names.join(", ")
+        ),
+        on: Message::ConnectAgents,
+    })
+}
+
+/// One agent's row, read from disk; its program is looked for in `path`.
+fn read_row(target: &Target, path: &OsStr) -> AgentRow {
+    let hook = match install::state(target, || version(target.provider, path)) {
         Ok(state) => Probe::Known(state),
         Err(error) => Probe::Failed(error.to_string()),
     };
     let additional_hook_file = target
         .also_loaded()
-        .filter(|_| matches!(hook, Probe::Known(install::HookState::Installed(_))))
+        .filter(|_| matches!(&hook, Probe::Known(state) if state.installed()))
         .filter(|(file, format)| {
             std::fs::read_to_string(file)
                 .ok()
@@ -717,25 +792,77 @@ fn read_row(target: &Target) -> AgentRow {
             .provider
             .programs
             .iter()
-            .any(|p| on_path(p, gf_core::tool_path::tool_path())),
+            .any(|p| find_program(p, path).is_some()),
         hook,
         after_install: target.after_install(),
         additional_hook_file,
     }
 }
 
-/// Whether `program` is in a folder of `path` (npm puts `.cmd` wrappers on
+/// Where `program` is in the folders of `path` (npm puts `.cmd` wrappers on
 /// Windows).
-fn on_path(program: &str, path: &std::ffi::OsStr) -> bool {
-    std::env::split_paths(path).any(|dir| {
-        ["", std::env::consts::EXE_SUFFIX, ".cmd"]
+fn find_program(program: &str, path: &OsStr) -> Option<PathBuf> {
+    std::env::split_paths(path).find_map(|dir| {
+        [std::env::consts::EXE_SUFFIX, ".cmd", ""]
             .iter()
-            .any(|ext| {
+            .map(|ext| {
                 let mut name = OsString::from(program);
                 name.push(ext);
-                dir.join(name).is_file()
+                dir.join(name)
             })
+            .find(|file| file.is_file())
     })
+}
+
+/// How long an agent may take to tell its version.
+const VERSION_WAIT: Duration = Duration::from_secs(5);
+
+/// The version of the agent installed in `path` (blocking); `None` when it
+/// is not there or does not say.
+fn version(provider: &gf_agent::Provider, path: &OsStr) -> Option<gf_agent::provider::Version> {
+    // Only for an agent whose events depend on it.
+    if provider.newer_events.is_empty() {
+        return None;
+    }
+    let program = provider
+        .programs
+        .iter()
+        .find_map(|p| find_program(p, path))?;
+    let mut command = std::process::Command::new(program);
+    gf_core::tool_path::hide_console(&mut command);
+    let mut child = command
+        .arg("--version")
+        .env("PATH", path)
+        .stdin(std::process::Stdio::null())
+        .stdout(std::process::Stdio::piped())
+        .stderr(std::process::Stdio::null())
+        .spawn()
+        .ok()?;
+    let start = Instant::now();
+    let status = loop {
+        match child.try_wait() {
+            Ok(Some(status)) => break status,
+            Ok(None) if start.elapsed() < VERSION_WAIT => {
+                std::thread::sleep(Duration::from_millis(20));
+            }
+            _ => {
+                let _ = child.kill();
+                let _ = child.wait();
+                return None;
+            }
+        }
+    };
+    // One line: it fits the pipe, so the agent never waited for a reader.
+    let mut said = String::new();
+    child
+        .stdout
+        .take()?
+        .take(1024)
+        .read_to_string(&mut said)
+        .ok()?;
+    status
+        .success()
+        .then(|| gf_agent::provider::version_in(&said))?
 }
 
 fn bridge_name() -> String {
@@ -847,7 +974,7 @@ mod tests {
     fn an_agent_calls_the_user_back_when_it_asks_or_finishes() {
         use gf_agent::Activity::{Asking, Ended, Waiting, Working};
         use iced::window::UserAttention::{Critical, Informational};
-        let ask = || Asking("Bash rm x".into());
+        let ask = || Asking(gf_agent::Ask::Tool("Bash rm x".into()));
         let called = |before: Option<gf_agent::Activity>, after: Option<gf_agent::Activity>| {
             attention(before.as_ref(), after.as_ref())
         };
@@ -955,10 +1082,10 @@ mod tests {
         let dir = tempfile::tempdir().expect("dir");
         std::fs::write(dir.path().join("claude"), "").expect("file");
         let path = std::env::join_paths([dir.path()]).expect("path");
-        assert!(on_path("claude", &path));
-        assert!(!on_path("codex", &path));
+        assert!(find_program("claude", &path).is_some());
+        assert!(find_program("codex", &path).is_none());
         std::fs::write(dir.path().join("codex.cmd"), "").expect("npm launcher");
-        assert!(on_path("codex", &path));
+        assert!(find_program("codex", &path).is_some());
     }
 
     #[test]
@@ -986,12 +1113,12 @@ mod tests {
         )
         .expect("old settings");
         assert!(matches!(
-            read_row(&gemini).hook,
+            read_row(&gemini, "".as_ref()).hook,
             Probe::Known(install::HookState::Installed(_))
         ));
         install::apply(&gemini, &Change::Remove).expect("remove");
         assert!(matches!(
-            read_row(&gemini).hook,
+            read_row(&gemini, "".as_ref()).hook,
             Probe::Known(install::HookState::Absent)
         ));
         let left = std::fs::read_to_string(&gemini.file).expect("settings");
@@ -1005,20 +1132,23 @@ mod tests {
             .target("codex")
             .expect("Codex target");
         let bridge = dir.path().join(bridge_name());
-        install::apply(&codex, &Change::Install(bridge)).expect("install inline hooks");
+        install::apply(&codex, &Change::Install(bridge, None)).expect("install inline hooks");
         let path = codex.file.with_file_name("hooks.json");
         std::fs::write(
             &path,
             r#"{"hooks":{"SessionStart":[{"hooks":[{"command":"other"}]}]}}"#,
         )
         .expect("write unrelated hook");
-        assert_eq!(read_row(&codex).additional_hook_file, None);
+        assert_eq!(read_row(&codex, "".as_ref()).additional_hook_file, None);
         std::fs::write(
             &path,
             r#"{"hooks":{"SessionStart":[{"hooks":[{"command":"gf-agent-hook claude"}]}]}}"#,
         )
         .expect("write a second gf hook");
-        assert_eq!(read_row(&codex).additional_hook_file, Some(path));
+        assert_eq!(
+            read_row(&codex, "".as_ref()).additional_hook_file,
+            Some(path)
+        );
     }
 
     #[test]
@@ -1049,5 +1179,36 @@ mod tests {
             std::fs::read(&placed).expect("preserve installation"),
             b"new"
         );
+    }
+
+    #[test]
+    fn the_status_line_offers_to_update_hooks_of_an_older_gf() {
+        let claude = gf_agent::provider::find("claude").expect("provider");
+        assert!(update_button(&[]).is_none());
+        let button = update_button(&[claude]).expect("offered");
+        assert_eq!(button.label, "update agent hook");
+        assert!(button.hint.contains("Claude Code"), "{}", button.hint);
+        assert!(matches!(button.on, Message::ConnectAgents));
+    }
+
+    #[cfg(unix)]
+    #[test]
+    fn an_agents_version_is_asked_of_its_program() {
+        use std::os::unix::fs::PermissionsExt;
+        let claude = gf_agent::provider::find("claude").expect("provider");
+        let codex = gf_agent::provider::find("codex").expect("provider");
+        let dir = tempfile::tempdir().expect("dir");
+        let path = std::env::join_paths([dir.path()]).expect("path");
+        assert_eq!(version(claude, &path), None, "not installed");
+        for (program, script) in [
+            ("claude", "#!/bin/sh\necho '2.1.356 (Claude Code)'\n"),
+            ("codex", "#!/bin/sh\necho 'codex-cli 0.179.0'\n"),
+        ] {
+            let file = dir.path().join(program);
+            std::fs::write(&file, script).expect("program");
+            std::fs::set_permissions(&file, std::fs::Permissions::from_mode(0o755)).expect("mode");
+        }
+        assert_eq!(version(claude, &path), Some((2, 1, 356)));
+        assert_eq!(version(codex, &path), None, "nothing depends on it");
     }
 }

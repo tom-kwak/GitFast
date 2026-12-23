@@ -15,6 +15,7 @@ pub(super) fn modern_dark(name: &'static str, look: Look) -> Tokens {
         border: rgb(0x2b2e35),
         selection: rgb(0x272b38),
         diff_selection: (rgb(0x3d4a8f), rgb(0xffffff)),
+        change_count: rgb(0xf2c94c),
         ansi: Ansi {
             black: rgb(0x1e2025),
             red: rgb(0xf2777a),
@@ -42,6 +43,7 @@ pub(super) fn modern_light(name: &'static str, look: Look) -> Tokens {
         border: rgb(0xe2e4e8),
         selection: rgb(0xe1e4fb),
         diff_selection: (rgb(0x5b5bd6), rgb(0xffffff)),
+        change_count: rgb(0xeab308),
         ansi: Ansi {
             black: rgb(0x1f2328),
             red: rgb(0xcf222e),

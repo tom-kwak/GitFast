@@ -437,6 +437,19 @@ pub fn badge<'a, M: 'a>(t: &'a Tokens, written: &str, color: Color) -> Element<'
     }
 }
 
+/// The number of local changes on the working tree's tab, as a yellow pill
+/// ([`style::change_count`]).
+pub fn change_count<'a, M: 'a>(t: &'a Tokens, count: usize, selected: bool) -> Element<'a, M> {
+    container(
+        mono(t, count.to_string())
+            .size(t.small())
+            .wrapping(text::Wrapping::None),
+    )
+    .padding(Padding::from([0.0, t.char_width() * 0.75]))
+    .style(style::change_count(t, selected))
+    .into()
+}
+
 /// A short status word beside a name (`EDITING`, `locked`), with how long
 /// ago it began when that is known (`now`, `3m`). Small colored text in the
 /// terminal look (`EDITING now`); in the modern one a small pill
@@ -889,7 +902,7 @@ fn vertical_scroll<'a, M: 'a>(
 }
 
 /// One-line hint shown in place of an empty list, telling the user what
-/// would fill it (PLAN.md §4-2, "empty states guide").
+/// would fill it (docs/DEVELOPMENT.md §4-3, "empty states guide").
 pub fn empty_hint<'a, M: 'a>(t: &Tokens, hint: impl Into<String>) -> Element<'a, M> {
     container(dim(t, format!("  {}", t.action(&hint.into()))))
         .padding(Padding::from([4, 0]))

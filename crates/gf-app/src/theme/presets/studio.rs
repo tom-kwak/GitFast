@@ -16,6 +16,7 @@ pub(super) fn studio_dark(name: &'static str, look: Look) -> Tokens {
         border: rgb(0x383836),
         selection: rgb(0x363634),
         diff_selection: (rgb(0x7a4630), rgb(0xffffff)),
+        change_count: rgb(0xdcb667),
         ansi: Ansi {
             black: rgb(0x1c1c1b),
             red: rgb(0xe9837a),
@@ -43,6 +44,7 @@ pub(super) fn studio_light(name: &'static str, look: Look) -> Tokens {
         border: rgb(0xe5e3dc),
         selection: rgb(0xeceae3),
         diff_selection: (rgb(0xb4512d), rgb(0xffffff)),
+        change_count: rgb(0xe9b949),
         ansi: Ansi {
             black: rgb(0x262521),
             red: rgb(0xb93a32),

@@ -19,9 +19,4 @@ git push --atomic origin main release-0.0.16
 
 ## 웹사이트
 
-`website/`는 정적 사이트입니다. `main`에 `website/` 변경이 들어오면 [Website workflow](../.github/workflows/pages.yml)가 GitHub Pages(`https://tom-kwak.github.io/GitFast/`)에 게시합니다. 그래서 사이트는 릴리스 merge와 함께 바뀝니다. `website/demo/`(스크린샷용 데모 저장소 스크립트)는 게시하지 않습니다.
-
-- 처음 한 번: 저장소 Settings → Pages → Source를 **GitHub Actions**로 둡니다.
-- `main`을 다시 게시하려면 Actions → Website → Run workflow를 누릅니다.
-- 로컬에서 보려면 `python3 -m http.server 8765 --directory website`를 띄웁니다.
-- 스크린샷은 Studio Dark로 찍고 README(`docs/assets/`)와 사이트가 같은 것을 씁니다. 절차는 [WEBSITE.md](WEBSITE.md) §4에 있습니다.
+`main`에 `website/` 변경이 들어오면 함께 게시됩니다. 스크린샷과 배포는 [WEBSITE.md](WEBSITE.md)에 있습니다.
