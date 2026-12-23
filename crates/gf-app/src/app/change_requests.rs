@@ -215,11 +215,30 @@ impl App {
         self.requests_updated(id, update)
     }
 
-    /// Brings the view forward (⌘⇧P, `:requests`), or says why there is none.
-    pub(super) fn show_requests(&mut self) -> Task<Message> {
-        let Some(tab) = self.active_tab() else {
+    /// Closes the view's tab. What it read stays, for when it is opened
+    /// again.
+    pub(super) fn close_requests(&mut self) -> Task<Message> {
+        let Some(tab) = self.active_tab_mut() else {
             return Task::none();
         };
+        tab.requests_open = false;
+        if tab.code_view != Role::Request {
+            return Task::none();
+        }
+        // The tab to its left. A terminal in front stays there.
+        tab.code_view = Role::Local;
+        if !tab.terminal.tab_selected() {
+            self.focus_pane(Pane::Changes);
+        }
+        Task::none()
+    }
+
+    /// Opens the view (`+`, ⌘⇧P, `:requests`), or says why there is none.
+    pub(super) fn show_requests(&mut self) -> Task<Message> {
+        let Some(tab) = self.active_tab_mut() else {
+            return Task::none();
+        };
+        tab.requests_open = true;
         if tab.requests.link().is_none() {
             self.flash(
                 NoteKind::Info,

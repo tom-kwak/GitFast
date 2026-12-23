@@ -3047,7 +3047,7 @@ mod tests {
             .iter()
             .filter_map(|e| match e {
                 Entry::Item { key, label, .. } => Some(format!("{key} {label}")),
-                Entry::Separator => None,
+                Entry::Separator | Entry::Heading(_) => None,
             })
             .collect()
     }
@@ -3153,7 +3153,7 @@ mod tests {
             .iter()
             .filter_map(|e| match e {
                 Entry::Item { shortcut, .. } => shortcut.as_deref(),
-                Entry::Separator => None,
+                Entry::Separator | Entry::Heading(_) => None,
             })
             .map(|age| age.starts_with("external · "))
             .collect();
@@ -3319,7 +3319,7 @@ mod tests {
             .iter()
             .filter_map(|e| match e {
                 Entry::Item { label, .. } => Some(label.as_str()),
-                Entry::Separator => None,
+                Entry::Separator | Entry::Heading(_) => None,
             })
             .collect();
         assert!(labels.contains(&"open in tab") && labels.contains(&"remove…"));

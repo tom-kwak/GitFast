@@ -85,6 +85,8 @@ pub enum Purpose {
     OpenWorktreeTab(PathBuf),
     /// Close the terminal card with this id, stopping what runs in it.
     CloseTerminal(u64),
+    /// Close every terminal of this repository's tab.
+    CloseTerminals(gf_core::model::RepoId),
     /// Close this repository's tab, stopping what runs in its terminals.
     CloseTab(gf_core::model::RepoId),
     /// Close these tabs at once (a tab menu's close others / to the right).
@@ -1019,6 +1021,7 @@ impl App {
             ),
             Purpose::OpenWorktreeTab(path) => self.update(Message::Open(path)),
             Purpose::CloseTerminal(id) => self.close_terminal(id),
+            Purpose::CloseTerminals(repo) => self.close_shells(repo),
             Purpose::CloseTab(repo) => self.close_confirmed_tab(repo),
             Purpose::CloseTabs(repos) => self.drop_tabs(&repos),
             Purpose::Quit => self.quit_confirmed(),

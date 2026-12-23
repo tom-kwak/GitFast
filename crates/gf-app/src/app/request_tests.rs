@@ -254,6 +254,66 @@ async fn the_tab_is_there_only_with_an_account_on_the_server() {
 }
 
 #[tokio::test]
+async fn the_tab_is_opened_from_the_new_menu_and_closed_again() {
+    let mut f = Fake::open(json!({})).await;
+    assert!(!f.ui.shows("MERGE REQUESTS"), "not opened yet");
+    // All but the last are installed.
+    let agents = gf_agent::provider::ALL.iter().enumerate();
+    f.ui.app.settings_page.agents = agents
+        .map(|(i, provider)| crate::features::settings_view::AgentRow {
+            provider,
+            file: "settings".into(),
+            found: i + 1 < gf_agent::provider::ALL.len(),
+            hook: crate::features::settings_view::Probe::Known(
+                gf_agent::install::HookState::Absent,
+            ),
+            after_install: None,
+            additional_hook_file: None,
+        })
+        .collect();
+    let _ = f.ui.send(Message::NewMenu).await;
+    assert!(f.ui.shows("merge requests"), "the service's word");
+    if let Some(dir) = shots() {
+        f.ui.shoot(&dir, "new-menu");
+    }
+    let _ = f.ui.click("merge requests").await;
+    assert_eq!(f.tab().code_view, diff_view::Role::Request);
+    assert!(f.ui.shows("Cache answers"));
+
+    // Behind another tab it stays; its × closes it without showing it.
+    let _ = f.ui.click("◆ HISTORY").await;
+    assert!(f.ui.shows("MERGE REQUESTS"));
+    let _ = f.ui.send(Message::CloseRequests).await;
+    assert_eq!(f.tab().code_view, diff_view::Role::Commit);
+    assert!(!f.ui.shows("MERGE REQUESTS"));
+
+    let _ = f.ui.send(Message::Key(Shortcut::Requests)).await;
+    let targets = f.ui.targets();
+    let tab = targets.iter().find(|t| t.label.contains("MERGE REQUESTS"));
+    let y = tab.expect("the tab").at.y;
+    let on_strip = |label: &str| {
+        let mut row = targets.iter().filter(|t| (t.at.y - y).abs() < 4.0);
+        let found = row.find(|t| t.label == label);
+        found.expect("on the strip").clone()
+    };
+    let (close, plus) = (on_strip("×"), on_strip("+"));
+    if let Some(dir) = shots() {
+        for theme in ["dark", "studio-dark", "studio-light"] {
+            f.ui.app.set_theme(theme);
+            let _ = f.ui.send(Message::NewMenu).await;
+            f.ui.shoot(&dir, &format!("strip-{theme}"));
+            f.ui.app.menu = None;
+        }
+        f.ui.app.set_theme("dark");
+    }
+    let _ = f.ui.click_at(&plus, iced::mouse::Button::Left).await;
+    assert!(f.ui.app.menu.take().is_some(), "+ opens the menu");
+    let _ = f.ui.click_at(&close, iced::mouse::Button::Left).await;
+    assert_eq!(f.tab().code_view, diff_view::Role::Local, "the tab beside");
+    assert!(!f.ui.shows("MERGE REQUESTS"));
+}
+
+#[tokio::test]
 async fn a_login_git_has_is_enough() {
     let mut f = Fake::with_logins(json!({}), &[], &["me"]).await;
     let link = f.tab().requests.link().expect("linked");

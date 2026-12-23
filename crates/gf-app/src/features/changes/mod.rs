@@ -810,7 +810,7 @@ mod tests {
             .iter()
             .filter_map(|e| match e {
                 Entry::Item { key, .. } => Some(*key),
-                Entry::Separator => None,
+                Entry::Separator | Entry::Heading(_) => None,
             })
             .collect()
     }

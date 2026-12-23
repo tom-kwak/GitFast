@@ -7610,6 +7610,44 @@ fn the_terminal_moves_to_a_repository_tab_and_back_with_the_same_shell() {
     });
 }
 
+#[test]
+fn the_new_menu_opens_terminals_and_their_tab_closes_them() {
+    let runtime = tokio::runtime::Runtime::new().expect("runtime");
+    let _entered = runtime.enter();
+    pollster::block_on(async {
+        let mut ui = Ui::open().await;
+        ui.app.settings.appearance.terminal_in_tab = true;
+        ui.measure = false;
+        assert!(!ui.shows("▣ TERMINAL"));
+        for _ in 0..2 {
+            let _ = ui.send(Message::Key(Shortcut::New)).await;
+            assert!(ui.app.menu.is_some());
+            let _ = ui
+                .send(Message::KeyInput(focus::KeyInput {
+                    shortcut: None,
+                    menu: Some(context_menu::Key::Char('t')),
+                    nav: None,
+                    chord: None,
+                }))
+                .await;
+            assert!(ui.app.menu.is_none());
+        }
+        assert!(ui.app.tabs[0].terminal.tab_selected());
+        assert!(ui.app.tabs[0].terminal.list_shown(), "two shells");
+        if let Some(dir) = std::env::var_os("GF_SHOT_DIR") {
+            ui.shoot(dir.as_ref(), "terminal-tab");
+        }
+
+        // In front or behind, the view behind it stays.
+        let _ = ui.click("● WORKING TREE").await;
+        let repo = ui.app.tabs[0].repo.id();
+        let _ = ui.app.close_shells(repo);
+        assert!(!ui.app.tabs[0].terminal.has_shells());
+        assert!(!ui.shows("▣ TERMINAL"));
+        assert_eq!(ui.app.tabs[0].code_view, diff_view::Role::Local);
+    });
+}
+
 #[tokio::test]
 async fn the_maximized_shell_stays_when_opening_a_worktree_and_coming_back() {
     let mut ui = Ui::open().await;
@@ -8167,6 +8205,29 @@ async fn moving_the_terminal_in_one_tab_moves_it_in_every_tab_and_is_remembered(
         ui.app.tabs[0].terminal.has_shells(),
         "its shells keep running"
     );
+}
+
+#[cfg(unix)]
+#[test]
+fn closing_the_terminal_tab_asks_while_a_program_runs() {
+    let runtime = tokio::runtime::Runtime::new().expect("runtime");
+    let _entered = runtime.enter();
+    pollster::block_on(async {
+        let mut ui = Ui::open().await;
+        ui.app.settings.appearance.terminal_in_tab = true;
+        ui.measure = false;
+        let _ = ui.send(Message::Terminals(terminal::Message::New)).await;
+        let id = ui.app.tabs[0].terminal.id().expect("a shell");
+        start_sleep(&mut ui, id).await;
+        let _ = ui.send(Message::CloseTerminalTab).await;
+        assert!(ui.shows("Still running: `sleep`"));
+        let _ = ui.send(Message::Dialog(dialog::Message::Cancel)).await;
+        assert!(ui.app.tabs[0].terminal.owns(id), "kept");
+        let _ = ui.send(Message::CloseTerminalTab).await;
+        let _ = ui.send(Message::Dialog(dialog::Message::Submit)).await;
+        assert!(!ui.app.tabs[0].terminal.has_shells());
+        assert!(!ui.shows("▣ TERMINAL"));
+    });
 }
 
 /// Types `sleep 30` into the shell `id` and waits until it holds the

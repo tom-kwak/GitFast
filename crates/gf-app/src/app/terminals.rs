@@ -3,6 +3,7 @@
 
 use std::time::Duration;
 
+use gf_core::model::RepoId;
 use iced::Task;
 
 use super::dialogs::{Confirm, Purpose};
@@ -234,6 +235,44 @@ impl App {
 }
 
 impl App {
+    /// The `×` of the TERMINAL tab: closes all its shells, asking first
+    /// while a program runs in one.
+    pub(super) fn ask_close_shells(&mut self) -> Task<Message> {
+        let Some(tab) = self.active_tab() else {
+            return Task::none();
+        };
+        let repo = tab.repo.id();
+        let running = tab.terminal.running();
+        let status = if !running.is_empty() {
+            format!("Still running: {}", running.join(", "))
+        } else if tab.terminal.may_be_running() {
+            "These terminals may still be running a program.".to_owned()
+        } else {
+            return self.close_shells(repo);
+        };
+        let body = vec![status, "Closing the terminals stops it.".to_owned()];
+        self.confirm(Confirm::delete(
+            "Close terminals",
+            body,
+            "Close",
+            Purpose::CloseTerminals(repo),
+        ))
+    }
+
+    pub(super) fn close_shells(&mut self, repo: RepoId) -> Task<Message> {
+        let active = self.active_tab().is_some_and(|tab| tab.repo.id() == repo);
+        let Some(tab) = self.tabs.iter_mut().find(|tab| tab.repo.id() == repo) else {
+            return Task::none();
+        };
+        let shown = tab.terminal.visible();
+        tab.terminal.close_all();
+        if active && shown {
+            self.hide_terminal()
+        } else {
+            Task::none()
+        }
+    }
+
     /// The menu of shell `id`'s line in the list.
     fn shell_list_menu(&mut self, id: u64) -> Task<Message> {
         let Some(tab) = self.active_tab() else {
@@ -356,7 +395,7 @@ mod tests {
             .iter()
             .filter_map(|e| match e {
                 Entry::Item { label, .. } => Some(label.as_str()),
-                Entry::Separator => None,
+                Entry::Separator | Entry::Heading(_) => None,
             })
             .collect()
     }
@@ -368,7 +407,7 @@ mod tests {
                 .iter()
                 .filter_map(|e| match e {
                     Entry::Item { key, .. } => Some(*key),
-                    Entry::Separator => None,
+                    Entry::Separator | Entry::Heading(_) => None,
                 })
                 .collect()
         };

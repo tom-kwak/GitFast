@@ -39,6 +39,7 @@ mod layout;
 #[cfg(all(test, feature = "mem-bench"))]
 #[path = "../../../../tools/mem-bench/bench.rs"]
 mod mem_bench;
+mod new_menu;
 mod ops;
 mod outputs;
 mod permission_watch;
@@ -272,6 +273,12 @@ pub enum Message {
     /// Switch the code view between local and commit changes.
     CodeView(diff_view::Role),
     ShowTerminalTab,
+    /// The `×` of the TERMINAL tab: closes its shells.
+    CloseTerminalTab,
+    /// The `+` beside the main area's tabs: what can be opened there.
+    NewMenu,
+    /// The `×` of the pull / merge requests' tab.
+    CloseRequests,
     Commit(commit_box::Message),
     Dialog(dialog::Message),
     CodeDialog(code_view::Message),
@@ -1327,6 +1334,9 @@ impl App {
                 }
             }
             Message::ShowTerminalTab => self.open_terminal(),
+            Message::CloseTerminalTab => self.ask_close_shells(),
+            Message::NewMenu => self.open_new_menu(),
+            Message::CloseRequests => self.close_requests(),
             Message::Commit(m) => {
                 let Some(tab) = self.active_tab_mut() else {
                     return Task::none();
@@ -1965,6 +1975,12 @@ impl App {
                     })
             }
             Shortcut::Requests => self.show_requests(),
+            Shortcut::New => {
+                self.menu_by_key = true;
+                let open = self.open_new_menu();
+                self.menu_by_key = false;
+                open
+            }
             // ⌘E opens/closes the working tree (swaps the main area mode).
             Shortcut::ToggleLocal => {
                 let Some(tab) = self.active_tab() else {
