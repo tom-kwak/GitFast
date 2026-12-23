@@ -655,6 +655,12 @@ impl App {
         if reveal {
             tasks.push(self.reveal_pending(id));
         }
+        if let Some(tab) = self.tabs.get_mut(self.active).filter(|t| t.repo.id() == id)
+            && !tab.worktrees.cards().is_empty()
+            && let Some(path) = self.worktree_reveal.take_if(|p| p == tab.repo.cwd())
+        {
+            tasks.push(tab.worktrees.reveal_card(&path, &self.tokens));
+        }
         // Commits and branch moves in any tree show up as ref changes here.
         tasks.push(self.request_worktrees(id));
         Task::batch(tasks)

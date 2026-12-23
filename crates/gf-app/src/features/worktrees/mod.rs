@@ -522,6 +522,11 @@ impl State {
         &self.cards
     }
 
+    #[cfg(test)]
+    pub fn scroll(&self) -> ScrollPos {
+        self.scroll
+    }
+
     /// The branch work goes into, as last read.
     pub fn base(&self) -> Option<&str> {
         self.base.as_deref()
@@ -1331,6 +1336,21 @@ impl State {
         }
         let path = self.cards[i].tree.path.clone();
         Some(Moved::message(Message::Select(path)).with_task(self.reveal(i, h)))
+    }
+
+    /// Scrolls the card at `path` into view as the list comes on screen:
+    /// it starts at the top then, wherever it was left before. The offset
+    /// is kept, for the tab that takes the list over.
+    pub fn reveal_card<M: Send + 'static>(&mut self, path: &Path, t: &Tokens) -> Task<M> {
+        let row = self
+            .index_of(path)
+            .and_then(|i| i.checked_sub(self.pinned()));
+        row.map_or_else(Task::none, |row| {
+            #[allow(clippy::cast_precision_loss)]
+            let top = row as f32 * self.row_height(t);
+            self.scroll.offset = (top - self.row_height(t)).max(0.0);
+            nav::scroll_y(LIST_ID, self.scroll.offset)
+        })
     }
 
     /// Scrolls the card at `i` into view; the main tree's always is.
