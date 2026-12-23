@@ -2,7 +2,7 @@
 //! shadows follow the theme's [`Look`](super::Look): square, 1px borders and
 //! no shadows in the terminal look, rounded and softly filled in the modern
 //! one. Either way hover and pressed states stay clear so every clickable
-//! thing visibly reacts (PLAN.md §4-2).
+//! thing visibly reacts (docs/DEVELOPMENT.md §4-3).
 
 use gf_core::model::LineKind;
 use iced::widget::{button, checkbox, container, text_editor, text_input};

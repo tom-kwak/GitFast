@@ -849,7 +849,7 @@ fn vertical_scroll<'a, M: 'a>(
 }
 
 /// One-line hint shown in place of an empty list, telling the user what
-/// would fill it (PLAN.md §4-2, "empty states guide").
+/// would fill it (docs/DEVELOPMENT.md §4-3, "empty states guide").
 pub fn empty_hint<'a, M: 'a>(t: &Tokens, hint: impl Into<String>) -> Element<'a, M> {
     container(dim(t, format!("  {}", t.action(&hint.into()))))
         .padding(Padding::from([4, 0]))

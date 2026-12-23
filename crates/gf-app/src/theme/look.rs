@@ -96,7 +96,7 @@ pub struct Look {
 
 impl Look {
     /// Square corners, bracketed text buttons, everything monospace
-    /// (PLAN.md §4-1).
+    /// (docs/DEVELOPMENT.md §4-2).
     pub const TERMINAL: Self = Self {
         radius: 0.0,
         control_radius: 0.0,

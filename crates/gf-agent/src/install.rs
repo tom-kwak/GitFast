@@ -1,5 +1,5 @@
 //! Putting `gf-agent-hook` into an agent's own settings, and taking it out
-//! (docs/AI_INTEGRATION.md §3.3, decision 2).
+//! (docs/AI_INTEGRATION.md §3.3).
 //!
 //! The hook goes into the user's settings once, as an absolute path with no
 //! shell around it; outside gf the bridge does nothing. gf's entries are
