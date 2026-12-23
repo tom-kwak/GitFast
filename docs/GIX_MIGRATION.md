@@ -71,6 +71,7 @@ git 명령은 영역별 trait(`XxxOps`)로 정의하고, 명령마다 gix나 git
 | | `searched_files` | CLI | grep과 같은 범위의 파일 목록(20만 개까지). bare에서 `ls-tree` 대신 `grep -l`을 쓰는 이유는 `ls-tree`가 pathspec 마법(`:!x`)과 glob을 받지 않기 때문입니다 |
 | MaintenanceOps | commit-graph 작성(없을 때만) | CLI | 저장소 파일을 쓰는 작업이라 git이 만든 것과 같아야 함 |
 | `GitRunner::run` | 프롬프트의 임의 git 명령 | CLI | `app/prompt_commands.rs`에서 직접 실행합니다. 로그인 후 다시 실행할 때는 처음 요청의 작업 디렉터리를 사용합니다. |
+| (ops::incoming) | PR·MR의 커밋과 브랜치 가져오기, merge-base | CLI | `--no-write-fetch-head`로 `FETCH_HEAD`(마지막 fetch 시각)를 건드리지 않습니다. 커밋이 이미 있으면 fetch하지 않습니다 |
 | (ops::identity) | 커밋할 이름·이메일 확인, 전역 설정 | CLI | `user.useConfigOnly=true`로 git이 로그인 이름·호스트로 추측하지 못하게 합니다 |
 | (ops::credential) | 로그인 저장·삭제·조회, 읽기 접근 시도, helper 확인·설정 | CLI | 저장소 없이 실행. 접근 시도는 일회용 helper를 써서 사용자의 토큰을 바꾸지 않습니다(FEATURES.md "계정과 로그인") |
 
