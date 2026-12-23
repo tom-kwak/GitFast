@@ -1,6 +1,71 @@
-//! Hosting account support for GitHub.
+//! GitHub (github.com and Enterprise Server) behind the gf-hosting traits.
+//!
+//! REST wherever it does the job; GraphQL for review threads, draft and
+//! auto-merge, which REST lacks.
 
-use gf_hosting::{HostingProvider, ProviderKind, TokenSetup, UserApi};
+mod account;
+mod changes;
+mod checks;
+mod graphql;
+mod project;
+mod reviews;
+mod web;
+mod wire;
+
+use std::sync::Arc;
+
+use gf_hosting::http::{Api, Connection};
+use gf_hosting::{
+    Hosting, HostingAccount, HostingError, HostingProvider, ProviderKind, TokenSetup, UserApi,
+};
+
+const GITHUB_COM: &str = "github.com";
+
+/// The oldest version of the REST API, which every supported Enterprise
+/// Server still speaks.
+const HEADERS: &[(&str, &str)] = &[("X-GitHub-Api-Version", "2022-11-28")];
+
+/// Where the REST API is: github.com has its own host for it, Enterprise
+/// Server a path.
+fn rest_base(protocol: &str, host: &str) -> String {
+    if host == GITHUB_COM {
+        "https://api.github.com".to_owned()
+    } else {
+        format!("{protocol}://{host}/api/v3")
+    }
+}
+
+/// The address `graphql` is under.
+fn graphql_base(protocol: &str, host: &str) -> String {
+    if host == GITHUB_COM {
+        "https://api.github.com".to_owned()
+    } else {
+        format!("{protocol}://{host}/api")
+    }
+}
+
+fn api(connection: &Connection, base: &str) -> Result<Api, HostingError> {
+    Api::new(
+        connection.client.clone(),
+        base,
+        ("Authorization", format!("Bearer {}", connection.token)),
+        HEADERS,
+    )
+}
+
+fn rest_api(connection: &Connection) -> Result<Api, HostingError> {
+    api(
+        connection,
+        &rest_base(&connection.protocol, &connection.host),
+    )
+}
+
+fn graphql_api(connection: &Connection) -> Result<Api, HostingError> {
+    api(
+        connection,
+        &graphql_base(&connection.protocol, &connection.host),
+    )
+}
 
 #[derive(Debug)]
 pub struct GitHub;
@@ -24,14 +89,8 @@ impl HostingProvider for GitHub {
     }
 
     fn user_api(&self, protocol: &str, host: &str) -> Option<UserApi> {
-        // github.com answers on its own API host; Enterprise Server under /api/v3.
-        let url = if host == "github.com" {
-            "https://api.github.com/user".to_owned()
-        } else {
-            format!("{protocol}://{host}/api/v3/user")
-        };
         Some(UserApi {
-            url,
+            url: format!("{}/user", rest_base(protocol, host)),
             auth_header: "Authorization",
             auth_prefix: "Bearer ",
             user_field: "login",
@@ -40,6 +99,19 @@ impl HostingProvider for GitHub {
             forbidden_is_valid: false,
             scopes: Some(("x-oauth-scopes", "repo")),
         })
+    }
+
+    fn account(&self, connection: Connection) -> Result<Arc<dyn HostingAccount>, HostingError> {
+        let rest = rest_api(&connection)?;
+        Ok(Arc::new(account::Account { rest }))
+    }
+
+    fn project(
+        &self,
+        connection: Connection,
+        path: &str,
+    ) -> Result<Arc<dyn Hosting>, HostingError> {
+        Ok(Arc::new(project::Project::new(&connection, path)?))
     }
 }
 
@@ -57,6 +129,11 @@ mod tests {
         assert_eq!(
             url("https", "github.example.com:8443").as_deref(),
             Some("https://github.example.com:8443/api/v3/user")
+        );
+        assert_eq!(graphql_base("https", GITHUB_COM), "https://api.github.com");
+        assert_eq!(
+            graphql_base("https", "github.example.com"),
+            "https://github.example.com/api"
         );
     }
 }
