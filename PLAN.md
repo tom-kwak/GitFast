@@ -46,9 +46,22 @@ macOS·Windows용 Git GUI(Linux 예정), Rust + iced 0.14. 구조, 코딩 규칙
 
 ## 7. Git 서버 연동 (M7)
 
-### 7.1 있는 것과 만들 것
+### 7.1 원칙: 쓰는 쪽은 제공자를 모른다
 
-`HostingProvider`는 제공자 종류, 호스트 판별, 토큰 발급 주소와 권한을 제공합니다. 저장소·MR·파이프라인 API는 아직 없습니다. 추가할 때 `RepoApi`, `MergeRequestApi`, `PipelineApi`로 나누고, 지원하지 않는 기능은 `Unsupported`를 돌려줘 UI가 메뉴를 비활성화하게 합니다.
+공통 계약(`gf-hosting`의 `Hosting`, `HostingAccount`)과 GitHub·GitLab 구현은 있고, 이를 쓰는 화면은 아직 없습니다. 지킬 것:
+
+- `gf-app`은 `gf-hosting`의 `dyn Hosting`만 씁니다. 제공자를 고르는 곳은 `gf-app/src/hosting.rs`뿐이고, 피처 코드에서 제공자 종류로 분기하지 않습니다.
+- REST, GraphQL, 여러 번의 호출은 제공자 크레이트 안의 일입니다. 메서드는 엔드포인트가 아니라 의도로 나눕니다(`set_draft`, `resolve_thread`).
+- 스레드·댓글·job·사용자 ID는 쓰는 쪽이 해석하지 않는 타입으로 둡니다. GitHub GraphQL은 node ID, GitLab은 숫자나 해시를 씁니다.
+- 화면의 이름과 번호 표기(PR `#12`, MR `!12`)도 제공자가 알려 줍니다.
+
+| 층 | 대상 | 쓰는 방법 |
+|---|---|---|
+| 공통 | 목록·상세·생성·수정·머지·승인·댓글, CI 상태, 저장소·라벨·멤버 | trait 메서드 |
+| 선택 | 스레드 해결, draft 전환, 자동 머지, 변경 요청, job 로그·재실행 | trait 메서드 + `supports()`. 안 되면 이유를 돌려줘 UI가 비활성화하고 보여 줌. 서버 버전·요금제·저장소 설정에 따라 다름 |
+| 고유 | GitHub `update-branch`, GitLab 수동 job 실행·서버 rebase 등 | `actions(대상)`이 이름·설명·입력·위험도를 데이터로 돌려주고 `run_action`으로 실행. UI는 메뉴와 확인창을 공통으로 그림 |
+
+고유 기능에 전용 화면이 필요해지면 공통 개념을 찾아 공통·선택 층으로 올립니다. `actions`의 데이터 모양은 `CommandSpec`(§4)과 맞춥니다.
 
 ### 7.2 계정과 clone
 
@@ -60,16 +73,30 @@ HTTPS 토큰 로그인(여러 계정, self-hosted 포함), 토큰 확인, 인증
 - clone: 연결된 계정의 저장소 검색, 브랜치·depth·submodule 옵션
 - Bitbucket·Gitea(Codeberg·Forgejo)·Azure DevOps. 지금은 other로 다룹니다. 0.0.17까지 있던 `gf-hosting-{bitbucket,gitea,azure}` 크레이트를 git 기록에서 되살릴 수 있습니다
 
-### 7.4 GitLab MR (1차 대상)
+### 7.4 PR/MR과 CI
 
-- 목록: 내가 만든 / 리뷰 요청 / 전체, 상태·라벨·작성자 필터
-- 생성: 대상 브랜치, 템플릿, 리뷰어·담당자·라벨·마일스톤, draft, 머지 후 브랜치 삭제/squash
-- 상세·리뷰: diff(앱 diff 뷰 재사용), 파이프라인 상태, 라인 코멘트, 스레드 답글/해결, approve
-- 머지: merge / squash / rebase, 파이프라인 성공 시 머지. MR 브랜치 로컬 체크아웃
+API 계층은 아래 단계를 모두 다룹니다. 남은 것은 `gf-app`의 화면입니다. 실제 GitHub로는 아직 확인하지 않았습니다(GitLab은 19.5로 확인).
 
-### 7.5 GitHub
+1. 연결: 원격에서 프로젝트와 계정 찾기(`gf_hosting::remote`), `support()`를 연결마다 한 번 읽어 두기
+2. 읽기: 목록, 상세, CI 상태, 로컬 diff(merge-base와 head 비교)
+3. 로컬로 받기: 체크아웃, 새 워크트리로 열기(포크 포함, `head_ref`)
+4. 쓰기: 생성, 수정, 승인, 댓글, 머지
+5. 선택 층과 라인 리뷰
+6. 고유 층(`actions`)
 
-저장소 목록부터. PR은 `MergeRequestApi` 구현만 추가하면 UI가 그대로 동작하게 설계합니다.
+### 7.5 두 API의 차이와 함정
+
+2026-12-23에 공개 OpenAPI 스펙과 GitLab 문서로 확인했습니다.
+
+- GitHub REST에는 스레드 해결, 기존 PR의 draft 전환, 자동 머지가 없습니다. GraphQL을 씁니다.
+- GitHub REST의 PR 목록에는 작성자·리뷰어 필터와 CI·리뷰 결과가 없습니다.
+- GitHub CI는 check-runs와 commit status를 합쳐야 합니다. 로그와 재실행은 Actions job만 됩니다.
+- GitHub는 PR을 만든 뒤 라벨·담당자·리뷰어를 따로 지정합니다. 일부만 실패할 수 있으므로 `생성됨 + 실패한 항목`을 돌려줍니다.
+- 머지 방식은 GitHub는 호출할 때 고르고, GitLab은 squash만 고릅니다(나머지는 프로젝트 설정). 선택지는 제공자가 돌려줍니다.
+- 머지에는 화면에서 본 head SHA를 반드시 넘깁니다. 양쪽 모두 다르면 거절합니다.
+- GitLab `detailed_merge_status`는 값이 20개가 넘고 늘어납니다. 모르는 상태는 원문을 보존합니다.
+- GitLab `draft_notes/bulk_publish`는 웹에서 써 둔 임시 댓글까지 게시합니다. 골라 게시하는 `ids`는 19.7부터입니다.
+- GitHub `update-branch`는 base를 머지하고 GitLab `rebase`는 히스토리를 다시 씁니다. 한 메서드로 묶지 않습니다.
 
 ## 8. 마일스톤
 

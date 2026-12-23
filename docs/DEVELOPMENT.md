@@ -27,8 +27,8 @@ cargo test --workspace
 |---|---|---|
 | `gf-core` | 도메인 모델, `GfError`/`Result`, 이벤트 버스, `tool_path` | UI 의존 금지 |
 | `gf-git` | git 백엔드: `backend/`(trait, CLI·gix 구현), `ops/`(타입·파서·CLI 구현), `routes.rs`(명령별 백엔드 선택), `cli/`(`GitRunner`) | [GIX_MIGRATION.md](GIX_MIGRATION.md). 모든 명령은 CLI 구현을 가집니다 |
-| `gf-hosting` | 계정 모델, 제공자 인터페이스, 토큰 주인 조회(`api`) | 개별 제공자·UI에 의존하지 않습니다 |
-| `gf-hosting-{github,gitlab}` | 호스트 판별, 토큰 주소·권한 | `gf-app/src/hosting.rs`에서 등록합니다 |
+| `gf-hosting` | 공통 계약 `Hosting`·`HostingAccount`(`host`)와 모델(`model`), HTTP 계층(`http`), 원격 URL → 프로젝트·계정(`remote`), 토큰 주인 조회(`api`) | 개별 제공자·UI에 의존하지 않습니다. [FEATURES.md](FEATURES.md) "호스팅 API" |
+| `gf-hosting-{github,gitlab}` | 공통 계약의 구현, 호스트 판별, 토큰 주소·권한 | `gf-app/src/hosting.rs`에서 등록합니다. 피처 코드는 제공자 종류로 분기하지 않습니다 |
 | `gf-agent` | AI 에이전트 hook 해석, 세션 상태, 설치, 브리지 `gf-agent-hook` | [AI_INTEGRATION.md](AI_INTEGRATION.md). UI 의존 금지. 브리지는 항상 exit 0, 출력 없음 |
 | `gf-update` | 새 릴리스 확인·다운로드·SHA-256 확인 | 설치는 `gf-app/src/platform/update.rs`가 합니다 |
 | `gf-config` | 설정, 경로, 계정 메타데이터, Jira 설정 | 토큰을 저장하지 않습니다(git credential helper가 보관) |
@@ -229,6 +229,7 @@ git 실행은 모두 `GitRunner`를 거칩니다(로그, 취소, 진행률, 에�
 - **스윕**: `ui_sweep/sweeps.rs`에 두고, 다른 스윕을 기준으로 삼으면(`sweep_beyond`) `tools/sweep/run.sh`의 `beyond`에도 적습니다. `GF_SWEEP_DEPTH=2`는 열린 화면에서 열리는 화면까지 훑고, `GF_SWEEP_PROFILE=1`은 단계별 시간을 출력합니다(`--nocapture`).
 - **gf-git**: 커밋이 수백 개 필요하면 `TestRepo::commit_many`를 씁니다. gix 구현은 `tests/gix_contract.rs`에서 CLI와 비교합니다.
 - **서버 연동**: `credential.helper = store --file=<임시 파일>`과 `url.<로컬 경로>.insteadOf`로 네트워크 없이 테스트합니다(`with_store_helper`, `example_server`). 개발자의 키체인과 에이전트 설정을 건드리지 않습니다. 실제 GitLab 테스트의 준비와 실행은 `ui_sweep/gitlab_e2e.rs`에 있습니다.
+- **호스팅 API**: 제공자는 `gf_hosting::testing::FakeServer`로 테스트합니다. 공통 동작을 바꾸면 두 제공자에 같은 시나리오를 돌리는 `gf-hosting/tests/contract.rs`에 넣습니다. 문서와 실제 응답이 다를 수 있으므로 GitLab 쪽을 바꾸면 `gf-hosting-gitlab/tests/live.rs`를 실제 서버에 돌립니다(실행 방법은 파일 맨 위). 막 띄운 서버는 첫 요청이 1분 넘게 걸리므로 먼저 프로젝트를 하나 만들어 보고, `--test-threads=3`을 씁니다.
 - 테스트 이름은 동작을 문장으로 씁니다(`shell_exits_leave_history_find_focused`).
 
 ## 9. 코드 스타일

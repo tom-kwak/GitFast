@@ -14,6 +14,7 @@
 | [외부 에디터](#외부-에디터) | `app/editor.rs`, `platform/editors.rs` |
 | [Jira 링크](#jira-링크) | `app/jira.rs`, `gf-config/src/jira.rs` |
 | [계정과 로그인](#계정과-로그인) | `app/settings.rs`, `gf-git/src/ops/credential.rs` |
+| [호스팅 API](#호스팅-api) | `gf-hosting`, `gf-hosting-{github,gitlab}` |
 | [앱 업데이트](#앱-업데이트) | `app/update.rs`, `platform/update.rs`, `gf-update` |
 
 에이전트 연동은 [AI_INTEGRATION.md](AI_INTEGRATION.md)에 있습니다.
@@ -138,6 +139,20 @@
 - HTTPS 인증 실패로 끝난 작업은 로그인 창을 띄우고, 로그인하면 같은 작업을 다시 실행합니다. 브랜치 삭제는 다시 실행하지 않습니다. SSH 키 거부는 일반 실패입니다.
 - credential helper가 없으면 플랫폼 helper를 `--global`로 설정할지 확인하고, 승인하면 로그인을 이어서 저장합니다.
 - 인증 대상 서버를 바꾸면 입력한 토큰을 지웁니다. clone URL에 토큰을 넣지 않습니다.
+
+## 호스팅 API
+
+아직 화면은 없습니다. 층을 나눈 원칙은 [PLAN.md](../PLAN.md) §7.1, 두 API의 차이는 §7.5에 있습니다.
+
+- 리다이렉트는 `http.rs`가 직접 따라갑니다. reqwest에 맡기면 GitLab의 `PRIVATE-TOKEN` 헤더가 다른 서버(job 로그 저장소)로 넘어갑니다.
+- 여러 번 호출하는 일은 첫 호출 뒤의 실패를 `Done.problems`로 돌려줍니다. 전체를 다시 실행하면 PR이 둘 생기거나 댓글이 겹칩니다.
+- 한 호스트에 계정이 여럿이면 고르지 않고 `AccountChoice::Several`로 묻게 합니다. URL이 저장되지 않은 사용자를 가리키면 다른 계정이 있어도 `Missing`입니다.
+- GitLab은 409를 "이미 MR이 있음"에도 씁니다. 공통 계층은 409를 `Outdated`로 보므로 그런 호출은 `not_outdated`를 거칩니다.
+- GitLab의 CI job은 commit status의 링크로 알 수 없습니다. 문서와 달리 19.5는 `target_url`에 `null`을 줍니다. 파이프라인의 job 목록과 ID를 비교합니다.
+- GitLab 머지는 `squash: false`를 무시합니다. MR에 squash가 켜져 있으면 먼저 끕니다.
+- GitLab "변경 요청"은 19.7부터 지원합니다. 그전에는 웹에서 쓰던 임시 댓글을 모두 게시해야만 됩니다.
+- GitHub 스레드의 새 줄은 모두 `DiffLine::Added`로 옵니다(추가된 줄과 그대로인 줄을 구분해 주지 않음). diff에 놓을 때는 새 줄 번호로 맞춥니다.
+- 하위 경로에 설치한 GitLab(`https://host/gitlab/…`)은 주소만으로 그룹과 구분할 수 없어 지원하지 않습니다.
 
 ## 앱 업데이트
 
