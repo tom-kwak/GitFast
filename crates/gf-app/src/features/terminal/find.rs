@@ -21,7 +21,7 @@ use super::{Message as Card, Session, State};
 use crate::features::find_in_files::{Options, Toggle, matcher};
 use crate::platform::keys;
 use crate::theme::{Tokens, style};
-use crate::widgets;
+use crate::widgets::{self, withhold::withhold};
 
 /// The least time between two counts while output comes.
 const RECOUNT: Duration = Duration::from_millis(200);
@@ -274,14 +274,17 @@ pub(super) fn view<'a>(s: &'a Session, t: &'a Tokens) -> Option<Element<'a, Card
         widgets::icon_button_maybe(t, glyph, t.accent(), hint, press)
     };
     let bar = row![
-        text_input("Find", &find.query)
-            .id(field(id))
-            .on_input(move |query| on(Message::Query(query)))
-            .font(widgets::text_font(t))
-            .size(t.font_size)
-            .padding(t.pad(2.0, 4.0))
-            .width(Length::Fill)
-            .style(style::field_input(t)),
+        withhold(
+            text_input("Find", &find.query)
+                .id(field(id))
+                .on_input(move |query| on(Message::Query(query)))
+                .font(widgets::text_font(t))
+                .size(t.font_size)
+                .padding(t.pad(2.0, 4.0))
+                .width(Length::Fill)
+                .style(style::field_input(t)),
+            Toggle::pressed,
+        ),
         toggles,
         status,
         step(

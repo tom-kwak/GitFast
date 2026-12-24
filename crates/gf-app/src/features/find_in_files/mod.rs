@@ -46,6 +46,7 @@ use crate::features::context_menu::{self, Entry, Menu};
 use crate::nav::{self, Key};
 use crate::theme::{Tokens, style};
 use crate::widgets::virtual_list::{ScrollPos, virtual_list};
+use crate::widgets::withhold::withhold;
 use crate::widgets::{self, colored, dim, format};
 
 /// The search text field (focused when the window opens).
@@ -92,6 +93,24 @@ pub enum Toggle {
 }
 
 impl Toggle {
+    /// Whether `event` is the press of an option's key (⌥⌘C / W / R).
+    pub fn pressed(event: &iced::Event) -> bool {
+        use iced::keyboard::Event::KeyPressed;
+        let iced::Event::Keyboard(KeyPressed {
+            key,
+            modifiers,
+            physical_key,
+            text,
+            ..
+        }) = event
+        else {
+            return false;
+        };
+        !crate::platform::keys::types_with_alt_gr(*modifiers, text.as_deref())
+            && crate::keymap::Chord::of_press(key, *modifiers, *physical_key)
+                .is_some_and(|c| c.alt && !c.shift && Self::of_key(c.key).is_some())
+    }
+
     /// The key that flips it (⌥⌘ and this letter).
     pub fn of_key(key: char) -> Option<Self> {
         match key {
@@ -806,14 +825,17 @@ impl Feature for State {
         let o = self.options;
         let input = row![
             widgets::glyph(t, "❯", accent),
-            text_input("text to find in every file…", &self.query)
-                .id(INPUT_ID)
-                .on_input(Message::Query)
-                .font(widgets::text_font(t))
-                .size(t.font_size)
-                .padding(t.pad(4.0, 4.0))
-                .width(Length::Fill)
-                .style(style::field_input(t)),
+            withhold(
+                text_input("text to find in every file…", &self.query)
+                    .id(INPUT_ID)
+                    .on_input(Message::Query)
+                    .font(widgets::text_font(t))
+                    .size(t.font_size)
+                    .padding(t.pad(4.0, 4.0))
+                    .width(Length::Fill)
+                    .style(style::field_input(t)),
+                Toggle::pressed,
+            ),
             toggle("Aa", o.case_sensitive, Toggle::Case, "match case", "⌥⌘C"),
             toggle("ab", o.whole_word, Toggle::Word, "whole words", "⌥⌘W"),
             toggle(".*", o.regex, Toggle::Regex, "regular expression", "⌥⌘R"),
@@ -822,17 +844,20 @@ impl Feature for State {
         .align_y(iced::Alignment::Center);
         let mask = row![
             dim(t, "in").width(Length::Fixed(t.glyph_width().max(t.cols(2)))),
-            text_input(
-                "file mask: *.rs, src/, !tests/ — empty: every file  (⇥)",
-                &self.mask,
-            )
-            .id(MASK_ID)
-            .on_input(Message::Mask)
-            .font(widgets::text_font(t))
-            .size(t.small())
-            .padding(t.pad(3.0, 3.0))
-            .width(Length::Fill)
-            .style(style::field_input(t)),
+            withhold(
+                text_input(
+                    "file mask: *.rs, src/, !tests/ — empty: every file  (⇥)",
+                    &self.mask,
+                )
+                .id(MASK_ID)
+                .on_input(Message::Mask)
+                .font(widgets::text_font(t))
+                .size(t.small())
+                .padding(t.pad(3.0, 3.0))
+                .width(Length::Fill)
+                .style(style::field_input(t)),
+                Toggle::pressed,
+            ),
         ]
         .spacing(6)
         .align_y(iced::Alignment::Center);

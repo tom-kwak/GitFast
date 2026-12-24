@@ -9428,6 +9428,48 @@ fn command_f_in_a_shell_finds_text_in_its_scrollback() {
     });
 }
 
+/// What C with `modifiers` copies from the text field in focus.
+#[cfg(target_os = "macos")]
+fn copied_with(ui: &Ui, modifiers: keyboard::Modifiers) -> Option<String> {
+    use iced::advanced::clipboard::{Clipboard, Kind};
+    use keyboard::Modifiers;
+    struct Clip(Option<String>);
+    impl Clipboard for Clip {
+        fn read(&self, _: Kind) -> Option<String> {
+            None
+        }
+        fn write(&mut self, _: Kind, text: String) {
+            self.0 = Some(text);
+        }
+    }
+    let mut clip = Clip(None);
+    let c = keyboard::Key::Character("c".into());
+    let mut sim = ui.simulator();
+    sim.simulate_with(
+        [
+            iced::Event::Keyboard(keyboard::Event::ModifiersChanged(modifiers)),
+            key_press(c, keyboard::key::Code::KeyC, modifiers),
+            iced::Event::Keyboard(keyboard::Event::ModifiersChanged(Modifiers::empty())),
+        ],
+        &mut clip,
+    );
+    clip.0
+}
+
+#[cfg(target_os = "macos")]
+#[tokio::test]
+async fn match_case_in_find_in_files_leaves_the_clipboard_alone() {
+    use keyboard::Modifiers;
+    let mut ui = Ui::open().await;
+    ui.moves_focus = true;
+    let _ = ui.send(Message::Key(Shortcut::FindInFiles)).await;
+    ui.type_in("needle").await;
+    let all = iced::widget::operation::select_all(crate::features::find_in_files::INPUT_ID);
+    let _ = ui.finish(all).await;
+    assert_eq!(copied_with(&ui, Modifiers::LOGO).as_deref(), Some("needle"));
+    assert_eq!(copied_with(&ui, Modifiers::LOGO | Modifiers::ALT), None);
+}
+
 // Query the PTY dimensions directly through the POSIX shell.
 #[cfg(unix)]
 #[test]
