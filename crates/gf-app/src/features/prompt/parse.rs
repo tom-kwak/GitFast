@@ -21,6 +21,7 @@ pub enum PromptCommand {
     ToggleRefs,
     ToggleHistory,
     ToggleLocal,
+    Requests,
     ClearLog,
     Help,
     Quit,
@@ -93,6 +94,10 @@ pub const BUILTINS: &[(&str, &str)] = &[
     ),
     (":redo", "redo the last undone change                  ⌘⇧Z"),
     (":local", "open/close the working tree (else history)    ⌘E"),
+    (
+        ":requests",
+        "pull / merge requests of this repository     ⌘⇧P",
+    ),
     (
         ":gix-fetch",
         ":gix-fetch [on|off] — fetch in-process with gix (git as fallback)",
@@ -222,6 +227,7 @@ pub fn parse(line: &str) -> Result<Option<PromptCommand>, String> {
                 PromptCommand::FindInFiles((words.len() > 1).then(|| words[1..].join(" ")))
             }
             "local" => PromptCommand::ToggleLocal,
+            "requests" => PromptCommand::Requests,
             "clear" => PromptCommand::ClearLog,
             "help" | "h" => PromptCommand::Help,
             "quit" | "q" => PromptCommand::Quit,

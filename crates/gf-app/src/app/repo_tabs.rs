@@ -266,6 +266,7 @@ impl App {
                 self.reveal_active_tab(),
                 poll,
                 scroll,
+                self.tab_requests_shown(),
                 self.tabs[i].terminal.focus(),
             ]);
         }
@@ -579,7 +580,11 @@ impl App {
         self.note_active();
         self.flash(NoteKind::Info, note);
         self.save_settings();
-        Task::batch([self.restore_focus(), self.check_recent_folders()])
+        Task::batch([
+            self.tab_requests_shown(),
+            self.restore_focus(),
+            self.check_recent_folders(),
+        ])
     }
 }
 
@@ -807,7 +812,7 @@ mod tests {
             .iter()
             .filter_map(|e| match e {
                 Entry::Item { key, .. } => Some(*key),
-                Entry::Separator => None,
+                Entry::Separator | Entry::Heading(_) => None,
             })
             .collect()
     }

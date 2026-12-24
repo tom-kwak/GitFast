@@ -158,6 +158,8 @@ pub(in crate::app) struct Ui {
     /// click would send, and must not leave a click behind (the next real
     /// click on that spot would count as a double-click).
     pub(super) probes: std::cell::RefCell<Option<iced_test::runtime::user_interface::Cache>>,
+    /// The size the window is laid out at ([`Self::resize`]).
+    pub(super) window: Size,
     pub(super) _home: tempfile::TempDir,
 }
 
@@ -244,6 +246,7 @@ impl Ui {
             watch_repo: false,
             widgets: std::cell::RefCell::default(),
             probes: std::cell::RefCell::default(),
+            window: WINDOW,
             _home: home,
         }
     }
@@ -340,6 +343,12 @@ impl Ui {
         }
     }
 
+    /// Makes the window `width` wide, as dragging its edge does.
+    pub async fn resize(&mut self, width: f32) {
+        self.window.width = width;
+        let _ = self.send(Message::WindowSize(self.window)).await;
+    }
+
     /// A hash of the window as drawn.
     pub(super) fn frame(&self) -> u64 {
         self.simulator().frame(&self.app.theme())
@@ -403,7 +412,7 @@ impl Ui {
     }
 
     pub(super) fn simulator(&self) -> sim::Sim<'_> {
-        sim::Sim::new(self.app.view(), &self.widgets)
+        sim::Sim::new(self.app.view(), self.window, &self.widgets)
     }
 
     /// Every piece of text shown, where it can be clicked.
@@ -443,7 +452,7 @@ impl Ui {
     }
 
     pub(super) fn press_messages(&self, at: Point, button: mouse::Button) -> Vec<Message> {
-        let mut sim = sim::Sim::new(self.app.view(), &self.probes);
+        let mut sim = sim::Sim::new(self.app.view(), self.window, &self.probes);
         sim.point_at(at);
         sim.simulate([
             iced::Event::Mouse(mouse::Event::CursorMoved { position: at }),
@@ -457,6 +466,61 @@ impl Ui {
                 !m.contains("(Hover(") && !m.ends_with("(DragEnd)")
             })
             .collect()
+    }
+
+    /// ⌘C, as the widgets get it (the app's own shortcut is not tried).
+    pub async fn copy(&mut self) -> Effects {
+        let c = iced::keyboard::Key::Character("c".into());
+        self.key(c, iced::keyboard::Modifiers::COMMAND, None).await
+    }
+
+    /// Clicks a field and leaves the focus in it: [`Ui::press`] uses a widget
+    /// state of its own, which the keys that follow would not see.
+    pub async fn click_into(&mut self, target: &Target) {
+        let messages = {
+            let mut sim = self.simulator();
+            sim.point_at(target.at);
+            sim.simulate([
+                iced::Event::Mouse(mouse::Event::ButtonPressed(mouse::Button::Left)),
+                iced::Event::Mouse(mouse::Event::ButtonReleased(mouse::Button::Left)),
+            ]);
+            sim.into_messages().collect()
+        };
+        let _ = self.run(messages, true).await;
+    }
+
+    /// Types `text` a key at a time into whatever has the focus.
+    pub async fn type_in(&mut self, text: &str) {
+        for letter in text.chars() {
+            let letter = letter.to_string();
+            let key = iced::keyboard::Key::Character(letter.as_str().into());
+            let none = iced::keyboard::Modifiers::default();
+            let _ = self.key(key, none, Some(&letter)).await;
+        }
+    }
+
+    /// A key press, as the widgets get it.
+    pub async fn key(
+        &mut self,
+        key: iced::keyboard::Key,
+        modifiers: iced::keyboard::Modifiers,
+        text: Option<&str>,
+    ) -> Effects {
+        use iced::keyboard::key::{Code, Physical};
+        let messages = {
+            let mut sim = self.simulator();
+            sim.simulate([iced::Event::Keyboard(iced::keyboard::Event::KeyPressed {
+                modified_key: key.clone(),
+                key,
+                physical_key: Physical::Code(Code::KeyC),
+                location: iced::keyboard::Location::Standard,
+                modifiers,
+                text: text.map(Into::into),
+                repeat: false,
+            })]);
+            sim.into_messages().collect()
+        };
+        self.run(messages, true).await
     }
 
     /// Drags the mouse from `from` to `to` (a text selection) and runs

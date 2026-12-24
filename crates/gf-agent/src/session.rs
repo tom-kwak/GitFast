@@ -16,12 +16,30 @@ pub const MAX_STEPS: usize = 5;
 pub enum Activity {
     /// Working on a prompt.
     Working,
-    /// Waiting for the user to allow a tool (what it wants to run).
-    Asking(String),
+    /// Waiting for the user's answer.
+    Asking(Ask),
     /// Done with its turn; waiting for a prompt.
     Waiting,
     /// The session ended.
     Ended,
+}
+
+/// What an agent waits for the user to answer.
+#[derive(Debug, Clone, PartialEq, Eq)]
+pub enum Ask {
+    /// Whether it may run this tool.
+    Tool(String),
+    /// A question of its own, or what a dialog says.
+    Question(String),
+}
+
+impl Ask {
+    /// The tool or the question.
+    pub fn text(&self) -> &str {
+        match self {
+            Self::Tool(text) | Self::Question(text) => text,
+        }
+    }
 }
 
 #[derive(Debug, Clone)]
@@ -168,17 +186,36 @@ impl Session {
                 if tool.is_none() && matches!(self.activity, Activity::Asking(_)) {
                     return false;
                 }
-                let what = tool
-                    .as_ref()
-                    .map(|t: &Tool| t.summary.clone())
-                    .or_else(|| self.tool.clone())
-                    .unwrap_or_else(|| "a tool".to_owned());
-                self.set(Activity::Asking(what))
+                let ask = match tool.as_ref() {
+                    Some(Tool {
+                        question: Some(question),
+                        ..
+                    }) => Ask::Question(question.clone()),
+                    Some(tool) => Ask::Tool(tool.summary.clone()),
+                    None => Ask::Tool(self.tool.clone().unwrap_or_else(|| "a tool".to_owned())),
+                };
+                self.set(Activity::Asking(ask))
+            }
+            // Only within a turn: the events that go on with it tell that
+            // the user answered, and nothing would at rest.
+            (EventKind::InputAsked(message), _) => {
+                if !self.in_turn || matches!(self.activity, Activity::Asking(_)) {
+                    return false;
+                }
+                let what = message.clone().unwrap_or_else(|| "your input".to_owned());
+                self.set(Activity::Asking(Ask::Question(what)))
             }
             (EventKind::SubagentStarted, Some(sub)) => {
                 let s = self.subagent(&sub.id, sub.kind.as_deref());
                 s.running = true;
                 self.subagent_resumed()
+            }
+            // Claude Code ends a helper of its own after a turn: one that
+            // never started, of no kind.
+            (EventKind::SubagentStopped { .. }, Some(sub))
+                if sub.kind.is_none() && !self.subagents.iter().any(|s| s.id == sub.id) =>
+            {
+                false
             }
             (EventKind::SubagentStopped { message }, Some(sub)) => {
                 let s = self.subagent(&sub.id, sub.kind.as_deref());
@@ -244,8 +281,9 @@ impl Session {
         self.set(Activity::Waiting)
     }
 
-    /// Ends a turn the agent left without saying so: interrupted (Esc)
-    /// turns send no end-of-turn hook. Returns whether it was working.
+    /// Ends a turn the agent left without saying so: not every agent and
+    /// version has a hook for an interrupt (Esc). Returns whether it was
+    /// working.
     pub fn interrupted(&mut self, now: Instant) -> bool {
         if self.activity != Activity::Working {
             return false;
@@ -306,7 +344,8 @@ impl Session {
                         .find_map(|s| s.tool.clone())
                 })
                 .unwrap_or_else(|| "working".to_owned()),
-            Activity::Asking(what) => format!("asks to run {what}"),
+            Activity::Asking(Ask::Tool(tool)) => format!("asks to run {tool}"),
+            Activity::Asking(Ask::Question(question)) => format!("asks: {question}"),
             Activity::Waiting => "waiting for a prompt".to_owned(),
             Activity::Ended => "ended".to_owned(),
         }
@@ -413,6 +452,7 @@ mod tests {
             summary: summary.into(),
             files: Vec::new(),
             spawns: false,
+            question: None,
         }
     }
 
@@ -450,7 +490,7 @@ mod tests {
         let mut s = Session::new(&CLAUDE, &ev(EventKind::PromptSubmitted, None), now);
         s.apply(&ev(EventKind::ToolStarted(tool("Bash rm x")), None), now);
         s.apply(&ev(EventKind::PermissionAsked(None), None), now);
-        assert_eq!(s.activity, Activity::Asking("Bash rm x".into()));
+        assert_eq!(s.activity, Activity::Asking(Ask::Tool("Bash rm x".into())));
         assert_eq!(s.status(), "asks to run Bash rm x");
         s.apply(&ev(EventKind::ToolFinished(tool("Bash rm x")), None), now);
         assert_eq!(s.activity, Activity::Working);
@@ -570,7 +610,7 @@ mod tests {
             ),
             now,
         );
-        assert_eq!(s.activity, Activity::Asking("Bash ls".into()));
+        assert_eq!(s.activity, Activity::Asking(Ask::Tool("Bash ls".into())));
         s.apply(
             &ev(EventKind::ToolStarted(tool("Bash ls")), Some("a1")),
             now,
@@ -675,6 +715,56 @@ mod tests {
         assert_eq!(s.running_subagents(), 1);
         // Events with no time (an older bridge) are taken as they come.
         s.apply(&ev(EventKind::PromptSubmitted, None), now);
+        assert_eq!(s.activity, Activity::Working);
+    }
+
+    #[test]
+    fn a_helper_that_never_started_is_no_subagent() {
+        let now = Instant::now();
+        let mut s = Session::new(&CLAUDE, &ev(EventKind::PromptSubmitted, None), now);
+        s.apply(&ev(EventKind::TurnEnded { message: None }, None), now);
+        let stop = || EventKind::SubagentStopped { message: None };
+        let mut helper = ev(stop(), Some("h"));
+        helper.subagent.as_mut().expect("subagent").kind = None;
+        assert!(!s.apply(&helper, now));
+        assert!(s.subagents.is_empty());
+        // One of a kind counts, as does one seen before.
+        assert!(s.apply(&ev(stop(), Some("a")), now));
+        assert_eq!(s.subagents.len(), 1);
+    }
+
+    #[test]
+    fn a_question_and_a_dialog_wait_for_the_user() {
+        let now = Instant::now();
+        let dialog = || {
+            ev(
+                EventKind::InputAsked(Some("Pick a repository".into())),
+                None,
+            )
+        };
+        let mut s = Session::new(&CLAUDE, &ev(EventKind::SessionStarted, None), now);
+        assert!(!s.apply(&dialog(), now), "nothing would take it back");
+        assert_eq!(s.activity, Activity::Waiting);
+        s.apply(&ev(EventKind::PromptSubmitted, None), now);
+        s.apply(&dialog(), now);
+        assert_eq!(s.status(), "asks: Pick a repository");
+
+        let question = Tool {
+            question: Some("Which one?".into()),
+            ..tool("AskUserQuestion Which one?")
+        };
+        s.apply(&ev(EventKind::ToolStarted(question.clone()), None), now);
+        assert_eq!(s.activity, Activity::Working);
+        s.apply(
+            &ev(EventKind::PermissionAsked(Some(question.clone())), None),
+            now,
+        );
+        assert_eq!(s.status(), "asks: Which one?");
+        // The notices that follow say less.
+        assert!(!s.apply(&ev(EventKind::PermissionAsked(None), None), now));
+        assert!(!s.apply(&dialog(), now));
+        assert_eq!(s.status(), "asks: Which one?");
+        s.apply(&ev(EventKind::ToolFinished(question), None), now);
         assert_eq!(s.activity, Activity::Working);
     }
 }

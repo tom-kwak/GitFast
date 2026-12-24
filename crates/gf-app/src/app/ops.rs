@@ -496,6 +496,7 @@ impl App {
             .and_then(|t| self.settings.worktrees.order.get(t.repo.common_dir()))
             .cloned()
             .unwrap_or_default();
+        let tree = self.settings.appearance.working_tree_dirs;
         let Some(tab) = self.tab_mut(id) else {
             return Task::none();
         };
@@ -515,6 +516,7 @@ impl App {
         }
         let mut tasks = Vec::new();
         let mut reveal = false;
+        let mut relink = false;
         let common = tab.repo.common_dir().to_path_buf();
         // A read that may show a tree removed outside gf (a terminal, an
         // agent): a new worktree list, or this tree's own failure.
@@ -580,6 +582,10 @@ impl App {
                 // The branch shown instead of HEAD only moves with refs.
                 let refs = snap.loaded.refs;
                 let status = snap.loaded.status;
+                relink = tab
+                    .snapshot
+                    .as_ref()
+                    .is_none_or(|old| old.remotes != snap.remotes);
                 if refs {
                     tab.worktrees.set_order(worktree_order);
                     tab.worktrees
@@ -630,7 +636,10 @@ impl App {
                         | DiffSource::Untracked(p) => touched.includes(p).then(|| s.clone()),
                         _ => None,
                     });
-                if let Some(source) = followed.or(stale) {
+                // The selected file may have left the list (committed,
+                // discarded), or this is the first status read.
+                let first = tab.select_first_change(tree);
+                if let Some(source) = followed.or(first).or(stale) {
                     tasks.push(load_diff(tab, source));
                 }
                 if refreshed {
@@ -654,6 +663,15 @@ impl App {
         tasks.push(self.load_due());
         if reveal {
             tasks.push(self.reveal_pending(id));
+        }
+        if relink {
+            tasks.push(self.relink_requests(&id));
+        }
+        if let Some(tab) = self.tabs.get_mut(self.active).filter(|t| t.repo.id() == id)
+            && !tab.worktrees.cards().is_empty()
+            && let Some(path) = self.worktree_reveal.take_if(|p| p == tab.repo.cwd())
+        {
+            tasks.push(tab.worktrees.reveal_card(&path, &self.tokens));
         }
         // Commits and branch moves in any tree show up as ref changes here.
         tasks.push(self.request_worktrees(id));
@@ -1005,6 +1023,24 @@ impl App {
         F: FnOnce(Repository, RunOptions) -> Fut + Send + 'static,
         Fut: Future<Output = gf_core::Result<()>> + Send + 'static,
     {
+        let done = kind.clone();
+        self.sync_op_telling(label, kind, move |repo, opts| {
+            let run = f(repo, opts);
+            async move { run.await.map(|()| done) }
+        })
+    }
+
+    /// [`Self::sync_op`] whose success says what to do next.
+    pub(super) fn sync_op_telling<F, Fut>(
+        &mut self,
+        label: impl Into<String>,
+        kind: OpKind,
+        f: F,
+    ) -> Task<Message>
+    where
+        F: FnOnce(Repository, RunOptions) -> Fut + Send + 'static,
+        Fut: Future<Output = gf_core::Result<OpKind>> + Send + 'static,
+    {
         if self.sync.is_some() {
             self.flash(NoteKind::Error, "another fetch/pull/push is still running");
             return Task::none();
@@ -1058,6 +1094,10 @@ impl App {
                 let step = match before {
                     Some(b) => finish(&repo, step_label, b, ok).await,
                     None => None,
+                };
+                let (kind, result) = match result {
+                    Ok(done) => (done, Ok(())),
+                    Err(error) => (kind, Err(error)),
                 };
                 let _ = out
                     .send(Message::OpDone {
@@ -1169,7 +1209,10 @@ impl App {
         {
             tab.stage_update = Some(StageUpdate::Refreshing);
         }
-        if matches!(kind, OpKind::Fetch | OpKind::Push { .. } | OpKind::Pull(_)) {
+        if matches!(
+            kind,
+            OpKind::Fetch | OpKind::Push { .. } | OpKind::Pull(_) | OpKind::BringRequest { .. }
+        ) {
             self.sync = None;
         }
         if let OpKind::Checkout(git_dir) = &kind {
@@ -1266,6 +1309,15 @@ impl App {
                         format!("✓ {}", truncate(&label, 60)),
                         recorded.then_some(Offer::Undo),
                     );
+                }
+                if let OpKind::BringRequest {
+                    branch,
+                    head,
+                    brought,
+                } = &kind
+                    && active
+                {
+                    tasks.push(self.request_brought(branch.clone(), head.clone(), *brought));
                 }
                 if let OpKind::AddWorktree {
                     path,

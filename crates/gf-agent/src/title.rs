@@ -14,14 +14,7 @@ const MAX_CHARS: usize = 120;
 ///   `[ ! ] Action Required | gf` while it asks.
 /// - Copilot: `GitHub Copilot`.
 pub fn task(provider: &Provider, raw: &str) -> Option<String> {
-    let mut title = raw.trim();
-    // A mark that spins or tells the state: one symbol, then a space.
-    if let Some((mark, rest)) = title.split_once(' ')
-        && mark.chars().count() == 1
-        && !mark.chars().all(|c| c.is_alphanumeric() || c.is_ascii())
-    {
-        title = rest.trim_start();
-    }
+    let mut title = unmarked(raw);
     if provider.project_in_title {
         title = title.rsplit_once(" | ")?.0;
         if title.contains("Action Required") {
@@ -34,6 +27,45 @@ pub fn task(provider: &Provider, raw: &str) -> Option<String> {
         return None;
     }
     clip(title)
+}
+
+/// `raw` without a mark that spins or tells the state: one symbol, then a
+/// space.
+fn unmarked(raw: &str) -> &str {
+    let title = raw.trim();
+    match title.split_once(' ') {
+        Some((mark, rest))
+            if mark.chars().count() == 1
+                && !mark.chars().all(|c| c.is_alphanumeric() || c.is_ascii()) =>
+        {
+            rest.trim_start()
+        }
+        _ => title,
+    }
+}
+
+/// The project named in the terminal title `raw`, by its folder's name:
+/// `gf` in `⠹ Fix the login error | gf` and, before a prompt, in `gf`.
+pub fn project<'a>(provider: &Provider, raw: &'a str) -> Option<&'a str> {
+    let title = unmarked(raw);
+    provider
+        .project_in_title
+        .then(|| {
+            title
+                .rsplit_once(" | ")
+                .map_or(title, |(_, project)| project)
+        })
+        .filter(|p| !p.is_empty())
+}
+
+/// Whether the title `raw` says the agent is at work: a mark turns before
+/// its name (`⠹ Fix the login error | gf`, `◐ Claude Code`). Codex with only
+/// its project there starts up (`⠹ gf`).
+pub fn busy(provider: &Provider, raw: &str) -> bool {
+    provider.busy_marks.is_some_and(|(first, last)| {
+        raw.trim_start()
+            .starts_with(|c| (first..=last).contains(&c))
+    }) && (task(provider, raw).is_some() || provider.idle_titles.contains(&unmarked(raw)))
 }
 
 /// A prompt as the name of its session, until the agent gives it one.
@@ -101,6 +133,34 @@ mod tests {
         ] {
             assert_eq!(task(p, raw), None, "{raw}");
         }
+    }
+
+    #[test]
+    fn a_title_names_its_project() {
+        for raw in [
+            "gf",
+            "⠹ gf",
+            "⠹ Fix a | b | gf",
+            "[ ! ] Action Required | gf",
+        ] {
+            assert_eq!(project(&CODEX, raw), Some("gf"), "{raw}");
+        }
+        assert_eq!(project(&CODEX, ""), None);
+        assert_eq!(project(&CLAUDE, "✳ A plan | gf"), None);
+    }
+
+    #[test]
+    fn a_turning_mark_before_a_task_is_work() {
+        assert!(busy(&CODEX, "⠹ Explain git rebase | gf"));
+        assert!(!busy(&CODEX, "Explain git rebase | gf"));
+        assert!(!busy(&CODEX, "⠹ gf"), "starting up");
+        assert!(!busy(&CODEX, "[ ! ] Action Required | gf"));
+        // Claude Code 2.1.356, also before it has named the task.
+        assert!(busy(&CLAUDE, "◐ Git rebase explained"));
+        assert!(busy(&CLAUDE, "◑ Claude Code"));
+        assert!(!busy(&CLAUDE, "✳ Git rebase explained"));
+        assert!(!busy(&CLAUDE, "✳ Claude Code"));
+        assert!(!busy(&COPILOT, "◐ GitHub Copilot"));
     }
 
     #[test]

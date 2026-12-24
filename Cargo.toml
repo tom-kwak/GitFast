@@ -3,7 +3,7 @@ resolver = "3"
 members = ["crates/*"]
 
 [workspace.package]
-version = "0.7.1"
+version = "0.8.0"
 edition = "2024"
 rust-version = "1.92"
 license = "Apache-2.0"
@@ -46,7 +46,7 @@ url = "2"
 # The HTTP client gix already builds (native TLS); the hosting APIs reuse it.
 reqwest = { version = "0.13", default-features = false, features = ["native-tls", "http2", "charset"] }
 notify-debouncer-mini = "0.7"
-iced = { version = "0.14", features = ["canvas", "svg"] }
+iced = { version = "0.14", features = ["canvas", "markdown", "svg"] }
 rfd = "0.18"
 serde = { version = "1", features = ["derive"] }
 toml = "1"

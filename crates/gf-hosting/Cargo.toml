@@ -7,12 +7,22 @@ rust-version.workspace = true
 license.workspace = true
 publish.workspace = true
 
+[features]
+# A fake server for the providers' tests.
+test-util = []
+
 [dependencies]
 serde.workspace = true
 serde_json.workspace = true
 reqwest.workspace = true
+thiserror.workspace = true
+url.workspace = true
 
 [dev-dependencies]
+# The contract test runs one scenario against every provider.
+gf-hosting = { workspace = true, features = ["test-util"] }
+gf-hosting-github.workspace = true
+gf-hosting-gitlab.workspace = true
 tokio = { workspace = true, features = ["macros", "rt"] }
 
 [lints]

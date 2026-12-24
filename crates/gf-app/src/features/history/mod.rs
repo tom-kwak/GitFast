@@ -677,8 +677,10 @@ fn badge_color(t: &Tokens, kind: badges::Kind) -> Color {
     }
 }
 
-/// Columns reserved for the author and date.
+/// Most columns the author takes; shorter names leave the rest to the
+/// summary.
 const AUTHOR_COLS: usize = 16;
+/// Columns reserved for the date.
 const DATE_COLS: usize = 16;
 /// Badge labels longer than this many columns end in `…`.
 const BADGE_COLS: usize = 28;
@@ -704,6 +706,11 @@ pub(crate) fn summary_width(c: &Commit, badges: Option<&Vec<Badge>>) -> TextWidt
         .map(|(s, _)| TextWidth::cols(columns(s)).max(TextWidth::of(s)))
         .fold(TextWidth::default(), |all, badge| all + badge);
     badges + TextWidth::of(&c.summary)
+}
+
+/// Width of `c`'s author as its row shows it, in each font.
+pub(crate) fn author_width(c: &Commit) -> TextWidth {
+    TextWidth::of(&format::truncate_columns(&c.author.name, AUTHOR_COLS))
 }
 
 /// The badges of a line, each label cut at [`BADGE_COLS`], then the count
@@ -756,6 +763,7 @@ fn commit_row<'a>(
     g: Option<&'a GraphRow>,
     graph_px: f32,
     summary_cols: usize,
+    author_cols: usize,
     badges: Option<&Vec<Badge>>,
     unpushed: bool,
     selected: bool,
@@ -832,9 +840,10 @@ fn commit_row<'a>(
         })
         .push(
             container(
-                dim(t, format::truncate(&c.author.name, AUTHOR_COLS)).wrapping(Wrapping::None),
+                dim(t, format::truncate_columns(&c.author.name, AUTHOR_COLS))
+                    .wrapping(Wrapping::None),
             )
-            .width(Length::Fixed(t.cols(AUTHOR_COLS))),
+            .width(Length::Fixed(t.cols(author_cols))),
         )
         .push(dim(t, format::datetime(c.author.time)).wrapping(Wrapping::None));
     let row = iced::widget::mouse_area(widgets::list_row_flush(
@@ -1309,6 +1318,7 @@ impl State {
     pub fn view_with_details<'a>(&'a self, cx: Cx<'a>, has_details: bool) -> Element<'a, Message> {
         let t = cx.tokens;
         let all = cx.all_branches;
+        // What is listed, unless the ticked `all branches` says it.
         let scope = if let (Some((path, _)), Some(origin)) =
             (&self.file_revision, &self.file_history_origin)
         {
@@ -1316,18 +1326,16 @@ impl State {
                 Some(work) => work_label(work),
                 None => origin.as_deref().map_or("HEAD", revision_label).to_owned(),
             };
-            format!("{base} · {}", path.display())
+            Some(format!("{base} · {}", path.display()))
         } else {
             match (&self.work, &self.revision) {
-                (Some(w), _) => work_label(w),
-                (None, Some(r)) => revision_label(r).to_owned(),
-                (None, None) if all => "all branches".into(),
-                (None, None) => "HEAD".into(),
+                (Some(w), _) => Some(work_label(w)),
+                (None, Some(r)) => Some(revision_label(r).to_owned()),
+                (None, None) if all => None,
+                (None, None) => Some("HEAD".into()),
             }
         };
-        let mut toolbar = row![dim(t, t.action(&format!("showing: {scope}"))).width(Length::Fill)]
-            .spacing(4)
-            .align_y(iced::Alignment::Center);
+        let mut toolbar = row![].spacing(4).align_y(iced::Alignment::Center);
         if self.file_history_origin.is_some() {
             toolbar = toolbar.push(widgets::icon_button(
                 t,
@@ -1363,49 +1371,42 @@ impl State {
             ));
         }
 
-        let panel = |title: String, content: Element<'a, Message>| {
-            widgets::panel_with_action(
-                t,
-                title,
-                row![].push(has_details.then(|| {
-                    widgets::icon_button(t, "▴", t.accent(), "hide history ⌘⇧H", Message::Collapse)
-                })),
-                content,
-            )
+        toolbar = toolbar.push(has_details.then(|| {
+            widgets::icon_button(t, "▴", t.accent(), "hide history ⌘⇧H", Message::Collapse)
+        }));
+
+        // One line for the title, what is listed and the controls: the
+        // commits get the height.
+        let panel = |title: &str, content: Element<'a, Message>| {
+            let title = row![
+                widgets::panel_title(t, title, None).wrapping(Wrapping::None),
+                scope.map(|scope| scope_label(t, scope)),
+            ]
+            .spacing(t.gap(8.0))
+            .align_y(iced::Alignment::Center);
+            widgets::panel_with_header(t, title, toolbar, content)
         };
         let Some(snap) = cx.snapshot else {
-            return panel("HISTORY".into(), widgets::empty_hint(t, "loading…"));
+            return panel("HISTORY", widgets::empty_hint(t, "loading…"));
         };
         // The search owns the panel even while a branch history loads: its
         // field has the keyboard.
         if self.search.is_some() {
-            return panel(
-                "HISTORY".into(),
-                column![toolbar, self.history_search_view(t, all, snap)]
-                    .spacing(4)
-                    .into(),
-            );
+            return panel("HISTORY", self.history_search_view(t, all, snap));
         }
         if self.loading {
-            return panel(
-                "HISTORY".into(),
-                column![toolbar, widgets::empty_hint(t, "loading history…")].into(),
-            );
+            return panel("HISTORY", widgets::empty_hint(t, "loading history…"));
         }
         let Some(history) = self.history(snap) else {
-            return panel("HISTORY".into(), toolbar.into());
+            return panel("HISTORY", space().into());
         };
         if history.commits.is_empty() {
             return panel(
-                "HISTORY".into(),
-                column![
-                    toolbar,
-                    widgets::empty_hint(
-                        t,
-                        "no commits yet — open the working tree (⌘E) to stage and commit"
-                    )
-                ]
-                .into(),
+                "HISTORY",
+                widgets::empty_hint(
+                    t,
+                    "no commits yet — open the working tree (⌘E) to stage and commit",
+                ),
             );
         }
 
@@ -1415,7 +1416,8 @@ impl State {
         let (lanes, widest) = (history.lanes, t.text_cols(history.widest));
         let graph_px = graph_canvas::width_for(lanes);
         // graph, hash, marker, author, date + gaps and padding: all but the summary.
-        let fixed_px = graph_px + t.cols(8 + AUTHOR_COLS + DATE_COLS) + 5.0 * 6.0 + 12.0;
+        let author_cols = t.text_cols(history.widest_author).min(AUTHOR_COLS);
+        let fixed_px = graph_px + t.cols(8 + author_cols + DATE_COLS) + 5.0 * 6.0 + 12.0;
         let selected = self.selected.as_ref();
         let marked = &self.marked;
         let unpushed = &snap.unpushed_commits;
@@ -1448,6 +1450,7 @@ impl State {
                         history.graph.get(i),
                         graph_px,
                         summary_cols,
+                        author_cols,
                         decor.get(&c.id),
                         unpushed.contains(&c.id),
                         is_selected(&c.id),
@@ -1457,7 +1460,7 @@ impl State {
             )
         });
 
-        let mut content = column![toolbar, list].spacing(4);
+        let mut content = column![list].spacing(4);
         if self.marked.len() > 1 {
             content = content.push(batch_bar(t, &self.marked_commits(&history.commits)));
         } else if let Some(c) = self
@@ -1469,8 +1472,26 @@ impl State {
         }
         let count = history.commits.len();
         let more = if history.more { "+" } else { "" };
-        panel(format!("HISTORY ({count}{more})"), content.into())
+        panel(&format!("HISTORY ({count}{more})"), content.into())
     }
+}
+
+/// `showing: <scope>` beside the title, cut to the room the controls leave;
+/// whole on hover.
+fn scope_label(t: &Tokens, scope: String) -> Element<'_, Message> {
+    let whole = t.action(&format!("showing: {scope}"));
+    let hint = whole.clone();
+    let label = iced::widget::responsive(move |size| {
+        let cols = size.width / t.char_width();
+        let shown = format::truncate_measured(&whole, cols, |c| t.letter_cols(c));
+        container(dim(t, shown).wrapping(Wrapping::None))
+            .center_y(Length::Fill)
+            .into()
+    });
+    let label = container(label)
+        .width(Length::Fill)
+        .height(Length::Fixed(t.row(1.5)));
+    widgets::tip(t, label, hint)
 }
 
 /// How branch work reads in `showing:`.
@@ -1547,6 +1568,7 @@ mod tests {
         let snap = Snapshot::default();
         // A viewport of ten rows at the top.
         s.scroll = ScrollPos {
+            across: 0.0,
             offset: 0.0,
             height: h * 10.0,
             content: h * 50.0,
@@ -1567,6 +1589,7 @@ mod tests {
     fn a_revealed_row_lands_in_the_middle_unless_already_visible() {
         let h = 10.0;
         let view = |offset| ScrollPos {
+            across: 0.0,
             offset,
             height: 100.0,
             content: 10_000.0,
@@ -1640,6 +1663,7 @@ mod tests {
         let mut s = shown(commits(5), true);
         assert_eq!(s.revision_limit(), HISTORY_PAGE);
         let near_top = ScrollPos {
+            across: 0.0,
             offset: 0.0,
             height: 100.0,
             content: 2000.0,
@@ -1712,7 +1736,7 @@ mod tests {
                 .iter()
                 .filter_map(|e| match e {
                     Entry::Item { key, .. } => Some(*key),
-                    Entry::Separator => None,
+                    Entry::Separator | Entry::Heading(_) => None,
                 })
                 .collect()
         };

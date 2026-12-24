@@ -49,6 +49,8 @@ pub struct History {
     /// [`history::summary_width`]): the list's width, worked out here off
     /// the UI thread rather than by walking every commit in `view`.
     pub widest: TextWidth,
+    /// The widest author name as shown (see [`history::author_width`]).
+    pub widest_author: TextWidth,
 }
 
 impl History {
@@ -66,6 +68,7 @@ impl History {
         Self {
             lanes: lanes(&graph),
             widest: widest(&commits, badges),
+            widest_author: widest_author(&commits),
             commits: commits.into(),
             graph: graph.into(),
             more: false,
@@ -180,6 +183,7 @@ impl History {
         let rows = layout.rows(&page);
         let lanes = self.lanes.max(lanes(&rows));
         let widest = self.widest.max(widest(&page, badges));
+        let widest_author = self.widest_author.max(widest_author(&page));
         Ok(Self {
             commits: self.commits.extended(page),
             graph: self.graph.extended(rows),
@@ -187,6 +191,7 @@ impl History {
             layout,
             lanes,
             widest,
+            widest_author,
         })
     }
 }
@@ -234,6 +239,14 @@ fn widest(commits: &[Commit], badges: &Badges) -> TextWidth {
     commits
         .iter()
         .map(|c| history::summary_width(c, badges.get(&c.id)))
+        .fold(TextWidth::default(), TextWidth::max)
+}
+
+/// The widest author name of `commits`, in each font.
+fn widest_author(commits: &[Commit]) -> TextWidth {
+    commits
+        .iter()
+        .map(history::author_width)
         .fold(TextWidth::default(), TextWidth::max)
 }
 
@@ -846,6 +859,21 @@ impl Snapshot {
         }
     }
 
+    /// The worktree that has `b` checked out, this one included; for a
+    /// remote branch the one that has its local counterpart.
+    pub fn worktree_of(&self, b: &Branch) -> Option<&Worktree> {
+        use gf_core::model::RefKind;
+        let local = if b.name.kind() == RefKind::RemoteBranch {
+            self.local_for_remote(b)?
+        } else {
+            b
+        };
+        let name = local.name.short();
+        self.worktrees
+            .iter()
+            .find(|w| !w.bare && !w.prunable && w.branch.as_deref() == Some(name))
+    }
+
     /// The newest stash gf made when changes were left on the current
     /// branch ("stash, then switch"), to offer them back.
     pub fn left_here(&self) -> Option<&StashEntry> {
@@ -954,6 +982,13 @@ pub struct RepoTab {
     pub local_diff: diff_view::State,
     /// Changes of a commit or stash (read-only, with a file list).
     pub commit_diff: diff_view::State,
+    /// Pull or merge requests of the project on its hosting service.
+    pub requests: crate::features::change_requests::State,
+    /// Their tab was opened (`+`, ⌘⇧P) and not closed. It shows once a
+    /// login speaks for the project ([`Self::requests_tab`]).
+    pub requests_open: bool,
+    /// Changes of the picked one.
+    pub request_diff: diff_view::State,
     /// Main area mode: `Commit` = HISTORY over CHANGES (default),
     /// `Local` = WORKING TREE over CHANGES. The CHANGES view shows the
     /// matching diff (commit changes / local changes).
@@ -1010,7 +1045,22 @@ impl RepoTab {
     /// Brings a Git view forward, leaving any terminal tab available.
     pub fn show_code_view(&mut self, role: diff_view::Role) {
         self.terminal.leave_tab();
+        self.requests_open |= role == diff_view::Role::Request;
         self.code_view = role;
+    }
+
+    /// Selects the first changed file if the working tree is on screen with
+    /// none selected; the diff to load for it.
+    pub fn select_first_change(&mut self, tree: bool) -> Option<diff_view::DiffSource> {
+        if self.code_view != diff_view::Role::Local || self.terminal.tab_selected() {
+            return None;
+        }
+        self.changes.select_first(self.snapshot.as_deref()?, tree)
+    }
+
+    /// What the pull / merge requests' tab is about, while there is one.
+    pub fn requests_tab(&self) -> Option<&crate::features::change_requests::Link> {
+        self.requests.link().filter(|_| self.requests_open)
     }
 
     pub fn new(repo: Repository, watcher: Option<RepoWatcher>) -> Self {
@@ -1030,6 +1080,9 @@ impl RepoTab {
             rebase_editor: None,
             local_diff: diff_view::State::new(diff_view::Role::Local),
             commit_diff: diff_view::State::new(diff_view::Role::Commit),
+            requests: Default::default(),
+            requests_open: false,
+            request_diff: diff_view::State::new(diff_view::Role::Request),
             code_view: diff_view::Role::Commit,
             blame_request: 0,
             history_request: 0,
@@ -1076,6 +1129,7 @@ impl RepoTab {
         match role {
             diff_view::Role::Local => &self.local_diff,
             diff_view::Role::Commit => &self.commit_diff,
+            diff_view::Role::Request => &self.request_diff,
         }
     }
 
@@ -1083,6 +1137,7 @@ impl RepoTab {
         match role {
             diff_view::Role::Local => &mut self.local_diff,
             diff_view::Role::Commit => &mut self.commit_diff,
+            diff_view::Role::Request => &mut self.request_diff,
         }
     }
 }
@@ -1601,6 +1656,8 @@ mod tests {
         assert_eq!(a.graph, b.graph);
         assert_eq!(a.more, b.more);
         assert_eq!((a.lanes, a.widest), (b.lanes, b.widest));
+        assert_eq!(a.widest_author, b.widest_author);
+        assert!(a.widest_author.columns > 0);
     }
 
     #[tokio::test]

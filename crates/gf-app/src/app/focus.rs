@@ -5,7 +5,7 @@
 //!   history and ⇥ completion). Esc leaves it.
 //! - Otherwise keys go to the active [`Pane`]; what it does not use, the
 //!   app uses: ←/→ (and Enter) move between panels, ⇥ cycles them, `/`
-//!   goes to the prompt.
+//!   goes to the prompt, `?` shows the help.
 //! - Clicking a panel makes it active. The shell is one too: clicked (or
 //!   opened) last, it has the keys and the accent border, until a press
 //!   lands anywhere else.
@@ -18,9 +18,11 @@ use crate::features::context_menu;
 use crate::features::diff_view::Role;
 use crate::features::history::{self, search};
 use crate::features::prompt::PROMPT_ID;
+use crate::features::prompt::parse::PromptCommand;
 use crate::features::sidebar::REFS_FILTER_ID;
 use crate::features::{
-    code_view, conflict_view, dialog::Dialog, find_in_files, rebase_editor, repo_picker, tab_list,
+    change_requests, code_view, conflict_view, dialog::Dialog, find_in_files, rebase_editor,
+    repo_picker, tab_list,
 };
 use crate::nav::{Key, Moved, Nav, Pane};
 use crate::repo_tab::RepoTab;
@@ -122,6 +124,16 @@ impl App {
                 }
             }
             Role::Local => panes.push(Pane::Changes),
+            Role::Request => {
+                panes.push(Pane::Requests);
+                if !tab.requests.in_files() {
+                    if tab.requests.has_picked() {
+                        panes.push(Pane::Request);
+                    }
+                    return panes;
+                }
+                panes.push(Pane::Files);
+            }
         }
         panes.push(Pane::Diff);
         panes
@@ -227,9 +239,17 @@ impl App {
         operation::focus(PROMPT_ID)
     }
 
-    pub(super) fn on_key_input(&mut self, k: KeyInput) -> Task<Message> {
+    pub(super) fn on_key_input(&mut self, mut k: KeyInput) -> Task<Message> {
         fn run(app: &mut App, s: Option<Shortcut>) -> Task<Message> {
             s.map_or_else(Task::none, |s| app.on_shortcut(s))
+        }
+        // ⌘⏎ in a request's box sends what is written there (the box does
+        // that itself); it must not commit too.
+        if k.shortcut == Some(Shortcut::Commit) {
+            let field = self.pointer.field_at_key();
+            if change_requests::BOXES.iter().any(|id| field.is(id)) {
+                k.shortcut = None;
+            }
         }
         if let Field::Named(id) = self.pointer.field_at_key()
             && self
@@ -412,6 +432,12 @@ impl App {
                 return self.on_conflict_message(action);
             }
             return Task::none();
+        }
+        if k.shortcut == Some(Shortcut::Escape)
+            && let Some(message) = self.escape_request(&field)
+        {
+            self.typing = false;
+            return self.update(Message::Requests(message));
         }
         if let Some(blame) = self
             .active_tab()
@@ -692,6 +718,9 @@ impl App {
         if n.key == Key::Char('/') {
             return Some(self.focus_prompt());
         }
+        if n.key == Key::Char('?') {
+            return Some(self.run_prompt_command(PromptCommand::Help));
+        }
         if self.panes().is_empty() {
             return None;
         }
@@ -734,6 +763,13 @@ impl App {
         let t = &self.tokens;
         let tab = self.tabs.get_mut(self.active)?;
         let snap = tab.snapshot.clone();
+        // What the diff of a request has no use for is for the request.
+        let on_request = |tab: &RepoTab| {
+            let letter = (tab.code_view == Role::Request)
+                .then(|| tab.requests.letter(n.key))
+                .flatten()?;
+            Some(Moved::message(Message::Requests(letter)))
+        };
         let moved: Moved<Message> = match pane {
             Pane::Sidebar => match mode {
                 crate::features::worktrees::RefsMode::Refs => tab
@@ -749,9 +785,12 @@ impl App {
                 .nav(n, snap.as_deref(), t)?
                 .map(Message::History),
             Pane::Files => tab
-                .commit_diff
-                .files_nav(n, t, self.settings.appearance.history_file_dirs)?
-                .map(Message::CommitDiff),
+                .diff_mut(tab.code_view)
+                .files_nav(n, t, self.settings.appearance.history_file_dirs)
+                .map(|moved| moved.map(super::diff_message(tab.code_view)))
+                .or_else(|| on_request(tab))?,
+            Pane::Requests => tab.requests.nav(n, t)?.map(Message::Requests),
+            Pane::Request => tab.requests.body_nav(n, t)?.map(Message::Requests),
             Pane::Changes => tab
                 .changes
                 .nav(
@@ -766,15 +805,15 @@ impl App {
                 let covered = match role {
                     Role::Commit => tab.blame.is_some(),
                     Role::Local => tab.conflict.is_some(),
+                    Role::Request => false,
                 };
                 if covered {
                     return None;
                 }
-                let wrap: fn(_) -> Message = match role {
-                    Role::Local => Message::LocalDiff,
-                    Role::Commit => Message::CommitDiff,
-                };
-                tab.diff_mut(role).diff_nav(n, t)?.map(wrap)
+                tab.diff_mut(role)
+                    .diff_nav(n, t)
+                    .map(|moved| moved.map(super::diff_message(role)))
+                    .or_else(|| on_request(tab))?
             }
         };
         // `.` opens the actions menu; from the keyboard it is centered.

@@ -47,6 +47,9 @@ pub enum EventKind {
     ToolFailed(Tool),
     /// It waits for the user to allow a tool (the tool, when told).
     PermissionAsked(Option<Tool>),
+    /// A notice that it waits for the user on something else: a dialog of
+    /// its own or of an MCP server (what the notice says).
+    InputAsked(Option<String>),
     SubagentStarted,
     SubagentStopped {
         message: Option<String>,
@@ -73,6 +76,7 @@ impl EventKind {
             Self::ToolFinished(_) => "tool finished",
             Self::ToolFailed(_) => "tool failed",
             Self::PermissionAsked(_) => "permission asked",
+            Self::InputAsked(_) => "input asked",
             Self::SubagentStarted => "subagent started",
             Self::SubagentStopped { .. } => "subagent stopped",
             Self::TurnEnded { .. } => "turn ended",
@@ -93,12 +97,27 @@ pub struct Tool {
     pub files: Vec<PathBuf>,
     /// It starts a subagent.
     pub spawns: bool,
+    /// What it asks the user, for a tool that is a question.
+    pub question: Option<String>,
 }
+
+/// Notices of a dialog that waits for the user: an MCP server's form or
+/// link, and what the agent itself has to ask.
+const INPUT_NOTICES: [&str; 3] = [
+    "elicitation_dialog",
+    "elicitation_url_dialog",
+    "agent_needs_input",
+];
 
 /// Reads one hook input. `None` for events gf does not use or JSON that is
 /// not a hook input.
 pub fn parse(provider: &Provider, payload: &[u8]) -> Option<AgentEvent> {
     let raw: Value = serde_json::from_slice(payload).ok()?;
+    // Codex can import Claude Code's hooks into its own settings, gf's
+    // included, and then reports every event a second time as Claude's.
+    if provider.key == "claude" && from_codex(&raw) {
+        return None;
+    }
     let name = raw.get("hook_event_name")?.as_str()?;
     // Copilot keeps its own camelCase on some events (`Notification`).
     let mut session = field(&raw, "session_id", "sessionId")?.to_owned();
@@ -132,14 +151,16 @@ pub fn parse(provider: &Provider, payload: &[u8]) -> Option<AgentEvent> {
     } else if is(ev.permission) {
         EventKind::PermissionAsked(tool())
     } else if is(ev.notification) {
-        // Only permission prompts; other notices (idle, auth) say nothing
-        // the other events do not.
-        let asks = field(&raw, "notification_type", "notificationType")
-            .is_some_and(|t| t.to_ascii_lowercase().contains("permission"));
-        if !asks {
+        // Only what waits for the user; other notices (idle, auth) say
+        // nothing the other events do not.
+        let notice = field(&raw, "notification_type", "notificationType")?.to_ascii_lowercase();
+        if notice.contains("permission") {
+            EventKind::PermissionAsked(tool())
+        } else if INPUT_NOTICES.contains(&notice.as_str()) {
+            EventKind::InputAsked(text(&raw, "message").map(|m| clip(m, SUMMARY_CHARS)))
+        } else {
             return None;
         }
-        EventKind::PermissionAsked(tool())
     } else if is(ev.subagent_start) {
         EventKind::SubagentStarted
     } else if is(ev.subagent_stop) {
@@ -162,6 +183,17 @@ pub fn parse(provider: &Provider, payload: &[u8]) -> Option<AgentEvent> {
         kind,
         sent: None,
     })
+}
+
+/// Whether Codex wrote this hook input: it names turns, and its transcripts
+/// are `rollout-<time>-<id>.jsonl`, or null for a session it does not keep
+/// (Claude Code always names one).
+fn from_codex(raw: &Value) -> bool {
+    text(raw, "turn_id").is_some()
+        || raw.get("transcript_path").is_some_and(Value::is_null)
+        || text(raw, "transcript_path")
+            .and_then(|p| p.rsplit(['/', '\\']).next())
+            .is_some_and(|file| file.starts_with("rollout-"))
 }
 
 fn text<'a>(raw: &'a Value, key: &str) -> Option<&'a str> {
@@ -187,7 +219,15 @@ fn tool(provider: &Provider, raw: &Value, cwd: Option<&Path>) -> Option<Tool> {
         files.extend(patch_files(input).map(|p| absolute(p, cwd)));
     }
     let spawns = tools.spawns.contains(&name);
-    let subject = if spawns {
+    let question = tools
+        .questions
+        .contains(&name)
+        .then(|| text(input.get("questions")?.get(0)?, "question"))
+        .flatten()
+        .map(|q| clip(first_line(q), SUMMARY_CHARS));
+    let subject = if let Some(question) = &question {
+        Some(question.clone())
+    } else if spawns {
         ["description", "task_name", "name"]
             .iter()
             .find_map(|k| text(input, k))
@@ -210,6 +250,7 @@ fn tool(provider: &Provider, raw: &Value, cwd: Option<&Path>) -> Option<Tool> {
         summary,
         files,
         spawns,
+        question,
     })
 }
 
@@ -281,7 +322,7 @@ pub(crate) fn clip(s: &str, max: usize) -> String {
 #[cfg(test)]
 mod tests {
     use super::*;
-    use crate::provider::{CLAUDE, CODEX};
+    use crate::provider::{CLAUDE, CODEX, COPILOT};
     use serde_json::json;
 
     fn event(provider: &Provider, raw: Value) -> Option<AgentEvent> {
@@ -375,6 +416,73 @@ mod tests {
             json!({"notification_type": "idle_prompt"}),
         );
         assert_eq!(event(&CLAUDE, idle), None);
+        for kind in [
+            "agent_needs_input",
+            "elicitation_dialog",
+            "elicitation_url_dialog",
+        ] {
+            let raw = with(
+                base("Notification"),
+                json!({"notification_type": kind, "message": "Pick a repository"}),
+            );
+            assert_eq!(
+                event(&CLAUDE, raw).map(|e| e.kind),
+                Some(EventKind::InputAsked(Some("Pick a repository".into()))),
+                "{kind}"
+            );
+        }
+    }
+
+    // As Claude Code 2.1.356 sends them.
+    #[test]
+    fn claude_tells_of_an_interrupt_a_denial_and_a_question() {
+        let interrupt = with(
+            base("Interrupt"),
+            json!({"source": "user", "reason": "permission_denied"}),
+        );
+        assert_eq!(
+            event(&CLAUDE, interrupt).map(|e| e.kind),
+            Some(EventKind::TurnAborted { message: None })
+        );
+        let denied = with(
+            base("PermissionDenied"),
+            json!({"tool_name": "Bash", "tool_input": {"command": "rm x"}, "reason": "no"}),
+        );
+        assert!(matches!(
+            event(&CLAUDE, denied).map(|e| e.kind),
+            Some(EventKind::ToolFailed(tool)) if tool.summary == "Bash rm x"
+        ));
+        let question = with(
+            base("PermissionRequest"),
+            json!({"tool_name": "AskUserQuestion", "tool_input": {"questions": [
+                {"question": "Which one?\nMore", "header": "Pick", "options": []}
+            ]}}),
+        );
+        let Some(EventKind::PermissionAsked(Some(tool))) = event(&CLAUDE, question).map(|e| e.kind)
+        else {
+            panic!("a question");
+        };
+        assert_eq!(tool.question.as_deref(), Some("Which one?"));
+        assert_eq!(tool.summary, "AskUserQuestion Which one?");
+    }
+
+    #[test]
+    fn a_codex_event_from_an_imported_claude_hook_is_skipped() {
+        let start = with(
+            base("SessionStart"),
+            json!({"transcript_path": "/Users/me/.codex/sessions/2026/12/05/rollout-2026-12-05T09-22-44-01a2.jsonl"}),
+        );
+        let stop = with(
+            base("Stop"),
+            json!({"turn_id": "t", "transcript_path": null}),
+        );
+        let unkept = with(base("SessionStart"), json!({"transcript_path": null}));
+        for raw in [start, stop, unkept] {
+            assert_eq!(event(&CLAUDE, raw.clone()), None);
+            assert!(event(&CODEX, raw.clone()).is_some());
+            // Codex imports no other agent's hooks: these are its own.
+            assert!(event(&COPILOT, raw).is_some());
+        }
     }
 
     #[test]

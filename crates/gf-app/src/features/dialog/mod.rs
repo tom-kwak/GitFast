@@ -101,8 +101,16 @@ pub struct Field {
     open: bool,
     /// Said under the field when nothing matches what is typed.
     no_match: String,
+    /// The suggestions are looked up as the user types; how that goes is
+    /// said beside the label (empty: nothing to say).
+    lookup: Option<String>,
     /// Typed text is hidden (tokens, passwords).
     secret: bool,
+    /// The list shows only what the typed text matches. Off when the list
+    /// was dropped down by ▾: a filled-in value must not hide the others.
+    filtering: bool,
+    /// Shown only while this option of the choice is selected.
+    for_option: Option<usize>,
 }
 
 /// Rows of suggestions a dropped-down list shows at most.
@@ -138,9 +146,19 @@ impl Suggestion {
 }
 
 impl Field {
-    /// The suggestions the typed text matches: all of them while empty,
-    /// else those containing it (any case), the ones starting with it first.
+    /// The suggestions the list shows: all of them until something is
+    /// typed, then those that match it (see [`Self::typed_matches`]).
     pub fn matches(&self) -> Vec<&Suggestion> {
+        if self.filtering {
+            self.typed_matches()
+        } else {
+            self.suggestions.iter().collect()
+        }
+    }
+
+    /// The suggestions the text matches: all of them while empty, else
+    /// those containing it (any case), the ones starting with it first.
+    fn typed_matches(&self) -> Vec<&Suggestion> {
         let typed = self.value.trim().to_lowercase();
         if typed.is_empty() {
             return self.suggestions.iter().collect();
@@ -162,7 +180,17 @@ impl Field {
         !self.suggestions.is_empty()
             && !self.no_match.is_empty()
             && !self.value.trim().is_empty()
-            && self.matches().is_empty()
+            && self.typed_matches().is_empty()
+    }
+
+    /// Drops the whole list down, on the value the field already has.
+    fn drop_down(&mut self) {
+        self.filtering = false;
+        self.open = !self.suggestions.is_empty();
+        self.highlight = self
+            .suggestions
+            .iter()
+            .position(|s| s.value == self.value.trim() && !s.disabled);
     }
 
     /// The highlighted match, when it can be picked.
@@ -326,6 +354,8 @@ pub struct Dialog<P> {
     pub confirm_label: String,
     pub severity: Severity,
     pub purpose: P,
+    /// Text field with keyboard focus at the last key: ↑/↓/⇥ go to it.
+    focused: Option<usize>,
     /// Validation message shown above the buttons.
     pub error: Option<String>,
     /// Key of a skippable confirmation; shows a "don't ask again" box.
@@ -404,6 +434,7 @@ impl<P: Clone> Dialog<P> {
             confirm_label: confirm_label.into(),
             severity: Severity::Normal,
             purpose,
+            focused: None,
             error: None,
             remember: None,
             dont_ask: false,
@@ -467,9 +498,30 @@ impl<P: Clone> Dialog<P> {
             highlight: None,
             open: false,
             no_match: String::new(),
+            lookup: None,
             secret: false,
+            filtering: true,
+            for_option: None,
         });
         self
+    }
+
+    /// The last field's suggestions arrive while the user types (see
+    /// [`Self::looked_up`]).
+    pub fn looks_up(mut self) -> Self {
+        if let Some(f) = self.fields.last_mut() {
+            f.lookup = Some(String::new());
+        }
+        self
+    }
+
+    /// What was found for the text of field `i`, and what to say of it.
+    pub fn looked_up(&mut self, i: usize, found: Vec<Suggestion>, status: impl Into<String>) {
+        if let Some(f) = self.fields.get_mut(i) {
+            f.highlight = None;
+            f.suggestions = found;
+            f.lookup = Some(status.into());
+        }
     }
 
     /// The last field hides what is typed (tokens, passwords).
@@ -491,6 +543,47 @@ impl<P: Clone> Dialog<P> {
         self
     }
 
+    /// The last field belongs to option `option` of the choice: it shows
+    /// only while that one is selected, and picking it drops its list down.
+    pub fn for_option(mut self, option: usize) -> Self {
+        if let Some(field) = self.fields.last_mut() {
+            field.for_option = Some(option);
+        }
+        self
+    }
+
+    fn field_shown(&self, f: &Field) -> bool {
+        f.for_option
+            .is_none_or(|o| self.choice.as_ref().is_some_and(|c| c.selected == o))
+    }
+
+    /// Tells which field has the keyboard, before a key is handled.
+    pub fn set_focused(&mut self, field: Option<usize>) {
+        self.focused = field;
+    }
+
+    /// The field whose suggestions are dropped down. (A list with no match
+    /// is not shown, so it is not open either.)
+    pub fn open_field(&self) -> Option<usize> {
+        self.fields
+            .iter()
+            .position(|f| f.open && !f.matches().is_empty())
+    }
+
+    /// Where ⇥ goes from the focused field: the next one shown, then the
+    /// text area, then the first again. `None` when there is no other.
+    pub fn next_field(&self) -> Option<&'static str> {
+        let focused = self.focused.and_then(field_id);
+        let stops: Vec<&'static str> = (self.fields.iter().enumerate())
+            .filter(|(_, f)| self.field_shown(f))
+            .filter_map(|(i, _)| field_id(i))
+            .chain(self.area.as_ref().map(|_| AREA_ID))
+            .collect();
+        let at = stops.iter().position(|id| Some(*id) == focused);
+        let next = at.map_or(0, |i| (i + 1) % stops.len());
+        stops.get(next).copied().filter(|_| at != Some(next))
+    }
+
     /// Shows the first few suggestions as buttons while the last field is empty.
     pub fn quick_suggestions(mut self, count: usize) -> Self {
         if let Some(field) = self.fields.last_mut() {
@@ -499,25 +592,35 @@ impl<P: Clone> Dialog<P> {
         self
     }
 
-    /// The field ↑/↓/⇥ drive: the first one with suggestions.
+    /// The field ↑/↓/⇥ drive: the one dropped down, else the focused one;
+    /// with none focused the first with suggestions.
     fn suggesting(&mut self) -> Option<(usize, &mut Field)> {
-        self.fields
-            .iter_mut()
-            .enumerate()
-            .find(|(_, f)| !f.suggestions.is_empty())
+        // One hidden since has lost the keyboard.
+        let shown = |i: &usize| self.fields.get(*i).is_some_and(|f| self.field_shown(f));
+        let offers = |i: &usize| {
+            self.fields
+                .get(*i)
+                .is_some_and(|f| !f.suggestions.is_empty() && self.field_shown(f))
+        };
+        let i = self
+            .open_field()
+            .filter(offers)
+            .or_else(|| match self.focused.filter(shown) {
+                Some(i) => Some(i).filter(offers),
+                None => (0..self.fields.len()).find(offers),
+            })?;
+        self.fields.get_mut(i).map(|f| (i, f))
     }
 
     /// Whether ↑/↓/⇥ go to a field's suggestions.
     pub fn has_suggestions(&self) -> bool {
-        self.fields.iter().any(|f| !f.suggestions.is_empty())
+        let offers = |f: &Field| f.lookup.is_some() || !f.suggestions.is_empty();
+        self.fields.iter().any(offers)
     }
 
     /// A field's suggestions are dropped down (Esc closes them first).
-    /// (A list with no match is not shown, so it is not open either.)
     pub fn suggestions_open(&self) -> bool {
-        self.fields
-            .iter()
-            .any(|f| f.open && !f.matches().is_empty())
+        self.open_field().is_some()
     }
 
     fn close_suggestions(&mut self) {
@@ -681,7 +784,8 @@ impl<P: Clone> Dialog<P> {
                 if let Some(f) = self.fields.get_mut(i) {
                     f.value = v;
                     // Typing shows what matches.
-                    f.open = !f.suggestions.is_empty();
+                    f.open = f.lookup.is_some() || !f.suggestions.is_empty();
+                    f.filtering = true;
                     self.error = None;
                 }
                 None
@@ -689,8 +793,8 @@ impl<P: Clone> Dialog<P> {
             Message::ToggleSuggestions(i) => {
                 let open = self.fields.get(i).is_some_and(|f| f.open);
                 self.close_suggestions();
-                if let Some(f) = self.fields.get_mut(i) {
-                    f.open = !open && !f.suggestions.is_empty();
+                if let Some(f) = self.fields.get_mut(i).filter(|_| !open) {
+                    f.drop_down();
                 }
                 None
             }
@@ -711,6 +815,13 @@ impl<P: Clone> Dialog<P> {
             }
             Message::SuggestMove(by) => {
                 if let Some((_, f)) = self.suggesting() {
+                    // A value that is one of them is where the keys start.
+                    if !f.open && f.suggestions.iter().any(|s| s.value == f.value.trim()) {
+                        f.drop_down();
+                        if f.highlight.is_some() {
+                            return None;
+                        }
+                    }
                     f.open = true;
                     let matches = f.matches();
                     let enabled: Vec<usize> = (0..matches.len())
@@ -733,9 +844,12 @@ impl<P: Clone> Dialog<P> {
             }
             Message::Complete => {
                 if let Some((i, f)) = self.suggesting() {
+                    // A whole name stays, though a longer one is listed first.
+                    let whole = |s: &&Suggestion| !s.disabled && s.value == f.value.trim();
                     let value = f
                         .highlighted()
-                        .or_else(|| f.matches().into_iter().find(|s| !s.disabled))
+                        .or_else(|| f.suggestions.iter().find(whole))
+                        .or_else(|| f.typed_matches().into_iter().find(|s| !s.disabled))
                         .map(|s| s.value.clone());
                     if let Some(value) = value {
                         self.pick(i, value);
@@ -767,6 +881,9 @@ impl<P: Clone> Dialog<P> {
                 let enabled = |c: &&mut Choice| c.options.get(i).is_some_and(|o| !o.disabled);
                 if let Some(c) = self.choice.as_mut().filter(enabled) {
                     c.selected = i;
+                    if let Some(f) = self.fields.iter_mut().find(|f| f.for_option == Some(i)) {
+                        f.drop_down();
+                    }
                 }
                 None
             }
@@ -894,6 +1011,9 @@ impl<P: Clone> Dialog<P> {
         let toggle_width = (t.glyph_width() + 16.0).ceil();
         let any_toggle = self.has_suggestions();
         for (i, f) in self.fields.iter().enumerate() {
+            if !self.field_shown(f) {
+                continue;
+            }
             // A long placeholder (a folder path) loses its start, not the
             // end that tells it apart.
             let placeholder =
@@ -911,7 +1031,10 @@ impl<P: Clone> Dialog<P> {
             if !danger {
                 input = input.on_submit(Message::Submit);
             }
-            let input: Element<'a, Message> = if f.suggestions.is_empty() {
+            // One layout for as long as the dialog is up: another one would
+            // take the keyboard from the field.
+            let offers = f.lookup.is_some() || !f.suggestions.is_empty();
+            let input: Element<'a, Message> = if !offers {
                 if any_toggle {
                     row![input, space().width(Length::Fixed(toggle_width))]
                         .spacing(2)
@@ -946,10 +1069,12 @@ impl<P: Clone> Dialog<P> {
             };
             // What is typed matches nothing: said beside the label, so
             // nothing below is covered.
-            let label: Element<'a, Message> = if f.unmatched() {
+            let said = f.lookup.as_deref().filter(|status| !status.is_empty());
+            let said = said.or(f.unmatched().then_some(f.no_match.as_str()));
+            let label: Element<'a, Message> = if let Some(said) = said {
                 row![
                     dim(t, widgets::box_line(t, t.action(&f.label))),
-                    colored(t, format!("· {}", f.no_match), t.accent()).size(t.small())
+                    colored(t, format!("· {said}"), t.accent()).size(t.small())
                 ]
                 .spacing(6)
                 .align_y(iced::Alignment::Center)
@@ -1433,6 +1558,114 @@ mod tests {
         let _ = d.update(Message::Field(0, "new-one".into()));
         let _ = d.update(Message::SuggestMove(-1));
         assert_eq!(submitted(d.update(Message::Submit)), ["new-one"]);
+    }
+
+    fn start_dialog() -> Dialog<()> {
+        let mut d = branch_dialog()
+            .field("start branch", "develop", "")
+            .suggest(
+                vec![
+                    Suggestion::new("develop", "base"),
+                    Suggestion::new("main", "HEAD"),
+                    Suggestion::new("release", ""),
+                ],
+                "no such branch",
+            )
+            .for_option(1);
+        let options = vec![Opt::new("main (HEAD)"), Opt::new("another branch")];
+        d.set_options_after_field(0, Some(("starts at".into(), options, 0)));
+        d
+    }
+
+    #[test]
+    fn picking_an_option_drops_its_fields_whole_list_down() {
+        let mut d = start_dialog();
+        assert!(!d.field_shown(&d.fields[1]), "HEAD needs no branch");
+        let _ = d.update(Message::Choose(1));
+        assert!(d.field_shown(&d.fields[1]));
+        assert_eq!(d.open_field(), Some(1));
+        assert_eq!(d.fields[1].matches().len(), 3, "the value hides nothing");
+        assert_eq!(d.fields[1].highlight, Some(0), "on the current value");
+        let _ = d.update(Message::Field(1, "rel".into()));
+        assert_eq!(d.fields[1].matches().len(), 1, "typing narrows");
+        let _ = d.update(Message::Suggest(1, "release".into()));
+        let _ = d.update(Message::ToggleSuggestions(1));
+        assert_eq!(d.fields[1].matches().len(), 3, "▾ shows all again");
+        let _ = d.update(Message::Choose(0));
+        assert_eq!(d.open_field(), None);
+    }
+
+    #[test]
+    fn keys_drive_the_focused_fields_suggestions() {
+        let mut d = start_dialog();
+        let _ = d.update(Message::Choose(1));
+        let _ = d.update(Message::CloseSuggestions);
+        d.set_focused(Some(1));
+        let _ = d.update(Message::SuggestMove(1));
+        assert_eq!(d.fields[1].highlight, Some(0), "opens on the value");
+        let _ = d.update(Message::SuggestMove(1));
+        assert!(d.update(Message::Submit).is_none(), "⏎ picks first");
+        assert_eq!(d.fields[1].value, "main");
+        assert_eq!(d.fields[0].value, "", "the branch field is left alone");
+        // ⇥ on a whole name keeps it, though it is not the first one.
+        let _ = d.update(Message::Complete);
+        assert_eq!(d.fields[1].value, "main");
+        // A hidden field takes no keys, focused or not.
+        let _ = d.update(Message::Choose(0));
+        let _ = d.update(Message::SuggestMove(1));
+        assert_eq!(d.open_field(), Some(0));
+    }
+
+    #[test]
+    fn a_list_with_no_match_does_not_keep_the_keys_from_the_focused_field() {
+        let mut d = start_dialog();
+        let _ = d.update(Message::Choose(1));
+        let _ = d.update(Message::Suggest(1, "main".into()));
+        let _ = d.update(Message::Field(0, "brand-new".into()));
+        d.set_focused(Some(1));
+        let _ = d.update(Message::SuggestMove(1));
+        assert_eq!(d.open_field(), Some(1));
+    }
+
+    #[test]
+    fn tab_goes_round_the_fields_of_the_dialog_only() {
+        let mut d = start_dialog().field("folder", "", "");
+        let mut stops = |focused| {
+            d.set_focused(focused);
+            d.next_field()
+        };
+        // HEAD is selected: the start branch is not shown.
+        assert_eq!(stops(None), field_id(0));
+        assert_eq!(stops(Some(0)), field_id(2));
+        assert_eq!(stops(Some(2)), field_id(0));
+        // In the folder ⇥ fills nothing in for another field.
+        let _ = d.update(Message::Complete);
+        assert_eq!(d.fields[0].value, "");
+
+        let mut one = branch_dialog();
+        one.set_focused(Some(0));
+        assert_eq!(one.next_field(), None, "stays where it is");
+        let mut text = branch_dialog().area("message", "", "");
+        text.set_focused(Some(0));
+        assert_eq!(text.next_field(), Some(AREA_ID));
+    }
+
+    #[test]
+    fn completing_keeps_a_whole_name_another_one_starts_with() {
+        let mut d = branch_dialog().field("start branch", "", "").suggest(
+            vec![
+                Suggestion::new("develop", "base"),
+                Suggestion::new("dev", ""),
+            ],
+            "no such branch",
+        );
+        let _ = d.update(Message::Suggest(1, "dev".into()));
+        d.set_focused(Some(1));
+        let _ = d.update(Message::Complete);
+        assert_eq!(d.fields[1].value, "dev");
+        let _ = d.update(Message::Field(1, "de".into()));
+        let _ = d.update(Message::Complete);
+        assert_eq!(d.fields[1].value, "develop", "a part still completes");
     }
 
     #[test]

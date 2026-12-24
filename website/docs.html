@@ -37,6 +37,7 @@
       <a href="#working-tree">Working tree</a>
       <a href="#refs">Branches, tags, stashes</a>
       <a href="#remote">Fetch, pull, push</a>
+      <a href="#requests">Pull and merge requests</a>
       <a href="#shells">Shells</a>
       <a href="#agents">AI agents</a>
       <p>Going further</p>
@@ -104,12 +105,22 @@
       <figure class="shot-wrap"><div class="shot"><img src="assets/working-tree.png" width="2560" height="1640" loading="lazy" alt="The working tree: README.md staged, cart.ts selected with its diff, and a commit summary typed in the commit box"></div></figure>
 
       <h2 id="refs">Branches, tags and stashes</h2>
-      <p>The refs panel (<kbd>⌘B</kbd>) lists them. Checkout, compare with the current branch (<kbd>c</kbd>), create a worktree (<kbd>w</kbd>), or delete.</p>
+      <p>The refs panel (<kbd>⌘B</kbd>) lists them. Checkout, compare with the current branch (<kbd>c</kbd>), create a worktree (<kbd>w</kbd> or the <code>⌂</code> button), or delete.</p>
       <p>Drag and drop works too: drop a branch on the checked-out branch to merge it or rebase onto it, or drop a commit to cherry-pick it.</p>
 
       <h2 id="remote">Fetch, pull and push</h2>
       <p>The toolbar runs fetch, pull and push. A pull that needs a merge or rebase asks first, and so does a push that would force.</p>
       <p>Settings → ACCOUNTS holds several HTTPS logins per host. For GitHub and GitLab, gf links to the token page and checks whose token it is before saving it. Tokens go to Git's credential helper, so terminal <code>git</code> uses them too.</p>
+
+      <h2 id="requests">Pull and merge requests</h2>
+      <p><kbd>⌘⇧P</kbd>, or the <code>+</code> beside the working tree's tab, lists the pull requests or merge requests of a GitHub or GitLab remote.</p>
+      <ul>
+        <li>The one you pick shows its description, conversation, files and checks. <kbd>1</kbd>–<kbd>3</kbd> switch between them.</li>
+        <li><kbd>c</kbd> writes a comment. Comments on lines wait and go out together with your review.</li>
+        <li><kbd>o</kbd> checks it out. One from a fork gets a branch of its own, such as <code>pr/12</code> or <code>mr/12</code>.</li>
+        <li>Its menu (<kbd>.</kbd>) has the rest. Creating, editing and merging a request open its web page.</li>
+      </ul>
+      <p>gf uses an account saved in Settings → ACCOUNTS, or the login in Git's credential helper, and asks the server nothing until you open the tab. GitLab tokens need the <code>api</code> scope.</p>
 
       <h2 id="shells">Shells</h2>
       <p>Every tab, so every repository and worktree, has its own shells that start in its folder.</p>
@@ -169,7 +180,7 @@
       <h2 id="worktrees">Parallel worktrees</h2>
       <p>A worktree checks a branch out in its own folder, so you can work on several branches at once without stashing or switching. gf makes them, opens each in a tab, and keeps all of them in the worktrees panel (<kbd>⌘⇧B</kbd>).</p>
       <ol>
-        <li><strong>Branch out</strong>: press <kbd>n</kbd> in the worktrees panel, or <kbd>w</kbd> on a branch in the refs panel, and name a new or existing branch. Git-ignored files listed in <code>.worktreeinclude</code>, such as <code>.env</code>, are copied in. The folder goes in <code>&lt;repository&gt;-worktrees/</code> beside the main tree unless you pick another.</li>
+        <li><strong>Branch out</strong>: press <kbd>n</kbd> in the worktrees panel, or <kbd>w</kbd> on a branch in the refs panel, and name a new or existing branch. A new one starts at HEAD or at another branch you pick. Git-ignored files listed in <code>.worktreeinclude</code>, such as <code>.env</code>, are copied in. The folder goes in <code>&lt;repository&gt;-worktrees/</code> beside the main tree unless you pick another.</li>
         <li><strong>Work side by side</strong>: each worktree opens in its own tab, restored at launch. <kbd>t</kbd> opens its shell, <kbd>e</kbd> your editor.</li>
         <li><strong>See them all</strong>: the panel shows each worktree's state, what it has to merge, and which files it shares with another.</li>
         <li><strong>Bring it back</strong>: <kbd>c</kbd> compares it with its base, <kbd>u</kbd> takes the base's new commits, <kbd>m</kbd> merges it and removes the worktree and its branch. <code>clean N</code> removes the merged ones.</li>
@@ -241,6 +252,8 @@
           <tr><td><kbd>⌘1</kbd>–<kbd>⌘9</kbd>, <kbd>⌘⇧[</kbd> / <kbd>⌘⇧]</kbd></td><td>Go to a tab</td></tr>
           <tr><td><kbd>⌃⇥</kbd>, <kbd>⌘P</kbd></td><td>Recent tabs, all tabs</td></tr>
           <tr><td><kbd>⌘E</kbd></td><td>History ⇄ working tree</td></tr>
+          <tr><td><kbd>⌘N</kbd></td><td>Open an agent, the requests or a terminal</td></tr>
+          <tr><td><kbd>⌘⇧P</kbd></td><td>Pull / merge requests</td></tr>
           <tr><td><kbd>⌘B</kbd> / <kbd>⌘⇧B</kbd></td><td>Refs panel / refs ⇄ worktrees</td></tr>
           <tr><td><kbd>⌘J</kbd></td><td>Command log</td></tr>
           <tr><td><kbd>F12</kbd> (<kbd>⌘T</kbd> on macOS)</td><td>Show / hide the tab's shells</td></tr>
@@ -251,7 +264,7 @@
           <tr><td><kbd>⌘,</kbd></td><td>Settings</td></tr>
         </tbody>
       </table>
-      <div class="callout"><b>?</b>Type <code>?</code> on the <code>gf ❯</code> line to list every key, including the ones for each panel.</div>
+      <div class="callout"><b>?</b>Press <code>?</code> in any panel, or type it on the <code>gf ❯</code> line, to list every key, including the ones for each panel.</div>
     </article>
   </div>
 

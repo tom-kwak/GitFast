@@ -1,5 +1,5 @@
 //! Empty state shown when no repository is open: how to open one, recent
-//! repositories, and the most useful shortcuts (PLAN.md §4-2).
+//! repositories, and the most useful shortcuts (docs/DEVELOPMENT.md §4-3).
 
 mod logo;
 
@@ -156,6 +156,7 @@ fn recent_panel<'a>(
         let max_height = (window_height * 0.32).clamp(row_height, 4.0 * row_height);
         let height = content_height.min(max_height);
         let pos = ScrollPos {
+            across: 0.0,
             height,
             offset: scroll.offset.min(content_height - height),
             content: content_height,

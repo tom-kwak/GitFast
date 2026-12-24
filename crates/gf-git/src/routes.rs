@@ -23,6 +23,7 @@ use crate::ops::both_changed::TreePair;
 use crate::ops::commit::CommitOptions;
 use crate::ops::conflict::{ConflictDocument, Side};
 use crate::ops::diff::{DiffOptions, DiffTarget, FileVersion};
+use crate::ops::incoming::{Incoming, IncomingBranch};
 use crate::ops::integrate::{Integration, MergeStyle};
 use crate::ops::lfs::LfsFile;
 use crate::ops::log::LogQuery;
@@ -605,6 +606,21 @@ impl Repository {
     }
     pub async fn guard_default_push(&self, branch: &str) -> Result<()> {
         self.cli.guard_default_push(branch).await
+    }
+
+    /// The two commits whose difference is what a pull or merge request
+    /// changes, fetched when they are not here yet (see [`Incoming`]).
+    pub async fn incoming_range(&self, change: &Incoming) -> Result<(Oid, Oid)> {
+        self.cli.incoming_range(change).await
+    }
+    /// Makes (or moves forward) the local branch of a pull or merge
+    /// request (see [`IncomingBranch`]).
+    pub async fn bring_branch(
+        &self,
+        incoming: &IncomingBranch,
+        opts: RunOptions,
+    ) -> Result<crate::Brought> {
+        self.cli.bring_branch(incoming, opts).await
     }
 
     // ---- TagOps
