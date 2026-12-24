@@ -6,7 +6,7 @@ use std::sync::Arc;
 use gf_git::{DiffOptions, Repository};
 use iced::Task;
 
-use super::{DiffSource, FileSpans, LoadedDiff, Pos, ScrollPos, State, highlight_file};
+use super::{DiffSource, FileSpans, LoadedDiff, Notes, Pos, ScrollPos, State, highlight_file};
 use crate::nav;
 
 #[derive(Debug, Clone)]
@@ -108,6 +108,7 @@ impl State {
         if self.source.as_ref() != Some(&source) {
             self.clear_selection();
             self.diff = Arc::default();
+            self.notes = Notes::default();
             self.spans.clear();
             self.shown_large.clear();
             self.file = 0;

@@ -156,6 +156,7 @@ fn recent_panel<'a>(
         let max_height = (window_height * 0.32).clamp(row_height, 4.0 * row_height);
         let height = content_height.min(max_height);
         let pos = ScrollPos {
+            across: 0.0,
             height,
             offset: scroll.offset.min(content_height - height),
             content: content_height,

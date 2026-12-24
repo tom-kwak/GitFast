@@ -2521,6 +2521,7 @@ mod tests {
         from.set_tabs(vec!["/r".into(), "/a".into()], "/r".into());
         loaded(&mut from, vec![("/b", status(3))]);
         from.scroll = ScrollPos {
+            across: 0.0,
             offset: 120.0,
             height: 300.0,
             content: 900.0,

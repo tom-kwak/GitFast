@@ -20,6 +20,7 @@ use iced::widget::{markdown, text_editor};
 use super::code::Excerpt;
 use super::{Load, Message, Output, Section, State};
 use crate::feature::Update;
+use crate::features::diff_view::Role;
 use crate::nav;
 
 /// The box under the conversation, for a comment or a review's words.
@@ -260,6 +261,13 @@ fn number_of(line: DiffLine) -> u32 {
     }
 }
 
+/// `Lines 12–14`, for a comment drawn under the last of them: which others
+/// it is on cannot be seen there. `None` when it is on that one alone.
+pub(super) fn lines_above(anchor: &Anchor) -> Option<String> {
+    let (first, last) = (number_of(anchor.start?), number_of(anchor.line));
+    (first != last).then(|| format!("Lines {first}–{last}"))
+}
+
 /// `src/lib.rs:12`, `src/lib.rs:12–14`; the old side says so.
 pub(super) fn place(anchor: &Anchor) -> String {
     let (path, side) = match anchor.line {
@@ -440,10 +448,12 @@ impl State {
             *content = text_editor::Content::with_text(&quote);
             content.perform(text_editor::Action::Move(text_editor::Motion::DocumentEnd));
         }
-        // Opened at the bottom edge, the box would be cut off.
-        let shown = nav::reveal_piece(super::BODY_ID, reply_box_id(), 0.0);
+        // Opened at the bottom edge, the box would be cut off. Only one of
+        // the two lists is on screen.
+        let lists = [super::BODY_ID, Role::Request.list_id()];
+        let shown = lists.map(|list| nav::reveal_piece(list, reply_box_id(), 0.0));
         let focus = iced::widget::operation::focus(REPLY_ID);
-        Task::batch([focus, shown])
+        Task::batch([focus].into_iter().chain(shown))
     }
 
     /// What an answer to `thread` starts with where the server would not
@@ -502,6 +512,7 @@ impl State {
                     .duration_since(std::time::UNIX_EPOCH)
                     .ok()
                     .and_then(|now| i64::try_from(now.as_secs()).ok());
+                self.notes_old = true;
                 shown.bodies.push(markdown::Content::parse(&text));
                 shown.thread.comments.push(Comment {
                     author: User {
@@ -548,6 +559,7 @@ impl State {
             aside,
         });
         self.writing.open(number, Draft::Lines);
+        self.notes_old = true;
         Update {
             task: iced::widget::operation::focus(LINES_ID),
             output: spot.map(|spot| Output::ShowLine(spot.key())),
@@ -579,6 +591,7 @@ impl State {
                 code: chosen.code,
             },
         );
+        self.notes_old = true;
     }
 
     /// Closes the box for lines. A comment that was kept before stays as
@@ -597,6 +610,7 @@ impl State {
         if let Some(before) = chosen.before {
             self.writing.keep(chosen.number, before);
         }
+        self.notes_old = true;
     }
 
     /// Opens a kept comment on lines again, at its lines.
@@ -631,6 +645,7 @@ impl State {
             before: Some(before),
             aside,
         });
+        self.notes_old = true;
         let shown = self.show_in_files(anchor);
         Update {
             task: Task::batch([shown.task, iced::widget::operation::focus(LINES_ID)]),
@@ -655,6 +670,7 @@ impl State {
             && !sending
         {
             lines.remove(index);
+            self.notes_old = true;
         }
     }
 
@@ -965,6 +981,7 @@ impl State {
                 i += 1;
                 stays
             });
+            self.notes_old = true;
         }
     }
 
@@ -989,13 +1006,16 @@ mod tests {
     use super::*;
 
     #[test]
-    fn a_place_names_all_its_lines() {
+    fn a_comment_under_its_last_line_names_the_others() {
         let on = |start: Option<u32>, new| Anchor {
             old_path: "a.rs".into(),
             new_path: "a.rs".into(),
             start: start.map(|new| DiffLine::Added { new }),
             line: DiffLine::Added { new },
         };
+        assert_eq!(lines_above(&on(Some(3), 5)).as_deref(), Some("Lines 3–5"));
+        assert_eq!(lines_above(&on(Some(5), 5)), None);
+        assert_eq!(lines_above(&on(None, 5)), None);
         assert_eq!(place(&on(Some(3), 5)), "a.rs:3–5");
     }
 

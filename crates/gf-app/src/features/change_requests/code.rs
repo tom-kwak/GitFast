@@ -47,6 +47,11 @@ impl Spot {
     pub fn key(self) -> LineKey {
         (self.file, self.hunk, self.last)
     }
+
+    /// The first line, and the last one of the same hunk.
+    pub fn lines(self) -> (LineKey, usize) {
+        ((self.file, self.hunk, self.first), self.last)
+    }
 }
 
 /// Where `anchor` is in `files`; `None` when the diff does not have it (a

@@ -15,12 +15,13 @@ use iced::widget::{
 };
 use iced::{Color, Element, Length, Padding};
 
-use super::code::Excerpt;
+use super::code::{Excerpt, Spot};
 use super::{
     BODY_ID, ConnectError, Connection, Draft, LIST_ID, LOG_ID, Load, Message, Picked, SEARCH_ID,
     Section, ShownThread, State, Write, write,
 };
 use crate::feature::Cx;
+use crate::features::diff_view::LineKey;
 use crate::theme::{TextWidth, Tokens, style};
 use crate::widgets::select_area::{passage, select_area};
 use crate::widgets::virtual_list::virtual_list;
@@ -507,7 +508,7 @@ impl State {
         });
         let shown = threads[hidden..]
             .iter()
-            .map(|thread| self.thread(t, picked, thread));
+            .map(|thread| self.thread(t, picked, thread, Beside::Description));
         column![earlier, Column::with_children(shown).spacing(t.row(0.7))]
             .spacing(8)
             .into()
@@ -626,6 +627,15 @@ fn closed_box<'a>(
         .style(style::closed_field(t))
         .on_press(open)
         .into()
+}
+
+/// Where a thread is drawn.
+#[derive(Debug, Clone, Copy, PartialEq, Eq)]
+enum Beside {
+    /// In the overview: it brings its code along.
+    Description,
+    /// In the diff, under its line.
+    Diff,
 }
 
 /// A button that says why it cannot be used.
@@ -773,16 +783,20 @@ impl State {
             .into()
     }
 
-    /// Under the diff: the box for a comment on lines, how many wait, or
-    /// how to write one.
+    /// Under the diff: how many comments wait, or how to write one.
     pub fn lines_view<'a>(&'a self, cx: Cx<'a>) -> Option<Element<'a, Message>> {
         let t = cx.tokens;
         let picked = self.picked.as_ref()?;
         let open = self.lines_open();
-        let content = if let Some(chosen) = open {
-            self.lines_box(t, chosen)
+        let content = if let Some(chosen) = open.filter(|_| self.placed.open.is_none()) {
+            // The diff has lost its lines: what was typed is not lost.
+            self.lines_box(t, chosen, true)
         } else {
-            let hint = "drag over lines to comment on them";
+            let hint = if open.is_none() {
+                "drag over lines to comment on them"
+            } else {
+                "nothing is sent until the review is"
+            };
             let unsent = self.unsent_lines(t, picked.number);
             // As tall with a button as without: the diff must not jump.
             container(unsent.unwrap_or_else(|| dim(t, t.action(hint)).into()))
@@ -799,8 +813,46 @@ impl State {
         )
     }
 
-    /// The box for a comment on lines, with their code.
-    fn lines_box<'a>(&'a self, t: &'a Tokens, chosen: &'a write::Chosen) -> Element<'a, Message> {
+    /// Under a line of the diff: its threads, the comments that wait for
+    /// the review and the box to write one.
+    pub fn note<'a>(&'a self, cx: Cx<'a>, key: LineKey) -> Element<'a, Message> {
+        let t = cx.tokens;
+        let Some(picked) = &self.picked else {
+            return space().into();
+        };
+        let here = |shown: &&ShownThread| shown.spot.map(Spot::key) == Some(key);
+        let threads = picked.threads().iter().filter(here);
+        let threads = threads.map(|shown| self.thread(t, picked, shown, Beside::Diff));
+        let placed = self.placed.unsent.iter().enumerate();
+        let unsent = placed.filter(|(_, at)| **at == Some(key));
+        let unsent = unsent.filter_map(|(i, _)| {
+            let line = self.writing.lines(picked.number).get(i)?;
+            Some(unsent_line(t, i, line))
+        });
+        let open = self.lines_open().filter(|_| self.placed.open == Some(key));
+        let open = open.map(|chosen| {
+            let content = self.lines_box(t, chosen, false);
+            container(content)
+                .padding(10)
+                .width(Length::Fill)
+                .style(style::panel(t))
+                .into()
+        });
+        let all = Column::with_children(threads.chain(unsent).chain(open)).spacing(6);
+        container(selectable(all))
+            .padding(t.pad(6.0, 8.0))
+            .max_width(t.cols(NOTE_COLUMNS))
+            .into()
+    }
+
+    /// The box for a comment on lines, with their code unless it is right
+    /// above.
+    fn lines_box<'a>(
+        &'a self,
+        t: &'a Tokens,
+        chosen: &'a write::Chosen,
+        with_code: bool,
+    ) -> Element<'a, Message> {
         let Some(content) = self.writing.content(chosen.number, &Draft::Lines) else {
             return space().into();
         };
@@ -814,7 +866,7 @@ impl State {
             Message::KeepLines,
         );
         let keep = (!empty).then_some(Message::KeepLines);
-        let code = chosen.code.as_ref();
+        let code = chosen.code.as_ref().filter(|_| with_code);
         column![
             widgets::code(t, write::place(&chosen.anchor)).color(t.dim),
             code.map(|code| quoted(t, code)),
@@ -1359,9 +1411,11 @@ impl State {
         t: &'a Tokens,
         picked: &'a Picked,
         shown: &'a ShownThread,
+        beside: Beside,
     ) -> Element<'a, Message> {
         let thread = &shown.thread;
         let place: Option<Element<'a, Message>> = match &thread.place {
+            _ if beside == Beside::Diff => None,
             ThreadPlace::Change => None,
             ThreadPlace::Line(anchor) => Some(place_button(
                 t,
@@ -1415,10 +1469,9 @@ impl State {
                 .align_y(iced::Alignment::Center);
             container(line).padding(inner).style(style::inset(t))
         });
-        let code = shown
-            .code
-            .as_ref()
-            .map(|code| quoted(t, code))
+        let code = (beside == Beside::Description)
+            .then(|| shown.code.as_ref().map(|code| quoted(t, code)))
+            .flatten()
             .map(|code| container(code).padding(Padding::new(12.0).bottom(0.0)));
         let mut comments = thread
             .comments
@@ -1433,7 +1486,12 @@ impl State {
             .push(self.answer(t, picked, thread))
             .spacing(14);
         let hanging = container(answers).padding(Padding::ZERO.left(avatar_size(t) + AVATAR_GAP));
-        let talk = column![first, hanging].spacing(14);
+        let on = match &thread.place {
+            ThreadPlace::Line(anchor) if beside == Beside::Diff => write::lines_above(anchor),
+            _ => None,
+        };
+        let on = on.map(|on| dim(t, on).size(t.small()));
+        let talk = column![on, first, hanging].spacing(14);
         container(column![head, code, container(talk).padding(12)])
             .padding(1)
             .width(Length::Fill)
@@ -1443,6 +1501,27 @@ impl State {
 }
 
 const AVATAR_GAP: f32 = 10.0;
+
+/// The widest a note in the diff gets: longer lines are hard to read.
+const NOTE_COLUMNS: usize = 110;
+
+/// A comment on lines that goes out with the review, under its line.
+fn unsent_line<'a>(t: &'a Tokens, i: usize, line: &'a write::LineDraft) -> Element<'a, Message> {
+    let head = row![
+        widgets::status_tag(t, "not sent yet".into(), None, t.warning()),
+        write::lines_above(&line.comment.anchor).map(|on| dim(t, on).size(t.small())),
+        space().width(Length::Fill),
+        widgets::text_button(t, "edit", None, Some(Message::EditLine(i))),
+        widgets::icon_button(t, "✕", t.dim, "leave it out", Message::DropLine(i)),
+    ]
+    .spacing(t.char_width())
+    .align_y(iced::Alignment::Center);
+    container(column![head, plain(t, line.comment.body.clone())].spacing(4))
+        .padding(10)
+        .width(Length::Fill)
+        .style(style::panel(t))
+        .into()
+}
 
 fn avatar_size(t: &Tokens) -> f32 {
     (t.font_size * 1.8).round()

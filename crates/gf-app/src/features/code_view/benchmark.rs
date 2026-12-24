@@ -71,6 +71,7 @@ fn bench_large_file_scroll() {
             for frame in 0_u16..76 {
                 let offset = f32::from(frame) * row_height(&tokens);
                 let scroll = ScrollPos {
+                    across: 0.0,
                     offset,
                     height: 710.0,
                     content: 0.0,

@@ -880,7 +880,13 @@ fn main_area<'a>(
                     .height(Length::FillPortion(2)),
                     container(frame(
                         Pane::Diff,
-                        tab.request_diff.view(cx).map(Message::RequestDiff),
+                        tab.request_diff.view_with(
+                            cx,
+                            Message::RequestDiff,
+                            Some(Box::new(move |line| {
+                                tab.requests.note(cx, line).map(Message::Requests)
+                            })),
+                        ),
                     ))
                     .height(Length::FillPortion(5)),
                     tab.requests

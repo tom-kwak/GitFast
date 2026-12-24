@@ -187,6 +187,18 @@ async fn a_comment_on_lines_brings_its_code_and_leads_to_the_diff() {
 
     let _ = f.ui.click("cache.rs:1").await;
     assert!(f.tab().requests.in_files());
+    // (Markdown is not among the texts that `shows` finds.)
+    // In the diff, not in a place of its own under it.
+    let at = |f: &Fake, label: &str| {
+        let targets = f.ui.targets();
+        let found = targets.iter().find(|t| t.label.contains(label));
+        found
+            .unwrap_or_else(|| panic!("no {label:?} on screen"))
+            .at
+            .y
+    };
+    assert!(at(&f, "@@") < at(&f, "reply…"));
+    assert!(at(&f, "reply…") < at(&f, "drag over lines"));
     f.shoot("thread-in-files");
 
     // Dealt with: one line in the conversation, until it is opened.
@@ -216,7 +228,7 @@ async fn a_kept_comment_on_lines_can_be_changed() {
     let _ = f.ui.click("[ edit ]").await;
     assert!(f.tab().requests.in_files());
     assert!(!f.ui.shows("not sent yet"), "it is open");
-    assert!(f.ui.shows("Add to review"), "to be changed");
+    assert!(f.ui.shows("Add to review"), "under its line");
     f.write(Draft::Lines, "Never mind. ").await;
     f.tell(Requests::CloseLines).await;
     f.press(Key::Char('c')).await;

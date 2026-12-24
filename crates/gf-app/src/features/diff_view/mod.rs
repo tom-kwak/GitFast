@@ -17,7 +17,7 @@ mod select;
 pub use loading::Completion;
 pub use select::LineKey;
 
-use std::collections::{BTreeSet, HashMap};
+use std::collections::{BTreeMap, BTreeSet, HashMap};
 use std::path::{Path, PathBuf};
 use std::rc::Rc;
 use std::sync::Arc;
@@ -25,6 +25,7 @@ use std::sync::Arc;
 use gf_core::model::{DiffLine, FileChange, FileDiff, Hunk, LineKind, Oid};
 use gf_git::{DiffTarget, FileVersion, patch};
 use iced::advanced::mouse::{Button, Click, click};
+use iced::advanced::widget::Id;
 use iced::widget::text::{Shaping, Wrapping};
 use iced::widget::{button, column, container, row};
 use iced::{Color, Element, Length, Padding, Task};
@@ -37,7 +38,9 @@ use crate::theme::{TextWidth, Tokens, style};
 use crate::widgets::file_tree;
 use crate::widgets::memo::{self, Memo};
 use crate::widgets::selectable_line::TextPointer;
-use crate::widgets::virtual_list::{ScrollPos, columns, virtual_list};
+use crate::widgets::virtual_list::{
+    Between, ScrollPos, columns, virtual_list, virtual_list_between,
+};
 use crate::widgets::{self, colored, dim, mono};
 
 /// Scrollable id of the commit's file list.
@@ -109,7 +112,7 @@ impl Role {
         }
     }
 
-    fn list_id(self) -> &'static str {
+    pub fn list_id(self) -> &'static str {
         match self {
             Self::Local => "gf-local-diff",
             Self::Commit => "gf-commit-diff",
@@ -586,6 +589,26 @@ pub struct State {
     preferred: Option<std::path::PathBuf>,
     /// The files list should scroll to the file picked by [`Self::prefer_file`].
     reveal_pending: bool,
+    notes: Notes,
+    /// Their heights in the shown file, first to last.
+    note_heights: Vec<f32>,
+}
+
+/// What the lines of the shown diff carry: comments and the box to write
+/// one. The app draws them (see [`State::view_with`]).
+#[derive(Debug, Clone, Default, PartialEq, Eq)]
+pub struct Notes {
+    /// How many comments stand under a line.
+    pub under: BTreeMap<LineKey, usize>,
+    /// The lines being commented on: the first, and the last of its hunk.
+    pub lit: Option<(LineKey, usize)>,
+}
+
+/// Draws what stands under a line.
+pub type DrawNote<'a, M> = Box<dyn Fn(LineKey) -> Element<'a, M> + 'a>;
+
+fn note_id((file, hunk, line): LineKey) -> Id {
+    Id::from(format!("note-{file}-{hunk}-{line}"))
 }
 
 #[derive(Debug, Clone)]
@@ -619,6 +642,8 @@ pub enum Message {
     Selected(Action),
     /// Comment on the selected lines (a request's diff).
     Comment,
+    /// How tall the `n`th note of the file is.
+    NoteHeight(usize, f32),
     SelectFile(usize),
     FocusFolder(PathBuf),
     ToggleFolder(PathBuf),
@@ -717,6 +742,8 @@ impl State {
             shown_large: BTreeSet::new(),
             preferred: None,
             reveal_pending: false,
+            notes: Notes::default(),
+            note_heights: Vec::new(),
         }
     }
 
@@ -751,22 +778,15 @@ impl State {
         }
     }
 
-    /// Shows the line at `key`, with some of what is above it.
-    pub fn go_to_line(&mut self, key: LineKey, t: &Tokens) -> Task<Completion> {
-        let (file, hunk, line) = key;
-        let rows = self.diff.files.get(file).map(Self::rows);
-        let row = rows.and_then(|rows| {
-            let is = |row: &DiffRow| matches!(row, DiffRow::Line(h, l) if (*h, *l) == (hunk, line));
-            rows.iter().position(is)
-        });
-        let Some(row) = row else {
-            return self.pick_file_then(file, Task::none());
-        };
-        #[allow(clippy::cast_precision_loss)]
-        let top = row as f32 * Self::row_height(t);
-        let to = (top - self.scroll.height / 4.0).max(0.0);
-        let id = self.role.list_id();
-        self.pick_file_then(file, nav::scroll_y(id, to))
+    pub fn set_notes(&mut self, notes: Notes) {
+        self.notes = notes;
+    }
+
+    /// Shows what stands under the line at `key`, and the line.
+    pub fn go_to_note(&mut self, key: LineKey, t: &Tokens) -> Task<Completion> {
+        let above = Self::row_height(t);
+        let reveal = nav::reveal_piece(self.role.list_id(), note_id(key), above);
+        self.pick_file_then(key.0, reveal)
     }
 
     /// Goes back to where the lists were left, when they come back on
@@ -1163,7 +1183,11 @@ impl State {
                     geometry,
                     move |pointer| Message::LineClicked(key, pointer),
                 )
-                .background(style::diff_line_color(t, line.kind))
+                .background(if self.is_lit(key) {
+                    Some(t.selection)
+                } else {
+                    style::diff_line_color(t, line.kind)
+                })
                 .selected(spans, t.diff_selection, marker)
                 .on_drag(self.dragging, move |pointer| {
                     Message::LineDragged(key, pointer)
@@ -1172,6 +1196,31 @@ impl State {
                 widgets::pin::pin(line, geometry.code_x, t.bg)
             }
         }
+    }
+
+    fn is_lit(&self, (file, hunk, line): LineKey) -> bool {
+        self.notes.lit.is_some_and(|(first, last)| {
+            (file, hunk) == (first.0, first.1) && (first.2..=last).contains(&line)
+        })
+    }
+
+    /// The lines of the shown file that carry something.
+    fn noted(&self) -> impl Iterator<Item = LineKey> {
+        let file = self.file;
+        let notes = self.notes.under.range((file, 0, 0)..(file + 1, 0, 0));
+        notes.map(|(key, _)| *key)
+    }
+
+    /// [`Self::noted`], as rows of the list.
+    fn noted_rows(&self, rows: &[DiffRow]) -> Vec<usize> {
+        let place = |row: &DiffRow| match row {
+            DiffRow::FileHeader | DiffRow::Notice(_) => (0, 0),
+            DiffRow::Hunk(hunk) => (hunk + 1, 0),
+            DiffRow::Line(hunk, line) => (hunk + 1, line + 1),
+        };
+        let row =
+            |(_, hunk, line): LineKey| rows.binary_search_by_key(&(hunk + 1, line + 1), place);
+        self.noted().filter_map(|key| row(key).ok()).collect()
     }
 
     fn row_height(t: &Tokens) -> f32 {
@@ -1203,9 +1252,13 @@ impl State {
             Key::End => iced::widget::operation::snap_to_end(id),
             Key::Char(c @ ('n' | 'p')) => {
                 let f = self.diff.files.get(self.file)?;
-                let tops = Self::rows(f).into_iter().enumerate().filter_map(|(i, r)| {
+                let rows = Self::rows(f);
+                let noted = self.noted_rows(&rows);
+                let tops = rows.iter().enumerate().filter_map(|(i, r)| {
+                    let above = noted.iter().zip(&self.note_heights);
+                    let above: f32 = above.filter(|(at, _)| **at < i).map(|(_, tall)| tall).sum();
                     #[allow(clippy::cast_precision_loss)]
-                    matches!(r, DiffRow::Hunk(_)).then_some(i as f32 * h)
+                    matches!(r, DiffRow::Hunk(_)).then_some(i as f32 * h + above)
                 });
                 // A little slack so the hunk at the top counts as "here".
                 let here = self.scroll.offset;
@@ -1474,6 +1527,13 @@ impl State {
                 Some(path) => Update::output(Output::DiscardSubmodule(path)),
                 None => Update::none(),
             },
+            Message::NoteHeight(n, height) => {
+                if self.note_heights.len() <= n {
+                    self.note_heights.resize(n + 1, 0.0);
+                }
+                self.note_heights[n] = height;
+                Update::none()
+            }
             Message::Comment => {
                 let span = self.selected_span();
                 if span.is_ok() {
@@ -1600,6 +1660,17 @@ impl State {
     }
 
     pub fn view<'a>(&'a self, cx: Cx<'a>) -> Element<'a, Message> {
+        self.view_with(cx, std::convert::identity, None)
+    }
+
+    /// [`Self::view`] in a page whose messages are `M`, which draws the
+    /// [`Notes`] under their lines.
+    pub fn view_with<'a, M: Clone + 'a>(
+        &'a self,
+        cx: Cx<'a>,
+        on: fn(Message) -> M,
+        note: Option<DrawNote<'a, M>>,
+    ) -> Element<'a, M> {
         let t = cx.tokens;
         let accent = self.role.accent(t);
         let Some(source) = &self.source else {
@@ -1615,7 +1686,8 @@ impl State {
                 self.role.title().into(),
                 accent,
                 widgets::empty_hint(t, hint),
-            );
+            )
+            .map(on);
         };
 
         let files = &self.diff.files;
@@ -1786,12 +1858,13 @@ impl State {
         };
         let toolbar = bar_line(t, container(tools).width(Length::Fill).clip(true));
 
-        let body: Element<'a, Message> = if let Some(e) = &self.error {
+        let toolbar: Element<'a, Message> = toolbar;
+        let body: Element<'a, M> = if let Some(e) = &self.error {
             colored(t, format!("  ⚠ {e}"), t.error()).into()
         } else if self.loading && files.is_empty() {
             widgets::empty_hint(t, "loading diff…")
         } else if let Some(size) = self.held_back() {
-            Self::large_notice(t, size)
+            Self::large_notice(t, size).map(on)
         } else if let Some(f) = files.get(self.file) {
             let key = (memo::Same(self.diff.clone()), self.file);
             let rows = self.rows.get(key, || Self::rows(f).into());
@@ -1800,18 +1873,49 @@ impl State {
             let content_width = t.cols(13 + line_cols + 2);
             // A drag over lines ends when the button is let go anywhere
             // over the diff, or the mouse leaves it.
-            iced::widget::mouse_area(virtual_list(
-                self.role.list_id(),
-                rows.len(),
-                Self::row_height(t),
-                content_width,
-                self.scroll,
-                move |i| self.row_view(t, f, rows[i]),
-                Message::Scrolled,
-            ))
-            .on_release(Message::DragEnd)
-            .on_exit(Message::DragEnd)
-            .into()
+            let (id, count, height) = (self.role.list_id(), rows.len(), Self::row_height(t));
+            let after = self.noted_rows(&rows);
+            let list = if let Some(note) = note {
+                let keys: Vec<LineKey> = after
+                    .iter()
+                    .filter_map(|row| match rows[*row] {
+                        DiffRow::Line(hunk, line) => Some((self.file, hunk, line)),
+                        _ => None,
+                    })
+                    .collect();
+                virtual_list_between(
+                    id,
+                    count,
+                    height,
+                    content_width,
+                    self.scroll,
+                    move |i| self.row_view(t, f, rows[i]).map(on),
+                    move |pos| on(Message::Scrolled(pos)),
+                    Between {
+                        after,
+                        heights: &self.note_heights,
+                        render: Box::new(move |n| {
+                            container(note(keys[n])).id(note_id(keys[n])).into()
+                        }),
+                        on_height: Rc::new(move |n, tall| on(Message::NoteHeight(n, tall))),
+                    },
+                )
+            } else {
+                virtual_list(
+                    id,
+                    count,
+                    height,
+                    content_width,
+                    self.scroll,
+                    move |i| self.row_view(t, f, rows[i]),
+                    Message::Scrolled,
+                )
+                .map(on)
+            };
+            iced::widget::mouse_area(list)
+                .on_release(on(Message::DragEnd))
+                .on_exit(on(Message::DragEnd))
+                .into()
         } else {
             let hint = match source {
                 DiffSource::WorkTree(_) => "no unstaged changes left in this file",
@@ -1821,7 +1925,7 @@ impl State {
             widgets::empty_hint(t, hint)
         };
 
-        widgets::panel_with_header(t, toolbar, iced::widget::space(), body)
+        widgets::panel_with_header(t, toolbar.map(on), iced::widget::space(), body)
     }
 }
 

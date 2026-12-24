@@ -394,6 +394,11 @@ impl App {
         id: RepoId,
         update: crate::feature::Update<Requests, Output>,
     ) -> Task<Message> {
+        if let Some(tab) = self.tab_mut(id)
+            && let Some(notes) = tab.requests.take_notes()
+        {
+            tab.request_diff.set_notes(notes);
+        }
         let of = id;
         let task = update.task.map(move |m| Message::RequestsOf(of, m));
         match update.output {
@@ -436,7 +441,7 @@ impl App {
                 let role = Role::Request;
                 let go = tab
                     .request_diff
-                    .go_to_line(key, &tokens)
+                    .go_to_note(key, &tokens)
                     .map(move |done| Message::DiffFinished(id, role, done));
                 Task::batch([go, self.reveal_picked_file(id, role)])
             }

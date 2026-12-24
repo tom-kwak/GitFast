@@ -41,7 +41,7 @@ use iced::widget::{markdown, text_editor};
 
 use crate::feature::Update;
 use crate::features::context_menu::{Entry, Menu};
-use crate::features::diff_view::{LineKey, LoadedDiff};
+use crate::features::diff_view::{LineKey, LoadedDiff, Notes};
 use crate::nav::{self, Key, Moved, Nav};
 use crate::theme::Tokens;
 use crate::widgets::virtual_list::ScrollPos;
@@ -141,6 +141,8 @@ struct ShownThread {
     bodies: Vec<markdown::Content>,
     /// The code it is about.
     code: Option<Excerpt>,
+    /// Where that is in the diff, once the diff is here.
+    spot: Option<Spot>,
 }
 
 /// The picked request.
@@ -244,22 +246,43 @@ impl Picked {
                 ThreadPlace::Line(anchor) => Some(anchor),
                 ThreadPlace::File { .. } => None,
             };
-            let spot = files
+            shown.spot = files
                 .zip(anchor)
                 .and_then(|(files, anchor)| code::locate(files, anchor));
             shown.code = files
-                .zip(spot)
+                .zip(shown.spot)
                 .and_then(|(files, spot)| Excerpt::of(files, spot))
                 .or_else(|| Excerpt::from_hunk(shown.thread.hunk.as_deref()?, anchor));
         }
     }
 
+    /// It is of other commits now.
+    fn forget_diff(&mut self) {
+        self.diff = None;
+        if let Load::Ready(threads) = &mut self.threads {
+            for shown in threads {
+                shown.spot = None;
+            }
+        }
+    }
+
+    /// Whether a comment is on lines whose code only the diff has.
     fn needs_diff(&self) -> bool {
         self.diff.is_none()
             && self.threads().iter().any(|shown| {
                 matches!(shown.thread.place, ThreadPlace::Line(_)) && shown.code.is_none()
             })
     }
+}
+
+/// Where in the diff what the user writes on lines stands; `None` when the
+/// diff does not have the lines (any more).
+#[derive(Debug, Default)]
+struct Placed {
+    /// By index of the comments that wait for the review.
+    unsent: Vec<Option<LineKey>>,
+    /// The open box.
+    open: Option<LineKey>,
 }
 
 #[derive(Debug, Default)]
@@ -288,6 +311,9 @@ pub struct State {
     /// The project that is for, by host and path. It outlives the
     /// link: the login may only be away for a moment.
     written_for: Option<(String, String)>,
+    /// The dots in the diff are not what they should be.
+    notes_old: bool,
+    placed: Placed,
 }
 
 #[derive(Debug, Clone)]
@@ -532,6 +558,7 @@ impl State {
             return Update::none();
         }
         self.picked = Some(Picked::new(number));
+        self.notes_old = true;
         self.section = Section::Overview;
         self.writing.replying = None;
         self.open_composer();
@@ -693,6 +720,7 @@ impl State {
         }
         picked.diff = Some(diff);
         picked.quote();
+        self.notes_old = true;
         self.show_wanted()
     }
 
@@ -723,7 +751,39 @@ impl State {
                 "those lines are not in the diff now".into(),
             ));
         };
+        self.notes_old = true;
         Update::output(Output::ShowLine(key))
+    }
+
+    /// What stands under the lines of the diff, when it changed.
+    pub fn take_notes(&mut self) -> Option<Notes> {
+        if !std::mem::take(&mut self.notes_old) {
+            return None;
+        }
+        let mut notes = Notes::default();
+        self.placed = Placed::default();
+        let Some(picked) = &self.picked else {
+            return Some(notes);
+        };
+        let mut add = |key: Option<LineKey>, comments| {
+            if let Some(key) = key {
+                *notes.under.entry(key).or_default() += comments;
+            }
+        };
+        for shown in picked.threads() {
+            add(shown.spot.map(Spot::key), shown.thread.comments.len());
+        }
+        let unsent = self.writing.lines(picked.number).iter();
+        let key = |anchor| picked.spot(anchor).map(Spot::key);
+        self.placed.unsent = unsent.map(|line| key(&line.comment.anchor)).collect();
+        for key in &self.placed.unsent {
+            add(*key, 1);
+        }
+        let open = self.lines_open().and_then(|open| picked.spot(&open.anchor));
+        self.placed.open = open.map(Spot::key);
+        add(self.placed.open, 0);
+        notes.lit = open.map(Spot::lines);
+        Some(notes)
     }
 
     fn detailed(&mut self, detail: Box<ChangeDetail>) -> Update<Message, Output> {
@@ -743,7 +803,8 @@ impl State {
             picked.range = Load::Idle;
         }
         if moved || rebased {
-            picked.diff = None;
+            picked.forget_diff();
+            self.notes_old = true;
         }
         if moved {
             picked.checks = Load::Idle;
@@ -954,6 +1015,7 @@ impl State {
                     picked.threads_old = false;
                     picked.quote();
                     to_end = std::mem::take(&mut picked.to_end);
+                    self.notes_old = true;
                 }
                 let load = self.load_quoted();
                 if !(to_end && self.section == Section::Overview) {
@@ -1408,6 +1470,7 @@ fn shown_threads(threads: Vec<Thread>) -> Vec<ShownThread> {
                 .map(|comment| markdown::Content::parse(&comment.body))
                 .collect(),
             code: None,
+            spot: None,
             thread,
         })
         .collect()

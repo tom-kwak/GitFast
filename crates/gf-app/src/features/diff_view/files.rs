@@ -176,6 +176,17 @@ impl State {
         } else {
             widgets::file_entry(t, code, color, path, counts)
         };
+        let said: usize = self
+            .notes
+            .under
+            .range((i, 0, 0)..(i + 1, 0, 0))
+            .map(|(_, count)| count)
+            .sum();
+        let said = (said > 0).then(|| {
+            let s = if said == 1 { "" } else { "s" };
+            dim(t, format!("{said} comment{s}")).wrapping(Wrapping::None)
+        });
+        let line = line.push(said);
         let item = iced::widget::mouse_area(widgets::list_row(
             t,
             line,
