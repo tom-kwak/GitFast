@@ -584,6 +584,7 @@ impl App {
                 let status = snap.loaded.status;
                 if status || refs {
                     tab.files.touch(&touched);
+                    tab.find_in_files.files_changed();
                 }
                 relink = tab
                     .snapshot
@@ -1083,6 +1084,7 @@ impl App {
                         stop_at: None,
                         max_stdout: None,
                         line_limit: None,
+                        lines: None,
                     },
                 );
                 tokio::pin!(fut);

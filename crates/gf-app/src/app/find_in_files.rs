@@ -2,8 +2,6 @@
 //! searches with the tab's repository, and shows what was picked in the
 //! Files tab — ⌘⇧F there comes back to the results.
 
-use std::sync::Arc;
-
 use gf_core::model::RepoId;
 use gf_git::FileVersion;
 use iced::Task;
@@ -13,7 +11,7 @@ use super::{App, Message, Shortcut, focus::KeyInput, repo_tabs};
 use crate::feature::Feature;
 use crate::features::code_view;
 use crate::features::command_log::NoteKind;
-use crate::features::find_in_files::{self, INPUT_ID, MASK_ID, Output, Results, Toggle};
+use crate::features::find_in_files::{self, INPUT_ID, MASK_ID, Output, Toggle};
 use crate::nav::Key;
 
 /// The files searched: a bare repository has none on disk, its HEAD's are.
@@ -42,6 +40,10 @@ impl App {
         if let Some(query) = query {
             state.set_query(query);
         }
+        // The Files tab has the list already.
+        if let Some(files) = tab.files.current_list() {
+            state.know_files(files);
+        }
         let reshown = state.reshown(&tokens);
         // On the row picked last: the next result is one key away.
         let search = state.refresh().map(|request| self.run_find(request));
@@ -67,13 +69,14 @@ impl App {
         &mut self,
         id: RepoId,
         generation: u64,
-        result: Result<Arc<Results>, String>,
+        result: Result<find_in_files::Found, String>,
     ) -> Task<Message> {
         let open = self.find_in_files_open && self.active_tab().is_some_and(|t| t.repo.id() == id);
-        let taken = self
+        let tokens = self.tokens.clone();
+        let scroll = self
             .tab_mut(id)
-            .is_some_and(|tab| tab.find_in_files.found(generation, result));
-        if taken && open {
+            .is_some_and(|tab| tab.find_in_files.found(generation, result, &tokens));
+        if scroll && open {
             self.active_tab()
                 .map_or_else(Task::none, |tab| tab.find_in_files.reshown(&self.tokens))
         } else {

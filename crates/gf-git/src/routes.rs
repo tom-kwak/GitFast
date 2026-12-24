@@ -194,13 +194,15 @@ impl Repository {
         self.cli.search_commits(scope, term, cancel).await
     }
     /// Lines of the working tree's files that match `query` (the `HEAD`
-    /// tree in a bare repository); see [`crate::ops::grep`].
+    /// tree in a bare repository); see [`crate::ops::grep`]. `found`
+    /// receives them as git finds them.
     pub async fn grep(
         &self,
         query: &crate::ops::grep::GrepQuery,
         cancel: crate::CancellationToken,
+        found: Option<tokio::sync::mpsc::UnboundedSender<Vec<crate::ops::grep::GrepMatch>>>,
     ) -> Result<crate::ops::grep::GrepResult> {
-        self.cli.grep(query, cancel).await
+        self.cli.grep(query, cancel, found).await
     }
     /// The files [`Self::grep`] searches, by path only (Find in Files'
     /// file name matches); see [`crate::ops::grep`].
@@ -208,7 +210,7 @@ impl Repository {
         &self,
         paths: &[String],
         cancel: crate::CancellationToken,
-    ) -> Result<Vec<PathBuf>> {
+    ) -> Result<crate::ops::grep::FileList> {
         self.cli.searched_files(paths, cancel).await
     }
     /// Row of `oid` in the history `query` lists (0 = newest), found by

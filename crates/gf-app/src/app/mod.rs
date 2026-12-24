@@ -290,7 +290,7 @@ pub enum Message {
     FindInFilesFound(
         RepoId,
         u64,
-        Result<Arc<crate::features::find_in_files::Results>, String>,
+        Result<crate::features::find_in_files::Found, String>,
     ),
     /// The input method started (`true`) or stopped composing text.
     Composing(bool),

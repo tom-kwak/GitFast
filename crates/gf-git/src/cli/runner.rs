@@ -69,6 +69,9 @@ pub struct RunOptions {
     /// at the limit and the run counts as a success. For listings that may
     /// be endless or have endless lines (`git grep` in minified files).
     pub line_limit: Option<LineLimit>,
+    /// With `line_limit`: receives the kept lines as they are read, whole
+    /// lines only (their separators included). Stdout holds them all too.
+    pub lines: Option<mpsc::UnboundedSender<Vec<u8>>>,
 }
 
 /// See [`RunOptions::line_limit`].
@@ -356,17 +359,30 @@ impl GitRunner {
             let stop_at = opts.stop_at.clone().filter(|l| !l.is_empty());
             let max_stdout = opts.max_stdout;
             let line_limit = opts.line_limit;
+            let lines_to = opts.lines;
             tokio::spawn(async move {
                 let mut buf = Vec::new();
                 if let Some(limit) = line_limit {
                     let mut capper = LineCapper::new(limit);
                     let mut chunk = [0u8; 16 * 1024];
+                    let mut sent = 0;
                     loop {
                         let n = pipe.read(&mut chunk).await?;
                         if n == 0 {
                             break;
                         }
-                        if capper.feed(&chunk[..n], &mut buf) {
+                        let from = buf.len();
+                        let full = capper.feed(&chunk[..n], &mut buf);
+                        if let Some(tx) = &lines_to
+                            && let Some(last) =
+                                buf[from..].iter().rposition(|&b| b == limit.separator)
+                        {
+                            let end = from + last + 1;
+                            // Nobody listening is fine: stdout has it all.
+                            let _ = tx.send(buf[sent..end].to_vec());
+                            sent = end;
+                        }
+                        if full {
                             let _ = found_tx.send(Stop::Found);
                             break;
                         }

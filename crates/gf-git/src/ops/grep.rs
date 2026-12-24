@@ -6,6 +6,7 @@
 use std::path::PathBuf;
 
 use gf_core::{GfError, Result};
+use tokio::sync::mpsc;
 use tokio_util::sync::CancellationToken;
 
 use crate::backend::{CliBackend, LogOps};
@@ -22,8 +23,13 @@ pub const GREP_LINE_BYTES: usize = 4096;
 
 /// The revision searched in a bare repository.
 const BARE_REVISION: &str = "HEAD";
-/// Paths read at most for Find in Files' name matches: a listing past it
-/// (a huge monorepo) is cut instead of failing the search.
+/// Threads git reads files with. Its default, one per core, is slower:
+/// most of the time goes to opening files, where they wait for each other
+/// (a 10-core Mac, 30,000 source files: 780 ms, with four 500 ms; 100,000
+/// small ones: 2.5 s, with four 1.3 s).
+const GREP_THREADS: &str = "--threads=4";
+/// Paths one listing has at most: a longer one (a huge monorepo) is cut
+/// instead of failing, and says so ([`FileList::truncated`]).
 pub const FILE_LIST_LIMIT: usize = 200_000;
 
 /// What to search for, and where.
@@ -53,6 +59,7 @@ impl GrepQuery {
             // `submodule.recurse` would turn it on, and git refuses it
             // together with `--untracked`.
             "--no-recurse-submodules",
+            GREP_THREADS,
         ]
         .into_iter()
         .map(str::to_owned)
@@ -99,6 +106,15 @@ pub struct GrepResult {
     /// At most [`GREP_LIMIT`].
     pub matches: Vec<GrepMatch>,
     /// More lines matched than were returned.
+    pub truncated: bool,
+}
+
+/// The files of a repository, in path order.
+#[derive(Debug, Clone, Default, PartialEq, Eq)]
+pub struct FileList {
+    /// At most [`FILE_LIST_LIMIT`].
+    pub files: Vec<PathBuf>,
+    /// There are more files than were listed.
     pub truncated: bool,
 }
 
@@ -152,10 +168,10 @@ impl CliBackend {
         &self,
         paths: &[String],
         cancel: CancellationToken,
-    ) -> Result<Vec<PathBuf>> {
+    ) -> Result<FileList> {
         let bare = self.handle().is_bare();
         if bare && !self.head_exists().await? {
-            return Ok(Vec::new());
+            return Ok(FileList::default());
         }
         // `ls-tree` takes no pathspec magic (`:!x`) nor globs: in a bare
         // repository, grep lists the files of HEAD that a mask selects.
@@ -194,7 +210,8 @@ impl CliBackend {
                 RunOptions {
                     cancel: Some(cancel),
                     line_limit: Some(LineLimit {
-                        lines: FILE_LIST_LIMIT,
+                        // One more tells that there were more.
+                        lines: FILE_LIST_LIMIT + 1,
                         line_bytes: 4096,
                         separator: 0,
                     }),
@@ -213,20 +230,27 @@ impl CliBackend {
         } else {
             String::new()
         };
+        let read = split_records(&out.stdout, 0).count();
         let mut files = parse_file_list(&out.stdout, prefix.as_bytes());
         // `--cached` and `--others` each list in path order.
         files.sort();
         files.dedup();
-        Ok(files)
+        files.truncate(FILE_LIST_LIMIT);
+        Ok(FileList {
+            files,
+            truncated: read > FILE_LIST_LIMIT,
+        })
     }
 
     /// Lines of the working tree's files (`HEAD` in a bare repository) that
     /// match `query`. Stops reading at [`GREP_LIMIT`] lines. No match is
     /// an empty result; an invalid pattern is an error with git's reason.
+    /// `found` receives the same matches, in order, as git finds them.
     pub(crate) async fn grep(
         &self,
         query: &GrepQuery,
         cancel: CancellationToken,
+        found: Option<mpsc::UnboundedSender<Vec<GrepMatch>>>,
     ) -> Result<GrepResult> {
         if query.pattern.is_empty() || query.pattern.contains('\n') {
             return Ok(GrepResult::default());
@@ -236,21 +260,43 @@ impl CliBackend {
             .command(query.to_args(bare))
             .read_only()
             .allow_failure();
-        let out = self
-            .runner()
-            .run_with(
-                &cmd,
-                RunOptions {
-                    cancel: Some(cancel),
-                    line_limit: Some(LineLimit {
-                        lines: GREP_LIMIT + 1,
-                        line_bytes: GREP_LINE_BYTES,
-                        separator: b'\n',
-                    }),
-                    ..RunOptions::default()
-                },
-            )
-            .await?;
+        let prefix = if bare {
+            format!("{BARE_REVISION}:")
+        } else {
+            String::new()
+        };
+        let (lines, mut read) = mpsc::unbounded_channel::<Vec<u8>>();
+        let options = RunOptions {
+            cancel: Some(cancel),
+            line_limit: Some(LineLimit {
+                lines: GREP_LIMIT + 1,
+                line_bytes: GREP_LINE_BYTES,
+                separator: b'\n',
+            }),
+            lines: found.is_some().then_some(lines),
+            ..RunOptions::default()
+        };
+        let mut room = GREP_LIMIT;
+        let mut forward = |lines: Vec<u8>| {
+            let mut matches = parse_grep(&lines, &prefix);
+            matches.truncate(room);
+            room -= matches.len();
+            if let Some(found) = found.as_ref().filter(|_| !matches.is_empty()) {
+                let _ = found.send(matches);
+            }
+        };
+        let run = self.runner().run_with(&cmd, options);
+        tokio::pin!(run);
+        let out = loop {
+            tokio::select! {
+                Some(lines) = read.recv() => forward(lines),
+                out = &mut run => break out?,
+            }
+        };
+        // Everything git wrote was sent before the run ended.
+        while let Ok(lines) = read.try_recv() {
+            forward(lines);
+        }
         match out.exit_code {
             Some(0) => {}
             // Nothing matched (stderr may still hold warnings, such as an
@@ -268,11 +314,6 @@ impl CliBackend {
                 }));
             }
         }
-        let prefix = if bare {
-            format!("{BARE_REVISION}:")
-        } else {
-            String::new()
-        };
         let mut matches = parse_grep(&out.stdout, &prefix);
         let truncated = matches.len() > GREP_LIMIT;
         matches.truncate(GREP_LIMIT);
@@ -350,7 +391,7 @@ sub/\xed\x95\x9c \xea\xb8\x80.txt\x001\x003\x00x hello\n";
             paths: vec!["*.rs".into()],
         };
         let args = query.to_args(false);
-        let tail: Vec<&str> = args.iter().map(String::as_str).skip(7).collect();
+        let tail: Vec<&str> = args.iter().map(String::as_str).skip(8).collect();
         assert_eq!(
             tail,
             [

@@ -16,7 +16,8 @@
 //!
 //! - Typing searches after a short pause; a newer query cancels the
 //!   running one. Older results stay on screen, dimmed and not pickable,
-//!   until the new ones arrive, so typing does not flash.
+//!   until the first new ones arrive, so typing does not flash. The rest
+//!   is added below while git searches on.
 //! - FILES on top: the files whose path matches, whatever their content
 //!   (those matching in the file name first). ⏎ opens one at its top.
 //! - Below, matching lines grouped by file. ↑/↓ move between files of
@@ -36,10 +37,13 @@ use std::path::{Path, PathBuf};
 use std::sync::Arc;
 use std::time::Duration;
 
-use gf_git::{CancellationToken, GrepQuery, GrepResult, Repository};
+use gf_git::{CancellationToken, FileList, GrepMatch, GrepQuery, Repository};
+use iced::futures::SinkExt;
 use iced::widget::{Row, column, container, mouse_area, row, space, text_input};
 use iced::{Element, Length, Padding, Task};
 use regex::{Regex, RegexBuilder};
+use tokio::sync::OnceCell;
+use tokio::time::Instant;
 
 use crate::feature::{Cx, Feature, Update};
 use crate::features::context_menu::{self, Entry, Menu};
@@ -56,6 +60,14 @@ const LIST_ID: &str = "gf-find-in-files-results";
 
 /// Typing pause before a search starts.
 const DELAY: Duration = Duration::from_millis(150);
+/// From the first match to showing it: what comes right after it (the
+/// files found by name) is shown with it, not a moment later above it.
+const FIRST_PAUSE: Duration = Duration::from_millis(20);
+/// Between showing more and more of a running search.
+const NEXT_PAUSE: Duration = Duration::from_millis(100);
+/// Rows below the row to come back to that must be there before a running
+/// search is shown: about a screen, so the list can scroll there.
+const KEEP_ROWS: usize = 100;
 /// Characters of a matching line shown before its first match.
 const LEAD_CHARS: usize = 32;
 /// Characters of a matching line shown at most.
@@ -94,19 +106,33 @@ impl Toggle {
 
 /// What the search found, ready to draw: the files whose path matches,
 /// then one row per file and per matching line, in git's (path) order.
-#[derive(Debug, Default)]
+#[derive(Debug, Default, Clone)]
 pub struct Results {
     names: Vec<Named>,
     /// More files matched by path than are listed.
     names_truncated: bool,
+    /// The repository has more files than were looked at by path.
+    names_partial: bool,
+    /// The files were looked at by path (none may have matched).
+    names_known: bool,
     files: Vec<FileGroup>,
-    matches: Vec<Found>,
+    matches: Vec<FoundLine>,
     rows: Vec<Line>,
     truncated: bool,
 }
 
+/// The files whose path matches.
+#[derive(Debug, Default)]
+struct Names {
+    files: Vec<Named>,
+    /// More matched.
+    truncated: bool,
+    /// The repository has more files than were looked at.
+    partial: bool,
+}
+
 /// A file whose path matches.
-#[derive(Debug)]
+#[derive(Debug, Clone)]
 struct Named {
     path: PathBuf,
     /// The path as shown (`/` between folders).
@@ -115,7 +141,7 @@ struct Named {
     marks: Vec<Range<usize>>,
 }
 
-#[derive(Debug)]
+#[derive(Debug, Clone)]
 struct FileGroup {
     path: PathBuf,
     /// The path as shown (`/` between folders).
@@ -123,8 +149,8 @@ struct FileGroup {
     count: usize,
 }
 
-#[derive(Debug)]
-struct Found {
+#[derive(Debug, Clone)]
+struct FoundLine {
     file: usize,
     line: u32,
     column: u32,
@@ -154,6 +180,53 @@ impl Results {
         self.names.len()
     }
 
+    /// More matching lines, below the ones there are: each is cut to the
+    /// part around its matches. A file's lines come together.
+    fn add(&mut self, matches: Vec<GrepMatch>, matcher: Option<&Regex>) {
+        for m in matches {
+            if self.files.last().is_none_or(|f| f.path != m.path) {
+                self.rows.push(Line::File(self.files.len()));
+                self.files.push(FileGroup {
+                    label: format::repo_path(&m.path),
+                    path: m.path,
+                    count: 0,
+                });
+            }
+            let file = self.files.len() - 1;
+            self.files[file].count += 1;
+            let (preview, marks) = preview(&m.text, matcher, m.column);
+            self.rows.push(Line::Match(self.matches.len()));
+            self.matches.push(FoundLine {
+                file,
+                line: m.line,
+                column: m.column,
+                preview,
+                marks,
+            });
+        }
+    }
+
+    /// The files found by path, on top. Called once.
+    fn set_names(&mut self, names: Names) {
+        self.names_known = true;
+        self.names_truncated = names.truncated;
+        self.names_partial = names.partial;
+        self.names = names.files;
+        if !self.names.is_empty() {
+            let names = (0..self.names.len()).map(Line::Name);
+            self.rows
+                .splice(0..0, std::iter::once(Line::Names).chain(names));
+        }
+    }
+
+    /// The rows above the matching lines' ones.
+    fn name_rows(&self) -> usize {
+        match self.names.len() {
+            0 => 0,
+            n => n + 1,
+        }
+    }
+
     /// A row the selection can be on: a file found by name or a matching
     /// line (not the headings above them).
     fn is_stop(&self, row: usize) -> bool {
@@ -166,66 +239,16 @@ impl Results {
     }
 }
 
-/// Picks the `files` whose path matches and groups `result` by file,
-/// cutting each matching line to the part around its matches. `root`: the
-/// working tree, where a listed file must still be (tracked files deleted
-/// from the disk, submodules and links to folders are left out); `None`
-/// in a bare repository. Runs on a
-/// blocking worker: it looks at every path and match.
-pub fn prepare(
-    result: GrepResult,
-    files: Vec<PathBuf>,
-    pattern: &str,
-    options: Options,
-    root: Option<&Path>,
-) -> Results {
-    let matcher = matcher(pattern, options);
-    let (names, names_truncated) = match &matcher {
-        Some(re) => named(files, re, root),
-        None => (Vec::new(), false),
-    };
-    let mut out = Results {
-        truncated: result.truncated,
-        names_truncated,
-        ..Results::default()
-    };
-    if !names.is_empty() {
-        out.rows.push(Line::Names);
-        out.rows.extend((0..names.len()).map(Line::Name));
-    }
-    out.names = names;
-    for m in result.matches {
-        if out.files.last().is_none_or(|f| f.path != m.path) {
-            out.rows.push(Line::File(out.files.len()));
-            out.files.push(FileGroup {
-                label: format::repo_path(&m.path),
-                path: m.path,
-                count: 0,
-            });
-        }
-        let file = out.files.len() - 1;
-        out.files[file].count += 1;
-        let (preview, marks) = preview(&m.text, matcher.as_ref(), m.column);
-        out.rows.push(Line::Match(out.matches.len()));
-        out.matches.push(Found {
-            file,
-            line: m.line,
-            column: m.column,
-            preview,
-            marks,
-        });
-    }
-    out
-}
-
 /// The files of `files` whose path `re` matches: those matching in the
 /// file name, then those matching only in a folder name, each in path
-/// order, at most [`NAME_LIMIT`]; and whether more matched.
-fn named(files: Vec<PathBuf>, re: &Regex, root: Option<&Path>) -> (Vec<Named>, bool) {
+/// order, at most [`NAME_LIMIT`]. `root`: the working tree, where a listed
+/// file must still be (tracked files deleted from the disk, submodules and
+/// links to folders are left out); `None` in a bare repository.
+fn named(list: &FileList, re: &Regex, root: Option<&Path>) -> Names {
     let mut in_name = Vec::new();
     let mut in_folder = Vec::new();
-    for path in files {
-        let label = format::repo_path(&path);
+    for path in &list.files {
+        let label = format::repo_path(path);
         let marks: Vec<Range<usize>> = re
             .find_iter(&label)
             .filter(|m| !m.is_empty())
@@ -247,10 +270,14 @@ fn named(files: Vec<PathBuf>, re: &Regex, root: Option<&Path>) -> (Vec<Named>, b
         }
         // A file to open: not gone from the disk, nor a folder (a
         // submodule or a link to a folder; a link to a file is fine).
-        if root.is_some_and(|root| !root.join(&path).metadata().is_ok_and(|m| m.is_file())) {
+        if root.is_some_and(|root| !root.join(path).metadata().is_ok_and(|m| m.is_file())) {
             continue;
         }
-        tier.push(Named { path, label, marks });
+        tier.push(Named {
+            path: path.clone(),
+            label,
+            marks,
+        });
         if in_name.len() > NAME_LIMIT {
             break;
         }
@@ -259,7 +286,11 @@ fn named(files: Vec<PathBuf>, re: &Regex, root: Option<&Path>) -> (Vec<Named>, b
     names.extend(in_folder);
     let truncated = names.len() > NAME_LIMIT;
     names.truncate(NAME_LIMIT);
-    (names, truncated)
+    Names {
+        files: names,
+        truncated,
+        partial: list.truncated,
+    }
 }
 
 /// The search as a Rust regex, to mark matches in the lines git found.
@@ -379,44 +410,135 @@ pub struct Request {
     query: GrepQuery,
     options: Options,
     cancel: CancellationToken,
+    files: Files,
+}
+
+/// What a running search found so far.
+#[derive(Debug, Clone)]
+pub struct Found {
+    pub results: Arc<Results>,
+    /// The search ended: there is no more.
+    pub done: bool,
 }
 
 /// Waits for the typing pause, then runs `request` (cancelled by a newer
-/// one) and prepares what it found.
-pub fn search(repo: Repository, request: Request) -> Task<(u64, Result<Arc<Results>, String>)> {
+/// one). Answers while git still searches: files and lines are shown as
+/// they are found, in path order, so later ones only go below. The files
+/// found by name go on top whenever they are known.
+pub fn search(repo: Repository, request: Request) -> Task<(u64, Result<Found, String>)> {
+    let generation = request.generation;
+    let stream = iced::stream::channel(
+        4,
+        async move |mut out: iced::futures::channel::mpsc::Sender<_>| {
+            tokio::select! {
+                () = request.cancel.cancelled() => return,
+                () = tokio::time::sleep(DELAY) => {}
+            }
+            let last = run(&repo, request, &mut out).await;
+            let _ = out.send(last).await;
+        },
+    );
+    Task::run(stream, move |found| (generation, found))
+}
+
+/// Sends what is found meanwhile to `out`; the answer is the last one.
+async fn run(
+    repo: &Repository,
+    request: Request,
+    out: &mut iced::futures::channel::mpsc::Sender<Result<Found, String>>,
+) -> Result<Found, String> {
     let Request {
-        generation,
         query,
         options,
         cancel,
+        files,
+        ..
     } = request;
-    Task::perform(
-        async move {
-            tokio::select! {
-                () = cancel.cancelled() => return Err("search cancelled".to_owned()),
-                () = tokio::time::sleep(DELAY) => {}
+    let matcher = matcher(&query.pattern, options);
+    let (sender, mut batches) = tokio::sync::mpsc::unbounded_channel();
+    let grep = repo.grep(&query, cancel, Some(sender));
+    let names = names(repo, &query.paths, files, matcher.clone());
+    tokio::pin!(grep, names);
+    let mut results = Results::default();
+    let mut ended = false;
+    // When to show what came since the last time.
+    let mut due: Option<Instant> = None;
+    let mut pause = FIRST_PAUSE;
+    while !(ended && results.names_known) {
+        let news = tokio::select! {
+            biased;
+            Some(matches) = batches.recv() => {
+                results.add(matches, matcher.as_ref());
+                true
             }
-            let (result, files) = tokio::join!(
-                repo.grep(&query, cancel.clone()),
-                repo.searched_files(&query.paths, cancel)
-            );
-            let result = result.map_err(|e| e.to_string())?;
-            // The name matches are extra: their failure keeps the content
-            // matches (a cancel still stops the search above).
-            let files = files.unwrap_or_else(|e| {
-                tracing::warn!(error = %e, "find in files: listing files failed");
-                Vec::new()
-            });
-            let root = (!repo.handle().is_bare()).then(|| repo.cwd().to_path_buf());
-            let pattern = query.pattern;
-            tokio::task::spawn_blocking(move || {
-                Arc::new(prepare(result, files, &pattern, options, root.as_deref()))
-            })
-            .await
-            .map_err(|e| e.to_string())
-        },
-        move |result| (generation, result),
-    )
+            result = &mut grep, if !ended => {
+                results.truncated = result.map_err(|e| e.to_string())?.truncated;
+                ended = true;
+                false
+            }
+            names = &mut names, if !results.names_known => {
+                results.set_names(names);
+                !results.names.is_empty()
+            }
+            () = tokio::time::sleep_until(due.unwrap_or_else(Instant::now)), if due.is_some() => {
+                let results = Arc::new(results.clone());
+                let _ = out.send(Ok(Found { results, done: false })).await;
+                due = None;
+                pause = NEXT_PAUSE;
+                false
+            }
+        };
+        if news && due.is_none() {
+            due = Some(Instant::now() + pause);
+        }
+    }
+    while let Ok(matches) = batches.try_recv() {
+        results.add(matches, matcher.as_ref());
+    }
+    Ok(Found {
+        results: Arc::new(results),
+        done: true,
+    })
+}
+
+/// The files to look for names in, read once for all the searches that
+/// share it.
+type Files = Arc<OnceCell<Arc<FileList>>>;
+
+/// The files whose path `matcher` matches. They are extra: when they
+/// cannot be listed, the lines found stay.
+async fn names(repo: &Repository, paths: &[String], files: Files, matcher: Option<Regex>) -> Names {
+    let Some(matcher) = matcher else {
+        return Names::default();
+    };
+    // On its own: typing cancels this search, but the next one needs the
+    // same list. Started over each time, a slow listing would never end.
+    let listing = {
+        let (repo, paths) = (repo.clone(), paths.to_vec());
+        tokio::spawn(async move {
+            let read = async || {
+                let list = repo.searched_files(&paths, CancellationToken::new());
+                list.await.map(Arc::new)
+            };
+            files.get_or_try_init(read).await.cloned()
+        })
+    };
+    let list = match listing.await {
+        Ok(Ok(list)) => list,
+        Ok(Err(e)) => {
+            tracing::warn!(error = %e, "find in files: listing files failed");
+            return Names::default();
+        }
+        Err(e) => {
+            tracing::warn!(error = %e, "find in files: listing files failed");
+            return Names::default();
+        }
+    };
+    let root = (!repo.handle().is_bare()).then(|| repo.cwd().to_path_buf());
+    // It looks at every path.
+    tokio::task::spawn_blocking(move || named(&list, &matcher, root.as_deref()))
+        .await
+        .unwrap_or_default()
 }
 
 /// Where a picked match is.
@@ -440,12 +562,17 @@ pub struct State {
     generation: u64,
     cancel: Option<CancellationToken>,
     results: Arc<Results>,
-    /// A search for the current query is running: the results on screen
-    /// answer an older one.
+    /// A search for the current query is running.
     pending: bool,
+    /// The results on screen answer an older query.
+    stale: bool,
+    /// The files last looked at by name, and the mask they are of.
+    files: Option<(Vec<String>, Files)>,
     error: Option<String>,
     /// The selected row (a file found by name or a matching line).
     selected: Option<usize>,
+    /// The user picked a row or moved to it.
+    moved: bool,
     /// The row to select and the scroll to keep when the same search
     /// comes back ([`Self::refresh`]).
     keep: Option<(usize, ScrollPos)>,
@@ -537,11 +664,15 @@ impl State {
         self.error = None;
         if self.query.is_empty() {
             self.pending = false;
+            self.stale = false;
             self.results = Arc::default();
             self.selected = None;
             return None;
         }
         self.pending = true;
+        self.stale = true;
+        let paths = pathspecs(&self.mask);
+        let files = self.files_of(&paths);
         let cancel = CancellationToken::new();
         self.cancel = Some(cancel.clone());
         Some(Request {
@@ -551,16 +682,43 @@ impl State {
                 case_sensitive: self.options.case_sensitive,
                 whole_word: self.options.whole_word,
                 regex: self.options.regex,
-                paths: pathspecs(&self.mask),
+                paths,
             },
             options: self.options,
             cancel,
+            files,
         })
+    }
+
+    /// The list for searches in `paths`: the last one while it holds.
+    fn files_of(&mut self, paths: &[String]) -> Files {
+        match &self.files {
+            Some((of, files)) if of == paths => files.clone(),
+            _ => {
+                let files = Files::default();
+                self.files = Some((paths.to_vec(), files.clone()));
+                files
+            }
+        }
+    }
+
+    /// Files may have come or gone: the next search lists them again.
+    pub fn files_changed(&mut self) {
+        self.files = None;
+    }
+
+    /// `list` is every file there is now: no need to read it again.
+    pub fn know_files(&mut self, list: Arc<FileList>) {
+        if self.files.is_none() {
+            self.files = Some((Vec::new(), Arc::new(OnceCell::new_with(Some(list)))));
+        }
     }
 
     /// Stops a running search (the window closed): its results would
     /// answer a search nobody waits for.
     pub fn pause(&mut self) {
+        // Not kept in memory for a closed window.
+        self.files = None;
         if let Some(cancel) = self.cancel.take() {
             cancel.cancel();
         }
@@ -570,33 +728,62 @@ impl State {
         }
     }
 
-    /// Takes the answer to search `generation`; `false` when it answers an
-    /// older one (dropped). The first match is selected.
-    pub fn found(&mut self, generation: u64, result: Result<Arc<Results>, String>) -> bool {
+    /// Takes what search `generation` found (more may come until it is
+    /// done); an older search's is dropped. The first match is selected.
+    /// True when the list has to be scrolled to where it is now
+    /// ([`Self::reshown`]).
+    pub fn found(&mut self, generation: u64, found: Result<Found, String>, t: &Tokens) -> bool {
         if generation != self.generation || !self.pending {
             return false;
         }
-        self.pending = false;
-        self.cancel = None;
-        match result {
-            Ok(results) => {
-                let (row, scroll) = self.keep.take().unwrap_or_default();
-                self.selected = results.stop_from(row).or_else(|| results.stop_from(0));
-                self.results = results;
-                self.scroll = scroll;
-            }
+        let Found { results, done } = match found {
+            Ok(found) => found,
             Err(error) => {
+                self.pending = false;
+                self.stale = false;
+                self.cancel = None;
                 self.results = Arc::default();
                 self.selected = None;
                 self.error = Some(error);
+                return true;
             }
+        };
+        if let Some((row, _)) = self.keep
+            && !done
+            && !(results.names_known && results.rows.len() > row + KEEP_ROWS)
+        {
+            // The row to come back to is not there yet.
+            return false;
         }
-        true
+        if done {
+            self.pending = false;
+            self.cancel = None;
+        }
+        let first = std::mem::take(&mut self.stale);
+        let above = results.name_rows() - if first { 0 } else { self.results.name_rows() };
+        let scroll = if first {
+            let (row, scroll) = self.keep.take().unwrap_or_default();
+            self.selected = results.stop_from(row).or_else(|| results.stop_from(0));
+            self.scroll = scroll;
+            self.moved = false;
+            true
+        } else if above > 0 && !self.moved && self.scroll.offset <= 0.0 {
+            // The files found by name came late: they are first.
+            self.selected = results.stop_from(0);
+            true
+        } else {
+            // Rows came above the one the user is on: it stays where it is.
+            self.selected = self.selected.map(|row| row + above);
+            self.scroll.offset += above as f32 * row_height(t);
+            above > 0
+        };
+        self.results = results;
+        scroll
     }
 
     /// Rows can be picked: they answer the current query.
     fn ready(&self) -> bool {
-        !self.pending && self.error.is_none()
+        !self.stale && self.error.is_none()
     }
 
     /// ↑/↓/Page/Home/End over the matching lines; the task scrolls the
@@ -620,6 +807,7 @@ impl State {
             return Task::none();
         }
         self.selected = Some(next);
+        self.moved = true;
         // The heading above a group's first row comes into view too.
         let top = if results.is_stop(next.wrapping_sub(1)) {
             next
@@ -766,6 +954,7 @@ impl Feature for State {
                 match self.target(row) {
                     Some(target) => {
                         self.selected = self.results.stop_from(row);
+                        self.moved = true;
                         Update::output(Output::Open(target))
                     }
                     None => Update::none(),
@@ -779,6 +968,7 @@ impl Feature for State {
                     return Update::none();
                 };
                 self.selected = self.results.stop_from(row);
+                self.moved = true;
                 Update::output(Output::Menu(self.menu(&target)))
             }
             Message::Scrolled(pos) => {
@@ -875,7 +1065,7 @@ impl Feature for State {
         };
 
         let keys = "↑↓ move · ⏎ open · ⌘⏎ editor · ⇥ file mask · esc close";
-        let footer = if self.pending && !results.rows.is_empty() {
+        let footer = if self.stale && !results.rows.is_empty() {
             "Searching… · esc close".to_owned()
         } else if results.rows.is_empty() || self.error.is_some() {
             "⌥⌘C match case · ⌥⌘W whole words · ⌥⌘R regex · esc close".to_owned()
@@ -889,7 +1079,13 @@ impl Feature for State {
                 let names = format::count(results.names.len() as u64, "file");
                 found = format!("{names} by name · {found}");
             }
-            if results.truncated {
+            if results.names_partial {
+                let looked = gf_git::FILE_LIST_LIMIT;
+                found = format!("{found} · names: only {looked} files, use a file mask");
+            }
+            if self.pending {
+                format!("{found} so far · searching… · {keys}")
+            } else if results.truncated {
                 format!("first {found} · narrow your search · {keys}")
             } else {
                 format!("{found} · {keys}")
@@ -1101,19 +1297,53 @@ mod tests {
     use super::*;
     use gf_git::GrepMatch;
 
-    fn grep(lines: &[(&str, u32, u32, &str)]) -> GrepResult {
-        GrepResult {
-            matches: lines
-                .iter()
-                .map(|&(path, line, column, text)| GrepMatch {
-                    path: path.into(),
-                    line,
-                    column,
-                    text: text.into(),
-                })
-                .collect(),
+    fn grep(lines: &[(&str, u32, u32, &str)]) -> Vec<GrepMatch> {
+        lines
+            .iter()
+            .map(|&(path, line, column, text)| GrepMatch {
+                path: path.into(),
+                line,
+                column,
+                text: text.into(),
+            })
+            .collect()
+    }
+
+    /// What a search ends with.
+    fn prepare(
+        matches: Vec<GrepMatch>,
+        files: Vec<PathBuf>,
+        pattern: &str,
+        options: Options,
+        root: Option<&Path>,
+    ) -> Results {
+        let matcher = matcher(pattern, options);
+        let mut out = Results::default();
+        out.add(matches, matcher.as_ref());
+        let list = FileList {
+            files,
             truncated: false,
-        }
+        };
+        out.set_names(named(&list, &matcher.unwrap(), root));
+        out
+    }
+
+    /// The whole answer to a search; whether it was taken.
+    fn found(state: &mut State, generation: u64, result: Result<Arc<Results>, String>) -> bool {
+        let found = result.map(|results| Found {
+            results,
+            done: true,
+        });
+        state.found(generation, found, &crate::theme::preset("dark"))
+    }
+
+    /// What a search found so far.
+    fn so_far(state: &mut State, generation: u64, results: Results) -> bool {
+        let found = Found {
+            results: Arc::new(results),
+            done: false,
+        };
+        state.found(generation, Ok(found), &crate::theme::preset("dark"))
     }
 
     fn searched(state: &mut State, query: &str) -> u64 {
@@ -1309,7 +1539,7 @@ mod tests {
         // A submodule or a link to a folder: listed by git, not a file.
         std::fs::create_dir(dir.path().join("module.rs")).unwrap();
         let r = prepare(
-            GrepResult::default(),
+            Vec::new(),
             vec!["gone.rs".into(), "kept.rs".into(), "module.rs".into()],
             ".rs",
             Options::default(),
@@ -1324,7 +1554,7 @@ mod tests {
         let mut state = State::default();
         let generation = searched(&mut state, "needle");
         let results = by_name(&["src/needle.rs"], "needle", Options::default());
-        assert!(state.found(generation, Ok(Arc::new(results))));
+        assert!(found(&mut state, generation, Ok(Arc::new(results))));
         assert_eq!(state.selected, Some(1));
         match state.update(Message::Activate(1)).output {
             Some(Output::Open(target)) => {
@@ -1362,11 +1592,14 @@ mod tests {
         let mut state = State::default();
         let old = searched(&mut state, "nee");
         let new = searched(&mut state, "needle");
-        assert!(!state.found(old, Ok(sample())), "an older search");
+        assert!(!found(&mut state, old, Ok(sample())), "an older search");
         assert!(state.results.rows.is_empty());
-        assert!(state.found(new, Ok(sample())));
+        assert!(found(&mut state, new, Ok(sample())));
         assert_eq!(state.selected, Some(1), "the first match, not the file");
-        assert!(!state.found(new, Ok(Arc::default())), "answered already");
+        assert!(
+            !found(&mut state, new, Ok(Arc::default())),
+            "answered already"
+        );
 
         // Typing again: the rows stay, but ⏎ waits for the new results.
         let update = state.update(Message::Query("needles".into()));
@@ -1380,7 +1613,7 @@ mod tests {
     fn clearing_the_text_clears_the_results_without_searching() {
         let mut state = State::default();
         let g = searched(&mut state, "needle");
-        state.found(g, Ok(sample()));
+        found(&mut state, g, Ok(sample()));
         let update = state.update(Message::Query(String::new()));
         assert!(update.output.is_none());
         assert!(state.results.rows.is_empty());
@@ -1392,7 +1625,7 @@ mod tests {
         let t = crate::theme::preset("dark");
         let mut state = State::default();
         let g = searched(&mut state, "needle");
-        state.found(g, Ok(sample()));
+        found(&mut state, g, Ok(sample()));
         let _ = state.move_by::<()>(Key::Down, &t);
         assert_eq!(state.selected, Some(2));
         let _ = state.move_by::<()>(Key::Down, &t);
@@ -1427,7 +1660,7 @@ mod tests {
         let mut state = State::default();
         let _ = state.update(Message::Toggle(Toggle::Regex));
         let g = searched(&mut state, "ne+dle");
-        assert!(state.found(g, Ok(sample())));
+        assert!(found(&mut state, g, Ok(sample())));
         assert_eq!(state.selected_target().unwrap().find, None);
     }
 
@@ -1452,7 +1685,7 @@ mod tests {
     fn an_error_is_shown_and_retry_searches_again() {
         let mut state = State::default();
         let g = searched(&mut state, "(");
-        assert!(state.found(g, Err("parentheses not balanced".into())));
+        assert!(found(&mut state, g, Err("parentheses not balanced".into())));
         assert!(state.selected_target().is_none());
         assert!(matches!(
             state.update(Message::Retry).output,
@@ -1467,6 +1700,116 @@ mod tests {
         let cancel = state.cancel.clone().unwrap();
         state.pause();
         assert!(cancel.is_cancelled());
-        assert!(!state.found(g, Ok(sample())));
+        assert!(!found(&mut state, g, Ok(sample())));
+    }
+
+    fn lines(range: std::ops::Range<u32>) -> Vec<GrepMatch> {
+        range
+            .map(|line| GrepMatch {
+                path: "a.rs".into(),
+                line,
+                column: 1,
+                text: "needle".into(),
+            })
+            .collect()
+    }
+
+    fn with_lines(n: u32) -> Results {
+        let mut results = Results::default();
+        results.add(lines(1..n + 1), None);
+        results
+    }
+
+    fn with_names(mut results: Results) -> Results {
+        let named = by_name(&["needle.rs"], "needle", Options::default());
+        results.set_names(Names {
+            files: named.names,
+            ..Names::default()
+        });
+        results
+    }
+
+    #[test]
+    fn matches_are_shown_and_picked_while_the_search_goes_on() {
+        let t = crate::theme::preset("dark");
+        let mut state = State::default();
+        let g = searched(&mut state, "needle");
+        assert!(so_far(&mut state, g, with_lines(2)));
+        assert!(state.is_searching());
+        let _ = state.move_by::<()>(Key::Down, &t);
+        assert_eq!(state.selected_target().unwrap().line, Some(2));
+
+        // More of the same file goes below: one group, nothing moves.
+        let mut more = with_lines(2);
+        more.add(lines(3..5), None);
+        assert_eq!((more.files.len(), more.files[0].count), (1, 4));
+        assert!(!so_far(&mut state, g, more), "no scrolling");
+        assert_eq!(state.selected_target().unwrap().line, Some(2));
+        assert_eq!(state.results().match_count(), 4);
+
+        assert!(!found(&mut state, g, Ok(Arc::new(with_lines(5)))));
+        assert!(!state.is_searching());
+        assert_eq!(state.selected_target().unwrap().line, Some(2));
+    }
+
+    #[test]
+    fn late_file_names_go_first_unless_the_user_already_moved() {
+        let t = crate::theme::preset("dark");
+        let mut state = State::default();
+        let g = searched(&mut state, "needle");
+        so_far(&mut state, g, with_lines(3));
+        assert!(so_far(&mut state, g, with_names(with_lines(3))));
+        assert_eq!(state.rows_selected(), Some(Line::Name(0)));
+
+        let g = searched(&mut state, "needle");
+        so_far(&mut state, g, with_lines(3));
+        let _ = state.move_by::<()>(Key::Down, &t);
+        assert!(so_far(&mut state, g, with_names(with_lines(3))));
+        assert_eq!(state.selected_target().unwrap().line, Some(2));
+        let above = 2.0 * row_height(&t);
+        assert!((state.scroll.offset - above).abs() < 0.01, "as it was");
+    }
+
+    #[test]
+    fn a_repeated_search_waits_for_the_row_it_comes_back_to() {
+        let mut state = State::default();
+        let g = searched(&mut state, "needle");
+        found(&mut state, g, Ok(Arc::new(with_lines(300))));
+        state.update(Message::Activate(150));
+        let g = state.refresh().unwrap().generation;
+        assert!(!so_far(&mut state, g, with_lines(300)), "names may come");
+        let mut few = with_lines(160);
+        few.set_names(Names::default());
+        assert!(!so_far(&mut state, g, few));
+        assert!(state.selected_target().is_none(), "still the old rows");
+        let mut enough = with_lines(280);
+        enough.set_names(Names::default());
+        assert!(so_far(&mut state, g, enough));
+        assert_eq!(state.selected, Some(150));
+    }
+
+    #[test]
+    fn typing_keeps_the_list_of_files_until_they_change() {
+        let mut state = State::default();
+        let request = |state: &mut State| {
+            state.query.push('n');
+            state.restart().unwrap()
+        };
+        let first = request(&mut state).files;
+        assert!(Arc::ptr_eq(&first, &request(&mut state).files));
+        state.mask = "*.rs".into();
+        let masked = request(&mut state).files;
+        assert!(!Arc::ptr_eq(&first, &masked));
+        state.files_changed();
+        assert!(!Arc::ptr_eq(&masked, &request(&mut state).files));
+
+        // The Files tab's list is of every file: not for a mask.
+        state.files_changed();
+        state.know_files(Arc::default());
+        assert!(!request(&mut state).files.initialized());
+        state.mask.clear();
+        state.files_changed();
+        state.know_files(Arc::default());
+        assert!(request(&mut state).files.initialized());
     }
 }

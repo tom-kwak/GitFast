@@ -20,8 +20,8 @@ use std::path::{Path, PathBuf};
 use std::rc::Rc;
 use std::sync::Arc;
 
-use gf_git::Repository;
-use iced::widget::{row, space, text::Wrapping};
+use gf_git::{FileList, Repository};
+use iced::widget::{column, row, space, text::Wrapping};
 use iced::{Element, Length, Task};
 
 use crate::feature::{Cx, Feature, Update};
@@ -33,7 +33,7 @@ use crate::theme::{TextWidth, Tokens};
 use crate::widgets::file_tree::{self, Row, Tree};
 use crate::widgets::memo::{Memo, Same};
 use crate::widgets::virtual_list::{ScrollPos, virtual_list};
-use crate::widgets::{self, colored, format};
+use crate::widgets::{self, colored, dim, format};
 
 const LIST_ID: &str = "gf-files-tree";
 /// Columns a folder's arrow and icon take: file names start past them.
@@ -42,18 +42,20 @@ const ICON_COLS: usize = 4;
 /// The repository's files, in path order, and their folders.
 #[derive(Debug)]
 pub struct Listing {
-    files: Vec<PathBuf>,
+    list: Arc<FileList>,
     tree: Tree,
 }
 
 impl Listing {
-    fn new(files: Vec<PathBuf>) -> Self {
-        let tree = Tree::new(files.iter().map(PathBuf::as_path).enumerate());
-        Self { files, tree }
+    fn new(list: FileList) -> Self {
+        let tree = Tree::new(list.files.iter().map(PathBuf::as_path).enumerate());
+        let list = Arc::new(list);
+        Self { list, tree }
     }
 
     fn index(&self, path: &Path) -> Option<usize> {
-        self.files
+        self.list
+            .files
             .binary_search_by(|file| file.as_path().cmp(path))
             .ok()
     }
@@ -61,7 +63,7 @@ impl Listing {
     fn path_of(&self, row: usize) -> &Path {
         match self.tree.row(row) {
             Row::Folder { path, .. } => path,
-            Row::File { index, .. } => &self.files[*index],
+            Row::File { index, .. } => &self.list.files[*index],
         }
     }
 }
@@ -174,6 +176,12 @@ impl State {
         Task::perform(read, Message::Listed)
     }
 
+    /// Every file, when the list is known to be the current one.
+    pub fn current_list(&self) -> Option<Arc<FileList>> {
+        let listing = self.listing.as_ref()?;
+        (!self.reading && self.touched.is_none()).then(|| listing.list.clone())
+    }
+
     /// Whether the shown file has to be read again, once.
     pub fn take_stale(&mut self) -> bool {
         std::mem::take(&mut self.stale)
@@ -266,7 +274,7 @@ impl State {
                             + TextWidth::of(&format!("{}/ ({count})", label.display()))
                     }
                     Row::File { index, depth } => {
-                        let name = widgets::file_name_label(&listing.files[*index]);
+                        let name = widgets::file_name_label(&listing.list.files[*index]);
                         TextWidth::cols(2 * depth + ICON_COLS + 2) + TextWidth::of(&name)
                     }
                 })
@@ -484,14 +492,14 @@ async fn read(
             return Ok(None);
         }
     }
-    let mut files = repo
+    let mut list = repo
         .searched_files(&[], gf_git::CancellationToken::new())
         .await
         .map_err(|e| e.to_string())?;
     tokio::task::spawn_blocking(move || {
-        files.retain(|file| !deleted.contains(file));
-        let same = before.is_some_and(|before| before.files == files);
-        (!same).then(|| Arc::new(Listing::new(files)))
+        list.files.retain(|file| !deleted.contains(file));
+        let same = before.is_some_and(|before| *before.list == list);
+        (!same).then(|| Arc::new(Listing::new(list)))
     })
     .await
     .map_err(join)
@@ -545,13 +553,19 @@ impl Feature for State {
     /// The list; [`State::file_view`] is the other side.
     fn view<'a>(&'a self, cx: Cx<'a>) -> Element<'a, Message> {
         let t = cx.tokens;
-        let count = self.listing.as_ref().map_or(0, |list| list.files.len());
+        let count = self
+            .listing
+            .as_ref()
+            .map_or(0, |listing| listing.list.files.len());
+        let partial = self.listing.as_ref().is_some_and(|l| l.list.truncated);
         let title = if count == 0 {
             "FILES".to_owned()
+        } else if partial {
+            format!("FILES (first {count})")
         } else {
             format!("FILES ({count})")
         };
-        let body = match &self.listing {
+        let body: Element<'a, Message> = match &self.listing {
             _ if let Some(error) = &self.error => colored(t, error.as_str(), t.error()).into(),
             None => widgets::empty_hint(t, "loading…"),
             Some(_) if count == 0 => widgets::empty_hint(t, "no files yet"),
@@ -565,7 +579,7 @@ impl Feature for State {
                     self.scroll,
                     move |i| match listing.tree.row(rows[i]) {
                         Row::File { index, depth } => {
-                            let path = &listing.files[*index];
+                            let path = &listing.list.files[*index];
                             let change = cx.snapshot.and_then(|snap| {
                                 snap.change_files.code_at(&snap.status.entries, path)
                             });
@@ -592,6 +606,16 @@ impl Feature for State {
                     Message::Scrolled,
                 )
             }
+        };
+        let body = if partial {
+            let more = "There are more files than are listed here. \
+                        `find` with a file mask reaches the others.";
+            let more = dim(t, more).wrapping(Wrapping::Word);
+            column![more, iced::widget::container(body).height(Length::Fill)]
+                .spacing(6)
+                .into()
+        } else {
+            body
         };
         let find = widgets::tip(
             t,
