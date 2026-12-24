@@ -10,7 +10,7 @@
 //! │          │                                  │ commit           │
 //! ├ command log (⌘J) ─────────────────────────────────────────────┤
 //! │ gf ❯ prompt                                                   │
-//! └ status line ──────────────────────── terminal log refresh ────┘
+//! └ status line ───────────────────────────────── log refresh ────┘
 //! ```
 //!
 //! Split by concern: `ops` runs git work, `outputs` reacts to feature

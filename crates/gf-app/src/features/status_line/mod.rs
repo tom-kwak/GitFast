@@ -2,8 +2,8 @@
 //!
 //! - left: the branch and what changed, the state you glance at;
 //! - right: one activity slot (a clone, a switch, or the latest result,
-//!   with its undo button), then the toggles of the bottom panels
-//!   and refresh.
+//!   with its undo button), then the agents, the command log's
+//!   toggle and refresh.
 //!
 //! Everything else lives where it is used: upstream and ahead/behind on the
 //! toolbar's pull/push buttons (and in the branch tooltip), the file lists
@@ -103,13 +103,11 @@ pub struct UndoBar<M> {
     pub on_list: M,
 }
 
-/// Buttons that open the bottom panels, which stay out of sight until
-/// asked for, and refresh at the very end.
+/// The buttons at the right end: the agents, the command log (out of sight
+/// until asked for), and refresh at the very end. The shells have none:
+/// they have their own tab, `+` and a key.
 #[derive(Debug, Clone)]
 pub struct Panels<M> {
-    /// Opens the shell panel for the active repository.
-    pub on_terminal: M,
-    pub terminal_open: bool,
     /// Shows or hides the command log (and the prompt with it).
     pub on_log: M,
     pub log_open: bool,
@@ -384,7 +382,7 @@ pub fn view<'a, M: Clone + 'a>(
         used += cols(&update.label) + 4;
     }
     if let Some(panels) = &panels {
-        used += 24;
+        used += 12;
         if let Some(agent) = &panels.agent {
             used += cols(&agent.label) + 4 + if agent.logo.is_some() { 2 } else { 0 };
             used += if agent.list { 2 } else { 0 };
@@ -528,13 +526,6 @@ pub fn view<'a, M: Clone + 'a>(
         controls = controls.push(
             row![
                 agent,
-                toggle(
-                    "▣ terminal",
-                    panels.terminal_open,
-                    crate::platform::keys::TERMINAL,
-                    panels.on_terminal,
-                    "the shell",
-                ),
                 toggle(
                     "≡ log",
                     panels.log_open,

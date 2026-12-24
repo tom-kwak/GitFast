@@ -494,7 +494,6 @@ async fn the_welcome_prompt_opens_on_demand_and_can_open_a_recent_repository() {
     let mut ui = Ui::welcome().await;
     assert!(!ui.shows("gf ❯"), "hidden on startup");
     assert!(!ui.shows("≡ log"));
-    assert!(!ui.shows("▣ terminal"));
 
     chord(&mut ui, Shortcut::FocusPrompt).await;
     assert!(ui.shows("gf ❯"));
