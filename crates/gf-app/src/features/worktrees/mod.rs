@@ -3,25 +3,25 @@
 //! steering several trees at once (e.g. one per AI agent):
 //!
 //! ```text
-//!  ● main                               CLEAN
+//!  ● main                          BASE CLEAN
 //!      clean
 //!      Bump version 2h
 //! ───────────────────────────────────────
 //!  ◉ feature/payment              EDITING 1m
 //!      3 uncommitted · ⚠ 1 file also changed in main
-//!      main ← 4 to merge · 2 new
+//!      ⎇ main ← 4 to merge · 2 new
 //! ```
 //!
 //! The main tree stays on top; the linked ones scroll below a
 //! line. They are not drawn as its branches: it need not be their base.
 //!
-//! The third line shows progress against the base. Selecting a card shows
-//! the upstream and latest commit there. Hovering a card explains all of
+//! The third line shows progress against the base, whose own card says
+//! `BASE`. Selecting a card adds the upstream. Hovering a card explains all of
 //! it, line by line ([`details`]).
 //!
 //! - Name line: branch, lock, and one word for what the tree is up to
 //!   ([`Phase`]: `CONFLICT`, `EDITING` for file or staging changes in the last
-//!   2 minutes, `UNCOMMITTED`, `READY` to merge, `MERGED`, `BEHIND`, `CLEAN`,
+//!   2 minutes, `UNCOMMITTED`, `TO MERGE`, `MERGED`, `BEHIND`, `CLEAN`,
 //!   `MISSING` / `ERROR`, or `REMOVING…` from the confirmation until git
 //!   has deleted its folder, which can take seconds). `●`
 //!   marks the tree this tab shows and a dim `◉` marks one open in another
@@ -31,9 +31,9 @@
 //! - Changes: conflicts and uncommitted entries, and `⚠ N files also
 //!   changed in <tree>` when another tree changed the same files since the
 //!   two split (merging may conflict; see [`overlap`]).
-//! - Upstream: commits to push / pull as `↑2 ↓1` (nothing when in sync,
-//!   `⊘` with no upstream; the details say it in words), then the last
-//!   commit and its age. Narrow panels cut the subject first.
+//! - Upstream: commits to push / pull as `↑2 ↓1` (nothing when in sync or
+//!   with no upstream; the details say which). The last commit
+//!   is only in the details: on the card it crowded out the rest.
 //!
 //! The folder is shown (after the changes) only for a tree outside the
 //! folder new worktrees go in: the branch tells trees apart. The
@@ -213,6 +213,8 @@ pub struct Card {
     /// Files this tree's work shares with other trees' (worked out once
     /// the statuses are read, see [`overlap::find`]).
     pub overlap: Option<Overlap>,
+    /// Another tree here merges into this one's branch.
+    is_base: bool,
     /// Being removed: shown as such and offering nothing until git is done
     /// (deleting a large folder takes seconds).
     pub removing: bool,
@@ -565,6 +567,7 @@ impl State {
                     real: prev.and_then(|c| c.real),
                     in_tab: false,
                     current: false,
+                    is_base: false,
                     removing: self.removing.contains(&w.path),
                 }
             })
@@ -578,6 +581,7 @@ impl State {
             }
         }
         self.sort();
+        self.mark_bases();
         self.mark_tabs();
         self.on_cards = agents::assign(&self.cards, &self.agents);
         self.place_sessions();
@@ -690,6 +694,7 @@ impl State {
             }
         }
         if self.cards.len() != before {
+            self.mark_bases();
             // A pending status read may still name a removed tree.
             self.request += 1;
             self.loading = false;
@@ -701,6 +706,22 @@ impl State {
                 self.selected = None;
                 self.mark_tabs();
             }
+        }
+    }
+
+    /// Marks the trees whose branch others here merge into. Bases are per
+    /// tree, so there may be several.
+    fn mark_bases(&mut self) {
+        let bases: Vec<(PathBuf, String)> = self
+            .cards
+            .iter()
+            .filter(|c| c.readable())
+            .filter_map(|c| Some((c.tree.path.clone(), c.status.as_ref()?.base.clone()?)))
+            .collect();
+        for c in &mut self.cards {
+            c.is_base = bases
+                .iter()
+                .any(|(path, base)| *path != c.tree.path && c.tree.branch.as_ref() == Some(base));
         }
     }
 
@@ -860,6 +881,7 @@ impl State {
                 }
             }
         }
+        self.mark_bases();
         self.mark_tabs();
         // Resolved folders may now hold agents.
         self.on_cards = agents::assign(&self.cards, &self.agents);
@@ -1380,12 +1402,18 @@ impl State {
                 6,
             ));
         }
+        // In the color the other cards name it with.
+        if c.is_base {
+            tags.push((widgets::status_tag(t, "base".into(), None, t.branch()), 4));
+        }
         if let Some(p) = phase(c, now) {
             let (word, color) = match p {
                 Phase::Missing | Phase::Error | Phase::Conflict => (p.word(), t.error()),
                 Phase::Editing | Phase::Uncommitted => (p.word(), t.warning()),
                 Phase::Merged => (p.word(), t.success()),
-                Phase::Removing | Phase::Ready | Phase::Behind | Phase::Clean => (p.word(), t.dim),
+                Phase::Removing | Phase::ToMerge | Phase::Behind | Phase::Clean => {
+                    (p.word(), t.dim)
+                }
             };
             let word = if p == Phase::Uncommitted && cols < 24 {
                 "CHANGED"
@@ -1427,8 +1455,9 @@ impl State {
         );
 
         let detail = |parts: Vec<(String, Part)>| {
+            let room = cols.saturating_sub(icon_columns(t, &parts));
             let text = Row::with_children(
-                fit_parts(parts, cols)
+                fit_parts(parts, room)
                     .into_iter()
                     .map(|(s, part)| part_text(t, s, part)),
             );
@@ -1445,15 +1474,15 @@ impl State {
         let mut parts = changes_parts(c, cols);
         if let Some(place) = self.elsewhere(c) {
             parts.push((SEP.into(), Part::Dim));
-            parts.push((place, Part::Subject));
+            parts.push((place, Part::Place));
         }
         let second = detail(parts);
 
-        // Switching the last line keeps the list and reorder geometry stable.
+        // Selecting only adds to the line, so the base stays in sight; the
+        // default base itself goes nowhere.
         let third = detail(match &c.status {
-            Some(s) if (selected || on_base) && !c.tree.prunable && c.error.is_none() => {
-                remote_parts(s, now)
-            }
+            Some(s) if on_base && !c.tree.prunable && c.error.is_none() => base_parts(s),
+            Some(s) if selected && !c.tree.prunable && c.error.is_none() => selected_parts(c, s),
             _ => title_parts(c),
         });
 
@@ -1627,7 +1656,9 @@ enum Phase {
     Editing,
     Uncommitted,
     Merged,
-    Ready,
+    /// Committed work the base lacks. It claims no more than that: tests,
+    /// reviews and an agent still at work are not looked at.
+    ToMerge,
     Behind,
     Clean,
 }
@@ -1642,7 +1673,7 @@ impl Phase {
             Self::Editing => "EDITING",
             Self::Uncommitted => "UNCOMMITTED",
             Self::Merged => "MERGED",
-            Self::Ready => "READY",
+            Self::ToMerge => "TO MERGE",
             Self::Behind => "BEHIND",
             Self::Clean => "CLEAN",
         }
@@ -1658,7 +1689,7 @@ impl Phase {
             Self::Editing => "Editing: its files changed in the last 2 minutes".into(),
             Self::Uncommitted => "Uncommitted: it has changes that are not committed yet".into(),
             Self::Merged => format!("Merged: all its work is in {base}; safe to remove"),
-            Self::Ready => format!("Ready: its work is committed and can be merged into {base}"),
+            Self::ToMerge => format!("To merge: its work is committed but not in {base} yet"),
             Self::Behind => format!("Behind: {base} has new commits this branch lacks"),
             Self::Clean => "Clean: nothing to commit or merge".into(),
         }
@@ -1686,7 +1717,7 @@ fn phase(c: &Card, now: SystemTime) -> Option<Phase> {
     } else if s.merged() {
         Phase::Merged
     } else if s.base.is_some() && s.ahead_of_base > 0 {
-        Phase::Ready
+        Phase::ToMerge
     } else if s.base.is_some() && s.behind_base > 0 {
         Phase::Behind
     } else {
@@ -1699,22 +1730,28 @@ fn phase(c: &Card, now: SystemTime) -> Option<Phase> {
 #[derive(Debug, Clone, Copy, PartialEq, Eq)]
 enum Part {
     Dim,
-    /// The base's name in the title.
+    /// What matters most in the details.
     Strong,
+    /// The base in the title, with the branch mark.
+    Base,
     /// Files other trees change too.
     Warn,
     Bad,
-    /// The last commit's subject: cut with `…` rather than dropped.
-    Subject,
-    /// What an AI agent does: cut with `…` like a subject.
+    /// Where a tree outside the usual folder is: cut with `…` rather than
+    /// dropped.
+    Place,
+    /// What an AI agent does: cut with `…` like a place.
     Agent(AgentState),
 }
 
 /// A piece of a detail line. Only gf's own marks may become line icons: a
-/// commit subject or an agent's words that start with one stay as written.
+/// folder or an agent's words that start with one stay as written.
 fn part_text<'a>(t: &Tokens, s: String, part: Part) -> Element<'a, Message> {
     let color = part_color(t, part);
-    if part == Part::Warn || s == NO_UPSTREAM {
+    if part == Part::Base {
+        return widgets::icon_text(t, &s, t.small(), t.branch(), Some(color));
+    }
+    if part == Part::Warn {
         return widgets::icon_text(t, &s, t.small(), color, Some(color));
     }
     colored(t, s, color)
@@ -1725,8 +1762,9 @@ fn part_text<'a>(t: &Tokens, s: String, part: Part) -> Element<'a, Message> {
 
 fn part_color(t: &Tokens, part: Part) -> iced::Color {
     match part {
-        Part::Dim | Part::Subject => t.dim,
+        Part::Dim | Part::Place => t.dim,
         Part::Strong => t.fg,
+        Part::Base => t.ref_name(t.branch()),
         Part::Warn => t.warning(),
         Part::Bad => t.error(),
         Part::Agent(state) => agent_text_color(t, state),
@@ -1775,8 +1813,6 @@ fn agent_border(t: &Tokens, state: AgentState) -> (iced::Color, f32) {
 }
 
 const SEP: &str = " · ";
-/// The branch has no upstream.
-const NO_UPSTREAM: &str = "⊘";
 /// Between the base and how the tree stands against it in the title.
 const ARROW: &str = " ← ";
 
@@ -1845,7 +1881,7 @@ fn changes_parts(c: &Card, room: usize) -> Vec<(String, Part)> {
 }
 
 /// The title above a card, about the branch the tree merges into:
-/// `main ← 3 to merge · 3 new`. Whether the base is a guess is in the
+/// `⎇ main ← 3 to merge · 3 new`. Whether the base is a guess is in the
 /// details. The tree on the base itself has no title.
 fn title_parts(c: &Card) -> Vec<(String, Part)> {
     let dim = |s: &str| vec![(s.to_owned(), Part::Dim)];
@@ -1862,7 +1898,7 @@ fn title_parts(c: &Card) -> Vec<(String, Part)> {
     let Some(base) = &s.base else {
         return dim("no base · b sets one");
     };
-    let mut parts = vec![(base.clone(), Part::Strong), (ARROW.into(), Part::Dim)];
+    let mut parts = vec![(format!("⎇ {base}"), Part::Base), (ARROW.into(), Part::Dim)];
     if s.last_commit.is_none() {
         parts.push(("no commits yet".into(), Part::Dim));
     } else if s.merged() {
@@ -1885,29 +1921,38 @@ fn title_parts(c: &Card) -> Vec<(String, Part)> {
     parts
 }
 
-/// The last line: the upstream distance in arrows and the last commit,
-/// `↑2 ↓1 · Add refund flow 15m`; `⊘` for no upstream, nothing when in
-/// sync. The card's details say it in words.
-fn remote_parts(s: &WorktreeStatus, now: SystemTime) -> Vec<(String, Part)> {
-    let mut parts = Vec::new();
-    let sync = match (&s.upstream, s.ahead, s.behind) {
-        (None, ..) => Some(NO_UPSTREAM.to_owned()),
-        (Some(_), 0, 0) => None,
-        (Some(_), a, 0) => Some(format!("↑{a}")),
-        (Some(_), 0, b) => Some(format!("↓{b}")),
-        (Some(_), a, b) => Some(format!("↑{a} ↓{b}")),
-    };
-    if let Some(sync) = sync {
+/// The last line of the selected card: its title, then the upstream when
+/// it fits.
+fn selected_parts(c: &Card, s: &WorktreeStatus) -> Vec<(String, Part)> {
+    let mut parts = title_parts(c);
+    if let Some(sync) = upstream_mark(s) {
+        parts.push((SEP.into(), Part::Dim));
         parts.push((sync, Part::Dim));
     }
-    if let Some(lc) = &s.last_commit {
-        let age = commit_age(lc.time, now).map_or_else(String::new, |age| format!(" {age}"));
-        if !parts.is_empty() {
-            parts.push((SEP.into(), Part::Dim));
-        }
-        parts.push((format!("{}{age}", lc.subject), Part::Subject));
-    }
     parts
+}
+
+/// The last line of the default base's card, which merges into nothing:
+/// how it stands against its upstream, empty without one.
+fn base_parts(s: &WorktreeStatus) -> Vec<(String, Part)> {
+    let dim = |s: &str| (s.to_owned(), Part::Dim);
+    match (&s.upstream, upstream_mark(s)) {
+        (None, _) => Vec::new(),
+        (Some(up), None) => vec![dim("in sync with "), dim(up)],
+        (Some(up), Some(sync)) => vec![dim(&sync), dim(SEP), dim(up)],
+    }
+}
+
+/// The upstream distance in arrows, `↑2 ↓1`; nothing when in sync or
+/// without an upstream. The card's details say it in words.
+fn upstream_mark(s: &WorktreeStatus) -> Option<String> {
+    s.upstream.as_ref()?;
+    match (s.ahead, s.behind) {
+        (0, 0) => None,
+        (a, 0) => Some(format!("↑{a}")),
+        (0, b) => Some(format!("↓{b}")),
+        (a, b) => Some(format!("↑{a} ↓{b}")),
+    }
 }
 
 /// How long before `now` a commit was made (`time` in Unix seconds).
@@ -1933,12 +1978,12 @@ fn compact_name(name: &str, room: usize) -> String {
     format::truncate_columns(name, room)
 }
 
-/// `parts` cut to `room` columns: a commit subject is shortened with `…`
+/// `parts` cut to `room` columns: a place or an agent's words are shortened with `…`
 /// while a few columns of it fit; other trailing `· x` pieces drop whole,
 /// and the first piece is shortened last.
 fn fit_parts(mut parts: Vec<(String, Part)>, room: usize) -> Vec<(String, Part)> {
-    /// Least of a subject worth showing.
-    const MIN_SUBJECT: usize = 6;
+    /// Least of such a text worth showing.
+    const MIN_CUT: usize = 6;
     let width = |parts: &[(String, Part)]| parts.iter().map(|(s, _)| columns(s)).sum::<usize>();
     loop {
         let used = width(&parts);
@@ -1951,8 +1996,8 @@ fn fit_parts(mut parts: Vec<(String, Part)>, room: usize) -> Vec<(String, Part)>
             return parts;
         };
         let keep = columns(last).saturating_sub(over);
-        let cuts = matches!(part, Part::Subject | Part::Agent(_));
-        if only || (cuts && keep >= MIN_SUBJECT) {
+        let cuts = matches!(part, Part::Place | Part::Agent(_));
+        if only || (cuts && keep >= MIN_CUT) {
             *last = format::truncate_columns(last, keep);
             return parts;
         }
@@ -1962,6 +2007,12 @@ fn fit_parts(mut parts: Vec<(String, Part)>, room: usize) -> Vec<(String, Part)>
             parts.pop();
         }
     }
+}
+
+/// Columns the base's line icon takes beyond the glyph `parts` counts:
+/// without them the end of the line is squeezed.
+fn icon_columns(t: &Tokens, parts: &[(String, Part)]) -> usize {
+    usize::from(t.look.line_icons && parts.iter().any(|(_, part)| *part == Part::Base))
 }
 
 /// `n` columns of one font size in columns of another (`ratio` = their
@@ -2564,54 +2615,80 @@ mod tests {
         assert_eq!(title(&s, 1), "no base · b sets one");
         st.base = Some("main".into());
         loaded(&mut s, vec![("/a", st.clone())]);
-        assert_eq!(title(&s, 1), "main ← up to date");
+        assert_eq!(title(&s, 1), "⎇ main ← up to date");
         st.ahead_of_base = 4;
         st.behind_base = 2;
         loaded(&mut s, vec![("/a", st.clone())]);
         let parts = title_parts(&s.cards()[1]);
-        assert_eq!(text(parts.clone()), "main ← 4 to merge · 2 new");
-        assert_eq!(parts[0].1, Part::Strong);
+        assert_eq!(text(parts.clone()), "⎇ main ← 4 to merge · 2 new");
+        assert_eq!(parts[0].1, Part::Base);
         // Narrow: whole pieces go from the end, the arrow with the last.
-        assert_eq!(text(fit_parts(parts.clone(), 18)), "main ← 4 to merge");
-        assert_eq!(text(fit_parts(parts, 6)), "main");
+        assert_eq!(text(fit_parts(parts.clone(), 20)), "⎇ main ← 4 to merge");
+        assert_eq!(text(fit_parts(parts, 8)), "⎇ main");
         st.base_guessed = true;
         loaded(&mut s, vec![("/a", st.clone())]);
         assert_eq!(
             title(&s, 1),
-            "main ← 4 to merge · 2 new",
+            "⎇ main ← 4 to merge · 2 new",
             "the guess shows only in the details"
         );
         st.base_guessed = false;
         st.ahead_of_base = 0;
         st.work_in_base = true;
         loaded(&mut s, vec![("/a", st.clone())]);
-        assert_eq!(title(&s, 1), "main ← all merged");
+        assert_eq!(title(&s, 1), "⎇ main ← all merged");
         st.last_commit = None;
         loaded(&mut s, vec![("/a", st)]);
-        assert_eq!(title(&s, 1), "main ← no commits yet");
+        assert_eq!(title(&s, 1), "⎇ main ← no commits yet");
     }
 
     #[test]
-    fn the_last_line_shows_the_upstream_in_arrows_and_cuts_the_subject_last() {
-        let now = SystemTime::UNIX_EPOCH + Duration::from_secs(1000);
-        let mut s = status(1000 - 15 * 60);
-        s.last_commit.as_mut().expect("commit").subject = "Add refund flow".into();
-        assert_eq!(text(remote_parts(&s, now)), "⊘ · Add refund flow 15m");
-        s.upstream = Some("origin/feature/pay".into());
-        s.ahead = 2;
-        s.behind = 1;
-        let parts = remote_parts(&s, now);
-        assert_eq!(text(parts.clone()), "↑2 ↓1 · Add refund flow 15m");
-        assert_eq!(text(fit_parts(parts.clone(), 14)), "↑2 ↓1 · Add r…");
-        // Too little room for a useful subject: it goes whole.
-        assert_eq!(text(fit_parts(parts, 13)), "↑2 ↓1");
-        s.ahead = 0;
-        s.behind = 0;
-        assert_eq!(
-            text(remote_parts(&s, now)),
-            "Add refund flow 15m",
-            "in sync"
-        );
+    fn selecting_a_card_keeps_its_base_and_adds_the_upstream() {
+        let mut s = state();
+        let mut st = status(1);
+        st.base = Some("main".into());
+        st.ahead_of_base = 4;
+        loaded(&mut s, vec![("/a", st.clone())]);
+        let parts = |st: &WorktreeStatus| selected_parts(&s.cards()[1], st);
+        assert_eq!(text(parts(&st)), "⎇ main ← 4 to merge", "no upstream");
+        st.upstream = Some("origin/a".into());
+        assert_eq!(text(parts(&st)), "⎇ main ← 4 to merge", "in sync");
+        st.ahead = 2;
+        st.behind = 1;
+        assert_eq!(text(parts(&st)), "⎇ main ← 4 to merge · ↑2 ↓1");
+        assert_eq!(text(fit_parts(parts(&st), 20)), "⎇ main ← 4 to merge");
+    }
+
+    #[test]
+    fn trees_others_merge_into_are_marked_as_bases() {
+        let mut s = state();
+        let bases = |s: &State| -> Vec<String> {
+            let marked = s.cards().iter().filter(|c| c.is_base);
+            marked.map(Card::name).collect()
+        };
+        let on = |base: &str| {
+            let mut st = status(1);
+            st.base = Some(base.into());
+            st
+        };
+        loaded(&mut s, vec![("/r", on("main"))]);
+        assert!(bases(&s).is_empty(), "nothing else merges into it");
+        loaded(&mut s, vec![("/a", on("main")), ("/b", on("a"))]);
+        assert_eq!(bases(&s), ["main", "a"], "a stack has two");
+        s.set_worktrees(&[tree("/r", "main"), tree("/a", "a")]);
+        assert_eq!(bases(&s), ["main"], "b is gone");
+        s.finish_removing(&paths(&["/a"]), |_| true);
+        assert!(bases(&s).is_empty());
+    }
+
+    #[test]
+    fn the_base_card_says_how_it_stands_against_its_upstream() {
+        let mut st = status(1);
+        assert!(base_parts(&st).is_empty(), "no upstream");
+        st.upstream = Some("origin/main".into());
+        assert_eq!(text(base_parts(&st)), "in sync with origin/main");
+        st.ahead = 2;
+        assert_eq!(text(base_parts(&st)), "↑2 · origin/main");
     }
 
     #[test]
@@ -2672,7 +2749,7 @@ mod tests {
         assert_eq!(at(&s), Some(Phase::Behind));
         st.ahead_of_base = 1;
         loaded(&mut s, vec![("/a", st.clone())]);
-        assert_eq!(at(&s), Some(Phase::Ready));
+        assert_eq!(at(&s), Some(Phase::ToMerge));
         st.unstaged = 1;
         st.last_activity = Some(now - Duration::from_secs(600));
         loaded(&mut s, vec![("/a", st.clone())]);
@@ -3203,7 +3280,7 @@ mod tests {
         let _ = s.update(Message::Select("/a".into()));
         assert_eq!(phase(&s.cards()[1], now), Some(Phase::Merged));
         assert!(s.output_for(Action::Merge).is_none());
-        assert_eq!(text(title_parts(&s.cards()[1])), "main ← all merged");
+        assert_eq!(text(title_parts(&s.cards()[1])), "⎇ main ← all merged");
     }
 
     #[test]

@@ -11889,16 +11889,15 @@ fn worktree_cards_show_the_agent_working_in_them() {
             assert_eq!(one, again, "{look}: and nothing else does");
         }
         ui.app.tokens = theme;
-        let subject = ui.app.tabs[0].worktrees.cards()[0]
-            .status
-            .as_ref()
-            .and_then(|s| s.last_commit.as_ref())
-            .map(|c| c.subject.clone())
-            .expect("the last commit");
-        assert!(
-            ui.shows(&subject),
-            "the last commit stays, the agent gets a line of its own"
-        );
+        let status = ui.app.tabs[0].worktrees.cards()[0].status.clone();
+        let status = status.expect("read");
+        let changes = match status.changed() {
+            0 => "clean".to_owned(),
+            n => format!("{n} uncommitted"),
+        };
+        assert!(ui.shows(&changes), "the agent gets a line of its own");
+        let subject = status.last_commit.expect("the last commit").subject;
+        assert!(!ui.shows(&subject), "only the details tell the last commit");
         assert!(ui.shows("Bash rm x"));
         // Stopped with Esc (no hook): quiet long enough, it waits again,
         // and its next event makes it work again.
