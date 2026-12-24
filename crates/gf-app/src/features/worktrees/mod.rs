@@ -1938,6 +1938,7 @@ fn base_parts(s: &WorktreeStatus) -> Vec<(String, Part)> {
     let dim = |s: &str| (s.to_owned(), Part::Dim);
     match (&s.upstream, upstream_mark(s)) {
         (None, _) => Vec::new(),
+        (Some(up), _) if s.upstream_gone => vec![dim(up), dim(" not found")],
         (Some(up), None) => vec![dim("in sync with "), dim(up)],
         (Some(up), Some(sync)) => vec![dim(&sync), dim(SEP), dim(up)],
     }
@@ -2687,6 +2688,9 @@ mod tests {
         assert!(base_parts(&st).is_empty(), "no upstream");
         st.upstream = Some("origin/main".into());
         assert_eq!(text(base_parts(&st)), "in sync with origin/main");
+        st.upstream_gone = true;
+        assert_eq!(text(base_parts(&st)), "origin/main not found");
+        st.upstream_gone = false;
         st.ahead = 2;
         assert_eq!(text(base_parts(&st)), "↑2 · origin/main");
     }

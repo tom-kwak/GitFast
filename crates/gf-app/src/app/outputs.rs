@@ -1063,7 +1063,12 @@ impl App {
         };
         let quiet = warning.is_none();
         let mut body: Vec<_> = warning.into_iter().collect();
-        body.push(format!("Send {ahead} commit(s) from `{branch}` to `{up}`."));
+        body.push(if upstream.gone {
+            // Nothing to count against.
+            format!("Send `{branch}` to `{up}`.")
+        } else {
+            format!("Send {ahead} commit(s) from `{branch}` to `{up}`.")
+        });
         if let Some(t) = &tags {
             body.push(format!(
                 "Also send {} new tag(s) to `{}`.",
@@ -1270,7 +1275,7 @@ fn head_on_remote(snap: &crate::repo_tab::Snapshot) -> Option<String> {
     if snap.remotes.is_empty() || head.oid.is_none() {
         return None;
     }
-    match (&head.upstream, snap.unpublished) {
+    match (head.tracked(), snap.unpublished) {
         (Some(up), _) if head.ahead == 0 => Some(format!("`{up}`")),
         (None, Some(0)) => Some("a remote".into()),
         _ => None,
@@ -1303,6 +1308,9 @@ mod tests {
         snap.unpublished = None;
         snap.status.head.upstream = Some("origin/main".into());
         assert_eq!(head_on_remote(&snap).as_deref(), Some("`origin/main`"));
+        snap.status.head.upstream_gone = true;
+        assert_eq!(head_on_remote(&snap), None, "never pushed there");
+        snap.status.head.upstream_gone = false;
         snap.status.head.ahead = 1;
         assert_eq!(head_on_remote(&snap), None, "HEAD is ahead of it");
     }

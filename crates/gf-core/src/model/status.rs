@@ -11,8 +11,18 @@ pub struct HeadInfo {
     pub branch: Option<String>,
     /// Upstream short name, e.g. `origin/main`.
     pub upstream: Option<String>,
+    /// The upstream is only configured: there is no such remote branch
+    /// here, as it was never pushed or was deleted. Nothing is counted then.
+    pub upstream_gone: bool,
     pub ahead: u32,
     pub behind: u32,
+}
+
+impl HeadInfo {
+    /// The upstream, when there is one to compare with.
+    pub fn tracked(&self) -> Option<&str> {
+        self.upstream.as_deref().filter(|_| !self.upstream_gone)
+    }
 }
 
 #[derive(Debug, Clone, Default, PartialEq, Eq)]

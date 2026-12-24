@@ -124,6 +124,7 @@ fn head_info(repo: &gix::Repository) -> Result<HeadInfo> {
     };
     if let Some(up) = upstream(repo, full, tip)? {
         info.upstream = Some(RefName::new(up.name.as_str()).short().to_owned());
+        info.upstream_gone = up.gone;
         info.ahead = up.ahead;
         info.behind = up.behind;
     }
