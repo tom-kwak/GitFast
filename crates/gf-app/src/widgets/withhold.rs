@@ -1,23 +1,38 @@
-//! Keeps some events from `content`: a shortcut of gf that a text field
-//! would act on as well (iced's takes ⌥⌘C for ⌘C and copies).
+//! Keeps gf's shortcuts from a text field, which would act on them too:
+//! iced's types the letter of any ⌘ key it does not know (⌘G puts a `g` in
+//! the query, in place of what is selected), and takes ⌥⌘C for ⌘C.
 
 use iced::advanced::widget::{Operation, Tree};
 use iced::advanced::{Clipboard, Layout, Shell, Widget, layout, mouse, overlay, renderer};
 use iced::{Element, Event, Length, Rectangle, Size, Vector};
 
-pub fn withhold<'a, M: 'a>(
-    content: impl Into<Element<'a, M>>,
-    keeps: fn(&Event) -> bool,
-) -> Element<'a, M> {
+pub fn withhold<'a, M: 'a>(content: impl Into<Element<'a, M>>) -> Element<'a, M> {
     Element::new(Withhold {
         content: content.into(),
-        keeps,
     })
+}
+
+/// Whether `event` is the press of a ⌘ key other than the text field's own:
+/// ⌘A, ⌘C, ⌘X and ⌘V.
+fn is_shortcut(event: &Event) -> bool {
+    use iced::keyboard::Event::KeyPressed;
+    let Event::Keyboard(KeyPressed {
+        key,
+        modifiers,
+        physical_key,
+        text,
+        ..
+    }) = event
+    else {
+        return false;
+    };
+    !crate::platform::keys::types_with_alt_gr(*modifiers, text.as_deref())
+        && crate::keymap::Chord::of_press(key, *modifiers, *physical_key)
+            .is_some_and(|c| c.alt || !matches!(c.key, 'a' | 'c' | 'x' | 'v'))
 }
 
 struct Withhold<'a, M> {
     content: Element<'a, M>,
-    keeps: fn(&Event) -> bool,
 }
 
 impl<M> Widget<M, iced::Theme, iced::Renderer> for Withhold<'_, M> {
@@ -62,7 +77,7 @@ impl<M> Widget<M, iced::Theme, iced::Renderer> for Withhold<'_, M> {
         shell: &mut Shell<'_, M>,
         viewport: &Rectangle,
     ) {
-        if (self.keeps)(event) {
+        if is_shortcut(event) {
             return;
         }
         self.content.as_widget_mut().update(
@@ -127,5 +142,55 @@ impl<M> Widget<M, iced::Theme, iced::Renderer> for Withhold<'_, M> {
             viewport,
             translation,
         )
+    }
+}
+
+#[cfg(test)]
+mod tests {
+    use super::*;
+    use iced::keyboard::{self, Key, Modifiers, key};
+
+    fn press(key: Key, code: key::Code, modifiers: Modifiers) -> Event {
+        Event::Keyboard(keyboard::Event::KeyPressed {
+            modified_key: key.clone(),
+            text: match &key {
+                Key::Character(c) => Some(c.clone()),
+                _ => None,
+            },
+            key,
+            physical_key: key::Physical::Code(code),
+            location: keyboard::Location::Standard,
+            modifiers,
+            repeat: false,
+        })
+    }
+
+    #[test]
+    fn a_field_keeps_its_own_command_keys_only() {
+        use key::{Code, Named};
+        let cmd = Modifiers::COMMAND;
+        let letter = |c: &str, code, modifiers| {
+            is_shortcut(&press(Key::Character(c.into()), code, modifiers))
+        };
+        assert!(letter("g", Code::KeyG, cmd));
+        assert!(letter("ㅎ", Code::KeyG, cmd), "by the physical key");
+        assert!(letter("f", Code::KeyF, cmd | Modifiers::SHIFT));
+        for (c, code) in [
+            ("a", Code::KeyA),
+            ("c", Code::KeyC),
+            ("x", Code::KeyX),
+            ("v", Code::KeyV),
+        ] {
+            assert!(!letter(c, code, cmd), "{c}");
+        }
+        assert!(!letter("g", Code::KeyG, Modifiers::empty()));
+        assert!(!letter("G", Code::KeyG, Modifiers::SHIFT));
+        for (name, code) in [
+            (Named::Enter, Code::Enter),
+            (Named::Backspace, Code::Backspace),
+            (Named::ArrowLeft, Code::ArrowLeft),
+        ] {
+            assert!(!is_shortcut(&press(Key::Named(name), code, cmd)));
+        }
     }
 }

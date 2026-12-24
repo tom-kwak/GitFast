@@ -93,24 +93,6 @@ pub enum Toggle {
 }
 
 impl Toggle {
-    /// Whether `event` is the press of an option's key (⌥⌘C / W / R).
-    pub fn pressed(event: &iced::Event) -> bool {
-        use iced::keyboard::Event::KeyPressed;
-        let iced::Event::Keyboard(KeyPressed {
-            key,
-            modifiers,
-            physical_key,
-            text,
-            ..
-        }) = event
-        else {
-            return false;
-        };
-        !crate::platform::keys::types_with_alt_gr(*modifiers, text.as_deref())
-            && crate::keymap::Chord::of_press(key, *modifiers, *physical_key)
-                .is_some_and(|c| c.alt && !c.shift && Self::of_key(c.key).is_some())
-    }
-
     /// The key that flips it (⌥⌘ and this letter).
     pub fn of_key(key: char) -> Option<Self> {
         match key {
@@ -834,7 +816,6 @@ impl Feature for State {
                     .padding(t.pad(4.0, 4.0))
                     .width(Length::Fill)
                     .style(style::field_input(t)),
-                Toggle::pressed,
             ),
             toggle("Aa", o.case_sensitive, Toggle::Case, "match case", "⌥⌘C"),
             toggle("ab", o.whole_word, Toggle::Word, "whole words", "⌥⌘W"),
@@ -856,7 +837,6 @@ impl Feature for State {
                 .padding(t.pad(3.0, 3.0))
                 .width(Length::Fill)
                 .style(style::field_input(t)),
-                Toggle::pressed,
             ),
         ]
         .spacing(6)

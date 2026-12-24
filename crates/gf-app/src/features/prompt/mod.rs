@@ -11,6 +11,7 @@ use iced::{Element, Length, Padding};
 use self::parse::{BUILTINS, GIT_SUBCOMMANDS, PromptCommand, candidates};
 use crate::feature::{Cx, Feature, Update};
 use crate::theme::style;
+use crate::widgets::withhold::withhold;
 use crate::widgets::{colored, dim};
 
 /// Widget id used to focus the prompt (⌘L, after closing dialogs, ...).
@@ -143,18 +144,20 @@ impl Feature for State {
         let placeholder = crate::platform::keys::local(
             "/ to type a git command (status, log -5 …)  ·  :help  ·  ⌘O open repo".into(),
         );
-        let input = text_input(&placeholder, &self.input)
-            .id(PROMPT_ID)
-            .on_input(Message::Input)
-            .on_submit(Message::Submit)
-            .size(t.font_size)
-            // The text of a filled field keeps off its edge.
-            .padding(if t.look.neutral_controls {
-                t.pad(4.0, 6.0)
-            } else {
-                Padding::from([4, 0])
-            })
-            .style(style::prompt_input(t));
+        let input = withhold(
+            text_input(&placeholder, &self.input)
+                .id(PROMPT_ID)
+                .on_input(Message::Input)
+                .on_submit(Message::Submit)
+                .size(t.font_size)
+                // The text of a filled field keeps off its edge.
+                .padding(if t.look.neutral_controls {
+                    t.pad(4.0, 6.0)
+                } else {
+                    Padding::from([4, 0])
+                })
+                .style(style::prompt_input(t)),
+        );
 
         let prompt = row![colored(t, "gf ❯", t.accent()), input]
             .spacing(8)

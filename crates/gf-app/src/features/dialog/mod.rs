@@ -23,6 +23,7 @@ use iced::{Color, Element, Length, Padding, Task};
 use crate::nav::{self, Key};
 use crate::theme::{Tokens, style};
 use crate::widgets::virtual_list::{ScrollPos, columns, virtual_list};
+use crate::widgets::withhold::withhold;
 use crate::widgets::{self, colored, dim, mono};
 
 /// Id of the multi-line text area.
@@ -1031,6 +1032,7 @@ impl<P: Clone> Dialog<P> {
             if !danger {
                 input = input.on_submit(Message::Submit);
             }
+            let input = withhold(input);
             // One layout for as long as the dialog is up: another one would
             // take the keyboard from the field.
             let offers = f.lookup.is_some() || !f.suggestions.is_empty();
@@ -1040,7 +1042,7 @@ impl<P: Clone> Dialog<P> {
                         .spacing(2)
                         .into()
                 } else {
-                    input.into()
+                    input
                 }
             } else {
                 let toggle = iced::widget::button(widgets::glyph(
@@ -1104,15 +1106,17 @@ impl<P: Clone> Dialog<P> {
             }
         }
         if let Some(area) = &self.area {
-            let editor = text_editor(&area.content)
-                .id(AREA_ID)
-                .placeholder(area.placeholder.as_str())
-                .padding(t.pad(5.0, 4.0))
-                .on_action(Message::Area)
-                .font(widgets::text_font(t))
-                .size(t.font_size)
-                .height(Length::Fixed(t.font_size * 9.0))
-                .style(style::text_area(t));
+            let editor = withhold(
+                text_editor(&area.content)
+                    .id(AREA_ID)
+                    .placeholder(area.placeholder.as_str())
+                    .padding(t.pad(5.0, 4.0))
+                    .on_action(Message::Area)
+                    .font(widgets::text_font(t))
+                    .size(t.font_size)
+                    .height(Length::Fixed(t.font_size * 9.0))
+                    .style(style::text_area(t)),
+            );
             col = col.push(
                 column![dim(t, widgets::box_line(t, t.action(&area.label))), editor]
                     .spacing(t.gap(2.0)),

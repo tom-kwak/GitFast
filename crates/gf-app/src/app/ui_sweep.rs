@@ -9816,6 +9816,12 @@ async fn match_case_in_find_in_files_leaves_the_clipboard_alone() {
     let _ = ui.finish(all).await;
     assert_eq!(copied_with(&ui, Modifiers::LOGO).as_deref(), Some("needle"));
     assert_eq!(copied_with(&ui, Modifiers::LOGO | Modifiers::ALT), None);
+    // Nor does a ⌘ key type its letter over the selected query.
+    for modifiers in [Modifiers::LOGO, Modifiers::LOGO | Modifiers::SHIFT] {
+        let g = keyboard::Key::Character("g".into());
+        let typed = ui.key(g, modifiers, Some("g")).await;
+        assert!(typed.messages.is_empty(), "{typed:?}");
+    }
 }
 
 #[cfg(target_os = "macos")]
@@ -9869,6 +9875,35 @@ fn the_terminals_find_bar_keeps_the_keyboard_and_looks_for_the_selection() {
         let _ = ui.send(command_f()).await;
         assert_eq!(copied_with(&ui, Modifiers::LOGO).as_deref(), Some("fo"));
         assert_eq!(copied_with(&ui, Modifiers::LOGO | Modifiers::ALT), None);
+
+        // Nor does ⌘G type its letter over it.
+        let g = Key::Character("g".into());
+        let typed = ui.key(g, Modifiers::LOGO, Some("g")).await;
+        assert!(typed.messages.is_empty(), "{typed:?}");
+
+        // The scrollbar shows older output; the bar keeps the keyboard.
+        shell_prints(&mut ui, "seq 1 300; echo en''d", "end").await;
+        let _ = ui.send(command_f()).await;
+        let scrolled = |ui: &Ui| ui.app.tabs[0].terminal.scroll_offset(id);
+        let before = scrolled(&ui);
+        let at = terminal_header(&ui).at.y + 90.0;
+        // The first thing from the right edge that scrolls.
+        for inset in 1..30 {
+            let bar = Target {
+                at: Point::new(harness::WINDOW.width - inset as f32, at),
+                label: String::new(),
+            };
+            ui.click_into(&bar).await;
+            if scrolled(&ui) != before {
+                break;
+            }
+        }
+        assert_ne!(scrolled(&ui), before, "the scrollbar was pressed");
+        let task = ui.app.restore_focus();
+        let _ = ui.finish(task).await;
+        let typed = ui.key(x(), none, Some("x")).await;
+        assert!(!writes(&typed), "{typed:?}");
+        assert!(!typed.messages.is_empty(), "it went to the query");
 
         // The input method's own Enter and Esc.
         let _ = ui.send(Message::Composing(true)).await;

@@ -12,7 +12,7 @@ use iced::{Element, Length, Task};
 use crate::nav::{self, Key};
 use crate::theme::{Tokens, style};
 use crate::widgets::virtual_list::{ScrollPos, virtual_list};
-use crate::widgets::{self, dim};
+use crate::widgets::{self, dim, withhold::withhold};
 
 pub const INPUT_ID: &str = "gf-history-search";
 pub const LIST_ID: &str = "gf-history-search-results";
@@ -413,13 +413,15 @@ impl State {
         let footer = self.footer(&props);
         let input = row![
             widgets::glyph(t, "❯", t.accent()),
-            text_input("commit message, hash, or file path…", &self.query)
-                .id(INPUT_ID)
-                .on_input(Message::QueryChanged)
-                .font(widgets::text_font(t))
-                .size(t.font_size)
-                .padding(t.pad(4.0, 4.0))
-                .style(style::field_input(t)),
+            withhold(
+                text_input("commit message, hash, or file path…", &self.query)
+                    .id(INPUT_ID)
+                    .on_input(Message::QueryChanged)
+                    .font(widgets::text_font(t))
+                    .size(t.font_size)
+                    .padding(t.pad(4.0, 4.0))
+                    .style(style::field_input(t))
+            ),
             widgets::icon_button(t, "×", t.dim, "close search", Message::Dismiss),
         ]
         .spacing(6)

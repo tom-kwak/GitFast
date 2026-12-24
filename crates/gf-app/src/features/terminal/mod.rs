@@ -1781,23 +1781,29 @@ impl State {
                 panes = panes.push(divider);
             }
             left = Some(s.id);
-            let shell: Element<'a, Event> = iced::widget::row![
-                input::view(&s.term, interactive, s.find.open),
-                scrollbar::view(s.id, s.term.scroll_position(), t.dim)
-            ]
-            .into();
+            let term: Element<'a, Event> = input::view(&s.term, interactive, s.find.open);
+            let bar = scrollbar::view(s.id, s.term.scroll_position(), t.dim);
+            // While the find bar has the keyboard: a press in the shell
+            // gives it to the shell, one on the scrollbar leaves it there
+            // (the text field lets go of it on any press outside).
+            let typing = self.selected == Some(s.id) && s.find.typing();
+            let find = |m| typing.then(|| on_card(Message::Find(s.id, m)));
+            let term = crate::widgets::press::on_press_first(
+                term.map(on_event),
+                find(find::Message::Leave),
+            );
+            let bar = crate::widgets::press::on_press_first(
+                bar.map(on_event),
+                find(find::Message::Focus),
+            );
             // Keyed: a shell keeps its widget state wherever it is drawn.
-            let shell = iced::widget::keyed_column([(s.id, shell.map(on_event))]);
+            let shell: Element<'a, M> = iced::widget::row![term, bar].into();
+            let shell = iced::widget::keyed_column([(s.id, shell)]);
             let shell =
                 iced::widget::mouse_area(shell).on_right_press(on_card(Message::Menu(s.id)));
             let shell = crate::widgets::press::on_press_first(
                 shell,
-                if self.selected != Some(s.id) {
-                    Some(on_card(Message::Select(s.id)))
-                } else {
-                    let leave = || on_card(Message::Find(s.id, find::Message::Leave));
-                    s.find.typing().then(leave)
-                },
+                (self.selected != Some(s.id)).then(|| on_card(Message::Select(s.id))),
             );
             // The find bar lies over the shell, which keeps its size. The
             // stack stays without one, and with it the shell's widget state.
@@ -2060,6 +2066,13 @@ impl State {
         };
         s.term.refresh();
         s.term.scroll_position().history
+    }
+
+    /// How far shell `id` is scrolled up (tests).
+    #[cfg(all(test, target_os = "macos"))]
+    pub fn scroll_offset(&self, id: u64) -> usize {
+        self.session(id)
+            .map_or(0, |s| s.term.scroll_position().offset)
     }
 
     /// Whether ⌥ + a key is Meta in each open shell from now on.

@@ -25,6 +25,7 @@ use crate::features::diff_view::LineKey;
 use crate::theme::{TextWidth, Tokens, style};
 use crate::widgets::select_area::{passage, select_area};
 use crate::widgets::virtual_list::virtual_list;
+use crate::widgets::withhold::withhold;
 use crate::widgets::{self, colored, dim, format, mono};
 use gf_hosting::HostingError;
 
@@ -182,14 +183,16 @@ impl State {
             let selected = self.filter.scope == scope;
             choice(t, label.into(), selected, Message::Scope(scope))
         });
-        let search = text_input(&t.action("search…  ⏎"), &self.search)
-            .id(SEARCH_ID)
-            .on_input(Message::Search)
-            .on_submit(Message::SearchNow)
-            .font(widgets::text_font(t))
-            .size(t.font_size)
-            .padding(t.pad(3.0, 5.0))
-            .style(style::field_input(t));
+        let search = withhold(
+            text_input(&t.action("search…  ⏎"), &self.search)
+                .id(SEARCH_ID)
+                .on_input(Message::Search)
+                .on_submit(Message::SearchNow)
+                .font(widgets::text_font(t))
+                .size(t.font_size)
+                .padding(t.pad(3.0, 5.0))
+                .style(style::field_input(t)),
+        );
         let list: Element<'a, Message> = if let Some(error) = &self.list_error {
             failure(t, error)
         } else if self.rows.is_empty() && self.listing {
@@ -523,25 +526,27 @@ fn editor<'a>(
     placeholder: &str,
     on_action: impl Fn(text_editor::Action) -> Message + 'a,
     submit: Message,
-) -> text_editor::TextEditor<'a, iced::advanced::text::highlighter::PlainText, Message> {
-    text_editor(content)
-        .id(id)
-        .placeholder(t.action(placeholder))
-        .padding(t.pad(5.0, 4.0))
-        .on_action(on_action)
-        .font(widgets::text_font(t))
-        .size(t.font_size)
-        .min_height(t.font_size * 4.0)
-        .max_height(t.font_size * 12.0)
-        .key_binding(move |key| {
-            use iced::keyboard::{Key, key::Named};
-            if key.modifiers.command() && matches!(key.key.as_ref(), Key::Named(Named::Enter)) {
-                Some(text_editor::Binding::Custom(submit.clone()))
-            } else {
-                text_editor::Binding::from_key_press(key)
-            }
-        })
-        .style(style::text_area(t))
+) -> Element<'a, Message> {
+    withhold(
+        text_editor(content)
+            .id(id)
+            .placeholder(t.action(placeholder))
+            .padding(t.pad(5.0, 4.0))
+            .on_action(on_action)
+            .font(widgets::text_font(t))
+            .size(t.font_size)
+            .min_height(t.font_size * 4.0)
+            .max_height(t.font_size * 12.0)
+            .key_binding(move |key| {
+                use iced::keyboard::{Key, key::Named};
+                if key.modifiers.command() && matches!(key.key.as_ref(), Key::Named(Named::Enter)) {
+                    Some(text_editor::Binding::Custom(submit.clone()))
+                } else {
+                    text_editor::Binding::from_key_press(key)
+                }
+            })
+            .style(style::text_area(t)),
+    )
 }
 
 /// The code a comment is about, as the diff shows it.
