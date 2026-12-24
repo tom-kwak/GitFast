@@ -3916,7 +3916,7 @@ fn a_removed_worktree_keeps_its_tab_while_its_terminal_runs_a_program() {
         ]);
         let _ = ui.send(Message::Open(path.clone())).await;
         assert_eq!(ui.app.tabs.len(), 2);
-        let _ = ui.click("▣ terminal").await;
+        let _ = ui.send(Message::Key(Shortcut::ToggleTerminal)).await;
         let shell = ui.app.tabs[1].terminal.id().expect("shell started");
         start_sleep(&mut ui, shell).await;
         let _ = ui.send(Message::Tabs(tabs::Message::Select(0))).await;
@@ -8383,7 +8383,7 @@ fn a_shell_takes_the_height_set_in_another_tab_when_shown() {
         // Frames drawn to compare clicks would take the shell's size and
         // drop what it sends; here only the hovers lay it out.
         ui.measure = false;
-        let _ = ui.click("▣ terminal").await;
+        let _ = ui.send(Message::Key(Shortcut::ToggleTerminal)).await;
         hover_shell(&mut ui).await;
         let first = ui.app.tabs[0]
             .terminal
@@ -8394,7 +8394,7 @@ fn a_shell_takes_the_height_set_in_another_tab_when_shown() {
         let path = other.repo.path().to_owned();
         ui.others.push(other);
         let _ = ui.send(Message::Open(path)).await;
-        let _ = ui.click("▣ terminal").await;
+        let _ = ui.send(Message::Key(Shortcut::ToggleTerminal)).await;
         hover_shell(&mut ui).await;
         let _ = ui
             .send(Message::Resize(Divider::Terminal, Resize::Start))
@@ -8430,7 +8430,7 @@ fn the_terminal_moves_to_a_repository_tab_and_back_with_the_same_shell() {
         let mut ui = Ui::open().await;
         ui.terminal_in_panel();
         ui.measure = false;
-        let _ = ui.click("▣ terminal").await;
+        let _ = ui.send(Message::Key(Shortcut::ToggleTerminal)).await;
         hover_shell(&mut ui).await;
         let shell = &ui.app.tabs[0].terminal;
         let id = shell.id().expect("shell started");
@@ -8554,7 +8554,7 @@ async fn the_maximized_shell_stays_when_opening_a_worktree_and_coming_back() {
     let _ = ui
         .send(Message::RefsMode(worktrees::RefsMode::Worktrees))
         .await;
-    let _ = ui.click("▣ terminal").await;
+    let _ = ui.send(Message::Key(Shortcut::ToggleTerminal)).await;
     let _ = ui.click("⛶").await;
     assert!(ui.app.tabs[0].terminal.tab_selected());
 
@@ -8628,7 +8628,7 @@ fn terminals_keep_their_shell_and_worktree_when_switching_panels_and_tabs() {
     pollster::block_on(async {
         let mut ui = Ui::open().await;
         ui.terminal_in_panel();
-        let _ = ui.click("▣ terminal").await;
+        let _ = ui.send(Message::Key(Shortcut::ToggleTerminal)).await;
         let first = ui.app.tabs[0].terminal.id().expect("first shell");
         let header = terminal_header(&ui);
         // Returning to the shell after releasing in the header must not extend a selection.
@@ -8690,13 +8690,13 @@ fn terminals_keep_their_shell_and_worktree_when_switching_panels_and_tabs() {
             .send(Message::Resize(Divider::Terminal, Resize::Done))
             .await;
         assert!((ui.app.settings.appearance.terminal_height - before).abs() < f32::EPSILON);
-        let _ = ui.click("▣ terminal").await;
+        let _ = ui.send(Message::Key(Shortcut::ToggleTerminal)).await;
         assert!(!ui.app.tabs[0].terminal.visible());
         assert!(
             !ui.app.shows_prompt(),
             "closing the shell leaves the prompt hidden"
         );
-        let _ = ui.click("▣ terminal").await;
+        let _ = ui.send(Message::Key(Shortcut::ToggleTerminal)).await;
         assert_eq!(ui.app.tabs[0].terminal.id(), Some(first));
 
         let other = Fixture::new();
@@ -8704,7 +8704,7 @@ fn terminals_keep_their_shell_and_worktree_when_switching_panels_and_tabs() {
         ui.others.push(other);
         let _ = ui.send(Message::Open(path.clone())).await;
         assert!(!ui.app.tabs[1].terminal.visible());
-        let _ = ui.click("▣ terminal").await;
+        let _ = ui.send(Message::Key(Shortcut::ToggleTerminal)).await;
         let second = ui.app.tabs[1].terminal.id().expect("second shell");
         assert_ne!(first, second);
 
@@ -8809,7 +8809,7 @@ fn terminal_list_starts_shows_and_closes_shells() {
     pollster::block_on(async {
         let mut ui = Ui::open().await;
         ui.terminal_in_panel();
-        let _ = ui.click("▣ terminal").await;
+        let _ = ui.send(Message::Key(Shortcut::ToggleTerminal)).await;
         let shell = crate::platform::shell_name();
         let first = ui.app.tabs[0].terminal.id().expect("first shell");
         // One shell: no list; the title names it (VS Code's single terminal).
@@ -8922,7 +8922,7 @@ fn terminal_list_starts_shows_and_closes_shells() {
         .await
         .expect("the shell exits");
         assert!(ui.app.tabs[0].terminal.session(first).is_none());
-        assert!(ui.shows("▣ terminal"));
+        assert!(!ui.app.tabs[0].terminal.visible());
     });
 }
 
@@ -8934,7 +8934,7 @@ fn shells_split_side_by_side_from_the_key_the_header_and_the_menu() {
     let _entered = runtime.enter();
     pollster::block_on(async {
         let mut ui = Ui::open().await;
-        let _ = ui.click("▣ terminal").await;
+        let _ = ui.send(Message::Key(Shortcut::ToggleTerminal)).await;
         let first = ui.app.tabs[0].terminal.id().expect("first shell");
         // ⌘\ from inside the shell: another one beside it.
         let _ = ui.send(Message::Key(Shortcut::SplitTerminal)).await;
@@ -9001,7 +9001,7 @@ fn the_list_of_shells_narrows_to_its_marks_and_remembers_it() {
     let _entered = runtime.enter();
     pollster::block_on(async {
         let mut ui = Ui::open().await;
-        let _ = ui.click("▣ terminal").await;
+        let _ = ui.send(Message::Key(Shortcut::ToggleTerminal)).await;
         let shell = crate::platform::shell_name();
         let names = |ui: &Ui| {
             ui.targets()
@@ -9032,7 +9032,7 @@ fn the_list_of_shells_narrows_to_its_marks_and_remembers_it() {
 async fn the_terminal_opens_as_a_tab_by_default() {
     let mut ui = Ui::open().await;
     ui.measure = false;
-    let _ = ui.click("▣ terminal").await;
+    let _ = ui.send(Message::Key(Shortcut::ToggleTerminal)).await;
     assert!(ui.app.tabs[0].terminal.tab_selected());
     assert!(ui.app.terminal_has_focus(), "the shell takes the keys");
 
@@ -9050,7 +9050,7 @@ async fn moving_the_terminal_in_one_tab_moves_it_in_every_tab_and_is_remembered(
     let mut ui = Ui::open().await;
     ui.terminal_in_panel();
     ui.measure = false;
-    let _ = ui.click("▣ terminal").await;
+    let _ = ui.send(Message::Key(Shortcut::ToggleTerminal)).await;
     let _ = ui.click("⛶").await;
     assert!(ui.app.tabs[0].terminal.tab_selected());
     assert!(ui.app.settings.appearance.terminal_in_tab);
@@ -9063,7 +9063,7 @@ async fn moving_the_terminal_in_one_tab_moves_it_in_every_tab_and_is_remembered(
     ui.others.push(other);
     let _ = ui.send(Message::Open(path)).await;
     assert_eq!(ui.app.active, 1);
-    let _ = ui.click("▣ terminal").await;
+    let _ = ui.send(Message::Key(Shortcut::ToggleTerminal)).await;
     assert!(ui.app.tabs[1].terminal.tab_selected());
 
     // Back to the panel: the first tab's terminal follows.
@@ -9148,7 +9148,7 @@ fn closing_a_tab_asks_while_its_terminal_runs_a_program() {
     pollster::block_on(async {
         let mut ui = Ui::open().await;
         ui.measure = false;
-        let _ = ui.click("▣ terminal").await;
+        let _ = ui.send(Message::Key(Shortcut::ToggleTerminal)).await;
         let shell = ui.app.tabs[0].terminal.id().expect("shell started");
         start_sleep(&mut ui, shell).await;
         let other = Fixture::new();
@@ -9191,7 +9191,7 @@ fn quitting_asks_while_a_terminal_runs_a_program() {
     pollster::block_on(async {
         let mut ui = Ui::open().await;
         ui.measure = false;
-        let _ = ui.click("▣ terminal").await;
+        let _ = ui.send(Message::Key(Shortcut::ToggleTerminal)).await;
         let shell = ui.app.tabs[0].terminal.id().expect("shell started");
         start_sleep(&mut ui, shell).await;
 
@@ -9225,7 +9225,7 @@ fn the_terminal_title_follows_the_shell_out_of_the_repository() {
         let sub = ui.fixture.repo.path().join("sub");
         std::fs::create_dir_all(&sub).expect("sub");
         let outside = tempfile::tempdir().expect("outside");
-        let _ = ui.click("▣ terminal").await;
+        let _ = ui.send(Message::Key(Shortcut::ToggleTerminal)).await;
         let id = ui.app.tabs[0].terminal.id().expect("shell");
         let subscription = ui.app.tabs[0]
             .terminal
@@ -9334,7 +9334,7 @@ fn interactive_terminal_program_receives_wheel_buttons_at_the_pointer() {
     pollster::block_on(async {
         let mut ui = Ui::open().await;
         ui.terminal_in_panel();
-        let _ = ui.click("▣ terminal").await;
+        let _ = ui.send(Message::Key(Shortcut::ToggleTerminal)).await;
         let shell = &ui.app.tabs[0].terminal;
         let id = shell.id().expect("shell");
         let mut events = iced::advanced::subscription::into_recipes(
@@ -9432,7 +9432,7 @@ fn the_worktree_menu_opens_and_reuses_the_selected_trees_terminal() {
             let session = tab.terminal.id().expect("running shell");
             assert_eq!(session, *first_session.get_or_insert(session));
             assert!(ui.app.tabs[0].terminal.id().is_none());
-            let _ = ui.click("▣ terminal").await;
+            let _ = ui.send(Message::Key(Shortcut::ToggleTerminal)).await;
             let _ = ui.send(Message::Tabs(tabs::Message::Select(0))).await;
         }
     });
@@ -9479,7 +9479,7 @@ fn shell_keys_paste_and_the_right_click_menu() {
     pollster::block_on(async {
         let mut ui = Ui::open().await;
         ui.terminal_in_panel();
-        let _ = ui.click("▣ terminal").await;
+        let _ = ui.send(Message::Key(Shortcut::ToggleTerminal)).await;
         let id = ui.app.tabs[0].terminal.id().expect("a shell");
         let header = terminal_header(&ui);
         let inside = Point::new(SHELL_X, header.at.y + 46.0);
@@ -9686,7 +9686,7 @@ fn command_f_in_a_shell_finds_text_in_its_scrollback() {
         let mut ui = Ui::open().await;
         ui.terminal_in_panel();
         ui.moves_focus = true;
-        let _ = ui.click("▣ terminal").await;
+        let _ = ui.send(Message::Key(Shortcut::ToggleTerminal)).await;
         let id = ui.app.tabs[0].terminal.id().expect("a shell");
         hover_shell(&mut ui).await;
         shell_prints(&mut ui, "seq -f 'row-%g' 1 300; echo do''ne", "done").await;
@@ -9820,7 +9820,7 @@ fn the_terminals_find_bar_keeps_the_keyboard_and_looks_for_the_selection() {
         let mut ui = Ui::open().await;
         ui.terminal_in_panel();
         ui.moves_focus = true;
-        let _ = ui.click("▣ terminal").await;
+        let _ = ui.send(Message::Key(Shortcut::ToggleTerminal)).await;
         let id = ui.app.tabs[0].terminal.id().expect("a shell");
         hover_shell(&mut ui).await;
         shell_prints(&mut ui, "clear; echo 'fo''o(bar)'; echo do''ne", "done").await;
@@ -9955,7 +9955,7 @@ fn a_new_shell_starts_at_the_panel_size_before_it_is_drawn() {
     let _entered = runtime.enter();
     pollster::block_on(async {
         let mut ui = Ui::open().await;
-        let _ = ui.click("▣ terminal").await;
+        let _ = ui.send(Message::Key(Shortcut::ToggleTerminal)).await;
         let first = ui.app.tabs[0].terminal.id().expect("a shell");
         let size = |ui: &Ui, id| {
             let text = ui.app.tabs[0].terminal.screen_text(id);
@@ -11254,7 +11254,7 @@ fn an_agent_in_a_shell_shows_what_it_does_and_when_it_asks() {
         let mut ui = Ui::open().await;
         // Shells name the socket to their agents once gf listens.
         let _ = ui.send(Message::AgentSocket(true)).await;
-        let _ = ui.click("▣ terminal").await;
+        let _ = ui.send(Message::Key(Shortcut::ToggleTerminal)).await;
         let id = ui.app.tabs[0].terminal.id().expect("a shell");
 
         // The shell tells agents where gf listens and which shell they run in.
@@ -11703,7 +11703,7 @@ fn copilot_cancelled_permission_clears_the_card() {
         let mut ui = Ui::open().await;
         let home = tempfile::tempdir().expect("home");
         ui.app.agent_home = agents::Home::at(home.path(), None);
-        let _ = ui.click("▣ terminal").await;
+        let _ = ui.send(Message::Key(Shortcut::ToggleTerminal)).await;
         let shell = ui.app.tabs[0].terminal.id().expect("shell");
         let root = ui.app.tabs[0].repo.cwd().to_owned();
         let session = "92df4c6d-8e90-40b7-a7f6-6df5ecad680c";
@@ -11790,7 +11790,7 @@ fn claude_rejection_clears_the_card_and_ignores_a_late_notification() {
     let _entered = runtime.enter();
     pollster::block_on(async {
         let mut ui = Ui::open().await;
-        let _ = ui.click("▣ terminal").await;
+        let _ = ui.send(Message::Key(Shortcut::ToggleTerminal)).await;
         let shell = ui.app.tabs[0].terminal.id().expect("shell");
         let root = ui.app.tabs[0].repo.cwd().to_owned();
         let transcript = tempfile::tempdir().expect("transcript directory");
@@ -11856,7 +11856,7 @@ fn an_agent_session_is_remembered_by_its_title_and_can_be_continued() {
             after_install: None,
             additional_hook_file: None,
         }];
-        let _ = ui.click("▣ terminal").await;
+        let _ = ui.send(Message::Key(Shortcut::ToggleTerminal)).await;
         let shell = ui.app.tabs[0].terminal.id().expect("a shell");
         let _ = ui
             .send(Message::RefsMode(worktrees::RefsMode::Worktrees))
@@ -12216,7 +12216,7 @@ fn worktree_cards_show_the_agent_working_in_them() {
     let _entered = runtime.enter();
     pollster::block_on(async {
         let mut ui = Ui::open().await;
-        let _ = ui.click("▣ terminal").await;
+        let _ = ui.send(Message::Key(Shortcut::ToggleTerminal)).await;
         let id = ui.app.tabs[0].terminal.id().expect("a shell");
         let _ = ui
             .send(Message::RefsMode(worktrees::RefsMode::Worktrees))
@@ -12354,7 +12354,7 @@ fn worktree_cards_show_the_agent_working_in_them() {
         );
 
         // Out of sight: done until looked at.
-        let _ = ui.click("▣ terminal").await;
+        let _ = ui.send(Message::Key(Shortcut::ToggleTerminal)).await;
         assert!(!ui.app.tabs[0].terminal.visible());
         let _ = ui
             .send(hook(
@@ -12507,7 +12507,7 @@ fn an_agents_last_turn_shows_what_it_changed() {
     let _entered = runtime.enter();
     pollster::block_on(async {
         let mut ui = Ui::open().await;
-        let _ = ui.click("▣ terminal").await;
+        let _ = ui.send(Message::Key(Shortcut::ToggleTerminal)).await;
         let shell = ui.app.tabs[0].terminal.id().expect("shell");
         let root = ui.app.tabs[0].repo.cwd().to_owned();
         let hook = |raw: serde_json::Value| {
