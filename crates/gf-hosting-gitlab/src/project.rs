@@ -314,17 +314,17 @@ impl Hosting for Project {
         reply(async move { self.call_job(Method::POST, job, &["retry"]).send().await })
     }
 
-    fn actions<'a>(&'a self, target: &'a ActionTarget) -> Reply<'a, Vec<HostAction>> {
-        reply(self.list_actions(target))
+    fn actions<'a>(&'a self, job: &'a JobId) -> Reply<'a, Vec<HostAction>> {
+        reply(self.list_actions(job))
     }
 
     fn run_action<'a>(
         &'a self,
-        target: &'a ActionTarget,
+        job: &'a JobId,
         action: &'a ActionId,
         _inputs: &'a ActionInputs,
     ) -> Reply<'a, String> {
-        reply(self.run(target, action))
+        reply(self.run(job, action))
     }
 }
 

@@ -321,12 +321,6 @@ async fn editing_replaces_reviewers_by_asking_and_taking_back() {
         200,
         json!({"users": [{"login": "stay"}, {"login": "go"}], "teams": []}),
     );
-    server.on(
-        "GET",
-        &at("/pulls/1347/reviews?per_page=100"),
-        200,
-        json!([{"id": 1, "user": {"login": "reviewed"}, "state": "APPROVED"}]),
-    );
     server.on("POST", &reviewers, 201, json!({}));
     server.on("DELETE", &reviewers, 200, json!({}));
     let edit = ChangeEdit {
@@ -347,8 +341,12 @@ async fn editing_replaces_reviewers_by_asking_and_taking_back() {
         json!({"title": "New", "state": "closed"})
     );
     assert_eq!(requests[1].json(), json!({"milestone": null}));
-    assert_eq!(requests[4].json(), json!({"reviewers": ["new"]}));
-    assert_eq!(requests[5].json(), json!({"reviewers": ["go"]}));
+    assert_eq!(
+        requests[3].json(),
+        json!({"reviewers": ["new", "reviewed"]}),
+        "one who reviewed is asked again"
+    );
+    assert_eq!(requests[4].json(), json!({"reviewers": ["go"]}));
 }
 
 #[tokio::test]

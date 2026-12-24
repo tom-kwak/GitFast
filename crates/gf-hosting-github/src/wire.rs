@@ -331,15 +331,20 @@ fn reviewers(requested: Vec<User>, reviews: Vec<Review>, author: &str) -> Vec<Re
             None => found.push(Reviewer {
                 user: user.into(),
                 verdict,
+                asked: false,
             }),
         }
     }
     for user in requested {
         match found.iter_mut().find(|r| r.user.login == user.login) {
-            Some(known) => known.verdict = ReviewState::Waiting,
+            Some(known) => {
+                known.verdict = ReviewState::Waiting;
+                known.asked = true;
+            }
             None => found.push(Reviewer {
                 user: user.into(),
                 verdict: ReviewState::Waiting,
+                asked: true,
             }),
         }
     }
@@ -380,15 +385,15 @@ mod tests {
         );
         let got: Vec<_> = reviewers
             .iter()
-            .map(|r| (r.user.login.as_str(), r.verdict))
+            .map(|r| (r.user.login.as_str(), r.verdict, r.asked))
             .collect();
         assert_eq!(
             got,
             [
-                ("a", ReviewState::Approved),
-                ("dismissed", ReviewState::Commented),
-                ("again", ReviewState::Waiting),
-                ("new", ReviewState::Waiting),
+                ("a", ReviewState::Approved, false),
+                ("dismissed", ReviewState::Commented, false),
+                ("again", ReviewState::Waiting, true),
+                ("new", ReviewState::Waiting, true),
             ]
         );
     }

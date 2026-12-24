@@ -185,7 +185,15 @@ pub enum Purpose {
     /// Fetch a pull or merge request's branch, then switch to it.
     CheckOutRequest(crate::features::change_requests::Bring),
     /// Go on with a request's local branch though it has diverged.
-    UseRequest(String, super::AfterBring),
+    UseRequest(String, gf_core::model::Oid),
+    /// Send this to a request of the repository. Fields: the values of
+    /// `keys`.
+    WriteRequest {
+        repo: gf_core::model::RepoId,
+        number: gf_hosting::model::ChangeNumber,
+        write: Box<crate::features::change_requests::Write>,
+        keys: Vec<String>,
+    },
     /// Run a git command typed at the prompt (a retry after logging in).
     RunGit(super::prompt_commands::GitInvocation),
     /// Fields: URL, folder. Clone it there, then open it.
@@ -259,8 +267,6 @@ pub enum Purpose {
         base: Option<String>,
         existing: Vec<String>,
         checked_out: Vec<String>,
-        /// The pull or merge request to fetch into the branch first.
-        request: Option<crate::features::change_requests::Bring>,
     },
     /// `force` drops the uncommitted changes the dialog told about.
     RemoveWorktree {
@@ -311,7 +317,7 @@ pub struct Confirm {
     label: String,
     review: Vec<String>,
     checks: Vec<(String, bool)>,
-    fields: Vec<(&'static str, String, &'static str)>,
+    fields: Vec<(String, String, String)>,
     then: Purpose,
     /// ⌘Z can undo it.
     undoable: bool,
@@ -397,8 +403,13 @@ impl Confirm {
     }
 
     /// Adds input to a confirmation that must be filled before it can run.
-    pub fn field(mut self, label: &'static str, value: String, placeholder: &'static str) -> Self {
-        self.fields.push((label, value, placeholder));
+    pub fn field(
+        mut self,
+        label: impl Into<String>,
+        value: String,
+        placeholder: impl Into<String>,
+    ) -> Self {
+        self.fields.push((label.into(), value, placeholder.into()));
         self
     }
 }
@@ -519,17 +530,7 @@ impl App {
 
     /// Asks for a new worktree; `branch`: the branch field filled in
     /// (picked from the branch menu).
-    /// With `request`, the tree is for that pull or merge request, whose
-    /// branch is fetched as it is added.
-    pub(super) fn new_worktree_dialog(
-        &mut self,
-        branch: Option<String>,
-        request: Option<crate::features::change_requests::Bring>,
-    ) -> Task<Message> {
-        let branch = request
-            .as_ref()
-            .map(|bring| bring.incoming.branch.clone())
-            .or(branch);
+    pub(super) fn new_worktree_dialog(&mut self, branch: Option<String>) -> Task<Message> {
         let Some(tab) = self.active_tab() else {
             return Task::none();
         };
@@ -537,8 +538,7 @@ impl App {
         let base = tab
             .worktrees
             .base()
-            // A request's branch starts where the request is.
-            .filter(|b| request.is_none() && tab.head_label().as_deref() != Some(*b))
+            .filter(|b| tab.head_label().as_deref() != Some(*b))
             .map(str::to_owned);
         // All of a repository's trees in one folder, from whichever tree
         // this is: never nested in a linked tree.
@@ -579,17 +579,13 @@ impl App {
         let is_new = !typed.is_empty() && !existing.contains(&typed);
         let mut dialog = Dialog::confirm(
             "New worktree",
-            vec![match &request {
-                Some(bring) => request_worktree_line(bring, &typed),
-                None => worktree_dialog_line(&typed, is_new),
-            }],
+            vec![worktree_dialog_line(&typed, is_new)],
             "Add",
             Purpose::AddWorktree {
                 root: root.clone(),
                 base: base.clone(),
                 existing,
                 checked_out,
-                request,
             },
         )
         .field(
@@ -623,25 +619,14 @@ impl App {
         let Some(dialog) = self.dialog.as_mut() else {
             return;
         };
-        let Purpose::AddWorktree {
-            root,
-            existing,
-            request,
-            ..
-        } = &dialog.purpose
-        else {
+        let Purpose::AddWorktree { root, existing, .. } = &dialog.purpose else {
             return;
         };
         let Some(branch) = dialog.fields.first().map(|f| f.value.trim().to_owned()) else {
             return;
         };
         let is_new = !branch.is_empty() && !existing.contains(&branch);
-        let line = match request {
-            Some(bring) if is_new || bring.incoming.branch == branch => {
-                request_worktree_line(bring, &branch)
-            }
-            _ => worktree_dialog_line(&branch, is_new),
-        };
+        let line = worktree_dialog_line(&branch, is_new);
         let hint = worktree_folder_hint(root, &branch);
         dialog.body = vec![line];
         if let Some(folder) = dialog.fields.get_mut(1) {
@@ -709,13 +694,11 @@ impl App {
                         base,
                         existing,
                         checked_out,
-                        request,
                     } => Purpose::AddWorktree {
                         root,
                         base: base.filter(|_| choice == Some(1)),
                         existing,
                         checked_out,
-                        request,
                     },
                     Purpose::NewBranch { from, unborn } => Purpose::NewBranch {
                         from: from.filter(|_| choice == Some(1)),
@@ -1247,7 +1230,6 @@ impl App {
                 root,
                 base,
                 existing,
-                request,
                 ..
             } => {
                 let branch = value(0);
@@ -1255,24 +1237,8 @@ impl App {
                     f if f.is_empty() => root.join(worktree_folder_name(&branch)),
                     f => crate::widgets::format::expand_tilde(&f),
                 };
-                // Another existing branch typed in instead: that one, as it is.
-                let is_here = existing.contains(&branch);
                 let open = check(0);
-                if let Some(bring) =
-                    request.filter(|bring| bring.incoming.branch == branch || !is_here)
-                {
-                    let incoming = gf_git::IncomingBranch {
-                        branch,
-                        ..bring.incoming
-                    };
-                    let then = super::AfterBring::Worktree {
-                        path: folder,
-                        base,
-                        open,
-                    };
-                    return self.fetch_request(&bring.label, incoming, then);
-                }
-                let kind = if is_here {
+                let kind = if existing.contains(&branch) {
                     WorktreeBranch::Existing
                 } else {
                     WorktreeBranch::New
@@ -1323,7 +1289,13 @@ impl App {
                 })
             }
             Purpose::CheckOutRequest(bring) => self.bring_request(bring),
-            Purpose::UseRequest(branch, then) => self.use_request(&branch, then),
+            Purpose::UseRequest(branch, head) => self.use_request(&branch, head),
+            Purpose::WriteRequest {
+                repo,
+                number,
+                write,
+                keys,
+            } => self.write_request(repo, number, *write, keys.into_iter().zip(values)),
             Purpose::PruneWorktrees => {
                 self.op("prune worktrees", OpKind::Generic, |r| async move {
                     r.prune_worktrees().await
@@ -1618,11 +1590,6 @@ pub(super) async fn cleanup_worktrees(
     }
 }
 
-/// The New worktree dialog's line for the branch typed in.
-fn request_worktree_line(bring: &crate::features::change_requests::Bring, branch: &str) -> String {
-    format!("Check out {} in its own folder, as {branch}.", bring.label)
-}
-
 fn worktree_dialog_line(branch: &str, is_new: bool) -> String {
     match branch {
         "" => "Check a branch out in its own folder.".to_owned(),
@@ -1766,7 +1733,6 @@ mod tests {
                 base: Some("develop".into()),
                 existing: vec![],
                 checked_out: vec![],
-                request: None,
             },
         )
         .choice(

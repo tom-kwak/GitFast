@@ -39,6 +39,31 @@ fn conversation(pull: Value) -> Value {
 }
 
 #[tokio::test]
+async fn a_thread_keeps_the_code_it_was_written_on() {
+    let server = FakeServer::start();
+    let hunk = "@@ -1,2 +1,2 @@\n a\n+b";
+    let first = with(
+        comment("10", "SUBMITTED", "first", 5),
+        json!({ "diffHunk": hunk }),
+    );
+    let gone = thread(json!({
+        "isOutdated": true, "line": null, "comments": list(json!([first]), None),
+    }));
+    server.on(
+        "POST",
+        GRAPHQL,
+        200,
+        conversation(json!({
+            "reviewThreads": list(json!([gone]), None),
+            "comments": list(json!([]), None),
+            "reviews": list(json!([]), None),
+        })),
+    );
+    let threads = project(&server).threads(PULL).await.expect("threads");
+    assert_eq!(threads[0].hunk.as_deref(), Some(hunk));
+}
+
+#[tokio::test]
 async fn every_page_of_the_conversation_is_read_in_order() {
     let server = FakeServer::start();
     let long = thread(json!({
@@ -98,6 +123,8 @@ async fn every_page_of_the_conversation_is_read_in_order() {
         ]
     );
     assert_eq!(threads[0].resolution, Resolution::None);
+    let answers: Vec<bool> = threads.iter().map(|t| t.takes_answers).collect();
+    assert_eq!(answers, [false, true, true, true, false]);
     assert_eq!(threads[0].comments[0].author.login, "ghost");
     assert_eq!(threads[1].resolution, Resolution::Resolved);
     assert_eq!(
@@ -315,7 +342,11 @@ async fn checks_and_statuses_are_one_report() {
 async fn a_job_s_log_is_fetched_from_storage_without_the_token() {
     let server = FakeServer::start();
     let storage = FakeServer::start();
-    storage.on("GET", "/log?sig=1", 200, "all good\n");
+    // Only the time GitHub itself puts before a line is left out.
+    let log = "\u{feff}2026-01-31T09:13:59.5984020Z all good\n\
+               2026-01-31T09:13:59.5984260Z \n\
+               2026-01-31 a date\n";
+    storage.on("GET", "/log?sig=1", 200, log);
     server.on_with(
         "GET",
         &at("/actions/jobs/4/logs"),
@@ -326,7 +357,10 @@ async fn a_job_s_log_is_fetched_from_storage_without_the_token() {
     server.on("POST", &at("/actions/jobs/4/rerun"), 201, "{}");
     let project = project(&server);
     let job = JobId::new("4");
-    assert_eq!(project.job_log(&job).await, Ok("all good\n".into()));
+    assert_eq!(
+        project.job_log(&job).await,
+        Ok("all good\n\n2026-01-31 a date\n".into())
+    );
     assert_eq!(last(&storage).header("authorization"), None);
     project.retry_job(&job).await.expect("run again");
 }
@@ -334,15 +368,6 @@ async fn a_job_s_log_is_fetched_from_storage_without_the_token() {
 #[tokio::test]
 async fn actions_are_offered_only_when_they_do_something() {
     let server = FakeServer::start();
-    let behind = with(pull(), json!({"mergeable_state": "behind"}));
-    server.on("GET", &at("/pulls/1347"), 200, pull());
-    server.on("GET", &at("/pulls/1347"), 200, behind);
-    server.on(
-        "PUT",
-        &at("/pulls/1347/update-branch"),
-        202,
-        json!({"message": "Updating pull request branch."}),
-    );
     server.on(
         "GET",
         &at("/actions/jobs/4"),
@@ -352,27 +377,17 @@ async fn actions_are_offered_only_when_they_do_something() {
     server.on("POST", &at("/actions/runs/9/cancel"), 202, "{}");
     let project = project(&server);
     let inputs = ActionInputs::new();
-    let change = ActionTarget::Change(PULL);
-    assert_eq!(project.actions(&change).await, Ok(Vec::new()));
-    let actions = project.actions(&change).await.expect("actions");
-    assert_eq!(actions[0].label, "update branch");
-    project
-        .run_action(&change, &actions[0].id, &inputs)
-        .await
-        .expect("updated");
-    assert_eq!(last(&server).json(), json!({"expected_head_sha": HEAD}));
-
-    let job = ActionTarget::Job(JobId::new("4"));
+    let job = JobId::new("4");
     let actions = project.actions(&job).await.expect("actions");
     project
         .run_action(&job, &actions[0].id, &inputs)
         .await
         .expect("cancelled");
     assert_eq!(last(&server).target, at("/actions/runs/9/cancel"));
-    // An action of another target is not run.
+    // What it does not offer is not run.
     assert!(
         project
-            .run_action(&change, &actions[0].id, &inputs)
+            .run_action(&job, &ActionId::new("update-branch"), &inputs)
             .await
             .is_err()
     );

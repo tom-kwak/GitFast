@@ -258,6 +258,17 @@ impl<M: Clone> State<M> {
     }
 
     #[cfg(test)]
+    pub fn labels(&self) -> Vec<String> {
+        let entries = self.menu.entries.iter();
+        entries
+            .filter_map(|entry| match entry {
+                Entry::Item { label, .. } => Some(label.clone()),
+                _ => None,
+            })
+            .collect()
+    }
+
+    #[cfg(test)]
     pub fn title(&self) -> &str {
         &self.menu.title
     }

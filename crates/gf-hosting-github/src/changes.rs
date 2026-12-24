@@ -237,7 +237,11 @@ impl Project {
         let mut problems = Vec::new();
         let mut note = |what, result: Result<(), HostingError>| {
             if let Err(error) = result {
-                problems.push(Problem { what, error });
+                problems.push(Problem {
+                    what,
+                    error,
+                    unsent: None,
+                });
             }
         };
         if !new.labels.is_empty() {
@@ -302,7 +306,11 @@ impl Project {
         let mut problems = Vec::new();
         let mut note = |what, result: Result<(), HostingError>| match result {
             Ok(()) => done += 1,
-            Err(error) => problems.push(Problem { what, error }),
+            Err(error) => problems.push(Problem {
+                what,
+                error,
+                unsent: None,
+            }),
         };
         if !fields.is_empty() {
             let result = self
@@ -412,8 +420,8 @@ impl Project {
         .await
     }
 
-    /// Asks those not asked yet and takes back the requests of the others.
-    /// Those who already reviewed are not asked again.
+    /// Asks those not asked now and takes back the requests of the others.
+    /// One who reviewed is no longer asked: naming them asks again.
     async fn replace_reviewers(
         &self,
         change: ChangeNumber,
@@ -422,10 +430,11 @@ impl Project {
         let number = change.to_string();
         let asked = self
             .call(Method::GET, &["pulls", &number, "requested_reviewers"])
-            .fetch::<RequestedReviewers>();
-        let (asked, reviews) = match (asked.await, self.reviews(change).await) {
-            (Ok(asked), Ok(reviews)) => (asked.users, reviews),
-            (Err(error), _) | (_, Err(error)) => return vec![(SET_REVIEWERS, Err(error))],
+            .fetch::<RequestedReviewers>()
+            .await;
+        let asked = match asked {
+            Ok(asked) => asked.users,
+            Err(error) => return vec![(SET_REVIEWERS, Err(error))],
         };
         let wanted = logins(wanted);
         let add: Vec<&str> = wanted
@@ -434,7 +443,6 @@ impl Project {
             .filter(|login| {
                 !asked
                     .iter()
-                    .chain(reviews.iter().filter_map(|review| review.user.as_ref()))
                     .any(|user| user.login.eq_ignore_ascii_case(login))
             })
             .collect();
@@ -488,6 +496,7 @@ impl Project {
             problems.push(Problem {
                 what: "delete the branch",
                 error,
+                unsent: None,
             });
         }
         Ok(Done {
@@ -571,6 +580,7 @@ impl Project {
             problems: vec![Problem {
                 what,
                 error: HostingError::Unsupported(why.into()),
+                unsent: None,
             }],
         })
     }

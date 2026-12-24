@@ -5,23 +5,27 @@
 //! account saved in gf, else the one git itself uses for the server.
 //! Which service it is matters nowhere but in `hosting::PROVIDERS`.
 
-use gf_core::model::{Branch, RefName, RepoId};
+use gf_core::model::{Branch, DiffLine, LineKind, Oid, RefKind, RefName, RepoId};
 use gf_git::ops::credential;
-use gf_git::{Brought, GitRunner, IncomingBranch};
+use gf_git::{Brought, GitRunner};
 use gf_hosting::http::Connection;
+use gf_hosting::model::{Anchor, ChangeNumber, DiffLine as HostLine, WebTarget};
 use gf_hosting::remote::{AccountChoice, HostAliases, RemoteProject, Transport};
 use gf_hosting::{Account, HostingError};
 use iced::Task;
 
 use super::dialogs::{Confirm, Purpose};
 use super::settings::LoginAsk;
-use super::worktree_ops::WorktreeBranch;
-use super::{AfterBring, App, Message, OpKind};
-use crate::features::change_requests::{Bring, ConnectError, Link, Message as Requests, Output};
+use super::{App, Message, OpKind};
+use crate::features::change_requests;
+use crate::features::change_requests::{
+    Bring, ConnectError, Link, Message as Requests, Output, Question, Write, Written,
+};
 use crate::features::command_log::NoteKind;
-use crate::features::diff_view::{DiffSource, Role};
+use crate::features::diff_view::{DiffSource, LineSpan, Role};
 use crate::hosting::PROVIDERS;
 use crate::nav::Pane;
+use crate::widgets::pointer::Field;
 
 /// A server git may have a login for.
 #[derive(Debug, Clone, PartialEq, Eq, Hash)]
@@ -32,8 +36,16 @@ pub struct GitServer {
     pub user: Option<String>,
 }
 
+/// What git's credential helper said about a [`GitServer`].
+#[derive(Debug, Clone, PartialEq, Eq)]
+pub enum GitLogin {
+    Asking,
+    Missing,
+    User(String),
+}
+
 impl GitServer {
-    fn of(project: &RemoteProject) -> Self {
+    pub(super) fn of(project: &RemoteProject) -> Self {
         let protocol = match project.transport {
             Transport::Http => "http",
             // An SSH remote's website is taken to be on HTTPS.
@@ -93,8 +105,11 @@ impl App {
                         }
                         return None;
                     };
+                    let GitLogin::User(username) = login else {
+                        return None;
+                    };
                     vec![Account {
-                        username: login.clone()?,
+                        username: username.clone(),
                         protocol: server.protocol,
                         host: server.host,
                     }]
@@ -131,7 +146,7 @@ impl App {
 
     /// Asks git's credential helper, once a session for each server.
     fn ask_git_login(&mut self, server: GitServer) -> Task<Message> {
-        self.git_logins.insert(server.clone(), None);
+        self.git_logins.insert(server.clone(), GitLogin::Asking);
         let runner = self.runner.clone();
         Task::future(async move {
             let user = server.login(&runner).await.unwrap_or_else(|error| {
@@ -147,11 +162,59 @@ impl App {
         server: GitServer,
         user: Option<String>,
     ) -> Task<Message> {
-        if user.is_none() {
+        let Some(user) = user else {
+            self.git_logins.insert(server, GitLogin::Missing);
+            return self.go_on_to_requests();
+        };
+        self.git_logins.insert(server, GitLogin::User(user));
+        let relinked = self.relink_all();
+        Task::batch([relinked, self.go_on_to_requests()])
+    }
+
+    /// The servers of tab `id`'s remotes, those whose service has requests
+    /// gf can read, and the others.
+    fn request_servers(&self, id: &RepoId) -> (Vec<GitServer>, Vec<GitServer>) {
+        let tab = self.tabs.iter().find(|tab| tab.repo.id() == *id);
+        let remotes = tab
+            .and_then(|tab| tab.snapshot.as_ref())
+            .map_or(&[][..], |snap| snap.remotes.as_slice());
+        remotes
+            .iter()
+            .filter_map(|r| RemoteProject::parse(&r.fetch_url, &HostAliases::new()))
+            .map(|project| GitServer::of(&project))
+            .partition(|server| {
+                let kind = PROVIDERS.for_host(&self.settings.services, &server.host);
+                PROVIDERS.terms(kind).is_some()
+            })
+    }
+
+    /// The view was asked for where no login was known: shows it once git
+    /// told one, and asks the user once git has none for any server.
+    fn go_on_to_requests(&mut self) -> Task<Message> {
+        let Some(id) = self.requests_wanted else {
+            return Task::none();
+        };
+        let tab = self.active_tab().filter(|tab| tab.repo.id() == id);
+        let Some(linked) = tab.map(|tab| tab.requests.link().is_some()) else {
+            // The user went on to something else.
+            self.requests_wanted = None;
+            return Task::none();
+        };
+        let asking = |server: &GitServer| self.git_logins.get(server) == Some(&GitLogin::Asking);
+        if !linked && self.request_servers(&id).0.iter().any(asking) {
             return Task::none();
         }
-        self.git_logins.insert(server, user);
-        self.relink_all()
+        self.requests_wanted = None;
+        if self.dialog.is_some() || self.settings_open {
+            return Task::none();
+        }
+        if linked {
+            return self.show_requests();
+        }
+        self.login_dialog(LoginAsk {
+            reason: Some("Log in to see this repository's pull or merge requests.".into()),
+            ..LoginAsk::default()
+        })
     }
 
     fn relink_all(&mut self) -> Task<Message> {
@@ -211,8 +274,14 @@ impl App {
             return Task::none();
         };
         let id = tab.repo.id();
+        let scroll = Task::batch([
+            tab.request_diff.restore_scroll(),
+            tab.requests
+                .restore_scroll()
+                .map(move |m| Message::RequestsOf(id, m)),
+        ]);
         let update = tab.requests.shown();
-        self.requests_updated(id, update)
+        Task::batch([scroll, self.requests_updated(id, update)])
     }
 
     /// Closes the view's tab. What it read stays, for when it is opened
@@ -240,16 +309,53 @@ impl App {
         };
         tab.requests_open = true;
         if tab.requests.link().is_none() {
-            self.flash(
-                NoteKind::Info,
-                "no pull or merge requests here: log in to this repository's server in Settings (⌘,)",
-            );
-            // Git may have got a login since: the tab then appears.
-            self.git_logins.retain(|_, user| user.is_some());
-            return self.relink_all();
+            let id = tab.repo.id();
+            let (known, others) = self.request_servers(&id);
+            if known.is_empty() {
+                // A login would not bring them.
+                let why = match others.first() {
+                    None => "no pull or merge requests here: this repository has no remote on a \
+                             server"
+                        .to_owned(),
+                    Some(GitServer { host, .. }) => format!(
+                        "no pull or merge requests from {host}: gf reads GitHub and GitLab. If it \
+                         is one of them, log in to it in Settings and choose its service"
+                    ),
+                };
+                self.flash(NoteKind::Info, why);
+                return Task::none();
+            }
+            // Git may have got a login since.
+            self.git_logins
+                .retain(|_, login| *login != GitLogin::Missing);
+            let relink = self.relink_requests(&id);
+            self.requests_wanted = Some(id);
+            return Task::batch([relink, self.go_on_to_requests()]);
         }
         self.focus_pane(Pane::Requests);
         self.update(Message::CodeView(Role::Request))
+    }
+
+    /// What Esc closes in the view, when the keys are its own: it is on
+    /// screen and `field` is none or one of its boxes.
+    pub(super) fn escape_request(&self, field: &Field) -> Option<Requests> {
+        let tab = self.active_tab()?;
+        if tab.code_view != Role::Request || tab.terminal.tab_selected() {
+            return None;
+        }
+        let ours = match field {
+            Field::None => {
+                let selected = self.focus == Pane::Diff && tab.request_diff.has_selection();
+                !selected
+                    && matches!(
+                        self.focus,
+                        Pane::Requests | Pane::Request | Pane::Files | Pane::Diff
+                    )
+            }
+            Field::Unnamed => false,
+            Field::Named(_) => change_requests::BOXES.iter().any(|id| field.is(id)),
+        };
+        ours.then(|| tab.requests.escape()).flatten()
     }
 
     pub(super) fn on_requests(&mut self, id: RepoId, m: Requests) -> Task<Message> {
@@ -260,7 +366,26 @@ impl App {
         let Some(tab) = self.tab_mut(id) else {
             return Task::none();
         };
+        let was_in_files = tab.requests.in_files();
+        let section = matches!(m, Requests::Section(_));
         let update = tab.requests.update(m);
+        let scroll = if section && !was_in_files && tab.requests.in_files() {
+            tab.request_diff.restore_scroll()
+        } else {
+            Task::none()
+        };
+        Task::batch([scroll, self.requests_updated(id, update)])
+    }
+
+    /// The diff of a request is loaded: its comments get their code.
+    pub(super) fn request_diff_ready(&mut self, id: RepoId) -> Task<Message> {
+        let Some(tab) = self.tab_mut(id) else {
+            return Task::none();
+        };
+        let Some((from, to, diff)) = tab.request_diff.request_diff() else {
+            return Task::none();
+        };
+        let update = tab.requests.diffed(&from, &to, diff);
         self.requests_updated(id, update)
     }
 
@@ -299,19 +424,37 @@ impl App {
                 };
                 let source = DiffSource::Request { label, from, to };
                 if tab.request_diff.is_current(&source) {
-                    return Task::none();
+                    return self.request_diff_ready(id);
                 }
                 super::ops::load_diff(tab, source)
             }
+            Output::ShowLine(key) => {
+                let tokens = self.tokens.clone();
+                let Some(tab) = self.tab_mut(id) else {
+                    return Task::none();
+                };
+                let role = Role::Request;
+                let go = tab
+                    .request_diff
+                    .go_to_line(key, &tokens)
+                    .map(move |done| Message::DiffFinished(id, role, done));
+                Task::batch([go, self.reveal_picked_file(id, role)])
+            }
             Output::CheckOut(bring) => self.check_out_request(bring),
-            Output::NewWorktree(bring) => self.request_worktree(bring),
             Output::NotRead => {
-                self.flash(NoteKind::Info, "not loaded yet: try again in a moment");
+                self.flash(NoteKind::Info, "reading it first…");
                 Task::none()
             }
+            Output::Copy(text) => self.copy_text(text, "text"),
             Output::Open(url) => self.open_url(&url),
-            Output::Copy(url) => self.copy_text(url, "link"),
-            Output::Menu(menu) => self.open_menu(menu.map(Message::Requests)),
+            Output::Menu(menu) => {
+                // A job's comes from the server: another tab may be in
+                // front by now.
+                if self.active_tab().is_none_or(|tab| tab.repo.id() != id) {
+                    return Task::none();
+                }
+                self.open_menu(menu.map(move |m| Message::RequestsOf(id, m)))
+            }
             Output::UseAccount(account) => {
                 let link = self
                     .tab_mut(id)
@@ -330,7 +473,141 @@ impl App {
                 updating: Some(account),
                 ..LoginAsk::default()
             }),
+            Output::Ask(question) => self.ask_request_write(id, *question),
+            Output::Refused(why) => {
+                self.flash(NoteKind::Error, why);
+                Task::none()
+            }
+            Output::Wrote(written) => {
+                self.request_written(*written);
+                Task::none()
+            }
+            Output::OpenNew => self.open_new_request(id),
         }
+    }
+
+    fn ask_request_write(&mut self, repo: RepoId, question: Question) -> Task<Message> {
+        let Question {
+            title,
+            body,
+            label,
+            deletes,
+            fields,
+            number,
+            write,
+        } = question;
+        let purpose = Purpose::WriteRequest {
+            repo,
+            number,
+            write: Box::new(write),
+            keys: fields.iter().map(|(key, ..)| key.clone()).collect(),
+        };
+        let mut confirm = if deletes {
+            Confirm::delete(title, body, label, purpose)
+        } else {
+            Confirm::change("request-write", title, body, label, purpose).always()
+        };
+        for (_, label, placeholder) in fields {
+            confirm = confirm.field(label, String::new(), placeholder);
+        }
+        self.confirm(confirm)
+    }
+
+    /// The user agreed. `inputs` are the values typed for the action.
+    pub(super) fn write_request(
+        &mut self,
+        repo: RepoId,
+        number: ChangeNumber,
+        mut write: Write,
+        values: impl Iterator<Item = (String, String)>,
+    ) -> Task<Message> {
+        if let Write::Action { inputs, .. } = &mut write {
+            inputs.extend(values);
+        }
+        self.on_requests(repo, Requests::Agreed(number, write))
+    }
+
+    /// Says what the server did, and which parts of it failed.
+    fn request_written(&mut self, written: Written) {
+        let Written { note, problems, .. } = written;
+        if problems.is_empty() {
+            self.flash(NoteKind::Info, format!("✓ {note}"));
+            return;
+        }
+        let failed: Vec<String> = problems
+            .iter()
+            .map(|problem| format!("could not {}: {}", problem.what, problem.error))
+            .collect();
+        self.flash(
+            NoteKind::Error,
+            format!("{note}, but {}", failed.join("; ")),
+        );
+        self.log
+            .note(NoteKind::Error, format!("{note}, with problems"), failed);
+    }
+
+    /// Opens the service's page for a new request.
+    fn open_new_request(&mut self, id: RepoId) -> Task<Message> {
+        match self.new_request_page(id) {
+            Ok((url, unpushed)) => {
+                if unpushed > 0 {
+                    let s = if unpushed == 1 { "" } else { "s" };
+                    let note = format!("{unpushed} commit{s} of this branch not pushed yet");
+                    self.flash(NoteKind::Info, note);
+                }
+                self.open_url(&url)
+            }
+            Err(why) => {
+                self.flash(NoteKind::Error, why);
+                Task::none()
+            }
+        }
+    }
+
+    /// The page for a new request from the checked-out branch, and how many
+    /// commits the server lacks. It is the page of the project the branch
+    /// is in: a fork's offers the project it came from.
+    pub(super) fn new_request_page(&self, id: RepoId) -> Result<(String, u32), String> {
+        let tab = self.tabs.iter().find(|tab| tab.repo.id() == id);
+        let (link, snap) = tab
+            .and_then(|tab| tab.requests.link().zip(tab.snapshot.as_ref()))
+            .ok_or("the repository is still loading")?;
+        let branch = snap
+            .branches
+            .iter()
+            .find(|b| b.is_head)
+            .ok_or("check out a branch first: the request is made from it")?;
+        let remotes: Vec<&str> = snap.remotes.iter().map(|r| r.name.as_str()).collect();
+        let (remote, head) = published(branch, &snap.branches, &remotes, &self.default_remote())
+            .ok_or_else(|| {
+                let local = branch.name.short();
+                format!("push {local} first: the server does not have it yet")
+            })?;
+        let path = snap
+            .remotes
+            .iter()
+            .find(|r| r.name == remote)
+            .and_then(|r| RemoteProject::parse(r.effective_push_url(), &HostAliases::new()))
+            .filter(|project| project.host == link.host)
+            .map_or_else(|| link.project.clone(), |project| project.path);
+        // The website's address is the account's: an SSH remote does not tell
+        // its port.
+        let account = link.accounts.first();
+        let host = account.map_or(&link.host, |account| &account.host);
+        // Only names a page: nothing is asked, so no token is needed.
+        let connection = Connection {
+            client: self.hosting_api.requests().map_err(|e| e.to_string())?,
+            protocol: account.map_or("https", |a| &a.protocol).to_owned(),
+            host: host.clone(),
+            token: String::new(),
+        };
+        let kind = PROVIDERS.for_host(&self.settings.services, host);
+        let project = PROVIDERS
+            .project(kind, connection, &path)
+            .map_err(|e| e.to_string())?;
+        let page = project.web_url(&WebTarget::NewChange { head, base: None });
+        let unpushed = branch.upstream.as_ref().map_or(0, |up| up.ahead);
+        Ok((page, unpushed))
     }
 
     fn connect_requests(&mut self, id: RepoId, request: u64) -> Task<Message> {
@@ -411,21 +688,14 @@ impl App {
 
     /// Fetches the branch; [`Self::request_brought`] then switches to it.
     pub(super) fn bring_request(&mut self, bring: Bring) -> Task<Message> {
-        let then = AfterBring::CheckOut { head: bring.head };
-        self.fetch_request(&bring.label, bring.incoming, then)
-    }
-
-    /// Fetches the branch of the request `label` names, then goes on with
-    /// `then`.
-    pub(super) fn fetch_request(
-        &mut self,
-        label: &str,
-        incoming: IncomingBranch,
-        then: AfterBring,
-    ) -> Task<Message> {
+        let Bring {
+            label,
+            incoming,
+            head,
+        } = bring;
         let kind = move |branch, brought| OpKind::BringRequest {
             branch,
-            then,
+            head,
             brought,
         };
         self.sync_op_telling(
@@ -443,70 +713,154 @@ impl App {
     pub(super) fn request_brought(
         &mut self,
         branch: String,
-        then: AfterBring,
+        head: Oid,
         brought: Brought,
     ) -> Task<Message> {
         if brought == Brought::Ready {
-            return self.use_request(&branch, then);
+            return self.use_request(&branch, head);
         }
-        let (question, label) = match &then {
-            AfterBring::CheckOut { .. } => ("Switch to it as it is?", "Switch"),
-            AfterBring::Worktree { .. } => ("Add the worktree with it as it is?", "Add"),
-        };
         let body = vec![
             format!("{branch} here and the one on the server have diverged."),
             "Each has commits the other lacks, so yours was left as it was.".into(),
-            question.into(),
+            "Switch to it as it is?".into(),
         ];
         self.confirm(
             Confirm::change(
                 "request-diverged",
                 "Branch has diverged",
                 body,
-                label,
-                Purpose::UseRequest(branch, then),
+                "Switch",
+                Purpose::UseRequest(branch, head),
             )
             .always(),
         )
     }
 
-    /// Switches to a request's branch, or adds its worktree.
-    pub(super) fn use_request(&mut self, branch: &str, then: AfterBring) -> Task<Message> {
-        match then {
-            AfterBring::CheckOut { head } => self.checkout(Branch {
-                name: RefName::local_branch(branch),
-                target: head,
-                upstream: None,
-                is_head: false,
-            }),
-            AfterBring::Worktree { path, base, open } => self.add_worktree(
-                path,
-                branch.to_owned(),
-                WorktreeBranch::Existing,
-                base,
-                open,
-            ),
-        }
-    }
-
-    fn request_worktree(&mut self, bring: Bring) -> Task<Message> {
-        let holder = self
-            .active_tab()
-            .and_then(|tab| tab.snapshot.as_ref())
-            .and_then(|snap| {
-                let held = |w: &&gf_git::Worktree| {
-                    !w.bare && !w.prunable && w.branch.as_ref() == Some(&bring.incoming.branch)
-                };
-                snap.worktrees.iter().find(held).map(|w| w.path.clone())
-            });
-        match holder {
-            Some(path) => self.ask_worktree_tab(&bring.incoming.branch, path),
-            None => self.new_worktree_dialog(None, Some(bring)),
-        }
+    /// Switches to a request's branch.
+    pub(super) fn use_request(&mut self, branch: &str, head: Oid) -> Task<Message> {
+        self.checkout(Branch {
+            name: RefName::local_branch(branch),
+            target: head,
+            upstream: None,
+            is_head: false,
+        })
     }
 }
 
 /// How `Settings::project_accounts` names a project.
 fn project_key(host: &str, path: &str) -> String {
     format!("{host}/{path}")
+}
+
+/// The remote that has `branch`, and its name there; `None` when it was
+/// not pushed.
+fn published(
+    branch: &Branch,
+    all: &[Branch],
+    remotes: &[&str],
+    default_remote: &str,
+) -> Option<(String, String)> {
+    let local = branch.name.short();
+    let upstream = branch
+        .upstream
+        .as_ref()
+        .filter(|up| up.name.kind() == RefKind::RemoteBranch && !up.gone);
+    // Remote names may contain `/`: match the configured ones.
+    let followed = upstream.and_then(|up| {
+        let split = |remote: &&str| {
+            let name = up.name.short().strip_prefix(remote)?.strip_prefix('/')?;
+            Some(((*remote).to_owned(), name.to_owned()))
+        };
+        let found = remotes.iter().filter_map(split);
+        found.max_by_key(|(remote, _)| remote.len())
+    });
+    let remote = match followed {
+        Some((remote, name)) => {
+            // `git switch -c topic origin/main` follows what it started
+            // from: that is not where the branch is published.
+            let started_from = name != local
+                && (matches!(name.as_str(), "main" | "master" | "develop")
+                    || all.iter().any(|b| b.name == RefName::local_branch(&name)));
+            if !started_from {
+                return Some((remote, name));
+            }
+            remote
+        }
+        None => default_remote.to_owned(),
+    };
+    let there = format!("{remote}/{local}");
+    all.iter()
+        .any(|b| b.name.kind() == RefKind::RemoteBranch && b.name.short() == there)
+        .then(|| (remote, local.to_owned()))
+}
+
+/// The lines selected in the diff, as the server is told of them.
+pub(super) fn anchor(span: &LineSpan) -> Anchor {
+    let line = |line: DiffLine| {
+        let (old, new) = (line.old_lineno(), line.new_lineno());
+        match line.kind {
+            LineKind::Added => HostLine::Added {
+                new: new.unwrap_or_default(),
+            },
+            LineKind::Removed => HostLine::Removed {
+                old: old.unwrap_or_default(),
+            },
+            LineKind::Context => HostLine::Context {
+                old: old.unwrap_or_default(),
+                new: new.unwrap_or_default(),
+            },
+        }
+    };
+    // Servers name files with `/`, whatever this system does.
+    let path = |path: &std::path::Path| {
+        let parts: Vec<_> = path.iter().map(|part| part.to_string_lossy()).collect();
+        parts.join("/")
+    };
+    let (first, last) = (line(span.first), line(span.last));
+    Anchor {
+        old_path: path(&span.old_path),
+        new_path: path(&span.new_path),
+        start: (first != last).then_some(first),
+        line: last,
+    }
+}
+
+#[cfg(test)]
+mod tests {
+    use super::*;
+    use gf_core::model::Upstream;
+
+    fn branch(name: &str, id: char, upstream: Option<(&str, u32)>) -> Branch {
+        Branch {
+            name: RefName::new(name),
+            target: id.to_string().repeat(40).parse().expect("oid"),
+            upstream: upstream.map(|(name, ahead)| Upstream {
+                name: RefName::new(name),
+                ahead,
+                behind: 0,
+                gone: false,
+            }),
+            is_head: false,
+        }
+    }
+
+    #[test]
+    fn a_new_request_is_made_from_where_the_branch_was_pushed() {
+        let ask = |b: &Branch, all: &[Branch]| {
+            let found = published(b, all, &["origin", "team/fork"], "origin");
+            found.map(|(remote, name)| format!("{remote} {name}"))
+        };
+        let topic = |upstream| branch("refs/heads/topic", 'a', upstream);
+        let own = topic(Some(("refs/remotes/origin/topic", 0)));
+        assert_eq!(ask(&own, &[]).as_deref(), Some("origin topic"));
+        let other = topic(Some(("refs/remotes/team/fork/other", 2)));
+        assert_eq!(ask(&other, &[]).as_deref(), Some("team/fork other"));
+        // It follows the branch it started from.
+        let started = topic(Some(("refs/remotes/origin/main", 1)));
+        assert_eq!(ask(&started, &[]), None);
+        let there = [branch("refs/remotes/origin/topic", 'a', None)];
+        assert_eq!(ask(&started, &there).as_deref(), Some("origin topic"));
+        assert_eq!(ask(&topic(None), &there).as_deref(), Some("origin topic"));
+        assert_eq!(ask(&topic(None), &[]), None);
+    }
 }

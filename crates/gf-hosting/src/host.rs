@@ -120,12 +120,12 @@ pub trait Hosting: Debug + Send + Sync {
     fn retry_job<'a>(&'a self, job: &'a JobId) -> Reply<'a, ()>;
 
     // ── Only on this service ───────────────────────────────────────────
-    /// What else can be done with `target` right now.
-    fn actions<'a>(&'a self, target: &'a ActionTarget) -> Reply<'a, Vec<HostAction>>;
+    /// What else can be done with `job` right now.
+    fn actions<'a>(&'a self, job: &'a JobId) -> Reply<'a, Vec<HostAction>>;
     /// Returns what happened, to show the user.
     fn run_action<'a>(
         &'a self,
-        target: &'a ActionTarget,
+        job: &'a JobId,
         action: &'a ActionId,
         inputs: &'a ActionInputs,
     ) -> Reply<'a, String>;

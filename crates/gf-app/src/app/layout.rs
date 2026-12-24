@@ -883,6 +883,9 @@ fn main_area<'a>(
                         tab.request_diff.view(cx).map(Message::RequestDiff),
                     ))
                     .height(Length::FillPortion(5)),
+                    tab.requests
+                        .lines_view(cx)
+                        .map(|lines| lines.map(Message::Requests)),
                 ]
                 .spacing(4)
                 .into()

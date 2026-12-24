@@ -101,6 +101,9 @@ pub struct Field {
     open: bool,
     /// Said under the field when nothing matches what is typed.
     no_match: String,
+    /// The suggestions are looked up as the user types; how that goes is
+    /// said beside the label (empty: nothing to say).
+    lookup: Option<String>,
     /// Typed text is hidden (tokens, passwords).
     secret: bool,
 }
@@ -467,9 +470,28 @@ impl<P: Clone> Dialog<P> {
             highlight: None,
             open: false,
             no_match: String::new(),
+            lookup: None,
             secret: false,
         });
         self
+    }
+
+    /// The last field's suggestions arrive while the user types (see
+    /// [`Self::looked_up`]).
+    pub fn looks_up(mut self) -> Self {
+        if let Some(f) = self.fields.last_mut() {
+            f.lookup = Some(String::new());
+        }
+        self
+    }
+
+    /// What was found for the text of field `i`, and what to say of it.
+    pub fn looked_up(&mut self, i: usize, found: Vec<Suggestion>, status: impl Into<String>) {
+        if let Some(f) = self.fields.get_mut(i) {
+            f.highlight = None;
+            f.suggestions = found;
+            f.lookup = Some(status.into());
+        }
     }
 
     /// The last field hides what is typed (tokens, passwords).
@@ -509,7 +531,8 @@ impl<P: Clone> Dialog<P> {
 
     /// Whether ↑/↓/⇥ go to a field's suggestions.
     pub fn has_suggestions(&self) -> bool {
-        self.fields.iter().any(|f| !f.suggestions.is_empty())
+        let offers = |f: &Field| f.lookup.is_some() || !f.suggestions.is_empty();
+        self.fields.iter().any(offers)
     }
 
     /// A field's suggestions are dropped down (Esc closes them first).
@@ -681,7 +704,7 @@ impl<P: Clone> Dialog<P> {
                 if let Some(f) = self.fields.get_mut(i) {
                     f.value = v;
                     // Typing shows what matches.
-                    f.open = !f.suggestions.is_empty();
+                    f.open = f.lookup.is_some() || !f.suggestions.is_empty();
                     self.error = None;
                 }
                 None
@@ -911,7 +934,10 @@ impl<P: Clone> Dialog<P> {
             if !danger {
                 input = input.on_submit(Message::Submit);
             }
-            let input: Element<'a, Message> = if f.suggestions.is_empty() {
+            // One layout for as long as the dialog is up: another one would
+            // take the keyboard from the field.
+            let offers = f.lookup.is_some() || !f.suggestions.is_empty();
+            let input: Element<'a, Message> = if !offers {
                 if any_toggle {
                     row![input, space().width(Length::Fixed(toggle_width))]
                         .spacing(2)
@@ -946,10 +972,12 @@ impl<P: Clone> Dialog<P> {
             };
             // What is typed matches nothing: said beside the label, so
             // nothing below is covered.
-            let label: Element<'a, Message> = if f.unmatched() {
+            let said = f.lookup.as_deref().filter(|status| !status.is_empty());
+            let said = said.or(f.unmatched().then_some(f.no_match.as_str()));
+            let label: Element<'a, Message> = if let Some(said) = said {
                 row![
                     dim(t, widgets::box_line(t, t.action(&f.label))),
-                    colored(t, format!("· {}", f.no_match), t.accent()).size(t.small())
+                    colored(t, format!("· {said}"), t.accent()).size(t.small())
                 ]
                 .spacing(6)
                 .align_y(iced::Alignment::Center)

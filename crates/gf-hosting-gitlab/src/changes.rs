@@ -164,6 +164,7 @@ impl Project {
             .map(|approval| Reviewer {
                 user: approval.user.into(),
                 verdict: ReviewState::Approved,
+                asked: false,
             });
         Ok(asked
             .into_iter()
@@ -176,6 +177,7 @@ impl Project {
                     _ => ReviewState::Waiting,
                 },
                 user: reviewer.user.into(),
+                asked: true,
             })
             .chain(unasked)
             .collect())
@@ -385,6 +387,7 @@ impl People<'_> {
                 (kept < wanted).then(|| Problem {
                     what,
                     error: HostingError::Rejected(format!("GitLab kept {kept} of {wanted}")),
+                    unsent: None,
                 })
             })
             .collect()

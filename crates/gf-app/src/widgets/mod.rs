@@ -16,6 +16,7 @@ pub mod pin;
 pub mod pointer;
 pub mod press;
 pub mod reorder;
+pub mod select_area;
 pub mod selectable_line;
 pub mod selectable_text;
 pub mod shift;
@@ -54,7 +55,7 @@ pub fn text_font(t: &Tokens) -> iced::Font {
 }
 
 /// [`text_font`] for titles: semibold where the look has a UI font.
-fn title_font(t: &Tokens) -> iced::Font {
+pub fn title_font(t: &Tokens) -> iced::Font {
     let font = text_font(t);
     if t.look.ui_font {
         iced::Font {

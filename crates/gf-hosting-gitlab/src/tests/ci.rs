@@ -106,35 +106,7 @@ async fn only_a_commit_without_any_pipeline_has_no_checks() {
 async fn actions_are_offered_when_they_can_be_done() {
     let server = FakeServer::start();
     let host = connect(&server);
-    let request = at("/merge_requests/133?include_diverged_commits_count=true");
-    server.on(
-        "GET",
-        &request,
-        200,
-        merge_request(json!({ "diverged_commits_count": 0 })),
-    );
-    server.on(
-        "GET",
-        &request,
-        200,
-        merge_request(json!({ "diverged_commits_count": 2 })),
-    );
-    server.on(
-        "PUT",
-        &at("/merge_requests/133/rebase"),
-        202,
-        json!({ "rebase_in_progress": true }),
-    );
-    let target = ActionTarget::Change(N);
-    assert_eq!(host.actions(&target).await, Ok(Vec::new()), "up to date");
-    let actions = host.actions(&target).await.expect("actions");
-    assert_eq!(actions[0].risk, Risk::Change);
-    let inputs = ActionInputs::new();
-    host.run_action(&target, &actions[0].id, &inputs)
-        .await
-        .expect("rebasing");
-
-    let job = ActionTarget::Job(JobId::new("8"));
+    let job = JobId::new("8");
     server.on(
         "GET",
         &at("/jobs/8"),
@@ -143,10 +115,14 @@ async fn actions_are_offered_when_they_can_be_done() {
     );
     server.on("POST", &at("/jobs/8/play"), 200, json!({}));
     let actions = host.actions(&job).await.expect("actions");
+    assert_eq!(actions[0].risk, Risk::Change);
+    let inputs = ActionInputs::new();
     host.run_action(&job, &actions[0].id, &inputs)
         .await
         .expect("started");
-    let wrong = host.run_action(&target, &actions[0].id, &inputs).await;
+    let wrong = host
+        .run_action(&job, &ActionId::new("rebase"), &inputs)
+        .await;
     assert!(matches!(wrong, Err(HostingError::Unsupported(_))));
 }
 

@@ -26,7 +26,7 @@ $reviews: Boolean!, $reviewsAfter: String) {
         id isResolved isOutdated path line startLine diffSide startDiffSide subjectType
         comments(first: 50) {
           pageInfo { hasNextPage endCursor }
-          nodes { fullDatabaseId state body createdAt url author { login } }
+          nodes { fullDatabaseId state body createdAt url diffHunk author { login } }
         }
       }
     }
@@ -45,7 +45,7 @@ const THREAD_COMMENTS: &str = "query($id: ID!, $after: String) {
   node(id: $id) { ... on PullRequestReviewThread {
     comments(first: 100, after: $after) {
       pageInfo { hasNextPage endCursor }
-      nodes { fullDatabaseId state body createdAt url author { login } }
+      nodes { fullDatabaseId state body createdAt url diffHunk author { login } }
     }
   } }
 }";
@@ -130,6 +130,8 @@ struct CommentNode {
     body: String,
     created_at: Option<String>,
     url: Option<String>,
+    /// Only a comment on lines has one.
+    diff_hunk: Option<String>,
     author: Option<wire::User>,
 }
 
@@ -210,13 +212,14 @@ impl ThreadNode {
     /// `None` when all of it is the user's draft.
     fn into_thread(self) -> Option<Thread> {
         let place = self.place();
-        let nodes: Vec<CommentNode> = self
+        let mut nodes: Vec<CommentNode> = self
             .comments
             .nodes
             .into_iter()
             .filter(|comment| !comment.is_draft())
             .collect();
-        let first = nodes.first()?;
+        let first = nodes.first_mut()?;
+        let hunk = first.diff_hunk.take().filter(|hunk| !hunk.is_empty());
         let comment = match &first.full_database_id {
             Some(Value::String(id)) => id.clone(),
             Some(id) => id.to_string(),
@@ -225,11 +228,13 @@ impl ThreadNode {
         Some(Thread {
             id: ThreadId::new(format!("{LINES} {} {comment}", self.id)),
             place,
+            hunk,
             resolution: if self.is_resolved {
                 Resolution::Resolved
             } else {
                 Resolution::Open
             },
+            takes_answers: true,
             comments: nodes.into_iter().map(Into::into).collect(),
         })
     }
@@ -244,7 +249,9 @@ fn general(node: CommentNode) -> Option<Thread> {
     Some(Thread {
         id: ThreadId::new(format!("{GENERAL} {}", node.id)),
         place: ThreadPlace::Change,
+        hunk: None,
         resolution: Resolution::None,
+        takes_answers: false,
         comments: vec![node.into()],
     })
 }

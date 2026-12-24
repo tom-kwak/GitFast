@@ -128,8 +128,9 @@ async fn a_review_places_its_comments_and_tells_which_failed() {
         .submit_review(N, &review(Verdict::Approve))
         .await
         .expect("sent");
-    let problems: Vec<_> = done.problems.iter().map(|p| p.what).collect();
-    assert_eq!(problems, ["post a comment on a line"]);
+    let problems: Vec<_> = done.problems.iter().map(|p| (p.what, p.unsent)).collect();
+    let second = Some(Unsent::Comment(1));
+    assert_eq!(problems, [("post a comment on a line", second)]);
 
     let sent: Vec<Value> = server
         .requests()

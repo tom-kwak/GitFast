@@ -249,16 +249,16 @@ async fn details_name_the_fork_and_what_each_reviewer_said() {
     let verdicts: Vec<_> = detail
         .reviewers
         .iter()
-        .map(|r| (r.user.login.as_str(), r.verdict))
+        .map(|r| (r.user.login.as_str(), r.verdict, r.asked))
         .collect();
     assert_eq!(
         verdicts,
         [
-            ("ann", ReviewState::ChangesRequested),
-            ("bob", ReviewState::Commented),
-            ("cid", ReviewState::Waiting),
-            ("dee", ReviewState::Approved),
-            ("eve", ReviewState::Approved),
+            ("ann", ReviewState::ChangesRequested, true),
+            ("bob", ReviewState::Commented, true),
+            ("cid", ReviewState::Waiting, true),
+            ("dee", ReviewState::Approved, true),
+            ("eve", ReviewState::Approved, false),
         ]
     );
     assert_eq!(
@@ -396,7 +396,6 @@ async fn other_conflicts_do_not_ask_to_reload() {
         merge_request(json!({})),
     );
     server.on("PUT", &at("/merge_requests/133"), 409, &conflict);
-    server.on("PUT", &at("/merge_requests/133/rebase"), 409, &conflict);
     server.on(
         "POST",
         &at("/merge_requests/133/cancel_auto_merge"),
@@ -413,15 +412,7 @@ async fn other_conflicts_do_not_ask_to_reload() {
         host.set_draft(N, DraftState::Draft).await,
         Err(rejected.clone())
     );
-    assert_eq!(host.cancel_auto_merge(N).await, Err(rejected.clone()));
-    let rebase = host
-        .run_action(
-            &ActionTarget::Change(N),
-            &ActionId::new("rebase"),
-            &ActionInputs::new(),
-        )
-        .await;
-    assert_eq!(rebase, Err(rejected));
+    assert_eq!(host.cancel_auto_merge(N).await, Err(rejected));
 }
 
 #[tokio::test]

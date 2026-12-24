@@ -59,13 +59,14 @@ impl App {
         Task::batch([load, pick, reveal])
     }
 
-    /// Scrolls the FILES list to the file Find File picked, once.
+    /// Scrolls the FILES list to the file picked from elsewhere (Find File,
+    /// a comment), once.
     pub(super) fn reveal_picked_file(
         &mut self,
         id: gf_core::model::RepoId,
         role: diff_view::Role,
     ) -> Task<Message> {
-        let wanted = role == diff_view::Role::Commit
+        let wanted = role != diff_view::Role::Local
             && self
                 .tab_mut(id)
                 .is_some_and(|tab| tab.diff_mut(role).take_reveal());
@@ -393,6 +394,16 @@ impl App {
                 tab.diff(role)
                     .highlight_file(file)
                     .map(move |done| Message::DiffFinished(id, role, done))
+            }
+            diff_view::Output::Comment(Ok(span)) => {
+                let anchor = super::change_requests::anchor(&span);
+                self.update(Message::Requests(
+                    crate::features::change_requests::Message::CommentOn(anchor),
+                ))
+            }
+            diff_view::Output::Comment(Err(why)) => {
+                self.flash(NoteKind::Info, why);
+                Task::none()
             }
             diff_view::Output::Copy { text, what } => self.copy_text(text, &what),
             diff_view::Output::Menu(menu) => self.open_menu(menu.map(super::diff_message(role))),
@@ -854,7 +865,7 @@ impl App {
             sidebar::Output::RebaseOnto(onto) => self.ask_rebase_onto(onto),
             sidebar::Output::Compare(branch) => self.show_compare(&branch),
             sidebar::Output::WorkHistory(branch) => self.show_work_history(branch),
-            sidebar::Output::NewWorktree(branch) => self.new_worktree_dialog(Some(branch), None),
+            sidebar::Output::NewWorktree(branch) => self.new_worktree_dialog(Some(branch)),
             sidebar::Output::CopyName(name) => self.copy_text(name.clone(), &name),
             sidebar::Output::SectionMenu(menu) => self.open_menu(menu.map(Message::Sidebar)),
             sidebar::Output::Fetch(None) => self.on_toolbar(toolbar::Message::Fetch),

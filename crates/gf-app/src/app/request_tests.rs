@@ -10,19 +10,19 @@ use super::*;
 use crate::features::change_requests::Message as Requests;
 use crate::nav::{Key, Nav, Pane};
 
-const P: &str = "/api/v4/projects/octo%2Fapp";
+pub(super) const P: &str = "/api/v4/projects/octo%2Fapp";
 const LIST: &str = "/merge_requests?state=opened&scope=all&order_by=updated_at&sort=desc\
                     &with_labels_details=true&per_page=50";
 
-struct Fake {
-    ui: Ui,
-    server: FakeServer,
+pub(super) struct Fake {
+    pub ui: Ui,
+    pub server: FakeServer,
     /// The head of the request, a commit only the "server" has a branch of.
-    head: String,
-    base: String,
+    pub head: String,
+    pub base: String,
 }
 
-fn request(iid: u64, title: &str, head: &str, base: &str) -> Value {
+pub(super) fn request(iid: u64, title: &str, head: &str, base: &str) -> Value {
     json!({
         "id": 1000 + iid, "iid": iid, "project_id": 15, "title": title,
         "description": "Keeps **answers** for `60s`.\n\n- one\n- two\n\n```rust\nfn main() {}\n```",
@@ -44,7 +44,7 @@ fn request(iid: u64, title: &str, head: &str, base: &str) -> Value {
 impl Fake {
     /// The fixture with a remote on the server, and an account there.
     /// `change` edits what the server says of request 7.
-    async fn open(change: Value) -> Self {
+    pub async fn open(change: Value) -> Self {
         Self::with_accounts(change, &["me"]).await
     }
 
@@ -53,7 +53,7 @@ impl Fake {
     }
 
     /// `users` are accounts in gf, `logins` what git's helper keeps.
-    async fn with_logins(change: Value, users: &[&str], logins: &[&str]) -> Self {
+    pub async fn with_logins(change: Value, users: &[&str], logins: &[&str]) -> Self {
         let server = FakeServer::start();
         let mut ui = Ui::welcome().await;
         let repo = &ui.fixture.repo;
@@ -159,7 +159,7 @@ impl Fake {
     }
 
     /// The view open with request 7 picked.
-    async fn picked(change: Value) -> Self {
+    pub async fn picked(change: Value) -> Self {
         let mut f = Self::open(change).await;
         let _ = f.ui.send(Message::CodeView(diff_view::Role::Request)).await;
         let seven = Requests::Pick(gf_hosting::model::ChangeNumber(7));
@@ -170,7 +170,7 @@ impl Fake {
 
     /// From now on git reaches the server's repository: the fixture's own
     /// remote.
-    fn serve_git(&self) {
+    pub fn serve_git(&self) {
         let remote = self.ui.fixture.repo.path().join(".git/remote.git");
         let remote = remote.display().to_string().replace('\\', "/");
         let key = format!("url.{remote}.insteadOf");
@@ -180,14 +180,14 @@ impl Fake {
 
     /// Reads request 7 again until `target` gives this answer: the server
     /// gives each of its answers once, the last one from then on.
-    async fn answer_next(&mut self, target: &str, status: u16, body: Value) {
+    pub async fn answer_next(&mut self, target: &str, status: u16, body: Value) {
         self.server.on("GET", target, status, body);
         for _ in 0..2 {
             let _ = self.ui.send(Message::Requests(Requests::Reload)).await;
         }
     }
 
-    async fn press(&mut self, key: Key) {
+    pub async fn press(&mut self, key: Key) {
         let _ = self
             .ui
             .send(Message::KeyInput(focus::KeyInput {
@@ -200,7 +200,7 @@ impl Fake {
     }
 
     /// What the API was asked (git lists the remote's tags on its own).
-    fn asked(&self) -> Vec<String> {
+    pub fn asked(&self) -> Vec<String> {
         let requests = self.server.requests().into_iter();
         requests
             .filter(|r| r.target.starts_with("/api/"))
@@ -208,16 +208,16 @@ impl Fake {
             .collect()
     }
 
-    fn git(&self, args: &[&str]) -> String {
+    pub fn git(&self, args: &[&str]) -> String {
         self.ui.fixture.repo.git(args).trim().to_owned()
     }
 
-    fn tab(&self) -> &RepoTab {
+    pub fn tab(&self) -> &RepoTab {
         &self.ui.app.tabs[0]
     }
 }
 
-fn shots() -> Option<std::path::PathBuf> {
+pub(super) fn shots() -> Option<std::path::PathBuf> {
     std::env::var_os("GF_SHOT_DIR").map(Into::into)
 }
 
@@ -227,7 +227,8 @@ async fn the_tab_is_there_only_with_an_account_on_the_server() {
     assert!(f.tab().requests.link().is_none());
     assert!(!f.ui.shows("MERGE REQUESTS"));
     let _ = f.ui.send(Message::Key(Shortcut::Requests)).await;
-    assert!(f.ui.flash().contains("log in"), "{}", f.ui.flash());
+    assert!(f.ui.shows("Log in to see this repository's pull or merge requests."));
+    let _ = f.ui.send(Message::Dialog(dialog::Message::Cancel)).await;
 
     let account = Account {
         protocol: "http".into(),
@@ -348,7 +349,7 @@ async fn a_request_is_read_section_by_section() {
 
     f.press(Key::Down).await;
     assert!(f.ui.shows("ready to merge"));
-    assert!(f.ui.shows("checks failed"), "{:#?}", f.asked());
+    assert!(f.ui.shows("1 failed"), "{:#?}", f.asked());
     assert!(f.ui.shows("ann"), "reviewers");
     let dir = shots();
     if let Some(dir) = &dir {
@@ -376,9 +377,9 @@ async fn a_request_is_read_section_by_section() {
     if let Some(dir) = &dir {
         f.ui.shoot(dir, "checks");
     }
-    f.press(Key::Char('4')).await;
+    f.press(Key::Char('1')).await;
     if let Some(dir) = &dir {
-        f.ui.shoot(dir, "discussion");
+        f.ui.shoot(dir, "conversation");
         f.ui.app.set_theme("modern-light");
         f.press(Key::Char('1')).await;
         f.ui.shoot(dir, "modern-overview");
@@ -424,30 +425,6 @@ async fn a_fork_s_branch_gets_the_request_s_number() {
         f.ui.app.dialog
     );
     assert_eq!(f.git(&["rev-parse", "main"]), f.base, "main stays");
-}
-
-#[tokio::test]
-async fn a_worktree_is_made_for_it_only_once_the_dialog_is_accepted() {
-    let mut f = Fake::picked(json!({})).await;
-    f.serve_git();
-    f.press(Key::Char('w')).await;
-    let dialog = f.ui.app.dialog.as_ref().expect("dialog");
-    assert_eq!(dialog.fields[0].value, "topic");
-    let _ = f.ui.send(Message::Dialog(dialog::Message::Cancel)).await;
-    assert_eq!(f.git(&["branch", "--list", "topic"]), "", "nothing left");
-
-    f.press(Key::Char('w')).await;
-    let tree = f.ui.fixture.repo.path().join(".git/tree");
-    let _ =
-        f.ui.send(Message::Dialog(dialog::Message::Field(
-            1,
-            tree.display().to_string(),
-        )))
-        .await;
-    let _ = f.ui.send(Message::Dialog(dialog::Message::Submit)).await;
-    assert!(tree.join("cache.rs").exists(), "{}", f.ui.flash());
-    assert_eq!(f.git(&["rev-parse", "topic"]), f.head);
-    assert_eq!(f.git(&["branch", "--show-current"]), "main", "here stays");
 }
 
 #[tokio::test]
@@ -599,21 +576,5 @@ async fn a_diverged_branch_is_switched_to_as_it_is_once_agreed() {
     assert_eq!(f.git(&["branch", "--show-current"]), "main", "not yet");
     let _ = f.ui.send(Message::Dialog(dialog::Message::Submit)).await;
     assert_eq!(f.git(&["branch", "--show-current"]), "mr/7");
-    assert_eq!(f.git(&["rev-parse", "mr/7"]), mine);
-}
-
-#[tokio::test]
-async fn a_diverged_branch_gets_its_worktree_once_agreed() {
-    let (mut f, mine) = diverged().await;
-    f.press(Key::Char('w')).await;
-    let tree = f.ui.fixture.repo.path().join(".git/tree");
-    let folder = dialog::Message::Field(1, tree.display().to_string());
-    let _ = f.ui.send(Message::Dialog(folder)).await;
-    let _ = f.ui.send(Message::Dialog(dialog::Message::Submit)).await;
-    let dialog = f.ui.app.dialog.as_ref().expect("says so");
-    assert_eq!(dialog.title, "Branch has diverged");
-    assert!(!tree.exists(), "not yet");
-    let _ = f.ui.send(Message::Dialog(dialog::Message::Submit)).await;
-    assert!(tree.join("mine.rs").exists(), "{}", f.ui.flash());
     assert_eq!(f.git(&["rev-parse", "mr/7"]), mine);
 }

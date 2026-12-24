@@ -69,9 +69,19 @@ impl State {
     }
 
     fn pick_file(&mut self, file: usize) -> Task<Completion> {
+        self.pick_file_then(file, Task::none())
+    }
+
+    /// Shows `file`, then scrolls with `next`: what that measures must not
+    /// be where the file before was left.
+    pub(super) fn pick_file_then(
+        &mut self,
+        file: usize,
+        next: Task<Completion>,
+    ) -> Task<Completion> {
         self.reveal_pending = true;
         if file == self.file {
-            return Task::none();
+            return next;
         }
         self.file = file;
         self.clear_selection();
@@ -81,7 +91,7 @@ impl State {
         } else {
             self.highlight_file(file)
         };
-        self.scroll_to_top().chain(highlight)
+        self.scroll_to_top().chain(Task::batch([highlight, next]))
     }
 
     /// Another file is shown from its first line. The list keeps its own

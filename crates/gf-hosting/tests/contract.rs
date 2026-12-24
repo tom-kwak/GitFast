@@ -199,9 +199,9 @@ async fn story(host: &dyn Hosting) -> Vec<String> {
     assert_eq!(missing, Err(HostingError::NotFound));
     let refused = host.change(ChangeNumber(9)).await;
     assert_eq!(refused, Err(HostingError::Refused));
-    let target = ActionTarget::Change(N);
+    let job = JobId::new("4");
     let unknown = host
-        .run_action(&target, &ActionId::new("nonsense"), &ActionInputs::new())
+        .run_action(&job, &ActionId::new("nonsense"), &ActionInputs::new())
         .await;
     assert!(matches!(unknown, Err(HostingError::Unsupported(_))));
     seen

@@ -5,7 +5,6 @@ use gf_hosting::model::*;
 use reqwest::{Method, Url};
 use serde::Deserialize;
 use serde::de::DeserializeOwned;
-use serde_json::json;
 
 use crate::project::{PAGE_SIZE, PER_PAGE, Project};
 
@@ -14,7 +13,6 @@ const LOG_TAIL: usize = 1024 * 1024;
 /// A guard against a server whose pages never end.
 const MAX_PAGES: usize = 50;
 
-const UPDATE_BRANCH: &str = "update-branch";
 const CANCEL_RUN: &str = "cancel-run";
 
 /// A list that GitHub wraps in an object with its size.
@@ -178,9 +176,11 @@ impl Project {
     }
 
     pub(crate) async fn read_log(&self, job: &JobId) -> Result<String, HostingError> {
-        self.call(Method::GET, &["actions", "jobs", job.as_str(), "logs"])
+        let log = self
+            .call(Method::GET, &["actions", "jobs", job.as_str(), "logs"])
             .text_tail(LOG_TAIL)
-            .await
+            .await?;
+        Ok(log.split_inclusive('\n').map(without_time).collect())
     }
 
     async fn job(&self, job: &JobId) -> Result<Job, HostingError> {
@@ -189,62 +189,26 @@ impl Project {
             .await
     }
 
-    pub(crate) async fn list_actions(
-        &self,
-        target: &ActionTarget,
-    ) -> Result<Vec<HostAction>, HostingError> {
-        let action = |id: &str, label: &str, hint: &str| HostAction {
-            id: ActionId::new(id),
-            label: label.into(),
-            hint: hint.into(),
+    pub(crate) async fn list_actions(&self, job: &JobId) -> Result<Vec<HostAction>, HostingError> {
+        if self.job(job).await?.status == "completed" {
+            return Ok(Vec::new());
+        }
+        Ok(vec![HostAction {
+            id: ActionId::new(CANCEL_RUN),
+            label: "cancel workflow run".into(),
+            hint: "stop every job of its run".into(),
             risk: Risk::Change,
             fields: Vec::new(),
-        };
-        Ok(match target {
-            ActionTarget::Change(change) => {
-                let pull = self.pull(*change).await?;
-                if pull.mergeability() == Mergeability::Blocked(Blocker::Behind) {
-                    vec![action(
-                        UPDATE_BRANCH,
-                        "update branch",
-                        "merge the base into it on the server",
-                    )]
-                } else {
-                    Vec::new()
-                }
-            }
-            ActionTarget::Job(job) => {
-                if self.job(job).await?.status == "completed" {
-                    Vec::new()
-                } else {
-                    vec![action(
-                        CANCEL_RUN,
-                        "cancel workflow run",
-                        "stop every job of its run",
-                    )]
-                }
-            }
-        })
+        }])
     }
 
     pub(crate) async fn perform(
         &self,
-        target: &ActionTarget,
+        job: &JobId,
         action: &ActionId,
     ) -> Result<String, HostingError> {
-        match (target, action.as_str()) {
-            (ActionTarget::Change(change), UPDATE_BRANCH) => {
-                let head = self.pull(*change).await?.head.sha;
-                self.call(
-                    Method::PUT,
-                    &["pulls", &change.to_string(), "update-branch"],
-                )
-                .json(&json!({ "expected_head_sha": head }))
-                .send()
-                .await?;
-                Ok("the server is merging the base into the branch".into())
-            }
-            (ActionTarget::Job(job), CANCEL_RUN) => {
+        match action.as_str() {
+            CANCEL_RUN => {
                 let run = self.job(job).await?.run_id.to_string();
                 self.call(Method::POST, &["actions", "runs", &run, "cancel"])
                     .send()
@@ -257,6 +221,25 @@ impl Project {
             ))),
         }
     }
+}
+
+/// `line` of a log without the time GitHub starts each one with
+/// (`2026-01-31T09:13:59.5984020Z `), as its own page shows it.
+fn without_time(line: &str) -> &str {
+    let line = line.trim_start_matches('\u{feff}');
+    match line.split_once(' ') {
+        Some((time, rest)) if is_time(time) => rest,
+        _ => line,
+    }
+}
+
+fn is_time(word: &str) -> bool {
+    let shape = b"0000-00-00T00:00:00.0000000Z";
+    word.len() == shape.len()
+        && word.bytes().zip(shape).all(|(byte, &like)| match like {
+            b'0' => byte.is_ascii_digit(),
+            _ => byte == like,
+        })
 }
 
 #[cfg(test)]

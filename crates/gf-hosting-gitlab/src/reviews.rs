@@ -114,7 +114,9 @@ fn thread_of(discussion: WireDiscussion, head: Option<&str>, change_url: &str) -
     Some(Thread {
         id: ThreadId::new(discussion.id),
         place,
+        hunk: None,
         resolution,
+        takes_answers: true,
         comments: notes
             .into_iter()
             .map(|note| Comment {
@@ -196,12 +198,13 @@ struct Sending {
 }
 
 impl Sending {
-    fn note(&mut self, what: &'static str, result: Result<(), HostingError>) {
+    fn note(&mut self, what: &'static str, part: Unsent, result: Result<(), HostingError>) {
         match result {
             Ok(()) => self.arrived = true,
             Err(error) => self.problems.push(Problem {
                 what,
                 error: explain(error),
+                unsent: Some(part),
             }),
         }
     }
@@ -320,12 +323,13 @@ impl Project {
                             "GitLab took it as a plain review; this account may not block the merge"
                                 .into(),
                         ),
+                        unsent: None,
                     });
                 }
             }
         }
         if let Some(refs) = refs {
-            for comment in &review.comments {
+            for (i, comment) in review.comments.iter().enumerate() {
                 let sent = self
                     .call_change(Method::POST, change, &["discussions"])
                     .json(&json!({
@@ -334,12 +338,12 @@ impl Project {
                     }))
                     .send()
                     .await;
-                sending.note("post a comment on a line", sent);
+                sending.note("post a comment on a line", Unsent::Comment(i), sent);
             }
         }
         if !review.body.trim().is_empty() {
             let sent = self.post_comment(change, &review.body).await;
-            sending.note("post the summary", sent);
+            sending.note("post the summary", Unsent::Body, sent);
         }
         sending.finish()
     }

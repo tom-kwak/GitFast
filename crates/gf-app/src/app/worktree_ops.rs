@@ -237,7 +237,7 @@ impl App {
                     |(update, rebase)| Message::UpdateModeRead(update, rebase),
                 )
             }
-            Output::New => self.new_worktree_dialog(None, None),
+            Output::New => self.new_worktree_dialog(None),
             Output::Collapse => self.on_shortcut(Shortcut::ToggleRefs),
             Output::Reordered(order) => {
                 self.reorder_worktrees(order);

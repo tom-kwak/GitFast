@@ -15,6 +15,7 @@ mod files;
 mod loading;
 mod select;
 pub use loading::Completion;
+pub use select::LineKey;
 
 use std::collections::{BTreeSet, HashMap};
 use std::path::{Path, PathBuf};
@@ -537,7 +538,7 @@ fn highlight_file(f: &FileDiff) -> FileSpans {
         .collect()
 }
 
-use select::{LineKey, Pos, Range};
+use select::{Pos, Range};
 
 /// One rendered row of the selected file.
 #[derive(Debug, Clone, Copy)]
@@ -616,6 +617,8 @@ pub enum Message {
     /// Put the shown submodule back on its recorded commit.
     DiscardSubmodule,
     Selected(Action),
+    /// Comment on the selected lines (a request's diff).
+    Comment,
     SelectFile(usize),
     FocusFolder(PathBuf),
     ToggleFolder(PathBuf),
@@ -628,6 +631,16 @@ pub enum Message {
     ToggleWhitespace,
     Close,
     ViewChanges,
+}
+
+/// Selected lines of one file, first to last.
+#[derive(Debug, Clone, PartialEq, Eq)]
+pub struct LineSpan {
+    /// The file before the change; the same as `new_path` unless renamed.
+    pub old_path: PathBuf,
+    pub new_path: PathBuf,
+    pub first: DiffLine,
+    pub last: DiffLine,
 }
 
 #[derive(Debug, Clone)]
@@ -666,6 +679,8 @@ pub enum Output {
     /// Discard a submodule's work tree changes (whole entry; the app
     /// confirms first).
     DiscardSubmodule(PathBuf),
+    /// Comment on these lines of a request, or why that cannot be done.
+    Comment(Result<Box<LineSpan>, &'static str>),
     /// Reload the current source (options changed).
     Reload,
     /// Highlight file n of the currently displayed diff.
@@ -724,6 +739,43 @@ impl State {
                             | DiffSource::Turn { .. }
                             | DiffSource::Request { .. }
                     )))
+    }
+
+    /// The diff of a request that is on screen, and what it is between.
+    pub fn request_diff(&self) -> Option<(Oid, Oid, Arc<LoadedDiff>)> {
+        match &self.source {
+            Some(DiffSource::Request { from, to, .. }) if !self.loading && self.error.is_none() => {
+                Some((from.clone(), to.clone(), self.diff.clone()))
+            }
+            _ => None,
+        }
+    }
+
+    /// Shows the line at `key`, with some of what is above it.
+    pub fn go_to_line(&mut self, key: LineKey, t: &Tokens) -> Task<Completion> {
+        let (file, hunk, line) = key;
+        let rows = self.diff.files.get(file).map(Self::rows);
+        let row = rows.and_then(|rows| {
+            let is = |row: &DiffRow| matches!(row, DiffRow::Line(h, l) if (*h, *l) == (hunk, line));
+            rows.iter().position(is)
+        });
+        let Some(row) = row else {
+            return self.pick_file_then(file, Task::none());
+        };
+        #[allow(clippy::cast_precision_loss)]
+        let top = row as f32 * Self::row_height(t);
+        let to = (top - self.scroll.height / 4.0).max(0.0);
+        let id = self.role.list_id();
+        self.pick_file_then(file, nav::scroll_y(id, to))
+    }
+
+    /// Goes back to where the lists were left, when they come back on
+    /// screen.
+    pub fn restore_scroll<M: Send + 'static>(&self) -> Task<M> {
+        Task::batch([
+            nav::scroll_y(self.role.files_id(), self.files_scroll.offset),
+            nav::scroll_y(self.role.list_id(), self.scroll.offset),
+        ])
     }
 
     /// The paths of the files the diff has.
@@ -793,6 +845,47 @@ impl State {
             }
         }
         out
+    }
+
+    /// Selects whole lines of a hunk of the shown file.
+    #[cfg(test)]
+    pub fn select_lines(&mut self, hunk: usize, lines: std::ops::Range<usize>) {
+        let last = (self.file, hunk, lines.end - 1);
+        let len = self.line_at(last).map_or(0, |(_, text)| select::len(text));
+        self.ranges = vec![Range {
+            anchor: ((self.file, hunk, lines.start), 0),
+            head: (last, len),
+        }];
+    }
+
+    /// The selected lines, as a server knows them.
+    fn selected_span(&self) -> Result<LineSpan, &'static str> {
+        let lines = self.selected_lines();
+        let (Some(first), Some(last)) = (lines.first(), lines.last()) else {
+            return Err("select the lines first");
+        };
+        if first.1 != last.1 {
+            return Err("select lines of one part of the diff");
+        }
+        // The server's diff has them: a line that looks the same here may
+        // be a changed one there.
+        if self.ignore_whitespace {
+            return Err("show whitespace changes first: the server compares with them");
+        }
+        let line = |key| self.line_at(key).map(|(line, _)| *line);
+        let (Some(file), Some(first), Some(last)) =
+            (self.diff.files.get(self.file), line(*first), line(*last))
+        else {
+            return Err("select the lines first");
+        };
+        let path = file.old_path.as_ref().or(file.new_path.as_ref());
+        let old_path = path.cloned().unwrap_or_default();
+        Ok(LineSpan {
+            new_path: file.new_path.clone().unwrap_or_else(|| old_path.clone()),
+            old_path,
+            first,
+            last,
+        })
     }
 
     /// Selected lines that are changes (what stage / unstage act on):
@@ -1095,6 +1188,9 @@ impl State {
                 _ => None,
             };
         }
+        if nav.key == Key::Char('c') && self.role == Role::Request && self.has_selection() {
+            return Some(Moved::message(Message::Comment));
+        }
         let id = self.role.list_id();
         let h = Self::row_height(t);
         let page = (self.scroll.height - h).max(h);
@@ -1378,6 +1474,13 @@ impl State {
                 Some(path) => Update::output(Output::DiscardSubmodule(path)),
                 None => Update::none(),
             },
+            Message::Comment => {
+                let span = self.selected_span();
+                if span.is_ok() {
+                    self.clear_selection();
+                }
+                Update::output(Output::Comment(span.map(Box::new)))
+            }
             Message::Selected(action) => {
                 let count = self.selected_changes().len();
                 let patches = self.patches(self.selection_by_hunk().into_iter(), action);
@@ -1635,6 +1738,13 @@ impl State {
                 widgets::text_button(t, "copy", Some("⌘C"), Some(Message::Copy)),
                 "copy exactly the selected text, + / − included (line numbers are not)".into(),
             ));
+            if self.role == Role::Request {
+                sel = sel.push(widgets::tip(
+                    t,
+                    widgets::text_button(t, "comment", Some("c"), Some(Message::Comment)),
+                    "comment on these lines".into(),
+                ));
+            }
             // Stage / unstage the changed lines the selection touches (no
             // discard here: a selection is for reading and copying, and
             // hunks keep their own discard).

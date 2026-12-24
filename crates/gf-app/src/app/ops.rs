@@ -1302,12 +1302,12 @@ impl App {
                 }
                 if let OpKind::BringRequest {
                     branch,
-                    then,
+                    head,
                     brought,
                 } = &kind
                     && active
                 {
-                    tasks.push(self.request_brought(branch.clone(), then.clone(), *brought));
+                    tasks.push(self.request_brought(branch.clone(), head.clone(), *brought));
                 }
                 if let OpKind::AddWorktree {
                     path,

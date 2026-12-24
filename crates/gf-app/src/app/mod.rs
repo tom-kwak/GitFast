@@ -49,7 +49,11 @@ mod quit;
 mod regression_tests;
 mod repo_tabs;
 #[cfg(test)]
+mod request_loss_tests;
+#[cfg(test)]
 mod request_tests;
+#[cfg(test)]
+mod request_write_tests;
 mod reveal;
 mod settings;
 mod terminals;
@@ -93,19 +97,6 @@ use crate::theme::{self, Tokens};
 /// How long the app is busy before the status line says `working`.
 const BUSY_SHOWN_AFTER: Duration = Duration::from_millis(400);
 
-/// What a pull or merge request's branch is fetched for.
-#[derive(Debug, Clone, PartialEq, Eq)]
-pub enum AfterBring {
-    /// Switch to it; the server's branch was at `head`.
-    CheckOut { head: Oid },
-    Worktree {
-        path: PathBuf,
-        base: Option<String>,
-        /// Open its tab.
-        open: bool,
-    },
-}
-
 /// What to do after an operation finished, besides refreshing.
 #[derive(Debug, Clone, PartialEq, Eq)]
 pub enum OpKind {
@@ -134,7 +125,8 @@ pub enum OpKind {
     /// Fetching a pull or merge request's branch, to work on it.
     BringRequest {
         branch: String,
-        then: AfterBring,
+        /// Where the server's branch was.
+        head: Oid,
         /// Known once it ran.
         brought: gf_git::Brought,
     },
@@ -423,6 +415,8 @@ pub enum Message {
     AmendTextLoaded(RepoId, Option<String>),
     SyncProgress(Progress),
     CloneProgress(Progress),
+    /// Looking for the account's repositories in the clone dialog.
+    CloneSearch(clone::Search),
     CloneDone(Box<clone::CloneDone>),
     /// `[ cancel ]` beside the clone in the status line.
     CancelClone,
@@ -547,7 +541,9 @@ pub struct App {
     hosting_api: crate::hosting::HostingApi,
     /// Who git itself logs in as on servers without an account in gf;
     /// `None`: nobody, or still being asked.
-    git_logins: HashMap<change_requests::GitServer, Option<String>>,
+    git_logins: HashMap<change_requests::GitServer, change_requests::GitLogin>,
+    /// The tab whose request view waits for git to tell a login.
+    requests_wanted: Option<RepoId>,
     /// Asks GitHub for new releases and downloads them.
     updates_api: update::UpdateApi,
     /// A newer gf, from noticed to installed.
@@ -597,6 +593,8 @@ pub struct App {
     sync: Option<(toolbar::Sync, CancellationToken)>,
     /// A clone from the open window, shown in the status line.
     cloning: Option<clone::Cloning>,
+    /// The latest search of the clone dialog: older answers are dropped.
+    clone_search: u64,
     /// Quitting once the cancelled clone has cleaned up.
     quitting: bool,
     /// Keyed by worktree git directory so a running switch survives closing its tab.
@@ -707,6 +705,7 @@ impl App {
             runner,
             hosting_api: crate::hosting::HostingApi::new(),
             git_logins: HashMap::new(),
+            requests_wanted: None,
             updates_api: update::UpdateApi::new(),
             update: update::UpdateState::Idle,
             update_check: update::CheckState::NotYet,
@@ -733,6 +732,7 @@ impl App {
             pointer: crate::widgets::pointer::Pointer::default(),
             sync: None,
             cloning: None,
+            clone_search: 0,
             quitting: false,
             checkouts: HashMap::new(),
             stage_files: HashMap::new(),
@@ -1367,11 +1367,12 @@ impl App {
                 self.sync_login_dialog(before.first().map(String::as_str));
                 self.sync_clone_destination(before.first().map(String::as_str));
                 self.sync_worktree_dialog();
+                let search = self.search_to_clone(before.first().map(String::as_str));
                 let Some(dialog) = self.dialog.as_ref() else {
                     return Task::none();
                 };
                 if typed {
-                    return Task::none();
+                    return search;
                 }
                 // A suggestion filled a field in: keep typing at its end.
                 dialog
@@ -1595,7 +1596,11 @@ impl App {
                     .diff_mut(role)
                     .finish(done)
                     .map(move |next| Message::DiffFinished(id, role, next));
-                Task::batch([next, self.reveal_picked_file(id, role)])
+                let quoted = match role {
+                    diff_view::Role::Request => self.request_diff_ready(id),
+                    _ => Task::none(),
+                };
+                Task::batch([next, self.reveal_picked_file(id, role), quoted])
             }
             Message::AmendTextLoaded(id, message) => {
                 if let Some(tab) = self.tab_mut(id) {
@@ -1604,6 +1609,7 @@ impl App {
                 Task::none()
             }
             Message::CloneProgress(p) => self.clone_progress(p),
+            Message::CloneSearch(search) => self.on_clone_search(search),
             Message::CloneDone(done) => self.clone_done(*done),
             Message::CancelClone => {
                 self.cancel_clone();

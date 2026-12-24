@@ -273,16 +273,16 @@ impl Hosting for Project {
         })
     }
 
-    fn actions<'a>(&'a self, target: &'a ActionTarget) -> Reply<'a, Vec<HostAction>> {
-        Box::pin(self.list_actions(target))
+    fn actions<'a>(&'a self, job: &'a JobId) -> Reply<'a, Vec<HostAction>> {
+        Box::pin(self.list_actions(job))
     }
 
     fn run_action<'a>(
         &'a self,
-        target: &'a ActionTarget,
+        job: &'a JobId,
         action: &'a ActionId,
         _inputs: &'a ActionInputs,
     ) -> Reply<'a, String> {
-        Box::pin(self.perform(target, action))
+        Box::pin(self.perform(job, action))
     }
 }

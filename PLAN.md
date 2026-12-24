@@ -48,7 +48,7 @@ macOS·Windows용 Git GUI(Linux 예정), Rust + iced 0.14. 구조, 코딩 규칙
 
 ### 7.1 원칙: 쓰는 쪽은 제공자를 모른다
 
-공통 계약(`gf-hosting`의 `Hosting`, `HostingAccount`)과 GitHub·GitLab 구현이 있고, 화면은 읽기와 로컬로 받기까지 있습니다. 지킬 것:
+공통 계약(`gf-hosting`의 `Hosting`, `HostingAccount`)과 GitHub·GitLab 구현이 있고, 화면은 읽기, 로컬로 받기, 댓글·리뷰·CI까지 있습니다. 새 PR/MR 작성, 편집, 머지는 브라우저로 엽니다. 지킬 것:
 
 - `gf-app`은 `gf-hosting`의 `dyn Hosting`만 씁니다. 제공자를 고르는 곳은 `gf-app/src/hosting.rs`뿐이고, 피처 코드에서 제공자 종류로 분기하지 않습니다.
 - REST, GraphQL, 여러 번의 호출은 제공자 크레이트 안의 일입니다. 메서드는 엔드포인트가 아니라 의도로 나눕니다(`set_draft`, `resolve_thread`).
@@ -59,7 +59,7 @@ macOS·Windows용 Git GUI(Linux 예정), Rust + iced 0.14. 구조, 코딩 규칙
 |---|---|---|
 | 공통 | 목록·상세·생성·수정·머지·승인·댓글, CI 상태, 저장소·라벨·멤버 | trait 메서드 |
 | 선택 | 스레드 해결, draft 전환, 자동 머지, 변경 요청, job 로그·재실행 | trait 메서드 + `supports()`. 안 되면 이유를 돌려줘 UI가 비활성화하고 보여 줌. 서버 버전·요금제·저장소 설정에 따라 다름 |
-| 고유 | GitHub `update-branch`, GitLab 수동 job 실행·서버 rebase 등 | `actions(대상)`이 이름·설명·입력·위험도를 데이터로 돌려주고 `run_action`으로 실행. UI는 메뉴와 확인창을 공통으로 그림 |
+| 고유 | GitHub 워크플로 실행 취소, GitLab 수동 job 실행 | `actions(job)`이 이름·설명·입력·위험도를 데이터로 돌려주고 `run_action`으로 실행. UI는 메뉴와 확인창을 공통으로 그림 |
 
 고유 기능에 전용 화면이 필요해지면 공통 개념을 찾아 공통·선택 층으로 올립니다. `actions`의 데이터 모양은 `CommandSpec`(§4)과 맞춥니다.
 
@@ -75,11 +75,9 @@ HTTPS 토큰 로그인(여러 계정, self-hosted 포함), 토큰 확인, 인증
 
 ### 7.4 PR/MR과 CI
 
-API 계층은 모두 있고, 화면은 연결, 읽기, 로컬로 받기까지 있습니다(docs/FEATURES.md "PR·MR 화면"). 남은 것은 아래 단계의 화면입니다. 실제 GitHub로는 아직 확인하지 않았습니다(GitLab은 19.5로 확인).
+화면까지 있습니다(docs/FEATURES.md "PR·MR 화면"). **새 PR/MR 작성과 머지는 gf에서 하지 않고 브라우저로 엽니다.** 계약의 `create_change`·`merge`·자동 머지는 화면에서 쓰지 않습니다.
 
-1. 쓰기: 생성, 수정, 승인, 댓글, 머지. `support()`를 연결마다 한 번 읽어 둡니다
-2. 선택 층과 라인 리뷰
-3. 고유 층(`actions`)
+남은 것: 실제 GitHub로 확인(GitLab API는 19.5로 확인).
 
 ### 7.5 두 API의 차이와 함정
 

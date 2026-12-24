@@ -205,6 +205,10 @@ pub struct ChangeDetail {
 pub struct Reviewer {
     pub user: User,
     pub verdict: ReviewState,
+    /// Whether they are among those asked for a review, which is what
+    /// [`ChangeEdit::reviewers`] replaces. Others reviewed on their own, or
+    /// (GitHub) are done with what they were asked for.
+    pub asked: bool,
 }
 
 #[derive(Debug, Clone, Copy, PartialEq, Eq)]
@@ -274,6 +278,7 @@ pub struct ChangeEdit {
     pub state: Option<ChangeState>,
     pub labels: Option<Vec<String>>,
     pub assignees: Option<Vec<UserId>>,
+    /// Those to be asked for a review. One not asked now is asked (again).
     pub reviewers: Option<Vec<UserId>>,
     /// `Some(None)` takes the milestone off.
     pub milestone: Option<Option<MilestoneId>>,
@@ -304,6 +309,17 @@ pub struct Problem {
     /// The part, to read after "could not" (`set the labels`).
     pub what: &'static str,
     pub error: crate::HostingError,
+    /// The words of the user's that did not arrive, if it was about any:
+    /// the caller must not lose them.
+    pub unsent: Option<Unsent>,
+}
+
+/// A part of a [`NewReview`].
+#[derive(Debug, Clone, Copy, PartialEq, Eq)]
+pub enum Unsent {
+    Body,
+    /// By its place in [`NewReview::comments`].
+    Comment(usize),
 }
 
 #[derive(Debug, Clone, Copy, PartialEq, Eq)]
@@ -413,7 +429,13 @@ pub enum DiffLine {
 pub struct Thread {
     pub id: ThreadId,
     pub place: ThreadPlace,
+    /// The code it was written on, as a diff hunk that ends with it, when
+    /// the server keeps it. It is there even once the lines are gone.
+    pub hunk: Option<String>,
     pub resolution: Resolution,
+    /// Whether the server keeps an answer under it. Where it does not, an
+    /// answer is one more comment on the change, tied to nothing.
+    pub takes_answers: bool,
     /// At least one, oldest first.
     pub comments: Vec<Comment>,
 }
@@ -570,19 +592,12 @@ impl Support {
     }
 }
 
-/// What a [`HostAction`] acts on.
-#[derive(Debug, Clone, PartialEq, Eq)]
-pub enum ActionTarget {
-    Change(ChangeNumber),
-    Job(JobId),
-}
-
-/// Something only this service does, described so that a menu, a form and
+/// Something only this service does with a CI job, described so that a menu, a form and
 /// the shared confirmation can offer it without knowing what it is.
 #[derive(Debug, Clone, PartialEq, Eq)]
 pub struct HostAction {
     pub id: ActionId,
-    /// Lower case, as menu entries are (`update branch`).
+    /// Lower case, as menu entries are (`run manual job`).
     pub label: String,
     /// What it results in, as a short phrase.
     pub hint: String,

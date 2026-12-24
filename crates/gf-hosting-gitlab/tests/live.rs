@@ -820,40 +820,14 @@ async fn ci_is_read_retried_and_waited_for() {
         assert!(start.elapsed() < PATIENCE, "{ship:?}");
         tokio::time::sleep(Duration::from_millis(400)).await;
     };
-    let target = ActionTarget::Job(ship.job.expect("a job"));
-    let actions = f.host.actions(&target).await.expect("actions");
+    let job = ship.job.expect("a job");
+    let actions = f.host.actions(&job).await.expect("actions");
     assert_eq!(actions.len(), 1);
     f.host
-        .run_action(&target, &actions[0].id, &ActionInputs::new())
+        .run_action(&job, &actions[0].id, &ActionInputs::new())
         .await
         .expect("started");
-    assert_eq!(f.host.actions(&target).await.expect("actions"), []);
+    assert_eq!(f.host.actions(&job).await.expect("actions"), []);
     f.until(n, |d| d.summary.state == ChangeState::Merged).await;
-    f.drop_project().await;
-}
-
-#[tokio::test]
-#[ignore = "needs a GitLab server (GF_GITLAB_URL)"]
-async fn a_change_behind_is_rebased() {
-    let Some(f) = Fixture::new("rebase").await else {
-        return;
-    };
-    let (n, detail) = f.change().await;
-    let target = ActionTarget::Change(n);
-    assert_eq!(
-        f.host.actions(&target).await.expect("actions"),
-        [],
-        "not behind"
-    );
-    f.commit("main", None, &[("create", "other.txt", "x\n")])
-        .await;
-    let actions = f.host.actions(&target).await.expect("actions");
-    assert_eq!(actions.len(), 1);
-    f.host
-        .run_action(&target, &actions[0].id, &ActionInputs::new())
-        .await
-        .expect("asked");
-    f.until(n, |d| d.branches.head_sha != detail.branches.head_sha)
-        .await;
     f.drop_project().await;
 }

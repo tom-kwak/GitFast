@@ -158,7 +158,6 @@ pub struct WireMergeRequest {
     pub squash_commit_sha: Option<String>,
     pub diff_refs: Option<WireDiffRefs>,
     pub head_pipeline: Option<WirePipeline>,
-    pub diverged_commits_count: Option<u64>,
 }
 
 impl WireMergeRequest {
