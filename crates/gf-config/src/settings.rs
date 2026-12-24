@@ -36,6 +36,10 @@ pub struct Settings {
     /// `gitlab`), where its name does not tell. Guessed from the name
     /// otherwise.
     pub services: BTreeMap<String, String>,
+    /// Who asks for a project's pull or merge requests, where several
+    /// accounts are saved for its server (`github.com/owner/name` → user).
+    #[serde(skip_serializing_if = "BTreeMap::is_empty")]
+    pub project_accounts: BTreeMap<String, String>,
     /// Shortcuts moved from their default key: action name (`open`,
     /// `refresh`, …) → key in mac glyphs (`⌘⇧O`). See `gf-app`'s keymap.
     pub keys: BTreeMap<String, String>,

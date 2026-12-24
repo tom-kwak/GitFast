@@ -38,15 +38,25 @@ pub enum Entry<M> {
         /// The key that does the same outside the menu (`⌘C`), shown at
         /// the right of the row.
         shortcut: Option<String>,
-        /// The key of the AI agent it names, whose mark goes before the
-        /// label.
-        logo: Option<&'static str>,
+        /// The picture before the label.
+        mark: Option<Mark>,
         /// What the `×` at its right end does (⌘⌫ on the chosen entry):
         /// takes what the entry stands for off the list.
         remove: Option<M>,
         on: M,
     },
     Separator,
+    /// Names the group of entries below it, in capitals (`AGENTS`).
+    Heading(&'static str),
+}
+
+/// The picture before an entry's label.
+#[derive(Debug, Clone, Copy, PartialEq, Eq)]
+pub enum Mark {
+    /// The logo of the AI agent with this key.
+    Agent(&'static str),
+    /// An icon glyph (`⎇`).
+    Glyph(&'static str),
 }
 
 impl<M> Entry<M> {
@@ -57,7 +67,7 @@ impl<M> Entry<M> {
             hint: hint.into(),
             tone: Tone::Normal,
             shortcut: None,
-            logo: None,
+            mark: None,
             remove: None,
             on,
         }
@@ -91,9 +101,19 @@ impl<M> Entry<M> {
 
     /// Puts the mark of the AI agent with this key before the label.
     #[must_use]
-    pub fn logo(mut self, key: &'static str) -> Self {
-        if let Self::Item { logo, .. } = &mut self {
-            *logo = Some(key);
+    pub fn logo(self, key: &'static str) -> Self {
+        self.marked(Mark::Agent(key))
+    }
+
+    /// Puts an icon glyph before the label.
+    #[must_use]
+    pub fn glyph(self, glyph: &'static str) -> Self {
+        self.marked(Mark::Glyph(glyph))
+    }
+
+    fn marked(mut self, with: Mark) -> Self {
+        if let Self::Item { mark, .. } = &mut self {
+            *mark = Some(with);
         }
         self
     }
@@ -167,7 +187,7 @@ impl<M> Menu<M> {
                         hint,
                         tone,
                         shortcut,
-                        logo,
+                        mark,
                         remove,
                         on,
                     } => Entry::Item {
@@ -176,11 +196,12 @@ impl<M> Menu<M> {
                         hint,
                         tone,
                         shortcut,
-                        logo,
+                        mark,
                         remove: remove.map(&f),
                         on: f(on),
                     },
                     Entry::Separator => Entry::Separator,
+                    Entry::Heading(name) => Entry::Heading(name),
                 })
                 .collect(),
         }
@@ -234,6 +255,17 @@ impl<M: Clone> State<M> {
             menu,
             active: None,
         }
+    }
+
+    #[cfg(test)]
+    pub fn labels(&self) -> Vec<String> {
+        let entries = self.menu.entries.iter();
+        entries
+            .filter_map(|entry| match entry {
+                Entry::Item { label, .. } => Some(label.clone()),
+                _ => None,
+            })
+            .collect()
     }
 
     #[cfg(test)]
@@ -342,10 +374,11 @@ impl<M: Clone> State<M> {
             .iter()
             .map(|e| match e {
                 // Wide characters (Hangul, CJK) take two columns.
-                Entry::Item { label, logo, .. } => {
-                    columns(label) + 3 + if logo.is_some() { 2 } else { 0 }
+                Entry::Item { label, mark, .. } => {
+                    columns(label) + 3 + if mark.is_some() { 2 } else { 0 }
                 }
                 Entry::Separator => 0,
+                Entry::Heading(name) => columns(name),
             })
             .chain(std::iter::once(columns(&self.menu.title)))
             .max()
@@ -369,7 +402,7 @@ impl<M: Clone> State<M> {
             .entries
             .iter()
             .map(|e| match e {
-                Entry::Item { .. } => row_h,
+                Entry::Item { .. } | Entry::Heading(_) => row_h,
                 Entry::Separator => SEPARATOR_H,
             })
             .sum::<f32>()
@@ -426,13 +459,17 @@ impl<M: Clone> State<M> {
                 .height(Length::Fixed(SEPARATOR_H))
                 .padding(Padding::from([4, 6]))
                 .into(),
+                Entry::Heading(name) => container(dim(t, t.title(name)).wrapping(Wrapping::None))
+                    .center_y(Length::Fixed(row_h))
+                    .padding(t.pad(0.0, 8.0))
+                    .into(),
                 Entry::Item {
                     key,
                     label,
                     tone,
                     hint,
                     shortcut,
-                    logo,
+                    mark,
                     remove,
                     ..
                 } => {
@@ -457,7 +494,7 @@ impl<M: Clone> State<M> {
                     };
                     let line = row![
                         lead,
-                        logo.and_then(|logo| crate::widgets::agent_logo(t, logo)),
+                        mark.and_then(|mark| mark_view(t, mark, color)),
                         colored(t, label, color)
                             .wrapping(Wrapping::None)
                             .width(Length::Fill),
@@ -564,6 +601,15 @@ fn place(at: Option<Point>, width: f32, height: f32, size: Size) -> Point {
 
 const SEPARATOR_H: f32 = 9.0;
 
+/// Logos and icons take the same width, so the labels beside them line up.
+fn mark_view<'a>(t: &Tokens, mark: Mark, color: Color) -> Option<Element<'a, Message>> {
+    let picture = match mark {
+        Mark::Agent(key) => crate::widgets::agent_logo(t, key)?.into(),
+        Mark::Glyph(glyph) => crate::widgets::glyph(t, glyph, color),
+    };
+    Some(container(picture).center_x(t.icon_size()).into())
+}
+
 /// A shortcut as this platform and the user's key settings name it.
 fn shortcut_text(keys: &str) -> String {
     crate::platform::keys::local(keys.into()).into_owned()
@@ -633,6 +679,17 @@ mod tests {
     }
 
     #[test]
+    fn headings_take_a_row_but_are_never_chosen() {
+        let t = crate::theme::preset("dark");
+        let plain = menu();
+        let mut headed = menu();
+        headed.menu.entries.insert(0, Entry::Heading("AGENTS"));
+        assert!(headed.extent(&t).1 > plain.extent(&t).1);
+        let _ = headed.key(Key::Down);
+        assert_eq!(headed.key(Key::Enter), Outcome::Run(1));
+    }
+
+    #[test]
     fn maps_messages() {
         let m = menu().menu.map(|n| u32::from(n) * 10);
         assert!(matches!(
@@ -651,6 +708,7 @@ mod tests {
             .map(|e| match e {
                 Entry::Item { key, .. } => *key,
                 Entry::Separator => '-',
+                Entry::Heading(_) => '#',
             })
             .collect()
     }

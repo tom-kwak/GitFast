@@ -2423,6 +2423,7 @@ mod tests {
         from.set_tabs(vec!["/r".into(), "/a".into()], "/r".into());
         loaded(&mut from, vec![("/b", status(3))]);
         from.scroll = ScrollPos {
+            across: 0.0,
             offset: 120.0,
             height: 300.0,
             content: 900.0,
@@ -2942,7 +2943,7 @@ mod tests {
             .iter()
             .filter_map(|e| match e {
                 Entry::Item { key, label, .. } => Some(format!("{key} {label}")),
-                Entry::Separator => None,
+                Entry::Separator | Entry::Heading(_) => None,
             })
             .collect()
     }
@@ -3048,7 +3049,7 @@ mod tests {
             .iter()
             .filter_map(|e| match e {
                 Entry::Item { shortcut, .. } => shortcut.as_deref(),
-                Entry::Separator => None,
+                Entry::Separator | Entry::Heading(_) => None,
             })
             .map(|age| age.starts_with("external · "))
             .collect();
@@ -3214,7 +3215,7 @@ mod tests {
             .iter()
             .filter_map(|e| match e {
                 Entry::Item { label, .. } => Some(label.as_str()),
-                Entry::Separator => None,
+                Entry::Separator | Entry::Heading(_) => None,
             })
             .collect();
         assert!(labels.contains(&"open in tab") && labels.contains(&"remove…"));

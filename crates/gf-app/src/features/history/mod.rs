@@ -1547,6 +1547,7 @@ mod tests {
         let snap = Snapshot::default();
         // A viewport of ten rows at the top.
         s.scroll = ScrollPos {
+            across: 0.0,
             offset: 0.0,
             height: h * 10.0,
             content: h * 50.0,
@@ -1567,6 +1568,7 @@ mod tests {
     fn a_revealed_row_lands_in_the_middle_unless_already_visible() {
         let h = 10.0;
         let view = |offset| ScrollPos {
+            across: 0.0,
             offset,
             height: 100.0,
             content: 10_000.0,
@@ -1640,6 +1642,7 @@ mod tests {
         let mut s = shown(commits(5), true);
         assert_eq!(s.revision_limit(), HISTORY_PAGE);
         let near_top = ScrollPos {
+            across: 0.0,
             offset: 0.0,
             height: 100.0,
             content: 2000.0,
@@ -1712,7 +1715,7 @@ mod tests {
                 .iter()
                 .filter_map(|e| match e {
                     Entry::Item { key, .. } => Some(*key),
-                    Entry::Separator => None,
+                    Entry::Separator | Entry::Heading(_) => None,
                 })
                 .collect()
         };

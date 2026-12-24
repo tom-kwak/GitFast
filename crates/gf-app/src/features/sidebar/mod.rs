@@ -2221,7 +2221,7 @@ mod tests {
             .iter()
             .filter_map(|e| match e {
                 Entry::Item { key, .. } => Some(*key),
-                Entry::Separator => None,
+                Entry::Separator | Entry::Heading(_) => None,
             })
             .collect();
         assert_eq!(keys, vec!['o', 'w', 'm', 'e', 'c', 'h', 'r', 'p', 'y', 'd']);

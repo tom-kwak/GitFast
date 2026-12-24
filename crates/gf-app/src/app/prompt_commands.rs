@@ -135,6 +135,7 @@ impl App {
             PromptCommand::ToggleLog => self.on_shortcut(Shortcut::ToggleLog),
             PromptCommand::ToggleRefs => self.on_shortcut(Shortcut::ToggleRefs),
             PromptCommand::ToggleHistory => self.on_shortcut(Shortcut::ToggleHistory),
+            PromptCommand::Requests => self.show_requests(),
             PromptCommand::ToggleLocal => self.on_shortcut(Shortcut::ToggleLocal),
             PromptCommand::ClearLog => {
                 self.log.clear();

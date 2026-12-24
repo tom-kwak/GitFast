@@ -449,7 +449,7 @@ impl App {
             status_line::Actions {
                 on_changes: tab
                     .is_some_and(|tab| {
-                        tab.terminal.tab_selected() || tab.code_view == diff_view::Role::Commit
+                        tab.terminal.tab_selected() || tab.code_view != diff_view::Role::Local
                     })
                     .then_some(Message::ShowChanges),
                 on_flash: Message::FlashPressed,
@@ -640,7 +640,7 @@ fn refs_mode_tabs<'a>(
 /// ⌘E switches between the two Git views:
 ///
 /// ```text
-/// [◆ HISTORY] [● WORKING TREE 3]        [◆ HISTORY] [● WORKING TREE 3]
+/// [◆ HISTORY] [● WORKING TREE 3] +      [◆ HISTORY] [● WORKING TREE 3] +
 /// ┌ HISTORY ─────────────────┐           ┌ WORKING TREE ─────┬ COMMIT ┐
 /// ├ CHANGES (commit) ────────┤           ├ CHANGES (local) ──┴────────┤
 /// └──────────────────────────┘           └────────────────────────────┘
@@ -666,13 +666,28 @@ fn main_area<'a>(
     };
     use diff_view::Role;
     let changed = cx.snapshot.map(|s| s.change_files.changed_count());
-    let mode_tab = |message, label: &str, count: Option<usize>, hint: &str, accent, selected| {
+    let mode_tab = |message,
+                    label: &str,
+                    count: Option<usize>,
+                    close: Option<Message>,
+                    hint: &str,
+                    accent,
+                    selected| {
+        // Takes the click itself: the tab is not shown first.
+        let color = tab_icon_color(t, selected);
+        let close = close.map(|message| {
+            iced::widget::button(widgets::close_mark(t, color))
+                .padding([0, 2])
+                .style(style::quiet_button(t, color))
+                .on_press(message)
+        });
         widgets::tip(
             t,
             iced::widget::button(
                 row![
                     widgets::label(t, &t.title(label), tab_icon_color(t, selected)),
                     count.map(|n| widgets::change_count(t, n, selected)),
+                    close,
                 ]
                 .spacing(t.char_width())
                 .align_y(iced::Alignment::Center),
@@ -694,6 +709,7 @@ fn main_area<'a>(
             Message::CodeView(Role::Commit),
             "◆ HISTORY",
             None,
+            None,
             if terminal_panel.is_none() && tab.code_view == Role::Local {
                 "Commit history · ⌘[ or ⌘E"
             } else {
@@ -706,7 +722,8 @@ fn main_area<'a>(
             Message::CodeView(Role::Local),
             "● WORKING TREE",
             changed.filter(|&n| n > 0),
-            &if terminal_panel.is_none() && tab.code_view == Role::Commit {
+            None,
+            &if terminal_panel.is_none() && tab.code_view != Role::Local {
                 format!("{working_hint} · ⌘] or ⌘E")
             } else {
                 format!("{working_hint} · ⌘]")
@@ -715,17 +732,39 @@ fn main_area<'a>(
             selected(Role::Local),
         ),
     ];
+    if let Some(link) = tab.requests_tab() {
+        let what = link.terms.change;
+        tabs = tabs.push(mode_tab(
+            Message::CodeView(Role::Request),
+            &format!("⎇ {}S", what.to_uppercase()),
+            None,
+            Some(Message::CloseRequests),
+            &format!("{what}s of {} on {} · ⌘⇧P", link.project, link.host),
+            Role::Request.accent(t),
+            selected(Role::Request),
+        ));
+    }
     if tab.terminal.has_tab() {
         tabs = tabs.push(mode_tab(
             Message::ShowTerminalTab,
             "▣ TERMINAL",
             None,
-            "show this repository's terminal",
+            Some(Message::CloseTerminalTab),
+            "this repository's terminals · × closes them all",
             t.accent(),
             terminal_panel.is_some(),
         ));
     }
-    let tabs = tabs.spacing(2).align_y(iced::Alignment::Center);
+    let tabs = tabs
+        .push(widgets::icon_button(
+            t,
+            "+",
+            t.accent(),
+            "agent, requests or terminal ⌘N",
+            Message::NewMenu,
+        ))
+        .spacing(2)
+        .align_y(iced::Alignment::Center);
     if let Some(panel) = terminal_panel {
         return column![tabs, panel].spacing(4).width(Length::Fill).into();
     }
@@ -824,6 +863,59 @@ fn main_area<'a>(
             .spacing(4);
             let diff = frame(Pane::Diff, tab.local_diff.view(cx).map(Message::LocalDiff));
             column![tabs, list_split(t, list_cols, left.into(), diff),]
+                .spacing(4)
+                .width(Length::Fill)
+                .into()
+        }
+        // The list on the left; the picked one on the right, its files
+        // over the diff so that the diff keeps the width.
+        Role::Request => {
+            let list = frame(
+                Pane::Requests,
+                tab.requests.list_view(cx).map(Message::Requests),
+            );
+            let body: Element<'a, Message> = if tab.requests.in_files() {
+                let files = Cx {
+                    file_tree: appearance.history_file_dirs,
+                    ..cx
+                };
+                column![
+                    container(frame(
+                        Pane::Files,
+                        tab.request_diff.files_view(files).map(Message::RequestDiff),
+                    ))
+                    .height(Length::FillPortion(2)),
+                    container(frame(
+                        Pane::Diff,
+                        tab.request_diff.view_with(
+                            cx,
+                            Message::RequestDiff,
+                            Some(Box::new(move |line| {
+                                tab.requests.note(cx, line).map(Message::Requests)
+                            })),
+                        ),
+                    ))
+                    .height(Length::FillPortion(5)),
+                    tab.requests
+                        .lines_view(cx)
+                        .map(|lines| lines.map(Message::Requests)),
+                ]
+                .spacing(4)
+                .into()
+            } else {
+                frame(
+                    Pane::Request,
+                    tab.requests.picked_body(cx).map(Message::Requests),
+                )
+            };
+            let detail = column![
+                tab.requests
+                    .picked_head(cx)
+                    .map(|head| head.map(Message::Requests)),
+                body,
+            ]
+            .spacing(4);
+            column![tabs, list_split(t, list_cols, list, detail.into())]
                 .spacing(4)
                 .width(Length::Fill)
                 .into()

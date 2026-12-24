@@ -615,6 +615,19 @@ pub fn field_input(t: &Tokens) -> impl Fn(&Theme, text_input::Status) -> text_in
     }
 }
 
+/// A field to write in that is still closed: a button until it is pressed.
+pub fn closed_field(t: &Tokens) -> impl Fn(&Theme, button::Status) -> button::Style + '_ {
+    move |_, status| {
+        let lit = matches!(status, button::Status::Hovered | button::Status::Pressed);
+        button::Style {
+            background: Some(Background::Color(t.bg)),
+            text_color: t.dim,
+            border: control_border(t, if lit { t.dim } else { t.border }, 1.0),
+            ..button::Style::default()
+        }
+    }
+}
+
 /// Bordered multi-line editor (commit details, dialog text areas).
 pub fn text_area(t: &Tokens) -> impl Fn(&Theme, text_editor::Status) -> text_editor::Style + '_ {
     move |_, status| text_editor::Style {

@@ -84,6 +84,8 @@ pub enum Purpose {
     OpenWorktreeTab(PathBuf),
     /// Close the terminal card with this id, stopping what runs in it.
     CloseTerminal(u64),
+    /// Close every terminal of this repository's tab.
+    CloseTerminals(gf_core::model::RepoId),
     /// Close this repository's tab, stopping what runs in its terminals.
     CloseTab(gf_core::model::RepoId),
     /// Close these tabs at once (a tab menu's close others / to the right).
@@ -179,6 +181,18 @@ pub enum Purpose {
     },
     /// Fetch all remotes of the active tab (a retry after logging in).
     Fetch,
+    /// Fetch a pull or merge request's branch, then switch to it.
+    CheckOutRequest(crate::features::change_requests::Bring),
+    /// Go on with a request's local branch though it has diverged.
+    UseRequest(String, gf_core::model::Oid),
+    /// Send this to a request of the repository. Fields: the values of
+    /// `keys`.
+    WriteRequest {
+        repo: gf_core::model::RepoId,
+        number: gf_hosting::model::ChangeNumber,
+        write: Box<crate::features::change_requests::Write>,
+        keys: Vec<String>,
+    },
     /// Run a git command typed at the prompt (a retry after logging in).
     RunGit(super::prompt_commands::GitInvocation),
     /// Fields: URL, folder. Clone it there, then open it.
@@ -305,7 +319,7 @@ pub struct Confirm {
     label: String,
     review: Vec<String>,
     checks: Vec<(String, bool)>,
-    fields: Vec<(&'static str, String, &'static str)>,
+    fields: Vec<(String, String, String)>,
     then: Purpose,
     /// ⌘Z can undo it.
     undoable: bool,
@@ -391,8 +405,13 @@ impl Confirm {
     }
 
     /// Adds input to a confirmation that must be filled before it can run.
-    pub fn field(mut self, label: &'static str, value: String, placeholder: &'static str) -> Self {
-        self.fields.push((label, value, placeholder));
+    pub fn field(
+        mut self,
+        label: impl Into<String>,
+        value: String,
+        placeholder: impl Into<String>,
+    ) -> Self {
+        self.fields.push((label.into(), value, placeholder.into()));
         self
     }
 }
@@ -1020,6 +1039,7 @@ impl App {
             ),
             Purpose::OpenWorktreeTab(path) => self.update(Message::Open(path)),
             Purpose::CloseTerminal(id) => self.close_terminal(id),
+            Purpose::CloseTerminals(repo) => self.close_shells(repo),
             Purpose::CloseTab(repo) => self.close_confirmed_tab(repo),
             Purpose::CloseTabs(repos) => self.drop_tabs(&repos),
             Purpose::Quit => self.quit_confirmed(),
@@ -1312,6 +1332,14 @@ impl App {
                     r.set_branch_base(&branch, base.as_deref()).await
                 })
             }
+            Purpose::CheckOutRequest(bring) => self.bring_request(bring),
+            Purpose::UseRequest(branch, head) => self.use_request(&branch, head),
+            Purpose::WriteRequest {
+                repo,
+                number,
+                write,
+                keys,
+            } => self.write_request(repo, number, *write, keys.into_iter().zip(values)),
             Purpose::PruneWorktrees => {
                 self.op("prune worktrees", OpKind::Generic, |r| async move {
                     r.prune_worktrees().await

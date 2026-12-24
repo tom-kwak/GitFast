@@ -13,7 +13,7 @@ use std::rc::Rc;
 
 use iced::advanced::widget::{Operation, Tree, tree};
 use iced::advanced::{Clipboard, Layout, Shell, Widget, layout, mouse, overlay, renderer};
-use iced::widget::{Column, container, responsive, scrollable, space};
+use iced::widget::{Column, container, responsive, row, scrollable, sensor, space};
 use iced::{Element, Event, Length, Rectangle, Renderer, Size, Theme, Vector};
 
 use super::reorder::Reorder;
@@ -34,6 +34,8 @@ pub const SCROLLBAR: f32 = 8.0;
 #[derive(Debug, Clone, Copy, Default, PartialEq)]
 pub struct ScrollPos {
     pub offset: f32,
+    /// How far it is scrolled sideways.
+    pub across: f32,
     pub height: f32,
     /// Height of everything in the list (0 until the first scroll).
     pub content: f32,
@@ -43,6 +45,7 @@ impl ScrollPos {
     fn from_viewport(v: scrollable::Viewport) -> Self {
         Self {
             offset: v.absolute_offset().y,
+            across: v.absolute_offset().x,
             height: v.bounds().height,
             content: v.content_bounds().height,
         }
@@ -72,6 +75,93 @@ impl ScrollPos {
         let end = (first + count + OVERSCAN).min(total);
         start..end.max(start)
     }
+
+    /// [`Self::visible`] for rows that start `top` pixels down the list.
+    fn visible_from(&self, top: f32, total: usize, row_height: f32) -> Range<usize> {
+        let height = if self.height > 0.0 {
+            self.height
+        } else {
+            INITIAL_HEIGHT
+        };
+        // Truncation is intended: these are row indices.
+        #[allow(
+            clippy::cast_possible_truncation,
+            clippy::cast_sign_loss,
+            clippy::cast_precision_loss
+        )]
+        let row = |y: f32| ((y - top) / row_height).clamp(0.0, total as f32) as usize;
+        let start = row(self.offset).saturating_sub(OVERSCAN);
+        let end = (row(self.offset + height) + 1 + OVERSCAN).min(total);
+        start..end
+    }
+}
+
+/// What stands between the rows of a list: each piece under one row, as
+/// wide as the viewport and as tall as it needs.
+pub struct Between<'a, M> {
+    /// The row each piece stands under, first to last.
+    pub after: Vec<usize>,
+    /// How tall each was when last drawn, as `on_height` reported it.
+    pub heights: &'a [f32],
+    pub render: Box<dyn Fn(usize) -> Element<'a, M> + 'a>,
+    pub on_height: Rc<dyn Fn(usize, f32) -> M + 'a>,
+}
+
+/// A [`virtual_list`] with other things between its rows. Those are all
+/// built, on screen or not: their height is known only then.
+#[allow(clippy::too_many_arguments)]
+pub fn virtual_list_between<'a, M: 'a>(
+    id: &'static str,
+    total: usize,
+    row_height: f32,
+    content_width: f32,
+    pos: ScrollPos,
+    render: impl Fn(usize) -> Element<'a, M> + 'a,
+    on_scroll: impl Fn(ScrollPos) -> M + Clone + 'a,
+    between: Between<'a, M>,
+) -> Element<'a, M> {
+    responsive(move |size| {
+        let seen = size.width - SCROLLBAR;
+        let width = content_width.max(seen);
+        let mut pieces = Column::new().width(Length::Fixed(width));
+        let (mut top, mut start) = (0.0, 0);
+        let rows = |start: usize, end: usize, top: f32| {
+            let count = end - start;
+            let range = pos.visible_from(top, count, row_height);
+            let render = |i| render(start + i);
+            virtual_rows(count, row_height, Length::Fixed(width), range, render, None)
+        };
+        for (n, after) in between.after.iter().enumerate() {
+            let end = (after + 1).min(total).max(start);
+            #[allow(clippy::cast_precision_loss)]
+            let tall = (end - start) as f32 * row_height;
+            let on_height = between.on_height.clone();
+            // It stays in view however far the rows are scrolled sideways.
+            let piece = row![
+                space().width(Length::Fixed(pos.across.min(width - seen))),
+                container((between.render)(n)).width(Length::Fixed(seen)),
+            ];
+            pieces = pieces
+                .push(rows(start, end, top))
+                .push(sensor(piece).on_resize(move |size| on_height(n, size.height)));
+            top += tall + between.heights.get(n).copied().unwrap_or_default();
+            start = end;
+        }
+        pieces = pieces.push(rows(start, total, top));
+        let on_scroll = on_scroll.clone();
+        let bar = || scrollable::Scrollbar::new().width(6).scroller_width(6);
+        scrollable(pieces)
+            .id(id)
+            .direction(scrollable::Direction::Both {
+                vertical: bar(),
+                horizontal: bar(),
+            })
+            .on_scroll(move |v| on_scroll(ScrollPos::from_viewport(v)))
+            .width(Length::Fill)
+            .height(Length::Fill)
+            .into()
+    })
+    .into()
 }
 
 /// Builds the list. `render(i)` creates row `i`; `on_scroll` reports the
@@ -170,7 +260,7 @@ fn list<'a, M: 'a>(
             total,
             row_height,
             Length::Fixed(width),
-            pos,
+            pos.visible(total, row_height),
             &render,
             on_reorder.clone(),
         );
@@ -204,7 +294,7 @@ pub fn virtual_gutter<'a, M: 'a>(
         total,
         row_height,
         Length::Fixed(width),
-        pos,
+        pos.visible(total, row_height),
         render,
         None,
     ))
@@ -235,7 +325,7 @@ pub fn virtual_column<'a, M: 'a>(
         total,
         row_height,
         Length::Fill,
-        pos,
+        pos.visible(total, row_height),
         render,
         None,
     ))
@@ -251,11 +341,10 @@ fn virtual_rows<'a, M: 'a>(
     total: usize,
     row_height: f32,
     width: Length,
-    pos: ScrollPos,
+    range: Range<usize>,
     render: impl Fn(usize) -> Element<'a, M>,
     on_reorder: Option<OnReorder<'a, M>>,
 ) -> Element<'a, M> {
-    let range = pos.visible(total, row_height);
     #[allow(clippy::cast_precision_loss)]
     let px = |rows: usize| rows as f32 * row_height;
     let rows = range.clone().map(|i| {
@@ -457,6 +546,21 @@ pub fn char_columns(c: char) -> usize {
 #[cfg(test)]
 mod tests {
     use super::*;
+
+    #[test]
+    fn rows_under_a_tall_piece_are_built_where_it_ends() {
+        let pos = ScrollPos {
+            offset: 1000.0,
+            height: 200.0,
+            ..ScrollPos::default()
+        };
+        // 100 rows of 10 pixels from 900 on: the 10th is at the top.
+        assert_eq!(pos.visible_from(900.0, 100, 10.0), 0..41);
+        assert_eq!(pos.visible_from(500.0, 100, 10.0), 40..81);
+        // Past the view and before it: only what a quick scroll may show.
+        assert_eq!(pos.visible_from(5000.0, 100, 10.0), 0..11);
+        assert_eq!(pos.visible_from(0.0, 20, 10.0), 10..20);
+    }
 
     #[test]
     fn visible_range_follows_the_viewport() {

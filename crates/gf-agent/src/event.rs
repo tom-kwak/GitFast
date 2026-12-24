@@ -115,7 +115,7 @@ pub fn parse(provider: &Provider, payload: &[u8]) -> Option<AgentEvent> {
     let raw: Value = serde_json::from_slice(payload).ok()?;
     // Codex can import Claude Code's hooks into its own settings, gf's
     // included, and then reports every event a second time as Claude's.
-    if provider.key != "codex" && from_codex(&raw) {
+    if provider.key == "claude" && from_codex(&raw) {
         return None;
     }
     let name = raw.get("hook_event_name")?.as_str()?;
@@ -322,7 +322,7 @@ pub(crate) fn clip(s: &str, max: usize) -> String {
 #[cfg(test)]
 mod tests {
     use super::*;
-    use crate::provider::{CLAUDE, CODEX};
+    use crate::provider::{CLAUDE, CODEX, COPILOT};
     use serde_json::json;
 
     fn event(provider: &Provider, raw: Value) -> Option<AgentEvent> {
@@ -479,7 +479,9 @@ mod tests {
         let unkept = with(base("SessionStart"), json!({"transcript_path": null}));
         for raw in [start, stop, unkept] {
             assert_eq!(event(&CLAUDE, raw.clone()), None);
-            assert!(event(&CODEX, raw).is_some());
+            assert!(event(&CODEX, raw.clone()).is_some());
+            // Codex imports no other agent's hooks: these are its own.
+            assert!(event(&COPILOT, raw).is_some());
         }
     }
 

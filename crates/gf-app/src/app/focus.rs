@@ -122,6 +122,16 @@ impl App {
                 }
             }
             Role::Local => panes.push(Pane::Changes),
+            Role::Request => {
+                panes.push(Pane::Requests);
+                if !tab.requests.in_files() {
+                    if tab.requests.has_picked() {
+                        panes.push(Pane::Request);
+                    }
+                    return panes;
+                }
+                panes.push(Pane::Files);
+            }
         }
         panes.push(Pane::Diff);
         panes
@@ -412,6 +422,12 @@ impl App {
                 return self.on_conflict_message(action);
             }
             return Task::none();
+        }
+        if k.shortcut == Some(Shortcut::Escape)
+            && let Some(message) = self.escape_request(&field)
+        {
+            self.typing = false;
+            return self.update(Message::Requests(message));
         }
         if let Some(blame) = self
             .active_tab()
@@ -734,6 +750,13 @@ impl App {
         let t = &self.tokens;
         let tab = self.tabs.get_mut(self.active)?;
         let snap = tab.snapshot.clone();
+        // What the diff of a request has no use for is for the request.
+        let on_request = |tab: &RepoTab| {
+            let letter = (tab.code_view == Role::Request)
+                .then(|| tab.requests.letter(n.key))
+                .flatten()?;
+            Some(Moved::message(Message::Requests(letter)))
+        };
         let moved: Moved<Message> = match pane {
             Pane::Sidebar => match mode {
                 crate::features::worktrees::RefsMode::Refs => tab
@@ -749,9 +772,12 @@ impl App {
                 .nav(n, snap.as_deref(), t)?
                 .map(Message::History),
             Pane::Files => tab
-                .commit_diff
-                .files_nav(n, t, self.settings.appearance.history_file_dirs)?
-                .map(Message::CommitDiff),
+                .diff_mut(tab.code_view)
+                .files_nav(n, t, self.settings.appearance.history_file_dirs)
+                .map(|moved| moved.map(super::diff_message(tab.code_view)))
+                .or_else(|| on_request(tab))?,
+            Pane::Requests => tab.requests.nav(n, t)?.map(Message::Requests),
+            Pane::Request => tab.requests.body_nav(n, t)?.map(Message::Requests),
             Pane::Changes => tab
                 .changes
                 .nav(
@@ -766,15 +792,15 @@ impl App {
                 let covered = match role {
                     Role::Commit => tab.blame.is_some(),
                     Role::Local => tab.conflict.is_some(),
+                    Role::Request => false,
                 };
                 if covered {
                     return None;
                 }
-                let wrap: fn(_) -> Message = match role {
-                    Role::Local => Message::LocalDiff,
-                    Role::Commit => Message::CommitDiff,
-                };
-                tab.diff_mut(role).diff_nav(n, t)?.map(wrap)
+                tab.diff_mut(role)
+                    .diff_nav(n, t)
+                    .map(|moved| moved.map(super::diff_message(role)))
+                    .or_else(|| on_request(tab))?
             }
         };
         // `.` opens the actions menu; from the keyboard it is centered.

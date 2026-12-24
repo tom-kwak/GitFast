@@ -15,8 +15,9 @@ mod files;
 mod loading;
 mod select;
 pub use loading::Completion;
+pub use select::LineKey;
 
-use std::collections::{BTreeSet, HashMap};
+use std::collections::{BTreeMap, BTreeSet, HashMap};
 use std::path::{Path, PathBuf};
 use std::rc::Rc;
 use std::sync::Arc;
@@ -24,6 +25,7 @@ use std::sync::Arc;
 use gf_core::model::{DiffLine, FileChange, FileDiff, Hunk, LineKind, Oid};
 use gf_git::{DiffTarget, FileVersion, patch};
 use iced::advanced::mouse::{Button, Click, click};
+use iced::advanced::widget::Id;
 use iced::widget::text::{Shaping, Wrapping};
 use iced::widget::{button, column, container, row};
 use iced::{Color, Element, Length, Padding, Task};
@@ -36,11 +38,12 @@ use crate::theme::{TextWidth, Tokens, style};
 use crate::widgets::file_tree;
 use crate::widgets::memo::{self, Memo};
 use crate::widgets::selectable_line::TextPointer;
-use crate::widgets::virtual_list::{ScrollPos, columns, virtual_list};
+use crate::widgets::virtual_list::{
+    Between, ScrollPos, columns, virtual_list, virtual_list_between,
+};
 use crate::widgets::{self, colored, dim, mono};
 
 /// Scrollable id of the commit's file list.
-const FILES_ID: &str = "gf-commit-files";
 /// Files larger than this (in diff lines) are shown without highlighting.
 const MAX_HIGHLIGHT_LINES: usize = 20_000;
 /// A file's diff past this many lines or bytes waits for the user to ask
@@ -88,6 +91,8 @@ impl DiffSize {
 pub enum Role {
     Local,
     Commit,
+    /// A pull or merge request.
+    Request,
 }
 
 impl Role {
@@ -95,6 +100,7 @@ impl Role {
         match self {
             Self::Local => "LOCAL CHANGES",
             Self::Commit => "COMMIT CHANGES",
+            Self::Request => "CHANGES",
         }
     }
 
@@ -102,13 +108,22 @@ impl Role {
         match self {
             Self::Local => t.warning(),
             Self::Commit => t.remote(),
+            Self::Request => t.accent(),
         }
     }
 
-    fn list_id(self) -> &'static str {
+    pub fn list_id(self) -> &'static str {
         match self {
             Self::Local => "gf-local-diff",
             Self::Commit => "gf-commit-diff",
+            Self::Request => "gf-request-diff",
+        }
+    }
+
+    fn files_id(self) -> &'static str {
+        match self {
+            Self::Local | Self::Commit => "gf-commit-files",
+            Self::Request => "gf-request-files",
         }
     }
 }
@@ -135,7 +150,7 @@ struct Title {
 impl Title {
     fn of(source: &DiffSource, path: Option<&std::path::Path>) -> Self {
         let label = source.label();
-        let Some(path) = path.filter(|_| source.role() == Role::Commit) else {
+        let Some(path) = path.filter(|_| source.role() != Role::Local) else {
             return Self {
                 lead: label,
                 name: String::new(),
@@ -213,6 +228,13 @@ pub enum DiffSource {
         from: Oid,
         to: Oid,
     },
+    /// A pull or merge request: where it left its base to its head.
+    Request {
+        /// `#12`.
+        label: String,
+        from: Oid,
+        to: Oid,
+    },
 }
 
 /// `git hash-object -t tree /dev/null`: the parent of a root commit.
@@ -229,6 +251,7 @@ impl DiffSource {
             | Self::Range { .. }
             | Self::Compare { .. }
             | Self::Turn { .. } => Role::Commit,
+            Self::Request { .. } => Role::Request,
         }
     }
 
@@ -239,7 +262,8 @@ impl DiffSource {
             Self::Commit(oid)
             | Self::Stash { id: oid, .. }
             | Self::Range { to: oid, .. }
-            | Self::Compare { to: oid, .. } => Some(oid),
+            | Self::Compare { to: oid, .. }
+            | Self::Request { to: oid, .. } => Some(oid),
             _ => None,
         }
     }
@@ -289,6 +313,11 @@ impl DiffSource {
                 Revision(to.to_string()),
                 ["Before", "After"],
             ),
+            Self::Request { from, to, .. } => (
+                Revision(from.to_string()),
+                Revision(to.to_string()),
+                ["Base", "Head"],
+            ),
         }
     }
 
@@ -312,7 +341,9 @@ impl DiffSource {
                 },
                 Vec::new(),
             ),
-            Self::Compare { from, to, .. } | Self::Turn { from, to, .. } => (
+            Self::Compare { from, to, .. }
+            | Self::Turn { from, to, .. }
+            | Self::Request { from, to, .. } => (
                 DiffTarget::Range {
                     from: from.to_string(),
                     to: to.to_string(),
@@ -330,6 +361,7 @@ impl DiffSource {
             Self::Stash { index, .. } => format!("stash@{{{index}}}"),
             Self::Compare { base, other, .. } => format!("{base} → {other}"),
             Self::Turn { agent, .. } => format!("{agent} · last turn"),
+            Self::Request { label, .. } => label.clone(),
             Self::Range {
                 count, contiguous, ..
             } => {
@@ -509,7 +541,7 @@ fn highlight_file(f: &FileDiff) -> FileSpans {
         .collect()
 }
 
-use select::{LineKey, Pos, Range};
+use select::{Pos, Range};
 
 /// One rendered row of the selected file.
 #[derive(Debug, Clone, Copy)]
@@ -557,6 +589,26 @@ pub struct State {
     preferred: Option<std::path::PathBuf>,
     /// The files list should scroll to the file picked by [`Self::prefer_file`].
     reveal_pending: bool,
+    notes: Notes,
+    /// Their heights in the shown file, first to last.
+    note_heights: Vec<f32>,
+}
+
+/// What the lines of the shown diff carry: comments and the box to write
+/// one. The app draws them (see [`State::view_with`]).
+#[derive(Debug, Clone, Default, PartialEq, Eq)]
+pub struct Notes {
+    /// How many comments stand under a line.
+    pub under: BTreeMap<LineKey, usize>,
+    /// The lines being commented on: the first, and the last of its hunk.
+    pub lit: Option<(LineKey, usize)>,
+}
+
+/// Draws what stands under a line.
+pub type DrawNote<'a, M> = Box<dyn Fn(LineKey) -> Element<'a, M> + 'a>;
+
+fn note_id((file, hunk, line): LineKey) -> Id {
+    Id::from(format!("note-{file}-{hunk}-{line}"))
 }
 
 #[derive(Debug, Clone)]
@@ -588,6 +640,10 @@ pub enum Message {
     /// Put the shown submodule back on its recorded commit.
     DiscardSubmodule,
     Selected(Action),
+    /// Comment on the selected lines (a request's diff).
+    Comment,
+    /// How tall the `n`th note of the file is.
+    NoteHeight(usize, f32),
     SelectFile(usize),
     FocusFolder(PathBuf),
     ToggleFolder(PathBuf),
@@ -600,6 +656,16 @@ pub enum Message {
     ToggleWhitespace,
     Close,
     ViewChanges,
+}
+
+/// Selected lines of one file, first to last.
+#[derive(Debug, Clone, PartialEq, Eq)]
+pub struct LineSpan {
+    /// The file before the change; the same as `new_path` unless renamed.
+    pub old_path: PathBuf,
+    pub new_path: PathBuf,
+    pub first: DiffLine,
+    pub last: DiffLine,
 }
 
 #[derive(Debug, Clone)]
@@ -638,6 +704,8 @@ pub enum Output {
     /// Discard a submodule's work tree changes (whole entry; the app
     /// confirms first).
     DiscardSubmodule(PathBuf),
+    /// Comment on these lines of a request, or why that cannot be done.
+    Comment(Result<Box<LineSpan>, &'static str>),
     /// Reload the current source (options changed).
     Reload,
     /// Highlight file n of the currently displayed diff.
@@ -674,6 +742,8 @@ impl State {
             shown_large: BTreeSet::new(),
             preferred: None,
             reveal_pending: false,
+            notes: Notes::default(),
+            note_heights: Vec::new(),
         }
     }
 
@@ -694,7 +764,38 @@ impl State {
                             | DiffSource::Range { .. }
                             | DiffSource::Compare { .. }
                             | DiffSource::Turn { .. }
+                            | DiffSource::Request { .. }
                     )))
+    }
+
+    /// The diff of a request that is on screen, and what it is between.
+    pub fn request_diff(&self) -> Option<(Oid, Oid, Arc<LoadedDiff>)> {
+        match &self.source {
+            Some(DiffSource::Request { from, to, .. }) if !self.loading && self.error.is_none() => {
+                Some((from.clone(), to.clone(), self.diff.clone()))
+            }
+            _ => None,
+        }
+    }
+
+    pub fn set_notes(&mut self, notes: Notes) {
+        self.notes = notes;
+    }
+
+    /// Shows what stands under the line at `key`, and the line.
+    pub fn go_to_note(&mut self, key: LineKey, t: &Tokens) -> Task<Completion> {
+        let above = Self::row_height(t);
+        let reveal = nav::reveal_piece(self.role.list_id(), note_id(key), above);
+        self.pick_file_then(key.0, reveal)
+    }
+
+    /// Goes back to where the lists were left, when they come back on
+    /// screen.
+    pub fn restore_scroll<M: Send + 'static>(&self) -> Task<M> {
+        Task::batch([
+            nav::scroll_y(self.role.files_id(), self.files_scroll.offset),
+            nav::scroll_y(self.role.list_id(), self.scroll.offset),
+        ])
     }
 
     /// The paths of the files the diff has.
@@ -764,6 +865,47 @@ impl State {
             }
         }
         out
+    }
+
+    /// Selects whole lines of a hunk of the shown file.
+    #[cfg(test)]
+    pub fn select_lines(&mut self, hunk: usize, lines: std::ops::Range<usize>) {
+        let last = (self.file, hunk, lines.end - 1);
+        let len = self.line_at(last).map_or(0, |(_, text)| select::len(text));
+        self.ranges = vec![Range {
+            anchor: ((self.file, hunk, lines.start), 0),
+            head: (last, len),
+        }];
+    }
+
+    /// The selected lines, as a server knows them.
+    fn selected_span(&self) -> Result<LineSpan, &'static str> {
+        let lines = self.selected_lines();
+        let (Some(first), Some(last)) = (lines.first(), lines.last()) else {
+            return Err("select the lines first");
+        };
+        if first.1 != last.1 {
+            return Err("select lines of one part of the diff");
+        }
+        // The server's diff has them: a line that looks the same here may
+        // be a changed one there.
+        if self.ignore_whitespace {
+            return Err("show whitespace changes first: the server compares with them");
+        }
+        let line = |key| self.line_at(key).map(|(line, _)| *line);
+        let (Some(file), Some(first), Some(last)) =
+            (self.diff.files.get(self.file), line(*first), line(*last))
+        else {
+            return Err("select the lines first");
+        };
+        let path = file.old_path.as_ref().or(file.new_path.as_ref());
+        let old_path = path.cloned().unwrap_or_default();
+        Ok(LineSpan {
+            new_path: file.new_path.clone().unwrap_or_else(|| old_path.clone()),
+            old_path,
+            first,
+            last,
+        })
     }
 
     /// Selected lines that are changes (what stage / unstage act on):
@@ -1041,7 +1183,11 @@ impl State {
                     geometry,
                     move |pointer| Message::LineClicked(key, pointer),
                 )
-                .background(style::diff_line_color(t, line.kind))
+                .background(if self.is_lit(key) {
+                    Some(t.selection)
+                } else {
+                    style::diff_line_color(t, line.kind)
+                })
                 .selected(spans, t.diff_selection, marker)
                 .on_drag(self.dragging, move |pointer| {
                     Message::LineDragged(key, pointer)
@@ -1050,6 +1196,31 @@ impl State {
                 widgets::pin::pin(line, geometry.code_x, t.bg)
             }
         }
+    }
+
+    fn is_lit(&self, (file, hunk, line): LineKey) -> bool {
+        self.notes.lit.is_some_and(|(first, last)| {
+            (file, hunk) == (first.0, first.1) && (first.2..=last).contains(&line)
+        })
+    }
+
+    /// The lines of the shown file that carry something.
+    fn noted(&self) -> impl Iterator<Item = LineKey> {
+        let file = self.file;
+        let notes = self.notes.under.range((file, 0, 0)..(file + 1, 0, 0));
+        notes.map(|(key, _)| *key)
+    }
+
+    /// [`Self::noted`], as rows of the list.
+    fn noted_rows(&self, rows: &[DiffRow]) -> Vec<usize> {
+        let place = |row: &DiffRow| match row {
+            DiffRow::FileHeader | DiffRow::Notice(_) => (0, 0),
+            DiffRow::Hunk(hunk) => (hunk + 1, 0),
+            DiffRow::Line(hunk, line) => (hunk + 1, line + 1),
+        };
+        let row =
+            |(_, hunk, line): LineKey| rows.binary_search_by_key(&(hunk + 1, line + 1), place);
+        self.noted().filter_map(|key| row(key).ok()).collect()
     }
 
     fn row_height(t: &Tokens) -> f32 {
@@ -1066,6 +1237,9 @@ impl State {
                 _ => None,
             };
         }
+        if nav.key == Key::Char('c') && self.role == Role::Request && self.has_selection() {
+            return Some(Moved::message(Message::Comment));
+        }
         let id = self.role.list_id();
         let h = Self::row_height(t);
         let page = (self.scroll.height - h).max(h);
@@ -1078,9 +1252,13 @@ impl State {
             Key::End => iced::widget::operation::snap_to_end(id),
             Key::Char(c @ ('n' | 'p')) => {
                 let f = self.diff.files.get(self.file)?;
-                let tops = Self::rows(f).into_iter().enumerate().filter_map(|(i, r)| {
+                let rows = Self::rows(f);
+                let noted = self.noted_rows(&rows);
+                let tops = rows.iter().enumerate().filter_map(|(i, r)| {
+                    let above = noted.iter().zip(&self.note_heights);
+                    let above: f32 = above.filter(|(at, _)| **at < i).map(|(_, tall)| tall).sum();
                     #[allow(clippy::cast_precision_loss)]
-                    matches!(r, DiffRow::Hunk(_)).then_some(i as f32 * h)
+                    matches!(r, DiffRow::Hunk(_)).then_some(i as f32 * h + above)
                 });
                 // A little slack so the hunk at the top counts as "here".
                 let here = self.scroll.offset;
@@ -1349,6 +1527,20 @@ impl State {
                 Some(path) => Update::output(Output::DiscardSubmodule(path)),
                 None => Update::none(),
             },
+            Message::NoteHeight(n, height) => {
+                if self.note_heights.len() <= n {
+                    self.note_heights.resize(n + 1, 0.0);
+                }
+                self.note_heights[n] = height;
+                Update::none()
+            }
+            Message::Comment => {
+                let span = self.selected_span();
+                if span.is_ok() {
+                    self.clear_selection();
+                }
+                Update::output(Output::Comment(span.map(Box::new)))
+            }
             Message::Selected(action) => {
                 let count = self.selected_changes().len();
                 let patches = self.patches(self.selection_by_hunk().into_iter(), action);
@@ -1370,7 +1562,7 @@ impl State {
                 self.folders.focused = None;
                 self.files_scroll = ScrollPos::default();
                 Update {
-                    task: nav::scroll_y(FILES_ID, 0.0),
+                    task: nav::scroll_y(self.role.files_id(), 0.0),
                     output: Some(Output::SetTree(tree)),
                 }
             }
@@ -1389,22 +1581,24 @@ impl State {
                 }
                 self.file = i;
                 self.clear_selection();
-                self.scroll = ScrollPos::default();
-                if self.spans.contains_key(&i) {
-                    Update::none()
-                } else {
-                    Update::output(Output::Highlight(i))
+                Update {
+                    task: self.scroll_to_top(),
+                    output: (!self.spans.contains_key(&i)).then_some(Output::Highlight(i)),
                 }
             }
             Message::FileMenu(i) => {
                 let Some(menu) = self.file_menu(i) else {
                     return Update::none();
                 };
-                let highlight = match self.update(Message::SelectFile(i)).output {
+                let Update { task, output } = self.update(Message::SelectFile(i));
+                let highlight = match output {
                     Some(Output::Highlight(i)) => Some(i),
                     _ => None,
                 };
-                Update::output(Output::FileMenu { menu, highlight })
+                Update {
+                    task,
+                    output: Some(Output::FileMenu { menu, highlight }),
+                }
             }
             Message::OpenFileMenu => self.update(Message::FileMenu(self.file)),
             Message::FileAction(action) => Update::output(Output::FileAction(action)),
@@ -1466,11 +1660,23 @@ impl State {
     }
 
     pub fn view<'a>(&'a self, cx: Cx<'a>) -> Element<'a, Message> {
+        self.view_with(cx, std::convert::identity, None)
+    }
+
+    /// [`Self::view`] in a page whose messages are `M`, which draws the
+    /// [`Notes`] under their lines.
+    pub fn view_with<'a, M: Clone + 'a>(
+        &'a self,
+        cx: Cx<'a>,
+        on: fn(Message) -> M,
+        note: Option<DrawNote<'a, M>>,
+    ) -> Element<'a, M> {
         let t = cx.tokens;
         let accent = self.role.accent(t);
         let Some(source) = &self.source else {
             let hint = match self.role {
                 Role::Local => "select a file in the working tree to see its changes",
+                Role::Request => "pick a request to see what it changes",
                 Role::Commit => {
                     "select a commit in the history (or a stash) to see what it changed"
                 }
@@ -1480,7 +1686,8 @@ impl State {
                 self.role.title().into(),
                 accent,
                 widgets::empty_hint(t, hint),
-            );
+            )
+            .map(on);
         };
 
         let files = &self.diff.files;
@@ -1585,7 +1792,11 @@ impl State {
                     "Ignore whitespace changes".into()
                 },
             ))
-            .push(widgets::icon_button(t, "✕", t.dim, "close", Message::Close));
+            // A request's diff is a section of its page: nothing to close.
+            .push(
+                (self.role != Role::Request)
+                    .then(|| widgets::icon_button(t, "✕", t.dim, "close", Message::Close)),
+            );
 
         let tools = if self.has_selection() {
             let (selected, changes) = self.diff.line_counts[self.file].selected(&self.ranges);
@@ -1599,6 +1810,13 @@ impl State {
                 widgets::text_button(t, "copy", Some("⌘C"), Some(Message::Copy)),
                 "copy exactly the selected text, + / − included (line numbers are not)".into(),
             ));
+            if self.role == Role::Request {
+                sel = sel.push(widgets::tip(
+                    t,
+                    widgets::text_button(t, "comment", Some("c"), Some(Message::Comment)),
+                    "comment on these lines".into(),
+                ));
+            }
             // Stage / unstage the changed lines the selection touches (no
             // discard here: a selection is for reading and copying, and
             // hunks keep their own discard).
@@ -1640,12 +1858,13 @@ impl State {
         };
         let toolbar = bar_line(t, container(tools).width(Length::Fill).clip(true));
 
-        let body: Element<'a, Message> = if let Some(e) = &self.error {
+        let toolbar: Element<'a, Message> = toolbar;
+        let body: Element<'a, M> = if let Some(e) = &self.error {
             colored(t, format!("  ⚠ {e}"), t.error()).into()
         } else if self.loading && files.is_empty() {
             widgets::empty_hint(t, "loading diff…")
         } else if let Some(size) = self.held_back() {
-            Self::large_notice(t, size)
+            Self::large_notice(t, size).map(on)
         } else if let Some(f) = files.get(self.file) {
             let key = (memo::Same(self.diff.clone()), self.file);
             let rows = self.rows.get(key, || Self::rows(f).into());
@@ -1654,18 +1873,49 @@ impl State {
             let content_width = t.cols(13 + line_cols + 2);
             // A drag over lines ends when the button is let go anywhere
             // over the diff, or the mouse leaves it.
-            iced::widget::mouse_area(virtual_list(
-                self.role.list_id(),
-                rows.len(),
-                Self::row_height(t),
-                content_width,
-                self.scroll,
-                move |i| self.row_view(t, f, rows[i]),
-                Message::Scrolled,
-            ))
-            .on_release(Message::DragEnd)
-            .on_exit(Message::DragEnd)
-            .into()
+            let (id, count, height) = (self.role.list_id(), rows.len(), Self::row_height(t));
+            let after = self.noted_rows(&rows);
+            let list = if let Some(note) = note {
+                let keys: Vec<LineKey> = after
+                    .iter()
+                    .filter_map(|row| match rows[*row] {
+                        DiffRow::Line(hunk, line) => Some((self.file, hunk, line)),
+                        _ => None,
+                    })
+                    .collect();
+                virtual_list_between(
+                    id,
+                    count,
+                    height,
+                    content_width,
+                    self.scroll,
+                    move |i| self.row_view(t, f, rows[i]).map(on),
+                    move |pos| on(Message::Scrolled(pos)),
+                    Between {
+                        after,
+                        heights: &self.note_heights,
+                        render: Box::new(move |n| {
+                            container(note(keys[n])).id(note_id(keys[n])).into()
+                        }),
+                        on_height: Rc::new(move |n, tall| on(Message::NoteHeight(n, tall))),
+                    },
+                )
+            } else {
+                virtual_list(
+                    id,
+                    count,
+                    height,
+                    content_width,
+                    self.scroll,
+                    move |i| self.row_view(t, f, rows[i]),
+                    Message::Scrolled,
+                )
+                .map(on)
+            };
+            iced::widget::mouse_area(list)
+                .on_release(on(Message::DragEnd))
+                .on_exit(on(Message::DragEnd))
+                .into()
         } else {
             let hint = match source {
                 DiffSource::WorkTree(_) => "no unstaged changes left in this file",
@@ -1675,7 +1925,7 @@ impl State {
             widgets::empty_hint(t, hint)
         };
 
-        widgets::panel_with_header(t, toolbar, iced::widget::space(), body)
+        widgets::panel_with_header(t, toolbar.map(on), iced::widget::space(), body)
     }
 }
 
@@ -1866,6 +2116,20 @@ index 1111111..2222222 100644
         );
         let _ = s.update(Message::SelectFile(1));
         assert_eq!(s.selected_text(), None, "another file starts unselected");
+    }
+
+    #[test]
+    fn another_file_scrolls_the_list_itself_to_its_top() {
+        let oid: Oid = "a".repeat(40).parse().expect("oid");
+        let mut s = state(DiffSource::Commit(oid));
+        s.scroll.offset = 5_000.0;
+        let picked = s.update(Message::SelectFile(1));
+        assert_eq!(s.scroll, ScrollPos::default());
+        assert!(picked.task.units() > 0, "the list keeps an offset too");
+        s.scroll.offset = 5_000.0;
+        let same = s.update(Message::SelectFile(1));
+        assert_eq!(same.task.units(), 0, "it is there already");
+        assert!(s.update(Message::FileMenu(0)).task.units() > 0);
     }
 
     #[test]

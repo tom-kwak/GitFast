@@ -12,6 +12,8 @@ mod pace;
 mod place;
 mod scrollbar;
 
+pub use list::NEW_KEY;
+
 use std::fmt;
 use std::path::{Path, PathBuf};
 use std::sync::atomic::{AtomicU64, Ordering};
@@ -1283,6 +1285,12 @@ impl State {
             .collect()
     }
 
+    /// Whether a shell is not known to be at its prompt: closing them all
+    /// may stop something, though [`Self::running`] cannot name it.
+    pub fn may_be_running(&self) -> bool {
+        self.sessions.iter().any(|s| s.current_job() != Job::Idle)
+    }
+
     /// Whether any shell is open.
     pub fn has_shells(&self) -> bool {
         !self.sessions.is_empty()
@@ -1350,6 +1358,13 @@ impl State {
             self.close(*id);
         }
         ids.len()
+    }
+
+    /// Closes every shell, hanging up whatever runs in them.
+    pub fn close_all(&mut self) {
+        while let Some(id) = self.sessions.last().map(|s| s.id) {
+            self.close(id);
+        }
     }
 
     /// Whether the list of shells is shown: with more than one (VS Code's

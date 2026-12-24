@@ -59,13 +59,14 @@ impl App {
         Task::batch([load, pick, reveal])
     }
 
-    /// Scrolls the FILES list to the file Find File picked, once.
+    /// Scrolls the FILES list to the file picked from elsewhere (Find File,
+    /// a comment), once.
     pub(super) fn reveal_picked_file(
         &mut self,
         id: gf_core::model::RepoId,
         role: diff_view::Role,
     ) -> Task<Message> {
-        let wanted = role == diff_view::Role::Commit
+        let wanted = role != diff_view::Role::Local
             && self
                 .tab_mut(id)
                 .is_some_and(|tab| tab.diff_mut(role).take_reveal());
@@ -394,11 +395,18 @@ impl App {
                     .highlight_file(file)
                     .map(move |done| Message::DiffFinished(id, role, done))
             }
+            diff_view::Output::Comment(Ok(span)) => {
+                let anchor = super::change_requests::anchor(&span);
+                self.update(Message::Requests(
+                    crate::features::change_requests::Message::CommentOn(anchor),
+                ))
+            }
+            diff_view::Output::Comment(Err(why)) => {
+                self.flash(NoteKind::Info, why);
+                Task::none()
+            }
             diff_view::Output::Copy { text, what } => self.copy_text(text, &what),
-            diff_view::Output::Menu(menu) => self.open_menu(menu.map(|m| match role {
-                diff_view::Role::Local => Message::LocalDiff(m),
-                diff_view::Role::Commit => Message::CommitDiff(m),
-            })),
+            diff_view::Output::Menu(menu) => self.open_menu(menu.map(super::diff_message(role))),
             diff_view::Output::DiscardSubmodule(path) => {
                 self.confirm_discard(vec![path], Vec::new(), Vec::new())
             }
@@ -426,7 +434,7 @@ impl App {
                 self.open_code_view(path, version, Some(comparison))
             }
             diff_view::Output::FileMenu { menu, highlight } => {
-                let open = self.open_menu(menu.map(Message::CommitDiff));
+                let open = self.open_menu(menu.map(super::diff_message(role)));
                 let load = highlight.map_or_else(Task::none, |i| {
                     self.on_diff(role, diff_view::Output::Highlight(i))
                 });
@@ -1101,11 +1109,7 @@ impl App {
         let Some(tab) = self.active_tab() else {
             return Task::none();
         };
-        let diff = match tab.code_view {
-            diff_view::Role::Local => &tab.local_diff,
-            diff_view::Role::Commit => &tab.commit_diff,
-        };
-        match diff.selected_text() {
+        match tab.diff(tab.code_view).selected_text() {
             Some((text, what)) => self.copy_text(text, &what),
             None => Task::none(),
         }

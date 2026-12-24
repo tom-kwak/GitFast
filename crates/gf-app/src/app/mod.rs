@@ -20,6 +20,7 @@ mod advanced;
 mod agent_sessions;
 mod agents;
 mod branch_delete;
+mod change_requests;
 mod checkout;
 mod clone;
 mod dialogs;
@@ -38,6 +39,7 @@ mod layout;
 #[cfg(all(test, feature = "mem-bench"))]
 #[path = "../../../../tools/mem-bench/bench.rs"]
 mod mem_bench;
+mod new_menu;
 mod ops;
 mod outputs;
 mod permission_watch;
@@ -46,6 +48,12 @@ mod quit;
 #[cfg(test)]
 mod regression_tests;
 mod repo_tabs;
+#[cfg(test)]
+mod request_loss_tests;
+#[cfg(test)]
+mod request_tests;
+#[cfg(test)]
+mod request_write_tests;
 mod reveal;
 mod settings;
 mod terminals;
@@ -114,6 +122,14 @@ pub enum OpKind {
     CopyIncluded,
     Commit,
     Fetch,
+    /// Fetching a pull or merge request's branch, to work on it.
+    BringRequest {
+        branch: String,
+        /// Where the server's branch was.
+        head: Oid,
+        /// Known once it ran.
+        brought: gf_git::Brought,
+    },
     Push {
         branch: Option<String>,
         /// Explicit destination; `None` pushes the current branch.
@@ -240,9 +256,21 @@ pub enum Message {
     History(history::Message),
     LocalDiff(diff_view::Message),
     CommitDiff(diff_view::Message),
+    RequestDiff(diff_view::Message),
+    /// The active tab's pull or merge requests.
+    Requests(crate::features::change_requests::Message),
+    GitLoginFound(change_requests::GitServer, Option<String>),
+    /// An answer for those of tab `RepoId`.
+    RequestsOf(RepoId, crate::features::change_requests::Message),
     /// Switch the code view between local and commit changes.
     CodeView(diff_view::Role),
     ShowTerminalTab,
+    /// The `×` of the TERMINAL tab: closes its shells.
+    CloseTerminalTab,
+    /// The `+` beside the main area's tabs: what can be opened there.
+    NewMenu,
+    /// The `×` of the pull / merge requests' tab.
+    CloseRequests,
     Commit(commit_box::Message),
     Dialog(dialog::Message),
     CodeDialog(code_view::Message),
@@ -387,6 +415,8 @@ pub enum Message {
     AmendTextLoaded(RepoId, Option<String>),
     SyncProgress(Progress),
     CloneProgress(Progress),
+    /// Looking for the account's repositories in the clone dialog.
+    CloneSearch(clone::Search),
     CloneDone(Box<clone::CloneDone>),
     /// `[ cancel ]` beside the clone in the status line.
     CancelClone,
@@ -509,6 +539,11 @@ pub struct App {
     runner: GitRunner,
     /// Asks hosting services whose token it is (log-in checks).
     hosting_api: crate::hosting::HostingApi,
+    /// Who git itself logs in as on servers without an account in gf;
+    /// `None`: nobody, or still being asked.
+    git_logins: HashMap<change_requests::GitServer, change_requests::GitLogin>,
+    /// The tab whose request view waits for git to tell a login.
+    requests_wanted: Option<RepoId>,
     /// Asks GitHub for new releases and downloads them.
     updates_api: update::UpdateApi,
     /// A newer gf, from noticed to installed.
@@ -565,6 +600,8 @@ pub struct App {
     sync: Option<(toolbar::Sync, CancellationToken)>,
     /// A clone from the open window, shown in the status line.
     cloning: Option<clone::Cloning>,
+    /// The latest search of the clone dialog: older answers are dropped.
+    clone_search: u64,
     /// Quitting once the cancelled clone has cleaned up.
     quitting: bool,
     /// Keyed by worktree git directory so a running switch survives closing its tab.
@@ -633,6 +670,15 @@ pub struct App {
     turns_ended: Vec<u64>,
 }
 
+/// The message a diff of `role` sends.
+fn diff_message(role: diff_view::Role) -> fn(diff_view::Message) -> Message {
+    match role {
+        diff_view::Role::Local => Message::LocalDiff,
+        diff_view::Role::Commit => Message::CommitDiff,
+        diff_view::Role::Request => Message::RequestDiff,
+    }
+}
+
 impl App {
     pub fn boot(paths: AppPaths, settings: Settings) -> (Self, Task<Message>) {
         let agent_socket = gf_agent::transport::endpoint(
@@ -665,6 +711,8 @@ impl App {
             bus,
             runner,
             hosting_api: crate::hosting::HostingApi::new(),
+            git_logins: HashMap::new(),
+            requests_wanted: None,
             updates_api: update::UpdateApi::new(),
             update: update::UpdateState::Idle,
             update_check: update::CheckState::NotYet,
@@ -693,6 +741,7 @@ impl App {
             pointer: crate::widgets::pointer::Pointer::default(),
             sync: None,
             cloning: None,
+            clone_search: 0,
             quitting: false,
             checkouts: HashMap::new(),
             stage_files: HashMap::new(),
@@ -1278,6 +1327,13 @@ impl App {
             }
             Message::LocalDiff(m) => self.on_diff_message(diff_view::Role::Local, m),
             Message::CommitDiff(m) => self.on_diff_message(diff_view::Role::Commit, m),
+            Message::RequestDiff(m) => self.on_diff_message(diff_view::Role::Request, m),
+            Message::Requests(m) => match self.active_tab().map(|tab| tab.repo.id()) {
+                Some(id) => self.on_requests(id, m),
+                None => Task::none(),
+            },
+            Message::GitLoginFound(server, user) => self.git_login_found(server, user),
+            Message::RequestsOf(id, m) => self.on_requests(id, m),
             Message::CodeView(role) => {
                 if let Some(tab) = self.active_tab_mut() {
                     let leaving_terminal = tab.terminal.tab_selected();
@@ -1286,12 +1342,20 @@ impl App {
                         self.focus_pane(match role {
                             diff_view::Role::Commit => Pane::History,
                             diff_view::Role::Local => Pane::Changes,
+                            diff_view::Role::Request => Pane::Requests,
                         });
                     }
                 }
-                Task::none()
+                if role == diff_view::Role::Request {
+                    self.requests_shown()
+                } else {
+                    Task::none()
+                }
             }
             Message::ShowTerminalTab => self.open_terminal(),
+            Message::CloseTerminalTab => self.ask_close_shells(),
+            Message::NewMenu => self.open_new_menu(),
+            Message::CloseRequests => self.close_requests(),
             Message::Commit(m) => {
                 let Some(tab) = self.active_tab_mut() else {
                     return Task::none();
@@ -1328,11 +1392,12 @@ impl App {
                 self.sync_login_dialog(before.first().map(String::as_str));
                 self.sync_clone_destination(before.first().map(String::as_str));
                 self.sync_worktree_dialog(before.get(1).map(String::as_str), at_head);
+                let search = self.search_to_clone(before.first().map(String::as_str));
                 let Some(dialog) = self.dialog.as_ref() else {
                     return Task::none();
                 };
                 if typed {
-                    return Task::none();
+                    return search;
                 }
                 // A list dropped down with the mouse: type to narrow it.
                 if dropping && let Some(id) = dialog.open_field().and_then(dialog::field_id) {
@@ -1567,7 +1632,11 @@ impl App {
                     .diff_mut(role)
                     .finish(done)
                     .map(move |next| Message::DiffFinished(id, role, next));
-                Task::batch([next, self.reveal_picked_file(id, role)])
+                let quoted = match role {
+                    diff_view::Role::Request => self.request_diff_ready(id),
+                    _ => Task::none(),
+                };
+                Task::batch([next, self.reveal_picked_file(id, role), quoted])
             }
             Message::AmendTextLoaded(id, message) => {
                 if let Some(tab) = self.tab_mut(id) {
@@ -1576,6 +1645,7 @@ impl App {
                 Task::none()
             }
             Message::CloneProgress(p) => self.clone_progress(p),
+            Message::CloneSearch(search) => self.on_clone_search(search),
             Message::CloneDone(done) => self.clone_done(*done),
             Message::CancelClone => {
                 self.cancel_clone();
@@ -1780,10 +1850,7 @@ impl App {
         let Some(tab) = self.active_tab_mut() else {
             return Task::none();
         };
-        let wrap = match role {
-            diff_view::Role::Local => Message::LocalDiff,
-            diff_view::Role::Commit => Message::CommitDiff,
-        };
+        let wrap = diff_message(role);
         let Update { task, output } = tab.diff_mut(role).update(m);
         let task = task.map(wrap);
         match output {
@@ -1955,14 +2022,21 @@ impl App {
                         tab.history.restore_scroll().map(Message::History)
                     })
             }
+            Shortcut::Requests => self.show_requests(),
+            Shortcut::New => {
+                self.menu_by_key = true;
+                let open = self.open_new_menu();
+                self.menu_by_key = false;
+                open
+            }
             // ⌘E opens/closes the working tree (swaps the main area mode).
             Shortcut::ToggleLocal => {
                 let Some(tab) = self.active_tab() else {
                     return Task::none();
                 };
                 let role = match tab.code_view {
-                    diff_view::Role::Commit => diff_view::Role::Local,
                     diff_view::Role::Local => diff_view::Role::Commit,
+                    diff_view::Role::Commit | diff_view::Role::Request => diff_view::Role::Local,
                 };
                 self.update(Message::CodeView(role))
             }

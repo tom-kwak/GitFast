@@ -6,9 +6,11 @@
 //! scroll that keeps the selection in view. Keys a pane does not use fall
 //! back to the app (←/→ move between panes).
 
-use iced::Task;
+use iced::advanced::widget::operation::{Outcome, Scrollable};
+use iced::advanced::widget::{Id, Operation};
 use iced::widget::operation;
 use iced::widget::scrollable::AbsoluteOffset;
+use iced::{Rectangle, Task, Vector};
 
 use crate::widgets::virtual_list::ScrollPos;
 
@@ -22,6 +24,10 @@ pub enum Pane {
     Files,
     /// Working tree list.
     Changes,
+    /// Pull or merge requests.
+    Requests,
+    /// The text of the picked one.
+    Request,
     /// The diff (or blame / conflict view) under the list.
     Diff,
 }
@@ -194,6 +200,80 @@ pub fn scroll_y<M: Send + 'static>(id: &'static str, y: f32) -> Task<M> {
     )
 }
 
+/// Shows the container `piece` of list `id` with `above` pixels over it,
+/// wherever the layout has put it. One that is in view stays where it is.
+pub fn reveal_piece<M: Send + 'static>(id: &'static str, piece: Id, above: f32) -> Task<M> {
+    iced::advanced::widget::operate(FindPiece {
+        list: Id::new(id),
+        piece,
+        above,
+        view: None,
+        found: None,
+    })
+    .then(move |y| scroll_y(id, y))
+}
+
+struct FindPiece {
+    list: Id,
+    piece: Id,
+    above: f32,
+    /// Top of the list's content, its offset and the height in view.
+    view: Option<(f32, f32, f32)>,
+    /// Top and bottom of the piece in the content.
+    found: Option<(f32, f32)>,
+}
+
+/// Where to scroll for `top..bottom`, which starts `above` pixels under what
+/// is to be seen with it; `None` when all of it is in view.
+fn piece_offset((top, bottom): (f32, f32), above: f32, offset: f32, height: f32) -> Option<f32> {
+    let start = top - above;
+    if start < offset {
+        // A few lines before it, too.
+        Some((start - height / 4.0).max(0.0))
+    } else if bottom > offset + height {
+        // The start matters more than the end.
+        Some((bottom - height).min(start))
+    } else {
+        None
+    }
+}
+
+impl Operation<f32> for FindPiece {
+    fn traverse(&mut self, operate: &mut dyn FnMut(&mut dyn Operation<f32>)) {
+        operate(self);
+    }
+
+    fn scrollable(
+        &mut self,
+        id: Option<&Id>,
+        bounds: Rectangle,
+        content: Rectangle,
+        translation: Vector,
+        _state: &mut dyn Scrollable,
+    ) {
+        if id == Some(&self.list) {
+            self.view = Some((content.y, translation.y, bounds.height));
+        }
+    }
+
+    fn container(&mut self, id: Option<&Id>, bounds: Rectangle) {
+        if id == Some(&self.piece)
+            && let Some((top, ..)) = self.view
+        {
+            self.found = Some((bounds.y - top, bounds.y + bounds.height - top));
+        }
+    }
+
+    fn finish(&self) -> Outcome<f32> {
+        self.found
+            .zip(self.view)
+            .and_then(|(piece, (_, offset, height))| {
+                piece_offset(piece, self.above, offset, height)
+            })
+            .map_or(Outcome::None, Outcome::Some)
+    }
+}
+
 /// Scrolls list `id` vertically by `dy`.
 pub fn scroll_by<M: Send + 'static>(id: &'static str, dy: f32) -> Task<M> {
     operation::scroll_by(id, AbsoluteOffset { x: 0.0, y: dy })
@@ -202,6 +282,17 @@ pub fn scroll_by<M: Send + 'static>(id: &'static str, dy: f32) -> Task<M> {
 #[cfg(test)]
 mod tests {
     use super::*;
+
+    #[test]
+    fn a_piece_is_scrolled_to_only_when_it_is_out_of_view() {
+        // 100 pixels in view from 200 on; the line above it takes 10.
+        let at = |piece| piece_offset(piece, 10.0, 200.0, 100.0);
+        assert_eq!(at((220.0, 260.0)), None);
+        assert_eq!(at((280.0, 330.0)), Some(230.0), "just far enough");
+        assert_eq!(at((400.0, 700.0)), Some(390.0), "its start, when too tall");
+        assert_eq!(at((120.0, 160.0)), Some(85.0), "with a little above it");
+        assert_eq!(at((10.0, 20.0)), Some(0.0));
+    }
 
     #[test]
     fn step_to_skips_rows_that_are_not_stops() {

@@ -64,6 +64,9 @@ embed-resource = "3"
 pollster = "1"
 iced_test = "0.14"
 gf-test-support.workspace = true
+# The local server the hosting tests ask.
+gf-hosting = { workspace = true, features = ["test-util"] }
+serde_json.workspace = true
 # Stops the clock in timing tests (`tokio::test(start_paused = true)`).
 tokio = { workspace = true, features = ["test-util", "rt", "macros"] }
 

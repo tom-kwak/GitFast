@@ -12,6 +12,7 @@ pub mod credential;
 pub mod diff;
 pub mod grep;
 pub mod identity;
+pub mod incoming;
 pub mod index;
 pub mod integrate;
 pub mod lfs;

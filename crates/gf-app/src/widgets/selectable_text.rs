@@ -225,7 +225,7 @@ fn offset_at(text: &str, paragraph: &Paragraph, x: f32, size: f32) -> usize {
     floor_boundary(text, hit.cursor().min(text.len()))
 }
 
-fn floor_boundary(text: &str, mut at: usize) -> usize {
+pub(super) fn floor_boundary(text: &str, mut at: usize) -> usize {
     while !text.is_char_boundary(at) {
         at -= 1;
     }
@@ -235,7 +235,7 @@ fn floor_boundary(text: &str, mut at: usize) -> usize {
 /// The word around byte offset `at`: a run of letters, digits and `_`,
 /// so `/`, `.`, `-` and spaces split a path into its parts. On anything
 /// else, just that character.
-fn word_at(text: &str, at: usize) -> (usize, usize) {
+pub(super) fn word_at(text: &str, at: usize) -> (usize, usize) {
     let is_word = |c: char| c.is_alphanumeric() || c == '_';
     // The character the caret is before, or the last one at the end.
     let Some((i, c)) = text[at..]
@@ -278,7 +278,7 @@ fn x_of(text: &str, paragraph: &Paragraph, at: usize) -> f32 {
 
 /// Keys that only change the modifiers: pressing ⌘ on the way to ⌘C must
 /// not clear the selection.
-fn is_modifier(key: &keyboard::Key) -> bool {
+pub(super) fn is_modifier(key: &keyboard::Key) -> bool {
     use keyboard::key::Named;
     matches!(
         key,
