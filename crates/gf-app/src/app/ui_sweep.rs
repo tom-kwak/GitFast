@@ -4222,6 +4222,54 @@ async fn two_trees(a: &str, b: &str) -> (Ui, PathBuf, PathBuf) {
     (ui, ta, tb)
 }
 
+/// Resting on a card explains it beside the panel; passing over does not.
+/// With `GF_SHOT_DIR=<dir>`, also draws it in each kind of look.
+#[tokio::test]
+async fn resting_on_a_worktree_card_shows_its_details() {
+    let (mut ui, a, b) = two_trees("feat", "fix").await;
+    let dir = a.display().to_string();
+    std::fs::write(a.join("shared.txt"), "feat\n").expect("write");
+    ui.fixture.repo.git(&["-C", &dir, "add", "shared.txt"]);
+    ui.fixture
+        .repo
+        .git(&["-C", &dir, "commit", "-qm", "Share a file"]);
+    std::fs::write(a.join("new.txt"), "x\n").expect("write");
+    std::fs::write(b.join("shared.txt"), "fix\n").expect("write");
+    let _ = ui.send(Message::WorktreePoll).await;
+    let shots = std::env::var_os("GF_SHOT_DIR").map(PathBuf::from);
+    // Selected: its details name the keys too.
+    let _ = ui
+        .send(Message::Worktrees(worktrees::Message::RightClick(a)))
+        .await;
+    ui.app.menu = None;
+    let looks: &[&str] = if shots.is_some() {
+        &["studio-dark", "studio-light", "modern-dark", "dark"]
+    } else {
+        &["studio-dark"]
+    };
+    for theme in looks {
+        ui.app.set_theme(theme);
+        ui.settle();
+        for name in ["feat", "fix"] {
+            let at = text_center(&ui, name);
+            let mut sim = ui.simulator();
+            sim.point_at(at);
+            let moved = || iced::Event::Mouse(mouse::Event::CursorMoved { position: at });
+            sim.simulate([moved()]);
+            let passing = sim.frame(&ui.app.theme());
+            std::thread::sleep(crate::widgets::DETAILS_AFTER * 2);
+            sim.simulate([moved()]);
+            assert_ne!(sim.frame(&ui.app.theme()), passing, "{theme}: {name}");
+            if let Some(dir) = &shots {
+                std::fs::create_dir_all(dir).expect("shot dir");
+                let (size, rgba) = sim.pixels(&ui.app.theme());
+                let file = format!("{theme}-{name}-{}x{}.rgba", size.width, size.height);
+                std::fs::write(dir.join(file), rgba).expect("write the shot");
+            }
+        }
+    }
+}
+
 #[tokio::test]
 async fn worktrees_changing_the_same_file_are_flagged() {
     let (mut ui, a, b) = two_trees("feat", "fix").await;

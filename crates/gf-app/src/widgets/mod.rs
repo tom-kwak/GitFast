@@ -585,6 +585,28 @@ pub fn tip_right<'a, M: 'a>(
     .into()
 }
 
+/// Like [`tip_right`] for several lines laid out by the caller. It is large,
+/// so it waits for the pointer to rest and passing over a list shows none.
+pub fn details_right<'a, M: 'a>(
+    t: &'a Tokens,
+    content: impl Into<Element<'a, M>>,
+    details: impl Into<Element<'a, M>>,
+) -> Element<'a, M> {
+    tooltip(
+        content,
+        container(details)
+            .padding(t.pad(8.0, 10.0))
+            .style(style::tooltip(t)),
+        tooltip::Position::Right,
+    )
+    .gap(12)
+    .delay(DETAILS_AFTER)
+    .into()
+}
+
+/// How long the pointer rests before [`details_right`] shows.
+pub const DETAILS_AFTER: std::time::Duration = std::time::Duration::from_millis(350);
+
 /// Wraps an element with a hover tooltip.
 pub fn tip<'a, M: 'a>(
     t: &'a Tokens,
