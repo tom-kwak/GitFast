@@ -16,7 +16,8 @@
 //! line. They are not drawn as its branches: it need not be their base.
 //!
 //! The third line shows progress against the base. Selecting a card shows
-//! the upstream and latest commit there. Hover for both sets of details.
+//! the upstream and latest commit there. Hovering a card explains all of
+//! it, line by line ([`details`]).
 //!
 //! - Name line: branch, lock, and one word for what the tree is up to
 //!   ([`Phase`]: `CONFLICT`, `EDITING` for file or staging changes in the last
@@ -31,12 +32,12 @@
 //!   changed in <tree>` when another tree changed the same files since the
 //!   two split (merging may conflict; see [`overlap`]).
 //! - Upstream: commits to push / pull as `↑2 ↓1` (nothing when in sync,
-//!   `⊘` with no upstream; the tooltip says it in words), then the last
+//!   `⊘` with no upstream; the details say it in words), then the last
 //!   commit and its age. Narrow panels cut the subject first.
 //!
 //! The folder is shown (after the changes) only for a tree outside the
-//! folder new worktrees go in: the branch tells trees apart. Hovering the
-//! name shows it; `y` copies it and `f` reveals it. `r` lists the tree's
+//! folder new worktrees go in: the branch tells trees apart. The
+//! details show it; `y` copies it and `f` reveals it. `r` lists the tree's
 //! past agent sessions to continue one ([`sessions`]). Every action but
 //! starting an agent (the card's own button, or `s`) is in the right-click
 //! menu (`.` from the keyboard), so the panel has no buttons
@@ -82,6 +83,7 @@ use crate::widgets::virtual_list::{SCROLLBAR, ScrollPos, columns, virtual_list_r
 use crate::widgets::{self, colored, format};
 
 mod agents;
+mod details;
 mod overlap;
 mod sessions;
 
@@ -604,7 +606,7 @@ impl State {
 
     /// Where a linked tree outside [`Self::set_home`]'s folder is, short:
     /// from the main tree when inside it, else the end of a long path (the
-    /// tooltip has it whole).
+    /// details have it whole).
     fn elsewhere(&self, c: &Card) -> Option<String> {
         let inside = |p: &Path| p.starts_with(&self.home);
         if c.main || inside(&c.tree.path) || c.real.as_deref().is_some_and(inside) {
@@ -1369,23 +1371,12 @@ impl State {
     ) -> Element<'a, Message> {
         let selected = self.selected.as_ref() == Some(&c.tree.path);
         let (big, small) = line_heights(t);
-        let badge = |s: String, color| widgets::status_tag(t, s, None, color);
-        let base = c
-            .status
-            .as_ref()
-            .and_then(|s| s.base.as_deref())
-            .or(self.base.as_deref());
-
         let name = c.name();
         // Line 1: mark, name, lock, tab, and what the tree is up to.
         let mut tags: Vec<(Element<'a, Message>, usize)> = Vec::new();
         if c.tree.locked {
             tags.push((
-                widgets::tip(
-                    t,
-                    badge("locked".into(), t.warning()),
-                    "can't be removed until unlocked · l unlocks".into(),
-                ),
+                widgets::status_tag(t, "locked".into(), None, t.warning()),
                 6,
             ));
         }
@@ -1407,14 +1398,7 @@ impl State {
                 .then(|| c.activity_age(now).map(format::age))
                 .flatten();
             let n_cols = columns(word) + ago.as_deref().map_or(0, |a| 1 + columns(a));
-            tags.push((
-                widgets::tip(
-                    t,
-                    widgets::status_tag(t, word.to_owned(), ago, color),
-                    p.tip(base.unwrap_or("the base")),
-                ),
-                n_cols,
-            ));
+            tags.push((widgets::status_tag(t, word.to_owned(), ago, color), n_cols));
         }
         let used: usize = tags.iter().map(|(_, n)| n + 1).sum();
         let name_cols = scale_columns(cols.saturating_sub(used + 1), t.small() / t.font_size);
@@ -1425,105 +1409,53 @@ impl State {
         };
         let on_base = self.base.is_some() && c.tree.branch == self.base;
         let mark = if c.current {
-            widgets::tip(t, colored(t, "●", t.head()), "open in this tab".into())
+            colored(t, "●", t.head()).into()
         } else if c.in_tab {
-            widgets::tip(
-                t,
-                widgets::glyph(t, "◉", t.dim),
-                "open in another tab · click to switch".into(),
-            )
+            widgets::glyph(t, "◉", t.dim)
         } else {
             space::horizontal().into()
         };
         let shown = compact_name(&name, name_cols);
-        let open_hint = if c.in_tab || !c.readable() {
-            ""
-        } else {
-            " · click to open in a new tab"
-        };
-        let where_tip = format!(
-            "{}{open_hint} · right-click for actions",
-            format::tilde(&c.tree.path)
-        );
-        // A name cut with `…` shows whole in the tooltip.
-        let name_tip = if shown == name {
-            where_tip
-        } else {
-            format!("{name}\n{where_tip}")
-        };
         let first = line(
             t,
             big,
             mark,
-            widgets::tip(
-                t,
-                colored(t, shown, name_color).wrapping(Wrapping::None),
-                name_tip,
-            ),
+            colored(t, shown, name_color)
+                .wrapping(Wrapping::None)
+                .into(),
             tags.into_iter().map(|(e, _)| e).collect(),
         );
 
-        let detail = |parts: Vec<(String, Part)>, tip: String| {
-            let text: Element<'a, Message> = Row::with_children(
+        let detail = |parts: Vec<(String, Part)>| {
+            let text = Row::with_children(
                 fit_parts(parts, cols)
                     .into_iter()
                     .map(|(s, part)| part_text(t, s, part)),
+            );
+            line(
+                t,
+                small,
+                space::horizontal().into(),
+                text.into(),
+                Vec::new(),
             )
-            .into();
-            let body = if tip.is_empty() {
-                text
-            } else {
-                widgets::tip(t, text, tip)
-            };
-            line(t, small, space::horizontal().into(), body, Vec::new())
         };
 
         // Line 2: what is uncommitted there, and files other trees change.
-        let mut tip = Vec::new();
-        if let Some(s) = &c.status {
-            tip.push(format!(
-                "{} staged · {} unstaged · {} untracked · {} conflicted",
-                s.staged, s.unstaged, s.untracked, s.conflicts
-            ));
-        }
-        if let Some(e) = &c.error {
-            tip.push(format::truncate(e, 200));
-        }
-        if let Some(o) = &c.overlap {
-            tip.push(o.tip.clone());
-        }
         let mut parts = changes_parts(c, cols);
         if let Some(place) = self.elsewhere(c) {
-            tip.push(format!("in {}", format::tilde(&c.tree.path)));
             parts.push((SEP.into(), Part::Dim));
             parts.push((place, Part::Subject));
         }
-        let second = detail(parts, tip.join("\n"));
+        let second = detail(parts);
 
         // Switching the last line keeps the list and reorder geometry stable.
-        let mut parts = title_parts(c);
-        let mut hints = Vec::new();
-        if let Some(s) = &c.status {
-            if !on_base {
-                hints.push(if s.base.is_some() {
-                    self.base_tip(s)
-                } else {
-                    "b sets the branch this one merges into".to_owned()
-                });
+        let third = detail(match &c.status {
+            Some(s) if (selected || on_base) && !c.tree.prunable && c.error.is_none() => {
+                remote_parts(s, now)
             }
-            hints.extend(sync_tip(s));
-            if let Some(lc) = &s.last_commit {
-                hints.push(format!(
-                    "last commit {} {}",
-                    lc.id.short(),
-                    format::truncate(&lc.subject, 120)
-                ));
-            }
-            if (selected || on_base) && !c.tree.prunable && c.error.is_none() {
-                parts = remote_parts(s, now);
-            }
-        }
-        let third = detail(parts, hints.join("\n"));
+            _ => title_parts(c),
+        });
 
         // The agent's name is a tag, so the line reads as an AI's at a
         // glance; its subagents are in the tooltip.
@@ -1655,7 +1587,14 @@ impl State {
             None => space::vertical().height(small).into(),
         });
 
-        let lines = column![first, second, third].push(agent_line);
+        // One explanation for the whole card, wherever the pointer is on it.
+        // The agent's line and buttons have their own.
+        let tree = widgets::details_right(
+            t,
+            column![first, second, third],
+            self.details(c, now).view(t),
+        );
+        let lines = column![tree].push(agent_line);
         let body = button(lines)
             .width(Length::Fill)
             .padding(padding(t))
@@ -1673,42 +1612,6 @@ impl State {
                 ..Padding::ZERO
             })
             .into()
-    }
-
-    /// Tooltip of the base line: what the numbers mean and the keys that
-    /// act on them.
-    fn base_tip(&self, s: &WorktreeStatus) -> String {
-        let Some(base) = &s.base else {
-            return String::new();
-        };
-        let mut tip = Vec::new();
-        if s.squashed {
-            tip.push(format!(
-                "its changes are in {base} (squash or rebase merge) · safe to remove"
-            ));
-        } else if s.merged() {
-            tip.push(format!("all merged into {base} · safe to remove"));
-        } else if s.ahead_of_base > 0 {
-            tip.push(format!(
-                "{} not in {base} yet · c compares",
-                format::count(s.ahead_of_base, "commit")
-            ));
-        }
-        if s.behind_base > 0 && !s.merged() {
-            tip.push(format!(
-                "{base} has {} it lacks · u brings them in",
-                format::count(s.behind_base, "commit")
-            ));
-        }
-        if s.ahead_of_base > 0 && !s.merged() && self.tree_of(base).is_some() {
-            tip.push(format!("m merges it into {base}"));
-        }
-        tip.push(if s.base_guessed {
-            format!("{base} is a guess · b sets the real one")
-        } else {
-            "b changes the base".to_owned()
-        });
-        tip.join("\n")
     }
 }
 
@@ -1745,18 +1648,19 @@ impl Phase {
         }
     }
 
-    fn tip(self, base: &str) -> String {
+    /// The word explained, for the card's details.
+    fn sentence(self, base: &str) -> String {
         match self {
-            Self::Removing => "deleting its folder; the branch stays".into(),
-            Self::Missing => "the folder was deleted · prune cleans it up".into(),
-            Self::Error => "its status could not be read".into(),
-            Self::Conflict => "files have conflicts to resolve".into(),
-            Self::Editing => "file or staging changes in the last 2 minutes".into(),
-            Self::Uncommitted => "changes not committed yet".into(),
-            Self::Merged => format!("all its work is in {base} · d removes it"),
-            Self::Ready => format!("committed work not in {base} yet · m merges it"),
-            Self::Behind => format!("{base} moved on · u brings its commits in"),
-            Self::Clean => "nothing to commit or merge".into(),
+            Self::Removing => "Removing: deleting its folder; the branch stays".into(),
+            Self::Missing => "Missing: its folder was deleted".into(),
+            Self::Error => "Error: its status could not be read".into(),
+            Self::Conflict => "Conflict: it has files with conflicts to resolve".into(),
+            Self::Editing => "Editing: its files changed in the last 2 minutes".into(),
+            Self::Uncommitted => "Uncommitted: it has changes that are not committed yet".into(),
+            Self::Merged => format!("Merged: all its work is in {base}; safe to remove"),
+            Self::Ready => format!("Ready: its work is committed and can be merged into {base}"),
+            Self::Behind => format!("Behind: {base} has new commits this branch lacks"),
+            Self::Clean => "Clean: nothing to commit or merge".into(),
         }
     }
 }
@@ -1878,7 +1782,7 @@ const ARROW: &str = " ← ";
 
 /// Line 2: `3 uncommitted · ⚠ 2 files also changed in main`, `1 conflict`,
 /// `clean`. The `⚠` badge says `⚠ 2 shared` when the long form does not fit
-/// in `room` columns, so it is never cut off (the tooltip names the trees).
+/// in `room` columns, so it is never cut off (the details name the trees).
 fn changes_parts(c: &Card, room: usize) -> Vec<(String, Part)> {
     if c.tree.prunable {
         return vec![("folder deleted".into(), Part::Bad)];
@@ -1941,8 +1845,8 @@ fn changes_parts(c: &Card, room: usize) -> Vec<(String, Part)> {
 }
 
 /// The title above a card, about the branch the tree merges into:
-/// `main ← 3 to merge · 3 new`. Whether the base is a guess is in its
-/// tooltip. The tree on the base itself has no title.
+/// `main ← 3 to merge · 3 new`. Whether the base is a guess is in the
+/// details. The tree on the base itself has no title.
 fn title_parts(c: &Card) -> Vec<(String, Part)> {
     let dim = |s: &str| vec![(s.to_owned(), Part::Dim)];
     if c.tree.prunable {
@@ -1980,33 +1884,9 @@ fn title_parts(c: &Card) -> Vec<(String, Part)> {
     parts
 }
 
-/// The arrows of the last line in words, for its tooltip.
-fn sync_tip(s: &WorktreeStatus) -> Vec<String> {
-    let Some(up) = &s.upstream else {
-        return vec!["⊘ never pushed: no upstream branch".into()];
-    };
-    let mut tip = Vec::new();
-    if s.ahead > 0 {
-        tip.push(format!(
-            "↑{} to push to {up}",
-            format::count(s.ahead, "commit")
-        ));
-    }
-    if s.behind > 0 {
-        tip.push(format!(
-            "↓{} to pull from {up}",
-            format::count(s.behind, "commit")
-        ));
-    }
-    if tip.is_empty() {
-        tip.push(format!("in sync with {up}"));
-    }
-    tip
-}
-
 /// The last line: the upstream distance in arrows and the last commit,
 /// `↑2 ↓1 · Add refund flow 15m`; `⊘` for no upstream, nothing when in
-/// sync. The tooltip says it in words.
+/// sync. The card's details say it in words.
 fn remote_parts(s: &WorktreeStatus, now: SystemTime) -> Vec<(String, Part)> {
     let mut parts = Vec::new();
     let sync = match (&s.upstream, s.ahead, s.behind) {
@@ -2020,17 +1900,19 @@ fn remote_parts(s: &WorktreeStatus, now: SystemTime) -> Vec<(String, Part)> {
         parts.push((sync, Part::Dim));
     }
     if let Some(lc) = &s.last_commit {
-        let age = u64::try_from(lc.time)
-            .ok()
-            .map(|secs| SystemTime::UNIX_EPOCH + Duration::from_secs(secs))
-            .and_then(|at| now.duration_since(at).ok())
-            .map_or_else(String::new, |d| format!(" {}", format::age(d)));
+        let age = commit_age(lc.time, now).map_or_else(String::new, |age| format!(" {age}"));
         if !parts.is_empty() {
             parts.push((SEP.into(), Part::Dim));
         }
         parts.push((format!("{}{age}", lc.subject), Part::Subject));
     }
     parts
+}
+
+/// How long before `now` a commit was made (`time` in Unix seconds).
+fn commit_age(time: i64, now: SystemTime) -> Option<String> {
+    let at = SystemTime::UNIX_EPOCH + Duration::from_secs(u64::try_from(time).ok()?);
+    now.duration_since(at).ok().map(format::age)
 }
 
 /// Keep the distinguishing end of a hierarchical branch name visible.
@@ -2291,7 +2173,7 @@ mod tests {
         }
     }
 
-    fn status(commit_time: i64) -> WorktreeStatus {
+    pub(super) fn status(commit_time: i64) -> WorktreeStatus {
         WorktreeStatus {
             last_commit: Some(LastCommit {
                 id: oid('a'),
@@ -2302,7 +2184,7 @@ mod tests {
         }
     }
 
-    fn loaded(s: &mut State, statuses: Vec<(&str, WorktreeStatus)>) {
+    pub(super) fn loaded(s: &mut State, statuses: Vec<(&str, WorktreeStatus)>) {
         loaded_at(s, statuses, SystemTime::now());
     }
 
@@ -2340,7 +2222,7 @@ mod tests {
         list.iter().map(PathBuf::from).collect()
     }
 
-    fn state() -> State {
+    pub(super) fn state() -> State {
         let mut s = State::default();
         s.set_worktrees(&[tree("/r", "main"), tree("/b", "b"), tree("/a", "a")]);
         s.set_tabs(vec!["/r".into()], "/r".into());
@@ -2695,7 +2577,7 @@ mod tests {
         assert_eq!(
             title(&s, 1),
             "main ← 4 to merge · 2 new",
-            "the guess shows only in the tooltip"
+            "the guess shows only in the details"
         );
         st.base_guessed = false;
         st.ahead_of_base = 0;
@@ -2718,13 +2600,6 @@ mod tests {
         s.behind = 1;
         let parts = remote_parts(&s, now);
         assert_eq!(text(parts.clone()), "↑2 ↓1 · Add refund flow 15m");
-        assert_eq!(
-            sync_tip(&s),
-            [
-                "↑2 commits to push to origin/feature/pay",
-                "↓1 commit to pull from origin/feature/pay"
-            ]
-        );
         assert_eq!(text(fit_parts(parts.clone(), 14)), "↑2 ↓1 · Add r…");
         // Too little room for a useful subject: it goes whole.
         assert_eq!(text(fit_parts(parts, 13)), "↑2 ↓1");
