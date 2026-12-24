@@ -9922,7 +9922,9 @@ fn the_terminals_find_bar_keeps_the_keyboard_and_looks_for_the_selection() {
         // a pattern.
         let selected = |ui: &Ui| ui.app.tabs[0].terminal.selection(id);
         let header = terminal_header(&ui).at.y;
-        for down in (10..60).step_by(5) {
+        // What the shell says as it starts (macOS' bash: that zsh is the
+        // default now) moves the line down.
+        for down in (10..200).step_by(10) {
             let row = Target {
                 at: Point::new(SHELL_X, header + down as f32),
                 label: String::new(),
