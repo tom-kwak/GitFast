@@ -169,6 +169,9 @@ impl State {
                 Some(touched) => touched,
                 None => return Task::none(),
             },
+            // It failed: again only once something changed, or it would be
+            // read over and over.
+            (None, None) if self.error.is_some() => return Task::none(),
             (_, None) => Touched::all(),
         };
         self.reading = true;
@@ -199,11 +202,13 @@ impl State {
             let _ = viewer.update(code_view::Message::FindClose);
             self.waiting.push(viewer);
         }
-        self.stale = false;
         self.folder = None;
         self.selected = Some(path.to_path_buf());
         let waiting = self.waiting.iter().position(|v| v.path() == path);
         self.viewer = waiting.map(|at| self.waiting.remove(at));
+        // Nobody watched the disk for the ones waiting: once its editor is
+        // left, the file is read again.
+        self.stale = self.viewer.is_some();
         self.viewer.is_some()
     }
 

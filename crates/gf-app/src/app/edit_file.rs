@@ -11,7 +11,7 @@ use iced::Task;
 use super::dialogs::{Confirm, Purpose};
 use super::focus::KeyInput;
 use super::ops::Record;
-use super::{App, Message, OpKind, Shortcut};
+use super::{App, Message, OpKind, RepoTab, Shortcut};
 use crate::features::code_view::{self, EditMessage, Leave};
 use crate::features::command_log::NoteKind;
 use crate::features::files;
@@ -141,6 +141,11 @@ impl App {
             if let Some(leave) = next {
                 return self.leave_viewer(at, leave);
             }
+            // The editor was left meanwhile: what is shown is from before.
+            let repo = self.viewer_repo(at);
+            if let Some(viewer) = self.viewer_mut(at).filter(|viewer| !viewer.editing()) {
+                return repo.map_or_else(Task::none, |repo| viewer.read_again(repo).map(at.wrap()));
+            }
             // A click on `save` took the keys from the text.
             let typing = at == Viewer::Window || self.file_has_keys(id);
             return self
@@ -155,6 +160,9 @@ impl App {
                 && viewer.request() == request
             {
                 let _ = viewer.saved(result);
+                if !viewer.unsaved() {
+                    tab.parked_viewer = None;
+                }
             } else if let Some(viewer) = tab.files.viewer_of(request) {
                 let _ = viewer.saved(result);
                 tab.files.drop_saved();
@@ -236,7 +244,12 @@ impl App {
             Some(Shortcut::FindMatch { back }) if viewer.find_is_open() => Code::FindMove { back },
             _ => {
                 return match k.nav {
-                    Some(nav) if nav.key == Key::Enter && viewer.find_is_open() => {
+                    // In the text it was typed.
+                    Some(nav)
+                        if nav.key == Key::Enter
+                            && viewer.find_is_open()
+                            && (searching || field == Field::None) =>
+                    {
                         self.on_code_view(Viewer::Window, Code::FindMove { back: nav.shift })
                     }
                     // Those the text has, it used already.
@@ -272,25 +285,35 @@ impl App {
         }
     }
 
+    /// The viewer is on screen again (a dialog or another tab was): its
+    /// widgets start over, at the top and without the keys.
+    pub(super) fn viewer_back(&self, at: Viewer) -> Task<Message> {
+        self.viewer(at).map_or_else(Task::none, |viewer| {
+            Task::batch([viewer.restore_scroll(), viewer.focus_field()]).map(at.wrap())
+        })
+    }
+
+    /// The files with unsaved edits in tab `i`, the viewer's window over it
+    /// included.
+    pub(super) fn unsaved_files_of(&self, i: usize) -> Vec<String> {
+        let window = self
+            .code_dialog
+            .iter()
+            .filter(|viewer| i == self.active && viewer.unsaved())
+            .map(|viewer| format::repo_path(viewer.path()));
+        let tab = self.tabs.get(i).map(RepoTab::unsaved_files);
+        window.chain(tab.into_iter().flatten()).collect()
+    }
+
     /// Edits that closing gf would lose, one line each.
     pub(super) fn unsaved_edits(&self) -> Vec<String> {
-        let shown = self
-            .code_dialog
-            .as_ref()
-            .filter(|viewer| viewer.unsaved())
-            .and_then(|viewer| {
-                let tab = self.active_tab()?;
-                Some((tab.name(), format::repo_path(viewer.path())))
-            });
-        let parked = self.tabs.iter().flat_map(|tab| {
-            tab.unsaved_files()
-                .into_iter()
-                .map(|file| (tab.name(), file))
-        });
-        shown
-            .into_iter()
-            .chain(parked)
-            .map(|(name, file)| format!("{name}: unsaved edits to {file}"))
-            .collect()
+        let of = |(i, tab): (usize, &RepoTab)| {
+            let name = tab.name();
+            let files = self.unsaved_files_of(i).into_iter();
+            files
+                .map(|file| format!("{name}: unsaved edits to {file}"))
+                .collect::<Vec<_>>()
+        };
+        self.tabs.iter().enumerate().flat_map(of).collect()
     }
 }

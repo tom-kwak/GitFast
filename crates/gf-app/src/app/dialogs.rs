@@ -817,6 +817,10 @@ impl App {
                         gf_git::ops::credential::NO_HELPER.to_owned(),
                     );
                 }
+                // On with the edits: the editor gets the keys back.
+                if let Purpose::DiscardEdits(at, _) = purpose {
+                    return self.viewer_back(at);
+                }
                 // Undoing several steps stops at the one not confirmed.
                 if matches!(purpose, Purpose::Undo { .. })
                     && let Some(tab) = self.active_tab_mut()
@@ -1366,9 +1370,16 @@ impl App {
                 // Asked and told in the dialog: what runs in the folder
                 // would hold it (and die with it).
                 self.close_shells_in(std::slice::from_ref(&path));
+                let kind = OpKind::RemoveWorktrees {
+                    // The dialog named them; none can be typed behind it.
+                    drop_edits: !self
+                        .unsaved_files_in(std::slice::from_ref(&path))
+                        .is_empty(),
+                    paths: vec![path.clone()],
+                };
                 self.op(
                     format!("remove worktree {}", worktree_label(&path)),
-                    OpKind::RemoveWorktrees(vec![path.clone()]),
+                    kind,
                     move |r| async move { r.remove_worktree(&path, force).await },
                 )
             }

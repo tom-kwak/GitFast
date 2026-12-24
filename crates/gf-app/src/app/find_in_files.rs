@@ -37,16 +37,20 @@ impl App {
             return Task::none();
         };
         let state = &mut tab.find_in_files;
-        if let Some(query) = query {
-            state.set_query(query);
-        }
+        let other = query.is_some_and(|query| state.set_query(query));
         // The Files tab has the list already.
         if let Some(files) = tab.files.current_list() {
             state.know_files(files);
         }
         let reshown = state.reshown(&tokens);
-        // On the row picked last: the next result is one key away.
-        let search = state.refresh().map(|request| self.run_find(request));
+        // The same search again starts on the row picked last: the next
+        // result is one key away. Another one starts at its first match.
+        let request = if other {
+            state.restart()
+        } else {
+            state.refresh()
+        };
+        let search = request.map(|request| self.run_find(request));
         self.find_in_files_open = true;
         Task::batch([
             reshown,

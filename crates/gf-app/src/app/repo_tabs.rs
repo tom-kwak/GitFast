@@ -9,6 +9,7 @@ use iced::Task;
 use iced::widget::operation;
 
 use super::dialogs::{Confirm, Purpose};
+use super::edit_file::Viewer;
 use super::{App, CheckoutPhase, Message, OpenView, undoing};
 use crate::feature::{Feature, Update};
 use crate::features::command_log::NoteKind;
@@ -265,7 +266,12 @@ impl App {
                 scroll,
                 self.tab_requests_shown(),
                 self.files_shown(),
-                self.tabs[i].terminal.restore_focus(),
+                // The viewer that waited here is over the terminal.
+                if self.code_dialog.is_some() {
+                    self.viewer_back(Viewer::Window)
+                } else {
+                    self.tabs[i].terminal.restore_focus()
+                },
             ]);
         }
         self.reveal_active_tab()

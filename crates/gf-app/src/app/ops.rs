@@ -728,7 +728,8 @@ impl App {
     /// Closes the tabs of linked trees whose folder is gone: removed
     /// outside gf, they have nothing left to show. (A removal gf ran closes
     /// them itself, see `on_op_done`.) A tab whose terminal still runs a
-    /// program stays open, noted once, so nothing is stopped unasked.
+    /// program, or that holds unsaved edits, stays open, noted once, so
+    /// nothing is stopped or lost unasked.
     pub(super) fn on_worktrees_gone(
         &mut self,
         gone: Vec<RepoId>,
@@ -745,27 +746,43 @@ impl App {
             let Some(i) = self.tabs.iter().position(|t| t.repo.id() == id) else {
                 continue;
             };
-            let tab = &mut self.tabs[i];
-            let name = tab.name();
-            let running = tab.terminal.running();
-            if running.is_empty() {
+            let tab = &self.tabs[i];
+            if tab.terminal.running().is_empty() && self.unsaved_files_of(i).is_empty() {
+                let name = tab.name();
                 tasks.push(self.drop_tab_noting(
                     i,
                     format!("closed {name} — its folder was removed outside gf"),
                 ));
-            } else if !tab.folder_gone_noted {
-                tab.folder_gone_noted = true;
-                self.log.note(
-                    NoteKind::Error,
-                    format!("{name} was removed outside gf"),
-                    vec![
-                        format!("Still running in its terminal: {}", running.join(", ")),
-                        "The tab stays open: close it when that is done.".to_owned(),
-                    ],
-                );
+            } else {
+                self.keep_gone_tab(i);
             }
         }
         Task::batch(tasks)
+    }
+
+    /// Tab `i` stays though its folder is gone: says once what it holds.
+    fn keep_gone_tab(&mut self, i: usize) {
+        let unsaved = self.unsaved_files_of(i);
+        let tab = &mut self.tabs[i];
+        if std::mem::replace(&mut tab.folder_gone_noted, true) {
+            return;
+        }
+        let running = tab.terminal.running();
+        let mut lines = Vec::new();
+        if !running.is_empty() {
+            lines.push(format!(
+                "Still running in its terminal: {}",
+                running.join(", ")
+            ));
+        }
+        lines.extend(
+            unsaved
+                .iter()
+                .map(|file| format!("Unsaved edits to {file}")),
+        );
+        lines.push("The tab stays open: close it when you are done with that.".to_owned());
+        let title = format!("the folder of {} was removed", tab.name());
+        self.log.note(NoteKind::Error, title, lines);
     }
 
     /// Reads the working trees' statuses for tab `id` when its worktrees
@@ -843,7 +860,7 @@ impl App {
     {
         // Deleting a tree's folder can take seconds: its card says so at
         // once, in every tab on the repository.
-        if let OpKind::RemoveWorktrees(paths) = &kind {
+        if let OpKind::RemoveWorktrees { paths, .. } = &kind {
             let common = repo.common_dir();
             for tab in self
                 .tabs
@@ -1272,7 +1289,7 @@ impl App {
         }
         // Close the tabs of the trees that are gone, also when a cleanup
         // stopped part-way.
-        if let OpKind::RemoveWorktrees(paths) = &kind {
+        if let OpKind::RemoveWorktrees { paths, drop_edits } = &kind {
             // The cards were marked when it started (see `op_recorded`):
             // the deleted trees leave the panels now, the rest come back.
             for tab in &mut self.tabs {
@@ -1308,6 +1325,11 @@ impl App {
             }
             for i in (0..self.tabs.len()).rev() {
                 if gone.iter().any(|p| self.tabs[i].repo.cwd().starts_with(p)) {
+                    // Typed since the question, or never asked about.
+                    if !drop_edits && !self.unsaved_files_of(i).is_empty() {
+                        self.keep_gone_tab(i);
+                        continue;
+                    }
                     // Its folder is gone: nothing to ask about.
                     tasks.push(self.drop_tab(i));
                 }
