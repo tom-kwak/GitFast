@@ -1,4 +1,4 @@
-//! Candidates for History's Find File: the paths in one commit's tree, the
+//! Candidates for the files in History's search: the paths in one commit's tree, the
 //! matcher that ranks and highlights them, and the bookkeeping around it.
 //!
 //! The list is read once per commit (cached per tab) and filtered on a
@@ -50,14 +50,11 @@ impl Index {
             .map(|candidate| candidate.key.as_str())
     }
 
+    /// Nothing for a blank query: this looks for a file's history, it does
+    /// not browse the tree.
     pub fn filter(&self, query: &str) -> Vec<Hit> {
         if query.trim().is_empty() {
-            return (0..self.candidates.len())
-                .map(|candidate| Hit {
-                    candidate,
-                    marks: Vec::new(),
-                })
-                .collect();
+            return Vec::new();
         }
 
         let needle = fuzzy::needle(query);
@@ -423,7 +420,10 @@ mod tests {
     #[test]
     fn the_previous_rows_stay_until_the_new_query_finishes() {
         let mut search = State::default();
-        let load = match search.open(Some(oid('e'))).expect("load") {
+        let load = match search
+            .open_with_query(Some(oid('e')), "src".into())
+            .expect("load")
+        {
             Work::Load(load) => load,
             Work::Filter(_) => panic!("cache is empty"),
         };

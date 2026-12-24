@@ -560,7 +560,8 @@ impl App {
         };
         let screen: Element<'_, Message> =
             stack![base, settings_layer, modal_layer, menu_layer].into();
-        self.pointer.track(screen)
+        self.pointer
+            .track(screen, crate::features::history::search::INPUT_ID)
     }
 }
 

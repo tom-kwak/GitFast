@@ -217,6 +217,10 @@ pub struct TerminalSettings {
     /// Lines of output each shell keeps to scroll back to. Read through
     /// [`TerminalSettings::scrollback_lines`], which keeps it in range.
     pub scrollback: usize,
+    /// [`OLD_DEFAULT_SCROLLBACK`] has been replaced in this file, so one in
+    /// it now was chosen. Missing (`false`) in files saved before that.
+    #[serde(default)]
+    pub scrollback_raised: bool,
     /// ⌥ (Alt) + a key sends ESC and the key (a Meta key, for readline's
     /// word keys) instead of the character the layout gives it (`∫`).
     pub option_as_meta: bool,
@@ -227,6 +231,9 @@ pub struct TerminalSettings {
 
 /// Default scrollback of a shell, in lines.
 pub const DEFAULT_SCROLLBACK: usize = 10_000;
+/// The default up to 0.8.0. Saving any setting wrote it to the file, so
+/// there it means "not chosen".
+const OLD_DEFAULT_SCROLLBACK: usize = 1_000;
 /// The fewest and most scrollback lines a shell keeps.
 pub const SCROLLBACK_RANGE: std::ops::RangeInclusive<usize> = 100..=100_000;
 
@@ -234,6 +241,7 @@ impl Default for TerminalSettings {
     fn default() -> Self {
         Self {
             scrollback: DEFAULT_SCROLLBACK,
+            scrollback_raised: true,
             option_as_meta: false,
             agents_seen: false,
         }
@@ -296,7 +304,8 @@ impl Settings {
         }
     }
 
-    /// Updates old theme names and moves the old worktree editor setting.
+    /// Updates old theme names, moves the old worktree editor setting and
+    /// raises the old default scrollback, once.
     fn migrated(mut self) -> Self {
         let theme = canonical_theme_name(&self.appearance.theme);
         if theme != self.appearance.theme {
@@ -307,6 +316,11 @@ impl Settings {
             && old.trim() != OLD_DEFAULT_EDITOR
         {
             self.editor.app = old.trim().to_owned();
+        }
+        if !std::mem::replace(&mut self.terminal.scrollback_raised, true)
+            && self.terminal.scrollback == OLD_DEFAULT_SCROLLBACK
+        {
+            self.terminal.scrollback = DEFAULT_SCROLLBACK;
         }
         self
     }
@@ -531,6 +545,31 @@ username = "work"
         // Files from before the setting existed copy included files.
         assert!(s.worktrees.copy_included);
         assert_eq!(s.terminal.scrollback, DEFAULT_SCROLLBACK);
+    }
+
+    #[test]
+    fn the_old_default_scrollback_is_raised_once() {
+        let dir = tempfile::tempdir().expect("tempdir");
+        let path = dir.path().join("settings.toml");
+        let load = |text: &str| {
+            std::fs::write(&path, text).expect("write");
+            Settings::load(&path).expect("load")
+        };
+        let mut s = load("[terminal]\nscrollback = 1000\n");
+        assert_eq!(s.terminal.scrollback, DEFAULT_SCROLLBACK);
+        assert_eq!(
+            load("[terminal]\nscrollback = 3000\n").terminal.scrollback,
+            3000
+        );
+
+        // Picked after that, it stays; also when it is the first setting
+        // a new user changes.
+        for settings in [&mut s, &mut Settings::default()] {
+            settings.terminal.scrollback = 1000;
+            settings.save(&path).expect("save");
+            let again = Settings::load(&path).expect("load");
+            assert_eq!(again.terminal.scrollback, 1000);
+        }
     }
 
     #[test]
