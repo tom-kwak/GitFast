@@ -40,6 +40,9 @@ version = "0.14.0"
 version = "0.14.0"
 default-features = false
 
+[dependencies.regex]
+version = "1"
+
 [dependencies.open]
 version = "5.3.3"
 

@@ -73,6 +73,17 @@ pub struct Options {
     pub regex: bool,
 }
 
+impl Options {
+    pub fn flip(&mut self, toggle: Toggle) {
+        let option = match toggle {
+            Toggle::Case => &mut self.case_sensitive,
+            Toggle::Word => &mut self.whole_word,
+            Toggle::Regex => &mut self.regex,
+        };
+        *option = !*option;
+    }
+}
+
 #[derive(Debug, Clone, Copy, PartialEq, Eq)]
 pub enum Toggle {
     Case,
@@ -265,7 +276,7 @@ fn named(files: Vec<PathBuf>, re: &Regex, root: Option<&Path>) -> (Vec<Named>, b
 /// The search as a Rust regex, to mark matches in the lines git found.
 /// `None` when it is no valid Rust regex (git's dialect differs a little):
 /// the line is then marked from git's column only.
-fn matcher(pattern: &str, options: Options) -> Option<Regex> {
+pub(crate) fn matcher(pattern: &str, options: Options) -> Option<Regex> {
     let body = if options.regex {
         pattern.to_owned()
     } else {
@@ -671,15 +682,6 @@ impl State {
         self.ready().then(|| self.target(self.selected?)).flatten()
     }
 
-    fn toggle(&mut self, toggle: Toggle) {
-        let o = &mut self.options;
-        match toggle {
-            Toggle::Case => o.case_sensitive = !o.case_sensitive,
-            Toggle::Word => o.whole_word = !o.whole_word,
-            Toggle::Regex => o.regex = !o.regex,
-        }
-    }
-
     fn search_again(&mut self) -> Update<Message, Output> {
         match self.restart() {
             Some(request) => Update::output(Output::Search(request)),
@@ -747,7 +749,7 @@ impl Feature for State {
                 self.search_again()
             }
             Message::Toggle(toggle) => {
-                self.toggle(toggle);
+                self.options.flip(toggle);
                 self.search_again()
             }
             Message::Retry => self.search_again(),

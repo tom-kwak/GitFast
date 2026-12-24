@@ -8016,7 +8016,11 @@ fn terminal_header(ui: &Ui) -> Target {
 /// shell takes its widget's size on an event).
 async fn hover_shell(ui: &mut Ui) {
     let header = terminal_header(ui);
-    let inside = Point::new(SHELL_X, header.at.y + 46.0);
+    move_over(ui, Point::new(SHELL_X, header.at.y + 46.0)).await;
+}
+
+/// Moves the pointer to `inside` and runs what that sends.
+async fn move_over(ui: &mut Ui, inside: Point) {
     let messages: Vec<Message> = {
         let mut sim = ui.simulator();
         sim.point_at(inside);
@@ -9285,6 +9289,145 @@ fn shell_keys_paste_and_the_right_click_menu() {
     });
 }
 
+/// Types `line` into the shown shell and takes its output as the app does,
+/// until its screen shows `text` and it is quiet.
+#[cfg(target_os = "macos")]
+async fn shell_prints(ui: &mut Ui, line: &str, text: &str) {
+    let id = ui.app.tabs[0].terminal.id().expect("a shell");
+    let write = iced_term::BackendCommand::Write(format!("{line}\r").into_bytes());
+    let _ = ui
+        .send(Message::Terminal(iced_term::Event::BackendCall(id, write)))
+        .await;
+    let subscription = ui.app.tabs[0]
+        .terminal
+        .subscriptions()
+        .next()
+        .expect("running");
+    let mut events = iced::advanced::subscription::into_recipes(subscription)
+        .pop()
+        .expect("terminal subscription")
+        .stream(iced::futures::stream::pending().boxed());
+    tokio::time::timeout(Duration::from_secs(15), async {
+        let mut quiet = 0;
+        while quiet < 6 || !ui.app.tabs[0].terminal.screen_text(id).contains(text) {
+            match tokio::time::timeout(Duration::from_millis(50), events.next()).await {
+                Ok(Some(event)) => {
+                    quiet = 0;
+                    let _ = ui.send(Message::Terminal(event)).await;
+                }
+                _ => quiet += 1,
+            }
+        }
+    })
+    .await
+    .expect("the shell's output");
+}
+
+/// A key as the widgets get it, then as the app does (`global_event`).
+#[cfg(target_os = "macos")]
+async fn press(ui: &mut Ui, key: keyboard::Key, modifiers: keyboard::Modifiers) -> Effects {
+    let effects = ui.key(key.clone(), modifiers, None).await;
+    let event = key_press(key, keyboard::key::Code::KeyC, modifiers);
+    if let Some(message) =
+        events::global_event(event, iced::event::Status::Ignored, window::Id::unique())
+    {
+        let _ = ui.send(message).await;
+    }
+    effects
+}
+
+// ⌘F, as macOS has it in a shell (Ctrl+Shift+F elsewhere: `platform::keys`).
+#[cfg(target_os = "macos")]
+#[test]
+fn command_f_in_a_shell_finds_text_in_its_scrollback() {
+    use crate::features::terminal::{self, find};
+    use iced::keyboard::{Key, Modifiers, key::Named};
+    let runtime = tokio::runtime::Runtime::new().expect("runtime");
+    let _entered = runtime.enter();
+    pollster::block_on(async {
+        let mut ui = Ui::open().await;
+        ui.terminal_in_panel();
+        ui.moves_focus = true;
+        let _ = ui.click("▣ terminal").await;
+        let id = ui.app.tabs[0].terminal.id().expect("a shell");
+        hover_shell(&mut ui).await;
+        shell_prints(&mut ui, "seq -f 'row-%g' 1 300; echo do''ne", "done").await;
+        let status = |ui: &Ui| ui.app.tabs[0].terminal.find_status(id);
+        let finding = |ui: &Ui| ui.app.tabs[0].terminal.finding(id);
+        let named = |name| (Key::Named(name), Modifiers::empty());
+
+        // The shell has the keys: the bar opens there, not History's Find.
+        let _ = ui.send(command_f()).await;
+        assert!(finding(&ui));
+        assert!(
+            !ui.app
+                .active_tab()
+                .expect("tab")
+                .history
+                .file_search_is_open()
+        );
+        // What is typed goes to the bar, and the newest match comes first.
+        let before = ui.app.tabs[0].terminal.screen_text(id);
+        ui.type_in("ROW-1").await;
+        assert_eq!(status(&ui), "111 of 111", "1, 10-19, 100-199");
+        assert_eq!(ui.app.tabs[0].terminal.screen_text(id), before);
+        let selected = |ui: &Ui| ui.app.tabs[0].terminal.selection(id);
+        assert_eq!(selected(&ui).as_deref(), Some("row-1"));
+        assert!(ui.shows("111 of 111"));
+
+        // Enter goes up, ⇧Enter down, around both ends.
+        let (enter, none) = named(Named::Enter);
+        let _ = press(&mut ui, enter.clone(), none).await;
+        assert_eq!(status(&ui), "110 of 111");
+        let _ = press(&mut ui, enter.clone(), Modifiers::SHIFT).await;
+        let _ = press(&mut ui, enter.clone(), Modifiers::SHIFT).await;
+        assert_eq!(status(&ui), "1 of 111");
+
+        // Whole words: only `row-1` itself, 300 lines up.
+        let toggle = find::Message::Toggle(crate::features::find_in_files::Toggle::Word);
+        let _ = ui
+            .send(Message::Terminals(terminal::Message::Find(id, toggle)))
+            .await;
+        assert_eq!(status(&ui), "1 of 1");
+
+        // Output that comes meanwhile is counted.
+        shell_prints(&mut ui, "echo row''-1; echo en''d", "end").await;
+        tokio::time::sleep(Duration::from_millis(250)).await;
+        let _ = ui.send(Message::PaintTerminal).await;
+        assert_eq!(status(&ui), "1 of 2");
+
+        // Esc closes it, leaves the match selected and gives the keys back.
+        let (escape, none) = named(Named::Escape);
+        let _ = press(&mut ui, escape.clone(), none).await;
+        assert!(!finding(&ui));
+        assert_eq!(selected(&ui).as_deref(), Some("row-1"));
+        let typed = ui.key(Key::Character("x".into()), none, Some("x")).await;
+        assert!(
+            typed.messages.iter().any(|m| m.contains("Write")),
+            "{typed:?}"
+        );
+
+        // The shell has the keys with the bar open (a click in it): Esc
+        // closes the bar, and is the shell's again after that.
+        let _ = ui.send(command_f()).await;
+        let point = Point::new(SHELL_X, terminal_header(&ui).at.y + 90.0);
+        let shell = Target {
+            at: point,
+            label: String::new(),
+        };
+        ui.click_into(&shell).await;
+        let first = press(&mut ui, escape.clone(), none).await;
+        assert!(!first.messages.iter().any(|m| m.contains("Write")));
+        assert!(!finding(&ui));
+        let second = press(&mut ui, escape, none).await;
+        assert!(second.messages.iter().any(|m| m.contains("Write")));
+
+        // Open again, it still knows what was looked for.
+        let _ = ui.send(command_f()).await;
+        assert!(status(&ui).ends_with("of 2"), "{}", status(&ui));
+    });
+}
+
 // Query the PTY dimensions directly through the POSIX shell.
 #[cfg(unix)]
 #[test]
@@ -10058,6 +10201,47 @@ fn shots_of_split_terminal() {
             let _ = ui.send(Message::Terminals(narrow)).await;
             ui.settle();
             ui.shoot(&dir, &format!("{theme}-split-terminal-narrow"));
+        }
+    });
+}
+
+/// Draws a shell's find bar over its matches, in each look, and in a
+/// narrow shell of a split.
+/// `GF_SHOT_DIR=<dir> cargo test -p gf-app -- --ignored shots_of_terminal_find`.
+#[cfg(target_os = "macos")]
+#[test]
+#[ignore = "writes screenshots; run by hand"]
+fn shots_of_terminal_find() {
+    let Some(dir) = std::env::var_os("GF_SHOT_DIR") else {
+        return;
+    };
+    let dir = std::path::PathBuf::from(dir);
+    std::fs::create_dir_all(&dir).expect("shot dir");
+    let runtime = tokio::runtime::Runtime::new().expect("runtime");
+    let _entered = runtime.enter();
+    pollster::block_on(async {
+        for theme in ["dark", "modern-light", "studio-dark", "studio-light"] {
+            let mut ui = Ui::open().await;
+            ui.app.set_theme(theme);
+            ui.moves_focus = true;
+            let _ = ui.send(Message::Key(Shortcut::ToggleTerminal)).await;
+            move_over(&mut ui, Point::new(800.0, 400.0)).await;
+            let line = "clear; for i in $(seq 40); do printf \"\\e[32mok\\e[0m test $i 한글 \\e[7mtest\\e[0m\\n\"; done; echo fin''ished";
+            shell_prints(&mut ui, line, "finished").await;
+            let _ = ui.send(command_f()).await;
+            ui.type_in("test").await;
+            ui.settle();
+            ui.shoot(&dir, &format!("{theme}-terminal-find"));
+            ui.type_in("zz").await;
+            ui.shoot(&dir, &format!("{theme}-terminal-find-none"));
+            for _ in 0..3 {
+                let _ = ui.send(Message::Key(Shortcut::SplitTerminal)).await;
+            }
+            move_over(&mut ui, Point::new(800.0, 400.0)).await;
+            ui.type_in(" ").await;
+            let _ = ui.send(command_f()).await;
+            ui.type_in("test").await;
+            ui.shoot(&dir, &format!("{theme}-terminal-find-narrow"));
         }
     });
 }

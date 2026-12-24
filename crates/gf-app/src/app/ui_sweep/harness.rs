@@ -150,6 +150,9 @@ pub(in crate::app) struct Ui {
     /// changed ([`Effects::repo_changed`]). Off unless a test or a sweep
     /// asks: it runs git eight times a click, most of the UI tests' time.
     pub(super) watch_repo: bool,
+    /// Widget operations are run, not only counted: the focus goes where
+    /// the app sends it.
+    pub moves_focus: bool,
     /// The widget state the window was last laid out with, as the running
     /// app keeps it between frames: text is shaped once, not on every
     /// press (that was most of a sweep's time).
@@ -244,6 +247,7 @@ impl Ui {
             others: Vec::new(),
             measure: !REACHING.get(),
             watch_repo: false,
+            moves_focus: false,
             widgets: std::cell::RefCell::default(),
             probes: std::cell::RefCell::default(),
             window: WINDOW,
@@ -313,7 +317,12 @@ impl Ui {
                         fx.messages.push(short(&m));
                         tasks.push_back(self.handle_native(m, fx));
                     }
-                    Ok(Some(Action::Widget(_))) => fx.widget_ops += 1,
+                    Ok(Some(Action::Widget(operation))) => {
+                        fx.widget_ops += 1;
+                        if self.moves_focus {
+                            self.simulator().operate(operation);
+                        }
+                    }
                     Ok(Some(Action::Clipboard(_))) => fx.clipboard += 1,
                     Ok(Some(Action::Window(_) | Action::Exit)) => fx.window += 1,
                     Ok(Some(_)) => {}

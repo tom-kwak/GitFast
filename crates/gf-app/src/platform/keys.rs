@@ -13,6 +13,8 @@ use std::borrow::Cow;
 
 use iced::keyboard::{Key, Modifiers, key};
 
+use crate::keymap::Chord;
+
 /// The label of the key that switches between gf's prompt and the tab's
 /// shell. F12 works everywhere; macOS also has ⌘T.
 pub const TERMINAL: &str = if cfg!(target_os = "macos") {
@@ -36,6 +38,26 @@ pub const TERMINAL_CLEAR: &str = if cfg!(target_os = "macos") {
     "⌘K"
 } else {
     "⌃⇧K"
+};
+
+/// Finds text in the shell: Windows Terminal's key off macOS, where Ctrl+F
+/// is the shell's (readline forward-char, vim page down).
+pub const TERMINAL_FIND: &str = if cfg!(target_os = "macos") {
+    "⌘F"
+} else {
+    "⌃⇧F"
+};
+/// The matches above and below, also while the shell has the keys. Ctrl+G
+/// stays with the shell off macOS (readline abort).
+pub const TERMINAL_FIND_OLDER: &str = if cfg!(target_os = "macos") {
+    "⌘⇧G"
+} else {
+    "⇧F3"
+};
+pub const TERMINAL_FIND_NEWER: &str = if cfg!(target_os = "macos") {
+    "⌘G"
+} else {
+    "F3"
 };
 
 /// Splits the shown shell: ⌘\ on macOS, VS Code's Ctrl+Shift+5
@@ -167,6 +189,54 @@ fn split_key_on(
         Key::Named(Named::ArrowLeft) => Some(TerminalKey::Pane { back: true }),
         Key::Named(Named::ArrowRight) => Some(TerminalKey::Pane { back: false }),
         _ => None,
+    }
+}
+
+/// Whether a press in a shell opens its find bar ([`TERMINAL_FIND`]).
+/// `find`: it is gf's Find shortcut, which may be moved; off macOS the
+/// shell keeps that one.
+pub fn opens_terminal_find(chord: Option<Chord>, find: bool) -> bool {
+    opens_find_on(cfg!(target_os = "macos"), chord, find)
+}
+
+fn opens_find_on(mac: bool, chord: Option<Chord>, find: bool) -> bool {
+    if mac { find } else { chord == Some(PC_FIND) }
+}
+
+const PC_FIND: Chord = Chord {
+    alt: false,
+    shift: true,
+    key: 'f',
+};
+
+/// Whether a next / previous match shortcut pressed in a shell is gf's:
+/// F3 (no chord) everywhere, ⌘G only on macOS.
+pub fn moves_terminal_match(chord: Option<Chord>) -> bool {
+    cfg!(target_os = "macos") || chord.is_none()
+}
+
+/// Whether gf keeps this press in a shell from it for the find bar
+/// (`finding`: which is open). ⌘ chords never reach a shell on macOS.
+pub fn find_keeps(k: &Key, modifiers: Modifiers, physical: key::Physical, finding: bool) -> bool {
+    find_keeps_on(cfg!(target_os = "macos"), k, modifiers, physical, finding)
+}
+
+fn find_keeps_on(
+    mac: bool,
+    k: &Key,
+    modifiers: Modifiers,
+    physical: key::Physical,
+    finding: bool,
+) -> bool {
+    match k.as_ref() {
+        Key::Named(key::Named::Escape) => finding && modifiers.is_empty(),
+        Key::Named(key::Named::F3) => {
+            finding && (modifiers.is_empty() || modifiers == Modifiers::SHIFT)
+        }
+        _ => {
+            !mac && modifiers == Modifiers::CTRL | Modifiers::SHIFT
+                && matches!(k.to_latin(physical), Some('f' | 'F'))
+        }
     }
 }
 
@@ -402,6 +472,33 @@ mod tests {
             terminal_key_on(false, &Key::Named(Named::F12), Modifiers::empty(), arrow),
             Some(TerminalKey::Toggle)
         );
+    }
+
+    #[test]
+    fn a_shell_keeps_ctrl_f_and_gives_escape_only_to_an_open_find_bar() {
+        use key::{Code, Named, Physical};
+        let f = Key::Character("f".into());
+        let korean_f = Key::Character("ㄹ".into());
+        let key_f = Physical::Code(Code::KeyF);
+        let pc = Modifiers::CTRL | Modifiers::SHIFT;
+        assert!(find_keeps_on(false, &korean_f, pc, key_f, false));
+        assert!(!find_keeps_on(false, &f, Modifiers::CTRL, key_f, true));
+        assert!(!find_keeps_on(true, &f, pc, key_f, true));
+        let escape = Key::Named(Named::Escape);
+        let f3 = Key::Named(Named::F3);
+        let any = Physical::Code(Code::Escape);
+        for mac in [true, false] {
+            for key in [&escape, &f3] {
+                assert!(find_keeps_on(mac, key, Modifiers::empty(), any, true));
+                assert!(!find_keeps_on(mac, key, Modifiers::empty(), any, false));
+            }
+            assert!(find_keeps_on(mac, &f3, Modifiers::SHIFT, any, true));
+        }
+        // ⌘F, moved or not, on macOS; Ctrl+Shift+F elsewhere.
+        assert!(opens_find_on(true, None, true));
+        assert!(!opens_find_on(true, Some(PC_FIND), false));
+        assert!(opens_find_on(false, Some(PC_FIND), false));
+        assert!(!opens_find_on(false, None, true));
     }
 
     #[test]

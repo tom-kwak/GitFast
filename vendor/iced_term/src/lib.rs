@@ -4,6 +4,7 @@ pub mod bindings;
 pub mod settings;
 
 mod backend;
+mod find;
 mod font;
 mod terminal;
 mod theme;
@@ -15,8 +16,9 @@ pub use alacritty_terminal::selection::SelectionType;
 pub use alacritty_terminal::term::ClipboardType;
 pub use alacritty_terminal::term::TermMode;
 pub use backend::Command as BackendCommand;
+pub use find::{Found, Seek};
 pub use foreground::Foreground;
 pub use backend::{LinkAction, MouseButton};
-pub use terminal::{Command, Event, EventSource, ScrollPosition, Terminal};
+pub use terminal::{Command, Event, EventSource, FindColors, ScrollPosition, Terminal};
 pub use theme::{ColorPalette, Theme};
 pub use view::TerminalView;

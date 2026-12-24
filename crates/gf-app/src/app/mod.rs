@@ -2235,6 +2235,15 @@ impl App {
             .is_some_and(|tab| tab.terminal.needs_paint())
         {
             subs.push(iced::time::every(Duration::from_millis(16)).map(|_| Message::PaintTerminal));
+        } else if self
+            .active_tab()
+            .is_some_and(|tab| tab.terminal.find_stale())
+        {
+            // The last output before a pause: its matches are counted once
+            // it is their turn.
+            subs.push(
+                iced::time::every(Duration::from_millis(100)).map(|_| Message::PaintTerminal),
+            );
         }
         Subscription::batch(subs)
     }
