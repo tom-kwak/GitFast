@@ -113,11 +113,20 @@ impl<'a> Sim<'a> {
         }
     }
 
-    /// Runs a task's operation on the widgets, then a frame: a list that
-    /// was scrolled says where it is now.
-    pub fn operate(&mut self, operation: &mut dyn widget::Operation) {
+    /// Runs a widget operation (a focus, a scroll) as the runtime would.
+    pub fn operate(&mut self, mut operation: Box<dyn widget::Operation>) {
         let (ui, renderer) = self.parts();
-        ui.operate(renderer, operation);
+        loop {
+            ui.operate(renderer, operation.as_mut());
+            match operation.finish() {
+                widget::operation::Outcome::Chain(next) => operation = next,
+                _ => return,
+            }
+        }
+    }
+
+    /// Draws a frame, as after every event in the running app.
+    pub fn redraw(&mut self) {
         let now = iced_test::core::time::Instant::now();
         self.simulate([Event::Window(window::Event::RedrawRequested(now))]);
     }

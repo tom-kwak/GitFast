@@ -171,16 +171,20 @@ impl App {
                     crate::platform::keys::TERMINAL_PANE,
                 ));
                 use crate::platform::keys::{
-                    TERMINAL_CLEAR, TERMINAL_COPY, TERMINAL_MOVEMENT, TERMINAL_PASTE,
+                    TERMINAL_CLEAR, TERMINAL_COPY, TERMINAL_FIND, TERMINAL_FIND_NEWER,
+                    TERMINAL_FIND_OLDER, TERMINAL_MOVEMENT, TERMINAL_PASTE,
                 };
                 lines.push(format!(
                     "in a shell: {TERMINAL_COPY} copy · {TERMINAL_PASTE} paste · {TERMINAL_CLEAR} clear · ⇧Enter new line · {TERMINAL_MOVEMENT} · right-click menu"
+                ));
+                lines.push(format!(
+                    "in a shell: {TERMINAL_FIND} find · Enter / {TERMINAL_FIND_OLDER} previous (up) · ⇧Enter / {TERMINAL_FIND_NEWER} next · ⌥⌘C/W/R case/word/regex · Esc closes, the match stays selected"
                 ));
                 lines.push("refs: ⌘-click marks branches · ⇧-click or ⇧↑/↓ selects a range · . then d reviews deletion".into());
                 lines.push(
                     "file lists: T switches list / tree · ↑/↓ skip open folders · - folds the current folder · Enter unfolds".into(),
                 );
-                lines.push("history ⌘F finds files or commits · ⇥ switches mode · ↑/↓ move · Enter opens the selection · Esc closes".into());
+                lines.push("⌘F find in history: commits by message or hash, files to see their history · ↑/↓ move · ⇥ commits / files · Enter opens · Esc closes".into());
                 lines.push("working tree . then v opens the full file · code view ⌘A select all · ⌘C copy · Esc close".into());
                 lines.push("working tree ⌘-click / ⇧-click / ⇧↑/↓ selects several files · ⌘A all · right-click, Space or d acts on all · Esc clears".into());
                 lines.push("file viewer / blame ⌘F find · Enter / ⌘G next · ⇧Enter / ⌘⇧G previous · Esc closes search".into());

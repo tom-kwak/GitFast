@@ -858,6 +858,26 @@ async fn option_keys_search_again_and_the_input_method_keeps_its_keys() {
 }
 
 #[tokio::test]
+async fn composing_that_ends_in_another_tab_leaves_no_field_waiting() {
+    let mut ui = Ui::open().await;
+    let other = super::ui_sweep::Fixture::new();
+    let path = other.repo.path().to_path_buf();
+    ui.others.push(other);
+    let _ = ui.send(Message::Open(path)).await;
+    let _ = ui.send(Message::Tabs(tabs::Message::Select(0))).await;
+    let _ = ui.send(Message::Composing(true)).await;
+    let composing = |ui: &Ui| {
+        let state = |tab: &RepoTab| (tab.find_in_files.composing, tab.terminal.composing);
+        ui.app.tabs.iter().map(state).collect::<Vec<_>>()
+    };
+    assert_eq!(composing(&ui), [(true, true), (false, false)]);
+
+    let _ = ui.send(Message::Tabs(tabs::Message::Select(1))).await;
+    let _ = ui.send(Message::Composing(false)).await;
+    assert_eq!(composing(&ui), [(false, false); 2]);
+}
+
+#[tokio::test]
 async fn find_in_files_from_the_file_viewer_searches_the_selected_text() {
     let mut ui = Ui::open_with(|repo| {
         repo.write("solo.txt", "solo needle\n");

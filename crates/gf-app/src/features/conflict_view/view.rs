@@ -12,6 +12,7 @@ use iced::{Color, Element, Length};
 use super::model::Resolution;
 use super::{EDITOR, LIST, Message, RAILS, State};
 use crate::theme::{Tokens, style};
+use crate::widgets::withhold::withhold;
 use crate::widgets::{self, dim, mono, shift, virtual_list};
 
 const FILES: &str = "conflict-files";
@@ -735,7 +736,12 @@ impl State {
             .line_height(iced::widget::text::LineHeight::Absolute(rh.into()))
             .height(Length::Fixed(height));
         Some(shift::wheel(
-            shift::shift(editor, self.pan[1], top, Some(self.editor_content_width(t))),
+            shift::shift(
+                withhold(editor),
+                self.pan[1],
+                top,
+                Some(self.editor_content_width(t)),
+            ),
             Message::EditorWheel,
         ))
     }

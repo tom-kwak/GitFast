@@ -309,6 +309,30 @@ async fn an_edited_file_keeps_its_edits_when_it_changes_on_disk() {
 }
 
 #[tokio::test]
+async fn shortcuts_type_nothing_in_the_editor() {
+    use iced::keyboard::{Key as Press, Modifiers};
+    let mut ui = long_list().await;
+    ui.moves_focus = true;
+    find_needle(&mut ui).await;
+    send(&mut ui, Files::Viewer(Code::StartEdit)).await;
+    let typed = |messages: &[String]| messages.iter().any(|m| m.contains("Act("));
+    let letter = |c: &str| Press::Character(c.into());
+    let plain = ui.key(letter("x"), Modifiers::empty(), Some("x")).await;
+    assert!(typed(&plain.messages), "the editor has the keys: {plain:?}");
+    for (modifiers, text) in [
+        (Modifiers::COMMAND, "s"),
+        (Modifiers::COMMAND | Modifiers::ALT, "∫"),
+    ] {
+        // Off macOS, Ctrl+Alt with a character to type is AltGr.
+        if modifiers.alt() && !cfg!(target_os = "macos") {
+            continue;
+        }
+        let fx = ui.key(letter("b"), modifiers, Some(text)).await;
+        assert!(!typed(&fx.messages), "{fx:?}");
+    }
+}
+
+#[tokio::test]
 async fn command_enter_in_the_editor_does_not_commit() {
     let mut ui = files().await;
     let repo = &ui.fixture.repo;

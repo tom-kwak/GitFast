@@ -19,6 +19,7 @@ use crate::theme::{Tokens, style};
 use crate::widgets::file_search;
 use crate::widgets::shift;
 use crate::widgets::virtual_list::{SCROLLBAR, ScrollPos};
+use crate::widgets::withhold::withhold;
 use crate::widgets::{self, colored, dim};
 
 /// What an unsaved edit is in the way of.
@@ -380,7 +381,7 @@ impl State {
         #[allow(clippy::cast_possible_truncation, clippy::cast_sign_loss)]
         let page = ((draft.scroll.height / rh) as usize).max(2) - 1;
         let selected = draft.content.cursor().selection.is_some();
-        text_editor::TextEditor::new(&draft.content)
+        let editor = text_editor::TextEditor::new(&draft.content)
             .id(self.place.editor())
             .font(crate::platform::mono_font())
             .size(t.font_size)
@@ -407,8 +408,8 @@ impl State {
                     color: Some(*color),
                     font: None,
                 },
-            )
-            .into()
+            );
+        withhold(editor)
     }
 
     /// The search matches in view, drawn under the text.

@@ -1,16 +1,15 @@
-//! Routes commit searches and reveals results in their original graph scope.
+//! Runs History's search and reveals the commits it finds in their original graph scope.
 
 use std::time::Duration;
 
 use gf_core::model::{Oid, RepoId};
 use iced::Task;
-use iced::widget::operation;
 
 use super::{App, Message, dialogs::Purpose, reveal::ASK_OVER};
 use crate::features::dialog::{Dialog, Severity};
 use crate::features::history::{
     commit_search::{self, Hit, Scope},
-    search::{self, Mode},
+    search::{self, Row, Section},
 };
 use crate::repo_tab::RepoTab;
 
@@ -24,11 +23,13 @@ fn scope(tab: &RepoTab) -> Scope {
 }
 
 impl App {
-    /// Keep the search open across branch, tag and ref changes.
+    /// Keeps the search open across branch, tag and ref changes. It does not
+    /// take the keyboard: the change can come from the refs panel, a shell
+    /// or a fetch in the background.
     pub(super) fn sync_history_search(&mut self) -> Task<Message> {
         let Some(tab) = self
             .active_tab_mut()
-            .filter(|tab| tab.history.file_search_is_open())
+            .filter(|tab| tab.history.search_is_open())
         else {
             return Task::none();
         };
@@ -37,59 +38,63 @@ impl App {
             return Task::none();
         }
         tab.history.search_scope = Some(current);
-        let task = self.restart_history_search();
-        // A `git switch` typed in the shell must not pull the keys out of it.
-        if self.dialog.is_none() && !self.terminal_has_focus() {
-            Task::batch([task, operation::focus(search::INPUT_ID)])
-        } else {
-            task
-        }
+        self.restart_history_search()
     }
 
-    pub(super) fn set_history_search_mode(&mut self, mode: Mode) -> Task<Message> {
-        let Some(tab) = self
-            .active_tab_mut()
-            .filter(|tab| tab.history.file_search_is_open() && tab.history.search_mode != mode)
-        else {
+    /// The search is on screen again after another view was: it takes the
+    /// keyboard, and its list, drawn anew at the top, goes back to where it
+    /// was.
+    pub(super) fn history_search_reshown(&mut self) -> Task<Message> {
+        let focus = self.focus_shown_history_search();
+        let scroll = self
+            .active_tab()
+            .filter(|_| self.history_search_shown())
+            .and_then(|tab| tab.history.search_state())
+            .map_or_else(Task::none, search::State::restore_scroll);
+        Task::batch([scroll, focus])
+    }
+
+    /// The user turned to the search (a button of its panel took the
+    /// keyboard from the field): its field has it again.
+    pub(super) fn focus_shown_history_search(&mut self) -> Task<Message> {
+        if !self.history_search_shown() {
             return Task::none();
-        };
-        tab.history.search_mode = mode;
-        Task::batch([
-            self.restart_history_search(),
-            operation::focus(search::INPUT_ID),
-        ])
+        }
+        self.focus_pane(crate::nav::Pane::History);
+        self.restore_focus()
     }
 
     pub(super) fn restart_history_search(&mut self) -> Task<Message> {
         let Some(tab) = self
             .active_tab_mut()
-            .filter(|tab| tab.history.file_search_is_open())
+            .filter(|tab| tab.history.search_is_open())
         else {
             return Task::none();
         };
         tab.history.reset_search_results();
-        match tab.history.search_mode {
-            Mode::Files => self.restart_file_search(),
-            Mode::Commits => self.run_commit_search(),
-        }
+        Task::batch([self.run_commit_search(), self.restart_file_search()])
+    }
+
+    /// Looks one section up again after it failed.
+    pub(super) fn retry_history_search(&mut self, section: Section) -> Task<Message> {
+        self.focus_pane(crate::nav::Pane::History);
+        let retry = match section {
+            Section::Commits => self.run_commit_search(),
+            Section::Files => self.restart_file_search(),
+        };
+        Task::batch([retry, self.restore_focus()])
     }
 
     pub(super) fn query_history_search(&mut self, query: String) -> Task<Message> {
-        let Some(tab) = self
-            .active_tab_mut()
-            .filter(|tab| tab.history.file_search_is_open())
-        else {
+        if !self
+            .active_tab()
+            .is_some_and(|tab| tab.history.search_is_open())
+        {
             return Task::none();
-        };
-        match tab.history.search_mode {
-            Mode::Files => self.query_file_search(query),
-            Mode::Commits => {
-                if let Some(search) = tab.history.search_state_mut() {
-                    search.query_changed(query);
-                }
-                self.run_commit_search()
-            }
         }
+        // The files first: they take the query for both.
+        let files = self.query_file_search(query);
+        Task::batch([files, self.run_commit_search()])
     }
 
     fn run_commit_search(&mut self) -> Task<Message> {
@@ -101,10 +106,10 @@ impl App {
         };
         let term = search.query().trim().to_owned();
         if term.is_empty() {
-            search.reset_results();
             tab.history.commit_search.clear();
             return Task::none();
         }
+        search.pending(Section::Commits);
         let repo = tab.repo.clone();
         let id = repo.id();
         let query = scope(tab).query();
@@ -135,60 +140,74 @@ impl App {
         generation: u64,
         result: Result<Vec<Hit>, String>,
     ) -> Task<Message> {
+        let row_height = search::row_height(&self.tokens);
         let Some(tab) = self.current_commit_search(id, generation) else {
             return Task::none();
         };
         let state = &mut tab.history.commit_search;
         state.cancel = None;
-        match result {
+        let excerpts = match result {
             Ok(mut hits) => {
                 state.truncated = hits.len() > gf_git::COMMIT_SEARCH_LIMIT;
                 hits.truncate(gf_git::COMMIT_SEARCH_LIMIT);
-                let count = hits.len();
                 state.set_hits(hits);
-                if let Some(search) = tab.history.search_state_mut() {
-                    search.results(count);
-                }
-                search::State::scroll_to_top()
+                Some(state.excerpts())
             }
             Err(error) => {
                 state.error = Some(error);
-                Task::none()
+                None
             }
+        };
+        let Some(search) = tab.history.search_state_mut() else {
+            return Task::none();
+        };
+        match excerpts {
+            Some(excerpts) => search.commits_found(excerpts),
+            None => search.failed(Section::Commits),
         }
+        search.scroll_to_results(row_height)
     }
 
     fn current_commit_search(&mut self, id: RepoId, generation: u64) -> Option<&mut RepoTab> {
         self.active_tab_mut().filter(|tab| {
             tab.repo.id() == id
-                && tab.history.file_search_is_open()
-                && tab.history.search_mode == Mode::Commits
+                && tab.history.search_is_open()
                 && tab.history.search_scope.as_ref() == Some(&scope(tab))
                 && tab.history.commit_search.generation == generation
         })
     }
 
-    pub(super) fn activate_history_search(&mut self, row: usize) -> Task<Message> {
+    /// Mouse and ⏎ both land here.
+    pub(super) fn activate_history_search(&mut self, row: Row) -> Task<Message> {
+        let row_height = search::row_height(&self.tokens);
+        let Some(tab) = self.active_tab_mut() else {
+            return Task::none();
+        };
+        if tab.history.commit_search.locating {
+            return Task::none();
+        }
+        let Some(search) = tab.history.search_state_mut() else {
+            return Task::none();
+        };
+        match search.activate(row) {
+            Some(Row::Commit(index)) => self.activate_found_commit(index),
+            Some(Row::File(index)) => self.activate_file_search(index),
+            Some(Row::Notice(section)) => self.retry_history_search(section),
+            Some(Row::More(_)) => {
+                let scroll = search.scroll_to_selected(row_height);
+                self.focus_pane(crate::nav::Pane::History);
+                Task::batch([scroll, self.restore_focus()])
+            }
+            Some(Row::Header(_) | Row::Excerpt(_)) | None => Task::none(),
+        }
+    }
+
+    fn activate_found_commit(&mut self, index: usize) -> Task<Message> {
         let tokens = self.tokens.clone();
         let Some(tab) = self.active_tab_mut() else {
             return Task::none();
         };
-        if tab.history.search_mode == Mode::Files {
-            return self.activate_file_search(row);
-        }
-        let state = &tab.history.commit_search;
-        if state.locating || state.error.is_some() {
-            return Task::none();
-        }
-        if tab
-            .history
-            .search_state_mut()
-            .and_then(|search| search.activate(row))
-            .is_none()
-        {
-            return Task::none();
-        }
-        let Some(hit) = tab.history.commit_search.hits.get(row) else {
+        let Some(hit) = tab.history.commit_search.hits.get(index) else {
             return Task::none();
         };
         let oid = hit.id.clone();
@@ -244,6 +263,9 @@ impl App {
                     Some(other.err().unwrap_or_else(|| {
                         format!("{} is no longer in this history", oid.short())
                     }));
+                if let Some(search) = tab.history.search_state_mut() {
+                    search.failed(Section::Commits);
+                }
                 return Task::none();
             }
         };
@@ -279,7 +301,7 @@ impl App {
         let Some(tab) = self.current_commit_search(id, generation) else {
             return Task::none();
         };
-        tab.history.close_file_search();
+        tab.history.close_search();
         tab.history.reveal_search_after_load(oid.clone(), rows);
         let scroll = tab.history.restore_graph_scroll();
         self.focus_pane(crate::nav::Pane::History);
@@ -296,7 +318,7 @@ impl App {
         scroll: Task<crate::features::history::Message>,
     ) -> Task<Message> {
         if let Some(tab) = self.active_tab_mut() {
-            tab.history.close_file_search();
+            tab.history.close_search();
         }
         self.focus_pane(crate::nav::Pane::History);
         Task::batch([scroll.map(Message::History), self.show_history_commit(oid)])

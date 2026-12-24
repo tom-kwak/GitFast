@@ -9,6 +9,7 @@ use iced::{Element, Length};
 
 use crate::feature::{Cx, Feature, Update};
 use crate::theme::style;
+use crate::widgets::withhold::withhold;
 use crate::widgets::{self, colored};
 
 /// Conventional soft limit for the summary line.
@@ -291,41 +292,45 @@ impl Feature for State {
             t.dim
         };
         let summary = row![
-            text_input(&t.action("summary — what changed"), &self.summary)
-                .id(SUMMARY_ID)
-                .on_input(Message::Summary)
-                .on_submit(Message::SummaryDone)
-                .font(widgets::text_font(t))
-                .size(t.font_size)
-                .padding(t.pad(4.0, 4.0))
-                .style(style::field_input(t)),
+            withhold(
+                text_input(&t.action("summary — what changed"), &self.summary)
+                    .id(SUMMARY_ID)
+                    .on_input(Message::Summary)
+                    .on_submit(Message::SummaryDone)
+                    .font(widgets::text_font(t))
+                    .size(t.font_size)
+                    .padding(t.pad(4.0, 4.0))
+                    .style(style::field_input(t))
+            ),
             colored(t, format!("{len}/{SUMMARY_SOFT}"), len_color),
         ]
         .spacing(6)
         .align_y(iced::Alignment::Center);
 
         let body = self.details_open.then(|| {
-            text_editor(&self.body)
-                .id(BODY_ID)
-                .placeholder("Description (optional)")
-                .padding(t.pad(5.0, 4.0))
-                .on_action(Message::Body)
-                .font(widgets::text_font(t))
-                .size(t.font_size)
-                .height(Length::Fill)
-                .key_binding(|key| {
-                    use iced::keyboard::{Key, key::Named};
-                    if key.modifiers.command()
-                        && matches!(key.key.as_ref(), Key::Named(Named::Enter))
-                    {
-                        Some(text_editor::Binding::Custom(Message::Submit {
-                            amend: false,
-                        }))
-                    } else {
-                        text_editor::Binding::from_key_press(key)
-                    }
-                })
-                .style(style::text_area(t))
+            withhold(
+                text_editor(&self.body)
+                    .id(BODY_ID)
+                    .placeholder("Description (optional)")
+                    .padding(t.pad(5.0, 4.0))
+                    .on_action(Message::Body)
+                    .font(widgets::text_font(t))
+                    .size(t.font_size)
+                    .height(Length::Fill)
+                    .key_binding(|key| {
+                        use iced::keyboard::{Key, key::Named};
+                        if key.modifiers.command()
+                            && matches!(key.key.as_ref(), Key::Named(Named::Enter))
+                        {
+                            Some(text_editor::Binding::Custom(Message::Submit {
+                                amend: false,
+                            }))
+                        } else {
+                            text_editor::Binding::from_key_press(key)
+                        }
+                    })
+                    .style(style::text_area(t)),
+            )
         });
 
         let loading = Some("loading…");
@@ -439,7 +444,7 @@ impl Feature for State {
         let content = iced::widget::Column::new()
             .extend(identity)
             .push(summary)
-            .extend(body.map(Element::from))
+            .extend(body)
             .extend(above)
             .push(buttons)
             .spacing(4);

@@ -67,6 +67,12 @@ impl State {
             )),
             None => summary.push(("Reading its status…".into(), Part::Dim)),
         }
+        if c.is_base {
+            summary.push((
+                "Base: other worktrees here merge into this branch".into(),
+                Part::Dim,
+            ));
+        }
         if c.tree.locked {
             summary.push((
                 "Locked: it can't be removed until unlocked".into(),

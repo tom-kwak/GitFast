@@ -20,6 +20,7 @@ use iced::{Color, Element, Length, Padding, mouse};
 use crate::repo_tab::RepoTab;
 use crate::theme::{Tokens, style};
 use crate::widgets::fuzzy::{self, fuzzy};
+use crate::widgets::withhold::withhold;
 use crate::widgets::{self, colored, dim, format};
 
 pub const FILTER_ID: &str = "gf-tab-list-filter";
@@ -169,13 +170,15 @@ impl State {
         let accent = t.accent();
         let filter = row![
             widgets::glyph(t, "❯", accent),
-            text_input("filter tabs", &self.filter)
-                .id(FILTER_ID)
-                .on_input(Message::Filter)
-                .font(widgets::text_font(t))
-                .size(t.font_size)
-                .padding(t.pad(3.0, 3.0))
-                .style(style::field_input(t)),
+            withhold(
+                text_input("filter tabs", &self.filter)
+                    .id(FILTER_ID)
+                    .on_input(Message::Filter)
+                    .font(widgets::text_font(t))
+                    .size(t.font_size)
+                    .padding(t.pad(3.0, 3.0))
+                    .style(style::field_input(t))
+            ),
         ]
         .spacing(6)
         .align_y(iced::Alignment::Center);

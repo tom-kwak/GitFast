@@ -628,7 +628,8 @@ impl App {
                 };
                 tab.all_branches = !tab.all_branches;
                 let id = tab.repo.id();
-                self.request_parts(id, Parts::HISTORY)
+                let load = self.request_parts(id, Parts::HISTORY);
+                Task::batch([load, self.focus_shown_history_search()])
             }
             history::Output::LoadMore => {
                 let Some(tab) = self.active_tab_mut() else {
@@ -660,7 +661,7 @@ impl App {
                 };
                 tab.sidebar.clear_selection();
                 tab.history.set_revision(None);
-                Task::none()
+                self.focus_shown_history_search()
             }
             history::Output::NewBranchAt(oid) => {
                 self.new_branch_dialog(Some(oid.to_string()), true)

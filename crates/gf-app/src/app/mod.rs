@@ -995,12 +995,17 @@ impl App {
             }
             Message::Composing(active) => {
                 self.composing = active;
-                if let Some(tab) = self.active_tab_mut() {
+                // Only the tab in front has a field to compose in. The end
+                // can come after another one was brought there.
+                for (i, tab) in self.tabs.iter_mut().enumerate() {
+                    let active = active && i == self.active;
                     tab.find_in_files.composing = active;
+                    tab.terminal.composing = active;
+                    if let Some(search) = tab.history.search_state_mut() {
+                        search.composing = active;
+                    }
                 }
-                self.update(Message::History(history::Message::Search(
-                    history::search::Message::Composing(active),
-                )))
+                Task::none()
             }
             Message::EditorsFound(found) => self.editors_found(found),
             Message::UpdateCheck { manual } => self.check_for_update(manual),
@@ -1037,7 +1042,7 @@ impl App {
                     && self.tabs[i].terminal.id() == Some(id)
                     && self.terminal_has_focus();
                 let task = match (self.tabs[i].terminal.update(id, cmd), focused) {
-                    (Some(true), true) => self.tabs[i].terminal.focus(),
+                    (Some(true), true) => self.tabs[i].terminal.restore_focus(),
                     (Some(false), true) => self.hide_terminal(),
                     _ => Task::none(),
                 };
@@ -1114,6 +1119,7 @@ impl App {
                     sidebar::Message::Select(_)
                         | sidebar::Message::RightClick(_)
                         | sidebar::Message::Toggle(_)
+                        | sidebar::Message::Filter(_)
                         | sidebar::Message::ToggleBranch(_)
                         | sidebar::Message::SelectBranchRange(_)
                 ) {
@@ -1255,34 +1261,19 @@ impl App {
                     None => task,
                 }
             }
-            Message::History(history::Message::FindFile) => self.open_file_search(),
+            Message::History(history::Message::Find) => self.open_history_search(),
             Message::History(history::Message::Search(history::search::Message::QueryChanged(
                 query,
             ))) => self.query_history_search(query),
             Message::History(history::Message::Search(history::search::Message::Dismiss)) => {
-                self.close_file_search()
+                self.close_history_search()
             }
             Message::History(history::Message::Search(history::search::Message::Activate(row))) => {
                 self.activate_history_search(row)
             }
-            Message::History(history::Message::Search(history::search::Message::Mode(mode))) => {
-                self.set_history_search_mode(mode)
-            }
-            Message::History(history::Message::Search(history::search::Message::Retry)) => {
-                let task = self.restart_history_search();
-                Task::batch([task, self.restore_focus()])
-            }
-            Message::History(history::Message::Search(history::search::Message::Composing(
-                active,
-            ))) => {
-                if let Some(search) = self
-                    .active_tab_mut()
-                    .and_then(|tab| tab.history.search_state_mut())
-                {
-                    search.composing = active;
-                }
-                Task::none()
-            }
+            Message::History(history::Message::Search(history::search::Message::Retry(
+                section,
+            ))) => self.retry_history_search(section),
             Message::History(m) => {
                 // Shift-click selects a range, ⌘-click adds/removes one.
                 let m = match m {
@@ -1361,7 +1352,7 @@ impl App {
                 match role {
                     diff_view::Role::Request => self.requests_shown(),
                     diff_view::Role::Local => self.show_first_change(),
-                    diff_view::Role::Commit => Task::none(),
+                    diff_view::Role::Commit => self.history_search_reshown(),
                 }
             }
             Message::ShowTerminalTab => self.open_terminal(),
@@ -2028,6 +2019,9 @@ impl App {
                 }
                 self.settings.appearance.show_history = !self.settings.appearance.show_history;
                 self.save_settings();
+                if self.history_search_shown() {
+                    return self.history_search_reshown();
+                }
                 self.active_tab()
                     .filter(|tab| {
                         self.settings.appearance.show_history
@@ -2153,7 +2147,7 @@ impl App {
             }
             // The file viewer and blame take ⌘F themselves (see `focus`); in the
             // main window it searches the history's files.
-            Shortcut::FindInFile => self.find_file_shortcut(),
+            Shortcut::FindInFile => self.find_in_history_shortcut(),
             Shortcut::FindInFiles => self.open_find_in_files(None),
             // Taken by the file viewer (see `focus`).
             Shortcut::BlameInViewer | Shortcut::Save => Task::none(),
@@ -2252,6 +2246,15 @@ impl App {
             .is_some_and(|tab| tab.terminal.needs_paint())
         {
             subs.push(iced::time::every(Duration::from_millis(16)).map(|_| Message::PaintTerminal));
+        } else if self
+            .active_tab()
+            .is_some_and(|tab| tab.terminal.find_stale())
+        {
+            // The last output before a pause: its matches are counted once
+            // it is their turn.
+            subs.push(
+                iced::time::every(Duration::from_millis(100)).map(|_| Message::PaintTerminal),
+            );
         }
         Subscription::batch(subs)
     }

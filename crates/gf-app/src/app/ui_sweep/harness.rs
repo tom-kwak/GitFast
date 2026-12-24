@@ -153,6 +153,9 @@ pub(in crate::app) struct Ui {
     /// Whether what tasks ask of the widgets (scrolling a list) is done,
     /// not only counted. Off unless a test asks: it lays the window out.
     pub scrolls: bool,
+    /// Widget operations are run, not only counted: the focus goes where
+    /// the app sends it.
+    pub moves_focus: bool,
     /// The widget state the window was last laid out with, as the running
     /// app keeps it between frames: text is shaped once, not on every
     /// press (that was most of a sweep's time).
@@ -248,6 +251,7 @@ impl Ui {
             measure: !REACHING.get(),
             watch_repo: false,
             scrolls: false,
+            moves_focus: false,
             widgets: std::cell::RefCell::default(),
             probes: std::cell::RefCell::default(),
             window: WINDOW,
@@ -317,14 +321,18 @@ impl Ui {
                         fx.messages.push(short(&m));
                         tasks.push_back(self.handle_native(m, fx));
                     }
-                    Ok(Some(Action::Widget(mut operation))) => {
+                    Ok(Some(Action::Widget(operation))) => {
                         fx.widget_ops += 1;
-                        if self.scrolls {
+                        if self.scrolls || self.moves_focus {
                             let mut sim = self.simulator();
-                            sim.operate(operation.as_mut());
-                            let messages: Vec<_> = sim.into_messages().collect();
-                            for m in messages {
-                                tasks.push_back(self.handle_native(m, fx));
+                            sim.operate(operation);
+                            if self.scrolls {
+                                // A list that was scrolled says where it is now.
+                                sim.redraw();
+                                let messages: Vec<_> = sim.into_messages().collect();
+                                for m in messages {
+                                    tasks.push_back(self.handle_native(m, fx));
+                                }
                             }
                         }
                     }
