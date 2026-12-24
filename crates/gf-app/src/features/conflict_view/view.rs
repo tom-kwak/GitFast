@@ -769,7 +769,12 @@ impl State {
             .on_action(Message::EditAction)
             .style(style::text_area(t))
             .highlight_with::<crate::highlight::editor::Editor>(
-                (self.path.clone(), t.clone()),
+                crate::highlight::editor::Settings {
+                    path: self.path.clone(),
+                    tokens: t.clone(),
+                    view: 0..usize::MAX,
+                    lines: content.line_count(),
+                },
                 |color, _| iced::advanced::text::highlighter::Format {
                     color: Some(*color),
                     font: None,

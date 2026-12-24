@@ -19,7 +19,11 @@ fn file_viewport_grows_with_the_window_in_both_modes() {
     let mut renderer = headless_renderer();
     for split in [false, true] {
         let state = prepared_view("a line\n", split);
-        let ids: &[_] = if split { &COMPARE_LISTS } else { &[LIST_ID] };
+        let ids: &[_] = if split {
+            &COMPARE_LISTS
+        } else {
+            &[WINDOW_LIST]
+        };
         let mut viewport = |size| {
             let mut ui = UserInterface::build(
                 state.view(Cx {
@@ -95,7 +99,11 @@ fn bench_large_file_scroll() {
                     cache,
                     &mut renderer,
                 );
-                let ids: &[_] = if split { &COMPARE_LISTS } else { &[LIST_ID] };
+                let ids: &[_] = if split {
+                    &COMPARE_LISTS
+                } else {
+                    &[WINDOW_LIST]
+                };
                 for &id in ids {
                     ui.operate(
                         &renderer,
@@ -145,7 +153,11 @@ fn bench_long_file_wheel_actions() {
         ("split left horizontal", true, 0, Vector::new(60.0, 0.0)),
         ("split right horizontal", true, 2, Vector::new(60.0, 0.0)),
     ] {
-        let ids: &[_] = if split { &COMPARE_LISTS } else { &[LIST_ID] };
+        let ids: &[_] = if split {
+            &COMPARE_LISTS
+        } else {
+            &[WINDOW_LIST]
+        };
         let mut state = prepared_view(&file, split);
         let mut ui = UserInterface::build(
             state.view(Cx {
@@ -322,6 +334,77 @@ impl Operation for ScrollOffsets {
         if let Some(index) = self.ids.iter().position(|target| Some(target) == id) {
             self.bounds[index] = Some(bounds);
             self.positions[index] = translation;
+        }
+    }
+}
+
+/// `cargo test --release -p gf-app -- --ignored --nocapture bench_editing`:
+/// opening the editor and one key near the top (the worst place) and the
+/// end of the file.
+#[test]
+#[ignore = "manual performance benchmark"]
+fn bench_editing() {
+    use iced::widget::text_editor::{Action, Edit};
+    let _ = highlight::init(None);
+    let tokens = crate::theme::preset("dark");
+    let mut renderer = headless_renderer();
+    for lines in [1_000_usize, 4_900] {
+        let source = include_str!("mod.rs").lines().cycle().take(lines);
+        let file = source.flat_map(|line| [line, "\n"]).collect::<String>();
+        for line in [5, lines - 60] {
+            let path = Path::new("sample.rs");
+            let mut state = tests::state();
+            state.path = path.into();
+            let mut document = Document::from_bytes(path, file.clone().into_bytes());
+            if let Document::Text(code) = &mut document {
+                code.regular = true;
+            }
+            let _ = state.update(Message::Loaded(state.request, Ok(Arc::new(document))));
+            #[allow(clippy::cast_precision_loss)]
+            let offset = line as f32 * row_height(&tokens);
+            state.scroll = ScrollPos {
+                across: 0.0,
+                offset,
+                height: 710.0,
+                content: 0.0,
+            };
+            let mut cache = Default::default();
+            let mut frames = Vec::new();
+            for frame in 0..40 {
+                let start = Instant::now();
+                if frame == 0 {
+                    let _ = state.start_edit(&tokens).expect("editable");
+                } else {
+                    let _ = state.update(Message::Edit(EditMessage::Act(Action::Edit(
+                        Edit::Insert('x'),
+                    ))));
+                }
+                let mut ui = UserInterface::build(
+                    state.view(Cx {
+                        tokens: &tokens,
+                        snapshot: None,
+                        all_branches: false,
+                        file_tree: false,
+                        staging: false,
+                    }),
+                    Size::new(1280.0, 820.0),
+                    cache,
+                    &mut renderer,
+                );
+                ui.draw(
+                    &mut renderer,
+                    &Theme::Dark,
+                    &renderer::Style::default(),
+                    mouse::Cursor::Unavailable,
+                );
+                cache = ui.into_cache();
+                if frame == 0 {
+                    eprintln!("{lines} lines · line {line} · open={:?}", start.elapsed());
+                } else {
+                    frames.push(start.elapsed().as_micros());
+                }
+            }
+            eprintln!("{lines} lines · line {line} · key {}", timings(&mut frames));
         }
     }
 }

@@ -136,6 +136,12 @@ impl App {
             PromptCommand::ToggleRefs => self.on_shortcut(Shortcut::ToggleRefs),
             PromptCommand::ToggleHistory => self.on_shortcut(Shortcut::ToggleHistory),
             PromptCommand::Requests => self.show_requests(),
+            PromptCommand::Agents => {
+                self.menu_by_key = true;
+                let open = self.open_agent_menu();
+                self.menu_by_key = false;
+                open
+            }
             PromptCommand::ToggleLocal => self.on_shortcut(Shortcut::ToggleLocal),
             PromptCommand::ClearLog => {
                 self.log.clear();
@@ -189,6 +195,7 @@ impl App {
                 lines.push("working tree ⌘-click / ⇧-click / ⇧↑/↓ selects several files · ⌘A all · right-click, Space or d acts on all · Esc clears".into());
                 lines.push("file viewer / blame ⌘F find · Enter / ⌘G next · ⇧Enter / ⌘⇧G previous · Esc closes search".into());
                 lines.push("file viewer ⌥⌘B blame beside the lines · click a commit to find it in the history".into());
+                lines.push("file viewer e edits a working tree file · ⌘S save · ⌘Z / ⌘⇧Z undo/redo · ⇥ / ⇧⇥ indent · Esc back to viewing".into());
                 lines.push("⌘⇧F find in files · ↑/↓ matches · Enter opens the line (Esc comes back) · ⌘⏎ editor · ⌥⌘C/W/R case/word/regex · ⇥ file mask · Esc closes".into());
                 lines.push("conflict resolver: 1/2/3 use ours/theirs/both · [/] previous/next conflict · p/n previous/next difference · j next unresolved · e edit block · b show its base · f edit result · ⌘Z / ⌘⇧Z undo/redo a choice · ⏎ continue once all are staged · ↑/↓ PgUp/PgDn scroll · Esc closes".into());
                 lines.push(

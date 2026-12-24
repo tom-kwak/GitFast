@@ -125,6 +125,12 @@ impl<'a> Sim<'a> {
         }
     }
 
+    /// Draws a frame, as after every event in the running app.
+    pub fn redraw(&mut self) {
+        let now = iced_test::core::time::Instant::now();
+        self.simulate([Event::Window(window::Event::RedrawRequested(now))]);
+    }
+
     /// Points the mouse at `at` (without a move event).
     pub fn point_at(&mut self, at: iced_test::core::Point) {
         self.cursor = mouse::Cursor::Available(at);

@@ -250,6 +250,7 @@ impl State {
                             file_tree::folder(
                                 t,
                                 label,
+                                None,
                                 *depth,
                                 *count,
                                 self.folders.open((), path),

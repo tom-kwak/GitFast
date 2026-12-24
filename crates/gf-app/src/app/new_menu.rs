@@ -9,6 +9,7 @@
 //!   r  pull requests        ⌘⇧P
 //! ──────────────────────────────
 //!   t  terminal             ⌘⇧T
+//!   f  files
 //! ```
 
 use gf_agent::Provider;
@@ -68,6 +69,13 @@ fn new_menu(
         )
         .glyph("▣")
         .shortcut(terminal::NEW_KEY),
+        Entry::item(
+            'f',
+            "files",
+            "browse this working tree's files, to read and edit them",
+            Message::ShowFiles,
+        )
+        .glyph("≡"),
     ]);
     Menu {
         title: "Open".into(),

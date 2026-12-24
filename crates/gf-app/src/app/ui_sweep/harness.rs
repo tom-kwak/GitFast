@@ -150,6 +150,9 @@ pub(in crate::app) struct Ui {
     /// changed ([`Effects::repo_changed`]). Off unless a test or a sweep
     /// asks: it runs git eight times a click, most of the UI tests' time.
     pub(super) watch_repo: bool,
+    /// Whether what tasks ask of the widgets (scrolling a list) is done,
+    /// not only counted. Off unless a test asks: it lays the window out.
+    pub scrolls: bool,
     /// Widget operations are run, not only counted: the focus goes where
     /// the app sends it.
     pub moves_focus: bool,
@@ -247,6 +250,7 @@ impl Ui {
             others: Vec::new(),
             measure: !REACHING.get(),
             watch_repo: false,
+            scrolls: false,
             moves_focus: false,
             widgets: std::cell::RefCell::default(),
             probes: std::cell::RefCell::default(),
@@ -319,8 +323,17 @@ impl Ui {
                     }
                     Ok(Some(Action::Widget(operation))) => {
                         fx.widget_ops += 1;
-                        if self.moves_focus {
-                            self.simulator().operate(operation);
+                        if self.scrolls || self.moves_focus {
+                            let mut sim = self.simulator();
+                            sim.operate(operation);
+                            if self.scrolls {
+                                // A list that was scrolled says where it is now.
+                                sim.redraw();
+                                let messages: Vec<_> = sim.into_messages().collect();
+                                for m in messages {
+                                    tasks.push_back(self.handle_native(m, fx));
+                                }
+                            }
                         }
                     }
                     Ok(Some(Action::Clipboard(_))) => fx.clipboard += 1,
@@ -711,6 +724,44 @@ pub(super) async fn find_in_files_shown() -> Ui {
     ui
 }
 
+/// A work tree file being edited in the viewer, with unsaved edits.
+pub(super) async fn file_edited() -> Ui {
+    use crate::features::code_view::{EditMessage, Message as Code};
+    use iced::widget::text_editor::{Action, Edit};
+    let mut ui = Ui::open().await;
+    let task = ui
+        .app
+        .open_code_view("a.txt".into(), gf_git::FileVersion::WorkTree, None);
+    let _ = ui.finish(task).await;
+    let _ = ui.send(Message::CodeDialog(Code::StartEdit)).await;
+    let edit = EditMessage::Act(Action::Edit(Edit::Insert('x')));
+    let _ = ui.send(Message::CodeDialog(Code::Edit(edit))).await;
+    ui
+}
+
+/// The Files tab with a folder open, `a.txt` shown and edits waiting in
+/// another file.
+pub(super) async fn files_shown() -> Ui {
+    use crate::features::code_view::{EditMessage, Message as Code};
+    use crate::features::files::Message as Files;
+    use iced::widget::text_editor::{Action, Edit};
+    let mut ui = Ui::open().await;
+    let _ = ui.send(Message::ShowFiles).await;
+    let id = ui.app.tabs[0].repo.id();
+    let edit = EditMessage::Act(Action::Edit(Edit::Insert('x')));
+    for m in [
+        Files::ToggleFolder("src".into()),
+        Files::Select("b.txt".into()),
+        Files::Viewer(Code::StartEdit),
+        Files::Viewer(Code::Edit(edit)),
+        Files::Select("a.txt".into()),
+    ] {
+        let _ = ui.send(Message::Files(id, m)).await;
+    }
+    assert_eq!(ui.app.tabs[0].files.unsaved_files(), ["b.txt"]);
+    ui
+}
+
 pub(super) async fn drag_selected() -> Ui {
     let mut ui = a_txt_shown().await;
     ui.settle();
@@ -757,7 +808,7 @@ pub(super) fn modal(app: &App) -> Option<&'static str> {
         Some("rebase editor")
     } else if app
         .active_tab()
-        .is_some_and(|tab| tab.code_view == diff_view::Role::Local && tab.conflict.is_some())
+        .is_some_and(|tab| tab.git_view() == Some(diff_view::Role::Local) && tab.conflict.is_some())
     {
         Some("conflict resolver")
     } else {

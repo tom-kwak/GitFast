@@ -59,6 +59,7 @@ git 명령은 영역별 trait(`XxxOps`)로 정의하고, 명령마다 gix나 git
 | | 주석 태그, push_tag | CLI | |
 | CommitOps | commit, head_message | CLI | hook, 서명 |
 | IndexOps / ConflictOps | stage, unstage, discard, apply_patch, 충돌 원본 조회와 해결, 충돌 되살리기 | CLI | 해결기는 충돌 인덱스 항목과 blob을 조회합니다. 충돌은 `ls-files --resolve-undo`의 항목을 `update-index --index-info`로 되돌린 뒤 `checkout --merge`(한쪽이 지웠으면 `--ours`/`--theirs`)로 되살립니다. `checkout --merge`만으로는 수정/삭제 충돌을 되살릴 수 없습니다. 결과는 워킹 트리와 인덱스 항목을 확인하고 쓴 뒤 해당 경로만 stage합니다. |
+| FileOps | save_file | 파일 I/O | git을 쓰지 않습니다. 디스크 내용이 읽은 때와 같으면 임시 파일로 바꿔치기하고 index는 그대로 둡니다 |
 | IntegrateOps | merge, rebase, cherry-pick, revert, continue/skip/abort | CLI | sequencer 없음 |
 | SyncOps | fetch(`--prune`, 한 remote 또는 `--all`) | **gix** ✅ (설정을 켰을 때만, 기본 CLI) | 진행률·취소·명령 로그 지원. 아래 차이 참고 |
 | | ↳ CLI로 보내는 경우 | CLI | shallow 저장소, submodule 있음(git은 필요 시 submodule도 fetch), `src/*:dst/*` 외 refspec, `--all`에서 제외 설정된 remote, 등록되지 않은 URL, `followRemoteHEAD=always`, gix 오류(인증 실패 등) |
@@ -67,8 +68,8 @@ git 명령은 영역별 trait(`XxxOps`)로 정의하고, 명령마다 gix나 git
 | | stash_paths, restore, published_leaving | CLI | 쓰기, 또는 자주 불리지 않음 |
 | | pin_saved_files | CLI | undo 사본을 worktree별 ref(`refs/gf/undo-copies/…`)로 `git gc`에서 지킵니다. `refs/worktree/*`는 쓰지 않습니다. 다른 worktree의 `git gc`가 보지 못해 사본을 지우고, 깨진 ref가 `git gc`와 `git log --all`을 실패시킵니다(git 2.50.1) |
 | BisectOps / LfsOps | 전부 | CLI | gix 구현 없음 |
-| (ops::grep) | Find in Files의 텍스트 검색 | CLI | gix에는 grep이 없습니다. 추적 파일과 ignore되지 않은 미추적 파일을 찾고, bare 저장소는 `HEAD` 트리를 찾습니다. 2001줄째에서 git을 멈추고 줄마다 4 KiB만 남깁니다. 종료 코드 1은 stderr에 경고가 있어도 일치 없음입니다 |
-| | `searched_files` | CLI | grep과 같은 범위의 파일 목록(20만 개까지). bare에서 `ls-tree` 대신 `grep -l`을 쓰는 이유는 `ls-tree`가 pathspec 마법(`:!x`)과 glob을 받지 않기 때문입니다 |
+| (ops::grep) | Find in Files의 텍스트 검색 | CLI | gix에는 grep이 없습니다. 추적 파일과 ignore되지 않은 미추적 파일을 찾고, bare 저장소는 `HEAD` 트리를 찾습니다. 2001줄째에서 git을 멈추고 줄마다 4 KiB만 남깁니다. 찾는 대로 넘깁니다(`RunOptions::lines`). 스레드는 4개입니다: 기본값(코어 수)은 macOS에서 파일을 열 때 서로 기다려 더 느립니다. 종료 코드 1은 stderr에 경고가 있어도 일치 없음입니다 |
+| | `searched_files` | CLI | Find in Files의 이름 검색과 Files 탭. grep과 같은 범위의 파일 목록(20만 개까지, 넘으면 `FileList::truncated`). bare에서 `ls-tree` 대신 `grep -l`을 쓰는 이유는 `ls-tree`가 pathspec 마법(`:!x`)과 glob을 받지 않기 때문입니다 |
 | MaintenanceOps | commit-graph 작성(없을 때만) | CLI | 저장소 파일을 쓰는 작업이라 git이 만든 것과 같아야 함 |
 | `GitRunner::run` | 프롬프트의 임의 git 명령 | CLI | `app/prompt_commands.rs`에서 직접 실행합니다. 로그인 후 다시 실행할 때는 처음 요청의 작업 디렉터리를 사용합니다. |
 | (ops::incoming) | PR·MR의 커밋과 브랜치 가져오기, merge-base | CLI | `--no-write-fetch-head`로 `FETCH_HEAD`(마지막 fetch 시각)를 건드리지 않습니다. 커밋이 이미 있으면 fetch하지 않습니다. 로컬 브랜치가 있으면 `ls-remote`로 서버의 커밋을 먼저 비교합니다. fetch의 non-fast-forward 거부는 종료 코드로 구분되지 않습니다 |

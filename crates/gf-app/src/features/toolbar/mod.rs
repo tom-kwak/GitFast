@@ -1,8 +1,8 @@
 //! Repository toolbar. Holds only the main git commands — fetch / pull /
-//! push (with live counts and progress), stash — plus Find in Files at the
-//! far right. Refresh is in the status line (gf reloads by itself, so it is
-//! rarely pressed). View toggles belong to the sections they affect, not here; new
-//! branches are made from the sidebar (BRANCHES header, a branch's menu).
+//! push (with live counts and progress), stash. Refresh is in the status
+//! line (gf reloads by itself, so it is rarely pressed) and Find in Files in
+//! the `+` menu. View toggles belong to the sections they affect, not here;
+//! new branches are made from the sidebar (BRANCHES header, a branch's menu).
 
 use gf_git::Progress;
 use iced::widget::{container, row, space};
@@ -18,7 +18,6 @@ pub enum Message {
     Pull,
     Push,
     Stash,
-    FindInFiles,
     Cancel,
 }
 
@@ -84,7 +83,7 @@ pub fn sync_counts(
     } else {
         format!(" · {tags} tag(s) the remote does not have")
     };
-    match (&head.upstream, &head.branch) {
+    match (head.tracked(), &head.branch) {
         (Some(up), _) => SyncCounts {
             pull_label: count_label("⇣ pull", head.behind),
             pull_hint: format!(
@@ -98,7 +97,10 @@ pub fn sync_counts(
             let n = unpublished.unwrap_or(0);
             SyncCounts {
                 pull_label: "⇣ pull (no upstream)".into(),
-                pull_hint: format!("`{branch}` has no upstream yet — nothing to pull"),
+                pull_hint: match &head.upstream {
+                    Some(up) => format!("{up} not found — nothing to pull"),
+                    None => format!("`{branch}` has no upstream yet — nothing to pull"),
+                },
                 push_label: with_tags((n > 0).then(|| format!("{n} new"))),
                 push_hint: format!("publish `{branch}`: {n} commit(s) no remote has yet{tag_hint}"),
             }
@@ -168,8 +170,9 @@ fn sync_available(snapshot: &Snapshot) -> (bool, bool) {
     if head.branch.is_none() || head.oid.is_none() {
         return (false, false);
     }
-    let tracks = head.upstream.is_some();
-    let pull = tracks && (head.behind > 0 || snapshot.last_fetch.is_none());
+    let tracks = head.tracked().is_some();
+    // Before the first fetch, no upstream is found: pulling fetches it.
+    let pull = head.upstream.is_some() && (head.behind > 0 || snapshot.last_fetch.is_none());
     let push_tags = snapshot
         .pending_tags
         .as_ref()
@@ -181,42 +184,8 @@ fn sync_available(snapshot: &Snapshot) -> (bool, bool) {
 /// Space between the buttons.
 const GAP: f32 = 4.0;
 
-/// Least columns of the progress text worth keeping beside the buttons.
-const PROGRESS_COLS: usize = 12;
-
-/// How much of the Find in Files button there is room for.
-#[derive(Debug, Clone, Copy, PartialEq, Eq)]
-enum FindLabel {
-    Full,
-    NoKey,
-    Icon,
-}
-
-impl FindLabel {
-    fn text(self) -> (&'static str, Option<&'static str>) {
-        match self {
-            Self::Full => ("⌕ find files", Some("⌘⇧F")),
-            Self::NoKey => ("⌕ find files", None),
-            Self::Icon => ("⌕", None),
-        }
-    }
-
-    /// The longest one that fits in `room` pixels, else the icon.
-    fn fitting(t: &Tokens, room: f32) -> Self {
-        [Self::Full, Self::NoKey]
-            .into_iter()
-            .find(|label| {
-                let (text, key) = label.text();
-                widgets::toolbar_button_width(t, text, key) <= room
-            })
-            .unwrap_or(Self::Icon)
-    }
-}
-
-/// `width`: the window's, which the bar spans.
 pub fn view<'a>(
     t: &'a Tokens,
-    width: f32,
     tab: &'a RepoTab,
     sync: Option<&'a Sync>,
     spinner: &'a str,
@@ -248,7 +217,7 @@ pub fn view<'a>(
         && tab
             .snapshot
             .as_ref()
-            .is_some_and(|s| s.status.head.upstream.is_some())
+            .is_some_and(|s| s.status.head.tracked().is_some())
     {
         counts.pull_hint = "no incoming commits at the last fetch · Fetch to check again".into();
     }
@@ -256,7 +225,7 @@ pub fn view<'a>(
         && tab
             .snapshot
             .as_ref()
-            .is_some_and(|s| s.status.head.upstream.is_some())
+            .is_some_and(|s| s.status.head.tracked().is_some())
     {
         counts.push_hint = "no outgoing commits or tags".into();
     }
@@ -271,20 +240,6 @@ pub fn view<'a>(
         Some(_) if !has_remote => "No remote configured · remote add origin <url>".into(),
         Some(_) => hint,
     };
-    // What the other buttons need, with the gaps between them.
-    let mut taken = [&*fetch.0, &counts.pull_label, &counts.push_label, "≡ stash"]
-        .into_iter()
-        .map(|label| widgets::toolbar_button_width(t, label, None) + GAP)
-        .sum::<f32>()
-        + t.char_width()
-        + GAP;
-    if busy {
-        taken += widgets::toolbar_button_width(t, "cancel", Some("Esc")) + t.cols(PROGRESS_COLS);
-        taken += 2.0 * GAP;
-    }
-    let padding = t.pad(2.0, 4.0);
-    let find = FindLabel::fitting(t, width - padding.left - padding.right - taken);
-
     let mut left = row![
         widgets::tip(
             t,
@@ -361,27 +316,13 @@ pub fn view<'a>(
             hint.into(),
         ));
     }
-    let (label, key) = find.text();
-    let hint = match find {
-        FindLabel::Full => "search the text of every file",
-        FindLabel::NoKey => "search the text of every file  ⌘⇧F",
-        FindLabel::Icon => "find in files: search the text of every file  ⌘⇧F",
-    };
-    // The buttons at the end get their room first; the rest is cut.
-    let bar = row![
-        container(left).width(Length::Fill).clip(true),
-        cancel,
-        widgets::tip(
-            t,
-            widgets::toolbar_button(t, label, key, Some(Message::FindInFiles)),
-            hint.into(),
-        ),
-    ]
-    .spacing(GAP)
-    .align_y(iced::Alignment::Center);
+    // Cancel gets its room first; the rest is cut.
+    let bar = row![container(left).width(Length::Fill).clip(true), cancel,]
+        .spacing(GAP)
+        .align_y(iced::Alignment::Center);
 
     container(bar)
-        .padding(padding)
+        .padding(t.pad(2.0, 4.0))
         .width(Length::Fill)
         .style(style::toolbar(t))
         .into()
@@ -397,6 +338,7 @@ mod tests {
             oid: None,
             branch: branch.map(Into::into),
             upstream: upstream.map(Into::into),
+            upstream_gone: false,
             ahead,
             behind,
         }
@@ -421,6 +363,18 @@ mod tests {
         let c = sync_counts(&head(Some("topic"), None, 0, 0), Some(5), 0);
         assert_eq!(c.push_label, "⇡ push (5 new)");
         assert_eq!(c.pull_label, "⇣ pull (no upstream)");
+        // An upstream that was never pushed is published the same way.
+        let mut gone = head(Some("topic"), Some("origin/topic"), 0, 0);
+        gone.upstream_gone = true;
+        let c = sync_counts(&gone, Some(5), 0);
+        assert_eq!(c.push_label, "⇡ push (5 new)");
+        assert_eq!(c.pull_hint, "origin/topic not found — nothing to pull");
+        gone.oid = Some("a".repeat(40).parse().expect("oid"));
+        let mut snap = Snapshot::default();
+        snap.status.head = gone;
+        assert_eq!(sync_available(&snap), (true, true), "never fetched");
+        snap.last_fetch = Some(std::time::SystemTime::now());
+        assert_eq!(sync_available(&snap), (false, true));
         let c = sync_counts(&head(None, None, 0, 0), None, 0);
         assert_eq!(c.pull_label, "⇣ pull (detached)");
         assert_eq!(c.push_label, "⇡ push (detached)");

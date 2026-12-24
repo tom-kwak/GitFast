@@ -69,7 +69,7 @@ impl State {
         }
         if c.is_base {
             summary.push((
-                "Base: other worktrees here merge into this branch".into(),
+                "Other worktrees here merge into this branch".into(),
                 Part::Dim,
             ));
         }
@@ -243,6 +243,11 @@ fn remote_lines(s: &gf_git::WorktreeStatus) -> Vec<(String, Part)> {
         return vec![("no upstream branch".into(), Part::Dim)];
     };
     let mut lines = vec![(up.clone(), Part::Strong)];
+    if s.upstream_gone {
+        let why = "not found: never pushed, or deleted there";
+        lines.push((why.into(), Part::Dim));
+        return lines;
+    }
     if s.ahead > 0 {
         lines.push((
             format!("{} to push", format::count(s.ahead, "commit")),
@@ -358,10 +363,16 @@ mod tests {
         st.work_in_base = true;
         st.base_guessed = false;
         st.ahead = 0;
-        loaded(&mut s, vec![("/a", st)]);
+        loaded(&mut s, vec![("/a", st.clone())]);
         let merged = rows(&s, 1);
         assert!(has(&merged, "Merges into: main | all merged"), "{merged:?}");
         assert!(has(&merged, "Remote: origin/a | in sync"), "{merged:?}");
+
+        st.upstream_gone = true;
+        loaded(&mut s, vec![("/a", st)]);
+        let gone = rows(&s, 1);
+        let says = "Remote: origin/a | not found: never pushed, or deleted there";
+        assert!(has(&gone, says), "{gone:?}");
     }
 
     #[test]

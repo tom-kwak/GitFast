@@ -3,7 +3,7 @@
 //! steering several trees at once (e.g. one per AI agent):
 //!
 //! ```text
-//!  ● main                          BASE CLEAN
+//!  ● main                               CLEAN
 //!      clean
 //!      Bump version 2h
 //! ───────────────────────────────────────
@@ -15,9 +15,9 @@
 //! The main tree stays on top; the linked ones scroll below a
 //! line. They are not drawn as its branches: it need not be their base.
 //!
-//! The third line shows progress against the base, whose own card says
-//! `BASE`. Selecting a card adds the upstream. Hovering a card explains all of
-//! it, line by line ([`details`]).
+//! The third line shows progress against the base. Selecting a card adds
+//! the upstream. Hovering a card explains all of it, line by line
+//! ([`details`]).
 //!
 //! - Name line: branch, lock, and one word for what the tree is up to
 //!   ([`Phase`]: `CONFLICT`, `EDITING` for file or staging changes in the last
@@ -213,7 +213,8 @@ pub struct Card {
     /// Files this tree's work shares with other trees' (worked out once
     /// the statuses are read, see [`overlap::find`]).
     pub overlap: Option<Overlap>,
-    /// Another tree here merges into this one's branch.
+    /// Another tree here merges into this one's branch. Only the details
+    /// say so: as a tag it would read as a state of this tree.
     is_base: bool,
     /// Being removed: shown as such and offering nothing until git is done
     /// (deleting a large folder takes seconds).
@@ -1402,10 +1403,6 @@ impl State {
                 6,
             ));
         }
-        // In the color the other cards name it with.
-        if c.is_base {
-            tags.push((widgets::status_tag(t, "base".into(), None, t.branch()), 4));
-        }
         if let Some(p) = phase(c, now) {
             let (word, color) = match p {
                 Phase::Missing | Phase::Error | Phase::Conflict => (p.word(), t.error()),
@@ -1938,6 +1935,7 @@ fn base_parts(s: &WorktreeStatus) -> Vec<(String, Part)> {
     let dim = |s: &str| (s.to_owned(), Part::Dim);
     match (&s.upstream, upstream_mark(s)) {
         (None, _) => Vec::new(),
+        (Some(up), _) if s.upstream_gone => vec![dim(up), dim(" not found")],
         (Some(up), None) => vec![dim("in sync with "), dim(up)],
         (Some(up), Some(sync)) => vec![dim(&sync), dim(SEP), dim(up)],
     }
@@ -2687,6 +2685,9 @@ mod tests {
         assert!(base_parts(&st).is_empty(), "no upstream");
         st.upstream = Some("origin/main".into());
         assert_eq!(text(base_parts(&st)), "in sync with origin/main");
+        st.upstream_gone = true;
+        assert_eq!(text(base_parts(&st)), "origin/main not found");
+        st.upstream_gone = false;
         st.ahead = 2;
         assert_eq!(text(base_parts(&st)), "↑2 · origin/main");
     }

@@ -102,7 +102,7 @@ impl App {
                                 "Remove {} merged into {base}?",
                                 format::count(trees.len() as u64, "worktree")
                             ),
-                            "Only ones with no uncommitted changes.".into(),
+                            "Only ones with no uncommitted changes or unsaved edits.".into(),
                         ]
                         .into_iter()
                         .chain(shells)
@@ -463,21 +463,55 @@ impl App {
             repo,
             label,
             base,
-            trees,
+            mut trees,
             delete_branches,
-            removable,
+            mut removable,
         } = check;
+        // Edits that are not saved are not on the disk: git does not see them.
+        let mut kept = Vec::new();
+        trees.retain(|(path, _)| {
+            let unsaved = self.unsaved_files_in(std::slice::from_ref(path));
+            kept.extend(
+                unsaved
+                    .iter()
+                    .map(|file| format!("{}: unsaved edits to {file}", tilde(path))),
+            );
+            unsaved.is_empty()
+        });
+        removable.retain(|path| trees.iter().any(|(p, _)| p == path));
+        if !kept.is_empty() {
+            let title = "left worktrees with unsaved edits as they are";
+            self.log.note(NoteKind::Error, title, kept);
+        }
+        if trees.is_empty() {
+            return Task::none();
+        }
         self.close_shells_in(&removable);
         let paths = trees.iter().map(|(p, _)| p.clone()).collect();
         self.op_recorded_in(
             repo,
             label,
-            OpKind::RemoveWorktrees(paths),
+            OpKind::RemoveWorktrees {
+                paths,
+                drop_edits: false,
+            },
             None,
             move |r| async move {
                 super::dialogs::cleanup_worktrees(&r, &base, &trees, delete_branches).await
             },
         )
+    }
+
+    /// The files with unsaved edits in the tabs of the trees at `paths`.
+    pub(super) fn unsaved_files_in(&self, paths: &[PathBuf]) -> Vec<String> {
+        let folders = self.folders_of(paths);
+        (0..self.tabs.len())
+            .filter(|&i| {
+                let cwd = self.tabs[i].repo.cwd();
+                folders.iter().any(|folder| cwd.starts_with(folder))
+            })
+            .flat_map(|i| self.unsaved_files_of(i))
+            .collect()
     }
 
     /// The line a removal's dialog adds when shells run in the trees.
@@ -520,6 +554,9 @@ impl App {
                 "{} there are lost too.",
                 format::count(n as u64, "uncommitted change")
             ));
+        }
+        for file in self.unsaved_files_in(std::slice::from_ref(&path)) {
+            lines.push(format!("Edits to {file} are not saved and will be lost."));
         }
         if let Some(line) = self.shells_line(std::slice::from_ref(&path)) {
             lines.push(line);

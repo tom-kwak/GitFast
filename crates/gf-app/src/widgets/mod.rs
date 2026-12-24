@@ -827,25 +827,6 @@ pub fn toolbar_button<'a, M: Clone + 'a>(
     .into()
 }
 
-/// Room [`toolbar_button`] takes, to choose what a narrow bar shows.
-pub fn toolbar_button_width(t: &Tokens, label: &str, shortcut: Option<&str>) -> f32 {
-    let words = |s: &str| {
-        let s = crate::platform::keys::local(s.into());
-        s.chars().map(|c| t.letter_cols(c)).sum::<f32>() * t.char_width()
-    };
-    let padding = t.look.button_padding.left + t.look.button_padding.right;
-    let label = t.action(label);
-    if t.look.bracketed_labels {
-        let key = shortcut.map(|k| format!(" {k}")).unwrap_or_default();
-        return padding + words(&format!("[ {label}{key} ]"));
-    }
-    let (lead, rest, trail) = icon::split(&label);
-    let icons = f32::from(u8::from(lead.is_some()) + u8::from(trail.is_some()));
-    let gap = if rest.is_empty() { 0.0 } else { 6.0 };
-    let key = shortcut.map_or(0.0, |k| 6.0 + words(k) * t.small() / t.font_size);
-    padding + icons * (t.icon_size() + gap) + words(rest) + key
-}
-
 /// [`panel_with_action`] with a colored border and title and no control,
 /// e.g. `━ LOCAL CHANGES`.
 pub fn accent_panel<'a, M: 'a>(

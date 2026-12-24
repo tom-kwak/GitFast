@@ -109,6 +109,7 @@ async fn cancellation_kills_the_process() {
                 stop_at: None,
                 max_stdout: None,
                 line_limit: None,
+                lines: None,
             },
         )
         .await;
@@ -137,6 +138,7 @@ async fn reports_clone_progress() {
                 stop_at: None,
                 max_stdout: None,
                 line_limit: None,
+                lines: None,
             },
         )
         .await

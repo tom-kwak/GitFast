@@ -9,6 +9,7 @@ use iced::Task;
 use iced::widget::operation;
 
 use super::dialogs::{Confirm, Purpose};
+use super::edit_file::Viewer;
 use super::{App, CheckoutPhase, Message, OpenView, undoing};
 use crate::feature::{Feature, Update};
 use crate::features::command_log::NoteKind;
@@ -211,9 +212,8 @@ impl App {
     /// The quit question stays: only the dialog behind it is cancelled.
     fn dismiss_repo_overlays(&mut self) {
         self.menu = None;
-        self.code_dialog = None;
+        self.park_viewer();
         self.find_in_files_open = false;
-        self.find_return = false;
         if let Some(tab) = self.active_tab_mut() {
             tab.find_in_files.pause();
         }
@@ -255,9 +255,7 @@ impl App {
             let poll = self.request_worktrees(id);
             let scroll = self
                 .active_tab()
-                .filter(|tab| {
-                    !tab.terminal.tab_selected() && tab.code_view == diff_view::Role::Local
-                })
+                .filter(|tab| tab.git_view() == Some(diff_view::Role::Local))
                 .and_then(|tab| tab.conflict.as_ref())
                 .map_or_else(Task::none, |conflict| {
                     conflict.restore_scroll().map(Message::Conflict)
@@ -267,7 +265,13 @@ impl App {
                 poll,
                 scroll,
                 self.tab_requests_shown(),
-                self.tabs[i].terminal.restore_focus(),
+                self.files_shown(),
+                // The viewer that waited here is over the terminal.
+                if self.code_dialog.is_some() {
+                    self.viewer_back(Viewer::Window)
+                } else {
+                    self.tabs[i].terminal.restore_focus()
+                },
             ]);
         }
         self.reveal_active_tab()
@@ -278,6 +282,7 @@ impl App {
         if let Some(id) = self.active_tab().map(|t| t.repo.id()) {
             self.mru.touch(id);
         }
+        self.unpark_viewer();
     }
 
     pub(super) fn mru_order(&self) -> Vec<usize> {
@@ -377,10 +382,9 @@ impl App {
     /// remaining tabs (closes itself when one is left).
     pub(super) fn close_tab_from_list(&mut self, i: usize) -> Task<Message> {
         // A confirmation takes over from the dropdown.
-        let asks = self
-            .tabs
-            .get(i)
-            .is_some_and(|tab| !tab.terminal.running().is_empty());
+        let asks = self.tabs.get(i).is_some_and(|tab| {
+            !tab.terminal.running().is_empty() || !tab.unsaved_files().is_empty()
+        });
         if asks {
             let close = self.close_tab_list();
             return Task::batch([close, self.close_tab(i)]);
@@ -524,13 +528,22 @@ impl App {
             return Task::none();
         };
         let running = tab.terminal.running();
-        if running.is_empty() {
+        let unsaved = tab.unsaved_files();
+        if running.is_empty() && unsaved.is_empty() {
             return self.drop_tab(i);
         }
-        let body = vec![
-            format!("Still running in {}: {}", tab.name(), running.join(", ")),
-            "Closing the tab stops it.".to_owned(),
-        ];
+        let mut body = Vec::new();
+        for file in unsaved {
+            body.push(format!("Edits to {file} are not saved and will be lost."));
+        }
+        if !running.is_empty() {
+            body.push(format!(
+                "Still running in {}: {}",
+                tab.name(),
+                running.join(", ")
+            ));
+            body.push("Closing the tab stops it.".to_owned());
+        }
         let repo = tab.repo.id();
         self.confirm(Confirm::delete(
             "Close tab",
@@ -582,6 +595,7 @@ impl App {
         self.save_settings();
         Task::batch([
             self.tab_requests_shown(),
+            self.files_shown(),
             self.restore_focus(),
             self.check_recent_folders(),
         ])
@@ -733,18 +747,30 @@ impl App {
                 )
             })
             .collect();
+        let running = !body.is_empty();
+        body.extend(closing.iter().flat_map(|t| {
+            let files = t.unsaved_files().into_iter();
+            files.map(|file| format!("Not saved in {}: edits to {file}", t.name()))
+        }));
         if body.is_empty() {
             return self.drop_tabs(&repos);
         }
         let idle: Vec<String> = closing
             .iter()
-            .filter(|t| t.terminal.running().is_empty())
+            .filter(|t| t.terminal.running().is_empty() && t.unsaved_files().is_empty())
             .map(|t| t.name())
             .collect();
         if !idle.is_empty() {
             body.push(format!("Also closes: {}", idle.join(", ")));
         }
-        body.push("Closing the tabs stops them.".to_owned());
+        body.push(
+            if running {
+                "Closing the tabs stops them."
+            } else {
+                "Closing the tabs discards the edits."
+            }
+            .to_owned(),
+        );
         self.confirm(Confirm::delete(
             "Close tabs",
             body,
