@@ -17,11 +17,15 @@ pub const STATUS_ARGS: &[&str] = &[
 pub fn parse_status(out: &[u8]) -> Result<StatusReport> {
     let mut report = StatusReport::default();
     let mut records = split_records(out, 0);
+    let mut compared = false;
 
     while let Some(rec) = records.next() {
         let line = std::str::from_utf8(rec).ok();
         match rec.first() {
-            Some(b'#') => parse_header(rec, &mut report.head)?,
+            Some(b'#') => {
+                compared |= rec.starts_with(b"# branch.ab ");
+                parse_header(rec, &mut report.head)?;
+            }
             Some(b'1') => report.entries.push(parse_changed(rec, None)?),
             Some(b'2') => {
                 // The original path follows as its own NUL-terminated record.
@@ -45,6 +49,10 @@ pub fn parse_status(out: &[u8]) -> Result<StatusReport> {
             }
         }
     }
+    // Git leaves the counts out when the upstream does not exist, and before
+    // the first commit.
+    let head = &mut report.head;
+    head.upstream_gone = head.upstream.is_some() && head.oid.is_some() && !compared;
     Ok(report)
 }
 
@@ -169,6 +177,18 @@ mod tests {
         assert_eq!(report.head.branch.as_deref(), Some("feature/x"));
         assert_eq!(report.head.upstream.as_deref(), Some("origin/feature/x"));
         assert_eq!((report.head.ahead, report.head.behind), (2, 3));
+        assert_eq!(report.head.tracked(), Some("origin/feature/x"));
+    }
+
+    #[test]
+    fn an_upstream_without_counts_is_gone() {
+        let out = format!("# branch.oid {OID}\0# branch.head x\0# branch.upstream origin/x\0");
+        let head = parse_status(out.as_bytes()).expect("parse").head;
+        assert!(head.upstream_gone);
+        assert_eq!(head.tracked(), None);
+        let out = "# branch.oid (initial)\0# branch.head x\0# branch.upstream origin/x\0";
+        let head = parse_status(out.as_bytes()).expect("parse").head;
+        assert!(!head.upstream_gone, "unborn: not known");
     }
 
     #[test]

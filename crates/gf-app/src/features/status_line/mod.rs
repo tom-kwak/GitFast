@@ -241,6 +241,9 @@ fn upstream_hint(head: &HeadInfo) -> String {
     let Some(up) = &head.upstream else {
         return "no upstream: push to publish it".into();
     };
+    if head.upstream_gone {
+        return format!("{up} not found: push to publish it");
+    }
     let mut hint = format!("tracks {up}");
     match (head.ahead, head.behind) {
         (0, 0) => hint.push_str(" · up to date"),
@@ -631,6 +634,11 @@ mod tests {
         head.ahead = 0;
         head.behind = 0;
         assert_eq!(upstream_hint(&head), "tracks origin/main · up to date");
+        head.upstream_gone = true;
+        assert_eq!(
+            upstream_hint(&head),
+            "origin/main not found: push to publish it"
+        );
         head.upstream = None;
         assert_eq!(upstream_hint(&head), "no upstream: push to publish it");
     }

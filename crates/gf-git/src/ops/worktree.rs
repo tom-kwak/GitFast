@@ -75,6 +75,8 @@ pub struct WorktreeStatus {
     pub conflicts: usize,
     /// Upstream short name and how far HEAD is ahead of / behind it.
     pub upstream: Option<String>,
+    /// See [`HeadInfo::upstream_gone`](gf_core::model::HeadInfo::upstream_gone).
+    pub upstream_gone: bool,
     pub ahead: u32,
     pub behind: u32,
     /// The branch the work goes into: the one this branch was made from
@@ -215,6 +217,7 @@ pub struct LastCommit {
 pub fn status_counts(report: &StatusReport) -> WorktreeStatus {
     let mut s = WorktreeStatus {
         upstream: report.head.upstream.clone(),
+        upstream_gone: report.head.upstream_gone,
         ahead: report.head.ahead,
         behind: report.head.behind,
         uncommitted: uncommitted_paths(report),

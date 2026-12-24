@@ -83,7 +83,7 @@ pub fn sync_counts(
     } else {
         format!(" · {tags} tag(s) the remote does not have")
     };
-    match (&head.upstream, &head.branch) {
+    match (head.tracked(), &head.branch) {
         (Some(up), _) => SyncCounts {
             pull_label: count_label("⇣ pull", head.behind),
             pull_hint: format!(
@@ -97,7 +97,10 @@ pub fn sync_counts(
             let n = unpublished.unwrap_or(0);
             SyncCounts {
                 pull_label: "⇣ pull (no upstream)".into(),
-                pull_hint: format!("`{branch}` has no upstream yet — nothing to pull"),
+                pull_hint: match &head.upstream {
+                    Some(up) => format!("{up} not found — nothing to pull"),
+                    None => format!("`{branch}` has no upstream yet — nothing to pull"),
+                },
                 push_label: with_tags((n > 0).then(|| format!("{n} new"))),
                 push_hint: format!("publish `{branch}`: {n} commit(s) no remote has yet{tag_hint}"),
             }
@@ -167,8 +170,9 @@ fn sync_available(snapshot: &Snapshot) -> (bool, bool) {
     if head.branch.is_none() || head.oid.is_none() {
         return (false, false);
     }
-    let tracks = head.upstream.is_some();
-    let pull = tracks && (head.behind > 0 || snapshot.last_fetch.is_none());
+    let tracks = head.tracked().is_some();
+    // Before the first fetch, no upstream is found: pulling fetches it.
+    let pull = head.upstream.is_some() && (head.behind > 0 || snapshot.last_fetch.is_none());
     let push_tags = snapshot
         .pending_tags
         .as_ref()
@@ -213,7 +217,7 @@ pub fn view<'a>(
         && tab
             .snapshot
             .as_ref()
-            .is_some_and(|s| s.status.head.upstream.is_some())
+            .is_some_and(|s| s.status.head.tracked().is_some())
     {
         counts.pull_hint = "no incoming commits at the last fetch · Fetch to check again".into();
     }
@@ -221,7 +225,7 @@ pub fn view<'a>(
         && tab
             .snapshot
             .as_ref()
-            .is_some_and(|s| s.status.head.upstream.is_some())
+            .is_some_and(|s| s.status.head.tracked().is_some())
     {
         counts.push_hint = "no outgoing commits or tags".into();
     }
@@ -334,6 +338,7 @@ mod tests {
             oid: None,
             branch: branch.map(Into::into),
             upstream: upstream.map(Into::into),
+            upstream_gone: false,
             ahead,
             behind,
         }
@@ -358,6 +363,18 @@ mod tests {
         let c = sync_counts(&head(Some("topic"), None, 0, 0), Some(5), 0);
         assert_eq!(c.push_label, "⇡ push (5 new)");
         assert_eq!(c.pull_label, "⇣ pull (no upstream)");
+        // An upstream that was never pushed is published the same way.
+        let mut gone = head(Some("topic"), Some("origin/topic"), 0, 0);
+        gone.upstream_gone = true;
+        let c = sync_counts(&gone, Some(5), 0);
+        assert_eq!(c.push_label, "⇡ push (5 new)");
+        assert_eq!(c.pull_hint, "origin/topic not found — nothing to pull");
+        gone.oid = Some("a".repeat(40).parse().expect("oid"));
+        let mut snap = Snapshot::default();
+        snap.status.head = gone;
+        assert_eq!(sync_available(&snap), (true, true), "never fetched");
+        snap.last_fetch = Some(std::time::SystemTime::now());
+        assert_eq!(sync_available(&snap), (false, true));
         let c = sync_counts(&head(None, None, 0, 0), None, 0);
         assert_eq!(c.pull_label, "⇣ pull (detached)");
         assert_eq!(c.push_label, "⇡ push (detached)");

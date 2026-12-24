@@ -687,7 +687,7 @@ impl Snapshot {
         let linked = repo.handle().git_dir != repo.cwd().join(".git");
         let head = &snap.status.head;
         let read_unpublished = status_part
-            && head.upstream.is_none()
+            && head.tracked().is_none()
             && head.branch.is_some()
             // File edits do not change reachability.
             && (refs_part || head_changed || snap.unpublished.is_none() || linked);
@@ -761,7 +761,8 @@ impl Snapshot {
             snap.lines.untracked = counts;
             snap.lines.untracked_stamps = stamps;
         }
-        if status_part && (snap.status.head.upstream.is_some() || snap.status.head.branch.is_none())
+        if status_part
+            && (snap.status.head.tracked().is_some() || snap.status.head.branch.is_none())
         {
             snap.unpublished = None;
         }
