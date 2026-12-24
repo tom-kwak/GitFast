@@ -456,6 +456,17 @@ async fn changed_and_new_files_have_a_code_that_follows_the_repository() {
     assert_eq!(folder(&ui, "src"), None, "nothing in it to show for it");
 }
 
+#[tokio::test]
+async fn the_files_tab_has_no_blame() {
+    let mut ui = long_list().await;
+    find_needle(&mut ui).await;
+    assert!(viewer(&ui).has_text(), "the file is read");
+    assert!(!ui.shows("Blame"));
+    chord(&mut ui, Shortcut::BlameInViewer).await;
+    assert!(!viewer(&ui).can_blame());
+    assert!(!viewer(&ui).blame_shown());
+}
+
 /// `GF_SHOT_DIR=<dir> cargo test -p gf-app shots_of_a_found_file`.
 #[tokio::test]
 async fn shots_of_a_found_file() {

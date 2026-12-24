@@ -127,8 +127,8 @@ Diffs over 20,000 lines or 1 MiB wait until you ask for them, and diffs over
   the first commit.
 - **Diffs** with syntax highlighting, and **blame** for any file. In file
   view, copy unified diffs with their `+` and `-` markers, or copy source
-  text from either side of a side-by-side comparison. `⌥⌘B` shows blame
-  beside the lines of the file you are reading. The path above a diff can be
+  text from either side of a side-by-side comparison. `⌥⌘B` in the
+  file viewer shows blame beside the lines. The path above a diff can be
   selected and copied.
 - **Files** (`+` → `files`) opens a tab with the working tree's files as
   folders and the picked file beside them, to read or edit (`e`). Edits you

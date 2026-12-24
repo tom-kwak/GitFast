@@ -2,7 +2,7 @@
 //! picked one on the right.
 //!
 //! ```text
-//! ┌ FILES (214) ── find ⌘⇧F ┬ crates/gf-app/src/main.rs   edit  Blame ┐
+//! ┌ FILES (214) ── find ⌘⇧F ┬ crates/gf-app/src/main.rs          edit ┐
 //! │ ▾ crates/ (190)         │   1  fn main() {                        │
 //! │   ▾ gf-app/src/ (120)   │   2      gf_app::run();                 │
 //! │       main.rs         ● │   3  }                                  │

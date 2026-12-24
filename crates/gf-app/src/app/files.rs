@@ -163,7 +163,6 @@ impl App {
                     Code::Pressed(..)
                         | Code::StartEdit
                         | Code::FindOpen
-                        | Code::ToggleBlame
                         | Code::Edit(EditMessage::Act(_) | EditMessage::Save)
                 ) {
                     self.focus_pane(Pane::File);
@@ -292,7 +291,6 @@ impl App {
                 return Some(Task::none());
             }
             Some(Shortcut::FindMatch { back }) if find_open => Code::FindMove { back },
-            Some(Shortcut::BlameInViewer) => Code::ToggleBlame,
             Some(Shortcut::Undo) if editing && !searching => Code::Edit(EditMessage::Undo),
             Some(Shortcut::Redo) if editing && !searching => Code::Edit(EditMessage::Redo),
             // ⌘⏎ is a habit of other editors: it must not commit from here.
