@@ -69,7 +69,7 @@ impl State {
         }
         if c.is_base {
             summary.push((
-                "Base: other worktrees here merge into this branch".into(),
+                "Other worktrees here merge into this branch".into(),
                 Part::Dim,
             ));
         }
