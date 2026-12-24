@@ -9470,6 +9470,99 @@ async fn match_case_in_find_in_files_leaves_the_clipboard_alone() {
     assert_eq!(copied_with(&ui, Modifiers::LOGO | Modifiers::ALT), None);
 }
 
+#[cfg(target_os = "macos")]
+#[test]
+fn the_terminals_find_bar_keeps_the_keyboard_and_looks_for_the_selection() {
+    use crate::features::find_in_files::Toggle;
+    use crate::features::terminal::{self, find};
+    use iced::keyboard::{Key, Modifiers, key::Named};
+    let runtime = tokio::runtime::Runtime::new().expect("runtime");
+    let _entered = runtime.enter();
+    pollster::block_on(async {
+        let mut ui = Ui::open().await;
+        ui.terminal_in_panel();
+        ui.moves_focus = true;
+        let _ = ui.click("▣ terminal").await;
+        let id = ui.app.tabs[0].terminal.id().expect("a shell");
+        hover_shell(&mut ui).await;
+        shell_prints(&mut ui, "clear; echo 'fo''o(bar)'; echo do''ne", "done").await;
+        let status = |ui: &Ui| ui.app.tabs[0].terminal.find_status(id);
+        let writes = |fx: &Effects| fx.messages.iter().any(|m| m.contains("Write"));
+        let x = || Key::Character("x".into());
+        let none = Modifiers::empty();
+
+        // A git command that ends while the query is typed: the rest of it
+        // does not go to the shell.
+        let _ = ui.send(command_f()).await;
+        ui.type_in("fo").await;
+        let found = status(&ui);
+        let task = ui.app.restore_focus();
+        let _ = ui.finish(task).await;
+        assert!(!writes(&ui.key(x(), none, Some("x")).await));
+        let _ = press(&mut ui, Key::Named(Named::Backspace), none).await;
+        assert_eq!(status(&ui), found, "the bar had both keys");
+
+        // ⌥⌘C is the bar's: the query, selected by ⌘F, is not copied.
+        let _ = ui.send(command_f()).await;
+        assert_eq!(copied_with(&ui, Modifiers::LOGO).as_deref(), Some("fo"));
+        assert_eq!(copied_with(&ui, Modifiers::LOGO | Modifiers::ALT), None);
+
+        // The input method's own Enter and Esc.
+        let _ = ui.send(Message::Composing(true)).await;
+        let _ = press(&mut ui, Key::Named(Named::Escape), none).await;
+        assert!(ui.app.tabs[0].terminal.finding(id));
+        let _ = ui.send(Message::Composing(false)).await;
+
+        // Pressed, the shell gets the keyboard back, then and later.
+        let shell = Target {
+            at: Point::new(SHELL_X, terminal_header(&ui).at.y + 90.0),
+            label: String::new(),
+        };
+        ui.click_into(&shell).await;
+        let task = ui.app.restore_focus();
+        let _ = ui.finish(task).await;
+        assert!(writes(&ui.key(x(), none, Some("x")).await));
+
+        // Another query, as a regular expression.
+        let _ = ui.send(command_f()).await;
+        for _ in 0..2 {
+            let _ = press(&mut ui, Key::Named(Named::Backspace), none).await;
+        }
+        let toggle = find::Message::Toggle(Toggle::Regex);
+        let _ = ui
+            .send(Message::Terminals(terminal::Message::Find(id, toggle)))
+            .await;
+        ui.type_in("^d.ne").await;
+        assert_eq!(status(&ui), "1 of 1");
+        let _ = press(&mut ui, Key::Named(Named::Escape), none).await;
+
+        // A line picked with a triple click is looked for as it is, not as
+        // a pattern.
+        let selected = |ui: &Ui| ui.app.tabs[0].terminal.selection(id);
+        let header = terminal_header(&ui).at.y;
+        for down in (10..60).step_by(5) {
+            let row = Target {
+                at: Point::new(SHELL_X, header + down as f32),
+                label: String::new(),
+            };
+            tokio::time::sleep(Duration::from_millis(400)).await;
+            for _ in 0..3 {
+                ui.click_into(&row).await;
+            }
+            if selected(&ui).as_deref() == Some("foo(bar)\n") {
+                break;
+            }
+        }
+        assert_eq!(selected(&ui).as_deref(), Some("foo(bar)\n"));
+        // The press tells the app which field has the keyboard.
+        let f = Key::Character("f".into());
+        let _ = ui.key(f, Modifiers::LOGO, None).await;
+        let _ = ui.send(command_f()).await;
+        assert_eq!(status(&ui), "1 of 1");
+        assert_eq!(selected(&ui).as_deref(), Some("foo(bar)"));
+    });
+}
+
 // Query the PTY dimensions directly through the POSIX shell.
 #[cfg(unix)]
 #[test]

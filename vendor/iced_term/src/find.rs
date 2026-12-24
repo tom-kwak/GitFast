@@ -23,6 +23,9 @@ const COVERED: i32 = 3;
 /// screen (they are looked for on every draw).
 const WRAP_LIMIT: i32 = 100;
 
+/// Columns between tab stops (a program may set others; few do).
+const TAB: usize = 8;
+
 /// Which match becomes the current one.
 #[derive(Debug, Clone, Copy, PartialEq, Eq)]
 pub enum Seek {
@@ -154,7 +157,7 @@ fn each_match(
         text.clear();
         each_char(grid, start, end, |cell, _| push(&mut text, cell));
         // Cells nothing was printed in look like spaces.
-        let len = text.trim_end_matches(' ').len();
+        let len = text.trim_end_matches([' ', '\t']).len();
         cells.clear();
         for found in regex.find_iter(&text[..len]).filter(|m| !m.is_empty()) {
             // Most lines hold no match: their cells are not looked up.
@@ -180,14 +183,41 @@ fn each_match(
     }
 }
 
+/// The selected text if it is on one line (rows the terminal wrapped are
+/// one), as [`find`] reads it: looked for, it is found.
+pub(crate) fn selected_line<T: EventListener>(term: &Term<T>) -> Option<String> {
+    let range = term.selection.as_ref()?.to_range(term)?;
+    let (first, last) = (range.start.line, range.end.line);
+    let grid = term.grid();
+    let one_line = (first.0..last.0).all(|line| wraps(grid, Line(line)));
+    if !one_line || (range.is_block && first != last) {
+        return None;
+    }
+    let mut text = String::new();
+    each_char(grid, first, last, |cell, point| {
+        if (range.start..=range.end).contains(&point) {
+            push(&mut text, cell);
+        }
+    });
+    text.truncate(text.trim_end().len());
+    (!text.is_empty()).then_some(text)
+}
+
 /// The cells of the rows `first..=last` that hold a character, not the
-/// second half of a wide one.
+/// second half of a wide one. A tab is one character, as in what is copied:
+/// the blank cells up to its stop are left out.
 fn each_char(grid: &Grid<Cell>, first: Line, last: Line, mut on: impl FnMut(&Cell, Point)) {
     let mut line = first;
     while line <= last {
         let row = &grid[line];
+        let mut in_tab = false;
         for column in 0..grid.columns() {
             let cell = &row[Column(column)];
+            in_tab = in_tab && column % TAB != 0 && cell.c == ' ';
+            if in_tab {
+                continue;
+            }
+            in_tab = cell.c == '\t';
             if !cell
                 .flags
                 .intersects(Flags::WIDE_CHAR_SPACER | Flags::LEADING_WIDE_CHAR_SPACER)
@@ -200,7 +230,7 @@ fn each_char(grid: &Grid<Cell>, first: Line, last: Line, mut on: impl FnMut(&Cel
 }
 
 fn push(text: &mut String, cell: &Cell) {
-    text.push(if cell.c == '\t' { ' ' } else { cell.c });
+    text.push(cell.c);
     text.extend(cell.zerowidth().unwrap_or_default());
 }
 
@@ -303,6 +333,33 @@ mod tests {
         assert_eq!(term.selection_to_string().as_deref(), Some("x end"));
         // Nothing is no match, whatever the pattern.
         assert_eq!(find(&mut term, &re("z*"), Seek::Here).total, 0);
+    }
+
+    #[test]
+    fn the_selected_line_is_found_again_tabs_and_wrapped_rows_included() {
+        let output = "12K\tsrc/a b\r\nx\tlong line that wraps\r\nother\r\n";
+        let mut term = term(16, 9, 100, output);
+        let mut select = |ty, from: (i32, usize), to: (i32, usize)| {
+            let point = |(line, column)| Point::new(Line(line), Column(column));
+            let mut selection = Selection::new(ty, point(from), Side::Left);
+            selection.update(point(to), Side::Right);
+            term.selection = Some(selection);
+            let text = selected_line(&term);
+            if let Some(text) = &text {
+                let found = find(&mut term, &re(&regex::escape(text)), Seek::Here);
+                assert_eq!(found, at(1, 0), "{text:?}");
+            }
+            text
+        };
+        let simple = SelectionType::Simple;
+        assert_eq!(select(simple, (0, 0), (0, 10)).as_deref(), Some("12K\tsrc"));
+        // From within the tab's blank cells.
+        assert_eq!(select(simple, (0, 5), (0, 10)).as_deref(), Some("src"));
+        // A triple click takes the whole line, over its rows.
+        let line = select(SelectionType::Lines, (1, 3), (1, 3));
+        assert_eq!(line.as_deref(), Some("x\tlong line that wraps"));
+        assert_eq!(select(simple, (0, 0), (1, 3)), None, "two lines");
+        assert_eq!(select(simple, (5, 0), (5, 3)), None, "nothing there");
     }
 
     /// `cargo test --release -p iced_term -- --ignored --nocapture memory_of_the_scrollback`

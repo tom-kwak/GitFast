@@ -247,6 +247,13 @@ impl App {
         } else if !shells.finding(id) {
             return None;
         } else {
+            // The input method's own ⏎ / Esc while composing.
+            if shells.composing
+                && (k.nav.is_some_and(|nav| nav.key == Key::Enter)
+                    || k.shortcut == Some(Shortcut::Escape))
+            {
+                return Some(Task::none());
+            }
             match k.shortcut {
                 Some(Shortcut::Escape) => Find::Close,
                 Some(Shortcut::FindMatch { back })

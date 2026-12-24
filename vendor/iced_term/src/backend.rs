@@ -603,6 +603,11 @@ impl Backend {
         }
     }
 
+    /// gf patch: see `crate::find::selected_line`.
+    pub fn selected_line(&self) -> Option<String> {
+        crate::find::selected_line(&*self.term.lock())
+    }
+
     /// gf patch: keeps `lines` of scrollback from now on; fewer drops the
     /// oldest at once.
     pub fn set_scrollback(&mut self, lines: usize) {

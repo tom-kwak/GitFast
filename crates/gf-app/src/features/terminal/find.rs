@@ -9,6 +9,7 @@
 //! Counting them all reads the whole scrollback, so output only marks the
 //! count [`Find::stale`], and it is taken again a few times a second.
 
+use std::cell::Cell;
 use std::time::{Duration, Instant};
 
 use iced::advanced::widget::operation::Focusable;
@@ -43,6 +44,8 @@ pub enum Message {
     },
     /// The bar was pressed: it takes the keyboard from the shell.
     Focus,
+    /// The shell was pressed: it has the keyboard again.
+    Leave,
     Close,
 }
 
@@ -50,6 +53,10 @@ pub enum Message {
 #[derive(Debug, Default)]
 pub(super) struct Find {
     pub(super) open: bool,
+    /// The keyboard goes to the bar, not the shell: also when a dialog or
+    /// a finished git command gives it back. Text meant for the bar must
+    /// not end up in the shell, where Enter runs it.
+    typing: Cell<bool>,
     query: String,
     options: Options,
     /// The query is no valid regular expression.
@@ -68,6 +75,15 @@ impl Find {
             && self
                 .counted
                 .is_none_or(|(at, took)| now.duration_since(at) >= RECOUNT.max(took * COUNT_SHARE))
+    }
+
+    pub(super) fn typing(&self) -> bool {
+        self.open && self.typing.get()
+    }
+
+    /// The shell itself gets the keyboard.
+    pub(super) fn leave(&self) {
+        self.typing.set(false);
     }
 
     /// What the bar says about the matches, and whether it is bad news.
@@ -165,16 +181,16 @@ impl State {
                 // replace a regular expression with one text it matched.
                 s.seek(Seek::Stay);
                 if s.find.found.current.is_none() {
-                    if let Some(text) = s.term.selection().filter(|text| !text.contains('\n')) {
-                        s.find.query = text;
+                    if let Some(text) = s.term.selected_line() {
+                        s.find.query = if s.find.options.regex {
+                            regex::escape(&text)
+                        } else {
+                            text
+                        };
                     }
                     s.search(t);
                 }
-                let _ = self.select::<()>(id);
-                return Task::batch([
-                    operate(TakeKeys(field(id))),
-                    operation::select_all(field(id)),
-                ]);
+                return Task::batch([self.type_in_bar(id), operation::select_all(field(id))]);
             }
             Message::Query(query) => {
                 s.find.query = query;
@@ -191,14 +207,35 @@ impl State {
                 return Task::none();
             }
             Message::Focus => {}
+            Message::Leave => {
+                s.find.leave();
+                return Task::none();
+            }
             Message::Close => {
                 s.find.open = false;
                 s.mark_matches(t);
                 return self.focus();
             }
         }
+        self.type_in_bar(id)
+    }
+
+    /// Gives the keyboard to shell `id`'s bar.
+    fn type_in_bar<M: Send + 'static>(&mut self, id: u64) -> Task<M> {
         let _ = self.select::<()>(id);
+        if let Some(s) = self.session(id) {
+            s.find.typing.set(true);
+        }
         operate(TakeKeys(field(id)))
+    }
+
+    /// Gives the keyboard back to what had it in the shown shell: its find
+    /// bar or the shell itself.
+    pub fn restore_focus<M: Send + 'static>(&self) -> Task<M> {
+        match self.shown().filter(|s| self.visible() && s.find.typing()) {
+            Some(s) => operate(TakeKeys(field(s.id))),
+            None => self.focus(),
+        }
     }
 
     /// Whether shell `id` shows its find bar.

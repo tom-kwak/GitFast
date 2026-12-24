@@ -179,6 +179,12 @@ impl Terminal {
         self.backend.selectable_content()
     }
 
+    /// gf patch: the selected text on one line, to look for with
+    /// [`Self::set_find`].
+    pub fn selected_line(&self) -> Option<String> {
+        self.backend.selected_line()
+    }
+
     /// Takes the copy of the grid kept for drawing from the terminal now.
     pub fn refresh(&mut self) {
         self.sync_and_redraw();

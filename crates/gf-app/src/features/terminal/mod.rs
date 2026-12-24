@@ -715,6 +715,8 @@ pub struct State {
     drag: Option<PaneDrag>,
     /// Why the last shell could not start.
     pub status: Option<String>,
+    /// The input method is composing (its ⏎ / Esc are its own).
+    pub composing: bool,
 }
 
 /// Where a divider drag started: the shells either side, their widths and
@@ -1737,6 +1739,7 @@ impl State {
         self.shown()
             .filter(|_| self.visible())
             .map_or_else(Task::none, |s| {
+                s.find.leave();
                 TerminalView::focus(s.term.widget_id().clone())
             })
     }
@@ -1789,7 +1792,12 @@ impl State {
                 iced::widget::mouse_area(shell).on_right_press(on_card(Message::Menu(s.id)));
             let shell = crate::widgets::press::on_press_first(
                 shell,
-                (self.selected != Some(s.id)).then(|| on_card(Message::Select(s.id))),
+                if self.selected != Some(s.id) {
+                    Some(on_card(Message::Select(s.id)))
+                } else {
+                    let leave = || on_card(Message::Find(s.id, find::Message::Leave));
+                    s.find.typing().then(leave)
+                },
             );
             // The find bar lies over the shell, which keeps its size. The
             // stack stays without one, and with it the shell's widget state.

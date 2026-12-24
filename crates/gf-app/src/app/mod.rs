@@ -985,6 +985,7 @@ impl App {
             Message::Composing(active) => {
                 if let Some(tab) = self.active_tab_mut() {
                     tab.find_in_files.composing = active;
+                    tab.terminal.composing = active;
                 }
                 self.update(Message::History(history::Message::Search(
                     history::search::Message::Composing(active),

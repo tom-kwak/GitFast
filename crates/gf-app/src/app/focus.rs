@@ -196,7 +196,7 @@ impl App {
         if self.terminal_has_focus()
             && let Some(tab) = self.active_tab()
         {
-            return tab.terminal.focus();
+            return tab.terminal.restore_focus();
         }
         if self
             .active_tab()
