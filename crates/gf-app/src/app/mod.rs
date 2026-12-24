@@ -1244,23 +1244,19 @@ impl App {
                     None => task,
                 }
             }
-            Message::History(history::Message::FindFile) => self.open_file_search(),
+            Message::History(history::Message::Find) => self.open_history_search(),
             Message::History(history::Message::Search(history::search::Message::QueryChanged(
                 query,
             ))) => self.query_history_search(query),
             Message::History(history::Message::Search(history::search::Message::Dismiss)) => {
-                self.close_file_search()
+                self.close_history_search()
             }
             Message::History(history::Message::Search(history::search::Message::Activate(row))) => {
                 self.activate_history_search(row)
             }
-            Message::History(history::Message::Search(history::search::Message::Mode(mode))) => {
-                self.set_history_search_mode(mode)
-            }
-            Message::History(history::Message::Search(history::search::Message::Retry)) => {
-                let task = self.restart_history_search();
-                Task::batch([task, self.restore_focus()])
-            }
+            Message::History(history::Message::Search(history::search::Message::Retry(
+                section,
+            ))) => self.retry_history_search(section),
             Message::History(history::Message::Search(history::search::Message::Composing(
                 active,
             ))) => {
@@ -1350,7 +1346,7 @@ impl App {
                 match role {
                     diff_view::Role::Request => self.requests_shown(),
                     diff_view::Role::Local => self.show_first_change(),
-                    diff_view::Role::Commit => Task::none(),
+                    diff_view::Role::Commit => self.history_search_reshown(),
                 }
             }
             Message::ShowTerminalTab => self.open_terminal(),
@@ -2014,6 +2010,9 @@ impl App {
                 }
                 self.settings.appearance.show_history = !self.settings.appearance.show_history;
                 self.save_settings();
+                if self.history_search_shown() {
+                    return self.history_search_reshown();
+                }
                 self.active_tab()
                     .filter(|tab| {
                         self.settings.appearance.show_history
@@ -2137,7 +2136,7 @@ impl App {
             }
             // The file viewer and blame take ⌘F themselves (see `focus`); in the
             // main window it searches the history's files.
-            Shortcut::FindInFile => self.find_file_shortcut(),
+            Shortcut::FindInFile => self.find_in_history_shortcut(),
             Shortcut::FindInFiles => self.open_find_in_files(None),
             // Taken by the file viewer (see `focus`).
             Shortcut::BlameInViewer => Task::none(),

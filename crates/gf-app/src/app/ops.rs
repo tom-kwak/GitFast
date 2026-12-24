@@ -187,7 +187,7 @@ fn file_search_filter(id: RepoId, job: FilterJob) -> Task<Message> {
 }
 
 impl App {
-    pub(super) fn open_file_search(&mut self) -> Task<Message> {
+    pub(super) fn open_history_search(&mut self) -> Task<Message> {
         let Some(tab) = self.active_tab_mut() else {
             return Task::none();
         };
@@ -211,20 +211,19 @@ impl App {
             })
     }
 
-    /// ⌘F in the main window: the History panel's Find. Brings History to
-    /// the front; with the search already open it only takes the keyboard.
-    pub(super) fn find_file_shortcut(&mut self) -> Task<Message> {
+    /// ⌘F in the main window: Find in History. Brings History to
+    /// the front; a search already open keeps what was typed.
+    pub(super) fn find_in_history_shortcut(&mut self) -> Task<Message> {
         let Some(tab) = self.active_tab() else {
             return Task::none();
         };
-        if tab.history.file_search_is_open() {
-            return iced::widget::operation::focus(search::INPUT_ID);
-        }
-        // A file history has no tree of its own to search: `×` goes back first.
+        let open = tab.history.search_is_open();
+        // The search covers a branch or everything, not one file's commits:
+        // `×` goes back first.
         if tab.history.file_revision.is_some() {
             self.flash(
                 NoteKind::Info,
-                "close this file history (×) to find another file",
+                "close this file history (×) to search the history",
             );
             return Task::none();
         }
@@ -232,7 +231,10 @@ impl App {
             tab.show_code_view(crate::features::diff_view::Role::Commit);
         }
         self.expand_history();
-        self.open_file_search()
+        if open {
+            return self.history_search_reshown();
+        }
+        self.open_history_search()
     }
 
     pub(super) fn query_file_search(&mut self, query: String) -> Task<Message> {
@@ -245,23 +247,23 @@ impl App {
             .map_or_else(Task::none, |job| file_search_filter(id, job))
     }
 
-    pub(super) fn close_file_search(&mut self) -> Task<Message> {
+    pub(super) fn close_history_search(&mut self) -> Task<Message> {
         let Some(tab) = self.active_tab_mut() else {
             return Task::none();
         };
-        tab.history.close_file_search();
+        tab.history.close_search();
         let scroll = tab.history.restore_graph_scroll();
         self.focus_pane(crate::nav::Pane::History);
         Task::batch([scroll, self.restore_focus()])
     }
 
-    /// Mouse and ⏎ both land here: opens the picked file's history from
+    /// Opens the picked file's history from
     /// the commit its candidates were read from.
     pub(super) fn activate_file_search(&mut self, row: usize) -> Task<Message> {
         let Some(tab) = self.active_tab_mut() else {
             return Task::none();
         };
-        let Some((path, oid)) = tab.history.file_search_selection(row) else {
+        let Some((path, oid)) = tab.history.found_file(row) else {
             return Task::none();
         };
         let origin = tab.history.revision().map(str::to_owned);
@@ -295,20 +297,21 @@ impl App {
         oid: Oid,
         hits: Vec<file_search::Hit>,
     ) -> Task<Message> {
+        let row_height = search::row_height(&self.tokens);
         let Some(tab) = self.tab_mut(id) else {
             return Task::none();
         };
         let completion = tab
             .history
             .file_search_filter_finished(request, generation, &oid, hits);
+        let scroll = match tab.history.search_state_mut() {
+            Some(search) if completion.accepted => search.scroll_to_results(row_height),
+            _ => Task::none(),
+        };
         let next = completion
             .next
             .map_or_else(Task::none, |job| file_search_filter(id, job));
-        if completion.accepted {
-            // New rows start at the top, like the highlight.
-            return Task::batch([next, search::State::scroll_to_top()]);
-        }
-        next
+        Task::batch([next, scroll])
     }
 }
 

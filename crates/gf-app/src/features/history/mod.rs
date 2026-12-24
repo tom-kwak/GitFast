@@ -64,7 +64,7 @@ pub struct State {
     /// The branch work `revision` is (see [`Self::set_work`]).
     work: Option<Work>,
     pub file_revision: Option<(std::path::PathBuf, Option<Oid>)>,
-    /// Previous History revision when a file was picked from Find File.
+    /// Previous History revision when a file was picked in the search.
     file_history_origin: Option<Option<String>>,
     /// The branch work that origin was, if it was one.
     file_history_work: Option<Work>,
@@ -97,7 +97,6 @@ pub struct State {
     child_jump: Option<(Oid, usize)>,
     search: Option<search::State>,
     file_search: file_search::State,
-    pub(crate) search_mode: search::Mode,
     pub(crate) search_scope: Option<commit_search::Scope>,
     pub(crate) commit_search: commit_search::State,
 }
@@ -140,8 +139,8 @@ pub enum Message {
         from: Oid,
         children: Vec<Oid>,
     },
-    /// Open Find from the history toolbar.
-    FindFile,
+    /// Open the search from the history toolbar.
+    Find,
     Search(search::Message),
 }
 
@@ -247,7 +246,7 @@ impl State {
             Some(oid) => format!("file {oid}: {}", path.display()),
             None => format!("file: {}", path.display()),
         };
-        self.close_file_search();
+        self.close_search();
         self.set_revision(Some(label.clone()));
         self.file_revision = Some((path, start));
         label
@@ -1299,7 +1298,7 @@ impl Feature for State {
                 self.show_details = !self.show_details;
                 Update::none()
             }
-            Message::FindFile => Update::none(),
+            Message::Find => Update::none(),
             Message::Search(message) => {
                 if let Some(search) = self.search.as_mut() {
                     search.update(message);
@@ -1366,8 +1365,8 @@ impl State {
         if self.search.is_none() && self.file_revision.is_none() {
             toolbar = toolbar.push(widgets::tip(
                 t,
-                widgets::toolbar_button(t, "Find", Some("⌘F"), Some(Message::FindFile)),
-                "⌘F: find files or commits in this history".into(),
+                widgets::toolbar_button(t, "Find in history", Some("⌘F"), Some(Message::Find)),
+                "⌘F: find commits, or a file's history".into(),
             ));
         }
 
@@ -1392,7 +1391,7 @@ impl State {
         // The search owns the panel even while a branch history loads: its
         // field has the keyboard.
         if self.search.is_some() {
-            return panel("HISTORY", self.history_search_view(t, all, snap));
+            return panel("FIND IN HISTORY", self.history_search_view(t, all, snap));
         }
         if self.loading {
             return panel("HISTORY", widgets::empty_hint(t, "loading history…"));

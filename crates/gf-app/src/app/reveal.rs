@@ -365,7 +365,7 @@ mod tests {
             .map(|(prefix, ids)| (prefix.to_owned(), ids))
             .expect("fixture has an ambiguous hash prefix");
 
-        let _ = ui.click("Find ⌘F").await;
+        let _ = ui.click("Find in history ⌘F").await;
         let press = |key| {
             Message::KeyInput(KeyInput {
                 shortcut: None,
@@ -375,8 +375,6 @@ mod tests {
             })
         };
         let search = |message| Message::History(history::Message::Search(message));
-        let _ = ui.send(press(Key::Tab)).await;
-        assert!(ui.shows("commits on main"));
         let _ = ui
             .send(search(history::search::Message::QueryChanged(
                 prefix.clone(),
@@ -398,29 +396,39 @@ mod tests {
             )))
             .await;
         assert_eq!(tab(&ui.app).history.commit_search.hits[0].id, target);
-        assert!(ui.shows("1 commit · ⇥ switch mode · ↑↓ move · ⏎ show commit · esc close"));
+        assert!(ui.shows("1 commit · ↑↓ move · ⏎ show commit · esc close"));
         let state = &tab(&ui.app).history.commit_search;
         let (generation, hits) = (state.generation, state.hits.clone());
         let id = tab(&ui.app).repo.id();
-        let _ = ui.click("□ Files").await;
+        assert!(ui.shows("on main"));
+        // An answer for the query before is dropped.
+        let _ = ui
+            .send(search(history::search::Message::QueryChanged(
+                "no such commit".into(),
+            )))
+            .await;
         let _ = ui
             .send(Message::CommitSearchFinished(id, generation, Ok(hits)))
             .await;
         assert!(tab(&ui.app).history.commit_search.hits.is_empty());
-        let _ = ui.send(press(Key::Tab)).await;
+        let _ = ui
+            .send(search(history::search::Message::QueryChanged(
+                "오래된 커밋".into(),
+            )))
+            .await;
         assert_eq!(tab(&ui.app).history.commit_search.hits[0].id, target);
 
         let _ = ui
             .send(search(history::search::Message::Composing(true)))
             .await;
         let _ = ui.send(press(Key::Enter)).await;
-        assert!(tab(&ui.app).history.file_search_is_open());
+        assert!(tab(&ui.app).history.search_is_open());
         let _ = ui
             .send(search(history::search::Message::Composing(false)))
             .await;
         let _ = ui.send(press(Key::Enter)).await;
         let tab = tab(&ui.app);
-        assert!(!tab.history.file_search_is_open());
+        assert!(!tab.history.search_is_open());
         assert_eq!(tab.history.revision(), Some(rev));
         assert_eq!(tab.history.selected(), Some(&target));
         assert_eq!(

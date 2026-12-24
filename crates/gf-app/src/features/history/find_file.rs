@@ -1,17 +1,17 @@
-//! Find File in the History panel: which commit's tree is searched, how a
-//! picked file opens its history, and the search view. The state lives in
+//! The files of History's search: which commit's tree they come from, how a
+//! picked one opens its history, and how its row is drawn. The state lives in
 //! [`State`]; this is its glue to [`search`] and [`file_search`].
 
 use std::sync::Arc;
 
 use gf_core::model::Oid;
 use iced::Element;
-use iced::widget::Row;
+use iced::widget::responsive;
 
-use super::{Message, State, file_search, search};
+use super::{State, file_search, search};
 use crate::repo_tab::Snapshot;
 use crate::theme::Tokens;
-use crate::widgets::{self, colored};
+use crate::widgets;
 
 impl State {
     /// A branch or tag resolves to its tip as of the snapshot (no git call);
@@ -42,7 +42,7 @@ impl State {
             })
     }
 
-    /// The path picked in Find File, while its history is shown: the commit
+    /// The path picked in the search, while its history is shown: the commit
     /// diff opens on this file first.
     pub fn searched_file(&self) -> Option<&std::path::Path> {
         self.file_history_origin.as_ref()?;
@@ -54,11 +54,28 @@ impl State {
     }
 
     pub fn restart_file_search(&mut self, oid: Option<Oid>) -> Option<file_search::Work> {
-        let query = self.search.as_ref()?.query().to_owned();
-        self.file_search.open_with_query(oid, query)
+        let search = self.search.as_mut()?;
+        search.pending(search::Section::Files);
+        let query = search.query().to_owned();
+        let work = self.file_search.open_with_query(oid, query);
+        self.sync_file_section();
+        work
     }
 
-    pub fn close_file_search(&mut self) {
+    /// Without a list of files there is nothing to wait for: tells the
+    /// search why.
+    fn sync_file_section(&mut self) {
+        let Some(search) = self.search.as_mut() else {
+            return;
+        };
+        if self.file_search.error().is_some() {
+            search.failed(search::Section::Files);
+        } else if self.file_search.current_oid().is_none() {
+            search.files_found(0);
+        }
+    }
+
+    pub fn close_search(&mut self) {
         self.search = None;
         self.search_scope = None;
         self.file_search.close();
@@ -73,13 +90,15 @@ impl State {
         self.commit_search.clear();
     }
 
-    pub fn file_search_is_open(&self) -> bool {
+    pub fn search_is_open(&self) -> bool {
         self.search.is_some()
     }
 
     pub fn file_search_query(&mut self, query: String) -> Option<file_search::FilterJob> {
         self.search.as_mut()?.query_changed(query.clone());
-        self.file_search.query_changed(query)
+        let job = self.file_search.query_changed(query);
+        self.sync_file_section();
+        job
     }
 
     pub fn file_search_paths_loaded(
@@ -88,11 +107,14 @@ impl State {
         oid: &Oid,
         result: Result<Arc<file_search::Index>, String>,
     ) -> Option<file_search::FilterJob> {
-        self.file_search.paths_loaded(request, oid, result)
+        let job = self.file_search.paths_loaded(request, oid, result);
+        if self.file_search.error().is_some() {
+            self.sync_file_section();
+        }
+        job
     }
 
-    pub fn file_search_selection(&mut self, row: usize) -> Option<(std::path::PathBuf, Oid)> {
-        self.search.as_mut()?.activate(row)?;
+    pub fn found_file(&self, row: usize) -> Option<(std::path::PathBuf, Oid)> {
         Some((
             self.file_search.path_for_hit(row)?.to_path_buf(),
             self.file_search.current_oid()?.clone(),
@@ -112,7 +134,7 @@ impl State {
         if completion.accepted
             && let Some(search) = self.search.as_mut()
         {
-            search.results(completion.result_count);
+            search.files_found(completion.result_count);
         }
         completion
     }
@@ -135,79 +157,38 @@ impl State {
     pub fn search_state_mut(&mut self) -> Option<&mut search::State> {
         self.search.as_mut()
     }
+}
 
-    pub(super) fn file_search_view<'a>(
+impl file_search::State {
+    pub(super) fn row_view<'a>(
         &'a self,
         t: &'a Tokens,
-        scope: String,
-    ) -> Element<'a, Message> {
-        let Some(search) = self.search.as_ref() else {
-            return widgets::empty_hint(t, "file search is closed");
-        };
-        search
-            .view(
-                t,
-                search::View {
-                    mode: search::Mode::Files,
-                    scope,
-                    status: Some(
-                        self.file_search
-                            .status_text()
-                            .unwrap_or("no files match")
-                            .into(),
-                    ),
-                    error: self.file_search.error(),
-                    truncated: false,
-                    height: search::row_height(t),
-                    locating: false,
-                },
-                |index, ready| {
-                    let label = self.file_search.label_for_hit(index).unwrap_or_default();
-                    let marks = self.file_search.marks_for_hit(index).unwrap_or_default();
-                    // A long path loses folders at the front: the file name
-                    // (and what matched in it) stays in view.
-                    let (shown, skipped) = truncate_front(label, 140);
-                    // One text per run of matched / unmatched characters, not
-                    // one per character: long paths stay cheap to lay out.
-                    let mut line = Row::new().spacing(0);
-                    let mut run = String::new();
-                    let mut run_marked = false;
-                    for (i, ch) in shown.chars().enumerate() {
-                        let marked = (skipped == 0 || i > 0) && marks.contains(&(i + skipped));
-                        if marked != run_marked && !run.is_empty() {
-                            let color = match (ready, run_marked) {
-                                (false, _) => t.dim,
-                                (true, true) => t.accent(),
-                                (true, false) => t.fg,
-                            };
-                            line = line.push(colored(t, std::mem::take(&mut run), color));
-                        }
-                        run_marked = marked;
-                        run.push(ch);
-                    }
-                    if !run.is_empty() {
-                        let color = match (ready, run_marked) {
-                            (false, _) => t.dim,
-                            (true, true) => t.accent(),
-                            (true, false) => t.fg,
-                        };
-                        line = line.push(colored(t, run, color));
-                    }
-                    if skipped == 0 {
-                        line.into()
-                    } else {
-                        widgets::tip(
-                            t,
-                            line,
-                            self.file_search
-                                .path_for_hit(index)
-                                .map(|path| path.display().to_string())
-                                .unwrap_or_default(),
-                        )
-                    }
-                },
-            )
-            .map(Message::Search)
+        index: usize,
+        ready: bool,
+    ) -> Element<'a, search::Message> {
+        let label = self.label_for_hit(index).unwrap_or_default();
+        let marks = self.marks_for_hit(index).unwrap_or_default();
+        let base = if ready { t.fg } else { t.dim };
+        responsive(move |size| {
+            #[allow(clippy::cast_possible_truncation, clippy::cast_sign_loss)]
+            let columns = (size.width / t.cols(1)).floor() as usize;
+            // A long path loses folders at the front: the file name (and
+            // what matched in it) stays in view.
+            let (shown, skipped) = truncate_front(label, columns);
+            let marks: Vec<usize> = marks
+                .iter()
+                .filter(|_| ready)
+                .filter_map(|&mark| mark.checked_sub(skipped))
+                .filter(|&mark| skipped == 0 || mark > 0)
+                .collect();
+            let line = widgets::marked_name(t, &shown, &marks, base);
+            if skipped == 0 {
+                line.into()
+            } else {
+                widgets::tip(t, line, label.to_owned())
+            }
+        })
+        .into()
     }
 }
 

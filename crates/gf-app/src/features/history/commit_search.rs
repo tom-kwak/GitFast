@@ -2,8 +2,8 @@
 
 use gf_core::model::{Commit, Oid};
 use gf_git::{COMMIT_SEARCH_LIMIT, LogOrder, LogQuery};
-use iced::Element;
-use iced::widget::{column, responsive, rich_text, row, span};
+use iced::widget::{responsive, rich_text, row, space, span};
+use iced::{Element, Length};
 
 use super::{State as History, revision_label, search};
 use crate::theme::Tokens;
@@ -39,7 +39,6 @@ pub struct State {
     pub hits: Vec<Hit>,
     pub error: Option<String>,
     pub truncated: bool,
-    has_excerpts: bool,
     hash_columns: usize,
     pub locating: bool,
 }
@@ -55,13 +54,17 @@ impl State {
     }
 
     pub fn set_hits(&mut self, hits: Vec<Hit>) {
-        self.has_excerpts = hits.iter().any(|hit| hit.excerpt.is_some());
         self.hash_columns = hits
             .iter()
             .map(|hit| hit.hash.text.len())
             .max()
             .unwrap_or(7);
         self.hits = hits;
+    }
+
+    /// Which hits show the body line that matched.
+    pub fn excerpts(&self) -> Vec<bool> {
+        self.hits.iter().map(|hit| hit.excerpt.is_some()).collect()
     }
 
     pub fn clear(&mut self) {
@@ -96,6 +99,7 @@ impl Line {
         &self,
         t: &Tokens,
         columns: usize,
+        color: iced::Color,
         ready: bool,
     ) -> iced::widget::text::Rich<'a, (), search::Message> {
         use crate::widgets::virtual_list::{char_columns, columns as text_columns};
@@ -132,7 +136,7 @@ impl Line {
         };
         rich_text(pieces)
             .font(crate::platform::mono_font())
-            .color(if ready { t.fg } else { t.dim })
+            .color(if ready { color } else { t.dim })
             .size(t.font_size)
             .wrapping(iced::widget::text::Wrapping::None)
     }
@@ -217,77 +221,95 @@ pub fn prepare(commits: Vec<Commit>, term: &str) -> Vec<Hit> {
         .collect()
 }
 
-impl History {
-    pub fn search_row_height(&self, t: &Tokens) -> f32 {
-        let height = search::row_height(t);
-        if self.search_mode == search::Mode::Commits && self.commit_search.has_excerpts {
-            height * 2.0
+impl State {
+    /// A found commit, or the body line under it.
+    fn row_view<'a>(
+        &'a self,
+        t: &'a Tokens,
+        index: usize,
+        excerpt: bool,
+        ready: bool,
+    ) -> Element<'a, search::Message> {
+        let Some(hit) = self.hits.get(index) else {
+            return space().into();
+        };
+        let hash_width = Length::Fixed(t.cols(self.hash_columns));
+        let (hash, line): (Element<'a, search::Message>, _) = if excerpt {
+            (
+                space().width(hash_width).into(),
+                hit.excerpt.as_ref().unwrap_or(&hit.title),
+            )
         } else {
-            height
-        }
+            (
+                hit.hash
+                    .view(t, self.hash_columns, t.fg, ready)
+                    .width(hash_width)
+                    .into(),
+                &hit.title,
+            )
+        };
+        let color = if excerpt { t.dim } else { t.fg };
+        let line = responsive(move |size| {
+            #[allow(clippy::cast_possible_truncation, clippy::cast_sign_loss)]
+            let columns = (size.width / t.cols(1)).floor() as usize;
+            line.view(t, columns, color, ready).into()
+        });
+        row![hash, line].spacing(10).clip(true).into()
     }
+}
 
+impl History {
     pub(super) fn history_search_view<'a>(
         &'a self,
         t: &'a Tokens,
         all: bool,
         snap: &crate::repo_tab::Snapshot,
     ) -> Element<'a, super::Message> {
-        let revision = self.revision.as_deref().map(revision_label);
-        if self.search_mode == search::Mode::Files {
-            return self.file_search_view(t, format!("files at {}", revision.unwrap_or("HEAD")));
-        }
         let Some(search) = self.search_state() else {
             return widgets::empty_hint(t, "search is closed");
         };
+        let revision = self.revision.as_deref().map(revision_label);
         let range = revision.unwrap_or(if all { "all branches" } else { "HEAD" });
-        let state = &self.commit_search;
-        let status = if state.locating {
-            "Finding commit in history…".into()
-        } else if snap.status.head.oid.is_none()
+        let found = &self.commit_search;
+        let empty = snap.status.head.oid.is_none()
             && revision.is_none()
-            && (!all || (snap.history_all_branches && snap.history.commits.is_empty()))
-        {
-            "No commits yet".into()
-        } else if search.query().trim().is_empty() {
-            "Type a commit message or at least 4 hash characters".into()
-        } else if search.is_ready() {
-            format!("No matching commits on {range}")
-        } else {
-            "Searching…".into()
-        };
+            && (!all || (snap.history_all_branches && snap.history.commits.is_empty()));
         search
             .view(
                 t,
                 search::View {
-                    mode: self.search_mode,
-                    scope: format!("commits on {range}"),
-                    status: Some(status),
-                    error: state.error.as_deref(),
-                    truncated: state.truncated,
-                    height: self.search_row_height(t),
-                    locating: state.locating,
+                    hint: if empty {
+                        "No commits yet"
+                    } else {
+                        "Type part of a commit message, 4 or more hash characters, or a file path to see its history"
+                    },
+                    commits: search::About {
+                        scope: format!("on {range}"),
+                        none: if empty {
+                            "No commits yet".into()
+                        } else {
+                            format!("No matching commits on {range}")
+                        },
+                        error: found.error.as_deref(),
+                        truncated: found.truncated,
+                    },
+                    files: search::About {
+                        scope: format!("files at {}", revision.unwrap_or("HEAD")),
+                        none: self
+                            .file_search
+                            .status_text()
+                            .unwrap_or("No matching files")
+                            .into(),
+                        error: self.file_search.error(),
+                        truncated: false,
+                    },
+                    locating: found.locating,
                 },
-                move |i, ready| {
-                    let hit = &state.hits[i];
-                    let message = responsive(move |size| {
-                        #[allow(clippy::cast_possible_truncation, clippy::cast_sign_loss)]
-                        let columns = (size.width / t.cols(1)).floor() as usize;
-                        let mut lines = column![hit.title.view(t, columns, ready)];
-                        if let Some(excerpt) = &hit.excerpt {
-                            lines = lines.push(excerpt.view(t, columns, ready));
-                        }
-                        lines.clip(true).into()
-                    });
-                    row![
-                        hit.hash
-                            .view(t, state.hash_columns, ready)
-                            .width(iced::Length::Fixed(t.cols(state.hash_columns))),
-                        message
-                    ]
-                    .spacing(10)
-                    .clip(true)
-                    .into()
+                move |line, ready| match line {
+                    search::Row::Commit(i) => found.row_view(t, i, false, ready),
+                    search::Row::Excerpt(i) => found.row_view(t, i, true, ready),
+                    search::Row::File(i) => self.file_search.row_view(t, i, ready),
+                    _ => space().into(),
                 },
             )
             .map(super::Message::Search)
