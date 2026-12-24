@@ -446,6 +446,9 @@ pub struct State {
     error: Option<String>,
     /// The selected row (a file found by name or a matching line).
     selected: Option<usize>,
+    /// The row to select and the scroll to keep when the same search
+    /// comes back ([`Self::refresh`]).
+    keep: Option<(usize, ScrollPos)>,
     scroll: ScrollPos,
     /// The input method is composing (its ⏎ / ↑↓ are its own).
     pub composing: bool,
@@ -526,6 +529,7 @@ impl State {
     /// A new search for the current text, mask and options; `None` (and
     /// no results) when there is nothing to search for.
     pub fn restart(&mut self) -> Option<Request> {
+        self.keep = None;
         if let Some(cancel) = self.cancel.take() {
             cancel.cancel();
         }
@@ -576,9 +580,10 @@ impl State {
         self.cancel = None;
         match result {
             Ok(results) => {
-                self.selected = results.stop_from(0);
+                let (row, scroll) = self.keep.take().unwrap_or_default();
+                self.selected = results.stop_from(row).or_else(|| results.stop_from(0));
                 self.results = results;
-                self.scroll = ScrollPos::default();
+                self.scroll = scroll;
             }
             Err(error) => {
                 self.results = Arc::default();
@@ -637,10 +642,13 @@ impl State {
         Task::batch([nav::scroll_y(LIST_ID, self.scroll.offset), reveal])
     }
 
-    /// New results start at the top: the list widget is still scrolled to
-    /// where the old ones were.
-    pub fn to_top<M: Send + 'static>() -> Task<M> {
-        nav::scroll_y(LIST_ID, 0.0)
+    /// The same search after a file changed: the selection stays about
+    /// where it is.
+    pub fn refresh(&mut self) -> Option<Request> {
+        let keep = self.selected.map(|row| (row, self.scroll));
+        let request = self.restart();
+        self.keep = keep;
+        request
     }
 
     /// What `row` opens; on a heading, the first row under it.

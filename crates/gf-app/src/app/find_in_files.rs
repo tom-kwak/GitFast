@@ -65,7 +65,8 @@ impl App {
             .tab_mut(id)
             .is_some_and(|tab| tab.find_in_files.found(generation, result));
         if taken && open {
-            find_in_files::State::to_top()
+            self.active_tab()
+                .map_or_else(Task::none, |tab| tab.find_in_files.reshown(&self.tokens))
         } else {
             Task::none()
         }
@@ -150,11 +151,19 @@ impl App {
             return self.restore_focus();
         }
         self.find_in_files_open = true;
+        // A file was edited: the lines found may be gone.
+        let search = if std::mem::take(&mut self.find_stale) {
+            self.active_tab_mut()
+                .and_then(|tab| tab.find_in_files.refresh())
+                .map_or_else(Task::none, |request| self.run_find(request))
+        } else {
+            Task::none()
+        };
         let reveal = self
             .active_tab()
             .map(|tab| tab.find_in_files.reshown(&self.tokens))
             .unwrap_or_else(Task::none);
-        Task::batch([reveal, operation::focus(INPUT_ID)])
+        Task::batch([reveal, search, operation::focus(INPUT_ID)])
     }
 
     /// Keys while the window is up: the text fields keep typing; arrows,

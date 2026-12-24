@@ -25,6 +25,7 @@ mod checkout;
 mod clone;
 mod dialogs;
 mod drag;
+mod edit_file;
 mod editor;
 mod events;
 mod find_in_files;
@@ -102,6 +103,8 @@ const BUSY_SHOWN_AFTER: Duration = Duration::from_millis(400);
 pub enum OpKind {
     Generic,
     ResolveConflict(PathBuf),
+    /// Writing the file edited in the viewer opened by this request.
+    SaveFile(u64),
     Stage {
         git_dir: PathBuf,
         file: Option<PathBuf>,
@@ -572,6 +575,11 @@ pub struct App {
     code_dialog_request: u64,
     /// The Find in Files window is up (its search lives in the tab).
     find_in_files_open: bool,
+    /// A file was edited since its results were found: they are searched
+    /// again when they come back.
+    find_stale: bool,
+    /// The input method is composing: its Esc is its own.
+    composing: bool,
     /// The file viewer was opened from Find in Files: closing it goes back.
     find_return: bool,
     settings_open: bool,
@@ -728,6 +736,8 @@ impl App {
             code_dialog: None,
             code_dialog_request: 0,
             find_in_files_open: false,
+            find_stale: false,
+            composing: false,
             find_return: false,
             settings_open: false,
             settings_page: settings_view::Page::default(),
@@ -983,6 +993,7 @@ impl App {
                 self.find_in_files_found(id, generation, result)
             }
             Message::Composing(active) => {
+                self.composing = active;
                 if let Some(tab) = self.active_tab_mut() {
                     tab.find_in_files.composing = active;
                 }
@@ -2139,7 +2150,7 @@ impl App {
             Shortcut::FindInFile => self.find_file_shortcut(),
             Shortcut::FindInFiles => self.open_find_in_files(None),
             // Taken by the file viewer (see `focus`).
-            Shortcut::BlameInViewer => Task::none(),
+            Shortcut::BlameInViewer | Shortcut::Save => Task::none(),
             Shortcut::Enter | Shortcut::FindMatch { .. } => Task::none(),
             Shortcut::CodeView(role) => self.update(Message::CodeView(role)),
             Shortcut::Copy => self.copy_diff_selection(),

@@ -1035,11 +1035,20 @@ pub struct RepoTab {
     /// Find in Files (⌘⇧F): the last search, kept while the window is
     /// closed.
     pub find_in_files: crate::features::find_in_files::State,
+    /// The file viewer with unsaved edits, while another tab is shown; and
+    /// whether closing it goes back to Find in Files.
+    pub parked_viewer: Option<(crate::features::code_view::State, bool)>,
 }
 
 impl RepoTab {
     pub fn has_history_details(&self) -> bool {
         self.blame.is_some() || self.commit_diff.source().is_some()
+    }
+
+    /// The file with unsaved edits in this tab's parked viewer.
+    pub fn unsaved_file(&self) -> Option<String> {
+        let (viewer, _) = self.parked_viewer.as_ref()?;
+        Some(crate::widgets::format::repo_path(viewer.path()))
     }
 
     /// Brings a Git view forward, leaving any terminal tab available.
@@ -1103,6 +1112,7 @@ impl RepoTab {
             work_request: 0,
             work_tips: None,
             find_in_files: Default::default(),
+            parked_viewer: None,
             commit: commit_box::State::default(),
             identity: None,
             stage_update: None,

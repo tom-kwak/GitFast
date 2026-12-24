@@ -123,14 +123,20 @@ impl App {
         };
         let update = viewer.update(m);
         match update.output {
+            Some(code_view::Output::RevealMatch) if viewer.editing() => {
+                viewer.pick_match(&self.tokens).map(Message::CodeDialog)
+            }
             Some(code_view::Output::RevealMatch) => Task::batch([
                 viewer.reveal_match(&self.tokens).map(Message::CodeDialog),
                 update.task.map(Message::CodeDialog),
             ]),
-            Some(code_view::Output::Close) => {
-                self.code_dialog = None;
-                self.code_view_closed()
-            }
+            Some(code_view::Output::StartEdit) => self.start_edit(),
+            Some(code_view::Output::RevealCursor) => Task::batch([
+                viewer.reveal_cursor(&self.tokens).map(Message::CodeDialog),
+                update.task.map(Message::CodeDialog),
+            ]),
+            Some(code_view::Output::Save { expected, text }) => self.save_edit(expected, text),
+            Some(code_view::Output::Leave(leave)) => self.leave_viewer(leave),
             Some(code_view::Output::Copy(text)) => self.copy_text(text, "code"),
             Some(code_view::Output::CopyPath(text)) => self.copy_text(text.clone(), &text),
             Some(code_view::Output::Menu(menu)) => self.open_menu(menu.map(Message::CodeDialog)),
@@ -977,7 +983,6 @@ impl App {
                 }
             }
             toolbar::Message::Stash => self.stash_dialog(),
-            toolbar::Message::FindInFiles => self.open_find_in_files(None),
             toolbar::Message::Cancel => self.on_shortcut(Shortcut::Escape),
         }
     }

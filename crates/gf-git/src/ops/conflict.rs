@@ -1,15 +1,15 @@
 //! Resolving conflicted files: whole-file sides, or block-by-block choices
 //! written back from [`crate::conflict`].
 
-use std::io::Write;
-use std::path::{Component, Path, PathBuf};
+use std::path::{Path, PathBuf};
 
-use gf_core::{GfError, IoResultExt, Result};
+use gf_core::{GfError, Result};
 
 use crate::backend::{CliBackend, ConflictOps, DiffOps, IndexOps};
 use crate::cli::RunOptions;
 use crate::conflict::{self, Choice, Segment};
 use crate::ops::diff::{FILE_PREVIEW_LIMIT, FileVersion};
+use crate::ops::file::replace_file;
 
 /// Whole-file side to take for a conflicted path.
 #[derive(Debug, Clone, Copy, PartialEq, Eq)]
@@ -40,7 +40,7 @@ impl ConflictDocument {
 
 impl ConflictOps for CliBackend {
     async fn conflict_document(&self, path: &Path) -> Result<ConflictDocument> {
-        self.conflict_path(path).await?;
+        self.edited_path(path).await?;
         let (index, worktree, marker_width) = tokio::try_join!(
             self.unmerged(path),
             self.conflict_text(path),
@@ -68,7 +68,7 @@ impl ConflictOps for CliBackend {
         original: &ConflictDocument,
         result: &str,
     ) -> Result<()> {
-        let full = self.conflict_path(path).await?;
+        let full = self.edited_path(path).await?;
         if result.len() > FILE_PREVIEW_LIMIT || conflict::has_markers(result, original.marker_width)
         {
             return Err(GfError::Other(
@@ -88,9 +88,15 @@ impl ConflictOps for CliBackend {
         if current.as_deref() != Some(result) {
             let expected = current.unwrap_or_default().into_bytes();
             let bytes = result.as_bytes().to_vec();
-            tokio::task::spawn_blocking(move || write_result(&full, &expected, &bytes))
+            tokio::task::spawn_blocking(move || replace_file(&full, &expected, &bytes))
                 .await
-                .map_err(|e| GfError::Other(e.to_string()))??;
+                .map_err(|e| GfError::Other(e.to_string()))?
+                .map_err(|e| match e {
+                    GfError::ChangedOnDisk => {
+                        GfError::Other("conflict changed on disk; reopen it before saving".into())
+                    }
+                    e => e,
+                })?;
         }
         // The first write may succeed even if the index is temporarily locked.
         // A retry with the same result and unchanged stages can stage it.
@@ -105,7 +111,7 @@ impl ConflictOps for CliBackend {
     }
 
     async fn mark_conflict_resolved(&self, path: &Path) -> Result<()> {
-        self.conflict_path(path).await?;
+        self.edited_path(path).await?;
         let (index, text, width) = tokio::try_join!(
             self.unmerged(path),
             self.conflict_text(path),
@@ -148,7 +154,7 @@ impl ConflictOps for CliBackend {
     }
 
     async fn take_side(&self, path: &Path, side: Side) -> Result<()> {
-        self.conflict_path(path).await?;
+        self.edited_path(path).await?;
         let index = self.unmerged(path).await?;
         let entries = stage_blobs(&index)?;
         let (flag, slot) = match side {
@@ -195,33 +201,6 @@ impl CliBackend {
         )
         .await?;
         Ok(())
-    }
-
-    async fn conflict_path(&self, path: &Path) -> Result<PathBuf> {
-        if path.as_os_str().is_empty()
-            || !path.components().all(|p| matches!(p, Component::Normal(_)))
-        {
-            return Err(GfError::Other(
-                "expected a repository-relative file path".into(),
-            ));
-        }
-        let full = self.workdir_path(path)?;
-        let root = tokio::fs::canonicalize(self.cwd()).await?;
-        let relative_parent = path.parent().unwrap_or_else(|| Path::new(""));
-        let mut parent = root;
-        for part in relative_parent.components() {
-            parent.push(part);
-            match tokio::fs::symlink_metadata(&parent).await {
-                Ok(meta) if !meta.is_dir() => {
-                    return Err(GfError::Unsupported(
-                        "conflict path passes through a link or file",
-                    ));
-                }
-                Err(e) if e.kind() != std::io::ErrorKind::NotFound => return Err(e.into()),
-                Ok(_) | Err(_) => {}
-            }
-        }
-        Ok(full)
     }
 
     async fn marker_width(&self, path: &Path) -> Result<usize> {
@@ -272,7 +251,7 @@ impl CliBackend {
         }
     }
 
-    fn workdir_path(&self, path: &Path) -> Result<PathBuf> {
+    pub(crate) fn workdir_path(&self, path: &Path) -> Result<PathBuf> {
         let root = self.handle().workdir.as_ref().ok_or(GfError::Unsupported(
             "bare repositories have no working tree",
         ))?;
@@ -306,34 +285,4 @@ fn stage_blobs(index: &[u8]) -> Result<[Option<(&str, &str)>; 3]> {
         }
     }
     Ok(stages)
-}
-
-fn write_result(full: &Path, expected: &[u8], result: &[u8]) -> Result<()> {
-    let meta = std::fs::symlink_metadata(full).at(full)?;
-    let parent = full
-        .parent()
-        .ok_or(GfError::Unsupported("file has no parent"))?;
-    if !meta.is_file() || meta.len() > FILE_PREVIEW_LIMIT as u64 {
-        return Err(GfError::Other(
-            "conflict changed on disk; reopen it before saving".into(),
-        ));
-    }
-    let mut temp = tempfile::NamedTempFile::new_in(parent)?;
-    temp.write_all(result)?;
-    temp.as_file().set_permissions(meta.permissions())?;
-    let mut current = Vec::new();
-    use std::io::Read;
-    std::fs::File::open(full)
-        .and_then(|f| {
-            f.take(FILE_PREVIEW_LIMIT as u64 + 1)
-                .read_to_end(&mut current)
-        })
-        .at(full)?;
-    if current != expected {
-        return Err(GfError::Other(
-            "conflict changed on disk; reopen it before saving".into(),
-        ));
-    }
-    temp.persist(full).map_err(|e| e.error)?;
-    Ok(())
 }

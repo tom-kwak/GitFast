@@ -273,6 +273,12 @@ impl Repository {
         CommitOps::head_message(&self.cli).await
     }
 
+    // ---- FileOps
+    /// Replaces a work tree file that still holds `expected`.
+    pub async fn save_file(&self, path: &Path, expected: &str, text: &str) -> Result<()> {
+        FileOps::save_file(&self.cli, path, expected, text).await
+    }
+
     // ---- ConflictOps
     /// Reads the worktree draft and its unmerged index versions.
     pub async fn conflict_document(&self, path: &Path) -> Result<ConflictDocument> {

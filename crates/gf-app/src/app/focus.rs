@@ -283,12 +283,14 @@ impl App {
         }
         let modal = self.modal();
         if let Some(Modal::Code(viewer)) = modal {
-            use crate::features::code_view::Message as Code;
+            use crate::features::code_view::{Leave, Message as Code};
             // ⌘⇧F: the selected text (one line of it) in every file.
             if k.shortcut == Some(Shortcut::FindInFiles) {
                 let query = viewer.selected_line();
-                self.code_dialog = None;
-                return self.open_find_in_files(query);
+                return self.leave_viewer(Leave::FindInFiles(query));
+            }
+            if viewer.editing() {
+                return self.edit_key(k);
             }
             let action = match k.shortcut {
                 Some(Shortcut::FindInFile) => Some(Code::FindOpen),
@@ -320,6 +322,9 @@ impl App {
                 .is(crate::features::code_view::find::FIELD_ID)
             {
                 return Task::none();
+            }
+            if k.nav.is_some_and(|nav| nav.key == Key::Char('e')) {
+                return self.on_code_view(Code::StartEdit);
             }
             return k.nav.map_or_else(Task::none, |nav| {
                 viewer

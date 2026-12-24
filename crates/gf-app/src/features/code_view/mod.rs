@@ -1,10 +1,13 @@
-//! Shared read-only code dialog. Callers supply a path and a file version;
-//! this feature owns the loaded text, its viewport and its selection.
+//! Shared code dialog. Callers supply a path and a file version; this
+//! feature owns the loaded text, its viewport and its selection, and edits
+//! work tree files (`edit`, `edit_view`).
 
 #[cfg(test)]
 mod benchmark;
 mod blame;
 mod comparison;
+mod edit;
+mod edit_view;
 pub(crate) mod find;
 mod lines;
 mod render;
@@ -14,6 +17,7 @@ use std::ops::Range;
 use std::path::{Path, PathBuf};
 use std::sync::Arc;
 
+pub use self::edit_view::{EditMessage, Leave};
 use self::lines::Position;
 use gf_core::GfError;
 use gf_core::model::{FileChange, FileDiff, LineKind, Oid};
@@ -42,6 +46,8 @@ const MAX_LINE_BYTES: usize = 16 * 1024;
 const MAX_HIGHLIGHT_BYTES: usize = 512 * 1024;
 const MAX_HIGHLIGHT_LINES: usize = 20_000;
 
+// Always in an `Arc`, one per viewer: a box would only add a step.
+#[allow(clippy::large_enum_variant)]
 #[derive(Debug)]
 pub enum Document {
     Text(Code),
@@ -60,6 +66,8 @@ pub struct Code {
     preview_rows: Option<Vec<PreviewRow>>,
     scroll_marks: Arc<[scroll_marks::Mark]>,
     comparison: Option<comparison::Comparison>,
+    /// Read from a regular file, not from git or a link.
+    regular: bool,
 }
 
 type PrepareComparison = Box<dyn FnOnce(&mut Document, Option<Code>) + Send>;
@@ -145,6 +153,7 @@ impl Document {
             preview_rows: None,
             scroll_marks: Arc::default(),
             comparison: None,
+            regular: false,
         })
     }
 }
@@ -235,6 +244,15 @@ pub struct State {
     /// The line to show: set until the file is loaded and shown there.
     reveal: Option<Reveal>,
     blame: blame::Blame,
+    /// The file is being edited.
+    edit: Option<Box<edit::Draft>>,
+    /// The text being written.
+    saving: Option<Arc<str>>,
+    /// Where to go once it is.
+    leave_next: Option<Leave>,
+    /// The search runs again for an edit: its result must not move the
+    /// cursor.
+    searching_edit: bool,
 }
 
 #[derive(Debug, Default, Clone, Copy, PartialEq, Eq)]
@@ -281,6 +299,11 @@ pub enum Message {
     BlameLoaded(u64, Result<Arc<Vec<BlameLine>>, String>),
     /// A blamed line's commit, to find in the history.
     BlameSelect(Oid),
+    /// Start editing the file (`e`).
+    StartEdit,
+    Edit(EditMessage),
+    /// Leave the editor; asks first when that loses edits.
+    Leave(Leave),
     Close,
 }
 
@@ -295,7 +318,16 @@ pub enum Output {
     LoadBlame,
     /// Find this commit in the history (the viewer closes).
     ShowCommit(Oid),
-    Close,
+    /// Run [`State::start_edit`].
+    StartEdit,
+    /// Run [`State::reveal_cursor`].
+    RevealCursor,
+    /// Write `text` over the file if it still holds `expected`.
+    Save {
+        expected: Arc<str>,
+        text: Arc<str>,
+    },
+    Leave(Leave),
 }
 
 impl State {
@@ -328,6 +360,10 @@ impl State {
             find: Search::default(),
             reveal: None,
             blame: blame::Blame::default(),
+            edit: None,
+            saving: None,
+            leave_next: None,
+            searching_edit: false,
         };
         (state, task)
     }
@@ -387,6 +423,9 @@ impl State {
 
     /// Scroll keys apply to the dialog while it is open.
     pub fn scroll_key(&self, key: Key, t: &Tokens) -> Task<Message> {
+        if self.editing() {
+            return self.edit_scroll_key(key, t);
+        }
         let id = if self.split {
             self.active_pane.list_id()
         } else {
@@ -468,8 +507,13 @@ async fn load(
     if matches!(before, Some((_, Err(GfError::FilePreviewTooLarge)))) {
         return Ok(Arc::new(Document::TooLarge));
     }
+    let on_disk = (version == FileVersion::WorkTree).then(|| repo.cwd().join(&path));
     tokio::task::spawn_blocking(move || {
         let mut document = Document::from_bytes(&path, bytes);
+        if let Document::Text(code) = &mut document {
+            code.regular = on_disk
+                .is_some_and(|path| path.symlink_metadata().is_ok_and(|meta| meta.is_file()));
+        }
         if let Some(request) = comparison {
             let before = match before {
                 Some((path, Ok(bytes))) => match Document::from_bytes(&path, bytes) {
@@ -503,6 +547,7 @@ impl Feature for State {
             Message::FindClose => {
                 self.reveal = None;
                 self.find.close();
+                return Update::task(self.focus_editor());
             }
             Message::FindQuery(query) => {
                 self.reveal = None;
@@ -633,7 +678,13 @@ impl Feature for State {
             }
             Message::BlameLoaded(..) => {}
             Message::BlameSelect(oid) => return Update::output(Output::ShowCommit(oid)),
-            Message::Close => return Update::output(Output::Close),
+            Message::StartEdit if self.can_edit() && !self.editing() => {
+                return Update::output(Output::StartEdit);
+            }
+            Message::StartEdit => {}
+            Message::Edit(message) => return self.update_edit(message),
+            Message::Leave(leave) => return Update::output(Output::Leave(leave)),
+            Message::Close => return Update::output(Output::Leave(Leave::Close)),
         }
         Update::none()
     }
@@ -655,7 +706,9 @@ impl State {
             FileVersion::Index => "Staged",
             FileVersion::Revision(rev) => rev,
         };
-        let title = if self.comparison_labels.is_some() {
+        let title = if self.editing() {
+            "EDIT FILE"
+        } else if self.comparison_labels.is_some() {
             "FILE CHANGES"
         } else {
             "FILE CONTENTS"
@@ -679,7 +732,16 @@ impl State {
                 hint.into(),
             ));
         }
-        if self.can_blame() {
+        if let Some(actions) = self.edit_actions(t) {
+            header = header.push(actions);
+        } else if self.can_edit() {
+            header = header.push(widgets::tip(
+                t,
+                widgets::text_button(t, "edit", Some("e"), Some(Message::StartEdit)),
+                "change this file here".into(),
+            ));
+        }
+        if self.can_blame() && !self.editing() {
             header = header.push(self.blame_button(t));
         }
         if self.code().is_some() && !self.find_is_open() {
@@ -696,6 +758,7 @@ impl State {
             .spacing(8)
             .align_y(iced::Alignment::Center);
         let body = match &self.loaded {
+            _ if let Some(draft) = &self.edit => self.editor(t, draft),
             None => widgets::empty_hint(t, "Loading file…"),
             Some(Err(error)) => colored(t, error.as_str(), t.error()).into(),
             Some(Ok(doc)) => match doc.as_ref() {
@@ -750,6 +813,9 @@ impl State {
                 Message::FindClose,
             ));
         }
+        if let Some(error) = self.edit_error(t) {
+            content = content.push(error);
+        }
         if let Some(status) = self.blame_status(t) {
             content = content.push(status);
         }
@@ -796,6 +862,10 @@ mod tests {
             find: Search::default(),
             reveal: None,
             blame: blame::Blame::default(),
+            edit: None,
+            saving: None,
+            leave_next: None,
+            searching_edit: false,
         }
     }
 

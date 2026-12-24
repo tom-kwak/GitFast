@@ -1078,3 +1078,221 @@ async fn command_enter_in_find_in_files_goes_to_the_editor_and_does_not_commit()
     assert!(ui.app.settings_open, "asks which editor to open it in");
     assert_eq!(ui.fixture.repo.head(), head);
 }
+
+// --------------------------------------------- editing in the file viewer
+
+fn typed(text: &str) -> Message {
+    use iced::widget::text_editor::{Action, Edit};
+    Message::CodeDialog(code_view::Message::Edit(code_view::EditMessage::Act(
+        Action::Edit(Edit::Paste(Arc::new(text.into()))),
+    )))
+}
+
+fn on_disk(ui: &Ui, path: &str) -> String {
+    std::fs::read_to_string(ui.app.tabs[0].repo.cwd().join(path)).expect("file")
+}
+
+/// `notes.txt` found with ⌘⇧F, opened and being edited at the match.
+async fn editing() -> Ui {
+    let mut ui = Ui::open_with(|repo| {
+        repo.write("notes.txt", "intro\nthe Needle here\nneedle again\n");
+    })
+    .await;
+    chord(&mut ui, Shortcut::FindInFiles).await;
+    find_text(&mut ui, "needle").await;
+    press(&mut ui, Key::Enter).await;
+    press(&mut ui, Key::Char('e')).await;
+    assert!(viewer(&ui).editing());
+    ui
+}
+
+fn viewer(ui: &Ui) -> &code_view::State {
+    ui.app.code_dialog.as_ref().expect("the file viewer")
+}
+
+#[tokio::test]
+async fn a_found_file_is_edited_saved_and_undone_and_the_results_follow() {
+    let mut ui = editing().await;
+    let _ = ui.send(typed("needle\n")).await;
+    assert!(viewer(&ui).unsaved());
+    assert!(!on_disk(&ui, "notes.txt").contains("the needle"));
+    chord(&mut ui, Shortcut::Save).await;
+    assert!(!viewer(&ui).unsaved());
+    assert!(viewer(&ui).editing(), "saving does not leave the editor");
+    let saved = "intro\nthe needle\nNeedle here\nneedle again\n";
+    assert_eq!(on_disk(&ui, "notes.txt"), saved);
+
+    // ⌘Z in the editor is about the text, not the repository.
+    chord(&mut ui, Shortcut::Undo).await;
+    assert!(viewer(&ui).unsaved());
+    assert_eq!(on_disk(&ui, "notes.txt"), saved);
+    chord(&mut ui, Shortcut::Redo).await;
+    assert!(!viewer(&ui).unsaved());
+
+    chord(&mut ui, Shortcut::Escape).await;
+    assert!(!viewer(&ui).editing());
+    chord(&mut ui, Shortcut::Escape).await;
+    assert!(ui.app.find_in_files_open, "back to the results");
+    assert_eq!(find_state(&ui).results().match_count(), 3, "searched again");
+    chord(&mut ui, Shortcut::Escape).await;
+    let _ = ui.send(Message::Undo).await;
+    assert_eq!(
+        on_disk(&ui, "notes.txt"),
+        "intro\nthe Needle here\nneedle again\n"
+    );
+}
+
+#[tokio::test]
+async fn unsaved_edits_are_only_dropped_when_agreed() {
+    let mut ui = editing().await;
+    let _ = ui.send(typed("x")).await;
+    for leave in [Shortcut::Escape, Shortcut::FindInFiles] {
+        chord(&mut ui, leave).await;
+        assert_eq!(dialog_title(&ui), Some("Discard edits"));
+        chord(&mut ui, Shortcut::Escape).await;
+        assert!(viewer(&ui).unsaved(), "cancelled");
+    }
+    let _ = ui
+        .send(Message::CodeDialog(code_view::Message::Close))
+        .await;
+    assert_eq!(dialog_title(&ui), Some("Discard edits"));
+    let _ = ui.send(Message::Dialog(dialog::Message::Submit)).await;
+    assert!(ui.app.code_dialog.is_none());
+    assert!(!on_disk(&ui, "notes.txt").contains('x'));
+    assert!(ui.app.find_in_files_open);
+}
+
+#[tokio::test]
+async fn a_file_changed_outside_is_not_overwritten() {
+    let mut ui = editing().await;
+    let _ = ui.send(typed("mine ")).await;
+    let path = ui.app.tabs[0].repo.cwd().join("notes.txt");
+    std::fs::write(&path, "outside\n").expect("write");
+    chord(&mut ui, Shortcut::Save).await;
+    assert_eq!(on_disk(&ui, "notes.txt"), "outside\n");
+    assert!(viewer(&ui).unsaved(), "the edits are kept");
+    assert!(ui.shows("not saved: the file changed on disk since it was opened"));
+    let copied = ui.click("[ copy my text ]").await;
+    assert_eq!(copied.clipboard, 1);
+    let _ = ui.click("[ reload ]").await;
+    let _ = ui.send(Message::Dialog(dialog::Message::Submit)).await;
+    assert!(!viewer(&ui).editing());
+    let shown = ui.app.code_dialog.as_mut().expect("the file viewer");
+    let _ = shown.update(code_view::Message::SelectAll);
+    assert!(matches!(
+        shown.update(code_view::Message::Copy).output,
+        Some(code_view::Output::Copy(text)) if text == "outside\n"
+    ));
+}
+
+#[tokio::test]
+async fn unsaved_edits_wait_in_their_tab_and_hold_quitting() {
+    let mut ui = editing().await;
+    let _ = ui.send(typed("x")).await;
+    let other = Fixture::new();
+    let path = other.repo.path().to_path_buf();
+    ui.others.push(other);
+    let _ = ui.send(Message::Open(path)).await;
+    assert_eq!(ui.app.active, 1);
+    assert!(ui.app.code_dialog.is_none());
+    assert!(ui.app.quit_at_stake());
+    let _ = ui.app.request_quit();
+    assert_eq!(dialog_title(&ui), Some("Quit gf"));
+    chord(&mut ui, Shortcut::Escape).await;
+    let _ = ui.app.close_tab(0);
+    assert_eq!(dialog_title(&ui), Some("Close tab"));
+    chord(&mut ui, Shortcut::Escape).await;
+    let _ = ui.send(Message::Tabs(tabs::Message::Select(0))).await;
+    assert!(viewer(&ui).unsaved(), "back with its edits");
+    chord(&mut ui, Shortcut::Save).await;
+    assert!(on_disk(&ui, "notes.txt").contains('x'));
+}
+
+#[tokio::test]
+async fn only_work_tree_files_without_conflicts_are_edited() {
+    let mut ui = Ui::open().await;
+    for (version, edits) in [
+        (gf_git::FileVersion::Revision("HEAD".into()), false),
+        (gf_git::FileVersion::Index, false),
+        (gf_git::FileVersion::WorkTree, true),
+    ] {
+        let task = ui.app.open_code_view("a.txt".into(), version, None);
+        let _ = ui.finish(task).await;
+        press(&mut ui, Key::Char('e')).await;
+        assert_eq!(viewer(&ui).editing(), edits);
+    }
+    ui.app.tabs[0].conflict_files = vec!["a.txt".into()];
+    let task = ui
+        .app
+        .open_code_view("a.txt".into(), gf_git::FileVersion::WorkTree, None);
+    let _ = ui.finish(task).await;
+    press(&mut ui, Key::Char('e')).await;
+    assert!(!viewer(&ui).editing());
+    assert!(ui.flash().contains("conflicts"));
+}
+
+#[tokio::test]
+async fn searching_while_editing_finds_the_edited_text() {
+    let mut ui = editing().await;
+    let _ = ui.send(typed("needle ")).await;
+    chord(&mut ui, Shortcut::FindInFile).await;
+    let _ = ui
+        .send(Message::CodeDialog(code_view::Message::FindQuery(
+            "needle".into(),
+        )))
+        .await;
+    assert!(ui.shows("2 of 3"), "the match at the cursor");
+    // Escape closes the search only, and a composing input method keeps it.
+    chord(&mut ui, Shortcut::Escape).await;
+    assert!(viewer(&ui).editing());
+    let _ = ui.send(Message::Composing(true)).await;
+    chord(&mut ui, Shortcut::Escape).await;
+    assert!(ui.app.dialog.is_none());
+}
+
+#[tokio::test]
+async fn every_line_number_shows_while_a_file_is_edited_part_way_down() {
+    use crate::widgets::virtual_list::ScrollPos;
+    let mut ui = Ui::open_with(|repo| {
+        repo.write("long.txt", &"text\n".repeat(400));
+    })
+    .await;
+    let task = ui
+        .app
+        .open_code_view("long.txt".into(), gf_git::FileVersion::WorkTree, None);
+    let _ = ui.finish(task).await;
+    press(&mut ui, Key::Char('e')).await;
+    // At the top nothing is moved: the first two numbers are a row apart.
+    let at = |ui: &Ui, number: &str| {
+        let found = ui.targets().into_iter().find(|t| t.label.trim() == number);
+        found.expect("a line number").at.y
+    };
+    let row = at(&ui, "2") - at(&ui, "1");
+    let scroll = |rows: f32| {
+        Message::CodeDialog(code_view::Message::Edit(code_view::EditMessage::Scrolled(
+            ScrollPos {
+                offset: rows * row,
+                height: 20.0 * row,
+                ..ScrollPos::default()
+            },
+        )))
+    };
+    // Whole rows, half a row, and the end of the file.
+    for from in [100.0, 100.5, 381.0] {
+        let _ = ui.send(scroll(from)).await;
+        let numbers: Vec<(u16, f32)> = ui
+            .targets()
+            .into_iter()
+            .filter_map(|t| Some((t.label.trim().parse().ok()?, t.at.y)))
+            .filter(|(number, _)| f32::from(*number) > from + 1.0)
+            .collect();
+        assert!(numbers.len() >= 19, "from {from}: {numbers:?}");
+        for pair in numbers.windows(2) {
+            assert_eq!(pair[1].0, pair[0].0 + 1);
+            assert!(
+                (pair[1].1 - pair[0].1 - row).abs() < 1.0,
+                "from {from}: {pair:?}"
+            );
+        }
+    }
+}

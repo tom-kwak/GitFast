@@ -1188,6 +1188,11 @@ impl App {
                 }
             }
         }
+        let edited = if let OpKind::SaveFile(request) = &kind {
+            self.edit_saved(id, *request, result.clone())
+        } else {
+            Task::none()
+        };
         let next_stage = if let OpKind::Stage { git_dir, file } = &kind {
             if result.is_err()
                 && let Some(path) = file
@@ -1246,7 +1251,7 @@ impl App {
             self.request_refresh(id)
         };
         let active = self.active_tab().is_some_and(|tab| tab.repo.id() == id);
-        let mut tasks = vec![refresh];
+        let mut tasks = vec![refresh, edited];
         if let Some(next) = next_conflict.filter(|_| active) {
             tasks.push(
                 self.update(Message::Changes(crate::features::changes::Message::Select(

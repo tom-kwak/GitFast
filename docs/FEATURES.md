@@ -7,6 +7,7 @@
 | [화면 배치](#화면-배치) | `app/layout.rs` |
 | [워크트리 패널](#워크트리-패널) | `features/worktrees`, `app/worktree_ops.rs` |
 | [diff·파일 보기·blame](#diff파일-보기blame) | `features/diff_view`, `features/code_view`, `features/blame_view` |
+| [파일 보기에서 편집](#파일-보기에서-편집) | `features/code_view/edit.rs`·`edit_view.rs`, `app/edit_file.rs` |
 | [충돌 해결기](#충돌-해결기) | `features/conflict_view` |
 | [히스토리와 히스토리 검색](#히스토리와-히스토리-검색) | `features/history`, `app/history_search.rs`, `app/reveal.rs` |
 | [Find in Files](#find-in-files) | `features/find_in_files`, `app/find_in_files.rs` |
@@ -27,7 +28,7 @@
 - Working Tree가 보이는데 선택한 파일이 없으면 첫 파일을 고릅니다(`App::show_first_change`, 스냅샷 도착 시 `select_first_change`). 충돌 파일은 고르면 해결기가 열리므로 건너뜁니다. 자동으로 고른 파일은 ⌘-클릭 표시에 넣지 않습니다(`auto_selected`): 사용자가 고르지 않은 파일이 함께 discard되지 않게 합니다.
 - Refs의 긴 이름은 패널 폭에 맞춰 `…`로 자르고 전체는 hover로 보입니다(`fit_name`). 가로 스크롤을 두면 ↑↓ 수와 ⌂ 버튼이 화면 밖으로 밀립니다. 행에 무엇을 더하면 `beside_branch`의 폭에도 더합니다.
 - 창이 좁아지면 `Splitters::column_limits`가 사이드 패널의 **표시 폭만** 줄입니다. 저장한 폭과 열림 상태는 바꾸지 않습니다.
-- 메인 영역의 탭은 History와 Working Tree만 항상 있고 닫을 수 없습니다. 나머지는 `+` 메뉴(⌘N, `app/new_menu.rs`)로 열고 `×`로 닫습니다. 메뉴의 에이전트는 `provider::ALL`에서 만들며 설치하지 않은 것도 보입니다(고르면 Settings → AGENTS). 이름을 직접 적지 않습니다.
+- 메인 영역의 탭은 History와 Working Tree만 항상 있고 닫을 수 없습니다. 나머지는 `+` 메뉴(⌘N, `app/new_menu.rs`)로 열고 `×`로 닫습니다. 같은 메뉴의 `files`는 탭이 아니라 Find in Files 창을 엽니다. 메뉴의 에이전트는 `provider::ALL`에서 만들며 설치하지 않은 것도 보입니다(고르면 Settings → AGENTS). 이름을 직접 적지 않습니다.
 - 상태줄은 항목을 적게 두고 다른 곳에 있는 정보를 반복하지 않습니다. 오른쪽 활동 칸은 하나만 보입니다: clone 진행 > 작업 중 > 최근 결과. 결과는 5초 뒤 사라지고 오류는 Esc나 클릭까지 남습니다.
 
 ## 워크트리 패널
@@ -51,6 +52,17 @@
 - 인라인 비교의 복사는 ASCII `-`·`+`를 붙이고, 좌우 비교의 복사는 활성 열의 원문만 담습니다. 원래 줄바꿈을 유지합니다.
 - blame 열(⌥⌘B)은 작업 트리 파일과 리비전에서만 켜집니다. git blame에는 index가 없어서 스테이지 버전에서는 숨깁니다. blame 줄 수가 읽어 둔 파일과 다르면 그사이 파일이 바뀐 것이므로 그리지 않습니다.
 - `pin`으로 고정한 폭이 목록의 절반을 넘으면 고정하지 않습니다(`pin::pinned_width`). 찾기로 일치를 드러낼 때는 고정된 폭을 빼고 스크롤합니다(`file_search::reveal_match`).
+
+## 파일 보기에서 편집
+
+- 검색에서 찾은 곳을 조금 고치는 용도입니다. 큰 작업은 외부 에디터가 맡으므로 자동 저장, 자동 완성, 여러 파일 편집은 넣지 않습니다. 실수로 고치지 않도록 파일은 보기로 열고 `e`로 편집합니다.
+- 작업 트리의 일반 파일만 편집합니다(`State::can_edit`). 심볼릭 링크는 보기가 링크 대상 경로를 보여 주므로 제외하고, 충돌 파일은 해결기로 안내합니다.
+- iced는 편집기가 스스로 스크롤한 위치를 알려 주지 않아 줄 번호를 맞출 수 없습니다. 그래서 편집기를 파일 전체 높이로 깔고 바깥에서 스크롤합니다. 모든 줄을 배치하므로 5,000줄·512 KiB로 제한합니다(`bench_editing`).
+- 구문 강조는 보이는 줄에만 입힙니다(`highlight::editor::Settings::view`). 끝까지 계산하면 6,000줄 파일의 첫 줄을 고칠 때 키마다 85ms가 걸립니다.
+- iced 편집기에는 undo가 없어 `code_view/edit.rs`가 바뀐 부분을 기록합니다. 편집 중 ⌘Z는 글자만 되돌리고, 저장은 gf undo의 한 단계입니다.
+- 줄바꿈이 한 종류인 파일은 새 줄도 그 종류로 저장하고, 섞인 파일은 그대로 둡니다. 편집기가 원문을 그대로 돌려주지 못하는 파일(단독 `\r`)은 편집하지 않습니다.
+- 저장은 디스크 내용이 연 때와 같을 때만 하고(`GfError::ChangedOnDisk`), index는 건드리지 않습니다. 거절되면 편집 내용을 남깁니다.
+- 뷰어를 닫는 코드는 `code_dialog = None` 대신 `App::leave_viewer`를 부릅니다(저장하지 않은 편집을 묻습니다). 다른 탭이 저절로 열리면 묻지 않고 그 탭에 보관했다가 돌아올 때 되살립니다(`park_viewer`).
 
 ## 충돌 해결기
 
@@ -79,7 +91,7 @@
 
 - ⌘⇧F, `:find`. 내용은 `git grep`, 이름은 `Repository::searched_files`가 동시에 찾습니다. 파일 이름 일치는 최대 50개, 결과는 2,000줄(`GREP_LIMIT`)까지입니다.
 - git은 한 줄 안의 일치 위치를 하나만 주므로 같은 조건의 Rust 정규식으로 워커에서 다시 계산합니다. Rust 문법과 맞지 않는 정규식은 git의 `--column` 위치만 표시합니다.
-- 응답은 `RepoId`와 검색 세대로 확인합니다. 결과는 탭마다 보관하고, 파일 보기에서 Esc를 누르면 결과로 돌아옵니다(`App::find_return`).
+- 응답은 `RepoId`와 검색 세대로 확인합니다. 결과는 탭마다 보관하고, 파일 보기에서 Esc를 누르면 결과로 돌아옵니다(`App::find_return`). 그사이 파일을 저장했으면 선택 위치를 유지한 채 다시 찾습니다(`State::refresh`).
 - 목록 위젯은 다시 그려지면 맨 위에서 시작하므로 저장한 위치로 스크롤합니다(`State::reshown`).
 - macOS 밖에서는 AltGr이 Ctrl+Alt로 들어옵니다. 문자를 만든 입력을 ⌘⌥ 조합으로 보지 않습니다(`platform::keys::types_with_alt_gr`).
 

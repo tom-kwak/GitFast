@@ -301,6 +301,7 @@ pub fn reserved(chord: Chord) -> Option<&'static str> {
         (false, false, 'z') => "undo",
         (false, true, 'z') => "redo",
         (false, false, 'q') => "quit",
+        (false, false, 's') => "saving the file being edited",
         (false, _, 'g') => "next / previous match",
         (false, false, 't') => "the terminal (macOS)",
         (false, true, 't') => "a new terminal",

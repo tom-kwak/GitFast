@@ -702,6 +702,21 @@ pub(super) async fn find_in_files_shown() -> Ui {
     ui
 }
 
+/// A work tree file being edited in the viewer, with unsaved edits.
+pub(super) async fn file_edited() -> Ui {
+    use crate::features::code_view::{EditMessage, Message as Code};
+    use iced::widget::text_editor::{Action, Edit};
+    let mut ui = Ui::open().await;
+    let task = ui
+        .app
+        .open_code_view("a.txt".into(), gf_git::FileVersion::WorkTree, None);
+    let _ = ui.finish(task).await;
+    let _ = ui.send(Message::CodeDialog(Code::StartEdit)).await;
+    let edit = EditMessage::Act(Action::Edit(Edit::Insert('x')));
+    let _ = ui.send(Message::CodeDialog(Code::Edit(edit))).await;
+    ui
+}
+
 pub(super) async fn drag_selected() -> Ui {
     let mut ui = a_txt_shown().await;
     ui.settle();

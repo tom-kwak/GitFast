@@ -369,14 +369,8 @@ impl App {
         .height(Length::Fill);
         if let Some(tab) = tab {
             layout = layout.push(
-                toolbar::view(
-                    t,
-                    self.splitters.window_width,
-                    tab,
-                    self.sync.as_ref().map(|(s, _)| s),
-                    spinner,
-                )
-                .map(Message::Toolbar),
+                toolbar::view(t, tab, self.sync.as_ref().map(|(s, _)| s), spinner)
+                    .map(Message::Toolbar),
             );
         }
         layout = layout.push(
@@ -760,7 +754,7 @@ fn main_area<'a>(
             t,
             "+",
             t.accent(),
-            "agent, requests or terminal ⌘N",
+            "agent, requests, terminal or files ⌘N",
             Message::NewMenu,
         ))
         .spacing(2)

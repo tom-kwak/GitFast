@@ -77,7 +77,7 @@ impl State {
     }
 
     pub(super) fn toggle_blame(&mut self) -> Update<Message, Output> {
-        if !self.can_blame() {
+        if !self.can_blame() || self.editing() {
             return Update::none();
         }
         self.blame.shown = !self.blame.shown;

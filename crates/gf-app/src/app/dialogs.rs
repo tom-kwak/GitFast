@@ -241,6 +241,8 @@ pub enum Purpose {
     },
     ReplaceConflictChoice(usize, gf_git::conflict::Choice),
     DiscardConflictDraft(PathBuf),
+    /// Drop the unsaved edits in the file viewer and go there.
+    DiscardEdits(crate::features::code_view::Leave),
     TakeSide(PathBuf, gf_git::Side),
     /// Load the history down to a far commit, then show it.
     RevealCommit {
@@ -1406,6 +1408,7 @@ impl App {
             Purpose::ReplaceConflictChoice(block, choice) => self.on_conflict_message(
                 crate::features::conflict_view::Message::ReplaceChoice(block, choice),
             ),
+            Purpose::DiscardEdits(leave) => self.left_viewer(leave),
             Purpose::DiscardConflictDraft(path) => {
                 if let Some(tab) = self.active_tab_mut() {
                     tab.conflict = None;
