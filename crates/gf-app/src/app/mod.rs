@@ -983,13 +983,17 @@ impl App {
                 self.find_in_files_found(id, generation, result)
             }
             Message::Composing(active) => {
-                if let Some(tab) = self.active_tab_mut() {
+                // Only the tab in front has a field to compose in. The end
+                // can come after another one was brought there.
+                for (i, tab) in self.tabs.iter_mut().enumerate() {
+                    let active = active && i == self.active;
                     tab.find_in_files.composing = active;
                     tab.terminal.composing = active;
+                    if let Some(search) = tab.history.search_state_mut() {
+                        search.composing = active;
+                    }
                 }
-                self.update(Message::History(history::Message::Search(
-                    history::search::Message::Composing(active),
-                )))
+                Task::none()
             }
             Message::EditorsFound(found) => self.editors_found(found),
             Message::UpdateCheck { manual } => self.check_for_update(manual),
@@ -1026,7 +1030,7 @@ impl App {
                     && self.tabs[i].terminal.id() == Some(id)
                     && self.terminal_has_focus();
                 let task = match (self.tabs[i].terminal.update(id, cmd), focused) {
-                    (Some(true), true) => self.tabs[i].terminal.focus(),
+                    (Some(true), true) => self.tabs[i].terminal.restore_focus(),
                     (Some(false), true) => self.hide_terminal(),
                     _ => Task::none(),
                 };
@@ -1258,17 +1262,6 @@ impl App {
             Message::History(history::Message::Search(history::search::Message::Retry(
                 section,
             ))) => self.retry_history_search(section),
-            Message::History(history::Message::Search(history::search::Message::Composing(
-                active,
-            ))) => {
-                if let Some(search) = self
-                    .active_tab_mut()
-                    .and_then(|tab| tab.history.search_state_mut())
-                {
-                    search.composing = active;
-                }
-                Task::none()
-            }
             Message::History(m) => {
                 // Shift-click selects a range, ⌘-click adds/removes one.
                 let m = match m {

@@ -267,7 +267,7 @@ impl App {
                 poll,
                 scroll,
                 self.tab_requests_shown(),
-                self.tabs[i].terminal.focus(),
+                self.tabs[i].terminal.restore_focus(),
             ]);
         }
         self.reveal_active_tab()

@@ -9850,6 +9850,21 @@ fn the_terminals_find_bar_keeps_the_keyboard_and_looks_for_the_selection() {
         let _ = press(&mut ui, Key::Named(Named::Backspace), none).await;
         assert_eq!(status(&ui), found, "the bar had both keys");
 
+        // Nor after the list is folded, or another repository was in front.
+        let fold = Message::Terminals(terminal::Message::ToggleList);
+        let _ = ui.send(fold).await;
+        assert!(!writes(&ui.key(x(), none, Some("x")).await), "folded");
+        let _ = press(&mut ui, Key::Named(Named::Backspace), none).await;
+        let other = Fixture::new();
+        let path = other.repo.path().to_path_buf();
+        ui.others.push(other);
+        let _ = ui.send(Message::Open(path)).await;
+        assert_eq!(ui.app.active, 1);
+        let _ = ui.send(Message::Tabs(tabs::Message::Select(0))).await;
+        assert!(!writes(&ui.key(x(), none, Some("x")).await), "back again");
+        let _ = press(&mut ui, Key::Named(Named::Backspace), none).await;
+        assert_eq!(status(&ui), found);
+
         // ⌥⌘C is the bar's: the query, selected by ⌘F, is not copied.
         let _ = ui.send(command_f()).await;
         assert_eq!(copied_with(&ui, Modifiers::LOGO).as_deref(), Some("fo"));

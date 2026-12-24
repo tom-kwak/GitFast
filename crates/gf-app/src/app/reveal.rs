@@ -418,14 +418,10 @@ mod tests {
             .await;
         assert_eq!(tab(&ui.app).history.commit_search.hits[0].id, target);
 
-        let _ = ui
-            .send(search(history::search::Message::Composing(true)))
-            .await;
+        let _ = ui.send(Message::Composing(true)).await;
         let _ = ui.send(press(Key::Enter)).await;
         assert!(tab(&ui.app).history.search_is_open());
-        let _ = ui
-            .send(search(history::search::Message::Composing(false)))
-            .await;
+        let _ = ui.send(Message::Composing(false)).await;
         let _ = ui.send(press(Key::Enter)).await;
         let tab = tab(&ui.app);
         assert!(!tab.history.search_is_open());

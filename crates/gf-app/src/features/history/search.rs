@@ -79,7 +79,6 @@ impl Row {
 pub enum Message {
     QueryChanged(String),
     Retry(Section),
-    Composing(bool),
     Activate(Row),
     Dismiss,
     Scrolled(ScrollPos),
