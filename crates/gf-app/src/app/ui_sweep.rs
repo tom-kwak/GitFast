@@ -2473,17 +2473,17 @@ async fn the_toolbar_opens_find_in_files() {
             .unwrap_or_else(|| panic!("no {label}"))
             .at
     };
-    let (stash, find) = (at(&ui, "≡ stash"), at(&ui, "⌕ find"));
+    let (stash, find) = (at(&ui, "≡ stash"), at(&ui, "⌕ find files"));
     assert!(find.x > stash.x && (find.y - stash.y).abs() < 1.0);
 
-    let _ = ui.click("⌕ find").await;
+    let _ = ui.click("⌕ find files").await;
     assert!(ui.app.find_in_files_open);
     let _ = ui.send(esc()).await;
     assert!(!ui.app.find_in_files_open, "Esc closes it");
 
     // A long progress text is cut instead of pushing the button out.
     ui.app.sync = Some((syncing(), gf_git::CancellationToken::new()));
-    let during = at(&ui, "⌕ find");
+    let during = at(&ui, "⌕ find files");
     assert!((during.x - find.x).abs() < 1.0 && (during.y - find.y).abs() < 1.0);
     if let Some(dir) = std::env::var_os("GF_SHOT_DIR").map(PathBuf::from) {
         std::fs::create_dir_all(&dir).expect("shot directory");
@@ -2516,7 +2516,7 @@ async fn a_narrow_toolbar_shortens_find_in_files_and_stays_one_line() {
     let below = y(&ui, "HISTORY");
     let dir = std::env::var_os("GF_SHOT_DIR").map(PathBuf::from);
     let mut shown = Vec::new();
-    for width in [1280.0, 860.0, 760.0, 680.0, 600.0, 480.0] {
+    for width in [1280.0, 860.0, 760.0, 680.0, 660.0, 600.0, 480.0] {
         ui.resize(width).await;
         for sync in [None, Some((syncing(), gf_git::CancellationToken::new()))] {
             let busy = sync.is_some();
@@ -2537,10 +2537,10 @@ async fn a_narrow_toolbar_shortens_find_in_files_and_stays_one_line() {
         }
         ui.app.sync = None;
     }
-    let full = crate::platform::keys::local("[ ⌕ find ⌘⇧F ]".into());
+    let full = crate::platform::keys::local("[ ⌕ find files ⌘⇧F ]".into());
     assert_eq!(shown[0].2, full);
     assert!(
-        shown.iter().any(|(.., label)| label == "[ ⌕ find ]"),
+        shown.iter().any(|(.., label)| label == "[ ⌕ find files ]"),
         "{shown:?}"
     );
     assert_eq!(shown.last().expect("widths").2, "[ ⌕ ]");

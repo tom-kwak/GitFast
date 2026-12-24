@@ -195,8 +195,8 @@ enum FindLabel {
 impl FindLabel {
     fn text(self) -> (&'static str, Option<&'static str>) {
         match self {
-            Self::Full => ("⌕ find", Some("⌘⇧F")),
-            Self::NoKey => ("⌕ find", None),
+            Self::Full => ("⌕ find files", Some("⌘⇧F")),
+            Self::NoKey => ("⌕ find files", None),
             Self::Icon => ("⌕", None),
         }
     }
