@@ -358,6 +358,11 @@ impl Touched {
         }
     }
 
+    /// The paths, unless any file may have changed.
+    pub fn listed(&self) -> Option<&std::collections::BTreeSet<PathBuf>> {
+        (!self.all).then_some(&self.paths)
+    }
+
     /// Whether `path` (relative to the work tree) may have changed.
     pub fn includes(&self, path: &Path) -> bool {
         self.all || self.paths.iter().any(|p| path.starts_with(p))
@@ -1035,6 +1040,11 @@ pub struct RepoTab {
     /// Find in Files (⌘⇧F): the last search, kept while the window is
     /// closed.
     pub find_in_files: crate::features::find_in_files::State,
+    /// The Files tab (`+`). Like the terminal's, it is in front of the Git
+    /// view, which stays as it was ([`Self::git_view`]).
+    pub files: crate::features::files::State,
+    /// The file viewer with unsaved edits, while another tab is shown.
+    pub parked_viewer: Option<crate::features::code_view::State>,
 }
 
 impl RepoTab {
@@ -1042,9 +1052,31 @@ impl RepoTab {
         self.blame.is_some() || self.commit_diff.source().is_some()
     }
 
-    /// Brings a Git view forward, leaving any terminal tab available.
+    /// The files with unsaved edits: in the parked viewer and the Files tab.
+    pub fn unsaved_files(&self) -> Vec<String> {
+        let parked = self.parked_viewer.iter();
+        parked
+            .map(|viewer| crate::widgets::format::repo_path(viewer.path()))
+            .chain(self.files.unsaved_files())
+            .collect()
+    }
+
+    /// The Git view on screen: none while the terminal's or the Files tab
+    /// is in front of it.
+    pub fn git_view(&self) -> Option<diff_view::Role> {
+        (!self.terminal.tab_selected() && !self.files.shown).then_some(self.code_view)
+    }
+
+    /// The Files tab is the one in front.
+    pub fn files_in_front(&self) -> bool {
+        self.files.shown && !self.terminal.tab_selected()
+    }
+
+    /// Brings a Git view forward, leaving the terminal and Files tabs
+    /// available.
     pub fn show_code_view(&mut self, role: diff_view::Role) {
         self.terminal.leave_tab();
+        self.files.shown = false;
         self.requests_open |= role == diff_view::Role::Request;
         self.code_view = role;
     }
@@ -1052,7 +1084,7 @@ impl RepoTab {
     /// Selects the first changed file if the working tree is on screen with
     /// none selected; the diff to load for it.
     pub fn select_first_change(&mut self, tree: bool) -> Option<diff_view::DiffSource> {
-        if self.code_view != diff_view::Role::Local || self.terminal.tab_selected() {
+        if self.git_view() != Some(diff_view::Role::Local) {
             return None;
         }
         self.changes.select_first(self.snapshot.as_deref()?, tree)
@@ -1103,6 +1135,8 @@ impl RepoTab {
             work_request: 0,
             work_tips: None,
             find_in_files: Default::default(),
+            files: Default::default(),
+            parked_viewer: None,
             commit: commit_box::State::default(),
             identity: None,
             stage_update: None,

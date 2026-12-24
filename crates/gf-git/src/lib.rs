@@ -33,7 +33,9 @@ pub use ops::branch::{left_on, left_on_branch, switch_blockers};
 pub use ops::commit::CommitOptions;
 pub use ops::conflict::{ConflictDocument, Side};
 pub use ops::diff::{DIFF_LIMIT, DiffOptions, DiffTarget, FILE_PREVIEW_LIMIT, FileVersion};
-pub use ops::grep::{GREP_LIMIT, GREP_LINE_BYTES, GrepMatch, GrepQuery, GrepResult};
+pub use ops::grep::{
+    FILE_LIST_LIMIT, FileList, GREP_LIMIT, GREP_LINE_BYTES, GrepMatch, GrepQuery, GrepResult,
+};
 pub use ops::incoming::{Brought, Incoming, IncomingBranch};
 pub use ops::integrate::{Integration, MergeStyle};
 pub use ops::lfs::LfsFile;

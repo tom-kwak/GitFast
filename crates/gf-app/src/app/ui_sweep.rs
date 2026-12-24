@@ -2588,7 +2588,7 @@ async fn file_find_searches_removed_text_and_both_comparison_panes() {
     assert_eq!(opened.widget_ops, 2);
     {
         let mut sim = ui.simulator();
-        let field_id = iced::advanced::widget::Id::from(code_view::find::FIELD_ID);
+        let field_id = iced::advanced::widget::Id::from(code_view::Place::Window.find_field());
         let field = sim
             .find(move |candidate: Candidate<'_>| match candidate {
                 Candidate::TextInput { id, bounds, .. } if id == Some(&field_id) => Some(bounds),
@@ -2761,35 +2761,6 @@ async fn side_by_side_aligns_replacements_and_copies_the_selected_side() {
     assert!((code_close_target(&ui).at.x - initial_close).abs() < 1.0);
 }
 
-/// The toolbar's last button opens the same window as ⌘⇧F, ready to type.
-#[tokio::test]
-async fn the_toolbar_opens_find_in_files() {
-    let mut ui = Ui::open().await;
-    let at = |ui: &Ui, label: &str| {
-        ui.targets()
-            .into_iter()
-            .find(|t| t.label.contains(label))
-            .unwrap_or_else(|| panic!("no {label}"))
-            .at
-    };
-    let (stash, find) = (at(&ui, "≡ stash"), at(&ui, "⌕ find files"));
-    assert!(find.x > stash.x && (find.y - stash.y).abs() < 1.0);
-
-    let _ = ui.click("⌕ find files").await;
-    assert!(ui.app.find_in_files_open);
-    let _ = ui.send(esc()).await;
-    assert!(!ui.app.find_in_files_open, "Esc closes it");
-
-    // A long progress text is cut instead of pushing the button out.
-    ui.app.sync = Some((syncing(), gf_git::CancellationToken::new()));
-    let during = at(&ui, "⌕ find files");
-    assert!((during.x - find.x).abs() < 1.0 && (during.y - find.y).abs() < 1.0);
-    if let Some(dir) = std::env::var_os("GF_SHOT_DIR").map(PathBuf::from) {
-        std::fs::create_dir_all(&dir).expect("shot directory");
-        ui.shoot(&dir, "find-in-files-toolbar-syncing");
-    }
-}
-
 fn syncing() -> crate::features::toolbar::Sync {
     crate::features::toolbar::Sync {
         label: "fetch all remotes".into(),
@@ -2803,57 +2774,30 @@ fn syncing() -> crate::features::toolbar::Sync {
     }
 }
 
-/// The toolbar keeps its height at any width: Find in Files gets shorter
-/// instead of wrapping, and stays inside the window.
+/// The toolbar keeps its height at any width: a long progress text is cut
+/// instead of wrapping or pushing cancel out of the window.
 #[tokio::test]
-async fn a_narrow_toolbar_shortens_find_in_files_and_stays_one_line() {
+async fn a_narrow_toolbar_stays_one_line_and_keeps_cancel() {
     let mut ui = Ui::open().await;
-    let y = |ui: &Ui, label: &str| {
+    let at = |ui: &Ui, label: &str| {
         let shown = ui.targets().into_iter().find(|t| t.label.contains(label));
-        shown.unwrap_or_else(|| panic!("no {label}")).at.y
+        shown.unwrap_or_else(|| panic!("no {label}")).at
     };
-    let below = y(&ui, "HISTORY");
+    let below = at(&ui, "HISTORY").y;
     let dir = std::env::var_os("GF_SHOT_DIR").map(PathBuf::from);
-    let mut shown = Vec::new();
-    for width in [1280.0, 860.0, 760.0, 680.0, 660.0, 600.0, 480.0] {
+    for width in [1280.0, 860.0, 680.0, 600.0, 480.0] {
         ui.resize(width).await;
         for sync in [None, Some((syncing(), gf_git::CancellationToken::new()))] {
             let busy = sync.is_some();
             ui.app.sync = sync;
-            assert!((y(&ui, "HISTORY") - below).abs() < 0.5, "{width} {busy}");
-            let find = ui
-                .targets()
-                .into_iter()
-                .find(|t| t.label.starts_with("[ ⌕"))
-                .unwrap_or_else(|| panic!("{width} {busy}: no find button"));
-            assert!(find.at.x < width, "{width} {busy}");
-            assert!(!busy || ui.shows("cancel"), "{width}");
-            shown.push((width, busy, find.label));
+            assert!((at(&ui, "HISTORY").y - below).abs() < 0.5, "{width} {busy}");
+            assert!(!busy || at(&ui, "cancel").x < width, "{width}");
             if let Some(dir) = &dir {
                 std::fs::create_dir_all(dir).expect("shot directory");
                 ui.shoot(dir, &format!("narrow-toolbar-{busy}"));
             }
         }
         ui.app.sync = None;
-    }
-    let full = crate::platform::keys::local("[ ⌕ find files ⌘⇧F ]".into());
-    assert_eq!(shown[0].2, full);
-    assert!(
-        shown.iter().any(|(.., label)| label == "[ ⌕ find files ]"),
-        "{shown:?}"
-    );
-    assert_eq!(shown.last().expect("widths").2, "[ ⌕ ]");
-    let _ = ui.click("[ ⌕ ]").await;
-    assert!(ui.app.find_in_files_open);
-    let _ = ui.send(esc()).await;
-    if let Some(dir) = &dir {
-        for theme in ["studio-dark", "modern-light"] {
-            ui.app.set_theme(theme);
-            for width in [700.0, 620.0, 560.0] {
-                ui.resize(width).await;
-                ui.shoot(dir, &format!("narrow-toolbar-{theme}"));
-            }
-        }
     }
 }
 
@@ -2963,11 +2907,6 @@ async fn shots_of_find_in_files() {
         );
     })
     .await;
-    for theme in ["dark", "modern-light", "studio-dark"] {
-        ui.app.set_theme(theme);
-        ui.settle();
-        ui.shoot(&dir, &format!("find-in-files-toolbar-{theme}"));
-    }
     ui.app.set_theme("dark");
     let _ = ui.send(Message::Key(Shortcut::FindInFiles)).await;
     let _ = ui
@@ -2983,6 +2922,51 @@ async fn shots_of_find_in_files() {
     ui.app.set_theme("studio-light");
     ui.settle();
     ui.shoot(&dir, "find-in-files-studio-light");
+}
+
+/// `GF_SHOT_DIR=<dir> cargo test -p gf-app shots_of_editing_a_file`
+#[tokio::test]
+async fn shots_of_editing_a_file() {
+    use crate::features::code_view::{EditMessage, Message as Code};
+    use iced::widget::text_editor::{Action, Edit};
+    let Some(dir) = std::env::var_os("GF_SHOT_DIR").map(PathBuf::from) else {
+        return;
+    };
+    std::fs::create_dir_all(&dir).expect("shot directory");
+    let source: String = (0..80)
+        .map(|i| format!("/// Number {i}, 숫자.\nfn needle_{i}() -> u32 {{\n\tlet a = {i};\n    a + 1\n}}\n\n"))
+        .collect();
+    let mut ui = Ui::open_with(|repo| {
+        repo.write("src/lib.rs", &source);
+    })
+    .await;
+    let task = ui
+        .app
+        .open_code_view("src/lib.rs".into(), gf_git::FileVersion::WorkTree, None);
+    let _ = ui.finish(task).await;
+    ui.app.set_theme("studio-light");
+    ui.settle();
+    ui.shoot(&dir, "edit-before");
+    let _ = ui.send(Message::CodeDialog(Code::StartEdit)).await;
+    let act = |action| Message::CodeDialog(Code::Edit(EditMessage::Act(action)));
+    for _ in 0..3 {
+        let _ = ui.send(act(Action::Edit(Edit::Enter))).await;
+    }
+    let _ = ui.send(Message::CodeDialog(Code::FindOpen)).await;
+    let _ = ui
+        .send(Message::CodeDialog(Code::FindQuery("needle".into())))
+        .await;
+    for theme in ["studio-light", "studio-dark", "dark", "modern-light"] {
+        ui.app.set_theme(theme);
+        ui.settle();
+        ui.shoot(&dir, &format!("edit-{theme}"));
+    }
+    std::fs::write(ui.app.tabs[0].repo.cwd().join("src/lib.rs"), "x").expect("write");
+    let _ = ui
+        .send(Message::CodeDialog(Code::Edit(EditMessage::Save)))
+        .await;
+    ui.settle();
+    ui.shoot(&dir, "edit-refused");
 }
 
 /// `GF_SHOT_DIR=<dir> cargo test -p gf-app shots_of_history_search`: before

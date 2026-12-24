@@ -42,7 +42,7 @@ pub struct ScrollPos {
 }
 
 impl ScrollPos {
-    fn from_viewport(v: scrollable::Viewport) -> Self {
+    pub fn from_viewport(v: scrollable::Viewport) -> Self {
         Self {
             offset: v.absolute_offset().y,
             across: v.absolute_offset().x,

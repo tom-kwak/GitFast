@@ -8,7 +8,7 @@ use gf_git::{CancellationToken, GREP_LIMIT, GrepQuery, GrepResult, Repository};
 use gf_test_support::TestRepo;
 
 async fn grep(repo: &Repository, query: GrepQuery) -> GrepResult {
-    repo.grep(&query, CancellationToken::new())
+    repo.grep(&query, CancellationToken::new(), None)
         .await
         .expect("grep")
 }
@@ -128,6 +128,7 @@ async fn no_match_is_empty_and_a_broken_pattern_says_why() {
                 ..text("(")
             },
             CancellationToken::new(),
+            None,
         )
         .await;
     match broken {
@@ -151,7 +152,9 @@ async fn a_warning_with_no_match_is_still_no_match() {
     let locked = fixture.path().join("locked");
     std::fs::set_permissions(&locked, std::fs::Permissions::from_mode(0o000)).expect("chmod");
     let repo = open(&fixture).await;
-    let result = repo.grep(&text("absent"), CancellationToken::new()).await;
+    let result = repo
+        .grep(&text("absent"), CancellationToken::new(), None)
+        .await;
     std::fs::set_permissions(&locked, std::fs::Permissions::from_mode(0o755)).expect("chmod");
     assert_eq!(result.expect("no match"), GrepResult::default());
 }
@@ -206,7 +209,7 @@ async fn a_cancelled_search_stops() {
     let repo = open(&fixture).await;
     let cancel = CancellationToken::new();
     cancel.cancel();
-    let result = repo.grep(&text("x"), cancel).await;
+    let result = repo.grep(&text("x"), cancel, None).await;
     assert!(matches!(result, Err(GfError::Cancelled)), "{result:?}");
 }
 
@@ -220,8 +223,9 @@ async fn searched_files_are_the_files_grep_looks_in() {
     fixture.write("new.txt", "z\n");
     fixture.write("build/out.txt", "ignored\n");
     let repo = open(&fixture).await;
-    let names = |files: Vec<std::path::PathBuf>| -> Vec<String> {
-        files
+    let names = |list: gf_git::FileList| -> Vec<String> {
+        assert!(!list.truncated);
+        list.files
             .iter()
             .map(|p| p.to_string_lossy().into_owned())
             .collect()
@@ -258,13 +262,37 @@ async fn searched_files_are_the_files_grep_looks_in() {
         .searched_files(&["*.none".into()], CancellationToken::new())
         .await
         .expect("no file is no error");
-    assert!(none.is_empty());
+    assert!(none.files.is_empty());
     let empty = TestRepo::new_bare();
     let repo = open(&empty).await;
     assert!(
         repo.searched_files(&[], CancellationToken::new())
             .await
             .expect("list")
+            .files
             .is_empty()
     );
+}
+
+#[tokio::test]
+async fn matches_come_while_git_still_searches_and_add_up_to_the_result() {
+    let fixture = TestRepo::new();
+    for file in 0..5 {
+        fixture.write(format!("f{file}.txt"), &"a needle here\n".repeat(500));
+    }
+    fixture.commit_all("init");
+    let repo = open(&fixture).await;
+    let (sender, mut batches) = tokio::sync::mpsc::unbounded_channel();
+    let result = repo
+        .grep(&text("needle"), CancellationToken::new(), Some(sender))
+        .await
+        .expect("grep");
+    let mut parts = Vec::new();
+    while let Ok(batch) = batches.try_recv() {
+        parts.push(batch);
+    }
+    assert!(parts.len() > 1, "in parts");
+    assert_eq!(parts.concat(), result.matches);
+    assert!(result.truncated);
+    assert_eq!(result.matches.len(), GREP_LIMIT);
 }

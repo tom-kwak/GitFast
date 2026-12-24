@@ -131,6 +131,10 @@ impl<P: PartialEq> Search<P> {
         self.active = after.min(self.hits.len() - 1);
     }
 
+    pub fn has_matches(&self) -> bool {
+        !self.hits.is_empty()
+    }
+
     pub fn active_match(&self) -> Option<&Hit<P>> {
         self.hits.get(self.active)
     }
@@ -256,6 +260,7 @@ pub fn reveal_match<M: Send + 'static, P>(
         x: Some(x),
         pinned: code_x,
         y: y..y + row_height,
+        center: true,
     })
 }
 
@@ -370,11 +375,33 @@ pub fn reveal_row<M: Send + 'static>(list: &'static str, index: usize, height: f
         x: None,
         pinned: 0.0,
         y: y..y + height,
+        center: true,
+    })
+}
+
+/// Scrolls `list` just enough to show `x` on row `index`, as an editor
+/// follows its cursor.
+pub fn reveal_place<M: Send + 'static>(
+    list: &'static str,
+    x: Range<f32>,
+    index: usize,
+    height: f32,
+) -> Task<M> {
+    #[allow(clippy::cast_precision_loss)]
+    let y = index as f32 * height;
+    iced::advanced::widget::operate(Reveal {
+        target: Id::from(list),
+        x: Some(x),
+        pinned: 0.0,
+        y: y..y + height,
+        center: false,
     })
 }
 
 struct Reveal {
     target: Id,
+    /// Put a row that was out of view in the middle, not at the edge.
+    center: bool,
     /// The match, from the start of the code.
     x: Option<Range<f32>>,
     /// Width of the columns before the code, which stay in place when the
@@ -425,8 +452,13 @@ impl<M> Operation<M> for Reveal {
                 width - pinned,
             )
         });
-        let y = reveal_axis(&self.y, translation.y, height)
-            .map(|_| ((self.y.start + self.y.end - height) / 2.0).max(0.0));
+        let y = reveal_axis(&self.y, translation.y, height).map(|edge| {
+            if self.center {
+                ((self.y.start + self.y.end - height) / 2.0).max(0.0)
+            } else {
+                edge
+            }
+        });
         if x.is_some() || y.is_some() {
             state.scroll_to(AbsoluteOffset { x, y });
         }

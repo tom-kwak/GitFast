@@ -13,6 +13,7 @@
 use iced::widget::{container, mouse_area, operation, space};
 use iced::{Element, Task};
 
+use super::edit_file::Viewer;
 use super::{App, Message, Shortcut, dialogs::Purpose};
 use crate::features::context_menu;
 use crate::features::diff_view::Role;
@@ -97,7 +98,7 @@ impl App {
     fn active_conflict(&self) -> Option<(&RepoTab, &conflict_view::State)> {
         let tab = self
             .active_tab()
-            .filter(|tab| !tab.terminal.tab_selected() && tab.code_view == Role::Local)?;
+            .filter(|tab| tab.git_view() == Some(Role::Local))?;
         Some((tab, tab.conflict.as_ref()?))
     }
 
@@ -113,10 +114,13 @@ impl App {
         if self.settings.appearance.show_refs {
             panes.push(Pane::Sidebar);
         }
-        if tab.terminal.tab_selected() {
+        let Some(role) = tab.git_view() else {
+            if tab.files_in_front() {
+                panes.extend([Pane::Tree, Pane::File]);
+            }
             return panes;
-        }
-        match tab.code_view {
+        };
+        match role {
             Role::Commit => {
                 if !tab.has_history_details() {
                     panes.push(Pane::History);
@@ -322,20 +326,19 @@ impl App {
         }
         let modal = self.modal();
         if let Some(Modal::Code(viewer)) = modal {
-            use crate::features::code_view::Message as Code;
+            use crate::features::code_view::{Leave, Message as Code};
             // ⌘⇧F: the selected text (one line of it) in every file.
             if k.shortcut == Some(Shortcut::FindInFiles) {
                 let query = viewer.selected_line();
-                self.code_dialog = None;
-                return self.open_find_in_files(query);
+                return self.leave_viewer(Viewer::Window, Leave::FindInFiles(query));
+            }
+            if viewer.editing() {
+                return self.edit_key(k);
             }
             let action = match k.shortcut {
                 Some(Shortcut::FindInFile) => Some(Code::FindOpen),
                 Some(Shortcut::BlameInViewer) => Some(Code::ToggleBlame),
-                // Opened from Find in Files: Esc goes straight back there.
-                Some(Shortcut::Escape) if viewer.find_is_open() && !self.find_return => {
-                    Some(Code::FindClose)
-                }
+                Some(Shortcut::Escape) if viewer.find_is_open() => Some(Code::FindClose),
                 Some(Shortcut::Escape) => Some(Code::Close),
                 Some(Shortcut::FindMatch { back }) if viewer.find_is_open() => {
                     Some(Code::FindMove { back })
@@ -345,20 +348,19 @@ impl App {
                 _ => None,
             };
             if let Some(action) = action {
-                return self.on_code_view(action);
+                return self.on_code_view(Viewer::Window, action);
             }
             if let Some(nav) = k.nav
                 && nav.key == Key::Enter
                 && viewer.find_is_open()
             {
-                return self.on_code_view(Code::FindMove { back: nav.shift });
+                return self.on_code_view(Viewer::Window, Code::FindMove { back: nav.shift });
             }
-            if self
-                .pointer
-                .field_at_key()
-                .is(crate::features::code_view::find::FIELD_ID)
-            {
+            if self.pointer.field_at_key().is(viewer.place.find_field()) {
                 return Task::none();
+            }
+            if k.nav.is_some_and(|nav| nav.key == Key::Char('e')) {
+                return self.on_code_view(Viewer::Window, Code::StartEdit);
             }
             return k.nav.map_or_else(Task::none, |nav| {
                 viewer
@@ -487,7 +489,7 @@ impl App {
         }
         if let Some(blame) = self
             .active_tab()
-            .filter(|tab| !tab.terminal.tab_selected() && tab.code_view == Role::Commit)
+            .filter(|tab| tab.git_view() == Some(Role::Commit))
             .and_then(|tab| tab.blame.as_ref())
         {
             use crate::features::blame_view::{FIND_FIELD_ID, Message as Blame};
@@ -510,6 +512,9 @@ impl App {
             if let Some(action) = action {
                 return self.on_blame_message(action);
             }
+        }
+        if let Some(task) = self.files_key(&k, &field) {
+            return task;
         }
         if field != Field::None {
             let in_prompt = field.is(PROMPT_ID);
@@ -535,9 +540,10 @@ impl App {
         if k.shortcut == Some(Shortcut::Escape)
             && self.focus == Pane::Diff
             && let Some(tab) = self.active_tab()
-            && tab.diff(tab.code_view).has_selection()
+            && let Some(role) = tab.git_view()
+            && tab.diff(role).has_selection()
         {
-            return self.on_diff_message(tab.code_view, super::diff_view::Message::ClearSelection);
+            return self.on_diff_message(role, super::diff_view::Message::ClearSelection);
         }
         if let Some(task) = k.nav.and_then(|n| self.on_nav(n)) {
             return task;
@@ -774,7 +780,12 @@ impl App {
         #[allow(clippy::cast_sign_loss)]
         let next = panes[j as usize];
         self.focus = next;
-        Task::none()
+        // A file being edited there takes the typing.
+        let file = self.active_tab().filter(|_| next == Pane::File);
+        file.and_then(|tab| Some((tab.repo.id(), tab.files.viewer.as_ref()?)))
+            .map_or_else(Task::none, |(id, viewer)| {
+                viewer.focus_editor().map(Viewer::Files(id).wrap())
+            })
     }
 
     /// Hands a key to `pane`; `None` when the pane has no use for it.
@@ -809,6 +820,12 @@ impl App {
                 .files_nav(n, t, self.settings.appearance.history_file_dirs)
                 .map(|moved| moved.map(super::diff_message(tab.code_view)))
                 .or_else(|| on_request(tab))?,
+            Pane::Tree => {
+                let id = tab.repo.id();
+                tab.files.nav(n, t)?.map(move |m| Message::Files(id, m))
+            }
+            // Its keys are taken before (`files_key`).
+            Pane::File => return None,
             Pane::Requests => tab.requests.nav(n, t)?.map(Message::Requests),
             Pane::Request => tab.requests.body_nav(n, t)?.map(Message::Requests),
             Pane::Changes => tab

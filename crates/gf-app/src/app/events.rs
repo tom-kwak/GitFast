@@ -72,6 +72,8 @@ pub enum Shortcut {
     FindInFiles,
     /// ⌥⌘B: blame beside the file in the file viewer.
     BlameInViewer,
+    /// ⌘S: write the file being edited in the file viewer.
+    Save,
     FindMatch {
         back: bool,
     },
@@ -271,6 +273,7 @@ fn shortcut(
             },
             'z' | 'Z' if modifiers.shift() => Shortcut::Redo,
             'z' => Shortcut::Undo,
+            's' if !modifiers.shift() && !modifiers.alt() => Shortcut::Save,
             // ⌘⇧[ / ⌘⇧]: previous / next repository tab (Safari, Terminal).
             '[' | '{' if modifiers.shift() => Shortcut::PrevTab,
             ']' | '}' if modifiers.shift() => Shortcut::NextTab,

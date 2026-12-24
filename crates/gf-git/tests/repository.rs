@@ -788,3 +788,55 @@ async fn file_preview_limits_each_version_before_reading_its_contents() {
         limit.as_bytes()
     );
 }
+
+#[tokio::test]
+async fn saving_a_file_replaces_only_what_was_read_and_leaves_the_index() {
+    let repo = TestRepo::new();
+    repo.write("dir/a.txt", "one\r\ntwo\r\n");
+    repo.commit_all("first");
+    let r = open(&repo).await;
+    let path = Path::new("dir/a.txt");
+    let full = repo.path().join(path);
+    let on_disk = || std::fs::read_to_string(&full).unwrap();
+
+    repo.write("dir/a.txt", "staged\r\n");
+    repo.git(&["add", "--", "dir/a.txt"]);
+    let staged = repo.git(&["ls-files", "-s"]);
+    r.save_file(path, "staged\r\n", "edited\r\n").await.unwrap();
+    assert_eq!(on_disk(), "edited\r\n");
+    assert_eq!(repo.git(&["ls-files", "-s"]), staged);
+
+    repo.write("dir/a.txt", "outside\n");
+    let refused = r.save_file(path, "edited\r\n", "mine\n").await;
+    assert!(matches!(refused, Err(GfError::ChangedOnDisk)));
+    assert_eq!(on_disk(), "outside\n");
+    std::fs::remove_file(&full).unwrap();
+    let gone = r.save_file(path, "outside\n", "mine\n").await;
+    assert!(matches!(gone, Err(GfError::ChangedOnDisk)));
+    assert!(!full.exists());
+    assert!(r.save_file(Path::new("../x"), "", "x").await.is_err());
+}
+
+// Windows has no executable bit, and links need a privilege there.
+#[cfg(unix)]
+#[tokio::test]
+async fn saving_a_file_keeps_its_mode_and_never_follows_links() {
+    use std::os::unix::fs::{PermissionsExt, symlink};
+    let repo = TestRepo::new();
+    let outside = tempfile::tempdir().unwrap();
+    std::fs::write(outside.path().join("b"), "b").unwrap();
+    repo.write("run.sh", "a");
+    let full = repo.path().join("run.sh");
+    std::fs::set_permissions(&full, std::fs::Permissions::from_mode(0o755)).unwrap();
+    symlink(outside.path(), repo.path().join("out")).unwrap();
+    symlink(outside.path().join("b"), repo.path().join("link")).unwrap();
+    let r = open(&repo).await;
+    r.save_file(Path::new("run.sh"), "a", "b").await.unwrap();
+    assert_eq!(full.metadata().unwrap().permissions().mode() & 0o777, 0o755);
+    assert!(r.save_file(Path::new("link"), "b", "x").await.is_err());
+    assert!(r.save_file(Path::new("out/b"), "b", "x").await.is_err());
+    assert_eq!(
+        std::fs::read_to_string(outside.path().join("b")).unwrap(),
+        "b"
+    );
+}

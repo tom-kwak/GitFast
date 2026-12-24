@@ -586,6 +586,10 @@ impl App {
                 // The branch shown instead of HEAD only moves with refs.
                 let refs = snap.loaded.refs;
                 let status = snap.loaded.status;
+                if status || refs {
+                    tab.files.touch(&touched);
+                    tab.find_in_files.files_changed();
+                }
                 relink = tab
                     .snapshot
                     .as_ref()
@@ -665,6 +669,7 @@ impl App {
             tasks.push(self.check_gone_worktrees(&common, failed));
         }
         tasks.push(self.load_due());
+        tasks.push(self.files_due(id));
         if reveal {
             tasks.push(self.reveal_pending(id));
         }
@@ -1083,6 +1088,7 @@ impl App {
                         stop_at: None,
                         max_stdout: None,
                         line_limit: None,
+                        lines: None,
                     },
                 );
                 tokio::pin!(fut);
@@ -1192,6 +1198,11 @@ impl App {
                 }
             }
         }
+        let edited = if let OpKind::SaveFile(request) = &kind {
+            self.edit_saved(id, *request, result.clone())
+        } else {
+            Task::none()
+        };
         let next_stage = if let OpKind::Stage { git_dir, file } = &kind {
             if result.is_err()
                 && let Some(path) = file
@@ -1250,7 +1261,7 @@ impl App {
             self.request_refresh(id)
         };
         let active = self.active_tab().is_some_and(|tab| tab.repo.id() == id);
-        let mut tasks = vec![refresh];
+        let mut tasks = vec![refresh, edited];
         if let Some(next) = next_conflict.filter(|_| active) {
             tasks.push(
                 self.update(Message::Changes(crate::features::changes::Message::Select(
@@ -1374,6 +1385,8 @@ impl App {
                     true
                 } else {
                     match &kind {
+                        // The viewer says it, beside the text.
+                        OpKind::SaveFile(request) if self.shows_viewer(id, *request) => true,
                         OpKind::Push {
                             branch: Some(branch),
                             to: None,

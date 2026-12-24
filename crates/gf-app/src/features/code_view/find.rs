@@ -4,12 +4,10 @@ use std::sync::Arc;
 
 use iced::Task;
 
-use super::{Code, Document, LIST_ID, Message, Output, Pane, Reveal, State, row_height};
+use super::{Code, Document, Message, Output, Pane, Reveal, State, row_height};
 use crate::feature::Update;
 use crate::theme::Tokens;
 use crate::widgets::file_search::{self, Hit};
-
-pub(crate) const FIELD_ID: &str = "gf-code-find";
 
 impl State {
     /// Whether Escape belongs to the search bar.
@@ -26,7 +24,10 @@ impl State {
         } else {
             Task::none()
         };
-        Update::task(Task::batch([task, file_search::focus(FIELD_ID)]))
+        Update::task(Task::batch([
+            task,
+            file_search::focus(self.place.find_field()),
+        ]))
     }
 
     pub(super) fn search(&mut self) -> Task<Message> {
@@ -36,6 +37,24 @@ impl State {
         let Some((generation, query)) = self.find.restart() else {
             return Task::none();
         };
+        if let Some(draft) = &self.edit {
+            let text = draft.text().to_owned();
+            let request = self.request;
+            return Task::perform(
+                async move {
+                    tokio::task::spawn_blocking(move || {
+                        let rows = text.split('\n').enumerate();
+                        file_search::matches(
+                            &query,
+                            rows.map(|(row, line)| (row, Pane::After, line)),
+                        )
+                    })
+                    .await
+                    .unwrap_or_default()
+                },
+                move |hits| Message::FindResults(request, generation, hits),
+            );
+        }
         let document = document.clone();
         let split = self.split;
         let request = self.request;
@@ -59,6 +78,16 @@ impl State {
         hits: Arc<[Hit<Pane>]>,
     ) -> Update<Message, Output> {
         if self.request == request && self.find.accept(generation, hits) {
+            // While editing: the match at the cursor, not the file's first.
+            if let Some(draft) = &self.edit {
+                let at = draft.content.cursor();
+                let from = at.selection.unwrap_or(at.position);
+                let row = u32::try_from(from.line).unwrap_or(u32::MAX);
+                self.find.select_near(row, from.column);
+            }
+            if std::mem::take(&mut self.searching_again) {
+                return Update::none();
+            }
             // Opened at a line: its match, not the file's first one.
             if let Some(reveal) = self.reveal.take() {
                 self.find.select_near(
@@ -157,7 +186,7 @@ impl State {
             let blame = self.shown_blame().map_or(0, |_| super::blame::BLAME_COLS);
             (
                 blame + code.max_line_number.to_string().len().max(3) + 3,
-                LIST_ID,
+                self.place.list(),
             )
         };
         file_search::reveal_match(hit, line.text, t, list, t.cols(gutter), row_height(t))

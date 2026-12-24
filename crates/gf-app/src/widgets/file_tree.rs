@@ -326,9 +326,13 @@ fn folder_icon<'a, M: 'a>(t: &Tokens, open: bool) -> Element<'a, M> {
     .into()
 }
 
+/// A folder's row. `change`: the code its name is colored by, in a list
+/// that marks changes.
+#[allow(clippy::too_many_arguments)]
 pub fn folder<'a, M: Clone + 'a>(
     t: &'a Tokens,
     label: &Path,
+    change: Option<char>,
     depth: usize,
     count: usize,
     open: bool,
@@ -352,17 +356,20 @@ pub fn folder<'a, M: Clone + 'a>(
         widgets::colored(
             t,
             format!("{}/", widgets::format::repo_path(label)),
-            t.folder()
+            change.map_or(t.folder(), |code| widgets::change_color(t, code))
         )
         .wrapping(Wrapping::None),
         widgets::dim(t, format!(" ({count})")).wrapping(Wrapping::None),
     ]
     .align_y(iced::Alignment::Center);
-    widgets::tip(
-        t,
-        widgets::list_row(t, line, focused, message),
-        "expand or collapse folder ↵ · fold from inside -".into(),
-    )
+    let keys = "expand or collapse folder ↵ · fold from inside -";
+    let hint = match change {
+        Some('U') => format!("has conflicts · {keys}"),
+        Some('?') => format!("has new files · {keys}"),
+        Some(_) => format!("has changed files · {keys}"),
+        None => keys.to_owned(),
+    };
+    widgets::tip(t, widgets::list_row(t, line, focused, message), hint)
 }
 
 /// List view toggle for the narrow file panes: one `≡` glyph, lit for the

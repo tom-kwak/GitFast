@@ -1,0 +1,296 @@
+//! Editing a work tree file in the file viewer: starting, saving through
+//! the undo history, and never dropping unsaved edits without asking.
+
+use std::sync::Arc;
+
+use gf_core::GfError;
+use gf_core::model::RepoId;
+use gf_git::Repository;
+use iced::Task;
+
+use super::dialogs::{Confirm, Purpose};
+use super::focus::KeyInput;
+use super::ops::Record;
+use super::{App, Message, OpKind, Shortcut};
+use crate::features::code_view::{self, EditMessage, Leave};
+use crate::features::command_log::NoteKind;
+use crate::features::files;
+use crate::nav::Key;
+use crate::widgets::format;
+use crate::widgets::pointer::Field;
+
+/// A file viewer on screen.
+#[derive(Debug, Clone, Copy, PartialEq, Eq)]
+pub enum Viewer {
+    /// The window over everything.
+    Window,
+    /// The right side of this repository's Files tab.
+    Files(RepoId),
+}
+
+impl Viewer {
+    /// Its messages, as the app's.
+    pub(super) fn wrap(self) -> impl Fn(code_view::Message) -> Message + Clone + Send + 'static {
+        move |m| match self {
+            Self::Window => Message::CodeDialog(m),
+            Self::Files(id) => Message::Files(id, files::Message::Viewer(m)),
+        }
+    }
+}
+
+impl App {
+    pub(super) fn viewer(&self, at: Viewer) -> Option<&code_view::State> {
+        match at {
+            Viewer::Window => self.code_dialog.as_ref(),
+            Viewer::Files(id) => {
+                let tab = self.tabs.iter().find(|tab| tab.repo.id() == id)?;
+                tab.files.viewer.as_ref()
+            }
+        }
+    }
+
+    pub(super) fn viewer_mut(&mut self, at: Viewer) -> Option<&mut code_view::State> {
+        match at {
+            Viewer::Window => self.code_dialog.as_mut(),
+            Viewer::Files(id) => self.tab_mut(id)?.files.viewer.as_mut(),
+        }
+    }
+
+    pub(super) fn viewer_repo(&self, at: Viewer) -> Option<Repository> {
+        let tab = match at {
+            Viewer::Window => self.active_tab(),
+            Viewer::Files(id) => self.tabs.iter().find(|tab| tab.repo.id() == id),
+        };
+        tab.map(|tab| tab.repo.clone())
+    }
+
+    pub(super) fn start_edit(&mut self, at: Viewer) -> Task<Message> {
+        let conflicted = self.viewer(at).is_some_and(|viewer| {
+            self.active_tab().is_some_and(|tab| {
+                tab.conflict_files
+                    .iter()
+                    .any(|file| file.as_path() == viewer.path())
+            })
+        });
+        if conflicted {
+            self.flash(
+                NoteKind::Info,
+                "this file has conflicts: resolve them in the working tree",
+            );
+            return Task::none();
+        }
+        let tokens = self.tokens.clone();
+        let Some(viewer) = self.viewer_mut(at) else {
+            return Task::none();
+        };
+        match viewer.start_edit(&tokens) {
+            Ok(task) => task.map(at.wrap()),
+            Err(why) => {
+                self.flash(NoteKind::Info, format!("can't edit: {why}"));
+                Task::none()
+            }
+        }
+    }
+
+    /// Writes the edit. Its undo step holds the file only: what is staged
+    /// stays as it is.
+    pub(super) fn save_edit(
+        &mut self,
+        at: Viewer,
+        expected: Arc<str>,
+        text: Arc<str>,
+    ) -> Task<Message> {
+        let Some(viewer) = self.viewer(at) else {
+            return Task::none();
+        };
+        let path = viewer.path().to_path_buf();
+        let scope = gf_git::Scope {
+            files: vec![path.clone()],
+            ..gf_git::Scope::default()
+        };
+        self.op_recorded(
+            format!("edit {}", format::repo_path(&path)),
+            OpKind::SaveFile(viewer.request()),
+            Some(Record::new(scope)),
+            move |r| async move { r.save_file(&path, &expected, &text).await },
+        )
+    }
+
+    /// The viewer opened by `request` is on screen (or right behind a
+    /// dialog), not left for another file or tab.
+    pub(super) fn shows_viewer(&self, id: RepoId, request: u64) -> bool {
+        let is = |viewer: Option<&code_view::State>| viewer.is_some_and(|v| v.request() == request);
+        let files = self
+            .active_tab()
+            .filter(|tab| tab.repo.id() == id && tab.files_in_front());
+        is(self.code_dialog.as_ref()) || is(files.and_then(|tab| tab.files.viewer.as_ref()))
+    }
+
+    /// The write of the viewer opened by `request` ended.
+    pub(super) fn edit_saved(
+        &mut self,
+        id: RepoId,
+        request: u64,
+        result: Result<(), GfError>,
+    ) -> Task<Message> {
+        let shown = [Viewer::Window, Viewer::Files(id)]
+            .into_iter()
+            .find(|at| self.viewer(*at).is_some_and(|v| v.request() == request));
+        if let Some(at) = shown {
+            let next = self.viewer_mut(at).and_then(|viewer| viewer.saved(result));
+            if let Some(leave) = next {
+                return self.leave_viewer(at, leave);
+            }
+            // A click on `save` took the keys from the text.
+            let typing = at == Viewer::Window || self.file_has_keys(id);
+            return self
+                .viewer(at)
+                .filter(|viewer| typing && !viewer.find_is_open())
+                .map_or_else(Task::none, |viewer| viewer.focus_editor().map(at.wrap()));
+        }
+        // Another tab, or another file of the Files tab, is shown: it stays
+        // open where it is.
+        if let Some(tab) = self.tab_mut(id) {
+            if let Some(viewer) = &mut tab.parked_viewer
+                && viewer.request() == request
+            {
+                let _ = viewer.saved(result);
+            } else if let Some(viewer) = tab.files.viewer_of(request) {
+                let _ = viewer.saved(result);
+                tab.files.drop_saved();
+            }
+        }
+        Task::none()
+    }
+
+    /// Leaves the editor or the viewer, asking first when edits would be
+    /// lost.
+    pub(super) fn leave_viewer(&mut self, at: Viewer, leave: Leave) -> Task<Message> {
+        let Some(viewer) = self.viewer_mut(at) else {
+            return Task::none();
+        };
+        if !viewer.unsaved() {
+            return self.left_viewer(at, leave);
+        }
+        if viewer.leave_once_saved(&leave) {
+            return Task::none();
+        }
+        let file = format::repo_path(viewer.path());
+        self.confirm(Confirm::delete(
+            "Discard edits",
+            vec![format!("Your edits to {file} are not saved.")],
+            "Discard",
+            Purpose::DiscardEdits(at, leave),
+        ))
+    }
+
+    /// [`Self::leave_viewer`], nothing left to ask.
+    pub(super) fn left_viewer(&mut self, at: Viewer, leave: Leave) -> Task<Message> {
+        let repo = self.viewer_repo(at);
+        match leave {
+            Leave::View | Leave::Reload => {
+                // The Files tab's file may have changed on disk meanwhile.
+                let changed = match at {
+                    Viewer::Window => false,
+                    Viewer::Files(id) => self.tab_mut(id).is_some_and(|t| t.files.take_stale()),
+                };
+                let Some(viewer) = self.viewer_mut(at) else {
+                    return Task::none();
+                };
+                let task = viewer.stop_edit(repo, changed || leave == Leave::Reload);
+                Task::batch([
+                    task.map(at.wrap()),
+                    iced::advanced::widget::operate(
+                        iced::advanced::widget::operation::focusable::unfocus(),
+                    ),
+                ])
+            }
+            Leave::Close => {
+                self.code_dialog = None;
+                self.restore_focus()
+            }
+            Leave::FindInFiles(query) => {
+                self.code_dialog = None;
+                self.open_find_in_files(query)
+            }
+        }
+    }
+
+    /// Keys while a file is edited; the editor has typed its own already.
+    pub(super) fn edit_key(&mut self, k: KeyInput) -> Task<Message> {
+        use code_view::Message as Code;
+        let Some(viewer) = &self.code_dialog else {
+            return Task::none();
+        };
+        let field = self.pointer.field_at_key();
+        let searching = field.is(viewer.place.find_field());
+        let message = match k.shortcut {
+            // The input method's own Esc.
+            Some(Shortcut::Escape) if self.composing => return Task::none(),
+            Some(Shortcut::Escape) if viewer.find_is_open() => Code::FindClose,
+            Some(Shortcut::Escape) => Code::Leave(Leave::View),
+            Some(Shortcut::Save) => Code::Edit(EditMessage::Save),
+            Some(Shortcut::Undo) if !searching => Code::Edit(EditMessage::Undo),
+            Some(Shortcut::Redo) if !searching => Code::Edit(EditMessage::Redo),
+            Some(Shortcut::FindInFile) => Code::FindOpen,
+            Some(Shortcut::FindMatch { back }) if viewer.find_is_open() => Code::FindMove { back },
+            _ => {
+                return match k.nav {
+                    Some(nav) if nav.key == Key::Enter && viewer.find_is_open() => {
+                        self.on_code_view(Viewer::Window, Code::FindMove { back: nav.shift })
+                    }
+                    // Those the text has, it used already.
+                    Some(nav) if field == Field::None => viewer
+                        .scroll_key(nav.key, &self.tokens)
+                        .map(Message::CodeDialog),
+                    _ => Task::none(),
+                };
+            }
+        };
+        self.on_code_view(Viewer::Window, message)
+    }
+
+    /// Another tab is about to show: the viewer closes, or waits in its
+    /// tab while it holds unsaved edits.
+    pub(super) fn park_viewer(&mut self) {
+        if let Some(viewer) = self.code_dialog.take()
+            && viewer.unsaved()
+            && let Some(tab) = self.active_tab_mut()
+        {
+            tab.parked_viewer = Some(viewer);
+        }
+    }
+
+    /// The tab now shown gets its waiting viewer back.
+    pub(super) fn unpark_viewer(&mut self) {
+        if self.code_dialog.is_none()
+            && let Some(viewer) = self
+                .active_tab_mut()
+                .and_then(|tab| tab.parked_viewer.take())
+        {
+            self.code_dialog = Some(viewer);
+        }
+    }
+
+    /// Edits that closing gf would lose, one line each.
+    pub(super) fn unsaved_edits(&self) -> Vec<String> {
+        let shown = self
+            .code_dialog
+            .as_ref()
+            .filter(|viewer| viewer.unsaved())
+            .and_then(|viewer| {
+                let tab = self.active_tab()?;
+                Some((tab.name(), format::repo_path(viewer.path())))
+            });
+        let parked = self.tabs.iter().flat_map(|tab| {
+            tab.unsaved_files()
+                .into_iter()
+                .map(|file| (tab.name(), file))
+        });
+        shown
+            .into_iter()
+            .chain(parked)
+            .map(|(name, file)| format!("{name}: unsaved edits to {file}"))
+            .collect()
+    }
+}
