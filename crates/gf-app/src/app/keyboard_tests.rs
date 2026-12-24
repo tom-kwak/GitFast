@@ -141,6 +141,15 @@ async fn slash_goes_to_the_prompt_and_escape_leaves_it() {
 }
 
 #[tokio::test]
+async fn a_question_mark_shows_the_help() {
+    for mut ui in [Ui::open().await, Ui::welcome().await] {
+        assert!(!ui.shows("Type any git command"));
+        press(&mut ui, Key::Char('?')).await;
+        assert!(ui.shows("Type any git command"));
+    }
+}
+
+#[tokio::test]
 async fn the_focus_prompt_shortcut_starts_typing() {
     let mut ui = Ui::open().await;
     chord(&mut ui, Shortcut::FocusPrompt).await;

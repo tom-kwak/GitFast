@@ -32,6 +32,16 @@ impl App {
         load_diff(tab, source)
     }
 
+    /// Shows the first changed file when the working tree is on screen with
+    /// none selected.
+    pub(super) fn show_first_change(&mut self) -> Task<Message> {
+        let tree = self.settings.appearance.working_tree_dirs;
+        self.active_tab_mut().map_or_else(Task::none, |tab| {
+            tab.select_first_change(tree)
+                .map_or_else(Task::none, |source| load_diff(tab, source))
+        })
+    }
+
     /// A commit picked in History. In a file history opened from Find
     /// File, the diff shows that file first when the commit touches it
     /// under the same path (old or new side).

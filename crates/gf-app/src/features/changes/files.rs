@@ -314,6 +314,19 @@ impl State {
         marked
     }
 
+    /// The first file on screen that shows a diff.
+    pub(super) fn first_file(&self, snap: &Snapshot, tree: bool) -> Option<(PathBuf, Group)> {
+        let lists = &snap.change_files;
+        self.visible(snap, tree).iter().find_map(|row| match *row {
+            Row::File(index, _) => {
+                let entry = &snap.status.entries[lists.files[index].entry];
+                let group = file_group(entry);
+                (group != Group::Conflicts).then(|| (entry.path().clone(), group))
+            }
+            Row::Folder(_) => None,
+        })
+    }
+
     /// Files listed from the anchor (or the selection) to `target`, in the
     /// order shown.
     pub(super) fn range(
@@ -393,7 +406,7 @@ impl State {
         if marked.can_discard() {
             let n = marked.files.len() + marked.untracked.len();
             entries.push(Entry::Separator);
-            entries.push(Entry::caution(
+            entries.push(Entry::delete(
                 'd',
                 format!("discard changes… ({n})"),
                 "restore changed files, delete new ones",
@@ -519,7 +532,8 @@ impl State {
             widgets::icon_button_maybe(
                 t,
                 "−",
-                t.removed(),
+                // Not red: unstaging deletes nothing.
+                t.fg,
                 "unstage all changes",
                 (lists.staged_count > 0 && !busy).then_some(Message::UnstageAll)
             ),

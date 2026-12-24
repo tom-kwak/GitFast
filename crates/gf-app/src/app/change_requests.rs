@@ -299,7 +299,7 @@ impl App {
         if !tab.terminal.tab_selected() {
             self.focus_pane(Pane::Changes);
         }
-        Task::none()
+        self.show_first_change()
     }
 
     /// Opens the view (`+`, ⌘⇧P, `:requests`), or says why there is none.

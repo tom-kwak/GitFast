@@ -1346,10 +1346,10 @@ impl App {
                         });
                     }
                 }
-                if role == diff_view::Role::Request {
-                    self.requests_shown()
-                } else {
-                    Task::none()
+                match role {
+                    diff_view::Role::Request => self.requests_shown(),
+                    diff_view::Role::Local => self.show_first_change(),
+                    diff_view::Role::Commit => Task::none(),
                 }
             }
             Message::ShowTerminalTab => self.open_terminal(),
@@ -1797,7 +1797,7 @@ impl App {
                     tab.show_code_view(diff_view::Role::Local);
                 }
                 self.focus_pane(Pane::Changes);
-                Task::none()
+                self.show_first_change()
             }
             Message::FlashPressed => {
                 self.flash = None;

@@ -1078,7 +1078,8 @@ async fn staging_checkboxes_commit_only_the_checked_changes() {
     let _ = ui.send(Message::Key(Shortcut::Refresh)).await;
     assert_eq!(
         ui.targets().iter().filter(|t| t.label == "a.txt").count(),
-        1
+        2,
+        "one row, and the title of its diff"
     );
     let _ = stage_checkbox(&ui, "a.txt", false);
     let _ = ui.right_click("a.txt").await;
@@ -2558,6 +2559,48 @@ async fn a_narrow_toolbar_shortens_find_in_files_and_stays_one_line() {
     }
 }
 
+/// What History lists shares a line with its title and controls: a long
+/// name is cut, and neither the controls nor the commits move.
+#[tokio::test]
+async fn a_long_history_scope_is_cut_and_moves_nothing() {
+    let name = format!("wip/{}", "long-branch-name-".repeat(5));
+    let mut ui = Ui::open_with(|repo| {
+        repo.git(&["branch", &name]);
+    })
+    .await;
+    let at = |ui: &Ui, label: &str| {
+        let mut shown = ui.targets().into_iter().filter(|t| t.label.contains(label));
+        shown.next().unwrap_or_else(|| panic!("no {label}")).at
+    };
+    let dir = std::env::var_os("GF_SHOT_DIR").map(PathBuf::from);
+    let commits = at(&ui, "first").y;
+    assert!(!ui.shows("showing:"), "the ticked box says all branches");
+    let _ = ui.click("long-branch-name").await;
+    for width in [1280.0, 900.0, 760.0] {
+        ui.resize(width).await;
+        let title = at(&ui, "─ HISTORY (");
+        for part in ["showing: ", "[ back to all ]", "[ Find"] {
+            let part_at = at(&ui, part);
+            assert!((part_at.y - title.y).abs() < 6.0, "{width}: {part}");
+            assert!(part_at.x < width, "{width}: {part}");
+        }
+        let scope = ui
+            .targets()
+            .into_iter()
+            .find(|t| t.label.contains("showing: "));
+        let cut = scope.expect("the scope").label.ends_with('…');
+        assert!(cut || width > 1000.0, "{width}: cut");
+        assert!((at(&ui, "first").y - commits).abs() < 2.0, "{width}");
+        if let Some(dir) = &dir {
+            std::fs::create_dir_all(dir).expect("shot directory");
+            for theme in ["studio-dark", "dark"] {
+                ui.app.set_theme(theme);
+                ui.shoot(dir, &format!("history-scope-{theme}"));
+            }
+        }
+    }
+}
+
 /// A long clone text or result is cut: the controls at the end of the
 /// status line, refresh above all, never move.
 #[tokio::test]
@@ -3250,6 +3293,94 @@ async fn refs_can_delete_a_range_after_review_and_keep_checked_out_branches() {
         restored.lines().collect::<Vec<_>>(),
         ["aaa", "bbb", "feature", "held", "main"]
     );
+}
+
+#[tokio::test]
+async fn the_working_tree_opens_with_its_first_file_shown() {
+    let mut ui = Ui::open().await;
+    let source = |ui: &Ui| {
+        ui.app
+            .active_tab()
+            .expect("tab")
+            .local_diff
+            .source()
+            .cloned()
+    };
+    assert_eq!(
+        source(&ui),
+        None,
+        "nothing is read for a view not on screen"
+    );
+
+    let _ = ui.send(Message::CodeView(diff_view::Role::Local)).await;
+    assert_eq!(
+        source(&ui),
+        Some(diff_view::DiffSource::WorkTree("a.txt".into()))
+    );
+
+    // Coming back keeps what the user picked.
+    let _ = ui.click("c.txt").await;
+    let _ = ui.send(Message::CodeView(diff_view::Role::Commit)).await;
+    let _ = ui.send(Message::CodeView(diff_view::Role::Local)).await;
+    assert_eq!(
+        source(&ui),
+        Some(diff_view::DiffSource::Untracked("c.txt".into()))
+    );
+
+    // Once that file leaves the list, the first one is shown again.
+    std::fs::remove_file(ui.fixture.repo.path().join("c.txt")).expect("remove");
+    let _ = ui.send(Message::Key(Shortcut::Refresh)).await;
+    assert_eq!(
+        source(&ui),
+        Some(diff_view::DiffSource::WorkTree("a.txt".into()))
+    );
+}
+
+#[tokio::test]
+async fn a_conflict_is_not_opened_by_showing_the_working_tree() {
+    let mut ui = Ui::open_with(|r| {
+        r.git(&["reset", "-q", "--hard"]);
+        r.git(&["checkout", "-q", "feature"]);
+        r.write("a.txt", "theirs\n");
+        r.commit_all("theirs");
+        r.git(&["checkout", "-q", "main"]);
+        r.write("a.txt", "ours\n");
+        r.commit_all("ours");
+        let _ = r.git_output(&["merge", "feature"]);
+    })
+    .await;
+    let _ = ui.send(Message::CodeView(diff_view::Role::Local)).await;
+    let tab = ui.app.active_tab().expect("tab");
+    assert!(!tab.conflict_files.is_empty(), "the merge stopped");
+    assert!(tab.conflict.is_none());
+}
+
+#[tokio::test]
+async fn deleting_one_branch_names_it_and_says_where_its_commits_are() {
+    let mut ui = Ui::open_with(|repo| {
+        repo.git(&["branch", "local-only"]);
+        repo.git(&["branch", "--track", "ahead", "origin/feature"]);
+        let tree = repo.git(&["rev-parse", "ahead^{tree}"]);
+        let commit = repo.git(&["commit-tree", tree.trim(), "-p", "ahead", "-m", "extra"]);
+        repo.git(&["update-ref", "refs/heads/ahead", commit.trim()]);
+    })
+    .await;
+    let _ = ui.right_click("ahead").await;
+    let _ = ui.click("delete…").await;
+    assert!(ui.shows("1 commit not on origin/feature yet."));
+    let _ = ui.click("[ Cancel").await;
+    for (branch, note) in [
+        ("local-only", "It has no upstream branch."),
+        ("feature", "Its commits are on origin/feature."),
+    ] {
+        let _ = ui.right_click(branch).await;
+        let _ = ui.click("delete…").await;
+        assert!(ui.shows(&format!("Delete branch {branch}")));
+        assert!(ui.shows(note), "{note}");
+        let _ = ui.click("[ Delete branch ]").await;
+        let left = ui.fixture.repo.git(&["branch", "--list", branch]);
+        assert!(left.is_empty(), "{left}");
+    }
 }
 
 #[tokio::test]
@@ -4784,8 +4915,9 @@ async fn dragging_the_divider_resizes_the_file_list_and_remembers_it() {
     let diff = ui
         .targets()
         .into_iter()
-        .find(|t| t.label.starts_with("━ LOCAL CHANGES"))
-        .expect("the diff panel");
+        .filter(|t| t.label == "a.txt")
+        .max_by(|a, b| a.at.x.total_cmp(&b.at.x))
+        .expect("the title of the first file's diff");
     // The divider is just left of the diff panel: find where a press
     // starts a resize.
     let y = diff.at.y + 40.0;

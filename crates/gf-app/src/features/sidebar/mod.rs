@@ -16,7 +16,7 @@ use crate::features::context_menu::{Entry, Menu};
 use crate::nav::{self, Key, Moved, Nav};
 use crate::repo_tab::Snapshot;
 use crate::theme::{TextWidth, Tokens, style};
-use crate::widgets::virtual_list::{ScrollPos, virtual_list};
+use crate::widgets::virtual_list::{self, ScrollPos, virtual_list};
 use crate::widgets::{self, colored, dim, format};
 
 #[derive(Debug, Clone, Copy, PartialEq, Eq, Hash)]
@@ -41,7 +41,7 @@ pub enum Selection {
 
 #[derive(Debug)]
 pub struct State {
-    layout: OnceCell<(Vec<SideRow>, TextWidth)>,
+    layout: OnceCell<Vec<SideRow>>,
     collapsed: HashSet<Section>,
     filter: String,
     selected: Option<Selection>,
@@ -340,19 +340,45 @@ fn shown_name(b: &Branch, depth: usize) -> &str {
     }
 }
 
-/// Columns a branch's row needs besides its name: the marker and the `⌂`
-/// button, and what is said about its upstream.
-fn branch_extra(b: &Branch, depth: usize) -> usize {
-    let upstream = match &b.upstream {
-        Some(up) if up.gone => 7,
-        Some(up) => [up.ahead, up.behind]
-            .iter()
-            .filter(|n| **n > 0)
-            .map(|n| n.to_string().len() + 2)
-            .sum(),
-        None => 0,
-    };
-    11 + depth * 2 + upstream
+/// Gap between the parts of a row.
+const ROW_GAP: f32 = 6.0;
+
+/// Fewest columns a name keeps, however narrow the panel.
+const MIN_NAME_COLS: f32 = 6.0;
+
+/// `name` cut with `…` to what a row `room` pixels wide leaves it, at
+/// `depth` and with `beside` pixels of other things after it.
+fn fit_name(t: &Tokens, name: &str, depth: usize, room: f32, beside: f32) -> String {
+    let padding = t.pad(1.0, 6.0);
+    // The indent, the mark and the gaps around it (see `branch_row`).
+    let lead = t.cols(1 + depth * 2) + ARROW_GAP + t.glyph_width() + 2.0 * ROW_GAP;
+    // A letter may come out a hair wider than it was measured.
+    let left = room - padding.left - padding.right - lead - beside - 2.0;
+    let cols = (left / t.char_width()).max(MIN_NAME_COLS);
+    format::truncate_measured(name, cols, |c| t.letter_cols(c))
+}
+
+/// Pixels after a branch's name: what is said about its upstream, the
+/// switching note and the `⌂` button at the end.
+fn beside_branch(t: &Tokens, b: &Branch, switching: bool) -> f32 {
+    let mut notes = Vec::new();
+    if switching {
+        notes.push("⠋ Switching…".to_owned());
+    }
+    match &b.upstream {
+        Some(up) if up.gone => notes.push("⚠ gone".into()),
+        Some(up) => {
+            notes.extend((up.ahead > 0).then(|| format!("↑{}", up.ahead)));
+            notes.extend((up.behind > 0).then(|| format!("↓{}", up.behind)));
+        }
+        None => {}
+    }
+    let notes: f32 = notes
+        .iter()
+        .map(|note| t.text_width(TextWidth::of(note)) + ROW_GAP)
+        .sum();
+    // The button: its glyph and the padding of `widgets::icon_button`.
+    notes + t.glyph_width() + 10.0
 }
 
 /// Marks the branches a worktree has, this one included. Most repositories have few
@@ -646,7 +672,6 @@ impl State {
                 .remove(&(Section::Branches, short[..slash].to_owned()));
         }
         self.layout(snap)
-            .0
             .iter()
             .position(|row| matches!(row, SideRow::Branch(b, ..) if b.name.as_str() == full))
             .map_or_else(iced::Task::none, |row| {
@@ -686,7 +711,7 @@ impl State {
         };
         let anchor = self.mark_anchor.as_deref().or(selected).unwrap_or(&name);
         if range {
-            let rows = &self.layout(snap).0;
+            let rows = &self.layout(snap);
             let branches: Vec<_> = rows
                 .iter()
                 .filter_map(|row| match row {
@@ -762,35 +787,11 @@ impl State {
         }
     }
 
-    fn layout(&self, snap: &Snapshot) -> &(Vec<SideRow>, TextWidth) {
+    fn layout(&self, snap: &Snapshot) -> &Vec<SideRow> {
         self.layout.get_or_init(|| {
             let mut rows = self.rows(snap);
             mark_held(&mut rows, snap);
-            let widest = rows
-                .iter()
-                .map(|r| match r {
-                    SideRow::Branch(b, d, _) => {
-                        TextWidth::of(shown_name(b, *d)) + TextWidth::cols(branch_extra(b, *d))
-                    }
-                    SideRow::Folder { path, depth, .. } => {
-                        TextWidth::of(path) + TextWidth::cols(12 + depth * 2)
-                    }
-                    SideRow::Tag(tg) => TextWidth::of(tg.name.short()),
-                    SideRow::Stash(s) => TextWidth::of(&s.message),
-                    SideRow::Submodule(m) => {
-                        TextWidth::of(&m.path.display().to_string()) + TextWidth::cols(24)
-                    }
-                    SideRow::Lfs(p) => TextWidth::of(p),
-                    SideRow::Hint(h) => TextWidth::of(h),
-                    SideRow::UnbornBranch(name) => {
-                        TextWidth::of(name) + TextWidth::of("●  (no commits yet)")
-                    }
-                    SideRow::Header(..) => TextWidth::cols(16),
-                })
-                .fold(TextWidth::default(), TextWidth::max);
-            // Every row under a header is indented (`indent`).
-            let widest = widest + TextWidth::cols(2);
-            (rows, widest)
+            rows
         })
     }
 
@@ -923,7 +924,6 @@ impl State {
         let snap = snap?;
         let items: Vec<(usize, Item, usize)> = self
             .layout(snap)
-            .0
             .iter()
             .enumerate()
             .filter_map(|(i, r)| Item::of(r).map(|it| (i, it, depth(r))))
@@ -1069,14 +1069,22 @@ impl State {
         path: &'a str,
         depth: usize,
         count: usize,
+        room: f32,
     ) -> Element<'a, Message> {
         let fold = Fold::Folder(section, path.to_owned());
         let arrow = if self.is_folded(&fold) { "▸" } else { "▾" };
-        let name = path.rsplit('/').next().unwrap_or(path);
+        let name = format!("{}/", path.rsplit('/').next().unwrap_or(path));
+        let name = fit_name(
+            t,
+            &name,
+            depth,
+            room,
+            t.text_width(TextWidth::of(&format!("({count})"))) + ROW_GAP,
+        );
         let line = row![
             indent(t, depth),
             widgets::glyph(t, arrow, t.dim),
-            colored(t, format!("{name}/"), t.fg).wrapping(Wrapping::None),
+            colored(t, name, t.fg).wrapping(Wrapping::None),
             dim(t, format!("({count})")),
         ]
         .spacing(6);
@@ -1095,10 +1103,12 @@ impl State {
         depth: usize,
         held: bool,
         switching: Option<&'a str>,
+        room: f32,
     ) -> Element<'a, Message> {
         let full = b.name.as_str();
         let short = b.name.short();
-        let leaf = shown_name(b, depth);
+        let beside = beside_branch(t, b, switching.is_some());
+        let leaf = fit_name(t, shown_name(b, depth), depth, room, beside);
         let (marker, marker_color) = if b.is_head {
             ("●", t.head())
         } else {
@@ -1229,12 +1239,17 @@ impl State {
         )
     }
 
-    fn tag_row<'a>(&self, t: &'a Tokens, tag: &'a Tag) -> Element<'a, Message> {
+    fn tag_row<'a>(&self, t: &'a Tokens, tag: &'a Tag, room: f32) -> Element<'a, Message> {
         let full = tag.name.as_str();
         let line = row![
             indent(t, 0),
             widgets::glyph(t, "◆", t.tag()),
-            colored(t, tag.name.short(), t.ref_name(t.tag())).wrapping(Wrapping::None)
+            colored(
+                t,
+                fit_name(t, tag.name.short(), 0, room, 0.0),
+                t.ref_name(t.tag())
+            )
+            .wrapping(Wrapping::None)
         ]
         .spacing(6);
         let row = widgets::list_row(
@@ -1259,11 +1274,11 @@ impl State {
         widgets::tip(t, row, hint)
     }
 
-    fn stash_row<'a>(&self, t: &'a Tokens, s: &'a StashEntry) -> Element<'a, Message> {
+    fn stash_row<'a>(&self, t: &'a Tokens, s: &'a StashEntry, room: f32) -> Element<'a, Message> {
         let line = row![
             indent(t, 0),
             widgets::glyph(t, "≡", t.control(t.accent())),
-            colored(t, s.message.clone(), t.fg).wrapping(Wrapping::None)
+            colored(t, fit_name(t, &s.message, 0, room, 0.0), t.fg).wrapping(Wrapping::None)
         ]
         .spacing(6);
         let selected = self.selected == Some(Selection::Stash(s.index));
@@ -1275,11 +1290,21 @@ impl State {
                 selected,
                 Message::Select(Selection::Stash(s.index)),
             ),
-            format!("{} · {}", s.refname(), format::datetime(s.time)),
+            format!(
+                "{} · {}\n{}",
+                s.refname(),
+                format::datetime(s.time),
+                s.message
+            ),
         )
     }
 
-    fn submodule_row<'a>(&self, t: &'a Tokens, m: &'a gf_git::Submodule) -> Element<'a, Message> {
+    fn submodule_row<'a>(
+        &self,
+        t: &'a Tokens,
+        m: &'a gf_git::Submodule,
+        room: f32,
+    ) -> Element<'a, Message> {
         use gf_git::SubmoduleStatus as S;
         let (mark, color, hint) = match m.status {
             S::UpToDate => ("●", t.success(), "at the recorded commit"),
@@ -1294,7 +1319,12 @@ impl State {
         let line = row![
             indent(t, 0),
             colored(t, mark, color),
-            colored(t, m.path.display().to_string(), t.fg).wrapping(Wrapping::None),
+            colored(
+                t,
+                fit_name(t, &m.path.display().to_string(), 0, room, t.cols(16)),
+                t.fg
+            )
+            .wrapping(Wrapping::None),
             dim(
                 t,
                 m.describe
@@ -1317,20 +1347,21 @@ impl State {
         )
     }
 
-    fn lfs_row<'a>(&self, t: &'a Tokens, pattern: &'a str) -> Element<'a, Message> {
+    fn lfs_row<'a>(&self, t: &'a Tokens, pattern: &'a str, room: f32) -> Element<'a, Message> {
         let line = row![
             indent(t, 0),
             widgets::glyph(t, "▣", t.tag()),
-            colored(t, pattern.to_owned(), t.fg).wrapping(Wrapping::None)
+            colored(t, fit_name(t, pattern, 0, room, 0.0), t.fg).wrapping(Wrapping::None)
         ]
         .spacing(6);
         let sel = Selection::LfsPattern(pattern.to_owned());
-        widgets::list_row(
+        let row = widgets::list_row(
             t,
             line,
             self.selected.as_ref() == Some(&sel),
             Message::Select(sel),
-        )
+        );
+        widgets::tip(t, row, pattern.to_owned())
     }
 
     /// Label of what is selected, for the actions button and menu title.
@@ -1379,7 +1410,7 @@ impl State {
                         Message::ClearBranchMarks,
                     ),
                     Entry::Separator,
-                    Entry::caution(
+                    Entry::delete(
                         'd',
                         "delete selected branches…",
                         "review the branches before deleting",
@@ -1391,8 +1422,8 @@ impl State {
         let item = |key: char, label: &str, hint: &str, a: Action| {
             Entry::item(key, label, hint, Message::Act(a))
         };
-        let danger = |key: char, label: &str, hint: &str, a: Action| {
-            Entry::caution(key, label, hint, Message::Act(a))
+        let delete = |key: char, label: &str, hint: &str, a: Action| {
+            Entry::delete(key, label, hint, Message::Act(a))
         };
         let held_elsewhere = match self.selected.as_ref() {
             Some(Selection::Ref(r)) => snap
@@ -1507,7 +1538,7 @@ impl State {
                     )),
                     Some(copy_name()),
                     Some(Entry::Separator),
-                    Some(danger('d', "delete…", "remove the branch", Action::Delete)),
+                    Some(delete('d', "delete…", "remove the branch", Action::Delete)),
                 ]
                 .into_iter()
                 .flatten()
@@ -1522,7 +1553,7 @@ impl State {
                     Some(branch_here()),
                     Some(copy_name()),
                     Some(Entry::Separator),
-                    Some(danger(
+                    Some(delete(
                         'd',
                         "delete…",
                         "remove it on the remote",
@@ -1536,7 +1567,7 @@ impl State {
                     item('p', "push", "publish the tag to the remote", Action::Push),
                     copy_name(),
                     Entry::Separator,
-                    danger('d', "delete…", "remove the local tag", Action::Delete),
+                    delete('d', "delete…", "remove the local tag", Action::Delete),
                 ],
             },
             Selection::Stash(_) => vec![
@@ -1553,7 +1584,7 @@ impl State {
                     Action::StashPop,
                 ),
                 Entry::Separator,
-                danger('d', "drop…", "delete the stash", Action::Delete),
+                delete('d', "drop…", "delete the stash", Action::Delete),
             ],
             Selection::Submodule(_) => vec![
                 item('o', "open in tab", "open the submodule", Action::Open),
@@ -1572,7 +1603,12 @@ impl State {
                     Action::LfsPull,
                 ),
                 Entry::Separator,
-                danger('d', "untrack…", "stop storing it in LFS", Action::Delete),
+                Entry::caution(
+                    'd',
+                    "untrack…",
+                    "stop storing it in LFS",
+                    Message::Act(Action::Delete),
+                ),
             ],
         };
         Some(Menu {
@@ -1847,64 +1883,66 @@ impl State {
             );
         };
 
-        let (rows, widest) = self.layout(snap);
-        let indicator =
-            checkout.map_or_else(TextWidth::default, |_| TextWidth::of("   Switching…"));
-        let content_width = t.text_width(TextWidth::cols(4) + *widest + indicator) + 16.0;
-        let list = virtual_list(
-            LIST_ID,
-            rows.len(),
-            row_height(t),
-            content_width,
-            self.scroll,
-            move |i| {
-                let el: Element<'a, Message> = match &rows[i] {
-                    SideRow::Header(sec, label, count, add) => {
-                        self.header(t, *sec, label, *count, *add)
-                    }
-                    SideRow::Folder {
-                        section,
-                        path,
-                        depth,
-                        count,
-                    } => self.folder_row(t, *section, path, *depth, *count),
-                    SideRow::Branch(b, depth, held) => {
-                        self.branch_row(t, b, *depth, *held, progress(b))
-                    }
-                    SideRow::Tag(tg) => self.tag_row(t, tg),
-                    SideRow::Stash(s) => self.stash_row(t, s),
-                    SideRow::Submodule(m) => self.submodule_row(t, m),
-                    SideRow::Lfs(p) => self.lfs_row(t, p),
-                    SideRow::Hint(h) => container(row![indent(t, 0), dim(t, *h)])
-                        .padding(Padding::from([4, 6]))
+        let rows = self.layout(snap);
+        // Names are cut to the panel's width, whole on hover: scrolling
+        // sideways would take the marks and buttons at the ends away.
+        let list = iced::widget::responsive(move |size| {
+            let room = size.width - virtual_list::SCROLLBAR;
+            virtual_list(
+                LIST_ID,
+                rows.len(),
+                row_height(t),
+                0.0,
+                self.scroll,
+                move |i| {
+                    let el: Element<'a, Message> = match &rows[i] {
+                        SideRow::Header(sec, label, count, add) => {
+                            self.header(t, *sec, label, *count, *add)
+                        }
+                        SideRow::Folder {
+                            section,
+                            path,
+                            depth,
+                            count,
+                        } => self.folder_row(t, *section, path, *depth, *count, room),
+                        SideRow::Branch(b, depth, held) => {
+                            self.branch_row(t, b, *depth, *held, progress(b), room)
+                        }
+                        SideRow::Tag(tg) => self.tag_row(t, tg, room),
+                        SideRow::Stash(s) => self.stash_row(t, s, room),
+                        SideRow::Submodule(m) => self.submodule_row(t, m, room),
+                        SideRow::Lfs(p) => self.lfs_row(t, p, room),
+                        SideRow::Hint(h) => container(row![indent(t, 0), dim(t, *h)])
+                            .padding(Padding::from([4, 6]))
+                            .into(),
+                        SideRow::UnbornBranch(name) => container(row![
+                            indent(t, 0),
+                            colored(t, format!("● {name} (no commits yet)"), t.head())
+                        ])
+                        .padding(Padding::from([1, 6]))
                         .into(),
-                    SideRow::UnbornBranch(name) => container(row![
-                        indent(t, 0),
-                        colored(t, format!("● {name} (no commits yet)"), t.head())
-                    ])
-                    .padding(Padding::from([1, 6]))
-                    .into(),
-                };
-                match Item::of(&rows[i]) {
-                    Some(Item::Pick(sel, _)) => iced::widget::mouse_area(el)
-                        .on_right_press(Message::RightClick(sel))
-                        .into(),
-                    Some(Item::Fold(Fold::Section(section))) => iced::widget::mouse_area(el)
-                        .on_right_press(Message::SectionMenu(section))
-                        .into(),
-                    // A remote's own folder: `origin/`, not `origin/feature/`.
-                    Some(Item::Fold(Fold::Folder(Section::Remotes, path)))
-                        if is_remote_folder(snap, &path) =>
-                    {
-                        iced::widget::mouse_area(el)
-                            .on_right_press(Message::RemoteMenu(path))
-                            .into()
+                    };
+                    match Item::of(&rows[i]) {
+                        Some(Item::Pick(sel, _)) => iced::widget::mouse_area(el)
+                            .on_right_press(Message::RightClick(sel))
+                            .into(),
+                        Some(Item::Fold(Fold::Section(section))) => iced::widget::mouse_area(el)
+                            .on_right_press(Message::SectionMenu(section))
+                            .into(),
+                        // A remote's own folder: `origin/`, not `origin/feature/`.
+                        Some(Item::Fold(Fold::Folder(Section::Remotes, path)))
+                            if is_remote_folder(snap, &path) =>
+                        {
+                            iced::widget::mouse_area(el)
+                                .on_right_press(Message::RemoteMenu(path))
+                                .into()
+                        }
+                        _ => el,
                     }
-                    _ => el,
-                }
-            },
-            Message::Scrolled,
-        );
+                },
+                Message::Scrolled,
+            )
+        });
 
         let mut actions = row![].spacing(4);
         if !self.marked_branches.is_empty() {
@@ -2057,18 +2095,36 @@ mod tests {
     }
 
     #[test]
-    fn a_branch_row_is_as_wide_as_what_it_shows() {
+    fn long_names_are_cut_to_the_panel() {
+        for name in ["dark", "studio-dark"] {
+            let t = crate::theme::preset(name);
+            let long = "improve-new-worktree-dialogue";
+            let cut = fit_name(&t, long, 1, 220.0, 24.0);
+            assert!(
+                cut.ends_with('…') && cut.len() < long.len(),
+                "{name}: {cut}"
+            );
+            assert_eq!(fit_name(&t, long, 1, 600.0, 24.0), long, "{name}");
+            // However narrow, a name still tells something.
+            assert!(fit_name(&t, long, 1, 0.0, 24.0).chars().count() >= 4);
+        }
+    }
+
+    #[test]
+    fn a_branch_name_leaves_room_for_what_is_beside_it() {
+        let t = crate::theme::preset("studio-dark");
         let mut b = branch("feature/search", false);
         assert_eq!(shown_name(&b, 0), "feature/search");
         assert_eq!(shown_name(&b, 1), "search", "in its folder");
-        let plain = branch_extra(&b, 1);
+        let plain = beside_branch(&t, &b, false);
+        assert!(beside_branch(&t, &b, true) > plain, "the switching note");
         b.upstream = Some(gf_core::model::Upstream {
             name: RefName::new("refs/remotes/origin/search"),
             ahead: 12,
             behind: 0,
             gone: false,
         });
-        assert_eq!(branch_extra(&b, 1), plain + 4, "room for ` ↑12`");
+        assert!(beside_branch(&t, &b, false) > plain, "room for `↑12`");
     }
 
     #[test]
@@ -2108,7 +2164,6 @@ mod tests {
         s.layout.take();
         let held: Vec<_> = s
             .layout(&snap)
-            .0
             .iter()
             .filter_map(|r| match r {
                 SideRow::Branch(b, _, held) => Some((b.name.short().to_owned(), *held)),
@@ -2132,7 +2187,6 @@ mod tests {
         s.layout.take();
         assert!(
             s.layout(&snap)
-                .0
                 .iter()
                 .any(|r| matches!(r, SideRow::Branch(b, _, true) if b.name.short() == "main"))
         );

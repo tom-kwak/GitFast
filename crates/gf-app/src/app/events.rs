@@ -190,6 +190,8 @@ fn nav_key(
         K::Named(Named::Enter) => Key::Enter,
         K::Named(Named::Space) => Key::Space,
         K::Named(Named::Tab) => Key::Tab,
+        // `?` is ⇧/ on most keyboards, a key of its own on some.
+        K::Character("?") => Key::Char('?'),
         _ if shift => return None,
         _ => match key.to_latin(physical)? {
             ' ' => Key::Space,
@@ -714,6 +716,15 @@ mod tests {
         assert_eq!(
             k(Key::Character("/".into()), Code::Slash, none).map(|n| n.key),
             Some(crate::nav::Key::Char('/'))
+        );
+        assert_eq!(
+            k(
+                Key::Character("?".into()),
+                Code::Slash,
+                keyboard::Modifiers::SHIFT
+            )
+            .map(|n| n.key),
+            Some(crate::nav::Key::Char('?'))
         );
         // ⌘ keys are shortcuts, never navigation.
         assert_eq!(

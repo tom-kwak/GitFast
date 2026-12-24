@@ -21,6 +21,8 @@ pub enum Tone {
     Normal,
     /// Rewrites history or changes many things: drawn in the warning color.
     Caution,
+    /// Deletes data: drawn in the error color, as its confirmation is.
+    Delete,
 }
 
 /// The label of an item that opens something in the external editor; the
@@ -74,11 +76,20 @@ impl<M> Entry<M> {
     }
 
     pub fn caution(key: char, label: impl Into<String>, hint: impl Into<String>, on: M) -> Self {
-        let mut entry = Self::item(key, label, hint, on);
-        if let Self::Item { tone, .. } = &mut entry {
-            *tone = Tone::Caution;
+        Self::item(key, label, hint, on).toned(Tone::Caution)
+    }
+
+    /// An item that deletes data (a branch, a file, uncommitted changes).
+    /// It goes with the caution items, at the end.
+    pub fn delete(key: char, label: impl Into<String>, hint: impl Into<String>, on: M) -> Self {
+        Self::item(key, label, hint, on).toned(Tone::Delete)
+    }
+
+    fn toned(mut self, with: Tone) -> Self {
+        if let Self::Item { tone, .. } = &mut self {
+            *tone = with;
         }
-        entry
+        self
     }
 
     /// Shows `keys` (mac glyphs, as everywhere) at the right of the row.
@@ -131,7 +142,7 @@ impl<M> Entry<M> {
         matches!(
             self,
             Self::Item {
-                tone: Tone::Caution,
+                tone: Tone::Caution | Tone::Delete,
                 ..
             }
         )
@@ -476,6 +487,7 @@ impl<M: Clone> State<M> {
                     let color = match tone {
                         Tone::Normal => t.fg,
                         Tone::Caution => t.warning(),
+                        Tone::Delete => t.error(),
                     };
                     // What can be taken off the list is a thing of the
                     // user's: its name stays as written.
@@ -740,7 +752,7 @@ mod tests {
         assert_eq!(keys(&m), "b-j");
         let mut only_danger = Menu {
             title: "t".into(),
-            entries: vec![Entry::caution('d', "delete", "", 4)],
+            entries: vec![Entry::delete('d', "delete", "", 4)],
         };
         only_danger.add_group([Entry::item('j', "jira", "", 5)]);
         assert_eq!(keys(&only_danger), "j-d");
@@ -749,6 +761,17 @@ mod tests {
     #[test]
     fn caution_last_spots_a_caution_item_in_the_middle() {
         assert!(!menu().menu.caution_last(), "revert sits above copy");
+        let ordered = |entries| {
+            Menu {
+                title: String::new(),
+                entries,
+            }
+            .caution_last()
+        };
+        let copy = || Entry::item('y', "copy", "", 1);
+        let delete = || Entry::delete('d', "delete", "", 2);
+        assert!(ordered(vec![copy(), delete()]));
+        assert!(!ordered(vec![delete(), copy()]), "a deletion counts too");
     }
 
     #[test]

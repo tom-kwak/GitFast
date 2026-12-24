@@ -496,6 +496,7 @@ impl App {
             .and_then(|t| self.settings.worktrees.order.get(t.repo.common_dir()))
             .cloned()
             .unwrap_or_default();
+        let tree = self.settings.appearance.working_tree_dirs;
         let Some(tab) = self.tab_mut(id) else {
             return Task::none();
         };
@@ -635,7 +636,10 @@ impl App {
                         | DiffSource::Untracked(p) => touched.includes(p).then(|| s.clone()),
                         _ => None,
                     });
-                if let Some(source) = followed.or(stale) {
+                // The selected file may have left the list (committed,
+                // discarded), or this is the first status read.
+                let first = tab.select_first_change(tree);
+                if let Some(source) = followed.or(first).or(stale) {
                     tasks.push(load_diff(tab, source));
                 }
                 if refreshed {

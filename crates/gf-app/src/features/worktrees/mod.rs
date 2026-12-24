@@ -1236,7 +1236,7 @@ impl State {
                 ("remove…", "delete its folder; the branch stays")
             };
             entries.push(Entry::Separator);
-            entries.push(Entry::caution(
+            entries.push(Entry::delete(
                 'd',
                 label,
                 hint,
@@ -1850,7 +1850,8 @@ fn changes_parts(c: &Card, room: usize) -> Vec<(String, Part)> {
 fn title_parts(c: &Card) -> Vec<(String, Part)> {
     let dim = |s: &str| vec![(s.to_owned(), Part::Dim)];
     if c.tree.prunable {
-        return dim("folder deleted · prune cleans it up");
+        // The line above says that its folder is gone.
+        return dim("prune cleans it up");
     }
     if c.error.is_some() {
         return dim("status unknown");

@@ -11,7 +11,9 @@ use super::ops::Record;
 use super::{App, Message, OpKind};
 use crate::features::dialog::Dialog;
 use crate::git_actions::error_excerpt;
+use crate::repo_tab::Snapshot;
 use crate::undo;
+use crate::widgets::format::count;
 
 #[derive(Debug, Clone, Default)]
 pub struct BranchDeletion {
@@ -22,6 +24,26 @@ pub struct BranchDeletion {
 impl BranchDeletion {
     fn len(&self) -> usize {
         self.local.len() + self.remote.values().map(Vec::len).sum::<usize>()
+    }
+}
+
+/// What deleting the local branch `name` leaves behind, as far as the
+/// loaded refs tell: commits its upstream does not have.
+fn unpushed_note(snap: &Snapshot, name: &str) -> String {
+    let upstream = snap
+        .branches
+        .iter()
+        .find(|b| b.name.kind() == RefKind::LocalBranch && b.name.short() == name)
+        .and_then(|b| b.upstream.as_ref());
+    match upstream {
+        Some(up) if !up.gone && up.ahead > 0 => format!(
+            "{} not on {} yet.",
+            count(up.ahead, "commit"),
+            up.name.short()
+        ),
+        Some(up) if !up.gone => format!("Its commits are on {}.", up.name.short()),
+        Some(up) => format!("Its upstream {} is gone.", up.name.short()),
+        None => "It has no upstream branch.".into(),
     }
 }
 
@@ -90,13 +112,16 @@ impl App {
                 body.push("⌘Z can restore deleted local branches.".into());
             }
         }
-        let mut confirmation = Confirm::delete(
-            "Delete selected branches",
-            body,
-            format!("Delete {n}"),
-            Purpose::DeleteBranches(deletion),
-        )
-        .review(review);
+        let (title, button) = match (deletion.local.as_slice(), skipped) {
+            ([name], 0) if !has_remote => {
+                body = vec![unpushed_note(snap, name)];
+                review.clear();
+                (format!("Delete branch {name}"), "Delete branch".to_owned())
+            }
+            _ => ("Delete selected branches".to_owned(), format!("Delete {n}")),
+        };
+        let mut confirmation =
+            Confirm::delete(title, body, button, Purpose::DeleteBranches(deletion)).review(review);
         if has_local {
             confirmation =
                 confirmation.check("force local deletion (include unmerged commits)", false);
@@ -122,7 +147,10 @@ impl App {
             );
             return Task::none();
         }
-        let label = format!("delete {} branches", deletion.len());
+        let label = match deletion.local.as_slice() {
+            [name] if deletion.remote.is_empty() => format!("delete branch {name}"),
+            _ => format!("delete {} branches", deletion.len()),
+        };
         let record = (!deletion.local.is_empty()).then(|| {
             let names: Vec<_> = deletion.local.iter().map(String::as_str).collect();
             Record::new(undo::branches(&names, false)).required()

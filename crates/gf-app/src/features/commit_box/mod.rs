@@ -179,7 +179,7 @@ impl State {
         } else if self.identity_missing {
             Some(NO_IDENTITY)
         } else if repo.staged == 0 {
-            Some("No files staged")
+            Some("no files staged")
         } else if !self.has_message() {
             Some("write a summary line")
         } else {
@@ -202,6 +202,17 @@ impl State {
             Some("stage changes or write a new message to amend")
         } else {
             None
+        }
+    }
+
+    /// Why the buttons are off, for the line beside them: a tooltip alone
+    /// is easy to miss. Left out while a commit runs, and when the author
+    /// is missing (the box asks for it above the message).
+    fn shown_reason(&self, repo: Repo) -> Option<&'static str> {
+        if self.committing || self.identity_missing {
+            None
+        } else {
+            self.commit_blocked(repo)
         }
     }
 
@@ -332,6 +343,8 @@ impl Feature for State {
         let details = action(
             &match (self.details_open, lines) {
                 (true, _) => "▾ details".to_owned(),
+                // Amend is in there too: say so.
+                (false, 0) if has_head => "▸ details & amend".to_owned(),
                 (false, 0) => "▸ details".to_owned(),
                 (false, 1) => "▸ details · 1 line".to_owned(),
                 (false, n) => format!("▸ details · {n} lines"),
@@ -376,7 +389,20 @@ impl Feature for State {
             .spacing(4)
             .align_y(iced::Alignment::Center)
         });
-        let buttons = row![space().width(Length::Fill)]
+        let reason = repo.and_then(|r| self.shown_reason(r)).unwrap_or_default();
+        let reason = widgets::dim(t, reason).wrapping(iced::widget::text::Wrapping::None);
+        // Beside Amend there is no room: a line of its own, there even when
+        // empty so that typing moves nothing.
+        let (above, beside): (Option<Element<'_, Message>>, Element<'_, Message>) =
+            if self.details_open {
+                (Some(reason.into()), space().width(Length::Fill).into())
+            } else {
+                let beside = iced::widget::container(reason)
+                    .width(Length::Fill)
+                    .clip(true);
+                (None, beside.into())
+            };
+        let buttons = row![beside]
             .extend(amend.map(Element::from))
             .push(widgets::tip(
                 t,
@@ -414,6 +440,7 @@ impl Feature for State {
             .extend(identity)
             .push(summary)
             .extend(body.map(Element::from))
+            .extend(above)
             .push(buttons)
             .spacing(4);
         if self.details_open {
@@ -446,6 +473,7 @@ mod tests {
         state.set_identity_missing(true);
         assert_eq!(state.commit_blocked(REPO), Some(NO_IDENTITY));
         assert_eq!(state.amend_blocked(REPO), Some(NO_IDENTITY));
+        assert_eq!(state.shown_reason(REPO), None, "the box asks for it");
         state.set_identity_missing(false);
         assert_eq!(state.commit_blocked(REPO), None);
     }
@@ -456,6 +484,9 @@ mod tests {
         assert!(typed("msg").commit_blocked(nothing).is_some());
         assert!(typed("  ").commit_blocked(REPO).is_some());
         assert_eq!(typed("msg").commit_blocked(REPO), None);
+        assert_eq!(typed("msg").shown_reason(nothing), Some("no files staged"));
+        assert_eq!(typed("").shown_reason(REPO), Some("write a summary line"));
+        assert_eq!(typed("msg").shown_reason(REPO), None);
     }
 
     #[test]
