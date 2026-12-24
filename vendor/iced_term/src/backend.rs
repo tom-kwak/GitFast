@@ -180,6 +180,8 @@ pub struct Backend {
     notifier: Notifier,
     last_content: RenderableContent,
     pub(crate) url_regex: RegexSearch,
+    /// gf patch: the text being looked for, marked on screen.
+    find: Option<regex::Regex>,
     watch: crate::foreground::Watch,
 }
 
@@ -239,6 +241,7 @@ impl Backend {
             notifier,
             last_content: initial_content,
             url_regex: RegexSearch::new(URL_REGEX).expect("invalid url regexp"),
+            find: None,
             watch,
         })
     }
@@ -580,6 +583,29 @@ impl Backend {
         let term = self.term.clone();
         let term = term.lock();
         self.last_content.sync(&term, self.size);
+        self.last_content.matches = self
+            .find
+            .as_ref()
+            .map(|regex| crate::find::visible(&term, regex))
+            .unwrap_or_default();
+    }
+
+    /// gf patch: what [`Self::find`] looks for and what is marked on screen.
+    pub fn set_find(&mut self, regex: Option<regex::Regex>) {
+        self.find = regex;
+    }
+
+    /// gf patch: searches the scrollback and the screen (see `crate::find`).
+    pub fn find(&mut self, seek: crate::find::Seek) -> crate::find::Found {
+        match &self.find {
+            Some(regex) => crate::find::find(&mut *self.term.lock(), regex, seek),
+            None => crate::find::Found::default(),
+        }
+    }
+
+    /// gf patch: see `crate::find::selected_line`.
+    pub fn selected_line(&self) -> Option<String> {
+        crate::find::selected_line(&*self.term.lock())
     }
 
     /// gf patch: keeps `lines` of scrollback from now on; fewer drops the
@@ -672,6 +698,8 @@ pub struct RenderableContent {
     pub cursor: Point,
     pub hovered_hyperlink: Option<Match>,
     pub selectable_range: Option<SelectionRange>,
+    /// gf patch: the find matches on screen, in order.
+    pub matches: Vec<Match>,
     pub terminal_mode: TermMode,
     pub terminal_size: TerminalSize,
 }
@@ -686,6 +714,7 @@ impl Default for RenderableContent {
             cursor: Point::default(),
             hovered_hyperlink: None,
             selectable_range: None,
+            matches: Vec::new(),
             terminal_mode: TermMode::empty(),
             terminal_size: TerminalSize::default(),
         }
@@ -722,6 +751,7 @@ impl RenderableContent {
         self.screen_lines = 1;
         self.cursor = Point::default();
         self.selectable_range = None;
+        self.matches = Vec::new();
         self.hovered_hyperlink = None;
     }
 

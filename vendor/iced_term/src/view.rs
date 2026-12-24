@@ -626,6 +626,8 @@ impl Widget<Event, Theme, iced::Renderer> for TerminalView<'_> {
 
             let mut last_line: Option<i32> = None;
             let mut bg_batch_rect = BackgroundRect::default();
+            // gf patch: matches and cells both come in order.
+            let mut matches = content.matches.iter().peekable();
 
             for indexed in content.display_iter() {
                 // Compute per-cell geometry cheaply
@@ -674,6 +676,21 @@ impl Widget<Event, Theme, iced::Renderer> for TerminalView<'_> {
                         .is_some_and(|r| r.contains(indexed.point))
                 {
                     std::mem::swap(&mut fg, &mut bg);
+                }
+
+                // gf patch: a find match; the current one is the selection.
+                while matches
+                    .next_if(|found| *found.end() < indexed.point)
+                    .is_some()
+                {}
+                if let Some(found) =
+                    matches.peek().filter(|found| found.contains(&indexed.point))
+                {
+                    let current = content.selectable_range.is_some_and(|r| {
+                        r.start == *found.start() && r.end == *found.end()
+                    });
+                    let colors = &self.term.find_colors;
+                    (bg, fg) = if current { colors.current } else { colors.matched };
                 }
 
                 if content.cursor == indexed.point

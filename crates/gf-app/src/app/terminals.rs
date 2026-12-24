@@ -7,11 +7,14 @@ use gf_core::model::RepoId;
 use iced::Task;
 
 use super::dialogs::{Confirm, Purpose};
-use super::{App, Message};
+use super::{App, Message, Shortcut, focus::KeyInput};
 use crate::features::command_log::NoteKind;
 use crate::features::context_menu::{Entry, Menu};
+use crate::features::find_in_files::Toggle;
 use crate::features::terminal::{self, Job};
+use crate::nav::Key;
 use crate::platform::keys;
+use crate::widgets::pointer::Field;
 
 /// How long a shell's program sees a line less before its size comes back
 /// (Redraw): long enough for it to take the first change.
@@ -142,6 +145,7 @@ impl App {
                 tab.terminal.update(id, iced_term::BackendCommand::Clear);
                 tab.terminal.focus()
             }
+            terminal::Message::Find(id, m) => tab.terminal.find(id, m, &self.tokens),
             terminal::Message::Redraw(id) => {
                 tab.terminal
                     .update(id, iced_term::BackendCommand::RedrawStart);
@@ -217,6 +221,58 @@ impl App {
         for (i, tab) in self.tabs.iter().enumerate() {
             tab.terminal.pace(i == self.active);
         }
+    }
+
+    /// Handles a key of a shell's find bar, pressed in the bar or in the
+    /// shell; `None` for any other key.
+    pub(super) fn terminal_find_key(&mut self, k: &KeyInput) -> Option<Task<Message>> {
+        use terminal::find::Message as Find;
+        if !self.terminal_accepts_input() {
+            return None;
+        }
+        let shells = &self.active_tab()?.terminal;
+        let field = self.pointer.field_at_key();
+        let (id, in_bar) = match &field {
+            Field::Named(widget) => match shells.find_field(widget) {
+                Some(id) => (id, true),
+                None if shells.shows_widget(widget) => (shells.id()?, false),
+                None => return None,
+            },
+            // A press on the panel's header leaves no widget focused.
+            Field::None if self.terminal_has_focus() => (shells.id()?, false),
+            _ => return None,
+        };
+        let find = if keys::opens_terminal_find(k.chord, k.shortcut == Some(Shortcut::FindInFile)) {
+            Find::Open
+        } else if !shells.finding(id) {
+            return None;
+        } else {
+            // The input method's own ⏎ / Esc while composing.
+            if shells.composing
+                && (k.nav.is_some_and(|nav| nav.key == Key::Enter)
+                    || k.shortcut == Some(Shortcut::Escape))
+            {
+                return Some(Task::none());
+            }
+            match k.shortcut {
+                Some(Shortcut::Escape) => Find::Close,
+                Some(Shortcut::FindMatch { back })
+                    if in_bar || keys::moves_terminal_match(k.chord) =>
+                {
+                    Find::Move { older: back }
+                }
+                _ if !in_bar => return None,
+                Some(Shortcut::FindInFile) => Find::Open,
+                _ => match (k.nav, k.chord) {
+                    (Some(nav), _) if nav.key == Key::Enter => Find::Move { older: !nav.shift },
+                    (_, Some(chord)) if chord.alt && !chord.shift => {
+                        Find::Toggle(Toggle::of_key(chord.key)?)
+                    }
+                    _ => return None,
+                },
+            }
+        };
+        Some(self.on_terminal_card(terminal::Message::Find(id, find)))
     }
 
     /// Closes the terminal card `id` in whichever tab has it; back to the
@@ -353,6 +409,15 @@ fn terminal_menu(id: u64, copy: bool) -> Menu<Message> {
         )
         .shortcut(keys::TERMINAL_PASTE),
     );
+    entries.push(
+        Entry::item(
+            'f',
+            "find",
+            "text in the screen and the scrollback",
+            m(terminal::Message::Find(id, terminal::find::Message::Open)),
+        )
+        .shortcut(keys::TERMINAL_FIND),
+    );
     entries.push(Entry::Separator);
     entries.push(
         Entry::item(
@@ -430,11 +495,11 @@ mod tests {
     fn the_shell_menu_offers_copy_only_with_a_selection() {
         assert_eq!(
             labels(&terminal_menu(1, true)),
-            ["copy", "paste", "split", "clear", "redraw"]
+            ["copy", "paste", "find", "split", "clear", "redraw"]
         );
         assert_eq!(
             labels(&terminal_menu(1, false)),
-            ["paste", "split", "clear", "redraw"]
+            ["paste", "find", "split", "clear", "redraw"]
         );
     }
 }

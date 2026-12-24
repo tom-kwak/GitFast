@@ -6,6 +6,7 @@
 //! the two make a group shown side by side (VS Code's terminal groups).
 //! The list keeps a group's shells together, in pane order.
 
+pub mod find;
 mod input;
 mod list;
 mod pace;
@@ -54,6 +55,8 @@ pub enum Message {
     Paste(u64),
     /// Clear this shell's scrollback and screen.
     Clear(u64),
+    /// Find text in this shell's screen and scrollback.
+    Find(u64, find::Message),
     /// Make the program in this shell redraw its whole screen, at the same
     /// size (as dragging the panel's height does).
     Redraw(u64),
@@ -212,6 +215,7 @@ pub struct Session {
     share: f32,
     /// Output came that is not drawn yet ([`State::paint`]).
     dirty: bool,
+    find: find::Find,
 }
 
 /// An agent's turn as two snapshots of its working tree
@@ -711,6 +715,8 @@ pub struct State {
     drag: Option<PaneDrag>,
     /// Why the last shell could not start.
     pub status: Option<String>,
+    /// The input method is composing (its ⏎ / Esc are its own).
+    pub composing: bool,
 }
 
 /// Where a divider drag started: the shells either side, their widths and
@@ -1007,6 +1013,7 @@ impl State {
                         group,
                         share: 1.0,
                         dirty: false,
+                        find: find::Find::default(),
                     },
                 );
                 for s in self.sessions.iter_mut().filter(|s| s.group == group) {
@@ -1732,6 +1739,7 @@ impl State {
         self.shown()
             .filter(|_| self.visible())
             .map_or_else(Task::none, |s| {
+                s.find.leave();
                 TerminalView::focus(s.term.widget_id().clone())
             })
     }
@@ -1774,7 +1782,7 @@ impl State {
             }
             left = Some(s.id);
             let shell: Element<'a, Event> = iced::widget::row![
-                input::view(&s.term, interactive),
+                input::view(&s.term, interactive, s.find.open),
                 scrollbar::view(s.id, s.term.scroll_position(), t.dim)
             ]
             .into();
@@ -1784,8 +1792,16 @@ impl State {
                 iced::widget::mouse_area(shell).on_right_press(on_card(Message::Menu(s.id)));
             let shell = crate::widgets::press::on_press_first(
                 shell,
-                (self.selected != Some(s.id)).then(|| on_card(Message::Select(s.id))),
+                if self.selected != Some(s.id) {
+                    Some(on_card(Message::Select(s.id)))
+                } else {
+                    let leave = || on_card(Message::Find(s.id, find::Message::Leave));
+                    s.find.typing().then(leave)
+                },
             );
+            // The find bar lies over the shell, which keeps its size. The
+            // stack stays without one, and with it the shell's widget state.
+            let shell = iced::widget::stack![shell, find::view(s, t).map(|bar| bar.map(on_card))];
             let ring = Ring::of(count, self.selected == Some(s.id), focused);
             panes = panes.push(
                 iced::widget::container(shell)
@@ -1890,7 +1906,8 @@ impl State {
     }
 
     pub fn needs_paint(&self) -> bool {
-        self.visible() && self.panes().any(|s| s.dirty)
+        let now = Instant::now();
+        self.visible() && self.panes().any(|s| s.dirty || s.find.due(now))
     }
 
     /// The widget size the shown shell's grid was last fitted to (tests).
@@ -1921,6 +1938,7 @@ impl State {
                     ),
                 ));
             }
+            s.recount(Instant::now());
         }
     }
 
@@ -1958,6 +1976,7 @@ impl State {
         let session = self.sessions.iter_mut().find(|s| s.id == id)?;
         match &cmd {
             BackendCommand::ProcessAlacrittyEvent(AlacrittyEvent::Wakeup) => {
+                session.find.stale = true;
                 if shown {
                     session.dirty = true;
                 } else {
@@ -1997,6 +2016,10 @@ impl State {
             _ => {}
         }
 
+        // Anything but scrolling may change the text or the selection.
+        if !matches!(cmd, BackendCommand::Scroll(_) | BackendCommand::Wheel(..)) {
+            session.find.stale = true;
+        }
         if session.term.handle(Command::ProxyToBackend(cmd)) != Action::Shutdown {
             if !shown {
                 session.term.release_snapshot();
@@ -2075,6 +2098,7 @@ impl State {
             if t.font_size != previous.font_size {
                 s.term.handle(Command::ChangeFont(font(t)));
             }
+            s.mark_matches(t);
             if Some(s.group) != group {
                 s.term.release_snapshot();
             }

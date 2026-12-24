@@ -171,10 +171,14 @@ impl App {
                     crate::platform::keys::TERMINAL_PANE,
                 ));
                 use crate::platform::keys::{
-                    TERMINAL_CLEAR, TERMINAL_COPY, TERMINAL_MOVEMENT, TERMINAL_PASTE,
+                    TERMINAL_CLEAR, TERMINAL_COPY, TERMINAL_FIND, TERMINAL_FIND_NEWER,
+                    TERMINAL_FIND_OLDER, TERMINAL_MOVEMENT, TERMINAL_PASTE,
                 };
                 lines.push(format!(
                     "in a shell: {TERMINAL_COPY} copy · {TERMINAL_PASTE} paste · {TERMINAL_CLEAR} clear · ⇧Enter new line · {TERMINAL_MOVEMENT} · right-click menu"
+                ));
+                lines.push(format!(
+                    "in a shell: {TERMINAL_FIND} find · Enter / {TERMINAL_FIND_OLDER} previous (up) · ⇧Enter / {TERMINAL_FIND_NEWER} next · ⌥⌘C/W/R case/word/regex · Esc closes, the match stays selected"
                 ));
                 lines.push("refs: ⌘-click marks branches · ⇧-click or ⇧↑/↓ selects a range · . then d reviews deletion".into());
                 lines.push(

@@ -1,18 +1,20 @@
 //! Bridges iced IME events to the PTY and reserves the panel's keys
-//! (F12 / ⌘T on macOS, ⇧F12, ⌘⇧T, ⌘⇧↑↓) for gf.
+//! (F12 / ⌘T on macOS, ⇧F12, ⌘⇧T, ⌘⇧↑↓) and the find bar's for gf.
 
 use iced::advanced::widget::{Operation, Tree, operation::Focusable, tree};
 use iced::advanced::{Clipboard, Layout, Shell, Widget, input_method, layout, mouse, renderer};
 use iced::{Element, Event, Length, Rectangle, Size, keyboard, window};
 use iced_term::{BackendCommand, Event as TermEvent, Terminal, TerminalView};
 
-pub(super) fn view(term: &Terminal, interactive: bool) -> Element<'_, TermEvent> {
+/// `finding`: the find bar is open over the shell.
+pub(super) fn view(term: &Terminal, interactive: bool, finding: bool) -> Element<'_, TermEvent> {
     Element::new(Input {
         content: TerminalView::show(term),
         id: term.id,
         cursor: term.cursor_cell(),
         text_size: iced::Pixels(term.font_size()),
         interactive,
+        finding,
     })
 }
 
@@ -40,6 +42,7 @@ struct Input<'a> {
     /// size and jumps when it lands in the grid.
     text_size: iced::Pixels,
     interactive: bool,
+    finding: bool,
 }
 
 #[derive(Default)]
@@ -153,7 +156,8 @@ impl Widget<TermEvent, iced::Theme, iced::Renderer> for Input<'_> {
             physical_key,
             ..
         }) = event
-            && crate::platform::keys::terminal_key(key, *modifiers, *physical_key).is_some()
+            && (crate::platform::keys::terminal_key(key, *modifiers, *physical_key).is_some()
+                || crate::platform::keys::find_keeps(key, *modifiers, *physical_key, self.finding))
         {
             return;
         }

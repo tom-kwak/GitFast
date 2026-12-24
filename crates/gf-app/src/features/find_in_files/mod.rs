@@ -46,6 +46,7 @@ use crate::features::context_menu::{self, Entry, Menu};
 use crate::nav::{self, Key};
 use crate::theme::{Tokens, style};
 use crate::widgets::virtual_list::{ScrollPos, virtual_list};
+use crate::widgets::withhold::withhold;
 use crate::widgets::{self, colored, dim, format};
 
 /// The search text field (focused when the window opens).
@@ -73,6 +74,17 @@ pub struct Options {
     pub regex: bool,
 }
 
+impl Options {
+    pub fn flip(&mut self, toggle: Toggle) {
+        let option = match toggle {
+            Toggle::Case => &mut self.case_sensitive,
+            Toggle::Word => &mut self.whole_word,
+            Toggle::Regex => &mut self.regex,
+        };
+        *option = !*option;
+    }
+}
+
 #[derive(Debug, Clone, Copy, PartialEq, Eq)]
 pub enum Toggle {
     Case,
@@ -81,6 +93,24 @@ pub enum Toggle {
 }
 
 impl Toggle {
+    /// Whether `event` is the press of an option's key (⌥⌘C / W / R).
+    pub fn pressed(event: &iced::Event) -> bool {
+        use iced::keyboard::Event::KeyPressed;
+        let iced::Event::Keyboard(KeyPressed {
+            key,
+            modifiers,
+            physical_key,
+            text,
+            ..
+        }) = event
+        else {
+            return false;
+        };
+        !crate::platform::keys::types_with_alt_gr(*modifiers, text.as_deref())
+            && crate::keymap::Chord::of_press(key, *modifiers, *physical_key)
+                .is_some_and(|c| c.alt && !c.shift && Self::of_key(c.key).is_some())
+    }
+
     /// The key that flips it (⌥⌘ and this letter).
     pub fn of_key(key: char) -> Option<Self> {
         match key {
@@ -265,7 +295,7 @@ fn named(files: Vec<PathBuf>, re: &Regex, root: Option<&Path>) -> (Vec<Named>, b
 /// The search as a Rust regex, to mark matches in the lines git found.
 /// `None` when it is no valid Rust regex (git's dialect differs a little):
 /// the line is then marked from git's column only.
-fn matcher(pattern: &str, options: Options) -> Option<Regex> {
+pub(crate) fn matcher(pattern: &str, options: Options) -> Option<Regex> {
     let body = if options.regex {
         pattern.to_owned()
     } else {
@@ -671,15 +701,6 @@ impl State {
         self.ready().then(|| self.target(self.selected?)).flatten()
     }
 
-    fn toggle(&mut self, toggle: Toggle) {
-        let o = &mut self.options;
-        match toggle {
-            Toggle::Case => o.case_sensitive = !o.case_sensitive,
-            Toggle::Word => o.whole_word = !o.whole_word,
-            Toggle::Regex => o.regex = !o.regex,
-        }
-    }
-
     fn search_again(&mut self) -> Update<Message, Output> {
         match self.restart() {
             Some(request) => Update::output(Output::Search(request)),
@@ -747,7 +768,7 @@ impl Feature for State {
                 self.search_again()
             }
             Message::Toggle(toggle) => {
-                self.toggle(toggle);
+                self.options.flip(toggle);
                 self.search_again()
             }
             Message::Retry => self.search_again(),
@@ -804,14 +825,17 @@ impl Feature for State {
         let o = self.options;
         let input = row![
             widgets::glyph(t, "❯", accent),
-            text_input("text to find in every file…", &self.query)
-                .id(INPUT_ID)
-                .on_input(Message::Query)
-                .font(widgets::text_font(t))
-                .size(t.font_size)
-                .padding(t.pad(4.0, 4.0))
-                .width(Length::Fill)
-                .style(style::field_input(t)),
+            withhold(
+                text_input("text to find in every file…", &self.query)
+                    .id(INPUT_ID)
+                    .on_input(Message::Query)
+                    .font(widgets::text_font(t))
+                    .size(t.font_size)
+                    .padding(t.pad(4.0, 4.0))
+                    .width(Length::Fill)
+                    .style(style::field_input(t)),
+                Toggle::pressed,
+            ),
             toggle("Aa", o.case_sensitive, Toggle::Case, "match case", "⌥⌘C"),
             toggle("ab", o.whole_word, Toggle::Word, "whole words", "⌥⌘W"),
             toggle(".*", o.regex, Toggle::Regex, "regular expression", "⌥⌘R"),
@@ -820,17 +844,20 @@ impl Feature for State {
         .align_y(iced::Alignment::Center);
         let mask = row![
             dim(t, "in").width(Length::Fixed(t.glyph_width().max(t.cols(2)))),
-            text_input(
-                "file mask: *.rs, src/, !tests/ — empty: every file  (⇥)",
-                &self.mask,
-            )
-            .id(MASK_ID)
-            .on_input(Message::Mask)
-            .font(widgets::text_font(t))
-            .size(t.small())
-            .padding(t.pad(3.0, 3.0))
-            .width(Length::Fill)
-            .style(style::field_input(t)),
+            withhold(
+                text_input(
+                    "file mask: *.rs, src/, !tests/ — empty: every file  (⇥)",
+                    &self.mask,
+                )
+                .id(MASK_ID)
+                .on_input(Message::Mask)
+                .font(widgets::text_font(t))
+                .size(t.small())
+                .padding(t.pad(3.0, 3.0))
+                .width(Length::Fill)
+                .style(style::field_input(t)),
+                Toggle::pressed,
+            ),
         ]
         .spacing(6)
         .align_y(iced::Alignment::Center);

@@ -309,7 +309,7 @@ pub fn narrow_hint(name: &str, hint: String) -> String {
 pub const REDRAW_HINT: &str = "redraw: the program repaints its screen at this size";
 
 /// The panel header's buttons, small icons as in VS Code's terminal title
-/// bar: redraw, new shell, split, move between the panel and tab, and
+/// bar: find, redraw, new shell, split, move between the panel and tab, and
 /// close.
 /// `list`: whether the list beside the shells is narrowed, while there is
 /// one (then the first button narrows or widens it).
@@ -334,6 +334,16 @@ pub(super) fn actions(
     });
     row![
         toggle,
+        widgets::icon_button_maybe(
+            t,
+            "⌕",
+            t.fg,
+            format!(
+                "find in this terminal {}",
+                crate::platform::keys::TERMINAL_FIND
+            ),
+            shown.map(|id| Message::Find(id, super::find::Message::Open)),
+        ),
         widgets::icon_button_maybe(t, "↻", t.fg, REDRAW_HINT, shown.map(Message::Redraw)),
         widgets::icon_button(
             t,

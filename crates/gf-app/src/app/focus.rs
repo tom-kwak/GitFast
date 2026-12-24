@@ -196,7 +196,7 @@ impl App {
         if self.terminal_has_focus()
             && let Some(tab) = self.active_tab()
         {
-            return tab.terminal.focus();
+            return tab.terminal.restore_focus();
         }
         if self
             .active_tab()
@@ -251,10 +251,14 @@ impl App {
                 k.shortcut = None;
             }
         }
+        if let Some(task) = self.terminal_find_key(&k) {
+            return task;
+        }
+        // The shell's find bar leaves the same shortcuts to gf as the shell.
         if let Field::Named(id) = self.pointer.field_at_key()
-            && self
-                .active_tab()
-                .is_some_and(|tab| tab.terminal.shows_widget(&id))
+            && self.active_tab().is_some_and(|tab| {
+                tab.terminal.shows_widget(&id) || tab.terminal.find_field(&id).is_some()
+            })
             && self.terminal_accepts_input()
         {
             return run(

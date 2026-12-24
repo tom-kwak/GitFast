@@ -285,6 +285,14 @@ fn shortcut(
     if let Key::Named(Named::Escape) = key.as_ref() {
         return Some(Shortcut::Escape);
     }
+    // As ⌘G / ⌘⇧G; a shell keeps Ctrl+G off macOS.
+    if let Key::Named(Named::F3) = key.as_ref()
+        && (modifiers.is_empty() || modifiers == keyboard::Modifiers::SHIFT)
+    {
+        return Some(Shortcut::FindMatch {
+            back: modifiers.shift(),
+        });
+    }
     // Plain keys only when no widget used them (e.g. Enter in a text field
     // is that field's submit).
     if status == event::Status::Captured || !modifiers.is_empty() {

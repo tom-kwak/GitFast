@@ -985,6 +985,7 @@ impl App {
             Message::Composing(active) => {
                 if let Some(tab) = self.active_tab_mut() {
                     tab.find_in_files.composing = active;
+                    tab.terminal.composing = active;
                 }
                 self.update(Message::History(history::Message::Search(
                     history::search::Message::Composing(active),
@@ -2235,6 +2236,15 @@ impl App {
             .is_some_and(|tab| tab.terminal.needs_paint())
         {
             subs.push(iced::time::every(Duration::from_millis(16)).map(|_| Message::PaintTerminal));
+        } else if self
+            .active_tab()
+            .is_some_and(|tab| tab.terminal.find_stale())
+        {
+            // The last output before a pause: its matches are counted once
+            // it is their turn.
+            subs.push(
+                iced::time::every(Duration::from_millis(100)).map(|_| Message::PaintTerminal),
+            );
         }
         Subscription::batch(subs)
     }
