@@ -193,7 +193,8 @@ impl App {
         };
         tab.history.start_search();
         self.focus_pane(crate::nav::Pane::History);
-        self.sync_history_search()
+        let search = self.sync_history_search();
+        Task::batch([search, self.restore_focus()])
     }
 
     pub(super) fn restart_file_search(&mut self) -> Task<Message> {

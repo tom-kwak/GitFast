@@ -1103,6 +1103,7 @@ impl App {
                     sidebar::Message::Select(_)
                         | sidebar::Message::RightClick(_)
                         | sidebar::Message::Toggle(_)
+                        | sidebar::Message::Filter(_)
                         | sidebar::Message::ToggleBranch(_)
                         | sidebar::Message::SelectBranchRange(_)
                 ) {

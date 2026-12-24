@@ -763,6 +763,105 @@ async fn the_history_search_takes_no_keys_while_another_view_is_shown() {
 }
 
 #[tokio::test]
+async fn a_narrower_history_search_is_drawn_after_the_long_list_was_scrolled() {
+    use crate::widgets::virtual_list::ScrollPos;
+
+    let mut ui = Ui::open_with(|repo| {
+        for i in 0..60 {
+            repo.git(&["commit", "--allow-empty", "-m", &format!("Fix thing {i}")]);
+        }
+    })
+    .await;
+    let _ = ui.click("Find in history ⌘F").await;
+    let _ = ui.send(search_query("fix thing")).await;
+    let height = history::search::row_height(&ui.app.tokens);
+    let scrolled = ScrollPos {
+        offset: height * 40.0,
+        height: height * 10.0,
+        content: height * 64.0,
+        ..ScrollPos::default()
+    };
+    let _ = ui
+        .send(Message::History(history::Message::Search(
+            history::search::Message::Scrolled(scrolled),
+        )))
+        .await;
+    // Few enough rows that the list does not scroll, so it reports nothing.
+    let _ = ui.send(search_query("fix thing 42")).await;
+    assert!(ui.shows("No matching files"), "the rows are drawn");
+}
+
+#[tokio::test]
+async fn the_history_search_leaves_the_refs_panel_its_keys() {
+    use crate::features::sidebar;
+    use crate::nav::Key;
+
+    let mut ui = Ui::open_with(|repo| {
+        renamed_file_repo(repo);
+        for name in ["one", "three", "two"] {
+            repo.git(&["branch", name]);
+        }
+    })
+    .await;
+    ui.moves_focus = true;
+    let _ = ui.click("Find in history ⌘F").await;
+    let _ = ui.send(search_query("core")).await;
+    // Pressed in the window the keys go to: a click takes the focus.
+    let shown = |ui: &mut Ui, label: &str| {
+        ui.settle();
+        let found = ui.targets().into_iter().find(|t| t.label.contains(label));
+        found.expect("on screen")
+    };
+    let revision = |ui: &Ui| {
+        let history = &ui.app.active_tab().expect("tab").history;
+        assert!(history.search_is_open());
+        history.revision().map(str::to_owned)
+    };
+
+    // Each step searches another range; the arrows stay with the branches.
+    let target = shown(&mut ui, "one");
+    ui.click_into(&target).await;
+    assert_eq!(revision(&ui).as_deref(), Some("refs/heads/one"));
+    ui.type_in("x").await;
+    let query = |ui: &Ui| {
+        let history = &ui.app.active_tab().expect("tab").history;
+        history.search_state().expect("open").query().to_owned()
+    };
+    assert_eq!(query(&ui), "core", "the search did not take the keyboard");
+    let _ = ui.send(nav_key(Key::Down)).await;
+    assert_eq!(revision(&ui).as_deref(), Some("refs/heads/three"));
+
+    // From the search straight into the filter, and typing there while refs
+    // change in the background.
+    let task = ui.app.focus_shown_history_search();
+    let _ = ui.finish(task).await;
+    let id = iced::widget::Id::new(sidebar::REFS_FILTER_ID);
+    let filter = ui.simulator().find(iced_test::selector::id(id));
+    let target = Target {
+        at: filter.expect("on screen").bounds().center(),
+        label: String::new(),
+    };
+    ui.click_into(&target).await;
+    ui.app
+        .active_tab_mut()
+        .expect("tab")
+        .history
+        .search_scope
+        .take();
+    let task = ui.app.sync_history_search();
+    let _ = ui.finish(task).await;
+    ui.type_in("tw").await;
+    assert_eq!(query(&ui), "core", "the letters went to the filter");
+    assert!(ui.app.pointer.field_at_key().is(sidebar::REFS_FILTER_ID));
+
+    // The search takes the keyboard back when it is used.
+    let target = shown(&mut ui, "back to all");
+    ui.click_into(&target).await;
+    ui.type_in("x").await;
+    assert_eq!(query(&ui), "corex");
+}
+
+#[tokio::test]
 async fn enter_waits_for_the_commits_and_a_failure_leaves_the_files() {
     use crate::nav::Key;
     use history::search::Row;

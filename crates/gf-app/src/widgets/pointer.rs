@@ -69,12 +69,40 @@ impl Pointer {
         self.press.store(bits, Ordering::Relaxed);
     }
 
-    /// Wraps `content` so presses inside it are recorded.
-    pub fn track<'a, M: 'a>(&self, content: impl Into<Element<'a, M>>) -> Element<'a, M> {
+    /// Wraps `content` so presses inside it are recorded. A press outside the
+    /// field `lets_go` always takes the keyboard from it (see [`LetGo`]).
+    pub fn track<'a, M: 'a>(
+        &self,
+        content: impl Into<Element<'a, M>>,
+        lets_go: &'static str,
+    ) -> Element<'a, M> {
         Element::new(Tracker {
             content: content.into(),
             pointer: self.clone(),
+            lets_go: Id::new(lets_go),
         })
+    }
+}
+
+/// Takes the keyboard from field `id` when the press at `at` is outside it.
+///
+/// The field does that itself for the presses it hears of. A `stack` keeps
+/// one from its children once a widget beside it has taken it, so a field
+/// inside a panel's frame never hears of a click in a panel to its left.
+struct LetGo {
+    id: Id,
+    at: Point,
+}
+
+impl Operation for LetGo {
+    fn traverse(&mut self, operate: &mut dyn FnMut(&mut dyn Operation)) {
+        operate(self);
+    }
+
+    fn focusable(&mut self, id: Option<&Id>, bounds: Rectangle, state: &mut dyn Focusable) {
+        if id == Some(&self.id) && !bounds.contains(self.at) {
+            state.unfocus();
+        }
     }
 }
 
@@ -109,6 +137,7 @@ fn find_field<M>(
 struct Tracker<'a, M> {
     content: Element<'a, M>,
     pointer: Pointer,
+    lets_go: Id,
 }
 
 impl<M> Widget<M, iced::Theme, iced::Renderer> for Tracker<'_, M> {
@@ -162,6 +191,16 @@ impl<M> Widget<M, iced::Theme, iced::Renderer> for Tracker<'_, M> {
             Event::Mouse(mouse::Event::ButtonPressed(_)) => {
                 if let Some(p) = cursor.position() {
                     self.pointer.set(p);
+                    let mut op = LetGo {
+                        id: self.lets_go.clone(),
+                        at: p,
+                    };
+                    self.content.as_widget_mut().operate(
+                        &mut tree.children[0],
+                        layout,
+                        renderer,
+                        &mut op,
+                    );
                 }
             }
             Event::Keyboard(iced::keyboard::Event::KeyPressed { .. }) => {

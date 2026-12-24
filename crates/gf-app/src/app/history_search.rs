@@ -4,7 +4,6 @@ use std::time::Duration;
 
 use gf_core::model::{Oid, RepoId};
 use iced::Task;
-use iced::widget::operation;
 
 use super::{App, Message, dialogs::Purpose, reveal::ASK_OVER};
 use crate::features::dialog::{Dialog, Severity};
@@ -24,7 +23,9 @@ fn scope(tab: &RepoTab) -> Scope {
 }
 
 impl App {
-    /// Keep the search open across branch, tag and ref changes.
+    /// Keeps the search open across branch, tag and ref changes. It does not
+    /// take the keyboard: the change can come from the refs panel, a shell
+    /// or a fetch in the background.
     pub(super) fn sync_history_search(&mut self) -> Task<Message> {
         let Some(tab) = self
             .active_tab_mut()
@@ -37,29 +38,30 @@ impl App {
             return Task::none();
         }
         tab.history.search_scope = Some(current);
-        let task = self.restart_history_search();
-        // A `git switch` typed in the shell or the prompt must not pull the
-        // keys out of it, nor out of a window over the search.
-        if self.history_search_can_type() {
-            Task::batch([task, operation::focus(search::INPUT_ID)])
-        } else {
-            task
-        }
+        self.restart_history_search()
     }
 
     /// The search is on screen again after another view was: it takes the
     /// keyboard, and its list, drawn anew at the top, goes back to where it
     /// was.
     pub(super) fn history_search_reshown(&mut self) -> Task<Message> {
+        let focus = self.focus_shown_history_search();
+        let scroll = self
+            .active_tab()
+            .filter(|_| self.history_search_shown())
+            .and_then(|tab| tab.history.search_state())
+            .map_or_else(Task::none, search::State::restore_scroll);
+        Task::batch([scroll, focus])
+    }
+
+    /// The user turned to the search (a button of its panel took the
+    /// keyboard from the field): its field has it again.
+    pub(super) fn focus_shown_history_search(&mut self) -> Task<Message> {
         if !self.history_search_shown() {
             return Task::none();
         }
         self.focus_pane(crate::nav::Pane::History);
-        let scroll = self
-            .active_tab()
-            .and_then(|tab| tab.history.search_state())
-            .map_or_else(Task::none, search::State::restore_scroll);
-        Task::batch([scroll, self.restore_focus()])
+        self.restore_focus()
     }
 
     pub(super) fn restart_history_search(&mut self) -> Task<Message> {
@@ -75,6 +77,7 @@ impl App {
 
     /// Looks one section up again after it failed.
     pub(super) fn retry_history_search(&mut self, section: Section) -> Task<Message> {
+        self.focus_pane(crate::nav::Pane::History);
         let retry = match section {
             Section::Commits => self.run_commit_search(),
             Section::Files => self.restart_file_search(),
@@ -192,6 +195,7 @@ impl App {
             Some(Row::Notice(section)) => self.retry_history_search(section),
             Some(Row::More(_)) => {
                 let scroll = search.scroll_to_selected(row_height);
+                self.focus_pane(crate::nav::Pane::History);
                 Task::batch([scroll, self.restore_focus()])
             }
             Some(Row::Header(_) | Row::Excerpt(_)) | None => Task::none(),

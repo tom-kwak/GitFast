@@ -342,6 +342,8 @@ impl State {
     /// later ones only keep a highlight the user moved in view.
     pub fn scroll_to_results<M: Send + 'static>(&mut self, row_height: f32) -> Task<M> {
         if std::mem::take(&mut self.unanswered) {
+            // A list too short to scroll does not report that it moved.
+            self.scroll.offset = 0.0;
             nav::scroll_y(LIST_ID, 0.0)
         } else if self.chosen {
             self.scroll_to_selected(row_height)
@@ -355,12 +357,31 @@ impl State {
         nav::scroll_y(LIST_ID, self.scroll.offset)
     }
 
+    /// The position the list is drawn at: rows that went away while it was
+    /// scrolled past them pull it back up, which it does not report either.
+    fn drawn_scroll(&self, row_height: f32) -> ScrollPos {
+        #[allow(clippy::cast_precision_loss)]
+        let content = self.rows.len() as f32 * row_height;
+        ScrollPos {
+            offset: self
+                .scroll
+                .offset
+                .min((content - self.scroll.height).max(0.0)),
+            ..self.scroll
+        }
+    }
+
     pub fn scroll_to_selected<M: Send + 'static>(&self, row_height: f32) -> Task<M> {
-        let Some(at) = self.position() else {
-            return Task::none();
-        };
-        // What belongs to the row comes into view too: the heading over a
-        // section's first one, the body line under a commit.
+        self.reveal_offset(row_height)
+            .map_or_else(Task::none, |y| nav::scroll_y(LIST_ID, y))
+    }
+
+    /// Where to scroll to see the highlighted row with what belongs to it:
+    /// the heading over a section's first one, the body line under a commit.
+    /// One offset: of two scrolls worked out from the same position, the
+    /// second would undo the first.
+    fn reveal_offset(&self, row_height: f32) -> Option<f32> {
+        let at = self.position()?;
         let above = at.saturating_sub(1);
         let top = if matches!(self.rows[above], Row::Header(_)) {
             above
@@ -371,10 +392,10 @@ impl State {
             Some(Row::Excerpt(_)) => at + 1,
             _ => at,
         };
-        Task::batch([
-            nav::reveal(LIST_ID, self.scroll, top, row_height),
-            nav::reveal(LIST_ID, self.scroll, bottom, row_height),
-        ])
+        let scroll = self.drawn_scroll(row_height);
+        nav::reveal_offset(scroll, top, row_height)
+            .filter(|&y| y < scroll.offset)
+            .or_else(|| nav::reveal_offset(scroll, bottom, row_height))
     }
 
     pub fn update(&mut self, message: Message) {
@@ -415,7 +436,7 @@ impl State {
                 self.rows.len(),
                 row_height(t),
                 0.0,
-                self.scroll,
+                self.drawn_scroll(row_height(t)),
                 move |i| self.row_view(t, &props, self.rows[i], &render),
                 Message::Scrolled,
             )
@@ -704,6 +725,46 @@ mod tests {
         assert_eq!(state.selected(), Some(Row::Notice(Section::Commits)));
         state.pending(Section::Commits);
         assert_eq!(state.activate(Row::File(0)), Some(Row::File(0)));
+    }
+
+    #[test]
+    fn going_up_shows_the_heading_and_going_down_the_body_line() {
+        let mut state = searched("login");
+        let mut excerpts = vec![false; 60];
+        excerpts[0] = true;
+        excerpts[50] = true;
+        state.commits_found(excerpts);
+        state.files_found(0);
+        let at = |offset| ScrollPos {
+            offset,
+            height: 200.0,
+            ..ScrollPos::default()
+        };
+        state.scroll = at(800.0);
+        assert!(state.move_to(Key::Home, 20.0));
+        assert_eq!(state.reveal_offset(20.0), Some(0.0), "COMMITS is in view");
+
+        // Heading, 50 commits, one body line before it: row 52, body 53.
+        assert_eq!(state.activate(Row::Commit(50)), Some(Row::Commit(50)));
+        state.scroll = at(0.0);
+        assert_eq!(state.reveal_offset(20.0), Some(54.0 * 20.0 - 200.0));
+        state.scroll = at(900.0);
+        assert_eq!(state.reveal_offset(20.0), None, "in view already");
+    }
+
+    #[test]
+    fn a_shorter_list_is_drawn_from_where_it_can_be_scrolled_to() {
+        let mut state = searched("login");
+        state.commits_found(vec![false; 60]);
+        state.scroll = ScrollPos {
+            offset: 800.0,
+            height: 200.0,
+            ..ScrollPos::default()
+        };
+        assert!((state.drawn_scroll(20.0).offset - 800.0).abs() < f32::EPSILON);
+        state.query_changed("log".into());
+        state.commits_found(vec![false; 2]);
+        assert!(state.drawn_scroll(20.0).offset.abs() < f32::EPSILON);
     }
 
     #[test]

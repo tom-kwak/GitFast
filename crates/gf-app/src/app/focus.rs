@@ -188,10 +188,11 @@ impl App {
             && self.panes().contains(&Pane::History)
     }
 
-    /// The search is on screen and neither a window over it, the shell nor
-    /// the prompt has the keyboard.
+    /// The search is on screen and nothing else has the keyboard: a window
+    /// over it, the shell, the prompt or another panel.
     pub(super) fn history_search_can_type(&self) -> bool {
         self.history_search_shown()
+            && self.pane() == Pane::History
             && self.terminal_accepts_input()
             && !self.terminal_has_focus()
             && !self.typing
@@ -476,10 +477,7 @@ impl App {
         if in_search && self.history_search_shown() {
             self.focus_pane(Pane::History);
         }
-        if (in_search || field == Field::None)
-            && self.history_search_can_type()
-            && self.pane() == Pane::History
-        {
+        if (in_search || field == Field::None) && self.history_search_can_type() {
             if let Some(task) = self.history_search_key(&k) {
                 return task;
             }
