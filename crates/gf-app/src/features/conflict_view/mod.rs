@@ -1,9 +1,12 @@
 //! Full-file conflict comparison and merged draft. Changes
 //! reach Git only when the user saves and stages the file.
 
+mod draft;
 mod model;
 mod view;
+mod whole;
 
+use std::collections::BTreeSet;
 use std::path::PathBuf;
 use std::sync::Arc;
 
@@ -12,8 +15,10 @@ use gf_git::{ConflictDocument, Side};
 use iced::Task;
 use iced::widget::text_editor;
 
+use draft::Draft;
+use model::Layout;
 pub use model::Prepared;
-use model::{Layout, Resolution};
+pub use view::Files;
 
 use crate::nav;
 use crate::theme::Tokens;
@@ -31,31 +36,26 @@ const EDITOR: &str = "conflict-result-editor";
 /// Rows an editor over one block takes at least.
 const EDITOR_ROWS: usize = 3;
 
-/// A result that replaces the block choices: the whole file edited by
-/// hand, or one side's whole file shown before it is taken.
+/// One entry of the undo (or redo) history.
 #[derive(Debug)]
-struct FileEdit {
-    text: String,
-    width: usize,
-    /// The side whose file this is (`accept …`). Saving takes that side
-    /// with Git, so the file comes out exactly as checking it out would.
-    take: Option<Side>,
+struct Step {
+    draft: Draft,
+    /// The conflict to show when this comes back.
+    block: usize,
 }
 
-/// Something ⌘Z took back, for ⌘⇧Z to do again.
-#[derive(Debug)]
-enum Redo {
-    /// A block and the choice it held.
-    Choice(usize, Option<Resolution>),
-    /// The result edit that was in place (`None`: the block choices).
-    File(Option<FileEdit>),
-}
+/// Most lines the editor of the whole result opens. Laying out its text and
+/// lining it up with the sides again happens on the UI thread; choosing for a
+/// block costs far less and goes on past this.
+const MAX_WHOLE_LINES: usize = 30_000;
+const TOO_LONG_TO_EDIT: &str =
+    "the whole result opens in the editor up to 30,000 lines · edit single conflicts instead ( e )";
+/// What a file can start with to say that it is UTF-8. Not part of its text.
+const BOM: char = '\u{feff}';
 
-/// Whether `text` is past what the comparison lays out (on the UI thread)
-/// as a whole-file result.
-fn too_large_to_preview(text: &str) -> bool {
-    text.len() > gf_git::FILE_PREVIEW_LIMIT
-        || text.lines().take(model::MAX_LINES + 1).count() > model::MAX_LINES
+/// Whether `text` is too much to handle whole on the UI thread.
+fn too_large_whole(text: &str) -> bool {
+    text.len() > gf_git::FILE_PREVIEW_LIMIT || model::line_count(text) > MAX_WHOLE_LINES
 }
 
 #[derive(Debug)]
@@ -63,24 +63,25 @@ pub struct State {
     pub path: PathBuf,
     pub request: u64,
     file: Option<Arc<Prepared>>,
-    resolutions: Vec<Option<Resolution>>,
-    remaining: usize,
-    /// Choices in the order they were made: the block and what it held
-    /// before. ⌘Z walks back through it.
-    history: Vec<(usize, Option<Resolution>)>,
-    /// What ⌘Z took back, newest last, for ⌘⇧Z.
-    redo: Vec<Redo>,
-    result: Vec<Arc<Vec<String>>>,
+    /// The result as it stands.
+    draft: Draft,
+    /// Drafts before each change, for ⌘Z, and the ones it took back.
+    undo: Vec<Step>,
+    redo: Vec<Step>,
     layout: Arc<Layout>,
     result_width: usize,
     active: usize,
     difference: Option<usize>,
     scroll: ScrollPos,
+    /// Height of a row, from the last message (the theme can change it).
+    row_height: f32,
     /// Horizontal offset of each column, in pixels.
     pan: [f32; 3],
-    base_scroll: ScrollPos,
     file_scroll: ScrollPos,
     edit: Option<text_editor::Content>,
+    /// The editor's text when it opened, to tell whether closing it loses
+    /// anything.
+    edit_opened: String,
     /// Rows the open editor spans: its lines and one spare. The comparison
     /// makes room for them, so the editor never scrolls on its own.
     edit_rows: usize,
@@ -89,18 +90,18 @@ pub struct State {
     /// Width of the comparison, from its last scroll.
     view_width: f32,
     editing_file: bool,
-    file_edit: Option<FileEdit>,
-    /// Results `file_edit` replaced, for undoing back through them.
-    file_edits: Vec<Option<FileEdit>>,
     loading: bool,
     error: Option<String>,
     changed: bool,
     saving: bool,
     resolved_on_disk: bool,
     refresh_error: Option<String>,
+    /// The file list, where the window is too narrow to always show it.
     show_files: bool,
-    block_actions: bool,
-    show_base: bool,
+    /// The block whose bar shows the less common choices.
+    more: Option<usize>,
+    /// The blocks that show their base.
+    bases: BTreeSet<usize>,
     focused_row: Option<usize>,
 }
 
@@ -108,26 +109,29 @@ pub struct State {
 pub enum Message {
     HighlightReady,
     Choose(usize, Choice),
-    ReplaceChoice(usize, Choice),
-    /// Undo the active block's last choice (its options row).
-    Undo,
-    /// ⌘Z: undo the last choice made in this file.
+    /// Open a block again.
+    Clear(usize),
+    /// ⌘Z: undo the last change to this file's result.
     UndoLast,
-    /// ⌘⇧Z: make an undone choice again.
+    /// ⌘⇧Z: make an undone change again.
     Redo,
     Apply,
     Edit,
     EditFile,
-    UndoFileEdit,
     /// Show one side's whole file as the result, to take it on saving.
     AcceptSide(Side),
     EditAction(text_editor::Action),
     AcceptEdit,
+    /// Close the editor; asks first when that loses typed text.
     CancelEdit,
+    DiscardEdit,
     SelectBlock(usize),
     Difference(bool),
     NextUnresolved,
     Scrolled(ScrollPos, f32),
+    /// The comparison's size: a list with nothing to scroll never reports
+    /// one through `Scrolled`.
+    Resized(iced::Size),
     /// The wheel over the editor: it moves the comparison underneath.
     EditorWheel(iced::mouse::ScrollDelta),
     /// Sideways wheel over a column: its new offset.
@@ -135,16 +139,21 @@ pub enum Message {
     /// A column's horizontal scrollbar moved.
     RailScrolled(usize, f32),
     Scroll(nav::Key),
-    BaseScrolled(ScrollPos),
     FilesScrolled(ScrollPos),
     ToggleFiles,
-    ToggleBase,
+    /// Show what a block was before both changes, or hide it.
+    ToggleBase(usize),
     EditBlock(usize),
-    Options(usize),
+    /// Turn a block's bar to the less common choices, or back.
+    More(usize),
     OpenFile(PathBuf),
     Reload,
     TakeFile(Side),
     MarkResolved,
+    /// Bring the conflict of a file (open or staged) back; asks first.
+    Restore(PathBuf),
+    /// Give up the merge, rebase or pick; asks first.
+    Abort,
     /// Every conflict is staged: go on with the merge, rebase or pick.
     Continue,
     Close,
@@ -153,14 +162,17 @@ pub enum Message {
 #[derive(Debug)]
 pub enum Output {
     Apply(PathBuf, Arc<ConflictDocument>, String),
+    /// The open editor holds text that closing it would lose.
+    ConfirmDiscardEdit,
     OpenFile(PathBuf),
     NextFile,
-    ReplaceChoice(usize, Choice),
     Reload(PathBuf),
     TakeFile(PathBuf, Side),
     MarkResolved(PathBuf),
     /// Take a side's whole file the user has seen as the result.
     Take(PathBuf, Side),
+    Restore(PathBuf),
+    Abort,
     Continue,
     Close,
 }
@@ -171,26 +183,23 @@ impl State {
             path,
             request: 0,
             file: None,
-            resolutions: Vec::new(),
-            remaining: 0,
-            history: Vec::new(),
+            draft: Draft::default(),
+            undo: Vec::new(),
             redo: Vec::new(),
-            result: Vec::new(),
             layout: Arc::default(),
             result_width: 0,
             active: 0,
             difference: None,
             scroll: ScrollPos::default(),
+            row_height: 0.0,
             pan: [0.0; 3],
-            base_scroll: ScrollPos::default(),
             file_scroll: ScrollPos::default(),
             edit: None,
+            edit_opened: String::new(),
             edit_rows: 0,
             edit_width: 0,
             view_width: 0.0,
             editing_file: false,
-            file_edit: None,
-            file_edits: Vec::new(),
             loading: true,
             error: None,
             changed: false,
@@ -198,8 +207,8 @@ impl State {
             resolved_on_disk: false,
             refresh_error: None,
             show_files: false,
-            block_actions: false,
-            show_base: false,
+            more: None,
+            bases: BTreeSet::new(),
             focused_row: None,
         }
     }
@@ -219,13 +228,20 @@ impl State {
             }
         };
         self.error = None;
+        // Staged from here and taken back (⌘Z): the choices still fit.
+        if self.resolved_on_disk
+            && self
+                .file
+                .as_ref()
+                .is_some_and(|old| old.original == file.original)
+        {
+            self.resolved_on_disk = false;
+        }
         if self.resolved_on_disk {
             self.file = None;
             self.edit = None;
             self.editing_file = false;
-            self.file_edit = None;
-            self.file_edits.clear();
-            self.resolutions.clear();
+            self.draft = Draft::default();
             self.resolved_on_disk = false;
         }
         if self
@@ -253,14 +269,14 @@ impl State {
             self.changed = true;
             return false;
         }
-        self.resolutions = vec![None; file.blocks.len()];
-        self.remaining = file.blocks.len();
-        self.history.clear();
+        self.draft = file.draft.clone();
+        self.undo.clear();
         self.redo.clear();
-        self.result_width = 0;
-        self.result = vec![Arc::default(); file.blocks.len()];
-        self.layout = file.comparison.clone();
+        self.result_width = self.draft.width();
+        self.layout = self.draft.comparison.clone();
         self.file = Some(file);
+        self.more = None;
+        self.bases.clear();
         self.changed = false;
         self.active = 0;
         self.pan = [0.0; 3];
@@ -268,10 +284,45 @@ impl State {
     }
 
     pub fn has_draft(&self) -> bool {
-        !self.resolved_on_disk
-            && (self.editing()
-                || self.file_edit.is_some()
-                || self.remaining < self.resolutions.len())
+        !self.resolved_on_disk && self.worth_keeping()
+    }
+
+    /// Whether leaving this file must keep its state: a draft, or the
+    /// choices behind a staged result, which ⌘Z may bring back.
+    pub fn worth_keeping(&self) -> bool {
+        self.editing()
+            || self
+                .file
+                .as_ref()
+                .is_some_and(|file| self.draft.is_touched(file))
+    }
+
+    /// The text written by hand here and saved nowhere else: what is in the
+    /// open editor, or the result with the edits accepted so far.
+    pub fn typed(&self) -> Option<String> {
+        if let Some(edit) = &self.edit {
+            let text = edit.text();
+            if text != self.edit_opened {
+                return Some(text);
+            }
+        }
+        let file = self.file.as_ref()?;
+        let by_hand = self.draft.gaps_edited(file) && self.draft.take.is_none()
+            || (0..self.draft.len())
+                .any(|n| self.draft.resolution(n) == Some(&draft::Resolution::Edited));
+        (by_hand && !self.resolved_on_disk).then(|| self.draft.text(file))
+    }
+
+    /// Whether ⌘Z (or ⌘⇧Z) has nothing of its own to do in this file.
+    pub fn out_of_steps(&self, redo: bool) -> bool {
+        !self.loading
+            && !self.saving
+            && !self.editing()
+            && if redo {
+                self.redo.is_empty()
+            } else {
+                self.undo.is_empty()
+            }
     }
 
     pub fn unresolved(&self) -> Option<usize> {
@@ -280,11 +331,7 @@ impl State {
         }
         let file = self.file.as_ref()?;
         file.segments.as_ref()?;
-        Some(if self.file_edit.is_some() {
-            0
-        } else {
-            self.remaining
-        })
+        Some(self.draft.unresolved())
     }
 
     pub fn saving(&mut self, saving: bool) {
@@ -356,6 +403,19 @@ impl State {
         self.scroll.offset
     }
 
+    #[cfg(test)]
+    pub fn active(&self) -> usize {
+        self.active
+    }
+
+    /// Where the open editor starts, in rows from the top of the screen.
+    #[cfg(test)]
+    pub fn editor_row(&self) -> f32 {
+        #[allow(clippy::cast_precision_loss)]
+        let top = self.editor_top() as f32;
+        top - self.offset() / self.row_height
+    }
+
     /// Rows the active block spans now (with room for an open editor).
     #[cfg(test)]
     pub fn active_rows(&self) -> usize {
@@ -366,14 +426,38 @@ impl State {
     }
 
     pub fn key(&self, key: nav::Key) -> Option<Message> {
-        if self.editing() || self.resolutions.is_empty() {
+        if self.editing() {
             return None;
+        }
+        if self.draft.is_empty() {
+            // No blocks: the keys take a whole side, or its deletion.
+            let file = self.file.as_ref()?;
+            let side = match key {
+                nav::Key::Char('1') => Side::Ours,
+                nav::Key::Char('2') => Side::Theirs,
+                nav::Key::Char('j') => return Some(Message::NextUnresolved),
+                nav::Key::Up
+                | nav::Key::Down
+                | nav::Key::PageUp
+                | nav::Key::PageDown
+                | nav::Key::Home
+                | nav::Key::End => return Some(Message::Scroll(key)),
+                _ => return None,
+            };
+            let there = file.original.present[1 + usize::from(side == Side::Theirs)];
+            return (there || self.side_missing(side)).then_some(Message::TakeFile(side));
+        }
+        // A key acts on the active block: one scrolled out of view is shown
+        // first, so nothing changes out of sight.
+        if matches!(key, nav::Key::Char('1' | '2' | '3' | 'e' | 'b')) && !self.active_in_view() {
+            return Some(Message::SelectBlock(self.active));
         }
         match key {
             nav::Key::Char('1') => Some(Message::Choose(self.active, Choice::Ours)),
             nav::Key::Char('2') => Some(Message::Choose(self.active, Choice::Theirs)),
+            nav::Key::Char('3') => Some(Message::Choose(self.active, Choice::Both)),
             nav::Key::Char('[') => self.active.checked_sub(1).map(Message::SelectBlock),
-            nav::Key::Char(']') if self.active + 1 < self.resolutions.len() => {
+            nav::Key::Char(']') if self.active + 1 < self.draft.len() => {
                 Some(Message::SelectBlock(self.active + 1))
             }
             nav::Key::Char('p') => Some(Message::Difference(true)),
@@ -381,6 +465,9 @@ impl State {
             nav::Key::Char('j') => Some(Message::NextUnresolved),
             nav::Key::Char('e') => Some(Message::Edit),
             nav::Key::Char('f') => Some(Message::EditFile),
+            nav::Key::Char('b') => self
+                .base(self.active)
+                .map(|_| Message::ToggleBase(self.active)),
             nav::Key::Up
             | nav::Key::Down
             | nav::Key::PageUp
@@ -391,11 +478,77 @@ impl State {
         }
     }
 
-    fn candidate(&self) -> Option<String> {
-        if let Some(edit) = &self.file_edit {
-            return Some(edit.text.clone());
+    /// What `block` was before both changes. There is none when both sides
+    /// added the file.
+    fn base(&self, block: usize) -> Option<&draft::Text> {
+        self.file.as_ref()?.blocks.get(block)?.base.as_ref()
+    }
+
+    /// Rows the base of `block` takes now. An empty one says so in a row.
+    fn base_rows(&self, block: usize) -> usize {
+        if !self.bases.contains(&block) {
+            return 0;
         }
-        model::draft(self.file.as_ref()?, &self.resolutions, false)
+        self.base(block).map_or(0, |base| base.lines.len().max(1))
+    }
+
+    /// Rows on screen, or `None` before the list reported its size.
+    fn rows_in_view(&self) -> Option<std::ops::Range<usize>> {
+        let rh = self.row_height;
+        if self.scroll.height <= 0.0 || rh <= 0.0 {
+            return None;
+        }
+        let offset = self.offset();
+        #[allow(clippy::cast_possible_truncation, clippy::cast_sign_loss)]
+        let row = |y: f32| y.max(0.0) as usize;
+        Some(row((offset / rh).ceil())..row(((offset + self.scroll.height) / rh).floor()))
+    }
+
+    fn block_in_view(&self, block: usize) -> bool {
+        let Some(view) = self.rows_in_view() else {
+            return true;
+        };
+        self.layout
+            .span(block)
+            .is_none_or(|rows| rows.start < view.end && view.start < rows.end)
+    }
+
+    fn active_in_view(&self) -> bool {
+        self.block_in_view(self.active)
+    }
+
+    /// Makes the first block on screen active once the active one has been
+    /// scrolled away.
+    fn follow_scroll(&mut self) {
+        if self.editing() || self.active_in_view() {
+            return;
+        }
+        if let Some(block) = (0..self.layout.blocks.len()).find(|b| self.block_in_view(*b)) {
+            self.active = block;
+            self.difference = None;
+            self.focused_row = None;
+        }
+    }
+
+    /// How far the list is really scrolled: `scroll.offset` can be past the
+    /// end after a jump, and a list that fits its height never corrects it.
+    fn offset(&self) -> f32 {
+        if self.scroll.height <= 0.0 || self.row_height <= 0.0 {
+            return self.scroll.offset;
+        }
+        let listing = self.file.as_ref().and_then(|file| file.listing.as_ref());
+        let rows = listing.map_or(self.layout.rows.len(), whole::Listing::len);
+        #[allow(clippy::cast_precision_loss)]
+        let content = rows as f32 * self.row_height;
+        self.scroll
+            .offset
+            .clamp(0.0, (content - self.scroll.height).max(0.0))
+    }
+
+    /// The result, once every conflict is resolved.
+    fn candidate(&self) -> Option<String> {
+        let file = self.file.as_ref()?;
+        (!self.draft.is_empty() && self.draft.unresolved() == 0).then(|| self.draft.text(file))
     }
 
     fn can_apply(&self) -> bool {
@@ -409,152 +562,54 @@ impl State {
             && !self.resolved_on_disk
             && self.error.is_none()
             && !self.editing()
-            && !self.resolutions.is_empty()
-    }
-
-    fn can_edit_block(&self) -> bool {
-        self.can_edit_file() && self.file_edit.is_none()
+            && !self.draft.is_empty()
     }
 
     fn rebuild(&mut self) {
-        if let Some(file) = &self.file {
-            let mut layout = file
-                .comparison
-                .with_results(&self.result, &self.resolutions);
-            if let Some(edit) = &self.file_edit {
-                layout = layout.with_file_edit(file, &self.result, &self.resolutions, &edit.text);
-            }
-            if self.edit.is_some() {
-                layout = if self.editing_file {
-                    layout.with_tail(self.edit_rows)
-                } else {
-                    layout.with_room(self.active, self.edit_rows)
-                };
-            }
-            self.layout = Arc::new(layout);
+        let mut layout = self
+            .draft
+            .comparison
+            .with_results(&self.draft, |block| self.base_rows(block));
+        if self.edit.is_some() {
+            layout = if self.editing_file {
+                layout.with_tail(self.edit_rows)
+            } else {
+                layout.with_room(self.active, self.edit_rows)
+            };
         }
+        self.layout = Arc::new(layout);
     }
 
-    fn record(&mut self, block: usize, choice: Option<Resolution>) {
-        if self
-            .resolutions
-            .get(block)
-            .is_some_and(|slot| *slot != choice)
-        {
-            let previous = self.set(block, choice);
-            self.history.push((block, previous));
-            self.redo.clear();
+    /// Makes `draft` the result, with the one it replaces on the history.
+    fn change(&mut self, draft: Draft) {
+        if draft.same(&self.draft) {
+            return;
         }
-    }
-
-    /// Puts `choice` in `block` and returns what it held.
-    fn set(&mut self, block: usize, choice: Option<Resolution>) -> Option<Resolution> {
-        let slot = &mut self.resolutions[block];
-        self.remaining += usize::from(choice.is_none());
-        self.remaining -= usize::from(slot.is_none());
-        let previous = std::mem::replace(slot, choice);
-        self.refresh_result(block);
-        previous
-    }
-
-    /// Takes back the last choice: in `block`, or anywhere. Returns the
-    /// block it changed.
-    fn undo(&mut self, block: Option<usize>) -> Option<usize> {
-        let at = match block {
-            Some(block) => self.history.iter().rposition(|(b, _)| *b == block)?,
-            None => self.history.len().checked_sub(1)?,
-        };
-        let (block, previous) = self.history.remove(at);
-        let current = self.set(block, previous);
-        self.redo.push(Redo::Choice(block, current));
-        Some(block)
-    }
-
-    /// Does again what ⌘Z took back last. Returns the block it changed,
-    /// or `None` when it put back an edit of the whole result.
-    fn redo(&mut self) -> Option<usize> {
-        match self.redo.pop()? {
-            Redo::Choice(block, next) => {
-                let current = self.set(block, next);
-                self.history.push((block, current));
-                Some(block)
-            }
-            Redo::File(edit) => {
-                let previous = std::mem::replace(&mut self.file_edit, edit);
-                self.file_edits.push(previous);
-                self.rebuild();
-                None
-            }
-        }
-    }
-
-    /// Takes back the last edit of the whole result.
-    fn undo_file_edit(&mut self) {
-        let previous = self.file_edits.pop().flatten();
-        let current = std::mem::replace(&mut self.file_edit, previous);
-        self.redo.push(Redo::File(current));
+        let draft = std::mem::replace(&mut self.draft, draft);
+        let block = self.active;
+        self.undo.push(Step { draft, block });
+        self.redo.clear();
+        self.result_width = self.result_width.max(self.draft.width());
         self.rebuild();
     }
 
-    /// Whether ⌘⇧Z has something to do again in this file.
-    fn can_redo(&self) -> bool {
-        self.can_edit_file()
-            && match self.redo.last() {
-                // Block choices wait while a whole-file result is shown.
-                Some(Redo::Choice(..)) => self.file_edit.is_none(),
-                Some(Redo::File(_)) => true,
-                None => false,
-            }
-    }
-
-    /// Whether `block` has a choice to take back.
-    fn has_history(&self, block: usize) -> bool {
-        self.history.iter().any(|(b, _)| *b == block)
-    }
-
-    /// Shows the block an undo or redo changed.
-    fn changed_block(&mut self, block: Option<usize>, t: &Tokens) -> Task<Message> {
-        let Some(block) = block else {
+    /// Goes one step back, or forward again, and shows where.
+    fn step(&mut self, redo: bool, t: &Tokens) -> Task<Message> {
+        let (from, to) = if redo {
+            (&mut self.redo, &mut self.undo)
+        } else {
+            (&mut self.undo, &mut self.redo)
+        };
+        let Some(Step { draft, block }) = from.pop() else {
             return Task::none();
         };
+        let draft = std::mem::replace(&mut self.draft, draft);
+        to.push(Step { draft, block });
+        self.rebuild();
         self.active = block;
         self.difference = None;
         self.focused_row = None;
         Task::batch([self.reveal(t), self.color_result()])
-    }
-
-    fn refresh_result(&mut self, block: usize) {
-        let text = self
-            .file
-            .as_ref()
-            .zip(self.resolutions[block].as_ref())
-            .and_then(|(file, choice)| file.resolved_text(block, choice))
-            .unwrap_or_default();
-        self.result[block] = Arc::new(text.lines().map(str::to_owned).collect());
-        self.result_width = self.result_width.max(
-            self.result[block]
-                .iter()
-                .map(|s| {
-                    crate::widgets::virtual_list::columns(&crate::widgets::format::code_line(s))
-                })
-                .max()
-                .unwrap_or(0),
-        );
-        self.rebuild();
-    }
-
-    /// Puts `edit` in place of the result, keeping the one it replaces for
-    /// undo.
-    fn replace_file_edit(&mut self, edit: Option<FileEdit>) {
-        let previous = std::mem::replace(&mut self.file_edit, edit);
-        self.file_edits.push(previous);
-        self.redo.clear();
-        self.rebuild();
-    }
-
-    /// The side whose whole file the result shows, before it is taken.
-    fn taking(&self) -> Option<Side> {
-        self.file_edit.as_ref().and_then(|edit| edit.take)
     }
 
     /// Opens the editor on `text`, over the active block or (`file`) the
@@ -562,6 +617,7 @@ impl State {
     fn open_editor(&mut self, text: &str, file: bool) {
         let content = text_editor::Content::with_text(text);
         self.edit_width = model::display_width(text.lines());
+        self.edit_opened = content.text();
         self.edit = Some(content);
         self.editing_file = file;
         self.edit_rows = self.editor_rows();
@@ -606,9 +662,10 @@ impl State {
         crate::widgets::shift::column_spans(&columns, self.view_width, 1.0)[1].1
     }
 
-    /// Width the editor is laid out at: its widest line.
+    /// Width the editor is laid out at: its widest line, after the room of
+    /// the line numbers.
     fn editor_content_width(&self, t: &Tokens) -> f32 {
-        t.cols(self.edit_width + 4)
+        self.editor_indent(t) + t.cols(self.edit_width + 4)
     }
 
     /// Scrolls the comparison and pans the result column so the editor's
@@ -635,7 +692,7 @@ impl State {
         #[allow(clippy::cast_precision_loss)]
         let y = (self.editor_top() + cursor.line) as f32 * rh;
         if self.scroll.height > 0.0 {
-            let offset = self.scroll.offset;
+            let offset = self.offset();
             let next = if y < offset {
                 y
             } else if y + rh > offset + self.scroll.height {
@@ -648,7 +705,7 @@ impl State {
                 tasks.push(self.scroll_lists(next));
             }
         }
-        let width = self.editor_view_width();
+        let width = self.editor_view_width() - self.editor_indent(t);
         if width > 0.0 {
             let margin = t.cols(4).min(width / 3.0);
             let pan = self.pan[1];
@@ -668,21 +725,19 @@ impl State {
     }
 
     fn color_result(&self) -> Task<Message> {
-        let Some(file) = self.file.clone() else {
+        if self.file.is_none() {
             return Task::none();
-        };
+        }
         let layout = self.layout.clone();
         let path = self.path.clone();
-        let result = self.result.clone();
+        let draft = self.draft.clone();
         Task::perform(
             async move {
                 tokio::task::spawn_blocking(move || {
                     let lines: Vec<_> = layout
                         .rows
                         .iter()
-                        .filter_map(|row| {
-                            row.result().map(|line| line.text(&layout, &file, &result))
-                        })
+                        .filter_map(|row| row.result.map(|line| line.text(&draft)))
                         .collect();
                     let _ = layout
                         .result_spans
@@ -716,7 +771,7 @@ impl State {
     }
 
     fn edit_line(&self, row: usize) -> Option<usize> {
-        if let Some(model::ResultLine::Block { block, line }) = self.layout.rows.get(row)?.result()
+        if let Some(model::ResultLine::Block { block, line }) = self.layout.rows.get(row)?.result
             && block == self.active
         {
             return Some(line);
@@ -724,86 +779,162 @@ impl State {
         let sources = self.layout.rows.get(row)?.sources;
         let region = self.file.as_ref()?.sources[0].regions.get(self.active)?;
         let line = sources.ours?;
-        region.contains(&line).then(|| line - region.start)
+        // An open block without a choice starts with its `<<<<<<<` line.
+        let marker = usize::from(self.draft.is_open(self.active));
+        region.contains(&line).then(|| line - region.start + marker)
     }
 
     pub fn reveal(&mut self, t: &Tokens) -> Task<Message> {
-        if let Some(row) = self.layout.blocks.get(self.active).map(|r| r.start) {
-            self.jump(row, t)
+        if let Some((rows, span)) = self
+            .layout
+            .blocks
+            .get(self.active)
+            .cloned()
+            .zip(self.layout.span(self.active))
+        {
+            let lines = self.jump(rows.start, t);
+            // Its bar too, unless a long base stands between the two.
+            #[allow(clippy::cast_precision_loss)]
+            let above = (rows.start + 1 - span.start) as f32 * view::row_height(t);
+            if rows.start - span.start < 2 || above > self.scroll.height / 2.0 {
+                return lines;
+            }
+            #[allow(clippy::cast_precision_loss)]
+            let offset = span.start.saturating_sub(1) as f32 * view::row_height(t);
+            self.scroll.offset = offset;
+            self.scroll_lists(offset)
         } else {
             self.scroll.offset = 0.0;
             self.scroll_lists(0.0)
         }
     }
 
-    fn select(&mut self, block: usize, t: &Tokens) -> Task<Message> {
-        if block >= self.resolutions.len() || self.edit.is_some() {
-            return Task::none();
-        }
+    /// Makes `block` the active one, where it is.
+    fn activate(&mut self, block: usize) {
         self.active = block;
         self.difference = None;
+        self.focused_row = None;
+        self.more = None;
+    }
+
+    fn more_open(&self, block: usize) -> bool {
+        self.more == Some(block) && self.active == block
+    }
+
+    fn select(&mut self, block: usize, t: &Tokens) -> Task<Message> {
+        if block >= self.draft.len() || self.edit.is_some() {
+            return Task::none();
+        }
+        self.activate(block);
+        // The list over the code (a narrow window) has done its part.
+        self.show_files = false;
         self.reveal(t)
+    }
+
+    /// Closes the editor and puts its text in the result, or says why not.
+    fn accept_edit(&mut self) -> Task<Message> {
+        let (Some(file), Some(edit)) = (&self.file, &self.edit) else {
+            return Task::none();
+        };
+        let mut text = edit.text();
+        let draft = if self.editing_file {
+            if too_large_whole(&text) {
+                Err("the edited result is too large to preview".to_owned())
+            } else {
+                if self.draft.gap(0).text.starts_with(BOM) && !text.starts_with(BOM) {
+                    text.insert(0, BOM);
+                }
+                self.draft.with_text(file, &text).ok_or_else(|| {
+                    "remove the remaining conflict markers, or leave that conflict whole to resolve it later".to_owned()
+                })
+            }
+        } else {
+            let width = file.original.marker_width;
+            if conflict::has_markers(&text, width)
+                || conflict::separator_count(&text, width)
+                    > self.draft.own_separators(file, self.active)
+            {
+                Err("remove the remaining conflict markers from this block".to_owned())
+            } else {
+                // A block must not run into the line after it. An empty one
+                // is a deletion and stays so.
+                if self.draft.followed(self.active) && !text.is_empty() && !text.ends_with('\n') {
+                    text.push_str(file.line_end);
+                }
+                Ok(self.draft.with_edit(self.active, text))
+            }
+        };
+        // Said while the text is still open, not when the file is saved.
+        let written = file.original.check_encoding(&edit.text());
+        match draft.and_then(|draft| written.map(|()| draft).map_err(|e| e.to_string())) {
+            Ok(draft) => {
+                self.refresh_error = None;
+                self.edit = None;
+                self.editing_file = false;
+                self.change(draft);
+                // Also without a change: the editor's room goes.
+                self.rebuild();
+                Task::batch([self.restore_scroll(), self.color_result()])
+            }
+            Err(error) => {
+                self.refresh_error = Some(error);
+                Task::none()
+            }
+        }
     }
 
     pub fn update(&mut self, m: Message, t: &Tokens) -> (Task<Message>, Option<Output>) {
         let previous_layout = self.layout.clone();
+        self.row_height = view::row_height(t);
         let output = match m {
-            Message::EditBlock(block) | Message::Options(block)
-                if block < self.resolutions.len() && self.can_edit_block() =>
-            {
-                let toggle = self.active != block || !self.block_actions;
-                self.active = block;
-                self.difference = None;
-                self.focused_row = None;
-                match m {
-                    Message::EditBlock(_) => return self.update(Message::Edit, t),
-                    _ => {
-                        self.block_actions = toggle;
-                        None
-                    }
-                }
+            Message::EditBlock(block) if block < self.draft.len() && self.can_edit_file() => {
+                self.activate(block);
+                return self.update(Message::Edit, t);
             }
-            Message::Choose(block, choice) if self.can_edit_block() => {
-                if block >= self.resolutions.len() {
+            Message::More(block) if block < self.draft.len() && self.can_edit_file() => {
+                let open = self.more_open(block);
+                self.activate(block);
+                self.more = (!open).then_some(block);
+                None
+            }
+            Message::ToggleBase(block) if !self.editing() && self.base(block).is_some() => {
+                self.activate(block);
+                if !self.bases.remove(&block) {
+                    self.bases.insert(block);
+                }
+                self.rebuild();
+                // The result itself is the same: so are its colors.
+                if let Some(spans) = previous_layout.result_spans.get() {
+                    let _ = self.layout.result_spans.set(spans.clone());
                     return (Task::none(), None);
                 }
-                self.active = block;
-                self.difference = None;
-                self.focused_row = None;
-                if matches!(
-                    self.resolutions.get(block),
-                    Some(Some(Resolution::Edited(_)))
-                ) {
-                    Some(Output::ReplaceChoice(block, choice))
-                } else {
-                    self.record(block, Some(Resolution::Side(choice)));
-                    None
+                None
+            }
+            Message::Choose(block, choice) if self.can_edit_file() => {
+                if block >= self.draft.len() {
+                    return (Task::none(), None);
                 }
-            }
-            Message::ReplaceChoice(block, choice) if self.can_edit_block() => {
-                self.record(block, Some(Resolution::Side(choice)));
+                self.activate(block);
+                if let Some(draft) = self
+                    .file
+                    .as_ref()
+                    .and_then(|file| self.draft.with_choice(file, block, choice))
+                    // The block of a side taken whole already reads so.
+                    .filter(|draft| !draft.same_choice(&self.draft, block))
+                {
+                    self.change(draft);
+                }
                 None
             }
-            Message::Undo if self.can_edit_block() => {
-                let _ = self.undo(Some(self.active));
+            Message::Clear(block) if self.can_edit_file() && self.draft.chosen(block).is_some() => {
+                self.activate(block);
+                self.change(self.draft.reopened(block));
                 None
             }
-            // An edit of the whole result is the last thing done: it goes first.
-            Message::UndoLast if self.file_edit.is_some() => {
-                return self.update(Message::UndoFileEdit, t);
-            }
-            Message::UndoLast if self.can_edit_block() => {
-                let block = self.undo(None);
-                return (self.changed_block(block, t), None);
-            }
-            Message::Redo if self.can_redo() => {
-                return match self.redo() {
-                    Some(block) => (self.changed_block(Some(block), t), None),
-                    None => (Task::batch([self.reveal(t), self.color_result()]), None),
-                };
-            }
+            Message::UndoLast if self.can_edit_file() => return (self.step(false, t), None),
+            Message::Redo if self.can_edit_file() => return (self.step(true, t), None),
             Message::Apply if self.can_apply() => {
-                if let Some(side) = self.file_edit.as_ref().and_then(|edit| edit.take) {
+                if let Some(side) = self.draft.take {
                     Some(Output::Take(self.path.clone(), side))
                 } else {
                     self.file
@@ -815,42 +946,37 @@ impl State {
                 }
             }
             Message::AcceptSide(side) if self.can_edit_file() => {
-                let slot = if side == Side::Ours { 1 } else { 2 };
-                let text = self
-                    .file
-                    .as_ref()
-                    .and_then(|file| file.original.sources[slot].clone());
+                if self.draft.take == Some(side) {
+                    return (Task::none(), None);
+                }
                 // Nothing to show (a deletion), or too large to lay out
                 // beside the sources: take it as it is, after asking.
-                let Some(text) = text.filter(|text| !too_large_to_preview(text)) else {
+                let draft = self.file.as_ref().and_then(|file| {
+                    let text = file.index_text(if side == Side::Ours { 1 } else { 2 })?;
+                    if too_large_whole(&text) {
+                        return None;
+                    }
+                    self.draft.with_side(file, side)
+                });
+                let Some(draft) = draft else {
                     return (
                         Task::none(),
                         Some(Output::TakeFile(self.path.clone(), side)),
                     );
                 };
-                if self
-                    .file_edit
-                    .as_ref()
-                    .is_some_and(|edit| edit.take == Some(side))
-                {
-                    return (Task::none(), None);
-                }
-                self.replace_file_edit(Some(FileEdit {
-                    width: model::display_width(text.lines()),
-                    text,
-                    take: Some(side),
-                }));
+                self.change(draft);
                 return (Task::batch([self.reveal(t), self.color_result()]), None);
             }
             Message::EditFile if self.can_edit_file() => {
-                let draft = self
-                    .file_edit
-                    .as_ref()
-                    .map(|edit| edit.text.clone())
-                    .or_else(|| model::draft(self.file.as_ref()?, &self.resolutions, true));
-                if let Some(text) = draft {
-                    self.open_editor(&text, true);
-                    self.show_base = false;
+                let text = self.file.as_ref().map(|file| self.draft.text(file));
+                if text.as_deref().is_some_and(too_large_whole) {
+                    self.refresh_error = Some(TOO_LONG_TO_EDIT.into());
+                    return (Task::none(), None);
+                }
+                if let Some(text) = text {
+                    let text = text.strip_prefix(BOM).unwrap_or(&text);
+                    self.bases.clear();
+                    self.open_editor(text, true);
                     return (
                         Task::batch([iced::widget::operation::focus(EDITOR), self.color_result()]),
                         None,
@@ -858,18 +984,17 @@ impl State {
                 }
                 None
             }
-            Message::UndoFileEdit if self.can_edit_file() && self.file_edit.is_some() => {
-                self.undo_file_edit();
-                None
-            }
-            Message::Edit if self.can_edit_block() => {
+            Message::Edit if self.can_edit_file() => {
                 if let Some(file) = &self.file
-                    && let Some(block) = file.block(self.active)
+                    && self.active < self.draft.len()
                 {
-                    let text = self.resolutions[self.active]
-                        .as_ref()
-                        .and_then(|choice| file.resolved_text(self.active, choice))
-                        .unwrap_or_else(|| block.ours.clone());
+                    // Both sides, marked: starting from one of them would
+                    // drop the other without a word.
+                    let text = self
+                        .draft
+                        .chosen(self.active)
+                        .map_or(file.raw(self.active), |chosen| &chosen.text.text)
+                        .to_owned();
                     self.open_editor(&text, false);
                     let scroll = if let Some(row) = self.focused_row {
                         self.jump(row, t)
@@ -919,7 +1044,7 @@ impl State {
                     self.pan[1] = (self.pan[1] - dx).clamp(0.0, max);
                     return (self.sync_rail(1), None);
                 }
-                let offset = self.scroll.offset - dy;
+                let offset = self.offset() - dy;
                 let offset = if self.scroll.content > 0.0 {
                     offset.clamp(0.0, (self.scroll.content - self.scroll.height).max(0.0))
                 } else {
@@ -929,63 +1054,17 @@ impl State {
                 return (self.scroll_lists(offset), None);
             }
             Message::AcceptEdit if !self.saving && !self.changed && !self.resolved_on_disk => {
-                if let Some(edit) = self.edit.take() {
-                    let mut text = edit.text();
-                    if self.editing_file && too_large_to_preview(&text) {
-                        self.edit = Some(edit);
-                        self.refresh_error =
-                            Some("the edited result is too large to preview".into());
-                        return (Task::none(), None);
-                    }
-                    if self.file.as_ref().is_some_and(|file| {
-                        conflict::has_markers(&text, file.original.marker_width)
-                    }) {
-                        self.edit = Some(edit);
-                        self.refresh_error = Some(if self.editing_file {
-                            "remove the remaining conflict markers from the result".into()
-                        } else {
-                            "remove the remaining conflict markers from this block".into()
-                        });
-                        return (Task::none(), None);
-                    }
-                    self.refresh_error = None;
-                    if self.editing_file {
-                        self.editing_file = false;
-                        self.replace_file_edit(Some(FileEdit {
-                            width: model::display_width(text.lines()),
-                            text,
-                            take: None,
-                        }));
-                        return (
-                            Task::batch([self.restore_scroll(), self.color_result()]),
-                            None,
-                        );
-                    }
-                    // A manually edited block must not consume the next
-                    // unchanged line. Preserve the user's empty deletion.
-                    let followed = self
-                        .file
-                        .as_ref()
-                        .is_some_and(|file| file.has_following_content(self.active));
-                    if followed && !text.is_empty() && !text.ends_with('\n') {
-                        let crlf = self
-                            .file
-                            .as_ref()
-                            .and_then(|file| file.original.worktree.as_deref())
-                            .and_then(|worktree| worktree.split_inclusive('\n').next())
-                            .is_some_and(|line| line.ends_with("\r\n"));
-                        text.push_str(if crlf { "\r\n" } else { "\n" });
-                    }
-                    self.record(self.active, Some(Resolution::Edited(text)));
-                    self.rebuild();
-                    return (
-                        Task::batch([self.restore_scroll(), self.color_result()]),
-                        None,
-                    );
-                }
-                None
+                return (self.accept_edit(), None);
             }
-            Message::CancelEdit => {
+            Message::CancelEdit
+                if self
+                    .edit
+                    .as_ref()
+                    .is_some_and(|edit| edit.text() != self.edit_opened) =>
+            {
+                Some(Output::ConfirmDiscardEdit)
+            }
+            Message::CancelEdit | Message::DiscardEdit => {
                 let open = self.edit.is_some();
                 self.edit = None;
                 self.editing_file = false;
@@ -1023,16 +1102,11 @@ impl State {
                 None
             }
             Message::NextUnresolved if self.edit.is_none() => {
-                if self.file_edit.is_some() {
-                    return (Task::none(), Some(Output::NextFile));
-                }
-                let next = self
-                    .resolutions
-                    .iter()
-                    .enumerate()
-                    .skip(self.active + 1)
-                    .chain(self.resolutions.iter().enumerate().take(self.active))
-                    .find_map(|(i, choice)| choice.is_none().then_some(i));
+                // Around the file, and last the active one itself.
+                let count = self.draft.len();
+                let next = (1..=count)
+                    .map(|i| (self.active + i) % count)
+                    .find(|block| self.draft.is_open(*block));
                 if let Some(next) = next {
                     return (self.select(next, t), None);
                 }
@@ -1041,6 +1115,13 @@ impl State {
             Message::Scrolled(pos, width) => {
                 self.scroll = pos;
                 self.view_width = width;
+                self.follow_scroll();
+                None
+            }
+            Message::Resized(size) => {
+                self.scroll.height = size.height;
+                self.view_width = size.width;
+                self.scroll.offset = self.offset();
                 None
             }
             Message::Pan(column, x) if column < 3 => {
@@ -1073,10 +1154,6 @@ impl State {
                 self.scroll.offset = offset;
                 return (self.scroll_lists(offset), None);
             }
-            Message::BaseScrolled(pos) => {
-                self.base_scroll = pos;
-                None
-            }
             Message::FilesScrolled(pos) => {
                 self.file_scroll = pos;
                 None
@@ -1085,20 +1162,37 @@ impl State {
                 self.show_files = !self.show_files;
                 None
             }
-            Message::ToggleBase => {
-                self.show_base = !self.show_base;
-                None
-            }
             Message::OpenFile(path) => Some(Output::OpenFile(path)),
             Message::Reload if self.changed && !self.saving => {
                 Some(Output::Reload(self.path.clone()))
             }
-            Message::TakeFile(side) if !self.saving => {
-                Some(Output::TakeFile(self.path.clone(), side))
+            Message::TakeFile(side) if !self.saving && !self.changed && !self.resolved_on_disk => {
+                // On screen, and all there is on disk: nothing goes unseen.
+                let seen = self
+                    .file
+                    .as_ref()
+                    .and_then(|file| file.listing.as_ref())
+                    .is_some_and(|shown| shown.side == Some(side) && shown.on_disk);
+                Some(if seen {
+                    Output::Take(self.path.clone(), side)
+                } else {
+                    Output::TakeFile(self.path.clone(), side)
+                })
             }
-            Message::MarkResolved if !self.saving && !self.changed => {
-                Some(Output::MarkResolved(self.path.clone()))
+            Message::MarkResolved if !self.saving && !self.changed && !self.resolved_on_disk => {
+                // Shown as it is on disk: saved like a result, which checks
+                // that it still is.
+                let shown = self.file.as_ref().and_then(|file| {
+                    file.listing.as_ref().filter(|shown| shown.side.is_none())?;
+                    Some((file.original.clone(), file.original.worktree.clone()?))
+                });
+                Some(match shown {
+                    Some((original, text)) => Output::Apply(self.path.clone(), original, text),
+                    None => Output::MarkResolved(self.path.clone()),
+                })
             }
+            Message::Restore(path) if !self.saving => Some(Output::Restore(path)),
+            Message::Abort if !self.saving => Some(Output::Abort),
             Message::Continue if self.resolved_on_disk && !self.saving => Some(Output::Continue),
             Message::Close => Some(Output::Close),
             _ => None,
@@ -1113,10 +1207,10 @@ impl State {
 
     pub fn can_mark_resolved(&self) -> bool {
         self.file.as_ref().is_none_or(|f| {
-            f.original
-                .worktree
-                .as_deref()
-                .is_none_or(|text| !conflict::has_markers(text, f.original.marker_width))
+            let text = f.original.worktree.as_deref();
+            !text.map_or(f.original.marked, |text| {
+                conflict::has_markers(text, f.original.marker_width)
+            })
         })
     }
 
@@ -1134,11 +1228,9 @@ mod tests {
 
     #[test]
     fn a_side_past_the_preview_limits_is_not_laid_out() {
-        assert!(!too_large_to_preview("a\nb\n"));
-        assert!(too_large_to_preview(&"x\n".repeat(model::MAX_LINES + 1)));
-        assert!(!too_large_to_preview(&"x\n".repeat(model::MAX_LINES)));
-        assert!(too_large_to_preview(
-            &"x".repeat(gf_git::FILE_PREVIEW_LIMIT + 1)
-        ));
+        assert!(!too_large_whole("a\nb\n"));
+        assert!(too_large_whole(&"x\n".repeat(MAX_WHOLE_LINES + 1)));
+        assert!(!too_large_whole(&"x\n".repeat(MAX_WHOLE_LINES)));
+        assert!(too_large_whole(&"x".repeat(gf_git::FILE_PREVIEW_LIMIT + 1)));
     }
 }

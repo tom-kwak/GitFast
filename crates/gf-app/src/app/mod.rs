@@ -23,6 +23,8 @@ mod branch_delete;
 mod change_requests;
 mod checkout;
 mod clone;
+mod conflict_session;
+pub use conflict_session::ConflictSession;
 mod dialogs;
 mod drag;
 mod editor;
@@ -102,6 +104,8 @@ const BUSY_SHOWN_AFTER: Duration = Duration::from_millis(400);
 pub enum OpKind {
     Generic,
     ResolveConflict(PathBuf),
+    /// The conflict of this file is back as Git left it.
+    RestoreConflict(PathBuf),
     Stage {
         git_dir: PathBuf,
         file: Option<PathBuf>,

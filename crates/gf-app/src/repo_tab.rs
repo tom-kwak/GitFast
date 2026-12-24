@@ -453,6 +453,8 @@ pub struct Snapshot {
     pub last_fetch: Option<std::time::SystemTime>,
     /// Merge / rebase / cherry-pick / revert / bisect in progress.
     pub state: RepoState,
+    /// The commit that operation is applying (see [`gf_git::incoming_commit`]).
+    pub incoming: Option<String>,
     pub worktrees: Vec<Worktree>,
     pub submodules: Vec<Submodule>,
     /// LFS-tracked patterns; `None` when the repository does not use LFS.
@@ -618,7 +620,10 @@ impl Snapshot {
             when(parts.refs, repo.stashes()),
             when(parts.config, repo.remotes()),
             when(parts.refs, repo.worktrees()),
-            when(parts.refs, repo.state()),
+            when(parts.refs, async {
+                let state = repo.state().await.unwrap_or_default();
+                (state, gf_git::incoming_commit(&repo.handle().git_dir))
+            }),
         );
 
         let mut head_changed = false;
@@ -652,8 +657,9 @@ impl Snapshot {
         if let Some(w) = worktrees {
             snap.worktrees = w.unwrap_or_default();
         }
-        if let Some(s) = state {
-            snap.state = s.unwrap_or_default();
+        if let Some((state, incoming)) = state {
+            snap.state = state;
+            snap.incoming = incoming;
         }
         if refs_part || head_changed {
             snap.badges = Arc::new(crate::badges::build(
@@ -1008,6 +1014,8 @@ pub struct RepoTab {
     pub conflict_drafts: HashMap<PathBuf, crate::features::conflict_view::State>,
     pub conflict_files: Vec<PathBuf>,
     pub conflict_completed: Vec<PathBuf>,
+    /// Which operation the fields above belong to, and what gf does to it.
+    pub conflict_session: crate::app::ConflictSession,
     /// Undo / redo steps of gf's own operations (saved in the git dir).
     pub undo: crate::undo::History,
     /// An undo / redo is being checked or run: further presses wait.
@@ -1092,6 +1100,7 @@ impl RepoTab {
             conflict_drafts: HashMap::new(),
             conflict_files: Vec::new(),
             conflict_completed: Vec::new(),
+            conflict_session: Default::default(),
             undo,
             undo_busy: false,
             undo_queue: None,

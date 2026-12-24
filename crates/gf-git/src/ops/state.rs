@@ -49,6 +49,18 @@ impl RepoState {
         }
     }
 
+    /// The git command that is stopped (`merge`, `rebase`, ...). A bisect is
+    /// not one: it never stops on conflicts.
+    pub fn operation(&self) -> Option<&'static str> {
+        match self {
+            Self::Merging { .. } => Some("merge"),
+            Self::Rebasing { .. } => Some("rebase"),
+            Self::CherryPicking => Some("cherry-pick"),
+            Self::Reverting => Some("revert"),
+            Self::Bisecting | Self::Clean => None,
+        }
+    }
+
     /// Whether `--skip` applies (rebase, cherry-pick, revert).
     pub fn can_skip(&self) -> bool {
         matches!(
@@ -103,6 +115,20 @@ pub fn detect(git_dir: &Path) -> RepoState {
     RepoState::Clean
 }
 
+/// The commit the operation in `git_dir` is applying: what is merged, or
+/// the commit being replayed, picked or reverted (an octopus merge has one
+/// per line). Tells one stop on conflicts from the next.
+pub fn incoming_commit(git_dir: &Path) -> Option<String> {
+    let file = match detect(git_dir) {
+        RepoState::Merging { .. } => "MERGE_HEAD",
+        RepoState::Rebasing { .. } => "REBASE_HEAD",
+        RepoState::CherryPicking => "CHERRY_PICK_HEAD",
+        RepoState::Reverting => "REVERT_HEAD",
+        RepoState::Bisecting | RepoState::Clean => return None,
+    };
+    read_trimmed(&git_dir.join(file)).filter(|oid| !oid.is_empty())
+}
+
 /// The branch a detached HEAD goes back to once the rebase or bisect in
 /// `git_dir` ends. A bisect started detached names a commit instead.
 pub(crate) fn held_branch(git_dir: &Path) -> Option<String> {
@@ -138,7 +164,9 @@ mod tests {
                 message: Some("Merge branch 'feature'".into())
             }
         );
+        assert_eq!(incoming_commit(g).as_deref(), Some("x"));
         std::fs::remove_file(g.join("MERGE_HEAD")).expect("rm");
+        assert_eq!(incoming_commit(g), None);
 
         let rm = g.join("rebase-merge");
         std::fs::create_dir(&rm).expect("mkdir");

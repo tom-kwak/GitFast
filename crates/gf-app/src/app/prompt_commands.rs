@@ -190,7 +190,7 @@ impl App {
                 lines.push("file viewer / blame ⌘F find · Enter / ⌘G next · ⇧Enter / ⌘⇧G previous · Esc closes search".into());
                 lines.push("file viewer ⌥⌘B blame beside the lines · click a commit to find it in the history".into());
                 lines.push("⌘⇧F find in files · ↑/↓ matches · Enter opens the line (Esc comes back) · ⌘⏎ editor · ⌥⌘C/W/R case/word/regex · ⇥ file mask · Esc closes".into());
-                lines.push("conflict resolver: 1/2 use ours/theirs · [/] previous/next conflict · p/n previous/next difference · j next unresolved · e edit block · f edit result · ⌘Z / ⌘⇧Z undo/redo a choice · ⏎ continue once all are staged · ↑/↓ PgUp/PgDn scroll · Esc closes".into());
+                lines.push("conflict resolver: 1/2/3 use ours/theirs/both · [/] previous/next conflict · p/n previous/next difference · j next unresolved · e edit block · b show its base · f edit result · ⌘Z / ⌘⇧Z undo/redo a choice · ⏎ continue once all are staged · ↑/↓ PgUp/PgDn scroll · Esc closes".into());
                 lines.push(
                     "click a ref for its history · click diff lines to stage just those".into(),
                 );

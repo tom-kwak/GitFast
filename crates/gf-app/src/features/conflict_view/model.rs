@@ -1,24 +1,46 @@
-//! The worktree draft and the aligned rows of each conflicted region.
+//! The conflicted file as read, and the aligned rows of its comparison.
 
+use std::borrow::Cow;
 use std::ops::Range;
 use std::path::Path;
 use std::sync::Arc;
 
 use gf_git::ConflictDocument;
 use gf_git::conflict::{self, Choice, Segment};
+use gf_git::merge3::{self, Chunk, Origin};
 use gix_imara_diff::{Algorithm, Diff, InternedInput};
 
+use super::draft::{Draft, Resolution, Text};
+use super::whole::{Listing, Trouble};
 use crate::highlight::{self, Spans};
 use crate::widgets::{format::code_line, virtual_list::columns};
 
-pub(super) const MAX_LINES: usize = 30_000;
+/// Most lines the comparison lays out. A choice relays all rows on the UI
+/// thread: about 1 ms at this size, more than a frame at twice as many.
+pub(super) const MAX_LINES: usize = 100_000;
+
+pub(super) fn line_count(text: &str) -> usize {
+    text.lines().count()
+}
 
 #[derive(Debug)]
 pub(super) struct Block {
     pub segment: usize,
-    pub line: usize,
-    pub base_width: usize,
-    pub base: Vec<String>,
+    /// What both sides changed: the block's own base section, or else the
+    /// lines of the index version behind it. Empty when both added lines.
+    pub base: Option<Text>,
+}
+
+/// What a source line says about its side since the base.
+#[derive(Debug, Clone, Copy, PartialEq, Eq)]
+pub(super) enum Mark {
+    Same,
+    /// This side added or changed the line.
+    New,
+    /// The other side removed or changed the line.
+    Old,
+    /// Not known: no base, or both sides changed it.
+    Unknown,
 }
 
 #[derive(Debug, Clone, Copy, Default)]
@@ -35,6 +57,8 @@ pub(super) struct Source {
     pub spans: Vec<Spans>,
     pub regions: Vec<Range<usize>>,
     pub projected: bool,
+    /// Per line; empty when the versions could not be compared.
+    marks: Vec<Mark>,
 }
 
 // Locate the marker blocks in the index version. Keep every source-only
@@ -60,8 +84,7 @@ impl Source {
         }
         let mut from_index = false;
         let mut lines = projected.clone();
-        if let Some(text) = original.filter(|s| s.lines().take(MAX_LINES + 1).count() <= MAX_LINES)
-        {
+        if let Some(text) = original.filter(|s| line_count(s) <= MAX_LINES) {
             let source: Vec<_> = text.lines().collect();
             let pairs = align_lines(source.iter().copied(), projected.iter().copied());
             let mut positions = vec![0; projected.len() + 1];
@@ -98,7 +121,32 @@ impl Source {
             spans,
             regions,
             projected: !from_index,
+            marks: Vec::new(),
         }
+    }
+
+    pub fn mark(&self, line: usize) -> Mark {
+        self.marks.get(line).copied().unwrap_or(Mark::Unknown)
+    }
+
+    fn set_marks(&mut self, chunks: &[Chunk], side: Origin) {
+        self.marks = chunks
+            .iter()
+            .flat_map(|chunk| {
+                let lines = if side == Origin::Ours {
+                    &chunk.ours
+                } else {
+                    &chunk.theirs
+                };
+                let mark = match chunk.origin {
+                    Origin::Unchanged | Origin::Both => Mark::Same,
+                    Origin::Conflict => Mark::Unknown,
+                    origin if origin == side => Mark::New,
+                    Origin::Ours | Origin::Theirs => Mark::Old,
+                };
+                std::iter::repeat_n(mark, lines.len())
+            })
+            .collect();
     }
 }
 
@@ -120,13 +168,16 @@ pub(super) fn highlight_lines(path: &Path, lines: &[&str]) -> Vec<Spans> {
 pub struct Prepared {
     pub(super) original: Arc<ConflictDocument>,
     pub(super) segments: Option<Vec<Segment>>,
+    /// Why a file that is there on both sides has no blocks.
+    pub(super) trouble: Option<Trouble>,
+    /// The text shown of a file without blocks.
+    pub(super) listing: Option<Listing>,
     pub(super) blocks: Vec<Block>,
-    pub(super) common: Vec<Vec<String>>,
     pub(super) sources: [Source; 2],
-    pub(super) comparison: Arc<Layout>,
-    pub(super) common_width: usize,
-    pub(super) base_width: usize,
-    pub(super) base: Vec<String>,
+    /// Where every draft of this file starts.
+    pub(super) draft: Draft,
+    /// How the work tree file ends its lines.
+    pub(super) line_end: &'static str,
 }
 
 impl Prepared {
@@ -134,51 +185,45 @@ impl Prepared {
         let segments = document
             .worktree
             .as_deref()
-            .filter(|text| text.lines().take(MAX_LINES + 1).count() <= MAX_LINES)
-            .and_then(|text| conflict::parse_with_width(text, document.marker_width));
-        let mut blocks = Vec::new();
-        let mut common = Vec::new();
-        let mut line = 1;
+            .filter(|text| line_count(text) <= MAX_LINES)
+            .and_then(|text| {
+                conflict::parse_with_sources(
+                    text,
+                    document.marker_width,
+                    document.sources.each_ref().map(Option::as_deref),
+                )
+            });
+        let unclear_markers = segments.is_none()
+            && document.worktree.as_deref().is_some_and(|text| {
+                line_count(text) <= MAX_LINES && conflict::has_markers(text, document.marker_width)
+            });
+        let crlf = document
+            .worktree
+            .as_deref()
+            .and_then(|text| text.split_inclusive('\n').next())
+            .is_some_and(|line| line.ends_with("\r\n"));
+        let mut blocks: Vec<Block> = Vec::new();
+        let mut gaps = Vec::new();
         for (segment, entry) in segments.iter().flatten().enumerate() {
             match entry {
                 Segment::Common(text) => {
-                    let lines: Vec<_> = text.lines().map(str::to_owned).collect();
-                    line += lines.len();
-                    common.push(lines);
+                    gaps.push(Arc::new(Text::new(text.clone())));
                 }
                 Segment::Conflict(block) => {
+                    // Between two blocks, or at an end of the file.
+                    if gaps.len() == blocks.len() {
+                        gaps.push(Arc::default());
+                    }
                     blocks.push(Block {
                         segment,
-                        line,
-                        base_width: display_width(
-                            block.base.as_deref().unwrap_or_default().lines(),
-                        ),
-                        base: block
-                            .base
-                            .as_deref()
-                            .unwrap_or_default()
-                            .lines()
-                            .map(str::to_owned)
-                            .collect(),
+                        base: block.base.clone().map(Text::new),
                     });
-                    line += 3
-                        + block.ours.lines().count()
-                        + block.theirs.lines().count()
-                        + block
-                            .base
-                            .as_ref()
-                            .map_or(0, |base| 1 + base.lines().count());
-                    common.push(Vec::new());
                 }
             }
         }
-        let base: Vec<String> = document.sources[0]
-            .as_deref()
-            .unwrap_or_default()
-            .lines()
-            .take(MAX_LINES)
-            .map(str::to_owned)
-            .collect();
+        if gaps.len() == blocks.len() {
+            gaps.push(Arc::default());
+        }
         let sources = [false, true].map(|right| {
             if blocks.is_empty() {
                 return Source::default();
@@ -190,23 +235,86 @@ impl Prepared {
                 right,
             )
         });
-        let common_width = display_width(common.iter().flatten().map(String::as_str));
-        let base_width = display_width(base.iter().map(String::as_str));
-        let comparison = Layout::compare(&sources, &blocks, &common);
-        let context: Vec<_> = common.iter().flatten().map(String::as_str).collect();
-        let _ = comparison.result_spans.set(highlight_lines(path, &context));
-        let comparison = Arc::new(comparison);
-        Self {
+        let mut file = Self {
             original: Arc::new(document),
             segments,
+            trouble: None,
+            listing: None,
             blocks,
-            common,
             sources,
-            comparison,
-            common_width,
-            base_width,
-            base,
+            draft: Draft::default(),
+            line_end: if crlf { "\r\n" } else { "\n" },
+        };
+        if !file.blocks.is_empty() {
+            file.compare_with_base();
+            let comparison = Layout::compare(&file.sources, &gaps);
+            let context: Vec<_> = gaps
+                .iter()
+                .flat_map(|gap| &gap.lines)
+                .map(String::as_str)
+                .collect();
+            let _ = comparison.result_spans.set(highlight_lines(path, &context));
+            file.draft = Draft::new(gaps, Arc::new(comparison));
+        } else {
+            if file.original.present[1] && file.original.present[2] {
+                file.trouble = Trouble::of(&file.original, unclear_markers);
+            }
+            file.listing = Listing::of(&file, path);
         }
+        file
+    }
+
+    /// Finds out which side changed what, and what each block was before.
+    /// Only explains the file: Git's merge in the work tree stays as it is.
+    fn compare_with_base(&mut self) {
+        let Some(base) = self
+            .index_text(0)
+            .map(Cow::into_owned)
+            .filter(|base| line_count(base) <= MAX_LINES)
+            .filter(|_| !self.sources.iter().any(|source| source.projected))
+        else {
+            return;
+        };
+        let lines: Vec<_> = base.lines().collect();
+        let [ours, theirs] = self
+            .sources
+            .each_ref()
+            .map(|source| source.lines.iter().map(String::as_str).collect::<Vec<_>>());
+        let chunks = merge3::compare(&lines, &ours, &theirs);
+        self.sources[0].set_marks(&chunks, Origin::Ours);
+        self.sources[1].set_marks(&chunks, Origin::Theirs);
+        let whole: Vec<_> = base.split_inclusive('\n').collect();
+        for (n, block) in self.blocks.iter_mut().enumerate() {
+            if block.base.is_none() {
+                let [ours, theirs] = self.sources.each_ref().map(|s| s.regions[n].clone());
+                block.base = merge3::base_of(&chunks, ours, theirs)
+                    .and_then(|lines| whole.get(lines))
+                    .map(|lines| Text::new(lines.concat()));
+            }
+        }
+    }
+
+    /// A version from the index (base, ours, theirs) with the line ends it
+    /// has in the work tree.
+    pub(super) fn index_text(&self, stage: usize) -> Option<Cow<'_, str>> {
+        let text = self.original.sources[stage].as_deref()?;
+        // Git turned the line ends of the whole file on checkout, unless a
+        // side has some of its own.
+        let converted = self.line_end == "\r\n"
+            && !self.original.sources[1..]
+                .iter()
+                .flatten()
+                .any(|side| side.contains("\r\n"));
+        Some(if converted {
+            text.replace('\n', "\r\n").into()
+        } else {
+            text.into()
+        })
+    }
+
+    /// Block `n` as the file has it, markers included.
+    pub(super) fn raw(&self, n: usize) -> &str {
+        self.block(n).map_or("", conflict::Block::raw)
     }
 
     pub(super) fn block(&self, n: usize) -> Option<&conflict::Block> {
@@ -216,70 +324,95 @@ impl Prepared {
         }
     }
 
-    pub(super) fn has_following_content(&self, n: usize) -> bool {
-        self.segments
-            .as_ref()
-            .zip(self.blocks.get(n))
-            .is_some_and(|(segments, block)| block.segment + 1 < segments.len())
+    /// `=======` lines the sides of block `n` have of their own.
+    pub(super) fn own_separators(&self, n: usize) -> usize {
+        let count = |text: &str| conflict::separator_count(text, self.original.marker_width);
+        self.block(n)
+            .map_or(0, |block| count(&block.ours) + count(&block.theirs))
     }
 
-    pub(super) fn resolved_text(&self, n: usize, resolution: &Resolution) -> Option<String> {
-        let text = match resolution {
-            Resolution::Edited(text) => return Some(text.clone()),
-            Resolution::Side(choice) => {
-                let mut text = self.block(n)?.resolve(*choice);
-                let stage = match choice {
-                    Choice::Ours | Choice::BothTheirsFirst => 1,
-                    Choice::Theirs | Choice::Both => 2,
-                    Choice::Base => 0,
-                };
-                let source = self.original.sources[stage].as_deref();
-                if !self.has_following_content(n)
-                    && let Some(source) = source.filter(|src| !src.ends_with('\n'))
-                    && let Some(tail) = text.lines().next_back()
-                    && !tail.is_empty()
-                    && source.ends_with(tail)
-                {
-                    let end = text
-                        .strip_suffix("\r\n")
-                        .or_else(|| text.strip_suffix('\n'))
-                        .map(str::len);
-                    if let Some(end) = end {
-                        text.truncate(end);
-                    }
-                }
-                text
-            }
+    /// The choice that makes block `n` read `text`, if one does. At the
+    /// `end` of the file its last line may lack its end.
+    pub(super) fn choice_of(&self, n: usize, text: &str, end: bool) -> Option<Choice> {
+        let block = self.block(n)?;
+        [
+            Choice::Ours,
+            Choice::Theirs,
+            Choice::Both,
+            Choice::BothTheirsFirst,
+        ]
+        .into_iter()
+        .find(|choice| {
+            let whole = block.resolve(*choice);
+            whole == text || (end && !text.is_empty() && without_line_end(&whole) == Some(text))
+        })
+    }
+
+    /// What `choice` puts in block `n`. `None` without a base to use.
+    pub(super) fn choice_text(&self, n: usize, choice: Choice, followed: bool) -> Option<String> {
+        let mut text = match choice {
+            Choice::Base => self.blocks.get(n)?.base.as_ref()?.text.clone(),
+            _ => self.block(n)?.resolve(choice),
         };
+        if followed {
+            if !text.is_empty() && !text.ends_with('\n') {
+                text.push_str(self.line_end);
+            }
+            return Some(text);
+        }
+        // Markers stand on lines of their own, so a last line without its
+        // end got one there. Give it back as the version has it.
+        let stage = match choice {
+            Choice::Ours | Choice::BothTheirsFirst => 1,
+            Choice::Theirs | Choice::Both => 2,
+            Choice::Base => 0,
+        };
+        if let Some(source) = self.original.sources[stage]
+            .as_deref()
+            .filter(|source| !source.ends_with('\n'))
+            && let Some(tail) = text.lines().next_back()
+            && !tail.is_empty()
+            && source.ends_with(tail)
+            && let Some(end) = without_line_end(&text).map(str::len)
+        {
+            text.truncate(end);
+        }
         Some(text)
     }
+}
+
+fn without_line_end(text: &str) -> Option<&str> {
+    text.strip_suffix("\r\n")
+        .or_else(|| text.strip_suffix('\n'))
+}
+
+/// The stretches where `new` differs from `old`.
+pub(super) fn line_hunks(old: &[&str], new: &[&str]) -> Vec<(Range<usize>, Range<usize>)> {
+    let mut input = InternedInput::default();
+    input.update_before(old.iter().copied());
+    input.update_after(new.iter().copied());
+    let mut diff = Diff::compute(Algorithm::Histogram, &input);
+    diff.postprocess_lines(&input);
+    let range = |r: Range<u32>| r.start as usize..r.end as usize;
+    diff.hunks()
+        .map(|hunk| (range(hunk.before), range(hunk.after)))
+        .collect()
 }
 
 fn align_lines<'a>(
     ours: impl Iterator<Item = &'a str>,
     theirs: impl Iterator<Item = &'a str>,
 ) -> Vec<Pair> {
-    let mut input = InternedInput::default();
-    input.update_before(ours);
-    input.update_after(theirs);
-    let mut diff = Diff::compute(Algorithm::Histogram, &input);
-    diff.postprocess_lines(&input);
+    let (ours, theirs): (Vec<_>, Vec<_>) = (ours.collect(), theirs.collect());
     let mut pairs = Vec::new();
     let (mut before, mut after) = (0, 0);
-    for hunk in diff.hunks() {
-        let left = hunk.before.start as usize..hunk.before.end as usize;
-        let right = hunk.after.start as usize..hunk.after.end as usize;
+    for (left, right) in line_hunks(&ours, &theirs) {
         append(&mut pairs, before..left.start, after..right.start, false);
         before = left.end;
         after = right.end;
         append(&mut pairs, left, right, true);
     }
-    append(
-        &mut pairs,
-        before..input.before.len(),
-        after..input.after.len(),
-        false,
-    );
+    append(&mut pairs, before..ours.len(), after..theirs.len(), false);
     pairs
 }
 
@@ -293,32 +426,44 @@ fn append(out: &mut Vec<Pair>, ours: Range<usize>, theirs: Range<usize>, changed
     }
 }
 
-#[derive(Debug, Clone, PartialEq, Eq)]
-pub(super) enum Resolution {
-    Side(Choice),
-    Edited(String),
-}
-
 #[derive(Debug, Clone, Copy)]
 pub(super) enum ResultLine {
-    Common { segment: usize, line: usize },
+    Gap { gap: usize, line: usize },
     Block { block: usize, line: usize },
-    Edited(usize),
 }
 
 impl ResultLine {
-    pub fn text<'a>(
-        self,
-        layout: &'a Layout,
-        file: &'a Prepared,
-        blocks: &'a [Arc<Vec<String>>],
-    ) -> &'a str {
+    pub fn text(self, draft: &Draft) -> &str {
         match self {
-            Self::Common { segment, line } => &file.common[segment][line],
-            Self::Block { block, line } => &blocks[block][line],
-            Self::Edited(line) => &layout.edited_lines[line],
+            Self::Gap { gap, line } => &draft.gap(gap).lines[line],
+            Self::Block { block, line } => draft
+                .chosen(block)
+                .map_or("", |chosen| &chosen.text.lines[line]),
         }
     }
+}
+
+/// Where a result line outside the conflicts comes from.
+#[derive(Debug, Clone, Copy, Default, PartialEq, Eq)]
+pub(super) enum Author {
+    #[default]
+    Both,
+    /// One side's change.
+    Side,
+    /// Neither side: written by hand, or by a merge tool.
+    Hand,
+}
+
+/// What a row of the comparison is.
+#[derive(Debug, Clone, Copy, Default, PartialEq, Eq)]
+pub(super) enum Role {
+    /// A line of the files.
+    #[default]
+    Line,
+    /// The actions of a conflict block, above its lines.
+    Bar(usize),
+    /// Line `line` of what block `block` was in the base, under its bar.
+    Base { block: usize, line: usize },
 }
 
 /// One line of the comparison: what each side and the result show there.
@@ -326,15 +471,21 @@ impl ResultLine {
 pub(super) struct Row {
     pub sources: Pair,
     pub result: Option<ResultLine>,
-    /// A change only one side made, which Git merged without a conflict.
+    /// Outside the conflicts, a line only one side has.
     pub change: bool,
-    /// The conflict block the line belongs to.
+    pub author: Author,
+    /// The conflict block the line belongs to. Not set for its bar and its
+    /// base, which are no lines of the files.
     pub block: Option<usize>,
+    pub role: Role,
 }
 
 impl Row {
-    pub fn result(self) -> Option<ResultLine> {
-        self.result
+    fn of(role: Role) -> Self {
+        Self {
+            role,
+            ..Self::default()
+        }
     }
 
     fn blank(block: Option<usize>) -> Self {
@@ -350,26 +501,22 @@ pub(super) struct Layout {
     pub rows: Vec<Row>,
     pub result_spans: std::sync::OnceLock<Vec<Spans>>,
     pub numbers: Vec<usize>,
-    edited_lines: Vec<String>,
     /// Rows of each conflict block; never empty.
     pub blocks: Vec<Range<usize>>,
+    /// The row of each block's bar.
+    pub bars: Vec<usize>,
     pub differences: Vec<Vec<usize>>,
 }
 
 impl Layout {
-    fn compare(sources: &[Source; 2], blocks: &[Block], common: &[Vec<String>]) -> Self {
+    pub fn compare(sources: &[Source; 2], gaps: &[Arc<Text>]) -> Self {
         let mut layout = Self::default();
         let mut start = [0, 0];
-        for (n, block) in blocks.iter().enumerate() {
+        for (n, gap) in gaps.iter().enumerate().take(sources[0].regions.len()) {
             let ranges = sources.each_ref().map(|s| s.regions[n].clone());
             let end = ranges.each_ref().map(|r| r.start);
-            let segment = block.segment.checked_sub(1);
-            layout.context(
-                sources,
-                start,
-                end,
-                segment.map(|i| (i, common[i].as_slice())),
-            );
+            layout.context(sources, start, end, n, &gap.lines);
+            layout.rows.push(Row::of(Role::Bar(n)));
             let first = layout.rows.len();
             let differences = layout.source_rows(
                 sources,
@@ -383,15 +530,9 @@ impl Layout {
             layout.differences.push(differences);
             start = ranges.map(|r| r.end);
         }
-        if let Some(block) = blocks.last() {
+        if let Some(gap) = gaps.last() {
             let end = sources.each_ref().map(|s| s.lines.len());
-            let segment = block.segment + 1;
-            layout.context(
-                sources,
-                start,
-                end,
-                common.get(segment).map(|lines| (segment, lines.as_slice())),
-            );
+            layout.context(sources, start, end, gaps.len() - 1, &gap.lines);
         }
         layout.finish();
         layout
@@ -404,12 +545,13 @@ impl Layout {
         sources: &[Source; 2],
         start: [usize; 2],
         end: [usize; 2],
-        context: Option<(usize, &[String])>,
+        gap_index: usize,
+        lines: &[String],
     ) {
-        let Some((segment, lines)) = context.filter(|(_, lines)| !lines.is_empty()) else {
+        if lines.is_empty() {
             self.source_rows(sources, start, end, None);
             return;
-        };
+        }
         let mut positions = start;
         let mut alignments = [0, 1].map(|side| {
             align_lines(
@@ -437,18 +579,33 @@ impl Layout {
             self.source_rows(sources, gap, positions, None);
             if line < lines.len() {
                 let [ours, theirs] = matches;
-                let changed =
-                    ours.map(|i| &sources[0].lines[i]) != theirs.map(|i| &sources[1].lines[i]);
+                let texts = [0, 1].map(|side| matches[side].map(|i| &sources[side].lines[i]));
+                let holds = [0, 1].map(|side| texts[side] == Some(&lines[line]));
+                let author = match holds {
+                    [false, false] => Author::Hand,
+                    [true, true] => Author::Both,
+                    [ours_only, _] => {
+                        // The other side's old text is no change.
+                        let side = usize::from(!ours_only);
+                        match matches[side].map(|i| sources[side].mark(i)) {
+                            Some(Mark::New | Mark::Unknown) => Author::Side,
+                            _ => Author::Both,
+                        }
+                    }
+                };
                 self.rows.push(Row {
                     sources: Pair {
                         ours,
                         theirs,
-                        changed,
+                        changed: texts[0] != texts[1],
                     },
-                    result: Some(ResultLine::Common { segment, line }),
-                    // A merged line one side lacks: the other side added it.
+                    result: Some(ResultLine::Gap {
+                        gap: gap_index,
+                        line,
+                    }),
                     change: ours.is_none() || theirs.is_none(),
-                    block: None,
+                    author,
+                    ..Row::default()
                 });
                 for side in 0..2 {
                     positions[side] += usize::from(matches[side].is_some());
@@ -488,16 +645,16 @@ impl Layout {
                 result: None,
                 change: block.is_none(),
                 block,
+                ..Row::default()
             });
         }
         differences
     }
 
-    pub fn with_results(
-        &self,
-        result: &[Arc<Vec<String>>],
-        choices: &[Option<Resolution>],
-    ) -> Self {
+    /// The comparison with the results of the blocks in it, and `base(n)`
+    /// rows for the base of block `n`.
+    pub fn with_results(&self, draft: &Draft, base: impl Fn(usize) -> usize) -> Self {
+        let count = |n: usize| draft.chosen(n).map_or(0, |c| c.text.lines.len());
         let mut layout = Self {
             differences: vec![Vec::new(); self.blocks.len()],
             ..Self::default()
@@ -505,7 +662,7 @@ impl Layout {
         // Result lines a block has beyond its rows follow its last row.
         let flush = |layout: &mut Self, block: Option<usize>, next: usize| {
             if let Some(n) = block {
-                layout.rows.extend((next..result[n].len()).map(|line| Row {
+                layout.rows.extend((next..count(n)).map(|line| Row {
                     result: Some(ResultLine::Block { block: n, line }),
                     ..Row::blank(Some(n))
                 }));
@@ -521,15 +678,20 @@ impl Layout {
             }
             let Some(n) = row.block else {
                 layout.rows.push(row);
+                if let Role::Bar(block) = row.role {
+                    let lines = 0..base(block);
+                    let lines = lines.map(|line| Row::of(Role::Base { block, line }));
+                    layout.rows.extend(lines);
+                }
                 continue;
             };
             let sources = row.sources;
-            let belongs = match choices[n] {
+            let belongs = match draft.resolution(n) {
                 Some(Resolution::Side(Choice::Ours)) => sources.ours.is_some(),
                 Some(Resolution::Side(Choice::Theirs)) => sources.theirs.is_some(),
                 _ => true,
             };
-            let line = (belongs && next < result[n].len()).then_some(ResultLine::Block {
+            let line = (belongs && next < count(n)).then_some(ResultLine::Block {
                 block: n,
                 line: next,
             });
@@ -547,90 +709,18 @@ impl Layout {
         layout
     }
 
-    pub fn with_file_edit(
-        &self,
-        file: &Prepared,
-        blocks: &[Arc<Vec<String>>],
-        choices: &[Option<Resolution>],
-        text: &str,
-    ) -> Self {
-        let mut layout = Self {
-            edited_lines: text.lines().map(str::to_owned).collect(),
-            differences: vec![Vec::new(); self.blocks.len()],
-            ..Self::default()
-        };
-        // The preview has empty result cells for unresolved blocks. Their
-        // source text lets handwritten replacements align with those rows.
-        let anchors: Vec<_> = self
-            .rows
-            .iter()
-            .map(|row| match row.result {
-                Some(line) => Some(line.text(self, file, blocks)),
-                None if row.block.is_some_and(|n| choices[n].is_none()) => row
-                    .sources
-                    .ours
-                    .map(|i| file.sources[0].lines[i].as_str())
-                    .or_else(|| {
-                        row.sources
-                            .theirs
-                            .map(|i| file.sources[1].lines[i].as_str())
-                    }),
-                None => None,
-            })
-            .collect();
-        let mut pairs = align_lines(
-            anchors.iter().copied().flatten(),
-            layout.edited_lines.iter().map(String::as_str),
-        )
-        .into_iter()
-        .peekable();
-        let last_anchor = anchors.iter().rposition(Option::is_some);
-        for (i, row) in self.rows.iter().copied().enumerate() {
-            let anchored = anchors[i].is_some();
-            if anchored {
-                while pairs.peek().is_some_and(|pair| pair.ours.is_none()) {
-                    layout.push_edited_line(pairs.next().and_then(|pair| pair.theirs), row.block);
-                }
-            }
-            if let Some(n) = row.block
-                && self.differences[n].binary_search(&i).is_ok()
-            {
-                layout.differences[n].push(layout.rows.len());
-            }
-            let result = anchored
-                .then(|| pairs.next())
-                .flatten()
-                .and_then(|pair| pair.theirs)
-                .map(ResultLine::Edited);
-            layout.rows.push(Row { result, ..row });
-            if last_anchor == Some(i) {
-                for pair in pairs.by_ref() {
-                    layout.push_edited_line(pair.theirs, row.block);
-                }
-            }
-        }
-        for pair in pairs {
-            layout.push_edited_line(pair.theirs, None);
-        }
-        layout.finish();
-        layout
-    }
-
-    fn push_edited_line(&mut self, line: Option<usize>, block: Option<usize>) {
-        self.rows.push(Row {
-            result: line.map(ResultLine::Edited),
-            ..Row::blank(block)
-        });
-    }
-
     /// Numbers the result lines and indexes blocks.
     fn finish(&mut self) {
         let mut number = 0;
         self.numbers = Vec::with_capacity(self.rows.len());
         self.blocks.clear();
+        self.bars.clear();
         for (i, row) in self.rows.iter().enumerate() {
             self.numbers.push(number);
             number += usize::from(row.result.is_some());
+            if let Role::Bar(_) = row.role {
+                self.bars.push(i);
+            }
             if let Some(n) = row.block {
                 if self.blocks.len() <= n {
                     self.blocks.resize(n + 1, i..i);
@@ -648,7 +738,13 @@ impl Layout {
         }
     }
 
+    /// All rows of `block`, from its bar.
+    pub fn span(&self, block: usize) -> Option<Range<usize>> {
+        Some(*self.bars.get(block)?..self.blocks.get(block)?.end)
+    }
+
     /// The block row `row` belongs to.
+    #[cfg(test)]
     pub fn block_at(&self, row: usize) -> Option<usize> {
         self.rows.get(row)?.block
     }
@@ -677,7 +773,6 @@ impl Layout {
         rows.splice(at..at, insert);
         let mut layout = Self {
             rows,
-            edited_lines: self.edited_lines.clone(),
             differences: self
                 .differences
                 .iter()
@@ -695,34 +790,13 @@ impl Layout {
     }
 }
 
-pub(super) fn draft(
-    file: &Prepared,
-    resolutions: &[Option<Resolution>],
-    keep_markers: bool,
-) -> Option<String> {
-    let mut text = String::new();
-    let mut next = resolutions.iter().enumerate();
-    for segment in file.segments.as_ref()? {
-        match segment {
-            Segment::Common(common) => text.push_str(common),
-            Segment::Conflict(_) => {
-                let (n, choice) = next.next()?;
-                if let Some(choice) = choice {
-                    text.push_str(&file.resolved_text(n, choice)?);
-                } else if keep_markers {
-                    text.push_str(&conflict::render(std::slice::from_ref(segment), &[]));
-                } else {
-                    return None;
-                }
-            }
-        }
-    }
-    Some(text)
-}
-
 #[cfg(test)]
 mod tests {
     use super::*;
+
+    fn gaps(texts: [&str; 2]) -> Vec<Arc<Text>> {
+        texts.map(|text| Arc::new(Text::new(text.into()))).into()
+    }
 
     #[test]
     fn result_aligns_with_source_only_context_and_keeps_choices_anchored() {
@@ -746,21 +820,10 @@ mod tests {
                 true,
             ),
         ];
-        let blocks = [Block {
-            segment: 1,
-            line: 3,
-            base_width: 0,
-            base: Vec::new(),
-        }];
-        let common = [
-            vec!["start".into(), "added on right".into()],
-            Vec::new(),
-            vec!["end".into()],
-        ];
-        let layout = Layout::compare(&sources, &blocks, &common).with_results(
-            &[Arc::new(vec!["b".into(), "extra".into()])],
-            &[Some(Resolution::Edited("b\nextra\n".into()))],
-        );
+        let gaps = gaps(["start\nadded on right\n", "end\n"]);
+        let comparison = Arc::new(Layout::compare(&sources, &gaps));
+        let draft = Draft::new(gaps, comparison.clone()).with_edit(0, "b\nextra\n".into());
+        let layout = comparison.with_results(&draft, |_| 0);
         let row = |n: usize| layout.rows[n];
         // Only main has it: feature removed it, a change Git merged.
         assert!(matches!(
@@ -784,14 +847,14 @@ mod tests {
         ));
         assert!(matches!(
             row(2).result,
-            Some(ResultLine::Common { line: 1, .. })
+            Some(ResultLine::Gap { line: 1, .. })
         ));
         assert!(row(2).change);
         // The block: the edited result runs one line past its sources.
         assert_eq!(layout.blocks.len(), 1);
-        assert_eq!(layout.blocks[0], 3..5);
+        assert_eq!((layout.bars[0], layout.blocks[0].clone()), (3, 4..6));
         assert!(matches!(
-            row(4),
+            row(5),
             Row {
                 sources: Pair {
                     ours: None,
@@ -803,9 +866,20 @@ mod tests {
                 ..
             }
         ));
-        assert!(row(5).block.is_none() && !row(5).change);
-        assert_eq!(layout.differences[0], [3]);
-        assert_eq!(layout.numbers[5], 4);
+        assert!(row(6).block.is_none() && !row(6).change);
+        assert_eq!(layout.differences[0], [4]);
+        assert_eq!(layout.numbers[6], 4);
+
+        // Its base goes between the bar and the lines, and moves the rest.
+        let based = comparison.with_results(&draft, |_| 2);
+        assert_eq!((based.bars[0], based.blocks[0].clone()), (3, 6..8));
+        assert_eq!(based.span(0), Some(3..8));
+        assert_eq!(based.rows[5].role, Role::Base { block: 0, line: 1 });
+        assert_eq!(based.differences[0], [6]);
+        assert_eq!(
+            based.numbers[8], layout.numbers[6],
+            "no lines of the result"
+        );
     }
 
     #[test]
@@ -817,14 +891,7 @@ mod tests {
             Source::new(Path::new("x.txt"), &segments, Some("a\nx\nb\n"), false),
             Source::new(Path::new("x.txt"), &segments, Some("a\ny\nb\n"), true),
         ];
-        let blocks = [Block {
-            segment: 1,
-            line: 2,
-            base_width: 0,
-            base: Vec::new(),
-        }];
-        let common = [vec!["a".into()], Vec::new(), vec!["b".into()]];
-        let layout = Layout::compare(&sources, &blocks, &common);
+        let layout = Layout::compare(&sources, &gaps(["a\n", "b\n"]));
         let block = layout.blocks[0].clone();
         assert_eq!(block.len(), 1);
         assert_eq!(layout.block_at(block.start), Some(0));

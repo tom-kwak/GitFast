@@ -488,9 +488,12 @@ impl App {
             Some(Modal::Conflict(tab, conflict)) => {
                 let editor = conflict.view(
                     t,
-                    &tab.conflict_files,
-                    &tab.conflict_drafts,
-                    &tab.conflict_completed,
+                    crate::features::conflict_view::Files {
+                        left: &tab.conflict_files,
+                        drafts: &tab.conflict_drafts,
+                        completed: &tab.conflict_completed,
+                        undoable: Self::undoable_resolution(tab),
+                    },
                     cx.snapshot,
                     Self::finish_label(tab),
                 );

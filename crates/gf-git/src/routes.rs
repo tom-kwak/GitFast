@@ -315,6 +315,12 @@ impl Repository {
         ConflictOps::take_side(&self.cli, path, side).await
     }
 
+    /// Brings the conflict of `path` back as Git left it, also after it was
+    /// staged. What the file holds now is lost.
+    pub async fn restore_conflict(&self, path: &Path) -> Result<()> {
+        ConflictOps::restore_conflict(&self.cli, path).await
+    }
+
     // ---- DiffOps
     /// Reads the full file from the requested version, up to the preview size limit.
     pub async fn file_bytes(&self, path: &Path, version: &FileVersion) -> Result<Vec<u8>> {

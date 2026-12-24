@@ -484,7 +484,7 @@ impl State {
                         t,
                         &snap.status.entries[file.entry],
                         file,
-                        &snap.lines,
+                        snap,
                         depth,
                         cx.staging,
                     )

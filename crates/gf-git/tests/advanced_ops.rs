@@ -1103,3 +1103,245 @@ async fn choosing_the_missing_conflict_side_stages_a_deletion() {
     assert!(!repo.path().join(path).exists());
     assert_eq!(repo.git(&["diff", "--cached", "--name-status"]), "D\tf.txt");
 }
+
+/// `f` in conflict between main (`ours`) and topic (`theirs`); `None` for a
+/// side that deletes it. `attributes` go in .gitattributes.
+fn conflict_of(attributes: &str, base: &[u8], sides: [Option<&[u8]>; 2]) -> TestRepo {
+    let repo = TestRepo::new();
+    let put = |bytes: Option<&[u8]>| match bytes {
+        Some(bytes) => std::fs::write(repo.path().join("f"), bytes).unwrap(),
+        None => std::fs::remove_file(repo.path().join("f")).unwrap(),
+    };
+    repo.write(".gitattributes", attributes);
+    put(Some(base));
+    repo.commit_all("base");
+    repo.git(&["switch", "-qc", "topic"]);
+    put(sides[1]);
+    repo.commit_all("theirs");
+    repo.git(&["switch", "-q", "main"]);
+    put(sides[0]);
+    repo.commit_all("ours");
+    let _ = repo.git_output(&["merge", "topic"]);
+    repo
+}
+
+/// "가격", "정가" and "할인가" in CP949.
+const KO: [&[u8]; 3] = [
+    b"\xb0\xa1\xb0\xdd\n",
+    b"\xc1\xa4\xb0\xa1\n",
+    b"\xc7\xd2\xc0\xce\xb0\xa1\n",
+];
+
+#[tokio::test]
+async fn a_conflict_that_is_not_utf8_is_read_and_saved_in_its_encoding() {
+    let repo = conflict_of("", KO[0], [Some(KO[1]), Some(KO[2])]);
+    let r = open(&repo).await;
+    let path = Path::new("f");
+    let doc = r.conflict_document(path).await.unwrap();
+    assert_eq!(doc.encoding.name(), "EUC-KR");
+    assert_eq!(doc.sources[0].as_deref(), Some("가격\n"));
+    assert_eq!(doc.sources[2].as_deref(), Some("할인가\n"));
+    assert!(doc.worktree.as_deref().unwrap().contains("정가\n======="));
+
+    let before = std::fs::read(repo.path().join("f")).unwrap();
+    let error = r
+        .save_conflict_result(path, &doc, "가격 🎉\n")
+        .await
+        .expect_err("no such character");
+    assert!(error.to_string().contains("EUC-KR"), "{error}");
+    assert_eq!(std::fs::read(repo.path().join("f")).unwrap(), before);
+
+    // Markers count in any encoding.
+    assert!(r.mark_conflict_resolved(path).await.is_err());
+    r.save_conflict_result(path, &doc, "정가\n할인가\n")
+        .await
+        .unwrap();
+    assert_eq!(
+        repo.git_output(&["show", ":f"]).stdout,
+        [KO[1], KO[2]].concat()
+    );
+}
+
+#[tokio::test]
+async fn what_is_no_text_says_what_it_is() {
+    use gf_git::Content;
+    let path = Path::new("f");
+    let read = async |repo: &TestRepo| open(repo).await.conflict_document(path).await.unwrap();
+
+    let repo = conflict_of("", b"x\0base", [Some(b"x\0ou"), Some(b"x\0their")]);
+    let doc = read(&repo).await;
+    assert_eq!(doc.contents[1..], [Content::Binary(4), Content::Binary(7)]);
+    assert_eq!(doc.worktree, None);
+
+    let repo = conflict_of(
+        "",
+        b"\xff\xfea\0",
+        [Some(b"\xff\xfeb\0"), Some(b"\xff\xfec\0")],
+    );
+    assert_eq!(read(&repo).await.contents[1], Content::Utf16(4));
+
+    // Each side in an encoding of its own: no safe way to join them.
+    let repo = conflict_of("", b"a\n", [Some(KO[1]), Some("할인가\n".as_bytes())]);
+    let doc = read(&repo).await;
+    assert_eq!(doc.contents[1], Content::UnknownEncoding(5));
+    assert_eq!(doc.sources[2].as_deref(), Some("할인가\n"));
+    assert_eq!(doc.worktree, None);
+
+    let big = vec![b'x'; gf_git::FILE_PREVIEW_LIMIT + 1];
+    let repo = conflict_of("", b"a\n", [Some(&big), Some(b"b\n")]);
+    let size = big.len() as u64;
+    let doc = read(&repo).await;
+    assert_eq!(doc.contents[1], Content::TooLarge(size));
+    assert!(matches!(doc.on_disk, Content::TooLarge(on_disk) if on_disk > size));
+
+    // The attribute settles what a guess would get wrong.
+    let repo = conflict_of(
+        "f encoding=latin2\n",
+        b"\xb1\n",
+        [Some(b"\xb3\n"), Some(b"\xb6\n")],
+    );
+    assert_eq!(read(&repo).await.sources[1].as_deref(), Some("ł\n"));
+
+    // Checked out in another encoding than it is stored in.
+    let repo = conflict_of(
+        "f working-tree-encoding=EUC-KR\n",
+        KO[0],
+        [Some(KO[1]), Some(KO[2])],
+    );
+    let doc = read(&repo).await;
+    assert_eq!(
+        doc.on_disk,
+        Content::UnknownEncoding(std::fs::metadata(repo.path().join("f")).unwrap().len())
+    );
+}
+
+#[tokio::test]
+async fn a_conflict_comes_back_after_editing_staging_or_deleting() {
+    let path = Path::new("f");
+    let unmerged = |repo: &TestRepo| repo.git(&["ls-files", "--unmerged", "f"]);
+    let disk = |repo: &TestRepo| std::fs::read_to_string(repo.path().join("f")).ok();
+
+    let repo = conflict_of("", b"base\n", [Some(b"ours\n"), Some(b"theirs\n")]);
+    let r = open(&repo).await;
+    let stages = unmerged(&repo);
+    repo.write("f", "edited by hand\n");
+    r.restore_conflict(path).await.unwrap();
+    let marked = disk(&repo).unwrap();
+    assert!(marked.contains("ours\n=======\ntheirs\n"), "{marked}");
+    repo.write("f", "merged\n");
+    repo.git(&["add", "f"]);
+    r.restore_conflict(path).await.unwrap();
+    assert_eq!(unmerged(&repo), stages);
+    assert_eq!(disk(&repo).unwrap(), marked);
+
+    // One side deleted the file: staged either way, both come back.
+    let repo = conflict_of("", b"base\n", [None, Some(b"theirs\n")]);
+    let r = open(&repo).await;
+    let stages = unmerged(&repo);
+    for side in [Side::Ours, Side::Theirs] {
+        r.take_side(path, side).await.unwrap();
+        assert_eq!(unmerged(&repo), "");
+        r.restore_conflict(path).await.unwrap();
+        assert_eq!(unmerged(&repo), stages);
+        assert_eq!(disk(&repo).as_deref(), Some("theirs\n"));
+    }
+
+    // Nothing to go by: refused, and the file is left alone.
+    let repo = conflict_of("", b"base\n", [Some(b"ours\n"), Some(b"theirs\n")]);
+    repo.write("f", "merged\n");
+    repo.commit_all("merged");
+    repo.git(&["read-tree", "HEAD"]);
+    let restored = open(&repo).await.restore_conflict(path).await;
+    assert!(restored.is_err());
+    assert_eq!(disk(&repo).as_deref(), Some("merged\n"));
+}
+
+#[tokio::test]
+async fn a_conflict_that_cannot_be_written_back_stays_staged() {
+    let path = Path::new("f");
+    let repo = conflict_of("", b"base\n", [Some(b"ours\n"), Some(b"theirs\n")]);
+    repo.write("f", "merged\n");
+    repo.git(&["add", "f"]);
+    std::fs::remove_file(repo.path().join("f")).unwrap();
+    std::fs::create_dir(repo.path().join("f")).unwrap();
+    repo.write("f/untracked.txt", "in the way\n");
+    assert!(open(&repo).await.restore_conflict(path).await.is_err());
+    assert_eq!(repo.git(&["ls-files", "--unmerged"]), "");
+    assert_eq!(repo.git(&["show", ":f"]), "merged");
+    assert!(repo.path().join("f/untracked.txt").exists());
+}
+
+/// `f` as index entries `mode oid` that conflict, for what a test cannot
+/// make portably in the work tree.
+fn entries_in_conflict(kind: &str, oids: [&str; 3]) -> TestRepo {
+    let repo = TestRepo::new();
+    repo.write("other", "x\n");
+    repo.commit_all("first");
+    let commit = |oid: &str, parent: &str| {
+        repo.git(&["read-tree", parent]);
+        let entry = format!("{kind},{oid},f");
+        repo.git(&["update-index", "--add", "--cacheinfo", &entry]);
+        let tree = repo.git(&["write-tree"]);
+        repo.git(&["commit-tree", &tree, "-p", parent, "-m", oid])
+    };
+    let base = commit(oids[0], "HEAD");
+    let [ours, theirs] = [oids[1], oids[2]].map(|oid| commit(oid, &base));
+    repo.git(&["read-tree", &ours]);
+    repo.git(&["read-tree", "-i", "-m", &base, &ours, &theirs]);
+    repo
+}
+
+#[tokio::test]
+async fn a_submodule_side_is_staged_and_its_conflict_comes_back() {
+    let path = Path::new("f");
+    let oids = ["1", "2", "3"].map(|digit| digit.repeat(40));
+    let repo = entries_in_conflict("160000", oids.each_ref().map(String::as_str));
+    // A folder with work in it, as a submodule's is.
+    repo.write("f/work.txt", "mine\n");
+    let r = open(&repo).await;
+    let stages = repo.git(&["ls-files", "--unmerged", "f"]);
+    let doc = r.conflict_document(path).await.unwrap();
+    assert_eq!(
+        doc.contents,
+        oids.clone().map(gf_git::Content::Submodule),
+        "named by their commits"
+    );
+    for (side, oid) in [(Side::Ours, &oids[1]), (Side::Theirs, &oids[2])] {
+        r.take_side(path, side).await.unwrap();
+        let staged = repo.git(&["ls-files", "--stage", "f"]);
+        assert_eq!(staged, format!("160000 {oid} 0\tf"));
+        r.restore_conflict(path).await.unwrap();
+        assert_eq!(repo.git(&["ls-files", "--unmerged", "f"]), stages);
+    }
+    assert!(repo.path().join("f/work.txt").exists());
+}
+
+#[cfg(unix)]
+#[tokio::test]
+async fn a_link_shows_its_targets_and_a_side_can_be_taken() {
+    let path = Path::new("f");
+    let repo = TestRepo::new();
+    let link = |target: &str| {
+        let _ = std::fs::remove_file(repo.path().join("f"));
+        std::os::unix::fs::symlink(target, repo.path().join("f")).unwrap();
+        repo.commit_all(target);
+    };
+    link("old");
+    repo.git(&["switch", "-qc", "topic"]);
+    link("theirs");
+    repo.git(&["switch", "-q", "main"]);
+    link("ours");
+    let _ = repo.git_output(&["merge", "topic"]);
+    let r = open(&repo).await;
+    let doc = r.conflict_document(path).await.unwrap();
+    assert_eq!(
+        doc.contents,
+        ["old", "ours", "theirs"].map(|t| gf_git::Content::Link(t.into()))
+    );
+    let target = || std::fs::read_link(repo.path().join("f")).unwrap();
+    r.take_side(path, Side::Theirs).await.unwrap();
+    assert_eq!(target(), Path::new("theirs"));
+    r.restore_conflict(path).await.unwrap();
+    assert!(!repo.git(&["ls-files", "--unmerged", "f"]).is_empty());
+    assert_eq!(target(), Path::new("ours"));
+}

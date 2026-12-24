@@ -445,11 +445,12 @@ impl App {
             // ⌘Z / ⌘⇧Z step through the choices; while editing they are
             // the editor's. Once the file is staged they are gf's own undo,
             // which takes the staging back. Before that, running out of
-            // choices must not reach past them (into the merge, say).
+            // choices goes on to the file staged before this one, and must
+            // not reach past that (into the merge, say).
             if !conflict.editing()
                 && let Some(s @ (Shortcut::Undo | Shortcut::Redo)) = k.shortcut
             {
-                if conflict.is_resolved() {
+                if conflict.is_resolved() || Self::undoes_resolution(tab, s == Shortcut::Redo) {
                     return self.on_shortcut(s);
                 }
                 return self.on_conflict_message(if s == Shortcut::Undo {

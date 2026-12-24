@@ -1,13 +1,15 @@
 //! Working tree files with staging checkboxes, diff selection, and file actions.
 
 mod files;
+mod sides;
 pub use files::FileLists;
+pub use sides::Sides;
 
 use std::collections::{BTreeSet, HashMap};
 use std::path::{Path, PathBuf};
 use std::rc::Rc;
 
-use gf_core::model::{ChangeKind, ConflictKind, StatusEntry};
+use gf_core::model::{ChangeKind, StatusEntry};
 use gf_git::FileVersion;
 use iced::widget::text::Wrapping;
 use iced::widget::{checkbox, container, row, space};
@@ -49,6 +51,8 @@ pub struct State {
     widest: Memo<(memo::Id, bool), TextWidth>,
     /// Whether the current menu's file is absent from HEAD.
     menu_new_file: bool,
+    /// What the current menu's conflict is between.
+    menu_sides: Sides,
     /// Files picked with ⌘-click or ⇧-click, acted on together.
     marks: BTreeSet<PathBuf>,
     /// Where a ⇧-click range starts.
@@ -138,8 +142,8 @@ pub fn ignore_patterns(path: &std::path::Path) -> Vec<(char, String, String)> {
 
 /// The actions for `path` as listed in `group`, with the git command each
 /// runs as its hint. `in_head`: the last commit has the file (so it has
-/// a history and a blame).
-fn file_menu(path: &Path, group: Group, in_head: bool) -> Menu<Message> {
+/// a history and a blame). `sides`: what a conflict is between.
+fn file_menu(path: &Path, group: Group, in_head: bool, sides: &Sides) -> Menu<Message> {
     let p = path.display().to_string();
     let act = |o: Output| Message::Act(o);
     let pb = path.to_path_buf();
@@ -199,13 +203,13 @@ fn file_menu(path: &Path, group: Group, in_head: bool) -> Menu<Message> {
             ),
             Entry::item(
                 'o',
-                "take ours",
+                format!("take whole file: {}", sides.label(gf_git::Side::Ours)),
                 format!("git checkout --ours -- {p}"),
                 act(Output::TakeSide(pb.clone(), gf_git::Side::Ours)),
             ),
             Entry::item(
                 't',
-                "take theirs",
+                format!("take whole file: {}", sides.label(gf_git::Side::Theirs)),
                 format!("git checkout --theirs -- {p}"),
                 act(Output::TakeSide(pb.clone(), gf_git::Side::Theirs)),
             ),
@@ -314,18 +318,6 @@ fn entry_counts(lines: &LineStats, path: &std::path::Path, group: Group) -> widg
         Group::Untracked => &lines.untracked,
     };
     map.get(path).copied()
-}
-
-fn conflict_label(kind: ConflictKind) -> &'static str {
-    match kind {
-        ConflictKind::BothModified => "both modified",
-        ConflictKind::BothAdded => "both added",
-        ConflictKind::BothDeleted => "both deleted",
-        ConflictKind::AddedByUs => "added by us",
-        ConflictKind::AddedByThem => "added by them",
-        ConflictKind::DeletedByUs => "deleted by us",
-        ConflictKind::DeletedByThem => "deleted by them",
-    }
 }
 
 fn row_height(t: &Tokens) -> f32 {
@@ -495,7 +487,7 @@ impl State {
         t: &'a Tokens,
         e: &'a StatusEntry,
         file: files::File,
-        lines: &LineStats,
+        snap: &Snapshot,
         depth: Option<usize>,
         staging: bool,
     ) -> Element<'a, Message> {
@@ -517,13 +509,13 @@ impl State {
                 (code(k).to_string(), color, detail)
             }
             StatusEntry::Conflicted { kind, .. } => {
-                ("U".into(), t.error(), Some(conflict_label(*kind).into()))
+                ("U".into(), t.error(), Some(Sides::of(snap).describe(*kind)))
             }
             StatusEntry::Untracked { .. } => ("?".into(), widgets::change_color(t, '?'), None),
             StatusEntry::Ignored { .. } => ("!".into(), t.dim, None),
         };
         let path = e.path();
-        let counts = entry_counts(lines, path, group);
+        let counts = entry_counts(&snap.lines, path, group);
         let mut line = if let Some(depth) = depth {
             let name = widgets::file_name_label(path);
             row![
@@ -668,6 +660,7 @@ impl State {
             (file.staged && file.unstaged)
                 .then(|| files::file_group(&snap.status.entries[file.entry]))
         });
+        self.menu_sides = snap.map(Sides::of).unwrap_or_default();
         self.menu_new_file = snap.zip(path).is_some_and(|(snap, path)| {
             snap.status.entries.iter().any(|entry| matches!(entry,
                 StatusEntry::Changed { path: changed, index: ChangeKind::Added | ChangeKind::Renamed | ChangeKind::Copied, .. }
@@ -677,7 +670,7 @@ impl State {
     }
 
     fn menu(&self, path: &Path, group: Group) -> Menu<Message> {
-        let mut menu = file_menu(path, group, !self.menu_new_file);
+        let mut menu = file_menu(path, group, !self.menu_new_file, &self.menu_sides);
         if let Some(worktree) = self.partial_menu {
             let (label, side) = if group == Group::Staged {
                 ("worktree diff", worktree)
@@ -838,6 +831,7 @@ mod tests {
 
     #[test]
     fn right_click_selects_and_offers_the_groups_actions() {
+        let sides = Sides::default();
         let mut s = State::default();
         let Some(Output::Menu { show, menu }) = s
             .update(Message::RightClick("src/a.rs".into(), Group::Unstaged))
@@ -863,19 +857,24 @@ mod tests {
         ));
 
         assert_eq!(
-            keys(&file_menu("a.rs".as_ref(), Group::Staged, true)),
+            keys(&file_menu("a.rs".as_ref(), Group::Staged, true, &sides)),
             "uzvhbxyfd"
         );
         assert_eq!(
-            keys(&file_menu("a.rs".as_ref(), Group::Conflicts, true)),
+            keys(&file_menu("a.rs".as_ref(), Group::Conflicts, true, &sides)),
             "rotsvxyf"
         );
         assert_eq!(
-            keys(&file_menu("logs/x.log".as_ref(), Group::Untracked, true)),
+            keys(&file_menu(
+                "logs/x.log".as_ref(),
+                Group::Untracked,
+                true,
+                &sides
+            )),
             "siegvxyfd"
         );
         assert_eq!(
-            keys(&file_menu("a.rs".as_ref(), Group::Unstaged, true)),
+            keys(&file_menu("a.rs".as_ref(), Group::Unstaged, true, &sides)),
             "szvhbxyfd"
         );
         // Discard and delete come last, under their own separator.
@@ -886,13 +885,13 @@ mod tests {
             Group::Conflicts,
         ] {
             assert!(
-                file_menu("a.rs".as_ref(), group, true).caution_last(),
+                file_menu("a.rs".as_ref(), group, true, &sides).caution_last(),
                 "{group:?}"
             );
         }
         // A file new in the index has no history or blame to show yet.
         assert_eq!(
-            keys(&file_menu("a.rs".as_ref(), Group::Staged, false)),
+            keys(&file_menu("a.rs".as_ref(), Group::Staged, false, &sides)),
             "uzvxyfd"
         );
     }
@@ -967,7 +966,7 @@ mod tests {
         let entries = vec![
             StatusEntry::Conflicted {
                 path: "a".into(),
-                kind: ConflictKind::BothModified,
+                kind: gf_core::model::ConflictKind::BothModified,
             },
             changed("b", ChangeKind::Unmodified, ChangeKind::Modified),
             StatusEntry::Untracked { path: "c".into() },

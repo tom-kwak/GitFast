@@ -133,16 +133,8 @@ impl CliBackend {
     }
 
     fn sequencer(state: &RepoState) -> Result<&'static str> {
-        Ok(match state {
-            RepoState::Merging { .. } => "merge",
-            RepoState::Rebasing { .. } => "rebase",
-            RepoState::CherryPicking => "cherry-pick",
-            RepoState::Reverting => "revert",
-            RepoState::Bisecting | RepoState::Clean => {
-                return Err(GfError::Other(
-                    "no merge, rebase, cherry-pick or revert in progress".into(),
-                ));
-            }
+        state.operation().ok_or_else(|| {
+            GfError::Other("no merge, rebase, cherry-pick or revert in progress".into())
         })
     }
 }
