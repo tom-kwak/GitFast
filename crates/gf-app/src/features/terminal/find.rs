@@ -320,7 +320,6 @@ pub(super) fn view<'a>(s: &'a Session, t: &'a Tokens) -> Option<Element<'a, Card
                 .padding(t.pad(2.0, 4.0))
                 .width(Length::Fill)
                 .style(style::field_input(t)),
-            Toggle::pressed,
         ),
         toggles,
         status,

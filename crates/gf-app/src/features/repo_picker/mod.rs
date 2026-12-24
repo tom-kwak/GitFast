@@ -39,6 +39,7 @@ use iced::{Element, Length, Padding, mouse};
 use crate::feature::{Cx, Feature, Update};
 use crate::theme::{Tokens, style};
 use crate::widgets::fuzzy::{self, fuzzy};
+use crate::widgets::withhold::withhold;
 use crate::widgets::{self, colored, dim, format, mono};
 
 /// Id of the filter field (focused when the window opens).
@@ -622,7 +623,7 @@ impl Feature for State {
         let accent = t.accent();
         let filter = row![
             widgets::glyph(t, "❯", accent),
-            text_input(
+            withhold(text_input(
                 "type to filter · a folder like ~/work/ lists the repositories in it · a URL clones it",
                 &self.filter
             )
@@ -631,7 +632,7 @@ impl Feature for State {
             .font(widgets::text_font(t))
             .size(t.font_size)
             .padding(t.pad(4.0, 4.0))
-            .style(style::field_input(t)),
+            .style(style::field_input(t))),
         ]
         .spacing(6)
         .align_y(iced::Alignment::Center);

@@ -15,7 +15,7 @@ use regex::RegexBuilder;
 use crate::highlight::Spans;
 use crate::theme::{Tokens, style};
 
-use super::{self as widgets, dim, format};
+use super::{self as widgets, dim, format, withhold::withhold};
 
 #[derive(Debug, Clone)]
 pub struct Search<P> {
@@ -168,14 +168,16 @@ impl<P: PartialEq> Search<P> {
         };
         let can_move = self.hits.len() > 1;
         row![
-            text_input("Find in file…", &self.query)
-                .id(field)
-                .on_input(query)
-                .font(widgets::text_font(t))
-                .size(t.font_size)
-                .padding(t.pad(4.0, 4.0))
-                .width(Length::Fill)
-                .style(style::field_input(t)),
+            withhold(
+                text_input("Find in file…", &self.query)
+                    .id(field)
+                    .on_input(query)
+                    .font(widgets::text_font(t))
+                    .size(t.font_size)
+                    .padding(t.pad(4.0, 4.0))
+                    .width(Length::Fill)
+                    .style(style::field_input(t))
+            ),
             dim(t, count),
             widgets::icon_button_maybe(
                 t,

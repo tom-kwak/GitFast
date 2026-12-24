@@ -17,6 +17,7 @@ use crate::nav::{self, Key, Moved, Nav};
 use crate::repo_tab::Snapshot;
 use crate::theme::{TextWidth, Tokens, style};
 use crate::widgets::virtual_list::{self, ScrollPos, virtual_list};
+use crate::widgets::withhold::withhold;
 use crate::widgets::{self, colored, dim, format};
 
 #[derive(Debug, Clone, Copy, PartialEq, Eq, Hash)]
@@ -1866,13 +1867,15 @@ impl State {
                 .map(|(_, frame)| frame)
         };
         let t = cx.tokens;
-        let filter = text_input(&t.action("filter refs…"), &self.filter)
-            .id(REFS_FILTER_ID)
-            .on_input(Message::Filter)
-            .font(widgets::text_font(t))
-            .size(t.small())
-            .padding(t.pad(3.0, 3.0))
-            .style(style::field_input(t));
+        let filter = withhold(
+            text_input(&t.action("filter refs…"), &self.filter)
+                .id(REFS_FILTER_ID)
+                .on_input(Message::Filter)
+                .font(widgets::text_font(t))
+                .size(t.small())
+                .padding(t.pad(3.0, 3.0))
+                .style(style::field_input(t)),
+        );
 
         let Some(snap) = cx.snapshot else {
             return widgets::side_panel(
