@@ -49,7 +49,7 @@ impl App {
                 self.save_settings();
                 return self
                     .active_tab()
-                    .map_or_else(Task::none, |tab| tab.terminal.focus());
+                    .map_or_else(Task::none, |tab| tab.terminal.restore_focus());
             }
             terminal::Message::ShowAgent(id) => return self.show_agent_shell(id),
             terminal::Message::ListMenu(id) => return self.shell_list_menu(id),
@@ -75,7 +75,7 @@ impl App {
             terminal::Message::Move => {
                 let moved = tab.terminal.move_placement();
                 self.terminal_focused = tab.terminal.visible();
-                let focus = tab.terminal.focus();
+                let focus = tab.terminal.restore_focus();
                 if let Some(in_tab) = moved {
                     self.set_terminal_mode(in_tab);
                 }
@@ -283,7 +283,7 @@ impl App {
         };
         let left = self.tabs[i].terminal.close(id);
         match (i == self.active, left) {
-            (true, true) => self.tabs[i].terminal.focus(),
+            (true, true) => self.tabs[i].terminal.restore_focus(),
             (true, false) => self.hide_terminal(),
             (false, _) => Task::none(),
         }

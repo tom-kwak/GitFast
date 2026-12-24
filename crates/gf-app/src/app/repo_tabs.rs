@@ -183,7 +183,7 @@ impl App {
         // A new tab queues its first load; `load_due` starts it once it is
         // the tab's turn (after every message).
         if let Some(tab) = self.tabs.get_mut(self.active) {
-            tab.history.close_file_search();
+            tab.history.close_search();
         }
         self.dismiss_repo_overlays();
         let git_dir = repo.handle().git_dir.clone();
@@ -242,7 +242,7 @@ impl App {
 
     fn activate_tab(&mut self, i: usize) -> Task<Message> {
         if i < self.tabs.len() && i != self.active {
-            self.tabs[self.active].history.close_file_search();
+            self.tabs[self.active].history.close_search();
             self.dismiss_repo_overlays();
             self.active = i;
             if self.tabs[i].terminal.tab_selected() {
@@ -267,7 +267,7 @@ impl App {
                 poll,
                 scroll,
                 self.tab_requests_shown(),
-                self.tabs[i].terminal.focus(),
+                self.tabs[i].terminal.restore_focus(),
             ]);
         }
         self.reveal_active_tab()
