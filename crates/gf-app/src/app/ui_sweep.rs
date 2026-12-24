@@ -6574,7 +6574,7 @@ async fn settings_change_the_terminal_scrollback() {
             settings_view::Section::Tools,
         )))
         .await;
-    assert!(ui.shows("1000 lines"), "the default");
+    assert!(ui.shows("10000 lines"), "the default");
     let _ = ui
         .send(Message::Settings(settings_view::Message::EditScrollback))
         .await;

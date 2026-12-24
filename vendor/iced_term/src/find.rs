@@ -305,6 +305,40 @@ mod tests {
         assert_eq!(find(&mut term, &re("z*"), Seek::Here).total, 0);
     }
 
+    /// `cargo test --release -p iced_term -- --ignored --nocapture memory_of_the_scrollback`
+    #[cfg(unix)]
+    #[test]
+    #[ignore = "prints memory and timings; run by hand"]
+    fn memory_of_the_scrollback() {
+        let rss = || {
+            let pid = std::process::id().to_string();
+            let out = std::process::Command::new("ps").args(["-o", "rss=", "-p", &pid]).output();
+            let kib = String::from_utf8(out.unwrap().stdout).unwrap();
+            kib.trim().parse::<f64>().unwrap() / 1024.0
+        };
+        println!("a cell: {} bytes", std::mem::size_of::<Cell>());
+        for columns in [80, 160, 240] {
+            for lines in [1_000, 10_000, 100_000] {
+                let before = rss();
+                let mut term = term(columns, 50, lines, "");
+                let empty = rss() - before;
+                let started = std::time::Instant::now();
+                for i in 0..lines + 50 {
+                    print(&mut term, &format!("{i:06} {}\r\n", "some output ".repeat(6)));
+                }
+                let filled = started.elapsed();
+                let full = rss() - before;
+                let started = std::time::Instant::now();
+                term.resize(alacritty_terminal::term::test::TermSize::new(columns - 20, 50));
+                let resized = started.elapsed();
+                println!(
+                    "{columns} columns, {lines} lines: {empty:.1} MiB empty, {full:.1} full (filled in \
+                     {filled:?}), narrowed in {resized:?}"
+                );
+            }
+        }
+    }
+
     /// `cargo test --release -p iced_term -- --ignored --nocapture time_of_a_search`
     #[test]
     #[ignore = "prints timings; run by hand"]

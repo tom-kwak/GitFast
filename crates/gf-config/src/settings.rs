@@ -226,7 +226,7 @@ pub struct TerminalSettings {
 }
 
 /// Default scrollback of a shell, in lines.
-pub const DEFAULT_SCROLLBACK: usize = 1000;
+pub const DEFAULT_SCROLLBACK: usize = 10_000;
 /// The fewest and most scrollback lines a shell keeps.
 pub const SCROLLBACK_RANGE: std::ops::RangeInclusive<usize> = 100..=100_000;
 
