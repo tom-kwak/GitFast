@@ -231,7 +231,8 @@ impl App {
     /// was typing there.
     pub(super) fn restore_focus(&self) -> Task<Message> {
         match self.modal() {
-            Some(Modal::Settings | Modal::Code(_) | Modal::Dialog(_)) => return Task::none(),
+            Some(Modal::Settings | Modal::Dialog(_)) => return Task::none(),
+            Some(Modal::Code(_)) => return self.viewer_back(Viewer::Window),
             Some(Modal::Picker(_)) => return operation::focus(repo_picker::FILTER_ID),
             Some(Modal::FindInFiles(_)) => return operation::focus(find_in_files::INPUT_ID),
             _ => {}

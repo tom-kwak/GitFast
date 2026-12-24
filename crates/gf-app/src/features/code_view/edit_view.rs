@@ -119,23 +119,32 @@ impl State {
             ..draft.scroll
         };
         let shown = nav::scroll_y(self.place.list(), draft.scroll.offset);
-        let Some(repo) = repo.filter(|_| draft.saved || reload) else {
+        // What is being written is read once it is (`read_again`).
+        let due = (draft.saved || reload) && self.saving.is_none();
+        let Some(repo) = repo.filter(|_| due) else {
             return shown;
         };
+        Task::batch([shown, self.read_again(repo)])
+    }
+
+    /// Reads the file once more after its editor was left.
+    pub fn read_again(&mut self, repo: Repository) -> Task<Message> {
+        self.reading_again = true;
         let request = self.request;
-        let read = Task::perform(
+        Task::perform(
             load(repo, self.path.clone(), self.version.clone(), None),
             move |result| Message::Loaded(request, result),
-        );
-        Task::batch([shown, read])
+        )
     }
 
     /// What was being saved is written (or not). Returns where to go now,
     /// if that waited for it.
     pub fn saved(&mut self, result: Result<(), GfError>) -> Option<Leave> {
         let next = self.leave_next.take();
+        // Also with the editor left: the next save would wait for it.
+        let saving = self.saving.take();
         let draft = self.edit.as_mut()?;
-        match (result, self.saving.take()) {
+        match (result, saving) {
             (Ok(()), Some(text)) => {
                 draft.written(&text);
                 next
@@ -171,6 +180,15 @@ impl State {
             operation::focus(self.place.editor())
         } else {
             Task::none()
+        }
+    }
+
+    /// The keys to what had them: the search while it is open.
+    pub fn focus_field(&self) -> Task<Message> {
+        if self.find_is_open() {
+            operation::focus(self.place.find_field())
+        } else {
+            self.focus_editor()
         }
     }
 
@@ -263,8 +281,7 @@ impl State {
             }
         };
         let search = if changed && self.find.is_open() {
-            self.searching_again = true;
-            self.search()
+            self.search_again()
         } else {
             Task::none()
         };

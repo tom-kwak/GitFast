@@ -115,7 +115,11 @@ pub enum OpKind {
     Checkout(PathBuf),
     DeleteBranches(PathBuf),
     /// Close the tabs of these trees once removed.
-    RemoveWorktrees(Vec<PathBuf>),
+    RemoveWorktrees {
+        paths: Vec<PathBuf>,
+        /// The user agreed to lose the unsaved edits in their tabs.
+        drop_edits: bool,
+    },
     /// Open the new tree in a tab when `open`; then copy the files
     /// `.worktreeinclude` lists into it when `include`.
     AddWorktree {

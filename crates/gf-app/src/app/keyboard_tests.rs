@@ -1316,3 +1316,147 @@ async fn every_line_number_shows_while_a_file_is_edited_part_way_down() {
         }
     }
 }
+
+async fn code(ui: &mut Ui, message: code_view::Message) {
+    let _ = ui.send(Message::CodeDialog(message)).await;
+}
+
+#[tokio::test]
+async fn enter_in_the_text_does_not_move_an_open_search() {
+    use keyboard::key::{Code, Named};
+    let mut ui = editing().await;
+    chord(&mut ui, Shortcut::FindInFile).await;
+    code(&mut ui, code_view::Message::FindQuery("needle".into())).await;
+    ui.settle();
+    let mut line = (ui.targets().into_iter())
+        .rfind(|t| t.label.trim() == "1")
+        .expect("the first line's number, over what is behind the window");
+    line.at.x += 80.0;
+    ui.click_into(&line).await;
+    let enter = keyboard::Key::Named(Named::Enter);
+    let none = keyboard::Modifiers::empty();
+    strike(&mut ui, enter.clone(), enter, Code::Enter, none).await;
+    let field = ui.app.pointer.field_at_key();
+    let editor = code_view::Place::Window.editor();
+    assert!(field.is(editor), "in the text: {field:?}");
+    ui.type_in("z").await;
+    chord(&mut ui, Shortcut::Save).await;
+    let mut text = on_disk(&ui, "notes.txt");
+    assert_eq!(text.matches('z').count(), 1, "typed: {text:?}");
+    text.retain(|c| c != 'z');
+    for kept in ["intro", "the Needle here\n", "needle again\n"] {
+        assert!(text.contains(kept), "typed over a match: {text:?}");
+    }
+}
+
+#[tokio::test]
+async fn a_save_that_ends_after_the_editor_was_left_blocks_nothing() {
+    use code_view::{EditMessage, Leave, Message as Code};
+    for edit_at_once in [false, true] {
+        let mut ui = editing().await;
+        let _ = ui.send(typed("first ")).await;
+        let save = ui
+            .app
+            .update(Message::CodeDialog(Code::Edit(EditMessage::Save)));
+        chord(&mut ui, Shortcut::Undo).await;
+        code(&mut ui, Code::Leave(Leave::View)).await;
+        assert!(!viewer(&ui).editing());
+        if edit_at_once {
+            press(&mut ui, Key::Char('e')).await;
+            assert!(!viewer(&ui).editing(), "waits for what is saved");
+        }
+        let _ = ui.finish(save).await;
+        if !edit_at_once {
+            press(&mut ui, Key::Char('e')).await;
+        }
+        assert!(viewer(&ui).editing() && !viewer(&ui).unsaved());
+        let _ = ui.send(typed("second ")).await;
+        chord(&mut ui, Shortcut::Save).await;
+        assert!(on_disk(&ui, "notes.txt").starts_with("second first intro"));
+    }
+}
+
+#[tokio::test]
+async fn editing_again_right_after_leaving_starts_from_what_was_saved() {
+    use code_view::{Leave, Message as Code};
+    let mut ui = editing().await;
+    let _ = ui.send(typed("first ")).await;
+    chord(&mut ui, Shortcut::Save).await;
+    let read = ui.app.update(Message::CodeDialog(Code::Leave(Leave::View)));
+    press(&mut ui, Key::Char('e')).await;
+    let _ = ui.finish(read).await;
+    assert!(viewer(&ui).editing(), "once it is read");
+    let _ = ui.send(typed("second ")).await;
+    chord(&mut ui, Shortcut::Save).await;
+    assert!(on_disk(&ui, "notes.txt").starts_with("second first intro"));
+}
+
+#[tokio::test]
+async fn the_editor_has_the_keys_again_when_it_is_back_on_screen() {
+    use iced::keyboard::{Key as Press, Modifiers};
+    async fn types(ui: &mut Ui) -> bool {
+        let x = Press::Character("x".into());
+        let fx = ui.key(x, Modifiers::empty(), Some("x")).await;
+        fx.messages.iter().any(|m| m.contains("Act("))
+    }
+    let mut ui = editing().await;
+    ui.moves_focus = true;
+    let _ = ui.send(typed("x")).await;
+    chord(&mut ui, Shortcut::Escape).await;
+    assert_eq!(dialog_title(&ui), Some("Discard edits"));
+    ui.settle();
+    let back = ui.send(Message::Dialog(dialog::Message::Cancel)).await;
+    assert!(back.widget_ops >= 2, "scrolled back and focused: {back:?}");
+    assert!(types(&mut ui).await, "after the question");
+
+    let other = Fixture::new();
+    let path = other.repo.path().to_path_buf();
+    ui.others.push(other);
+    let _ = ui.send(Message::Open(path)).await;
+    ui.settle();
+    let _ = ui.send(Message::Tabs(tabs::Message::Select(0))).await;
+    assert!(types(&mut ui).await, "after another tab");
+}
+
+#[tokio::test]
+async fn edits_saved_behind_another_tab_are_not_called_unsaved() {
+    use code_view::{EditMessage, Message as Code};
+    let mut ui = editing().await;
+    let _ = ui.send(typed("x")).await;
+    let save = ui
+        .app
+        .update(Message::CodeDialog(Code::Edit(EditMessage::Save)));
+    let other = Fixture::new();
+    let path = other.repo.path().to_path_buf();
+    ui.others.push(other);
+    let _ = ui.send(Message::Open(path)).await;
+    assert!(!ui.app.tabs[0].unsaved_files().is_empty(), "not yet");
+    let _ = ui.finish(save).await;
+    assert!(on_disk(&ui, "notes.txt").starts_with('x'));
+    assert!(ui.app.tabs[0].unsaved_files().is_empty());
+    assert!(ui.app.tabs[0].parked_viewer.is_none());
+    assert!(ui.app.unsaved_edits().is_empty());
+}
+
+#[tokio::test]
+async fn find_in_files_for_other_text_starts_at_its_first_match() {
+    let mut ui = Ui::open_with(|repo| {
+        repo.write("many.txt", &"foo\n".repeat(30));
+        repo.write("other.txt", &"bar\n".repeat(30));
+    })
+    .await;
+    chord(&mut ui, Shortcut::FindInFiles).await;
+    find_text(&mut ui, "foo").await;
+    for _ in 0..20 {
+        press(&mut ui, Key::Down).await;
+    }
+    press(&mut ui, Key::Enter).await;
+    let line = |ui: &Ui| find_state(ui).selected_target().and_then(|t| t.line);
+    assert_eq!(line(&ui), Some(21));
+    let same = ui.app.open_find_in_files(Some("foo".into()));
+    let _ = ui.finish(same).await;
+    assert_eq!(line(&ui), Some(21), "the same search goes on");
+    let other = ui.app.open_find_in_files(Some("bar".into()));
+    let _ = ui.finish(other).await;
+    assert_eq!(line(&ui), Some(1));
+}

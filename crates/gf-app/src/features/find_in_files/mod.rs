@@ -641,8 +641,11 @@ impl State {
     }
 
     /// Starts over with `query` (⌘⇧F on selected text).
-    pub fn set_query(&mut self, query: String) {
+    /// Whether that is another text than before.
+    pub fn set_query(&mut self, query: String) -> bool {
+        let other = self.query != query;
         self.query = query;
+        other
     }
 
     #[cfg(test)]

@@ -1029,8 +1029,8 @@ pub struct RepoTab {
     /// Remotes whose tags this session listed (see `App::on_loaded`):
     /// each once, so a remote added later is listed too.
     pub remote_tags_listed: std::collections::HashSet<String>,
-    /// Its folder was removed outside gf while a program ran in its
-    /// terminal, and that was noted (see `App::on_worktrees_gone`).
+    /// Its folder was removed while a program ran in its terminal or edits
+    /// were not saved, and that was noted (see `App::keep_gone_tab`).
     pub folder_gone_noted: bool,
     /// The latest branch work history asked for from a menu (see
     /// `work_history::Asked::First`).
@@ -1057,6 +1057,7 @@ impl RepoTab {
     pub fn unsaved_files(&self) -> Vec<String> {
         let parked = self.parked_viewer.iter();
         parked
+            .filter(|viewer| viewer.unsaved())
             .map(|viewer| crate::widgets::format::repo_path(viewer.path()))
             .chain(self.files.unsaved_files())
             .collect()

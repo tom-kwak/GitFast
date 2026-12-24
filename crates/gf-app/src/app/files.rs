@@ -216,6 +216,7 @@ impl App {
         reveal: Option<Reveal>,
     ) -> Task<Message> {
         let request = self.code_dialog_request.wrapping_add(1);
+        let tokens = self.tokens.clone();
         let Some(tab) = self.tab_mut(id) else {
             return Task::none();
         };
@@ -225,8 +226,15 @@ impl App {
         let kept = (same && tab.files.viewer.as_ref().is_some_and(|v| v.unsaved()))
             || tab.files.pick(&path);
         let show = if kept {
-            let viewer = tab.files.viewer.as_ref();
-            viewer.map_or_else(Task::none, |v| v.restore_scroll().map(at.wrap()))
+            let viewer = tab.files.viewer.as_mut();
+            viewer.map_or_else(Task::none, |v| {
+                let scroll = v.restore_scroll();
+                let task = match reveal {
+                    Some(reveal) => scroll.chain(v.reveal_in_edit(reveal, &tokens)),
+                    None => scroll,
+                };
+                task.map(at.wrap())
+            })
         } else {
             let version = disk_version(&tab.repo);
             let (mut viewer, load) =

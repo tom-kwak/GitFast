@@ -502,3 +502,135 @@ async fn shots_of_a_found_file() {
         ui.shoot(&dir, &format!("found-{theme}"));
     }
 }
+
+#[tokio::test]
+async fn a_list_that_cannot_be_read_is_not_read_over_and_over() {
+    let mut ui = files().await;
+    let index = ui.fixture.repo.path().join(".git/index");
+    let good = std::fs::read(&index).expect("index");
+    std::fs::write(&index, "broken").expect("write");
+    let id = ui.app.tabs[0].repo.id();
+    ui.app.tabs[0].files.touch(&Touched::all());
+    let read = ui.app.files_due(id);
+    // Without an end this would never come back.
+    let _ = ui.finish(read).await;
+    assert!(!ui.shows("top.md"), "the error is shown instead");
+    std::fs::write(&index, good).expect("write");
+    ui.app.tabs[0].files.touch(&Touched::all());
+    let read = ui.app.files_due(id);
+    let _ = ui.finish(read).await;
+    assert!(ui.shows("top.md"), "read again once something changed");
+}
+
+#[tokio::test]
+async fn a_match_in_a_file_with_unsaved_edits_is_gone_to() {
+    let mut ui = files().await;
+    select(&mut ui, "src/deep/er/one.rs").await;
+    send(&mut ui, Files::Viewer(Code::StartEdit)).await;
+    typed(&mut ui, "// mine\n").await;
+    // Shown already, then waiting behind another file.
+    for elsewhere in [false, true] {
+        if elsewhere {
+            select(&mut ui, "top.md").await;
+        }
+        chord(&mut ui, Shortcut::FindInFiles).await;
+        find_text(&mut ui, "needle()").await;
+        press(&mut ui, Key::Enter).await;
+        assert!(viewer(&ui).unsaved());
+        let found = viewer(&ui).find_state();
+        assert_eq!(found, (true, "needle()".into(), Some(2)));
+    }
+    typed(&mut ui, "other()").await;
+    chord(&mut ui, Shortcut::Save).await;
+    assert_eq!(
+        on_disk(&ui, "src/deep/er/one.rs"),
+        "// mine\nfn one() {\n    other();\n}\n",
+        "the match was selected"
+    );
+}
+
+#[tokio::test]
+async fn discarding_edits_shows_what_changed_on_disk_while_they_waited() {
+    let mut ui = files().await;
+    select(&mut ui, "top.md").await;
+    send(&mut ui, Files::Viewer(Code::StartEdit)).await;
+    typed(&mut ui, "mine ").await;
+    select(&mut ui, "src/two.rs").await;
+    let path = ui.app.tabs[0].repo.cwd().join("top.md");
+    std::fs::write(&path, "outside\n").expect("write");
+    chord(&mut ui, Shortcut::Refresh).await;
+    select(&mut ui, "top.md").await;
+    let leave = Code::Leave(code_view::Leave::View);
+    send(&mut ui, Files::Viewer(leave)).await;
+    let _ = ui.send(Message::Dialog(dialog::Message::Submit)).await;
+    assert_eq!(text(&mut ui), "outside\n");
+}
+
+/// A linked worktree on the merged branch `done`, its tab holding unsaved
+/// edits to `a.txt`; the main tree's tab is shown.
+async fn edits_in_a_worktree(folder: &tempfile::TempDir) -> (Ui, std::path::PathBuf) {
+    let root = folder.path().canonicalize().expect("worktree parent");
+    let path = gf_test_support::without_verbatim_prefix(root).join("wt");
+    let mut ui = Ui::open().await;
+    let at = path.to_str().expect("path");
+    let repo = &ui.fixture.repo;
+    repo.git(&["worktree", "add", "-q", "-b", "done", at]);
+    let _ = ui.send(Message::Open(path.clone())).await;
+    let _ = ui.send(Message::ShowFiles).await;
+    select(&mut ui, "a.txt").await;
+    send(&mut ui, Files::Viewer(Code::StartEdit)).await;
+    typed(&mut ui, "mine ").await;
+    let _ = ui.send(Message::Tabs(tabs::Message::Select(0))).await;
+    let _ = ui.send(Message::Key(Shortcut::Refresh)).await;
+    assert_eq!(ui.app.tabs[1].unsaved_files(), ["a.txt"]);
+    (ui, path)
+}
+
+#[tokio::test]
+async fn a_worktree_removed_outside_gf_keeps_its_tab_while_edits_are_unsaved() {
+    let folder = tempfile::tempdir().expect("worktree parent");
+    let (mut ui, path) = edits_in_a_worktree(&folder).await;
+    let at = path.to_str().expect("path");
+    let repo = &ui.fixture.repo;
+    repo.git(&["worktree", "remove", "--force", at]);
+    let _ = ui.send(Message::Key(Shortcut::Refresh)).await;
+    assert_eq!(ui.app.tabs.len(), 2);
+    assert_eq!(ui.app.tabs[1].unsaved_files(), ["a.txt"]);
+    assert!(ui.app.tabs[1].folder_gone_noted);
+}
+
+#[tokio::test]
+async fn cleaning_up_leaves_a_worktree_with_unsaved_edits() {
+    let folder = tempfile::tempdir().expect("worktree parent");
+    let (mut ui, path) = edits_in_a_worktree(&folder).await;
+    let id = ui.app.tabs[0].repo.id();
+    let base = ui.fixture.repo.git(&["branch", "--show-current"]);
+    for edited in [true, false] {
+        if !edited {
+            ui.app.tabs[1].files.close();
+        }
+        let trees = vec![(path.clone(), Some("done".to_owned()))];
+        let clean = (ui.app).cleanup_trees(id, "clean up".into(), base.trim().into(), trees, true);
+        let _ = ui.finish(clean).await;
+        assert_eq!(path.exists(), edited);
+        assert_eq!(ui.app.tabs.len(), 1 + usize::from(edited));
+    }
+}
+
+#[tokio::test]
+async fn removing_a_worktree_names_the_unsaved_edits_it_loses() {
+    let folder = tempfile::tempdir().expect("worktree parent");
+    let (mut ui, path) = edits_in_a_worktree(&folder).await;
+    let mode = worktrees::RefsMode::Worktrees;
+    let _ = ui.send(Message::RefsMode(mode)).await;
+    for m in [
+        worktrees::Message::Select(path.clone()),
+        worktrees::Message::Act(worktrees::Action::Remove),
+    ] {
+        let _ = ui.send(Message::Worktrees(m)).await;
+    }
+    assert!(ui.shows("Edits to a.txt are not saved and will be lost."));
+    let _ = ui.send(Message::Dialog(dialog::Message::Submit)).await;
+    assert!(!path.exists());
+    assert_eq!(ui.app.tabs.len(), 1, "agreed: its tab closes");
+}

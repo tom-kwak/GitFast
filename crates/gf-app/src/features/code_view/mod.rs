@@ -292,6 +292,11 @@ pub struct State {
     saving: Option<Arc<str>>,
     /// Where to go once it is.
     leave_next: Option<Leave>,
+    /// The file is read again after its editor was left: what is loaded is
+    /// from before the save.
+    reading_again: bool,
+    /// Edit once that is read.
+    edit_next: bool,
     /// The search runs again because the text changed: its result must not
     /// move the cursor or the view.
     searching_again: bool,
@@ -408,6 +413,8 @@ impl State {
             edit: None,
             saving: None,
             leave_next: None,
+            reading_again: false,
+            edit_next: false,
             searching_again: false,
         };
         (state, task)
@@ -440,9 +447,8 @@ impl State {
         }
         self.loaded = Some(result);
         self.clear_selection();
-        self.searching_again = self.find.is_open();
         Update {
-            task: self.search(),
+            task: self.search_again(),
             output: self.blame_again().then_some(Output::LoadBlame),
         }
     }
@@ -451,6 +457,9 @@ impl State {
     pub fn restore_scroll(&self) -> Task<Message> {
         match &self.edit {
             Some(_) => self.restore_edit_scroll(),
+            None if self.split => {
+                Task::batch(COMPARE_LISTS.map(|id| nav::scroll_y(id, self.scroll.offset)))
+            }
             None => nav::scroll_y(self.place.list(), self.scroll.offset),
         }
     }
@@ -631,6 +640,10 @@ impl Feature for State {
             Message::Loaded(request, result) if request == self.request => {
                 self.loaded = Some(result);
                 self.clear_selection();
+                self.reading_again = false;
+                if std::mem::take(&mut self.edit_next) && self.can_edit() {
+                    return Update::output(Output::StartEdit);
+                }
                 return self.loaded_reveal();
             }
             Message::Loaded(..) => {}
@@ -774,6 +787,11 @@ impl Feature for State {
             Message::BlameLoaded(..) => {}
             Message::BlameSelect(oid) => return Update::output(Output::ShowCommit(oid)),
             Message::StartEdit if self.can_edit() && !self.editing() => {
+                // The text shown is about to be replaced by what was saved.
+                if self.reading_again || self.saving.is_some() {
+                    self.edit_next = true;
+                    return Update::none();
+                }
                 return Update::output(Output::StartEdit);
             }
             Message::StartEdit => {}
@@ -986,6 +1004,8 @@ mod tests {
             edit: None,
             saving: None,
             leave_next: None,
+            reading_again: false,
+            edit_next: false,
             searching_again: false,
         }
     }
