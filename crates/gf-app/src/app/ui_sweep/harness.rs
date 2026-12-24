@@ -150,6 +150,9 @@ pub(in crate::app) struct Ui {
     /// changed ([`Effects::repo_changed`]). Off unless a test or a sweep
     /// asks: it runs git eight times a click, most of the UI tests' time.
     pub(super) watch_repo: bool,
+    /// Whether what tasks ask of the widgets (scrolling a list) is done,
+    /// not only counted. Off unless a test asks: it lays the window out.
+    pub scrolls: bool,
     /// The widget state the window was last laid out with, as the running
     /// app keeps it between frames: text is shaped once, not on every
     /// press (that was most of a sweep's time).
@@ -244,6 +247,7 @@ impl Ui {
             others: Vec::new(),
             measure: !REACHING.get(),
             watch_repo: false,
+            scrolls: false,
             widgets: std::cell::RefCell::default(),
             probes: std::cell::RefCell::default(),
             window: WINDOW,
@@ -313,7 +317,17 @@ impl Ui {
                         fx.messages.push(short(&m));
                         tasks.push_back(self.handle_native(m, fx));
                     }
-                    Ok(Some(Action::Widget(_))) => fx.widget_ops += 1,
+                    Ok(Some(Action::Widget(mut operation))) => {
+                        fx.widget_ops += 1;
+                        if self.scrolls {
+                            let mut sim = self.simulator();
+                            sim.operate(operation.as_mut());
+                            let messages: Vec<_> = sim.into_messages().collect();
+                            for m in messages {
+                                tasks.push_back(self.handle_native(m, fx));
+                            }
+                        }
+                    }
                     Ok(Some(Action::Clipboard(_))) => fx.clipboard += 1,
                     Ok(Some(Action::Window(_) | Action::Exit)) => fx.window += 1,
                     Ok(Some(_)) => {}
@@ -717,6 +731,29 @@ pub(super) async fn file_edited() -> Ui {
     ui
 }
 
+/// The Files tab with a folder open, `a.txt` shown and edits waiting in
+/// another file.
+pub(super) async fn files_shown() -> Ui {
+    use crate::features::code_view::{EditMessage, Message as Code};
+    use crate::features::files::Message as Files;
+    use iced::widget::text_editor::{Action, Edit};
+    let mut ui = Ui::open().await;
+    let _ = ui.send(Message::ShowFiles).await;
+    let id = ui.app.tabs[0].repo.id();
+    let edit = EditMessage::Act(Action::Edit(Edit::Insert('x')));
+    for m in [
+        Files::ToggleFolder("src".into()),
+        Files::Select("b.txt".into()),
+        Files::Viewer(Code::StartEdit),
+        Files::Viewer(Code::Edit(edit)),
+        Files::Select("a.txt".into()),
+    ] {
+        let _ = ui.send(Message::Files(id, m)).await;
+    }
+    assert_eq!(ui.app.tabs[0].files.unsaved_files(), ["b.txt"]);
+    ui
+}
+
 pub(super) async fn drag_selected() -> Ui {
     let mut ui = a_txt_shown().await;
     ui.settle();
@@ -763,7 +800,7 @@ pub(super) fn modal(app: &App) -> Option<&'static str> {
         Some("rebase editor")
     } else if app
         .active_tab()
-        .is_some_and(|tab| tab.code_view == diff_view::Role::Local && tab.conflict.is_some())
+        .is_some_and(|tab| tab.git_view() == Some(diff_view::Role::Local) && tab.conflict.is_some())
     {
         Some("conflict resolver")
     } else {

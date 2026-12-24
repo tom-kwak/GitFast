@@ -88,6 +88,18 @@ impl State {
         Update::none()
     }
 
+    /// The file was read again: its old blame goes, and whether it is shown
+    /// and has to be run for the new text.
+    pub(super) fn blame_again(&mut self) -> bool {
+        let shown = self.blame.shown && self.can_blame();
+        self.blame = Blame {
+            shown,
+            loading: shown,
+            lines: None,
+        };
+        shown
+    }
+
     pub(super) fn blame_loaded(&mut self, result: Result<Arc<Vec<BlameLine>>, String>) {
         self.blame.loading = false;
         let lines = self.code().map_or(0, |code| code.lines.len());

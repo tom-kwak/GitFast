@@ -130,10 +130,13 @@ Diffs over 20,000 lines or 1 MiB wait until you ask for them, and diffs over
   text from either side of a side-by-side comparison. `⌥⌘B` shows blame
   beside the lines of the file you are reading. The path above a diff can be
   selected and copied.
-- **Find in Files** (`⌘⇧F`, or `+` → `files`) searches the text of
+- **Files** (`+` → `files`) opens a tab with the working tree's files as
+  folders and the picked file beside them, to read or edit (`e`). Edits you
+  have not saved wait while you look at other files.
+- **Find in Files** (`⌘⇧F`, or `find` in the Files tab) searches the text of
   every file in the working tree as you type, with files whose name matches
-  listed first. Pick a match to read the file at that line; `Esc` goes back
-  to the results.
+  listed first. Pick a match to read the file at that line in the Files
+  tab; `⌘⇧F` again goes back to the results.
 - **Branches, tags and stashes** in the refs panel (`⌘B`): checkout, compare
   with current (`c`), new worktree (`w`), copy name (`y`), delete.
 - **Branch work history**: a branch's or worktree's menu lists only the

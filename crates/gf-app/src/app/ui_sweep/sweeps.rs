@@ -547,6 +547,17 @@ async fn sweep_file_editor() {
 
 #[tokio::test]
 #[ignore = "UI sweep, minutes: cargo test -p gf-app -- --ignored sweep_"]
+async fn sweep_files_tab() {
+    let silent = sweep_beyond("files tab", Some(Ui::open), files_shown).await;
+    assert!(
+        silent.is_empty(),
+        "clicks that did nothing:\n{}",
+        report(&silent)
+    );
+}
+
+#[tokio::test]
+#[ignore = "UI sweep, minutes: cargo test -p gf-app -- --ignored sweep_"]
 async fn sweep_file_diff() {
     let silent = sweep_beyond("a.txt diff", Some(plain_working_tree), a_txt_shown).await;
     assert!(

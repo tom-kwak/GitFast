@@ -11,7 +11,7 @@ set -euo pipefail
 # The slowest first, so none is left running alone at the end.
 ALL="two_tabs_and_undo working_tree history merge_conflict file_diff rebase_stopped \
 selected_lines bisect find_in_files left_changes rebase_resolved rebase_editor \
-conflict_resolver file_editor welcome"
+conflict_resolver file_editor files_tab welcome"
 
 # The sweep that clicks what this one leaves to it (`sweep_beyond` in
 # ui_sweep/sweeps.rs): it has to run too.
@@ -19,7 +19,7 @@ beyond() {
   case "$1" in
     selected_lines) echo "file_diff working_tree history" ;;
     file_diff|merge_conflict|rebase_stopped|rebase_resolved) echo "working_tree history" ;;
-    working_tree|bisect|left_changes|two_tabs_and_undo) echo "history" ;;
+    working_tree|bisect|left_changes|two_tabs_and_undo|files_tab) echo "history" ;;
   esac
 }
 
@@ -37,7 +37,7 @@ sweeps_for() {
     crates/gf-app/src/features/welcome/*|crates/gf-app/src/features/repo_picker/*)
       echo "welcome" ;;
     crates/gf-app/src/features/find_in_files/*|crates/gf-app/src/app/find_in_files.rs)
-      echo "find_in_files" ;;
+      echo "find_in_files files_tab" ;;
     crates/gf-app/src/features/rebase_editor/*)
       echo "rebase_editor rebase_stopped rebase_resolved" ;;
     crates/gf-app/src/features/conflict_view/*)
@@ -45,8 +45,9 @@ sweeps_for() {
     crates/gf-app/src/features/op_banner/*)
       echo "merge_conflict rebase_stopped rebase_resolved bisect left_changes" ;;
     crates/gf-app/src/features/diff_view/*|crates/gf-app/src/features/code_view/*|crates/gf-app/src/features/blame_view/*)
-      echo "file_diff selected_lines working_tree find_in_files file_editor" ;;
-    crates/gf-app/src/app/edit_file.rs) echo "file_editor find_in_files" ;;
+      echo "file_diff selected_lines working_tree find_in_files file_editor files_tab" ;;
+    crates/gf-app/src/app/edit_file.rs) echo "file_editor find_in_files files_tab" ;;
+    crates/gf-app/src/features/files/*|crates/gf-app/src/app/files.rs) echo "files_tab" ;;
     crates/gf-app/src/features/changes/*|crates/gf-app/src/features/commit_box/*)
       echo "working_tree file_diff selected_lines merge_conflict" ;;
     crates/gf-app/src/features/history/*|crates/gf-app/src/features/sidebar/*)

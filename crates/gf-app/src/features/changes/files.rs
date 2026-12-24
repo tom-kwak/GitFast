@@ -51,6 +51,8 @@ pub struct FileLists {
     can_stage: bool,
     staged_count: usize,
     has_conflicts: bool,
+    /// The code of each folder with changed files somewhere under it.
+    folders: HashMap<PathBuf, char>,
 }
 
 impl FileLists {
@@ -86,13 +88,43 @@ impl FileLists {
         let tree = file_tree::Tree::new(files.keys().copied().enumerate());
         let can_stage = files.values().any(|file| file.unstaged);
         let staged_count = files.values().filter(|file| file.staged).count();
-        Self {
+        let mut lists = Self {
             files: files.into_values().collect(),
             tree,
             can_stage,
             staged_count,
             has_conflicts,
+            folders: HashMap::new(),
+        };
+        lists.folders = lists.folder_codes(entries);
+        lists
+    }
+
+    fn folder_codes(&self, entries: &[StatusEntry]) -> HashMap<PathBuf, char> {
+        let mut folders: HashMap<PathBuf, char> = HashMap::new();
+        for file in &self.files {
+            let entry = &entries[file.entry];
+            let one = match entry_code(entry) {
+                // It is not in the folder any more.
+                None | Some('D') => continue,
+                Some('U') => 'U',
+                Some('A' | '?') => '?',
+                Some(_) => 'M',
+            };
+            let around = entry.path().ancestors().skip(1);
+            for folder in around.filter(|folder| !folder.as_os_str().is_empty()) {
+                if let Some(code) = folders.get_mut(folder) {
+                    *code = match (*code, one) {
+                        ('U', _) | (_, 'U') => 'U',
+                        ('?', '?') => '?',
+                        _ => 'M',
+                    };
+                } else {
+                    folders.insert(folder.to_path_buf(), one);
+                }
+            }
         }
+        folders
     }
 
     /// Count each changed path once, including partially staged files.
@@ -111,6 +143,36 @@ impl FileLists {
             .ok()?;
         Some(self.files[i])
     }
+
+    /// The change code of `path` (`M`, `A`, `?`, ...) for a list with one
+    /// mark a file; `None`: it is as in HEAD. A new file stays new when it
+    /// was edited after it was staged.
+    pub fn code_at(&self, entries: &[StatusEntry], path: &Path) -> Option<char> {
+        entry_code(&entries[self.find(entries, path)?.entry])
+    }
+
+    /// The same for a folder, from the files under it: `U` with a conflict,
+    /// `?` when all that changed is new, else `M`. Deleted files do not
+    /// count: nothing in the folder would show why it is marked.
+    pub fn folder_code(&self, folder: &Path) -> Option<char> {
+        self.folders.get(folder).copied()
+    }
+}
+
+fn entry_code(entry: &StatusEntry) -> Option<char> {
+    Some(match entry {
+        StatusEntry::Conflicted { .. } => 'U',
+        StatusEntry::Untracked { .. } => '?',
+        StatusEntry::Ignored { .. } => return None,
+        StatusEntry::Changed {
+            index, worktree, ..
+        } => match (index, worktree) {
+            // Staged as new, then deleted from the disk.
+            (_, ChangeKind::Deleted) => 'D',
+            (ChangeKind::Added, _) | (_, ChangeKind::Unmodified) => code(*index),
+            _ => code(*worktree),
+        },
+    })
 }
 
 /// Marked files sorted by what each action would do to them.
@@ -505,6 +567,7 @@ impl State {
                         file_tree::folder(
                             t,
                             label,
+                            None,
                             *depth,
                             *count,
                             self.folders.open((), path),

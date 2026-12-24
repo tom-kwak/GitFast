@@ -7,8 +7,7 @@ use iced::widget::{column, container, mouse_area, row};
 use iced::{Color, Element, Length, Padding};
 
 use super::{
-    COMPARE_GUTTER, Code, LIST_ID, Message, Pane, State, comparison, lines::Line, row_height,
-    scroll_marks,
+    COMPARE_GUTTER, Code, Message, Pane, State, comparison, lines::Line, row_height, scroll_marks,
 };
 use crate::theme::{Tokens, style};
 use crate::widgets::file_search::code_text;
@@ -24,7 +23,7 @@ impl State {
         let blame_cols = blame.map_or(0, |_| super::blame::BLAME_COLS);
         let now = crate::features::blame_view::now();
         let list = virtual_list(
-            LIST_ID,
+            self.place.list(),
             code.inline_len(),
             row_height(t),
             t.cols(blame_cols + digits + code.widest + 5),

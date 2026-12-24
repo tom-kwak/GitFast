@@ -9,7 +9,7 @@
 //!   r  pull requests        ⌘⇧P
 //! ──────────────────────────────
 //!   t  terminal             ⌘⇧T
-//!   f  files                ⌘⇧F
+//!   f  files
 //! ```
 
 use gf_agent::Provider;
@@ -72,11 +72,10 @@ fn new_menu(
         Entry::item(
             'f',
             "files",
-            "find a file by its name or text, to read or edit it",
-            Message::Key(Shortcut::FindInFiles),
+            "browse this working tree's files, to read and edit them",
+            Message::ShowFiles,
         )
-        .glyph("⌕")
-        .shortcut("⌘⇧F"),
+        .glyph("≡"),
     ]);
     Menu {
         title: "Open".into(),

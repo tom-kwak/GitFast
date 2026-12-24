@@ -213,7 +213,6 @@ impl App {
         self.menu = None;
         self.park_viewer();
         self.find_in_files_open = false;
-        self.find_return = false;
         if let Some(tab) = self.active_tab_mut() {
             tab.find_in_files.pause();
         }
@@ -255,9 +254,7 @@ impl App {
             let poll = self.request_worktrees(id);
             let scroll = self
                 .active_tab()
-                .filter(|tab| {
-                    !tab.terminal.tab_selected() && tab.code_view == diff_view::Role::Local
-                })
+                .filter(|tab| tab.git_view() == Some(diff_view::Role::Local))
                 .and_then(|tab| tab.conflict.as_ref())
                 .map_or_else(Task::none, |conflict| {
                     conflict.restore_scroll().map(Message::Conflict)
@@ -267,6 +264,7 @@ impl App {
                 poll,
                 scroll,
                 self.tab_requests_shown(),
+                self.files_shown(),
                 self.tabs[i].terminal.focus(),
             ]);
         }
@@ -378,10 +376,9 @@ impl App {
     /// remaining tabs (closes itself when one is left).
     pub(super) fn close_tab_from_list(&mut self, i: usize) -> Task<Message> {
         // A confirmation takes over from the dropdown.
-        let asks = self
-            .tabs
-            .get(i)
-            .is_some_and(|tab| !tab.terminal.running().is_empty() || tab.unsaved_file().is_some());
+        let asks = self.tabs.get(i).is_some_and(|tab| {
+            !tab.terminal.running().is_empty() || !tab.unsaved_files().is_empty()
+        });
         if asks {
             let close = self.close_tab_list();
             return Task::batch([close, self.close_tab(i)]);
@@ -525,12 +522,12 @@ impl App {
             return Task::none();
         };
         let running = tab.terminal.running();
-        let unsaved = tab.unsaved_file();
-        if running.is_empty() && unsaved.is_none() {
+        let unsaved = tab.unsaved_files();
+        if running.is_empty() && unsaved.is_empty() {
             return self.drop_tab(i);
         }
         let mut body = Vec::new();
-        if let Some(file) = unsaved {
+        for file in unsaved {
             body.push(format!("Edits to {file} are not saved and will be lost."));
         }
         if !running.is_empty() {
@@ -592,6 +589,7 @@ impl App {
         self.save_settings();
         Task::batch([
             self.tab_requests_shown(),
+            self.files_shown(),
             self.restore_focus(),
             self.check_recent_folders(),
         ])
@@ -744,16 +742,16 @@ impl App {
             })
             .collect();
         let running = !body.is_empty();
-        body.extend(closing.iter().filter_map(|t| {
-            let file = t.unsaved_file()?;
-            Some(format!("Not saved in {}: edits to {file}", t.name()))
+        body.extend(closing.iter().flat_map(|t| {
+            let files = t.unsaved_files().into_iter();
+            files.map(|file| format!("Not saved in {}: edits to {file}", t.name()))
         }));
         if body.is_empty() {
             return self.drop_tabs(&repos);
         }
         let idle: Vec<String> = closing
             .iter()
-            .filter(|t| t.terminal.running().is_empty() && t.unsaved_file().is_none())
+            .filter(|t| t.terminal.running().is_empty() && t.unsaved_files().is_empty())
             .map(|t| t.name())
             .collect();
         if !idle.is_empty() {

@@ -21,7 +21,7 @@
 //!   (those matching in the file name first). ⏎ opens one at its top.
 //! - Below, matching lines grouped by file. ↑/↓ move between files of
 //!   FILES and matching lines (the group rows are skipped); ⏎ opens the
-//!   file at that line, with the same text searched in it; ⌘⏎ opens it in
+//!   file in the Files tab at that line, with the same text searched in it; ⌘⏎ opens it in
 //!   the external editor.
 //! - Aa (⌥⌘C) matches case, ab (⌥⌘W) whole words, .* (⌥⌘R) a regular
 //!   expression. The file mask takes git pathspecs separated by commas;
@@ -642,8 +642,8 @@ impl State {
         Task::batch([nav::scroll_y(LIST_ID, self.scroll.offset), reveal])
     }
 
-    /// The same search after a file changed: the selection stays about
-    /// where it is.
+    /// The same search again (files may have changed): the selection stays
+    /// about where it is.
     pub fn refresh(&mut self) -> Option<Request> {
         let keep = self.selected.map(|row| (row, self.scroll));
         let request = self.restart();

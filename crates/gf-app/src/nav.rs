@@ -30,6 +30,10 @@ pub enum Pane {
     Request,
     /// The diff (or blame / conflict view) under the list.
     Diff,
+    /// The files of the Files tab, as folders.
+    Tree,
+    /// The file picked there.
+    File,
 }
 
 #[derive(Debug, Clone, Copy, PartialEq, Eq)]

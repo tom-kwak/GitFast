@@ -24,7 +24,7 @@ fn input(shortcut: Option<Shortcut>, nav: Option<Nav>) -> Message {
 }
 
 /// A navigation key (↑, ⇥, ⏎, `/` ...) without modifiers.
-async fn press(ui: &mut Ui, key: Key) {
+pub(super) async fn press(ui: &mut Ui, key: Key) {
     let _ = ui.send(input(None, Some(Nav::plain(key)))).await;
 }
 
@@ -35,7 +35,7 @@ async fn press_shift(ui: &mut Ui, key: Key) {
 }
 
 /// A shortcut (⌘P, Esc ...).
-async fn chord(ui: &mut Ui, shortcut: Shortcut) {
+pub(super) async fn chord(ui: &mut Ui, shortcut: Shortcut) {
     let _ = ui.send(input(Some(shortcut), None)).await;
 }
 
@@ -57,7 +57,7 @@ async fn two_tabs() -> (Ui, PathBuf) {
     (ui, path)
 }
 
-fn dialog_title(ui: &Ui) -> Option<&str> {
+pub(super) fn dialog_title(ui: &Ui) -> Option<&str> {
     ui.app.dialog.as_ref().map(|d| d.title.as_str())
 }
 
@@ -729,7 +729,7 @@ fn find_state(ui: &Ui) -> &crate::features::find_in_files::State {
     &ui.app.tabs[ui.app.active].find_in_files
 }
 
-async fn find_text(ui: &mut Ui, text: &str) {
+pub(super) async fn find_text(ui: &mut Ui, text: &str) {
     use crate::features::find_in_files::Message as Find;
     let _ = ui
         .send(Message::FindInFiles(Find::Query(text.into())))
@@ -753,7 +753,7 @@ async fn alt_chord(ui: &mut Ui, key: char) {
 }
 
 #[tokio::test]
-async fn find_in_files_opens_the_picked_line_and_esc_comes_back_to_the_results() {
+async fn find_in_files_shows_the_picked_line_in_the_files_tab() {
     let mut ui = Ui::open_with(|repo| {
         // Untracked: found too.
         repo.write(
@@ -774,7 +774,15 @@ async fn find_in_files_opens_the_picked_line_and_esc_comes_back_to_the_results()
     press(&mut ui, Key::Down).await;
     press(&mut ui, Key::Enter).await;
     assert!(!ui.app.find_in_files_open);
-    let viewer = ui.app.code_dialog.as_ref().expect("the file viewer opens");
+    let files = &ui.app.tabs[0].files;
+    assert!(files.shown && ui.app.code_dialog.is_none());
+    assert_eq!(
+        files.selected(),
+        Some(std::path::Path::new("docs/notes.md"))
+    );
+    assert!(ui.shows("notes.md"), "its folder is open in the list");
+    assert_eq!(ui.app.pane(), crate::nav::Pane::File);
+    let viewer = ui.app.tabs[0].files.viewer.as_ref().expect("the file");
     assert_eq!(
         viewer.shown(),
         (
@@ -786,12 +794,10 @@ async fn find_in_files_opens_the_picked_line_and_esc_comes_back_to_the_results()
     // the active one (row 3 is line 4).
     assert_eq!(viewer.find_state(), (true, "needle".into(), Some(3)));
 
+    // Again: on the result picked last.
     chord(&mut ui, Shortcut::Escape).await;
-    assert!(ui.app.code_dialog.is_none());
-    assert!(
-        matches!(ui.app.modal(), Some(focus::Modal::FindInFiles(_))),
-        "back to the results"
-    );
+    chord(&mut ui, Shortcut::FindInFiles).await;
+    assert!(matches!(ui.app.modal(), Some(focus::Modal::FindInFiles(_))));
     assert_eq!(
         find_state(&ui).selected_target().and_then(|t| t.line),
         Some(4)
@@ -819,17 +825,12 @@ async fn a_file_found_by_name_opens_at_its_top_even_without_the_text_inside() {
     assert_eq!(target.line, None);
 
     press(&mut ui, Key::Enter).await;
-    let viewer = ui.app.code_dialog.as_ref().expect("the file viewer opens");
+    let viewer = ui.app.tabs[0].files.viewer.as_ref().expect("the file");
     assert_eq!(
         viewer.shown().0,
         std::path::Path::new("src/widget_factory.rs")
     );
     assert_eq!(viewer.find_state(), (false, String::new(), None));
-    chord(&mut ui, Shortcut::Escape).await;
-    assert!(
-        matches!(ui.app.modal(), Some(focus::Modal::FindInFiles(_))),
-        "back to the results"
-    );
 }
 
 #[tokio::test]
@@ -945,7 +946,7 @@ async fn strike(
     }
 }
 
-async fn command_enter(ui: &mut Ui) {
+pub(super) async fn command_enter(ui: &mut Ui) {
     use keyboard::key::{Code, Named};
     let enter = keyboard::Key::Named(Named::Enter);
     let cmd = keyboard::Modifiers::COMMAND;
@@ -1092,15 +1093,16 @@ fn on_disk(ui: &Ui, path: &str) -> String {
     std::fs::read_to_string(ui.app.tabs[0].repo.cwd().join(path)).expect("file")
 }
 
-/// `notes.txt` found with ⌘⇧F, opened and being edited at the match.
+/// `notes.txt` in the viewer's window, being edited.
 async fn editing() -> Ui {
     let mut ui = Ui::open_with(|repo| {
         repo.write("notes.txt", "intro\nthe Needle here\nneedle again\n");
     })
     .await;
-    chord(&mut ui, Shortcut::FindInFiles).await;
-    find_text(&mut ui, "needle").await;
-    press(&mut ui, Key::Enter).await;
+    let open = ui
+        .app
+        .open_code_view("notes.txt".into(), gf_git::FileVersion::WorkTree, None);
+    let _ = ui.finish(open).await;
     press(&mut ui, Key::Char('e')).await;
     assert!(viewer(&ui).editing());
     ui
@@ -1111,15 +1113,15 @@ fn viewer(ui: &Ui) -> &code_view::State {
 }
 
 #[tokio::test]
-async fn a_found_file_is_edited_saved_and_undone_and_the_results_follow() {
+async fn a_file_is_edited_saved_and_undone() {
     let mut ui = editing().await;
     let _ = ui.send(typed("needle\n")).await;
     assert!(viewer(&ui).unsaved());
-    assert!(!on_disk(&ui, "notes.txt").contains("the needle"));
+    assert!(!on_disk(&ui, "notes.txt").starts_with("needle"));
     chord(&mut ui, Shortcut::Save).await;
     assert!(!viewer(&ui).unsaved());
     assert!(viewer(&ui).editing(), "saving does not leave the editor");
-    let saved = "intro\nthe needle\nNeedle here\nneedle again\n";
+    let saved = "needle\nintro\nthe Needle here\nneedle again\n";
     assert_eq!(on_disk(&ui, "notes.txt"), saved);
 
     // ⌘Z in the editor is about the text, not the repository.
@@ -1132,9 +1134,7 @@ async fn a_found_file_is_edited_saved_and_undone_and_the_results_follow() {
     chord(&mut ui, Shortcut::Escape).await;
     assert!(!viewer(&ui).editing());
     chord(&mut ui, Shortcut::Escape).await;
-    assert!(ui.app.find_in_files_open, "back to the results");
-    assert_eq!(find_state(&ui).results().match_count(), 3, "searched again");
-    chord(&mut ui, Shortcut::Escape).await;
+    assert!(ui.app.modal().is_none(), "closed");
     let _ = ui.send(Message::Undo).await;
     assert_eq!(
         on_disk(&ui, "notes.txt"),
@@ -1159,7 +1159,7 @@ async fn unsaved_edits_are_only_dropped_when_agreed() {
     let _ = ui.send(Message::Dialog(dialog::Message::Submit)).await;
     assert!(ui.app.code_dialog.is_none());
     assert!(!on_disk(&ui, "notes.txt").contains('x'));
-    assert!(ui.app.find_in_files_open);
+    assert!(ui.app.modal().is_none());
 }
 
 #[tokio::test]

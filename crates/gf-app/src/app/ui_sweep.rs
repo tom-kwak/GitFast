@@ -2290,7 +2290,7 @@ async fn file_find_searches_removed_text_and_both_comparison_panes() {
     assert_eq!(opened.widget_ops, 2);
     {
         let mut sim = ui.simulator();
-        let field_id = iced::advanced::widget::Id::from(code_view::find::FIELD_ID);
+        let field_id = iced::advanced::widget::Id::from(code_view::Place::Window.find_field());
         let field = sim
             .find(move |candidate: Candidate<'_>| match candidate {
                 Candidate::TextInput { id, bounds, .. } if id == Some(&field_id) => Some(bounds),
@@ -2461,39 +2461,6 @@ async fn side_by_side_aligns_replacements_and_copies_the_selected_side() {
     }
     assert!(ui.click("[ Side by side ]").await.screen_changed);
     assert!((code_close_target(&ui).at.x - initial_close).abs() < 1.0);
-}
-
-/// `+` (⌘N) → files opens the same window as ⌘⇧F, by click and by
-/// letter; the toolbar has no button for it.
-#[tokio::test]
-async fn the_new_menu_opens_find_in_files() {
-    let mut ui = Ui::open().await;
-    assert!(!ui.shows("files"));
-    let _ = ui.send(Message::Key(Shortcut::New)).await;
-    if let Some(dir) = std::env::var_os("GF_SHOT_DIR").map(PathBuf::from) {
-        std::fs::create_dir_all(&dir).expect("shot directory");
-        for theme in ["dark", "studio-dark"] {
-            ui.app.set_theme(theme);
-            ui.shoot(&dir, &format!("new-menu-{theme}"));
-        }
-        ui.app.set_theme("dark");
-    }
-    let _ = ui.click("files").await;
-    assert!(ui.app.menu.is_none());
-    assert!(ui.app.find_in_files_open);
-    let _ = ui.send(esc()).await;
-    assert!(!ui.app.find_in_files_open, "Esc closes it");
-
-    let _ = ui.send(Message::Key(Shortcut::New)).await;
-    let _ = ui
-        .send(Message::KeyInput(focus::KeyInput {
-            shortcut: None,
-            menu: Some(context_menu::Key::Char('f')),
-            nav: None,
-            chord: None,
-        }))
-        .await;
-    assert!(ui.app.find_in_files_open);
 }
 
 fn syncing() -> crate::features::toolbar::Sync {

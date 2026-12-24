@@ -582,6 +582,9 @@ impl App {
                 // The branch shown instead of HEAD only moves with refs.
                 let refs = snap.loaded.refs;
                 let status = snap.loaded.status;
+                if status || refs {
+                    tab.files.touch(&touched);
+                }
                 relink = tab
                     .snapshot
                     .as_ref()
@@ -661,6 +664,7 @@ impl App {
             tasks.push(self.check_gone_worktrees(&common, failed));
         }
         tasks.push(self.load_due());
+        tasks.push(self.files_due(id));
         if reveal {
             tasks.push(self.reveal_pending(id));
         }
@@ -1375,6 +1379,8 @@ impl App {
                     true
                 } else {
                     match &kind {
+                        // The viewer says it, beside the text.
+                        OpKind::SaveFile(request) if self.shows_viewer(id, *request) => true,
                         OpKind::Push {
                             branch: Some(branch),
                             to: None,

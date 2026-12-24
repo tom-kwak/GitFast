@@ -7,10 +7,11 @@ use iced::Task;
 use iced::widget::operation;
 
 use super::dialogs::{Confirm, Purpose};
+use super::edit_file::Viewer;
 use super::ops::Record;
 use super::ops::{load_diff, load_history};
 use super::{App, Message, OpKind, Shortcut};
-use crate::feature::Feature;
+use crate::feature::{Feature, Update};
 use crate::features::command_log::NoteKind;
 use crate::features::diff_view::{self, Action, DiffSource, FileAction};
 use crate::features::{changes, code_view, commit_box, history, sidebar, toolbar};
@@ -109,55 +110,61 @@ impl App {
         ])
     }
 
-    pub(super) fn on_code_view(&mut self, m: code_view::Message) -> Task<Message> {
-        let Some(viewer) = self.code_dialog.as_mut() else {
+    /// Runs a message of the viewer `at`.
+    pub(super) fn on_code_view(&mut self, at: Viewer, m: code_view::Message) -> Task<Message> {
+        let extend = self.modifiers.shift();
+        let Some(viewer) = self.viewer_mut(at) else {
             return Task::none();
         };
         let m = match m {
             code_view::Message::Pressed(pane, line, pointer)
-                if self.modifiers.shift() && pointer.button == iced::mouse::Button::Left =>
+                if extend && pointer.button == iced::mouse::Button::Left =>
             {
                 code_view::Message::Extend(pane, line, pointer)
             }
             other => other,
         };
-        let update = viewer.update(m);
-        match update.output {
-            Some(code_view::Output::RevealMatch) if viewer.editing() => {
-                viewer.pick_match(&self.tokens).map(Message::CodeDialog)
+        let Update { task, output } = viewer.update(m);
+        let task = task.map(at.wrap());
+        let Some(output) = output else {
+            return task;
+        };
+        let next = match output {
+            code_view::Output::RevealMatch => {
+                let tokens = self.tokens.clone();
+                self.viewer_mut(at).map_or_else(Task::none, |viewer| {
+                    if viewer.editing() {
+                        viewer.pick_match(&tokens).map(at.wrap())
+                    } else {
+                        viewer.reveal_match(&tokens).map(at.wrap())
+                    }
+                })
             }
-            Some(code_view::Output::RevealMatch) => Task::batch([
-                viewer.reveal_match(&self.tokens).map(Message::CodeDialog),
-                update.task.map(Message::CodeDialog),
-            ]),
-            Some(code_view::Output::StartEdit) => self.start_edit(),
-            Some(code_view::Output::RevealCursor) => Task::batch([
-                viewer.reveal_cursor(&self.tokens).map(Message::CodeDialog),
-                update.task.map(Message::CodeDialog),
-            ]),
-            Some(code_view::Output::Save { expected, text }) => self.save_edit(expected, text),
-            Some(code_view::Output::Leave(leave)) => self.leave_viewer(leave),
-            Some(code_view::Output::Copy(text)) => self.copy_text(text, "code"),
-            Some(code_view::Output::CopyPath(text)) => self.copy_text(text.clone(), &text),
-            Some(code_view::Output::Menu(menu)) => self.open_menu(menu.map(Message::CodeDialog)),
-            Some(code_view::Output::LoadBlame) => {
-                let repo = self.active_tab().map(|tab| tab.repo.clone());
-                self.code_dialog
-                    .as_ref()
-                    .zip(repo)
-                    .map_or_else(Task::none, |(viewer, repo)| {
-                        viewer.load_blame(repo).map(Message::CodeDialog)
-                    })
-            }
-            // The history is under the viewer: close it, not come back.
-            Some(code_view::Output::ShowCommit(oid)) => {
-                self.code_dialog = None;
-                self.find_return = false;
-                self.find_in_files_open = false;
+            code_view::Output::StartEdit => self.start_edit(at),
+            code_view::Output::RevealCursor => self.viewer(at).map_or_else(Task::none, |viewer| {
+                viewer.reveal_cursor(&self.tokens).map(at.wrap())
+            }),
+            code_view::Output::Save { expected, text } => self.save_edit(at, expected, text),
+            code_view::Output::Leave(leave) => self.leave_viewer(at, leave),
+            code_view::Output::Copy(text) => self.copy_text(text, "code"),
+            code_view::Output::CopyPath(text) => self.copy_text(text.clone(), &text),
+            code_view::Output::Menu(menu) => self.open_menu(menu.map(at.wrap())),
+            code_view::Output::LoadBlame => self
+                .viewer(at)
+                .zip(self.viewer_repo(at))
+                .map_or_else(Task::none, |(viewer, repo)| {
+                    viewer.load_blame(repo).map(at.wrap())
+                }),
+            // The history is under the window: close it, not come back.
+            code_view::Output::ShowCommit(oid) => {
+                if at == Viewer::Window {
+                    self.code_dialog = None;
+                    self.find_in_files_open = false;
+                }
                 Task::batch([self.restore_focus(), self.jump_to_commit(oid)])
             }
-            None => update.task.map(Message::CodeDialog),
-        }
+        };
+        Task::batch([task, next])
     }
 
     pub(super) fn on_changes(&mut self, out: changes::Output) -> Task<Message> {
@@ -1124,19 +1131,25 @@ impl App {
         let Some(tab) = self.active_tab() else {
             return Task::none();
         };
-        match tab.diff(tab.code_view).selected_text() {
+        match tab
+            .git_view()
+            .and_then(|role| tab.diff(role).selected_text())
+        {
             Some((text, what)) => self.copy_text(text, &what),
             None => Task::none(),
         }
     }
 
-    fn copy_path(&mut self, path: &std::path::Path) -> Task<Message> {
+    pub(super) fn copy_path(&mut self, path: &std::path::Path) -> Task<Message> {
         let text = path.display().to_string();
         self.flash(NoteKind::Info, format!("copied {text}"));
         iced::clipboard::write(text)
     }
 
-    fn open_worktree_path_in_editor(&mut self, path: std::path::PathBuf) -> Task<Message> {
+    pub(super) fn open_worktree_path_in_editor(
+        &mut self,
+        path: std::path::PathBuf,
+    ) -> Task<Message> {
         match self.active_tab().map(|tab| tab.repo.cwd().join(path)) {
             Some(abs) => self.open_in_editor(abs),
             None => Task::none(),
@@ -1162,7 +1175,7 @@ impl App {
         Task::batch([mode, go, reveal])
     }
 
-    fn reveal_worktree_path(&self, path: std::path::PathBuf) -> Task<Message> {
+    pub(super) fn reveal_worktree_path(&self, path: std::path::PathBuf) -> Task<Message> {
         let Some(abs) = self.active_tab().map(|tab| tab.repo.cwd().join(path)) else {
             return Task::none();
         };

@@ -113,6 +113,15 @@ impl<'a> Sim<'a> {
         }
     }
 
+    /// Runs a task's operation on the widgets, then a frame: a list that
+    /// was scrolled says where it is now.
+    pub fn operate(&mut self, operation: &mut dyn widget::Operation) {
+        let (ui, renderer) = self.parts();
+        ui.operate(renderer, operation);
+        let now = iced_test::core::time::Instant::now();
+        self.simulate([Event::Window(window::Event::RedrawRequested(now))]);
+    }
+
     /// Points the mouse at `at` (without a move event).
     pub fn point_at(&mut self, at: iced_test::core::Point) {
         self.cursor = mouse::Cursor::Available(at);

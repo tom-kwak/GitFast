@@ -24,7 +24,7 @@ use gf_core::model::{FileChange, FileDiff, LineKind, Oid};
 use gf_git::{BlameLine, FILE_PREVIEW_LIMIT, FileVersion, Repository};
 use iced::advanced::mouse::{Click, click};
 use iced::mouse::Button;
-use iced::widget::{column, container, responsive, row};
+use iced::widget::{Column, Row, column, container, responsive, row};
 use iced::{Element, Length, Padding, Size, Task};
 
 use crate::feature::{Cx, Feature, Update};
@@ -37,7 +37,8 @@ use crate::widgets::selectable_line::TextPointer;
 use crate::widgets::virtual_list::ScrollPos;
 use crate::widgets::{self, colored, dim};
 
-const LIST_ID: &str = "gf-code-view";
+#[cfg(test)]
+const WINDOW_LIST: &str = Place::Window.list();
 const BEFORE_LIST: &str = "gf-code-before";
 const AFTER_LIST: &str = "gf-code-after";
 const COMPARE_GUTTER: &str = "gf-code-compare-gutter";
@@ -225,10 +226,51 @@ pub struct Reveal {
     pub find: Option<String>,
 }
 
+/// Where a file is shown. A window can open over the Files tab, so each
+/// has widget ids of its own.
+#[derive(Debug, Default, Clone, Copy, PartialEq, Eq)]
+pub enum Place {
+    #[default]
+    Window,
+    /// The right side of the Files tab.
+    Tab,
+}
+
+impl Place {
+    const fn list(self) -> &'static str {
+        match self {
+            Self::Window => "gf-code-view",
+            Self::Tab => "gf-file-view",
+        }
+    }
+
+    const fn edit_list(self) -> &'static str {
+        match self {
+            Self::Window => "gf-code-edit",
+            Self::Tab => "gf-file-edit",
+        }
+    }
+
+    pub const fn editor(self) -> &'static str {
+        match self {
+            Self::Window => "gf-code-editor",
+            Self::Tab => "gf-file-editor",
+        }
+    }
+
+    pub const fn find_field(self) -> &'static str {
+        match self {
+            Self::Window => "gf-code-find",
+            Self::Tab => "gf-file-find",
+        }
+    }
+}
+
 /// State for a single opening of the dialog, identified by its request ID.
 #[derive(Debug)]
 pub struct State {
     request: u64,
+    pub place: Place,
     path: PathBuf,
     version: FileVersion,
     loaded: Option<Result<Arc<Document>, String>>,
@@ -250,9 +292,9 @@ pub struct State {
     saving: Option<Arc<str>>,
     /// Where to go once it is.
     leave_next: Option<Leave>,
-    /// The search runs again for an edit: its result must not move the
-    /// cursor.
-    searching_edit: bool,
+    /// The search runs again because the text changed: its result must not
+    /// move the cursor or the view.
+    searching_again: bool,
 }
 
 #[derive(Debug, Default, Clone, Copy, PartialEq, Eq)]
@@ -274,6 +316,8 @@ impl Pane {
 #[derive(Debug, Clone)]
 pub enum Message {
     Loaded(u64, Result<Arc<Document>, String>),
+    /// The file read again because it may have changed on disk.
+    Reloaded(u64, Result<Arc<Document>, String>),
     Scrolled(ScrollPos),
     CompareScrolled(&'static str, ScrollPos),
     SetSplit(bool),
@@ -346,6 +390,7 @@ impl State {
         );
         let state = Self {
             request,
+            place: Place::Window,
             path,
             version,
             loaded: None,
@@ -363,9 +408,55 @@ impl State {
             edit: None,
             saving: None,
             leave_next: None,
-            searching_edit: false,
+            searching_again: false,
         };
         (state, task)
+    }
+
+    /// Reads the file again, for one that stays on screen while it changes
+    /// on disk ([`Message::Reloaded`]).
+    pub fn reload(&self, repo: Repository) -> Task<Message> {
+        let request = self.request;
+        Task::perform(
+            load(repo, self.path.clone(), self.version.clone(), None),
+            move |result| Message::Reloaded(request, result),
+        )
+    }
+
+    /// Keeps the place in the file, and the selection too when the text is
+    /// still the same.
+    fn reloaded(&mut self, result: Result<Arc<Document>, String>) -> Update<Message, Output> {
+        let same = match (&self.loaded, &result) {
+            (Some(Ok(old)), Ok(new)) => match (old.as_ref(), new.as_ref()) {
+                (Document::Text(old), Document::Text(new)) => {
+                    old.text == new.text && old.regular == new.regular
+                }
+                _ => false,
+            },
+            _ => false,
+        };
+        if same || self.editing() {
+            return Update::none();
+        }
+        self.loaded = Some(result);
+        self.clear_selection();
+        self.searching_again = self.find.is_open();
+        Update {
+            task: self.search(),
+            output: self.blame_again().then_some(Output::LoadBlame),
+        }
+    }
+
+    /// Back on screen: its widgets start over at the top.
+    pub fn restore_scroll(&self) -> Task<Message> {
+        match &self.edit {
+            Some(_) => self.restore_edit_scroll(),
+            None => nav::scroll_y(self.place.list(), self.scroll.offset),
+        }
+    }
+
+    pub fn has_text(&self) -> bool {
+        self.code().is_some()
     }
 
     fn code(&self) -> Option<&Code> {
@@ -429,7 +520,7 @@ impl State {
         let id = if self.split {
             self.active_pane.list_id()
         } else {
-            LIST_ID
+            self.place.list()
         };
         let line = row_height(t);
         let page = (self.scroll.height - line).max(line);
@@ -543,6 +634,10 @@ impl Feature for State {
                 return self.loaded_reveal();
             }
             Message::Loaded(..) => {}
+            Message::Reloaded(request, result) if request == self.request => {
+                return self.reloaded(result);
+            }
+            Message::Reloaded(..) => {}
             Message::FindOpen => return self.open_find(),
             Message::FindClose => {
                 self.reveal = None;
@@ -603,7 +698,7 @@ impl Feature for State {
                 let task = if split {
                     Task::batch(COMPARE_LISTS.map(|id| nav::scroll_y(id, offset)))
                 } else {
-                    nav::scroll_y(LIST_ID, offset)
+                    nav::scroll_y(self.place.list(), offset)
                 };
                 return Update::task(Task::batch([task, self.search()]));
             }
@@ -713,7 +808,42 @@ impl State {
         } else {
             "FILE CONTENTS"
         };
-        let mut header = row![code_title(t, title), dim(t, version).width(Length::Fill),];
+        let header = row![code_title(t, title), dim(t, version).width(Length::Fill)];
+        let header = self.actions(t, header).push(widgets::icon_button(
+            t,
+            "✕",
+            t.dim,
+            "Close · Esc",
+            Message::Close,
+        ));
+        let content = self.contents(t, column![header, self.path_line(t)].spacing(8));
+        let width_ratio = if self.comparison_labels.is_some() {
+            0.96
+        } else {
+            0.94
+        };
+        container(content)
+            .width(size.width * width_ratio)
+            .height(size.height * 0.94)
+            .padding(Padding::from([10, 14]))
+            .style(crate::theme::style::modal(t, t.accent()))
+            .into()
+    }
+
+    /// The file as the right side of the Files tab: no window of its own,
+    /// so its name is the title and there is nothing to close.
+    pub fn tab_view<'a>(&'a self, t: &'a Tokens) -> Element<'a, Message> {
+        let header = self.actions(t, row![self.path_line(t)]);
+        container(self.contents(t, column![header].spacing(4)))
+            .padding(t.look.panel_padding)
+            .width(Length::Fill)
+            .height(Length::Fill)
+            .style(crate::theme::style::panel(t))
+            .into()
+    }
+
+    /// What can be done with the file, at the end of its title line.
+    fn actions<'a>(&'a self, t: &'a Tokens, mut header: Row<'a, Message>) -> Row<'a, Message> {
         if self.code().is_some_and(|code| code.comparison.is_some()) {
             let (color, hint) = if self.split {
                 (t.accent(), "Show inline changes")
@@ -747,16 +877,30 @@ impl State {
         if self.code().is_some() && !self.find_is_open() {
             header = header.push(dim(t, "Find in file ⌘F"));
         }
-        let header = header
-            .push(widgets::icon_button(
-                t,
-                "✕",
-                t.dim,
-                "Close · Esc",
-                Message::Close,
-            ))
-            .spacing(8)
-            .align_y(iced::Alignment::Center);
+        header.spacing(8).align_y(iced::Alignment::Center)
+    }
+
+    /// The path can be drag-selected and copied with ⌘C. Too long for its
+    /// line, it starts with `…` and keeps the file name.
+    fn path_line<'a>(&'a self, t: &'a Tokens) -> Element<'a, Message> {
+        container(widgets::selectable_text::selectable_text(
+            self.path.display().to_string(),
+            t.font_size,
+            None,
+            t.diff_selection,
+            Message::CopyText,
+            Message::PathSelected,
+        ))
+        .width(Length::Fill)
+        .into()
+    }
+
+    /// The file under `content`, its title lines.
+    fn contents<'a>(
+        &'a self,
+        t: &'a Tokens,
+        mut content: Column<'a, Message>,
+    ) -> Column<'a, Message> {
         let body = match &self.loaded {
             _ if let Some(draft) = &self.edit => self.editor(t, draft),
             None => widgets::empty_hint(t, "Loading file…"),
@@ -792,22 +936,10 @@ impl State {
                 Document::Text(code) => self.lines(t, code),
             },
         };
-        // The path can be drag-selected and copied with ⌘C. Too long for
-        // the dialog, it starts with `…` and keeps the file name.
-        let path = container(widgets::selectable_text::selectable_text(
-            self.path.display().to_string(),
-            t.font_size,
-            None,
-            t.diff_selection,
-            Message::CopyText,
-            Message::PathSelected,
-        ))
-        .width(Length::Fill);
-        let mut content = column![header, path].spacing(8);
         if self.find_is_open() {
             content = content.push(self.find.view(
                 t,
-                find::FIELD_ID,
+                self.place.find_field(),
                 Message::FindQuery,
                 |back| Message::FindMove { back },
                 Message::FindClose,
@@ -819,25 +951,13 @@ impl State {
         if let Some(status) = self.blame_status(t) {
             content = content.push(status);
         }
-        let width_ratio = if self.comparison_labels.is_some() {
-            0.96
-        } else {
-            0.94
-        };
-        container(
-            content.push(
-                container(body)
-                    .width(Length::Fill)
-                    .height(Length::Fill)
-                    .padding(1)
-                    .style(crate::theme::style::panel(t)),
-            ),
+        content.push(
+            container(body)
+                .width(Length::Fill)
+                .height(Length::Fill)
+                .padding(1)
+                .style(crate::theme::style::panel(t)),
         )
-        .width(size.width * width_ratio)
-        .height(size.height * 0.94)
-        .padding(Padding::from([10, 14]))
-        .style(crate::theme::style::modal(t, t.accent()))
-        .into()
     }
 }
 
@@ -848,6 +968,7 @@ mod tests {
     pub(super) fn state() -> State {
         State {
             request: 2,
+            place: Place::Window,
             path: "notes.txt".into(),
             version: FileVersion::WorkTree,
             loaded: None,
@@ -865,7 +986,7 @@ mod tests {
             edit: None,
             saving: None,
             leave_next: None,
-            searching_edit: false,
+            searching_again: false,
         }
     }
 

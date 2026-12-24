@@ -19,7 +19,11 @@ fn file_viewport_grows_with_the_window_in_both_modes() {
     let mut renderer = headless_renderer();
     for split in [false, true] {
         let state = prepared_view("a line\n", split);
-        let ids: &[_] = if split { &COMPARE_LISTS } else { &[LIST_ID] };
+        let ids: &[_] = if split {
+            &COMPARE_LISTS
+        } else {
+            &[WINDOW_LIST]
+        };
         let mut viewport = |size| {
             let mut ui = UserInterface::build(
                 state.view(Cx {
@@ -95,7 +99,11 @@ fn bench_large_file_scroll() {
                     cache,
                     &mut renderer,
                 );
-                let ids: &[_] = if split { &COMPARE_LISTS } else { &[LIST_ID] };
+                let ids: &[_] = if split {
+                    &COMPARE_LISTS
+                } else {
+                    &[WINDOW_LIST]
+                };
                 for &id in ids {
                     ui.operate(
                         &renderer,
@@ -145,7 +153,11 @@ fn bench_long_file_wheel_actions() {
         ("split left horizontal", true, 0, Vector::new(60.0, 0.0)),
         ("split right horizontal", true, 2, Vector::new(60.0, 0.0)),
     ] {
-        let ids: &[_] = if split { &COMPARE_LISTS } else { &[LIST_ID] };
+        let ids: &[_] = if split {
+            &COMPARE_LISTS
+        } else {
+            &[WINDOW_LIST]
+        };
         let mut state = prepared_view(&file, split);
         let mut ui = UserInterface::build(
             state.view(Cx {

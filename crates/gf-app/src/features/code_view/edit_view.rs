@@ -12,7 +12,7 @@ use iced::widget::{Column, Stack, column, container, responsive, row, scrollable
 use iced::{Color, Element, Length, Task};
 
 use super::edit::{self, Draft};
-use super::{LIST_ID, Message, Output, Pane, State, blame, load, row_height};
+use super::{Message, Output, Pane, State, blame, load, row_height};
 use crate::feature::Update;
 use crate::nav::{self, Key};
 use crate::theme::{Tokens, style};
@@ -20,9 +20,6 @@ use crate::widgets::file_search;
 use crate::widgets::shift;
 use crate::widgets::virtual_list::{SCROLLBAR, ScrollPos};
 use crate::widgets::{self, colored, dim};
-
-pub(crate) const EDITOR_ID: &str = "gf-code-editor";
-const EDIT_LIST: &str = "gf-code-edit";
 
 /// What an unsaved edit is in the way of.
 #[derive(Debug, Clone, PartialEq, Eq)]
@@ -102,8 +99,8 @@ impl State {
         self.reveal = None;
         self.blame = blame::Blame::default();
         Ok(Task::batch([
-            nav::scroll_y(EDIT_LIST, offset),
-            operation::focus(EDITOR_ID),
+            nav::scroll_y(self.place.edit_list(), offset),
+            operation::focus(self.place.editor()),
         ]))
     }
 
@@ -120,7 +117,7 @@ impl State {
             across: 0.0,
             ..draft.scroll
         };
-        let shown = nav::scroll_y(LIST_ID, draft.scroll.offset);
+        let shown = nav::scroll_y(self.place.list(), draft.scroll.offset);
         let Some(repo) = repo.filter(|_| draft.saved || reload) else {
             return shown;
         };
@@ -163,9 +160,14 @@ impl State {
         all
     }
 
+    pub(super) fn restore_edit_scroll(&self) -> Task<Message> {
+        let offset = self.edit.as_ref().map_or(0.0, |draft| draft.scroll.offset);
+        nav::scroll_y(self.place.edit_list(), offset)
+    }
+
     pub fn focus_editor(&self) -> Task<Message> {
         if self.edit.is_some() {
-            operation::focus(EDITOR_ID)
+            operation::focus(self.place.editor())
         } else {
             Task::none()
         }
@@ -178,7 +180,7 @@ impl State {
         };
         let (line, column) = draft.cursor();
         file_search::reveal_place(
-            EDIT_LIST,
+            self.place.edit_list(),
             t.cols(column.saturating_sub(4))..t.cols(column + 4),
             line,
             row_height(t),
@@ -204,10 +206,10 @@ impl State {
             .as_ref()
             .map_or(line, |draft| (draft.scroll.height - line).max(line));
         match key {
-            Key::Up => nav::scroll_by(EDIT_LIST, -line),
-            Key::Down => nav::scroll_by(EDIT_LIST, line),
-            Key::PageUp => nav::scroll_by(EDIT_LIST, -page),
-            Key::PageDown => nav::scroll_by(EDIT_LIST, page),
+            Key::Up => nav::scroll_by(self.place.edit_list(), -line),
+            Key::Down => nav::scroll_by(self.place.edit_list(), line),
+            Key::PageUp => nav::scroll_by(self.place.edit_list(), -page),
+            Key::PageDown => nav::scroll_by(self.place.edit_list(), page),
             _ => Task::none(),
         }
     }
@@ -240,7 +242,7 @@ impl State {
             EditMessage::Wheel(delta) => {
                 let (dx, dy) = shift::pixels(delta);
                 return Update::task(operation::scroll_by(
-                    EDIT_LIST,
+                    self.place.edit_list(),
                     AbsoluteOffset { x: -dx, y: -dy },
                 ));
             }
@@ -260,7 +262,7 @@ impl State {
             }
         };
         let search = if changed && self.find.is_open() {
-            self.searching_edit = true;
+            self.searching_again = true;
             self.search()
         } else {
             Task::none()
@@ -351,7 +353,7 @@ impl State {
             row![
                 numbers(t, draft, lines, digits, gutter),
                 scrollable(text)
-                    .id(EDIT_LIST)
+                    .id(self.place.edit_list())
                     .direction(scrollable::Direction::Both {
                         vertical: scrollable::Scrollbar::new().width(6).scroller_width(6),
                         horizontal: scrollable::Scrollbar::new().width(6).scroller_width(6),
@@ -379,7 +381,7 @@ impl State {
         let page = ((draft.scroll.height / rh) as usize).max(2) - 1;
         let selected = draft.content.cursor().selection.is_some();
         text_editor::TextEditor::new(&draft.content)
-            .id(EDITOR_ID)
+            .id(self.place.editor())
             .font(crate::platform::mono_font())
             .size(t.font_size)
             .line_height(LineHeight::Absolute(rh.into()))

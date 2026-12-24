@@ -28,6 +28,9 @@ mod drag;
 mod edit_file;
 mod editor;
 mod events;
+mod files;
+#[cfg(test)]
+mod files_tests;
 mod find_in_files;
 mod focus;
 mod history_search;
@@ -274,6 +277,11 @@ pub enum Message {
     NewMenu,
     /// The `×` of the pull / merge requests' tab.
     CloseRequests,
+    /// The Files tab: opened, or brought to the front.
+    ShowFiles,
+    CloseFiles,
+    /// The Files tab of this repository.
+    Files(gf_core::model::RepoId, crate::features::files::Message),
     Commit(commit_box::Message),
     Dialog(dialog::Message),
     CodeDialog(code_view::Message),
@@ -575,13 +583,8 @@ pub struct App {
     code_dialog_request: u64,
     /// The Find in Files window is up (its search lives in the tab).
     find_in_files_open: bool,
-    /// A file was edited since its results were found: they are searched
-    /// again when they come back.
-    find_stale: bool,
     /// The input method is composing: its Esc is its own.
     composing: bool,
-    /// The file viewer was opened from Find in Files: closing it goes back.
-    find_return: bool,
     settings_open: bool,
     /// The settings screen's section and what it read in the background.
     settings_page: settings_view::Page,
@@ -736,9 +739,7 @@ impl App {
             code_dialog: None,
             code_dialog_request: 0,
             find_in_files_open: false,
-            find_stale: false,
             composing: false,
-            find_return: false,
             settings_open: false,
             settings_page: settings_view::Page::default(),
             picker: None,
@@ -987,7 +988,7 @@ impl App {
             Message::AgentHookApplied(key, install, result) => {
                 self.agent_hook_applied(key, install, result)
             }
-            Message::CodeDialog(m) => self.on_code_view(m),
+            Message::CodeDialog(m) => self.on_code_view(edit_file::Viewer::Window, m),
             Message::FindInFiles(m) => self.on_find_in_files(m),
             Message::FindInFilesFound(id, generation, result) => {
                 self.find_in_files_found(id, generation, result)
@@ -1347,9 +1348,9 @@ impl App {
             Message::RequestsOf(id, m) => self.on_requests(id, m),
             Message::CodeView(role) => {
                 if let Some(tab) = self.active_tab_mut() {
-                    let leaving_terminal = tab.terminal.tab_selected();
+                    let from_another_tab = tab.git_view().is_none();
                     tab.show_code_view(role);
-                    if leaving_terminal {
+                    if from_another_tab {
                         self.focus_pane(match role {
                             diff_view::Role::Commit => Pane::History,
                             diff_view::Role::Local => Pane::Changes,
@@ -1367,6 +1368,9 @@ impl App {
             Message::CloseTerminalTab => self.ask_close_shells(),
             Message::NewMenu => self.open_new_menu(),
             Message::CloseRequests => self.close_requests(),
+            Message::ShowFiles => self.show_files(),
+            Message::CloseFiles => self.close_files(),
+            Message::Files(id, m) => self.on_files(id, m),
             Message::Commit(m) => {
                 let Some(tab) = self.active_tab_mut() else {
                     return Task::none();
@@ -2045,9 +2049,11 @@ impl App {
                 let Some(tab) = self.active_tab() else {
                     return Task::none();
                 };
-                let role = match tab.code_view {
-                    diff_view::Role::Local => diff_view::Role::Commit,
-                    diff_view::Role::Commit | diff_view::Role::Request => diff_view::Role::Local,
+                // Behind the Files tab too it goes to the working tree.
+                let role = if !tab.files_in_front() && tab.code_view == diff_view::Role::Local {
+                    diff_view::Role::Commit
+                } else {
+                    diff_view::Role::Local
                 };
                 self.update(Message::CodeView(role))
             }
@@ -2157,7 +2163,7 @@ impl App {
             Shortcut::SelectAll => {
                 // The diff or the working tree files being worked in: ⌘A
                 // elsewhere selects nothing.
-                match (self.focus, self.active_tab().map(|t| t.code_view)) {
+                match (self.focus, self.active_tab().and_then(RepoTab::git_view)) {
                     (Pane::Diff, Some(role)) => {
                         self.on_diff_message(role, diff_view::Message::SelectAll)
                     }
