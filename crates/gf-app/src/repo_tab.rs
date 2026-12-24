@@ -846,6 +846,21 @@ impl Snapshot {
         }
     }
 
+    /// The worktree that has `b` checked out, this one included; for a
+    /// remote branch the one that has its local counterpart.
+    pub fn worktree_of(&self, b: &Branch) -> Option<&Worktree> {
+        use gf_core::model::RefKind;
+        let local = if b.name.kind() == RefKind::RemoteBranch {
+            self.local_for_remote(b)?
+        } else {
+            b
+        };
+        let name = local.name.short();
+        self.worktrees
+            .iter()
+            .find(|w| !w.bare && !w.prunable && w.branch.as_deref() == Some(name))
+    }
+
     /// The newest stash gf made when changes were left on the current
     /// branch ("stash, then switch"), to offer them back.
     pub fn left_here(&self) -> Option<&StashEntry> {

@@ -369,8 +369,14 @@ impl App {
         .height(Length::Fill);
         if let Some(tab) = tab {
             layout = layout.push(
-                toolbar::view(t, tab, self.sync.as_ref().map(|(s, _)| s), spinner)
-                    .map(Message::Toolbar),
+                toolbar::view(
+                    t,
+                    self.splitters.window_width,
+                    tab,
+                    self.sync.as_ref().map(|(s, _)| s),
+                    spinner,
+                )
+                .map(Message::Toolbar),
             );
         }
         layout = layout.push(
@@ -437,6 +443,7 @@ impl App {
                 on_log: Message::Key(Shortcut::ToggleLog),
                 log_open: self.settings.appearance.show_command_log && !tab.terminal.visible(),
                 agent: self.agent_button(),
+                on_refresh: Message::Key(Shortcut::Refresh),
             }),
             self.update_button(),
             status_line::Actions {

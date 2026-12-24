@@ -865,7 +865,8 @@ impl App {
             sidebar::Output::RebaseOnto(onto) => self.ask_rebase_onto(onto),
             sidebar::Output::Compare(branch) => self.show_compare(&branch),
             sidebar::Output::WorkHistory(branch) => self.show_work_history(branch),
-            sidebar::Output::NewWorktree(branch) => self.new_worktree_dialog(Some(branch)),
+            sidebar::Output::NewWorktree(of) => self.new_worktree_dialog(Some(of)),
+            sidebar::Output::OpenWorktree(path) => self.go_to_worktree(path),
             sidebar::Output::CopyName(name) => self.copy_text(name.clone(), &name),
             sidebar::Output::SectionMenu(menu) => self.open_menu(menu.map(Message::Sidebar)),
             sidebar::Output::Fetch(None) => self.on_toolbar(toolbar::Message::Fetch),
@@ -966,7 +967,7 @@ impl App {
                 }
             }
             toolbar::Message::Stash => self.stash_dialog(),
-            toolbar::Message::Refresh => self.refresh_active(),
+            toolbar::Message::FindInFiles => self.open_find_in_files(None),
             toolbar::Message::Cancel => self.on_shortcut(Shortcut::Escape),
         }
     }
@@ -1125,6 +1126,25 @@ impl App {
             Some(abs) => self.open_in_editor(abs),
             None => Task::none(),
         }
+    }
+
+    /// Turns the panel to WORKTREES and goes to the tree at `path` as a
+    /// click on its card does: its tab comes up, or a new one opens.
+    fn go_to_worktree(&mut self, path: std::path::PathBuf) -> Task<Message> {
+        use crate::features::worktrees::{Message as Trees, RefsMode};
+        let mode = self.update(Message::RefsMode(RefsMode::Worktrees));
+        // Before the click: the tab it goes to takes this list's scroll.
+        let tokens = &self.tokens;
+        let reveal = self
+            .tabs
+            .get_mut(self.active)
+            .map_or_else(Task::none, |tab| tab.worktrees.reveal_card(&path, tokens));
+        // A tab opened for it starts without a list.
+        self.worktree_reveal = Some(path.clone()).filter(|p| self.tab_index(p).is_none());
+        self.worktree_shown = None;
+        let go = self.update(Message::Worktrees(Trees::Click(path)));
+        self.worktree_shown = Some(std::time::Instant::now());
+        Task::batch([mode, go, reveal])
     }
 
     fn reveal_worktree_path(&self, path: std::path::PathBuf) -> Task<Message> {

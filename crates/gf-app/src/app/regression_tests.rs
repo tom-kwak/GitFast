@@ -527,7 +527,7 @@ async fn locking_a_worktree_is_confirmed_and_unlocking_reverts_it() {
         path.to_str().expect("path"),
         "feature",
     ]);
-    let _ = ui.send(Message::Toolbar(toolbar::Message::Refresh)).await;
+    let _ = ui.send(Message::Key(Shortcut::Refresh)).await;
     let _ = ui
         .send(Message::RefsMode(worktrees::RefsMode::Worktrees))
         .await;
@@ -578,7 +578,7 @@ async fn removing_a_worktree_shows_it_at_once_and_drops_it_when_git_is_done() {
         path.to_str().expect("path"),
         "feature",
     ]);
-    let _ = ui.send(Message::Toolbar(toolbar::Message::Refresh)).await;
+    let _ = ui.send(Message::Key(Shortcut::Refresh)).await;
     let _ = ui
         .send(Message::RefsMode(worktrees::RefsMode::Worktrees))
         .await;
@@ -785,7 +785,7 @@ async fn branch_work_history_shows_only_the_commits_made_on_the_branch() {
     // A new commit on it shows after a refresh.
     ui.fixture.repo.write("more.txt", "more\n");
     ui.fixture.repo.commit_all("more work");
-    let _ = ui.click("[ ↻ refresh").await;
+    let _ = ui.click("↻").await;
     assert!(ui.shows("more work"), "the list follows the branch");
     assert!(!ui.shows("second"));
     assert!(ui.app.active_tab().expect("tab").history.work().is_some());
@@ -903,11 +903,11 @@ async fn a_refresh_finds_the_work_again_only_when_a_branch_moved() {
         .await;
     let tips = ui.app.active_tab().expect("tab").work_tips;
     assert!(tips.is_some());
-    let _ = ui.send(Message::Toolbar(toolbar::Message::Refresh)).await;
+    let _ = ui.send(Message::Key(Shortcut::Refresh)).await;
     assert_eq!(ui.app.active_tab().expect("tab").work_tips, tips);
     ui.fixture.repo.write("more.txt", "more\n");
     ui.fixture.repo.commit_all("more work");
-    let _ = ui.send(Message::Toolbar(toolbar::Message::Refresh)).await;
+    let _ = ui.send(Message::Key(Shortcut::Refresh)).await;
     let tab = ui.app.active_tab().expect("tab");
     assert_ne!(tab.work_tips, tips, "found again after a commit");
     assert!(tab.history.work().is_some());

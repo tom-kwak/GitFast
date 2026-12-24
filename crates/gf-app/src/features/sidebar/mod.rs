@@ -90,7 +90,7 @@ impl Default for State {
 }
 
 /// Two clicks on the same item within this time are a double click.
-const DOUBLE_CLICK: std::time::Duration = std::time::Duration::from_millis(400);
+pub const DOUBLE_CLICK: std::time::Duration = std::time::Duration::from_millis(400);
 
 /// Something that opens and closes: a section or a branch folder.
 #[derive(Debug, Clone, PartialEq, Eq, Hash)]
@@ -115,7 +115,7 @@ impl Item {
             SideRow::Folder { section, path, .. } => {
                 Self::Fold(Fold::Folder(*section, (*path).to_owned()))
             }
-            SideRow::Branch(b, _) => Self::Pick(
+            SideRow::Branch(b, ..) => Self::Pick(
                 Selection::Ref(b.name.as_str().to_owned()),
                 (!b.is_head).then_some(Action::Checkout),
             ),
@@ -135,7 +135,7 @@ impl Item {
 fn depth(row: &SideRow) -> usize {
     match row {
         SideRow::Header(..) => 0,
-        SideRow::Folder { depth, .. } | SideRow::Branch(_, depth) => depth + 1,
+        SideRow::Folder { depth, .. } | SideRow::Branch(_, depth, _) => depth + 1,
         _ => 1,
     }
 }
@@ -297,7 +297,7 @@ fn branch_tree<'a>(
         }
         if !hidden {
             open.truncate(dirs.len());
-            rows.push(SideRow::Branch(b.clone(), dirs.len()));
+            rows.push(SideRow::Branch(b.clone(), dirs.len(), false));
         }
     }
     rows
@@ -330,6 +330,48 @@ fn indent(t: &Tokens, depth: usize) -> iced::widget::Space {
     space().width(Length::Fixed(t.cols(1 + depth * 2) + ARROW_GAP))
 }
 
+/// A branch's name on its row: inside folders only the last part.
+fn shown_name(b: &Branch, depth: usize) -> &str {
+    let short = b.name.short();
+    if depth > 0 {
+        short.rsplit('/').next().unwrap_or(short)
+    } else {
+        short
+    }
+}
+
+/// Columns a branch's row needs besides its name: the marker and the `⌂`
+/// button, and what is said about its upstream.
+fn branch_extra(b: &Branch, depth: usize) -> usize {
+    let upstream = match &b.upstream {
+        Some(up) if up.gone => 7,
+        Some(up) => [up.ahead, up.behind]
+            .iter()
+            .filter(|n| **n > 0)
+            .map(|n| n.to_string().len() + 2)
+            .sum(),
+        None => 0,
+    };
+    11 + depth * 2 + upstream
+}
+
+/// Marks the branches a worktree has, this one included. Most repositories have few
+/// worktrees, so only branches that can match one are looked up.
+fn mark_held(rows: &mut [SideRow], snap: &Snapshot) {
+    let held: Vec<&Branch> = snap
+        .branches
+        .iter()
+        .filter(|b| b.name.kind() == RefKind::LocalBranch && snap.worktree_of(b).is_some())
+        .collect();
+    for row in rows {
+        if let SideRow::Branch(b, _, mark) = row {
+            *mark = held.iter().any(|h| {
+                h.name == b.name || h.upstream.as_ref().is_some_and(|up| up.name == b.name)
+            }) && snap.worktree_of(b).is_some();
+        }
+    }
+}
+
 /// One row of the flattened tree.
 #[derive(Debug)]
 enum SideRow {
@@ -341,8 +383,9 @@ enum SideRow {
         depth: usize,
         count: usize,
     },
-    /// A branch and how many folders it is nested in.
-    Branch(Branch, usize),
+    /// A branch, how many folders it is nested in, and whether another
+    /// worktree has it (see [`Snapshot::worktree_for_checkout`]).
+    Branch(Branch, usize, bool),
     Tag(Tag),
     Stash(StashEntry),
     Submodule(gf_git::Submodule),
@@ -361,6 +404,9 @@ pub enum Message {
     ToggleBranch(String),
     SelectBranchRange(String),
     ClearBranchMarks,
+    /// `⌂` at the end of a branch's row (full ref name): a new worktree,
+    /// or the one that has it. The selection stays as it is.
+    Worktree(String),
     /// Header `+` buttons and the actions menu entries.
     Act(Action),
     /// `.` on the keyboard: menu for the selection.
@@ -404,7 +450,8 @@ pub enum Action {
     Compare,
     /// Show only the commits the selected branch made on its own line.
     WorkHistory,
-    /// Check the selected branch out in a new worktree.
+    /// Check the selected branch out in a new worktree, or start a branch
+    /// there from it when it is checked out already.
     NewWorktree,
     /// Open the selected submodule in a new tab.
     Open,
@@ -424,6 +471,31 @@ impl Action {
             Self::NewStash => Some(Section::Stashes),
             Self::TrackLfs => Some(Section::Lfs),
             _ => None,
+        }
+    }
+}
+
+/// The branch a new worktree is asked for.
+#[derive(Debug, Clone, PartialEq, Eq)]
+pub struct NewWorktree {
+    /// The local branch to check out (for a remote one the name git gives
+    /// its local branch).
+    pub branch: String,
+    /// The branch itself (`origin/x` for a remote one): a new branch typed
+    /// in instead starts there.
+    pub start: String,
+}
+
+impl NewWorktree {
+    fn of(b: &Branch) -> Self {
+        let short = b.name.short();
+        let local = match b.name.kind() {
+            RefKind::RemoteBranch => short.split_once('/').map_or(short, |(_, name)| name),
+            _ => short,
+        };
+        Self {
+            branch: local.to_owned(),
+            start: short.to_owned(),
         }
     }
 }
@@ -457,8 +529,10 @@ pub enum Output {
     /// Show the work of this branch (full ref name): the commits it made
     /// on its own line.
     WorkHistory(String),
-    /// Ask for a new worktree with this (local) branch checked out.
-    NewWorktree(String),
+    /// Ask for a new worktree for a branch.
+    NewWorktree(NewWorktree),
+    /// Go to the worktree in this folder.
+    OpenWorktree(std::path::PathBuf),
     /// Open a repository folder (a submodule) in a new tab.
     OpenRepo(std::path::PathBuf),
     UpdateSubmodules,
@@ -574,7 +648,7 @@ impl State {
         self.layout(snap)
             .0
             .iter()
-            .position(|row| matches!(row, SideRow::Branch(b, _) if b.name.as_str() == full))
+            .position(|row| matches!(row, SideRow::Branch(b, ..) if b.name.as_str() == full))
             .map_or_else(iced::Task::none, |row| {
                 nav::reveal(LIST_ID, self.scroll, row, row_height(t))
             })
@@ -616,7 +690,7 @@ impl State {
             let branches: Vec<_> = rows
                 .iter()
                 .filter_map(|row| match row {
-                    SideRow::Branch(b, _) => Some(b.name.as_str()),
+                    SideRow::Branch(b, ..) => Some(b.name.as_str()),
                     _ => None,
                 })
                 .collect();
@@ -690,12 +764,13 @@ impl State {
 
     fn layout(&self, snap: &Snapshot) -> &(Vec<SideRow>, TextWidth) {
         self.layout.get_or_init(|| {
-            let rows = self.rows(snap);
+            let mut rows = self.rows(snap);
+            mark_held(&mut rows, snap);
             let widest = rows
                 .iter()
                 .map(|r| match r {
-                    SideRow::Branch(b, d) => {
-                        TextWidth::of(b.name.short()) + TextWidth::cols(12 + d * 2)
+                    SideRow::Branch(b, d, _) => {
+                        TextWidth::of(shown_name(b, *d)) + TextWidth::cols(branch_extra(b, *d))
                     }
                     SideRow::Folder { path, depth, .. } => {
                         TextWidth::of(path) + TextWidth::cols(12 + depth * 2)
@@ -1018,16 +1093,12 @@ impl State {
         t: &'a Tokens,
         b: &'a Branch,
         depth: usize,
+        held: bool,
         switching: Option<&'a str>,
     ) -> Element<'a, Message> {
         let full = b.name.as_str();
-        // Inside folders only the last part of the name is shown.
         let short = b.name.short();
-        let leaf = if depth > 0 {
-            short.rsplit('/').next().unwrap_or(short)
-        } else {
-            short
-        };
+        let leaf = shown_name(b, depth);
         let (marker, marker_color) = if b.is_head {
             ("●", t.head())
         } else {
@@ -1103,10 +1174,58 @@ impl State {
             }
             None => format!("{} · {}", b.name.short(), b.target.short()),
         };
-        widgets::tip(
+        let row = widgets::tip(
             t,
             row,
             format!("{hint} · ⌘-click to mark · ⇧-click for a range"),
+        );
+        // The whole row takes what is dragged.
+        if b.is_head && self.drop.is_some() {
+            return row;
+        }
+        self.with_worktree_button(t, row, b, held)
+    }
+
+    /// `⌂` at the right end of a branch's row: always there for a branch
+    /// another worktree has (goes to it), else under the pointer or on the
+    /// selected row (asks for a new one).
+    fn with_worktree_button<'a>(
+        &self,
+        t: &'a Tokens,
+        row: Element<'a, Message>,
+        b: &'a Branch,
+        held: bool,
+    ) -> Element<'a, Message> {
+        let selected = self.is_selected_ref(b.name.as_str());
+        let short = b.name.short();
+        let hint = if held {
+            if b.is_head {
+                "show its worktree".to_owned()
+            } else {
+                "open its worktree".to_owned()
+            }
+        } else if b.is_head {
+            format!("new branch from {short} in a worktree")
+        } else {
+            format!("new worktree from {short}")
+        };
+        let button = |color| {
+            let press = Message::Worktree(b.name.as_str().to_owned());
+            widgets::icon_button(t, "⌂", color, hint.clone(), press)
+        };
+        let resting = if held { t.branch() } else { t.dim };
+        let (fill, hover) = style::side_row_colors(t, selected);
+        widgets::trailing::trailing(
+            row,
+            button(resting),
+            button(t.accent()),
+            widgets::trailing::Look {
+                always: held || selected,
+                hover,
+                fill,
+                selected,
+                border: style::control_border(t, iced::Color::TRANSPARENT, 0.0),
+            },
         )
     }
 
@@ -1353,6 +1472,12 @@ impl State {
         let entries = match self.selected.as_ref()? {
             Selection::Ref(r) => match snap.branches.iter().find(|b| b.name.as_str() == r) {
                 Some(b) if b.name.kind() == RefKind::LocalBranch && b.is_head => vec![
+                    item(
+                        'w',
+                        "new worktree…",
+                        "start a branch from it in its own folder",
+                        Action::NewWorktree,
+                    ),
                     work_history(),
                     branch_here(),
                     item('r', "rename…", "change the branch name", Action::Rename),
@@ -1514,16 +1639,7 @@ impl State {
                         Action::WorkHistory => {
                             Some(Output::WorkHistory(b.name.as_str().to_owned()))
                         }
-                        Action::NewWorktree if !b.is_head => {
-                            let short = b.name.short();
-                            let local = match b.name.kind() {
-                                RefKind::RemoteBranch => {
-                                    short.split_once('/').map_or(short, |(_, name)| name)
-                                }
-                                _ => short,
-                            };
-                            Some(Output::NewWorktree(local.to_owned()))
-                        }
+                        Action::NewWorktree => Some(Output::NewWorktree(NewWorktree::of(b))),
                         _ => None,
                     }
                 } else {
@@ -1621,6 +1737,18 @@ impl State {
                     // Selecting these only shows their actions.
                     Selection::Submodule(_) | Selection::LfsPattern(_) => Update::none(),
                 }
+            }
+            Message::Worktree(name) => {
+                let Some((snap, b)) = snap.and_then(|s| {
+                    let b = s.branches.iter().find(|b| b.name.as_str() == name)?;
+                    Some((s, b))
+                }) else {
+                    return Update::none();
+                };
+                Update::output(snap.worktree_of(b).map_or_else(
+                    || Output::NewWorktree(NewWorktree::of(b)),
+                    |tree| Output::OpenWorktree(tree.path.clone()),
+                ))
             }
             Message::Collapse => Update::output(Output::Collapse),
             Message::DragBranch(name) => Update::output(Output::Drag(name)),
@@ -1740,7 +1868,9 @@ impl State {
                         depth,
                         count,
                     } => self.folder_row(t, *section, path, *depth, *count),
-                    SideRow::Branch(b, depth) => self.branch_row(t, b, *depth, progress(b)),
+                    SideRow::Branch(b, depth, held) => {
+                        self.branch_row(t, b, *depth, *held, progress(b))
+                    }
                     SideRow::Tag(tg) => self.tag_row(t, tg),
                     SideRow::Stash(s) => self.stash_row(t, s),
                     SideRow::Submodule(m) => self.submodule_row(t, m),
@@ -1907,7 +2037,7 @@ mod tests {
         let out = s
             .update_with(Message::Act(Action::NewWorktree), Some(&snap))
             .output;
-        assert!(matches!(out, Some(Output::NewWorktree(b)) if b == "dev"));
+        assert!(matches!(out, Some(Output::NewWorktree(w)) if w.branch == "dev"));
         // Held by another worktree: that one is opened instead (checkout).
         snap.worktrees = vec![gf_git::Worktree {
             path: "/wt/dev".into(),
@@ -1918,12 +2048,104 @@ mod tests {
             prunable: false,
         }];
         assert!(!offers(&s, &snap));
-        // The checked-out branch is already in this worktree.
+        // The checked-out branch: a new one starts from it there.
         let _ = s.update_with(
             Message::Select(Selection::Ref("refs/heads/main".into())),
             Some(&snap),
         );
-        assert!(!offers(&s, &snap));
+        assert!(offers(&s, &snap));
+    }
+
+    #[test]
+    fn a_branch_row_is_as_wide_as_what_it_shows() {
+        let mut b = branch("feature/search", false);
+        assert_eq!(shown_name(&b, 0), "feature/search");
+        assert_eq!(shown_name(&b, 1), "search", "in its folder");
+        let plain = branch_extra(&b, 1);
+        b.upstream = Some(gf_core::model::Upstream {
+            name: RefName::new("refs/remotes/origin/search"),
+            ahead: 12,
+            behind: 0,
+            gone: false,
+        });
+        assert_eq!(branch_extra(&b, 1), plain + 4, "room for ` ↑12`");
+    }
+
+    #[test]
+    fn the_worktree_button_makes_one_or_opens_the_one_there_is() {
+        let mut snap = snap();
+        let mut dev = branch("dev", false);
+        dev.upstream = Some(gf_core::model::Upstream {
+            name: RefName::new("refs/remotes/origin/dev"),
+            ahead: 0,
+            behind: 0,
+            gone: false,
+        });
+        let remote_dev = Branch {
+            name: RefName::new("refs/remotes/origin/dev"),
+            ..branch("x", false)
+        };
+        snap.branches = [branch("main", true), dev, remote_dev].into();
+        let mut s = State::default();
+        let press = |s: &mut State, snap: &Snapshot, name: &str| {
+            s.update_with(Message::Worktree(name.into()), Some(snap))
+                .output
+        };
+        assert!(matches!(
+            press(&mut s, &snap, "refs/remotes/origin/dev"),
+            Some(Output::NewWorktree(w)) if w.branch == "dev" && w.start == "origin/dev"
+        ));
+        assert!(s.selected.is_none(), "the selection is left alone");
+        snap.worktrees = vec![gf_git::Worktree {
+            path: "/wt/dev".into(),
+            head: None,
+            branch: Some("dev".into()),
+            bare: false,
+            locked: false,
+            prunable: false,
+        }];
+        s.collapsed.clear();
+        s.layout.take();
+        let held: Vec<_> = s
+            .layout(&snap)
+            .0
+            .iter()
+            .filter_map(|r| match r {
+                SideRow::Branch(b, _, held) => Some((b.name.short().to_owned(), *held)),
+                _ => None,
+            })
+            .collect();
+        assert_eq!(
+            held,
+            [
+                ("dev".to_owned(), true),
+                ("main".to_owned(), false),
+                ("origin/dev".to_owned(), true)
+            ]
+        );
+        // The current branch's own worktree counts too.
+        snap.worktrees.push(gf_git::Worktree {
+            path: "/r".into(),
+            branch: Some("main".into()),
+            ..snap.worktrees[0].clone()
+        });
+        s.layout.take();
+        assert!(
+            s.layout(&snap)
+                .0
+                .iter()
+                .any(|r| matches!(r, SideRow::Branch(b, _, true) if b.name.short() == "main"))
+        );
+        assert!(matches!(
+            press(&mut s, &snap, "refs/heads/main"),
+            Some(Output::OpenWorktree(p)) if p == std::path::Path::new("/r")
+        ));
+        for name in ["refs/heads/dev", "refs/remotes/origin/dev"] {
+            assert!(matches!(
+                press(&mut s, &snap, name),
+                Some(Output::OpenWorktree(p)) if p == std::path::Path::new("/wt/dev")
+            ));
+        }
     }
 
     #[test]
@@ -2167,7 +2389,7 @@ mod tests {
         rows.iter()
             .map(|r| match r {
                 SideRow::Folder { path, depth, .. } => (*depth, format!("{path}/")),
-                SideRow::Branch(b, d) => (*d, b.name.short().to_owned()),
+                SideRow::Branch(b, d, _) => (*d, b.name.short().to_owned()),
                 _ => (99, String::new()),
             })
             .collect()

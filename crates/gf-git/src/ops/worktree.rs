@@ -588,6 +588,18 @@ impl CliBackend {
         Some(remote.to_owned())
     }
 
+    /// The full name of the branch `name` (`x`, or `origin/x`), the local
+    /// one first; `None` when it is no branch.
+    async fn full_branch_name(&self, name: &str) -> Option<String> {
+        for full in [format!("refs/heads/{name}"), format!("refs/remotes/{name}")] {
+            let args = ["rev-parse", "--verify", "-q", &full];
+            if self.read_in(self.cwd(), &args).await.is_some() {
+                return Some(full);
+            }
+        }
+        None
+    }
+
     /// The commits on `rev`'s first-parent line, newest first (ids).
     /// An error when it cannot be read whole (failed, or past the read
     /// limit): a cut line would put the meeting point nowhere and show the
@@ -876,8 +888,22 @@ impl WorktreeOps for CliBackend {
     ) -> Result<()> {
         let mut cmd = self.command(["worktree", "add"]);
         if new_branch {
-            cmd = cmd.args(["-b", branch]).arg(path);
-            if let Some(start) = start {
+            cmd = cmd.args(["-b", branch]);
+            // In full: git refuses a short name that a tag has too.
+            let full = match start {
+                Some(start) => self.full_branch_name(start).await,
+                None => None,
+            };
+            // From `origin/develop` git would make that the upstream, and
+            // pushes of the new branch would aim at develop.
+            if full
+                .as_deref()
+                .is_some_and(|f| f.starts_with("refs/remotes/"))
+            {
+                cmd = cmd.arg("--no-track");
+            }
+            cmd = cmd.arg(path);
+            if let Some(start) = full.as_deref().or(start) {
                 cmd = cmd.arg(start);
             }
         } else {

@@ -14,43 +14,6 @@ use crate::features::diff_view::DiffSource;
 use crate::features::worktrees;
 use crate::widgets::format::{self, tilde};
 
-/// Whether a new worktree makes its branch.
-#[derive(Debug, Clone, Copy, PartialEq, Eq)]
-pub(super) enum WorktreeBranch {
-    New,
-    Existing,
-}
-
-impl App {
-    pub(super) fn add_worktree(
-        &mut self,
-        path: PathBuf,
-        branch: String,
-        kind: WorktreeBranch,
-        base: Option<String>,
-        open: bool,
-    ) -> Task<Message> {
-        let folder = path.clone();
-        self.op(
-            format!("add worktree {branch}"),
-            OpKind::AddWorktree {
-                path,
-                open,
-                include: self.settings.worktrees.copy_included,
-            },
-            move |r| async move {
-                r.add_worktree(
-                    &folder,
-                    &branch,
-                    kind == WorktreeBranch::New,
-                    base.as_deref(),
-                )
-                .await
-            },
-        )
-    }
-}
-
 impl App {
     pub(super) fn on_worktrees(&mut self, out: worktrees::Output) -> Task<Message> {
         use worktrees::Output;

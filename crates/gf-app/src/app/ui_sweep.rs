@@ -1075,7 +1075,7 @@ async fn staging_checkboxes_commit_only_the_checked_changes() {
     }
     let staged = ui.fixture.repo.git(&["show", ":a.txt"]);
     ui.fixture.repo.write("a.txt", "a new unstaged edit\n");
-    let _ = ui.send(Message::Toolbar(toolbar::Message::Refresh)).await;
+    let _ = ui.send(Message::Key(Shortcut::Refresh)).await;
     assert_eq!(
         ui.targets().iter().filter(|t| t.label == "a.txt").count(),
         1
@@ -2462,6 +2462,147 @@ async fn side_by_side_aligns_replacements_and_copies_the_selected_side() {
     assert!((code_close_target(&ui).at.x - initial_close).abs() < 1.0);
 }
 
+/// The toolbar's last button opens the same window as ⌘⇧F, ready to type.
+#[tokio::test]
+async fn the_toolbar_opens_find_in_files() {
+    let mut ui = Ui::open().await;
+    let at = |ui: &Ui, label: &str| {
+        ui.targets()
+            .into_iter()
+            .find(|t| t.label.contains(label))
+            .unwrap_or_else(|| panic!("no {label}"))
+            .at
+    };
+    let (stash, find) = (at(&ui, "≡ stash"), at(&ui, "⌕ find files"));
+    assert!(find.x > stash.x && (find.y - stash.y).abs() < 1.0);
+
+    let _ = ui.click("⌕ find files").await;
+    assert!(ui.app.find_in_files_open);
+    let _ = ui.send(esc()).await;
+    assert!(!ui.app.find_in_files_open, "Esc closes it");
+
+    // A long progress text is cut instead of pushing the button out.
+    ui.app.sync = Some((syncing(), gf_git::CancellationToken::new()));
+    let during = at(&ui, "⌕ find files");
+    assert!((during.x - find.x).abs() < 1.0 && (during.y - find.y).abs() < 1.0);
+    if let Some(dir) = std::env::var_os("GF_SHOT_DIR").map(PathBuf::from) {
+        std::fs::create_dir_all(&dir).expect("shot directory");
+        ui.shoot(&dir, "find-in-files-toolbar-syncing");
+    }
+}
+
+fn syncing() -> crate::features::toolbar::Sync {
+    crate::features::toolbar::Sync {
+        label: "fetch all remotes".into(),
+        progress: Some(gf_git::Progress {
+            phase: "Receiving objects".into(),
+            remote: false,
+            percent: 45,
+            current: 123_456,
+            total: 274_346,
+        }),
+    }
+}
+
+/// The toolbar keeps its height at any width: Find in Files gets shorter
+/// instead of wrapping, and stays inside the window.
+#[tokio::test]
+async fn a_narrow_toolbar_shortens_find_in_files_and_stays_one_line() {
+    let mut ui = Ui::open().await;
+    let y = |ui: &Ui, label: &str| {
+        let shown = ui.targets().into_iter().find(|t| t.label.contains(label));
+        shown.unwrap_or_else(|| panic!("no {label}")).at.y
+    };
+    let below = y(&ui, "HISTORY");
+    let dir = std::env::var_os("GF_SHOT_DIR").map(PathBuf::from);
+    let mut shown = Vec::new();
+    for width in [1280.0, 860.0, 760.0, 680.0, 660.0, 600.0, 480.0] {
+        ui.resize(width).await;
+        for sync in [None, Some((syncing(), gf_git::CancellationToken::new()))] {
+            let busy = sync.is_some();
+            ui.app.sync = sync;
+            assert!((y(&ui, "HISTORY") - below).abs() < 0.5, "{width} {busy}");
+            let find = ui
+                .targets()
+                .into_iter()
+                .find(|t| t.label.starts_with("[ ⌕"))
+                .unwrap_or_else(|| panic!("{width} {busy}: no find button"));
+            assert!(find.at.x < width, "{width} {busy}");
+            assert!(!busy || ui.shows("cancel"), "{width}");
+            shown.push((width, busy, find.label));
+            if let Some(dir) = &dir {
+                std::fs::create_dir_all(dir).expect("shot directory");
+                ui.shoot(dir, &format!("narrow-toolbar-{busy}"));
+            }
+        }
+        ui.app.sync = None;
+    }
+    let full = crate::platform::keys::local("[ ⌕ find files ⌘⇧F ]".into());
+    assert_eq!(shown[0].2, full);
+    assert!(
+        shown.iter().any(|(.., label)| label == "[ ⌕ find files ]"),
+        "{shown:?}"
+    );
+    assert_eq!(shown.last().expect("widths").2, "[ ⌕ ]");
+    let _ = ui.click("[ ⌕ ]").await;
+    assert!(ui.app.find_in_files_open);
+    let _ = ui.send(esc()).await;
+    if let Some(dir) = &dir {
+        for theme in ["studio-dark", "modern-light"] {
+            ui.app.set_theme(theme);
+            for width in [700.0, 620.0, 560.0] {
+                ui.resize(width).await;
+                ui.shoot(dir, &format!("narrow-toolbar-{theme}"));
+            }
+        }
+    }
+}
+
+/// A long clone text or result is cut: the controls at the end of the
+/// status line, refresh above all, never move.
+#[tokio::test]
+async fn long_activity_never_pushes_refresh_off_the_status_line() {
+    let mut ui = Ui::open_with(|r| {
+        r.git(&["checkout", "-qb", "topic/a-rather-long-branch-name-here"]);
+    })
+    .await;
+    let refresh = |ui: &Ui| {
+        let shown = ui.targets().into_iter().find(|t| t.label == "↻");
+        shown.expect("refresh").at
+    };
+    let dir = std::env::var_os("GF_SHOT_DIR").map(PathBuf::from);
+    for width in [1280.0, 900.0, 700.0, 480.0] {
+        ui.resize(width).await;
+        ui.settle();
+        let idle = refresh(&ui);
+        assert!(idle.x < width);
+
+        let mut clone = crate::app::clone::Cloning::new(
+            "clone a-repository-with-a-very-long-name".into(),
+            gf_git::CancellationToken::new(),
+        );
+        clone.progress = syncing().progress;
+        ui.app.cloning = Some(clone);
+        let at = refresh(&ui);
+        assert!(
+            (at.x - idle.x).abs() < 0.5 && (at.y - idle.y).abs() < 2.0,
+            "{width}: {idle:?} -> {at:?}"
+        );
+        assert!(ui.shows("cancel"), "{width}");
+        if let Some(dir) = &dir {
+            std::fs::create_dir_all(dir).expect("shot directory");
+            ui.shoot(dir, "narrow-status-clone");
+        }
+        ui.app.cloning = None;
+
+        ui.app.flash(NoteKind::Info, "a long result ".repeat(20));
+        let at = refresh(&ui);
+        assert!((at.x - idle.x).abs() < 0.5, "{width}: {idle:?} -> {at:?}");
+    }
+    let _ = ui.click("↻").await;
+    assert!(ui.flash().contains("refreshed"));
+}
+
 /// `GF_SHOT_DIR=<dir> cargo test -p gf-app shots_of_find_in_files`: the
 /// window in the terminal and the modern look.
 #[tokio::test]
@@ -2481,6 +2622,12 @@ async fn shots_of_find_in_files() {
         );
     })
     .await;
+    for theme in ["dark", "modern-light", "studio-dark"] {
+        ui.app.set_theme(theme);
+        ui.settle();
+        ui.shoot(&dir, &format!("find-in-files-toolbar-{theme}"));
+    }
+    ui.app.set_theme("dark");
     let _ = ui.send(Message::Key(Shortcut::FindInFiles)).await;
     let _ = ui
         .send(Message::FindInFiles(
@@ -3205,7 +3352,7 @@ async fn removing_a_worktree_closes_its_open_tab() {
         path.to_str().expect("path"),
         "feature",
     ]);
-    let _ = ui.send(Message::Toolbar(toolbar::Message::Refresh)).await;
+    let _ = ui.send(Message::Key(Shortcut::Refresh)).await;
     let _ = ui.send(Message::Open(path.clone())).await;
     assert_eq!(ui.app.tabs.len(), 2);
     let _ = ui.send(Message::Tabs(tabs::Message::Select(0))).await;
@@ -3264,7 +3411,7 @@ async fn a_worktree_removed_outside_gf_closes_its_tab() {
             "--force",
             path.to_str().expect("path"),
         ]);
-        let _ = ui.send(Message::Toolbar(toolbar::Message::Refresh)).await;
+        let _ = ui.send(Message::Key(Shortcut::Refresh)).await;
         assert_eq!(ui.app.tabs.len(), 1, "own tab: {from_its_own_tab}");
         assert!(!ui.app.tabs[0].repo.is_linked_worktree());
         assert!(
@@ -3310,7 +3457,7 @@ fn a_removed_worktree_keeps_its_tab_while_its_terminal_runs_a_program() {
             "--force",
             path.to_str().expect("path"),
         ]);
-        let _ = ui.send(Message::Toolbar(toolbar::Message::Refresh)).await;
+        let _ = ui.send(Message::Key(Shortcut::Refresh)).await;
         assert_eq!(ui.app.tabs.len(), 2, "the busy tab stays open");
         assert!(ui.app.tabs[1].folder_gone_noted);
         assert!(ui.app.dialog.is_none(), "nothing asks meanwhile");
@@ -3412,7 +3559,7 @@ async fn a_worktree_card_dragged_up_takes_its_place_and_keeps_it() {
             "main",
         ]);
     }
-    let _ = ui.send(Message::Toolbar(toolbar::Message::Refresh)).await;
+    let _ = ui.send(Message::Key(Shortcut::Refresh)).await;
     let _ = ui
         .send(Message::RefsMode(worktrees::RefsMode::Worktrees))
         .await;
@@ -3470,7 +3617,7 @@ async fn a_worktree_card_dragged_up_takes_its_place_and_keeps_it() {
     assert_eq!(kept.len(), 4);
 
     // A refresh keeps the order.
-    let _ = ui.send(Message::Toolbar(toolbar::Message::Refresh)).await;
+    let _ = ui.send(Message::Key(Shortcut::Refresh)).await;
     assert_eq!(names(&ui), ["main", "gamma", "alpha", "beta"]);
 }
 
@@ -3621,7 +3768,7 @@ async fn new_worktrees_go_in_one_folder_whichever_tree_makes_them() {
     let _ = ui
         .send(Message::Dialog(dialog::Message::Field(0, "next".into())))
         .await;
-    let placeholder = ui.app.dialog.as_ref().expect("dialog").fields[1]
+    let placeholder = ui.app.dialog.as_ref().expect("dialog").fields[2]
         .placeholder
         .clone();
     // The part joined on has the system's separator.
@@ -3649,7 +3796,7 @@ async fn the_new_worktree_dialog_follows_the_branch_typed_in() {
     let _ = ui.send(Message::Worktrees(worktrees::Message::New)).await;
     let name = ui.app.tabs[0].name();
     let placeholder = |ui: &Ui| {
-        ui.app.dialog.as_ref().expect("dialog").fields[1]
+        ui.app.dialog.as_ref().expect("dialog").fields[2]
             .placeholder
             .clone()
     };
@@ -3671,6 +3818,63 @@ async fn the_new_worktree_dialog_follows_the_branch_typed_in() {
         .await;
     assert!(ui.shows("Check side out in its own folder."));
     assert!(PathBuf::from(placeholder(&ui)).ends_with(folder("side")));
+}
+
+#[tokio::test]
+async fn a_new_worktree_starts_at_head_by_default_even_on_a_feature_branch() {
+    let mut ui = Ui::open_with(|r| {
+        r.git(&["switch", "-qc", "topic"]);
+    })
+    .await;
+    let _ = ui
+        .send(Message::RefsMode(worktrees::RefsMode::Worktrees))
+        .await;
+    assert_eq!(ui.app.tabs[0].worktrees.base(), Some("main"));
+    let _ = ui.send(Message::Worktrees(worktrees::Message::New)).await;
+    assert!(ui.shows("(•) topic (HEAD)"));
+    // The base is one click away.
+    let _ = ui.click("( ) another branch").await;
+    assert_eq!(
+        ui.app.dialog.as_ref().expect("dialog").fields[1].value,
+        "main"
+    );
+}
+
+#[tokio::test]
+async fn a_new_worktree_starts_at_a_branch_picked_from_the_list() {
+    let mut ui = Ui::open_with(|r| {
+        r.git(&["branch", "other", "HEAD~1"]);
+    })
+    .await;
+    let _ = ui
+        .send(Message::RefsMode(worktrees::RefsMode::Worktrees))
+        .await;
+    let _ = ui.send(Message::Worktrees(worktrees::Message::New)).await;
+    let _ = ui
+        .send(Message::Dialog(dialog::Message::Field(0, "next".into())))
+        .await;
+    assert!(!ui.shows("start branch"), "at HEAD there is none to pick");
+    let _ = ui.click("( ) another branch").await;
+    assert_eq!(
+        ui.app.dialog.as_ref().expect("dialog").open_field(),
+        Some(1)
+    );
+    // Nothing picked yet: asks for it instead of starting at HEAD.
+    let _ = ui.send(Message::Dialog(dialog::Message::Submit)).await;
+    assert!(ui.shows("⚠ choose the branch to start at"));
+    let pick = dialog::Message::Suggest(1, "other".into());
+    let _ = ui.send(Message::Dialog(pick)).await;
+    let _ = ui.send(Message::Dialog(dialog::Message::Submit)).await;
+    assert_eq!(ui.app.tabs.len(), 2, "the new worktree opened in a tab");
+    let git = &ui.fixture.repo;
+    assert_eq!(
+        git.git(&["rev-parse", "next"]),
+        git.git(&["rev-parse", "other"])
+    );
+    let base = git.git(&["config", "--get-regexp", "^branch\\.next\\."]);
+    assert!(base.contains("other"), "its base is recorded: {base}");
+    let tree = ui.app.tabs[1].repo.cwd().to_path_buf();
+    let _ = std::fs::remove_dir_all(tree.parent().expect("root"));
 }
 
 #[tokio::test]
@@ -3745,10 +3949,6 @@ async fn a_branch_from_the_branch_menu_goes_to_a_new_worktree() {
         )))
         .await;
     assert!(ui.shows("Check feature out in its own folder."));
-    assert!(
-        !ui.shows("a new branch starts at"),
-        "the branch exists: no start to pick"
-    );
     let _ = ui.send(Message::Dialog(dialog::Message::Submit)).await;
     assert_eq!(ui.app.tabs.len(), 2, "the new worktree opened in a tab");
     let tree = ui.app.tabs[1].repo.cwd().to_path_buf();
@@ -3760,6 +3960,161 @@ async fn a_branch_from_the_branch_menu_goes_to_a_new_worktree() {
     ]);
     assert_eq!(head.trim(), "feature");
     let _ = std::fs::remove_dir_all(tree.parent().expect("root"));
+}
+
+#[tokio::test]
+async fn the_button_on_a_branch_row_makes_its_worktree_then_goes_to_it() {
+    let mut ui = Ui::open_with(|_| {}).await;
+    // The `⌂` on the row of `branch`, past its name.
+    let button = |ui: &Ui, branch: &str| {
+        let targets = ui.targets();
+        // The same name is also a badge in the history and in the status line.
+        targets
+            .iter()
+            .filter(|t| t.label == "⌂")
+            .find(|t| {
+                targets.iter().any(|row| {
+                    row.label == branch && row.at.x < t.at.x && (row.at.y - t.at.y).abs() < 6.0
+                })
+            })
+            .expect("button")
+            .clone()
+    };
+    let at = button(&ui, "feature");
+    let selected = format!("{:?}", ui.app.tabs[0].sidebar);
+    let _ = ui.click_at(&at, mouse::Button::Left).await;
+    assert_eq!(
+        format!("{:?}", ui.app.tabs[0].sidebar),
+        selected,
+        "the row is not picked"
+    );
+    assert!(ui.shows("Check feature out in its own folder."));
+    // A new name typed over it starts at that branch, not at HEAD.
+    let dialog = ui.app.dialog.as_ref().expect("dialog");
+    assert_eq!(dialog.fields[1].value, "feature");
+    assert_eq!(dialog.choice.as_ref().map(|c| c.selected), Some(1));
+    let _ = ui.send(Message::Dialog(dialog::Message::Submit)).await;
+    assert_eq!(ui.app.tabs.len(), 2, "made and opened");
+    let tree = ui.app.tabs[1].repo.cwd().to_path_buf();
+
+    // Back in the first tab the same button goes to that tree's tab, its
+    // card selected; without a tab it opens one. On the checked-out branch
+    // it shows this tab's own card.
+    let main = ui.app.tabs[0].repo.cwd().to_path_buf();
+    for (branch, close, active) in [
+        ("feature", false, 1),
+        ("feature", true, 1),
+        ("main", false, 0),
+    ] {
+        if close {
+            let _ = ui.send(Message::Key(Shortcut::SelectTab(1))).await;
+            let _ = ui.send(Message::Key(Shortcut::CloseTab)).await;
+            assert_eq!(ui.app.tabs.len(), 1);
+        }
+        let _ = ui.send(Message::Key(Shortcut::SelectTab(0))).await;
+        let _ = ui.send(Message::RefsMode(worktrees::RefsMode::Refs)).await;
+        let at = button(&ui, branch);
+        let _ = ui.click_at(&at, mouse::Button::Left).await;
+        assert!(ui.app.dialog.is_none(), "nothing to ask");
+        assert_eq!((ui.app.tabs.len(), ui.app.active), (2, active));
+        assert_eq!(ui.app.refs_mode(), worktrees::RefsMode::Worktrees);
+        let trees = &ui.app.tabs[active].worktrees;
+        let shown = trees.selected().and_then(|c| c.tree.branch.as_deref());
+        assert_eq!(shown, Some(branch));
+        // The second press of a double click lands on some card.
+        ui.app.worktree_shown = Some(std::time::Instant::now());
+        let other = if active == 0 { &tree } else { &main };
+        let click = worktrees::Message::Click(other.clone());
+        let _ = ui.send(Message::Worktrees(click)).await;
+        assert_eq!(ui.app.active, active, "a double click goes there once");
+    }
+    let _ = std::fs::remove_dir_all(tree.parent().expect("root"));
+}
+
+#[tokio::test]
+async fn the_presses_after_a_branch_rows_button_do_nothing_on_the_cards() {
+    let trees = tempfile::tempdir().expect("trees");
+    let mut ui = Ui::open_with(|r| {
+        let tree = trees.path().join("other").display().to_string();
+        r.git(&["worktree", "add", "-q", "-b", "other", &tree]);
+    })
+    .await;
+    let press = sidebar::Message::Worktree("refs/heads/main".into());
+    let _ = ui.send(Message::Sidebar(press)).await;
+    let cards = ui.app.tabs[0].worktrees.cards();
+    let other = cards.iter().find(|c| !c.main).expect("card");
+    let other = other.tree.path.clone();
+    // Still within a double click, however slow the machine is.
+    let soon = std::time::Duration::from_secs(60);
+    ui.app.worktree_shown = Some(std::time::Instant::now() + soon);
+    for m in [
+        worktrees::Message::StartAgentAt(other.clone()),
+        worktrees::Message::SessionsAt(other.clone()),
+        worktrees::Message::Click(other.clone()),
+        worktrees::Message::Click(other),
+    ] {
+        let what = format!("{m:?}");
+        let _ = ui.app.update(Message::Worktrees(m));
+        let shown = ui.app.tabs[0].worktrees.selected();
+        let shown = shown.and_then(|c| c.tree.branch.as_deref());
+        assert_eq!(shown, Some("main"), "{what}");
+    }
+}
+
+#[tokio::test]
+async fn a_branch_rows_button_brings_a_card_far_down_into_view() {
+    let trees = tempfile::tempdir().expect("trees");
+    let mut ui = Ui::open_with(|r| {
+        for i in 10..30 {
+            let tree = trees.path().join(format!("t{i}")).display().to_string();
+            r.git(&["worktree", "add", "-q", "-b", &format!("t{i}"), &tree]);
+        }
+    })
+    .await;
+    // First into a new tab, then to that tab.
+    for how in ["opened", "switched to"] {
+        let _ = ui.send(Message::Key(Shortcut::SelectTab(0))).await;
+        let _ = ui.send(Message::RefsMode(worktrees::RefsMode::Refs)).await;
+        let press = sidebar::Message::Worktree("refs/heads/t28".into());
+        let _ = ui.send(Message::Sidebar(press)).await;
+        assert_eq!((ui.app.tabs.len(), ui.app.active), (2, 1));
+        assert!(ui.app.tabs[1].worktrees.scroll().offset > 500.0, "{how}");
+        for tab in &mut ui.app.tabs {
+            let top = worktrees::Message::Scrolled(Default::default());
+            let _ = tab.worktrees.update(top);
+        }
+    }
+}
+
+#[tokio::test]
+async fn picking_a_start_for_an_existing_branch_asks_for_a_new_name() {
+    let mut ui = Ui::open_with(|r| {
+        r.git(&["branch", "other", "HEAD~1"]);
+    })
+    .await;
+    let feature = sidebar::Message::Worktree("refs/heads/feature".into());
+    let _ = ui.send(Message::Sidebar(feature.clone())).await;
+    // Dropping the list down alone changes nothing.
+    let _ = ui.click("(•) another branch").await;
+    let name = |ui: &Ui| {
+        ui.app.dialog.as_ref().expect("dialog").fields[0]
+            .value
+            .clone()
+    };
+    assert_eq!(name(&ui), "feature");
+    let pick = dialog::Message::Suggest(1, "other".into());
+    let _ = ui.send(Message::Dialog(pick)).await;
+    assert_eq!(name(&ui), "", "feature has its commits already");
+    let _ = ui
+        .send(Message::Dialog(dialog::Message::Field(0, "next".into())))
+        .await;
+    let _ = ui.send(Message::Dialog(dialog::Message::Choose(0))).await;
+    assert_eq!(name(&ui), "next", "a new name stays");
+    let _ = ui.send(Message::Dialog(dialog::Message::Cancel)).await;
+
+    let _ = ui.send(Message::Sidebar(feature)).await;
+    let _ = ui.click("( ) main (HEAD)").await;
+    assert_eq!(name(&ui), "");
 }
 
 /// A tree on `feat` (from main, opened in its own tab) with one commit
@@ -3865,6 +4220,54 @@ async fn two_trees(a: &str, b: &str) -> (Ui, PathBuf, PathBuf) {
     };
     let (ta, tb) = (tree(a), tree(b));
     (ui, ta, tb)
+}
+
+/// Resting on a card explains it beside the panel; passing over does not.
+/// With `GF_SHOT_DIR=<dir>`, also draws it in each kind of look.
+#[tokio::test]
+async fn resting_on_a_worktree_card_shows_its_details() {
+    let (mut ui, a, b) = two_trees("feat", "fix").await;
+    let dir = a.display().to_string();
+    std::fs::write(a.join("shared.txt"), "feat\n").expect("write");
+    ui.fixture.repo.git(&["-C", &dir, "add", "shared.txt"]);
+    ui.fixture
+        .repo
+        .git(&["-C", &dir, "commit", "-qm", "Share a file"]);
+    std::fs::write(a.join("new.txt"), "x\n").expect("write");
+    std::fs::write(b.join("shared.txt"), "fix\n").expect("write");
+    let _ = ui.send(Message::WorktreePoll).await;
+    let shots = std::env::var_os("GF_SHOT_DIR").map(PathBuf::from);
+    // Selected: its details name the keys too.
+    let _ = ui
+        .send(Message::Worktrees(worktrees::Message::RightClick(a)))
+        .await;
+    ui.app.menu = None;
+    let looks: &[&str] = if shots.is_some() {
+        &["studio-dark", "studio-light", "modern-dark", "dark"]
+    } else {
+        &["studio-dark"]
+    };
+    for theme in looks {
+        ui.app.set_theme(theme);
+        ui.settle();
+        for name in ["feat", "fix"] {
+            let at = text_center(&ui, name);
+            let mut sim = ui.simulator();
+            sim.point_at(at);
+            let moved = || iced::Event::Mouse(mouse::Event::CursorMoved { position: at });
+            sim.simulate([moved()]);
+            let passing = sim.frame(&ui.app.theme());
+            std::thread::sleep(crate::widgets::DETAILS_AFTER * 2);
+            sim.simulate([moved()]);
+            assert_ne!(sim.frame(&ui.app.theme()), passing, "{theme}: {name}");
+            if let Some(dir) = &shots {
+                std::fs::create_dir_all(dir).expect("shot dir");
+                let (size, rgba) = sim.pixels(&ui.app.theme());
+                let file = format!("{theme}-{name}-{}x{}.rgba", size.width, size.height);
+                std::fs::write(dir.join(file), rgba).expect("write the shot");
+            }
+        }
+    }
 }
 
 #[tokio::test]
@@ -4855,7 +5258,13 @@ async fn clear_is_disabled_while_the_log_has_nothing_to_clear() {
 #[tokio::test]
 async fn refresh_says_it_is_done_even_when_nothing_changed() {
     let mut ui = Ui::open().await;
-    let fx = ui.click("[ ↻ refresh").await;
+    let at = |label: &str| {
+        let shown = ui.targets().into_iter().find(|t| t.label == label);
+        shown.unwrap_or_else(|| panic!("no {label}")).at
+    };
+    let (log, refresh) = (at("≡ log"), at("↻"));
+    assert!(refresh.x > log.x && (refresh.y - log.y).abs() < 2.0);
+    let fx = ui.click("↻").await;
     assert!(ui.flash().contains("refreshed"), "{fx:?}");
 }
 
@@ -7667,7 +8076,7 @@ async fn the_maximized_shell_stays_when_opening_a_worktree_and_coming_back() {
         path.to_str().expect("path"),
         "feature",
     ]);
-    let _ = ui.send(Message::Toolbar(toolbar::Message::Refresh)).await;
+    let _ = ui.send(Message::Key(Shortcut::Refresh)).await;
     let _ = ui
         .send(Message::RefsMode(worktrees::RefsMode::Worktrees))
         .await;
@@ -7712,7 +8121,7 @@ async fn one_click_on_a_worktree_open_in_another_tab_switches_to_it() {
         path.to_str().expect("path"),
         "feature",
     ]);
-    let _ = ui.send(Message::Toolbar(toolbar::Message::Refresh)).await;
+    let _ = ui.send(Message::Key(Shortcut::Refresh)).await;
     let _ = ui
         .send(Message::RefsMode(worktrees::RefsMode::Worktrees))
         .await;
@@ -9131,7 +9540,7 @@ async fn times_of_a_frame() {
                 let view = ui.app.view();
                 times[0].push(start.elapsed());
                 let start = std::time::Instant::now();
-                let mut sim = sim::Sim::new(view, &ui.widgets);
+                let mut sim = sim::Sim::new(view, WINDOW, &ui.widgets);
                 times[1].push(start.elapsed());
                 let start = std::time::Instant::now();
                 sim.draw(&look);
@@ -9240,7 +9649,7 @@ async fn studio_capitalizes_actions_and_keeps_names_as_they_are() {
     for theme in ["studio-dark", "studio-light"] {
         ui.app.set_theme(theme);
         ui.settle();
-        assert!(ui.shows("Refresh") && !ui.shows("↻ refresh"), "{theme}");
+        assert!(ui.shows("Stash") && !ui.shows("≡ stash"), "{theme}");
         assert!(ui.shows("feature") && !ui.shows("Feature"), "{theme}");
 
         let act = sidebar::Message::Act(sidebar::Action::NewBranch);
@@ -9252,10 +9661,10 @@ async fn studio_capitalizes_actions_and_keeps_names_as_they_are() {
     }
     ui.app.set_theme("modern-dark");
     ui.settle();
-    assert!(ui.shows("refresh") && !ui.shows("↻ refresh"), "icons");
+    assert!(ui.shows("stash") && !ui.shows("≡ stash"), "icons");
     ui.app.set_theme("dark");
     ui.settle();
-    assert!(ui.shows("↻ refresh"), "the terminal look keeps the glyphs");
+    assert!(ui.shows("≡ stash"), "the terminal look keeps the glyphs");
 }
 
 /// A branch name wider than the dialog wraps inside its option, and the
@@ -9403,6 +9812,77 @@ async fn shots_of_studio_windows() {
     }
 }
 
+/// Draws the refs panel with a branch another worktree has, a selected
+/// branch and a long name running under the buttons:
+/// `GF_SHOT_DIR=<dir> cargo test -p gf-app -- --ignored shots_of_branch_worktree`.
+#[tokio::test]
+#[ignore = "writes screenshots; run by hand"]
+async fn shots_of_branch_worktree_buttons() {
+    let Some(dir) = std::env::var_os("GF_SHOT_DIR").map(PathBuf::from) else {
+        return;
+    };
+    std::fs::create_dir_all(&dir).expect("shot dir");
+    for theme in ["dark", "modern-dark", "studio-dark", "studio-light"] {
+        for long in [false, true] {
+            let trees = tempfile::tempdir().expect("trees");
+            let mut ui = Ui::open_with(|r| {
+                let tree = trees.path().join("login");
+                r.git(&["branch", "develop"]);
+                let mut login = "fix/login".to_owned();
+                if long {
+                    login += "-with-a-name-far-too-long-for-the-width-of-this-panel";
+                }
+                let tree = tree.display().to_string();
+                r.git(&["worktree", "add", "-q", "-b", &login, &tree]);
+            })
+            .await;
+            ui.app.set_theme(theme);
+            let pick = sidebar::Selection::Ref("refs/heads/develop".into());
+            let _ = ui
+                .send(Message::Sidebar(sidebar::Message::Select(pick)))
+                .await;
+            ui.settle();
+            let kind = if long { "long" } else { "short" };
+            ui.shoot(&dir, &format!("{theme}-branch-worktree-{kind}"));
+        }
+    }
+}
+
+/// Draws the New worktree dialog with its start list dropped down:
+/// `GF_SHOT_DIR=<dir> cargo test -p gf-app -- --ignored shots_of_new_worktree`.
+#[tokio::test]
+#[ignore = "writes screenshots; run by hand"]
+async fn shots_of_new_worktree() {
+    let Some(dir) = std::env::var_os("GF_SHOT_DIR").map(PathBuf::from) else {
+        return;
+    };
+    std::fs::create_dir_all(&dir).expect("shot dir");
+    for theme in ["dark", "modern-dark", "studio-dark", "studio-light"] {
+        let mut ui = Ui::open_with(|r| {
+            for branch in ["develop", "release/0.8", "fix/login"] {
+                r.git(&["branch", branch]);
+            }
+        })
+        .await;
+        ui.app.set_theme(theme);
+        let _ = ui.send(Message::Worktrees(worktrees::Message::New)).await;
+        ui.settle();
+        ui.shoot(&dir, &format!("{theme}-new-worktree-head"));
+        for (name, message) in [
+            ("list", dialog::Message::Choose(1)),
+            ("picked", dialog::Message::Suggest(1, "develop".into())),
+            ("existing", dialog::Message::Field(0, "fix/login".into())),
+        ] {
+            let _ = ui.send(Message::Dialog(message)).await;
+            if name == "existing" {
+                let close = dialog::Message::CloseSuggestions;
+                let _ = ui.send(Message::Dialog(close)).await;
+            }
+            ui.shoot(&dir, &format!("{theme}-new-worktree-{name}"));
+        }
+    }
+}
+
 /// Draws a terminal split three ways, with the list's tree, wide and
 /// narrowed, and with the keys elsewhere, in each look.
 /// `GF_SHOT_DIR=<dir> cargo test -p gf-app -- --ignored shots_of_split_terminal`.
@@ -9501,7 +9981,7 @@ fn shots_of_agent_logos() {
                     .git(&["worktree", "add", "-q", "-b", name, &at, "main"]);
                 trees.push(tree);
             }
-            let _ = ui.send(Message::Toolbar(toolbar::Message::Refresh)).await;
+            let _ = ui.send(Message::Key(Shortcut::Refresh)).await;
 
             // A shell per agent, each told it runs one.
             let _ = ui.send(Message::Key(Shortcut::ToggleTerminal)).await;
@@ -9584,7 +10064,7 @@ async fn card_starts_an_agent() {
     ui.fixture
         .repo
         .git(&["worktree", "add", "-q", "-b", "login", &at, "main"]);
-    let _ = ui.send(Message::Toolbar(toolbar::Message::Refresh)).await;
+    let _ = ui.send(Message::Key(Shortcut::Refresh)).await;
     let _ = ui
         .send(Message::RefsMode(worktrees::RefsMode::Worktrees))
         .await;
@@ -9657,7 +10137,7 @@ fn shots_of_card_agent_button() {
                     .repo
                     .git(&["worktree", "add", "-q", "-b", name, &at, "main"]);
             }
-            let _ = ui.send(Message::Toolbar(toolbar::Message::Refresh)).await;
+            let _ = ui.send(Message::Key(Shortcut::Refresh)).await;
             let _ = ui
                 .send(Message::RefsMode(worktrees::RefsMode::Worktrees))
                 .await;
@@ -9803,7 +10283,7 @@ async fn shots_of_worktrees() {
         repo.git(&["worktree", "add", "-q", "-b", "spike", &path(&gone), "main"]);
         std::fs::remove_dir_all(&gone).expect("remove");
 
-        let _ = ui.send(Message::Toolbar(toolbar::Message::Refresh)).await;
+        let _ = ui.send(Message::Key(Shortcut::Refresh)).await;
         let _ = ui.send(Message::Open(feat.clone())).await;
         let _ = ui.send(Message::Tabs(tabs::Message::Select(0))).await;
         let _ = ui

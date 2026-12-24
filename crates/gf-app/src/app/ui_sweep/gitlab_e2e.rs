@@ -122,7 +122,7 @@ async fn gitlab_login_clone_push_logout_fetch() {
     let _ = git(&dest, &["add", "from-gf.txt"]);
     let _ = git(&dest, &["commit", "-qm", "from gf e2e"]);
     let head = git(&dest, &["rev-parse", "HEAD"]);
-    let _ = ui.send(Message::Toolbar(toolbar::Message::Refresh)).await;
+    let _ = ui.send(Message::Key(Shortcut::Refresh)).await;
     let _ = ui.send(Message::Toolbar(toolbar::Message::Push)).await;
     assert!(
         ui.app.dialog.is_none(),

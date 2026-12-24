@@ -443,6 +443,19 @@ fn hover_color(t: &Tokens, resting: Color) -> Color {
     }
 }
 
+/// What is behind a [`row_button`] in a side panel's list, and what it
+/// turns to under the pointer: `(resting, hovered)`.
+pub fn side_row_colors(t: &Tokens, selected: bool) -> (Color, Color) {
+    let resting = if selected {
+        t.selection
+    } else if t.look.panel_radius.is_some() {
+        t.surface
+    } else {
+        t.bg
+    };
+    (resting, hover_color(t, t.surface))
+}
+
 /// A full-width list row: highlighted when selected or hovered.
 pub fn row_button(
     t: &Tokens,
