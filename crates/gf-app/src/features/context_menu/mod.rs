@@ -10,6 +10,7 @@ use iced::widget::text::Wrapping;
 use iced::widget::{Column, Space, button, container, mouse_area, responsive, row, stack};
 use iced::{Color, Element, Length, Padding, Point, Size};
 
+use crate::features::worktrees::{AgentState, agent_color, agent_glyph};
 use crate::theme::{Tokens, style};
 
 mod layer;
@@ -57,6 +58,8 @@ pub enum Entry<M> {
 pub enum Mark {
     /// The logo of the AI agent with this key.
     Agent(&'static str),
+    /// A running agent: the mark of its state, then its logo.
+    Running(&'static str, AgentState),
     /// An icon glyph (`⎇`).
     Glyph(&'static str),
 }
@@ -114,6 +117,12 @@ impl<M> Entry<M> {
     #[must_use]
     pub fn logo(self, key: &'static str) -> Self {
         self.marked(Mark::Agent(key))
+    }
+
+    /// Puts the state and the mark of the running agent before the label.
+    #[must_use]
+    pub fn running(self, key: &'static str, state: AgentState) -> Self {
+        self.marked(Mark::Running(key, state))
     }
 
     /// Puts an icon glyph before the label.
@@ -386,7 +395,13 @@ impl<M: Clone> State<M> {
             .map(|e| match e {
                 // Wide characters (Hangul, CJK) take two columns.
                 Entry::Item { label, mark, .. } => {
-                    columns(label) + 3 + if mark.is_some() { 2 } else { 0 }
+                    columns(label)
+                        + 3
+                        + match mark {
+                            None => 0,
+                            Some(Mark::Running(..)) => 5,
+                            Some(_) => 2,
+                        }
                 }
                 Entry::Separator => 0,
                 Entry::Heading(name) => columns(name),
@@ -618,6 +633,18 @@ fn mark_view<'a>(t: &Tokens, mark: Mark, color: Color) -> Option<Element<'a, Mes
     let picture = match mark {
         Mark::Agent(key) => crate::widgets::agent_logo(t, key)?.into(),
         Mark::Glyph(glyph) => crate::widgets::glyph(t, glyph, color),
+        Mark::Running(key, state) => {
+            let state = agent_glyph(t, state, agent_color(t, state));
+            return Some(
+                row![
+                    container(state).center_x(t.icon_size()),
+                    mark_view(t, Mark::Agent(key), color),
+                ]
+                .spacing(6)
+                .align_y(iced::alignment::Vertical::Center)
+                .into(),
+            );
+        }
     };
     Some(container(picture).center_x(t.icon_size()).into())
 }
