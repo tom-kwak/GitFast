@@ -130,7 +130,7 @@ Diffs over 20,000 lines or 1 MiB wait until you ask for them, and diffs over
   text from either side of a side-by-side comparison. `⌥⌘B` shows blame
   beside the lines of the file you are reading. The path above a diff can be
   selected and copied.
-- **Find in Files** (`⌘⇧F`) searches the text of every file in the working
+- **Find in Files** (`⌘⇧F`, or `find files` in the toolbar) searches the text of every file in the working
   tree as you type, with files whose name matches listed first. Pick a
   match to read the file at that line; `Esc` goes back to the results.
 - **Branches, tags and stashes** in the refs panel (`⌘B`): checkout, compare
@@ -138,6 +138,12 @@ Diffs over 20,000 lines or 1 MiB wait until you ask for them, and diffs over
 - **Branch work history**: a branch's or worktree's menu lists only the
   commits the branch made on its own line since it left its base, merges
   left out.
+- **Pull and merge requests** (`⌘⇧P`) of a GitHub or GitLab remote, in a tab
+  beside the working tree: read the description, conversation, files and
+  checks, comment on lines, review, check one out (`o`), and rerun a CI job.
+  Creating, editing and merging one open its web page. gf uses an account
+  saved in it or the login in Git's credential helper, and asks the server
+  nothing until you open the tab.
 - **Fetch, pull and push** from the toolbar. A pull that needs a merge or
   rebase asks first, and so does a push that would force.
 - **Shells in every tab**: `F12` (`⌘T` on macOS) or `Terminal` in the
@@ -193,7 +199,8 @@ Diffs over 20,000 lines or 1 MiB wait until you ask for them, and diffs over
 - **Welcome screen**: open or drag in a local repository, clone by URL, or
   reopen a recent repository. Remove missing folders from the recent list
   directly. Press `⌘L` to reveal the command prompt.
-- **Clone by URL** from the welcome screen or `⌘O`. Clones run in the
+- **Clone by URL** from the welcome screen or `⌘O`, or type a name to search
+  the repositories of your saved accounts. Clones run in the
   background, into `~/gf-workspace` by default.
 - **HTTPS accounts**: several logins per host. For GitHub and GitLab gf
   links to the token page and asks the service whose token it is before
@@ -230,8 +237,8 @@ line; add `-dark` or `-light` for a fixed one.
 Git worktrees let several branches be checked out at once, each in its own
 folder. gf takes them from start to merge:
 
-1. **Branch out**: `n` in the worktrees panel, or `w` on a branch in the refs
-   panel, checks a new or existing branch out in its own folder, in
+1. **Branch out**: `n` in the worktrees panel, or `w` or the `⌂` button on a
+   branch in the refs panel, checks a new or existing branch out in its own folder, in
    `<repository>-worktrees/` beside the main tree unless you pick another.
 2. **Work side by side**: each worktree opens in its own tab, restored at
    launch; a click on its card opens it. `t` opens its terminal in the
@@ -322,6 +329,8 @@ On Windows, `⌘` is `Ctrl`.
 | `⌘1`–`⌘9`, `⌘⇧[` / `⌘⇧]` | Go to a tab |
 | `⌃⇥`, `⌘P` | Recent tabs, all tabs |
 | `⌘E` | History ⇄ working tree |
+| `⌘N` | Open an agent, the requests or a terminal |
+| `⌘⇧P` | Pull / merge requests |
 | `⌘B` / `⌘⇧B` | Refs panel / refs ⇄ worktrees |
 | `⌘J` | Command log |
 | `F12` (`⌘T` on macOS) | Show / hide the tab's shells |
@@ -334,7 +343,7 @@ On Windows, `⌘` is `Ctrl`.
 | `⌥⌘B` | Blame in the file viewer |
 | `⌘,` | Settings |
 
-`?` on the `gf ❯` line lists every key, including the ones for each panel.
+`?` in any panel or on the `gf ❯` line lists every key, including the ones for each panel.
 In Settings → KEYS you can move open, the tab list, close, refresh, open in
 your editor, the panel toggles, the command line, find, Find in Files, blame in
 the file viewer and settings to other keys.
