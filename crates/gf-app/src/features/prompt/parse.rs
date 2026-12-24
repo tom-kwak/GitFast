@@ -22,6 +22,8 @@ pub enum PromptCommand {
     ToggleHistory,
     ToggleLocal,
     Requests,
+    /// `:agents`: the agents in gf's shells, to show one's shell.
+    Agents,
     ClearLog,
     Help,
     Quit,
@@ -97,6 +99,10 @@ pub const BUILTINS: &[(&str, &str)] = &[
     (
         ":requests",
         "pull / merge requests of this repository     ⌘⇧P",
+    ),
+    (
+        ":agents",
+        "agents in gf's terminals: choose one to show its shell",
     ),
     (
         ":gix-fetch",
@@ -228,6 +234,7 @@ pub fn parse(line: &str) -> Result<Option<PromptCommand>, String> {
             }
             "local" => PromptCommand::ToggleLocal,
             "requests" => PromptCommand::Requests,
+            "agents" => PromptCommand::Agents,
             "clear" => PromptCommand::ClearLog,
             "help" | "h" => PromptCommand::Help,
             "quit" | "q" => PromptCommand::Quit,
@@ -498,6 +505,7 @@ mod tests {
             Ok(Some(PromptCommand::Editor(Some("code -n".into()))))
         );
         assert_eq!(parse(":terminal"), Ok(Some(PromptCommand::Terminal)));
+        assert_eq!(parse(":agents"), Ok(Some(PromptCommand::Agents)));
         assert!(parse(":terminal iTerm").is_err());
     }
 

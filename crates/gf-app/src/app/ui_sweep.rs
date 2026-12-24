@@ -11447,6 +11447,29 @@ async fn the_agent_button_offers_to_connect_and_shows_agents_at_work() {
         ui.press(at, mouse::Button::Left).as_slice(),
         [Message::Terminals(terminal::Message::ShowAgent(999))]
     ));
+    // Several: pressing lists them all, and one is chosen there.
+    let mut idle = agent(worktrees::AgentState::Waiting);
+    idle.shell = 998;
+    ui.app.agent_cards = vec![idle, agent(worktrees::AgentState::Working)];
+    assert!(ui.shows("Claude ·2"));
+    let at = button(&ui, "◐").at;
+    assert!(matches!(
+        ui.press(at, mouse::Button::Left).as_slice(),
+        [Message::AgentMenu]
+    ));
+    let _ = ui.app.open_agent_menu();
+    let menu = ui.app.menu.as_ref().expect("the list");
+    assert_eq!(
+        menu.labels(),
+        ["Claude · repo — Bash rm x", "Claude · repo — Bash rm x"]
+    );
+    if let Some(dir) = std::env::var_os("GF_SHOT_DIR") {
+        for theme in ["studio-dark", "studio-light", "dark", "modern-dark"] {
+            ui.app.set_theme(theme);
+            ui.shoot(dir.as_ref(), &format!("{theme}-agent-list"));
+        }
+    }
+    ui.app.menu = None;
     ui.app.agent_cards.clear();
     assert!(!ui.shows("claude") && !ui.shows("Claude"));
 }

@@ -275,6 +275,8 @@ pub enum Message {
     CloseTerminalTab,
     /// The `+` beside the main area's tabs: what can be opened there.
     NewMenu,
+    /// The status line's agent button with several agents: their list.
+    AgentMenu,
     /// The `×` of the pull / merge requests' tab.
     CloseRequests,
     /// The Files tab: opened, or brought to the front.
@@ -1358,6 +1360,7 @@ impl App {
             Message::ShowTerminalTab => self.open_terminal(),
             Message::CloseTerminalTab => self.ask_close_shells(),
             Message::NewMenu => self.open_new_menu(),
+            Message::AgentMenu => self.open_agent_menu(),
             Message::CloseRequests => self.close_requests(),
             Message::ShowFiles => self.show_files(),
             Message::CloseFiles => self.close_files(),

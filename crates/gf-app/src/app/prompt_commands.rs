@@ -136,6 +136,12 @@ impl App {
             PromptCommand::ToggleRefs => self.on_shortcut(Shortcut::ToggleRefs),
             PromptCommand::ToggleHistory => self.on_shortcut(Shortcut::ToggleHistory),
             PromptCommand::Requests => self.show_requests(),
+            PromptCommand::Agents => {
+                self.menu_by_key = true;
+                let open = self.open_agent_menu();
+                self.menu_by_key = false;
+                open
+            }
             PromptCommand::ToggleLocal => self.on_shortcut(Shortcut::ToggleLocal),
             PromptCommand::ClearLog => {
                 self.log.clear();
