@@ -7,6 +7,7 @@ use gf_git::{DiffOptions, Repository};
 use iced::Task;
 
 use super::{DiffSource, FileSpans, LoadedDiff, Pos, ScrollPos, State, highlight_file};
+use crate::nav;
 
 #[derive(Debug, Clone)]
 pub enum Completion {
@@ -74,13 +75,21 @@ impl State {
         }
         self.file = file;
         self.clear_selection();
-        self.scroll = ScrollPos::default();
         self.folders.focused = None;
-        if self.spans.contains_key(&file) {
+        let highlight = if self.spans.contains_key(&file) {
             Task::none()
         } else {
             self.highlight_file(file)
-        }
+        };
+        self.scroll_to_top().chain(highlight)
+    }
+
+    /// Another file is shown from its first line. The list keeps its own
+    /// offset, so it is told too: rows built for the top would be out of
+    /// view where a long file was left.
+    pub(super) fn scroll_to_top<M: Send + 'static>(&mut self) -> Task<M> {
+        self.scroll = ScrollPos::default();
+        nav::scroll_y(self.role.list_id(), 0.0)
     }
 
     /// Starts showing `source`; the app loads it and calls [`Self::loaded`].

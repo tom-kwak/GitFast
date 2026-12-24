@@ -1418,22 +1418,24 @@ impl State {
                 }
                 self.file = i;
                 self.clear_selection();
-                self.scroll = ScrollPos::default();
-                if self.spans.contains_key(&i) {
-                    Update::none()
-                } else {
-                    Update::output(Output::Highlight(i))
+                Update {
+                    task: self.scroll_to_top(),
+                    output: (!self.spans.contains_key(&i)).then_some(Output::Highlight(i)),
                 }
             }
             Message::FileMenu(i) => {
                 let Some(menu) = self.file_menu(i) else {
                     return Update::none();
                 };
-                let highlight = match self.update(Message::SelectFile(i)).output {
+                let Update { task, output } = self.update(Message::SelectFile(i));
+                let highlight = match output {
                     Some(Output::Highlight(i)) => Some(i),
                     _ => None,
                 };
-                Update::output(Output::FileMenu { menu, highlight })
+                Update {
+                    task,
+                    output: Some(Output::FileMenu { menu, highlight }),
+                }
             }
             Message::OpenFileMenu => self.update(Message::FileMenu(self.file)),
             Message::FileAction(action) => Update::output(Output::FileAction(action)),
@@ -1900,6 +1902,20 @@ index 1111111..2222222 100644
         );
         let _ = s.update(Message::SelectFile(1));
         assert_eq!(s.selected_text(), None, "another file starts unselected");
+    }
+
+    #[test]
+    fn another_file_scrolls_the_list_itself_to_its_top() {
+        let oid: Oid = "a".repeat(40).parse().expect("oid");
+        let mut s = state(DiffSource::Commit(oid));
+        s.scroll.offset = 5_000.0;
+        let picked = s.update(Message::SelectFile(1));
+        assert_eq!(s.scroll, ScrollPos::default());
+        assert!(picked.task.units() > 0, "the list keeps an offset too");
+        s.scroll.offset = 5_000.0;
+        let same = s.update(Message::SelectFile(1));
+        assert_eq!(same.task.units(), 0, "it is there already");
+        assert!(s.update(Message::FileMenu(0)).task.units() > 0);
     }
 
     #[test]
