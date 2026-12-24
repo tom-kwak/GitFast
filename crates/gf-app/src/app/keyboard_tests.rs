@@ -141,6 +141,15 @@ async fn slash_goes_to_the_prompt_and_escape_leaves_it() {
 }
 
 #[tokio::test]
+async fn a_question_mark_shows_the_help() {
+    for mut ui in [Ui::open().await, Ui::welcome().await] {
+        assert!(!ui.shows("Type any git command"));
+        press(&mut ui, Key::Char('?')).await;
+        assert!(ui.shows("Type any git command"));
+    }
+}
+
+#[tokio::test]
 async fn the_focus_prompt_shortcut_starts_typing() {
     let mut ui = Ui::open().await;
     chord(&mut ui, Shortcut::FocusPrompt).await;
@@ -903,4 +912,169 @@ async fn blame_in_the_file_viewer_toggles_and_a_commit_is_found_in_the_history()
     assert!(ui.app.code_dialog.is_none(), "the viewer gives way");
     let tab = ui.app.active_tab().expect("tab");
     assert_eq!(tab.history.selected(), Some(&head));
+}
+
+// ------------------------------------------------------- real key presses
+
+/// A key press as iced delivers it: the widgets get it first, then the
+/// listener that makes shortcuts of it. `key` is without its modifiers,
+/// `modified` what it types with them.
+async fn strike(
+    ui: &mut Ui,
+    key: keyboard::Key,
+    modified: keyboard::Key,
+    code: keyboard::key::Code,
+    modifiers: keyboard::Modifiers,
+) {
+    let _ = ui.key(key.clone(), modifiers, None).await;
+    let status = match ui.app.pointer.field_at_key() {
+        crate::widgets::pointer::Field::None => iced::event::Status::Ignored,
+        _ => iced::event::Status::Captured,
+    };
+    let event = iced::Event::Keyboard(keyboard::Event::KeyPressed {
+        key,
+        modified_key: modified,
+        physical_key: keyboard::key::Physical::Code(code),
+        location: keyboard::Location::Standard,
+        modifiers,
+        text: None,
+        repeat: false,
+    });
+    if let Some(message) = events::global_event(event, status, iced::window::Id::unique()) {
+        let _ = ui.send(message).await;
+    }
+}
+
+async fn command_enter(ui: &mut Ui) {
+    use keyboard::key::{Code, Named};
+    let enter = keyboard::Key::Named(Named::Enter);
+    let cmd = keyboard::Modifiers::COMMAND;
+    strike(ui, enter.clone(), enter, Code::Enter, cmd).await;
+}
+
+/// Clicks `dx`, `dy` away from the text `label`, into the field there.
+async fn click_beside(ui: &mut Ui, label: &str, dx: f32, dy: f32) {
+    let mut target = (ui.targets().into_iter())
+        .find(|t| t.label.contains(label))
+        .unwrap_or_else(|| panic!("no {label:?} on screen"));
+    target.at.x += dx;
+    target.at.y += dy;
+    ui.click_into(&target).await;
+}
+
+/// Everything a commit needs: a staged file and a summary.
+async fn ready_to_commit(ui: &mut Ui) {
+    let repo = &ui.fixture.repo;
+    repo.write("staged.txt", "staged\n");
+    repo.git(&["add", "staged.txt"]);
+    let summary = commit_box::Message::Summary("from the commit box".into());
+    let _ = ui.send(Message::Commit(summary)).await;
+}
+
+#[tokio::test]
+async fn shift_slash_shows_the_help_and_slash_goes_to_the_prompt() {
+    use keyboard::{Key, Modifiers, key::Code};
+    let slash = || Key::Character("/".into());
+    let mut ui = Ui::open().await;
+    let question = Key::Character("?".into());
+    strike(&mut ui, slash(), question, Code::Slash, Modifiers::SHIFT).await;
+    assert!(ui.shows("Type any git command"));
+    assert!(!ui.app.typing);
+
+    let mut ui = Ui::open().await;
+    strike(&mut ui, slash(), slash(), Code::Slash, Modifiers::empty()).await;
+    assert!(!ui.shows("Type any git command"));
+    assert!(ui.app.typing);
+}
+
+#[tokio::test]
+async fn command_enter_in_a_request_box_sends_it_once_and_does_not_commit() {
+    use super::request_tests::Fake;
+    use super::request_write_tests::SEVEN;
+    use crate::features::change_requests::{BOXES, Message as Requests};
+    use serde_json::json;
+    let [composer, reply, lines] = BOXES;
+
+    for id in [composer, reply] {
+        let mut f = Fake::picked(json!({})).await;
+        let target = if id == composer {
+            f.press(Key::Char('c')).await;
+            click_beside(&mut f.ui, "[ Comment", 0.0, -40.0).await;
+            format!("{SEVEN}/notes")
+        } else {
+            let _ = f.ui.click("reply…").await;
+            click_beside(&mut f.ui, "[ Reply", 0.0, -40.0).await;
+            format!("{SEVEN}/discussions/a/notes")
+        };
+        f.server.on("POST", &target, 201, "{}");
+        f.ui.type_in("Thanks").await;
+        assert!(f.ui.app.pointer.field_at_key().is(id), "typed into {id}");
+        ready_to_commit(&mut f.ui).await;
+        let head = f.ui.fixture.repo.head();
+
+        command_enter(&mut f.ui).await;
+        let body = json!({ "body": "Thanks" });
+        let path = target.replace(super::request_tests::P, "");
+        assert_eq!(f.sent(), [(format!("POST {path}"), body)], "{id}");
+        assert_eq!(f.ui.fixture.repo.head(), head, "{id}: no commit");
+    }
+
+    // On lines of the diff it is kept for the review.
+    let mut f = Fake::picked(json!({})).await;
+    f.press(Key::Char('2')).await;
+    let anchor = gf_hosting::model::Anchor {
+        old_path: "cache.rs".into(),
+        new_path: "cache.rs".into(),
+        start: None,
+        line: gf_hosting::model::DiffLine::Added { new: 1 },
+    };
+    let _ =
+        f.ui.send(Message::Requests(Requests::CommentOn(anchor)))
+            .await;
+    click_beside(&mut f.ui, "Add to review", 0.0, -40.0).await;
+    f.ui.type_in("Why").await;
+    assert!(f.ui.app.pointer.field_at_key().is(lines));
+    ready_to_commit(&mut f.ui).await;
+    let head = f.ui.fixture.repo.head();
+    command_enter(&mut f.ui).await;
+    assert!(!f.ui.shows("Add to review"), "kept, and its box closed");
+    assert!(f.sent().is_empty());
+    assert_eq!(f.ui.fixture.repo.head(), head, "no commit");
+}
+
+#[tokio::test]
+async fn command_enter_commits_once_from_the_commit_box_and_from_a_panel() {
+    use crate::features::commit_box::SUMMARY_ID;
+    const BODY_ID: &str = "gf-commit-body";
+    for from in [None, Some(SUMMARY_ID), Some(BODY_ID)] {
+        let mut ui = Ui::open().await;
+        let _ = ui.send(Message::CodeView(diff_view::Role::Local)).await;
+        ready_to_commit(&mut ui).await;
+        if from == Some(SUMMARY_ID) {
+            click_beside(&mut ui, "/50", -100.0, 0.0).await;
+        } else if from == Some(BODY_ID) {
+            let _ = ui.click("▸ details").await;
+            click_beside(&mut ui, "/50", -100.0, 40.0).await;
+        }
+        let head = ui.fixture.repo.head();
+        command_enter(&mut ui).await;
+        let field = ui.app.pointer.field_at_key();
+        assert!(from.is_none_or(|id| field.is(id)), "{from:?}: {field:?}");
+        let parent = ui.fixture.repo.git(&["rev-parse", "HEAD^"]);
+        assert_eq!(parent.trim(), head, "{from:?}: one commit");
+    }
+}
+
+#[tokio::test]
+async fn command_enter_in_find_in_files_goes_to_the_editor_and_does_not_commit() {
+    let mut ui = Ui::open().await;
+    ready_to_commit(&mut ui).await;
+    // None is found, so gf asks for one instead of starting it.
+    ui.app.editors = Some(Vec::new());
+    chord(&mut ui, Shortcut::FindInFiles).await;
+    find_text(&mut ui, "main").await;
+    let head = ui.fixture.repo.head();
+    command_enter(&mut ui).await;
+    assert!(ui.app.settings_open, "asks which editor to open it in");
+    assert_eq!(ui.fixture.repo.head(), head);
 }

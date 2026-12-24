@@ -38,6 +38,8 @@ type VisibleKey = (memo::Same<FileLists>, bool, u64);
 #[derive(Debug, Default)]
 pub struct State {
     selected: Option<(PathBuf, Group)>,
+    /// gf selected that file, not the user (see [`State::select_first`]).
+    auto_selected: bool,
     scroll: ScrollPos,
     folders: file_tree::Folders<()>,
     visible: Memo<VisibleKey, Rc<[files::Row]>>,
@@ -257,26 +259,26 @@ fn file_menu(path: &Path, group: Group, in_head: bool) -> Menu<Message> {
     ));
     // Destructive actions go last, on their own.
     let danger = match group {
-        Group::Unstaged => Some(Entry::caution(
+        Group::Unstaged => Some(Entry::delete(
             'd',
             "discard changes…",
             format!("git restore --staged --worktree -- {p}"),
             Message::Discard(pb, group),
         )),
         // A file new in the index has nothing to go back to: it goes.
-        Group::Staged if in_head => Some(Entry::caution(
+        Group::Staged if in_head => Some(Entry::delete(
             'd',
             "discard changes…",
             format!("git restore --staged --worktree -- {p}"),
             Message::Discard(pb, group),
         )),
-        Group::Staged => Some(Entry::caution(
+        Group::Staged => Some(Entry::delete(
             'd',
             "delete file…",
             format!("git rm -f -- {p}"),
             Message::Discard(pb, group),
         )),
-        Group::Untracked => Some(Entry::caution(
+        Group::Untracked => Some(Entry::delete(
             'd',
             "delete file…",
             format!("rm {p}"),
@@ -395,6 +397,7 @@ impl State {
     /// conflict only becomes current (its resolver opens on a plain click).
     fn pick(&mut self, path: PathBuf, group: Group) -> Update<Message, Output> {
         self.folders.focused = None;
+        self.auto_selected = false;
         let changed = !self.is_selected(&path, group);
         self.selected = Some((path.clone(), group));
         if changed && group != Group::Conflicts {
@@ -402,6 +405,19 @@ impl State {
         } else {
             Update::none()
         }
+    }
+
+    /// With no file selected, selects the first one listed so that the diff
+    /// beside the list is not empty. Returns the diff to show. Conflicts are
+    /// passed over: selecting one opens its resolver.
+    pub fn select_first(&mut self, snap: &Snapshot, tree: bool) -> Option<DiffSource> {
+        if self.selected.is_some() || !self.marks.is_empty() {
+            return None;
+        }
+        let (path, group) = self.first_file(snap, tree)?;
+        self.selected = Some((path.clone(), group));
+        self.auto_selected = true;
+        Some(diff_source(path, group))
     }
 
     pub(crate) fn set_pending_stage(&mut self, path: PathBuf, checked: bool) {
@@ -713,11 +729,14 @@ impl Feature for State {
             Message::Select(path, Group::Conflicts) => {
                 self.clear_marks();
                 self.folders.focused = None;
+                self.auto_selected = false;
                 self.selected = Some((path.clone(), Group::Conflicts));
                 Update::output(Output::ResolveConflict(path))
             }
             Message::ToggleMark(path, group) => {
+                // A file nobody picked does not join the marked ones.
                 if self.marks.is_empty()
+                    && !self.auto_selected
                     && let Some((selected, _)) = &self.selected
                     && *selected != path
                 {
@@ -743,6 +762,7 @@ impl Feature for State {
             Message::Select(path, group) => {
                 self.clear_marks();
                 self.folders.focused = None;
+                self.auto_selected = false;
                 self.selected = Some((path.clone(), group));
                 Update::output(Output::ShowDiff(diff_source(path, group)))
             }
@@ -767,6 +787,7 @@ impl Feature for State {
                 // the marked files it drops them, as in Finder.
                 self.clear_marks();
                 self.folders.focused = None;
+                self.auto_selected = false;
                 let changed = !self.is_selected(&path, group);
                 self.selected = Some((path.clone(), group));
                 let show = (changed && group != Group::Conflicts)
@@ -939,6 +960,39 @@ mod tests {
         );
         let menu = s.menu(Path::new("s"), Group::Staged);
         assert!(keys(&menu).contains('d'), "staged row offers discard");
+    }
+
+    #[test]
+    fn the_first_file_is_selected_only_when_none_is_and_joins_no_marks() {
+        let entries = vec![
+            StatusEntry::Conflicted {
+                path: "a".into(),
+                kind: ConflictKind::BothModified,
+            },
+            changed("b", ChangeKind::Unmodified, ChangeKind::Modified),
+            StatusEntry::Untracked { path: "c".into() },
+        ];
+        let snap = Snapshot {
+            change_files: std::sync::Arc::new(FileLists::new(&entries)),
+            status: gf_core::model::StatusReport {
+                entries,
+                ..Default::default()
+            },
+            ..Default::default()
+        };
+        let p = |s: &str| PathBuf::from(s);
+        let mut s = State::default();
+        let first = s.select_first(&snap, false);
+        assert_eq!(first, Some(DiffSource::WorkTree(p("b"))), "not a conflict");
+        assert_eq!(s.select_first(&snap, false), None, "one is selected");
+
+        // ⌘-click marks only what the user clicked ...
+        let _ = s.update(Message::ToggleMark(p("c"), Group::Untracked));
+        assert_eq!(s.marks, [p("c")].into());
+        // ... and the current file too once the user picked it.
+        let _ = s.update(Message::Select(p("b"), Group::Unstaged));
+        let _ = s.update(Message::ToggleMark(p("c"), Group::Untracked));
+        assert_eq!(s.marks, [p("b"), p("c")].into());
     }
 
     #[test]

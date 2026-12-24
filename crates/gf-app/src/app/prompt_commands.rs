@@ -81,7 +81,7 @@ impl App {
         }
     }
 
-    fn run_prompt_command(&mut self, cmd: PromptCommand) -> Task<Message> {
+    pub(super) fn run_prompt_command(&mut self, cmd: PromptCommand) -> Task<Message> {
         match cmd {
             // On the welcome screen the recent list is numbered: `2⏎` opens #2.
             PromptCommand::Git(args) if self.tabs.is_empty() && is_number(&args) => {

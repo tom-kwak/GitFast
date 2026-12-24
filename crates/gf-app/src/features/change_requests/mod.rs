@@ -104,6 +104,15 @@ enum Load<T, E = HostingError> {
     Failed(E),
 }
 
+impl<T, E> Load<T, E> {
+    /// No answer will come for what is being read.
+    fn give_up(&mut self) {
+        if matches!(self, Self::Loading) {
+            *self = Self::Idle;
+        }
+    }
+}
+
 impl<T, E> From<Result<T, E>> for Load<T, E> {
     fn from(result: Result<T, E>) -> Self {
         match result {
@@ -457,7 +466,7 @@ impl State {
         if let Some(link) = &link {
             let project = Some((link.host.clone(), link.project.clone()));
             if self.written_for != project {
-                self.writing = Writing::default();
+                self.writing = std::mem::take(&mut self.writing).for_another_project();
                 self.written_for = project;
             }
         }
@@ -603,6 +612,11 @@ impl State {
         if picked.detail().is_none() {
             picked.detail = Load::Loading;
         }
+        // Answers still on their way are to the last request, so they will
+        // be dropped: what waits for one has to be asked for again.
+        picked.checks.give_up();
+        picked.threads.give_up();
+        picked.range.give_up();
         Task::perform(
             async move { host.change(number).await.map(Box::new) },
             move |result| Message::Detailed(request, result),
@@ -631,6 +645,52 @@ impl State {
             }
             Section::Files => self.load_diff(),
         }
+    }
+
+    /// Reading the request again failed. What [`Self::load_picked`] gave up
+    /// on is read for the older answer, which stays on screen. None of it
+    /// reads the request itself again, so a server that is down is not
+    /// asked in a loop.
+    fn load_given_up(&mut self) -> Update<Message, Output> {
+        let Some(picked) = &self.picked else {
+            return Update::none();
+        };
+        let no_checks = matches!(picked.checks, Load::Idle);
+        let no_threads = matches!(picked.threads, Load::Idle);
+        let checks = if no_checks {
+            self.load_checks()
+        } else {
+            Task::none()
+        };
+        let threads = if no_threads {
+            self.load_threads()
+        } else {
+            Task::none()
+        };
+        let section = self.load_section();
+        Update {
+            task: Task::batch([checks, threads, section.task]),
+            output: section.output,
+        }
+    }
+
+    /// The checks of the commit that was read. Older ones stay on screen
+    /// until the new ones are here.
+    fn load_checks(&mut self) -> Task<Message> {
+        let request = self.pick_request;
+        let (Some(host), Some(picked)) = (self.host(), self.picked.as_mut()) else {
+            return Task::none();
+        };
+        let Some(detail) = picked.detail() else {
+            return Task::none();
+        };
+        let sha = detail.branches.head_sha.clone();
+        if !matches!(picked.checks, Load::Ready(_)) {
+            picked.checks = Load::Loading;
+        }
+        Task::perform(async move { host.checks(&sha).await }, move |result| {
+            Message::Checked(request, result)
+        })
     }
 
     /// The conversation: its count is on its tab and its dots are in the
@@ -787,8 +847,6 @@ impl State {
     }
 
     fn detailed(&mut self, detail: Box<ChangeDetail>) -> Update<Message, Output> {
-        let host = self.host();
-        let request = self.pick_request;
         let Some(picked) = self.picked.as_mut() else {
             return Update::none();
         };
@@ -813,7 +871,6 @@ impl State {
             *row = detail.summary.clone();
         }
         picked.body = markdown::Content::parse(&detail.body);
-        let sha = detail.branches.head_sha.clone();
         picked.detail = Load::Ready(detail);
         // One being read may be from before.
         if matches!(picked.threads, Load::Ready(_)) {
@@ -821,15 +878,8 @@ impl State {
         } else {
             picked.threads = Load::Idle;
         }
-        if !matches!(picked.checks, Load::Ready(_)) {
-            picked.checks = Load::Loading;
-        }
-        let checks = host.map_or_else(Task::none, |host| {
-            Task::perform(async move { host.checks(&sha).await }, move |result| {
-                Message::Checked(request, result)
-            })
-        });
         let asked = picked.once_read.take().map_or_else(Task::none, Task::done);
+        let checks = self.load_checks();
         let threads = self.load_threads();
         let section = self.load_section();
         Update {
@@ -979,7 +1029,7 @@ impl State {
                             _ => picked.detail = Load::Failed(error),
                         }
                     }
-                    Update::none()
+                    self.load_given_up()
                 }
             },
             Message::Checked(request, result) if request == self.pick_request => {

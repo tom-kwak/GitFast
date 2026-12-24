@@ -299,7 +299,7 @@ impl App {
         if !tab.terminal.tab_selected() {
             self.focus_pane(Pane::Changes);
         }
-        Task::none()
+        self.show_first_change()
     }
 
     /// Opens the view (`+`, ⌘⇧P, `:requests`), or says why there is none.
@@ -445,7 +445,14 @@ impl App {
                     .map(move |done| Message::DiffFinished(id, role, done));
                 Task::batch([go, self.reveal_picked_file(id, role)])
             }
-            Output::CheckOut(bring) => self.check_out_request(bring),
+            Output::CheckOut(bring) => {
+                // Asked before the request was read, it comes late: the
+                // folder of a tab now in front is not the one meant.
+                if self.active_tab().is_none_or(|tab| tab.repo.id() != id) {
+                    return Task::none();
+                }
+                self.check_out_request(bring)
+            }
             Output::NotRead => {
                 self.flash(NoteKind::Info, "reading it first…");
                 Task::none()

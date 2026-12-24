@@ -49,6 +49,8 @@ pub struct History {
     /// [`history::summary_width`]): the list's width, worked out here off
     /// the UI thread rather than by walking every commit in `view`.
     pub widest: TextWidth,
+    /// The widest author name as shown (see [`history::author_width`]).
+    pub widest_author: TextWidth,
 }
 
 impl History {
@@ -66,6 +68,7 @@ impl History {
         Self {
             lanes: lanes(&graph),
             widest: widest(&commits, badges),
+            widest_author: widest_author(&commits),
             commits: commits.into(),
             graph: graph.into(),
             more: false,
@@ -180,6 +183,7 @@ impl History {
         let rows = layout.rows(&page);
         let lanes = self.lanes.max(lanes(&rows));
         let widest = self.widest.max(widest(&page, badges));
+        let widest_author = self.widest_author.max(widest_author(&page));
         Ok(Self {
             commits: self.commits.extended(page),
             graph: self.graph.extended(rows),
@@ -187,6 +191,7 @@ impl History {
             layout,
             lanes,
             widest,
+            widest_author,
         })
     }
 }
@@ -234,6 +239,14 @@ fn widest(commits: &[Commit], badges: &Badges) -> TextWidth {
     commits
         .iter()
         .map(|c| history::summary_width(c, badges.get(&c.id)))
+        .fold(TextWidth::default(), TextWidth::max)
+}
+
+/// The widest author name of `commits`, in each font.
+fn widest_author(commits: &[Commit]) -> TextWidth {
+    commits
+        .iter()
+        .map(history::author_width)
         .fold(TextWidth::default(), TextWidth::max)
 }
 
@@ -1036,6 +1049,15 @@ impl RepoTab {
         self.code_view = role;
     }
 
+    /// Selects the first changed file if the working tree is on screen with
+    /// none selected; the diff to load for it.
+    pub fn select_first_change(&mut self, tree: bool) -> Option<diff_view::DiffSource> {
+        if self.code_view != diff_view::Role::Local || self.terminal.tab_selected() {
+            return None;
+        }
+        self.changes.select_first(self.snapshot.as_deref()?, tree)
+    }
+
     /// What the pull / merge requests' tab is about, while there is one.
     pub fn requests_tab(&self) -> Option<&crate::features::change_requests::Link> {
         self.requests.link().filter(|_| self.requests_open)
@@ -1634,6 +1656,8 @@ mod tests {
         assert_eq!(a.graph, b.graph);
         assert_eq!(a.more, b.more);
         assert_eq!((a.lanes, a.widest), (b.lanes, b.widest));
+        assert_eq!(a.widest_author, b.widest_author);
+        assert!(a.widest_author.columns > 0);
     }
 
     #[tokio::test]

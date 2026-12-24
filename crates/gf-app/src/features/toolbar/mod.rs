@@ -97,16 +97,16 @@ pub fn sync_counts(
         (None, Some(branch)) => {
             let n = unpublished.unwrap_or(0);
             SyncCounts {
-                pull_label: "⇣ pull (—)".into(),
+                pull_label: "⇣ pull (no upstream)".into(),
                 pull_hint: format!("`{branch}` has no upstream yet — nothing to pull"),
                 push_label: with_tags((n > 0).then(|| format!("{n} new"))),
                 push_hint: format!("publish `{branch}`: {n} commit(s) no remote has yet{tag_hint}"),
             }
         }
         (None, None) => SyncCounts {
-            pull_label: "⇣ pull (—)".into(),
+            pull_label: "⇣ pull (detached)".into(),
             pull_hint: "HEAD is detached — check out a branch to pull".into(),
-            push_label: format!("{PUSH_ARROW} push (—)"),
+            push_label: format!("{PUSH_ARROW} push (detached)"),
             push_hint: "HEAD is detached — create a branch to push".into(),
         },
     }
@@ -420,9 +420,10 @@ mod tests {
     fn unpublished_and_detached() {
         let c = sync_counts(&head(Some("topic"), None, 0, 0), Some(5), 0);
         assert_eq!(c.push_label, "⇡ push (5 new)");
-        assert_eq!(c.pull_label, "⇣ pull (—)");
+        assert_eq!(c.pull_label, "⇣ pull (no upstream)");
         let c = sync_counts(&head(None, None, 0, 0), None, 0);
-        assert_eq!(c.push_label, "⇡ push (—)");
+        assert_eq!(c.pull_label, "⇣ pull (detached)");
+        assert_eq!(c.push_label, "⇡ push (detached)");
     }
 
     #[test]

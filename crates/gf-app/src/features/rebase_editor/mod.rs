@@ -311,7 +311,7 @@ impl State {
                 t,
                 widgets::box_line(
                     t,
-                    "oldest first · click an action to change it · ↑/↓ to reorder"
+                    "oldest first · click an action to change it · the arrows at the right reorder"
                 )
             ),
             widgets::scroll_up_to(list, t.font_size * 30.0),

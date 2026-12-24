@@ -500,31 +500,9 @@ impl State {
             (true, false) => Some(Side::Theirs),
             _ => None,
         });
-        let mut footer = row![
-            dim(t, note).width(Length::Fill),
-            action(
-                t,
-                "save & stage",
-                self.can_apply().then_some(Message::Apply)
-            ),
-        ]
-        .spacing(t.gap(4.0))
-        .align_y(iced::Alignment::Center);
-        if let Some(finish) = finish {
-            footer = footer.push(widgets::text_button(
-                t,
-                finish,
-                Some("⏎"),
-                (!self.saving).then_some(Message::Continue),
-            ));
-        }
-        if self.changed {
-            footer = footer.push(action(
-                t,
-                "discard draft & reload",
-                (!self.saving).then_some(Message::Reload),
-            ));
-        }
+        let mut footer = row![].spacing(t.gap(4.0)).align_y(iced::Alignment::Center);
+        // Taking a whole file is a shortcut around the choices: at the other
+        // end from the button that finishes the file.
         if !self.resolved_on_disk && block_count > 0 {
             let names = self.side_names(active, head);
             for (i, side) in [(1, Side::Ours), (2, Side::Theirs)] {
@@ -543,6 +521,29 @@ impl State {
                 ));
             }
         }
+        footer = footer.push(dim(t, note).width(Length::Fill));
+        if self.changed {
+            footer = footer.push(action(
+                t,
+                "discard draft & reload",
+                (!self.saving).then_some(Message::Reload),
+            ));
+        }
+        // One main button: saving the file, then going on once all are staged.
+        let save = self.can_apply().then_some(Message::Apply);
+        footer = match finish {
+            None => footer.push(widgets::primary_button(t, "save & stage", None, save)),
+            Some(finish) => {
+                footer
+                    .push(action(t, "save & stage", save))
+                    .push(widgets::primary_button(
+                        t,
+                        finish,
+                        Some("⏎"),
+                        (!self.saving).then_some(Message::Continue),
+                    ))
+            }
+        };
         let mut body = column![header]
             .push(body)
             .push(footer)

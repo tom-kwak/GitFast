@@ -176,10 +176,20 @@ pub(super) struct Writing {
     pub replying: Option<ThreadId>,
     sending: Option<Sending>,
     pub failure: Option<Failure>,
+    /// Never starts over: the answer to a send for the last project may
+    /// still come.
     last_id: u64,
 }
 
 impl Writing {
+    /// Nothing written, for another project.
+    pub fn for_another_project(self) -> Self {
+        Self {
+            last_id: self.last_id,
+            ..Self::default()
+        }
+    }
+
     pub fn text(&self, number: ChangeNumber, draft: &Draft) -> String {
         self.drafts
             .get(&(number, draft.clone()))
