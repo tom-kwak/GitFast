@@ -9,7 +9,7 @@ use super::change_requests::{GitLogin, GitServer};
 use super::request_tests::{Fake, P};
 use super::request_write_tests::SEVEN;
 use super::*;
-use crate::features::change_requests::{Draft, Message as Requests, Write};
+use crate::features::change_requests::{Draft, Message as Requests, Output, Write};
 use crate::nav::Key;
 
 const EIGHT: &str = "/api/v4/projects/octo%2Fapp/merge_requests/8";
@@ -280,4 +280,80 @@ async fn the_clone_search_tells_when_it_did_not_see_all() {
     let typed = dialog::Message::Field(0, "cache".into());
     let _ = f.ui.send(Message::Dialog(typed)).await;
     assert!(f.ui.shows("not among your latest repositories"));
+}
+
+/// Asks to check out request 7 before it is read, lets `meanwhile` happen,
+/// then lets the answers arrive.
+async fn check_out_unread(f: &mut Fake, meanwhile: Option<Message>) {
+    let _ = f.ui.send(Message::CodeView(diff_view::Role::Request)).await;
+    let requests = &mut f.ui.app.tabs[0].requests;
+    let reading = requests.update(Requests::Pick(ChangeNumber(7)));
+    let asked = requests.update(Requests::CheckOut);
+    assert!(
+        matches!(asked.output, Some(Output::NotRead)),
+        "waits for it"
+    );
+    if let Some(message) = meanwhile {
+        let _ = f.ui.send(message).await;
+    }
+    let id = f.tab().repo.id();
+    let reading = reading.task.map(move |m| Message::RequestsOf(id, m));
+    let _ = f.ui.finish(reading).await;
+    let requests = &mut f.ui.app.tabs[0].requests;
+    assert!(
+        matches!(
+            requests.update(Requests::CheckOut).output,
+            Some(Output::CheckOut(_))
+        ),
+        "it was read"
+    );
+}
+
+#[tokio::test]
+async fn a_checkout_that_waited_leaves_the_tab_now_in_front_alone() {
+    // The project's own branch is switched to at once where it is there;
+    // a fork's is asked about.
+    let fork = json!({ "source_project_id": 99, "source_branch": "main" });
+    for change in [json!({}), fork] {
+        let mut f = Fake::open(change).await;
+        f.serve_git();
+        let other = super::ui_sweep::Fixture::new();
+        other.repo.git(&["stash", "push", "-q", "-u"]);
+        other.repo.git(&["branch", "-q", "topic"]);
+        let path = other.repo.path().to_path_buf();
+        f.ui.others.push(other);
+        let state = |f: &Fake| {
+            let there = &f.ui.others[0].repo;
+            let refs = ["for-each-ref"];
+            let head = ["symbolic-ref", "HEAD"];
+            [
+                f.git(&refs),
+                f.git(&head),
+                there.git(&refs),
+                there.git(&head),
+            ]
+        };
+        let before = state(&f);
+        check_out_unread(&mut f, Some(Message::Open(path))).await;
+        assert_eq!(f.ui.app.active, 1, "the other tab is in front");
+        assert!(f.ui.app.dialog.is_none(), "{:?}", f.ui.app.dialog);
+        assert_eq!(state(&f), before);
+
+        // Nor does it come up on the way back.
+        let _ = f.ui.send(Message::Tabs(tabs::Message::Select(0))).await;
+        assert!(f.ui.app.dialog.is_none(), "{:?}", f.ui.app.dialog);
+        assert_eq!(state(&f), before);
+    }
+}
+
+#[tokio::test]
+async fn a_checkout_that_waited_goes_on_in_its_own_tab() {
+    let mut f = Fake::open(json!({})).await;
+    f.serve_git();
+    check_out_unread(&mut f, None).await;
+    let dialog = f.ui.app.dialog.as_ref().expect("asks first");
+    assert_eq!(dialog.title, "Check out");
+    f.agree().await;
+    assert_eq!(f.git(&["branch", "--show-current"]), "topic");
+    assert_eq!(f.git(&["rev-parse", "HEAD"]), f.head);
 }

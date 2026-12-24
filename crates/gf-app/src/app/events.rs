@@ -101,6 +101,7 @@ pub(super) fn global_event(
         iced::Event::Keyboard(keyboard::Event::ModifiersChanged(m)) => Some(Message::Modifiers(m)),
         iced::Event::Keyboard(keyboard::Event::KeyPressed {
             key,
+            modified_key,
             modifiers,
             physical_key,
             repeat,
@@ -115,7 +116,7 @@ pub(super) fn global_event(
                 shortcut: shortcut(&key, modifiers, physical_key, status)
                     .filter(|s| !repeat || s.repeats()),
                 menu: menu_key(&key, modifiers, physical_key),
-                nav: nav_key(&key, modifiers, physical_key),
+                nav: nav_key(&key, &modified_key, modifiers, physical_key),
                 chord,
             };
             (input.shortcut.is_some()
@@ -167,9 +168,11 @@ fn menu_key(
 }
 
 /// Keys that move around panels: arrows, paging, Enter, Space, ⇥ (with
-/// or without Shift) and plain symbols/letters (by physical key).
+/// or without Shift) and plain symbols/letters (by physical key). `key` is
+/// the key without its modifiers, `modified` what it types with them.
 fn nav_key(
     key: &keyboard::Key,
+    modified: &keyboard::Key,
     modifiers: keyboard::Modifiers,
     physical: keyboard::key::Physical,
 ) -> Option<Nav> {
@@ -190,8 +193,9 @@ fn nav_key(
         K::Named(Named::Enter) => Key::Enter,
         K::Named(Named::Space) => Key::Space,
         K::Named(Named::Tab) => Key::Tab,
-        // `?` is ⇧/ on most keyboards, a key of its own on some.
-        K::Character("?") => Key::Char('?'),
+        // `?` is ⇧/ on most keyboards (`key` is `/` then), a key of its own
+        // on some.
+        _ if modified.as_ref() == K::Character("?") => Key::Char('?'),
         _ if shift => return None,
         _ => match key.to_latin(physical)? {
             ' ' => Key::Space,
@@ -693,7 +697,11 @@ mod tests {
     #[test]
     fn nav_keys_are_arrows_paging_and_plain_symbols() {
         let none = keyboard::Modifiers::empty();
-        let k = |key: Key, code: Code, m| nav_key(&key, m, keyboard::key::Physical::Code(code));
+        let typed = |key: &str, modified: &str, code, m| {
+            let (key, modified) = (Key::Character(key.into()), Key::Character(modified.into()));
+            nav_key(&key, &modified, m, Physical::Code(code)).map(|n| n.key)
+        };
+        let k = |key: Key, code: Code, m| nav_key(&key, &key, m, Physical::Code(code));
         assert_eq!(
             k(
                 Key::Named(Named::ArrowDown),
@@ -713,17 +721,24 @@ mod tests {
                 shift: false
             })
         );
+        let shift = keyboard::Modifiers::SHIFT;
         assert_eq!(
-            k(Key::Character("/".into()), Code::Slash, none).map(|n| n.key),
+            typed("/", "/", Code::Slash, none),
             Some(crate::nav::Key::Char('/'))
         );
+        // iced takes the modifiers off `key`: ⇧/ is `/` that types `?`.
         assert_eq!(
-            k(
-                Key::Character("?".into()),
-                Code::Slash,
-                keyboard::Modifiers::SHIFT
-            )
-            .map(|n| n.key),
+            typed("/", "?", Code::Slash, shift),
+            Some(crate::nav::Key::Char('?'))
+        );
+        // French: ⇧ and the comma key, where M is on a US keyboard.
+        assert_eq!(
+            typed(",", "?", Code::KeyM, shift),
+            Some(crate::nav::Key::Char('?'))
+        );
+        // A key of its own.
+        assert_eq!(
+            typed("?", "?", Code::Slash, none),
             Some(crate::nav::Key::Char('?'))
         );
         // ⌘ keys are shortcuts, never navigation.
@@ -735,14 +750,7 @@ mod tests {
             ),
             None
         );
-        assert_eq!(
-            k(
-                Key::Character("D".into()),
-                Code::KeyD,
-                keyboard::Modifiers::SHIFT
-            ),
-            None
-        );
+        assert_eq!(typed("d", "D", Code::KeyD, shift), None);
     }
 
     #[test]

@@ -21,7 +21,8 @@ use crate::features::prompt::PROMPT_ID;
 use crate::features::prompt::parse::PromptCommand;
 use crate::features::sidebar::REFS_FILTER_ID;
 use crate::features::{
-    code_view, conflict_view, dialog::Dialog, find_in_files, rebase_editor, repo_picker, tab_list,
+    change_requests, code_view, conflict_view, dialog::Dialog, find_in_files, rebase_editor,
+    repo_picker, tab_list,
 };
 use crate::nav::{Key, Moved, Nav, Pane};
 use crate::repo_tab::RepoTab;
@@ -238,9 +239,17 @@ impl App {
         operation::focus(PROMPT_ID)
     }
 
-    pub(super) fn on_key_input(&mut self, k: KeyInput) -> Task<Message> {
+    pub(super) fn on_key_input(&mut self, mut k: KeyInput) -> Task<Message> {
         fn run(app: &mut App, s: Option<Shortcut>) -> Task<Message> {
             s.map_or_else(Task::none, |s| app.on_shortcut(s))
+        }
+        // ⌘⏎ in a request's box sends what is written there (the box does
+        // that itself); it must not commit too.
+        if k.shortcut == Some(Shortcut::Commit) {
+            let field = self.pointer.field_at_key();
+            if change_requests::BOXES.iter().any(|id| field.is(id)) {
+                k.shortcut = None;
+            }
         }
         if let Field::Named(id) = self.pointer.field_at_key()
             && self

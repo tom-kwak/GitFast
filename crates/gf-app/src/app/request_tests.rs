@@ -2,12 +2,15 @@
 //! GitLab does.
 
 use gf_hosting::Account;
+use gf_hosting::model::ChangeNumber;
 use gf_hosting::testing::FakeServer;
+use iced::futures::StreamExt;
+use iced_test::runtime::{Action, task};
 use serde_json::{Value, json};
 
 use super::ui_sweep::Ui;
 use super::*;
-use crate::features::change_requests::Message as Requests;
+use crate::features::change_requests::{Draft, Message as Requests, Section, Write};
 use crate::nav::{Key, Nav, Pane};
 
 pub(super) const P: &str = "/api/v4/projects/octo%2Fapp";
@@ -208,6 +211,28 @@ impl Fake {
             .collect()
     }
 
+    /// Tells the view something without waiting for what it asks for.
+    fn ask(&mut self, message: Requests) -> Task<Message> {
+        self.ui.app.update(Message::Requests(message))
+    }
+
+    /// Request 7 as it is once its detail was read, with the task that
+    /// reads the rest.
+    async fn detailed(&mut self) -> Task<Message> {
+        let _ = self.ui.send(Message::Key(Shortcut::Requests)).await;
+        let pick = self.ask(Requests::Pick(ChangeNumber(7)));
+        let [settled] = answers(pick).await.try_into().expect("one timer");
+        let read = self.ui.app.update(settled);
+        let [detailed] = answers(read).await.try_into().expect("one answer");
+        self.ui.app.update(detailed)
+    }
+
+    /// How often `target` was asked for.
+    fn times(&self, target: &str) -> usize {
+        let asked = self.asked();
+        asked.iter().filter(|r| r.ends_with(target)).count()
+    }
+
     pub fn git(&self, args: &[&str]) -> String {
         self.ui.fixture.repo.git(args).trim().to_owned()
     }
@@ -215,6 +240,32 @@ impl Fake {
     pub fn tab(&self) -> &RepoTab {
         &self.ui.app.tabs[0]
     }
+}
+
+/// What `task` answers, not told to the app: the test says when.
+async fn answers(task: Task<Message>) -> Vec<Message> {
+    let mut answers = Vec::new();
+    if let Some(mut actions) = task::into_stream(task) {
+        while let Some(action) = actions.next().await {
+            if let Action::Output(message) = action {
+                answers.push(message);
+            }
+        }
+    }
+    answers
+}
+
+/// The answer to a reading of the picked request, had it failed.
+async fn failed_detail(task: Task<Message>) -> Message {
+    let answers = answers(task).await.into_iter();
+    let mut failed = answers.filter_map(|message| match message {
+        Message::RequestsOf(id, Requests::Detailed(request, _)) => {
+            let gone = Err(gf_hosting::HostingError::NotFound);
+            Some(Message::RequestsOf(id, Requests::Detailed(request, gone)))
+        }
+        _ => None,
+    });
+    failed.next().expect("the request was read")
 }
 
 pub(super) fn shots() -> Option<std::path::PathBuf> {
@@ -531,6 +582,125 @@ async fn a_failed_refresh_keeps_what_was_read_and_still_sees_a_push_after_it() {
     f.answer_next(&seven, 200, moved).await;
     assert!(f.ui.shows("later.rs"), "the new commit's files");
     assert!(!f.ui.shows("[ try again ]"));
+}
+
+#[tokio::test]
+async fn a_failed_refresh_reads_again_what_it_made_late() {
+    let mut f = Fake::open(json!({})).await;
+    let rest = f.detailed().await;
+    let files = f.ask(Requests::Section(Section::Files));
+    assert!(f.ui.shows("fetching its commits…"));
+
+    // Refreshed before any of it is here.
+    let refresh = f.ask(Requests::Reload);
+    for task in [rest, files] {
+        for late in answers(task).await {
+            let _ = f.ui.send(late).await;
+        }
+    }
+    assert!(f.ui.shows("fetching its commits…"), "those came too late");
+
+    let failed = failed_detail(refresh).await;
+    // Only the request itself is read with its reviewers.
+    let reads = f.times("/merge_requests/7/reviewers");
+    let _ = f.ui.send(failed).await;
+    assert!(f.ui.shows("cache.rs"), "the open section");
+    assert!(f.ui.shows("1 comment"), "the conversation");
+    assert!(f.ui.shows("1 failed"), "the checks");
+    assert!(f.ui.shows("[ try again ]"), "and the error is told");
+    assert_eq!(f.times("/merge_requests/7/reviewers"), reads, "not again");
+    f.press(Key::Char('1')).await;
+    assert!(!f.ui.shows("loading…"));
+    f.press(Key::Char('3')).await;
+    assert!(f.ui.shows("unit tests"));
+}
+
+#[tokio::test]
+async fn a_failed_refresh_leaves_alone_what_was_asked_for_since() {
+    let mut f = Fake::open(json!({})).await;
+    drop(f.detailed().await);
+    let refresh = f.ask(Requests::Reload);
+    // Opened while the refresh is on its way.
+    let threads = f.ask(Requests::Section(Section::Overview));
+    let files = f.ask(Requests::Section(Section::Files));
+
+    let failed = failed_detail(refresh).await;
+    let again = f.ui.app.update(failed);
+    let again = answers(again).await;
+    assert!(
+        matches!(
+            again.as_slice(),
+            [Message::RequestsOf(_, Requests::Checked(..))]
+        ),
+        "only what nobody asked for: {again:?}"
+    );
+    for task in [threads, files] {
+        let _ = f.ui.finish(task).await;
+    }
+    assert!(f.ui.shows("cache.rs"));
+    assert!(f.ui.shows("1 comment"));
+}
+
+#[tokio::test]
+async fn a_request_that_was_never_read_only_tells_why() {
+    let mut f = Fake::open(json!({})).await;
+    let _ = f.ui.send(Message::Key(Shortcut::Requests)).await;
+    let pick = f.ask(Requests::Pick(ChangeNumber(7)));
+    drop(pick);
+    let failed = failed_detail(f.ask(Requests::Reload)).await;
+    let after = f.ui.app.update(failed);
+    assert!(answers(after).await.is_empty(), "nothing to read more of");
+    assert!(!f.ui.shows("loading…"));
+    assert!(f.ui.shows("[ try again ]"));
+    f.tell(Requests::Reload).await;
+    assert!(f.ui.shows("1 comment"), "read after all");
+}
+
+#[tokio::test]
+async fn an_answer_about_the_last_project_leaves_a_new_comment_alone() {
+    let mut f = Fake::picked(json!({})).await;
+    let notes = |project: &str| format!("/api/v4/projects/octo%2F{project}/merge_requests/7/notes");
+    f.server.on("POST", &notes("app"), 201, "{}");
+    f.server
+        .on("POST", &notes("other"), 403, json!({ "message": "no" }));
+    f.server.on("POST", &notes("other"), 201, "{}");
+    let seven = request(7, "Another one", &f.head, &f.base);
+    let other = P.replace("app", "other");
+    f.server
+        .on("GET", &format!("{other}{LIST}"), 200, json!([seven]));
+    f.server
+        .on("GET", &format!("{other}/merge_requests/7"), 200, &seven);
+    let approvals = json!({ "approved_by": [], "approvals_required": 0 });
+    for (part, answer) in [("approvals", approvals), ("reviewers", json!([]))] {
+        let target = format!("{other}/merge_requests/7/{part}");
+        f.server.on("GET", &target, 200, answer);
+    }
+
+    f.write(Draft::Comment, "old").await;
+    let old = f.ask(Requests::Write(Write::Comment));
+    let url = format!("http://{}/octo/other.git", f.server.host());
+    f.git(&["remote", "set-url", "upstream", &url]);
+    let id = f.tab().repo.id();
+    let refresh = f.ui.app.request_refresh(id);
+    let _ = f.ui.finish(refresh).await;
+    let link = f.tab().requests.link().expect("linked");
+    assert_eq!(link.project, "octo/other");
+    f.tell(Requests::Pick(ChangeNumber(7))).await;
+    f.write(Draft::Comment, "new").await;
+    let new = f.ask(Requests::Write(Write::Comment));
+
+    f.ui.settle();
+    let _ = f.ui.finish(old).await;
+    assert_eq!(f.ui.flash(), "", "nothing to say about this project");
+    // Its own answer counts: refused, so the text is still there.
+    let _ = f.ui.finish(new).await;
+    assert!(f.ui.shows("could not send the comment"));
+    f.tell(Requests::Write(Write::Comment)).await;
+    assert!(f.ui.flash().contains("comment sent"), "{}", f.ui.flash());
+    f.tell(Requests::Write(Write::Comment)).await;
+    let sent: Vec<Value> = f.sent().into_iter().map(|(_, body)| body).collect();
+    let body = |text: &str| json!({ "body": text });
+    assert_eq!(sent, [body("old"), body("new"), body("new")]);
 }
 
 #[tokio::test]
