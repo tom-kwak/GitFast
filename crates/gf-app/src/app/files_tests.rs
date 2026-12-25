@@ -634,3 +634,66 @@ async fn removing_a_worktree_names_the_unsaved_edits_it_loses() {
     assert!(!path.exists());
     assert_eq!(ui.app.tabs.len(), 1, "agreed: its tab closes");
 }
+
+#[tokio::test]
+async fn a_folder_that_is_moved_away_takes_its_files_off_the_list() {
+    let mut ui = files().await;
+    ui.fixture.repo.commit_all("tracked");
+    let root = ui.app.tabs[0].repo.cwd().to_path_buf();
+    let out = tempfile::tempdir().expect("a place outside");
+    let listed = |ui: &Ui, path: &str| {
+        let list = state(ui).current_list().expect("a list");
+        list.files
+            .iter()
+            .any(|file| file.as_path() == Path::new(path))
+    };
+    assert!(listed(&ui, "src/deep/er/one.rs"));
+
+    // The watcher names the folder alone, not what was in it.
+    let refresh = async |ui: &mut Ui, path: &str| {
+        let id = ui.app.tabs[0].repo.id();
+        let touched = Touched::paths(&[path.into()]);
+        let task = ui.app.request_touched(id, Parts::STATUS, touched);
+        let _ = ui.finish(task).await;
+    };
+    std::fs::rename(root.join("src/deep"), out.path().join("deep")).expect("moved");
+    refresh(&mut ui, "src/deep").await;
+    assert!(!listed(&ui, "src/deep/er/one.rs"));
+    assert!(listed(&ui, "src/two.rs"), "the others stay");
+
+    // A file in the place of a folder.
+    std::fs::rename(root.join("src"), out.path().join("src")).expect("moved");
+    std::fs::write(root.join("src"), "a file now\n").expect("written");
+    refresh(&mut ui, "src").await;
+    assert!(!listed(&ui, "src/two.rs"));
+    assert!(listed(&ui, "src"));
+}
+
+#[tokio::test]
+async fn a_conflicted_file_that_is_gone_is_not_listed() {
+    let mut ui = Ui::open_with(|repo| {
+        std::fs::create_dir_all(repo.path().join("src")).expect("folder");
+        for name in ["src/gone.rs", "src/kept.rs"] {
+            repo.write(name, "base\n");
+        }
+        repo.commit_all("base");
+        repo.git(&["switch", "-qc", "side"]);
+        for name in ["src/gone.rs", "src/kept.rs"] {
+            repo.write(name, "side\n");
+        }
+        repo.commit_all("side");
+        repo.git(&["switch", "-q", "-"]);
+        for name in ["src/gone.rs", "src/kept.rs"] {
+            repo.write(name, "here\n");
+        }
+        repo.commit_all("here");
+        let _ = repo.git_output(&["merge", "side"]);
+        std::fs::remove_file(repo.path().join("src/gone.rs")).expect("removed");
+    })
+    .await;
+    let _ = ui.send(Message::Key(Shortcut::New)).await;
+    let _ = ui.click("files").await;
+    let _ = ui.click("src/").await;
+    assert!(ui.shows("kept.rs"));
+    assert!(!ui.shows("gone.rs"));
+}
