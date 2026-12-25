@@ -6,6 +6,7 @@ pub mod settings;
 mod backend;
 mod find;
 mod font;
+mod graphics;
 mod terminal;
 mod theme;
 mod view;

@@ -4000,6 +4000,53 @@ async fn refs_allows_browsing_but_blocks_checkout_until_the_new_snapshot() {
     );
 }
 
+/// A repository tab is one button with its `×` inside, like the other tabs.
+#[tokio::test]
+async fn a_repository_tab_lights_up_as_one_and_its_x_closes_without_showing_it() {
+    let mut ui = Ui::open().await;
+    let other = Fixture::new();
+    let path = other.repo.path().to_path_buf();
+    ui.others.push(other);
+    let _ = ui.send(Message::Open(path)).await;
+    assert_eq!(ui.app.active, 1);
+
+    // The first `×` of the window is the first tab's.
+    let marks = |ui: &Ui| {
+        let found = ui.targets().into_iter().filter(|t| t.label == "×");
+        found.map(|t| t.at).collect::<Vec<_>>()
+    };
+    let hovered = |ui: &Ui, at: Point| {
+        let mut sim = ui.simulator();
+        sim.point_at(at);
+        sim.simulate([iced::Event::Mouse(mouse::Event::CursorMoved {
+            position: at,
+        })]);
+        sim.pixels(&ui.app.theme())
+    };
+    let close = marks(&ui)[0];
+    let beside = Point::new(close.x - 10.0, close.y);
+    let name = Point::new(close.x - 40.0, close.y);
+    let fill = |at: Point| {
+        let (size, pixels) = hovered(&ui, at);
+        let i = ((beside.y * 2.0) as usize * size.width as usize + (beside.x * 2.0) as usize) * 4;
+        pixels[i..i + 4].to_vec()
+    };
+    let resting = fill(Point::new(close.x, 600.0));
+    assert_ne!(fill(name), resting, "the tab shows the pointer");
+    assert_eq!(fill(close), fill(name), "on the × the whole tab does too");
+
+    let messages = ui.press(close, mouse::Button::Left);
+    assert!(
+        matches!(messages[..], [Message::Tabs(tabs::Message::Close(0))]),
+        "{messages:?}"
+    );
+    let messages = ui.press(name, mouse::Button::Left);
+    assert!(
+        matches!(messages[..], [Message::Tabs(tabs::Message::Select(0))]),
+        "{messages:?}"
+    );
+}
+
 #[tokio::test]
 async fn closing_and_reopening_the_tab_does_not_drop_a_running_checkout() {
     let mut ui = checkout_fixture().await;
@@ -11248,6 +11295,59 @@ fn shots_of_terminal_find() {
             let _ = ui.send(command_f()).await;
             ui.type_in("test").await;
             ui.shoot(&dir, &format!("{theme}-terminal-find-narrow"));
+        }
+    });
+}
+
+/// Draws an image a program sent to its shell, whole and with its top
+/// scrolled out, and the cells of one that never came.
+/// `GF_SHOT_DIR=<dir> cargo test -p gf-app -- --ignored shots_of_terminal_images`.
+#[cfg(target_os = "macos")]
+#[test]
+#[ignore = "writes screenshots; run by hand"]
+fn shots_of_terminal_images() {
+    let Some(dir) = std::env::var_os("GF_SHOT_DIR") else {
+        return;
+    };
+    let dir = std::path::PathBuf::from(dir);
+    std::fs::create_dir_all(&dir).expect("shot dir");
+    // As Claude Code places its thumbnails: cells in the image's colour,
+    // marked with the row they show.
+    let rows: String = [
+        "\u{305}", "\u{30D}", "\u{30E}", "\u{310}", "\u{312}", "\u{33D}",
+    ]
+    .iter()
+    .map(|row| {
+        let rest = "\u{10EEEE}".repeat(23);
+        format!("| \x1b[38;5;129m\u{10EEEE}{row}{rest}\x1b[0m | text\n")
+    })
+    .collect();
+    // The same cells for an image that never came.
+    let missing = rows.replace("38;5;129", "38;5;130");
+    let image = concat!(env!("CARGO_MANIFEST_DIR"), "/../../docs/assets/agents.png");
+    let script = dir.join("image.sh");
+    let text = format!(
+        "clear\nprintf '\\033_Ga=T,U=1,q=2,f=100,i=129,c=24,r=6;'\n\
+         base64 < '{image}' | tr -d '\\n'\nprintf '\\033\\\\'\n\
+         cat <<'END'\n{rows}\n{missing}END\n"
+    );
+    std::fs::write(&script, text).expect("script");
+    let runtime = tokio::runtime::Runtime::new().expect("runtime");
+    let _entered = runtime.enter();
+    pollster::block_on(async {
+        for theme in ["studio-dark", "studio-light"] {
+            let mut ui = Ui::open().await;
+            ui.app.set_theme(theme);
+            let _ = ui.send(Message::Key(Shortcut::ToggleTerminal)).await;
+            move_over(&mut ui, Point::new(800.0, 400.0)).await;
+            let line = format!("sh '{}'; echo fin''ished", script.display());
+            shell_prints(&mut ui, &line, "finished").await;
+            ui.settle();
+            ui.shoot(&dir, &format!("{theme}-terminal-image"));
+            let line = "for i in $(seq $(($(tput lines) - 14))); do echo; done; echo scro''lled";
+            shell_prints(&mut ui, line, "scrolled").await;
+            ui.settle();
+            ui.shoot(&dir, &format!("{theme}-terminal-image-scrolled"));
         }
     });
 }
