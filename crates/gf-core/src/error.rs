@@ -41,6 +41,10 @@ pub enum GfError {
     #[error("file exceeds the preview size limit")]
     FilePreviewTooLarge,
 
+    /// A file to overwrite is not what it was when it was read.
+    #[error("the file changed on disk since it was opened")]
+    ChangedOnDisk,
+
     /// A command printed more than the caller allowed (`limit` bytes).
     #[error("git output exceeds the {} MiB limit", limit / (1024 * 1024))]
     OutputTooLarge { limit: usize },

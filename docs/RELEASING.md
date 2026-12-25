@@ -17,6 +17,10 @@ git push --atomic origin main release-0.0.16
 
 사용자에게 보이는 기능이 바뀌었으면 README의 기능·성능 섹션도 같은 릴리스에서 고칩니다. 수치에는 출처와 측정 조건을 붙입니다(AGENTS.md "문서 갱신").
 
+## 앱 아이콘
+
+아이콘 파일(`gf.icns`, `gf.ico`, `gf-icon-64.rgba`, 사이트의 `gf-icon.png`)은 `swift tools/icon/make-icons.swift`가 한 번에 만듭니다. 파일을 직접 고치지 않습니다. macOS의 판은 표준인 1024 중 824를 지키고(더 키우면 Dock에서 혼자 큽니다), Windows는 여백 없이 채웁니다.
+
 ## 웹사이트
 
 `main`에 `website/` 변경이 들어오면 함께 게시됩니다. 스크린샷과 배포는 [WEBSITE.md](WEBSITE.md)에 있습니다.

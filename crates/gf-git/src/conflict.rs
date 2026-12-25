@@ -39,15 +39,9 @@ pub struct Block {
 }
 
 impl Block {
-    fn empty() -> Self {
-        Self {
-            ours_label: String::new(),
-            theirs_label: String::new(),
-            ours: String::new(),
-            base: None,
-            theirs: String::new(),
-            raw: String::new(),
-        }
+    /// The block as the file has it, markers included.
+    pub fn raw(&self) -> &str {
+        &self.raw
     }
 
     pub fn resolve(&self, choice: Choice) -> String {
@@ -69,86 +63,137 @@ pub fn parse(text: &str) -> Option<Vec<Segment>> {
     parse_with_width(text, 7)
 }
 
+/// [`parse`] with the marker width of the file, which has no other source
+/// for telling a marker from a line of the file that looks like one.
 pub fn parse_with_width(text: &str, width: usize) -> Option<Vec<Segment>> {
-    #[derive(PartialEq)]
-    enum In {
-        Common,
-        Ours,
-        Base,
-        Theirs,
-    }
+    parse_with_sources(text, width, [None; 3])
+}
+
+/// The label after a marker line of exactly `width` times `m`.
+fn marker_label(line: &str, m: u8, width: usize) -> Option<&str> {
+    let prefix = line.as_bytes().iter().take_while(|b| **b == m).count();
+    (prefix == width)
+        .then(|| &line[prefix..])
+        .filter(|rest| rest.is_empty() || rest.starts_with([' ', '\n', '\r']))
+        .map(str::trim)
+}
+
+/// [`parse_with_width`], checked against the file's versions (`sources`:
+/// base, ours and theirs from the index).
+///
+/// A block can hold a line of the file that looks like a separator (a
+/// Markdown or RST heading underlined with seven `=`). Then only the split
+/// whose parts are really in the versions is taken. `None` when no single
+/// split fits: a wrong guess would drop or mix lines of the file.
+pub fn parse_with_sources(
+    text: &str,
+    width: usize,
+    sources: [Option<&str>; 3],
+) -> Option<Vec<Segment>> {
+    let versions = sources.map(|s| s.map(|s| s.lines().collect::<Vec<_>>()));
     let mut segments = Vec::new();
     let mut common = String::new();
-    let mut state = In::Common;
-    let mut block = Block::empty();
-    let marker = |line: &str, m: u8| {
-        let prefix = line.as_bytes().iter().take_while(|b| **b == m).count();
-        (prefix == width)
-            .then(|| &line[prefix..])
-            .filter(|rest| {
-                rest.is_empty()
-                    || rest.starts_with(' ')
-                    || rest.starts_with('\n')
-                    || rest.starts_with('\r')
-            })
-            .map(|rest| rest.trim().to_owned())
-    };
-
-    for line in text.split_inclusive('\n') {
-        if state != In::Common {
-            block.raw.push_str(line);
+    let mut lines = text.split_inclusive('\n');
+    while let Some(line) = lines.next() {
+        let Some(ours_label) = marker_label(line, b'<', width) else {
+            common.push_str(line);
+            continue;
+        };
+        if !common.is_empty() {
+            segments.push(Segment::Common(std::mem::take(&mut common)));
         }
-        match state {
-            In::Common => {
-                if let Some(label) = marker(line, b'<') {
-                    if !common.is_empty() {
-                        segments.push(Segment::Common(std::mem::take(&mut common)));
-                    }
-                    block.ours_label = label;
-                    block.raw.push_str(line);
-                    state = In::Ours;
-                } else {
-                    common.push_str(line);
-                }
+        let mut raw = line.to_owned();
+        let mut body = Vec::new();
+        let mut separated = false;
+        let theirs_label = loop {
+            let line = lines.next()?;
+            raw.push_str(line);
+            if separated && let Some(label) = marker_label(line, b'>', width) {
+                break label;
             }
-            In::Ours => {
-                if marker(line, b'|').is_some() {
-                    block.base = Some(String::new());
-                    state = In::Base;
-                } else if marker(line, b'=').is_some() {
-                    state = In::Theirs;
-                } else {
-                    block.ours.push_str(line);
-                }
-            }
-            In::Base => {
-                if marker(line, b'=').is_some() {
-                    state = In::Theirs;
-                } else if let Some(b) = block.base.as_mut() {
-                    b.push_str(line);
-                }
-            }
-            In::Theirs => {
-                if let Some(label) = marker(line, b'>') {
-                    block.theirs_label = label;
-                    segments.push(Segment::Conflict(std::mem::replace(
-                        &mut block,
-                        Block::empty(),
-                    )));
-                    state = In::Common;
-                } else {
-                    block.theirs.push_str(line);
-                }
-            }
-        }
-    }
-    if state != In::Common {
-        return None;
+            separated |= marker_label(line, b'=', width).is_some();
+            body.push(line);
+        };
+        let (bar, separator) = split_block(&body, width, &versions)?;
+        segments.push(Segment::Conflict(Block {
+            ours_label: ours_label.to_owned(),
+            theirs_label: theirs_label.to_owned(),
+            ours: body[..bar.unwrap_or(separator)].concat(),
+            base: bar.map(|bar| body[bar + 1..separator].concat()),
+            theirs: body[separator + 1..].concat(),
+            raw,
+        }));
     }
     if !common.is_empty() {
         segments.push(Segment::Common(common));
     }
     Some(segments)
+}
+
+/// Where the lines of a block divide: its base marker, if any, and its
+/// separator. See [`parse_with_sources`].
+fn split_block(
+    body: &[&str],
+    width: usize,
+    versions: &[Option<Vec<&str>>; 3],
+) -> Option<(Option<usize>, usize)> {
+    let at = |m| {
+        body.iter()
+            .enumerate()
+            .filter(move |(_, line)| marker_label(line, m, width).is_some())
+            .map(|(i, _)| i)
+    };
+    let separators: Vec<_> = at(b'=').collect();
+    let bars: Vec<_> = at(b'|')
+        .take_while(|bar| separators.last().is_some_and(|last| bar < last))
+        .collect();
+    if let [separator] = separators[..]
+        && bars.len() <= 1
+    {
+        return Some((bars.first().copied(), separator));
+    }
+    let holds = |version: usize, part: &[&str]| {
+        let part: Vec<_> = part
+            .iter()
+            .map(|line| line.trim_end_matches(['\r', '\n']))
+            .collect();
+        part.is_empty()
+            || versions[version].as_ref().is_some_and(|lines| {
+                lines.windows(part.len()).any(|window| {
+                    window
+                        .iter()
+                        .zip(&part)
+                        .all(|(a, b)| a.trim_end_matches('\r') == *b)
+                })
+            })
+    };
+    let mut fits = separators
+        .iter()
+        .flat_map(|&separator| {
+            std::iter::once(None)
+                .chain(
+                    bars.iter()
+                        .copied()
+                        .filter(move |bar| *bar < separator)
+                        .map(Some),
+                )
+                .map(move |bar| (bar, separator))
+        })
+        .filter(|&(bar, separator)| {
+            holds(1, &body[..bar.unwrap_or(separator)])
+                && holds(2, &body[separator + 1..])
+                && bar.is_none_or(|bar| holds(0, &body[bar + 1..separator]))
+        });
+    let only = fits.next()?;
+    fits.next().is_none().then_some(only)
+}
+
+/// Lines of `text` that look like the marker between the sides. They can
+/// also be the file's own, so [`has_markers`] does not count them.
+pub fn separator_count(text: &str, width: usize) -> usize {
+    text.lines()
+        .filter(|line| marker_label(line, b'=', width).is_some())
+        .count()
 }
 
 /// Also detects incomplete marker sections in an edited candidate.
@@ -263,5 +308,44 @@ theirs
             parse("<<<<<<<<< not a marker\n").map(|s| conflict_count(&s)),
             Some(0)
         );
+    }
+    #[test]
+    fn a_heading_that_looks_like_a_separator_stays_in_its_side() {
+        let text = "<<<<<<< HEAD\nInstall\n=======\nours text\n=======\nTheirs!\n>>>>>>> t\n";
+        let ours = "Install\n=======\nours text\n";
+        let block = |sources| match parse_with_sources(text, 7, sources)?.pop()? {
+            Segment::Conflict(block) => Some((block.ours, block.theirs)),
+            Segment::Common(_) => None,
+        };
+        assert_eq!(
+            block([Some("base\n"), Some(ours), Some("Theirs!\n")]),
+            Some((ours.to_owned(), "Theirs!\n".to_owned()))
+        );
+        // The same lines, with the heading on the other side.
+        let theirs = "ours text\n=======\nTheirs!\n";
+        assert_eq!(
+            block([None, Some("Install\n"), Some(theirs)]),
+            Some(("Install\n".to_owned(), theirs.to_owned()))
+        );
+        // Nothing to tell them apart by: no guess.
+        assert_eq!(block([None; 3]), None);
+        // CRLF in the file, LF in the index (core.autocrlf).
+        let crlf = text.replace('\n', "\r\n");
+        let parsed = parse_with_sources(&crlf, 7, [None, Some(ours), Some("Theirs!\n")])
+            .expect("one split fits");
+        assert_eq!(
+            render(&parsed, &[Some(Choice::Ours)]),
+            ours.replace('\n', "\r\n")
+        );
+    }
+
+    #[test]
+    fn a_heading_in_the_base_section_stays_in_the_base() {
+        let base = "Old\n=======\n";
+        let text = format!("<<<<<<< HEAD\na\n||||||| b\n{base}=======\nc\n>>>>>>> t\n");
+        let parsed = parse_with_sources(&text, 7, [Some(base), Some("a\n"), Some("c\n")])
+            .expect("one split fits");
+        assert_eq!(render(&parsed, &[Some(Choice::Base)]), base);
+        assert_eq!(render(&parsed, &[Some(Choice::Theirs)]), "c\n");
     }
 }

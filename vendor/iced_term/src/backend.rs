@@ -1,4 +1,5 @@
 use crate::actions::Action;
+use crate::graphics::{self, GraphicsPty, SharedImages};
 use crate::settings::BackendSettings;
 use alacritty_terminal::event::{
     Event, EventListener, Notify, OnResize, WindowSize,
@@ -180,6 +181,10 @@ pub struct Backend {
     notifier: Notifier,
     last_content: RenderableContent,
     pub(crate) url_regex: RegexSearch,
+    /// gf patch: the text being looked for, marked on screen.
+    find: Option<regex::Regex>,
+    /// gf patch: see `crate::graphics`.
+    images: SharedImages,
     watch: crate::foreground::Watch,
 }
 
@@ -226,6 +231,8 @@ impl Backend {
 
         let term = Arc::new(FairMutex::new(term));
 
+        let images = SharedImages::default();
+        let pty = GraphicsPty::new(pty, event_proxy.clone(), images.clone());
         let pty_event_loop =
             EventLoop::new(term.clone(), event_proxy, pty, false, false)?;
 
@@ -239,6 +246,8 @@ impl Backend {
             notifier,
             last_content: initial_content,
             url_regex: RegexSearch::new(URL_REGEX).expect("invalid url regexp"),
+            find: None,
+            images,
             watch,
         })
     }
@@ -573,13 +582,41 @@ impl Backend {
     }
 
     pub fn selectable_content(&self) -> Option<String> {
-        self.term.lock().selection_to_string().filter(|s| !s.is_empty())
+        self.term
+            .lock()
+            .selection_to_string()
+            .map(graphics::without_placeholders)
+            .filter(|s| !s.is_empty())
     }
 
     pub fn sync(&mut self) {
         let term = self.term.clone();
         let term = term.lock();
         self.last_content.sync(&term, self.size);
+        self.last_content.place(&self.images);
+        self.last_content.matches = self
+            .find
+            .as_ref()
+            .map(|regex| crate::find::visible(&term, regex))
+            .unwrap_or_default();
+    }
+
+    /// gf patch: what [`Self::find`] looks for and what is marked on screen.
+    pub fn set_find(&mut self, regex: Option<regex::Regex>) {
+        self.find = regex;
+    }
+
+    /// gf patch: searches the scrollback and the screen (see `crate::find`).
+    pub fn find(&mut self, seek: crate::find::Seek) -> crate::find::Found {
+        match &self.find {
+            Some(regex) => crate::find::find(&mut *self.term.lock(), regex, seek),
+            None => crate::find::Found::default(),
+        }
+    }
+
+    /// gf patch: see `crate::find::selected_line`.
+    pub fn selected_line(&self) -> Option<String> {
+        crate::find::selected_line(&*self.term.lock())
     }
 
     /// gf patch: keeps `lines` of scrollback from now on; fewer drops the
@@ -672,6 +709,12 @@ pub struct RenderableContent {
     pub cursor: Point,
     pub hovered_hyperlink: Option<Match>,
     pub selectable_range: Option<SelectionRange>,
+    /// gf patch: the find matches on screen, in order.
+    pub matches: Vec<Match>,
+    /// gf patch: the images on screen.
+    pub(crate) images: Vec<graphics::Placed>,
+    /// gf patch: cells kept for images that gf does not have.
+    pub(crate) missing_images: Vec<graphics::Piece>,
     pub terminal_mode: TermMode,
     pub terminal_size: TerminalSize,
 }
@@ -686,6 +729,9 @@ impl Default for RenderableContent {
             cursor: Point::default(),
             hovered_hyperlink: None,
             selectable_range: None,
+            matches: Vec::new(),
+            images: Vec::new(),
+            missing_images: Vec::new(),
             terminal_mode: TermMode::empty(),
             terminal_size: TerminalSize::default(),
         }
@@ -715,13 +761,30 @@ impl RenderableContent {
         self.terminal_size = size;
     }
 
+    /// Finds the images the copied cells show.
+    fn place(&mut self, images: &SharedImages) {
+        let cells = self.display_iter().map(|i| (i.point, i.cell));
+        let mut pieces = graphics::pieces(cells);
+        self.images.clear();
+        if !pieces.is_empty() {
+            let images = images.lock();
+            self.images
+                .extend(pieces.iter().filter_map(|piece| images.placed(piece)));
+            pieces.retain(|piece| !images.knows(piece));
+        }
+        self.missing_images = pieces;
+    }
+
     fn release(&mut self) {
         self.cells = Vec::new();
+        self.images = Vec::new();
+        self.missing_images = Vec::new();
         self.display_offset = 0;
         self.history_size = 0;
         self.screen_lines = 1;
         self.cursor = Point::default();
         self.selectable_range = None;
+        self.matches = Vec::new();
         self.hovered_hyperlink = None;
     }
 
@@ -918,6 +981,47 @@ mod tests {
         backend.sync();
         let size = backend.renderable_content().terminal_size;
         assert_eq!((size.columns(), size.screen_lines()), (80, 50));
+    }
+
+    #[cfg(unix)]
+    #[test]
+    fn an_image_a_program_sends_is_placed_and_its_command_not_printed() {
+        // A red pixel, sent in two parts.
+        const PNG: [&str; 2] = [
+            "iVBORw0KGgoAAAANSUhEUgAAAAEAAAABCAYAAAAfFcSJAAAA",
+            "DUlEQVR42mP8z8DwHwAFBQIAX8jx0gAAAABJRU5ErkJggg==",
+        ];
+        let script = format!(
+            "printf '\\033_Ga=T,U=1,q=2,f=100,i=9,c=2,r=1,m=1;{}\\033\\\\'; \
+             printf '\\033_Gm=0,q=2;{}\\033\\\\'; \
+             printf 'a\\033[38;5;9m\u{10EEEE}\u{305}\u{305}\u{10EEEE}\u{305}\u{30D}\\033[0mb'; \
+             sleep 5",
+            PNG[0], PNG[1]
+        );
+        let (tx, _rx) = mpsc::channel(100);
+        let settings = BackendSettings {
+            program: "/bin/sh".into(),
+            args: vec!["-c".into(), script],
+            ..BackendSettings::default()
+        };
+        let mut backend =
+            Backend::new(1, tx, settings, Size::new(8.0, 16.0)).expect("a shell");
+        assert!(wait_for(&backend, "b"), "{}", backend.screen_text());
+        // It is decoded on another thread.
+        for _ in 0..250 {
+            backend.sync();
+            if !backend.renderable_content().images.is_empty() {
+                break;
+            }
+            std::thread::sleep(std::time::Duration::from_millis(20));
+        }
+        let content = backend.renderable_content();
+        assert_eq!(content.images.len(), 1);
+        assert!(content.missing_images.is_empty());
+        assert_eq!(content.images[0].piece.columns, 1..3);
+        assert_eq!(backend.screen_text().trim(), "a\u{10EEEE}\u{10EEEE}b");
+        backend.release_snapshot();
+        assert!(backend.renderable_content().images.is_empty());
     }
 
     #[cfg(unix)]

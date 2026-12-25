@@ -18,10 +18,11 @@ use super::dialogs::{Confirm, Purpose};
 use super::permission_watch;
 use super::{App, Message};
 use crate::features::command_log::NoteKind;
+use crate::features::context_menu::{Entry, Menu};
 use crate::features::settings_view::{AgentRow, Probe};
 use crate::features::worktrees::{AgentCard, AgentState};
 use crate::features::{status_line, terminal};
-use crate::widgets::format::tilde;
+use crate::widgets::format::{tilde, truncate};
 
 /// Whose agent settings gf reads and changes.
 #[derive(Debug, Clone)]
@@ -422,10 +423,9 @@ impl App {
 }
 
 impl App {
-    /// The status line's button that starts a connected agent: its name
-    /// when one is connected, a menu when several are. Its mark tells how
-    /// the agents in gf's shells are doing; one that asks for permission
-    /// or finished out of sight is what pressing it shows.
+    /// The status line's button for the agents in gf's shells. Its mark is
+    /// the most pressing one's: pressing it shows that agent's shell, or
+    /// the list to choose from when there are several.
     pub(super) fn agent_button(&self) -> Option<status_line::AgentButton<Message>> {
         let offer: Vec<_> = if self.settings.terminal.agents_seen {
             Vec::new()
@@ -439,6 +439,15 @@ impl App {
             &self.agent_cards,
         )
         .or_else(|| update_button(&outdated))
+    }
+
+    /// Lists the agents in gf's shells to choose one from.
+    pub(super) fn open_agent_menu(&mut self) -> Task<Message> {
+        if self.agent_cards.is_empty() {
+            self.flash(NoteKind::Info, "no agent runs in gf's terminals");
+            return Task::none();
+        }
+        self.open_menu(agent_menu(&self.agent_cards))
     }
 
     /// Reads, off the UI thread, whether each agent CLI is installed and
@@ -679,38 +688,35 @@ fn agent_button(
     offer: &[&'static gf_agent::Provider],
     cards: &[AgentCard],
 ) -> Option<status_line::AgentButton<Message>> {
-    let m = |m| Message::Terminals(m);
     // The most pressing; an agent at its prompt says nothing.
     let card = cards
         .iter()
         .filter(|c| c.state != AgentState::Waiting)
         .max_by_key(|c| c.state);
-    let name = |card: &AgentCard| crate::widgets::format::capitalized(card.key);
-    if let Some(card) = card.filter(|c| c.state.marks_card()) {
-        return Some(status_line::AgentButton {
-            state: Some(card.state),
-            logo: Some(card.key),
-            label: name(card),
-            hint: format!("{}: {} — show its shell", name(card), card.text()),
-            on: m(terminal::Message::ShowAgent(card.shell)),
-        });
-    }
-    // At work: the busiest's name, and pressing shows its shell. Agents
-    // are started from the worktree cards, not here.
     if let Some(card) = card {
-        let working = cards
-            .iter()
-            .filter(|c| c.state == AgentState::Working)
-            .count();
+        // Several: the most pressing names the button, and pressing it
+        // lists them all, those at their prompt too.
+        let several = cards.len() > 1;
+        let (label, does, on) = if several {
+            (
+                format!("{} ·{}", agent_name(card), cards.len()),
+                "choose an agent to show its shell (also `:agents`)",
+                Message::AgentMenu,
+            )
+        } else {
+            (
+                agent_name(card),
+                "show its shell",
+                Message::Terminals(terminal::Message::ShowAgent(card.shell)),
+            )
+        };
         return Some(status_line::AgentButton {
             state: Some(card.state),
             logo: Some(card.key),
-            label: match working {
-                0 | 1 => name(card),
-                n => format!("{} ·{n}", name(card)),
-            },
-            hint: format!("{}: {} — show its shell", name(card), card.text()),
-            on: m(terminal::Message::ShowAgent(card.shell)),
+            label,
+            list: several,
+            hint: format!("{}: {} — {does}", agent_name(card), card.text()),
+            on,
         });
     }
     // Nothing at work: only the offer to connect, while none is.
@@ -718,6 +724,47 @@ fn agent_button(
         connect_button(offer)
     } else {
         None
+    }
+}
+
+/// The agent's name as the status line writes it (`Claude`).
+fn agent_name(card: &AgentCard) -> String {
+    crate::widgets::format::capitalized(card.key)
+}
+
+/// Longest text of what an agent does in the list; its tooltip has it all.
+const AGENT_TEXT_CHARS: usize = 40;
+
+/// The agents in gf's shells, the most pressing first: choosing one shows
+/// its shell, whichever tab it is in.
+fn agent_menu(cards: &[AgentCard]) -> Menu<Message> {
+    let mut cards: Vec<&AgentCard> = cards.iter().collect();
+    // Stable: agents in the same state keep the order of their tabs.
+    cards.sort_by_key(|c| std::cmp::Reverse(c.state));
+    // Past nine there is no number left: the arrows reach the rest.
+    let keys = ('1'..='9').chain(std::iter::repeat(' '));
+    let entries = cards.into_iter().zip(keys).map(|(card, key)| {
+        let mut label = agent_name(card);
+        if let Some(folder) = card.folder.file_name() {
+            label = format!("{label} · {}", folder.to_string_lossy());
+        }
+        if !card.status.is_empty() {
+            let status = truncate(&card.status, AGENT_TEXT_CHARS);
+            label = format!("{label} — {status}");
+        }
+        let word = match card.state {
+            AgentState::Asking => "asks",
+            state => state.word(),
+        };
+        let hint = format!("{}\n{}", tilde(&card.folder), card.text());
+        let show = Message::Terminals(terminal::Message::ShowAgent(card.shell));
+        Entry::item(key, label, hint, show)
+            .running(card.key, card.state)
+            .shortcut(word)
+    });
+    Menu {
+        title: "Agents".into(),
+        entries: entries.collect(),
     }
 }
 
@@ -742,6 +789,7 @@ fn connect_button(
         state: None,
         logo: None,
         label: "connect agent".to_owned(),
+        list: false,
         hint: format!(
             "{names} {verb} installed: connect to see on the worktree cards \
              whether an agent works, asks or is done — opens Settings → AGENTS"
@@ -760,6 +808,7 @@ fn update_button(
         state: None,
         logo: None,
         label: "update agent hook".to_owned(),
+        list: false,
         hint: format!(
             "gf's hook in {} is from an older gf and misses some of what it \
              does now — opens Settings → AGENTS to update it",
@@ -937,18 +986,24 @@ mod tests {
         }
     }
 
-    /// The button's mark, label and what pressing it does.
+    /// The button's mark, label and the shell pressing it shows; no shell
+    /// when it opens the list.
     fn shown(
         connected: &[&str],
         cards: &[AgentCard],
-    ) -> Option<(Option<AgentState>, String, terminal::Message)> {
+    ) -> Option<(Option<AgentState>, String, Option<u64>)> {
         let connected: Vec<_> = connected
             .iter()
             .map(|k| gf_agent::provider::find(k).expect("provider"))
             .collect();
-        agent_button(&connected, &[], cards).map(|b| match b.on {
-            Message::Terminals(m) => (b.state, b.label, m),
-            other => panic!("{other:?}"),
+        agent_button(&connected, &[], cards).map(|b| {
+            let shell = match b.on {
+                Message::Terminals(terminal::Message::ShowAgent(id)) => Some(id),
+                Message::AgentMenu => None,
+                other => panic!("{other:?}"),
+            };
+            assert_eq!(b.list, shell.is_none());
+            (b.state, b.label, shell)
         })
     }
 
@@ -1030,11 +1085,10 @@ mod tests {
 
     #[test]
     fn the_agent_button_marks_work_and_shows_its_shell() {
-        use terminal::Message::ShowAgent;
         let one = [card(1, "claude", AgentState::Working)];
         assert_eq!(
             shown(&["claude"], &one),
-            Some((Some(AgentState::Working), "Claude".into(), ShowAgent(1)))
+            Some((Some(AgentState::Working), "Claude".into(), Some(1)))
         );
         let two = [
             card(1, "claude", AgentState::Working),
@@ -1042,13 +1096,12 @@ mod tests {
         ];
         assert_eq!(
             shown(&["claude", "copilot"], &two),
-            Some((Some(AgentState::Working), "Copilot ·2".into(), ShowAgent(2)))
+            Some((Some(AgentState::Working), "Copilot ·2".into(), None))
         );
     }
 
     #[test]
     fn the_agent_button_shows_an_agent_that_needs_the_user() {
-        use terminal::Message::ShowAgent;
         let cards = [
             card(1, "claude", AgentState::Working),
             card(2, "copilot", AgentState::Asking),
@@ -1057,7 +1110,7 @@ mod tests {
         // Asking comes first, then a turn that ended out of sight.
         assert_eq!(
             shown(&["claude", "copilot"], &cards),
-            Some((Some(AgentState::Asking), "Copilot".into(), ShowAgent(2)))
+            Some((Some(AgentState::Asking), "Copilot ·3".into(), None))
         );
         assert_eq!(
             shown(
@@ -1068,13 +1121,40 @@ mod tests {
                     .cloned()
                     .collect::<Vec<_>>()
             ),
-            Some((Some(AgentState::Done), "Claude".into(), ShowAgent(3)))
+            Some((Some(AgentState::Done), "Claude ·2".into(), None))
         );
         // A running agent shows even before the hooks are read.
         assert_eq!(
             shown(&[], &cards[1..2]),
-            Some((Some(AgentState::Asking), "Copilot".into(), ShowAgent(2)))
+            Some((Some(AgentState::Asking), "Copilot".into(), Some(2)))
         );
+    }
+
+    #[test]
+    fn the_agent_list_puts_the_most_pressing_first() {
+        let cards = [
+            card(1, "claude", AgentState::Waiting),
+            card(2, "claude", AgentState::Working),
+            card(3, "copilot", AgentState::Asking),
+            card(4, "codex", AgentState::Working),
+        ];
+        let entries = agent_menu(&cards).entries;
+        let shells: Vec<_> = entries
+            .iter()
+            .map(|e| match e {
+                Entry::Item {
+                    key,
+                    on: Message::Terminals(terminal::Message::ShowAgent(id)),
+                    ..
+                } => (*key, *id),
+                other => panic!("{other:?}"),
+            })
+            .collect();
+        assert_eq!(shells, [('1', 3), ('2', 2), ('3', 4), ('4', 1)]);
+        let Entry::Item { label, .. } = &entries[0] else {
+            panic!("no item");
+        };
+        assert_eq!(label, "Copilot · repo — copilot at work");
     }
 
     #[test]

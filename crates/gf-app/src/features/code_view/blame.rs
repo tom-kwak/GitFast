@@ -13,7 +13,8 @@
 //! - Clicking a committed line closes the viewer and finds the commit in
 //!   the history; hovering says who wrote it and when.
 //! - The working tree file and revisions only: not the staged version
-//!   (git blames no index) nor a comparison of changes.
+//!   (git blames no index) nor a comparison of changes. Not in the Files
+//!   tab either: it is for reading and editing.
 
 use std::sync::Arc;
 
@@ -22,7 +23,7 @@ use gf_git::{BlameLine, FileVersion, Repository};
 use iced::widget::container;
 use iced::{Element, Length, Padding, Task};
 
-use super::{Message, Output, State};
+use super::{Message, Output, Place, State};
 use crate::feature::Update;
 use crate::features::blame_view;
 use crate::theme::Tokens;
@@ -44,9 +45,10 @@ pub(super) struct Blame {
 
 impl State {
     /// The file can be blamed: a text file from the working tree or a
-    /// revision, not a comparison.
+    /// revision, not a comparison, in the viewer's own window.
     pub fn can_blame(&self) -> bool {
-        self.comparison_labels.is_none()
+        self.place == Place::Window
+            && self.comparison_labels.is_none()
             && !matches!(self.version, FileVersion::Index)
             && self.code().is_some()
     }
@@ -77,7 +79,7 @@ impl State {
     }
 
     pub(super) fn toggle_blame(&mut self) -> Update<Message, Output> {
-        if !self.can_blame() {
+        if !self.can_blame() || self.editing() {
             return Update::none();
         }
         self.blame.shown = !self.blame.shown;
@@ -86,6 +88,18 @@ impl State {
             return Update::output(Output::LoadBlame);
         }
         Update::none()
+    }
+
+    /// The file was read again: its old blame goes, and whether it is shown
+    /// and has to be run for the new text.
+    pub(super) fn blame_again(&mut self) -> bool {
+        let shown = self.blame.shown && self.can_blame();
+        self.blame = Blame {
+            shown,
+            loading: shown,
+            lines: None,
+        };
+        shown
     }
 
     pub(super) fn blame_loaded(&mut self, result: Result<Arc<Vec<BlameLine>>, String>) {

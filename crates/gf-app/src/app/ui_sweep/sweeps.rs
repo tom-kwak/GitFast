@@ -60,6 +60,9 @@ fn reselect(messages: &[String]) -> bool {
         "CodeDialog(Pressed(",
         "Settings(Section(",
         "TerminalFocus(true)",
+        // The cursor goes there; the frames compared have no focus, so
+        // they do not draw it.
+        "Conflict(Act(Press ",
     ];
     // A press in the shell that has the keys: the window gives them back
     // and the shell takes them again (a reselect of the shell).
@@ -536,6 +539,28 @@ async fn sweep_find_in_files() {
 
 #[tokio::test]
 #[ignore = "UI sweep, minutes: cargo test -p gf-app -- --ignored sweep_"]
+async fn sweep_file_editor() {
+    let silent = sweep("file editor", file_edited).await;
+    assert!(
+        silent.is_empty(),
+        "clicks that did nothing:\n{}",
+        report(&silent)
+    );
+}
+
+#[tokio::test]
+#[ignore = "UI sweep, minutes: cargo test -p gf-app -- --ignored sweep_"]
+async fn sweep_files_tab() {
+    let silent = sweep_beyond("files tab", Some(Ui::open), files_shown).await;
+    assert!(
+        silent.is_empty(),
+        "clicks that did nothing:\n{}",
+        report(&silent)
+    );
+}
+
+#[tokio::test]
+#[ignore = "UI sweep, minutes: cargo test -p gf-app -- --ignored sweep_"]
 async fn sweep_file_diff() {
     let silent = sweep_beyond("a.txt diff", Some(plain_working_tree), a_txt_shown).await;
     assert!(
@@ -621,10 +646,10 @@ async fn sweep_conflict_resolver() {
                 changes::Group::Conflicts,
             )))
             .await;
-        // One choice made: Apply can run.
+        // One conflict resolved: Apply can run.
         let _ = ui
             .send(Message::Conflict(
-                crate::features::conflict_view::Message::Choose(0, gf_git::conflict::Choice::Ours),
+                crate::features::conflict_view::Message::AcceptOnly(0, gf_git::Side::Ours),
             ))
             .await;
         ui

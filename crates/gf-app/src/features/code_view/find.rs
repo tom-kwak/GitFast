@@ -4,12 +4,10 @@ use std::sync::Arc;
 
 use iced::Task;
 
-use super::{Code, Document, LIST_ID, Message, Output, Pane, Reveal, State, row_height};
+use super::{Code, Document, Message, Output, Pane, Reveal, State, row_height};
 use crate::feature::Update;
 use crate::theme::Tokens;
 use crate::widgets::file_search::{self, Hit};
-
-pub(crate) const FIELD_ID: &str = "gf-code-find";
 
 impl State {
     /// Whether Escape belongs to the search bar.
@@ -26,16 +24,46 @@ impl State {
         } else {
             Task::none()
         };
-        Update::task(Task::batch([task, file_search::focus(FIELD_ID)]))
+        Update::task(Task::batch([
+            task,
+            file_search::focus(self.place.find_field()),
+        ]))
+    }
+
+    /// Searches because the text changed, not the query: the result leaves
+    /// the cursor and the view where they are.
+    pub(super) fn search_again(&mut self) -> Task<Message> {
+        let search = self.search();
+        self.searching_again = true;
+        search
     }
 
     pub(super) fn search(&mut self) -> Task<Message> {
+        self.searching_again = false;
         let Some(Ok(document)) = self.loaded.as_ref() else {
             return Task::none();
         };
         let Some((generation, query)) = self.find.restart() else {
             return Task::none();
         };
+        if let Some(draft) = &self.edit {
+            let text = draft.text().to_owned();
+            let request = self.request;
+            return Task::perform(
+                async move {
+                    tokio::task::spawn_blocking(move || {
+                        let rows = text.split('\n').enumerate();
+                        file_search::matches(
+                            &query,
+                            rows.map(|(row, line)| (row, Pane::After, line)),
+                        )
+                    })
+                    .await
+                    .unwrap_or_default()
+                },
+                move |hits| Message::FindResults(request, generation, hits),
+            );
+        }
         let document = document.clone();
         let split = self.split;
         let request = self.request;
@@ -59,6 +87,16 @@ impl State {
         hits: Arc<[Hit<Pane>]>,
     ) -> Update<Message, Output> {
         if self.request == request && self.find.accept(generation, hits) {
+            // While editing: the match at the cursor, not the file's first.
+            if let Some(draft) = &self.edit {
+                let at = draft.content.cursor();
+                let from = at.selection.unwrap_or(at.position);
+                let row = u32::try_from(from.line).unwrap_or(u32::MAX);
+                self.find.select_near(row, from.column);
+            }
+            if self.searching_again {
+                return Update::none();
+            }
             // Opened at a line: its match, not the file's first one.
             if let Some(reveal) = self.reveal.take() {
                 self.find.select_near(
@@ -75,6 +113,23 @@ impl State {
     /// Show this line once the file is loaded ([`Reveal`]).
     pub fn reveal_on_load(&mut self, reveal: Reveal) {
         self.reveal = Some(reveal);
+    }
+
+    /// The file being edited is shown for a line found in it: the cursor
+    /// goes there, and to the match once the search is done.
+    pub fn reveal_in_edit(&mut self, reveal: Reveal, t: &Tokens) -> Task<Message> {
+        let Some(draft) = &mut self.edit else {
+            return Task::none();
+        };
+        let column = reveal.column.saturating_sub(1) as usize;
+        draft.select(reveal.line.saturating_sub(1) as usize, column..column);
+        let shown = self.reveal_cursor(t);
+        let Some(query) = reveal.find.filter(|query| !query.is_empty()) else {
+            return shown;
+        };
+        self.find.open();
+        self.find.set_query(query);
+        shown.chain(self.search())
     }
 
     /// The file just loaded: to the line asked for, if any. With text to
@@ -157,7 +212,7 @@ impl State {
             let blame = self.shown_blame().map_or(0, |_| super::blame::BLAME_COLS);
             (
                 blame + code.max_line_number.to_string().len().max(3) + 3,
-                LIST_ID,
+                self.place.list(),
             )
         };
         file_search::reveal_match(hit, line.text, t, list, t.cols(gutter), row_height(t))
@@ -243,5 +298,29 @@ mod tests {
             Some(Output::RevealMatch)
         ));
         assert!(state.find.active_match().is_some());
+    }
+
+    #[test]
+    fn a_new_query_is_revealed_after_a_search_that_must_not_move_the_view() {
+        let text = |text: &str| {
+            let doc = Document::from_bytes(Path::new("notes.txt"), text.as_bytes().to_vec());
+            Ok(Arc::new(doc))
+        };
+        for query in ["", "nowhere"] {
+            let mut state = super::super::tests::state();
+            let _ = state.update(Message::Loaded(2, text("old")));
+            let _ = state.update(Message::FindOpen);
+            let _ = state.update(Message::FindQuery(query.into()));
+            let _ = state.update(Message::Reloaded(2, text("old new")));
+            let _ = state.update(Message::FindQuery("new".into()));
+            let (generation, _) = state.find.restart().expect("open query");
+            let hits = matches(state.code().expect("loaded text"), false, "new");
+            assert!(matches!(
+                state
+                    .update(Message::FindResults(2, generation, hits))
+                    .output,
+                Some(Output::RevealMatch)
+            ));
+        }
     }
 }

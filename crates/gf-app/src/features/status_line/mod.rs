@@ -2,8 +2,8 @@
 //!
 //! - left: the branch and what changed, the state you glance at;
 //! - right: one activity slot (a clone, a switch, or the latest result,
-//!   with its undo button), then the toggles of the bottom panels
-//!   and refresh.
+//!   with its undo button), then the agents, the command log's
+//!   toggle and refresh.
 //!
 //! Everything else lives where it is used: upstream and ahead/behind on the
 //! toolbar's pull/push buttons (and in the branch tooltip), the file lists
@@ -103,35 +103,35 @@ pub struct UndoBar<M> {
     pub on_list: M,
 }
 
-/// Buttons that open the bottom panels, which stay out of sight until
-/// asked for, and refresh at the very end.
+/// The buttons at the right end: the agents, the command log (out of sight
+/// until asked for), and refresh at the very end. The shells have none:
+/// they have their own tab, `+` and a key.
 #[derive(Debug, Clone)]
 pub struct Panels<M> {
-    /// Opens the shell panel for the active repository.
-    pub on_terminal: M,
-    pub terminal_open: bool,
     /// Shows or hides the command log (and the prompt with it).
     pub on_log: M,
     pub log_open: bool,
-    /// Starts a connected AI agent in a new shell; `None` without one.
+    /// The agents in gf's shells, or an offer to connect one; `None` when
+    /// there is nothing to say.
     pub agent: Option<AgentButton<M>>,
     /// Reloads the repository: for when the file watcher missed a change
     /// or could not start.
     pub on_refresh: M,
 }
 
-/// The button that starts an agent: its name when one is connected, a
-/// menu of them when several are, after a mark for how the agents in
-/// gf's shells are doing.
+/// The button that tells how the agents in gf's shells are doing: it shows
+/// the shell of the only one, or the list of several.
 #[derive(Debug, Clone)]
 pub struct AgentButton<M> {
     /// The most pressing state of the running agents; `None` (`✦`) when
     /// none needs a word.
     pub state: Option<AgentState>,
     /// The key of the agent it names, whose mark goes before the label;
-    /// `None` when it names none (a menu of several, the offer to connect).
+    /// `None` when it names none (the offer to connect).
     pub logo: Option<&'static str>,
     pub label: String,
+    /// Pressing it opens a list: a `▾` says so.
+    pub list: bool,
     pub hint: String,
     pub on: M,
 }
@@ -241,6 +241,9 @@ fn upstream_hint(head: &HeadInfo) -> String {
     let Some(up) = &head.upstream else {
         return "no upstream: push to publish it".into();
     };
+    if head.upstream_gone {
+        return format!("{up} not found: push to publish it");
+    }
     let mut hint = format!("tracks {up}");
     match (head.ahead, head.behind) {
         (0, 0) => hint.push_str(" · up to date"),
@@ -379,9 +382,10 @@ pub fn view<'a, M: Clone + 'a>(
         used += cols(&update.label) + 4;
     }
     if let Some(panels) = &panels {
-        used += 24;
+        used += 12;
         if let Some(agent) = &panels.agent {
             used += cols(&agent.label) + 4 + if agent.logo.is_some() { 2 } else { 0 };
+            used += if agent.list { 2 } else { 0 };
         }
     }
 
@@ -508,6 +512,7 @@ pub fn view<'a, M: Clone + 'a>(
                         mark,
                         agent.logo.and_then(|key| widgets::agent_logo(t, key)),
                         mono(t, t.action(&agent.label)),
+                        agent.list.then(|| widgets::glyph(t, "▾", t.dim)),
                     ]
                     .spacing(6)
                     .align_y(Alignment::Center),
@@ -521,13 +526,6 @@ pub fn view<'a, M: Clone + 'a>(
         controls = controls.push(
             row![
                 agent,
-                toggle(
-                    "▣ terminal",
-                    panels.terminal_open,
-                    crate::platform::keys::TERMINAL,
-                    panels.on_terminal,
-                    "the shell",
-                ),
                 toggle(
                     "≡ log",
                     panels.log_open,
@@ -631,6 +629,11 @@ mod tests {
         head.ahead = 0;
         head.behind = 0;
         assert_eq!(upstream_hint(&head), "tracks origin/main · up to date");
+        head.upstream_gone = true;
+        assert_eq!(
+            upstream_hint(&head),
+            "origin/main not found: push to publish it"
+        );
         head.upstream = None;
         assert_eq!(upstream_hint(&head), "no upstream: push to publish it");
     }

@@ -9,6 +9,7 @@
 //!   r  pull requests        ⌘⇧P
 //! ──────────────────────────────
 //!   t  terminal             ⌘⇧T
+//!   f  files
 //! ```
 
 use gf_agent::Provider;
@@ -29,16 +30,20 @@ impl App {
             &gf_agent::provider::ALL,
             &self.settings_page.agents,
             request,
+            tab.terminal.has_shells() && !tab.terminal.visible() && !tab.terminal.has_tab(),
         ))
     }
 }
 
 /// `rows` say which of the `agents` are installed and connected; `request`
 /// is the hosting service's word for one, `None` without a login.
+/// `hidden_shells`: the tab has shells in the bottom panel, put away, which
+/// nothing else on screen brings back.
 fn new_menu(
     agents: &[&'static Provider],
     rows: &[AgentRow],
     request: Option<&str>,
+    hidden_shells: bool,
 ) -> Menu<Message> {
     // Past nine there is no number left: the arrows reach the rest.
     let keys = ('1'..='9').chain(std::iter::repeat(' '));
@@ -60,6 +65,20 @@ fn new_menu(
             .glyph("⎇")
             .shortcut("⌘⇧P"),
         Entry::Separator,
+    ]);
+    if hidden_shells {
+        entries.push(
+            Entry::item(
+                's',
+                "show shells",
+                "the hidden shells of this tab",
+                Message::Key(Shortcut::ToggleTerminal),
+            )
+            .glyph("▣")
+            .shortcut(crate::platform::keys::TERMINAL),
+        );
+    }
+    entries.extend([
         Entry::item(
             't',
             "terminal",
@@ -68,6 +87,13 @@ fn new_menu(
         )
         .glyph("▣")
         .shortcut(terminal::NEW_KEY),
+        Entry::item(
+            'f',
+            "files",
+            "browse this working tree's files, to read and edit them",
+            Message::ShowFiles,
+        )
+        .glyph("≡"),
     ]);
     Menu {
         title: "Open".into(),
@@ -122,7 +148,7 @@ mod tests {
                 .map(|p| row(p, false, Probe::Known(HookState::NoFile)))
                 .collect(),
         ] {
-            let menu = new_menu(&ALL, &rows, None);
+            let menu = new_menu(&ALL, &rows, None, false);
             for provider in ALL {
                 let listed = menu
                     .entries
@@ -154,12 +180,29 @@ mod tests {
     #[test]
     fn requests_go_by_the_service_s_word() {
         let has = |request, word: &str| {
-            let entries = new_menu(&ALL, &[], request).entries;
+            let entries = new_menu(&ALL, &[], request, false).entries;
             entries
                 .iter()
                 .any(|e| matches!(e, Entry::Item { label, .. } if label == word))
         };
         assert!(has(Some("merge request"), "merge requests"));
         assert!(has(None, "pull / merge requests"));
+    }
+
+    #[test]
+    fn hidden_shells_can_be_brought_back() {
+        let shows = |hidden| {
+            new_menu(&ALL, &[], None, hidden).entries.iter().any(|e| {
+                matches!(
+                    e,
+                    Entry::Item {
+                        on: Message::Key(Shortcut::ToggleTerminal),
+                        ..
+                    }
+                )
+            })
+        };
+        assert!(shows(true));
+        assert!(!shows(false));
     }
 }

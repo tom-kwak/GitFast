@@ -72,6 +72,8 @@ pub enum Shortcut {
     FindInFiles,
     /// ⌥⌘B: blame beside the file in the file viewer.
     BlameInViewer,
+    /// ⌘S: write the file being edited in the file viewer.
+    Save,
     FindMatch {
         back: bool,
     },
@@ -271,6 +273,7 @@ fn shortcut(
             },
             'z' | 'Z' if modifiers.shift() => Shortcut::Redo,
             'z' => Shortcut::Undo,
+            's' if !modifiers.shift() && !modifiers.alt() => Shortcut::Save,
             // ⌘⇧[ / ⌘⇧]: previous / next repository tab (Safari, Terminal).
             '[' | '{' if modifiers.shift() => Shortcut::PrevTab,
             ']' | '}' if modifiers.shift() => Shortcut::NextTab,
@@ -284,6 +287,14 @@ fn shortcut(
     }
     if let Key::Named(Named::Escape) = key.as_ref() {
         return Some(Shortcut::Escape);
+    }
+    // As ⌘G / ⌘⇧G; a shell keeps Ctrl+G off macOS.
+    if let Key::Named(Named::F3) = key.as_ref()
+        && (modifiers.is_empty() || modifiers == keyboard::Modifiers::SHIFT)
+    {
+        return Some(Shortcut::FindMatch {
+            back: modifiers.shift(),
+        });
     }
     // Plain keys only when no widget used them (e.g. Enter in a text field
     // is that field's submit).

@@ -12,6 +12,7 @@ use iced::widget::{Column, button, column, container, row, space, text_editor};
 use iced::{Element, Length};
 
 use crate::theme::{Tokens, style};
+use crate::widgets::withhold::withhold;
 use crate::widgets::{self, colored, dim, mono};
 
 pub struct State {
@@ -286,14 +287,16 @@ impl State {
                 cell = cell.push(
                     row![
                         dim(t, "      message"),
-                        text_editor(editor)
-                            .placeholder("commit message — first line is the summary")
-                            .padding(t.pad(5.0, 4.0))
-                            .on_action(move |a| Message::Edit(i, a))
-                            .font(widgets::text_font(t))
-                            .size(t.font_size)
-                            .height(Length::Fixed(height))
-                            .style(style::text_area(t)),
+                        withhold(
+                            text_editor(editor)
+                                .placeholder("commit message — first line is the summary")
+                                .padding(t.pad(5.0, 4.0))
+                                .on_action(move |a| Message::Edit(i, a))
+                                .font(widgets::text_font(t))
+                                .size(t.font_size)
+                                .height(Length::Fixed(height))
+                                .style(style::text_area(t))
+                        ),
                     ]
                     .spacing(6),
                 );

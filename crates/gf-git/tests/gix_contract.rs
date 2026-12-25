@@ -452,6 +452,19 @@ async fn status_and_numstat_match_the_git_cli() {
         call!(b, StatusOps::status())
     })
     .await;
+
+    // An upstream that is configured, but not (or no longer) there.
+    work.git(&["switch", "-q", "-c", "unpushed"]);
+    work.git(&["config", "branch.unpushed.remote", "origin"]);
+    work.git(&["config", "branch.unpushed.merge", "refs/heads/unpushed"]);
+    let repo = open(&work).await;
+    same(&repo, "status with a gone upstream", |b| async move {
+        call!(b, StatusOps::status())
+    })
+    .await;
+    let head = repo.status().await.unwrap().head;
+    assert_eq!(head.upstream.as_deref(), Some("origin/unpushed"));
+    assert!(head.upstream_gone);
 }
 
 #[tokio::test]

@@ -56,6 +56,8 @@ struct Entry {
     truncated: usize,
     status: EntryStatus,
     expanded: Option<bool>,
+    /// Text the user may want back: the entry has a button that copies it.
+    copy: Option<String>,
 }
 
 impl Entry {
@@ -81,6 +83,8 @@ pub struct State {
 pub enum Message {
     Collapse,
     ToggleEntry(usize),
+    /// Copy the text an entry keeps.
+    Copy(usize),
     ToggleBackground,
     Clear,
     Scrolled(iced::widget::scrollable::Viewport),
@@ -110,6 +114,7 @@ impl State {
                     since: Instant::now(),
                 },
                 expanded: None,
+                copy: None,
             }),
             CommandPhase::Output { line, is_stderr } => {
                 if let Some(e) = self.find(event.id) {
@@ -145,6 +150,27 @@ impl State {
             truncated: 0,
             status: EntryStatus::Note(kind),
             expanded: Some(true),
+            copy: None,
+        });
+    }
+
+    #[cfg(test)]
+    pub fn kept_texts(&self) -> impl Iterator<Item = &str> {
+        self.entries.iter().filter_map(|e| e.copy.as_deref())
+    }
+
+    /// Keeps `text` the user wrote and gf could not save, to copy it out.
+    pub fn keep_text(&mut self, title: impl Into<String>, text: String) {
+        let lines = text.lines().take(MAX_LINES_PER_ENTRY);
+        self.push(Entry {
+            command: None,
+            title: title.into(),
+            background: false,
+            lines: lines.map(|line| (line.to_owned(), false)).collect(),
+            truncated: text.lines().count().saturating_sub(MAX_LINES_PER_ENTRY),
+            status: EntryStatus::Note(NoteKind::Info),
+            expanded: None,
+            copy: Some(text),
         });
     }
 
@@ -283,6 +309,14 @@ impl State {
             .style(style::row_button(t, false))
             .on_press(Message::ToggleEntry(index));
 
+        let copy = e
+            .copy
+            .is_some()
+            .then(|| widgets::text_button(t, "copy text", None, Some(Message::Copy(index))));
+        let header = row![header]
+            .push(copy)
+            .spacing(6)
+            .align_y(iced::Alignment::Center);
         let mut col = Column::new().push(header);
         if expanded {
             for (line, is_stderr) in &e.lines {
@@ -332,6 +366,11 @@ impl Feature for State {
             Message::ToggleEntry(i) => {
                 if let Some(e) = self.entries.get_mut(i) {
                     e.expanded = Some(!e.is_expanded());
+                }
+            }
+            Message::Copy(i) => {
+                if let Some(text) = self.entries.get(i).and_then(|e| e.copy.clone()) {
+                    return Update::task(iced::clipboard::write(text));
                 }
             }
             Message::ToggleBackground => self.show_background = !self.show_background,

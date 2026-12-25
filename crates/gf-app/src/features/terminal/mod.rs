@@ -6,6 +6,7 @@
 //! the two make a group shown side by side (VS Code's terminal groups).
 //! The list keeps a group's shells together, in pane order.
 
+pub mod find;
 mod input;
 mod list;
 mod pace;
@@ -54,6 +55,8 @@ pub enum Message {
     Paste(u64),
     /// Clear this shell's scrollback and screen.
     Clear(u64),
+    /// Find text in this shell's screen and scrollback.
+    Find(u64, find::Message),
     /// Make the program in this shell redraw its whole screen, at the same
     /// size (as dragging the panel's height does).
     Redraw(u64),
@@ -212,6 +215,7 @@ pub struct Session {
     share: f32,
     /// Output came that is not drawn yet ([`State::paint`]).
     dirty: bool,
+    find: find::Find,
 }
 
 /// An agent's turn as two snapshots of its working tree
@@ -711,6 +715,8 @@ pub struct State {
     drag: Option<PaneDrag>,
     /// Why the last shell could not start.
     pub status: Option<String>,
+    /// The input method is composing (its ⏎ / Esc are its own).
+    pub composing: bool,
 }
 
 /// Where a divider drag started: the shells either side, their widths and
@@ -834,7 +840,12 @@ fn start(
                 ),
             ]
             .into_iter()
-            .chain(platform::terminal_locale().map(|(k, v)| (k.to_owned(), v.to_owned())))
+            .chain(
+                platform::terminal_locale()
+                    .into_iter()
+                    .chain(platform::terminal_images())
+                    .map(|(k, v)| (k.to_owned(), v.to_owned())),
+            )
             .chain(agent_env)
             .collect(),
             ..BackendSettings::default()
@@ -1007,6 +1018,7 @@ impl State {
                         group,
                         share: 1.0,
                         dirty: false,
+                        find: find::Find::default(),
                     },
                 );
                 for s in self.sessions.iter_mut().filter(|s| s.group == group) {
@@ -1732,6 +1744,7 @@ impl State {
         self.shown()
             .filter(|_| self.visible())
             .map_or_else(Task::none, |s| {
+                s.find.leave();
                 TerminalView::focus(s.term.widget_id().clone())
             })
     }
@@ -1773,19 +1786,33 @@ impl State {
                 panes = panes.push(divider);
             }
             left = Some(s.id);
-            let shell: Element<'a, Event> = iced::widget::row![
-                input::view(&s.term, interactive),
-                scrollbar::view(s.id, s.term.scroll_position(), t.dim)
-            ]
-            .into();
+            let term: Element<'a, Event> = input::view(&s.term, interactive, s.find.open);
+            let bar = scrollbar::view(s.id, s.term.scroll_position(), t.dim);
+            // While the find bar has the keyboard: a press in the shell
+            // gives it to the shell, one on the scrollbar leaves it there
+            // (the text field lets go of it on any press outside).
+            let typing = self.selected == Some(s.id) && s.find.typing();
+            let find = |m| typing.then(|| on_card(Message::Find(s.id, m)));
+            let term = crate::widgets::press::on_press_first(
+                term.map(on_event),
+                find(find::Message::Leave),
+            );
+            let bar = crate::widgets::press::on_press_first(
+                bar.map(on_event),
+                find(find::Message::Focus),
+            );
             // Keyed: a shell keeps its widget state wherever it is drawn.
-            let shell = iced::widget::keyed_column([(s.id, shell.map(on_event))]);
+            let shell: Element<'a, M> = iced::widget::row![term, bar].into();
+            let shell = iced::widget::keyed_column([(s.id, shell)]);
             let shell =
                 iced::widget::mouse_area(shell).on_right_press(on_card(Message::Menu(s.id)));
             let shell = crate::widgets::press::on_press_first(
                 shell,
                 (self.selected != Some(s.id)).then(|| on_card(Message::Select(s.id))),
             );
+            // The find bar lies over the shell, which keeps its size. The
+            // stack stays without one, and with it the shell's widget state.
+            let shell = iced::widget::stack![shell, find::view(s, t).map(|bar| bar.map(on_card))];
             let ring = Ring::of(count, self.selected == Some(s.id), focused);
             panes = panes.push(
                 iced::widget::container(shell)
@@ -1890,7 +1917,8 @@ impl State {
     }
 
     pub fn needs_paint(&self) -> bool {
-        self.visible() && self.panes().any(|s| s.dirty)
+        let now = Instant::now();
+        self.visible() && self.panes().any(|s| s.dirty || s.find.due(now))
     }
 
     /// The widget size the shown shell's grid was last fitted to (tests).
@@ -1921,6 +1949,7 @@ impl State {
                     ),
                 ));
             }
+            s.recount(Instant::now());
         }
     }
 
@@ -1958,6 +1987,7 @@ impl State {
         let session = self.sessions.iter_mut().find(|s| s.id == id)?;
         match &cmd {
             BackendCommand::ProcessAlacrittyEvent(AlacrittyEvent::Wakeup) => {
+                session.find.stale = true;
                 if shown {
                     session.dirty = true;
                 } else {
@@ -1997,6 +2027,10 @@ impl State {
             _ => {}
         }
 
+        // Anything but scrolling may change the text or the selection.
+        if !matches!(cmd, BackendCommand::Scroll(_) | BackendCommand::Wheel(..)) {
+            session.find.stale = true;
+        }
         if session.term.handle(Command::ProxyToBackend(cmd)) != Action::Shutdown {
             if !shown {
                 session.term.release_snapshot();
@@ -2039,6 +2073,13 @@ impl State {
         s.term.scroll_position().history
     }
 
+    /// How far shell `id` is scrolled up (tests).
+    #[cfg(all(test, target_os = "macos"))]
+    pub fn scroll_offset(&self, id: u64) -> usize {
+        self.session(id)
+            .map_or(0, |s| s.term.scroll_position().offset)
+    }
+
     /// Whether ⌥ + a key is Meta in each open shell from now on.
     pub fn set_option_as_meta(&mut self, on: bool) {
         for s in &mut self.sessions {
@@ -2075,6 +2116,7 @@ impl State {
             if t.font_size != previous.font_size {
                 s.term.handle(Command::ChangeFont(font(t)));
             }
+            s.mark_matches(t);
             if Some(s.group) != group {
                 s.term.release_snapshot();
             }

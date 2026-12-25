@@ -27,6 +27,23 @@ pub fn shift<'a, M: 'a>(
         x,
         y,
         content_width,
+        content_height: None,
+    })
+}
+
+/// [`shift`] up or down for `content` of a height of its own. Laid out in
+/// the height available, a column taller than that loses its last rows.
+pub fn shift_tall<'a, M: 'a>(
+    content: impl Into<Element<'a, M>>,
+    y: f32,
+    content_height: f32,
+) -> Element<'a, M> {
+    Element::new(Shift {
+        content: content.into(),
+        x: 0.0,
+        y,
+        content_width: None,
+        content_height: Some(content_height),
     })
 }
 
@@ -35,6 +52,7 @@ struct Shift<'a, M> {
     x: f32,
     y: f32,
     content_width: Option<f32>,
+    content_height: Option<f32>,
 }
 
 impl<M> Widget<M, Theme, Renderer> for Shift<'_, M> {
@@ -58,7 +76,10 @@ impl<M> Widget<M, Theme, Renderer> for Shift<'_, M> {
     ) -> layout::Node {
         let size = limits.resolve(Length::Fill, Length::Fill, Size::ZERO);
         let width = self.content_width.map_or(size.width, |w| w.max(size.width));
-        let child_limits = layout::Limits::new(Size::ZERO, Size::new(width, size.height));
+        let height = self
+            .content_height
+            .map_or(size.height, |h| h.max(size.height));
+        let child_limits = layout::Limits::new(Size::ZERO, Size::new(width, height));
         let child = self
             .content
             .as_widget_mut()
@@ -264,7 +285,7 @@ pub fn pixels(delta: mouse::ScrollDelta) -> (f32, f32) {
 
 /// The new offset for a sideways wheel `delta` (`None` when the input is
 /// mostly vertical).
-fn pan_delta(delta: mouse::ScrollDelta, shift: bool) -> Option<f32> {
+pub fn pan_delta(delta: mouse::ScrollDelta, shift: bool) -> Option<f32> {
     let (x, y) = pixels(delta);
     // A plain wheel with Shift held pans; platforms that already turn it
     // into sideways input report `x` instead.

@@ -88,10 +88,36 @@ c "Add header with cart count" "Minho Lee"
 git tag v0.1.0
 
 w src/pricing.ts <<'EOF'
+import { Line, total } from "./cart";
+
 export const TAX_RATE = 0.08;
+export const FREE_SHIPPING_FROM = 60;
+
+export interface Quote {
+  subtotal: number;
+  tax: number;
+  shipping: number;
+  total: number;
+}
+
+export function round(amount: number): number {
+  return Math.round(amount * 100) / 100;
+}
 
 export function withTax(amount: number): number {
-  return Math.round(amount * (1 + TAX_RATE) * 100) / 100;
+  return round(amount * (1 + TAX_RATE));
+}
+
+export function shipping(subtotal: number): number {
+  if (subtotal >= FREE_SHIPPING_FROM) return 0;
+  return 6;
+}
+
+export function quote(lines: Line[]): Quote {
+  const subtotal = total(lines);
+  const tax = round(subtotal * TAX_RATE);
+  const cost = shipping(subtotal);
+  return { subtotal, tax, shipping: cost, total: subtotal + tax + cost };
 }
 EOF
 c "Add tax calculation"
@@ -208,7 +234,7 @@ export function catalogView(): string {
 }
 EOF
 c "Mark catalog items with a product class"
-sed -i '' 's/0.08/0.1/' src/pricing.ts
+sed -i '' -e 's/0.08/0.1/' -e 's/return 6;/return subtotal > 30 ? 4 : 8;/' src/pricing.ts
 c "Raise tax rate to 10%" "Sara Kim"
 w package.json <<'EOF'
 {
@@ -233,7 +259,7 @@ EOF
 c "Add product search" "Minho Lee"
 # pricing branch: conflicting change
 git switch -q feature/pricing
-sed -i '' 's/0.08/0.075/' src/pricing.ts
+sed -i '' -e 's/0.08/0.075/' -e 's/return 6;/return 5;/' -e 's/  const cost = shipping(subtotal);/  const cost = lines.length ? shipping(subtotal) : 0;/' src/pricing.ts
 c "Lower tax rate for the launch sale" "Sara Kim"
 git switch -q main
 
@@ -287,6 +313,13 @@ touch -t "$(date -v-20M +%Y%m%d%H%M)" src/header.ts src/catalog-view.ts
 # pricing: merge main in, which conflicts on pricing.ts
 cd "$W/pricing"
 git merge -q main >/dev/null 2>&1 || true
+
+# a remote that lacks the newest commits, so the toolbar has something to say
+git init -q --bare "$ROOT/origin.git"
+cd "$R"
+git remote add origin "$ROOT/origin.git"
+git push -q origin main~2:refs/heads/main
+git branch -q --set-upstream-to=origin/main main
 
 # main: some unstaged and staged work for the working-tree view
 cd "$R"

@@ -3,7 +3,7 @@ resolver = "3"
 members = ["crates/*"]
 
 [workspace.package]
-version = "0.8.0"
+version = "0.8.1"
 edition = "2024"
 rust-version = "1.92"
 license = "Apache-2.0"
@@ -32,6 +32,8 @@ anyhow = "1"
 tokio = { version = "1.54", default-features = false }
 tokio-util = { version = "0.7", default-features = false }
 gix = { version = "0.90", default-features = false }
+# Already built for gix; reads and writes text that is not UTF-8.
+encoding_rs = "0.8"
 uuid = { version = "1", features = ["v4"] }
 directories = "6"
 tracing = "0.1"
@@ -58,7 +60,9 @@ tokio-stream = { version = "0.1", default-features = false }
 # the foreground process (shell or a program it started) for the terminal cards,
 # a drawing copy that hidden cards let go of, a stream that ends with its terminal,
 # wide characters (Hangul, CJK) drawn across both of their columns, and its event
-# channel exposed (`Terminal::event_source`) so gf can pace output wakeups.
+# channel exposed (`Terminal::event_source`) so gf can pace output wakeups,
+# finding text in the scrollback (`src/find.rs`), and images programs send
+# (`src/graphics.rs`).
 iced_term = { path = "vendor/iced_term" }
 # Backport rust-windowing/winit#4478 to 0.30.13 for macOS Korean IME.
 # Remove it when the fix ships in a winit release supported by iced.

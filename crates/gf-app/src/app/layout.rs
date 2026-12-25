@@ -369,14 +369,8 @@ impl App {
         .height(Length::Fill);
         if let Some(tab) = tab {
             layout = layout.push(
-                toolbar::view(
-                    t,
-                    self.splitters.window_width,
-                    tab,
-                    self.sync.as_ref().map(|(s, _)| s),
-                    spinner,
-                )
-                .map(Message::Toolbar),
+                toolbar::view(t, tab, self.sync.as_ref().map(|(s, _)| s), spinner)
+                    .map(Message::Toolbar),
             );
         }
         layout = layout.push(
@@ -438,8 +432,6 @@ impl App {
                 on_list: Message::UndoList(crate::features::undo_list::Message::Toggle),
             }),
             tab.map(|tab| status_line::Panels {
-                on_terminal: Message::Key(Shortcut::ToggleTerminal),
-                terminal_open: tab.terminal.visible(),
                 on_log: Message::Key(Shortcut::ToggleLog),
                 log_open: self.settings.appearance.show_command_log && !tab.terminal.visible(),
                 agent: self.agent_button(),
@@ -448,9 +440,7 @@ impl App {
             self.update_button(),
             status_line::Actions {
                 on_changes: tab
-                    .is_some_and(|tab| {
-                        tab.terminal.tab_selected() || tab.code_view != diff_view::Role::Local
-                    })
+                    .is_some_and(|tab| tab.git_view() != Some(diff_view::Role::Local))
                     .then_some(Message::ShowChanges),
                 on_flash: Message::FlashPressed,
             },
@@ -488,9 +478,15 @@ impl App {
             Some(Modal::Conflict(tab, conflict)) => {
                 let editor = conflict.view(
                     t,
-                    &tab.conflict_files,
-                    &tab.conflict_drafts,
-                    &tab.conflict_completed,
+                    crate::features::conflict_view::Files {
+                        left: &tab.conflict_files,
+                        drafts: &tab.conflict_drafts,
+                        completed: &tab.conflict_completed,
+                        undoable: Self::undoable_resolution(tab),
+                        steps: [false, true].map(|redo| {
+                            Self::undoes_from_resolver(tab, redo) && tab.undo.next(redo).is_some()
+                        }),
+                    },
                     cx.snapshot,
                     Self::finish_label(tab),
                 );
@@ -560,7 +556,8 @@ impl App {
         };
         let screen: Element<'_, Message> =
             stack![base, settings_layer, modal_layer, menu_layer].into();
-        self.pointer.track(screen)
+        self.pointer
+            .track(screen, crate::features::history::search::INPUT_ID)
     }
 }
 
@@ -703,14 +700,15 @@ fn main_area<'a>(
         Some(0) => "No uncommitted changes".to_owned(),
         Some(n) => widgets::format::count(n as u64, "uncommitted change"),
     };
-    let selected = |role| terminal_panel.is_none() && tab.code_view == role;
+    let in_front = tab.git_view();
+    let selected = |role| in_front == Some(role);
     let mut tabs = row![
         mode_tab(
             Message::CodeView(Role::Commit),
             "◆ HISTORY",
             None,
             None,
-            if terminal_panel.is_none() && tab.code_view == Role::Local {
+            if selected(Role::Local) {
                 "Commit history · ⌘[ or ⌘E"
             } else {
                 "Commit history · ⌘["
@@ -723,7 +721,7 @@ fn main_area<'a>(
             "● WORKING TREE",
             changed.filter(|&n| n > 0),
             None,
-            &if terminal_panel.is_none() && tab.code_view != Role::Local {
+            &if terminal_panel.is_none() && !selected(Role::Local) {
                 format!("{working_hint} · ⌘] or ⌘E")
             } else {
                 format!("{working_hint} · ⌘]")
@@ -744,6 +742,17 @@ fn main_area<'a>(
             selected(Role::Request),
         ));
     }
+    if tab.files.open {
+        tabs = tabs.push(mode_tab(
+            Message::ShowFiles,
+            "≡ FILES",
+            None,
+            Some(Message::CloseFiles),
+            "this working tree's files, to read and edit",
+            t.accent(),
+            tab.files_in_front(),
+        ));
+    }
     if tab.terminal.has_tab() {
         tabs = tabs.push(mode_tab(
             Message::ShowTerminalTab,
@@ -760,13 +769,24 @@ fn main_area<'a>(
             t,
             "+",
             t.accent(),
-            "agent, requests or terminal ⌘N",
+            "agent, requests, terminal or files ⌘N",
             Message::NewMenu,
         ))
         .spacing(2)
         .align_y(iced::Alignment::Center);
     if let Some(panel) = terminal_panel {
         return column![tabs, panel].spacing(4).width(Length::Fill).into();
+    }
+    if tab.files_in_front() {
+        use crate::feature::Feature;
+        let id = tab.repo.id();
+        let files = move |m| Message::Files(id, m);
+        let list = frame(Pane::Tree, tab.files.view(cx).map(files));
+        let file = frame(Pane::File, tab.files.file_view(t).map(files));
+        return column![tabs, list_split(t, list_cols, list, file)]
+            .spacing(4)
+            .width(Length::Fill)
+            .into();
     }
 
     match tab.code_view {

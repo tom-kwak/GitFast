@@ -1,4 +1,4 @@
-// gf website: install-command copy, OS detection, scroll reveal, docs table of contents.
+// gf website: install-command copy, OS detection, the hero's agents, the screenshot tabs, docs table of contents.
 (() => {
   const RELEASE = "https://github.com/tom-kwak/GitFast/releases/latest/download";
   const COMMANDS = {
@@ -50,7 +50,7 @@
   function render() {
     document.querySelectorAll("[data-install]").forEach((box) => {
       box.querySelectorAll(".install-tabs button").forEach((b) => {
-        b.setAttribute("aria-selected", String(b.dataset.os === current));
+        b.setAttribute("aria-pressed", String(b.dataset.os === current));
       });
     });
     document.querySelectorAll(".install-line").forEach((line) => {
@@ -67,7 +67,7 @@
     btn.dataset.state = "done";
     btn.innerHTML = `${DONE_ICON}Copied`;
     line.classList.add("flash");
-    showToast(`<b>✓</b> Copied — paste it into ${cmd === COMMANDS.ps ? "PowerShell" : "Terminal or Git Bash"}`);
+    showToast(`Copied. Paste it into ${cmd === COMMANDS.ps ? "PowerShell" : "Terminal or Git Bash"}`);
     setTimeout(() => {
       btn.dataset.state = "";
       btn.innerHTML = `${COPY_ICON}Copy`;
@@ -123,17 +123,64 @@
   addEventListener("scroll", onScroll, { passive: true });
   onScroll();
 
-  // Reveal sections and grow the speed bars when they come into view.
-  const io = new IntersectionObserver(
-    (entries) => entries.forEach((en) => {
-      if (en.isIntersecting) {
-        en.target.classList.add("in");
-        io.unobserve(en.target);
-      }
-    }),
-    { rootMargin: "0px 0px -10% 0px" },
-  );
-  document.querySelectorAll(".reveal, .speed").forEach((el) => io.observe(el));
+  // The screenshots become tabs; without this script they are all shown.
+  document.querySelectorAll("[data-tour]").forEach((tour) => {
+    const shots = [...tour.querySelectorAll(".shot")];
+    const bar = document.createElement("div");
+    bar.className = "tour-tabs";
+    bar.setAttribute("role", "tablist");
+    bar.setAttribute("aria-label", "Screens");
+    const tabs = shots.map((shot, i) => {
+      const tab = document.createElement("button");
+      tab.type = "button";
+      tab.id = `tour-tab-${i}`;
+      tab.textContent = shot.dataset.tab;
+      tab.setAttribute("role", "tab");
+      shot.id = `tour-${i}`;
+      shot.setAttribute("role", "tabpanel");
+      shot.setAttribute("aria-labelledby", tab.id);
+      tab.setAttribute("aria-controls", shot.id);
+      tab.addEventListener("click", () => show(i));
+      bar.append(tab);
+      return tab;
+    });
+    const show = (at) => tabs.forEach((tab, i) => {
+      tab.setAttribute("aria-selected", String(i === at));
+      tab.tabIndex = i === at ? 0 : -1;
+      shots[i].hidden = i !== at;
+    });
+    bar.addEventListener("keydown", (e) => {
+      const step = { ArrowRight: 1, ArrowLeft: -1 }[e.key];
+      if (!step) return;
+      const next = (tabs.indexOf(document.activeElement) + step + tabs.length) % tabs.length;
+      show(next);
+      tabs[next].focus();
+    });
+    tour.prepend(bar);
+    tour.classList.add("js");
+    show(0);
+  });
+
+  // The hero's agents go on working, one card at a time.
+  const live = document.querySelector("[data-live]");
+  if (live && !matchMedia("(prefers-reduced-motion: reduce)").matches) {
+    const TURNS = [
+      [["asking", "npm test"], ["working", "npm test"], ["done", "All checkout tests pass"], ["working", "Edit src/checkout.ts"]],
+      [["working", "Edit src/search.ts"], ["done", "Search ignores case now"], ["working", "Read src/catalog.ts"], ["asking", "npm run build"]],
+      [["done", "Added dark colors to the theme"], ["working", "Edit src/theme.css"], ["asking", "npm run lint"], ["working", "npm run lint"]],
+    ];
+    const cards = [...live.querySelectorAll(".card")];
+    const at = cards.map(() => 0);
+    let turn = 0;
+    setInterval(() => {
+      if (document.hidden) return;
+      const i = turn++ % cards.length;
+      at[i] = (at[i] + 1) % TURNS[i].length;
+      const [state, text] = TURNS[i][at[i]];
+      cards[i].dataset.state = state;
+      cards[i].querySelector("p span").textContent = text;
+    }, 1800);
+  }
 
   // Docs: highlight the section being read.
   const toc = document.querySelector(".toc");

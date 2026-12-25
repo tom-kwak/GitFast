@@ -1,8 +1,6 @@
 //! Find in Files (⌘⇧F): opens the window over the active tab, runs its
-//! searches with the tab's repository, and opens what was picked in the
-//! file viewer — Esc there comes back to the results.
-
-use std::sync::Arc;
+//! searches with the tab's repository, and shows what was picked in the
+//! Files tab — ⌘⇧F there comes back to the results.
 
 use gf_core::model::RepoId;
 use gf_git::FileVersion;
@@ -13,8 +11,17 @@ use super::{App, Message, Shortcut, focus::KeyInput, repo_tabs};
 use crate::feature::Feature;
 use crate::features::code_view;
 use crate::features::command_log::NoteKind;
-use crate::features::find_in_files::{self, INPUT_ID, MASK_ID, Output, Results, Toggle};
+use crate::features::find_in_files::{self, INPUT_ID, MASK_ID, Output, Toggle};
 use crate::nav::Key;
+
+/// The files searched: a bare repository has none on disk, its HEAD's are.
+pub(super) fn disk_version(repo: &gf_git::Repository) -> FileVersion {
+    if repo.handle().is_bare() {
+        FileVersion::Revision("HEAD".into())
+    } else {
+        FileVersion::WorkTree
+    }
+}
 
 impl App {
     /// ⌘⇧F: the window over the active tab, its last search run again
@@ -30,13 +37,21 @@ impl App {
             return Task::none();
         };
         let state = &mut tab.find_in_files;
-        if let Some(query) = query {
-            state.set_query(query);
+        let other = query.is_some_and(|query| state.set_query(query));
+        // The Files tab has the list already.
+        if let Some(files) = tab.files.current_list() {
+            state.know_files(files);
         }
         let reshown = state.reshown(&tokens);
-        let search = state.restart().map(|request| self.run_find(request));
+        // The same search again starts on the row picked last: the next
+        // result is one key away. Another one starts at its first match.
+        let request = if other {
+            state.restart()
+        } else {
+            state.refresh()
+        };
+        let search = request.map(|request| self.run_find(request));
         self.find_in_files_open = true;
-        self.find_return = false;
         Task::batch([
             reshown,
             search.unwrap_or_else(Task::none),
@@ -58,14 +73,16 @@ impl App {
         &mut self,
         id: RepoId,
         generation: u64,
-        result: Result<Arc<Results>, String>,
+        result: Result<find_in_files::Found, String>,
     ) -> Task<Message> {
         let open = self.find_in_files_open && self.active_tab().is_some_and(|t| t.repo.id() == id);
-        let taken = self
+        let tokens = self.tokens.clone();
+        let scroll = self
             .tab_mut(id)
-            .is_some_and(|tab| tab.find_in_files.found(generation, result));
-        if taken && open {
-            find_in_files::State::to_top()
+            .is_some_and(|tab| tab.find_in_files.found(generation, result, &tokens));
+        if scroll && open {
+            self.active_tab()
+                .map_or_else(Task::none, |tab| tab.find_in_files.reshown(&self.tokens))
         } else {
             Task::none()
         }
@@ -100,38 +117,23 @@ impl App {
 
     pub(super) fn close_find_in_files(&mut self) -> Task<Message> {
         self.find_in_files_open = false;
-        self.find_return = false;
         if let Some(tab) = self.active_tab_mut() {
             tab.find_in_files.pause();
         }
         self.restore_focus()
     }
 
-    /// The picked line (or file) in the file viewer; closing the viewer
-    /// comes back.
+    /// The picked line (or file) in the Files tab, which comes to the front
+    /// with the file picked in its list.
     fn open_found(&mut self, target: find_in_files::Target) -> Task<Message> {
-        let Some(tab) = self.active_tab() else {
-            return Task::none();
-        };
-        // A bare repository has no files on disk: its HEAD was searched.
-        let version = if tab.repo.handle().is_bare() {
-            FileVersion::Revision("HEAD".into())
-        } else {
-            FileVersion::WorkTree
-        };
-        let path = target.path.clone();
-        self.find_in_files_open = false;
-        let task = self.open_code_view(path, version, None);
-        self.find_return = true;
         // A file found by name opens at its top.
-        if let (Some(viewer), Some(line)) = (self.code_dialog.as_mut(), target.line) {
-            viewer.reveal_on_load(code_view::Reveal {
-                line,
-                column: target.column,
-                find: target.find,
-            });
-        }
-        task
+        let reveal = target.line.map(|line| code_view::Reveal {
+            line,
+            column: target.column,
+            find: target.find,
+        });
+        let front = self.show_in_files(target.path, reveal);
+        Task::batch([self.close_find_in_files(), front])
     }
 
     fn open_found_in_editor(&mut self, path: std::path::PathBuf) -> Task<Message> {
@@ -142,19 +144,6 @@ impl App {
             }
             None => Task::none(),
         }
-    }
-
-    /// The file viewer closed: back to the results it was opened from.
-    pub(super) fn code_view_closed(&mut self) -> Task<Message> {
-        if !std::mem::take(&mut self.find_return) || self.active_tab().is_none() {
-            return self.restore_focus();
-        }
-        self.find_in_files_open = true;
-        let reveal = self
-            .active_tab()
-            .map(|tab| tab.find_in_files.reshown(&self.tokens))
-            .unwrap_or_else(Task::none);
-        Task::batch([reveal, operation::focus(INPUT_ID)])
     }
 
     /// Keys while the window is up: the text fields keep typing; arrows,

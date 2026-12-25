@@ -10,6 +10,7 @@ pub mod commit;
 pub mod conflict;
 pub mod credential;
 pub mod diff;
+pub mod file;
 pub mod grep;
 pub mod identity;
 pub mod incoming;

@@ -136,6 +136,12 @@ impl App {
             PromptCommand::ToggleRefs => self.on_shortcut(Shortcut::ToggleRefs),
             PromptCommand::ToggleHistory => self.on_shortcut(Shortcut::ToggleHistory),
             PromptCommand::Requests => self.show_requests(),
+            PromptCommand::Agents => {
+                self.menu_by_key = true;
+                let open = self.open_agent_menu();
+                self.menu_by_key = false;
+                open
+            }
             PromptCommand::ToggleLocal => self.on_shortcut(Shortcut::ToggleLocal),
             PromptCommand::ClearLog => {
                 self.log.clear();
@@ -171,22 +177,27 @@ impl App {
                     crate::platform::keys::TERMINAL_PANE,
                 ));
                 use crate::platform::keys::{
-                    TERMINAL_CLEAR, TERMINAL_COPY, TERMINAL_MOVEMENT, TERMINAL_PASTE,
+                    TERMINAL_CLEAR, TERMINAL_COPY, TERMINAL_FIND, TERMINAL_FIND_NEWER,
+                    TERMINAL_FIND_OLDER, TERMINAL_MOVEMENT, TERMINAL_PASTE,
                 };
                 lines.push(format!(
                     "in a shell: {TERMINAL_COPY} copy · {TERMINAL_PASTE} paste · {TERMINAL_CLEAR} clear · ⇧Enter new line · {TERMINAL_MOVEMENT} · right-click menu"
+                ));
+                lines.push(format!(
+                    "in a shell: {TERMINAL_FIND} find · Enter / {TERMINAL_FIND_OLDER} previous (up) · ⇧Enter / {TERMINAL_FIND_NEWER} next · ⌥⌘C/W/R case/word/regex · Esc closes, the match stays selected"
                 ));
                 lines.push("refs: ⌘-click marks branches · ⇧-click or ⇧↑/↓ selects a range · . then d reviews deletion".into());
                 lines.push(
                     "file lists: T switches list / tree · ↑/↓ skip open folders · - folds the current folder · Enter unfolds".into(),
                 );
-                lines.push("history ⌘F finds files or commits · ⇥ switches mode · ↑/↓ move · Enter opens the selection · Esc closes".into());
+                lines.push("⌘F find in history: commits by message or hash, files to see their history · ↑/↓ move · ⇥ commits / files · Enter opens · Esc closes".into());
                 lines.push("working tree . then v opens the full file · code view ⌘A select all · ⌘C copy · Esc close".into());
                 lines.push("working tree ⌘-click / ⇧-click / ⇧↑/↓ selects several files · ⌘A all · right-click, Space or d acts on all · Esc clears".into());
                 lines.push("file viewer / blame ⌘F find · Enter / ⌘G next · ⇧Enter / ⌘⇧G previous · Esc closes search".into());
                 lines.push("file viewer ⌥⌘B blame beside the lines · click a commit to find it in the history".into());
+                lines.push("file viewer e edits a working tree file · ⌘S save · ⌘Z / ⌘⇧Z undo/redo · ⇥ / ⇧⇥ indent · Esc back to viewing".into());
                 lines.push("⌘⇧F find in files · ↑/↓ matches · Enter opens the line (Esc comes back) · ⌘⏎ editor · ⌥⌘C/W/R case/word/regex · ⇥ file mask · Esc closes".into());
-                lines.push("conflict resolver: 1/2 use ours/theirs · [/] previous/next conflict · p/n previous/next difference · j next unresolved · e edit block · f edit result · ⌘Z / ⌘⇧Z undo/redo a choice · ⏎ continue once all are staged · ↑/↓ PgUp/PgDn scroll · Esc closes".into());
+                lines.push("conflict resolver: 1/2/3 use ours/theirs/both · [/] previous/next conflict · p/n previous/next difference · j next unresolved · e edit block · b show its base · f edit result · ⌘Z / ⌘⇧Z undo/redo a choice · ⏎ continue once all are staged · ↑/↓ PgUp/PgDn scroll · Esc closes".into());
                 lines.push(
                     "click a ref for its history · click diff lines to stage just those".into(),
                 );

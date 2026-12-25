@@ -21,7 +21,8 @@ impl App {
             return Task::none();
         }
         let mut body = self.running_work();
-        if body.is_empty() {
+        let running = !body.is_empty();
+        if !running && self.unsaved_edits().is_empty() {
             return self.exit();
         }
         let (title, label, stops) = if self.restart_into.is_some() {
@@ -29,7 +30,15 @@ impl App {
         } else {
             ("Quit gf", "Quit", "Quitting stops them.")
         };
-        body.push(stops.to_owned());
+        let unsaved = self.unsaved_edits();
+        let losses = !unsaved.is_empty();
+        body.extend(unsaved);
+        if running {
+            body.push(stops.to_owned());
+        }
+        if losses {
+            body.push("Edits that are not saved will be lost.".to_owned());
+        }
         // The question must be in view and have the keys. A dialog open
         // now waits behind it, with what was typed in it.
         self.menu = None;
@@ -111,6 +120,7 @@ impl App {
             || !self.deleting_branches.is_empty()
             || self.update_running().is_some()
             || self.log.has_running()
+            || !self.unsaved_edits().is_empty()
             || self.tabs.iter().any(|tab| tab.terminal.has_shells())
     }
 }

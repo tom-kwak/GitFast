@@ -19,10 +19,14 @@ use super::events::global_event;
 use super::layout::{Divider, Resize};
 use super::prompt_commands::GitInvocation;
 use super::*;
+use crate::features::conflict_view::Action as Typed;
 use crate::nav::{Key, Nav};
 use crate::repo_tab::{Parts, Touched};
 use crate::widgets::file_tree;
+use gf_git::Side;
 
+mod conflict_files;
+mod conflict_session;
 mod gitlab_e2e;
 mod harness;
 mod profile;
@@ -198,7 +202,7 @@ async fn history_file_search_uses_the_head_or_selected_branch_tree() {
     })
     .await;
 
-    let _ = ui.click("Find ⌘F").await;
+    let _ = ui.click("Find in history ⌘F").await;
     let _ = ui
         .send(Message::History(history::Message::Search(
             history::search::Message::QueryChanged("head-only".into()),
@@ -225,7 +229,7 @@ async fn history_file_search_uses_the_head_or_selected_branch_tree() {
         ui.app.active_tab().expect("tab").history.revision(),
         Some("refs/heads/search-branch")
     );
-    let _ = ui.click("Find ⌘F").await;
+    let _ = ui.click("Find in history ⌘F").await;
     let _ = ui
         .send(Message::History(history::Message::Search(
             history::search::Message::QueryChanged("head-only".into()),
@@ -255,13 +259,7 @@ async fn history_file_search_uses_the_head_or_selected_branch_tree() {
         Some("branch-only.txt")
     );
     let _ = ui.send(esc()).await;
-    assert!(
-        !ui.app
-            .active_tab()
-            .expect("tab")
-            .history
-            .file_search_is_open()
-    );
+    assert!(!ui.app.active_tab().expect("tab").history.search_is_open());
     assert_eq!(
         ui.app.active_tab().expect("tab").history.revision(),
         Some("refs/heads/search-branch"),
@@ -324,7 +322,7 @@ async fn history_file_search_opens_the_picked_files_history_and_restores_the_sco
     let mut ui = Ui::open_with(renamed_file_repo).await;
     let head = ui.fixture.repo.head();
 
-    let _ = ui.click("Find ⌘F").await;
+    let _ = ui.click("Find in history ⌘F").await;
     let _ = ui.send(search_query("src/core")).await;
     let state = ui
         .app
@@ -336,7 +334,7 @@ async fn history_file_search_opens_the_picked_files_history_and_restores_the_sco
     let _ = ui.send(enter()).await;
 
     let tab = ui.app.active_tab().expect("tab");
-    assert!(!tab.history.file_search_is_open());
+    assert!(!tab.history.search_is_open());
     assert_eq!(
         tab.history.searched_file(),
         Some(std::path::Path::new("src/core.rs"))
@@ -403,7 +401,7 @@ async fn history_file_search_opens_the_picked_files_history_and_restores_the_sco
         .send(Message::HistoryLoaded(id, stale, label, Err("late".into())))
         .await;
     assert_eq!(ui.app.active_tab().expect("tab").history.revision(), None);
-    assert!(ui.shows("Find ⌘F"));
+    assert!(ui.shows("Find in history ⌘F"));
 }
 
 #[tokio::test]
@@ -417,7 +415,7 @@ async fn history_file_search_scrolls_the_files_list_to_the_picked_file_once() {
         repo.commit_all("touch the last file");
     })
     .await;
-    let _ = ui.click("Find ⌘F").await;
+    let _ = ui.click("Find in history ⌘F").await;
     let _ = ui.send(search_query("dir3/file39")).await;
     let _ = ui.send(enter()).await;
     let first = ui.app.active_tab().expect("tab").history.loaded_commits();
@@ -467,11 +465,11 @@ async fn history_file_search_on_a_branch_keeps_its_tip_and_returns_to_it() {
             crate::features::sidebar::Selection::Ref("refs/heads/pinned".into()),
         )))
         .await;
-    let _ = ui.click("Find ⌘F").await;
+    let _ = ui.click("Find in history ⌘F").await;
     let _ = ui.send(search_query("src/core")).await;
     let _ = ui
         .send(Message::History(history::Message::Search(
-            history::search::Message::Activate(0),
+            history::search::Message::Activate(history::search::Row::File(0)),
         )))
         .await;
     assert!(ui.shows("showing: pinned · src/core.rs"));
@@ -499,26 +497,21 @@ async fn history_file_search_on_a_branch_keeps_its_tip_and_returns_to_it() {
 #[tokio::test]
 async fn history_file_search_dismiss_and_stale_rows_do_not_open_a_file() {
     let mut ui = Ui::open_with(renamed_file_repo).await;
-    let _ = ui.click("Find ⌘F").await;
+    let _ = ui.click("Find in history ⌘F").await;
     let _ = ui.send(search_query("zzz-no-such-file")).await;
-    assert!(ui.shows("no files match"));
+    assert!(ui.shows("No matching files"));
+    assert!(ui.shows("No matching commits on all branches"));
     let _ = ui.send(enter()).await;
     let _ = ui
         .send(Message::History(history::Message::Search(
-            history::search::Message::Activate(0),
+            history::search::Message::Activate(history::search::Row::File(0)),
         )))
         .await;
     let tab = ui.app.active_tab().expect("tab");
-    assert!(tab.history.file_search_is_open());
+    assert!(tab.history.search_is_open());
     assert_eq!(tab.history.revision(), None);
     let _ = ui.send(esc()).await;
-    assert!(
-        !ui.app
-            .active_tab()
-            .expect("tab")
-            .history
-            .file_search_is_open()
-    );
+    assert!(!ui.app.active_tab().expect("tab").history.search_is_open());
     assert_eq!(ui.app.active_tab().expect("tab").history.revision(), None);
 }
 
@@ -534,14 +527,14 @@ fn command_f() -> Message {
 #[tokio::test]
 async fn command_f_opens_the_history_find_from_anywhere_in_the_main_window() {
     let mut ui = Ui::open_with(renamed_file_repo).await;
-    assert!(ui.shows("Find ⌘F"));
+    assert!(ui.shows("Find in history ⌘F"));
 
     // From the working tree: History comes to the front, hidden or not.
     ui.app.settings.appearance.show_history = false;
     let _ = ui.send(Message::CodeView(diff_view::Role::Local)).await;
     let _ = ui.send(command_f()).await;
     let tab = ui.app.active_tab().expect("tab");
-    assert!(tab.history.file_search_is_open());
+    assert!(tab.history.search_is_open());
     assert_eq!(tab.code_view, diff_view::Role::Commit);
     assert!(ui.app.settings.appearance.show_history);
 
@@ -549,7 +542,7 @@ async fn command_f_opens_the_history_find_from_anywhere_in_the_main_window() {
     let _ = ui.send(search_query("src/core")).await;
     let _ = ui.send(command_f()).await;
     let history = &ui.app.active_tab().expect("tab").history;
-    assert!(history.file_search_is_open());
+    assert!(history.search_is_open());
     assert_eq!(
         history.file_search_state().label_for_hit(0),
         Some("src/core.rs")
@@ -557,21 +550,9 @@ async fn command_f_opens_the_history_find_from_anywhere_in_the_main_window() {
 
     // Esc closes it, ⌘F opens it again.
     let _ = ui.send(esc()).await;
-    assert!(
-        !ui.app
-            .active_tab()
-            .expect("tab")
-            .history
-            .file_search_is_open()
-    );
+    assert!(!ui.app.active_tab().expect("tab").history.search_is_open());
     let _ = ui.send(command_f()).await;
-    assert!(
-        ui.app
-            .active_tab()
-            .expect("tab")
-            .history
-            .file_search_is_open()
-    );
+    assert!(ui.app.active_tab().expect("tab").history.search_is_open());
 }
 
 #[tokio::test]
@@ -583,26 +564,359 @@ async fn command_f_in_a_file_history_explains_how_to_search_again() {
     assert!(ui.shows("showing: HEAD · src/core.rs"));
 
     let _ = ui.send(command_f()).await;
-    assert!(
-        !ui.app
-            .active_tab()
-            .expect("tab")
-            .history
-            .file_search_is_open()
-    );
+    assert!(!ui.app.active_tab().expect("tab").history.search_is_open());
     assert!(ui.flash().contains("close this file history"));
+}
+
+fn nav_key(key: crate::nav::Key) -> Message {
+    Message::KeyInput(focus::KeyInput {
+        shortcut: None,
+        menu: None,
+        nav: Some(crate::nav::Nav::plain(key)),
+        chord: None,
+    })
+}
+
+#[tokio::test]
+async fn history_search_finds_commits_and_files_with_one_query() {
+    use crate::nav::Key;
+    use history::search::Row;
+
+    let mut ui = Ui::open_with(renamed_file_repo).await;
+    let _ = ui.click("Find in history ⌘F").await;
+    let selected = |ui: &Ui| {
+        let history = &ui.app.active_tab().expect("tab").history;
+        history.search_state().expect("search is open").selected()
+    };
+    assert!(!ui.shows("unrelated.txt"), "the tree is not listed");
+
+    // `core` is in three messages and two paths: the commits come first.
+    let _ = ui.send(search_query("core")).await;
+    assert!(ui.shows("on all branches"));
+    assert!(ui.shows("files at HEAD"));
+    assert_eq!(selected(&ui), Some(Row::Commit(0)));
+    assert!(ui.shows(
+        "3 commits · 2 file histories · ⇥ next section · ↑↓ move · ⏎ show commit · esc close"
+    ));
+    let _ = ui.send(nav_key(Key::Tab)).await;
+    assert_eq!(selected(&ui), Some(Row::File(0)));
+    assert!(ui.shows(
+        "3 commits · 2 file histories · ⇥ next section · ↑↓ move · ⏎ show file history · esc close"
+    ));
+    let _ = ui.send(nav_key(Key::Tab)).await;
+    assert_eq!(selected(&ui), Some(Row::Commit(0)));
+
+    // Another range searches both again and keeps the query.
+    let _ = ui
+        .send(Message::History(history::Message::ToggleAllBranches))
+        .await;
+    assert!(ui.shows("on HEAD"));
+    assert_eq!(selected(&ui), Some(Row::Commit(0)));
+
+    let _ = ui.send(enter()).await;
+    let tab = ui.app.active_tab().expect("tab");
+    assert!(!tab.history.search_is_open());
+    assert!(tab.history.searched_file().is_none());
+    assert!(tab.history.selected().is_some());
+}
+
+#[tokio::test]
+async fn find_in_files_opens_over_the_history_search_and_esc_returns_to_it() {
+    let mut ui = Ui::open_with(renamed_file_repo).await;
+    let _ = ui.click("Find in history ⌘F").await;
+    let _ = ui.send(search_query("core")).await;
+    let key = |shortcut| {
+        Message::KeyInput(focus::KeyInput {
+            shortcut: Some(shortcut),
+            menu: None,
+            nav: None,
+            chord: None,
+        })
+    };
+    let _ = ui.send(key(Shortcut::FindInFiles)).await;
+    assert_eq!(modal(&ui.app), Some("find in files"));
+
+    // Refs that change behind the window search again, without a focus task
+    // on top. (The first restart takes the one filter job there is.)
+    let _ = ui.app.restart_history_search();
+    let search_only = ui.app.restart_history_search().units();
+    let history = &mut ui.app.active_tab_mut().expect("tab").history;
+    history.search_scope = None;
+    assert_eq!(
+        ui.app.sync_history_search().units(),
+        search_only,
+        "the window keeps the keyboard"
+    );
+
+    let _ = ui.send(esc()).await;
+    assert_eq!(modal(&ui.app), None);
+    let search = ui.app.active_tab().expect("tab").history.search_state();
+    assert_eq!(search.expect("still open").query(), "core");
+}
+
+async fn command(ui: &mut Ui, shortcut: Shortcut) {
+    let _ = ui
+        .send(Message::KeyInput(focus::KeyInput {
+            shortcut: Some(shortcut),
+            menu: None,
+            nav: None,
+            chord: None,
+        }))
+        .await;
+}
+
+#[tokio::test]
+async fn gf_shortcuts_work_while_the_history_search_is_open() {
+    let mut ui = Ui::open_with(renamed_file_repo).await;
+    ui.moves_focus = true;
+    let _ = ui.click("Find in history ⌘F").await;
+    let _ = ui.send(search_query("core")).await;
+    let query = |ui: &Ui| {
+        let history = &ui.app.active_tab().expect("tab").history;
+        history.search_state().map(|s| s.query().to_owned())
+    };
+
+    let refs = ui.app.settings.appearance.show_refs;
+    command(&mut ui, Shortcut::ToggleRefs).await;
+    assert_ne!(ui.app.settings.appearance.show_refs, refs);
+    ui.type_in("x").await;
+    assert_eq!(
+        query(&ui).as_deref(),
+        Some("corex"),
+        "the field keeps the keyboard when a panel beside it goes"
+    );
+
+    command(&mut ui, Shortcut::New).await;
+    assert_eq!(modal(&ui.app), Some("menu"));
+    let _ = ui.send(esc()).await;
+    assert_eq!(modal(&ui.app), None);
+
+    command(&mut ui, Shortcut::Settings).await;
+    assert_eq!(modal(&ui.app), Some("settings"));
+    let _ = ui.send(esc()).await;
+
+    command(&mut ui, Shortcut::Open).await;
+    assert_eq!(modal(&ui.app), Some("picker"));
+    let _ = ui.send(esc()).await;
+    assert_eq!(modal(&ui.app), None);
+
+    command(&mut ui, Shortcut::FocusPrompt).await;
+    assert!(ui.app.typing);
+    assert!(!ui.app.history_search_can_type(), "the prompt has the keys");
+    assert_eq!(query(&ui).as_deref(), Some("corex"), "still there");
+}
+
+#[tokio::test]
+async fn undo_in_the_history_search_is_about_its_text() {
+    let mut ui = Ui::open_with(renamed_file_repo).await;
+    ui.moves_focus = true;
+    let _ = ui.click("Find in history ⌘F").await;
+    let fx = ui
+        .send(Message::KeyInput(focus::KeyInput {
+            shortcut: Some(Shortcut::Undo),
+            menu: None,
+            nav: None,
+            chord: None,
+        }))
+        .await;
+    assert!(ui.app.dialog.is_none());
+    assert!(ui.app.flash.is_none(), "gf's own undo did not run: {fx:?}");
+}
+
+#[tokio::test]
+async fn the_history_search_takes_no_keys_while_another_view_is_shown() {
+    let mut ui = Ui::open_with(|repo| {
+        renamed_file_repo(repo);
+        repo.write("a-new.txt", "x\n");
+        repo.write("b-new.txt", "x\n");
+    })
+    .await;
+    ui.moves_focus = true;
+    let _ = ui.click("Find in history ⌘F").await;
+    let _ = ui.send(search_query("core")).await;
+    let selected = |ui: &Ui| {
+        let history = &ui.app.active_tab().expect("tab").history;
+        history.search_state().expect("still open").selected()
+    };
+    let before = selected(&ui);
+
+    command(&mut ui, Shortcut::CodeView(diff_view::Role::Local)).await;
+    assert_eq!(
+        ui.app.active_tab().expect("tab").code_view,
+        diff_view::Role::Local
+    );
+    let _ = ui.send(nav_key(crate::nav::Key::Down)).await;
+    assert_eq!(selected(&ui), before, "the arrows went to the files");
+    let _ = ui.send(esc()).await;
+    assert_eq!(selected(&ui), before, "Esc did not close what is behind");
+
+    // Back in History it has the keyboard again, as it was.
+    command(&mut ui, Shortcut::CodeView(diff_view::Role::Commit)).await;
+    ui.type_in("x").await;
+    let query = |ui: &Ui| {
+        let history = &ui.app.active_tab().expect("tab").history;
+        history.search_state().expect("open").query().to_owned()
+    };
+    assert_eq!(query(&ui), "corex");
+
+    // ⌘F from another view brings it to the front too.
+    command(&mut ui, Shortcut::ToggleLocal).await;
+    command(&mut ui, Shortcut::FindInFile).await;
+    assert!(ui.app.history_search_can_type());
+    assert_eq!(query(&ui), "corex");
+}
+
+#[tokio::test]
+async fn a_narrower_history_search_is_drawn_after_the_long_list_was_scrolled() {
+    use crate::widgets::virtual_list::ScrollPos;
+
+    let mut ui = Ui::open_with(|repo| {
+        for i in 0..60 {
+            repo.git(&["commit", "--allow-empty", "-m", &format!("Fix thing {i}")]);
+        }
+    })
+    .await;
+    let _ = ui.click("Find in history ⌘F").await;
+    let _ = ui.send(search_query("fix thing")).await;
+    let height = history::search::row_height(&ui.app.tokens);
+    let scrolled = ScrollPos {
+        offset: height * 40.0,
+        height: height * 10.0,
+        content: height * 64.0,
+        ..ScrollPos::default()
+    };
+    let _ = ui
+        .send(Message::History(history::Message::Search(
+            history::search::Message::Scrolled(scrolled),
+        )))
+        .await;
+    // Few enough rows that the list does not scroll, so it reports nothing.
+    let _ = ui.send(search_query("fix thing 42")).await;
+    assert!(ui.shows("No matching files"), "the rows are drawn");
+}
+
+#[tokio::test]
+async fn the_history_search_leaves_the_refs_panel_its_keys() {
+    use crate::features::sidebar;
+    use crate::nav::Key;
+
+    let mut ui = Ui::open_with(|repo| {
+        renamed_file_repo(repo);
+        for name in ["one", "three", "two"] {
+            repo.git(&["branch", name]);
+        }
+    })
+    .await;
+    ui.moves_focus = true;
+    let _ = ui.click("Find in history ⌘F").await;
+    let _ = ui.send(search_query("core")).await;
+    // Pressed in the window the keys go to: a click takes the focus.
+    let shown = |ui: &mut Ui, label: &str| {
+        ui.settle();
+        let found = ui.targets().into_iter().find(|t| t.label.contains(label));
+        found.expect("on screen")
+    };
+    let revision = |ui: &Ui| {
+        let history = &ui.app.active_tab().expect("tab").history;
+        assert!(history.search_is_open());
+        history.revision().map(str::to_owned)
+    };
+
+    // Each step searches another range; the arrows stay with the branches.
+    let target = shown(&mut ui, "one");
+    ui.click_into(&target).await;
+    assert_eq!(revision(&ui).as_deref(), Some("refs/heads/one"));
+    ui.type_in("x").await;
+    let query = |ui: &Ui| {
+        let history = &ui.app.active_tab().expect("tab").history;
+        history.search_state().expect("open").query().to_owned()
+    };
+    assert_eq!(query(&ui), "core", "the search did not take the keyboard");
+    let _ = ui.send(nav_key(Key::Down)).await;
+    assert_eq!(revision(&ui).as_deref(), Some("refs/heads/three"));
+
+    // From the search straight into the filter, and typing there while refs
+    // change in the background.
+    let task = ui.app.focus_shown_history_search();
+    let _ = ui.finish(task).await;
+    let id = iced::widget::Id::new(sidebar::REFS_FILTER_ID);
+    let filter = ui.simulator().find(iced_test::selector::id(id));
+    let target = Target {
+        at: filter.expect("on screen").bounds().center(),
+        label: String::new(),
+    };
+    ui.click_into(&target).await;
+    ui.app
+        .active_tab_mut()
+        .expect("tab")
+        .history
+        .search_scope
+        .take();
+    let task = ui.app.sync_history_search();
+    let _ = ui.finish(task).await;
+    ui.type_in("tw").await;
+    assert_eq!(query(&ui), "core", "the letters went to the filter");
+    assert!(ui.app.pointer.field_at_key().is(sidebar::REFS_FILTER_ID));
+
+    // The search takes the keyboard back when it is used.
+    let target = shown(&mut ui, "back to all");
+    ui.click_into(&target).await;
+    ui.type_in("x").await;
+    assert_eq!(query(&ui), "corex");
+}
+
+#[tokio::test]
+async fn enter_waits_for_the_commits_and_a_failure_leaves_the_files() {
+    use crate::nav::Key;
+    use history::search::Row;
+
+    let mut ui = Ui::open_with(renamed_file_repo).await;
+    let _ = ui.click("Find in history ⌘F").await;
+    let _ = ui.send(search_query("core")).await;
+    let selected = |ui: &Ui| {
+        let history = &ui.app.active_tab().expect("tab").history;
+        history.search_state().expect("search is open").selected()
+    };
+    // The moment the files are in and the commits are not.
+    let history = &mut ui.app.active_tab_mut().expect("tab").history;
+    history
+        .search_state_mut()
+        .expect("search")
+        .pending(history::search::Section::Commits);
+    let _ = ui.send(enter()).await;
+    assert!(
+        ui.app.active_tab().expect("tab").history.search_is_open(),
+        "⏎ did not open the file that was there first"
+    );
+
+    let tab = ui.app.active_tab().expect("tab");
+    let (id, generation) = (tab.repo.id(), tab.history.commit_search.generation);
+    let _ = ui
+        .send(Message::CommitSearchFinished(
+            id,
+            generation,
+            Err("fatal: bad object".into()),
+        ))
+        .await;
+    assert!(ui.shows("fatal: bad object"));
+    assert_eq!(selected(&ui), Some(Row::File(0)));
+
+    let _ = ui.send(nav_key(Key::Up)).await;
+    let _ = ui.send(enter()).await;
+    assert!(!ui.shows("fatal: bad object"), "⏎ on the failure retries");
+    assert_eq!(selected(&ui), Some(Row::Commit(0)));
 }
 
 #[tokio::test]
 async fn history_file_search_closes_when_switching_tabs() {
     let mut ui = Ui::open().await;
-    let _ = ui.click("Find ⌘F").await;
+    let _ = ui.click("Find in history ⌘F").await;
     assert!(
         ui.app
             .active_tab()
             .expect("first tab")
             .history
-            .file_search_is_open()
+            .search_is_open()
     );
 
     let other = Fixture::new();
@@ -610,13 +924,13 @@ async fn history_file_search_closes_when_switching_tabs() {
     ui.others.push(other);
     let _ = ui.send(Message::Open(path)).await;
     assert_eq!(ui.app.active, 1);
-    assert!(!ui.app.tabs[0].history.file_search_is_open());
+    assert!(!ui.app.tabs[0].history.search_is_open());
 
-    let _ = ui.click("Find ⌘F").await;
-    assert!(ui.app.tabs[1].history.file_search_is_open());
+    let _ = ui.click("Find in history ⌘F").await;
+    assert!(ui.app.tabs[1].history.search_is_open());
     let _ = ui.send(Message::Tabs(tabs::Message::Select(0))).await;
     assert_eq!(ui.app.active, 0);
-    assert!(!ui.app.tabs[1].history.file_search_is_open());
+    assert!(!ui.app.tabs[1].history.search_is_open());
 }
 
 #[tokio::test]
@@ -1208,11 +1522,11 @@ async fn reselecting_an_open_conflict_keeps_its_choices() {
     let _ = ui.right_click("a.txt").await;
     let opened = ui.click("open resolver").await;
     assert!(!opened.change_reselected);
-    assert!(ui.shows("RESOLVE CONFLICT"));
+    assert!(ui.shows("files · 0 of"));
 
     let _ = ui
         .send(Message::Conflict(
-            crate::features::conflict_view::Message::Choose(0, gf_git::conflict::Choice::Ours),
+            crate::features::conflict_view::Message::AcceptOnly(0, gf_git::Side::Ours),
         ))
         .await;
     let _ = ui
@@ -1221,20 +1535,17 @@ async fn reselecting_an_open_conflict_keeps_its_choices() {
             changes::Group::Conflicts,
         )))
         .await;
-    assert!(ui.shows("all conflicts chosen"));
+    assert!(ui.shows("all conflicts resolved"));
     let _ = ui.send(command_f()).await;
     assert_eq!(modal(&ui.app), Some("conflict resolver"));
-    assert!(
-        !ui.app
-            .active_tab()
-            .expect("tab")
-            .history
-            .file_search_is_open()
-    );
+    assert!(!ui.app.active_tab().expect("tab").history.search_is_open());
+    assert!(resolver(&ui).find_is_open(), "in the result instead");
+    let _ = ui.send(esc()).await;
+    assert_eq!(modal(&ui.app), Some("conflict resolver"));
     let _ = ui.send(esc()).await;
     assert_eq!(modal(&ui.app), None);
     let _ = ui.click("a.txt").await;
-    assert!(ui.shows("all conflicts chosen"));
+    assert!(ui.shows("all conflicts resolved"));
 }
 
 #[tokio::test]
@@ -1254,17 +1565,12 @@ async fn a_horizontal_wheel_scrolls_only_the_pointed_conflict_pane() {
     )
     .await;
     let _ = ui.click("a.txt").await;
-    let targets = ui.targets();
-    // The rightmost of each: the sidebar behind the resolver has a `«` too.
-    let at = |name: &str| {
-        targets
-            .iter()
-            .filter(|t| t.label == name)
-            .max_by(|a, b| a.at.x.total_cmp(&b.at.x))
-            .expect("side action")
-            .at
-    };
-    let points = [at("»"), at("«")];
+    // On the code, left of the middle of each side.
+    let accept = ["»", "«"].map(|glyph| icons(&ui, glyph)[0].at);
+    let points = [
+        Point::new(accept[0].x - 200.0, accept[0].y),
+        Point::new(accept[1].x + 200.0, accept[1].y),
+    ];
     let can_choose = |ui: &Ui, point| {
         let mut sim = ui.simulator();
         sim.point_at(point);
@@ -1275,7 +1581,7 @@ async fn a_horizontal_wheel_scrolls_only_the_pointed_conflict_pane() {
         sim.into_messages().any(|m| {
             matches!(
                 m,
-                Message::Conflict(crate::features::conflict_view::Message::Choose(..))
+                Message::Conflict(crate::features::conflict_view::Message::Accept(..))
             )
         })
     };
@@ -1287,7 +1593,6 @@ async fn a_horizontal_wheel_scrolls_only_the_pointed_conflict_pane() {
             .pan()
     };
     for (side, point) in points.into_iter().enumerate() {
-        assert!(can_choose(&ui, point));
         let messages = {
             let mut sim = ui.simulator();
             sim.point_at(point);
@@ -1303,8 +1608,8 @@ async fn a_horizontal_wheel_scrolls_only_the_pointed_conflict_pane() {
         if side == 0 {
             assert_eq!(moved[2], 0.0, "the right pane stayed in place");
         }
-        // The choice buttons stay put while the code pans.
-        assert!(can_choose(&ui, point), "side {side} lost its button");
+        // The buttons stay put while the code pans.
+        assert!(can_choose(&ui, accept[side]), "side {side} lost its button");
     }
 }
 
@@ -1329,24 +1634,15 @@ async fn choosing_different_sides_in_one_file_preserves_the_context_when_staged(
     .await;
     let _ = ui.click("retry.txt").await;
     assert!(ui.shows("Result"));
-    assert!(ui.shows("use entire left file"));
-    assert!(ui.shows("use entire right file"));
-    // Feature's arrows sit right of main's (the sidebar has a `«` too).
-    let targets = ui.targets();
-    let left = targets
-        .iter()
-        .filter(|t| t.label == "»")
-        .map(|t| t.at.x)
-        .fold(f32::INFINITY, f32::min);
-    let buttons: Vec<_> = targets
-        .into_iter()
-        .filter(|t| t.label == "«" && t.at.x > left)
-        .collect();
-    assert_eq!(buttons.len(), 2, "one arrow per conflict");
-    let _ = ui.click_at(&buttons[1], mouse::Button::Left).await;
-    let _ = ui.click("»").await;
+    assert_eq!(icons(&ui, "[ use whole file ]").len(), 2, "one per side");
+    assert_eq!(icons(&ui, "«").len(), 2, "one per conflict");
+    // Take the right side and leave out the left one, then the reverse.
+    click_icon(&mut ui, "«", 1).await;
+    let _ = ui.send(resolver_key(Key::Char('3'))).await;
+    click_icon(&mut ui, "»", 0).await;
+    let _ = ui.send(resolver_key(Key::Char('4'))).await;
     assert!(ui.shows("Result"));
-    assert!(ui.shows("all conflicts chosen"));
+    assert!(ui.shows("all conflicts resolved"));
     let _ = ui.click("save & stage").await;
     assert_eq!(
         ui.fixture.repo.git(&["show", ":retry.txt"]),
@@ -1367,34 +1663,389 @@ async fn rebase_conflict_names_the_replayed_branch_and_current_result() {
     let _ = ui.click("a.txt").await;
     assert!(ui.shows("Rebased so far"));
     assert!(ui.shows("Replaying main"));
-    assert!(ui.shows("1 file left to stage"));
+    assert!(ui.shows("0 of 1 staged"));
+    // In a rebase that is the branch rebased onto.
+    assert!(!ui.shows("ours") && !ui.shows("theirs"));
 }
 
 #[tokio::test]
-async fn the_second_arrow_adds_its_side_after_the_first() {
-    let mut ui = working_tree(
-        Ui::open_with(|repo| {
-            diverged(repo);
-            let _ = repo.git_output(&["merge", "feature"]);
-        })
-        .await,
+async fn the_first_side_taken_replaces_the_base_and_the_other_goes_below() {
+    // In the order they were pressed.
+    for (first, second, staged) in [("»", "↓", "ours\ntheirs"), ("«", "↓", "theirs\nours")] {
+        let mut ui = resolver_on("c.txt", ["base\n", "ours\n", "theirs\n"]).await;
+        assert_eq!(resolver(&ui).result(), "base\n");
+        click_icon(&mut ui, first, 0).await;
+        assert_eq!(resolver(&ui).unresolved(), Some(1), "the other side waits");
+        let _ = ui.click(second).await;
+        assert!(ui.shows("all conflicts resolved"));
+        assert!(icons(&ui, "»").is_empty() && icons(&ui, "↓").is_empty());
+        let _ = ui.click("save & stage").await;
+        assert_eq!(ui.fixture.repo.git(&["show", ":c.txt"]), staged);
+    }
+}
+
+#[tokio::test]
+async fn every_button_of_a_conflict_has_a_key() {
+    for (keys, result) in [
+        ("14", "ours\n"),
+        ("23", "theirs\n"),
+        ("12", "ours\ntheirs\n"),
+        ("21", "theirs\nours\n"),
+        ("k", "base\n"),
+        ("34", "base\n"),
+        ("12rk", "base\n"),
+    ] {
+        let mut ui = resolver_on("c.txt", ["base\n", "ours\n", "theirs\n"]).await;
+        for key in keys.chars() {
+            assert_ne!(resolver(&ui).unresolved(), None);
+            let _ = ui.send(resolver_key(Key::Char(key))).await;
+        }
+        assert_eq!(resolver(&ui).unresolved(), Some(0), "{keys}");
+        assert_eq!(resolver(&ui).result(), result, "{keys}");
+    }
+    // Nothing is left to press: the reason is said, and nothing changes.
+    let mut ui = resolver_on("c.txt", ["base\n", "ours\n", "theirs\n"]).await;
+    for key in ['1', '4', '2'] {
+        let _ = ui.send(resolver_key(Key::Char(key))).await;
+    }
+    assert!(ui.shows("r opens the conflict again"));
+    assert_eq!(resolver(&ui).result(), "ours\n");
+}
+
+#[tokio::test]
+async fn a_click_with_command_takes_one_side_and_leaves_the_other_out() {
+    let mut ui = resolver_on("c.txt", ["base\n", "ours\n", "theirs\n"]).await;
+    ui.app.modifiers = iced::keyboard::Modifiers::COMMAND;
+    click_icon(&mut ui, "«", 0).await;
+    assert_eq!(resolver(&ui).unresolved(), Some(0));
+    assert_eq!(resolver(&ui).result(), "theirs\n");
+}
+
+#[tokio::test]
+async fn conflicts_over_different_words_are_put_together_at_once() {
+    let gap = "1\n2\n3\n4\n5\n6\n";
+    let file = |line: &str, end: &str| format!("{line}\n{gap}{end}\n");
+    let mut ui = resolver_on(
+        "c.txt",
+        [
+            &file("let retries = 3, wait = 10;", "base"),
+            &file("let retries = 5, wait = 10;", "ours"),
+            &file("let retries = 3, wait = 20;", "theirs"),
+        ],
     )
     .await;
-    let _ = ui.click("a.txt").await;
-    assert!(ui.shows("1 file left to stage"));
-    let _ = ui.click("»").await;
-    assert!(ui.shows("all conflicts chosen"));
-    // main is in: its arrow turns into a check, feature's still adds.
-    let arrows = ui.targets();
-    assert!(!arrows.iter().any(|t| t.label == "»"));
-    let theirs = arrows
-        .iter()
-        .filter(|t| t.label == "«")
-        .max_by(|a, b| a.at.x.total_cmp(&b.at.x))
-        .expect("feature's arrow");
-    let _ = ui.click_at(theirs, mouse::Button::Left).await;
+    assert_eq!(icons(&ui, "✦").len(), 1, "only where it can");
+    let _ = ui.click("resolve simple").await;
+    assert_eq!(resolver(&ui).unresolved(), Some(1));
+    let result = resolver(&ui).result();
+    assert!(
+        result.starts_with("let retries = 5, wait = 20;\n"),
+        "{result}"
+    );
+    assert!(icons(&ui, "✦").is_empty());
+    let _ = ui.send(resolver_key(Key::Char('s'))).await;
+    assert!(ui.shows("no conflict here is simple"));
+}
+
+#[tokio::test]
+async fn starting_over_asks_and_can_be_undone() {
+    let mut ui = two_blocks().await;
+    let original = resolver(&ui).result();
+    for key in ['1', '4'] {
+        let _ = ui.send(resolver_key(Key::Char(key))).await;
+    }
+    let chosen = resolver(&ui).result();
+    let _ = ui.click("start over").await;
+    assert!(ui.app.dialog.is_some());
+    assert_eq!(resolver(&ui).result(), chosen, "nothing yet");
+    let _ = ui.send(Message::Dialog(dialog::Message::Submit)).await;
+    assert_eq!(resolver(&ui).result(), original);
+    assert_eq!(resolver(&ui).unresolved(), Some(2));
+    let _ = ui.send(resolver_shortcut(Shortcut::Undo)).await;
+    assert_eq!(resolver(&ui).result(), chosen);
+}
+
+#[tokio::test]
+async fn the_base_is_the_result_until_something_is_taken() {
+    let file = |side: &str| format!("start\n{side}\nend\n");
+    let mut ui = resolver_on("c.txt", [&file("base"), &file("ours"), &file("theirs")]).await;
+    assert_eq!(resolver(&ui).result(), "start\nbase\nend\n");
+    assert_eq!(resolver(&ui).unresolved(), Some(1));
+    click_icon(&mut ui, "✓", 0).await;
+    assert_eq!(resolver(&ui).unresolved(), Some(0));
+    click_icon(&mut ui, "↺", 0).await;
+    assert_eq!(resolver(&ui).unresolved(), Some(1));
+    let _ = ui.send(resolver_shortcut(Shortcut::Undo)).await;
     let _ = ui.click("save & stage").await;
-    assert_eq!(ui.fixture.repo.git(&["show", ":a.txt"]), "main\nfeature");
+    assert_eq!(ui.fixture.repo.git(&["show", ":c.txt"]), "start\nbase\nend");
+}
+
+#[tokio::test]
+async fn the_conflicted_files_drop_down_from_the_header() {
+    let mut ui = two_conflicts().await;
+    let _ = ui.click("files · 0 of 2 staged").await;
+    assert!(ui.shows("1 left"), "of the open file");
+    // The last of that name: the changes behind the resolver list it too.
+    let in_list = |ui: &Ui, name: &str| {
+        let found = ui.targets().into_iter().rfind(|t| t.label == name);
+        found.unwrap_or_else(|| panic!("no {name}"))
+    };
+    let b = in_list(&ui, "b.txt");
+    let _ = ui.click_at(&b, mouse::Button::Left).await;
+    assert_eq!(resolver(&ui).path, PathBuf::from("b.txt"));
+    assert!(!resolver(&ui).lists_files(), "out of the way again");
+    assert!(!ui.shows("1 left"));
+
+    let _ = ui.click("files · 0 of 2 staged").await;
+    let a = in_list(&ui, "a.txt");
+    let _ = ui.click_at(&a, mouse::Button::Left).await;
+    assert_eq!(resolver(&ui).path, PathBuf::from("a.txt"));
+    let _ = ui.send(take_only(0, Side::Ours)).await;
+    let _ = ui.click("files · 0 of 2 staged").await;
+    assert!(ui.shows("ready"));
+    // A click elsewhere closes it.
+    let title = in_list(&ui, "feature");
+    let _ = ui.click_at(&title, mouse::Button::Left).await;
+    assert!(!resolver(&ui).lists_files());
+    let _ = ui.click("save & stage").await;
+    let _ = ui.click("files · 1 of 2 staged").await;
+    assert!(ui.shows("restore"), "of the staged one");
+}
+
+#[tokio::test]
+async fn the_keys_walk_the_list_of_files() {
+    let mut ui = two_conflicts().await;
+    let _ = ui.send(resolver_key(Key::Char('f'))).await;
+    assert!(resolver(&ui).lists_files());
+    let _ = ui.send(resolver_key(Key::Down)).await;
+    let _ = ui.send(resolver_key(Key::Down)).await;
+    assert_eq!(resolver(&ui).pointed_file(), Some(1), "stops at the last");
+    let _ = ui.send(resolver_key(Key::Enter)).await;
+    assert_eq!(resolver(&ui).path, PathBuf::from("b.txt"));
+    let _ = ui.send(resolver_key(Key::Char('f'))).await;
+    let _ = ui.send(resolver_shortcut(Shortcut::Escape)).await;
+    assert!(!resolver(&ui).lists_files(), "Esc closes the list only");
+}
+
+#[tokio::test]
+async fn typing_in_a_conflict_without_lines_stays_in_it() {
+    let texts = ["a\nz\n", "a\nours\nz\n", "a\ntheirs\nz\n"];
+    let mut ui = resolver_on("c.txt", texts).await;
+    assert_eq!(resolver(&ui).result(), "a\nz\n");
+    let _ = ui.send(resolver_key(Key::Char('e'))).await;
+    let _ = ui.send(act(Typed::Type("both".into()))).await;
+    assert_eq!(resolver(&ui).result(), "a\nboth\nz\n");
+    // It is the conflict that was edited: opening it again takes that out.
+    let _ = ui.send(resolver_key(Key::Char('r'))).await;
+    assert_eq!(resolver(&ui).result(), "a\nz\n");
+    for _ in 0..3 {
+        let _ = ui.send(resolver_shortcut(Shortcut::Undo)).await;
+    }
+    assert_eq!(resolver(&ui).result(), "a\nz\n");
+}
+
+#[tokio::test]
+async fn the_last_file_staged_is_taken_back_with_the_button() {
+    let mut ui = resolver_on("c.txt", ["base\n", "ours\n", "theirs\n"]).await;
+    let _ = ui.send(take_only(0, Side::Ours)).await;
+    let _ = ui.click("save & stage").await;
+    assert!(resolver(&ui).is_resolved());
+    click_icon(&mut ui, "[ ↶ ]", 0).await;
+    assert!(!resolver(&ui).is_resolved());
+}
+
+#[tokio::test]
+async fn a_file_being_saved_is_not_left_and_a_failed_save_frees_it() {
+    let mut ui = two_conflicts().await;
+    let _ = ui.send(take_only(0, Side::Ours)).await;
+    let tab = ui.app.active_tab_mut().expect("tab");
+    tab.conflict.as_mut().expect("resolver").saving(true);
+    for key in [Key::Char('f'), Key::Down, Key::Enter] {
+        let _ = ui.send(resolver_key(key)).await;
+    }
+    assert_eq!(resolver(&ui).path, PathBuf::from("a.txt"));
+
+    // Closed in the meantime, it is just as free once the save failed.
+    let _ = ui
+        .send(Message::Conflict(
+            crate::features::conflict_view::Message::Close,
+        ))
+        .await;
+    let id = ui.app.active_tab().expect("tab").repo.id();
+    let _ = ui
+        .send(Message::OpDone {
+            repo: id,
+            label: "resolve a.txt".into(),
+            kind: OpKind::ResolveConflict("a.txt".into()),
+            result: Err(gf_core::GfError::InvalidOid("x".into())),
+            step: None,
+        })
+        .await;
+    let _ = ui
+        .send(Message::Changes(changes::Message::Select(
+            "a.txt".into(),
+            changes::Group::Conflicts,
+        )))
+        .await;
+    assert_eq!(resolver(&ui).path, PathBuf::from("a.txt"));
+    let _ = ui.send(press_result(0)).await;
+    let _ = ui.send(act(Typed::Type("x".into()))).await;
+    assert!(resolver(&ui).result().starts_with('x'));
+}
+
+#[tokio::test]
+async fn undo_and_redo_have_buttons_too() {
+    let mut ui = resolver_on("c.txt", ["base\n", "ours\n", "theirs\n"]).await;
+    let _ = ui.send(press_result(0)).await;
+    let _ = ui.send(act(Typed::Type("typed ".into()))).await;
+    click_icon(&mut ui, "[ ↶ ]", 0).await;
+    assert_eq!(resolver(&ui).result(), "base\n");
+    click_icon(&mut ui, "[ ↷ ]", 0).await;
+    assert_eq!(resolver(&ui).result(), "typed base\n");
+}
+
+#[tokio::test]
+async fn a_right_click_in_the_result_offers_the_edits() {
+    let mut ui = resolver_on("c.txt", ["base\n", "ours\n", "theirs\n"]).await;
+    let keep = icons(&ui, "✓")[0].at;
+    let code = Target {
+        label: String::new(),
+        at: Point::new(keep.x + 80.0, keep.y),
+    };
+    let _ = ui.click_at(&code, mouse::Button::Right).await;
+    let labels = ui.app.menu.as_ref().expect("a menu").labels();
+    for label in ["cut", "copy", "paste", "duplicate", "select all", "find"] {
+        assert!(labels.iter().any(|l| l == label), "{label}: {labels:?}");
+    }
+    assert!(!labels.iter().any(|l| l == "undo"), "nothing to undo yet");
+    let _ = ui.click("duplicate").await;
+    assert_eq!(resolver(&ui).result(), "base\nbase\n");
+    let _ = ui.click_at(&code, mouse::Button::Right).await;
+    let _ = ui.click("undo").await;
+    assert_eq!(resolver(&ui).result(), "base\n");
+    let _ = ui.click_at(&code, mouse::Button::Right).await;
+    let _ = ui.click("cut").await;
+    assert_eq!(resolver(&ui).result(), "", "the whole line");
+}
+
+#[tokio::test]
+async fn find_goes_through_the_result_and_follows_its_changes() {
+    use crate::features::conflict_view::Message as Conflict;
+    let text = |side: &str| format!("one\n{side}\nOne two one\n");
+    let mut ui = resolver_on("c.txt", [&text("base"), &text("ours"), &text("theirs")]).await;
+    let _ = ui.send(resolver_shortcut(Shortcut::FindInFile)).await;
+    let query = |q: &str| Message::Conflict(Conflict::FindQuery(q.into()));
+    let _ = ui.send(query("one")).await;
+    assert!(ui.shows("1 of 3"));
+    let next = resolver_shortcut(Shortcut::FindMatch { back: false });
+    let _ = ui.send(next).await;
+    assert!(ui.shows("2 of 3"));
+    let _ = ui.send(act(Typed::Type("x".into()))).await;
+    assert!(resolver(&ui).result().ends_with("x two one\n"), "selected");
+    assert!(ui.shows("2 of 2"), "looked for again");
+    let _ = ui.send(resolver_shortcut(Shortcut::Escape)).await;
+    assert!(!resolver(&ui).find_is_open(), "Esc closes the search first");
+}
+
+#[tokio::test]
+async fn a_button_acts_on_its_own_conflict_and_makes_it_the_active_one() {
+    let mut ui = two_blocks().await;
+    click_icon(&mut ui, "«", 1).await;
+    assert_eq!(resolver(&ui).active(), 1);
+    assert!(resolver(&ui).result().ends_with("6\ntheirs end\n"));
+    // The keys go on from there.
+    let _ = ui.send(resolver_key(Key::Char('3'))).await;
+    assert_eq!(resolver(&ui).unresolved(), Some(1));
+    assert_eq!(icons(&ui, "»").len(), 1, "of the other conflict");
+}
+
+#[tokio::test]
+async fn the_buttons_of_a_conflict_are_on_one_line_and_in_one_column() {
+    let ui = two_blocks().await;
+    for glyph in ["»", "«", "✓"] {
+        let found = icons(&ui, glyph);
+        assert_eq!(found.len(), 2, "{glyph}");
+        assert!((found[0].at.x - found[1].at.x).abs() < 0.5, "{glyph}");
+    }
+    let [take, keep] = ["»", "✓"].map(|glyph| icons(&ui, glyph)[0].at.y);
+    assert!((take - keep).abs() < 1.0, "{take} {keep}");
+}
+
+/// `c.txt` with a conflict at its start and at its end.
+async fn two_blocks() -> Ui {
+    let gap = "1\n2\n3\n4\n5\n6\n";
+    let file = |side: &str| format!("{side} top\n{gap}{side} end\n");
+    resolver_on("c.txt", [&file("base"), &file("ours"), &file("theirs")]).await
+}
+
+#[tokio::test]
+async fn next_unresolved_stays_in_the_file_until_it_has_none_left() {
+    let mut ui = two_conflicts().await;
+    let _ = ui.send(resolver_key(Key::Char('j'))).await;
+    assert_eq!(
+        resolver(&ui).path,
+        PathBuf::from("a.txt"),
+        "still open here"
+    );
+    let _ = ui.send(take_only(0, Side::Ours)).await;
+    let _ = ui.click("next file").await;
+    assert_eq!(resolver(&ui).path, PathBuf::from("b.txt"));
+
+    let mut ui = two_blocks().await;
+    let mut seen = Vec::new();
+    for _ in 0..3 {
+        let _ = ui.click("next unresolved").await;
+        seen.push(resolver(&ui).active());
+    }
+    assert_eq!(seen, [1, 0, 1], "around the file");
+    let _ = ui.send(resolver_key(Key::Char('k'))).await;
+    for _ in 0..2 {
+        let _ = ui.click("next unresolved").await;
+        assert_eq!(resolver(&ui).active(), 0, "the only one left");
+    }
+}
+
+#[tokio::test]
+async fn choices_go_on_after_a_whole_side_or_an_edit_of_the_result() {
+    let mut ui = two_blocks().await;
+    // One line added between the conflicts: both stay open.
+    let _ = ui.send(press_result(3)).await;
+    let _ = ui.send(act(Typed::Paste("mine\n".into()))).await;
+    assert_eq!(resolver(&ui).unresolved(), Some(2));
+    let _ = ui.send(take_only(0, Side::Ours)).await;
+    let _ = ui.send(take_only(1, Side::Theirs)).await;
+    let expected = "ours top\n1\n2\nmine\n3\n4\n5\n6\ntheirs end\n";
+    assert_eq!(resolver(&ui).result(), expected);
+
+    // A side's file replaces all of it, and one step brings it back.
+    click_icon(&mut ui, "[ use whole file ]", 1).await;
+    assert!(ui.shows("Result · topic's file"));
+    let _ = ui.send(act(Typed::Type("x".into()))).await;
+    assert!(!ui.shows("Result · topic's file"), "no longer that file");
+    for _ in 0..2 {
+        let _ = ui.send(resolver_shortcut(Shortcut::Undo)).await;
+    }
+    let _ = ui.click("save & stage").await;
+    assert_eq!(
+        ui.fixture.repo.git(&["show", ":c.txt"]),
+        expected.trim_end()
+    );
+}
+
+#[tokio::test]
+async fn an_edited_conflict_stays_open_and_a_side_replaces_it_until_command_z() {
+    let mut ui = resolver_on("c.txt", ["base\n", "ours\n", "theirs\n"]).await;
+    let _ = ui.send(act(Typed::SelectAll)).await;
+    let _ = ui.send(act(Typed::Paste("by hand\n".into()))).await;
+    assert_eq!(resolver(&ui).unresolved(), Some(1));
+    assert!(ui.shows("✓ beside a conflict you edited resolves it"));
+    let _ = ui.send(resolver_key(Key::Char('1'))).await;
+    assert_eq!(resolver(&ui).result(), "ours\n");
+    assert!(ui.app.dialog.is_none());
+    let _ = ui.send(resolver_shortcut(Shortcut::Undo)).await;
+    click_icon(&mut ui, "✓", 0).await;
+    let _ = ui.click("save & stage").await;
+    assert_eq!(ui.fixture.repo.git(&["show", ":c.txt"]), "by hand");
 }
 
 #[tokio::test]
@@ -1416,89 +2067,78 @@ async fn command_z_steps_back_and_forth_through_the_choices() {
     )
     .await;
     let _ = ui.click("a.txt").await;
-    let _ = ui.click("»").await;
-    assert!(ui.shows("all conflicts chosen"));
+    let _ = ui.send(take_only(0, Side::Ours)).await;
+    assert!(ui.shows("all conflicts resolved"));
     let _ = ui.send(key(Shortcut::Undo)).await;
-    assert!(
-        ui.shows("1 unresolved block left"),
-        "⌘Z took the choice back"
-    );
+    assert!(ui.shows("1 conflict left"), "⌘Z took the choice back");
     let _ = ui.send(key(Shortcut::Undo)).await;
-    assert!(ui.shows("1 unresolved block left"), "nothing more to undo");
+    assert!(ui.shows("1 conflict left"), "nothing more to undo");
     let _ = ui.send(key(Shortcut::Redo)).await;
-    assert!(ui.shows("all conflicts chosen"), "⌘⇧Z made it again");
+    assert!(ui.shows("all conflicts resolved"), "⌘⇧Z made it again");
     let _ = ui.click("save & stage").await;
     assert_eq!(ui.fixture.repo.git(&["show", ":a.txt"]), "main");
 }
 
 #[tokio::test]
-async fn the_block_editor_grows_with_its_lines_and_the_wheel_scrolls_the_comparison() {
+async fn the_cursor_stays_in_view_and_the_wheel_moves_all_three_texts() {
     use crate::features::conflict_view::Message as Conflict;
-    use iced::widget::text_editor::{Action, Edit};
+    let tail: String = (0..200).map(|i| format!("shared line {i}\n")).collect();
+    let file = |side: &str| format!("{side}\n{tail}");
+    let mut ui = resolver_on("c.txt", [&file("base"), &file("ours"), &file("theirs")]).await;
+    let size = iced::Size::new(1200.0, 420.0);
+    let _ = ui.send(Message::Conflict(Conflict::Resized(size))).await;
+    let _ = ui.send(press_result(0)).await;
+    let _ = ui.send(act(Typed::Paste("typed\n".repeat(60)))).await;
+    let [ours, result, theirs] = resolver(&ui).tops();
+    assert!(
+        (40.0..61.0).contains(&result),
+        "the cursor is in view: {result}"
+    );
+    assert!(ours < 5.0 && theirs < 5.0, "beside what they belong to");
 
-    let tail: String = (0..120).map(|i| format!("shared line {i}\n")).collect();
-    let mut ui = working_tree(
-        Ui::open_with(move |repo| {
-            diverged(repo);
-            repo.git(&["switch", "-q", "feature"]);
-            repo.write("a.txt", &format!("feature\n{tail}"));
-            repo.commit_all("feature tail");
-            repo.git(&["switch", "-q", "main"]);
-            repo.write("a.txt", &format!("main\n{tail}"));
-            repo.commit_all("main tail");
-            let _ = repo.git_output(&["merge", "feature"]);
-        })
-        .await,
-    )
-    .await;
-    let _ = ui.click("a.txt").await;
-    let pencil = ui
-        .targets()
-        .into_iter()
-        .find(|t| t.label == "✎")
-        .expect("edit button");
-    let _ = ui.click_at(&pencil, mouse::Button::Left).await;
-    let state = |ui: &Ui| {
-        let state = ui
-            .app
-            .active_tab()
-            .and_then(|tab| tab.conflict.as_ref())
-            .expect("resolver");
-        (state.active_rows(), state.scroll_offset())
+    // Past the longer stretch the sides go along line by line.
+    let at = Point::new(ui.window.width * 0.5, ui.window.height * 0.5);
+    for _ in 0..12 {
+        let messages: Vec<_> = {
+            let mut sim = ui.simulator();
+            sim.point_at(at);
+            sim.simulate([iced::Event::Mouse(mouse::Event::WheelScrolled {
+                delta: mouse::ScrollDelta::Pixels { x: 0.0, y: -200.0 },
+            })]);
+            sim.into_messages().collect()
+        };
+        let wheel = |m: &Message| matches!(m, Message::Conflict(Conflict::Wheel(..)));
+        assert!(messages.iter().any(wheel), "{messages:?}");
+        let _ = ui.run(messages, true).await;
+    }
+    let [ours, result, theirs] = resolver(&ui).tops();
+    assert!(ours > 10.0 && (ours - theirs).abs() < 0.1);
+    assert!((result - ours - 60.0).abs() < 0.1, "{result} {ours}");
+}
+
+#[tokio::test]
+async fn a_click_in_the_result_puts_the_keyboard_there() {
+    use crate::features::conflict_view::EDITOR;
+    use iced::keyboard::{Key, Modifiers, key::Named};
+    let mut ui = resolver_on("c.txt", ["base\n", "ours\n", "theirs\n"]).await;
+    ui.moves_focus = true;
+    let keep = icons(&ui, "✓")[0].at;
+    let code = Target {
+        label: String::new(),
+        at: Point::new(keep.x + 80.0, keep.y),
     };
-    let (rows, _) = state(&ui);
-    let typed = "one\ntwo\nthree\nfour\nfive\nsix\nseven\neight\n";
-    let _ = ui
-        .send(Message::Conflict(Conflict::EditAction(Action::Edit(
-            Edit::Paste(std::sync::Arc::new(typed.into())),
-        ))))
-        .await;
-    let (grown, _) = state(&ui);
-    assert!(grown >= rows + 8, "room for every line: {rows} -> {grown}");
-    // The wheel over the editor moves the comparison, not the editor.
-    let messages: Vec<_> = {
-        let mut sim = ui.simulator();
-        sim.point_at(pencil.at);
-        sim.simulate([iced::Event::Mouse(mouse::Event::WheelScrolled {
-            delta: mouse::ScrollDelta::Pixels { x: 0.0, y: -200.0 },
-        })]);
-        sim.into_messages().collect()
-    };
-    assert!(
-        messages
-            .iter()
-            .any(|m| matches!(m, Message::Conflict(Conflict::EditorWheel(_)))),
-        "{messages:?}"
-    );
-    let _ = ui.run(messages, true).await;
-    assert!(state(&ui).1 > 0.0, "the comparison scrolled");
-    assert!(
-        ui.app
-            .active_tab()
-            .and_then(|tab| tab.conflict.as_ref())
-            .is_some_and(|c| c.editing()),
-        "still editing"
-    );
+    ui.click_into(&code).await;
+    // Letters are text now, not the resolver's keys.
+    ui.type_in("k").await;
+    assert!(ui.app.pointer.field_at_key().is(EDITOR));
+    assert_eq!(resolver(&ui).unresolved(), Some(1));
+    assert!(resolver(&ui).result().contains('k'), "typed");
+    // Escape gives the keyboard back first, then closes.
+    let escape = Key::Named(Named::Escape);
+    let _ = press(&mut ui, escape.clone(), Modifiers::empty()).await;
+    assert!(ui.app.active_tab().expect("tab").conflict.is_some());
+    let _ = press(&mut ui, escape, Modifiers::empty()).await;
+    assert!(ui.app.active_tab().expect("tab").conflict.is_none());
 }
 
 #[tokio::test]
@@ -1524,12 +2164,12 @@ async fn saving_moves_to_the_next_conflict_and_the_last_one_offers_to_finish_the
             .map(|c| c.path.clone())
     };
     let _ = ui.click("a.txt").await;
-    let _ = ui.click("»").await;
+    let _ = ui.send(take_only(0, Side::Ours)).await;
     let _ = ui.click("save & stage").await;
     assert_eq!(open(&ui), Some(PathBuf::from("b.txt")), "moved on");
     assert!(!ui.shows("continue merge"), "b.txt is still in conflict");
 
-    let _ = ui.click("»").await;
+    let _ = ui.send(take_only(0, Side::Ours)).await;
     let _ = ui.click("save & stage").await;
     assert_eq!(
         open(&ui),
@@ -1571,11 +2211,11 @@ async fn accepting_a_side_shows_its_file_as_the_result_before_taking_it() {
     )
     .await;
     let _ = ui.click("a.txt").await;
-    let _ = ui.click("use entire left file").await;
+    click_icon(&mut ui, "[ use whole file ]", 0).await;
     // Shown, not staged yet.
-    assert!(ui.shows("main's whole file is the result"));
+    assert!(ui.shows("the result is main's file"));
     assert!(ui.shows("Result · main's file"));
-    assert!(ui.shows("✓ use entire left file"));
+    assert!(ui.shows("✓ using whole file"));
     assert!(
         !ui.fixture
             .repo
@@ -1583,10 +2223,7 @@ async fn accepting_a_side_shows_its_file_as_the_result_before_taking_it() {
             .is_empty()
     );
     let _ = ui.send(undo).await;
-    assert!(
-        ui.shows("1 unresolved block left"),
-        "⌘Z put the choices back"
-    );
+    assert!(ui.shows("1 conflict left"), "⌘Z put the choices back");
     let _ = ui
         .send(Message::KeyInput(focus::KeyInput {
             shortcut: Some(Shortcut::Redo),
@@ -1596,7 +2233,8 @@ async fn accepting_a_side_shows_its_file_as_the_result_before_taking_it() {
         }))
         .await;
     assert!(ui.shows("Result · main's file"), "⌘⇧Z showed it again");
-    let _ = ui.click("use entire right file").await;
+    // The left one says that it is in use.
+    click_icon(&mut ui, "[ use whole file ]", 0).await;
     let _ = ui.click("save & stage").await;
     assert!(ui.app.dialog.is_none(), "seen and pressed: no confirmation");
     assert_eq!(ui.fixture.repo.git(&["show", ":a.txt"]), "feature");
@@ -1619,7 +2257,7 @@ async fn undo_after_saving_a_resolution_takes_the_staging_back() {
             .is_empty()
     };
     let _ = ui.click("a.txt").await;
-    let _ = ui.click("»").await;
+    let _ = ui.send(take_only(0, Side::Ours)).await;
     let _ = ui.click("save & stage").await;
     assert!(!unmerged(&ui), "staged");
     assert!(
@@ -1646,14 +2284,8 @@ async fn undo_after_saving_a_resolution_takes_the_staging_back() {
 #[tokio::test]
 async fn the_shell_takes_the_keyboard_like_a_panel_while_find_is_open() {
     let mut ui = Ui::open_with(renamed_file_repo).await;
-    let _ = ui.click("Find ⌘F").await;
-    assert!(
-        ui.app
-            .active_tab()
-            .expect("tab")
-            .history
-            .file_search_is_open()
-    );
+    let _ = ui.click("Find in history ⌘F").await;
+    assert!(ui.app.active_tab().expect("tab").history.search_is_open());
     assert!(
         ui.app.terminal_accepts_input(),
         "Find sits in the History panel; it does not cover the shell"
@@ -1713,7 +2345,7 @@ async fn a_failed_continue_leaves_the_resolver_to_try_again() {
             .map(|c| c.path.clone())
     };
     let _ = ui.click("a.txt").await;
-    let _ = ui.click("»").await;
+    let _ = ui.send(take_only(0, Side::Ours)).await;
     let _ = ui.click("save & stage").await;
     assert!(ui.shows("continue merge"));
     let hook = ui
@@ -1745,50 +2377,18 @@ async fn a_failed_continue_leaves_the_resolver_to_try_again() {
 
 #[tokio::test]
 async fn editing_the_entire_result_rejects_markers_and_stages_the_final_text() {
-    use crate::features::conflict_view::Message as Conflict;
-    use iced::widget::text_editor::{Action, Edit};
-
-    let mut ui = working_tree(
-        Ui::open_with(|repo| {
-            diverged(repo);
-            let _ = repo.git_output(&["merge", "feature"]);
-        })
-        .await,
-    )
-    .await;
-    let _ = ui.click("a.txt").await;
-    let _ = ui.click("edit result").await;
-    let _ = ui.click("use edited result").await;
-    assert!(ui.shows("remove the remaining conflict markers"));
-    assert!(
-        ui.app
-            .active_tab()
-            .and_then(|tab| tab.conflict.as_ref())
-            .is_some_and(|state| state.editing())
-    );
-    let replace = |text: &str| {
-        Message::Conflict(Conflict::EditAction(Action::Edit(Edit::Paste(
-            std::sync::Arc::new(text.into()),
-        ))))
+    let mut ui = two_conflicts().await;
+    let mut write = async |text: &str| {
+        let _ = ui.send(act(Typed::SelectAll)).await;
+        let _ = ui.send(act(Typed::Paste(text.into()))).await;
+        let _ = ui.send(resolver_key(Key::Char('k'))).await;
+        let _ = ui.click("save & stage").await;
+        ui.shows("remove the conflict markers")
     };
-    let select_all = Message::Conflict(Conflict::EditAction(Action::SelectAll));
-    let _ = ui.send(select_all.clone()).await;
-    let _ = ui
-        .send(replace("rewritten context\nfirst resolution\n"))
-        .await;
-    let _ = ui.click("use edited result").await;
-    assert!(ui.shows("edited result ready"));
-    let _ = ui.click("undo result edit").await;
-    assert!(ui.shows("unresolved block"));
-    let _ = ui.click("»").await;
-    let _ = ui.click("edit result").await;
-    let _ = ui.send(select_all).await;
-    let _ = ui.send(replace("rewritten context\nfinal result\n")).await;
-    let _ = ui.click("use edited result").await;
-    let _ = ui.send(esc()).await;
-    let _ = ui.click("a.txt").await;
-    assert!(ui.shows("edited result ready"));
-    let _ = ui.click("save & stage").await;
+    assert!(write("<<<<<<< HEAD\nmain\n").await);
+    // The outer markers are gone, the one between the sides is not.
+    assert!(write("ours\n=======\ntheirs\n").await);
+    assert!(!write("rewritten context\nfinal result\n").await);
     assert_eq!(
         ui.fixture.repo.git(&["show", ":a.txt"]),
         "rewritten context\nfinal result"
@@ -1798,74 +2398,259 @@ async fn editing_the_entire_result_rejects_markers_and_stages_the_final_text() {
 #[tokio::test]
 async fn editing_a_conflict_survives_file_switching_and_stages_only_that_file() {
     use crate::features::conflict_view::Message as Conflict;
-    use iced::widget::text_editor::{Action, Edit};
+    let mut ui = two_conflicts().await;
+    let _ = ui.send(act(Typed::SelectAll)).await;
+    let typed = "a manually combined result\n";
+    let _ = ui.send(act(Typed::Paste(typed.into()))).await;
+    for path in ["b.txt", "a.txt"] {
+        let open = Conflict::OpenFile(path.into());
+        let _ = ui.send(Message::Conflict(open)).await;
+        assert_eq!(resolver(&ui).path, PathBuf::from(path));
+    }
+    assert_eq!(resolver(&ui).result(), typed);
+    let _ = ui.send(resolver_key(Key::Char('k'))).await;
+    let _ = ui.send(Message::Conflict(Conflict::Apply)).await;
+    assert_eq!(ui.fixture.repo.git(&["show", ":a.txt"]), typed.trim_end());
+    let unmerged = ["ls-files", "--unmerged", "--", "b.txt"];
+    assert!(!ui.fixture.repo.git(&unmerged).is_empty());
+    // Staged: the resolver goes on to the conflict that is left.
+    assert_eq!(resolver(&ui).path, PathBuf::from("b.txt"));
+}
+
+/// A resolver key: a letter, or ⌘Z / ⌘⇧Z.
+fn resolver_key(key: Key) -> Message {
+    Message::KeyInput(focus::KeyInput {
+        shortcut: None,
+        menu: None,
+        nav: Some(Nav::plain(key)),
+        chord: None,
+    })
+}
+
+fn resolver_shortcut(shortcut: Shortcut) -> Message {
+    Message::KeyInput(focus::KeyInput {
+        shortcut: Some(shortcut),
+        menu: None,
+        nav: None,
+        chord: None,
+    })
+}
+
+/// Something done in the result.
+fn act(action: Typed) -> Message {
+    Message::Conflict(crate::features::conflict_view::Message::Act(action))
+}
+
+/// The cursor put at the start of a line of the result.
+fn press_result(line: usize) -> Message {
+    act(Typed::Press {
+        at: crate::features::conflict_view::Place::new(line, 0),
+        extend: false,
+    })
+}
+
+/// Clicks the `n`th button that reads `glyph`.
+async fn click_icon(ui: &mut Ui, glyph: &str, n: usize) {
+    let target = icons(ui, glyph).swap_remove(n);
+    let _ = ui.click_at(&target, mouse::Button::Left).await;
+}
+
+/// One side taken for a conflict, and the other left out.
+fn take_only(block: usize, side: Side) -> Message {
+    Message::Conflict(crate::features::conflict_view::Message::AcceptOnly(
+        block, side,
+    ))
+}
+
+/// The buttons of the resolver that read `glyph`, from the top.
+fn icons(ui: &Ui, glyph: &str) -> Vec<Target> {
+    let mut found = ui.targets();
+    found.retain(|t| {
+        t.label.trim() == glyph
+            && ui
+                .press(t.at, mouse::Button::Left)
+                .iter()
+                .any(|m| matches!(m, Message::Conflict(_)))
+    });
+    found.sort_by(|a, b| a.at.y.total_cmp(&b.at.y));
+    found
+}
+
+fn resolver(ui: &Ui) -> &crate::features::conflict_view::State {
+    ui.app
+        .active_tab()
+        .and_then(|tab| tab.conflict.as_ref())
+        .expect("resolver")
+}
+
+/// The resolver open on `path`, which `base`, `ours` (main) and `theirs`
+/// (topic) give a conflict in.
+async fn resolver_on(path: &str, [base, ours, theirs]: [&str; 3]) -> Ui {
     let mut ui = working_tree(
-        Ui::open_with(|r| {
-            diverged(r);
-            r.git(&["switch", "-q", "feature"]);
-            r.write("b.txt", "feature b\n");
-            r.commit_all("feature b");
-            r.git(&["switch", "-q", "main"]);
-            r.write("b.txt", "main b\n");
-            r.commit_all("main b");
-            let _ = r.git_output(&["merge", "feature"]);
+        Ui::open_with(|repo| {
+            diverged(repo);
+            repo.write(path, base);
+            repo.commit_all("base");
+            repo.git(&["switch", "-qc", "topic"]);
+            repo.write(path, theirs);
+            repo.commit_all("theirs");
+            repo.git(&["switch", "-q", "main"]);
+            repo.write(path, ours);
+            repo.commit_all("ours");
+            let _ = repo.git_output(&["merge", "topic"]);
+        })
+        .await,
+    )
+    .await;
+    let _ = ui.click(path).await;
+    ui
+}
+
+/// The resolver open on `a.txt`, with `b.txt` in conflict too.
+async fn two_conflicts() -> Ui {
+    let mut ui = working_tree(
+        Ui::open_with(|repo| {
+            diverged(repo);
+            repo.git(&["switch", "-q", "feature"]);
+            repo.write("b.txt", "feature b\n");
+            repo.commit_all("feature b");
+            repo.git(&["switch", "-q", "main"]);
+            repo.write("b.txt", "main b\n");
+            repo.commit_all("main b");
+            let _ = repo.git_output(&["merge", "feature"]);
         })
         .await,
     )
     .await;
     let _ = ui.click("a.txt").await;
-    assert!(ui.shows("Result"));
-    let _ = ui.click("✎").await;
-    assert!(ui.shows("Result · Conflict 1"));
-    assert!(ui.shows("use entire left file"));
-    assert!(ui.shows("use entire right file"));
-    let _ = ui
-        .send(Message::Conflict(Conflict::EditAction(Action::SelectAll)))
-        .await;
-    let _ = ui
-        .send(Message::Conflict(Conflict::EditAction(Action::Edit(
-            Edit::Paste(std::sync::Arc::new("a manually combined result\n".into())),
-        ))))
-        .await;
-    let _ = ui
-        .send(Message::Conflict(Conflict::OpenFile("b.txt".into())))
-        .await;
+    ui
+}
+
+#[tokio::test]
+async fn a_heading_like_a_conflict_marker_stays_whole_in_the_side_taken() {
+    let ours = "Install\n=======\nours text\n";
+    for (side, staged) in [(Side::Ours, ours), (Side::Theirs, "Theirs!\n")] {
+        let mut ui = resolver_on("h.md", ["base\n", ours, "Theirs!\n"]).await;
+        let _ = ui.send(take_only(0, side)).await;
+        let _ = ui.click("save & stage").await;
+        let out = ui.fixture.repo.git_output(&["show", ":h.md"]);
+        assert_eq!(String::from_utf8_lossy(&out.stdout), staged);
+    }
+}
+
+#[tokio::test]
+async fn what_was_typed_is_there_after_closing_the_resolver() {
+    let mut ui = resolver_on("c.txt", ["base\n", "ours\n", "theirs\n"]).await;
+    let _ = ui.send(act(Typed::Type("by hand ".into()))).await;
+    let _ = ui.send(esc()).await;
+    assert!(ui.app.dialog.is_none(), "nothing is lost, nothing to ask");
     assert!(
         ui.app
             .active_tab()
-            .and_then(|t| t.conflict.as_ref())
-            .is_some_and(|c| c.path.as_path() == std::path::Path::new("b.txt"))
+            .is_some_and(|tab| tab.conflict.is_none())
     );
-    let _ = ui
-        .send(Message::Conflict(Conflict::OpenFile("a.txt".into())))
-        .await;
-    assert!(
-        ui.app
-            .active_tab()
-            .and_then(|t| t.conflict.as_ref())
-            .is_some_and(|c| c.editing())
-    );
-    assert!(ui.shows("Result · Conflict 1"));
-    let _ = ui.click("use edited block").await;
-    assert!(!ui.shows("Result · Conflict 1"));
-    let _ = ui.send(Message::Conflict(Conflict::Apply)).await;
-    assert_eq!(
-        ui.fixture.repo.git(&["show", ":a.txt"]),
-        "a manually combined result"
-    );
-    assert!(
-        !ui.fixture
+    let _ = ui.click("c.txt").await;
+    assert_eq!(resolver(&ui).result(), "by hand base\n");
+}
+
+#[tokio::test]
+async fn command_z_in_the_next_file_takes_the_last_staging_back_with_its_choices() {
+    let unmerged = |ui: &Ui| {
+        ui.fixture
             .repo
-            .git(&["ls-files", "--unmerged", "--", "b.txt"])
-            .is_empty()
-    );
-    // Staged: the resolver goes on to the conflict that is left.
-    assert!(
-        ui.app
-            .active_tab()
-            .and_then(|t| t.conflict.as_ref())
-            .is_some_and(|c| c.path.as_path() == std::path::Path::new("b.txt"))
-    );
+            .git(&["diff", "--name-only", "--diff-filter=U"])
+    };
+    let mut ui = two_conflicts().await;
+    let _ = ui.send(take_only(0, Side::Theirs)).await;
+    let _ = ui.click("save & stage").await;
+    assert_eq!(resolver(&ui).path, PathBuf::from("b.txt"));
+    assert_eq!(unmerged(&ui), "b.txt");
+    assert!(ui.shows("a.txt is staged ( ⌘Z takes it back )"));
+
+    // A choice in this file goes first.
+    let _ = ui.send(resolver_key(Key::Char('1'))).await;
+    let _ = ui.send(resolver_shortcut(Shortcut::Undo)).await;
+    assert_eq!(unmerged(&ui), "b.txt");
+    let _ = ui.send(resolver_shortcut(Shortcut::Undo)).await;
+    assert!(ui.app.dialog.is_none());
+    assert_eq!(unmerged(&ui), "a.txt\nb.txt");
+    assert_eq!(resolver(&ui).path, PathBuf::from("a.txt"), "shown again");
+    assert!(ui.shows("all conflicts resolved"), "with its choice");
+    // Nothing before that is a conflict's staging: it stays as it is.
+    let head = ui.fixture.repo.git(&["rev-parse", "HEAD"]);
+    for _ in 0..3 {
+        let _ = ui.send(resolver_shortcut(Shortcut::Undo)).await;
+    }
+    assert!(ui.app.dialog.is_none());
+    assert_eq!(ui.fixture.repo.git(&["rev-parse", "HEAD"]), head);
+    assert_eq!(resolver(&ui).unresolved(), Some(1));
+
+    let _ = ui.send(resolver_shortcut(Shortcut::Redo)).await;
+    let _ = ui.click("save & stage").await;
+    assert_eq!(ui.fixture.repo.git(&["show", ":a.txt"]), "feature");
+}
+
+#[tokio::test]
+async fn command_z_and_shift_z_move_a_staged_resolution_both_ways() {
+    let mut ui = resolver_on("c.txt", ["base\n", "ours\n", "theirs\n"]).await;
+    let _ = ui.send(take_only(0, Side::Theirs)).await;
+    let _ = ui.click("save & stage").await;
+    let _ = ui.send(resolver_shortcut(Shortcut::Undo)).await;
+    assert!(!resolver(&ui).is_resolved());
+    assert!(ui.shows("ready to save and stage"));
+    let _ = ui.send(resolver_shortcut(Shortcut::Redo)).await;
+    assert!(resolver(&ui).is_resolved());
+    assert_eq!(ui.fixture.repo.git(&["show", ":c.txt"]), "theirs");
+    assert!(ui.shows("all conflicts resolved"));
+}
+
+#[tokio::test]
+async fn the_block_on_screen_is_the_one_the_keys_act_on() {
+    use crate::features::conflict_view::Message as Conflict;
+    use crate::widgets::virtual_list::ScrollPos;
+    let gap: String = (0..200).map(|i| format!("line {i}\n")).collect();
+    let file = |side: &str| format!("{side} top\n{gap}{side} end\n");
+    let mut ui = resolver_on("c.txt", [&file("base"), &file("ours"), &file("theirs")]).await;
+    let scrolled = |offset| {
+        let pos = ScrollPos {
+            offset,
+            across: 0.0,
+            height: 400.0,
+            content: 202.0 * 21.0,
+        };
+        Message::Conflict(Conflict::Scrolled(pos))
+    };
+    // No conflict on screen: the key shows the active one, and no more.
+    let _ = ui.send(scrolled(1500.0)).await;
+    assert_eq!(resolver(&ui).active(), 0);
+    let _ = ui.send(resolver_key(Key::Char('1'))).await;
+    assert_eq!(resolver(&ui).unresolved(), Some(2), "nothing chosen unseen");
+    assert!(resolver(&ui).scroll_offset() < 1.0);
+    // The second one on screen: it is the one chosen.
+    let _ = ui.send(scrolled(1.0e6)).await;
+    assert_eq!(resolver(&ui).active(), 1);
+    let _ = ui.send(resolver_key(Key::Char('1'))).await;
+    let _ = ui.send(resolver_key(Key::Char('4'))).await;
+    assert_eq!(resolver(&ui).unresolved(), Some(1));
+    let _ = ui.send(scrolled(0.0)).await;
+    let _ = ui.send(resolver_key(Key::Char('2'))).await;
+    let _ = ui.send(resolver_key(Key::Char('3'))).await;
+    let _ = ui.click("save & stage").await;
+    let staged = ui.fixture.repo.git(&["show", ":c.txt"]);
+    assert!(staged.starts_with("theirs top\n") && staged.ends_with("ours end"));
+}
+
+#[tokio::test]
+async fn a_finished_merge_leaves_nothing_for_the_next_one() {
+    let mut ui = two_conflicts().await;
+    let _ = ui.send(resolver_key(Key::Char('1'))).await;
+    ui.fixture.repo.git(&["merge", "--abort"]);
+    let id = ui.app.active_tab().expect("tab").repo.id();
+    let _ = ui.send(esc()).await;
+    let refresh = ui.app.request_refresh(id);
+    let _ = ui.finish(refresh).await;
+    let tab = ui.app.active_tab().expect("tab");
+    assert!(tab.conflict_drafts.is_empty() && tab.conflict_completed.is_empty());
 }
 
 fn code_close_target(ui: &Ui) -> Target {
@@ -2290,7 +3075,7 @@ async fn file_find_searches_removed_text_and_both_comparison_panes() {
     assert_eq!(opened.widget_ops, 2);
     {
         let mut sim = ui.simulator();
-        let field_id = iced::advanced::widget::Id::from(code_view::find::FIELD_ID);
+        let field_id = iced::advanced::widget::Id::from(code_view::Place::Window.find_field());
         let field = sim
             .find(move |candidate: Candidate<'_>| match candidate {
                 Candidate::TextInput { id, bounds, .. } if id == Some(&field_id) => Some(bounds),
@@ -2463,35 +3248,6 @@ async fn side_by_side_aligns_replacements_and_copies_the_selected_side() {
     assert!((code_close_target(&ui).at.x - initial_close).abs() < 1.0);
 }
 
-/// The toolbar's last button opens the same window as ⌘⇧F, ready to type.
-#[tokio::test]
-async fn the_toolbar_opens_find_in_files() {
-    let mut ui = Ui::open().await;
-    let at = |ui: &Ui, label: &str| {
-        ui.targets()
-            .into_iter()
-            .find(|t| t.label.contains(label))
-            .unwrap_or_else(|| panic!("no {label}"))
-            .at
-    };
-    let (stash, find) = (at(&ui, "≡ stash"), at(&ui, "⌕ find files"));
-    assert!(find.x > stash.x && (find.y - stash.y).abs() < 1.0);
-
-    let _ = ui.click("⌕ find files").await;
-    assert!(ui.app.find_in_files_open);
-    let _ = ui.send(esc()).await;
-    assert!(!ui.app.find_in_files_open, "Esc closes it");
-
-    // A long progress text is cut instead of pushing the button out.
-    ui.app.sync = Some((syncing(), gf_git::CancellationToken::new()));
-    let during = at(&ui, "⌕ find files");
-    assert!((during.x - find.x).abs() < 1.0 && (during.y - find.y).abs() < 1.0);
-    if let Some(dir) = std::env::var_os("GF_SHOT_DIR").map(PathBuf::from) {
-        std::fs::create_dir_all(&dir).expect("shot directory");
-        ui.shoot(&dir, "find-in-files-toolbar-syncing");
-    }
-}
-
 fn syncing() -> crate::features::toolbar::Sync {
     crate::features::toolbar::Sync {
         label: "fetch all remotes".into(),
@@ -2505,57 +3261,30 @@ fn syncing() -> crate::features::toolbar::Sync {
     }
 }
 
-/// The toolbar keeps its height at any width: Find in Files gets shorter
-/// instead of wrapping, and stays inside the window.
+/// The toolbar keeps its height at any width: a long progress text is cut
+/// instead of wrapping or pushing cancel out of the window.
 #[tokio::test]
-async fn a_narrow_toolbar_shortens_find_in_files_and_stays_one_line() {
+async fn a_narrow_toolbar_stays_one_line_and_keeps_cancel() {
     let mut ui = Ui::open().await;
-    let y = |ui: &Ui, label: &str| {
+    let at = |ui: &Ui, label: &str| {
         let shown = ui.targets().into_iter().find(|t| t.label.contains(label));
-        shown.unwrap_or_else(|| panic!("no {label}")).at.y
+        shown.unwrap_or_else(|| panic!("no {label}")).at
     };
-    let below = y(&ui, "HISTORY");
+    let below = at(&ui, "HISTORY").y;
     let dir = std::env::var_os("GF_SHOT_DIR").map(PathBuf::from);
-    let mut shown = Vec::new();
-    for width in [1280.0, 860.0, 760.0, 680.0, 660.0, 600.0, 480.0] {
+    for width in [1280.0, 860.0, 680.0, 600.0, 480.0] {
         ui.resize(width).await;
         for sync in [None, Some((syncing(), gf_git::CancellationToken::new()))] {
             let busy = sync.is_some();
             ui.app.sync = sync;
-            assert!((y(&ui, "HISTORY") - below).abs() < 0.5, "{width} {busy}");
-            let find = ui
-                .targets()
-                .into_iter()
-                .find(|t| t.label.starts_with("[ ⌕"))
-                .unwrap_or_else(|| panic!("{width} {busy}: no find button"));
-            assert!(find.at.x < width, "{width} {busy}");
-            assert!(!busy || ui.shows("cancel"), "{width}");
-            shown.push((width, busy, find.label));
+            assert!((at(&ui, "HISTORY").y - below).abs() < 0.5, "{width} {busy}");
+            assert!(!busy || at(&ui, "cancel").x < width, "{width}");
             if let Some(dir) = &dir {
                 std::fs::create_dir_all(dir).expect("shot directory");
                 ui.shoot(dir, &format!("narrow-toolbar-{busy}"));
             }
         }
         ui.app.sync = None;
-    }
-    let full = crate::platform::keys::local("[ ⌕ find files ⌘⇧F ]".into());
-    assert_eq!(shown[0].2, full);
-    assert!(
-        shown.iter().any(|(.., label)| label == "[ ⌕ find files ]"),
-        "{shown:?}"
-    );
-    assert_eq!(shown.last().expect("widths").2, "[ ⌕ ]");
-    let _ = ui.click("[ ⌕ ]").await;
-    assert!(ui.app.find_in_files_open);
-    let _ = ui.send(esc()).await;
-    if let Some(dir) = &dir {
-        for theme in ["studio-dark", "modern-light"] {
-            ui.app.set_theme(theme);
-            for width in [700.0, 620.0, 560.0] {
-                ui.resize(width).await;
-                ui.shoot(dir, &format!("narrow-toolbar-{theme}"));
-            }
-        }
     }
 }
 
@@ -2665,11 +3394,6 @@ async fn shots_of_find_in_files() {
         );
     })
     .await;
-    for theme in ["dark", "modern-light", "studio-dark"] {
-        ui.app.set_theme(theme);
-        ui.settle();
-        ui.shoot(&dir, &format!("find-in-files-toolbar-{theme}"));
-    }
     ui.app.set_theme("dark");
     let _ = ui.send(Message::Key(Shortcut::FindInFiles)).await;
     let _ = ui
@@ -2685,6 +3409,107 @@ async fn shots_of_find_in_files() {
     ui.app.set_theme("studio-light");
     ui.settle();
     ui.shoot(&dir, "find-in-files-studio-light");
+}
+
+/// `GF_SHOT_DIR=<dir> cargo test -p gf-app shots_of_editing_a_file`
+#[tokio::test]
+async fn shots_of_editing_a_file() {
+    use crate::features::code_view::{EditMessage, Message as Code};
+    use iced::widget::text_editor::{Action, Edit};
+    let Some(dir) = std::env::var_os("GF_SHOT_DIR").map(PathBuf::from) else {
+        return;
+    };
+    std::fs::create_dir_all(&dir).expect("shot directory");
+    let source: String = (0..80)
+        .map(|i| format!("/// Number {i}, 숫자.\nfn needle_{i}() -> u32 {{\n\tlet a = {i};\n    a + 1\n}}\n\n"))
+        .collect();
+    let mut ui = Ui::open_with(|repo| {
+        repo.write("src/lib.rs", &source);
+    })
+    .await;
+    let task = ui
+        .app
+        .open_code_view("src/lib.rs".into(), gf_git::FileVersion::WorkTree, None);
+    let _ = ui.finish(task).await;
+    ui.app.set_theme("studio-light");
+    ui.settle();
+    ui.shoot(&dir, "edit-before");
+    let _ = ui.send(Message::CodeDialog(Code::StartEdit)).await;
+    let act = |action| Message::CodeDialog(Code::Edit(EditMessage::Act(action)));
+    for _ in 0..3 {
+        let _ = ui.send(act(Action::Edit(Edit::Enter))).await;
+    }
+    let _ = ui.send(Message::CodeDialog(Code::FindOpen)).await;
+    let _ = ui
+        .send(Message::CodeDialog(Code::FindQuery("needle".into())))
+        .await;
+    for theme in ["studio-light", "studio-dark", "dark", "modern-light"] {
+        ui.app.set_theme(theme);
+        ui.settle();
+        ui.shoot(&dir, &format!("edit-{theme}"));
+    }
+    std::fs::write(ui.app.tabs[0].repo.cwd().join("src/lib.rs"), "x").expect("write");
+    let _ = ui
+        .send(Message::CodeDialog(Code::Edit(EditMessage::Save)))
+        .await;
+    ui.settle();
+    ui.shoot(&dir, "edit-refused");
+}
+
+/// `GF_SHOT_DIR=<dir> cargo test -p gf-app shots_of_history_search`: before
+/// typing, both sections cut, and commits only.
+#[tokio::test]
+async fn shots_of_history_search() {
+    let Some(dir) = std::env::var_os("GF_SHOT_DIR").map(PathBuf::from) else {
+        return;
+    };
+    std::fs::create_dir_all(&dir).expect("shot directory");
+    let mut ui = Ui::open_with(|repo| {
+        for i in 0..8 {
+            repo.write(format!("src/auth/{i}/login_form.rs"), "x\n");
+        }
+        repo.write(
+            format!("{}login.rs", "a_rather_long_folder_name/".repeat(8)),
+            "x\n",
+        );
+        repo.commit_all("Add the login forms");
+        for i in 0..14 {
+            repo.git(&[
+                "commit",
+                "--allow-empty",
+                "-m",
+                &format!("Fix login redirect {i}"),
+            ]);
+        }
+        repo.git(&[
+            "commit",
+            "--allow-empty",
+            "-m",
+            "Refactor session",
+            "-m",
+            "The login token was kept after signing out.",
+        ]);
+    })
+    .await;
+    let _ = ui.click("Find in history ⌘F").await;
+    for (name, query) in [
+        ("empty", ""),
+        ("both", "login"),
+        ("commits", "redirect 1"),
+        ("long-path", "login.rs"),
+        ("none", "zzzz"),
+    ] {
+        let _ = ui.send(search_query(query)).await;
+        for theme in ["dark", "studio-light"] {
+            ui.app.set_theme(theme);
+            ui.settle();
+            ui.shoot(&dir, &format!("history-search-{name}-{theme}"));
+        }
+    }
+    ui.resize(640.0).await;
+    let _ = ui.send(search_query("login")).await;
+    ui.settle();
+    ui.shoot(&dir, "history-search-narrow");
 }
 
 /// `GF_SHOT_DIR=<dir> cargo test -p gf-app shots_of_blame_in_the_file_viewer`
@@ -3175,6 +4000,53 @@ async fn refs_allows_browsing_but_blocks_checkout_until_the_new_snapshot() {
     );
 }
 
+/// A repository tab is one button with its `×` inside, like the other tabs.
+#[tokio::test]
+async fn a_repository_tab_lights_up_as_one_and_its_x_closes_without_showing_it() {
+    let mut ui = Ui::open().await;
+    let other = Fixture::new();
+    let path = other.repo.path().to_path_buf();
+    ui.others.push(other);
+    let _ = ui.send(Message::Open(path)).await;
+    assert_eq!(ui.app.active, 1);
+
+    // The first `×` of the window is the first tab's.
+    let marks = |ui: &Ui| {
+        let found = ui.targets().into_iter().filter(|t| t.label == "×");
+        found.map(|t| t.at).collect::<Vec<_>>()
+    };
+    let hovered = |ui: &Ui, at: Point| {
+        let mut sim = ui.simulator();
+        sim.point_at(at);
+        sim.simulate([iced::Event::Mouse(mouse::Event::CursorMoved {
+            position: at,
+        })]);
+        sim.pixels(&ui.app.theme())
+    };
+    let close = marks(&ui)[0];
+    let beside = Point::new(close.x - 10.0, close.y);
+    let name = Point::new(close.x - 40.0, close.y);
+    let fill = |at: Point| {
+        let (size, pixels) = hovered(&ui, at);
+        let i = ((beside.y * 2.0) as usize * size.width as usize + (beside.x * 2.0) as usize) * 4;
+        pixels[i..i + 4].to_vec()
+    };
+    let resting = fill(Point::new(close.x, 600.0));
+    assert_ne!(fill(name), resting, "the tab shows the pointer");
+    assert_eq!(fill(close), fill(name), "on the × the whole tab does too");
+
+    let messages = ui.press(close, mouse::Button::Left);
+    assert!(
+        matches!(messages[..], [Message::Tabs(tabs::Message::Close(0))]),
+        "{messages:?}"
+    );
+    let messages = ui.press(name, mouse::Button::Left);
+    assert!(
+        matches!(messages[..], [Message::Tabs(tabs::Message::Select(0))]),
+        "{messages:?}"
+    );
+}
+
 #[tokio::test]
 async fn closing_and_reopening_the_tab_does_not_drop_a_running_checkout() {
     let mut ui = checkout_fixture().await;
@@ -3578,7 +4450,7 @@ fn a_removed_worktree_keeps_its_tab_while_its_terminal_runs_a_program() {
         ]);
         let _ = ui.send(Message::Open(path.clone())).await;
         assert_eq!(ui.app.tabs.len(), 2);
-        let _ = ui.click("▣ terminal").await;
+        let _ = ui.send(Message::Key(Shortcut::ToggleTerminal)).await;
         let shell = ui.app.tabs[1].terminal.id().expect("shell started");
         start_sleep(&mut ui, shell).await;
         let _ = ui.send(Message::Tabs(tabs::Message::Select(0))).await;
@@ -6574,7 +7446,7 @@ async fn settings_change_the_terminal_scrollback() {
             settings_view::Section::Tools,
         )))
         .await;
-    assert!(ui.shows("1000 lines"), "the default");
+    assert!(ui.shows("10000 lines"), "the default");
     let _ = ui
         .send(Message::Settings(settings_view::Message::EditScrollback))
         .await;
@@ -8016,7 +8888,11 @@ fn terminal_header(ui: &Ui) -> Target {
 /// shell takes its widget's size on an event).
 async fn hover_shell(ui: &mut Ui) {
     let header = terminal_header(ui);
-    let inside = Point::new(SHELL_X, header.at.y + 46.0);
+    move_over(ui, Point::new(SHELL_X, header.at.y + 46.0)).await;
+}
+
+/// Moves the pointer to `inside` and runs what that sends.
+async fn move_over(ui: &mut Ui, inside: Point) {
     let messages: Vec<Message> = {
         let mut sim = ui.simulator();
         sim.point_at(inside);
@@ -8041,7 +8917,7 @@ fn a_shell_takes_the_height_set_in_another_tab_when_shown() {
         // Frames drawn to compare clicks would take the shell's size and
         // drop what it sends; here only the hovers lay it out.
         ui.measure = false;
-        let _ = ui.click("▣ terminal").await;
+        let _ = ui.send(Message::Key(Shortcut::ToggleTerminal)).await;
         hover_shell(&mut ui).await;
         let first = ui.app.tabs[0]
             .terminal
@@ -8052,7 +8928,7 @@ fn a_shell_takes_the_height_set_in_another_tab_when_shown() {
         let path = other.repo.path().to_owned();
         ui.others.push(other);
         let _ = ui.send(Message::Open(path)).await;
-        let _ = ui.click("▣ terminal").await;
+        let _ = ui.send(Message::Key(Shortcut::ToggleTerminal)).await;
         hover_shell(&mut ui).await;
         let _ = ui
             .send(Message::Resize(Divider::Terminal, Resize::Start))
@@ -8088,7 +8964,7 @@ fn the_terminal_moves_to_a_repository_tab_and_back_with_the_same_shell() {
         let mut ui = Ui::open().await;
         ui.terminal_in_panel();
         ui.measure = false;
-        let _ = ui.click("▣ terminal").await;
+        let _ = ui.send(Message::Key(Shortcut::ToggleTerminal)).await;
         hover_shell(&mut ui).await;
         let shell = &ui.app.tabs[0].terminal;
         let id = shell.id().expect("shell started");
@@ -8212,7 +9088,7 @@ async fn the_maximized_shell_stays_when_opening_a_worktree_and_coming_back() {
     let _ = ui
         .send(Message::RefsMode(worktrees::RefsMode::Worktrees))
         .await;
-    let _ = ui.click("▣ terminal").await;
+    let _ = ui.send(Message::Key(Shortcut::ToggleTerminal)).await;
     let _ = ui.click("⛶").await;
     assert!(ui.app.tabs[0].terminal.tab_selected());
 
@@ -8286,7 +9162,7 @@ fn terminals_keep_their_shell_and_worktree_when_switching_panels_and_tabs() {
     pollster::block_on(async {
         let mut ui = Ui::open().await;
         ui.terminal_in_panel();
-        let _ = ui.click("▣ terminal").await;
+        let _ = ui.send(Message::Key(Shortcut::ToggleTerminal)).await;
         let first = ui.app.tabs[0].terminal.id().expect("first shell");
         let header = terminal_header(&ui);
         // Returning to the shell after releasing in the header must not extend a selection.
@@ -8348,13 +9224,13 @@ fn terminals_keep_their_shell_and_worktree_when_switching_panels_and_tabs() {
             .send(Message::Resize(Divider::Terminal, Resize::Done))
             .await;
         assert!((ui.app.settings.appearance.terminal_height - before).abs() < f32::EPSILON);
-        let _ = ui.click("▣ terminal").await;
+        let _ = ui.send(Message::Key(Shortcut::ToggleTerminal)).await;
         assert!(!ui.app.tabs[0].terminal.visible());
         assert!(
             !ui.app.shows_prompt(),
             "closing the shell leaves the prompt hidden"
         );
-        let _ = ui.click("▣ terminal").await;
+        let _ = ui.send(Message::Key(Shortcut::ToggleTerminal)).await;
         assert_eq!(ui.app.tabs[0].terminal.id(), Some(first));
 
         let other = Fixture::new();
@@ -8362,7 +9238,7 @@ fn terminals_keep_their_shell_and_worktree_when_switching_panels_and_tabs() {
         ui.others.push(other);
         let _ = ui.send(Message::Open(path.clone())).await;
         assert!(!ui.app.tabs[1].terminal.visible());
-        let _ = ui.click("▣ terminal").await;
+        let _ = ui.send(Message::Key(Shortcut::ToggleTerminal)).await;
         let second = ui.app.tabs[1].terminal.id().expect("second shell");
         assert_ne!(first, second);
 
@@ -8467,7 +9343,7 @@ fn terminal_list_starts_shows_and_closes_shells() {
     pollster::block_on(async {
         let mut ui = Ui::open().await;
         ui.terminal_in_panel();
-        let _ = ui.click("▣ terminal").await;
+        let _ = ui.send(Message::Key(Shortcut::ToggleTerminal)).await;
         let shell = crate::platform::shell_name();
         let first = ui.app.tabs[0].terminal.id().expect("first shell");
         // One shell: no list; the title names it (VS Code's single terminal).
@@ -8580,7 +9456,7 @@ fn terminal_list_starts_shows_and_closes_shells() {
         .await
         .expect("the shell exits");
         assert!(ui.app.tabs[0].terminal.session(first).is_none());
-        assert!(ui.shows("▣ terminal"));
+        assert!(!ui.app.tabs[0].terminal.visible());
     });
 }
 
@@ -8592,7 +9468,7 @@ fn shells_split_side_by_side_from_the_key_the_header_and_the_menu() {
     let _entered = runtime.enter();
     pollster::block_on(async {
         let mut ui = Ui::open().await;
-        let _ = ui.click("▣ terminal").await;
+        let _ = ui.send(Message::Key(Shortcut::ToggleTerminal)).await;
         let first = ui.app.tabs[0].terminal.id().expect("first shell");
         // ⌘\ from inside the shell: another one beside it.
         let _ = ui.send(Message::Key(Shortcut::SplitTerminal)).await;
@@ -8659,7 +9535,7 @@ fn the_list_of_shells_narrows_to_its_marks_and_remembers_it() {
     let _entered = runtime.enter();
     pollster::block_on(async {
         let mut ui = Ui::open().await;
-        let _ = ui.click("▣ terminal").await;
+        let _ = ui.send(Message::Key(Shortcut::ToggleTerminal)).await;
         let shell = crate::platform::shell_name();
         let names = |ui: &Ui| {
             ui.targets()
@@ -8690,7 +9566,7 @@ fn the_list_of_shells_narrows_to_its_marks_and_remembers_it() {
 async fn the_terminal_opens_as_a_tab_by_default() {
     let mut ui = Ui::open().await;
     ui.measure = false;
-    let _ = ui.click("▣ terminal").await;
+    let _ = ui.send(Message::Key(Shortcut::ToggleTerminal)).await;
     assert!(ui.app.tabs[0].terminal.tab_selected());
     assert!(ui.app.terminal_has_focus(), "the shell takes the keys");
 
@@ -8708,7 +9584,7 @@ async fn moving_the_terminal_in_one_tab_moves_it_in_every_tab_and_is_remembered(
     let mut ui = Ui::open().await;
     ui.terminal_in_panel();
     ui.measure = false;
-    let _ = ui.click("▣ terminal").await;
+    let _ = ui.send(Message::Key(Shortcut::ToggleTerminal)).await;
     let _ = ui.click("⛶").await;
     assert!(ui.app.tabs[0].terminal.tab_selected());
     assert!(ui.app.settings.appearance.terminal_in_tab);
@@ -8721,7 +9597,7 @@ async fn moving_the_terminal_in_one_tab_moves_it_in_every_tab_and_is_remembered(
     ui.others.push(other);
     let _ = ui.send(Message::Open(path)).await;
     assert_eq!(ui.app.active, 1);
-    let _ = ui.click("▣ terminal").await;
+    let _ = ui.send(Message::Key(Shortcut::ToggleTerminal)).await;
     assert!(ui.app.tabs[1].terminal.tab_selected());
 
     // Back to the panel: the first tab's terminal follows.
@@ -8806,7 +9682,7 @@ fn closing_a_tab_asks_while_its_terminal_runs_a_program() {
     pollster::block_on(async {
         let mut ui = Ui::open().await;
         ui.measure = false;
-        let _ = ui.click("▣ terminal").await;
+        let _ = ui.send(Message::Key(Shortcut::ToggleTerminal)).await;
         let shell = ui.app.tabs[0].terminal.id().expect("shell started");
         start_sleep(&mut ui, shell).await;
         let other = Fixture::new();
@@ -8849,7 +9725,7 @@ fn quitting_asks_while_a_terminal_runs_a_program() {
     pollster::block_on(async {
         let mut ui = Ui::open().await;
         ui.measure = false;
-        let _ = ui.click("▣ terminal").await;
+        let _ = ui.send(Message::Key(Shortcut::ToggleTerminal)).await;
         let shell = ui.app.tabs[0].terminal.id().expect("shell started");
         start_sleep(&mut ui, shell).await;
 
@@ -8883,7 +9759,7 @@ fn the_terminal_title_follows_the_shell_out_of_the_repository() {
         let sub = ui.fixture.repo.path().join("sub");
         std::fs::create_dir_all(&sub).expect("sub");
         let outside = tempfile::tempdir().expect("outside");
-        let _ = ui.click("▣ terminal").await;
+        let _ = ui.send(Message::Key(Shortcut::ToggleTerminal)).await;
         let id = ui.app.tabs[0].terminal.id().expect("shell");
         let subscription = ui.app.tabs[0]
             .terminal
@@ -8943,8 +9819,8 @@ async fn shell_exits_leave_history_find_focused() {
     let first = ui.app.tabs[0].terminal.id().expect("first shell");
     let _ = ui.send(Message::Terminals(terminal::Message::New)).await;
     let second = ui.app.tabs[0].terminal.id().expect("second shell");
-    let _ = ui.click("Find ⌘F").await;
-    assert!(ui.app.tabs[0].history.file_search_is_open());
+    let _ = ui.click("Find in history ⌘F").await;
+    assert!(ui.app.tabs[0].history.search_is_open());
     assert!(!ui.app.terminal_has_focus());
 
     for id in [first, second] {
@@ -8955,7 +9831,7 @@ async fn shell_exits_leave_history_find_focused() {
             )))
             .await;
         assert!(!ui.app.tabs[0].terminal.owns(id));
-        assert!(ui.app.tabs[0].history.file_search_is_open());
+        assert!(ui.app.tabs[0].history.search_is_open());
         assert_eq!(fx.widget_ops, 0, "exit must leave focus alone");
     }
     assert!(!ui.app.typing, "the prompt must stay unfocused");
@@ -8992,7 +9868,7 @@ fn interactive_terminal_program_receives_wheel_buttons_at_the_pointer() {
     pollster::block_on(async {
         let mut ui = Ui::open().await;
         ui.terminal_in_panel();
-        let _ = ui.click("▣ terminal").await;
+        let _ = ui.send(Message::Key(Shortcut::ToggleTerminal)).await;
         let shell = &ui.app.tabs[0].terminal;
         let id = shell.id().expect("shell");
         let mut events = iced::advanced::subscription::into_recipes(
@@ -9090,7 +9966,7 @@ fn the_worktree_menu_opens_and_reuses_the_selected_trees_terminal() {
             let session = tab.terminal.id().expect("running shell");
             assert_eq!(session, *first_session.get_or_insert(session));
             assert!(ui.app.tabs[0].terminal.id().is_none());
-            let _ = ui.click("▣ terminal").await;
+            let _ = ui.send(Message::Key(Shortcut::ToggleTerminal)).await;
             let _ = ui.send(Message::Tabs(tabs::Message::Select(0))).await;
         }
     });
@@ -9137,7 +10013,7 @@ fn shell_keys_paste_and_the_right_click_menu() {
     pollster::block_on(async {
         let mut ui = Ui::open().await;
         ui.terminal_in_panel();
-        let _ = ui.click("▣ terminal").await;
+        let _ = ui.send(Message::Key(Shortcut::ToggleTerminal)).await;
         let id = ui.app.tabs[0].terminal.id().expect("a shell");
         let header = terminal_header(&ui);
         let inside = Point::new(SHELL_X, header.at.y + 46.0);
@@ -9285,6 +10161,325 @@ fn shell_keys_paste_and_the_right_click_menu() {
     });
 }
 
+/// Types `line` into the shown shell and takes its output as the app does,
+/// until its screen shows `text` and it is quiet.
+#[cfg(target_os = "macos")]
+async fn shell_prints(ui: &mut Ui, line: &str, text: &str) {
+    let id = ui.app.tabs[0].terminal.id().expect("a shell");
+    let write = iced_term::BackendCommand::Write(format!("{line}\r").into_bytes());
+    let _ = ui
+        .send(Message::Terminal(iced_term::Event::BackendCall(id, write)))
+        .await;
+    let subscription = ui.app.tabs[0]
+        .terminal
+        .subscriptions()
+        .next()
+        .expect("running");
+    let mut events = iced::advanced::subscription::into_recipes(subscription)
+        .pop()
+        .expect("terminal subscription")
+        .stream(iced::futures::stream::pending().boxed());
+    tokio::time::timeout(Duration::from_secs(15), async {
+        let mut quiet = 0;
+        while quiet < 6 || !ui.app.tabs[0].terminal.screen_text(id).contains(text) {
+            match tokio::time::timeout(Duration::from_millis(50), events.next()).await {
+                Ok(Some(event)) => {
+                    quiet = 0;
+                    let _ = ui.send(Message::Terminal(event)).await;
+                }
+                _ => quiet += 1,
+            }
+        }
+    })
+    .await
+    .expect("the shell's output");
+}
+
+/// A key as the widgets get it, then as the app does (`global_event`).
+async fn press(ui: &mut Ui, key: keyboard::Key, modifiers: keyboard::Modifiers) -> Effects {
+    let effects = ui.key(key.clone(), modifiers, None).await;
+    let event = key_press(key, keyboard::key::Code::KeyC, modifiers);
+    if let Some(message) =
+        events::global_event(event, iced::event::Status::Ignored, window::Id::unique())
+    {
+        let _ = ui.send(message).await;
+    }
+    effects
+}
+
+// ⌘F, as macOS has it in a shell (Ctrl+Shift+F elsewhere: `platform::keys`).
+#[cfg(target_os = "macos")]
+#[test]
+fn command_f_in_a_shell_finds_text_in_its_scrollback() {
+    use crate::features::terminal::{self, find};
+    use iced::keyboard::{Key, Modifiers, key::Named};
+    let runtime = tokio::runtime::Runtime::new().expect("runtime");
+    let _entered = runtime.enter();
+    pollster::block_on(async {
+        let mut ui = Ui::open().await;
+        ui.terminal_in_panel();
+        ui.moves_focus = true;
+        let _ = ui.send(Message::Key(Shortcut::ToggleTerminal)).await;
+        let id = ui.app.tabs[0].terminal.id().expect("a shell");
+        hover_shell(&mut ui).await;
+        shell_prints(&mut ui, "seq -f 'row-%g' 1 300; echo do''ne", "done").await;
+        let status = |ui: &Ui| ui.app.tabs[0].terminal.find_status(id);
+        let finding = |ui: &Ui| ui.app.tabs[0].terminal.finding(id);
+        let named = |name| (Key::Named(name), Modifiers::empty());
+
+        // The shell has the keys: the bar opens there, not History's Find.
+        let _ = ui.send(command_f()).await;
+        assert!(finding(&ui));
+        assert!(!ui.app.active_tab().expect("tab").history.search_is_open());
+        // What is typed goes to the bar, and the newest match comes first.
+        let before = ui.app.tabs[0].terminal.screen_text(id);
+        ui.type_in("ROW-1").await;
+        assert_eq!(status(&ui), "111 of 111", "1, 10-19, 100-199");
+        assert_eq!(ui.app.tabs[0].terminal.screen_text(id), before);
+        let selected = |ui: &Ui| ui.app.tabs[0].terminal.selection(id);
+        assert_eq!(selected(&ui).as_deref(), Some("row-1"));
+        assert!(ui.shows("111 of 111"));
+
+        // Enter goes up, ⇧Enter down, around both ends.
+        let (enter, none) = named(Named::Enter);
+        let _ = press(&mut ui, enter.clone(), none).await;
+        assert_eq!(status(&ui), "110 of 111");
+        let _ = press(&mut ui, enter.clone(), Modifiers::SHIFT).await;
+        let _ = press(&mut ui, enter.clone(), Modifiers::SHIFT).await;
+        assert_eq!(status(&ui), "1 of 111");
+
+        // Whole words: only `row-1` itself, 300 lines up.
+        let toggle = find::Message::Toggle(crate::features::find_in_files::Toggle::Word);
+        let _ = ui
+            .send(Message::Terminals(terminal::Message::Find(id, toggle)))
+            .await;
+        assert_eq!(status(&ui), "1 of 1");
+
+        // Output that comes meanwhile is counted.
+        shell_prints(&mut ui, "echo row''-1; echo en''d", "end").await;
+        tokio::time::sleep(Duration::from_millis(250)).await;
+        let _ = ui.send(Message::PaintTerminal).await;
+        assert_eq!(status(&ui), "1 of 2");
+
+        // Esc closes it, leaves the match selected and gives the keys back.
+        let (escape, none) = named(Named::Escape);
+        let _ = press(&mut ui, escape.clone(), none).await;
+        assert!(!finding(&ui));
+        assert_eq!(selected(&ui).as_deref(), Some("row-1"));
+        let typed = ui.key(Key::Character("x".into()), none, Some("x")).await;
+        assert!(
+            typed.messages.iter().any(|m| m.contains("Write")),
+            "{typed:?}"
+        );
+
+        // The shell has the keys with the bar open (a click in it): Esc
+        // closes the bar, and is the shell's again after that.
+        let _ = ui.send(command_f()).await;
+        let point = Point::new(SHELL_X, terminal_header(&ui).at.y + 90.0);
+        let shell = Target {
+            at: point,
+            label: String::new(),
+        };
+        ui.click_into(&shell).await;
+        let first = press(&mut ui, escape.clone(), none).await;
+        assert!(!first.messages.iter().any(|m| m.contains("Write")));
+        assert!(!finding(&ui));
+        let second = press(&mut ui, escape, none).await;
+        assert!(second.messages.iter().any(|m| m.contains("Write")));
+
+        // Open again, it still knows what was looked for.
+        let _ = ui.send(command_f()).await;
+        assert!(status(&ui).ends_with("of 2"), "{}", status(&ui));
+    });
+}
+
+/// What C with `modifiers` copies from the text field in focus.
+#[cfg(target_os = "macos")]
+fn copied_with(ui: &Ui, modifiers: keyboard::Modifiers) -> Option<String> {
+    use iced::advanced::clipboard::{Clipboard, Kind};
+    use keyboard::Modifiers;
+    struct Clip(Option<String>);
+    impl Clipboard for Clip {
+        fn read(&self, _: Kind) -> Option<String> {
+            None
+        }
+        fn write(&mut self, _: Kind, text: String) {
+            self.0 = Some(text);
+        }
+    }
+    let mut clip = Clip(None);
+    let c = keyboard::Key::Character("c".into());
+    let mut sim = ui.simulator();
+    sim.simulate_with(
+        [
+            iced::Event::Keyboard(keyboard::Event::ModifiersChanged(modifiers)),
+            key_press(c, keyboard::key::Code::KeyC, modifiers),
+            iced::Event::Keyboard(keyboard::Event::ModifiersChanged(Modifiers::empty())),
+        ],
+        &mut clip,
+    );
+    clip.0
+}
+
+#[cfg(target_os = "macos")]
+#[tokio::test]
+async fn match_case_in_find_in_files_leaves_the_clipboard_alone() {
+    use keyboard::Modifiers;
+    let mut ui = Ui::open().await;
+    ui.moves_focus = true;
+    let _ = ui.send(Message::Key(Shortcut::FindInFiles)).await;
+    ui.type_in("needle").await;
+    let all = iced::widget::operation::select_all(crate::features::find_in_files::INPUT_ID);
+    let _ = ui.finish(all).await;
+    assert_eq!(copied_with(&ui, Modifiers::LOGO).as_deref(), Some("needle"));
+    assert_eq!(copied_with(&ui, Modifiers::LOGO | Modifiers::ALT), None);
+    // Nor does a ⌘ key type its letter over the selected query.
+    for modifiers in [Modifiers::LOGO, Modifiers::LOGO | Modifiers::SHIFT] {
+        let g = keyboard::Key::Character("g".into());
+        let typed = ui.key(g, modifiers, Some("g")).await;
+        assert!(typed.messages.is_empty(), "{typed:?}");
+    }
+}
+
+#[cfg(target_os = "macos")]
+#[test]
+fn the_terminals_find_bar_keeps_the_keyboard_and_looks_for_the_selection() {
+    use crate::features::find_in_files::Toggle;
+    use crate::features::terminal::{self, find};
+    use iced::keyboard::{Key, Modifiers, key::Named};
+    let runtime = tokio::runtime::Runtime::new().expect("runtime");
+    let _entered = runtime.enter();
+    pollster::block_on(async {
+        let mut ui = Ui::open().await;
+        ui.terminal_in_panel();
+        ui.moves_focus = true;
+        let _ = ui.send(Message::Key(Shortcut::ToggleTerminal)).await;
+        let id = ui.app.tabs[0].terminal.id().expect("a shell");
+        hover_shell(&mut ui).await;
+        shell_prints(&mut ui, "clear; echo 'fo''o(bar)'; echo do''ne", "done").await;
+        let status = |ui: &Ui| ui.app.tabs[0].terminal.find_status(id);
+        let writes = |fx: &Effects| fx.messages.iter().any(|m| m.contains("Write"));
+        let x = || Key::Character("x".into());
+        let none = Modifiers::empty();
+
+        // A git command that ends while the query is typed: the rest of it
+        // does not go to the shell.
+        let _ = ui.send(command_f()).await;
+        ui.type_in("fo").await;
+        let found = status(&ui);
+        let task = ui.app.restore_focus();
+        let _ = ui.finish(task).await;
+        assert!(!writes(&ui.key(x(), none, Some("x")).await));
+        let _ = press(&mut ui, Key::Named(Named::Backspace), none).await;
+        assert_eq!(status(&ui), found, "the bar had both keys");
+
+        // Nor after the list is folded, or another repository was in front.
+        let fold = Message::Terminals(terminal::Message::ToggleList);
+        let _ = ui.send(fold).await;
+        assert!(!writes(&ui.key(x(), none, Some("x")).await), "folded");
+        let _ = press(&mut ui, Key::Named(Named::Backspace), none).await;
+        let other = Fixture::new();
+        let path = other.repo.path().to_path_buf();
+        ui.others.push(other);
+        let _ = ui.send(Message::Open(path)).await;
+        assert_eq!(ui.app.active, 1);
+        let _ = ui.send(Message::Tabs(tabs::Message::Select(0))).await;
+        assert!(!writes(&ui.key(x(), none, Some("x")).await), "back again");
+        let _ = press(&mut ui, Key::Named(Named::Backspace), none).await;
+        assert_eq!(status(&ui), found);
+
+        // ⌥⌘C is the bar's: the query, selected by ⌘F, is not copied.
+        let _ = ui.send(command_f()).await;
+        assert_eq!(copied_with(&ui, Modifiers::LOGO).as_deref(), Some("fo"));
+        assert_eq!(copied_with(&ui, Modifiers::LOGO | Modifiers::ALT), None);
+
+        // Nor does ⌘G type its letter over it.
+        let g = Key::Character("g".into());
+        let typed = ui.key(g, Modifiers::LOGO, Some("g")).await;
+        assert!(typed.messages.is_empty(), "{typed:?}");
+
+        // The scrollbar shows older output; the bar keeps the keyboard.
+        shell_prints(&mut ui, "seq 1 300; echo en''d", "end").await;
+        let _ = ui.send(command_f()).await;
+        let scrolled = |ui: &Ui| ui.app.tabs[0].terminal.scroll_offset(id);
+        let before = scrolled(&ui);
+        let at = terminal_header(&ui).at.y + 90.0;
+        // The first thing from the right edge that scrolls.
+        for inset in 1..30 {
+            let bar = Target {
+                at: Point::new(harness::WINDOW.width - inset as f32, at),
+                label: String::new(),
+            };
+            ui.click_into(&bar).await;
+            if scrolled(&ui) != before {
+                break;
+            }
+        }
+        assert_ne!(scrolled(&ui), before, "the scrollbar was pressed");
+        let task = ui.app.restore_focus();
+        let _ = ui.finish(task).await;
+        let typed = ui.key(x(), none, Some("x")).await;
+        assert!(!writes(&typed), "{typed:?}");
+        assert!(!typed.messages.is_empty(), "it went to the query");
+
+        // The input method's own Enter and Esc.
+        let _ = ui.send(Message::Composing(true)).await;
+        let _ = press(&mut ui, Key::Named(Named::Escape), none).await;
+        assert!(ui.app.tabs[0].terminal.finding(id));
+        let _ = ui.send(Message::Composing(false)).await;
+
+        // Pressed, the shell gets the keyboard back, then and later.
+        let shell = Target {
+            at: Point::new(SHELL_X, terminal_header(&ui).at.y + 90.0),
+            label: String::new(),
+        };
+        ui.click_into(&shell).await;
+        let task = ui.app.restore_focus();
+        let _ = ui.finish(task).await;
+        assert!(writes(&ui.key(x(), none, Some("x")).await));
+
+        // Another query, as a regular expression.
+        let _ = ui.send(command_f()).await;
+        for _ in 0..2 {
+            let _ = press(&mut ui, Key::Named(Named::Backspace), none).await;
+        }
+        let toggle = find::Message::Toggle(Toggle::Regex);
+        let _ = ui
+            .send(Message::Terminals(terminal::Message::Find(id, toggle)))
+            .await;
+        ui.type_in("^d.ne").await;
+        assert_eq!(status(&ui), "1 of 1");
+        let _ = press(&mut ui, Key::Named(Named::Escape), none).await;
+
+        // A line picked with a triple click is looked for as it is, not as
+        // a pattern.
+        let selected = |ui: &Ui| ui.app.tabs[0].terminal.selection(id);
+        let header = terminal_header(&ui).at.y;
+        // What the shell says as it starts (macOS' bash: that zsh is the
+        // default now) moves the line down.
+        for down in (10..200).step_by(10) {
+            let row = Target {
+                at: Point::new(SHELL_X, header + down as f32),
+                label: String::new(),
+            };
+            tokio::time::sleep(Duration::from_millis(400)).await;
+            for _ in 0..3 {
+                ui.click_into(&row).await;
+            }
+            if selected(&ui).as_deref() == Some("foo(bar)\n") {
+                break;
+            }
+        }
+        assert_eq!(selected(&ui).as_deref(), Some("foo(bar)\n"));
+        // The press tells the app which field has the keyboard.
+        let f = Key::Character("f".into());
+        let _ = ui.key(f, Modifiers::LOGO, None).await;
+        let _ = ui.send(command_f()).await;
+        assert_eq!(status(&ui), "1 of 1");
+        assert_eq!(selected(&ui).as_deref(), Some("foo(bar)"));
+    });
+}
+
 // Query the PTY dimensions directly through the POSIX shell.
 #[cfg(unix)]
 #[test]
@@ -9293,7 +10488,7 @@ fn a_new_shell_starts_at_the_panel_size_before_it_is_drawn() {
     let _entered = runtime.enter();
     pollster::block_on(async {
         let mut ui = Ui::open().await;
-        let _ = ui.click("▣ terminal").await;
+        let _ = ui.send(Message::Key(Shortcut::ToggleTerminal)).await;
         let first = ui.app.tabs[0].terminal.id().expect("a shell");
         let size = |ui: &Ui, id| {
             let text = ui.app.tabs[0].terminal.screen_text(id);
@@ -9533,12 +10728,14 @@ async fn shots_of_welcome() {
 }
 
 /// Draws the README's and the website's screens from the demo repository
-/// (`website/demo/make-demo.sh`), in Studio Dark (docs/WEBSITE.md §4):
-/// `GF_SHOT_DIR=<dir> GF_SHOT_REPO=<demo>/shopfront cargo test -p gf-app --
-/// --ignored shots_for_the_website`.
-#[tokio::test]
+/// (`website/demo/make-demo.sh`), in Studio Dark and Light
+/// (docs/WEBSITE.md §4): `GF_SHOT_DIR=<dir> GF_SHOT_REPO=<demo>/shopfront
+/// cargo test -p gf-app -- --ignored shots_for_the_website`.
+// The agents' shells run on a PTY.
+#[cfg(unix)]
+#[test]
 #[ignore = "writes screenshots; run by hand"]
-async fn shots_for_the_website() {
+fn shots_for_the_website() {
     let (Some(dir), Some(repo)) = (
         std::env::var_os("GF_SHOT_DIR").map(PathBuf::from),
         std::env::var_os("GF_SHOT_REPO").map(PathBuf::from),
@@ -9546,11 +10743,25 @@ async fn shots_for_the_website() {
         return;
     };
     std::fs::create_dir_all(&dir).expect("shot dir");
+    let runtime = tokio::runtime::Runtime::new().expect("runtime");
+    let _entered = runtime.enter();
+    pollster::block_on(async {
+        for (theme, suffix) in [("studio-dark", ""), ("studio-light", "-light")] {
+            website_screens(&dir, &repo, theme, suffix).await;
+            website_agents(&dir, &repo, theme, suffix).await;
+        }
+    });
+}
+
+#[cfg(unix)]
+async fn website_screens(dir: &std::path::Path, repo: &std::path::Path, theme: &str, suffix: &str) {
+    use crate::features::diff_view::Role;
+    use crate::features::{code_view, files};
     let trees = repo.with_file_name("shopfront-worktrees");
     let mut ui = Ui::welcome().await;
-    ui.app.set_theme("studio-dark");
-    for path in [&repo, &trees.join("pricing"), &trees.join("dark-mode")] {
-        let _ = ui.send(Message::Open(path.clone())).await;
+    ui.app.set_theme(theme);
+    for path in [repo, &trees.join("pricing"), &trees.join("dark-mode")] {
+        let _ = ui.send(Message::Open(path.to_path_buf())).await;
     }
     let _ = ui.send(Message::Tabs(tabs::Message::Select(0))).await;
 
@@ -9559,18 +10770,16 @@ async fn shots_for_the_website() {
         .await;
     let _ = ui.click("Show the cart amount in the header").await;
     ui.settle();
-    ui.shoot(&dir, "worktrees");
+    ui.shoot(dir, &format!("worktrees{suffix}"));
 
     let _ = ui.send(Message::RefsMode(worktrees::RefsMode::Refs)).await;
     let _ = ui.click("Show sold-out products in the catalog").await;
     let _ = ui.click("Actions").await;
     ui.settle();
-    ui.shoot(&dir, "history");
+    ui.shoot(dir, &format!("history{suffix}"));
     let _ = ui.send(Message::Key(Shortcut::Escape)).await;
 
-    let _ = ui
-        .send(Message::CodeView(crate::features::diff_view::Role::Local))
-        .await;
+    let _ = ui.send(Message::CodeView(Role::Local)).await;
     let _ = ui.click("cart.ts").await;
     let _ = ui
         .send(Message::Commit(commit_box::Message::Summary(
@@ -9578,7 +10787,150 @@ async fn shots_for_the_website() {
         )))
         .await;
     ui.settle();
-    ui.shoot(&dir, "working-tree");
+    ui.shoot(dir, &format!("working-tree{suffix}"));
+
+    let _ = ui.send(Message::Key(Shortcut::New)).await;
+    let _ = ui.click("Files").await;
+    let id = ui.app.active_tab().expect("a tab").repo.id();
+    for message in [
+        files::Message::ToggleFolder("src".into()),
+        files::Message::Select("src/pricing.ts".into()),
+        files::Message::Viewer(code_view::Message::StartEdit),
+    ] {
+        let _ = ui.send(Message::Files(id, message)).await;
+    }
+    ui.settle();
+    ui.shoot(dir, &format!("files{suffix}"));
+
+    let _ = ui.send(Message::Tabs(tabs::Message::Select(1))).await;
+    let _ = ui.send(Message::CodeView(Role::Local)).await;
+    let _ = ui
+        .send(Message::Changes(changes::Message::Select(
+            "src/pricing.ts".into(),
+            changes::Group::Conflicts,
+        )))
+        .await;
+    ui.settle();
+    ui.shoot(dir, &format!("conflict{suffix}"));
+}
+
+/// Three worktrees with an agent each. `GF_SHOT_AGENT` is typed into the
+/// shell of the first: a real session that ends up asking to run `npm test`
+/// (docs/WEBSITE.md §4). The states on the cards come from hook events.
+#[cfg(unix)]
+async fn website_agents(dir: &std::path::Path, repo: &std::path::Path, theme: &str, suffix: &str) {
+    let Some(agent) = std::env::var_os("GF_SHOT_AGENT") else {
+        return;
+    };
+    let trees = repo.with_file_name("shopfront-worktrees");
+    let mut ui = Ui::welcome().await;
+    ui.app.set_theme(theme);
+    let agents = [
+        (
+            "search",
+            serde_json::json!({
+                "hook_event_name": "PreToolUse",
+                "tool_name": "Edit",
+                "tool_input": {"file_path": "src/search.ts"},
+            }),
+        ),
+        (
+            "dark-mode",
+            serde_json::json!({
+                "hook_event_name": "Stop",
+                "last_assistant_message": "Added dark colors to the theme",
+            }),
+        ),
+        (
+            "checkout",
+            serde_json::json!({
+                "hook_event_name": "PermissionRequest",
+                "tool_name": "Bash",
+                "tool_input": {"command": "npm test"},
+            }),
+        ),
+    ];
+    for (name, _) in &agents {
+        let _ = ui.send(Message::Open(trees.join(name))).await;
+        let _ = ui.send(Message::Key(Shortcut::ToggleTerminal)).await;
+    }
+    let _ = ui
+        .send(Message::RefsMode(worktrees::RefsMode::Worktrees))
+        .await;
+    ui.settle();
+    let line = agent.to_string_lossy().replace("{theme}", {
+        if suffix.is_empty() { "dark" } else { "light" }
+    });
+    shell_runs(&mut ui, 2, &line, "Do you want to proceed?").await;
+    for (i, (name, event)) in agents.into_iter().enumerate() {
+        let shell = ui.app.tabs[i].terminal.id().expect("a shell");
+        let prompt = serde_json::json!({
+            "hook_event_name": "UserPromptSubmit",
+            "prompt": "go",
+        });
+        for mut raw in [prompt, event] {
+            raw["session_id"] = name.into();
+            raw["cwd"] = trees.join(name).to_string_lossy().into();
+            let _ = ui
+                .send(Message::Agent(gf_agent::transport::Envelope {
+                    provider: "claude".into(),
+                    terminal: Some(shell.to_string()),
+                    sent: None,
+                    payload: raw.to_string().into_bytes(),
+                }))
+                .await;
+        }
+    }
+    let _ = ui.click("Claude ·3").await;
+    // The mouse on another agent, about to go to it.
+    let _ = ui
+        .send(Message::Menu(context_menu::Message::Hover(2)))
+        .await;
+    ui.settle();
+    ui.shoot(dir, &format!("agents{suffix}"));
+}
+
+/// Types `line` into the shell of tab `tab` and takes its output until the
+/// screen shows `text` and is quiet.
+#[cfg(unix)]
+async fn shell_runs(ui: &mut Ui, tab: usize, line: &str, text: &str) {
+    use iced::futures::StreamExt;
+    // The first redraw fits the shell to its room.
+    let fits: Vec<_> = {
+        let mut sim = ui.simulator();
+        let _ = sim.next_redraw(Instant::now());
+        sim.into_messages().collect()
+    };
+    for message in fits {
+        let _ = ui.send(message).await;
+    }
+    let id = ui.app.tabs[tab].terminal.id().expect("a shell");
+    let write = iced_term::BackendCommand::Write(format!("{line}\r").into_bytes());
+    let _ = ui
+        .send(Message::Terminal(iced_term::Event::BackendCall(id, write)))
+        .await;
+    let subscription = ui.app.tabs[tab].terminal.subscriptions().next();
+    let mut events =
+        iced::advanced::subscription::into_recipes(subscription.expect("a running shell"))
+            .pop()
+            .expect("terminal subscription")
+            .stream(iced::futures::stream::pending().boxed());
+    let end = Instant::now() + Duration::from_secs(60);
+    let mut quiet = 0;
+    while quiet < 20 || !ui.app.tabs[tab].terminal.screen_text(id).contains(text) {
+        assert!(
+            Instant::now() < end,
+            "no {text:?} in:\n{}",
+            ui.app.tabs[tab].terminal.screen_text(id)
+        );
+        match tokio::time::timeout(Duration::from_millis(50), events.next()).await {
+            Ok(Some(event)) => {
+                quiet = 0;
+                let _ = ui.send(Message::Terminal(event)).await;
+            }
+            _ => quiet += 1,
+        }
+    }
 }
 
 #[tokio::test]
@@ -10058,6 +11410,100 @@ fn shots_of_split_terminal() {
             let _ = ui.send(Message::Terminals(narrow)).await;
             ui.settle();
             ui.shoot(&dir, &format!("{theme}-split-terminal-narrow"));
+        }
+    });
+}
+
+/// Draws a shell's find bar over its matches, in each look, and in a
+/// narrow shell of a split.
+/// `GF_SHOT_DIR=<dir> cargo test -p gf-app -- --ignored shots_of_terminal_find`.
+#[cfg(target_os = "macos")]
+#[test]
+#[ignore = "writes screenshots; run by hand"]
+fn shots_of_terminal_find() {
+    let Some(dir) = std::env::var_os("GF_SHOT_DIR") else {
+        return;
+    };
+    let dir = std::path::PathBuf::from(dir);
+    std::fs::create_dir_all(&dir).expect("shot dir");
+    let runtime = tokio::runtime::Runtime::new().expect("runtime");
+    let _entered = runtime.enter();
+    pollster::block_on(async {
+        for theme in ["dark", "modern-light", "studio-dark", "studio-light"] {
+            let mut ui = Ui::open().await;
+            ui.app.set_theme(theme);
+            ui.moves_focus = true;
+            let _ = ui.send(Message::Key(Shortcut::ToggleTerminal)).await;
+            move_over(&mut ui, Point::new(800.0, 400.0)).await;
+            let line = "clear; for i in $(seq 40); do printf \"\\e[32mok\\e[0m test $i 한글 \\e[7mtest\\e[0m\\n\"; done; echo fin''ished";
+            shell_prints(&mut ui, line, "finished").await;
+            let _ = ui.send(command_f()).await;
+            ui.type_in("test").await;
+            ui.settle();
+            ui.shoot(&dir, &format!("{theme}-terminal-find"));
+            ui.type_in("zz").await;
+            ui.shoot(&dir, &format!("{theme}-terminal-find-none"));
+            for _ in 0..3 {
+                let _ = ui.send(Message::Key(Shortcut::SplitTerminal)).await;
+            }
+            move_over(&mut ui, Point::new(800.0, 400.0)).await;
+            ui.type_in(" ").await;
+            let _ = ui.send(command_f()).await;
+            ui.type_in("test").await;
+            ui.shoot(&dir, &format!("{theme}-terminal-find-narrow"));
+        }
+    });
+}
+
+/// Draws an image a program sent to its shell, whole and with its top
+/// scrolled out, and the cells of one that never came.
+/// `GF_SHOT_DIR=<dir> cargo test -p gf-app -- --ignored shots_of_terminal_images`.
+#[cfg(target_os = "macos")]
+#[test]
+#[ignore = "writes screenshots; run by hand"]
+fn shots_of_terminal_images() {
+    let Some(dir) = std::env::var_os("GF_SHOT_DIR") else {
+        return;
+    };
+    let dir = std::path::PathBuf::from(dir);
+    std::fs::create_dir_all(&dir).expect("shot dir");
+    // As Claude Code places its thumbnails: cells in the image's colour,
+    // marked with the row they show.
+    let rows: String = [
+        "\u{305}", "\u{30D}", "\u{30E}", "\u{310}", "\u{312}", "\u{33D}",
+    ]
+    .iter()
+    .map(|row| {
+        let rest = "\u{10EEEE}".repeat(23);
+        format!("| \x1b[38;5;129m\u{10EEEE}{row}{rest}\x1b[0m | text\n")
+    })
+    .collect();
+    // The same cells for an image that never came.
+    let missing = rows.replace("38;5;129", "38;5;130");
+    let image = concat!(env!("CARGO_MANIFEST_DIR"), "/../../docs/assets/agents.png");
+    let script = dir.join("image.sh");
+    let text = format!(
+        "clear\nprintf '\\033_Ga=T,U=1,q=2,f=100,i=129,c=24,r=6;'\n\
+         base64 < '{image}' | tr -d '\\n'\nprintf '\\033\\\\'\n\
+         cat <<'END'\n{rows}\n{missing}END\n"
+    );
+    std::fs::write(&script, text).expect("script");
+    let runtime = tokio::runtime::Runtime::new().expect("runtime");
+    let _entered = runtime.enter();
+    pollster::block_on(async {
+        for theme in ["studio-dark", "studio-light"] {
+            let mut ui = Ui::open().await;
+            ui.app.set_theme(theme);
+            let _ = ui.send(Message::Key(Shortcut::ToggleTerminal)).await;
+            move_over(&mut ui, Point::new(800.0, 400.0)).await;
+            let line = format!("sh '{}'; echo fin''ished", script.display());
+            shell_prints(&mut ui, &line, "finished").await;
+            ui.settle();
+            ui.shoot(&dir, &format!("{theme}-terminal-image"));
+            let line = "for i in $(seq $(($(tput lines) - 14))); do echo; done; echo scro''lled";
+            shell_prints(&mut ui, line, "scrolled").await;
+            ui.settle();
+            ui.shoot(&dir, &format!("{theme}-terminal-image-scrolled"));
         }
     });
 }
@@ -10551,7 +11997,7 @@ fn an_agent_in_a_shell_shows_what_it_does_and_when_it_asks() {
         let mut ui = Ui::open().await;
         // Shells name the socket to their agents once gf listens.
         let _ = ui.send(Message::AgentSocket(true)).await;
-        let _ = ui.click("▣ terminal").await;
+        let _ = ui.send(Message::Key(Shortcut::ToggleTerminal)).await;
         let id = ui.app.tabs[0].terminal.id().expect("a shell");
 
         // The shell tells agents where gf listens and which shell they run in.
@@ -10746,6 +12192,29 @@ async fn the_agent_button_offers_to_connect_and_shows_agents_at_work() {
         ui.press(at, mouse::Button::Left).as_slice(),
         [Message::Terminals(terminal::Message::ShowAgent(999))]
     ));
+    // Several: pressing lists them all, and one is chosen there.
+    let mut idle = agent(worktrees::AgentState::Waiting);
+    idle.shell = 998;
+    ui.app.agent_cards = vec![idle, agent(worktrees::AgentState::Working)];
+    assert!(ui.shows("Claude ·2"));
+    let at = button(&ui, "◐").at;
+    assert!(matches!(
+        ui.press(at, mouse::Button::Left).as_slice(),
+        [Message::AgentMenu]
+    ));
+    let _ = ui.app.open_agent_menu();
+    let menu = ui.app.menu.as_ref().expect("the list");
+    assert_eq!(
+        menu.labels(),
+        ["Claude · repo — Bash rm x", "Claude · repo — Bash rm x"]
+    );
+    if let Some(dir) = std::env::var_os("GF_SHOT_DIR") {
+        for theme in ["studio-dark", "studio-light", "dark", "modern-dark"] {
+            ui.app.set_theme(theme);
+            ui.shoot(dir.as_ref(), &format!("{theme}-agent-list"));
+        }
+    }
+    ui.app.menu = None;
     ui.app.agent_cards.clear();
     assert!(!ui.shows("claude") && !ui.shows("Claude"));
 }
@@ -10977,7 +12446,7 @@ fn copilot_cancelled_permission_clears_the_card() {
         let mut ui = Ui::open().await;
         let home = tempfile::tempdir().expect("home");
         ui.app.agent_home = agents::Home::at(home.path(), None);
-        let _ = ui.click("▣ terminal").await;
+        let _ = ui.send(Message::Key(Shortcut::ToggleTerminal)).await;
         let shell = ui.app.tabs[0].terminal.id().expect("shell");
         let root = ui.app.tabs[0].repo.cwd().to_owned();
         let session = "92df4c6d-8e90-40b7-a7f6-6df5ecad680c";
@@ -11064,7 +12533,7 @@ fn claude_rejection_clears_the_card_and_ignores_a_late_notification() {
     let _entered = runtime.enter();
     pollster::block_on(async {
         let mut ui = Ui::open().await;
-        let _ = ui.click("▣ terminal").await;
+        let _ = ui.send(Message::Key(Shortcut::ToggleTerminal)).await;
         let shell = ui.app.tabs[0].terminal.id().expect("shell");
         let root = ui.app.tabs[0].repo.cwd().to_owned();
         let transcript = tempfile::tempdir().expect("transcript directory");
@@ -11130,7 +12599,7 @@ fn an_agent_session_is_remembered_by_its_title_and_can_be_continued() {
             after_install: None,
             additional_hook_file: None,
         }];
-        let _ = ui.click("▣ terminal").await;
+        let _ = ui.send(Message::Key(Shortcut::ToggleTerminal)).await;
         let shell = ui.app.tabs[0].terminal.id().expect("a shell");
         let _ = ui
             .send(Message::RefsMode(worktrees::RefsMode::Worktrees))
@@ -11490,7 +12959,7 @@ fn worktree_cards_show_the_agent_working_in_them() {
     let _entered = runtime.enter();
     pollster::block_on(async {
         let mut ui = Ui::open().await;
-        let _ = ui.click("▣ terminal").await;
+        let _ = ui.send(Message::Key(Shortcut::ToggleTerminal)).await;
         let id = ui.app.tabs[0].terminal.id().expect("a shell");
         let _ = ui
             .send(Message::RefsMode(worktrees::RefsMode::Worktrees))
@@ -11570,16 +13039,15 @@ fn worktree_cards_show_the_agent_working_in_them() {
             assert_eq!(one, again, "{look}: and nothing else does");
         }
         ui.app.tokens = theme;
-        let subject = ui.app.tabs[0].worktrees.cards()[0]
-            .status
-            .as_ref()
-            .and_then(|s| s.last_commit.as_ref())
-            .map(|c| c.subject.clone())
-            .expect("the last commit");
-        assert!(
-            ui.shows(&subject),
-            "the last commit stays, the agent gets a line of its own"
-        );
+        let status = ui.app.tabs[0].worktrees.cards()[0].status.clone();
+        let status = status.expect("read");
+        let changes = match status.changed() {
+            0 => "clean".to_owned(),
+            n => format!("{n} uncommitted"),
+        };
+        assert!(ui.shows(&changes), "the agent gets a line of its own");
+        let subject = status.last_commit.expect("the last commit").subject;
+        assert!(!ui.shows(&subject), "only the details tell the last commit");
         assert!(ui.shows("Bash rm x"));
         // Stopped with Esc (no hook): quiet long enough, it waits again,
         // and its next event makes it work again.
@@ -11629,7 +13097,7 @@ fn worktree_cards_show_the_agent_working_in_them() {
         );
 
         // Out of sight: done until looked at.
-        let _ = ui.click("▣ terminal").await;
+        let _ = ui.send(Message::Key(Shortcut::ToggleTerminal)).await;
         assert!(!ui.app.tabs[0].terminal.visible());
         let _ = ui
             .send(hook(
@@ -11782,7 +13250,7 @@ fn an_agents_last_turn_shows_what_it_changed() {
     let _entered = runtime.enter();
     pollster::block_on(async {
         let mut ui = Ui::open().await;
-        let _ = ui.click("▣ terminal").await;
+        let _ = ui.send(Message::Key(Shortcut::ToggleTerminal)).await;
         let shell = ui.app.tabs[0].terminal.id().expect("shell");
         let root = ui.app.tabs[0].repo.cwd().to_owned();
         let hook = |raw: serde_json::Value| {

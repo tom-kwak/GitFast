@@ -13,6 +13,7 @@
 use iced::widget::{container, mouse_area, operation, space};
 use iced::{Element, Task};
 
+use super::edit_file::Viewer;
 use super::{App, Message, Shortcut, dialogs::Purpose};
 use crate::features::context_menu;
 use crate::features::diff_view::Role;
@@ -52,12 +53,12 @@ pub struct KeyInput {
     pub chord: Option<crate::keymap::Chord>,
 }
 
-/// Shortcuts that only make sense inside the prompt.
 /// Keys a focused text field handles itself (copy, select all).
 fn text_edit(s: Shortcut) -> bool {
     matches!(s, Shortcut::Copy | Shortcut::SelectAll)
 }
 
+/// Shortcuts that only make sense inside the prompt.
 fn prompt_only(s: Shortcut) -> bool {
     matches!(
         s,
@@ -65,7 +66,41 @@ fn prompt_only(s: Shortcut) -> bool {
     )
 }
 
+/// Shortcuts not run from a text field: its own editing (⌘Z there is about
+/// its text, not the repository) and the prompt's.
+fn field_keeps(s: Shortcut) -> bool {
+    text_edit(s) || prompt_only(s) || matches!(s, Shortcut::Undo | Shortcut::Redo)
+}
+
 impl App {
+    /// The keys while the conflicted files are dropped down.
+    fn conflict_files_key(&mut self, k: &KeyInput) -> Task<Message> {
+        use crate::features::conflict_view::Message as Conflict;
+        let Some((tab, conflict)) = self.active_conflict() else {
+            return Task::none();
+        };
+        let files = &tab.conflict_files;
+        let shown = files.binary_search(&conflict.path).ok();
+        let at = conflict.pointed_file().or(shown);
+        let last = files.len().saturating_sub(1);
+        let point = |index: usize| Some(Conflict::PointFile(index.min(last)));
+        let message = match k.nav.map(|nav| nav.key) {
+            _ if k.shortcut == Some(Shortcut::Escape) => Some(Conflict::ShowFiles(false)),
+            Some(Key::Char('f')) => Some(Conflict::ShowFiles(false)),
+            Some(Key::Down) => point(at.map_or(0, |at| at + 1)),
+            Some(Key::Up) => point(at.map_or(last, |at| at.saturating_sub(1))),
+            Some(Key::Home) => point(0),
+            Some(Key::End) => point(last),
+            Some(Key::Enter) => at
+                .filter(|at| Some(*at) != shown)
+                .map_or(Some(Conflict::ShowFiles(false)), |at| {
+                    files.get(at).cloned().map(Conflict::OpenFile)
+                }),
+            _ => None,
+        };
+        message.map_or_else(Task::none, |message| self.on_conflict_message(message))
+    }
+
     /// A confirmation sits above the window that asked for it.
     pub(super) fn modal(&self) -> Option<Modal<'_>> {
         if let Some(dialog) = &self.dialog {
@@ -91,7 +126,7 @@ impl App {
     fn active_conflict(&self) -> Option<(&RepoTab, &conflict_view::State)> {
         let tab = self
             .active_tab()
-            .filter(|tab| !tab.terminal.tab_selected() && tab.code_view == Role::Local)?;
+            .filter(|tab| tab.git_view() == Some(Role::Local))?;
         Some((tab, tab.conflict.as_ref()?))
     }
 
@@ -107,10 +142,13 @@ impl App {
         if self.settings.appearance.show_refs {
             panes.push(Pane::Sidebar);
         }
-        if tab.terminal.tab_selected() {
+        let Some(role) = tab.git_view() else {
+            if tab.files_in_front() {
+                panes.extend([Pane::Tree, Pane::File]);
+            }
             return panes;
-        }
-        match tab.code_view {
+        };
+        match role {
             Role::Commit => {
                 if !tab.has_history_details() {
                     panes.push(Pane::History);
@@ -174,6 +212,39 @@ impl App {
             && self.terminal_accepts_input()
     }
 
+    /// History's search is on screen. It stays open behind another view of
+    /// the main area, where it must not take keys.
+    pub(super) fn history_search_shown(&self) -> bool {
+        self.active_tab()
+            .is_some_and(|tab| tab.history.search_is_open())
+            && self.panes().contains(&Pane::History)
+    }
+
+    /// The search is on screen and nothing else has the keyboard: a window
+    /// over it, the shell, the prompt or another panel.
+    pub(super) fn history_search_can_type(&self) -> bool {
+        self.history_search_shown()
+            && self.pane() == Pane::History
+            && self.terminal_accepts_input()
+            && !self.terminal_has_focus()
+            && !self.typing
+    }
+
+    /// The search field, if it may have the keyboard and lost it. (Focusing
+    /// a field that has it would move its cursor to the end.)
+    fn keep_history_search_focus(&self) -> Task<Message> {
+        if !self.history_search_can_type() {
+            return Task::none();
+        }
+        operation::is_focused(search::INPUT_ID).then(|focused| {
+            if focused {
+                Task::none()
+            } else {
+                operation::focus(search::INPUT_ID)
+            }
+        })
+    }
+
     /// The panel with the accent border: none while the shell has the
     /// keyboard.
     pub(super) fn framed_pane(&self) -> Option<Pane> {
@@ -188,7 +259,8 @@ impl App {
     /// was typing there.
     pub(super) fn restore_focus(&self) -> Task<Message> {
         match self.modal() {
-            Some(Modal::Settings | Modal::Code(_) | Modal::Dialog(_)) => return Task::none(),
+            Some(Modal::Settings | Modal::Dialog(_)) => return Task::none(),
+            Some(Modal::Code(_)) => return self.viewer_back(Viewer::Window),
             Some(Modal::Picker(_)) => return operation::focus(repo_picker::FILTER_ID),
             Some(Modal::FindInFiles(_)) => return operation::focus(find_in_files::INPUT_ID),
             _ => {}
@@ -196,22 +268,18 @@ impl App {
         if self.terminal_has_focus()
             && let Some(tab) = self.active_tab()
         {
-            return tab.terminal.focus();
-        }
-        if self
-            .active_tab()
-            .is_some_and(|tab| tab.history.file_search_is_open())
-        {
-            return operation::focus(search::INPUT_ID);
+            return tab.terminal.restore_focus();
         }
         if self.tab_list.is_some() {
             return operation::focus(tab_list::FILTER_ID);
         }
         if self.typing {
-            operation::focus(PROMPT_ID)
-        } else {
-            Task::none()
+            return operation::focus(PROMPT_ID);
         }
+        if self.history_search_can_type() {
+            return operation::focus(search::INPUT_ID);
+        }
+        Task::none()
     }
 
     /// The `gf ❯` prompt is visible while typing or alongside the command log.
@@ -251,10 +319,14 @@ impl App {
                 k.shortcut = None;
             }
         }
+        if let Some(task) = self.terminal_find_key(&k) {
+            return task;
+        }
+        // The shell's find bar leaves the same shortcuts to gf as the shell.
         if let Field::Named(id) = self.pointer.field_at_key()
-            && self
-                .active_tab()
-                .is_some_and(|tab| tab.terminal.shows_widget(&id))
+            && self.active_tab().is_some_and(|tab| {
+                tab.terminal.shows_widget(&id) || tab.terminal.find_field(&id).is_some()
+            })
             && self.terminal_accepts_input()
         {
             return run(
@@ -283,20 +355,19 @@ impl App {
         }
         let modal = self.modal();
         if let Some(Modal::Code(viewer)) = modal {
-            use crate::features::code_view::Message as Code;
+            use crate::features::code_view::{Leave, Message as Code};
             // ⌘⇧F: the selected text (one line of it) in every file.
             if k.shortcut == Some(Shortcut::FindInFiles) {
                 let query = viewer.selected_line();
-                self.code_dialog = None;
-                return self.open_find_in_files(query);
+                return self.leave_viewer(Viewer::Window, Leave::FindInFiles(query));
+            }
+            if viewer.editing() {
+                return self.edit_key(k);
             }
             let action = match k.shortcut {
                 Some(Shortcut::FindInFile) => Some(Code::FindOpen),
                 Some(Shortcut::BlameInViewer) => Some(Code::ToggleBlame),
-                // Opened from Find in Files: Esc goes straight back there.
-                Some(Shortcut::Escape) if viewer.find_is_open() && !self.find_return => {
-                    Some(Code::FindClose)
-                }
+                Some(Shortcut::Escape) if viewer.find_is_open() => Some(Code::FindClose),
                 Some(Shortcut::Escape) => Some(Code::Close),
                 Some(Shortcut::FindMatch { back }) if viewer.find_is_open() => {
                     Some(Code::FindMove { back })
@@ -306,20 +377,19 @@ impl App {
                 _ => None,
             };
             if let Some(action) = action {
-                return self.on_code_view(action);
+                return self.on_code_view(Viewer::Window, action);
             }
             if let Some(nav) = k.nav
                 && nav.key == Key::Enter
                 && viewer.find_is_open()
             {
-                return self.on_code_view(Code::FindMove { back: nav.shift });
+                return self.on_code_view(Viewer::Window, Code::FindMove { back: nav.shift });
             }
-            if self
-                .pointer
-                .field_at_key()
-                .is(crate::features::code_view::find::FIELD_ID)
-            {
+            if self.pointer.field_at_key().is(viewer.place.find_field()) {
                 return Task::none();
+            }
+            if k.nav.is_some_and(|nav| nav.key == Key::Char('e')) {
+                return self.on_code_view(Viewer::Window, Code::StartEdit);
             }
             return k.nav.map_or_else(Task::none, |nav| {
                 viewer
@@ -352,13 +422,6 @@ impl App {
         }
         if self.dialog.is_none() && matches!(modal, Some(Modal::FindInFiles(_))) {
             return self.find_in_files_key(k);
-        }
-        if self.dialog.is_none()
-            && self
-                .active_tab()
-                .is_some_and(|tab| tab.history.file_search_is_open())
-        {
-            return self.history_file_search_key(k);
         }
         if self.dialog.is_none() && self.tab_list.is_some() {
             return self.tab_list_key(k);
@@ -394,13 +457,34 @@ impl App {
         let field = self.pointer.field_at_key();
         if let Some((tab, conflict)) = self.active_conflict() {
             use crate::features::conflict_view::Message as Conflict;
+            if conflict.lists_files() {
+                return self.conflict_files_key(&k);
+            }
+            let searching = field.is(conflict_view::FIND);
+            let find = match k.shortcut {
+                Some(Shortcut::FindInFile) => Some(Conflict::FindOpen),
+                _ if !conflict.find_is_open() => None,
+                Some(Shortcut::Escape) if self.composing => return Task::none(),
+                Some(Shortcut::Escape) => Some(Conflict::FindClose),
+                Some(Shortcut::FindMatch { back }) => Some(Conflict::FindMove { back }),
+                _ => k
+                    .nav
+                    .filter(|nav| nav.key == Key::Enter && searching)
+                    .map(|nav| Conflict::FindMove { back: nav.shift }),
+            };
+            if let Some(find) = find {
+                return self.on_conflict_message(find);
+            }
+            if searching {
+                // ⌘Z there is about what is written there.
+                return Task::none();
+            }
             if k.shortcut == Some(Shortcut::Escape) {
-                let action = if conflict.editing() {
-                    Conflict::CancelEdit
-                } else {
-                    Conflict::Close
-                };
-                return self.on_conflict_message(action);
+                // The first one only gives the keyboard back from the result.
+                if field.is(conflict_view::EDITOR) {
+                    return Task::none();
+                }
+                return self.on_conflict_message(Conflict::Close);
             }
             // ⏎ goes on with the operation once every conflict is staged.
             if k.shortcut == Some(Shortcut::Enter)
@@ -410,16 +494,12 @@ impl App {
             {
                 return self.on_conflict_message(Conflict::Continue);
             }
-            // ⌘Z / ⌘⇧Z step through the choices; while editing they are
-            // the editor's. Once the file is staged they are gf's own undo,
-            // which takes the staging back. Before that, running out of
-            // choices must not reach past them (into the merge, say).
-            if !conflict.editing()
-                && let Some(s @ (Shortcut::Undo | Shortcut::Redo)) = k.shortcut
-            {
-                if conflict.is_resolved() {
-                    return self.on_shortcut(s);
-                }
+            // ⌘Z / ⌘⇧Z step through the choices and what was typed. Once the
+            // file is staged they are gf's own undo, which takes the staging
+            // back. Before that, running out of steps goes on to the file
+            // staged before this one, and must not reach past that (into the
+            // merge, say).
+            if let Some(s @ (Shortcut::Undo | Shortcut::Redo)) = k.shortcut {
                 return self.on_conflict_message(if s == Shortcut::Undo {
                     Conflict::UndoLast
                 } else {
@@ -439,9 +519,23 @@ impl App {
             self.typing = false;
             return self.update(Message::Requests(message));
         }
+        // The search is a part of the History panel, not a window: it takes
+        // the keys that work its list, and only while the keyboard is there.
+        let in_search = field.is(search::INPUT_ID);
+        if in_search && self.history_search_shown() {
+            self.focus_pane(Pane::History);
+        }
+        if (in_search || field == Field::None) && self.history_search_can_type() {
+            if let Some(task) = self.history_search_key(&k) {
+                return task;
+            }
+            let task = run(self, k.shortcut.filter(|s| !field_keeps(*s)));
+            // A panel shown or hidden beside it can cost the field its focus.
+            return Task::batch([task, self.keep_history_search_focus()]);
+        }
         if let Some(blame) = self
             .active_tab()
-            .filter(|tab| !tab.terminal.tab_selected() && tab.code_view == Role::Commit)
+            .filter(|tab| tab.git_view() == Some(Role::Commit))
             .and_then(|tab| tab.blame.as_ref())
         {
             use crate::features::blame_view::{FIND_FIELD_ID, Message as Blame};
@@ -465,6 +559,9 @@ impl App {
                 return self.on_blame_message(action);
             }
         }
+        if let Some(task) = self.files_key(&k, &field) {
+            return task;
+        }
         if field != Field::None {
             let in_prompt = field.is(PROMPT_ID);
             // Esc leaves the field (the field itself drops focus).
@@ -480,21 +577,19 @@ impl App {
                 self.focus = Pane::Sidebar;
                 return self.nav_pane(Pane::Sidebar, n).unwrap_or_else(Task::none);
             }
-            // ⌘Z / ⌘⇧Z in a text field are about its text, not the repo.
             let s = k
                 .shortcut
-                .filter(|s| in_prompt || !prompt_only(*s))
-                .filter(|s| !matches!(s, Shortcut::Undo | Shortcut::Redo))
-                .filter(|s| !text_edit(*s));
+                .filter(|s| (in_prompt && prompt_only(*s)) || !field_keeps(*s));
             return run(self, s);
         }
         self.typing = false;
         if k.shortcut == Some(Shortcut::Escape)
             && self.focus == Pane::Diff
             && let Some(tab) = self.active_tab()
-            && tab.diff(tab.code_view).has_selection()
+            && let Some(role) = tab.git_view()
+            && tab.diff(role).has_selection()
         {
-            return self.on_diff_message(tab.code_view, super::diff_view::Message::ClearSelection);
+            return self.on_diff_message(role, super::diff_view::Message::ClearSelection);
         }
         if let Some(task) = k.nav.and_then(|n| self.on_nav(n)) {
             return task;
@@ -602,72 +697,49 @@ impl App {
         }
     }
 
-    fn history_file_search_key(&mut self, k: KeyInput) -> Task<Message> {
-        if self
-            .active_tab()
-            .and_then(|tab| tab.history.search_state())
-            .is_some_and(|search| search.composing)
+    /// The search's own keys; `None` leaves the rest to gf, so a shortcut
+    /// works here without being named.
+    fn history_search_key(&mut self, k: &KeyInput) -> Option<Task<Message>> {
+        let row_height = search::row_height(&self.tokens);
+        let state = self.active_tab_mut()?.history.search_state_mut()?;
+        // The input method's own ⏎ / ↑↓ / Esc while composing.
+        if state.composing
             && (k
                 .nav
                 .is_some_and(|nav| matches!(nav.key, Key::Enter | Key::Up | Key::Down))
-                || matches!(k.shortcut, Some(Shortcut::Escape)))
+                || k.shortcut == Some(Shortcut::Escape))
         {
-            return Task::none();
+            return Some(Task::none());
         }
         if let Some(nav) = k.nav {
-            return match nav.key {
+            let moved = match nav.key {
                 Key::Up | Key::Down | Key::PageUp | Key::PageDown | Key::Home | Key::End => {
-                    let Some(tab) = self.tabs.get_mut(self.active) else {
-                        return Task::none();
-                    };
-                    let row_height = tab.history.search_row_height(&self.tokens);
-                    let Some(state) = tab.history.search_state_mut() else {
-                        return Task::none();
-                    };
-                    if state.move_to(nav.key, row_height) {
-                        state.scroll_to_selected(row_height)
-                    } else {
-                        Task::none()
-                    }
+                    state.move_to(nav.key, row_height)
                 }
-                Key::Tab => {
-                    let Some(tab) = self.active_tab() else {
-                        return Task::none();
-                    };
-                    self.set_history_search_mode(tab.history.search_mode.other())
-                }
+                Key::Tab => state.next_section(),
                 Key::Enter => {
-                    let selected = self
-                        .active_tab()
-                        .and_then(|tab| tab.history.search_state())
-                        .and_then(search::State::selected);
-                    selected.map_or_else(Task::none, |row| {
+                    let row = state.selected();
+                    return Some(row.map_or_else(Task::none, |row| {
                         self.update(Message::History(history::Message::Search(
                             search::Message::Activate(row),
                         )))
-                    })
+                    }));
                 }
-                _ => Task::none(),
+                // Typing.
+                _ => false,
             };
+            return Some(if moved {
+                state.scroll_to_selected(row_height)
+            } else {
+                Task::none()
+            });
         }
-        match k.shortcut {
-            Some(Shortcut::FindInFile) => operation::focus(search::INPUT_ID),
-            Some(Shortcut::Escape) => self.update(Message::History(history::Message::Search(
+        match k.shortcut? {
+            Shortcut::FindInFile => Some(operation::focus(search::INPUT_ID)),
+            Shortcut::Escape => Some(self.update(Message::History(history::Message::Search(
                 search::Message::Dismiss,
-            ))),
-            Some(
-                s @ (Shortcut::CloseTab
-                | Shortcut::TabList
-                | Shortcut::Open
-                | Shortcut::Quit
-                | Shortcut::CycleTab { .. }),
-            ) => {
-                let dismiss = self.update(Message::History(history::Message::Search(
-                    search::Message::Dismiss,
-                )));
-                Task::batch([dismiss, self.on_shortcut(s)])
-            }
-            _ => Task::none(),
+            )))),
+            _ => None,
         }
     }
 
@@ -754,7 +826,12 @@ impl App {
         #[allow(clippy::cast_sign_loss)]
         let next = panes[j as usize];
         self.focus = next;
-        Task::none()
+        // A file being edited there takes the typing.
+        let file = self.active_tab().filter(|_| next == Pane::File);
+        file.and_then(|tab| Some((tab.repo.id(), tab.files.viewer.as_ref()?)))
+            .map_or_else(Task::none, |(id, viewer)| {
+                viewer.focus_editor().map(Viewer::Files(id).wrap())
+            })
     }
 
     /// Hands a key to `pane`; `None` when the pane has no use for it.
@@ -789,6 +866,12 @@ impl App {
                 .files_nav(n, t, self.settings.appearance.history_file_dirs)
                 .map(|moved| moved.map(super::diff_message(tab.code_view)))
                 .or_else(|| on_request(tab))?,
+            Pane::Tree => {
+                let id = tab.repo.id();
+                tab.files.nav(n, t)?.map(move |m| Message::Files(id, m))
+            }
+            // Its keys are taken before (`files_key`).
+            Pane::File => return None,
             Pane::Requests => tab.requests.nav(n, t)?.map(Message::Requests),
             Pane::Request => tab.requests.body_nav(n, t)?.map(Message::Requests),
             Pane::Changes => tab

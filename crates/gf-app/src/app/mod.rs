@@ -10,7 +10,7 @@
 //! │          │                                  │ commit           │
 //! ├ command log (⌘J) ─────────────────────────────────────────────┤
 //! │ gf ❯ prompt                                                   │
-//! └ status line ──────────────────────── terminal log refresh ────┘
+//! └ status line ───────────────────────────────── log refresh ────┘
 //! ```
 //!
 //! Split by concern: `ops` runs git work, `outputs` reacts to feature
@@ -23,10 +23,16 @@ mod branch_delete;
 mod change_requests;
 mod checkout;
 mod clone;
+mod conflict_session;
+pub use conflict_session::ConflictSession;
 mod dialogs;
 mod drag;
+mod edit_file;
 mod editor;
 mod events;
+mod files;
+#[cfg(test)]
+mod files_tests;
 mod find_in_files;
 mod focus;
 mod history_search;
@@ -102,6 +108,10 @@ const BUSY_SHOWN_AFTER: Duration = Duration::from_millis(400);
 pub enum OpKind {
     Generic,
     ResolveConflict(PathBuf),
+    /// The conflict of this file is back as Git left it.
+    RestoreConflict(PathBuf),
+    /// Writing the file edited in the viewer opened by this request.
+    SaveFile(u64),
     Stage {
         git_dir: PathBuf,
         file: Option<PathBuf>,
@@ -109,7 +119,11 @@ pub enum OpKind {
     Checkout(PathBuf),
     DeleteBranches(PathBuf),
     /// Close the tabs of these trees once removed.
-    RemoveWorktrees(Vec<PathBuf>),
+    RemoveWorktrees {
+        paths: Vec<PathBuf>,
+        /// The user agreed to lose the unsaved edits in their tabs.
+        drop_edits: bool,
+    },
     /// Open the new tree in a tab when `open`; then copy the files
     /// `.worktreeinclude` lists into it when `include`.
     AddWorktree {
@@ -269,8 +283,15 @@ pub enum Message {
     CloseTerminalTab,
     /// The `+` beside the main area's tabs: what can be opened there.
     NewMenu,
+    /// The status line's agent button with several agents: their list.
+    AgentMenu,
     /// The `×` of the pull / merge requests' tab.
     CloseRequests,
+    /// The Files tab: opened, or brought to the front.
+    ShowFiles,
+    CloseFiles,
+    /// The Files tab of this repository.
+    Files(gf_core::model::RepoId, crate::features::files::Message),
     Commit(commit_box::Message),
     Dialog(dialog::Message),
     CodeDialog(code_view::Message),
@@ -279,7 +300,7 @@ pub enum Message {
     FindInFilesFound(
         RepoId,
         u64,
-        Result<Arc<crate::features::find_in_files::Results>, String>,
+        Result<crate::features::find_in_files::Found, String>,
     ),
     /// The input method started (`true`) or stopped composing text.
     Composing(bool),
@@ -572,8 +593,8 @@ pub struct App {
     code_dialog_request: u64,
     /// The Find in Files window is up (its search lives in the tab).
     find_in_files_open: bool,
-    /// The file viewer was opened from Find in Files: closing it goes back.
-    find_return: bool,
+    /// The input method is composing: its Esc is its own.
+    composing: bool,
     settings_open: bool,
     /// The settings screen's section and what it read in the background.
     settings_page: settings_view::Page,
@@ -728,7 +749,7 @@ impl App {
             code_dialog: None,
             code_dialog_request: 0,
             find_in_files_open: false,
-            find_return: false,
+            composing: false,
             settings_open: false,
             settings_page: settings_view::Page::default(),
             picker: None,
@@ -977,18 +998,24 @@ impl App {
             Message::AgentHookApplied(key, install, result) => {
                 self.agent_hook_applied(key, install, result)
             }
-            Message::CodeDialog(m) => self.on_code_view(m),
+            Message::CodeDialog(m) => self.on_code_view(edit_file::Viewer::Window, m),
             Message::FindInFiles(m) => self.on_find_in_files(m),
             Message::FindInFilesFound(id, generation, result) => {
                 self.find_in_files_found(id, generation, result)
             }
             Message::Composing(active) => {
-                if let Some(tab) = self.active_tab_mut() {
+                self.composing = active;
+                // Only the tab in front has a field to compose in. The end
+                // can come after another one was brought there.
+                for (i, tab) in self.tabs.iter_mut().enumerate() {
+                    let active = active && i == self.active;
                     tab.find_in_files.composing = active;
+                    tab.terminal.composing = active;
+                    if let Some(search) = tab.history.search_state_mut() {
+                        search.composing = active;
+                    }
                 }
-                self.update(Message::History(history::Message::Search(
-                    history::search::Message::Composing(active),
-                )))
+                Task::none()
             }
             Message::EditorsFound(found) => self.editors_found(found),
             Message::UpdateCheck { manual } => self.check_for_update(manual),
@@ -1025,7 +1052,7 @@ impl App {
                     && self.tabs[i].terminal.id() == Some(id)
                     && self.terminal_has_focus();
                 let task = match (self.tabs[i].terminal.update(id, cmd), focused) {
-                    (Some(true), true) => self.tabs[i].terminal.focus(),
+                    (Some(true), true) => self.tabs[i].terminal.restore_focus(),
                     (Some(false), true) => self.hide_terminal(),
                     _ => Task::none(),
                 };
@@ -1102,6 +1129,7 @@ impl App {
                     sidebar::Message::Select(_)
                         | sidebar::Message::RightClick(_)
                         | sidebar::Message::Toggle(_)
+                        | sidebar::Message::Filter(_)
                         | sidebar::Message::ToggleBranch(_)
                         | sidebar::Message::SelectBranchRange(_)
                 ) {
@@ -1243,34 +1271,19 @@ impl App {
                     None => task,
                 }
             }
-            Message::History(history::Message::FindFile) => self.open_file_search(),
+            Message::History(history::Message::Find) => self.open_history_search(),
             Message::History(history::Message::Search(history::search::Message::QueryChanged(
                 query,
             ))) => self.query_history_search(query),
             Message::History(history::Message::Search(history::search::Message::Dismiss)) => {
-                self.close_file_search()
+                self.close_history_search()
             }
             Message::History(history::Message::Search(history::search::Message::Activate(row))) => {
                 self.activate_history_search(row)
             }
-            Message::History(history::Message::Search(history::search::Message::Mode(mode))) => {
-                self.set_history_search_mode(mode)
-            }
-            Message::History(history::Message::Search(history::search::Message::Retry)) => {
-                let task = self.restart_history_search();
-                Task::batch([task, self.restore_focus()])
-            }
-            Message::History(history::Message::Search(history::search::Message::Composing(
-                active,
-            ))) => {
-                if let Some(search) = self
-                    .active_tab_mut()
-                    .and_then(|tab| tab.history.search_state_mut())
-                {
-                    search.composing = active;
-                }
-                Task::none()
-            }
+            Message::History(history::Message::Search(history::search::Message::Retry(
+                section,
+            ))) => self.retry_history_search(section),
             Message::History(m) => {
                 // Shift-click selects a range, ⌘-click adds/removes one.
                 let m = match m {
@@ -1336,9 +1349,9 @@ impl App {
             Message::RequestsOf(id, m) => self.on_requests(id, m),
             Message::CodeView(role) => {
                 if let Some(tab) = self.active_tab_mut() {
-                    let leaving_terminal = tab.terminal.tab_selected();
+                    let from_another_tab = tab.git_view().is_none();
                     tab.show_code_view(role);
-                    if leaving_terminal {
+                    if from_another_tab {
                         self.focus_pane(match role {
                             diff_view::Role::Commit => Pane::History,
                             diff_view::Role::Local => Pane::Changes,
@@ -1349,13 +1362,17 @@ impl App {
                 match role {
                     diff_view::Role::Request => self.requests_shown(),
                     diff_view::Role::Local => self.show_first_change(),
-                    diff_view::Role::Commit => Task::none(),
+                    diff_view::Role::Commit => self.history_search_reshown(),
                 }
             }
             Message::ShowTerminalTab => self.open_terminal(),
             Message::CloseTerminalTab => self.ask_close_shells(),
             Message::NewMenu => self.open_new_menu(),
+            Message::AgentMenu => self.open_agent_menu(),
             Message::CloseRequests => self.close_requests(),
+            Message::ShowFiles => self.show_files(),
+            Message::CloseFiles => self.close_files(),
+            Message::Files(id, m) => self.on_files(id, m),
             Message::Commit(m) => {
                 let Some(tab) = self.active_tab_mut() else {
                     return Task::none();
@@ -2013,6 +2030,9 @@ impl App {
                 }
                 self.settings.appearance.show_history = !self.settings.appearance.show_history;
                 self.save_settings();
+                if self.history_search_shown() {
+                    return self.history_search_reshown();
+                }
                 self.active_tab()
                     .filter(|tab| {
                         self.settings.appearance.show_history
@@ -2034,9 +2054,11 @@ impl App {
                 let Some(tab) = self.active_tab() else {
                     return Task::none();
                 };
-                let role = match tab.code_view {
-                    diff_view::Role::Local => diff_view::Role::Commit,
-                    diff_view::Role::Commit | diff_view::Role::Request => diff_view::Role::Local,
+                // Behind the Files tab too it goes to the working tree.
+                let role = if !tab.files_in_front() && tab.code_view == diff_view::Role::Local {
+                    diff_view::Role::Commit
+                } else {
+                    diff_view::Role::Local
                 };
                 self.update(Message::CodeView(role))
             }
@@ -2136,17 +2158,17 @@ impl App {
             }
             // The file viewer and blame take ⌘F themselves (see `focus`); in the
             // main window it searches the history's files.
-            Shortcut::FindInFile => self.find_file_shortcut(),
+            Shortcut::FindInFile => self.find_in_history_shortcut(),
             Shortcut::FindInFiles => self.open_find_in_files(None),
             // Taken by the file viewer (see `focus`).
-            Shortcut::BlameInViewer => Task::none(),
+            Shortcut::BlameInViewer | Shortcut::Save => Task::none(),
             Shortcut::Enter | Shortcut::FindMatch { .. } => Task::none(),
             Shortcut::CodeView(role) => self.update(Message::CodeView(role)),
             Shortcut::Copy => self.copy_diff_selection(),
             Shortcut::SelectAll => {
                 // The diff or the working tree files being worked in: ⌘A
                 // elsewhere selects nothing.
-                match (self.focus, self.active_tab().map(|t| t.code_view)) {
+                match (self.focus, self.active_tab().and_then(RepoTab::git_view)) {
                     (Pane::Diff, Some(role)) => {
                         self.on_diff_message(role, diff_view::Message::SelectAll)
                     }
@@ -2235,6 +2257,15 @@ impl App {
             .is_some_and(|tab| tab.terminal.needs_paint())
         {
             subs.push(iced::time::every(Duration::from_millis(16)).map(|_| Message::PaintTerminal));
+        } else if self
+            .active_tab()
+            .is_some_and(|tab| tab.terminal.find_stale())
+        {
+            // The last output before a pause: its matches are counted once
+            // it is their turn.
+            subs.push(
+                iced::time::every(Duration::from_millis(100)).map(|_| Message::PaintTerminal),
+            );
         }
         Subscription::batch(subs)
     }

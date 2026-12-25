@@ -140,6 +140,19 @@ pub trait CommitOps {
     fn head_message(&self) -> impl Future<Output = Result<Option<String>>> + Send;
 }
 
+/// Files edited in the app.
+pub trait FileOps {
+    /// Replaces the work tree file at `path` with `text`, if it still holds
+    /// `expected` ([`GfError::ChangedOnDisk`](gf_core::GfError) otherwise).
+    /// The index is left alone.
+    fn save_file(
+        &self,
+        path: &Path,
+        expected: &str,
+        text: &str,
+    ) -> impl Future<Output = Result<()>> + Send;
+}
+
 /// Resolving merge conflicts in the working tree.
 pub trait ConflictOps {
     fn conflict_document(
@@ -175,6 +188,10 @@ pub trait ConflictOps {
 
     /// Resolves the whole file with one side and stages it.
     fn take_side(&self, path: &Path, side: Side) -> impl Future<Output = Result<()>> + Send;
+
+    /// Brings the conflict of `path` back as Git left it, in the index and
+    /// the work tree, also after it was staged.
+    fn restore_conflict(&self, path: &Path) -> impl Future<Output = Result<()>> + Send;
 }
 
 /// Diffs and per-file line counts.

@@ -29,6 +29,13 @@ pub enum Command {
     ProxyToBackend(backend::Command),
 }
 
+/// gf patch: background and text of find matches.
+#[derive(Debug, Clone, Copy, PartialEq, Default)]
+pub struct FindColors {
+    pub matched: (iced::Color, iced::Color),
+    pub current: (iced::Color, iced::Color),
+}
+
 /// How far the view is scrolled back into the output history.
 #[derive(Debug, Clone, Copy, PartialEq, Eq, Default)]
 pub struct ScrollPosition {
@@ -50,6 +57,8 @@ pub struct Terminal {
     pub(crate) backend: backend::Backend,
     /// ⌥ + a key sends ESC and the key (see [`Self::set_option_as_meta`]).
     pub(crate) option_as_meta: bool,
+    /// gf patch: how find matches are drawn.
+    pub(crate) find_colors: FindColors,
     backend_event_rx: Arc<Mutex<Receiver<AlacrittyEvent>>>,
 }
 
@@ -75,6 +84,7 @@ impl Terminal {
             )?,
             backend_event_rx: Arc::new(Mutex::new(backend_event_rx)),
             option_as_meta: false,
+            find_colors: FindColors::default(),
         })
     }
 
@@ -121,6 +131,24 @@ impl Terminal {
         self.option_as_meta = on;
     }
 
+    /// gf patch: marks what `regex` matches on screen, for [`Self::find`] to
+    /// go through; `None` marks nothing. The selection stays.
+    pub fn set_find(&mut self, regex: Option<regex::Regex>, colors: FindColors) {
+        self.find_colors = colors;
+        self.backend.set_find(regex);
+        self.sync_and_redraw();
+    }
+
+    /// gf patch: searches the scrollback and the screen; the match `seek`
+    /// asks for becomes the selection and is scrolled into view.
+    pub fn find(&mut self, seek: crate::Seek) -> crate::Found {
+        let found = self.backend.find(seek);
+        if seek != crate::Seek::Stay {
+            self.sync_and_redraw();
+        }
+        found
+    }
+
     /// Whether a program asked for mouse clicks (then they are its, not
     /// the terminal's: no selection, no context menu).
     pub fn mouse_reporting(&self) -> bool {
@@ -149,6 +177,12 @@ impl Terminal {
     /// The selected text, if any.
     pub fn selection(&self) -> Option<String> {
         self.backend.selectable_content()
+    }
+
+    /// gf patch: the selected text on one line, to look for with
+    /// [`Self::set_find`].
+    pub fn selected_line(&self) -> Option<String> {
+        self.backend.selected_line()
     }
 
     /// Takes the copy of the grid kept for drawing from the terminal now.

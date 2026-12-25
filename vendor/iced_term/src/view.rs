@@ -2,6 +2,7 @@ use crate::backend::{
     Backend, Command, LinkAction, MouseButton, RenderableContent,
 };
 use crate::bindings::{BindingAction, BindingsLayout, InputKind};
+use crate::graphics::{Placed, PLACEHOLDER};
 use crate::terminal::{Event, Terminal};
 use crate::theme::TerminalStyle;
 use alacritty_terminal::index::Point as TerminalGridPoint;
@@ -13,7 +14,7 @@ use iced::font::{Style as FontStyle, Weight as FontWeight};
 use iced::mouse::{Cursor, ScrollDelta};
 use iced::widget::canvas::{Path, Text};
 use iced::widget::container;
-use iced::{Color, Element, Length, Point, Rectangle, Size, Theme};
+use iced::{Color, Element, Length, Point, Rectangle, Size, Theme, Vector};
 use iced_core::clipboard::Kind as ClipboardKind;
 use iced_core::keyboard::{Key, Modifiers};
 use iced_core::mouse::{self, Click};
@@ -64,12 +65,53 @@ fn glyph_columns(cell: &cell::Cell) -> f32 {
 
 fn cell_text(cell: &cell::Cell) -> Option<String> {
     let marks = cell.zerowidth().unwrap_or_default();
-    if cell.c == '\t' || (cell.c == ' ' && marks.is_empty()) {
+    if cell.c == '\t'
+        || cell.c == PLACEHOLDER
+        || (cell.c == ' ' && marks.is_empty())
+    {
         return None;
     }
     let mut text = String::from(cell.c);
     text.extend(marks);
     Some(text)
+}
+
+/// In place of an image gf does not have (see `Images::knows`).
+const NO_IMAGE: &str = "image not shown";
+
+/// Where a piece of an image shows, and the whole image around it: as large
+/// as its cells allow in its own proportions, in their middle.
+fn image_bounds(
+    image: &Placed,
+    cell: Size,
+    display_offset: f32,
+) -> (Rectangle, Rectangle) {
+    let piece = &image.piece;
+    let at = |column: i32, line: i32| {
+        Point::new(
+            column as f32 * cell.width,
+            (line as f32 + display_offset) * cell.height,
+        )
+    };
+    let clip = Rectangle::new(
+        at(piece.columns.start, piece.lines.start),
+        Size::new(
+            piece.columns.len() as f32 * cell.width,
+            piece.lines.len() as f32 * cell.height,
+        ),
+    );
+    let room = Size::new(
+        f32::from(image.columns) * cell.width,
+        f32::from(image.rows) * cell.height,
+    );
+    let scale = (room.width / image.size.width).min(room.height / image.size.height);
+    let size = Size::new(image.size.width * scale, image.size.height * scale);
+    let margin = Vector::new(
+        (room.width - size.width) / 2.0,
+        (room.height - size.height) / 2.0,
+    );
+    let corner = at(piece.column, piece.line) + margin;
+    (clip, Rectangle::new(corner, size))
 }
 
 impl<'a> TerminalView<'a> {
@@ -626,6 +668,8 @@ impl Widget<Event, Theme, iced::Renderer> for TerminalView<'_> {
 
             let mut last_line: Option<i32> = None;
             let mut bg_batch_rect = BackgroundRect::default();
+            // gf patch: matches and cells both come in order.
+            let mut matches = content.matches.iter().peekable();
 
             for indexed in content.display_iter() {
                 // Compute per-cell geometry cheaply
@@ -674,6 +718,21 @@ impl Widget<Event, Theme, iced::Renderer> for TerminalView<'_> {
                         .is_some_and(|r| r.contains(indexed.point))
                 {
                     std::mem::swap(&mut fg, &mut bg);
+                }
+
+                // gf patch: a find match; the current one is the selection.
+                while matches
+                    .next_if(|found| *found.end() < indexed.point)
+                    .is_some()
+                {}
+                if let Some(found) =
+                    matches.peek().filter(|found| found.contains(&indexed.point))
+                {
+                    let current = content.selectable_range.is_some_and(|r| {
+                        r.start == *found.start() && r.end == *found.end()
+                    });
+                    let colors = &self.term.find_colors;
+                    (bg, fg) = if current { colors.current } else { colors.matched };
                 }
 
                 if content.cursor == indexed.point
@@ -765,10 +824,53 @@ impl Widget<Event, Theme, iced::Renderer> for TerminalView<'_> {
                     bg_batch_rect.color,
                 );
             }
+
+            // gf patch: say why cells kept for an image are empty.
+            for piece in &content.missing_images {
+                if piece.columns.len() < NO_IMAGE.len() {
+                    continue;
+                }
+                let columns = (piece.columns.start + piece.columns.end) as f32;
+                let lines = (piece.lines.start + piece.lines.end) as f32;
+                let mut color = self
+                    .term
+                    .theme
+                    .get_color(ansi::Color::Named(NamedColor::Foreground));
+                color.a *= 0.7;
+                frame.fill_text(Text {
+                    content: NO_IMAGE.to_owned(),
+                    position: Point::new(
+                        layout_offset_x + columns * half_w,
+                        layout_offset_y + (lines / 2.0 + display_offset) * cell_height,
+                    ),
+                    font: self.term.font.font_type,
+                    size: iced_core::Pixels(font_size),
+                    color,
+                    align_x: Alignment::Center,
+                    align_y: Vertical::Center,
+                    ..Default::default()
+                });
+            }
         });
 
         use iced::advanced::graphics::geometry::Renderer as _;
         renderer.draw_geometry(geom);
+
+        // gf patch: the images over the cells kept for them. A layer cuts
+        // each to its cells: the software renderer ignores the clip that a
+        // canvas or `draw_image` gives an image.
+        use iced::advanced::image::Renderer as _;
+        use iced::advanced::Renderer as _;
+        let cell = Size::new(cell_width, cell_height);
+        let origin = Vector::new(layout_offset_x, layout_offset_y);
+        for image in &content.images {
+            let (clip, bounds) =
+                image_bounds(image, cell, content.display_offset as f32);
+            let (clip, bounds) = (clip + origin, bounds + origin);
+            renderer.with_layer(clip, |renderer| {
+                renderer.draw_image((&image.handle).into(), bounds, clip);
+            });
+        }
     }
 
     fn update(

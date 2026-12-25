@@ -211,6 +211,19 @@ pub fn code_text(s: &str) -> Cow<'_, str> {
     Cow::Owned(out)
 }
 
+/// `512 bytes`, `12.3 KiB`, `4.0 MiB`.
+pub fn bytes(n: u64) -> String {
+    #[allow(clippy::cast_precision_loss)]
+    let size = n as f64 / 1024.0;
+    if n < 1024 {
+        count(n, "byte")
+    } else if size < 1024.0 {
+        format!("{size:.1} KiB")
+    } else {
+        format!("{:.1} MiB", size / 1024.0)
+    }
+}
+
 /// The changed bytes in `a` after removing the common prefix and suffix.
 pub fn changed_range(a: &str, b: &str) -> std::ops::Range<usize> {
     let prefix = a

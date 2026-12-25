@@ -3,31 +3,40 @@
 <head>
   <meta charset="utf-8">
   <meta name="viewport" content="width=device-width, initial-scale=1">
-  <title>Download gf</title>
-  <meta name="description" content="Install gf on macOS or Windows with one command.">
-  <link rel="icon" href="assets/gf-icon.png">
+  <title>Install gf</title>
+  <meta name="description" content="Install gf on macOS or Windows by pasting one line into your terminal.">
+  <link rel="canonical" href="https://tom-kwak.github.io/GitFast/download.html">
+  <meta property="og:type" content="website">
+  <meta property="og:title" content="Install gf">
+  <meta property="og:description" content="Install gf on macOS or Windows by pasting one line into your terminal.">
+  <meta property="og:url" content="https://tom-kwak.github.io/GitFast/download.html">
+  <meta property="og:image" content="https://tom-kwak.github.io/GitFast/assets/og.png">
+  <meta name="twitter:card" content="summary_large_image">
+  <link rel="icon" href="assets/gf-icon.png?v=2">
   <link rel="preconnect" href="https://fonts.googleapis.com">
   <link rel="preconnect" href="https://fonts.gstatic.com" crossorigin>
-  <link href="https://fonts.googleapis.com/css2?family=Geist:wght@400;500;600&family=Geist+Mono:wght@400;500;600&display=swap" rel="stylesheet">
-  <link rel="stylesheet" href="site.css?v=7">
+  <link href="https://fonts.googleapis.com/css2?family=Geist:wght@400;500;600&amp;family=Geist+Mono:wght@400;500&amp;display=swap" rel="stylesheet">
+  <link rel="stylesheet" href="site.css?v=10">
 </head>
 <body>
+  <a class="skip" href="#main">Skip to content</a>
   <header class="nav">
     <div class="wrap">
-      <a class="brand" href="index.html"><img src="assets/gf-icon.png" alt="">gf</a>
-      <nav class="nav-links" aria-label="Main">
-        <a class="hide-sm" href="index.html#speed">Performance</a>
-        <a class="hide-sm" href="index.html#git">Git</a>
-        <a class="hide-sm" href="index.html#worktrees">Worktrees</a>
+      <a class="brand" href="index.html"><img src="assets/gf-icon.png?v=2" alt="">gf</a>
+      <nav aria-label="Main">
+        <a class="wide" href="index.html#agents">Agents</a>
+        <a class="wide" href="index.html#speed">Speed</a>
+        <a class="wide" href="index.html#git">Git client</a>
+        <a class="wide" href="index.html#worktrees">Worktrees</a>
         <a href="docs.html">Docs</a>
-        <a class="hide-sm" href="https://github.com/tom-kwak/GitFast">GitHub</a>
-        <a class="btn primary" href="download.html" aria-current="page">Download</a>
+        <a class="wide" href="https://github.com/tom-kwak/GitFast">GitHub</a>
+        <a class="btn" href="download.html" aria-current="page">Download</a>
       </nav>
     </div>
   </header>
 
-  <main>
-    <div class="wrap dl-hero">
+  <main id="main">
+    <div class="wrap dl">
       <h1>Install gf</h1>
       <p class="lede">Copy one line into your terminal. It downloads the latest release, installs it, and updates it the next time you run it.</p>
     </div>
@@ -60,9 +69,9 @@
       </div>
     </div>
 
-    <section style="padding-bottom: var(--s7)">
+    <section style="padding-block: clamp(32px, 4vw, 56px)">
       <div class="wrap">
-        <ol class="steps">
+        <ol class="flow three">
           <li><b>Copy</b>Press Copy, or <kbd>c</kbd> anywhere on this page.</li>
           <li><b>Paste and run</b>In Terminal, Git Bash or PowerShell. It needs Git 2.43.1 or later.</li>
           <li><b>Update the same way</b>Run the same command again to get the latest release.</li>
@@ -70,13 +79,11 @@
       </div>
     </section>
 
-    <hr class="rule">
-
-    <section>
-      <div class="wrap split">
-        <div class="section-head" style="margin:0">
+        <section class="tint">
+      <div class="wrap pair">
+        <div class="head" style="margin:0">
           <h2>Questions</h2>
-          <p>Read the scripts before you run them: <a href="https://github.com/tom-kwak/GitFast/blob/main/scripts/install.sh" style="color:var(--accent)">install.sh</a> · <a href="https://github.com/tom-kwak/GitFast/blob/main/scripts/install.ps1" style="color:var(--accent)">install.ps1</a></p>
+          <p>Read the scripts before you run them: <a href="https://github.com/tom-kwak/GitFast/blob/main/scripts/install.sh">install.sh</a> and <a href="https://github.com/tom-kwak/GitFast/blob/main/scripts/install.ps1">install.ps1</a></p>
         </div>
         <div class="faq">
           <details open>
@@ -85,7 +92,7 @@
           </details>
           <details>
             <summary>Where do the files come from?</summary>
-            <p>From the assets of the <a href="https://github.com/tom-kwak/GitFast/releases" style="color:var(--accent)">GitHub release</a>: a <code>.dmg</code> per architecture on macOS and a <code>.zip</code> on Windows. You can download them there by hand.</p>
+            <p>From the assets of the <a href="https://github.com/tom-kwak/GitFast/releases">GitHub release</a>: a <code>.dmg</code> per architecture on macOS and a <code>.zip</code> on Windows. You can download them there by hand.</p>
           </details>
           <details>
             <summary>Does gf replace my git?</summary>
@@ -102,8 +109,8 @@
 
   <footer>
     <div class="wrap">
-      <a class="brand" href="index.html"><img src="assets/gf-icon.png" alt="">gf</a>
-      <span>© 2026 tom-kwak · Apache-2.0</span>
+      <a class="brand" href="index.html"><img src="assets/gf-icon.png?v=2" alt="">gf</a>
+      <span>© 2026 tom-kwak, Apache-2.0</span>
       <nav aria-label="Footer">
         <a href="docs.html">Docs</a>
         <a href="download.html">Download</a>
@@ -112,6 +119,6 @@
       </nav>
     </div>
   </footer>
-  <script src="site.js?v=3"></script>
+  <script src="site.js?v=5"></script>
 </body>
 </html>

@@ -113,6 +113,24 @@ impl<'a> Sim<'a> {
         }
     }
 
+    /// Runs a widget operation (a focus, a scroll) as the runtime would.
+    pub fn operate(&mut self, mut operation: Box<dyn widget::Operation>) {
+        let (ui, renderer) = self.parts();
+        loop {
+            ui.operate(renderer, operation.as_mut());
+            match operation.finish() {
+                widget::operation::Outcome::Chain(next) => operation = next,
+                _ => return,
+            }
+        }
+    }
+
+    /// Draws a frame, as after every event in the running app.
+    pub fn redraw(&mut self) {
+        let now = iced_test::core::time::Instant::now();
+        self.simulate([Event::Window(window::Event::RedrawRequested(now))]);
+    }
+
     /// Points the mouse at `at` (without a move event).
     pub fn point_at(&mut self, at: iced_test::core::Point) {
         self.cursor = mouse::Cursor::Available(at);

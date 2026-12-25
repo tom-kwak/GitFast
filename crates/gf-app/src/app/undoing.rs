@@ -461,6 +461,23 @@ impl App {
             }
         }
         let queue = tab.undo_queue.take().filter(|q| q.redo == redo);
+        // One file put back: a resolution taken back opens again.
+        // One brought back from the index is staged once more.
+        let mut reopen = None;
+        if let Some(step) = &step
+            && let [path] = &step.scope.files[..]
+        {
+            let index = &step.target(redo).index;
+            if index.iter().any(|entry| entry.stage > 0) {
+                reopen = Some(path.clone());
+            } else if tab.conflict.is_some() && tab.conflict_files.contains(path) {
+                if let Some(conflict) = tab.conflict.as_mut().filter(|c| c.path == *path) {
+                    conflict.resolved_on_disk();
+                }
+                tab.conflict_files.retain(|p| p != path);
+                tab.conflict_completed.push(path.clone());
+            }
+        }
         let label = step.map(|s| s.label).unwrap_or_default();
         // What was just done can be taken back from the same place.
         let next = Some(if redo { Offer::Undo } else { Offer::Redo });
@@ -471,7 +488,10 @@ impl App {
                 format!("{did} {}", truncate(&label, 50)),
                 next,
             );
-            return Task::none();
+            return match reopen {
+                Some(path) => self.reopen_conflict(id, path),
+                None => Task::none(),
+            };
         };
         if q.left == 0 {
             self.flash_offer(NoteKind::Info, format!("{did} {} steps", q.total), next);

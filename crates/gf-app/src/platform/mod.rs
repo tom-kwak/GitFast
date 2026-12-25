@@ -13,7 +13,8 @@
 //! - [`open_url`], [`GIT_DOWNLOAD_URL`]: the browser, where to get git
 //! - [`editors`]: finding installed editors and opening folders and files in them
 //! - [`quit`]: the system's own ways to quit (macOS menu, Dock, logout)
-//! - [`terminal_shell`], [`terminal_locale`]: the shell in the terminal panel and its locale
+//! - [`terminal_shell`], [`terminal_locale`], [`terminal_images`]: the shell in the terminal
+//!   panel, its locale and whether it shows images
 //! - [`update`]: installing a downloaded release over the running gf, and restarting
 
 pub mod editors;
@@ -265,6 +266,15 @@ pub fn terminal_locale() -> Option<(&'static str, &'static str)> {
     }
     let var = |name| std::env::var(name).ok();
     missing_locale(var("LC_ALL"), var("LC_CTYPE"), var("LANG"))
+}
+
+/// Tells Claude Code that the shell shows images. It draws thumbnails only
+/// in terminals it knows by name, and gf is not one of them
+/// (docs/FEATURES.md, the built-in terminal). Not on Windows, whose console
+/// host stands between the program and gf: whether it lets images through is
+/// not known, and Claude Code would leave holes instead of its text.
+pub fn terminal_images() -> Option<(&'static str, &'static str)> {
+    (!cfg!(windows)).then_some(("CLAUDE_CODE_FORCE_TERMINAL_IMAGES", "1"))
 }
 
 fn missing_locale(

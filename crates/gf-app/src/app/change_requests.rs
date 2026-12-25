@@ -263,7 +263,7 @@ impl App {
     /// view, when open there, connects or reads an old list again.
     pub(super) fn tab_requests_shown(&mut self) -> Task<Message> {
         match self.active_tab() {
-            Some(tab) if tab.code_view == Role::Request => self.requests_shown(),
+            Some(tab) if tab.git_view() == Some(Role::Request) => self.requests_shown(),
             _ => Task::none(),
         }
     }
@@ -294,9 +294,9 @@ impl App {
         if tab.code_view != Role::Request {
             return Task::none();
         }
-        // The tab to its left. A terminal in front stays there.
+        // The tab to its left. A tab in front stays there.
         tab.code_view = Role::Local;
-        if !tab.terminal.tab_selected() {
+        if tab.git_view().is_some() {
             self.focus_pane(Pane::Changes);
         }
         self.show_first_change()
@@ -340,7 +340,7 @@ impl App {
     /// screen and `field` is none or one of its boxes.
     pub(super) fn escape_request(&self, field: &Field) -> Option<Requests> {
         let tab = self.active_tab()?;
-        if tab.code_view != Role::Request || tab.terminal.tab_selected() {
+        if tab.git_view() != Some(Role::Request) {
             return None;
         }
         let ours = match field {

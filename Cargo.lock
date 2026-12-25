@@ -1438,7 +1438,7 @@ dependencies = [
 
 [[package]]
 name = "gf-agent"
-version = "0.8.0"
+version = "0.8.1"
 dependencies = [
  "serde",
  "serde_json",
@@ -1449,7 +1449,7 @@ dependencies = [
 
 [[package]]
 name = "gf-app"
-version = "0.8.0"
+version = "0.8.1"
 dependencies = [
  "anyhow",
  "cap",
@@ -1491,15 +1491,15 @@ dependencies = [
 
 [[package]]
 name = "gf-auth"
-version = "0.8.0"
+version = "0.8.1"
 
 [[package]]
 name = "gf-commands"
-version = "0.8.0"
+version = "0.8.1"
 
 [[package]]
 name = "gf-config"
-version = "0.8.0"
+version = "0.8.1"
 dependencies = [
  "directories",
  "gf-core",
@@ -1512,7 +1512,7 @@ dependencies = [
 
 [[package]]
 name = "gf-core"
-version = "0.8.0"
+version = "0.8.1"
 dependencies = [
  "thiserror 2.0.21",
  "tokio",
@@ -1521,12 +1521,13 @@ dependencies = [
 
 [[package]]
 name = "gf-flow"
-version = "0.8.0"
+version = "0.8.1"
 
 [[package]]
 name = "gf-git"
-version = "0.8.0"
+version = "0.8.1"
 dependencies = [
+ "encoding_rs",
  "gf-core",
  "gf-test-support",
  "gix",
@@ -1542,7 +1543,7 @@ dependencies = [
 
 [[package]]
 name = "gf-hosting"
-version = "0.8.0"
+version = "0.8.1"
 dependencies = [
  "gf-hosting",
  "gf-hosting-github",
@@ -1557,7 +1558,7 @@ dependencies = [
 
 [[package]]
 name = "gf-hosting-github"
-version = "0.8.0"
+version = "0.8.1"
 dependencies = [
  "gf-hosting",
  "reqwest",
@@ -1568,7 +1569,7 @@ dependencies = [
 
 [[package]]
 name = "gf-hosting-gitlab"
-version = "0.8.0"
+version = "0.8.1"
 dependencies = [
  "gf-hosting",
  "reqwest",
@@ -1580,7 +1581,7 @@ dependencies = [
 
 [[package]]
 name = "gf-macos-quit"
-version = "0.8.0"
+version = "0.8.1"
 dependencies = [
  "objc2 0.5.3",
  "objc2-app-kit 0.2.2",
@@ -1589,14 +1590,14 @@ dependencies = [
 
 [[package]]
 name = "gf-test-support"
-version = "0.8.0"
+version = "0.8.1"
 dependencies = [
  "tempfile",
 ]
 
 [[package]]
 name = "gf-update"
-version = "0.8.0"
+version = "0.8.1"
 dependencies = [
  "reqwest",
  "semver",
@@ -1609,7 +1610,7 @@ dependencies = [
 
 [[package]]
 name = "gf-watch"
-version = "0.8.0"
+version = "0.8.1"
 dependencies = [
  "gf-core",
  "gf-test-support",
@@ -2880,6 +2881,7 @@ dependencies = [
  "iced_runtime",
  "iced_widget",
  "iced_winit",
+ "image",
  "thiserror 2.0.21",
 ]
 
@@ -2939,6 +2941,8 @@ dependencies = [
  "half",
  "iced_core",
  "iced_futures",
+ "image",
+ "kamadak-exif",
  "log",
  "lyon_path",
  "raw-window-handle",
@@ -2998,11 +3002,16 @@ version = "0.8.0"
 dependencies = [
  "alacritty_terminal",
  "anyhow",
+ "base64 0.22.1",
  "iced",
  "iced_core",
  "iced_graphics",
  "libc",
+ "memchr",
  "open",
+ "png 0.18.1",
+ "polling",
+ "regex",
  "tokio",
 ]
 
@@ -3198,6 +3207,18 @@ checksum = "3acae9609540aa318d1bc588455225fb2085b9ed0c4f6bd0d9d5bcd86f1a0344"
 dependencies = [
  "icu_normalizer",
  "icu_properties",
+]
+
+[[package]]
+name = "image"
+version = "0.25.10"
+source = "registry+https://github.com/rust-lang/crates.io-index"
+checksum = "85ab80394333c02fe689eaf900ab500fbd0c2213da414687ebf995a65d5a6104"
+dependencies = [
+ "bytemuck",
+ "byteorder-lite",
+ "moxcms",
+ "num-traits",
 ]
 
 [[package]]
@@ -3406,6 +3427,15 @@ dependencies = [
  "cfg-if",
  "futures-util",
  "wasm-bindgen",
+]
+
+[[package]]
+name = "kamadak-exif"
+version = "0.6.2"
+source = "registry+https://github.com/rust-lang/crates.io-index"
+checksum = "8772c92c0f41c4a672cbdee6728253e5ae8fcc1c5eb5c6c676579565684bbf68"
+dependencies = [
+ "mutate_once",
 ]
 
 [[package]]
@@ -3739,6 +3769,16 @@ dependencies = [
 ]
 
 [[package]]
+name = "moxcms"
+version = "0.8.2"
+source = "registry+https://github.com/rust-lang/crates.io-index"
+checksum = "c43bc72de2af4ccf9054523f29f90a5d5358c7fa55b10cbed92de2208ba71191"
+dependencies = [
+ "num-traits",
+ "pxfm",
+]
+
+[[package]]
 name = "mundy"
 version = "0.2.3"
 source = "registry+https://github.com/rust-lang/crates.io-index"
@@ -3762,6 +3802,12 @@ dependencies = [
  "windows 0.62.2",
  "zbus",
 ]
+
+[[package]]
+name = "mutate_once"
+version = "0.1.2"
+source = "registry+https://github.com/rust-lang/crates.io-index"
+checksum = "13d2233c9842d08cfe13f9eac96e207ca6a2ea10b80259ebe8ad0268be27d2af"
 
 [[package]]
 name = "naga"
@@ -4722,6 +4768,12 @@ name = "pulldown-cmark-escape"
 version = "0.11.0"
 source = "registry+https://github.com/rust-lang/crates.io-index"
 checksum = "007d8adb5ddab6f8e3f491ac63566a7d5002cc7ed73901f72057943fa71ae1ae"
+
+[[package]]
+name = "pxfm"
+version = "0.2.3"
+source = "registry+https://github.com/rust-lang/crates.io-index"
+checksum = "ea015e6c901a4b227b5ac92585b059d1720fe90df351638af4557da4823a5aca"
 
 [[package]]
 name = "quick-error"

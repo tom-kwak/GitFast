@@ -187,13 +187,14 @@ fn file_search_filter(id: RepoId, job: FilterJob) -> Task<Message> {
 }
 
 impl App {
-    pub(super) fn open_file_search(&mut self) -> Task<Message> {
+    pub(super) fn open_history_search(&mut self) -> Task<Message> {
         let Some(tab) = self.active_tab_mut() else {
             return Task::none();
         };
         tab.history.start_search();
         self.focus_pane(crate::nav::Pane::History);
-        self.sync_history_search()
+        let search = self.sync_history_search();
+        Task::batch([search, self.restore_focus()])
     }
 
     pub(super) fn restart_file_search(&mut self) -> Task<Message> {
@@ -211,20 +212,19 @@ impl App {
             })
     }
 
-    /// ⌘F in the main window: the History panel's Find. Brings History to
-    /// the front; with the search already open it only takes the keyboard.
-    pub(super) fn find_file_shortcut(&mut self) -> Task<Message> {
+    /// ⌘F in the main window: Find in History. Brings History to
+    /// the front; a search already open keeps what was typed.
+    pub(super) fn find_in_history_shortcut(&mut self) -> Task<Message> {
         let Some(tab) = self.active_tab() else {
             return Task::none();
         };
-        if tab.history.file_search_is_open() {
-            return iced::widget::operation::focus(search::INPUT_ID);
-        }
-        // A file history has no tree of its own to search: `×` goes back first.
+        let open = tab.history.search_is_open();
+        // The search covers a branch or everything, not one file's commits:
+        // `×` goes back first.
         if tab.history.file_revision.is_some() {
             self.flash(
                 NoteKind::Info,
-                "close this file history (×) to find another file",
+                "close this file history (×) to search the history",
             );
             return Task::none();
         }
@@ -232,7 +232,10 @@ impl App {
             tab.show_code_view(crate::features::diff_view::Role::Commit);
         }
         self.expand_history();
-        self.open_file_search()
+        if open {
+            return self.history_search_reshown();
+        }
+        self.open_history_search()
     }
 
     pub(super) fn query_file_search(&mut self, query: String) -> Task<Message> {
@@ -245,23 +248,23 @@ impl App {
             .map_or_else(Task::none, |job| file_search_filter(id, job))
     }
 
-    pub(super) fn close_file_search(&mut self) -> Task<Message> {
+    pub(super) fn close_history_search(&mut self) -> Task<Message> {
         let Some(tab) = self.active_tab_mut() else {
             return Task::none();
         };
-        tab.history.close_file_search();
+        tab.history.close_search();
         let scroll = tab.history.restore_graph_scroll();
         self.focus_pane(crate::nav::Pane::History);
         Task::batch([scroll, self.restore_focus()])
     }
 
-    /// Mouse and ⏎ both land here: opens the picked file's history from
+    /// Opens the picked file's history from
     /// the commit its candidates were read from.
     pub(super) fn activate_file_search(&mut self, row: usize) -> Task<Message> {
         let Some(tab) = self.active_tab_mut() else {
             return Task::none();
         };
-        let Some((path, oid)) = tab.history.file_search_selection(row) else {
+        let Some((path, oid)) = tab.history.found_file(row) else {
             return Task::none();
         };
         let origin = tab.history.revision().map(str::to_owned);
@@ -295,20 +298,21 @@ impl App {
         oid: Oid,
         hits: Vec<file_search::Hit>,
     ) -> Task<Message> {
+        let row_height = search::row_height(&self.tokens);
         let Some(tab) = self.tab_mut(id) else {
             return Task::none();
         };
         let completion = tab
             .history
             .file_search_filter_finished(request, generation, &oid, hits);
+        let scroll = match tab.history.search_state_mut() {
+            Some(search) if completion.accepted => search.scroll_to_results(row_height),
+            _ => Task::none(),
+        };
         let next = completion
             .next
             .map_or_else(Task::none, |job| file_search_filter(id, job));
-        if completion.accepted {
-            // New rows start at the top, like the highlight.
-            return Task::batch([next, search::State::scroll_to_top()]);
-        }
-        next
+        Task::batch([next, scroll])
     }
 }
 
@@ -517,6 +521,7 @@ impl App {
         let mut tasks = Vec::new();
         let mut reveal = false;
         let mut relink = false;
+        let mut resolver = super::conflict_session::Followed::default();
         let common = tab.repo.common_dir().to_path_buf();
         // A read that may show a tree removed outside gf (a terminal, an
         // agent): a new worktree list, or this tree's own failure.
@@ -544,14 +549,14 @@ impl App {
                     tab.conflict_files.sort_unstable();
                     tab.conflict_completed
                         .retain(|path| !tab.conflict_files.contains(path));
-                    if let Some(conflict) = &mut tab.conflict {
-                        if !tab.conflict_files.contains(&conflict.path) {
-                            conflict.resolved_outside_app();
-                        } else if touched.includes(&conflict.path) || refreshed {
-                            tasks.push(Self::load_conflict(tab, false));
-                        }
-                    }
                 }
+                let reload = refreshed
+                    || tab
+                        .conflict
+                        .as_ref()
+                        .is_some_and(|conflict| touched.includes(&conflict.path));
+                resolver = Self::follow_operation(tab, &snap, reload);
+                tasks.extend(resolver.task.take());
                 // A merge / rebase gf started and that stopped on
                 // conflicts has ended some other way (commit box, terminal,
                 // abort): continuing a later one must not record it. A
@@ -582,6 +587,10 @@ impl App {
                 // The branch shown instead of HEAD only moves with refs.
                 let refs = snap.loaded.refs;
                 let status = snap.loaded.status;
+                if status || refs {
+                    tab.files.touch(&touched);
+                    tab.find_in_files.files_changed();
+                }
                 relink = tab
                     .snapshot
                     .as_ref()
@@ -657,10 +666,12 @@ impl App {
                 }
             }
         }
+        tasks.push(self.after_following(&id, resolver));
         if check_gone {
             tasks.push(self.check_gone_worktrees(&common, failed));
         }
         tasks.push(self.load_due());
+        tasks.push(self.files_due(id));
         if reveal {
             tasks.push(self.reveal_pending(id));
         }
@@ -719,7 +730,8 @@ impl App {
     /// Closes the tabs of linked trees whose folder is gone: removed
     /// outside gf, they have nothing left to show. (A removal gf ran closes
     /// them itself, see `on_op_done`.) A tab whose terminal still runs a
-    /// program stays open, noted once, so nothing is stopped unasked.
+    /// program, or that holds unsaved edits, stays open, noted once, so
+    /// nothing is stopped or lost unasked.
     pub(super) fn on_worktrees_gone(
         &mut self,
         gone: Vec<RepoId>,
@@ -736,27 +748,43 @@ impl App {
             let Some(i) = self.tabs.iter().position(|t| t.repo.id() == id) else {
                 continue;
             };
-            let tab = &mut self.tabs[i];
-            let name = tab.name();
-            let running = tab.terminal.running();
-            if running.is_empty() {
+            let tab = &self.tabs[i];
+            if tab.terminal.running().is_empty() && self.unsaved_files_of(i).is_empty() {
+                let name = tab.name();
                 tasks.push(self.drop_tab_noting(
                     i,
                     format!("closed {name} — its folder was removed outside gf"),
                 ));
-            } else if !tab.folder_gone_noted {
-                tab.folder_gone_noted = true;
-                self.log.note(
-                    NoteKind::Error,
-                    format!("{name} was removed outside gf"),
-                    vec![
-                        format!("Still running in its terminal: {}", running.join(", ")),
-                        "The tab stays open: close it when that is done.".to_owned(),
-                    ],
-                );
+            } else {
+                self.keep_gone_tab(i);
             }
         }
         Task::batch(tasks)
+    }
+
+    /// Tab `i` stays though its folder is gone: says once what it holds.
+    fn keep_gone_tab(&mut self, i: usize) {
+        let unsaved = self.unsaved_files_of(i);
+        let tab = &mut self.tabs[i];
+        if std::mem::replace(&mut tab.folder_gone_noted, true) {
+            return;
+        }
+        let running = tab.terminal.running();
+        let mut lines = Vec::new();
+        if !running.is_empty() {
+            lines.push(format!(
+                "Still running in its terminal: {}",
+                running.join(", ")
+            ));
+        }
+        lines.extend(
+            unsaved
+                .iter()
+                .map(|file| format!("Unsaved edits to {file}")),
+        );
+        lines.push("The tab stays open: close it when you are done with that.".to_owned());
+        let title = format!("the folder of {} was removed", tab.name());
+        self.log.note(NoteKind::Error, title, lines);
     }
 
     /// Reads the working trees' statuses for tab `id` when its worktrees
@@ -832,9 +860,19 @@ impl App {
         F: FnOnce(Repository) -> Fut,
         Fut: Future<Output = gf_core::Result<()>> + Send + 'static,
     {
+        if let Some(tab) = self.tab_mut(repo.id()) {
+            match &kind {
+                OpKind::ResolveConflict(path) => {
+                    tab.conflict_session.staging = Some(path.clone());
+                }
+                // A commit is what ends a merge.
+                OpKind::Commit => tab.conflict_session.leave(),
+                _ => {}
+            }
+        }
         // Deleting a tree's folder can take seconds: its card says so at
         // once, in every tab on the repository.
-        if let OpKind::RemoveWorktrees(paths) = &kind {
+        if let OpKind::RemoveWorktrees { paths, .. } = &kind {
             let common = repo.common_dir();
             for tab in self
                 .tabs
@@ -1079,6 +1117,7 @@ impl App {
                         stop_at: None,
                         max_stdout: None,
                         line_limit: None,
+                        lines: None,
                     },
                 );
                 tokio::pin!(fut);
@@ -1159,6 +1198,14 @@ impl App {
         result: Result<(), GfError>,
         recorded: bool,
     ) -> Task<Message> {
+        if let Some(tab) = self.tab_mut(id) {
+            if result.is_err() {
+                tab.conflict_session.stay();
+            }
+            if let OpKind::ResolveConflict(path) = &kind {
+                tab.conflict_session.staging.take_if(|p| p == path);
+            }
+        }
         // The resolver moves on to the next conflicted file once this one
         // is staged (when it still shows this file).
         let mut next_conflict = None;
@@ -1178,7 +1225,7 @@ impl App {
                     .or_else(|| tab.conflict_files.first())
                     .cloned();
             }
-            if let Some(conflict) = tab.conflict.as_mut().filter(|c| c.path == *path) {
+            if let Some(conflict) = Self::conflict_of(tab, path) {
                 conflict.saving(false);
                 if result.is_ok() {
                     conflict.resolved_on_disk();
@@ -1188,6 +1235,16 @@ impl App {
                 }
             }
         }
+        let mut restored = None;
+        if let OpKind::RestoreConflict(path) = &kind {
+            let result = result.as_ref().copied().map_err(ToString::to_string);
+            restored = Some(self.conflict_restored(id, path, result));
+        }
+        let edited = if let OpKind::SaveFile(request) = &kind {
+            self.edit_saved(id, *request, result.clone())
+        } else {
+            Task::none()
+        };
         let next_stage = if let OpKind::Stage { git_dir, file } = &kind {
             if result.is_err()
                 && let Some(path) = file
@@ -1246,7 +1303,8 @@ impl App {
             self.request_refresh(id)
         };
         let active = self.active_tab().is_some_and(|tab| tab.repo.id() == id);
-        let mut tasks = vec![refresh];
+        let mut tasks = vec![refresh, edited];
+        tasks.extend(restored);
         if let Some(next) = next_conflict.filter(|_| active) {
             tasks.push(
                 self.update(Message::Changes(crate::features::changes::Message::Select(
@@ -1257,7 +1315,7 @@ impl App {
         }
         // Close the tabs of the trees that are gone, also when a cleanup
         // stopped part-way.
-        if let OpKind::RemoveWorktrees(paths) = &kind {
+        if let OpKind::RemoveWorktrees { paths, drop_edits } = &kind {
             // The cards were marked when it started (see `op_recorded`):
             // the deleted trees leave the panels now, the rest come back.
             for tab in &mut self.tabs {
@@ -1293,6 +1351,11 @@ impl App {
             }
             for i in (0..self.tabs.len()).rev() {
                 if gone.iter().any(|p| self.tabs[i].repo.cwd().starts_with(p)) {
+                    // Typed since the question, or never asked about.
+                    if !drop_edits && !self.unsaved_files_of(i).is_empty() {
+                        self.keep_gone_tab(i);
+                        continue;
+                    }
                     // Its folder is gone: nothing to ask about.
                     tasks.push(self.drop_tab(i));
                 }
@@ -1370,6 +1433,8 @@ impl App {
                     true
                 } else {
                     match &kind {
+                        // The viewer says it, beside the text.
+                        OpKind::SaveFile(request) if self.shows_viewer(id, *request) => true,
                         OpKind::Push {
                             branch: Some(branch),
                             to: None,

@@ -23,6 +23,7 @@ pub mod shift;
 pub mod splitter;
 pub mod trailing;
 pub mod virtual_list;
+pub mod withhold;
 
 use iced::widget::{Text, button, column, container, row, scrollable, text, tooltip};
 use iced::{Color, Element, Length, Padding};
@@ -71,10 +72,21 @@ pub fn title_font(t: &Tokens) -> iced::Font {
 /// `glyph` in `color`: a line icon where the look draws them and has one
 /// for it, else the character.
 pub fn glyph<'a, M: 'a>(t: &Tokens, glyph: &'a str, color: Color) -> Element<'a, M> {
+    glyph_for(t, glyph, "", color)
+}
+
+/// [`glyph`] for one with several meanings: the icon it has before `word`,
+/// which is not shown.
+pub fn glyph_for<'a, M: 'a>(
+    t: &Tokens,
+    glyph: &'a str,
+    word: &str,
+    color: Color,
+) -> Element<'a, M> {
     let mut chars = glyph.chars();
     if t.look.line_icons
         && let (Some(c), None) = (chars.next(), chars.next())
-        && let Some(icon) = icon::icon(c, "", t.icon_size(), color)
+        && let Some(icon) = icon::icon(c, word, t.icon_size(), color)
     {
         return icon.into();
     }
@@ -338,24 +350,40 @@ pub fn inline_button<'a, M: Clone + 'a>(
     color: Color,
     on_press: M,
 ) -> Element<'a, M> {
-    let padding = t.look.button_padding;
-    // A pixel of the row stays free around a filled button.
-    let y = if t.look.neutral_controls { 1.0 } else { 2.0 };
+    inline_button_maybe(t, label, None, color, Some(on_press))
+}
+
+/// [`inline_button`] with a shortcut beside its label, disabled without a
+/// message.
+pub fn inline_button_maybe<'a, M: Clone + 'a>(
+    t: &'a Tokens,
+    label: &str,
+    shortcut: Option<&str>,
+    color: Color,
+    on_press: Option<M>,
+) -> Element<'a, M> {
     button(button_label(
         t,
         &t.action(label),
-        None,
-        t.control(color),
-        text::Wrapping::default(),
+        shortcut,
+        icon_color(t, color, on_press.is_some()),
+        text::Wrapping::None,
     ))
-    .padding(Padding {
+    .padding(inline_padding(t))
+    .style(style::text_button(t, color))
+    .on_press_maybe(on_press)
+    .into()
+}
+
+fn inline_padding(t: &Tokens) -> Padding {
+    let padding = t.look.button_padding;
+    // A pixel of the row stays free around a filled button.
+    let y = if t.look.neutral_controls { 1.0 } else { 2.0 };
+    Padding {
         top: padding.top.min(y),
         bottom: padding.bottom.min(y),
         ..padding
-    })
-    .style(style::text_button(t, color))
-    .on_press(on_press)
-    .into()
+    }
 }
 
 /// [`text_button`] whose label is or starts with a name (a branch, a
@@ -787,25 +815,6 @@ pub fn toolbar_button<'a, M: Clone + 'a>(
     .style(style::quiet_button(t, color))
     .on_press_maybe(on_press)
     .into()
-}
-
-/// Room [`toolbar_button`] takes, to choose what a narrow bar shows.
-pub fn toolbar_button_width(t: &Tokens, label: &str, shortcut: Option<&str>) -> f32 {
-    let words = |s: &str| {
-        let s = crate::platform::keys::local(s.into());
-        s.chars().map(|c| t.letter_cols(c)).sum::<f32>() * t.char_width()
-    };
-    let padding = t.look.button_padding.left + t.look.button_padding.right;
-    let label = t.action(label);
-    if t.look.bracketed_labels {
-        let key = shortcut.map(|k| format!(" {k}")).unwrap_or_default();
-        return padding + words(&format!("[ {label}{key} ]"));
-    }
-    let (lead, rest, trail) = icon::split(&label);
-    let icons = f32::from(u8::from(lead.is_some()) + u8::from(trail.is_some()));
-    let gap = if rest.is_empty() { 0.0 } else { 6.0 };
-    let key = shortcut.map_or(0.0, |k| 6.0 + words(k) * t.small() / t.font_size);
-    padding + icons * (t.icon_size() + gap) + words(rest) + key
 }
 
 /// [`panel_with_action`] with a colored border and title and no control,
