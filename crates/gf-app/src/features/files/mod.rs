@@ -60,6 +60,14 @@ impl Listing {
             .ok()
     }
 
+    /// Whether `path` is listed, or a folder of listed files. The watcher
+    /// names only the folder when one is moved away.
+    fn has_any(&self, path: &Path) -> bool {
+        let files = &self.list.files;
+        let at = files.partition_point(|file| file.as_path() < path);
+        files.get(at).is_some_and(|file| file.starts_with(path))
+    }
+
     fn path_of(&self, row: usize) -> &Path {
         match self.tree.row(row) {
             Row::Folder { path, .. } => path,
@@ -154,12 +162,12 @@ impl State {
         }
     }
 
-    /// Reads the list again when files may have come or gone. `deleted`
-    /// are the tracked files that are not on the disk: git lists those too.
+    /// Reads the list again when files may have come or gone. `missing`
+    /// are the tracked files that may not be on the disk: git lists those too.
     pub fn read_due(
         &mut self,
         repo: &Repository,
-        deleted: impl FnOnce() -> HashSet<PathBuf>,
+        missing: impl FnOnce() -> HashSet<PathBuf>,
     ) -> Task<Message> {
         if self.reading {
             return Task::none();
@@ -175,7 +183,7 @@ impl State {
             (_, None) => Touched::all(),
         };
         self.reading = true;
-        let read = read(repo.clone(), self.listing.clone(), touched, deleted());
+        let read = read(repo.clone(), self.listing.clone(), touched, missing());
         Task::perform(read, Message::Listed)
     }
 
@@ -478,7 +486,7 @@ async fn read(
     repo: Repository,
     before: Option<Arc<Listing>>,
     touched: Touched,
-    deleted: HashSet<PathBuf>,
+    missing: HashSet<PathBuf>,
 ) -> Result<Option<Arc<Listing>>, String> {
     let join = |e: tokio::task::JoinError| e.to_string();
     if let (Some(before), Some(paths)) = (before.clone(), touched.listed()) {
@@ -490,7 +498,11 @@ async fn read(
                 let ignores = path.file_name().is_some_and(|name| name == ".gitignore");
                 !ignores
                     && !on_disk.as_ref().is_ok_and(std::fs::Metadata::is_dir)
-                    && on_disk.is_ok() == before.index(path).is_some()
+                    && if on_disk.is_ok() {
+                        before.index(path).is_some()
+                    } else {
+                        !before.has_any(path)
+                    }
             })
         });
         if same.await.map_err(join)? {
@@ -501,8 +513,11 @@ async fn read(
         .searched_files(&[], gf_git::CancellationToken::new())
         .await
         .map_err(|e| e.to_string())?;
+    let root = repo.cwd().to_path_buf();
     tokio::task::spawn_blocking(move || {
-        list.files.retain(|file| !deleted.contains(file));
+        let gone = |file: &PathBuf| root.join(file).symlink_metadata().is_err();
+        list.files
+            .retain(|file| !(missing.contains(file) && gone(file)));
         let same = before.is_some_and(|before| *before.list == list);
         (!same).then(|| Arc::new(Listing::new(list)))
     })

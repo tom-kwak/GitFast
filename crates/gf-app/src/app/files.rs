@@ -96,6 +96,8 @@ impl App {
                     {
                         Some(path.clone())
                     }
+                    // The status does not say whether it is on the disk.
+                    StatusEntry::Conflicted { path, .. } => Some(path.clone()),
                     _ => None,
                 })
                 .collect()
