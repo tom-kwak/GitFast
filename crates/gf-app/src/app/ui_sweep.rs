@@ -10196,7 +10196,6 @@ async fn shell_prints(ui: &mut Ui, line: &str, text: &str) {
 }
 
 /// A key as the widgets get it, then as the app does (`global_event`).
-#[cfg(target_os = "macos")]
 async fn press(ui: &mut Ui, key: keyboard::Key, modifiers: keyboard::Modifiers) -> Effects {
     let effects = ui.key(key.clone(), modifiers, None).await;
     let event = key_press(key, keyboard::key::Code::KeyC, modifiers);
