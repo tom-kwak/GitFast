@@ -139,22 +139,26 @@ pub fn view<'a>(
             .terminal
             .asking()
             .then(|| widgets::colored(t, "?", t.warning()));
-        let label = button(
-            row![asking, title_label(t, format!("{shortcut}{name}"))]
+        // Inside the tab's own button, so the tab lights up as one; it takes
+        // the click itself: the tab is not shown first.
+        let close = widgets::close_mark(t, if is_active { t.fg } else { t.dim });
+        let close = button(container(close).center_y(line_height(t)))
+            .padding([0, 4])
+            .style(style::tab_close(t, is_active))
+            .on_press(Message::Close(i));
+        let chip = button(
+            row![asking, title_label(t, format!("{shortcut}{name}")), close]
                 .spacing(4)
                 .height(line_height(t))
                 .align_y(iced::Alignment::Center),
         )
-        .padding(t.pad(2.0, 8.0))
-        .style(style::tab_half(t, is_active, true))
+        .padding(iced::Padding {
+            right: 4.0,
+            ..t.pad(2.0, 8.0)
+        })
+        .style(style::tab(t, is_active))
         .on_press(Message::Select(i));
-        // As tall as the title's line, so the two halves are one chip.
-        let close = widgets::close_mark(t, if is_active { t.fg } else { t.dim });
-        let close = button(container(close).center_y(line_height(t)))
-            .padding(t.pad(2.0, 6.0))
-            .style(style::tab_half(t, is_active, false))
-            .on_press(Message::Close(i));
-        let item = mouse_area(row![label, close]).on_right_press(Message::Menu(i));
+        let item = mouse_area(chip).on_right_press(Message::Menu(i));
         items.push(widgets::tip(t, item, hint(tab, i)));
     }
     // A picked-up tab is shown at once, like a browser tab.

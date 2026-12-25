@@ -3513,6 +3513,53 @@ async fn refs_allows_browsing_but_blocks_checkout_until_the_new_snapshot() {
     );
 }
 
+/// A repository tab is one button with its `×` inside, like the other tabs.
+#[tokio::test]
+async fn a_repository_tab_lights_up_as_one_and_its_x_closes_without_showing_it() {
+    let mut ui = Ui::open().await;
+    let other = Fixture::new();
+    let path = other.repo.path().to_path_buf();
+    ui.others.push(other);
+    let _ = ui.send(Message::Open(path)).await;
+    assert_eq!(ui.app.active, 1);
+
+    // The first `×` of the window is the first tab's.
+    let marks = |ui: &Ui| {
+        let found = ui.targets().into_iter().filter(|t| t.label == "×");
+        found.map(|t| t.at).collect::<Vec<_>>()
+    };
+    let hovered = |ui: &Ui, at: Point| {
+        let mut sim = ui.simulator();
+        sim.point_at(at);
+        sim.simulate([iced::Event::Mouse(mouse::Event::CursorMoved {
+            position: at,
+        })]);
+        sim.pixels(&ui.app.theme())
+    };
+    let close = marks(&ui)[0];
+    let beside = Point::new(close.x - 10.0, close.y);
+    let name = Point::new(close.x - 40.0, close.y);
+    let fill = |at: Point| {
+        let (size, pixels) = hovered(&ui, at);
+        let i = ((beside.y * 2.0) as usize * size.width as usize + (beside.x * 2.0) as usize) * 4;
+        pixels[i..i + 4].to_vec()
+    };
+    let resting = fill(Point::new(close.x, 600.0));
+    assert_ne!(fill(name), resting, "the tab shows the pointer");
+    assert_eq!(fill(close), fill(name), "on the × the whole tab does too");
+
+    let messages = ui.press(close, mouse::Button::Left);
+    assert!(
+        matches!(messages[..], [Message::Tabs(tabs::Message::Close(0))]),
+        "{messages:?}"
+    );
+    let messages = ui.press(name, mouse::Button::Left);
+    assert!(
+        matches!(messages[..], [Message::Tabs(tabs::Message::Select(0))]),
+        "{messages:?}"
+    );
+}
+
 #[tokio::test]
 async fn closing_and_reopening_the_tab_does_not_drop_a_running_checkout() {
     let mut ui = checkout_fixture().await;
