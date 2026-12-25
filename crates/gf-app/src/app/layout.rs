@@ -432,8 +432,6 @@ impl App {
                 on_list: Message::UndoList(crate::features::undo_list::Message::Toggle),
             }),
             tab.map(|tab| status_line::Panels {
-                on_terminal: Message::Key(Shortcut::ToggleTerminal),
-                terminal_open: tab.terminal.visible(),
                 on_log: Message::Key(Shortcut::ToggleLog),
                 log_open: self.settings.appearance.show_command_log && !tab.terminal.visible(),
                 agent: self.agent_button(),

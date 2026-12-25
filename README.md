@@ -150,8 +150,8 @@ Diffs over 20,000 lines or 1 MiB wait until you ask for them, and diffs over
   nothing until you open the tab.
 - **Fetch, pull and push** from the toolbar. A pull that needs a merge or
   rebase asks first, and so does a push that would force.
-- **Shells in every tab**: `F12` (`⌘T` on macOS) or `Terminal` in the
-  status line shows and hides the tab's shells. Open as many as you like
+- **Shells in every tab**: `F12` (`⌘T` on macOS) shows and hides the
+  tab's shells. Open as many as you like
   (`⌘⇧T`) and move between them with `⌘⇧↑` / `⌘⇧↓`; the list beside them
   shows what each one runs, such as `claude` or `codex`, and closing one
   that still runs a program asks first. `⌘\` (`Ctrl+Shift+5` on Windows)
