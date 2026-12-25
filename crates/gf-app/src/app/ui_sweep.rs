@@ -19,9 +19,11 @@ use super::events::global_event;
 use super::layout::{Divider, Resize};
 use super::prompt_commands::GitInvocation;
 use super::*;
+use crate::features::conflict_view::Action as Typed;
 use crate::nav::{Key, Nav};
 use crate::repo_tab::{Parts, Touched};
 use crate::widgets::file_tree;
+use gf_git::Side;
 
 mod conflict_files;
 mod conflict_session;
@@ -1520,11 +1522,11 @@ async fn reselecting_an_open_conflict_keeps_its_choices() {
     let _ = ui.right_click("a.txt").await;
     let opened = ui.click("open resolver").await;
     assert!(!opened.change_reselected);
-    assert!(ui.shows("CONFLICTED FILES"));
+    assert!(ui.shows("files · 0 of"));
 
     let _ = ui
         .send(Message::Conflict(
-            crate::features::conflict_view::Message::Choose(0, gf_git::conflict::Choice::Ours),
+            crate::features::conflict_view::Message::AcceptOnly(0, gf_git::Side::Ours),
         ))
         .await;
     let _ = ui
@@ -1533,14 +1535,17 @@ async fn reselecting_an_open_conflict_keeps_its_choices() {
             changes::Group::Conflicts,
         )))
         .await;
-    assert!(ui.shows("all conflicts chosen"));
+    assert!(ui.shows("all conflicts resolved"));
     let _ = ui.send(command_f()).await;
     assert_eq!(modal(&ui.app), Some("conflict resolver"));
     assert!(!ui.app.active_tab().expect("tab").history.search_is_open());
+    assert!(resolver(&ui).find_is_open(), "in the result instead");
+    let _ = ui.send(esc()).await;
+    assert_eq!(modal(&ui.app), Some("conflict resolver"));
     let _ = ui.send(esc()).await;
     assert_eq!(modal(&ui.app), None);
     let _ = ui.click("a.txt").await;
-    assert!(ui.shows("all conflicts chosen"));
+    assert!(ui.shows("all conflicts resolved"));
 }
 
 #[tokio::test]
@@ -1560,20 +1565,12 @@ async fn a_horizontal_wheel_scrolls_only_the_pointed_conflict_pane() {
     )
     .await;
     let _ = ui.click("a.txt").await;
-    let targets = ui.targets();
-    let at = |name: &str| {
-        let target = targets.iter().find(|t| t.label.contains(name));
-        target.unwrap_or_else(|| panic!("no {name}")).at
-    };
-    // On the code, in the row under the bar: the bar itself does not pan.
-    let bar = at("Conflict 1 of 1");
-    let on_code = |name: &str| {
-        let title = targets.iter().rfind(|t| t.label == name);
-        let x = title.unwrap_or_else(|| panic!("no {name}")).at.x;
-        Point::new(x, bar.y + 21.0)
-    };
-    let points = [on_code("main"), on_code("feature")];
-    let choices = [at("use main"), at("use feature")];
+    // On the code, left of the middle of each side.
+    let accept = ["»", "«"].map(|glyph| icons(&ui, glyph)[0].at);
+    let points = [
+        Point::new(accept[0].x - 200.0, accept[0].y),
+        Point::new(accept[1].x + 200.0, accept[1].y),
+    ];
     let can_choose = |ui: &Ui, point| {
         let mut sim = ui.simulator();
         sim.point_at(point);
@@ -1584,7 +1581,7 @@ async fn a_horizontal_wheel_scrolls_only_the_pointed_conflict_pane() {
         sim.into_messages().any(|m| {
             matches!(
                 m,
-                Message::Conflict(crate::features::conflict_view::Message::Choose(..))
+                Message::Conflict(crate::features::conflict_view::Message::Accept(..))
             )
         })
     };
@@ -1611,11 +1608,8 @@ async fn a_horizontal_wheel_scrolls_only_the_pointed_conflict_pane() {
         if side == 0 {
             assert_eq!(moved[2], 0.0, "the right pane stayed in place");
         }
-        // The choice buttons stay put while the code pans.
-        assert!(
-            can_choose(&ui, choices[side]),
-            "side {side} lost its button"
-        );
+        // The buttons stay put while the code pans.
+        assert!(can_choose(&ui, accept[side]), "side {side} lost its button");
     }
 }
 
@@ -1640,15 +1634,15 @@ async fn choosing_different_sides_in_one_file_preserves_the_context_when_staged(
     .await;
     let _ = ui.click("retry.txt").await;
     assert!(ui.shows("Result"));
-    assert!(ui.shows("use main's file"));
-    assert!(ui.shows("use retry's file"));
-    let mut buttons = ui.targets();
-    buttons.retain(|t| t.label.contains("use retry") && !t.label.contains("file"));
-    assert_eq!(buttons.len(), 2, "one per conflict");
-    let _ = ui.click_at(&buttons[1], mouse::Button::Left).await;
-    let _ = ui.click("use main").await;
+    assert_eq!(icons(&ui, "[ use whole file ]").len(), 2, "one per side");
+    assert_eq!(icons(&ui, "«").len(), 2, "one per conflict");
+    // Take the right side and leave out the left one, then the reverse.
+    click_icon(&mut ui, "«", 1).await;
+    let _ = ui.send(resolver_key(Key::Char('3'))).await;
+    click_icon(&mut ui, "»", 0).await;
+    let _ = ui.send(resolver_key(Key::Char('4'))).await;
     assert!(ui.shows("Result"));
-    assert!(ui.shows("all conflicts chosen"));
+    assert!(ui.shows("all conflicts resolved"));
     let _ = ui.click("save & stage").await;
     assert_eq!(
         ui.fixture.repo.git(&["show", ":retry.txt"]),
@@ -1670,61 +1664,116 @@ async fn rebase_conflict_names_the_replayed_branch_and_current_result() {
     assert!(ui.shows("Rebased so far"));
     assert!(ui.shows("Replaying main"));
     assert!(ui.shows("0 of 1 staged"));
-    // Not "ours": in a rebase that is the branch rebased onto.
-    assert!(ui.shows("use rebased so far"));
-    assert!(ui.shows("use replayed commit"));
+    // In a rebase that is the branch rebased onto.
+    assert!(!ui.shows("ours") && !ui.shows("theirs"));
 }
 
 #[tokio::test]
-async fn a_button_replaces_the_choice_like_its_key() {
-    let mut ui = resolver_on("c.txt", ["base\n", "ours\n", "theirs\n"]).await;
-    let _ = ui.click("use main").await;
-    assert!(ui.shows("all conflicts chosen"));
-    assert!(ui.shows("✓ use main"), "marked, not by color alone");
-    let _ = ui.click("use topic").await;
-    assert!(ui.shows("✓ use topic") && !ui.shows("✓ use main"));
-    let _ = ui.click("save & stage").await;
-    assert_eq!(ui.fixture.repo.git(&["show", ":c.txt"]), "theirs");
+async fn the_first_side_taken_replaces_the_base_and_the_other_goes_below() {
+    // In the order they were pressed.
+    for (first, second, staged) in [("»", "↓", "ours\ntheirs"), ("«", "↓", "theirs\nours")] {
+        let mut ui = resolver_on("c.txt", ["base\n", "ours\n", "theirs\n"]).await;
+        assert_eq!(resolver(&ui).result(), "base\n");
+        click_icon(&mut ui, first, 0).await;
+        assert_eq!(resolver(&ui).unresolved(), Some(1), "the other side waits");
+        let _ = ui.click(second).await;
+        assert!(ui.shows("all conflicts resolved"));
+        assert!(icons(&ui, "»").is_empty() && icons(&ui, "↓").is_empty());
+        let _ = ui.click("save & stage").await;
+        assert_eq!(ui.fixture.repo.git(&["show", ":c.txt"]), staged);
+    }
 }
 
 #[tokio::test]
-async fn both_sides_are_taken_with_a_key_or_from_the_bar() {
+async fn every_button_of_a_conflict_has_a_key() {
+    for (keys, result) in [
+        ("14", "ours\n"),
+        ("23", "theirs\n"),
+        ("12", "ours\ntheirs\n"),
+        ("21", "theirs\nours\n"),
+        ("k", "base\n"),
+        ("34", "base\n"),
+        ("12rk", "base\n"),
+    ] {
+        let mut ui = resolver_on("c.txt", ["base\n", "ours\n", "theirs\n"]).await;
+        for key in keys.chars() {
+            assert_ne!(resolver(&ui).unresolved(), None);
+            let _ = ui.send(resolver_key(Key::Char(key))).await;
+        }
+        assert_eq!(resolver(&ui).unresolved(), Some(0), "{keys}");
+        assert_eq!(resolver(&ui).result(), result, "{keys}");
+    }
+    // Nothing is left to press: the reason is said, and nothing changes.
     let mut ui = resolver_on("c.txt", ["base\n", "ours\n", "theirs\n"]).await;
-    let _ = ui.click("[ more ]").await;
-    let _ = ui.click("both, topic first").await;
-    assert!(ui.shows("both, swapped"));
-    assert!(ui.shows("use main"), "the usual choices are back");
-    let _ = ui.click("save & stage").await;
-    assert_eq!(ui.fixture.repo.git(&["show", ":c.txt"]), "theirs\nours");
-
-    let mut ui = resolver_on("c.txt", ["base\n", "ours\n", "theirs\n"]).await;
-    let _ = ui.send(resolver_key(Key::Char('3'))).await;
-    let _ = ui.click("save & stage").await;
-    assert_eq!(ui.fixture.repo.git(&["show", ":c.txt"]), "ours\ntheirs");
+    for key in ['1', '4', '2'] {
+        let _ = ui.send(resolver_key(Key::Char(key))).await;
+    }
+    assert!(ui.shows("r opens the conflict again"));
+    assert_eq!(resolver(&ui).result(), "ours\n");
 }
 
 #[tokio::test]
-async fn the_base_of_a_block_is_shown_and_used_without_diff3_markers() {
+async fn a_click_with_command_takes_one_side_and_leaves_the_other_out() {
+    let mut ui = resolver_on("c.txt", ["base\n", "ours\n", "theirs\n"]).await;
+    ui.app.modifiers = iced::keyboard::Modifiers::COMMAND;
+    click_icon(&mut ui, "«", 0).await;
+    assert_eq!(resolver(&ui).unresolved(), Some(0));
+    assert_eq!(resolver(&ui).result(), "theirs\n");
+}
+
+#[tokio::test]
+async fn conflicts_over_different_words_are_put_together_at_once() {
+    let gap = "1\n2\n3\n4\n5\n6\n";
+    let file = |line: &str, end: &str| format!("{line}\n{gap}{end}\n");
+    let mut ui = resolver_on(
+        "c.txt",
+        [
+            &file("let retries = 3, wait = 10;", "base"),
+            &file("let retries = 5, wait = 10;", "ours"),
+            &file("let retries = 3, wait = 20;", "theirs"),
+        ],
+    )
+    .await;
+    assert_eq!(icons(&ui, "✦").len(), 1, "only where it can");
+    let _ = ui.click("resolve simple").await;
+    assert_eq!(resolver(&ui).unresolved(), Some(1));
+    let result = resolver(&ui).result();
+    assert!(
+        result.starts_with("let retries = 5, wait = 20;\n"),
+        "{result}"
+    );
+    assert!(icons(&ui, "✦").is_empty());
+    let _ = ui.send(resolver_key(Key::Char('s'))).await;
+    assert!(ui.shows("no conflict here is simple"));
+}
+
+#[tokio::test]
+async fn starting_over_asks_and_can_be_undone() {
+    let mut ui = two_blocks().await;
+    let original = resolver(&ui).result();
+    for key in ['1', '4'] {
+        let _ = ui.send(resolver_key(Key::Char(key))).await;
+    }
+    let chosen = resolver(&ui).result();
+    let _ = ui.click("start over").await;
+    assert!(ui.app.dialog.is_some());
+    assert_eq!(resolver(&ui).result(), chosen, "nothing yet");
+    let _ = ui.send(Message::Dialog(dialog::Message::Submit)).await;
+    assert_eq!(resolver(&ui).result(), original);
+    assert_eq!(resolver(&ui).unresolved(), Some(2));
+    let _ = ui.send(resolver_shortcut(Shortcut::Undo)).await;
+    assert_eq!(resolver(&ui).result(), chosen);
+}
+
+#[tokio::test]
+async fn the_base_is_the_result_until_something_is_taken() {
     let file = |side: &str| format!("start\n{side}\nend\n");
     let mut ui = resolver_on("c.txt", [&file("base"), &file("ours"), &file("theirs")]).await;
-    let _ = ui.click("show base").await;
-    assert!(ui.shows("base · before both changes"));
-    // In place: right under the bar, over the lines that replace it.
-    let y = |ui: &Ui, label: &str| {
-        let targets = ui.targets();
-        let target = targets.iter().find(|t| t.label.trim() == label);
-        target.unwrap_or_else(|| panic!("no {label}")).at.y
-    };
-    let base = y(&ui, "base · before both changes");
-    assert!(y(&ui, "Conflict 1 of 1") < base);
-    assert!(base < y(&ui, "nothing chosen yet"));
-    let _ = ui.send(resolver_key(Key::Char('b'))).await;
-    assert!(!ui.shows("base · before both changes"), "b hides it again");
-    let _ = ui.click("[ more ]").await;
-    let _ = ui.click("use base").await;
-    assert!(ui.shows("all conflicts chosen"));
-    let _ = ui.click("[ more ]").await;
-    let _ = ui.click("clear").await;
+    assert_eq!(resolver(&ui).result(), "start\nbase\nend\n");
+    assert_eq!(resolver(&ui).unresolved(), Some(1));
+    click_icon(&mut ui, "✓", 0).await;
+    assert_eq!(resolver(&ui).unresolved(), Some(0));
+    click_icon(&mut ui, "↺", 0).await;
     assert_eq!(resolver(&ui).unresolved(), Some(1));
     let _ = ui.send(resolver_shortcut(Shortcut::Undo)).await;
     let _ = ui.click("save & stage").await;
@@ -1732,54 +1781,194 @@ async fn the_base_of_a_block_is_shown_and_used_without_diff3_markers() {
 }
 
 #[tokio::test]
-async fn the_file_list_is_always_there_and_gives_way_in_a_narrow_window() {
+async fn the_conflicted_files_drop_down_from_the_header() {
     let mut ui = two_conflicts().await;
-    assert!(ui.shows("CONFLICTED FILES") && ui.shows("0 of 2 staged"));
+    let _ = ui.click("files · 0 of 2 staged").await;
     assert!(ui.shows("1 left"), "of the open file");
-    let _ = ui.send(resolver_key(Key::Char('1'))).await;
-    assert!(ui.shows("ready"));
-    let _ = ui.click("save & stage").await;
-    assert!(ui.shows("1 of 2 staged") && ui.shows("staged"));
-
-    let mut ui = two_conflicts().await;
     // The last of that name: the changes behind the resolver list it too.
-    let in_list = |ui: &Ui| ui.targets().into_iter().rfind(|t| t.label == "b.txt");
-    let b = in_list(&ui).expect("b.txt");
+    let in_list = |ui: &Ui, name: &str| {
+        let found = ui.targets().into_iter().rfind(|t| t.label == name);
+        found.unwrap_or_else(|| panic!("no {name}"))
+    };
+    let b = in_list(&ui, "b.txt");
     let _ = ui.click_at(&b, mouse::Button::Left).await;
     assert_eq!(resolver(&ui).path, PathBuf::from("b.txt"));
+    assert!(!resolver(&ui).lists_files(), "out of the way again");
+    assert!(!ui.shows("1 left"));
 
-    ui.resize(900.0).await;
-    assert!(!ui.shows("CONFLICTED FILES"));
     let _ = ui.click("files · 0 of 2 staged").await;
-    assert!(ui.shows("CONFLICTED FILES"));
-    let a = ui.targets().into_iter().rfind(|t| t.label == "a.txt");
-    let _ = ui.click_at(&a.expect("a.txt"), mouse::Button::Left).await;
+    let a = in_list(&ui, "a.txt");
+    let _ = ui.click_at(&a, mouse::Button::Left).await;
     assert_eq!(resolver(&ui).path, PathBuf::from("a.txt"));
-    assert!(!ui.shows("CONFLICTED FILES"), "out of the way again");
+    let _ = ui.send(take_only(0, Side::Ours)).await;
+    let _ = ui.click("files · 0 of 2 staged").await;
+    assert!(ui.shows("ready"));
+    // A click elsewhere closes it.
+    let title = in_list(&ui, "feature");
+    let _ = ui.click_at(&title, mouse::Button::Left).await;
+    assert!(!resolver(&ui).lists_files());
+    let _ = ui.click("save & stage").await;
+    let _ = ui.click("files · 1 of 2 staged").await;
+    assert!(ui.shows("restore"), "of the staged one");
 }
 
 #[tokio::test]
-async fn a_bar_acts_on_its_own_block_and_only_the_active_one_names_keys() {
-    let mut ui = two_blocks().await;
-    let bars = |ui: &Ui, label: &str| {
-        let mut found = ui.targets();
-        found.retain(|t| t.label.starts_with(label));
-        found
+async fn the_keys_walk_the_list_of_files() {
+    let mut ui = two_conflicts().await;
+    let _ = ui.send(resolver_key(Key::Char('f'))).await;
+    assert!(resolver(&ui).lists_files());
+    let _ = ui.send(resolver_key(Key::Down)).await;
+    let _ = ui.send(resolver_key(Key::Down)).await;
+    assert_eq!(resolver(&ui).pointed_file(), Some(1), "stops at the last");
+    let _ = ui.send(resolver_key(Key::Enter)).await;
+    assert_eq!(resolver(&ui).path, PathBuf::from("b.txt"));
+    let _ = ui.send(resolver_key(Key::Char('f'))).await;
+    let _ = ui.send(resolver_shortcut(Shortcut::Escape)).await;
+    assert!(!resolver(&ui).lists_files(), "Esc closes the list only");
+}
+
+#[tokio::test]
+async fn typing_in_a_conflict_without_lines_stays_in_it() {
+    let texts = ["a\nz\n", "a\nours\nz\n", "a\ntheirs\nz\n"];
+    let mut ui = resolver_on("c.txt", texts).await;
+    assert_eq!(resolver(&ui).result(), "a\nz\n");
+    let _ = ui.send(resolver_key(Key::Char('e'))).await;
+    let _ = ui.send(act(Typed::Type("both".into()))).await;
+    assert_eq!(resolver(&ui).result(), "a\nboth\nz\n");
+    // It is the conflict that was edited: opening it again takes that out.
+    let _ = ui.send(resolver_key(Key::Char('r'))).await;
+    assert_eq!(resolver(&ui).result(), "a\nz\n");
+    for _ in 0..3 {
+        let _ = ui.send(resolver_shortcut(Shortcut::Undo)).await;
+    }
+    assert_eq!(resolver(&ui).result(), "a\nz\n");
+}
+
+#[tokio::test]
+async fn the_last_file_staged_is_taken_back_with_the_button() {
+    let mut ui = resolver_on("c.txt", ["base\n", "ours\n", "theirs\n"]).await;
+    let _ = ui.send(take_only(0, Side::Ours)).await;
+    let _ = ui.click("save & stage").await;
+    assert!(resolver(&ui).is_resolved());
+    click_icon(&mut ui, "[ ↶ ]", 0).await;
+    assert!(!resolver(&ui).is_resolved());
+}
+
+#[tokio::test]
+async fn a_file_being_saved_is_not_left_and_a_failed_save_frees_it() {
+    let mut ui = two_conflicts().await;
+    let _ = ui.send(take_only(0, Side::Ours)).await;
+    let tab = ui.app.active_tab_mut().expect("tab");
+    tab.conflict.as_mut().expect("resolver").saving(true);
+    for key in [Key::Char('f'), Key::Down, Key::Enter] {
+        let _ = ui.send(resolver_key(key)).await;
+    }
+    assert_eq!(resolver(&ui).path, PathBuf::from("a.txt"));
+
+    // Closed in the meantime, it is just as free once the save failed.
+    let _ = ui
+        .send(Message::Conflict(
+            crate::features::conflict_view::Message::Close,
+        ))
+        .await;
+    let id = ui.app.active_tab().expect("tab").repo.id();
+    let _ = ui
+        .send(Message::OpDone {
+            repo: id,
+            label: "resolve a.txt".into(),
+            kind: OpKind::ResolveConflict("a.txt".into()),
+            result: Err(gf_core::GfError::InvalidOid("x".into())),
+            step: None,
+        })
+        .await;
+    let _ = ui
+        .send(Message::Changes(changes::Message::Select(
+            "a.txt".into(),
+            changes::Group::Conflicts,
+        )))
+        .await;
+    assert_eq!(resolver(&ui).path, PathBuf::from("a.txt"));
+    let _ = ui.send(press_result(0)).await;
+    let _ = ui.send(act(Typed::Type("x".into()))).await;
+    assert!(resolver(&ui).result().starts_with('x'));
+}
+
+#[tokio::test]
+async fn undo_and_redo_have_buttons_too() {
+    let mut ui = resolver_on("c.txt", ["base\n", "ours\n", "theirs\n"]).await;
+    let _ = ui.send(press_result(0)).await;
+    let _ = ui.send(act(Typed::Type("typed ".into()))).await;
+    click_icon(&mut ui, "[ ↶ ]", 0).await;
+    assert_eq!(resolver(&ui).result(), "base\n");
+    click_icon(&mut ui, "[ ↷ ]", 0).await;
+    assert_eq!(resolver(&ui).result(), "typed base\n");
+}
+
+#[tokio::test]
+async fn a_right_click_in_the_result_offers_the_edits() {
+    let mut ui = resolver_on("c.txt", ["base\n", "ours\n", "theirs\n"]).await;
+    let keep = icons(&ui, "✓")[0].at;
+    let code = Target {
+        label: String::new(),
+        at: Point::new(keep.x + 80.0, keep.y),
     };
-    assert_eq!(bars(&ui, "[ use topic 2 ]").len(), 1);
-    let second = &bars(&ui, "[ use topic ]")[0];
-    let _ = ui.click_at(second, mouse::Button::Left).await;
+    let _ = ui.click_at(&code, mouse::Button::Right).await;
+    let labels = ui.app.menu.as_ref().expect("a menu").labels();
+    for label in ["cut", "copy", "paste", "duplicate", "select all", "find"] {
+        assert!(labels.iter().any(|l| l == label), "{label}: {labels:?}");
+    }
+    assert!(!labels.iter().any(|l| l == "undo"), "nothing to undo yet");
+    let _ = ui.click("duplicate").await;
+    assert_eq!(resolver(&ui).result(), "base\nbase\n");
+    let _ = ui.click_at(&code, mouse::Button::Right).await;
+    let _ = ui.click("undo").await;
+    assert_eq!(resolver(&ui).result(), "base\n");
+    let _ = ui.click_at(&code, mouse::Button::Right).await;
+    let _ = ui.click("cut").await;
+    assert_eq!(resolver(&ui).result(), "", "the whole line");
+}
+
+#[tokio::test]
+async fn find_goes_through_the_result_and_follows_its_changes() {
+    use crate::features::conflict_view::Message as Conflict;
+    let text = |side: &str| format!("one\n{side}\nOne two one\n");
+    let mut ui = resolver_on("c.txt", [&text("base"), &text("ours"), &text("theirs")]).await;
+    let _ = ui.send(resolver_shortcut(Shortcut::FindInFile)).await;
+    let query = |q: &str| Message::Conflict(Conflict::FindQuery(q.into()));
+    let _ = ui.send(query("one")).await;
+    assert!(ui.shows("1 of 3"));
+    let next = resolver_shortcut(Shortcut::FindMatch { back: false });
+    let _ = ui.send(next).await;
+    assert!(ui.shows("2 of 3"));
+    let _ = ui.send(act(Typed::Type("x".into()))).await;
+    assert!(resolver(&ui).result().ends_with("x two one\n"), "selected");
+    assert!(ui.shows("2 of 2"), "looked for again");
+    let _ = ui.send(resolver_shortcut(Shortcut::Escape)).await;
+    assert!(!resolver(&ui).find_is_open(), "Esc closes the search first");
+}
+
+#[tokio::test]
+async fn a_button_acts_on_its_own_conflict_and_makes_it_the_active_one() {
+    let mut ui = two_blocks().await;
+    click_icon(&mut ui, "«", 1).await;
     assert_eq!(resolver(&ui).active(), 1);
+    assert!(resolver(&ui).result().ends_with("6\ntheirs end\n"));
+    // The keys go on from there.
+    let _ = ui.send(resolver_key(Key::Char('3'))).await;
     assert_eq!(resolver(&ui).unresolved(), Some(1));
-    let edit = &bars(&ui, "[ edit ]")[0];
-    let _ = ui.click_at(edit, mouse::Button::Left).await;
-    assert_eq!(resolver(&ui).active(), 0);
-    assert!(resolver(&ui).editing());
-    assert!(
-        bars(&ui, "[ use topic")
-            .iter()
-            .all(|t| t.label.contains("file"))
-    );
+    assert_eq!(icons(&ui, "»").len(), 1, "of the other conflict");
+}
+
+#[tokio::test]
+async fn the_buttons_of_a_conflict_are_on_one_line_and_in_one_column() {
+    let ui = two_blocks().await;
+    for glyph in ["»", "«", "✓"] {
+        let found = icons(&ui, glyph);
+        assert_eq!(found.len(), 2, "{glyph}");
+        assert!((found[0].at.x - found[1].at.x).abs() < 0.5, "{glyph}");
+    }
+    let [take, keep] = ["»", "✓"].map(|glyph| icons(&ui, glyph)[0].at.y);
+    assert!((take - keep).abs() < 1.0, "{take} {keep}");
 }
 
 /// `c.txt` with a conflict at its start and at its end.
@@ -1798,7 +1987,7 @@ async fn next_unresolved_stays_in_the_file_until_it_has_none_left() {
         PathBuf::from("a.txt"),
         "still open here"
     );
-    let _ = ui.send(resolver_key(Key::Char('1'))).await;
+    let _ = ui.send(take_only(0, Side::Ours)).await;
     let _ = ui.click("next file").await;
     assert_eq!(resolver(&ui).path, PathBuf::from("b.txt"));
 
@@ -1809,7 +1998,7 @@ async fn next_unresolved_stays_in_the_file_until_it_has_none_left() {
         seen.push(resolver(&ui).active());
     }
     assert_eq!(seen, [1, 0, 1], "around the file");
-    let _ = ui.send(resolver_key(Key::Char('1'))).await;
+    let _ = ui.send(resolver_key(Key::Char('k'))).await;
     for _ in 0..2 {
         let _ = ui.click("next unresolved").await;
         assert_eq!(resolver(&ui).active(), 0, "the only one left");
@@ -1818,31 +2007,20 @@ async fn next_unresolved_stays_in_the_file_until_it_has_none_left() {
 
 #[tokio::test]
 async fn choices_go_on_after_a_whole_side_or_an_edit_of_the_result() {
-    use crate::features::conflict_view::Message as Conflict;
-    use iced::widget::text_editor::{Action, Edit, Motion};
     let mut ui = two_blocks().await;
-    // One line added above everything; both conflicts keep their markers.
-    let _ = ui.click("edit result").await;
-    for action in [
-        Action::Move(Motion::DocumentStart),
-        Action::Edit(Edit::Paste(std::sync::Arc::new("mine\n".into()))),
-    ] {
-        let _ = ui
-            .send(Message::Conflict(Conflict::EditAction(action)))
-            .await;
-    }
-    let _ = ui.click("use edited result").await;
-    assert!(!resolver(&ui).editing());
+    // One line added between the conflicts: both stay open.
+    let _ = ui.send(press_result(3)).await;
+    let _ = ui.send(act(Typed::Paste("mine\n".into()))).await;
     assert_eq!(resolver(&ui).unresolved(), Some(2));
-    let _ = ui.send(resolver_key(Key::Char('1'))).await;
-    let _ = ui.send(resolver_key(Key::Char('j'))).await;
-    let _ = ui.send(resolver_key(Key::Char('2'))).await;
-    assert!(ui.shows("text around them changed"));
+    let _ = ui.send(take_only(0, Side::Ours)).await;
+    let _ = ui.send(take_only(1, Side::Theirs)).await;
+    let expected = "ours top\n1\n2\nmine\n3\n4\n5\n6\ntheirs end\n";
+    assert_eq!(resolver(&ui).result(), expected);
 
     // A side's file replaces all of it, and one step brings it back.
-    let _ = ui.click("use topic's file").await;
+    click_icon(&mut ui, "[ use whole file ]", 1).await;
     assert!(ui.shows("Result · topic's file"));
-    let _ = ui.send(resolver_key(Key::Char('1'))).await;
+    let _ = ui.send(act(Typed::Type("x".into()))).await;
     assert!(!ui.shows("Result · topic's file"), "no longer that file");
     for _ in 0..2 {
         let _ = ui.send(resolver_shortcut(Shortcut::Undo)).await;
@@ -1850,28 +2028,22 @@ async fn choices_go_on_after_a_whole_side_or_an_edit_of_the_result() {
     let _ = ui.click("save & stage").await;
     assert_eq!(
         ui.fixture.repo.git(&["show", ":c.txt"]),
-        "mine\nours top\n1\n2\n3\n4\n5\n6\ntheirs end"
+        expected.trim_end()
     );
 }
 
 #[tokio::test]
-async fn a_choice_replaces_a_hand_edit_and_command_z_brings_it_back() {
-    use crate::features::conflict_view::Message as Conflict;
-    use iced::widget::text_editor::{Action, Edit};
+async fn an_edited_conflict_stays_open_and_a_side_replaces_it_until_command_z() {
     let mut ui = resolver_on("c.txt", ["base\n", "ours\n", "theirs\n"]).await;
-    let _ = ui.send(resolver_key(Key::Char('e'))).await;
-    for action in [
-        Action::SelectAll,
-        Action::Edit(Edit::Paste(std::sync::Arc::new("by hand\n".into()))),
-    ] {
-        let _ = ui
-            .send(Message::Conflict(Conflict::EditAction(action)))
-            .await;
-    }
-    let _ = ui.click("use edited block").await;
+    let _ = ui.send(act(Typed::SelectAll)).await;
+    let _ = ui.send(act(Typed::Paste("by hand\n".into()))).await;
+    assert_eq!(resolver(&ui).unresolved(), Some(1));
+    assert!(ui.shows("✓ beside a conflict you edited resolves it"));
     let _ = ui.send(resolver_key(Key::Char('1'))).await;
+    assert_eq!(resolver(&ui).result(), "ours\n");
     assert!(ui.app.dialog.is_none());
     let _ = ui.send(resolver_shortcut(Shortcut::Undo)).await;
+    click_icon(&mut ui, "✓", 0).await;
     let _ = ui.click("save & stage").await;
     assert_eq!(ui.fixture.repo.git(&["show", ":c.txt"]), "by hand");
 }
@@ -1895,86 +2067,78 @@ async fn command_z_steps_back_and_forth_through_the_choices() {
     )
     .await;
     let _ = ui.click("a.txt").await;
-    let _ = ui.click("use main").await;
-    assert!(ui.shows("all conflicts chosen"));
+    let _ = ui.send(take_only(0, Side::Ours)).await;
+    assert!(ui.shows("all conflicts resolved"));
     let _ = ui.send(key(Shortcut::Undo)).await;
     assert!(ui.shows("1 conflict left"), "⌘Z took the choice back");
     let _ = ui.send(key(Shortcut::Undo)).await;
     assert!(ui.shows("1 conflict left"), "nothing more to undo");
     let _ = ui.send(key(Shortcut::Redo)).await;
-    assert!(ui.shows("all conflicts chosen"), "⌘⇧Z made it again");
+    assert!(ui.shows("all conflicts resolved"), "⌘⇧Z made it again");
     let _ = ui.click("save & stage").await;
     assert_eq!(ui.fixture.repo.git(&["show", ":a.txt"]), "main");
 }
 
 #[tokio::test]
-async fn the_block_editor_grows_with_its_lines_and_the_wheel_scrolls_the_comparison() {
+async fn the_cursor_stays_in_view_and_the_wheel_moves_all_three_texts() {
     use crate::features::conflict_view::Message as Conflict;
-    use iced::widget::text_editor::{Action, Edit};
+    let tail: String = (0..200).map(|i| format!("shared line {i}\n")).collect();
+    let file = |side: &str| format!("{side}\n{tail}");
+    let mut ui = resolver_on("c.txt", [&file("base"), &file("ours"), &file("theirs")]).await;
+    let size = iced::Size::new(1200.0, 420.0);
+    let _ = ui.send(Message::Conflict(Conflict::Resized(size))).await;
+    let _ = ui.send(press_result(0)).await;
+    let _ = ui.send(act(Typed::Paste("typed\n".repeat(60)))).await;
+    let [ours, result, theirs] = resolver(&ui).tops();
+    assert!(
+        (40.0..61.0).contains(&result),
+        "the cursor is in view: {result}"
+    );
+    assert!(ours < 5.0 && theirs < 5.0, "beside what they belong to");
 
-    let tail: String = (0..120).map(|i| format!("shared line {i}\n")).collect();
-    let mut ui = working_tree(
-        Ui::open_with(move |repo| {
-            diverged(repo);
-            repo.git(&["switch", "-q", "feature"]);
-            repo.write("a.txt", &format!("feature\n{tail}"));
-            repo.commit_all("feature tail");
-            repo.git(&["switch", "-q", "main"]);
-            repo.write("a.txt", &format!("main\n{tail}"));
-            repo.commit_all("main tail");
-            let _ = repo.git_output(&["merge", "feature"]);
-        })
-        .await,
-    )
-    .await;
-    let _ = ui.click("a.txt").await;
-    let pencil = ui
-        .targets()
-        .into_iter()
-        .find(|t| t.label.starts_with("[ edit e"))
-        .expect("edit button");
-    let _ = ui.click_at(&pencil, mouse::Button::Left).await;
-    let state = |ui: &Ui| {
-        let state = ui
-            .app
-            .active_tab()
-            .and_then(|tab| tab.conflict.as_ref())
-            .expect("resolver");
-        (state.active_rows(), state.scroll_offset())
+    // Past the longer stretch the sides go along line by line.
+    let at = Point::new(ui.window.width * 0.5, ui.window.height * 0.5);
+    for _ in 0..12 {
+        let messages: Vec<_> = {
+            let mut sim = ui.simulator();
+            sim.point_at(at);
+            sim.simulate([iced::Event::Mouse(mouse::Event::WheelScrolled {
+                delta: mouse::ScrollDelta::Pixels { x: 0.0, y: -200.0 },
+            })]);
+            sim.into_messages().collect()
+        };
+        let wheel = |m: &Message| matches!(m, Message::Conflict(Conflict::Wheel(..)));
+        assert!(messages.iter().any(wheel), "{messages:?}");
+        let _ = ui.run(messages, true).await;
+    }
+    let [ours, result, theirs] = resolver(&ui).tops();
+    assert!(ours > 10.0 && (ours - theirs).abs() < 0.1);
+    assert!((result - ours - 60.0).abs() < 0.1, "{result} {ours}");
+}
+
+#[tokio::test]
+async fn a_click_in_the_result_puts_the_keyboard_there() {
+    use crate::features::conflict_view::EDITOR;
+    use iced::keyboard::{Key, Modifiers, key::Named};
+    let mut ui = resolver_on("c.txt", ["base\n", "ours\n", "theirs\n"]).await;
+    ui.moves_focus = true;
+    let keep = icons(&ui, "✓")[0].at;
+    let code = Target {
+        label: String::new(),
+        at: Point::new(keep.x + 80.0, keep.y),
     };
-    let (rows, _) = state(&ui);
-    let typed = "one\ntwo\nthree\nfour\nfive\nsix\nseven\neight\n";
-    let _ = ui
-        .send(Message::Conflict(Conflict::EditAction(Action::Edit(
-            Edit::Paste(std::sync::Arc::new(typed.into())),
-        ))))
-        .await;
-    let (grown, _) = state(&ui);
-    assert!(grown >= rows + 8, "room for every line: {rows} -> {grown}");
-    // The wheel over the editor moves the comparison, not the editor.
-    let messages: Vec<_> = {
-        let mut sim = ui.simulator();
-        sim.point_at(pencil.at);
-        sim.simulate([iced::Event::Mouse(mouse::Event::WheelScrolled {
-            delta: mouse::ScrollDelta::Pixels { x: 0.0, y: -200.0 },
-        })]);
-        sim.into_messages().collect()
-    };
-    assert!(
-        messages
-            .iter()
-            .any(|m| matches!(m, Message::Conflict(Conflict::EditorWheel(_)))),
-        "{messages:?}"
-    );
-    let _ = ui.run(messages, true).await;
-    assert!(state(&ui).1 > 0.0, "the comparison scrolled");
-    assert!(
-        ui.app
-            .active_tab()
-            .and_then(|tab| tab.conflict.as_ref())
-            .is_some_and(|c| c.editing()),
-        "still editing"
-    );
+    ui.click_into(&code).await;
+    // Letters are text now, not the resolver's keys.
+    ui.type_in("k").await;
+    assert!(ui.app.pointer.field_at_key().is(EDITOR));
+    assert_eq!(resolver(&ui).unresolved(), Some(1));
+    assert!(resolver(&ui).result().contains('k'), "typed");
+    // Escape gives the keyboard back first, then closes.
+    let escape = Key::Named(Named::Escape);
+    let _ = press(&mut ui, escape.clone(), Modifiers::empty()).await;
+    assert!(ui.app.active_tab().expect("tab").conflict.is_some());
+    let _ = press(&mut ui, escape, Modifiers::empty()).await;
+    assert!(ui.app.active_tab().expect("tab").conflict.is_none());
 }
 
 #[tokio::test]
@@ -2000,12 +2164,12 @@ async fn saving_moves_to_the_next_conflict_and_the_last_one_offers_to_finish_the
             .map(|c| c.path.clone())
     };
     let _ = ui.click("a.txt").await;
-    let _ = ui.click("use main").await;
+    let _ = ui.send(take_only(0, Side::Ours)).await;
     let _ = ui.click("save & stage").await;
     assert_eq!(open(&ui), Some(PathBuf::from("b.txt")), "moved on");
     assert!(!ui.shows("continue merge"), "b.txt is still in conflict");
 
-    let _ = ui.click("use main").await;
+    let _ = ui.send(take_only(0, Side::Ours)).await;
     let _ = ui.click("save & stage").await;
     assert_eq!(
         open(&ui),
@@ -2047,11 +2211,11 @@ async fn accepting_a_side_shows_its_file_as_the_result_before_taking_it() {
     )
     .await;
     let _ = ui.click("a.txt").await;
-    let _ = ui.click("use main's file").await;
+    click_icon(&mut ui, "[ use whole file ]", 0).await;
     // Shown, not staged yet.
     assert!(ui.shows("the result is main's file"));
     assert!(ui.shows("Result · main's file"));
-    assert!(ui.shows("✓ using main's file"));
+    assert!(ui.shows("✓ using whole file"));
     assert!(
         !ui.fixture
             .repo
@@ -2069,7 +2233,8 @@ async fn accepting_a_side_shows_its_file_as_the_result_before_taking_it() {
         }))
         .await;
     assert!(ui.shows("Result · main's file"), "⌘⇧Z showed it again");
-    let _ = ui.click("use feature's file").await;
+    // The left one says that it is in use.
+    click_icon(&mut ui, "[ use whole file ]", 0).await;
     let _ = ui.click("save & stage").await;
     assert!(ui.app.dialog.is_none(), "seen and pressed: no confirmation");
     assert_eq!(ui.fixture.repo.git(&["show", ":a.txt"]), "feature");
@@ -2092,7 +2257,7 @@ async fn undo_after_saving_a_resolution_takes_the_staging_back() {
             .is_empty()
     };
     let _ = ui.click("a.txt").await;
-    let _ = ui.click("use main").await;
+    let _ = ui.send(take_only(0, Side::Ours)).await;
     let _ = ui.click("save & stage").await;
     assert!(!unmerged(&ui), "staged");
     assert!(
@@ -2180,7 +2345,7 @@ async fn a_failed_continue_leaves_the_resolver_to_try_again() {
             .map(|c| c.path.clone())
     };
     let _ = ui.click("a.txt").await;
-    let _ = ui.click("use main").await;
+    let _ = ui.send(take_only(0, Side::Ours)).await;
     let _ = ui.click("save & stage").await;
     assert!(ui.shows("continue merge"));
     let hook = ui
@@ -2212,59 +2377,18 @@ async fn a_failed_continue_leaves_the_resolver_to_try_again() {
 
 #[tokio::test]
 async fn editing_the_entire_result_rejects_markers_and_stages_the_final_text() {
-    use crate::features::conflict_view::Message as Conflict;
-    use iced::widget::text_editor::{Action, Edit};
-
-    let mut ui = working_tree(
-        Ui::open_with(|repo| {
-            diverged(repo);
-            let _ = repo.git_output(&["merge", "feature"]);
-        })
-        .await,
-    )
-    .await;
-    let _ = ui.click("a.txt").await;
-    let _ = ui.click("edit result").await;
-    let half = "<<<<<<< HEAD\nmain\n";
-    for action in [
-        Action::SelectAll,
-        Action::Edit(Edit::Paste(std::sync::Arc::new(half.into()))),
-    ] {
-        let _ = ui
-            .send(Message::Conflict(Conflict::EditAction(action)))
-            .await;
-    }
-    let _ = ui.click("use edited result").await;
-    assert!(ui.shows("remove the remaining conflict markers"));
-    assert!(
-        ui.app
-            .active_tab()
-            .and_then(|tab| tab.conflict.as_ref())
-            .is_some_and(|state| state.editing())
-    );
-    let replace = |text: &str| {
-        Message::Conflict(Conflict::EditAction(Action::Edit(Edit::Paste(
-            std::sync::Arc::new(text.into()),
-        ))))
+    let mut ui = two_conflicts().await;
+    let mut write = async |text: &str| {
+        let _ = ui.send(act(Typed::SelectAll)).await;
+        let _ = ui.send(act(Typed::Paste(text.into()))).await;
+        let _ = ui.send(resolver_key(Key::Char('k'))).await;
+        let _ = ui.click("save & stage").await;
+        ui.shows("remove the conflict markers")
     };
-    let select_all = Message::Conflict(Conflict::EditAction(Action::SelectAll));
-    let _ = ui.send(select_all.clone()).await;
-    let _ = ui
-        .send(replace("rewritten context\nfirst resolution\n"))
-        .await;
-    let _ = ui.click("use edited result").await;
-    assert!(ui.shows("ready to save and stage"));
-    let _ = ui.click("undo").await;
-    assert!(ui.shows("1 unresolved"));
-    let _ = ui.click("use main").await;
-    let _ = ui.click("edit result").await;
-    let _ = ui.send(select_all).await;
-    let _ = ui.send(replace("rewritten context\nfinal result\n")).await;
-    let _ = ui.click("use edited result").await;
-    let _ = ui.send(esc()).await;
-    let _ = ui.click("a.txt").await;
-    assert!(ui.shows("ready to save and stage"));
-    let _ = ui.click("save & stage").await;
+    assert!(write("<<<<<<< HEAD\nmain\n").await);
+    // The outer markers are gone, the one between the sides is not.
+    assert!(write("ours\n=======\ntheirs\n").await);
+    assert!(!write("rewritten context\nfinal result\n").await);
     assert_eq!(
         ui.fixture.repo.git(&["show", ":a.txt"]),
         "rewritten context\nfinal result"
@@ -2274,74 +2398,23 @@ async fn editing_the_entire_result_rejects_markers_and_stages_the_final_text() {
 #[tokio::test]
 async fn editing_a_conflict_survives_file_switching_and_stages_only_that_file() {
     use crate::features::conflict_view::Message as Conflict;
-    use iced::widget::text_editor::{Action, Edit};
-    let mut ui = working_tree(
-        Ui::open_with(|r| {
-            diverged(r);
-            r.git(&["switch", "-q", "feature"]);
-            r.write("b.txt", "feature b\n");
-            r.commit_all("feature b");
-            r.git(&["switch", "-q", "main"]);
-            r.write("b.txt", "main b\n");
-            r.commit_all("main b");
-            let _ = r.git_output(&["merge", "feature"]);
-        })
-        .await,
-    )
-    .await;
-    let _ = ui.click("a.txt").await;
-    assert!(ui.shows("Result"));
-    let _ = ui.click("[ edit e").await;
-    assert!(ui.shows("Result · Conflict 1"));
-    assert!(ui.shows("use main's file"));
-    assert!(ui.shows("use feature's file"));
-    let _ = ui
-        .send(Message::Conflict(Conflict::EditAction(Action::SelectAll)))
-        .await;
-    let _ = ui
-        .send(Message::Conflict(Conflict::EditAction(Action::Edit(
-            Edit::Paste(std::sync::Arc::new("a manually combined result\n".into())),
-        ))))
-        .await;
-    let _ = ui
-        .send(Message::Conflict(Conflict::OpenFile("b.txt".into())))
-        .await;
-    assert!(
-        ui.app
-            .active_tab()
-            .and_then(|t| t.conflict.as_ref())
-            .is_some_and(|c| c.path.as_path() == std::path::Path::new("b.txt"))
-    );
-    let _ = ui
-        .send(Message::Conflict(Conflict::OpenFile("a.txt".into())))
-        .await;
-    assert!(
-        ui.app
-            .active_tab()
-            .and_then(|t| t.conflict.as_ref())
-            .is_some_and(|c| c.editing())
-    );
-    assert!(ui.shows("Result · Conflict 1"));
-    let _ = ui.click("use edited block").await;
-    assert!(!ui.shows("Result · Conflict 1"));
+    let mut ui = two_conflicts().await;
+    let _ = ui.send(act(Typed::SelectAll)).await;
+    let typed = "a manually combined result\n";
+    let _ = ui.send(act(Typed::Paste(typed.into()))).await;
+    for path in ["b.txt", "a.txt"] {
+        let open = Conflict::OpenFile(path.into());
+        let _ = ui.send(Message::Conflict(open)).await;
+        assert_eq!(resolver(&ui).path, PathBuf::from(path));
+    }
+    assert_eq!(resolver(&ui).result(), typed);
+    let _ = ui.send(resolver_key(Key::Char('k'))).await;
     let _ = ui.send(Message::Conflict(Conflict::Apply)).await;
-    assert_eq!(
-        ui.fixture.repo.git(&["show", ":a.txt"]),
-        "a manually combined result"
-    );
-    assert!(
-        !ui.fixture
-            .repo
-            .git(&["ls-files", "--unmerged", "--", "b.txt"])
-            .is_empty()
-    );
+    assert_eq!(ui.fixture.repo.git(&["show", ":a.txt"]), typed.trim_end());
+    let unmerged = ["ls-files", "--unmerged", "--", "b.txt"];
+    assert!(!ui.fixture.repo.git(&unmerged).is_empty());
     // Staged: the resolver goes on to the conflict that is left.
-    assert!(
-        ui.app
-            .active_tab()
-            .and_then(|t| t.conflict.as_ref())
-            .is_some_and(|c| c.path.as_path() == std::path::Path::new("b.txt"))
-    );
+    assert_eq!(resolver(&ui).path, PathBuf::from("b.txt"));
 }
 
 /// A resolver key: a letter, or ⌘Z / ⌘⇧Z.
@@ -2361,6 +2434,46 @@ fn resolver_shortcut(shortcut: Shortcut) -> Message {
         nav: None,
         chord: None,
     })
+}
+
+/// Something done in the result.
+fn act(action: Typed) -> Message {
+    Message::Conflict(crate::features::conflict_view::Message::Act(action))
+}
+
+/// The cursor put at the start of a line of the result.
+fn press_result(line: usize) -> Message {
+    act(Typed::Press {
+        at: crate::features::conflict_view::Place::new(line, 0),
+        extend: false,
+    })
+}
+
+/// Clicks the `n`th button that reads `glyph`.
+async fn click_icon(ui: &mut Ui, glyph: &str, n: usize) {
+    let target = icons(ui, glyph).swap_remove(n);
+    let _ = ui.click_at(&target, mouse::Button::Left).await;
+}
+
+/// One side taken for a conflict, and the other left out.
+fn take_only(block: usize, side: Side) -> Message {
+    Message::Conflict(crate::features::conflict_view::Message::AcceptOnly(
+        block, side,
+    ))
+}
+
+/// The buttons of the resolver that read `glyph`, from the top.
+fn icons(ui: &Ui, glyph: &str) -> Vec<Target> {
+    let mut found = ui.targets();
+    found.retain(|t| {
+        t.label.trim() == glyph
+            && ui
+                .press(t.at, mouse::Button::Left)
+                .iter()
+                .any(|m| matches!(m, Message::Conflict(_)))
+    });
+    found.sort_by(|a, b| a.at.y.total_cmp(&b.at.y));
+    found
 }
 
 fn resolver(ui: &Ui) -> &crate::features::conflict_view::State {
@@ -2416,9 +2529,9 @@ async fn two_conflicts() -> Ui {
 #[tokio::test]
 async fn a_heading_like_a_conflict_marker_stays_whole_in_the_side_taken() {
     let ours = "Install\n=======\nours text\n";
-    for (key, staged) in [('1', ours), ('2', "Theirs!\n")] {
+    for (side, staged) in [(Side::Ours, ours), (Side::Theirs, "Theirs!\n")] {
         let mut ui = resolver_on("h.md", ["base\n", ours, "Theirs!\n"]).await;
-        let _ = ui.send(resolver_key(Key::Char(key))).await;
+        let _ = ui.send(take_only(0, side)).await;
         let _ = ui.click("save & stage").await;
         let out = ui.fixture.repo.git_output(&["show", ":h.md"]);
         assert_eq!(String::from_utf8_lossy(&out.stdout), staged);
@@ -2426,54 +2539,18 @@ async fn a_heading_like_a_conflict_marker_stays_whole_in_the_side_taken() {
 }
 
 #[tokio::test]
-async fn closing_the_conflict_editor_asks_before_losing_typed_text() {
-    use crate::features::conflict_view::Message as Conflict;
-    use iced::widget::text_editor::{Action, Edit};
+async fn what_was_typed_is_there_after_closing_the_resolver() {
     let mut ui = resolver_on("c.txt", ["base\n", "ours\n", "theirs\n"]).await;
-    let _ = ui.send(resolver_key(Key::Char('e'))).await;
+    let _ = ui.send(act(Typed::Type("by hand ".into()))).await;
     let _ = ui.send(esc()).await;
-    assert!(ui.app.dialog.is_none(), "nothing typed, nothing to ask");
-    assert!(!resolver(&ui).editing());
-
-    let _ = ui.send(resolver_key(Key::Char('e'))).await;
-    let typed = Action::Edit(Edit::Paste(std::sync::Arc::new("by hand\n".into())));
-    let _ = ui
-        .send(Message::Conflict(Conflict::EditAction(typed)))
-        .await;
-    let _ = ui.send(esc()).await;
-    assert!(ui.app.dialog.is_some());
-    let _ = ui.send(Message::Dialog(dialog::Message::Cancel)).await;
-    assert!(resolver(&ui).editing(), "kept");
-    let _ = ui.send(esc()).await;
-    let _ = ui.send(Message::Dialog(dialog::Message::Submit)).await;
-    assert!(!resolver(&ui).editing(), "discarded once confirmed");
-}
-
-#[tokio::test]
-async fn editing_an_open_block_starts_with_both_sides_and_drops_neither_by_itself() {
-    use crate::features::conflict_view::Message as Conflict;
-    use iced::widget::text_editor::{Action, Edit};
-    let mut ui = resolver_on("c.txt", ["base\n", "ours\n", "theirs\n"]).await;
-    let _ = ui.send(resolver_key(Key::Char('e'))).await;
-    let _ = ui.click("use edited block").await;
-    assert!(ui.shows("remove the remaining conflict markers"));
-    assert_eq!(resolver(&ui).unresolved(), Some(1));
-
-    let mut write = async |text: &str| {
-        let paste = Action::Edit(Edit::Paste(std::sync::Arc::new(text.into())));
-        for action in [Action::SelectAll, paste] {
-            let _ = ui
-                .send(Message::Conflict(Conflict::EditAction(action)))
-                .await;
-        }
-        let _ = ui.click("use edited block").await;
-        (resolver(&ui).editing(), resolver(&ui).unresolved())
-    };
-    // The outer markers are gone, the one between the sides is not.
-    assert_eq!(write("ours\n=======\ntheirs\n").await, (true, Some(1)));
-    assert_eq!(write("ours\ntheirs\n").await, (false, Some(0)));
-    let _ = ui.click("save & stage").await;
-    assert_eq!(ui.fixture.repo.git(&["show", ":c.txt"]), "ours\ntheirs");
+    assert!(ui.app.dialog.is_none(), "nothing is lost, nothing to ask");
+    assert!(
+        ui.app
+            .active_tab()
+            .is_some_and(|tab| tab.conflict.is_none())
+    );
+    let _ = ui.click("c.txt").await;
+    assert_eq!(resolver(&ui).result(), "by hand base\n");
 }
 
 #[tokio::test]
@@ -2484,7 +2561,7 @@ async fn command_z_in_the_next_file_takes_the_last_staging_back_with_its_choices
             .git(&["diff", "--name-only", "--diff-filter=U"])
     };
     let mut ui = two_conflicts().await;
-    let _ = ui.send(resolver_key(Key::Char('2'))).await;
+    let _ = ui.send(take_only(0, Side::Theirs)).await;
     let _ = ui.click("save & stage").await;
     assert_eq!(resolver(&ui).path, PathBuf::from("b.txt"));
     assert_eq!(unmerged(&ui), "b.txt");
@@ -2498,7 +2575,7 @@ async fn command_z_in_the_next_file_takes_the_last_staging_back_with_its_choices
     assert!(ui.app.dialog.is_none());
     assert_eq!(unmerged(&ui), "a.txt\nb.txt");
     assert_eq!(resolver(&ui).path, PathBuf::from("a.txt"), "shown again");
-    assert!(ui.shows("all conflicts chosen"), "with its choice");
+    assert!(ui.shows("all conflicts resolved"), "with its choice");
     // Nothing before that is a conflict's staging: it stays as it is.
     let head = ui.fixture.repo.git(&["rev-parse", "HEAD"]);
     for _ in 0..3 {
@@ -2516,11 +2593,11 @@ async fn command_z_in_the_next_file_takes_the_last_staging_back_with_its_choices
 #[tokio::test]
 async fn command_z_and_shift_z_move_a_staged_resolution_both_ways() {
     let mut ui = resolver_on("c.txt", ["base\n", "ours\n", "theirs\n"]).await;
-    let _ = ui.send(resolver_key(Key::Char('2'))).await;
+    let _ = ui.send(take_only(0, Side::Theirs)).await;
     let _ = ui.click("save & stage").await;
     let _ = ui.send(resolver_shortcut(Shortcut::Undo)).await;
     assert!(!resolver(&ui).is_resolved());
-    assert!(ui.shows("all conflicts chosen"));
+    assert!(ui.shows("ready to save and stage"));
     let _ = ui.send(resolver_shortcut(Shortcut::Redo)).await;
     assert!(resolver(&ui).is_resolved());
     assert_eq!(ui.fixture.repo.git(&["show", ":c.txt"]), "theirs");
@@ -2541,7 +2618,7 @@ async fn the_block_on_screen_is_the_one_the_keys_act_on() {
             height: 400.0,
             content: 202.0 * 21.0,
         };
-        Message::Conflict(Conflict::Scrolled(pos, 1200.0))
+        Message::Conflict(Conflict::Scrolled(pos))
     };
     // No conflict on screen: the key shows the active one, and no more.
     let _ = ui.send(scrolled(1500.0)).await;
@@ -2553,29 +2630,14 @@ async fn the_block_on_screen_is_the_one_the_keys_act_on() {
     let _ = ui.send(scrolled(1.0e6)).await;
     assert_eq!(resolver(&ui).active(), 1);
     let _ = ui.send(resolver_key(Key::Char('1'))).await;
+    let _ = ui.send(resolver_key(Key::Char('4'))).await;
     assert_eq!(resolver(&ui).unresolved(), Some(1));
     let _ = ui.send(scrolled(0.0)).await;
     let _ = ui.send(resolver_key(Key::Char('2'))).await;
+    let _ = ui.send(resolver_key(Key::Char('3'))).await;
     let _ = ui.click("save & stage").await;
     let staged = ui.fixture.repo.git(&["show", ":c.txt"]);
     assert!(staged.starts_with("theirs top\n") && staged.ends_with("ours end"));
-}
-
-#[tokio::test]
-async fn the_block_editor_lies_on_its_block_in_a_file_that_needs_no_scrolling() {
-    use crate::features::conflict_view::Message as Conflict;
-    let lead: String = (1..15).map(|i| format!("line {i}\n")).collect();
-    let file = |side: &str| format!("{lead}{side}\nend\n");
-    let mut ui = resolver_on("c.txt", [&file("base"), &file("ours"), &file("theirs")]).await;
-    let size = iced::Size::new(1200.0, 640.0);
-    let _ = ui.send(Message::Conflict(Conflict::Resized(size))).await;
-    let _ = ui.send(resolver_key(Key::Char('e'))).await;
-    // 14 lines and the block's bar; its base, once shown, goes above too.
-    assert!((resolver(&ui).editor_row() - 15.0).abs() < 0.01);
-    let _ = ui.send(esc()).await;
-    let _ = ui.send(resolver_key(Key::Char('b'))).await;
-    let _ = ui.send(resolver_key(Key::Char('e'))).await;
-    assert!((resolver(&ui).editor_row() - 16.0).abs() < 0.01);
 }
 
 #[tokio::test]

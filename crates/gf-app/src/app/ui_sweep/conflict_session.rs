@@ -3,7 +3,6 @@
 
 use super::*;
 use crate::features::conflict_view::{Message as Conflict, State};
-use iced::widget::text_editor::{Action as Typed, Edit};
 
 pub(super) fn key(key: Key) -> Message {
     Message::KeyInput(focus::KeyInput {
@@ -69,24 +68,21 @@ fn stash_pop(repo: &TestRepo) {
 
 /// Saves the second side of the open file.
 pub(super) async fn save(ui: &mut Ui) {
-    let _ = ui.send(key(Key::Char('2'))).await;
+    let take = Conflict::AcceptOnly(0, gf_git::Side::Theirs);
+    let _ = ui.send(Message::Conflict(take)).await;
     let _ = ui.click("save & stage").await;
 }
 
 pub(super) async fn type_text(ui: &mut Ui, text: &str) {
-    let _ = ui.send(key(Key::Char('e'))).await;
-    let paste = Edit::Paste(std::sync::Arc::new(text.into()));
-    for action in [Typed::SelectAll, Typed::Edit(paste)] {
-        let _ = ui
-            .send(Message::Conflict(Conflict::EditAction(action)))
-            .await;
+    for action in [Typed::SelectAll, Typed::Paste(text.into())] {
+        let _ = ui.send(act(action)).await;
     }
 }
 
 /// Saves a result of its own, so the rebase's next commit stops as well.
 async fn save_merged(ui: &mut Ui) {
     type_text(ui, "merged\n").await;
-    let _ = ui.send(Message::Conflict(Conflict::AcceptEdit)).await;
+    let _ = ui.send(key(Key::Char('k'))).await;
     let _ = ui.click("save & stage").await;
     assert!(open_file(ui).is_some_and(State::is_resolved));
 }
@@ -132,7 +128,7 @@ async fn choices_lost_with_a_merge_are_named_and_return_with_the_same_merge() {
     refresh(&mut ui).await;
     let _ = ui.click("a.txt").await;
     let open = open_file(&ui).expect("resolver");
-    assert!(open.editing(), "the typed text is back");
+    assert_eq!(open.result(), "typed\n", "the typed text is back");
     assert!(!ui.shows("file changed on disk"));
 }
 
@@ -173,7 +169,7 @@ async fn a_stash_conflict_settled_elsewhere_closes_and_one_staged_here_stays() {
 #[tokio::test]
 async fn a_refresh_between_staging_and_its_result_changes_nothing() {
     let mut ui = stopped(stash_pop).await;
-    let _ = ui.send(key(Key::Char('2'))).await;
+    let _ = ui.send(take_only(0, Side::Theirs)).await;
     // The save is on its way; git add is done, its result not back yet.
     let saving = ui.app.update(Message::Conflict(Conflict::Apply));
     ui.fixture.repo.write("a.txt", "stashed\n");

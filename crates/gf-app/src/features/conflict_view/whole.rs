@@ -5,15 +5,133 @@
 use std::path::Path;
 
 use gf_git::{Content, Side};
+use iced::widget::text::Wrapping;
 use iced::widget::{column, container, row, space};
-use iced::{Element, Length};
+use iced::{Color, Element, Length};
 
 use super::model::{self, Prepared, display_width, highlight_lines, line_hunks};
-use super::view::{self, Line, Names};
+use super::view::{self, Names};
 use super::{LIST, Message, State};
 use crate::highlight::Spans;
 use crate::theme::{Tokens, style};
 use crate::widgets::{self, dim, format, mono, shift, virtual_list};
+
+/// Shared widths of the comparison: line numbers and each column's code.
+#[derive(Debug, Clone, Copy)]
+struct Geometry {
+    gutter: f32,
+    content: [f32; 3],
+}
+
+/// Room between a line number and its code, and at the sides of a cell.
+const GAP: f32 = 8.0;
+const EDGE: f32 = 4.0;
+
+impl Geometry {
+    /// Line numbers and padding stay put; only the code pans.
+    fn fixed(&self) -> f32 {
+        EDGE + self.gutter + GAP
+    }
+
+    fn columns(&self, pan: [f32; 3]) -> [shift::Column; 3] {
+        [0, 1, 2].map(|i| shift::Column {
+            portion: view::PORTIONS[i],
+            fixed: self.fixed() + EDGE,
+            content: self.content[i],
+            offset: pan[i],
+        })
+    }
+}
+
+/// How one code cell is drawn.
+struct Line {
+    gutter: f32,
+    content: f32,
+    pan: f32,
+    background: Option<Color>,
+}
+
+fn cell<'a>(
+    t: &'a Tokens,
+    layout: Line,
+    line: Option<usize>,
+    text: &'a str,
+    spans: Option<&'a crate::highlight::Spans>,
+    emphasis: std::ops::Range<usize>,
+) -> Element<'a, Message> {
+    use iced::widget::{rich_text, span};
+    let mut pieces = Vec::new();
+    let mut offset = 0;
+    let mut push = |tone, part: &'a str| {
+        let end = offset + part.len();
+        let start_mark = emphasis.start.clamp(offset, end) - offset;
+        let end_mark = emphasis.end.clamp(offset, end) - offset;
+        for (part, marked) in [
+            (&part[..start_mark], false),
+            (&part[start_mark..end_mark], true),
+            (&part[end_mark..], false),
+        ] {
+            if !part.is_empty() {
+                let mut token =
+                    span::<(), iced::Font>(widgets::format::code_text(part)).color(t.tone(tone));
+                if marked {
+                    // Lighter (or darker) than the row, whatever its tint.
+                    token = token.background(t.fg.scale_alpha(0.16));
+                }
+                pieces.push(token);
+            }
+        }
+        offset = end;
+    };
+    if let Some(spans) = spans {
+        for (tone, part) in spans.iter(text) {
+            push(tone, part);
+        }
+    } else {
+        push(crate::highlight::Tone::Plain, text);
+    }
+    let number = line.map_or_else(String::new, |n| (n + 1).to_string());
+    let code = rich_text(pieces)
+        .font(crate::platform::mono_font())
+        .size(t.font_size)
+        .wrapping(Wrapping::None);
+    // As large as the code, or the two would not stand on one line.
+    let number = container(widgets::code(t, number).color(t.dim))
+        .width(layout.gutter)
+        .height(Length::Fill)
+        .align_x(iced::Alignment::End)
+        .align_y(iced::Alignment::Center);
+    let code = shift::shift(
+        container(code)
+            .height(Length::Fill)
+            .align_y(iced::Alignment::Center),
+        layout.pan,
+        0.0,
+        Some(layout.content),
+    );
+    let background = layout.background;
+    filled(
+        container(row![number, code].spacing(GAP)).padding([0.0, EDGE]),
+        background,
+    )
+}
+
+/// `content` over all the room there is, on `background`.
+fn filled<'a>(
+    content: container::Container<'a, Message>,
+    background: Option<Color>,
+) -> Element<'a, Message> {
+    content
+        .width(Length::Fill)
+        .height(Length::Fill)
+        .align_y(iced::Alignment::Center)
+        .clip(true)
+        .style(move |_| container::Style {
+            background: background.map(Into::into),
+            ..container::Style::default()
+        })
+        .into()
+}
 
 #[derive(Debug, Clone, Copy, PartialEq, Eq)]
 enum Change {
@@ -356,7 +474,7 @@ impl State {
         let digits = listing.len().to_string().len().max(3);
         let gutter = t.cols(digits + 1);
         let content = t.cols(listing.width + 2);
-        let geometry = view::Geometry {
+        let geometry = Geometry {
             gutter,
             content: [content; 3],
         };
@@ -376,7 +494,7 @@ impl State {
                     Change::Added => Some(style::tint(t.bg, t.added(), 0.12)),
                     Change::Removed => Some(style::tint(t.bg, t.removed(), 0.12)),
                 };
-                view::cell(
+                cell(
                     t,
                     Line {
                         gutter,
@@ -390,7 +508,7 @@ impl State {
                     0..0,
                 )
             },
-            Message::Scrolled,
+            |pos, _| Message::Scrolled(pos),
             view::code_rail(),
         );
         let list = shift::pan_columns(list, [shape], 0.0, |_, x| Message::Pan(1, x));
@@ -408,11 +526,11 @@ impl State {
             }
             None => format!("the file on disk · compared with {}", names.file[0]),
         };
-        let title = view::title(t, dim(t, label).into(), 1);
+        let title = view::title(dim(t, label).into(), 1);
         column![
-            container(title).height(view::row_height(t)),
+            view::title_bar(t, title),
             list,
-            container(self.rail(1, shape)).width(Length::Fill),
+            container(self.rail(1, shape.fixed + shape.content)).width(Length::Fill),
             space().height(0),
         ]
         .height(Length::Fill)

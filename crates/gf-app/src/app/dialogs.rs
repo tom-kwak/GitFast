@@ -240,7 +240,7 @@ pub enum Purpose {
         force: bool,
     },
     DiscardConflictDraft(PathBuf),
-    DiscardConflictEdit,
+    RestartConflict,
     RestoreConflict(PathBuf),
     /// Drop the unsaved edits in the file viewer and go there.
     DiscardEdits(super::edit_file::Viewer, crate::features::code_view::Leave),
@@ -1423,8 +1423,8 @@ impl App {
                 OpKind::Remote(super::RemoteOp::LfsPull),
                 |r| async move { r.lfs_pull().await },
             ),
-            Purpose::DiscardConflictEdit => {
-                self.on_conflict_message(crate::features::conflict_view::Message::DiscardEdit)
+            Purpose::RestartConflict => {
+                self.on_conflict_message(crate::features::conflict_view::Message::StartOverNow)
             }
             Purpose::DiscardEdits(at, leave) => self.left_viewer(at, leave),
             Purpose::CloseFiles(id) => self.closed_files(id),

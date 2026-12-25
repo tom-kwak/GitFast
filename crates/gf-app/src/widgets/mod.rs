@@ -72,10 +72,21 @@ pub fn title_font(t: &Tokens) -> iced::Font {
 /// `glyph` in `color`: a line icon where the look draws them and has one
 /// for it, else the character.
 pub fn glyph<'a, M: 'a>(t: &Tokens, glyph: &'a str, color: Color) -> Element<'a, M> {
+    glyph_for(t, glyph, "", color)
+}
+
+/// [`glyph`] for one with several meanings: the icon it has before `word`,
+/// which is not shown.
+pub fn glyph_for<'a, M: 'a>(
+    t: &Tokens,
+    glyph: &'a str,
+    word: &str,
+    color: Color,
+) -> Element<'a, M> {
     let mut chars = glyph.chars();
     if t.look.line_icons
         && let (Some(c), None) = (chars.next(), chars.next())
-        && let Some(icon) = icon::icon(c, "", t.icon_size(), color)
+        && let Some(icon) = icon::icon(c, word, t.icon_size(), color)
     {
         return icon.into();
     }
@@ -362,27 +373,6 @@ pub fn inline_button_maybe<'a, M: Clone + 'a>(
     .style(style::text_button(t, color))
     .on_press_maybe(on_press)
     .into()
-}
-
-/// The one of a group of [`inline_button`]s that holds now: a filled `✓`
-/// label of the same size, with nothing to press.
-pub fn inline_chosen<'a, M: 'a>(t: &'a Tokens, label: &str, color: Color) -> Element<'a, M> {
-    let label = t.action(&format!("✓ {label}"));
-    let label = if t.look.bracketed_labels {
-        colored(t, format!("[ {label} ]"), color)
-            .wrapping(text::Wrapping::None)
-            .into()
-    } else {
-        icon_text(t, &label, t.font_size, color, Some(t.fg))
-    };
-    container(label)
-        .padding(inline_padding(t))
-        // Stronger than a badge: it may lie on a row tinted alike.
-        .style(move |theme| container::Style {
-            background: Some(style::tint(t.bg, color, 0.38).into()),
-            ..style::badge(t, color)(theme)
-        })
-        .into()
 }
 
 fn inline_padding(t: &Tokens) -> Padding {

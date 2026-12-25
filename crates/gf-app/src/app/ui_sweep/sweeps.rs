@@ -60,6 +60,9 @@ fn reselect(messages: &[String]) -> bool {
         "CodeDialog(Pressed(",
         "Settings(Section(",
         "TerminalFocus(true)",
+        // The cursor goes there; the frames compared have no focus, so
+        // they do not draw it.
+        "Conflict(Act(Press ",
     ];
     // A press in the shell that has the keys: the window gives them back
     // and the shell takes them again (a reselect of the shell).
@@ -643,10 +646,10 @@ async fn sweep_conflict_resolver() {
                 changes::Group::Conflicts,
             )))
             .await;
-        // One choice made: Apply can run.
+        // One conflict resolved: Apply can run.
         let _ = ui
             .send(Message::Conflict(
-                crate::features::conflict_view::Message::Choose(0, gf_git::conflict::Choice::Ours),
+                crate::features::conflict_view::Message::AcceptOnly(0, gf_git::Side::Ours),
             ))
             .await;
         ui

@@ -23,21 +23,50 @@ pub fn dropdown<'a, M: Clone + 'a>(
     trailing: f32,
     on_dismiss: M,
 ) -> Element<'a, M> {
+    drop_down(base.into(), list, Width::Base { trailing }, on_dismiss)
+}
+
+/// [`dropdown`] under a button: the list is `width` wide, or as wide as the
+/// window lets it.
+pub fn dropdown_wide<'a, M: Clone + 'a>(
+    base: impl Into<Element<'a, M>>,
+    list: Option<Element<'a, M>>,
+    width: f32,
+    on_dismiss: M,
+) -> Element<'a, M> {
+    drop_down(base.into(), list, Width::Fixed(width), on_dismiss)
+}
+
+fn drop_down<'a, M: Clone + 'a>(
+    base: Element<'a, M>,
+    list: Option<Element<'a, M>>,
+    width: Width,
+    on_dismiss: M,
+) -> Element<'a, M> {
     let open = list.is_some();
     Element::new(Dropdown {
-        base: base.into(),
+        base,
         list: list.unwrap_or_else(|| iced::widget::space().into()),
         open,
-        trailing,
+        width,
         on_dismiss,
     })
+}
+
+#[derive(Clone, Copy)]
+enum Width {
+    /// That of the base, less this at its end.
+    Base {
+        trailing: f32,
+    },
+    Fixed(f32),
 }
 
 struct Dropdown<'a, M> {
     base: Element<'a, M>,
     list: Element<'a, M>,
     open: bool,
-    trailing: f32,
+    width: Width,
     on_dismiss: M,
 }
 
@@ -164,7 +193,10 @@ impl<M: Clone> Widget<M, iced::Theme, iced::Renderer> for Dropdown<'_, M> {
                 list: &mut self.list,
                 tree: list_tree,
                 position: Point::new(bounds.x, bounds.y + bounds.height),
-                width: (bounds.width - self.trailing).max(0.0),
+                width: match self.width {
+                    Width::Base { trailing } => (bounds.width - trailing).max(0.0),
+                    Width::Fixed(width) => width,
+                },
                 anchor: bounds,
                 on_dismiss: self.on_dismiss.clone(),
             }))
@@ -188,11 +220,27 @@ struct List<'a, 'b, M> {
 impl<M: Clone> overlay::Overlay<M, iced::Theme, iced::Renderer> for List<'_, '_, M> {
     fn layout(&mut self, renderer: &iced::Renderer, bounds: Size) -> layout::Node {
         let room = (bounds.height - self.position.y).max(0.0);
-        let limits = layout::Limits::new(Size::new(self.width, 0.0), Size::new(self.width, room));
+        // Kept off the window's edge.
+        let width = self
+            .width
+            .min(bounds.width - self.position.x - 8.0)
+            .max(0.0);
+        let limits = layout::Limits::new(Size::new(width, 0.0), Size::new(width, room));
         self.list
             .as_widget_mut()
             .layout(self.tree, renderer, &limits)
             .translate(Vector::new(self.position.x, self.position.y))
+    }
+
+    fn operate(
+        &mut self,
+        layout: Layout<'_>,
+        renderer: &iced::Renderer,
+        operation: &mut dyn Operation,
+    ) {
+        self.list
+            .as_widget_mut()
+            .operate(self.tree, layout, renderer, operation);
     }
 
     fn draw(

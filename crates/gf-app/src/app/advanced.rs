@@ -206,6 +206,13 @@ impl App {
         let Some(tab) = self.tab_mut(id) else {
             return false;
         };
+        if !ok {
+            // Those put aside in the meantime as well.
+            let aside = tab.conflict_drafts.values_mut();
+            for conflict in aside.filter(|c| c.is_resolved()) {
+                conflict.saving(false);
+            }
+        }
         let Some(conflict) = tab.conflict.as_mut().filter(|c| c.is_resolved()) else {
             return false;
         };
@@ -980,6 +987,24 @@ impl App {
             && Self::resolve_step(tab, redo).is_some()
     }
 
+    /// Whether ⌘Z in the resolver is gf's own undo: also in a staged file,
+    /// where nothing is left to edit.
+    pub(super) fn undoes_from_resolver(tab: &crate::repo_tab::RepoTab, redo: bool) -> bool {
+        tab.conflict.as_ref().is_some_and(|c| c.is_resolved()) || Self::undoes_resolution(tab, redo)
+    }
+
+    /// The resolver's state of `path`, open or put aside.
+    pub(super) fn conflict_of<'a>(
+        tab: &'a mut crate::repo_tab::RepoTab,
+        path: &std::path::Path,
+    ) -> Option<&'a mut crate::features::conflict_view::State> {
+        if tab.conflict.as_ref().is_some_and(|c| c.path == path) {
+            tab.conflict.as_mut()
+        } else {
+            tab.conflict_drafts.get_mut(path)
+        }
+    }
+
     /// The file ⌘Z would take back from here, for the resolver to say so.
     pub(super) fn undoable_resolution(tab: &crate::repo_tab::RepoTab) -> Option<&std::path::Path> {
         Self::undoes_resolution(tab, false)
@@ -1111,8 +1136,35 @@ impl App {
         &mut self,
         m: crate::features::conflict_view::Message,
     ) -> Task<Message> {
-        use crate::features::conflict_view::Output;
+        use crate::features::conflict_view::{Message as Conflict, Output};
+        // Out of steps of its own: gf's undo, for the file staged before.
+        if let Conflict::UndoLast | Conflict::Redo = m {
+            let redo = matches!(m, Conflict::Redo);
+            if self
+                .active_tab()
+                .is_some_and(|tab| Self::undoes_from_resolver(tab, redo))
+            {
+                return self.undo_steps(redo, 1);
+            }
+        }
         let tokens = self.tokens.clone();
+        let m = match m {
+            Conflict::Accept(block, side) if self.modifiers.command() => {
+                Conflict::AcceptOnly(block, side)
+            }
+            m => m,
+        };
+        // The list of files opens at the one on screen.
+        let open = matches!(m, Conflict::ShowFiles(true))
+            .then(|| self.active_tab())
+            .flatten()
+            .and_then(|tab| {
+                let path = &tab.conflict.as_ref()?.path;
+                tab.conflict_files.binary_search(path).ok()
+            });
+        let reveal = open.map_or_else(Task::none, |index| {
+            crate::features::conflict_view::State::reveal_file(index, &tokens)
+        });
         let Some((task, output)) = self
             .active_tab_mut()
             .and_then(|t| t.conflict.as_mut())
@@ -1129,6 +1181,7 @@ impl App {
                 self.focus_pane(crate::nav::Pane::Changes);
                 Task::none()
             }
+            Some(Output::Menu(menu)) => self.open_menu(menu.map(Message::Conflict)),
             Some(Output::OpenFile(path)) => {
                 self.update(Message::Changes(crate::features::changes::Message::Select(
                     path,
@@ -1147,11 +1200,15 @@ impl App {
                 }
                 self.on_banner(op_banner::Message::Continue)
             }
-            Some(Output::ConfirmDiscardEdit) => self.confirm(Confirm::delete(
-                "Discard edit",
-                vec!["Close the editor and lose what you typed in it?".into()],
-                "Discard edit",
-                Purpose::DiscardConflictEdit,
+            Some(Output::ConfirmStartOver) => self.confirm(Confirm::change(
+                "conflict-start-over",
+                "Start over",
+                vec![
+                    "Bring every conflict in this file back as Git left it?".into(),
+                    "What you chose and typed here is taken back. ⌘Z brings it back.".into(),
+                ],
+                "Start over",
+                Purpose::RestartConflict,
             )),
             Some(Output::Reload(path)) => self.confirm(Confirm::delete(
                 "Discard conflict draft",
@@ -1179,7 +1236,11 @@ impl App {
             Some(Output::TakeFile(path, side)) => self.ask_take_side(path, side),
             Some(Output::MarkResolved(path)) => self.ask_mark_conflict_resolved(path),
         };
-        Task::batch([task.map(Message::Conflict), action])
+        Task::batch([
+            task.map(Message::Conflict),
+            reveal.map(Message::Conflict),
+            action,
+        ])
     }
 
     /// Takes one side's whole file with Git and stages it.
@@ -1234,21 +1295,21 @@ impl App {
         let Some(tab) = self.tab_mut(id) else {
             return Task::none();
         };
-        let open = tab.conflict.as_mut().filter(|c| c.path == path);
         if let Err(error) = result {
-            if let Some(conflict) = open {
+            if let Some(conflict) = Self::conflict_of(tab, path) {
                 conflict.saving(false);
                 conflict.operation_failed(&error);
             }
             return Task::none();
         }
-        if open.is_some() {
+        // Choices in the file as it was, put aside or not.
+        tab.conflict_drafts.remove(path);
+        if tab.conflict.as_ref().is_some_and(|c| c.path == path) {
             tab.conflict = None;
         } else if tab.conflict.is_none() {
             // Closed in the meantime.
             return Task::none();
         }
-        tab.conflict_drafts.remove(path);
         Self::back_in_conflict(tab, path);
         if !active {
             tab.conflict = Some(crate::features::conflict_view::State::loading(

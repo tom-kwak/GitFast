@@ -145,8 +145,9 @@ async fn a_legacy_encoding_is_named_and_kept() {
     let mut ui = sides(b"\xb0\xa1\xb0\xdd\n", Some(ours), Some(theirs)).await;
     assert!(ui.shows("EUC-KR") && reads(&ui, "할인가"));
     type_text(&mut ui, "🎉\n").await;
-    let _ = ui.send(Message::Conflict(Conflict::AcceptEdit)).await;
-    assert!(open_file(&ui).is_some_and(State::editing), "still there");
+    let _ = ui.send(key(Key::Char('k'))).await;
+    let _ = ui.click("save & stage").await;
+    assert!(open_file(&ui).is_some_and(State::has_draft), "still there");
     assert!(ui.shows("does not exist in EUC-KR"));
     let mut ui = sides(b"\xb0\xa1\xb0\xdd\n", Some(ours), Some(theirs)).await;
     save(&mut ui).await;
@@ -164,17 +165,8 @@ async fn a_byte_order_mark_outlives_an_edit_of_the_whole_result() {
     )
     .await;
     let _ = ui.send(key(Key::Char('2'))).await;
-    let _ = ui.click("edit result").await;
-    let paste = iced::widget::text_editor::Edit::Paste(std::sync::Arc::new("new\n".into()));
-    for action in [
-        iced::widget::text_editor::Action::SelectAll,
-        iced::widget::text_editor::Action::Edit(paste),
-    ] {
-        let _ = ui
-            .send(Message::Conflict(Conflict::EditAction(action)))
-            .await;
-    }
-    let _ = ui.send(Message::Conflict(Conflict::AcceptEdit)).await;
+    type_text(&mut ui, "new\n").await;
+    let _ = ui.send(key(Key::Char('k'))).await;
     let _ = ui.click("save & stage").await;
     let saved = String::from_utf8(disk(&ui, "f.txt").expect("file")).expect("text");
     assert!(saved.starts_with("\u{feff}new"), "{saved:?}");
@@ -245,7 +237,7 @@ async fn text_typed_in_a_merge_ended_elsewhere_can_be_copied_from_the_log() {
 }
 
 #[tokio::test]
-async fn a_long_file_is_chosen_from_but_not_edited_whole() {
+async fn a_long_file_is_edited_like_any_other() {
     let text = |side: &str| format!("{}{side}\n", "x\n".repeat(30_001));
     let [base, ours, theirs] = ["b", "o", "t"].map(text);
     let mut ui = sides(
@@ -255,9 +247,9 @@ async fn a_long_file_is_chosen_from_but_not_edited_whole() {
     )
     .await;
     assert_eq!(open_file(&ui).and_then(State::unresolved), Some(1));
-    let _ = ui.send(Message::Conflict(Conflict::EditFile)).await;
-    assert!(!open_file(&ui).is_some_and(State::editing));
-    assert!(ui.shows("up to 30,000 lines"));
+    let _ = ui.send(press_result(0)).await;
+    let _ = ui.send(act(Typed::Type("y".into()))).await;
     save(&mut ui).await;
-    assert_eq!(disk(&ui, "f.txt").as_deref(), Some(theirs.as_bytes()));
+    let saved = format!("y{theirs}");
+    assert_eq!(disk(&ui, "f.txt").as_deref(), Some(saved.as_bytes()));
 }

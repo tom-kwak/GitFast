@@ -483,6 +483,9 @@ impl App {
                         drafts: &tab.conflict_drafts,
                         completed: &tab.conflict_completed,
                         undoable: Self::undoable_resolution(tab),
+                        steps: [false, true].map(|redo| {
+                            Self::undoes_from_resolver(tab, redo) && tab.undo.next(redo).is_some()
+                        }),
                     },
                     cx.snapshot,
                     Self::finish_label(tab),

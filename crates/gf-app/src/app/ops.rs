@@ -1225,7 +1225,7 @@ impl App {
                     .or_else(|| tab.conflict_files.first())
                     .cloned();
             }
-            if let Some(conflict) = tab.conflict.as_mut().filter(|c| c.path == *path) {
+            if let Some(conflict) = Self::conflict_of(tab, path) {
                 conflict.saving(false);
                 if result.is_ok() {
                     conflict.resolved_on_disk();
