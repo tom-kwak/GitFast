@@ -840,7 +840,12 @@ fn start(
                 ),
             ]
             .into_iter()
-            .chain(platform::terminal_locale().map(|(k, v)| (k.to_owned(), v.to_owned())))
+            .chain(
+                platform::terminal_locale()
+                    .into_iter()
+                    .chain(platform::terminal_images())
+                    .map(|(k, v)| (k.to_owned(), v.to_owned())),
+            )
             .chain(agent_env)
             .collect(),
             ..BackendSettings::default()

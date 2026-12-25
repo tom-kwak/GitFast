@@ -6,6 +6,7 @@
 //! text while output scrolls, it can be copied, and it stays when the
 //! search is closed.
 
+use crate::graphics::PLACEHOLDER;
 use alacritty_terminal::event::EventListener;
 use alacritty_terminal::grid::{Dimensions, Scroll};
 use alacritty_terminal::index::{Column, Line, Point, Side};
@@ -195,7 +196,8 @@ pub(crate) fn selected_line<T: EventListener>(term: &Term<T>) -> Option<String> 
     }
     let mut text = String::new();
     each_char(grid, first, last, |cell, point| {
-        if (range.start..=range.end).contains(&point) {
+        let selected = (range.start..=range.end).contains(&point);
+        if selected && cell.c != PLACEHOLDER {
             push(&mut text, cell);
         }
     });
@@ -360,6 +362,17 @@ mod tests {
         assert_eq!(line.as_deref(), Some("x\tlong line that wraps"));
         assert_eq!(select(simple, (0, 0), (1, 3)), None, "two lines");
         assert_eq!(select(simple, (5, 0), (5, 3)), None, "nothing there");
+    }
+
+    #[test]
+    fn the_selected_line_leaves_out_the_cells_of_an_image() {
+        let cells = "\u{10EEEE}\u{305}\u{305}\u{10EEEE}\u{305}\u{30D}";
+        let mut term = term(16, 4, 0, &format!("{cells}text"));
+        let point = |column| Point::new(Line(0), Column(column));
+        let mut selection = Selection::new(SelectionType::Simple, point(0), Side::Left);
+        selection.update(point(5), Side::Right);
+        term.selection = Some(selection);
+        assert_eq!(selected_line(&term).as_deref(), Some("text"));
     }
 
     /// `cargo test --release -p iced_term -- --ignored --nocapture memory_of_the_scrollback`

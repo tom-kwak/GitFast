@@ -10765,6 +10765,59 @@ fn shots_of_terminal_find() {
     });
 }
 
+/// Draws an image a program sent to its shell, whole and with its top
+/// scrolled out, and the cells of one that never came.
+/// `GF_SHOT_DIR=<dir> cargo test -p gf-app -- --ignored shots_of_terminal_images`.
+#[cfg(target_os = "macos")]
+#[test]
+#[ignore = "writes screenshots; run by hand"]
+fn shots_of_terminal_images() {
+    let Some(dir) = std::env::var_os("GF_SHOT_DIR") else {
+        return;
+    };
+    let dir = std::path::PathBuf::from(dir);
+    std::fs::create_dir_all(&dir).expect("shot dir");
+    // As Claude Code places its thumbnails: cells in the image's colour,
+    // marked with the row they show.
+    let rows: String = [
+        "\u{305}", "\u{30D}", "\u{30E}", "\u{310}", "\u{312}", "\u{33D}",
+    ]
+    .iter()
+    .map(|row| {
+        let rest = "\u{10EEEE}".repeat(23);
+        format!("| \x1b[38;5;129m\u{10EEEE}{row}{rest}\x1b[0m | text\n")
+    })
+    .collect();
+    // The same cells for an image that never came.
+    let missing = rows.replace("38;5;129", "38;5;130");
+    let image = concat!(env!("CARGO_MANIFEST_DIR"), "/../../docs/assets/agents.png");
+    let script = dir.join("image.sh");
+    let text = format!(
+        "clear\nprintf '\\033_Ga=T,U=1,q=2,f=100,i=129,c=24,r=6;'\n\
+         base64 < '{image}' | tr -d '\\n'\nprintf '\\033\\\\'\n\
+         cat <<'END'\n{rows}\n{missing}END\n"
+    );
+    std::fs::write(&script, text).expect("script");
+    let runtime = tokio::runtime::Runtime::new().expect("runtime");
+    let _entered = runtime.enter();
+    pollster::block_on(async {
+        for theme in ["studio-dark", "studio-light"] {
+            let mut ui = Ui::open().await;
+            ui.app.set_theme(theme);
+            let _ = ui.send(Message::Key(Shortcut::ToggleTerminal)).await;
+            move_over(&mut ui, Point::new(800.0, 400.0)).await;
+            let line = format!("sh '{}'; echo fin''ished", script.display());
+            shell_prints(&mut ui, &line, "finished").await;
+            ui.settle();
+            ui.shoot(&dir, &format!("{theme}-terminal-image"));
+            let line = "for i in $(seq $(($(tput lines) - 14))); do echo; done; echo scro''lled";
+            shell_prints(&mut ui, line, "scrolled").await;
+            ui.settle();
+            ui.shoot(&dir, &format!("{theme}-terminal-image-scrolled"));
+        }
+    });
+}
+
 /// Draws each agent's mark where gf names an agent: the terminal list, the
 /// worktree cards, the status line, the agent menu and Settings → AGENTS.
 /// `GF_SHOT_DIR=<dir> cargo test -p gf-app -- --ignored shots_of_agent_logos`.

@@ -40,7 +40,7 @@ cargo test --workspace
 
 git 실행은 모두 `GitRunner`를 거칩니다(로그, 취소, 진행률, 에러 진단). 새 git 영역, 피처, 호스팅 제공자는 각각 `XxxOps`, `Feature`, `HostingProvider` trait으로 추가합니다.
 
-`vendor/iced_term`은 패치한 사본이고 `winit`도 패치 버전입니다. 이유는 루트 `Cargo.toml`의 `[patch.crates-io]` 주석에 있습니다.
+`vendor/iced_term`은 패치한 사본이고 `winit`도 패치 버전입니다. 이유는 루트 `Cargo.toml`의 `[patch.crates-io]` 주석에 있습니다. `iced_term`의 테스트는 `--workspace`에 들어가지 않으므로 고치면 `cargo test -p iced_term`도 돌립니다.
 
 ### 2.2 gf-app
 
