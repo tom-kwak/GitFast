@@ -526,23 +526,29 @@ pub fn tab(t: &Tokens, active: bool) -> impl Fn(&Theme, button::Status) -> butto
     }
 }
 
-/// [`tab`] made of two buttons side by side, its name and its `×`: only the
-/// outer corners are rounded, so they read as one chip.
-pub fn tab_half(
+/// The `×` inside a [`tab`]: no fill of its own until the pointer is on it,
+/// then a fill that shows on the tab around it.
+pub fn tab_close(
     t: &Tokens,
     active: bool,
-    first: bool,
 ) -> impl Fn(&Theme, button::Status) -> button::Style + '_ {
-    let whole = tab(t, active);
-    let r = t.look.control_radius;
-    let radius = if first {
-        iced::border::left(r)
-    } else {
-        iced::border::right(r)
-    };
+    let around = tab(t, active);
     move |theme, status| {
-        let mut style = whole(theme, status);
-        style.border.radius = radius;
+        let amount = match status {
+            button::Status::Hovered => 0.15,
+            button::Status::Pressed => 0.25,
+            button::Status::Active | button::Status::Disabled => {
+                return button::Style {
+                    background: None,
+                    ..around(theme, status)
+                };
+            }
+        };
+        // The pointer is on the tab too, so it is drawn hovered.
+        let mut style = around(theme, button::Status::Hovered);
+        if let Some(Background::Color(under)) = style.background {
+            style.background = Some(Background::Color(tint(under, style.text_color, amount)));
+        }
         style
     }
 }
