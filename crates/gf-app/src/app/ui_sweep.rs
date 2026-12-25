@@ -10728,12 +10728,14 @@ async fn shots_of_welcome() {
 }
 
 /// Draws the README's and the website's screens from the demo repository
-/// (`website/demo/make-demo.sh`), in Studio Dark (docs/WEBSITE.md §4):
-/// `GF_SHOT_DIR=<dir> GF_SHOT_REPO=<demo>/shopfront cargo test -p gf-app --
-/// --ignored shots_for_the_website`.
-#[tokio::test]
+/// (`website/demo/make-demo.sh`), in Studio Dark and Light
+/// (docs/WEBSITE.md §4): `GF_SHOT_DIR=<dir> GF_SHOT_REPO=<demo>/shopfront
+/// cargo test -p gf-app -- --ignored shots_for_the_website`.
+// The agents' shells run on a PTY.
+#[cfg(unix)]
+#[test]
 #[ignore = "writes screenshots; run by hand"]
-async fn shots_for_the_website() {
+fn shots_for_the_website() {
     let (Some(dir), Some(repo)) = (
         std::env::var_os("GF_SHOT_DIR").map(PathBuf::from),
         std::env::var_os("GF_SHOT_REPO").map(PathBuf::from),
@@ -10741,11 +10743,25 @@ async fn shots_for_the_website() {
         return;
     };
     std::fs::create_dir_all(&dir).expect("shot dir");
+    let runtime = tokio::runtime::Runtime::new().expect("runtime");
+    let _entered = runtime.enter();
+    pollster::block_on(async {
+        for (theme, suffix) in [("studio-dark", ""), ("studio-light", "-light")] {
+            website_screens(&dir, &repo, theme, suffix).await;
+            website_agents(&dir, &repo, theme, suffix).await;
+        }
+    });
+}
+
+#[cfg(unix)]
+async fn website_screens(dir: &std::path::Path, repo: &std::path::Path, theme: &str, suffix: &str) {
+    use crate::features::diff_view::Role;
+    use crate::features::{code_view, files};
     let trees = repo.with_file_name("shopfront-worktrees");
     let mut ui = Ui::welcome().await;
-    ui.app.set_theme("studio-dark");
-    for path in [&repo, &trees.join("pricing"), &trees.join("dark-mode")] {
-        let _ = ui.send(Message::Open(path.clone())).await;
+    ui.app.set_theme(theme);
+    for path in [repo, &trees.join("pricing"), &trees.join("dark-mode")] {
+        let _ = ui.send(Message::Open(path.to_path_buf())).await;
     }
     let _ = ui.send(Message::Tabs(tabs::Message::Select(0))).await;
 
@@ -10754,18 +10770,16 @@ async fn shots_for_the_website() {
         .await;
     let _ = ui.click("Show the cart amount in the header").await;
     ui.settle();
-    ui.shoot(&dir, "worktrees");
+    ui.shoot(dir, &format!("worktrees{suffix}"));
 
     let _ = ui.send(Message::RefsMode(worktrees::RefsMode::Refs)).await;
     let _ = ui.click("Show sold-out products in the catalog").await;
     let _ = ui.click("Actions").await;
     ui.settle();
-    ui.shoot(&dir, "history");
+    ui.shoot(dir, &format!("history{suffix}"));
     let _ = ui.send(Message::Key(Shortcut::Escape)).await;
 
-    let _ = ui
-        .send(Message::CodeView(crate::features::diff_view::Role::Local))
-        .await;
+    let _ = ui.send(Message::CodeView(Role::Local)).await;
     let _ = ui.click("cart.ts").await;
     let _ = ui
         .send(Message::Commit(commit_box::Message::Summary(
@@ -10773,7 +10787,150 @@ async fn shots_for_the_website() {
         )))
         .await;
     ui.settle();
-    ui.shoot(&dir, "working-tree");
+    ui.shoot(dir, &format!("working-tree{suffix}"));
+
+    let _ = ui.send(Message::Key(Shortcut::New)).await;
+    let _ = ui.click("Files").await;
+    let id = ui.app.active_tab().expect("a tab").repo.id();
+    for message in [
+        files::Message::ToggleFolder("src".into()),
+        files::Message::Select("src/pricing.ts".into()),
+        files::Message::Viewer(code_view::Message::StartEdit),
+    ] {
+        let _ = ui.send(Message::Files(id, message)).await;
+    }
+    ui.settle();
+    ui.shoot(dir, &format!("files{suffix}"));
+
+    let _ = ui.send(Message::Tabs(tabs::Message::Select(1))).await;
+    let _ = ui.send(Message::CodeView(Role::Local)).await;
+    let _ = ui
+        .send(Message::Changes(changes::Message::Select(
+            "src/pricing.ts".into(),
+            changes::Group::Conflicts,
+        )))
+        .await;
+    ui.settle();
+    ui.shoot(dir, &format!("conflict{suffix}"));
+}
+
+/// Three worktrees with an agent each. `GF_SHOT_AGENT` is typed into the
+/// shell of the first: a real session that ends up asking to run `npm test`
+/// (docs/WEBSITE.md §4). The states on the cards come from hook events.
+#[cfg(unix)]
+async fn website_agents(dir: &std::path::Path, repo: &std::path::Path, theme: &str, suffix: &str) {
+    let Some(agent) = std::env::var_os("GF_SHOT_AGENT") else {
+        return;
+    };
+    let trees = repo.with_file_name("shopfront-worktrees");
+    let mut ui = Ui::welcome().await;
+    ui.app.set_theme(theme);
+    let agents = [
+        (
+            "search",
+            serde_json::json!({
+                "hook_event_name": "PreToolUse",
+                "tool_name": "Edit",
+                "tool_input": {"file_path": "src/search.ts"},
+            }),
+        ),
+        (
+            "dark-mode",
+            serde_json::json!({
+                "hook_event_name": "Stop",
+                "last_assistant_message": "Added dark colors to the theme",
+            }),
+        ),
+        (
+            "checkout",
+            serde_json::json!({
+                "hook_event_name": "PermissionRequest",
+                "tool_name": "Bash",
+                "tool_input": {"command": "npm test"},
+            }),
+        ),
+    ];
+    for (name, _) in &agents {
+        let _ = ui.send(Message::Open(trees.join(name))).await;
+        let _ = ui.send(Message::Key(Shortcut::ToggleTerminal)).await;
+    }
+    let _ = ui
+        .send(Message::RefsMode(worktrees::RefsMode::Worktrees))
+        .await;
+    ui.settle();
+    let line = agent.to_string_lossy().replace("{theme}", {
+        if suffix.is_empty() { "dark" } else { "light" }
+    });
+    shell_runs(&mut ui, 2, &line, "Do you want to proceed?").await;
+    for (i, (name, event)) in agents.into_iter().enumerate() {
+        let shell = ui.app.tabs[i].terminal.id().expect("a shell");
+        let prompt = serde_json::json!({
+            "hook_event_name": "UserPromptSubmit",
+            "prompt": "go",
+        });
+        for mut raw in [prompt, event] {
+            raw["session_id"] = name.into();
+            raw["cwd"] = trees.join(name).to_string_lossy().into();
+            let _ = ui
+                .send(Message::Agent(gf_agent::transport::Envelope {
+                    provider: "claude".into(),
+                    terminal: Some(shell.to_string()),
+                    sent: None,
+                    payload: raw.to_string().into_bytes(),
+                }))
+                .await;
+        }
+    }
+    let _ = ui.click("Claude ·3").await;
+    // The mouse on another agent, about to go to it.
+    let _ = ui
+        .send(Message::Menu(context_menu::Message::Hover(2)))
+        .await;
+    ui.settle();
+    ui.shoot(dir, &format!("agents{suffix}"));
+}
+
+/// Types `line` into the shell of tab `tab` and takes its output until the
+/// screen shows `text` and is quiet.
+#[cfg(unix)]
+async fn shell_runs(ui: &mut Ui, tab: usize, line: &str, text: &str) {
+    use iced::futures::StreamExt;
+    // The first redraw fits the shell to its room.
+    let fits: Vec<_> = {
+        let mut sim = ui.simulator();
+        let _ = sim.next_redraw(Instant::now());
+        sim.into_messages().collect()
+    };
+    for message in fits {
+        let _ = ui.send(message).await;
+    }
+    let id = ui.app.tabs[tab].terminal.id().expect("a shell");
+    let write = iced_term::BackendCommand::Write(format!("{line}\r").into_bytes());
+    let _ = ui
+        .send(Message::Terminal(iced_term::Event::BackendCall(id, write)))
+        .await;
+    let subscription = ui.app.tabs[tab].terminal.subscriptions().next();
+    let mut events =
+        iced::advanced::subscription::into_recipes(subscription.expect("a running shell"))
+            .pop()
+            .expect("terminal subscription")
+            .stream(iced::futures::stream::pending().boxed());
+    let end = Instant::now() + Duration::from_secs(60);
+    let mut quiet = 0;
+    while quiet < 20 || !ui.app.tabs[tab].terminal.screen_text(id).contains(text) {
+        assert!(
+            Instant::now() < end,
+            "no {text:?} in:\n{}",
+            ui.app.tabs[tab].terminal.screen_text(id)
+        );
+        match tokio::time::timeout(Duration::from_millis(50), events.next()).await {
+            Ok(Some(event)) => {
+                quiet = 0;
+                let _ = ui.send(Message::Terminal(event)).await;
+            }
+            _ => quiet += 1,
+        }
+    }
 }
 
 #[tokio::test]

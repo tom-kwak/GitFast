@@ -3,284 +3,229 @@
 <head>
   <meta charset="utf-8">
   <meta name="viewport" content="width=device-width, initial-scale=1">
-  <title>gf — Git Fast</title>
-  <meta name="description" content="gf is a native Git GUI that reads your repository faster than git itself and runs parallel work across worktrees: each branch in its own folder, tab and terminal, all of them in one panel.">
-  <link rel="icon" href="assets/gf-icon.png">
+  <title>gf: fast Git for parallel agents</title>
+  <meta name="description" content="A native Git GUI for macOS and Windows. Every branch gets its own worktree, terminal and coding agent, and gf shows how each one stands. Reads faster than the git CLI.">
+  <link rel="canonical" href="https://tom-kwak.github.io/GitFast/">
+  <meta property="og:type" content="website">
+  <meta property="og:title" content="gf: fast Git for parallel agents">
+  <meta property="og:description" content="A native Git GUI for macOS and Windows. Every branch gets its own worktree, terminal and coding agent, and gf shows how each one stands. Reads faster than the git CLI.">
+  <meta property="og:url" content="https://tom-kwak.github.io/GitFast/">
+  <meta property="og:image" content="https://tom-kwak.github.io/GitFast/assets/og.png">
+  <meta name="twitter:card" content="summary_large_image">
+  <link rel="icon" href="assets/gf-icon.png?v=2">
   <link rel="preconnect" href="https://fonts.googleapis.com">
   <link rel="preconnect" href="https://fonts.gstatic.com" crossorigin>
-  <link href="https://fonts.googleapis.com/css2?family=Geist:wght@400;500;600&family=Geist+Mono:wght@400;500;600&display=swap" rel="stylesheet">
-  <link rel="stylesheet" href="site.css?v=7">
+  <link href="https://fonts.googleapis.com/css2?family=Geist:wght@400;500;600&amp;family=Geist+Mono:wght@400;500&amp;display=swap" rel="stylesheet">
+  <link rel="stylesheet" href="site.css?v=10">
 </head>
 <body>
+  <a class="skip" href="#main">Skip to content</a>
   <header class="nav">
     <div class="wrap">
-      <a class="brand" href="index.html"><img src="assets/gf-icon.png" alt="">gf</a>
-      <nav class="nav-links" aria-label="Main">
-        <a class="hide-sm" href="#speed">Performance</a>
-        <a class="hide-sm" href="#git">Git</a>
-        <a class="hide-sm" href="#worktrees">Worktrees</a>
+      <a class="brand" href="index.html"><img src="assets/gf-icon.png?v=2" alt="">gf</a>
+      <nav aria-label="Main">
+        <a class="wide" href="#agents">Agents</a>
+        <a class="wide" href="#speed">Speed</a>
+        <a class="wide" href="#git">Git client</a>
+        <a class="wide" href="#worktrees">Worktrees</a>
         <a href="docs.html">Docs</a>
-        <a class="hide-sm" href="https://github.com/tom-kwak/GitFast">GitHub</a>
-        <a class="btn primary" href="download.html">Download</a>
+        <a class="wide" href="https://github.com/tom-kwak/GitFast">GitHub</a>
+        <a class="btn" href="download.html">Download</a>
       </nav>
     </div>
   </header>
 
-  <main>
-    <!-- Hero: the install command is the call to action -->
-    <section class="hero">
+  <main id="main">
+    <div class="hero">
       <div class="wrap hero-grid">
-        <div>
-          <h1 class="tight">Fast Git.<br>Parallel <span style="white-space:nowrap">worktrees.<span class="cursor" aria-hidden="true"></span></span></h1>
-          <p class="lede">gf is a native Git GUI written in Rust. It reads your repository in-process with <b>gitoxide</b>, <b>3× to 590× faster than the <code>git</code> CLI</b>, and writes through your own <code>git</code>. Work on as many branches as you like at once: each gets its own worktree, tab and terminal, and one panel shows how every one of them stands.</p>
-
+        <div class="hero-copy">
+          <h1>Fast Git for parallel agents</h1>
+          <p class="lede">Give every branch its own worktree, terminal and coding agent. gf shows which one is working, which one is done and which one needs you, in a native Git client that reads your repository <b>3 to 590 times faster than the <code>git</code> CLI</b>.</p>
           <div class="install" data-install>
-            <div class="install-tabs" role="tablist" aria-label="Platform">
-              <button type="button" role="tab" data-os="unix">macOS · Git Bash</button>
-              <button type="button" role="tab" data-os="ps">Windows PowerShell</button>
-            </div>
-            <div class="install-line"><span class="prompt">$</span><code></code></div>
-            <p class="install-note">Paste it into a terminal. Run it again to update. Press <kbd>c</kbd> to copy · <a href="download.html">other options</a></p>
-          </div>
-
-          <div class="hero-meta">
-            <span>macOS 11+</span><span>Windows 10+ x64</span><span>Rust · iced</span><span>Apache-2.0</span>
-          </div>
-        </div>
-
-<pre class="graph panel" aria-hidden="true"><span class="l" style="animation-delay:.05s"><span class="dim">Worktrees 6</span>          <span class="a">clean 1</span></span>
-<span class="l" style="animation-delay:0.12s"><span class="a">●</span> <span class="f">main              </span> <span class="d">UNCOMMITTED</span></span>
-<span class="l" style="animation-delay:0.15s">  <span class="dim">2 uncommitted</span></span>
-<span class="l" style="animation-delay:0.19s"><span class="g">●</span> <span class="f">feature/checkout  </span> <span class="g">READY</span></span>
-<span class="l" style="animation-delay:0.22s">  <span class="dim">3 to merge</span></span>
-<span class="l" style="animation-delay:0.26s"><span class="y">◐</span> <span class="f">feature/dark-mode </span> <span class="y">EDITING</span></span>
-<span class="l" style="animation-delay:0.29s">  <span class="dim">⚠ 2 shared</span></span>
-<span class="l" style="animation-delay:0.33s"><span class="c">●</span> <span class="f">feature/search    </span> <span class="c">UNCOMMITTED</span></span>
-<span class="l" style="animation-delay:0.36s">  <span class="dim">⚠ 2 shared</span></span>
-<span class="l" style="animation-delay:0.40s"><span class="r">●</span> <span class="f">feature/pricing   </span> <span class="r">CONFLICT</span></span>
-<span class="l" style="animation-delay:0.43s">  <span class="dim">1 conflict</span></span>
-<span class="l" style="animation-delay:0.47s"><span class="m">✓</span> <span class="f">fix/cart-total    </span> <span class="m">MERGED</span></span>
-<span class="l" style="animation-delay:0.50s">  <span class="dim">clean</span></span></pre>
-      </div>
-
-      <div class="wrap" style="margin-top: var(--s7)">
-        <figure class="shot-wrap reveal" style="margin:0">
-          <div class="shot"><img src="assets/worktrees.png" width="2560" height="1640" alt="gf with three tabs open: the worktrees panel lists six worktrees of one repository (ready, editing, in conflict, uncommitted, merged) beside the history graph and a commit's diff"></div>
-          <figcaption>One repository, six worktrees: the panel on the left, the history graph and a commit's diff beside it, a tab for each worktree you work in.</figcaption>
-        </figure>
-      </div>
-    </section>
-
-    <hr class="rule">
-
-    <!-- Proof: real benchmark numbers from the README -->
-    <section id="speed">
-      <div class="wrap">
-        <div class="section-head reveal">
-          <h2>Reads in-process. Writes through your own <span style="color:var(--accent)">git</span>.</h2>
-          <p>Status, history and branches are read with gitoxide, without starting a process. Hooks, credentials, LFS and signing still go through the <code>git</code> you already use.</p>
-        </div>
-
-        <div class="speed" role="table" aria-label="git CLI versus gf read times">
-          <div class="speed-row" role="row">
-            <div class="what" role="cell">status</div>
-            <div class="bars" role="cell"><div class="bar"><i style="--w:100"></i>git 44.4 ms</div><div class="bar gf"><i style="--w:30.4"></i>gf 13.5 ms</div></div>
-            <div class="x" role="cell">3.3×</div>
-          </div>
-          <div class="speed-row" role="row">
-            <div class="what" role="cell">changed lines<small>numstat, unstaged</small></div>
-            <div class="bars" role="cell"><div class="bar"><i style="--w:100"></i>git 28.9 ms</div><div class="bar gf"><i style="--w:19"></i>gf 5.5 ms</div></div>
-            <div class="x" role="cell">5.3×</div>
-          </div>
-          <div class="speed-row" role="row">
-            <div class="what" role="cell">history<small>1,000 commits, --topo-order</small></div>
-            <div class="bars" role="cell"><div class="bar"><i style="--w:100"></i>git 16.7 ms</div><div class="bar gf"><i style="--w:33.5"></i>gf 5.6 ms</div></div>
-            <div class="x" role="cell">3.0×</div>
-          </div>
-          <div class="speed-row" role="row">
-            <div class="what" role="cell">branches</div>
-            <div class="bars" role="cell"><div class="bar"><i style="--w:100"></i>git 8.0 ms</div><div class="bar gf"><i style="--w:13.8"></i>gf 1.1 ms</div></div>
-            <div class="x" role="cell">7.3×</div>
-          </div>
-          <div class="speed-row" role="row">
-            <div class="what" role="cell">commits not yet pushed</div>
-            <div class="bars" role="cell"><div class="bar"><i style="--w:100"></i>git 13.1 ms</div><div class="bar gf"><i style="--w:3.8"></i>gf 0.5 ms</div></div>
-            <div class="x" role="cell">26×</div>
-          </div>
-          <div class="speed-row" role="row">
-            <div class="what" role="cell">stashes</div>
-            <div class="bars" role="cell"><div class="bar"><i style="--w:100"></i>git 5.9 ms</div><div class="bar gf"><i style="--w:0.2"></i>gf 0.01 ms</div></div>
-            <div class="x" role="cell">590×</div>
-          </div>
-        </div>
-        <p class="source">Release build, best of 5 runs, on a repository with 40k commits and submodules; both returned the same results. Source: <code>crates/gf-git/tests/gix_bench.rs</code>. This compares gf with the <code>git</code> CLI, not with other Git GUIs.</p>
-
-        <div class="numbers" style="margin-top: var(--s7)">
-          <div class="num reveal">
-            <div class="from">1,090 MB</div>
-            <div class="to">117<small>MB</small></div>
-            <p>History memory for all 80k commits of git.git.</p>
-          </div>
-          <div class="num reveal">
-            <div class="from">2.2 GB</div>
-            <div class="to">238<small>MB</small></div>
-            <p>Peak memory while scrolling to the very end.</p>
-          </div>
-          <div class="num reveal">
-            <div class="from" style="text-decoration:none">0.6 ms after a page loads</div>
-            <div class="to">0.08<small>ms</small></div>
-            <p>To redraw the screen, however far you scroll.</p>
-          </div>
-        </div>
-        <p class="source">Linux, 4 cores, dev profile (dependencies optimized), <code>GF_BENCH_DEEP=all</code>. Source: <code>tools/mem-bench</code>.</p>
-      </div>
-    </section>
-
-    <hr class="rule">
-
-    <!-- Everyday Git: the GUI itself -->
-    <section id="git">
-      <div class="wrap split" style="align-items:center">
-        <div class="reveal">
-          <div class="section-head" style="margin-bottom:0">
-            <h2>A complete Git client</h2>
-            <p>Everything you do in Git every day, in one window: stage hunks or single lines, commit, amend, rebase, resolve conflicts and undo it all. No account and no cloud.</p>
-          </div>
-          <ul class="points" style="margin-top: var(--s5)">
-            <li><b>Working tree.</b> Stage files, hunks or lines; <kbd>⌘↩</kbd> commits.</li>
-            <li><b>Rewrite history.</b> Interactive rebase, squash, cherry-pick, revert and bisect from a commit's menu.</li>
-            <li><b>Undo.</b> <kbd>⌘Z</kbd> takes back commits, resets, checkouts and pulls, even after a restart.</li>
-            <li><b>Nothing hidden.</b> <kbd>⌘J</kbd> shows every git command gf ran, with its output.</li>
-          </ul>
-        </div>
-        <figure class="shot-wrap reveal" style="margin:0">
-          <div class="shot"><img src="assets/history.png" width="2560" height="1640" loading="lazy" alt="The history graph of a repository with several branches and tags, a commit's diff, and its actions menu: cherry-pick, revert, squash, interactive rebase, bisect and reset"></div>
-          <figcaption>The history graph, a commit's diff, and everything you can do with it from one menu.</figcaption>
-        </figure>
-      </div>
-    </section>
-    <hr class="rule">
-
-    <!-- Everything else, as an index rather than cards -->
-    <section id="features">
-      <div class="wrap">
-        <div class="section-head reveal">
-          <h2>Everything you reach for, one key away</h2>
-          <p>No account, no cloud, no AI required.</p>
-        </div>
-        <div class="index">
-          <article class="reveal"><h3><span class="glyph">●</span>History graph</h3><p>Drawn in text with branch and tag labels. Long parent lines fold into arrows (<code>↓</code>, <code>↑N</code>) so the graph stays narrow. <kbd>⌘F</kbd> finds a file's history or a commit.</p></article>
-          <article class="reveal"><h3><span class="glyph">±</span>Working tree</h3><p>Stage files, hunks or single lines. <kbd>⌘↩</kbd> commits; the commit box can amend. Diffs are syntax-highlighted, with blame for any file.</p></article>
-          <article class="reveal"><h3><span class="glyph">↶</span>Undo that survives</h3><p><kbd>⌘Z</kbd> undoes commits, resets, checkouts, pulls, discarded changes and branch deletes — even after a restart or <code>git gc</code>.</p></article>
-          <article class="reveal"><h3><span class="glyph">⇅</span>Rewrite history</h3><p>Interactive rebase, squash, cherry-pick, revert and bisect from a commit's menu. Drop a branch on another to merge or rebase.</p></article>
-          <article class="reveal"><h3><span class="glyph">╳</span>Conflict resolver</h3><p>Both sides scroll together with the result between them. Take a side with <kbd>1</kbd> / <kbd>2</kbd>, edit a block, step back with <kbd>⌘Z</kbd>.</p></article>
-          <article class="reveal"><h3><span class="glyph">⌥</span>Branches, tags, stashes</h3><p>All in the refs panel (<kbd>⌘B</kbd>): check out, compare with the current branch (<kbd>c</kbd>), open in a new worktree (<kbd>w</kbd>), delete.</p></article>
-          <article class="reveal"><h3><span class="glyph">≡</span>Command log</h3><p><kbd>⌘J</kbd> shows every git command gf ran, with its output, exit status and duration. Nothing happens behind your back.</p></article>
-          <article class="reveal"><h3><span class="glyph">⇵</span>Fetch, pull, push</h3><p>From the toolbar. A pull that needs a merge or rebase asks first, and so does a push that would force.</p></article>
-          <article class="reveal"><h3><span class="glyph">⚿</span>Accounts and LFS</h3><p>Several HTTPS logins per host, stored in Git's credential helper. Submodules and Git LFS track, untrack and pull.</p></article>
-        </div>
-      </div>
-    </section>
-
-    <hr class="rule">
-
-    <!-- The second pillar: parallel work in worktrees, from start to merge -->
-    <section id="worktrees">
-      <div class="wrap">
-        <div class="section-head reveal">
-          <h2>Parallel development,<br>one worktree per branch</h2>
-          <p>Git worktrees let several branches be checked out at once, each in its own folder. gf takes them from start to merge: it makes them, opens each in a tab with its own terminal, shows how every one stands, and brings them back.</p>
-        </div>
-        <ol class="steps four reveal">
-          <li><b>Branch out</b>Press <kbd>n</kbd> in the worktrees panel, or <kbd>w</kbd> on a branch in the refs panel. Git-ignored files listed in <code>.worktreeinclude</code>, such as <code>.env</code>, come along.</li>
-          <li><b>Work side by side</b>Each worktree opens in its own tab, restored at launch. <kbd>t</kbd> opens its terminal in the right folder; <kbd>e</kbd> opens your editor.</li>
-          <li><b>See them all</b><kbd>⌘⇧B</kbd> shows every worktree with its state, what it has to merge, and which files it shares with another.</li>
-          <li><b>Bring it back</b><kbd>c</kbd> compares with the base, <kbd>u</kbd> takes the base's new commits, <kbd>m</kbd> merges and removes the worktree and its branch.</li>
-        </ol>
-      </div>
-
-      <div class="wrap split" style="margin-top: var(--s8)">
-        <div class="sticky">
-          <div class="section-head" style="margin-bottom:0">
-            <h3 class="sub">Every worktree in one panel</h3>
-            <p>Which one is still being edited, where two of them collide, and what is ready to merge, without opening any of them.</p>
-          </div>
-          <div class="states" aria-label="Worktree states">
-            <span class="state edit">EDITING</span><span class="state unc">UNCOMMITTED</span><span class="state ready">READY</span><span class="state merged">MERGED</span>
-            <span class="state behind">BEHIND</span><span class="state clean">CLEAN</span><span class="state conflict">CONFLICT</span><span class="state missing">MISSING</span>
-          </div>
-          <ul class="points">
-            <li><b>Overlap warnings.</b> <code>⚠ 2 shared</code> when another worktree changed the same files since the two split, before the merge turns into a conflict.</li>
-            <li><b>Branch status.</b> Commits to merge, commits the base got since, and the distance to the upstream (<code>↑2 ↓1</code>).</li>
-            <li><b>Squash-aware.</b> <code>MERGED</code> also catches squash merges, rebase merges and cherry-picks; <code>clean N</code> removes the merged worktrees.</li>
-          </ul>
-        </div>
-        <figure class="shot-wrap reveal" style="margin:0">
-          <div class="shot"><img src="assets/working-tree.png" width="2560" height="1640" loading="lazy" alt="A worktree's tab: the working tree with one file staged and another's diff open, and the commit summary ready"></div>
-          <figcaption>Inside one worktree's tab: the same full Git client, scoped to that branch.</figcaption>
-        </figure>
-      </div>
-
-      <!-- Agents: optional, one per worktree -->
-      <div class="wrap split" id="agents" style="margin-top: var(--s8); align-items:center">
-        <div class="reveal">
-          <div class="section-head" style="margin-bottom:0">
-            <h3 class="sub">An agent in each, if you like</h3>
-            <p>Worktrees are how several coding agents can work on one repository without stepping on each other. Run <code>claude</code> or <code>codex</code> in a worktree's terminal, and its card shows what the agent is doing. Optional: connect it once in Settings → AGENTS.</p>
-          </div>
-          <div class="agent-key" aria-label="Agent status on the card" style="font-size:15px; gap: 14px 18px">
-            <span style="color:var(--accent)">◐</span><span><b style="color:var(--fg);font-weight:500">working</b> · the tool it is running</span>
-            <span style="color:var(--yellow)">?</span><span><b style="color:var(--fg);font-weight:500">asking for permission</b> · the command it wants to run</span>
-            <span style="color:var(--green)">✓</span><span><b style="color:var(--fg);font-weight:500">done</b> · the first line of its answer</span>
-            <span>○</span><span><b style="color:var(--fg);font-weight:500">waiting</b> · for your next prompt</span>
-          </div>
-          <p class="source" style="margin-top: var(--s5)">gf adds its hook to the agent's own settings file and asks before changing it. Outside gf the hook does nothing. Prompts and code stay in memory and are never written to disk; for the list of past sessions gf saves only their ids, titles and folders.</p>
-        </div>
-        <figure class="shot-wrap reveal" style="margin:0">
-          <div class="shot"><img src="assets/agents.png" width="3024" height="1898" loading="lazy" alt="Three Claude Code sessions, one per worktree: the feature/checkout tab, marked ?, shows Claude asking to run a command in its full-height terminal, while the worktrees panel shows Claude done in feature/dark-mode and working in feature/search"></div>
-          <figcaption>One agent per worktree: Claude in <code>feature/checkout</code> waits for your approval (<code>?</code> on its tab and card), while the one in <code>feature/dark-mode</code> is done and the one in <code>feature/search</code> is still working.</figcaption>
-        </figure>
-      </div>
-    </section>
-
-    <hr class="rule">
-
-    <!-- Keyboard-first -->
-    <section id="keys">
-      <div class="wrap split" style="align-items:center">
-        <div class="section-head reveal" style="margin:0">
-          <h2>Keyboard and mouse alike</h2>
-          <p>Every action has a key and a click. Anything else can be typed on the <code>gf ❯</code> line. On Windows, <kbd>⌘</kbd> is <kbd>Ctrl</kbd>.</p>
-        </div>
-        <div class="reveal">
-          <div class="keys">
-            <div><span>Undo / redo</span><span><kbd>⌘</kbd><kbd>Z</kbd> <kbd>⌘</kbd><kbd>⇧</kbd><kbd>Z</kbd></span></div>
-            <div><span>Commit</span><span><kbd>⌘</kbd><kbd>↩</kbd></span></div>
-            <div><span>History ⇄ working tree</span><span><kbd>⌘</kbd><kbd>E</kbd></span></div>
-            <div><span>Refs ⇄ worktrees</span><span><kbd>⌘</kbd><kbd>⇧</kbd><kbd>B</kbd></span></div>
-            <div><span>Command log</span><span><kbd>⌘</kbd><kbd>J</kbd></span></div>
-            <div><span>All tabs</span><span><kbd>⌘</kbd><kbd>P</kbd></span></div>
-            <div><span>Open or clone</span><span><kbd>⌘</kbd><kbd>O</kbd></span></div>
-            <div><span>Command line</span><span><kbd>⌘</kbd><kbd>L</kbd></span></div>
-          </div>
-          <div class="cmdline"><span class="p">gf ❯</span><span class="t">:theme studio-dark</span><span class="hint"><kbd>?</kbd> lists every key</span></div>
-        </div>
-      </div>
-    </section>
-
-    <hr class="rule">
-
-    <section class="closing">
-      <div class="wrap">
-        <h2>Open your biggest repository.<br>Then branch out.</h2>
-        <p class="lede" style="margin:0">One command installs gf. The same command updates it.</p>
-        <div class="install" data-install>
-          <div class="install-tabs" role="tablist" aria-label="Platform">
-            <button type="button" role="tab" data-os="unix">macOS · Git Bash</button>
-            <button type="button" role="tab" data-os="ps">Windows PowerShell</button>
+          <div class="install-tabs" role="group" aria-label="Platform">
+            <button type="button" data-os="unix">macOS or Git Bash</button>
+            <button type="button" data-os="ps">Windows PowerShell</button>
           </div>
           <div class="install-line"><span class="prompt">$</span><code></code></div>
-          <p class="install-note">Requires Git 2.43.1+. <a href="docs.html#install">Install guide</a> · <a href="https://github.com/tom-kwak/GitFast/releases">Release notes</a></p>
+          <p class="fine">Paste it into a terminal; run it again to update. Needs Git 2.43.1+ on macOS 11+ or Windows 10+ x64. <a href="download.html">Other ways to install</a></p>
+          </div>
+        </div>
+        <div class="live" data-live role="img" aria-label="Three branches leave main, each with a coding agent at work in its own worktree">
+          <svg viewBox="0 0 120 420" preserveAspectRatio="none" aria-hidden="true">
+            <path class="trunk" d="M14 0V420"/>
+            <path style="stroke:var(--yellow)" d="M14 14C14 70 34 70 120 70"/>
+            <path style="stroke:var(--accent)" d="M14 154C14 210 34 210 120 210"/>
+            <path style="stroke:var(--green)" d="M14 294C14 350 34 350 120 350"/>
+          </svg>
+          <div class="cards" aria-hidden="true">
+            <div class="card" data-state="asking"><b>feature/checkout</b><span class="who">Claude</span><p><i></i><span>npm test</span></p></div>
+            <div class="card" data-state="working"><b>feature/search</b><span class="who">Codex</span><p><i></i><span>Edit src/search.ts</span></p></div>
+            <div class="card" data-state="done"><b>feature/dark-mode</b><span class="who">Copilot</span><p><i></i><span>Added dark colors to the theme</span></p></div>
+          </div>
+        </div>
+      </div>
+      <div class="wrap">
+        <figure class="shot">
+          <picture>
+            <source type="image/avif" media="(prefers-color-scheme: light)" srcset="assets/agents-light.avif">
+            <source type="image/avif" srcset="assets/agents.avif">
+            <img src="assets/agents.png" width="2560" height="1640" fetchpriority="high" alt="Claude Code running in the terminal of the feature/checkout worktree and asking to run npm test. The cards on the left show the agent of each worktree, and an open list at the bottom right lets you pick one of the three">
+          </picture>
+          <figcaption>Claude Code in <code>feature/checkout</code> asks to run the tests. The cards show how the other agents stand, and the list, the most pressing first, takes you to any of them.</figcaption>
+        </figure>
+      </div>
+    </div>
+
+    <section id="agents">
+      <div class="wrap">
+        <div class="head">
+          <h2>Run several agents without losing track</h2>
+          <p>In a worktree of its own, an agent cannot overwrite another’s files. gf follows each one from the first prompt to the merge. It works with Claude Code, Codex and Copilot CLI.</p>
+        </div>
+        <ol class="keys">
+          <li><kbd>s</kbd><h3>Start one</h3><p>From a worktree’s card, in a new shell of that worktree. Or pick up a past session by its title, even one you ran in another terminal.</p></li>
+          <li><kbd>⌘⇧B</kbd><h3>Watch them all</h3><p>Every card shows its agent’s state: the tool it is running, the command it asks about, or the first line of its answer.</p></li>
+          <li><kbd>a</kbd><h3>Answer the one that asks</h3><p>Its tab is marked <code>?</code>. If gf is in the background, the Dock icon bounces, or the taskbar button flashes on Windows.</p></li>
+          <li><kbd>v</kbd><h3>Review its turn</h3><p>A diff of the files it changed between your prompt and its answer, apart from what was there before.</p></li>
+          <li><kbd>c</kbd><h3>Compare with the base</h3><p>See everything the branch adds. The card warns you when another worktree changed the same files.</p></li>
+          <li><kbd>m</kbd><h3>Merge and clean up</h3><p>The branch goes into its base, and the worktree and the branch are removed.</p></li>
+        </ol>
+        <p class="fine">Connect an agent once in Settings → AGENTS. gf asks before it adds its hook to the agent’s settings, and outside gf the hook does nothing. Prompts and code stay in memory; only session ids, titles and folders are saved. <a href="docs.html#agents">How it works</a></p>
+      </div>
+    </section>
+
+    <section id="speed" class="tint">
+      <div class="wrap">
+        <div class="speed-grid">
+          <div>
+            <div class="big">590×</div>
+            <div class="head" style="margin:0">
+              <h2>Reads without starting a process</h2>
+              <p>The <code>git</code> CLI starts a process for every read. gf reads status, history and branches in its own, with <a href="https://github.com/GitoxideLabs/gitoxide">gitoxide</a>. Listing stashes gains the most; status is 3.3 times faster.</p>
+              <p>Writes still go through your own <code>git</code>, so hooks, credentials, LFS and signing behave as they do in your terminal.</p>
+            </div>
+          </div>
+          <div class="race" role="list" aria-label="Read times, git CLI and gf">
+          <div role="listitem"><span>Status</span><span class="x">3.3×</span>
+            <div class="bars"><span><i style="--w:100"></i>git 44.4 ms</span><span class="gf"><i style="--w:30.4"></i>gf 13.5 ms</span></div></div>
+          <div role="listitem"><span>Changed lines <small>numstat, unstaged</small></span><span class="x">5.3×</span>
+            <div class="bars"><span><i style="--w:100"></i>git 28.9 ms</span><span class="gf"><i style="--w:19.0"></i>gf 5.5 ms</span></div></div>
+          <div role="listitem"><span>History <small>1,000 commits, --topo-order</small></span><span class="x">3.0×</span>
+            <div class="bars"><span><i style="--w:100"></i>git 16.7 ms</span><span class="gf"><i style="--w:33.5"></i>gf 5.6 ms</span></div></div>
+          <div role="listitem"><span>Branches</span><span class="x">7.3×</span>
+            <div class="bars"><span><i style="--w:100"></i>git 8.0 ms</span><span class="gf"><i style="--w:13.8"></i>gf 1.1 ms</span></div></div>
+          <div role="listitem"><span>Commits not yet pushed</span><span class="x">26×</span>
+            <div class="bars"><span><i style="--w:100"></i>git 13.1 ms</span><span class="gf"><i style="--w:3.8"></i>gf 0.5 ms</span></div></div>
+          <div role="listitem"><span>Stashes</span><span class="x">590×</span>
+            <div class="bars"><span><i style="--w:100"></i>git 5.9 ms</span><span class="gf"><i style="--w:0.2"></i>gf 0.01 ms</span></div></div>
+          </div>
+        </div>
+        <p class="fine" style="margin-top:20px">Release build, best of 5 runs, on a repository with 40k commits and submodules; both returned the same results. Source: <code>crates/gf-git/tests/gix_bench.rs</code>. This compares gf with the <code>git</code> CLI, not with other Git GUIs.</p>
+        <div class="figures">
+          <div><b>117 MB</b><p>for the whole history of git.git, 80k commits. It first measured 1,090 MB.</p></div>
+          <div><b>238 MB</b><p>at the peak while scrolling to its very end, down from 2.2 GB.</p></div>
+          <div><b>0.08 ms</b><p>to redraw the screen, or 0.6 ms right after a page of history loads.</p></div>
+        </div>
+        <p class="fine">Linux, 4 cores, dev profile with optimized dependencies, <code>GF_BENCH_DEEP=all</code>. Source: <code>tools/mem-bench</code>.</p>
+      </div>
+    </section>
+
+    <section id="git">
+      <div class="wrap">
+        <div class="head">
+          <h2>A complete Git client</h2>
+          <p>Everything you do in Git every day, by keyboard or mouse. No account, no cloud, and no agent required.</p>
+        </div>
+        <div class="tour" data-tour>
+      <figure class="shot" data-tab="History">
+        <picture>
+          <source type="image/avif" media="(prefers-color-scheme: light)" srcset="assets/history-light.avif">
+          <source type="image/avif" srcset="assets/history.avif">
+          <img src="assets/history.png" width="2560" height="1640" loading="lazy" alt="The history graph with branch and tag labels, the refs panel, a commit's diff, and the commit's actions menu">
+        </picture>
+        <figcaption>Cherry-pick, revert, squash, reset, bisect or rebase from a commit’s menu. <kbd>⌘F</kbd> finds commits and the histories of files in one search.</figcaption>
+      </figure>
+      <figure class="shot" data-tab="Working tree">
+        <picture>
+          <source type="image/avif" media="(prefers-color-scheme: light)" srcset="assets/working-tree-light.avif">
+          <source type="image/avif" srcset="assets/working-tree.avif">
+          <img src="assets/working-tree.png" width="2560" height="1640" loading="lazy" alt="The working tree: one file staged, another's diff open, and a commit summary in the commit box">
+        </picture>
+        <figcaption>Stage files, hunks or single lines, then commit with <kbd>⌘↩</kbd>. Any file has blame.</figcaption>
+      </figure>
+      <figure class="shot" data-tab="Files">
+        <picture>
+          <source type="image/avif" media="(prefers-color-scheme: light)" srcset="assets/files-light.avif">
+          <source type="image/avif" srcset="assets/files.avif">
+          <img src="assets/files.png" width="2560" height="1640" loading="lazy" alt="The Files tab: the working tree as folders on the left, a TypeScript file open in the editor on the right">
+        </picture>
+        <figcaption>Read and edit any file of the working tree. <kbd>⌘⇧F</kbd> searches all of them and shows matches while it runs.</figcaption>
+      </figure>
+      <figure class="shot" data-tab="Conflicts">
+        <picture>
+          <source type="image/avif" media="(prefers-color-scheme: light)" srcset="assets/conflict-light.avif">
+          <source type="image/avif" srcset="assets/conflict.avif">
+          <img src="assets/conflict.png" width="2560" height="1640" loading="lazy" alt="The conflict resolver: the two sides of a file on the left and right, the editable result between them, with each change joined across the three">
+        </picture>
+        <figcaption>Take a side with <code>»</code> or <code>«</code>, or type in the result between them. Conflicts whose sides changed different words can be put together at once.</figcaption>
+      </figure>
+        </div>
+      </div>
+    </section>
+
+    <section id="worktrees" class="tint">
+      <div class="wrap">
+        <div class="head">
+          <h2>One worktree per branch, from start to merge</h2>
+          <p>Git worktrees let several branches be checked out at once, each in its own folder. No stashing, no switching. gf makes them, keeps them in view and brings them back.</p>
+        </div>
+        <svg class="lanes" viewBox="0 0 1200 96" preserveAspectRatio="none" aria-hidden="true">
+          <path stroke="var(--line)" d="M0 88H1200"/>
+          <path stroke="var(--accent)" d="M20 88C90 88 80 50 160 50H920C1000 50 990 88 1060 88"/>
+          <path stroke="var(--yellow)" d="M60 88C150 88 120 12 220 12H860C970 12 940 88 1030 88"/>
+        </svg>
+        <ol class="flow">
+          <li><b>Branch out</b><kbd>n</kbd> makes a worktree for a new or existing branch. Ignored files listed in <code>.worktreeinclude</code>, such as <code>.env</code>, come along.</li>
+          <li><b>Work side by side</b>Each worktree has its own tab, restored at launch. <kbd>t</kbd> opens its terminal in the right folder, <kbd>e</kbd> your editor.</li>
+          <li><b>See them all</b><kbd>⌘⇧B</kbd> shows what each one has to merge and which files it shares with another.</li>
+          <li><b>Bring it back</b><kbd>u</kbd> takes the base’s new commits. <kbd>m</kbd> merges, then removes the worktree and its branch.</li>
+        </ol>
+        <figure class="shot">
+        <picture>
+          <source type="image/avif" media="(prefers-color-scheme: light)" srcset="assets/worktrees-light.avif">
+          <source type="image/avif" srcset="assets/worktrees.avif">
+          <img src="assets/worktrees.png" width="2560" height="1640" loading="lazy" alt="gf's worktrees panel with six worktrees of one repository, each with its state, beside the history graph and a commit's diff">
+        </picture>
+        <figcaption>One repository, six worktrees. The panel on the left shows how each branch stands.</figcaption>
+      </figure>
+      </div>
+    </section>
+
+    <section id="features">
+      <div class="wrap">
+        <div class="head"><h2>Also in the window</h2></div>
+        <div class="rest">
+          <div><h3>Undo that survives</h3><p><kbd>⌘Z</kbd> takes back commits, resets, checkouts, pulls, discarded changes and branch deletes, even after a restart or <code>git gc</code>.</p></div>
+          <div><h3>Pull and merge requests</h3><p><kbd>⌘⇧P</kbd> reads GitHub and GitLab requests beside your working tree: comment on lines, review, check one out, rerun a CI job.</p></div>
+          <div><h3>Shells in every tab</h3><p>Open several, split them, and find text in their output. A busy shell out of sight costs little.</p></div>
+          <div><h3>Every command, in the open</h3><p><kbd>⌘J</kbd> shows each git command gf ran, with its output, exit status and duration.</p></div>
+          <div><h3>A key for every action</h3><p><kbd>?</kbd> lists them all. Anything else can be typed on the <code>gf ❯</code> line. On Windows, <kbd>⌘</kbd> is <kbd>Ctrl</kbd>.</p></div>
+          <div><h3>Accounts, LFS, submodules</h3><p>Several HTTPS logins per host, kept in Git’s credential helper, so your terminal uses them too.</p></div>
+        </div>
+      </div>
+    </section>
+
+    <section class="close tint">
+      <div class="wrap">
+        <h2>Open your biggest repository.</h2>
+        <p class="lede">One command installs gf. The same command updates it.</p>
+        <div class="install" data-install>
+          <div class="install-tabs" role="group" aria-label="Platform">
+            <button type="button" data-os="unix">macOS or Git Bash</button>
+            <button type="button" data-os="ps">Windows PowerShell</button>
+          </div>
+          <div class="install-line"><span class="prompt">$</span><code></code></div>
+          <p class="fine"><a href="docs.html">Read the docs</a> or the <a href="https://github.com/tom-kwak/GitFast/releases">release notes</a>.</p>
         </div>
       </div>
     </section>
@@ -288,8 +233,8 @@
 
   <footer>
     <div class="wrap">
-      <a class="brand" href="index.html"><img src="assets/gf-icon.png" alt="">gf</a>
-      <span>© 2026 tom-kwak · Apache-2.0</span>
+      <a class="brand" href="index.html"><img src="assets/gf-icon.png?v=2" alt="">gf</a>
+      <span>© 2026 tom-kwak, Apache-2.0</span>
       <nav aria-label="Footer">
         <a href="docs.html">Docs</a>
         <a href="download.html">Download</a>
@@ -298,6 +243,6 @@
       </nav>
     </div>
   </footer>
-  <script src="site.js?v=3"></script>
+  <script src="site.js?v=5"></script>
 </body>
 </html>
