@@ -239,8 +239,9 @@ pub enum Purpose {
         /// "Undo anyway": overwrite what changed since the step.
         force: bool,
     },
-    ReplaceConflictChoice(usize, gf_git::conflict::Choice),
     DiscardConflictDraft(PathBuf),
+    RestartConflict,
+    RestoreConflict(PathBuf),
     /// Drop the unsaved edits in the file viewer and go there.
     DiscardEdits(super::edit_file::Viewer, crate::features::code_view::Leave),
     /// Close the Files tab, unsaved edits and all.
@@ -1228,6 +1229,9 @@ impl App {
                 })
             }
             Purpose::SkipOperation => {
+                if let Some(tab) = self.active_tab_mut() {
+                    tab.conflict_session.leave();
+                }
                 self.integrate_op(
                     "skip commit",
                     false,
@@ -1238,6 +1242,7 @@ impl App {
                 // Aborting puts everything back: nothing left to record.
                 if let Some(tab) = self.active_tab_mut() {
                     tab.undo.set_pending(None, &tab.repo.handle().git_dir);
+                    tab.conflict_session.leave();
                 }
                 self.op("abort", OpKind::Generic, |r| async move {
                     r.abort_operation().await
@@ -1418,14 +1423,17 @@ impl App {
                 OpKind::Remote(super::RemoteOp::LfsPull),
                 |r| async move { r.lfs_pull().await },
             ),
-            Purpose::ReplaceConflictChoice(block, choice) => self.on_conflict_message(
-                crate::features::conflict_view::Message::ReplaceChoice(block, choice),
-            ),
+            Purpose::RestartConflict => {
+                self.on_conflict_message(crate::features::conflict_view::Message::StartOverNow)
+            }
             Purpose::DiscardEdits(at, leave) => self.left_viewer(at, leave),
             Purpose::CloseFiles(id) => self.closed_files(id),
             Purpose::DiscardConflictDraft(path) => {
                 if let Some(tab) = self.active_tab_mut() {
-                    tab.conflict = None;
+                    // Its merge ended behind the question.
+                    if tab.conflict.take().is_none() {
+                        return Task::none();
+                    }
                     tab.conflict_drafts.remove(&path);
                 }
                 self.open_conflict(path)
@@ -1437,6 +1445,7 @@ impl App {
                 oid,
                 rows,
             } => self.load_search_commit(id, generation, oid, rows),
+            Purpose::RestoreConflict(path) => self.run_restore_conflict(path),
             Purpose::TakeSide(path, side) => self.run_take_side(path, side),
             Purpose::MarkResolved(path) => {
                 if let Some(conflict) = self

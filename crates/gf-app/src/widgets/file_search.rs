@@ -8,7 +8,7 @@ use iced::advanced::text::{self, Paragraph as _};
 use iced::advanced::widget::operation::scrollable::{AbsoluteOffset, Scrollable};
 use iced::advanced::widget::{Id, Operation};
 use iced::widget::text::Wrapping;
-use iced::widget::{operation, rich_text, row, span, text_input};
+use iced::widget::{container, operation, rich_text, row, span, text_input};
 use iced::{Element, Font, Length, Pixels, Rectangle, Size, Task, Vector, alignment};
 use regex::RegexBuilder;
 
@@ -25,6 +25,9 @@ pub struct Search<P> {
     pending: bool,
     hits: Arc<[Hit<P>]>,
     active: usize,
+    /// The active match and how many there are, as last known: it stays on
+    /// screen while the next search runs, so typing does not make it blink.
+    count: Option<(usize, usize)>,
 }
 
 /// A match in display order, with a byte range in the original line.
@@ -61,6 +64,7 @@ impl<P> Default for Search<P> {
             pending: false,
             hits: Arc::default(),
             active: 0,
+            count: None,
         }
     }
 }
@@ -76,6 +80,7 @@ impl<P: PartialEq> Search<P> {
 
     pub fn close(&mut self) {
         self.open = false;
+        self.count = None;
         self.clear_results();
     }
 
@@ -91,6 +96,7 @@ impl<P: PartialEq> Search<P> {
     pub fn restart(&mut self) -> Option<(u64, String)> {
         self.clear_results();
         if !self.open || self.query.is_empty() {
+            self.count = None;
             return None;
         }
         self.pending = true;
@@ -103,6 +109,7 @@ impl<P: PartialEq> Search<P> {
         }
         self.pending = false;
         self.hits = hits;
+        self.count = Some((0, self.hits.len()));
         !self.hits.is_empty()
     }
 
@@ -116,6 +123,7 @@ impl<P: PartialEq> Search<P> {
         } else {
             (self.active + 1) % len
         };
+        self.count = Some((self.active, len));
         true
     }
 
@@ -129,6 +137,7 @@ impl<P: PartialEq> Search<P> {
             .hits
             .partition_point(|hit| (hit.row, hit.start as usize) < (row, byte));
         self.active = after.min(self.hits.len() - 1);
+        self.count = Some((self.active, self.hits.len()));
     }
 
     pub fn has_matches(&self) -> bool {
@@ -156,6 +165,15 @@ impl<P: PartialEq> Search<P> {
         self.active = 0;
     }
 
+    fn count_text(&self) -> String {
+        match self.count {
+            Some((_, 0)) => "0 of 0".into(),
+            Some((active, len)) => format!("{} of {len}", active + 1),
+            None if self.pending => "Searching…".into(),
+            None => String::new(),
+        }
+    }
+
     pub fn view<'a, M: Clone + 'a>(
         &'a self,
         t: &'a Tokens,
@@ -164,13 +182,9 @@ impl<P: PartialEq> Search<P> {
         move_match: impl Fn(bool) -> M,
         close: M,
     ) -> Element<'a, M> {
-        let count = match (self.pending, self.hits.len()) {
-            (true, _) => "Searching…".into(),
-            (false, 0) if self.query.is_empty() => String::new(),
-            (false, 0) => "0 of 0".into(),
-            (false, len) => format!("{} of {len}", self.active + 1),
-        };
-        let can_move = self.hits.len() > 1;
+        // As wide for any count, or the field would change size at each key.
+        let count = container(dim(t, self.count_text()).wrapping(Wrapping::None)).width(t.cols(14));
+        let can_move = self.count.is_some_and(|(_, len)| len > 1);
         row![
             withhold(
                 text_input("Find in file…", &self.query)
@@ -182,7 +196,7 @@ impl<P: PartialEq> Search<P> {
                     .width(Length::Fill)
                     .style(style::field_input(t))
             ),
-            dim(t, count),
+            count,
             widgets::icon_button_maybe(
                 t,
                 "↑",
@@ -478,6 +492,26 @@ fn reveal_axis(hit: &Range<f32>, offset: f32, size: f32) -> Option<f32> {
 #[cfg(test)]
 mod tests {
     use super::*;
+
+    #[test]
+    fn the_count_stays_while_the_next_search_runs() {
+        let mut search = Search::<()>::default();
+        search.open();
+        search.set_query("a".into());
+        let (generation, _) = search.restart().expect("a search");
+        assert_eq!(search.count_text(), "Searching…");
+        search.accept(generation, matches("a", [(0, (), "a a a")]));
+        search.move_match(false);
+        assert_eq!(search.count_text(), "2 of 3");
+        search.set_query("ab".into());
+        let (generation, _) = search.restart().expect("a search");
+        assert_eq!(search.count_text(), "2 of 3");
+        search.accept(generation, matches("ab", [(0, (), "a a a")]));
+        assert_eq!(search.count_text(), "0 of 0");
+        search.set_query(String::new());
+        assert!(search.restart().is_none());
+        assert_eq!(search.count_text(), "");
+    }
 
     #[test]
     fn reveals_offscreen_matches_without_moving_visible_matches() {

@@ -188,6 +188,10 @@ pub trait ConflictOps {
 
     /// Resolves the whole file with one side and stages it.
     fn take_side(&self, path: &Path, side: Side) -> impl Future<Output = Result<()>> + Send;
+
+    /// Brings the conflict of `path` back as Git left it, in the index and
+    /// the work tree, also after it was staged.
+    fn restore_conflict(&self, path: &Path) -> impl Future<Output = Result<()>> + Send;
 }
 
 /// Diffs and per-file line counts.

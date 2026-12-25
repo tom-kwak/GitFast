@@ -15,7 +15,9 @@
 pub mod backend;
 pub mod cli;
 pub mod conflict;
+pub mod encoding;
 pub mod graph;
+pub mod merge3;
 pub mod ops;
 pub mod patch;
 mod remote_tags;
@@ -31,7 +33,7 @@ pub use ops::blame::BlameLine;
 pub use ops::both_changed::{TreeAt, TreePair};
 pub use ops::branch::{left_on, left_on_branch, switch_blockers};
 pub use ops::commit::CommitOptions;
-pub use ops::conflict::{ConflictDocument, Side};
+pub use ops::conflict::{ConflictDocument, Content, Side};
 pub use ops::diff::{DIFF_LIMIT, DiffOptions, DiffTarget, FILE_PREVIEW_LIMIT, FileVersion};
 pub use ops::grep::{
     FILE_LIST_LIMIT, FileList, GREP_LIMIT, GREP_LINE_BYTES, GrepMatch, GrepQuery, GrepResult,
@@ -46,7 +48,7 @@ pub use ops::rebase_interactive::{
 pub use ops::reflog::{ReflogEntry, ResetMode};
 pub use ops::remote::remote_branch;
 pub use ops::stash::StashOptions;
-pub use ops::state::RepoState;
+pub use ops::state::{RepoState, incoming_commit};
 pub use ops::submodule::{Submodule, SubmoduleStatus};
 pub use ops::sync::{CONFIGURED_PUSH_REWRITES, PullMode, PushOptions};
 pub use ops::undo::{Capture, FileContent, Head, HeadMode, Scope, undo_history_file};

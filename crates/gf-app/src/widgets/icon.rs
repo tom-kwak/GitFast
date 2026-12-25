@@ -112,6 +112,22 @@ const ICONS: &[Icon] = &[
         r#"<path d="M9.4 2.8h3.8v3.8M13.2 2.8L7.4 8.6M6.8 3.6H4a1.2 1.2 0 0 0-1.2 1.2V12A1.2 1.2 0 0 0 4 13.2h7.2a1.2 1.2 0 0 0 1.2-1.2V9.2"/>"#,
     ),
     ('␣', "", r#"<path d="M3 6.8v3.4h10V6.8"/>"#),
+    // Lines taken from a side of a conflict; alone, a panel folds away.
+    (
+        '«',
+        "take",
+        r#"<path d="M7.6 4.2L3.8 8l3.8 3.8M12.2 4.2L8.4 8l3.8 3.8"/>"#,
+    ),
+    (
+        '»',
+        "take",
+        r#"<path d="M3.8 4.2L7.6 8l-3.8 3.8M8.4 4.2L12.2 8l-3.8 3.8"/>"#,
+    ),
+    (
+        '↓',
+        "take",
+        r#"<path d="M8 3v9.6M4.2 8.8L8 12.6l3.8-3.8"/>"#,
+    ),
     (
         '«',
         "",
@@ -263,6 +279,7 @@ mod tests {
         assert_ne!(find('≡', "REFS"), find('≡', "stash"));
         assert_ne!(find('≡', "log"), find('≡', ""));
         assert_ne!(find('◆', "History"), find('◆', "v1.0"));
+        assert_ne!(find('»', "take"), find('»', ""));
         assert_eq!(find('●', "main"), None, "a dot stays a dot");
         assert_eq!(find('≡', "저장"), find('≡', ""), "cut inside a letter");
     }

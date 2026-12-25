@@ -1527,6 +1527,7 @@ version = "0.8.0"
 name = "gf-git"
 version = "0.8.0"
 dependencies = [
+ "encoding_rs",
  "gf-core",
  "gf-test-support",
  "gix",

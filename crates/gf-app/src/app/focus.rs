@@ -73,6 +73,34 @@ fn field_keeps(s: Shortcut) -> bool {
 }
 
 impl App {
+    /// The keys while the conflicted files are dropped down.
+    fn conflict_files_key(&mut self, k: &KeyInput) -> Task<Message> {
+        use crate::features::conflict_view::Message as Conflict;
+        let Some((tab, conflict)) = self.active_conflict() else {
+            return Task::none();
+        };
+        let files = &tab.conflict_files;
+        let shown = files.binary_search(&conflict.path).ok();
+        let at = conflict.pointed_file().or(shown);
+        let last = files.len().saturating_sub(1);
+        let point = |index: usize| Some(Conflict::PointFile(index.min(last)));
+        let message = match k.nav.map(|nav| nav.key) {
+            _ if k.shortcut == Some(Shortcut::Escape) => Some(Conflict::ShowFiles(false)),
+            Some(Key::Char('f')) => Some(Conflict::ShowFiles(false)),
+            Some(Key::Down) => point(at.map_or(0, |at| at + 1)),
+            Some(Key::Up) => point(at.map_or(last, |at| at.saturating_sub(1))),
+            Some(Key::Home) => point(0),
+            Some(Key::End) => point(last),
+            Some(Key::Enter) => at
+                .filter(|at| Some(*at) != shown)
+                .map_or(Some(Conflict::ShowFiles(false)), |at| {
+                    files.get(at).cloned().map(Conflict::OpenFile)
+                }),
+            _ => None,
+        };
+        message.map_or_else(Task::none, |message| self.on_conflict_message(message))
+    }
+
     /// A confirmation sits above the window that asked for it.
     pub(super) fn modal(&self) -> Option<Modal<'_>> {
         if let Some(dialog) = &self.dialog {
@@ -429,13 +457,34 @@ impl App {
         let field = self.pointer.field_at_key();
         if let Some((tab, conflict)) = self.active_conflict() {
             use crate::features::conflict_view::Message as Conflict;
+            if conflict.lists_files() {
+                return self.conflict_files_key(&k);
+            }
+            let searching = field.is(conflict_view::FIND);
+            let find = match k.shortcut {
+                Some(Shortcut::FindInFile) => Some(Conflict::FindOpen),
+                _ if !conflict.find_is_open() => None,
+                Some(Shortcut::Escape) if self.composing => return Task::none(),
+                Some(Shortcut::Escape) => Some(Conflict::FindClose),
+                Some(Shortcut::FindMatch { back }) => Some(Conflict::FindMove { back }),
+                _ => k
+                    .nav
+                    .filter(|nav| nav.key == Key::Enter && searching)
+                    .map(|nav| Conflict::FindMove { back: nav.shift }),
+            };
+            if let Some(find) = find {
+                return self.on_conflict_message(find);
+            }
+            if searching {
+                // ⌘Z there is about what is written there.
+                return Task::none();
+            }
             if k.shortcut == Some(Shortcut::Escape) {
-                let action = if conflict.editing() {
-                    Conflict::CancelEdit
-                } else {
-                    Conflict::Close
-                };
-                return self.on_conflict_message(action);
+                // The first one only gives the keyboard back from the result.
+                if field.is(conflict_view::EDITOR) {
+                    return Task::none();
+                }
+                return self.on_conflict_message(Conflict::Close);
             }
             // ⏎ goes on with the operation once every conflict is staged.
             if k.shortcut == Some(Shortcut::Enter)
@@ -445,16 +494,12 @@ impl App {
             {
                 return self.on_conflict_message(Conflict::Continue);
             }
-            // ⌘Z / ⌘⇧Z step through the choices; while editing they are
-            // the editor's. Once the file is staged they are gf's own undo,
-            // which takes the staging back. Before that, running out of
-            // choices must not reach past them (into the merge, say).
-            if !conflict.editing()
-                && let Some(s @ (Shortcut::Undo | Shortcut::Redo)) = k.shortcut
-            {
-                if conflict.is_resolved() {
-                    return self.on_shortcut(s);
-                }
+            // ⌘Z / ⌘⇧Z step through the choices and what was typed. Once the
+            // file is staged they are gf's own undo, which takes the staging
+            // back. Before that, running out of steps goes on to the file
+            // staged before this one, and must not reach past that (into the
+            // merge, say).
+            if let Some(s @ (Shortcut::Undo | Shortcut::Redo)) = k.shortcut {
                 return self.on_conflict_message(if s == Shortcut::Undo {
                     Conflict::UndoLast
                 } else {

@@ -285,7 +285,7 @@ pub fn pixels(delta: mouse::ScrollDelta) -> (f32, f32) {
 
 /// The new offset for a sideways wheel `delta` (`None` when the input is
 /// mostly vertical).
-fn pan_delta(delta: mouse::ScrollDelta, shift: bool) -> Option<f32> {
+pub fn pan_delta(delta: mouse::ScrollDelta, shift: bool) -> Option<f32> {
     let (x, y) = pixels(delta);
     // A plain wheel with Shift held pans; platforms that already turn it
     // into sideways input report `x` instead.

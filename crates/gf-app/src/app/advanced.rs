@@ -10,6 +10,7 @@ use gf_core::model::{Branch, Commit, Oid, RepoId};
 use gf_git::{BisectProgress, HeadMode, Integration, MergeStyle, Repository, Scope};
 use iced::Task;
 
+use super::conflict_session::Continuing;
 use super::dialogs::{Confirm, Purpose};
 use super::{App, Message};
 use crate::features::command_log::NoteKind;
@@ -139,6 +140,20 @@ impl App {
         }
         let refresh = Task::batch([refresh, pin]);
         let active = self.active_tab().is_some_and(|tab| tab.repo.id() == id);
+        if let Some(tab) = self.tab_mut(id) {
+            if result.is_err() {
+                tab.conflict_session.stay();
+            }
+            // The resolver stays for the next conflicts, which the refresh
+            // finds (see `follow_operation`).
+            if let Some(Continuing::Running(from)) = tab.conflict_session.continuing.take()
+                && active
+                && matches!(result, Ok(Integration::Conflicts(_)))
+            {
+                tab.conflict_session.continuing = Some(Continuing::Stopped(from));
+                return refresh;
+            }
+        }
         if self.close_resolved_conflict(id, result.is_ok()) && active {
             self.focus_pane(crate::nav::Pane::Changes);
         }
@@ -191,6 +206,13 @@ impl App {
         let Some(tab) = self.tab_mut(id) else {
             return false;
         };
+        if !ok {
+            // Those put aside in the meantime as well.
+            let aside = tab.conflict_drafts.values_mut();
+            for conflict in aside.filter(|c| c.is_resolved()) {
+                conflict.saving(false);
+            }
+        }
         let Some(conflict) = tab.conflict.as_mut().filter(|c| c.is_resolved()) else {
             return false;
         };
@@ -499,9 +521,14 @@ impl App {
 
     pub(super) fn on_banner(&mut self, m: op_banner::Message) -> Task<Message> {
         match m {
-            op_banner::Message::Continue => self.integrate_op("continue", false, |r| async move {
-                r.continue_operation().await
-            }),
+            op_banner::Message::Continue => {
+                if let Some(tab) = self.active_tab_mut() {
+                    tab.conflict_session.leave();
+                }
+                self.integrate_op("continue", false, |r| async move {
+                    r.continue_operation().await
+                })
+            }
             op_banner::Message::Skip => self.confirm(Confirm::delete(
                 "Skip commit",
                 vec![
@@ -925,10 +952,86 @@ impl App {
 
     pub(super) fn stash_conflict(tab: &mut crate::repo_tab::RepoTab) {
         if let Some(state) = tab.conflict.take()
-            && state.has_draft()
+            && state.worth_keeping()
         {
             tab.conflict_drafts.insert(state.path.clone(), state);
         }
+    }
+
+    /// The conflicted file whose staging the next undo (or redo) of gf
+    /// takes back (or does again), when that is all it does.
+    fn resolve_step(tab: &crate::repo_tab::RepoTab, redo: bool) -> Option<&std::path::Path> {
+        let scope = &tab.undo.next(redo)?.scope;
+        let [path] = &scope.files[..] else {
+            return None;
+        };
+        // Staging a conflict, or bringing one back: a step between the two
+        // states, or within the first. It must start from the one the file
+        // is in, or it belongs to an earlier merge.
+        let step = tab.undo.next(redo)?;
+        let conflicted = |at: &gf_git::Capture| at.index.iter().any(|entry| entry.stage > 0);
+        let known = if conflicted(step.expected(redo)) {
+            &tab.conflict_files
+        } else {
+            &tab.conflict_completed
+        };
+        let ours = conflicted(&step.before) || conflicted(&step.after);
+        (!scope.head && ours && known.contains(path)).then_some(path)
+    }
+
+    /// Whether ⌘Z in the resolver goes on to gf's own undo: the open file
+    /// has nothing left to take back, and the last step staged a conflict.
+    /// Any other step stays out of reach from here.
+    pub(super) fn undoes_resolution(tab: &crate::repo_tab::RepoTab, redo: bool) -> bool {
+        tab.conflict.as_ref().is_some_and(|c| c.out_of_steps(redo))
+            && Self::resolve_step(tab, redo).is_some()
+    }
+
+    /// Whether ⌘Z in the resolver is gf's own undo: also in a staged file,
+    /// where nothing is left to edit.
+    pub(super) fn undoes_from_resolver(tab: &crate::repo_tab::RepoTab, redo: bool) -> bool {
+        tab.conflict.as_ref().is_some_and(|c| c.is_resolved()) || Self::undoes_resolution(tab, redo)
+    }
+
+    /// The resolver's state of `path`, open or put aside.
+    pub(super) fn conflict_of<'a>(
+        tab: &'a mut crate::repo_tab::RepoTab,
+        path: &std::path::Path,
+    ) -> Option<&'a mut crate::features::conflict_view::State> {
+        if tab.conflict.as_ref().is_some_and(|c| c.path == path) {
+            tab.conflict.as_mut()
+        } else {
+            tab.conflict_drafts.get_mut(path)
+        }
+    }
+
+    /// The file ⌘Z would take back from here, for the resolver to say so.
+    pub(super) fn undoable_resolution(tab: &crate::repo_tab::RepoTab) -> Option<&std::path::Path> {
+        Self::undoes_resolution(tab, false)
+            .then(|| Self::resolve_step(tab, false))
+            .flatten()
+            .filter(|path| tab.conflict_completed.iter().any(|p| p == path))
+    }
+
+    /// Undo took the staging of `path` back while the resolver is open: it
+    /// shows that file again, with the choices made in it.
+    pub(super) fn reopen_conflict(
+        &mut self,
+        id: RepoId,
+        path: std::path::PathBuf,
+    ) -> Task<Message> {
+        let active = self.active_tab().is_some_and(|tab| tab.repo.id() == id);
+        let Some(tab) = self.tab_mut(id) else {
+            return Task::none();
+        };
+        if !tab.conflict_completed.contains(&path) {
+            return Task::none();
+        }
+        Self::back_in_conflict(tab, &path);
+        if !active || tab.conflict.is_none() {
+            return Task::none();
+        }
+        self.open_conflict(path)
     }
 
     pub(super) fn load_conflict(
@@ -982,27 +1085,29 @@ impl App {
                     ))
                 }))
         });
+        let sides = self
+            .active_tab()
+            .and_then(|tab| tab.snapshot.as_deref())
+            .map(crate::features::changes::Sides::of)
+            .unwrap_or_default();
+        let shown = crate::widgets::format::repo_path(&path);
         if deletion {
             return self.confirm(Confirm::delete(
                 "Keep deletion",
-                vec![format!(
-                    "Remove {} and stage its deletion?",
-                    crate::widgets::format::repo_path(&path)
-                )],
+                vec![
+                    format!("Remove {shown} and stage its deletion?"),
+                    sides.left_out(side),
+                ],
                 "Keep deletion",
                 Purpose::TakeSide(path, side),
             ));
         }
-        let (keep, lose) = match side {
-            gf_git::Side::Ours => ("your version", "incoming"),
-            gf_git::Side::Theirs => ("the incoming version", "your"),
-        };
         self.confirm(Confirm::change(
-            "resolve",
+            "take-whole-file",
             "Take whole file",
             vec![
-                format!("Keep {keep} of {} and stage it?", path.display()),
-                format!("All {lose} changes to this file are left out."),
+                format!("Keep {shown} {} and stage it?", sides.keep(side)),
+                sides.left_out(side),
             ],
             "Take",
             Purpose::TakeSide(path, side),
@@ -1010,6 +1115,8 @@ impl App {
     }
 
     pub(super) fn ask_mark_conflict_resolved(&mut self, path: std::path::PathBuf) -> Task<Message> {
+        // The key both questions once shared stays with the one that only
+        // stages: an old "don't ask again" must not let a file be replaced.
         self.confirm(Confirm::change(
             "resolve",
             "Mark resolved",
@@ -1029,8 +1136,35 @@ impl App {
         &mut self,
         m: crate::features::conflict_view::Message,
     ) -> Task<Message> {
-        use crate::features::conflict_view::Output;
+        use crate::features::conflict_view::{Message as Conflict, Output};
+        // Out of steps of its own: gf's undo, for the file staged before.
+        if let Conflict::UndoLast | Conflict::Redo = m {
+            let redo = matches!(m, Conflict::Redo);
+            if self
+                .active_tab()
+                .is_some_and(|tab| Self::undoes_from_resolver(tab, redo))
+            {
+                return self.undo_steps(redo, 1);
+            }
+        }
         let tokens = self.tokens.clone();
+        let m = match m {
+            Conflict::Accept(block, side) if self.modifiers.command() => {
+                Conflict::AcceptOnly(block, side)
+            }
+            m => m,
+        };
+        // The list of files opens at the one on screen.
+        let open = matches!(m, Conflict::ShowFiles(true))
+            .then(|| self.active_tab())
+            .flatten()
+            .and_then(|tab| {
+                let path = &tab.conflict.as_ref()?.path;
+                tab.conflict_files.binary_search(path).ok()
+            });
+        let reveal = open.map_or_else(Task::none, |index| {
+            crate::features::conflict_view::State::reveal_file(index, &tokens)
+        });
         let Some((task, output)) = self
             .active_tab_mut()
             .and_then(|t| t.conflict.as_mut())
@@ -1047,6 +1181,7 @@ impl App {
                 self.focus_pane(crate::nav::Pane::Changes);
                 Task::none()
             }
+            Some(Output::Menu(menu)) => self.open_menu(menu.map(Message::Conflict)),
             Some(Output::OpenFile(path)) => {
                 self.update(Message::Changes(crate::features::changes::Message::Select(
                     path,
@@ -1057,18 +1192,23 @@ impl App {
             // The resolver stays until the operation goes on: a failed
             // continue (a hook, say) leaves it where ⏎ tries again.
             Some(Output::Continue) => {
-                if let Some(conflict) = self.active_tab_mut().and_then(|tab| tab.conflict.as_mut())
-                {
-                    conflict.saving(true);
+                if let Some(tab) = self.active_tab_mut() {
+                    if let Some(conflict) = &mut tab.conflict {
+                        conflict.saving(true);
+                    }
+                    tab.conflict_session.continue_from_resolver();
                 }
                 self.on_banner(op_banner::Message::Continue)
             }
-            Some(Output::ReplaceChoice(block, choice)) => self.confirm(Confirm::change(
-                "replace-conflict-edit",
-                "Replace edited block",
-                vec!["Replace the manual edit with the selected version?".into()],
-                "Replace",
-                Purpose::ReplaceConflictChoice(block, choice),
+            Some(Output::ConfirmStartOver) => self.confirm(Confirm::change(
+                "conflict-start-over",
+                "Start over",
+                vec![
+                    "Bring every conflict in this file back as Git left it?".into(),
+                    "What you chose and typed here is taken back. ⌘Z brings it back.".into(),
+                ],
+                "Start over",
+                Purpose::RestartConflict,
             )),
             Some(Output::Reload(path)) => self.confirm(Confirm::delete(
                 "Discard conflict draft",
@@ -1080,10 +1220,27 @@ impl App {
             // the staging back: no confirmation.
             Some(Output::Apply(path, original, result)) => self.run_resolve(path, original, result),
             Some(Output::Take(path, side)) => self.run_take_side(path, side),
+            Some(Output::Restore(path)) => self.confirm(Confirm::delete(
+                "Restore conflict",
+                vec![
+                    format!(
+                        "Bring the conflict in {} back as Git left it?",
+                        crate::widgets::format::repo_path(&path)
+                    ),
+                    "The file as it is now and the choices made in it are replaced. ⌘Z brings the file back.".into(),
+                ],
+                "Restore",
+                Purpose::RestoreConflict(path),
+            )),
+            Some(Output::Abort) => self.on_banner(op_banner::Message::Abort),
             Some(Output::TakeFile(path, side)) => self.ask_take_side(path, side),
             Some(Output::MarkResolved(path)) => self.ask_mark_conflict_resolved(path),
         };
-        Task::batch([task.map(Message::Conflict), action])
+        Task::batch([
+            task.map(Message::Conflict),
+            reveal.map(Message::Conflict),
+            action,
+        ])
     }
 
     /// Takes one side's whole file with Git and stages it.
@@ -1105,6 +1262,73 @@ impl App {
             Some(super::ops::Record::new(crate::undo::resolve(path.clone()))),
             move |r| async move { r.take_side(&path, side).await },
         )
+    }
+
+    /// Puts the conflict of `path` back, in the index and on disk.
+    pub(super) fn run_restore_conflict(&mut self, path: std::path::PathBuf) -> Task<Message> {
+        if let Some(conflict) = self
+            .active_tab_mut()
+            .and_then(|tab| tab.conflict.as_mut())
+            .filter(|conflict| conflict.path == path)
+        {
+            conflict.saving(true);
+        }
+        let mut record = super::ops::Record::new(crate::undo::resolve(path.clone()));
+        // The question promised ⌘Z.
+        record = record.required();
+        self.op_recorded(
+            format!("restore conflict in {}", path.display()),
+            super::OpKind::RestoreConflict(path.clone()),
+            Some(record),
+            move |r| async move { r.restore_conflict(&path).await },
+        )
+    }
+
+    /// The conflict of `path` is back: the resolver shows it afresh.
+    pub(super) fn conflict_restored(
+        &mut self,
+        id: RepoId,
+        path: &std::path::Path,
+        result: Result<(), String>,
+    ) -> Task<Message> {
+        let active = self.active_tab().is_some_and(|tab| tab.repo.id() == id);
+        let Some(tab) = self.tab_mut(id) else {
+            return Task::none();
+        };
+        if let Err(error) = result {
+            if let Some(conflict) = Self::conflict_of(tab, path) {
+                conflict.saving(false);
+                conflict.operation_failed(&error);
+            }
+            return Task::none();
+        }
+        // Choices in the file as it was, put aside or not.
+        tab.conflict_drafts.remove(path);
+        if tab.conflict.as_ref().is_some_and(|c| c.path == path) {
+            tab.conflict = None;
+        } else if tab.conflict.is_none() {
+            // Closed in the meantime.
+            return Task::none();
+        }
+        Self::back_in_conflict(tab, path);
+        if !active {
+            tab.conflict = Some(crate::features::conflict_view::State::loading(
+                path.to_owned(),
+            ));
+            return Self::load_conflict(tab, false);
+        }
+        self.open_conflict(path.to_owned())
+    }
+
+    /// Lists `path` with the files left to resolve again.
+    fn back_in_conflict(tab: &mut crate::repo_tab::RepoTab, path: &std::path::Path) {
+        tab.conflict_completed.retain(|p| p != path);
+        if let Err(at) = tab
+            .conflict_files
+            .binary_search_by(|p| p.as_path().cmp(path))
+        {
+            tab.conflict_files.insert(at, path.to_owned());
+        }
     }
 
     pub(super) fn run_resolve(

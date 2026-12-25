@@ -521,6 +521,7 @@ impl App {
         let mut tasks = Vec::new();
         let mut reveal = false;
         let mut relink = false;
+        let mut resolver = super::conflict_session::Followed::default();
         let common = tab.repo.common_dir().to_path_buf();
         // A read that may show a tree removed outside gf (a terminal, an
         // agent): a new worktree list, or this tree's own failure.
@@ -548,14 +549,14 @@ impl App {
                     tab.conflict_files.sort_unstable();
                     tab.conflict_completed
                         .retain(|path| !tab.conflict_files.contains(path));
-                    if let Some(conflict) = &mut tab.conflict {
-                        if !tab.conflict_files.contains(&conflict.path) {
-                            conflict.resolved_outside_app();
-                        } else if touched.includes(&conflict.path) || refreshed {
-                            tasks.push(Self::load_conflict(tab, false));
-                        }
-                    }
                 }
+                let reload = refreshed
+                    || tab
+                        .conflict
+                        .as_ref()
+                        .is_some_and(|conflict| touched.includes(&conflict.path));
+                resolver = Self::follow_operation(tab, &snap, reload);
+                tasks.extend(resolver.task.take());
                 // A merge / rebase gf started and that stopped on
                 // conflicts has ended some other way (commit box, terminal,
                 // abort): continuing a later one must not record it. A
@@ -665,6 +666,7 @@ impl App {
                 }
             }
         }
+        tasks.push(self.after_following(&id, resolver));
         if check_gone {
             tasks.push(self.check_gone_worktrees(&common, failed));
         }
@@ -858,6 +860,16 @@ impl App {
         F: FnOnce(Repository) -> Fut,
         Fut: Future<Output = gf_core::Result<()>> + Send + 'static,
     {
+        if let Some(tab) = self.tab_mut(repo.id()) {
+            match &kind {
+                OpKind::ResolveConflict(path) => {
+                    tab.conflict_session.staging = Some(path.clone());
+                }
+                // A commit is what ends a merge.
+                OpKind::Commit => tab.conflict_session.leave(),
+                _ => {}
+            }
+        }
         // Deleting a tree's folder can take seconds: its card says so at
         // once, in every tab on the repository.
         if let OpKind::RemoveWorktrees { paths, .. } = &kind {
@@ -1186,6 +1198,14 @@ impl App {
         result: Result<(), GfError>,
         recorded: bool,
     ) -> Task<Message> {
+        if let Some(tab) = self.tab_mut(id) {
+            if result.is_err() {
+                tab.conflict_session.stay();
+            }
+            if let OpKind::ResolveConflict(path) = &kind {
+                tab.conflict_session.staging.take_if(|p| p == path);
+            }
+        }
         // The resolver moves on to the next conflicted file once this one
         // is staged (when it still shows this file).
         let mut next_conflict = None;
@@ -1205,7 +1225,7 @@ impl App {
                     .or_else(|| tab.conflict_files.first())
                     .cloned();
             }
-            if let Some(conflict) = tab.conflict.as_mut().filter(|c| c.path == *path) {
+            if let Some(conflict) = Self::conflict_of(tab, path) {
                 conflict.saving(false);
                 if result.is_ok() {
                     conflict.resolved_on_disk();
@@ -1214,6 +1234,11 @@ impl App {
                     conflict.operation_failed(&error.to_string());
                 }
             }
+        }
+        let mut restored = None;
+        if let OpKind::RestoreConflict(path) = &kind {
+            let result = result.as_ref().copied().map_err(ToString::to_string);
+            restored = Some(self.conflict_restored(id, path, result));
         }
         let edited = if let OpKind::SaveFile(request) = &kind {
             self.edit_saved(id, *request, result.clone())
@@ -1279,6 +1304,7 @@ impl App {
         };
         let active = self.active_tab().is_some_and(|tab| tab.repo.id() == id);
         let mut tasks = vec![refresh, edited];
+        tasks.extend(restored);
         if let Some(next) = next_conflict.filter(|_| active) {
             tasks.push(
                 self.update(Message::Changes(crate::features::changes::Message::Select(

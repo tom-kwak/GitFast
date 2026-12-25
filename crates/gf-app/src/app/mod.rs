@@ -23,6 +23,8 @@ mod branch_delete;
 mod change_requests;
 mod checkout;
 mod clone;
+mod conflict_session;
+pub use conflict_session::ConflictSession;
 mod dialogs;
 mod drag;
 mod edit_file;
@@ -106,6 +108,8 @@ const BUSY_SHOWN_AFTER: Duration = Duration::from_millis(400);
 pub enum OpKind {
     Generic,
     ResolveConflict(PathBuf),
+    /// The conflict of this file is back as Git left it.
+    RestoreConflict(PathBuf),
     /// Writing the file edited in the viewer opened by this request.
     SaveFile(u64),
     Stage {
