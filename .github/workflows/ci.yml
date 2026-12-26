@@ -1,6 +1,7 @@
 name: CI
 
-# Changes to docs alone (Markdown, docs/, website/) do not run CI.
+# Changes to docs alone (Markdown, docs/, website/) do not run CI; docs.yml
+# checks them. Keep the list the same as in scripts/ci-verified.sh.
 on:
   pull_request:
     paths-ignore:

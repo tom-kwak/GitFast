@@ -1,8 +1,8 @@
 #!/usr/bin/env bash
 # Usage: scripts/ci-verified.sh ci <commit>
 #
-# Exit 0 when <commit> has the same code (everything except *.md and docs/)
-# as a commit that already passed CI, so running it again would prove
+# Exit 0 when <commit> has the same code (everything except *.md, docs/ and
+# website/, as ci.yml ignores) as a commit that already passed CI, so running it again would prove
 # nothing; exit 1 otherwise. Needs full git history, `gh` and GH_TOKEN. Any
 # failure to look runs up means "not verified".
 #
@@ -18,7 +18,7 @@ target="$(git rev-parse "${2:?commit}^{commit}")" || exit 1
 # Whether <sha> has the same code as the target.
 same_code() {
   git cat-file -e "$1^{commit}" 2>/dev/null &&
-    git diff --quiet "$1" "$target" -- . ':(exclude)*.md' ':(exclude)docs'
+    git diff --quiet "$1" "$target" -- . ':(exclude)*.md' ':(exclude)docs' ':(exclude)website'
 }
 
 candidates() {
