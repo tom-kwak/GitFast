@@ -16,26 +16,23 @@ use iced::{Color, Element, Event, Length, Rectangle, Size, window};
 use super::{SPINNER, colored, icon};
 use crate::theme::Tokens;
 
-/// How long each drawing shows; a turn is one of each. Every step redraws
-/// the window for as long as an agent works, so it is no shorter than it
-/// has to be to read as turning.
-const STEP: Duration = Duration::from_millis(100);
+/// How long a turn takes, whatever it is drawn with. Every step of it
+/// redraws the window for as long as an agent works, so the arc takes no
+/// more steps ([`icon::ARC_STEPS`]) than it needs to look smooth.
+const TURN: Duration = Duration::from_secs(1);
 
 static CLOCK: LazyLock<Instant> = LazyLock::new(Instant::now);
 
 /// Which of `count` drawings shows `elapsed` after the clock started, and
 /// how long until the next one does.
 fn step(elapsed: Duration, count: usize) -> (usize, Duration) {
-    let turn = STEP * u32::try_from(count).unwrap_or(1);
-    let mut left = Duration::from_nanos(
-        u64::try_from(elapsed.as_nanos() % turn.as_nanos()).unwrap_or_default(),
-    );
-    let mut shown = 0;
-    while left >= STEP {
-        left -= STEP;
-        shown += 1;
-    }
-    (shown, STEP - left)
+    let (turn, count) = (TURN.as_nanos(), count.max(1) as u128);
+    let into = elapsed.as_nanos() % turn;
+    let shown = into * count / turn;
+    // Rounded up: woken a moment early, it would show the same one again.
+    let next = ((shown + 1) * turn).div_ceil(count);
+    let left = u64::try_from(next - into).unwrap_or(u64::MAX);
+    (shown as usize, Duration::from_nanos(left))
 }
 
 /// A mark in `color` for work that goes on for minutes: a turning arc where
@@ -176,8 +173,15 @@ mod tests {
         assert_eq!(step(ms(100), 10), (1, ms(100)));
         assert_eq!(step(ms(999), 10), (9, ms(1)));
         assert_eq!(step(ms(1000), 10), (0, ms(100)), "and around again");
-        // Woken on time, it is at the next step.
-        let (shown, left) = step(ms(12_345), 10);
-        assert_eq!(step(ms(12_345) + left, 10).0, (shown + 1) % 10);
+        // Woken on time, it is at the next step, also where a turn does not
+        // divide evenly.
+        for count in [10, icon::ARC_STEPS] {
+            let mut now = ms(12_345);
+            for _ in 0..2 * count {
+                let (shown, left) = step(now, count);
+                now += left;
+                assert_eq!(step(now, count).0, (shown + 1) % count);
+            }
+        }
     }
 }

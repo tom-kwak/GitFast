@@ -202,19 +202,21 @@ fn document(shapes: &str) -> String {
     )
 }
 
-/// The arc of [`super::spinner`], turned a step further in each. Turned in
+/// Steps in a turn of the arc of [`super::spinner`].
+pub const ARC_STEPS: usize = 30;
+
+/// That arc, turned a step further in each. Turned in
 /// the document, not with `Svg::rotation`: iced's software renderer (what
 /// draws without a GPU) shrinks or loses an icon that rotates.
 static ARCS: LazyLock<Vec<svg::Handle>> = LazyLock::new(|| {
-    let steps = super::SPINNER.len();
-    (0..steps)
-        .map(|step| svg::Handle::from_memory(document(&arc(step * 360 / steps)).into_bytes()))
+    (0..ARC_STEPS)
+        .map(|step| svg::Handle::from_memory(document(&arc(step * 360 / ARC_STEPS)).into_bytes()))
         .collect()
 });
 
 fn arc(degrees: usize) -> String {
     format!(
-        r#"<circle cx="8" cy="8" r="5.6" stroke-opacity=".25"/><path d="M8 2.4a5.6 5.6 0 0 1 5.6 5.6" stroke-width="1.8" transform="rotate({degrees} 8 8)"/>"#
+        r#"<circle cx="8" cy="8" r="5.6" stroke-opacity=".22"/><path d="M8 2.4A5.6 5.6 0 0 1 12.85 10.8" stroke-width="1.7" transform="rotate({degrees} 8 8)"/>"#
     )
 }
 

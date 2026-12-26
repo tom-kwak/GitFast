@@ -165,9 +165,9 @@
   const live = document.querySelector("[data-live]");
   if (live && !matchMedia("(prefers-reduced-motion: reduce)").matches) {
     const TURNS = [
-      [["asking", "npm test"], ["working", "npm test"], ["done", "All checkout tests pass"], ["working", "Edit src/checkout.ts"]],
-      [["working", "Edit src/search.ts"], ["done", "Search ignores case now"], ["working", "Read src/catalog.ts"], ["asking", "npm run build"]],
-      [["done", "Added dark colors to the theme"], ["working", "Edit src/theme.css"], ["asking", "npm run lint"], ["working", "npm run lint"]],
+      [["asking", "npm test"], ["working", "npm test"], ["done", "The totals add up"], ["working", "Read src/pricing.ts"]],
+      [["working", "Edit src/search.ts"], ["done", "Search runs on every key"], ["working", "Read src/catalog.ts"], ["asking", "npm run build"]],
+      [["done", "Added dark colors"], ["working", "Edit src/theme.css"], ["asking", "npm run lint"], ["working", "npm run lint"]],
     ];
     const cards = [...live.querySelectorAll(".card")];
     const at = cards.map(() => 0);
