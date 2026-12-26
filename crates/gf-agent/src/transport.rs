@@ -758,8 +758,13 @@ mod tests {
         let mut got = Vec::new();
         while got.len() < want.len() {
             let left = PART.min(want.len() - got.len()) as u64;
-            match (&mut stream).take(left).read_to_end(&mut got).await {
-                Ok(n) if n > 0 => tokio::time::sleep(pause).await,
+            // As gf does, it gives up on a sender gone quiet. On Windows a
+            // send that timed out leaves its last write pending, which holds
+            // the pipe open until the process ends: the bridge's ends at
+            // once, this one does not, so the end never comes.
+            let mut part = (&mut stream).take(left);
+            match tokio::time::timeout(RECEIVE_TIMEOUT, part.read_to_end(&mut got)).await {
+                Ok(Ok(n)) if n > 0 => tokio::time::sleep(pause).await,
                 _ => break,
             }
         }
