@@ -766,6 +766,8 @@ async fn file_preview_limits_each_version_before_reading_its_contents() {
         r.file_bytes(path, &FileVersion::WorkTree).await,
         Err(GfError::FilePreviewTooLarge)
     ));
+    let more = r.file_bytes_within(path, &FileVersion::WorkTree, FILE_PREVIEW_LIMIT + 1);
+    assert_eq!(more.await.unwrap().len(), FILE_PREVIEW_LIMIT + 1);
     assert_eq!(
         r.file_bytes(path, &FileVersion::Index).await.unwrap().len(),
         FILE_PREVIEW_LIMIT

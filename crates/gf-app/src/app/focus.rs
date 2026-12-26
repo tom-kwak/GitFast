@@ -400,6 +400,11 @@ impl App {
             if k.nav.is_some_and(|nav| nav.key == Key::Char('e')) {
                 return self.on_code_view(Viewer::Window, Code::StartEdit);
             }
+            if k.nav.is_some_and(|nav| nav.key == Key::Char('r'))
+                && self.viewer_conflicted(Viewer::Window)
+            {
+                return self.on_code_view(Viewer::Window, Code::Resolve);
+            }
             return k.nav.map_or_else(Task::none, |nav| {
                 viewer
                     .scroll_key(nav.key, &self.tokens)

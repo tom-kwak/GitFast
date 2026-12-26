@@ -140,11 +140,12 @@ impl App {
                     }
                 })
             }
-            code_view::Output::StartEdit => self.start_edit(at),
+            code_view::Output::StartEdit { asked } => self.start_edit(at, asked),
             code_view::Output::RevealCursor => self.viewer(at).map_or_else(Task::none, |viewer| {
                 viewer.reveal_cursor(&self.tokens).map(at.wrap())
             }),
             code_view::Output::Save { expected, text } => self.save_edit(at, expected, text),
+            code_view::Output::Resolve => self.resolve_viewed(at),
             code_view::Output::Leave(leave) => self.leave_viewer(at, leave),
             code_view::Output::Copy(text) => self.copy_text(text, "code"),
             code_view::Output::CopyPath(text) => self.copy_text(text.clone(), &text),

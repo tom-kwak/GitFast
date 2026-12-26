@@ -22,6 +22,8 @@ pub struct Cx<'a> {
     pub tokens: &'a Tokens,
     /// Data of the active repository, if one is open and loaded.
     pub snapshot: Option<&'a Snapshot>,
+    /// Its files with conflicts, sorted.
+    pub conflicts: &'a [std::path::PathBuf],
     /// Whether the active repository's history shows every branch.
     pub all_branches: bool,
     /// Whether this file pane shows directory rows.

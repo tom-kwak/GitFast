@@ -27,6 +27,8 @@ tracing-subscriber.workspace = true
 tracing-appender.workspace = true
 iced = { workspace = true, features = ["tokio", "advanced"] }
 iced_term = "0.8"
+image.workspace = true
+resvg.workspace = true
 gix-imara-diff = "0.3"
 rfd.workspace = true
 syntect.workspace = true

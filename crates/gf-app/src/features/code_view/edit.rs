@@ -17,6 +17,9 @@ use crate::widgets::virtual_list::ScrollPos;
 /// Longer files open in the external editor: laying out 6000 lines takes
 /// half a second (`bench_editing`).
 pub(super) const MAX_LINES: usize = 5_000;
+/// Longer ones open for reading first: up to here the editor opens in
+/// about 0.2 seconds (`bench_editing`).
+pub(super) const DEFAULT_LINES: usize = 2_000;
 const MAX_BYTES: usize = 512 * 1024;
 /// Columns between tab stops in iced's editor.
 const TAB_STOP: usize = 8;
@@ -82,6 +85,8 @@ pub struct Draft {
     /// Widest line, in columns (only grows).
     pub(super) widest: usize,
     pub(super) scroll: ScrollPos,
+    /// The line the file was opened for, until something is done here.
+    pub(super) marked: Option<usize>,
 }
 
 impl std::fmt::Debug for Draft {
@@ -98,7 +103,7 @@ impl Draft {
     /// Starts editing `text` with the cursor at `line` and byte `column`,
     /// or says why it cannot.
     pub fn new(text: &str, line: usize, column: usize) -> Result<Self, &'static str> {
-        if text.len() > MAX_BYTES || text.bytes().filter(|&b| b == b'\n').count() >= MAX_LINES {
+        if too_large(text.len(), text.lines().count()) {
             return Err("too large to edit here (over 5000 lines or 512 KiB)");
         }
         let mut content = Content::with_text(text);
@@ -126,6 +131,7 @@ impl Draft {
             joins: false,
             widest: text.lines().map(columns).max().unwrap_or(0),
             scroll: ScrollPos::default(),
+            marked: None,
         })
     }
 
@@ -215,6 +221,10 @@ impl Draft {
         let cursor = self.content.cursor().position.line;
         self.widest = self.widest.max(columns(line(&self.text, cursor)));
         self.compare();
+    }
+
+    pub fn can_step(&self, redo: bool) -> bool {
+        !if redo { &self.redo } else { &self.undo }.is_empty()
     }
 
     /// ⌘Z (or ⌘⇧Z): the text and cursor before (after) the last step.
@@ -354,6 +364,10 @@ impl Draft {
             selection: Some(clamp(&self.text, line, range.start)),
         });
     }
+}
+
+pub(super) fn too_large(bytes: usize, lines: usize) -> bool {
+    bytes > MAX_BYTES || lines >= MAX_LINES
 }
 
 fn first(a: Position, b: Position) -> Position {

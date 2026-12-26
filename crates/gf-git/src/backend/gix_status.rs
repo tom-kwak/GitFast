@@ -488,7 +488,12 @@ impl StatusOps for GixBackend {
 }
 
 impl DiffOps for GixBackend {
-    async fn file_bytes(&self, _path: &Path, _version: &FileVersion) -> Result<Vec<u8>> {
+    async fn file_bytes(
+        &self,
+        _path: &Path,
+        _version: &FileVersion,
+        _limit: usize,
+    ) -> Result<Vec<u8>> {
         unsupported("full file contents")
     }
 

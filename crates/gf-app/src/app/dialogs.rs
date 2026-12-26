@@ -252,8 +252,12 @@ pub enum Purpose {
     RestoreConflict(PathBuf),
     /// Drop the unsaved edits in the file viewer and go there.
     DiscardEdits(super::edit_file::Viewer, crate::features::code_view::Leave),
-    /// Close the Files tab, unsaved edits and all.
-    CloseFiles(gf_core::model::RepoId),
+    /// Leave a file with unsaved edits: save them first, or give them up.
+    LeaveEdits {
+        at: super::edit_file::Viewer,
+        leave: crate::features::code_view::Leave,
+        save: bool,
+    },
     TakeSide(PathBuf, gf_git::Side),
     /// Load the history down to a far commit, then show it.
     RevealCommit {
@@ -795,6 +799,12 @@ impl App {
                             .and_then(|i| RESET_MODES.get(i))
                             .map_or(mode, |(m, _, _)| *m),
                     },
+                    // Option 0 saves the edits, 1 gives them up.
+                    Purpose::LeaveEdits { at, leave, .. } => Purpose::LeaveEdits {
+                        at,
+                        leave,
+                        save: choice == Some(0),
+                    },
                     // Option 0 leaves the changes behind, 1 carries them.
                     Purpose::Checkout {
                         target,
@@ -864,7 +874,10 @@ impl App {
                     );
                 }
                 // On with the edits: the editor gets the keys back.
-                if let Purpose::DiscardEdits(at, _) = purpose {
+                if let Purpose::DiscardEdits(at, _) | Purpose::LeaveEdits { at, .. } = purpose {
+                    if matches!(at, super::edit_file::Viewer::Files(_)) {
+                        self.focus_pane(crate::nav::Pane::File);
+                    }
                     return self.viewer_back(at);
                 }
                 // Undoing several steps stops at the one not confirmed.
@@ -1481,7 +1494,13 @@ impl App {
                 self.on_conflict_message(crate::features::conflict_view::Message::StartOverNow)
             }
             Purpose::DiscardEdits(at, leave) => self.left_viewer(at, leave),
-            Purpose::CloseFiles(id) => self.closed_files(id),
+            Purpose::LeaveEdits { at, leave, save } => {
+                if save {
+                    self.save_and_leave(at, leave)
+                } else {
+                    self.left_viewer(at, leave)
+                }
+            }
             Purpose::DiscardConflictDraft(path) => {
                 if let Some(tab) = self.active_tab_mut() {
                     // Its merge ended behind the question.

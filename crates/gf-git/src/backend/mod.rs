@@ -198,11 +198,12 @@ pub trait ConflictOps {
 
 /// Diffs and per-file line counts.
 pub trait DiffOps {
-    /// Reads the full file from the requested version, up to the preview size limit.
+    /// Reads the full file from the requested version, up to `limit` bytes.
     fn file_bytes(
         &self,
         path: &Path,
         version: &FileVersion,
+        limit: usize,
     ) -> impl Future<Output = Result<Vec<u8>>> + Send;
 
     fn diff(

@@ -14,6 +14,7 @@ use super::ops::Record;
 use super::{App, Message, OpKind, RepoTab, Shortcut};
 use crate::features::code_view::{self, EditMessage, Leave};
 use crate::features::command_log::NoteKind;
+use crate::features::dialog::{Dialog, Opt, Tone};
 use crate::features::files;
 use crate::nav::Key;
 use crate::widgets::format;
@@ -64,18 +65,40 @@ impl App {
         tab.map(|tab| tab.repo.clone())
     }
 
-    pub(super) fn start_edit(&mut self, at: Viewer) -> Task<Message> {
-        let conflicted = self.viewer(at).is_some_and(|viewer| {
-            self.active_tab().is_some_and(|tab| {
-                tab.conflict_files
-                    .iter()
-                    .any(|file| file.as_path() == viewer.path())
-            })
-        });
+    /// The file in this viewer has conflicts, which the resolver is for.
+    pub(super) fn viewer_conflicted(&self, at: Viewer) -> bool {
+        let tab = match at {
+            Viewer::Window => self.active_tab(),
+            Viewer::Files(id) => self.tabs.iter().find(|tab| tab.repo.id() == id),
+        };
+        self.viewer(at)
+            .zip(tab)
+            .is_some_and(|(viewer, tab)| viewer.conflicted(&tab.conflict_files))
+    }
+
+    /// The resolver on the viewer's file. The Files tab stays as it is
+    /// behind it, edits too; the window closes.
+    pub(super) fn resolve_viewed(&mut self, at: Viewer) -> Task<Message> {
+        // Resolved meanwhile: the button is about to go.
+        if !self.viewer_conflicted(at) {
+            return Task::none();
+        }
+        match at {
+            Viewer::Window => self.leave_viewer(at, Leave::Resolve),
+            Viewer::Files(_) => self.left_viewer(at, Leave::Resolve),
+        }
+    }
+
+    /// `asked`: by the user, who is told when it is not possible.
+    pub(super) fn start_edit(&mut self, at: Viewer, asked: bool) -> Task<Message> {
+        let conflicted = self.viewer_conflicted(at);
+        if conflicted && !asked {
+            return Task::none();
+        }
         if conflicted {
             self.flash(
                 NoteKind::Info,
-                "this file has conflicts: resolve them in the working tree",
+                "this file has conflicts: `resolve` ( r ) opens the resolver",
             );
             return Task::none();
         }
@@ -83,8 +106,9 @@ impl App {
         let Some(viewer) = self.viewer_mut(at) else {
             return Task::none();
         };
-        match viewer.start_edit(&tokens) {
+        match viewer.start_edit(&tokens, asked) {
             Ok(task) => task.map(at.wrap()),
+            Err(_) if !asked => Task::none(),
             Err(why) => {
                 self.flash(NoteKind::Info, format!("can't edit: {why}"));
                 Task::none()
@@ -153,19 +177,14 @@ impl App {
                 .filter(|viewer| typing && !viewer.find_is_open())
                 .map_or_else(Task::none, |viewer| viewer.focus_editor().map(at.wrap()));
         }
-        // Another tab, or another file of the Files tab, is shown: it stays
-        // open where it is.
-        if let Some(tab) = self.tab_mut(id) {
-            if let Some(viewer) = &mut tab.parked_viewer
-                && viewer.request() == request
-            {
-                let _ = viewer.saved(result);
-                if !viewer.unsaved() {
-                    tab.parked_viewer = None;
-                }
-            } else if let Some(viewer) = tab.files.viewer_of(request) {
-                let _ = viewer.saved(result);
-                tab.files.drop_saved();
+        // Another tab is shown: it stays open where it is.
+        if let Some(tab) = self.tab_mut(id)
+            && let Some(viewer) = &mut tab.parked_viewer
+            && viewer.request() == request
+        {
+            let _ = viewer.saved(result);
+            if !viewer.unsaved() {
+                tab.parked_viewer = None;
             }
         }
         Task::none()
@@ -184,12 +203,38 @@ impl App {
             return Task::none();
         }
         let file = format::repo_path(viewer.path());
-        self.confirm(Confirm::delete(
-            "Discard edits",
-            vec![format!("Your edits to {file} are not saved.")],
-            "Discard",
-            Purpose::DiscardEdits(at, leave),
-        ))
+        let body = vec![format!("Your edits to {file} are not saved.")];
+        // To read the file again is to give them up.
+        if leave == Leave::Reload {
+            return self.confirm(Confirm::delete(
+                "Discard edits",
+                body,
+                "Discard",
+                Purpose::DiscardEdits(at, leave),
+            ));
+        }
+        let mut discard = Opt::new("discard").line("your edits are lost", Tone::Hint);
+        discard.dangerous = true;
+        let save = Opt::new("save")
+            .key('s')
+            .line("write the file; it is not staged", Tone::Hint);
+        let purpose = Purpose::LeaveEdits {
+            at,
+            leave,
+            save: true,
+        };
+        self.open_dialog(
+            Dialog::confirm("Save changes", body, "save", purpose).actions(vec![save, discard], 0),
+        )
+    }
+
+    /// Saves, then leaves; a save that fails stays with the edits.
+    pub(super) fn save_and_leave(&mut self, at: Viewer, leave: Leave) -> Task<Message> {
+        let Some(viewer) = self.viewer_mut(at) else {
+            return Task::none();
+        };
+        viewer.leave_after_save(leave);
+        self.on_code_view(at, code_view::Message::Edit(EditMessage::Save))
     }
 
     /// [`Self::leave_viewer`], nothing left to ask.
@@ -214,8 +259,38 @@ impl App {
                 ])
             }
             Leave::Close => {
+                if let Viewer::Files(id) = at {
+                    return self.closed_files(id);
+                }
                 self.code_dialog = None;
                 self.restore_focus()
+            }
+            Leave::Resolve => {
+                let Some(path) = self.viewer(at).map(|v| v.path().to_path_buf()) else {
+                    return Task::none();
+                };
+                if at == Viewer::Window {
+                    // Both would cover the resolver.
+                    self.code_dialog = None;
+                    self.find_in_files_open = false;
+                }
+                self.open_conflict(path)
+            }
+            Leave::Show(path, reveal) => {
+                let Viewer::Files(id) = at else {
+                    return Task::none();
+                };
+                let tokens = self.tokens.clone();
+                let Some(tab) = self.tab_mut(id) else {
+                    return Task::none();
+                };
+                // Its edits were saved or given up.
+                tab.files.viewer = None;
+                let shown = self.show_file(id, path, reveal);
+                let listed = self
+                    .tab_mut(id)
+                    .map_or_else(Task::none, |tab| tab.files.reveal_selected(&tokens));
+                Task::batch([listed.map(move |m| Message::Files(id, m)), shown])
             }
             Leave::FindInFiles(query) => {
                 self.code_dialog = None;
