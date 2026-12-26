@@ -13531,10 +13531,14 @@ fn worktree_cards_show_the_agent_working_in_them() {
             let colors = ui.app.theme();
             let mut sim = ui.simulator();
             let now = std::time::Instant::now();
-            let turn = crate::widgets::SPINNER.len();
+            let turn = if ui.app.tokens.look.line_icons {
+                crate::widgets::icon::ARC_STEPS
+            } else {
+                crate::widgets::SPINNER.len()
+            };
             let frames: Vec<_> = (0..=turn)
                 .map(|n| {
-                    sim.set_time(now + step * n as u32);
+                    sim.set_time(now + Duration::from_secs(1) * n as u32 / turn as u32);
                     sim.frame(&colors)
                 })
                 .collect();
