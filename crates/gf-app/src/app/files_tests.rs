@@ -3,9 +3,10 @@
 
 use std::sync::Arc;
 
-use super::keyboard_tests::{chord, command_enter, dialog_title, find_text, press};
+use super::keyboard_tests::{chord, command_enter, dialog_title, find_text, input, press};
 use super::ui_sweep::{Fixture, Ui};
 use super::*;
+use crate::features::changes::Group;
 use crate::features::code_view::{self, EditMessage, Message as Code};
 use crate::features::diff_view::Role;
 use crate::features::files::Message as Files;
@@ -187,79 +188,109 @@ async fn the_keys_walk_the_folders_and_go_on_to_the_file() {
         press(&mut ui, Key::Down).await;
     }
 
-    // ⏎ on a file goes to it, `e` edits it, Esc goes back step by step.
+    // ⏎ on a file types in it, Esc goes back to the list.
+    assert!(viewer(&ui).editing(), "without being asked");
+    assert_eq!(ui.app.pane(), Pane::Tree, "the list keeps the keys");
     press(&mut ui, Key::Enter).await;
     assert_eq!(ui.app.pane(), Pane::File);
-    press(&mut ui, Key::Char('e')).await;
+    chord(&mut ui, Shortcut::Escape).await;
     assert!(viewer(&ui).editing());
-    chord(&mut ui, Shortcut::Escape).await;
-    assert!(!viewer(&ui).editing());
-    chord(&mut ui, Shortcut::Escape).await;
     assert_eq!(ui.app.pane(), Pane::Tree);
     chord(&mut ui, Shortcut::FindInFile).await;
     assert!(viewer(&ui).find_is_open(), "⌘F searches the shown file");
-    chord(&mut ui, Shortcut::Escape).await;
+    send(&mut ui, Files::Viewer(Code::FindClose)).await;
     assert!(!viewer(&ui).find_is_open());
     assert!(state(&ui).shown);
     chord(&mut ui, Shortcut::ToggleLocal).await;
     assert_eq!(ui.app.tabs[0].git_view(), Some(Role::Local));
 }
 
-#[tokio::test]
-async fn edits_wait_while_other_files_are_shown() {
+/// `discard` in the question about unsaved edits.
+async fn discard(ui: &mut Ui) {
+    let _ = ui.send(Message::Dialog(dialog::Message::Pick(1))).await;
+}
+
+/// `src/two.rs` with `// mine` typed at its top.
+async fn edited() -> Ui {
     let mut ui = files().await;
     select(&mut ui, "src/two.rs").await;
     send(&mut ui, Files::Viewer(Code::StartEdit)).await;
     typed(&mut ui, "// mine\n").await;
-    assert!(viewer(&ui).unsaved());
+    ui
+}
 
-    select(&mut ui, "top.md").await;
-    assert!(ui.app.dialog.is_none(), "nothing is lost, nothing is asked");
-    assert!(!viewer(&ui).editing());
-    assert!(ui.shows("●"), "marked in the list");
+#[tokio::test]
+async fn picking_another_file_offers_to_save_first() {
+    let mut ui = edited().await;
     assert!(ui.app.quit_at_stake());
+    let two = std::path::Path::new("src/two.rs");
 
-    select(&mut ui, "src/two.rs").await;
-    assert!(viewer(&ui).unsaved(), "back with its edits");
-    chord(&mut ui, Shortcut::Save).await;
-    assert!(!viewer(&ui).unsaved());
-    assert_eq!(on_disk(&ui, "src/two.rs"), "// mine\nfn two() {}\n");
+    // Cancelled: nothing moved, and typing goes on.
+    send(&mut ui, Files::Select("top.md".into())).await;
+    assert_eq!(dialog_title(&ui), Some("Save changes"));
     chord(&mut ui, Shortcut::Escape).await;
-    assert!(!viewer(&ui).editing());
-    assert_eq!(text(&mut ui), "// mine\nfn two() {}\n");
+    assert_eq!(state(&ui).selected(), Some(two));
+    assert!(viewer(&ui).unsaved());
+    assert_eq!(ui.app.pane(), Pane::File);
 
-    // gf's own ⌘Z takes the save back, and the shown file follows.
+    // A right click asks too, without a menu for the file not shown.
+    send(&mut ui, Files::FileMenu("top.md".into())).await;
+    assert_eq!(dialog_title(&ui), Some("Save changes"));
+    assert!(ui.app.menu.is_none());
+
+    // ⏎ saves and goes on to the file.
+    chord(&mut ui, Shortcut::Enter).await;
+    assert_eq!(on_disk(&ui, "src/two.rs"), "// mine\nfn two() {}\n");
+    assert_eq!(viewer(&ui).path(), std::path::Path::new("top.md"));
+    assert_eq!(state(&ui).selected(), Some(viewer(&ui).path()));
+    assert_eq!(text(&mut ui), "# top\n");
+
+    // gf's own ⌘Z takes the save back.
     let _ = ui.send(Message::Undo).await;
     assert_eq!(on_disk(&ui, "src/two.rs"), "fn two() {}\n");
-    assert_eq!(text(&mut ui), "fn two() {}\n");
+}
+
+#[tokio::test]
+async fn a_save_that_fails_stays_with_the_edits() {
+    let mut ui = edited().await;
+    ui.fixture.repo.write("src/two.rs", "outside\n");
+    send(&mut ui, Files::Select("top.md".into())).await;
+    chord(&mut ui, Shortcut::Enter).await;
+    assert!(viewer(&ui).unsaved(), "not lost, not left");
+    assert!(ui.shows("not saved: the file changed on disk"));
+    assert_eq!(on_disk(&ui, "src/two.rs"), "outside\n");
+    send(&mut ui, Files::Select("top.md".into())).await;
+    discard(&mut ui).await;
+    assert_eq!(viewer(&ui).path(), std::path::Path::new("top.md"));
+    assert_eq!(on_disk(&ui, "src/two.rs"), "outside\n");
 }
 
 #[tokio::test]
 async fn unsaved_edits_are_only_dropped_when_agreed() {
-    let mut ui = files().await;
-    select(&mut ui, "src/two.rs").await;
-    send(&mut ui, Files::Viewer(Code::StartEdit)).await;
-    typed(&mut ui, "x").await;
-    select(&mut ui, "top.md").await;
-    let _ = ui.send(Message::CloseFiles).await;
-    assert_eq!(dialog_title(&ui), Some("Close files"));
-    assert!(ui.shows("src/two.rs"));
-    chord(&mut ui, Shortcut::Escape).await;
-    assert!(state(&ui).open, "cancelled");
+    let mut ui = edited().await;
     let _ = ui.app.close_tab(0);
     assert_eq!(dialog_title(&ui), Some("Close tab"));
     chord(&mut ui, Shortcut::Escape).await;
 
-    // Leaving the editor asks for the shown file only.
-    select(&mut ui, "src/two.rs").await;
-    chord(&mut ui, Shortcut::Escape).await;
-    assert_eq!(dialog_title(&ui), None, "the list has the keys");
+    // Esc only leaves the text; `discard` asks.
     press(&mut ui, Key::Enter).await;
     chord(&mut ui, Shortcut::Escape).await;
+    assert_eq!(dialog_title(&ui), None, "nothing is lost");
+    assert!(viewer(&ui).unsaved());
+    let _ = ui.click("[ discard ]").await;
     assert_eq!(dialog_title(&ui), Some("Discard edits"));
     let _ = ui.send(Message::Dialog(dialog::Message::Submit)).await;
-    assert!(!viewer(&ui).editing());
+    assert!(!viewer(&ui).unsaved());
+
+    // Closing the tab offers to save as well.
+    typed(&mut ui, "x").await;
     let _ = ui.send(Message::CloseFiles).await;
+    assert_eq!(dialog_title(&ui), Some("Save changes"));
+    assert!(ui.shows("src/two.rs"));
+    chord(&mut ui, Shortcut::Escape).await;
+    assert!(state(&ui).open, "cancelled");
+    let _ = ui.send(Message::CloseFiles).await;
+    discard(&mut ui).await;
     assert!(!state(&ui).open);
     assert_eq!(on_disk(&ui, "src/two.rs"), "fn two() {}\n");
 }
@@ -304,8 +335,489 @@ async fn an_edited_file_keeps_its_edits_when_it_changes_on_disk() {
     let _ = ui.click("[ reload ]").await;
     assert_eq!(dialog_title(&ui), Some("Discard edits"));
     let _ = ui.send(Message::Dialog(dialog::Message::Submit)).await;
-    assert!(!viewer(&ui).editing());
+    assert!(viewer(&ui).editing() && !viewer(&ui).unsaved());
     assert_eq!(text(&mut ui), "outside\n");
+}
+
+#[tokio::test]
+async fn an_editor_without_edits_follows_the_disk() {
+    let mut ui = files().await;
+    select(&mut ui, "top.md").await;
+    assert!(viewer(&ui).editing());
+    ui.fixture.repo.write("top.md", "# outside\n");
+    chord(&mut ui, Shortcut::Refresh).await;
+    // What is typed is added to the new text, and saving is not refused.
+    typed(&mut ui, "mine ").await;
+    chord(&mut ui, Shortcut::Save).await;
+    assert_eq!(on_disk(&ui, "top.md"), "mine # outside\n");
+    // The read after the save leaves the steps to undo alone.
+    send(&mut ui, Files::Viewer(Code::Edit(EditMessage::Undo))).await;
+    assert!(viewer(&ui).unsaved());
+    chord(&mut ui, Shortcut::Save).await;
+    assert_eq!(on_disk(&ui, "top.md"), "# outside\n");
+}
+
+#[tokio::test]
+async fn long_files_are_edited_once_clicked() {
+    let mut ui = Ui::open_with(|repo| {
+        repo.write("long.txt", &"a line\n".repeat(2_001));
+    })
+    .await;
+    let _ = ui.send(Message::ShowFiles).await;
+    select(&mut ui, "long.txt").await;
+    assert!(!viewer(&ui).editing(), "its editor takes a while to open");
+    assert!(
+        ui.shows("save") && !ui.shows("[ edit"),
+        "nothing to turn on"
+    );
+    ui.settle();
+    let mut line = (ui.targets().into_iter())
+        .find(|t| t.label.trim() == "3")
+        .expect("the third line's number");
+    line.at.x += 200.0;
+    ui.click_into(&line).await;
+    assert!(viewer(&ui).editing());
+    typed(&mut ui, "!").await;
+    chord(&mut ui, Shortcut::Save).await;
+    let text = on_disk(&ui, "long.txt");
+    assert_eq!(text.lines().nth(2), Some("a line!"), "where it was clicked");
+}
+
+#[tokio::test]
+async fn a_click_in_the_viewers_window_types_there_but_not_beside_blame() {
+    let mut ui = Ui::open().await;
+    let version = gf_git::FileVersion::WorkTree;
+    let open = ui.app.open_code_view("a.txt".into(), version, None);
+    let _ = ui.finish(open).await;
+    let editing = |ui: &Ui| ui.app.code_dialog.as_ref().is_some_and(|v| v.editing());
+    let click = async |ui: &mut Ui| {
+        ui.settle();
+        let mut line = (ui.targets().into_iter())
+            .rfind(|t| t.label.trim() == "3")
+            .expect("the third line's number");
+        line.at.x += 200.0;
+        ui.click_into(&line).await;
+    };
+    let _ = ui.send(Message::CodeDialog(Code::ToggleBlame)).await;
+    click(&mut ui).await;
+    assert!(!editing(&ui), "blame stays");
+    let _ = ui.send(Message::CodeDialog(Code::ToggleBlame)).await;
+    click(&mut ui).await;
+    assert!(editing(&ui));
+}
+
+#[tokio::test]
+async fn files_too_large_to_edit_say_so() {
+    let mut ui = Ui::open_with(|repo| {
+        repo.write("huge.txt", &"a line\n".repeat(5_001));
+    })
+    .await;
+    let _ = ui.send(Message::ShowFiles).await;
+    select(&mut ui, "huge.txt").await;
+    assert!(ui.shows("read only") && !ui.shows("[ save"));
+}
+
+/// `icon.svg`, `photo.png` and a broken `cut.png`.
+async fn pictures() -> Ui {
+    let mut ui = Ui::open_with(|repo| {
+        let mut pixels = image::RgbaImage::new(320, 200);
+        for (x, y, pixel) in pixels.enumerate_pixels_mut() {
+            let inside = (x.abs_diff(160)).pow(2) + (y.abs_diff(100)).pow(2) < 90 * 90;
+            let red = u8::try_from(x * 255 / 320).expect("a byte");
+            *pixel = image::Rgba([red, 120, 200, if inside { 255 } else { 0 }]);
+        }
+        pixels.save(repo.path().join("photo.png")).expect("png");
+        let whole = std::fs::read(repo.path().join("photo.png")).expect("png");
+        std::fs::write(repo.path().join("cut.png"), &whole[..60]).expect("cut");
+        repo.write(
+            "icon.svg",
+            "<svg xmlns=\"http://www.w3.org/2000/svg\" width=\"16\" height=\"16\">\n\
+             <circle cx=\"8\" cy=\"8\" r=\"7\" fill=\"#e5484d\"/>\n</svg>\n",
+        );
+    })
+    .await;
+    let _ = ui.send(Message::ShowFiles).await;
+    ui
+}
+
+#[tokio::test]
+async fn drawings_whose_text_is_not_edited_are_drawn_and_read() {
+    let svg = |filler: &str| {
+        format!(
+            "<svg xmlns=\"http://www.w3.org/2000/svg\" width=\"16\" height=\"16\">\
+             <rect width=\"8\" height=\"8\"/>{filler}</svg>"
+        )
+    };
+    let mut ui = Ui::open_with(|repo| {
+        repo.write("minified.svg", &svg(&"<g></g>".repeat(4_000)));
+        repo.write("large.svg", &svg(&"<!-- x -->\n".repeat(5_001)));
+    })
+    .await;
+    let _ = ui.send(Message::ShowFiles).await;
+    select(&mut ui, "minified.svg").await;
+    assert!(ui.shows("16 × 16 · SVG"), "one line of 28 KB");
+
+    select(&mut ui, "large.svg").await;
+    assert!(ui.shows("16 × 16 · SVG"));
+    let _ = ui.click("[ source").await;
+    assert!(!viewer(&ui).editing() && viewer(&ui).has_text());
+    assert!(ui.shows("read only"));
+    let _ = ui.click("[ preview ]").await;
+    assert!(ui.shows("16 × 16 · SVG"));
+}
+
+#[tokio::test]
+async fn blame_is_beside_the_text_of_a_drawing_in_the_viewers_window() {
+    let mut ui = pictures().await;
+    let version = gf_git::FileVersion::WorkTree;
+    let open = ui.app.open_code_view("icon.svg".into(), version, None);
+    let _ = ui.finish(open).await;
+    let shown = |ui: &Ui| {
+        let viewer = ui.app.code_dialog.as_ref().expect("the window");
+        (viewer.can_blame(), viewer.editing())
+    };
+    assert_eq!(shown(&ui), (false, false), "a picture");
+    let _ = ui.send(Message::CodeDialog(Code::ShowSource)).await;
+    assert_eq!(shown(&ui), (true, false));
+    let _ = ui.click("[ preview ]").await;
+    assert_eq!(shown(&ui), (false, false));
+}
+
+/// The line `pattern` finds in `path`, picked in Find in Files as a regex.
+async fn found_by_regex(ui: &mut Ui, pattern: &str) {
+    use crate::features::find_in_files::{Message as Find, Toggle};
+    chord(ui, Shortcut::FindInFiles).await;
+    let _ = ui
+        .send(Message::FindInFiles(Find::Toggle(Toggle::Regex)))
+        .await;
+    find_text(ui, pattern).await;
+    press(ui, Key::Enter).await;
+}
+
+#[tokio::test]
+async fn a_line_found_by_a_regex_is_marked_once_and_not_gone_back_to() {
+    let mut ui = pictures().await;
+    found_by_regex(&mut ui, "<cir.le").await;
+    assert_eq!(viewer(&ui).marked_line(), Some(1));
+    send(&mut ui, Files::Viewer(Code::StartEdit)).await;
+    typed(&mut ui, " ").await;
+    assert_eq!(viewer(&ui).marked_line(), None, "until something is typed");
+    chord(&mut ui, Shortcut::Save).await;
+    let _ = ui.click("[ preview ]").await;
+    assert!(ui.shows("16 × 16 · SVG"), "not its text again");
+}
+
+#[tokio::test]
+async fn the_keys_beside_an_editor_that_opened_by_itself_still_work() {
+    let mut ui = files().await;
+    chord(&mut ui, Shortcut::FindInFiles).await;
+    find_text(&mut ui, "fn two").await;
+    press(&mut ui, Key::Enter).await;
+    assert!(viewer(&ui).editing());
+    assert_eq!(ui.app.pane(), Pane::File);
+    chord(&mut ui, Shortcut::SelectAll).await;
+    let copied = ui.send(input(Some(Shortcut::Copy), None)).await;
+    assert_eq!(copied.clipboard, 1);
+
+    // ⌘Z is gf's own while the editor has nothing to undo.
+    typed(&mut ui, "fn mine() {}\n").await;
+    chord(&mut ui, Shortcut::Save).await;
+    select(&mut ui, "top.md").await;
+    ui.app.focus_pane(Pane::File);
+    chord(&mut ui, Shortcut::Undo).await;
+    assert_eq!(on_disk(&ui, "src/two.rs"), "fn two() {}\n");
+}
+
+/// `both.txt` in the Files tab, edited on both sides of a merge to come.
+async fn before_a_conflict() -> Ui {
+    let mut ui = Ui::open_with(|repo| {
+        repo.write("both.txt", "base\n");
+        repo.commit_all("base");
+        repo.git(&["switch", "-qc", "side"]);
+        repo.write("both.txt", "side\n");
+        repo.commit_all("side");
+        repo.git(&["switch", "-q", "-"]);
+        repo.write("both.txt", "here\n");
+        repo.commit_all("here");
+    })
+    .await;
+    let _ = ui.send(Message::ShowFiles).await;
+    select(&mut ui, "both.txt").await;
+    ui
+}
+
+async fn merge_side(ui: &mut Ui) {
+    let _ = ui.fixture.repo.git_output(&["merge", "side"]);
+    chord(ui, Shortcut::Refresh).await;
+}
+
+/// The working tree with this file's changes shown.
+async fn changed(ui: &mut Ui, path: &str, group: Group) {
+    let _ = ui.send(Message::CodeView(Role::Local)).await;
+    let pick = crate::features::changes::Message::Select(path.into(), group);
+    let _ = ui.send(Message::Changes(pick)).await;
+}
+
+#[tokio::test]
+async fn a_diff_says_when_whitespace_changes_are_left_out() {
+    let mut ui = files().await;
+    changed(&mut ui, "a.txt", Group::Unstaged).await;
+    let _ = ui.click("[␣]").await;
+    let _ = ui.click("[ ␣ whitespace ignored ]").await;
+    assert!(ui.shows("[␣]"));
+}
+
+#[tokio::test]
+async fn a_changed_file_is_opened_in_the_files_tab_at_its_change() {
+    let lines = |changed: &str| {
+        let line = |i| {
+            if i == 60 {
+                format!("{changed}\n")
+            } else {
+                format!("{i}\n")
+            }
+        };
+        (1..=80).map(line).collect::<String>()
+    };
+    let mut ui = Ui::open_with(|repo| {
+        repo.write("long.txt", &lines("old"));
+        repo.write("gone.txt", "gone\n");
+        repo.commit_all("long");
+        repo.write("long.txt", &lines("new"));
+        repo.write("fresh.txt", "one\ntwo\n");
+        std::fs::remove_file(repo.path().join("gone.txt")).expect("removed");
+    })
+    .await;
+    let front = |ui: &Ui| ui.app.tabs[0].files_in_front();
+
+    changed(&mut ui, "long.txt", Group::Unstaged).await;
+    assert!(!ui.shows("✕"), "nothing to close");
+    let _ = ui.click("✎").await;
+    assert!(front(&ui));
+    assert_eq!(viewer(&ui).path(), std::path::Path::new("long.txt"));
+    assert_eq!(viewer(&ui).marked_line(), Some(59));
+
+    // The key, from the list and from the diff; a new file from its top.
+    for pane in [Pane::Changes, Pane::Diff] {
+        changed(&mut ui, "fresh.txt", Group::Untracked).await;
+        ui.app.focus_pane(pane);
+        press(&mut ui, Key::Char('e')).await;
+        assert!(front(&ui), "{pane:?}");
+        assert_eq!(viewer(&ui).path(), std::path::Path::new("fresh.txt"));
+        assert_eq!(viewer(&ui).marked_line(), None);
+    }
+
+    changed(&mut ui, "gone.txt", Group::Unstaged).await;
+    press(&mut ui, Key::Char('e')).await;
+    assert!(!front(&ui), "there is no file to open");
+}
+
+#[tokio::test]
+async fn the_diff_header_has_keys_from_the_list_and_the_diff() {
+    let mut ui = pictures().await;
+    for pane in [Pane::Changes, Pane::Diff] {
+        changed(&mut ui, "a.txt", Group::Unstaged).await;
+        ui.app.focus_pane(pane);
+        assert!(!ui.shows("whitespace ignored"));
+        press(&mut ui, Key::Char('w')).await;
+        assert!(ui.shows("whitespace ignored"), "{pane:?}");
+        press(&mut ui, Key::Char('w')).await;
+        assert!(!ui.shows("whitespace ignored"), "{pane:?}");
+
+        press(&mut ui, Key::Char('f')).await;
+        assert!(ui.app.code_dialog.is_some(), "{pane:?}");
+        assert!(ui.shows("DIFF VIEW"));
+        chord(&mut ui, Shortcut::Escape).await;
+        assert!(ui.app.code_dialog.is_none());
+    }
+}
+
+/// The file the resolver is open on.
+fn resolving(ui: &Ui) -> Option<&std::path::Path> {
+    assert_eq!(ui.app.tabs[0].git_view(), Some(Role::Local));
+    ui.app.tabs[0].conflict.as_ref().map(|open| &*open.path)
+}
+
+#[tokio::test]
+async fn a_file_with_conflicts_leads_to_the_resolver() {
+    let both = std::path::Path::new("both.txt");
+    let mut ui = before_a_conflict().await;
+    assert!(!ui.shows("[ resolve"));
+    merge_side(&mut ui).await;
+    assert!(ui.shows("1 conflict") && !ui.shows("✓ clean"));
+    let _ = ui.click("[ resolve").await;
+    assert_eq!(resolving(&ui), Some(both));
+
+    // The key does the same, from the file only.
+    chord(&mut ui, Shortcut::Escape).await;
+    assert_eq!(resolving(&ui), None);
+    let _ = ui.click("≡ FILES").await;
+    ui.app.focus_pane(Pane::File);
+    press(&mut ui, Key::Char('r')).await;
+    assert_eq!(resolving(&ui), Some(both));
+
+    // The window closes, or it would cover the resolver.
+    chord(&mut ui, Shortcut::Escape).await;
+    let version = gf_git::FileVersion::WorkTree;
+    let open = ui.app.open_code_view(both.into(), version, None);
+    let _ = ui.finish(open).await;
+    press(&mut ui, Key::Char('r')).await;
+    assert!(ui.app.code_dialog.is_none());
+    assert_eq!(resolving(&ui), Some(both));
+}
+
+#[tokio::test]
+async fn edits_from_before_a_conflict_wait_behind_the_resolver() {
+    let mut ui = before_a_conflict().await;
+    let _ = ui.fixture.repo.git_output(&["merge", "side"]);
+    typed(&mut ui, "mine ").await;
+    chord(&mut ui, Shortcut::Refresh).await;
+    let _ = ui.click("[ resolve").await;
+    assert_eq!(dialog_title(&ui), None);
+    assert!(resolving(&ui).is_some());
+    chord(&mut ui, Shortcut::Escape).await;
+    let _ = ui.click("≡ FILES").await;
+    assert!(ui.app.tabs[0].files_in_front());
+    assert!(viewer(&ui).unsaved());
+}
+
+#[tokio::test]
+async fn a_conflict_closes_the_editor_until_it_is_resolved() {
+    let mut ui = before_a_conflict().await;
+    assert!(viewer(&ui).editing());
+    merge_side(&mut ui).await;
+    assert!(!viewer(&ui).editing(), "its marks are for the resolver");
+    assert!(text(&mut ui).contains("<<<<<<<"));
+
+    ui.fixture.repo.write("both.txt", "both\n");
+    ui.fixture.repo.git(&["add", "both.txt"]);
+    chord(&mut ui, Shortcut::Refresh).await;
+    assert!(viewer(&ui).editing());
+}
+
+#[tokio::test]
+async fn tab_goes_past_an_editor_that_opened_by_itself() {
+    let mut ui = files().await;
+    ui.moves_focus = true;
+    select(&mut ui, "top.md").await;
+    assert!(viewer(&ui).editing());
+    ui.app.focus_pane(Pane::Tree);
+    let tab = || iced::keyboard::Key::Named(iced::keyboard::key::Named::Tab);
+    for _ in 0..2 {
+        let _ = ui
+            .key(tab(), iced::keyboard::Modifiers::empty(), None)
+            .await;
+        // The widgets got it first; now gf.
+        press(&mut ui, Key::Tab).await;
+    }
+    assert!(!viewer(&ui).unsaved(), "no indent");
+    assert_eq!(ui.app.pane(), Pane::Sidebar);
+}
+
+#[tokio::test]
+async fn a_file_that_comes_back_is_edited_again() {
+    let mut ui = files().await;
+    select(&mut ui, "top.md").await;
+    let path = ui.app.tabs[0].repo.cwd().join("top.md");
+    std::fs::remove_file(&path).expect("removed");
+    chord(&mut ui, Shortcut::Refresh).await;
+    assert!(!viewer(&ui).editing());
+    std::fs::write(&path, "# back\n").expect("written");
+    chord(&mut ui, Shortcut::Refresh).await;
+    assert!(viewer(&ui).editing());
+    assert_eq!(text(&mut ui), "# back\n");
+}
+
+#[tokio::test]
+async fn images_are_shown_and_not_edited() {
+    let mut ui = pictures().await;
+    select(&mut ui, "photo.png").await;
+    assert!(ui.shows("320 × 200 · PNG"));
+    assert!(!viewer(&ui).editing() && !ui.shows("save"));
+    press(&mut ui, Key::Enter).await;
+    assert_eq!(ui.app.pane(), Pane::File);
+    press(&mut ui, Key::Char('e')).await;
+    assert!(!viewer(&ui).editing());
+    chord(&mut ui, Shortcut::FindInFile).await;
+    assert!(ui.app.find_in_files_open, "no text to search in this one");
+    chord(&mut ui, Shortcut::Escape).await;
+
+    select(&mut ui, "cut.png").await;
+    assert!(ui.shows("This image cannot be shown"));
+}
+
+#[tokio::test]
+async fn a_drawing_is_shown_until_its_text_is_asked_for() {
+    let mut ui = pictures().await;
+    select(&mut ui, "icon.svg").await;
+    assert!(ui.shows("16 × 16 · SVG"));
+    assert!(!viewer(&ui).editing());
+    press(&mut ui, Key::Char('e')).await;
+    assert!(viewer(&ui).editing());
+    typed(&mut ui, "<!-- mine -->").await;
+    chord(&mut ui, Shortcut::Save).await;
+    assert!(on_disk(&ui, "icon.svg").starts_with("<!-- mine --><svg"));
+    let _ = ui.click("[ preview ]").await;
+    assert!(ui.shows("16 × 16 · SVG"));
+
+    // A line found in it is one of its text.
+    chord(&mut ui, Shortcut::FindInFiles).await;
+    find_text(&mut ui, "circle").await;
+    press(&mut ui, Key::Enter).await;
+    assert!(viewer(&ui).editing() && !ui.shows("16 × 16"));
+    assert_eq!(viewer(&ui).find_state().2, Some(1));
+}
+
+/// `GF_SHOT_DIR=<dir> cargo test -p gf-app shots_of_pictures`.
+#[tokio::test]
+async fn shots_of_pictures() {
+    let Some(dir) = shots() else { return };
+    let mut ui = pictures().await;
+    for theme in ["dark", "studio-dark", "studio-light"] {
+        ui.app.set_theme(theme);
+        for file in ["photo.png", "icon.svg", "a.txt"] {
+            select(&mut ui, file).await;
+            ui.shoot(&dir, &format!("picture-{theme}-{file}"));
+        }
+        typed(&mut ui, "mine ").await;
+        send(&mut ui, Files::Select("b.txt".into())).await;
+        ui.shoot(&dir, &format!("save-question-{theme}"));
+        discard(&mut ui).await;
+    }
+    found_by_regex(&mut ui, "<cir.le").await;
+    for theme in ["dark", "studio-dark", "studio-light"] {
+        ui.app.set_theme(theme);
+        ui.shoot(&dir, &format!("marked-line-{theme}"));
+    }
+    let mut ui = before_a_conflict().await;
+    merge_side(&mut ui).await;
+    for theme in ["dark", "studio-dark", "studio-light"] {
+        ui.app.set_theme(theme);
+        ui.shoot(&dir, &format!("conflicted-file-{theme}"));
+    }
+    let mut ui = pictures().await;
+    changed(&mut ui, "a.txt", Group::Unstaged).await;
+    for theme in ["dark", "studio-dark", "studio-light"] {
+        ui.app.set_theme(theme);
+        ui.shoot(&dir, &format!("changed-file-{theme}"));
+    }
+    let toggle = crate::features::diff_view::Message::ToggleWhitespace;
+    let _ = ui.send(Message::LocalDiff(toggle)).await;
+    for theme in ["dark", "studio-dark", "studio-light"] {
+        ui.app.set_theme(theme);
+        ui.shoot(&dir, &format!("ignored-whitespace-{theme}"));
+    }
+    ui.app.set_theme("dark");
+    let _ = ui.click("⛶").await;
+    for (theme, split) in [
+        ("studio-dark", false),
+        ("studio-light", true),
+        ("dark", true),
+    ] {
+        ui.app.set_theme(theme);
+        let _ = ui.send(Message::CodeDialog(Code::SetSplit(split))).await;
+        ui.shoot(&dir, &format!("diff-view-{theme}"));
+    }
 }
 
 #[tokio::test]
@@ -388,7 +900,9 @@ async fn shots_of_the_files_tab() {
     }
     send(&mut ui, Files::Viewer(Code::StartEdit)).await;
     typed(&mut ui, "// mine\n").await;
-    select(&mut ui, "src/two.rs").await;
+    ui.shoot(&dir, "files-unsaved-studio-dark");
+    send(&mut ui, Files::Select("src/two.rs".into())).await;
+    discard(&mut ui).await;
     send(&mut ui, Files::Viewer(Code::StartEdit)).await;
     ui.shoot(&dir, "files-editing-studio-dark");
     ui.app.set_theme("dark");
@@ -528,18 +1042,12 @@ async fn a_match_in_a_file_with_unsaved_edits_is_gone_to() {
     select(&mut ui, "src/deep/er/one.rs").await;
     send(&mut ui, Files::Viewer(Code::StartEdit)).await;
     typed(&mut ui, "// mine\n").await;
-    // Shown already, then waiting behind another file.
-    for elsewhere in [false, true] {
-        if elsewhere {
-            select(&mut ui, "top.md").await;
-        }
-        chord(&mut ui, Shortcut::FindInFiles).await;
-        find_text(&mut ui, "needle()").await;
-        press(&mut ui, Key::Enter).await;
-        assert!(viewer(&ui).unsaved());
-        let found = viewer(&ui).find_state();
-        assert_eq!(found, (true, "needle()".into(), Some(2)));
-    }
+    chord(&mut ui, Shortcut::FindInFiles).await;
+    find_text(&mut ui, "needle()").await;
+    press(&mut ui, Key::Enter).await;
+    assert!(ui.app.dialog.is_none() && viewer(&ui).unsaved());
+    let found = viewer(&ui).find_state();
+    assert_eq!(found, (true, "needle()".into(), Some(2)));
     typed(&mut ui, "other()").await;
     chord(&mut ui, Shortcut::Save).await;
     assert_eq!(
@@ -550,20 +1058,18 @@ async fn a_match_in_a_file_with_unsaved_edits_is_gone_to() {
 }
 
 #[tokio::test]
-async fn discarding_edits_shows_what_changed_on_disk_while_they_waited() {
-    let mut ui = files().await;
-    select(&mut ui, "top.md").await;
-    send(&mut ui, Files::Viewer(Code::StartEdit)).await;
-    typed(&mut ui, "mine ").await;
-    select(&mut ui, "src/two.rs").await;
-    let path = ui.app.tabs[0].repo.cwd().join("top.md");
-    std::fs::write(&path, "outside\n").expect("write");
-    chord(&mut ui, Shortcut::Refresh).await;
-    select(&mut ui, "top.md").await;
-    let leave = Code::Leave(code_view::Leave::View);
-    send(&mut ui, Files::Viewer(leave)).await;
-    let _ = ui.send(Message::Dialog(dialog::Message::Submit)).await;
-    assert_eq!(text(&mut ui), "outside\n");
+async fn a_match_in_another_file_is_shown_once_the_edits_are_saved() {
+    let mut ui = edited().await;
+    chord(&mut ui, Shortcut::FindInFiles).await;
+    find_text(&mut ui, "needle()").await;
+    press(&mut ui, Key::Enter).await;
+    assert_eq!(dialog_title(&ui), Some("Save changes"));
+    chord(&mut ui, Shortcut::Enter).await;
+    assert_eq!(on_disk(&ui, "src/two.rs"), "// mine\nfn two() {}\n");
+    let one = std::path::Path::new("src/deep/er/one.rs");
+    assert_eq!(viewer(&ui).path(), one);
+    assert_eq!(viewer(&ui).find_state(), (true, "needle()".into(), Some(1)));
+    assert!(ui.shows("one.rs"));
 }
 
 /// A linked worktree on the merged branch `done`, its tab holding unsaved

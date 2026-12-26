@@ -753,8 +753,7 @@ pub(super) async fn file_edited() -> Ui {
     ui
 }
 
-/// The Files tab with a folder open, `a.txt` shown and edits waiting in
-/// another file.
+/// The Files tab with a folder open and unsaved edits in `b.txt`.
 pub(super) async fn files_shown() -> Ui {
     use crate::features::code_view::{EditMessage, Message as Code};
     use crate::features::files::Message as Files;
@@ -768,7 +767,6 @@ pub(super) async fn files_shown() -> Ui {
         Files::Select("b.txt".into()),
         Files::Viewer(Code::StartEdit),
         Files::Viewer(Code::Edit(edit)),
-        Files::Select("a.txt".into()),
     ] {
         let _ = ui.send(Message::Files(id, m)).await;
     }

@@ -34,7 +34,9 @@ pub use ops::both_changed::{TreeAt, TreePair};
 pub use ops::branch::{left_on, left_on_branch, switch_blockers};
 pub use ops::commit::CommitOptions;
 pub use ops::conflict::{ConflictDocument, Content, Side};
-pub use ops::diff::{DIFF_LIMIT, DiffOptions, DiffTarget, FILE_PREVIEW_LIMIT, FileVersion};
+pub use ops::diff::{
+    DIFF_LIMIT, DiffOptions, DiffTarget, FILE_PREVIEW_LIMIT, FileVersion, IMAGE_PREVIEW_LIMIT,
+};
 pub use ops::grep::{
     FILE_LIST_LIMIT, FileList, GREP_LIMIT, GREP_LINE_BYTES, GrepMatch, GrepQuery, GrepResult,
 };

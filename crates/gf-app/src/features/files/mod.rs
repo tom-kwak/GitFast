@@ -2,7 +2,7 @@
 //! picked one on the right.
 //!
 //! ```text
-//! ┌ FILES (214) ── find ⌘⇧F ┬ crates/gf-app/src/main.rs          edit ┐
+//! ┌ FILES (214) ── find ⌘⇧F ┬ crates/gf-app/src/main.rs       save ⌘S ┐
 //! │ ▾ crates/ (190)         │   1  fn main() {                        │
 //! │   ▾ gf-app/src/ (120)   │   2      gf_app::run();                 │
 //! │       main.rs         ● │   3  }                                  │
@@ -11,9 +11,8 @@
 //!
 //! The right side is the file viewer ([`code_view::State`]), which reads
 //! and edits the file. The app runs its messages, as it does the ones of
-//! the viewer's own window. Edits not saved when another file is picked
-//! stay in [`State::waiting`] and come back with their file, so moving
-//! through the list never asks anything.
+//! the viewer's own window. With edits not saved, picking another file asks
+//! whether to save them first.
 
 use std::collections::HashSet;
 use std::path::{Path, PathBuf};
@@ -108,8 +107,6 @@ pub struct State {
     pub viewer: Option<code_view::State>,
     /// The shown file may have changed on disk since it was read.
     stale: bool,
-    /// Files with unsaved edits, left for another file.
-    waiting: Vec<code_view::State>,
 }
 
 #[derive(Debug, Clone)]
@@ -202,49 +199,24 @@ impl State {
         self.selected.as_deref()
     }
 
-    /// Leaves the shown file for `path`. Its unsaved edits wait; true when
-    /// those of `path` were waiting and are back.
-    pub fn pick(&mut self, path: &Path) -> bool {
-        if let Some(mut viewer) = self.viewer.take().filter(code_view::State::unsaved) {
-            // A search would wait for results that go to the shown file.
-            let _ = viewer.update(code_view::Message::FindClose);
-            self.waiting.push(viewer);
-        }
+    /// Puts a file on the right.
+    pub fn show(&mut self, viewer: code_view::State) {
         self.folder = None;
-        self.selected = Some(path.to_path_buf());
-        let waiting = self.waiting.iter().position(|v| v.path() == path);
-        self.viewer = waiting.map(|at| self.waiting.remove(at));
-        // Nobody watched the disk for the ones waiting: once its editor is
-        // left, the file is read again.
-        self.stale = self.viewer.is_some();
-        self.viewer.is_some()
-    }
-
-    /// The viewer opened by `request`, shown or waiting.
-    pub fn viewer_of(&mut self, request: u64) -> Option<&mut code_view::State> {
-        self.viewer
-            .iter_mut()
-            .chain(&mut self.waiting)
-            .find(|viewer| viewer.request() == request)
-    }
-
-    /// Waiting files whose edits were written meanwhile are done.
-    pub fn drop_saved(&mut self) {
-        self.waiting.retain(code_view::State::unsaved);
+        self.selected = Some(viewer.path().to_path_buf());
+        self.stale = false;
+        self.viewer = Some(viewer);
     }
 
     fn unsaved(&self, path: &Path) -> bool {
         self.viewer
-            .iter()
-            .chain(&self.waiting)
-            .any(|viewer| viewer.unsaved() && viewer.path() == path)
+            .as_ref()
+            .is_some_and(|viewer| viewer.unsaved() && viewer.path() == path)
     }
 
-    /// The files whose edits closing the tab would lose.
+    /// The file whose edits closing the tab would lose.
     pub fn unsaved_files(&self) -> Vec<String> {
         self.viewer
             .iter()
-            .chain(&self.waiting)
             .filter(|viewer| viewer.unsaved())
             .map(|viewer| format::repo_path(viewer.path()))
             .collect()
@@ -340,6 +312,15 @@ impl State {
     /// and fold, as in any tree. `None`: not for the list.
     pub fn nav(&self, n: Nav, t: &Tokens) -> Option<Moved<Message>> {
         if n.key == Key::Char('e') && self.viewer.is_some() {
+            return Some(Moved::message(Message::Viewer(
+                code_view::Message::StartEdit,
+            )));
+        }
+        if n.key == Key::Enter
+            && self.folder.is_none()
+            && let Some(viewer) = &self.viewer
+            && viewer.types_on_enter()
+        {
             return Some(Moved::message(Message::Viewer(
                 code_view::Message::StartEdit,
             )));
@@ -647,9 +628,10 @@ impl Feature for State {
 }
 
 impl State {
-    pub fn file_view<'a>(&'a self, t: &'a Tokens) -> Element<'a, Message> {
+    pub fn file_view<'a>(&'a self, cx: Cx<'a>) -> Element<'a, Message> {
+        let t = cx.tokens;
         match &self.viewer {
-            Some(viewer) => viewer.tab_view(t).map(Message::Viewer),
+            Some(viewer) => viewer.tab_view(cx).map(Message::Viewer),
             None => widgets::panel_with_action(
                 t,
                 "FILE".into(),

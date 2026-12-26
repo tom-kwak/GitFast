@@ -1,5 +1,5 @@
 //! Shared code dialog. Callers supply a path and a file version; this
-//! feature owns the loaded text, its viewport and its selection, and edits
+//! feature owns the loaded text (or `picture`), its viewport and its selection, and edits
 //! work tree files (`edit`, `edit_view`).
 
 #[cfg(test)]
@@ -10,6 +10,7 @@ mod edit;
 mod edit_view;
 pub(crate) mod find;
 mod lines;
+mod picture;
 mod render;
 mod scroll_marks;
 
@@ -17,25 +18,27 @@ use std::ops::Range;
 use std::path::{Path, PathBuf};
 use std::sync::Arc;
 
+use self::edit_view::save_button;
 pub use self::edit_view::{EditMessage, Leave};
 use self::lines::Position;
+use self::picture::Picture;
 use gf_core::GfError;
 use gf_core::model::{FileChange, FileDiff, LineKind, Oid};
-use gf_git::{BlameLine, FILE_PREVIEW_LIMIT, FileVersion, Repository};
+use gf_git::{BlameLine, FILE_PREVIEW_LIMIT, FileVersion, IMAGE_PREVIEW_LIMIT, Repository};
 use iced::advanced::mouse::{Click, click};
 use iced::mouse::Button;
-use iced::widget::{Column, Row, column, container, responsive, row};
+use iced::widget::{Column, Row, button, column, container, responsive, row};
 use iced::{Element, Length, Padding, Size, Task};
 
 use crate::feature::{Cx, Feature, Update};
 use crate::features::context_menu::{Entry, Menu};
 use crate::highlight::{self, Spans};
 use crate::nav::{self, Key};
-use crate::theme::Tokens;
+use crate::theme::{Tokens, style};
 use crate::widgets::file_search::{Hit, Search, line_width};
 use crate::widgets::selectable_line::TextPointer;
 use crate::widgets::virtual_list::ScrollPos;
-use crate::widgets::{self, colored, dim};
+use crate::widgets::{self, colored, dim, mono};
 
 #[cfg(test)]
 const WINDOW_LIST: &str = Place::Window.list();
@@ -46,12 +49,21 @@ const COMPARE_LISTS: [&str; 3] = [BEFORE_LIST, COMPARE_GUTTER, AFTER_LIST];
 const MAX_LINE_BYTES: usize = 16 * 1024;
 const MAX_HIGHLIGHT_BYTES: usize = 512 * 1024;
 const MAX_HIGHLIGHT_LINES: usize = 20_000;
+/// How long a file is shown before its editor opens by itself: moving
+/// through the list with the arrow keys must not wait for each editor.
+const EDIT_AFTER: std::time::Duration = std::time::Duration::from_millis(150);
+/// How long a click waits for a second one, which selects a word, before
+/// it opens the editor. As long as iced takes two clicks for a double one.
+const CLICK_AFTER: std::time::Duration = std::time::Duration::from_millis(300);
 
 // Always in an `Arc`, one per viewer: a box would only add a step.
 #[allow(clippy::large_enum_variant)]
 #[derive(Debug)]
 pub enum Document {
     Text(Code),
+    Image(Picture),
+    /// An image that cannot be decoded, and why.
+    BrokenImage(String),
     Binary,
     TooLarge,
     LongLine,
@@ -69,6 +81,8 @@ pub struct Code {
     comparison: Option<comparison::Comparison>,
     /// Read from a regular file, not from git or a link.
     regular: bool,
+    /// What an SVG file draws.
+    drawing: Option<Picture>,
 }
 
 type PrepareComparison = Box<dyn FnOnce(&mut Document, Option<Code>) + Send>;
@@ -155,6 +169,7 @@ impl Document {
             scroll_marks: Arc::default(),
             comparison: None,
             regular: false,
+            drawing: None,
         })
     }
 }
@@ -300,6 +315,15 @@ pub struct State {
     /// The search runs again because the text changed: its result must not
     /// move the cursor or the view.
     searching_again: bool,
+    /// The text of an SVG file is shown instead of its drawing.
+    source: bool,
+    /// Counts presses in the text: a click waits to see if another follows.
+    clicks: u64,
+    /// The editor opens for a click: the cursor goes there.
+    clicked: bool,
+    /// Counts reads of the changed file and saves: what was read before a
+    /// save must not replace what was saved.
+    reads: u64,
 }
 
 #[derive(Debug, Default, Clone, Copy, PartialEq, Eq)]
@@ -321,8 +345,9 @@ impl Pane {
 #[derive(Debug, Clone)]
 pub enum Message {
     Loaded(u64, Result<Arc<Document>, String>),
-    /// The file read again because it may have changed on disk.
-    Reloaded(u64, Result<Arc<Document>, String>),
+    /// The file read again because it may have changed on disk, with the
+    /// request and the count of reads it was for.
+    Reloaded(u64, u64, Result<Arc<Document>, String>),
     Scrolled(ScrollPos),
     CompareScrolled(&'static str, ScrollPos),
     SetSplit(bool),
@@ -350,6 +375,15 @@ pub enum Message {
     BlameSelect(Oid),
     /// Start editing the file (`e`).
     StartEdit,
+    /// The file opened by this request was on screen for a moment: edit it
+    /// without being asked.
+    EditByDefault(u64),
+    /// No other click followed the one of this request and count.
+    EditAtClick(u64, u64),
+    /// Open the conflict resolver on this file.
+    Resolve,
+    /// Show the text of an SVG file.
+    ShowSource,
     Edit(EditMessage),
     /// Leave the editor; asks first when that loses edits.
     Leave(Leave),
@@ -367,8 +401,11 @@ pub enum Output {
     LoadBlame,
     /// Find this commit in the history (the viewer closes).
     ShowCommit(Oid),
-    /// Run [`State::start_edit`].
-    StartEdit,
+    /// Run [`State::start_edit`]. `asked`: by the user, so the editor gets
+    /// the keys and a file that cannot be edited says why.
+    StartEdit {
+        asked: bool,
+    },
     /// Run [`State::reveal_cursor`].
     RevealCursor,
     /// Write `text` over the file if it still holds `expected`.
@@ -377,6 +414,8 @@ pub enum Output {
         text: Arc<str>,
     },
     Leave(Leave),
+    /// Open the conflict resolver on this file.
+    Resolve,
 }
 
 impl State {
@@ -416,17 +455,22 @@ impl State {
             reading_again: false,
             edit_next: false,
             searching_again: false,
+            source: false,
+            clicks: 0,
+            clicked: false,
+            reads: 0,
         };
         (state, task)
     }
 
     /// Reads the file again, for one that stays on screen while it changes
     /// on disk ([`Message::Reloaded`]).
-    pub fn reload(&self, repo: Repository) -> Task<Message> {
-        let request = self.request;
+    pub fn reload(&mut self, repo: Repository) -> Task<Message> {
+        self.reads = self.reads.wrapping_add(1);
+        let (request, reads) = (self.request, self.reads);
         Task::perform(
             load(repo, self.path.clone(), self.version.clone(), None),
-            move |result| Message::Reloaded(request, result),
+            move |result| Message::Reloaded(request, reads, result),
         )
     }
 
@@ -442,15 +486,39 @@ impl State {
             },
             _ => false,
         };
-        if same || self.editing() {
+        // Edits stay; the disk is compared again when they are saved.
+        if same || !self.follows_disk() {
             return Update::none();
         }
         self.loaded = Some(result);
+        if self.editing() {
+            return Update::task(self.reload_edit());
+        }
         self.clear_selection();
         Update {
-            task: self.search_again(),
+            // Back after it was gone, say: edited again.
+            task: Task::batch([self.restore_scroll(), self.search_again(), self.edit_soon()]),
             output: self.blame_again().then_some(Output::LoadBlame),
         }
+    }
+
+    /// Whether the file is shown as it is on disk, with no edits of its own.
+    pub fn follows_disk(&self) -> bool {
+        !self.unsaved() && self.saving.is_none()
+    }
+
+    /// The picture on screen, when it is not text that is shown.
+    fn picture(&self) -> Option<&Picture> {
+        match self.loaded.as_ref()?.as_ref().ok()?.as_ref() {
+            Document::Image(picture) => Some(picture),
+            Document::Text(code) if !self.source && self.edit.is_none() => code.drawing.as_ref(),
+            _ => None,
+        }
+    }
+
+    /// Whether this is an SVG file, which has both text and a picture.
+    fn has_drawing(&self) -> bool {
+        self.code().is_some_and(|code| code.drawing.is_some())
     }
 
     /// Back on screen: its widgets start over at the top.
@@ -465,13 +533,13 @@ impl State {
     }
 
     pub fn has_text(&self) -> bool {
-        self.code().is_some()
+        self.code().is_some() && self.picture().is_none()
     }
 
     fn code(&self) -> Option<&Code> {
         match self.loaded.as_ref()?.as_ref().ok()?.as_ref() {
             Document::Text(code) => Some(code),
-            Document::Binary | Document::TooLarge | Document::LongLine => None,
+            _ => None,
         }
     }
 
@@ -496,6 +564,7 @@ impl State {
     fn press(&mut self, pane: Pane, row: usize, pointer: TextPointer, extend: bool) {
         let extend = extend && self.active_pane == pane;
         self.activate_pane(pane);
+        self.clicks = self.clicks.wrapping_add(1);
         let Some(line) = self.line_at(pane, row) else {
             return;
         };
@@ -585,6 +654,15 @@ fn rescale_scroll(mut scroll: ScrollPos, from: usize, to: usize) -> ScrollPos {
     scroll
 }
 
+/// How large a file may be to be shown.
+fn preview_limit(path: &Path) -> usize {
+    if picture::is_image(path) {
+        IMAGE_PREVIEW_LIMIT
+    } else {
+        FILE_PREVIEW_LIMIT
+    }
+}
+
 async fn load(
     repo: Repository,
     path: PathBuf,
@@ -594,9 +672,11 @@ async fn load(
     let before = comparison
         .as_ref()
         .and_then(|request| request.before.clone());
-    let (bytes, before) = tokio::join!(repo.file_bytes(&path, &version), async {
+    let limit = preview_limit(&path);
+    let (bytes, before) = tokio::join!(repo.file_bytes_within(&path, &version, limit), async {
         let (path, version) = before?;
-        let bytes = repo.file_bytes(&path, &version).await;
+        let limit = preview_limit(&path);
+        let bytes = repo.file_bytes_within(&path, &version, limit).await;
         Some((path, bytes))
     });
     let bytes = match bytes {
@@ -609,8 +689,25 @@ async fn load(
     }
     let on_disk = (version == FileVersion::WorkTree).then(|| repo.cwd().join(&path));
     tokio::task::spawn_blocking(move || {
-        let mut document = Document::from_bytes(&path, bytes);
+        // A comparison is about the text.
+        let drawing = comparison
+            .is_none()
+            .then(|| picture::drawing(&path, std::str::from_utf8(&bytes).ok()?))
+            .flatten();
+        let mut document = match picture::decode(&path, &bytes) {
+            Some(Ok(picture)) => Document::Image(picture),
+            Some(Err(why)) => Document::BrokenImage(why),
+            None if bytes.len() > FILE_PREVIEW_LIMIT => Document::TooLarge,
+            None => Document::from_bytes(&path, bytes),
+        };
+        // Minified drawings are one long line: only their text is not shown.
+        if matches!(document, Document::LongLine)
+            && let Some(drawing) = drawing
+        {
+            return Arc::new(Document::Image(drawing));
+        }
         if let Document::Text(code) = &mut document {
+            code.drawing = drawing;
             code.regular = on_disk
                 .is_some_and(|path| path.symlink_metadata().is_ok_and(|meta| meta.is_file()));
         }
@@ -619,7 +716,7 @@ async fn load(
                 Some((path, Ok(bytes))) => match Document::from_bytes(&path, bytes) {
                     Document::Text(code) => Some(code),
                     Document::LongLine => return Arc::new(Document::LongLine),
-                    Document::Binary | Document::TooLarge => None,
+                    _ => None,
                 },
                 _ => None,
             };
@@ -642,16 +739,28 @@ impl Feature for State {
                 self.clear_selection();
                 self.reading_again = false;
                 if std::mem::take(&mut self.edit_next) && self.can_edit() {
-                    return Update::output(Output::StartEdit);
+                    return Update::output(Output::StartEdit { asked: true });
                 }
-                return self.loaded_reveal();
+                // A line to show is one of the text.
+                self.source |= self.reveal.is_some();
+                let by_default = self.edit_soon();
+                let shown = self.loaded_reveal();
+                return Update {
+                    task: Task::batch([shown.task, by_default]),
+                    ..shown
+                };
             }
             Message::Loaded(..) => {}
-            Message::Reloaded(request, result) if request == self.request => {
+            Message::Reloaded(request, reads, result)
+                if request == self.request && reads == self.reads =>
+            {
                 return self.reloaded(result);
             }
             Message::Reloaded(..) => {}
-            Message::FindOpen => return self.open_find(),
+            Message::FindOpen => {
+                self.cancel_click();
+                return self.open_find();
+            }
             Message::FindClose => {
                 self.reveal = None;
                 self.find.close();
@@ -761,7 +870,29 @@ impl Feature for State {
                 }
             }
             Message::Dragged(..) => {}
-            Message::DragEnd => self.dragging = false,
+            Message::DragEnd => {
+                let click = std::mem::take(&mut self.dragging)
+                    && self.selection().is_empty()
+                    && self.last_click.is_some();
+                // A click in the text puts the cursor there, to type. Not
+                // beside blame, which the editor has no room for.
+                if click
+                    && self.shown_blame().is_none()
+                    && self.can_edit()
+                    && !self.too_large_to_edit()
+                {
+                    let (request, clicks) = (self.request, self.clicks);
+                    return Update::task(Task::perform(
+                        async { tokio::time::sleep(CLICK_AFTER).await },
+                        move |()| Message::EditAtClick(request, clicks),
+                    ));
+                }
+            }
+            Message::SelectAll if let Some(draft) = &mut self.edit => {
+                draft.perform(iced::widget::text_editor::Action::SelectAll);
+                // A selection only shows where the keys are.
+                return Update::task(self.focus_editor());
+            }
             Message::SelectAll => {
                 let rows = self.code().map_or(0, |code| {
                     if self.split {
@@ -773,6 +904,11 @@ impl Feature for State {
                 self.clear_selection();
                 self.head = (rows, 0);
             }
+            Message::Copy if let Some(draft) = &self.edit => {
+                if let Some(text) = draft.content.selection().filter(|text| !text.is_empty()) {
+                    return Update::output(Output::Copy(text));
+                }
+            }
             Message::Copy => {
                 if let Some(text) = self.copy_selection() {
                     return Update::output(Output::Copy(text));
@@ -780,21 +916,51 @@ impl Feature for State {
             }
             Message::CopyText(text) => return Update::output(Output::CopyPath(text)),
             Message::PathSelected => self.clear_selection(),
-            Message::ToggleBlame => return self.toggle_blame(),
+            Message::ToggleBlame => {
+                self.cancel_click();
+                return self.toggle_blame();
+            }
             Message::BlameLoaded(request, result) if request == self.request => {
                 self.blame_loaded(result);
             }
             Message::BlameLoaded(..) => {}
             Message::BlameSelect(oid) => return Update::output(Output::ShowCommit(oid)),
-            Message::StartEdit if self.can_edit() && !self.editing() => {
-                // The text shown is about to be replaced by what was saved.
-                if self.reading_again || self.saving.is_some() {
-                    self.edit_next = true;
-                    return Update::none();
-                }
-                return Update::output(Output::StartEdit);
+            Message::StartEdit => return self.ask_edit(),
+            Message::EditByDefault(request)
+                if request == self.request
+                    && self.edits_by_default()
+                    && !self.editing()
+                    // Text is being selected, or was.
+                    && !self.dragging
+                    && (self.selection().is_empty() || self.reveal.is_some())
+                    && self.saving.is_none()
+                    && !self.reading_again =>
+            {
+                // A click meanwhile says where, and gets the keys after it.
+                self.clicked = self.last_click.is_some();
+                return Update::output(Output::StartEdit { asked: false });
             }
-            Message::StartEdit => {}
+            Message::EditByDefault(_) => {}
+            Message::EditAtClick(request, clicks) => {
+                if request == self.request
+                    && clicks == self.clicks
+                    && self.last_click.is_some()
+                    && !self.dragging
+                    && self.selection().is_empty()
+                {
+                    // It may have opened by itself since.
+                    self.clicked = !self.editing();
+                    if let Some(draft) = &mut self.edit {
+                        draft.wanted = true;
+                    }
+                    return self.ask_edit();
+                }
+            }
+            Message::Resolve => return Update::output(Output::Resolve),
+            Message::ShowSource => {
+                self.source = true;
+                return Update::task(self.edit_soon());
+            }
             Message::Edit(message) => return self.update_edit(message),
             Message::Leave(leave) => return Update::output(Output::Leave(leave)),
             Message::Close => return Update::output(Output::Leave(Leave::Close)),
@@ -803,17 +969,13 @@ impl Feature for State {
     }
 
     fn view<'a>(&'a self, cx: Cx<'a>) -> Element<'a, Message> {
-        responsive(move |size| {
-            container(self.dialog(cx.tokens, size))
-                .center(Length::Fill)
-                .into()
-        })
-        .into()
+        responsive(move |size| container(self.dialog(cx, size)).center(Length::Fill).into()).into()
     }
 }
 
 impl State {
-    fn dialog<'a>(&'a self, t: &'a Tokens, size: Size) -> Element<'a, Message> {
+    fn dialog<'a>(&'a self, cx: Cx<'a>, size: Size) -> Element<'a, Message> {
+        let t = cx.tokens;
         let version = match &self.version {
             FileVersion::WorkTree => "Working tree",
             FileVersion::Index => "Staged",
@@ -822,12 +984,12 @@ impl State {
         let title = if self.editing() {
             "EDIT FILE"
         } else if self.comparison_labels.is_some() {
-            "FILE CHANGES"
+            "DIFF VIEW"
         } else {
             "FILE CONTENTS"
         };
         let header = row![code_title(t, title), dim(t, version).width(Length::Fill)];
-        let header = self.actions(t, header).push(widgets::icon_button(
+        let header = self.actions(cx, header).push(widgets::icon_button(
             t,
             "✕",
             t.dim,
@@ -850,8 +1012,9 @@ impl State {
 
     /// The file as the right side of the Files tab: no window of its own,
     /// so its name is the title and there is nothing to close.
-    pub fn tab_view<'a>(&'a self, t: &'a Tokens) -> Element<'a, Message> {
-        let header = self.actions(t, row![self.path_line(t)]);
+    pub fn tab_view<'a>(&'a self, cx: Cx<'a>) -> Element<'a, Message> {
+        let t = cx.tokens;
+        let header = self.actions(cx, row![self.path_line(t)]);
         container(self.contents(t, column![header].spacing(4)))
             .padding(t.look.panel_padding)
             .width(Length::Fill)
@@ -860,39 +1023,97 @@ impl State {
             .into()
     }
 
-    /// What can be done with the file, at the end of its title line.
-    fn actions<'a>(&'a self, t: &'a Tokens, mut header: Row<'a, Message>) -> Row<'a, Message> {
-        if self.code().is_some_and(|code| code.comparison.is_some()) {
-            let (color, hint) = if self.split {
-                (t.accent(), "Show inline changes")
-            } else {
-                (t.dim, "Show side-by-side comparison")
-            };
-            header = header.push(widgets::tip(
+    /// Whether two versions of the file are compared.
+    fn compares(&self) -> bool {
+        self.code().is_some_and(|code| code.comparison.is_some())
+    }
+
+    /// The key that shows a comparison the other way.
+    pub fn other_layout(&self) -> Option<Message> {
+        self.compares().then_some(Message::SetSplit(!self.split))
+    }
+
+    /// `inline` and `side by side`, the one in use lit. The key, which goes
+    /// to the other, comes after both: they stay in place when it is used.
+    fn layout_switch<'a>(&self, t: &'a Tokens) -> Element<'a, Message> {
+        let layout = |split: bool, name: &str, hint: &str| {
+            let current = self.split == split;
+            widgets::tip(
                 t,
-                widgets::text_button_with_color(
-                    t,
-                    "Side by side",
-                    None,
-                    color,
-                    Some(Message::SetSplit(!self.split)),
-                ),
+                button(mono(t, t.action(name)))
+                    .padding(t.pad(2.0, 8.0))
+                    .style(style::code_tab(t, t.accent(), current))
+                    .on_press_maybe((!current).then_some(Message::SetSplit(split))),
                 hint.into(),
-            ));
+            )
+        };
+        row![
+            layout(false, "inline", "removed and added lines in one column"),
+            layout(true, "side by side", "the old file beside the new one"),
+            dim(t, "s").size(t.small()),
+        ]
+        .spacing(4)
+        .align_y(iced::Alignment::Center)
+        .into()
+    }
+
+    /// Whether the file on screen is one of `conflicts` (sorted).
+    pub fn conflicted(&self, conflicts: &[PathBuf]) -> bool {
+        self.version == FileVersion::WorkTree
+            && self.comparison_labels.is_none()
+            && conflicts.binary_search(&self.path).is_ok()
+    }
+
+    /// What can be done with the file, at the end of its title line.
+    fn actions<'a>(&'a self, cx: Cx<'a>, mut header: Row<'a, Message>) -> Row<'a, Message> {
+        let t = cx.tokens;
+        let conflicted = self.conflicted(cx.conflicts);
+        if conflicted {
+            // A letter typed in the editor stays there.
+            let key = (!self.editing()).then_some("r");
+            header = header
+                .push(widgets::colored(t, "● conflicts", t.error()))
+                .push(widgets::tip(
+                    t,
+                    widgets::primary_button(t, "resolve", key, Some(Message::Resolve)),
+                    "open the conflict resolver on this file".into(),
+                ));
+        }
+        if self.compares() {
+            header = header.push(self.layout_switch(t));
         }
         if let Some(actions) = self.edit_actions(t) {
             header = header.push(actions);
-        } else if self.can_edit() {
-            header = header.push(widgets::tip(
-                t,
-                widgets::text_button(t, "edit", Some("e"), Some(Message::StartEdit)),
-                "change this file here".into(),
-            ));
+        } else {
+            if self.has_drawing() && !self.source {
+                // The window shows it for reading first, as any file, and
+                // blame beside it.
+                let (key, message) = if self.can_edit() && self.place == Place::Tab {
+                    (Some("e"), Message::StartEdit)
+                } else {
+                    (None, Message::ShowSource)
+                };
+                header = header.push(widgets::tip(
+                    t,
+                    widgets::text_button(t, "source", key, Some(message)),
+                    "show the text of this file".into(),
+                ));
+            } else if self.can_edit() && !conflicted {
+                // As in the editor, which a click in the text opens.
+                header = header.push(if self.too_large_to_edit() {
+                    dim(t, "read only: over 5000 lines or 512 KiB").into()
+                } else {
+                    save_button(t, None)
+                });
+            }
+            if self.has_drawing() && self.source {
+                header = header.push(self.preview_button(t));
+            }
         }
         if self.can_blame() && !self.editing() {
             header = header.push(self.blame_button(t));
         }
-        if self.code().is_some() && !self.find_is_open() {
+        if self.has_text() && !self.find_is_open() {
             header = header.push(dim(t, "Find in file ⌘F"));
         }
         header.spacing(8).align_y(iced::Alignment::Center)
@@ -923,15 +1144,23 @@ impl State {
             _ if let Some(draft) = &self.edit => self.editor(t, draft),
             None => widgets::empty_hint(t, "Loading file…"),
             Some(Err(error)) => colored(t, error.as_str(), t.error()).into(),
+            Some(Ok(_)) if let Some(picture) = self.picture() => picture.view(t),
             Some(Ok(doc)) => match doc.as_ref() {
-                Document::Binary => {
-                    widgets::empty_hint(t, "Preview is available for UTF-8 text files")
+                // Shown just above.
+                Document::Image(_) => widgets::empty_hint(t, ""),
+                Document::BrokenImage(why) => {
+                    widgets::empty_hint(t, format!("This image cannot be shown: {why}"))
                 }
+                Document::Binary => widgets::empty_hint(
+                    t,
+                    "Preview is available for UTF-8 text files and images \
+                     (PNG, JPEG, GIF, WebP, BMP, ICO, SVG)",
+                ),
                 Document::TooLarge => widgets::empty_hint(
                     t,
                     format!(
                         "File exceeds the {} MiB preview limit",
-                        FILE_PREVIEW_LIMIT / (1024 * 1024)
+                        preview_limit(&self.path) / (1024 * 1024)
                     ),
                 ),
                 Document::LongLine => widgets::empty_hint(
@@ -1007,6 +1236,10 @@ mod tests {
             reading_again: false,
             edit_next: false,
             searching_again: false,
+            source: false,
+            clicks: 0,
+            clicked: false,
+            reads: 0,
         }
     }
 

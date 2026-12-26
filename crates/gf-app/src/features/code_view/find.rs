@@ -16,7 +16,7 @@ impl State {
     }
 
     pub(super) fn open_find(&mut self) -> Update<Message, Output> {
-        if self.code().is_none() {
+        if !self.has_text() {
             return Update::none();
         }
         let task = if self.find.open() {
@@ -173,6 +173,12 @@ impl State {
         )
     }
 
+    /// The line marked in the editor.
+    #[cfg(test)]
+    pub fn marked_line(&self) -> Option<usize> {
+        self.edit.as_ref()?.marked
+    }
+
     #[cfg(test)]
     pub fn shown(&self) -> (&std::path::Path, &gf_git::FileVersion) {
         (&self.path, &self.version)
@@ -180,7 +186,10 @@ impl State {
 
     /// The selected text when it is on one line (⌘⇧F searches for it).
     pub fn selected_line(&self) -> Option<String> {
-        let text = self.copy_selection()?;
+        let text = match &self.edit {
+            Some(draft) => draft.content.selection()?,
+            None => self.copy_selection()?,
+        };
         let text = text.strip_suffix('\n').unwrap_or(&text);
         let text = text.strip_suffix('\r').unwrap_or(text);
         (!text.is_empty() && !text.contains('\n')).then(|| text.to_owned())
@@ -311,7 +320,7 @@ mod tests {
             let _ = state.update(Message::Loaded(2, text("old")));
             let _ = state.update(Message::FindOpen);
             let _ = state.update(Message::FindQuery(query.into()));
-            let _ = state.update(Message::Reloaded(2, text("old new")));
+            let _ = state.update(Message::Reloaded(2, 0, text("old new")));
             let _ = state.update(Message::FindQuery("new".into()));
             let (generation, _) = state.find.restart().expect("open query");
             let hits = matches(state.code().expect("loaded text"), false, "new");

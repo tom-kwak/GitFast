@@ -22,7 +22,7 @@ use crate::ops::blame::BlameLine;
 use crate::ops::both_changed::TreePair;
 use crate::ops::commit::CommitOptions;
 use crate::ops::conflict::{ConflictDocument, Side};
-use crate::ops::diff::{DiffOptions, DiffTarget, FileVersion};
+use crate::ops::diff::{DiffOptions, DiffTarget, FILE_PREVIEW_LIMIT, FileVersion};
 use crate::ops::incoming::{Incoming, IncomingBranch};
 use crate::ops::integrate::{Integration, MergeStyle};
 use crate::ops::lfs::LfsFile;
@@ -332,7 +332,18 @@ impl Repository {
     // ---- DiffOps
     /// Reads the full file from the requested version, up to the preview size limit.
     pub async fn file_bytes(&self, path: &Path, version: &FileVersion) -> Result<Vec<u8>> {
-        DiffOps::file_bytes(&self.cli, path, version).await
+        self.file_bytes_within(path, version, FILE_PREVIEW_LIMIT)
+            .await
+    }
+
+    /// [`Self::file_bytes`] with another size limit.
+    pub async fn file_bytes_within(
+        &self,
+        path: &Path,
+        version: &FileVersion,
+        limit: usize,
+    ) -> Result<Vec<u8>> {
+        DiffOps::file_bytes(&self.cli, path, version, limit).await
     }
 
     pub async fn diff(&self, target: &DiffTarget, opts: &DiffOptions) -> Result<Vec<FileDiff>> {
