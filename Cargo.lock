@@ -1461,6 +1461,7 @@ dependencies = [
  "gf-hosting",
  "gf-hosting-github",
  "gf-hosting-gitlab",
+ "gf-macos-menu",
  "gf-macos-quit",
  "gf-test-support",
  "gf-update",
@@ -1577,6 +1578,15 @@ dependencies = [
  "serde_json",
  "tokio",
  "url",
+]
+
+[[package]]
+name = "gf-macos-menu"
+version = "0.8.1"
+dependencies = [
+ "objc2 0.5.3",
+ "objc2-app-kit 0.2.2",
+ "objc2-foundation 0.2.2",
 ]
 
 [[package]]

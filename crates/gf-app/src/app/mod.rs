@@ -2,7 +2,8 @@
 //! outputs and lays out the window.
 //!
 //! ```text
-//! ┌ tabs ─────────────────────────────────────────────────────────┐
+//! ┌ File Edit Help (not on macOS, which has its own menu bar) ───┐
+//! ├ tabs ─────────────────────────────────────────────────────────┐
 //! ├ toolbar: fetch pull push │ stash ────────────── find-in-files ┤
 //! │ refs     │ history (graph)                  │ working tree     │
 //! │ sidebar  ├──────────────────────────────────┤                  │
@@ -45,6 +46,7 @@ mod layout;
 #[cfg(all(test, feature = "mem-bench"))]
 #[path = "../../../../tools/mem-bench/bench.rs"]
 mod mem_bench;
+mod menu_bar;
 mod new_menu;
 mod ops;
 mod outputs;
@@ -366,6 +368,10 @@ pub enum Message {
     /// has the keyboard like a panel; `false` anywhere else.
     TerminalFocus(bool),
     Menu(context_menu::Message),
+    /// The titles of the window's menu bar.
+    MenuBar(crate::features::menu_bar::Message),
+    /// An item of the menu bar was chosen, the window's or the system's.
+    MenuCommand(crate::features::menu_bar::Command),
     Tick,
     FileHovered,
     FileHoverLeft,
@@ -610,6 +616,13 @@ pub struct App {
     undo_list: Option<crate::features::undo_list::State>,
     /// Open action menu (right-click / `actions ▾`).
     menu: Option<context_menu::State<Message>>,
+    /// The window has the menu bar (macOS has the menus itself).
+    menus_in_window: bool,
+    /// Where the mouse was last seen over the titles while one of their
+    /// menus is open: only a move from there opens another.
+    menu_bar_mouse: Option<(usize, iced::Point)>,
+    /// What the system's menu bar shows; `None` without one.
+    system_menus: Option<(crate::features::menu_bar::State, crate::keymap::Keymap)>,
     /// The open menu is the shell's (closing it returns to the shell).
     menu_from_terminal: bool,
     /// A branch or commit being dragged onto the checked-out branch.
@@ -758,6 +771,9 @@ impl App {
             tab_list: None,
             undo_list: None,
             menu: None,
+            menus_in_window: crate::platform::menu::IN_WINDOW && !cfg!(test),
+            menu_bar_mouse: None,
+            system_menus: None,
             menu_from_terminal: false,
             pointer: crate::widgets::pointer::Pointer::default(),
             sync: None,
@@ -935,6 +951,7 @@ impl App {
             self.load_due(),
         ]);
         crate::platform::quit::set_at_stake(self.quit_at_stake());
+        self.sync_menu_bar();
         self.busy_since = if self.busy() {
             self.busy_since.or_else(|| Some(Instant::now()))
         } else {
@@ -1511,6 +1528,8 @@ impl App {
                 }
                 None => Task::none(),
             },
+            Message::MenuBar(m) => self.on_menu_bar(m),
+            Message::MenuCommand(command) => self.on_menu_command(command),
             Message::Tick => {
                 self.tick = self.tick.wrapping_add(1);
                 self.log.tick();
@@ -1575,6 +1594,7 @@ impl App {
             Message::Dropped(dropped) => self.on_dropped(dropped),
             Message::WindowOpened => {
                 crate::platform::quit::guard();
+                self.install_menu_bar();
                 Task::none()
             }
             Message::QuitRequested => self.request_quit(),
@@ -1929,6 +1949,7 @@ impl App {
                     let outcome = menu.remove_active();
                     self.on_menu_outcome(outcome)
                 }
+                Shortcut::MenuBar(i) if menu.bar().is_some() => self.open_bar_menu(i, true),
                 // Everything else waits until the menu is closed.
                 _ => Task::none(),
             };
@@ -1980,6 +2001,7 @@ impl App {
         match k {
             Shortcut::Open => self.open_picker(),
             Shortcut::Settings => self.toggle_settings(),
+            Shortcut::MenuBar(i) => self.open_bar_menu(i, true),
             Shortcut::Forget => Task::none(),
             Shortcut::CycleTab { back } => self.cycle_tab(back),
             Shortcut::TabList => self.toggle_tab_list(),
@@ -2203,6 +2225,7 @@ impl App {
             window::open_events().map(|_| Message::WindowOpened),
             window::close_requests().map(|_| Message::QuitRequested),
             Subscription::run(quit::system_requests),
+            Subscription::run(menu_bar::system_choices),
         ];
         if self.drag.is_some() {
             subs.push(event::listen_with(drag::drag_event));

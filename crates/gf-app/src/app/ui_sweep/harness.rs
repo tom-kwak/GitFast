@@ -244,6 +244,8 @@ impl Ui {
         app.updates_api = super::update::UpdateApi::off();
         // Never reads or changes the developer's agent settings.
         app.agent_home = agents::Home::at(home.path(), None);
+        // The window as it is off macOS, on any system.
+        app.menus_in_window = std::env::var_os("GF_TEST_MENU_BAR").is_some();
         Self {
             app,
             fixture,
@@ -353,6 +355,7 @@ impl Ui {
     pub(super) fn handle_native(&mut self, m: Message, fx: &mut Effects) -> Task<Message> {
         match m {
             Message::PickFolder
+            | Message::MenuCommand(crate::features::menu_bar::Command::ReportIssue)
             | Message::Welcome(
                 welcome::Message::GetGit
                 | welcome::Message::OpenGitHub

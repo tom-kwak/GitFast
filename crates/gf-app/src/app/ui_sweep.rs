@@ -3210,11 +3210,12 @@ async fn side_by_side_aligns_replacements_and_copies_the_selected_side() {
     assert!(!ui.shows("[ Inline ]"));
 
     let find_line = |label, pane| {
-        ui.targets().into_iter().find(|t| {
+        // The leftmost: a button behind the dialog can stand over a line.
+        ui.targets().into_iter().filter(|t| {
             t.label == label && ui.press(t.at, mouse::Button::Left).iter().any(|m| {
                 matches!(m, Message::CodeDialog(code_view::Message::Pressed(side, ..)) if *side == pane)
             })
-        }).expect("numbered line in comparison pane")
+        }).min_by(|a, b| a.at.x.total_cmp(&b.at.x)).expect("numbered line in comparison pane")
     };
     let before = find_line("  4", code_view::Pane::Before);
     let after = find_line("  5", code_view::Pane::After);
