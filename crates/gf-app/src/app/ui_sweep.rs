@@ -12687,7 +12687,7 @@ async fn the_agent_button_offers_to_connect_and_shows_agents_at_work() {
     ));
     // At work: the same, with the working mark.
     ui.app.agent_cards = vec![agent(worktrees::AgentState::Working)];
-    let at = button(&ui, "◐").at;
+    let at = button(&ui, crate::widgets::SPINNER[0]).at;
     assert!(matches!(
         ui.press(at, mouse::Button::Left).as_slice(),
         [Message::Terminals(terminal::Message::ShowAgent(999))]
@@ -12697,7 +12697,7 @@ async fn the_agent_button_offers_to_connect_and_shows_agents_at_work() {
     idle.shell = 998;
     ui.app.agent_cards = vec![idle, agent(worktrees::AgentState::Working)];
     assert!(ui.shows("Claude ·2"));
-    let at = button(&ui, "◐").at;
+    let at = button(&ui, crate::widgets::SPINNER[0]).at;
     assert!(matches!(
         ui.press(at, mouse::Button::Left).as_slice(),
         [Message::AgentMenu]
@@ -13495,13 +13495,16 @@ fn worktree_cards_show_the_agent_working_in_them() {
         // At work: the agent on a line of its own.
         let _ = ui.send(hook("PreToolUse", bash.clone())).await;
         assert_eq!(state(&ui), Some(worktrees::AgentState::Working));
-        assert!(ui.shows("◐"), "the state's mark at the left edge");
+        assert!(
+            ui.shows(crate::widgets::SPINNER[0]),
+            "the state's mark at the left edge"
+        );
         assert!(ui.shows("Claude"), "its name, not in capitals");
         assert!(!ui.shows("CLAUDE"));
         shot(&ui, "working");
-        // The mark blinks: the window asks for its own redraws, only when
-        // the mark changes, and a blink sends the app nothing.
-        let phase = Duration::from_millis(600);
+        // The mark turns: the window asks for its own redraws, only when
+        // the mark changes, and a turn sends the app nothing.
+        let step = Duration::from_millis(100);
         let settle: Vec<_> = {
             // The first redraw fits the shell to its room.
             let mut sim = ui.simulator();
@@ -13516,10 +13519,10 @@ fn worktree_cards_show_the_agent_working_in_them() {
             let mut sim = ui.simulator();
             let now = std::time::Instant::now();
             let (At(first), 0) = sim.next_redraw(now) else {
-                panic!("a mark at work blinks, without a message");
+                panic!("a mark at work turns, without a message");
             };
-            assert!(first > now && first <= now + phase);
-            assert_eq!(sim.next_redraw(first), (At(first + phase), 0));
+            assert!(first > now && first <= now + step);
+            assert_eq!(sim.next_redraw(first), (At(first + step), 0));
         }
         // And it is seen to: as a character and as a line icon.
         let theme = std::mem::replace(&mut ui.app.tokens, crate::theme::preset("dark"));
@@ -13528,12 +13531,16 @@ fn worktree_cards_show_the_agent_working_in_them() {
             let colors = ui.app.theme();
             let mut sim = ui.simulator();
             let now = std::time::Instant::now();
-            let [one, other, again] = [0, 1, 2].map(|n| {
-                sim.set_time(now + n * phase);
-                sim.frame(&colors)
-            });
-            assert_ne!(one, other, "{look}: the mark changes");
-            assert_eq!(one, again, "{look}: and nothing else does");
+            let turn = crate::widgets::SPINNER.len();
+            let frames: Vec<_> = (0..=turn)
+                .map(|n| {
+                    sim.set_time(now + step * n as u32);
+                    sim.frame(&colors)
+                })
+                .collect();
+            let seen: std::collections::HashSet<_> = frames.iter().collect();
+            assert_eq!(seen.len(), turn, "{look}: every step looks different");
+            assert_eq!(frames[0], frames[turn], "{look}: and nothing else moves");
         }
         ui.app.tokens = theme;
         let status = ui.app.tabs[0].worktrees.cards()[0].status.clone();
@@ -13555,7 +13562,7 @@ fn worktree_cards_show_the_agent_working_in_them() {
         assert_eq!(
             ui.simulator().next_redraw(std::time::Instant::now()).0,
             iced::window::RedrawRequest::Wait,
-            "nothing blinks at rest"
+            "nothing turns at rest"
         );
         let _ = ui.send(hook("PreToolUse", bash.clone())).await;
         assert_eq!(state(&ui), Some(worktrees::AgentState::Working));
