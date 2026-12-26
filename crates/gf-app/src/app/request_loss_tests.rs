@@ -282,6 +282,34 @@ async fn the_clone_search_tells_when_it_did_not_see_all() {
     assert!(f.ui.shows("not among your latest repositories"));
 }
 
+#[tokio::test]
+async fn clone_results_are_shown_from_the_first() {
+    let mut f = Fake::open(json!({})).await;
+    let search = "/api/v4/projects?membership=true&archived=false&order_by=last_activity_at\
+                  &sort=desc&per_page=50&search=cache&search_namespaces=true";
+    let found: Vec<_> = (10..40)
+        .map(|i| {
+            let url = format!("https://x/team/cache{i}");
+            json!({ "id": i, "path_with_namespace": format!("team/cache{i}"),
+                "visibility": "private", "web_url": url, "default_branch": "main",
+                "ssh_url_to_repo": format!("git@x:team/cache{i}.git"),
+                "http_url_to_repo": format!("{url}.git") })
+        })
+        .collect();
+    f.server.on("GET", search, 200, json!(found));
+    f.ui.scrolls = true;
+    let _ = f.ui.app.clone_dialog(String::new());
+    let typed = dialog::Message::Field(0, "cache".into());
+    let _ = f.ui.send(Message::Dialog(typed)).await;
+    assert!(f.ui.shows("10.git"));
+    let list = "gf-dialog-suggestions";
+    let _ = f.ui.finish(crate::nav::scroll_y(list, 200.0)).await;
+    assert!(!f.ui.shows("10.git"), "scrolled down meanwhile");
+    let again = super::clone::Search::Paused(f.ui.app.clone_search);
+    let _ = f.ui.send(Message::CloneSearch(again)).await;
+    assert!(f.ui.shows("10.git"));
+}
+
 /// Asks to check out request 7 before it is read, lets `meanwhile` happen,
 /// then lets the answers arrive.
 async fn check_out_unread(f: &mut Fake, meanwhile: Option<Message>) {

@@ -23,6 +23,10 @@ pub struct AgentEvent {
     pub subagent: Option<SubagentRef>,
     pub cwd: Option<PathBuf>,
     pub kind: EventKind,
+    /// What the user asked, of a prompt they wrote ([`title::asked`]).
+    ///
+    /// [`title::asked`]: crate::title::asked
+    pub prompt: Option<String>,
     /// When the bridge sent it (Unix nanoseconds, [`Envelope::sent`]), to
     /// tell an event that arrived late; `None` when not known.
     ///
@@ -174,6 +178,9 @@ pub fn parse(provider: &Provider, payload: &[u8]) -> Option<AgentEvent> {
     } else {
         return None;
     };
+    let prompt = (kind == EventKind::PromptSubmitted)
+        .then(|| crate::title::asked(text(&raw, "prompt")?))
+        .flatten();
     // A subagent's own start and stop events carry its id; so do the tool
     // calls made inside it.
     Some(AgentEvent {
@@ -181,6 +188,7 @@ pub fn parse(provider: &Provider, payload: &[u8]) -> Option<AgentEvent> {
         subagent,
         cwd,
         kind,
+        prompt,
         sent: None,
     })
 }

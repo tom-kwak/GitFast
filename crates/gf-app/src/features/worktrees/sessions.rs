@@ -24,6 +24,24 @@ pub struct Past {
     pub origin: Origin,
 }
 
+impl Past {
+    /// What it was about, when known.
+    pub fn title(&self) -> Option<&str> {
+        Some(self.record.title.as_str()).filter(|t| !t.is_empty())
+    }
+
+    /// When it last got a prompt.
+    pub fn used(&self) -> SystemTime {
+        UNIX_EPOCH + Duration::from_secs(self.record.used)
+    }
+
+    /// How long ago that was: `3h`.
+    pub fn age(&self) -> String {
+        let since = SystemTime::now().duration_since(self.used());
+        format::age(since.unwrap_or_default())
+    }
+}
+
 /// Where a session is known from.
 #[derive(Debug, Clone, Copy, PartialEq, Eq)]
 pub enum Origin {
@@ -91,7 +109,6 @@ fn items<'a>(
     sessions: &'a [Past],
     before: usize,
 ) -> impl Iterator<Item = Entry<Message>> + 'a {
-    let now = SystemTime::now();
     sessions.iter().enumerate().filter_map(move |(i, past)| {
         let record = &past.record;
         let provider = gf_agent::provider::find(&record.agent)?;
@@ -100,13 +117,8 @@ fn items<'a>(
             .ok()
             .and_then(|n| char::from_digit(n, 10))
             .unwrap_or(' ');
-        let title = if record.title.is_empty() {
-            "untitled session"
-        } else {
-            &record.title
-        };
-        let used = UNIX_EPOCH + Duration::from_secs(record.used);
-        let age = format::age(now.duration_since(used).unwrap_or_default());
+        let title = past.title().unwrap_or("untitled session");
+        let age = past.age();
         let (from, age) = match past.origin {
             Origin::Gf => ("", age),
             Origin::Outside => (" from outside gf", format!("external · {age}")),

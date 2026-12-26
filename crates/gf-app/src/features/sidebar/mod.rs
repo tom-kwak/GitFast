@@ -508,8 +508,8 @@ pub struct NewWorktree {
     /// The local branch to check out (for a remote one the name git gives
     /// its local branch).
     pub branch: String,
-    /// The branch itself (`origin/x` for a remote one): a new branch typed
-    /// in instead starts there.
+    /// The branch itself, by its full name: a new branch typed in instead
+    /// starts there.
     pub start: String,
 }
 
@@ -522,7 +522,7 @@ impl NewWorktree {
         };
         Self {
             branch: local.to_owned(),
-            start: short.to_owned(),
+            start: b.name.as_str().to_owned(),
         }
     }
 }
@@ -2152,7 +2152,7 @@ mod tests {
         };
         assert!(matches!(
             press(&mut s, &snap, "refs/remotes/origin/dev"),
-            Some(Output::NewWorktree(w)) if w.branch == "dev" && w.start == "origin/dev"
+            Some(Output::NewWorktree(w)) if w.branch == "dev" && w.start == "refs/remotes/origin/dev"
         ));
         assert!(s.selected.is_none(), "the selection is left alone");
         snap.worktrees = vec![gf_git::Worktree {

@@ -192,6 +192,35 @@ fn split_key_on(
     }
 }
 
+/// The keys that open the menu bar in the window: F10 (`Some(None)`) or
+/// Alt and a letter. Never on macOS, whose menus are the system's.
+pub fn menu_bar_key(
+    k: &Key,
+    modifiers: Modifiers,
+    physical: key::Physical,
+) -> Option<Option<char>> {
+    menu_bar_key_on(cfg!(target_os = "macos"), k, modifiers, physical)
+}
+
+fn menu_bar_key_on(
+    mac: bool,
+    k: &Key,
+    modifiers: Modifiers,
+    physical: key::Physical,
+) -> Option<Option<char>> {
+    if mac {
+        return None;
+    }
+    if modifiers.is_empty() && k.as_ref() == Key::Named(key::Named::F10) {
+        return Some(None);
+    }
+    if modifiers != Modifiers::ALT {
+        return None;
+    }
+    let letter = k.to_latin(physical)?.to_ascii_lowercase();
+    letter.is_ascii_alphabetic().then_some(Some(letter))
+}
+
 /// Whether a press in a shell opens its find bar ([`TERMINAL_FIND`]).
 /// `find`: it is gf's Find shortcut, which may be moved; off macOS the
 /// shell keeps that one.
@@ -499,6 +528,32 @@ mod tests {
         assert!(!opens_find_on(true, Some(PC_FIND), false));
         assert!(opens_find_on(false, Some(PC_FIND), false));
         assert!(!opens_find_on(false, None, true));
+    }
+
+    #[test]
+    fn f10_and_alt_letters_open_the_menus_off_macos() {
+        let press = |mac, k: Key, modifiers, code| {
+            menu_bar_key_on(mac, &k, modifiers, key::Physical::Code(code))
+        };
+        let f = |s: &str| Key::Character(s.into());
+        let f10 = Key::Named(key::Named::F10);
+        assert_eq!(
+            press(false, f10.clone(), Modifiers::empty(), key::Code::F10),
+            Some(None)
+        );
+        assert_eq!(press(true, f10, Modifiers::empty(), key::Code::F10), None);
+        for typed in ["f", "ㄹ"] {
+            assert_eq!(
+                press(false, f(typed), Modifiers::ALT, key::Code::KeyF),
+                Some(Some('f'))
+            );
+        }
+        let alt_gr = Modifiers::ALT | Modifiers::CTRL;
+        assert_eq!(press(false, f("f"), alt_gr, key::Code::KeyF), None);
+        assert_eq!(
+            press(false, f("f"), Modifiers::empty(), key::Code::KeyF),
+            None
+        );
     }
 
     #[test]

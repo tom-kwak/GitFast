@@ -320,8 +320,46 @@ impl App {
             .any(|tab| tab.terminal.turn_snapshot(snap, tree.clone()))
         {
             self.refresh_agent_cards();
+            return self.count_turn_files(snap.shell);
         }
         Task::none()
+    }
+
+    /// Counts the files the last turn of the agent in `shell` changed, once
+    /// both its snapshots are in.
+    fn count_turn_files(&self, shell: u64) -> Task<Message> {
+        let found = self
+            .tabs
+            .iter()
+            .find_map(|t| Some((&t.repo, t.terminal.turn_changes(shell)?)));
+        let Some((repo, turn)) = found else {
+            return Task::none();
+        };
+        let repo = repo.clone();
+        Task::future(async move {
+            match repo.changed_between(&turn.0, &turn.1).await {
+                Ok(files) => Some(Message::TurnFiles {
+                    shell,
+                    turn,
+                    files: files.len(),
+                }),
+                Err(error) => {
+                    tracing::debug!(%error, "the turn's files were not counted");
+                    None
+                }
+            }
+        })
+        .and_then(Task::done)
+    }
+
+    pub(super) fn on_turn_files(&mut self, shell: u64, turn: &(Oid, Oid), files: usize) {
+        if self
+            .tabs
+            .iter_mut()
+            .any(|tab| tab.terminal.turn_files(shell, turn, files))
+        {
+            self.refresh_agent_cards();
+        }
     }
 
     /// The user turned down a prompt the agent's hooks do not report.
@@ -346,11 +384,21 @@ impl App {
             .connected_agents()
             .map(|p| p.key)
             .collect();
-        let agents: Vec<_> = self
+        let mut agents: Vec<_> = self
             .tabs
             .iter()
             .flat_map(|t| t.terminal.agent_cards(&starters))
             .collect();
+        // Until its agent names it, a session goes by the name it has in the
+        // list of sessions: its first prompt.
+        for card in agents.iter_mut().filter(|card| card.task.is_none()) {
+            card.task = card
+                .session
+                .as_deref()
+                .and_then(|session| self.agent_session(card.key, session))
+                .map(|record| record.title.clone())
+                .filter(|title| !title.is_empty());
+        }
         self.turns_ended
             .extend(turns_ended(&self.agent_cards, &agents));
         for tab in &mut self.tabs {
@@ -715,7 +763,7 @@ fn agent_button(
             logo: Some(card.key),
             label,
             list: several,
-            hint: format!("{}: {} — {does}", agent_name(card), card.text()),
+            hint: format!("{}: {} — {does}", agent_name(card), doing(card)),
             on,
         });
     }
@@ -730,6 +778,14 @@ fn agent_button(
 /// The agent's name as the status line writes it (`Claude`).
 fn agent_name(card: &AgentCard) -> String {
     crate::widgets::format::capitalized(card.key)
+}
+
+/// Its task and what it does now, in a line.
+fn doing(card: &AgentCard) -> String {
+    match &card.task {
+        Some(task) => format!("{task} · {}", card.text()),
+        None => card.text().to_owned(),
+    }
 }
 
 /// Longest text of what an agent does in the list; its tooltip has it all.
@@ -748,15 +804,15 @@ fn agent_menu(cards: &[AgentCard]) -> Menu<Message> {
         if let Some(folder) = card.folder.file_name() {
             label = format!("{label} · {}", folder.to_string_lossy());
         }
-        if !card.status.is_empty() {
-            let status = truncate(&card.status, AGENT_TEXT_CHARS);
-            label = format!("{label} — {status}");
+        if card.task.is_some() || !card.status.is_empty() {
+            let about = truncate(card.about(), AGENT_TEXT_CHARS);
+            label = format!("{label} — {about}");
         }
         let word = match card.state {
             AgentState::Asking => "asks",
             state => state.word(),
         };
-        let hint = format!("{}\n{}", tilde(&card.folder), card.text());
+        let hint = format!("{}\n{}", tilde(&card.folder), doing(card));
         let show = Message::Terminals(terminal::Message::ShowAgent(card.shell));
         Entry::item(key, label, hint, show)
             .running(card.key, card.state)
@@ -977,12 +1033,15 @@ mod tests {
             shell,
             folder: PathBuf::from("/work/repo"),
             key,
+            session: None,
             state,
+            task: None,
             status: format!("{key} at work"),
             subagents: 0,
             since: Instant::now(),
-            tip: String::new(),
+            recap: crate::features::worktrees::Recap::default(),
             turn: None,
+            turn_files: None,
         }
     }
 
@@ -1132,12 +1191,13 @@ mod tests {
 
     #[test]
     fn the_agent_list_puts_the_most_pressing_first() {
-        let cards = [
+        let mut cards = [
             card(1, "claude", AgentState::Waiting),
             card(2, "claude", AgentState::Working),
             card(3, "copilot", AgentState::Asking),
             card(4, "codex", AgentState::Working),
         ];
+        cards[1].task = Some("Fix the login".into());
         let entries = agent_menu(&cards).entries;
         let shells: Vec<_> = entries
             .iter()
@@ -1151,10 +1211,13 @@ mod tests {
             })
             .collect();
         assert_eq!(shells, [('1', 3), ('2', 2), ('3', 4), ('4', 1)]);
-        let Entry::Item { label, .. } = &entries[0] else {
-            panic!("no item");
+        let label = |i: usize| match &entries[i] {
+            Entry::Item { label, .. } => label.as_str(),
+            other => panic!("{other:?}"),
         };
-        assert_eq!(label, "Copilot · repo — copilot at work");
+        // Named by its task, else by what it does.
+        assert_eq!(label(0), "Copilot · repo — copilot at work");
+        assert_eq!(label(1), "Claude · repo — Fix the login");
     }
 
     #[test]

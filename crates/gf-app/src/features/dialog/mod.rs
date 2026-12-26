@@ -23,7 +23,7 @@ use iced::{Color, Element, Length, Padding, Task};
 use crate::nav::{self, Key};
 use crate::theme::{Tokens, style};
 use crate::widgets::virtual_list::{ScrollPos, columns, virtual_list};
-use crate::widgets::withhold::withhold;
+use crate::widgets::withhold::{withhold, withhold_click};
 use crate::widgets::{self, colored, dim, mono};
 
 /// Id of the multi-line text area.
@@ -110,12 +110,22 @@ pub struct Field {
     /// The list shows only what the typed text matches. Off when the list
     /// was dropped down by ▾: a filled-in value must not hide the others.
     filtering: bool,
-    /// Shown only while this option of the choice is selected.
-    for_option: Option<usize>,
+    /// A click on the field drops the whole list down, as its ▾ does (see
+    /// [`Dialog::picks`]).
+    picks: bool,
+    /// Where the dropped-down list is scrolled to.
+    scroll: ScrollPos,
+    /// Why there is nothing to fill in just now, shown in place of the
+    /// value, which is kept (see [`Dialog::fix`]).
+    fixed: Option<String>,
 }
 
-/// Rows of suggestions a dropped-down list shows at most.
+/// Rows of suggestions a dropped-down list shows at a time; it scrolls
+/// through the rest.
 const SUGGEST_ROWS: usize = 8;
+
+/// The list dropped down (one at a time).
+const SUGGEST_LIST_ID: &str = "gf-dialog-suggestions";
 
 fn suggest_row_height(t: &Tokens) -> f32 {
     (t.small() * 1.6).round()
@@ -380,6 +390,10 @@ pub enum Message {
     Complete,
     /// ▾ beside field `i`: drop its suggestions down or close them.
     ToggleSuggestions(usize),
+    /// A click on field `i` (see [`Dialog::picks`]): the whole list.
+    DropDown(usize),
+    /// The dropped-down list of field `i` was scrolled.
+    SuggestScrolled(usize, ScrollPos),
     /// Esc while suggestions are dropped down.
     CloseSuggestions,
     Area(text_editor::Action),
@@ -502,7 +516,9 @@ impl<P: Clone> Dialog<P> {
             lookup: None,
             secret: false,
             filtering: true,
-            for_option: None,
+            picks: false,
+            scroll: ScrollPos::default(),
+            fixed: None,
         });
         self
     }
@@ -544,18 +560,26 @@ impl<P: Clone> Dialog<P> {
         self
     }
 
-    /// The last field belongs to option `option` of the choice: it shows
-    /// only while that one is selected, and picking it drops its list down.
-    pub fn for_option(mut self, option: usize) -> Self {
+    /// The last field is for picking one of its suggestions rather than for
+    /// new text: a click on it drops the whole list down.
+    pub fn picks(mut self) -> Self {
         if let Some(field) = self.fields.last_mut() {
-            field.for_option = Some(option);
+            field.picks = true;
         }
         self
     }
 
-    fn field_shown(&self, f: &Field) -> bool {
-        f.for_option
-            .is_none_or(|o| self.choice.as_ref().is_some_and(|c| c.selected == o))
+    /// Field `i` cannot be filled in while something else in the dialog
+    /// settles it: it says `why` instead, and keeps its value for when it
+    /// can be again (`None`). It keeps its place, so nothing below moves.
+    pub fn fix(&mut self, i: usize, why: Option<String>) {
+        if let Some(f) = self.fields.get_mut(i) {
+            if why.is_some() {
+                f.open = false;
+                f.highlight = None;
+            }
+            f.fixed = why;
+        }
     }
 
     /// Tells which field has the keyboard, before a key is handled.
@@ -571,13 +595,13 @@ impl<P: Clone> Dialog<P> {
             .position(|f| f.open && !f.matches().is_empty())
     }
 
-    /// Where ⇥ goes from the focused field: the next one shown, then the
+    /// Where ⇥ goes from the focused field: the next one, then the
     /// text area, then the first again. `None` when there is no other.
     pub fn next_field(&self) -> Option<&'static str> {
         let focused = self.focused.and_then(field_id);
-        let stops: Vec<&'static str> = (self.fields.iter().enumerate())
-            .filter(|(_, f)| self.field_shown(f))
-            .filter_map(|(i, _)| field_id(i))
+        let stops: Vec<&'static str> = (0..self.fields.len())
+            .filter(|i| self.fields[*i].fixed.is_none())
+            .filter_map(field_id)
             .chain(self.area.as_ref().map(|_| AREA_ID))
             .collect();
         let at = stops.iter().position(|id| Some(*id) == focused);
@@ -596,21 +620,32 @@ impl<P: Clone> Dialog<P> {
     /// The field ↑/↓/⇥ drive: the one dropped down, else the focused one;
     /// with none focused the first with suggestions.
     fn suggesting(&mut self) -> Option<(usize, &mut Field)> {
-        // One hidden since has lost the keyboard.
-        let shown = |i: &usize| self.fields.get(*i).is_some_and(|f| self.field_shown(f));
         let offers = |i: &usize| {
             self.fields
                 .get(*i)
-                .is_some_and(|f| !f.suggestions.is_empty() && self.field_shown(f))
+                .is_some_and(|f| f.fixed.is_none() && !f.suggestions.is_empty())
         };
         let i = self
             .open_field()
             .filter(offers)
-            .or_else(|| match self.focused.filter(shown) {
+            .or_else(|| match self.focused {
                 Some(i) => Some(i).filter(offers),
                 None => (0..self.fields.len()).find(offers),
             })?;
         self.fields.get_mut(i).map(|f| (i, f))
+    }
+
+    /// Scrolls the dropped-down list to the highlighted suggestion, or to
+    /// its start with none: after it opens, a key moves the highlight, or
+    /// typing changes what is listed.
+    pub fn reveal_suggestion(&self, t: &Tokens) -> Task<Message> {
+        let Some(f) = self.open_field().and_then(|i| self.fields.get(i)) else {
+            return Task::none();
+        };
+        f.highlight.map_or_else(
+            || nav::scroll_y(SUGGEST_LIST_ID, 0.0),
+            |h| nav::reveal_row(SUGGEST_LIST_ID, h, suggest_row_height(t)),
+        )
     }
 
     /// Whether ↑/↓/⇥ go to a field's suggestions.
@@ -628,6 +663,7 @@ impl<P: Clone> Dialog<P> {
         for f in &mut self.fields {
             f.open = false;
             f.highlight = None;
+            f.scroll = ScrollPos::default();
         }
     }
 
@@ -799,6 +835,19 @@ impl<P: Clone> Dialog<P> {
                 }
                 None
             }
+            Message::DropDown(i) => {
+                self.close_suggestions();
+                if let Some(f) = self.fields.get_mut(i) {
+                    f.drop_down();
+                }
+                None
+            }
+            Message::SuggestScrolled(i, scroll) => {
+                if let Some(f) = self.fields.get_mut(i) {
+                    f.scroll = scroll;
+                }
+                None
+            }
             Message::CloseSuggestions => {
                 self.close_suggestions();
                 None
@@ -882,9 +931,6 @@ impl<P: Clone> Dialog<P> {
                 let enabled = |c: &&mut Choice| c.options.get(i).is_some_and(|o| !o.disabled);
                 if let Some(c) = self.choice.as_mut().filter(enabled) {
                     c.selected = i;
-                    if let Some(f) = self.fields.iter_mut().find(|f| f.for_option == Some(i)) {
-                        f.drop_down();
-                    }
                 }
                 None
             }
@@ -1012,9 +1058,6 @@ impl<P: Clone> Dialog<P> {
         let toggle_width = (t.glyph_width() + 16.0).ceil();
         let any_toggle = self.has_suggestions();
         for (i, f) in self.fields.iter().enumerate() {
-            if !self.field_shown(f) {
-                continue;
-            }
             // A long placeholder (a folder path) loses its start, not the
             // end that tells it apart.
             let placeholder =
@@ -1032,11 +1075,26 @@ impl<P: Clone> Dialog<P> {
             if !danger {
                 input = input.on_submit(Message::Submit);
             }
-            let input = withhold(input);
+            // Once it is down a click only moves the cursor.
+            let down = f.open && !f.matches().is_empty();
+            let drop = (f.picks && !down).then_some(Message::DropDown(i));
+            let input = withhold_click(input, drop);
             // One layout for as long as the dialog is up: another one would
             // take the keyboard from the field.
             let offers = f.lookup.is_some() || !f.suggestions.is_empty();
-            let input: Element<'a, Message> = if !offers {
+            let input: Element<'a, Message> = if let Some(why) = &f.fixed {
+                let why = dim(t, why.as_str())
+                    .size(t.font_size)
+                    .wrapping(iced::widget::text::Wrapping::None);
+                let shown = container(why)
+                    .width(Length::Fill)
+                    .padding(t.pad(4.0, 4.0))
+                    .clip(true)
+                    .style(style::fixed_field(t));
+                row![shown, space().width(Length::Fixed(toggle_width))]
+                    .spacing(2)
+                    .into()
+            } else if !offers {
                 if any_toggle {
                     row![input, space().width(Length::Fixed(toggle_width))]
                         .spacing(2)
@@ -1072,7 +1130,7 @@ impl<P: Clone> Dialog<P> {
             // What is typed matches nothing: said beside the label, so
             // nothing below is covered.
             let said = f.lookup.as_deref().filter(|status| !status.is_empty());
-            let said = said.or(f.unmatched().then_some(f.no_match.as_str()));
+            let said = said.or((f.fixed.is_none() && f.unmatched()).then_some(f.no_match.as_str()));
             let label: Element<'a, Message> = if let Some(said) = said {
                 row![
                     dim(t, widgets::box_line(t, t.action(&f.label))),
@@ -1265,29 +1323,14 @@ impl<P: Clone> Dialog<P> {
     }
 }
 
-/// The dropped-down suggestions of field `i` that match what is typed (up
-/// to [`SUGGEST_ROWS`]; the window slides with the highlighted one).
+/// The dropped-down suggestions of field `i` that match what is typed:
+/// [`SUGGEST_ROWS`] at a time, the rest by scrolling.
 fn suggestion_list<'a>(t: &'a Tokens, i: usize, f: &'a Field) -> Element<'a, Message> {
     let matches = f.matches();
+    let total = matches.len();
     let height = suggest_row_height(t);
-    let cap = if matches.len() <= SUGGEST_ROWS {
-        SUGGEST_ROWS
-    } else {
-        SUGGEST_ROWS - 1
-    };
-    let first = f
-        .highlight
-        .map_or(0, |h| (h + 1).saturating_sub(cap))
-        .min(matches.len().saturating_sub(cap));
-    let more = matches.len().saturating_sub(first + cap);
-    let note = |text: String| {
-        container(dim(t, text))
-            .height(Length::Fixed(height))
-            .padding(t.pad_x(6.0))
-            .align_y(iced::Alignment::Center)
-    };
-    let mut col = Column::new();
-    for (k, s) in matches.iter().enumerate().skip(first).take(cap) {
+    let row_at = move |k: usize| -> Element<'a, Message> {
+        let s = matches[k];
         let lit = f.highlight == Some(k);
         let exact = s.value == f.value.trim();
         let name_color = if s.disabled {
@@ -1319,19 +1362,27 @@ fn suggestion_list<'a>(t: &'a Tokens, i: usize, f: &'a Field) -> Element<'a, Mes
         .spacing(6)
         .align_y(iced::Alignment::Center);
         let pick = (!s.disabled).then(|| Message::Suggest(i, s.value.clone()));
-        col = col.push(
-            iced::widget::button(line)
-                .width(Length::Fill)
-                .height(Length::Fixed(height))
-                .padding(t.pad_x(6.0))
-                .style(style::row_button(t, lit))
-                .on_press_maybe(pick),
-        );
-    }
-    if more > 0 {
-        col = col.push(note(format!("… {more} more — type to narrow")));
-    }
-    container(col)
+        iced::widget::button(line)
+            .width(Length::Fill)
+            .height(Length::Fixed(height))
+            .padding(t.pad_x(6.0))
+            .style(style::row_button(t, lit))
+            .on_press_maybe(pick)
+            .into()
+    };
+    let list = virtual_list(
+        SUGGEST_LIST_ID,
+        total,
+        height,
+        0.0,
+        f.scroll,
+        row_at,
+        move |pos| Message::SuggestScrolled(i, pos),
+    );
+    // A small window cuts even a short one: it scrolls too.
+    #[allow(clippy::cast_precision_loss)]
+    let shown = total.min(SUGGEST_ROWS) as f32 * height;
+    container(container(list).height(Length::Fixed(shown)))
         .width(Length::Fill)
         .padding(t.gap(1.0))
         .style(crate::theme::style::modal(t, t.accent()))
@@ -1565,8 +1616,8 @@ mod tests {
     }
 
     fn start_dialog() -> Dialog<()> {
-        let mut d = branch_dialog()
-            .field("start branch", "develop", "")
+        branch_dialog()
+            .field("starts at", "develop", "")
             .suggest(
                 vec![
                     Suggestion::new("develop", "base"),
@@ -1575,18 +1626,13 @@ mod tests {
                 ],
                 "no such branch",
             )
-            .for_option(1);
-        let options = vec![Opt::new("main (HEAD)"), Opt::new("another branch")];
-        d.set_options_after_field(0, Some(("starts at".into(), options, 0)));
-        d
+            .picks()
     }
 
     #[test]
-    fn picking_an_option_drops_its_fields_whole_list_down() {
+    fn a_click_on_a_field_to_pick_in_drops_its_whole_list_down() {
         let mut d = start_dialog();
-        assert!(!d.field_shown(&d.fields[1]), "HEAD needs no branch");
-        let _ = d.update(Message::Choose(1));
-        assert!(d.field_shown(&d.fields[1]));
+        let _ = d.update(Message::DropDown(1));
         assert_eq!(d.open_field(), Some(1));
         assert_eq!(d.fields[1].matches().len(), 3, "the value hides nothing");
         assert_eq!(d.fields[1].highlight, Some(0), "on the current value");
@@ -1595,15 +1641,11 @@ mod tests {
         let _ = d.update(Message::Suggest(1, "release".into()));
         let _ = d.update(Message::ToggleSuggestions(1));
         assert_eq!(d.fields[1].matches().len(), 3, "▾ shows all again");
-        let _ = d.update(Message::Choose(0));
-        assert_eq!(d.open_field(), None);
     }
 
     #[test]
     fn keys_drive_the_focused_fields_suggestions() {
         let mut d = start_dialog();
-        let _ = d.update(Message::Choose(1));
-        let _ = d.update(Message::CloseSuggestions);
         d.set_focused(Some(1));
         let _ = d.update(Message::SuggestMove(1));
         assert_eq!(d.fields[1].highlight, Some(0), "opens on the value");
@@ -1614,16 +1656,11 @@ mod tests {
         // ⇥ on a whole name keeps it, though it is not the first one.
         let _ = d.update(Message::Complete);
         assert_eq!(d.fields[1].value, "main");
-        // A hidden field takes no keys, focused or not.
-        let _ = d.update(Message::Choose(0));
-        let _ = d.update(Message::SuggestMove(1));
-        assert_eq!(d.open_field(), Some(0));
     }
 
     #[test]
     fn a_list_with_no_match_does_not_keep_the_keys_from_the_focused_field() {
         let mut d = start_dialog();
-        let _ = d.update(Message::Choose(1));
         let _ = d.update(Message::Suggest(1, "main".into()));
         let _ = d.update(Message::Field(0, "brand-new".into()));
         d.set_focused(Some(1));
@@ -1638,9 +1675,9 @@ mod tests {
             d.set_focused(focused);
             d.next_field()
         };
-        // HEAD is selected: the start branch is not shown.
         assert_eq!(stops(None), field_id(0));
-        assert_eq!(stops(Some(0)), field_id(2));
+        assert_eq!(stops(Some(0)), field_id(1));
+        assert_eq!(stops(Some(1)), field_id(2));
         assert_eq!(stops(Some(2)), field_id(0));
         // In the folder ⇥ fills nothing in for another field.
         let _ = d.update(Message::Complete);

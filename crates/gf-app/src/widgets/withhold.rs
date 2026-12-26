@@ -2,13 +2,29 @@
 //! iced's types the letter of any ⌘ key it does not know (⌘G puts a `g` in
 //! the query, in place of what is selected), and takes ⌥⌘C for ⌘C.
 
-use iced::advanced::widget::{Operation, Tree};
+use iced::advanced::widget::{Operation, Tree, tree};
 use iced::advanced::{Clipboard, Layout, Shell, Widget, layout, mouse, overlay, renderer};
-use iced::{Element, Event, Length, Rectangle, Size, Vector};
+use iced::{Element, Event, Length, Point, Rectangle, Size, Vector};
 
-pub fn withhold<'a, M: 'a>(content: impl Into<Element<'a, M>>) -> Element<'a, M> {
+pub fn withhold<'a, M: Clone + 'a>(content: impl Into<Element<'a, M>>) -> Element<'a, M> {
+    withhold_click(content, None)
+}
+
+/// How far the pointer may slip between press and release of a click; more
+/// is a drag, which selects text.
+const SLIP: f32 = 5.0;
+
+/// [`withhold`], and a click on the field publishes `on_click` too (a
+/// field with a list drops it down). iced's says nothing of a click. On the
+/// release: until then the field takes any move for a drag, which would cut
+/// short a selection made in answer.
+pub fn withhold_click<'a, M: Clone + 'a>(
+    content: impl Into<Element<'a, M>>,
+    on_click: Option<M>,
+) -> Element<'a, M> {
     Element::new(Withhold {
         content: content.into(),
+        on_click,
     })
 }
 
@@ -33,9 +49,20 @@ fn is_shortcut(event: &Event) -> bool {
 
 struct Withhold<'a, M> {
     content: Element<'a, M>,
+    on_click: Option<M>,
 }
 
-impl<M> Widget<M, iced::Theme, iced::Renderer> for Withhold<'_, M> {
+/// Where the button went down on the field, while it is held.
+#[derive(Default)]
+struct Pressed(Option<Point>);
+
+impl<M: Clone> Widget<M, iced::Theme, iced::Renderer> for Withhold<'_, M> {
+    fn tag(&self) -> tree::Tag {
+        tree::Tag::of::<Pressed>()
+    }
+    fn state(&self) -> tree::State {
+        tree::State::new(Pressed::default())
+    }
     fn children(&self) -> Vec<Tree> {
         vec![Tree::new(&self.content)]
     }
@@ -90,6 +117,20 @@ impl<M> Widget<M, iced::Theme, iced::Renderer> for Withhold<'_, M> {
             shell,
             viewport,
         );
+        let pressed = &mut tree.state.downcast_mut::<Pressed>().0;
+        let over = cursor.position_over(layout.bounds());
+        match event {
+            Event::Mouse(mouse::Event::ButtonPressed(mouse::Button::Left)) => *pressed = over,
+            Event::Mouse(mouse::Event::ButtonReleased(mouse::Button::Left)) => {
+                if let Some((from, to)) = pressed.take().zip(over)
+                    && from.distance(to) <= SLIP
+                    && let Some(message) = &self.on_click
+                {
+                    shell.publish(message.clone());
+                }
+            }
+            _ => {}
+        }
     }
     fn draw(
         &self,

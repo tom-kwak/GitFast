@@ -52,6 +52,11 @@ impl Pointer {
             .clone()
     }
 
+    /// For an action that did not come from a key: no field has it.
+    pub fn forget_field(&self) {
+        self.set_field(Field::None);
+    }
+
     fn set_field(&self, field: Field) {
         *self.focus.lock().unwrap_or_else(PoisonError::into_inner) = field;
     }

@@ -1,3 +1,6 @@
 [env]
 # UI tests (iced_test) render headless on the CPU: no GPU needed in CI.
 ICED_TEST_BACKEND = "tiny-skia"
+# What cargo runs has the terminal's PATH: gf need not run the login shell for
+# it, which would cost every test a second or more (gf-core `tool_path`).
+GF_NO_LOGIN_SHELL = "1"

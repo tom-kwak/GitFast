@@ -6,7 +6,6 @@ use std::sync::Arc;
 
 use gf_core::model::Oid;
 use iced::Element;
-use iced::widget::responsive;
 
 use super::{State, file_search, search};
 use crate::repo_tab::Snapshot;
@@ -168,60 +167,6 @@ impl file_search::State {
     ) -> Element<'a, search::Message> {
         let label = self.label_for_hit(index).unwrap_or_default();
         let marks = self.marks_for_hit(index).unwrap_or_default();
-        let base = if ready { t.fg } else { t.dim };
-        responsive(move |size| {
-            #[allow(clippy::cast_possible_truncation, clippy::cast_sign_loss)]
-            let columns = (size.width / t.cols(1)).floor() as usize;
-            // A long path loses folders at the front: the file name (and
-            // what matched in it) stays in view.
-            let (shown, skipped) = truncate_front(label, columns);
-            let marks: Vec<usize> = marks
-                .iter()
-                .filter(|_| ready)
-                .filter_map(|&mark| mark.checked_sub(skipped))
-                .filter(|&mark| skipped == 0 || mark > 0)
-                .collect();
-            let line = widgets::marked_name(t, &shown, &marks, base);
-            if skipped == 0 {
-                line.into()
-            } else {
-                widgets::tip(t, line, label.to_owned())
-            }
-        })
-        .into()
-    }
-}
-
-/// `s` cut to `max` columns by dropping characters at the front (shown as
-/// `…`), and how many characters of `s` the `…` replaced beyond itself:
-/// character `i` of the result is character `i + skipped` of `s`.
-fn truncate_front(s: &str, max: usize) -> (std::borrow::Cow<'_, str>, usize) {
-    use crate::widgets::virtual_list::{char_columns, columns};
-    if columns(s) <= max {
-        return (s.into(), 0);
-    }
-    let chars: Vec<char> = s.chars().collect();
-    let mut used = 1; // the `…`
-    let mut keep = chars.len();
-    while keep > 0 && used + char_columns(chars[keep - 1]) <= max {
-        used += char_columns(chars[keep - 1]);
-        keep -= 1;
-    }
-    let mut out = String::from("…");
-    out.extend(&chars[keep..]);
-    (out.into(), keep - 1)
-}
-
-#[cfg(test)]
-mod truncate_tests {
-    use super::truncate_front;
-
-    #[test]
-    fn long_paths_keep_the_file_name_and_map_marks() {
-        let (shown, skipped) = truncate_front("abcdef/name.rs", 8);
-        assert_eq!(shown, "…name.rs");
-        // `n` is char 1 of the result and char 7 of the path.
-        assert_eq!(skipped + 1, 7);
-        assert_eq!(truncate_front("short.rs", 8), ("short.rs".into(), 0));
+        widgets::found::path(t, label, marks, ready)
     }
 }

@@ -2,12 +2,12 @@
 //! of styling raw iced widgets, so the look stays consistent.
 
 pub mod agent_logo;
-pub mod blink;
 pub mod drag;
 pub mod dropdown;
 pub mod file_search;
 pub mod file_tree;
 pub mod format;
+pub mod found;
 pub mod fuzzy;
 pub mod graph_canvas;
 pub mod icon;
@@ -20,6 +20,7 @@ pub mod select_area;
 pub mod selectable_line;
 pub mod selectable_text;
 pub mod shift;
+pub mod spin;
 pub mod splitter;
 pub mod trailing;
 pub mod virtual_list;
@@ -31,7 +32,7 @@ use iced::{Color, Element, Length, Padding};
 use crate::theme::{TextWidth, Tokens, style};
 
 pub use agent_logo::agent_logo;
-pub use blink::blink;
+pub use spin::spinner;
 
 pub(crate) const PUSH_ARROW: &str = "⇡";
 
@@ -91,11 +92,6 @@ pub fn glyph_for<'a, M: 'a>(
         return icon.into();
     }
     colored(t, glyph, color).into()
-}
-
-/// [`glyph`] that blinks: what it marks is at work right now.
-pub fn blinking_glyph<'a, M: 'a>(t: &Tokens, mark: &'a str, color: Color) -> Element<'a, M> {
-    blink(color, |color| glyph(t, mark, color))
 }
 
 /// The `×` of a tab or a row, inside its button: an icon in `color` where
@@ -621,6 +617,17 @@ pub fn details_right<'a, M: 'a>(
     content: impl Into<Element<'a, M>>,
     details: impl Into<Element<'a, M>>,
 ) -> Element<'a, M> {
+    details_beyond(t, content, details, 0.0)
+}
+
+/// Like [`details_right`] for content with `beyond` more at its right that
+/// the details should not cover (buttons with hints of their own).
+pub fn details_beyond<'a, M: 'a>(
+    t: &'a Tokens,
+    content: impl Into<Element<'a, M>>,
+    details: impl Into<Element<'a, M>>,
+    beyond: f32,
+) -> Element<'a, M> {
     tooltip(
         content,
         container(details)
@@ -628,7 +635,7 @@ pub fn details_right<'a, M: 'a>(
             .style(style::tooltip(t)),
         tooltip::Position::Right,
     )
-    .gap(12)
+    .gap(12.0 + beyond)
     .delay(DETAILS_AFTER)
     .into()
 }

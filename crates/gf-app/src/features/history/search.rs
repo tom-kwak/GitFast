@@ -6,11 +6,13 @@
 //! that arrive above it do not move it to something else. The owner turns a
 //! row into what it found and draws it.
 
-use iced::widget::{button, column, container, row, text_input};
+use iced::widget::{column, container, row, text_input};
 use iced::{Element, Length, Task};
 
 use crate::nav::{self, Key};
 use crate::theme::{Tokens, style};
+use crate::widgets::found;
+pub use crate::widgets::found::row_height;
 use crate::widgets::virtual_list::{ScrollPos, virtual_list};
 use crate::widgets::{self, dim, withhold::withhold};
 
@@ -447,7 +449,7 @@ impl State {
             results,
             dim(t, footer).wrapping(iced::widget::text::Wrapping::Word)
         ]
-        .spacing(4)
+        .spacing(8)
         .height(Length::Fill)
         .into()
     }
@@ -479,20 +481,9 @@ impl State {
                     }
                     Phase::Ready => group.count.to_string(),
                 };
-                return container(
-                    row![
-                        widgets::colored(t, t.title(title), t.accent())
-                            .wrapping(iced::widget::text::Wrapping::None),
-                        dim(t, about.scope.clone())
-                            .width(Length::Fill)
-                            .wrapping(iced::widget::text::Wrapping::None),
-                        dim(t, count).wrapping(iced::widget::text::Wrapping::None),
-                    ]
-                    .spacing(t.gap(8.0))
-                    .align_y(iced::Alignment::Center),
-                )
-                .padding(t.pad(2.0, 4.0))
-                .into();
+                let ready = group.phase != Phase::Pending;
+                let heading = found::heading(t, title, about.scope.clone(), count, ready);
+                return found::result_row(t, heading, false, None);
             }
             Row::Notice(_) => match (group.phase, about.error) {
                 (Phase::Failed, error) => {
@@ -528,16 +519,9 @@ impl State {
             Row::Notice(section) => Message::Retry(section),
             _ => Message::Activate(target),
         };
-        button(
-            row![widgets::current_mark(t, selected), content]
-                .spacing(4)
-                .align_y(iced::Alignment::Center),
-        )
-        .width(Length::Fill)
-        .padding(t.pad(2.0, 4.0))
-        .style(style::row_button(t, selected))
-        .on_press_maybe((self.is_stop(target) && !props.locating).then_some(message))
-        .into()
+        let press = (self.is_stop(target) && !props.locating).then_some(message);
+        let line = found::marked_row(t, selected, content);
+        found::result_row(t, line, selected, press)
     }
 
     fn footer(&self, props: &View<'_>) -> String {
@@ -594,10 +578,6 @@ pub struct View<'a> {
     pub commits: About<'a>,
     pub files: About<'a>,
     pub locating: bool,
-}
-
-pub fn row_height(t: &Tokens) -> f32 {
-    t.row(1.8)
 }
 
 #[cfg(test)]

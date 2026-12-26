@@ -193,6 +193,54 @@ pub fn reveal<M: Send + 'static>(
     }
 }
 
+/// [`reveal`] for a list whose owner cannot tell how much of it is in view
+/// (it just opened, or a small window cuts it): the list is measured.
+pub fn reveal_row<M: Send + 'static>(id: &'static str, index: usize, row_height: f32) -> Task<M> {
+    iced::advanced::widget::operate(FindRow {
+        list: Id::new(id),
+        index,
+        row_height,
+        found: None,
+    })
+    .then(move |y| scroll_y(id, y))
+}
+
+struct FindRow {
+    list: Id,
+    index: usize,
+    row_height: f32,
+    /// Where to scroll, when the row is out of view.
+    found: Option<f32>,
+}
+
+impl Operation<f32> for FindRow {
+    fn traverse(&mut self, operate: &mut dyn FnMut(&mut dyn Operation<f32>)) {
+        operate(self);
+    }
+
+    fn scrollable(
+        &mut self,
+        id: Option<&Id>,
+        bounds: Rectangle,
+        _content: Rectangle,
+        translation: Vector,
+        _state: &mut dyn Scrollable,
+    ) {
+        if id == Some(&self.list) {
+            let pos = ScrollPos {
+                offset: translation.y,
+                height: bounds.height,
+                ..ScrollPos::default()
+            };
+            self.found = reveal_offset(pos, self.index, self.row_height);
+        }
+    }
+
+    fn finish(&self) -> Outcome<f32> {
+        self.found.map_or(Outcome::None, Outcome::Some)
+    }
+}
+
 /// Scrolls list `id` vertically to `y`, keeping the sideways position.
 pub fn scroll_y<M: Send + 'static>(id: &'static str, y: f32) -> Task<M> {
     operation::scroll_to(

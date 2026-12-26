@@ -12,7 +12,8 @@ const MAX_CHARS: usize = 120;
 /// - Claude Code: `✳ Fix the login error`, `✳ Claude Code` before a prompt.
 /// - Codex: `⠹ Fix the login error | gf`, `gf` before a prompt,
 ///   `[ ! ] Action Required | gf` while it asks.
-/// - Copilot: `GitHub Copilot`.
+/// - Copilot: `Fix the login error - GitHub Copilot`, `GitHub Copilot`
+///   before a prompt.
 pub fn task(provider: &Provider, raw: &str) -> Option<String> {
     let mut title = unmarked(raw);
     if provider.project_in_title {
@@ -26,7 +27,11 @@ pub fn task(provider: &Provider, raw: &str) -> Option<String> {
     if provider.programs.contains(&command) || provider.idle_titles.contains(&title) {
         return None;
     }
-    clip(title)
+    let named = provider
+        .idle_titles
+        .iter()
+        .find_map(|own| title.strip_suffix(own)?.strip_suffix(" - "));
+    clip(named.unwrap_or(title))
 }
 
 /// `raw` without a mark that spins or tells the state: one symbol, then a
@@ -73,15 +78,82 @@ pub fn busy(provider: &Provider, raw: &str) -> bool {
 /// tags).
 pub fn from_prompt(prompt: &str) -> Option<String> {
     let line = prompt.lines().map(str::trim).find(|l| !l.is_empty())?;
-    if line.starts_with(['/', '<']) {
+    if line.starts_with('/') || is_notice(line) {
         return None;
     }
     clip(line)
 }
 
-/// One line without control characters, at most [`MAX_CHARS`] long.
+/// Tags the agents put around what they send themselves in the place of a
+/// prompt; one ending in `*` stands for all that start so. Only known ones: a
+/// user's prompt may start with a tag too (`<Button> is misaligned`).
+const NOTICE_TAGS: &[&str] = &[
+    // Claude Code
+    "bash-*",
+    "channel",
+    "command-*",
+    "cross-session-message",
+    "ide_*",
+    "local-command-*",
+    "system-reminder",
+    "task-notification",
+    "teammate-message",
+    "user-prompt-submit-hook",
+    // Codex
+    "environment_context",
+    "skill",
+    "subagent_notification",
+    "turn_aborted",
+    "user_instructions",
+    "user_shell_command",
+    // Copilot
+    "system_notification",
+];
+
+/// Whether `prompt` starts with one of [`NOTICE_TAGS`].
+fn is_notice(prompt: &str) -> bool {
+    let Some(rest) = prompt.trim_start().strip_prefix('<') else {
+        return false;
+    };
+    let end = rest.find(|c: char| !(c.is_ascii_alphanumeric() || matches!(c, '-' | '_')));
+    let tag = &rest[..end.unwrap_or(rest.len())];
+    NOTICE_TAGS
+        .iter()
+        .any(|known| match known.strip_suffix('*') {
+            Some(start) => tag.starts_with(start),
+            None => tag == *known,
+        })
+}
+
+/// Longest request kept from a prompt, in characters.
+const ASKED_CHARS: usize = 300;
+
+/// What the user asked in a prompt, as one line. `None` for a prompt the
+/// agent wrote itself: a notice in tags, such as the end of a background
+/// task.
+pub fn asked(prompt: &str) -> Option<String> {
+    if is_notice(prompt) {
+        return None;
+    }
+    let line = prompt
+        .split(|c: char| c.is_whitespace() || c.is_control())
+        .filter(|word| !word.is_empty())
+        .collect::<Vec<_>>()
+        .join(" ");
+    (!line.is_empty()).then(|| crate::event::clip(&line, ASKED_CHARS))
+}
+
+/// One line without control characters and line separators (which are not
+/// among them), at most [`MAX_CHARS`] long.
 pub(crate) fn clip(text: &str) -> Option<String> {
-    let text: String = text.chars().filter(|c| !c.is_control()).collect();
+    let text: String = text
+        .chars()
+        .filter(|c| !c.is_control())
+        .map(|c| match c {
+            '\u{2028}' | '\u{2029}' => ' ',
+            c => c,
+        })
+        .collect();
     let text = text.trim();
     if text.is_empty() {
         return None;
@@ -99,6 +171,63 @@ mod tests {
     use super::*;
     use crate::provider::{CLAUDE, CODEX, COPILOT};
 
+    #[test]
+    fn a_request_is_one_line_of_what_the_user_wrote() {
+        let ask = |p: &str| asked(p);
+        assert_eq!(
+            ask("  add tests\n\n for  totals\n").as_deref(),
+            Some("add tests for totals")
+        );
+        // A command is the user's too; a notice in tags is the agent's.
+        assert_eq!(
+            ask("/code-review high").as_deref(),
+            Some("/code-review high")
+        );
+        assert_eq!(ask("<task-notification>\ndone"), None);
+        assert_eq!(ask(" \n"), None);
+        let long = ask(&"가".repeat(400)).expect("a request");
+        assert_eq!(long.chars().count(), ASKED_CHARS);
+        assert!(long.ends_with('…'));
+    }
+
+    #[test]
+    fn a_prompt_that_starts_with_markup_is_the_users() {
+        for prompt in [
+            "<Button> is misaligned on mobile",
+            "<div class=\"x\"> overflows",
+            "<app-header> loses its shadow",
+            "< 3 results breaks the pager",
+        ] {
+            assert_eq!(asked(prompt).as_deref(), Some(prompt));
+            assert_eq!(from_prompt(prompt).as_deref(), Some(prompt));
+        }
+        for notice in [
+            "<task-notification>\n<task-id>1",
+            "\n<system-reminder>x",
+            "<command-name>/clear",
+            "<local-command-stdout></local-command-stdout>",
+            "<teammate-message teammate_id=\"a\">x",
+            "<environment_context>\n  <cwd>/w",
+        ] {
+            assert_eq!(asked(notice), None, "{notice}");
+            assert_eq!(from_prompt(notice), None, "{notice}");
+        }
+    }
+
+    /// Left in, they split the line into paragraphs, and the renderer panics
+    /// when those differ in direction.
+    #[test]
+    fn names_and_requests_have_no_paragraph_separators() {
+        for sep in [
+            '\u{1c}', '\u{1d}', '\u{1e}', '\u{85}', '\u{2028}', '\u{2029}',
+        ] {
+            let prompt = format!("שלום{sep}hello");
+            assert_eq!(asked(&prompt).as_deref(), Some("שלום hello"));
+            let name = from_prompt(&prompt).expect("a name");
+            assert!(!name.contains(sep), "{sep:?}");
+        }
+    }
+
     // Titles as the CLIs sent them (Claude Code 2.1.355, Codex 0.179.0).
     #[test]
     fn a_title_loses_its_mark_and_project() {
@@ -112,6 +241,11 @@ mod tests {
         assert_eq!(
             task(&CLAUDE, "✳ 로그인 오류 수정").as_deref(),
             Some("로그인 오류 수정")
+        );
+        // Copilot CLI 1.0.129.
+        assert_eq!(
+            task(&COPILOT, "Introduction to Git - GitHub Copilot").as_deref(),
+            Some("Introduction to Git")
         );
         assert_eq!(
             task(&CLAUDE, "A plan | with a bar").as_deref(),

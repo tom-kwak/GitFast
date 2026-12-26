@@ -39,7 +39,7 @@ use std::time::Duration;
 
 use gf_git::{CancellationToken, FileList, GrepMatch, GrepQuery, Repository};
 use iced::futures::SinkExt;
-use iced::widget::{Row, column, container, mouse_area, row, space, text_input};
+use iced::widget::{column, container, mouse_area, row, space, text_input};
 use iced::{Element, Length, Padding, Task};
 use regex::{Regex, RegexBuilder};
 use tokio::sync::OnceCell;
@@ -49,6 +49,7 @@ use crate::feature::{Cx, Feature, Update};
 use crate::features::context_menu::{self, Entry, Menu};
 use crate::nav::{self, Key};
 use crate::theme::{Tokens, style};
+use crate::widgets::found::{self, row_height};
 use crate::widgets::virtual_list::{ScrollPos, virtual_list};
 use crate::widgets::withhold::withhold;
 use crate::widgets::{self, colored, dim, format};
@@ -630,10 +631,6 @@ impl Drop for State {
     }
 }
 
-pub fn row_height(t: &Tokens) -> f32 {
-    t.row(1.5)
-}
-
 impl State {
     #[cfg(test)]
     pub fn query(&self) -> &str {
@@ -1145,8 +1142,7 @@ impl State {
     fn row_view<'a>(&'a self, t: &'a Tokens, row: usize) -> Element<'a, Message> {
         let results = &self.results;
         let ready = self.ready();
-        let fg = if ready { t.fg } else { t.dim };
-        let accent = if ready { t.accent() } else { t.dim };
+        let selected = ready && self.selected == Some(row);
         let line: Element<'a, Message> = match results.rows[row] {
             Line::Names => {
                 let count = if results.names_truncated {
@@ -1154,58 +1150,17 @@ impl State {
                 } else {
                     results.names.len().to_string()
                 };
-                row![
-                    widgets::code(t, t.title("FILES"))
-                        .color(if ready { t.accent() } else { t.dim })
-                        .width(Length::Fill),
-                    dim(t, count),
-                ]
-                .spacing(8)
-                .align_y(iced::Alignment::Center)
-                .into()
+                found::heading(t, "FILES", String::new(), count, ready)
             }
             Line::Name(i) => {
                 let named = &results.names[i];
-                let selected = ready && self.selected == Some(row);
-                let split = named.label.rfind('/').map_or(0, |i| i + 1);
-                let name_color = if ready { t.branch() } else { t.dim };
-                row![
-                    widgets::current_mark(t, selected),
-                    marked(
-                        t,
-                        &named.label,
-                        split..named.label.len(),
-                        &named.marks,
-                        name_color,
-                        accent
-                    ),
-                    container(marked(
-                        t,
-                        &named.label,
-                        0..split,
-                        &named.marks,
-                        t.dim,
-                        accent
-                    ))
-                    .width(Length::Fill)
-                    .clip(true),
-                ]
-                .spacing(8)
-                .align_y(iced::Alignment::Center)
-                .into()
+                let path = found::path(t, &named.label, &named.marks, ready);
+                found::marked_row(t, selected, path)
             }
             Line::File(file) => {
                 let group = &results.files[file];
-                let (folder, name) = match group.label.rsplit_once('/') {
-                    Some((folder, name)) => (format!("{folder}/"), name),
-                    None => (String::new(), group.label.as_str()),
-                };
                 row![
-                    widgets::code(t, name).color(if ready { t.branch() } else { t.dim }),
-                    widgets::code(t, folder)
-                        .color(t.dim)
-                        .width(Length::Fill)
-                        .wrapping(iced::widget::text::Wrapping::None),
+                    found::path(t, &group.label, &[], ready),
                     dim(t, group.count.to_string()),
                 ]
                 .spacing(8)
@@ -1213,92 +1168,29 @@ impl State {
                 .into()
             }
             Line::Match(i) => {
-                let found = &results.matches[i];
-                let selected = ready && self.selected == Some(row);
-                let mut text = Row::new().spacing(0);
-                let mut at = 0;
-                for mark in &found.marks {
-                    if mark.start > at {
-                        text = text.push(
-                            widgets::code(t, &found.preview[at..mark.start])
-                                .color(fg)
-                                .wrapping(iced::widget::text::Wrapping::None),
-                        );
-                    }
-                    text = text.push(
-                        widgets::code(t, &found.preview[mark.clone()])
-                            .color(accent)
-                            .wrapping(iced::widget::text::Wrapping::None),
-                    );
-                    at = mark.end;
-                }
-                if at < found.preview.len() {
-                    text = text.push(
-                        widgets::code(t, &found.preview[at..])
-                            .color(fg)
-                            .wrapping(iced::widget::text::Wrapping::None),
-                    );
-                }
-                row![
-                    widgets::current_mark(t, selected),
-                    widgets::code(t, format!("{:>w$}", found.line, w = NUMBER_COLS - 1))
+                let line = &results.matches[i];
+                let (fg, accent) = if ready {
+                    (t.fg, t.accent())
+                } else {
+                    (t.dim, t.dim)
+                };
+                let text = found::marked(t, &line.preview, &line.marks, fg, accent);
+                let content = row![
+                    widgets::code(t, format!("{:>w$}", line.line, w = NUMBER_COLS - 1))
                         .color(t.dim)
                         .width(Length::Fixed(t.cols(NUMBER_COLS))),
                     container(text).width(Length::Fill).clip(true),
                 ]
-                .spacing(6)
-                .align_y(iced::Alignment::Center)
-                .into()
+                .spacing(8)
+                .align_y(iced::Alignment::Center);
+                found::marked_row(t, selected, content)
             }
         };
-        let selected = ready && self.selected == Some(row);
-        let content = container(line)
-            .height(Length::Fill)
-            .align_y(iced::Alignment::Center);
-        let button = iced::widget::button(content)
-            .width(Length::Fill)
-            .height(Length::Fixed(row_height(t)))
-            .padding(t.pad_x(6.0))
-            .style(style::row_button(t, selected))
-            .on_press_maybe(ready.then_some(Message::Activate(row)));
-        mouse_area(button)
+        let press = ready.then_some(Message::Activate(row));
+        mouse_area(found::result_row(t, line, selected, press))
             .on_right_press(Message::RightClick(row))
             .into()
     }
-}
-
-/// The `part` of `text`, its parts within `marks` in `accent`, the rest in
-/// `base`.
-fn marked<'a>(
-    t: &Tokens,
-    text: &'a str,
-    part: Range<usize>,
-    marks: &[Range<usize>],
-    base: iced::Color,
-    accent: iced::Color,
-) -> Row<'a, Message> {
-    let piece = |range: Range<usize>, color| {
-        widgets::code(t, &text[range])
-            .color(color)
-            .wrapping(iced::widget::text::Wrapping::None)
-    };
-    let mut out = Row::new().spacing(0);
-    let mut at = part.start;
-    for mark in marks {
-        let (start, end) = (mark.start.max(part.start), mark.end.min(part.end));
-        if start >= end {
-            continue;
-        }
-        if start > at {
-            out = out.push(piece(at..start, base));
-        }
-        out = out.push(piece(start..end, accent));
-        at = end;
-    }
-    if at < part.end {
-        out = out.push(piece(at..part.end, base));
-    }
-    out
 }
 
 #[cfg(test)]

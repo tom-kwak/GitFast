@@ -1157,7 +1157,21 @@ async fn changed_between_lists_both_sides_of_moves_deletes_and_nested_paths() {
         call!(b, WorktreeOps::changed_between(to, to))
     })
     .await;
+    // Trees do as well as commits (an agent's turn is two of them).
+    let tree = |id: &Oid| -> Oid {
+        let spec = format!("{id}^{{tree}}");
+        work.git(&["rev-parse", &spec]).trim().parse().unwrap()
+    };
+    let (old_tree, new_tree) = (&tree(from), &tree(to));
+    served(&repo, "changed_between, trees", |b| async move {
+        call!(b, WorktreeOps::changed_between(old_tree, new_tree))
+    })
+    .await;
     let found = repo.changed_between(from, to).await.unwrap();
+    assert_eq!(
+        repo.changed_between(old_tree, new_tree).await.unwrap(),
+        found
+    );
     let want: Vec<std::path::PathBuf> = [
         "d/e/한글.txt",
         "d/edit.txt",

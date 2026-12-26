@@ -16,10 +16,11 @@
 // Test helpers fail fast: a broken fixture should abort the test immediately.
 #![allow(clippy::unwrap_used)]
 
-use std::ffi::OsString;
+use std::ffi::{OsStr, OsString};
 use std::io::Write;
 use std::path::{Path, PathBuf};
 use std::process::{Command, Output};
+use std::sync::OnceLock;
 use std::sync::atomic::{AtomicU32, Ordering};
 
 use tempfile::TempDir;
@@ -211,7 +212,7 @@ fn isolated_env(home: &Path, tick: u32) -> Vec<(String, OsString)> {
     let date = OsString::from(format!("@{} +0000", BASE_EPOCH + tick * 60));
     let s = |v: &str| OsString::from(v);
     vec![
-        ("PATH".into(), std::env::var_os("PATH").unwrap_or_default()),
+        ("PATH".into(), git_path().to_owned()),
         ("HOME".into(), home.as_os_str().to_owned()),
         ("GIT_CONFIG_NOSYSTEM".into(), s("1")),
         ("GIT_CONFIG_GLOBAL".into(), s(null_device())),
@@ -224,6 +225,40 @@ fn isolated_env(home: &Path, tick: u32) -> Vec<(String, OsString)> {
         ("GIT_COMMITTER_DATE".into(), date),
         ("LC_ALL".into(), s("C")),
     ]
+}
+
+/// The `PATH` for a git that runs with a cleared environment: the inherited
+/// one, with the real git ahead of macOS' `/usr/bin/git`. That one only
+/// starts Xcode's git, and without the caller's environment it looks Xcode up
+/// again for every command: about 300 ms where the real git takes 6.
+pub fn git_path() -> &'static OsStr {
+    static PATH: OnceLock<OsString> = OnceLock::new();
+    PATH.get_or_init(|| {
+        let path = std::env::var_os("PATH").unwrap_or_default();
+        #[cfg(target_os = "macos")]
+        if let Some(path) = past_the_xcode_shim(&path) {
+            return path;
+        }
+        path
+    })
+}
+
+/// `path` with the folder of Xcode's git in front, or `None` when its first
+/// git is another one (Homebrew's, say) or there is no Xcode git to find.
+#[cfg(target_os = "macos")]
+fn past_the_xcode_shim(path: &OsStr) -> Option<OsString> {
+    let first = std::env::split_paths(path).find(|dir| dir.join("git").is_file())?;
+    if first != Path::new("/usr/bin") {
+        return None;
+    }
+    let found = Command::new("/usr/bin/xcrun")
+        .args(["-f", "git"])
+        .output()
+        .ok()
+        .filter(|out| out.status.success())?;
+    let git = PathBuf::from(String::from_utf8(found.stdout).ok()?.trim());
+    let real = git.is_file().then(|| git.parent())??.to_owned();
+    std::env::join_paths(std::iter::once(real).chain(std::env::split_paths(path))).ok()
 }
 
 /// Copies `from`'s contents into `to` like `cp -Rp`: files keep their
@@ -339,6 +374,23 @@ mod tests {
         let fresh = TestRepo::new();
         assert_eq!(fresh.commit_many("f.txt", 3).len(), 3);
         assert_eq!(fresh.git(&["rev-list", "--count", "HEAD"]), "3");
+    }
+
+    #[cfg(target_os = "macos")] // Only macOS has the shim.
+    #[test]
+    fn git_runs_without_the_xcode_shim_unless_another_git_comes_first() {
+        let own = tempfile::tempdir().unwrap();
+        std::fs::write(own.path().join("git"), "").unwrap();
+        let path = std::env::join_paths([own.path(), Path::new("/usr/bin")]).unwrap();
+        assert_eq!(past_the_xcode_shim(&path), None, "the developer's own git");
+
+        // `None` too on a Mac whose git is not Xcode's.
+        if let Some(path) = past_the_xcode_shim(OsStr::new("/usr/bin:/bin")) {
+            let dirs: Vec<_> = std::env::split_paths(&path).collect();
+            assert!(dirs[0].join("git").is_file());
+            assert_ne!(dirs[0], Path::new("/usr/bin"));
+            assert_eq!(dirs[1..], [Path::new("/usr/bin"), Path::new("/bin")]);
+        }
     }
 
     #[test]

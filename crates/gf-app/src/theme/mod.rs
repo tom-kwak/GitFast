@@ -92,6 +92,11 @@ impl Tokens {
     pub fn success(&self) -> Color {
         self.ansi.green
     }
+    /// Finished work that has yet to go somewhere: worth noticing, but not a
+    /// warning.
+    pub fn pending(&self) -> Color {
+        self.ansi.blue
+    }
     pub fn accent(&self) -> Color {
         self.accent
     }

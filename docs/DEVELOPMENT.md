@@ -35,6 +35,8 @@ cargo test --workspace
 | `gf-watch` | 파일 감시 → `CoreEvent` | |
 | `gf-test-support` | 테스트용 임시 저장소 `TestRepo` | |
 | `gf-macos-quit` | macOS `applicationShouldTerminate:` | 워크스페이스가 `unsafe_code = "forbid"`라 따로 둔 크레이트입니다. 다른 코드를 넣지 않습니다 |
+| `gf-macos-menu` | macOS 메뉴 막대(NSMenu) | 같은 이유로 따로 둔 크레이트입니다. 메뉴 내용은 넣지 않습니다(`features/menu_bar`에 있음) |
+| `gf-macos-runloop` | macOS UI 스레드가 붙잡힌 시간 | 같은 이유로 따로 둔 크레이트입니다. 기준과 로그는 `gf-app/src/app/stall.rs`에 있음 |
 | `gf-app` | iced 앱(바이너리) | git 로직을 넣지 않습니다 |
 | `gf-commands`, `gf-flow`, `gf-auth` | M5·M6·M7용 빈 자리 | 쓰기 시작할 때 루트 `Cargo.toml`의 주석을 풉니다 |
 
@@ -110,12 +112,13 @@ git 실행은 모두 `GitRunner`를 거칩니다(로그, 취소, 진행률, 에�
    - 새 전역 ⌘ 단축키는 `keymap::ACTIONS`(옮길 수 있음)나 `keymap::reserved`(고정)에 넣습니다.
 6. **툴바에는 git 주요 명령만** 둡니다. Find in Files는 ⌘⇧F와, 메인 영역의 `+` 메뉴(`app/new_menu.rs`)로 여는 Files 탭의 `find` 버튼에 있습니다. refresh는 감시기가 대신해 누를 일이 드물어 상태줄 맨 오른쪽에 `↻`로 둡니다. 패널 토글은 그 패널 안에 둡니다.
    - 두 줄 모두 오른쪽 끝 버튼의 자리를 먼저 잡고 나머지를 잘라, 창이 좁아도 줄 높이와 버튼 위치가 그대로입니다.
+   - 화면 버튼이나 `+` 메뉴에 있는 동작은 앱 메뉴(`features/menu_bar`)에 다시 넣지 않습니다. 규칙은 [FEATURES.md](FEATURES.md) "앱 메뉴"에 있습니다.
 7. **삭제·변경은 `App::confirm`을 거칩니다.** 실행할 작업은 `dialogs::Purpose` variant로 추가합니다. `delete`·`change`의 구분과 확인하지 않는 경우는 §4-3의 5번에 있습니다.
 8. **메뉴는 `features/context_menu`** 를 재사용합니다.
    - 데이터를 지우는 항목은 `Entry::delete`(빨강, 확인창과 같은 색), 기록을 다시 쓰거나 되돌리기 번거로운 항목은 `Entry::caution`(노랑)입니다. 둘 다 구분선 아래 맨 마지막 그룹에만 둡니다. 나중에 덧붙이는 항목은 `Menu::add_group`으로 그 위에 넣고, 테스트에서 `menu.caution_last()`를 확인합니다.
    - 같은 동작은 같은 글자를 씁니다: `y` copy, `x` open in editor, `f` reveal, `c` clear selection, `d` delete·discard·remove. 패널의 한 글자 단축키와 메뉴 글자도 같게 둡니다.
    - 항목 이름은 소문자로 시작합니다(고유명사 제외). 메뉴 밖에서도 되는 키는 `.shortcut("⌘C")`로 붙입니다.
-9. **긴 작업은 비동기**로 처리하고 결과는 명령 로그와 flash에 남깁니다. 몇 분씩 이어지는 상태는 스피너 대신 `widgets::blink`를 씁니다(`view()`를 다시 만들지 않음). `blink` 안쪽은 이벤트를 받지 않으므로 버튼 안에 넣습니다.
+9. **긴 작업은 비동기**로 처리하고 결과는 명령 로그와 flash에 남깁니다. 몇 분씩 이어지는 상태는 `spinner_frame(tick)` 대신 `widgets::spinner`를 씁니다(스스로 다시 그려 `view()`를 다시 만들지 않음). 이벤트를 받지 않으므로 버튼 안에 넣습니다.
 10. **안내 문구**
     - 화면에 보이는 이름만 씁니다. "main tree", "linked" 같은 내부 용어는 쓰지 않습니다.
     - 용어: 작업 트리는 *worktree*, 그 디렉터리는 *folder*, 돌아갈 브랜치는 *base*.
@@ -215,6 +218,7 @@ git 실행은 모두 `GitRunner`를 거칩니다(로그, 취소, 진행률, 에�
 
    | 대상 | 방법 |
    |---|---|
+   | 멈춤(재현되지 않을 때) | 로그의 `gf::stall`: 50ms 넘게 걸린 `update`·`view`와 그 메시지 이름. `the UI thread was held`는 그 밖(레이아웃, 그리기, GPU 대기, 시스템 부하)이고 macOS에서만 남습니다. `app_ms`가 작으면 gf의 update·view가 원인이 아닙니다 |
    | 로드 시간 | `RUST_LOG=gf=debug`의 `snapshot loaded` |
    | gix와 CLI | `crates/gf-git/tests/gix_bench.rs`(GIX_MIGRATION.md §5) |
    | 메모리 | [tools/mem-bench](../tools/mem-bench/README.md), 다른 GUI와 비교는 [tools/gui-bench](../tools/gui-bench/README.md). macOS에서는 `footprint -p <pid>`도 봅니다 |
@@ -231,6 +235,7 @@ git 실행은 모두 `GitRunner`를 거칩니다(로그, 취소, 진행률, 에�
 - **gf-git**: 커밋이 수백 개 필요하면 `TestRepo::commit_many`를 씁니다. gix 구현은 `tests/gix_contract.rs`에서 CLI와 비교합니다.
 - **서버 연동**: `credential.helper = store --file=<임시 파일>`과 `url.<로컬 경로>.insteadOf`로 네트워크 없이 테스트합니다(`with_store_helper`, `example_server`). 개발자의 키체인과 에이전트 설정을 건드리지 않습니다. 실제 GitLab 테스트의 준비와 실행은 `ui_sweep/gitlab_e2e.rs`에 있습니다.
 - **호스팅 API**: 제공자는 `gf_hosting::testing::FakeServer`로 테스트합니다. 공통 동작을 바꾸면 두 제공자에 같은 시나리오를 돌리는 `gf-hosting/tests/contract.rs`에 넣습니다. 문서와 실제 응답이 다를 수 있으므로 GitLab 쪽을 바꾸면 `gf-hosting-gitlab/tests/live.rs`를 실제 서버에 돌립니다(실행 방법은 파일 맨 위). 막 띄운 서버는 첫 요청이 1분 넘게 걸리므로 먼저 프로젝트를 하나 만들어 보고, `--test-threads=3`을 씁니다.
+- **프로세스 비용**: nextest는 테스트마다 프로세스를 새로 띄우므로 프로세스당 한 번 하는 일도 테스트 수만큼 듭니다. 그래서 `.cargo/config.toml`의 `GF_NO_LOGIN_SHELL`로 로그인 셸을 부르지 않습니다. 환경 변수를 비우고 git을 띄우는 테스트는 `PATH`를 `gf_test_support::git_path()`로 줍니다(macOS의 `/usr/bin/git`은 환경이 비면 명령마다 Xcode를 다시 찾습니다).
 - 테스트 이름은 동작을 문장으로 씁니다(`shell_exits_leave_history_find_focused`).
 
 ## 9. 코드 스타일

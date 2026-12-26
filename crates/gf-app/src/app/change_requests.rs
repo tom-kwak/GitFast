@@ -294,7 +294,7 @@ impl App {
         if tab.code_view != Role::Request {
             return Task::none();
         }
-        // The tab to its left. A tab in front stays there.
+        // Working Tree takes its place. A tab in front stays there.
         tab.code_view = Role::Local;
         if tab.git_view().is_some() {
             self.focus_pane(Pane::Changes);

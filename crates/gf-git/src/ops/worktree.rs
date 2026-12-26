@@ -591,9 +591,12 @@ impl CliBackend {
         Some(remote.to_owned())
     }
 
-    /// The full name of the branch `name` (`x`, or `origin/x`), the local
-    /// one first; `None` when it is no branch.
+    /// The full name of the branch `name` (`x`, `origin/x`, or already in
+    /// full), the local one first; `None` when it is no branch.
     async fn full_branch_name(&self, name: &str) -> Option<String> {
+        if name.starts_with("refs/heads/") || name.starts_with("refs/remotes/") {
+            return Some(name.to_owned());
+        }
         for full in [format!("refs/heads/{name}"), format!("refs/remotes/{name}")] {
             let args = ["rev-parse", "--verify", "-q", &full];
             if self.read_in(self.cwd(), &args).await.is_some() {

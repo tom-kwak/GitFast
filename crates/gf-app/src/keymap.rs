@@ -309,6 +309,7 @@ pub fn reserved(chord: Chord) -> Option<&'static str> {
         (false, false, 'm') => "minimize (macOS)",
         (false, _, '[' | ']') => "tab and view switching",
         (true, true, '[' | ']') => "moving the tab",
+        (true, false, '[' | ']') => "moving the main area's tab",
         (false, false, '1'..='9') => "going to a tab",
         _ => return None,
     })

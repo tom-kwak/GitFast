@@ -28,7 +28,7 @@ use super::ops::{Changes, Record};
 use super::outputs::{names, stash_options};
 use super::{App, Message, OpKind};
 use crate::features::command_log::NoteKind;
-use crate::features::dialog::{Dialog, FIRST_FIELD_ID, Opt, Outcome, Severity, Suggestion};
+use crate::features::dialog::{Dialog, FIRST_FIELD_ID, Outcome, Severity, Suggestion};
 use crate::features::diff_view::Action;
 use crate::repo_tab::PendingTags;
 use crate::undo;
@@ -50,7 +50,15 @@ pub enum Purpose {
         description: String,
     },
     NewBranch {
-        from: Option<String>,
+        /// The commit or tag it was asked for, offered beside HEAD.
+        at: Option<String>,
+        /// The branch picked to start at (short name); `None` with `at`
+        /// also `None` is HEAD.
+        start: Option<String>,
+        /// Branches it can start at, by full name.
+        starts: Vec<String>,
+        /// What the start field says for HEAD.
+        head: String,
         unborn: bool,
     },
     RenameBranch {
@@ -260,10 +268,10 @@ pub enum Purpose {
         rows: usize,
     },
     MarkResolved(PathBuf),
-    /// Fields: branch, start branch, folder (empty: `root/<branch>`).
-    /// Choice: start a new branch at HEAD or at the start branch, one of
-    /// `starts`; `start` is what was picked (`None`: HEAD), filled in on
-    /// submit. `root`: one folder for all the
+    /// Fields: branch, where a new one starts (`head`, what the field says
+    /// for HEAD, or one of `starts`), folder (empty: `root/<branch>`).
+    /// `start` is what was picked (`None`: HEAD), filled in on submit.
+    /// `root`: one folder for all the
     /// repository's trees (see [`worktrees_root`]). Check: open it in a
     /// tab. A branch in
     /// `existing` (local, or a remote's) is checked out, not created; one
@@ -272,6 +280,7 @@ pub enum Purpose {
         root: PathBuf,
         start: Option<String>,
         starts: Vec<String>,
+        head: String,
         existing: Vec<String>,
         checked_out: Vec<String>,
     },
@@ -491,48 +500,80 @@ impl App {
                         "There are no commits yet. The first commit will go on this branch.".into(),
                     ],
                     "Create",
-                    Purpose::NewBranch { from: None, unborn },
+                    Purpose::NewBranch {
+                        at: None,
+                        start: None,
+                        starts: Vec::new(),
+                        head: String::new(),
+                        unborn,
+                    },
                 )
                 .field("name", "", "feature/my-change"),
             );
         }
 
+        let tab = self.active_tab();
+        let branch = tab
+            .and_then(|tab| tab.snapshot.as_ref())
+            .and_then(|s| s.status.head.branch.clone());
+        let base = tab.and_then(|tab| tab.worktrees.base());
+        let branches = tab
+            .and_then(|tab| tab.snapshot.as_ref())
+            .map(|s| &s.branches[..])
+            .unwrap_or_default();
+        let remotes = tab
+            .and_then(|tab| tab.snapshot.as_ref())
+            .map(|s| &s.remotes[..])
+            .unwrap_or_default();
+        let label = tab.and_then(crate::repo_tab::RepoTab::head_label);
+        let head = head_start(label.as_deref());
+        let mut suggestions = start_suggestions(branches, label.as_deref(), base);
+        let starts: Vec<String> = branches
+            .iter()
+            .map(|b| b.name.as_str().to_owned())
+            .collect();
+        // A remote branch gives its name to the branch started there, not
+        // to one at HEAD, and not when a local branch has it.
         let suggested = from
             .as_deref()
-            .and_then(|f| f.strip_prefix("refs/remotes/"))
-            .and_then(|f| f.split_once('/'))
-            .map(|(_, b)| b.to_owned())
+            .filter(|_| branch_here)
+            .and_then(|f| gf_git::remote_branch(remotes, f))
+            .map(|(_, b)| b)
+            .filter(|b| !starts.contains(&format!("refs/heads/{b}")))
             .unwrap_or_default();
-        let start = self
-            .active_tab()
-            .and_then(|tab| tab.snapshot.as_ref())
-            .and_then(|s| s.status.head.branch.as_deref());
-        let head = start.map_or_else(|| "HEAD".to_owned(), |name| format!("{name} (HEAD)"));
-        let other = from
-            .as_deref()
-            .filter(|f| start.is_none_or(|name| f.strip_prefix("refs/heads/") != Some(name)))
-            .map(|f| short_ref(f).to_owned());
-        let body = if other.is_none() {
-            vec![format!("Start at {head}.")]
-        } else {
-            vec![]
-        };
-        let mut dialog = Dialog::confirm(
+        let from =
+            from.filter(|f| branch.is_none() || f.strip_prefix("refs/heads/") != branch.as_deref());
+        // A commit or a tag is no branch: listed on its own, after HEAD.
+        let at = from.clone().filter(|f| !starts.contains(f));
+        if let Some(at) = &at {
+            suggestions.insert(1, Suggestion::new(start_label(&starts, at), ""));
+        }
+        // HEAD unless asked to start there.
+        let start = from
+            .filter(|_| branch_here)
+            .map_or_else(|| head.clone(), |f| start_label(&starts, &f));
+        let dialog = Dialog::confirm(
             "New branch",
-            body,
+            vec![],
             "Create",
-            Purpose::NewBranch { from, unborn },
+            Purpose::NewBranch {
+                at,
+                start: None,
+                starts,
+                head,
+                unborn,
+            },
         )
         .field("name", suggested, "feature/my-change")
+        .field("start at", start, "pick or type a branch")
+        .suggest(suggestions, "no such branch")
+        .picks()
         .check("switch to the new branch", true);
-        if let Some(other) = other {
-            dialog = dialog.choice(
-                "start at",
-                vec![(head, false), (other, false)],
-                usize::from(branch_here),
-            );
-        }
-        self.open_dialog(dialog)
+        // Typing replaces the name filled in.
+        Task::batch([
+            self.open_dialog(dialog),
+            operation::select_all(FIRST_FIELD_ID),
+        ])
     }
 
     /// Asks for a new worktree. `of`: the branch it was asked for in the
@@ -546,11 +587,6 @@ impl App {
             return Task::none();
         };
         let head = tab.head_label().unwrap_or_else(|| "HEAD".into());
-        let base = tab
-            .worktrees
-            .base()
-            .filter(|b| tab.head_label().as_deref() != Some(*b))
-            .map(str::to_owned);
         // All of a repository's trees in one folder, from whichever tree
         // this is: never nested in a linked tree.
         let root = worktrees_home(&tab.repo);
@@ -586,18 +622,27 @@ impl App {
             .as_ref()
             .map(|snap| branch_suggestions(&snap.branches, &checked_out))
             .unwrap_or_default();
-        let starts = tab
+        let branches = tab
             .snapshot
             .as_ref()
-            .map(|snap| start_suggestions(&snap.branches, &head, base.as_deref()))
+            .map(|snap| &snap.branches[..])
             .unwrap_or_default();
+        let at_head = head_start(Some(&head));
+        let suggested_starts = start_suggestions(branches, Some(&head), tab.worktrees.base());
+        let starts: Vec<String> = branches
+            .iter()
+            .map(|b| b.name.as_str().to_owned())
+            .collect();
         let (branch, start) = of.map_or((None, None), |of| (Some(of.branch), Some(of.start)));
         let typed = branch
             .filter(|b| *b != head && !checked_out.contains(b))
             .unwrap_or_default();
-        let start = start.filter(|s| *s != head);
+        let start = start
+            .map(|s| start_label(&starts, &s))
+            .filter(|s| *s != head)
+            .unwrap_or_else(|| at_head.clone());
         let is_new = !typed.is_empty() && !existing.contains(&typed);
-        let elsewhere = starts.iter().any(|s| s.value != head);
+        let no_start = no_start_to_choose(&typed, &existing, &checked_out);
         let mut dialog = Dialog::confirm(
             "New worktree",
             vec![worktree_dialog_line(&typed, is_new)],
@@ -605,36 +650,20 @@ impl App {
             Purpose::AddWorktree {
                 root: root.clone(),
                 start: None,
-                starts: starts.iter().map(|s| s.value.clone()).collect(),
+                starts,
+                head: at_head,
                 existing,
                 checked_out,
             },
         )
         .field("branch", typed.clone(), "new or existing branch")
         .suggest(suggestions, "new branch")
-        .field(
-            "start branch",
-            start.clone().or(base).unwrap_or_default(),
-            "pick or type a branch",
-        )
-        .suggest(starts, "no such branch")
-        .for_option(1)
+        .field("a new branch starts at", start, "pick or type a branch")
+        .suggest(suggested_starts, "no such branch")
+        .picks()
         .field("folder", "", worktree_folder_hint(&root, &typed))
         .check("open it in a tab", true);
-        if elsewhere {
-            // HEAD unless asked; the base is filled in for the other one.
-            dialog.set_options_after_field(
-                0,
-                Some((
-                    "a new branch starts at".into(),
-                    vec![
-                        Opt::new(format!("{head} (HEAD)")),
-                        Opt::new("another branch"),
-                    ],
-                    usize::from(start.is_some()),
-                )),
-            );
-        }
+        dialog.fix(1, no_start);
         // Typing replaces the name filled in.
         Task::batch([
             self.open_dialog(dialog),
@@ -644,30 +673,31 @@ impl App {
 
     /// Keeps the New worktree dialog in step with its branch field: the
     /// line says whether a branch is created or checked out, the folder's
-    /// placeholder shows the folder it gets. Only a new branch has a start,
-    /// so picking one (`at_head`, or another start branch than
-    /// `start_before`) asks for a new name in place of an existing branch.
-    pub(super) fn sync_worktree_dialog(&mut self, start_before: Option<&str>, at_head: bool) {
+    /// placeholder shows the folder it gets, and the start field says when
+    /// there is no start to choose.
+    pub(super) fn sync_worktree_dialog(&mut self) {
         let Some(dialog) = self.dialog.as_mut() else {
             return;
         };
-        let Purpose::AddWorktree { root, existing, .. } = &dialog.purpose else {
+        let Purpose::AddWorktree {
+            root,
+            existing,
+            checked_out,
+            ..
+        } = &dialog.purpose
+        else {
             return;
         };
-        let start_picked =
-            at_head || dialog.fields.get(1).map(|f| f.value.as_str()) != start_before;
-        let Some(name) = dialog.fields.first_mut() else {
+        let Some(name) = dialog.fields.first() else {
             return;
         };
-        if start_picked && existing.iter().any(|b| b == name.value.trim()) {
-            name.value.clear();
-            name.placeholder = "name of the new branch".into();
-        }
-        let branch = name.value.trim().to_owned();
-        let is_new = !branch.is_empty() && !existing.contains(&branch);
-        let line = worktree_dialog_line(&branch, is_new);
-        let hint = worktree_folder_hint(root, &branch);
+        let branch = name.value.trim();
+        let is_new = !branch.is_empty() && !existing.iter().any(|b| b == branch);
+        let line = worktree_dialog_line(branch, is_new);
+        let hint = worktree_folder_hint(root, branch);
+        let no_start = no_start_to_choose(branch, existing, checked_out);
         dialog.body = vec![line];
+        dialog.fix(1, no_start);
         if let Some(folder) = dialog.fields.get_mut(2) {
             folder.placeholder = hint;
         }
@@ -726,24 +756,39 @@ impl App {
             } => {
                 // Map the selected option to its operation argument.
                 let purpose = match purpose {
-                    // Option 0 starts the branch at HEAD, 1 at the one picked.
                     Purpose::AddWorktree {
                         root,
                         starts,
+                        head,
                         existing,
                         checked_out,
                         ..
                     } => Purpose::AddWorktree {
                         root,
-                        start: values.get(1).filter(|_| choice == Some(1)).cloned(),
+                        start: picked_start(values.get(1), &head),
                         starts,
+                        head,
                         existing,
                         checked_out,
                     },
-                    Purpose::NewBranch { from, unborn } => Purpose::NewBranch {
-                        from: from.filter(|_| choice == Some(1)),
+                    Purpose::NewBranch {
+                        at,
+                        starts,
+                        head,
                         unborn,
-                    },
+                        ..
+                    } => {
+                        let start = picked_start(values.get(1), &head);
+                        // The commit or tag, by what the list calls it.
+                        let at = at.filter(|at| start.as_ref() == Some(&start_label(&starts, at)));
+                        Purpose::NewBranch {
+                            start: start.filter(|_| at.is_none()),
+                            at,
+                            starts,
+                            head,
+                            unborn,
+                        }
+                    }
                     Purpose::Reset { to, mode } => Purpose::Reset {
                         to,
                         mode: choice
@@ -931,8 +976,15 @@ impl App {
                 action,
                 description,
             } => self.apply_patches(patches, action, description),
-            Purpose::NewBranch { from, unborn } => {
+            Purpose::NewBranch {
+                at,
+                start,
+                starts,
+                unborn,
+                ..
+            } => {
                 let name = value(0);
+                let from = at.or_else(|| start.and_then(|s| full_start(&starts, &s)));
                 if unborn {
                     let label = format!("next commit goes on {name}");
                     self.run_create_branch(label, name, from, true)
@@ -1277,9 +1329,11 @@ impl App {
             Purpose::AddWorktree {
                 root,
                 start,
+                starts,
                 existing,
                 ..
             } => {
+                let start = start.and_then(|s| full_start(&starts, &s));
                 let branch = value(0);
                 let folder = match value(2) {
                     f if f.is_empty() => root.join(worktree_folder_name(&branch)),
@@ -1520,6 +1574,15 @@ pub(super) const RESET_MODES: &[(gf_git::ResetMode, &str, bool)] = &[
 fn validate(purpose: &Purpose, values: &[String]) -> Option<String> {
     let first = values.first().map(String::as_str).unwrap_or_default();
     match purpose {
+        // Said here, where the name can still be changed.
+        Purpose::NewBranch { starts, .. } if starts.contains(&format!("refs/heads/{first}")) => {
+            Some(format!("branch {first} already exists"))
+        }
+        Purpose::NewBranch {
+            start: Some(start),
+            starts,
+            ..
+        } if !first.is_empty() && full_start(starts, start).is_none() => Some(no_start(start)),
         Purpose::NewBranch { .. } | Purpose::RenameBranch { .. } | Purpose::NewTag { .. } => {
             if first.is_empty() {
                 Some("a name is required".into())
@@ -1560,12 +1623,8 @@ fn validate(purpose: &Purpose, values: &[String]) -> Option<String> {
             starts,
             existing,
             ..
-        } if !existing.iter().any(|b| b == first) && !starts.contains(start) => {
-            Some(if start.is_empty() {
-                "choose the branch to start at".into()
-            } else {
-                format!("no branch {start} to start at")
-            })
+        } if !existing.iter().any(|b| b == first) && full_start(starts, start).is_none() => {
+            Some(no_start(start))
         }
         Purpose::SetBranchBase { branch, .. } if first == branch => {
             Some(format!("{branch} cannot go into itself"))
@@ -1623,12 +1682,57 @@ fn branch_suggestions(
         .collect()
 }
 
-/// Branches a new worktree's branch can start at: `base` first, then the
-/// local ones, then the remote ones by their full name (`origin/develop`
-/// may be ahead of `develop`).
+/// Why a new branch cannot start at the branch typed.
+fn no_start(start: &str) -> String {
+    if start.is_empty() {
+        "choose the branch to start at".into()
+    } else {
+        format!("no branch {start} to start at")
+    }
+}
+
+/// The full name of the branch `short` among `starts` (see
+/// [`start_label`]), the local one first. In full, since git refuses a
+/// short name that a tag has too.
+fn full_start(starts: &[String], short: &str) -> Option<String> {
+    ["refs/heads/", "refs/remotes/", "refs/"]
+        .iter()
+        .map(|prefix| format!("{prefix}{short}"))
+        .find(|full| starts.contains(full))
+}
+
+/// A branch of `starts`, a commit or a tag to start at, as an option. A
+/// remote branch that a local one is named like (`origin/dev`) is
+/// `remotes/origin/dev`, as git shortens it.
+fn start_label(starts: &[String], at: &str) -> String {
+    let short = short_ref(at);
+    if at.starts_with("refs/remotes/") && starts.contains(&format!("refs/heads/{short}")) {
+        return format!("remotes/{short}");
+    }
+    match at.strip_prefix("refs/tags/") {
+        Some(tag) => format!("tag {tag}"),
+        None if at.starts_with("refs/") => short.to_owned(),
+        None => format!("commit {}", at.chars().take(7).collect::<String>()),
+    }
+}
+
+/// What the start field says for HEAD: `main (HEAD)`. No branch can be
+/// called that, so it is never one typed in.
+fn head_start(label: Option<&str>) -> String {
+    label.map_or_else(|| "HEAD".to_owned(), |name| format!("{name} (HEAD)"))
+}
+
+/// The start in the field, `None` for HEAD.
+fn picked_start(value: Option<&String>, head: &str) -> Option<String> {
+    value.filter(|v| *v != head && *v != "HEAD").cloned()
+}
+
+/// Where a new branch (with or without a worktree) can start: HEAD (on the
+/// branch `head`), `base`, then the other local ones, then the remote ones
+/// by their full name (`origin/develop` may be ahead of `develop`).
 fn start_suggestions(
     branches: &[gf_core::model::Branch],
-    head: &str,
+    head: Option<&str>,
     base: Option<&str>,
 ) -> Vec<Suggestion> {
     use gf_core::model::RefKind;
@@ -1642,19 +1746,35 @@ fn start_suggestions(
         names.sort_unstable();
         names
     };
-    let mut all = names(RefKind::LocalBranch);
-    all.extend(names(RefKind::RemoteBranch));
+    let hint = |name: Option<&str>| {
+        if name.is_some() && name == base {
+            "base"
+        } else {
+            ""
+        }
+    };
+    let local = names(RefKind::LocalBranch);
+    // Told apart from a local one of that name (see `start_label`).
+    let remote = names(RefKind::RemoteBranch).into_iter().map(|n| {
+        if local.contains(&n) {
+            format!("remotes/{n}")
+        } else {
+            n.to_owned()
+        }
+    });
+    let mut all: Vec<String> = local
+        .iter()
+        .filter(|n| Some(**n) != head)
+        .map(|n| (*n).to_owned())
+        .chain(remote)
+        .collect();
     // Stable: the rest keep their order.
-    all.sort_by_key(|n| Some(*n) != base);
-    all.into_iter()
-        .map(|name| {
-            let hint = match name {
-                n if Some(n) == base => "base",
-                n if n == head => "HEAD",
-                _ => "",
-            };
-            Suggestion::new(name, hint)
-        })
+    all.sort_by_key(|n| Some(n.as_str()) != base);
+    std::iter::once(Suggestion::new(head_start(head), hint(head)))
+        .chain(
+            all.iter()
+                .map(|name| Suggestion::new(name.as_str(), hint(Some(name.as_str())))),
+        )
         .collect()
 }
 
@@ -1704,6 +1824,21 @@ pub(super) async fn cleanup_worktrees(
         Ok(())
     } else {
         Err(gf_core::GfError::Other(failed.join("\n")))
+    }
+}
+
+/// Why a worktree of `branch` has no start to choose: it exists, with the
+/// commits it has. `None` for a new one.
+fn no_start_to_choose(branch: &str, existing: &[String], checked_out: &[String]) -> Option<String> {
+    let has = |names: &[String]| names.iter().any(|b| b == branch);
+    // What matters comes after the name.
+    let name = crate::widgets::format::truncate(branch, 30);
+    if has(checked_out) {
+        Some(format!("{name} is checked out in another worktree"))
+    } else if has(existing) {
+        Some(format!("{name} already exists: opens as it is"))
+    } else {
+        None
     }
 }
 
@@ -1932,7 +2067,7 @@ mod tests {
             is_head: false,
         })
         .collect();
-        let list = start_suggestions(&branches, "main", Some("develop"));
+        let list = start_suggestions(&branches, Some("main"), Some("develop"));
         let shown: Vec<_> = list
             .iter()
             .map(|s| (s.value.as_str(), s.hint.as_str()))
@@ -1940,9 +2075,9 @@ mod tests {
         assert_eq!(
             shown,
             [
+                ("main (HEAD)", ""),
                 ("develop", "base"),
                 ("a", ""),
-                ("main", "HEAD"),
                 ("origin/develop", ""),
             ]
         );
@@ -1954,7 +2089,8 @@ mod tests {
             let purpose = Purpose::AddWorktree {
                 root: PathBuf::new(),
                 start: start.map(str::to_owned),
-                starts: vec!["develop".into()],
+                starts: vec!["refs/heads/develop".into()],
+                head: String::new(),
                 existing: vec!["side".into()],
                 checked_out: vec![],
             };
@@ -1968,9 +2104,64 @@ mod tests {
     }
 
     #[test]
+    fn a_new_branchs_start_must_be_a_known_branch() {
+        let starts = [
+            "refs/remotes/origin/dev",
+            "refs/heads/origin/dev",
+            "refs/remotes/origin/x",
+        ]
+        .map(str::to_owned)
+        .to_vec();
+        assert_eq!(
+            full_start(&starts, "origin/dev").as_deref(),
+            Some("refs/heads/origin/dev"),
+            "the local one first"
+        );
+        for full in &starts {
+            let label = start_label(&starts, full);
+            assert_eq!(full_start(&starts, &label).as_ref(), Some(full), "{label}");
+        }
+        let check = |start: &str| {
+            let purpose = Purpose::NewBranch {
+                at: None,
+                start: Some(start.to_owned()),
+                starts: starts.clone(),
+                head: String::new(),
+                unborn: false,
+            };
+            validate(&purpose, &["new".to_owned()])
+        };
+        assert_eq!(check("origin/x"), None);
+        let taken = Purpose::NewBranch {
+            at: None,
+            start: None,
+            starts: starts.clone(),
+            head: String::new(),
+            unborn: false,
+        };
+        assert!(validate(&taken, &["origin/dev".to_owned()]).is_some());
+        assert_eq!(validate(&taken, &["origin/x".to_owned()]), None);
+        assert!(check("").is_some());
+        assert!(check("gone").is_some());
+    }
+
+    #[test]
+    fn the_start_field_says_head_by_its_label_or_plainly() {
+        let picked = |v: &str| picked_start(Some(&v.to_owned()), "main (HEAD)");
+        assert_eq!(picked("main (HEAD)"), None);
+        assert_eq!(picked("HEAD"), None);
+        assert_eq!(picked("dev").as_deref(), Some("dev"));
+        assert_eq!(picked("").as_deref(), Some(""), "asked for, not HEAD");
+        assert_eq!(picked_start(None, ""), None, "no such field");
+    }
+
+    #[test]
     fn validates_names() {
         let p = Purpose::NewBranch {
-            from: None,
+            at: None,
+            start: None,
+            starts: vec![],
+            head: String::new(),
             unborn: false,
         };
         assert!(validate(&p, &["".into()]).is_some());

@@ -234,6 +234,8 @@ struct Turn {
     ends: u64,
     start: Option<gf_core::model::Oid>,
     end: Option<gf_core::model::Oid>,
+    /// How many files differ between the two, once counted.
+    files: Option<usize>,
 }
 
 impl Turn {
@@ -411,57 +413,46 @@ impl Session {
     /// whose hooks report to gf, the only ones a card shows before their
     /// first event.
     fn agent_card(&self, connected: &[&str]) -> Option<crate::features::worktrees::AgentCard> {
-        use crate::features::worktrees::{AgentCard, AgentState};
+        use crate::features::worktrees::{AgentCard, AgentState, Recap};
         use gf_agent::Activity;
         let Some(agent) = self.agent.as_ref() else {
             return self.quiet_agent_card(connected);
         };
+        let answer = || agent.message.as_deref().map(one_line);
+        // The task has a line of its own: this one is what happens now.
         let (state, status) = match &agent.activity {
-            Activity::Asking(ask) => (AgentState::Asking, ask.text().to_owned()),
-            Activity::Working => (
-                AgentState::Working,
-                agent
-                    .tool
-                    .clone()
-                    .or_else(|| self.agent_title.clone())
-                    .unwrap_or_default(),
-            ),
-            // Done, it says what it answered; at rest, what it was about.
-            Activity::Waiting => {
-                let answer = agent.message.as_deref().map(one_line);
-                let title = self.agent_title.clone();
-                if self.done {
-                    (AgentState::Done, answer.or(title).unwrap_or_default())
-                } else {
-                    (AgentState::Waiting, title.or(answer).unwrap_or_default())
-                }
-            }
+            Activity::Asking(ask) => (AgentState::Asking, Some(ask.text().to_owned())),
+            Activity::Working => (AgentState::Working, agent.tool.clone()),
+            Activity::Waiting if self.done => (AgentState::Done, answer()),
+            Activity::Waiting => (AgentState::Waiting, answer()),
             Activity::Ended => return None,
         };
         let turn = matches!(state, AgentState::Done | AgentState::Waiting)
             .then(|| self.turn.changes())
             .flatten();
-        let mut tip = match state {
-            AgentState::Done => {
-                format!(
-                    "{}\nfinished while you looked elsewhere",
-                    agent_hint(agent, self.agent_title())
-                )
-            }
-            _ => agent_hint(agent, self.agent_title()),
+        let (steps, step_count) = agent.steps();
+        let recap = Recap {
+            asked: agent.prompt.clone(),
+            answer: agent
+                .message
+                .clone()
+                .filter(|_| agent.activity == Activity::Waiting),
+            steps: steps.map(one_line).collect(),
+            step_count,
+            subagents: agent.subagents.iter().map(subagent_line).collect(),
         };
-        if turn.is_some() {
-            tip.push_str("\nv: view what its last turn changed");
-        }
         Some(AgentCard {
             shell: self.id,
             folder: self.agent_folder(),
             key: agent.provider.key,
+            session: Some(agent.id.clone()),
             state,
-            status,
+            task: self.agent_title.clone(),
+            status: status.unwrap_or_default(),
             subagents: agent.running_subagents(),
             since: agent.since,
-            tip,
+            recap,
+            turn_files: turn.as_ref().and(self.turn.files),
             turn,
         })
     }
@@ -483,26 +474,18 @@ impl Session {
             shell: self.id,
             folder: self.agent_folder(),
             key: provider.key,
+            session: None,
             state: if self.title_busy {
                 crate::features::worktrees::AgentState::Working
             } else {
                 crate::features::worktrees::AgentState::Waiting
             },
-            status: self
-                .agent_title
-                .clone()
-                .unwrap_or_else(|| if self.title_busy { "working" } else { "ready" }.to_owned()),
+            task: self.agent_title.clone(),
+            status: if self.title_busy { "working" } else { "ready" }.to_owned(),
             subagents: 0,
             since: self.quiet_since,
-            tip: format!(
-                "{} · {}",
-                provider.name,
-                if self.title_busy {
-                    "working"
-                } else {
-                    "started\nits work shows here from its first prompt"
-                }
-            ),
+            recap: crate::features::worktrees::Recap::default(),
+            turn_files: None,
             turn: None,
         })
     }
@@ -673,17 +656,21 @@ fn agent_hint(agent: &gf_agent::Session, title: Option<&str>) -> String {
         }
         lines.extend(steps.map(|step| format!("  {}", one_line(step))));
     }
-    for sub in &agent.subagents {
-        let kind = sub.kind.as_deref().unwrap_or("subagent");
-        let what = match (sub.running, &sub.tool, &sub.message) {
-            (true, Some(tool), _) => tool.clone(),
-            (true, None, _) => "working".to_owned(),
-            (false, _, Some(message)) => format!("done · {}", one_line(message)),
-            (false, _, None) => "done".to_owned(),
-        };
-        lines.push(format!("↳ {kind} · {what}"));
-    }
+    let subagents = agent.subagents.iter();
+    lines.extend(subagents.map(|sub| format!("↳ {}", subagent_line(sub))));
     lines.join("\n")
+}
+
+/// A subagent and what it does, in a line.
+fn subagent_line(sub: &gf_agent::Subagent) -> String {
+    let kind = sub.kind.as_deref().unwrap_or("subagent");
+    let what = match (sub.running, &sub.tool, &sub.message) {
+        (true, Some(tool), _) => tool.clone(),
+        (true, None, _) => "working".to_owned(),
+        (false, _, Some(message)) => format!("done · {}", one_line(message)),
+        (false, _, None) => "done".to_owned(),
+    };
+    format!("{kind} · {what}")
 }
 
 /// The first line of an agent's message, short enough for a tooltip.
@@ -1648,6 +1635,7 @@ impl State {
         let s = self.sessions.iter_mut().find(|s| s.id == id)?;
         let folder = s.turn.folder.clone()?;
         s.turn.end = None;
+        s.turn.files = None;
         s.turn.ends += 1;
         Some(TurnSnap {
             shell: id,
@@ -1671,6 +1659,28 @@ impl State {
             n if n == s.turn.ends => s.turn.end = tree,
             _ => return false,
         }
+        true
+    }
+
+    /// What the last turn of the agent in shell `id` changed, once both its
+    /// snapshots are in and differ.
+    pub fn turn_changes(&self, id: u64) -> Option<(gf_core::model::Oid, gf_core::model::Oid)> {
+        self.session(id)?.turn.changes()
+    }
+
+    /// `files` files differ between the trees `turn` of shell `id`. Returns
+    /// whether that is still its last turn.
+    pub fn turn_files(
+        &mut self,
+        id: u64,
+        turn: &(gf_core::model::Oid, gf_core::model::Oid),
+        files: usize,
+    ) -> bool {
+        let shell = self.sessions.iter_mut().find(|s| s.id == id);
+        let Some(s) = shell.filter(|s| s.turn.changes().as_ref() == Some(turn)) else {
+            return false;
+        };
+        s.turn.files = Some(files);
         true
     }
 
@@ -2050,6 +2060,7 @@ impl State {
             subagent: None,
             cwd: None,
             kind: gf_agent::EventKind::SessionStarted,
+            prompt: None,
             sent: None,
         };
         self.agent_event(id, provider, &event, true, Instant::now());
@@ -3041,7 +3052,7 @@ mod tests {
         ] {
             s.set_title(title);
             let card = s.agent_card(&["claude"]).expect("a card");
-            assert_eq!((card.state, card.text()), at, "{title}");
+            assert_eq!((card.state, card.about()), at, "{title}");
         }
         assert!(s.agent_card(&[]).is_none(), "not connected");
     }
@@ -3214,7 +3225,7 @@ mod tests {
         ] {
             s.set_title(title);
             let card = s.agent_card(&["codex"]).expect("a card");
-            assert_eq!((card.state, card.text()), want, "{title}");
+            assert_eq!((card.state, card.about()), want, "{title}");
         }
         s.set_title("⠹ Fix it | gf");
         s.set_foreground(Foreground::Shell);
@@ -3232,6 +3243,7 @@ mod tests {
             }),
             cwd: None,
             kind,
+            prompt: None,
             sent: None,
         }
     }

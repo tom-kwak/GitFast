@@ -8,7 +8,7 @@
 //!
 //! Changes      2 staged · 1 untracked
 //! Merges into  main
-//!              4 commits to merge into it
+//!              4 commits not merged into it yet
 //!              it has 2 commits this branch lacks
 //! Remote       origin/feature/payment
 //!              1 commit to push
@@ -26,7 +26,7 @@ use iced::widget::text::Wrapping;
 use iced::widget::{Column, column, container, row};
 use iced::{Element, Length};
 
-use super::{Action, Card, Message, Part, Phase, State, commit_age, part_color, phase};
+use super::{Action, Card, Message, Part, Phase, State, commit_age, part_color, phase, recap};
 use crate::theme::Tokens;
 use crate::widgets::{colored, format};
 
@@ -38,19 +38,19 @@ const MAX_COLS: f32 = 70.0;
 /// One subject: its label and what there is to say, the main thing first.
 #[derive(Debug, Clone, PartialEq, Eq)]
 pub(super) struct Row {
-    label: &'static str,
-    lines: Vec<(String, Part)>,
+    pub(super) label: &'static str,
+    pub(super) lines: Vec<(String, Part)>,
 }
 
 #[derive(Debug, Clone, PartialEq, Eq)]
 pub(super) struct Details {
-    name: String,
+    pub(super) name: (String, Part),
     /// What the tree is up to, in sentences.
-    summary: Vec<(String, Part)>,
-    rows: Vec<Row>,
+    pub(super) summary: Vec<(String, Part)>,
+    pub(super) rows: Vec<Row>,
     /// What can be done: keys (only on the selected card, the one they act
     /// on), then the mouse.
-    actions: Vec<String>,
+    pub(super) actions: Vec<String>,
 }
 
 impl State {
@@ -80,7 +80,7 @@ impl State {
             ));
         }
         Details {
-            name: c.name(),
+            name: (c.name(), Part::Base),
             summary,
             rows: self.rows(c, now),
             actions: self.actions(c),
@@ -155,7 +155,13 @@ impl State {
                 );
             }
         }
-        add("Folder", vec![(format::tilde(&c.tree.path), Part::Strong)]);
+        if let Some(row) = self.last_session(c).and_then(recap::last_session) {
+            rows.push(row);
+        }
+        rows.push(Row {
+            label: "Folder",
+            lines: vec![(format::tilde(&c.tree.path), Part::Strong)],
+        });
         rows
     }
 
@@ -176,6 +182,11 @@ impl State {
                 (true, Action::Update, format!("u update from {base}")),
                 (true, Action::Merge, format!("m merge into {base}")),
                 (unsure, Action::SetBase, "b set the base".to_owned()),
+                (
+                    self.last_session(c).is_some(),
+                    Action::Sessions,
+                    "r continue a session".to_owned(),
+                ),
                 (true, Action::Unlock, "l unlock".to_owned()),
                 (c.finished(), Action::Remove, "d remove".to_owned()),
                 (c.tree.prunable, Action::Remove, "d prune".to_owned()),
@@ -220,7 +231,7 @@ fn base_lines(s: &gf_git::WorktreeStatus) -> Vec<(String, Part)> {
     } else {
         if s.ahead_of_base > 0 {
             say(format!(
-                "{} to merge into it",
+                "{} not merged into it yet",
                 format::count(s.ahead_of_base, "commit")
             ));
         }
@@ -269,7 +280,10 @@ fn remote_lines(s: &gf_git::WorktreeStatus) -> Vec<(String, Part)> {
 impl Details {
     pub(super) fn view<'a>(self, t: &'a Tokens) -> Element<'a, Message> {
         let col = t.char_width() * t.small() / t.font_size;
+        // Agents write some of it: a raw separator can panic the renderer.
         let say = |s: String, part| {
+            let lines: Vec<_> = s.lines().map(format::code_text).collect();
+            let s = lines.join("\n");
             colored(t, s, part_color(t, part))
                 .size(t.small())
                 .wrapping(Wrapping::WordOrGlyph)
@@ -289,7 +303,8 @@ impl Details {
         container(
             column![
                 column![
-                    colored(t, self.name, t.ref_name(t.branch())).wrapping(Wrapping::WordOrGlyph),
+                    colored(t, self.name.0, part_color(t, self.name.1))
+                        .wrapping(Wrapping::WordOrGlyph),
                     lines(self.summary),
                 ]
                 .spacing(t.gap(2.0)),
@@ -307,6 +322,42 @@ impl Details {
 mod tests {
     use super::super::tests::{loaded, state, status};
     use super::*;
+
+    /// The renderer panics on a line whose paragraphs differ in direction.
+    #[test]
+    fn text_an_agent_wrote_draws_whatever_is_in_it() {
+        let t = crate::theme::preset("dark");
+        for sep in ['\u{1c}', '\u{1e}', '\u{85}', '\u{2029}'] {
+            let text = format!("שלום{sep}hello");
+            let line = |part| vec![(text.clone(), part)];
+            let details = Details {
+                name: ("Claude Code".into(), Part::Strong),
+                summary: line(Part::Dim),
+                rows: vec![Row {
+                    label: "Answer",
+                    lines: line(Part::Strong),
+                }],
+                actions: Vec::new(),
+            };
+            let _ = iced_test::simulator(details.view(&t));
+            for part in [Part::Strong, Part::Base, Part::Warn] {
+                let _ = iced_test::simulator(super::super::part_text(&t, text.clone(), part));
+            }
+        }
+    }
+
+    #[test]
+    fn a_message_of_several_lines_keeps_them() {
+        let t = crate::theme::preset("dark");
+        let details = Details {
+            name: ("a".into(), Part::Base),
+            summary: vec![("fatal: x\nhint: y".into(), Part::Bad)],
+            rows: Vec::new(),
+            actions: Vec::new(),
+        };
+        let mut ui = iced_test::simulator(details.view(&t));
+        assert!(ui.find("fatal: x\nhint: y").is_ok());
+    }
 
     /// The rows as `label: line | line`.
     fn rows(s: &State, i: usize) -> Vec<String> {
@@ -349,7 +400,7 @@ mod tests {
         assert!(
             has(
                 &busy,
-                "Merges into: main (a guess) | 4 commits to merge into it \
+                "Merges into: main (a guess) | 4 commits not merged into it yet \
                  | it has 1 commit this branch lacks"
             ),
             "{busy:?}"

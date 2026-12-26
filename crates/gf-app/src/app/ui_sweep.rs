@@ -3210,11 +3210,12 @@ async fn side_by_side_aligns_replacements_and_copies_the_selected_side() {
     assert!(!ui.shows("[ Inline ]"));
 
     let find_line = |label, pane| {
-        ui.targets().into_iter().find(|t| {
+        // The leftmost: a button behind the dialog can stand over a line.
+        ui.targets().into_iter().filter(|t| {
             t.label == label && ui.press(t.at, mouse::Button::Left).iter().any(|m| {
                 matches!(m, Message::CodeDialog(code_view::Message::Pressed(side, ..)) if *side == pane)
             })
-        }).expect("numbered line in comparison pane")
+        }).min_by(|a, b| a.at.x.total_cmp(&b.at.x)).expect("numbered line in comparison pane")
     };
     let before = find_line("  4", code_view::Pane::Before);
     let after = find_line("  5", code_view::Pane::After);
@@ -3570,6 +3571,25 @@ async fn a_clean_working_tree_disables_stash() {
     assert!(ui.flash().contains("nothing to stash"));
 }
 
+/// The text of the open dialog's field `i`.
+fn field_text(ui: &Ui, i: usize) -> String {
+    let dialog = ui.app.dialog.as_ref().expect("dialog");
+    dialog.fields[i].value.clone()
+}
+
+/// Clicks into the dialog field labelled `label` (not on its ▾).
+async fn click_field(ui: &mut Ui, label: &str) {
+    ui.settle();
+    let mut at = ui
+        .targets()
+        .into_iter()
+        // The terminal look draws a line around it.
+        .find(|t| t.label.contains(label))
+        .expect("the field's label");
+    at.at.y += ui.app.tokens.font_size * 2.0;
+    let _ = ui.click_at(&at, mouse::Button::Left).await;
+}
+
 #[tokio::test]
 async fn new_branch_defaults_to_head_and_can_use_the_selected_ref() {
     let mut ui = Ui::open().await;
@@ -3578,12 +3598,12 @@ async fn new_branch_defaults_to_head_and_can_use_the_selected_ref() {
             sidebar::Selection::Ref("refs/heads/feature".into()),
         )))
         .await;
-    for (name, action, option, start) in [
+    for (name, action, pick, start) in [
         ("from-head", sidebar::Action::NewBranch, None, "HEAD"),
         (
             "from-feature",
             sidebar::Action::NewBranch,
-            Some(1),
+            Some("feature"),
             "feature",
         ),
         ("from-menu", sidebar::Action::BranchHere, None, "feature"),
@@ -3595,14 +3615,323 @@ async fn new_branch_defaults_to_head_and_can_use_the_selected_ref() {
             .send(Message::Dialog(dialog::Message::Field(0, name.into())))
             .await;
         let _ = ui.send(Message::Dialog(dialog::Message::Check(0))).await;
-        if let Some(i) = option {
-            let _ = ui.send(Message::Dialog(dialog::Message::Choose(i))).await;
+        if let Some(pick) = pick {
+            let pick = dialog::Message::Suggest(1, pick.into());
+            let _ = ui.send(Message::Dialog(pick)).await;
         }
         let _ = ui.send(Message::Dialog(dialog::Message::Submit)).await;
         let repo = &ui.fixture.repo;
         assert_eq!(
             repo.git(&["rev-parse", name]),
             repo.git(&["rev-parse", start])
+        );
+    }
+}
+
+#[tokio::test]
+async fn a_new_branch_starts_at_a_branch_picked_from_the_list() {
+    let mut ui = Ui::open_with(|r| {
+        r.git(&["branch", "other", "HEAD~1"]);
+    })
+    .await;
+    let act = Message::Sidebar(sidebar::Message::Act(sidebar::Action::NewBranch));
+    let _ = ui.send(act.clone()).await;
+    let _ = ui
+        .send(Message::Dialog(dialog::Message::Field(0, "next".into())))
+        .await;
+    let _ = ui.send(Message::Dialog(dialog::Message::Check(0))).await;
+    assert_eq!(field_text(&ui, 1), "main (HEAD)");
+    click_field(&mut ui, "start at").await;
+    let open = ui.app.dialog.as_ref().expect("dialog").open_field();
+    assert_eq!(open, Some(1), "a click drops the list down");
+    assert!(ui.shows("origin/feature"), "all of it, not what matches");
+    let _ = ui
+        .send(Message::Dialog(dialog::Message::Field(1, "gone".into())))
+        .await;
+    let _ = ui.send(Message::Dialog(dialog::Message::Submit)).await;
+    assert!(ui.shows("⚠ no branch gone to start at"));
+    let _ = ui
+        .send(Message::Dialog(dialog::Message::Field(1, String::new())))
+        .await;
+    let pick = dialog::Message::Suggest(1, "other".into());
+    let _ = ui.send(Message::Dialog(pick)).await;
+    let _ = ui.send(Message::Dialog(dialog::Message::Submit)).await;
+    assert!(ui.app.dialog.is_none());
+    let git = &ui.fixture.repo;
+    let at = |rev: &str| git.git(&["rev-parse", rev]);
+    assert_eq!(at("next"), at("other"));
+}
+
+#[tokio::test]
+async fn a_new_branch_takes_a_remote_ones_name_only_when_it_starts_there() {
+    let mut ui = Ui::open_with(|r| {
+        r.git(&["update-ref", "refs/remotes/origin/topic", "HEAD"]);
+    })
+    .await;
+    for (from, action, name, start) in [
+        (
+            "topic",
+            sidebar::Action::BranchHere,
+            "topic",
+            "origin/topic",
+        ),
+        ("topic", sidebar::Action::NewBranch, "", "main (HEAD)"),
+        // There is a local one already.
+        ("feature", sidebar::Action::BranchHere, "", "origin/feature"),
+    ] {
+        let of = sidebar::Selection::Ref(format!("refs/remotes/origin/{from}"));
+        for m in [sidebar::Message::Select(of), sidebar::Message::Act(action)] {
+            let _ = ui.send(Message::Sidebar(m)).await;
+        }
+        assert_eq!(field_text(&ui, 0), name, "{from} {action:?}");
+        assert_eq!(field_text(&ui, 1), start, "{from} {action:?}");
+        let _ = ui.send(Message::Key(Shortcut::Escape)).await;
+    }
+    // A name that is taken is refused with the dialog still open.
+    let act = sidebar::Message::Act(sidebar::Action::NewBranch);
+    let _ = ui.send(Message::Sidebar(act)).await;
+    let taken = dialog::Message::Field(0, "feature".into());
+    let _ = ui.send(Message::Dialog(taken)).await;
+    let _ = ui.send(Message::Dialog(dialog::Message::Submit)).await;
+    assert!(ui.shows("⚠ branch feature already exists"));
+}
+
+#[tokio::test]
+async fn a_long_list_of_starts_scrolls_with_the_wheel_and_the_keys() {
+    let mut ui = Ui::open_with(|r| {
+        for i in 10..40 {
+            r.git(&["branch", &format!("b{i}")]);
+        }
+    })
+    .await;
+    ui.scrolls = true;
+    let _ = ui.app.new_branch_dialog(None, false);
+    click_field(&mut ui, "start at").await;
+    ui.settle();
+    // (The refs panel behind has the same names, but not at this place.)
+    let first = |ui: &Ui| {
+        let head = ui.targets().into_iter().find(|t| t.label == "main (HEAD)");
+        head.map(|t| t.at)
+    };
+    let top = first(&ui).expect("the list starts at HEAD");
+    let messages: Vec<_> = {
+        let mut sim = ui.simulator();
+        sim.point_at(Point::new(top.x, top.y + 30.0));
+        sim.simulate([iced::Event::Mouse(mouse::Event::WheelScrolled {
+            delta: mouse::ScrollDelta::Pixels { x: 0.0, y: -200.0 },
+        })]);
+        sim.into_messages().collect()
+    };
+    let scrolled = |m: &Message| matches!(m, Message::Dialog(dialog::Message::SuggestScrolled(1, p)) if p.offset > 100.0);
+    assert!(messages.iter().any(scrolled), "{messages:?}");
+    let _ = ui.run(messages, true).await;
+    assert!(first(&ui).is_none(), "scrolled past HEAD");
+    let open = |ui: &Ui| ui.app.dialog.as_ref().expect("dialog").open_field();
+    assert_eq!(open(&ui), Some(1), "scrolling keeps the list open");
+    // What the wheel brought into view is picked by a click on it.
+    let row = Target {
+        label: String::new(),
+        at: Point::new(top.x, top.y + 30.0),
+    };
+    ui.click_into(&row).await;
+    let picked = field_text(&ui, 1);
+    assert!(picked.starts_with('b'), "{picked}");
+    let number: usize = picked[1..].parse().expect("one of the branches");
+    assert!(number > 15, "{picked} was out of view before");
+    assert_eq!(open(&ui), None);
+
+    // Opened again it is at the branch picked; ↑ goes back up to HEAD.
+    let _ = ui.send(Message::Dialog(dialog::Message::DropDown(1))).await;
+    ui.settle();
+    assert!(first(&ui).is_none(), "at the branch picked");
+    // b10 is right under HEAD.
+    for _ in 0..number - 9 {
+        let up = dialog::Message::SuggestMove(-1);
+        let _ = ui.send(Message::Dialog(up)).await;
+    }
+    ui.settle();
+    assert!(first(&ui).is_some(), "the keys scroll it");
+}
+
+/// A trackpad sends a gesture as many small steps in pixels, some of them
+/// a little sideways, several between two frames.
+#[tokio::test]
+async fn a_long_list_of_starts_scrolls_with_a_trackpad() {
+    let mut ui = Ui::open_with(|r| {
+        for i in 10..40 {
+            r.git(&["branch", &format!("b{i}")]);
+        }
+    })
+    .await;
+    ui.scrolls = true;
+    let _ = ui.app.new_branch_dialog(None, false);
+    click_field(&mut ui, "start at").await;
+    let head = ui.targets().into_iter().find(|t| t.label == "main (HEAD)");
+    let at = head.expect("the list starts at HEAD").at;
+    let mut offsets = Vec::new();
+    for frame in 0..20_u8 {
+        let messages: Vec<_> = {
+            let mut sim = ui.simulator();
+            sim.point_at(Point::new(at.x, at.y + 30.0));
+            let step = |x| {
+                let delta = mouse::ScrollDelta::Pixels { x, y: -3.0 };
+                iced::Event::Mouse(mouse::Event::WheelScrolled { delta })
+            };
+            sim.simulate([step(0.0), step(f32::from(frame % 3) - 1.0)]);
+            sim.redraw();
+            sim.into_messages().collect()
+        };
+        for m in &messages {
+            if let Message::Dialog(dialog::Message::SuggestScrolled(1, p)) = m {
+                offsets.push(p.offset);
+            }
+        }
+        let _ = ui.run(messages, true).await;
+    }
+    assert_eq!(offsets.last(), Some(&120.0), "{offsets:?}");
+    assert!(offsets.is_sorted(), "never back: {offsets:?}");
+}
+
+/// Sends one mouse event at `at`, then draws the window again, as the
+/// running app does between a press and what follows it.
+async fn mouse_at(ui: &mut Ui, at: Point, event: mouse::Event) {
+    let messages = {
+        let mut sim = ui.simulator();
+        sim.point_at(at);
+        sim.simulate([iced::Event::Mouse(event)]);
+        sim.into_messages().collect()
+    };
+    let _ = ui.run(messages, true).await;
+}
+
+#[tokio::test]
+async fn a_click_that_slips_a_little_still_selects_the_whole_start() {
+    let mut ui = Ui::open().await;
+    ui.moves_focus = true;
+    let _ = ui.app.new_branch_dialog(None, false);
+    ui.settle();
+    let mut shown = ui.targets().into_iter();
+    let label = shown.find(|t| t.label.contains("start at"));
+    let mut from = label.expect("the field's label").at;
+    from.y += ui.app.tokens.font_size * 2.0;
+    let left = mouse::Button::Left;
+    let open = |ui: &Ui| ui.app.dialog.as_ref().expect("dialog").open_field();
+    // Dragged on purpose: it selects text, and nothing drops down over it.
+    for (by, opens) in [(30.0, None), (2.0, Some(1))] {
+        let to = Point::new(from.x + by, from.y);
+        let moved = |position| mouse::Event::CursorMoved { position };
+        mouse_at(&mut ui, from, moved(from)).await;
+        mouse_at(&mut ui, from, mouse::Event::ButtonPressed(left)).await;
+        mouse_at(&mut ui, to, moved(to)).await;
+        mouse_at(&mut ui, to, mouse::Event::ButtonReleased(left)).await;
+        assert_eq!(open(&ui), opens, "moved by {by}");
+        // On its way to the list.
+        let on = Point::new(to.x, to.y + 3.0);
+        mouse_at(&mut ui, on, moved(on)).await;
+    }
+    ui.type_in("feature").await;
+    assert_eq!(field_text(&ui, 1), "feature", "typed over all of it");
+}
+
+#[tokio::test]
+async fn the_keys_stay_in_view_in_a_list_a_small_window_cuts() {
+    let mut ui = Ui::open_with(|r| {
+        for i in 10..40 {
+            r.git(&["branch", &format!("b{i}")]);
+        }
+    })
+    .await;
+    ui.scrolls = true;
+    ui.window.height = 320.0;
+    let _ = ui.send(Message::WindowSize(ui.window)).await;
+    let _ = ui.app.new_branch_dialog(None, false);
+    click_field(&mut ui, "start at").await;
+    ui.settle();
+    let rows = |ui: &Ui| {
+        let shown = ui.targets().into_iter();
+        // The list is over the dialog, right of the refs panel's names.
+        let in_list = shown.filter(|t| t.at.x > 300.0 && t.label.starts_with('b'));
+        in_list.map(|t| t.label).collect::<Vec<_>>()
+    };
+    assert!(rows(&ui).len() < 7, "the window cuts it: {:?}", rows(&ui));
+    for i in 10..20 {
+        let down = dialog::Message::SuggestMove(1);
+        let _ = ui.send(Message::Dialog(down)).await;
+        let rows = rows(&ui);
+        assert!(rows.contains(&format!("b{i}")), "b{i} in {rows:?}");
+    }
+}
+
+#[tokio::test]
+async fn a_remote_branch_named_like_a_local_one_is_started_at_itself() {
+    let mut ui = Ui::open_with(|r| {
+        r.git(&["branch", "origin/dup", "HEAD"]);
+        r.git(&["update-ref", "refs/remotes/origin/dup", "HEAD~1"]);
+    })
+    .await;
+    let full = "refs/remotes/origin/dup";
+    let _ = ui.app.new_branch_dialog(Some(full.into()), true);
+    assert_eq!(field_text(&ui, 1), "remotes/origin/dup");
+    for m in [
+        dialog::Message::Field(0, "from-remote".into()),
+        dialog::Message::Check(0),
+        dialog::Message::Submit,
+    ] {
+        let _ = ui.send(Message::Dialog(m)).await;
+    }
+    let _ = ui.app.new_branch_dialog(None, false);
+    for m in [
+        dialog::Message::Field(0, "from-local".into()),
+        dialog::Message::Suggest(1, "origin/dup".into()),
+        dialog::Message::Check(0),
+        dialog::Message::Submit,
+    ] {
+        let _ = ui.send(Message::Dialog(m)).await;
+    }
+    let _ = ui
+        .send(Message::Sidebar(sidebar::Message::Worktree(full.into())))
+        .await;
+    for m in [
+        dialog::Message::Field(0, "in-tree".into()),
+        dialog::Message::Submit,
+    ] {
+        let _ = ui.send(Message::Dialog(m)).await;
+    }
+    let at = |rev: &str| ui.fixture.repo.git(&["rev-parse", rev]);
+    assert_eq!(at("from-remote"), at("HEAD~1"));
+    assert_eq!(at("from-local"), at("HEAD"));
+    assert_eq!(at("in-tree"), at("HEAD~1"));
+}
+
+#[tokio::test]
+async fn a_new_branch_at_a_commit_can_start_at_a_branch_instead() {
+    let mut ui = Ui::open().await;
+    let commit = ui.fixture.repo.git(&["rev-parse", "HEAD~1"]);
+    let commit = commit.trim().to_owned();
+    for (name, pick, start) in [
+        ("at-commit", None, "HEAD~1"),
+        ("at-head", Some("main (HEAD)"), "HEAD"),
+        ("at-branch", Some("feature"), "feature"),
+    ] {
+        let _ = ui.app.new_branch_dialog(Some(commit.clone()), true);
+        ui.settle();
+        assert_eq!(field_text(&ui, 1), format!("commit {}", &commit[..7]));
+        for m in [
+            dialog::Message::Field(0, name.into()),
+            dialog::Message::Check(0),
+        ] {
+            let _ = ui.send(Message::Dialog(m)).await;
+        }
+        if let Some(pick) = pick {
+            let pick = dialog::Message::Suggest(1, pick.into());
+            let _ = ui.send(Message::Dialog(pick)).await;
+        }
+        let _ = ui.send(Message::Dialog(dialog::Message::Submit)).await;
+        let repo = &ui.fixture.repo;
+        assert_eq!(
+            repo.git(&["rev-parse", name]),
+            repo.git(&["rev-parse", start]),
+            "{name}"
         );
     }
 }
@@ -4834,13 +5163,13 @@ async fn a_new_worktree_starts_at_head_by_default_even_on_a_feature_branch() {
         .await;
     assert_eq!(ui.app.tabs[0].worktrees.base(), Some("main"));
     let _ = ui.send(Message::Worktrees(worktrees::Message::New)).await;
-    assert!(ui.shows("(•) topic (HEAD)"));
-    // The base is one click away.
-    let _ = ui.click("( ) another branch").await;
-    assert_eq!(
-        ui.app.dialog.as_ref().expect("dialog").fields[1].value,
-        "main"
-    );
+    assert_eq!(field_text(&ui, 1), "topic (HEAD)");
+    // The base is next in the list.
+    click_field(&mut ui, "a new branch starts at").await;
+    for m in [dialog::Message::SuggestMove(1), dialog::Message::Submit] {
+        let _ = ui.send(Message::Dialog(m)).await;
+    }
+    assert_eq!(field_text(&ui, 1), "main");
 }
 
 #[tokio::test]
@@ -4856,13 +5185,14 @@ async fn a_new_worktree_starts_at_a_branch_picked_from_the_list() {
     let _ = ui
         .send(Message::Dialog(dialog::Message::Field(0, "next".into())))
         .await;
-    assert!(!ui.shows("start branch"), "at HEAD there is none to pick");
-    let _ = ui.click("( ) another branch").await;
+    click_field(&mut ui, "a new branch starts at").await;
     assert_eq!(
         ui.app.dialog.as_ref().expect("dialog").open_field(),
         Some(1)
     );
-    // Nothing picked yet: asks for it instead of starting at HEAD.
+    // Emptied: asks for it instead of starting at HEAD.
+    let empty = dialog::Message::Field(1, String::new());
+    let _ = ui.send(Message::Dialog(empty)).await;
     let _ = ui.send(Message::Dialog(dialog::Message::Submit)).await;
     assert!(ui.shows("⚠ choose the branch to start at"));
     let pick = dialog::Message::Suggest(1, "other".into());
@@ -4995,7 +5325,6 @@ async fn the_button_on_a_branch_row_makes_its_worktree_then_goes_to_it() {
     // A new name typed over it starts at that branch, not at HEAD.
     let dialog = ui.app.dialog.as_ref().expect("dialog");
     assert_eq!(dialog.fields[1].value, "feature");
-    assert_eq!(dialog.choice.as_ref().map(|c| c.selected), Some(1));
     let _ = ui.send(Message::Dialog(dialog::Message::Submit)).await;
     assert_eq!(ui.app.tabs.len(), 2, "made and opened");
     let tree = ui.app.tabs[1].repo.cwd().to_path_buf();
@@ -5090,34 +5419,61 @@ async fn a_branch_rows_button_brings_a_card_far_down_into_view() {
 }
 
 #[tokio::test]
-async fn picking_a_start_for_an_existing_branch_asks_for_a_new_name() {
+async fn an_existing_branch_has_no_start_to_choose() {
     let mut ui = Ui::open_with(|r| {
         r.git(&["branch", "other", "HEAD~1"]);
     })
     .await;
-    let feature = sidebar::Message::Worktree("refs/heads/feature".into());
-    let _ = ui.send(Message::Sidebar(feature.clone())).await;
-    // Dropping the list down alone changes nothing.
-    let _ = ui.click("(•) another branch").await;
-    let name = |ui: &Ui| {
-        ui.app.dialog.as_ref().expect("dialog").fields[0]
-            .value
-            .clone()
+    let _ = ui.send(Message::Worktrees(worktrees::Message::New)).await;
+    let typed = async |ui: &mut Ui, text: &str| {
+        let typed = dialog::Message::Field(0, text.into());
+        let _ = ui.send(Message::Dialog(typed)).await;
+        let _ = ui
+            .send(Message::Dialog(dialog::Message::CloseSuggestions))
+            .await;
+        ui.settle();
     };
-    assert_eq!(name(&ui), "feature");
+    let folder = |ui: &Ui| {
+        let mut shown = ui.targets().into_iter();
+        shown.find(|t| t.label.contains("folder")).map(|t| t.at.y)
+    };
+    let after = |ui: &mut Ui| {
+        let dialog = ui.app.dialog.as_mut().expect("dialog");
+        dialog.set_focused(Some(0));
+        dialog.next_field()
+    };
     let pick = dialog::Message::Suggest(1, "other".into());
     let _ = ui.send(Message::Dialog(pick)).await;
-    assert_eq!(name(&ui), "", "feature has its commits already");
-    let _ = ui
-        .send(Message::Dialog(dialog::Message::Field(0, "next".into())))
-        .await;
-    let _ = ui.send(Message::Dialog(dialog::Message::Choose(0))).await;
-    assert_eq!(name(&ui), "next", "a new name stays");
-    let _ = ui.send(Message::Dialog(dialog::Message::Cancel)).await;
+    typed(&mut ui, "next").await;
+    let below = folder(&ui).expect("the field after it");
+    assert_eq!(after(&mut ui), dialog::field_id(1));
 
+    let note = "feature already exists: opens as it is";
+    typed(&mut ui, "feature").await;
+    assert!(ui.shows(note));
+    let moved = (folder(&ui).expect("still there") - below).abs();
+    assert!(moved < 0.5, "nothing below moves: {moved}");
+    assert_eq!(after(&mut ui), dialog::field_id(2), "⇥ goes past it");
+    click_field(&mut ui, "a new branch starts at").await;
+    let dialog = ui.app.dialog.as_ref().expect("dialog");
+    assert_eq!(dialog.open_field(), None, "nothing to drop down");
+    assert_eq!(field_text(&ui, 0), "feature", "and the name stays");
+    typed(&mut ui, "main").await;
+    assert!(ui.shows("main is checked out in another worktree"));
+
+    // A new name has a start again: the one picked before.
+    typed(&mut ui, "next").await;
+    assert!(!ui.shows(note));
+    assert_eq!(field_text(&ui, 1), "other");
+    let _ = ui.send(Message::Dialog(dialog::Message::Submit)).await;
+    let at = |rev: &str| ui.fixture.repo.git(&["rev-parse", rev]);
+    assert_eq!(at("next"), at("other"));
+
+    // Asked for on a branch, it says so from the start.
+    let _ = ui.send(Message::Tabs(tabs::Message::Select(0))).await;
+    let feature = sidebar::Message::Worktree("refs/heads/feature".into());
     let _ = ui.send(Message::Sidebar(feature)).await;
-    let _ = ui.click("( ) main (HEAD)").await;
-    assert_eq!(name(&ui), "");
+    assert!(ui.shows(note));
 }
 
 /// A tree on `feat` (from main, opened in its own tab) with one commit
@@ -10825,32 +11181,49 @@ async fn website_agents(dir: &std::path::Path, repo: &std::path::Path, theme: &s
     let trees = repo.with_file_name("shopfront-worktrees");
     let mut ui = Ui::welcome().await;
     ui.app.set_theme(theme);
+    let tool = |event: &str, name: &str, input: serde_json::Value| {
+        serde_json::json!({
+            "hook_event_name": event,
+            "tool_name": name,
+            "tool_input": input,
+        })
+    };
+    let edit = |file: &str| tool("PreToolUse", "Edit", serde_json::json!({"file_path": file}));
+    // What the dark-mode turn changes: put back while it works, so gf counts
+    // its files itself.
+    let dark = trees.join("dark-mode");
+    let changed = ["src/theme.css", "src/header.ts", "src/catalog-view.ts"];
+    // Each tree, what its agent was asked and what it did since.
     let agents = [
         (
             "search",
-            serde_json::json!({
-                "hook_event_name": "PreToolUse",
-                "tool_name": "Edit",
-                "tool_input": {"file_path": "src/search.ts"},
-            }),
+            "Search products as you type",
+            vec![edit("src/search.ts")],
         ),
         (
             "dark-mode",
-            serde_json::json!({
-                "hook_event_name": "Stop",
-                "last_assistant_message": "Added dark colors to the theme",
-            }),
+            "Add a dark theme",
+            changed
+                .iter()
+                .map(|file| edit(file))
+                .chain([serde_json::json!({
+                    "hook_event_name": "Stop",
+                    "last_assistant_message": "Added dark colors to the theme. They follow the \
+                        system's appearance, and the header and the product cards use them too.",
+                })])
+                .collect(),
         ),
         (
             "checkout",
-            serde_json::json!({
-                "hook_event_name": "PermissionRequest",
-                "tool_name": "Bash",
-                "tool_input": {"command": "npm test"},
-            }),
+            "Review checkout and pricing",
+            vec![tool(
+                "PermissionRequest",
+                "Bash",
+                serde_json::json!({"command": "npm test"}),
+            )],
         ),
     ];
-    for (name, _) in &agents {
+    for (name, ..) in &agents {
         let _ = ui.send(Message::Open(trees.join(name))).await;
         let _ = ui.send(Message::Key(Shortcut::ToggleTerminal)).await;
     }
@@ -10862,25 +11235,44 @@ async fn website_agents(dir: &std::path::Path, repo: &std::path::Path, theme: &s
         if suffix.is_empty() { "dark" } else { "light" }
     });
     shell_runs(&mut ui, 2, &line, "Do you want to proceed?").await;
-    for (i, (name, event)) in agents.into_iter().enumerate() {
+    let edits = changed.map(|file| std::fs::read(dark.join(file)).expect("an edited file"));
+    for (i, (name, prompt, events)) in agents.into_iter().enumerate() {
         let shell = ui.app.tabs[i].terminal.id().expect("a shell");
-        let prompt = serde_json::json!({
-            "hook_event_name": "UserPromptSubmit",
-            "prompt": "go",
-        });
-        for mut raw in [prompt, event] {
+        let send = |mut raw: serde_json::Value| {
             raw["session_id"] = name.into();
             raw["cwd"] = trees.join(name).to_string_lossy().into();
-            let _ = ui
-                .send(Message::Agent(gf_agent::transport::Envelope {
-                    provider: "claude".into(),
-                    terminal: Some(shell.to_string()),
-                    sent: None,
-                    payload: raw.to_string().into_bytes(),
-                }))
-                .await;
+            Message::Agent(gf_agent::transport::Envelope {
+                provider: "claude".into(),
+                terminal: Some(shell.to_string()),
+                sent: None,
+                payload: raw.to_string().into_bytes(),
+            })
+        };
+        if name == "dark-mode" {
+            let status = std::process::Command::new("git")
+                .arg("-C")
+                .arg(&dark)
+                .args(["checkout", "-q", "--"])
+                .args(changed)
+                .status();
+            assert!(status.expect("git").success());
+        }
+        let _ = ui
+            .send(send(serde_json::json!({
+                "hook_event_name": "UserPromptSubmit",
+                "prompt": prompt,
+            })))
+            .await;
+        if name == "dark-mode" {
+            for (file, text) in changed.iter().zip(&edits) {
+                std::fs::write(dark.join(file), text).expect("the edit");
+            }
+        }
+        for event in events {
+            let _ = ui.send(send(event)).await;
         }
     }
+    let _ = ui.send(Message::WorktreePoll).await;
     let _ = ui.click("Claude ·3").await;
     // The mouse on another agent, about to go to it.
     let _ = ui
@@ -10888,6 +11280,11 @@ async fn website_agents(dir: &std::path::Path, repo: &std::path::Path, theme: &s
         .await;
     ui.settle();
     ui.shoot(dir, &format!("agents{suffix}"));
+
+    // What hovering an agent tells.
+    ui.app.menu = None;
+    let at = text_center(&ui, "Add a dark theme");
+    shoot_hover(&ui, at, dir, &format!("agent-recap{suffix}"));
 }
 
 /// Types `line` into the shell of tab `tab` and takes its output until the
@@ -11138,6 +11535,7 @@ async fn studio_capitalizes_actions_and_keeps_names_as_they_are() {
 
         let act = sidebar::Message::Act(sidebar::Action::NewBranch);
         let _ = ui.send(Message::Sidebar(act)).await;
+        click_field(&mut ui, "Start at").await;
         assert!(ui.shows("main (HEAD)"), "{theme}: a branch as it is named");
         assert!(!ui.shows("Main (HEAD)"), "{theme}");
         let _ = ui.click("Cancel").await;
@@ -11151,7 +11549,7 @@ async fn studio_capitalizes_actions_and_keeps_names_as_they_are() {
     assert!(ui.shows("≡ stash"), "the terminal look keeps the glyphs");
 }
 
-/// A branch name wider than the dialog wraps inside its option, and the
+/// A branch name wider than the dialog stays inside its list, and the
 /// field's `▾` has room for its icon.
 #[tokio::test]
 async fn long_branch_options_stay_inside_the_dialog() {
@@ -11167,6 +11565,7 @@ async fn long_branch_options_stay_inside_the_dialog() {
         assert!(!t.look.line_icons || t.glyph_width() >= t.icon_size());
         let act = sidebar::Message::Act(sidebar::Action::NewBranch);
         let _ = ui.send(Message::Sidebar(act)).await;
+        let _ = ui.send(Message::Dialog(dialog::Message::DropDown(1))).await;
         let mut sim = ui.simulator();
         let option = sim
             .find(|candidate: Candidate<'_>| match candidate {
@@ -11178,7 +11577,10 @@ async fn long_branch_options_stay_inside_the_dialog() {
             .expect("the option");
         assert!(option.width < 640.0, "{theme}: {option:?}");
         drop(sim);
+        // The list, then the dialog.
         let _ = ui.send(Message::Key(Shortcut::Escape)).await;
+        let _ = ui.send(Message::Key(Shortcut::Escape)).await;
+        assert!(ui.app.dialog.is_none());
     }
 }
 
@@ -11274,6 +11676,13 @@ async fn shots_of_studio_windows() {
                 .send(Message::Sidebar(sidebar::Message::Act(action)))
                 .await;
             ui.shoot(&dir, &format!("{theme}-window-{name}"));
+            if name == "new-branch" {
+                let drop = Message::Dialog(dialog::Message::DropDown(1));
+                let _ = ui.send(drop).await;
+                ui.settle();
+                ui.shoot(&dir, &format!("{theme}-window-{name}-start"));
+                let _ = ui.send(Message::Key(Shortcut::Escape)).await;
+            }
             let _ = ui.send(Message::Key(Shortcut::Escape)).await;
         }
         let _ = ui.send(Message::Key(Shortcut::Open)).await;
@@ -11751,6 +12160,142 @@ fn shots_of_card_agent_button() {
     });
 }
 
+/// Shoots the window with the pointer resting `at`, so what hovering there
+/// tells is shown.
+#[cfg(unix)]
+fn shoot_hover(ui: &Ui, at: Point, dir: &std::path::Path, name: &str) {
+    let mut sim = ui.simulator();
+    sim.point_at(at);
+    let moved = || iced::Event::Mouse(mouse::Event::CursorMoved { position: at });
+    sim.simulate([moved()]);
+    let _ = sim.frame(&ui.app.theme());
+    std::thread::sleep(crate::widgets::DETAILS_AFTER * 2);
+    sim.simulate([moved()]);
+    let (size, rgba) = sim.pixels(&ui.app.theme());
+    let file = format!("{name}-{}x{}.rgba", size.width, size.height);
+    std::fs::write(dir.join(file), rgba).expect("write the shot");
+}
+
+/// Draws the task line of the worktree cards (an agent's, and the last
+/// session of a tree without one) and what hovering an agent tells: at work,
+/// asking and done.
+/// `GF_SHOT_DIR=<dir> cargo test -p gf-app -- --ignored shots_of_agent_recaps`.
+#[cfg(unix)]
+#[test]
+#[ignore = "writes screenshots; run by hand"]
+fn shots_of_agent_recaps() {
+    use crate::features::settings_view::{AgentRow, Probe};
+    use gf_agent::history::{History, Record};
+    use gf_agent::install::HookState;
+    let Some(dir) = std::env::var_os("GF_SHOT_DIR").map(PathBuf::from) else {
+        return;
+    };
+    std::fs::create_dir_all(&dir).expect("shot dir");
+    let runtime = tokio::runtime::Runtime::new().expect("runtime");
+    let _entered = runtime.enter();
+    pollster::block_on(async {
+        for theme in ["studio-dark", "studio-light", "modern-dark", "dark"] {
+            let mut ui = Ui::open().await;
+            ui.app.set_theme(theme);
+            ui.app.settings.terminal.agents_seen = true;
+            ui.app.settings_page.agents = vec![AgentRow {
+                provider: gf_agent::provider::find("claude").expect("provider"),
+                file: PathBuf::from("settings.json"),
+                found: true,
+                hook: Probe::Known(HookState::Installed("gf-agent-hook".into())),
+                after_install: None,
+                additional_hook_file: None,
+            }];
+            let root = tempfile::tempdir().expect("trees");
+            let base = root.path().canonicalize().expect("real path");
+            for name in ["login", "search"] {
+                let at = base.join(name).to_str().expect("path").to_owned();
+                ui.fixture
+                    .repo
+                    .git(&["worktree", "add", "-q", "-b", name, &at, "main"]);
+            }
+            let now = std::time::SystemTime::now()
+                .duration_since(std::time::UNIX_EPOCH)
+                .expect("time")
+                .as_secs()
+                + 1;
+            let mut history = History::default();
+            history.prompted(Record {
+                agent: "claude".into(),
+                session: "old".into(),
+                title: "검색 결과 정렬 기준 바꾸기".into(),
+                titled: true,
+                cwd: base.join("search"),
+                transcript: None,
+                used: now,
+                seen: now,
+            });
+            let _ = ui.send(Message::AgentSessions(history)).await;
+            let _ = ui.send(Message::Key(Shortcut::Refresh)).await;
+            let _ = ui
+                .send(Message::RefsMode(worktrees::RefsMode::Worktrees))
+                .await;
+            let _ = ui.send(Message::Key(Shortcut::ToggleTerminal)).await;
+            let shell = ui.app.tabs[0].terminal.id().expect("a shell");
+            let login = base.join("login");
+            let hook = |mut raw: serde_json::Value| {
+                raw["session_id"] = "s".into();
+                raw["cwd"] = login.to_str().expect("path").into();
+                Message::Agent(gf_agent::transport::Envelope {
+                    provider: "claude".into(),
+                    terminal: Some(shell.to_string()),
+                    sent: None,
+                    payload: raw.to_string().into_bytes(),
+                })
+            };
+            let bash = |event: &str, command: &str| {
+                serde_json::json!({
+                    "hook_event_name": event,
+                    "tool_name": "Bash",
+                    "tool_input": {"command": command},
+                })
+            };
+            // `down`: how far below the task line, to point at the state.
+            let hover = |ui: &mut Ui, name: &str, down: f32| {
+                ui.settle();
+                let mut at = text_center(ui, "Fix login redirect");
+                at.y += down;
+                shoot_hover(ui, at, &dir, &format!("{theme}-recap-{name}"));
+            };
+            let _ = ui
+                .send(hook(serde_json::json!({
+                    "hook_event_name": "UserPromptSubmit",
+                    "prompt": "Fix login redirect",
+                })))
+                .await;
+            for command in ["rg timeout src", "cargo check", "cargo test login"] {
+                let _ = ui.send(hook(bash("PreToolUse", command))).await;
+            }
+            hover(&mut ui, "working", 0.0);
+            let _ = ui
+                .send(hook(bash("PermissionRequest", "cargo test login")))
+                .await;
+            hover(&mut ui, "asking", 0.0);
+            let _ = ui
+                .send(hook(serde_json::json!({
+                    "hook_event_name": "UserPromptSubmit",
+                    "prompt": "테스트도 추가해줘",
+                })))
+                .await;
+            let _ = ui.send(hook(bash("PreToolUse", "cargo test"))).await;
+            std::fs::write(login.join("login.rs"), "fn login() {}\n").expect("write");
+            let _ = ui
+                .send(hook(serde_json::json!({
+                    "hook_event_name": "Stop",
+                    "last_assistant_message": "세션이 만료된 뒤에도 원래 보던 화면으로 돌아가도록 고쳤고, 테스트 3개를 추가했습니다.\n\n- `login.rs`: 만료 전 주소를 보관합니다.\n- 전체 테스트가 통과합니다.",
+                })))
+                .await;
+            hover(&mut ui, "done", 0.0);
+            hover(&mut ui, "state", 18.0);
+        }
+    });
+}
+
 /// Draws Settings → AGENTS with a hook of an older gf, and its offer in the
 /// status line, in each look.
 /// `GF_SHOT_DIR=<dir> cargo test -p gf-app -- --ignored shots_of_an_outdated`.
@@ -12170,12 +12715,15 @@ async fn the_agent_button_offers_to_connect_and_shows_agents_at_work() {
         shell: 999,
         folder: PathBuf::from("/work/repo"),
         key: "claude",
+        session: None,
         state,
+        task: None,
         status: "Bash rm x".into(),
         subagents: 0,
         since: std::time::Instant::now(),
-        tip: String::new(),
+        recap: worktrees::Recap::default(),
         turn: None,
+        turn_files: None,
     };
 
     // An agent that asks for permission: its mark, and pressing shows it.
@@ -12187,7 +12735,7 @@ async fn the_agent_button_offers_to_connect_and_shows_agents_at_work() {
     ));
     // At work: the same, with the working mark.
     ui.app.agent_cards = vec![agent(worktrees::AgentState::Working)];
-    let at = button(&ui, "◐").at;
+    let at = button(&ui, crate::widgets::SPINNER[0]).at;
     assert!(matches!(
         ui.press(at, mouse::Button::Left).as_slice(),
         [Message::Terminals(terminal::Message::ShowAgent(999))]
@@ -12197,7 +12745,7 @@ async fn the_agent_button_offers_to_connect_and_shows_agents_at_work() {
     idle.shell = 998;
     ui.app.agent_cards = vec![idle, agent(worktrees::AgentState::Working)];
     assert!(ui.shows("Claude ·2"));
-    let at = button(&ui, "◐").at;
+    let at = button(&ui, crate::widgets::SPINNER[0]).at;
     assert!(matches!(
         ui.press(at, mouse::Button::Left).as_slice(),
         [Message::AgentMenu]
@@ -12744,19 +13292,16 @@ fn an_agent_session_is_remembered_by_its_title_and_can_be_continued() {
         }
         ui.app.set_theme(theme);
         ui.settle();
+        // The card names the session too, without a cross.
         let cross = |ui: &Ui, row: &str| {
             let targets = ui.targets();
-            let y = targets
-                .iter()
-                .find(|t| t.label == row)
-                .expect("the row")
-                .at
-                .y;
-            targets
-                .iter()
-                .find(|t| t.label == "×" && (t.at.y - y).abs() < 4.0)
-                .expect("its cross")
-                .clone()
+            let rows = targets.iter().filter(|t| t.label == row);
+            let mut crosses = rows.flat_map(|row| {
+                targets
+                    .iter()
+                    .filter(|t| t.label == "×" && (t.at.y - row.at.y).abs() < 4.0)
+            });
+            crosses.next().expect("its cross").clone()
         };
         let target = cross(&ui, "please look at the login");
         let _ = ui.click_at(&target, mouse::Button::Left).await;
@@ -12998,13 +13543,16 @@ fn worktree_cards_show_the_agent_working_in_them() {
         // At work: the agent on a line of its own.
         let _ = ui.send(hook("PreToolUse", bash.clone())).await;
         assert_eq!(state(&ui), Some(worktrees::AgentState::Working));
-        assert!(ui.shows("◐"), "the state's mark at the left edge");
+        assert!(
+            ui.shows(crate::widgets::SPINNER[0]),
+            "the state's mark at the left edge"
+        );
         assert!(ui.shows("Claude"), "its name, not in capitals");
         assert!(!ui.shows("CLAUDE"));
         shot(&ui, "working");
-        // The mark blinks: the window asks for its own redraws, only when
-        // the mark changes, and a blink sends the app nothing.
-        let phase = Duration::from_millis(600);
+        // The mark turns: the window asks for its own redraws, only when
+        // the mark changes, and a turn sends the app nothing.
+        let step = Duration::from_millis(100);
         let settle: Vec<_> = {
             // The first redraw fits the shell to its room.
             let mut sim = ui.simulator();
@@ -13019,10 +13567,10 @@ fn worktree_cards_show_the_agent_working_in_them() {
             let mut sim = ui.simulator();
             let now = std::time::Instant::now();
             let (At(first), 0) = sim.next_redraw(now) else {
-                panic!("a mark at work blinks, without a message");
+                panic!("a mark at work turns, without a message");
             };
-            assert!(first > now && first <= now + phase);
-            assert_eq!(sim.next_redraw(first), (At(first + phase), 0));
+            assert!(first > now && first <= now + step);
+            assert_eq!(sim.next_redraw(first), (At(first + step), 0));
         }
         // And it is seen to: as a character and as a line icon.
         let theme = std::mem::replace(&mut ui.app.tokens, crate::theme::preset("dark"));
@@ -13031,12 +13579,20 @@ fn worktree_cards_show_the_agent_working_in_them() {
             let colors = ui.app.theme();
             let mut sim = ui.simulator();
             let now = std::time::Instant::now();
-            let [one, other, again] = [0, 1, 2].map(|n| {
-                sim.set_time(now + n * phase);
-                sim.frame(&colors)
-            });
-            assert_ne!(one, other, "{look}: the mark changes");
-            assert_eq!(one, again, "{look}: and nothing else does");
+            let turn = if ui.app.tokens.look.line_icons {
+                crate::widgets::icon::ARC_STEPS
+            } else {
+                crate::widgets::SPINNER.len()
+            };
+            let frames: Vec<_> = (0..=turn)
+                .map(|n| {
+                    sim.set_time(now + Duration::from_secs(1) * n as u32 / turn as u32);
+                    sim.frame(&colors)
+                })
+                .collect();
+            let seen: std::collections::HashSet<_> = frames.iter().collect();
+            assert_eq!(seen.len(), turn, "{look}: every step looks different");
+            assert_eq!(frames[0], frames[turn], "{look}: and nothing else moves");
         }
         ui.app.tokens = theme;
         let status = ui.app.tabs[0].worktrees.cards()[0].status.clone();
@@ -13058,7 +13614,7 @@ fn worktree_cards_show_the_agent_working_in_them() {
         assert_eq!(
             ui.simulator().next_redraw(std::time::Instant::now()).0,
             iced::window::RedrawRequest::Wait,
-            "nothing blinks at rest"
+            "nothing turns at rest"
         );
         let _ = ui.send(hook("PreToolUse", bash.clone())).await;
         assert_eq!(state(&ui), Some(worktrees::AgentState::Working));
@@ -13288,6 +13844,12 @@ fn an_agents_last_turn_shows_what_it_changed() {
             .await;
         let card = agent(&ui).expect("the agent on its card");
         assert!(card.turn.is_some(), "{card:?}");
+        // Named by its first prompt until the agent names it, and told by
+        // what was asked, answered and changed.
+        assert_eq!(card.task.as_deref(), Some("add a file"));
+        assert_eq!(card.recap.asked.as_deref(), Some("add a file"));
+        assert_eq!(card.recap.answer.as_deref(), Some("Added it."));
+        assert_eq!(card.turn_files, Some(1));
 
         let _ = ui
             .send(Message::Worktrees(worktrees::Message::Select(root.clone())))
@@ -13330,7 +13892,10 @@ fn an_agents_last_turn_shows_what_it_changed() {
                 "last_assistant_message": "Nothing to do.",
             })))
             .await;
-        assert_eq!(agent(&ui).and_then(|a| a.turn), None);
+        let card = agent(&ui).expect("the agent on its card");
+        assert_eq!((card.turn, card.turn_files), (None, None));
+        assert_eq!(card.task.as_deref(), Some("add a file"), "the same task");
+        assert_eq!(card.recap.asked.as_deref(), Some("just answer"));
     });
 }
 

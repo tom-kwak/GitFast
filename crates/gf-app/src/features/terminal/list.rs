@@ -146,7 +146,7 @@ pub fn mark(t: &Tokens, job: &Job) -> (&'static str, Color) {
 }
 
 /// The state whose glyph goes before an AI agent's name, the same mark and
-/// color as on the worktree cards and the status line: `◐` while it works,
+/// color as on the worktree cards and the status line: a spinner while it works,
 /// `?` while it waits for the user to allow a tool, `○` at its own prompt
 /// (`✓` while a turn that ended out of sight is not looked at, see
 /// [`session_mark`]).
@@ -160,7 +160,7 @@ pub fn agent_state(activity: &Activity) -> AgentState {
     }
 }
 
-/// A shell's line mark: its agent's when one runs there (blinking while it
+/// A shell's line mark: its agent's when one runs there (turning while it
 /// works), in `tint` instead of its own color if given.
 fn session_mark<'a>(t: &Tokens, s: &Session, tint: Option<Color>) -> Element<'a, Message> {
     let agent = if s.done() {
