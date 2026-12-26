@@ -1833,32 +1833,24 @@ impl State {
                 ));
         }
         // How the diff is shown comes first, then where to go from it.
-        header = header
-            .push(self.whitespace_button(t))
-            .push(widgets::separator(t));
+        header = header.push(self.whitespace_button(t));
         if shown_path.is_some() && self.diff.submodules.get(self.file) != Some(&true) {
-            header = header.push(widgets::tip(
+            header = header.push(widgets::icon_button_maybe(
                 t,
-                widgets::text_button(
-                    t,
-                    "⛶ diff view",
-                    None,
-                    self.can_view_changes().then_some(Message::ViewChanges),
-                ),
-                "show the entire file with its changes, not only the parts around them".into(),
+                "⛶",
+                t.dim,
+                "diff view: the entire file with its changes, not only the parts around them",
+                self.can_view_changes().then_some(Message::ViewChanges),
             ));
         }
         header = header.push(match self.role {
             // Another file is picked, never none: go on to edit it.
-            Role::Local => Some(widgets::tip(
+            Role::Local => Some(widgets::icon_button_maybe(
                 t,
-                widgets::text_button(
-                    t,
-                    "≡ files",
-                    Some("e"),
-                    self.can_show_in_files().then_some(Message::ShowInFiles),
-                ),
-                "open this file in the Files tab, to read or edit it".into(),
+                "✎",
+                t.dim,
+                "edit this file in the Files tab  e",
+                self.can_show_in_files().then_some(Message::ShowInFiles),
             )),
             Role::Commit => Some(widgets::icon_button(t, "✕", t.dim, "close", Message::Close)),
             // A section of the request's page: nothing to close.

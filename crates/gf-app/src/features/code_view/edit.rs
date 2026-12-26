@@ -87,6 +87,8 @@ pub struct Draft {
     pub(super) scroll: ScrollPos,
     /// The line the file was opened for, until something is done here.
     pub(super) marked: Option<usize>,
+    /// The user went to type here; it did not only open by itself.
+    pub(super) wanted: bool,
 }
 
 impl std::fmt::Debug for Draft {
@@ -132,6 +134,7 @@ impl Draft {
             widest: text.lines().map(columns).max().unwrap_or(0),
             scroll: ScrollPos::default(),
             marked: None,
+            wanted: false,
         })
     }
 

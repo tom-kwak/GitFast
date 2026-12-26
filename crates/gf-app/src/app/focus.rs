@@ -311,6 +311,16 @@ impl App {
         fn run(app: &mut App, s: Option<Shortcut>) -> Task<Message> {
             s.map_or_else(Task::none, |s| app.on_shortcut(s))
         }
+        // A key that does something else: the click in a file right before
+        // it must not take the keys from that. A letter still follows it.
+        if k.shortcut.is_some() || k.nav.is_some_and(|nav| nav.key == Key::Tab) {
+            let files = self.active_tab().map(|tab| Viewer::Files(tab.repo.id()));
+            for at in [Some(Viewer::Window), files].into_iter().flatten() {
+                if let Some(viewer) = self.viewer_mut(at) {
+                    viewer.cancel_click();
+                }
+            }
+        }
         // ⌘⏎ in a request's box sends what is written there (the box does
         // that itself); it must not commit too.
         if k.shortcut == Some(Shortcut::Commit) {
@@ -404,6 +414,11 @@ impl App {
                 && self.viewer_conflicted(Viewer::Window)
             {
                 return self.on_code_view(Viewer::Window, Code::Resolve);
+            }
+            if k.nav.is_some_and(|nav| nav.key == Key::Char('s'))
+                && let Some(other) = viewer.other_layout()
+            {
+                return self.on_code_view(Viewer::Window, other);
             }
             return k.nav.map_or_else(Task::none, |nav| {
                 viewer
@@ -853,7 +868,7 @@ impl App {
         let file = self.active_tab().filter(|_| next == Pane::File);
         file.and_then(|tab| Some((tab.repo.id(), tab.files.viewer.as_ref()?)))
             .map_or_else(Task::none, |(id, viewer)| {
-                viewer.focus_editor().map(Viewer::Files(id).wrap())
+                viewer.focus_wanted_editor().map(Viewer::Files(id).wrap())
             })
     }
 

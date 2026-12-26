@@ -144,9 +144,15 @@ impl State {
             let letters = line.chars().take(column.saturating_sub(1));
             (row, letters.map(char::len_utf8).sum())
         });
+        // A line without a text to find is shown as selected, but an empty
+        // one has nothing to select.
+        let line_only =
+            |reveal: &&Reveal| reveal.find.as_ref().is_none_or(|query| query.is_empty());
+        let asked_for = self.reveal.as_ref().filter(line_only);
+        let asked_for = asked_for.map(|reveal| reveal.line.saturating_sub(1) as usize);
         #[allow(clippy::cast_possible_truncation, clippy::cast_sign_loss)]
         let top = (self.scroll.offset / rh).ceil() as usize;
-        let (line, column) = [caret, hit]
+        let (line, column) = [caret, asked_for.map(|line| (line, 0)), hit]
             .into_iter()
             .flatten()
             // A line cut off by the edge can be clicked too.
@@ -157,12 +163,11 @@ impl State {
             across: 0.0,
             ..self.scroll
         };
-        // A line without a text to find was shown as selected.
-        let line_only = |reveal: &Reveal| reveal.find.as_ref().is_none_or(|query| query.is_empty());
-        if self.reveal.as_ref().is_some_and(line_only) {
+        if asked_for.is_some() {
             self.reveal = None;
-            draft.marked = (!asked).then_some(line);
+            draft.marked = asked_for.filter(|_| !asked);
         }
+        draft.wanted = asked;
         let offset = self.scroll.offset;
         self.edit = Some(Box::new(draft));
         self.blame = blame::Blame::default();
@@ -199,6 +204,7 @@ impl State {
     /// with the new text, at the same place.
     pub(super) fn reload_edit(&mut self) -> Task<Message> {
         let old = self.edit.take();
+        let scroll = old.as_ref().map(|old| old.scroll);
         if let Some(old) = old
             && self.can_edit()
             && let Some(code) = self.code()
@@ -210,11 +216,22 @@ impl State {
             let at = old.content.cursor().position;
             if let Ok(mut draft) = Draft::new(&code.text, at.line, at.column) {
                 draft.scroll = old.scroll;
+                draft.wanted = old.wanted;
                 self.edit = Some(Box::new(draft));
             }
         }
         self.clear_selection();
-        self.search_again()
+        if self.editing() {
+            return self.search_again();
+        }
+        // It cannot be edited any more (or is gone): read on from there.
+        if let Some(scroll) = scroll {
+            self.scroll = ScrollPos {
+                across: 0.0,
+                ..scroll
+            };
+        }
+        Task::batch([self.restore_scroll(), self.search_again()])
     }
 
     /// Back to viewing the file, read again when it was written (or
@@ -301,6 +318,24 @@ impl State {
         }
     }
 
+    /// The keys to an editor the user has typed in or asked for. One that
+    /// only opened by itself would take the ⇥ that goes on to the next
+    /// panel as an indent.
+    pub fn focus_wanted_editor(&self) -> Task<Message> {
+        if self.edit.as_ref().is_some_and(|draft| draft.wanted) {
+            self.focus_editor()
+        } else {
+            Task::none()
+        }
+    }
+
+    /// The last click in the text no longer opens the editor: the user went
+    /// on to something else.
+    pub fn cancel_click(&mut self) {
+        self.clicks = self.clicks.wrapping_add(1);
+        self.last_click = None;
+    }
+
     /// The keys to what had them: the search while it is open.
     pub fn focus_field(&self) -> Task<Message> {
         if self.find_is_open() {
@@ -359,6 +394,7 @@ impl State {
         };
         if !matches!(message, EditMessage::Scrolled(_) | EditMessage::Wheel(_)) {
             draft.marked = None;
+            draft.wanted = true;
         }
         let changed = match message {
             EditMessage::Act(action) => draft.perform(action),
@@ -776,6 +812,80 @@ mod tests {
         let _ = state.start_edit(&t, true).expect("editable");
         let cursor = state.edit.as_ref().expect("editor").content.cursor();
         assert_eq!((cursor.position.line, cursor.position.column), (10, 2));
+    }
+
+    /// The document `text` makes, as a file on the disk.
+    fn read(state: &State, text: String) -> Arc<super::super::Document> {
+        let mut document = super::super::Document::from_bytes(&state.path, text.into_bytes());
+        if let super::super::Document::Text(code) = &mut document {
+            code.regular = true;
+        }
+        Arc::new(document)
+    }
+
+    #[test]
+    fn an_empty_line_that_was_asked_for_is_the_one_marked() {
+        let t = crate::theme::preset("dark");
+        for asked in [false, true] {
+            let mut state = viewed(0, &t);
+            let text = "line\n".repeat(20) + "\n" + &"line\n".repeat(20);
+            state.reveal_on_load(Reveal {
+                line: 21,
+                column: 1,
+                find: None,
+            });
+            let loaded = read(&state, text);
+            let _ = state.update(Message::Loaded(2, Ok(loaded)));
+            state.scroll.offset = row_height(&t) * 15.0;
+            let _ = state.start_edit(&t, asked).expect("editable");
+            let draft = state.edit.as_ref().expect("editor");
+            assert_eq!(draft.content.cursor().position.line, 20);
+            assert_eq!(draft.marked, (!asked).then_some(20));
+        }
+    }
+
+    #[test]
+    fn a_click_is_dropped_once_something_else_is_done() {
+        let t = crate::theme::preset("dark");
+        for other in [Message::FindOpen, Message::ToggleBlame] {
+            let mut state = viewed(40, &t);
+            press_at(&mut state, 3);
+            let clicked = Message::EditAtClick(2, state.clicks);
+            let _ = state.update(other);
+            assert!(state.update(clicked).output.is_none());
+        }
+    }
+
+    #[test]
+    fn a_click_before_the_editor_opens_by_itself_gets_the_keys() {
+        let t = crate::theme::preset("dark");
+        let mut state = viewed(40, &t);
+        press_at(&mut state, 10);
+        state.place = Place::Tab;
+        let opened = state.update(Message::EditByDefault(2));
+        assert!(matches!(
+            opened.output,
+            Some(Output::StartEdit { asked: false })
+        ));
+        let _ = state.start_edit(&t, false).expect("editable");
+        let cursor = state.edit.as_ref().expect("editor").content.cursor();
+        assert_eq!(cursor.position.line, 10, "cut off by the edge");
+        assert_eq!(state.focus_wanted_editor().units(), 0);
+        let clicked = state.update(Message::EditAtClick(2, state.clicks));
+        assert_eq!(clicked.task.units(), 1, "the editor gets the keys");
+        assert_eq!(state.focus_wanted_editor().units(), 1);
+    }
+
+    #[test]
+    fn a_file_that_grows_too_large_to_edit_stays_where_it_was() {
+        let t = crate::theme::preset("dark");
+        let mut state = viewed(40, &t);
+        let _ = state.start_edit(&t, false).expect("editable");
+        state.edit.as_mut().expect("editor").scroll.offset = 300.0;
+        state.loaded = Some(Ok(read(&state, "line\n".repeat(5_001))));
+        let _ = state.reload_edit();
+        assert!(!state.editing());
+        assert!((state.scroll.offset - 300.0).abs() < f32::EPSILON);
     }
 
     #[test]

@@ -2673,7 +2673,7 @@ async fn local_view_keeps_keyboard_copy_and_working_tree_menu_opens_plain_file()
     let mut ui = a_txt_shown().await;
     ui.watch_repo();
     assert!(!ui.shows("[ View ]"));
-    let opened = ui.click("[ ⛶ diff view ]").await;
+    let opened = ui.click("⛶").await;
     assert!(!opened.repo_changed());
     assert!(ui.app.code_dialog.is_some());
     assert!(ui.shows("FILE CHANGES"));
@@ -2723,7 +2723,7 @@ async fn local_view_keeps_keyboard_copy_and_working_tree_menu_opens_plain_file()
     let opened = ui.click("view file").await;
     assert!(!opened.repo_changed());
     assert!(ui.shows("FILE CONTENTS"));
-    assert!(!ui.shows("[ Side by side ]"));
+    assert!(!ui.shows("side by side"));
     assert!(!ui.shows("FILE CHANGES"));
     let viewer = ui.app.code_dialog.as_mut().expect("file dialog");
     let _ = viewer.update(code_view::Message::SelectAll);
@@ -2757,7 +2757,7 @@ async fn history_files_menu_previews_the_clicked_files_commit_version() {
     assert!(ui.shows(revision.trim()));
     assert!(ui.targets().iter().any(|t| t.label == "  1"));
     assert!(!ui.shows("println!"));
-    assert!(!ui.shows("[ Side by side ]"));
+    assert!(!ui.shows("side by side"));
 
     let close = code_close_target(&ui);
     let _ = ui.click_at(&close, mouse::Button::Left).await;
@@ -2773,7 +2773,7 @@ async fn commit_view_compares_the_selected_commit_with_its_parent() {
     let mut ui = Ui::open().await;
     ui.watch_repo();
     let _ = ui.click("second").await;
-    let opened = ui.click("[ ⛶ diff view ]").await;
+    let opened = ui.click("⛶").await;
     assert!(!opened.repo_changed());
     assert!(ui.shows("FILE CHANGES"));
     let targets = ui.targets();
@@ -2786,7 +2786,7 @@ async fn commit_view_compares_the_selected_commit_with_its_parent() {
             t.label == "+" && t.at.x > added.at.x && (t.at.y - added.at.y).abs() < 1.0
         })
     );
-    let split = ui.click("[ Side by side ]").await;
+    let split = ui.click("side by side").await;
     assert!(split.screen_changed);
     assert!(ui.shows("Parent"));
     assert!(ui.shows("Commit"));
@@ -2817,10 +2817,10 @@ async fn history_files_preview_uses_the_parent_for_a_deleted_file() {
     assert!(line_number.is_some(), "the parent blob was loaded");
     let close = code_close_target(&ui);
     let _ = ui.click_at(&close, mouse::Button::Left).await;
-    let _ = ui.click("[ ⛶ diff view ]").await;
+    let _ = ui.click("⛶").await;
     assert!(ui.shows("FILE CHANGES"));
     assert!(ui.shows("−"));
-    assert!(ui.shows("[ Side by side ]"));
+    assert!(ui.shows("side by side"));
 }
 
 #[tokio::test]
@@ -2841,7 +2841,7 @@ async fn oversized_file_shows_preview_limit_and_cannot_be_copied() {
             changes::Group::Untracked,
         )))
         .await;
-    let _ = ui.click("[ ⛶ diff view ]").await;
+    let _ = ui.click("⛶").await;
     assert!(ui.shows("File exceeds the 2 MiB preview limit"));
     for shortcut in [Shortcut::SelectAll, Shortcut::Copy] {
         let effects = ui
@@ -2922,7 +2922,7 @@ async fn comparison_checks_the_size_of_the_previous_version() {
             changes::Group::Unstaged,
         )))
         .await;
-    let _ = ui.click("[ ⛶ diff view ]").await;
+    let _ = ui.click("⛶").await;
     assert!(ui.shows("File exceeds the 2 MiB preview limit"));
 }
 
@@ -2969,7 +2969,7 @@ async fn view_file_loads_the_version_for_each_changes_group() {
             .await;
         assert!(!ui.shows("[ blame ]"));
         assert!(!ui.shows("[ file history ]"));
-        let opened = ui.click("[ ⛶ diff view ]").await;
+        let opened = ui.click("⛶").await;
         assert!(
             opened
                 .messages
@@ -2985,7 +2985,7 @@ async fn view_file_loads_the_version_for_each_changes_group() {
                 Some(code_view::Output::Copy(text)) if text.contains(line)),
             "{path} in {group:?} should contain {line:?}"
         );
-        let split = ui.click("[ Side by side ]").await;
+        let split = ui.click("side by side").await;
         assert!(
             split.screen_changed,
             "comparison should open for {path} in {group:?}"
@@ -3001,7 +3001,7 @@ async fn view_file_loads_the_version_for_each_changes_group() {
 async fn inline_file_changes_copy_both_versions_and_their_markers() {
     let mut ui = a_txt_shown().await;
     ui.watch_repo();
-    let opened = ui.click("[ ⛶ diff view ]").await;
+    let opened = ui.click("⛶").await;
     assert!(!opened.repo_changed());
     let labels = ui.targets();
     let marker = labels
@@ -3039,7 +3039,7 @@ async fn inline_file_changes_copy_both_versions_and_their_markers() {
 async fn file_find_searches_removed_text_and_both_comparison_panes() {
     let mut ui = a_txt_shown().await;
     ui.watch_repo();
-    let _ = ui.click("[ ⛶ diff view ]").await;
+    let _ = ui.click("⛶").await;
     let hint = ui.click("Find in file ⌘F").await;
     assert!(hint.messages.is_empty(), "the shortcut hint is plain text");
     let press = |key: keyboard::Key, code, modifiers| {
@@ -3102,7 +3102,7 @@ async fn file_find_searches_removed_text_and_both_comparison_panes() {
     let _ = ui.send(find("ONE")).await;
     assert!(ui.shows("1 of 1"));
 
-    let split = ui.click("[ Side by side ]").await;
+    let split = ui.click("side by side").await;
     assert!(!split.repo_changed());
     assert!(ui.shows("1 of 2"));
     let _ = ui.send(previous()).await;
@@ -3148,7 +3148,7 @@ async fn full_file_comparison_draws_change_blocks_in_both_layouts() {
             changes::Group::Unstaged,
         )))
         .await;
-    let _ = ui.click("[ ⛶ diff view ]").await;
+    let _ = ui.click("⛶").await;
     assert!(ui.shows("FILE CHANGES"));
     ui.app.set_theme("modern-light");
     ui.settle();
@@ -3203,11 +3203,25 @@ async fn side_by_side_aligns_replacements_and_copies_the_selected_side() {
             changes::Group::Unstaged,
         )))
         .await;
-    let _ = ui.click("[ ⛶ diff view ]").await;
+    let _ = ui.click("⛶").await;
     let initial_close = code_close_target(&ui).at.x;
-    let _ = ui.click("[ Side by side ]").await;
+    let _ = ui.click("side by side").await;
     assert!((code_close_target(&ui).at.x - initial_close).abs() < 1.0);
-    assert!(!ui.shows("[ Inline ]"));
+    // The key goes back and forth.
+    for split in [false, true] {
+        let key = crate::nav::Nav::plain(crate::nav::Key::Char('s'));
+        let _ = ui
+            .send(Message::KeyInput(super::focus::KeyInput {
+                shortcut: None,
+                menu: None,
+                nav: Some(key),
+                chord: None,
+            }))
+            .await;
+        let viewer = ui.app.code_dialog.as_ref().expect("file dialog");
+        let other = viewer.other_layout();
+        assert!(matches!(other, Some(code_view::Message::SetSplit(to)) if to != split));
+    }
 
     let find_line = |label, pane| {
         // The leftmost: a button behind the dialog can stand over a line.
@@ -3245,7 +3259,7 @@ async fn side_by_side_aligns_replacements_and_copies_the_selected_side() {
         assert!(matches!(viewer.update(code_view::Message::Copy).output,
             Some(code_view::Output::Copy(text)) if text == expected));
     }
-    assert!(ui.click("[ Side by side ]").await.screen_changed);
+    assert!(ui.click("inline").await.screen_changed);
     assert!((code_close_target(&ui).at.x - initial_close).abs() < 1.0);
 }
 

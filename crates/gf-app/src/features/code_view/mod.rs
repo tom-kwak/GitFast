@@ -27,18 +27,18 @@ use gf_core::model::{FileChange, FileDiff, LineKind, Oid};
 use gf_git::{BlameLine, FILE_PREVIEW_LIMIT, FileVersion, IMAGE_PREVIEW_LIMIT, Repository};
 use iced::advanced::mouse::{Click, click};
 use iced::mouse::Button;
-use iced::widget::{Column, Row, column, container, responsive, row};
+use iced::widget::{Column, Row, button, column, container, responsive, row};
 use iced::{Element, Length, Padding, Size, Task};
 
 use crate::feature::{Cx, Feature, Update};
 use crate::features::context_menu::{Entry, Menu};
 use crate::highlight::{self, Spans};
 use crate::nav::{self, Key};
-use crate::theme::Tokens;
+use crate::theme::{Tokens, style};
 use crate::widgets::file_search::{Hit, Search, line_width};
 use crate::widgets::selectable_line::TextPointer;
 use crate::widgets::virtual_list::ScrollPos;
-use crate::widgets::{self, colored, dim};
+use crate::widgets::{self, colored, dim, mono};
 
 #[cfg(test)]
 const WINDOW_LIST: &str = Place::Window.list();
@@ -497,7 +497,7 @@ impl State {
         self.clear_selection();
         Update {
             // Back after it was gone, say: edited again.
-            task: Task::batch([self.search_again(), self.edit_soon()]),
+            task: Task::batch([self.restore_scroll(), self.search_again(), self.edit_soon()]),
             output: self.blame_again().then_some(Output::LoadBlame),
         }
     }
@@ -757,7 +757,10 @@ impl Feature for State {
                 return self.reloaded(result);
             }
             Message::Reloaded(..) => {}
-            Message::FindOpen => return self.open_find(),
+            Message::FindOpen => {
+                self.cancel_click();
+                return self.open_find();
+            }
             Message::FindClose => {
                 self.reveal = None;
                 self.find.close();
@@ -913,7 +916,10 @@ impl Feature for State {
             }
             Message::CopyText(text) => return Update::output(Output::CopyPath(text)),
             Message::PathSelected => self.clear_selection(),
-            Message::ToggleBlame => return self.toggle_blame(),
+            Message::ToggleBlame => {
+                self.cancel_click();
+                return self.toggle_blame();
+            }
             Message::BlameLoaded(request, result) if request == self.request => {
                 self.blame_loaded(result);
             }
@@ -930,6 +936,8 @@ impl Feature for State {
                     && self.saving.is_none()
                     && !self.reading_again =>
             {
+                // A click meanwhile says where, and gets the keys after it.
+                self.clicked = self.last_click.is_some();
                 return Update::output(Output::StartEdit { asked: false });
             }
             Message::EditByDefault(_) => {}
@@ -939,9 +947,12 @@ impl Feature for State {
                     && self.last_click.is_some()
                     && !self.dragging
                     && self.selection().is_empty()
-                    && !self.editing()
                 {
-                    self.clicked = true;
+                    // It may have opened by itself since.
+                    self.clicked = !self.editing();
+                    if let Some(draft) = &mut self.edit {
+                        draft.wanted = true;
+                    }
                     return self.ask_edit();
                 }
             }
@@ -1012,6 +1023,44 @@ impl State {
             .into()
     }
 
+    /// Whether two versions of the file are compared.
+    fn compares(&self) -> bool {
+        self.code().is_some_and(|code| code.comparison.is_some())
+    }
+
+    /// The key that shows a comparison the other way.
+    pub fn other_layout(&self) -> Option<Message> {
+        self.compares().then_some(Message::SetSplit(!self.split))
+    }
+
+    /// `inline` and `side by side`, the one in use lit. The key is on the
+    /// other: it goes there.
+    fn layout_switch<'a>(&self, t: &'a Tokens) -> Element<'a, Message> {
+        let layout = |split: bool, name: &str, hint: &str| {
+            let current = self.split == split;
+            let mut label = row![mono(t, t.action(name))]
+                .spacing(6)
+                .align_y(iced::Alignment::Center);
+            if !current {
+                label = label.push(dim(t, "s").size(t.small()));
+            }
+            widgets::tip(
+                t,
+                button(label)
+                    .padding(t.pad(2.0, 8.0))
+                    .style(style::code_tab(t, t.accent(), current))
+                    .on_press_maybe((!current).then_some(Message::SetSplit(split))),
+                hint.into(),
+            )
+        };
+        row![
+            layout(false, "inline", "removed and added lines in one column"),
+            layout(true, "side by side", "the old file beside the new one"),
+        ]
+        .spacing(2)
+        .into()
+    }
+
     /// Whether the file on screen is one of `conflicts` (sorted).
     pub fn conflicted(&self, conflicts: &[PathBuf]) -> bool {
         self.version == FileVersion::WorkTree
@@ -1034,23 +1083,8 @@ impl State {
                     "open the conflict resolver on this file".into(),
                 ));
         }
-        if self.code().is_some_and(|code| code.comparison.is_some()) {
-            let (color, hint) = if self.split {
-                (t.accent(), "Show inline changes")
-            } else {
-                (t.dim, "Show side-by-side comparison")
-            };
-            header = header.push(widgets::tip(
-                t,
-                widgets::text_button_with_color(
-                    t,
-                    "Side by side",
-                    None,
-                    color,
-                    Some(Message::SetSplit(!self.split)),
-                ),
-                hint.into(),
-            ));
+        if self.compares() {
+            header = header.push(self.layout_switch(t));
         }
         if let Some(actions) = self.edit_actions(t) {
             header = header.push(actions);

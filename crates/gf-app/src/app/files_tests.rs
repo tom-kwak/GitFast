@@ -592,7 +592,7 @@ async fn a_changed_file_is_opened_in_the_files_tab_at_its_change() {
 
     changed(&mut ui, "long.txt", Group::Unstaged).await;
     assert!(!ui.shows("✕"), "nothing to close");
-    let _ = ui.click("[ ≡ files").await;
+    let _ = ui.click("✎").await;
     assert!(front(&ui));
     assert_eq!(viewer(&ui).path(), std::path::Path::new("long.txt"));
     assert_eq!(viewer(&ui).marked_line(), Some(59));
@@ -672,6 +672,25 @@ async fn a_conflict_closes_the_editor_until_it_is_resolved() {
     ui.fixture.repo.git(&["add", "both.txt"]);
     chord(&mut ui, Shortcut::Refresh).await;
     assert!(viewer(&ui).editing());
+}
+
+#[tokio::test]
+async fn tab_goes_past_an_editor_that_opened_by_itself() {
+    let mut ui = files().await;
+    ui.moves_focus = true;
+    select(&mut ui, "top.md").await;
+    assert!(viewer(&ui).editing());
+    ui.app.focus_pane(Pane::Tree);
+    let tab = || iced::keyboard::Key::Named(iced::keyboard::key::Named::Tab);
+    for _ in 0..2 {
+        let _ = ui
+            .key(tab(), iced::keyboard::Modifiers::empty(), None)
+            .await;
+        // The widgets got it first; now gf.
+        press(&mut ui, Key::Tab).await;
+    }
+    assert!(!viewer(&ui).unsaved(), "no indent");
+    assert_eq!(ui.app.pane(), Pane::Sidebar);
 }
 
 #[tokio::test]
@@ -766,6 +785,17 @@ async fn shots_of_pictures() {
     for theme in ["dark", "studio-dark", "studio-light"] {
         ui.app.set_theme(theme);
         ui.shoot(&dir, &format!("ignored-whitespace-{theme}"));
+    }
+    ui.app.set_theme("dark");
+    let _ = ui.click("⛶").await;
+    for (theme, split) in [
+        ("studio-dark", false),
+        ("studio-light", true),
+        ("dark", true),
+    ] {
+        ui.app.set_theme(theme);
+        let _ = ui.send(Message::CodeDialog(Code::SetSplit(split))).await;
+        ui.shoot(&dir, &format!("diff-view-{theme}"));
     }
 }
 
