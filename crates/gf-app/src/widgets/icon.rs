@@ -164,11 +164,6 @@ const ICONS: &[Icon] = &[
         "",
         r#"<circle cx="8" cy="8" r="5.6"/><path d="M4.1 11.9l7.8-7.8"/>"#,
     ),
-    (
-        '◐',
-        "",
-        r#"<circle cx="8" cy="8" r="5.6"/><path d="M8 2.4a5.6 5.6 0 0 0 0 11.2z" fill="black"/>"#,
-    ),
     ('✗', "", CLOSE),
     ('✓', "", r#"<path d="M3.2 8.4l3.2 3.2 6.4-7"/>"#),
     (
@@ -207,6 +202,28 @@ fn document(shapes: &str) -> String {
     )
 }
 
+/// The arc of [`super::spinner`], turned a step further in each. Turned in
+/// the document, not with `Svg::rotation`: iced's software renderer (what
+/// draws without a GPU) shrinks or loses an icon that rotates.
+static ARCS: LazyLock<Vec<svg::Handle>> = LazyLock::new(|| {
+    let steps = super::SPINNER.len();
+    (0..steps)
+        .map(|step| svg::Handle::from_memory(document(&arc(step * 360 / steps)).into_bytes()))
+        .collect()
+});
+
+fn arc(degrees: usize) -> String {
+    format!(
+        r#"<circle cx="8" cy="8" r="5.6" stroke-opacity=".25"/><path d="M8 2.4a5.6 5.6 0 0 1 5.6 5.6" stroke-width="1.8" transform="rotate({degrees} 8 8)"/>"#
+    )
+}
+
+/// Every step of the turning arc, in order.
+pub(super) fn arcs<'a>(size: f32, color: Color) -> impl Iterator<Item = Svg<'a>> {
+    ARCS.iter()
+        .map(move |handle| draw(handle.clone(), size, color))
+}
+
 /// Which icon stands for `glyph` before `label`.
 fn find(glyph: char, label: &str) -> Option<usize> {
     ICONS.iter().position(|(g, word, _)| {
@@ -217,20 +234,22 @@ fn find(glyph: char, label: &str) -> Option<usize> {
     })
 }
 
-/// The icon for `glyph` written before `label`, `size` pixels square. The
-/// renderers ignore the alpha of an SVG's color, so it is passed as the
-/// icon's opacity: a faint color draws a faint icon, as it does text.
+/// The icon for `glyph` written before `label`, `size` pixels square.
 pub(super) fn icon<'a>(glyph: char, label: &str, size: f32, color: Color) -> Option<Svg<'a>> {
     let handle = HANDLES[find(glyph, label)?].clone();
-    Some(
-        Svg::new(handle)
-            .width(Length::Fixed(size))
-            .height(Length::Fixed(size))
-            .opacity(color.a)
-            .style(move |_, _| svg::Style {
-                color: Some(Color { a: 1.0, ..color }),
-            }),
-    )
+    Some(draw(handle, size, color))
+}
+
+/// The renderers ignore the alpha of an SVG's color, so it is passed as the
+/// icon's opacity: a faint color draws a faint icon, as it does text.
+fn draw<'a>(handle: svg::Handle, size: f32, color: Color) -> Svg<'a> {
+    Svg::new(handle)
+        .width(Length::Fixed(size))
+        .height(Length::Fixed(size))
+        .opacity(color.a)
+        .style(move |_, _| svg::Style {
+            color: Some(Color { a: 1.0, ..color }),
+        })
 }
 
 /// `text` without the icon glyphs around it: the one before it (`⇣ pull`)

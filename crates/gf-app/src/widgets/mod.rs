@@ -2,7 +2,6 @@
 //! of styling raw iced widgets, so the look stays consistent.
 
 pub mod agent_logo;
-pub mod blink;
 pub mod drag;
 pub mod dropdown;
 pub mod file_search;
@@ -21,6 +20,7 @@ pub mod select_area;
 pub mod selectable_line;
 pub mod selectable_text;
 pub mod shift;
+pub mod spin;
 pub mod splitter;
 pub mod trailing;
 pub mod virtual_list;
@@ -32,7 +32,7 @@ use iced::{Color, Element, Length, Padding};
 use crate::theme::{TextWidth, Tokens, style};
 
 pub use agent_logo::agent_logo;
-pub use blink::blink;
+pub use spin::spinner;
 
 pub(crate) const PUSH_ARROW: &str = "⇡";
 
@@ -92,11 +92,6 @@ pub fn glyph_for<'a, M: 'a>(
         return icon.into();
     }
     colored(t, glyph, color).into()
-}
-
-/// [`glyph`] that blinks: what it marks is at work right now.
-pub fn blinking_glyph<'a, M: 'a>(t: &Tokens, mark: &'a str, color: Color) -> Element<'a, M> {
-    blink(color, |color| glyph(t, mark, color))
 }
 
 /// The `×` of a tab or a row, inside its button: an icon in `color` where

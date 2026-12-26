@@ -40,7 +40,8 @@ impl AgentState {
     pub fn glyph(self) -> &'static str {
         match self {
             Self::Waiting => "○",
-            // Not `●`: that marks the tree open in this tab.
+            // Not `●`: that marks the tree open in this tab. On screen it
+            // turns instead (`widgets::spinner`).
             Self::Working => "◐",
             Self::Done => "✓",
             Self::Asking => "?",

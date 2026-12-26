@@ -118,7 +118,7 @@ git 실행은 모두 `GitRunner`를 거칩니다(로그, 취소, 진행률, 에�
    - 데이터를 지우는 항목은 `Entry::delete`(빨강, 확인창과 같은 색), 기록을 다시 쓰거나 되돌리기 번거로운 항목은 `Entry::caution`(노랑)입니다. 둘 다 구분선 아래 맨 마지막 그룹에만 둡니다. 나중에 덧붙이는 항목은 `Menu::add_group`으로 그 위에 넣고, 테스트에서 `menu.caution_last()`를 확인합니다.
    - 같은 동작은 같은 글자를 씁니다: `y` copy, `x` open in editor, `f` reveal, `c` clear selection, `d` delete·discard·remove. 패널의 한 글자 단축키와 메뉴 글자도 같게 둡니다.
    - 항목 이름은 소문자로 시작합니다(고유명사 제외). 메뉴 밖에서도 되는 키는 `.shortcut("⌘C")`로 붙입니다.
-9. **긴 작업은 비동기**로 처리하고 결과는 명령 로그와 flash에 남깁니다. 몇 분씩 이어지는 상태는 스피너 대신 `widgets::blink`를 씁니다(`view()`를 다시 만들지 않음). `blink` 안쪽은 이벤트를 받지 않으므로 버튼 안에 넣습니다.
+9. **긴 작업은 비동기**로 처리하고 결과는 명령 로그와 flash에 남깁니다. 몇 분씩 이어지는 상태는 `spinner_frame(tick)` 대신 `widgets::spinner`를 씁니다(스스로 다시 그려 `view()`를 다시 만들지 않음). 이벤트를 받지 않으므로 버튼 안에 넣습니다.
 10. **안내 문구**
     - 화면에 보이는 이름만 씁니다. "main tree", "linked" 같은 내부 용어는 쓰지 않습니다.
     - 용어: 작업 트리는 *worktree*, 그 디렉터리는 *folder*, 돌아갈 브랜치는 *base*.
