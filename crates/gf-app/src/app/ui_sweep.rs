@@ -3791,6 +3791,47 @@ async fn a_long_list_of_starts_scrolls_with_a_trackpad() {
     assert!(offsets.is_sorted(), "never back: {offsets:?}");
 }
 
+/// Sends one mouse event at `at`, then draws the window again, as the
+/// running app does between a press and what follows it.
+async fn mouse_at(ui: &mut Ui, at: Point, event: mouse::Event) {
+    let messages = {
+        let mut sim = ui.simulator();
+        sim.point_at(at);
+        sim.simulate([iced::Event::Mouse(event)]);
+        sim.into_messages().collect()
+    };
+    let _ = ui.run(messages, true).await;
+}
+
+#[tokio::test]
+async fn a_click_that_slips_a_little_still_selects_the_whole_start() {
+    let mut ui = Ui::open().await;
+    ui.moves_focus = true;
+    let _ = ui.app.new_branch_dialog(None, false);
+    ui.settle();
+    let mut shown = ui.targets().into_iter();
+    let label = shown.find(|t| t.label.contains("start at"));
+    let mut from = label.expect("the field's label").at;
+    from.y += ui.app.tokens.font_size * 2.0;
+    let left = mouse::Button::Left;
+    let open = |ui: &Ui| ui.app.dialog.as_ref().expect("dialog").open_field();
+    // Dragged on purpose: it selects text, and nothing drops down over it.
+    for (by, opens) in [(30.0, None), (2.0, Some(1))] {
+        let to = Point::new(from.x + by, from.y);
+        let moved = |position| mouse::Event::CursorMoved { position };
+        mouse_at(&mut ui, from, moved(from)).await;
+        mouse_at(&mut ui, from, mouse::Event::ButtonPressed(left)).await;
+        mouse_at(&mut ui, to, moved(to)).await;
+        mouse_at(&mut ui, to, mouse::Event::ButtonReleased(left)).await;
+        assert_eq!(open(&ui), opens, "moved by {by}");
+        // On its way to the list.
+        let on = Point::new(to.x, to.y + 3.0);
+        mouse_at(&mut ui, on, moved(on)).await;
+    }
+    ui.type_in("feature").await;
+    assert_eq!(field_text(&ui, 1), "feature", "typed over all of it");
+}
+
 #[tokio::test]
 async fn the_keys_stay_in_view_in_a_list_a_small_window_cuts() {
     let mut ui = Ui::open_with(|r| {
@@ -3818,6 +3859,47 @@ async fn the_keys_stay_in_view_in_a_list_a_small_window_cuts() {
         let rows = rows(&ui);
         assert!(rows.contains(&format!("b{i}")), "b{i} in {rows:?}");
     }
+}
+
+#[tokio::test]
+async fn a_remote_branch_named_like_a_local_one_is_started_at_itself() {
+    let mut ui = Ui::open_with(|r| {
+        r.git(&["branch", "origin/dup", "HEAD"]);
+        r.git(&["update-ref", "refs/remotes/origin/dup", "HEAD~1"]);
+    })
+    .await;
+    let full = "refs/remotes/origin/dup";
+    let _ = ui.app.new_branch_dialog(Some(full.into()), true);
+    assert_eq!(field_text(&ui, 1), "remotes/origin/dup");
+    for m in [
+        dialog::Message::Field(0, "from-remote".into()),
+        dialog::Message::Check(0),
+        dialog::Message::Submit,
+    ] {
+        let _ = ui.send(Message::Dialog(m)).await;
+    }
+    let _ = ui.app.new_branch_dialog(None, false);
+    for m in [
+        dialog::Message::Field(0, "from-local".into()),
+        dialog::Message::Suggest(1, "origin/dup".into()),
+        dialog::Message::Check(0),
+        dialog::Message::Submit,
+    ] {
+        let _ = ui.send(Message::Dialog(m)).await;
+    }
+    let _ = ui
+        .send(Message::Sidebar(sidebar::Message::Worktree(full.into())))
+        .await;
+    for m in [
+        dialog::Message::Field(0, "in-tree".into()),
+        dialog::Message::Submit,
+    ] {
+        let _ = ui.send(Message::Dialog(m)).await;
+    }
+    let at = |rev: &str| ui.fixture.repo.git(&["rev-parse", rev]);
+    assert_eq!(at("from-remote"), at("HEAD~1"));
+    assert_eq!(at("from-local"), at("HEAD"));
+    assert_eq!(at("in-tree"), at("HEAD~1"));
 }
 
 #[tokio::test]
@@ -5363,6 +5445,21 @@ async fn picking_a_start_for_an_existing_branch_asks_for_a_new_name() {
     let _ = ui.send(Message::Dialog(dialog::Message::Cancel)).await;
 
     let _ = ui.send(Message::Sidebar(feature)).await;
+    let _ = ui.send(head()).await;
+    assert_eq!(name(&ui), "");
+    let _ = ui.send(Message::Dialog(dialog::Message::Cancel)).await;
+
+    // HEAD is in the field already: picking it is still asking for it, but
+    // ⇥ past the field is not.
+    let _ = ui.send(Message::Worktrees(worktrees::Message::New)).await;
+    let typed = dialog::Message::Field(0, "feature".into());
+    let _ = ui.send(Message::Dialog(typed)).await;
+    assert_eq!(field_text(&ui, 1), "main (HEAD)");
+    let dialog = ui.app.dialog.as_mut().expect("dialog");
+    let _ = dialog.update(dialog::Message::CloseSuggestions);
+    dialog.set_focused(Some(1));
+    let _ = ui.send(Message::Dialog(dialog::Message::Complete)).await;
+    assert_eq!(name(&ui), "feature");
     let _ = ui.send(head()).await;
     assert_eq!(name(&ui), "");
 }

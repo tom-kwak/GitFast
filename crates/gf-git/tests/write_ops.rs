@@ -879,3 +879,28 @@ async fn a_new_branch_tracks_the_remote_one_it_starts_at_only_by_the_same_name()
     assert_eq!(upstream("dev"), "origin/dev");
     assert_eq!(upstream("topic"), "origin/topic");
 }
+
+#[tokio::test]
+async fn a_new_branch_tracks_by_name_on_a_remote_with_a_slash_in_its_own() {
+    let repo = TestRepo::new();
+    repo.write("a.txt", "a\n");
+    repo.commit_all("init");
+    repo.git(&[
+        "remote",
+        "add",
+        "team/fork",
+        "https://example.invalid/r.git",
+    ]);
+    repo.git(&["update-ref", "refs/remotes/team/fork/other", "HEAD"]);
+    let r = open(&repo).await;
+    let start = Some("refs/remotes/team/fork/other");
+    r.create_branch("other", start, false).await.unwrap();
+    r.create_branch("fork/other", start, false).await.unwrap();
+    let upstream = |b: &str| {
+        let head = format!("refs/heads/{b}");
+        let out = repo.git(&["for-each-ref", "--format=%(upstream:short)", &head]);
+        out.trim().to_owned()
+    };
+    assert_eq!(upstream("other"), "team/fork/other");
+    assert_eq!(upstream("fork/other"), "", "another name");
+}

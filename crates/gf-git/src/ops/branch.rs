@@ -4,7 +4,8 @@ use std::path::PathBuf;
 
 use gf_core::{GfError, Result};
 
-use crate::backend::{BranchOps, CliBackend};
+use crate::backend::{BranchOps, CliBackend, RemoteOps};
+use crate::ops::remote::remote_branch;
 
 impl BranchOps for CliBackend {
     async fn check_branch_name(&self, name: &str) -> Result<Option<String>> {
@@ -28,12 +29,13 @@ impl BranchOps for CliBackend {
         if let Some(start) = start {
             // Only a branch of the same name follows the remote one: from
             // `origin/develop`, pushes of `fix` would aim at develop.
-            let other = start
-                .strip_prefix("refs/remotes/")
-                .and_then(|r| r.split_once('/'))
-                .is_some_and(|(_, theirs)| theirs != name);
-            if other {
-                cmd = cmd.arg("--no-track");
+            // (A remote's own name may have a slash: `team/fork`.)
+            if start.starts_with("refs/remotes/") {
+                let remotes = self.remotes().await?;
+                let theirs = remote_branch(&remotes, start).map(|(_, theirs)| theirs);
+                if theirs.as_deref() != Some(name) {
+                    cmd = cmd.arg("--no-track");
+                }
             }
             cmd = cmd.arg(start);
         }

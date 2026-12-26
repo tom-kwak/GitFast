@@ -23,7 +23,7 @@ use iced::{Color, Element, Length, Padding, Task};
 use crate::nav::{self, Key};
 use crate::theme::{Tokens, style};
 use crate::widgets::virtual_list::{ScrollPos, columns, virtual_list};
-use crate::widgets::withhold::{withhold, withhold_press};
+use crate::widgets::withhold::{withhold, withhold_click};
 use crate::widgets::{self, colored, dim, mono};
 
 /// Id of the multi-line text area.
@@ -364,6 +364,8 @@ pub struct Dialog<P> {
     pub purpose: P,
     /// Text field with keyboard focus at the last key: ↑/↓/⇥ go to it.
     focused: Option<usize>,
+    /// The field the last message picked a suggestion for.
+    picked: Option<usize>,
     /// Validation message shown above the buttons.
     pub error: Option<String>,
     /// Key of a skippable confirmation; shows a "don't ask again" box.
@@ -447,6 +449,7 @@ impl<P: Clone> Dialog<P> {
             severity: Severity::Normal,
             purpose,
             focused: None,
+            picked: None,
             error: None,
             remember: None,
             dont_ask: false,
@@ -654,7 +657,14 @@ impl<P: Clone> Dialog<P> {
             f.value = value;
             self.error = None;
         }
+        self.picked = Some(i);
         self.close_suggestions();
+    }
+
+    /// Whether the last message picked a suggestion for field `i`, also the
+    /// one already in it. (⇥ past a closed list picks nothing.)
+    pub fn picked(&self, i: usize) -> bool {
+        self.picked == Some(i)
     }
 
     /// A multi-line text box (one per dialog), shown after the fields.
@@ -797,6 +807,7 @@ impl<P: Clone> Dialog<P> {
 
     /// Handles a message. `Some(outcome)` closes the dialog.
     pub fn update(&mut self, message: Message) -> Option<Outcome<P>> {
+        self.picked = None;
         match message {
             Message::Field(i, v) => {
                 self.close_suggestions();
@@ -875,6 +886,7 @@ impl<P: Clone> Dialog<P> {
                 None
             }
             Message::Complete => {
+                let open = self.open_field();
                 if let Some((i, f)) = self.suggesting() {
                     // A whole name stays, though a longer one is listed first.
                     let whole = |s: &&Suggestion| !s.disabled && s.value == f.value.trim();
@@ -884,7 +896,11 @@ impl<P: Clone> Dialog<P> {
                         .or_else(|| f.typed_matches().into_iter().find(|s| !s.disabled))
                         .map(|s| s.value.clone());
                     if let Some(value) = value {
+                        let same = self.fields[i].value == value;
                         self.pick(i, value);
+                        if same && open != Some(i) {
+                            self.picked = None;
+                        }
                     }
                 }
                 None
@@ -1060,7 +1076,7 @@ impl<P: Clone> Dialog<P> {
             // Once it is down a click only moves the cursor.
             let down = f.open && !f.matches().is_empty();
             let drop = (f.picks && !down).then_some(Message::DropDown(i));
-            let input = withhold_press(input, drop);
+            let input = withhold_click(input, drop);
             // One layout for as long as the dialog is up: another one would
             // take the keyboard from the field.
             let offers = f.lookup.is_some() || !f.suggestions.is_empty();
