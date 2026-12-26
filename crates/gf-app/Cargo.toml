@@ -50,6 +50,8 @@ plist = "1"
 gf-macos-menu.workspace = true
 # Holds back the menu's Quit to ask first.
 gf-macos-quit.workspace = true
+# Notices when the UI thread is held.
+gf-macos-runloop.workspace = true
 
 [target.'cfg(windows)'.dependencies]
 # Reads the uninstall entries that say where editors are installed.

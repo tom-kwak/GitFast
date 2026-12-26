@@ -66,6 +66,7 @@ mod request_tests;
 mod request_write_tests;
 mod reveal;
 mod settings;
+pub mod stall;
 mod terminals;
 #[cfg(test)]
 mod ui_sweep;
@@ -1607,6 +1608,7 @@ impl App {
             Message::Dropped(dropped) => self.on_dropped(dropped),
             Message::WindowOpened => {
                 crate::platform::quit::guard();
+                stall::watch();
                 self.install_menu_bar();
                 Task::none()
             }
