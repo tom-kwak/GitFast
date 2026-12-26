@@ -36,6 +36,7 @@ cargo test --workspace
 | `gf-test-support` | 테스트용 임시 저장소 `TestRepo` | |
 | `gf-macos-quit` | macOS `applicationShouldTerminate:` | 워크스페이스가 `unsafe_code = "forbid"`라 따로 둔 크레이트입니다. 다른 코드를 넣지 않습니다 |
 | `gf-macos-menu` | macOS 메뉴 막대(NSMenu) | 같은 이유로 따로 둔 크레이트입니다. 메뉴 내용은 넣지 않습니다(`features/menu_bar`에 있음) |
+| `gf-macos-runloop` | macOS UI 스레드가 붙잡힌 시간 | 같은 이유로 따로 둔 크레이트입니다. 기준과 로그는 `gf-app/src/app/stall.rs`에 있음 |
 | `gf-app` | iced 앱(바이너리) | git 로직을 넣지 않습니다 |
 | `gf-commands`, `gf-flow`, `gf-auth` | M5·M6·M7용 빈 자리 | 쓰기 시작할 때 루트 `Cargo.toml`의 주석을 풉니다 |
 
@@ -217,6 +218,7 @@ git 실행은 모두 `GitRunner`를 거칩니다(로그, 취소, 진행률, 에�
 
    | 대상 | 방법 |
    |---|---|
+   | 멈춤(재현되지 않을 때) | 로그의 `gf::stall`: 50ms 넘게 걸린 `update`·`view`와 그 메시지 이름. `the UI thread was held`는 그 밖(레이아웃, 그리기, GPU 대기, 시스템 부하)이고 macOS에서만 남습니다. `app_ms`가 작으면 gf의 update·view가 원인이 아닙니다 |
    | 로드 시간 | `RUST_LOG=gf=debug`의 `snapshot loaded` |
    | gix와 CLI | `crates/gf-git/tests/gix_bench.rs`(GIX_MIGRATION.md §5) |
    | 메모리 | [tools/mem-bench](../tools/mem-bench/README.md), 다른 GUI와 비교는 [tools/gui-bench](../tools/gui-bench/README.md). macOS에서는 `footprint -p <pid>`도 봅니다 |

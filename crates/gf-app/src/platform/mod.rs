@@ -22,6 +22,7 @@ pub mod editors;
 pub mod keys;
 pub mod menu;
 pub mod quit;
+pub mod run_loop;
 pub mod update;
 
 use std::path::{Path, PathBuf};
