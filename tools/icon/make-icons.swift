@@ -34,9 +34,23 @@ func color(_ r: Double, _ g: Double, _ b: Double) -> CGColor {
     CGColor(srgbRed: r / 255, green: g / 255, blue: b / 255, alpha: 1)
 }
 
+/// The icon's colors. The letters fade from `top` to `bottom`.
+struct Look {
+    let plate, grid, crab: CGColor
+    let top, bottom: (Double, Double, Double)
+}
+let release = Look(
+    plate: color(255, 140, 66), grid: color(226, 112, 42), crab: color(92, 38, 14),
+    top: (46, 30, 20), bottom: (23, 19, 15))
+/// gf Dev (scripts/install-dev.sh): the colors swapped, to tell the two apart
+/// in the Dock at any size.
+let dev = Look(
+    plate: color(23, 19, 15), grid: color(58, 50, 43), crab: color(246, 211, 174),
+    top: (255, 154, 77), bottom: (232, 69, 44))
+
 /// The icon as `size` × `size` RGBA. `plate` is the plate's side in a canvas
 /// of 1024; the drawing is laid out for 824 and grows with it.
-func draw(_ size: Int, plate: Double) -> CGContext {
+func draw(_ size: Int, plate: Double, look: Look = release) -> CGContext {
     let c = CGContext(
         data: nil, width: size, height: size, bitsPerComponent: 8, bytesPerRow: size * 4,
         space: CGColorSpace(name: CGColorSpace.sRGB)!,
@@ -45,7 +59,7 @@ func draw(_ size: Int, plate: Double) -> CGContext {
     c.translateBy(x: Double(size) / 2, y: Double(size) / 2)
     c.scaleBy(x: scale, y: -scale)  // the origin is the middle, y goes down
     let rect = CGRect(x: -412, y: -412, width: 824, height: 824)
-    c.setFillColor(color(23, 19, 15))
+    c.setFillColor(look.plate)
     c.addPath(CGPath(roundedRect: rect, cornerWidth: 185, cornerHeight: 185, transform: nil))
     c.fillPath()
 
@@ -64,18 +78,20 @@ func draw(_ size: Int, plate: Double) -> CGContext {
                 // Inside the plate's corners, and clear of the crab.
                 let (dx, dy) = (max(abs(x) - 227, 0), max(abs(y) - 227, 0))
                 if hypot(dx, dy) > 150 || (x > 50 && y > 205) { continue }
-                dot(x, y, 5.5, color(58, 50, 43))
+                dot(x, y, 5.5, look.grid)
             }
         }
         for (row, line) in crab.enumerated() {
             for (column, cell) in line.enumerated() where cell == "#" {
-                dot(94 + Double(column) * 18, 236 + Double(row) * 18, 7.4, color(246, 211, 174))
+                dot(94 + Double(column) * 18, 236 + Double(row) * 18, 7.4, look.crab)
             }
         }
     }
     for (row, line) in letters.enumerated() {
         let t = Double(row) / Double(letters.count - 1)
-        let fill = color(255 - 23 * t, 154 - 85 * t, 77 - 33 * t)
+        let (a, b) = (look.top, look.bottom)
+        let fill = color(
+            a.0 + (b.0 - a.0) * t, a.1 + (b.1 - a.1) * t, a.2 + (b.2 - a.2) * t)
         for (column, cell) in line.enumerated() where cell == "#" {
             let (x, y) = (left + Double(column) * pitch, top + Double(row) * pitch)
             if small {
@@ -89,8 +105,8 @@ func draw(_ size: Int, plate: Double) -> CGContext {
     return c
 }
 
-func png(_ size: Int, plate: Double) -> Data {
-    NSBitmapImageRep(cgImage: draw(size, plate: plate).makeImage()!)
+func png(_ size: Int, plate: Double, look: Look = release) -> Data {
+    NSBitmapImageRep(cgImage: draw(size, plate: plate, look: look).makeImage()!)
         .representation(using: .png, properties: [:])!
 }
 
@@ -101,22 +117,26 @@ func write(_ data: Data, _ path: String) throws {
 
 let (mac, full) = (824.0, 1000.0)
 
-let set = FileManager.default.temporaryDirectory
-    .appendingPathComponent("gf-\(ProcessInfo.processInfo.processIdentifier).iconset")
-try FileManager.default.createDirectory(at: set, withIntermediateDirectories: true)
-for points in [16, 32, 128, 256, 512] {
-    for (scale, suffix) in [(1, ""), (2, "@2x")] {
-        try png(points * scale, plate: mac)
-            .write(to: set.appendingPathComponent("icon_\(points)x\(points)\(suffix).png"))
+func writeIcns(_ look: Look, _ path: String) throws {
+    let set = FileManager.default.temporaryDirectory
+        .appendingPathComponent("gf-\(ProcessInfo.processInfo.processIdentifier).iconset")
+    try FileManager.default.createDirectory(at: set, withIntermediateDirectories: true)
+    for points in [16, 32, 128, 256, 512] {
+        for (scale, suffix) in [(1, ""), (2, "@2x")] {
+            try png(points * scale, plate: mac, look: look)
+                .write(to: set.appendingPathComponent("icon_\(points)x\(points)\(suffix).png"))
+        }
     }
+    let iconutil = try Process.run(
+        URL(fileURLWithPath: "/usr/bin/iconutil"),
+        arguments: ["-c", "icns", set.path, "-o", path])
+    iconutil.waitUntilExit()
+    try FileManager.default.removeItem(at: set)
+    guard iconutil.terminationStatus == 0 else { fatalError("iconutil failed") }
+    print(path)
 }
-let iconutil = try Process.run(
-    URL(fileURLWithPath: "/usr/bin/iconutil"),
-    arguments: ["-c", "icns", set.path, "-o", "packaging/macos/gf.icns"])
-iconutil.waitUntilExit()
-try FileManager.default.removeItem(at: set)
-guard iconutil.terminationStatus == 0 else { fatalError("iconutil failed") }
-print("packaging/macos/gf.icns")
+try writeIcns(release, "packaging/macos/gf.icns")
+try writeIcns(dev, "packaging/macos/gf-dev.icns")
 
 // An .ico is a header, one 16-byte entry per image, then the PNGs.
 func bytes<T: FixedWidthInteger>(_ value: T) -> Data {
