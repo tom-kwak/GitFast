@@ -242,7 +242,7 @@ mod tests {
             let footer = ui
                 .targets()
                 .into_iter()
-                .find(|t| t.label.contains("⏎ switch"));
+                .find(|t| t.label.contains(" close tab · "));
             footer.expect("the list").at.y
         };
         let with = y(&ui);
