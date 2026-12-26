@@ -104,7 +104,7 @@ git 실행은 모두 `GitRunner`를 거칩니다(로그, 취소, 진행률, 에�
    | 내용만큼만 높은 창 안의 목록 | `widgets::scroll_up_to(내용, 최대 높이)` |
 
    새 테마는 `presets/mod.rs`의 `PRESETS`·`CHOICES`에 등록합니다. 시스템 밝기를 따르는 키는 `FOLLOW_SYSTEM`에, 예전 키의 별칭은 `gf_config::canonical_theme_name`에 둡니다.
-2. **색은 토큰만** 씁니다. 파일 상태 글자는 `widgets::change_color(t, code)`로 정합니다. 예외는 에이전트 제품 마크(`widgets::agent_logo`)뿐이며 브랜드 색 그대로 그립니다. 본문·보조 문구의 대비 4.5:1은 테스트가 확인합니다.
+2. **색은 토큰만** 씁니다. 파일 상태 글자는 `widgets::change_color(t, code)`로 정합니다. 예외는 에이전트 제품 마크(`widgets::agent_logo`)와 welcome 화면의 gf 로고(`welcome/logo.rs`)뿐이며 브랜드 색 그대로 그립니다. 본문·보조 문구의 대비 4.5:1은 테스트가 확인합니다.
 3. **긴 목록은 `virtual_list`** 를 씁니다. 줄 높이는 함수 하나(`row_height(t)`)로 정의해 뷰와 키보드 이동이 같이 쓰고, 스크롤 id는 `const`로 둡니다. 파일 내용을 보여 주는 행은 `widgets::pin::pin`으로 줄 번호를 고정합니다.
 4. **빈 상태는 안내로** 채웁니다: `widgets::empty_hint(t, "무엇을 하면 채워지는지")`.
 5. **단축키는 발견 가능하게** 툴팁(`widgets::tip`)과 `:help`(`app/prompt_commands.rs`)에 적습니다.

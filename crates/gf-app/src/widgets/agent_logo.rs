@@ -2,7 +2,7 @@
 //! the agent reads at a glance (docs/AI_INTEGRATION.md §4).
 //!
 //! The marks are Simple Icons' (CC0; the trademarks are their owners',
-//! see `assets/agents/NOTICE.md`) in the brands' own colors: the one
+//! see `assets/agents/NOTICE.md`) in the brands' own colors: an
 //! exception to "colors come from `Tokens`", since a recolored mark is no
 //! longer the brand's. OpenAI's and GitHub Copilot's marks are black, which
 //! the brands give in white on dark backgrounds, so those come in both.
