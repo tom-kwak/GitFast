@@ -136,6 +136,7 @@ git 실행은 모두 `GitRunner`를 거칩니다(로그, 취소, 진행률, 에�
 - **Windows**: 실행 비트는 항상 `false`이고, undo의 심볼릭 링크 복원은 `Unsupported`입니다. `GIT_EDITOR`·`GIT_SEQUENCE_EDITOR`는 Git for Windows의 sh가 실행하므로, 에디터 명령을 바꾸면 백슬래시·한글·공백 경로에서 reword/squash를 확인합니다.
 - **테스트**는 macOS와 Windows에서 돌아야 합니다. 고정 경로 대신 `tempfile`을 쓰고, 플랫폼 전용 테스트에는 `#[cfg(...)]`와 이유를 적습니다.
 - **CI**(`.github/workflows/ci.yml`)는 PR과 `develop` 푸시에서 macOS·Windows로 fmt·clippy·nextest를 돌립니다. 스윕은 돌리지 않습니다. 3분이 넘은 테스트는 죽이고 두 번까지 다시 돌립니다(통과하면 FLAKY). Windows에서 멈춘 테스트의 스택은 "Hung tests" 단계에 나옵니다.
+- **문서 CI**(`.github/workflows/docs.yml`)는 `*.md`·`docs/`·`website/`가 바뀌면 `python3 scripts/check-docs.py`로 상대 링크·이미지·앵커와 사이트의 `?v=N` 일치만 확인합니다. 문서만 바뀌면 위 CI는 돌지 않습니다. 외부 링크는 확인하지 않습니다.
 - **Windows 개발 환경**: Visual Studio Build Tools 2022(C++), Git for Windows, 짧은 저장소 경로, `core.longpaths true`, `core.autocrlf false`.
 
 ### 4-2. 디자인 방향

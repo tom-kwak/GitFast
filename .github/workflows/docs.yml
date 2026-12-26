@@ -1,0 +1,33 @@
+name: Docs
+
+# Checks links, images and anchors when docs or the website change, in
+# seconds and without building gf. ci.yml skips changes to these files alone;
+# a change to both code and docs runs both.
+on:
+  pull_request:
+    paths:
+      - "**.md"
+      - "docs/**"
+      - "website/**"
+      - "scripts/check-docs.py"
+      - ".github/workflows/docs.yml"
+  push:
+    branches: [develop]
+    paths:
+      - "**.md"
+      - "docs/**"
+      - "website/**"
+      - "scripts/check-docs.py"
+      - ".github/workflows/docs.yml"
+
+permissions:
+  contents: read
+
+jobs:
+  check:
+    name: Links and pages
+    runs-on: ubuntu-latest
+    timeout-minutes: 5
+    steps:
+      - uses: actions/checkout@v4
+      - run: python3 scripts/check-docs.py
