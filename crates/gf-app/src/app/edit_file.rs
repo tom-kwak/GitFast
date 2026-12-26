@@ -213,11 +213,12 @@ impl App {
                 Purpose::DiscardEdits(at, leave),
             ));
         }
-        let mut discard = Opt::new("discard").line("your edits are lost", Tone::Hint);
+        let mut discard = Opt::new("discard").line("Your edits are lost.", Tone::Hint);
         discard.dangerous = true;
-        let save = Opt::new("save")
-            .key('s')
-            .line("write the file; it is not staged", Tone::Hint);
+        let save = Opt::new("save").key('s').line(
+            "Saving writes the file to disk. It does not stage it.",
+            Tone::Hint,
+        );
         let purpose = Purpose::LeaveEdits {
             at,
             leave,

@@ -1081,6 +1081,15 @@ impl RepoTab {
         (!self.terminal.tab_selected() && !self.files.shown).then_some(self.code_view)
     }
 
+    /// Whether something else is shown where the diff of `role` would be.
+    pub fn diff_covered(&self, role: diff_view::Role) -> bool {
+        match role {
+            diff_view::Role::Commit => self.blame.is_some(),
+            diff_view::Role::Local => self.conflict.is_some(),
+            diff_view::Role::Request => false,
+        }
+    }
+
     /// The Files tab is the one in front.
     pub fn files_in_front(&self) -> bool {
         self.files.shown && !self.terminal.tab_selected()

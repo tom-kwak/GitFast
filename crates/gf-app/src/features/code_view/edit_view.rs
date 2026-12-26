@@ -662,7 +662,7 @@ pub(super) fn save_button<'a>(t: &'a Tokens, save: Option<Message>) -> Element<'
     widgets::tip(
         t,
         widgets::primary_button(t, "save", Some("⌘S"), save),
-        "write the file; it is not staged".into(),
+        "write the file to disk, without staging it".into(),
     )
 }
 

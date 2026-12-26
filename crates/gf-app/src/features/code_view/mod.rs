@@ -984,7 +984,7 @@ impl State {
         let title = if self.editing() {
             "EDIT FILE"
         } else if self.comparison_labels.is_some() {
-            "FILE CHANGES"
+            "DIFF VIEW"
         } else {
             "FILE CONTENTS"
         };
@@ -1033,20 +1033,14 @@ impl State {
         self.compares().then_some(Message::SetSplit(!self.split))
     }
 
-    /// `inline` and `side by side`, the one in use lit. The key is on the
-    /// other: it goes there.
+    /// `inline` and `side by side`, the one in use lit. The key, which goes
+    /// to the other, comes after both: they stay in place when it is used.
     fn layout_switch<'a>(&self, t: &'a Tokens) -> Element<'a, Message> {
         let layout = |split: bool, name: &str, hint: &str| {
             let current = self.split == split;
-            let mut label = row![mono(t, t.action(name))]
-                .spacing(6)
-                .align_y(iced::Alignment::Center);
-            if !current {
-                label = label.push(dim(t, "s").size(t.small()));
-            }
             widgets::tip(
                 t,
-                button(label)
+                button(mono(t, t.action(name)))
                     .padding(t.pad(2.0, 8.0))
                     .style(style::code_tab(t, t.accent(), current))
                     .on_press_maybe((!current).then_some(Message::SetSplit(split))),
@@ -1056,8 +1050,10 @@ impl State {
         row![
             layout(false, "inline", "removed and added lines in one column"),
             layout(true, "side by side", "the old file beside the new one"),
+            dim(t, "s").size(t.small()),
         ]
-        .spacing(2)
+        .spacing(4)
+        .align_y(iced::Alignment::Center)
         .into()
     }
 
@@ -1076,7 +1072,7 @@ impl State {
             // A letter typed in the editor stays there.
             let key = (!self.editing()).then_some("r");
             header = header
-                .push(widgets::colored(t, "● conflicts", t.warning()))
+                .push(widgets::colored(t, "● conflicts", t.error()))
                 .push(widgets::tip(
                     t,
                     widgets::primary_button(t, "resolve", key, Some(Message::Resolve)),

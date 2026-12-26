@@ -563,7 +563,7 @@ async fn a_diff_says_when_whitespace_changes_are_left_out() {
     let mut ui = files().await;
     changed(&mut ui, "a.txt", Group::Unstaged).await;
     let _ = ui.click("[␣]").await;
-    let _ = ui.click("[ ␣ ignored ]").await;
+    let _ = ui.click("[ ␣ whitespace ignored ]").await;
     assert!(ui.shows("[␣]"));
 }
 
@@ -612,6 +612,26 @@ async fn a_changed_file_is_opened_in_the_files_tab_at_its_change() {
     assert!(!front(&ui), "there is no file to open");
 }
 
+#[tokio::test]
+async fn the_diff_header_has_keys_from_the_list_and_the_diff() {
+    let mut ui = pictures().await;
+    for pane in [Pane::Changes, Pane::Diff] {
+        changed(&mut ui, "a.txt", Group::Unstaged).await;
+        ui.app.focus_pane(pane);
+        assert!(!ui.shows("whitespace ignored"));
+        press(&mut ui, Key::Char('w')).await;
+        assert!(ui.shows("whitespace ignored"), "{pane:?}");
+        press(&mut ui, Key::Char('w')).await;
+        assert!(!ui.shows("whitespace ignored"), "{pane:?}");
+
+        press(&mut ui, Key::Char('f')).await;
+        assert!(ui.app.code_dialog.is_some(), "{pane:?}");
+        assert!(ui.shows("DIFF VIEW"));
+        chord(&mut ui, Shortcut::Escape).await;
+        assert!(ui.app.code_dialog.is_none());
+    }
+}
+
 /// The file the resolver is open on.
 fn resolving(ui: &Ui) -> Option<&std::path::Path> {
     assert_eq!(ui.app.tabs[0].git_view(), Some(Role::Local));
@@ -624,6 +644,7 @@ async fn a_file_with_conflicts_leads_to_the_resolver() {
     let mut ui = before_a_conflict().await;
     assert!(!ui.shows("[ resolve"));
     merge_side(&mut ui).await;
+    assert!(ui.shows("1 conflict") && !ui.shows("✓ clean"));
     let _ = ui.click("[ resolve").await;
     assert_eq!(resolving(&ui), Some(both));
 

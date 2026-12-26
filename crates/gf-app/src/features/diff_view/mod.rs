@@ -1273,6 +1273,17 @@ impl State {
         (t.font_size * 1.6).round()
     }
 
+    /// The header's keys, which work from the file list too: `f` opens the
+    /// diff view, `w` leaves whitespace changes out or brings them back.
+    pub fn header_key(&self, key: Key) -> Option<Message> {
+        self.source.as_ref()?;
+        match key {
+            Key::Char('f') if self.can_view_changes() => Some(Message::ViewChanges),
+            Key::Char('w') => Some(Message::ToggleWhitespace),
+            _ => None,
+        }
+    }
+
     /// Keys for the diff itself: arrows and PgUp/PgDn scroll, Home/End
     /// jump, `n`/`p` go to the next/previous hunk.
     pub fn diff_nav(&self, nav: Nav, t: &Tokens) -> Option<Moved<Message>> {
@@ -1692,8 +1703,13 @@ impl State {
         if self.ignore_whitespace {
             return widgets::tip(
                 t,
-                widgets::text_button(t, "␣ ignored", None, Some(Message::ToggleWhitespace)),
-                "whitespace changes are left out: show them again".into(),
+                widgets::text_button(
+                    t,
+                    "␣ whitespace ignored",
+                    None,
+                    Some(Message::ToggleWhitespace),
+                ),
+                "whitespace changes are left out: show them again · w".into(),
             );
         }
         let glyph = if t.look.line_icons {
@@ -1706,7 +1722,7 @@ impl State {
             glyph
                 .style(style::glyph_button(t, t.dim))
                 .on_press(Message::ToggleWhitespace),
-            "ignore whitespace changes".into(),
+            "ignore whitespace changes · w".into(),
         )
     }
 
@@ -1839,7 +1855,7 @@ impl State {
                 t,
                 "⛶",
                 t.dim,
-                "diff view: the entire file with its changes, not only the parts around them",
+                "diff view: the entire file with its changes, not only the parts around them · f",
                 self.can_view_changes().then_some(Message::ViewChanges),
             ));
         }
@@ -1849,7 +1865,7 @@ impl State {
                 t,
                 "✎",
                 t.dim,
-                "edit this file in the Files tab  e",
+                "edit this file in the Files tab · e",
                 self.can_show_in_files().then_some(Message::ShowInFiles),
             )),
             Role::Commit => Some(widgets::icon_button(t, "✕", t.dim, "close", Message::Close)),

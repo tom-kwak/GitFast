@@ -2676,7 +2676,7 @@ async fn local_view_keeps_keyboard_copy_and_working_tree_menu_opens_plain_file()
     let opened = ui.click("⛶").await;
     assert!(!opened.repo_changed());
     assert!(ui.app.code_dialog.is_some());
-    assert!(ui.shows("FILE CHANGES"));
+    assert!(ui.shows("DIFF VIEW"));
     let mut first_line = ui
         .targets()
         .into_iter()
@@ -2724,7 +2724,7 @@ async fn local_view_keeps_keyboard_copy_and_working_tree_menu_opens_plain_file()
     assert!(!opened.repo_changed());
     assert!(ui.shows("FILE CONTENTS"));
     assert!(!ui.shows("side by side"));
-    assert!(!ui.shows("FILE CHANGES"));
+    assert!(!ui.shows("DIFF VIEW"));
     let viewer = ui.app.code_dialog.as_mut().expect("file dialog");
     let _ = viewer.update(code_view::Message::SelectAll);
     assert!(matches!(
@@ -2775,7 +2775,7 @@ async fn commit_view_compares_the_selected_commit_with_its_parent() {
     let _ = ui.click("second").await;
     let opened = ui.click("⛶").await;
     assert!(!opened.repo_changed());
-    assert!(ui.shows("FILE CHANGES"));
+    assert!(ui.shows("DIFF VIEW"));
     let targets = ui.targets();
     let added = targets
         .iter()
@@ -2818,7 +2818,7 @@ async fn history_files_preview_uses_the_parent_for_a_deleted_file() {
     let close = code_close_target(&ui);
     let _ = ui.click_at(&close, mouse::Button::Left).await;
     let _ = ui.click("⛶").await;
-    assert!(ui.shows("FILE CHANGES"));
+    assert!(ui.shows("DIFF VIEW"));
     assert!(ui.shows("−"));
     assert!(ui.shows("side by side"));
 }
@@ -3149,7 +3149,7 @@ async fn full_file_comparison_draws_change_blocks_in_both_layouts() {
         )))
         .await;
     let _ = ui.click("⛶").await;
-    assert!(ui.shows("FILE CHANGES"));
+    assert!(ui.shows("DIFF VIEW"));
     ui.app.set_theme("modern-light");
     ui.settle();
 

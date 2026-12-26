@@ -839,6 +839,14 @@ impl App {
         {
             return Some(self.on_diff_message(Role::Local, super::diff_view::Message::ShowInFiles));
         }
+        if matches!(pane, Pane::Changes | Pane::Files | Pane::Diff)
+            && let Some((role, message)) = self.active_tab().and_then(|tab| {
+                let role = tab.git_view().filter(|role| !tab.diff_covered(*role))?;
+                Some((role, tab.diff(role).header_key(n.key)?))
+            })
+        {
+            return Some(self.on_diff_message(role, message));
+        }
         if let Some(task) = self.nav_pane(pane, n) {
             return Some(task);
         }
@@ -923,12 +931,7 @@ impl App {
                 .map(Message::Changes),
             Pane::Diff => {
                 let role = tab.code_view;
-                let covered = match role {
-                    Role::Commit => tab.blame.is_some(),
-                    Role::Local => tab.conflict.is_some(),
-                    Role::Request => false,
-                };
-                if covered {
+                if tab.diff_covered(role) {
                     return None;
                 }
                 tab.diff_mut(role)
