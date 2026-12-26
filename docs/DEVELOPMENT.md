@@ -235,6 +235,7 @@ git 실행은 모두 `GitRunner`를 거칩니다(로그, 취소, 진행률, 에�
 - **gf-git**: 커밋이 수백 개 필요하면 `TestRepo::commit_many`를 씁니다. gix 구현은 `tests/gix_contract.rs`에서 CLI와 비교합니다.
 - **서버 연동**: `credential.helper = store --file=<임시 파일>`과 `url.<로컬 경로>.insteadOf`로 네트워크 없이 테스트합니다(`with_store_helper`, `example_server`). 개발자의 키체인과 에이전트 설정을 건드리지 않습니다. 실제 GitLab 테스트의 준비와 실행은 `ui_sweep/gitlab_e2e.rs`에 있습니다.
 - **호스팅 API**: 제공자는 `gf_hosting::testing::FakeServer`로 테스트합니다. 공통 동작을 바꾸면 두 제공자에 같은 시나리오를 돌리는 `gf-hosting/tests/contract.rs`에 넣습니다. 문서와 실제 응답이 다를 수 있으므로 GitLab 쪽을 바꾸면 `gf-hosting-gitlab/tests/live.rs`를 실제 서버에 돌립니다(실행 방법은 파일 맨 위). 막 띄운 서버는 첫 요청이 1분 넘게 걸리므로 먼저 프로젝트를 하나 만들어 보고, `--test-threads=3`을 씁니다.
+- **프로세스 비용**: nextest는 테스트마다 프로세스를 새로 띄우므로 프로세스당 한 번 하는 일도 테스트 수만큼 듭니다. 그래서 `.cargo/config.toml`의 `GF_NO_LOGIN_SHELL`로 로그인 셸을 부르지 않습니다. 환경 변수를 비우고 git을 띄우는 테스트는 `PATH`를 `gf_test_support::git_path()`로 줍니다(macOS의 `/usr/bin/git`은 환경이 비면 명령마다 Xcode를 다시 찾습니다).
 - 테스트 이름은 동작을 문장으로 씁니다(`shell_exits_leave_history_find_focused`).
 
 ## 9. 코드 스타일

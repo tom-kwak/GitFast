@@ -553,7 +553,7 @@ pub trait WorktreeOps {
     fn default_base(&self) -> impl Future<Output = Result<Option<String>>> + Send;
 
     /// Sorted paths whose content differs between the trees of `from` and
-    /// `to` (`git diff --name-only --no-renames`, so a moved file counts at
+    /// `to`, commits or trees (`git diff --name-only --no-renames`, so a moved file counts at
     /// both paths): what a branch changed after it was at `from`.
     fn changed_between(
         &self,

@@ -200,3 +200,19 @@ fn copilot_asks_through_its_notification() {
     session.apply(&stop, now);
     assert_eq!(session.activity, Activity::Waiting);
 }
+
+#[test]
+fn every_agent_tells_what_the_user_asked_and_most_what_they_answered() {
+    for (provider, asked, answer) in [
+        (&provider::CLAUDE, "Use the Write tool", Some("done")),
+        (&provider::CODEX, "Create codex.txt", Some("done")),
+        // Copilot's Stop carries no answer.
+        (&provider::COPILOT, "Write copilot.txt", None),
+    ] {
+        let (_, session) = replay(provider);
+        // Not the task it gave its subagent.
+        let prompt = session.prompt.as_deref().unwrap_or_default();
+        assert!(prompt.starts_with(asked), "{}: {prompt}", provider.key);
+        assert_eq!(session.message.as_deref(), answer, "{}", provider.key);
+    }
+}

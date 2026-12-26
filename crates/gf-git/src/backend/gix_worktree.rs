@@ -338,15 +338,18 @@ fn squash_changes_present(
     Ok(true)
 }
 
-/// Files changed between `fork` and `head` (`git diff --name-only
-/// --no-renames`): no renames, so a moved file counts at both paths.
+/// Files changed between `fork` and `head`, commits or trees (`git diff
+/// --name-only --no-renames`): no renames, so a moved file counts at both paths.
 fn committed_paths(
     repo: &gix::Repository,
     fork: &gf_core::model::Oid,
     head: ObjectId,
 ) -> Result<Vec<std::path::PathBuf>> {
     let tree = |id: ObjectId| -> Result<gix::Tree<'_>> {
-        repo.find_commit(id).map_err(err)?.tree().map_err(err)
+        repo.find_object(id)
+            .map_err(err)?
+            .peel_to_tree()
+            .map_err(err)
     };
     let fork = ObjectId::from_hex(fork.as_str().as_bytes()).map_err(err)?;
     let (old, new) = (tree(fork)?, tree(head)?);

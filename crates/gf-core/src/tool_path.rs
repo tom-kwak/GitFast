@@ -73,11 +73,18 @@ pub fn warm() {
 #[cfg(not(windows))]
 const LOGIN_SHELL_TIMEOUT: Duration = Duration::from_secs(5);
 
+/// Set, gf does not ask the login shell. `.cargo/config.toml` sets it for
+/// whatever cargo runs: that has a terminal's `PATH` already, and each test
+/// is a process of its own under nextest, which would run the shell (a second
+/// or more, with the developer's rc files) again for every test.
+#[cfg(not(windows))]
+const NO_LOGIN_SHELL_ENV: &str = "GF_NO_LOGIN_SHELL";
+
 /// The `PATH` the user's login shell (`$SHELL`) sets up, or `None` when it
 /// has none, fails or is too slow. Windows apps inherit the user's `PATH`.
 #[cfg(not(windows))]
 fn login_shell_path() -> Option<OsString> {
-    if cfg!(test) {
+    if std::env::var_os(NO_LOGIN_SHELL_ENV).is_some() {
         return None;
     }
     let shell = std::env::var_os("SHELL").filter(|s| !s.is_empty())?;
@@ -304,6 +311,16 @@ mod tests {
         assert_eq!(parse_marked(&format!("{START}{END}")), None);
         assert_eq!(parse_marked(&format!("{START}/a")), None);
         assert_eq!(parse_marked("no markers"), None);
+    }
+
+    #[cfg(not(windows))] // Windows never asks a shell.
+    #[test]
+    fn tests_do_not_run_the_developers_login_shell() {
+        assert!(
+            std::env::var_os(NO_LOGIN_SHELL_ENV).is_some(),
+            ".cargo/config.toml sets it"
+        );
+        assert_eq!(login_shell_path(), None);
     }
 
     #[cfg(not(windows))]
