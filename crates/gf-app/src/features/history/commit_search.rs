@@ -1,13 +1,15 @@
 //! State and result presentation for commit searches within the current graph.
 
+use std::ops::Range;
+
 use gf_core::model::{Commit, Oid};
 use gf_git::{COMMIT_SEARCH_LIMIT, LogOrder, LogQuery};
-use iced::widget::{responsive, rich_text, row, space, span};
+use iced::widget::{container, responsive, row, space};
 use iced::{Element, Length};
 
 use super::{State as History, revision_label, search};
 use crate::theme::Tokens;
-use crate::widgets;
+use crate::widgets::{self, found};
 
 /// The graph range and the snapshot version of its refs.
 #[derive(Debug, Clone, PartialEq, Eq)]
@@ -91,7 +93,8 @@ pub struct Hit {
 #[derive(Debug, Clone)]
 struct Line {
     text: String,
-    matched: Option<std::ops::Range<usize>>,
+    /// Byte ranges of the matches in `text`.
+    marks: Vec<Range<usize>>,
 }
 
 impl Line {
@@ -101,69 +104,60 @@ impl Line {
         columns: usize,
         color: iced::Color,
         ready: bool,
-    ) -> iced::widget::text::Rich<'a, (), search::Message> {
-        use crate::widgets::virtual_list::{char_columns, columns as text_columns};
-        let (text, matched) = if text_columns(&self.text) <= columns {
-            (self.text.clone(), self.matched.clone())
+    ) -> iced::widget::Row<'a, search::Message> {
+        let (color, accent) = if ready {
+            (color, t.accent())
         } else {
-            let mut remaining = columns.saturating_sub(1);
-            let end = self
-                .text
-                .char_indices()
-                .find_map(|(index, ch)| {
-                    remaining
-                        .checked_sub(char_columns(ch))
-                        .map(|next| remaining = next)
-                        .is_none()
-                        .then_some(index)
-                })
-                .unwrap_or(self.text.len());
-            let text = format!("{}…", &self.text[..end]);
-            let matched = self
-                .matched
-                .clone()
-                .filter(|range| range.start < end)
-                .map(|range| range.start..range.end.min(end));
-            (text, matched)
+            (t.dim, t.dim)
         };
-        let pieces = match matched {
-            Some(range) if ready => vec![
-                span(text[..range.start].to_owned()),
-                span(text[range.clone()].to_owned()).color(t.accent()),
-                span(text[range.end..].to_owned()),
-            ],
-            _ => vec![span(text)],
-        };
-        rich_text(pieces)
-            .font(crate::platform::mono_font())
-            .color(if ready { color } else { t.dim })
-            .size(t.font_size)
-            .wrapping(iced::widget::text::Wrapping::None)
+        let text = widgets::format::truncate_columns(&self.text, columns);
+        if text == self.text {
+            return found::marked(t, &text, &self.marks, color, accent);
+        }
+        let end = text.len() - '…'.len_utf8();
+        let marks: Vec<_> = self
+            .marks
+            .iter()
+            .filter(|m| m.start < end)
+            .map(|m| m.start..m.end.min(end))
+            .collect();
+        found::marked(t, &text, &marks, color, accent)
     }
 }
 
-/// Map the match back to UTF-8 boundaries in the original line.
-fn matched(line: &str, needle: &str) -> Option<std::ops::Range<usize>> {
-    let lower: String = line.chars().flat_map(char::to_lowercase).collect();
-    let start = lower.find(needle)?;
-    let end = start + needle.len();
-    let mut offset = 0;
-    let mut first = None;
+/// Every match of `needle` (lowercase), as byte ranges of the original line:
+/// lowercasing can change how many bytes a character takes.
+fn matches(line: &str, needle: &str) -> Vec<Range<usize>> {
+    if needle.is_empty() {
+        return Vec::new();
+    }
+    let mut lower = String::with_capacity(line.len());
+    // Where each character ends in `lower`, and its bytes in `line`.
+    let mut chars = Vec::new();
     for (i, ch) in line.char_indices() {
-        offset += ch.to_lowercase().map(char::len_utf8).sum::<usize>();
-        if offset > start && first.is_none() {
-            first = Some(i);
-        }
-        if offset >= end {
-            return Some(first?..i + ch.len_utf8());
+        lower.extend(ch.to_lowercase());
+        chars.push((lower.len(), i..i + ch.len_utf8()));
+    }
+    // The character that byte `at` of `lower` belongs to.
+    let of = |at: usize| {
+        chars[chars.partition_point(|(end, _)| *end <= at)]
+            .1
+            .clone()
+    };
+    let mut out: Vec<Range<usize>> = Vec::new();
+    for (at, _) in lower.match_indices(needle) {
+        let found = of(at).start..of(at + needle.len() - 1).end;
+        // Two matches can share a character that lowercases to several.
+        if out.last().is_none_or(|last| last.end <= found.start) {
+            out.push(found);
         }
     }
-    None
+    out
 }
 
-/// Trim around the matching text while keeping UTF-8 boundaries intact.
-fn preview(text: &str, found: Option<std::ops::Range<usize>>, width: usize) -> Line {
-    let start = found.as_ref().map_or(0, |range| {
+/// Trim around the first match while keeping UTF-8 boundaries intact.
+fn preview(text: &str, marks: &[Range<usize>], width: usize) -> Line {
+    let start = marks.first().map_or(0, |range| {
         text[..range.start]
             .char_indices()
             .rev()
@@ -178,9 +172,11 @@ fn preview(text: &str, found: Option<std::ops::Range<usize>>, width: usize) -> L
     let suffix = if end == text.len() { "" } else { "…" };
     Line {
         text: format!("{prefix}{}{suffix}", &text[start..end]),
-        matched: found.map(|r| {
-            r.start.min(end) - start + prefix.len()..r.end.min(end) - start + prefix.len()
-        }),
+        marks: marks
+            .iter()
+            .filter(|m| m.start < end)
+            .map(|m| m.start - start + prefix.len()..m.end.min(end) - start + prefix.len())
+            .collect(),
     }
 }
 
@@ -199,12 +195,13 @@ pub fn prepare(commits: Vec<Commit>, term: &str) -> Vec<Hit> {
             }) {
                 hash_len += 1;
             }
-            let title_match = matched(&commit.summary, &needle);
-            let excerpt = title_match
-                .is_none()
+            let title_marks = matches(&commit.summary, &needle);
+            let excerpt = title_marks
+                .is_empty()
                 .then(|| {
                     commit.body.lines().find_map(|line| {
-                        matched(line, &needle).map(|found| preview(line, Some(found), 100))
+                        let marks = matches(line, &needle);
+                        (!marks.is_empty()).then(|| preview(line, &marks, 100))
                     })
                 })
                 .flatten();
@@ -212,9 +209,12 @@ pub fn prepare(commits: Vec<Commit>, term: &str) -> Vec<Hit> {
                 id: commit.id.clone(),
                 hash: Line {
                     text: id[..hash_len].to_owned(),
-                    matched: hash_match.then_some(0..needle.len().min(hash_len)),
+                    marks: hash_match
+                        .then_some(0..needle.len().min(hash_len))
+                        .into_iter()
+                        .collect(),
                 },
-                title: preview(&commit.summary, title_match, 120),
+                title: preview(&commit.summary, &title_marks, 120),
                 excerpt,
             }
         })
@@ -242,7 +242,7 @@ impl State {
         } else {
             (
                 hit.hash
-                    .view(t, self.hash_columns, t.fg, ready)
+                    .view(t, self.hash_columns, t.hash(), ready)
                     .width(hash_width)
                     .into(),
                 &hit.title,
@@ -252,9 +252,16 @@ impl State {
         let line = responsive(move |size| {
             #[allow(clippy::cast_possible_truncation, clippy::cast_sign_loss)]
             let columns = (size.width / t.cols(1)).floor() as usize;
-            line.view(t, columns, color, ready).into()
+            container(line.view(t, columns, color, ready))
+                .height(Length::Fill)
+                .align_y(iced::Alignment::Center)
+                .into()
         });
-        row![hash, line].spacing(10).clip(true).into()
+        row![hash, line]
+            .spacing(8)
+            .align_y(iced::Alignment::Center)
+            .clip(true)
+            .into()
     }
 }
 
@@ -270,7 +277,7 @@ impl History {
         };
         let revision = self.revision.as_deref().map(revision_label);
         let range = revision.unwrap_or(if all { "all branches" } else { "HEAD" });
-        let found = &self.commit_search;
+        let commits = &self.commit_search;
         let empty = snap.status.head.oid.is_none()
             && revision.is_none()
             && (!all || (snap.history_all_branches && snap.history.commits.is_empty()));
@@ -290,8 +297,8 @@ impl History {
                         } else {
                             format!("No matching commits on {range}")
                         },
-                        error: found.error.as_deref(),
-                        truncated: found.truncated,
+                        error: commits.error.as_deref(),
+                        truncated: commits.truncated,
                     },
                     files: search::About {
                         scope: format!("files at {}", revision.unwrap_or("HEAD")),
@@ -303,11 +310,11 @@ impl History {
                         error: self.file_search.error(),
                         truncated: false,
                     },
-                    locating: found.locating,
+                    locating: commits.locating,
                 },
                 move |line, ready| match line {
-                    search::Row::Commit(i) => found.row_view(t, i, false, ready),
-                    search::Row::Excerpt(i) => found.row_view(t, i, true, ready),
+                    search::Row::Commit(i) => commits.row_view(t, i, false, ready),
+                    search::Row::Excerpt(i) => commits.row_view(t, i, true, ready),
                     search::Row::File(i) => self.file_search.row_view(t, i, ready),
                     _ => space().into(),
                 },
@@ -324,8 +331,17 @@ mod tests {
     fn highlights_the_original_unicode_text_and_retains_it_in_a_preview() {
         let text = format!("{} 한글 İSTANBUL here", "x".repeat(200));
         let needle = "i\u{307}stanbul";
-        let line = preview(&text, matched(&text, needle), 40);
+        let line = preview(&text, &matches(&text, needle), 40);
         assert!(line.text.starts_with('…'));
-        assert_eq!(&line.text[line.matched.expect("match")], "İSTANBUL");
+        assert_eq!(&line.text[line.marks[0].clone()], "İSTANBUL");
+    }
+
+    #[test]
+    fn every_match_of_a_line_is_marked() {
+        assert_eq!(matches("Login: fix login", "login"), [0..5, 11..16]);
+        assert_eq!(matches("로그인 로그", "로그"), [0..6, 10..16]);
+        assert!(matches("anything", "").is_empty());
+        // `İ` lowercases to `i` and a dot above it: both are one character.
+        assert_eq!(matches("aİb", "i\u{307}b").first(), Some(&(1..4)));
     }
 }
