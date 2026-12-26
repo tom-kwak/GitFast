@@ -82,6 +82,8 @@ pub trait BranchOps {
     fn check_branch_name(&self, name: &str) -> impl Future<Output = Result<Option<String>>> + Send;
 
     /// Creates `name` at `start` (default HEAD), optionally switching to it.
+    /// Started at a `refs/remotes/…` branch, it tracks it only when both
+    /// have the same name.
     fn create_branch(
         &self,
         name: &str,
@@ -553,7 +555,7 @@ pub trait WorktreeOps {
     fn default_base(&self) -> impl Future<Output = Result<Option<String>>> + Send;
 
     /// Sorted paths whose content differs between the trees of `from` and
-    /// `to` (`git diff --name-only --no-renames`, so a moved file counts at
+    /// `to`, commits or trees (`git diff --name-only --no-renames`, so a moved file counts at
     /// both paths): what a branch changed after it was at `from`.
     fn changed_between(
         &self,

@@ -239,7 +239,9 @@ impl App {
                     })
                     .collect();
                 dialog.looked_up(0, suggestions, status);
-                Task::none()
+                // The best match is the first, wherever the old ones were
+                // scrolled to.
+                dialog.reveal_suggestion(&self.tokens).map(Message::Dialog)
             }
             // The text changed since.
             Search::Paused(_) | Search::Found(..) => Task::none(),
