@@ -280,7 +280,10 @@ fn remote_lines(s: &gf_git::WorktreeStatus) -> Vec<(String, Part)> {
 impl Details {
     pub(super) fn view<'a>(self, t: &'a Tokens) -> Element<'a, Message> {
         let col = t.char_width() * t.small() / t.font_size;
+        // Agents write some of it: a raw separator can panic the renderer.
         let say = |s: String, part| {
+            let lines: Vec<_> = s.lines().map(format::code_text).collect();
+            let s = lines.join("\n");
             colored(t, s, part_color(t, part))
                 .size(t.small())
                 .wrapping(Wrapping::WordOrGlyph)
@@ -319,6 +322,42 @@ impl Details {
 mod tests {
     use super::super::tests::{loaded, state, status};
     use super::*;
+
+    /// The renderer panics on a line whose paragraphs differ in direction.
+    #[test]
+    fn text_an_agent_wrote_draws_whatever_is_in_it() {
+        let t = crate::theme::preset("dark");
+        for sep in ['\u{1c}', '\u{1e}', '\u{85}', '\u{2029}'] {
+            let text = format!("שלום{sep}hello");
+            let line = |part| vec![(text.clone(), part)];
+            let details = Details {
+                name: ("Claude Code".into(), Part::Strong),
+                summary: line(Part::Dim),
+                rows: vec![Row {
+                    label: "Answer",
+                    lines: line(Part::Strong),
+                }],
+                actions: Vec::new(),
+            };
+            let _ = iced_test::simulator(details.view(&t));
+            for part in [Part::Strong, Part::Base, Part::Warn] {
+                let _ = iced_test::simulator(super::super::part_text(&t, text.clone(), part));
+            }
+        }
+    }
+
+    #[test]
+    fn a_message_of_several_lines_keeps_them() {
+        let t = crate::theme::preset("dark");
+        let details = Details {
+            name: ("a".into(), Part::Base),
+            summary: vec![("fatal: x\nhint: y".into(), Part::Bad)],
+            rows: Vec::new(),
+            actions: Vec::new(),
+        };
+        let mut ui = iced_test::simulator(details.view(&t));
+        assert!(ui.find("fatal: x\nhint: y").is_ok());
+    }
 
     /// The rows as `label: line | line`.
     fn rows(s: &State, i: usize) -> Vec<String> {
