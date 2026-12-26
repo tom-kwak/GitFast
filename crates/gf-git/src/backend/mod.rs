@@ -82,6 +82,8 @@ pub trait BranchOps {
     fn check_branch_name(&self, name: &str) -> impl Future<Output = Result<Option<String>>> + Send;
 
     /// Creates `name` at `start` (default HEAD), optionally switching to it.
+    /// Started at a `refs/remotes/…` branch, it tracks it only when both
+    /// have the same name.
     fn create_branch(
         &self,
         name: &str,
