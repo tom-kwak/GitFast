@@ -176,6 +176,12 @@ impl App {
                     crate::platform::keys::TERMINAL_SPLIT,
                     crate::platform::keys::TERMINAL_PANE,
                 ));
+                if self.menus_in_window {
+                    lines.push(
+                        "menus: F10, or Alt and a menu's first letter · ←/→ the menu beside · Esc closes"
+                            .into(),
+                    );
+                }
                 use crate::platform::keys::{
                     TERMINAL_CLEAR, TERMINAL_COPY, TERMINAL_FIND, TERMINAL_FIND_NEWER,
                     TERMINAL_FIND_OLDER, TERMINAL_MOVEMENT, TERMINAL_PASTE,

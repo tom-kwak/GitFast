@@ -344,6 +344,15 @@ impl App {
                 }),
             );
         }
+        if let Some(open) = self.menu.as_ref().and_then(context_menu::State::bar)
+            && let Some(back) = k.nav.and_then(|nav| match nav.key {
+                Key::Left => Some(true),
+                Key::Right => Some(false),
+                _ => None,
+            })
+        {
+            return self.step_bar_menu(open, back);
+        }
         if let Some(menu) = self.menu.as_mut() {
             return match k.menu {
                 Some(key) => {
