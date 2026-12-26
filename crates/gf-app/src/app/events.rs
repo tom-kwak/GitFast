@@ -29,6 +29,10 @@ pub enum Shortcut {
     MoveTab {
         right: bool,
     },
+    /// ⌘⌥[ / ⌘⌥]: move the main area's opened tab one place left / right.
+    MoveOpenedTab {
+        right: bool,
+    },
     CloseTab,
     Refresh,
     /// ⌘⇧A: the repository in the external editor (GitHub Desktop's key).
@@ -243,17 +247,17 @@ fn shortcut(
         });
     }
     if modifiers.command() {
-        // ⌘⌥⇧[ / ⌘⌥⇧]: move the tab (⌥ makes macOS type “ / ’, so by key).
-        if modifiers.shift() && modifiers.alt() {
-            match physical {
-                Physical::Code(Code::BracketLeft) => {
-                    return Some(Shortcut::MoveTab { right: false });
-                }
-                Physical::Code(Code::BracketRight) => {
-                    return Some(Shortcut::MoveTab { right: true });
-                }
-                _ => {}
-            }
+        // ⌘⌥⇧[ / ⌘⌥⇧]: move the repository tab, without ⇧ the main area's
+        // (⌥ makes macOS type “ / ’, so by key).
+        if modifiers.alt()
+            && let Physical::Code(code @ (Code::BracketLeft | Code::BracketRight)) = physical
+        {
+            let right = code == Code::BracketRight;
+            return Some(if modifiers.shift() {
+                Shortcut::MoveTab { right }
+            } else {
+                Shortcut::MoveOpenedTab { right }
+            });
         }
         match key.as_ref() {
             Key::Named(Named::Enter) => return Some(Shortcut::Commit),
@@ -549,7 +553,22 @@ mod tests {
                 Some(Shortcut::MoveTab { right })
             );
         }
-        // Without ⇧ the brackets still switch the main area's mode.
+        // Without ⇧, the main area's.
+        for (key, code, right) in [
+            ("“", Code::BracketLeft, false),
+            ("]", Code::BracketRight, true),
+        ] {
+            assert_eq!(
+                press(
+                    Key::Character(key.into()),
+                    code,
+                    keyboard::Modifiers::COMMAND | keyboard::Modifiers::ALT,
+                    event::Status::Ignored
+                ),
+                Some(Shortcut::MoveOpenedTab { right })
+            );
+        }
+        // Without either the brackets still switch the main area's mode.
         assert_eq!(
             press(
                 Key::Character("[".into()),

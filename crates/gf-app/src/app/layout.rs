@@ -12,9 +12,10 @@ use crate::features::{
     diff_view, repo_picker, status_line, tab_switcher, tabs, terminal, toolbar, welcome, worktrees,
 };
 use crate::nav::Pane;
-use crate::repo_tab::RepoTab;
+use crate::repo_tab::{OpenedTab, RepoTab};
 use crate::theme::{Tokens, style};
 use crate::widgets;
+use crate::widgets::reorder::Reorder;
 use crate::widgets::splitter::Splitter;
 
 /// Which divider in the window is being resized.
@@ -633,6 +634,18 @@ fn refs_mode_tabs<'a>(
     .into()
 }
 
+/// Between the main area's tabs.
+const TAB_GAP: f32 = 2.0;
+
+/// Brings an opened tab of the main area to the front.
+fn show_opened(tab: OpenedTab) -> Message {
+    match tab {
+        OpenedTab::Requests => Message::CodeView(diff_view::Role::Request),
+        OpenedTab::Files => Message::ShowFiles,
+        OpenedTab::Terminal => Message::ShowTerminalTab,
+    }
+}
+
 /// The main area shows History, Working Tree, or the terminal moved here.
 /// ⌘E switches between the two Git views:
 ///
@@ -730,39 +743,62 @@ fn main_area<'a>(
             selected(Role::Local),
         ),
     ];
-    if let Some(link) = tab.requests_tab() {
-        let what = link.terms.change;
-        tabs = tabs.push(mode_tab(
-            Message::CodeView(Role::Request),
-            &format!("⎇ {}S", what.to_uppercase()),
+    // The ones opened from `+`, in the order they were opened or dragged to.
+    let opened = tab.opened_tabs();
+    let movable = opened.len() > 1;
+    let opened_tab = |tool: &OpenedTab| {
+        let (label, close, hint, accent, in_front) = match tool {
+            OpenedTab::Requests => {
+                let link = tab.requests_tab()?;
+                let what = link.terms.change;
+                (
+                    format!("⎇ {}S", what.to_uppercase()),
+                    Message::CloseRequests,
+                    format!("{what}s of {} on {} · ⌘⇧P", link.project, link.host),
+                    Role::Request.accent(t),
+                    selected(Role::Request),
+                )
+            }
+            OpenedTab::Files => (
+                "≡ FILES".to_owned(),
+                Message::CloseFiles,
+                "this working tree's files, to read and edit".to_owned(),
+                t.accent(),
+                tab.files_in_front(),
+            ),
+            OpenedTab::Terminal => (
+                "▣ TERMINAL".to_owned(),
+                Message::CloseTerminalTab,
+                "this repository's terminals · × closes them all".to_owned(),
+                t.accent(),
+                terminal_panel.is_some(),
+            ),
+        };
+        let hint = if movable {
+            format!("{hint} · drag (or ⌘⌥[ ⌘⌥]) to move")
+        } else {
+            hint
+        };
+        Some(mode_tab(
+            show_opened(*tool),
+            &label,
             None,
-            Some(Message::CloseRequests),
-            &format!("{what}s of {} on {} · ⌘⇧P", link.project, link.host),
-            Role::Request.accent(t),
-            selected(Role::Request),
-        ));
-    }
-    if tab.files.open {
-        tabs = tabs.push(mode_tab(
-            Message::ShowFiles,
-            "≡ FILES",
-            None,
-            Some(Message::CloseFiles),
-            "this working tree's files, to read and edit",
-            t.accent(),
-            tab.files_in_front(),
-        ));
-    }
-    if tab.terminal.has_tab() {
-        tabs = tabs.push(mode_tab(
-            Message::ShowTerminalTab,
-            "▣ TERMINAL",
-            None,
-            Some(Message::CloseTerminalTab),
-            "this repository's terminals · × closes them all",
-            t.accent(),
-            terminal_panel.is_some(),
-        ));
+            Some(close),
+            &hint,
+            accent,
+            in_front,
+        ))
+    };
+    let items: Vec<_> = opened.iter().filter_map(opened_tab).collect();
+    if !items.is_empty() {
+        let picked = opened.clone();
+        // A picked-up tab is shown at once, like a repository's.
+        tabs = tabs.push(
+            Reorder::new(items)
+                .spacing(TAB_GAP)
+                .on_pick(move |i| show_opened(picked[i]))
+                .on_drop(move |from, to| Message::MoveOpenedTab(opened[from], opened[to])),
+        );
     }
     let tabs = tabs
         .push(widgets::icon_button(
@@ -772,7 +808,7 @@ fn main_area<'a>(
             "agent, requests, terminal or files ⌘N",
             Message::NewMenu,
         ))
-        .spacing(2)
+        .spacing(TAB_GAP)
         .align_y(iced::Alignment::Center);
     if let Some(panel) = terminal_panel {
         return column![tabs, panel].spacing(4).width(Length::Fill).into();
