@@ -46,7 +46,8 @@
 - 겹침 경고의 비교 규칙은 [GIX_MIGRATION.md](GIX_MIGRATION.md) §2 `worktree_status`·`both_changed`에 있습니다.
 - REFS 브랜치 행의 `⌂`(`widgets/trailing.rs`): 워크트리가 있으면 현재 브랜치라도 항상 색으로 보이고, 카드를 클릭한 것과 같은 경로로 갑니다(`App::go_to_worktree`). 바뀐 화면의 카드·에이전트 버튼이 같은 자리에 오므로 더블클릭 시간 안의 다음 누름은 무시합니다.
 - New worktree의 시작점은 어느 브랜치에서 열어도 기본이 `HEAD`입니다(브랜치 행에서 열면 그 브랜치). 시작점은 새 브랜치에만 뜻이 있지만 비활성으로 두지 않습니다(고장으로 보임). 기존 브랜치가 적힌 채 고르면 이름을 비우고 새로 받습니다.
-- 시작점은 `refs/heads/…`·`refs/remotes/…`로 넘깁니다(같은 이름의 태그가 있으면 git이 거부). 원격 브랜치에서 시작하면 `--no-track`을 붙여 push가 그 브랜치로 가지 않게 합니다.
+- New branch와 New worktree는 시작점을 같은 칸 하나로 고릅니다(`start_suggestions`, `Dialog::picks`). 라디오 버튼과 목록으로 나누지 않습니다(사용자 결정: 두 단계가 되고 키보드로 고를 수 없음). 목록 맨 위는 `<브랜치> (HEAD)`이고, 커밋이나 태그에서 열면 그것도 목록에 넣습니다. 원격 브랜치에서 시작하면 이름이 같을 때만 추적합니다.
+- 시작점은 `refs/heads/…`·`refs/remotes/…`로 넘깁니다(같은 이름의 태그가 있으면 git이 거부). 워크트리를 원격 브랜치에서 시작하면 항상 `--no-track`을 붙여 push가 그 브랜치로 가지 않게 합니다.
 - 다이얼로그의 ⇥는 `Dialog::next_field`로 옮깁니다. iced의 `focus_next`는 모달 뒤의 입력칸까지 돕니다.
 
 ## diff·파일 보기·blame

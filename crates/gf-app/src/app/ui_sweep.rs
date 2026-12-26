@@ -3570,6 +3570,25 @@ async fn a_clean_working_tree_disables_stash() {
     assert!(ui.flash().contains("nothing to stash"));
 }
 
+/// The text of the open dialog's field `i`.
+fn field_text(ui: &Ui, i: usize) -> String {
+    let dialog = ui.app.dialog.as_ref().expect("dialog");
+    dialog.fields[i].value.clone()
+}
+
+/// Clicks into the dialog field labelled `label` (not on its ▾).
+async fn click_field(ui: &mut Ui, label: &str) {
+    ui.settle();
+    let mut at = ui
+        .targets()
+        .into_iter()
+        // The terminal look draws a line around it.
+        .find(|t| t.label.contains(label))
+        .expect("the field's label");
+    at.at.y += ui.app.tokens.font_size * 2.0;
+    let _ = ui.click_at(&at, mouse::Button::Left).await;
+}
+
 #[tokio::test]
 async fn new_branch_defaults_to_head_and_can_use_the_selected_ref() {
     let mut ui = Ui::open().await;
@@ -3578,12 +3597,12 @@ async fn new_branch_defaults_to_head_and_can_use_the_selected_ref() {
             sidebar::Selection::Ref("refs/heads/feature".into()),
         )))
         .await;
-    for (name, action, option, start) in [
+    for (name, action, pick, start) in [
         ("from-head", sidebar::Action::NewBranch, None, "HEAD"),
         (
             "from-feature",
             sidebar::Action::NewBranch,
-            Some(1),
+            Some("feature"),
             "feature",
         ),
         ("from-menu", sidebar::Action::BranchHere, None, "feature"),
@@ -3595,14 +3614,116 @@ async fn new_branch_defaults_to_head_and_can_use_the_selected_ref() {
             .send(Message::Dialog(dialog::Message::Field(0, name.into())))
             .await;
         let _ = ui.send(Message::Dialog(dialog::Message::Check(0))).await;
-        if let Some(i) = option {
-            let _ = ui.send(Message::Dialog(dialog::Message::Choose(i))).await;
+        if let Some(pick) = pick {
+            let pick = dialog::Message::Suggest(1, pick.into());
+            let _ = ui.send(Message::Dialog(pick)).await;
         }
         let _ = ui.send(Message::Dialog(dialog::Message::Submit)).await;
         let repo = &ui.fixture.repo;
         assert_eq!(
             repo.git(&["rev-parse", name]),
             repo.git(&["rev-parse", start])
+        );
+    }
+}
+
+#[tokio::test]
+async fn a_new_branch_starts_at_a_branch_picked_from_the_list() {
+    let mut ui = Ui::open_with(|r| {
+        r.git(&["branch", "other", "HEAD~1"]);
+    })
+    .await;
+    let act = Message::Sidebar(sidebar::Message::Act(sidebar::Action::NewBranch));
+    let _ = ui.send(act.clone()).await;
+    let _ = ui
+        .send(Message::Dialog(dialog::Message::Field(0, "next".into())))
+        .await;
+    let _ = ui.send(Message::Dialog(dialog::Message::Check(0))).await;
+    assert_eq!(field_text(&ui, 1), "main (HEAD)");
+    click_field(&mut ui, "start at").await;
+    let open = ui.app.dialog.as_ref().expect("dialog").open_field();
+    assert_eq!(open, Some(1), "a click drops the list down");
+    assert!(ui.shows("origin/feature"), "all of it, not what matches");
+    let _ = ui
+        .send(Message::Dialog(dialog::Message::Field(1, "gone".into())))
+        .await;
+    let _ = ui.send(Message::Dialog(dialog::Message::Submit)).await;
+    assert!(ui.shows("⚠ no branch gone to start at"));
+    let _ = ui
+        .send(Message::Dialog(dialog::Message::Field(1, String::new())))
+        .await;
+    let pick = dialog::Message::Suggest(1, "other".into());
+    let _ = ui.send(Message::Dialog(pick)).await;
+    let _ = ui.send(Message::Dialog(dialog::Message::Submit)).await;
+    assert!(ui.app.dialog.is_none());
+    let git = &ui.fixture.repo;
+    let at = |rev: &str| git.git(&["rev-parse", rev]);
+    assert_eq!(at("next"), at("other"));
+}
+
+#[tokio::test]
+async fn a_new_branch_takes_a_remote_ones_name_only_when_it_starts_there() {
+    let mut ui = Ui::open_with(|r| {
+        r.git(&["update-ref", "refs/remotes/origin/topic", "HEAD"]);
+    })
+    .await;
+    for (from, action, name, start) in [
+        (
+            "topic",
+            sidebar::Action::BranchHere,
+            "topic",
+            "origin/topic",
+        ),
+        ("topic", sidebar::Action::NewBranch, "", "main (HEAD)"),
+        // There is a local one already.
+        ("feature", sidebar::Action::BranchHere, "", "origin/feature"),
+    ] {
+        let of = sidebar::Selection::Ref(format!("refs/remotes/origin/{from}"));
+        for m in [sidebar::Message::Select(of), sidebar::Message::Act(action)] {
+            let _ = ui.send(Message::Sidebar(m)).await;
+        }
+        assert_eq!(field_text(&ui, 0), name, "{from} {action:?}");
+        assert_eq!(field_text(&ui, 1), start, "{from} {action:?}");
+        let _ = ui.send(Message::Key(Shortcut::Escape)).await;
+    }
+    // A name that is taken is refused with the dialog still open.
+    let act = sidebar::Message::Act(sidebar::Action::NewBranch);
+    let _ = ui.send(Message::Sidebar(act)).await;
+    let taken = dialog::Message::Field(0, "feature".into());
+    let _ = ui.send(Message::Dialog(taken)).await;
+    let _ = ui.send(Message::Dialog(dialog::Message::Submit)).await;
+    assert!(ui.shows("⚠ branch feature already exists"));
+}
+
+#[tokio::test]
+async fn a_new_branch_at_a_commit_can_start_at_a_branch_instead() {
+    let mut ui = Ui::open().await;
+    let commit = ui.fixture.repo.git(&["rev-parse", "HEAD~1"]);
+    let commit = commit.trim().to_owned();
+    for (name, pick, start) in [
+        ("at-commit", None, "HEAD~1"),
+        ("at-head", Some("main (HEAD)"), "HEAD"),
+        ("at-branch", Some("feature"), "feature"),
+    ] {
+        let _ = ui.app.new_branch_dialog(Some(commit.clone()), true);
+        ui.settle();
+        assert_eq!(field_text(&ui, 1), format!("commit {}", &commit[..7]));
+        for m in [
+            dialog::Message::Field(0, name.into()),
+            dialog::Message::Check(0),
+        ] {
+            let _ = ui.send(Message::Dialog(m)).await;
+        }
+        if let Some(pick) = pick {
+            let pick = dialog::Message::Suggest(1, pick.into());
+            let _ = ui.send(Message::Dialog(pick)).await;
+        }
+        let _ = ui.send(Message::Dialog(dialog::Message::Submit)).await;
+        let repo = &ui.fixture.repo;
+        assert_eq!(
+            repo.git(&["rev-parse", name]),
+            repo.git(&["rev-parse", start]),
+            "{name}"
         );
     }
 }
@@ -4834,13 +4955,13 @@ async fn a_new_worktree_starts_at_head_by_default_even_on_a_feature_branch() {
         .await;
     assert_eq!(ui.app.tabs[0].worktrees.base(), Some("main"));
     let _ = ui.send(Message::Worktrees(worktrees::Message::New)).await;
-    assert!(ui.shows("(•) topic (HEAD)"));
-    // The base is one click away.
-    let _ = ui.click("( ) another branch").await;
-    assert_eq!(
-        ui.app.dialog.as_ref().expect("dialog").fields[1].value,
-        "main"
-    );
+    assert_eq!(field_text(&ui, 1), "topic (HEAD)");
+    // The base is next in the list.
+    click_field(&mut ui, "a new branch starts at").await;
+    for m in [dialog::Message::SuggestMove(1), dialog::Message::Submit] {
+        let _ = ui.send(Message::Dialog(m)).await;
+    }
+    assert_eq!(field_text(&ui, 1), "main");
 }
 
 #[tokio::test]
@@ -4856,13 +4977,14 @@ async fn a_new_worktree_starts_at_a_branch_picked_from_the_list() {
     let _ = ui
         .send(Message::Dialog(dialog::Message::Field(0, "next".into())))
         .await;
-    assert!(!ui.shows("start branch"), "at HEAD there is none to pick");
-    let _ = ui.click("( ) another branch").await;
+    click_field(&mut ui, "a new branch starts at").await;
     assert_eq!(
         ui.app.dialog.as_ref().expect("dialog").open_field(),
         Some(1)
     );
-    // Nothing picked yet: asks for it instead of starting at HEAD.
+    // Emptied: asks for it instead of starting at HEAD.
+    let empty = dialog::Message::Field(1, String::new());
+    let _ = ui.send(Message::Dialog(empty)).await;
     let _ = ui.send(Message::Dialog(dialog::Message::Submit)).await;
     assert!(ui.shows("⚠ choose the branch to start at"));
     let pick = dialog::Message::Suggest(1, "other".into());
@@ -4995,7 +5117,6 @@ async fn the_button_on_a_branch_row_makes_its_worktree_then_goes_to_it() {
     // A new name typed over it starts at that branch, not at HEAD.
     let dialog = ui.app.dialog.as_ref().expect("dialog");
     assert_eq!(dialog.fields[1].value, "feature");
-    assert_eq!(dialog.choice.as_ref().map(|c| c.selected), Some(1));
     let _ = ui.send(Message::Dialog(dialog::Message::Submit)).await;
     assert_eq!(ui.app.tabs.len(), 2, "made and opened");
     let tree = ui.app.tabs[1].repo.cwd().to_path_buf();
@@ -5098,7 +5219,7 @@ async fn picking_a_start_for_an_existing_branch_asks_for_a_new_name() {
     let feature = sidebar::Message::Worktree("refs/heads/feature".into());
     let _ = ui.send(Message::Sidebar(feature.clone())).await;
     // Dropping the list down alone changes nothing.
-    let _ = ui.click("(•) another branch").await;
+    click_field(&mut ui, "a new branch starts at").await;
     let name = |ui: &Ui| {
         ui.app.dialog.as_ref().expect("dialog").fields[0]
             .value
@@ -5111,12 +5232,13 @@ async fn picking_a_start_for_an_existing_branch_asks_for_a_new_name() {
     let _ = ui
         .send(Message::Dialog(dialog::Message::Field(0, "next".into())))
         .await;
-    let _ = ui.send(Message::Dialog(dialog::Message::Choose(0))).await;
+    let head = || Message::Dialog(dialog::Message::Suggest(1, "main (HEAD)".into()));
+    let _ = ui.send(head()).await;
     assert_eq!(name(&ui), "next", "a new name stays");
     let _ = ui.send(Message::Dialog(dialog::Message::Cancel)).await;
 
     let _ = ui.send(Message::Sidebar(feature)).await;
-    let _ = ui.click("( ) main (HEAD)").await;
+    let _ = ui.send(head()).await;
     assert_eq!(name(&ui), "");
 }
 
@@ -11138,6 +11260,7 @@ async fn studio_capitalizes_actions_and_keeps_names_as_they_are() {
 
         let act = sidebar::Message::Act(sidebar::Action::NewBranch);
         let _ = ui.send(Message::Sidebar(act)).await;
+        click_field(&mut ui, "Start at").await;
         assert!(ui.shows("main (HEAD)"), "{theme}: a branch as it is named");
         assert!(!ui.shows("Main (HEAD)"), "{theme}");
         let _ = ui.click("Cancel").await;
@@ -11151,7 +11274,7 @@ async fn studio_capitalizes_actions_and_keeps_names_as_they_are() {
     assert!(ui.shows("≡ stash"), "the terminal look keeps the glyphs");
 }
 
-/// A branch name wider than the dialog wraps inside its option, and the
+/// A branch name wider than the dialog stays inside its list, and the
 /// field's `▾` has room for its icon.
 #[tokio::test]
 async fn long_branch_options_stay_inside_the_dialog() {
@@ -11167,6 +11290,7 @@ async fn long_branch_options_stay_inside_the_dialog() {
         assert!(!t.look.line_icons || t.glyph_width() >= t.icon_size());
         let act = sidebar::Message::Act(sidebar::Action::NewBranch);
         let _ = ui.send(Message::Sidebar(act)).await;
+        let _ = ui.send(Message::Dialog(dialog::Message::DropDown(1))).await;
         let mut sim = ui.simulator();
         let option = sim
             .find(|candidate: Candidate<'_>| match candidate {
@@ -11178,7 +11302,10 @@ async fn long_branch_options_stay_inside_the_dialog() {
             .expect("the option");
         assert!(option.width < 640.0, "{theme}: {option:?}");
         drop(sim);
+        // The list, then the dialog.
         let _ = ui.send(Message::Key(Shortcut::Escape)).await;
+        let _ = ui.send(Message::Key(Shortcut::Escape)).await;
+        assert!(ui.app.dialog.is_none());
     }
 }
 
@@ -11274,6 +11401,12 @@ async fn shots_of_studio_windows() {
                 .send(Message::Sidebar(sidebar::Message::Act(action)))
                 .await;
             ui.shoot(&dir, &format!("{theme}-window-{name}"));
+            if name == "new-branch" {
+                let drop = Message::Dialog(dialog::Message::DropDown(1));
+                let _ = ui.send(drop).await;
+                ui.shoot(&dir, &format!("{theme}-window-{name}-start"));
+                let _ = ui.send(Message::Key(Shortcut::Escape)).await;
+            }
             let _ = ui.send(Message::Key(Shortcut::Escape)).await;
         }
         let _ = ui.send(Message::Key(Shortcut::Open)).await;

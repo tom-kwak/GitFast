@@ -6,9 +6,19 @@ use iced::advanced::widget::{Operation, Tree};
 use iced::advanced::{Clipboard, Layout, Shell, Widget, layout, mouse, overlay, renderer};
 use iced::{Element, Event, Length, Rectangle, Size, Vector};
 
-pub fn withhold<'a, M: 'a>(content: impl Into<Element<'a, M>>) -> Element<'a, M> {
+pub fn withhold<'a, M: Clone + 'a>(content: impl Into<Element<'a, M>>) -> Element<'a, M> {
+    withhold_press(content, None)
+}
+
+/// [`withhold`], and a click on the field publishes `on_press` too (a
+/// field with a list drops it down). iced's says nothing of a click.
+pub fn withhold_press<'a, M: Clone + 'a>(
+    content: impl Into<Element<'a, M>>,
+    on_press: Option<M>,
+) -> Element<'a, M> {
     Element::new(Withhold {
         content: content.into(),
+        on_press,
     })
 }
 
@@ -33,9 +43,10 @@ fn is_shortcut(event: &Event) -> bool {
 
 struct Withhold<'a, M> {
     content: Element<'a, M>,
+    on_press: Option<M>,
 }
 
-impl<M> Widget<M, iced::Theme, iced::Renderer> for Withhold<'_, M> {
+impl<M: Clone> Widget<M, iced::Theme, iced::Renderer> for Withhold<'_, M> {
     fn children(&self) -> Vec<Tree> {
         vec![Tree::new(&self.content)]
     }
@@ -79,6 +90,16 @@ impl<M> Widget<M, iced::Theme, iced::Renderer> for Withhold<'_, M> {
     ) {
         if is_shortcut(event) {
             return;
+        }
+        let pressed = matches!(
+            event,
+            Event::Mouse(mouse::Event::ButtonPressed(mouse::Button::Left))
+        );
+        if pressed
+            && cursor.is_over(layout.bounds())
+            && let Some(message) = &self.on_press
+        {
+            shell.publish(message.clone());
         }
         self.content.as_widget_mut().update(
             &mut tree.children[0],

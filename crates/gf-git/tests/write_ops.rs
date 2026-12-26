@@ -852,3 +852,30 @@ async fn single_remote_branch_delete_keeps_the_same_named_tag() {
     );
     assert_eq!(remote.git(&["tag", "--list"]), "qualified\ntopic");
 }
+
+#[tokio::test]
+async fn a_new_branch_tracks_the_remote_one_it_starts_at_only_by_the_same_name() {
+    let repo = TestRepo::new();
+    repo.write("a.txt", "a\n");
+    repo.commit_all("init");
+    repo.git(&["remote", "add", "origin", "https://example.invalid/r.git"]);
+    for name in ["dev", "topic"] {
+        repo.git(&["update-ref", &format!("refs/remotes/origin/{name}"), "HEAD"]);
+    }
+    let r = open(&repo).await;
+    let start = Some("refs/remotes/origin/dev");
+    r.create_branch("fix", start, false).await.unwrap();
+    r.create_branch("fix2", start, true).await.unwrap();
+    r.create_branch("dev", start, false).await.unwrap();
+    let start = Some("refs/remotes/origin/topic");
+    r.create_branch("topic", start, true).await.unwrap();
+    let upstream = |b: &str| {
+        let head = format!("refs/heads/{b}");
+        let out = repo.git(&["for-each-ref", "--format=%(upstream:short)", &head]);
+        out.trim().to_owned()
+    };
+    assert_eq!(upstream("fix"), "");
+    assert_eq!(upstream("fix2"), "");
+    assert_eq!(upstream("dev"), "origin/dev");
+    assert_eq!(upstream("topic"), "origin/topic");
+}

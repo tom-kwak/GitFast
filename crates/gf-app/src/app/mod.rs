@@ -1399,16 +1399,15 @@ impl App {
                 let completing = matches!(m, dialog::Message::Complete);
                 let dropping = matches!(
                     m,
-                    dialog::Message::ToggleSuggestions(_) | dialog::Message::Choose(_)
+                    dialog::Message::ToggleSuggestions(_) | dialog::Message::DropDown(_)
                 );
-                let at_head = matches!(m, dialog::Message::Choose(0));
                 let before: Vec<String> = dialog.fields.iter().map(|f| f.value.clone()).collect();
                 if let Some(outcome) = dialog.update(m) {
                     return self.on_dialog_outcome(outcome);
                 }
                 self.sync_login_dialog(before.first().map(String::as_str));
                 self.sync_clone_destination(before.first().map(String::as_str));
-                self.sync_worktree_dialog(before.get(1).map(String::as_str), at_head);
+                self.sync_worktree_dialog(before.get(1).map(String::as_str));
                 let search = self.search_to_clone(before.first().map(String::as_str));
                 let Some(dialog) = self.dialog.as_ref() else {
                     return Task::none();

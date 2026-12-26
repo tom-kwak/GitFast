@@ -26,6 +26,15 @@ impl BranchOps for CliBackend {
             self.command(["branch", name])
         };
         if let Some(start) = start {
+            // Only a branch of the same name follows the remote one: from
+            // `origin/develop`, pushes of `fix` would aim at develop.
+            let other = start
+                .strip_prefix("refs/remotes/")
+                .and_then(|r| r.split_once('/'))
+                .is_some_and(|(_, theirs)| theirs != name);
+            if other {
+                cmd = cmd.arg("--no-track");
+            }
             cmd = cmd.arg(start);
         }
         self.exec(cmd).await?;
