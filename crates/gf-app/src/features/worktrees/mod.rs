@@ -63,7 +63,7 @@
 //! makes the branch, else read from git, else guessed; see
 //! `gf_git::WorktreeStatus::base`).
 
-use std::collections::HashMap;
+use std::collections::{HashMap, HashSet};
 use std::path::{Path, PathBuf};
 use std::sync::Arc;
 use std::time::{Duration, Instant, SystemTime};
@@ -227,6 +227,11 @@ pub struct Card {
 }
 
 impl Card {
+    /// Whether `folder` is the tree's own.
+    fn is_at(&self, folder: &Path) -> bool {
+        self.tree.path == folder || self.real.as_deref() == Some(folder)
+    }
+
     fn observe_status(&mut self, status: WorktreeStatus, now: SystemTime) {
         let continuous = self
             .observed_at
@@ -329,6 +334,9 @@ pub struct State {
     /// Those the agents ran outside gf.
     outside: Arc<Vec<Record>>,
     sessions: HashMap<PathBuf, Vec<sessions::Past>>,
+    /// Folders below a tree's own that sessions ran in and that are still
+    /// there (looked up in the background).
+    session_folders: HashSet<PathBuf>,
 }
 
 /// Statuses read in the background, for [`Message::Loaded`].
@@ -337,6 +345,7 @@ pub struct Loaded {
     request: u64,
     base: Option<String>,
     statuses: Vec<LoadedStatus>,
+    session_folders: HashSet<PathBuf>,
 }
 
 #[derive(Debug, Clone)]
@@ -353,6 +362,12 @@ struct LoadedStatus {
 fn made_at(path: &Path) -> Option<SystemTime> {
     let git = std::fs::metadata(path.join(".git")).ok()?;
     git.created().or_else(|_| git.modified()).ok()
+}
+
+/// Those of `folders` that exist.
+fn still_there(mut folders: HashSet<PathBuf>) -> HashSet<PathBuf> {
+    folders.retain(|folder| folder.is_dir());
+    folders
 }
 
 #[derive(Debug, Clone)]
@@ -533,6 +548,7 @@ pub struct Handoff {
     order: Vec<PathBuf>,
     base: Option<String>,
     scroll: ScrollPos,
+    session_folders: HashSet<PathBuf>,
 }
 
 impl State {
@@ -587,6 +603,12 @@ impl State {
                 }
             })
             .collect();
+        // What ran below a removed tree would fall to the tree around it.
+        self.session_folders.retain(|folder| {
+            !old.values()
+                .flat_map(|c| std::iter::once(&c.tree.path).chain(&c.real))
+                .any(|gone| folder.starts_with(gone))
+        });
         if changed {
             // A pending result may still name a removed or renamed worktree.
             self.request += 1;
@@ -773,6 +795,7 @@ impl State {
             order: self.order.clone(),
             base: self.base.clone(),
             scroll: self.scroll,
+            session_folders: self.session_folders.clone(),
         }
     }
 
@@ -784,6 +807,7 @@ impl State {
         self.order = from.order;
         self.base = from.base;
         self.scroll = from.scroll;
+        self.session_folders = from.session_folders;
         self.select_here();
         nav::scroll_y(LIST_ID, self.scroll.offset)
     }
@@ -815,8 +839,10 @@ impl State {
         self.request += 1;
         let request = self.request;
         let repo = repo.clone();
+        let below = self.folders_below();
         Task::perform(
             async move {
+                let below = tokio::task::spawn_blocking(move || still_there(below));
                 let resolve = {
                     let paths = paths.clone();
                     tokio::task::spawn_blocking(move || {
@@ -853,6 +879,7 @@ impl State {
                 Loaded {
                     request,
                     base,
+                    session_folders: below.await.unwrap_or_default(),
                     statuses: trees
                         .into_iter()
                         .zip(overlaps)
@@ -879,6 +906,7 @@ impl State {
         }
         self.loading = false;
         self.base = l.base;
+        self.session_folders = l.session_folders;
         for loaded in l.statuses {
             if let Some(c) = self.cards.iter_mut().find(|c| c.tree.path == loaded.path) {
                 match loaded.status {
@@ -927,14 +955,34 @@ impl State {
     /// The session last used in a tree no agent works in: what the user
     /// left there. `None` when it has no name to show, or ran before the
     /// tree was made: a new worktree often gets the folder of an old one.
+    /// Sessions whose folder is gone are passed over: they may have run in
+    /// a removed worktree inside this one.
     fn last_session(&self, c: &Card) -> Option<&sessions::Past> {
         if c.removing || self.on_cards.contains_key(&c.tree.path) {
             return None;
         }
         let born = c.born?;
         self.sessions_in(&c.tree.path)
-            .first()
+            .iter()
+            .find(|past| {
+                let cwd = &past.record.cwd;
+                c.is_at(cwd) || self.session_folders.contains(cwd)
+            })
             .filter(|past| past.title().is_some() && past.used() >= born)
+    }
+
+    /// The folders below their tree's own that the listed sessions ran in.
+    fn folders_below(&self) -> HashSet<PathBuf> {
+        self.cards
+            .iter()
+            .flat_map(|c| {
+                self.sessions_in(&c.tree.path)
+                    .iter()
+                    .map(|past| &past.record.cwd)
+                    .filter(|cwd| !c.is_at(cwd))
+            })
+            .cloned()
+            .collect()
     }
 
     /// Whether the cards have their agent line: an agent works in a tree,
@@ -1823,6 +1871,8 @@ enum Part {
 /// A piece of a detail line. Only gf's own marks may become line icons: a
 /// folder or an agent's words that start with one stay as written.
 fn part_text<'a>(t: &Tokens, s: String, part: Part) -> Element<'a, Message> {
+    // Agents write some of it: a raw separator can panic the renderer.
+    let s = format::code_text(&s).into_owned();
     let color = part_color(t, part);
     if part == Part::Base {
         return widgets::icon_text(t, &s, t.small(), t.branch(), Some(color));
@@ -2325,6 +2375,7 @@ mod tests {
             Loaded {
                 request,
                 base: Some("main".into()),
+                session_folders: HashSet::new(),
                 statuses: statuses
                     .into_iter()
                     .map(|(p, st)| LoadedStatus {
@@ -2378,6 +2429,7 @@ mod tests {
         let old = Loaded {
             request: s.request - 1,
             base: None,
+            session_folders: HashSet::new(),
             statuses: vec![LoadedStatus {
                 path: "/b".into(),
                 status: Ok(status(9)),
@@ -2414,6 +2466,7 @@ mod tests {
         let pending = Loaded {
             request: s.request,
             base: None,
+            session_folders: HashSet::new(),
             statuses: vec![LoadedStatus {
                 path: "/a".into(),
                 status: Ok(status(1)),
@@ -3000,6 +3053,7 @@ mod tests {
         let _ = s.update(Message::Loaded(Box::new(Loaded {
             request,
             base: None,
+            session_folders: HashSet::new(),
             statuses: vec![LoadedStatus {
                 path: "/a".into(),
                 status: Ok(status(1)),
@@ -3244,6 +3298,62 @@ mod tests {
         assert!(!s.task_line());
         s.set_agents(vec![agent(Some("Fix the login"))]);
         assert!(s.task_line());
+    }
+
+    #[test]
+    fn a_removed_tree_leaves_its_session_to_no_other_card() {
+        let dir = tempfile::tempdir().expect("temp dir");
+        let main = dir.path().to_path_buf();
+        let nested = main.join(".claude/worktrees/fix");
+        let docs = main.join("docs");
+        for folder in [nested.join("src"), docs.clone()] {
+            std::fs::create_dir_all(folder).expect("folder");
+        }
+        let path = |p: &Path| p.to_str().expect("utf-8").to_owned();
+        let trees = [tree(&path(&main), "main"), tree(&path(&nested), "fix")];
+
+        let mut s = State::default();
+        s.set_starters(vec!["claude"]);
+        s.set_worktrees(&trees);
+        // The latest first: in the nested tree, below it, below the main one.
+        let mut history = History::default();
+        for (i, cwd) in [&nested, &nested.join("src"), &docs]
+            .into_iter()
+            .enumerate()
+        {
+            history.prompted(Record {
+                agent: "claude".into(),
+                session: format!("s{i}"),
+                title: format!("task {i}"),
+                titled: true,
+                cwd: cwd.clone(),
+                transcript: None,
+                used: 1000 - i as u64,
+                seen: 1000 - i as u64,
+            });
+        }
+        s.set_sessions(&Arc::new(history), &Arc::default());
+        let look = |s: &mut State| {
+            s.session_folders = still_there(s.folders_below());
+            for c in &mut s.cards {
+                c.born = Some(SystemTime::UNIX_EPOCH);
+            }
+        };
+        let last = |s: &State, path: &Path| {
+            s.last_session(s.card_at(path).expect("card"))
+                .and_then(|p| p.title())
+                .map(str::to_owned)
+        };
+        look(&mut s);
+        assert_eq!(last(&s, &nested).as_deref(), Some("task 0"));
+        assert_eq!(last(&s, &main).as_deref(), Some("task 2"));
+
+        std::fs::remove_dir_all(&nested).expect("removed");
+        s.set_worktrees(&trees[..1]);
+        assert_eq!(s.sessions_in(&main).len(), 3, "still in the menu");
+        assert_eq!(last(&s, &main).as_deref(), Some("task 2"), "at once");
+        look(&mut s);
+        assert_eq!(last(&s, &main).as_deref(), Some("task 2"), "once read");
     }
 
     #[test]
