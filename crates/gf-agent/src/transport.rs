@@ -25,9 +25,15 @@ pub const SOCKET_ENV: &str = "GF_AGENT_SOCKET";
 pub const TERMINAL_ENV: &str = "GF_TERMINAL_ID";
 /// Events past this size are dropped (a hook's tool output can be large).
 pub const MAX_EVENT: usize = 4 << 20;
-/// How long the bridge waits on gf before giving up. The agent waits for
-/// its hook, so the bridge must never hold it up.
+/// How long the bridge waits for gf to take the next part of an event before
+/// giving up. The agent waits for its hook, so a gf that hangs must not hold
+/// it up. Not for the whole event: on a busy machine a gf that reads all the
+/// while can need longer for a large one, which would be cut short.
 pub const SEND_TIMEOUT: Duration = Duration::from_millis(50);
+/// How long sending may take in all, however steadily gf reads.
+pub const SEND_LIMIT: Duration = Duration::from_millis(500);
+/// The parts an event is sent in.
+const PART: usize = 64 << 10;
 /// How long gf waits for one connection to finish sending.
 const RECEIVE_TIMEOUT: Duration = Duration::from_secs(1);
 
@@ -280,26 +286,38 @@ pub fn send(endpoint: &Path, envelope: &Envelope) -> io::Result<()> {
         .enable_time()
         .build()?;
     runtime.block_on(async {
-        tokio::time::timeout(SEND_TIMEOUT, async {
-            #[cfg(unix)]
-            let mut stream = tokio::net::UnixStream::connect(endpoint).await?;
-            #[cfg(windows)]
-            let mut stream = open_pipe(endpoint).await?;
-            // Dropping the stream marks EOF, including when the send times out.
-            stream.write_all(&bytes).await?;
-            #[cfg(windows)]
-            written(&stream).await?;
-            Ok(())
-        })
+        let end = tokio::time::Instant::now() + SEND_LIMIT;
+        #[cfg(unix)]
+        let mut stream = in_time(end, tokio::net::UnixStream::connect(endpoint)).await?;
+        #[cfg(windows)]
+        let mut stream = in_time(end, open_pipe(endpoint)).await?;
+        // Dropping the stream marks EOF, including when the send times out.
+        for part in bytes.chunks(PART) {
+            // A pipe takes a part once the one before it is through.
+            in_time(end, stream.write_all(part)).await?;
+        }
+        #[cfg(windows)]
+        in_time(end, written(&stream)).await?;
+        Ok(())
+    })
+}
+
+/// One step of sending: at most [`SEND_TIMEOUT`], and not past `end`.
+async fn in_time<T>(
+    end: tokio::time::Instant,
+    step: impl Future<Output = io::Result<T>>,
+) -> io::Result<T> {
+    let end = end.min(tokio::time::Instant::now() + SEND_TIMEOUT);
+    tokio::time::timeout_at(end, step)
         .await
         .map_err(|error| io::Error::new(io::ErrorKind::TimedOut, error))?
-    })
 }
 
 /// Waits until the pipe has taken everything written. A pipe write returns
 /// as soon as it is queued (mio), and the bridge exits right after
 /// sending, which would cut the queued bytes off. An empty write reports
-/// busy until the queued one is done.
+/// busy until the queued one is done. Only for the end of an event: the
+/// reader takes an empty write for the end.
 #[cfg(windows)]
 async fn written(stream: &tokio::net::windows::named_pipe::NamedPipeClient) -> io::Result<()> {
     loop {
@@ -716,6 +734,58 @@ mod tests {
         result.expect("sending must stop even while the listener is open");
         let error = sender.join().expect("thread").expect_err("send timed out");
         assert_eq!(error.kind(), io::ErrorKind::TimedOut);
+    }
+
+    /// Sends an event of `size` bytes to a gf that takes a [`PART`] of it,
+    /// pauses, and goes on. Returns what the send came to, how long it took
+    /// and whether all of the event arrived.
+    async fn send_to_a_slow_reader(
+        size: usize,
+        pause: Duration,
+    ) -> (io::Result<()>, Duration, bool) {
+        use tokio::io::AsyncReadExt;
+        let dir = tempfile::tempdir().expect("tempdir");
+        let path = endpoint(dir.path(), unique_id());
+        let mut listener = Accept::bind(&path).expect("bind");
+        let mut sent = event(None);
+        sent.payload.resize(size, b' ');
+        let want = sent.encode();
+        let sender = std::thread::spawn(move || {
+            let start = std::time::Instant::now();
+            (send(&path, &sent), start.elapsed())
+        });
+        let mut stream = listener.accept().await.expect("accept");
+        let mut got = Vec::new();
+        while got.len() < want.len() {
+            let left = PART.min(want.len() - got.len()) as u64;
+            match (&mut stream).take(left).read_to_end(&mut got).await {
+                Ok(n) if n > 0 => tokio::time::sleep(pause).await,
+                _ => break,
+            }
+        }
+        let (result, took) = sender.join().expect("thread");
+        (result, took, got == want)
+    }
+
+    #[tokio::test]
+    async fn a_large_event_is_not_cut_short_while_gf_keeps_reading() {
+        let pause = Duration::from_millis(5);
+        let (result, took, whole) = send_to_a_slow_reader(1 << 20, pause).await;
+        assert!(took > SEND_TIMEOUT, "too fast to tell: {took:?}");
+        result.expect("sent");
+        assert!(whole);
+    }
+
+    #[tokio::test]
+    async fn a_gf_that_reads_too_slowly_does_not_hold_up_the_agent() {
+        let pause = Duration::from_millis(20);
+        let (result, took, whole) = send_to_a_slow_reader(MAX_EVENT, pause).await;
+        assert_eq!(
+            result.expect_err("given up").kind(),
+            io::ErrorKind::TimedOut
+        );
+        assert!(took < SEND_LIMIT * 2, "{took:?}");
+        assert!(!whole);
     }
 
     /// A pid-like number no other test or gf instance uses (pipes are global
