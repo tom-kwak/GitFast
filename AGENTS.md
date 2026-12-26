@@ -59,3 +59,4 @@ gf(Git Fast)는 Rust + iced 0.14로 만든 Git GUI 클라이언트입니다. mac
 - macOS: `export PATH="/opt/homebrew/opt/rustup/bin:$PATH"`
 - Windows: rustup 기본 경로(`%USERPROFILE%\.cargo\bin`). Git Bash에서는 `export PATH="$HOME/.cargo/bin:$PATH"`
 - 앱을 다른 설정과 섞이지 않게 띄우려면 `GF_HOME=<임시 폴더> cargo run -p gf-app`을 씁니다.
+- macOS에서 릴리스 전 빌드를 정식 앱 옆에 설치해 쓰려면 `scripts/install-dev.sh`를 씁니다([docs/RELEASING.md](docs/RELEASING.md)).
