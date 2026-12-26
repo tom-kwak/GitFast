@@ -115,6 +115,9 @@ pub struct Field {
     picks: bool,
     /// Where the dropped-down list is scrolled to.
     scroll: ScrollPos,
+    /// Why there is nothing to fill in just now, shown in place of the
+    /// value, which is kept (see [`Dialog::fix`]).
+    fixed: Option<String>,
 }
 
 /// Rows of suggestions a dropped-down list shows at a time; it scrolls
@@ -364,8 +367,6 @@ pub struct Dialog<P> {
     pub purpose: P,
     /// Text field with keyboard focus at the last key: ↑/↓/⇥ go to it.
     focused: Option<usize>,
-    /// The field the last message picked a suggestion for.
-    picked: Option<usize>,
     /// Validation message shown above the buttons.
     pub error: Option<String>,
     /// Key of a skippable confirmation; shows a "don't ask again" box.
@@ -449,7 +450,6 @@ impl<P: Clone> Dialog<P> {
             severity: Severity::Normal,
             purpose,
             focused: None,
-            picked: None,
             error: None,
             remember: None,
             dont_ask: false,
@@ -518,6 +518,7 @@ impl<P: Clone> Dialog<P> {
             filtering: true,
             picks: false,
             scroll: ScrollPos::default(),
+            fixed: None,
         });
         self
     }
@@ -568,6 +569,19 @@ impl<P: Clone> Dialog<P> {
         self
     }
 
+    /// Field `i` cannot be filled in while something else in the dialog
+    /// settles it: it says `why` instead, and keeps its value for when it
+    /// can be again (`None`). It keeps its place, so nothing below moves.
+    pub fn fix(&mut self, i: usize, why: Option<String>) {
+        if let Some(f) = self.fields.get_mut(i) {
+            if why.is_some() {
+                f.open = false;
+                f.highlight = None;
+            }
+            f.fixed = why;
+        }
+    }
+
     /// Tells which field has the keyboard, before a key is handled.
     pub fn set_focused(&mut self, field: Option<usize>) {
         self.focused = field;
@@ -586,6 +600,7 @@ impl<P: Clone> Dialog<P> {
     pub fn next_field(&self) -> Option<&'static str> {
         let focused = self.focused.and_then(field_id);
         let stops: Vec<&'static str> = (0..self.fields.len())
+            .filter(|i| self.fields[*i].fixed.is_none())
             .filter_map(field_id)
             .chain(self.area.as_ref().map(|_| AREA_ID))
             .collect();
@@ -608,7 +623,7 @@ impl<P: Clone> Dialog<P> {
         let offers = |i: &usize| {
             self.fields
                 .get(*i)
-                .is_some_and(|f| !f.suggestions.is_empty())
+                .is_some_and(|f| f.fixed.is_none() && !f.suggestions.is_empty())
         };
         let i = self
             .open_field()
@@ -657,14 +672,7 @@ impl<P: Clone> Dialog<P> {
             f.value = value;
             self.error = None;
         }
-        self.picked = Some(i);
         self.close_suggestions();
-    }
-
-    /// Whether the last message picked a suggestion for field `i`, also the
-    /// one already in it. (⇥ past a closed list picks nothing.)
-    pub fn picked(&self, i: usize) -> bool {
-        self.picked == Some(i)
     }
 
     /// A multi-line text box (one per dialog), shown after the fields.
@@ -807,7 +815,6 @@ impl<P: Clone> Dialog<P> {
 
     /// Handles a message. `Some(outcome)` closes the dialog.
     pub fn update(&mut self, message: Message) -> Option<Outcome<P>> {
-        self.picked = None;
         match message {
             Message::Field(i, v) => {
                 self.close_suggestions();
@@ -886,7 +893,6 @@ impl<P: Clone> Dialog<P> {
                 None
             }
             Message::Complete => {
-                let open = self.open_field();
                 if let Some((i, f)) = self.suggesting() {
                     // A whole name stays, though a longer one is listed first.
                     let whole = |s: &&Suggestion| !s.disabled && s.value == f.value.trim();
@@ -896,11 +902,7 @@ impl<P: Clone> Dialog<P> {
                         .or_else(|| f.typed_matches().into_iter().find(|s| !s.disabled))
                         .map(|s| s.value.clone());
                     if let Some(value) = value {
-                        let same = self.fields[i].value == value;
                         self.pick(i, value);
-                        if same && open != Some(i) {
-                            self.picked = None;
-                        }
                     }
                 }
                 None
@@ -1080,7 +1082,19 @@ impl<P: Clone> Dialog<P> {
             // One layout for as long as the dialog is up: another one would
             // take the keyboard from the field.
             let offers = f.lookup.is_some() || !f.suggestions.is_empty();
-            let input: Element<'a, Message> = if !offers {
+            let input: Element<'a, Message> = if let Some(why) = &f.fixed {
+                let why = dim(t, why.as_str())
+                    .size(t.font_size)
+                    .wrapping(iced::widget::text::Wrapping::None);
+                let shown = container(why)
+                    .width(Length::Fill)
+                    .padding(t.pad(4.0, 4.0))
+                    .clip(true)
+                    .style(style::fixed_field(t));
+                row![shown, space().width(Length::Fixed(toggle_width))]
+                    .spacing(2)
+                    .into()
+            } else if !offers {
                 if any_toggle {
                     row![input, space().width(Length::Fixed(toggle_width))]
                         .spacing(2)
@@ -1116,7 +1130,7 @@ impl<P: Clone> Dialog<P> {
             // What is typed matches nothing: said beside the label, so
             // nothing below is covered.
             let said = f.lookup.as_deref().filter(|status| !status.is_empty());
-            let said = said.or(f.unmatched().then_some(f.no_match.as_str()));
+            let said = said.or((f.fixed.is_none() && f.unmatched()).then_some(f.no_match.as_str()));
             let label: Element<'a, Message> = if let Some(said) = said {
                 row![
                     dim(t, widgets::box_line(t, t.action(&f.label))),

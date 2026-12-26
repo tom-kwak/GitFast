@@ -642,7 +642,8 @@ impl App {
             .filter(|s| *s != head)
             .unwrap_or_else(|| at_head.clone());
         let is_new = !typed.is_empty() && !existing.contains(&typed);
-        let dialog = Dialog::confirm(
+        let no_start = no_start_to_choose(&typed, &existing, &checked_out);
+        let mut dialog = Dialog::confirm(
             "New worktree",
             vec![worktree_dialog_line(&typed, is_new)],
             "Add",
@@ -662,6 +663,7 @@ impl App {
         .picks()
         .field("folder", "", worktree_folder_hint(&root, &typed))
         .check("open it in a tab", true);
+        dialog.fix(1, no_start);
         // Typing replaces the name filled in.
         Task::batch([
             self.open_dialog(dialog),
@@ -671,29 +673,31 @@ impl App {
 
     /// Keeps the New worktree dialog in step with its branch field: the
     /// line says whether a branch is created or checked out, the folder's
-    /// placeholder shows the folder it gets. Only a new branch has a start,
-    /// so picking one (`picked`, or another than `start_before` typed) asks
-    /// for a new name in place of an existing branch.
-    pub(super) fn sync_worktree_dialog(&mut self, start_before: Option<&str>, picked: bool) {
+    /// placeholder shows the folder it gets, and the start field says when
+    /// there is no start to choose.
+    pub(super) fn sync_worktree_dialog(&mut self) {
         let Some(dialog) = self.dialog.as_mut() else {
             return;
         };
-        let Purpose::AddWorktree { root, existing, .. } = &dialog.purpose else {
+        let Purpose::AddWorktree {
+            root,
+            existing,
+            checked_out,
+            ..
+        } = &dialog.purpose
+        else {
             return;
         };
-        let start_picked = picked || dialog.fields.get(1).map(|f| f.value.as_str()) != start_before;
-        let Some(name) = dialog.fields.first_mut() else {
+        let Some(name) = dialog.fields.first() else {
             return;
         };
-        if start_picked && existing.iter().any(|b| b == name.value.trim()) {
-            name.value.clear();
-            name.placeholder = "name of the new branch".into();
-        }
-        let branch = name.value.trim().to_owned();
-        let is_new = !branch.is_empty() && !existing.contains(&branch);
-        let line = worktree_dialog_line(&branch, is_new);
-        let hint = worktree_folder_hint(root, &branch);
+        let branch = name.value.trim();
+        let is_new = !branch.is_empty() && !existing.iter().any(|b| b == branch);
+        let line = worktree_dialog_line(branch, is_new);
+        let hint = worktree_folder_hint(root, branch);
+        let no_start = no_start_to_choose(branch, existing, checked_out);
         dialog.body = vec![line];
+        dialog.fix(1, no_start);
         if let Some(folder) = dialog.fields.get_mut(2) {
             folder.placeholder = hint;
         }
@@ -1820,6 +1824,21 @@ pub(super) async fn cleanup_worktrees(
         Ok(())
     } else {
         Err(gf_core::GfError::Other(failed.join("\n")))
+    }
+}
+
+/// Why a worktree of `branch` has no start to choose: it exists, with the
+/// commits it has. `None` for a new one.
+fn no_start_to_choose(branch: &str, existing: &[String], checked_out: &[String]) -> Option<String> {
+    let has = |names: &[String]| names.iter().any(|b| b == branch);
+    // What matters comes after the name.
+    let name = crate::widgets::format::truncate(branch, 30);
+    if has(checked_out) {
+        Some(format!("{name} is checked out in another worktree"))
+    } else if has(existing) {
+        Some(format!("{name} already exists: opens as it is"))
+    } else {
+        None
     }
 }
 

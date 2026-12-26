@@ -1406,7 +1406,6 @@ impl App {
                 if let Some(outcome) = dialog.update(m) {
                     return self.on_dialog_outcome(outcome);
                 }
-                let start_picked = dialog.picked(1);
                 let reveal = if relisted {
                     dialog.reveal_suggestion(&self.tokens).map(Message::Dialog)
                 } else {
@@ -1414,7 +1413,7 @@ impl App {
                 };
                 self.sync_login_dialog(before.first().map(String::as_str));
                 self.sync_clone_destination(before.first().map(String::as_str));
-                self.sync_worktree_dialog(before.get(1).map(String::as_str), start_picked);
+                self.sync_worktree_dialog();
                 let search = self.search_to_clone(before.first().map(String::as_str));
                 let Some(dialog) = self.dialog.as_ref() else {
                     return Task::none();

@@ -5418,50 +5418,61 @@ async fn a_branch_rows_button_brings_a_card_far_down_into_view() {
 }
 
 #[tokio::test]
-async fn picking_a_start_for_an_existing_branch_asks_for_a_new_name() {
+async fn an_existing_branch_has_no_start_to_choose() {
     let mut ui = Ui::open_with(|r| {
         r.git(&["branch", "other", "HEAD~1"]);
     })
     .await;
-    let feature = sidebar::Message::Worktree("refs/heads/feature".into());
-    let _ = ui.send(Message::Sidebar(feature.clone())).await;
-    // Dropping the list down alone changes nothing.
-    click_field(&mut ui, "a new branch starts at").await;
-    let name = |ui: &Ui| {
-        ui.app.dialog.as_ref().expect("dialog").fields[0]
-            .value
-            .clone()
+    let _ = ui.send(Message::Worktrees(worktrees::Message::New)).await;
+    let typed = async |ui: &mut Ui, text: &str| {
+        let typed = dialog::Message::Field(0, text.into());
+        let _ = ui.send(Message::Dialog(typed)).await;
+        let _ = ui
+            .send(Message::Dialog(dialog::Message::CloseSuggestions))
+            .await;
+        ui.settle();
     };
-    assert_eq!(name(&ui), "feature");
+    let folder = |ui: &Ui| {
+        let mut shown = ui.targets().into_iter();
+        shown.find(|t| t.label.contains("folder")).map(|t| t.at.y)
+    };
+    let after = |ui: &mut Ui| {
+        let dialog = ui.app.dialog.as_mut().expect("dialog");
+        dialog.set_focused(Some(0));
+        dialog.next_field()
+    };
     let pick = dialog::Message::Suggest(1, "other".into());
     let _ = ui.send(Message::Dialog(pick)).await;
-    assert_eq!(name(&ui), "", "feature has its commits already");
-    let _ = ui
-        .send(Message::Dialog(dialog::Message::Field(0, "next".into())))
-        .await;
-    let head = || Message::Dialog(dialog::Message::Suggest(1, "main (HEAD)".into()));
-    let _ = ui.send(head()).await;
-    assert_eq!(name(&ui), "next", "a new name stays");
-    let _ = ui.send(Message::Dialog(dialog::Message::Cancel)).await;
+    typed(&mut ui, "next").await;
+    let below = folder(&ui).expect("the field after it");
+    assert_eq!(after(&mut ui), dialog::field_id(1));
 
+    let note = "feature already exists: opens as it is";
+    typed(&mut ui, "feature").await;
+    assert!(ui.shows(note));
+    let moved = (folder(&ui).expect("still there") - below).abs();
+    assert!(moved < 0.5, "nothing below moves: {moved}");
+    assert_eq!(after(&mut ui), dialog::field_id(2), "⇥ goes past it");
+    click_field(&mut ui, "a new branch starts at").await;
+    let dialog = ui.app.dialog.as_ref().expect("dialog");
+    assert_eq!(dialog.open_field(), None, "nothing to drop down");
+    assert_eq!(field_text(&ui, 0), "feature", "and the name stays");
+    typed(&mut ui, "main").await;
+    assert!(ui.shows("main is checked out in another worktree"));
+
+    // A new name has a start again: the one picked before.
+    typed(&mut ui, "next").await;
+    assert!(!ui.shows(note));
+    assert_eq!(field_text(&ui, 1), "other");
+    let _ = ui.send(Message::Dialog(dialog::Message::Submit)).await;
+    let at = |rev: &str| ui.fixture.repo.git(&["rev-parse", rev]);
+    assert_eq!(at("next"), at("other"));
+
+    // Asked for on a branch, it says so from the start.
+    let _ = ui.send(Message::Tabs(tabs::Message::Select(0))).await;
+    let feature = sidebar::Message::Worktree("refs/heads/feature".into());
     let _ = ui.send(Message::Sidebar(feature)).await;
-    let _ = ui.send(head()).await;
-    assert_eq!(name(&ui), "");
-    let _ = ui.send(Message::Dialog(dialog::Message::Cancel)).await;
-
-    // HEAD is in the field already: picking it is still asking for it, but
-    // ⇥ past the field is not.
-    let _ = ui.send(Message::Worktrees(worktrees::Message::New)).await;
-    let typed = dialog::Message::Field(0, "feature".into());
-    let _ = ui.send(Message::Dialog(typed)).await;
-    assert_eq!(field_text(&ui, 1), "main (HEAD)");
-    let dialog = ui.app.dialog.as_mut().expect("dialog");
-    let _ = dialog.update(dialog::Message::CloseSuggestions);
-    dialog.set_focused(Some(1));
-    let _ = ui.send(Message::Dialog(dialog::Message::Complete)).await;
-    assert_eq!(name(&ui), "feature");
-    let _ = ui.send(head()).await;
-    assert_eq!(name(&ui), "");
+    assert!(ui.shows(note));
 }
 
 /// A tree on `feat` (from main, opened in its own tab) with one commit
