@@ -160,12 +160,14 @@ impl State {
     }
 
     /// The dropdown, hanging from the right end of the tab bar, over a
-    /// transparent layer that closes it when clicked.
+    /// transparent layer that closes it when clicked. `above`: the height of
+    /// what the window has over the tab bar.
     pub fn view<'a>(
         &'a self,
         t: &'a Tokens,
         tabs: &'a [RepoTab],
         active: usize,
+        above: f32,
     ) -> Element<'a, Message> {
         let accent = t.accent();
         let filter = row![
@@ -219,7 +221,7 @@ impl State {
             .width(Length::Fill)
             .align_x(iced::alignment::Horizontal::Right)
             .padding(Padding {
-                top: t.row(2.0),
+                top: above + t.row(2.0),
                 right: t.cols(13) + 12.0,
                 bottom: 0.0,
                 left: 0.0,

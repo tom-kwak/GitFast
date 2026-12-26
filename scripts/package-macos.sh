@@ -3,6 +3,9 @@
 #
 #   scripts/package-macos.sh [version]   # this Mac's architecture
 #
+# scripts/install-dev.sh sets the GF_PACKAGE_* variables below to make
+# "gf Dev.app" from the same steps; a release sets none of them.
+#
 # Apple silicon and Intel are built on their own Macs (see release.yml).
 #
 # The app is ad-hoc signed, not notarized: a copy downloaded with a browser
@@ -13,9 +16,19 @@ set -euo pipefail
 cd "$(dirname "$0")/.."
 VERSION="${1:-$(sed -n 's/^version = "\(.*\)"/\1/p' Cargo.toml | head -1)}"
 NAME=gf
-BUNDLE_ID=io.github.tom-kwak.gf
+APP_NAME="${GF_PACKAGE_NAME:-$NAME}"
+BUNDLE_ID="${GF_PACKAGE_BUNDLE_ID:-io.github.tom-kwak.gf}"
+ICON="${GF_PACKAGE_ICON:-packaging/macos/gf.icns}"
+# The GF_HOME the app starts with, an absolute path. Empty: the usual folders.
+APP_HOME="${GF_PACKAGE_HOME:-}"
 DIST=dist
-APP="$DIST/$NAME.app"
+APP="$DIST/$APP_NAME.app"
+
+xml() { sed -e 's/&/\&amp;/g' -e 's/</\&lt;/g' -e 's/>/\&gt;/g' <<<"$1"; }
+ENVIRONMENT=
+if [[ -n "$APP_HOME" ]]; then
+  ENVIRONMENT="<key>LSEnvironment</key><dict><key>GF_HOME</key><string>$(xml "$APP_HOME")</string></dict>"
+fi
 
 ARCH="$(uname -m)"
 # gf, and the hook bridge AI agents run (docs/AI_INTEGRATION.md §3.3).
@@ -26,25 +39,26 @@ rm -rf "$APP"
 mkdir -p "$APP/Contents/MacOS" "$APP/Contents/Resources"
 cp "$BIN" "$APP/Contents/MacOS/$NAME"
 cp target/release/gf-agent-hook "$APP/Contents/MacOS/gf-agent-hook"
-cp packaging/macos/gf.icns "$APP/Contents/Resources/gf.icns"
+cp "$ICON" "$APP/Contents/Resources/gf.icns"
 cp LICENSE NOTICE "$APP/Contents/Resources/"
 cat > "$APP/Contents/Info.plist" <<EOF
 <?xml version="1.0" encoding="UTF-8"?>
 <!DOCTYPE plist PUBLIC "-//Apple//DTD PLIST 1.0//EN" "http://www.apple.com/DTDs/PropertyList-1.0.dtd">
 <plist version="1.0">
 <dict>
-  <key>CFBundleName</key><string>$NAME</string>
-  <key>CFBundleDisplayName</key><string>$NAME</string>
+  <key>CFBundleName</key><string>$(xml "$APP_NAME")</string>
+  <key>CFBundleDisplayName</key><string>$(xml "$APP_NAME")</string>
   <key>CFBundleExecutable</key><string>$NAME</string>
   <key>CFBundleIconFile</key><string>gf.icns</string>
   <key>CFBundleIdentifier</key><string>$BUNDLE_ID</string>
   <key>CFBundlePackageType</key><string>APPL</string>
-  <key>CFBundleShortVersionString</key><string>$VERSION</string>
-  <key>CFBundleVersion</key><string>$VERSION</string>
+  <key>CFBundleShortVersionString</key><string>$(xml "$VERSION")</string>
+  <key>CFBundleVersion</key><string>$(xml "$VERSION")</string>
   <key>CFBundleInfoDictionaryVersion</key><string>6.0</string>
   <key>LSMinimumSystemVersion</key><string>11.0</string>
   <key>LSApplicationCategoryType</key><string>public.app-category.developer-tools</string>
   <key>NSHighResolutionCapable</key><true/>
+  $ENVIRONMENT
 </dict>
 </plist>
 EOF
@@ -54,6 +68,11 @@ EOF
 codesign --force --sign - "$APP/Contents/MacOS/gf-agent-hook"
 codesign --force --sign - "$APP"
 codesign --verify --strict "$APP"
+
+if [[ -n "${GF_PACKAGE_NO_DMG:-}" ]]; then
+  echo "$APP"
+  exit 0
+fi
 
 DMG="$DIST/$NAME-$VERSION-macos-$ARCH.dmg"
 STAGE="$(mktemp -d)"

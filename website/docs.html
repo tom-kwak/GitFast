@@ -12,7 +12,7 @@
   <meta property="og:url" content="https://tom-kwak.github.io/GitFast/docs.html">
   <meta property="og:image" content="https://tom-kwak.github.io/GitFast/assets/og.png">
   <meta name="twitter:card" content="summary_large_image">
-  <link rel="icon" href="assets/gf-icon.png?v=2">
+  <link rel="icon" href="assets/gf-icon.png?v=3">
   <link rel="preconnect" href="https://fonts.googleapis.com">
   <link rel="preconnect" href="https://fonts.gstatic.com" crossorigin>
   <link href="https://fonts.googleapis.com/css2?family=Geist:wght@400;500;600&amp;family=Geist+Mono:wght@400;500&amp;display=swap" rel="stylesheet">
@@ -22,7 +22,7 @@
   <a class="skip" href="#main">Skip to content</a>
   <header class="nav">
     <div class="wrap">
-      <a class="brand" href="index.html"><img src="assets/gf-icon.png?v=2" alt="">gf</a>
+      <a class="brand" href="index.html"><img src="assets/gf-icon.png?v=3" alt="">gf</a>
       <nav aria-label="Main">
         <a class="wide" href="index.html#agents">Agents</a>
         <a class="wide" href="index.html#speed">Speed</a>
@@ -254,7 +254,7 @@
         <tbody>
           <tr><td><span class="state edit">EDITING</span></td><td>Changed in the last 2 minutes</td></tr>
           <tr><td><span class="state unc">UNCOMMITTED</span></td><td>Has changes that are not committed</td></tr>
-          <tr><td><span class="state ready">TO MERGE</span></td><td>Has commits to merge into its base</td></tr>
+          <tr><td><span class="state ready">UNMERGED</span></td><td>Has commits that are not in its base yet</td></tr>
           <tr><td><span class="state merged">MERGED</span></td><td>Already landed, including squash merges, rebase merges and cherry-picks</td></tr>
           <tr><td><span class="state behind">BEHIND</span>, <span class="state clean">CLEAN</span>, <span class="state conflict">CONFLICT</span>, <span class="state missing">MISSING</span></td><td>Behind its base, nothing to do, in conflict, or its folder is gone</td></tr>
         </tbody>
@@ -262,7 +262,7 @@
       <h3>On each card</h3>
       <ul>
         <li><strong>Overlap warnings</strong>, such as <code>⚠ 2 files also changed in feature/search</code>, when another worktree changed the same files since the two split and they still differ.</li>
-        <li><strong>Branch status</strong> shows commits to merge and new commits on the base. The selected card and the base show the latest commit and upstream distance (<code>↑2 ↓1</code>, <code>⊘</code> when never pushed). Hover over the branch details for more information. A narrow card shortens <code>UNCOMMITTED</code> to <code>CHANGED</code> and uses <code>⚠ 2</code> for two shared files.</li>
+        <li><strong>Branch status</strong> shows unmerged commits and new commits on the base. The selected card and the base show the latest commit and upstream distance (<code>↑2 ↓1</code>, <code>⊘</code> when never pushed). Hover over the branch details for more information. A narrow card shortens <code>UNCOMMITTED</code> to <code>CHANGED</code> and uses <code>⚠ 2</code> for two shared files.</li>
         <li><strong>Agent status</strong>: <a href="#agents">connect Claude Code, Codex or Copilot</a>, and the card shows whether the agent is working (<code>◐</code>), asking for permission (<code>?</code>), done (<code>✓</code>) or waiting (<code>○</code>).</li>
       </ul>
       <h3>Keys</h3>
@@ -332,7 +332,7 @@
 
   <footer>
     <div class="wrap">
-      <a class="brand" href="index.html"><img src="assets/gf-icon.png?v=2" alt="">gf</a>
+      <a class="brand" href="index.html"><img src="assets/gf-icon.png?v=3" alt="">gf</a>
       <span>© 2026 tom-kwak, Apache-2.0</span>
       <nav aria-label="Footer">
         <a href="docs.html">Docs</a>

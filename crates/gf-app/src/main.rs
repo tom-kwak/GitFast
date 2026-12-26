@@ -59,8 +59,8 @@ fn main() -> anyhow::Result<()> {
 
     let app = iced::application(
         move || app::App::boot(paths.clone(), settings.clone()),
-        app::App::update,
-        app::App::view,
+        app::stall::update,
+        app::stall::view,
     )
     .title(app::App::title)
     .theme(app::App::theme)

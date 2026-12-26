@@ -1461,7 +1461,9 @@ dependencies = [
  "gf-hosting",
  "gf-hosting-github",
  "gf-hosting-gitlab",
+ "gf-macos-menu",
  "gf-macos-quit",
+ "gf-macos-runloop",
  "gf-test-support",
  "gf-update",
  "gf-watch",
@@ -1580,12 +1582,28 @@ dependencies = [
 ]
 
 [[package]]
+name = "gf-macos-menu"
+version = "0.8.1"
+dependencies = [
+ "objc2 0.5.3",
+ "objc2-app-kit 0.2.2",
+ "objc2-foundation 0.2.2",
+]
+
+[[package]]
 name = "gf-macos-quit"
 version = "0.8.1"
 dependencies = [
  "objc2 0.5.3",
  "objc2-app-kit 0.2.2",
  "objc2-foundation 0.2.2",
+]
+
+[[package]]
+name = "gf-macos-runloop"
+version = "0.8.1"
+dependencies = [
+ "objc2-core-foundation",
 ]
 
 [[package]]

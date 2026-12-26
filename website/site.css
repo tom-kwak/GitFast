@@ -182,7 +182,7 @@ section { padding-block: var(--band); }
 .pair { display: grid; grid-template-columns: minmax(0, 4fr) minmax(0, 8fr); gap: clamp(28px, 5vw, 72px); }
 @media (max-width: 960px) { .pair { grid-template-columns: minmax(0, 1fr); } }
 .state { display: inline-block; font: 500 12px/1 var(--sans); letter-spacing: .02em; padding: 5px 9px; border-radius: 99px; color: var(--c); background: color-mix(in srgb, var(--c) 18%, transparent); --c: var(--dim); }
-.edit, .unc { --c: var(--yellow); } .merged { --c: var(--green); } .conflict { --c: var(--red); }
+.edit, .unc { --c: var(--yellow); } .ready { --c: var(--blue); } .merged { --c: var(--green); } .conflict { --c: var(--red); }
 
 /* the rest */
 .rest { display: grid; grid-template-columns: repeat(3, minmax(0, 1fr)); gap: clamp(28px, 4vw, 48px) var(--gap); }

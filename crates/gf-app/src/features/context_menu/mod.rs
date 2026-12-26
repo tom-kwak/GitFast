@@ -46,6 +46,8 @@ pub enum Entry<M> {
         /// What the `×` at its right end does (⌘⌫ on the chosen entry):
         /// takes what the entry stands for off the list.
         remove: Option<M>,
+        /// Off: drawn dim, and neither the mouse nor a key runs it.
+        enabled: bool,
         on: M,
     },
     Separator,
@@ -74,6 +76,7 @@ impl<M> Entry<M> {
             shortcut: None,
             mark: None,
             remove: None,
+            enabled: true,
             on,
         }
     }
@@ -100,6 +103,16 @@ impl<M> Entry<M> {
     pub fn shortcut(mut self, keys: impl Into<String>) -> Self {
         if let Self::Item { shortcut, .. } = &mut self {
             *shortcut = Some(keys.into());
+        }
+        self
+    }
+
+    /// Whether it can be run now. For menus whose entries always stay in
+    /// place (the menu bar); others leave out what does not apply.
+    #[must_use]
+    pub fn enabled(mut self, on: bool) -> Self {
+        if let Self::Item { enabled, .. } = &mut self {
+            *enabled = on;
         }
         self
     }
@@ -209,6 +222,7 @@ impl<M> Menu<M> {
                         shortcut,
                         mark,
                         remove,
+                        enabled,
                         on,
                     } => Entry::Item {
                         key,
@@ -218,6 +232,7 @@ impl<M> Menu<M> {
                         shortcut,
                         mark,
                         remove: remove.map(&f),
+                        enabled,
                         on: f(on),
                     },
                     Entry::Separator => Entry::Separator,
@@ -258,6 +273,8 @@ pub struct State<M> {
     menu: Menu<M>,
     /// Entry index chosen with the keyboard (or last hovered).
     active: Option<usize>,
+    /// Which menu of the window's menu bar it is, if one of those.
+    bar: Option<usize>,
 }
 
 /// What happened: run a message, close, or nothing yet.
@@ -274,7 +291,27 @@ impl<M: Clone> State<M> {
             at: Some(at),
             menu,
             active: None,
+            bar: None,
         }
+    }
+
+    /// Menu `i` of the menu bar, under its title at `at`; `by_key`: the
+    /// first item is highlighted, for the arrow keys.
+    pub fn of_bar(i: usize, at: Point, menu: Menu<M>, by_key: bool) -> Self {
+        let mut s = Self {
+            bar: Some(i),
+            ..Self::open(at, menu)
+        };
+        if by_key {
+            let first = s.items().next();
+            s.active = first;
+        }
+        s
+    }
+
+    /// Which menu of the menu bar it is.
+    pub fn bar(&self) -> Option<usize> {
+        self.bar
     }
 
     #[cfg(test)]
@@ -299,6 +336,7 @@ impl<M: Clone> State<M> {
             at: None,
             menu,
             active: None,
+            bar: None,
         };
         let first = s.items().next();
         s.active = first;
@@ -310,13 +348,15 @@ impl<M: Clone> State<M> {
             .entries
             .iter()
             .enumerate()
-            .filter(|(_, e)| matches!(e, Entry::Item { .. }))
+            .filter(|(_, e)| matches!(e, Entry::Item { enabled: true, .. }))
             .map(|(i, _)| i)
     }
 
     fn run(&self, i: usize) -> Outcome<M> {
         match self.menu.entries.get(i) {
-            Some(Entry::Item { on, .. }) => Outcome::Run(on.clone()),
+            Some(Entry::Item {
+                on, enabled: true, ..
+            }) => Outcome::Run(on.clone()),
             _ => Outcome::None,
         }
     }
@@ -385,6 +425,11 @@ impl<M: Clone> State<M> {
         }
     }
 
+    /// The title in the box. A menu of the menu bar opens under its own.
+    fn heading(&self) -> Option<&str> {
+        self.bar.is_none().then_some(self.menu.title.as_str())
+    }
+
     /// Width and height the menu takes.
     fn extent(&self, t: &Tokens) -> (f32, f32) {
         let row_h = t.row(1.6);
@@ -406,7 +451,7 @@ impl<M: Clone> State<M> {
                 Entry::Separator => 0,
                 Entry::Heading(name) => columns(name),
             })
-            .chain(std::iter::once(columns(&self.menu.title)))
+            .chain(self.heading().map(columns))
             .max()
             .unwrap_or(10);
         // Shortcuts get a column of their own, two columns from the labels.
@@ -432,7 +477,7 @@ impl<M: Clone> State<M> {
                 Entry::Separator => SEPARATOR_H,
             })
             .sum::<f32>()
-            + row_h
+            + self.heading().map_or(0.0, |_| row_h)
             + 2.0 * t.look.extra_gap
             + 8.0;
         // The look's room beside the rows and inside them.
@@ -459,11 +504,11 @@ impl<M: Clone> State<M> {
     fn menu_box<'a>(&'a self, t: &'a Tokens, width: f32) -> Element<'a, Message> {
         let row_h = t.row(1.6);
         let mut list = Column::new()
-            .push(
-                container(dim(t, self.menu.title.clone()).wrapping(Wrapping::None))
+            .push(self.heading().map(|title| {
+                container(dim(t, title.to_owned()).wrapping(Wrapping::None))
                     .center_y(Length::Fixed(row_h))
-                    .padding(t.pad(0.0, 8.0)),
-            )
+                    .padding(t.pad(0.0, 8.0))
+            }))
             .width(Length::Fixed(width - 2.0 * t.look.extra_gap));
         let line = if t.look.neutral_controls {
             t.border
@@ -497,9 +542,11 @@ impl<M: Clone> State<M> {
                     shortcut,
                     mark,
                     remove,
+                    enabled,
                     ..
                 } => {
                     let color = match tone {
+                        _ if !enabled => t.dim,
                         Tone::Normal => t.fg,
                         Tone::Caution => t.warning(),
                         Tone::Delete => t.error(),
@@ -511,7 +558,12 @@ impl<M: Clone> State<M> {
                     } else {
                         t.action(label)
                     };
-                    let key = colored(t, key.to_string(), t.control(t.accent()));
+                    let key_color = if *enabled {
+                        t.control(t.accent())
+                    } else {
+                        t.dim
+                    };
+                    let key = colored(t, key.to_string(), key_color);
                     // The key leads as in a TUI, or ends the row as a
                     // desktop menu's shortcut does.
                     let (lead, trail) = if t.look.neutral_controls {
@@ -545,16 +597,20 @@ impl<M: Clone> State<M> {
                     .push((remove.is_none() && removable).then(|| Space::new().width(cross)))
                     .spacing(10)
                     .align_y(iced::alignment::Vertical::Center);
-                    let item = mouse_area(
-                        button(line)
-                            .width(Length::Fill)
-                            .height(Length::Fixed(row_h))
-                            .padding(t.pad(1.0, 8.0))
-                            .style(style::row_button(t, self.active == Some(i)))
-                            .on_press(Message::Pick(i)),
-                    )
-                    .on_enter(Message::Hover(i))
-                    .on_exit(Message::Unhover(i));
+                    let line = button(line)
+                        .width(Length::Fill)
+                        .height(Length::Fixed(row_h))
+                        .padding(t.pad(1.0, 8.0))
+                        .style(style::row_button(t, self.active == Some(i)))
+                        .on_press_maybe(enabled.then_some(Message::Pick(i)));
+                    let item: Element<'a, Message> = if *enabled {
+                        mouse_area(line)
+                            .on_enter(Message::Hover(i))
+                            .on_exit(Message::Unhover(i))
+                            .into()
+                    } else {
+                        line.into()
+                    };
                     crate::widgets::tip_right(t, item, hint.clone())
                 }
             });
@@ -726,6 +782,20 @@ mod tests {
         assert!(headed.extent(&t).1 > plain.extent(&t).1);
         let _ = headed.key(Key::Down);
         assert_eq!(headed.key(Key::Enter), Outcome::Run(1));
+    }
+
+    #[test]
+    fn a_disabled_entry_keeps_its_row_but_never_runs() {
+        let t = crate::theme::preset("dark");
+        let mut m = menu();
+        let height = m.extent(&t).1;
+        let first = m.menu.entries.remove(0);
+        m.menu.entries.insert(0, first.enabled(false));
+        assert!((m.extent(&t).1 - height).abs() < f32::EPSILON);
+        assert_eq!(m.key(Key::Char('b')), Outcome::None);
+        assert_eq!(m.update(Message::Pick(0)), Outcome::None);
+        let _ = m.key(Key::Down);
+        assert_eq!(m.key(Key::Enter), Outcome::Run(2), "the arrows skip it");
     }
 
     #[test]

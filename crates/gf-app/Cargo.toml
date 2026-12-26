@@ -46,8 +46,12 @@ memory-stats = { version = "1", optional = true }
 [target.'cfg(target_os = "macos")'.dependencies]
 # Reads app bundles' Info.plist to find installed editors.
 plist = "1"
+# gf's menus in the menu bar.
+gf-macos-menu.workspace = true
 # Holds back the menu's Quit to ask first.
 gf-macos-quit.workspace = true
+# Notices when the UI thread is held.
+gf-macos-runloop.workspace = true
 
 [target.'cfg(windows)'.dependencies]
 # Reads the uninstall entries that say where editors are installed.
