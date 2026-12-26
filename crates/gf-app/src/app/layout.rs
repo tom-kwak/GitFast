@@ -9,7 +9,8 @@ use super::focus::{self, Modal};
 use super::{App, Message, Shortcut};
 use crate::feature::{Cx, Feature};
 use crate::features::{
-    diff_view, repo_picker, status_line, tab_switcher, tabs, terminal, toolbar, welcome, worktrees,
+    diff_view, menu_bar, repo_picker, status_line, tab_switcher, tabs, terminal, toolbar, welcome,
+    worktrees,
 };
 use crate::nav::Pane;
 use crate::repo_tab::{OpenedTab, RepoTab};
@@ -365,6 +366,16 @@ impl App {
         };
 
         let mut layout = column![
+            self.menus_in_window.then(|| {
+                // The outer window clears shell focus first: a menu leaves
+                // the keyboard with the shell.
+                let titles = widgets::press::on_press_first(
+                    menu_bar::view(t, None).map(Message::MenuBar),
+                    self.terminal_focused
+                        .then_some(Message::TerminalFocus(true)),
+                );
+                container(titles).width(Length::Fill).style(style::bar(t))
+            }),
             tabs::view(t, &self.tabs, self.active, self.tab_list.is_some(),).map(Message::Tabs)
         ]
         .height(Length::Fill);
@@ -546,9 +557,23 @@ impl App {
         let menu_layer: Element<'_, Message> = match (&self.menu, &self.tab_list, undo_list) {
             // Its own layer takes presses like `opaque`, but lets a right-click
             // outside the menu through to the row it lands on.
-            (Some(menu), _, _) => menu.view(t).map(Message::Menu),
+            (Some(menu), _, _) => {
+                // The titles again, over the layer that covers them.
+                let titles = menu.bar().map_or_else(empty, |open| {
+                    menu_bar::view(t, Some(open)).map(Message::MenuBar)
+                });
+                stack![menu.view(t).map(Message::Menu), titles].into()
+            }
             (None, Some(list), _) => {
-                opaque(list.view(t, &self.tabs, self.active).map(Message::TabList))
+                let above = if self.menus_in_window {
+                    menu_bar::height(t)
+                } else {
+                    0.0
+                };
+                opaque(
+                    list.view(t, &self.tabs, self.active, above)
+                        .map(Message::TabList),
+                )
             }
             (None, None, Some((list, history))) => {
                 opaque(list.view(t, history).map(Message::UndoList))

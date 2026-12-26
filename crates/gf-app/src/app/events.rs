@@ -86,6 +86,8 @@ pub enum Shortcut {
     /// ⌘A outside text fields: every line of the diff in focus, or every
     /// working tree file.
     SelectAll,
+    /// F10, or Alt and a title's letter: menu `i` of the window's menu bar.
+    MenuBar(usize),
     Quit,
 }
 
@@ -236,6 +238,18 @@ fn shortcut(
         Some(TerminalKey::Split) => return Some(Shortcut::SplitTerminal),
         Some(TerminalKey::Pane { back }) => return Some(Shortcut::PaneTerminal { back }),
         None => {}
+    }
+    if status != event::Status::Captured
+        && let Some(letter) = crate::platform::keys::menu_bar_key(key, modifiers, physical)
+    {
+        let titles = &crate::features::menu_bar::TITLES;
+        return match letter {
+            None => Some(Shortcut::MenuBar(0)),
+            Some(letter) => titles
+                .iter()
+                .position(|(_, l)| *l == letter)
+                .map(Shortcut::MenuBar),
+        };
     }
     // ⌃⇥ (Ctrl+Tab everywhere; on macOS ⌘ is a different key).
     if modifiers.control()

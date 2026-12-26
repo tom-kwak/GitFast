@@ -6,6 +6,7 @@
 //! what gf did before platform support existed.
 //!
 //! - [`keys`]: shortcut labels (`⌘⇧K` on macOS, `Ctrl+Shift+K` elsewhere)
+//! - [`menu`]: the app's menus in the system's menu bar, where there is one
 //! - [`home_dir`], [`is_path_sep`]: user paths
 //! - [`FILE_MANAGER`], [`reveal`]: showing a file in the file manager
 //! - [`looks_like_path`]: typed text that names a folder (`C:\x` on Windows)
@@ -19,6 +20,7 @@
 
 pub mod editors;
 pub mod keys;
+pub mod menu;
 pub mod quit;
 pub mod update;
 
@@ -31,6 +33,15 @@ pub const FILE_MANAGER: &str = if cfg!(target_os = "macos") {
     "File Explorer"
 } else {
     "file manager"
+};
+
+/// The menu bar's item that shows the repository's folder there.
+pub const REVEAL_FOLDER: &str = if cfg!(target_os = "macos") {
+    "reveal in Finder"
+} else if cfg!(windows) {
+    "reveal in File Explorer"
+} else {
+    "reveal in file manager"
 };
 
 /// The user's home folder: `HOME`, or `USERPROFILE` on Windows (which
