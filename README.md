@@ -70,7 +70,8 @@ Code, Codex and Copilot CLI.
 - **Review its turn**: a diff of the files it changed between your prompt and
   its answer.
 - **Compare with the base**, and see which files another worktree changed too.
-- **Merge and clean up**: the worktree and its branch are removed.
+- **Merge and clean up**: merge it into its base, and remove the worktree and
+  its branch in the same step if you like.
 
 <details>
 <summary><b>How agents work in gf</b></summary>
@@ -140,7 +141,7 @@ brings them back, with or without an agent:
 3. **See them all**: one panel shows every worktree's state, its unmerged
    commits, and which files it shares with another.
 4. **Bring it back**: compare it with its base, take the base's new commits,
-   then merge it and remove the worktree and its branch.
+   then merge it, and remove the worktree and its branch if you like.
 
 <p align="center">
   <picture>
@@ -162,8 +163,8 @@ brings them back, with or without an agent:
   differ, so merging may conflict. A worktree is also warned when its base branch, checked
   out in another worktree, changed the files it edits.
 - **Branch status**: commits not yet in the base (`unmerged`), commits the
-  base got since (`new`), and the upstream distance (`↑2 ↓1`, `⊘` when never
-  pushed).
+  base got since (`new`), and the upstream distance (`↑2 ↓1`) of
+  the selected one.
 - **Stays on its branch**: gf asks before a linked worktree switches to
   another branch, and can create a new branch without switching.
 - **Ready to run**: a new worktree gets the git-ignored files (`.env` …)
@@ -215,7 +216,7 @@ account, no cloud, and no agent required.
 </p>
 
 - **History graph** drawn in text with branch and tag labels. Long parent
-  lines fold into arrows (`↓`, `↑N`) so the graph stays narrow. One
+  lines are cut into links (`↓a1b2c3d`) so the graph stays narrow. One
   search finds commits by message or hash and the histories of files.
 - **Working tree**: stage files, hunks or single lines, commit and amend. If
   git has no name and email yet, gf asks for them before the first commit.
