@@ -570,6 +570,17 @@ impl Ui {
         self.run(messages, true).await
     }
 
+    /// One mouse event at `at`; the window is drawn again after it.
+    pub async fn mouse(&mut self, at: Point, event: mouse::Event) -> Effects {
+        let messages = {
+            let mut sim = self.simulator();
+            sim.point_at(at);
+            sim.simulate([iced::Event::Mouse(event)]);
+            sim.into_messages().collect()
+        };
+        self.run(messages, true).await
+    }
+
     pub async fn drag(&mut self, from: Point, to: Point) -> Effects {
         // The window is drawn again between the steps, as it would be.
         let step = |ui: &Self, at: Point, event: mouse::Event| -> Vec<Message> {

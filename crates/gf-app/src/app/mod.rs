@@ -48,6 +48,8 @@ mod layout;
 mod mem_bench;
 mod menu_bar;
 mod new_menu;
+#[cfg(test)]
+mod opened_tabs_tests;
 mod ops;
 mod outputs;
 mod permission_watch;
@@ -99,7 +101,7 @@ use crate::features::{
     sidebar, tab_list, tab_switcher, tabs, terminal, toolbar, welcome, worktrees,
 };
 use crate::nav::Pane;
-use crate::repo_tab::{History, RepoTab, Snapshot};
+use crate::repo_tab::{History, OpenedTab, RepoTab, Snapshot};
 use crate::theme::{self, Tokens};
 
 /// How long the app is busy before the status line says `working`.
@@ -292,6 +294,8 @@ pub enum Message {
     /// The Files tab: opened, or brought to the front.
     ShowFiles,
     CloseFiles,
+    /// An opened tab of the main area was dragged to the place of another.
+    MoveOpenedTab(OpenedTab, OpenedTab),
     /// The Files tab of this repository.
     Files(gf_core::model::RepoId, crate::features::files::Message),
     Commit(commit_box::Message),
@@ -941,6 +945,9 @@ impl App {
         // Any message may have brought a tab to the front or queued a read.
         self.settle_agents();
         self.pace_shells();
+        for tab in &mut self.tabs {
+            tab.settle_opened_tabs();
+        }
         let task = Task::batch([
             task,
             self.snapshot_ended_turns(),
@@ -1389,6 +1396,12 @@ impl App {
             Message::CloseRequests => self.close_requests(),
             Message::ShowFiles => self.show_files(),
             Message::CloseFiles => self.close_files(),
+            Message::MoveOpenedTab(moved, to) => {
+                if let Some(tab) = self.active_tab_mut() {
+                    tab.move_opened_tab(moved, to);
+                }
+                Task::none()
+            }
             Message::Files(id, m) => self.on_files(id, m),
             Message::Commit(m) => {
                 let Some(tab) = self.active_tab_mut() else {
@@ -2022,6 +2035,12 @@ impl App {
                     self.active.wrapping_sub(1)
                 };
                 self.move_tab(self.active, to)
+            }
+            Shortcut::MoveOpenedTab { right } => {
+                if let Some(tab) = self.active_tab_mut() {
+                    tab.shift_opened_tab(right);
+                }
+                Task::none()
             }
             Shortcut::CloseTab => self.close_tab(self.active),
             Shortcut::Refresh => self.refresh_active(),

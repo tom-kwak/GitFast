@@ -192,6 +192,7 @@ impl App {
                 lines.push(format!(
                     "in a shell: {TERMINAL_FIND} find · Enter / {TERMINAL_FIND_OLDER} previous (up) · ⇧Enter / {TERMINAL_FIND_NEWER} next · ⌥⌘C/W/R case/word/regex · Esc closes, the match stays selected"
                 ));
+                lines.push("main area: drag a tab opened from + (or ⌘⌥[ / ⌘⌥]) to move it".into());
                 lines.push("refs: ⌘-click marks branches · ⇧-click or ⇧↑/↓ selects a range · . then d reviews deletion".into());
                 lines.push(
                     "file lists: T switches list / tree · ↑/↓ skip open folders · - folds the current folder · Enter unfolds".into(),

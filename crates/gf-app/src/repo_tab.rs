@@ -2,6 +2,7 @@
 //! file watcher, and per-repository feature state (selection, collapsed
 //! sections, commit draft...), so switching tabs preserves everything.
 
+mod opened;
 mod refresh;
 
 use std::sync::Arc;
@@ -21,6 +22,7 @@ use crate::features::{changes, commit_box, diff_view, history, sidebar, worktree
 use crate::paged::Paged;
 use crate::theme::TextWidth;
 
+pub use opened::OpenedTab;
 use refresh::Refresh;
 
 /// Commits per history page: the list starts with this many and loads
@@ -1052,6 +1054,8 @@ pub struct RepoTab {
     /// The Files tab (`+`). Like the terminal's, it is in front of the Git
     /// view, which stays as it was ([`Self::git_view`]).
     pub files: crate::features::files::State,
+    /// The order of the main area's opened tabs ([`Self::opened_tabs`]).
+    opened_order: Vec<OpenedTab>,
     /// The file viewer with unsaved edits, while another tab is shown.
     pub parked_viewer: Option<crate::features::code_view::State>,
 }
@@ -1147,6 +1151,7 @@ impl RepoTab {
             work_tips: None,
             find_in_files: Default::default(),
             files: Default::default(),
+            opened_order: Vec::new(),
             parked_viewer: None,
             commit: commit_box::State::default(),
             identity: None,
