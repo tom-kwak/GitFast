@@ -9,7 +9,7 @@
 //! ───────────────────────────────────────
 //!  ◉ feature/payment              EDITING 1m
 //!      3 uncommitted · ⚠ 1 file also changed in main
-//!      ⎇ main ← 4 to merge · 2 new
+//!      ⎇ main ← 4 unmerged · 2 new
 //! ```
 //!
 //! The main tree stays on top; the linked ones scroll below a
@@ -21,7 +21,7 @@
 //!
 //! - Name line: branch, lock, and one word for what the tree is up to
 //!   ([`Phase`]: `CONFLICT`, `EDITING` for file or staging changes in the last
-//!   2 minutes, `UNCOMMITTED`, `TO MERGE`, `MERGED`, `BEHIND`, `CLEAN`,
+//!   2 minutes, `UNCOMMITTED`, `UNMERGED`, `MERGED`, `BEHIND`, `CLEAN`,
 //!   `MISSING` / `ERROR`, or `REMOVING…` from the confirmation until git
 //!   has deleted its folder, which can take seconds). `●`
 //!   marks the tree this tab shows and a dim `◉` marks one open in another
@@ -1442,14 +1442,7 @@ impl State {
             ));
         }
         if let Some(p) = phase(c, now) {
-            let (word, color) = match p {
-                Phase::Missing | Phase::Error | Phase::Conflict => (p.word(), t.error()),
-                Phase::Editing | Phase::Uncommitted => (p.word(), t.warning()),
-                Phase::Merged => (p.word(), t.success()),
-                Phase::Removing | Phase::ToMerge | Phase::Behind | Phase::Clean => {
-                    (p.word(), t.dim)
-                }
-            };
+            let (word, color) = (p.word(), p.color(t));
             let word = if p == Phase::Uncommitted && cols < 24 {
                 "CHANGED"
             } else {
@@ -1729,7 +1722,7 @@ enum Phase {
     Merged,
     /// Committed work the base lacks. It claims no more than that: tests,
     /// reviews and an agent still at work are not looked at.
-    ToMerge,
+    Unmerged,
     Behind,
     Clean,
 }
@@ -1744,9 +1737,21 @@ impl Phase {
             Self::Editing => "EDITING",
             Self::Uncommitted => "UNCOMMITTED",
             Self::Merged => "MERGED",
-            Self::ToMerge => "TO MERGE",
+            Self::Unmerged => "UNMERGED",
             Self::Behind => "BEHIND",
             Self::Clean => "CLEAN",
+        }
+    }
+
+    /// Gray is for trees with nothing left to do: work the base lacks must
+    /// not look like `CLEAN`.
+    fn color(self, t: &Tokens) -> iced::Color {
+        match self {
+            Self::Missing | Self::Error | Self::Conflict => t.error(),
+            Self::Editing | Self::Uncommitted => t.warning(),
+            Self::Unmerged => t.pending(),
+            Self::Merged => t.success(),
+            Self::Removing | Self::Behind | Self::Clean => t.dim,
         }
     }
 
@@ -1760,7 +1765,7 @@ impl Phase {
             Self::Editing => "Editing: its files changed in the last 2 minutes".into(),
             Self::Uncommitted => "Uncommitted: it has changes that are not committed yet".into(),
             Self::Merged => format!("Merged: all its work is in {base}; safe to remove"),
-            Self::ToMerge => format!("To merge: its work is committed but not in {base} yet"),
+            Self::Unmerged => format!("Unmerged: its work is committed but not in {base} yet"),
             Self::Behind => format!("Behind: {base} has new commits this branch lacks"),
             Self::Clean => "Clean: nothing to commit or merge".into(),
         }
@@ -1788,7 +1793,7 @@ fn phase(c: &Card, now: SystemTime) -> Option<Phase> {
     } else if s.merged() {
         Phase::Merged
     } else if s.base.is_some() && s.ahead_of_base > 0 {
-        Phase::ToMerge
+        Phase::Unmerged
     } else if s.base.is_some() && s.behind_base > 0 {
         Phase::Behind
     } else {
@@ -1952,7 +1957,7 @@ fn changes_parts(c: &Card, room: usize) -> Vec<(String, Part)> {
 }
 
 /// The title above a card, about the branch the tree merges into:
-/// `⎇ main ← 3 to merge · 3 new`. Whether the base is a guess is in the
+/// `⎇ main ← 3 unmerged · 3 new`. Whether the base is a guess is in the
 /// details. The tree on the base itself has no title.
 fn title_parts(c: &Card) -> Vec<(String, Part)> {
     let dim = |s: &str| vec![(s.to_owned(), Part::Dim)];
@@ -1977,7 +1982,7 @@ fn title_parts(c: &Card) -> Vec<(String, Part)> {
     } else {
         let start = parts.len();
         if s.ahead_of_base > 0 {
-            parts.push((format!("{} to merge", s.ahead_of_base), Part::Dim));
+            parts.push((format!("{} unmerged", s.ahead_of_base), Part::Dim));
         }
         if s.behind_base > 0 {
             if parts.len() > start {
@@ -2695,16 +2700,16 @@ mod tests {
         st.behind_base = 2;
         loaded(&mut s, vec![("/a", st.clone())]);
         let parts = title_parts(&s.cards()[1]);
-        assert_eq!(text(parts.clone()), "⎇ main ← 4 to merge · 2 new");
+        assert_eq!(text(parts.clone()), "⎇ main ← 4 unmerged · 2 new");
         assert_eq!(parts[0].1, Part::Base);
         // Narrow: whole pieces go from the end, the arrow with the last.
-        assert_eq!(text(fit_parts(parts.clone(), 20)), "⎇ main ← 4 to merge");
+        assert_eq!(text(fit_parts(parts.clone(), 20)), "⎇ main ← 4 unmerged");
         assert_eq!(text(fit_parts(parts, 8)), "⎇ main");
         st.base_guessed = true;
         loaded(&mut s, vec![("/a", st.clone())]);
         assert_eq!(
             title(&s, 1),
-            "⎇ main ← 4 to merge · 2 new",
+            "⎇ main ← 4 unmerged · 2 new",
             "the guess shows only in the details"
         );
         st.base_guessed = false;
@@ -2725,13 +2730,13 @@ mod tests {
         st.ahead_of_base = 4;
         loaded(&mut s, vec![("/a", st.clone())]);
         let parts = |st: &WorktreeStatus| selected_parts(&s.cards()[1], st);
-        assert_eq!(text(parts(&st)), "⎇ main ← 4 to merge", "no upstream");
+        assert_eq!(text(parts(&st)), "⎇ main ← 4 unmerged", "no upstream");
         st.upstream = Some("origin/a".into());
-        assert_eq!(text(parts(&st)), "⎇ main ← 4 to merge", "in sync");
+        assert_eq!(text(parts(&st)), "⎇ main ← 4 unmerged", "in sync");
         st.ahead = 2;
         st.behind = 1;
-        assert_eq!(text(parts(&st)), "⎇ main ← 4 to merge · ↑2 ↓1");
-        assert_eq!(text(fit_parts(parts(&st), 20)), "⎇ main ← 4 to merge");
+        assert_eq!(text(parts(&st)), "⎇ main ← 4 unmerged · ↑2 ↓1");
+        assert_eq!(text(fit_parts(parts(&st), 20)), "⎇ main ← 4 unmerged");
     }
 
     #[test]
@@ -2813,6 +2818,24 @@ mod tests {
     }
 
     #[test]
+    fn unmerged_work_does_not_look_clean_uncommitted_or_merged() {
+        for name in [
+            "dark",
+            "light",
+            "modern-dark",
+            "modern-light",
+            "studio-dark",
+            "studio-light",
+        ] {
+            let t = crate::theme::preset(name);
+            let color = Phase::Unmerged.color(&t);
+            for other in [Phase::Clean, Phase::Uncommitted, Phase::Merged] {
+                assert_ne!(color, other.color(&t), "{name}: {other:?}");
+            }
+        }
+    }
+
+    #[test]
     fn one_word_says_what_a_tree_is_up_to_problems_first() {
         let now = SystemTime::UNIX_EPOCH + Duration::from_secs(10_000);
         let mut s = state();
@@ -2827,7 +2850,7 @@ mod tests {
         assert_eq!(at(&s), Some(Phase::Behind));
         st.ahead_of_base = 1;
         loaded(&mut s, vec![("/a", st.clone())]);
-        assert_eq!(at(&s), Some(Phase::ToMerge));
+        assert_eq!(at(&s), Some(Phase::Unmerged));
         st.unstaged = 1;
         st.last_activity = Some(now - Duration::from_secs(600));
         loaded(&mut s, vec![("/a", st.clone())]);

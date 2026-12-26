@@ -6,6 +6,7 @@
 //! results for a closed search or an older query are dropped.
 
 use std::cmp::Reverse;
+use std::ops::Range;
 use std::path::{Path, PathBuf};
 use std::sync::Arc;
 
@@ -63,8 +64,15 @@ impl Index {
             .iter()
             .enumerate()
             .filter_map(|(candidate, entry)| {
-                fuzzy::score(&needle, &entry.key)
-                    .map(|(score, marks)| (score, Hit { candidate, marks }))
+                fuzzy::score(&needle, &entry.key).map(|(score, marks)| {
+                    (
+                        score,
+                        Hit {
+                            candidate,
+                            marks: byte_ranges(&entry.key, &marks),
+                        },
+                    )
+                })
             })
             .collect();
         scored.sort_by_key(|(score, _)| Reverse(*score));
@@ -75,7 +83,25 @@ impl Index {
 #[derive(Debug, Clone, PartialEq, Eq)]
 pub struct Hit {
     pub candidate: usize,
-    pub marks: Vec<usize>,
+    /// Byte ranges of the matches in the path.
+    pub marks: Vec<Range<usize>>,
+}
+
+/// Runs of the characters at `chars` (in order), as byte ranges of `text`.
+fn byte_ranges(text: &str, chars: &[usize]) -> Vec<Range<usize>> {
+    let mut next = chars.iter().copied().peekable();
+    let mut out: Vec<Range<usize>> = Vec::new();
+    for (i, (at, c)) in text.char_indices().enumerate() {
+        if next.next_if_eq(&i).is_none() {
+            continue;
+        }
+        let end = at + c.len_utf8();
+        match out.last_mut() {
+            Some(last) if last.end == at => last.end = end,
+            _ => out.push(at..end),
+        }
+    }
+    out
 }
 
 #[derive(Debug, Clone)]
@@ -264,7 +290,7 @@ impl State {
         self.cache.as_ref()?.1.label(hit.candidate)
     }
 
-    pub fn marks_for_hit(&self, row: usize) -> Option<&[usize]> {
+    pub fn marks_for_hit(&self, row: usize) -> Option<&[Range<usize>]> {
         self.hits.get(row).map(|hit| hit.marks.as_slice())
     }
 
@@ -323,6 +349,12 @@ mod tests {
     }
 
     #[test]
+    fn matched_letters_become_byte_ranges_of_the_path() {
+        assert_eq!(byte_ranges("기능/login", &[1, 3, 4]), [3..6, 7..9]);
+        assert!(byte_ranges("a.rs", &[]).is_empty());
+    }
+
+    #[test]
     fn same_name_files_are_matched_by_their_full_paths() {
         let index = Index::prepare(vec![
             PathBuf::from("src/lib.rs"),
@@ -337,15 +369,15 @@ mod tests {
     }
 
     fn marked(index: &Index, hit: &Hit) -> String {
-        let label: Vec<char> = index.label(hit.candidate).expect("label").chars().collect();
-        hit.marks.iter().map(|&i| label[i]).collect()
+        let label = index.label(hit.candidate).expect("label");
+        hit.marks.iter().map(|m| &label[m.clone()]).collect()
     }
 
     #[test]
     fn highlights_the_file_name_not_the_first_letters_from_the_left() {
         let index = Index::prepare(vec![PathBuf::from("src/core.rs")]);
         let hits = index.filter("core");
-        assert_eq!(hits[0].marks, vec![4, 5, 6, 7]);
+        assert_eq!(hits[0].marks.first(), Some(&(4..8)));
         assert_eq!(marked(&index, &hits[0]), "core");
     }
 
