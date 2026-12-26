@@ -3,12 +3,12 @@
 <head>
   <meta charset="utf-8">
   <meta name="viewport" content="width=device-width, initial-scale=1">
-  <title>gf: fast Git for parallel agents</title>
-  <meta name="description" content="A native Git GUI for macOS and Windows. Every branch gets its own worktree, terminal and coding agent, and gf shows how each one stands. Reads faster than the git CLI.">
+  <title>gf: agentic development in parallel worktrees</title>
+  <meta name="description" content="A complete Git client for macOS and Windows, built for agentic development: every branch gets its own worktree, terminal and coding agent, all in one window from the first prompt to the merge.">
   <link rel="canonical" href="https://tom-kwak.github.io/GitFast/">
   <meta property="og:type" content="website">
-  <meta property="og:title" content="gf: fast Git for parallel agents">
-  <meta property="og:description" content="A native Git GUI for macOS and Windows. Every branch gets its own worktree, terminal and coding agent, and gf shows how each one stands. Reads faster than the git CLI.">
+  <meta property="og:title" content="gf: agentic development in parallel worktrees">
+  <meta property="og:description" content="A complete Git client for macOS and Windows, built for agentic development: every branch gets its own worktree, terminal and coding agent, all in one window from the first prompt to the merge.">
   <meta property="og:url" content="https://tom-kwak.github.io/GitFast/">
   <meta property="og:image" content="https://tom-kwak.github.io/GitFast/assets/og.png">
   <meta name="twitter:card" content="summary_large_image">
@@ -25,9 +25,9 @@
       <a class="brand" href="index.html"><img src="assets/gf-icon.png?v=3" alt="">gf</a>
       <nav aria-label="Main">
         <a class="wide" href="#agents">Agents</a>
-        <a class="wide" href="#speed">Speed</a>
-        <a class="wide" href="#git">Git client</a>
         <a class="wide" href="#worktrees">Worktrees</a>
+        <a class="wide" href="#git">Git client</a>
+        <a class="wide" href="#speed">Speed</a>
         <a href="docs.html">Docs</a>
         <a class="wide" href="https://github.com/tom-kwak/GitFast">GitHub</a>
         <a class="btn" href="download.html">Download</a>
@@ -39,8 +39,8 @@
     <div class="hero">
       <div class="wrap hero-grid">
         <div class="hero-copy">
-          <h1>Fast Git for parallel agents</h1>
-          <p class="lede">Give every branch its own worktree, terminal and coding agent. gf shows which one is working, which one is done and which one needs you, in a native Git client that reads your repository <b>3 to 590 times faster than the <code>git</code> CLI</b>.</p>
+          <h1>Agentic development in parallel worktrees</h1>
+          <p class="lede">gf is <b>a complete Git client</b>, built for working on many branches at once: each in its own worktree, with its own terminal and coding agent, all in one window from the first prompt to the merge.</p>
           <div class="install" data-install>
           <div class="install-tabs" role="group" aria-label="Platform">
             <button type="button" data-os="unix">macOS or Git Bash</button>
@@ -96,7 +96,7 @@
       <div class="wrap">
         <div class="head">
           <h2>Run several agents without losing track</h2>
-          <p>In a worktree of its own, an agent cannot overwrite another’s files. gf follows each one from the first prompt to the merge. It works with Claude Code, Codex and Copilot CLI.</p>
+          <p>Give each task a worktree of its own, and no agent overwrites another’s files. gf follows each one from the first prompt to the merge. It works with Claude Code, Codex and Copilot CLI.</p>
         </div>
         <ol class="keys">
           <li><kbd>s</kbd><h3>Start one</h3><p>From a worktree’s card, in a new shell of that worktree. Or pick up a past session by its title, even one you ran in another terminal.</p></li>
@@ -107,6 +107,78 @@
           <li><kbd>m</kbd><h3>Merge and clean up</h3><p>The branch goes into its base, and the worktree and the branch are removed.</p></li>
         </ol>
         <p class="fine">Connect an agent once in Settings → AGENTS. gf asks before it adds its hook to the agent’s settings, and outside gf the hook does nothing. Prompts and code stay in memory; only session ids, titles and folders are saved. <a href="docs.html#agents">How it works</a></p>
+      </div>
+    </section>
+
+    <section id="worktrees" class="tint">
+      <div class="wrap">
+        <div class="head">
+          <h2>One worktree per branch, from start to merge</h2>
+          <p>Git worktrees let several branches be checked out at once, each in its own folder. No stashing, no switching. gf makes them, keeps them in view and brings them back, with or without an agent.</p>
+        </div>
+        <svg class="lanes" viewBox="0 0 1200 112" aria-hidden="true">
+          <g style="--c:var(--blue)"><path d="M0 96H1200"/><circle cx="40" cy="96" r="5"/><circle cx="120" cy="96" r="5"/><circle cx="560" cy="96" r="5"/></g>
+          <g style="--c:var(--accent)"><path d="M120 96C160 96 150 56 190 56H930C970 56 960 96 1000 96"/><circle cx="330" cy="56" r="5"/><circle cx="480" cy="56" r="5"/><circle cx="700" cy="56" r="5"/><circle cx="860" cy="56" r="5"/></g>
+          <g style="--c:var(--magenta)"><path d="M40 96C100 96 90 16 150 16H1040C1100 16 1090 96 1150 96"/><circle cx="240" cy="16" r="5"/><circle cx="420" cy="16" r="5"/><circle cx="620" cy="16" r="5"/><circle cx="780" cy="16" r="5"/><circle cx="940" cy="16" r="5"/></g>
+          <g style="--c:var(--blue)"><circle cx="1000" cy="96" r="5"/><circle cx="1150" cy="96" r="5"/></g>
+        </svg>
+        <ol class="flow">
+          <li><b>Branch out</b><kbd>n</kbd> makes a worktree for a new or existing branch. Ignored files listed in <code>.worktreeinclude</code>, such as <code>.env</code>, come along.</li>
+          <li><b>Work side by side</b>Each worktree has its own tab, restored at launch. <kbd>t</kbd> opens its terminal in the right folder, <kbd>e</kbd> your editor.</li>
+          <li><b>See them all</b><kbd>⌘⇧B</kbd> shows which commits are unmerged and which files a worktree shares with another.</li>
+          <li><b>Bring it back</b><kbd>u</kbd> takes the base’s new commits. <kbd>m</kbd> merges, then removes the worktree and its branch.</li>
+        </ol>
+        <figure class="shot">
+        <picture>
+          <source type="image/avif" media="(prefers-color-scheme: light)" srcset="assets/worktrees-light.avif">
+          <source type="image/avif" srcset="assets/worktrees.avif">
+          <img src="assets/worktrees.png" width="2560" height="1640" loading="lazy" alt="gf's worktrees panel with six worktrees of one repository, each with its state, beside the history graph and a commit's diff">
+        </picture>
+        <figcaption>One repository, six worktrees. The panel on the left shows how each branch stands.</figcaption>
+      </figure>
+      </div>
+    </section>
+
+    <section id="git">
+      <div class="wrap">
+        <div class="head">
+          <h2>A complete Git client</h2>
+          <p>gf does the everyday Git work too: stage, commit, rebase, cherry-pick, bisect and resolve conflicts, by keyboard or mouse. No account, no cloud, and no agent required.</p>
+        </div>
+        <div class="tour" data-tour>
+      <figure class="shot" data-tab="History">
+        <picture>
+          <source type="image/avif" media="(prefers-color-scheme: light)" srcset="assets/history-light.avif">
+          <source type="image/avif" srcset="assets/history.avif">
+          <img src="assets/history.png" width="2560" height="1640" loading="lazy" alt="The history graph with branch and tag labels, the refs panel, a commit's diff, and the commit's actions menu">
+        </picture>
+        <figcaption>Cherry-pick, revert, squash, reset, bisect or rebase from a commit’s menu. <kbd>⌘F</kbd> finds commits and the histories of files in one search.</figcaption>
+      </figure>
+      <figure class="shot" data-tab="Working tree">
+        <picture>
+          <source type="image/avif" media="(prefers-color-scheme: light)" srcset="assets/working-tree-light.avif">
+          <source type="image/avif" srcset="assets/working-tree.avif">
+          <img src="assets/working-tree.png" width="2560" height="1640" loading="lazy" alt="The working tree: one file staged, another's diff open, and a commit summary in the commit box">
+        </picture>
+        <figcaption>Stage files, hunks or single lines, then commit with <kbd>⌘↩</kbd>. Any file has blame.</figcaption>
+      </figure>
+      <figure class="shot" data-tab="Files">
+        <picture>
+          <source type="image/avif" media="(prefers-color-scheme: light)" srcset="assets/files-light.avif">
+          <source type="image/avif" srcset="assets/files.avif">
+          <img src="assets/files.png" width="2560" height="1640" loading="lazy" alt="The Files tab: the working tree as folders on the left, a TypeScript file open in the editor on the right">
+        </picture>
+        <figcaption>Read and edit any file of the working tree. <kbd>⌘⇧F</kbd> searches all of them and shows matches while it runs.</figcaption>
+      </figure>
+      <figure class="shot" data-tab="Conflicts">
+        <picture>
+          <source type="image/avif" media="(prefers-color-scheme: light)" srcset="assets/conflict-light.avif">
+          <source type="image/avif" srcset="assets/conflict.avif">
+          <img src="assets/conflict.png" width="2560" height="1640" loading="lazy" alt="The conflict resolver: the two sides of a file on the left and right, the editable result between them, with each change joined across the three">
+        </picture>
+        <figcaption>Take a side with <code>»</code> or <code>«</code>, or type in the result between them. Conflicts whose sides changed different words can be put together at once.</figcaption>
+      </figure>
+        </div>
       </div>
     </section>
 
@@ -146,78 +218,6 @@
       </div>
     </section>
 
-    <section id="git">
-      <div class="wrap">
-        <div class="head">
-          <h2>A complete Git client</h2>
-          <p>Everything you do in Git every day, by keyboard or mouse. No account, no cloud, and no agent required.</p>
-        </div>
-        <div class="tour" data-tour>
-      <figure class="shot" data-tab="History">
-        <picture>
-          <source type="image/avif" media="(prefers-color-scheme: light)" srcset="assets/history-light.avif">
-          <source type="image/avif" srcset="assets/history.avif">
-          <img src="assets/history.png" width="2560" height="1640" loading="lazy" alt="The history graph with branch and tag labels, the refs panel, a commit's diff, and the commit's actions menu">
-        </picture>
-        <figcaption>Cherry-pick, revert, squash, reset, bisect or rebase from a commit’s menu. <kbd>⌘F</kbd> finds commits and the histories of files in one search.</figcaption>
-      </figure>
-      <figure class="shot" data-tab="Working tree">
-        <picture>
-          <source type="image/avif" media="(prefers-color-scheme: light)" srcset="assets/working-tree-light.avif">
-          <source type="image/avif" srcset="assets/working-tree.avif">
-          <img src="assets/working-tree.png" width="2560" height="1640" loading="lazy" alt="The working tree: one file staged, another's diff open, and a commit summary in the commit box">
-        </picture>
-        <figcaption>Stage files, hunks or single lines, then commit with <kbd>⌘↩</kbd>. Any file has blame.</figcaption>
-      </figure>
-      <figure class="shot" data-tab="Files">
-        <picture>
-          <source type="image/avif" media="(prefers-color-scheme: light)" srcset="assets/files-light.avif">
-          <source type="image/avif" srcset="assets/files.avif">
-          <img src="assets/files.png" width="2560" height="1640" loading="lazy" alt="The Files tab: the working tree as folders on the left, a TypeScript file open in the editor on the right">
-        </picture>
-        <figcaption>Read and edit any file of the working tree. <kbd>⌘⇧F</kbd> searches all of them and shows matches while it runs.</figcaption>
-      </figure>
-      <figure class="shot" data-tab="Conflicts">
-        <picture>
-          <source type="image/avif" media="(prefers-color-scheme: light)" srcset="assets/conflict-light.avif">
-          <source type="image/avif" srcset="assets/conflict.avif">
-          <img src="assets/conflict.png" width="2560" height="1640" loading="lazy" alt="The conflict resolver: the two sides of a file on the left and right, the editable result between them, with each change joined across the three">
-        </picture>
-        <figcaption>Take a side with <code>»</code> or <code>«</code>, or type in the result between them. Conflicts whose sides changed different words can be put together at once.</figcaption>
-      </figure>
-        </div>
-      </div>
-    </section>
-
-    <section id="worktrees" class="tint">
-      <div class="wrap">
-        <div class="head">
-          <h2>One worktree per branch, from start to merge</h2>
-          <p>Git worktrees let several branches be checked out at once, each in its own folder. No stashing, no switching. gf makes them, keeps them in view and brings them back.</p>
-        </div>
-        <svg class="lanes" viewBox="0 0 1200 112" aria-hidden="true">
-          <g style="--c:var(--blue)"><path d="M0 96H1200"/><circle cx="40" cy="96" r="5"/><circle cx="120" cy="96" r="5"/><circle cx="560" cy="96" r="5"/></g>
-          <g style="--c:var(--accent)"><path d="M120 96C160 96 150 56 190 56H930C970 56 960 96 1000 96"/><circle cx="330" cy="56" r="5"/><circle cx="480" cy="56" r="5"/><circle cx="700" cy="56" r="5"/><circle cx="860" cy="56" r="5"/></g>
-          <g style="--c:var(--magenta)"><path d="M40 96C100 96 90 16 150 16H1040C1100 16 1090 96 1150 96"/><circle cx="240" cy="16" r="5"/><circle cx="420" cy="16" r="5"/><circle cx="620" cy="16" r="5"/><circle cx="780" cy="16" r="5"/><circle cx="940" cy="16" r="5"/></g>
-          <g style="--c:var(--blue)"><circle cx="1000" cy="96" r="5"/><circle cx="1150" cy="96" r="5"/></g>
-        </svg>
-        <ol class="flow">
-          <li><b>Branch out</b><kbd>n</kbd> makes a worktree for a new or existing branch. Ignored files listed in <code>.worktreeinclude</code>, such as <code>.env</code>, come along.</li>
-          <li><b>Work side by side</b>Each worktree has its own tab, restored at launch. <kbd>t</kbd> opens its terminal in the right folder, <kbd>e</kbd> your editor.</li>
-          <li><b>See them all</b><kbd>⌘⇧B</kbd> shows which commits are unmerged and which files a worktree shares with another.</li>
-          <li><b>Bring it back</b><kbd>u</kbd> takes the base’s new commits. <kbd>m</kbd> merges, then removes the worktree and its branch.</li>
-        </ol>
-        <figure class="shot">
-        <picture>
-          <source type="image/avif" media="(prefers-color-scheme: light)" srcset="assets/worktrees-light.avif">
-          <source type="image/avif" srcset="assets/worktrees.avif">
-          <img src="assets/worktrees.png" width="2560" height="1640" loading="lazy" alt="gf's worktrees panel with six worktrees of one repository, each with its state, beside the history graph and a commit's diff">
-        </picture>
-        <figcaption>One repository, six worktrees. The panel on the left shows how each branch stands.</figcaption>
-      </figure>
-      </div>
-    </section>
-
     <section id="features">
       <div class="wrap">
         <div class="head"><h2>Also in the window</h2></div>
@@ -234,7 +234,7 @@
 
     <section class="close tint">
       <div class="wrap">
-        <h2>Open your biggest repository.</h2>
+        <h2>Give every branch its own worktree.</h2>
         <p class="lede">One command installs gf. The same command updates it.</p>
         <div class="install" data-install>
           <div class="install-tabs" role="group" aria-label="Platform">

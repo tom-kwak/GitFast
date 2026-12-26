@@ -4,11 +4,11 @@
   <meta charset="utf-8">
   <meta name="viewport" content="width=device-width, initial-scale=1">
   <title>gf documentation</title>
-  <meta name="description" content="How to install and use gf, the native Git GUI for macOS and Windows.">
+  <meta name="description" content="How to install and use gf, the Git client for agentic development in parallel worktrees on macOS and Windows.">
   <link rel="canonical" href="https://tom-kwak.github.io/GitFast/docs.html">
   <meta property="og:type" content="website">
   <meta property="og:title" content="gf documentation">
-  <meta property="og:description" content="How to install and use gf, the native Git GUI for macOS and Windows.">
+  <meta property="og:description" content="How to install and use gf, the Git client for agentic development in parallel worktrees on macOS and Windows.">
   <meta property="og:url" content="https://tom-kwak.github.io/GitFast/docs.html">
   <meta property="og:image" content="https://tom-kwak.github.io/GitFast/assets/og.png">
   <meta name="twitter:card" content="summary_large_image">
@@ -25,9 +25,9 @@
       <a class="brand" href="index.html"><img src="assets/gf-icon.png?v=3" alt="">gf</a>
       <nav aria-label="Main">
         <a class="wide" href="index.html#agents">Agents</a>
-        <a class="wide" href="index.html#speed">Speed</a>
-        <a class="wide" href="index.html#git">Git client</a>
         <a class="wide" href="index.html#worktrees">Worktrees</a>
+        <a class="wide" href="index.html#git">Git client</a>
+        <a class="wide" href="index.html#speed">Speed</a>
         <a href="docs.html" aria-current="page">Docs</a>
         <a class="wide" href="https://github.com/tom-kwak/GitFast">GitHub</a>
         <a class="btn" href="download.html">Download</a>
@@ -62,7 +62,7 @@
 
     <article class="prose">
       <h1>Documentation</h1>
-      <p class="lede">gf is a native Git GUI for macOS and Windows. It reads your repository in-process with gitoxide, runs every write through your own <code>git</code>, and gives each branch you work on its own <a href="#worktrees">worktree</a>, tab and terminal. Everything here works without an AI agent; <a href="#agents">connecting one</a> is optional.</p>
+      <p class="lede">gf is a complete Git client for macOS and Windows, built for agentic development in parallel <a href="#worktrees">worktrees</a>: each branch you work on gets its own worktree, tab, terminal and coding agent. It reads your repository in-process with gitoxide and runs every write through your own <code>git</code>. Everything here works without an AI agent; <a href="#agents">connecting one</a> is optional.</p>
 
       <h2 id="install">Install</h2>
       <p>Copy the command for your system and paste it into a terminal. Run the same command again to update.</p>
@@ -335,8 +335,11 @@
           <tr><td><kbd>F12</kbd> (<kbd>⌘T</kbd> on macOS)</td><td>Show / hide the tab's shells</td></tr>
           <tr><td><kbd>⇧F12</kbd></td><td>Move the shells to a tab and back</td></tr>
           <tr><td><kbd>⌘⇧T</kbd>, <kbd>⌘⇧↑</kbd> / <kbd>⌘⇧↓</kbd></td><td>New shell, previous / next shell</td></tr>
+          <tr><td><kbd>⌘\</kbd> (<kbd>Ctrl+Shift+5</kbd>), <kbd>⌘⌥←</kbd> / <kbd>⌘⌥→</kbd> (<kbd>Alt+←</kbd> / <kbd>Alt+→</kbd>)</td><td>Split the shell, move between split shells</td></tr>
           <tr><td><kbd>⌘L</kbd></td><td>The <code>gf ❯</code> command line</td></tr>
           <tr><td><kbd>⌘F</kbd>, <kbd>⌘G</kbd> / <kbd>⌘⇧G</kbd></td><td>Find, next / previous match</td></tr>
+          <tr><td><kbd>⌘⇧F</kbd></td><td>Find in Files</td></tr>
+          <tr><td><kbd>⌥⌘B</kbd></td><td>Blame in the file viewer</td></tr>
           <tr><td><kbd>⌘,</kbd></td><td>Settings</td></tr>
         </tbody>
       </table></div>
