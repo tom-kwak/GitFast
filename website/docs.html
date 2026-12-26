@@ -16,7 +16,7 @@
   <link rel="preconnect" href="https://fonts.googleapis.com">
   <link rel="preconnect" href="https://fonts.gstatic.com" crossorigin>
   <link href="https://fonts.googleapis.com/css2?family=Geist:wght@400;500;600&amp;family=Geist+Mono:wght@400;500&amp;display=swap" rel="stylesheet">
-  <link rel="stylesheet" href="site.css?v=10">
+  <link rel="stylesheet" href="site.css?v=11">
 </head>
 <body>
   <a class="skip" href="#main">Skip to content</a>
@@ -94,6 +94,8 @@
       <p>Every panel can be driven by keyboard or mouse.</p>
       <ul>
         <li>The <strong>status line</strong> at the bottom shows the branch and the number of changes; click the count to open the working tree.</li>
+        <li>The <strong>tabs over the main area</strong> start with History and Working tree. What you open from <code>+</code> (requests, Files, a terminal) stands after them in the order you opened it; drag a tab, or press <kbd>⌘⌥[</kbd> / <kbd>⌘⌥]</kbd>, to move it.</li>
+        <li>The <strong>menus</strong> File, Edit and Help are in the menu bar on macOS and in a row above the tabs on Windows, where <kbd>F10</kbd> or <kbd>Alt</kbd> and a letter opens them.</li>
         <li>The <strong><code>gf ❯</code> line</strong> (<kbd>⌘L</kbd>) runs commands such as <code>commit</code> or <code>:theme studio-dark</code>. Type <code>?</code> there to list every key.</li>
         <li>The <strong>command log</strong> (<kbd>⌘J</kbd>) shows every git command gf ran, with its output, exit status and duration.</li>
       </ul>
@@ -143,6 +145,7 @@
 
       <h2 id="refs">Branches, tags and stashes</h2>
       <p>The refs panel (<kbd>⌘B</kbd>) lists them. Checkout, compare with the current branch (<kbd>c</kbd>), create a worktree (<kbd>w</kbd> or the <code>⌂</code> button), or delete.</p>
+      <p>A new branch starts at HEAD unless you pick another start from the list in its dialog: the base, a local or remote branch, or the commit or tag you opened it from. It tracks a remote branch only when both have the same name.</p>
       <p>Drag and drop works too: drop a branch on the checked-out branch to merge it or rebase onto it, or drop a commit to cherry-pick it.</p>
 
       <h2 id="remote">Fetch, pull and push</h2>
@@ -190,12 +193,22 @@
       <div class="table"><table>
         <thead><tr><th>Mark</th><th>State</th><th>Shown with it</th></tr></thead>
         <tbody>
-          <tr><td><code>◐</code> (blinking)</td><td>Working</td><td>The tool it runs, such as <code>Edit src/theme.ts</code></td></tr>
+          <tr><td><svg class="spinner" viewBox="0 0 16 16" role="img" aria-label="spinner"><circle cx="8" cy="8" r="5.6"/><path d="M8 2.4A5.6 5.6 0 0 1 12.85 10.8"/></svg> (a spinner)</td><td>Working</td><td>The tool it runs, such as <code>Edit src/theme.ts</code></td></tr>
           <tr><td><code>?</code></td><td>Asking for permission</td><td>The command it wants to run; the card gets a warning border</td></tr>
           <tr><td><code>✓</code></td><td>Done, not yet seen</td><td>The first line of its answer; clears when you look at the shell or pick the card</td></tr>
           <tr><td><code>○</code></td><td>Waiting for a prompt</td><td>Its last answer</td></tr>
         </tbody>
       </table></div>
+      <h3>What each one works on</h3>
+      <p>The line above the state names the agent's task: the name the agent gave its session, or your first prompt until then. It stays while the line below changes with every tool. A card with no agent shows its last session's name, dimmed.</p>
+      <p>Rest the pointer on an agent's lines to catch up without opening its shell: the task, what you last asked, its answer or its latest steps, its sub-agents, and how many files the turn changed.</p>
+      <figure class="shot">
+        <picture>
+          <source type="image/avif" media="(prefers-color-scheme: light)" srcset="assets/agent-recap-light.avif">
+          <source type="image/avif" srcset="assets/agent-recap.avif">
+          <img src="assets/agent-recap.png" width="2560" height="1640" loading="lazy" alt="Hovering an agent on a worktree card: its task, its answer, and how many steps its last turn took and files it changed">
+        </picture>
+      </figure>
       <ul>
         <li>The card's agent line has a tag with the agent's name and how long it has been in that state, such as <code>Claude 2m</code>.</li>
         <li>In the shell list the shell's name becomes the agent's (<code>Claude</code>), with the number of running sub-agents (<code>Claude ·3</code>).</li>
@@ -236,9 +249,9 @@
       <h2 id="worktrees">Parallel worktrees</h2>
       <p>A worktree checks a branch out in its own folder, so you can work on several branches at once without stashing or switching. gf makes them, opens each in a tab, and keeps all of them in the worktrees panel (<kbd>⌘⇧B</kbd>).</p>
       <ol>
-        <li><strong>Branch out</strong>: press <kbd>n</kbd> in the worktrees panel, or <kbd>w</kbd> on a branch in the refs panel, and name a new or existing branch. A new one starts at HEAD or at another branch you pick. Git-ignored files listed in <code>.worktreeinclude</code>, such as <code>.env</code>, are copied in. The folder goes in <code>&lt;repository&gt;-worktrees/</code> beside the main tree unless you pick another.</li>
+        <li><strong>Branch out</strong>: press <kbd>n</kbd> in the worktrees panel, or <kbd>w</kbd> on a branch in the refs panel, and name a new or existing branch. A new one starts at HEAD or at another start you pick from the list. Git-ignored files listed in <code>.worktreeinclude</code>, such as <code>.env</code>, are copied in. The folder goes in <code>&lt;repository&gt;-worktrees/</code> beside the main tree unless you pick another.</li>
         <li><strong>Work side by side</strong>: each worktree opens in its own tab, restored at launch. <kbd>t</kbd> opens its shell, <kbd>e</kbd> your editor.</li>
-        <li><strong>See them all</strong>: the panel shows each worktree's state, what it has to merge, and which files it shares with another.</li>
+        <li><strong>See them all</strong>: the panel shows each worktree's state, its unmerged commits, what its agent works on, and which files it shares with another.</li>
         <li><strong>Bring it back</strong>: <kbd>c</kbd> compares it with its base, <kbd>u</kbd> takes the base's new commits, <kbd>m</kbd> merges it and removes the worktree and its branch. <code>clean N</code> removes the merged ones.</li>
       </ol>
       <figure class="shot">
@@ -263,7 +276,7 @@
       <ul>
         <li><strong>Overlap warnings</strong>, such as <code>⚠ 2 files also changed in feature/search</code>, when another worktree changed the same files since the two split and they still differ.</li>
         <li><strong>Branch status</strong> shows unmerged commits and new commits on the base. The selected card and the base show the latest commit and upstream distance (<code>↑2 ↓1</code>, <code>⊘</code> when never pushed). Hover over the branch details for more information. A narrow card shortens <code>UNCOMMITTED</code> to <code>CHANGED</code> and uses <code>⚠ 2</code> for two shared files.</li>
-        <li><strong>Agent status</strong>: <a href="#agents">connect Claude Code, Codex or Copilot</a>, and the card shows whether the agent is working (<code>◐</code>), asking for permission (<code>?</code>), done (<code>✓</code>) or waiting (<code>○</code>).</li>
+        <li><strong>Agent status</strong>: <a href="#agents">connect Claude Code, Codex or Copilot</a>, and the card shows whether the agent is working (a spinner), asking for permission (<code>?</code>), done (<code>✓</code>) or waiting (<code>○</code>), and the task it works on.</li>
       </ul>
       <h3>Keys</h3>
       <div class="table"><table>
@@ -312,6 +325,7 @@
           <tr><td><kbd>⌘O</kbd></td><td>Open or clone a repository</td></tr>
           <tr><td><kbd>⌘W</kbd></td><td>Close the tab</td></tr>
           <tr><td><kbd>⌘1</kbd>–<kbd>⌘9</kbd>, <kbd>⌘⇧[</kbd> / <kbd>⌘⇧]</kbd></td><td>Go to a tab</td></tr>
+          <tr><td><kbd>⌘⌥[</kbd> / <kbd>⌘⌥]</kbd></td><td>Move the main area's tab left / right</td></tr>
           <tr><td><kbd>⌃⇥</kbd>, <kbd>⌘P</kbd></td><td>Recent tabs, all tabs</td></tr>
           <tr><td><kbd>⌘E</kbd></td><td>History ⇄ working tree</td></tr>
           <tr><td><kbd>⌘N</kbd></td><td>Open an agent, the requests or a terminal</td></tr>
@@ -342,6 +356,6 @@
       </nav>
     </div>
   </footer>
-  <script src="site.js?v=5"></script>
+  <script src="site.js?v=6"></script>
 </body>
 </html>

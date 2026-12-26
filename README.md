@@ -64,7 +64,7 @@ Code, Codex and Copilot CLI, and everything else in gf works without any.
 | In the worktrees panel | |
 |:---:|---|
 | `s` | **Start one** in a new shell of that worktree, or pick up a past session by its title. |
-| `⌘⇧B` | **Watch them all.** Every card shows its agent's state: working `◐`, asking `?`, done `✓` or waiting `○`. |
+| `⌘⇧B` | **Watch them all.** Every card shows what its agent works on and how it stands: working (a spinner), asking `?`, done `✓` or waiting `○`. Hover it to catch up. |
 | `a` | **Answer the one that asks.** Its tab is marked `?`, and gf's Dock icon or taskbar button calls you back. |
 | `v` | **Review its turn**: a diff of the files it changed between your prompt and its answer. |
 | `c` | **Compare with the base**, and see which files another worktree changed too. |
@@ -75,10 +75,16 @@ Code, Codex and Copilot CLI, and everything else in gf works without any.
 <br>
 
 - **Agent status on the card**: the card of the tree an agent works in shows
-  whether it is working (a blinking `◐`), asking for permission (`?`), done (`✓`) or
+  whether it is working (a spinner), asking for permission (`?`), done (`✓`) or
   waiting (`○`), with the tool it runs or the first line of its answer.
   `a` opens its shell. Hovering its shell shows how many steps its turn
   took and the latest ones.
+- **What it works on**: a line on the card names the task, by the name the
+  agent gave its session or by your first prompt until then. A card with no
+  agent shows its last session's name, dimmed.
+- **Catch up by hovering**: rest the pointer on an agent's lines to see its
+  task, what you last asked, its answer or its latest steps, its sub-agents
+  and how many files the turn changed.
 - **What its last turn changed**: `v` on the card opens a diff of the
   files the agent changed between your prompt and its answer, untracked
   files included, apart from the changes that were there before.
@@ -111,6 +117,13 @@ Code, Codex and Copilot CLI, and everything else in gf works without any.
   the hook does nothing. gf keeps the agent's events, prompts included, in
   memory only; for the session list it saves session ids, titles and
   folders.
+
+<p align="center">
+  <picture>
+    <source media="(prefers-color-scheme: light)" srcset="docs/assets/agent-recap-light.png">
+    <img src="docs/assets/agent-recap.png" alt="Hovering an agent on a worktree card: its task, its answer, and how many steps its last turn took and files it changed" width="900">
+  </picture>
+</p>
 
 </details>
 
@@ -222,7 +235,8 @@ conflicts, by keyboard or mouse. No account, no cloud, and no agent required.
   listed first. Pick a match to read the file at that line in the Files
   tab; `⌘⇧F` again goes back to the results.
 - **Branches, tags and stashes** in the refs panel (`⌘B`): checkout, compare
-  with current (`c`), new worktree (`w`), copy name (`y`), delete.
+  with current (`c`), new worktree (`w`), copy name (`y`), delete. A new
+  branch starts at HEAD or at any branch you pick from the list.
 - **Branch work history**: a branch's or worktree's menu lists only the
   commits the branch made on its own line since it left its base, merges
   left out.
@@ -268,6 +282,11 @@ conflicts, by keyboard or mouse. No account, no cloud, and no agent required.
 
 - **Tabs**, one per repository or worktree, restored at launch, each
   showing its branch. `⌘1`–`⌘9`, `⌃⇥` and `⌘P` switch between them.
+- **The main area's tabs**: requests, Files and terminals opened from `+`
+  stand in the order you opened them. Drag one, or press `⌘⌥[` / `⌘⌥]`, to
+  move it.
+- **Menus**: File, Edit and Help, in the menu bar on macOS and in a row
+  above the tabs on Windows (`F10`, or `Alt` and a letter).
 - **Worktrees panel** (`⌘⇧B`): see
   [Parallel worktrees](#parallel-worktrees). Drag a card, or press
   `⇧↑` / `⇧↓`, to put the worktrees in your own order; gf keeps it.
@@ -295,15 +314,15 @@ folder. No stashing, no switching. gf takes them from start to merge:
 2. **Work side by side**: each worktree opens in its own tab, restored at
    launch; a click on its card opens it. `t` opens its terminal in the
    right folder, `e` your editor.
-3. **See them all**: the worktrees panel (`⌘⇧B`) shows every worktree's state, what it has to
-   merge, and which files it shares with another.
+3. **See them all**: the worktrees panel (`⌘⇧B`) shows every worktree's state, its
+   unmerged commits, and which files it shares with another.
 4. **Bring it back**: `c` compares it with its base, `u` takes the base's
    new commits, `m` merges it and removes the worktree and its branch.
 
 <p align="center">
   <picture>
     <source media="(prefers-color-scheme: light)" srcset="docs/assets/worktrees-light.png">
-    <img src="docs/assets/worktrees.png" alt="gf with three tabs open: the worktrees panel lists six worktrees of one repository (to merge, editing, in conflict, uncommitted, merged) beside the history graph and a commit's diff" width="900">
+    <img src="docs/assets/worktrees.png" alt="gf with three tabs open: the worktrees panel lists six worktrees of one repository (unmerged, editing, in conflict, uncommitted, merged) beside the history graph and a commit's diff" width="900">
   </picture>
 </p>
 
@@ -374,6 +393,7 @@ line; add `-dark` or `-light` for a fixed one.
 | `⌘O` | Open or clone a repository |
 | `⌘W` | Close the tab |
 | `⌘1`–`⌘9`, `⌘⇧[` / `⌘⇧]` | Go to a tab |
+| `⌘⌥[` / `⌘⌥]` | Move the main area's tab left / right |
 | `⌃⇥`, `⌘P` | Recent tabs, all tabs |
 | `⌘E` | History ⇄ working tree |
 | `⌘N` | Open an agent, the requests or a terminal |

@@ -16,7 +16,7 @@
   <link rel="preconnect" href="https://fonts.googleapis.com">
   <link rel="preconnect" href="https://fonts.gstatic.com" crossorigin>
   <link href="https://fonts.googleapis.com/css2?family=Geist:wght@400;500;600&amp;family=Geist+Mono:wght@400;500&amp;display=swap" rel="stylesheet">
-  <link rel="stylesheet" href="site.css?v=10">
+  <link rel="stylesheet" href="site.css?v=11">
 </head>
 <body>
   <a class="skip" href="#main">Skip to content</a>
@@ -51,16 +51,32 @@
           </div>
         </div>
         <div class="live" data-live role="img" aria-label="Three branches leave main, each with a coding agent at work in its own worktree">
-          <svg viewBox="0 0 120 420" preserveAspectRatio="none" aria-hidden="true">
-            <path class="trunk" d="M14 0V420"/>
-            <path style="stroke:var(--yellow)" d="M14 14C14 70 34 70 120 70"/>
-            <path style="stroke:var(--accent)" d="M14 154C14 210 34 210 120 210"/>
-            <path style="stroke:var(--green)" d="M14 294C14 350 34 350 120 350"/>
+          <svg viewBox="0 0 88 480" aria-hidden="true">
+            <path class="trunk" d="M16 0V480"/>
+            <g style="--c:var(--green)"><path d="M16 136C16 108 44 116 44 92V80H88"/><circle cx="44" cy="80" r="5"/></g>
+            <g style="--c:var(--magenta)"><path d="M16 296C16 268 44 276 44 252V240H88"/><circle cx="44" cy="240" r="5"/></g>
+            <g style="--c:var(--cyan)"><path d="M16 456C16 428 44 436 44 412V400H88"/><circle cx="44" cy="400" r="5"/></g>
+            <g class="trunk"><circle cx="16" cy="24" r="5"/><circle cx="16" cy="136" r="5"/><circle cx="16" cy="296" r="5"/><circle cx="16" cy="456" r="5"/></g>
           </svg>
           <div class="cards" aria-hidden="true">
-            <div class="card" data-state="asking"><b>feature/checkout</b><span class="who">Claude</span><p><i></i><span>npm test</span></p></div>
-            <div class="card" data-state="working"><b>feature/search</b><span class="who">Codex</span><p><i></i><span>Edit src/search.ts</span></p></div>
-            <div class="card" data-state="done"><b>feature/dark-mode</b><span class="who">Copilot</span><p><i></i><span>Added dark colors to the theme</span></p></div>
+            <div class="card" data-state="asking">
+              <div class="row"><b>feature/checkout</b><span class="state ready">UNMERGED</span></div>
+              <div class="row base">main ← 3 unmerged · 4 new</div>
+              <div class="row task">Review checkout and pricing</div>
+              <p><i></i><span>npm test</span><em class="who">Claude</em></p>
+            </div>
+            <div class="card" data-state="working">
+              <div class="row"><b>feature/search</b><span class="state edit">EDITING</span></div>
+              <div class="row base">main ← 1 unmerged · 3 new</div>
+              <div class="row task">Search products as you type</div>
+              <p><i></i><span>Edit src/search.ts</span><em class="who">Codex</em></p>
+            </div>
+            <div class="card" data-state="done">
+              <div class="row"><b>feature/dark-mode</b><span class="state unc">UNCOMMITTED</span></div>
+              <div class="row base">main ← 3 new</div>
+              <div class="row task">Add a dark theme</div>
+              <p><i></i><span>Added dark colors</span><em class="who">Copilot</em></p>
+            </div>
           </div>
         </div>
       </div>
@@ -71,7 +87,7 @@
             <source type="image/avif" srcset="assets/agents.avif">
             <img src="assets/agents.png" width="2560" height="1640" fetchpriority="high" alt="Claude Code running in the terminal of the feature/checkout worktree and asking to run npm test. The cards on the left show the agent of each worktree, and an open list at the bottom right lets you pick one of the three">
           </picture>
-          <figcaption>Claude Code in <code>feature/checkout</code> asks to run the tests. The cards show how the other agents stand, and the list, the most pressing first, takes you to any of them.</figcaption>
+          <figcaption>Claude Code in <code>feature/checkout</code> asks to run the tests. The cards show what the other agents work on and how they stand, and the list, the most pressing first, takes you to any of them.</figcaption>
         </figure>
       </div>
     </div>
@@ -84,7 +100,7 @@
         </div>
         <ol class="keys">
           <li><kbd>s</kbd><h3>Start one</h3><p>From a worktree’s card, in a new shell of that worktree. Or pick up a past session by its title, even one you ran in another terminal.</p></li>
-          <li><kbd>⌘⇧B</kbd><h3>Watch them all</h3><p>Every card shows its agent’s state: the tool it is running, the command it asks about, or the first line of its answer.</p></li>
+          <li><kbd>⌘⇧B</kbd><h3>Watch them all</h3><p>Every card shows what its agent works on and how it stands: the tool it is running, the command it asks about, or the first line of its answer. Hover it to catch up: what you last asked, its answer and the files it changed.</p></li>
           <li><kbd>a</kbd><h3>Answer the one that asks</h3><p>Its tab is marked <code>?</code>. If gf is in the background, the Dock icon bounces, or the taskbar button flashes on Windows.</p></li>
           <li><kbd>v</kbd><h3>Review its turn</h3><p>A diff of the files it changed between your prompt and its answer, apart from what was there before.</p></li>
           <li><kbd>c</kbd><h3>Compare with the base</h3><p>See everything the branch adds. The card warns you when another worktree changed the same files.</p></li>
@@ -179,15 +195,16 @@
           <h2>One worktree per branch, from start to merge</h2>
           <p>Git worktrees let several branches be checked out at once, each in its own folder. No stashing, no switching. gf makes them, keeps them in view and brings them back.</p>
         </div>
-        <svg class="lanes" viewBox="0 0 1200 96" preserveAspectRatio="none" aria-hidden="true">
-          <path stroke="var(--line)" d="M0 88H1200"/>
-          <path stroke="var(--accent)" d="M20 88C90 88 80 50 160 50H920C1000 50 990 88 1060 88"/>
-          <path stroke="var(--yellow)" d="M60 88C150 88 120 12 220 12H860C970 12 940 88 1030 88"/>
+        <svg class="lanes" viewBox="0 0 1200 112" aria-hidden="true">
+          <g style="--c:var(--blue)"><path d="M0 96H1200"/><circle cx="40" cy="96" r="5"/><circle cx="120" cy="96" r="5"/><circle cx="560" cy="96" r="5"/></g>
+          <g style="--c:var(--accent)"><path d="M120 96C160 96 150 56 190 56H930C970 56 960 96 1000 96"/><circle cx="330" cy="56" r="5"/><circle cx="480" cy="56" r="5"/><circle cx="700" cy="56" r="5"/><circle cx="860" cy="56" r="5"/></g>
+          <g style="--c:var(--magenta)"><path d="M40 96C100 96 90 16 150 16H1040C1100 16 1090 96 1150 96"/><circle cx="240" cy="16" r="5"/><circle cx="420" cy="16" r="5"/><circle cx="620" cy="16" r="5"/><circle cx="780" cy="16" r="5"/><circle cx="940" cy="16" r="5"/></g>
+          <g style="--c:var(--blue)"><circle cx="1000" cy="96" r="5"/><circle cx="1150" cy="96" r="5"/></g>
         </svg>
         <ol class="flow">
           <li><b>Branch out</b><kbd>n</kbd> makes a worktree for a new or existing branch. Ignored files listed in <code>.worktreeinclude</code>, such as <code>.env</code>, come along.</li>
           <li><b>Work side by side</b>Each worktree has its own tab, restored at launch. <kbd>t</kbd> opens its terminal in the right folder, <kbd>e</kbd> your editor.</li>
-          <li><b>See them all</b><kbd>⌘⇧B</kbd> shows what each one has to merge and which files it shares with another.</li>
+          <li><b>See them all</b><kbd>⌘⇧B</kbd> shows which commits are unmerged and which files a worktree shares with another.</li>
           <li><b>Bring it back</b><kbd>u</kbd> takes the base’s new commits. <kbd>m</kbd> merges, then removes the worktree and its branch.</li>
         </ol>
         <figure class="shot">
@@ -243,6 +260,6 @@
       </nav>
     </div>
   </footer>
-  <script src="site.js?v=5"></script>
+  <script src="site.js?v=6"></script>
 </body>
 </html>

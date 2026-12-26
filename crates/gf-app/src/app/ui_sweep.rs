@@ -11181,32 +11181,49 @@ async fn website_agents(dir: &std::path::Path, repo: &std::path::Path, theme: &s
     let trees = repo.with_file_name("shopfront-worktrees");
     let mut ui = Ui::welcome().await;
     ui.app.set_theme(theme);
+    let tool = |event: &str, name: &str, input: serde_json::Value| {
+        serde_json::json!({
+            "hook_event_name": event,
+            "tool_name": name,
+            "tool_input": input,
+        })
+    };
+    let edit = |file: &str| tool("PreToolUse", "Edit", serde_json::json!({"file_path": file}));
+    // What the dark-mode turn changes: put back while it works, so gf counts
+    // its files itself.
+    let dark = trees.join("dark-mode");
+    let changed = ["src/theme.css", "src/header.ts", "src/catalog-view.ts"];
+    // Each tree, what its agent was asked and what it did since.
     let agents = [
         (
             "search",
-            serde_json::json!({
-                "hook_event_name": "PreToolUse",
-                "tool_name": "Edit",
-                "tool_input": {"file_path": "src/search.ts"},
-            }),
+            "Search products as you type",
+            vec![edit("src/search.ts")],
         ),
         (
             "dark-mode",
-            serde_json::json!({
-                "hook_event_name": "Stop",
-                "last_assistant_message": "Added dark colors to the theme",
-            }),
+            "Add a dark theme",
+            changed
+                .iter()
+                .map(|file| edit(file))
+                .chain([serde_json::json!({
+                    "hook_event_name": "Stop",
+                    "last_assistant_message": "Added dark colors to the theme. They follow the \
+                        system's appearance, and the header and the product cards use them too.",
+                })])
+                .collect(),
         ),
         (
             "checkout",
-            serde_json::json!({
-                "hook_event_name": "PermissionRequest",
-                "tool_name": "Bash",
-                "tool_input": {"command": "npm test"},
-            }),
+            "Review checkout and pricing",
+            vec![tool(
+                "PermissionRequest",
+                "Bash",
+                serde_json::json!({"command": "npm test"}),
+            )],
         ),
     ];
-    for (name, _) in &agents {
+    for (name, ..) in &agents {
         let _ = ui.send(Message::Open(trees.join(name))).await;
         let _ = ui.send(Message::Key(Shortcut::ToggleTerminal)).await;
     }
@@ -11218,25 +11235,44 @@ async fn website_agents(dir: &std::path::Path, repo: &std::path::Path, theme: &s
         if suffix.is_empty() { "dark" } else { "light" }
     });
     shell_runs(&mut ui, 2, &line, "Do you want to proceed?").await;
-    for (i, (name, event)) in agents.into_iter().enumerate() {
+    let edits = changed.map(|file| std::fs::read(dark.join(file)).expect("an edited file"));
+    for (i, (name, prompt, events)) in agents.into_iter().enumerate() {
         let shell = ui.app.tabs[i].terminal.id().expect("a shell");
-        let prompt = serde_json::json!({
-            "hook_event_name": "UserPromptSubmit",
-            "prompt": "go",
-        });
-        for mut raw in [prompt, event] {
+        let send = |mut raw: serde_json::Value| {
             raw["session_id"] = name.into();
             raw["cwd"] = trees.join(name).to_string_lossy().into();
-            let _ = ui
-                .send(Message::Agent(gf_agent::transport::Envelope {
-                    provider: "claude".into(),
-                    terminal: Some(shell.to_string()),
-                    sent: None,
-                    payload: raw.to_string().into_bytes(),
-                }))
-                .await;
+            Message::Agent(gf_agent::transport::Envelope {
+                provider: "claude".into(),
+                terminal: Some(shell.to_string()),
+                sent: None,
+                payload: raw.to_string().into_bytes(),
+            })
+        };
+        if name == "dark-mode" {
+            let status = std::process::Command::new("git")
+                .arg("-C")
+                .arg(&dark)
+                .args(["checkout", "-q", "--"])
+                .args(changed)
+                .status();
+            assert!(status.expect("git").success());
+        }
+        let _ = ui
+            .send(send(serde_json::json!({
+                "hook_event_name": "UserPromptSubmit",
+                "prompt": prompt,
+            })))
+            .await;
+        if name == "dark-mode" {
+            for (file, text) in changed.iter().zip(&edits) {
+                std::fs::write(dark.join(file), text).expect("the edit");
+            }
+        }
+        for event in events {
+            let _ = ui.send(send(event)).await;
         }
     }
+    let _ = ui.send(Message::WorktreePoll).await;
     let _ = ui.click("Claude ·3").await;
     // The mouse on another agent, about to go to it.
     let _ = ui
@@ -11244,6 +11280,11 @@ async fn website_agents(dir: &std::path::Path, repo: &std::path::Path, theme: &s
         .await;
     ui.settle();
     ui.shoot(dir, &format!("agents{suffix}"));
+
+    // What hovering an agent tells.
+    ui.app.menu = None;
+    let at = text_center(&ui, "Add a dark theme");
+    shoot_hover(&ui, at, dir, &format!("agent-recap{suffix}"));
 }
 
 /// Types `line` into the shell of tab `tab` and takes its output until the
@@ -12119,6 +12160,22 @@ fn shots_of_card_agent_button() {
     });
 }
 
+/// Shoots the window with the pointer resting `at`, so what hovering there
+/// tells is shown.
+#[cfg(unix)]
+fn shoot_hover(ui: &Ui, at: Point, dir: &std::path::Path, name: &str) {
+    let mut sim = ui.simulator();
+    sim.point_at(at);
+    let moved = || iced::Event::Mouse(mouse::Event::CursorMoved { position: at });
+    sim.simulate([moved()]);
+    let _ = sim.frame(&ui.app.theme());
+    std::thread::sleep(crate::widgets::DETAILS_AFTER * 2);
+    sim.simulate([moved()]);
+    let (size, rgba) = sim.pixels(&ui.app.theme());
+    let file = format!("{name}-{}x{}.rgba", size.width, size.height);
+    std::fs::write(dir.join(file), rgba).expect("write the shot");
+}
+
 /// Draws the task line of the worktree cards (an agent's, and the last
 /// session of a tree without one) and what hovering an agent tells: at work,
 /// asking and done.
@@ -12203,16 +12260,7 @@ fn shots_of_agent_recaps() {
                 ui.settle();
                 let mut at = text_center(ui, "Fix login redirect");
                 at.y += down;
-                let mut sim = ui.simulator();
-                sim.point_at(at);
-                let moved = || iced::Event::Mouse(mouse::Event::CursorMoved { position: at });
-                sim.simulate([moved()]);
-                let _ = sim.frame(&ui.app.theme());
-                std::thread::sleep(crate::widgets::DETAILS_AFTER * 2);
-                sim.simulate([moved()]);
-                let (size, rgba) = sim.pixels(&ui.app.theme());
-                let file = format!("{theme}-recap-{name}-{}x{}.rgba", size.width, size.height);
-                std::fs::write(dir.join(file), rgba).expect("write the shot");
+                shoot_hover(ui, at, &dir, &format!("{theme}-recap-{name}"));
             };
             let _ = ui
                 .send(hook(serde_json::json!({
