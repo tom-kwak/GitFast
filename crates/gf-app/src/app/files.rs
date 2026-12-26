@@ -13,6 +13,8 @@ use super::focus::KeyInput;
 use super::{App, Message, Shortcut};
 use crate::feature::Feature;
 use crate::features::code_view::{self, EditMessage, Leave, Message as Code, Place, Reveal};
+use crate::features::command_log::NoteKind;
+use crate::features::diff_view::{DiffSource, Role};
 use crate::features::files::{Message as Files, Output};
 use crate::nav::{Key, Pane};
 use crate::repo_tab::Touched;
@@ -214,6 +216,38 @@ impl App {
             Some(Output::Reveal(path)) => self.reveal_worktree_path(path),
             Some(Output::CopyPath(path)) => self.copy_path(&path),
         }
+    }
+
+    /// [`Self::show_in_files`] for the file whose changes are shown, at the
+    /// change in view.
+    pub(super) fn show_changed_in_files(&mut self, path: PathBuf) -> Task<Message> {
+        let Some(tab) = self.active_tab() else {
+            return Task::none();
+        };
+        let worktree = tab.snapshot.iter().flat_map(|snap| &snap.status.entries);
+        let worktree =
+            worktree
+                .filter(|entry| *entry.path() == path)
+                .find_map(|entry| match entry {
+                    StatusEntry::Changed { worktree, .. } => Some(*worktree),
+                    _ => None,
+                });
+        // Its staged changes are still there to look at.
+        if worktree == Some(ChangeKind::Deleted) {
+            self.flash(NoteKind::Info, "this file is deleted from the disk");
+            return Task::none();
+        }
+        let diff = tab.diff(Role::Local);
+        // Lines of the staged file are elsewhere once it is changed again.
+        let moved = matches!(diff.source(), Some(DiffSource::Staged(_)))
+            && worktree.is_some_and(|kind| kind != ChangeKind::Unmodified);
+        let line = diff.line_in_view(&self.tokens).filter(|_| !moved);
+        let reveal = line.map(|line| Reveal {
+            line,
+            column: 1,
+            find: None,
+        });
+        self.show_in_files(path, reveal)
     }
 
     /// Shows `path` on the right, at `reveal`. Edits to the file there that

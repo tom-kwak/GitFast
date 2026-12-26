@@ -655,6 +655,8 @@ pub enum Message {
     FilesScrolled(ScrollPos),
     ToggleWhitespace,
     Close,
+    /// Open the file in the Files tab.
+    ShowInFiles,
     ViewChanges,
 }
 
@@ -681,6 +683,8 @@ pub enum FileAction {
 
 #[derive(Debug, Clone)]
 pub enum Output {
+    /// Open this file of the working tree in the Files tab.
+    ShowInFiles(PathBuf),
     SetTree(bool),
     Menu(Menu<Message>),
     FileMenu {
@@ -821,6 +825,48 @@ impl State {
                 .get(self.file)
                 .and_then(|f| f.display_path().cloned()),
         }
+    }
+
+    /// The file shown is one of the working tree and still in it.
+    pub fn can_show_in_files(&self) -> bool {
+        let gone = |file: &FileDiff| matches!(file.change, FileChange::Deleted);
+        self.role == Role::Local
+            && self.source.is_some()
+            && self.diff.submodules.get(self.file) != Some(&true)
+            && !self.diff.files.get(self.file).is_some_and(gone)
+    }
+
+    /// The first changed line in view, as numbered in the new file. For a
+    /// removed line, the one that took its place. `None` at the top of a
+    /// new file, where every line is.
+    pub fn line_in_view(&self, t: &Tokens) -> Option<u32> {
+        let file = self.diff.files.get(self.file)?;
+        if self.held_back().is_some() {
+            return None;
+        }
+        #[allow(clippy::cast_possible_truncation, clippy::cast_sign_loss)]
+        let top = (self.scroll.offset / Self::row_height(t)).ceil() as usize;
+        if top == 0 && matches!(file.change, FileChange::Added) {
+            return None;
+        }
+        let rows = Self::rows(file);
+        let lines: Vec<&DiffLine> = rows
+            .get(top..)?
+            .iter()
+            .filter_map(|row| match *row {
+                DiffRow::Line(hunk, line) => Some(&file.hunks[hunk].lines[line]),
+                _ => None,
+            })
+            .collect();
+        let changed = lines
+            .iter()
+            .position(|line| line.kind != LineKind::Context)
+            .unwrap_or(0);
+        let mut after = lines.get(changed..)?.iter();
+        let mut before = lines[..changed].iter().rev();
+        after
+            .find_map(|line| line.new_lineno())
+            .or_else(|| before.find_map(|line| line.new_lineno()))
     }
 
     fn can_view_changes(&self) -> bool {
@@ -1618,6 +1664,10 @@ impl State {
                 self.close();
                 Update::none()
             }
+            Message::ShowInFiles => match self.current_path() {
+                Some(path) if self.can_show_in_files() => Update::output(Output::ShowInFiles(path)),
+                _ => Update::none(),
+            },
             Message::ViewChanges => {
                 let (Some(source), Some(path)) = (&self.source, self.current_path()) else {
                     return Update::none();
@@ -1636,6 +1686,30 @@ impl State {
     }
 
     /// Changed files of the commit/stash being shown.
+    /// Whether changes in whitespace count. Once they are left out it says
+    /// so in words: what is not shown is easily missed.
+    fn whitespace_button<'a>(&self, t: &'a Tokens) -> Element<'a, Message> {
+        if self.ignore_whitespace {
+            return widgets::tip(
+                t,
+                widgets::text_button(t, "␣ ignored", None, Some(Message::ToggleWhitespace)),
+                "whitespace changes are left out: show them again".into(),
+            );
+        }
+        let glyph = if t.look.line_icons {
+            button(widgets::glyph(t, "␣", t.control(t.dim))).padding(Padding::from([1, 5]))
+        } else {
+            button(mono(t, "[␣]")).padding(Padding::from([1, 2]))
+        };
+        widgets::tip(
+            t,
+            glyph
+                .style(style::glyph_button(t, t.dim))
+                .on_press(Message::ToggleWhitespace),
+            "ignore whitespace changes".into(),
+        )
+    }
+
     /// Stands in for a large diff until the user asks for it.
     fn large_notice<'a>(t: &'a Tokens, size: DiffSize) -> Element<'a, Message> {
         let note = if size.lines > MAX_HIGHLIGHT_LINES {
@@ -1758,45 +1832,38 @@ impl State {
                     Message::SelectFile(self.file + 1),
                 ));
         }
+        // How the diff is shown comes first, then where to go from it.
+        header = header
+            .push(self.whitespace_button(t))
+            .push(widgets::separator(t));
         if shown_path.is_some() && self.diff.submodules.get(self.file) != Some(&true) {
             header = header.push(widgets::tip(
                 t,
                 widgets::text_button(
                     t,
-                    "View",
+                    "⛶ diff view",
                     None,
                     self.can_view_changes().then_some(Message::ViewChanges),
                 ),
-                "show the entire file with changes".into(),
+                "show the entire file with its changes, not only the parts around them".into(),
             ));
         }
-        let whitespace_color = if self.ignore_whitespace {
-            t.accent()
-        } else {
-            t.dim
-        };
-        header = header
-            .push(widgets::tip(
+        header = header.push(match self.role {
+            // Another file is picked, never none: go on to edit it.
+            Role::Local => Some(widgets::tip(
                 t,
-                if t.look.line_icons {
-                    button(widgets::glyph(t, "␣", t.control(whitespace_color)))
-                        .padding(Padding::from([1, 5]))
-                } else {
-                    button(mono(t, "[␣]")).padding(Padding::from([1, 2]))
-                }
-                .style(style::glyph_button(t, whitespace_color))
-                .on_press(Message::ToggleWhitespace),
-                if self.ignore_whitespace {
-                    "Show whitespace changes".into()
-                } else {
-                    "Ignore whitespace changes".into()
-                },
-            ))
-            // A request's diff is a section of its page: nothing to close.
-            .push(
-                (self.role != Role::Request)
-                    .then(|| widgets::icon_button(t, "✕", t.dim, "close", Message::Close)),
-            );
+                widgets::text_button(
+                    t,
+                    "≡ files",
+                    Some("e"),
+                    self.can_show_in_files().then_some(Message::ShowInFiles),
+                ),
+                "open this file in the Files tab, to read or edit it".into(),
+            )),
+            Role::Commit => Some(widgets::icon_button(t, "✕", t.dim, "close", Message::Close)),
+            // A section of the request's page: nothing to close.
+            Role::Request => None,
+        });
 
         let tools = if self.has_selection() {
             let (selected, changes) = self.diff.line_counts[self.file].selected(&self.ranges);

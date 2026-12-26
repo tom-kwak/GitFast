@@ -6,6 +6,7 @@ use std::sync::Arc;
 use super::keyboard_tests::{chord, command_enter, dialog_title, find_text, input, press};
 use super::ui_sweep::{Fixture, Ui};
 use super::*;
+use crate::features::changes::Group;
 use crate::features::code_view::{self, EditMessage, Message as Code};
 use crate::features::diff_view::Role;
 use crate::features::files::Message as Files;
@@ -550,6 +551,67 @@ async fn merge_side(ui: &mut Ui) {
     chord(ui, Shortcut::Refresh).await;
 }
 
+/// The working tree with this file's changes shown.
+async fn changed(ui: &mut Ui, path: &str, group: Group) {
+    let _ = ui.send(Message::CodeView(Role::Local)).await;
+    let pick = crate::features::changes::Message::Select(path.into(), group);
+    let _ = ui.send(Message::Changes(pick)).await;
+}
+
+#[tokio::test]
+async fn a_diff_says_when_whitespace_changes_are_left_out() {
+    let mut ui = files().await;
+    changed(&mut ui, "a.txt", Group::Unstaged).await;
+    let _ = ui.click("[␣]").await;
+    let _ = ui.click("[ ␣ ignored ]").await;
+    assert!(ui.shows("[␣]"));
+}
+
+#[tokio::test]
+async fn a_changed_file_is_opened_in_the_files_tab_at_its_change() {
+    let lines = |changed: &str| {
+        let line = |i| {
+            if i == 60 {
+                format!("{changed}\n")
+            } else {
+                format!("{i}\n")
+            }
+        };
+        (1..=80).map(line).collect::<String>()
+    };
+    let mut ui = Ui::open_with(|repo| {
+        repo.write("long.txt", &lines("old"));
+        repo.write("gone.txt", "gone\n");
+        repo.commit_all("long");
+        repo.write("long.txt", &lines("new"));
+        repo.write("fresh.txt", "one\ntwo\n");
+        std::fs::remove_file(repo.path().join("gone.txt")).expect("removed");
+    })
+    .await;
+    let front = |ui: &Ui| ui.app.tabs[0].files_in_front();
+
+    changed(&mut ui, "long.txt", Group::Unstaged).await;
+    assert!(!ui.shows("✕"), "nothing to close");
+    let _ = ui.click("[ ≡ files").await;
+    assert!(front(&ui));
+    assert_eq!(viewer(&ui).path(), std::path::Path::new("long.txt"));
+    assert_eq!(viewer(&ui).marked_line(), Some(59));
+
+    // The key, from the list and from the diff; a new file from its top.
+    for pane in [Pane::Changes, Pane::Diff] {
+        changed(&mut ui, "fresh.txt", Group::Untracked).await;
+        ui.app.focus_pane(pane);
+        press(&mut ui, Key::Char('e')).await;
+        assert!(front(&ui), "{pane:?}");
+        assert_eq!(viewer(&ui).path(), std::path::Path::new("fresh.txt"));
+        assert_eq!(viewer(&ui).marked_line(), None);
+    }
+
+    changed(&mut ui, "gone.txt", Group::Unstaged).await;
+    press(&mut ui, Key::Char('e')).await;
+    assert!(!front(&ui), "there is no file to open");
+}
+
 /// The file the resolver is open on.
 fn resolving(ui: &Ui) -> Option<&std::path::Path> {
     assert_eq!(ui.app.tabs[0].git_view(), Some(Role::Local));
@@ -692,6 +754,18 @@ async fn shots_of_pictures() {
     for theme in ["dark", "studio-dark", "studio-light"] {
         ui.app.set_theme(theme);
         ui.shoot(&dir, &format!("conflicted-file-{theme}"));
+    }
+    let mut ui = pictures().await;
+    changed(&mut ui, "a.txt", Group::Unstaged).await;
+    for theme in ["dark", "studio-dark", "studio-light"] {
+        ui.app.set_theme(theme);
+        ui.shoot(&dir, &format!("changed-file-{theme}"));
+    }
+    let toggle = crate::features::diff_view::Message::ToggleWhitespace;
+    let _ = ui.send(Message::LocalDiff(toggle)).await;
+    for theme in ["dark", "studio-dark", "studio-light"] {
+        ui.app.set_theme(theme);
+        ui.shoot(&dir, &format!("ignored-whitespace-{theme}"));
     }
 }
 

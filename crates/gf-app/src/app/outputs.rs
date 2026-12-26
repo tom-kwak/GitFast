@@ -434,6 +434,7 @@ impl App {
             diff_view::Output::DiscardSubmodule(path) => {
                 self.confirm_discard(vec![path], Vec::new(), Vec::new())
             }
+            diff_view::Output::ShowInFiles(path) => self.show_changed_in_files(path),
             diff_view::Output::ViewChanges {
                 source,
                 path,

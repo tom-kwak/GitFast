@@ -815,6 +815,15 @@ impl App {
         }
         let pane = self.pane();
         self.focus = pane;
+        // From the list too: the file picked there is the one shown.
+        if n.key == Key::Char('e')
+            && matches!(pane, Pane::Changes | Pane::Diff)
+            && self.active_tab().is_some_and(|tab| {
+                tab.git_view() == Some(Role::Local) && tab.diff(Role::Local).can_show_in_files()
+            })
+        {
+            return Some(self.on_diff_message(Role::Local, super::diff_view::Message::ShowInFiles));
+        }
         if let Some(task) = self.nav_pane(pane, n) {
             return Some(task);
         }
