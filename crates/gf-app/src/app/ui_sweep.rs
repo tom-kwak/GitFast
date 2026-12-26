@@ -11752,6 +11752,135 @@ fn shots_of_card_agent_button() {
     });
 }
 
+/// Draws the task line of the worktree cards (an agent's, and the last
+/// session of a tree without one) and what hovering an agent tells: at work,
+/// asking and done.
+/// `GF_SHOT_DIR=<dir> cargo test -p gf-app -- --ignored shots_of_agent_recaps`.
+#[cfg(unix)]
+#[test]
+#[ignore = "writes screenshots; run by hand"]
+fn shots_of_agent_recaps() {
+    use crate::features::settings_view::{AgentRow, Probe};
+    use gf_agent::history::{History, Record};
+    use gf_agent::install::HookState;
+    let Some(dir) = std::env::var_os("GF_SHOT_DIR").map(PathBuf::from) else {
+        return;
+    };
+    std::fs::create_dir_all(&dir).expect("shot dir");
+    let runtime = tokio::runtime::Runtime::new().expect("runtime");
+    let _entered = runtime.enter();
+    pollster::block_on(async {
+        for theme in ["studio-dark", "studio-light", "modern-dark", "dark"] {
+            let mut ui = Ui::open().await;
+            ui.app.set_theme(theme);
+            ui.app.settings.terminal.agents_seen = true;
+            ui.app.settings_page.agents = vec![AgentRow {
+                provider: gf_agent::provider::find("claude").expect("provider"),
+                file: PathBuf::from("settings.json"),
+                found: true,
+                hook: Probe::Known(HookState::Installed("gf-agent-hook".into())),
+                after_install: None,
+                additional_hook_file: None,
+            }];
+            let root = tempfile::tempdir().expect("trees");
+            let base = root.path().canonicalize().expect("real path");
+            for name in ["login", "search"] {
+                let at = base.join(name).to_str().expect("path").to_owned();
+                ui.fixture
+                    .repo
+                    .git(&["worktree", "add", "-q", "-b", name, &at, "main"]);
+            }
+            let now = std::time::SystemTime::now()
+                .duration_since(std::time::UNIX_EPOCH)
+                .expect("time")
+                .as_secs()
+                + 1;
+            let mut history = History::default();
+            history.prompted(Record {
+                agent: "claude".into(),
+                session: "old".into(),
+                title: "검색 결과 정렬 기준 바꾸기".into(),
+                titled: true,
+                cwd: base.join("search"),
+                transcript: None,
+                used: now,
+                seen: now,
+            });
+            let _ = ui.send(Message::AgentSessions(history)).await;
+            let _ = ui.send(Message::Key(Shortcut::Refresh)).await;
+            let _ = ui
+                .send(Message::RefsMode(worktrees::RefsMode::Worktrees))
+                .await;
+            let _ = ui.send(Message::Key(Shortcut::ToggleTerminal)).await;
+            let shell = ui.app.tabs[0].terminal.id().expect("a shell");
+            let login = base.join("login");
+            let hook = |mut raw: serde_json::Value| {
+                raw["session_id"] = "s".into();
+                raw["cwd"] = login.to_str().expect("path").into();
+                Message::Agent(gf_agent::transport::Envelope {
+                    provider: "claude".into(),
+                    terminal: Some(shell.to_string()),
+                    sent: None,
+                    payload: raw.to_string().into_bytes(),
+                })
+            };
+            let bash = |event: &str, command: &str| {
+                serde_json::json!({
+                    "hook_event_name": event,
+                    "tool_name": "Bash",
+                    "tool_input": {"command": command},
+                })
+            };
+            // `down`: how far below the task line, to point at the state.
+            let hover = |ui: &mut Ui, name: &str, down: f32| {
+                ui.settle();
+                let mut at = text_center(ui, "Fix login redirect");
+                at.y += down;
+                let mut sim = ui.simulator();
+                sim.point_at(at);
+                let moved = || iced::Event::Mouse(mouse::Event::CursorMoved { position: at });
+                sim.simulate([moved()]);
+                let _ = sim.frame(&ui.app.theme());
+                std::thread::sleep(crate::widgets::DETAILS_AFTER * 2);
+                sim.simulate([moved()]);
+                let (size, rgba) = sim.pixels(&ui.app.theme());
+                let file = format!("{theme}-recap-{name}-{}x{}.rgba", size.width, size.height);
+                std::fs::write(dir.join(file), rgba).expect("write the shot");
+            };
+            let _ = ui
+                .send(hook(serde_json::json!({
+                    "hook_event_name": "UserPromptSubmit",
+                    "prompt": "Fix login redirect",
+                })))
+                .await;
+            for command in ["rg timeout src", "cargo check", "cargo test login"] {
+                let _ = ui.send(hook(bash("PreToolUse", command))).await;
+            }
+            hover(&mut ui, "working", 0.0);
+            let _ = ui
+                .send(hook(bash("PermissionRequest", "cargo test login")))
+                .await;
+            hover(&mut ui, "asking", 0.0);
+            let _ = ui
+                .send(hook(serde_json::json!({
+                    "hook_event_name": "UserPromptSubmit",
+                    "prompt": "테스트도 추가해줘",
+                })))
+                .await;
+            let _ = ui.send(hook(bash("PreToolUse", "cargo test"))).await;
+            std::fs::write(login.join("login.rs"), "fn login() {}\n").expect("write");
+            let _ = ui
+                .send(hook(serde_json::json!({
+                    "hook_event_name": "Stop",
+                    "last_assistant_message": "세션이 만료된 뒤에도 원래 보던 화면으로 돌아가도록 고쳤고, 테스트 3개를 추가했습니다.\n\n- `login.rs`: 만료 전 주소를 보관합니다.\n- 전체 테스트가 통과합니다.",
+                })))
+                .await;
+            hover(&mut ui, "done", 0.0);
+            hover(&mut ui, "state", 18.0);
+        }
+    });
+}
+
 /// Draws Settings → AGENTS with a hook of an older gf, and its offer in the
 /// status line, in each look.
 /// `GF_SHOT_DIR=<dir> cargo test -p gf-app -- --ignored shots_of_an_outdated`.
@@ -12171,12 +12300,15 @@ async fn the_agent_button_offers_to_connect_and_shows_agents_at_work() {
         shell: 999,
         folder: PathBuf::from("/work/repo"),
         key: "claude",
+        session: None,
         state,
+        task: None,
         status: "Bash rm x".into(),
         subagents: 0,
         since: std::time::Instant::now(),
-        tip: String::new(),
+        recap: worktrees::Recap::default(),
         turn: None,
+        turn_files: None,
     };
 
     // An agent that asks for permission: its mark, and pressing shows it.
@@ -12745,19 +12877,16 @@ fn an_agent_session_is_remembered_by_its_title_and_can_be_continued() {
         }
         ui.app.set_theme(theme);
         ui.settle();
+        // The card names the session too, without a cross.
         let cross = |ui: &Ui, row: &str| {
             let targets = ui.targets();
-            let y = targets
-                .iter()
-                .find(|t| t.label == row)
-                .expect("the row")
-                .at
-                .y;
-            targets
-                .iter()
-                .find(|t| t.label == "×" && (t.at.y - y).abs() < 4.0)
-                .expect("its cross")
-                .clone()
+            let rows = targets.iter().filter(|t| t.label == row);
+            let mut crosses = rows.flat_map(|row| {
+                targets
+                    .iter()
+                    .filter(|t| t.label == "×" && (t.at.y - row.at.y).abs() < 4.0)
+            });
+            crosses.next().expect("its cross").clone()
         };
         let target = cross(&ui, "please look at the login");
         let _ = ui.click_at(&target, mouse::Button::Left).await;
@@ -13289,6 +13418,12 @@ fn an_agents_last_turn_shows_what_it_changed() {
             .await;
         let card = agent(&ui).expect("the agent on its card");
         assert!(card.turn.is_some(), "{card:?}");
+        // Named by its first prompt until the agent names it, and told by
+        // what was asked, answered and changed.
+        assert_eq!(card.task.as_deref(), Some("add a file"));
+        assert_eq!(card.recap.asked.as_deref(), Some("add a file"));
+        assert_eq!(card.recap.answer.as_deref(), Some("Added it."));
+        assert_eq!(card.turn_files, Some(1));
 
         let _ = ui
             .send(Message::Worktrees(worktrees::Message::Select(root.clone())))
@@ -13331,7 +13466,10 @@ fn an_agents_last_turn_shows_what_it_changed() {
                 "last_assistant_message": "Nothing to do.",
             })))
             .await;
-        assert_eq!(agent(&ui).and_then(|a| a.turn), None);
+        let card = agent(&ui).expect("the agent on its card");
+        assert_eq!((card.turn, card.turn_files), (None, None));
+        assert_eq!(card.task.as_deref(), Some("add a file"), "the same task");
+        assert_eq!(card.recap.asked.as_deref(), Some("just answer"));
     });
 }
 

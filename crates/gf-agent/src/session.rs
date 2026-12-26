@@ -63,6 +63,9 @@ pub struct Session {
     pub tool: Option<String>,
     /// What it said at the end of its last turn.
     pub message: Option<String>,
+    /// What the user asked last. A prompt they did not write (a background
+    /// task that ended) leaves it.
+    pub prompt: Option<String>,
     pub subagents: Vec<Subagent>,
     /// When the activity last changed.
     pub since: Instant,
@@ -93,6 +96,7 @@ impl Session {
             activity: Activity::Waiting,
             tool: None,
             message: None,
+            prompt: None,
             subagents: Vec::new(),
             since: now,
             cwd: None,
@@ -159,6 +163,9 @@ impl Session {
                 self.subagents.retain(|s| s.running);
                 self.clear_steps();
                 self.message = None;
+                if event.prompt.is_some() {
+                    self.prompt.clone_from(&event.prompt);
+                }
                 self.in_turn = true;
                 self.set(Activity::Working)
             }
@@ -437,6 +444,7 @@ mod tests {
             }),
             cwd: None,
             kind,
+            prompt: None,
             sent: None,
         }
     }
@@ -482,6 +490,26 @@ mod tests {
         assert_eq!(steps(&s).1, 7);
         s.apply(&ev(EventKind::PromptSubmitted, None), now);
         assert_eq!(steps(&s), (Vec::new(), 0));
+    }
+
+    #[test]
+    fn the_last_request_is_the_users_not_an_agents_notice() {
+        let now = Instant::now();
+        let ask = |text: Option<&str>, sub| AgentEvent {
+            prompt: text.map(str::to_owned),
+            ..ev(EventKind::PromptSubmitted, sub)
+        };
+        let mut s = Session::new(&CLAUDE, &ask(Some("fix totals"), None), now);
+        assert_eq!(s.prompt.as_deref(), Some("fix totals"));
+        s.apply(&ev(EventKind::TurnEnded { message: None }, None), now);
+        // A background task that ended starts a turn of its own.
+        s.apply(&ask(None, None), now);
+        assert_eq!(s.prompt.as_deref(), Some("fix totals"));
+        // A task the agent hands a subagent (Copilot).
+        s.apply(&ask(Some("read a file"), Some("a1")), now);
+        assert_eq!(s.prompt.as_deref(), Some("fix totals"));
+        s.apply(&ask(Some("add tests"), None), now);
+        assert_eq!(s.prompt.as_deref(), Some("add tests"));
     }
 
     #[test]

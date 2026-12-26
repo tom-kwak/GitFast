@@ -1,14 +1,16 @@
 //! AI agents on the cards (docs/AI_INTEGRATION.md §4), laid out as agent
-//! session lists do (Orca, Claude Code's agent view, Conductor): a state
-//! mark at the left edge, one line of what the agent does, and at the right
-//! the agent's name as a tag (like the tree's `EDITING`) with how long; a
-//! border only on the cards that need a look.
+//! session lists do (Orca, Claude Code's agent view, Conductor): a line
+//! that names the task and stays while the agent works, then a state mark
+//! at the left edge, what the agent does now, and at the right the agent's
+//! name as a tag (like the tree's `EDITING`) with how long; a border only
+//! on the cards that need a look. Hovering tells the turn ([`Recap`]).
 //!
 //! ```text
 //! ╭ warning, 2px ─────────────────────────╮
 //! │ └● ⎇ feature/payment     EDITING 12s  │
 //! │      3 uncommitted                    │
-//! │      ↑2 · Fix rounding in totals 3h   │
+//! │      ⎇ main ← 2 to merge              │
+//! │      Fix rounding in totals           │
 //! │  ?   Bash rm -rf build    [Claude] 2m │
 //! ╰───────────────────────────────────────╯
 //! ```
@@ -19,7 +21,7 @@ use std::time::Instant;
 
 use gf_core::model::Oid;
 
-use super::Card;
+use super::{Card, Recap};
 
 /// What an agent needs from the user, least first: the card shows the most
 /// pressing of its agents.
@@ -73,21 +75,28 @@ pub struct AgentCard {
     pub folder: PathBuf,
     /// Its provider's key (`claude`): the tag that says an AI works here.
     pub key: &'static str,
+    /// Its session, once it said so.
+    pub session: Option<String>,
     pub state: AgentState,
-    /// What it does, short: the tool it runs or asks to run, the first
+    /// What its session is about: its own title, else (from the app's list
+    /// of sessions) the first prompt.
+    pub task: Option<String>,
+    /// What it does now, short: the tool it runs or asks to run, the first
     /// line of its last answer; empty when it said nothing.
     pub status: String,
     /// Subagents at work.
     pub subagents: usize,
     /// Since when it is in this state.
     pub since: Instant,
-    /// The hover text: the agent, what it does and each subagent.
-    pub tip: String,
+    /// What was asked and how the turn went, for the hover text.
+    pub recap: Recap,
     /// What its last finished turn changed: the working tree when it got
     /// the prompt and when it answered (`v` shows the difference). `None`
     /// while working, before the snapshots are in, or when the turn
     /// changed no file.
     pub turn: Option<(Oid, Oid)>,
+    /// How many files that is, once counted.
+    pub turn_files: Option<usize>,
 }
 
 impl AgentCard {
@@ -98,6 +107,12 @@ impl AgentCard {
         } else {
             &self.status
         }
+    }
+
+    /// What it is about, for where one text is all there is room for: the
+    /// task, else what it does.
+    pub fn about(&self) -> &str {
+        self.task.as_deref().unwrap_or_else(|| self.text())
     }
 
     /// How long it has been in this state: `12s`.
@@ -178,12 +193,15 @@ mod tests {
             shell,
             folder: folder.into(),
             key: "claude",
+            session: None,
             state,
+            task: None,
             status: String::new(),
             subagents: 0,
             since: ago(secs),
-            tip: String::new(),
+            recap: Recap::default(),
             turn: None,
+            turn_files: None,
         }
     }
 
@@ -193,6 +211,9 @@ mod tests {
         assert_eq!(a.text(), "asks to run a tool");
         a.status = "Bash rm x".into();
         assert_eq!(a.text(), "Bash rm x");
+        assert_eq!(a.about(), "Bash rm x");
+        a.task = Some("Clean up".into());
+        assert_eq!((a.about(), a.text()), ("Clean up", "Bash rm x"));
         assert_eq!(a.age(Instant::now()), "12s");
         assert!(a.state.marks_card());
         assert!(!AgentState::Working.marks_card(), "work needs no look");

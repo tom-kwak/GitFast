@@ -179,7 +179,7 @@ impl App {
     }
 
     /// The session as gf has it, else as found outside gf.
-    fn agent_session(&self, key: &str, session: &str) -> Option<&Record> {
+    pub(super) fn agent_session(&self, key: &str, session: &str) -> Option<&Record> {
         self.sessions.history.find(key, session).or_else(|| {
             self.sessions
                 .outside

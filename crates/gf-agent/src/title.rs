@@ -12,7 +12,8 @@ const MAX_CHARS: usize = 120;
 /// - Claude Code: `✳ Fix the login error`, `✳ Claude Code` before a prompt.
 /// - Codex: `⠹ Fix the login error | gf`, `gf` before a prompt,
 ///   `[ ! ] Action Required | gf` while it asks.
-/// - Copilot: `GitHub Copilot`.
+/// - Copilot: `Fix the login error - GitHub Copilot`, `GitHub Copilot`
+///   before a prompt.
 pub fn task(provider: &Provider, raw: &str) -> Option<String> {
     let mut title = unmarked(raw);
     if provider.project_in_title {
@@ -26,7 +27,11 @@ pub fn task(provider: &Provider, raw: &str) -> Option<String> {
     if provider.programs.contains(&command) || provider.idle_titles.contains(&title) {
         return None;
     }
-    clip(title)
+    let named = provider
+        .idle_titles
+        .iter()
+        .find_map(|own| title.strip_suffix(own)?.strip_suffix(" - "));
+    clip(named.unwrap_or(title))
 }
 
 /// `raw` without a mark that spins or tells the state: one symbol, then a
@@ -79,6 +84,20 @@ pub fn from_prompt(prompt: &str) -> Option<String> {
     clip(line)
 }
 
+/// Longest request kept from a prompt, in characters.
+const ASKED_CHARS: usize = 300;
+
+/// What the user asked in a prompt, as one line. `None` for a prompt the
+/// agent wrote itself: a notice in tags, such as the end of a background
+/// task.
+pub fn asked(prompt: &str) -> Option<String> {
+    if prompt.trim_start().starts_with('<') {
+        return None;
+    }
+    let line = prompt.split_whitespace().collect::<Vec<_>>().join(" ");
+    (!line.is_empty()).then(|| crate::event::clip(&line, ASKED_CHARS))
+}
+
 /// One line without control characters, at most [`MAX_CHARS`] long.
 pub(crate) fn clip(text: &str) -> Option<String> {
     let text: String = text.chars().filter(|c| !c.is_control()).collect();
@@ -99,6 +118,25 @@ mod tests {
     use super::*;
     use crate::provider::{CLAUDE, CODEX, COPILOT};
 
+    #[test]
+    fn a_request_is_one_line_of_what_the_user_wrote() {
+        let ask = |p: &str| asked(p);
+        assert_eq!(
+            ask("  add tests\n\n for  totals\n").as_deref(),
+            Some("add tests for totals")
+        );
+        // A command is the user's too; a notice in tags is the agent's.
+        assert_eq!(
+            ask("/code-review high").as_deref(),
+            Some("/code-review high")
+        );
+        assert_eq!(ask("<task-notification>\ndone"), None);
+        assert_eq!(ask(" \n"), None);
+        let long = ask(&"가".repeat(400)).expect("a request");
+        assert_eq!(long.chars().count(), ASKED_CHARS);
+        assert!(long.ends_with('…'));
+    }
+
     // Titles as the CLIs sent them (Claude Code 2.1.355, Codex 0.179.0).
     #[test]
     fn a_title_loses_its_mark_and_project() {
@@ -112,6 +150,11 @@ mod tests {
         assert_eq!(
             task(&CLAUDE, "✳ 로그인 오류 수정").as_deref(),
             Some("로그인 오류 수정")
+        );
+        // Copilot CLI 1.0.129.
+        assert_eq!(
+            task(&COPILOT, "Introduction to Git - GitHub Copilot").as_deref(),
+            Some("Introduction to Git")
         );
         assert_eq!(
             task(&CLAUDE, "A plan | with a bar").as_deref(),

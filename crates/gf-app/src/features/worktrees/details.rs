@@ -26,7 +26,7 @@ use iced::widget::text::Wrapping;
 use iced::widget::{Column, column, container, row};
 use iced::{Element, Length};
 
-use super::{Action, Card, Message, Part, Phase, State, commit_age, part_color, phase};
+use super::{Action, Card, Message, Part, Phase, State, commit_age, part_color, phase, recap};
 use crate::theme::Tokens;
 use crate::widgets::{colored, format};
 
@@ -38,19 +38,19 @@ const MAX_COLS: f32 = 70.0;
 /// One subject: its label and what there is to say, the main thing first.
 #[derive(Debug, Clone, PartialEq, Eq)]
 pub(super) struct Row {
-    label: &'static str,
-    lines: Vec<(String, Part)>,
+    pub(super) label: &'static str,
+    pub(super) lines: Vec<(String, Part)>,
 }
 
 #[derive(Debug, Clone, PartialEq, Eq)]
 pub(super) struct Details {
-    name: String,
+    pub(super) name: (String, Part),
     /// What the tree is up to, in sentences.
-    summary: Vec<(String, Part)>,
-    rows: Vec<Row>,
+    pub(super) summary: Vec<(String, Part)>,
+    pub(super) rows: Vec<Row>,
     /// What can be done: keys (only on the selected card, the one they act
     /// on), then the mouse.
-    actions: Vec<String>,
+    pub(super) actions: Vec<String>,
 }
 
 impl State {
@@ -80,7 +80,7 @@ impl State {
             ));
         }
         Details {
-            name: c.name(),
+            name: (c.name(), Part::Base),
             summary,
             rows: self.rows(c, now),
             actions: self.actions(c),
@@ -155,7 +155,13 @@ impl State {
                 );
             }
         }
-        add("Folder", vec![(format::tilde(&c.tree.path), Part::Strong)]);
+        if let Some(row) = self.last_session(c).and_then(recap::last_session) {
+            rows.push(row);
+        }
+        rows.push(Row {
+            label: "Folder",
+            lines: vec![(format::tilde(&c.tree.path), Part::Strong)],
+        });
         rows
     }
 
@@ -176,6 +182,11 @@ impl State {
                 (true, Action::Update, format!("u update from {base}")),
                 (true, Action::Merge, format!("m merge into {base}")),
                 (unsure, Action::SetBase, "b set the base".to_owned()),
+                (
+                    self.last_session(c).is_some(),
+                    Action::Sessions,
+                    "r continue a session".to_owned(),
+                ),
                 (true, Action::Unlock, "l unlock".to_owned()),
                 (c.finished(), Action::Remove, "d remove".to_owned()),
                 (c.tree.prunable, Action::Remove, "d prune".to_owned()),
@@ -289,7 +300,8 @@ impl Details {
         container(
             column![
                 column![
-                    colored(t, self.name, t.ref_name(t.branch())).wrapping(Wrapping::WordOrGlyph),
+                    colored(t, self.name.0, part_color(t, self.name.1))
+                        .wrapping(Wrapping::WordOrGlyph),
                     lines(self.summary),
                 ]
                 .spacing(t.gap(2.0)),
