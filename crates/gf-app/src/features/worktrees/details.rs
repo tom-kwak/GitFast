@@ -8,7 +8,7 @@
 //!
 //! Changes      2 staged · 1 untracked
 //! Merges into  main
-//!              4 commits to merge into it
+//!              4 commits not merged into it yet
 //!              it has 2 commits this branch lacks
 //! Remote       origin/feature/payment
 //!              1 commit to push
@@ -220,7 +220,7 @@ fn base_lines(s: &gf_git::WorktreeStatus) -> Vec<(String, Part)> {
     } else {
         if s.ahead_of_base > 0 {
             say(format!(
-                "{} to merge into it",
+                "{} not merged into it yet",
                 format::count(s.ahead_of_base, "commit")
             ));
         }
@@ -349,7 +349,7 @@ mod tests {
         assert!(
             has(
                 &busy,
-                "Merges into: main (a guess) | 4 commits to merge into it \
+                "Merges into: main (a guess) | 4 commits not merged into it yet \
                  | it has 1 commit this branch lacks"
             ),
             "{busy:?}"
