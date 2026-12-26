@@ -312,14 +312,14 @@ folder. No stashing, no switching. gf takes them from start to merge:
 <br>
 
 - **State at a glance**: `EDITING` (changed in the last 2 minutes),
-  `UNCOMMITTED`, `TO MERGE`, `MERGED`, `BEHIND`, `CLEAN`, `CONFLICT` or
+  `UNCOMMITTED`, `UNMERGED`, `MERGED`, `BEHIND`, `CLEAN`, `CONFLICT` or
   `MISSING`. `MERGED` also catches squash merges, rebase merges and
   cherry-picks.
 - **Overlap warnings**: `⚠ 2 files also changed in feature/search` when
   another worktree changed the same files since the two split and they still
   differ, so merging may conflict. A worktree is also warned when its base branch, checked
   out in another worktree, changed the files it edits.
-- **Branch status**: commits not yet in the base (`to merge`), commits the
+- **Branch status**: commits not yet in the base (`unmerged`), commits the
   base got since (`new`), and the upstream distance (`↑2 ↓1`, `⊘` when never
   pushed).
 - **Stays on its branch**: gf asks before a linked worktree switches to
