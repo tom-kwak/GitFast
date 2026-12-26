@@ -35,7 +35,7 @@ git 명령은 영역별 trait(`XxxOps`)로 정의하고, 명령마다 gix나 git
 | | push/apply/pop/drop | CLI | |
 | WorktreeOps | 목록 | **gix** ✅ | unborn 브랜치의 worktree는 CLI. 연결된 트리에서 읽어도 main 트리가 맨 앞(git과 같음) |
 | | worktree_status, default_base | **gix** ✅ | 그 트리를 gix로 따로 엽니다(CLI는 트리마다 git 6~12번). `diff.ignoreSubmodules` 설정, unborn 브랜치, intent-to-add 항목은 CLI. 규칙은 아래 "worktree_status" |
-| | changed_between | **gix** ✅ | 두 커밋 트리 사이에 바뀐 경로(이름 변경은 양쪽 경로) |
+| | changed_between | **gix** ✅ | 두 커밋이나 tree 사이에 바뀐 경로(이름 변경은 양쪽 경로) |
 | | both_changed | **gix** ✅ | 아래 "겹침 경고". 둘 다 실패하면 앱은 경로만 비교한 결과를 씁니다 |
 | | pull_rebases | **gix** ✅ | 그 트리를 열어 `branch.<b>.rebase`, 없으면 `pull.rebase`를 읽습니다. git의 false 값(`false`·`no`·`off`·`0`)만 merge이고 `merges`·`interactive`는 rebase입니다. worktree의 "update from base" 기본값에만 씁니다 |
 | | work_base (`Repository` 조합) | **gix** ✅ | default_base + 현재 트리의 worktree_status를 그대로 씁니다. 추측한 base(`base_guessed`)는 돌려주지 않습니다. linked 트리에서 base로 switch할 때만 읽습니다 |

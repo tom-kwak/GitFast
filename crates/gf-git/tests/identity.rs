@@ -25,7 +25,7 @@ impl Home {
 
     fn runner(&self) -> GitRunner {
         let runner = GitRunner::new().with_cleared_env().with_env([
-            ("PATH", std::env::var_os("PATH").unwrap_or_default()),
+            ("PATH", gf_test_support::git_path().to_owned()),
             ("HOME", self._dir.path().as_os_str().to_owned()),
             ("GIT_CONFIG_NOSYSTEM", "1".into()),
             ("GIT_CONFIG_GLOBAL", self.config.clone().into_os_string()),

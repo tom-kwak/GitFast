@@ -85,10 +85,12 @@ use crate::widgets::{self, colored, format};
 mod agents;
 mod details;
 mod overlap;
+mod recap;
 mod sessions;
 
 pub use agents::{AgentCard, AgentState};
 pub use overlap::Overlap;
+pub use recap::Recap;
 
 /// Scrollable id of the card list.
 const LIST_ID: &str = "gf-worktrees";
@@ -133,11 +135,6 @@ fn after_selecting(show: Option<String>, out: Option<Output>) -> Update<Message,
     }
 }
 
-/// A card with the line of an AI agent below (see [`State::row_height`]).
-fn row_height_with_agents(t: &Tokens) -> f32 {
-    row_height(t) + line_heights(t).1
-}
-
 /// Reserve the same space on each row for the open-tab indicator.
 fn gutter(t: &Tokens) -> f32 {
     t.char_width() * 1.5
@@ -161,13 +158,18 @@ fn divider<'a>(t: &Tokens) -> Element<'a, Message> {
         .into()
 }
 
+/// Width of a column against the text's size.
+fn column_ratio(t: &Tokens) -> f32 {
+    if t.look.ui_font { 0.56 } else { 0.61 }
+}
+
 /// Small-size columns a card line has for text and badges when the list
 /// is `width` wide.
 fn line_columns(t: &Tokens, width: f32) -> usize {
     let inner = width - SCROLLBAR - 2.0 * padding(t).left - 2.0 - gutter(t) - SPACING;
     // A letter of the proportional font is narrower on average; a line of
     // wide ones is clipped at the card's edge.
-    let col = t.small() * if t.look.ui_font { 0.56 } else { 0.61 };
+    let col = t.small() * column_ratio(t);
     #[allow(clippy::cast_possible_truncation, clippy::cast_sign_loss)]
     let n = (inner / col).floor().max(8.0) as usize;
     n
@@ -206,6 +208,9 @@ pub struct Card {
     /// The folder with symlinks resolved (read in the background), to
     /// match it with the tabs, which keep resolved paths.
     pub real: Option<PathBuf>,
+    /// When the tree was made (read in the background): agent sessions
+    /// from before ran in another tree that had the same folder.
+    born: Option<SystemTime>,
     /// A gf tab shows this tree.
     pub in_tab: bool,
     /// The tab this view belongs to shows this tree.
@@ -339,7 +344,15 @@ struct LoadedStatus {
     path: PathBuf,
     status: Result<WorktreeStatus, String>,
     real: Option<PathBuf>,
+    born: Option<SystemTime>,
     overlap: Option<Overlap>,
+}
+
+/// When the tree at `path` was made: `git worktree add`, `clone` and `init`
+/// write its `.git` once.
+fn made_at(path: &Path) -> Option<SystemTime> {
+    let git = std::fs::metadata(path.join(".git")).ok()?;
+    git.created().or_else(|_| git.modified()).ok()
 }
 
 #[derive(Debug, Clone)]
@@ -565,6 +578,7 @@ impl State {
                     dirty_changed_at: prev.as_ref().and_then(|c| c.dirty_changed_at),
                     error: prev.as_mut().and_then(|c| c.error.take()),
                     overlap: prev.as_mut().and_then(|c| c.overlap.take()),
+                    born: prev.as_ref().and_then(|c| c.born),
                     real: prev.and_then(|c| c.real),
                     in_tab: false,
                     current: false,
@@ -808,7 +822,7 @@ impl State {
                     tokio::task::spawn_blocking(move || {
                         paths
                             .iter()
-                            .map(|p| crate::platform::canonicalize(p))
+                            .map(|p| (crate::platform::canonicalize(p), made_at(p)))
                             .collect::<Vec<_>>()
                     })
                 };
@@ -835,19 +849,22 @@ impl State {
                     })
                     .collect();
                 let (trees, overlaps) = overlap::find(&repo, trees).await;
-                let real = resolve.await.unwrap_or_default();
+                let mut folders = resolve.await.unwrap_or_default().into_iter();
                 Loaded {
                     request,
                     base,
                     statuses: trees
                         .into_iter()
                         .zip(overlaps)
-                        .enumerate()
-                        .map(|(i, (tree, overlap))| LoadedStatus {
-                            path: tree.path,
-                            status: tree.status,
-                            real: real.get(i).cloned().flatten(),
-                            overlap,
+                        .map(|(tree, overlap)| {
+                            let (real, born) = folders.next().unwrap_or_default();
+                            LoadedStatus {
+                                path: tree.path,
+                                status: tree.status,
+                                real,
+                                born,
+                                overlap,
+                            }
                         })
                         .collect(),
                 }
@@ -880,6 +897,7 @@ impl State {
                 if loaded.real.is_some() {
                     c.real = loaded.real;
                 }
+                c.born = loaded.born;
             }
         }
         self.mark_bases();
@@ -889,14 +907,34 @@ impl State {
         self.place_sessions();
     }
 
-    /// Height of every card: one line more while an AI agent works in any
-    /// of the trees, so the list keeps one height for all.
+    /// Height of every card: a line more for each of the agents' lines any
+    /// of the trees has, so the list keeps one height for all.
     fn row_height(&self, t: &Tokens) -> f32 {
-        if !self.agent_line() {
-            row_height(t)
-        } else {
-            row_height_with_agents(t)
+        let small = line_heights(t).1;
+        [self.task_line(), self.agent_line()]
+            .into_iter()
+            .filter(|shown| *shown)
+            .fold(row_height(t), |height, _| height + small)
+    }
+
+    /// Whether the cards have a line that names their agent's task: one of
+    /// them has a task to name.
+    fn task_line(&self) -> bool {
+        self.on_cards.values().any(|on| on.agent.task.is_some())
+            || self.cards.iter().any(|c| self.last_session(c).is_some())
+    }
+
+    /// The session last used in a tree no agent works in: what the user
+    /// left there. `None` when it has no name to show, or ran before the
+    /// tree was made: a new worktree often gets the folder of an old one.
+    fn last_session(&self, c: &Card) -> Option<&sessions::Past> {
+        if c.removing || self.on_cards.contains_key(&c.tree.path) {
+            return None;
         }
+        let born = c.born?;
+        self.sessions_in(&c.tree.path)
+            .first()
+            .filter(|past| past.title().is_some() && past.used() >= born)
     }
 
     /// Whether the cards have their agent line: an agent works in a tree,
@@ -1542,14 +1580,6 @@ impl State {
                     // The `+` that starts another.
                     + if can_start { 3 } else { 0 }
                     + if has_sessions { 3 } else { 0 };
-                let mut tip = vec![a.tip.clone()];
-                if on.others > 0 {
-                    tip.push(format!(
-                        "and {} more in this tree",
-                        format::count(on.others as u64, "agent")
-                    ));
-                }
-                tip.push("a goes to its shell".into());
                 let text: Element<'a, Message> = Row::with_children(
                     fit_parts(what, cols.saturating_sub(right_cols + 1))
                         .into_iter()
@@ -1586,7 +1616,16 @@ impl State {
                     }))
                     .chain(past())
                     .collect();
-                line(t, small, mark, widgets::tip(t, text, tip.join("\n")), right)
+                // Beside the panel, past the tag and the buttons (and the
+                // gaps between them).
+                let past_right = (right_cols + 3) as f32 * t.small() * column_ratio(t);
+                let text = widgets::details_beyond(
+                    t,
+                    container(text).width(Length::Fill),
+                    on.details(selected).view(t),
+                    past_right,
+                );
+                line(t, small, mark, text, right)
             }
             None if can_start => {
                 let label = match self.starters.as_slice() {
@@ -1606,14 +1645,49 @@ impl State {
             None => space::vertical().height(small).into(),
         });
 
+        // What the agent works on stays while the line below changes with
+        // every tool; with no agent, what the last one worked on.
+        let task_line = |text: &str, part, age: Option<String>| {
+            let room = cols.saturating_sub(age.as_deref().map_or(0, |a| columns(a) + 1));
+            line(
+                t,
+                small,
+                space::horizontal().into(),
+                part_text(t, format::truncate_columns(text, room), part),
+                age.map(|age| part_text(t, age, Part::Dim))
+                    .into_iter()
+                    .collect(),
+            )
+        };
+        let (of_tree, of_agent) = if !self.task_line() {
+            (None, None)
+        } else if let Some(on) = agent {
+            let task = on.agent.task.as_deref().unwrap_or_default();
+            let task = task_line(task, Part::Strong, None);
+            let details = on.details(selected).view(t);
+            (None, Some(widgets::details_right(t, task, details)))
+        } else {
+            let line = self.last_session(c).map_or_else(
+                || space::vertical().height(small).into(),
+                |past| {
+                    task_line(
+                        past.title().unwrap_or_default(),
+                        Part::Dim,
+                        Some(past.age()),
+                    )
+                },
+            );
+            (Some(line), None)
+        };
+
         // One explanation for the whole card, wherever the pointer is on it.
-        // The agent's line and buttons have their own.
+        // The agent's lines and buttons have their own.
         let tree = widgets::details_right(
             t,
-            column![first, second, third],
+            column![first, second, third].push(of_tree),
             self.details(c, now).view(t),
         );
-        let lines = column![tree].push(agent_line);
+        let lines = column![tree].push(of_agent).push(agent_line);
         let body = button(lines)
             .width(Length::Fill)
             .padding(padding(t))
@@ -2257,6 +2331,7 @@ mod tests {
                         path: p.into(),
                         status: Ok(st),
                         real: None,
+                        born: None,
                         overlap: None,
                     })
                     .collect(),
@@ -2307,6 +2382,7 @@ mod tests {
                 path: "/b".into(),
                 status: Ok(status(9)),
                 real: None,
+                born: None,
                 overlap: None,
             }],
         };
@@ -2342,6 +2418,7 @@ mod tests {
                 path: "/a".into(),
                 status: Ok(status(1)),
                 real: None,
+                born: None,
                 overlap: Some(overlap),
             }],
         };
@@ -2927,6 +3004,7 @@ mod tests {
                 path: "/a".into(),
                 status: Ok(status(1)),
                 real: Some("/real/a".into()),
+                born: None,
                 overlap: None,
             }],
         })));
@@ -3113,6 +3191,59 @@ mod tests {
         // Another agent connected: its sessions are listed too.
         s.set_starters(vec!["claude", "codex"]);
         assert_eq!(s.sessions_in(Path::new("/a")).len(), 13);
+    }
+
+    #[test]
+    fn a_card_names_what_its_agent_or_its_last_session_works_on() {
+        let t = crate::theme::preset("dark");
+        let mut s = state();
+        s.set_starters(vec!["claude"]);
+        let plain = s.row_height(&t);
+        assert!(!s.task_line(), "nothing to name takes no room");
+
+        let mut history = History::default();
+        past(&mut history, "claude", "/a", 2);
+        s.set_sessions(&Arc::new(history), &Arc::default());
+        let last = |s: &State, path: &str| {
+            let card = s.card_at(Path::new(path)).expect("card");
+            s.last_session(card)
+                .and_then(|p| p.title())
+                .map(str::to_owned)
+        };
+        let born = |s: &mut State, secs| {
+            let card = s.cards.iter_mut().find(|c| c.tree.path == Path::new("/a"));
+            card.expect("card").born = Some(SystemTime::UNIX_EPOCH + Duration::from_secs(secs));
+        };
+        assert_eq!(last(&s, "/a"), None, "not known yet when it was made");
+        // Made after the session: that ran in an older tree of this folder.
+        born(&mut s, 1001);
+        assert_eq!(last(&s, "/a"), None);
+        assert!(!s.task_line());
+        born(&mut s, 1000);
+        assert_eq!(last(&s, "/a").as_deref(), Some("task 0"));
+        assert_eq!(last(&s, "/b"), None);
+        assert!(s.row_height(&t) > plain, "one height for all the cards");
+
+        // An agent at work there takes the line over.
+        let agent = |task: Option<&str>| AgentCard {
+            shell: 1,
+            folder: "/a".into(),
+            key: "claude",
+            session: Some("s".into()),
+            state: AgentState::Working,
+            task: task.map(str::to_owned),
+            status: String::new(),
+            subagents: 0,
+            since: Instant::now(),
+            recap: Recap::default(),
+            turn: None,
+            turn_files: None,
+        };
+        s.set_agents(vec![agent(None)]);
+        assert_eq!(last(&s, "/a"), None, "not what the one before did");
+        assert!(!s.task_line());
+        s.set_agents(vec![agent(Some("Fix the login"))]);
+        assert!(s.task_line());
     }
 
     #[test]

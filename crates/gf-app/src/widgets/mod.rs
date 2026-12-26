@@ -622,6 +622,17 @@ pub fn details_right<'a, M: 'a>(
     content: impl Into<Element<'a, M>>,
     details: impl Into<Element<'a, M>>,
 ) -> Element<'a, M> {
+    details_beyond(t, content, details, 0.0)
+}
+
+/// Like [`details_right`] for content with `beyond` more at its right that
+/// the details should not cover (buttons with hints of their own).
+pub fn details_beyond<'a, M: 'a>(
+    t: &'a Tokens,
+    content: impl Into<Element<'a, M>>,
+    details: impl Into<Element<'a, M>>,
+    beyond: f32,
+) -> Element<'a, M> {
     tooltip(
         content,
         container(details)
@@ -629,7 +640,7 @@ pub fn details_right<'a, M: 'a>(
             .style(style::tooltip(t)),
         tooltip::Position::Right,
     )
-    .gap(12)
+    .gap(12.0 + beyond)
     .delay(DETAILS_AFTER)
     .into()
 }

@@ -684,7 +684,7 @@ impl Repository {
     pub async fn default_base(&self) -> Result<Option<String>> {
         gix_then_cli!(self, WorktreeOps::default_base())
     }
-    /// Sorted paths that differ between commits `from` and `to` (see
+    /// Sorted paths that differ between commits or trees `from` and `to` (see
     /// `WorktreeOps::changed_between`).
     pub async fn changed_between(&self, from: &Oid, to: &Oid) -> Result<Vec<PathBuf>> {
         gix_then_cli!(self, WorktreeOps::changed_between(from, to))

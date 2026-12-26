@@ -238,6 +238,13 @@ pub enum Message {
         snap: terminal::TurnSnap,
         tree: Option<Oid>,
     },
+    /// How many files a turn of the agent in this shell changed, between
+    /// its two snapshots.
+    TurnFiles {
+        shell: u64,
+        turn: (Oid, Oid),
+        files: usize,
+    },
     /// Clicks on the terminal cards.
     Terminals(terminal::Message),
     PaintTerminal,
@@ -1111,6 +1118,10 @@ impl App {
             }
             Message::PermissionRejected(shell, watch) => self.on_permission_rejected(shell, watch),
             Message::TurnSnapshot { snap, tree } => self.on_turn_snapshot(&snap, tree),
+            Message::TurnFiles { shell, turn, files } => {
+                self.on_turn_files(shell, &turn, files);
+                Task::none()
+            }
             Message::TerminalJobs => {
                 let now = std::time::Instant::now();
                 for tab in &mut self.tabs {
