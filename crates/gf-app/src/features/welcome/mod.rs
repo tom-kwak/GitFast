@@ -215,7 +215,8 @@ pub fn view<'a>(
             dim(t, "or drag a repository folder onto this window")
         };
         let mut content = column![
-            column![logo::view(t), mono(t, "Git Fast").size(t.font_size * 1.8)]
+            column![logo::view(), mono(t, "Git Fast").size(t.font_size * 1.8)]
+                .spacing(8)
                 .align_x(Alignment::Center),
         ];
         if git_missing {
