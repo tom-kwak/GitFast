@@ -113,10 +113,16 @@ pub struct Field {
     /// A click on the field drops the whole list down, as its ▾ does (see
     /// [`Dialog::picks`]).
     picks: bool,
+    /// Where the dropped-down list is scrolled to.
+    scroll: ScrollPos,
 }
 
-/// Rows of suggestions a dropped-down list shows at most.
+/// Rows of suggestions a dropped-down list shows at a time; it scrolls
+/// through the rest.
 const SUGGEST_ROWS: usize = 8;
+
+/// The list dropped down (one at a time).
+const SUGGEST_LIST_ID: &str = "gf-dialog-suggestions";
 
 fn suggest_row_height(t: &Tokens) -> f32 {
     (t.small() * 1.6).round()
@@ -383,6 +389,8 @@ pub enum Message {
     ToggleSuggestions(usize),
     /// A click on field `i` (see [`Dialog::picks`]): the whole list.
     DropDown(usize),
+    /// The dropped-down list of field `i` was scrolled.
+    SuggestScrolled(usize, ScrollPos),
     /// Esc while suggestions are dropped down.
     CloseSuggestions,
     Area(text_editor::Action),
@@ -506,6 +514,7 @@ impl<P: Clone> Dialog<P> {
             secret: false,
             filtering: true,
             picks: false,
+            scroll: ScrollPos::default(),
         });
         self
     }
@@ -608,6 +617,19 @@ impl<P: Clone> Dialog<P> {
         self.fields.get_mut(i).map(|f| (i, f))
     }
 
+    /// Scrolls the dropped-down list to the highlighted suggestion, or to
+    /// its start with none: after it opens, a key moves the highlight, or
+    /// typing changes what is listed.
+    pub fn reveal_suggestion(&self, t: &Tokens) -> Task<Message> {
+        let Some(f) = self.open_field().and_then(|i| self.fields.get(i)) else {
+            return Task::none();
+        };
+        f.highlight.map_or_else(
+            || nav::scroll_y(SUGGEST_LIST_ID, 0.0),
+            |h| nav::reveal_row(SUGGEST_LIST_ID, h, suggest_row_height(t)),
+        )
+    }
+
     /// Whether ↑/↓/⇥ go to a field's suggestions.
     pub fn has_suggestions(&self) -> bool {
         let offers = |f: &Field| f.lookup.is_some() || !f.suggestions.is_empty();
@@ -623,6 +645,7 @@ impl<P: Clone> Dialog<P> {
         for f in &mut self.fields {
             f.open = false;
             f.highlight = None;
+            f.scroll = ScrollPos::default();
         }
     }
 
@@ -798,6 +821,12 @@ impl<P: Clone> Dialog<P> {
                 self.close_suggestions();
                 if let Some(f) = self.fields.get_mut(i) {
                     f.drop_down();
+                }
+                None
+            }
+            Message::SuggestScrolled(i, scroll) => {
+                if let Some(f) = self.fields.get_mut(i) {
+                    f.scroll = scroll;
                 }
                 None
             }
@@ -1264,29 +1293,14 @@ impl<P: Clone> Dialog<P> {
     }
 }
 
-/// The dropped-down suggestions of field `i` that match what is typed (up
-/// to [`SUGGEST_ROWS`]; the window slides with the highlighted one).
+/// The dropped-down suggestions of field `i` that match what is typed:
+/// [`SUGGEST_ROWS`] at a time, the rest by scrolling.
 fn suggestion_list<'a>(t: &'a Tokens, i: usize, f: &'a Field) -> Element<'a, Message> {
     let matches = f.matches();
+    let total = matches.len();
     let height = suggest_row_height(t);
-    let cap = if matches.len() <= SUGGEST_ROWS {
-        SUGGEST_ROWS
-    } else {
-        SUGGEST_ROWS - 1
-    };
-    let first = f
-        .highlight
-        .map_or(0, |h| (h + 1).saturating_sub(cap))
-        .min(matches.len().saturating_sub(cap));
-    let more = matches.len().saturating_sub(first + cap);
-    let note = |text: String| {
-        container(dim(t, text))
-            .height(Length::Fixed(height))
-            .padding(t.pad_x(6.0))
-            .align_y(iced::Alignment::Center)
-    };
-    let mut col = Column::new();
-    for (k, s) in matches.iter().enumerate().skip(first).take(cap) {
+    let row_at = move |k: usize| -> Element<'a, Message> {
+        let s = matches[k];
         let lit = f.highlight == Some(k);
         let exact = s.value == f.value.trim();
         let name_color = if s.disabled {
@@ -1318,19 +1332,27 @@ fn suggestion_list<'a>(t: &'a Tokens, i: usize, f: &'a Field) -> Element<'a, Mes
         .spacing(6)
         .align_y(iced::Alignment::Center);
         let pick = (!s.disabled).then(|| Message::Suggest(i, s.value.clone()));
-        col = col.push(
-            iced::widget::button(line)
-                .width(Length::Fill)
-                .height(Length::Fixed(height))
-                .padding(t.pad_x(6.0))
-                .style(style::row_button(t, lit))
-                .on_press_maybe(pick),
-        );
-    }
-    if more > 0 {
-        col = col.push(note(format!("… {more} more — type to narrow")));
-    }
-    container(col)
+        iced::widget::button(line)
+            .width(Length::Fill)
+            .height(Length::Fixed(height))
+            .padding(t.pad_x(6.0))
+            .style(style::row_button(t, lit))
+            .on_press_maybe(pick)
+            .into()
+    };
+    let list = virtual_list(
+        SUGGEST_LIST_ID,
+        total,
+        height,
+        0.0,
+        f.scroll,
+        row_at,
+        move |pos| Message::SuggestScrolled(i, pos),
+    );
+    // A small window cuts even a short one: it scrolls too.
+    #[allow(clippy::cast_precision_loss)]
+    let shown = total.min(SUGGEST_ROWS) as f32 * height;
+    container(container(list).height(Length::Fixed(shown)))
         .width(Length::Fill)
         .padding(t.gap(1.0))
         .style(crate::theme::style::modal(t, t.accent()))

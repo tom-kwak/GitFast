@@ -1401,10 +1401,16 @@ impl App {
                     m,
                     dialog::Message::ToggleSuggestions(_) | dialog::Message::DropDown(_)
                 );
+                let relisted = typed || dropping || matches!(m, dialog::Message::SuggestMove(_));
                 let before: Vec<String> = dialog.fields.iter().map(|f| f.value.clone()).collect();
                 if let Some(outcome) = dialog.update(m) {
                     return self.on_dialog_outcome(outcome);
                 }
+                let reveal = if relisted {
+                    dialog.reveal_suggestion(&self.tokens).map(Message::Dialog)
+                } else {
+                    Task::none()
+                };
                 self.sync_login_dialog(before.first().map(String::as_str));
                 self.sync_clone_destination(before.first().map(String::as_str));
                 self.sync_worktree_dialog(before.get(1).map(String::as_str));
@@ -1413,11 +1419,14 @@ impl App {
                     return Task::none();
                 };
                 if typed {
-                    return search;
+                    return Task::batch([search, reveal]);
                 }
                 // A list dropped down with the mouse: type to narrow it.
                 if dropping && let Some(id) = dialog.open_field().and_then(dialog::field_id) {
-                    return Task::batch([operation::focus(id), operation::select_all(id)]);
+                    return Task::batch([operation::focus(id), operation::select_all(id), reveal]);
+                }
+                if relisted {
+                    return reveal;
                 }
                 // ⇥ with nothing to fill in goes on to the next field (not
                 // `focus_next`, which also visits the fields behind).

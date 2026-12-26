@@ -3696,6 +3696,131 @@ async fn a_new_branch_takes_a_remote_ones_name_only_when_it_starts_there() {
 }
 
 #[tokio::test]
+async fn a_long_list_of_starts_scrolls_with_the_wheel_and_the_keys() {
+    let mut ui = Ui::open_with(|r| {
+        for i in 10..40 {
+            r.git(&["branch", &format!("b{i}")]);
+        }
+    })
+    .await;
+    ui.scrolls = true;
+    let _ = ui.app.new_branch_dialog(None, false);
+    click_field(&mut ui, "start at").await;
+    ui.settle();
+    // (The refs panel behind has the same names, but not at this place.)
+    let first = |ui: &Ui| {
+        let head = ui.targets().into_iter().find(|t| t.label == "main (HEAD)");
+        head.map(|t| t.at)
+    };
+    let top = first(&ui).expect("the list starts at HEAD");
+    let messages: Vec<_> = {
+        let mut sim = ui.simulator();
+        sim.point_at(Point::new(top.x, top.y + 30.0));
+        sim.simulate([iced::Event::Mouse(mouse::Event::WheelScrolled {
+            delta: mouse::ScrollDelta::Pixels { x: 0.0, y: -200.0 },
+        })]);
+        sim.into_messages().collect()
+    };
+    let scrolled = |m: &Message| matches!(m, Message::Dialog(dialog::Message::SuggestScrolled(1, p)) if p.offset > 100.0);
+    assert!(messages.iter().any(scrolled), "{messages:?}");
+    let _ = ui.run(messages, true).await;
+    assert!(first(&ui).is_none(), "scrolled past HEAD");
+    let open = |ui: &Ui| ui.app.dialog.as_ref().expect("dialog").open_field();
+    assert_eq!(open(&ui), Some(1), "scrolling keeps the list open");
+    // What the wheel brought into view is picked by a click on it.
+    let row = Target {
+        label: String::new(),
+        at: Point::new(top.x, top.y + 30.0),
+    };
+    ui.click_into(&row).await;
+    let picked = field_text(&ui, 1);
+    assert!(picked.starts_with('b'), "{picked}");
+    let number: usize = picked[1..].parse().expect("one of the branches");
+    assert!(number > 15, "{picked} was out of view before");
+    assert_eq!(open(&ui), None);
+
+    // Opened again it is at the branch picked; ↑ goes back up to HEAD.
+    let _ = ui.send(Message::Dialog(dialog::Message::DropDown(1))).await;
+    ui.settle();
+    assert!(first(&ui).is_none(), "at the branch picked");
+    // b10 is right under HEAD.
+    for _ in 0..number - 9 {
+        let up = dialog::Message::SuggestMove(-1);
+        let _ = ui.send(Message::Dialog(up)).await;
+    }
+    ui.settle();
+    assert!(first(&ui).is_some(), "the keys scroll it");
+}
+
+/// A trackpad sends a gesture as many small steps in pixels, some of them
+/// a little sideways, several between two frames.
+#[tokio::test]
+async fn a_long_list_of_starts_scrolls_with_a_trackpad() {
+    let mut ui = Ui::open_with(|r| {
+        for i in 10..40 {
+            r.git(&["branch", &format!("b{i}")]);
+        }
+    })
+    .await;
+    ui.scrolls = true;
+    let _ = ui.app.new_branch_dialog(None, false);
+    click_field(&mut ui, "start at").await;
+    let head = ui.targets().into_iter().find(|t| t.label == "main (HEAD)");
+    let at = head.expect("the list starts at HEAD").at;
+    let mut offsets = Vec::new();
+    for frame in 0..20_u8 {
+        let messages: Vec<_> = {
+            let mut sim = ui.simulator();
+            sim.point_at(Point::new(at.x, at.y + 30.0));
+            let step = |x| {
+                let delta = mouse::ScrollDelta::Pixels { x, y: -3.0 };
+                iced::Event::Mouse(mouse::Event::WheelScrolled { delta })
+            };
+            sim.simulate([step(0.0), step(f32::from(frame % 3) - 1.0)]);
+            sim.redraw();
+            sim.into_messages().collect()
+        };
+        for m in &messages {
+            if let Message::Dialog(dialog::Message::SuggestScrolled(1, p)) = m {
+                offsets.push(p.offset);
+            }
+        }
+        let _ = ui.run(messages, true).await;
+    }
+    assert_eq!(offsets.last(), Some(&120.0), "{offsets:?}");
+    assert!(offsets.is_sorted(), "never back: {offsets:?}");
+}
+
+#[tokio::test]
+async fn the_keys_stay_in_view_in_a_list_a_small_window_cuts() {
+    let mut ui = Ui::open_with(|r| {
+        for i in 10..40 {
+            r.git(&["branch", &format!("b{i}")]);
+        }
+    })
+    .await;
+    ui.scrolls = true;
+    ui.window.height = 320.0;
+    let _ = ui.send(Message::WindowSize(ui.window)).await;
+    let _ = ui.app.new_branch_dialog(None, false);
+    click_field(&mut ui, "start at").await;
+    ui.settle();
+    let rows = |ui: &Ui| {
+        let shown = ui.targets().into_iter();
+        // The list is over the dialog, right of the refs panel's names.
+        let in_list = shown.filter(|t| t.at.x > 300.0 && t.label.starts_with('b'));
+        in_list.map(|t| t.label).collect::<Vec<_>>()
+    };
+    assert!(rows(&ui).len() < 7, "the window cuts it: {:?}", rows(&ui));
+    for i in 10..20 {
+        let down = dialog::Message::SuggestMove(1);
+        let _ = ui.send(Message::Dialog(down)).await;
+        let rows = rows(&ui);
+        assert!(rows.contains(&format!("b{i}")), "b{i} in {rows:?}");
+    }
+}
+
+#[tokio::test]
 async fn a_new_branch_at_a_commit_can_start_at_a_branch_instead() {
     let mut ui = Ui::open().await;
     let commit = ui.fixture.repo.git(&["rev-parse", "HEAD~1"]);
@@ -11404,6 +11529,7 @@ async fn shots_of_studio_windows() {
             if name == "new-branch" {
                 let drop = Message::Dialog(dialog::Message::DropDown(1));
                 let _ = ui.send(drop).await;
+                ui.settle();
                 ui.shoot(&dir, &format!("{theme}-window-{name}-start"));
                 let _ = ui.send(Message::Key(Shortcut::Escape)).await;
             }
