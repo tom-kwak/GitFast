@@ -1909,10 +1909,10 @@ pub fn agent_color(t: &Tokens, state: AgentState) -> iced::Color {
 }
 
 /// An agent's state mark in `color` (its [`agent_color`], as a rule), the
-/// same everywhere gf shows one; it blinks while the agent works.
+/// same everywhere gf shows one; it turns while the agent works.
 pub fn agent_glyph<'a, M: 'a>(t: &Tokens, state: AgentState, color: iced::Color) -> Element<'a, M> {
     if state == AgentState::Working {
-        widgets::blinking_glyph(t, state.glyph(), color)
+        widgets::spinner(t, color)
     } else {
         widgets::glyph(t, state.glyph(), color)
     }

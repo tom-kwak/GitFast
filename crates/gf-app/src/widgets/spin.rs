@@ -1,13 +1,10 @@
-//! Makes a mark blink while something works, for as long as it is shown:
-//! [`blink`] for anything drawn in a color, [`super::blinking_glyph`] for a
-//! glyph.
+//! A mark that turns while something works, for as long as it is shown:
+//! [`spinner`].
 //!
-//! It takes turns between two drawings of itself, bright and faint, and
-//! never disappears: a glance at any moment still reads the state. The
-//! widget asks for its own next redraw, so a blink sends no message and
+//! The widget asks for its own next redraw, so a turn sends no message and
 //! rebuilds no view (docs/DEVELOPMENT.md §7), and a mark that is scrolled
 //! away or gone costs nothing. The time comes from one clock, so all marks
-//! blink together and one redraw serves them all.
+//! turn together and one redraw serves them all.
 
 use std::sync::LazyLock;
 
@@ -16,54 +13,60 @@ use iced::advanced::{Clipboard, Layout, Shell, Widget, layout, mouse, renderer};
 use iced::time::{Duration, Instant};
 use iced::{Color, Element, Event, Length, Rectangle, Size, window};
 
-/// How long the mark stays bright, then faint.
-const PHASE: Duration = Duration::from_millis(600);
+use super::{SPINNER, colored, icon};
+use crate::theme::Tokens;
 
-/// How much of its color the faint drawing keeps.
-const FAINT: f32 = 0.25;
+/// How long each drawing shows; a turn is one of each. Every step redraws
+/// the window for as long as an agent works, so it is no shorter than it
+/// has to be to read as turning.
+const STEP: Duration = Duration::from_millis(100);
 
 static CLOCK: LazyLock<Instant> = LazyLock::new(Instant::now);
 
-/// Whether the mark is faint `elapsed` after the clock started, and how
-/// long until that changes.
-fn phase(elapsed: Duration) -> (bool, Duration) {
-    let into = elapsed.as_millis() % (2 * PHASE.as_millis());
-    let into = Duration::from_millis(u64::try_from(into).unwrap_or_default());
-    if into < PHASE {
-        (false, PHASE - into)
-    } else {
-        (true, 2 * PHASE - into)
+/// Which of `count` drawings shows `elapsed` after the clock started, and
+/// how long until the next one does.
+fn step(elapsed: Duration, count: usize) -> (usize, Duration) {
+    let turn = STEP * u32::try_from(count).unwrap_or(1);
+    let mut left = Duration::from_nanos(
+        u64::try_from(elapsed.as_nanos() % turn.as_nanos()).unwrap_or_default(),
+    );
+    let mut shown = 0;
+    while left >= STEP {
+        left -= STEP;
+        shown += 1;
     }
+    (shown, STEP - left)
 }
 
-/// What `draw` makes of `color`, blinking: an icon, a word, a whole row.
-/// `draw` is called twice, with `color` and with a faint shade of it, and
-/// may use the color only to paint: both drawings take the same room. It is
-/// for marks, not controls: what is inside gets no events (put the blink
-/// inside a button, not around it).
-///
-/// ```ignore
-/// widgets::blink(t.accent(), |color| widgets::colored(t, "live", color))
-/// ```
-pub fn blink<'a, M: 'a, E: Into<Element<'a, M>>>(
-    color: Color,
-    draw: impl Fn(Color) -> E,
-) -> Element<'a, M> {
-    Element::new(Blink {
-        drawings: [color, color.scale_alpha(FAINT)].map(|color| draw(color).into()),
-    })
+/// A mark in `color` for work that goes on for minutes: a turning arc where
+/// the look draws line icons, else the characters of [`SPINNER`]. It is a
+/// mark, not a control: it gets no events (put it inside a button, not
+/// around one).
+pub fn spinner<'a, M: 'a>(t: &Tokens, color: Color) -> Element<'a, M> {
+    let drawings = if t.look.line_icons {
+        icon::arcs(t.icon_size(), color)
+            .map(Element::from)
+            .collect()
+    } else {
+        SPINNER
+            .iter()
+            .map(|frame| colored(t, *frame, color).into())
+            .collect()
+    };
+    Element::new(Spinner { drawings })
 }
 
-struct Blink<'a, M> {
-    drawings: [Element<'a, M>; 2],
+/// All drawings take the same room; one shows at a time.
+struct Spinner<'a, M> {
+    drawings: Vec<Element<'a, M>>,
 }
 
 #[derive(Default)]
 struct State {
-    faint: bool,
+    shown: usize,
 }
 
-impl<M> Widget<M, iced::Theme, iced::Renderer> for Blink<'_, M> {
+impl<M> Widget<M, iced::Theme, iced::Renderer> for Spinner<'_, M> {
     fn tag(&self) -> tree::Tag {
         tree::Tag::of::<State>()
     }
@@ -129,8 +132,9 @@ impl<M> Widget<M, iced::Theme, iced::Renderer> for Blink<'_, M> {
             // Scrolling back redraws, and starts it again.
             && layout.bounds().intersects(viewport)
         {
-            let (faint, left) = phase(now.saturating_duration_since(*CLOCK));
-            tree.state.downcast_mut::<State>().faint = faint;
+            let elapsed = now.saturating_duration_since(*CLOCK);
+            let (shown, left) = step(elapsed, self.drawings.len());
+            tree.state.downcast_mut::<State>().shown = shown;
             shell.request_redraw_at(*now + left);
         }
     }
@@ -145,7 +149,7 @@ impl<M> Widget<M, iced::Theme, iced::Renderer> for Blink<'_, M> {
         cursor: mouse::Cursor,
         viewport: &Rectangle,
     ) {
-        let shown = usize::from(tree.state.downcast_ref::<State>().faint);
+        let shown = tree.state.downcast_ref::<State>().shown;
         if let Some(layout) = layout.children().nth(shown) {
             self.drawings[shown].as_widget().draw(
                 &tree.children[shown],
@@ -165,15 +169,15 @@ mod tests {
     use super::*;
 
     #[test]
-    fn it_takes_turns_and_wakes_only_when_they_change() {
+    fn it_turns_and_wakes_only_for_the_next_step() {
         let ms = Duration::from_millis;
-        assert_eq!(phase(ms(0)), (false, ms(600)));
-        assert_eq!(phase(ms(599)), (false, ms(1)));
-        assert_eq!(phase(ms(600)), (true, ms(600)));
-        assert_eq!(phase(ms(1199)), (true, ms(1)));
-        assert_eq!(phase(ms(1200)), (false, ms(600)));
-        // Woken on time, it is in the next turn.
-        let (faint, left) = phase(ms(12_345));
-        assert_ne!(phase(ms(12_345) + left).0, faint);
+        assert_eq!(step(ms(0), 10), (0, ms(100)));
+        assert_eq!(step(ms(99), 10), (0, ms(1)));
+        assert_eq!(step(ms(100), 10), (1, ms(100)));
+        assert_eq!(step(ms(999), 10), (9, ms(1)));
+        assert_eq!(step(ms(1000), 10), (0, ms(100)), "and around again");
+        // Woken on time, it is at the next step.
+        let (shown, left) = step(ms(12_345), 10);
+        assert_eq!(step(ms(12_345) + left, 10).0, (shown + 1) % 10);
     }
 }

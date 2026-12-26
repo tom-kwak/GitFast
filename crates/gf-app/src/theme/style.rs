@@ -621,6 +621,15 @@ pub fn field_input(t: &Tokens) -> impl Fn(&Theme, text_input::Status) -> text_in
     }
 }
 
+/// A field that cannot be filled in just now and says why: the outline of
+/// one, on the dialog's own background.
+pub fn fixed_field(t: &Tokens) -> impl Fn(&Theme) -> container::Style + '_ {
+    move |_| container::Style {
+        border: control_border(t, t.border, 1.0),
+        ..container::Style::default()
+    }
+}
+
 /// A field to write in that is still closed: a button until it is pressed.
 pub fn closed_field(t: &Tokens) -> impl Fn(&Theme, button::Status) -> button::Style + '_ {
     move |_, status| {
