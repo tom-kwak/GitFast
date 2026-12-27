@@ -142,9 +142,9 @@ Claude의 `PermissionDenied` hook은 자동 모드의 분류기가 거절할 때
 
 ### 4.4 시스템 알림 (macOS)
 
-`app/agent_notices.rs`가 무엇을 언제 알릴지 정하고, `platform/notify.rs` → `gf-macos-notify`가 띄웁니다. 설정은 Settings → AGENTS의 NOTIFICATIONS(`terminal.agent_notices`)입니다.
+`app/agent_notices.rs`가 무엇을 언제 알릴지 정하고, `platform/notify.rs` → `gf-macos-notify`가 띄웁니다. 설정은 Settings → AGENTS의 NOTIFICATIONS 켜기/끄기 하나(`terminal.notifications`)입니다. 0.8.3의 `terminal.agent_notices`는 읽을 때 옮깁니다. 0.8.3이 새 파일도 읽을 수 있도록 키를 새로 만들었습니다.
 
-- 답을 기다릴 때는 소리와 함께, 턴 끝은 30초 넘게 걸린 턴만 소리 없이 알립니다. 짧은 턴, 권한이 없는 경우, 앱 번들이 아닌 실행(`cargo run`), Windows는 `request_user_attention`으로 대신합니다.
+- 답을 기다릴 때는 소리와 함께, 턴 끝은 30초 넘게 걸린 턴만 소리 없이 알립니다. 짧은 턴, 알림을 끈 경우, 권한이 없는 경우, 앱 번들이 아닌 실행(`cargo run`), Windows는 `request_user_attention`으로 대신합니다.
 - **배너마다 새 id를 씁니다.** 알림 센터에 남은 것과 같은 id로 보내면 macOS는 내용만 조용히 고치고 배너와 소리를 내지 않습니다. 셸마다 하나만 두는 일은 이전 것을 지워서 합니다.
 - **배너에 에이전트가 쓴 글을 넣지 않습니다**(명령, 경로, 질문). 잠금 화면에 보이고 시스템이 보관합니다(§4.3). 도구 이름까지만 씁니다.
 - ad-hoc 서명으로도 뜨고, 다시 서명한 빌드로 바꿔도 권한이 남습니다(Darwin 25.5, 1회 확인). `/private/tmp`에서 실행한 앱은 권한 창 없이 거절됐습니다. 확인은 `scripts/install-dev.sh`로 설치한 gf Dev로 합니다.

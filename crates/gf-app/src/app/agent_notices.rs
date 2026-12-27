@@ -5,7 +5,6 @@
 use std::sync::atomic::{AtomicU64, Ordering};
 use std::time::Duration;
 
-use gf_config::AgentNotices;
 use iced::Task;
 use iced::futures::{SinkExt, Stream};
 use iced::window::{self, UserAttention};
@@ -49,13 +48,11 @@ impl Call {
         }
     }
 
-    /// Whether it gets a banner under the user's setting.
-    fn has_banner(&self, setting: AgentNotices) -> bool {
+    /// Whether it is worth a banner.
+    fn has_banner(&self) -> bool {
         match self {
-            Self::Asks(_) => setting != AgentNotices::Off,
-            Self::Done(turn) => {
-                setting == AgentNotices::AsksAndDone && turn.is_some_and(|t| t >= LONG_TURN)
-            }
+            Self::Asks(_) => true,
+            Self::Done(turn) => turn.is_some_and(|t| t >= LONG_TURN),
         }
     }
 
@@ -106,7 +103,7 @@ impl App {
         if self.window_focused {
             return Task::none();
         }
-        if !notify::AVAILABLE || !call.has_banner(self.settings.terminal.agent_notices) {
+        if !notify::AVAILABLE || !self.settings.terminal.notifications || !call.has_banner() {
             return request_attention(call.attention());
         }
         static NEXT: AtomicU64 = AtomicU64::new(1);
@@ -258,16 +255,12 @@ mod tests {
     }
 
     #[test]
-    fn only_long_turns_get_a_banner_and_only_when_asked_for() {
-        use AgentNotices::{Asks, AsksAndDone, Off};
-        let asks = Call::Asks(Ask::Tool("Bash".into()));
+    fn a_request_and_a_long_turn_get_a_banner() {
         let done = |secs| Call::Done(Some(Duration::from_secs(secs)));
-        assert!(asks.has_banner(Asks) && asks.has_banner(AsksAndDone));
-        assert!(!asks.has_banner(Off));
-        assert!(done(30).has_banner(AsksAndDone));
-        assert!(!done(29).has_banner(AsksAndDone));
-        assert!(!Call::Done(None).has_banner(AsksAndDone));
-        assert!(!done(300).has_banner(Asks) && !done(300).has_banner(Off));
+        assert!(Call::Asks(Ask::Tool("Bash".into())).has_banner());
+        assert!(done(30).has_banner());
+        assert!(!done(29).has_banner());
+        assert!(!Call::Done(None).has_banner());
     }
 
     #[test]
@@ -355,15 +348,20 @@ mod tests {
             // Turned off in the settings, and remembered.
             let _ = ui.app.update(hook("PostToolUse"));
             ui.app.settings_open = true;
-            let _ = ui
-                .app
-                .update(Message::Settings(settings_view::Message::AgentNotices(
-                    AgentNotices::Off,
-                )));
+            let _ = ui.app.update(Message::Settings(
+                settings_view::Message::ToggleNotifications,
+            ));
             let _ = ui.app.update(hook("PermissionRequest"));
             assert_eq!(number(&ui), None);
             let saved = gf_config::Settings::load(&ui.app.paths.settings_file()).expect("saved");
-            assert_eq!(saved.terminal.agent_notices, AgentNotices::Off);
+            assert!(!saved.terminal.notifications);
+            // And on again.
+            let _ = ui.app.update(hook("PostToolUse"));
+            let _ = ui.app.update(Message::Settings(
+                settings_view::Message::ToggleNotifications,
+            ));
+            let _ = ui.app.update(hook("PermissionRequest"));
+            assert!(number(&ui).is_some());
         });
     }
 }
