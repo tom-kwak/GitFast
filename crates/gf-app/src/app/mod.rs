@@ -1095,6 +1095,12 @@ impl App {
                 let focused = i == self.active
                     && self.tabs[i].terminal.id() == Some(id)
                     && self.terminal_has_focus();
+                let printed = matches!(
+                    cmd,
+                    iced_term::BackendCommand::ProcessAlacrittyEvent(
+                        iced_term::AlacrittyEvent::Wakeup
+                    )
+                );
                 let task = match (self.tabs[i].terminal.update(id, cmd), focused) {
                     (Some(true), true) => self.tabs[i].terminal.restore_focus(),
                     (Some(false), true) => self.hide_terminal(),
@@ -1106,7 +1112,12 @@ impl App {
                 if i == self.active && self.tabs[i].terminal.needs_paint() {
                     self.tabs[i].terminal.paint();
                 }
-                Task::batch(copy.into_iter().chain([task, self.locate_shells()]))
+                let status = if printed {
+                    self.on_agent_status(id)
+                } else {
+                    Task::none()
+                };
+                Task::batch(copy.into_iter().chain([task, status, self.locate_shells()]))
             }
             Message::ShellLocated(id, cwd, place) => {
                 if let Some(tab) = self.tabs.iter_mut().find(|t| t.terminal.owns(id))

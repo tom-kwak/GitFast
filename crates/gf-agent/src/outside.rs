@@ -12,6 +12,9 @@
 //!   folder in the first line, titles in `session_index.jsonl`.
 //! - Copilot: `session-state/<session>/workspace.yaml` beside the
 //!   `events.jsonl` of the conversation.
+//! - Antigravity CLI 1.6: `history.jsonl`, a line for each prompt typed with
+//!   its folder and conversation; those that are left are
+//!   `conversations/<session>.db`.
 
 use std::collections::{HashMap, HashSet};
 use std::fs::{self, File};
@@ -44,6 +47,8 @@ const HEAD: u64 = 1024 * 1024;
 /// How far from its end the title is looked for. Claude Code repeats it at
 /// least every 34 KB as seen.
 const TAIL: u64 = 128 * 1024;
+/// How much of Antigravity's list of prompts is read, from its end.
+const HISTORY: u64 = 8 * 1024 * 1024;
 /// Claude Code cuts longer folder names and adds a hash.
 const FOLDER_NAME_MAX: usize = 200;
 
@@ -101,7 +106,7 @@ impl Found {
         Some(Self {
             session: session.to_owned(),
             want,
-            modified: meta.modified().ok()?,
+            modified: last_used(&path)?,
             len: meta.len(),
             path,
         })
@@ -148,6 +153,7 @@ pub fn scan(
             "claude" => scan.claude(target, &folders),
             "codex" => scan.codex(target),
             "copilot" => scan.copilot(target),
+            "antigravity" => scan.antigravity(target),
             _ => continue,
         };
         // No such folder: the agent never ran here. One that cannot be read
@@ -290,6 +296,24 @@ impl Scan<'_> {
             .collect();
         known_then_latest(&mut found);
         Ok(self.up_to(PER_AGENT, found, |_, f| read_copilot(target.provider, f)))
+    }
+
+    fn antigravity(&mut self, target: &Target) -> io::Result<Vec<Record>> {
+        let home = target.home();
+        let mut prompts = antigravity_prompts(&home.join("history.jsonl"))?;
+        let mut found: Vec<Found> = prompts
+            .keys()
+            .filter_map(|session| {
+                let want = self.want(target.provider, session);
+                let file = home.join("conversations").join(format!("{session}.db"));
+                Found::new(file, session, want)
+            })
+            .collect();
+        known_then_latest(&mut found);
+        Ok(self.up_to(PER_AGENT, found, |_, f| {
+            let (cwd, prompt) = prompts.remove(&f.session)?;
+            Some(f.record(target.provider, cwd, Some(prompt)))
+        }))
     }
 }
 
@@ -529,6 +553,70 @@ fn codex_titles(index: &Path) -> HashMap<String, String> {
         .filter_map(|line| serde_json::from_slice::<Line>(line).ok())
         .filter_map(|l| Some((l.id, title::clip(&l.thread_name)?)))
         .collect()
+}
+
+/// The file whose loss is the loss of `session`, by the `transcript` its
+/// hook names. Antigravity keeps a log of a conversation it deleted.
+pub fn conversation(provider: &Provider, session: &str, transcript: PathBuf) -> PathBuf {
+    if provider.key != "antigravity" {
+        return transcript;
+    }
+    // `<home>/brain/<session>/.system_generated/logs/transcript_full.jsonl`
+    transcript
+        .ancestors()
+        .find(|dir| dir.ends_with("brain"))
+        .and_then(Path::parent)
+        .map(|home| home.join("conversations").join(format!("{session}.db")))
+        .unwrap_or(transcript)
+}
+
+/// When the conversation in `file` last went on. Antigravity's database is
+/// written when it is closed, not while it is open: its log tells better.
+pub fn last_used(file: &Path) -> Option<SystemTime> {
+    let modified = |path: &Path| fs::metadata(path).ok()?.modified().ok();
+    let of_log = || {
+        let session = file.file_stem()?;
+        let home = file.parent()?.parent()?;
+        let logs = home
+            .join("brain")
+            .join(session)
+            .join(".system_generated/logs");
+        modified(&logs.join("transcript_full.jsonl"))
+    };
+    match file.extension() {
+        Some(kind) if kind == "db" => of_log().or_else(|| modified(file)),
+        _ => modified(file),
+    }
+}
+
+/// The folder and first prompt of the conversations in Antigravity's list of
+/// what was typed. Those of `agy -p` and of subagents are not in it.
+fn antigravity_prompts(history: &Path) -> io::Result<HashMap<String, (PathBuf, String)>> {
+    #[derive(Deserialize)]
+    #[serde(rename_all = "camelCase")]
+    struct Line {
+        display: String,
+        workspace: PathBuf,
+        conversation_id: String,
+    }
+    let mut file = File::open(history)?;
+    let len = file.metadata()?.len();
+    file.seek(SeekFrom::Start(len.saturating_sub(HISTORY)))?;
+    let mut text = Vec::new();
+    file.take(HISTORY).read_to_end(&mut text)?;
+    let mut prompts = HashMap::new();
+    for line in text.split(|b| *b == b'\n') {
+        // The first line may be cut, and some name no conversation.
+        if let Ok(line) = serde_json::from_slice::<Line>(line)
+            && valid_session(&line.conversation_id)
+            && let Some(prompt) = title::from_prompt(&line.display)
+        {
+            prompts
+                .entry(line.conversation_id)
+                .or_insert((line.workspace, prompt));
+        }
+    }
+    Ok(prompts)
 }
 
 fn read_copilot(provider: &Provider, found: &Found) -> Option<Record> {
@@ -801,6 +889,60 @@ mod tests {
                 entry("c", "a: b", true),
                 entry("d", "", false),
             ]
+        );
+    }
+
+    #[test]
+    fn antigravity_sessions_are_found_in_its_list_of_prompts() {
+        let mut f = Fixture::new();
+        let home = ".gemini/antigravity-cli";
+        let line = |id: &str, folder: &str, text: &str| json!({"display": text, "timestamp": 1, "workspace": folder, "conversationId": id});
+        f.write(
+            &format!("{home}/history.jsonl"),
+            &[
+                json!({"display": "fix login", "timestamp": 1, "workspace": "/w/app"}),
+                line("a", "/w/app", "/model"),
+                line("a", "/w/app", "fix login"),
+                line("a", "/w/app", "and test it"),
+                line("b", "/w/other", "elsewhere"),
+                line("deleted", "/w/app", "gone"),
+                line("../x", "/w/app", "no id"),
+                line("only-commands", "/w/app", "/exit"),
+            ],
+        );
+        for id in ["a", "b", "only-commands"] {
+            f.write_text(&format!("{home}/conversations/{id}.db"), "x");
+        }
+        assert_eq!(f.scan("/w/app"), [entry("a", "fix login", false)]);
+
+        // Open, only its log is written to; deleted, only the log stays.
+        let home = f.home.path().join(home);
+        let db = home.join("conversations/a.db");
+        set_idle(&db, 3600);
+        assert!(
+            last_used(&db)
+                .expect("time")
+                .elapsed()
+                .expect("past")
+                .as_secs()
+                >= 3600
+        );
+        let log = home.join("brain/a/.system_generated/logs/transcript_full.jsonl");
+        fs::create_dir_all(log.parent().expect("parent")).expect("dirs");
+        fs::write(&log, "{}").expect("log");
+        assert!(
+            last_used(&db)
+                .expect("time")
+                .elapsed()
+                .expect("past")
+                .as_secs()
+                < 3600
+        );
+        let agy = &crate::provider::ANTIGRAVITY;
+        assert_eq!(conversation(agy, "a", log.clone()), db);
+        assert_eq!(
+            conversation(&crate::provider::CLAUDE, "a", log.clone()),
+            log
         );
     }
 

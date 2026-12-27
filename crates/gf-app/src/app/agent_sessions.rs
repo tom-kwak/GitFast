@@ -275,7 +275,10 @@ impl App {
         /// What the hook of a prompt says beyond [`gf_agent::AgentEvent`].
         #[derive(Default, serde::Deserialize)]
         struct Prompt {
+            // Antigravity CLI has names of its own.
+            #[serde(alias = "lastUserInput")]
             prompt: Option<String>,
+            #[serde(alias = "transcriptPath")]
             transcript_path: Option<PathBuf>,
         }
         let Some(cwd) = event.cwd.clone() else {
@@ -295,7 +298,10 @@ impl App {
             title: title.unwrap_or_default(),
             titled,
             cwd,
-            transcript: hook.transcript_path.filter(|p| p.is_absolute()),
+            transcript: hook
+                .transcript_path
+                .filter(|p| p.is_absolute())
+                .map(|p| gf_agent::outside::conversation(provider, &event.session, p)),
             used: now,
             seen: now,
         };
@@ -406,7 +412,7 @@ impl App {
         let changed = [ours, found]
             .into_iter()
             .flatten()
-            .filter_map(|r| r.transcript.as_ref()?.metadata().ok()?.modified().ok())
+            .filter_map(|r| gf_agent::outside::last_used(r.transcript.as_ref()?))
             .map(unix_seconds)
             .chain(found.map(|r| r.used))
             .max()?;

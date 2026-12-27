@@ -15,6 +15,10 @@ const MAX_CHARS: usize = 120;
 /// - Copilot: `Fix the login error - GitHub Copilot`, `GitHub Copilot`
 ///   before a prompt.
 pub fn task(provider: &Provider, raw: &str) -> Option<String> {
+    // It names its task in its status; its title is the user's to script.
+    if provider.reports_status {
+        return None;
+    }
     let mut title = unmarked(raw);
     if provider.project_in_title {
         title = title.rsplit_once(" | ")?.0;
@@ -32,6 +36,11 @@ pub fn task(provider: &Provider, raw: &str) -> Option<String> {
         .iter()
         .find_map(|own| title.strip_suffix(own)?.strip_suffix(" - "));
     clip(named.unwrap_or(title))
+}
+
+/// The task an agent names in its status report ([`Provider::reports_status`]).
+pub fn reported(title: &str) -> Option<String> {
+    clip(title)
 }
 
 /// `raw` without a mark that spins or tells the state: one symbol, then a

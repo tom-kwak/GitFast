@@ -1,11 +1,12 @@
 //! The product mark of each AI agent gf follows, drawn before its name so
 //! the agent reads at a glance (docs/AI_INTEGRATION.md §4).
 //!
-//! The marks are Simple Icons' (CC0; the trademarks are their owners',
-//! see `assets/agents/NOTICE.md`) in the brands' own colors: an
+//! The marks are Simple Icons' (CC0) and Lobe Icons' (MIT; the trademarks
+//! are their owners', see `assets/agents/NOTICE.md`) in the brands' own colors: an
 //! exception to "colors come from `Tokens`", since a recolored mark is no
-//! longer the brand's. OpenAI's and GitHub Copilot's marks are black, which
-//! the brands give in white on dark backgrounds, so those come in both.
+//! longer the brand's. OpenAI's, GitHub Copilot's and Antigravity's marks are
+//! black, which the brands give in white on dark backgrounds, so those come
+//! in both.
 
 use std::sync::LazyLock;
 
@@ -23,7 +24,7 @@ struct Mark {
     dark: &'static str,
 }
 
-const MARKS: [Mark; 3] = [
+const MARKS: [Mark; 4] = [
     Mark {
         key: "claude",
         svg: include_str!("../../assets/agents/claude.svg"),
@@ -39,6 +40,12 @@ const MARKS: [Mark; 3] = [
     Mark {
         key: "copilot",
         svg: include_str!("../../assets/agents/copilot.svg"),
+        light: "#000000",
+        dark: "#FFFFFF",
+    },
+    Mark {
+        key: "antigravity",
+        svg: include_str!("../../assets/agents/antigravity.svg"),
         light: "#000000",
         dark: "#FFFFFF",
     },

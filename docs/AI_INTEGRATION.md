@@ -1,6 +1,6 @@
 # AI 에이전트 연동
 
-gf 내장 터미널에서 직접 실행한 Claude Code, Codex, GitHub Copilot CLI의 상태를 hook으로 받아 WORKTREES 카드, 셸 목록, 탭, 상태줄에 보여 줍니다. 권한 요청의 응답은 에이전트가 실행 중인 터미널에서 합니다.
+gf 내장 터미널에서 직접 실행한 Claude Code, Codex, GitHub Copilot CLI, Antigravity CLI(`agy`)의 상태를 hook으로 받아 WORKTREES 카드, 셸 목록, 탭, 상태줄에 보여 줍니다. 권한 요청의 응답은 에이전트가 실행 중인 터미널에서 합니다.
 
 - 절 번호(§3.3, §4)는 코드 주석이 참조하므로 바꾸지 않습니다.
 - 외부 CLI의 동작은 적힌 버전에서 확인한 것입니다. 버전이 오르면 다시 확인합니다.
@@ -11,7 +11,7 @@ gf 내장 터미널에서 직접 실행한 Claude Code, Codex, GitHub Copilot CL
 | 파일 | 역할 |
 |---|---|
 | `gf-agent/src/provider.rs` | 제공자 이름 표 `Provider`(이벤트 이름, 도구 이름, 이어가기 명령). 같은 모양의 hook을 보내는 에이전트는 표 한 줄로 추가합니다 |
-| `event.rs` | hook JSON → `AgentEvent`. 모르는 이벤트는 `None` |
+| `event.rs`, `event/antigravity.rs` | hook JSON → `AgentEvent`. 모르는 이벤트는 `None`. 입력 모양이 다른 Antigravity는 따로 옮깁니다(§3.6) |
 | `session.rs` | `Session`: 활동, 지금 도구, 서브 에이전트(최대 32), 최근 도구(5) |
 | `transport.rs` | gf ↔ 브리지 소켓. 에이전트 쪽 운영체제별 코드는 여기에만 둡니다 |
 | `bin/gf-agent-hook.rs` | hook 브리지 |
@@ -29,11 +29,12 @@ gf 내장 터미널에서 직접 실행한 Claude Code, Codex, GitHub Copilot CL
 | claude | `PreToolUse` / `PostToolUse`, 실패 `PostToolUseFailure`·`PermissionDenied` | `PermissionRequest`, `Notification`(입력 대기는 §3.5) | `SubagentStart/Stop`, 도구 `Agent` | `Stop`, `StopFailure`·`Interrupt` | `$CLAUDE_CONFIG_DIR` 또는 `~/.claude`의 `settings.json` |
 | codex | `PreToolUse` / `PostToolUse` | `PermissionRequest` | `SubagentStart/Stop`, 도구 `collaborationspawn_agent` | `Stop`, `Interrupt` | `$CODEX_HOME` 또는 `~/.codex`의 `config.toml` `[hooks]` |
 | copilot | claude와 같음 | `Notification`(`permission_prompt`) | 시작은 서브 에이전트의 `UserPromptSubmit`, 끝 `SubagentStop`, 도구 `Agent` | `Stop` | gf 전용 `$COPILOT_HOME/hooks/gf.json`(기본 `~/.copilot`) |
+| antigravity | `PreToolUse` / `PostToolUse`(실패는 `error`) | hook 없음. 터미널 상태 보고(§3.6) | 자기 `conversationId`로 온 `SessionStart`/`Stop`, 도구 `invoke_subagent` | `Stop`. 중단은 터미널 상태 보고 | `~/.gemini/config/hooks.json`의 `gf` |
 
-- 프롬프트는 셋 다 `UserPromptSubmit`입니다.
+- 프롬프트는 `UserPromptSubmit`입니다. Antigravity만 `invocationNum`이 0인 `PreInvocation`입니다.
 - Codex는 파일을 `apply_patch` 대신 Bash로 쓰는 일이 많아 경로를 알 수 없습니다. 실제 파일 변경은 저장소 감시기가 맡고, hook 이벤트는 새로고침을 요청하지 않습니다.
 - Codex는 hook 신뢰를 요구합니다. 사용자가 Codex의 `/hooks`에서 승인합니다.
-- Gemini CLI는 지원하지 않습니다. 예전에 설치한 hook을 지우는 용도로만 `provider::LEGACY`에 남아 있습니다.
+- Gemini CLI는 지원하지 않습니다(Antigravity CLI와 폴더 `~/.gemini`만 같고 설정 파일은 다릅니다). 예전에 설치한 hook을 지우는 용도로만 `provider::LEGACY`에 남아 있습니다.
 
 ### 3.3 hook 브리지
 
@@ -93,6 +94,26 @@ Codex는 백그라운드 서버(`codex app-server`) 하나에서 모든 터미�
 - **백그라운드 세션**(`claude --bg`, `/bg`): hook의 `GF_TERMINAL_ID`는 supervisor를 처음 띄운 셸을 가리킵니다. 이런 세션에는 `CLAUDE_JOB_DIR`이 있으므로 브리지가 보내지 않습니다(`Provider::background_env`). `claude attach`로 연 셸은 타이틀로만 작업 중을 알고, 권한 대기는 보이지 않습니다.
 - Claude Code 안에서 gf를 띄워 시험하면 `CLAUDE_CODE_DISABLE_TERMINAL_TITLE`이 넘어와 타이틀이 오지 않습니다. 환경 변수를 비우고 띄웁니다.
 
+### 3.6 Antigravity CLI (1.6.4, macOS)
+
+공식 문서: `antigravity.google/docs/hooks`, 상태 보고 규격은 `superlogical.com/rex/docs/build/program-status`.
+
+**hook과 터미널 상태 보고를 함께 씁니다.** 권한 요청, 거절, Esc 중단에는 hook이 없고, `Stop`에는 답변이 없습니다. 이것들은 agy가 터미널에 쓰는 OSC 7501(`state=working|blocked|done|idle`, `message`, `title`)에만 있습니다. 반대로 도구, 서브 에이전트, 세션 ID, `cwd`는 hook에만 있습니다.
+
+- **읽는 길**: `vendor/iced_term/src/status.rs`가 마지막 보고를 두고, 셸이 출력할 때 `Session::take_status`가 달라진 것만 `AgentEvent`로 바꿔 hook과 같은 길(`App::take_agent_event`)로 보냅니다. `Provider::reports_status`인 제공자만 봅니다.
+- **켜기**: agy는 터미널이 `ESC]7501;?` 질의에 답해야 보고합니다. gf는 답하지 않고 hook 소켓이 없어도 모든 셸에 `AGY_CLI_OSC7501=on`을 넣습니다. 답하면 다른 에이전트도 이 규격으로 바꿔 지금 읽는 타이틀을 끊을 수 있습니다.
+- **권한 대기 중의 hook**: 서브 에이전트나 다른 도구의 이벤트가 끼어들 수 있으므로, 보고가 `blocked`인 동안에는 대기를 풀지 않습니다. 요청이 연달아 오면 `working` 없이 문구만 바뀔 수 있으므로 문구가 다르면 새 요청으로 봅니다.
+- **작업 중의 침묵**: `working`이라고 보고하는 동안에는 `AGENT_QUIET`를 적용하지 않습니다.
+- **`kind=auth`**: 시작할 때마다 잠깐 "Sign in required"를 보고합니다. 사용자를 부르지 않고 문구만 보입니다.
+- **턴**: 서브 에이전트를 기다리며 `fullyIdle: false`인 `Stop`을 보낸 뒤 같은 `lastUserInput`으로 이어갑니다. 끝난 턴도 새 프롬프트도 아닙니다(`EventKind::TurnPaused`). 그 사이의 권한 요청은 누구의 것인지 알 수 없으므로 멈춘 상태를 풀지 않습니다.
+- **앱·IDE와 같은 설정**: `~/.gemini/config/hooks.json`은 Antigravity 앱과 IDE도 읽습니다. `transcriptPath`가 `antigravity-cli` 아래가 아니면 버립니다. `antigravity-cli/settings.json`에 넣은 hook은 읽히지 않습니다.
+- **공유 서버**(`agy --server`, 기본 꺼짐): hook의 `GF_TERMINAL_ID`가 서버를 띄운 셸의 값입니다. 서버에는 터미널이 없으므로 브리지가 `/dev/tty`를 열지 못하면 보내지 않습니다(`Provider::needs_terminal`). 이때와 hook을 설치하지 않았을 때 카드는 상태 보고만으로 그립니다: 상태와 답변 첫 줄은 보이고, 도구, 서브 에이전트, 턴 diff, 이어가기 기록은 없습니다.
+- **`PreToolUse`는 1.5.30부터** 넣습니다. 그 전에는 결정이 없는 hook의 대답이 도구를 막았습니다.
+- 터미널 타이틀은 사용자의 스크립트가 정하므로 작업 이름으로 쓰지 않고, 보고의 `title`을 씁니다. 보고에는 세션 ID가 없습니다. 쉬는 중에 바뀐 `title`은 사용자가 옮겨 간 다른 대화의 것일 수 있어, 그 세션의 hook이 온 뒤에 받습니다.
+- 강제 종료된 agy는 보고를 지우지 못하므로, 셸이 프롬프트로 돌아오면 gf가 지웁니다.
+- hook이 없으면 알림도 상태 보고로 보냅니다(`App::on_agent_status`).
+- 미확인: Windows의 ConPTY가 OSC 7501을 통과시키는지. 통과시키지 않으면 권한 대기와 중단이 보이지 않습니다.
+
 ## 4. 화면
 
 툴바에는 넣지 않습니다(git 명령 전용). 상태 기호와 색은 모든 위치에서 같습니다.
@@ -111,8 +132,8 @@ Codex는 백그라운드 서버(`codex app-server`) 하나에서 모든 터미�
 - **카드 배정**은 에이전트의 `cwd`를 담은 가장 깊은 워크트리입니다. 셸로 보내는 것은 `GF_TERMINAL_ID`입니다. 배정은 `App::refresh_agent_cards`가 미리 계산하고 `view()`는 읽기만 합니다.
 - **시작**은 카드 버튼과 `s`, `a`(에이전트가 없을 때), 메인 영역의 `+` 메뉴가 맡습니다. 카드의 것은 연결된 에이전트가 있을 때만 보이고, `+` 메뉴는 지원하는 에이전트를 모두 보입니다. `⇧A`를 쓰지 않는 이유는 시프트 글자가 패널로 오지 않기 때문입니다(`events::nav_key`).
 - **상태줄**은 알림 전용입니다. 가장 급한 하나만 보이고 누르면 그 셸로 갑니다. 에이전트가 둘 이상이면(대기 중 포함) `·N ▾`를 붙이고, 누르면 급한 순서의 목록(`agent_menu`, `:agents`)에서 고릅니다. 목록은 연 순간의 상태입니다: 고르는 중에 순서가 바뀌지 않게 갱신하지 않습니다. 연결된 에이전트 없이 CLI만 설치돼 있으면 AGENTS 화면을 볼 때까지 `✦ connect agent`를 보입니다(`agents_seen`).
-- **hook 전 표시**: Codex는 첫 프롬프트에서야 `SessionStart`를 보냅니다(0.179.0). 그 전에는 셸을 차지한 프로그램 이름으로 `○ ready`를 보입니다(`Session::quiet_agent_card`). 연결하지 않은 에이전트에는 보이지 않습니다. hook이 오지 않아도 타이틀 앞에서 작업 기호(`Provider::busy_marks`)가 돌면 작업 중으로 보입니다(`title::busy`).
-- **제품 마크**(`widgets::agent_logo`)는 브랜드 색 그대로 그립니다. "색은 토큰만"의 예외이고 출처는 `assets/agents/NOTICE.md`에 있습니다. SVG 핸들은 한 번만 만듭니다(매 프레임 만들면 바이트를 매번 해시).
+- **hook 전 표시**: Codex는 첫 프롬프트에서야 `SessionStart`를 보냅니다(0.179.0). 그 전에는 셸을 차지한 프로그램 이름으로 `○ ready`를 보입니다(`Session::quiet_agent_card`). 연결하지 않은 에이전트에는 보이지 않습니다. 단, 상태를 터미널에 보고하는 Antigravity는 hook이 없어도 보고만으로 카드를 그립니다(§3.6). hook이 오지 않아도 타이틀 앞에서 작업 기호(`Provider::busy_marks`)가 돌면 작업 중으로 보입니다(`title::busy`).
+- **제품 마크**(`widgets::agent_logo`)는 브랜드 색 그대로 그립니다. "색은 토큰만"의 예외이고 출처는 `assets/agents/NOTICE.md`에 있습니다. SVG 핸들은 한 번만 만듭니다(매 프레임 만들면 바이트를 매번 해시). 마크 옆 이름은 짧은 `Provider::badge`(`Agy`)이고, 앱 밖에 뜨는 시스템 알림만 `Antigravity`로 씁니다.
 - **gf가 뒤에 있을 때**는 macOS 배너를 보내고(§4.4), 배너를 띄울 수 없으면 `request_user_attention`을 보냅니다: 권한 요청은 `Critical`, 턴 끝은 `Informational`.
 
 ### 4.1 상태 전이의 함정
@@ -132,6 +153,7 @@ Codex는 백그라운드 서버(`codex app-server`) 하나에서 모든 터미�
 | Claude 2.1.356 | `PreToolUse` → `PermissionRequest` → 약 6초 뒤 `Notification`(도구 정보 없음) | `Interrupt`가 바로 옵니다. 설치된 hook에 `Interrupt`가 없으면 No·Esc 모두 hook이 없어, JSONL 기록에서 같은 세션·프롬프트의 거절 항목을 찾습니다 |
 | Codex 0.174.0 | `PreToolUse` → `PermissionRequest` | Ctrl+C에 `Interrupt`가 옵니다 |
 | Copilot 1.0.118~122 | `PreToolUse` → `Notification`(도구 없음, 앞선 도구를 표시) | Esc는 hook 없음. `events.jsonl`에서 마지막 요청의 `permission.completed`가 거절이고 알림보다 뒤인지 봅니다 |
+| Antigravity 1.6.4 | `PreToolUse` → 상태 보고 `blocked:kind=permission` | 상태 보고 `idle`. 기록을 읽지 않습니다 |
 
 Claude의 `PermissionDenied` hook은 자동 모드의 분류기가 거절할 때만 옵니다. 도구 실패로 읽을 뿐, 사용자의 거절을 아는 데는 쓸 수 없습니다.
 
@@ -190,7 +212,7 @@ Windows 실기에서 hook이 named pipe를 거쳐 카드까지 오는지, Copilo
 
 ## 11. 세션 타이틀과 이어가기
 
-**타이틀**: 터미널 타이틀(OSC 0/2)에서 `gf_agent::title::task`가 상태 기호와 프로젝트 이름을 뗍니다. 에이전트가 셸을 잡고 있을 때 온 것만 받습니다. Claude는 `✳ <작업>`, Codex는 `<작업> | <프로젝트>`, Copilot은 `<작업> - GitHub Copilot`(1.0.129) 모양입니다.
+**타이틀**: 터미널 타이틀(OSC 0/2)에서 `gf_agent::title::task`가 상태 기호와 프로젝트 이름을 뗍니다. 에이전트가 셸을 잡고 있을 때 온 것만 받습니다. Claude는 `✳ <작업>`, Codex는 `<작업> | <프로젝트>`, Copilot은 `<작업> - GitHub Copilot`(1.0.129) 모양입니다. Antigravity는 상태 보고의 `title`입니다(§3.6).
 
 **기록**: 메인 에이전트가 프롬프트를 받은 세션을 데이터 폴더의 `agent-sessions.json`에 남깁니다(최근 200개).
 
@@ -204,13 +226,14 @@ Windows 실기에서 hook이 named pipe를 거쳐 카드까지 오는지, Copilo
 | Claude | `projects/<cwd를 바꾼 이름>/<id>.jsonl` | `--resume`이 그 폴더에서만 찾으므로 폴더 이름과 맞는 `cwd`를 씁니다 |
 | Codex | `sessions/<년>/<월>/<일>/rollout-<시각>-<id>.jsonl` | 타이틀은 `session_index.jsonl` |
 | Copilot | `session-state/<id>/`의 `workspace.yaml`, `events.jsonl` | |
+| Antigravity | `antigravity-cli/history.jsonl`, `conversations/<id>.db` | 대화 파일에는 폴더가 없어 입력 기록에서 찾습니다. 첫 줄에는 `conversationId`가 없을 수 있습니다. 끝 8 MiB만 읽습니다. 대화를 지워도 `brain/<id>`의 로그는 남으므로 있는지는 `.db`로 봅니다. `.db`는 닫을 때에야 쓰이므로 마지막 사용 시각은 그 로그로 봅니다(`outside::last_used`) |
 
-- 비공개 형식입니다(2026-12-22 macOS에서 확인). 예상과 다른 파일은 목록에서 뺍니다.
-- 프롬프트가 없던 세션, 서브 에이전트, `claude -p`·`codex exec`는 뺍니다. 살펴보는 파일 수에 상한이 있습니다.
+- 비공개 형식입니다(2026-12-22, Antigravity는 2026-12-27 macOS에서 확인). 예상과 다른 파일은 목록에서 뺍니다.
+- 프롬프트가 없던 세션, 서브 에이전트, `claude -p`·`codex exec`·`agy -p`는 뺍니다. 살펴보는 파일 수에 상한이 있습니다.
 
 **이어가기**
 
-- 세션은 `cwd`를 담은 가장 깊은 워크트리 카드에 속합니다(`r`, 카드의 `▾`). 새 셸을 세션의 `cwd`에서 열고 `claude --resume <id>`, `codex resume <id>`, `copilot --resume=<id>`를 입력합니다.
+- 세션은 `cwd`를 담은 가장 깊은 워크트리 카드에 속합니다(`r`, 카드의 `▾`). 새 셸을 세션의 `cwd`에서 열고 `claude --resume <id>`, `codex resume <id>`, `copilot --resume=<id>`, `agy --conversation <id>`를 입력합니다.
 - ID는 셸에 입력되므로 영문·숫자·`-`·`_`만 받습니다(`provider::valid_session`).
 - gf 셸에서 실행 중이면 그 셸을 보여 줍니다. gf 밖에서 10분 안에 쓴 세션은 먼저 확인합니다.
 - 목록에서 빼면(`×`, `⌘⌫`) 외부 세션으로 다시 나오지 않게 ID를 `hidden`에 남깁니다. 에이전트의 대화는 지우지 않습니다.

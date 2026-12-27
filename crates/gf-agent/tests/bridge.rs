@@ -143,6 +143,34 @@ async fn a_shared_servers_event_reaches_the_gf_that_runs_now() {
     assert!(more.is_err(), "{more:?}");
 }
 
+/// `agy --server` runs hooks in a background server, which has no terminal
+/// but the environment of the shell that started it.
+#[cfg(unix)]
+#[tokio::test]
+async fn an_event_from_outside_any_terminal_reaches_no_shell() {
+    let dir = tempfile::tempdir().expect("tempdir");
+    let endpoint = transport::endpoint(dir.path(), u32::MAX - 6);
+    let mut listener = Listener::bind(&endpoint).expect("bind");
+    for provider in ["antigravity", "copilot"] {
+        // A session of its own has no terminal.
+        let status = tokio::process::Command::new("perl")
+            .args(["-MPOSIX", "-e", "setsid(); exec @ARGV or die"])
+            .args([env!("CARGO_BIN_EXE_gf-agent-hook"), provider])
+            .env(SOCKET_ENV, &endpoint)
+            .env(TERMINAL_ENV, "1")
+            .stdin(std::process::Stdio::null())
+            .status()
+            .await
+            .expect("perl");
+        assert!(status.success());
+    }
+    let got = tokio::time::timeout(Duration::from_secs(10), listener.next())
+        .await
+        .expect("in time")
+        .expect("event");
+    assert_eq!(got.provider, "copilot", "the other one asks for a terminal");
+}
+
 /// `claude --bg` runs under a supervisor that keeps the environment of the
 /// shell it was first started from.
 #[tokio::test]

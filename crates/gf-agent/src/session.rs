@@ -79,6 +79,9 @@ pub struct Session {
     /// Between the main agent's prompt and the end of its turn. Subagents
     /// can go on after it (in the background).
     in_turn: bool,
+    /// The turn waits for what runs in the background
+    /// ([`EventKind::TurnPaused`]).
+    paused: bool,
     /// When the last turn boundary (prompt, end of turn, session start or
     /// end) was sent: an event sent before it arrived late and is dropped.
     boundary: Option<u64>,
@@ -105,6 +108,7 @@ impl Session {
             steps: std::collections::VecDeque::new(),
             step_count: 0,
             in_turn: false,
+            paused: false,
             boundary: None,
             prompts: 0,
             prompted: None,
@@ -138,6 +142,24 @@ impl Session {
             self.boundary = event.sent.or(self.boundary);
         }
         let before = self.activity.clone();
+        // It goes on by itself, with the prompt it had: not a new turn.
+        let goes_on = self.paused
+            && event.subagent.is_none()
+            && event.kind == EventKind::PromptSubmitted
+            && event.prompt == self.prompt;
+        // Not by what comes in between: a prompt for the user may be a
+        // subagent's.
+        if event.kind == EventKind::SessionEnded {
+            self.paused = false;
+        } else if event.subagent.is_none() {
+            match event.kind {
+                EventKind::TurnPaused => self.paused = true,
+                EventKind::PromptSubmitted
+                | EventKind::TurnEnded { .. }
+                | EventKind::TurnAborted { .. } => self.paused = false,
+                _ => {}
+            }
+        }
         if event.subagent.is_none()
             && let Some(cwd) = &event.cwd
         {
@@ -166,6 +188,7 @@ impl Session {
                 s.message = None;
                 self.subagent_resumed()
             }
+            (EventKind::PromptSubmitted, None) if goes_on => self.resume(),
             (EventKind::PromptSubmitted, None) => {
                 self.prompts += 1;
                 self.prompted = Some(now);
@@ -215,11 +238,19 @@ impl Session {
             // Only within a turn: the events that go on with it tell that
             // the user answered, and nothing would at rest.
             (EventKind::InputAsked(message), _) => {
-                if !self.in_turn || matches!(self.activity, Activity::Asking(_)) {
+                // One told by a hook may be a notice of the prompt already
+                // up; one the agent reports itself took its place.
+                if !self.in_turn
+                    || (matches!(self.activity, Activity::Asking(_))
+                        && !self.provider.reports_status)
+                {
                     return false;
                 }
                 let what = message.clone().unwrap_or_else(|| "your input".to_owned());
                 self.set(Activity::Asking(Ask::Question(what)))
+            }
+            (EventKind::Answered, _) => {
+                matches!(self.activity, Activity::Asking(_)) && self.subagent_resumed()
             }
             (EventKind::SubagentStarted, Some(sub)) => {
                 let s = self.subagent(&sub.id, sub.kind.as_deref());
@@ -246,10 +277,20 @@ impl Session {
             }
             (EventKind::SubagentStarted | EventKind::SubagentStopped { .. }, None) => false,
             // A subagent's own turn (Copilot): its SubagentStop follows.
-            (EventKind::TurnEnded { .. } | EventKind::TurnAborted { .. }, Some(_)) => false,
+            (
+                EventKind::TurnEnded { .. } | EventKind::TurnAborted { .. } | EventKind::TurnPaused,
+                Some(_),
+            ) => false,
+            (EventKind::TurnPaused, None) => {
+                self.tool = None;
+                self.resume()
+            }
             (EventKind::TurnEnded { message }, None) => {
                 self.tool = None;
-                self.message = message.clone();
+                // Told twice, the answer stays from the one that has it.
+                if message.is_some() || self.in_turn {
+                    self.message.clone_from(message);
+                }
                 self.in_turn = false;
                 // Subagents running in the background keep it working.
                 self.set(self.after_turn())
@@ -285,6 +326,13 @@ impl Session {
             | EventKind::TurnAborted { .. } => event.subagent.is_none(),
             _ => false,
         }
+    }
+
+    /// Keeps asking what it asked `before` this event: it does not tell that
+    /// the user answered (another tool or a subagent went on meanwhile).
+    pub fn still_asks(&mut self, before: Ask, since: Instant) {
+        self.activity = Activity::Asking(before);
+        self.since = since;
     }
 
     /// Clears a permission wait when the provider records the user's rejection.
@@ -471,6 +519,34 @@ mod tests {
             spawns: false,
             question: None,
         }
+    }
+
+    #[test]
+    fn a_paused_turn_goes_on_after_a_prompt_for_the_user() {
+        let agy = &crate::provider::ANTIGRAVITY;
+        let now = Instant::now();
+        let prompt = |text: &str| AgentEvent {
+            prompt: Some(text.into()),
+            ..ev(EventKind::PromptSubmitted, None)
+        };
+        let mut s = Session::new(agy, &prompt("fix it"), now);
+        s.apply(
+            &ev(EventKind::ToolStarted(tool("invoke_subagent x")), None),
+            now,
+        );
+        s.apply(&ev(EventKind::SubagentStarted, Some("a")), now);
+        s.apply(&ev(EventKind::TurnPaused, None), now);
+        // The subagent's, but the agent reports it without saying whose.
+        s.apply(
+            &ev(EventKind::PermissionAsked(Some(tool("Bash x"))), None),
+            now,
+        );
+        s.apply(&ev(EventKind::Answered, None), now);
+        s.apply(&prompt("fix it"), now);
+        assert_eq!((s.prompts(), s.steps().1), (1, 1), "the same turn");
+        s.apply(&ev(EventKind::TurnEnded { message: None }, None), now);
+        s.apply(&prompt("fix it"), now);
+        assert_eq!(s.prompts(), 2, "asked again");
     }
 
     #[test]
