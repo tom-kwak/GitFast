@@ -96,9 +96,8 @@ impl Two {
     /// How many messages wait for the agent in `shell`.
     fn waiting(&self, shell: u64) -> Option<usize> {
         let mut cards = self.ui.app.agent_cards.iter();
-        let card = cards.find(|c| c.shell == shell)?;
-        let session = card.session.as_deref()?;
-        Some(self.ui.app.messages.waiting(card.key, session))
+        let id = agent_messages::card_id(cards.find(|c| c.shell == shell)?);
+        Some(self.ui.app.messages.waiting(&id))
     }
 
     /// What the timer sends while a message waits.
@@ -276,6 +275,72 @@ fn text_that_is_deleted_again_holds_nothing_back() {
             std::thread::sleep(Duration::from_millis(50));
         }
         two.until("the message", |two| two.messages(shell) == 2);
+    });
+}
+
+/// Copilot and Codex name their session with their first prompt.
+#[cfg(target_os = "macos")]
+#[test]
+fn an_agent_that_was_just_started_is_there_and_takes_a_message() {
+    with_two(async |mut two| {
+        two.ui.app.settings_page.agents.push(row("copilot"));
+        // A program of that name. A copy of the system's needs a signature.
+        let bin = tempfile::tempdir().expect("folder");
+        let program = bin.path().join("copilot");
+        std::fs::copy("/bin/cat", &program).expect("copy");
+        let signed = std::process::Command::new("codesign")
+            .args(["--force", "--sign", "-"])
+            .arg(&program)
+            .output()
+            .expect("codesign");
+        assert!(signed.status.success(), "{signed:?}");
+
+        let shell = open_shell(&mut two.ui, Shortcut::NewTerminal).await;
+        let run = format!("clear; sh -c 'printf \"❯ \"; exec {}'\r", program.display());
+        two.type_into(shell, run.as_bytes()).await;
+        let started = Instant::now();
+        let list = loop {
+            // As its output does.
+            let output = BackendCommand::ProcessAlacrittyEvent(iced_term::AlacrittyEvent::Wakeup);
+            let _ = two
+                .ui
+                .send(Message::Terminal(BackendCall(shell, output)))
+                .await;
+            let list = done(two.ask("claude", Tool::ListAgents).await);
+            if list.contains("copilot@main") {
+                break list;
+            }
+            assert!(started.elapsed() < Duration::from_secs(10), "{list}");
+            std::thread::sleep(Duration::from_millis(50));
+        };
+        assert!(list.contains(r#""state":"idle""#), "{list}");
+        two.until("its prompt", |two| two.screen(shell).ends_with('❯'));
+        // The command that started it is not taken for its prompt.
+        std::thread::sleep(Duration::from_millis(2100));
+        let sent = done(two.write("claude", "copilot@main", "hi").await);
+        assert!(sent.contains("goes to copilot@main now"), "{sent}");
+        two.until("the message", |two| two.messages(shell) == 2);
+
+        // Its first event: the same agent, under the same name.
+        let hook = |event: &str| {
+            Message::Agent(gf_agent::transport::Envelope {
+                provider: "copilot".into(),
+                terminal: Some(shell.to_string()),
+                sent: None,
+                payload: format!(r#"{{"session_id":"p","hook_event_name":"{event}"}}"#)
+                    .into_bytes(),
+            })
+        };
+        let _ = two.ui.send(hook("SessionStart")).await;
+        let _ = two.ui.send(hook("UserPromptSubmit")).await;
+        let card = two.ui.app.agent_cards.iter().find(|c| c.shell == shell);
+        let card = card.expect("a card");
+        assert_eq!(card.session.as_deref(), Some("p"));
+        assert_eq!(card.address.as_deref(), Some("copilot@main"));
+        done(two.write("claude", "copilot@main", "more").await);
+        assert_eq!(two.waiting(shell), Some(1), "it is at work");
+        let _ = two.ui.send(hook("Stop")).await;
+        two.until("the next message", |two| two.messages(shell) == 4);
     });
 }
 

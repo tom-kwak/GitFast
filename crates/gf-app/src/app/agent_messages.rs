@@ -16,7 +16,7 @@ use crate::features::command_log::NoteKind;
 use crate::features::context_menu::{Entry, Menu};
 use crate::features::status_line;
 use crate::features::terminal;
-use crate::features::worktrees::AgentState;
+use crate::features::worktrees::{AgentCard, AgentState};
 use crate::widgets::format::{capitalized, truncate};
 
 /// Between a message and its Return. An agent takes both at once for one
@@ -51,11 +51,8 @@ pub(super) struct Messages {
 
 impl Messages {
     /// How many messages wait until the agent is free.
-    pub(super) fn waiting(&self, agent: &'static str, session: &str) -> usize {
-        self.post.waiting(&AgentId {
-            agent,
-            session: session.to_owned(),
-        })
+    pub(super) fn waiting(&self, id: &AgentId) -> usize {
+        self.post.waiting(id)
     }
 
     /// Whether a message waits for any agent.
@@ -64,12 +61,8 @@ impl Messages {
     }
 
     /// The name other agents write to this one by.
-    pub(super) fn address(&self, agent: &'static str, session: &str) -> Option<String> {
-        let id = AgentId {
-            agent,
-            session: session.to_owned(),
-        };
-        self.post.address(&id).map(str::to_owned)
+    pub(super) fn address(&self, id: &AgentId) -> Option<String> {
+        self.post.address(id).map(str::to_owned)
     }
 
     /// The user gave this agent a prompt of their own.
@@ -83,6 +76,17 @@ impl Messages {
     /// Whether the user has to decide about what this session sent.
     pub(super) fn asks_about(&self, session: &str) -> bool {
         self.post.questions().any(|q| q.sender.session == session)
+    }
+}
+
+/// Whom messages to the agent on this card are to.
+pub(super) fn card_id(card: &AgentCard) -> AgentId {
+    match &card.session {
+        Some(session) => AgentId {
+            agent: card.key,
+            session: session.clone(),
+        },
+        None => AgentId::fresh(card.key, card.shell),
     }
 }
 
@@ -156,21 +160,38 @@ impl App {
             })
     }
 
+    /// The agents in gf's shells, with the folder each works in.
+    fn agents(&self) -> impl Iterator<Item = (u64, AgentId, PathBuf)> {
+        self.tabs.iter().flat_map(|tab| {
+            let known = tab.terminal.agents().map(|(shell, agent, folder)| {
+                let id = AgentId {
+                    agent: agent.provider.key,
+                    session: agent.id.clone(),
+                };
+                (shell, id, folder)
+            });
+            let fresh = tab.terminal.fresh_agents();
+            known.chain(
+                fresh.map(|(shell, p, folder)| (shell, AgentId::fresh(p.key, shell), folder)),
+            )
+        })
+    }
+
     /// Tells the messages which agents are there now: those that can read
     /// them, in a repository gf has open.
     pub(super) fn roll_agents(&mut self) {
-        let present: Vec<Present> = self
-            .tabs
-            .iter()
-            .flat_map(|tab| tab.terminal.agents())
-            .filter(|(_, agent, _)| self.settings_page.exchanges_messages(agent.provider.key))
-            .filter_map(|(_, agent, folder)| {
+        let agents: Vec<_> = self.agents().collect();
+        for (shell, id, _) in &agents {
+            let before = AgentId::fresh(id.agent, *shell);
+            self.messages.post.named(&before, id);
+        }
+        let present: Vec<Present> = agents
+            .into_iter()
+            .filter(|(_, id, _)| self.settings_page.exchanges_messages(id.agent))
+            .filter_map(|(_, id, folder)| {
                 let (repository, place) = self.tree_holding(&folder)?;
                 Some(Present {
-                    id: AgentId {
-                        agent: agent.provider.key,
-                        session: agent.id.clone(),
-                    },
+                    id,
                     repository,
                     place,
                 })
@@ -210,23 +231,21 @@ impl App {
         let Some(own) = post.address(id) else {
             return mail::Refusal::NotHere.to_string();
         };
-        let agents: Vec<_> =
-            post.others(id)
-                .map(|(other, address)| {
-                    let card = self.agent_cards.iter().find(|c| {
-                        c.key == other.agent && c.session.as_ref() == Some(&other.session)
-                    });
-                    serde_json::json!({
-                        "address": address,
-                        "works_on": card.and_then(|c| c.task.as_deref()),
-                        "state": match card.map(|c| c.state) {
-                            Some(AgentState::Working) => "at work",
-                            Some(AgentState::Asking) => "waits for the user's permission",
-                            _ => "idle",
-                        },
-                    })
+        let agents: Vec<_> = post
+            .others(id)
+            .map(|(other, address)| {
+                let card = self.agent_cards.iter().find(|c| card_id(c) == *other);
+                serde_json::json!({
+                    "address": address,
+                    "works_on": card.and_then(|c| c.task.as_deref()),
+                    "state": match card.map(|c| c.state) {
+                        Some(AgentState::Working) => "at work",
+                        Some(AgentState::Asking) => "waits for the user's permission",
+                        _ => "idle",
+                    },
                 })
-                .collect();
+            })
+            .collect();
         if agents.is_empty() {
             return format!(
                 "You are {own}. No other agent that takes messages works in this repository now."
@@ -247,16 +266,21 @@ impl App {
             Sent::Taken(number) => {
                 let free = self.shell_of(id).is_some_and(|s| self.takes_message(s));
                 let when = if free { "now" } else { "as soon as it is free" };
-                format!("Message {number} goes to {to} {when}.")
+                let mut reply = format!("Message {number} goes to {to} {when}.");
+                if id.agent == "antigravity" && id.fresh_in().is_some() {
+                    reply.push_str(
+                        " It was just started and has gf's tools only from its second prompt on: \
+                         it cannot answer this one.",
+                    );
+                }
+                reply
             }
         }
     }
 
     fn shell_of(&self, id: &AgentId) -> Option<u64> {
-        self.tabs
-            .iter()
-            .flat_map(|tab| tab.terminal.agents())
-            .find(|(_, agent, _)| agent.provider.key == id.agent && agent.id == id.session)
+        self.agents()
+            .find(|(_, agent, _)| agent == id)
             .map(|(shell, ..)| shell)
     }
 

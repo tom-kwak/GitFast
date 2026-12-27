@@ -22,6 +22,27 @@ pub struct AgentId {
     pub session: String,
 }
 
+/// What stands for the session of an agent that has not named it.
+const FRESH: &str = "shell:";
+
+impl AgentId {
+    /// The agent in `shell` that has just been started: Codex and Copilot
+    /// name their session only with their first prompt, which may be a
+    /// message. [`Post::named`] tells its session once it is known.
+    pub fn fresh(agent: &'static str, shell: u64) -> Self {
+        Self {
+            agent,
+            // No session's id has a colon.
+            session: format!("{FRESH}{shell}"),
+        }
+    }
+
+    /// The shell of a [`Self::fresh`] agent.
+    pub fn fresh_in(&self) -> Option<u64> {
+        self.session.strip_prefix(FRESH)?.parse().ok()
+    }
+}
+
 /// An agent that can be written to, as gf sees it now.
 #[derive(Debug, Clone, PartialEq, Eq)]
 pub struct Present {
@@ -222,6 +243,26 @@ impl Post {
         let members = &self.members;
         let here = |id: &AgentId| members.iter().any(|m| m.present.id == *id);
         self.pairs.retain(|p| here(&p.one) && here(&p.other));
+    }
+
+    /// The agent known as `before` is `now`: it keeps its address, and what
+    /// waits for it.
+    pub fn named(&mut self, before: &AgentId, now: &AgentId) {
+        if self.member(now).is_some() {
+            return;
+        }
+        let Some(member) = self.member_mut(before) else {
+            return;
+        };
+        member.present.id = now.clone();
+        for pair in &mut self.pairs {
+            let held = pair.held.iter_mut().flat_map(|(from, to, _)| [from, to]);
+            for id in [&mut pair.one, &mut pair.other].into_iter().chain(held) {
+                if id == before {
+                    *id = now.clone();
+                }
+            }
+        }
     }
 
     /// `codex@main`, or `codex@main#2` while another has that.
@@ -573,6 +614,28 @@ mod tests {
         assert_eq!(post.address(&a), Some("claude@pay"));
         post.roll(vec![at(&b, "/r", "main"), at(&c, "/r", "pay")]);
         assert_eq!(post.address(&c), Some("claude@pay"));
+    }
+
+    #[test]
+    fn a_fresh_agent_keeps_its_name_and_messages_when_its_session_is_known() {
+        let (a, fresh) = (id("claude", "a"), AgentId::fresh("codex", 7));
+        assert_eq!((fresh.fresh_in(), a.fresh_in()), (Some(7), None));
+        let mut post = Post::default();
+        post.roll(vec![at(&a, "/r", "pay"), at(&fresh, "/r", "main")]);
+        too_many(&mut post, &a);
+        let known = id("codex", "x");
+        post.named(&fresh, &known);
+        post.roll(vec![at(&a, "/r", "pay"), at(&known, "/r", "main")]);
+        assert_eq!(post.address(&known), Some("codex@main"));
+        assert_eq!(post.waiting(&known), LIMIT);
+        let question = ask(&post);
+        assert_eq!(question.to, "codex@main");
+        post.answer(question.pair, Answer::GoOn);
+        assert_eq!(post.waiting(&known), LIMIT + 1);
+        // Not one that is known already, nor one that is not there.
+        post.named(&fresh, &a);
+        post.named(&a, &known);
+        assert_eq!(post.address(&a), Some("claude@pay"));
     }
 
     #[test]

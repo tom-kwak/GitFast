@@ -130,11 +130,7 @@ impl AgentCard {
 
     /// Why it has no name.
     pub fn unnamed(&self) -> &'static str {
-        if self.session.is_none() {
-            "after its first prompt"
-        } else {
-            "messages are off in Settings → AGENTS"
-        }
+        "messages are off in Settings → AGENTS"
     }
 
     /// What it is about, for where one text is all there is room for: the
@@ -251,8 +247,6 @@ mod tests {
     fn an_agent_is_told_from_another_of_its_kind_by_a_number() {
         let mut a = agent(1, "/r", AgentState::Waiting, 1);
         assert_eq!((a.title(), a.number()), ("Claude".into(), None));
-        assert_eq!(a.unnamed(), "after its first prompt");
-        a.session = Some("s".into());
         assert!(a.unnamed().contains("AGENTS"));
         a.key = "antigravity";
         assert_eq!(a.name(), "Agy");

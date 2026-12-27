@@ -814,20 +814,22 @@ impl Session {
 
     /// Whether its agent is at its own prompt, whatever is in that.
     fn at_prompt(&self) -> bool {
+        use gf_agent::Activity;
+        let rests = match &self.agent {
+            Some(agent) => agent.activity == Activity::Waiting,
+            // As far as its title and its report tell.
+            None => !self.title_busy && matches!(self.reported(), None | Some(Activity::Waiting)),
+        };
         // A question it asks between turns, such as to sign in, is only in
         // its report: Return would answer it.
-        self.runs_agent()
-            && !self.reports_blocked()
-            && self
-                .agent
-                .as_ref()
-                .is_some_and(|a| a.activity == gf_agent::Activity::Waiting)
+        rests && self.runs_agent() && !self.reports_blocked()
     }
 
     /// Whether its agent still holds the shell. Else the shell itself would
     /// run what gf types. Asked anew: it may have ended without a word.
     fn runs_agent(&self) -> bool {
-        let Some(agent) = &self.agent else {
+        let known = self.agent.as_ref().map(|a| a.provider);
+        let Some(agent) = known.or_else(|| self.agent_program()) else {
             return false;
         };
         match self.term.foreground() {
@@ -835,7 +837,7 @@ impl Session {
             Foreground::Program(Some(program)) => gf_agent::provider::ALL
                 .into_iter()
                 .find(|p| p.runs_as(&program))
-                .is_none_or(|p| p == agent.provider),
+                .is_none_or(|p| p == agent),
             // Windows does not tell; an agent that ends there says so.
             Foreground::Program(None) | Foreground::Unknown => true,
         }
@@ -2127,6 +2129,17 @@ impl State {
         self.sessions
             .iter()
             .filter_map(|s| Some((s.id, s.agent.as_ref()?, s.agent_folder())))
+    }
+
+    /// The shells with an agent that has not named its session yet: the
+    /// shell, the agent's kind, and the folder it works in.
+    pub fn fresh_agents(
+        &self,
+    ) -> impl Iterator<Item = (u64, &'static gf_agent::Provider, PathBuf)> {
+        self.sessions
+            .iter()
+            .filter(|s| s.agent.is_none())
+            .filter_map(|s| Some((s.id, s.agent_program()?, s.agent_folder())))
     }
 
     /// Takes the numbers in the agents' names, as the cards show them.

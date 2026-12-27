@@ -466,10 +466,9 @@ impl App {
         // them goes too.
         self.roll_agents();
         for card in &mut agents {
-            if let Some(session) = &card.session {
-                card.waiting = self.messages.waiting(card.key, session);
-                card.address = self.messages.address(card.key, session);
-            }
+            let id = super::agent_messages::card_id(card);
+            card.waiting = self.messages.waiting(&id);
+            card.address = self.messages.address(&id);
         }
         self.turns_ended
             .extend(turns_ended(&self.agent_cards, &agents));

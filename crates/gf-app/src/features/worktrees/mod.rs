@@ -3347,13 +3347,13 @@ mod tests {
         (quiet.session, quiet.address) = (None, None);
         s.set_agents(vec![quiet]);
         let out = press(&mut s, &[Key::Down, Key::Down, Key::Char('y')]);
-        assert!(matches!(out, Some(Output::Unnamed(why)) if why.contains("first prompt")));
+        assert!(matches!(out, Some(Output::Unnamed(why)) if why.contains("messages are off")));
         let copy = Message::CopyName("/a".into(), 7);
         assert!(s.update(copy).output.is_none());
         let menu = s.agent_menu().expect("menu");
         assert!(matches!(
             &menu.entries[1],
-            Entry::Item { enabled: false, shortcut: Some(why), .. } if why.contains("first prompt")
+            Entry::Item { enabled: false, shortcut: Some(why), .. } if why.contains("messages are off")
         ));
     }
 
