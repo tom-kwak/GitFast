@@ -6222,9 +6222,9 @@ async fn dragging_the_refs_divider_resizes_the_refs_panel_and_remembers_it() {
         })
         .expect("the refs divider");
     let before = ui.app.settings.appearance.refs_cols;
-    let fx = ui
-        .drag_through(Point::new(x, y), Point::new(x + 80.0, y))
-        .await;
+    // Short of the limit this window sets, so the divider stays under the cursor.
+    let to = Point::new(x + 24.0, y);
+    let fx = ui.drag_through(Point::new(x, y), to).await;
     let after = ui.app.settings.appearance.refs_cols;
     assert!(after > before, "{before} → {after}: {fx:?}");
     let saved = gf_config::Settings::load(&ui.app.paths.settings_file()).expect("saved");
@@ -6232,7 +6232,7 @@ async fn dragging_the_refs_divider_resizes_the_refs_panel_and_remembers_it() {
 
     // A double-click puts it back.
     ui.settle();
-    let at = Point::new(x + 80.0, y);
+    let at = to;
     let messages = {
         let mut sim = ui.simulator();
         sim.point_at(at);
