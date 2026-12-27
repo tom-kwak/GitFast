@@ -1,79 +1,42 @@
-//! Monospace artwork based on the logo export, with an animated crab.
+//! The app's icon, with its crab walking from side to side.
+//!
+//! `tools/icon/make-icons.swift` writes both drawings with the icon files,
+//! so this logo follows the icon. Like the agents' marks, it keeps its own
+//! colors instead of taking them from `Tokens`.
 
-use std::cell::Cell;
 use std::f32::consts::TAU;
+use std::sync::LazyLock;
 
 use iced::time::{Duration, Instant};
-use iced::widget::canvas::{self, Cache, Frame, Geometry, Text};
-use iced::{Color, Element, Point, Rectangle, Renderer, Theme, alignment, mouse, window};
+use iced::widget::canvas::{self, Frame, Geometry};
+use iced::widget::svg;
+use iced::{Element, Point, Rectangle, Renderer, Theme, mouse, window};
 
-use crate::theme::Tokens;
-
-const DESIGN_SIZE: f32 = 512.0;
 const SIZE: f32 = 128.0;
 const REDRAW_INTERVAL: Duration = Duration::from_millis(40);
 const CYCLE: Duration = Duration::from_millis(2400);
-const TRAVEL_STEPS: usize = 5;
+/// How far the crab walks to each side, in whole pixels to stay sharp.
+const TRAVEL: f32 = 5.0;
 
-// The source art uses two dot grids. The 'o' cells become asterisks, and
-// the '.' cells become middle dots for the dim background grid.
-const LOGO: [&str; 20] = [
-    "....................",
-    "....................",
-    "....................",
-    "....................",
-    ".............ooooo..",
-    ".............oo.....",
-    ".....ooooo..oooooo..",
-    "....oo...oo..oo.....",
-    "...oo...oo..oo......",
-    "...oo...oo..oo......",
-    "...oo...oo..oo......",
-    "....oooooo..oo......",
-    "........oo..........",
-    ".......oo...........",
-    "..oo...oo...........",
-    "...ooooo............",
-    "....................",
-    "..............",
-    "..............",
-    "..............",
-];
+// Made once: a handle's id is a hash of its bytes.
+static PLATE: LazyLock<svg::Handle> = LazyLock::new(|| {
+    svg::Handle::from_memory(include_bytes!("../../../assets/logo/gf.svg").as_slice())
+});
+/// Drawn in the same frame as the plate, so it only needs moving sideways.
+static CRAB: LazyLock<svg::Handle> = LazyLock::new(|| {
+    svg::Handle::from_memory(include_bytes!("../../../assets/logo/crab.svg").as_slice())
+});
 
-const CRAB: [&str; 6] = [
-    "oo   o o   oo",
-    "o o  o o  o o",
-    " oo ooooo oo",
-    "  ooooooooo",
-    "   ooooooo",
-    " o o o o o o",
-];
-
-pub(super) fn view<Message: 'static>(tokens: &Tokens) -> Element<'static, Message> {
-    canvas::Canvas::new(Logo {
-        grid: tokens.border,
-        letters: tokens.accent(),
-        crab: tokens.warning(),
-    })
-    .width(SIZE)
-    .height(SIZE)
-    .into()
+pub(super) fn view<Message: 'static>() -> Element<'static, Message> {
+    canvas::Canvas::new(Logo).width(SIZE).height(SIZE).into()
 }
 
-#[derive(Clone, Copy, PartialEq)]
-struct Logo {
-    grid: Color,
-    letters: Color,
-    crab: Color,
-}
+struct Logo;
 
 #[derive(Default)]
 struct State {
     start: Option<Instant>,
     elapsed: Duration,
-    colors: Cell<Option<Logo>>,
-    lettering: Cache,
-    crab: [Cache; 2 * TRAVEL_STEPS + 1],
 }
 
 impl<Message> canvas::Program<Message> for Logo {
@@ -103,72 +66,18 @@ impl<Message> canvas::Program<Message> for Logo {
         bounds: Rectangle,
         _cursor: mouse::Cursor,
     ) -> Vec<Geometry> {
-        // Geometry includes glyph colors, so update both layers on a live theme change.
-        if state.colors.replace(Some(*self)) != Some(*self) {
-            state.lettering.clear();
-            for frame in &state.crab {
-                frame.clear();
-            }
-        }
-
-        let size = bounds.size();
-        let lettering = state.lettering.draw(renderer, size, |frame| {
-            frame.scale(size.width / DESIGN_SIZE);
-            for (row, dots) in LOGO.iter().enumerate() {
-                let origin = Point::new(66.0, 66.0 + row as f32 * 20.0);
-                draw_text_row(frame, dots, '.', origin, 20.0, self.grid);
-                draw_text_row(frame, dots, 'o', origin, 20.0, self.letters);
-            }
-        });
-        let (index, offset) = crab_position(state.elapsed);
-        let crab = state.crab[index].draw(renderer, size, |frame| {
-            frame.scale(size.width / DESIGN_SIZE);
-            for (row, dots) in CRAB.iter().enumerate() {
-                let origin = Point::new(338.0 + offset, 395.0 + row as f32 * 9.0);
-                draw_text_row(frame, dots, 'o', origin, 9.0, self.crab);
-            }
-        });
-        vec![lettering, crab]
+        let mut frame = Frame::new(renderer, bounds.size());
+        let plate = Rectangle::with_size(bounds.size());
+        frame.draw_svg(plate, &*PLATE);
+        let crab = Rectangle::new(Point::new(crab_offset(state.elapsed), 0.0), plate.size());
+        frame.draw_svg(crab, &*CRAB);
+        vec![frame.into_geometry()]
     }
 }
 
-fn draw_text_row(
-    frame: &mut Frame,
-    dots: &str,
-    mark: char,
-    origin: Point,
-    spacing: f32,
-    color: Color,
-) {
-    if !dots.contains(mark) {
-        return;
-    }
-    let (glyph, baseline_offset) = if mark == '.' {
-        ('·', 0.0)
-    } else {
-        ('*', 0.12)
-    };
-    frame.fill_text(Text {
-        content: dots
-            .chars()
-            .map(|dot| if dot == mark { glyph } else { ' ' })
-            .collect(),
-        position: Point::new(
-            origin.x - spacing / 2.0,
-            origin.y + spacing * baseline_offset,
-        ),
-        size: (spacing / 0.61).into(),
-        align_y: alignment::Vertical::Center,
-        font: crate::platform::mono_font(),
-        color,
-        ..Text::default()
-    });
-}
-
-fn crab_position(elapsed: Duration) -> (usize, f32) {
+fn crab_offset(elapsed: Duration) -> f32 {
     let phase = (elapsed.as_secs_f32() % CYCLE.as_secs_f32()) / CYCLE.as_secs_f32();
-    let step = ((phase * TAU).sin() * TRAVEL_STEPS as f32).round();
-    ((step + TRAVEL_STEPS as f32) as usize, step * 4.0)
+    ((phase * TAU).sin() * TRAVEL).round()
 }
 
 #[cfg(test)]
@@ -177,10 +86,10 @@ mod tests {
 
     #[test]
     fn crab_moves_right_then_left_and_returns_to_its_original_position() {
-        assert_eq!(crab_position(Duration::ZERO), (5, 0.0));
-        assert_eq!(crab_position(CYCLE / 4), (10, 20.0));
-        assert_eq!(crab_position(CYCLE / 2), (5, 0.0));
-        assert_eq!(crab_position(CYCLE * 3 / 4), (0, -20.0));
-        assert_eq!(crab_position(CYCLE), (5, 0.0));
+        assert_eq!(crab_offset(Duration::ZERO), 0.0);
+        assert_eq!(crab_offset(CYCLE / 4), 5.0);
+        assert_eq!(crab_offset(CYCLE / 2), 0.0);
+        assert_eq!(crab_offset(CYCLE * 3 / 4), -5.0);
+        assert_eq!(crab_offset(CYCLE), 0.0);
     }
 }

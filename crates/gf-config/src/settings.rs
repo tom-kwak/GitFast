@@ -227,6 +227,21 @@ pub struct TerminalSettings {
     /// Settings → AGENTS has been shown, so the status line stops offering
     /// to connect an agent CLI that is installed but does not report to gf.
     pub agents_seen: bool,
+    /// When an agent gets a system notification while gf's window is
+    /// behind others.
+    pub agent_notices: AgentNotices,
+}
+
+/// What the system notifies the user of about the agents in gf's shells.
+#[derive(Debug, Clone, Copy, Default, PartialEq, Eq, Serialize, Deserialize)]
+#[serde(rename_all = "snake_case")]
+pub enum AgentNotices {
+    Off,
+    /// An agent waits for an answer.
+    Asks,
+    /// Also when it finished a long turn.
+    #[default]
+    AsksAndDone,
 }
 
 /// Default scrollback of a shell, in lines.
@@ -244,6 +259,7 @@ impl Default for TerminalSettings {
             scrollback_raised: true,
             option_as_meta: false,
             agents_seen: false,
+            agent_notices: AgentNotices::default(),
         }
     }
 }

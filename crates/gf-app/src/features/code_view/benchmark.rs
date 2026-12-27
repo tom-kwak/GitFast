@@ -29,6 +29,7 @@ fn file_viewport_grows_with_the_window_in_both_modes() {
                 state.view(Cx {
                     tokens: &tokens,
                     snapshot: None,
+                    conflicts: &[],
                     all_branches: false,
                     file_tree: false,
                     staging: false,
@@ -91,6 +92,7 @@ fn bench_large_file_scroll() {
                     state.view(Cx {
                         tokens: &tokens,
                         snapshot: None,
+                        conflicts: &[],
                         all_branches: false,
                         file_tree: false,
                         staging: false,
@@ -163,6 +165,7 @@ fn bench_long_file_wheel_actions() {
             state.view(Cx {
                 tokens: &tokens,
                 snapshot: None,
+                conflicts: &[],
                 all_branches: false,
                 file_tree: false,
                 staging: false,
@@ -213,6 +216,7 @@ fn bench_long_file_wheel_actions() {
                 state.view(Cx {
                     tokens: &tokens,
                     snapshot: None,
+                    conflicts: &[],
                     all_branches: false,
                     file_tree: false,
                     staging: false,
@@ -373,7 +377,7 @@ fn bench_editing() {
             for frame in 0..40 {
                 let start = Instant::now();
                 if frame == 0 {
-                    let _ = state.start_edit(&tokens).expect("editable");
+                    let _ = state.start_edit(&tokens, true).expect("editable");
                 } else {
                     let _ = state.update(Message::Edit(EditMessage::Act(Action::Edit(
                         Edit::Insert('x'),
@@ -383,6 +387,7 @@ fn bench_editing() {
                     state.view(Cx {
                         tokens: &tokens,
                         snapshot: None,
+                        conflicts: &[],
                         all_branches: false,
                         file_tree: false,
                         staging: false,

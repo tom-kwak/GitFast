@@ -250,6 +250,7 @@ impl App {
         let cx = Cx {
             tokens: t,
             snapshot: tab.and_then(|tab| tab.snapshot.as_deref()),
+            conflicts: tab.map_or(&[], |tab| &tab.conflict_files),
             all_branches: tab.is_some_and(|t| t.all_branches),
             file_tree: false,
             staging: tab.is_some_and(|tab| tab.stage_update.is_some()),
@@ -843,7 +844,7 @@ fn main_area<'a>(
         let id = tab.repo.id();
         let files = move |m| Message::Files(id, m);
         let list = frame(Pane::Tree, tab.files.view(cx).map(files));
-        let file = frame(Pane::File, tab.files.file_view(t).map(files));
+        let file = frame(Pane::File, tab.files.file_view(cx).map(files));
         return column![tabs, list_split(t, list_cols, list, file)]
             .spacing(4)
             .width(Length::Fill)

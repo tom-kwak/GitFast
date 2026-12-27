@@ -1,0 +1,44 @@
+[package]
+name = "gf-macos-notify"
+description = "gf's banners in the macOS Notification Center (UserNotifications)."
+version.workspace = true
+edition.workspace = true
+rust-version.workspace = true
+license.workspace = true
+publish.workspace = true
+
+[target.'cfg(target_os = "macos")'.dependencies]
+# The versions winit already builds.
+block2 = "0.5.1"
+objc2 = "0.5.2"
+objc2-foundation = { version = "0.2.2", features = [
+    "NSArray",
+    "NSBundle",
+    "NSError",
+    "NSString",
+    "NSThread",
+] }
+objc2-user-notifications = { version = "0.2.2", features = [
+    "block2",
+    "UNNotification",
+    "UNNotificationContent",
+    "UNNotificationRequest",
+    "UNNotificationResponse",
+    "UNNotificationSettings",
+    "UNNotificationSound",
+    "UNNotificationTrigger",
+    "UNUserNotificationCenter",
+] }
+
+# Not the workspace lints: the notification center needs `unsafe`, which
+# they forbid. This crate holds nothing else.
+[lints.rust]
+missing_debug_implementations = "warn"
+unsafe_op_in_unsafe_fn = "deny"
+
+[lints.clippy]
+all = { level = "warn", priority = -1 }
+dbg_macro = "warn"
+todo = "warn"
+unwrap_used = "warn"
+undocumented_unsafe_blocks = "warn"

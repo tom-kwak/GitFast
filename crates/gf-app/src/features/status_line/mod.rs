@@ -337,27 +337,30 @@ pub fn view<'a, M: Clone + 'a>(
                         .push(colored(t, label, t.error()).wrapping(Wrapping::None));
                 }
                 let files = changed_files(&snap.status.entries);
-                let label = changes.label(files);
-                used += cols(&label) + 3;
-                left = left.push(widgets::separator(t));
-                left = left.push(match (files, actions.on_changes) {
-                    (0, _) => colored(t, label, t.success())
-                        .wrapping(Wrapping::None)
-                        .into(),
-                    (_, Some(on)) => widgets::tip_top(
-                        t,
-                        button(mono(t, label).color(t.fg).wrapping(Wrapping::None))
-                            .padding(0)
-                            .style(style::glyph_button(t, t.fg))
-                            .on_press(on),
-                        changes.breakdown(),
-                    ),
-                    // The working tree is open already: just the numbers.
-                    (_, None) => {
-                        let label = mono(t, label).color(t.fg).wrapping(Wrapping::None);
-                        widgets::tip_top(t, label, changes.breakdown_only())
-                    }
-                });
+                // With conflicts and nothing else changed it is not clean.
+                if files > 0 || changes.conflicts == 0 {
+                    let label = changes.label(files);
+                    used += cols(&label) + 3;
+                    left = left.push(widgets::separator(t));
+                    left = left.push(match (files, actions.on_changes) {
+                        (0, _) => colored(t, label, t.success())
+                            .wrapping(Wrapping::None)
+                            .into(),
+                        (_, Some(on)) => widgets::tip_top(
+                            t,
+                            button(mono(t, label).color(t.fg).wrapping(Wrapping::None))
+                                .padding(0)
+                                .style(style::glyph_button(t, t.fg))
+                                .on_press(on),
+                            changes.breakdown(),
+                        ),
+                        // The working tree is open already: just the numbers.
+                        (_, None) => {
+                            let label = mono(t, label).color(t.fg).wrapping(Wrapping::None);
+                            widgets::tip_top(t, label, changes.breakdown_only())
+                        }
+                    });
+                }
             }
         }
     }

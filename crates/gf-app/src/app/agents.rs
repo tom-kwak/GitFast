@@ -14,6 +14,7 @@ use gf_core::model::Oid;
 use iced::Task;
 use iced::futures::{SinkExt, Stream};
 
+use super::agent_notices::Call;
 use super::dialogs::{Confirm, Purpose};
 use super::permission_watch;
 use super::{App, Message};
@@ -244,13 +245,8 @@ impl App {
                 None
             };
             let after = tab.terminal.agent_activity(id);
-            let attention = attention(before.as_ref(), after.as_ref())
-                .filter(|_| !self.window_focused)
-                .map_or_else(Task::none, |kind| {
-                    iced::window::latest().and_then(move |window| {
-                        iced::window::request_user_attention(window, Some(kind))
-                    })
-                });
+            let turn = tab.terminal.agent_turn_age(id, Instant::now());
+            let call = Call::on(before.as_ref(), after.as_ref(), turn);
             // Only a prompt still open is watched: a notice the shell let
             // pass (it follows a recorded denial) must not start another.
             let watch = if let Some(request) = request.filter(|_| tab.terminal.agent_asking(id)) {
@@ -279,7 +275,8 @@ impl App {
             } else {
                 Task::none()
             };
-            return Task::batch([watch, attention, begin.unwrap_or_else(Task::none), remember]);
+            let call = call.map_or_else(Task::none, |call| self.call_back(id, provider.key, call));
+            return Task::batch([watch, call, begin.unwrap_or_else(Task::none), remember]);
         }
         Task::none()
     }
@@ -417,6 +414,7 @@ impl App {
             tab.terminal.seen();
         }
         self.refresh_agent_cards();
+        self.settle_agent_notices();
     }
 
     /// The tree at `path` was looked at in WORKTREES: its agents' finished
@@ -706,25 +704,6 @@ fn turns_ended(before: &[AgentCard], after: &[AgentCard]) -> Vec<u64> {
         })
         .map(|card| card.shell)
         .collect()
-}
-
-/// How to call the user back to gf when an agent's state moves from
-/// `before` to `after` while gf is in the background: insistently when it
-/// asks to run a tool (it waits for them; the macOS Dock icon bounces until
-/// gf is in front, Windows flashes the taskbar), once when it finished its
-/// turn. Other moves need nothing.
-fn attention(
-    before: Option<&gf_agent::Activity>,
-    after: Option<&gf_agent::Activity>,
-) -> Option<iced::window::UserAttention> {
-    use gf_agent::Activity::{Asking, Waiting, Working};
-    use iced::window::UserAttention::{Critical, Informational};
-    match (before, after?) {
-        (Some(Asking(_)), Asking(_)) => None,
-        (_, Asking(_)) => Some(Critical),
-        (Some(Working), Waiting) => Some(Informational),
-        _ => None,
-    }
 }
 
 /// The agent button for the `connected` agents and the `cards` of those
@@ -1082,32 +1061,6 @@ mod tests {
         // A new agent at rest, or one gone, ends nothing.
         assert!(turns_ended(&[], &cards(&[(5, Waiting)])).is_empty());
         assert!(turns_ended(&before, &[]).is_empty());
-    }
-
-    #[test]
-    fn an_agent_calls_the_user_back_when_it_asks_or_finishes() {
-        use gf_agent::Activity::{Asking, Ended, Waiting, Working};
-        use iced::window::UserAttention::{Critical, Informational};
-        let ask = || Asking(gf_agent::Ask::Tool("Bash rm x".into()));
-        let called = |before: Option<gf_agent::Activity>, after: Option<gf_agent::Activity>| {
-            attention(before.as_ref(), after.as_ref())
-        };
-        assert!(matches!(called(Some(Working), Some(ask())), Some(Critical)));
-        assert!(matches!(called(None, Some(ask())), Some(Critical)));
-        assert!(matches!(called(Some(Waiting), Some(ask())), Some(Critical)));
-        assert!(matches!(
-            called(Some(Working), Some(Waiting)),
-            Some(Informational)
-        ));
-        // Still asking (the notice after the request), starting work, an
-        // answer the user gave, or a session that went away: nothing new.
-        assert!(called(Some(ask()), Some(ask())).is_none());
-        assert!(called(Some(Waiting), Some(Working)).is_none());
-        assert!(called(Some(ask()), Some(Working)).is_none());
-        assert!(called(Some(Working), Some(Working)).is_none());
-        assert!(called(Some(Working), Some(Ended)).is_none());
-        assert!(called(Some(Working), None).is_none());
-        assert!(called(None, Some(Waiting)).is_none());
     }
 
     #[test]

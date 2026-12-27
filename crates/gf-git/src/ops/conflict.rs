@@ -458,7 +458,7 @@ impl CliBackend {
         if !meta.is_file() {
             return Ok(Raw::Not(Content::Other));
         }
-        match DiffOps::file_bytes(self, path, &FileVersion::WorkTree).await {
+        match DiffOps::file_bytes(self, path, &FileVersion::WorkTree, FILE_PREVIEW_LIMIT).await {
             Ok(bytes) => Ok(Raw::Bytes(bytes)),
             Err(GfError::FilePreviewTooLarge) => Ok(Raw::Not(Content::TooLarge(meta.len()))),
             Err(e) => Err(e),

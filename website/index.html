@@ -101,10 +101,10 @@
         <ol class="keys">
           <li><kbd>s</kbd><h3>Start one</h3><p>From a worktree’s card, in a new shell of that worktree. Or pick up a past session by its title, even one you ran in another terminal.</p></li>
           <li><kbd>⌘⇧B</kbd><h3>Watch them all</h3><p>Every card shows what its agent works on and how it stands: the tool it is running, the command it asks about, or the first line of its answer. Hover it to catch up: what you last asked, its answer and the files it changed.</p></li>
-          <li><kbd>a</kbd><h3>Answer the one that asks</h3><p>Its tab is marked <code>?</code>. If gf is in the background, the Dock icon bounces, or the taskbar button flashes on Windows.</p></li>
+          <li><kbd>a</kbd><h3>Answer the one that asks</h3><p>Its tab is marked <code>?</code>. If gf is in the background, a macOS notification names it and a click takes you there. On Windows the taskbar button flashes.</p></li>
           <li><kbd>v</kbd><h3>Review its turn</h3><p>A diff of the files it changed between your prompt and its answer, apart from what was there before.</p></li>
           <li><kbd>c</kbd><h3>Compare with the base</h3><p>See everything the branch adds. The card warns you when another worktree changed the same files.</p></li>
-          <li><kbd>m</kbd><h3>Merge and clean up</h3><p>The branch goes into its base, and the worktree and the branch are removed.</p></li>
+          <li><kbd>m</kbd><h3>Merge and clean up</h3><p>The branch goes into its base. Tick one box to remove the worktree and the branch with it.</p></li>
         </ol>
         <p class="fine">Connect an agent once in Settings → AGENTS. gf asks before it adds its hook to the agent’s settings, and outside gf the hook does nothing. Prompts and code stay in memory; only session ids, titles and folders are saved. <a href="docs.html#agents">How it works</a></p>
       </div>
@@ -124,9 +124,9 @@
         </svg>
         <ol class="flow">
           <li><b>Branch out</b><kbd>n</kbd> makes a worktree for a new or existing branch. Ignored files listed in <code>.worktreeinclude</code>, such as <code>.env</code>, come along.</li>
-          <li><b>Work side by side</b>Each worktree has its own tab, restored at launch. <kbd>t</kbd> opens its terminal in the right folder, <kbd>e</kbd> your editor.</li>
+          <li><b>Work side by side</b>Each worktree has its own tab, restored at launch. <kbd>t</kbd> opens its terminal in the right folder, <kbd>x</kbd> your editor.</li>
           <li><b>See them all</b><kbd>⌘⇧B</kbd> shows which commits are unmerged and which files a worktree shares with another.</li>
-          <li><b>Bring it back</b><kbd>u</kbd> takes the base’s new commits. <kbd>m</kbd> merges, then removes the worktree and its branch.</li>
+          <li><b>Bring it back</b><kbd>u</kbd> takes the base’s new commits. <kbd>m</kbd> merges, and can remove the worktree and its branch.</li>
         </ol>
         <figure class="shot">
         <picture>

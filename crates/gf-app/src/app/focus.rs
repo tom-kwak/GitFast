@@ -311,6 +311,16 @@ impl App {
         fn run(app: &mut App, s: Option<Shortcut>) -> Task<Message> {
             s.map_or_else(Task::none, |s| app.on_shortcut(s))
         }
+        // A key that does something else: the click in a file right before
+        // it must not take the keys from that. A letter still follows it.
+        if k.shortcut.is_some() || k.nav.is_some_and(|nav| nav.key == Key::Tab) {
+            let files = self.active_tab().map(|tab| Viewer::Files(tab.repo.id()));
+            for at in [Some(Viewer::Window), files].into_iter().flatten() {
+                if let Some(viewer) = self.viewer_mut(at) {
+                    viewer.cancel_click();
+                }
+            }
+        }
         // ⌘⏎ in a request's box sends what is written there (the box does
         // that itself); it must not commit too.
         if k.shortcut == Some(Shortcut::Commit) {
@@ -399,6 +409,16 @@ impl App {
             }
             if k.nav.is_some_and(|nav| nav.key == Key::Char('e')) {
                 return self.on_code_view(Viewer::Window, Code::StartEdit);
+            }
+            if k.nav.is_some_and(|nav| nav.key == Key::Char('r'))
+                && self.viewer_conflicted(Viewer::Window)
+            {
+                return self.on_code_view(Viewer::Window, Code::Resolve);
+            }
+            if k.nav.is_some_and(|nav| nav.key == Key::Char('s'))
+                && let Some(other) = viewer.other_layout()
+            {
+                return self.on_code_view(Viewer::Window, other);
             }
             return k.nav.map_or_else(Task::none, |nav| {
                 viewer
@@ -810,6 +830,23 @@ impl App {
         }
         let pane = self.pane();
         self.focus = pane;
+        // From the list too: the file picked there is the one shown.
+        if n.key == Key::Char('e')
+            && matches!(pane, Pane::Changes | Pane::Diff)
+            && self.active_tab().is_some_and(|tab| {
+                tab.git_view() == Some(Role::Local) && tab.diff(Role::Local).can_show_in_files()
+            })
+        {
+            return Some(self.on_diff_message(Role::Local, super::diff_view::Message::ShowInFiles));
+        }
+        if matches!(pane, Pane::Changes | Pane::Files | Pane::Diff)
+            && let Some((role, message)) = self.active_tab().and_then(|tab| {
+                let role = tab.git_view().filter(|role| !tab.diff_covered(*role))?;
+                Some((role, tab.diff(role).header_key(n.key)?))
+            })
+        {
+            return Some(self.on_diff_message(role, message));
+        }
         if let Some(task) = self.nav_pane(pane, n) {
             return Some(task);
         }
@@ -839,7 +876,7 @@ impl App {
         let file = self.active_tab().filter(|_| next == Pane::File);
         file.and_then(|tab| Some((tab.repo.id(), tab.files.viewer.as_ref()?)))
             .map_or_else(Task::none, |(id, viewer)| {
-                viewer.focus_editor().map(Viewer::Files(id).wrap())
+                viewer.focus_wanted_editor().map(Viewer::Files(id).wrap())
             })
     }
 
@@ -894,12 +931,7 @@ impl App {
                 .map(Message::Changes),
             Pane::Diff => {
                 let role = tab.code_view;
-                let covered = match role {
-                    Role::Commit => tab.blame.is_some(),
-                    Role::Local => tab.conflict.is_some(),
-                    Role::Request => false,
-                };
-                if covered {
+                if tab.diff_covered(role) {
                     return None;
                 }
                 tab.diff_mut(role)

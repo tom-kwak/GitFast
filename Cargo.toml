@@ -3,7 +3,7 @@ resolver = "3"
 members = ["crates/*"]
 
 [workspace.package]
-version = "0.8.2"
+version = "0.8.3"
 edition = "2024"
 rust-version = "1.92"
 license = "Apache-2.0"
@@ -17,6 +17,7 @@ gf-git = { path = "crates/gf-git" }
 # gf-flow = { path = "crates/gf-flow" }
 gf-agent = { path = "crates/gf-agent" }
 gf-macos-menu = { path = "crates/gf-macos-menu" }
+gf-macos-notify = { path = "crates/gf-macos-notify" }
 gf-macos-quit = { path = "crates/gf-macos-quit" }
 gf-macos-runloop = { path = "crates/gf-macos-runloop" }
 gf-hosting = { path = "crates/gf-hosting" }
@@ -50,7 +51,11 @@ url = "2"
 # The HTTP client gix already builds (native TLS); the hosting APIs reuse it.
 reqwest = { version = "0.13", default-features = false, features = ["native-tls", "http2", "charset"] }
 notify-debouncer-mini = "0.7"
-iced = { version = "0.14", features = ["canvas", "markdown", "svg"] }
+iced = { version = "0.14", features = ["canvas", "image-without-codecs", "markdown", "svg"] }
+# Decodes the pictures the file viewer shows, off the UI thread.
+image = { version = "0.25", default-features = false, features = ["bmp", "gif", "ico", "jpeg", "png", "webp"] }
+# Already built for iced; draws SVG files the same way.
+resvg = "0.45"
 rfd = "0.18"
 serde = { version = "1", features = ["derive"] }
 toml = "1"

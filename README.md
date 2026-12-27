@@ -65,12 +65,13 @@ Code, Codex and Copilot CLI.
 - **Start one** on any worktree, or pick up a past session by its title.
 - **Watch them all.** Every card shows what its agent works on and how it
   stands: working, asking, done or waiting.
-- **Answer the one that asks.** Its tab is marked, and gf's Dock icon or
-  taskbar button calls you back.
+- **Answer the one that asks.** Its tab is marked, and a notification on
+  macOS or the taskbar button on Windows calls you back.
 - **Review its turn**: a diff of the files it changed between your prompt and
   its answer.
 - **Compare with the base**, and see which files another worktree changed too.
-- **Merge and clean up**: the worktree and its branch are removed.
+- **Merge and clean up**: merge it into its base, and remove the worktree and
+  its branch in the same step if you like.
 
 <details>
 <summary><b>How agents work in gf</b></summary>
@@ -93,9 +94,10 @@ Code, Codex and Copilot CLI.
   with the agent's product mark before the name and the number of its
   running sub-agents after it (`claude ·3`), and marked as on
   its card. A tab whose agent asks for permission gets a `?` before its name.
-- **Called back**: when gf is in the background, an agent asking for
-  permission bounces gf's Dock icon (flashes its taskbar button on
-  Windows) until you come back, and a finished turn does so once.
+- **Called back**: when gf is in the background, a macOS notification names
+  the agent that needs an answer, or that finished a turn of 30 seconds or
+  more, and a click opens its shell. Without notifications the Dock icon
+  bounces; on Windows the taskbar button flashes.
 - **Start from the card**: each worktree card has a button for the
   connected agents (`claude`, or `agent ▾` for several) that starts one in a new shell of that tree's tab, opening the
   tab first if none shows the tree. A card with an agent at work gets a
@@ -140,7 +142,7 @@ brings them back, with or without an agent:
 3. **See them all**: one panel shows every worktree's state, its unmerged
    commits, and which files it shares with another.
 4. **Bring it back**: compare it with its base, take the base's new commits,
-   then merge it and remove the worktree and its branch.
+   then merge it, and remove the worktree and its branch if you like.
 
 <p align="center">
   <picture>
@@ -162,8 +164,8 @@ brings them back, with or without an agent:
   differ, so merging may conflict. A worktree is also warned when its base branch, checked
   out in another worktree, changed the files it edits.
 - **Branch status**: commits not yet in the base (`unmerged`), commits the
-  base got since (`new`), and the upstream distance (`↑2 ↓1`, `⊘` when never
-  pushed).
+  base got since (`new`), and the upstream distance (`↑2 ↓1`) of
+  the selected one.
 - **Stays on its branch**: gf asks before a linked worktree switches to
   another branch, and can create a new branch without switching.
 - **Ready to run**: a new worktree gets the git-ignored files (`.env` …)
@@ -215,7 +217,7 @@ account, no cloud, and no agent required.
 </p>
 
 - **History graph** drawn in text with branch and tag labels. Long parent
-  lines fold into arrows (`↓`, `↑N`) so the graph stays narrow. One
+  lines are cut into links (`↓a1b2c3d`) so the graph stays narrow. One
   search finds commits by message or hash and the histories of files.
 - **Working tree**: stage files, hunks or single lines, commit and amend. If
   git has no name and email yet, gf asks for them before the first commit.
@@ -223,8 +225,8 @@ account, no cloud, and no agent required.
   view, copy unified diffs with their `+` and `-` markers, or copy source
   text from either side of a side-by-side comparison.
 - **Files** opens a tab with the working tree's files as folders and the
-  picked file beside them, to read or edit. Edits you have not saved wait
-  while you look at other files.
+  picked file beside them, ready to edit. Images are previewed. gf asks
+  before you leave edits you have not saved.
 - **Find in Files** searches the text of every file in the working tree as
   you type, with files whose name matches listed first.
 - **Branches, tags and stashes** in the refs panel: checkout, compare with

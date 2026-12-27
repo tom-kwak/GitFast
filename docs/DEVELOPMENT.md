@@ -36,6 +36,7 @@ cargo test --workspace
 | `gf-test-support` | 테스트용 임시 저장소 `TestRepo` | |
 | `gf-macos-quit` | macOS `applicationShouldTerminate:` | 워크스페이스가 `unsafe_code = "forbid"`라 따로 둔 크레이트입니다. 다른 코드를 넣지 않습니다 |
 | `gf-macos-menu` | macOS 메뉴 막대(NSMenu) | 같은 이유로 따로 둔 크레이트입니다. 메뉴 내용은 넣지 않습니다(`features/menu_bar`에 있음) |
+| `gf-macos-notify` | macOS 알림 센터 배너 | 같은 이유로 따로 둔 크레이트입니다. 무엇을 알릴지는 `gf-app/src/app/agent_notices.rs`에 있음 |
 | `gf-macos-runloop` | macOS UI 스레드가 붙잡힌 시간 | 같은 이유로 따로 둔 크레이트입니다. 기준과 로그는 `gf-app/src/app/stall.rs`에 있음 |
 | `gf-app` | iced 앱(바이너리) | git 로직을 넣지 않습니다 |
 | `gf-commands`, `gf-flow`, `gf-auth` | M5·M6·M7용 빈 자리 | 쓰기 시작할 때 루트 `Cargo.toml`의 주석을 풉니다 |
@@ -104,7 +105,7 @@ git 실행은 모두 `GitRunner`를 거칩니다(로그, 취소, 진행률, 에�
    | 내용만큼만 높은 창 안의 목록 | `widgets::scroll_up_to(내용, 최대 높이)` |
 
    새 테마는 `presets/mod.rs`의 `PRESETS`·`CHOICES`에 등록합니다. 시스템 밝기를 따르는 키는 `FOLLOW_SYSTEM`에, 예전 키의 별칭은 `gf_config::canonical_theme_name`에 둡니다.
-2. **색은 토큰만** 씁니다. 파일 상태 글자는 `widgets::change_color(t, code)`로 정합니다. 예외는 에이전트 제품 마크(`widgets::agent_logo`)뿐이며 브랜드 색 그대로 그립니다. 본문·보조 문구의 대비 4.5:1은 테스트가 확인합니다.
+2. **색은 토큰만** 씁니다. 파일 상태 글자는 `widgets::change_color(t, code)`로 정합니다. 예외는 에이전트 제품 마크(`widgets::agent_logo`)와 welcome 화면의 gf 로고(`welcome/logo.rs`)뿐이며 브랜드 색 그대로 그립니다. 본문·보조 문구의 대비 4.5:1은 테스트가 확인합니다.
 3. **긴 목록은 `virtual_list`** 를 씁니다. 줄 높이는 함수 하나(`row_height(t)`)로 정의해 뷰와 키보드 이동이 같이 쓰고, 스크롤 id는 `const`로 둡니다. 파일 내용을 보여 주는 행은 `widgets::pin::pin`으로 줄 번호를 고정합니다.
 4. **빈 상태는 안내로** 채웁니다: `widgets::empty_hint(t, "무엇을 하면 채워지는지")`.
 5. **단축키는 발견 가능하게** 툴팁(`widgets::tip`)과 `:help`(`app/prompt_commands.rs`)에 적습니다.
@@ -136,6 +137,7 @@ git 실행은 모두 `GitRunner`를 거칩니다(로그, 취소, 진행률, 에�
 - **Windows**: 실행 비트는 항상 `false`이고, undo의 심볼릭 링크 복원은 `Unsupported`입니다. `GIT_EDITOR`·`GIT_SEQUENCE_EDITOR`는 Git for Windows의 sh가 실행하므로, 에디터 명령을 바꾸면 백슬래시·한글·공백 경로에서 reword/squash를 확인합니다.
 - **테스트**는 macOS와 Windows에서 돌아야 합니다. 고정 경로 대신 `tempfile`을 쓰고, 플랫폼 전용 테스트에는 `#[cfg(...)]`와 이유를 적습니다.
 - **CI**(`.github/workflows/ci.yml`)는 PR과 `develop` 푸시에서 macOS·Windows로 fmt·clippy·nextest를 돌립니다. 스윕은 돌리지 않습니다. 3분이 넘은 테스트는 죽이고 두 번까지 다시 돌립니다(통과하면 FLAKY). Windows에서 멈춘 테스트의 스택은 "Hung tests" 단계에 나옵니다.
+- **문서 CI**(`.github/workflows/docs.yml`)는 `*.md`·`docs/`·`website/`가 바뀌면 `python3 scripts/check-docs.py`로 상대 링크·이미지·앵커와 사이트의 `?v=N` 일치만 확인합니다. 문서만 바뀌면 위 CI는 돌지 않습니다. 외부 링크는 확인하지 않습니다.
 - **Windows 개발 환경**: Visual Studio Build Tools 2022(C++), Git for Windows, 짧은 저장소 경로, `core.longpaths true`, `core.autocrlf false`.
 
 ### 4-2. 디자인 방향

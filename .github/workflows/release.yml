@@ -68,7 +68,7 @@ jobs:
             echo "Releasing $tag ($(git rev-parse "$tag^{commit}"))"
           fi
           # CI already passed on the same code (a push to develop, a pull
-          # request; docs and *.md do not count): the release need not run
+          # request; docs, website and *.md do not count): the release need not run
           # the same checks again (on Windows they take 20+ minutes). A CI
           # run on the same code still going is waited for, not repeated.
           tested=""

@@ -50,7 +50,7 @@ impl State {
         self.place == Place::Window
             && self.comparison_labels.is_none()
             && !matches!(self.version, FileVersion::Index)
-            && self.code().is_some()
+            && self.has_text()
     }
 
     #[cfg(test)]

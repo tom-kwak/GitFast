@@ -7,13 +7,14 @@ use std::path::PathBuf;
 use gf_core::model::{ChangeKind, RepoId, StatusEntry};
 use iced::Task;
 
-use super::dialogs::{Confirm, Purpose};
 use super::edit_file::Viewer;
 use super::find_in_files::disk_version;
 use super::focus::KeyInput;
 use super::{App, Message, Shortcut};
 use crate::feature::Feature;
 use crate::features::code_view::{self, EditMessage, Leave, Message as Code, Place, Reveal};
+use crate::features::command_log::NoteKind;
+use crate::features::diff_view::{DiffSource, Role};
 use crate::features::files::{Message as Files, Output};
 use crate::nav::{Key, Pane};
 use crate::repo_tab::Touched;
@@ -102,16 +103,28 @@ impl App {
                 })
                 .collect()
         });
-        let viewing = tab.files.viewer.as_ref().is_some_and(|v| !v.editing());
-        let file = if viewing && tab.files.take_stale() {
-            let viewer = tab.files.viewer.as_ref();
+        // The editor would show, and save, the marks of a conflict.
+        let conflicts = &tab.conflict_files;
+        let editor = tab.files.viewer.as_mut().map_or_else(Task::none, |v| {
+            if conflicts.iter().any(|file| file == v.path()) {
+                v.close_unedited()
+            } else if v.editing() {
+                Task::none()
+            } else {
+                // Its conflict is resolved, say.
+                v.edit_soon()
+            }
+        });
+        let follows = tab.files.viewer.as_ref().is_some_and(|v| v.follows_disk());
+        let file = if follows && tab.files.take_stale() {
+            let viewer = tab.files.viewer.as_mut();
             viewer.map_or_else(Task::none, |v| v.reload(tab.repo.clone()))
         } else {
             Task::none()
         };
         Task::batch([
             list.map(move |m| Message::Files(id, m)),
-            file.map(Viewer::Files(id).wrap()),
+            Task::batch([editor, file]).map(Viewer::Files(id).wrap()),
         ])
     }
 
@@ -121,20 +134,10 @@ impl App {
             return Task::none();
         };
         let id = tab.repo.id();
-        let unsaved = tab.files.unsaved_files();
-        if unsaved.is_empty() {
+        if tab.files.viewer.is_none() {
             return self.closed_files(id);
         }
-        let body = unsaved
-            .into_iter()
-            .map(|file| format!("Edits to {file} are not saved and will be lost."))
-            .collect();
-        self.confirm(Confirm::delete(
-            "Close files",
-            body,
-            "Close",
-            Purpose::CloseFiles(id),
-        ))
+        self.leave_viewer(Viewer::Files(id), Leave::Close)
     }
 
     /// [`Self::close_files`], nothing left to ask. The Git view behind it
@@ -175,7 +178,12 @@ impl App {
                 self.focus_pane(Pane::Tree);
             }
             Files::FileMenu(path) => {
-                let show = self.on_files(id, Files::Select(path));
+                let show = self.on_files(id, Files::Select(path.clone()));
+                // Unsaved edits are asked about first: it is not shown yet.
+                let shown = |tab: &crate::repo_tab::RepoTab| tab.files.selected() == Some(&*path);
+                if !self.tab_mut(id).is_some_and(|tab| shown(tab)) {
+                    return show;
+                }
                 return Task::batch([show, self.on_files(id, Files::OpenMenu)]);
             }
             _ => {}
@@ -210,7 +218,40 @@ impl App {
         }
     }
 
-    /// Shows `path` on the right, at `reveal`.
+    /// [`Self::show_in_files`] for the file whose changes are shown, at the
+    /// change in view.
+    pub(super) fn show_changed_in_files(&mut self, path: PathBuf) -> Task<Message> {
+        let Some(tab) = self.active_tab() else {
+            return Task::none();
+        };
+        let worktree = tab.snapshot.iter().flat_map(|snap| &snap.status.entries);
+        let worktree =
+            worktree
+                .filter(|entry| *entry.path() == path)
+                .find_map(|entry| match entry {
+                    StatusEntry::Changed { worktree, .. } => Some(*worktree),
+                    _ => None,
+                });
+        // Its staged changes are still there to look at.
+        if worktree == Some(ChangeKind::Deleted) {
+            self.flash(NoteKind::Info, "this file is deleted from the disk");
+            return Task::none();
+        }
+        let diff = tab.diff(Role::Local);
+        // Lines of the staged file are elsewhere once it is changed again.
+        let moved = matches!(diff.source(), Some(DiffSource::Staged(_)))
+            && worktree.is_some_and(|kind| kind != ChangeKind::Unmodified);
+        let line = diff.line_in_view(&self.tokens).filter(|_| !moved);
+        let reveal = line.map(|line| Reveal {
+            line,
+            column: 1,
+            find: None,
+        });
+        self.show_in_files(path, reveal)
+    }
+
+    /// Shows `path` on the right, at `reveal`. Edits to the file there that
+    /// are not saved are asked about first.
     pub(super) fn show_file(
         &mut self,
         id: RepoId,
@@ -219,37 +260,32 @@ impl App {
     ) -> Task<Message> {
         let request = self.code_dialog_request.wrapping_add(1);
         let tokens = self.tokens.clone();
+        let at = Viewer::Files(id);
         let Some(tab) = self.tab_mut(id) else {
             return Task::none();
         };
-        let same = tab.files.selected() == Some(path.as_path());
-        let at = Viewer::Files(id);
-        // Its own edits are kept: shown as they were left.
-        let kept = (same && tab.files.viewer.as_ref().is_some_and(|v| v.unsaved()))
-            || tab.files.pick(&path);
-        let show = if kept {
-            let viewer = tab.files.viewer.as_mut();
-            viewer.map_or_else(Task::none, |v| {
-                let scroll = v.restore_scroll();
-                let task = match reveal {
-                    Some(reveal) => scroll.chain(v.reveal_in_edit(reveal, &tokens)),
-                    None => scroll,
-                };
-                task.map(at.wrap())
-            })
-        } else {
-            let version = disk_version(&tab.repo);
-            let (mut viewer, load) =
-                code_view::State::open(request, tab.repo.clone(), path, version, None);
-            viewer.place = Place::Tab;
-            if let Some(reveal) = reveal {
-                viewer.reveal_on_load(reveal);
+        if let Some(viewer) = tab.files.viewer.as_mut().filter(|v| v.unsaved()) {
+            if viewer.path() != path {
+                return self.leave_viewer(at, Leave::Show(path, reveal));
             }
-            tab.files.viewer = Some(viewer);
-            load.map(at.wrap())
-        };
+            // Its own edits are kept: shown as they were left.
+            let scroll = viewer.restore_scroll();
+            let task = match reveal {
+                Some(reveal) => scroll.chain(viewer.reveal_in_edit(reveal, &tokens)),
+                None => scroll,
+            };
+            return task.map(at.wrap());
+        }
+        let version = disk_version(&tab.repo);
+        let (mut viewer, load) =
+            code_view::State::open(request, tab.repo.clone(), path, version, None);
+        viewer.place = Place::Tab;
+        if let Some(reveal) = reveal {
+            viewer.reveal_on_load(reveal);
+        }
+        tab.files.show(viewer);
         self.code_dialog_request = request;
-        show
+        load.map(at.wrap())
     }
 
     /// Find in Files, for the text selected in the shown file.
@@ -290,32 +326,39 @@ impl App {
         let (editing, find_open) = (viewer.editing(), viewer.find_is_open());
         let action = match k.shortcut {
             Some(Shortcut::FindInFile) if viewer.has_text() => Code::FindOpen,
+            // A picture has no text to search: find another file.
+            Some(Shortcut::FindInFile) => return Some(self.find_from_files()),
             Some(Shortcut::Save) if editing && (ours || free) => Code::Edit(EditMessage::Save),
             _ if !ours => return None,
             // The input method's own Esc.
             Some(Shortcut::Escape) if self.composing => return Some(Task::none()),
             Some(Shortcut::Escape) if find_open => Code::FindClose,
-            Some(Shortcut::Escape) if editing => Code::Leave(Leave::View),
+            // The edits stay, as they do when another file is picked.
             Some(Shortcut::Escape) => {
                 self.focus_pane(Pane::Tree);
-                return Some(Task::none());
+                return Some(iced::advanced::widget::operate(
+                    iced::advanced::widget::operation::focusable::unfocus(),
+                ));
             }
             Some(Shortcut::FindMatch { back }) if find_open => Code::FindMove { back },
-            Some(Shortcut::Undo) if editing && !searching => Code::Edit(EditMessage::Undo),
-            Some(Shortcut::Redo) if editing && !searching => Code::Edit(EditMessage::Redo),
+            // Outside the text, with nothing to undo in it, they are gf's.
+            Some(Shortcut::Undo) if writing || (free && viewer.can_step(false)) => {
+                Code::Edit(EditMessage::Undo)
+            }
+            Some(Shortcut::Redo) if writing || (free && viewer.can_step(true)) => {
+                Code::Edit(EditMessage::Redo)
+            }
             // ⌘⏎ is a habit of other editors: it must not commit from here.
             Some(Shortcut::Commit) if writing || searching => return Some(Task::none()),
-            Some(Shortcut::Copy) if free && !editing => Code::Copy,
-            Some(Shortcut::SelectAll) if free && !editing => Code::SelectAll,
+            Some(Shortcut::Copy) if free => Code::Copy,
+            Some(Shortcut::SelectAll) if free => Code::SelectAll,
             _ => {
                 let nav = k.nav.filter(|_| free || searching)?;
                 match nav.key {
                     Key::Enter if find_open => Code::FindMove { back: nav.shift },
                     _ if searching => return None,
-                    Key::Enter if editing => {
-                        return Some(viewer.focus_editor().map(at.wrap()));
-                    }
-                    Key::Char('e') if !editing => Code::StartEdit,
+                    Key::Enter | Key::Char('e') => Code::StartEdit,
+                    Key::Char('r') if self.viewer_conflicted(at) => Code::Resolve,
                     // ←/→ go to the panels beside, as from a diff.
                     Key::Up | Key::Down | Key::PageUp | Key::PageDown | Key::Home | Key::End => {
                         return Some(viewer.scroll_key(nav.key, &self.tokens).map(at.wrap()));

@@ -14,7 +14,7 @@ use super::*;
 use crate::features::undo_list;
 use crate::nav::{Key, Nav, Pane};
 
-fn input(shortcut: Option<Shortcut>, nav: Option<Nav>) -> Message {
+pub(super) fn input(shortcut: Option<Shortcut>, nav: Option<Nav>) -> Message {
     Message::KeyInput(focus::KeyInput {
         shortcut,
         menu: None,
@@ -1167,15 +1167,15 @@ async fn unsaved_edits_are_only_dropped_when_agreed() {
     let _ = ui.send(typed("x")).await;
     for leave in [Shortcut::Escape, Shortcut::FindInFiles] {
         chord(&mut ui, leave).await;
-        assert_eq!(dialog_title(&ui), Some("Discard edits"));
+        assert_eq!(dialog_title(&ui), Some("Save changes"));
         chord(&mut ui, Shortcut::Escape).await;
         assert!(viewer(&ui).unsaved(), "cancelled");
     }
     let _ = ui
         .send(Message::CodeDialog(code_view::Message::Close))
         .await;
-    assert_eq!(dialog_title(&ui), Some("Discard edits"));
-    let _ = ui.send(Message::Dialog(dialog::Message::Submit)).await;
+    assert_eq!(dialog_title(&ui), Some("Save changes"));
+    let _ = ui.send(Message::Dialog(dialog::Message::Pick(1))).await;
     assert!(ui.app.code_dialog.is_none());
     assert!(!on_disk(&ui, "notes.txt").contains('x'));
     assert!(ui.app.modal().is_none());
@@ -1402,7 +1402,7 @@ async fn the_editor_has_the_keys_again_when_it_is_back_on_screen() {
     ui.moves_focus = true;
     let _ = ui.send(typed("x")).await;
     chord(&mut ui, Shortcut::Escape).await;
-    assert_eq!(dialog_title(&ui), Some("Discard edits"));
+    assert_eq!(dialog_title(&ui), Some("Save changes"));
     ui.settle();
     let back = ui.send(Message::Dialog(dialog::Message::Cancel)).await;
     assert!(back.widget_ops >= 2, "scrolled back and focused: {back:?}");

@@ -20,6 +20,9 @@ pub enum FileVersion {
 /// Maximum size of a complete file preview across all file versions.
 pub const FILE_PREVIEW_LIMIT: usize = 2 * 1024 * 1024;
 
+/// Pictures are read up to here: photos are often past the limit for text.
+pub const IMAGE_PREVIEW_LIMIT: usize = 32 * 1024 * 1024;
+
 /// Most bytes of `git diff` output read for one diff. A larger diff is not
 /// read past this ([`GfError::DiffTooLarge`]): parsed, it would hold several
 /// times as much memory, and nobody reads that many lines.
@@ -41,8 +44,8 @@ async fn read_diff(backend: &CliBackend, cmd: crate::cli::GitCommand) -> Result<
         })
 }
 
-fn checked_preview(bytes: Vec<u8>) -> Result<Vec<u8>> {
-    if bytes.len() > FILE_PREVIEW_LIMIT {
+fn checked_preview(bytes: Vec<u8>, limit: usize) -> Result<Vec<u8>> {
+    if bytes.len() > limit {
         return Err(GfError::FilePreviewTooLarge);
     }
     Ok(bytes)
@@ -74,7 +77,12 @@ pub struct DiffOptions {
 }
 
 impl DiffOps for CliBackend {
-    async fn file_bytes(&self, path: &Path, version: &FileVersion) -> Result<Vec<u8>> {
+    async fn file_bytes(
+        &self,
+        path: &Path,
+        version: &FileVersion,
+        limit: usize,
+    ) -> Result<Vec<u8>> {
         if matches!(version, FileVersion::WorkTree) {
             if path.as_os_str().is_empty()
                 || !path
@@ -93,6 +101,7 @@ impl DiffOps for CliBackend {
                         .await?
                         .into_os_string()
                         .into_encoded_bytes(),
+                    limit,
                 );
             }
             if !kind.is_file() {
@@ -101,15 +110,13 @@ impl DiffOps for CliBackend {
                 ));
             }
             let file = tokio::fs::File::open(full).await?;
-            if file.metadata().await?.len() > FILE_PREVIEW_LIMIT as u64 {
+            if file.metadata().await?.len() > limit as u64 {
                 return Err(GfError::FilePreviewTooLarge);
             }
             // The file may grow after the metadata check.
             let mut bytes = Vec::new();
-            file.take(FILE_PREVIEW_LIMIT as u64 + 1)
-                .read_to_end(&mut bytes)
-                .await?;
-            return checked_preview(bytes);
+            file.take(limit as u64 + 1).read_to_end(&mut bytes).await?;
+            return checked_preview(bytes, limit);
         }
         let mut object = if let FileVersion::Revision(rev) = version {
             let mut object = OsString::from(rev);
@@ -149,7 +156,7 @@ impl DiffOps for CliBackend {
         let size: u64 = size
             .parse()
             .map_err(|_| GfError::parse("cat-file object size", size))?;
-        if size > FILE_PREVIEW_LIMIT as u64 {
+        if size > limit as u64 {
             return Err(GfError::FilePreviewTooLarge);
         }
         self.read(

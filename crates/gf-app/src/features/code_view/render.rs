@@ -204,13 +204,12 @@ impl State {
     }
 
     fn selection_area<'a>(&self, list: Element<'a, Message>) -> Element<'a, Message> {
+        // Always: a quick click is released before the view is made again.
+        let area = mouse_area(list).on_release(Message::DragEnd);
         if self.dragging {
-            mouse_area(list)
-                .on_release(Message::DragEnd)
-                .on_exit(Message::DragEnd)
-                .into()
+            area.on_exit(Message::DragEnd).into()
         } else {
-            mouse_area(list).into()
+            area.into()
         }
     }
 }
