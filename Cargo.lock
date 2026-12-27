@@ -1438,7 +1438,7 @@ dependencies = [
 
 [[package]]
 name = "gf-agent"
-version = "0.8.2"
+version = "0.8.3"
 dependencies = [
  "serde",
  "serde_json",
@@ -1449,7 +1449,7 @@ dependencies = [
 
 [[package]]
 name = "gf-app"
-version = "0.8.2"
+version = "0.8.3"
 dependencies = [
  "anyhow",
  "cap",
@@ -1496,15 +1496,15 @@ dependencies = [
 
 [[package]]
 name = "gf-auth"
-version = "0.8.2"
+version = "0.8.3"
 
 [[package]]
 name = "gf-commands"
-version = "0.8.2"
+version = "0.8.3"
 
 [[package]]
 name = "gf-config"
-version = "0.8.2"
+version = "0.8.3"
 dependencies = [
  "directories",
  "gf-core",
@@ -1517,7 +1517,7 @@ dependencies = [
 
 [[package]]
 name = "gf-core"
-version = "0.8.2"
+version = "0.8.3"
 dependencies = [
  "thiserror 2.0.21",
  "tokio",
@@ -1526,11 +1526,11 @@ dependencies = [
 
 [[package]]
 name = "gf-flow"
-version = "0.8.2"
+version = "0.8.3"
 
 [[package]]
 name = "gf-git"
-version = "0.8.2"
+version = "0.8.3"
 dependencies = [
  "encoding_rs",
  "gf-core",
@@ -1548,7 +1548,7 @@ dependencies = [
 
 [[package]]
 name = "gf-hosting"
-version = "0.8.2"
+version = "0.8.3"
 dependencies = [
  "gf-hosting",
  "gf-hosting-github",
@@ -1563,7 +1563,7 @@ dependencies = [
 
 [[package]]
 name = "gf-hosting-github"
-version = "0.8.2"
+version = "0.8.3"
 dependencies = [
  "gf-hosting",
  "reqwest",
@@ -1574,7 +1574,7 @@ dependencies = [
 
 [[package]]
 name = "gf-hosting-gitlab"
-version = "0.8.2"
+version = "0.8.3"
 dependencies = [
  "gf-hosting",
  "reqwest",
@@ -1586,7 +1586,7 @@ dependencies = [
 
 [[package]]
 name = "gf-macos-menu"
-version = "0.8.2"
+version = "0.8.3"
 dependencies = [
  "objc2 0.5.3",
  "objc2-app-kit 0.2.2",
@@ -1595,7 +1595,7 @@ dependencies = [
 
 [[package]]
 name = "gf-macos-notify"
-version = "0.8.2"
+version = "0.8.3"
 dependencies = [
  "block2 0.5.1",
  "objc2 0.5.3",
@@ -1605,7 +1605,7 @@ dependencies = [
 
 [[package]]
 name = "gf-macos-quit"
-version = "0.8.2"
+version = "0.8.3"
 dependencies = [
  "objc2 0.5.3",
  "objc2-app-kit 0.2.2",
@@ -1614,21 +1614,21 @@ dependencies = [
 
 [[package]]
 name = "gf-macos-runloop"
-version = "0.8.2"
+version = "0.8.3"
 dependencies = [
  "objc2-core-foundation",
 ]
 
 [[package]]
 name = "gf-test-support"
-version = "0.8.2"
+version = "0.8.3"
 dependencies = [
  "tempfile",
 ]
 
 [[package]]
 name = "gf-update"
-version = "0.8.2"
+version = "0.8.3"
 dependencies = [
  "reqwest",
  "semver",
@@ -1641,7 +1641,7 @@ dependencies = [
 
 [[package]]
 name = "gf-watch"
-version = "0.8.2"
+version = "0.8.3"
 dependencies = [
  "gf-core",
  "gf-test-support",

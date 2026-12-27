@@ -266,7 +266,8 @@
       <h3>When one needs you</h3>
       <ul>
         <li>Its tab gets a <code>?</code> before its name, so you see it from any other tab.</li>
-        <li>While gf is in the background, its Dock icon bounces, or its taskbar button flashes on Windows, until you come back. A finished turn does so once.</li>
+        <li>While gf is in the background, a macOS notification names the agent that needs an answer, or that finished a turn of 30 seconds or more. A click opens its shell. It never shows what the agent wrote. Settings → AGENTS chooses when you get one.</li>
+        <li>Shorter turns, or notifications you did not allow, bounce the Dock icon instead. On Windows the taskbar button flashes.</li>
         <li>The status line's agent button shows the most pressing state of the agents in all tabs. A click goes to that agent's shell, or lists the agents when there are several; <code>:agents</code> opens the same list.</li>
         <li><kbd>a</kbd> on a card opens its agent's shell. Permission requests are answered there, in the agent's own words.</li>
       </ul>
@@ -334,9 +335,10 @@
       </ul>
       <h3>Read a diff</h3>
       <ul>
-        <li><kbd>n</kbd> / <kbd>p</kbd> go to the next and previous hunk. Diffs are syntax-highlighted, and <code>␣</code> ignores whitespace changes.</li>
+        <li><kbd>n</kbd> / <kbd>p</kbd> go to the next and previous hunk. Diffs are syntax-highlighted, and <kbd>w</kbd> (or <code>␣</code>) ignores whitespace changes.</li>
+        <li><kbd>f</kbd> opens the diff view: the entire file with its changes, inline or side by side (<kbd>s</kbd>). In the working tree, <kbd>e</kbd> opens the file in the Files tab to edit it.</li>
         <li>Drag to select and <kbd>⌘C</kbd> to copy: the <code>+</code> and <code>-</code> markers come along, line numbers do not.</li>
-        <li><strong>View file</strong> shows the entire file at that revision, inline or side by side. <kbd>⌥⌘B</kbd> adds blame beside the lines; click a commit there to find it in the history.</li>
+        <li><strong>View file</strong> shows the entire file at that revision. <kbd>⌥⌘B</kbd> adds blame beside the lines; click a commit there to find it in the history.</li>
         <li>Diffs over 20,000 lines or 1 MiB wait until you ask for them with <kbd>⏎</kbd>; diffs over 32 MiB are refused.</li>
       </ul>
       <p>In every list of changed files, <kbd>t</kbd> switches between a flat list and folders, and <kbd>-</kbd> folds the current folder.</p>
@@ -351,8 +353,10 @@
       <h2 id="files">Files and search</h2>
       <p><code>+</code> → <code>files</code> opens a tab with the working tree's files as folders and the picked file beside them. Changed files are colored by their state.</p>
       <ul>
-        <li><kbd>e</kbd> edits the file and <kbd>⌘S</kbd> saves it. A save is refused if the file changed on disk, and it is one step of gf's undo. Files over 5,000 lines or 512 KiB open for reading only.</li>
-        <li>Unsaved edits wait while you look at other files (marked <code>●</code>), and gf asks before they would be lost.</li>
+        <li>Click the text, or press <kbd>Enter</kbd>, and type. Nothing is written until <kbd>⌘S</kbd>. A save is refused if the file changed on disk, and it is one step of gf's undo. Files over 2,000 lines open for reading until you click or press <kbd>e</kbd>; files over 5,000 lines or 512 KiB are read only.</li>
+        <li>A file with unsaved edits is marked <code>●</code>. gf asks to save or discard them before you leave it.</li>
+        <li>PNG, JPEG, GIF, WebP, BMP, ICO and SVG images are previewed. <strong>source</strong> shows the text of an SVG.</li>
+        <li>A file with conflicts has a <strong>resolve</strong> button (<kbd>r</kbd>) that opens the <a href="#conflicts">conflict resolver</a>.</li>
         <li>A file's menu (<kbd>.</kbd>) opens it in your editor, shows its history, reveals it in its folder, or copies its path.</li>
         <li><kbd>⌘⇧A</kbd> opens the whole repository in your editor: VS Code, Cursor, Zed, a JetBrains IDE or another one gf finds installed. Settings → TOOLS picks one, or takes a command of your own, where <code>%TARGET_PATH%</code> stands for the path.</li>
       </ul>

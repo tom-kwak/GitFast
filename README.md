@@ -65,8 +65,8 @@ Code, Codex and Copilot CLI.
 - **Start one** on any worktree, or pick up a past session by its title.
 - **Watch them all.** Every card shows what its agent works on and how it
   stands: working, asking, done or waiting.
-- **Answer the one that asks.** Its tab is marked, and gf's Dock icon or
-  taskbar button calls you back.
+- **Answer the one that asks.** Its tab is marked, and a notification on
+  macOS or the taskbar button on Windows calls you back.
 - **Review its turn**: a diff of the files it changed between your prompt and
   its answer.
 - **Compare with the base**, and see which files another worktree changed too.
@@ -94,9 +94,10 @@ Code, Codex and Copilot CLI.
   with the agent's product mark before the name and the number of its
   running sub-agents after it (`claude ·3`), and marked as on
   its card. A tab whose agent asks for permission gets a `?` before its name.
-- **Called back**: when gf is in the background, an agent asking for
-  permission bounces gf's Dock icon (flashes its taskbar button on
-  Windows) until you come back, and a finished turn does so once.
+- **Called back**: when gf is in the background, a macOS notification names
+  the agent that needs an answer, or that finished a turn of 30 seconds or
+  more, and a click opens its shell. Without notifications the Dock icon
+  bounces; on Windows the taskbar button flashes.
 - **Start from the card**: each worktree card has a button for the
   connected agents (`claude`, or `agent ▾` for several) that starts one in a new shell of that tree's tab, opening the
   tab first if none shows the tree. A card with an agent at work gets a
@@ -224,8 +225,8 @@ account, no cloud, and no agent required.
   view, copy unified diffs with their `+` and `-` markers, or copy source
   text from either side of a side-by-side comparison.
 - **Files** opens a tab with the working tree's files as folders and the
-  picked file beside them, to read or edit. Edits you have not saved wait
-  while you look at other files.
+  picked file beside them, ready to edit. Images are previewed. gf asks
+  before you leave edits you have not saved.
 - **Find in Files** searches the text of every file in the working tree as
   you type, with files whose name matches listed first.
 - **Branches, tags and stashes** in the refs panel: checkout, compare with
