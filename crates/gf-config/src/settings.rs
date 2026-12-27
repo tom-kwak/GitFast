@@ -111,7 +111,7 @@ pub struct AppearanceSettings {
 pub const DEFAULT_LIST_COLS: f32 = 34.0;
 
 /// Default width of the refs panel (character columns).
-pub const DEFAULT_REFS_COLS: f32 = 36.0;
+pub const DEFAULT_REFS_COLS: f32 = 42.0;
 
 /// Default share of the HISTORY mode's height the commit list takes.
 pub const DEFAULT_HISTORY_SHARE: f32 = 0.6;
