@@ -24,7 +24,7 @@ git push --atomic origin main release-0.0.16
 
 - 설정 폴더는 `Info.plist`의 `LSEnvironment`가 `GF_HOME`으로 넘깁니다. `gf Dev` 안의 터미널도 물려받으므로 거기서 `cargo run -p gf-app`을 하면 같은 설정을 씁니다.
 - 첫 설치 때 정식 앱의 `settings.toml`을 복사하고 업데이트 자동 확인을 끕니다. 앱 안 업데이트는 실행 중인 번들을 교체하므로, `gf Dev`에서 업데이트하면 정식 릴리스로 바뀝니다. 다시 설치하면 돌아옵니다.
-- AI 에이전트 설정(`~/.claude` 등)은 정식 앱과 공유합니다. `gf Dev`에서 `[ Enable ]`·`[ Update ]`를 누르면 hook이 Dev의 브리지를 가리킵니다. 되돌리려면 정식 앱에서 다시 누릅니다.
+- AI 에이전트 설정(`~/.claude` 등)은 정식 앱과 공유합니다. `gf Dev`에서 `[ Enable ]`·`[ Update ]`를 누르면 새로 넣는 hook과 MCP 서버가 Dev의 파일을 가리킵니다. 되돌리려면 정식 앱에서 `[ Disable ]` 후 `[ Enable ]`을 누릅니다.
 
 ## 앱 아이콘
 

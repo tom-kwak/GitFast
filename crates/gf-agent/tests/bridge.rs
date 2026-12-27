@@ -5,9 +5,17 @@ use std::path::Path;
 use std::process::{Command, Output, Stdio};
 use std::time::{Duration, Instant};
 
-use gf_agent::transport::{self, Listener, SOCKET_ENV, TERMINAL_ENV};
+use gf_agent::call::{Call, Reply, Tool};
+use gf_agent::transport::{self, Envelope, Incoming, Listener, SOCKET_ENV, TERMINAL_ENV};
 
 const PAYLOAD: &[u8] = br#"{"session_id":"s","hook_event_name":"PreToolUse","tool_name":"Write"}"#;
+
+fn envelope(incoming: Incoming) -> Envelope {
+    match incoming {
+        Incoming::Event(envelope) => envelope,
+        Incoming::Call(call, _) => panic!("{call:?}"),
+    }
+}
 
 fn run_hook(env: &[(&str, &std::ffi::OsStr)]) -> Output {
     run_bridge(env!("CARGO_BIN_EXE_gf-agent-hook").as_ref(), "claude", env)
@@ -72,6 +80,7 @@ async fn inside_gf_the_event_reaches_gf_with_its_shell() {
     let got = tokio::time::timeout(Duration::from_secs(10), listener.next())
         .await
         .expect("in time")
+        .map(envelope)
         .expect("event");
     assert_silent_success(&hook.await.expect("hook task"));
     assert_eq!(got.provider, "claude");
@@ -120,6 +129,7 @@ async fn a_shared_servers_event_reaches_the_gf_that_runs_now() {
     let got = tokio::time::timeout(Duration::from_secs(10), listener.next())
         .await
         .expect("in time")
+        .map(envelope)
         .expect("event");
     assert_eq!((got.provider.as_str(), got.terminal), ("codex", None));
     assert!(!dir.join("1").exists() && !dir.join("1.lock").exists());
@@ -134,6 +144,7 @@ async fn a_shared_servers_event_reaches_the_gf_that_runs_now() {
     let got = tokio::time::timeout(Duration::from_secs(10), listener.next())
         .await
         .expect("in time")
+        .map(envelope)
         .expect("event");
     assert_eq!(
         (got.provider.as_str(), got.terminal.as_deref()),
@@ -168,6 +179,9 @@ async fn an_event_from_outside_any_terminal_reaches_no_shell() {
         .await
         .expect("in time")
         .expect("event");
+    let Incoming::Event(got) = got else {
+        panic!("an event");
+    };
     assert_eq!(got.provider, "copilot", "the other one asks for a terminal");
 }
 
@@ -195,10 +209,171 @@ async fn a_background_sessions_event_reaches_no_shell() {
     let got = tokio::time::timeout(Duration::from_secs(10), listener.next())
         .await
         .expect("in time")
+        .map(envelope)
         .expect("event");
     assert_eq!(
         got.terminal.as_deref(),
         Some("2"),
         "only the one in a shell"
     );
+}
+
+/// Runs `gf-agent-mcp` with `messages` on its stdin, one per line, and
+/// returns what it answers.
+fn run_server(
+    server: &Path,
+    provider: &str,
+    env: &[(&str, &std::ffi::OsStr)],
+    messages: &[serde_json::Value],
+) -> Vec<serde_json::Value> {
+    let mut command = Command::new(server);
+    command
+        .arg(provider)
+        .env_remove(SOCKET_ENV)
+        .env_remove(TERMINAL_ENV)
+        .env_remove("CLAUDE_JOB_DIR")
+        .stdin(Stdio::piped())
+        .stdout(Stdio::piped());
+    for (key, value) in env {
+        command.env(key, value);
+    }
+    let mut child = command.spawn().expect("spawn server");
+    let mut stdin = child.stdin.take().expect("stdin");
+    for message in messages {
+        writeln!(stdin, "{message}").expect("write stdin");
+    }
+    drop(stdin);
+    let output = child.wait_with_output().expect("server output");
+    assert!(output.status.success(), "ends with its input: {output:?}");
+    String::from_utf8(output.stdout)
+        .expect("UTF-8")
+        .lines()
+        .map(|line| serde_json::from_str(line).expect("JSON"))
+        .collect()
+}
+
+fn list_tools() -> serde_json::Value {
+    serde_json::json!({"jsonrpc": "2.0", "id": 1, "method": "tools/list"})
+}
+
+fn list_agents(meta: serde_json::Value) -> serde_json::Value {
+    serde_json::json!({
+        "jsonrpc": "2.0", "id": 2, "method": "tools/call",
+        "params": {"name": "list_agents", "arguments": {}, "_meta": meta},
+    })
+}
+
+/// Answers the next call with `reply`.
+async fn answer_call(listener: &mut Listener, reply: Reply) -> Call {
+    let got = tokio::time::timeout(Duration::from_secs(10), listener.next()).await;
+    let Ok(Some(Incoming::Call(call, replier))) = got else {
+        panic!("no call: {got:?}");
+    };
+    replier.reply(reply);
+    call
+}
+
+#[test]
+fn outside_gf_the_server_has_no_tools() {
+    let server = Path::new(env!("CARGO_BIN_EXE_gf-agent-mcp"));
+    let messages = [list_tools(), list_agents(serde_json::json!({}))];
+    let answers = run_server(server, "claude", &[], &messages);
+    assert_eq!(answers[0]["result"]["tools"], serde_json::json!([]));
+    assert_eq!(answers[1]["result"]["isError"], true);
+}
+
+#[tokio::test]
+async fn a_tool_call_reaches_gf_and_its_reply_the_agent() {
+    let dir = tempfile::tempdir().expect("tempdir");
+    let path = transport::endpoint(dir.path(), u32::MAX - 6);
+    let mut listener = Listener::bind(&path).expect("bind");
+    let agent = tokio::task::spawn_blocking(move || {
+        run_server(
+            Path::new(env!("CARGO_BIN_EXE_gf-agent-mcp")),
+            "claude",
+            &[(SOCKET_ENV, path.as_os_str()), (TERMINAL_ENV, "7".as_ref())],
+            &[
+                list_tools(),
+                list_agents(serde_json::json!({"claudecode/toolUseId": "t1"})),
+            ],
+        )
+    });
+    let call = answer_call(&mut listener, Reply::Done("안녕\n".into())).await;
+    assert_eq!(call.tool, Tool::ListAgents);
+    assert_eq!(call.caller.terminal.as_deref(), Some("7"));
+    assert_eq!(call.caller.call.as_deref(), Some("t1"));
+    let answers = agent.await.expect("agent");
+    assert_eq!(
+        answers[0]["result"]["tools"].as_array().map(Vec::len),
+        Some(2)
+    );
+    assert_eq!(answers[1]["result"]["content"][0]["text"], "안녕\n");
+}
+
+/// The gf named by the environment of Codex's background server may not be
+/// the one whose shell the session is in.
+#[tokio::test]
+async fn a_shared_servers_call_finds_the_gf_that_has_the_session() {
+    let data = tempfile::tempdir().expect("tempdir");
+    let bin = data.path().join("bin");
+    std::fs::create_dir(&bin).expect("bin");
+    let source = Path::new(env!("CARGO_BIN_EXE_gf-agent-mcp"));
+    let server = bin.join(source.file_name().expect("name"));
+    std::fs::copy(source, &server).expect("place the server");
+    let run = data.path().join("run");
+    let dir = transport::published_dir(data.path());
+    let other = transport::endpoint(&run, u32::MAX - 7);
+    let mut elsewhere = Listener::bind(&other).expect("bind");
+    let _elsewhere = transport::publish(&dir, 1, &other).expect("publish");
+    let own = transport::endpoint(&run, u32::MAX - 8);
+    let mut here = Listener::bind(&own).expect("bind");
+    let _here = transport::publish(&dir, 2, &own).expect("publish");
+
+    let agent = tokio::task::spawn_blocking(move || {
+        let meta = serde_json::json!({"sessionId": "s", "threadId": "s", "callId": "c"});
+        let env = [
+            (SOCKET_ENV, other.as_os_str()),
+            (TERMINAL_ENV, "1".as_ref()),
+        ];
+        run_server(&server, "codex", &env, &[list_agents(meta)])
+    });
+    // Asked in any order.
+    let ((), call) = tokio::join!(
+        async {
+            let next = tokio::time::timeout(Duration::from_secs(1), elsewhere.next()).await;
+            if let Ok(Some(Incoming::Call(_, replier))) = next {
+                replier.reply(Reply::NotHere);
+            }
+        },
+        answer_call(&mut here, Reply::Done("read".into())),
+    );
+    assert_eq!(
+        (call.caller.session.as_deref(), call.caller.terminal),
+        (Some("s"), None)
+    );
+    let answers = agent.await.expect("agent");
+    assert_eq!(answers[0]["result"]["content"][0]["text"], "read");
+}
+
+/// Codex set up by one gf and run in the terminal of another (gf Dev).
+#[tokio::test]
+async fn a_shared_servers_call_reaches_the_gf_of_its_shell() {
+    let dir = tempfile::tempdir().expect("tempdir");
+    let path = transport::endpoint(dir.path(), u32::MAX - 9);
+    let mut listener = Listener::bind(&path).expect("bind");
+    let agent = tokio::task::spawn_blocking(move || {
+        let meta = serde_json::json!({"sessionId": "s", "threadId": "s", "callId": "c"});
+        run_server(
+            Path::new(env!("CARGO_BIN_EXE_gf-agent-mcp")),
+            "codex",
+            &[(SOCKET_ENV, path.as_os_str())],
+            &[list_tools(), list_agents(meta)],
+        )
+    });
+    let call = answer_call(&mut listener, Reply::Done("read".into())).await;
+    assert_eq!(call.caller.session.as_deref(), Some("s"));
+    let answers = agent.await.expect("agent");
+    let tools = answers[0]["result"]["tools"].as_array().map(Vec::len);
+    assert_eq!(tools, Some(2));
+    assert_eq!(answers[1]["result"]["content"][0]["text"], "read");
 }

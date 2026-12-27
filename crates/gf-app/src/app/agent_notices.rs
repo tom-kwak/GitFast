@@ -26,6 +26,9 @@ const TOOL_CHARS: usize = 40;
 pub(super) enum Call {
     /// The agent waits for an answer.
     Asks(gf_agent::Ask),
+    /// It and another agent wrote to each other for long: the user is asked
+    /// whether they go on.
+    Writes,
     /// Its turn is over, and took this long when gf saw it start.
     Done(Option<Duration>),
 }
@@ -51,7 +54,7 @@ impl Call {
     /// Whether it is worth a banner.
     fn has_banner(&self) -> bool {
         match self {
-            Self::Asks(_) => true,
+            Self::Asks(_) | Self::Writes => true,
             Self::Done(turn) => turn.is_some_and(|t| t >= LONG_TURN),
         }
     }
@@ -71,6 +74,7 @@ impl Call {
                 }
             }
             Self::Asks(gf_agent::Ask::Question(_)) => "Has a question for you".to_owned(),
+            Self::Writes => "Asks to go on writing to another agent".to_owned(),
             Self::Done(_) => "Finished its turn".to_owned(),
         }
     }
@@ -79,7 +83,7 @@ impl Call {
     /// bounces until gf is in front, Windows flashes the taskbar), else once.
     fn attention(&self) -> UserAttention {
         match self {
-            Self::Asks(_) => UserAttention::Critical,
+            Self::Asks(_) | Self::Writes => UserAttention::Critical,
             Self::Done(_) => UserAttention::Informational,
         }
     }
@@ -103,6 +107,14 @@ impl App {
         if self.window_focused {
             return Task::none();
         }
+        // The question stays when the turn that raised it ends.
+        let asked = self
+            .agent_notices
+            .get(&shell)
+            .is_some_and(|notice| notice.call == Call::Writes);
+        if asked && matches!(call, Call::Done(_)) {
+            return Task::none();
+        }
         if !notify::AVAILABLE || !self.settings.terminal.notifications || !call.has_banner() {
             return request_attention(call.attention());
         }
@@ -117,7 +129,7 @@ impl App {
                 None => agent,
             },
             body: call.text(),
-            sound: matches!(call, Call::Asks(_)),
+            sound: matches!(call, Call::Asks(_) | Call::Writes),
         };
         // One banner per shell: the news replaces what it said before.
         if let Some(old) = self.agent_notices.insert(shell, Notice { number, call }) {
@@ -159,10 +171,15 @@ impl App {
     /// answer, works again or is gone, or its finished turn was looked at.
     pub(super) fn settle_agent_notices(&mut self) {
         let (cards, focused) = (&self.agent_cards, self.window_focused);
+        let messages = &self.messages;
         self.agent_notices.retain(|&shell, notice| {
-            let state = cards.iter().find(|c| c.shell == shell).map(|c| c.state);
+            let card = cards.iter().find(|c| c.shell == shell);
+            let state = card.map(|c| c.state);
             let holds = match notice.call {
                 Call::Asks(_) => state == Some(AgentState::Asking),
+                Call::Writes => card
+                    .and_then(|c| c.session.as_deref())
+                    .is_some_and(|session| messages.asks_about(session)),
                 // A shell on screen marks nothing done; it is seen once gf
                 // is in front.
                 Call::Done(_) => match state {

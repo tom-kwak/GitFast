@@ -142,6 +142,12 @@ impl App {
                 self.menu_by_key = false;
                 open
             }
+            PromptCommand::Messages => {
+                self.menu_by_key = true;
+                let open = self.open_message_menu();
+                self.menu_by_key = false;
+                open
+            }
             PromptCommand::ToggleLocal => self.on_shortcut(Shortcut::ToggleLocal),
             PromptCommand::ClearLog => {
                 self.log.clear();

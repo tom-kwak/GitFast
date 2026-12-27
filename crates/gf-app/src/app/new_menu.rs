@@ -137,6 +137,7 @@ mod tests {
             hook,
             after_install: None,
             additional_hook_file: None,
+            messages: Probe::Known(gf_agent::register::ServerState::Absent),
         }
     }
 

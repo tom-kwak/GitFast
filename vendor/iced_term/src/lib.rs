@@ -20,7 +20,7 @@ pub use alacritty_terminal::term::TermMode;
 pub use backend::Command as BackendCommand;
 pub use find::{Found, Seek};
 pub use foreground::Foreground;
-pub use backend::{LinkAction, MouseButton};
+pub use backend::{CursorLine, LinkAction, MouseButton};
 pub use status::{BlockedOn, ProgramState, ProgramStatus};
 pub use terminal::{Command, Event, EventSource, FindColors, ScrollPosition, Terminal};
 pub use theme::{ColorPalette, Theme};

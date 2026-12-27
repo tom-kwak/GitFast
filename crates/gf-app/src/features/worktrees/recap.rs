@@ -10,13 +10,15 @@
 //! You asked    add tests for it too
 //! Answer       Rounding moved to the totals; three tests cover it.
 //! Last turn    14 steps · 4 files changed
+//! Name         claude@feature/payment
 //!
-//! a show its shell · v view what its last turn changed
+//! ⏎ show its shell · y copy its name
+//! click to show its shell · right-click for all actions
 //! ```
 //!
 //! The prompts and answers stay in memory (docs/AI_INTEGRATION.md §4.3).
 
-use super::agents::{AgentCard, AgentState, OnCard};
+use super::agents::{AgentCard, AgentState};
 use super::details::{Details, Row};
 use super::{Part, sessions};
 use crate::widgets::format;
@@ -40,39 +42,31 @@ pub struct Recap {
     pub subagents: Vec<String>,
 }
 
-impl OnCard {
-    /// The hover text. Keys act on the selected card, so only its own names
+impl AgentCard {
+    /// The hover text. Keys act on the picked agent, so only its own names
     /// them.
-    pub(super) fn details(&self, selected: bool) -> Details {
-        let agent = &self.agent;
-        let mut summary = vec![agent.sentence()];
-        if self.others > 0 {
-            summary.push((
-                format!(
-                    "and {} more in this worktree",
-                    format::count(self.others as u64, "agent")
-                ),
-                Part::Dim,
-            ));
-        }
+    pub(super) fn details(&self, picked: bool) -> Details {
         let mut actions = Vec::new();
-        if selected {
-            actions.push(if agent.turn.is_some() {
-                "a show its shell · v view what its last turn changed".to_owned()
-            } else {
-                "a show its shell".to_owned()
-            });
+        if picked {
+            let mut keys = vec!["⏎ show its shell"];
+            if self.address.is_some() {
+                keys.push("y copy its name");
+            }
+            if self.turn.is_some() {
+                keys.push("v view what its last turn changed");
+            }
+            actions.push(keys.join(" · "));
         }
-        actions.push("right-click for all actions".to_owned());
+        actions.push("click to show its shell · right-click for all actions".to_owned());
         Details {
             name: (
-                gf_agent::provider::find(agent.key)
-                    .map_or(agent.key, |p| p.name)
+                gf_agent::provider::find(self.key)
+                    .map_or(self.key, |p| p.name)
                     .to_owned(),
                 Part::Strong,
             ),
-            summary,
-            rows: agent.rows(),
+            summary: vec![self.sentence()],
+            rows: self.rows(),
             actions,
         }
     }
@@ -143,6 +137,20 @@ impl AgentCard {
                 lines,
             );
         }
+        // Without a session yet the summary says what it waits for.
+        if let Some(address) = &self.address {
+            add("Name", vec![(address.clone(), Part::Strong)]);
+        } else if self.session.is_some() {
+            add(
+                "Name",
+                vec![(format!("none: {}", self.unnamed()), Part::Dim)],
+            );
+        }
+        if self.waiting > 0 {
+            let waiting = format::count(self.waiting as u64, "message");
+            let line = format!("{waiting} for it: typed once it is free and its prompt is empty");
+            add("Messages", vec![(line, Part::Dim)]);
+        }
         if !recap.subagents.is_empty() {
             let lines = recap.subagents.iter().map(|s| (s.clone(), Part::Dim));
             add("Subagents", lines.collect());
@@ -176,27 +184,26 @@ fn ago(age: &str) -> String {
 mod tests {
     use super::*;
 
-    fn on(state: AgentState, task: Option<&str>, recap: Recap) -> OnCard {
-        OnCard {
-            agent: AgentCard {
-                shell: 1,
-                folder: "/r".into(),
-                key: "claude",
-                session: None,
-                state,
-                task: task.map(str::to_owned),
-                status: "Bash cargo test".into(),
-                subagents: 0,
-                since: super::super::agents::ago(5),
-                recap,
-                turn: None,
-                turn_files: None,
-            },
-            others: 0,
+    fn on(state: AgentState, task: Option<&str>, recap: Recap) -> AgentCard {
+        AgentCard {
+            shell: 1,
+            folder: "/r".into(),
+            key: "claude",
+            session: None,
+            state,
+            task: task.map(str::to_owned),
+            status: "Bash cargo test".into(),
+            subagents: 0,
+            since: super::super::agents::ago(5),
+            recap,
+            turn: None,
+            turn_files: None,
+            waiting: 0,
+            address: None,
         }
     }
 
-    fn rows(card: &OnCard) -> Vec<String> {
+    fn rows(card: &AgentCard) -> Vec<String> {
         let text = |r: &Row| {
             let lines: Vec<_> = r.lines.iter().map(|(s, _)| s.as_str()).collect();
             format!("{}: {}", r.label, lines.join(" | "))
@@ -217,7 +224,7 @@ mod tests {
                 subagents: Vec::new(),
             },
         );
-        card.agent.turn_files = Some(4);
+        card.turn_files = Some(4);
         assert_eq!(
             rows(&card),
             [
@@ -252,12 +259,18 @@ mod tests {
     }
 
     #[test]
-    fn keys_show_only_on_the_selected_card() {
+    fn keys_show_only_on_the_picked_agent() {
         let mut card = on(AgentState::Waiting, None, Recap::default());
-        assert_eq!(card.details(false).actions, ["right-click for all actions"]);
-        assert_eq!(card.details(true).actions[0], "a show its shell");
+        let click = "click to show its shell · right-click for all actions";
+        assert_eq!(card.details(false).actions, [click]);
+        assert_eq!(card.details(true).actions, ["⏎ show its shell", click]);
         let tree = |c: char| c.to_string().repeat(40).parse().expect("oid");
-        card.agent.turn = Some((tree('a'), tree('b')));
-        assert!(card.details(true).actions[0].contains("v view"));
+        card.turn = Some((tree('a'), tree('b')));
+        card.session = Some("s".into());
+        assert!(rows(&card)[0].starts_with("Name: none: messages are off"));
+        card.address = Some("claude@main".into());
+        assert_eq!(rows(&card), ["Name: claude@main"]);
+        let keys = card.details(true).actions.remove(0);
+        assert!(keys.contains("y copy") && keys.contains("v view"), "{keys}");
     }
 }

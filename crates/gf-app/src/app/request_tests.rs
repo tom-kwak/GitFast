@@ -321,6 +321,9 @@ async fn the_tab_is_opened_from_the_new_menu_and_closed_again() {
             ),
             after_install: None,
             additional_hook_file: None,
+            messages: crate::features::settings_view::Probe::Known(
+                gf_agent::register::ServerState::Absent,
+            ),
         })
         .collect();
     let _ = f.ui.send(Message::NewMenu).await;

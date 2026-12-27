@@ -24,6 +24,8 @@ pub enum PromptCommand {
     Requests,
     /// `:agents`: the agents in gf's shells, to show one's shell.
     Agents,
+    /// `:messages`: let two agents that wrote each other for long go on.
+    Messages,
     ClearLog,
     Help,
     Quit,
@@ -103,6 +105,10 @@ pub const BUILTINS: &[(&str, &str)] = &[
     (
         ":agents",
         "agents in gf's terminals: choose one to show its shell",
+    ),
+    (
+        ":messages",
+        "messages between agents that wait: allow, send or decline",
     ),
     (
         ":gix-fetch",
@@ -235,6 +241,7 @@ pub fn parse(line: &str) -> Result<Option<PromptCommand>, String> {
             "local" => PromptCommand::ToggleLocal,
             "requests" => PromptCommand::Requests,
             "agents" => PromptCommand::Agents,
+            "messages" => PromptCommand::Messages,
             "clear" => PromptCommand::ClearLog,
             "help" | "h" => PromptCommand::Help,
             "quit" | "q" => PromptCommand::Quit,
@@ -506,6 +513,7 @@ mod tests {
         );
         assert_eq!(parse(":terminal"), Ok(Some(PromptCommand::Terminal)));
         assert_eq!(parse(":agents"), Ok(Some(PromptCommand::Agents)));
+        assert_eq!(parse(":messages"), Ok(Some(PromptCommand::Messages)));
         assert!(parse(":terminal iTerm").is_err());
     }
 

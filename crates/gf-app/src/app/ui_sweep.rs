@@ -35,7 +35,7 @@ mod sweeps;
 mod worktree_overlap;
 
 use harness::*;
-pub(super) use harness::{Fixture, Ui};
+pub(super) use harness::{Fixture, Target, Ui};
 
 fn advance_fixture_remote(repo: &TestRepo) -> String {
     let tip = repo.git(&["commit-tree", "HEAD^{tree}", "-p", "HEAD", "-m", "incoming"]);
@@ -11955,6 +11955,9 @@ fn shots_of_agent_logos() {
         hook: Probe::Known(HookState::Installed("gf-agent-hook".into())),
         after_install: None,
         additional_hook_file: None,
+        messages: Probe::Known(gf_agent::register::ServerState::Registered(
+            "gf-agent-mcp".into(),
+        )),
     };
     pollster::block_on(async {
         for theme in [
@@ -12071,6 +12074,9 @@ async fn card_starts_an_agent() {
         hook: Probe::Known(HookState::Installed("gf-agent-hook".into())),
         after_install: None,
         additional_hook_file: None,
+        messages: Probe::Known(gf_agent::register::ServerState::Registered(
+            "gf-agent-mcp".into(),
+        )),
     }];
     let root = tempfile::tempdir().expect("trees");
     let login = root.path().canonicalize().expect("real path").join("login");
@@ -12083,7 +12089,7 @@ async fn card_starts_an_agent() {
         .send(Message::RefsMode(worktrees::RefsMode::Worktrees))
         .await;
     ui.settle();
-    assert!(ui.shows("✦ claude"), "the card offers the connected agent");
+    assert_eq!(start_buttons(&ui), 2, "each card offers to start one");
 
     // This tab's own tree: a shell in this tab.
     let main = ui.app.tabs[0].repo.cwd().to_path_buf();
@@ -12106,6 +12112,16 @@ async fn card_starts_an_agent() {
         ui.app.tabs[1].terminal.id().is_some(),
         "a shell started there"
     );
+}
+
+/// How many places a click on a `+` starts an agent on a card.
+fn start_buttons(ui: &Ui) -> usize {
+    let starts = |m: &Message| matches!(m, Message::Worktrees(worktrees::Message::StartAgentAt(_)));
+    let mut found = ui.targets();
+    found.retain(|t| {
+        t.label.trim() == "+" && ui.press(t.at, mouse::Button::Left).iter().any(starts)
+    });
+    found.len()
 }
 
 /// Draws worktree cards with the agent button: none at work (the button on
@@ -12131,6 +12147,9 @@ fn shots_of_card_agent_button() {
         hook: Probe::Known(HookState::Installed("gf-agent-hook".into())),
         after_install: None,
         additional_hook_file: None,
+        messages: Probe::Known(gf_agent::register::ServerState::Registered(
+            "gf-agent-mcp".into(),
+        )),
     };
     pollster::block_on(async {
         for (theme, keys) in [
@@ -12190,7 +12209,7 @@ fn shots_of_card_agent_button() {
 /// Shoots the window with the pointer resting `at`, so what hovering there
 /// tells is shown.
 #[cfg(unix)]
-fn shoot_hover(ui: &Ui, at: Point, dir: &std::path::Path, name: &str) {
+pub(super) fn shoot_hover(ui: &Ui, at: Point, dir: &std::path::Path, name: &str) {
     let mut sim = ui.simulator();
     sim.point_at(at);
     let moved = || iced::Event::Mouse(mouse::Event::CursorMoved { position: at });
@@ -12232,6 +12251,9 @@ fn shots_of_agent_recaps() {
                 hook: Probe::Known(HookState::Installed("gf-agent-hook".into())),
                 after_install: None,
                 additional_hook_file: None,
+                messages: Probe::Known(gf_agent::register::ServerState::Registered(
+                    "gf-agent-mcp".into(),
+                )),
             }];
             let root = tempfile::tempdir().expect("trees");
             let base = root.path().canonicalize().expect("real path");
@@ -12343,6 +12365,9 @@ async fn shots_of_an_outdated_agent_hook() {
         hook: Probe::Known(hook),
         after_install: None,
         additional_hook_file: None,
+        messages: Probe::Known(gf_agent::register::ServerState::Registered(
+            "gf-agent-mcp".into(),
+        )),
     };
     for theme in ["dark", "modern-light", "studio-dark"] {
         let mut ui = Ui::open().await;
@@ -12707,6 +12732,9 @@ async fn the_agent_button_offers_to_connect_and_shows_agents_at_work() {
         }),
         after_install: None,
         additional_hook_file: None,
+        messages: Probe::Known(gf_agent::register::ServerState::Registered(
+            "gf-agent-mcp".into(),
+        )),
     };
     // Installed but not connected: an offer to connect it, leading to
     // Settings → AGENTS, until that page has been seen.
@@ -12752,6 +12780,8 @@ async fn the_agent_button_offers_to_connect_and_shows_agents_at_work() {
         recap: worktrees::Recap::default(),
         turn: None,
         turn_files: None,
+        waiting: 0,
+        address: None,
     };
 
     // An agent that asks for permission: its mark, and pressing shows it.
@@ -12922,11 +12952,11 @@ async fn settings_update_the_hook_of_an_older_gf() {
         .await;
     assert!(ui.shows("hook of an older gf"));
     // Offered only for an agent that is here to use them.
-    assert_eq!(ui.app.settings_page.outdated_agents().count(), 0);
+    assert_eq!(ui.app.settings_page.incomplete_agents().count(), 0);
     for row in &mut ui.app.settings_page.agents {
         row.found = true;
     }
-    assert!(ui.shows("update agent hook"));
+    assert!(ui.shows("update agents"));
 
     ui.click("Update").await;
     assert_eq!(
@@ -12939,7 +12969,7 @@ async fn settings_update_the_hook_of_an_older_gf() {
         matches!(&state, HookState::Installed(c) if !c.contains("/old/")),
         "{state:?}"
     );
-    assert!(!ui.shows("hook of an older gf") && !ui.shows("update agent hook"));
+    assert!(!ui.shows("hook of an older gf") && !ui.shows("update agents"));
 }
 
 #[tokio::test]
@@ -12950,6 +12980,8 @@ async fn settings_connect_copilot_with_a_hook_file_of_gfs_own() {
     let home = tempfile::tempdir().expect("home");
     let shipped = home.path().join("shipped-bridge");
     std::fs::write(&shipped, "bridge").expect("bridge");
+    let server = format!("gf-agent-mcp{}", std::env::consts::EXE_SUFFIX);
+    std::fs::write(home.path().join(server), "server").expect("server");
     ui.app.agent_home = agents::Home::at(home.path(), Some(shipped));
     let copilot_home = home.path().join(".copilot");
     std::fs::create_dir_all(&copilot_home).expect("folder");
@@ -12985,7 +13017,8 @@ async fn settings_connect_copilot_with_a_hook_file_of_gfs_own() {
         ui.app.dialog.as_ref().map(|d| d.title.as_str()),
         Some("Enable GitHub Copilot CLI")
     );
-    assert!(ui.shows("Your own settings are not touched"));
+    assert!(ui.shows("Disable deletes the file again"));
+    assert!(ui.shows("mcp-config.json"));
     let _ = ui.send(Message::Dialog(dialog::Message::Submit)).await;
     let text = std::fs::read_to_string(&file).expect("hook file");
     assert!(text.contains("\"version\": 1"), "{text}");
@@ -13006,7 +13039,11 @@ async fn settings_connect_copilot_with_a_hook_file_of_gfs_own() {
         )))
         .await;
     assert!(ui.shows("Delete gf's hook file"));
+    let servers = copilot_home.join("mcp-config.json");
+    let read = || std::fs::read_to_string(&servers).expect("servers");
+    assert!(read().contains("gf-agent-mcp"), "{}", read());
     let _ = ui.send(Message::Dialog(dialog::Message::Submit)).await;
+    assert!(!read().contains("gf-agent-mcp"), "{}", read());
     assert!(!file.exists());
     assert_eq!(copilot(&ui), Some(Probe::Known(HookState::NoFile)));
     assert!(ui.shows("GitHub Copilot CLI no longer reports to gf"));
@@ -13174,6 +13211,9 @@ fn an_agent_session_is_remembered_by_its_title_and_can_be_continued() {
             )),
             after_install: None,
             additional_hook_file: None,
+            messages: Probe::Known(gf_agent::register::ServerState::Registered(
+                "gf-agent-mcp".into(),
+            )),
         }];
         let _ = ui.send(Message::Key(Shortcut::ToggleTerminal)).await;
         let shell = ui.app.tabs[0].terminal.id().expect("a shell");
@@ -13273,7 +13313,7 @@ fn an_agent_session_is_remembered_by_its_title_and_can_be_continued() {
 
         // Ended, the card's button lists it.
         let _ = ui.send(hook("SessionEnd")).await;
-        assert!(ui.shows("✦ claude"));
+        assert_eq!(start_buttons(&ui), 1);
         let _ = ui.click("▾").await;
         assert!(ui.shows("Fix the login"));
         assert!(ui.shows("Claude"), "to start another");
@@ -13400,6 +13440,9 @@ fn an_agent_session_run_outside_gf_can_be_continued_here() {
             )),
             after_install: None,
             additional_hook_file: None,
+            messages: Probe::Known(gf_agent::register::ServerState::Registered(
+                "gf-agent-mcp".into(),
+            )),
         }];
         let _ = ui
             .send(Message::RefsMode(worktrees::RefsMode::Worktrees))
@@ -13942,6 +13985,9 @@ async fn agents_wait_for_their_own_trees_tab_to_open() {
         hook: Probe::Known(HookState::Installed("gf-agent-hook".into())),
         after_install: None,
         additional_hook_file: None,
+        messages: Probe::Known(gf_agent::register::ServerState::Registered(
+            "gf-agent-mcp".into(),
+        )),
     }];
     // The New worktree dialog does not start agents: the card does.
     let _ = ui.send(Message::Worktrees(worktrees::Message::New)).await;

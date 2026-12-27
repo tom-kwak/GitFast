@@ -105,7 +105,8 @@ pub enum Purpose {
     UpdateApp,
     /// Open a release's page (this copy cannot update itself).
     OpenReleasePage(String),
-    /// Put gf's hook into this agent's settings (`true`), or take it out.
+    /// Put gf's hook and MCP server into this agent's settings (`true`), or
+    /// take them out.
     AgentHook(&'static str, bool),
     /// A linked tree asked for its base: look at it detached (`rev`), or
     /// with the check ticked, go to the main tree's tab.

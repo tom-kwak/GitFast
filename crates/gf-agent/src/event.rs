@@ -29,6 +29,8 @@ pub struct AgentEvent {
     ///
     /// [`title::asked`]: crate::title::asked
     pub prompt: Option<String>,
+    /// The tool call it is about (`tool_use_id`).
+    pub call: Option<String>,
     /// When the bridge sent it (Unix nanoseconds, [`Envelope::sent`]), to
     /// tell an event that arrived late; `None` when not known.
     ///
@@ -227,6 +229,7 @@ pub fn parse(provider: &Provider, payload: &[u8]) -> Option<AgentEvent> {
         cwd,
         kind,
         prompt,
+        call: field(&raw, "tool_use_id", "toolUseId").map(str::to_owned),
         sent: None,
     })
 }

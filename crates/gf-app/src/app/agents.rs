@@ -8,8 +8,9 @@ use std::path::{Path, PathBuf};
 use std::sync::atomic::{AtomicU64, Ordering};
 use std::time::{Duration, Instant};
 
-use gf_agent::install::{self, BRIDGE, Change, Target};
-use gf_agent::transport::{self, Envelope, Listener};
+use gf_agent::install::{self, BRIDGE, Change, HookState, Target};
+use gf_agent::register::{self, Registry, ServerState};
+use gf_agent::transport::{self, Envelope, Incoming, Listener};
 use gf_core::model::Oid;
 use iced::Task;
 use iced::futures::{SinkExt, Stream};
@@ -77,6 +78,19 @@ impl Home {
             .collect()
     }
 
+    /// Where agent `key` keeps its MCP servers.
+    fn registry(&self, key: &str) -> Option<Registry> {
+        let provider = gf_agent::provider::find(key)?;
+        let env = |var: &str| self.env.then(|| std::env::var_os(var)).flatten();
+        register::registry(provider, self.dir.as_deref()?, env)
+    }
+
+    /// The MCP server shipped with gf, beside the bridge.
+    fn server(&self) -> Option<PathBuf> {
+        let bridge = self.bridge.as_ref()?;
+        Some(bridge.with_file_name(server_name()))
+    }
+
     /// Agents gf no longer follows: their settings may still hold the hook
     /// of an older gf.
     fn legacy_targets(&self) -> Vec<Target> {
@@ -135,8 +149,12 @@ pub(super) fn events(socket: &Socket) -> impl Stream<Item = Message> + use<> {
         }
         // Failed connections are retried inside; this ends only if the
         // listener's task died.
-        while let Some(envelope) = listener.next().await {
-            if out.send(Message::Agent(envelope)).await.is_err() {
+        while let Some(incoming) = listener.next().await {
+            let message = match incoming {
+                Incoming::Event(envelope) => Message::Agent(envelope),
+                Incoming::Call(call, replier) => Message::AgentCall(call, replier),
+            };
+            if out.send(message).await.is_err() {
                 return;
             }
         }
@@ -146,25 +164,30 @@ pub(super) fn events(socket: &Socket) -> impl Stream<Item = Message> + use<> {
 }
 
 impl App {
-    /// Refreshes the existing shared copy without touching agent settings.
+    /// Refreshes the existing shared copies of what agents run without
+    /// touching agent settings.
     pub(super) fn refresh_agent_bridge(&self) -> Task<Message> {
-        let Some(shipped) = self
-            .agent_home
-            .bridge
-            .clone()
-            .filter(|_| self.agent_home.dir.is_some())
-        else {
+        if self.agent_home.dir.is_none() {
             return Task::none();
-        };
-        let placed = self.paths.data_dir().join("bin").join(bridge_name());
-        Task::future(async move {
-            match tokio::task::spawn_blocking(move || refresh_bridge(&shipped, &placed)).await {
-                Ok(Ok(())) => {}
-                Ok(Err(error)) => tracing::warn!(%error, "agent bridge refresh failed"),
-                Err(error) => tracing::warn!(%error, "agent bridge refresh task failed"),
-            }
-        })
-        .discard()
+        }
+        let bin = self.paths.data_dir().join("bin");
+        let shipped = [self.agent_home.bridge.clone(), self.agent_home.server()];
+        let copies = shipped
+            .into_iter()
+            .flatten()
+            .zip([bridge_name(), server_name()].map(|name| bin.join(name)));
+        Task::batch(copies.map(|(shipped, placed)| {
+            Task::future(async move {
+                match tokio::task::spawn_blocking(move || refresh_bridge(&shipped, &placed)).await {
+                    Ok(Ok(())) => {}
+                    // Windows does not replace the server while an agent runs
+                    // it: the next start of gf tries again.
+                    Ok(Err(error)) => tracing::warn!(%error, "agent bridge refresh failed"),
+                    Err(error) => tracing::warn!(%error, "agent bridge refresh task failed"),
+                }
+            })
+            .discard()
+        }))
     }
 
     /// Takes an agent's event into the shell it came from. Events from
@@ -308,6 +331,10 @@ impl App {
             if changed {
                 self.refresh_agent_cards();
             }
+            // Not gf's own notice, nor what the agent sends itself.
+            if prompted && event.prompt.is_some() {
+                self.messages.user_spoke(provider.key, &event.session);
+            }
             let remember = if prompted && event.kind == gf_agent::EventKind::PromptSubmitted {
                 self.remember_agent_session(provider, event, payload, id)
             } else {
@@ -434,9 +461,20 @@ impl App {
                 .map(|record| record.title.clone())
                 .filter(|title| !title.is_empty());
         }
+        // A name for each that can be written to, so that it can be copied
+        // before the first message. Also with none left: what is asked about
+        // them goes too.
+        self.roll_agents();
+        for card in &mut agents {
+            if let Some(session) = &card.session {
+                card.waiting = self.messages.waiting(card.key, session);
+                card.address = self.messages.address(card.key, session);
+            }
+        }
         self.turns_ended
             .extend(turns_ended(&self.agent_cards, &agents));
         for tab in &mut self.tabs {
+            tab.terminal.number_agents(&agents);
             tab.worktrees.set_agents(agents.clone());
             tab.worktrees.set_starters(starters.clone());
             tab.worktrees
@@ -495,14 +533,40 @@ impl App {
 
     /// Shows the shell `id` (an agent's) in its tab, with the keys.
     pub(super) fn show_agent_shell(&mut self, id: u64) -> Task<Message> {
-        let Some(i) = self.tabs.iter().position(|t| t.terminal.owns(id)) else {
-            self.flash(NoteKind::Info, "the agent's shell is closed");
+        let Some(switch) = self.switch_to_agent(id) else {
             return Task::none();
         };
-        let select = self.select_tab(i);
+        self.tabs[self.active].worktrees.pick_agent(id);
+        Task::batch([switch, self.open_agent_shell(id)])
+    }
+
+    /// [`Self::show_agent_shell`] for one chosen on its card: that card is
+    /// selected, too, with the history of its tree.
+    pub(super) fn show_card_agent(&mut self, id: u64) -> Task<Message> {
+        let Some(switch) = self.switch_to_agent(id) else {
+            return Task::none();
+        };
+        let history = self.tabs[self.active].worktrees.select_agent(id);
+        let history = history.map_or_else(Task::none, |r| self.show_revision(Some(r), true));
+        Task::batch([switch, history, self.open_agent_shell(id)])
+    }
+
+    /// Goes to the tab with the shell `id`; `None` when it is closed.
+    fn switch_to_agent(&mut self, id: u64) -> Option<Task<Message>> {
+        let Some(i) = self.tabs.iter().position(|t| t.terminal.owns(id)) else {
+            self.flash(NoteKind::Info, "the agent's shell is closed");
+            return None;
+        };
+        // The cards stay as they are under the pointer that chose it.
+        let scroll = self.hand_cards_to(i);
+        Some(Task::batch([self.select_tab(i), scroll]))
+    }
+
+    /// Shows the shell `id` of this tab.
+    fn open_agent_shell(&mut self, id: u64) -> Task<Message> {
         let open = self.open_terminal();
-        let pick = self.tabs[i].terminal.select(id);
-        Task::batch([select, open, pick])
+        let pick = self.tabs[self.active].terminal.select(id);
+        Task::batch([open, pick])
     }
 }
 
@@ -516,13 +580,15 @@ impl App {
         } else {
             self.settings_page.unconnected_agents().collect()
         };
-        let outdated: Vec<_> = self.settings_page.outdated_agents().collect();
-        agent_button(
+        let incomplete: Vec<_> = self.settings_page.incomplete_agents().collect();
+        let button = agent_button(
             &self.settings_page.connected_agents().collect::<Vec<_>>(),
             &offer,
             &self.agent_cards,
-        )
-        .or_else(|| update_button(&outdated))
+        );
+        self.message_button()
+            .or(button)
+            .or_else(|| update_button(&incomplete))
     }
 
     /// Lists the agents in gf's shells to choose one from.
@@ -540,6 +606,10 @@ impl App {
         let targets = self.agent_home.targets();
         let legacy = self.agent_home.legacy_targets();
         let path = self.agent_home.path.clone();
+        let registries: Vec<Registry> = targets
+            .iter()
+            .filter_map(|t| self.agent_home.registry(t.provider.key))
+            .collect();
         if self.settings_page.agents.is_empty() {
             self.settings_page.agents = targets
                 .iter()
@@ -550,13 +620,14 @@ impl App {
                     hook: Probe::Checking,
                     after_install: t.after_install(),
                     additional_hook_file: None,
+                    messages: Probe::Checking,
                 })
                 .collect();
         }
         Task::perform(
             async move {
                 tokio::task::spawn_blocking(move || {
-                    let read_row = |target| read_row(target, &path);
+                    let read_row = |target| read_row(target, &registries, &path);
                     let mut rows: Vec<AgentRow> = targets.iter().map(read_row).collect();
                     // An old agent is listed only while its hook is there.
                     rows.extend(legacy.iter().map(read_row).filter(AgentRow::connected));
@@ -569,7 +640,8 @@ impl App {
         )
     }
 
-    /// Asks before changing an agent's settings file.
+    /// Asks before changing an agent's settings files: gf's hook and its MCP
+    /// server come and go together.
     pub(super) fn ask_agent_hook(&mut self, key: &'static str, install: bool) -> Task<Message> {
         let Some(target) = self.agent_home.target(key) else {
             return Task::none();
@@ -577,26 +649,31 @@ impl App {
         let file = tilde(&target.file);
         let name = target.provider.name;
         let owned = target.owned();
-        let outdated = install
-            && self
-                .settings_page
-                .agents
-                .iter()
-                .any(|row| row.provider.key == key && row.outdated());
-        let (title, body, label) = if outdated {
-            let mut body = vec![
-                format!("Write gf's hook in {file} again?"),
-                format!(
+        let registry = self.agent_home.registry(key);
+        let servers = registry.as_ref().map(|registry| {
+            let files: Vec<_> = registry.files().into_iter().map(tilde).collect();
+            files.join(" and ")
+        });
+        let row = self
+            .settings_page
+            .agents
+            .iter()
+            .find(|row| row.provider.key == key);
+        // An Enable that only adds what is missing.
+        let update = install && row.is_some_and(AgentRow::connected);
+        let hook = !row.is_some_and(|row| row.connected() && !row.outdated());
+        let (title, mut body, label) = if update {
+            let mut body = Vec::new();
+            if hook {
+                body.push(format!("Write gf's hook in {file} again?"));
+                body.push(format!(
                     "It was added by an older gf and does not tell this one all that {name} \
                      does. Your own hooks stay."
-                ),
-            ];
-            if let Some(after) = target.after_install() {
-                body.push(format!("Then: {after}."));
+                ));
             }
             (format!("Update {name}"), body, "Update")
         } else if install {
-            let mut body = vec![
+            let body = vec![
                 if owned {
                     format!("Write gf's hook file {file}?")
                 } else {
@@ -612,7 +689,7 @@ impl App {
                     }
                 ),
                 if owned {
-                    "Your own settings are not touched. Disable deletes the file again.".into()
+                    "Disable deletes the file again.".into()
                 } else {
                     format!(
                         "The file as it is now is kept as {}. Disable takes the hook out again.",
@@ -620,9 +697,6 @@ impl App {
                     )
                 },
             ];
-            if let Some(after) = target.after_install() {
-                body.push(format!("Then: {after}."));
-            }
             (format!("Enable {name}"), body, "Enable")
         } else {
             // A legacy agent's old hook is only taken out, never enabled again.
@@ -631,19 +705,38 @@ impl App {
             } else {
                 "Remove"
             };
-            (
-                format!("{verb} {name}"),
-                if owned {
-                    vec![format!("Delete gf's hook file {file}?")]
-                } else {
-                    vec![
-                        format!("Take gf's hook out of {file}?"),
-                        "Your own hooks stay.".into(),
-                    ]
-                },
-                verb,
-            )
+            let mut body = if owned {
+                vec![format!("Delete gf's hook file {file}?")]
+            } else {
+                vec![
+                    format!("Take gf's hook out of {file}?"),
+                    "Your own hooks stay.".into(),
+                ]
+            };
+            if let Some(files) = &servers {
+                body.push(format!(
+                    "gf's MCP server goes out of {files}: {name} no longer writes to other \
+                     agents, nor they to it."
+                ));
+            }
+            (format!("{verb} {name}"), body, verb)
         };
+        if install {
+            if let Some(files) = &servers {
+                body.push(format!(
+                    "gf's MCP server is added to {files}. {name} and the other agents in gf's \
+                     terminals can then write to each other within a repository, without asking \
+                     you: {}.",
+                    gf_agent::mcp::TOOLS.join(", ")
+                ));
+            }
+            if let Some(after) = registry.as_ref().and_then(Registry::after) {
+                body.push(format!("{after}."));
+            }
+            if let Some(after) = target.after_install().filter(|_| hook) {
+                body.push(format!("Then: {after}."));
+            }
+        }
         self.confirm(Confirm::change(
             "agent-hook",
             title,
@@ -653,29 +746,39 @@ impl App {
         ))
     }
 
-    /// Changes the settings file off the UI thread. Installing first copies
-    /// the bridge where it stays put (gf's data folder), so the hook keeps
-    /// working when gf is moved or updated.
+    /// Changes the settings files off the UI thread. Installing first copies
+    /// the bridge and the MCP server where they stay put (gf's data folder),
+    /// so they keep working when gf is moved or updated.
     pub(super) fn apply_agent_hook(&mut self, key: &'static str, install: bool) -> Task<Message> {
         let Some(target) = self.agent_home.target(key) else {
             return Task::none();
         };
         let bin = self.paths.data_dir().join("bin");
-        let shipped = self.agent_home.bridge.clone();
+        let bridge = self.agent_home.bridge.clone();
+        let server = self.agent_home.server();
+        let registry = self.agent_home.registry(key);
         let path = self.agent_home.path.clone();
         Task::perform(
             async move {
                 tokio::task::spawn_blocking(move || {
-                    let change = if install {
-                        let placed = place_bridge(shipped.as_deref(), &bin)?;
-                        Change::Install(
-                            crate::platform::hook_path(&placed),
-                            version(target.provider, &path),
-                        )
+                    if install {
+                        add_hook(&target, bridge.as_deref(), &bin, &path)?;
+                        registry.map_or(Ok(()), |registry| {
+                            add_server(&registry, server.as_deref(), &bin, &path).map_err(|e| {
+                                format!("reports to gf, but cannot write to other agents: {e}")
+                            })
+                        })
                     } else {
-                        Change::Remove
-                    };
-                    install::apply(&target, &change).map_err(|e| e.to_string())
+                        // The one is taken out though the other fails.
+                        let server = registry.map_or(Ok(()), |registry| {
+                            registry.unregister(|arguments| {
+                                run_agent(registry.provider, &path, arguments)
+                            })
+                        });
+                        install::apply(&target, &Change::Remove)
+                            .and(server)
+                            .map_err(|e| e.to_string())
+                    }
                 })
                 .await
                 .unwrap_or_else(|e| Err(e.to_string()))
@@ -707,6 +810,48 @@ impl App {
         }
         self.probe_agent_hooks()
     }
+}
+
+/// Puts gf's hook into the settings of an agent (blocking). One that is
+/// there and complete stays: Codex would want a changed one trusted again.
+fn add_hook(
+    target: &Target,
+    shipped: Option<&Path>,
+    bin: &Path,
+    path: &OsStr,
+) -> Result<(), String> {
+    let version = || version(target.provider, path);
+    if let Ok(HookState::Installed(_)) = install::state(target, version) {
+        return Ok(());
+    }
+    let placed = place(shipped, bin, &bridge_name())?;
+    let change = Change::Install(crate::platform::hook_path(&placed), version());
+    install::apply(target, &change).map_err(|e| e.to_string())
+}
+
+/// Registers gf's MCP server with an agent (blocking). When only the agent's
+/// own program can do that and it is not installed, nothing is: Settings
+/// offers it once it is.
+fn add_server(
+    registry: &Registry,
+    shipped: Option<&Path>,
+    bin: &Path,
+    path: &OsStr,
+) -> Result<(), String> {
+    if registry.by_agent() && !is_installed(registry.provider, path) {
+        return Ok(());
+    }
+    // One another gf registered works for this one too, while it is there.
+    let state = registry.state().map_err(|e| e.to_string())?;
+    let server = match state.program().filter(|program| program.is_file()) {
+        Some(program) => program.to_owned(),
+        None => place(shipped, bin, &server_name())?,
+    };
+    registry
+        .register(&server, |arguments| {
+            run_agent(registry.provider, path, arguments)
+        })
+        .map_err(|e| e.to_string())
 }
 
 /// Takes snapshot `snap` of an agent's working tree off the UI thread
@@ -794,7 +939,7 @@ fn agent_button(
 
 /// The agent's name as the status line writes it (`Claude`).
 fn agent_name(card: &AgentCard) -> String {
-    card.badge()
+    card.name()
 }
 
 /// Its task and what it does now, in a line.
@@ -871,20 +1016,19 @@ fn connect_button(
     })
 }
 
-/// The offer to add what the hooks of an older gf do not report, once this
-/// gf runs: Settings → AGENTS, where it is asked first.
+/// The offer to add what an older gf did not put into the agents' settings: Settings → AGENTS, where it is asked first.
 fn update_button(
-    outdated: &[&'static gf_agent::Provider],
+    incomplete: &[&'static gf_agent::Provider],
 ) -> Option<status_line::AgentButton<Message>> {
-    let names = outdated.iter().map(|p| p.name).collect::<Vec<_>>();
+    let names = incomplete.iter().map(|p| p.name).collect::<Vec<_>>();
     (!names.is_empty()).then(|| status_line::AgentButton {
         state: None,
         logo: None,
-        label: "update agent hook".to_owned(),
+        label: "update agents".to_owned(),
         list: false,
         hint: format!(
-            "gf's hook in {} is from an older gf and misses some of what it \
-             does now — opens Settings → AGENTS to update it",
+            "an older gf set up {}: some of what gf does with it now is \
+             missing — opens Settings → AGENTS to update it",
             names.join(", ")
         ),
         on: Message::ConnectAgents,
@@ -892,7 +1036,7 @@ fn update_button(
 }
 
 /// One agent's row, read from disk; its program is looked for in `path`.
-fn read_row(target: &Target, path: &OsStr) -> AgentRow {
+fn read_row(target: &Target, registries: &[Registry], path: &OsStr) -> AgentRow {
     let hook = match install::state(target, || version(target.provider, path)) {
         Ok(state) => Probe::Known(state),
         Err(error) => Probe::Failed(error.to_string()),
@@ -910,15 +1054,28 @@ fn read_row(target: &Target, path: &OsStr) -> AgentRow {
     AgentRow {
         provider: target.provider,
         file: target.file.clone(),
-        found: target
-            .provider
-            .programs
-            .iter()
-            .any(|p| find_program(p, path).is_some()),
+        found: is_installed(target.provider, path),
         hook,
         after_install: target.after_install(),
         additional_hook_file,
+        messages: match registries
+            .iter()
+            .find(|r| r.provider == target.provider)
+            .map(Registry::state)
+        {
+            Some(Ok(state)) => Probe::Known(state),
+            Some(Err(error)) => Probe::Failed(error.to_string()),
+            None => Probe::Known(ServerState::Absent),
+        },
     }
+}
+
+/// Whether a program of `provider` is in the folders of `path`.
+fn is_installed(provider: &gf_agent::Provider, path: &OsStr) -> bool {
+    provider
+        .programs
+        .iter()
+        .any(|p| find_program(p, path).is_some())
 }
 
 /// Where `program` is in the folders of `path` (npm puts `.cmd` wrappers on
@@ -938,6 +1095,71 @@ fn find_program(program: &str, path: &OsStr) -> Option<PathBuf> {
 
 /// How long an agent may take to tell its version.
 const VERSION_WAIT: Duration = Duration::from_secs(5);
+/// How long an agent may take to change its own settings.
+const CHANGE_WAIT: Duration = Duration::from_secs(30);
+
+/// Runs the program of `provider` found in `path` with `arguments`
+/// (blocking).
+fn run_agent(
+    provider: &gf_agent::Provider,
+    path: &OsStr,
+    arguments: &[OsString],
+) -> io::Result<()> {
+    let program = provider
+        .programs
+        .iter()
+        .find_map(|p| find_program(p, path))
+        .ok_or_else(|| {
+            io::Error::new(
+                io::ErrorKind::NotFound,
+                format!("{} was not found on the PATH", provider.name),
+            )
+        })?;
+    let mut command = std::process::Command::new(program);
+    command
+        .args(arguments)
+        .stdout(std::process::Stdio::null())
+        .stderr(std::process::Stdio::piped());
+    let (done, said) = wait_for(command, path, CHANGE_WAIT, |child| child.stderr.take())?;
+    if done {
+        return Ok(());
+    }
+    let why = said.trim().lines().next_back().unwrap_or("it failed");
+    Err(io::Error::other(why.to_owned()))
+}
+
+/// Runs `command` for at most `limit`, and returns whether it succeeded and
+/// what it wrote to the pipe `output` takes: at most a few lines, which fit
+/// into it, so it never waits for a reader.
+fn wait_for<R: Read>(
+    mut command: std::process::Command,
+    path: &OsStr,
+    limit: Duration,
+    output: impl FnOnce(&mut std::process::Child) -> Option<R>,
+) -> io::Result<(bool, String)> {
+    gf_core::tool_path::hide_console(&mut command);
+    let mut child = command
+        .env("PATH", path)
+        .stdin(std::process::Stdio::null())
+        .spawn()?;
+    let start = Instant::now();
+    let status = loop {
+        match child.try_wait()? {
+            Some(status) => break status,
+            None if start.elapsed() < limit => std::thread::sleep(Duration::from_millis(20)),
+            None => {
+                let _ = child.kill();
+                let _ = child.wait();
+                return Err(io::Error::new(io::ErrorKind::TimedOut, "it took too long"));
+            }
+        }
+    };
+    let mut said = String::new();
+    if let Some(output) = output(&mut child) {
+        output.take(4096).read_to_string(&mut said)?;
+    }
+    Ok((status.success(), said))
+}
 
 /// The version of the agent installed in `path` (blocking); `None` when it
 /// is not there or does not say.
@@ -951,62 +1173,37 @@ fn version(provider: &gf_agent::Provider, path: &OsStr) -> Option<gf_agent::prov
         .iter()
         .find_map(|p| find_program(p, path))?;
     let mut command = std::process::Command::new(program);
-    gf_core::tool_path::hide_console(&mut command);
-    let mut child = command
+    command
         .arg("--version")
-        .env("PATH", path)
-        .stdin(std::process::Stdio::null())
         .stdout(std::process::Stdio::piped())
-        .stderr(std::process::Stdio::null())
-        .spawn()
-        .ok()?;
-    let start = Instant::now();
-    let status = loop {
-        match child.try_wait() {
-            Ok(Some(status)) => break status,
-            Ok(None) if start.elapsed() < VERSION_WAIT => {
-                std::thread::sleep(Duration::from_millis(20));
-            }
-            _ => {
-                let _ = child.kill();
-                let _ = child.wait();
-                return None;
-            }
-        }
-    };
-    // One line: it fits the pipe, so the agent never waited for a reader.
-    let mut said = String::new();
-    child
-        .stdout
-        .take()?
-        .take(1024)
-        .read_to_string(&mut said)
-        .ok()?;
-    status
-        .success()
-        .then(|| gf_agent::provider::version_in(&said))?
+        .stderr(std::process::Stdio::null());
+    let (done, said) = wait_for(command, path, VERSION_WAIT, |child| child.stdout.take()).ok()?;
+    done.then(|| gf_agent::provider::version_in(&said))?
 }
 
 fn bridge_name() -> String {
     format!("{BRIDGE}{}", std::env::consts::EXE_SUFFIX)
 }
 
-/// Copies the bridge shipped beside gf into `bin` and returns where it is.
-fn place_bridge(shipped: Option<&Path>, bin: &Path) -> Result<PathBuf, String> {
-    let name = bridge_name();
+fn server_name() -> String {
+    format!("{}{}", gf_agent::mcp::SERVER, std::env::consts::EXE_SUFFIX)
+}
+
+/// Copies the program `name` shipped beside gf into `bin` and returns where
+/// it is.
+fn place(shipped: Option<&Path>, bin: &Path, name: &str) -> Result<PathBuf, String> {
     let Some(shipped) = shipped.filter(|s| s.is_file()) else {
         return Err(format!(
             "{name} is not beside gf (a development build: cargo build -p gf-agent)"
         ));
     };
     std::fs::create_dir_all(bin).map_err(|e| e.to_string())?;
-    let placed = bin.join(&name);
-    replace_bridge(
-        shipped,
-        &placed,
-        &std::fs::read(shipped).map_err(|e| e.to_string())?,
-    )
-    .map_err(|e| e.to_string())?;
+    let placed = bin.join(name);
+    let bytes = std::fs::read(shipped).map_err(|e| e.to_string())?;
+    // The same one may be running, which Windows does not let go.
+    if std::fs::read(&placed).ok().as_ref() != Some(&bytes) {
+        replace_bridge(shipped, &placed, &bytes).map_err(|e| e.to_string())?;
+    }
     Ok(placed)
 }
 
@@ -1059,6 +1256,8 @@ mod tests {
             recap: crate::features::worktrees::Recap::default(),
             turn: None,
             turn_files: None,
+            waiting: 0,
+            address: None,
         }
     }
 
@@ -1247,12 +1446,12 @@ mod tests {
         )
         .expect("old settings");
         assert!(matches!(
-            read_row(&gemini, "".as_ref()).hook,
+            read_row(&gemini, &[], "".as_ref()).hook,
             Probe::Known(install::HookState::Installed(_))
         ));
         install::apply(&gemini, &Change::Remove).expect("remove");
         assert!(matches!(
-            read_row(&gemini, "".as_ref()).hook,
+            read_row(&gemini, &[], "".as_ref()).hook,
             Probe::Known(install::HookState::Absent)
         ));
         let left = std::fs::read_to_string(&gemini.file).expect("settings");
@@ -1273,14 +1472,17 @@ mod tests {
             r#"{"hooks":{"SessionStart":[{"hooks":[{"command":"other"}]}]}}"#,
         )
         .expect("write unrelated hook");
-        assert_eq!(read_row(&codex, "".as_ref()).additional_hook_file, None);
+        assert_eq!(
+            read_row(&codex, &[], "".as_ref()).additional_hook_file,
+            None
+        );
         std::fs::write(
             &path,
             r#"{"hooks":{"SessionStart":[{"hooks":[{"command":"gf-agent-hook claude"}]}]}}"#,
         )
         .expect("write a second gf hook");
         assert_eq!(
-            read_row(&codex, "".as_ref()).additional_hook_file,
+            read_row(&codex, &[], "".as_ref()).additional_hook_file,
             Some(path)
         );
     }
@@ -1316,11 +1518,11 @@ mod tests {
     }
 
     #[test]
-    fn the_status_line_offers_to_update_hooks_of_an_older_gf() {
+    fn the_status_line_offers_to_update_what_an_older_gf_set_up() {
         let claude = gf_agent::provider::find("claude").expect("provider");
         assert!(update_button(&[]).is_none());
         let button = update_button(&[claude]).expect("offered");
-        assert_eq!(button.label, "update agent hook");
+        assert_eq!(button.label, "update agents");
         assert!(button.hint.contains("Claude Code"), "{}", button.hint);
         assert!(matches!(button.on, Message::ConnectAgents));
     }

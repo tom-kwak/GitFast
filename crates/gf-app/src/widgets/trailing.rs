@@ -25,6 +25,9 @@ pub struct Look {
     pub fill: Color,
     pub selected: bool,
     pub border: Border,
+    /// How far below the row's top the middle of the button is; `None`: in
+    /// the row's own middle.
+    pub middle: Option<f32>,
 }
 
 /// `row` with `end` at its right. `lit`: the same button as drawn under
@@ -78,9 +81,14 @@ fn offset(row: Rectangle, viewport: &Rectangle, width: f32) -> f32 {
     (right - width - row.x).max(0.0)
 }
 
-fn end_layout<'n>(node: &'n layout::Node, row: Rectangle, viewport: &Rectangle) -> Layout<'n> {
+fn end_layout<'n>(
+    node: &'n layout::Node,
+    row: Rectangle,
+    viewport: &Rectangle,
+    middle: Option<f32>,
+) -> Layout<'n> {
     let size = node.size();
-    let down = (row.height - size.height) / 2.0;
+    let down = middle.unwrap_or(row.height / 2.0) - size.height / 2.0;
     Layout::with_offset(
         Vector::new(row.x + offset(row, viewport, size.width), row.y + down),
         node,
@@ -149,7 +157,7 @@ impl<M> Widget<M, Theme, Renderer> for Trailing<'_, M> {
         let bounds = layout.bounds();
         let state = tree.state.downcast_ref::<State>();
         // No viewport here: where it is while nothing has scrolled.
-        let end = end_layout(&state.end, bounds, &Rectangle::INFINITE);
+        let end = end_layout(&state.end, bounds, &Rectangle::INFINITE, self.look.middle);
         self.end
             .as_widget_mut()
             .operate(&mut tree.children[1], end, renderer, operation);
@@ -168,7 +176,7 @@ impl<M> Widget<M, Theme, Renderer> for Trailing<'_, M> {
     ) {
         let bounds = layout.bounds();
         let state = tree.state.downcast_mut::<State>();
-        let end = end_layout(&state.end, bounds, viewport);
+        let end = end_layout(&state.end, bounds, viewport, self.look.middle);
         let now = over(bounds, end.bounds(), cursor);
         self.end.as_widget_mut().update(
             &mut tree.children[1],
@@ -209,7 +217,7 @@ impl<M> Widget<M, Theme, Renderer> for Trailing<'_, M> {
         renderer: &Renderer,
     ) -> mouse::Interaction {
         let state = tree.state.downcast_ref::<State>();
-        let end = end_layout(&state.end, layout.bounds(), viewport);
+        let end = end_layout(&state.end, layout.bounds(), viewport, self.look.middle);
         let (child, content, layout) = if cursor.is_over(end.bounds()) {
             (1, &self.end, end)
         } else {
@@ -237,7 +245,7 @@ impl<M> Widget<M, Theme, Renderer> for Trailing<'_, M> {
         use iced::advanced::Renderer as _;
         let bounds = layout.bounds();
         let state = tree.state.downcast_ref::<State>();
-        let end = end_layout(&state.end, bounds, viewport);
+        let end = end_layout(&state.end, bounds, viewport, self.look.middle);
         let now = over(bounds, end.bounds(), cursor);
         let fill = if now == Over::Outside || self.look.selected {
             self.look.fill
@@ -320,7 +328,7 @@ impl<M> Widget<M, Theme, Renderer> for Trailing<'_, M> {
         translation: Vector,
     ) -> Option<overlay::Element<'b, M, Theme, Renderer>> {
         let state = tree.state.downcast_ref::<State>();
-        let end = end_layout(&state.end, layout.bounds(), viewport);
+        let end = end_layout(&state.end, layout.bounds(), viewport, self.look.middle);
         let mut children = tree.children.iter_mut();
         let row = self.row.as_widget_mut().overlay(
             children.next()?,

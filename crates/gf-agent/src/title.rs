@@ -97,6 +97,8 @@ pub fn from_prompt(prompt: &str) -> Option<String> {
 /// prompt; one ending in `*` stands for all that start so. Only known ones: a
 /// user's prompt may start with a tag too (`<Button> is misaligned`).
 const NOTICE_TAGS: &[&str] = &[
+    // gf itself: a message of another agent
+    crate::mail::TAG,
     // Claude Code
     "bash-*",
     "channel",

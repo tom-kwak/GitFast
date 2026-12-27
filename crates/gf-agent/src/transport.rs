@@ -14,10 +14,19 @@
 //! gf-agent/3 <provider> <terminal or -> <sent, Unix ns> <payload bytes>\n
 //! {"session_id": …}
 //! ```
+//!
+//! `gf-agent-mcp` uses the same socket to ask gf for something ([`call`]):
+//! a header with the length, a [`Call`] as JSON, and on the same connection
+//! a [`Reply`] in the same form. The length ends each of them, since a pipe
+//! has no way to close one direction only.
 
 use std::io;
 use std::path::{Path, PathBuf};
 use std::time::Duration;
+
+use tokio::io::{AsyncRead, AsyncReadExt, AsyncWrite, AsyncWriteExt, BufReader};
+
+use crate::call::{Call, Replier, Reply};
 
 /// Where the bridge sends events; set by gf in the shells it starts.
 pub const SOCKET_ENV: &str = "GF_AGENT_SOCKET";
@@ -44,6 +53,27 @@ const MAGIC: &str = "gf-agent/3";
 const MAGIC_V2: &str = "gf-agent/2";
 /// Room for the header line on top of [`MAX_EVENT`].
 const MAX_HEADER: usize = 256;
+
+/// Before the length of a [`Call`] and of its [`Reply`].
+const CALL_MAGIC: &str = "gf-agent-call/1";
+/// Longest call or reply: messages, not files.
+const MAX_CALL: usize = 1 << 20;
+/// How long gf may take to reply. Longer than it ever should: a reply that
+/// comes later would find nobody.
+const REPLY_TIMEOUT: Duration = Duration::from_secs(5);
+/// How long the agent's side waits in all.
+const CALL_TIMEOUT: Duration = Duration::from_secs(8);
+/// How long gf holds a connection open for its reply to be read.
+const LINGER: Duration = Duration::from_secs(1);
+
+/// What arrives on the socket.
+#[derive(Debug, Clone)]
+pub enum Incoming {
+    /// A hook event.
+    Event(Envelope),
+    /// An agent waits for a reply.
+    Call(Call, Replier),
+}
 
 /// One event as received from the bridge.
 #[derive(Debug, Clone, PartialEq, Eq)]
@@ -266,6 +296,23 @@ pub fn send_published(dir: &Path, skip: Option<&Path>, envelope: &Envelope) {
     });
 }
 
+/// Where running gfs publish their sockets, for a program gf put into its
+/// data folder (`<data>/bin/gf-agent-hook`); `None` when there is no such
+/// folder.
+pub fn published_beside(program: &Path) -> Option<PathBuf> {
+    let dir = published_dir(program.parent()?.parent()?);
+    dir.is_dir().then_some(dir)
+}
+
+/// The sockets of the gfs that published theirs in `dir`.
+pub fn published_endpoints(dir: &Path) -> Vec<PathBuf> {
+    published(dir)
+        .iter()
+        .filter_map(|file| std::fs::read_to_string(file).ok())
+        .map(PathBuf::from)
+        .collect()
+}
+
 /// 64 bits from the operating system's random source (std seeds its
 /// hasher keys from it).
 fn nonce() -> u64 {
@@ -278,8 +325,6 @@ fn nonce() -> u64 {
 /// Sends one event (blocking, for the bridge). Fails fast when nothing
 /// listens.
 pub fn send(endpoint: &Path, envelope: &Envelope) -> io::Result<()> {
-    use tokio::io::AsyncWriteExt;
-
     let bytes = envelope.encode();
     let runtime = tokio::runtime::Builder::new_current_thread()
         .enable_io()
@@ -290,7 +335,7 @@ pub fn send(endpoint: &Path, envelope: &Envelope) -> io::Result<()> {
         #[cfg(unix)]
         let mut stream = in_time(end, tokio::net::UnixStream::connect(endpoint)).await?;
         #[cfg(windows)]
-        let mut stream = in_time(end, open_pipe(endpoint)).await?;
+        let mut stream = in_time(end, open_pipe(endpoint, false)).await?;
         // Dropping the stream marks EOF, including when the send times out.
         for part in bytes.chunks(PART) {
             // A pipe takes a part once the one before it is through.
@@ -300,6 +345,77 @@ pub fn send(endpoint: &Path, envelope: &Envelope) -> io::Result<()> {
         in_time(end, written(&stream)).await?;
         Ok(())
     })
+}
+
+/// Asks the gf at `endpoint` and waits for its reply (blocking, for
+/// `gf-agent-mcp`).
+///
+/// # Errors
+///
+/// Fails when nothing listens there, or no whole reply comes in time.
+pub fn call(endpoint: &Path, call: &Call) -> io::Result<Reply> {
+    let bytes = framed(call)?;
+    let runtime = tokio::runtime::Builder::new_current_thread()
+        .enable_io()
+        .enable_time()
+        .build()?;
+    let asked = async {
+        #[cfg(unix)]
+        let mut stream = tokio::net::UnixStream::connect(endpoint).await?;
+        #[cfg(windows)]
+        let mut stream = open_pipe(endpoint, true).await?;
+        stream.write_all(&bytes).await?;
+        stream.flush().await?;
+        let mut stream = BufReader::new(stream);
+        let header = header(&mut stream).await?;
+        body(&mut stream, &header).await
+    };
+    runtime
+        .block_on(async { tokio::time::timeout(CALL_TIMEOUT, asked).await })
+        .map_err(|error| io::Error::new(io::ErrorKind::TimedOut, error))?
+}
+
+/// `value` as it goes over the socket: its length, then itself.
+fn framed(value: &impl serde::Serialize) -> io::Result<Vec<u8>> {
+    let json = serde_json::to_vec(value)?;
+    if json.len() > MAX_CALL {
+        return Err(io::Error::new(io::ErrorKind::InvalidInput, "too long"));
+    }
+    let mut out = format!("{CALL_MAGIC} {}\n", json.len()).into_bytes();
+    out.extend_from_slice(&json);
+    Ok(out)
+}
+
+/// Up to the first line break, or [`MAX_HEADER`] bytes without one.
+async fn header(stream: &mut (impl tokio::io::AsyncBufRead + Unpin)) -> io::Result<Vec<u8>> {
+    use tokio::io::AsyncBufReadExt;
+    let mut header = Vec::new();
+    stream
+        .take(MAX_HEADER as u64)
+        .read_until(b'\n', &mut header)
+        .await?;
+    Ok(header)
+}
+
+/// How long the body after a [`CALL_MAGIC`] header is.
+fn call_length(header: &[u8]) -> Option<usize> {
+    let header = std::str::from_utf8(header).ok()?.strip_suffix('\n')?;
+    let length = header.strip_prefix(CALL_MAGIC)?.strip_prefix(' ')?;
+    usize::try_from(number(length)?)
+        .ok()
+        .filter(|length| *length <= MAX_CALL)
+}
+
+/// What follows `header`.
+async fn body<T: serde::de::DeserializeOwned>(
+    stream: &mut (impl AsyncRead + Unpin),
+    header: &[u8],
+) -> io::Result<T> {
+    let length = call_length(header)
+        .ok_or_else(|| io::Error::new(io::ErrorKind::InvalidData, "not a call"))?;
+    let mut bytes = vec![0; length];
+    stream.read_exact(&mut bytes).await?;
+    Ok(serde_json::from_slice(&bytes)?)
 }
 
 /// One step of sending: at most [`SEND_TIMEOUT`], and not past `end`.
@@ -329,17 +445,18 @@ async fn written(stream: &tokio::net::windows::named_pipe::NamedPipeClient) -> i
     }
 }
 
-/// Opens the pipe, waiting while every instance is busy: gf makes the next
+/// Opens the pipe to write to, and to read from for a call, waiting while every instance is busy: gf makes the next
 /// one as soon as a connection arrives. The caller's timeout bounds the wait.
 #[cfg(windows)]
 async fn open_pipe(
     endpoint: &Path,
+    reads: bool,
 ) -> io::Result<tokio::net::windows::named_pipe::NamedPipeClient> {
     /// `ERROR_PIPE_BUSY`.
     const PIPE_BUSY: i32 = 231;
     loop {
         match tokio::net::windows::named_pipe::ClientOptions::new()
-            .read(false)
+            .read(reads)
             .open(endpoint)
         {
             Err(e) if e.raw_os_error() == Some(PIPE_BUSY) => {
@@ -358,14 +475,14 @@ const QUEUE: usize = 256;
 /// next try.
 const RETRY: Duration = Duration::from_millis(100);
 
-/// gf's side: accepts connections and reads one event from each. A task
+/// gf's side: accepts connections and reads one event or call from each. A task
 /// accepts all the time and reads each connection on its own, so one slow
 /// sender never holds up the others, and a failed accept is retried
 /// rather than ending the listener.
 #[derive(Debug)]
 pub struct Listener {
     path: PathBuf,
-    events: tokio::sync::mpsc::Receiver<Envelope>,
+    received: tokio::sync::mpsc::Receiver<Incoming>,
     task: tokio::task::JoinHandle<()>,
 }
 
@@ -375,11 +492,11 @@ impl Listener {
     /// be called inside a tokio runtime.
     pub fn bind(endpoint: &Path) -> io::Result<Self> {
         let accept = Accept::bind(endpoint)?;
-        let (sender, events) = tokio::sync::mpsc::channel(QUEUE);
+        let (sender, received) = tokio::sync::mpsc::channel(QUEUE);
         let task = tokio::spawn(accept.run(sender));
         Ok(Self {
             path: endpoint.to_owned(),
-            events,
+            received,
             task,
         })
     }
@@ -388,10 +505,10 @@ impl Listener {
         &self.path
     }
 
-    /// The next well-formed event. Connections that send garbage, too
+    /// The next well-formed event or call. Connections that send garbage, too
     /// much, or stall are skipped. `None` only if the accepting task died.
-    pub async fn next(&mut self) -> Option<Envelope> {
-        self.events.recv().await
+    pub async fn next(&mut self) -> Option<Incoming> {
+        self.received.recv().await
     }
 }
 
@@ -443,23 +560,21 @@ impl Accept {
         }
     }
 
-    async fn run(mut self, events: tokio::sync::mpsc::Sender<Envelope>) {
+    async fn run(mut self, received: tokio::sync::mpsc::Sender<Incoming>) {
         let reading = std::sync::Arc::new(tokio::sync::Semaphore::new(MAX_READING));
         loop {
             let Ok(permit) = reading.clone().acquire_owned().await else {
                 return;
             };
-            if events.is_closed() {
+            if received.is_closed() {
                 return;
             }
             match self.accept().await {
                 Ok(stream) => {
-                    let events = events.clone();
+                    let received = received.clone();
                     tokio::spawn(async move {
                         let _permit = permit;
-                        if let Some(envelope) = read(stream).await {
-                            let _ = events.send(envelope).await;
-                        }
+                        serve(stream, &received).await;
                     });
                 }
                 // Out of file descriptors and the like: they come back.
@@ -517,16 +632,57 @@ fn private_dir(dir: &Path) -> io::Result<()> {
     Ok(())
 }
 
-/// One connection's event, or `None` for garbage, too much, or a stall.
-async fn read(stream: impl tokio::io::AsyncRead + Unpin) -> Option<Envelope> {
-    use tokio::io::AsyncReadExt;
-    let mut bytes = Vec::new();
-    let mut limited = stream.take((MAX_EVENT + MAX_HEADER + 1) as u64);
-    let read = limited.read_to_end(&mut bytes);
-    let complete = matches!(tokio::time::timeout(RECEIVE_TIMEOUT, read).await, Ok(Ok(_)));
-    (complete && bytes.len() <= MAX_EVENT + MAX_HEADER)
-        .then(|| Envelope::decode(&bytes))
-        .flatten()
+/// Takes in what one connection sends, and replies to a call. Garbage, too
+/// much, or a stall is dropped.
+async fn serve(
+    stream: impl AsyncRead + AsyncWrite + Unpin,
+    received: &tokio::sync::mpsc::Sender<Incoming>,
+) {
+    let mut stream = BufReader::new(stream);
+    let read = tokio::time::timeout(RECEIVE_TIMEOUT, read(&mut stream)).await;
+    match read.ok().flatten() {
+        Some(Read::Event(envelope)) => {
+            let _ = received.send(Incoming::Event(envelope)).await;
+        }
+        Some(Read::Call(call)) => {
+            let (replier, reply) = Replier::new();
+            if received.send(Incoming::Call(call, replier)).await.is_err() {
+                return;
+            }
+            let Ok(Ok(reply)) = tokio::time::timeout(REPLY_TIMEOUT, reply).await else {
+                return;
+            };
+            let Ok(bytes) = framed(&reply) else { return };
+            // The other side closes once it has the reply: closing a pipe
+            // before that could take the rest of it away.
+            let sent = async {
+                stream.write_all(&bytes).await?;
+                stream.flush().await?;
+                stream.read(&mut [0]).await
+            };
+            let _ = tokio::time::timeout(LINGER, sent).await;
+        }
+        None => {}
+    }
+}
+
+enum Read {
+    Event(Envelope),
+    Call(Call),
+}
+
+/// `None` for garbage or too much.
+async fn read(stream: &mut (impl tokio::io::AsyncBufRead + Unpin)) -> Option<Read> {
+    let mut bytes = header(stream).await.ok()?;
+    if bytes.starts_with(CALL_MAGIC.as_bytes()) {
+        return body(stream, &bytes).await.ok().map(Read::Call);
+    }
+    let mut limited = stream.take((MAX_EVENT + 1) as u64);
+    limited.read_to_end(&mut bytes).await.ok()?;
+    if bytes.len() > MAX_EVENT + MAX_HEADER {
+        return None;
+    }
+    Envelope::decode(&bytes).map(Read::Event)
 }
 
 #[cfg(test)]
@@ -539,6 +695,13 @@ mod tests {
             terminal: terminal.map(Into::into),
             sent: Some(1_700_000_000_000_000_000),
             payload: br#"{"hook_event_name":"Stop"}"#.to_vec(),
+        }
+    }
+
+    fn envelope(incoming: Incoming) -> Envelope {
+        match incoming {
+            Incoming::Event(envelope) => envelope,
+            Incoming::Call(call, _) => panic!("{call:?}"),
         }
     }
 
@@ -609,6 +772,7 @@ mod tests {
         let got = tokio::time::timeout(Duration::from_secs(5), listener.next())
             .await
             .expect("in time")
+            .map(envelope)
             .expect("event");
         sender.join().expect("thread").expect("sent");
         assert_eq!(got, sent);
@@ -625,6 +789,7 @@ mod tests {
         let got = tokio::time::timeout(Duration::from_secs(5), listener.next())
             .await
             .expect("in time")
+            .map(envelope)
             .expect("event");
         sender.join().expect("thread").expect("sent");
         assert_eq!(got, sent);
@@ -639,7 +804,7 @@ mod tests {
         #[cfg(unix)]
         let stalled = tokio::net::UnixStream::connect(&path).await.expect("stall");
         #[cfg(windows)]
-        let stalled = open_pipe(&path).await.expect("stall");
+        let stalled = open_pipe(&path, false).await.expect("stall");
         let sent = event(Some("t-2"));
         let to_send = sent.clone();
         let sender = std::thread::spawn(move || send(&path, &to_send));
@@ -647,6 +812,7 @@ mod tests {
         let got = tokio::time::timeout(RECEIVE_TIMEOUT / 2, listener.next())
             .await
             .expect("not held up by the stalled connection")
+            .map(envelope)
             .expect("event");
         sender.join().expect("thread").expect("sent");
         assert_eq!(got, sent);
@@ -669,6 +835,7 @@ mod tests {
             let envelope = tokio::time::timeout(Duration::from_secs(5), listener.next())
                 .await
                 .expect("in time")
+                .map(envelope)
                 .expect("event");
             got.push(envelope.terminal.expect("terminal"));
         }
@@ -678,6 +845,77 @@ mod tests {
         got.sort();
         let want: Vec<_> = (0..8).map(|i| format!("t-{i}")).collect();
         assert_eq!(got, want);
+    }
+
+    fn a_call(text: &str) -> Call {
+        use crate::call::{Caller, Tool};
+        Call {
+            caller: Caller {
+                provider: "claude".into(),
+                terminal: Some("3".into()),
+                session: None,
+                call: None,
+                subagent: false,
+            },
+            tool: Tool::SendMessage {
+                to: "codex@main".into(),
+                text: text.into(),
+                reply_to: None,
+            },
+        }
+    }
+
+    #[tokio::test]
+    async fn a_call_is_answered_on_its_connection() {
+        let dir = tempfile::tempdir().expect("tempdir");
+        let path = endpoint(dir.path(), unique_id());
+        let mut listener = Listener::bind(&path).expect("bind");
+        // Larger than a socket takes at once, both ways.
+        let asked = a_call(&"결".repeat(100_000));
+        let to_send = asked.clone();
+        let caller = std::thread::spawn(move || call(&path, &to_send));
+        let got = tokio::time::timeout(Duration::from_secs(5), listener.next()).await;
+        let Ok(Some(Incoming::Call(got, replier))) = got else {
+            panic!("no call: {got:?}");
+        };
+        assert_eq!(got, asked);
+        let reply = Reply::Done("a".repeat(500_000));
+        replier.clone().reply(reply.clone());
+        replier.reply(Reply::NotHere);
+        while !caller.is_finished() {
+            tokio::time::sleep(Duration::from_millis(5)).await;
+        }
+        let answered = caller.join().expect("thread").expect("a reply");
+        assert_eq!(answered, reply, "the first one counts");
+    }
+
+    #[tokio::test]
+    async fn a_call_nobody_answers_ends() {
+        let dir = tempfile::tempdir().expect("tempdir");
+        let path = endpoint(dir.path(), unique_id());
+        let mut listener = Listener::bind(&path).expect("bind");
+        let caller = std::thread::spawn(move || call(&path, &a_call("hi")));
+        drop(listener.next().await.expect("a call"));
+        while !caller.is_finished() {
+            tokio::time::sleep(Duration::from_millis(5)).await;
+        }
+        assert!(caller.join().expect("thread").is_err());
+    }
+
+    #[test]
+    fn a_call_says_how_long_it_is() {
+        let framed = framed(&a_call("hi")).expect("framed");
+        let end = framed.iter().position(|b| *b == b'\n').expect("a header");
+        assert_eq!(call_length(&framed[..=end]), Some(framed.len() - end - 1));
+        for header in [
+            "gf-agent-call/1 12",
+            "gf-agent-call/2 12\n",
+            "gf-agent-call/1 +12\n",
+            "gf-agent-call/1 12 1\n",
+            "gf-agent-call/1 99999999\n",
+        ] {
+            assert_eq!(call_length(header.as_bytes()), None, "{header}");
+        }
     }
 
     #[test]
@@ -743,7 +981,6 @@ mod tests {
         size: usize,
         pause: Duration,
     ) -> (io::Result<()>, Duration, bool) {
-        use tokio::io::AsyncReadExt;
         let dir = tempfile::tempdir().expect("tempdir");
         let path = endpoint(dir.path(), unique_id());
         let mut listener = Accept::bind(&path).expect("bind");

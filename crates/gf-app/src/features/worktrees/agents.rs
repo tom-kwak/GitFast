@@ -1,19 +1,5 @@
-//! AI agents on the cards (docs/AI_INTEGRATION.md §4), laid out as agent
-//! session lists do (Orca, Claude Code's agent view, Conductor): a line
-//! that names the task and stays while the agent works, then a state mark
-//! at the left edge, what the agent does now, and at the right the agent's
-//! name as a tag (like the tree's `EDITING`) with how long; a border only
-//! on the cards that need a look. Hovering tells the turn ([`Recap`]).
-//!
-//! ```text
-//! ╭ warning, 2px ─────────────────────────╮
-//! │ └● ⎇ feature/payment     EDITING 12s  │
-//! │      3 uncommitted                    │
-//! │      ⎇ main ← 2 to merge              │
-//! │      Fix rounding in totals           │
-//! │  ?   Bash rm -rf build    [Claude] 2m │
-//! ╰───────────────────────────────────────╯
-//! ```
+//! AI agents on the cards (docs/AI_INTEGRATION.md §4): what gf knows of
+//! each, and which card it belongs to. [`super::tree`] draws them.
 
 use std::collections::HashMap;
 use std::path::{Path, PathBuf};
@@ -23,8 +9,7 @@ use gf_core::model::Oid;
 
 use super::{Card, Recap};
 
-/// What an agent needs from the user, least first: the card shows the most
-/// pressing of its agents.
+/// What an agent needs from the user, least first.
 #[derive(Debug, Clone, Copy, PartialEq, Eq, PartialOrd, Ord, Hash)]
 pub enum AgentState {
     /// At its prompt, and the user saw it finish.
@@ -98,6 +83,11 @@ pub struct AgentCard {
     pub turn: Option<(Oid, Oid)>,
     /// How many files that is, once counted.
     pub turn_files: Option<usize>,
+    /// Messages from other agents that wait until it is free.
+    pub waiting: usize,
+    /// Its name, which other agents write to: `codex@main`, or `codex@main#2`
+    /// while another has that. `None` while no message can reach it.
+    pub address: Option<String>,
 }
 
 impl AgentCard {
@@ -117,6 +107,36 @@ impl AgentCard {
         }
     }
 
+    /// What it works on, else which agent it is.
+    pub fn title(&self) -> String {
+        self.task.clone().unwrap_or_else(|| self.name())
+    }
+
+    /// `Claude`, or `Claude #2` when its name has a number.
+    pub fn name(&self) -> String {
+        let name = self.badge();
+        match self.number() {
+            Some(number) => format!("{name} {number}"),
+            None => name,
+        }
+    }
+
+    /// The `#2` of its name, which tells it from another agent of the same
+    /// kind in the tree. A branch in an address holds no `#`.
+    pub fn number(&self) -> Option<&str> {
+        let address = self.address.as_deref()?;
+        address.find('#').map(|at| &address[at..])
+    }
+
+    /// Why it has no name.
+    pub fn unnamed(&self) -> &'static str {
+        if self.session.is_none() {
+            "after its first prompt"
+        } else {
+            "messages are off in Settings → AGENTS"
+        }
+    }
+
     /// What it is about, for where one text is all there is room for: the
     /// task, else what it does.
     pub fn about(&self) -> &str {
@@ -129,11 +149,22 @@ impl AgentCard {
     }
 }
 
-/// The agent a card shows, and how many others work in the same tree.
+/// The agents in one card's tree, never none.
 #[derive(Debug, Clone, PartialEq)]
 pub struct OnCard {
-    pub agent: AgentCard,
-    pub others: usize,
+    /// As they were started, whatever they do: a row stays where it is.
+    pub agents: Vec<AgentCard>,
+}
+
+impl OnCard {
+    /// The most pressing; between equals, the one in its state longest.
+    pub fn main(&self) -> &AgentCard {
+        let pressing = |a: &&AgentCard| (a.state, std::cmp::Reverse(a.since));
+        self.agents
+            .iter()
+            .max_by_key(pressing)
+            .expect("a card has an entry only with an agent")
+    }
 }
 
 /// Which card each agent works in: the tree whose folder holds the agent's
@@ -142,35 +173,23 @@ pub struct OnCard {
 pub fn assign(cards: &[Card], agents: &[AgentCard]) -> HashMap<PathBuf, OnCard> {
     let mut on: HashMap<PathBuf, OnCard> = HashMap::new();
     for agent in agents {
-        let Some(card) = holder(cards, &agent.folder) else {
-            continue;
-        };
-        match on.get_mut(&card.tree.path) {
-            None => {
-                on.insert(
-                    card.tree.path.clone(),
-                    OnCard {
-                        agent: agent.clone(),
-                        others: 0,
-                    },
-                );
-            }
-            Some(shown) => {
-                shown.others += 1;
-                // The most pressing; between equals, the one in it longest.
-                if (agent.state, std::cmp::Reverse(agent.since))
-                    > (shown.agent.state, std::cmp::Reverse(shown.agent.since))
-                {
-                    shown.agent = agent.clone();
-                }
-            }
+        if let Some((_, card)) = holder(cards, &agent.folder) {
+            on.entry(card.tree.path.clone())
+                .or_insert_with(|| OnCard { agents: Vec::new() })
+                .agents
+                .push(agent.clone());
         }
+    }
+    for card in on.values_mut() {
+        // Shells are numbered as they open.
+        card.agents.sort_by_key(|a| a.shell);
     }
     on
 }
 
-/// The card whose tree holds `folder`, the deepest when trees nest.
-pub(super) fn holder<'a>(cards: &'a [Card], folder: &Path) -> Option<&'a Card> {
+/// The card whose tree holds `folder`, the deepest when trees nest, and how
+/// deep that is.
+pub(super) fn holder<'a>(cards: &'a [Card], folder: &Path) -> Option<(usize, &'a Card)> {
     cards
         .iter()
         .filter_map(|c| {
@@ -183,7 +202,6 @@ pub(super) fn holder<'a>(cards: &'a [Card], folder: &Path) -> Option<&'a Card> {
                 .map(|depth| (depth, c))
         })
         .max_by_key(|(depth, _)| *depth)
-        .map(|(_, c)| c)
 }
 
 /// How long ago, for tests.
@@ -210,6 +228,8 @@ mod tests {
             recap: Recap::default(),
             turn: None,
             turn_files: None,
+            waiting: 0,
+            address: None,
         }
     }
 
@@ -228,6 +248,24 @@ mod tests {
     }
 
     #[test]
+    fn an_agent_is_told_from_another_of_its_kind_by_a_number() {
+        let mut a = agent(1, "/r", AgentState::Waiting, 1);
+        assert_eq!((a.title(), a.number()), ("Claude".into(), None));
+        assert_eq!(a.unnamed(), "after its first prompt");
+        a.session = Some("s".into());
+        assert!(a.unnamed().contains("AGENTS"));
+        a.key = "antigravity";
+        assert_eq!(a.name(), "Agy");
+        a.key = "claude";
+        a.address = Some("claude@feature/x".into());
+        assert_eq!((a.name(), a.number()), ("Claude".into(), None));
+        a.address = Some("claude@feature/x#2".into());
+        assert_eq!((a.name(), a.number()), ("Claude #2".into(), Some("#2")));
+        a.task = Some("Fix the login".into());
+        assert_eq!(a.title(), "Fix the login");
+    }
+
+    #[test]
     fn agents_go_to_the_deepest_tree_holding_their_folder() {
         let cards = super::super::tests::cards(&["/r", "/r/.trees/a", "/elsewhere/b"]);
         let agents = [
@@ -237,9 +275,11 @@ mod tests {
             agent(4, "/nowhere", AgentState::Asking, 1),
         ];
         let on = assign(&cards, &agents);
-        assert_eq!(on[Path::new("/r")].agent.shell, 1);
+        assert_eq!(on[Path::new("/r")].main().shell, 1);
         let a = &on[Path::new("/r/.trees/a")];
-        assert_eq!((a.agent.shell, a.others), (3, 1), "asking wins");
+        assert_eq!(a.main().shell, 3, "asking wins");
+        let order: Vec<_> = a.agents.iter().map(|a| a.shell).collect();
+        assert_eq!(order, [2, 3], "as they were started");
         assert!(!on.contains_key(Path::new("/elsewhere/b")));
         assert_eq!(on.len(), 2, "the agent outside every tree is left out");
     }

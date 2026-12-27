@@ -38,7 +38,7 @@ impl App {
                     self.open_repository(path, super::OpenView::Terminal)
                 }
             }
-            Output::Agent(shell) => self.show_agent_shell(shell),
+            Output::Agent(shell) => self.show_card_agent(shell),
             Output::StartAgent { path, key } => self.start_agent_in(path, key),
             Output::ResumeAgent { path, key, session } => self.resume_agent_in(path, key, session),
             Output::ForgetSession { path, key, session } => {
@@ -53,6 +53,14 @@ impl App {
             Output::Copy(path) => {
                 self.flash(NoteKind::Info, format!("copied {}", tilde(&path)));
                 iced::clipboard::write(path.display().to_string())
+            }
+            Output::CopyName(name) => {
+                let what = name.clone();
+                self.copy_text(name, &what)
+            }
+            Output::Unnamed(why) => {
+                self.flash(NoteKind::Info, format!("no name to copy: {why}"));
+                Task::none()
             }
             Output::Lock(path, locked) => {
                 let (title, verb, line) = if locked {
@@ -290,9 +298,21 @@ impl App {
         if i == self.active {
             return Task::none();
         }
-        let handoff = self.tabs.get(self.active).map(|t| t.worktrees.handoff());
-        let scroll = handoff.map_or_else(Task::none, |h| self.tabs[i].worktrees.take_over(h));
+        let scroll = self.hand_cards_to(i);
         Task::batch([self.select_tab(i), scroll])
+    }
+
+    /// Before tab `i` comes up: its cards show as this tab's do, when both
+    /// are of one repository, so nothing moves on screen.
+    pub(super) fn hand_cards_to(&mut self, i: usize) -> Task<Message> {
+        let same = |a: &crate::repo_tab::RepoTab, b: &crate::repo_tab::RepoTab| {
+            a.repo.common_dir() == b.repo.common_dir()
+        };
+        if i == self.active || !same(&self.tabs[self.active], &self.tabs[i]) {
+            return Task::none();
+        }
+        let handoff = self.tabs[self.active].worktrees.handoff();
+        self.tabs[i].worktrees.take_over(handoff)
     }
 
     /// Says where [`Self::integrate_in_tree`] runs for the tree at `path`.

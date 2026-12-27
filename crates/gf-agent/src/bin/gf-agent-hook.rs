@@ -54,7 +54,7 @@ fn forward() {
     let endpoint = std::env::var_os(SOCKET_ENV).map(PathBuf::from);
     let published = known
         .filter(|p| p.shared_server)
-        .and_then(|_| published_beside_bridge());
+        .and_then(|_| transport::published_beside(&std::env::current_exe().ok()?));
     if endpoint.is_none() && published.is_none() {
         return;
     }
@@ -84,12 +84,4 @@ fn forward() {
 /// none. Taken to be so where the system does not tell.
 fn in_terminal() -> bool {
     !cfg!(unix) || std::fs::File::open("/dev/tty").is_ok()
-}
-
-/// Where running gfs publish their sockets: this file is
-/// `<data>/bin/gf-agent-hook`.
-fn published_beside_bridge() -> Option<PathBuf> {
-    let bridge = std::env::current_exe().ok()?;
-    let dir = transport::published_dir(bridge.parent()?.parent()?);
-    dir.is_dir().then_some(dir)
 }
