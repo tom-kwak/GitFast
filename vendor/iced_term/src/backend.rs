@@ -1,5 +1,6 @@
 use crate::actions::Action;
 use crate::graphics::{self, GraphicsPty, SharedImages};
+use crate::status::SharedStatus;
 use crate::settings::BackendSettings;
 use alacritty_terminal::event::{
     Event, EventListener, Notify, OnResize, WindowSize,
@@ -185,6 +186,7 @@ pub struct Backend {
     find: Option<regex::Regex>,
     /// gf patch: see `crate::graphics`.
     images: SharedImages,
+    status: SharedStatus,
     watch: crate::foreground::Watch,
 }
 
@@ -232,7 +234,13 @@ impl Backend {
         let term = Arc::new(FairMutex::new(term));
 
         let images = SharedImages::default();
-        let pty = GraphicsPty::new(pty, event_proxy.clone(), images.clone());
+        let status = SharedStatus::default();
+        let pty = GraphicsPty::new(
+            pty,
+            event_proxy.clone(),
+            images.clone(),
+            status.clone(),
+        );
         let pty_event_loop =
             EventLoop::new(term.clone(), event_proxy, pty, false, false)?;
 
@@ -248,12 +256,23 @@ impl Backend {
             url_regex: RegexSearch::new(URL_REGEX).expect("invalid url regexp"),
             find: None,
             images,
+            status,
             watch,
         })
     }
 
     pub fn foreground(&self) -> crate::foreground::Foreground {
         self.watch.foreground()
+    }
+
+    /// What its program last said it does (OSC 7501).
+    pub fn program_status(&self) -> Option<crate::ProgramStatus> {
+        self.status.get()
+    }
+
+    /// Forgets it: the program is gone, maybe without clearing it.
+    pub fn clear_program_status(&self) {
+        self.status.set(None);
     }
 
     pub fn cwd(&self) -> Option<std::path::PathBuf> {

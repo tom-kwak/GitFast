@@ -388,7 +388,12 @@ impl EventedReadWrite for Endless {
 fn a_stream_of_images_and_text_lets_go_of_the_terminal() {
     let frame = format!("\x1b_Ga=T,f=24,i=1;{}\x1b\\text", "A".repeat(4096));
     let pty = Endless { output: frame.into_bytes(), given: 0 };
-    let mut pty = GraphicsPty::new(pty, Unheard, SharedImages::default());
+    let mut pty = GraphicsPty::new(
+        pty,
+        Unheard,
+        SharedImages::default(),
+        SharedStatus::default(),
+    );
     let mut buf = [0; 1024];
     for _ in 0..3 {
         let before = pty.pty.given;
