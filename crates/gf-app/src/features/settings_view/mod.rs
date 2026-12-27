@@ -462,6 +462,8 @@ pub enum Message {
     EditScrollback,
     /// ⌥ as Meta in the shells, or the layout's characters.
     ToggleOptionAsMeta,
+    /// When agents get a system notification.
+    AgentNotices(gf_config::AgentNotices),
     /// Turn copying `.worktreeinclude` files into new worktrees on or off.
     ToggleCopyIncluded,
     /// Turn looking for new versions by itself on or off.
@@ -513,7 +515,7 @@ pub fn view<'a>(t: &'a Tokens, p: Props<'a>) -> Element<'a, Message> {
         Section::Accounts => accounts(t, &p),
         Section::Appearance => appearance::view(t, &p.settings.appearance, p.system_dark),
         Section::Tools => tools(t, &p),
-        Section::Agents => agents(t, &p.page.agents),
+        Section::Agents => agents(t, &p.page.agents, p.settings.terminal.agent_notices),
         Section::Keys => keys(t, p.page, p.keymap),
         Section::Confirmations => confirmations(t, p.settings),
         Section::Integrations => integrations(t, p.jira),
@@ -1223,7 +1225,11 @@ fn tools<'a>(t: &'a Tokens, p: &Props<'a>) -> Element<'a, Message> {
 
 /// AGENTS: per agent CLI, whether its hook reports to gf (on/off), and
 /// the button that enables or disables it.
-fn agents<'a>(t: &'a Tokens, rows: &'a [AgentRow]) -> Element<'a, Message> {
+fn agents<'a>(
+    t: &'a Tokens,
+    rows: &'a [AgentRow],
+    notices: gf_config::AgentNotices,
+) -> Element<'a, Message> {
     use gf_agent::install::HookState;
     let mut col = Column::new().spacing(10).push(heading(
         t,
@@ -1311,7 +1317,36 @@ fn agents<'a>(t: &'a Tokens, rows: &'a [AgentRow]) -> Element<'a, Message> {
         }
         col = col.push(details);
     }
+    if crate::platform::notify::AVAILABLE {
+        col = col.push(agent_notices(t, notices));
+    }
     col.into()
+}
+
+/// AGENTS: when the system notifies the user of an agent.
+fn agent_notices(t: &Tokens, now: gf_config::AgentNotices) -> Element<'_, Message> {
+    use gf_config::AgentNotices::{Asks, AsksAndDone, Off};
+    let options = [
+        (AsksAndDone, "needs an answer, or finished a long turn"),
+        (Asks, "needs an answer"),
+        (Off, "off · the Dock icon still bounces"),
+    ];
+    let rows = options.map(|(option, label)| {
+        let selected = option == now;
+        let label = row![widgets::pointer_mark(t, selected), mono(t, label)].spacing(6);
+        widgets::list_row(t, label, selected, Message::AgentNotices(option))
+    });
+    column![
+        next_heading(
+            t,
+            "NOTIFICATIONS",
+            Some("when an agent does this while gf is in the background"),
+            None,
+        ),
+        Column::with_children(rows).spacing(2),
+    ]
+    .spacing(6)
+    .into()
 }
 
 fn keys<'a>(t: &'a Tokens, page: &'a Page, keymap: &Keymap) -> Element<'a, Message> {

@@ -18,6 +18,7 @@
 //! outputs, `dialogs` owns confirmation/input dialogs.
 
 mod advanced;
+mod agent_notices;
 mod agent_sessions;
 mod agents;
 mod branch_delete;
@@ -230,6 +231,14 @@ pub enum Message {
     AgentSocket(bool),
     /// Ends the turns of agents that went quiet ([`terminal::AGENT_QUIET`]).
     AgentQuiet,
+    /// The system showed a banner about a shell's agent, or did not.
+    NoticeShown {
+        shell: u64,
+        number: u64,
+        shown: bool,
+    },
+    /// The banner about this shell's agent was clicked.
+    NoticeClicked(u64),
     /// The user turned down the permission prompt a shell's watch looks at.
     PermissionRejected(u64, u64),
     /// A snapshot of an agent's working tree for one of its turns, `None`
@@ -711,6 +720,8 @@ pub struct App {
     agent_home: agents::Home,
     /// The agents in every tab's shells (the status line's agent button).
     agent_cards: Vec<worktrees::AgentCard>,
+    /// The system banners about agents still up, by shell.
+    agent_notices: HashMap<u64, agent_notices::Notice>,
     /// Shells whose agent just finished a turn: their working tree is
     /// snapshotted after the message ([`App::snapshot_ended_turns`]).
     turns_ended: Vec<u64>,
@@ -822,6 +833,7 @@ impl App {
             agent_socket_ready: false,
             agent_home: agents::Home::user(),
             agent_cards: Vec::new(),
+            agent_notices: HashMap::new(),
             turns_ended: Vec::new(),
         };
         let git_check = Task::perform(
@@ -1116,6 +1128,12 @@ impl App {
                 self.end_quiet_agent_turns();
                 Task::none()
             }
+            Message::NoticeShown {
+                shell,
+                number,
+                shown,
+            } => self.on_notice_shown(shell, number, shown),
+            Message::NoticeClicked(shell) => self.on_notice_clicked(shell),
             Message::PermissionRejected(shell, watch) => self.on_permission_rejected(shell, watch),
             Message::TurnSnapshot { snap, tree } => self.on_turn_snapshot(&snap, tree),
             Message::TurnFiles { shell, turn, files } => {
@@ -1627,6 +1645,7 @@ impl App {
             Message::Dropped(dropped) => self.on_dropped(dropped),
             Message::WindowOpened => {
                 crate::platform::quit::guard();
+                crate::platform::notify::install();
                 stall::watch();
                 self.install_menu_bar();
                 Task::none()
@@ -2266,6 +2285,7 @@ impl App {
             window::close_requests().map(|_| Message::QuitRequested),
             Subscription::run(quit::system_requests),
             Subscription::run(menu_bar::system_choices),
+            Subscription::run(agent_notices::clicks),
         ];
         if self.drag.is_some() {
             subs.push(event::listen_with(drag::drag_event));

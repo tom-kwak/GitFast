@@ -416,6 +416,11 @@ impl App {
                 );
                 Task::none()
             }
+            M::AgentNotices(notices) => {
+                self.settings.terminal.agent_notices = notices;
+                self.save_settings();
+                Task::none()
+            }
             M::AgentHook(key, install) => self.ask_agent_hook(key, install),
             M::ToggleCopyIncluded => {
                 let on = !self.settings.worktrees.copy_included;

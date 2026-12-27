@@ -163,7 +163,7 @@ pub fn assign(cards: &[Card], agents: &[AgentCard]) -> HashMap<PathBuf, OnCard> 
 }
 
 /// The card whose tree holds `folder`, the deepest when trees nest.
-pub fn holder<'a>(cards: &'a [Card], folder: &Path) -> Option<&'a Card> {
+pub(super) fn holder<'a>(cards: &'a [Card], folder: &Path) -> Option<&'a Card> {
     cards
         .iter()
         .filter_map(|c| {

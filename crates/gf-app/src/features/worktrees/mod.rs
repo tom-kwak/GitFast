@@ -1077,6 +1077,11 @@ impl State {
         self.cards.iter().find(|c| c.tree.path == path)
     }
 
+    /// The branch (or commit) of the tree that holds `folder`.
+    pub fn tree_name(&self, folder: &Path) -> Option<String> {
+        agents::holder(&self.cards, folder).map(Card::name)
+    }
+
     /// The shells of the agents working in the tree at `path`.
     pub fn agent_shells(&self, path: &Path) -> Vec<u64> {
         let Some(card) = self.cards.iter().find(|c| c.tree.path == path) else {

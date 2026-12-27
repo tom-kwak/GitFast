@@ -17,6 +17,7 @@ gf-git = { path = "crates/gf-git" }
 # gf-flow = { path = "crates/gf-flow" }
 gf-agent = { path = "crates/gf-agent" }
 gf-macos-menu = { path = "crates/gf-macos-menu" }
+gf-macos-notify = { path = "crates/gf-macos-notify" }
 gf-macos-quit = { path = "crates/gf-macos-quit" }
 gf-macos-runloop = { path = "crates/gf-macos-runloop" }
 gf-hosting = { path = "crates/gf-hosting" }
