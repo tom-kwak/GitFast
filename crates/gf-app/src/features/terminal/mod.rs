@@ -1692,6 +1692,12 @@ impl State {
             .map(|a| (a.id.clone(), a.prompts()))
     }
 
+    /// How long ago the turn of the agent in shell `id` began.
+    pub fn agent_turn_age(&self, id: u64, now: Instant) -> Option<Duration> {
+        let began = self.session(id).and_then(Session::agent)?.prompted()?;
+        Some(now.duration_since(began))
+    }
+
     /// What the agent in shell `id` is doing; `None` without one.
     pub fn agent_activity(&self, id: u64) -> Option<gf_agent::Activity> {
         self.session(id)

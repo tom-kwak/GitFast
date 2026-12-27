@@ -17,7 +17,8 @@ gf 내장 터미널에서 직접 실행한 Claude Code, Codex, GitHub Copilot CL
 | `bin/gf-agent-hook.rs` | hook 브리지 |
 | `install.rs` | 에이전트 설정에 hook 넣기·빼기 |
 | `title.rs`, `history.rs`, `outside.rs` | 작업 이름, 세션 기록, gf 밖에서 실행한 세션(§11) |
-| `gf-app/src/app/agents.rs` | 소켓 구독, 이벤트 → 셸, 설치·제거, 턴 스냅샷, 창 알림 |
+| `gf-app/src/app/agents.rs` | 소켓 구독, 이벤트 → 셸, 설치·제거, 턴 스냅샷 |
+| `app/agent_notices.rs` | 시스템 알림(§4.4) |
 | `app/agent_sessions.rs`, `app/permission_watch.rs` | 이어가기, hook이 알리지 않는 권한 거절 확인 |
 | `features/terminal`, `features/worktrees/agents.rs`, `worktrees/recap.rs` | 셸마다의 `agent` 상태, 카드 표시, 카드 hover 요약 |
 
@@ -112,7 +113,7 @@ Codex는 백그라운드 서버(`codex app-server`) 하나에서 모든 터미�
 - **상태줄**은 알림 전용입니다. 가장 급한 하나만 보이고 누르면 그 셸로 갑니다. 에이전트가 둘 이상이면(대기 중 포함) `·N ▾`를 붙이고, 누르면 급한 순서의 목록(`agent_menu`, `:agents`)에서 고릅니다. 목록은 연 순간의 상태입니다: 고르는 중에 순서가 바뀌지 않게 갱신하지 않습니다. 연결된 에이전트 없이 CLI만 설치돼 있으면 AGENTS 화면을 볼 때까지 `✦ connect agent`를 보입니다(`agents_seen`).
 - **hook 전 표시**: Codex는 첫 프롬프트에서야 `SessionStart`를 보냅니다(0.179.0). 그 전에는 셸을 차지한 프로그램 이름으로 `○ ready`를 보입니다(`Session::quiet_agent_card`). 연결하지 않은 에이전트에는 보이지 않습니다. hook이 오지 않아도 타이틀 앞에서 작업 기호(`Provider::busy_marks`)가 돌면 작업 중으로 보입니다(`title::busy`).
 - **제품 마크**(`widgets::agent_logo`)는 브랜드 색 그대로 그립니다. "색은 토큰만"의 예외이고 출처는 `assets/agents/NOTICE.md`에 있습니다. SVG 핸들은 한 번만 만듭니다(매 프레임 만들면 바이트를 매번 해시).
-- **gf가 뒤에 있을 때**는 `request_user_attention`을 보냅니다: 권한 요청은 `Critical`, 턴 끝은 `Informational`. 알림 센터 배너는 앱 서명이 필요해 아직 없습니다.
+- **gf가 뒤에 있을 때**는 macOS 배너를 보내고(§4.4), 배너를 띄울 수 없으면 `request_user_attention`을 보냅니다: 권한 요청은 `Critical`, 턴 끝은 `Informational`.
 
 ### 4.1 상태 전이의 함정
 
@@ -138,6 +139,17 @@ Claude의 `PermissionDenied` hook은 자동 모드의 분류기가 거절할 때
 
 - 이벤트의 프롬프트와 코드는 **메모리에만** 둡니다. 로그에는 제공자, 셸 ID, 이벤트 종류만 남깁니다. 디스크에 쓰는 것은 에이전트가 정한 세션 타이틀뿐입니다(§11).
 - 대화 기록 파일은 읽기만 하고 복사하거나 로그에 남기지 않습니다.
+
+### 4.4 시스템 알림 (macOS)
+
+`app/agent_notices.rs`가 무엇을 언제 알릴지 정하고, `platform/notify.rs` → `gf-macos-notify`가 띄웁니다. 설정은 Settings → AGENTS의 NOTIFICATIONS(`terminal.agent_notices`)입니다.
+
+- 답을 기다릴 때는 소리와 함께, 턴 끝은 30초 넘게 걸린 턴만 소리 없이 알립니다. 짧은 턴, 권한이 없는 경우, 앱 번들이 아닌 실행(`cargo run`), Windows는 `request_user_attention`으로 대신합니다.
+- **배너마다 새 id를 씁니다.** 알림 센터에 남은 것과 같은 id로 보내면 macOS는 내용만 조용히 고치고 배너와 소리를 내지 않습니다. 셸마다 하나만 두는 일은 이전 것을 지워서 합니다.
+- **배너에 에이전트가 쓴 글을 넣지 않습니다**(명령, 경로, 질문). 잠금 화면에 보이고 시스템이 보관합니다(§4.3). 도구 이름까지만 씁니다.
+- ad-hoc 서명으로도 뜨고, 다시 서명한 빌드로 바꿔도 권한이 남습니다(Darwin 25.5, 1회 확인). `/private/tmp`에서 실행한 앱은 권한 창 없이 거절됐습니다. 확인은 `scripts/install-dev.sh`로 설치한 gf Dev로 합니다.
+- 권한 요청은 오류로 끝나도 사용자가 그 뒤에 허용할 수 있습니다. 결과를 기억하지 않고 배너마다 권한 상태를 읽습니다.
+- 허용·거부 버튼은 두지 않습니다. 요청 내용을 보지 않고 승인하게 됩니다.
 
 ## 6. 보류한 것
 

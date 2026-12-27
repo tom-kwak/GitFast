@@ -36,6 +36,7 @@ cargo test --workspace
 | `gf-test-support` | 테스트용 임시 저장소 `TestRepo` | |
 | `gf-macos-quit` | macOS `applicationShouldTerminate:` | 워크스페이스가 `unsafe_code = "forbid"`라 따로 둔 크레이트입니다. 다른 코드를 넣지 않습니다 |
 | `gf-macos-menu` | macOS 메뉴 막대(NSMenu) | 같은 이유로 따로 둔 크레이트입니다. 메뉴 내용은 넣지 않습니다(`features/menu_bar`에 있음) |
+| `gf-macos-notify` | macOS 알림 센터 배너 | 같은 이유로 따로 둔 크레이트입니다. 무엇을 알릴지는 `gf-app/src/app/agent_notices.rs`에 있음 |
 | `gf-macos-runloop` | macOS UI 스레드가 붙잡힌 시간 | 같은 이유로 따로 둔 크레이트입니다. 기준과 로그는 `gf-app/src/app/stall.rs`에 있음 |
 | `gf-app` | iced 앱(바이너리) | git 로직을 넣지 않습니다 |
 | `gf-commands`, `gf-flow`, `gf-auth` | M5·M6·M7용 빈 자리 | 쓰기 시작할 때 루트 `Cargo.toml`의 주석을 풉니다 |

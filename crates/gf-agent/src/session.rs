@@ -84,6 +84,8 @@ pub struct Session {
     boundary: Option<u64>,
     /// How many prompts the main agent took in.
     prompts: u64,
+    /// When it took in the last one.
+    prompted: Option<Instant>,
 }
 
 impl Session {
@@ -105,6 +107,7 @@ impl Session {
             in_turn: false,
             boundary: None,
             prompts: 0,
+            prompted: None,
         };
         session.apply(event, now);
         session
@@ -114,6 +117,11 @@ impl Session {
     /// a late one it dropped does not count.
     pub fn prompts(&self) -> u64 {
         self.prompts
+    }
+
+    /// When the current or last turn began; `None` when gf did not see it.
+    pub fn prompted(&self) -> Option<Instant> {
+        self.prompted
     }
 
     /// Takes in an event of this session. Returns whether anything shown
@@ -160,6 +168,7 @@ impl Session {
             }
             (EventKind::PromptSubmitted, None) => {
                 self.prompts += 1;
+                self.prompted = Some(now);
                 self.subagents.retain(|s| s.running);
                 self.clear_steps();
                 self.message = None;

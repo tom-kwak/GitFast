@@ -13,6 +13,7 @@
 //! - [`mono_font`], [`window_settings`]: the font, the main window (icon)
 //! - [`open_url`], [`GIT_DOWNLOAD_URL`]: the browser, where to get git
 //! - [`editors`]: finding installed editors and opening folders and files in them
+//! - [`notify`]: banners in the system's notification center
 //! - [`quit`]: the system's own ways to quit (macOS menu, Dock, logout)
 //! - [`terminal_shell`], [`terminal_locale`], [`terminal_images`]: the shell in the terminal
 //!   panel, its locale and whether it shows images
@@ -21,6 +22,7 @@
 pub mod editors;
 pub mod keys;
 pub mod menu;
+pub mod notify;
 pub mod quit;
 pub mod run_loop;
 pub mod update;
