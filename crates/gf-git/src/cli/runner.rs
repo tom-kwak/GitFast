@@ -334,6 +334,11 @@ impl GitRunner {
         process.creation_flags(gf_core::tool_path::CREATE_NO_WINDOW);
 
         let mut child = process.spawn().map_err(|e| match e.kind() {
+            // Starting in a folder that is gone fails as if git were (Unix),
+            // or with a kind of its own (Windows).
+            _ if let Some(cwd) = cmd.cwd.as_ref().filter(|cwd| !cwd.is_dir()) => {
+                GfError::Other(format!("folder not found: {}", cwd.display()))
+            }
             std::io::ErrorKind::NotFound => {
                 GfError::Other(format!("git executable not found: {}", self.git.display()))
             }
