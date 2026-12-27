@@ -286,6 +286,24 @@ async fn rejects_non_repository() {
     assert!(matches!(err, GfError::NotARepository(_)), "{err}");
 }
 
+#[tokio::test]
+async fn a_missing_folder_is_not_taken_for_a_missing_git() {
+    let repo = TestRepo::new(); // only for its isolated env
+    let gone = repo.path().join("gone");
+    let err = Repository::open(&gone, runner(&repo)).await.unwrap_err();
+    assert_eq!(
+        err.to_string(),
+        format!("folder not found: {}", gone.display())
+    );
+
+    let no_git = runner(&repo).with_git_path(repo.path().join("no-git"));
+    let err = Repository::open(repo.path(), no_git).await.unwrap_err();
+    assert!(
+        err.to_string().starts_with("git executable not found"),
+        "{err}"
+    );
+}
+
 fn tempfile_dir() -> tempfile::TempDir {
     tempfile::tempdir().unwrap()
 }
