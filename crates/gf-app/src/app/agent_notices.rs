@@ -227,7 +227,6 @@ pub(super) fn clicks() -> impl Stream<Item = Message> {
 
 #[cfg(test)]
 mod tests {
-    use super::super::ui_sweep::Ui;
     use super::*;
     use gf_agent::Activity::{Asking, Ended, Waiting, Working};
     use gf_agent::Ask;
@@ -288,6 +287,7 @@ mod tests {
     #[test]
     fn a_banner_goes_once_the_agent_has_its_answer() {
         use super::super::Shortcut;
+        use super::super::ui_sweep::Ui;
         use crate::features::settings_view;
         if !notify::AVAILABLE {
             return;
