@@ -11947,7 +11947,7 @@ fn shots_of_agent_logos() {
     std::fs::create_dir_all(&dir).expect("shot dir");
     let runtime = tokio::runtime::Runtime::new().expect("runtime");
     let _entered = runtime.enter();
-    let keys = ["claude", "codex", "copilot"];
+    let keys = ["claude", "codex", "copilot", "antigravity"];
     let row = |key: &str| AgentRow {
         provider: gf_agent::provider::find(key).expect("provider"),
         file: PathBuf::from("settings.json"),
@@ -11969,12 +11969,12 @@ fn shots_of_agent_logos() {
             ui.app.settings.terminal.agents_seen = true;
             ui.app.settings_page.agents = keys.iter().map(|k| row(k)).collect();
 
-            // A tree per agent: the main one and two linked trees.
+            // A tree per agent: the main one and three linked trees.
             let root = tempfile::tempdir().expect("trees");
             let base = root.path().canonicalize().expect("real path");
             let main = ui.fixture.repo.path().canonicalize().expect("real path");
             let mut trees = vec![main];
-            for name in ["login", "search"] {
+            for name in ["login", "search", "totals"] {
                 let tree = base.join(name);
                 let at = tree.to_str().expect("path").to_owned();
                 ui.fixture
@@ -11999,10 +11999,23 @@ fn shots_of_agent_logos() {
                         provider: (*key).into(),
                         terminal: Some(id.to_string()),
                         sent: None,
-                        payload: format!(
-                            r#"{{"session_id":"s{i}","cwd":"{}","hook_event_name":"PreToolUse","tool_name":"Bash","tool_input":{{"command":"cargo test"}}}}"#,
-                            trees[i].display()
-                        )
+                        payload: if *key == "antigravity" {
+                            serde_json::json!({
+                                "conversationId": format!("s{i}"),
+                                "cwd": trees[i],
+                                "hookEventName": "PreToolUse",
+                                "toolCall": {"name": "run_command", "args": {"CommandLine": "cargo test"}},
+                            })
+                        } else {
+                            serde_json::json!({
+                                "session_id": format!("s{i}"),
+                                "cwd": trees[i],
+                                "hook_event_name": "PreToolUse",
+                                "tool_name": "Bash",
+                                "tool_input": {"command": "cargo test"},
+                            })
+                        }
+                        .to_string()
                         .into_bytes(),
                     }))
                     .await;
@@ -12338,6 +12351,7 @@ async fn shots_of_an_outdated_agent_hook() {
             row("claude", HookState::Outdated("gf-agent-hook".into())),
             row("codex", HookState::Installed("gf-agent-hook".into())),
             row("copilot", HookState::Absent),
+            row("antigravity", HookState::Absent),
         ];
         ui.app.settings_page.agents = rows.clone();
         ui.settle();
@@ -13262,7 +13276,7 @@ fn an_agent_session_is_remembered_by_its_title_and_can_be_continued() {
         assert!(ui.shows("✦ claude"));
         let _ = ui.click("▾").await;
         assert!(ui.shows("Fix the login"));
-        assert!(ui.shows("new claude session"));
+        assert!(ui.shows("Claude"), "to start another");
         let _ = ui.send(Message::Menu(context_menu::Message::Close)).await;
 
         // The agent deleted it: said so, and off the list.

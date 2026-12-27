@@ -1034,15 +1034,11 @@ impl State {
             .iter()
             .zip('1'..='9')
             .map(|(&key, n)| {
-                let name = gf_agent::provider::find(key).map_or(key, |p| p.name);
+                let (badge, name) =
+                    gf_agent::provider::find(key).map_or((key, key), |p| (p.badge, p.name));
                 Entry::item(
                     n,
-                    // Told apart from the sessions below it.
-                    if past.is_empty() {
-                        key.to_owned()
-                    } else {
-                        format!("new {key} session")
-                    },
+                    badge,
                     format!("{name} in a new shell of this worktree"),
                     Message::Act(Action::StartAgent(Some(key))),
                 )
@@ -1619,9 +1615,10 @@ impl State {
                 // Other agents in the tree, then which agent works here and
                 // how long it is in its state, as the tree's own tag above.
                 let others = (on.others > 0).then(|| format!("+{}", on.others));
+                let badge = a.badge();
                 let age = a.age(Instant::now());
                 let right_cols = others.as_deref().map_or(0, |o| columns(o) + 1)
-                    + columns(a.key)
+                    + columns(&badge)
                     + 2
                     + if widgets::agent_logo::has(a.key) {
                         2
@@ -1653,12 +1650,7 @@ impl State {
                         widgets::agent_logo(t, a.key)
                             .map(|logo| logo.width(t.small()).height(t.small()).into()),
                     )
-                    .chain([widgets::name_tag(
-                        t,
-                        format::capitalized(a.key),
-                        Some(age),
-                        color,
-                    )])
+                    .chain([widgets::name_tag(t, badge, Some(age), color)])
                     // Another agent in the same tree.
                     .chain(can_start.then(|| {
                         start(
@@ -3213,7 +3205,7 @@ mod tests {
         };
         let shown = labels(&menu);
         assert_eq!(shown.len(), 1 + 10, "the latest ones");
-        assert_eq!(shown[..2], ["1 new claude session", "2 task 0"]);
+        assert_eq!(shown[..2], ["1 Claude", "2 task 0"]);
         assert_eq!(shown[8..], ["9 task 7", "  task 8", "  task 9"]);
         let Entry::Item { on, .. } = &menu.entries[2] else {
             panic!("a session");
@@ -3390,7 +3382,7 @@ mod tests {
         assert_eq!(
             labels(&menu),
             // Used outside gf after gf's last prompt: that counts.
-            ["1 new claude session", "2 in gf", "3 newer", "4 older"]
+            ["1 Claude", "2 in gf", "3 newer", "4 older"]
         );
         let marked: Vec<_> = menu
             .entries

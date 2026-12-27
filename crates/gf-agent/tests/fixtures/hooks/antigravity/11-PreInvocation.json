@@ -1,0 +1,15 @@
+{
+  "artifactDirectoryPath": "/Users/me/.gemini/antigravity-cli/brain/11111111-1111-4111-8111-111111111111",
+  "conversationId": "11111111-1111-4111-8111-111111111111",
+  "cwd": "/work/repo",
+  "hookEventName": "PreInvocation",
+  "initialNumSteps": 4,
+  "invocationNum": 0,
+  "lastUserInput": "Use invoke_subagent to start one subagent that reads a.txt and reports it. Then ask me with ask_question which color I like.",
+  "modelName": "gemini-helium-high",
+  "rootConversationId": "11111111-1111-4111-8111-111111111111",
+  "transcriptPath": "/Users/me/.gemini/antigravity-cli/brain/11111111-1111-4111-8111-111111111111/.system_generated/logs/transcript_full.jsonl",
+  "workspacePaths": [
+    "/work/repo"
+  ]
+}

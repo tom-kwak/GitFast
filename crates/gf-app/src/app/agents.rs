@@ -218,6 +218,44 @@ impl App {
                 .and_then(|home| permission_watch::Request::copilot(&home, &event.session)),
             _ => None,
         };
+        self.take_agent_event(id, provider, &event, request, &envelope.payload)
+    }
+
+    /// Takes what the agent in shell `id` told its terminal (OSC 7501).
+    pub(super) fn on_agent_status(&mut self, id: u64) -> Task<Message> {
+        let Some(tab) = self.tabs.iter_mut().find(|t| t.terminal.owns(id)) else {
+            return Task::none();
+        };
+        let now = Instant::now();
+        let before = tab.terminal.reported(id, now);
+        let Some((provider, event)) = tab.terminal.take_status(id) else {
+            // Without hooks, the report alone calls the user.
+            let Some((provider, after, turn)) = tab.terminal.reported(id, now) else {
+                return Task::none();
+            };
+            let before = before.map(|(_, activity, _)| activity);
+            return Call::on(before.as_ref(), Some(&after), turn)
+                .map_or_else(Task::none, |call| self.call_back(id, provider.key, call));
+        };
+        tracing::debug!(
+            agent = provider.key,
+            shell = id,
+            kind = event.kind.name(),
+            "agent status"
+        );
+        self.take_agent_event(id, provider, &event, None, &[])
+    }
+
+    /// Hands an agent's event to shell `id`, and does what follows from it.
+    /// `payload`: the hook input it was read from.
+    fn take_agent_event(
+        &mut self,
+        id: u64,
+        provider: &'static gf_agent::Provider,
+        event: &gf_agent::AgentEvent,
+        request: Option<permission_watch::Request>,
+        payload: &[u8],
+    ) -> Task<Message> {
         let active = self.active;
         if let Some((i, tab)) = self
             .tabs
@@ -232,7 +270,7 @@ impl App {
             let prompts = tab.terminal.agent_prompts(id);
             let changed =
                 tab.terminal
-                    .agent_event(id, provider, &event, i == active, Instant::now());
+                    .agent_event(id, provider, event, i == active, Instant::now());
             // A prompt the main agent took in (not a late one it dropped)
             // starts what its turn changes.
             let took = tab.terminal.agent_prompts(id);
@@ -271,7 +309,7 @@ impl App {
                 self.refresh_agent_cards();
             }
             let remember = if prompted && event.kind == gf_agent::EventKind::PromptSubmitted {
-                self.remember_agent_session(provider, &event, &envelope.payload, id)
+                self.remember_agent_session(provider, event, payload, id)
             } else {
                 Task::none()
             };
@@ -756,7 +794,7 @@ fn agent_button(
 
 /// The agent's name as the status line writes it (`Claude`).
 fn agent_name(card: &AgentCard) -> String {
-    crate::widgets::format::capitalized(card.key)
+    card.badge()
 }
 
 /// Its task and what it does now, in a line.

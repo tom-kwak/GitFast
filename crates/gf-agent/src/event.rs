@@ -9,6 +9,8 @@ use serde_json::Value;
 
 use crate::provider::Provider;
 
+mod antigravity;
+
 /// Longest tool summary, in characters.
 const SUMMARY_CHARS: usize = 80;
 /// Longest message kept from an agent, in characters.
@@ -54,6 +56,8 @@ pub enum EventKind {
     /// A notice that it waits for the user on something else: a dialog of
     /// its own or of an MCP server (what the notice says).
     InputAsked(Option<String>),
+    /// The user answered what it waited for.
+    Answered,
     SubagentStarted,
     SubagentStopped {
         message: Option<String>,
@@ -62,6 +66,9 @@ pub enum EventKind {
     TurnEnded {
         message: Option<String>,
     },
+    /// It stopped until what it runs in the background is done, and goes on
+    /// by itself then: the turn is not over.
+    TurnPaused,
     /// The turn was cut short (interrupt, API failure): it ended, and what
     /// it ran in the background did not report that it stopped.
     TurnAborted {
@@ -81,9 +88,11 @@ impl EventKind {
             Self::ToolFailed(_) => "tool failed",
             Self::PermissionAsked(_) => "permission asked",
             Self::InputAsked(_) => "input asked",
+            Self::Answered => "answered",
             Self::SubagentStarted => "subagent started",
             Self::SubagentStopped { .. } => "subagent stopped",
             Self::TurnEnded { .. } => "turn ended",
+            Self::TurnPaused => "turn paused",
             Self::TurnAborted { .. } => "turn aborted",
             Self::SessionEnded => "session ended",
         }
@@ -105,6 +114,27 @@ pub struct Tool {
     pub question: Option<String>,
 }
 
+impl Tool {
+    /// The tool an agent asks for in a line of its own words:
+    /// `Approve Bash: cargo test` (Antigravity CLI's status report).
+    pub fn asked_for(line: &str) -> Self {
+        let line = first_line(line);
+        // Any other line is a question of the agent's own ("Trust this
+        // folder?").
+        let tool = line.strip_prefix("Approve ");
+        let question = tool.is_none().then(|| line.to_owned());
+        let line = tool.unwrap_or(line);
+        let (name, subject) = line.split_once(": ").unwrap_or((line, ""));
+        Self {
+            name: name.to_owned(),
+            summary: clip(format!("{name} {subject}").trim_end(), SUMMARY_CHARS),
+            files: Vec::new(),
+            spawns: false,
+            question,
+        }
+    }
+}
+
 /// Notices of a dialog that waits for the user: an MCP server's form or
 /// link, and what the agent itself has to ask.
 const INPUT_NOTICES: [&str; 3] = [
@@ -116,7 +146,10 @@ const INPUT_NOTICES: [&str; 3] = [
 /// Reads one hook input. `None` for events gf does not use or JSON that is
 /// not a hook input.
 pub fn parse(provider: &Provider, payload: &[u8]) -> Option<AgentEvent> {
-    let raw: Value = serde_json::from_slice(payload).ok()?;
+    let mut raw: Value = serde_json::from_slice(payload).ok()?;
+    if provider.key == "antigravity" {
+        raw = antigravity::common(&raw)?;
+    }
     // Codex can import Claude Code's hooks into its own settings, gf's
     // included, and then reports every event a second time as Claude's.
     if provider.key == "claude" && from_codex(&raw) {
@@ -177,6 +210,11 @@ pub fn parse(provider: &Provider, payload: &[u8]) -> Option<AgentEvent> {
         EventKind::SessionEnded
     } else {
         return None;
+    };
+    let kind = if provider.key == "antigravity" {
+        antigravity::kind(kind, &raw, subagent.is_some())?
+    } else {
+        kind
     };
     let prompt = (kind == EventKind::PromptSubmitted)
         .then(|| crate::title::asked(text(&raw, "prompt")?))
@@ -330,7 +368,7 @@ pub(crate) fn clip(s: &str, max: usize) -> String {
 #[cfg(test)]
 mod tests {
     use super::*;
-    use crate::provider::{CLAUDE, CODEX, COPILOT};
+    use crate::provider::{ANTIGRAVITY, CLAUDE, CODEX, COPILOT};
     use serde_json::json;
 
     fn event(provider: &Provider, raw: Value) -> Option<AgentEvent> {
@@ -491,6 +529,89 @@ mod tests {
             // Codex imports no other agent's hooks: these are its own.
             assert!(event(&COPILOT, raw).is_some());
         }
+    }
+
+    // As Antigravity CLI 1.6.4 sends them.
+    #[test]
+    fn antigravity_input_reads_like_the_others() {
+        let hook = |name: &str, extra: Value| {
+            let common = json!({
+                "conversationId": "c", "rootConversationId": "c", "cwd": "/work/repo",
+                "hookEventName": name, "lastUserInput": "fix it",
+                "transcriptPath": "/h/.gemini/antigravity-cli/brain/c/transcript.jsonl",
+            });
+            with(common, extra)
+        };
+        let kind = |raw| event(&ANTIGRAVITY, raw).map(|e| e.kind);
+        let call = |name: &str, args: Value| json!({"toolCall": {"name": name, "args": args}});
+
+        let edit = hook(
+            "PreToolUse",
+            call(
+                "edit_file",
+                json!({"Path": "/work/repo/src/a.rs", "Target": "x"}),
+            ),
+        );
+        let Some(EventKind::ToolStarted(tool)) = kind(edit) else {
+            panic!("tool start");
+        };
+        assert_eq!(tool.summary, "edit_file src/a.rs");
+        assert_eq!(tool.files, [PathBuf::from("/work/repo/src/a.rs")]);
+        let mut failed = hook(
+            "PostToolUse",
+            call(
+                "run_command",
+                json!({"CommandLine": "cargo test", "toolSummary": "Test"}),
+            ),
+        );
+        failed["error"] = "no".into();
+        assert!(matches!(
+            kind(failed),
+            Some(EventKind::ToolFailed(tool)) if tool.summary == "run_command cargo test"
+        ));
+
+        let prompt = event(
+            &ANTIGRAVITY,
+            hook("PreInvocation", json!({"invocationNum": 0})),
+        );
+        assert_eq!(prompt.and_then(|e| e.prompt).as_deref(), Some("fix it"));
+        let again = hook("PreInvocation", json!({"invocationNum": 1}));
+        assert_eq!(kind(again), None);
+
+        let stop = |reason: &str, idle: bool| {
+            kind(hook(
+                "Stop",
+                json!({"terminationReason": reason, "fullyIdle": idle}),
+            ))
+        };
+        assert_eq!(
+            stop("NO_TOOL_CALL", true),
+            Some(EventKind::TurnEnded { message: None })
+        );
+        assert_eq!(stop("NO_TOOL_CALL", false), Some(EventKind::TurnPaused));
+        assert_eq!(
+            stop("USER_CANCELED", true),
+            Some(EventKind::TurnAborted { message: None })
+        );
+
+        // The app and the IDE run the same hooks.
+        for app in ["antigravity", "antigravity-ide"] {
+            let path = format!("/h/.gemini/{app}/brain/c/transcript.jsonl");
+            assert_eq!(
+                kind(hook("SessionStart", json!({"transcriptPath": path}))),
+                None
+            );
+        }
+    }
+
+    #[test]
+    fn a_tool_is_read_from_the_line_that_asks_for_it() {
+        let summary = |line| Tool::asked_for(line).summary;
+        assert_eq!(summary("Approve Bash: touch a: b"), "Bash touch a: b");
+        assert_eq!(summary("Trust this folder?"), "Trust this folder?");
+        let question = |line| Tool::asked_for(line).question;
+        assert_eq!(question("Approve Bash: touch a: b"), None);
+        assert!(question("Trust this folder?").is_some(), "no tool");
     }
 
     #[test]

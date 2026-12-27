@@ -101,6 +101,13 @@ pub struct AgentCard {
 }
 
 impl AgentCard {
+    /// Its agent's short name, beside its mark.
+    pub fn badge(&self) -> String {
+        gf_agent::provider::find(self.key)
+            .map_or(self.key, |p| p.badge)
+            .to_owned()
+    }
+
     /// The line's text: what it does, else the state in a word.
     pub fn text(&self) -> &str {
         if self.status.is_empty() {

@@ -175,6 +175,36 @@ fn a_copilot_subagent_belongs_to_the_session_that_started_it() {
 }
 
 #[test]
+fn an_antigravity_turn_goes_on_after_its_subagent() {
+    let (kinds, session) = replay(&provider::ANTIGRAVITY);
+    let EventKind::ToolStarted(spawn) = &kinds[2] else {
+        panic!("{:?}", kinds[2]);
+    };
+    assert!(spawn.spawns);
+    assert_eq!(spawn.summary, "invoke_subagent File Reader");
+    assert!(kinds.contains(&EventKind::SubagentStarted));
+    // It stopped for the subagent, and the prompt after that is no new one.
+    assert!(kinds.contains(&EventKind::TurnPaused));
+    let prompts = kinds.iter().filter(|k| **k == EventKind::PromptSubmitted);
+    assert_eq!(prompts.count(), 3, "the user's, the subagent's, going on");
+    assert_eq!(session.prompts(), 1);
+    assert!(kinds.iter().any(|k| matches!(
+        k,
+        EventKind::PermissionAsked(Some(tool))
+            if tool.question.as_deref() == Some("Which color do you like?")
+    )));
+    assert_eq!(session.activity, Activity::Waiting);
+    assert_eq!(session.subagents.len(), 1);
+    assert_eq!(session.running_subagents(), 0);
+    assert!(
+        session
+            .prompt
+            .is_some_and(|p| p.starts_with("Use invoke_subagent"))
+    );
+    assert_eq!(session.cwd, Some(PathBuf::from("/work/repo")));
+}
+
+#[test]
 fn copilot_asks_through_its_notification() {
     let parse = |payload: &[u8]| event::parse(&provider::COPILOT, payload).expect("Copilot hook");
     let start = parse(include_bytes!(

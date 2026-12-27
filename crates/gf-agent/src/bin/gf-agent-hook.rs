@@ -5,7 +5,8 @@
 //! background server (Codex) runs its hooks there, with the environment of
 //! whatever shell started the server: its events go to every running gf,
 //! which drops those of sessions not in its shells. A session in the
-//! background (`claude --bg`) is in no shell: its events go nowhere. It
+//! background (`claude --bg`, `agy --server`) is in no shell: its events go
+//! nowhere. It
 //! always exits 0 and prints nothing, because an agent reads a hook's exit
 //! code and output as instructions (exit 2 blocks a tool call).
 
@@ -47,6 +48,9 @@ fn forward() {
     {
         return;
     }
+    if known.is_some_and(|p| p.needs_terminal) && !in_terminal() {
+        return;
+    }
     let endpoint = std::env::var_os(SOCKET_ENV).map(PathBuf::from);
     let published = known
         .filter(|p| p.shared_server)
@@ -74,6 +78,12 @@ fn forward() {
         envelope.terminal = None;
         transport::send_published(&dir, told.as_deref(), &envelope);
     }
+}
+
+/// Whether this process has a terminal: what a background server runs has
+/// none. Taken to be so where the system does not tell.
+fn in_terminal() -> bool {
+    !cfg!(unix) || std::fs::File::open("/dev/tty").is_ok()
 }
 
 /// Where running gfs publish their sockets: this file is
