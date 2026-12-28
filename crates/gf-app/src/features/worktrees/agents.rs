@@ -88,6 +88,9 @@ pub struct AgentCard {
     /// Its name, which other agents write to: `codex@main`, or `codex@main#2`
     /// while another has that. `None` while no message can reach it.
     pub address: Option<String>,
+    /// It has none as it works in another repository than its card's: a
+    /// submodule, or a clone inside the tree.
+    pub elsewhere: bool,
 }
 
 impl AgentCard {
@@ -130,7 +133,11 @@ impl AgentCard {
 
     /// Why it has no name.
     pub fn unnamed(&self) -> &'static str {
-        "messages are off in Settings → AGENTS"
+        if self.elsewhere {
+            "it works in another repository"
+        } else {
+            "messages are off in Settings → AGENTS"
+        }
     }
 
     /// What it is about, for where one text is all there is room for: the
@@ -226,6 +233,7 @@ mod tests {
             turn_files: None,
             waiting: 0,
             address: None,
+            elsewhere: false,
         }
     }
 
@@ -248,6 +256,8 @@ mod tests {
         let mut a = agent(1, "/r", AgentState::Waiting, 1);
         assert_eq!((a.title(), a.number()), ("Claude".into(), None));
         assert!(a.unnamed().contains("AGENTS"));
+        a.elsewhere = true;
+        assert!(a.unnamed().contains("another repository"));
         a.key = "antigravity";
         assert_eq!(a.name(), "Agy");
         a.key = "claude";

@@ -303,7 +303,7 @@ Another AI agent sent you this through gf. The user lets you answer it with gf's
 - 본문의 `<gf-message`·`</gf-message`는 `&lt;`로 바꾸고 제어 문자는 뺍니다(`mail::harmless`). 아니면 본문이 태그를 닫고 사용자의 말인 척하거나 터미널을 조작합니다.
 - **붙여넣기(`BackendCommand::Paste`)와 Return(`Write`)을 나눠** 보냅니다. 한 번에 쓰면 입력창에 글만 남고 제출되지 않습니다. 간격은 150ms에 길이만큼 더합니다(16KB를 네 CLI에서 확인). bracketed paste가 꺼져 있으면 줄바꿈을 빈칸으로 바꿉니다.
 - 여러 개가 기다렸으면 16KiB까지 한 프롬프트로 묶습니다. 턴마다 토큰이 듭니다.
-- `gf-message`를 `title::NOTICE_TAGS`에 넣습니다. 빼면 카드의 마지막 요청이 메시지로 바뀌고, 메시지가 사용자의 개입으로 세어져 6번 한도(§12.4)가 걸리지 않습니다.
+- `gf-message`를 `title::NOTICE_TAGS`에 넣습니다. 빼면 카드의 마지막 요청이 메시지로 바뀌고, 메시지가 사용자의 개입으로 세어져 6번 한도(§12.4)가 걸리지 않습니다. Claude Code(2.1.358)는 붙여넣은 글을 `<pasted_content id="…">`로 감싸 hook에 넘기므로 벗기고 봅니다(`title::by_user`). `pasted_content`를 `NOTICE_TAGS`에 넣으면 사용자가 붙여넣은 프롬프트까지 알림이 됩니다. Codex와 Copilot은 감싸지 않습니다. Antigravity는 확인하지 않았습니다.
 
 | 받는 쪽 | 동작 |
 |---|---|
@@ -327,13 +327,13 @@ Another AI agent sent you this through gf. The user lets you answer it with gf's
 - 셸이 프롬프트에 있으면 입력하지 않습니다. 셸이 본문을 명령으로 실행합니다. Windows에서는 확인할 수 없어 `SessionEnd`만 믿습니다.
 - 본문을 넣은 뒤 Return 전에 권한 창이 뜨면 Return만 미룹니다(`submit_message`). 그 사이 사용자가 글을 이어 쓰면 Return을 누르지 않고 사용자에게 맡깁니다. Return 전에는 다음 메시지를 넣지 않습니다(`Session::message_typed`).
 - 에이전트가 브랜치를 바꿔도 메시지를 보낸 적이 있는 옛 주소는 세션이 끝날 때까지 그 에이전트의 것입니다(`Member::formerly`). 아니면 답장이 거절되거나 그 자리에 새로 온 에이전트에게 갑니다. `reply_to`는 에이전트가 자주 빼먹어 주소를 찾는 데 쓰지 않습니다.
-- 저장소는 `Repository::common_dir`로, 주소의 브랜치는 열린 탭과 워크트리 카드로 압니다. 패널이 숨어 있으면 카드를 읽지 않으므로, 탭이 없는 워크트리의 에이전트는 그동안 목록에 없습니다.
+- 저장소는 에이전트의 폴더에서 `.git`을 찾아(`gf_git::common_dir_of`, UI 스레드 밖) `Repository::common_dir`와 비교합니다. 폴더 경로만 보면 트리 안의 서브모듈이나 다른 클론도 같은 저장소가 됩니다. 폴더를 옮긴 에이전트는 찾는 동안 옛 자리에 둡니다(`Holder`). 아니면 기다리던 메시지를 잃습니다. 주소의 브랜치는 열린 탭과 워크트리 카드로 압니다. 패널이 숨어 있으면 카드를 읽지 않으므로, 탭이 없는 워크트리의 에이전트는 그동안 목록에 없습니다.
 - 세션이 끝나거나 저장소를 떠나면 그 세션의 메시지와 허용도 사라집니다.
 
 ### 12.4 승인과 한도
 
 - **에이전트의 `[ Enable ]`이 메시지의 허락입니다.** hook과 MCP 서버를 함께 넣고 빼며, 첫 대화를 따로 묻지 않습니다(사용자 결정). 한 번 허락한 것을 또 묻게 되고, 자리를 비운 사이에는 답할 사람이 없어 두 에이전트가 멈춥니다.
-- CLI에서도 gf의 도구를 모두 미리 허용합니다. `Confirm::change`가 허용할 도구를 알립니다.
+- CLI에서도 gf의 도구를 모두 미리 허용합니다. `Confirm::change`가 허용할 도구를 알립니다. 키는 hook만 묻던 때의 `agent-hook`이 아니라 `agent-messages`입니다. 그때 "don't ask again"을 고른 사용자는 메시지를 허락한 적이 없습니다.
 - 이 결정의 대가: 시키지 않은 메시지도 바로 전달되고, 권한 확인을 끈 에이전트가 받으면 그에 따른 작업도 확인 없이 실행됩니다. 그래서 아래 두 가지는 유지합니다.
 - 메시지는 사용자의 승인이 아닙니다. 받는 쪽의 권한 확인은 그대로이고, 메시지마다 다른 에이전트가 쓴 글이라고 적습니다.
 - 같은 저장소의 워크트리끼리만 보냅니다. 다른 프로젝트의 코드가 섞이지 않게 합니다.
@@ -347,7 +347,7 @@ Another AI agent sent you this through gf. The user lets you answer it with gf's
 
 ### 12.6 등록
 
-`gf-agent-mcp`를 `<data>/bin`에 복사하고 이름 `gf`로 등록합니다. 같은 이름의 다른 서버가 있으면 건드리지 않고 AGENTS에 알립니다. 이미 온전한 hook과 서버는 다시 쓰지 않습니다(다른 gf가 등록한 것도 그 파일이 있으면 그대로). Codex는 바뀐 hook의 신뢰를 다시 묻습니다. 허용 규칙만 빠졌으면(`ServerState::Unallowed`) AGENTS의 `Allow`가 규칙만 넣습니다. Disable은 사용자의 `gf` 서버가 있으면 허용 규칙도 남기고, `claude`가 지워졌으면 `.claude.json`을 직접 고칩니다.
+`gf-agent-mcp`를 `<data>/bin`에 복사하고 이름 `gf`로 등록합니다. 같은 이름의 다른 서버가 있으면 건드리지 않고 AGENTS에 알립니다. 이미 온전한 hook과 서버는 다시 쓰지 않습니다(다른 gf가 등록한 것도 그 파일이 있으면 그대로). Codex는 바뀐 hook의 신뢰를 다시 묻습니다. 허용 규칙만 빠졌으면(`ServerState::Unallowed`) AGENTS의 `Allow`가 규칙만 넣습니다. Disable은 사용자의 `gf` 서버가 있으면 허용 규칙도 남기고, `claude`가 지워졌으면 `.claude.json`을 직접 고칩니다. Disable 뒤에 남는 빈 `mcpServers`는 지우지 않습니다. Copilot(1.0.129)은 그 키가 없는 `mcp-config.json`을 오류로 거절합니다.
 
 | | 등록 | 도구 허용 |
 |---|---|---|

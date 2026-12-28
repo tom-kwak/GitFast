@@ -200,6 +200,7 @@ mod tests {
             turn_files: None,
             waiting: 0,
             address: None,
+            elsewhere: false,
         }
     }
 

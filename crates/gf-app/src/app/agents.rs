@@ -469,6 +469,8 @@ impl App {
             let id = super::agent_messages::card_id(card);
             card.waiting = self.messages.waiting(&id);
             card.address = self.messages.address(&id);
+            card.elsewhere =
+                card.address.is_none() && self.settings_page.exchanges_messages(card.key);
         }
         self.turns_ended
             .extend(turns_ended(&self.agent_cards, &agents));
@@ -736,8 +738,15 @@ impl App {
                 body.push(format!("Then: {after}."));
             }
         }
+        // Whoever chose not to be asked about hooks was not asked about the
+        // messages, and this is where the user agrees to them.
+        let key_of_question = if install && servers.is_some() {
+            "agent-messages"
+        } else {
+            "agent-hook"
+        };
         self.confirm(Confirm::change(
-            "agent-hook",
+            key_of_question,
             title,
             body,
             label,
@@ -1257,6 +1266,7 @@ mod tests {
             turn_files: None,
             waiting: 0,
             address: None,
+            elsewhere: false,
         }
     }
 

@@ -3,6 +3,7 @@
 //! agent it is for as soon as that one is free, and asks the user when two of
 //! them go on for long.
 
+use std::collections::{HashMap, HashSet};
 use std::path::{Path, PathBuf};
 use std::time::Duration;
 
@@ -41,12 +42,25 @@ pub enum Message {
     Look,
     /// The Return after a message in this shell.
     Submit(u64),
+    /// The git dir of the repository a folder is in.
+    Repository(PathBuf, Option<PathBuf>),
+}
+
+/// The repository an agent's folder is in.
+#[derive(Debug)]
+enum Holder {
+    /// Being looked up, off the UI thread.
+    Asked,
+    /// Its [`gf_git::common_dir_of`].
+    Found(Option<PathBuf>),
 }
 
 /// The app's side of the messages.
 #[derive(Debug, Default)]
 pub(super) struct Messages {
     post: Post,
+    /// Of the folders the agents work in now.
+    holders: HashMap<PathBuf, Holder>,
 }
 
 impl Messages {
@@ -189,7 +203,11 @@ impl App {
             .into_iter()
             .filter(|(_, id, _)| self.settings_page.exchanges_messages(id.agent))
             .filter_map(|(_, id, folder)| {
-                let (repository, place) = self.tree_holding(&folder)?;
+                let Some(Holder::Found(git_dir)) = self.messages.holders.get(&folder) else {
+                    // One that changed its folder keeps its place meanwhile.
+                    return self.messages.post.present(&id).cloned();
+                };
+                let (repository, place) = self.tree_holding(&folder, git_dir.as_deref())?;
                 Some(Present {
                     id,
                     repository,
@@ -203,12 +221,21 @@ impl App {
     /// The repository `folder` is in, told by the git dir its trees share,
     /// and the branch there: from the open tabs, and from the cards of
     /// their other trees (which are not read while the panel is hidden).
-    fn tree_holding(&self, folder: &Path) -> Option<(PathBuf, String)> {
-        let cards = self.tabs.iter().filter_map(|tab| {
+    ///
+    /// `git_dir` is that of the repository the folder itself is in: a
+    /// submodule or a clone inside a tree is another one. `None` when there
+    /// is no `.git` to tell it by.
+    fn tree_holding(&self, folder: &Path, git_dir: Option<&Path>) -> Option<(PathBuf, String)> {
+        let tabs = || {
+            let same =
+                |tab: &&super::RepoTab| git_dir.is_none_or(|dir| tab.repo.common_dir() == dir);
+            self.tabs.iter().filter(same)
+        };
+        let cards = tabs().filter_map(|tab| {
             let (depth, name) = tab.worktrees.tree_holding(folder)?;
             Some((depth, tab, name))
         });
-        let tabs = self.tabs.iter().filter_map(|tab| {
+        let own = tabs().filter_map(|tab| {
             let root = tab.repo.cwd();
             folder.starts_with(root).then(|| {
                 let name = tab.head_label().unwrap_or_else(|| {
@@ -220,9 +247,30 @@ impl App {
         });
         // The deepest, as trees nest; of equals the last, so a tab's own.
         cards
-            .chain(tabs)
+            .chain(own)
             .max_by_key(|(depth, ..)| *depth)
             .map(|(_, tab, name)| (tab.repo.common_dir().to_owned(), name))
+    }
+
+    /// After each message of the app: looks up which repositories the agents
+    /// are in, as they start and change their folder.
+    pub(super) fn follow_agent_repositories(&mut self) -> Task<super::Message> {
+        let folders: HashSet<PathBuf> = self.agents().map(|(.., folder)| folder).collect();
+        let holders = &mut self.messages.holders;
+        holders.retain(|folder, _| folders.contains(folder));
+        let new = folders.into_iter().filter(|folder| {
+            let new = !holders.contains_key(folder);
+            if new {
+                holders.insert(folder.clone(), Holder::Asked);
+            }
+            new
+        });
+        Task::batch(new.map(|folder| {
+            Task::future(async move {
+                let git_dir = gf_git::common_dir_of(&folder).await;
+                super::Message::AgentMail(Message::Repository(folder, git_dir))
+            })
+        }))
     }
 
     /// The other agents `id` can write to, for it to read.
@@ -341,6 +389,13 @@ impl App {
             }
             // `settle_agent_messages` does it after each message.
             Message::Look => Task::none(),
+            Message::Repository(folder, git_dir) => {
+                if let Some(holder) = self.messages.holders.get_mut(&folder) {
+                    *holder = Holder::Found(git_dir);
+                    self.refresh_agent_cards();
+                }
+                Task::none()
+            }
             Message::Submit(shell) => {
                 let tab = self.tabs.iter_mut().find(|t| t.terminal.owns(shell));
                 if tab.is_some_and(|tab| tab.terminal.submit_message(shell)) {

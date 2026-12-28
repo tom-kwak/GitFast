@@ -108,7 +108,7 @@ pub const BUILTINS: &[(&str, &str)] = &[
     ),
     (
         ":messages",
-        "messages between agents that wait: allow, send or decline",
+        "agents that wrote each other for long: let them go on or stop them",
     ),
     (
         ":gix-fetch",

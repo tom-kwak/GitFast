@@ -656,6 +656,7 @@ impl Session {
             turn,
             waiting: 0,
             address: None,
+            elsewhere: false,
         })
     }
 
@@ -701,6 +702,7 @@ impl Session {
             turn: None,
             waiting: 0,
             address: None,
+            elsewhere: false,
         })
     }
 

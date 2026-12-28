@@ -3276,6 +3276,7 @@ mod tests {
             turn_files: None,
             waiting: 0,
             address: Some(format!("claude@x#{shell}")),
+            elsewhere: false,
         }
     }
 

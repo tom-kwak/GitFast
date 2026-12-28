@@ -981,6 +981,7 @@ impl App {
         }
         let task = Task::batch([
             task,
+            self.follow_agent_repositories(),
             self.settle_agent_messages(),
             self.snapshot_ended_turns(),
             self.follow_agent_titles(),

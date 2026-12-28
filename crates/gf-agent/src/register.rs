@@ -1,7 +1,7 @@
 //! Registering `gf-agent-mcp` with an agent, and allowing its tools, so that
 //! the agents in gf's shells can write to each other
-//! (docs/AI_INTEGRATION.md §12.6). gf asks the user before two agents talk;
-//! the agents need not ask again for each call.
+//! (docs/AI_INTEGRATION.md §12.6). The user agrees to both when they enable an
+//! agent: neither gf nor the agent asks again for each message.
 //!
 //! gf's entry is the server named `gf` that runs `gf-agent-mcp`; another
 //! server of that name is the user's and stays.
@@ -354,6 +354,8 @@ fn toml_without(text: &str) -> io::Result<String> {
     Ok(doc.to_string())
 }
 
+/// Leaves `mcpServers` in, also when it is empty: Copilot (1.0.129) refuses a
+/// file without it.
 fn json_without(text: &str) -> io::Result<String> {
     let mut root = parse_json(text)?;
     object(&mut root, "mcpServers")?.shift_remove(NAME);
@@ -498,6 +500,10 @@ mod tests {
         let with = registry.json_with(other, Path::new(PATH)).expect("added");
         let without = json_without(&with).expect("removed");
         assert_eq!(parse_json(&without).ok(), parse_json(other).ok());
+        // Of a file gf made, what Copilot still reads.
+        registry.unregister(nothing_runs).expect("unregistered");
+        let left = std::fs::read_to_string(&registry.file).expect("read");
+        assert_eq!(parse_json(&left).ok(), Some(json!({"mcpServers": {}})));
     }
 
     #[test]

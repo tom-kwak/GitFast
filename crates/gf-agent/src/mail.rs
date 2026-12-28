@@ -290,6 +290,11 @@ impl Post {
         self.members.iter_mut().find(|m| m.present.id == *id)
     }
 
+    /// `id` as it was last told of.
+    pub fn present(&self, id: &AgentId) -> Option<&Present> {
+        self.member(id).map(|m| &m.present)
+    }
+
     /// The address of `id`.
     pub fn address(&self, id: &AgentId) -> Option<&str> {
         self.member(id).map(|m| m.address.as_str())

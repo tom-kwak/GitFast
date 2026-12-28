@@ -54,6 +54,8 @@ impl Two {
             let shells = &mut two.ui.app.tabs[0].terminal;
             shells.show_session(shell, key, session);
         }
+        // Any message: gf looks up which repository they are in.
+        two.look().await;
         two
     }
 
@@ -496,6 +498,58 @@ fn a_long_exchange_waits_for_the_user_who_can_stop_it() {
     });
 }
 
+/// Claude Code marks what gf pastes, and hands it to its hook like that.
+#[test]
+fn what_claude_gets_from_an_agent_does_not_start_the_count_anew() {
+    with_two(async |mut two| {
+        let prompt = r#","prompt":"\n\n<pasted_content id=\"88b0\">\n<gf-message from=\"codex@main\" number=\"1\">\nhi\n</gf-message>\n</pasted_content id=\"88b0\">\n""#;
+        for _ in 0..gf_agent::mail::LIMIT {
+            let sent = done(two.write("codex", "claude@main", "hi").await);
+            assert!(sent.contains("goes to claude@main"), "{sent}");
+            two.hook("claude", "UserPromptSubmit", prompt).await;
+        }
+        let sent = done(two.write("codex", "claude@main", "hi").await);
+        assert!(sent.contains("asks the user"), "{sent}");
+        two.choose("stop them").await;
+        two.hook("claude", "UserPromptSubmit", prompt).await;
+        let again = two.write("codex", "claude@main", "hi").await;
+        assert!(matches!(&again, Reply::Refused(why) if why.contains("stopped")));
+    });
+}
+
+#[test]
+fn an_agent_in_another_repository_inside_the_tree_is_not_reached() {
+    with_two(async |mut two| {
+        let root = two.ui.app.tabs[0].repo.cwd().to_owned();
+        let (inner, folder) = (root.join("vendor/other"), root.join("src"));
+        std::fs::create_dir_all(inner.join(".git")).expect("folder");
+        std::fs::write(inner.join(".git/HEAD"), "ref: refs/heads/main\n").expect("HEAD");
+        std::fs::create_dir_all(&folder).expect("folder");
+        let moves = |to: &Path| {
+            let to = serde_json::to_string(to).expect("a path");
+            format!(r#","prompt":"go on","cwd":{to}"#)
+        };
+        // In its own repository, what waits for it stays as it moves.
+        two.hook("codex", "UserPromptSubmit", r#","prompt":"go""#)
+            .await;
+        done(two.write("claude", "codex@main", "hi").await);
+        two.hook("codex", "UserPromptSubmit", &moves(&folder)).await;
+        let codex = two.codex;
+        assert_eq!(two.waiting(codex), Some(1));
+        let list = done(two.ask("claude", Tool::ListAgents).await);
+        assert!(list.contains("codex@main"), "{list}");
+
+        two.hook("codex", "UserPromptSubmit", &moves(&inner)).await;
+        let list = done(two.ask("claude", Tool::ListAgents).await);
+        assert!(!list.contains("codex@"), "{list}");
+        let refused = two.write("claude", "codex@main", "hi").await;
+        assert!(matches!(refused, Reply::Refused(_)), "{refused:?}");
+        let mut cards = two.ui.app.agent_cards.iter();
+        let card = cards.find(|c| c.shell == codex).expect("a card");
+        assert!(card.unnamed().contains("another repository"));
+    });
+}
+
 #[test]
 fn only_a_known_main_agent_is_answered() {
     with_two(async |mut two| {
@@ -566,6 +620,8 @@ async fn enabling_an_agent_enables_its_messages_too() {
     let _ = ui.send(Message::Key(Shortcut::Settings)).await;
     let _ = ui.send(section()).await;
 
+    // Not to be asked about hooks was no yes to messages.
+    ui.app.settings.confirm.skip("agent-hook");
     let _ = ui.send(set(true)).await;
     assert_eq!(read(), "model = \"m\"\n", "asked first");
     assert!(ui.shows("list_agents, send_message"));
