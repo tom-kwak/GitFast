@@ -1263,7 +1263,7 @@ fn tools<'a>(t: &'a Tokens, p: &Props<'a>) -> Element<'a, Message> {
     .into()
 }
 
-/// AGENTS → ROLES: what an agent can be started as (New session…).
+/// AGENTS → ROLES: what an agent can be started as (New Session).
 fn roles<'a>(t: &'a Tokens, roles: &'a [Role]) -> Element<'a, Message> {
     let new = widgets::text_button(t, "New role", None, Some(Message::NewRole));
     let mut col = Column::new().spacing(6).push(next_heading(

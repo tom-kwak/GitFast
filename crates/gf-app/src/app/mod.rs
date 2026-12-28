@@ -1347,7 +1347,7 @@ impl App {
                 | worktrees::Message::CopyName(..)
                 | worktrees::Message::Unfold(_)
                 | worktrees::Message::StartAgentAt(_)
-                | worktrees::Message::SessionsAt(_),
+                | worktrees::Message::NewSessionAt(_),
             ) if self
                 .worktree_shown
                 .is_some_and(|at| at.elapsed() < sidebar::DOUBLE_CLICK) =>

@@ -1,5 +1,5 @@
 //! Starting and continuing agents with a role (docs/AI_INTEGRATION.md §13):
-//! the "New session" window, the files a role needs, the roles gf types as
+//! the "New Session" window, the files a role needs, the roles gf types as
 //! messages, and Settings' list of roles.
 
 use std::collections::HashSet;
@@ -16,6 +16,7 @@ use super::{App, Message as AppMessage, agents, events::Shortcut, focus::KeyInpu
 use crate::features::command_log::NoteKind;
 use crate::features::dialog::Dialog;
 use crate::features::new_session::{self, Chosen, Control, Key, Output};
+use crate::features::settings_view::Probe;
 use crate::features::terminal;
 use crate::nav::Key as NavKey;
 use crate::platform::shell::Shell;
@@ -28,6 +29,8 @@ const TAKES_ROLE: Duration = Duration::from_secs(20);
 pub enum Message {
     /// Offer a new session in the worktree of the active tab.
     NewHere,
+    /// Offer the sessions of that worktree to continue.
+    PastHere,
     /// The files of the role chosen in the window are written, or why not.
     Prepared(u64, Result<Box<Prepared>, String>),
     /// The same for a session that goes on.
@@ -66,13 +69,10 @@ pub(super) struct State {
 }
 
 impl App {
-    /// Every provider, with why it cannot be started when it cannot.
+    /// Every provider, with why it cannot be started when it cannot. One
+    /// that is installed starts without being connected too: gf only does
+    /// not see how it is doing.
     fn session_agents(&self) -> Vec<new_session::Agent> {
-        let able: Vec<_> = self
-            .settings_page
-            .connected_agents()
-            .map(|p| p.key)
-            .collect();
         gf_agent::provider::ALL
             .into_iter()
             .map(|p| {
@@ -81,15 +81,17 @@ impl App {
                     .agents
                     .iter()
                     .find(|row| row.provider.key == p.key);
-                let unavailable = (!able.contains(&p.key)).then_some(match row {
-                    Some(row) if row.found => "not connected",
-                    Some(_) => "not installed",
-                    None => "checking…",
-                });
+                let unavailable = match row {
+                    Some(row) if row.found => None,
+                    Some(row) if !matches!(row.hook, Probe::Checking) => Some("not installed"),
+                    _ => Some("checking…"),
+                };
+                let unconnected = row.is_some_and(|row| row.found && !row.connected());
                 new_session::Agent {
                     key: p.key,
                     name: p.name,
                     unavailable,
+                    note: unconnected.then_some("not connected"),
                 }
             })
             .collect()
@@ -210,6 +212,12 @@ impl App {
             Message::NewHere => {
                 let here = self.active_tab().map(|tab| tab.repo.cwd().to_path_buf());
                 here.map_or_else(Task::none, |path| self.open_new_session(path))
+            }
+            Message::PastHere => {
+                let menu = self.active_tab().and_then(|t| t.worktrees.sessions_here());
+                menu.map_or_else(Task::none, |menu| {
+                    self.open_menu(menu.map(AppMessage::Worktrees))
+                })
             }
             Message::Prepared(number, result) => {
                 let current = number == self.agent_roles.number;
@@ -416,7 +424,7 @@ impl App {
             .any(|tab| tab.terminal.unsent_roles().next().is_some())
     }
 
-    /// The keys of the "New session" window.
+    /// The keys of the "New Session" window.
     pub(super) fn new_session_key(&mut self, k: &KeyInput) -> Task<AppMessage> {
         let field = self.pointer.field_at_key();
         let field = if field.is(new_session::INSTRUCTIONS_ID) {

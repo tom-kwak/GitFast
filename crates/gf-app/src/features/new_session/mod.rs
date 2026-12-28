@@ -1,4 +1,4 @@
-//! The "New session" window: which agent starts in a worktree, and with
+//! The "New Session" window: which agent starts in a worktree, and with
 //! which role. Two dropdowns, the instructions of the role under them, and
 //! the field to write one in.
 //!
@@ -30,6 +30,8 @@ pub struct Agent {
     pub name: &'static str,
     /// Why it cannot be started.
     pub unavailable: Option<&'static str>,
+    /// What to know of one that can.
+    pub note: Option<&'static str>,
 }
 
 #[derive(Debug, Clone, PartialEq, Eq)]
@@ -174,7 +176,9 @@ impl State {
             .filter(able)
             .any(|a| Some(a.key) == self.agent)
         {
-            self.agent = self.agents.iter().find(able).map(|a| a.key);
+            // One with nothing to note comes before the others.
+            let first = self.agents.iter().filter(able);
+            self.agent = first.min_by_key(|a| a.note.is_some()).map(|a| a.key);
         }
     }
 
@@ -209,7 +213,7 @@ impl State {
     /// Why Start does nothing just now.
     pub fn blocked(&self) -> Option<String> {
         if self.agent.is_none() {
-            return Some("No agent is connected: Manage roles… opens Settings → AGENTS".into());
+            return Some("No agent is installed: Manage roles… opens Settings → AGENTS".into());
         }
         if self.choice != Choice::Written {
             return None;
@@ -460,7 +464,7 @@ impl State {
         let accent = t.accent();
         let mut col = Column::new()
             .spacing(t.gap(6.0))
-            .push(widgets::window_title(t, "New session", accent))
+            .push(widgets::window_title(t, "New Session", accent))
             .push(mono(
                 t,
                 widgets::box_line(t, format!("An agent in the worktree of {}", self.place)),
@@ -655,7 +659,7 @@ impl State {
         able.chain(off)
             .map(|a| {
                 let pick = a.unavailable.is_none().then_some(Message::Agent(a.key));
-                let hint = a.unavailable.unwrap_or_default().to_owned();
+                let hint = a.unavailable.or(a.note).unwrap_or_default().to_owned();
                 let row = self.item(t, Control::Agent, at, a.name, hint, pick);
                 at += 1;
                 row
@@ -775,16 +779,19 @@ mod tests {
                 key: "claude",
                 name: "Claude Code",
                 unavailable: None,
+                note: None,
             },
             Agent {
                 key: "codex",
                 name: "Codex",
                 unavailable: None,
+                note: None,
             },
             Agent {
                 key: "copilot",
                 name: "GitHub Copilot CLI",
                 unavailable: Some("not installed"),
+                note: None,
             },
         ]
     }

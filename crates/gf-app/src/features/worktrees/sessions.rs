@@ -1,4 +1,4 @@
-//! Past agent sessions of a tree, below the agents in the start menu: one
+//! Past agent sessions of a tree, below New Session in their menu: one
 //! goes on when picked, its `×` takes it off the list.
 
 use std::collections::HashMap;
@@ -92,28 +92,23 @@ pub fn assign(
     on
 }
 
-/// The start menu's part: the latest sessions, numbered after the
-/// `agents` before them.
-pub fn recent(path: &Path, sessions: &[Past], agents: usize) -> Vec<Entry<Message>> {
+/// The latest sessions, numbered.
+pub fn recent(path: &Path, sessions: &[Past]) -> Vec<Entry<Message>> {
     if sessions.is_empty() {
         return Vec::new();
     }
     let shown = &sessions[..sessions.len().min(RECENT)];
     std::iter::once(Entry::Separator)
-        .chain(items(path, shown, agents))
+        .chain(items(path, shown))
         .collect()
 }
 
-fn items<'a>(
-    path: &'a Path,
-    sessions: &'a [Past],
-    before: usize,
-) -> impl Iterator<Item = Entry<Message>> + 'a {
+fn items<'a>(path: &'a Path, sessions: &'a [Past]) -> impl Iterator<Item = Entry<Message>> + 'a {
     sessions.iter().enumerate().filter_map(move |(i, past)| {
         let record = &past.record;
         let provider = gf_agent::provider::find(&record.agent)?;
         // Past nine there is no number left: the arrows reach the rest.
-        let key = u32::try_from(before + i + 1)
+        let key = u32::try_from(i + 1)
             .ok()
             .and_then(|n| char::from_digit(n, 10))
             .unwrap_or(' ');

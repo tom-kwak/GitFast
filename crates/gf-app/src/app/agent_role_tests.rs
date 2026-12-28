@@ -1,4 +1,4 @@
-//! Roles the user picks and keeps: the "New session" window and Settings'
+//! Roles the user picks and keeps: the "New Session" window and Settings'
 //! list (agent_roles.rs). What agents start is in agent_message_tests.rs.
 
 use std::sync::Arc;
