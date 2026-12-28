@@ -12361,6 +12361,42 @@ fn shots_of_agent_recaps() {
     });
 }
 
+/// Draws the banner that offers to connect the installed agents, over a
+/// repository and the welcome screen, and the question it asks.
+/// `GF_SHOT_DIR=<dir> cargo test -p gf-app -- --ignored shots_of_the_agent_guide`.
+#[tokio::test]
+#[ignore = "writes screenshots; run by hand"]
+async fn shots_of_the_agent_guide() {
+    use crate::features::settings_view::{AgentRow, Probe};
+    let Some(dir) = std::env::var_os("GF_SHOT_DIR").map(PathBuf::from) else {
+        return;
+    };
+    std::fs::create_dir_all(&dir).expect("shot dir");
+    let rows: Vec<_> = gf_agent::provider::ALL
+        .into_iter()
+        .map(|provider| AgentRow {
+            provider,
+            file: PathBuf::from("settings.json"),
+            found: true,
+            hook: Probe::Known(gf_agent::install::HookState::Absent),
+            after_install: None,
+            additional_hook_file: None,
+            messages: Probe::Known(gf_agent::register::ServerState::Absent),
+        })
+        .collect();
+    for theme in ["dark", "modern-light", "studio-dark", "studio-light"] {
+        for (screen, mut ui) in [("repo", Ui::open().await), ("welcome", Ui::welcome().await)] {
+            ui.app.set_theme(theme);
+            ui.app.settings_page.agents.clone_from(&rows);
+            ui.settle();
+            ui.shoot(&dir, &format!("{theme}-guide-{screen}"));
+            let connect = crate::features::agent_guide::Message::Connect;
+            let _ = ui.send(Message::AgentGuide(connect)).await;
+            ui.shoot(&dir, &format!("{theme}-guide-{screen}-ask"));
+        }
+    }
+}
+
 /// Draws Settings → AGENTS with a hook of an older gf, and its offer in the
 /// status line, in each look.
 /// `GF_SHOT_DIR=<dir> cargo test -p gf-app -- --ignored shots_of_an_outdated`.
@@ -12755,6 +12791,9 @@ async fn the_agent_button_offers_to_connect_and_shows_agents_at_work() {
     // Installed but not connected: an offer to connect it, leading to
     // Settings → AGENTS, until that page has been seen.
     ui.app.settings_page.agents = vec![row("claude", true, false), row("codex", false, true)];
+    // The banner offers it first; closed, the status line goes on.
+    assert!(ui.shows("Connect your AI agents") && !ui.shows("✦"));
+    ui.app.settings.terminal.agent_guide_closed = true;
     assert!(ui.shows("connect agent"));
     let offer = ui
         .targets()
@@ -12899,7 +12938,7 @@ async fn settings_connect_an_agent_and_disconnect_it() {
         .await;
     assert_eq!(
         ui.app.dialog.as_ref().map(|d| d.title.as_str()),
-        Some("Enable Claude Code")
+        Some("Connect Claude Code")
     );
     assert!(
         !std::fs::read_to_string(&file)
@@ -12930,7 +12969,7 @@ async fn settings_connect_an_agent_and_disconnect_it() {
         claude(&ui),
         Some(Probe::Known(HookState::Installed(_)))
     ));
-    assert!(ui.shows("Claude Code reports to gf from its next start"));
+    assert!(ui.shows("Claude Code connected from its next start"));
 
     let _ = ui
         .send(Message::Settings(settings_view::Message::AgentHook(
@@ -12941,7 +12980,7 @@ async fn settings_connect_an_agent_and_disconnect_it() {
     let text = std::fs::read_to_string(&file).expect("settings");
     assert!(!text.contains("gf-agent-hook"), "{text}");
     assert_eq!(claude(&ui), Some(Probe::Known(HookState::Absent)));
-    assert!(ui.shows("Claude Code no longer reports to gf"));
+    assert!(ui.shows("Claude Code disconnected"));
 }
 
 /// Hooks an older gf put in lack events: the status line and Settings say
@@ -13033,9 +13072,9 @@ async fn settings_connect_copilot_with_a_hook_file_of_gfs_own() {
         .await;
     assert_eq!(
         ui.app.dialog.as_ref().map(|d| d.title.as_str()),
-        Some("Enable GitHub Copilot CLI")
+        Some("Connect GitHub Copilot CLI")
     );
-    assert!(ui.shows("Disable deletes the file again"));
+    assert!(ui.shows("Disconnect deletes the file again"));
     assert!(ui.shows("mcp-config.json"));
     let _ = ui.send(Message::Dialog(dialog::Message::Submit)).await;
     let text = std::fs::read_to_string(&file).expect("hook file");
@@ -13064,7 +13103,7 @@ async fn settings_connect_copilot_with_a_hook_file_of_gfs_own() {
     assert!(!read().contains("gf-agent-mcp"), "{}", read());
     assert!(!file.exists());
     assert_eq!(copilot(&ui), Some(Probe::Known(HookState::NoFile)));
-    assert!(ui.shows("GitHub Copilot CLI no longer reports to gf"));
+    assert!(ui.shows("GitHub Copilot CLI disconnected"));
 }
 
 // Replays Copilot's captured permission notice in the app's POSIX shell.

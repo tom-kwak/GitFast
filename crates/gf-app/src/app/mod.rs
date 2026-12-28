@@ -18,6 +18,7 @@
 //! outputs, `dialogs` owns confirmation/input dialogs.
 
 mod advanced;
+mod agent_guide;
 #[cfg(all(test, unix))]
 mod agent_message_tests;
 mod agent_messages;
@@ -381,6 +382,10 @@ pub enum Message {
     AgentHooks(Vec<settings_view::AgentRow>),
     /// gf's hook was put into (`true`) or taken out of an agent's settings.
     AgentHookApplied(&'static str, bool, Result<(), String>),
+    /// The banner that offers to connect the installed agents.
+    AgentGuide(crate::features::agent_guide::Message),
+    /// The agents ticked there were connected, or not.
+    AgentsConnected(agent_guide::Connected),
     /// Show the open-repository window (⌘O, `+ open`).
     OpenPicker,
     /// Missing recent folders found by the latest welcome screen check.
@@ -730,6 +735,8 @@ pub struct App {
     /// Whose agent settings AGENTS reads and changes (tests use a
     /// folder of their own).
     agent_home: agents::Home,
+    /// The settings of the agents chosen in the guide are being written.
+    connecting_agents: bool,
     /// What the agents write to each other.
     messages: agent_messages::Messages,
     agent_starts: agent_starts::Starts,
@@ -847,6 +854,7 @@ impl App {
             agent_socket,
             agent_socket_ready: false,
             agent_home: agents::Home::user(),
+            connecting_agents: false,
             messages: agent_messages::Messages::default(),
             agent_starts: agent_starts::Starts::default(),
             agent_cards: Vec::new(),
@@ -1062,6 +1070,8 @@ impl App {
             Message::AgentHookApplied(key, install, result) => {
                 self.agent_hook_applied(key, install, result)
             }
+            Message::AgentGuide(m) => self.on_agent_guide(m),
+            Message::AgentsConnected(results) => self.agents_connected(&results),
             Message::CodeDialog(m) => self.on_code_view(edit_file::Viewer::Window, m),
             Message::FindInFiles(m) => self.on_find_in_files(m),
             Message::FindInFilesFound(id, generation, result) => {

@@ -9,8 +9,8 @@ use super::focus::{self, Modal};
 use super::{App, Message, Shortcut};
 use crate::feature::{Cx, Feature};
 use crate::features::{
-    diff_view, menu_bar, repo_picker, status_line, tab_switcher, tabs, terminal, toolbar, welcome,
-    worktrees,
+    agent_guide, diff_view, menu_bar, repo_picker, status_line, tab_switcher, tabs, terminal,
+    toolbar, welcome, worktrees,
 };
 use crate::nav::Pane;
 use crate::repo_tab::{OpenedTab, RepoTab};
@@ -386,6 +386,16 @@ impl App {
                     .map(Message::Toolbar),
             );
         }
+        let to_connect = self.agents_to_guide();
+        layout = layout.push((!to_connect.is_empty()).then(|| {
+            let banner = agent_guide::view(t, &to_connect, self.connecting_agents);
+            container(banner.map(Message::AgentGuide)).padding(Padding {
+                top: t.look.window_padding,
+                right: t.look.window_padding,
+                left: t.look.window_padding,
+                bottom: 0.0,
+            })
+        }));
         layout = layout.push(
             container(body)
                 .padding(t.look.window_padding)

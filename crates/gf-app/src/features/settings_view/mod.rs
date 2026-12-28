@@ -1253,8 +1253,8 @@ fn tools<'a>(t: &'a Tokens, p: &Props<'a>) -> Element<'a, Message> {
     .into()
 }
 
-/// AGENTS: per agent CLI, whether its hook reports to gf (on/off), and
-/// the button that enables or disables it, its messages included.
+/// AGENTS: per agent CLI, whether it is connected to gf, and
+/// the button that connects or disconnects it, its messages included.
 fn agents<'a>(t: &'a Tokens, rows: &'a [AgentRow], notify: bool) -> Element<'a, Message> {
     use gf_agent::install::HookState;
     let mut col = Column::new().spacing(10).push(heading(
@@ -1275,25 +1275,29 @@ fn agents<'a>(t: &'a Tokens, rows: &'a [AgentRow], notify: bool) -> Element<'a, 
             ),
             Probe::Checking => (dim(t, "checking…").into(), None),
             Probe::Known(HookState::Installed(_)) if row.without_messages() => (
-                colored(t, "⚠ on · no messages yet", t.warning()).into(),
-                Some(("Disable", false)),
+                colored(t, "⚠ connected · no messages yet", t.warning()).into(),
+                Some(("Disconnect", false)),
             ),
             Probe::Known(HookState::Installed(_)) => (
-                colored(t, "● on · reports to gf", t.success()).into(),
-                Some(("Disable", false)),
+                colored(t, "● connected", t.success()).into(),
+                Some(("Disconnect", false)),
             ),
             Probe::Known(HookState::Outdated(_)) => (
-                colored(t, "⚠ on · hook of an older gf", t.warning()).into(),
-                Some(("Disable", false)),
+                colored(t, "⚠ connected · hook of an older gf", t.warning()).into(),
+                Some(("Disconnect", false)),
             ),
             Probe::Known(_) if !row.found => (
-                dim(t, format!("off · {} not found", row.provider.name)).into(),
-                Some(("Enable", true)),
+                dim(
+                    t,
+                    format!("not connected · {} not found", row.provider.name),
+                )
+                .into(),
+                Some(("Connect", true)),
             ),
-            Probe::Known(_) => (dim(t, "○ off").into(), Some(("Enable", true))),
+            Probe::Known(_) => (dim(t, "○ not connected").into(), Some(("Connect", true))),
             Probe::Failed(error) => (
                 colored(t, format!("✗ {error}"), t.error()).into(),
-                Some(("Enable", true)),
+                Some(("Connect", true)),
             ),
         };
         let button = button.map(|(label, install)| {

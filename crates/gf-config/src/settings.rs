@@ -227,6 +227,9 @@ pub struct TerminalSettings {
     /// Settings → AGENTS has been shown, so the status line stops offering
     /// to connect an agent CLI that is installed but does not report to gf.
     pub agents_seen: bool,
+    /// The banner that offers to connect the installed agents was closed
+    /// ("not now"); the status line goes on offering it.
+    pub agent_guide_closed: bool,
     /// The system notifies the user of an agent that needs an answer or
     /// finished a long turn while gf's window is behind others.
     pub notifications: bool,
@@ -253,6 +256,7 @@ impl Default for TerminalSettings {
             scrollback_raised: true,
             option_as_meta: false,
             agents_seen: false,
+            agent_guide_closed: false,
             notifications: true,
             agent_notices: None,
         }
