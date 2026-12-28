@@ -17,13 +17,14 @@
 //! submit. Apps should not build confirmations by hand: use the app's
 //! shared `confirm` helper so every delete/change asks the same way.
 
-use iced::widget::{Column, column, container, row, space, text_editor, text_input};
+use crate::widgets::text_area::{self, TextArea, text_area};
+use iced::widget::{Column, column, container, row, space, text_input};
 use iced::{Color, Element, Length, Padding, Task};
 
 use crate::nav::{self, Key};
 use crate::theme::{Tokens, style};
 use crate::widgets::virtual_list::{ScrollPos, columns, virtual_list};
-use crate::widgets::withhold::{withhold, withhold_click};
+use crate::widgets::withhold::withhold_click;
 use crate::widgets::{self, colored, dim, mono};
 
 /// Id of the multi-line text area.
@@ -219,20 +220,11 @@ pub struct Check {
 
 /// A multi-line text box below the fields. Its text is handed back after
 /// the fields' values (see [`Outcome::Submitted`]).
+#[derive(Clone)]
 pub struct Area {
     pub label: String,
     pub placeholder: String,
-    pub content: text_editor::Content,
-}
-
-impl Clone for Area {
-    fn clone(&self) -> Self {
-        Self {
-            label: self.label.clone(),
-            placeholder: self.placeholder.clone(),
-            content: text_editor::Content::with_text(&self.content.text()),
-        }
-    }
+    pub content: TextArea,
 }
 
 impl std::fmt::Debug for Area {
@@ -396,7 +388,7 @@ pub enum Message {
     SuggestScrolled(usize, ScrollPos),
     /// Esc while suggestions are dropped down.
     CloseSuggestions,
-    Area(text_editor::Action),
+    Area(text_area::Action),
     ReviewScrolled(ScrollPos),
     Check(usize),
     Choose(usize),
@@ -685,7 +677,7 @@ impl<P: Clone> Dialog<P> {
         self.area = Some(Area {
             label: label.into(),
             placeholder: placeholder.into(),
-            content: text_editor::Content::with_text(text),
+            content: TextArea::with_text(text),
         });
         self
     }
@@ -1164,17 +1156,11 @@ impl<P: Clone> Dialog<P> {
             }
         }
         if let Some(area) = &self.area {
-            let editor = withhold(
-                text_editor(&area.content)
-                    .id(AREA_ID)
-                    .placeholder(area.placeholder.as_str())
-                    .padding(t.pad(5.0, 4.0))
-                    .on_action(Message::Area)
-                    .font(widgets::text_font(t))
-                    .size(t.font_size)
-                    .height(Length::Fixed(t.font_size * 9.0))
-                    .style(style::text_area(t)),
-            );
+            // ⌘⏎ confirms: the app reads it.
+            let editor = text_area(t, &area.content, Message::Area, None)
+                .id(AREA_ID)
+                .placeholder(area.placeholder.as_str())
+                .height(Length::Fixed(t.font_size * 9.0));
             col = col.push(
                 column![dim(t, widgets::box_line(t, t.action(&area.label))), editor]
                     .spacing(t.gap(2.0)),
@@ -1513,6 +1499,8 @@ fn one_line<'a>(t: &'a Tokens, line: String, color: Color) -> Element<'a, Messag
 
 #[cfg(test)]
 mod tests {
+    use iced::widget::text_editor;
+
     use super::*;
 
     fn branch_dialog() -> Dialog<()> {
@@ -1849,9 +1837,9 @@ mod tests {
         let mut d = Dialog::confirm("Squash", vec![], "Squash", ())
             .field("summary", " feat ", "")
             .area("details", "line 1\nline 2\n\n", "");
-        let _ = d.update(Message::Area(text_editor::Action::Move(
-            text_editor::Motion::DocumentEnd,
-        )));
+        let _ = d.update(Message::Area(
+            text_editor::Action::Move(text_editor::Motion::DocumentEnd).into(),
+        ));
         match d.update(Message::Submit) {
             Some(Outcome::Submitted { values, .. }) => {
                 assert_eq!(values, ["feat", "line 1\nline 2"]);
@@ -1860,7 +1848,7 @@ mod tests {
         }
         let copy = d.clone();
         assert_eq!(
-            copy.area.map(|a| a.content.text()),
+            copy.area.map(|a| a.content.text().to_owned()),
             Some("line 1\nline 2\n\n".to_owned())
         );
     }

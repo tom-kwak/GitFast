@@ -21,9 +21,13 @@ use crate::features::terminal;
 use crate::features::worktrees::{AgentCard, AgentState};
 use crate::widgets::format::{capitalized, truncate};
 
+/// Roles `list_agents` names at most: the reply goes into the caller's
+/// context.
+const ROLES_LISTED: usize = 30;
+
 /// Between a message and its Return. An agent takes both at once for one
 /// paste and submits nothing; this was enough for 16 KB in all four.
-fn return_pause(message: &str) -> Duration {
+pub(super) fn return_pause(message: &str) -> Duration {
     Duration::from_millis(150 + 20 * (message.len() as u64 >> 10))
 }
 
@@ -82,14 +86,20 @@ impl Messages {
         self.post.goes_by(id, address)
     }
 
-    /// Gives a started agent its task.
+    /// Gives a started agent its task, and the role it could not be started
+    /// with (`role`).
     pub(super) fn hand(
         &mut self,
         from: &AgentId,
         to: &str,
         text: &str,
+        role: Option<gf_agent::role::Assigned>,
     ) -> Result<(), mail::Refusal> {
-        self.post.hand(from, to, text, None).map(drop)
+        let sent = match role {
+            Some(role) => self.post.hand_as(from, to, text, role),
+            None => self.post.hand(from, to, text, None),
+        };
+        sent.map(drop)
     }
 
     /// Tells an agent what came of its message `task`.
@@ -176,12 +186,14 @@ impl App {
                 agent,
                 task,
                 from,
+                role,
             } => {
                 let wanted = Wanted {
                     branch: branch.clone(),
                     agent: agent.clone(),
                     task: task.clone(),
                     from: from.clone(),
+                    role: role.clone(),
                 };
                 return self.start_wanted(shell, &id, wanted, replier);
             }
@@ -416,6 +428,17 @@ impl App {
         });
         if self.may_start_agents(shell) {
             list["can_start"] = self.startable().map(|p| p.key).collect();
+            list["roles"] = self
+                .roles()
+                .iter()
+                .take(ROLES_LISTED)
+                .map(|r| {
+                    serde_json::json!({
+                        "name": r.name,
+                        "summary": gf_agent::role::summary(&r.instructions),
+                    })
+                })
+                .collect();
         }
         list.to_string()
     }
@@ -558,7 +581,7 @@ impl App {
     }
 }
 
-fn submit_after(pause: Duration, shell: u64) -> Task<super::Message> {
+pub(super) fn submit_after(pause: Duration, shell: u64) -> Task<super::Message> {
     Task::perform(tokio::time::sleep(pause), move |()| {
         super::Message::AgentMail(Message::Submit(shell))
     })

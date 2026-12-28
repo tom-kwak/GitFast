@@ -1,5 +1,6 @@
 //! What the list and the picked request look like.
 
+use crate::widgets::text_area::{self, TextArea, text_area};
 use std::sync::Arc;
 use std::time::{Duration, SystemTime, UNIX_EPOCH};
 
@@ -10,9 +11,7 @@ use gf_hosting::model::{
     ThreadPlace, User, Verdict,
 };
 use iced::widget::text::Wrapping;
-use iced::widget::{
-    Column, button, column, container, markdown, row, space, text_editor, text_input,
-};
+use iced::widget::{Column, button, column, container, markdown, row, space, text_input};
 use iced::{Color, Element, Length, Padding};
 
 use super::code::{Excerpt, Spot};
@@ -522,31 +521,17 @@ impl State {
 fn editor<'a>(
     t: &'a Tokens,
     id: &'static str,
-    content: &'a text_editor::Content,
+    content: &'a TextArea,
     placeholder: &str,
-    on_action: impl Fn(text_editor::Action) -> Message + 'a,
+    on_action: impl Fn(text_area::Action) -> Message + 'a,
     submit: Message,
 ) -> Element<'a, Message> {
-    withhold(
-        text_editor(content)
-            .id(id)
-            .placeholder(t.action(placeholder))
-            .padding(t.pad(5.0, 4.0))
-            .on_action(on_action)
-            .font(widgets::text_font(t))
-            .size(t.font_size)
-            .min_height(t.font_size * 4.0)
-            .max_height(t.font_size * 12.0)
-            .key_binding(move |key| {
-                use iced::keyboard::{Key, key::Named};
-                if key.modifiers.command() && matches!(key.key.as_ref(), Key::Named(Named::Enter)) {
-                    Some(text_editor::Binding::Custom(submit.clone()))
-                } else {
-                    text_editor::Binding::from_key_press(key)
-                }
-            })
-            .style(style::text_area(t)),
-    )
+    text_area(t, content, on_action, Some(submit))
+        .id(id)
+        .placeholder(t.action(placeholder))
+        .min_height(t.font_size * 4.0)
+        .max_height(t.font_size * 12.0)
+        .into()
 }
 
 /// The code a comment is about, as the diff shows it.

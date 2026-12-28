@@ -7,6 +7,7 @@ use iced::{Background, Element, Length, Padding};
 
 use super::focus::{self, Modal};
 use super::{App, Message, Shortcut};
+use crate::app_state::Layout;
 use crate::feature::{Cx, Feature};
 use crate::features::{
     agent_guide, diff_view, menu_bar, repo_picker, status_line, tab_switcher, tabs, terminal,
@@ -80,6 +81,13 @@ impl Default for Splitters {
 }
 
 impl Splitters {
+    /// A divider is held.
+    pub(super) fn dragging(&self) -> bool {
+        [self.files, self.refs, self.history, self.terminal]
+            .iter()
+            .any(Option::is_some)
+    }
+
     /// Keeps the terminal's upper limit (and what fits in the status
     /// line) tied to the actual window size.
     pub(super) fn set_window_size(&mut self, size: iced::Size) {
@@ -115,7 +123,7 @@ impl Splitters {
             Resize::Done => self.terminal = None,
             Resize::Reset => {
                 self.terminal = None;
-                *height = gf_config::AppearanceSettings::default().terminal_height;
+                *height = Layout::default().terminal_height;
             }
         }
     }
@@ -153,16 +161,16 @@ fn resize_split(
 }
 
 impl App {
-    /// Updates the preview during a drag and saves the final size on release or reset.
+    /// Updates the preview during a drag; the final size is stored on release or reset.
     pub(super) fn resize_divider(&mut self, divider: Divider, event: Resize) {
-        let appearance = &mut self.settings.appearance;
+        let layout = &mut self.state.layout;
         let col_px = self.tokens.cols(1);
-        let (refs_limit, files_limit) = self.splitters.column_limits(col_px, appearance.show_refs);
+        let (refs_limit, files_limit) = self.splitters.column_limits(col_px, layout.show_refs);
         match divider {
             Divider::Files => resize_split(
                 &mut self.splitters.files,
-                &mut appearance.list_cols,
-                gf_config::DEFAULT_LIST_COLS,
+                &mut layout.list_cols,
+                crate::app_state::DEFAULT_LIST_COLS,
                 event,
                 |start, dx| {
                     resized_cols(
@@ -176,8 +184,8 @@ impl App {
             ),
             Divider::Refs => resize_split(
                 &mut self.splitters.refs,
-                &mut appearance.refs_cols,
-                gf_config::DEFAULT_REFS_COLS,
+                &mut layout.refs_cols,
+                crate::app_state::DEFAULT_REFS_COLS,
                 event,
                 |start, dx| {
                     resized_cols(start.min(refs_limit), dx, col_px, MIN_REFS_COLS, refs_limit)
@@ -185,19 +193,16 @@ impl App {
             ),
             Divider::History => resize_split(
                 &mut self.splitters.history,
-                &mut appearance.history_share,
-                gf_config::DEFAULT_HISTORY_SHARE,
+                &mut layout.history_share,
+                crate::app_state::DEFAULT_HISTORY_SHARE,
                 event,
                 resized_share,
             ),
             Divider::Terminal => self.splitters.resize_terminal(
-                &mut appearance.terminal_height,
+                &mut layout.terminal_height,
                 self.tokens.font_size,
                 event,
             ),
-        }
-        if matches!(event, Resize::Done | Resize::Reset) {
-            self.save_settings();
         }
     }
 
@@ -228,7 +233,7 @@ impl App {
             .spacing(8)
             .into()
         };
-        let narrow = self.settings.appearance.terminal_list_narrow;
+        let narrow = self.state.layout.terminal_list_narrow;
         let body = match tab.terminal.list(t, narrow) {
             Some(list) => row![shell, list.map(Message::Terminals)].spacing(terminal::LIST_GAP),
             None => row![shell],
@@ -262,7 +267,7 @@ impl App {
         let body: Element<'_, Message> = match tab {
             None => welcome::view(
                 t,
-                &self.settings.repos.recent,
+                &self.state.recent,
                 &self.missing_recent_folders,
                 self.welcome_recent_scroll,
                 self.drop_hover,
@@ -270,12 +275,12 @@ impl App {
             )
             .map(Message::Welcome),
             Some(tab) => {
-                let appearance = &self.settings.appearance;
+                let layout = &self.state.layout;
                 let active = self.framed_pane();
                 let (refs_limit, files_limit) = self
                     .splitters
-                    .column_limits(t.char_width(), appearance.show_refs);
-                let left: Element<'_, Message> = if appearance.show_refs {
+                    .column_limits(t.char_width(), layout.show_refs);
+                let left: Element<'_, Message> = if layout.show_refs {
                     let mode = self.refs_mode();
                     let list = match mode {
                         worktrees::RefsMode::Refs => tab
@@ -294,9 +299,7 @@ impl App {
                         // Level with the main area's tabs and panel.
                         .spacing(if t.look.neutral_controls { 4 } else { 2 }),
                     )
-                    .width(Length::Fixed(
-                        t.cols(1) * appearance.refs_cols.min(refs_limit),
-                    ))
+                    .width(Length::Fixed(t.cols(1) * layout.refs_cols.min(refs_limit)))
                     .into()
                 } else {
                     // One strip per tab, so either opens straight away.
@@ -349,14 +352,14 @@ impl App {
                         tab,
                         cx,
                         active,
-                        appearance,
-                        appearance.list_cols.min(files_limit),
+                        layout,
+                        layout.list_cols.min(files_limit),
                         tab.terminal
                             .tab_selected()
                             .then(|| self.terminal_panel(tab)),
                     ))
                     .into();
-                if appearance.show_refs {
+                if layout.show_refs {
                     // The divider takes the place of the gap.
                     let divider = Divider::Refs.widget(t, identity);
                     row![left, divider, main].height(Length::Fill).into()
@@ -406,12 +409,12 @@ impl App {
                 container(self.terminal_panel(tab))
                     .height(
                         self.splitters
-                            .terminal_height(self.settings.appearance.terminal_height, t.font_size),
+                            .terminal_height(self.state.layout.terminal_height, t.font_size),
                     )
                     .padding(Padding::from([0.0, t.look.window_padding])),
             );
         } else if !tab.is_some_and(|tab| tab.terminal.tab_selected()) {
-            if self.settings.appearance.show_command_log {
+            if self.state.layout.show_command_log {
                 layout = layout.push(
                     container(self.log.view(cx).map(Message::Log))
                         .padding(Padding::from([0.0, t.look.window_padding]))
@@ -456,7 +459,7 @@ impl App {
             }),
             tab.map(|tab| status_line::Panels {
                 on_log: Message::Key(Shortcut::ToggleLog),
-                log_open: self.settings.appearance.show_command_log && !tab.terminal.visible(),
+                log_open: self.state.layout.show_command_log && !tab.terminal.visible(),
                 agent: self.agent_button(),
                 on_refresh: Message::Key(Shortcut::Refresh),
             }),
@@ -491,6 +494,7 @@ impl App {
         let modal: Option<Element<'_, Message>> = match modal {
             Some(Modal::Dialog(dialog)) => Some(dialog.view(t).map(Message::Dialog)),
             Some(Modal::Code(code)) => Some(code.view(cx).map(Message::CodeDialog)),
+            Some(Modal::NewSession(window)) => Some(window.view(t).map(Message::NewSession)),
             Some(Modal::Picker(picker)) => Some(picker.view(cx).map(Message::Picker)),
             Some(Modal::FindInFiles(find)) => Some(find.view(cx).map(Message::FindInFiles)),
             Some(Modal::Switcher(selected)) => Some(
@@ -703,7 +707,7 @@ fn main_area<'a>(
     tab: &'a RepoTab,
     cx: Cx<'a>,
     active: Option<Pane>,
-    appearance: &gf_config::AppearanceSettings,
+    layout: &Layout,
     list_cols: f32,
     terminal_panel: Option<Element<'a, Message>>,
 ) -> Element<'a, Message> {
@@ -863,7 +867,7 @@ fn main_area<'a>(
 
     match tab.code_view {
         Role::Commit => {
-            let file_tree = appearance.history_file_dirs;
+            let file_tree = layout.history_file_dirs;
             // Built where the split is laid out (see below), so `Fn`.
             let changes = move || -> Element<'a, Message> {
                 list_split(
@@ -881,47 +885,46 @@ fn main_area<'a>(
                     ),
                 )
             };
-            let split: Element<'a, Message> =
-                if appearance.show_history || !tab.has_history_details() {
-                    let (top_part, bottom_part) = history_portions(appearance.history_share);
-                    // The drag is turned into a share of the height the two
-                    // split, which only the layout knows.
-                    iced::widget::responsive(move |size| {
-                        let details = tab.has_history_details();
-                        let graph = frame(
-                            Pane::History,
-                            tab.history
-                                .view_with_details(cx, details)
-                                .map(Message::History),
-                        );
-                        let top = container(graph).height(Length::FillPortion(top_part));
-                        if !details {
-                            return column![top].height(Length::Fill).into();
-                        }
-                        let height = size.height.max(1.0);
-                        let divider = Divider::History.widget(t, move |dy| dy / height);
-                        column![
-                            top,
-                            divider,
-                            container(changes()).height(Length::FillPortion(bottom_part)),
-                        ]
-                        .height(Length::Fill)
-                        .into()
-                    })
-                    .into()
-                } else {
+            let split: Element<'a, Message> = if layout.show_history || !tab.has_history_details() {
+                let (top_part, bottom_part) = history_portions(layout.history_share);
+                // The drag is turned into a share of the height the two
+                // split, which only the layout knows.
+                iced::widget::responsive(move |size| {
+                    let details = tab.has_history_details();
+                    let graph = frame(
+                        Pane::History,
+                        tab.history
+                            .view_with_details(cx, details)
+                            .map(Message::History),
+                    );
+                    let top = container(graph).height(Length::FillPortion(top_part));
+                    if !details {
+                        return column![top].height(Length::Fill).into();
+                    }
+                    let height = size.height.max(1.0);
+                    let divider = Divider::History.widget(t, move |dy| dy / height);
                     column![
-                        widgets::collapsed_bar(
-                            t,
-                            widgets::label(t, &t.title("▾ HISTORY"), t.accent()),
-                            "show history ⌘⇧H",
-                            Message::Key(Shortcut::ToggleHistory),
-                        ),
-                        container(changes()).height(Length::Fill),
+                        top,
+                        divider,
+                        container(changes()).height(Length::FillPortion(bottom_part)),
                     ]
-                    .spacing(4)
+                    .height(Length::Fill)
                     .into()
-                };
+                })
+                .into()
+            } else {
+                column![
+                    widgets::collapsed_bar(
+                        t,
+                        widgets::label(t, &t.title("▾ HISTORY"), t.accent()),
+                        "show history ⌘⇧H",
+                        Message::Key(Shortcut::ToggleHistory),
+                    ),
+                    container(changes()).height(Length::Fill),
+                ]
+                .spacing(4)
+                .into()
+            };
             column![tabs, split].spacing(4).width(Length::Fill).into()
         }
         // WORKING TREE: changed files over the commit box on the left, the
@@ -932,7 +935,7 @@ fn main_area<'a>(
                     Pane::Changes,
                     tab.changes
                         .view(Cx {
-                            file_tree: appearance.working_tree_dirs,
+                            file_tree: layout.working_tree_dirs,
                             staging: tab.commit.is_committing(),
                             ..cx
                         })
@@ -965,7 +968,7 @@ fn main_area<'a>(
             );
             let body: Element<'a, Message> = if tab.requests.in_files() {
                 let files = Cx {
-                    file_tree: appearance.history_file_dirs,
+                    file_tree: layout.history_file_dirs,
                     ..cx
                 };
                 column![
@@ -1057,7 +1060,10 @@ mod tests {
         assert_eq!(s.column_limits(8.0, false), (30.0, 56.0));
         s.set_window_size(iced::Size::new(1280.0, 820.0));
         let (refs, files) = s.column_limits(8.0, true);
-        assert!(refs > gf_config::DEFAULT_REFS_COLS && files > gf_config::DEFAULT_LIST_COLS);
+        assert!(
+            refs > crate::app_state::DEFAULT_REFS_COLS
+                && files > crate::app_state::DEFAULT_LIST_COLS
+        );
         assert_eq!(s.column_limits(32.0, true), (MIN_REFS_COLS, MIN_LIST_COLS));
     }
 

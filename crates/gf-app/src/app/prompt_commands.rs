@@ -41,9 +41,10 @@ impl GitInvocation {
 impl App {
     /// Applies a prompt input, surfacing parse errors and dispatching valid commands.
     pub(super) fn on_prompt(&mut self, m: prompt::Message) -> Task<Message> {
-        // Keys belong to the open menu or settings.
+        // Keys belong to the open menu or window.
         if self.menu.is_some()
             || self.settings_open
+            || self.new_session.is_some()
             || self.code_dialog.is_some()
             || self.dialog.is_some()
         {
@@ -86,7 +87,7 @@ impl App {
             // On the welcome screen the recent list is numbered: `2⏎` opens #2.
             PromptCommand::Git(args) if self.tabs.is_empty() && is_number(&args) => {
                 let n: usize = args[0].parse().unwrap_or(0);
-                match self.settings.repos.recent.get(n.wrapping_sub(1)).cloned() {
+                match self.state.recent.get(n.wrapping_sub(1)).cloned() {
                     Some(path) => self.update(Message::Open(path)),
                     None => {
                         self.flash(NoteKind::Error, format!("no recent repository #{n}"));
@@ -217,7 +218,7 @@ impl App {
                     "click a ref for its history · click diff lines to stage just those".into(),
                 );
                 self.log.note(NoteKind::Info, "help", lines);
-                self.settings.appearance.show_command_log = true;
+                self.state.layout.show_command_log = true;
                 operation::focus(PROMPT_ID)
             }
             PromptCommand::Confirms { reset: true } => {
@@ -242,7 +243,7 @@ impl App {
                     l
                 };
                 self.log.note(NoteKind::Info, "confirmations", lines);
-                self.settings.appearance.show_command_log = true;
+                self.state.layout.show_command_log = true;
                 Task::none()
             }
             PromptCommand::Worktrees => self.on_shortcut(Shortcut::RefsMode),
@@ -292,7 +293,7 @@ impl App {
                     |t| t.repo.cwd().display().to_string(),
                 );
                 self.log.note(NoteKind::Info, "pwd", vec![text]);
-                self.settings.appearance.show_command_log = true;
+                self.state.layout.show_command_log = true;
                 Task::none()
             }
             PromptCommand::Quit => self.request_quit(),
@@ -334,7 +335,7 @@ impl App {
             cmd = cmd.repo(id);
         }
         let runner = self.runner.clone();
-        if !self.settings.appearance.show_command_log {
+        if !self.state.layout.show_command_log {
             self.flash(NoteKind::Info, "running… output in the command log (⌘J)");
         }
         Task::perform(

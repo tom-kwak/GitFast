@@ -36,7 +36,7 @@ impl App {
     /// Shows the first changed file when the working tree is on screen with
     /// none selected.
     pub(super) fn show_first_change(&mut self) -> Task<Message> {
-        let tree = self.settings.appearance.working_tree_dirs;
+        let tree = self.state.layout.working_tree_dirs;
         self.active_tab_mut().map_or_else(Task::none, |tab| {
             tab.select_first_change(tree)
                 .map_or_else(Task::none, |source| load_diff(tab, source))
@@ -84,7 +84,7 @@ impl App {
         if !wanted {
             return Task::none();
         }
-        let tree = self.settings.appearance.history_file_dirs;
+        let tree = self.state.layout.history_file_dirs;
         let tokens = self.tokens.clone();
         self.tab_mut(id).map_or_else(Task::none, |tab| {
             tab.diff_mut(role).reveal_selected(&tokens, tree)
@@ -188,8 +188,7 @@ impl App {
     pub(super) fn on_changes(&mut self, out: changes::Output) -> Task<Message> {
         match out {
             changes::Output::SetTree(enabled) => {
-                self.settings.appearance.working_tree_dirs = enabled;
-                self.save_settings();
+                self.state.layout.working_tree_dirs = enabled;
                 Task::none()
             }
             changes::Output::ShowDiff(source) => {
@@ -404,8 +403,7 @@ impl App {
     ) -> Task<Message> {
         match out {
             diff_view::Output::SetTree(enabled) => {
-                self.settings.appearance.history_file_dirs = enabled;
-                self.save_settings();
+                self.state.layout.history_file_dirs = enabled;
                 Task::none()
             }
             diff_view::Output::Apply {

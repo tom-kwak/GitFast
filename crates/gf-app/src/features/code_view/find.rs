@@ -89,7 +89,7 @@ impl State {
         if self.request == request && self.find.accept(generation, hits) {
             // While editing: the match at the cursor, not the file's first.
             if let Some(draft) = &self.edit {
-                let at = draft.content.cursor();
+                let at = draft.content().cursor();
                 let from = at.selection.unwrap_or(at.position);
                 let row = u32::try_from(from.line).unwrap_or(u32::MAX);
                 self.find.select_near(row, from.column);
@@ -187,7 +187,7 @@ impl State {
     /// The selected text when it is on one line (⌘⇧F searches for it).
     pub fn selected_line(&self) -> Option<String> {
         let text = match &self.edit {
-            Some(draft) => draft.content.selection()?,
+            Some(draft) => draft.content().selection()?,
             None => self.copy_selection()?,
         };
         let text = text.strip_suffix('\n').unwrap_or(&text);

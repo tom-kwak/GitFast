@@ -413,7 +413,7 @@ impl App {
         );
         let lines = blocked.iter().map(|p| p.display().to_string()).collect();
         self.log.note(NoteKind::Info, title, lines);
-        if !self.settings.appearance.show_command_log {
+        if !self.state.layout.show_command_log {
             self.flash(NoteKind::Info, "listed in the command log (⌘J to show it)");
         }
         true

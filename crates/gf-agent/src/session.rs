@@ -542,6 +542,7 @@ mod tests {
             kind,
             prompt: None,
             call: None,
+            same_program: None,
             sent: None,
         }
     }

@@ -16,6 +16,7 @@ pub mod files;
 pub mod find_in_files;
 pub mod history;
 pub mod menu_bar;
+pub mod new_session;
 pub mod op_banner;
 pub mod prompt;
 pub mod rebase_editor;

@@ -365,7 +365,7 @@ async fn a_dragged_tab_moves_and_the_shown_tab_stays_shown() {
     let _ = ui.send(Message::Tabs(tabs::Message::Moved(1, 0))).await;
     assert_eq!(ui.app.tabs[0].repo.cwd(), other);
     assert_eq!(ui.app.active, 0, "the dragged tab stays shown");
-    assert_eq!(ui.app.settings.repos.open[0], other, "order is remembered");
+    assert_eq!(ui.app.stored.tabs.open[0], other, "order is remembered");
     // A stale drop (tabs closed meanwhile) is ignored.
     let _ = ui.send(Message::Tabs(tabs::Message::Moved(5, 0))).await;
     assert_eq!(ui.app.tabs[0].repo.cwd(), other);
@@ -939,14 +939,19 @@ async fn blame_in_the_file_viewer_toggles_and_a_commit_is_found_in_the_history()
 /// A key press as iced delivers it: the widgets get it first, then the
 /// listener that makes shortcuts of it. `key` is without its modifiers,
 /// `modified` what it types with them.
-async fn strike(
+pub(super) async fn strike(
     ui: &mut Ui,
     key: keyboard::Key,
     modified: keyboard::Key,
     code: keyboard::key::Code,
     modifiers: keyboard::Modifiers,
 ) {
-    let _ = ui.key(key.clone(), modifiers, None).await;
+    // macOS sends the letter with ⌘ held too: a field must not type it.
+    let text = match &modified {
+        keyboard::Key::Character(c) => Some(c.to_string()),
+        _ => None,
+    };
+    let _ = ui.key(key.clone(), modifiers, text.as_deref()).await;
     let status = match ui.app.pointer.field_at_key() {
         crate::widgets::pointer::Field::None => iced::event::Status::Ignored,
         _ => iced::event::Status::Captured,
@@ -983,7 +988,7 @@ async fn click_beside(ui: &mut Ui, label: &str, dx: f32, dy: f32) {
 }
 
 /// Everything a commit needs: a staged file and a summary.
-async fn ready_to_commit(ui: &mut Ui) {
+pub(super) async fn ready_to_commit(ui: &mut Ui) {
     let repo = &ui.fixture.repo;
     repo.write("staged.txt", "staged\n");
     repo.git(&["add", "staged.txt"]);

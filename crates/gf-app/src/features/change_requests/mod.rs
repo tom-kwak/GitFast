@@ -24,6 +24,7 @@ mod log;
 mod view;
 mod write;
 
+use crate::widgets::text_area;
 use std::collections::HashSet;
 use std::sync::Arc;
 use std::time::{Duration, Instant};
@@ -37,7 +38,7 @@ use gf_hosting::model::{
 };
 use gf_hosting::{Account, Hosting, HostingError};
 use iced::Task;
-use iced::widget::{markdown, text_editor};
+use iced::widget::markdown;
 
 use crate::feature::Update;
 use crate::features::context_menu::{Entry, Menu};
@@ -363,7 +364,7 @@ pub enum Message {
     LogIn,
     Supported(u64, Result<Support, HostingError>),
     /// Typing in one of the boxes.
-    Compose(Draft, text_editor::Action),
+    Compose(Draft, text_area::Action),
     /// `c`: to the box for a comment or a review.
     Composer,
     /// Folds that box; what is in it stays.

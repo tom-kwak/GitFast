@@ -4,7 +4,8 @@
 //! message, to edit); closed, the box is a line or two tall. Each button
 //! is enabled only when it can run, the reason on its tooltip.
 
-use iced::widget::{row, space, text_editor, text_input};
+use crate::widgets::text_area::{self, TextArea, text_area};
+use iced::widget::{row, space, text_input};
 use iced::{Element, Length};
 
 use crate::feature::{Cx, Feature, Update};
@@ -27,7 +28,7 @@ const BODY_ID: &str = "gf-commit-body";
 #[derive(Debug, Default)]
 pub struct State {
     summary: String,
-    body: text_editor::Content,
+    body: TextArea,
     committing: bool,
     /// The body, Amend and ↺ are showing (`▾ details`).
     details_open: bool,
@@ -41,7 +42,7 @@ pub enum Message {
     Summary(String),
     /// Enter in the summary: continue in the body.
     SummaryDone,
-    Body(text_editor::Action),
+    Body(text_area::Action),
     /// `▸ details` / `▾ details`: show or hide the body and Amend.
     ToggleDetails,
     /// Put the last commit's message in the fields (to amend it).
@@ -133,7 +134,7 @@ impl State {
             None => (m.as_str(), ""),
         };
         self.summary = summary.lines().map(str::trim).collect::<Vec<_>>().join(" ");
-        self.body = text_editor::Content::with_text(body);
+        self.body = TextArea::with_text(body);
         if !body.trim().is_empty() {
             self.details_open = true;
         }
@@ -152,7 +153,7 @@ impl State {
     /// Called after a successful commit.
     pub fn committed(&mut self) {
         self.summary.clear();
-        self.body = text_editor::Content::new();
+        self.body = TextArea::default();
         self.committing = false;
     }
 
@@ -307,30 +308,17 @@ impl Feature for State {
         .spacing(6)
         .align_y(iced::Alignment::Center);
 
-        let body = self.details_open.then(|| {
-            withhold(
-                text_editor(&self.body)
-                    .id(BODY_ID)
-                    .placeholder("Description (optional)")
-                    .padding(t.pad(5.0, 4.0))
-                    .on_action(Message::Body)
-                    .font(widgets::text_font(t))
-                    .size(t.font_size)
-                    .height(Length::Fill)
-                    .key_binding(|key| {
-                        use iced::keyboard::{Key, key::Named};
-                        if key.modifiers.command()
-                            && matches!(key.key.as_ref(), Key::Named(Named::Enter))
-                        {
-                            Some(text_editor::Binding::Custom(Message::Submit {
-                                amend: false,
-                            }))
-                        } else {
-                            text_editor::Binding::from_key_press(key)
-                        }
-                    })
-                    .style(style::text_area(t)),
+        let body: Option<Element<'a, Message>> = self.details_open.then(|| {
+            text_area(
+                t,
+                &self.body,
+                Message::Body,
+                Some(Message::Submit { amend: false }),
             )
+            .id(BODY_ID)
+            .placeholder("Description (optional)")
+            .height(Length::Fill)
+            .into()
         });
 
         let loading = Some("loading…");
@@ -507,7 +495,7 @@ mod tests {
         assert!(typed("msg").amend_blocked(unborn).is_some());
         // Details without a summary would be dropped: ask for a summary.
         let mut body_only = typed("");
-        body_only.body = text_editor::Content::with_text("why");
+        body_only.body = TextArea::with_text("why");
         assert!(body_only.amend_blocked(REPO).is_some());
     }
 
@@ -515,7 +503,7 @@ mod tests {
     fn message_is_summary_blank_line_body() {
         let mut s = typed("  feat: x  ");
         assert_eq!(s.message(), "feat: x");
-        s.body = text_editor::Content::with_text("because y\n\nmore\n");
+        s.body = TextArea::with_text("because y\n\nmore\n");
         assert_eq!(s.message(), "feat: x\n\nbecause y\n\nmore");
         // Pasting several lines into the summary keeps it one line.
         let _ = s.update(Message::Summary("a\nb".into()));
@@ -560,9 +548,9 @@ mod tests {
     fn closed_details_count_the_lines_still_committed() {
         let mut s = typed("feat: x");
         assert_eq!(s.body_lines(), 0);
-        s.body = text_editor::Content::with_text("  \n");
+        s.body = TextArea::with_text("  \n");
         assert_eq!(s.body_lines(), 0, "blank is nothing");
-        s.body = text_editor::Content::with_text("why\n\nmore\n");
+        s.body = TextArea::with_text("why\n\nmore\n");
         assert_eq!(s.body_lines(), 3);
         // Closing hides the body but keeps it in the message.
         assert_eq!(s.message(), "feat: x\n\nwhy\n\nmore");

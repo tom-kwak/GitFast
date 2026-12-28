@@ -13,7 +13,7 @@ use super::dialogs::{Confirm, Purpose};
 use super::{App, Message, OpKind, RemoteOp};
 use crate::features::command_log::NoteKind;
 use crate::features::dialog::{Dialog, Link, Opt, Suggestion};
-use crate::features::settings_view::{self, AccountStatus, Probe, Section, ServerUse};
+use crate::features::settings_view::{self, AccountStatus, AgentTab, Probe, Section, ServerUse};
 use crate::hosting::PROVIDERS;
 use crate::theme::{self, Tokens};
 
@@ -41,11 +41,16 @@ impl App {
             self.tab_list = None;
             self.undo_list = None;
             self.saw_agents_section();
+            let refresh = self.refresh_settings_page(false);
             Task::batch([
                 iced::advanced::widget::operate(focusable::unfocus()),
-                self.refresh_settings_page(false),
+                refresh,
+                self.reveal_role(),
             ])
         } else {
+            self.tell_unsaved_roles();
+            // Back to the window that sent the user here, as things are now.
+            self.refresh_new_session();
             self.restore_focus()
         }
     }
@@ -75,13 +80,32 @@ impl App {
 
     pub(super) fn show_settings_section(&mut self, section: Section) -> Task<Message> {
         self.settings_page.section = section;
+        self.settings_page.roles.in_list = false;
         self.saw_agents_section();
-        Task::none()
+        self.reveal_role()
     }
 
-    /// Opens Settings at AGENTS: where the status line's offer to connect
-    /// an installed agent CLI leads.
+    /// Shows the picked role in its list, when that is what comes up.
+    fn reveal_role(&self) -> Task<Message> {
+        if self.settings_page.shows_roles() {
+            self.settings_page.roles.reveal_picked()
+        } else {
+            Task::none()
+        }
+    }
+
+    pub(super) fn show_agent_tab(&mut self, tab: AgentTab) -> Task<Message> {
+        self.settings_page.agent_tab = tab;
+        self.show_settings_section(Section::Agents)
+    }
+
+    /// Opens Settings at the agents to connect: where the status line's
+    /// offer to connect an installed agent CLI leads.
     pub(super) fn connect_agents(&mut self) -> Task<Message> {
+        self.open_agent_settings(AgentTab::Connections)
+    }
+
+    pub(super) fn open_agent_settings(&mut self, tab: AgentTab) -> Task<Message> {
         let open = if self.settings_open {
             Task::none()
         } else {
@@ -91,18 +115,15 @@ impl App {
             // A dialog or menu kept it shut.
             return open;
         }
-        Task::batch([open, self.show_settings_section(Section::Agents)])
+        Task::batch([open, self.show_agent_tab(tab)])
     }
 
-    /// Once AGENTS has been shown the user knows where agents are
-    /// connected, so the status line stops offering it.
+    /// Once the connections of AGENTS have been shown the user knows where
+    /// agents are connected, so the status line stops offering it.
     fn saw_agents_section(&mut self) {
-        if self.settings_open
-            && self.settings_page.section == Section::Agents
-            && !self.settings.terminal.agents_seen
-        {
-            self.settings.terminal.agents_seen = true;
-            self.save_settings();
+        let page = &self.settings_page;
+        if self.settings_open && page.section == Section::Agents && !page.shows_roles() {
+            self.state.see_agents();
         }
     }
 
@@ -111,7 +132,9 @@ impl App {
     /// still has each account's token.
     fn refresh_settings_page(&mut self, check_access: bool) -> Task<Message> {
         let (servers, ssh) = self.servers_in_use();
+        let roles = self.roles();
         let page = &mut self.settings_page;
+        page.roles.set(roles);
         page.probe_generation += 1;
         let generation = page.probe_generation;
         page.servers = servers;
@@ -431,6 +454,8 @@ impl App {
                 Task::none()
             }
             M::AgentHook(key, install) => self.ask_agent_hook(key, install),
+            M::AgentTab(tab) => self.show_agent_tab(tab),
+            M::Role(message) => self.on_role_setting(message),
             M::ToggleCopyIncluded => {
                 let on = !self.settings.worktrees.copy_included;
                 self.settings.worktrees.copy_included = on;

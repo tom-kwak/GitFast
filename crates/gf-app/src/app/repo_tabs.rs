@@ -2,7 +2,6 @@
 
 use std::path::{Path, PathBuf};
 
-use gf_config::RepoSettings;
 use gf_core::model::RepoId;
 use gf_git::{GitRunner, Repository};
 use iced::Task;
@@ -11,6 +10,7 @@ use iced::widget::operation;
 use super::dialogs::{Confirm, Purpose};
 use super::edit_file::Viewer;
 use super::{App, CheckoutPhase, Message, OpenView, undoing};
+use crate::app_state::OpenTabs;
 use crate::feature::{Feature, Update};
 use crate::features::command_log::NoteKind;
 use crate::features::context_menu::{self, Entry, Menu};
@@ -20,12 +20,12 @@ use crate::repo_tab::RepoTab;
 use crate::widgets;
 
 /// Opens saved repositories in parallel and keeps their original order.
-pub(super) fn restore_tabs(settings: &RepoSettings, runner: &GitRunner) -> Task<Message> {
-    if settings.open.is_empty() {
+pub(super) fn restore_tabs(tabs: &OpenTabs, runner: &GitRunner) -> Task<Message> {
+    if tabs.open.is_empty() {
         return Task::none();
     }
-    let to_restore = settings.open.clone();
-    let active = settings.active;
+    let to_restore = tabs.open.clone();
+    let active = tabs.active;
     let runner = runner.clone();
     Task::perform(
         async move {
@@ -80,7 +80,6 @@ impl App {
         match result {
             Ok(repo) => {
                 let tab = self.add_tab(*repo);
-                self.save_settings();
                 if view == OpenView::Terminal {
                     return Task::batch([tab, self.open_terminal()]);
                 }
@@ -120,7 +119,13 @@ impl App {
         repos: Vec<Repository>,
         active_path: Option<PathBuf>,
     ) -> Task<Message> {
+        self.stored.restoring = false;
         if repos.is_empty() {
+            // None could be opened: the stored list stays until the tabs
+            // change. One opened meanwhile is a change.
+            if self.tabs.is_empty() {
+                self.stored.tabs = self.open_tabs();
+            }
             return Task::none();
         }
         let tasks: Vec<_> = repos.into_iter().map(|repo| self.add_tab(repo)).collect();
@@ -128,7 +133,6 @@ impl App {
             self.active = index;
         }
         self.note_active();
-        self.save_settings();
         Task::batch(tasks)
     }
 
@@ -182,7 +186,6 @@ impl App {
             return (i, Task::none());
         }
         let pin = self.push_tab(repo);
-        self.save_settings();
         (self.tabs.len() - 1, pin)
     }
 
@@ -224,7 +227,7 @@ impl App {
         let pin = undoing::pin_undo_copies(&tab);
         self.tabs.push(tab);
         self.welcome_recent_scroll = Default::default();
-        self.settings.remember_repo(&cwd);
+        self.state.remember_repo(&cwd);
         pin
     }
 
@@ -252,12 +255,7 @@ impl App {
 
     /// Selects a tab and remembers the selection for the next session.
     pub(super) fn select_tab(&mut self, i: usize) -> Task<Message> {
-        let previous = self.active;
-        let task = self.activate_tab(i);
-        if self.active != previous {
-            self.save_settings();
-        }
-        task
+        self.activate_tab(i)
     }
 
     fn activate_tab(&mut self, i: usize) -> Task<Message> {
@@ -425,8 +423,7 @@ impl App {
         self.menu = None;
         self.tab_list = None;
         let entries = self
-            .settings
-            .repos
+            .state
             .recent
             .iter()
             .map(|path| repo_picker::Entry::read(path.clone(), self.tab_index(path)))
@@ -481,12 +478,12 @@ impl App {
 
     /// Refreshes the welcome screen's missing folder markers off the UI thread.
     pub(super) fn check_recent_folders(&mut self) -> Task<Message> {
-        if !self.tabs.is_empty() || self.settings.repos.recent.is_empty() {
+        if !self.tabs.is_empty() || self.state.recent.is_empty() {
             return Task::none();
         }
         self.recent_folder_check += 1;
         let check = self.recent_folder_check;
-        let recent = self.settings.repos.recent.clone();
+        let recent = self.state.recent.clone();
         Task::perform(
             async move {
                 tokio::task::spawn_blocking(move || {
@@ -503,9 +500,8 @@ impl App {
 
     /// Removes a saved path from the recent list and the picker.
     pub(super) fn forget_recent(&mut self, path: &Path) -> Task<Message> {
-        self.settings.repos.recent.retain(|p| p != path);
+        self.state.forget_repos(&[path.to_path_buf()]);
         self.missing_recent_folders.remove(path);
-        self.save_settings();
         if let Some(p) = self.picker.as_mut() {
             p.forgotten(path);
         }
@@ -538,7 +534,6 @@ impl App {
         if !self.shift_tab(from, to) {
             return Task::none();
         }
-        self.save_settings();
         self.reveal_active_tab()
     }
 
@@ -612,7 +607,6 @@ impl App {
         // The tab now shown counts as used (⌃⇥ order).
         self.note_active();
         self.flash(NoteKind::Info, note);
-        self.save_settings();
         Task::batch([
             self.tab_requests_shown(),
             self.files_shown(),
@@ -833,24 +827,23 @@ mod tests {
         let second = Fixture::new();
         let second_path = crate::platform::canonicalize(second.repo.path()).expect("second path");
         ui.others.push(second);
-        let settings = RepoSettings {
+        let settings = OpenTabs {
             open: vec![
                 first.join("missing"),
                 first.join("src"),
                 second_path.clone(),
             ],
             active: Some(1),
-            ..RepoSettings::default()
         };
 
         let restore = restore_tabs(&settings, &ui.app.runner);
         let _ = ui.finish(restore).await;
 
         assert_eq!(ui.app.active_tab().expect("active tab").repo.cwd(), first);
-        let saved =
-            gf_config::Settings::load(&ui.app.paths.settings_file()).expect("saved session");
-        assert_eq!(saved.repos.open, [first, second_path]);
-        assert_eq!(saved.repos.active, Some(0));
+        let _ = ui.send(Message::Tick).await;
+        let saved = crate::app::Saved::load(&ui.app.paths).state.tabs;
+        assert_eq!(saved.open, [first, second_path]);
+        assert_eq!(saved.active, Some(0));
     }
 
     fn keys(menu: &Menu<Message>) -> String {

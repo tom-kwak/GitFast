@@ -64,6 +64,11 @@ impl AppPaths {
         self.config_dir.join("settings.toml")
     }
 
+    /// The database gf-store keeps (docs/LOCAL_STORE.md).
+    pub fn store_file(&self) -> PathBuf {
+        self.data_dir.join("store.redb")
+    }
+
     /// Creates every directory that does not exist yet.
     pub fn ensure_exist(&self) -> Result<()> {
         for dir in [

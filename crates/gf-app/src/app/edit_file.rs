@@ -394,6 +394,9 @@ impl App {
                 .map(|file| format!("{name}: unsaved edits to {file}"))
                 .collect::<Vec<_>>()
         };
-        self.tabs.iter().enumerate().flat_map(of).collect()
+        let roles = self.settings_page.roles.unsaved();
+        let roles = roles.map(|name| format!("Settings: unsaved edits to the role {name}"));
+        let files = self.tabs.iter().enumerate().flat_map(of);
+        files.chain(roles).collect()
     }
 }

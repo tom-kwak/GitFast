@@ -31,7 +31,8 @@ cargo test --workspace
 | `gf-hosting-{github,gitlab}` | 공통 계약의 구현, 호스트 판별, 토큰 주소·권한 | `gf-app/src/hosting.rs`에서 등록합니다. 피처 코드는 제공자 종류로 분기하지 않습니다 |
 | `gf-agent` | AI 에이전트 hook 해석, 세션 상태, 설치, 브리지 `gf-agent-hook`, 에이전트 사이의 메시지와 MCP 서버 `gf-agent-mcp` | [AI_INTEGRATION.md](AI_INTEGRATION.md). UI 의존 금지. 브리지는 항상 exit 0, 출력 없음 |
 | `gf-update` | 새 릴리스 확인·다운로드·SHA-256 확인 | 설치는 `gf-app/src/platform/update.rs`가 합니다 |
-| `gf-config` | 설정, 경로, 계정 메타데이터, Jira 설정 | 토큰을 저장하지 않습니다(git credential helper가 보관) |
+| `gf-config` | 사용자가 고르는 설정(`settings.toml`), 경로, 계정 메타데이터, Jira 설정 | 토큰을 저장하지 않습니다(git credential helper가 보관) |
+| `gf-store` | 여러 gf가 함께 쓰는 로컬 DB(redb): 타입 있는 컬렉션과 트랜잭션 | [LOCAL_STORE.md](LOCAL_STORE.md). UI·`gf-agent` 의존 금지. 백엔드 타입을 밖으로 내보내지 않습니다 |
 | `gf-watch` | 파일 감시 → `CoreEvent` | |
 | `gf-test-support` | 테스트용 임시 저장소 `TestRepo` | |
 | `gf-macos-quit` | macOS `applicationShouldTerminate:` | 워크스페이스가 `unsafe_code = "forbid"`라 따로 둔 크레이트입니다. 다른 코드를 넣지 않습니다 |
@@ -60,6 +61,8 @@ git 실행은 모두 `GitRunner`를 거칩니다(로그, 취소, 진행률, 에�
 | `app/layout.rs` | 패널·오버레이 배치, 구분선 |
 | `app/<작업>.rs` | 여러 메시지에 걸친 흐름(checkout, clone, advanced, worktree_ops, terminals, agents, editor …) |
 | `repo_tab.rs`, `repo_tab/refresh.rs`, `paged.rs` | 저장소 탭 상태, `Snapshot`, 새로고침 상태, 페이지 목록 |
+| `store/` | 저장소 컬렉션 선언, 저장용 타입, 앱 타입과의 변환([LOCAL_STORE.md](LOCAL_STORE.md)) |
+| `app_state.rs`, `app/persist.rs`, `app/writer.rs` | 앱이 기억하는 상태(`AppState`), 시작 때 읽기와 변경 모으기, DB를 읽고 쓰는 전용 스레드 |
 | `features/<name>/` | 피처 하나 = 폴더 하나 |
 | `widgets/`, `theme/`, `highlight/` | 재사용 위젯, 토큰·Look·프리셋, 구문 강조 |
 | `platform/` | 운영체제별 코드(§4-1) |
@@ -77,7 +80,7 @@ git 실행은 모두 `GitRunner`를 거칩니다(로그, 취소, 진행률, 에�
 연결 순서:
 
 1. `features/mod.rs`에 모듈을 추가합니다.
-2. 상태를 둡니다: 저장소마다 다르면 `RepoTab`, 앱에 하나면 `App`.
+2. 상태를 둡니다: 저장소마다 다르면 `RepoTab`, 앱에 하나면 `App`. 재시작 뒤에도 남길 것은 [LOCAL_STORE.md](LOCAL_STORE.md) §1에서 위치를 고릅니다.
 3. `app/mod.rs`의 `Message`에 variant를 추가하고 `Message::Changes(m)` arm처럼 라우팅합니다.
 4. `app/outputs.rs`에 `on_<name>(Output)`을 만듭니다. 여러 메시지에 걸친 흐름은 `app/`에 모듈을 따로 둡니다.
 5. `view`에 배치하고 `.map(Message::X)`로 감쌉니다.
@@ -92,6 +95,8 @@ git 실행은 모두 `GitRunner`를 거칩니다(로그, 취소, 진행률, 에�
    | 일반 글자 | `widgets::mono` / `dim` / `colored`. Studio에서는 가변폭이므로 **공백으로 열을 맞추지 않습니다** |
    | 항상 고정폭인 글자(코드, 해시, 줄 번호, 명령 출력, 행 앞의 상태 문자) | `widgets::code` |
    | 입력창 글꼴 | `.font(widgets::text_font(t))` |
+   | 여러 줄 입력칸 | `widgets::text_area`(되돌리기, 단어·줄 지우기 포함). iced `text_editor`를 직접 쓰지 않습니다 |
+   | 한 줄 입력칸 | `text_input`을 `widgets::withhold`로 감쌉니다. 감싸지 않으면 ⌘Z가 `z`를 입력합니다 |
    | 문자 아이콘(`⇣ pull`, `▾`) | `widgets::label` / `icon_text` / `glyph`. Look에 따라 선 아이콘이 됩니다(`widgets/icon.rs`) |
    | 버튼 | `text_button` / `danger_button` / `icon_button`, 화면의 주 동작 하나는 `primary_button`, diff 줄 안은 `inline_button`, 툴바·탭 바·상태줄은 `toolbar_button` |
    | 이름으로 시작하는 버튼(브랜치, 서버) | `named_button`. 다른 버튼은 Studio에서 첫 글자가 대문자가 됩니다 |
@@ -102,9 +107,9 @@ git 실행은 모두 `GitRunner`를 거칩니다(로그, 취소, 진행률, 에�
    | 여백·간격·행 높이 | `t.pad(y, x)`, `t.pad_x(x)`, `t.gap(n)`, `t.window_pad()`, `t.row(배율)`. 인자는 터미널 모양의 값입니다 |
    | 둥근 상자 안의 상자 | `style::inset`, `t.ring_room()`, `t.focus_room()`으로 모서리를 덮지 않게 합니다 |
    | 글자 폭 계산 | `t.letter_cols(c)`, `t.glyph_width()`, `format::truncate_measured`. 가로 스크롤 폭은 데이터가 바뀔 때 `TextWidth`로 재고 `view()`에서는 `t.text_width(폭)`만 부릅니다 |
-   | 내용만큼만 높은 창 안의 목록 | `widgets::scroll_up_to(내용, 최대 높이)` |
+   | 내용만큼만 높은 창 안의 목록 | `widgets::scroll_up_to(내용, 최대 높이)`. 키로 고르는 목록이면 `vertical_scroll(내용).id(…)`와 `nav::reveal_piece` |
 
-   새 테마는 `presets/mod.rs`의 `PRESETS`·`CHOICES`에 등록합니다. 시스템 밝기를 따르는 키는 `FOLLOW_SYSTEM`에, 예전 키의 별칭은 `gf_config::canonical_theme_name`에 둡니다.
+   새 테마는 `presets/mod.rs`의 `PRESETS`·`CHOICES`에 등록합니다. 시스템 밝기를 따르는 키는 `FOLLOW_SYSTEM`에 둡니다.
 2. **색은 토큰만** 씁니다. 파일 상태 글자는 `widgets::change_color(t, code)`로 정합니다. 예외는 에이전트 제품 마크(`widgets::agent_logo`)와 welcome 화면의 gf 로고(`welcome/logo.rs`)뿐이며 브랜드 색 그대로 그립니다. 본문·보조 문구의 대비 4.5:1은 테스트가 확인합니다.
 3. **긴 목록은 `virtual_list`** 를 씁니다. 줄 높이는 함수 하나(`row_height(t)`)로 정의해 뷰와 키보드 이동이 같이 쓰고, 스크롤 id는 `const`로 둡니다. 파일 내용을 보여 주는 행은 `widgets::pin::pin`으로 줄 번호를 고정합니다.
 4. **빈 상태는 안내로** 채웁니다: `widgets::empty_hint(t, "무엇을 하면 채워지는지")`.
@@ -169,7 +174,7 @@ git 실행은 모두 `GitRunner`를 거칩니다(로그, 취소, 진행률, 에�
    - `Confirm::change`(노랑): 작업 트리·HEAD·원격을 바꾸는 작업(checkout, stash apply/pop, amend, 태그 push). 무엇이 바뀌고 되돌릴 수 있는지 적습니다. "다시 묻지 않기"가 있고 `:confirm reset`으로 되돌립니다.
    - 이번에 잃을 것이 없으면 `.skip_if(..)`로 묻지 않습니다(여전히 `confirm`을 거침). 예: HEAD가 브랜치에 있고 진행 중인 작업과 변경이 없을 때의 로컬 브랜치 checkout. 원격 브랜치 checkout은 브랜치를 새로 만들므로 항상 확인합니다.
    - Pull은 fast-forward면 바로 실행하고, 갈라졌거나 로컬 파일과 겹치면 확인합니다. Push는 바로 실행하고, 거절이 예상되거나 원격 ref를 강제로 바꾸는 설정이면 확인합니다.
-   - 확인하지 않음: stage/unstage, 사용자가 프롬프트에 직접 입력한 git 명령, 결과를 미리 보여 주고 ⌘Z로 되돌릴 수 있는 작업(충돌 해결기의 `save & stage`, 파일 보기의 `save`), 사용자가 직접 쓴 글을 PR/MR로 보내는 것(댓글·리뷰).
+   - 확인하지 않음: stage/unstage, 사용자가 프롬프트에 직접 입력한 git 명령, 결과를 미리 보여 주고 ⌘Z로 되돌릴 수 있는 작업(충돌 해결기의 `save & stage`, 파일 보기와 Settings 역할의 `save`), 사용자가 직접 쓴 글을 PR/MR로 보내는 것(댓글·리뷰).
 6. **상태 유지**: 탭 전환·새로고침 후에도 선택, 스크롤, 접힘을 유지하고 재시작하면 탭을 복원합니다.
 7. **큰 클릭 영역**: 행 전체를 클릭할 수 있고 hover를 표시합니다.
 8. **익숙한 관례**: 플랫폼 단축키, git 용어 그대로, 색 의미 일관.

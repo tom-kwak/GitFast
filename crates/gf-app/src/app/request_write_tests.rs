@@ -11,8 +11,8 @@ use crate::nav::Key;
 
 pub(super) const SEVEN: &str = "/api/v4/projects/octo%2Fapp/merge_requests/7";
 
-pub(super) fn paste(text: &str) -> Action {
-    Action::Edit(Edit::Paste(Arc::new(text.to_owned())))
+pub(super) fn paste(text: &str) -> crate::widgets::text_area::Action {
+    Action::Edit(Edit::Paste(Arc::new(text.to_owned()))).into()
 }
 
 impl Fake {

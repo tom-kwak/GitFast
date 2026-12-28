@@ -204,7 +204,7 @@ impl State {
     }
 
     /// The blame to draw beside the lines, when shown and loaded.
-    pub(super) fn shown_blame(&self) -> Option<&[BlameLine]> {
+    pub fn shown_blame(&self) -> Option<&[BlameLine]> {
         match &self.blame.lines {
             Some(Ok(lines)) if self.blame.shown => Some(lines),
             _ => None,

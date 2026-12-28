@@ -24,6 +24,7 @@ use self::lines::Position;
 use self::picture::Picture;
 use gf_core::GfError;
 use gf_core::model::{FileChange, FileDiff, LineKind, Oid};
+use gf_git::encoding::TextEncoding;
 use gf_git::{BlameLine, FILE_PREVIEW_LIMIT, FileVersion, IMAGE_PREVIEW_LIMIT, Repository};
 use iced::advanced::mouse::{Click, click};
 use iced::mouse::Button;
@@ -79,6 +80,9 @@ pub struct Code {
     preview_rows: Option<Vec<PreviewRow>>,
     scroll_marks: Arc<[scroll_marks::Mark]>,
     comparison: Option<comparison::Comparison>,
+    /// What the file is in. The editor writes UTF-8 only, and one that is
+    /// guessed is good for reading.
+    encoding: TextEncoding,
     /// Read from a regular file, not from git or a link.
     regular: bool,
     /// What an SVG file draws.
@@ -131,8 +135,16 @@ impl Document {
         if bytes.contains(&0) {
             return Self::Binary;
         }
-        let Ok(text) = String::from_utf8(bytes) else {
-            return Self::Binary;
+        let (text, encoding) = match String::from_utf8(bytes) {
+            Ok(text) => (text, TextEncoding::default()),
+            Err(error) => {
+                let bytes = error.as_bytes();
+                let encoding = TextEncoding::of(&[bytes], None);
+                match encoding.and_then(|e| Some((e.decode(bytes)?, e))) {
+                    Some(read) => read,
+                    None => return Self::Binary,
+                }
+            }
         };
         if text.split('\n').any(|line| line.len() > MAX_LINE_BYTES) {
             return Self::LongLine;
@@ -168,6 +180,7 @@ impl Document {
             preview_rows: None,
             scroll_marks: Arc::default(),
             comparison: None,
+            encoding,
             regular: false,
             drawing: None,
         })
@@ -488,7 +501,9 @@ impl State {
         let same = match (&self.loaded, &result) {
             (Some(Ok(old)), Ok(new)) => match (old.as_ref(), new.as_ref()) {
                 (Document::Text(old), Document::Text(new)) => {
-                    old.text == new.text && old.regular == new.regular
+                    old.text == new.text
+                        && old.regular == new.regular
+                        && old.encoding == new.encoding
                 }
                 _ => false,
             },
@@ -926,7 +941,7 @@ impl Feature for State {
                 self.head = (rows, 0);
             }
             Message::Copy if let Some(draft) = &self.edit => {
-                if let Some(text) = draft.content.selection().filter(|text| !text.is_empty()) {
+                if let Some(text) = draft.content().selection().filter(|text| !text.is_empty()) {
                     return Update::output(Output::Copy(text));
                 }
             }
@@ -1153,6 +1168,8 @@ impl State {
                 } else {
                     save_button(t, None)
                 });
+            } else if let Some(name) = self.other_encoding() {
+                header = header.push(dim(t, format!("read only: {name}")));
             }
             if self.has_drawing() && self.source {
                 header = header.push(self.preview_button(t));
@@ -1201,7 +1218,7 @@ impl State {
                 }
                 Document::Binary => widgets::empty_hint(
                     t,
-                    "Preview is available for UTF-8 text files and images \
+                    "Preview is available for text files and images \
                      (PNG, JPEG, GIF, WebP, BMP, ICO, SVG)",
                 ),
                 Document::TooLarge => widgets::empty_hint(
@@ -1403,7 +1420,8 @@ mod tests {
 
     #[test]
     fn recognizes_binary_and_empty_files() {
-        for bytes in [vec![0], vec![0xff]] {
+        // No encoding has the second one's bytes.
+        for bytes in [vec![0], vec![0xff, 0xfe, 0x80, 0x81]] {
             assert!(matches!(
                 Document::from_bytes(Path::new("file"), bytes),
                 Document::Binary

@@ -39,7 +39,8 @@ impl App {
                 }
             }
             Output::Agent(shell) => self.show_card_agent(shell),
-            Output::StartAgent { path, key } => self.start_agent_in(path, key),
+            Output::Start(path) => self.open_start_menu(&path),
+            Output::NewSession(path) => self.open_new_session(path),
             Output::ResumeAgent { path, key, session } => self.resume_agent_in(path, key, session),
             Output::ForgetSession { path, key, session } => {
                 self.forget_agent_session_dialog(path, key, session)
@@ -232,8 +233,8 @@ impl App {
                 tab.worktrees.set_order(order.clone());
             }
         }
-        self.settings.worktrees.order.insert(common, order);
-        self.save_settings();
+        self.worktree_orders.insert(common.clone(), order.clone());
+        self.state.set_worktree_order(common, order);
     }
 
     /// Merges `branch` in the tab of the tree at `into` (opening it first

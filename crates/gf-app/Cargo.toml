@@ -14,6 +14,7 @@ path = "src/main.rs"
 [dependencies]
 gf-core.workspace = true
 gf-config.workspace = true
+gf-store.workspace = true
 gf-git.workspace = true
 gf-hosting.workspace = true
 gf-hosting-github.workspace = true

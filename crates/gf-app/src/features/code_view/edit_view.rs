@@ -1,6 +1,7 @@
 //! The file being edited: line numbers beside an editor as tall as the
 //! file, in one scrollable (see `edit` for why), and what its keys do.
 
+use crate::widgets::text_area;
 use std::sync::Arc;
 
 use gf_core::GfError;
@@ -46,8 +47,18 @@ pub enum Leave {
 
 impl State {
     /// The file on screen is one that can be changed: a regular text file
-    /// of the work tree, not a comparison.
+    /// of the work tree, in UTF-8, not a comparison.
     pub fn can_edit(&self) -> bool {
+        self.is_work_file() && self.code().is_some_and(|code| code.encoding.is_utf8())
+    }
+
+    /// Why it cannot, when that is the encoding: its name.
+    pub(super) fn other_encoding(&self) -> Option<&'static str> {
+        let encoding = self.code().filter(|_| self.is_work_file())?.encoding;
+        (!encoding.is_utf8()).then(|| encoding.name())
+    }
+
+    fn is_work_file(&self) -> bool {
         self.version == FileVersion::WorkTree
             && self.comparison_labels.is_none()
             && self.code().is_some_and(|code| code.regular)
@@ -222,7 +233,7 @@ impl State {
                 self.edit = Some(old);
                 return Task::none();
             }
-            let at = old.content.cursor().position;
+            let at = old.content().cursor().position;
             if let Ok(mut draft) = Draft::new(&code.text, at.line, at.column) {
                 draft.scroll = old.scroll;
                 draft.wanted = old.wanted;
@@ -541,7 +552,7 @@ impl State {
 
     pub(super) fn editor<'a>(&'a self, t: &'a Tokens, draft: &'a Draft) -> Element<'a, Message> {
         let rh = row_height(t);
-        let lines = draft.content.line_count();
+        let lines = draft.content().line_count();
         let digits = lines.to_string().len().max(3);
         let gutter = t.cols(digits + 3);
         responsive(move |size| {
@@ -584,11 +595,11 @@ impl State {
         height: f32,
     ) -> Element<'a, Message> {
         let rh = row_height(t);
-        let lines = draft.content.line_count();
+        let lines = draft.content().line_count();
         #[allow(clippy::cast_possible_truncation, clippy::cast_sign_loss)]
         let page = ((draft.scroll.height / rh) as usize).max(2) - 1;
-        let selected = draft.content.cursor().selection.is_some();
-        let editor = text_editor::TextEditor::new(&draft.content)
+        let selected = draft.content().cursor().selection.is_some();
+        let editor = text_editor::TextEditor::new(draft.content())
             .id(self.place.editor())
             .font(crate::platform::mono_font())
             .size(t.font_size)
@@ -626,12 +637,12 @@ impl State {
         if !self.find.has_matches() && draft.marked.is_none() {
             return space().into();
         }
-        let visible = draft.scroll.visible(draft.content.line_count(), rh);
+        let visible = draft.scroll.visible(draft.content().line_count(), rh);
         #[allow(clippy::cast_precision_loss)]
         let mut rows = Column::new().push(space().height(Length::Fixed(visible.start as f32 * rh)));
         for index in visible {
             let mut cells = row![].height(Length::Fixed(rh));
-            if let Some(line) = draft.content.line(index) {
+            if let Some(line) = draft.content().line(index) {
                 let mut at = 0;
                 for (range, active) in self.find.row_hits(index, Pane::After) {
                     let column = |byte| line.text.get(..byte).map(edit::columns);
@@ -739,14 +750,6 @@ fn binding(key: text_editor::KeyPress, page: usize, selected: bool) -> Option<Bi
     }
     let edit = |message| Some(Binding::Custom(Message::Edit(message)));
     let m = key.modifiers;
-    // Removes what `motion` passes, or what is selected.
-    let remove = |motion| {
-        Some(if selected {
-            Binding::Backspace
-        } else {
-            Binding::Sequence(vec![Binding::Select(motion), Binding::Backspace])
-        })
-    };
     match key.key.as_ref() {
         // The app closes the search, or the editor, itself.
         Key::Named(Named::Escape) => return None,
@@ -761,19 +764,10 @@ fn binding(key: text_editor::KeyPress, page: usize, selected: bool) -> Option<Bi
                 rows: page,
             });
         }
-        Key::Named(Named::Backspace) if m.macos_command() => return remove(Motion::Home),
-        Key::Named(Named::Backspace) if m.jump() => return remove(Motion::WordLeft),
         _ => {}
     }
-    // ⌘S, ⌘Z and the like are the app's; they must not type their letter.
-    if m.command()
-        && !m.alt()
-        && let Some(letter) = key.key.to_latin(key.physical_key)
-        && !matches!(letter, 'a' | 'c' | 'v' | 'x')
-    {
-        return None;
-    }
-    Binding::from_key_press(key)
+    // ⌘S, ⌘Z and the like are the app's.
+    text_area::binding(key, selected)
 }
 
 #[cfg(test)]
@@ -819,7 +813,7 @@ mod tests {
             Some(Output::StartEdit { asked: true })
         ));
         let _ = state.start_edit(&t, true).expect("editable");
-        let cursor = state.edit.as_ref().expect("editor").content.cursor();
+        let cursor = state.edit.as_ref().expect("editor").content().cursor();
         assert_eq!((cursor.position.line, cursor.position.column), (10, 2));
     }
 
@@ -848,7 +842,7 @@ mod tests {
             state.scroll.offset = row_height(&t) * 15.0;
             let _ = state.start_edit(&t, asked).expect("editable");
             let draft = state.edit.as_ref().expect("editor");
-            assert_eq!(draft.content.cursor().position.line, 20);
+            assert_eq!(draft.content().cursor().position.line, 20);
             assert_eq!(draft.marked, (!asked).then_some(20));
         }
     }
@@ -877,7 +871,7 @@ mod tests {
             Some(Output::StartEdit { asked: false })
         ));
         let _ = state.start_edit(&t, false).expect("editable");
-        let cursor = state.edit.as_ref().expect("editor").content.cursor();
+        let cursor = state.edit.as_ref().expect("editor").content().cursor();
         assert_eq!(cursor.position.line, 10, "cut off by the edge");
         assert_eq!(state.focus_wanted_editor().units(), 0);
         let clicked = state.update(Message::EditAtClick(2, state.clicks));
