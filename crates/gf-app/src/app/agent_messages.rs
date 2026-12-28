@@ -5,7 +5,7 @@
 
 use std::collections::{HashMap, HashSet};
 use std::path::{Path, PathBuf};
-use std::time::Duration;
+use std::time::{Duration, Instant};
 
 use gf_agent::call::{Call, Caller, Replier, Reply, Tool};
 use gf_agent::mail::{self, AgentId, Answer, Delivery, Post, Present, Question, Sent};
@@ -13,13 +13,14 @@ use iced::Task;
 
 use super::App;
 use super::agent_notices;
-use super::agent_starts::Wanted;
+use super::agent_starts::watch::{self, Seen};
+use super::agent_starts::{Turn, Wanted};
 use crate::features::command_log::NoteKind;
 use crate::features::context_menu::{Entry, Menu};
 use crate::features::status_line;
 use crate::features::terminal;
 use crate::features::worktrees::{AgentCard, AgentState};
-use crate::widgets::format::{capitalized, truncate};
+use crate::widgets::format::{age, capitalized, truncate};
 
 /// Roles `list_agents` names at most: the reply goes into the caller's
 /// context.
@@ -33,6 +34,9 @@ pub(super) fn return_pause(message: &str) -> Duration {
 
 /// When a Return that would have answered something else is tried again.
 const RETURN_AGAIN: Duration = Duration::from_secs(1);
+
+/// A turn shorter than this has just begun: its length says nothing.
+const A_WHILE: Duration = Duration::from_secs(10);
 
 /// Longest part of a message the question to the user shows.
 const PREVIEW_CHARS: usize = 60;
@@ -49,8 +53,16 @@ pub enum Message {
     Submit(u64),
     /// The git dir of the repository a folder is in.
     Repository(PathBuf, Option<PathBuf>),
-    /// The branches with a worktree, for the agent that lists the others.
-    Trees(u64, AgentId, Vec<String>, Replier),
+    /// What git told for the agent that lists the others.
+    Trees(u64, AgentId, Found, Replier),
+}
+
+/// What `list_agents` needs git for.
+#[derive(Debug, Clone)]
+pub struct Found {
+    /// The branches with a worktree, or what to say in their place.
+    branches: Result<Vec<String>, &'static str>,
+    seen: Seen,
 }
 
 /// The repository an agent's folder is in.
@@ -123,6 +135,13 @@ impl Messages {
         self.post.notify(id, text);
     }
 
+    /// Takes out what waits for an agent, as it would be typed.
+    // The tests that use it run their agents on macOS.
+    #[cfg(all(test, target_os = "macos"))]
+    pub(super) fn read(&mut self, id: &AgentId) -> Option<String> {
+        self.post.deliver(id).map(|delivery| delivery.text)
+    }
+
     /// Whether a message waits for any agent.
     pub(super) fn any_waits(&self) -> bool {
         self.post.awaited().next().is_some()
@@ -187,6 +206,8 @@ impl App {
                 task,
                 from,
                 role,
+                model,
+                effort,
             } => {
                 let wanted = Wanted {
                     branch: branch.clone(),
@@ -194,8 +215,13 @@ impl App {
                     task: task.clone(),
                     from: from.clone(),
                     role: role.clone(),
+                    model: model.clone(),
+                    effort: effort.clone(),
                 };
                 return self.start_wanted(shell, &id, wanted, replier);
+            }
+            Tool::CheckMerge { branches, into } => {
+                return self.check_merge(shell, id, branches, into.as_deref(), replier.clone());
             }
             Tool::StopAgent { agent } => match self.stop_started(shell, &id, agent) {
                 Ok((told, closing)) => {
@@ -204,33 +230,93 @@ impl App {
                 }
                 Err(why) => Reply::Refused(why),
             },
-            Tool::SendMessage { to, text, reply_to } => {
-                let own = self.started_at(shell, to).is_some();
-                let post = &mut self.messages.post;
-                let sent = if own {
-                    post.hand(&id, to, text, *reply_to)
+            Tool::SendMessage {
+                to,
+                text,
+                reply_to,
+                interrupt,
+            } => {
+                // Before anything is sent: a refused call leaves no message.
+                let turn = if *interrupt {
+                    self.turn_to_stop(shell, to)
                 } else {
-                    post.send(&id, to, text, *reply_to)
+                    Ok(Turn::Over)
                 };
-                match sent {
-                    Ok((to_id, sent)) => {
-                        self.agent_starts.wrote(shell, &to_id, *reply_to);
-                        if let Sent::AwaitsUser(_) = sent {
-                            self.flash(
-                                NoteKind::Info,
-                                format!("{to} gets no more messages until you let the two go on"),
-                            );
-                            let call = agent_notices::Call::Writes;
-                            task = self.call_back(shell, id.agent, call);
-                        }
-                        Reply::Done(self.sent_reply(&to_id, to, sent))
+                match turn {
+                    Ok(turn) => {
+                        let (reply, call) = self.send_from(shell, &id, to, text, *reply_to, turn);
+                        task = call;
+                        reply
                     }
-                    Err(refusal) => Reply::Refused(refusal.to_string()),
+                    Err(why) => Reply::Refused(why),
                 }
             }
         };
         replier.reply(reply);
         task
+    }
+
+    /// Sends a message of agent `id`, in `shell`, to the one at `to`, whose
+    /// turn is stopped for it unless it is [`Turn::Over`].
+    fn send_from(
+        &mut self,
+        shell: u64,
+        id: &AgentId,
+        to: &str,
+        text: &str,
+        reply_to: Option<u64>,
+        turn: Turn,
+    ) -> (Reply, Task<super::Message>) {
+        let own = self.started_at(shell, to).is_some();
+        let post = &mut self.messages.post;
+        let sent = if own {
+            post.hand(id, to, text, reply_to)
+        } else {
+            post.send(id, to, text, reply_to)
+        };
+        let (to_id, sent) = match sent {
+            Ok(sent) => sent,
+            Err(refusal) => return (Reply::Refused(refusal.to_string()), Task::none()),
+        };
+        self.agent_starts.wrote(shell, &to_id, reply_to);
+        if let Sent::Taken(number) = sent
+            && turn != Turn::Over
+        {
+            self.messages.post.hurry(&to_id, number);
+        }
+        let mut task = Task::none();
+        let reply = match sent {
+            // Its turn goes on: the message may never come.
+            Sent::AwaitsUser(_) => {
+                self.flash(
+                    NoteKind::Info,
+                    format!("{to} gets no more messages until you let the two go on"),
+                );
+                task = self.call_back(shell, id.agent, agent_notices::Call::Writes);
+                self.sent_reply(&to_id, to, sent)
+            }
+            Sent::Taken(number) if matches!(turn, Turn::On(_) | Turn::Stopping) => {
+                if let Turn::On(at) = turn {
+                    self.stop_turn(at, id);
+                }
+                format!(
+                    "Message {number} goes to {to} now: gf stops the turn it is on, and nothing \
+                     comes back of that one. The work of that turn may be half done, and a \
+                     command it had started may still go on until it ends. Should the turn not \
+                     stop, gf tells you, and {to} gets the message when it ends."
+                )
+            }
+            Sent::Taken(_) => {
+                let mut goes_on = "";
+                if let Turn::Helpers(at) = turn {
+                    self.let_in(at);
+                    goes_on = " It was on no turn of its own, only waiting for what it runs in \
+                               the background: that goes on.";
+                }
+                self.sent_reply(&to_id, to, sent) + goes_on
+            }
+        };
+        (Reply::Done(reply), task)
     }
 
     /// The shell and session of the agent that asks, and whether a subagent
@@ -375,28 +461,34 @@ impl App {
         }))
     }
 
-    /// Answers `list_agents` once the worktrees are read: the cards are not
-    /// while their panel is hidden.
+    /// Answers `list_agents` once the worktrees are read (the cards are not
+    /// while their panel is hidden), and the files of the caller's own agents.
     fn list_agents(&self, shell: u64, id: AgentId, replier: Replier) -> Task<super::Message> {
         let repo = self.messages.post.present(&id).and_then(|place| {
             let mut tabs = self.tabs.iter();
             let tab = tabs.find(|tab| tab.repo.common_dir() == place.repository)?;
             Some(tab.repo.clone())
         });
+        let looks = self.looks_of(shell);
         Task::future(async move {
-            let trees = match repo {
-                Some(repo) => repo.worktrees().await.unwrap_or_default(),
-                None => Vec::new(),
+            let branches = async {
+                let trees = repo.ok_or(watch::UNKNOWN)?;
+                let trees = tokio::time::timeout(watch::GIT_ANSWERS, trees.worktrees()).await;
+                let trees = trees.map_err(|_| watch::SLOW)?;
+                let trees = trees.map_err(|_| watch::UNKNOWN)?;
+                let there = trees.into_iter().filter(|tree| !tree.prunable);
+                Ok(there.filter_map(|tree| tree.branch).collect())
             };
-            let there = trees.into_iter().filter(|tree| !tree.prunable);
-            let branches = there.filter_map(|tree| tree.branch).collect();
-            super::Message::AgentMail(Message::Trees(shell, id, branches, replier))
+            let seen = watch::look(looks, watch::GIT_ANSWERS);
+            let (branches, seen) = tokio::join!(branches, seen);
+            let found = Found { branches, seen };
+            super::Message::AgentMail(Message::Trees(shell, id, found, replier))
         })
     }
 
     /// The other agents `id` can write to, for it to read, and where it can
     /// start more.
-    fn agent_list(&self, shell: u64, id: &AgentId, branches: &[String]) -> String {
+    fn agent_list(&self, shell: u64, id: &AgentId, found: &Found) -> String {
         let post = &self.messages.post;
         let Some(own) = post.address(id) else {
             return mail::Refusal::NotHere.to_string();
@@ -410,7 +502,7 @@ impl App {
                     let given = self.agent_starts.task_of(c.shell);
                     given.or(c.task.as_deref())
                 });
-                serde_json::json!({
+                let mut entry = serde_json::json!({
                     "address": address,
                     "works_on": task,
                     "state": match card.map(|c| c.state) {
@@ -418,13 +510,20 @@ impl App {
                         Some(AgentState::Asking) => "waits for the user's permission",
                         _ => "idle",
                     },
-                })
+                });
+                if let Some(own) = self.started_at(shell, address) {
+                    self.add_watched(&mut entry, own, &found.seen);
+                }
+                entry
             })
             .collect();
         let mut list = serde_json::json!({
             "you": own,
             "agents": agents,
-            "branches_with_a_worktree": branches,
+            "branches_with_a_worktree": match &found.branches {
+                Ok(branches) => serde_json::json!(branches),
+                Err(why) => serde_json::json!(why),
+            },
         });
         if self.may_start_agents(shell) {
             list["can_start"] = self.startable().map(|p| p.key).collect();
@@ -453,8 +552,14 @@ impl App {
                 mail::LIMIT
             ),
             Sent::Taken(number) => {
-                let free = self.shell_of(id).is_some_and(|s| self.takes_message(s));
-                let when = if free { "now" } else { "as soon as it is free" };
+                let shell = self.shell_of(id);
+                let when = if shell.is_some_and(|s| self.takes_message(s)) {
+                    "now".to_owned()
+                } else {
+                    let why = shell.and_then(|s| self.holds_back(s));
+                    let why = why.map_or_else(String::new, |why| format!(": {why}"));
+                    format!("as soon as it is free{why}")
+                };
                 let mut reply = format!("Message {number} goes to {to} {when}.");
                 if id.agent == "antigravity" && id.fresh_in().is_some() {
                     reply.push_str(
@@ -465,6 +570,56 @@ impl App {
                 reply
             }
         }
+    }
+
+    /// Why the agent in `shell` takes no message now, in a clause for other
+    /// agents (`it has been at work for 4m`). `None` when it takes one, and
+    /// when gf cannot tell why it does not.
+    pub(super) fn holds_back(&self, shell: u64) -> Option<String> {
+        use gf_agent::{Activity, Ask};
+        let mut tabs = self.tabs.iter();
+        let terminal = &tabs.find(|tab| tab.terminal.owns(shell))?.terminal;
+        if terminal.takes_message(shell) {
+            return None;
+        }
+        let now = Instant::now();
+        // Without hooks, what it reports of itself.
+        let (activity, turn) = match terminal.agent_activity(shell) {
+            Some(activity) => (Some(activity), terminal.agent_turn_age(shell, now)),
+            None => match terminal.reported(shell, now) {
+                Some((_, activity, turn)) => (Some(activity), turn),
+                None => (None, None),
+            },
+        };
+        let writes = "the user has text in its input";
+        let writing = terminal.has_draft(shell);
+        let why = match activity {
+            Some(Activity::Asking(Ask::Tool(_))) => "it waits for the user's permission".into(),
+            Some(Activity::Asking(Ask::Question(_))) => "it waits for the user's answer".into(),
+            _ if terminal.blocked(shell) => "it waits for the user".into(),
+            Some(Activity::Working) if terminal.only_helpers_work(shell) && !writing => {
+                "what it runs in the background is still at work".into()
+            }
+            Some(Activity::Working) if !terminal.only_helpers_work(shell) => {
+                let turn = turn.filter(|turn| *turn >= A_WHILE);
+                let mut why = turn.map_or_else(
+                    || "it is at work".to_owned(),
+                    |turn| format!("it has been at work for {}", age(turn)),
+                );
+                if writing {
+                    why.push_str(&format!(", and {writes}"));
+                }
+                why
+            }
+            _ if terminal.stopping(shell) => "gf waits for its turn to stop".into(),
+            _ if writing => writes.into(),
+            _ if terminal.gets_message(shell) => "it is just getting another message".into(),
+            _ if terminal.agent_prompts(shell).is_none_or(|(_, n)| n == 0) => {
+                "it has not taken its first prompt yet".into()
+            }
+            _ => return None,
+        };
+        Some(why)
     }
 
     fn shell_of(&self, id: &AgentId) -> Option<u64> {
@@ -531,9 +686,9 @@ impl App {
             }
             // `settle_agent_messages` does it after each message.
             Message::Look => Task::none(),
-            Message::Trees(shell, id, branches, replier) => {
+            Message::Trees(shell, id, found, replier) => {
                 self.roll_agents();
-                replier.reply(Reply::Done(self.agent_list(shell, &id, &branches)));
+                replier.reply(Reply::Done(self.agent_list(shell, &id, &found)));
                 Task::none()
             }
             Message::Repository(folder, git_dir) => {

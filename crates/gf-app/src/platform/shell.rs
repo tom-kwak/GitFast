@@ -12,6 +12,23 @@ pub enum Shell {
     Pwsh,
 }
 
+/// The command `program` with `args` after it for `shell`. `None`: gf does
+/// not know how to write one of them for it.
+pub fn command(shell: Option<Shell>, program: &str, args: &[String]) -> Option<String> {
+    match shell {
+        Some(shell) => Some(shell.line(program, args, None)),
+        // Plain words are the same in all of them.
+        None => (args.iter().all(|arg| is_plain(arg)))
+            .then(|| [&[program.to_owned()], args].concat().join(" ")),
+    }
+}
+
+/// Whether every shell takes `text` as one word, as it is.
+fn is_plain(text: &str) -> bool {
+    let plain = |c: char| c.is_ascii_alphanumeric() || "-_./=:".contains(c);
+    !text.is_empty() && text.chars().all(plain)
+}
+
 impl Shell {
     /// The shell of gf's terminals; `None`: one gf does not know how to
     /// write for.
@@ -62,8 +79,7 @@ impl Shell {
 
     /// `text` as one word, as it is.
     fn quote(self, text: &str) -> String {
-        let plain = |c: char| c.is_ascii_alphanumeric() || "-_./=:".contains(c);
-        if !text.is_empty() && text.chars().all(plain) {
+        if is_plain(text) {
             return text.to_owned();
         }
         match self {
@@ -117,6 +133,23 @@ mod tests {
             "$gfOld = $env:DIRS; $env:DIRS = (@('C:\\Users\\A B\\roles', $gfOld) | Where-Object \
              { $_ }) -join ','; try { copilot } finally { $env:DIRS = $gfOld }"
         );
+    }
+
+    #[test]
+    fn a_model_is_one_word_in_every_shell() {
+        let line = |shell, model: &str| {
+            command(shell, "claude", &["--model".to_owned(), model.to_owned()])
+        };
+        for shell in [Shell::Posix, Shell::Fish, Shell::Pwsh] {
+            assert_eq!(
+                line(Some(shell), "opus[1m]").as_deref(),
+                Some("claude --model 'opus[1m]'"),
+                "{shell:?}"
+            );
+        }
+        assert_eq!(line(None, "opus").as_deref(), Some("claude --model opus"));
+        assert_eq!(line(None, "opus[1m]"), None);
+        assert_eq!(command(None, "claude", &[]).as_deref(), Some("claude"));
     }
 
     /// What the line does, asked of the shell itself.

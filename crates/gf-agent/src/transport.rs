@@ -861,6 +861,7 @@ mod tests {
                 to: "codex@main".into(),
                 text: text.into(),
                 reply_to: None,
+                interrupt: false,
             },
         }
     }

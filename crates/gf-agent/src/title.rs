@@ -125,6 +125,14 @@ const NOTICE_TAGS: &[&str] = &[
     "system_notification",
 ];
 
+/// What Claude Code (2.1.358) types itself, without a tag, once a usage limit
+/// that stopped it has lifted: it goes on with what it was asked before. The
+/// starts of the two texts it has for that.
+const LIMIT_LIFTED: [&str; 2] = [
+    "Your claude.ai usage limit has reset. Continue the task",
+    "Your claude.ai usage is available again before the usage-limit reset. Continue the task",
+];
+
 /// The name of the tag `prompt` starts with.
 fn first_tag(prompt: &str) -> Option<&str> {
     let rest = prompt.trim_start().strip_prefix('<')?;
@@ -132,8 +140,12 @@ fn first_tag(prompt: &str) -> Option<&str> {
     Some(&rest[..end.unwrap_or(rest.len())])
 }
 
-/// Whether `prompt` starts with one of [`NOTICE_TAGS`].
+/// Whether `prompt` starts with one of [`NOTICE_TAGS`], or is one
+/// of [`LIMIT_LIFTED`].
 fn is_notice(prompt: &str) -> bool {
+    if LIMIT_LIFTED.iter().any(|text| prompt.starts_with(text)) {
+        return true;
+    }
     let Some(tag) = first_tag(prompt) else {
         return false;
     };
@@ -239,6 +251,18 @@ mod tests {
             Some("/code-review high")
         );
         assert_eq!(ask("<task-notification>\ndone"), None);
+        // Claude Code's own, word for word.
+        for why in [
+            "usage limit has reset",
+            "usage is available again before the usage-limit reset",
+        ] {
+            let lifted = format!(
+                "Your claude.ai {why}. Continue the task you were working on when the limit was \
+                 reached; do not repeat work that is already complete."
+            );
+            assert_eq!(ask(&lifted), None, "{lifted}");
+        }
+        assert!(ask("Your claude.ai usage limit has reset. Now fix it").is_some());
         assert_eq!(ask(" \n"), None);
         let long = ask(&"가".repeat(400)).expect("a request");
         assert_eq!(long.chars().count(), ASKED_CHARS);

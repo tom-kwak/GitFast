@@ -342,6 +342,8 @@ impl App {
             }
             let before = tab.terminal.agent_activity(id);
             let prompts = tab.terminal.agent_prompts(id);
+            let start = tab.terminal.turn_start(id);
+            let gets = tab.terminal.gets_message(id);
             let changed =
                 tab.terminal
                     .agent_event(id, provider, event, i == active, Instant::now());
@@ -356,6 +358,13 @@ impl App {
             } else {
                 None
             };
+            if event.subagent.is_none()
+                && event.kind == gf_agent::EventKind::PromptSubmitted
+                && tab.terminal.in_turn(id)
+            {
+                let ours = gets && !tab.terminal.holds_message(id);
+                self.agent_starts.goes_on(id, ours, start);
+            }
             let after = tab.terminal.agent_activity(id);
             let turn = tab.terminal.agent_turn_age(id, Instant::now());
             let call = Call::on(before.as_ref(), after.as_ref(), turn);
@@ -401,6 +410,7 @@ impl App {
             } else {
                 Task::none()
             };
+            let call = call.filter(|_| !self.agent_starts.no_news(id, &event.kind));
             let call = call.map_or_else(Task::none, |call| self.call_back(id, provider.key, call));
             let begin = begin.unwrap_or_else(Task::none);
             return Task::batch([watch, call, begin, remember, report]);
@@ -437,12 +447,13 @@ impl App {
         &mut self,
         snap: &terminal::TurnSnap,
         tree: Option<Oid>,
+        head: Option<Oid>,
     ) -> Task<Message> {
-        if self
-            .tabs
-            .iter_mut()
-            .any(|tab| tab.terminal.turn_snapshot(snap, tree.clone()))
-        {
+        let mut tabs = self.tabs.iter_mut();
+        if tabs.any(|tab| {
+            let (tree, head) = (tree.clone(), head.clone());
+            tab.terminal.turn_snapshot(snap, tree, head)
+        }) {
             self.refresh_agent_cards();
             return self.count_turn_files(snap.shell);
         }
@@ -922,17 +933,27 @@ fn add_server(
 /// (`Repository::snapshot_tree`).
 fn snapshot(repo: &gf_git::Repository, snap: terminal::TurnSnap) -> Task<Message> {
     let repo = repo.clone();
-    let folder = snap.folder.clone();
+    let (folder, begins) = (snap.folder.clone(), snap.end == 0);
     Task::perform(
         async move {
-            repo.snapshot_tree(&folder).await.unwrap_or_else(|error| {
+            let tree = repo.snapshot_tree(&folder);
+            let head = async {
+                match begins {
+                    true => super::agent_starts::head_of(&repo, &folder).await,
+                    false => None,
+                }
+            };
+            let (tree, head) = tokio::join!(tree, head);
+            let tree = tree.unwrap_or_else(|error| {
                 tracing::debug!(%error, "no snapshot of the agent's tree");
                 None
-            })
+            });
+            (tree, head)
         },
-        move |tree| Message::TurnSnapshot {
+        move |(tree, head)| Message::TurnSnapshot {
             snap: snap.clone(),
             tree,
+            head,
         },
     )
 }

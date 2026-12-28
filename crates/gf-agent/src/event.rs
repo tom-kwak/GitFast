@@ -74,11 +74,9 @@ pub enum EventKind {
     /// It stopped until what it runs in the background is done, and goes on
     /// by itself then: the turn is not over.
     TurnPaused,
-    /// The turn was cut short (interrupt, API failure): it ended, and what
-    /// it ran in the background did not report that it stopped.
-    TurnAborted {
-        message: Option<String>,
-    },
+    /// The turn was cut short: it ended, and what it ran in the background
+    /// did not report that it stopped.
+    TurnAborted(Abort),
     SessionEnded,
 }
 
@@ -98,8 +96,41 @@ impl EventKind {
             Self::SubagentStopped { .. } => "subagent stopped",
             Self::TurnEnded { .. } => "turn ended",
             Self::TurnPaused => "turn paused",
-            Self::TurnAborted { .. } => "turn aborted",
+            Self::TurnAborted(Abort::Failed(_)) => "turn failed",
+            Self::TurnAborted(_) => "turn aborted",
             Self::SessionEnded => "session ended",
+        }
+    }
+}
+
+/// Why a turn was cut short.
+#[derive(Debug, Clone, PartialEq, Eq)]
+pub enum Abort {
+    /// The user stopped it.
+    ByUser,
+    /// It could not go on: an API error, a usage limit.
+    Failed(Failure),
+    /// The agent does not say which of these it was.
+    Unknown,
+}
+
+/// What an agent tells of the error that ended its turn.
+#[derive(Debug, Clone, Default, PartialEq, Eq)]
+pub struct Failure {
+    /// Its kind, in the agent's words (`rate_limit`).
+    pub kind: Option<String>,
+    /// Its text, as the agent shows it. Of a usage limit, only this says when
+    /// it lifts (Claude Code 2.1.358).
+    pub text: Option<String>,
+}
+
+impl Failure {
+    /// One with these words of the agent's.
+    pub fn new(kind: Option<&str>, text: Option<&str>) -> Self {
+        let clipped = |s: &str| clip(s.trim(), MESSAGE_CHARS);
+        Self {
+            kind: kind.map(clipped),
+            text: text.map(clipped),
         }
     }
 }
@@ -210,7 +241,7 @@ pub fn parse(provider: &Provider, payload: &[u8]) -> Option<AgentEvent> {
     } else if is(ev.turn_end) {
         EventKind::TurnEnded { message: message() }
     } else if is(ev.turn_abort) {
-        EventKind::TurnAborted { message: message() }
+        EventKind::TurnAborted(abort(provider, name, &raw))
     } else if is(ev.session_end) {
         EventKind::SessionEnded
     } else {
@@ -250,6 +281,22 @@ pub fn parse(provider: &Provider, payload: &[u8]) -> Option<AgentEvent> {
         same_program,
         sent: None,
     })
+}
+
+/// Why the turn ended that the event `name` calls cut short.
+fn abort(provider: &Provider, name: &str, raw: &Value) -> Abort {
+    if name == "StopFailure" {
+        // Its "last message" is the text of the error, not the agent's.
+        let shown = text(raw, "last_assistant_message").or_else(|| text(raw, "error_details"));
+        return Abort::Failed(Failure::new(text(raw, "error"), shown));
+    }
+    // Codex sends its `Interrupt` only for the user's; Claude Code also for
+    // a hook, a service or another session that stops the turn.
+    if provider.key == crate::provider::CODEX.key || text(raw, "source") == Some("user") {
+        Abort::ByUser
+    } else {
+        Abort::Unknown
+    }
 }
 
 /// Whether Codex wrote this hook input: it names turns, and its transcripts
@@ -378,15 +425,13 @@ fn first_line(s: &str) -> &str {
     s.trim().lines().next().unwrap_or_default()
 }
 
-/// Longest answer [`last_answer`] gives, in characters.
-const ANSWER_CHARS: usize = 4000;
-
-/// What the agent said last, from the hook input that ends its turn: more of
-/// it than the event keeps ([`parse`]).
+/// What the agent said last, from the hook input that ends its turn: all of
+/// it, where the event keeps the start ([`parse`]). Whoever passes it on says
+/// so when they cut it.
 pub fn last_answer(payload: &[u8]) -> Option<String> {
     let raw: Value = serde_json::from_slice(payload).ok()?;
     let answer = raw["last_assistant_message"].as_str()?.trim();
-    (!answer.is_empty()).then(|| clip(answer, ANSWER_CHARS))
+    (!answer.is_empty()).then(|| answer.to_owned())
 }
 
 /// Where to look for the answer when the hook input does not hold it:
@@ -429,7 +474,7 @@ pub fn logged_answer(log: &[u8]) -> Logged {
             Some("assistant.message") if data["parentToolCallId"].is_null() => {
                 let text = data["content"].as_str().unwrap_or_default().trim();
                 if !text.is_empty() {
-                    last.answer = Some(clip(text, ANSWER_CHARS));
+                    last.answer = Some(text.to_owned());
                 }
             }
             Some("hook.start") if data["hookType"] == "agentStop" => last.complete = true,
@@ -454,7 +499,7 @@ mod tests {
     use serde_json::json;
 
     #[test]
-    fn the_last_answer_is_longer_than_an_event_keeps() {
+    fn the_last_answer_is_given_whole() {
         let answer = |text: &str| {
             last_answer(
                 json!({"last_assistant_message": text})
@@ -465,8 +510,8 @@ mod tests {
         assert_eq!(answer(" done\n").as_deref(), Some("done"));
         assert_eq!(answer(" "), None);
         assert_eq!(last_answer(b"{}"), None);
-        let long = answer(&"가".repeat(9000)).expect("an answer");
-        assert_eq!(long.chars().count(), ANSWER_CHARS);
+        let long = "가".repeat(9000);
+        assert_eq!(answer(&long), Some(long));
     }
 
     #[test]
@@ -502,6 +547,9 @@ mod tests {
             (done.answer.as_deref(), done.complete),
             (Some("Done."), true)
         );
+        let long = "가".repeat(9000);
+        let whole = log(&[user.clone(), own(&long)]);
+        assert_eq!(whole.answer.as_ref(), Some(&long));
         // Not the answer of the turn before.
         let next = log(&[user.clone(), own("Old."), end, user]);
         assert_eq!((next.answer, next.complete), (None, false));
@@ -624,7 +672,19 @@ mod tests {
         );
         assert_eq!(
             event(&CLAUDE, interrupt).map(|e| e.kind),
-            Some(EventKind::TurnAborted { message: None })
+            Some(EventKind::TurnAborted(Abort::ByUser))
+        );
+        // A hook or a service stopped it, or nobody says who.
+        for more in [json!({"source": "system", "reason": "other"}), json!({})] {
+            assert_eq!(
+                event(&CLAUDE, with(base("Interrupt"), more)).map(|e| e.kind),
+                Some(EventKind::TurnAborted(Abort::Unknown))
+            );
+        }
+        // Codex says so in its documentation, not in the event.
+        assert_eq!(
+            event(&CODEX, base("Interrupt")).map(|e| e.kind),
+            Some(EventKind::TurnAborted(Abort::ByUser))
         );
         let denied = with(
             base("PermissionDenied"),
@@ -646,6 +706,28 @@ mod tests {
         };
         assert_eq!(tool.question.as_deref(), Some("Which one?"));
         assert_eq!(tool.summary, "AskUserQuestion Which one?");
+    }
+
+    // As Claude Code 2.1.358 sends them when the API answers 429 or 400.
+    #[test]
+    fn a_turn_that_failed_is_not_one_that_the_user_stopped() {
+        let failed = |more: Value| match event(&CLAUDE, with(base("StopFailure"), more))?.kind {
+            EventKind::TurnAborted(Abort::Failed(failure)) => Some((failure.kind, failure.text)),
+            _ => None,
+        };
+        let limit = "You've hit your 5-hour limit · resets 1:26am (Asia/Seoul)";
+        assert_eq!(
+            failed(json!({"error": "rate_limit", "last_assistant_message": limit})),
+            Some((Some("rate_limit".into()), Some(limit.into())))
+        );
+        assert_eq!(
+            failed(json!({"error": "unknown", "error_details": "400 bad thing"})),
+            Some((Some("unknown".into()), Some("400 bad thing".into())))
+        );
+        assert_eq!(failed(json!({})), Some((None, None)));
+        let long = failed(json!({"last_assistant_message": "x".repeat(9000)}));
+        let text = long.and_then(|(_, text)| text).expect("a text");
+        assert_eq!(text.chars().count(), MESSAGE_CHARS);
     }
 
     #[test]
@@ -727,7 +809,15 @@ mod tests {
         assert_eq!(stop("NO_TOOL_CALL", false), Some(EventKind::TurnPaused));
         assert_eq!(
             stop("USER_CANCELED", true),
-            Some(EventKind::TurnAborted { message: None })
+            Some(EventKind::TurnAborted(Abort::ByUser))
+        );
+        let error = json!({"terminationReason": "ERROR", "error": "no quota", "fullyIdle": true});
+        assert_eq!(
+            kind(hook("Stop", error)),
+            Some(EventKind::TurnAborted(Abort::Failed(Failure {
+                kind: None,
+                text: Some("no quota".into()),
+            })))
         );
 
         // The app and the IDE run the same hooks.

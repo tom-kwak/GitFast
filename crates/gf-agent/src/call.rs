@@ -32,6 +32,10 @@ pub enum Tool {
         to: String,
         text: String,
         reply_to: Option<u64>,
+        /// Stop the turn that agent is on for it.
+        // An agent that is open may still run the server of an older gf.
+        #[serde(default)]
+        interrupt: bool,
     },
     /// Start another agent in the tree of a branch, made when there is none.
     StartAgent {
@@ -43,11 +47,21 @@ pub enum Tool {
         from: Option<String>,
         /// The name of a role ([`crate::role`]).
         role: Option<String>,
+        /// As its CLI names it ([`crate::model`]); the user's own setting
+        /// when `None`, as for `effort`.
+        model: Option<String>,
+        effort: Option<String>,
     },
     /// End an agent that the caller started.
     StopAgent {
         /// Its address.
         agent: String,
+    },
+    /// Tell which of these branches would conflict when merged.
+    CheckMerge {
+        branches: Vec<String>,
+        /// What they are to be merged into; the caller's own when `None`.
+        into: Option<String>,
     },
 }
 
