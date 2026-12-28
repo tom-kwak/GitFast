@@ -16,7 +16,7 @@
   <link rel="preconnect" href="https://fonts.googleapis.com">
   <link rel="preconnect" href="https://fonts.gstatic.com" crossorigin>
   <link href="https://fonts.googleapis.com/css2?family=Geist:wght@400;500;600&amp;family=Geist+Mono:wght@400;500&amp;display=swap" rel="stylesheet">
-  <link rel="stylesheet" href="site.css?v=12">
+  <link rel="stylesheet" href="site.css?v=13">
 </head>
 <body>
   <a class="skip" href="#main">Skip to content</a>
@@ -24,6 +24,7 @@
     <div class="wrap">
       <a class="brand" href="index.html"><img src="assets/gf-icon.png?v=3" alt="">gf</a>
       <nav aria-label="Main">
+        <a class="wide" href="index.html#orchestration">Orchestration</a>
         <a class="wide" href="index.html#agents">Agents</a>
         <a class="wide" href="index.html#worktrees">Worktrees</a>
         <a class="wide" href="index.html#git">Git client</a>
@@ -46,6 +47,7 @@
       <p>Parallel development</p>
       <a href="#worktrees">Parallel worktrees</a>
       <a href="#agents">AI agents</a>
+      <a href="#together">Orchestration</a>
       <a href="#shells">Shells</a>
       <p>Everyday Git</p>
       <a href="#history">History</a>
@@ -238,7 +240,7 @@
         <li>Press <kbd>s</kbd> on a card, or its <code>+</code>, to start one in a new shell of that worktree. With several agents connected you choose one.</li>
         <li><kbd>⌘N</kbd> starts one in the tab you are in. It lists agents you have not connected too.</li>
         <li>Or type <code>claude</code>, <code>codex</code>, <code>copilot</code> or <code>agy</code> in any of gf's shells.</li>
-        <li>Or let an agent start others: see <a href="#together">Agents that work together</a>.</li>
+        <li>Or let an agent start others: see <a href="#together">Orchestration</a>.</li>
       </ul>
       <figure class="shot">
         <picture>
@@ -275,8 +277,8 @@
         <li>The status line's agent button shows the most pressing state of the agents in all tabs. A click goes to that agent's shell, or lists the agents when there are several; <code>:agents</code> opens the same list.</li>
         <li><kbd>a</kbd> on a card opens its agent's shell. Permission requests are answered there, in the agent's own words.</li>
       </ul>
-      <h3 id="together">Agents that work together</h3>
-      <p>Agents in gf's shells can write to each other and hand each other work, whichever of the four CLIs they run in. Just ask in your own words:</p>
+      <h3 id="together">Orchestration: agents that work together</h3>
+      <p>One agent can lead others: it splits a task, starts an agent for each part in a worktree of its own, and gets their results back. Agents can also just write to each other. Both work whichever of the four CLIs they run in. Ask in your own words:</p>
       <ul>
         <li><em>Ask the Codex agent on feature/checkout whether the totals include tax.</em></li>
         <li><em>Start Codex on feature/search-tests, from this branch, to write tests for the search, and tell me what it found.</em></li>
