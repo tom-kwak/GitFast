@@ -36,11 +36,11 @@ const FIRST_CHECK: Duration = Duration::from_secs(5);
 const WEEK: Duration = Duration::from_secs(7 * 24 * 60 * 60);
 
 /// How often gf looks whether [`WEEK`] has passed. The week is counted on
-/// the wall clock ([`UpdateSettings::last_check`]): a timer of a week
+/// the wall clock ([`AppState::last_check_secs`]): a timer of a week
 /// would stop while the machine sleeps and start over with every change
 /// of state.
 ///
-/// [`UpdateSettings::last_check`]: gf_config::UpdateSettings::last_check
+/// [`AppState::last_check_secs`]: crate::app_state::AppState::last_check_secs
 const WAKE: Duration = Duration::from_secs(60 * 60);
 
 /// Whether a week has passed since `last` (seconds since the epoch), as
@@ -201,7 +201,7 @@ impl App {
 
     /// The hourly look: asks GitHub once a week has passed.
     pub(super) fn update_poll_tick(&mut self) -> Task<Message> {
-        if due(self.settings.updates.last_check, now_secs()) {
+        if due(self.state.last_check_secs, now_secs()) {
             self.check_for_update(false)
         } else {
             Task::none()
@@ -240,8 +240,7 @@ impl App {
         let current = env!("CARGO_PKG_VERSION");
         match &result {
             Ok(_) => {
-                self.settings.updates.last_check = Some(now_secs());
-                self.save_settings();
+                self.state.update_checked(now_secs());
                 self.update_check = CheckState::Answered;
             }
             // A check by itself that fails leaves the last answer shown.
@@ -438,7 +437,7 @@ impl App {
             CheckState::Failed(e) => UpdateStatus::Failed(e.clone()),
             CheckState::Answered => UpdateStatus::Newest {
                 ago: crate::widgets::format::age(Duration::from_secs(
-                    now_secs().saturating_sub(self.settings.updates.last_check.unwrap_or(0)),
+                    now_secs().saturating_sub(self.state.last_check_secs.unwrap_or(0)),
                 )),
             },
         }
@@ -485,6 +484,9 @@ impl App {
     /// Leaves gf, first starting the installed version when a restart was
     /// asked for. Every way out ends here.
     pub(super) fn exit(&mut self) -> Task<Message> {
+        self.see_live_sessions();
+        // Before a restart: the new gf reads what is written here.
+        self.flush_state();
         if let Some(target) = self.restart_into.take()
             && let Err(e) = platform::update::relaunch(&target, std::process::id())
         {
@@ -729,17 +731,17 @@ mod tests {
         let mut ui = Ui::welcome().await;
         ui.app.updates_api = UpdateApi::at(serve(NEWER));
         let _ = ui.send(Message::UpdateCheck { manual: false }).await;
-        let last = ui.app.settings.updates.last_check.expect("noted");
+        let last = ui.app.state.last_check_secs.expect("noted");
         assert!(now_secs() - last < 60);
-        let saved = gf_config::Settings::load(&ui.app.paths.settings_file()).expect("saved");
-        assert_eq!(saved.updates.last_check, Some(last), "kept across restarts");
+        let saved = crate::app::Saved::load(&ui.app.paths).state;
+        assert_eq!(saved.last_check_secs, Some(last), "kept across restarts");
 
         // Not a week yet: the hourly look asks nothing.
         ui.app.update = UpdateState::Idle;
         let _ = ui.send(Message::UpdatePoll).await;
         assert!(ui.app.update_button().is_none());
 
-        ui.app.settings.updates.last_check = Some(last - WEEK.as_secs());
+        ui.app.state.last_check_secs = Some(last - WEEK.as_secs());
         let _ = ui.send(Message::UpdatePoll).await;
         assert!(ui.shows("↑ gf 99.0.0"), "a week on, it asks");
     }
@@ -748,7 +750,7 @@ mod tests {
     async fn a_failed_check_does_not_start_the_week_over() {
         let mut ui = Ui::welcome().await;
         let _ = ui.send(Message::UpdateCheck { manual: false }).await;
-        assert_eq!(ui.app.settings.updates.last_check, None);
+        assert_eq!(ui.app.state.last_check_secs, None);
     }
 
     #[tokio::test]

@@ -137,19 +137,6 @@ impl Registry {
         self.way == Way::Itself
     }
 
-    /// What the user should know of how the agent offers the tools.
-    pub fn after(&self) -> Option<&'static str> {
-        match self.provider.key {
-            // It has no setting for this: an answer is kept per repository.
-            "copilot" => Some("Copilot itself asks once per repository whether to allow them"),
-            // It starts its servers with the first one (1.6.4).
-            "antigravity" => {
-                Some("Antigravity has them from the second prompt of a conversation on")
-            }
-            _ => None,
-        }
-    }
-
     /// Reads whether gf's server is registered (blocking).
     ///
     /// # Errors

@@ -5,6 +5,7 @@
 //! and the open request is read again after every attempt, so that the
 //! screen says what the server has.
 
+use crate::widgets::text_area::{self, TextArea};
 use std::collections::HashMap;
 use std::sync::Arc;
 
@@ -116,7 +117,7 @@ pub(super) struct Chosen {
     /// The comment as it was before it was opened again to change it.
     before: Option<LineDraft>,
     /// What was typed for other lines and left, to go on with after this.
-    aside: Option<text_editor::Content>,
+    aside: Option<TextArea>,
 }
 
 /// What the server did.
@@ -166,7 +167,7 @@ pub(super) struct Failure {
 /// same project (another token), so nothing typed is lost to it.
 #[derive(Debug, Default)]
 pub(super) struct Writing {
-    drafts: HashMap<(ChangeNumber, Draft), text_editor::Content>,
+    drafts: HashMap<(ChangeNumber, Draft), TextArea>,
     lines: HashMap<ChangeNumber, Vec<LineDraft>>,
     pub chosen: Option<Chosen>,
     /// The request whose box for a comment or a review is open. It is one
@@ -197,7 +198,7 @@ impl Writing {
             .unwrap_or_default()
     }
 
-    pub fn content(&self, number: ChangeNumber, draft: &Draft) -> Option<&text_editor::Content> {
+    pub fn content(&self, number: ChangeNumber, draft: &Draft) -> Option<&TextArea> {
         self.drafts.get(&(number, draft.clone()))
     }
 
@@ -411,7 +412,7 @@ impl State {
     }
 
     /// Typing in a box.
-    pub(super) fn compose(&mut self, draft: Draft, action: text_editor::Action) {
+    pub(super) fn compose(&mut self, draft: Draft, action: text_area::Action) {
         let Some(number) = self.picked.as_ref().map(|picked| picked.number) else {
             return;
         };
@@ -455,8 +456,8 @@ impl State {
             && let Some(content) = self.writing.drafts.get_mut(&(number, draft))
             && content.text().trim().is_empty()
         {
-            *content = text_editor::Content::with_text(&quote);
-            content.perform(text_editor::Action::Move(text_editor::Motion::DocumentEnd));
+            *content = TextArea::with_text(&quote);
+            content.act(text_editor::Action::Move(text_editor::Motion::DocumentEnd));
         }
         // Opened at the bottom edge, the box would be cut off. Only one of
         // the two lists is on screen.
@@ -643,8 +644,8 @@ impl State {
         let lines = self.writing.lines.entry(number).or_default();
         let before = lines.remove(index);
         let anchor = before.comment.anchor.clone();
-        let mut content = text_editor::Content::with_text(&before.comment.body);
-        content.perform(text_editor::Action::Move(text_editor::Motion::DocumentEnd));
+        let mut content = TextArea::with_text(&before.comment.body);
+        content.act(text_editor::Action::Move(text_editor::Motion::DocumentEnd));
         let left = self.writing.drafts.insert((number, Draft::Lines), content);
         let aside = left.filter(|left| !left.text().trim().is_empty());
         self.writing.chosen = Some(Chosen {
@@ -1065,7 +1066,7 @@ mod tests {
         assert!(!state.answered(number, &draft), "only the quote");
 
         let word = text_editor::Edit::Paste(Arc::new("Yes".into()));
-        state.compose(draft.clone(), text_editor::Action::Edit(word));
+        state.compose(draft.clone(), text_editor::Action::Edit(word).into());
         assert!(state.answered(number, &draft));
         assert!(state.writing.text(number, &draft).contains("works.\n\nYes"));
 

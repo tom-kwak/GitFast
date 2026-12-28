@@ -343,6 +343,25 @@ impl<M: Clone> State<M> {
         s
     }
 
+    /// Highlights the first item that `wanted` holds for, if there is one.
+    pub fn choose(&mut self, wanted: impl Fn(&M) -> bool) {
+        let entries = &self.menu.entries;
+        let hit = self
+            .items()
+            .find(|i| matches!(&entries[*i], Entry::Item { on, .. } if wanted(on)));
+        self.active = hit.or(self.active);
+    }
+
+    /// The label of the highlighted item.
+    // The test that uses it runs its agents on a PTY.
+    #[cfg(all(test, target_os = "macos"))]
+    pub fn chosen(&self) -> Option<&str> {
+        match self.menu.entries.get(self.active?) {
+            Some(Entry::Item { label, .. }) => Some(label),
+            _ => None,
+        }
+    }
+
     fn items(&self) -> impl Iterator<Item = usize> + '_ {
         self.menu
             .entries

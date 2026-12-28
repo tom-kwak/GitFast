@@ -530,13 +530,13 @@ async fn command_f_opens_the_history_find_from_anywhere_in_the_main_window() {
     assert!(ui.shows("Find in history ⌘F"));
 
     // From the working tree: History comes to the front, hidden or not.
-    ui.app.settings.appearance.show_history = false;
+    ui.app.state.layout.show_history = false;
     let _ = ui.send(Message::CodeView(diff_view::Role::Local)).await;
     let _ = ui.send(command_f()).await;
     let tab = ui.app.active_tab().expect("tab");
     assert!(tab.history.search_is_open());
     assert_eq!(tab.code_view, diff_view::Role::Commit);
-    assert!(ui.app.settings.appearance.show_history);
+    assert!(ui.app.state.layout.show_history);
 
     // Already open: ⌘F keeps what was typed.
     let _ = ui.send(search_query("src/core")).await;
@@ -676,9 +676,9 @@ async fn gf_shortcuts_work_while_the_history_search_is_open() {
         history.search_state().map(|s| s.query().to_owned())
     };
 
-    let refs = ui.app.settings.appearance.show_refs;
+    let refs = ui.app.state.layout.show_refs;
     command(&mut ui, Shortcut::ToggleRefs).await;
-    assert_ne!(ui.app.settings.appearance.show_refs, refs);
+    assert_ne!(ui.app.state.layout.show_refs, refs);
     ui.type_in("x").await;
     assert_eq!(
         query(&ui).as_deref(),
@@ -1083,7 +1083,7 @@ async fn working_tree_defaults_to_list_and_tree_folds_all_files_in_a_folder() {
         .await,
     )
     .await;
-    assert!(!ui.app.settings.appearance.working_tree_dirs);
+    assert!(!ui.app.state.layout.working_tree_dirs);
     assert!(!ui.shows("STAGED ("));
     let _ = ui.click(file_tree::MODE_GLYPH).await;
     assert!(ui.shows("staged.txt"));
@@ -1114,9 +1114,9 @@ async fn working_tree_defaults_to_list_and_tree_folds_all_files_in_a_folder() {
     let _ = ui.send(Message::Changes(moved)).await;
     assert!(ui.shows("staged.txt"));
     let _ = ui.click(file_tree::MODE_GLYPH).await;
-    let saved = Settings::load(&ui.app.paths.settings_file()).expect("saved settings");
-    assert!(!saved.appearance.working_tree_dirs);
-    assert!(saved.appearance.history_file_dirs);
+    let saved = remembered(&ui);
+    assert!(!saved.layout.working_tree_dirs);
+    assert!(saved.layout.history_file_dirs);
 }
 
 /// One working tree key press in tree mode, applied to the app.
@@ -1260,7 +1260,7 @@ async fn history_tree_places_renames_under_the_destination_and_opens_the_diff() 
     })
     .await;
     let _ = ui.click("move source file").await;
-    assert!(ui.app.settings.appearance.history_file_dirs);
+    assert!(ui.app.state.layout.history_file_dirs);
     let labels: Vec<_> = ui
         .targets()
         .into_iter()
@@ -2722,15 +2722,12 @@ async fn local_view_keeps_keyboard_copy_and_working_tree_menu_opens_plain_file()
     assert!(ui.app.menu.is_some());
     let opened = ui.click("view file").await;
     assert!(!opened.repo_changed());
-    assert!(ui.shows("FILE CONTENTS"));
-    assert!(!ui.shows("side by side"));
-    assert!(!ui.shows("DIFF VIEW"));
-    let viewer = ui.app.code_dialog.as_mut().expect("file dialog");
-    let _ = viewer.update(code_view::Message::SelectAll);
-    assert!(matches!(
-        viewer.update(code_view::Message::Copy).output,
-        Some(code_view::Output::Copy(text)) if text == "one\ntwo\nchanged\nfour\n"
-    ));
+    assert!(ui.app.code_dialog.is_none(), "in the Files tab");
+    let files = &ui.app.active_tab().expect("tab").files;
+    assert!(files.shown);
+    let viewer = files.viewer.as_ref().expect("the file");
+    assert_eq!(viewer.path(), std::path::Path::new("a.txt"));
+    assert!(viewer.can_edit(), "the file itself");
 }
 
 #[tokio::test]
@@ -2751,17 +2748,14 @@ async fn history_files_menu_previews_the_clicked_files_commit_version() {
     let _ = ui.right_click("lib.rs").await;
     let opened = ui.click("view file").await;
     assert!(!opened.repo_changed());
-    assert!(ui.app.code_dialog.is_some());
-    assert!(ui.shows("FILE CONTENTS"));
+    assert!(ui.app.code_dialog.is_none(), "in the Files tab");
     assert!(ui.shows("src/lib.rs"));
-    assert!(ui.shows(revision.trim()));
+    assert!(ui.shows(&format!("at {}", &revision.trim()[..7])));
     assert!(ui.targets().iter().any(|t| t.label == "  1"));
     assert!(!ui.shows("println!"));
     assert!(!ui.shows("side by side"));
 
-    let close = code_close_target(&ui);
-    let _ = ui.click_at(&close, mouse::Button::Left).await;
-    assert!(ui.app.code_dialog.is_none());
+    let _ = ui.click("◆ HISTORY").await;
     let _ = ui.right_click("lib.rs").await;
     let _ = ui.click("file history").await;
     assert!(ui.shows("first"));
@@ -2811,12 +2805,14 @@ async fn history_files_preview_uses_the_parent_for_a_deleted_file() {
     let _ = ui.click("remove gone").await;
     let _ = ui.right_click("gone.txt").await;
     let _ = ui.click("view file").await;
-    assert!(ui.app.code_dialog.is_some());
-    assert!(ui.shows("FILE CONTENTS"));
     let line_number = ui.targets().into_iter().find(|t| t.label == "  1");
     assert!(line_number.is_some(), "the parent blob was loaded");
-    let close = code_close_target(&ui);
-    let _ = ui.click_at(&close, mouse::Button::Left).await;
+    assert!(!ui.shows("current"), "there is none to go to");
+    let id = ui.app.active_tab().expect("tab").repo.id();
+    let edit = crate::features::files::Message::Viewer(code_view::Message::StartEdit);
+    let _ = ui.send(Message::Files(id, edit)).await;
+    assert!(ui.flash().contains("not in the working tree now"));
+    let _ = ui.click("◆ HISTORY").await;
     let _ = ui.click("⛶").await;
     assert!(ui.shows("DIFF VIEW"));
     assert!(ui.shows("−"));
@@ -4836,7 +4832,7 @@ async fn worktrees_panel_closes_like_refs_and_each_closed_tab_reopens_its_own() 
     let _ = target_sending(&ui, "+", &Message::Worktrees(worktrees::Message::New));
     let close = target_sending(&ui, "«", &Message::Worktrees(worktrees::Message::Collapse));
     let _ = ui.click_at(&close, mouse::Button::Left).await;
-    assert!(!ui.app.settings.appearance.show_refs);
+    assert!(!ui.app.state.layout.show_refs);
 
     // Closed: REFS above, WORKTREES below, each opening its own tab.
     ui.settle();
@@ -4844,14 +4840,14 @@ async fn worktrees_panel_closes_like_refs_and_each_closed_tab_reopens_its_own() 
     let trees = target_sending(&ui, "W", &Message::RefsMode(worktrees::RefsMode::Worktrees));
     assert!(refs.at.y < trees.at.y, "REFS sits above WORKTREES");
     let _ = ui.click_at(&refs, mouse::Button::Left).await;
-    assert!(ui.app.settings.appearance.show_refs);
+    assert!(ui.app.state.layout.show_refs);
     assert_eq!(ui.app.refs_mode(), worktrees::RefsMode::Refs);
 
     let _ = ui.send(Message::Key(Shortcut::ToggleRefs)).await;
     ui.settle();
     let trees = target_sending(&ui, "W", &Message::RefsMode(worktrees::RefsMode::Worktrees));
     let _ = ui.click_at(&trees, mouse::Button::Left).await;
-    assert!(ui.app.settings.appearance.show_refs);
+    assert!(ui.app.state.layout.show_refs);
     assert_eq!(ui.app.refs_mode(), worktrees::RefsMode::Worktrees);
 }
 
@@ -4959,7 +4955,7 @@ async fn a_worktree_card_dragged_up_takes_its_place_and_keeps_it() {
     assert_eq!(names(&ui), ["main", "gamma", "alpha", "beta"]);
     shoot(&ui, "reorder-2-dropped");
     let common = ui.app.tabs[0].repo.common_dir().to_path_buf();
-    let kept = ui.app.settings.worktrees.order.get(&common).expect("kept");
+    let kept = crate::store::worktree_order::load(&common);
     assert_eq!(kept.len(), 4);
 
     // A refresh keeps the order.
@@ -5395,7 +5391,6 @@ async fn the_presses_after_a_branch_rows_button_do_nothing_on_the_cards() {
     ui.app.worktree_shown = Some(std::time::Instant::now() + soon);
     for m in [
         worktrees::Message::StartAgentAt(other.clone()),
-        worktrees::Message::SessionsAt(other.clone()),
         worktrees::Message::Click(other.clone()),
         worktrees::Message::Click(other),
     ] {
@@ -5983,67 +5978,66 @@ async fn blame_truncates_a_wide_author_to_the_column_width() {
 }
 
 #[tokio::test]
-async fn blame_search_finds_worktree_lines_and_keeps_commit_navigation() {
-    use crate::features::blame_view::Message as Blame;
-    use keyboard::key::Code;
+async fn blame_opens_over_the_view_it_was_asked_from_and_finds_a_commit() {
+    use code_view::Message as Code;
 
     let mut ui = a_txt_shown().await;
     let _ = ui.right_click("a.txt").await;
     let _ = ui.click("blame").await;
-    assert!(ui.shows("Find in file ⌘F"));
+    assert!(ui.shows("BLAME") && !ui.shows("FILE CONTENTS"));
+    assert!(ui.shows("not committed yet"), "the local change");
+    assert!(ui.shows("click a commit to find it in the history"));
+    let view = |ui: &Ui| ui.app.active_tab().and_then(RepoTab::git_view);
+    assert_eq!(view(&ui), Some(diff_view::Role::Local), "behind it");
 
-    let command = |key: &str, code, modifiers| {
-        let key = keyboard::Key::Character(key.into());
-        global_event(
-            iced::Event::Keyboard(keyboard::Event::KeyPressed {
-                key: key.clone(),
-                modified_key: key,
-                physical_key: keyboard::key::Physical::Code(code),
-                modifiers,
-                text: None,
-                location: keyboard::Location::Standard,
-                repeat: false,
-            }),
-            event::Status::Ignored,
-            window::Id::unique(),
-        )
-        .expect("search shortcut")
-    };
-    let mods = keyboard::Modifiers::COMMAND;
-    assert_eq!(ui.send(command("ㄹ", Code::KeyF, mods)).await.widget_ops, 2);
-    let query = |text: &str| Message::Blame(Blame::FindQuery(text.into()));
-    assert_eq!(ui.send(query("CHANGED")).await.widget_ops, 1);
-    assert!(ui.shows("1 of 1"));
-    let _ = ui.send(query("O")).await;
-    assert!(ui.shows("1 of 3"));
     let _ = ui
-        .send(command("ㅎ", Code::KeyG, mods | keyboard::Modifiers::SHIFT))
+        .send(Message::CodeDialog(Code::FindQuery("changed".into())))
         .await;
-    assert!(ui.shows("3 of 3"));
-    let _ = ui.send(command("ㅎ", Code::KeyG, mods)).await;
-    assert!(ui.shows("1 of 3"));
-    let _ = ui.send(query("changed")).await;
-
-    let selected = ui.click("    4").await;
-    assert!(
-        selected
-            .messages
-            .iter()
-            .any(|message| message.starts_with("Blame(Select("))
-    );
-    assert!(
-        ui.shows("1 of 1"),
-        "the search survives following a blame row"
-    );
-    let _ = ui
-        .send(Message::KeyInput(focus::KeyInput {
+    let escape = || {
+        Message::KeyInput(focus::KeyInput {
             shortcut: Some(Shortcut::Escape),
             nav: None,
             menu: None,
             chord: None,
-        }))
+        })
+    };
+    let _ = ui.send(Message::CodeDialog(Code::FindOpen)).await;
+    let _ = ui.send(escape()).await;
+    assert!(ui.shows("BLAME"), "Escape closes the search first");
+    let _ = ui.send(escape()).await;
+    assert!(!ui.shows("BLAME"));
+    assert_eq!(view(&ui), Some(diff_view::Role::Local), "back where it was");
+
+    let _ = ui.right_click("a.txt").await;
+    let _ = ui.click("blame").await;
+    let viewer = ui.app.code_dialog.as_ref().expect("the window");
+    let commits = viewer.blamed_commits().expect("blame shown");
+    let _ = ui
+        .send(Message::CodeDialog(Code::BlameSelect(commits[0].clone())))
         .await;
-    assert!(ui.shows("Find in file ⌘F"), "Escape closes the search only");
+    assert!(ui.app.code_dialog.is_none());
+    assert_eq!(view(&ui), Some(diff_view::Role::Commit));
+    let tab = ui.app.active_tab().expect("tab");
+    assert_eq!(tab.history.selected(), Some(&commits[0]));
+}
+
+#[tokio::test]
+async fn blame_of_a_deleted_file_is_the_last_commits() {
+    let mut ui = working_tree(
+        Ui::open_with(|repo| {
+            std::fs::remove_file(repo.path().join("src/lib.rs")).expect("remove");
+        })
+        .await,
+    )
+    .await;
+    let _ = ui.right_click("lib.rs").await;
+    let _ = ui.click("blame").await;
+    let viewer = ui.app.code_dialog.as_ref().expect("the window");
+    assert!(
+        viewer
+            .blamed_commits()
+            .is_some_and(|lines| !lines.is_empty())
+    );
 }
 
 #[tokio::test]
@@ -6172,14 +6166,14 @@ async fn dragging_the_divider_resizes_the_file_list_and_remembers_it() {
                 .any(|m| matches!(m, Message::Resize(Divider::Files, Resize::Start)))
         })
         .expect("the divider");
-    let before = ui.app.settings.appearance.list_cols;
+    let before = ui.app.state.layout.list_cols;
     let fx = ui
         .drag_through(Point::new(x, y), Point::new(x + 80.0, y))
         .await;
-    let after = ui.app.settings.appearance.list_cols;
+    let after = ui.app.state.layout.list_cols;
     assert!(after > before, "{before} → {after}: {fx:?}");
-    let saved = gf_config::Settings::load(&ui.app.paths.settings_file()).expect("saved");
-    assert!((saved.appearance.list_cols - after).abs() < f32::EPSILON);
+    let saved = remembered(&ui);
+    assert!((saved.layout.list_cols - after).abs() < f32::EPSILON);
 
     // A double-click puts it back.
     ui.settle();
@@ -6202,7 +6196,7 @@ async fn dragging_the_divider_resizes_the_file_list_and_remembers_it() {
     };
     let _ = ui.run(messages, false).await;
     assert!(
-        (ui.app.settings.appearance.list_cols - gf_config::DEFAULT_LIST_COLS).abs() < f32::EPSILON
+        (ui.app.state.layout.list_cols - crate::app_state::DEFAULT_LIST_COLS).abs() < f32::EPSILON
     );
 }
 
@@ -6221,14 +6215,14 @@ async fn dragging_the_refs_divider_resizes_the_refs_panel_and_remembers_it() {
                 .any(|m| matches!(m, Message::Resize(Divider::Refs, Resize::Start)))
         })
         .expect("the refs divider");
-    let before = ui.app.settings.appearance.refs_cols;
+    let before = ui.app.state.layout.refs_cols;
     // Short of the limit this window sets, so the divider stays under the cursor.
     let to = Point::new(x + 24.0, y);
     let fx = ui.drag_through(Point::new(x, y), to).await;
-    let after = ui.app.settings.appearance.refs_cols;
+    let after = ui.app.state.layout.refs_cols;
     assert!(after > before, "{before} → {after}: {fx:?}");
-    let saved = gf_config::Settings::load(&ui.app.paths.settings_file()).expect("saved");
-    assert!((saved.appearance.refs_cols - after).abs() < f32::EPSILON);
+    let saved = remembered(&ui);
+    assert!((saved.layout.refs_cols - after).abs() < f32::EPSILON);
 
     // A double-click puts it back.
     ui.settle();
@@ -6251,7 +6245,7 @@ async fn dragging_the_refs_divider_resizes_the_refs_panel_and_remembers_it() {
     };
     let _ = ui.run(messages, false).await;
     assert!(
-        (ui.app.settings.appearance.refs_cols - gf_config::DEFAULT_REFS_COLS).abs() < f32::EPSILON
+        (ui.app.state.layout.refs_cols - crate::app_state::DEFAULT_REFS_COLS).abs() < f32::EPSILON
     );
 }
 
@@ -6271,14 +6265,14 @@ async fn dragging_the_history_divider_resizes_history_and_remembers_it() {
                 .any(|m| matches!(m, Message::Resize(Divider::History, Resize::Start)))
         })
         .expect("the history divider");
-    let before = ui.app.settings.appearance.history_share;
+    let before = ui.app.state.layout.history_share;
     let fx = ui
         .drag_through(Point::new(x, y), Point::new(x, y + 80.0))
         .await;
-    let after = ui.app.settings.appearance.history_share;
+    let after = ui.app.state.layout.history_share;
     assert!(after > before, "{before} → {after}: {fx:?}");
-    let saved = gf_config::Settings::load(&ui.app.paths.settings_file()).expect("saved");
-    assert!((saved.appearance.history_share - after).abs() < f32::EPSILON);
+    let saved = remembered(&ui);
+    assert!((saved.layout.history_share - after).abs() < f32::EPSILON);
 
     // A double-click puts it back.
     ui.settle();
@@ -6317,7 +6311,7 @@ async fn dragging_the_history_divider_resizes_history_and_remembers_it() {
     };
     let _ = ui.run(messages, false).await;
     assert!(
-        (ui.app.settings.appearance.history_share - gf_config::DEFAULT_HISTORY_SHARE).abs()
+        (ui.app.state.layout.history_share - crate::app_state::DEFAULT_HISTORY_SHARE).abs()
             < f32::EPSILON
     );
 }
@@ -6483,7 +6477,11 @@ async fn settings_from_the_welcome_screen_apply_and_remember_the_theme() {
     assert!(ui.press(selected.at, mouse::Button::Left).is_empty());
 
     let saved = Settings::load(&ui.app.paths.settings_file()).expect("saved settings");
-    let (reopened, _) = App::boot(ui.app.paths.clone(), saved);
+    let (reopened, _) = App::boot(
+        ui.app.paths.clone(),
+        saved,
+        crate::app::Saved::load(&ui.app.paths),
+    );
     assert_eq!(reopened.tokens.name, "modern-light");
 
     let _ = ui.send(Message::Key(Shortcut::Escape)).await;
@@ -6555,7 +6553,7 @@ async fn history_and_command_log_can_be_collapsed_and_reopened_by_clicking() {
     let mut ui = Ui::open().await;
     let _ = ui.click("second").await;
     ui.app.focus_pane(Pane::History);
-    assert!(!ui.app.settings.appearance.show_command_log);
+    assert!(!ui.app.state.layout.show_command_log);
     for (id, arg, read_only) in [(1, "status", false), (2, "rev-parse", true)] {
         let _ = ui
             .send(Message::Core(CoreEvent::Command(gf_core::CommandEvent {
@@ -6579,7 +6577,7 @@ async fn history_and_command_log_can_be_collapsed_and_reopened_by_clicking() {
             .any(|t| t.label.contains("keep this log entry"))
     );
     let _ = ui.click("≡ log").await;
-    assert!(ui.app.settings.appearance.show_command_log);
+    assert!(ui.app.state.layout.show_command_log);
     assert!(ui.app.shows_prompt(), "the prompt comes with the log");
     assert!(ui.targets().iter().any(|t| t.label == "git status"));
     assert!(!ui.targets().iter().any(|t| t.label.contains("rev-parse")));
@@ -6593,25 +6591,25 @@ async fn history_and_command_log_can_be_collapsed_and_reopened_by_clicking() {
         .max_by(|a, b| a.at.x.total_cmp(&b.at.x))
         .expect("collapse log button at the right edge");
     let _ = ui.click_at(&collapse_log, mouse::Button::Left).await;
-    assert!(!ui.app.settings.appearance.show_command_log);
+    assert!(!ui.app.state.layout.show_command_log);
     assert!(!ui.app.shows_prompt());
 
-    let saved = Settings::load(&ui.app.paths.settings_file()).expect("saved settings");
-    assert!(!saved.appearance.show_history);
-    assert!(!saved.appearance.show_command_log);
+    let saved = remembered(&ui);
+    assert!(!saved.layout.show_history);
+    assert!(!saved.layout.show_command_log);
 
     let _ = ui.click("▾ HISTORY").await;
     assert!(ui.app.panes().contains(&Pane::History));
     assert_eq!(ui.app.pane(), Pane::History);
     let _ = ui.click("≡ log").await;
-    assert!(ui.app.settings.appearance.show_command_log);
+    assert!(ui.app.state.layout.show_command_log);
     assert!(
         ui.targets()
             .iter()
             .any(|target| target.label.contains("keep this log entry"))
     );
     let _ = ui.click("≡ log").await;
-    assert!(!ui.app.settings.appearance.show_command_log);
+    assert!(!ui.app.state.layout.show_command_log);
 }
 
 #[tokio::test]
@@ -6842,16 +6840,16 @@ async fn deleting_a_remapped_remote_branch_preserves_its_local_alias_on_the_remo
 }
 
 #[tokio::test]
-async fn late_history_and_blame_results_do_not_replace_newer_requests() {
+async fn late_history_results_do_not_replace_newer_requests() {
     let mut ui = Ui::open().await;
-    ui.app.settings.appearance.show_history = false;
+    ui.app.state.layout.show_history = false;
     let _older = ui.app.open_file_history("a.txt".into(), None);
     let tab = ui.app.active_tab().expect("tab");
     let id = tab.repo.id();
     let old = tab.history_request;
     let label = tab.history.revision().expect("review fixture").to_owned();
     let _newer = ui.app.open_file_history("a.txt".into(), None);
-    assert!(ui.app.settings.appearance.show_history);
+    assert!(ui.app.state.layout.show_history);
     let _ = ui.app.update(Message::HistoryLoaded(
         id,
         old,
@@ -6865,26 +6863,6 @@ async fn late_history_and_blame_results_do_not_replace_newer_requests() {
             .history
             .revision(),
         Some(label.as_str())
-    );
-
-    let _older = ui.app.open_blame("a.txt".into(), None);
-    let old = ui.app.active_tab().expect("review fixture").blame_request;
-    let _newer = ui.app.open_blame("a.txt".into(), Some("HEAD".into()));
-    let _ = ui.app.update(Message::BlameLoaded(
-        id,
-        old,
-        "a.txt".into(),
-        Ok(Vec::new()),
-    ));
-    assert!(
-        ui.app
-            .active_tab()
-            .expect("review fixture")
-            .blame
-            .as_ref()
-            .expect("review fixture")
-            .lines()
-            .is_none()
     );
 }
 
@@ -7034,7 +7012,7 @@ async fn a_batch_stops_at_the_first_step_that_fails() {
 async fn forgetting_a_recent_repository_needs_no_confirmation() {
     let mut ui = Ui::open_with(|_| {}).await;
     let gone = PathBuf::from("/nowhere/old-tree");
-    ui.app.settings.repos.recent = vec![gone.clone()];
+    ui.app.state.recent = vec![gone.clone()];
     let _ = ui.send(Message::OpenPicker).await;
 
     let _ = ui
@@ -7042,7 +7020,7 @@ async fn forgetting_a_recent_repository_needs_no_confirmation() {
         .await;
 
     assert!(ui.app.dialog.is_none(), "forgetting asks nothing");
-    assert!(ui.app.settings.repos.recent.is_empty());
+    assert!(ui.app.state.recent.is_empty());
 }
 
 /// Points the app's git at a global config whose credential helper is a
@@ -7615,11 +7593,11 @@ async fn a_shortcut_moved_in_settings_runs_and_is_named_by_its_new_key() {
     // Closed: ⌘K shows the log and the previous key no longer toggles it.
     let _ = ui.send(Message::Key(Shortcut::Escape)).await;
     assert!(!ui.app.settings_open);
-    let shown = ui.app.settings.appearance.show_command_log;
+    let shown = ui.app.state.layout.show_command_log;
     let _ = ui.send(chord_press('j', false)).await;
-    assert_eq!(ui.app.settings.appearance.show_command_log, shown);
+    assert_eq!(ui.app.state.layout.show_command_log, shown);
     let _ = ui.send(chord_press('k', false)).await;
-    assert_eq!(ui.app.settings.appearance.show_command_log, !shown);
+    assert_eq!(ui.app.state.layout.show_command_log, !shown);
 
     // Reset: back on ⌘J, and nothing moved is saved.
     let _ = ui.send(Message::Key(Shortcut::Settings)).await;
@@ -7739,22 +7717,16 @@ async fn the_system_theme_follows_the_system_mode() {
 }
 
 #[tokio::test]
-async fn the_theme_command_saves_old_names_under_the_current_names() {
+async fn the_theme_command_saves_the_theme_and_refuses_an_unknown_one() {
     let mut ui = Ui::welcome().await;
-    for (command, current, label) in [
-        (":theme gf-light", "light", "Classic Light"),
-        (":theme dark", "modern-dark", "Mono Dark"),
-        (":theme cd-dark", "dark", "Classic Dark"),
-    ] {
-        at_prompt(&mut ui, command).await;
-        assert_eq!(ui.app.tokens.name, current);
-        assert_eq!(ui.flash(), format!("theme: {label}"));
-        let saved = std::fs::read_to_string(ui.app.paths.settings_file()).expect("saved settings");
-        assert!(saved.contains(&format!("theme = \"{current}\"")), "{saved}");
-    }
+    at_prompt(&mut ui, ":theme dark").await;
+    assert_eq!(ui.app.tokens.name, "modern-dark");
+    assert_eq!(ui.flash(), "theme: Mono Dark");
+    let saved = std::fs::read_to_string(ui.app.paths.settings_file()).expect("saved settings");
+    assert!(saved.contains("theme = \"modern-dark\""), "{saved}");
     at_prompt(&mut ui, ":theme missing").await;
     assert!(ui.flash().contains("unknown theme missing"));
-    assert_eq!(ui.app.tokens.name, "dark");
+    assert_eq!(ui.app.tokens.name, "modern-dark");
 }
 
 /// Types `line` at the `gf ❯` prompt and runs it.
@@ -8309,7 +8281,7 @@ async fn recent_repositories_scroll_past_the_first_ten_on_the_welcome_screen() {
     let mut ui = Ui::welcome().await;
     let last = ui.fixture.repo.path().to_path_buf();
     let last_name = last.file_name().expect("repository name").to_string_lossy();
-    let recent = &mut ui.app.settings.repos.recent;
+    let recent = &mut ui.app.state.recent;
     for i in 0..32 {
         recent.insert(i, ui._home.path().join(format!("project-{i:02}")));
     }
@@ -8350,7 +8322,7 @@ async fn recent_repositories_scroll_past_the_first_ten_on_the_welcome_screen() {
 async fn a_missing_recent_folder_can_be_removed_from_the_welcome_screen() {
     let mut ui = Ui::welcome().await;
     let missing = ui._home.path().join("moved-repository");
-    ui.app.settings.remember_repo(&missing);
+    ui.app.state.remember_repo(&missing);
     let _ = ui.send(Message::WindowFocus(true)).await;
     assert!(ui.shows("Missing"));
     assert!(ui.shows("×"));
@@ -8368,9 +8340,8 @@ async fn a_missing_recent_folder_can_be_removed_from_the_welcome_screen() {
     assert!(!ui.shows("Missing"));
     assert!(!ui.shows("×"));
     assert!(ui.app.tabs.is_empty());
-    let settings = gf_config::Settings::load(&ui.app.paths.settings_file()).expect("saved recents");
     assert_eq!(
-        settings.repos.recent,
+        remembered(&ui).recent,
         [ui.fixture.repo.path().to_path_buf()]
     );
 }
@@ -9403,7 +9374,7 @@ fn the_new_menu_opens_terminals_and_their_tab_closes_them() {
     let _entered = runtime.enter();
     pollster::block_on(async {
         let mut ui = Ui::open().await;
-        ui.app.settings.appearance.terminal_in_tab = true;
+        ui.app.state.layout.terminal_in_tab = true;
         ui.measure = false;
         assert!(!ui.shows("▣ TERMINAL"));
         for _ in 0..2 {
@@ -9571,19 +9542,13 @@ fn terminals_keep_their_shell_and_worktree_when_switching_panels_and_tabs() {
                     .any(|m| matches!(m, Message::Resize(Divider::Terminal, Resize::Start)))
             })
             .expect("terminal divider");
-        let before = ui.app.settings.appearance.terminal_height;
+        let before = ui.app.state.layout.terminal_height;
         let _ = ui
             .drag_through(divider, Point::new(divider.x, divider.y - 65.0))
             .await;
-        let grown = ui.app.settings.appearance.terminal_height;
+        let grown = ui.app.state.layout.terminal_height;
         assert!(grown > before);
-        assert_eq!(
-            gf_config::Settings::load(&ui.app.paths.settings_file())
-                .expect("saved")
-                .appearance
-                .terminal_height,
-            grown
-        );
+        assert_eq!(remembered(&ui).layout.terminal_height, grown);
         let _ = ui
             .send(Message::Resize(Divider::Terminal, Resize::Start))
             .await;
@@ -9593,7 +9558,7 @@ fn terminals_keep_their_shell_and_worktree_when_switching_panels_and_tabs() {
         let _ = ui
             .send(Message::Resize(Divider::Terminal, Resize::Done))
             .await;
-        assert!((ui.app.settings.appearance.terminal_height - before).abs() < f32::EPSILON);
+        assert!((ui.app.state.layout.terminal_height - before).abs() < f32::EPSILON);
         let _ = ui.send(Message::Key(Shortcut::ToggleTerminal)).await;
         assert!(!ui.app.tabs[0].terminal.visible());
         assert!(
@@ -9919,15 +9884,15 @@ fn the_list_of_shells_narrows_to_its_marks_and_remembers_it() {
         assert_eq!(names(&ui), 2, "a line per shell, by name");
 
         let _ = ui.click("›").await;
-        assert!(ui.app.settings.appearance.terminal_list_narrow);
+        assert!(ui.app.state.layout.terminal_list_narrow);
         assert_eq!(names(&ui), 0, "the names go");
         assert!(ui.shows("┌"), "the tree and the marks stay");
         assert!(ui.app.terminal_has_focus(), "the shell keeps the keys");
-        let saved = gf_config::Settings::load(&ui.app.paths.settings_file()).expect("saved");
-        assert!(saved.appearance.terminal_list_narrow, "kept for next time");
+        let saved = remembered(&ui);
+        assert!(saved.layout.terminal_list_narrow, "kept for next time");
 
         let _ = ui.click("‹").await;
-        assert!(!ui.app.settings.appearance.terminal_list_narrow);
+        assert!(!ui.app.state.layout.terminal_list_narrow);
         assert_eq!(names(&ui), 2);
     });
 }
@@ -9942,9 +9907,9 @@ async fn the_terminal_opens_as_a_tab_by_default() {
 
     let _ = ui.click("❐").await;
     assert!(ui.app.tabs[0].terminal.in_panel());
-    let saved = gf_config::Settings::load(&ui.app.paths.settings_file()).expect("saved");
+    let saved = remembered(&ui);
     assert!(
-        !saved.appearance.terminal_in_tab,
+        !saved.layout.terminal_in_tab,
         "the panel is kept for next time"
     );
 }
@@ -9957,9 +9922,9 @@ async fn moving_the_terminal_in_one_tab_moves_it_in_every_tab_and_is_remembered(
     let _ = ui.send(Message::Key(Shortcut::ToggleTerminal)).await;
     let _ = ui.click("⛶").await;
     assert!(ui.app.tabs[0].terminal.tab_selected());
-    assert!(ui.app.settings.appearance.terminal_in_tab);
-    let saved = gf_config::Settings::load(&ui.app.paths.settings_file()).expect("saved");
-    assert!(saved.appearance.terminal_in_tab, "kept for next time");
+    assert!(ui.app.state.layout.terminal_in_tab);
+    let saved = remembered(&ui);
+    assert!(saved.layout.terminal_in_tab, "kept for next time");
 
     // A tab that never had a terminal opens it where the last one went.
     let other = Fixture::new();
@@ -9974,7 +9939,7 @@ async fn moving_the_terminal_in_one_tab_moves_it_in_every_tab_and_is_remembered(
     let _ = ui.click("❐").await;
     assert!(ui.app.tabs[1].terminal.in_panel());
     assert!(ui.app.tabs[0].terminal.in_panel());
-    assert!(!ui.app.settings.appearance.terminal_in_tab);
+    assert!(!ui.app.state.layout.terminal_in_tab);
 
     // A terminal waiting behind the TERMINAL tab is put away, not laid
     // over the view the user went to.
@@ -10001,7 +9966,7 @@ fn closing_the_terminal_tab_asks_while_a_program_runs() {
     let _entered = runtime.enter();
     pollster::block_on(async {
         let mut ui = Ui::open().await;
-        ui.app.settings.appearance.terminal_in_tab = true;
+        ui.app.state.layout.terminal_in_tab = true;
         ui.measure = false;
         let _ = ui.send(Message::Terminals(terminal::Message::New)).await;
         let id = ui.app.tabs[0].terminal.id().expect("a shell");
@@ -10978,14 +10943,11 @@ async fn an_error_stays_until_esc_and_a_click_shows_the_log() {
     assert!(ui.app.flash.is_none(), "Esc dismisses it");
 
     ui.app.flash(NoteKind::Error, "✗ push — see log");
-    assert!(!ui.app.settings.appearance.show_command_log);
+    assert!(!ui.app.state.layout.show_command_log);
     let error = target(&ui, "✗ push — see log");
     let _ = ui.click_at(&error, mouse::Button::Left).await;
     assert!(ui.app.flash.is_none());
-    assert!(
-        ui.app.settings.appearance.show_command_log,
-        "the log has the rest"
-    );
+    assert!(ui.app.state.layout.show_command_log, "the log has the rest");
 }
 
 #[tokio::test]
@@ -11068,12 +11030,12 @@ async fn shots_of_welcome() {
     let mut ui = Ui::welcome().await;
     ui.app.set_theme("modern-light");
     ui.settle();
-    let recent = std::mem::take(&mut ui.app.settings.repos.recent);
+    let recent = std::mem::take(&mut ui.app.state.recent);
     ui.shoot(&dir, "welcome-centered-empty");
 
     let missing = ui._home.path().join("archived-dashboard");
-    ui.app.settings.repos.recent = recent;
-    ui.app.settings.repos.recent.push(missing);
+    ui.app.state.recent = recent;
+    ui.app.state.recent.push(missing);
     let _ = ui.send(Message::WindowFocus(true)).await;
     assert!(ui.shows("MISSING"));
     ui.shoot(&dir, "welcome-centered-recent");
@@ -11089,7 +11051,7 @@ async fn shots_of_welcome() {
     ] {
         let path = samples.path().join(name);
         std::fs::create_dir(&path).expect("example folder");
-        ui.app.settings.repos.recent.push(path);
+        ui.app.state.recent.push(path);
     }
     ui.shoot(&dir, "welcome-scrolling-recent");
     ui.app.set_theme("studio-dark");
@@ -11544,7 +11506,7 @@ async fn shots_of_each_look() {
             ui.settle();
             ui.shoot(&dir, &format!("{theme}-busy"));
             // The commit list given most of the height, as when reading it.
-            ui.app.settings.appearance.history_share = 0.85;
+            ui.app.state.layout.history_share = 0.85;
             ui.settle();
             ui.shoot(&dir, &format!("{theme}-busy-tall"));
         }
@@ -11984,7 +11946,7 @@ fn shots_of_agent_logos() {
         ] {
             let mut ui = Ui::open().await;
             ui.app.set_theme(theme);
-            ui.app.settings.terminal.agents_seen = true;
+            ui.app.state.agents_seen = true;
             ui.app.settings_page.agents = keys.iter().map(|k| row(k)).collect();
 
             // A tree per agent: the main one and three linked trees.
@@ -12112,6 +12074,8 @@ async fn card_starts_an_agent() {
     let _ = ui
         .send(Message::Worktrees(worktrees::Message::StartAgentAt(main)))
         .await;
+    assert!(ui.app.tabs[0].terminal.id().is_none(), "a menu first");
+    let _ = ui.click("Claude Code").await;
     assert!(ui.app.tabs[0].terminal.id().is_some(), "a shell started");
 
     // A tree with no tab: opened, then started there.
@@ -12120,6 +12084,7 @@ async fn card_starts_an_agent() {
             login.clone(),
         )))
         .await;
+    let _ = ui.click("Claude Code").await;
     ui.settle();
     assert_eq!(ui.app.tabs.len(), 2, "a tab for the tree");
     assert_eq!(ui.app.tabs[1].repo.cwd(), login.as_path());
@@ -12129,15 +12094,27 @@ async fn card_starts_an_agent() {
     );
 }
 
+/// Clicks the first of the cards' `+`.
+#[cfg(unix)]
+async fn click_start_button(ui: &mut Ui) {
+    let button = start_targets(ui).into_iter().next().expect("a `+`");
+    let _ = ui.click_at(&button, mouse::Button::Left).await;
+}
+
 /// How many places a click on a `+` starts an agent on a card.
 #[cfg(unix)]
 fn start_buttons(ui: &Ui) -> usize {
+    start_targets(ui).len()
+}
+
+#[cfg(unix)]
+fn start_targets(ui: &Ui) -> Vec<Target> {
     let starts = |m: &Message| matches!(m, Message::Worktrees(worktrees::Message::StartAgentAt(_)));
     let mut found = ui.targets();
     found.retain(|t| {
         t.label.trim() == "+" && ui.press(t.at, mouse::Button::Left).iter().any(starts)
     });
-    found.len()
+    found
 }
 
 /// Draws worktree cards with the agent button: none at work (the button on
@@ -12176,7 +12153,7 @@ fn shots_of_card_agent_button() {
         ] {
             let mut ui = Ui::open().await;
             ui.app.set_theme(theme);
-            ui.app.settings.terminal.agents_seen = true;
+            ui.app.state.agents_seen = true;
             ui.app.settings_page.agents = keys.iter().map(|k| row(k)).collect();
             let root = tempfile::tempdir().expect("trees");
             let base = root.path().canonicalize().expect("real path");
@@ -12259,7 +12236,7 @@ fn shots_of_agent_recaps() {
         for theme in ["studio-dark", "studio-light", "modern-dark", "dark"] {
             let mut ui = Ui::open().await;
             ui.app.set_theme(theme);
-            ui.app.settings.terminal.agents_seen = true;
+            ui.app.state.agents_seen = true;
             ui.app.settings_page.agents = vec![AgentRow {
                 provider: gf_agent::provider::find("claude").expect("provider"),
                 file: PathBuf::from("settings.json"),
@@ -12294,6 +12271,7 @@ fn shots_of_agent_recaps() {
                 transcript: None,
                 used: now,
                 seen: now,
+                role: None,
             });
             let _ = ui.send(Message::AgentSessions(history)).await;
             let _ = ui.send(Message::Key(Shortcut::Refresh)).await;
@@ -12336,6 +12314,21 @@ fn shots_of_agent_recaps() {
             for command in ["rg timeout src", "cargo check", "cargo test login"] {
                 let _ = ui.send(hook(bash("PreToolUse", command))).await;
             }
+            // Its subagents, on the card and in the hover: one at work and
+            // one finished.
+            for (id, event) in [
+                ("a", "SubagentStart"),
+                ("b", "SubagentStart"),
+                ("a", "SubagentStop"),
+            ] {
+                let _ = ui
+                    .send(hook(serde_json::json!({
+                        "hook_event_name": event,
+                        "agent_id": id,
+                        "agent_type": "Explore",
+                    })))
+                    .await;
+            }
             hover(&mut ui, "working", 0.0);
             let _ = ui
                 .send(hook(bash("PermissionRequest", "cargo test login")))
@@ -12359,6 +12352,42 @@ fn shots_of_agent_recaps() {
             hover(&mut ui, "state", 18.0);
         }
     });
+}
+
+/// Draws the banner that offers to connect the installed agents, over a
+/// repository and the welcome screen, and the question it asks.
+/// `GF_SHOT_DIR=<dir> cargo test -p gf-app -- --ignored shots_of_the_agent_guide`.
+#[tokio::test]
+#[ignore = "writes screenshots; run by hand"]
+async fn shots_of_the_agent_guide() {
+    use crate::features::settings_view::{AgentRow, Probe};
+    let Some(dir) = std::env::var_os("GF_SHOT_DIR").map(PathBuf::from) else {
+        return;
+    };
+    std::fs::create_dir_all(&dir).expect("shot dir");
+    let rows: Vec<_> = gf_agent::provider::ALL
+        .into_iter()
+        .map(|provider| AgentRow {
+            provider,
+            file: PathBuf::from("settings.json"),
+            found: true,
+            hook: Probe::Known(gf_agent::install::HookState::Absent),
+            after_install: None,
+            additional_hook_file: None,
+            messages: Probe::Known(gf_agent::register::ServerState::Absent),
+        })
+        .collect();
+    for theme in ["dark", "modern-light", "studio-dark", "studio-light"] {
+        for (screen, mut ui) in [("repo", Ui::open().await), ("welcome", Ui::welcome().await)] {
+            ui.app.set_theme(theme);
+            ui.app.settings_page.agents.clone_from(&rows);
+            ui.settle();
+            ui.shoot(&dir, &format!("{theme}-guide-{screen}"));
+            let connect = crate::features::agent_guide::Message::Connect;
+            let _ = ui.send(Message::AgentGuide(connect)).await;
+            ui.shoot(&dir, &format!("{theme}-guide-{screen}-ask"));
+        }
+    }
 }
 
 /// Draws Settings → AGENTS with a hook of an older gf, and its offer in the
@@ -12755,6 +12784,9 @@ async fn the_agent_button_offers_to_connect_and_shows_agents_at_work() {
     // Installed but not connected: an offer to connect it, leading to
     // Settings → AGENTS, until that page has been seen.
     ui.app.settings_page.agents = vec![row("claude", true, false), row("codex", false, true)];
+    // The banner offers it first; closed, the status line goes on.
+    assert!(ui.shows("Connect your AI agents") && !ui.shows("✦"));
+    ui.app.state.agent_guide_closed = true;
     assert!(ui.shows("connect agent"));
     let offer = ui
         .targets()
@@ -12766,10 +12798,10 @@ async fn the_agent_button_offers_to_connect_and_shows_agents_at_work() {
         ui.press(offer, mouse::Button::Left).as_slice(),
         [Message::ConnectAgents]
     ));
-    ui.app.settings.terminal.agents_seen = true;
+    ui.app.state.agents_seen = true;
     assert!(!ui.shows("✦"));
     // Not installed: nothing to offer.
-    ui.app.settings.terminal.agents_seen = false;
+    ui.app.state.agents_seen = false;
     ui.app.settings_page.agents = vec![row("codex", false, false)];
     assert!(!ui.shows("✦"));
 
@@ -12791,7 +12823,7 @@ async fn the_agent_button_offers_to_connect_and_shows_agents_at_work() {
         state,
         task: None,
         status: "Bash rm x".into(),
-        subagents: 0,
+        subagents: Vec::new(),
         since: std::time::Instant::now(),
         recap: worktrees::Recap::default(),
         turn: None,
@@ -12800,6 +12832,7 @@ async fn the_agent_button_offers_to_connect_and_shows_agents_at_work() {
         address: None,
         elsewhere: false,
         started_by: None,
+        role: None,
     };
 
     // An agent that asks for permission: its mark, and pressing shows it.
@@ -12846,12 +12879,12 @@ async fn the_agent_button_offers_to_connect_and_shows_agents_at_work() {
 #[tokio::test]
 async fn the_offer_to_connect_an_agent_opens_agents_once() {
     let mut ui = Ui::welcome().await;
-    assert!(!ui.app.settings.terminal.agents_seen);
+    assert!(!ui.app.state.agents_seen);
     let _ = ui.send(Message::ConnectAgents).await;
     assert!(ui.app.settings_open);
     assert_eq!(ui.app.settings_page.section, settings_view::Section::Agents);
     // Seen: the status line no longer offers it.
-    assert!(ui.app.settings.terminal.agents_seen);
+    assert!(ui.app.state.agents_seen);
     // Pressed again while Settings is open, it stays open.
     let _ = ui.send(Message::ConnectAgents).await;
     assert!(ui.app.settings_open);
@@ -12899,7 +12932,7 @@ async fn settings_connect_an_agent_and_disconnect_it() {
         .await;
     assert_eq!(
         ui.app.dialog.as_ref().map(|d| d.title.as_str()),
-        Some("Enable Claude Code")
+        Some("Connect Claude Code")
     );
     assert!(
         !std::fs::read_to_string(&file)
@@ -12930,7 +12963,7 @@ async fn settings_connect_an_agent_and_disconnect_it() {
         claude(&ui),
         Some(Probe::Known(HookState::Installed(_)))
     ));
-    assert!(ui.shows("Claude Code reports to gf from its next start"));
+    assert!(ui.shows("Claude Code connected from its next start"));
 
     let _ = ui
         .send(Message::Settings(settings_view::Message::AgentHook(
@@ -12941,7 +12974,7 @@ async fn settings_connect_an_agent_and_disconnect_it() {
     let text = std::fs::read_to_string(&file).expect("settings");
     assert!(!text.contains("gf-agent-hook"), "{text}");
     assert_eq!(claude(&ui), Some(Probe::Known(HookState::Absent)));
-    assert!(ui.shows("Claude Code no longer reports to gf"));
+    assert!(ui.shows("Claude Code disconnected"));
 }
 
 /// Hooks an older gf put in lack events: the status line and Settings say
@@ -13033,10 +13066,9 @@ async fn settings_connect_copilot_with_a_hook_file_of_gfs_own() {
         .await;
     assert_eq!(
         ui.app.dialog.as_ref().map(|d| d.title.as_str()),
-        Some("Enable GitHub Copilot CLI")
+        Some("Connect GitHub Copilot CLI")
     );
-    assert!(ui.shows("Disable deletes the file again"));
-    assert!(ui.shows("mcp-config.json"));
+    assert!(ui.shows("Adds gf to its settings"));
     let _ = ui.send(Message::Dialog(dialog::Message::Submit)).await;
     let text = std::fs::read_to_string(&file).expect("hook file");
     assert!(text.contains("\"version\": 1"), "{text}");
@@ -13056,7 +13088,7 @@ async fn settings_connect_copilot_with_a_hook_file_of_gfs_own() {
             "copilot", false,
         )))
         .await;
-    assert!(ui.shows("Delete gf's hook file"));
+    assert!(ui.shows("Takes gf out of"));
     let servers = copilot_home.join("mcp-config.json");
     let read = || std::fs::read_to_string(&servers).expect("servers");
     assert!(read().contains("gf-agent-mcp"), "{}", read());
@@ -13064,7 +13096,7 @@ async fn settings_connect_copilot_with_a_hook_file_of_gfs_own() {
     assert!(!read().contains("gf-agent-mcp"), "{}", read());
     assert!(!file.exists());
     assert_eq!(copilot(&ui), Some(Probe::Known(HookState::NoFile)));
-    assert!(ui.shows("GitHub Copilot CLI no longer reports to gf"));
+    assert!(ui.shows("GitHub Copilot CLI disconnected"));
 }
 
 // Replays Copilot's captured permission notice in the app's POSIX shell.
@@ -13259,7 +13291,7 @@ fn an_agent_session_is_remembered_by_its_title_and_can_be_continued() {
                 .into_bytes(),
             })
         };
-        let file = ui.app.paths.data_dir().join("agent-sessions.json");
+        let saved = |ui: &Ui| crate::store::agent_sessions::load(&ui.app.store).expect("saved");
         let title = |ui: &Ui| {
             ui.app
                 .sessions
@@ -13291,7 +13323,7 @@ fn an_agent_session_is_remembered_by_its_title_and_can_be_continued() {
         // One that only started has nothing to go back to.
         let _ = ui.send(hook("SessionStart")).await;
         assert_eq!(title(&ui), None);
-        assert!(!ui.shows("▾"));
+        assert!(!ui.app.tabs[0].worktrees.has_sessions(&tree));
         // Its first prompt names it, until the agent does.
         let _ = ui.send(hook("UserPromptSubmit")).await;
         assert_eq!(title(&ui).as_deref(), Some("please look at the login"));
@@ -13311,9 +13343,8 @@ fn an_agent_session_is_remembered_by_its_title_and_can_be_continued() {
                 .contains("· Fix the login ·")
         );
         assert!(ui.shows("Fix the login"), "the card says what it is about");
-        let saved = History::load(&file).expect("saved");
         assert_eq!(
-            saved.find("claude", "s1").map(|r| r.title.as_str()),
+            saved(&ui).find("claude", "s1").map(|r| r.title.as_str()),
             Some("Fix the login")
         );
 
@@ -13332,9 +13363,13 @@ fn an_agent_session_is_remembered_by_its_title_and_can_be_continued() {
         // Ended, the card's button lists it.
         let _ = ui.send(hook("SessionEnd")).await;
         assert_eq!(start_buttons(&ui), 1);
-        let _ = ui.click("▾").await;
+        click_start_button(&mut ui).await;
         assert!(ui.shows("Fix the login"));
-        assert!(ui.shows("Claude"), "to start another");
+        assert!(ui.shows("Claude Code"), "to start another");
+        let _ = ui.send(Message::Menu(context_menu::Message::Close)).await;
+        // The main area's `+` only starts another.
+        let _ = ui.send(Message::NewMenu).await;
+        assert!(ui.shows("Claude Code") && !ui.shows("past sessions"));
         let _ = ui.send(Message::Menu(context_menu::Message::Close)).await;
 
         // The agent deleted it: said so, and off the list.
@@ -13342,7 +13377,7 @@ fn an_agent_session_is_remembered_by_its_title_and_can_be_continued() {
         let _ = ui.send(resume()).await;
         assert_eq!(title(&ui), None);
         assert!(!ui.app.tabs[0].terminal.list_shown(), "no shell started");
-        assert_eq!(History::load(&file).expect("saved"), History::default());
+        assert_eq!(saved(&ui), History::default());
 
         // The `×` of a session asks, forgets it and shows the rest, where
         // the menu was.
@@ -13357,11 +13392,12 @@ fn an_agent_session_is_remembered_by_its_title_and_can_be_continued() {
             transcript: None,
             used: 1,
             seen: 1,
+            role: None,
         });
         let _ = ui.send(Message::AgentSessions(other)).await;
         let _ = ui.send(hook("UserPromptSubmit")).await;
         let _ = ui.send(hook("SessionEnd")).await;
-        let _ = ui.click("▾").await;
+        click_start_button(&mut ui).await;
         let at = ui.app.menu.as_ref().expect("menu").at();
         assert!(at.is_some());
         // Every look keeps a session's name as written.
@@ -13402,10 +13438,27 @@ fn an_agent_session_is_remembered_by_its_title_and_can_be_continued() {
         let _ = ui.click_at(&target, mouse::Button::Left).await;
         let _ = ui.send(Message::Dialog(dialog::Message::Submit)).await;
         assert!(ui.app.menu.is_none());
-        assert!(!ui.shows("▾"));
-        let saved = History::load(&file).expect("saved");
+        assert!(!ui.app.tabs[0].worktrees.has_sessions(&tree));
+        let saved = saved(&ui);
         assert_eq!(saved.iter().count(), 0);
         assert!(saved.hides("claude", "s1") && saved.hides("claude", "s2"));
+    });
+}
+
+#[test]
+fn a_database_that_fails_is_said_once_in_the_log() {
+    let runtime = tokio::runtime::Runtime::new().expect("runtime");
+    let _entered = runtime.enter();
+    pollster::block_on(async {
+        let mut ui = Ui::open().await;
+        for _ in 0..2 {
+            let failed = Message::StoreFailed(gf_store::StoreError::Busy);
+            let _ = ui.send(failed).await;
+        }
+        assert_eq!(
+            ui.app.log.notes_titled("gf could not use its local data"),
+            1
+        );
     });
 }
 
@@ -13467,7 +13520,7 @@ fn an_agent_session_run_outside_gf_can_be_continued_here() {
             .await;
         let _ = ui.send(Message::AgentSessions(History::default())).await;
         assert_eq!(ui.app.sessions.outside.len(), 2);
-        let _ = ui.click("▾").await;
+        click_start_button(&mut ui).await;
         assert!(ui.shows("Fresh task") && ui.shows("Old task"));
         assert!(ui.shows("external · 2h"));
         if let Some(dir) = std::env::var_os("GF_SHOT_DIR") {
@@ -13478,6 +13531,11 @@ fn an_agent_session_run_outside_gf_can_be_continued_here() {
                 ui.app.set_theme(name);
                 ui.settle();
                 ui.shoot(&dir, &format!("outside-sessions-{name}"));
+                let menu = ui.app.menu.take();
+                let _ = ui.send(Message::NewMenu).await;
+                ui.settle();
+                ui.shoot(&dir, &format!("new-menu-{name}"));
+                ui.app.menu = menu;
             }
             ui.app.set_theme(theme);
             ui.settle();
@@ -13562,6 +13620,7 @@ fn an_agent_session_run_outside_gf_can_be_continued_here() {
                 transcript: Some(logs.join(format!("{id}.jsonl"))),
                 used: now - 300,
                 seen,
+                role: None,
             });
         }
         let _ = ui.send(Message::AgentSessions(history)).await;
@@ -14180,4 +14239,9 @@ async fn a_diff_title_path_can_be_drag_selected_and_copied() {
         Some("a.txt"),
         "{copies:?}"
     );
+}
+
+/// What a gf started now would remember.
+fn remembered(ui: &Ui) -> crate::app_state::AppState {
+    crate::app::Saved::load(&ui.app.paths).state
 }

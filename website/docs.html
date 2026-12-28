@@ -16,7 +16,7 @@
   <link rel="preconnect" href="https://fonts.googleapis.com">
   <link rel="preconnect" href="https://fonts.gstatic.com" crossorigin>
   <link href="https://fonts.googleapis.com/css2?family=Geist:wght@400;500;600&amp;family=Geist+Mono:wght@400;500&amp;display=swap" rel="stylesheet">
-  <link rel="stylesheet" href="site.css?v=12">
+  <link rel="stylesheet" href="site.css?v=13">
 </head>
 <body>
   <a class="skip" href="#main">Skip to content</a>
@@ -24,6 +24,7 @@
     <div class="wrap">
       <a class="brand" href="index.html"><img src="assets/gf-icon.png?v=3" alt="">gf</a>
       <nav aria-label="Main">
+        <a class="wide" href="index.html#orchestration">Orchestration</a>
         <a class="wide" href="index.html#agents">Agents</a>
         <a class="wide" href="index.html#worktrees">Worktrees</a>
         <a class="wide" href="index.html#git">Git client</a>
@@ -46,6 +47,7 @@
       <p>Parallel development</p>
       <a href="#worktrees">Parallel worktrees</a>
       <a href="#agents">AI agents</a>
+      <a href="#together">Orchestration</a>
       <a href="#shells">Shells</a>
       <p>Everyday Git</p>
       <a href="#history">History</a>
@@ -91,7 +93,7 @@
       <p>From a repository to two agents at work, and back to one branch:</p>
       <ol>
         <li>Open your repository with <kbd>⌘O</kbd>.</li>
-        <li>Connect your agent once in Settings → AGENTS (<kbd>⌘,</kbd>): press <strong>Enable</strong> next to Claude Code, Codex, Copilot or Antigravity.</li>
+        <li>Connect your agent once in Settings → AGENTS (<kbd>⌘,</kbd>): press <strong>Connect</strong> next to Claude Code, Codex, Copilot or Antigravity. While none is connected, a banner offers to connect the installed ones together.</li>
         <li>Press <kbd>⌘⇧B</kbd> for the worktrees panel, then <kbd>n</kbd>. Name a branch for the first task and create the worktree. Do the same for the second.</li>
         <li>Select a card and press <kbd>s</kbd> to start an agent in that worktree. Give it its task in the shell that opens.</li>
         <li>Watch the cards. <kbd>a</kbd> goes to the worktree's agent, the one that asks first if there are several, and <kbd>v</kbd> shows what its last turn changed.</li>
@@ -210,6 +212,7 @@
           <tr><td><kbd>t</kbd></td><td>Open its shell in its tab</td></tr>
           <tr><td><kbd>x</kbd></td><td>Open it in your editor</td></tr>
           <tr><td><kbd>s</kbd></td><td>Start an agent in it</td></tr>
+          <tr><td><kbd>w</kbd></td><td>Start one with a role</td></tr>
           <tr><td><kbd>a</kbd></td><td>Go to its agent's shell, the most pressing one of several, or start an agent when it has none</td></tr>
           <tr><td><kbd>r</kbd></td><td>Continue a past agent session</td></tr>
           <tr><td><kbd>v</kbd></td><td>View what the agent's last turn changed</td></tr>
@@ -228,17 +231,18 @@
       <p>Run Claude Code, Codex, Copilot CLI or Antigravity CLI in a worktree's shell and gf shows what it is doing, on the shell, on the worktree's card and in the status line. The agent itself is the one you installed, with your own login and settings.</p>
       <h3>Connect an agent</h3>
       <ol>
-        <li>Open Settings → AGENTS (<kbd>⌘,</kbd>) and press <strong>Enable</strong> next to the agent. gf shows which files it will change and asks first; <strong>Disable</strong> takes its changes out again.</li>
+        <li>Open Settings → AGENTS (<kbd>⌘,</kbd>) and press <strong>Connect</strong> next to the agent, or use the banner that gf shows while agents are installed and none is connected. gf asks before it changes the agent's settings; <strong>Disconnect</strong> takes its changes out again.</li>
         <li>If Codex asks you to trust the gf hook, confirm it in Codex's <code>/hooks</code>.</li>
         <li>Press <strong>Update</strong> there when gf marks an agent as outdated or as <code>no messages yet</code>. Sessions that already run get the change when you start them again.</li>
       </ol>
-      <p>gf adds two small programs to the agent's settings: a hook that passes the agent's events to gf over a local socket, and an MCP server named <code>gf</code> that lets it <a href="#together">work with other agents</a>. Outside gf's shells they do nothing. Events can contain prompts and code, so gf keeps them in memory only and never writes them to disk or logs. For the list of past sessions it saves only session ids, titles and folders.</p>
+      <p>gf adds two small programs to the agent's settings: a hook that passes the agent's events to gf over a local socket, and an MCP server named <code>gf</code> that lets it <a href="#together">work with other agents</a>. Outside gf's shells they do nothing. Events can contain prompts and code, so gf keeps them in memory only and never writes them to disk or logs. To continue sessions it saves only their ids, titles, folders and <a href="#roles">roles</a>.</p>
       <h3>Start one</h3>
       <ul>
         <li>Press <kbd>s</kbd> on a card, or its <code>+</code>, to start one in a new shell of that worktree. With several agents connected you choose one.</li>
         <li><kbd>⌘N</kbd> starts one in the tab you are in. It lists agents you have not connected too.</li>
+        <li><kbd>w</kbd> on a card, or <strong>session as a role…</strong> in either menu, starts one with a <a href="#roles">role</a>.</li>
         <li>Or type <code>claude</code>, <code>codex</code>, <code>copilot</code> or <code>agy</code> in any of gf's shells.</li>
-        <li>Or let an agent start others: see <a href="#together">Agents that work together</a>.</li>
+        <li>Or let an agent start others: see <a href="#together">Orchestration</a>.</li>
       </ul>
       <figure class="shot">
         <picture>
@@ -247,8 +251,16 @@
           <img src="assets/agents.png" width="2560" height="1640" loading="lazy" alt="The worktrees panel with an agent in three worktrees: one asks for permission, one is done, one is working">
         </picture>
       </figure>
+      <h3 id="roles">Give it a role</h3>
+      <p>A role is a name and instructions that an agent gets when it starts. gf comes with six samples: Reviewer, Tester, Debugger, Planner, Implementer and Leader. Read, change, delete and add roles in Settings → AGENTS → Roles.</p>
+      <ul>
+        <li>In the New Session window you can change a role's instructions for that session alone.</li>
+        <li>An agent that starts others can give them a role by its name.</li>
+        <li>Continuing a session keeps its role.</li>
+        <li>A role tells an agent what to do. It does not limit what the agent may do; that stays with the agent's own permissions.</li>
+      </ul>
       <h3>What you see</h3>
-      <p>A card lists the agents in its worktree under its own lines, in the order you started them, two lines each. A click on one goes to its shell. With more than three, the rest fold into <code>+N more</code>, which shows the most pressing state among them.</p>
+      <p>A card lists the agents in its worktree under its own lines, in the order you started them, two lines each. A click on one goes to its shell. With more than three, the rest fold into <code>+N more</code>, which shows the most pressing state among them. Its subagents have a line each under it, with their kind and the tool they run; past three, the rest are counted.</p>
       <div class="table"><table>
         <thead><tr><th>Mark</th><th>State</th><th>Shown with it</th></tr></thead>
         <tbody>
@@ -275,8 +287,8 @@
         <li>The status line's agent button shows the most pressing state of the agents in all tabs. A click goes to that agent's shell, or lists the agents when there are several; <code>:agents</code> opens the same list.</li>
         <li><kbd>a</kbd> on a card opens its agent's shell. Permission requests are answered there, in the agent's own words.</li>
       </ul>
-      <h3 id="together">Agents that work together</h3>
-      <p>Agents in gf's shells can write to each other and hand each other work, whichever of the four CLIs they run in. Just ask in your own words:</p>
+      <h3 id="together">Orchestration: agents that work together</h3>
+      <p>One agent can lead others: it splits a task, starts an agent for each part in a worktree of its own, and gets their results back. Agents can also just write to each other. Both work whichever of the four CLIs they run in. Ask in your own words:</p>
       <ul>
         <li><em>Ask the Codex agent on feature/checkout whether the totals include tax.</em></li>
         <li><em>Start Codex on feature/search-tests, from this branch, to write tests for the search, and tell me what it found.</em></li>
@@ -286,7 +298,7 @@
         <tbody>
           <tr><td><code>list_agents</code></td><td>See the other agents of the repository, by names such as <code>codex@feature/checkout</code>, with their tasks and states</td></tr>
           <tr><td><code>send_message</code></td><td>Write to one of them. An answer comes back the same way</td></tr>
-          <tr><td><code>start_agent</code></td><td>Start an agent on a branch with a task. gf makes the worktree if the branch has none and opens it in a tab, without taking you there. The agent's answer goes back when its turn ends</td></tr>
+          <tr><td><code>start_agent</code></td><td>Start an agent on a branch with a task and, if it likes, a <a href="#roles">role</a>. gf makes the worktree if the branch has none and opens it in a tab, without taking you there. The agent's answer goes back when its turn ends</td></tr>
           <tr><td><code>stop_agent</code></td><td>End an agent it started. The worktree stays, with what is not committed. One that you gave a prompt yourself is not ended</td></tr>
         </tbody>
       </table></div>
@@ -296,18 +308,19 @@
         <li>After six messages between two agents without a prompt from you, gf holds the next one and asks in the status line whether they may go on; <code>:messages</code> opens the same choice. Results of handed-out work do not count.</li>
         <li>Messages stay within one repository and its worktrees. gf keeps them in memory only.</li>
         <li>One agent has at most three others at work, and those start none themselves. The status line says who started what.</li>
-        <li>gf does not ask you before an agent writes to or starts another: enabling the agent in Settings → AGENTS allows it. A started agent has the permissions of your own settings for that CLI. If you set it to never ask, it does not ask here either.</li>
+        <li>gf does not ask you before an agent writes to or starts another: connecting the agent in Settings → AGENTS allows it. A started agent has the permissions of your own settings for that CLI. If you set it to never ask, it does not ask here either.</li>
         <li>If a started agent does not take its task within 20 seconds, for example as it asks whether to trust the folder, gf calls you.</li>
       </ul>
       <p>Two agents behave a little differently. Copilot asks once per repository whether it may use gf's tools. Antigravity gets them from its second prompt on, so one that was just started cannot answer the first message, and it asks whether to trust each new worktree.</p>
       <h3>Review its turn</h3>
       <p><kbd>v</kbd> on a card opens a diff of the files that changed between your prompt and the agent's answer, untracked files included, apart from the changes that were there before. For the whole branch, <kbd>c</kbd> compares it with its base.</p>
       <h3>Continue a past session</h3>
-      <p><kbd>r</kbd> on a card lists the latest sessions of that worktree, by title. The menu that starts an agent has them too. Picking one resumes it in a new shell, or shows the shell it still runs in.</p>
+      <p>Agents that were open when gf ended continue their conversations in the same tabs at the next start. A turn that was cut off is not started again. When one is not continued, the command log says why.</p>
+      <p><kbd>r</kbd> on a card lists the latest sessions of that worktree, by title. The menu of the card's <code>+</code> has them too. Picking one resumes it in a new shell, or shows the shell it still runs in.</p>
       <p>Sessions run outside gf, in another terminal or the agent's own app, are marked <code>external</code>. gf finds them in the conversation files of the agents you connected, which it only reads. If one was used in the last ten minutes it asks first, since it may still be open elsewhere.</p>
 
       <h2 id="shells">Shells</h2>
-      <p>Every tab, so every repository and worktree, has its own shells that start in its folder. They keep running while you are in another tab; closing the tab, or gf, ends them.</p>
+      <p>Every tab, so every repository and worktree, has its own shells that start in its folder. They keep running while you are in another tab; closing the tab, or gf, ends them. <a href="#agents">Agents</a> continue their conversations when gf starts again.</p>
       <ul>
         <li><kbd>F12</kbd> (<kbd>⌘T</kbd> on macOS) shows and hides the tab's shells, and <kbd>⌘⇧T</kbd> opens another. <kbd>⇧F12</kbd> moves them between a tab of the main area (the default) and a bottom panel.</li>
         <li>With several shells, a list beside them shows what each one runs, such as <code>Claude ·3</code> for an agent with three sub-agents.</li>
@@ -367,7 +380,8 @@
         <li><kbd>n</kbd> / <kbd>p</kbd> go to the next and previous hunk. Diffs are syntax-highlighted, and <kbd>w</kbd> (or <code>␣</code>) ignores whitespace changes.</li>
         <li><kbd>f</kbd> opens the diff view: the entire file with its changes, inline or side by side (<kbd>s</kbd>). In the working tree, <kbd>e</kbd> opens the file in the Files tab to edit it.</li>
         <li>Drag to select and <kbd>⌘C</kbd> to copy: the <code>+</code> and <code>-</code> markers come along, line numbers do not.</li>
-        <li><strong>View file</strong> shows the entire file at that revision. <kbd>⌥⌘B</kbd> adds blame beside the lines; click a commit there to find it in the history.</li>
+        <li><strong>View file</strong> opens the entire file in the Files tab, at the version you were looking at. <kbd>e</kbd> goes from an older version to the file as it is now.</li>
+        <li><strong>Blame</strong> shows who changed each line, beside the lines (<kbd>⌥⌘B</kbd> in the file viewer); click a commit there to find it in the history.</li>
         <li>Diffs over 20,000 lines or 1 MiB wait until you ask for them with <kbd>⏎</kbd>; diffs over 32 MiB are refused.</li>
       </ul>
       <p>In every list of changed files, <kbd>t</kbd> switches between a flat list and folders, and <kbd>-</kbd> folds the current folder.</p>
@@ -518,14 +532,14 @@
           <tr><td>ACCOUNTS</td><td>HTTPS logins and what your remotes use</td></tr>
           <tr><td>APPEARANCE</td><td>Theme and font size (10 to 20)</td></tr>
           <tr><td>TOOLS</td><td>The <code>git</code> program, the clone folder, your editor, <code>.worktreeinclude</code>, scrollback and the option key</td></tr>
-          <tr><td>AGENTS</td><td>Connect Claude Code, Codex, Copilot CLI and Antigravity CLI, and turn notifications on or off</td></tr>
+          <tr><td>AGENTS</td><td>Connect Claude Code, Codex, Copilot CLI and Antigravity CLI, turn notifications on or off, and edit <a href="#roles">roles</a></td></tr>
           <tr><td>CONFIRMATIONS</td><td>Questions you chose to skip</td></tr>
           <tr><td>KEYS</td><td>Move the shortcuts that open, show or hide something to other keys</td></tr>
           <tr><td>INTEGRATIONS</td><td>Jira links: give a repository its Jira site and project keys, and the menus of branches and commits that mention an issue, such as <code>PROJ-17</code>, open it</td></tr>
           <tr><td>VERSION</td><td>Check for updates</td></tr>
         </tbody>
       </table></div>
-      <p>They are kept in <code>settings.toml</code>, in <code>~/Library/Application Support/dev.gf.gf</code> on macOS and <code>%APPDATA%\gf\gf\config</code> on Windows.</p>
+      <p>What you choose is kept in <code>settings.toml</code>, in <code>~/Library/Application Support/dev.gf.gf</code> on macOS and <code>%APPDATA%\gf\gf\config</code> on Windows. What gf remembers by itself, such as open tabs, panel sizes and agent sessions, is in a local database.</p>
       <h3>Themes</h3>
       <p>Appearance shows a miniature repository view for each theme; hover over a card to preview it across the app and click to keep it.</p>
       <div class="table"><table>

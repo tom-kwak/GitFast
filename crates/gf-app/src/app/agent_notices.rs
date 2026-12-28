@@ -202,7 +202,10 @@ impl App {
         }
         let front = window::latest()
             .and_then(|id| Task::batch([window::minimize(id, false), window::gain_focus(id)]));
-        // The settings would cover the shell.
+        // These would cover the shell, and take the answer's keys.
+        if self.tabs.iter().any(|t| t.terminal.owns(shell)) {
+            self.put_new_session_aside();
+        }
         self.settings_open = false;
         self.settings_page.capturing = None;
         self.settings_page.editor_open = false;

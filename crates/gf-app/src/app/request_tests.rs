@@ -277,6 +277,17 @@ async fn the_tab_is_there_only_with_an_account_on_the_server() {
     let mut f = Fake::with_accounts(json!({}), &[]).await;
     assert!(f.tab().requests.link().is_none());
     assert!(!f.ui.shows("MERGE REQUESTS"));
+    // Not over a window the user has gone on to meanwhile.
+    let tab = f.tab().repo.clone();
+    let open = f.ui.app.open_new_session(tab.cwd().to_owned());
+    let _ = f.ui.finish(open).await;
+    f.ui.app.requests_wanted = Some(tab.id());
+    let server = (f.ui.app.git_logins.keys().next().cloned()).expect("asked about");
+    let _ = f.ui.send(Message::GitLoginFound(server, None)).await;
+    assert!(f.ui.app.dialog.is_none() && f.ui.app.requests_wanted.is_none());
+    let cancel = crate::features::new_session::Message::Cancel;
+    let _ = f.ui.send(Message::NewSession(cancel)).await;
+
     let _ = f.ui.send(Message::Key(Shortcut::Requests)).await;
     assert!(f.ui.shows("Log in to see this repository's pull or merge requests."));
     let _ = f.ui.send(Message::Dialog(dialog::Message::Cancel)).await;
@@ -421,6 +432,7 @@ async fn a_request_is_read_section_by_section() {
         })
     );
     assert!(f.ui.shows("cache.rs"), "its files");
+    assert!(f.ui.shows("FILES ("), "named as the request's own tab");
     assert!(f.ui.app.panes().contains(&Pane::Files));
     if let Some(dir) = &dir {
         f.ui.shoot(dir, "files");
@@ -511,7 +523,7 @@ async fn several_accounts_are_asked_about_once() {
     let _ = f.ui.send(Message::Requests(Requests::UseAccount(1))).await;
     assert_eq!(f.tab().requests.link().expect("link").accounts, [second]);
     assert!(f.ui.shows("Cache answers"), "connected");
-    assert_eq!(f.ui.app.settings.project_accounts.len(), 1, "remembered");
+    assert_eq!(f.ui.app.state.project_accounts.len(), 1, "remembered");
 }
 
 #[tokio::test]

@@ -14,6 +14,7 @@ gf(Git Fast)는 Rust + iced 0.14로 만든 Git GUI 클라이언트입니다. mac
 | 다음에 무엇을 만들지 볼 때 | [PLAN.md](PLAN.md) §8 마일스톤 |
 | git 명령을 추가·변경할 때 | [docs/GIX_MIGRATION.md](docs/GIX_MIGRATION.md): 명령별 백엔드(gix/CLI) 표와 계약 테스트 |
 | AI 에이전트 연동을 다룰 때 | [docs/AI_INTEGRATION.md](docs/AI_INTEGRATION.md): 제공자 표, hook 브리지, 상태 전이의 함정, 세션 이어가기 |
+| 로컬에 데이터를 저장하거나 저장 구조를 바꿀 때 | [docs/LOCAL_STORE.md](docs/LOCAL_STORE.md): 무엇을 어디에 저장하는지, 키·컬렉션·호환 규칙 |
 | 메모리를 잴 때 | [tools/mem-bench/README.md](tools/mem-bench/README.md), 다른 Git GUI와 비교는 [tools/gui-bench/README.md](tools/gui-bench/README.md) |
 | 웹사이트(`website/`)·스크린샷을 다룰 때 | [docs/WEBSITE.md](docs/WEBSITE.md): 고칠 때 지킬 것, 포지셔닝, 스크린샷 촬영 절차, 배포 |
 | 릴리스할 때 | [docs/RELEASING.md](docs/RELEASING.md), `docs/release-notes/<version>.md` |
@@ -24,7 +25,7 @@ gf(Git Fast)는 Rust + iced 0.14로 만든 Git GUI 클라이언트입니다. mac
 
 - **완료 기준**: `cargo fmt` · `cargo clippy --workspace --all-targets -- -D warnings` · `cargo test --workspace`가 모두 통과해야 합니다. 새 로직에는 테스트를 붙입니다.
 - **화면 확인**: 앱을 띄워 보지 않은 UI 변경은 결과 보고에 "화면 미확인"이라고 적습니다.
-- **확인 다이얼로그**: 삭제·변경 작업은 공통 확인 다이얼로그 `App::confirm(Confirm::delete | Confirm::change)`를 거칩니다. 예외: 결과를 화면에 미리 보여 주고 ⌘Z로 되돌릴 수 있는 작업(충돌 해결기의 `save & stage`, 파일 보기의 `save`)과 사용자가 쓴 글을 PR/MR로 보내는 것(댓글·리뷰)은 확인 없이 실행합니다.
+- **확인 다이얼로그**: 삭제·변경 작업은 공통 확인 다이얼로그 `App::confirm(Confirm::delete | Confirm::change)`를 거칩니다. 예외: 결과를 화면에 미리 보여 주고 ⌘Z로 되돌릴 수 있는 작업(충돌 해결기의 `save & stage`, 파일 보기와 Settings 역할의 `save`)과 사용자가 쓴 글을 PR/MR로 보내는 것(댓글·리뷰)은 확인 없이 실행합니다.
 - **색**: 테마 토큰(`Tokens`)으로만 지정합니다. 색 상수를 직접 쓰지 않습니다.
 - **툴바**: git 주요 명령만 둡니다. Find in Files는 `+` 메뉴로 여는 Files 탭의 헤더에, refresh는 상태줄 맨 오른쪽에 둡니다. 패널 토글은 그 패널 헤더에 둡니다.
 - **성능**(DEVELOPMENT.md §7)

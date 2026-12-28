@@ -7,6 +7,7 @@
 //! `:confirm reset`) clickable.
 
 mod appearance;
+pub mod roles;
 
 use std::collections::{BTreeMap, BTreeSet};
 use std::path::{Path, PathBuf};
@@ -76,6 +77,16 @@ impl Section {
         };
         Self::ALL[next]
     }
+}
+
+/// What AGENTS shows (←/→).
+#[derive(Debug, Clone, Copy, PartialEq, Eq, Default)]
+pub enum AgentTab {
+    /// Each agent CLI, and whether it is connected to gf.
+    #[default]
+    Connections,
+    /// What an agent can be started as.
+    Roles,
 }
 
 /// Something read in the background for the page.
@@ -186,6 +197,10 @@ pub struct Page {
     pub editor_error: Option<String>,
     /// AGENTS: each agent and whether gf's hook is in its settings.
     pub agents: Vec<AgentRow>,
+    /// AGENTS: the tab shown; it stays while other sections are.
+    pub agent_tab: AgentTab,
+    /// AGENTS: what an agent can be started as.
+    pub roles: roles::State,
 }
 
 /// AGENTS: one agent CLI.
@@ -240,6 +255,10 @@ impl AgentRow {
 }
 
 impl Page {
+    pub fn shows_roles(&self) -> bool {
+        self.section == Section::Agents && self.agent_tab == AgentTab::Roles
+    }
+
     /// The agents gf can start for the user: installed, with gf's hook,
     /// and not one gf no longer follows.
     pub fn connected_agents(&self) -> impl Iterator<Item = &'static gf_agent::Provider> + '_ {
@@ -503,6 +522,8 @@ pub enum Message {
     /// Put gf's hook and MCP server into this agent's settings (`true`), or
     /// take them out (asks first).
     AgentHook(&'static str, bool),
+    AgentTab(AgentTab),
+    Role(roles::Message),
     /// Wait for the next ⌘ key press as this shortcut's key.
     ChangeKey(Action),
     /// Stop waiting for a key press.
@@ -545,21 +566,34 @@ pub fn view<'a>(t: &'a Tokens, p: Props<'a>) -> Element<'a, Message> {
         Section::Accounts => accounts(t, &p),
         Section::Appearance => appearance::view(t, &p.settings.appearance, p.system_dark),
         Section::Tools => tools(t, &p),
-        Section::Agents => agents(t, &p.page.agents, p.settings.terminal.notifications),
+        Section::Agents if p.page.shows_roles() => p.page.roles.view(t).map(Message::Role),
+        Section::Agents => agents(t, p.page, p.settings.terminal.notifications),
         Section::Keys => keys(t, p.page, p.keymap),
         Section::Confirmations => confirmations(t, p.settings),
         Section::Integrations => integrations(t, p.jira),
         Section::Version => version(t, &p),
     };
-    let body = row![
-        container(nav).width(t.cols(20)).height(Length::Fill),
-        vline(t),
+    // The roles fill the window: their list and text scroll by themselves.
+    let content = if p.page.shows_roles() {
+        content
+    } else {
         widgets::scroll(container(content).padding(Padding {
             top: 0.0,
             right: 12.0,
             bottom: 4.0,
             left: 0.0,
-        })),
+        }))
+    };
+    // The tabs stay in place whichever is shown, and while it scrolls.
+    let content = if section == Section::Agents {
+        column![agent_tabs(t, p.page), content].spacing(10).into()
+    } else {
+        content
+    };
+    let body = row![
+        container(nav).width(t.cols(20)).height(Length::Fill),
+        vline(t),
+        content,
     ]
     .spacing(12)
     .height(Length::Fixed((t.font_size * 32.0).round()));
@@ -1253,17 +1287,45 @@ fn tools<'a>(t: &'a Tokens, p: &Props<'a>) -> Element<'a, Message> {
     .into()
 }
 
-/// AGENTS: per agent CLI, whether its hook reports to gf (on/off), and
-/// the button that enables or disables it, its messages included.
-fn agents<'a>(t: &'a Tokens, rows: &'a [AgentRow], notify: bool) -> Element<'a, Message> {
+/// AGENTS: its title, its tabs and what the shown one offers.
+fn agent_tabs<'a>(t: &'a Tokens, page: &'a Page) -> Element<'a, Message> {
+    let tab = |label: &'static str, tab: AgentTab| {
+        let current = page.agent_tab == tab;
+        let label = widgets::label(t, label, if current { t.fg } else { t.dim });
+        let button = button(label)
+            .padding(t.pad(2.0, 8.0))
+            .style(style::code_tab(t, t.accent(), current))
+            .on_press(Message::AgentTab(tab));
+        widgets::tip(t, button, "←/→".into())
+    };
+    let tabs = row![
+        tab("Connections", AgentTab::Connections),
+        tab("Roles", AgentTab::Roles),
+    ]
+    .spacing(4);
+    let new = page
+        .shows_roles()
+        .then(|| page.roles.new_button(t).map(Message::Role));
+    row![
+        widgets::panel_title(t, "AGENTS", None),
+        tabs,
+        space().width(Length::Fill),
+        new,
+    ]
+    .spacing(10)
+    .align_y(Alignment::Center)
+    .into()
+}
+
+/// AGENTS: per agent CLI, whether it is connected to gf, and
+/// the button that connects or disconnects it, its messages included.
+fn agents<'a>(t: &'a Tokens, page: &'a Page, notify: bool) -> Element<'a, Message> {
     use gf_agent::install::HookState;
-    let mut col = Column::new().spacing(10).push(heading(
+    let mut col = Column::new().spacing(10).push(dim(
         t,
-        "AGENTS",
-        Some("agents in gf's terminals show what they do and write to each other"),
-        None,
+        "agents in gf's terminals show what they do and write to each other",
     ));
-    for row in rows {
+    for row in &page.agents {
         let key = row.provider.key;
         // An agent gf no longer follows, with the hook of an older gf left
         // in its settings: only to take out.
@@ -1275,25 +1337,29 @@ fn agents<'a>(t: &'a Tokens, rows: &'a [AgentRow], notify: bool) -> Element<'a, 
             ),
             Probe::Checking => (dim(t, "checking…").into(), None),
             Probe::Known(HookState::Installed(_)) if row.without_messages() => (
-                colored(t, "⚠ on · no messages yet", t.warning()).into(),
-                Some(("Disable", false)),
+                colored(t, "⚠ connected · no messages yet", t.warning()).into(),
+                Some(("Disconnect", false)),
             ),
             Probe::Known(HookState::Installed(_)) => (
-                colored(t, "● on · reports to gf", t.success()).into(),
-                Some(("Disable", false)),
+                colored(t, "● connected", t.success()).into(),
+                Some(("Disconnect", false)),
             ),
             Probe::Known(HookState::Outdated(_)) => (
-                colored(t, "⚠ on · hook of an older gf", t.warning()).into(),
-                Some(("Disable", false)),
+                colored(t, "⚠ connected · hook of an older gf", t.warning()).into(),
+                Some(("Disconnect", false)),
             ),
             Probe::Known(_) if !row.found => (
-                dim(t, format!("off · {} not found", row.provider.name)).into(),
-                Some(("Enable", true)),
+                dim(
+                    t,
+                    format!("not connected · {} not found", row.provider.name),
+                )
+                .into(),
+                Some(("Connect", true)),
             ),
-            Probe::Known(_) => (dim(t, "○ off").into(), Some(("Enable", true))),
+            Probe::Known(_) => (dim(t, "○ not connected").into(), Some(("Connect", true))),
             Probe::Failed(error) => (
                 colored(t, format!("✗ {error}"), t.error()).into(),
-                Some(("Enable", true)),
+                Some(("Connect", true)),
             ),
         };
         let button = button.map(|(label, install)| {

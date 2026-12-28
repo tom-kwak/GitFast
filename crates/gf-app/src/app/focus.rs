@@ -22,8 +22,8 @@ use crate::features::prompt::PROMPT_ID;
 use crate::features::prompt::parse::PromptCommand;
 use crate::features::sidebar::REFS_FILTER_ID;
 use crate::features::{
-    change_requests, code_view, conflict_view, dialog::Dialog, find_in_files, rebase_editor,
-    repo_picker, tab_list,
+    change_requests, code_view, conflict_view, dialog::Dialog, find_in_files, new_session,
+    rebase_editor, repo_picker, tab_list,
 };
 use crate::nav::{Key, Moved, Nav, Pane};
 use crate::repo_tab::RepoTab;
@@ -35,6 +35,7 @@ pub(super) enum Modal<'a> {
     Dialog(&'a Dialog<Purpose>),
     Code(&'a code_view::State),
     Settings,
+    NewSession(&'a new_session::State),
     Picker(&'a repo_picker::State),
     Switcher(usize),
     FindInFiles(&'a find_in_files::State),
@@ -109,6 +110,8 @@ impl App {
             Some(Modal::Code(code))
         } else if self.settings_open {
             Some(Modal::Settings)
+        } else if let Some(window) = &self.new_session {
+            Some(Modal::NewSession(window))
         } else if let Some(picker) = &self.picker {
             Some(Modal::Picker(picker))
         } else if let Some(selected) = self.switcher {
@@ -139,7 +142,7 @@ impl App {
             return vec![Pane::Diff];
         }
         let mut panes = Vec::new();
-        if self.settings.appearance.show_refs {
+        if self.state.layout.show_refs {
             panes.push(Pane::Sidebar);
         }
         let Some(role) = tab.git_view() else {
@@ -154,12 +157,10 @@ impl App {
                     panes.push(Pane::History);
                     return panes;
                 }
-                if self.settings.appearance.show_history {
+                if self.state.layout.show_history {
                     panes.push(Pane::History);
                 }
-                if tab.blame.is_none() {
-                    panes.push(Pane::Files);
-                }
+                panes.push(Pane::Files);
             }
             Role::Local => panes.push(Pane::Changes),
             Role::Request => {
@@ -259,7 +260,7 @@ impl App {
     /// was typing there.
     pub(super) fn restore_focus(&self) -> Task<Message> {
         match self.modal() {
-            Some(Modal::Settings | Modal::Dialog(_)) => return Task::none(),
+            Some(Modal::Settings | Modal::Dialog(_) | Modal::NewSession(_)) => return Task::none(),
             Some(Modal::Code(_)) => return self.viewer_back(Viewer::Window),
             Some(Modal::Picker(_)) => return operation::focus(repo_picker::FILTER_ID),
             Some(Modal::FindInFiles(_)) => return operation::focus(find_in_files::INPUT_ID),
@@ -284,7 +285,7 @@ impl App {
 
     /// The `gf ❯` prompt is visible while typing or alongside the command log.
     pub(super) fn shows_prompt(&self) -> bool {
-        self.typing || self.settings.appearance.show_command_log
+        self.typing || self.state.layout.show_command_log
     }
 
     /// Puts the active tab's shell panel away. The keys go back to the
@@ -427,15 +428,22 @@ impl App {
             });
         }
         if matches!(modal, Some(Modal::Settings)) {
+            use crate::features::settings_view::{AgentTab, Section};
             let section = self.settings_page.section;
+            if self.settings_page.shows_roles()
+                && let Some(task) = self.role_settings_key(&k)
+            {
+                return task;
+            }
             return match k.nav.map(|nav| nav.key) {
                 Some(Key::Up) => self.show_settings_section(section.step(true)),
                 Some(Key::Down) => self.show_settings_section(section.step(false)),
-                Some(key @ (Key::Left | Key::Right))
-                    if section == crate::features::settings_view::Section::Appearance =>
-                {
+                Some(key @ (Key::Left | Key::Right)) if section == Section::Appearance => {
                     self.cycle_theme(key == Key::Left);
                     Task::none()
+                }
+                Some(Key::Right) if section == Section::Agents => {
+                    self.show_agent_tab(AgentTab::Roles)
                 }
                 _ => run(self, k.shortcut),
             };
@@ -445,6 +453,9 @@ impl App {
         }
         if self.switcher.is_some() {
             return self.switcher_key(k);
+        }
+        if matches!(modal, Some(Modal::NewSession(_))) {
+            return self.new_session_key(&k);
         }
         if self.dialog.is_none() && self.picker.is_some() {
             return self.picker_key(k);
@@ -561,32 +572,6 @@ impl App {
             let task = run(self, k.shortcut.filter(|s| !field_keeps(*s)));
             // A panel shown or hidden beside it can cost the field its focus.
             return Task::batch([task, self.keep_history_search_focus()]);
-        }
-        if let Some(blame) = self
-            .active_tab()
-            .filter(|tab| tab.git_view() == Some(Role::Commit))
-            .and_then(|tab| tab.blame.as_ref())
-        {
-            use crate::features::blame_view::{FIND_FIELD_ID, Message as Blame};
-            let action = match k.shortcut {
-                Some(Shortcut::FindInFile) => Some(Blame::FindOpen),
-                Some(Shortcut::Escape)
-                    if blame.find_is_open()
-                        && (field == Field::None || field.is(FIND_FIELD_ID)) =>
-                {
-                    Some(Blame::FindClose)
-                }
-                Some(Shortcut::FindMatch { back }) if blame.find_is_open() => {
-                    Some(Blame::FindMove { back })
-                }
-                _ => k
-                    .nav
-                    .filter(|nav| nav.key == Key::Enter && field.is(FIND_FIELD_ID))
-                    .map(|nav| Blame::FindMove { back: nav.shift }),
-            };
-            if let Some(action) = action {
-                return self.on_blame_message(action);
-            }
         }
         if let Some(task) = self.files_key(&k, &field) {
             return task;
@@ -909,7 +894,7 @@ impl App {
                 .map(Message::History),
             Pane::Files => tab
                 .diff_mut(tab.code_view)
-                .files_nav(n, t, self.settings.appearance.history_file_dirs)
+                .files_nav(n, t, self.state.layout.history_file_dirs)
                 .map(|moved| moved.map(super::diff_message(tab.code_view)))
                 .or_else(|| on_request(tab))?,
             Pane::Tree => {
@@ -922,12 +907,7 @@ impl App {
             Pane::Request => tab.requests.body_nav(n, t)?.map(Message::Requests),
             Pane::Changes => tab
                 .changes
-                .nav(
-                    n,
-                    snap.as_deref()?,
-                    t,
-                    self.settings.appearance.working_tree_dirs,
-                )?
+                .nav(n, snap.as_deref()?, t, self.state.layout.working_tree_dirs)?
                 .map(Message::Changes),
             Pane::Diff => {
                 let role = tab.code_view;

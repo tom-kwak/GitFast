@@ -2,7 +2,7 @@
 //! [`crate::feature::Feature`]; pure views (tab bar, toolbar, status line,
 //! welcome) are plain functions.
 
-pub mod blame_view;
+pub mod agent_guide;
 pub mod change_requests;
 pub mod changes;
 pub mod code_view;
@@ -16,6 +16,7 @@ pub mod files;
 pub mod find_in_files;
 pub mod history;
 pub mod menu_bar;
+pub mod new_session;
 pub mod op_banner;
 pub mod prompt;
 pub mod rebase_editor;

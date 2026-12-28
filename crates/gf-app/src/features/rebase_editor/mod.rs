@@ -3,16 +3,16 @@
 //! reorder, and inline message editing — instead of a todo file in an
 //! editor. Starting it goes through the shared change confirmation.
 
+use crate::widgets::text_area::{self, TextArea, text_area};
 use std::collections::HashMap;
 
 use gf_core::model::Oid;
 use gf_git::{TodoAction, TodoItem};
 use iced::widget::text::Wrapping;
-use iced::widget::{Column, button, column, container, row, space, text_editor};
+use iced::widget::{Column, button, column, container, row, space};
 use iced::{Element, Length};
 
 use crate::theme::{Tokens, style};
-use crate::widgets::withhold::withhold;
 use crate::widgets::{self, colored, dim, mono};
 
 pub struct State {
@@ -23,7 +23,7 @@ pub struct State {
     error: Option<String>,
     /// Multi-line message editors of the reword/squash rows, by commit;
     /// their text is kept in the row's action (see `sync_editors`).
-    editors: HashMap<Oid, text_editor::Content>,
+    editors: HashMap<Oid, TextArea>,
 }
 
 impl std::fmt::Debug for State {
@@ -43,7 +43,7 @@ pub enum Message {
     MoveUp(usize),
     MoveDown(usize),
     /// Edit in the message editor of row `i`.
-    Edit(usize, text_editor::Action),
+    Edit(usize, text_area::Action),
     Start,
     Cancel,
 }
@@ -98,7 +98,7 @@ impl State {
                 let editor = self
                     .editors
                     .remove(id)
-                    .unwrap_or_else(|| text_editor::Content::with_text(m));
+                    .unwrap_or_else(|| TextArea::with_text(m));
                 keep.insert(id.clone(), editor);
             }
         }
@@ -199,7 +199,7 @@ impl State {
                     (self.editors.get_mut(&item.commit.id), &mut item.action)
                 {
                     editor.perform(action);
-                    *m = editor.text();
+                    editor.text().clone_into(m);
                 }
                 None
             }
@@ -281,22 +281,15 @@ impl State {
             }
             let mut cell = column![line];
             if let Some(editor) = self.editors.get(&item.commit.id) {
-                let lines = editor.line_count().clamp(2, 8);
+                let lines = editor.content().line_count().clamp(2, 8);
                 #[allow(clippy::cast_precision_loss)]
                 let height = (lines as f32 + 0.6) * t.font_size * 1.3;
                 cell = cell.push(
                     row![
                         dim(t, "      message"),
-                        withhold(
-                            text_editor(editor)
-                                .placeholder("commit message — first line is the summary")
-                                .padding(t.pad(5.0, 4.0))
-                                .on_action(move |a| Message::Edit(i, a))
-                                .font(widgets::text_font(t))
-                                .size(t.font_size)
-                                .height(Length::Fixed(height))
-                                .style(style::text_area(t))
-                        ),
+                        text_area(t, editor, move |a| Message::Edit(i, a), None)
+                            .placeholder("commit message — first line is the summary")
+                            .height(Length::Fixed(height)),
                     ]
                     .spacing(6),
                 );
@@ -347,6 +340,8 @@ impl State {
 
 #[cfg(test)]
 mod tests {
+    use iced::widget::text_editor;
+
     use super::*;
     use gf_core::model::{Commit, Signature, Timestamp};
 
@@ -402,12 +397,12 @@ mod tests {
         let _ = e.update(Message::Cycle(1));
         let _ = e.update(Message::Edit(
             1,
-            text_editor::Action::Move(text_editor::Motion::DocumentEnd),
+            text_editor::Action::Move(text_editor::Motion::DocumentEnd).into(),
         ));
         for c in ['\n', '\n', 'x'] {
             let _ = e.update(Message::Edit(
                 1,
-                text_editor::Action::Edit(text_editor::Edit::Insert(c)),
+                text_editor::Action::Edit(text_editor::Edit::Insert(c)).into(),
             ));
         }
         assert_eq!(e.items[1].action, TodoAction::Reword("c2\n\nx".into()));
@@ -415,10 +410,8 @@ mod tests {
         let _ = e.update(Message::Cycle(1));
         assert_eq!(e.items[1].action, TodoAction::Squash("c1\n\nc2".into()));
         assert_eq!(
-            e.editors
-                .get(&e.items[1].commit.id)
-                .map(text_editor::Content::text),
-            Some("c1\n\nc2".to_owned())
+            e.editors.get(&e.items[1].commit.id).map(TextArea::text),
+            Some("c1\n\nc2")
         );
         let _ = e.update(Message::Cycle(1));
         assert!(e.editors.is_empty(), "fixup has no message");

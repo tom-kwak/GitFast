@@ -51,7 +51,7 @@
 //! go make a card taller or shorter ([`tree`]). The order is stable: the
 //! main tree first, then by name, until the linked trees' cards are
 //! dragged into another order (like the tabs) or moved with ⇧↑ / ⇧↓. That order is kept per
-//! repository (`[worktrees.order]` in the settings) and shared by its
+//! repository (`crate::store::worktree_order`) and shared by its
 //! tabs; new trees go after the ordered ones. Statuses are read in the background (see
 //! [`State::request`]) only while the view is shown. A click on a tree open
 //! in another tab (`◉`) switches to that tab, taking the list as it is
@@ -94,7 +94,7 @@ mod recap;
 mod sessions;
 mod tree;
 
-pub use agents::{AgentCard, AgentState};
+pub use agents::{AgentCard, AgentState, CardSubagent};
 pub use overlap::Overlap;
 pub use recap::Recap;
 pub use tree::Spot;
@@ -403,10 +403,8 @@ pub enum Message {
     Unfold(PathBuf),
     /// Action on the selected card or its picked agent (keys, menu).
     Act(Action),
-    /// The card's agent button: select the card, then start an agent.
+    /// The card's `+`: select the card, then [`Action::Start`].
     StartAgentAt(PathBuf),
-    /// The card's `▾`: select the card, then the menu of its past sessions.
-    SessionsAt(PathBuf),
     /// Continue a session of agent `key` in the tree at `path`.
     Resume {
         path: PathBuf,
@@ -458,11 +456,12 @@ pub enum Action {
     CopyName,
     /// Show what that agent's last turn changed.
     AgentTurn,
-    /// Start an AI agent in the tree: this one, or (`None`) the only one
-    /// connected, else a menu of them.
-    StartAgent(Option<&'static str>),
-    /// The start menu with its past agent sessions, to continue one.
+    /// [`Self::Start`] where there are past agent sessions to continue.
     Sessions,
+    /// The menu of the agents to start and the sessions to continue.
+    Start,
+    /// The window that starts an agent with a role.
+    NewSession,
 }
 
 /// Requests to the app. Removing and locking are confirmed there.
@@ -489,12 +488,10 @@ pub enum Output {
     Terminal(PathBuf),
     /// Show this shell: the AI agent working in the tree runs there.
     Agent(u64),
-    /// Start agent `key` in a new shell of the tree at `path` (its tab,
-    /// opened first when there is none).
-    StartAgent {
-        path: PathBuf,
-        key: &'static str,
-    },
+    /// Offer the agents to start in the tree at this path, and its sessions.
+    Start(PathBuf),
+    /// Open the "New Session" window for the tree at this path.
+    NewSession(PathBuf),
     /// Continue `session` of agent `key` in the tree at `path`, or show the
     /// shell it still runs in.
     ResumeAgent {
@@ -1004,6 +1001,12 @@ impl State {
             .collect()
     }
 
+    /// The branch or folder of the tree at `path`, as its card names it.
+    pub fn place_of(&self, path: &Path) -> Option<String> {
+        let card = self.cards.iter().find(|c| c.tree.path == path);
+        card.map(Card::name)
+    }
+
     /// Takes the agents a card can start. Returns whether that changed.
     pub fn set_starters(&mut self, keys: Vec<&'static str>) -> bool {
         if keys == self.starters {
@@ -1032,37 +1035,15 @@ impl State {
         self.sessions.get(path).map_or(&[], Vec::as_slice)
     }
 
-    /// The start menu of the tree at `path` while it has sessions.
-    pub fn sessions_menu(&self, path: &Path) -> Option<Menu<Message>> {
-        let card = self.card_at(path)?;
-        (!self.sessions_in(path).is_empty()).then(|| self.start_menu(card.name(), path))
+    /// Whether the tree at `path` has sessions that can go on.
+    pub fn has_sessions(&self, path: &Path) -> bool {
+        !self.sessions_in(path).is_empty()
     }
 
-    /// The menu of the agents a card can start, each by its number, and
-    /// the sessions that can go on.
-    fn start_menu(&self, title: String, path: &Path) -> Menu<Message> {
-        let past = self.sessions_in(path);
-        let mut entries: Vec<_> = self
-            .starters
-            .iter()
-            .zip('1'..='9')
-            .map(|(&key, n)| {
-                let (badge, name) =
-                    gf_agent::provider::find(key).map_or((key, key), |p| (p.badge, p.name));
-                Entry::item(
-                    n,
-                    badge,
-                    format!("{name} in a new shell of this worktree"),
-                    Message::Act(Action::StartAgent(Some(key))),
-                )
-                .logo(key)
-            })
-            .collect();
-        entries.extend(sessions::recent(path, past, entries.len()));
-        Menu {
-            title: format!("Start agent in {title}"),
-            entries,
-        }
+    /// The menu entries that go on with those sessions, below `above`
+    /// numbered ones.
+    pub fn past_sessions(&self, path: &Path, above: usize) -> Vec<Entry<Message>> {
+        sessions::recent(path, self.sessions_in(path), above)
     }
 
     /// Takes the AI agents in gf's shells. Returns whether a card changed.
@@ -1083,6 +1064,7 @@ impl State {
         self.on_cards.get(path).map(agents::OnCard::main)
     }
 
+    #[cfg(test)]
     fn card_at(&self, path: &Path) -> Option<&Card> {
         self.cards.iter().find(|c| c.tree.path == path)
     }
@@ -1179,20 +1161,9 @@ impl State {
                     None => Output::Unnamed(agent.unnamed()),
                 }
             }
-            Action::StartAgent(_) if !readable || self.starters.is_empty() => return None,
-            Action::StartAgent(Some(key)) => Output::StartAgent { path, key },
-            Action::StartAgent(None) => match self.starters.as_slice() {
-                [key] => Output::StartAgent { path, key },
-                _ => Output::Menu {
-                    show: None,
-                    menu: self.start_menu(card.name(), &path),
-                },
-            },
-            Action::Sessions if !readable => return None,
-            Action::Sessions => Output::Menu {
-                show: None,
-                menu: self.sessions_menu(&path)?,
-            },
+            Action::Start if readable => Output::Start(path),
+            Action::NewSession if readable => Output::NewSession(path),
+            Action::Sessions if readable && self.has_sessions(&path) => Output::Start(path),
             Action::AgentTurn => {
                 let agent = self.agent_here()?;
                 let (from, to) = agent.turn.clone()?;
@@ -1338,16 +1309,22 @@ impl State {
             Action::Agent,
         );
         add(
+            's',
+            "start agent…",
+            "choose one, or continue an earlier session",
+            Action::Start,
+        );
+        add(
+            'w',
+            "session as a role…",
+            "choose the agent and the role it starts with",
+            Action::NewSession,
+        );
+        add(
             'v',
             "view agent's last turn",
             "the files its last answer changed",
             Action::AgentTurn,
-        );
-        add(
-            'r',
-            "agent sessions…",
-            "continue an earlier session of an agent",
-            Action::Sessions,
         );
         let reveal = format!("reveal in {}", crate::platform::FILE_MANAGER);
         add('f', &reveal, "show the folder", Action::Reveal);
@@ -1412,13 +1389,10 @@ impl State {
                     .selected
                     .as_ref()
                     .is_some_and(|p| self.on_cards.contains_key(p));
-                return act(if busy {
-                    Action::Agent
-                } else {
-                    Action::StartAgent(None)
-                });
+                return act(if busy { Action::Agent } else { Action::Start });
             }
-            Key::Char('s') => return act(Action::StartAgent(None)),
+            Key::Char('s') => return act(Action::Start),
+            Key::Char('w') => return act(Action::NewSession),
             Key::Char('r') => return act(Action::Sessions),
             Key::Char('v') => return act(Action::AgentTurn),
             Key::Char('f') => return act(Action::Reveal),
@@ -1555,13 +1529,8 @@ impl State {
 
         // The button that starts an agent here (connected ones only).
         let can_start = !self.starters.is_empty() && c.readable() && !c.removing;
-        // With one agent its button starts it at once, so the sessions to
-        // continue have a button of their own; with several, all are in
-        // the one menu.
-        let has_sessions =
-            can_start && self.starters.len() == 1 && !self.sessions_in(&c.tree.path).is_empty();
-        // What those buttons cover of the third line.
-        let buttons = if can_start { 3 } else { 0 } + if has_sessions { 3 } else { 0 };
+        // What it covers of the third line.
+        let buttons = if can_start { 3 } else { 0 };
 
         let detail = |parts: Vec<(String, Part)>, taken: usize| {
             let room = cols.saturating_sub(icon_columns(t, &parts) + taken);
@@ -1613,36 +1582,21 @@ impl State {
                 hint,
             )
         };
-        let past = |lit: bool| {
-            has_sessions.then(|| {
-                start(
-                    lit,
-                    "▾",
-                    "continue an earlier session · r".to_owned(),
-                    Message::SessionsAt(c.tree.path.clone()),
-                )
-            })
-        };
         let busy = self.on_cards.contains_key(&c.tree.path);
-        let start_hint = match (self.starters.as_slice(), busy) {
-            (_, true) => "start another agent in this worktree · s".to_owned(),
-            ([key], false) => {
-                let name = gf_agent::provider::find(key).map_or(*key, |p| p.badge);
-                format!("start {name} in a new shell of this worktree · a")
-            }
-            (_, false) => "choose an agent to start in this worktree · a".to_owned(),
+        let key = if busy { "s" } else { "a" };
+        let start_hint = if self.sessions_in(&c.tree.path).is_empty() {
+            format!("start an agent in this worktree · {key}")
+        } else {
+            format!("start an agent, or continue an earlier session · {key}")
         };
         // On the third line, whose text stays clear of it.
         let end = |lit: bool| {
-            row![
-                past(lit),
-                start(
-                    lit,
-                    "+",
-                    start_hint.clone(),
-                    Message::StartAgentAt(c.tree.path.clone())
-                ),
-            ]
+            start(
+                lit,
+                "+",
+                start_hint.clone(),
+                Message::StartAgentAt(c.tree.path.clone()),
+            )
         };
 
         // With no agent, what the last one worked on.
@@ -2186,14 +2140,8 @@ impl Feature for State {
             Message::Act(a) => self.output_for(a).map_or_else(Update::none, Update::output),
             Message::StartAgentAt(path) => {
                 let show = self.select(path);
-                let start = self.output_for(Action::StartAgent(None));
+                let start = self.output_for(Action::Start);
                 after_selecting(show, start)
-            }
-            Message::SessionsAt(path) => {
-                let menu = self
-                    .sessions_menu(&path)
-                    .map(|menu| Output::Menu { show: None, menu });
-                after_selecting(self.select(path), menu)
             }
             Message::Resume { path, key, session } => {
                 Update::output(Output::ResumeAgent { path, key, session })
@@ -3070,65 +3018,35 @@ mod tests {
     }
 
     #[test]
-    fn a_card_starts_the_one_connected_agent_or_offers_a_menu() {
+    fn the_keys_and_the_button_of_a_card_offer_the_agents() {
         let t = crate::theme::preset("dark");
         let mut s = state();
-        // Nothing connected: no start.
-        let u = s.update(Message::StartAgentAt("/a".into()));
-        assert!(matches!(u.output, Some(Output::ShowRevision(_))));
-
-        // One: the button starts it in the card's tree.
-        assert!(s.set_starters(vec!["claude"]));
-        assert!(!s.set_starters(vec!["claude"]), "unchanged");
+        assert!(s.set_starters(vec!["claude", "codex"]));
+        assert!(!s.set_starters(vec!["claude", "codex"]), "unchanged");
         let u = s.update(Message::StartAgentAt("/b".into()));
         assert!(matches!(
             u.output,
-            Some(Output::StartAgent { path, key: "claude" }) if path.as_path() == Path::new("/b")
+            Some(Output::Start(path)) if path.as_path() == Path::new("/b")
         ));
         assert_eq!(s.selected.as_deref(), Some(Path::new("/b")));
-        // `a` starts it while no agent works there; `s` always.
-        let m = s.nav(Nav::plain(Key::Char('a')), &t).expect("used");
-        assert!(matches!(
-            m.message,
-            Some(Message::Act(Action::StartAgent(None)))
-        ));
-        let m = s.nav(Nav::plain(Key::Char('s')), &t).expect("used");
-        assert!(matches!(
-            m.message,
-            Some(Message::Act(Action::StartAgent(None)))
-        ));
-        let menu = s.menu().expect("menu");
-        assert!(
-            !menu
-                .entries
-                .iter()
-                .any(|e| matches!(e, Entry::Item { key: 's', .. })),
-            "the card's button starts it, not its menu"
-        );
-
-        // Several: a menu of them, each starting its own.
-        s.set_starters(vec!["claude", "codex"]);
-        let u = s.update(Message::Act(Action::StartAgent(None)));
-        let Some(Output::Menu { menu, .. }) = u.output else {
-            panic!("a menu");
-        };
-        let picks: Vec<_> = menu
-            .entries
-            .iter()
-            .filter_map(|e| match e {
-                Entry::Item {
-                    on: Message::Act(Action::StartAgent(Some(key))),
-                    ..
-                } => Some(*key),
-                _ => None,
-            })
-            .collect();
-        assert_eq!(picks, ["claude", "codex"]);
-        let u = s.update(Message::Act(Action::StartAgent(Some("codex"))));
-        assert!(matches!(
-            u.output,
-            Some(Output::StartAgent { key: "codex", .. })
-        ));
+        // `a` while no agent works there; `s` always, `w` with a role.
+        for (key, action) in [
+            ('a', Action::Start),
+            ('s', Action::Start),
+            ('w', Action::NewSession),
+        ] {
+            let m = s.nav(Nav::plain(Key::Char(key)), &t).expect("used");
+            let Some(Message::Act(pressed)) = m.message else {
+                panic!("{key}: no action");
+            };
+            assert_eq!(pressed, action, "{key}");
+            let window = matches!(s.output_for(action), Some(Output::NewSession(_)));
+            assert_eq!(window, action == Action::NewSession);
+        }
+        let shown = labels(&s.menu().expect("menu"));
+        for entry in ["s start agent…", "w session as a role…"] {
+            assert!(shown.iter().any(|label| label == entry), "{shown:?}");
+        }
     }
 
     /// `n` sessions of `agent` in the tree at `cwd`, `<agent>0` the latest.
@@ -3143,12 +3061,17 @@ mod tests {
                 transcript: None,
                 used: 1000 - i,
                 seen: 1000 - i,
+                role: None,
             });
         }
     }
 
     fn labels(menu: &Menu<Message>) -> Vec<String> {
-        menu.entries
+        labels_of(&menu.entries)
+    }
+
+    fn labels_of(entries: &[Entry<Message>]) -> Vec<String> {
+        entries
             .iter()
             .filter_map(|e| match e {
                 Entry::Item { key, label, .. } => Some(format!("{key} {label}")),
@@ -3174,18 +3097,13 @@ mod tests {
         assert_eq!(s.sessions_in(Path::new("/a")).len(), 12);
         assert!(s.sessions_in(Path::new("/b")).is_empty());
 
-        // One agent: its button still starts it at once; `▾` lists.
-        let u = s.update(Message::StartAgentAt("/a".into()));
-        assert!(matches!(u.output, Some(Output::StartAgent { .. })));
-        let u = s.update(Message::SessionsAt("/a".into()));
-        let Some(Output::Menu { menu, .. }) = u.output else {
-            panic!("a menu");
-        };
-        let shown = labels(&menu);
-        assert_eq!(shown.len(), 1 + 10, "the latest ones");
-        assert_eq!(shown[..2], ["1 Claude", "2 task 0"]);
-        assert_eq!(shown[8..], ["9 task 7", "  task 8", "  task 9"]);
-        let Entry::Item { on, .. } = &menu.entries[2] else {
+        // The first of them is the separator from the agents above.
+        let entries = s.past_sessions(Path::new("/a"), 2);
+        let shown = labels_of(&entries);
+        assert_eq!(shown.len(), 10, "the latest ones");
+        assert_eq!(shown[0], "3 task 0", "numbered on from the agents");
+        assert_eq!(shown[6..8], ["9 task 6", "  task 7"]);
+        let Entry::Item { on, .. } = &entries[1] else {
             panic!("a session");
         };
         let u = s.update(on.clone());
@@ -3199,7 +3117,7 @@ mod tests {
         let Entry::Item {
             remove: Some(remove),
             ..
-        } = &menu.entries[2]
+        } = &entries[1]
         else {
             panic!("a session has a cross");
         };
@@ -3209,13 +3127,10 @@ mod tests {
             Some(Output::ForgetSession { session, .. }) if session == "claude0"
         ));
 
-        // `r` opens the same menu.
+        // `r` opens the menu they are in.
         let m = s.nav(Nav::plain(Key::Char('r')), &t).expect("used");
         let u = s.update(m.message.expect("message"));
-        let Some(Output::Menu { menu, .. }) = u.output else {
-            panic!("a menu");
-        };
-        assert_eq!(labels(&menu), shown);
+        assert!(matches!(u.output, Some(Output::Start(_))));
 
         // Another agent connected: its sessions are listed too.
         s.set_starters(vec!["claude", "codex"]);
@@ -3269,7 +3184,7 @@ mod tests {
             state,
             task: None,
             status: String::new(),
-            subagents: 0,
+            subagents: Vec::new(),
             since: agents::ago(5),
             recap: Recap::default(),
             turn: None,
@@ -3278,6 +3193,7 @@ mod tests {
             address: Some(format!("claude@x#{shell}")),
             elsewhere: false,
             started_by: None,
+            role: None,
         }
     }
 
@@ -3405,6 +3321,87 @@ mod tests {
         assert!(height(&s) > folded);
     }
 
+    /// `agent` with `n` subagents at work.
+    fn with_subagents(shell: u64, folder: &str, n: usize) -> AgentCard {
+        let sub = CardSubagent {
+            kind: Some("Explore".into()),
+            tool: None,
+            running: true,
+        };
+        AgentCard {
+            subagents: vec![sub; n],
+            ..agent(shell, folder, AgentState::Working)
+        }
+    }
+
+    #[test]
+    fn a_card_grows_by_a_line_per_subagent_up_to_four() {
+        for theme in ["dark", "studio-dark"] {
+            let t = crate::theme::preset(theme);
+            let mut s = state();
+            let mut height = |n| {
+                s.set_agents(vec![with_subagents(1, "/a", n)]);
+                s.card_height(&t, s.card_at(Path::new("/a")).expect("card"))
+            };
+            let (none, line) = (height(0), line_heights(&t).1);
+            assert_eq!(height(1), none + line);
+            assert_eq!(height(3), none + 3.0 * line);
+            assert_eq!(height(5), none + 4.0 * line, "three and the rest counted");
+            assert_eq!(height(9), none + 4.0 * line);
+            assert_eq!(height(0), none, "none at rest");
+        }
+    }
+
+    #[test]
+    fn the_main_card_counts_subagents_in_one_line() {
+        let t = crate::theme::preset("dark");
+        let mut s = state();
+        let main = s.cards()[0].tree.path.clone();
+        let folder = main.to_str().expect("path").to_owned();
+        let mut height = |n| {
+            s.set_agents(vec![with_subagents(1, &folder, n)]);
+            s.card_height(&t, s.card_at(&main).expect("card"))
+        };
+        let (none, line) = (height(0), line_heights(&t).1);
+        assert_eq!(height(1), none + line);
+        assert_eq!(height(9), none + line);
+    }
+
+    #[test]
+    fn agents_of_different_heights_are_found_where_they_are_drawn() {
+        let t = crate::theme::preset("dark");
+        let mut s = state();
+        s.set_agents(vec![
+            with_subagents(1, "/a", 5),
+            with_subagents(2, "/a", 0),
+            with_subagents(3, "/a", 2),
+            with_subagents(4, "/a", 0),
+        ]);
+        let i = s.index_of(Path::new("/a")).expect("card");
+        let span = |spot| s.span(i, spot, &t).expect("it scrolls");
+        let line = line_heights(&t).1;
+        let [one, two, three] = [1, 2, 3].map(|shell| span(Spot::Agent(shell)));
+        assert_eq!(one.1, two.1 + 4.0 * line);
+        assert_eq!(three.1, two.1 + 2.0 * line);
+        assert_eq!(two.0, one.0 + one.1);
+        assert_eq!(three.0, two.0 + two.1);
+        let more = span(Spot::More);
+        assert_eq!(more.0, three.0 + three.1, "the fourth is folded");
+        let card = span(Spot::Card);
+        assert!(more.0 + more.1 <= card.0 + card.1);
+
+        // ↑ / ↓ stop at each agent once, at no subagent.
+        press(&mut s, &[Key::Down]);
+        for shell in [1, 2, 3] {
+            press(&mut s, &[Key::Down]);
+            assert_eq!(s.spot, Spot::Agent(shell));
+        }
+        press(&mut s, &[Key::Down]);
+        assert_eq!(s.spot, Spot::More);
+        press(&mut s, &[Key::Up, Key::Up, Key::Up]);
+        assert_eq!(s.spot, Spot::Agent(1));
+    }
+
     #[test]
     fn a_removed_tree_leaves_its_session_to_no_other_card() {
         let dir = tempfile::tempdir().expect("temp dir");
@@ -3435,6 +3432,7 @@ mod tests {
                 transcript: None,
                 used: 1000 - i as u64,
                 seen: 1000 - i as u64,
+                role: None,
             });
         }
         s.set_sessions(&Arc::new(history), &Arc::default());
@@ -3474,6 +3472,7 @@ mod tests {
             transcript: None,
             used,
             seen: used,
+            role: None,
         };
         let mut history = History::default();
         history.prompted(session("ours", "in gf", "/a", 20));
@@ -3486,14 +3485,13 @@ mod tests {
             session("else", "elsewhere", "/removed", 60),
         ]);
         s.set_sessions(&Arc::new(history), &outside);
-        let menu = s.sessions_menu(Path::new("/a")).expect("a menu");
+        let entries = s.past_sessions(Path::new("/a"), 0);
         assert_eq!(
-            labels(&menu),
+            labels_of(&entries),
             // Used outside gf after gf's last prompt: that counts.
-            ["1 Claude", "2 in gf", "3 newer", "4 older"]
+            ["1 in gf", "2 newer", "3 older"]
         );
-        let marked: Vec<_> = menu
-            .entries
+        let marked: Vec<_> = entries
             .iter()
             .filter_map(|e| match e {
                 Entry::Item { shortcut, .. } => shortcut.as_deref(),

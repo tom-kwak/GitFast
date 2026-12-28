@@ -36,7 +36,7 @@ impl App {
     /// Shows the first changed file when the working tree is on screen with
     /// none selected.
     pub(super) fn show_first_change(&mut self) -> Task<Message> {
-        let tree = self.settings.appearance.working_tree_dirs;
+        let tree = self.state.layout.working_tree_dirs;
         self.active_tab_mut().map_or_else(Task::none, |tab| {
             tab.select_first_change(tree)
                 .map_or_else(Task::none, |source| load_diff(tab, source))
@@ -84,7 +84,7 @@ impl App {
         if !wanted {
             return Task::none();
         }
-        let tree = self.settings.appearance.history_file_dirs;
+        let tree = self.state.layout.history_file_dirs;
         let tokens = self.tokens.clone();
         self.tab_mut(id).map_or_else(Task::none, |tab| {
             tab.diff_mut(role).reveal_selected(&tokens, tree)
@@ -108,6 +108,19 @@ impl App {
             load.map(Message::CodeDialog),
             iced::advanced::widget::operate(iced::advanced::widget::operation::focusable::unfocus()),
         ])
+    }
+
+    /// The viewer's window with who last changed each line.
+    pub(super) fn open_blame(
+        &mut self,
+        path: std::path::PathBuf,
+        version: FileVersion,
+    ) -> Task<Message> {
+        let open = self.open_code_view(path, version, None);
+        if let Some(viewer) = &mut self.code_dialog {
+            viewer.show_blame();
+        }
+        open
     }
 
     /// Runs a message of the viewer `at`.
@@ -146,6 +159,10 @@ impl App {
             }),
             code_view::Output::Save { expected, text } => self.save_edit(at, expected, text),
             code_view::Output::Resolve => self.resolve_viewed(at),
+            code_view::Output::ShowCurrent => match at {
+                Viewer::Files(id) => self.show_current(id),
+                Viewer::Window => Task::none(),
+            },
             code_view::Output::Leave(leave) => self.leave_viewer(at, leave),
             code_view::Output::Copy(text) => self.copy_text(text, "code"),
             code_view::Output::CopyPath(text) => self.copy_text(text.clone(), &text),
@@ -171,8 +188,7 @@ impl App {
     pub(super) fn on_changes(&mut self, out: changes::Output) -> Task<Message> {
         match out {
             changes::Output::SetTree(enabled) => {
-                self.settings.appearance.working_tree_dirs = enabled;
-                self.save_settings();
+                self.state.layout.working_tree_dirs = enabled;
                 Task::none()
             }
             changes::Output::ShowDiff(source) => {
@@ -213,10 +229,14 @@ impl App {
             changes::Output::ViewFile(path, group) => {
                 let snap = self.active_tab().and_then(|tab| tab.snapshot.as_deref());
                 let version = changes::preview_version(&path, group, snap);
-                self.open_code_view(path, version, None)
+                self.view_in_files(diff_view::Role::Local, path, version)
             }
             changes::Output::FileHistory(path) => self.open_file_history(path, None),
-            changes::Output::Blame(path) => self.open_blame(path, None),
+            changes::Output::Blame(path) => {
+                let snap = self.active_tab().and_then(|tab| tab.snapshot.as_deref());
+                let version = changes::blame_version(&path, snap);
+                self.open_blame(path, version)
+            }
             changes::Output::CopyPath(path) => self.copy_path(&path),
             changes::Output::Reveal(path) => self.reveal_worktree_path(path),
             changes::Output::OpenInEditor(path) => self.open_worktree_path_in_editor(path),
@@ -383,8 +403,7 @@ impl App {
     ) -> Task<Message> {
         match out {
             diff_view::Output::SetTree(enabled) => {
-                self.settings.appearance.history_file_dirs = enabled;
-                self.save_settings();
+                self.state.layout.history_file_dirs = enabled;
                 Task::none()
             }
             diff_view::Output::Apply {
@@ -466,8 +485,8 @@ impl App {
                 Task::batch([open, load])
             }
             diff_view::Output::FileAction(action) => match action {
-                FileAction::View(path, version) => self.open_code_view(path, version, None),
-                FileAction::Blame(path, rev) => self.open_blame(path, Some(rev)),
+                FileAction::View(path, version) => self.view_in_files(role, path, version),
+                FileAction::Blame(path, rev) => self.open_blame(path, FileVersion::Revision(rev)),
                 FileAction::History(path, rev) => self.open_file_history(path, Some(rev)),
                 FileAction::CopyPath(path) => self.copy_path(&path),
                 FileAction::Reveal(path) => self.reveal_worktree_path(path),

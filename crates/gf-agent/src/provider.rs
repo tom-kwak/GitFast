@@ -3,6 +3,8 @@
 //! table of names rather than code: which event is which, and which tools
 //! write files or start a subagent.
 
+use crate::role::TakenBy;
+
 /// One agent CLI.
 #[derive(Debug, PartialEq, Eq)]
 pub struct Provider {
@@ -19,6 +21,8 @@ pub struct Provider {
     pub tools: Tools,
     /// What continues a session, before its id: `claude --resume `.
     pub resume: &'static str,
+    /// How it takes a role it is started with.
+    pub role: TakenBy,
     /// Its terminal titles end in the project's name (`task | gf`).
     pub project_in_title: bool,
     /// Terminal titles that name no task.
@@ -106,6 +110,7 @@ pub const CLAUDE: Provider = Provider {
     badge: "Claude",
     programs: &["claude"],
     resume: "claude --resume ",
+    role: TakenBy::SystemPromptFile,
     project_in_title: false,
     idle_titles: &["Claude Code"],
     shared_server: false,
@@ -149,6 +154,7 @@ pub const CODEX: Provider = Provider {
     badge: "Codex",
     programs: &["codex"],
     resume: "codex resume ",
+    role: TakenBy::Profile,
     project_in_title: true,
     idle_titles: &[],
     // `daemon_auto_start`, on by default (seen in 0.179.0).
@@ -194,6 +200,7 @@ pub const COPILOT: Provider = Provider {
     badge: "Copilot",
     programs: &["copilot"],
     resume: "copilot --resume=",
+    role: TakenBy::InstructionsDir,
     project_in_title: false,
     idle_titles: &["GitHub Copilot"],
     shared_server: false,
@@ -238,6 +245,7 @@ pub const ANTIGRAVITY: Provider = Provider {
     badge: "Agy",
     programs: &["agy"],
     resume: "agy --conversation ",
+    role: TakenBy::Message,
     project_in_title: false,
     idle_titles: &[],
     shared_server: false,
@@ -285,6 +293,7 @@ pub const LEGACY_GEMINI: Provider = Provider {
     badge: "Gemini",
     programs: &["gemini"],
     resume: "",
+    role: TakenBy::Message,
     project_in_title: false,
     idle_titles: &[],
     shared_server: false,

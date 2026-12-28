@@ -21,7 +21,7 @@ impl State {
         let digits = code.max_line_number.to_string().len().max(3);
         let blame = self.shown_blame();
         let blame_cols = blame.map_or(0, |_| super::blame::BLAME_COLS);
-        let now = crate::features::blame_view::now();
+        let now = super::blame::now();
         let list = virtual_list(
             self.place.list(),
             code.inline_len(),

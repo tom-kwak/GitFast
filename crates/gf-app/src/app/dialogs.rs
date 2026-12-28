@@ -108,6 +108,8 @@ pub enum Purpose {
     /// Put gf's hook and MCP server into this agent's settings (`true`), or
     /// take them out.
     AgentHook(&'static str, bool),
+    /// Connect those of these agents whose check is ticked.
+    ConnectAgents(Vec<&'static str>),
     /// A linked tree asked for its base: look at it detached (`rev`), or
     /// with the check ticked, go to the main tree's tab.
     LinkedBase {
@@ -232,6 +234,11 @@ pub enum Purpose {
         at: Option<iced::Point>,
     },
     /// Continue this session of agent `key` in a shell of the tree at `path`.
+    /// Continue a session whose role could not be prepared, without that.
+    ResumeWithoutRole(super::agent_roles::Resume),
+    /// Drop the edits to a role in Settings.
+    DiscardRole(crate::features::settings_view::roles::Pick),
+    DeleteRole(String),
     ResumeAgentSession {
         path: std::path::PathBuf,
         key: &'static str,
@@ -444,7 +451,8 @@ impl App {
         let skipped = c
             .key
             .is_some_and(|key| self.settings.confirm.is_skipped(key));
-        if c.fields.is_empty() && c.severity == Severity::Change && (c.skip || skipped) {
+        let input = !c.fields.is_empty();
+        if !input && c.severity == Severity::Change && (c.skip || skipped) {
             let checks = c.checks.iter().map(|(_, v)| *v).collect();
             return self.run_purpose(c.then, Vec::new(), checks);
         }
@@ -878,7 +886,8 @@ impl App {
         };
 
         // Validate before closing so the user can fix the input in place.
-        if let Some(error) = validate(&purpose, &values) {
+        let error = validate(&purpose, &values);
+        if let Some(error) = error {
             if let Some(d) = self.dialog.as_mut() {
                 d.error = Some(error);
             }
@@ -1107,6 +1116,7 @@ impl App {
             Purpose::UpdateApp => self.start_update(),
             Purpose::OpenReleasePage(url) => self.open_url(&url),
             Purpose::AgentHook(key, install) => self.apply_agent_hook(key, install),
+            Purpose::ConnectAgents(keys) => self.connect_ticked_agents(&keys, &checks),
             Purpose::LinkedBase {
                 main: Some(main), ..
             } if check(0) => self.update(Message::Open(main)),
@@ -1263,10 +1273,18 @@ impl App {
                 key,
                 session,
                 cwd,
-            } => self.run_agent_in(
+            } => self.continue_session(super::agent_roles::Resume {
                 path,
-                crate::features::terminal::Message::Resume { key, session, cwd },
-            ),
+                key,
+                session,
+                cwd,
+            }),
+            Purpose::ResumeWithoutRole(resume) => self.resume_without_role(resume),
+            Purpose::DiscardRole(pick) => {
+                self.settings_page.roles.discard(&pick);
+                Task::none()
+            }
+            Purpose::DeleteRole(id) => self.forget_role(id),
             Purpose::SetIdentity => self.set_identity(value(0), value(1)),
             Purpose::Squash { repo, ids } => {
                 let message = super::advanced::commit_message(&value(0), &value(1));

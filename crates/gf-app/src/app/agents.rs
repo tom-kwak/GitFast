@@ -185,6 +185,7 @@ pub(super) fn events(socket: &Socket) -> impl Stream<Item = Message> + use<> {
             Ok(listener) => listener,
             Err(error) => {
                 tracing::warn!(path = %path.display(), %error, "agent socket not opened");
+                let _ = out.send(Message::AgentSocket(false)).await;
                 return;
             }
         };
@@ -391,6 +392,9 @@ impl App {
             if prompted && event.prompt.is_some() {
                 self.agent_starts.user_spoke(id);
                 self.messages.user_spoke(provider.key, &event.session);
+            }
+            if prompted {
+                self.agent_starts.prompted(id);
             }
             let remember = if prompted && event.kind == gf_agent::EventKind::PromptSubmitted {
                 self.remember_agent_session(provider, event, payload, id)
@@ -635,7 +639,9 @@ impl App {
     /// the most pressing one's: pressing it shows that agent's shell, or
     /// the list to choose from when there are several.
     pub(super) fn agent_button(&self) -> Option<status_line::AgentButton<Message>> {
-        let offer: Vec<_> = if self.settings.terminal.agents_seen {
+        // The banner says it already while it is up.
+        let guided = !self.agents_to_guide().is_empty();
+        let offer: Vec<_> = if self.state.agents_seen || guided {
             Vec::new()
         } else {
             self.settings_page.unconnected_agents().collect()
@@ -663,6 +669,8 @@ impl App {
     /// Reads, off the UI thread, whether each agent CLI is installed and
     /// has gf's hook (Settings → AGENTS).
     pub(super) fn probe_agent_hooks(&mut self) -> Task<Message> {
+        self.agent_probes += 1;
+        let number = self.agent_probes;
         let targets = self.agent_home.targets();
         let legacy = self.agent_home.legacy_targets();
         let path = self.agent_home.path.clone();
@@ -696,7 +704,7 @@ impl App {
                 .await
                 .unwrap_or_default()
             },
-            Message::AgentHooks,
+            move |rows| Message::AgentHooks(number, rows),
         )
     }
 
@@ -706,106 +714,44 @@ impl App {
         let Some(target) = self.agent_home.target(key) else {
             return Task::none();
         };
-        let file = tilde(&target.file);
         let name = target.provider.name;
-        let owned = target.owned();
         let registry = self.agent_home.registry(key);
-        let servers = registry.as_ref().map(|registry| {
-            let files: Vec<_> = registry.files().into_iter().map(tilde).collect();
-            files.join(" and ")
-        });
         let row = self
             .settings_page
             .agents
             .iter()
             .find(|row| row.provider.key == key);
-        // An Enable that only adds what is missing.
+        // A Connect that only adds what is missing.
         let update = install && row.is_some_and(AgentRow::connected);
         let hook = !row.is_some_and(|row| row.connected() && !row.outdated());
+        // Short on purpose: Settings → AGENTS has the files.
         let (title, mut body, label) = if update {
-            let mut body = Vec::new();
-            if hook {
-                body.push(format!("Write gf's hook in {file} again?"));
-                body.push(format!(
-                    "It was added by an older gf and does not tell this one all that {name} \
-                     does. Your own hooks stay."
-                ));
-            }
+            let body = vec!["Adds what gf is missing in its settings.".to_owned()];
             (format!("Update {name}"), body, "Update")
         } else if install {
-            let body = vec![
-                if owned {
-                    format!("Write gf's hook file {file}?")
-                } else {
-                    format!("Add gf's hook to {file}?")
-                },
-                format!(
-                    "{name} started in gf's terminals then tells gf what it does: \
-                     its tools, subagents and when it asks for permission. {}",
-                    if target.provider.shared_server {
-                        "gf ignores its sessions in other terminals."
-                    } else {
-                        "Outside gf the hook does nothing."
-                    }
-                ),
-                if owned {
-                    "Disable deletes the file again.".into()
-                } else {
-                    format!(
-                        "The file as it is now is kept as {}. Disable takes the hook out again.",
-                        tilde(&install::backup_path(&target.file))
-                    )
-                },
-            ];
-            (format!("Enable {name}"), body, "Enable")
+            let body = vec!["Adds gf to its settings, so gf can show what it is doing.".to_owned()];
+            (format!("Connect {name}"), body, "Connect")
         } else {
             // A legacy agent's old hook is only taken out, never enabled again.
             let verb = if gf_agent::provider::find(key).is_some() {
-                "Disable"
+                "Disconnect"
             } else {
                 "Remove"
             };
-            let mut body = if owned {
-                vec![format!("Delete gf's hook file {file}?")]
-            } else {
-                vec![
-                    format!("Take gf's hook out of {file}?"),
-                    "Your own hooks stay.".into(),
-                ]
-            };
-            if let Some(files) = &servers {
-                body.push(format!(
-                    "gf's MCP server goes out of {files}: {name} no longer writes to other \
-                     agents, nor they to it."
-                ));
-            }
+            let body = vec!["Takes gf out of its settings. Your own stay.".to_owned()];
             (format!("{verb} {name}"), body, verb)
         };
         if install {
-            if let Some(files) = &servers {
-                body.push(format!(
-                    "gf's MCP server is added to {files}. {name} and the other agents in gf's \
-                     terminals can then write to each other within a repository, without asking \
-                     you: {}.",
-                    gf_agent::mcp::TOOLS.join(", ")
-                ));
-                body.push(
-                    "They can also start each other, in new worktrees beside the repository, up \
-                     to 3 each, and stop those they started. An agent started so has the \
-                     permissions of your own settings for it."
-                        .into(),
-                );
-            }
-            if let Some(after) = registry.as_ref().and_then(Registry::after) {
-                body.push(format!("{after}."));
+            if registry.is_some() {
+                body.push("It can also message and start other agents without asking you.".into());
             }
             if let Some(after) = target.after_install().filter(|_| hook) {
-                body.push(format!("Then: {after}."));
+                body.push(format!("{after}."));
             }
         }
         // Whoever chose not to be asked about hooks was not asked about the
         // messages, and this is where the user agrees to them.
-        let key_of_question = if install && servers.is_some() {
+        let key_of_question = if install && registry.is_some() {
             "agent-messages"
         } else {
             "agent-hook"
@@ -819,38 +765,35 @@ impl App {
         ))
     }
 
-    /// Changes the settings files off the UI thread. Installing first copies
-    /// the bridge and the MCP server where they stay put (gf's data folder),
-    /// so they keep working when gf is moved or updated.
+    /// What connects agent `key` to gf, and disconnects it.
+    pub(super) fn agent_setup(&self, key: &str) -> Option<Setup> {
+        Some(Setup {
+            target: self.agent_home.target(key)?,
+            registry: self.agent_home.registry(key),
+            bridge: self.agent_home.bridge.clone(),
+            server: self.agent_home.server(),
+            bin: self.paths.data_dir().join("bin"),
+            path: self.agent_home.path.clone(),
+        })
+    }
+
+    /// Changes the settings files off the UI thread.
     pub(super) fn apply_agent_hook(&mut self, key: &'static str, install: bool) -> Task<Message> {
-        let Some(target) = self.agent_home.target(key) else {
+        let Some(setup) = self.agent_setup(key) else {
             return Task::none();
         };
-        let bin = self.paths.data_dir().join("bin");
-        let bridge = self.agent_home.bridge.clone();
-        let server = self.agent_home.server();
-        let registry = self.agent_home.registry(key);
-        let path = self.agent_home.path.clone();
+        // Behind Settings the window did not ask for it.
+        let asked = install && !self.settings_open;
+        if let Some(window) = self.new_session.as_mut().filter(|_| asked) {
+            window.connect(key);
+        }
         Task::perform(
             async move {
                 tokio::task::spawn_blocking(move || {
                     if install {
-                        add_hook(&target, bridge.as_deref(), &bin, &path)?;
-                        registry.map_or(Ok(()), |registry| {
-                            add_server(&registry, server.as_deref(), &bin, &path).map_err(|e| {
-                                format!("reports to gf, but cannot write to other agents: {e}")
-                            })
-                        })
+                        setup.connect()
                     } else {
-                        // The one is taken out though the other fails.
-                        let server = registry.map_or(Ok(()), |registry| {
-                            registry.unregister(|arguments| {
-                                run_agent(registry.provider, &path, arguments)
-                            })
-                        });
-                        install::apply(&target, &Change::Remove)
-                            .and(server)
-                            .map_err(|e| e.to_string())
+                        setup.disconnect()
                     }
                 })
                 .await
@@ -873,15 +816,63 @@ impl App {
                     .find(|p| p.key == key)
             })
             .map_or(key, |p| p.name);
+        let result = result.map_err(|error| format!("{name}: {error}"));
+        // The window covers the status line.
+        if let Some(window) = self.new_session.as_mut().filter(|_| install) {
+            window.connected(key, result.clone());
+        }
         match result {
             Ok(()) if install => self.flash(
                 NoteKind::Info,
-                format!("{name} reports to gf from its next start in a gf terminal"),
+                format!("{name} connected from its next start in a gf terminal"),
             ),
-            Ok(()) => self.flash(NoteKind::Info, format!("{name} no longer reports to gf")),
-            Err(error) => self.flash(NoteKind::Error, format!("{name}: {error}")),
+            Ok(()) => self.flash(NoteKind::Info, format!("{name} disconnected")),
+            Err(why) => self.flash(NoteKind::Error, why),
         }
         self.probe_agent_hooks()
+    }
+}
+
+/// All it takes to connect one agent to gf: its hook and gf's MCP server.
+/// The programs are copied to `bin` (gf's data folder), where they stay put,
+/// so they keep working when gf is moved or updated.
+pub(super) struct Setup {
+    target: Target,
+    registry: Option<Registry>,
+    bridge: Option<PathBuf>,
+    server: Option<PathBuf>,
+    bin: PathBuf,
+    path: OsString,
+}
+
+impl Setup {
+    pub(super) fn provider(&self) -> &'static gf_agent::Provider {
+        self.target.provider
+    }
+
+    /// What the user does once it is connected.
+    pub(super) fn after(&self) -> Option<&'static str> {
+        self.target.after_install()
+    }
+
+    /// Blocking.
+    pub(super) fn connect(&self) -> Result<(), String> {
+        let (bin, path) = (&self.bin, &self.path);
+        add_hook(&self.target, self.bridge.as_deref(), bin, path)?;
+        self.registry.as_ref().map_or(Ok(()), |registry| {
+            add_server(registry, self.server.as_deref(), bin, path)
+                .map_err(|e| format!("connected, but cannot write to other agents: {e}"))
+        })
+    }
+
+    /// Blocking. The one is taken out though the other fails.
+    fn disconnect(&self) -> Result<(), String> {
+        let server = self.registry.as_ref().map_or(Ok(()), |registry| {
+            registry.unregister(|arguments| run_agent(registry.provider, &self.path, arguments))
+        });
+        install::apply(&self.target, &Change::Remove)
+            .and(server)
+            .map_err(|e| e.to_string())
     }
 }
 
@@ -1234,6 +1225,44 @@ fn wait_for<R: Read>(
     Ok((status.success(), said))
 }
 
+/// Whether the `--help` of the agent installed in `path` names `option`
+/// (blocking).
+pub(super) fn knows_option(provider: &gf_agent::Provider, path: &OsStr, option: &str) -> bool {
+    let Some(program) = provider.programs.iter().find_map(|p| find_program(p, path)) else {
+        return false;
+    };
+    let mut command = std::process::Command::new(program);
+    command
+        .arg("--help")
+        .env("PATH", path)
+        .stdin(std::process::Stdio::null())
+        .stdout(std::process::Stdio::piped())
+        .stderr(std::process::Stdio::null());
+    gf_core::tool_path::hide_console(&mut command);
+    let Ok(mut child) = command.spawn() else {
+        return false;
+    };
+    // Read while it writes: the text is longer than a pipe holds.
+    let out = child.stdout.take();
+    let said = std::thread::spawn(move || {
+        let mut said = String::new();
+        if let Some(out) = out {
+            let _ = out.take(1 << 18).read_to_string(&mut said);
+        }
+        said
+    });
+    let start = Instant::now();
+    while matches!(child.try_wait(), Ok(None)) {
+        if start.elapsed() >= VERSION_WAIT {
+            let _ = child.kill();
+            let _ = child.wait();
+            return false;
+        }
+        std::thread::sleep(Duration::from_millis(20));
+    }
+    said.join().is_ok_and(|said| said.contains(option))
+}
+
 /// The version of the agent installed in `path` (blocking); `None` when it
 /// is not there or does not say.
 fn version(provider: &gf_agent::Provider, path: &OsStr) -> Option<gf_agent::provider::Version> {
@@ -1324,7 +1353,7 @@ mod tests {
             state,
             task: None,
             status: format!("{key} at work"),
-            subagents: 0,
+            subagents: Vec::new(),
             since: Instant::now(),
             recap: crate::features::worktrees::Recap::default(),
             turn: None,
@@ -1333,6 +1362,7 @@ mod tests {
             address: None,
             elsewhere: false,
             started_by: None,
+            role: None,
         }
     }
 

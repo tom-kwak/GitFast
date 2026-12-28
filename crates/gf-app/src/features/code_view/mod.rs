@@ -24,6 +24,7 @@ use self::lines::Position;
 use self::picture::Picture;
 use gf_core::GfError;
 use gf_core::model::{FileChange, FileDiff, LineKind, Oid};
+use gf_git::encoding::TextEncoding;
 use gf_git::{BlameLine, FILE_PREVIEW_LIMIT, FileVersion, IMAGE_PREVIEW_LIMIT, Repository};
 use iced::advanced::mouse::{Click, click};
 use iced::mouse::Button;
@@ -79,6 +80,9 @@ pub struct Code {
     preview_rows: Option<Vec<PreviewRow>>,
     scroll_marks: Arc<[scroll_marks::Mark]>,
     comparison: Option<comparison::Comparison>,
+    /// What the file is in. The editor writes UTF-8 only, and one that is
+    /// guessed is good for reading.
+    encoding: TextEncoding,
     /// Read from a regular file, not from git or a link.
     regular: bool,
     /// What an SVG file draws.
@@ -131,8 +135,16 @@ impl Document {
         if bytes.contains(&0) {
             return Self::Binary;
         }
-        let Ok(text) = String::from_utf8(bytes) else {
-            return Self::Binary;
+        let (text, encoding) = match String::from_utf8(bytes) {
+            Ok(text) => (text, TextEncoding::default()),
+            Err(error) => {
+                let bytes = error.as_bytes();
+                let encoding = TextEncoding::of(&[bytes], None);
+                match encoding.and_then(|e| Some((e.decode(bytes)?, e))) {
+                    Some(read) => read,
+                    None => return Self::Binary,
+                }
+            }
         };
         if text.split('\n').any(|line| line.len() > MAX_LINE_BYTES) {
             return Self::LongLine;
@@ -168,6 +180,7 @@ impl Document {
             preview_rows: None,
             scroll_marks: Arc::default(),
             comparison: None,
+            encoding,
             regular: false,
             drawing: None,
         })
@@ -286,6 +299,9 @@ impl Place {
 pub struct State {
     request: u64,
     pub place: Place,
+    /// Not the version the Files tab lists, but one from the index or a
+    /// commit, shown there.
+    pub other_version: bool,
     path: PathBuf,
     version: FileVersion,
     loaded: Option<Result<Arc<Document>, String>>,
@@ -382,6 +398,8 @@ pub enum Message {
     EditAtClick(u64, u64),
     /// Open the conflict resolver on this file.
     Resolve,
+    /// From another version of the file to the one there is now.
+    ShowCurrent,
     /// Show the text of an SVG file.
     ShowSource,
     Edit(EditMessage),
@@ -416,6 +434,8 @@ pub enum Output {
     Leave(Leave),
     /// Open the conflict resolver on this file.
     Resolve,
+    /// Show the file as it is now instead of another version of it.
+    ShowCurrent,
 }
 
 impl State {
@@ -435,6 +455,7 @@ impl State {
         let state = Self {
             request,
             place: Place::Window,
+            other_version: false,
             path,
             version,
             loaded: None,
@@ -480,7 +501,9 @@ impl State {
         let same = match (&self.loaded, &result) {
             (Some(Ok(old)), Ok(new)) => match (old.as_ref(), new.as_ref()) {
                 (Document::Text(old), Document::Text(new)) => {
-                    old.text == new.text && old.regular == new.regular
+                    old.text == new.text
+                        && old.regular == new.regular
+                        && old.encoding == new.encoding
                 }
                 _ => false,
             },
@@ -641,6 +664,18 @@ fn code_title<'a>(t: &Tokens, title: &'static str) -> iced::widget::Text<'a> {
     }
 }
 
+/// A revision as people read it: a commit id cut to 7 letters, `^` for its
+/// first parent.
+fn short_revision(rev: &str) -> String {
+    let id = rev.find(|c: char| !c.is_ascii_hexdigit());
+    let (id, rest) = rev.split_at(id.unwrap_or(rev.len()));
+    if id.len() < 40 {
+        return rev.to_owned();
+    }
+    let rest = if rest == "^1" { "^" } else { rest };
+    format!("{}{rest}", &id[..7])
+}
+
 fn row_height(t: &Tokens) -> f32 {
     (t.font_size * 1.6).round()
 }
@@ -745,9 +780,10 @@ impl Feature for State {
                 self.source |= self.reveal.is_some();
                 let by_default = self.edit_soon();
                 let shown = self.loaded_reveal();
+                let blame = self.blame_again().then_some(Output::LoadBlame);
                 return Update {
                     task: Task::batch([shown.task, by_default]),
-                    ..shown
+                    output: shown.output.or(blame),
                 };
             }
             Message::Loaded(..) => {}
@@ -905,7 +941,7 @@ impl Feature for State {
                 self.head = (rows, 0);
             }
             Message::Copy if let Some(draft) = &self.edit => {
-                if let Some(text) = draft.content.selection().filter(|text| !text.is_empty()) {
+                if let Some(text) = draft.content().selection().filter(|text| !text.is_empty()) {
                     return Update::output(Output::Copy(text));
                 }
             }
@@ -957,6 +993,7 @@ impl Feature for State {
                 }
             }
             Message::Resolve => return Update::output(Output::Resolve),
+            Message::ShowCurrent => return Update::output(Output::ShowCurrent),
             Message::ShowSource => {
                 self.source = true;
                 return Update::task(self.edit_soon());
@@ -985,6 +1022,8 @@ impl State {
             "EDIT FILE"
         } else if self.comparison_labels.is_some() {
             "DIFF VIEW"
+        } else if self.blame_shown() {
+            "BLAME"
         } else {
             "FILE CONTENTS"
         };
@@ -1011,16 +1050,40 @@ impl State {
     }
 
     /// The file as the right side of the Files tab: no window of its own,
-    /// so its name is the title and there is nothing to close.
-    pub fn tab_view<'a>(&'a self, cx: Cx<'a>) -> Element<'a, Message> {
+    /// so its name is the title and there is nothing to close. `listed`:
+    /// the tab lists the file, so there is a current version to go to.
+    pub fn tab_view<'a>(&'a self, cx: Cx<'a>, listed: bool) -> Element<'a, Message> {
         let t = cx.tokens;
-        let header = self.actions(cx, row![self.path_line(t)]);
+        let mut header = row![self.path_line(t)];
+        if self.other_version {
+            header = header.push(self.version_tag(t)).push(listed.then(|| {
+                widgets::tip(
+                    t,
+                    widgets::text_button(t, "current", Some("e"), Some(Message::ShowCurrent)),
+                    "go to the file as it is now, to edit it".into(),
+                )
+            }));
+        }
+        let header = self.actions(cx, header);
         container(self.contents(t, column![header].spacing(4)))
             .padding(t.look.panel_padding)
             .width(Length::Fill)
             .height(Length::Fill)
             .style(crate::theme::style::panel(t))
             .into()
+    }
+
+    /// Which version of the file this is, short: `at 1a2b3c4`.
+    fn version_tag<'a>(&self, t: &'a Tokens) -> Element<'a, Message> {
+        let (tag, hint) = match &self.version {
+            FileVersion::WorkTree => return iced::widget::space().into(),
+            FileVersion::Index => ("staged".to_owned(), "the staged version, read only".into()),
+            FileVersion::Revision(rev) => (
+                format!("at {}", short_revision(rev)),
+                format!("the version at {rev}, read only"),
+            ),
+        };
+        widgets::tip(t, widgets::name_tag(t, tag, None, t.warning()), hint)
     }
 
     /// Whether two versions of the file are compared.
@@ -1105,6 +1168,8 @@ impl State {
                 } else {
                     save_button(t, None)
                 });
+            } else if let Some(name) = self.other_encoding() {
+                header = header.push(dim(t, format!("read only: {name}")));
             }
             if self.has_drawing() && self.source {
                 header = header.push(self.preview_button(t));
@@ -1153,7 +1218,7 @@ impl State {
                 }
                 Document::Binary => widgets::empty_hint(
                     t,
-                    "Preview is available for UTF-8 text files and images \
+                    "Preview is available for text files and images \
                      (PNG, JPEG, GIF, WebP, BMP, ICO, SVG)",
                 ),
                 Document::TooLarge => widgets::empty_hint(
@@ -1216,6 +1281,7 @@ mod tests {
         State {
             request: 2,
             place: Place::Window,
+            other_version: false,
             path: "notes.txt".into(),
             version: FileVersion::WorkTree,
             loaded: None,
@@ -1241,6 +1307,15 @@ mod tests {
             clicked: false,
             reads: 0,
         }
+    }
+
+    #[test]
+    fn revisions_are_shortened_only_when_they_are_ids() {
+        let id = "c956bdcabe00fc3430c440c570037b38a77d8676";
+        assert_eq!(short_revision(id), "c956bdc");
+        assert_eq!(short_revision(&format!("{id}^1")), "c956bdc^");
+        assert_eq!(short_revision("HEAD"), "HEAD");
+        assert_eq!(short_revision("feature/x"), "feature/x");
     }
 
     #[test]
@@ -1345,7 +1420,8 @@ mod tests {
 
     #[test]
     fn recognizes_binary_and_empty_files() {
-        for bytes in [vec![0], vec![0xff]] {
+        // No encoding has the second one's bytes.
+        for bytes in [vec![0], vec![0xff, 0xfe, 0x80, 0x81]] {
             assert!(matches!(
                 Document::from_bytes(Path::new("file"), bytes),
                 Document::Binary

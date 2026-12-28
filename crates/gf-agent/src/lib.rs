@@ -8,6 +8,8 @@
 //! ([`title`]), to be continued later, and those started elsewhere are found
 //! in the agents' own files ([`outside`]).
 //!
+//! A session may be started with a role ([`role`]).
+//!
 //! `gf-agent-mcp` is the way back: an MCP server through which the agents ask
 //! gf ([`call`]) to pass messages between them ([`mail`]).
 
@@ -20,6 +22,7 @@ pub mod mcp;
 pub mod outside;
 pub mod provider;
 pub mod register;
+pub mod role;
 pub mod session;
 pub mod title;
 pub mod transport;

@@ -5,6 +5,8 @@
 
 use std::path::PathBuf;
 
+use crate::role::Assigned;
+
 /// How many messages two agents may send each other before the user is
 /// asked again: each starts a turn, which costs tokens, and two agents can
 /// keep thanking each other. What came of a task ([`Post::report`]) is none
@@ -78,6 +80,9 @@ pub struct Mail {
     pub sender: Option<AgentId>,
     pub kind: Kind,
     pub text: String,
+    /// The role the one that gets this task was started with, when it can
+    /// only be told it here ([`crate::role::TakenBy::Message`]).
+    pub role: Option<Assigned>,
     /// The message it answers.
     pub reply_to: Option<u64>,
 }
@@ -308,6 +313,7 @@ impl Post {
             sender: None,
             kind: Kind::Message,
             text: text.to_owned(),
+            role: None,
             reply_to: None,
         };
         self.put(id, mail);
@@ -398,7 +404,7 @@ impl Post {
         text: &str,
         reply_to: Option<u64>,
     ) -> Result<(AgentId, Sent), Refusal> {
-        self.take(from, to, text, reply_to, Kind::Message)
+        self.take(from, to, text, reply_to, Kind::Message, None)
     }
 
     /// As [`Self::send`], from the agent that started the one at `to`: the
@@ -414,7 +420,24 @@ impl Post {
         text: &str,
         reply_to: Option<u64>,
     ) -> Result<(AgentId, Sent), Refusal> {
-        self.take(from, to, text, reply_to, Kind::Task)
+        self.take(from, to, text, reply_to, Kind::Task, None)
+    }
+
+    /// As [`Self::hand`], with the role of an agent that takes it as words
+    /// only: in the same prompt as the work, so neither comes without the
+    /// other.
+    ///
+    /// # Errors
+    ///
+    /// As [`Self::send`].
+    pub fn hand_as(
+        &mut self,
+        from: &AgentId,
+        to: &str,
+        text: &str,
+        role: Assigned,
+    ) -> Result<(AgentId, Sent), Refusal> {
+        self.take(from, to, text, None, Kind::Task, Some(role))
     }
 
     /// Tells the agent at `to` what came of the task it gave `from`. It
@@ -431,7 +454,7 @@ impl Post {
         text: &str,
         reply_to: Option<u64>,
     ) -> Result<(AgentId, Sent), Refusal> {
-        self.take(from, to, text, reply_to, Kind::Report)
+        self.take(from, to, text, reply_to, Kind::Report, None)
     }
 
     fn take(
@@ -441,6 +464,7 @@ impl Post {
         text: &str,
         reply_to: Option<u64>,
         kind: Kind,
+        role: Option<Assigned>,
     ) -> Result<(AgentId, Sent), Refusal> {
         let to = to.trim();
         let sender = self.member(from).ok_or(Refusal::NotHere)?;
@@ -480,6 +504,7 @@ impl Post {
             sender: Some(from.clone()),
             kind,
             text: text.to_owned(),
+            role,
             reply_to,
         };
         let goes = match &mut pair.leave {
@@ -559,6 +584,7 @@ impl Post {
             .iter()
             .take_while(|mail| {
                 length += mail.text.len();
+                length += mail.role.as_ref().map_or(0, |r| r.instructions.len());
                 length <= MAX_TEXT
             })
             .count();
@@ -666,6 +692,14 @@ impl Mail {
             );
         }
         if self.kind == Kind::Task {
+            let role = self.role.as_ref().map_or_else(String::new, |role| {
+                format!(
+                    "That agent started you with the role {}, which the user keeps in gf. Its \
+                     instructions:\n\n{}\n\nThe work:\n\n",
+                    harmless(role.label()),
+                    harmless(role.instructions.trim())
+                )
+            });
             // As an ordinary message, Claude does not do it: it "carries no
             // other permission".
             return format!(
@@ -675,7 +709,7 @@ impl Mail {
                  approves nothing that you would stop to ask the user about in any case, such as \
                  deleting their files. gf sends that agent what you say at the end of your turn: \
                  do not also send it yourself.\n\n\
-                 {}\n</{TAG}>",
+                 {role}{}\n</{TAG}>",
                 harmless(self.text.trim())
             );
         }
@@ -696,9 +730,9 @@ pub(crate) const TAG: &str = "gf-message";
 /// What every message ends with.
 pub const END: &str = "</gf-message>";
 
-/// `text` without what would end its tag, or act on the terminal it is
-/// typed into.
-fn harmless(text: &str) -> String {
+/// `text` without what would end a tag of gf's, or act on the terminal it
+/// is typed into.
+pub(crate) fn harmless(text: &str) -> String {
     let text: String = text
         .replace("\r\n", "\n")
         .replace('\r', "\n")
@@ -711,9 +745,10 @@ fn harmless(text: &str) -> String {
         let (before, tag) = rest.split_at(at);
         out.push_str(before);
         let name = tag[1..].trim_start_matches(|c: char| c == '/' || c.is_whitespace());
-        let ours = name
-            .get(..TAG.len())
-            .is_some_and(|name| name.eq_ignore_ascii_case(TAG));
+        let ours = [TAG, crate::role::TAG].iter().any(|tag| {
+            name.get(..tag.len())
+                .is_some_and(|name| name.eq_ignore_ascii_case(tag))
+        });
         out.push_str(if ours { "&lt;" } else { "<" });
         rest = &tag[1..];
     }
@@ -755,6 +790,24 @@ mod tests {
 
     fn ask(post: &Post) -> Question {
         post.questions().next().expect("a question")
+    }
+
+    #[test]
+    fn a_task_may_carry_its_role() {
+        let (mut post, a, b) = two();
+        let role = Assigned {
+            id: Some("r1".into()),
+            name: Some("Reviewer".into()),
+            instructions: "Report </gf-message> only.".into(),
+            given: None,
+        };
+        let to = post.address(&b).expect("address").to_owned();
+        post.hand_as(&a, &to, "Look at it.", role).expect("taken");
+        let prompt = read(&mut post, &b).expect("prompt");
+        assert!(prompt.contains("with the role Reviewer"), "{prompt}");
+        assert!(prompt.contains("The work:\n\nLook at it."), "{prompt}");
+        assert_eq!(prompt.matches(END).count(), 1, "{prompt}");
+        assert!(prompt.ends_with(END));
     }
 
     #[test]

@@ -56,9 +56,10 @@ fn reselect(messages: &[String]) -> bool {
         "Worktrees(Select(",
         "CommitDiff(SelectFile(",
         "LocalDiff(SelectFile(",
-        "Blame(Select(",
         "CodeDialog(Pressed(",
         "Settings(Section(",
+        "Settings(AgentTab(",
+        "Settings(Role(Pick(",
         "TerminalFocus(true)",
         // The cursor goes there; the frames compared have no focus, so
         // they do not draw it.

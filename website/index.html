@@ -16,7 +16,7 @@
   <link rel="preconnect" href="https://fonts.googleapis.com">
   <link rel="preconnect" href="https://fonts.gstatic.com" crossorigin>
   <link href="https://fonts.googleapis.com/css2?family=Geist:wght@400;500;600&amp;family=Geist+Mono:wght@400;500&amp;display=swap" rel="stylesheet">
-  <link rel="stylesheet" href="site.css?v=12">
+  <link rel="stylesheet" href="site.css?v=13">
 </head>
 <body>
   <a class="skip" href="#main">Skip to content</a>
@@ -24,6 +24,7 @@
     <div class="wrap">
       <a class="brand" href="index.html"><img src="assets/gf-icon.png?v=3" alt="">gf</a>
       <nav aria-label="Main">
+        <a class="wide" href="#orchestration">Orchestration</a>
         <a class="wide" href="#agents">Agents</a>
         <a class="wide" href="#worktrees">Worktrees</a>
         <a class="wide" href="#git">Git client</a>
@@ -40,7 +41,7 @@
       <div class="wrap hero-grid">
         <div class="hero-copy">
           <h1>Agentic development in parallel worktrees</h1>
-          <p class="lede">gf is <b>a complete Git client</b>, built for working on many branches at once: each in its own worktree, with its own terminal and coding agent, all in one window from the first prompt to the merge.</p>
+          <p class="lede">gf is <b>a complete Git client</b>, built for working on many branches at once: each in its own worktree, with its own terminal and coding agent, all in one window from the first prompt to the merge. <a href="#orchestration">One agent can lead the others</a>: it splits the work and gets the results back.</p>
           <div class="install" data-install>
           <div class="install-tabs" role="group" aria-label="Platform">
             <button type="button" data-os="unix">macOS or Git Bash</button>
@@ -86,41 +87,91 @@
           </div>
         </div>
       </div>
-      <div class="wrap">
-        <figure class="shot">
-          <picture>
-            <source type="image/avif" media="(prefers-color-scheme: light)" srcset="assets/agents-light.avif">
-            <source type="image/avif" srcset="assets/agents.avif">
-            <img src="assets/agents.png" width="2560" height="1640" fetchpriority="high" alt="Claude Code running in the terminal of the feature/checkout worktree and asking to run npm test. The cards on the left show the agent of each worktree, and an open list at the bottom right lets you pick one of the three">
-          </picture>
-          <figcaption>Claude Code in <code>feature/checkout</code> asks to run the tests. The cards show what the other agents work on and how they stand, and the list, the most pressing first, takes you to any of them.</figcaption>
-        </figure>
-      </div>
     </div>
+
+    <section id="orchestration" class="tint">
+      <div class="wrap">
+        <div class="head">
+          <h2>Let one agent orchestrate the rest</h2>
+          <p>Ask an agent to split a task. It starts others, each on a branch and in a worktree of its own, and gets their results back. They need not be the same: Claude Code can lead Codex and Copilot CLI.</p>
+        </div>
+        <div class="team" role="img" aria-label="Claude Code on feature/checkout leads three agents. Each works on a branch that leaves feature/checkout: Codex is done with the tests, Copilot edits the receipt, and another Claude Code asks to run npm test">
+          <div class="leader" aria-hidden="true">
+            <p class="ask"><small>You ask</small>Split this: have Codex test the totals, Copilot build the receipt, and another Claude review the pricing.</p>
+            <div class="card" data-state="working">
+              <div class="row"><b>feature/checkout</b><span class="state ready">UNMERGED</span></div>
+              <div class="row base">main ← 3 unmerged</div>
+              <div class="agent">
+                <div class="row task"><i></i><b>Finish the checkout</b><small>now</small></div>
+                <p><em class="logo claude"></em><span>Read src/pricing.ts</span></p>
+              </div>
+            </div>
+          </div>
+          <svg viewBox="0 0 120 480" aria-hidden="true">
+            <g style="--c:var(--green)"><path d="M24 240C64 240 44 80 84 80H120"/><circle cx="88" cy="80" r="5"/></g>
+            <g style="--c:var(--cyan)"><path d="M24 240C64 240 44 400 84 400H120"/><circle cx="88" cy="400" r="5"/></g>
+            <g style="--c:var(--magenta)"><path d="M24 240H120"/><circle cx="88" cy="240" r="5"/></g>
+            <g style="--c:var(--blue)"><path d="M0 240H24"/><circle cx="24" cy="240" r="5"/></g>
+          </svg>
+          <div class="cards" aria-hidden="true">
+            <div class="card" data-state="done">
+              <div class="row"><b>feature/checkout-tests</b><span class="state ready">UNMERGED</span></div>
+              <div class="row base">feature/checkout ← 1 unmerged</div>
+              <div class="agent">
+                <div class="row task"><i></i><b>Test the totals</b><small>now</small></div>
+                <p><em class="logo codex"></em><span>The totals are covered</span></p>
+              </div>
+            </div>
+            <div class="card" data-state="working">
+              <div class="row"><b>feature/checkout-receipt</b><span class="state edit">EDITING</span></div>
+              <div class="row base">feature/checkout ← up to date</div>
+              <div class="agent">
+                <div class="row task"><i></i><b>Build the receipt</b><small>2m</small></div>
+                <p><em class="logo copilot"></em><span>Edit src/receipt.ts</span></p>
+              </div>
+            </div>
+            <div class="card" data-state="asking">
+              <div class="row"><b>feature/checkout-review</b><span class="state clean">CLEAN</span></div>
+              <div class="row base">feature/checkout ← up to date</div>
+              <div class="agent">
+                <div class="row task"><i></i><b>Review the pricing</b><small>now</small></div>
+                <p><em class="logo claude"></em><span>asks: npm test</span></p>
+              </div>
+            </div>
+          </div>
+        </div>
+        <ol class="flow three">
+          <li><b>It hands out the work</b>One agent has up to three others at work. Each can have a role, such as Tester. gf makes the worktrees and opens each in a tab, without taking you away from yours.</li>
+          <li><b>They write to each other</b>Claude can ask Codex, and the answer comes back by itself. After six messages without you, gf asks whether they may go on.</li>
+          <li><b>The results come back</b>Each answer goes to the agent that asked, with a list of the files that changed. The branches stay for you to compare and merge.</li>
+        </ol>
+        <p class="fine">Connecting an agent in Settings → AGENTS allows this; gf does not ask again for each start. A started agent has the permissions of your own settings for its CLI, so one that you set to never ask does not ask here either. A message from another agent carries no permission of yours. <a href="docs.html#together">How agents work together</a></p>
+      </div>
+    </section>
 
     <section id="agents">
       <div class="wrap">
         <div class="head">
           <h2>Run several agents without losing track</h2>
-          <p>Give each task a worktree of its own, and no agent overwrites another’s files. gf follows each one from the first prompt to the merge, and lets them hand each other work. It works with Claude Code, Codex, Copilot CLI and Antigravity CLI.</p>
+          <p>Give each task a worktree of its own, and no agent overwrites another’s files. gf follows each one from the first prompt to the merge, and lets <a href="#orchestration">one of them lead the others</a>. It works with Claude Code, Codex, Copilot CLI and Antigravity CLI.</p>
         </div>
+        <figure class="shot first">
+          <picture>
+            <source type="image/avif" media="(prefers-color-scheme: light)" srcset="assets/agents-light.avif">
+            <source type="image/avif" srcset="assets/agents.avif">
+            <img src="assets/agents.png" width="2560" height="1640" loading="lazy" alt="Claude Code running in the terminal of the feature/checkout worktree and asking to run npm test. The cards on the left show the agent of each worktree, and an open list at the bottom right lets you pick one of the three">
+          </picture>
+          <figcaption>Claude Code in <code>feature/checkout</code> asks to run the tests. The cards show what the other agents work on and how they stand, and the list, the most pressing first, takes you to any of them.</figcaption>
+        </figure>
         <ol class="keys">
-          <li><kbd>s</kbd><h3>Start one</h3><p>From a worktree’s card, in a new shell of that worktree. Or pick up a past session by its title, even one you ran in another terminal.</p></li>
+          <li><kbd>s</kbd><h3>Start one</h3><p>From a worktree’s card, in a new shell of that worktree. Give it a role, such as Reviewer, if you like. Agents that were open when you quit gf go on with their conversations at the next start.</p></li>
           <li><kbd>⌘⇧B</kbd><h3>Watch them all</h3><p>Every card lists its agents, with what each works on and how it stands: the tool it is running, the command it asks about, or the first line of its answer. Hover it to catch up: what you last asked, its answer and the files it changed.</p></li>
           <li><kbd>a</kbd><h3>Answer the one that asks</h3><p>Its tab is marked <code>?</code>. If gf is in the background, a macOS notification names it and a click takes you there. On Windows the taskbar button flashes.</p></li>
           <li><kbd>v</kbd><h3>Review its turn</h3><p>A diff of the files it changed between your prompt and its answer, apart from what was there before.</p></li>
           <li><kbd>c</kbd><h3>Compare with the base</h3><p>See everything the branch adds. The card warns you when another worktree changed the same files.</p></li>
           <li><kbd>m</kbd><h3>Merge and clean up</h3><p>The branch goes into its base. Tick one box to remove the worktree and the branch with it.</p></li>
         </ol>
-        <div class="lead">
-          <h3>Let one lead</h3>
-          <ol class="flow three">
-            <li><b>It hands out the work</b>Ask an agent to split a task. It starts others, of any of the four CLIs, each on a branch and in a worktree of its own.</li>
-            <li><b>They write to each other</b>Claude can ask Codex, and the answer comes back by itself. After six messages without you, gf asks whether they may go on.</li>
-            <li><b>The results come back</b>Each one’s answer goes to the agent that asked. The branches stay for you to compare and merge.</li>
-          </ol>
-        </div>
-        <p class="fine">Connect an agent once in Settings → AGENTS. gf asks before it adds its hook and its MCP server to the agent’s settings, and outside gf they do nothing. An agent that another one starts has the permissions of your own settings for it. Prompts and code stay in memory; only session ids, titles and folders are saved. <a href="docs.html#agents">How it works</a></p>
+        <p class="fine">Connect an agent once in Settings → AGENTS. gf asks before it adds its hook and its MCP server to the agent’s settings, and outside gf they do nothing. Prompts and code stay in memory; only session ids, titles, folders and roles are saved. <a href="docs.html#agents">How it works</a></p>
       </div>
     </section>
 

@@ -59,9 +59,12 @@ async fn typed(ui: &mut Ui, text: &str) {
 
 /// The text of the shown file as it was read.
 fn text(ui: &mut Ui) -> String {
-    use crate::feature::Feature;
     let tab = ui.app.active_tab_mut().expect("a tab");
-    let viewer = tab.files.viewer.as_mut().expect("a file");
+    text_in(tab.files.viewer.as_mut().expect("a file"))
+}
+
+fn text_in(viewer: &mut code_view::State) -> String {
+    use crate::feature::Feature;
     let _ = viewer.update(Code::SelectAll);
     match viewer.update(Code::Copy).output {
         Some(code_view::Output::Copy(text)) => text,
@@ -97,6 +100,30 @@ async fn files_opens_a_tab_with_the_folders_and_shows_the_picked_file() {
     let _ = ui.send(Message::CloseFiles).await;
     assert!(!ui.shows("≡ FILES"));
     assert_eq!(ui.app.tabs[0].git_view(), Some(Role::Commit));
+}
+
+/// `FILES` is the tab with every file, so what changed goes by another name.
+#[tokio::test]
+async fn lists_of_changed_files_are_titled_changes() {
+    let mut ui = Ui::open().await;
+    let _ = ui.send(Message::CodeView(Role::Local)).await;
+    assert!(ui.shows("CHANGES (") && !ui.shows("FILES ("));
+
+    let _ = ui.send(Message::CodeView(Role::Commit)).await;
+    let head = ui.fixture.repo.git(&["log", "-1", "--format=%s"]);
+    let _ = ui.click(&head).await;
+    assert!(ui.shows("CHANGES (") && !ui.shows("FILES ("));
+}
+
+#[tokio::test]
+async fn a_clean_working_tree_keeps_the_title_of_its_list() {
+    let mut ui = Ui::open().await;
+    ui.fixture.repo.git(&["reset", "-q", "--hard"]);
+    ui.fixture.repo.git(&["clean", "-fdq"]);
+    let _ = ui.send(Message::Key(Shortcut::Refresh)).await;
+    let _ = ui.send(Message::CodeView(Role::Local)).await;
+    assert!(ui.shows("✓ clean"));
+    assert!(ui.shows("─ CHANGES"));
 }
 
 #[tokio::test]
@@ -481,6 +508,67 @@ async fn blame_is_beside_the_text_of_a_drawing_in_the_viewers_window() {
     assert_eq!(shown(&ui), (true, false));
     let _ = ui.click("[ preview ]").await;
     assert_eq!(shown(&ui), (false, false));
+}
+
+/// `가격` and `café`, as editors wrote them before UTF-8, and no text.
+const LEGACY: [(&str, &[u8]); 3] = [
+    ("ko.txt", b"\xb0\xa1\xb0\xdd\n\xc7\xd2\xc0\xce\xb0\xa1\n"),
+    ("fr.txt", b"caf\xe9\n"),
+    ("data.bin", b"\x00\x01caf\xe9\n"),
+];
+
+async fn legacy() -> Ui {
+    let ui = Ui::open_with(|repo| {
+        for (name, bytes) in LEGACY {
+            std::fs::write(repo.path().join(name), bytes).expect("write");
+            repo.git(&["add", name]);
+        }
+        repo.git(&["commit", "-q", "-m", "Legacy files"]);
+    });
+    ui.await
+}
+
+#[tokio::test]
+async fn blame_shows_files_that_are_not_utf8() {
+    let mut ui = legacy().await;
+    let read = [
+        ("ko.txt", "가격\n할인가\n", "read only: EUC-KR"),
+        ("fr.txt", "café\n", "read only: windows-1252"),
+        ("data.bin", "", ""),
+    ];
+    for (name, text, note) in read {
+        let open = ui
+            .app
+            .open_blame(name.into(), gf_git::FileVersion::WorkTree);
+        let _ = ui.finish(open).await;
+        let viewer = ui.app.code_dialog.as_ref().expect("the window");
+        let binary = text.is_empty();
+        assert_eq!((viewer.can_blame(), viewer.can_edit()), (!binary, false));
+        assert_eq!(viewer.shown_blame().is_some(), !binary, "{name}");
+        if !binary {
+            assert!(ui.shows(note), "{name}");
+            let viewer = ui.app.code_dialog.as_mut().expect("the window");
+            assert_eq!(text_in(viewer), text);
+        }
+    }
+}
+
+#[tokio::test]
+async fn a_file_that_is_not_utf8_is_never_written() {
+    let mut ui = legacy().await;
+    let _ = ui.send(Message::ShowFiles).await;
+    for (name, bytes) in LEGACY {
+        select(&mut ui, name).await;
+        ui.settle();
+        send(&mut ui, Files::Viewer(Code::StartEdit)).await;
+        assert!(!viewer(&ui).editing(), "{name}");
+        typed(&mut ui, "é").await;
+        chord(&mut ui, Shortcut::Save).await;
+        let path = ui.app.tabs[0].repo.cwd().join(name);
+        assert_eq!(std::fs::read(path).expect("file"), bytes, "{name}");
+    }
+    select(&mut ui, "ko.txt").await;
+    assert_eq!(text(&mut ui), "가격\n할인가\n");
 }
 
 /// The line `pattern` finds in `path`, picked in Find in Files as a regex.
@@ -992,6 +1080,111 @@ async fn changed_and_new_files_have_a_code_that_follows_the_repository() {
     chord(&mut ui, Shortcut::Refresh).await;
     assert_eq!(code(&ui, "src/lib.rs"), Some('D'));
     assert_eq!(folder(&ui, "src"), None, "nothing in it to show for it");
+}
+
+/// `view file` on `path`, as `group` of the working tree lists it.
+async fn view_change(ui: &mut Ui, path: &str, group: Group) {
+    use crate::features::changes::{Message as Changes, Output};
+    let act = Changes::Act(Output::ViewFile(path.into(), group));
+    let _ = ui.send(Message::Changes(act)).await;
+    assert!(ui.app.code_dialog.is_none() && state(ui).shown);
+}
+
+#[tokio::test]
+async fn view_file_shows_the_version_that_was_listed() {
+    let mut ui = Ui::open_with(|repo| {
+        repo.write("a.txt", "staged version\n");
+        repo.write("b.txt", "only staged\n");
+        repo.git(&["add", "--", "a.txt", "b.txt"]);
+        repo.write("a.txt", "worktree version\n");
+        repo.git(&["rm", "--", "src/lib.rs"]);
+    })
+    .await;
+    let _ = ui.send(Message::CodeView(Role::Local)).await;
+
+    view_change(&mut ui, "a.txt", Group::Unstaged).await;
+    assert!(viewer(&ui).can_edit() && !viewer(&ui).other_version);
+    view_change(&mut ui, "b.txt", Group::Staged).await;
+    assert!(viewer(&ui).can_edit(), "not changed since: the file itself");
+
+    view_change(&mut ui, "a.txt", Group::Staged).await;
+    assert_eq!(text(&mut ui), "staged version\n");
+    assert!(viewer(&ui).other_version && !viewer(&ui).can_edit());
+    let _ = ui.click("[ current").await;
+    assert!(viewer(&ui).can_edit() && !viewer(&ui).other_version);
+
+    // Its row in the list and `e` go to the current one too.
+    view_change(&mut ui, "a.txt", Group::Staged).await;
+    select(&mut ui, "a.txt").await;
+    assert!(!viewer(&ui).other_version);
+    view_change(&mut ui, "a.txt", Group::Staged).await;
+    press(&mut ui, Key::Char('e')).await;
+    assert!(!viewer(&ui).other_version);
+
+    view_change(&mut ui, "src/lib.rs", Group::Staged).await;
+    assert!(text(&mut ui).contains("println!"), "as in HEAD");
+}
+
+#[tokio::test]
+async fn another_version_of_a_file_with_unsaved_edits_is_asked_about() {
+    let mut ui = Ui::open_with(|repo| {
+        repo.write("a.txt", "staged version\n");
+        repo.git(&["add", "--", "a.txt"]);
+        repo.write("a.txt", "worktree version\n");
+    })
+    .await;
+    view_change(&mut ui, "a.txt", Group::Unstaged).await;
+    send(&mut ui, Files::Viewer(Code::StartEdit)).await;
+    typed(&mut ui, "typed ").await;
+    view_change(&mut ui, "a.txt", Group::Staged).await;
+    assert_eq!(dialog_title(&ui), Some("Save changes"));
+    assert!(viewer(&ui).unsaved(), "nothing lost yet");
+    discard(&mut ui).await;
+    assert_eq!(text(&mut ui), "staged version\n");
+}
+
+#[tokio::test]
+async fn a_file_viewed_from_a_commit_opens_at_the_change() {
+    let mut ui = Ui::open_with(|repo| {
+        let lines: Vec<String> = (1..=300).map(|i| format!("line {i}")).collect();
+        repo.write("far.txt", &(lines.join("\n") + "\n"));
+        repo.commit_all("add far");
+        repo.write(
+            "far.txt",
+            &(lines.join("\n").replace("line 250", "new 250") + "\n"),
+        );
+        repo.commit_all("change far");
+    })
+    .await;
+    ui.scrolls = true;
+    let _ = ui.click("change far").await;
+    let _ = ui.right_click("far.txt").await;
+    let _ = ui.click("view file").await;
+    ui.settle();
+    assert!(viewer(&ui).other_version);
+    let labels: Vec<String> = ui.targets().into_iter().map(|t| t.label).collect();
+    let numbered = |n: &str| labels.iter().any(|label| label.trim() == n);
+    assert!(numbered("250") && !numbered("1"), "scrolled there");
+    assert_eq!(viewer(&ui).selected_line().as_deref(), Some("new 250"));
+}
+
+/// `GF_SHOT_DIR=<dir> cargo test -p gf-app shots_of_view_file_and_blame`.
+#[tokio::test]
+async fn shots_of_view_file_and_blame() {
+    let Some(dir) = shots() else { return };
+    let mut ui = Ui::open().await;
+    let _ = ui.click("second").await;
+    for (item, name) in [("view file", "view-file"), ("blame", "blame-window")] {
+        let _ = ui.right_click("a.txt").await;
+        let _ = ui.click(item).await;
+        for theme in ["dark", "studio-light", "studio-dark"] {
+            ui.app.set_theme(theme);
+            ui.settle();
+            ui.shoot(&dir, &format!("{name}-{theme}"));
+        }
+        ui.app.set_theme("dark");
+        let _ = ui.send(Message::CodeView(Role::Commit)).await;
+    }
 }
 
 #[tokio::test]

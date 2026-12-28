@@ -195,6 +195,12 @@ impl State {
         std::mem::take(&mut self.stale)
     }
 
+    /// Whether the file is one of the list; `None`: that is not read yet.
+    pub fn lists(&self, path: &Path) -> Option<bool> {
+        let listing = self.listing.as_ref()?;
+        Some(listing.index(path).is_some())
+    }
+
     pub fn selected(&self) -> Option<&Path> {
         self.selected.as_deref()
     }
@@ -528,8 +534,10 @@ impl Feature for State {
             Message::ToggleFolder(path) => self.toggle(path),
             Message::FocusFolder(path) => self.folder = Some(path),
             Message::Select(path) => {
-                // Back from a folder to the file on the right.
-                if self.selected.as_ref() == Some(&path) && self.viewer.is_some() {
+                // Back from a folder to the file on the right. The list is
+                // of the files as they are now: not for another version.
+                let current = self.viewer.as_ref().is_some_and(|v| !v.other_version);
+                if self.selected.as_ref() == Some(&path) && current {
                     self.folder = None;
                     return Update::none();
                 }
@@ -631,7 +639,9 @@ impl State {
     pub fn file_view<'a>(&'a self, cx: Cx<'a>) -> Element<'a, Message> {
         let t = cx.tokens;
         match &self.viewer {
-            Some(viewer) => viewer.tab_view(cx).map(Message::Viewer),
+            Some(viewer) => viewer
+                .tab_view(cx, self.lists(viewer.path()) == Some(true))
+                .map(Message::Viewer),
             None => widgets::panel_with_action(
                 t,
                 "FILE".into(),

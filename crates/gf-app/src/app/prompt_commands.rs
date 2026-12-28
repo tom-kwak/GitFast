@@ -41,9 +41,10 @@ impl GitInvocation {
 impl App {
     /// Applies a prompt input, surfacing parse errors and dispatching valid commands.
     pub(super) fn on_prompt(&mut self, m: prompt::Message) -> Task<Message> {
-        // Keys belong to the open menu or settings.
+        // Keys belong to the open menu or window.
         if self.menu.is_some()
             || self.settings_open
+            || self.new_session.is_some()
             || self.code_dialog.is_some()
             || self.dialog.is_some()
         {
@@ -86,7 +87,7 @@ impl App {
             // On the welcome screen the recent list is numbered: `2⏎` opens #2.
             PromptCommand::Git(args) if self.tabs.is_empty() && is_number(&args) => {
                 let n: usize = args[0].parse().unwrap_or(0);
-                match self.settings.repos.recent.get(n.wrapping_sub(1)).cloned() {
+                match self.state.recent.get(n.wrapping_sub(1)).cloned() {
                     Some(path) => self.update(Message::Open(path)),
                     None => {
                         self.flash(NoteKind::Error, format!("no recent repository #{n}"));
@@ -142,6 +143,7 @@ impl App {
                 self.menu_by_key = false;
                 open
             }
+            PromptCommand::ConnectAgents => self.ask_to_connect_agents(),
             PromptCommand::Messages => {
                 self.menu_by_key = true;
                 let open = self.open_message_menu();
@@ -204,19 +206,19 @@ impl App {
                     "file lists: T switches list / tree · ↑/↓ skip open folders · - folds the current folder · Enter unfolds".into(),
                 );
                 lines.push("⌘F find in history: commits by message or hash, files to see their history · ↑/↓ move · ⇥ commits / files · Enter opens · Esc closes".into());
-                lines.push("diff f shows the entire file (diff view) · w ignores whitespace changes · working tree e opens the file in the Files tab · . then v opens the full file · diff view s inline / side by side · code view ⌘A select all · ⌘C copy · Esc close".into());
+                lines.push("diff f shows the entire file (diff view) · w ignores whitespace changes · working tree e opens the file in the Files tab · . then v opens the full file in the Files tab, b its blame · diff view s inline / side by side · code view ⌘A select all · ⌘C copy · Esc close".into());
                 lines.push("working tree ⌘-click / ⇧-click / ⇧↑/↓ selects several files · ⌘A all · right-click, Space or d acts on all · Esc clears".into());
-                lines.push("file viewer / blame ⌘F find · Enter / ⌘G next · ⇧Enter / ⌘⇧G previous · Esc closes search".into());
+                lines.push("file viewer ⌘F find · Enter / ⌘G next · ⇧Enter / ⌘⇧G previous · Esc closes search".into());
                 lines.push("file viewer ⌥⌘B blame beside the lines · click a commit to find it in the history".into());
                 lines.push("file viewer click the text or e to edit a working tree file · ⌘S save · ⌘Z / ⌘⇧Z undo/redo · ⇥ / ⇧⇥ indent · Esc back to viewing".into());
-                lines.push("files tab click the text or Enter to type · Esc back to the list, edits stay · images are previewed".into());
+                lines.push("files tab click the text or Enter to type · e from an older version to the current file · Esc back to the list, edits stay · images are previewed".into());
                 lines.push("⌘⇧F find in files · ↑/↓ matches · Enter opens the line (Esc comes back) · ⌘⏎ editor · ⌥⌘C/W/R case/word/regex · ⇥ file mask · Esc closes".into());
                 lines.push("conflict resolver: 1/2/3 use ours/theirs/both · [/] previous/next conflict · p/n previous/next difference · j next unresolved · e edit block · b show its base · f edit result · ⌘Z / ⌘⇧Z undo/redo a choice · ⏎ continue once all are staged · ↑/↓ PgUp/PgDn scroll · Esc closes".into());
                 lines.push(
                     "click a ref for its history · click diff lines to stage just those".into(),
                 );
                 self.log.note(NoteKind::Info, "help", lines);
-                self.settings.appearance.show_command_log = true;
+                self.state.layout.show_command_log = true;
                 operation::focus(PROMPT_ID)
             }
             PromptCommand::Confirms { reset: true } => {
@@ -241,7 +243,7 @@ impl App {
                     l
                 };
                 self.log.note(NoteKind::Info, "confirmations", lines);
-                self.settings.appearance.show_command_log = true;
+                self.state.layout.show_command_log = true;
                 Task::none()
             }
             PromptCommand::Worktrees => self.on_shortcut(Shortcut::RefsMode),
@@ -291,7 +293,7 @@ impl App {
                     |t| t.repo.cwd().display().to_string(),
                 );
                 self.log.note(NoteKind::Info, "pwd", vec![text]);
-                self.settings.appearance.show_command_log = true;
+                self.state.layout.show_command_log = true;
                 Task::none()
             }
             PromptCommand::Quit => self.request_quit(),
@@ -333,7 +335,7 @@ impl App {
             cmd = cmd.repo(id);
         }
         let runner = self.runner.clone();
-        if !self.settings.appearance.show_command_log {
+        if !self.state.layout.show_command_log {
             self.flash(NoteKind::Info, "running… output in the command log (⌘J)");
         }
         Task::perform(

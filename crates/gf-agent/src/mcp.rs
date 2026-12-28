@@ -150,7 +150,7 @@ fn tools() -> Value {
             "description": "Lists the other AI agents working in this repository's worktrees: \
                             their addresses, what they work on and whether they are busy. Also \
                             the branches that have a worktree, and the agents start_agent can \
-                            start.",
+                            start with the roles it can give them.",
             "inputSchema": nothing,
             "annotations": {"readOnlyHint": true, "openWorldHint": false},
         },
@@ -215,6 +215,12 @@ fn tools() -> Value {
                         "description": "The branch a new branch starts from. Your own when left \
                                         out.",
                     },
+                    "role": {
+                        "type": "string",
+                        "description": "The name of one of the roles the user keeps in gf, which \
+                                        it starts with; list_agents tells them. It grants no \
+                                        permission. No role when left out.",
+                    },
                 },
                 "required": ["branch", "agent", "task"],
                 "additionalProperties": false,
@@ -277,6 +283,7 @@ fn tool(name: &str, arguments: &Value) -> Result<Tool, NoCall> {
                 agent: text("agent").ok_or(NoCall::Arguments("`agent` is missing."))?,
                 task: text("task").ok_or(NoCall::Arguments("`task` is missing."))?,
                 from: text("from").filter(|from| !from.trim().is_empty()),
+                role: text("role").filter(|role| !role.trim().is_empty()),
             })
         }
         "stop_agent" => {
@@ -443,6 +450,30 @@ mod tests {
             Some(Tool::StopAgent { agent })
         );
         assert_eq!(stop(json!({})), None);
+    }
+
+    #[test]
+    fn a_start_may_name_a_role() {
+        let start = |arguments: Value| {
+            let message = call("start_agent", &arguments, &Value::Null);
+            match exchange(&server(&CLAUDE), &message).1 {
+                Some(Call {
+                    tool: Tool::StartAgent { role, .. },
+                    ..
+                }) => role,
+                other => panic!("no start: {other:?}"),
+            }
+        };
+        let mut arguments = json!({"branch": "fix/a", "agent": "codex", "task": "Fix it."});
+        assert_eq!(start(arguments.clone()), None);
+        arguments["role"] = "Reviewer".into();
+        assert_eq!(start(arguments.clone()).as_deref(), Some("Reviewer"));
+        arguments["role"] = " ".into();
+        assert_eq!(start(arguments), None);
+        let tools = tools();
+        let schema = &tools[2]["inputSchema"];
+        assert!(schema["properties"]["role"].is_object());
+        assert_eq!(schema["required"], json!(["branch", "agent", "task"]));
     }
 
     #[test]

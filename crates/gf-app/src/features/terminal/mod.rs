@@ -11,6 +11,7 @@ mod input;
 mod list;
 mod pace;
 mod place;
+mod role;
 mod scrollbar;
 
 pub use list::NEW_KEY;
@@ -30,6 +31,7 @@ use iced_term::{
 use crate::{platform, theme::Tokens};
 
 pub use place::{Label, Place, locate};
+pub use role::Role;
 
 /// Clicks on the list and the panel header.
 #[derive(Debug, Clone, PartialEq, Eq)]
@@ -71,6 +73,13 @@ pub enum Message {
         key: &'static str,
         session: String,
         cwd: PathBuf,
+        /// What the role it began with needs.
+        role: Option<Box<gf_agent::role::Prepared>>,
+    },
+    /// Start the agent `key` with a role.
+    AgentAs {
+        key: &'static str,
+        role: Box<gf_agent::role::Prepared>,
     },
     /// Show the agent's shell `id`, whichever tab it is in.
     ShowAgent(u64),
@@ -160,6 +169,18 @@ impl Resumed {
     }
 }
 
+/// An agent that is open ([`State::open_agents`]).
+#[derive(Debug, Clone, Copy, PartialEq, Eq)]
+pub struct Open<'a> {
+    /// Its provider's key.
+    pub key: &'static str,
+    pub session: &'a str,
+    /// Its shell is the one shown.
+    pub front: bool,
+    /// Its shell is in one split with that of the agent before it.
+    pub beside: bool,
+}
+
 /// What the user left in the input of the agent in a shell, as far as the
 /// keys tell: gf must not add to it (docs/AI_INTEGRATION.md §12.3).
 #[derive(Debug, Clone, Copy, PartialEq, Eq)]
@@ -219,7 +240,7 @@ const MESSAGE_RETURNS: u8 = 5;
 /// typed: its closing tag, of which a narrow terminal may have wrapped the
 /// start, or what agents show in place of a long paste.
 fn ends_message(input: &str) -> bool {
-    let end = gf_agent::mail::END;
+    let ends = [gf_agent::mail::END, gf_agent::role::END];
     // `> ` is an empty input: a tag wrapped to its last character has no
     // space behind it.
     if input.trim_start() == ">" {
@@ -227,8 +248,8 @@ fn ends_message(input: &str) -> bool {
     }
     let input = input.trim_end();
     let last = input.split_whitespace().next_back().unwrap_or_default();
-    last.ends_with(end)
-        || (last.len() > 1 && end.ends_with(last))
+    ends.iter()
+        .any(|end| last.ends_with(end) || (last.len() > 1 && end.ends_with(last)))
         || (input.ends_with(']') && input.contains("[Paste"))
 }
 
@@ -276,6 +297,8 @@ pub struct Session {
     agent_number: Option<String>,
     /// What that agent says it works on, from its terminal title.
     agent_title: Option<String>,
+    /// The role the agent in it was started with.
+    role: Option<Role>,
     /// That title says the agent is at work ([`gf_agent::title::busy`]).
     title_busy: bool,
     /// What its agent last reported of itself, for one that does so to its
@@ -451,6 +474,9 @@ impl Session {
             }
             self.agent_title = None;
             self.title_busy = false;
+            if let Some(role) = &mut self.role {
+                role.at_shell();
+            }
             // Killed, it had no time to take its report back: the next agent
             // here must not show it.
             self.status = None;
@@ -464,7 +490,26 @@ impl Session {
         if let Some(resumed) = &mut self.resumed {
             resumed.ran |= program == Some(resumed.key);
         }
+        if let (Some(role), Some(program)) = (&mut self.role, program) {
+            role.runs(program);
+        }
         true
+    }
+
+    /// The session (provider key, id) of the agent in it, or of the one it
+    /// was told to continue while that is there or about to be.
+    fn open_session(&self) -> Option<(&'static str, &str)> {
+        if let Some(agent) = &self.agent {
+            return Some((agent.provider.key, &agent.id));
+        }
+        let resumed = self.resumed.as_ref()?;
+        let there = match self.foreground {
+            Foreground::Program(_) => true,
+            Foreground::Shell => !resumed.over(),
+            // Heard of and without a session now: it ended.
+            Foreground::Unknown => !resumed.ran,
+        };
+        there.then_some((resumed.key, &resumed.session))
     }
 
     /// The AI agent running in it, when its hooks reach gf.
@@ -599,6 +644,7 @@ impl Session {
             kind,
             prompt: None,
             call: None,
+            same_program: None,
             // A hook that ran before may still be on its way.
             sent: Some(gf_agent::transport::now()),
         })
@@ -643,7 +689,7 @@ impl Session {
     /// whose hooks report to gf, the only ones a card shows before their
     /// first event.
     fn agent_card(&self, connected: &[&str]) -> Option<crate::features::worktrees::AgentCard> {
-        use crate::features::worktrees::{AgentCard, AgentState, Recap};
+        use crate::features::worktrees::{AgentCard, AgentState, CardSubagent, Recap};
         use gf_agent::Activity;
         let Some(agent) = self.agent.as_ref() else {
             return self.quiet_agent_card(connected);
@@ -652,7 +698,17 @@ impl Session {
         // The task has a line of its own: this one is what happens now.
         let (state, status) = match &agent.activity {
             Activity::Asking(ask) => (AgentState::Asking, Some(ask.text().to_owned())),
-            Activity::Working => (AgentState::Working, agent.tool.clone()),
+            Activity::Working => {
+                // Its turn is over: only the background keeps it at work.
+                let waited = agent.running_subagents();
+                let status = if !agent.in_turn() && waited > 0 {
+                    let waited = crate::widgets::format::count(waited as u64, "subagent");
+                    Some(format!("waits for {waited}"))
+                } else {
+                    agent.tool.clone()
+                };
+                (AgentState::Working, status)
+            }
             Activity::Waiting if self.done => (AgentState::Done, answer()),
             Activity::Waiting => (AgentState::Waiting, answer()),
             Activity::Ended => return None,
@@ -660,7 +716,20 @@ impl Session {
         let turn = matches!(state, AgentState::Done | AgentState::Waiting)
             .then(|| self.turn.changes())
             .flatten();
+        // Finished ones stay while it works, so that rows do not move.
+        let subagents = if matches!(state, AgentState::Working | AgentState::Asking) {
+            let subagents = agent.subagents.iter().map(|s| CardSubagent {
+                kind: s.kind.clone(),
+                tool: s.tool.clone(),
+                running: s.running,
+            });
+            subagents.collect()
+        } else {
+            Vec::new()
+        };
         let (steps, step_count) = agent.steps();
+        let role = self.role.as_ref();
+        let role = role.and_then(|r| r.label(agent.provider.key, Some(&agent.id)));
         let recap = Recap {
             asked: agent.prompt.clone(),
             answer: agent
@@ -679,7 +748,7 @@ impl Session {
             state,
             task: self.agent_title.clone(),
             status: status.unwrap_or_default(),
-            subagents: agent.running_subagents(),
+            subagents,
             since: agent.since,
             recap,
             turn_files: turn.as_ref().and(self.turn.files),
@@ -688,6 +757,7 @@ impl Session {
             address: None,
             elsewhere: false,
             started_by: None,
+            role,
         })
     }
 
@@ -726,7 +796,7 @@ impl Session {
             state,
             task: self.agent_title.clone(),
             status,
-            subagents: 0,
+            subagents: Vec::new(),
             since: self.quiet_since,
             recap: crate::features::worktrees::Recap::default(),
             turn_files: None,
@@ -735,6 +805,7 @@ impl Session {
             address: None,
             elsewhere: false,
             started_by: None,
+            role: self.role.as_ref().and_then(|r| r.label(provider.key, None)),
         })
     }
 
@@ -1008,6 +1079,8 @@ pub struct State {
     pub status: Option<String>,
     /// The input method is composing (its ⏎ / Esc are its own).
     pub composing: bool,
+    /// The role of the agent that the next shell is started for.
+    next_role: Option<Role>,
 }
 
 /// Where a divider drag started: the shells either side, their widths and
@@ -1078,10 +1151,10 @@ pub struct Launch<'a> {
     pub option_as_meta: bool,
     /// Where agents' hooks reach gf (`GF_AGENT_SOCKET`), when it listens.
     pub agent_socket: Option<&'a Path>,
-    /// The list of shells is narrowed (`appearance.terminal_list_narrow`):
+    /// The list of shells is narrowed (`layout.terminal_list_narrow`):
     /// what it takes from a new shell's width.
     pub narrow_list: bool,
-    /// The terminal shows in the main area (`appearance.terminal_in_tab`),
+    /// The terminal shows in the main area (`layout.terminal_in_tab`),
     /// else in the bottom panel.
     pub in_tab: bool,
 }
@@ -1280,6 +1353,7 @@ impl State {
         split: Option<(u64, usize)>,
     ) -> Task<M> {
         self.show(launch.in_tab);
+        let role = self.next_role.take();
         match start(launch, folder, layout) {
             Ok(term) => {
                 let id = term.id;
@@ -1309,6 +1383,7 @@ impl State {
                         agent: None,
                         agent_number: None,
                         agent_title: None,
+                        role,
                         title_busy: false,
                         status: None,
                         reported_turn: None,
@@ -1339,7 +1414,8 @@ impl State {
     /// its prompt runs the line as if typed there, and the shell stays
     /// when the program ends.
     pub fn spawn_running<M: 'static>(&mut self, launch: &Launch<'_>, line: &str) -> Task<M> {
-        self.spawn_running_in(launch, launch.directory, line).1
+        self.spawn_running_in(launch, launch.directory, line, None)
+            .1
     }
 
     /// As [`Self::spawn_running`], for the `line` that continues `session`
@@ -1352,8 +1428,14 @@ impl State {
         line: &str,
     ) -> Task<M> {
         let folder = if cwd.is_dir() { cwd } else { launch.directory };
-        let (started, shown) = self.spawn_running_in(launch, folder, line);
-        if let Some(s) = self.sessions.iter_mut().find(|s| Some(s.id) == started) {
+        let (started, shown) = self.spawn_running_in(launch, folder, line, None);
+        self.resumes(started, key, session);
+        shown
+    }
+
+    /// Notes which session the agent in the shell `id` is to continue.
+    fn resumes(&mut self, id: Option<u64>, key: &'static str, session: String) {
+        if let Some(s) = self.sessions.iter_mut().find(|s| Some(s.id) == id) {
             s.resumed = Some(Resumed {
                 key,
                 session,
@@ -1361,19 +1443,24 @@ impl State {
                 ran: false,
             });
         }
-        shown
     }
 
     /// The new shell's id (`None`: it did not start) and showing it.
+    /// `beside`: the shell it is split off.
     fn spawn_running_in<M: 'static>(
         &mut self,
         launch: &Launch<'_>,
         folder: &Path,
         line: &str,
+        beside: Option<u64>,
     ) -> (Option<u64>, Task<M>) {
         let before = self.sessions.len();
         let layout = self.next_layout(launch, 1);
-        let shown = self.start_at(launch, folder, layout, None);
+        let split = beside.and_then(|id| {
+            let at = self.sessions.iter().position(|s| s.id == id)?;
+            Some((self.sessions[at].group, at + 1))
+        });
+        let shown = self.start_at(launch, folder, layout, split);
         let started = self.selected.filter(|_| self.sessions.len() > before);
         if let Some(id) = started {
             let mut input = line.as_bytes().to_vec();
@@ -1387,10 +1474,37 @@ impl State {
     /// is on screen stays, with a TERMINAL tab to find the shell by. Returns
     /// the shell.
     pub fn spawn_behind(&mut self, launch: &Launch<'_>, line: &str) -> Option<u64> {
+        self.spawn_behind_in(launch, launch.directory, line, None)
+    }
+
+    /// As [`Self::spawn_behind`], for the `line` that continues the session
+    /// of `agent`, which was open when gf ended. `beside`: the shell of the
+    /// one it was split off.
+    pub fn reopen(
+        &mut self,
+        launch: &Launch<'_>,
+        (key, session): (&'static str, String),
+        cwd: &Path,
+        line: &str,
+        beside: Option<u64>,
+    ) -> Option<u64> {
+        let folder = if cwd.is_dir() { cwd } else { launch.directory };
+        let started = self.spawn_behind_in(launch, folder, line, beside);
+        self.resumes(started, key, session);
+        started
+    }
+
+    fn spawn_behind_in(
+        &mut self,
+        launch: &Launch<'_>,
+        folder: &Path,
+        line: &str,
+        beside: Option<u64>,
+    ) -> Option<u64> {
         let place = std::mem::take(&mut self.placement);
         let shown = self.selected;
         // The keyboard stays where it is: the task that moves it is dropped.
-        let (started, _) = self.spawn_running_in::<()>(launch, launch.directory, line);
+        let (started, _) = self.spawn_running_in::<()>(launch, folder, line, beside);
         if let Some(shown) = shown {
             let _ = self.select::<()>(shown);
         }
@@ -1425,6 +1539,22 @@ impl State {
                 gf_agent::Activity::Waiting | gf_agent::Activity::Ended
             );
             Some((agent.provider.key, agent.id.as_str(), busy))
+        })
+    }
+
+    /// The agents that are open, as the list has them: those in a shell, and
+    /// those told to continue a session that have not said a word yet.
+    pub fn open_agents(&self) -> impl Iterator<Item = Open<'_>> {
+        let mut group = None;
+        self.sessions.iter().filter_map(move |s| {
+            let (key, session) = s.open_session()?;
+            let beside = group.replace(s.group) == Some(s.group);
+            Some(Open {
+                key,
+                session,
+                front: self.selected == Some(s.id),
+                beside,
+            })
         })
     }
 
@@ -1816,6 +1946,15 @@ impl State {
         if let Some(resumed) = s.resumed.as_mut().filter(|r| r.key == provider.key) {
             resumed.ran = true;
         }
+        if event.subagent.is_none()
+            && let Some(role) = &mut s.role
+        {
+            if s.foreground == Foreground::Unknown {
+                role.heard_blind(provider.key, event, now);
+            } else if event.kind != gf_agent::EventKind::SessionEnded {
+                role.heard(provider.key, &event.session);
+            }
+        }
         if event.kind == gf_agent::EventKind::SessionEnded {
             let removed = s
                 .agent
@@ -2167,6 +2306,59 @@ impl State {
             s.draft = Draft::Empty;
             s.message = Pending::Typed;
         }
+    }
+
+    /// The next shell is started for an agent with this role.
+    pub fn give_role(&mut self, role: Role) {
+        self.next_role = Some(role);
+    }
+
+    /// The role of the agent in shell `id` that goes with its `session`.
+    pub fn role_of(&self, id: u64, agent: &str, session: &str) -> Option<gf_agent::role::Assigned> {
+        let role = self.session(id)?.role.as_ref()?;
+        role.of_session(agent, session)
+    }
+
+    /// The shells whose role gf has still to type: the shell, what to type,
+    /// since when, and whether the user was told that it waits.
+    pub fn unsent_roles(&self) -> impl Iterator<Item = (u64, &str, Instant, bool)> {
+        self.sessions.iter().filter_map(|s| {
+            let unsent = s.role.as_ref()?.unsent()?;
+            Some((s.id, unsent.text.as_str(), unsent.since, unsent.told))
+        })
+    }
+
+    /// The role of shell `id` waits and the user was told, or it was typed
+    /// (`sent`).
+    pub fn role_waited(&mut self, id: u64, sent: bool) {
+        let role = self.sessions.iter_mut().find(|s| s.id == id);
+        if let Some(role) = role.and_then(|s| s.role.as_mut()) {
+            if sent {
+                role.sent();
+            } else {
+                role.tell();
+            }
+        }
+    }
+
+    /// Takes away the role of shell `id` when another agent than its own is
+    /// there, and returns its name: that one must not be told it.
+    pub fn drop_foreign_role(&mut self, id: u64) -> Option<String> {
+        let s = self.sessions.iter_mut().find(|s| s.id == id)?;
+        let hooked = s.agent.as_ref().map(|a| a.provider);
+        let agent = hooked.or_else(|| s.agent_program())?;
+        let role = s.role.take_if(|r| !r.is_for(agent.key))?;
+        Some(role.name().to_owned())
+    }
+
+    /// Takes away the roles that were not typed before their agent ended,
+    /// and returns their names.
+    pub fn roles_missed(&mut self) -> Vec<String> {
+        let missed = self.sessions.iter_mut().filter_map(|s| {
+            let role = s.role.take_if(|r| r.missed())?;
+            Some(role.name().to_owned())
+        });
+        missed.collect()
     }
 
     /// Whether a message typed into shell `id` still waits for its Return.
@@ -2616,6 +2808,7 @@ impl State {
             kind: gf_agent::EventKind::SessionStarted,
             prompt: None,
             call: None,
+            same_program: None,
             sent: None,
         };
         self.agent_event(id, provider, &event, true, Instant::now());
@@ -3811,8 +4004,75 @@ mod tests {
             kind,
             prompt: None,
             call: None,
+            same_program: None,
             sent: None,
         }
+    }
+
+    /// Where gf cannot see what runs in a shell (Windows), the agent's own
+    /// events tell whether its program went on to another session.
+    #[test]
+    fn a_role_ends_with_its_program_where_gf_cannot_see_that() {
+        use gf_agent::provider::{CLAUDE, CODEX, COPILOT};
+        const LONG: Duration = Duration::from_secs(5);
+        const SOON: Duration = Duration::from_millis(100);
+        // The role of the session "b", which follows "a" in the shell.
+        let second = |provider: &'static gf_agent::Provider, seen: bool, events: &[_]| {
+            let (mut state, ids) = three_shells();
+            let role = gf_agent::role::Assigned::written("x");
+            let shell = &mut state.sessions[0];
+            shell.role = Some(Role::new(provider.key, role, false, None));
+            shell.foreground = if seen {
+                Foreground::Program(Some(provider.key.into()))
+            } else {
+                Foreground::Unknown
+            };
+            let mut now = Instant::now();
+            let first = ("a", "SessionStart", "startup", SOON);
+            for (session, name, why, after) in std::iter::once(&first).chain(events) {
+                now += *after;
+                let payload = serde_json::json!({
+                    "session_id": session, "hook_event_name": name, "source": why, "reason": why,
+                    "transcript_path": "/t.jsonl", "cwd": "/r",
+                });
+                let payload = payload.to_string();
+                let event = gf_agent::event::parse(provider, payload.as_bytes()).expect("event");
+                state.agent_event(ids[0], provider, &event, true, now);
+            }
+            state.role_of(ids[0], provider.key, "b").is_some()
+        };
+        let quit = ("a", "SessionEnd", "prompt_input_exit", SOON);
+        let clear = ("a", "SessionEnd", "clear", SOON);
+        let ends = ("a", "SessionEnd", "whatever", SOON);
+        let prompt = ("b", "UserPromptSubmit", "", SOON);
+        // Quit, and started by hand: also when that is quick.
+        for after in [SOON, LONG] {
+            let new = ("b", "SessionStart", "startup", after);
+            assert!(!second(&CLAUDE, false, &[quit, new, prompt]));
+            assert!(!second(&CLAUDE, false, &[ends, new, prompt]));
+            // What the system tells counts, where it does.
+            assert!(second(&CLAUDE, true, &[quit, new, prompt]));
+        }
+        // `/clear`, also when gf hears of it the other way round.
+        let new = ("b", "SessionStart", "clear", SOON);
+        assert!(second(&CLAUDE, false, &[clear, new, prompt]));
+        assert!(second(&CLAUDE, false, &[new, clear, prompt]));
+        // One that does not say why it ended: by whether another follows.
+        let new = |after| ("b", "SessionStart", "new", after);
+        assert!(second(&COPILOT, false, &[ends, new(SOON), prompt]));
+        assert!(!second(&COPILOT, false, &[ends, new(LONG), prompt]));
+        // Codex tells of no end. Unless it says so, it may be another one.
+        assert!(second(
+            &CODEX,
+            false,
+            &[("b", "SessionStart", "clear", LONG)]
+        ));
+        assert!(!second(
+            &CODEX,
+            false,
+            &[("b", "SessionStart", "startup", LONG)]
+        ));
+        assert!(!second(&CODEX, false, &[prompt]));
     }
 
     /// Feeds shell `id` the events of an agent out of sight; whether it
@@ -4197,6 +4457,45 @@ mod tests {
             (PromptSubmitted, None),
             (TurnAborted { message: None }, None),
         ]));
+    }
+
+    #[test]
+    fn a_card_lists_the_subagents_while_its_agent_works_or_asks() {
+        use crate::features::worktrees::AgentState;
+        use gf_agent::EventKind::*;
+        let (mut state, ids) = three_shells();
+        let mut send = |kind, sub: Option<&str>| {
+            state.agent_event(
+                ids[0],
+                &gf_agent::provider::CLAUDE,
+                &hook(kind, sub),
+                false,
+                Instant::now(),
+            );
+            let card = state.agent_cards(&[]).next().expect("card");
+            let running: Vec<_> = card.subagents.iter().map(|s| s.running).collect();
+            (card.state, card.status, running)
+        };
+        let working = AgentState::Working;
+        send(PromptSubmitted, None);
+        send(SubagentStarted, Some("a"));
+        send(SubagentStarted, Some("b"));
+        let in_turn = send(SubagentStopped { message: None }, Some("a"));
+        assert_eq!(in_turn, (working, String::new(), vec![false, true]));
+        let asks = send(PermissionAsked(None), None);
+        assert_eq!((asks.0, asks.2), (AgentState::Asking, vec![false, true]));
+        send(Answered, None);
+        let waits = send(TurnEnded { message: None }, None);
+        assert_eq!(
+            waits,
+            (working, "waits for 1 subagent".into(), vec![false, true])
+        );
+        let two = send(SubagentStarted, Some("c"));
+        assert_eq!(two.1, "waits for 2 subagents");
+        send(SubagentStopped { message: None }, Some("b"));
+        let rest = send(SubagentStopped { message: None }, Some("c"));
+        assert!(matches!(rest.0, AgentState::Done | AgentState::Waiting));
+        assert!(rest.2.is_empty(), "folded at rest");
     }
 
     #[test]

@@ -4,26 +4,14 @@
 use std::time::{Duration, Instant};
 
 use gf_agent::call::{Call, Caller, Replier, Reply, Tool};
-use gf_agent::install::HookState;
 use gf_agent::register::ServerState;
 use iced_term::BackendCommand;
 use iced_term::Event::BackendCall;
 
+use super::agent_role_tests::row;
 use super::ui_sweep::Ui;
 use super::*;
-use crate::features::settings_view::{AgentRow, Probe};
-
-fn row(key: &str) -> AgentRow {
-    AgentRow {
-        provider: gf_agent::provider::find(key).expect("provider"),
-        file: PathBuf::from("settings.json"),
-        found: true,
-        hook: Probe::Known(HookState::Installed("gf-agent-hook".into())),
-        after_install: None,
-        additional_hook_file: None,
-        messages: Probe::Known(ServerState::Registered("gf-agent-mcp".into())),
-    }
-}
+use crate::features::settings_view::Probe;
 
 /// The shell that `shortcut` opens.
 async fn open_shell(ui: &mut Ui, shortcut: Shortcut) -> u64 {
@@ -283,9 +271,11 @@ fn text_that_is_deleted_again_holds_nothing_back() {
 }
 
 /// A line that runs `cat` as a program called `name`, at the empty prompt
-/// of an agent, and the folder that program is in.
+/// of an agent, and the folder that program is in. Unlike an agent it reads by
+/// the line, and a terminal never hands it one of more than 1 KiB: a role or a
+/// message typed to it has to be shorter, which gf's sample roles are not.
 #[cfg(target_os = "macos")]
-fn stand_in(name: &str) -> (tempfile::TempDir, String) {
+pub(super) fn stand_in(name: &str) -> (tempfile::TempDir, String) {
     let bin = tempfile::tempdir().expect("folder");
     let program = bin.path().join(name);
     std::fs::copy("/bin/cat", &program).expect("copy");
@@ -635,7 +625,7 @@ async fn enabling_an_agent_enables_its_messages_too() {
     ui.app.settings.confirm.skip("agent-hook");
     let _ = ui.send(set(true)).await;
     assert_eq!(read(), "model = \"m\"\n", "asked first");
-    assert!(ui.shows("list_agents, send_message"));
+    assert!(ui.shows("message and start other agents without asking you"));
     let _ = ui.send(Message::Dialog(dialog::Message::Submit)).await;
     let placed = ui.app.paths.data_dir().join("bin").join("gf-agent-mcp");
     assert!(placed.is_file());
@@ -701,7 +691,7 @@ async fn settings_offer_to_allow_the_tools_that_are_not() {
 
     std::fs::write(&settings, "{\"model\": \"m\"}").expect("settings");
     ui.click("Allow").await;
-    assert!(!ui.shows("Add gf's hook"), "the hook is there");
+    assert!(ui.shows("Adds what gf is missing"), "the hook is there");
     let _ = ui.send(Message::Dialog(dialog::Message::Submit)).await;
     let text = std::fs::read_to_string(&settings).expect("settings");
     assert!(
@@ -915,20 +905,62 @@ fn shots_of_agent_tree() {
                     "PermissionRequest",
                     "git push",
                 ),
+                // On the main tree's card, subagents are only counted.
+                ("claude", "main", "Main review", "PreToolUse", "ls"),
             ];
-            let tree = |name: &str| base.join(name);
+            let main = two
+                .ui
+                .fixture
+                .repo
+                .path()
+                .canonicalize()
+                .expect("real path");
+            let tree = |name: &str| match name {
+                "main" => main.clone(),
+                name => base.join(name),
+            };
             for (n, (key, place, task, event, command)) in agents.into_iter().enumerate() {
                 let shell = open_shell(&mut two.ui, Shortcut::NewTerminal).await;
                 let shells = &mut two.ui.app.tabs[0].terminal;
                 shells.show_session(shell, key, &format!("shot{n}"));
-                for raw in [
+                let mut events = vec![
                     serde_json::json!({"hook_event_name": "UserPromptSubmit", "prompt": task}),
                     serde_json::json!({
                         "hook_event_name": event,
                         "tool_name": "Bash",
                         "tool_input": {"command": command},
                     }),
-                ] {
+                ];
+                // Subagent lines: more than fit, and one whose turn is over.
+                let sub = |id: usize, kind: &str, event: &str| {
+                    serde_json::json!({
+                        "hook_event_name": event,
+                        "agent_id": format!("sub{id}"),
+                        "agent_type": kind,
+                        "tool_name": "Bash",
+                        "tool_input": {"command": "rg 'a long pattern that is cut' src/checkout"},
+                    })
+                };
+                if n == 1 {
+                    let kinds = ["Review pricing rules", "Explore", "general-purpose"];
+                    for (id, kind) in kinds.into_iter().chain(["Explore", "Plan"]).enumerate() {
+                        events.push(sub(id, kind, "SubagentStart"));
+                    }
+                    for id in [1, 3, 4] {
+                        events.push(sub(id, "Explore", "SubagentStop"));
+                    }
+                    events.push(sub(2, "general-purpose", "PreToolUse"));
+                }
+                if n == 6 {
+                    events.push(sub(0, "Explore", "SubagentStart"));
+                    events.push(sub(1, "Plan", "SubagentStart"));
+                    events.push(sub(1, "Plan", "SubagentStop"));
+                }
+                if n == 2 {
+                    events.push(sub(0, "Explore", "SubagentStart"));
+                    events.push(serde_json::json!({"hook_event_name": "Stop"}));
+                }
+                for raw in events {
                     let mut raw = raw;
                     raw["session_id"] = format!("shot{n}").into();
                     raw["cwd"] = tree(place).to_str().expect("path").into();
@@ -943,6 +975,17 @@ fn shots_of_agent_tree() {
             }
             two.ui.settle();
             two.ui.shoot(&dir, &format!("{theme}-tree"));
+            let with_subagents = two.ui.app.tabs[0]
+                .worktrees
+                .agent_shells(&tree("feat-checkout"))[1];
+            let pick = worktrees::Message::Pick(
+                tree("feat-checkout"),
+                worktrees::Spot::Agent(with_subagents),
+            );
+            let _ = two.ui.send(Message::Worktrees(pick)).await;
+            two.ui.settle();
+            two.ui
+                .shoot(&dir, &format!("{theme}-tree-subagents-picked"));
             let nth = |two: &Two, n: usize| {
                 two.ui.app.tabs[0]
                     .worktrees
@@ -965,6 +1008,12 @@ fn shots_of_agent_tree() {
             let _ = two.ui.send(card(unfold)).await;
             two.ui.settle();
             two.ui.shoot(&dir, &format!("{theme}-tree-unfolded"));
+            let unfold = worktrees::Message::Unfold(
+                two.ui.app.tabs[0].worktrees.cards()[0].tree.path.clone(),
+            );
+            let _ = two.ui.send(card(unfold)).await;
+            two.ui.settle();
+            two.ui.shoot(&dir, &format!("{theme}-tree-main-unfolded"));
         });
     }
 }
@@ -981,6 +1030,7 @@ mod starts {
             agent: agent.into(),
             task: "Fix the totals".into(),
             from: None,
+            role: None,
         }
     }
 
@@ -1075,6 +1125,102 @@ mod starts {
             };
             let _ = self.ui.send(Message::Agent(envelope)).await;
         }
+    }
+
+    fn start_as(branch: &str, agent: &str, role: &str) -> Tool {
+        match start(branch, agent) {
+            Tool::StartAgent {
+                branch,
+                agent,
+                task,
+                from,
+                ..
+            } => Tool::StartAgent {
+                branch,
+                agent,
+                task,
+                from,
+                role: Some(role.into()),
+            },
+            tool => tool,
+        }
+    }
+
+    #[test]
+    fn a_leader_starts_an_agent_with_a_role_it_names() {
+        with_two(async |mut two| {
+            let _bin = two.with_copilot();
+            let list = done(two.ask("claude", Tool::ListAgents).await);
+            assert!(list.contains(r#""roles":[{"name":"Reviewer""#), "{list}");
+
+            let unknown = two
+                .ask("claude", start_as("fix/a", "copilot", "poet"))
+                .await;
+            let Reply::Refused(why) = unknown else {
+                panic!("{unknown:?}");
+            };
+            let roles: Vec<_> = two.ui.app.roles().iter().map(|r| r.name.clone()).collect();
+            assert!(why.contains(&roles.join(", ")), "{why}");
+            assert_eq!(two.ui.app.tabs.len(), 1, "no worktree for it");
+
+            done(
+                two.ask("claude", start_as("fix/a", "copilot", "reviewer"))
+                    .await,
+            );
+            let flash = two.ui.flash();
+            assert!(flash.contains("Copilot as Reviewer in fix/a"), "{flash}");
+            let shell = two.started("fix-a");
+            two.wake_until(shell, "its task", |two| two.messages(shell) == 2)
+                .await;
+            // Copilot reads it from a folder of gf's.
+            let folders = std::fs::read_dir(two.ui.app.paths.data_dir().join("roles"));
+            let file = folders
+                .expect("roles")
+                .flatten()
+                .map(|f| {
+                    f.path()
+                        .join(".github/instructions/gf-role.instructions.md")
+                })
+                .find(|file| file.is_file());
+            let file = std::fs::read_to_string(file.expect("the file")).expect("read");
+            assert!(file.contains("Review"), "{file}");
+            assert!(!two.screen(shell).contains("startedyouwiththerole"));
+
+            let prompt = r#","prompt":"<gf-message>","cwd":"/a""#;
+            two.copilot_hook(shell, "UserPromptSubmit", prompt).await;
+            let mut cards = two.ui.app.agent_cards.iter();
+            let card = cards.find(|c| c.shell == shell).expect("a card");
+            assert_eq!(card.role.as_deref(), Some("Reviewer"));
+            assert_eq!(card.started_by.as_deref(), Some("claude@main"));
+            let record = two.ui.app.agent_session("copilot", "w").expect("kept");
+            assert_eq!(
+                record.role.as_ref().and_then(|r| r.id.as_deref()),
+                Some("builtin-reviewer")
+            );
+        });
+    }
+
+    #[test]
+    fn a_role_no_file_can_give_goes_with_the_task() {
+        with_two(async |mut two| {
+            two.ui.app.settings_page.agents.push(row("antigravity"));
+            let (_bin, run) = stand_in("agy");
+            two.ui.app.agent_starts.stand_in = Some(run);
+            two.ui.app.save_role(None, "Docs", "Write the docs.");
+            done(
+                two.ask("claude", start_as("fix/a", "antigravity", "Docs"))
+                    .await,
+            );
+            let shell = two.started("fix-a");
+            // One prompt: the role, then the work.
+            two.wake_until(shell, "its task", |two| two.messages(shell) == 2)
+                .await;
+            let text = two.screen(shell);
+            let role = text.find("startedyouwiththeroleDocs").expect("the role");
+            let task = text.find("Fixthetotals").expect("the task");
+            assert!(role < task, "{text}");
+            assert_eq!(text.matches("</gf-message>").count(), 2, "{text}");
+        });
     }
 
     #[test]
@@ -1182,6 +1328,47 @@ mod starts {
             two.until("it", |two| {
                 two.screen(claude).contains("Mychangesareonfix/totals.")
             });
+        });
+    }
+
+    #[test]
+    fn a_turn_an_agent_starts_by_itself_is_told_of_too() {
+        with_two(async |mut two| {
+            let _bin = two.with_copilot();
+            let (claude, shell) = (two.claude, two.started_at_work().await);
+            let notice = r#","prompt":"<task-notification>done""#;
+            let stop = r#","last_assistant_message":"Waiting for the build.""#;
+            two.copilot_hook(shell, "Stop", stop).await;
+            two.until("the turn", |two| two.messages(claude) == 2);
+            two.claude_reads().await;
+            // Told twice, the end of a turn is one report.
+            two.copilot_hook(shell, "Stop", stop).await;
+            assert_eq!((two.messages(claude), two.waiting(claude)), (2, Some(0)));
+
+            two.copilot_hook(shell, "UserPromptSubmit", notice).await;
+            two.copilot_hook(shell, "Stop", r#","last_assistant_message":"Built.""#)
+                .await;
+            two.until("what came of it", |two| two.messages(claude) == 4);
+            assert!(two.screen(claude).contains("Built."));
+            two.claude_reads().await;
+
+            // Nor what goes on from the user's turn.
+            for prompt in [r#","prompt":"why?""#, notice] {
+                two.copilot_hook(shell, "UserPromptSubmit", prompt).await;
+                two.copilot_hook(shell, "Stop", stop).await;
+            }
+            assert_eq!((two.messages(claude), two.waiting(claude)), (4, Some(0)));
+
+            // Or from a message that is none of the work.
+            two.hook("codex", "UserPromptSubmit", "").await;
+            done(two.write("codex", "copilot@fix/a", "Hello.").await);
+            two.wake_until(shell, "the hello", |two| two.messages(shell) == 4)
+                .await;
+            for prompt in [r#","prompt":"<gf-message>""#, notice] {
+                two.copilot_hook(shell, "UserPromptSubmit", prompt).await;
+                two.copilot_hook(shell, "Stop", stop).await;
+            }
+            assert_eq!((two.messages(claude), two.waiting(claude)), (4, Some(0)));
         });
     }
 
@@ -1465,7 +1652,7 @@ mod starts {
         for in_tab in [true, false] {
             with_two(async |mut two| {
                 let _bin = two.with_copilot();
-                two.ui.app.settings.appearance.terminal_in_tab = in_tab;
+                two.ui.app.state.layout.terminal_in_tab = in_tab;
                 done(two.ask("claude", start("fix/a", "copilot")).await);
                 let shell = two.started("fix-a");
                 assert_eq!(two.ui.app.active, 0, "the user stays where they are");
@@ -1481,7 +1668,7 @@ mod starts {
     fn an_agent_started_in_the_tab_on_screen_only_adds_its_terminal_tab() {
         with_two(async |mut two| {
             let _bin = two.with_copilot();
-            two.ui.app.settings.appearance.terminal_in_tab = true;
+            two.ui.app.state.layout.terminal_in_tab = true;
             two.ui.app.tabs[0].terminal.set_mode(false);
             two.ui.app.tabs[0].terminal.hide();
             assert!(!two.ui.app.tabs[0].terminal.has_tab());
@@ -1604,6 +1791,7 @@ mod starts {
                 agent: "copilot".into(),
                 task: "x".into(),
                 from: Some("nowhere".into()),
+                role: None,
             };
             let why = refusal(two.ask("claude", nowhere).await);
             assert!(why.contains("no branch `nowhere`"), "{why}");
