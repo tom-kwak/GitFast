@@ -19,6 +19,7 @@ gf 내장 터미널에서 직접 실행한 Claude Code, Codex, GitHub Copilot CL
 | `mail.rs`, `call.rs`, `mcp.rs`, `register.rs`, `bin/gf-agent-mcp.rs` | 에이전트 사이의 메시지(§12): 주소·대기·한도, 소켓 요청·응답, MCP 서버, MCP 등록 |
 | `title.rs`, `history.rs`, `outside.rs` | 작업 이름, 세션 기록, gf 밖에서 실행한 세션(§11) |
 | `gf-app/src/app/agents.rs` | 소켓 구독, 이벤트 → 셸, 설치·제거, 턴 스냅샷 |
+| `app/agent_guide.rs`, `features/agent_guide` | 처음 연결 안내 배너와 한 번에 연결하기(§3.3 설치) |
 | `app/agent_messages.rs` | 메시지 전달과 한도 질문(§12) |
 | `app/agent_notices.rs` | 시스템 알림(§4.4) |
 | `app/agent_sessions.rs`, `app/permission_watch.rs` | 이어가기, hook이 알리지 않는 권한 거절 확인 |
@@ -68,7 +69,11 @@ gf 내장 터미널에서 직접 실행한 Claude Code, Codex, GitHub Copilot CL
 
 **설치**
 
-- Settings → AGENTS의 `[ Enable ]`·`[ Update ]`·`[ Disable ]`이 `Confirm::change`를 거쳐 실행합니다. gf 항목만 넣고 지우며 JSON 키 순서와 TOML 주석을 유지합니다.
+- Settings → AGENTS의 `[ Connect ]`·`[ Update ]`·`[ Disconnect ]`가 `Confirm::change`를 거쳐 실행합니다. gf 항목만 넣고 지우며 JSON 키 순서와 TOML 주석을 유지합니다.
+- **처음 연결 안내**: CLI는 설치돼 있는데 연결된 것이 하나도 없으면 탭 아래에 배너를 띄웁니다(`App::agents_to_guide`). `connect`(또는 `:connect`)는 고른 에이전트를 확인 창 하나로 함께 연결합니다. 고르는 내용에 따라 동의하는 것이 달라지므로 "다시 묻지 않기"가 없습니다.
+  - 문구는 짧게 둡니다(배너 한 줄, 확인 창 두 줄과 이름). 바뀌는 파일 같은 자세한 내용은 AGENTS에 있습니다. 에이전트끼리 묻지 않고 메시지를 보내고 서로 띄운다는 줄은 동의하는 내용이므로 빼지 않습니다.
+  - 시작할 때 다이얼로그를 스스로 열지 않습니다. 그 순간 누른 Enter가 설정 파일 변경을 승인할 수 있습니다.
+  - 하나라도 연결했거나, `not now`(`agent_guide_closed`)를 눌렀거나, AGENTS 화면을 봤으면(`agents_seen`) 다시 띄우지 않습니다. 설치된 CLI가 없으면 띄우지 않고, 나중에 설치하면 그때 띄웁니다.
 - 브리지를 `<data>/bin/gf-agent-hook`에 복사하고 그 절대 경로를 설정에 넣습니다. 앱을 옮기거나 업데이트해도 경로가 같습니다. 시작할 때 동봉본과 다르면 교체합니다.
 - 경로에 공백이 있으면 sh, cmd, PowerShell 모두에서 통하는 따옴표가 없습니다. Windows에서는 `/` 구분자와 8.3 짧은 이름을 쓰고, 안 될 때만 따옴표로 감쌉니다(`platform::hook_path`).
 - 처음 바꿀 때 `<파일>.gf-backup`을 남기고, 임시 파일에 쓴 뒤 통째로 교체합니다. 설정 파일이 심볼릭 링크면 대상을 고치고 링크는 둡니다.
@@ -139,7 +144,7 @@ Codex는 백그라운드 서버(`codex app-server`) 하나에서 모든 터미�
 - **hover 요약**(`worktrees/recap.rs`)은 작업, 마지막 요청, 답변, 턴의 단계 수와 바뀐 파일 수입니다. 에이전트가 스스로 쓴 프롬프트(`<task-notification>` 등)는 요청으로 보지 않습니다(`title::asked`). 알려진 태그(`NOTICE_TAGS`)만 거릅니다: 사용자의 프롬프트도 `<Button>`처럼 태그로 시작할 수 있습니다. 에이전트가 쓴 글은 `format::code_text`를 거쳐 그립니다. 방향이 다른 글 사이의 문단 구분 문자는 렌더러를 패닉시킵니다. Copilot의 `Stop`에는 답변이 없어 답변 대신 최근 단계를 보입니다. AI로 요약을 만들지 않습니다: 토큰과 대기 시간이 들고 제공자마다 따로 만들어야 합니다.
 - **카드 배정**은 에이전트의 `cwd`를 담은 가장 깊은 워크트리입니다. 셸로 보내는 것은 `GF_TERMINAL_ID`입니다. 배정은 `App::refresh_agent_cards`가 미리 계산하고 `view()`는 읽기만 합니다.
 - **시작**은 카드 셋째 줄 끝의 `+`(이어가기는 `▾`. 선택한 카드와 포인터가 있는 카드에만 보임)와 `s`, `a`(에이전트가 없을 때), 메인 영역의 `+` 메뉴가 맡습니다. 카드의 것은 연결된 에이전트가 있을 때만 보이고, `+` 메뉴는 지원하는 에이전트를 모두 보입니다. `⇧A`를 쓰지 않는 이유는 시프트 글자가 패널로 오지 않기 때문입니다(`events::nav_key`).
-- **상태줄**은 알림 전용입니다. 가장 급한 하나만 보이고 누르면 그 셸로 갑니다. 에이전트가 둘 이상이면(대기 중 포함) `·N ▾`를 붙이고, 누르면 급한 순서의 목록(`agent_menu`, `:agents`)에서 고릅니다. 목록은 연 순간의 상태입니다: 고르는 중에 순서가 바뀌지 않게 갱신하지 않습니다. 연결된 에이전트 없이 CLI만 설치돼 있으면 AGENTS 화면을 볼 때까지 `✦ connect agent`를 보입니다(`agents_seen`).
+- **상태줄**은 알림 전용입니다. 가장 급한 하나만 보이고 누르면 그 셸로 갑니다. 에이전트가 둘 이상이면(대기 중 포함) `·N ▾`를 붙이고, 누르면 급한 순서의 목록(`agent_menu`, `:agents`)에서 고릅니다. 목록은 연 순간의 상태입니다: 고르는 중에 순서가 바뀌지 않게 갱신하지 않습니다. 연결된 에이전트 없이 CLI만 설치돼 있으면 AGENTS 화면을 볼 때까지 `✦ connect agent`를 보입니다(`agents_seen`). 안내 배너(§3.3)가 떠 있는 동안에는 숨깁니다.
 - **hook 전 표시**: Codex는 첫 프롬프트에서야 `SessionStart`를 보냅니다(0.179.0). 그 전에는 셸을 차지한 프로그램 이름으로 `○ ready`를 보입니다(`Session::quiet_agent_card`). 연결하지 않은 에이전트에는 보이지 않습니다. 단, 상태를 터미널에 보고하는 Antigravity는 hook이 없어도 보고만으로 카드를 그립니다(§3.6). hook이 오지 않아도 타이틀 앞에서 작업 기호(`Provider::busy_marks`)가 돌면 작업 중으로 보입니다(`title::busy`).
 - **제품 마크**(`widgets::agent_logo`)는 브랜드 색 그대로 그립니다. "색은 토큰만"의 예외이고 출처는 `assets/agents/NOTICE.md`에 있습니다. SVG 핸들은 한 번만 만듭니다(매 프레임 만들면 바이트를 매번 해시). 마크 옆 이름은 짧은 `Provider::badge`(`Agy`)이고, 앱 밖에 뜨는 시스템 알림만 `Antigravity`로 씁니다.
 - **gf가 뒤에 있을 때**는 macOS 배너를 보내고(§4.4), 배너를 띄울 수 없으면 `request_user_attention`을 보냅니다: 권한 요청은 `Critical`, 턴 끝은 `Informational`.
@@ -283,7 +288,7 @@ gf 셸의 에이전트가 제공자와 관계없이(Claude ↔ Codex ↔ Copilot
 | Antigravity | 물려받은 환경 변수 **와** `_meta`의 `antigravity.google/root_conversation_id`(= hook의 `rootConversationId`)가 모두 맞아야 함 | `antigravity.google/conversation_id`가 `root_conversation_id`와 다름 |
 
 - Codex(0.180.0, 공유 서버)의 MCP 서버는 환경 변수와 작업 폴더가 모두 **서버를 처음 띄운 셸의 값**입니다. 셸 번호와 `cwd`로 추정하지 않고, `sessionId`가 없으면 거절합니다.
-- Codex에서는 소켓도 다른 gf의 것일 수 있으므로, 환경 변수의 gf에 먼저 묻고 이어서 `agent-endpoints`(§3.4)의 gf마다 그 세션이 있는지 묻습니다. 환경 변수를 빼면 정식 gf에서 Enable한 Codex가 gf Dev의 셸에서 메시지를 보내지 못합니다.
+- Codex에서는 소켓도 다른 gf의 것일 수 있으므로, 환경 변수의 gf에 먼저 묻고 이어서 `agent-endpoints`(§3.4)의 gf마다 그 세션이 있는지 묻습니다. 환경 변수를 빼면 정식 gf에서 Connect한 Codex가 gf Dev의 셸에서 메시지를 보내지 못합니다.
 - 시작할 때는 Codex 세션을 알 수 없어 도구를 숨길 수 없습니다. gf 밖의 세션이 부르면 gf에서 실행한 세션이 아니라고 답합니다.
 - Codex는 세션과 서브 에이전트마다 MCP 프로세스를 따로 띄웁니다. 중계 바이너리를 작게 유지합니다.
 - Antigravity(1.6.4)는 기본으로 세션마다 MCP 서버를 따로 띄우지만, 공유 서버(`agy --server`)로 띄운 MCP 서버는 서버를 띄운 셸의 환경을 받을 수 있습니다. 그래서 셸 번호만 믿지 않고 그 셸에 그 대화가 있는지 봅니다. `_meta`에 대화 ID가 없으면 서브 에이전트를 가릴 수 없어 거절합니다.
@@ -336,7 +341,7 @@ Another AI agent sent you this through gf. The user lets you answer it with gf's
 
 ### 12.4 승인과 한도
 
-- **에이전트의 `[ Enable ]`이 메시지의 허락입니다.** hook과 MCP 서버를 함께 넣고 빼며, 첫 대화를 따로 묻지 않습니다(사용자 결정). 한 번 허락한 것을 또 묻게 되고, 자리를 비운 사이에는 답할 사람이 없어 두 에이전트가 멈춥니다.
+- **에이전트의 `[ Connect ]`가 메시지의 허락입니다.** hook과 MCP 서버를 함께 넣고 빼며, 첫 대화를 따로 묻지 않습니다(사용자 결정). 한 번 허락한 것을 또 묻게 되고, 자리를 비운 사이에는 답할 사람이 없어 두 에이전트가 멈춥니다.
 - CLI에서도 gf의 도구를 모두 미리 허용합니다. `Confirm::change`가 허용할 도구를 알립니다. 키는 hook만 묻던 때의 `agent-hook`이 아니라 `agent-messages`입니다. 그때 "don't ask again"을 고른 사용자는 메시지를 허락한 적이 없습니다.
 - 이 결정의 대가: 시키지 않은 메시지도 바로 전달되고, 권한 확인을 끈 에이전트가 받으면 그에 따른 작업도 확인 없이 실행됩니다. 그래서 아래 두 가지는 유지합니다.
 - 메시지는 사용자의 승인이 아닙니다. 받는 쪽의 권한 확인은 그대로이고, 메시지마다 다른 에이전트가 쓴 글이라고 적습니다.
@@ -353,7 +358,7 @@ Another AI agent sent you this through gf. The user lets you answer it with gf's
 
 ### 12.6 등록
 
-`gf-agent-mcp`를 `<data>/bin`에 복사하고 이름 `gf`로 등록합니다. 같은 이름의 다른 서버가 있으면 건드리지 않고 AGENTS에 알립니다. 이미 온전한 hook과 서버는 다시 쓰지 않습니다(다른 gf가 등록한 것도 그 파일이 있으면 그대로). Codex는 바뀐 hook의 신뢰를 다시 묻습니다. 허용 규칙만 빠졌으면(`ServerState::Unallowed`) AGENTS의 `Allow`가 규칙만 넣습니다. Disable은 사용자의 `gf` 서버가 있으면 허용 규칙도 남기고, `claude`가 지워졌으면 `.claude.json`을 직접 고칩니다. Disable 뒤에 남는 빈 `mcpServers`는 지우지 않습니다. Copilot(1.0.129)은 그 키가 없는 `mcp-config.json`을 오류로 거절합니다.
+`gf-agent-mcp`를 `<data>/bin`에 복사하고 이름 `gf`로 등록합니다. 같은 이름의 다른 서버가 있으면 건드리지 않고 AGENTS에 알립니다. 이미 온전한 hook과 서버는 다시 쓰지 않습니다(다른 gf가 등록한 것도 그 파일이 있으면 그대로). Codex는 바뀐 hook의 신뢰를 다시 묻습니다. 허용 규칙만 빠졌으면(`ServerState::Unallowed`) AGENTS의 `Allow`가 규칙만 넣습니다. Disconnect는 사용자의 `gf` 서버가 있으면 허용 규칙도 남기고, `claude`가 지워졌으면 `.claude.json`을 직접 고칩니다. Disconnect 뒤에 남는 빈 `mcpServers`는 지우지 않습니다. Copilot(1.0.129)은 그 키가 없는 `mcp-config.json`을 오류로 거절합니다.
 
 | | 등록 | 도구 허용 |
 |---|---|---|
@@ -363,7 +368,7 @@ Another AI agent sent you this through gf. The user lets you answer it with gf's
 | Copilot | `mcp-config.json` | 사용자 범위 설정이 없습니다(1.0.129). Copilot이 저장소마다 한 번 묻습니다 |
 
 - Antigravity의 `mcp_config.json`은 앱과 IDE도 읽습니다. gf의 셸에서 실행하지 않은 세션에는 도구를 보이지 않습니다. 허용 규칙은 CLI에만 적용됩니다.
-- 대화형 `agy`(1.6.4)는 MCP 서버를 첫 프롬프트에서 띄워 **그 프롬프트에는 도구가 없습니다**. 서버 설정의 `eager`로도 달라지지 않습니다. 갓 켠 `agy`가 받은 메시지에는 답장할 수 없으므로, `send_message`의 결과로 보낸 쪽에 알립니다. Enable 창이 사용자에게 알립니다(`Registry::after`).
+- 대화형 `agy`(1.6.4)는 MCP 서버를 첫 프롬프트에서 띄워 **그 프롬프트에는 도구가 없습니다**. 서버 설정의 `eager`로도 달라지지 않습니다. 갓 켠 `agy`가 받은 메시지에는 답장할 수 없으므로, `send_message`의 결과로 보낸 쪽에 알립니다. AGENTS의 Connect 창이 사용자에게 알립니다(안내 배너의 창은 짧게 두느라 뺍니다)(`Registry::after`).
 
 등록은 다음 세션부터 적용됩니다. 등록 전에 시작한 세션도 메시지를 받지만, 그 세션에는 답장할 도구가 없습니다.
 
@@ -371,7 +376,7 @@ Another AI agent sent you this through gf. The user lets you answer it with gf's
 
 에이전트(리더)가 `start_agent(branch, agent, task, from?)`를 부르면 gf가 워크트리를 만들고, 그 탭의 셸에서 다른 에이전트를 띄워 일을 맡기고, 맡긴 일을 한 턴마다 마지막 답을 리더에게 보냅니다(`gf-app/src/app/agent_starts.rs`).
 
-- **묻지 않고 만듭니다**(사용자 결정). 확인 다이얼로그 규칙의 예외입니다: 지우거나 바꾸는 것이 없고, `[ Enable ]` 창이 미리 알립니다. 상태줄에 누가 무엇을 띄웠는지 적습니다. gf는 만든 워크트리를 스스로 지우지 않습니다.
+- **묻지 않고 만듭니다**(사용자 결정). 확인 다이얼로그 규칙의 예외입니다: 지우거나 바꾸는 것이 없고, `[ Connect ]` 창이 미리 알립니다. 상태줄에 누가 무엇을 띄웠는지 적습니다. gf는 만든 워크트리를 스스로 지우지 않습니다.
 - **띄운 에이전트는 사용자의 CLI 설정을 그대로 따릅니다**(사용자 결정). gf는 권한 옵션을 붙이지 않습니다. 대가: Claude의 `defaultMode`가 `bypassPermissions`이면 띄운 Claude는 아무것도 묻지 않으므로, 샌드박스 안의 Codex도 제한 없는 Claude를 띄울 수 있습니다.
 - 한도: 리더마다 동시에 3개. 세션이 아니라 **셸**로 셉니다. `/clear`로 세션이 바뀌면 한도가 풀리기 때문입니다. 띄워진 에이전트는 다른 에이전트를 띄우지 못합니다.
 - 브랜치에 워크트리가 있으면 거기서, 없으면 만들어서 띄웁니다. 새 브랜치는 `from`에서, 없으면 리더의 브랜치에서 시작합니다. 폴더는 gf가 정하고 에이전트는 고르지 못합니다.

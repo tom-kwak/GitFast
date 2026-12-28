@@ -635,7 +635,9 @@ impl App {
     /// the most pressing one's: pressing it shows that agent's shell, or
     /// the list to choose from when there are several.
     pub(super) fn agent_button(&self) -> Option<status_line::AgentButton<Message>> {
-        let offer: Vec<_> = if self.settings.terminal.agents_seen {
+        // The banner says it already while it is up.
+        let guided = !self.agents_to_guide().is_empty();
+        let offer: Vec<_> = if self.settings.terminal.agents_seen || guided {
             Vec::new()
         } else {
             self.settings_page.unconnected_agents().collect()
@@ -719,7 +721,7 @@ impl App {
             .agents
             .iter()
             .find(|row| row.provider.key == key);
-        // An Enable that only adds what is missing.
+        // A Connect that only adds what is missing.
         let update = install && row.is_some_and(AgentRow::connected);
         let hook = !row.is_some_and(|row| row.connected() && !row.outdated());
         let (title, mut body, label) = if update {
@@ -749,19 +751,19 @@ impl App {
                     }
                 ),
                 if owned {
-                    "Disable deletes the file again.".into()
+                    "Disconnect deletes the file again.".into()
                 } else {
                     format!(
-                        "The file as it is now is kept as {}. Disable takes the hook out again.",
+                        "The file as it is now is kept as {}. Disconnect takes the hook out again.",
                         tilde(&install::backup_path(&target.file))
                     )
                 },
             ];
-            (format!("Enable {name}"), body, "Enable")
+            (format!("Connect {name}"), body, "Connect")
         } else {
             // A legacy agent's old hook is only taken out, never enabled again.
             let verb = if gf_agent::provider::find(key).is_some() {
-                "Disable"
+                "Disconnect"
             } else {
                 "Remove"
             };
@@ -819,38 +821,30 @@ impl App {
         ))
     }
 
-    /// Changes the settings files off the UI thread. Installing first copies
-    /// the bridge and the MCP server where they stay put (gf's data folder),
-    /// so they keep working when gf is moved or updated.
+    /// What connects agent `key` to gf, and disconnects it.
+    pub(super) fn agent_setup(&self, key: &str) -> Option<Setup> {
+        Some(Setup {
+            target: self.agent_home.target(key)?,
+            registry: self.agent_home.registry(key),
+            bridge: self.agent_home.bridge.clone(),
+            server: self.agent_home.server(),
+            bin: self.paths.data_dir().join("bin"),
+            path: self.agent_home.path.clone(),
+        })
+    }
+
+    /// Changes the settings files off the UI thread.
     pub(super) fn apply_agent_hook(&mut self, key: &'static str, install: bool) -> Task<Message> {
-        let Some(target) = self.agent_home.target(key) else {
+        let Some(setup) = self.agent_setup(key) else {
             return Task::none();
         };
-        let bin = self.paths.data_dir().join("bin");
-        let bridge = self.agent_home.bridge.clone();
-        let server = self.agent_home.server();
-        let registry = self.agent_home.registry(key);
-        let path = self.agent_home.path.clone();
         Task::perform(
             async move {
                 tokio::task::spawn_blocking(move || {
                     if install {
-                        add_hook(&target, bridge.as_deref(), &bin, &path)?;
-                        registry.map_or(Ok(()), |registry| {
-                            add_server(&registry, server.as_deref(), &bin, &path).map_err(|e| {
-                                format!("reports to gf, but cannot write to other agents: {e}")
-                            })
-                        })
+                        setup.connect()
                     } else {
-                        // The one is taken out though the other fails.
-                        let server = registry.map_or(Ok(()), |registry| {
-                            registry.unregister(|arguments| {
-                                run_agent(registry.provider, &path, arguments)
-                            })
-                        });
-                        install::apply(&target, &Change::Remove)
-                            .and(server)
-                            .map_err(|e| e.to_string())
+                        setup.disconnect()
                     }
                 })
                 .await
@@ -876,12 +870,55 @@ impl App {
         match result {
             Ok(()) if install => self.flash(
                 NoteKind::Info,
-                format!("{name} reports to gf from its next start in a gf terminal"),
+                format!("{name} connected from its next start in a gf terminal"),
             ),
-            Ok(()) => self.flash(NoteKind::Info, format!("{name} no longer reports to gf")),
+            Ok(()) => self.flash(NoteKind::Info, format!("{name} disconnected")),
             Err(error) => self.flash(NoteKind::Error, format!("{name}: {error}")),
         }
         self.probe_agent_hooks()
+    }
+}
+
+/// All it takes to connect one agent to gf: its hook and gf's MCP server.
+/// The programs are copied to `bin` (gf's data folder), where they stay put,
+/// so they keep working when gf is moved or updated.
+pub(super) struct Setup {
+    target: Target,
+    registry: Option<Registry>,
+    bridge: Option<PathBuf>,
+    server: Option<PathBuf>,
+    bin: PathBuf,
+    path: OsString,
+}
+
+impl Setup {
+    pub(super) fn provider(&self) -> &'static gf_agent::Provider {
+        self.target.provider
+    }
+
+    /// What the user does once it is connected.
+    pub(super) fn after(&self) -> Option<&'static str> {
+        self.target.after_install()
+    }
+
+    /// Blocking.
+    pub(super) fn connect(&self) -> Result<(), String> {
+        let (bin, path) = (&self.bin, &self.path);
+        add_hook(&self.target, self.bridge.as_deref(), bin, path)?;
+        self.registry.as_ref().map_or(Ok(()), |registry| {
+            add_server(registry, self.server.as_deref(), bin, path)
+                .map_err(|e| format!("connected, but cannot write to other agents: {e}"))
+        })
+    }
+
+    /// Blocking. The one is taken out though the other fails.
+    fn disconnect(&self) -> Result<(), String> {
+        let server = self.registry.as_ref().map_or(Ok(()), |registry| {
+            registry.unregister(|arguments| run_agent(registry.provider, &self.path, arguments))
+        });
+        install::apply(&self.target, &Change::Remove)
+            .and(server)
+            .map_err(|e| e.to_string())
     }
 }
 

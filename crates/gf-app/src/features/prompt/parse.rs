@@ -24,6 +24,8 @@ pub enum PromptCommand {
     Requests,
     /// `:agents`: the agents in gf's shells, to show one's shell.
     Agents,
+    /// `:connect`: connect the installed agents to gf.
+    ConnectAgents,
     /// `:messages`: let two agents that wrote each other for long go on.
     Messages,
     ClearLog,
@@ -106,6 +108,7 @@ pub const BUILTINS: &[(&str, &str)] = &[
         ":agents",
         "agents in gf's terminals: choose one to show its shell",
     ),
+    (":connect", "connect the AI agents installed here to gf"),
     (
         ":messages",
         "agents that wrote each other for long: let them go on or stop them",
@@ -241,6 +244,7 @@ pub fn parse(line: &str) -> Result<Option<PromptCommand>, String> {
             "local" => PromptCommand::ToggleLocal,
             "requests" => PromptCommand::Requests,
             "agents" => PromptCommand::Agents,
+            "connect" => PromptCommand::ConnectAgents,
             "messages" => PromptCommand::Messages,
             "clear" => PromptCommand::ClearLog,
             "help" | "h" => PromptCommand::Help,
@@ -513,6 +517,7 @@ mod tests {
         );
         assert_eq!(parse(":terminal"), Ok(Some(PromptCommand::Terminal)));
         assert_eq!(parse(":agents"), Ok(Some(PromptCommand::Agents)));
+        assert_eq!(parse(":connect"), Ok(Some(PromptCommand::ConnectAgents)));
         assert_eq!(parse(":messages"), Ok(Some(PromptCommand::Messages)));
         assert!(parse(":terminal iTerm").is_err());
     }

@@ -108,6 +108,8 @@ pub enum Purpose {
     /// Put gf's hook and MCP server into this agent's settings (`true`), or
     /// take them out.
     AgentHook(&'static str, bool),
+    /// Connect those of these agents whose check is ticked.
+    ConnectAgents(Vec<&'static str>),
     /// A linked tree asked for its base: look at it detached (`rev`), or
     /// with the check ticked, go to the main tree's tab.
     LinkedBase {
@@ -1107,6 +1109,7 @@ impl App {
             Purpose::UpdateApp => self.start_update(),
             Purpose::OpenReleasePage(url) => self.open_url(&url),
             Purpose::AgentHook(key, install) => self.apply_agent_hook(key, install),
+            Purpose::ConnectAgents(keys) => self.connect_ticked_agents(&keys, &checks),
             Purpose::LinkedBase {
                 main: Some(main), ..
             } if check(0) => self.update(Message::Open(main)),
