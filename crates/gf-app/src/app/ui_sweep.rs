@@ -11189,12 +11189,27 @@ async fn website_screens(dir: &std::path::Path, repo: &std::path::Path, theme: &
 /// (docs/WEBSITE.md §4). The states on the cards come from hook events.
 #[cfg(unix)]
 async fn website_agents(dir: &std::path::Path, repo: &std::path::Path, theme: &str, suffix: &str) {
+    use crate::features::settings_view::Probe;
     let Some(agent) = std::env::var_os("GF_SHOT_AGENT") else {
         return;
     };
     let trees = repo.with_file_name("shopfront-worktrees");
     let mut ui = Ui::welcome().await;
     ui.app.set_theme(theme);
+    // Connected, messages included: the summary tells the agent's name.
+    ui.app.settings_page.agents = vec![crate::features::settings_view::AgentRow {
+        provider: &gf_agent::provider::CLAUDE,
+        file: PathBuf::from("settings.json"),
+        found: true,
+        hook: Probe::Known(gf_agent::install::HookState::Installed(
+            "gf-agent-hook".into(),
+        )),
+        after_install: None,
+        additional_hook_file: None,
+        messages: Probe::Known(gf_agent::register::ServerState::Registered(
+            "gf-agent-mcp".into(),
+        )),
+    }];
     let tool = |event: &str, name: &str, input: serde_json::Value| {
         serde_json::json!({
             "hook_event_name": event,

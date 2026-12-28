@@ -52,8 +52,8 @@ also updates.
 ## Run several agents without losing track
 
 Give each task a worktree of its own, and no agent overwrites another's files.
-gf follows each one from the first prompt to the merge. It works with Claude
-Code, Codex and Copilot CLI.
+gf follows each one from the first prompt to the merge, and lets them hand each
+other work. It works with Claude Code, Codex, Copilot CLI and Antigravity CLI.
 
 <p align="center">
   <picture>
@@ -63,8 +63,10 @@ Code, Codex and Copilot CLI.
 </p>
 
 - **Start one** on any worktree, or pick up a past session by its title.
-- **Watch them all.** Every card shows what its agent works on and how it
-  stands: working, asking, done or waiting.
+- **Watch them all.** Every card lists its agents, with what each works on and
+  how it stands: working, asking, done or waiting.
+- **Let one lead.** Ask an agent to split the work: it starts others in
+  worktrees of their own and gets their results back.
 - **Answer the one that asks.** Its tab is marked, and a notification on
   macOS or the taskbar button on Windows calls you back.
 - **Review its turn**: a diff of the files it changed between your prompt and
@@ -77,13 +79,26 @@ Code, Codex and Copilot CLI.
 <summary><b>How agents work in gf</b></summary>
 <br>
 
-- **Agent status on the card**: the card of the tree an agent works in shows
-  whether it is working (a spinner), asking for permission (`?`), done (`✓`) or
-  waiting (`○`), with the tool it runs or the first line of its answer.
-  Hovering its shell shows how many steps its turn took and the latest ones.
-- **What it works on**: a line on the card names the task, by the name the
-  agent gave its session or by your first prompt until then. A card with no
-  agent shows its last session's name, dimmed.
+- **Agents on the card**: the card of a worktree lists the agents at work in
+  it. Each shows whether it is working (a spinner), asking for permission
+  (`?`), done (`✓`) or waiting (`○`), with the tool it runs or the first line
+  of its answer. A click goes to its shell. With more than three, the rest
+  fold into `+N more`.
+- **What it works on**: the first line of an agent names the task, by the name
+  the agent gave its session or by your first prompt until then. A card with
+  no agent shows its last session's name, dimmed.
+- **Agents that write to each other**: an agent can list the others in the
+  repository's worktrees and send them a message, whichever CLI they run in.
+  gf types it into the other's shell once that one is free, marked as written
+  by an agent; it carries no permission of yours. After six messages without
+  you, gf asks whether the two may go on.
+- **Agents that start agents**: an agent names a branch, an agent and a task.
+  gf makes the worktree if the branch has none, starts the agent in a tab of
+  its own and hands its answer back when its turn ends. One agent has up to
+  three others at work, those start none themselves, and it can end the ones
+  it started; the worktrees stay. A started agent has the permissions
+  of your own settings for it, so one that never asks you does not ask here
+  either.
 - **Catch up by hovering**: rest the pointer on an agent's lines to see its
   task, what you last asked, its answer or its latest steps, its sub-agents
   and how many files the turn changed.
@@ -98,10 +113,9 @@ Code, Codex and Copilot CLI.
   the agent that needs an answer, or that finished a turn of 30 seconds or
   more, and a click opens its shell. Without notifications the Dock icon
   bounces; on Windows the taskbar button flashes.
-- **Start from the card**: each worktree card has a button for the
-  connected agents (`claude`, or `agent ▾` for several) that starts one in a new shell of that tree's tab, opening the
-  tab first if none shows the tree. A card with an agent at work gets a
-  `+` to start another.
+- **Start from the card**: the `+` on a worktree's card starts one of the
+  connected agents in a new shell of that tree's tab, opening the tab first if
+  none shows the tree.
 - **Continue a past session**: the menu that starts an agent also lists the
   sessions gf saw in that worktree, by title. Picking one resumes it in a
   new shell, or shows the shell it still runs in. Sessions run outside gf,
@@ -111,12 +125,12 @@ Code, Codex and Copilot CLI.
 - **Status line**: its agent button shows the most pressing state of the
   agents in all tabs. A click goes to that agent's shell, or lists the
   agents when there are several.
-- **Set up once**: connect Claude Code, Codex or Copilot CLI in Settings →
-  AGENTS (when one is installed but not connected, the status line offers
-  `connect agent`, which opens that page). Enable an agent and gf adds its
-  hook to the agent's settings file and asks before changing it (Copilot
-  gets a hook file of gf's own); Disable takes it out. Outside gf's shells
-  the hook does nothing. gf keeps the agent's events, prompts included, in
+- **Set up once**: connect Claude Code, Codex, Copilot CLI or Antigravity CLI
+  in Settings → AGENTS (when one is installed but not connected, the status
+  line offers `connect agent`, which opens that page). Enable an agent and gf
+  adds its hook, and the MCP server the agents write to each other with, to
+  the agent's settings, and asks before changing them; Disable takes both
+  out. Outside gf's shells they do nothing. gf keeps the agent's events, prompts included, in
   memory only; for the session list it saves session ids, titles and
   folders.
 

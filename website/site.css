@@ -111,12 +111,20 @@ kbd { display: inline-block; font: 500 .84em/1 var(--mono); padding: 4px 7px; bo
 .card[data-state="asking"], .card[data-state="done"] { border-color: color-mix(in srgb, var(--c) 70%, transparent); }
 .card b { font-weight: 500; }
 .card .row { display: flex; align-items: center; justify-content: space-between; gap: 12px; line-height: 1.3; white-space: nowrap; }
-.card .row b, .card .task { overflow: hidden; text-overflow: ellipsis; }
+.card .row b { overflow: hidden; text-overflow: ellipsis; }
 .card .state { flex: none; font-size: 11px; padding: 4px 8px; }
 .card .base { font-size: 13.5px; color: var(--dim); }
-.card .task { display: block; font-size: 15px; }
-.card .who { flex: none; margin-left: auto; font: 500 12px/1 var(--sans); padding: 4px 8px; border-radius: 99px; color: var(--c); background: color-mix(in srgb, var(--c) 16%, transparent); transition: color .4s, background .4s; }
-.card p { display: flex; align-items: center; gap: 8px; font: 13.5px/1.4 var(--mono); color: var(--dim); }
+/* its agent, on the line that ties agents to their card */
+.card .agent { display: grid; gap: 5px; border-left: 1.5px solid var(--line); padding-left: 12px; }
+.card .task { justify-content: flex-start; gap: 8px; font-size: 15px; }
+.card .task b { font-weight: 400; }
+.card .task small { margin-left: auto; font-size: 13px; color: var(--dim); }
+.card .logo { flex: none; width: 14px; height: 14px; background: var(--fg); -webkit-mask: var(--logo) center / contain no-repeat; mask: var(--logo) center / contain no-repeat; }
+.logo.claude { --logo: url("assets/agents/claude.svg"); background: #d97757; }
+.logo.codex { --logo: url("assets/agents/codex.svg"); }
+.logo.copilot { --logo: url("assets/agents/copilot.svg"); }
+.card p { display: flex; align-items: center; gap: 7px; padding-left: calc(1.1em + 8px); font-size: 13.5px; line-height: 1.4; color: var(--dim); }
+.card[data-state="asking"] p, .card[data-state="done"] p { color: var(--c); }
 .card p span { overflow: hidden; text-overflow: ellipsis; white-space: nowrap; }
 .card i { flex: none; width: 1.1em; font-style: normal; font-weight: 500; color: var(--c); }
 .card[data-state="working"] { --c: var(--accent); } .card[data-state="working"] i::before { content: ""; display: block; width: 1.1em; height: 1.1em; background: var(--c); -webkit-mask: var(--spinner) center / contain no-repeat; mask: var(--spinner) center / contain no-repeat; }
@@ -137,6 +145,8 @@ kbd { display: inline-block; font: 500 .84em/1 var(--mono); padding: 4px 7px; bo
 .keys kbd { font-size: 24px; min-width: 60px; padding: 18px; text-align: center; border-radius: 14px; background: var(--panel); border: 1px solid var(--line); color: var(--accent); margin-bottom: 20px; }
 .keys h3 { font-size: 21px; margin-bottom: 8px; }
 .keys p { color: var(--dim); font-size: 16px; }
+.lead { border-top: 1px solid var(--line); padding-top: 32px; margin-bottom: 40px; }
+.lead h3 { font-size: 26px; margin-bottom: 20px; }
 @media (max-width: 900px) { .keys { grid-template-columns: repeat(2, minmax(0, 1fr)); } }
 @media (max-width: 560px) { .keys { grid-template-columns: minmax(0, 1fr); } }
 
@@ -272,3 +282,4 @@ footer nav a:hover { color: var(--fg); }
 .faq code { color: var(--fg); }
 
 @media (prefers-reduced-motion: reduce) { html { scroll-behavior: auto; } .toast { transition: none; } }
+.names td:first-child code { white-space: nowrap; }
