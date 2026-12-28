@@ -1508,8 +1508,10 @@ pub(super) async fn head_of(repo: &Repository, folder: &Path) -> Option<Oid> {
 }
 
 /// The deepest of `trees` that holds `folder`.
-async fn tree_holding<'a>(trees: &'a [Worktree], folder: &Path) -> Option<&'a Worktree> {
-    let real = tokio::fs::canonicalize(folder).await;
+pub(super) async fn tree_holding<'a>(trees: &'a [Worktree], folder: &Path) -> Option<&'a Worktree> {
+    // As git writes the paths of the trees.
+    let real = tokio::fs::canonicalize(folder).await.ok();
+    let real = real.map(gf_core::tool_path::without_verbatim);
     let real = real.as_deref().unwrap_or(folder);
     trees
         .iter()

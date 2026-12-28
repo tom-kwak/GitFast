@@ -236,14 +236,8 @@ async fn check(repo: Repository, wanted: Wanted, folder: PathBuf) -> Result<Stri
 
 /// The branch of the tree that `folder` is in, the deepest as trees nest.
 async fn own_branch(trees: &[Worktree], folder: &Path) -> Option<String> {
-    let real = tokio::fs::canonicalize(folder).await;
-    let real = real.as_deref().unwrap_or(folder);
-    trees
-        .iter()
-        .filter(|t| real.starts_with(&t.path) || folder.starts_with(&t.path))
-        .max_by_key(|t| t.path.components().count())?
-        .branch
-        .clone()
+    let tree = super::agent_starts::tree_holding(trees, folder).await?;
+    tree.branch.clone()
 }
 
 /// The result in words for the agent. `sides` starts with the branch the
