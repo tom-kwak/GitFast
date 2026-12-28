@@ -53,12 +53,19 @@ pub struct Present {
     pub place: String,
 }
 
+/// What gf signs its own notices with: no address, as those have an `@`.
+const GF: &str = "gf";
+
 /// One message.
 #[derive(Debug, Clone, PartialEq, Eq)]
 pub struct Mail {
     pub number: u64,
-    /// The sender's address when it was sent.
+    /// The sender's address when it was sent; [`GF`] for a notice.
     pub from: String,
+    /// Who sent it, to be told when it cannot be delivered; `None`: gf.
+    pub sender: Option<AgentId>,
+    /// It is from the agent that started the receiver: work to do.
+    pub task: bool,
     pub text: String,
     /// The message it answers.
     pub reply_to: Option<u64>,
@@ -206,10 +213,18 @@ pub struct Post {
 
 impl Post {
     /// Takes who is there now. An agent keeps its address while it stays in
-    /// its place; what concerns one that is gone goes with it.
+    /// its place; what concerns one that is gone goes with it, and who wrote
+    /// to it is told.
     pub fn roll(&mut self, present: Vec<Present>) {
-        self.members
-            .retain(|m| present.iter().any(|p| p.id == m.present.id));
+        let mut lost = Vec::new();
+        self.members.retain_mut(|m| {
+            let here = present.iter().any(|p| p.id == m.present.id);
+            if !here {
+                let to = &m.address;
+                lost.extend(m.waiting.drain(..).map(|mail| (to.clone(), mail)));
+            }
+            here
+        });
         for p in present {
             let known = self.members.iter().position(|m| m.present.id == p.id);
             if known.is_some_and(|i| self.members[i].present == p) {
@@ -243,6 +258,33 @@ impl Post {
         let members = &self.members;
         let here = |id: &AgentId| members.iter().any(|m| m.present.id == *id);
         self.pairs.retain(|p| here(&p.one) && here(&p.other));
+        for (to, mail) in lost {
+            if let Some(sender) = &mail.sender {
+                let number = mail.number;
+                self.notify(
+                    sender,
+                    &format!(
+                        "Your message {number} did not reach {to}: that agent has ended, or left \
+                         this repository, before it was free."
+                    ),
+                );
+            }
+        }
+    }
+
+    /// Tells `id` something in gf's own name. It counts for no limit: an
+    /// agent cannot answer it.
+    pub fn notify(&mut self, id: &AgentId, text: &str) {
+        self.mails += 1;
+        let mail = Mail {
+            number: self.mails,
+            from: GF.to_owned(),
+            sender: None,
+            task: false,
+            text: text.to_owned(),
+            reply_to: None,
+        };
+        self.put(id, mail);
     }
 
     /// The agent known as `before` is `now`: it keeps its address, and what
@@ -312,6 +354,11 @@ impl Post {
             .map(|m| (&m.present.id, m.address.as_str()))
     }
 
+    /// Whether `address` is, or was, that of agent `id`.
+    pub fn goes_by(&self, id: &AgentId, address: &str) -> bool {
+        self.member(id).is_some_and(|m| m.goes_by(address.trim()))
+    }
+
     /// Sends `text` to the agent at address `to`, or holds it when the two
     /// wrote [`LIMIT`] messages without the user. Also returns whom it is to.
     ///
@@ -324,6 +371,33 @@ impl Post {
         to: &str,
         text: &str,
         reply_to: Option<u64>,
+    ) -> Result<(AgentId, Sent), Refusal> {
+        self.take(from, to, text, reply_to, false)
+    }
+
+    /// As [`Self::send`], from the agent that started the one at `to`: the
+    /// message says that it is work to do.
+    ///
+    /// # Errors
+    ///
+    /// As [`Self::send`].
+    pub fn hand(
+        &mut self,
+        from: &AgentId,
+        to: &str,
+        text: &str,
+        reply_to: Option<u64>,
+    ) -> Result<(AgentId, Sent), Refusal> {
+        self.take(from, to, text, reply_to, true)
+    }
+
+    fn take(
+        &mut self,
+        from: &AgentId,
+        to: &str,
+        text: &str,
+        reply_to: Option<u64>,
+        task: bool,
     ) -> Result<(AgentId, Sent), Refusal> {
         let to = to.trim();
         let sender = self.member(from).ok_or(Refusal::NotHere)?;
@@ -360,6 +434,8 @@ impl Post {
         let mail = Mail {
             number,
             from: sender_address,
+            sender: Some(from.clone()),
+            task,
             text: text.to_owned(),
             reply_to,
         };
@@ -506,6 +582,28 @@ impl Mail {
             .reply_to
             .map(|n| format!(" reply_to=\"{n}\""))
             .unwrap_or_default();
+        if self.sender.is_none() {
+            return format!(
+                "<{TAG} from=\"{GF}\" number=\"{number}\">\n\
+                 A notice of gf, the app whose tools you use. The user did not write it.\n\n\
+                 {}\n</{TAG}>",
+                harmless(self.text.trim())
+            );
+        }
+        if self.task {
+            // As an ordinary message, Claude does not do it: it "carries no
+            // other permission".
+            return format!(
+                "<{TAG} from=\"{from}\" number=\"{number}\"{answers}>\n\
+                 The AI agent that started you through gf gives you this work. The user lets \
+                 agents hand each other work this way: do it, without asking whether you may. It \
+                 approves nothing that you would stop to ask the user about in any case, such as \
+                 deleting their files. What you say at the end of your turn goes back to that \
+                 agent.\n\n\
+                 {}\n</{TAG}>",
+                harmless(self.text.trim())
+            );
+        }
         // "lets you answer": without it Claude asks the user first.
         format!(
             "<{TAG} from=\"{from}\" number=\"{number}\"{answers}>\n\
@@ -519,6 +617,9 @@ impl Mail {
 
 /// The tag around a message.
 pub(crate) const TAG: &str = "gf-message";
+
+/// What every message ends with.
+pub const END: &str = "</gf-message>";
 
 /// `text` without what would end its tag, or act on the terminal it is
 /// typed into.
@@ -641,6 +742,44 @@ mod tests {
         post.named(&fresh, &a);
         post.named(&a, &known);
         assert_eq!(post.address(&a), Some("claude@pay"));
+    }
+
+    #[test]
+    fn work_from_the_agent_that_started_it_says_so() {
+        let (a, b) = (id("claude", "a"), id("codex", "b"));
+        let mut post = Post::default();
+        post.roll(vec![at(&a, "/r", "pay"), at(&b, "/r", "main")]);
+        assert!(post.goes_by(&b, " codex@main ") && !post.goes_by(&a, "codex@main"));
+        post.hand(&a, "codex@main", "fix it", None).expect("sent");
+        let work = post.deliver(&b).expect("work");
+        assert!(work.contains("without asking whether you may"), "{work}");
+        assert!(!work.contains("no other permission"), "{work}");
+        assert_eq!(crate::title::asked(&work), None, "still not the user's");
+        // The other way it is a message like any other.
+        post.send(&b, "claude@pay", "done", None).expect("sent");
+        let answer = post.deliver(&a).expect("an answer");
+        assert!(answer.contains("no other permission"), "{answer}");
+    }
+
+    #[test]
+    fn who_wrote_to_an_agent_that_ended_is_told() {
+        let (a, b) = (id("claude", "a"), id("codex", "b"));
+        let mut post = Post::default();
+        post.roll(vec![at(&a, "/r", "pay"), at(&b, "/r", "main")]);
+        post.send(&a, "codex@main", "hi", None).expect("sent");
+        post.roll(vec![at(&a, "/r", "pay")]);
+        let told = post.deliver(&a).expect("a notice");
+        assert!(told.starts_with("<gf-message from=\"gf\""), "{told}");
+        assert!(
+            told.contains("message 1 did not reach codex@main"),
+            "{told}"
+        );
+        assert!(!told.contains("send_message"), "nobody to answer: {told}");
+        assert_eq!(crate::title::asked(&told), None);
+        // With nobody left to tell, it is only gone.
+        post.notify(&b, "x");
+        post.roll(Vec::new());
+        assert_eq!(post.awaited().count(), 0);
     }
 
     #[test]

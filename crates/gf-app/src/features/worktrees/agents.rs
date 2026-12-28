@@ -91,6 +91,8 @@ pub struct AgentCard {
     /// It has none as it works in another repository than its card's: a
     /// submodule, or a clone inside the tree.
     pub elsewhere: bool,
+    /// The name of the agent that started it; `None`: the user did.
+    pub started_by: Option<String>,
 }
 
 impl AgentCard {
@@ -234,6 +236,7 @@ mod tests {
             waiting: 0,
             address: None,
             elsewhere: false,
+            started_by: None,
         }
     }
 

@@ -146,6 +146,9 @@ impl AgentCard {
                 vec![(format!("none: {}", self.unnamed()), Part::Dim)],
             );
         }
+        if let Some(leader) = &self.started_by {
+            add("Started by", vec![(leader.clone(), Part::Dim)]);
+        }
         if self.waiting > 0 {
             let waiting = format::count(self.waiting as u64, "message");
             let line = format!("{waiting} for it: typed once it is free and its prompt is empty");
@@ -201,6 +204,7 @@ mod tests {
             waiting: 0,
             address: None,
             elsewhere: false,
+            started_by: None,
         }
     }
 

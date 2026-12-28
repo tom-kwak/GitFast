@@ -13,6 +13,7 @@ use iced::Task;
 
 use super::App;
 use super::agent_notices;
+use super::agent_starts::Wanted;
 use crate::features::command_log::NoteKind;
 use crate::features::context_menu::{Entry, Menu};
 use crate::features::status_line;
@@ -44,6 +45,8 @@ pub enum Message {
     Submit(u64),
     /// The git dir of the repository a folder is in.
     Repository(PathBuf, Option<PathBuf>),
+    /// The branches with a worktree, for the agent that lists the others.
+    Trees(u64, AgentId, Vec<String>, Replier),
 }
 
 /// The repository an agent's folder is in.
@@ -67,6 +70,41 @@ impl Messages {
     /// How many messages wait until the agent is free.
     pub(super) fn waiting(&self, id: &AgentId) -> usize {
         self.post.waiting(id)
+    }
+
+    /// The agent's place, while it can be written to.
+    pub(super) fn present(&self, id: &AgentId) -> Option<&Present> {
+        self.post.present(id)
+    }
+
+    /// Whether `address` is that of agent `id`.
+    pub(super) fn goes_by(&self, id: &AgentId, address: &str) -> bool {
+        self.post.goes_by(id, address)
+    }
+
+    /// Gives a started agent its task.
+    pub(super) fn hand(
+        &mut self,
+        from: &AgentId,
+        to: &str,
+        text: &str,
+    ) -> Result<(), mail::Refusal> {
+        self.post.hand(from, to, text, None).map(drop)
+    }
+
+    /// Sends what gf passes on from one agent to another.
+    pub(super) fn send(
+        &mut self,
+        from: &AgentId,
+        to: &str,
+        text: &str,
+    ) -> Result<(), mail::Refusal> {
+        self.post.send(from, to, text, None).map(drop)
+    }
+
+    /// Tells an agent something in gf's own name.
+    pub(super) fn notify(&mut self, id: &AgentId, text: &str) {
+        self.post.notify(id, text);
     }
 
     /// Whether a message waits for any agent.
@@ -126,10 +164,35 @@ impl App {
         self.roll_agents();
         let mut task = Task::none();
         let reply = match &call.tool {
-            Tool::ListAgents => Reply::Done(self.agent_list(&id)),
+            Tool::ListAgents => return self.list_agents(shell, id, replier.clone()),
+            Tool::StartAgent {
+                branch,
+                agent,
+                task,
+                from,
+            } => {
+                let wanted = Wanted {
+                    branch: branch.clone(),
+                    agent: agent.clone(),
+                    task: task.clone(),
+                    from: from.clone(),
+                };
+                return self.start_wanted(shell, &id, wanted, replier);
+            }
             Tool::SendMessage { to, text, reply_to } => {
-                match self.messages.post.send(&id, to, text, *reply_to) {
+                let own = self.started_at(shell, to);
+                let post = &mut self.messages.post;
+                let sent = if own.is_some() {
+                    post.hand(&id, to, text, *reply_to)
+                } else {
+                    post.send(&id, to, text, *reply_to)
+                };
+                match sent {
                     Ok((to_id, sent)) => {
+                        self.agent_starts.wrote(shell, &to_id);
+                        if let (Some(own), Sent::Taken(_)) = (own, sent) {
+                            self.agent_starts.more_work(shell, own);
+                        }
                         if let Sent::AwaitsUser(_) = sent {
                             let call = agent_notices::Call::Writes;
                             task = self.call_back(shell, id.agent, call);
@@ -189,6 +252,18 @@ impl App {
                 fresh.map(|(shell, p, folder)| (shell, AgentId::fresh(p.key, shell), folder)),
             )
         })
+    }
+
+    /// The agent in `shell`.
+    pub(super) fn agent_in(&self, shell: u64) -> Option<AgentId> {
+        let mut agents = self.agents();
+        agents.find(|(at, ..)| *at == shell).map(|(_, id, _)| id)
+    }
+
+    /// The folder the agent works in.
+    pub(super) fn folder_of(&self, id: &AgentId) -> Option<PathBuf> {
+        let mut agents = self.agents();
+        agents.find(|(_, agent, _)| agent == id).map(|(.., at)| at)
     }
 
     /// Tells the messages which agents are there now: those that can read
@@ -273,8 +348,28 @@ impl App {
         }))
     }
 
-    /// The other agents `id` can write to, for it to read.
-    fn agent_list(&self, id: &AgentId) -> String {
+    /// Answers `list_agents` once the worktrees are read: the cards are not
+    /// while their panel is hidden.
+    fn list_agents(&self, shell: u64, id: AgentId, replier: Replier) -> Task<super::Message> {
+        let repo = self.messages.post.present(&id).and_then(|place| {
+            let mut tabs = self.tabs.iter();
+            let tab = tabs.find(|tab| tab.repo.common_dir() == place.repository)?;
+            Some(tab.repo.clone())
+        });
+        Task::future(async move {
+            let trees = match repo {
+                Some(repo) => repo.worktrees().await.unwrap_or_default(),
+                None => Vec::new(),
+            };
+            let there = trees.into_iter().filter(|tree| !tree.prunable);
+            let branches = there.filter_map(|tree| tree.branch).collect();
+            super::Message::AgentMail(Message::Trees(shell, id, branches, replier))
+        })
+    }
+
+    /// The other agents `id` can write to, for it to read, and where it can
+    /// start more.
+    fn agent_list(&self, shell: u64, id: &AgentId, branches: &[String]) -> String {
         let post = &self.messages.post;
         let Some(own) = post.address(id) else {
             return mail::Refusal::NotHere.to_string();
@@ -294,12 +389,15 @@ impl App {
                 })
             })
             .collect();
-        if agents.is_empty() {
-            return format!(
-                "You are {own}. No other agent that takes messages works in this repository now."
-            );
+        let mut list = serde_json::json!({
+            "you": own,
+            "agents": agents,
+            "branches_with_a_worktree": branches,
+        });
+        if self.may_start_agents(shell) {
+            list["can_start"] = self.startable().map(|p| p.key).collect();
         }
-        serde_json::json!({"you": own, "agents": agents}).to_string()
+        list.to_string()
     }
 
     /// What the sender is told of a message to `to`.
@@ -308,7 +406,7 @@ impl App {
             Sent::AwaitsUser(number) => format!(
                 "Message {number} waits: you and {to} sent {} messages without the user. gf \
                  asks the user whether to go on, and delivers it if they agree. Do not send it \
-                 again.",
+                 again. An answer to it means that they agreed: go on then.",
                 mail::LIMIT
             ),
             Sent::Taken(number) => {
@@ -389,6 +487,11 @@ impl App {
             }
             // `settle_agent_messages` does it after each message.
             Message::Look => Task::none(),
+            Message::Trees(shell, id, branches, replier) => {
+                self.roll_agents();
+                replier.reply(Reply::Done(self.agent_list(shell, &id, &branches)));
+                Task::none()
+            }
             Message::Repository(folder, git_dir) => {
                 if let Some(holder) = self.messages.holders.get_mut(&folder) {
                     *holder = Holder::Found(git_dir);

@@ -331,6 +331,11 @@ impl App {
             if changed {
                 self.refresh_agent_cards();
             }
+            let report = if event.subagent.is_none() {
+                self.started_turn_over(id, &event.kind, payload)
+            } else {
+                Task::none()
+            };
             // Not gf's own notice, nor what the agent sends itself.
             if prompted && event.prompt.is_some() {
                 self.messages.user_spoke(provider.key, &event.session);
@@ -341,7 +346,8 @@ impl App {
                 Task::none()
             };
             let call = call.map_or_else(Task::none, |call| self.call_back(id, provider.key, call));
-            return Task::batch([watch, call, begin.unwrap_or_else(Task::none), remember]);
+            let begin = begin.unwrap_or_else(Task::none);
+            return Task::batch([watch, call, begin, remember, report]);
         }
         Task::none()
     }
@@ -469,6 +475,7 @@ impl App {
             let id = super::agent_messages::card_id(card);
             card.waiting = self.messages.waiting(&id);
             card.address = self.messages.address(&id);
+            card.started_by = self.agent_starts.leader_of(card.shell).map(str::to_owned);
             card.elsewhere =
                 card.address.is_none() && self.settings_page.exchanges_messages(card.key);
         }
@@ -730,6 +737,12 @@ impl App {
                      you: {}.",
                     gf_agent::mcp::TOOLS.join(", ")
                 ));
+                body.push(
+                    "They can also start each other, in new worktrees beside the repository, up \
+                     to 3 each. An agent started so has the permissions of your own settings for \
+                     it."
+                    .into(),
+                );
             }
             if let Some(after) = registry.as_ref().and_then(Registry::after) {
                 body.push(format!("{after}."));
@@ -1267,6 +1280,7 @@ mod tests {
             waiting: 0,
             address: None,
             elsewhere: false,
+            started_by: None,
         }
     }
 

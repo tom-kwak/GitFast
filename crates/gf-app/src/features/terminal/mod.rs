@@ -202,6 +202,36 @@ fn is_empty_prompt(line: &iced_term::CursorLine) -> bool {
         && before.next().is_none()
 }
 
+/// What gf typed for an agent, from its paste until the agent took it.
+#[derive(Debug, Clone, Copy, PartialEq, Eq)]
+enum Pending {
+    None,
+    /// Its Return is due.
+    Typed,
+    /// So many Returns were sent.
+    Returned(u8),
+}
+
+/// How many Returns a message gets at most.
+const MESSAGE_RETURNS: u8 = 5;
+
+/// Whether `input`, a line up to its cursor, is the end of a message that gf
+/// typed: its closing tag, of which a narrow terminal may have wrapped the
+/// start, or what agents show in place of a long paste.
+fn ends_message(input: &str) -> bool {
+    let end = gf_agent::mail::END;
+    // `> ` is an empty input: a tag wrapped to its last character has no
+    // space behind it.
+    if input.trim_start() == ">" {
+        return true;
+    }
+    let input = input.trim_end();
+    let last = input.split_whitespace().next_back().unwrap_or_default();
+    last.ends_with(end)
+        || (last.len() > 1 && end.ends_with(last))
+        || (input.ends_with(']') && input.contains("[Paste"))
+}
+
 /// One shell and its line in the list.
 pub struct Session {
     /// Its terminal's id.
@@ -236,7 +266,7 @@ pub struct Session {
     /// What the user has typed for its agent since.
     draft: Draft,
     /// A message gf typed is in its input, without its Return yet.
-    message_typed: bool,
+    message: Pending,
     /// The agent session (provider key, id) it showed when it went back to
     /// its prompt: suspended with Ctrl+Z, `fg` brings it back.
     left: Option<(&'static str, String)>,
@@ -657,6 +687,7 @@ impl Session {
             waiting: 0,
             address: None,
             elsewhere: false,
+            started_by: None,
         })
     }
 
@@ -703,6 +734,7 @@ impl Session {
             waiting: 0,
             address: None,
             elsewhere: false,
+            started_by: None,
         })
     }
 
@@ -847,7 +879,7 @@ impl Session {
 
     /// See [`State::takes_message`].
     fn takes_message(&self) -> bool {
-        if self.message_typed || !self.at_prompt() {
+        if self.message != Pending::None || !self.at_prompt() {
             return false;
         }
         // Hooks and keys tell of an input that nobody touched. After other
@@ -1272,7 +1304,7 @@ impl State {
                         last_sign: Instant::now(),
                         submitted: None,
                         draft: Draft::Empty,
-                        message_typed: false,
+                        message: Pending::None,
                         left: None,
                         agent: None,
                         agent_number: None,
@@ -1349,6 +1381,20 @@ impl State {
             self.update(id, iced_term::BackendCommand::Write(input));
         }
         (started, shown)
+    }
+
+    /// As [`Self::spawn_running`], for a shell the user did not ask for: the
+    /// terminal stays as it is on screen. Returns the shell.
+    pub fn spawn_behind(&mut self, launch: &Launch<'_>, line: &str) -> Option<u64> {
+        let place = std::mem::take(&mut self.placement);
+        let shown = self.selected;
+        // The keyboard stays where it is: the task that moves it is dropped.
+        let (started, _) = self.spawn_running_in::<()>(launch, launch.directory, line);
+        if let Some(shown) = shown {
+            let _ = self.select::<()>(shown);
+        }
+        self.placement = place;
+        started
     }
 
     /// The shell in which `session` of agent `key` runs, or is about to.
@@ -1752,7 +1798,7 @@ impl State {
             }
         {
             s.draft = Draft::Empty;
-            s.message_typed = false;
+            s.message = Pending::None;
         }
         if event.subagent.is_none()
             && matches!(
@@ -2098,31 +2144,58 @@ impl State {
         if let Some(s) = self.sessions.iter_mut().find(|s| s.id == id) {
             // Not the user's typing ([`Draft`]).
             s.draft = Draft::Empty;
-            s.message_typed = true;
+            s.message = Pending::Typed;
         }
     }
 
-    /// The Return after [`Self::type_message`]. Returns whether it is still
-    /// due, since Return would now answer something else.
+    /// Whether a message typed into shell `id` still waits for its Return.
+    pub fn holds_message(&self, id: u64) -> bool {
+        self.session(id)
+            .is_some_and(|s| s.message == Pending::Typed)
+    }
+
+    /// The Return after [`Self::type_message`]. Returns whether to call this
+    /// again in a while: Return would now answer something else, or it is to
+    /// be seen whether the agent took it. One that is still starting may
+    /// not, and its message would stay in its input.
     #[must_use]
     pub fn submit_message(&mut self, id: u64) -> bool {
         let composing = self.composes_in(id);
         let Some(s) = self.sessions.iter_mut().find(|s| s.id == id) else {
             return false;
         };
-        if !s.message_typed {
-            return false;
-        }
+        let returns = match s.message {
+            Pending::None => return false,
+            Pending::Typed => 0,
+            Pending::Returned(n) => n,
+        };
         // The user has begun to type behind it: it goes with their Return.
-        let theirs = composing || s.draft != Draft::Empty;
-        if !theirs && s.runs_agent() && !s.at_prompt() {
+        // Once gf has sent its own, `Submitted` is that one.
+        let theirs = composing
+            || match s.draft {
+                Draft::Empty => false,
+                Draft::Submitted => returns == 0,
+                Draft::Text => true,
+            };
+        let there = s
+            .term
+            .cursor_line()
+            .is_some_and(|line| ends_message(&line.before));
+        // Codex shows its input, and only then asks whether to trust the
+        // folder: Return would say yes for the user. Until its hooks speak,
+        // only the screen tells.
+        let ready = s.at_prompt() && (there || s.agent.is_some());
+        if returns == 0 && !theirs && s.runs_agent() && !ready {
             return true;
         }
-        s.message_typed = false;
-        if !theirs && s.at_prompt() {
-            self.update(id, iced_term::BackendCommand::Write(b"\r".to_vec()));
+        let due = returns == 0 || (returns < MESSAGE_RETURNS && there);
+        if theirs || !due || !s.at_prompt() {
+            s.message = Pending::None;
+            return false;
         }
-        false
+        s.message = Pending::Returned(returns + 1);
+        self.update(id, iced_term::BackendCommand::Write(b"\r".to_vec()));
+        true
     }
 
     /// The shells with an agent whose session is known: the shell, the
@@ -4173,6 +4246,24 @@ mod tests {
         }
         for other in ["❯ fix", "  ", "", "$ ", "! ", ">"] {
             assert!(!empty(other, false), "{other:?}");
+        }
+    }
+
+    #[test]
+    fn a_message_left_in_the_input_is_known_by_its_end() {
+        for left in [
+            "  </gf-message>",
+            "</gf-message> ",
+            "❯ [Pasted text #1 +20 lines]",
+            "› [Pasted Content 2048 chars]",
+            // Wrapped.
+            "message>",
+            ">",
+        ] {
+            assert!(ends_message(left), "{left:?}");
+        }
+        for other in ["❯ ", "> ", "", "› 1. Yes", "</gf-message> and mine", "a[0]"] {
+            assert!(!ends_message(other), "{other:?}");
         }
     }
 

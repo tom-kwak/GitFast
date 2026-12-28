@@ -23,6 +23,7 @@ mod agent_message_tests;
 mod agent_messages;
 mod agent_notices;
 mod agent_sessions;
+mod agent_starts;
 mod agents;
 mod branch_delete;
 mod change_requests;
@@ -210,6 +211,8 @@ pub struct PushTo {
 pub enum OpenView {
     Repository,
     Terminal,
+    /// For an agent that another one starts: the tab on screen stays.
+    Behind,
 }
 
 #[derive(Debug, Clone)]
@@ -231,6 +234,7 @@ pub enum Message {
     /// The messages between the agents: what the user chose, and what gf
     /// does next.
     AgentMail(agent_messages::Message),
+    AgentStart(agent_starts::Message),
     /// The agent sessions of earlier runs were read.
     AgentSessions(gf_agent::history::History),
     /// The agent sessions run outside gf were looked for.
@@ -728,6 +732,7 @@ pub struct App {
     agent_home: agents::Home,
     /// What the agents write to each other.
     messages: agent_messages::Messages,
+    agent_starts: agent_starts::Starts,
     /// The agents in every tab's shells (the status line's agent button).
     agent_cards: Vec<worktrees::AgentCard>,
     /// The system banners about agents still up, by shell.
@@ -843,6 +848,7 @@ impl App {
             agent_socket_ready: false,
             agent_home: agents::Home::user(),
             messages: agent_messages::Messages::default(),
+            agent_starts: agent_starts::Starts::default(),
             agent_cards: Vec::new(),
             agent_notices: HashMap::new(),
             turns_ended: Vec::new(),
@@ -982,6 +988,7 @@ impl App {
         let task = Task::batch([
             task,
             self.follow_agent_repositories(),
+            self.settle_agent_starts(),
             self.settle_agent_messages(),
             self.snapshot_ended_turns(),
             self.follow_agent_titles(),
@@ -1144,6 +1151,7 @@ impl App {
             Message::Agent(envelope) => self.on_agent_event(&envelope),
             Message::AgentCall(call, replier) => self.on_agent_call(&call, &replier),
             Message::AgentMail(m) => self.on_agent_mail(m),
+            Message::AgentStart(m) => self.on_agent_start(m),
             Message::AgentSessions(read) => self.on_agent_sessions(read),
             Message::OutsideSessions(found) => self.on_outside_sessions(found),
             Message::AgentSocket(ready) => {
@@ -2360,7 +2368,7 @@ impl App {
         if self.tabs.iter().any(|tab| tab.terminal.agents_working()) {
             subs.push(iced::time::every(Duration::from_secs(2)).map(|_| Message::AgentQuiet));
         }
-        if self.messages.any_waits() {
+        if self.messages.any_waits() || self.agent_starts.any_pending() {
             // An agent may come to rest without anything that tells the app.
             let every = iced::time::every(Duration::from_secs(2));
             subs.push(every.map(|_| Message::AgentMail(agent_messages::Message::Look)));

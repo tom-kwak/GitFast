@@ -33,6 +33,15 @@ pub enum Tool {
         text: String,
         reply_to: Option<u64>,
     },
+    /// Start another agent in the tree of a branch, made when there is none.
+    StartAgent {
+        branch: String,
+        /// As the caller names it: `codex`.
+        agent: String,
+        task: String,
+        /// The branch a new one starts from; the caller's own when `None`.
+        from: Option<String>,
+    },
 }
 
 #[derive(Debug, Clone, PartialEq, Eq, Serialize, Deserialize)]

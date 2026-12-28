@@ -12783,6 +12783,7 @@ async fn the_agent_button_offers_to_connect_and_shows_agents_at_work() {
         waiting: 0,
         address: None,
         elsewhere: false,
+        started_by: None,
     };
 
     // An agent that asks for permission: its mark, and pressing shows it.

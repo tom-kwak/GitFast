@@ -36,6 +36,15 @@ pub struct TestRepo {
 /// Base timestamp for fixture commits: 2024-01-01T00:00:00Z.
 const BASE_EPOCH: u32 = 1_704_067_200;
 
+/// Also takes away the worktrees gf made for it: they go beside it.
+impl Drop for TestRepo {
+    fn drop(&mut self) {
+        let mut name = self.path().file_name().unwrap_or_default().to_owned();
+        name.push("-worktrees");
+        let _ = std::fs::remove_dir_all(self.path().with_file_name(name));
+    }
+}
+
 impl TestRepo {
     /// `git init` with `main` as the initial branch.
     pub fn new() -> Self {

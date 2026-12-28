@@ -305,7 +305,7 @@ async fn a_tool_call_reaches_gf_and_its_reply_the_agent() {
     let answers = agent.await.expect("agent");
     assert_eq!(
         answers[0]["result"]["tools"].as_array().map(Vec::len),
-        Some(2)
+        Some(gf_agent::mcp::TOOLS.len())
     );
     assert_eq!(answers[1]["result"]["content"][0]["text"], "안녕\n");
 }
@@ -374,6 +374,6 @@ async fn a_shared_servers_call_reaches_the_gf_of_its_shell() {
     assert_eq!(call.caller.session.as_deref(), Some("s"));
     let answers = agent.await.expect("agent");
     let tools = answers[0]["result"]["tools"].as_array().map(Vec::len);
-    assert_eq!(tools, Some(2));
+    assert_eq!(tools, Some(gf_agent::mcp::TOOLS.len()));
     assert_eq!(answers[1]["result"]["content"][0]["text"], "read");
 }
