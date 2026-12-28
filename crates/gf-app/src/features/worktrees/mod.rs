@@ -94,7 +94,7 @@ mod recap;
 mod sessions;
 mod tree;
 
-pub use agents::{AgentCard, AgentState};
+pub use agents::{AgentCard, AgentState, CardSubagent};
 pub use overlap::Overlap;
 pub use recap::Recap;
 pub use tree::Spot;
@@ -3184,7 +3184,7 @@ mod tests {
             state,
             task: None,
             status: String::new(),
-            subagents: 0,
+            subagents: Vec::new(),
             since: agents::ago(5),
             recap: Recap::default(),
             turn: None,
@@ -3319,6 +3319,87 @@ mod tests {
         s.pick_agent(5);
         assert_eq!(s.spot, Spot::Agent(5));
         assert!(height(&s) > folded);
+    }
+
+    /// `agent` with `n` subagents at work.
+    fn with_subagents(shell: u64, folder: &str, n: usize) -> AgentCard {
+        let sub = CardSubagent {
+            kind: Some("Explore".into()),
+            tool: None,
+            running: true,
+        };
+        AgentCard {
+            subagents: vec![sub; n],
+            ..agent(shell, folder, AgentState::Working)
+        }
+    }
+
+    #[test]
+    fn a_card_grows_by_a_line_per_subagent_up_to_four() {
+        for theme in ["dark", "studio-dark"] {
+            let t = crate::theme::preset(theme);
+            let mut s = state();
+            let mut height = |n| {
+                s.set_agents(vec![with_subagents(1, "/a", n)]);
+                s.card_height(&t, s.card_at(Path::new("/a")).expect("card"))
+            };
+            let (none, line) = (height(0), line_heights(&t).1);
+            assert_eq!(height(1), none + line);
+            assert_eq!(height(3), none + 3.0 * line);
+            assert_eq!(height(5), none + 4.0 * line, "three and the rest counted");
+            assert_eq!(height(9), none + 4.0 * line);
+            assert_eq!(height(0), none, "none at rest");
+        }
+    }
+
+    #[test]
+    fn the_main_card_counts_subagents_in_one_line() {
+        let t = crate::theme::preset("dark");
+        let mut s = state();
+        let main = s.cards()[0].tree.path.clone();
+        let folder = main.to_str().expect("path").to_owned();
+        let mut height = |n| {
+            s.set_agents(vec![with_subagents(1, &folder, n)]);
+            s.card_height(&t, s.card_at(&main).expect("card"))
+        };
+        let (none, line) = (height(0), line_heights(&t).1);
+        assert_eq!(height(1), none + line);
+        assert_eq!(height(9), none + line);
+    }
+
+    #[test]
+    fn agents_of_different_heights_are_found_where_they_are_drawn() {
+        let t = crate::theme::preset("dark");
+        let mut s = state();
+        s.set_agents(vec![
+            with_subagents(1, "/a", 5),
+            with_subagents(2, "/a", 0),
+            with_subagents(3, "/a", 2),
+            with_subagents(4, "/a", 0),
+        ]);
+        let i = s.index_of(Path::new("/a")).expect("card");
+        let span = |spot| s.span(i, spot, &t).expect("it scrolls");
+        let line = line_heights(&t).1;
+        let [one, two, three] = [1, 2, 3].map(|shell| span(Spot::Agent(shell)));
+        assert_eq!(one.1, two.1 + 4.0 * line);
+        assert_eq!(three.1, two.1 + 2.0 * line);
+        assert_eq!(two.0, one.0 + one.1);
+        assert_eq!(three.0, two.0 + two.1);
+        let more = span(Spot::More);
+        assert_eq!(more.0, three.0 + three.1, "the fourth is folded");
+        let card = span(Spot::Card);
+        assert!(more.0 + more.1 <= card.0 + card.1);
+
+        // ↑ / ↓ stop at each agent once, at no subagent.
+        press(&mut s, &[Key::Down]);
+        for shell in [1, 2, 3] {
+            press(&mut s, &[Key::Down]);
+            assert_eq!(s.spot, Spot::Agent(shell));
+        }
+        press(&mut s, &[Key::Down]);
+        assert_eq!(s.spot, Spot::More);
+        press(&mut s, &[Key::Up, Key::Up, Key::Up]);
+        assert_eq!(s.spot, Spot::Agent(1));
     }
 
     #[test]

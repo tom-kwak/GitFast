@@ -917,20 +917,62 @@ fn shots_of_agent_tree() {
                     "PermissionRequest",
                     "git push",
                 ),
+                // On the main tree's card, subagents are only counted.
+                ("claude", "main", "Main review", "PreToolUse", "ls"),
             ];
-            let tree = |name: &str| base.join(name);
+            let main = two
+                .ui
+                .fixture
+                .repo
+                .path()
+                .canonicalize()
+                .expect("real path");
+            let tree = |name: &str| match name {
+                "main" => main.clone(),
+                name => base.join(name),
+            };
             for (n, (key, place, task, event, command)) in agents.into_iter().enumerate() {
                 let shell = open_shell(&mut two.ui, Shortcut::NewTerminal).await;
                 let shells = &mut two.ui.app.tabs[0].terminal;
                 shells.show_session(shell, key, &format!("shot{n}"));
-                for raw in [
+                let mut events = vec![
                     serde_json::json!({"hook_event_name": "UserPromptSubmit", "prompt": task}),
                     serde_json::json!({
                         "hook_event_name": event,
                         "tool_name": "Bash",
                         "tool_input": {"command": command},
                     }),
-                ] {
+                ];
+                // Subagent lines: more than fit, and one whose turn is over.
+                let sub = |id: usize, kind: &str, event: &str| {
+                    serde_json::json!({
+                        "hook_event_name": event,
+                        "agent_id": format!("sub{id}"),
+                        "agent_type": kind,
+                        "tool_name": "Bash",
+                        "tool_input": {"command": "rg 'a long pattern that is cut' src/checkout"},
+                    })
+                };
+                if n == 1 {
+                    let kinds = ["Review pricing rules", "Explore", "general-purpose"];
+                    for (id, kind) in kinds.into_iter().chain(["Explore", "Plan"]).enumerate() {
+                        events.push(sub(id, kind, "SubagentStart"));
+                    }
+                    for id in [1, 3, 4] {
+                        events.push(sub(id, "Explore", "SubagentStop"));
+                    }
+                    events.push(sub(2, "general-purpose", "PreToolUse"));
+                }
+                if n == 6 {
+                    events.push(sub(0, "Explore", "SubagentStart"));
+                    events.push(sub(1, "Plan", "SubagentStart"));
+                    events.push(sub(1, "Plan", "SubagentStop"));
+                }
+                if n == 2 {
+                    events.push(sub(0, "Explore", "SubagentStart"));
+                    events.push(serde_json::json!({"hook_event_name": "Stop"}));
+                }
+                for raw in events {
                     let mut raw = raw;
                     raw["session_id"] = format!("shot{n}").into();
                     raw["cwd"] = tree(place).to_str().expect("path").into();
@@ -945,6 +987,17 @@ fn shots_of_agent_tree() {
             }
             two.ui.settle();
             two.ui.shoot(&dir, &format!("{theme}-tree"));
+            let with_subagents = two.ui.app.tabs[0]
+                .worktrees
+                .agent_shells(&tree("feat-checkout"))[1];
+            let pick = worktrees::Message::Pick(
+                tree("feat-checkout"),
+                worktrees::Spot::Agent(with_subagents),
+            );
+            let _ = two.ui.send(Message::Worktrees(pick)).await;
+            two.ui.settle();
+            two.ui
+                .shoot(&dir, &format!("{theme}-tree-subagents-picked"));
             let nth = |two: &Two, n: usize| {
                 two.ui.app.tabs[0]
                     .worktrees
@@ -967,6 +1020,12 @@ fn shots_of_agent_tree() {
             let _ = two.ui.send(card(unfold)).await;
             two.ui.settle();
             two.ui.shoot(&dir, &format!("{theme}-tree-unfolded"));
+            let unfold = worktrees::Message::Unfold(
+                two.ui.app.tabs[0].worktrees.cards()[0].tree.path.clone(),
+            );
+            let _ = two.ui.send(card(unfold)).await;
+            two.ui.settle();
+            two.ui.shoot(&dir, &format!("{theme}-tree-main-unfolded"));
         });
     }
 }

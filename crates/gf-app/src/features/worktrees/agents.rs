@@ -70,8 +70,8 @@ pub struct AgentCard {
     /// What it does now, short: the tool it runs or asks to run, the first
     /// line of its last answer; empty when it said nothing.
     pub status: String,
-    /// Subagents at work.
-    pub subagents: usize,
+    /// The turn's subagents, in the order they started; none once it rests.
+    pub subagents: Vec<CardSubagent>,
     /// Since when it is in this state.
     pub since: Instant,
     /// What was asked and how the turn went, for the hover text.
@@ -95,6 +95,41 @@ pub struct AgentCard {
     pub started_by: Option<String>,
     /// The role it was started with, as the card says it.
     pub role: Option<String>,
+}
+
+/// One subagent of the turn, as a line under its agent. Kinds repeat: it is
+/// no key.
+#[derive(Debug, Clone, PartialEq, Eq)]
+pub struct CardSubagent {
+    pub kind: Option<String>,
+    /// The tool it runs now.
+    pub tool: Option<String>,
+    pub running: bool,
+}
+
+/// Subagent lines under one agent; the rest only count.
+const SUBAGENT_LINES: usize = 3;
+
+/// Which of `all` (in the order they started) get a line, in that order, and
+/// how many are left out: the running ones first, the earliest started
+/// first, then the latest started of the finished ones.
+pub fn subagent_lines(all: &[CardSubagent]) -> (Vec<&CardSubagent>, usize) {
+    let running = (0..all.len()).filter(|&i| all[i].running);
+    let finished = (0..all.len()).rev().filter(|&i| !all[i].running);
+    let mut shown: Vec<usize> = running.chain(finished).take(SUBAGENT_LINES).collect();
+    shown.sort_unstable();
+    let left = all.len() - shown.len();
+    (shown.into_iter().map(|i| &all[i]).collect(), left)
+}
+
+/// The words of a line that stands for `count` subagents, `running` of them
+/// at work.
+pub fn subagents_label(count: usize, running: usize) -> String {
+    let count = crate::widgets::format::count(count as u64, "subagent");
+    match running {
+        0 => count,
+        running => format!("{count} · {running} running"),
+    }
 }
 
 impl AgentCard {
@@ -230,7 +265,7 @@ mod tests {
             state,
             task: None,
             status: String::new(),
-            subagents: 0,
+            subagents: Vec::new(),
             since: ago(secs),
             recap: Recap::default(),
             turn: None,
@@ -255,6 +290,53 @@ mod tests {
         assert_eq!(a.age(Instant::now()), "12s");
         assert!(a.state.marks_card());
         assert!(!AgentState::Working.marks_card(), "work needs no look");
+    }
+
+    #[test]
+    fn running_subagents_get_the_lines_first_and_all_keep_their_start_order() {
+        // `r` runs, `f` finished; named after its place.
+        let lines = |all: &str| {
+            let all: Vec<_> = all
+                .chars()
+                .enumerate()
+                .map(|(i, c)| CardSubagent {
+                    kind: Some(i.to_string()),
+                    tool: None,
+                    running: c == 'r',
+                })
+                .collect();
+            let (shown, left) = subagent_lines(&all);
+            let shown: String = shown.iter().filter_map(|s| s.kind.clone()).collect();
+            (shown, left)
+        };
+        assert_eq!(lines(""), (String::new(), 0));
+        assert_eq!(
+            lines("fr"),
+            ("01".into(), 0),
+            "start order, not running first"
+        );
+        assert_eq!(
+            lines("rrrrr"),
+            ("012".into(), 2),
+            "the earliest running ones"
+        );
+        assert_eq!(
+            lines("fffff"),
+            ("234".into(), 2),
+            "the latest finished ones"
+        );
+        assert_eq!(
+            lines("rfffr"),
+            ("034".into(), 2),
+            "a free place to the latest"
+        );
+        assert_eq!(lines("ffrfrfr"), ("246".into(), 4));
+    }
+
+    #[test]
+    fn a_line_for_several_subagents_says_how_many_still_run() {
+        assert_eq!(subagents_label(1, 0), "1 subagent");
+        assert_eq!(subagents_label(2, 1), "2 subagents · 1 running");
     }
 
     #[test]

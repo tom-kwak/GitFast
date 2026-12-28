@@ -661,7 +661,7 @@ impl Session {
     /// whose hooks report to gf, the only ones a card shows before their
     /// first event.
     fn agent_card(&self, connected: &[&str]) -> Option<crate::features::worktrees::AgentCard> {
-        use crate::features::worktrees::{AgentCard, AgentState, Recap};
+        use crate::features::worktrees::{AgentCard, AgentState, CardSubagent, Recap};
         use gf_agent::Activity;
         let Some(agent) = self.agent.as_ref() else {
             return self.quiet_agent_card(connected);
@@ -670,7 +670,17 @@ impl Session {
         // The task has a line of its own: this one is what happens now.
         let (state, status) = match &agent.activity {
             Activity::Asking(ask) => (AgentState::Asking, Some(ask.text().to_owned())),
-            Activity::Working => (AgentState::Working, agent.tool.clone()),
+            Activity::Working => {
+                // Its turn is over: only the background keeps it at work.
+                let waited = agent.running_subagents();
+                let status = if !agent.in_turn() && waited > 0 {
+                    let waited = crate::widgets::format::count(waited as u64, "subagent");
+                    Some(format!("waits for {waited}"))
+                } else {
+                    agent.tool.clone()
+                };
+                (AgentState::Working, status)
+            }
             Activity::Waiting if self.done => (AgentState::Done, answer()),
             Activity::Waiting => (AgentState::Waiting, answer()),
             Activity::Ended => return None,
@@ -678,6 +688,17 @@ impl Session {
         let turn = matches!(state, AgentState::Done | AgentState::Waiting)
             .then(|| self.turn.changes())
             .flatten();
+        // Finished ones stay while it works, so that rows do not move.
+        let subagents = if matches!(state, AgentState::Working | AgentState::Asking) {
+            let subagents = agent.subagents.iter().map(|s| CardSubagent {
+                kind: s.kind.clone(),
+                tool: s.tool.clone(),
+                running: s.running,
+            });
+            subagents.collect()
+        } else {
+            Vec::new()
+        };
         let (steps, step_count) = agent.steps();
         let role = self.role.as_ref();
         let role = role.and_then(|r| r.label(agent.provider.key, Some(&agent.id)));
@@ -699,7 +720,7 @@ impl Session {
             state,
             task: self.agent_title.clone(),
             status: status.unwrap_or_default(),
-            subagents: agent.running_subagents(),
+            subagents,
             since: agent.since,
             recap,
             turn_files: turn.as_ref().and(self.turn.files),
@@ -747,7 +768,7 @@ impl Session {
             state,
             task: self.agent_title.clone(),
             status,
-            subagents: 0,
+            subagents: Vec::new(),
             since: self.quiet_since,
             recap: crate::features::worktrees::Recap::default(),
             turn_files: None,
@@ -4353,6 +4374,45 @@ mod tests {
             (PromptSubmitted, None),
             (TurnAborted { message: None }, None),
         ]));
+    }
+
+    #[test]
+    fn a_card_lists_the_subagents_while_its_agent_works_or_asks() {
+        use crate::features::worktrees::AgentState;
+        use gf_agent::EventKind::*;
+        let (mut state, ids) = three_shells();
+        let mut send = |kind, sub: Option<&str>| {
+            state.agent_event(
+                ids[0],
+                &gf_agent::provider::CLAUDE,
+                &hook(kind, sub),
+                false,
+                Instant::now(),
+            );
+            let card = state.agent_cards(&[]).next().expect("card");
+            let running: Vec<_> = card.subagents.iter().map(|s| s.running).collect();
+            (card.state, card.status, running)
+        };
+        let working = AgentState::Working;
+        send(PromptSubmitted, None);
+        send(SubagentStarted, Some("a"));
+        send(SubagentStarted, Some("b"));
+        let in_turn = send(SubagentStopped { message: None }, Some("a"));
+        assert_eq!(in_turn, (working, String::new(), vec![false, true]));
+        let asks = send(PermissionAsked(None), None);
+        assert_eq!((asks.0, asks.2), (AgentState::Asking, vec![false, true]));
+        send(Answered, None);
+        let waits = send(TurnEnded { message: None }, None);
+        assert_eq!(
+            waits,
+            (working, "waits for 1 subagent".into(), vec![false, true])
+        );
+        let two = send(SubagentStarted, Some("c"));
+        assert_eq!(two.1, "waits for 2 subagents");
+        send(SubagentStopped { message: None }, Some("b"));
+        let rest = send(SubagentStopped { message: None }, Some("c"));
+        assert!(matches!(rest.0, AgentState::Done | AgentState::Waiting));
+        assert!(rest.2.is_empty(), "folded at rest");
     }
 
     #[test]

@@ -199,7 +199,7 @@ mod tests {
             state,
             task: task.map(str::to_owned),
             status: "Bash cargo test".into(),
-            subagents: 0,
+            subagents: Vec::new(),
             since: super::super::agents::ago(5),
             recap,
             turn: None,
