@@ -68,16 +68,16 @@ impl Store {
         let backend = self.backend()?;
         let mut f = Some(f);
         let mut result = None;
-        let io_failed = Cell::new(false);
+        let broken = Cell::new(false);
         let run = backend.read(&mut |tables| {
             if let Some(f) = f.take() {
                 result = Some(f(&ReadTx {
                     tables,
-                    io_failed: &io_failed,
+                    broken: &broken,
                 }));
             }
         });
-        self.finish(&backend, io_failed.get(), run, result)
+        self.finish(&backend, broken.get(), run, result)
     }
 
     /// Runs `f` in the one write transaction there is at a time. All it did
@@ -89,34 +89,34 @@ impl Store {
         let backend = self.backend()?;
         let mut f = Some(f);
         let mut result = None;
-        let io_failed = Cell::new(false);
+        let broken = Cell::new(false);
         let run = backend.write(self.0.timeout, &mut |tables| {
             let Some(f) = f.take() else {
                 return false;
             };
             let done = f(&mut WriteTx {
                 tables,
-                io_failed: &io_failed,
+                broken: &broken,
             });
             let commit = done.is_ok();
             result = Some(done);
             commit
         });
-        self.finish(&backend, io_failed.get(), run, result)
+        self.finish(&backend, broken.get(), run, result)
     }
 
     /// What the closure returned, unless the database failed it. A handle
-    /// that had an I/O error is of no more use: the next call opens anew.
-    /// The closure's error type hides it, so `io_failed` says when one of its
+    /// that failed in a way that [`spoils`] it is closed: the next call opens anew.
+    /// The closure's error type hides it, so `broken` says when one of its
     /// calls had one.
     fn finish<R, E: From<StoreError>>(
         &self,
         used: &Arc<dyn Backend>,
-        io_failed: bool,
+        broken: bool,
         run: Result<(), StoreError>,
         result: Option<Result<R, E>>,
     ) -> Result<R, E> {
-        if io_failed || matches!(run, Err(StoreError::Io(_))) {
+        if broken || matches!(&run, Err(error) if spoils(error)) {
             self.close(used);
         }
         match (run, result) {
@@ -166,10 +166,17 @@ impl fmt::Debug for Store {
 /// The rows of a list: each one read, or why it was not.
 pub(crate) type Listed<K, V> = Vec<Result<(K, V), StoreError>>;
 
-/// Notes an I/O error of the backend, after which its handle is closed.
-fn noted<T>(io_failed: &Cell<bool>, done: Result<T, StoreError>) -> Result<T, StoreError> {
-    if matches!(done, Err(StoreError::Io(_))) {
-        io_failed.set(true);
+/// Whether a handle that gave `error` is of no more use. A damaged file is
+/// set aside only where it is opened. A row that cannot be read
+/// ([`StoreError::Decode`]) says nothing about the handle.
+fn spoils(error: &StoreError) -> bool {
+    matches!(error, StoreError::Io(_) | StoreError::Damaged(_))
+}
+
+/// Notes such an error of the backend, after which its handle is closed.
+fn noted<T>(broken: &Cell<bool>, done: Result<T, StoreError>) -> Result<T, StoreError> {
+    if matches!(&done, Err(error) if spoils(error)) {
+        broken.set(true);
     }
     done
 }
@@ -177,7 +184,7 @@ fn noted<T>(io_failed: &Cell<bool>, done: Result<T, StoreError>) -> Result<T, St
 /// Reading, in a transaction of [`Store::read`].
 pub struct ReadTx<'a> {
     tables: &'a dyn Tables,
-    io_failed: &'a Cell<bool>,
+    broken: &'a Cell<bool>,
 }
 
 impl ReadTx<'_> {
@@ -187,7 +194,7 @@ impl ReadTx<'_> {
         key: &K,
     ) -> Result<Option<V>, StoreError> {
         let key = Collection::<K, V>::encode_key(key);
-        match noted(self.io_failed, self.tables.get(&collection.table(), &key))? {
+        match noted(self.broken, self.tables.get(&collection.table(), &key))? {
             Some(value) => collection.decode_value(&value).map(Some),
             None => Ok(None),
         }
@@ -208,7 +215,7 @@ impl ReadTx<'_> {
         prefix: &KeyWriter,
     ) -> Result<Listed<K, V>, StoreError> {
         let scanned = self.tables.scan(&collection.table(), prefix.as_bytes());
-        let rows: Vec<Row> = noted(self.io_failed, scanned)?;
+        let rows: Vec<Row> = noted(self.broken, scanned)?;
         Ok(rows
             .iter()
             .map(|(key, value)| collection.decode_row(key, value))
@@ -225,7 +232,7 @@ impl fmt::Debug for ReadTx<'_> {
 /// Reading and writing, in a transaction of [`Store::write`].
 pub struct WriteTx<'a> {
     tables: &'a mut dyn TablesMut,
-    io_failed: &'a Cell<bool>,
+    broken: &'a Cell<bool>,
 }
 
 impl WriteTx<'_> {
@@ -233,7 +240,7 @@ impl WriteTx<'_> {
     pub fn reading(&self) -> ReadTx<'_> {
         ReadTx {
             tables: &*self.tables,
-            io_failed: self.io_failed,
+            broken: self.broken,
         }
     }
 
@@ -269,7 +276,7 @@ impl WriteTx<'_> {
         let value = collection.encode_value(value)?;
         let key = Collection::<K, V>::encode_key(key);
         let done = self.tables.put(&collection.table(), &key, &value);
-        noted(self.io_failed, done)
+        noted(self.broken, done)
     }
 
     pub fn remove<K: Key, V: Serialize + DeserializeOwned>(
@@ -279,7 +286,7 @@ impl WriteTx<'_> {
     ) -> Result<(), StoreError> {
         let key = Collection::<K, V>::encode_key(key);
         let done = self.tables.remove(&collection.table(), &key);
-        noted(self.io_failed, done)
+        noted(self.broken, done)
     }
 }
 

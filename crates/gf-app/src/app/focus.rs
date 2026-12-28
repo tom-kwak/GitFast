@@ -139,7 +139,7 @@ impl App {
             return vec![Pane::Diff];
         }
         let mut panes = Vec::new();
-        if self.settings.appearance.show_refs {
+        if self.state.layout.show_refs {
             panes.push(Pane::Sidebar);
         }
         let Some(role) = tab.git_view() else {
@@ -154,7 +154,7 @@ impl App {
                     panes.push(Pane::History);
                     return panes;
                 }
-                if self.settings.appearance.show_history {
+                if self.state.layout.show_history {
                     panes.push(Pane::History);
                 }
                 panes.push(Pane::Files);
@@ -282,7 +282,7 @@ impl App {
 
     /// The `gf ❯` prompt is visible while typing or alongside the command log.
     pub(super) fn shows_prompt(&self) -> bool {
-        self.typing || self.settings.appearance.show_command_log
+        self.typing || self.state.layout.show_command_log
     }
 
     /// Puts the active tab's shell panel away. The keys go back to the
@@ -881,7 +881,7 @@ impl App {
                 .map(Message::History),
             Pane::Files => tab
                 .diff_mut(tab.code_view)
-                .files_nav(n, t, self.settings.appearance.history_file_dirs)
+                .files_nav(n, t, self.state.layout.history_file_dirs)
                 .map(|moved| moved.map(super::diff_message(tab.code_view)))
                 .or_else(|| on_request(tab))?,
             Pane::Tree => {
@@ -894,12 +894,7 @@ impl App {
             Pane::Request => tab.requests.body_nav(n, t)?.map(Message::Requests),
             Pane::Changes => tab
                 .changes
-                .nav(
-                    n,
-                    snap.as_deref()?,
-                    t,
-                    self.settings.appearance.working_tree_dirs,
-                )?
+                .nav(n, snap.as_deref()?, t, self.state.layout.working_tree_dirs)?
                 .map(Message::Changes),
             Pane::Diff => {
                 let role = tab.code_view;

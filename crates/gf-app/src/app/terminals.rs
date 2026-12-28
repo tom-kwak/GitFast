@@ -8,6 +8,7 @@ use iced::Task;
 
 use super::dialogs::{Confirm, Purpose};
 use super::{App, Message, Shortcut, focus::KeyInput};
+use crate::app_state::Layout;
 use crate::features::command_log::NoteKind;
 use crate::features::context_menu::{Entry, Menu};
 use crate::features::find_in_files::Toggle;
@@ -26,6 +27,7 @@ pub(super) fn launch<'a>(
     repo: &'a gf_git::Repository,
     tokens: &'a crate::theme::Tokens,
     settings: &gf_config::Settings,
+    layout: &Layout,
     socket: Option<&'a std::path::Path>,
 ) -> terminal::Launch<'a> {
     terminal::Launch {
@@ -34,8 +36,8 @@ pub(super) fn launch<'a>(
         scrollback: settings.terminal.scrollback_lines(),
         option_as_meta: settings.terminal.option_as_meta,
         agent_socket: socket,
-        narrow_list: settings.appearance.terminal_list_narrow,
-        in_tab: settings.appearance.terminal_in_tab,
+        narrow_list: layout.terminal_list_narrow,
+        in_tab: layout.terminal_in_tab,
     }
 }
 
@@ -50,16 +52,20 @@ impl App {
         let socket = self
             .agent_socket_ready
             .then_some(self.agent_socket.as_path());
-        tab.terminal
-            .open(&launch(&tab.repo, &self.tokens, &self.settings, socket))
+        tab.terminal.open(&launch(
+            &tab.repo,
+            &self.tokens,
+            &self.settings,
+            &self.state.layout,
+            socket,
+        ))
     }
 
     pub(super) fn on_terminal_card(&mut self, m: terminal::Message) -> Task<Message> {
         match m {
             terminal::Message::ToggleList => {
-                let narrow = &mut self.settings.appearance.terminal_list_narrow;
+                let narrow = &mut self.state.layout.terminal_list_narrow;
                 *narrow = !*narrow;
-                self.save_settings();
                 return self
                     .active_tab()
                     .map_or_else(Task::none, |tab| tab.terminal.restore_focus());
@@ -76,7 +82,13 @@ impl App {
         let socket = self
             .agent_socket_ready
             .then_some(self.agent_socket.as_path());
-        let launch = launch(&tab.repo, &self.tokens, &self.settings, socket);
+        let launch = launch(
+            &tab.repo,
+            &self.tokens,
+            &self.settings,
+            &self.state.layout,
+            socket,
+        );
         match m {
             terminal::Message::Move => {
                 let moved = tab.terminal.move_placement();
@@ -192,17 +204,14 @@ impl App {
     /// against their tab's repository.
     /// Keeps the terminal where the user last moved it, in every tab: the
     /// active tab moved already, the others follow, and new terminals open
-    /// there (`appearance.terminal_in_tab`).
+    /// there (`Layout::terminal_in_tab`).
     fn set_terminal_mode(&mut self, in_tab: bool) {
         for (i, tab) in self.tabs.iter_mut().enumerate() {
             if i != self.active {
                 tab.terminal.set_mode(in_tab);
             }
         }
-        if self.settings.appearance.terminal_in_tab != in_tab {
-            self.settings.appearance.terminal_in_tab = in_tab;
-            self.save_settings();
-        }
+        self.state.layout.terminal_in_tab = in_tab;
     }
 
     pub(super) fn locate_shells(&mut self) -> Task<Message> {

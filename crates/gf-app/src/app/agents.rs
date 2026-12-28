@@ -637,7 +637,7 @@ impl App {
     pub(super) fn agent_button(&self) -> Option<status_line::AgentButton<Message>> {
         // The banner says it already while it is up.
         let guided = !self.agents_to_guide().is_empty();
-        let offer: Vec<_> = if self.settings.terminal.agents_seen || guided {
+        let offer: Vec<_> = if self.state.agents_seen || guided {
             Vec::new()
         } else {
             self.settings_page.unconnected_agents().collect()

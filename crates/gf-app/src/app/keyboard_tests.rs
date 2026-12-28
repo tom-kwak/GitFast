@@ -365,7 +365,7 @@ async fn a_dragged_tab_moves_and_the_shown_tab_stays_shown() {
     let _ = ui.send(Message::Tabs(tabs::Message::Moved(1, 0))).await;
     assert_eq!(ui.app.tabs[0].repo.cwd(), other);
     assert_eq!(ui.app.active, 0, "the dragged tab stays shown");
-    assert_eq!(ui.app.settings.repos.open[0], other, "order is remembered");
+    assert_eq!(ui.app.stored.tabs.open[0], other, "order is remembered");
     // A stale drop (tabs closed meanwhile) is ignored.
     let _ = ui.send(Message::Tabs(tabs::Message::Moved(5, 0))).await;
     assert_eq!(ui.app.tabs[0].repo.cwd(), other);

@@ -1465,7 +1465,7 @@ mod starts {
         for in_tab in [true, false] {
             with_two(async |mut two| {
                 let _bin = two.with_copilot();
-                two.ui.app.settings.appearance.terminal_in_tab = in_tab;
+                two.ui.app.state.layout.terminal_in_tab = in_tab;
                 done(two.ask("claude", start("fix/a", "copilot")).await);
                 let shell = two.started("fix-a");
                 assert_eq!(two.ui.app.active, 0, "the user stays where they are");
@@ -1481,7 +1481,7 @@ mod starts {
     fn an_agent_started_in_the_tab_on_screen_only_adds_its_terminal_tab() {
         with_two(async |mut two| {
             let _bin = two.with_copilot();
-            two.ui.app.settings.appearance.terminal_in_tab = true;
+            two.ui.app.state.layout.terminal_in_tab = true;
             two.ui.app.tabs[0].terminal.set_mode(false);
             two.ui.app.tabs[0].terminal.hide();
             assert!(!two.ui.app.tabs[0].terminal.has_tab());

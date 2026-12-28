@@ -19,9 +19,8 @@ impl App {
     /// the banner was closed or Settings → AGENTS was seen: the user knows
     /// by then.
     pub(super) fn agents_to_guide(&self) -> Vec<&'static Provider> {
-        let terminal = &self.settings.terminal;
-        if terminal.agent_guide_closed
-            || terminal.agents_seen
+        if self.state.agent_guide_closed
+            || self.state.agents_seen
             || self.settings_page.connected_agents().next().is_some()
         {
             return Vec::new();
@@ -33,8 +32,7 @@ impl App {
         match message {
             agent_guide::Message::Connect => self.ask_to_connect_agents(),
             agent_guide::Message::NotNow => {
-                self.settings.terminal.agent_guide_closed = true;
-                self.save_settings();
+                self.state.close_agent_guide();
                 self.flash(NoteKind::Info, "connect agents later in Settings → AGENTS");
                 Task::none()
             }
@@ -227,9 +225,9 @@ mod tests {
 
         ui.click("not now").await;
         assert!(offered(&ui).is_empty());
-        assert!(!ui.app.settings.terminal.agents_seen);
-        let saved = gf_config::Settings::load(&ui.app.paths.settings_file()).expect("settings");
-        assert!(saved.terminal.agent_guide_closed, "for the next start too");
+        assert!(!ui.app.state.agents_seen);
+        let saved = crate::app::Saved::load(&ui.app.paths).state;
+        assert!(saved.agent_guide_closed, "for the next start too");
         // `:connect` still asks.
         let connect = PromptCommand::ConnectAgents;
         let ask = ui.app.run_prompt_command(connect);

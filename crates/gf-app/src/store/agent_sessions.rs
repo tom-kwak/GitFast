@@ -9,8 +9,9 @@ use gf_agent::history::{Change, History, Record};
 use gf_store::{
     Collection, Key, KeyError, KeyReader, KeyWriter, ReadTx, Store, StoreError, WriteTx,
 };
-use serde::de::DeserializeOwned;
 use serde::{Deserialize, Serialize};
+
+use super::readable_rows;
 
 /// At most 200, the last used: `History::settle`.
 pub(super) const SESSIONS: Collection<SessionKey, StoredSession> =
@@ -105,61 +106,47 @@ pub(super) struct HiddenSession {
 /// The sessions as stored, without those the agents deleted.
 pub(crate) fn load(store: &Store) -> Result<History, StoreError> {
     let rows = store.read(Rows::read)?;
-    rows.warn_unreadable();
     Ok(rows.history(&rows.gone()))
 }
 
-/// Makes `changes` to the list as it is stored now, in one write.
-pub(crate) fn update(store: &Store, changes: &[Change]) -> Result<(), StoreError> {
-    // Looking for the agents' files is left out of the write, which every
-    // gf waits for.
-    let gone = store.read(|tx| Rows::read(tx).map(|rows| rows.gone()))?;
-    store.write(|tx| {
-        let rows = Rows::read(&tx.reading())?;
-        rows.warn_unreadable();
-        let mut history = rows.history(&gone);
-        for change in changes {
-            history.apply(change);
-        }
-        rows.write(tx, &history)
-    })
+/// The conversations of stored sessions that the agents deleted. Looks at
+/// their files, so it is left out of the write, which every gf waits for.
+pub(crate) fn gone(store: &Store) -> Result<HashSet<PathBuf>, StoreError> {
+    store.read(|tx| Rows::read(tx).map(|rows| rows.gone()))
+}
+
+/// Makes `changes` to the list as it is stored now; `gone` is [`gone`]'s.
+pub(crate) fn apply<'a>(
+    tx: &mut WriteTx<'_>,
+    gone: &HashSet<PathBuf>,
+    changes: impl IntoIterator<Item = &'a Change>,
+) -> Result<(), StoreError> {
+    let rows = Rows::read(&tx.reading())?;
+    let mut history = rows.history(gone);
+    for change in changes {
+        history.apply(change);
+    }
+    rows.write(tx, &history)
+}
+
+#[cfg(test)]
+fn update(store: &Store, changes: &[Change]) -> Result<(), StoreError> {
+    let gone = gone(store)?;
+    store.write(|tx| apply(tx, &gone, changes))
 }
 
 /// The rows that can be read; one that cannot is taken as not there.
 struct Rows {
     sessions: BTreeMap<SessionKey, StoredSession>,
     hidden: BTreeMap<SessionKey, HiddenSession>,
-    unreadable: usize,
-}
-
-/// The rows of `collection` that can be read, counting the others.
-fn readable<V: Serialize + DeserializeOwned>(
-    tx: &ReadTx<'_>,
-    collection: &Collection<SessionKey, V>,
-    unreadable: &mut usize,
-) -> Result<BTreeMap<SessionKey, V>, StoreError> {
-    let rows = tx.list(collection)?;
-    let all = rows.len();
-    let read: BTreeMap<_, _> = rows.into_iter().filter_map(Result::ok).collect();
-    *unreadable += all - read.len();
-    Ok(read)
 }
 
 impl Rows {
     fn read(tx: &ReadTx<'_>) -> Result<Self, StoreError> {
-        let mut unreadable = 0;
         Ok(Self {
-            sessions: readable(tx, &SESSIONS, &mut unreadable)?,
-            hidden: readable(tx, &HIDDEN, &mut unreadable)?,
-            unreadable,
+            sessions: readable_rows(tx, &SESSIONS)?,
+            hidden: readable_rows(tx, &HIDDEN)?,
         })
-    }
-
-    fn warn_unreadable(&self) {
-        if self.unreadable > 0 {
-            let rows = self.unreadable;
-            tracing::warn!(rows, "agent session rows that cannot be read were left out");
-        }
     }
 
     /// The conversations the agents deleted since.

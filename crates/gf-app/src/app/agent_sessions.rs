@@ -10,14 +10,12 @@ use std::time::{Duration, SystemTime, UNIX_EPOCH};
 use gf_agent::Provider;
 use gf_agent::history::{Change, History, Record};
 use gf_agent::outside::{self, Want};
-use gf_store::StoreError;
 use iced::Task;
 
 use super::dialogs::{Confirm, Purpose};
-use super::{App, Message};
+use super::{App, Message, writer};
 use crate::features::command_log::NoteKind;
 use crate::features::context_menu;
-use crate::store::agent_sessions as stored;
 use crate::widgets::format;
 
 /// A session used outside gf this recently may still be open there.
@@ -33,11 +31,8 @@ pub(super) struct Sessions {
     pub(super) history: Arc<History>,
     /// The stored list was read, or could not be.
     loaded: bool,
-    /// Changes to the history no write has taken yet.
-    changes: Arc<Mutex<Vec<Change>>>,
-    /// Changes a write took, in order, until they are stored. Held by
-    /// the write that runs, in the background.
-    writing: Arc<Mutex<Vec<Change>>>,
+    /// Changes to the history not yet sent to be written.
+    changes: Vec<Change>,
     /// The sessions the agents' own files tell of, as last found; some may
     /// be in `history` too.
     pub(super) outside: Arc<Vec<Record>>,
@@ -59,50 +54,38 @@ struct Search {
     cache: Arc<Mutex<outside::Cache>>,
 }
 
+impl Sessions {
+    /// The changes to write, once the stored list was read; `anyway` does
+    /// not wait for that.
+    pub(super) fn take_changes(&mut self, anyway: bool) -> Option<Vec<Change>> {
+        ((self.loaded || anyway) && !self.changes.is_empty())
+            .then(|| std::mem::take(&mut self.changes))
+    }
+}
+
 impl App {
     /// Reads the sessions of earlier runs, off the UI thread.
-    pub(super) fn load_agent_sessions(&self) -> Task<Message> {
-        let store = self.store.clone();
-        let read = tokio::task::spawn_blocking(move || stored::load(&store));
-        Task::future(read).then(|read| match read {
-            Ok(Ok(history)) => Task::done(Message::AgentSessions(history)),
-            Ok(Err(error)) => Task::done(Message::StoreFailed(error))
-                .chain(Task::done(Message::AgentSessions(History::default()))),
-            Err(error) => {
-                tracing::warn!(%error, "reading agent sessions failed");
-                Task::done(Message::AgentSessions(History::default()))
-            }
+    pub(super) fn load_agent_sessions(&mut self) -> Task<Message> {
+        Task::future(self.writer.load_sessions()).then(|read| {
+            let (history, error) = match read {
+                Ok(Ok(history)) => (history, None),
+                Ok(Err(error)) => (History::default(), Some(error)),
+                Err(_) => (History::default(), Some(writer::stopped())),
+            };
+            let failed = error.map_or_else(Task::none, |e| Task::done(Message::StoreFailed(e)));
+            failed.chain(Task::done(Message::AgentSessions(history)))
         })
-    }
-
-    /// The database failed. Said once: gf goes on with what it has in
-    /// memory, and writes it with the next change.
-    pub(super) fn on_store_failed(&mut self, error: &StoreError) -> Task<Message> {
-        tracing::warn!(%error, "the local database failed");
-        if !std::mem::replace(&mut self.store_failed, true) {
-            self.log.note(
-                NoteKind::Error,
-                "gf could not use its local data",
-                vec![
-                    error.to_string(),
-                    "Agent sessions stay in memory, and are saved once this works again."
-                        .to_owned(),
-                ],
-            );
-        }
-        Task::none()
     }
 
     pub(super) fn on_agent_sessions(&mut self, read: History) -> Task<Message> {
         // Prompts may have come in before the list was read.
-        let before = lock(&self.sessions.changes).clone();
         let mut history = read;
-        for change in &before {
+        for change in &self.sessions.changes {
             history.apply(change);
         }
         self.sessions.history = Arc::new(history);
         self.sessions.loaded = true;
-        self.save_agent_sessions()
+        Task::none()
     }
 
     /// After each message: looks for sessions run outside gf once the
@@ -211,39 +194,8 @@ impl App {
         for change in &changes {
             history.apply(change);
         }
-        lock(&self.sessions.changes).extend(changes);
+        self.sessions.changes.extend(changes);
         // The cards take it in `refresh_agent_cards`, after each message.
-    }
-
-    /// Writes the changes made since the last write. Those of a write that
-    /// failed go with the next one.
-    fn save_agent_sessions(&mut self) -> Task<Message> {
-        if !self.sessions.loaded || lock(&self.sessions.changes).is_empty() {
-            return Task::none();
-        }
-        let changes = Arc::clone(&self.sessions.changes);
-        let writing = Arc::clone(&self.sessions.writing);
-        let store = self.store.clone();
-        let save = async move {
-            tokio::task::spawn_blocking(move || {
-                let mut writing = lock(&writing);
-                writing.append(&mut lock(&changes));
-                if writing.is_empty() {
-                    // An earlier write took them along.
-                    return Ok(());
-                }
-                stored::update(&store, &writing).map(|()| writing.clear())
-            })
-            .await
-        };
-        Task::future(save).then(|saved| match saved {
-            Ok(Ok(())) => Task::none(),
-            Ok(Err(error)) => Task::done(Message::StoreFailed(error)),
-            Err(error) => {
-                tracing::warn!(%error, "saving agent sessions failed");
-                Task::none()
-            }
-        })
     }
 
     /// After each message: agents that stopped working or left their shell
@@ -279,7 +231,7 @@ impl App {
             return Task::none();
         }
         self.change_agent_sessions(rested);
-        self.save_agent_sessions()
+        Task::none()
     }
 
     /// The agent in `shell` took in a prompt: its session can be continued
@@ -333,7 +285,7 @@ impl App {
                 .map(Change::Prompted)
                 .collect(),
         );
-        self.save_agent_sessions()
+        Task::none()
     }
 
     /// After each message: titles the agents gave their work since.
@@ -354,7 +306,7 @@ impl App {
             return Task::none();
         }
         self.change_agent_sessions(new);
-        self.save_agent_sessions()
+        Task::none()
     }
 
     /// Continues `session` of agent `key` in a new shell of the tree at
@@ -386,7 +338,7 @@ impl App {
             }]);
             Arc::make_mut(&mut self.sessions.outside)
                 .retain(|r| !(r.agent == key && r.session == session));
-            return self.save_agent_sessions();
+            return Task::none();
         }
         let cwd = record.cwd.clone();
         // gf cannot see whether it is still open outside its shells, only
@@ -486,7 +438,6 @@ impl App {
             session: session.to_owned(),
         }]);
         self.refresh_agent_cards();
-        let save = self.save_agent_sessions();
         let left = self
             .active_tab()
             .and_then(|tab| tab.worktrees.sessions_menu(path));
@@ -497,9 +448,9 @@ impl App {
                     Some(at) => context_menu::State::open(at, menu),
                     None => context_menu::State::centered(menu),
                 });
-                save
+                Task::none()
             }
-            None => Task::batch([save, self.restore_focus()]),
+            None => self.restore_focus(),
         }
     }
 }

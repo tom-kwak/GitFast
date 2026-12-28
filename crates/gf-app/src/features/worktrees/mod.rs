@@ -51,7 +51,7 @@
 //! go make a card taller or shorter ([`tree`]). The order is stable: the
 //! main tree first, then by name, until the linked trees' cards are
 //! dragged into another order (like the tabs) or moved with ⇧↑ / ⇧↓. That order is kept per
-//! repository (`[worktrees.order]` in the settings) and shared by its
+//! repository (`crate::store::worktree_order`) and shared by its
 //! tabs; new trees go after the ordered ones. Statuses are read in the background (see
 //! [`State::request`]) only while the view is shown. A click on a tree open
 //! in another tab (`◉`) switches to that tab, taking the list as it is

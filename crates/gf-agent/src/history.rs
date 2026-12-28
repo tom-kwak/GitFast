@@ -176,8 +176,8 @@ impl History {
         }
     }
 
-    /// Names a session that has no name, as its first prompt is not in the
-    /// file. `titled`: the name is the agent's own.
+    /// Names a session that has no name, as its first prompt is not
+    /// stored. `titled`: the name is the agent's own.
     pub fn name(&mut self, agent: &str, session: &str, title: &str, titled: bool) {
         if let Some(r) = self
             .sessions

@@ -446,10 +446,11 @@ mod tests {
     /// does (HEAD only unless `all`).
     async fn app_with(repo: &TestRepo, all: bool) -> (App, tempfile::TempDir) {
         let home = tempfile::tempdir().expect("home");
-        let (mut app, _) = App::boot(
-            gf_config::AppPaths::under(home.path()),
-            gf_config::Settings::default(),
-        );
+        let (mut app, _) = {
+            let paths = gf_config::AppPaths::under(home.path());
+            let saved = crate::app::Saved::load(&paths);
+            App::boot(paths, gf_config::Settings::default(), saved)
+        };
         let r = open(repo).await;
         let mut tab = RepoTab::new(r, None);
         tab.all_branches = all;

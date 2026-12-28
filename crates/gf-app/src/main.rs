@@ -4,6 +4,7 @@
 #![cfg_attr(all(windows, not(debug_assertions)), windows_subsystem = "windows")]
 
 mod app;
+mod app_state;
 mod badges;
 mod feature;
 mod features;
@@ -38,6 +39,7 @@ fn main() -> anyhow::Result<()> {
         tracing::warn!(error = %e, "invalid settings file; using defaults");
         Settings::default()
     });
+    let saved = app::Saved::load(&paths);
     // Grammars load in the background; user grammars live in
     // <config>/syntaxes (VS Code *.tmLanguage.json or *.sublime-syntax).
     let syntaxes = paths.config_dir().join("syntaxes");
@@ -59,7 +61,7 @@ fn main() -> anyhow::Result<()> {
     );
 
     let app = iced::application(
-        move || app::App::boot(paths.clone(), settings.clone()),
+        move || app::App::boot(paths.clone(), settings.clone(), saved.clone()),
         app::stall::update,
         app::stall::view,
     )

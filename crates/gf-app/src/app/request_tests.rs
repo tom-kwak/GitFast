@@ -512,7 +512,7 @@ async fn several_accounts_are_asked_about_once() {
     let _ = f.ui.send(Message::Requests(Requests::UseAccount(1))).await;
     assert_eq!(f.tab().requests.link().expect("link").accounts, [second]);
     assert!(f.ui.shows("Cache answers"), "connected");
-    assert_eq!(f.ui.app.settings.project_accounts.len(), 1, "remembered");
+    assert_eq!(f.ui.app.state.project_accounts.len(), 1, "remembered");
 }
 
 #[tokio::test]

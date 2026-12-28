@@ -232,8 +232,8 @@ impl App {
                 tab.worktrees.set_order(order.clone());
             }
         }
-        self.settings.worktrees.order.insert(common, order);
-        self.save_settings();
+        self.worktree_orders.insert(common.clone(), order.clone());
+        self.state.set_worktree_order(common, order);
     }
 
     /// Merges `branch` in the tab of the tree at `into` (opening it first

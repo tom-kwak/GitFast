@@ -199,7 +199,7 @@ impl Ui {
     /// Puts new terminals in the bottom panel, for tests of the panel and
     /// of moving to the TERMINAL tab; they open as a tab by default.
     pub fn terminal_in_panel(&mut self) {
-        self.app.settings.appearance.terminal_in_tab = false;
+        self.app.state.layout.terminal_in_tab = false;
     }
 
     /// gf with no tab open; the fixture is in the recent list.
@@ -226,12 +226,14 @@ impl Ui {
         Self::welcome_with_settings(fixture, settings)
     }
 
-    pub(super) fn welcome_with_settings(fixture: Fixture, mut settings: Settings) -> Self {
+    pub(super) fn welcome_with_settings(fixture: Fixture, settings: Settings) -> Self {
         let home = tempfile::tempdir().expect("home");
-        settings.remember_repo(fixture.repo.path());
-        let (mut app, _boot) = profile::time("boot", || {
-            App::boot(gf_config::AppPaths::under(home.path()), settings)
-        });
+        let paths = gf_config::AppPaths::under(home.path());
+        // As `main` does: saving nothing at start, gf may not have made them.
+        paths.ensure_exist().expect("app folders");
+        let mut saved = crate::app::Saved::load(&paths);
+        saved.state.remember_repo(fixture.repo.path());
+        let (mut app, _boot) = profile::time("boot", || App::boot(paths, settings, saved));
         // git runs isolated from the developer's config, as in every test.
         app.runner = app
             .runner

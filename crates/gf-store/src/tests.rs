@@ -250,6 +250,28 @@ fn a_database_cut_short_is_set_aside() {
 }
 
 #[test]
+fn a_file_damaged_while_open_is_set_aside_by_the_next_call() {
+    let dir = tempfile::tempdir().expect("dir");
+    let store = Store::new(dir.path().join("store.redb"));
+    put(&store, &pair("a", "1"), 1).expect("put");
+    {
+        use std::io::Write;
+        let mut file = std::fs::File::options()
+            .write(true)
+            .open(store.path())
+            .expect("open");
+        file.write_all(&[7; 64]).expect("overwrite");
+    }
+    let failed = put(&store, &pair("a", "2"), 2);
+    assert!(matches!(failed, Err(StoreError::Damaged(_))), "{failed:?}");
+    assert_eq!(set_aside(dir.path()), None);
+
+    put(&store, &pair("a", "3"), 3).expect("opened anew");
+    assert_eq!(keys(&store), [pair("a", "3")]);
+    assert!(set_aside(dir.path()).is_some());
+}
+
+#[test]
 fn a_path_that_cannot_be_opened_stays_and_is_tried_again() {
     let dir = tempfile::tempdir().expect("dir");
     let path = dir.path().join("store.redb");

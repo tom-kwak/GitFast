@@ -697,7 +697,13 @@ impl App {
             .agent_socket_ready
             .then_some(self.agent_socket.as_path());
         let started = self.tabs.get_mut(index).and_then(|tab| {
-            let launch = terminals::launch(&tab.repo, &self.tokens, &self.settings, socket);
+            let launch = terminals::launch(
+                &tab.repo,
+                &self.tokens,
+                &self.settings,
+                &self.state.layout,
+                socket,
+            );
             let first = !tab.terminal.has_shells();
             let started = tab.terminal.spawn_behind(&launch, line)?;
             // Whoever goes to a tree made for an agent finds it there, as
