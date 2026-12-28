@@ -10,9 +10,6 @@ use gf_core::{GfError, IoResultExt, Result};
 use gf_hosting::Account;
 use serde::{Deserialize, Serialize};
 
-/// Maximum number of remembered recent repositories.
-const MAX_RECENT: usize = 100;
-
 /// Default parent folder for repositories cloned from the open window.
 pub const DEFAULT_CLONE_ROOT: &str = "~/gf-workspace";
 
@@ -36,10 +33,6 @@ pub struct Settings {
     /// `gitlab`), where its name does not tell. Guessed from the name
     /// otherwise.
     pub services: BTreeMap<String, String>,
-    /// Who asks for a project's pull or merge requests, where several
-    /// accounts are saved for its server (`github.com/owner/name` → user).
-    #[serde(skip_serializing_if = "BTreeMap::is_empty")]
-    pub project_accounts: BTreeMap<String, String>,
     /// Shortcuts moved from their default key: action name (`open`,
     /// `refresh`, …) → key in mac glyphs (`⌘⇧O`). See `gf-app`'s keymap.
     pub keys: BTreeMap<String, String>,
@@ -66,18 +59,11 @@ pub struct UpdateSettings {
     /// Ask GitHub for a newer release at start and once a week while it runs, and
     /// show it in the status line. Nothing is downloaded until asked.
     pub check: bool,
-    /// When GitHub last answered a check (seconds since the Unix epoch):
-    /// the weekly check counts from it, across restarts and sleep.
-    #[serde(skip_serializing_if = "Option::is_none")]
-    pub last_check: Option<u64>,
 }
 
 impl Default for UpdateSettings {
     fn default() -> Self {
-        Self {
-            check: true,
-            last_check: None,
-        }
+        Self { check: true }
     }
 }
 
@@ -88,55 +74,6 @@ pub struct AppearanceSettings {
     pub theme: String,
     /// Base font size in points.
     pub font_size: u16,
-    /// Show the command log panel.
-    pub show_command_log: bool,
-    /// Show the refs sidebar (left).
-    pub show_refs: bool,
-    /// Show the commit list in History mode.
-    pub show_history: bool,
-    /// Width of the file list beside the diff, in character columns; the
-    /// same in HISTORY and WORKING TREE. Dragged with the divider.
-    pub list_cols: f32,
-    /// Width of the refs panel (left), in character columns; the same in
-    /// REFS and WORKTREES. Dragged with the divider.
-    pub refs_cols: f32,
-    /// Share of the HISTORY mode's height the commit list takes; the
-    /// commit's changes get the rest. Dragged with the divider.
-    pub history_share: f32,
-    /// Preferred terminal panel height in font-size units.
-    pub terminal_height: f32,
-    /// The list of shells beside the terminal is narrowed to each shell's
-    /// mark (its name on hover), leaving the width to the shells.
-    pub terminal_list_narrow: bool,
-    /// The terminal shows in the main area as its own TERMINAL tab (the
-    /// default) or, moved there with ⇧F12, in the bottom panel; every
-    /// repository tab follows it.
-    pub terminal_in_tab: bool,
-    /// Directory tree in the working tree's changes list.
-    pub working_tree_dirs: bool,
-    /// Directory tree in the history commit's file list.
-    pub history_file_dirs: bool,
-    /// The refs panel shows the worktrees view instead of the refs (⌘⇧B).
-    pub worktrees_view: bool,
-}
-
-/// Default width of the file list beside the diff (character columns).
-pub const DEFAULT_LIST_COLS: f32 = 34.0;
-
-/// Default width of the refs panel (character columns).
-pub const DEFAULT_REFS_COLS: f32 = 42.0;
-
-/// Default share of the HISTORY mode's height the commit list takes.
-pub const DEFAULT_HISTORY_SHARE: f32 = 0.6;
-
-/// Maps theme names saved by older versions to the current names. The removed
-/// Dracula theme becomes Classic Dark, the dark theme with the same look.
-pub fn canonical_theme_name(name: &str) -> &str {
-    match name {
-        "gf-dark" | "cd-dark" | "claude-dark" | "dracula" => "dark",
-        "gf-light" | "cd-light" | "claude-light" => "light",
-        _ => name,
-    }
 }
 
 impl Default for AppearanceSettings {
@@ -144,18 +81,6 @@ impl Default for AppearanceSettings {
         Self {
             theme: "studio".into(),
             font_size: 13,
-            show_command_log: false,
-            show_refs: true,
-            show_history: true,
-            list_cols: DEFAULT_LIST_COLS,
-            refs_cols: DEFAULT_REFS_COLS,
-            history_share: DEFAULT_HISTORY_SHARE,
-            terminal_height: 14.0,
-            terminal_list_narrow: false,
-            terminal_in_tab: true,
-            working_tree_dirs: false,
-            history_file_dirs: true,
-            worktrees_view: false,
         }
     }
 }
@@ -195,12 +120,6 @@ pub struct GitSettings {
 pub struct RepoSettings {
     /// Parent folder for new clones. An unset value uses [`DEFAULT_CLONE_ROOT`].
     pub clone_root: Option<PathBuf>,
-    /// Most recently opened first.
-    pub recent: Vec<PathBuf>,
-    /// Tabs open when the app last quit, restored on start.
-    pub open: Vec<PathBuf>,
-    /// Index into `open` of the active tab.
-    pub active: Option<usize>,
 }
 
 /// The external editor repositories, worktrees and files open in (⌘⇧A),
@@ -219,10 +138,6 @@ pub struct EditorSettings {
     pub path: Option<PathBuf>,
 }
 
-/// The editor command gf used to save by default; an older settings file
-/// holding it means "not chosen", which now finds the installed editor.
-const OLD_DEFAULT_EDITOR: &str = "code";
-
 /// The shells in a repository tab's terminal panel.
 #[derive(Debug, Clone, PartialEq, Serialize, Deserialize)]
 #[serde(default)]
@@ -230,28 +145,12 @@ pub struct TerminalSettings {
     /// Lines of output each shell keeps to scroll back to. Read through
     /// [`TerminalSettings::scrollback_lines`], which keeps it in range.
     pub scrollback: usize,
-    /// [`OLD_DEFAULT_SCROLLBACK`] has been replaced in this file, so one in
-    /// it now was chosen. Missing (`false`) in files saved before that.
-    #[serde(default)]
-    pub scrollback_raised: bool,
     /// ⌥ (Alt) + a key sends ESC and the key (a Meta key, for readline's
     /// word keys) instead of the character the layout gives it (`∫`).
     pub option_as_meta: bool,
-    /// Settings → AGENTS has been shown, so the status line stops offering
-    /// to connect an agent CLI that is installed but does not report to gf.
-    pub agents_seen: bool,
-    /// The banner that offers to connect the installed agents was closed
-    /// ("not now"); the status line goes on offering it.
-    pub agent_guide_closed: bool,
     /// The system notifies the user of an agent that needs an answer or
     /// finished a long turn while gf's window is behind others.
     pub notifications: bool,
-    /// What 0.8.3 kept in place of [`Self::notifications`] (`off`, `asks`,
-    /// `asks_and_done`); read once by [`Settings::load`], never written.
-    /// The new setting has its own key because 0.8.3 cannot load a file
-    /// with a boolean here.
-    #[serde(skip_serializing)]
-    pub agent_notices: Option<String>,
     /// The agent the user started last (its provider's key): a new session
     /// is offered with it.
     #[serde(skip_serializing_if = "Option::is_none")]
@@ -260,9 +159,6 @@ pub struct TerminalSettings {
 
 /// Default scrollback of a shell, in lines.
 pub const DEFAULT_SCROLLBACK: usize = 10_000;
-/// The default up to 0.8.0. Saving any setting wrote it to the file, so
-/// there it means "not chosen".
-const OLD_DEFAULT_SCROLLBACK: usize = 1_000;
 /// The fewest and most scrollback lines a shell keeps.
 pub const SCROLLBACK_RANGE: std::ops::RangeInclusive<usize> = 100..=100_000;
 
@@ -270,12 +166,8 @@ impl Default for TerminalSettings {
     fn default() -> Self {
         Self {
             scrollback: DEFAULT_SCROLLBACK,
-            scrollback_raised: true,
             option_as_meta: false,
-            agents_seen: false,
-            agent_guide_closed: false,
             notifications: true,
-            agent_notices: None,
             last_agent: None,
         }
     }
@@ -296,10 +188,6 @@ impl TerminalSettings {
 #[derive(Debug, Clone, PartialEq, Serialize, Deserialize)]
 #[serde(default)]
 pub struct WorktreeSettings {
-    /// Where the editor command lived before `[editor]`; read once by
-    /// [`Settings::load`] and moved there, never written.
-    #[serde(skip_serializing)]
-    pub editor: Option<String>,
     /// Seconds between status reads of the other trees while the view is
     /// shown (their files are not watched).
     pub poll_secs: u64,
@@ -307,20 +195,13 @@ pub struct WorktreeSettings {
     /// (`.env` …) into each new worktree, as Claude Code, Conductor and
     /// other worktree tools do.
     pub copy_included: bool,
-    /// The order the cards were dragged into, keyed by the shared Git
-    /// directory of a repository: worktree folders as git lists them.
-    /// Trees not listed (new ones) follow, main tree first, then by name.
-    #[serde(skip_serializing_if = "BTreeMap::is_empty")]
-    pub order: BTreeMap<PathBuf, Vec<PathBuf>>,
 }
 
 impl Default for WorktreeSettings {
     fn default() -> Self {
         Self {
-            editor: None,
             poll_secs: 5,
             copy_included: true,
-            order: BTreeMap::new(),
         }
     }
 }
@@ -330,35 +211,10 @@ impl Settings {
     pub fn load(path: &Path) -> Result<Self> {
         match std::fs::read_to_string(path) {
             Ok(text) => toml::from_str::<Self>(&text)
-                .map(Self::migrated)
                 .map_err(|e| GfError::parse("settings", format!("{}: {e}", path.display()))),
             Err(e) if e.kind() == std::io::ErrorKind::NotFound => Ok(Self::default()),
             Err(e) => Err(e.into()),
         }
-    }
-
-    /// Updates old theme names, moves the old worktree editor and
-    /// notification settings and raises the old default scrollback, once.
-    fn migrated(mut self) -> Self {
-        let theme = canonical_theme_name(&self.appearance.theme);
-        if theme != self.appearance.theme {
-            self.appearance.theme = theme.to_owned();
-        }
-        if let Some(old) = self.worktrees.editor.take()
-            && self.editor.app.is_empty()
-            && old.trim() != OLD_DEFAULT_EDITOR
-        {
-            self.editor.app = old.trim().to_owned();
-        }
-        if !std::mem::replace(&mut self.terminal.scrollback_raised, true)
-            && self.terminal.scrollback == OLD_DEFAULT_SCROLLBACK
-        {
-            self.terminal.scrollback = DEFAULT_SCROLLBACK;
-        }
-        if let Some(old) = self.terminal.agent_notices.take() {
-            self.terminal.notifications = old != "off";
-        }
-        self
     }
 
     /// Writes atomically (temp file + rename) so a crash never leaves a
@@ -394,14 +250,6 @@ impl Settings {
             }
         }
     }
-
-    /// Moves `path` to the front of the recent list.
-    pub fn remember_repo(&mut self, path: &Path) {
-        let recent = &mut self.repos.recent;
-        recent.retain(|p| p != path);
-        recent.insert(0, path.to_path_buf());
-        recent.truncate(MAX_RECENT);
-    }
 }
 
 #[cfg(test)]
@@ -409,60 +257,16 @@ mod tests {
     use super::*;
 
     #[test]
-    fn legacy_terminal_app_is_ignored_and_other_worktree_settings_survive() {
-        let settings: Settings =
-            toml::from_str("[worktrees]\nterminal = 'iTerm'\neditor = 'cursor'\npoll_secs = 12")
-                .map(Settings::migrated)
-                .expect("older settings");
-        assert_eq!(settings.editor.app, "cursor");
-        assert_eq!(settings.worktrees.poll_secs, 12);
-        let saved = toml::to_string(&settings).expect("save settings");
-        assert!(!saved.lines().any(|line| line.starts_with("terminal =")));
-        assert!(!saved.contains("[worktrees]\neditor"), "{saved}");
-    }
-
-    #[test]
-    fn the_old_default_editor_means_none_was_chosen() {
-        let dir = tempfile::tempdir().expect("tempdir");
-        let path = dir.path().join("settings.toml");
-        std::fs::write(&path, "[worktrees]\neditor = 'code'\n").expect("write");
-        assert_eq!(Settings::load(&path).expect("load").editor.app, "");
-        // A choice made in `[editor]` wins over the old place.
-        std::fs::write(
-            &path,
-            "[worktrees]\neditor = 'idea'\n[editor]\napp = 'Zed'\n",
-        )
-        .expect("write");
-        assert_eq!(Settings::load(&path).expect("load").editor.app, "Zed");
-    }
-
-    #[test]
-    fn notifications_turned_off_in_an_older_gf_stay_off() {
-        let dir = tempfile::tempdir().expect("tempdir");
-        let path = dir.path().join("settings.toml");
-        for (old, on) in [("off", false), ("asks", true), ("asks_and_done", true)] {
-            std::fs::write(&path, format!("[terminal]\nagent_notices = '{old}'\n")).expect("write");
-            let settings = Settings::load(&path).expect("load");
-            assert_eq!(settings.terminal.notifications, on, "{old}");
-            settings.save(&path).expect("save");
-            let saved = std::fs::read_to_string(&path).expect("read");
-            assert!(!saved.contains("agent_notices"), "{saved}");
-            assert_eq!(Settings::load(&path).expect("load again"), settings);
-        }
-        assert!(Settings::default().terminal.notifications);
-    }
-
-    #[test]
     fn an_incomplete_jira_entry_keeps_the_rest_of_the_settings() {
         let dir = tempfile::tempdir().expect("tempdir");
         let path = dir.path().join("settings.toml");
         std::fs::write(
             &path,
-            "[repos]\nrecent = ['/a']\n[jira.'/a/.git']\nsite = 'https://team.atlassian.net'\n",
+            "[repos]\nclone_root = '/a'\n[jira.'/a/.git']\nsite = 'https://team.atlassian.net'\n",
         )
         .expect("write");
         let settings = Settings::load(&path).expect("load");
-        assert_eq!(settings.repos.recent, [PathBuf::from("/a")]);
+        assert_eq!(settings.repos.clone_root, Some(PathBuf::from("/a")));
         settings.save(&path).expect("save");
         assert_eq!(Settings::load(&path).expect("reload"), settings);
     }
@@ -486,53 +290,16 @@ mod tests {
     }
 
     #[test]
-    fn legacy_theme_names_load_and_save_as_the_current_names() {
-        let dir = tempfile::tempdir().expect("tempdir");
-        let path = dir.path().join("settings.toml");
-        for (old, current) in [
-            ("gf-dark", "dark"),
-            ("cd-dark", "dark"),
-            ("claude-dark", "dark"),
-            ("dracula", "dark"),
-            ("gf-light", "light"),
-            ("cd-light", "light"),
-            ("claude-light", "light"),
-            ("system", "system"),
-            ("modern", "modern"),
-            ("dark", "dark"),
-            ("light", "light"),
-            ("modern-dark", "modern-dark"),
-            ("modern-light", "modern-light"),
-        ] {
-            std::fs::write(&path, format!("[appearance]\ntheme = '{old}'\n")).expect("write");
-            let settings = Settings::load(&path).expect("load");
-            assert_eq!(settings.appearance.theme, current);
-            settings.save(&path).expect("save");
-            let saved = std::fs::read_to_string(&path).expect("saved settings");
-            assert!(saved.contains(&format!("theme = \"{current}\"")), "{saved}");
-        }
-    }
-
-    #[test]
     fn round_trips() {
         let dir = tempfile::tempdir().expect("tempdir");
         let path = dir.path().join("cfg/settings.toml");
         let mut s = Settings::default();
         s.appearance.font_size = 15;
-        s.appearance.show_command_log = true;
-        s.appearance.show_history = false;
-        s.appearance.terminal_in_tab = false;
         s.git.executable = Some("/opt/git/bin/git".into());
-        s.repos.open = vec!["/a".into(), "/b".into()];
-        s.repos.active = Some(1);
         s.repos.clone_root = Some("/clones".into());
         s.editor.app = "Cursor".into();
         s.editor.path = Some("/Volumes/Tools/Cursor.app".into());
         s.worktrees.copy_included = false;
-        s.worktrees.order.insert(
-            "/repo/.git".into(),
-            vec!["/repo-worktrees/b".into(), "/repo".into()],
-        );
         s.terminal.scrollback = 5000;
         s.accounts = vec![Account {
             protocol: "https".into(),
@@ -585,11 +352,6 @@ username = "work"
         .expect("write");
         let s = Settings::load(&path).expect("load");
         assert_eq!(s.appearance.font_size, 16);
-        assert!(s.appearance.show_history);
-        assert!(!s.appearance.show_command_log);
-        // A file without the key opens the terminal as a tab; files saved
-        // since the setting existed carry `false` for the bottom panel.
-        assert!(s.appearance.terminal_in_tab);
         assert_eq!(s.appearance.theme, "studio");
         assert_eq!(s.repos.clone_root, None);
         // The folder for new worktrees is no longer a setting.
@@ -597,31 +359,6 @@ username = "work"
         // Files from before the setting existed copy included files.
         assert!(s.worktrees.copy_included);
         assert_eq!(s.terminal.scrollback, DEFAULT_SCROLLBACK);
-    }
-
-    #[test]
-    fn the_old_default_scrollback_is_raised_once() {
-        let dir = tempfile::tempdir().expect("tempdir");
-        let path = dir.path().join("settings.toml");
-        let load = |text: &str| {
-            std::fs::write(&path, text).expect("write");
-            Settings::load(&path).expect("load")
-        };
-        let mut s = load("[terminal]\nscrollback = 1000\n");
-        assert_eq!(s.terminal.scrollback, DEFAULT_SCROLLBACK);
-        assert_eq!(
-            load("[terminal]\nscrollback = 3000\n").terminal.scrollback,
-            3000
-        );
-
-        // Picked after that, it stays; also when it is the first setting
-        // a new user changes.
-        for settings in [&mut s, &mut Settings::default()] {
-            settings.terminal.scrollback = 1000;
-            settings.save(&path).expect("save");
-            let again = Settings::load(&path).expect("load");
-            assert_eq!(again.terminal.scrollback, 1000);
-        }
     }
 
     #[test]
@@ -639,30 +376,31 @@ username = "work"
     }
 
     #[test]
+    fn a_saved_file_holds_only_what_the_user_picks() {
+        let saved = toml::to_string(&Settings::default()).expect("serialize");
+        for gone in [
+            "show_",
+            "_cols",
+            "terminal_",
+            "recent",
+            "open =",
+            "active",
+            "last_check",
+            "agents_seen",
+            "agent_guide",
+            "project_accounts",
+            "order",
+        ] {
+            assert!(!saved.contains(gone), "{gone}: {saved}");
+        }
+    }
+
+    #[test]
     fn invalid_file_is_an_error() {
         let dir = tempfile::tempdir().expect("tempdir");
         let path = dir.path().join("settings.toml");
         std::fs::write(&path, "appearance = 3").expect("write");
         assert!(Settings::load(&path).is_err());
-    }
-
-    #[test]
-    fn recent_repos_are_deduplicated_and_capped() {
-        let mut s = Settings::default();
-        for i in 0..MAX_RECENT + 5 {
-            s.remember_repo(Path::new(&format!("/r{i}")));
-        }
-        s.remember_repo(Path::new("/r10"));
-        assert_eq!(s.repos.recent.len(), MAX_RECENT);
-        assert_eq!(s.repos.recent[0], Path::new("/r10"));
-        assert_eq!(
-            s.repos
-                .recent
-                .iter()
-                .filter(|p| *p == Path::new("/r10"))
-                .count(),
-            1
-        );
     }
 
     #[test]

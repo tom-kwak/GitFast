@@ -35,6 +35,7 @@ mod checkout;
 mod clone;
 mod conflict_session;
 pub use conflict_session::ConflictSession;
+pub use persist::Saved;
 mod dialogs;
 mod drag;
 mod edit_file;
@@ -62,6 +63,9 @@ mod opened_tabs_tests;
 mod ops;
 mod outputs;
 mod permission_watch;
+mod persist;
+#[cfg(test)]
+mod persist_tests;
 mod prompt_commands;
 mod quit;
 #[cfg(test)]
@@ -84,6 +88,7 @@ mod undoing;
 mod update;
 mod work_history;
 mod worktree_ops;
+mod writer;
 
 use std::collections::{HashMap, HashSet};
 use std::hash::{Hash, Hasher};
@@ -101,6 +106,7 @@ use iced::{Subscription, Task, event, keyboard, window};
 
 use self::dialogs::Purpose;
 pub use self::events::Shortcut;
+use crate::app_state::AppState;
 use crate::feature::{Feature, Update};
 use crate::features::code_view;
 use crate::features::command_log::NoteKind;
@@ -245,6 +251,13 @@ pub enum Message {
     NewSession(new_session::Message),
     /// The agent sessions of earlier runs were read.
     AgentSessions(gf_agent::history::History),
+    /// The local database could not be read.
+    StoreFailed(gf_store::StoreError),
+    /// Changes to what gf remembers were written, or were not.
+    Written(writer::Written),
+    /// The order of a repository's worktree cards was read: its common git
+    /// folder, and the order.
+    WorktreeOrder(PathBuf, Vec<PathBuf>),
     /// The agent sessions run outside gf were looked for.
     OutsideSessions(Vec<gf_agent::history::Record>),
     /// gf started (`true`) or stopped listening for agents' events.
@@ -593,6 +606,20 @@ pub enum Message {
 #[derive(Debug)]
 pub struct App {
     paths: AppPaths,
+    /// The local database (docs/LOCAL_STORE.md). Blocks: not for the UI
+    /// thread.
+    #[cfg(test)]
+    store: gf_store::Store,
+    /// Reads and writes it.
+    writer: writer::Writer,
+    /// Its failing was said already.
+    store_failed: bool,
+    /// What gf remembers by itself.
+    state: AppState,
+    /// How far the layout and the tabs are stored.
+    stored: persist::Stored,
+    /// The order of the worktree cards, by common git folder, once read.
+    worktree_orders: HashMap<PathBuf, Vec<PathBuf>>,
     settings: Settings,
     tokens: Tokens,
     /// Where the movable shortcuts are (Settings → KEYS).
@@ -760,7 +787,7 @@ fn diff_message(role: diff_view::Role) -> fn(diff_view::Message) -> Message {
 }
 
 impl App {
-    pub fn boot(paths: AppPaths, settings: Settings) -> (Self, Task<Message>) {
+    pub fn boot(paths: AppPaths, settings: Settings, saved: Saved) -> (Self, Task<Message>) {
         let agent_socket = gf_agent::transport::endpoint(
             &crate::platform::agent_socket_dir(paths.data_dir()),
             std::process::id(),
@@ -780,9 +807,28 @@ impl App {
         let (keymap, key_notes) = crate::keymap::Keymap::from_settings(&settings.keys);
         crate::keymap::install(&keymap);
 
-        let restore = repo_tabs::restore_tabs(&settings.repos, &runner);
+        let Saved {
+            store,
+            state,
+            error: unread,
+        } = saved;
+        let restore = repo_tabs::restore_tabs(&state.tabs, &runner);
+        let stored = persist::Stored {
+            layout: state.layout,
+            tabs: state.tabs.clone(),
+            // With no tab to open, nothing says when that is over.
+            restoring: !state.tabs.open.is_empty(),
+            unread: unread.is_some(),
+        };
 
         let mut app = Self {
+            #[cfg(test)]
+            store: store.clone(),
+            writer: writer::Writer::new(store),
+            store_failed: false,
+            state,
+            stored,
+            worktree_orders: HashMap::new(),
             paths,
             settings,
             tokens,
@@ -879,6 +925,9 @@ impl App {
                 key_notes,
             );
         }
+        if let Some(error) = unread {
+            let _ = app.on_store_failed(&error);
+        }
         let system_theme = iced::system::theme().map(Message::SystemTheme);
         let editors = Self::detect_editors();
         let recent_folders = app.check_recent_folders();
@@ -962,13 +1011,8 @@ impl App {
         self.flash = Some(Flash::new(kind, text.into(), offer, Instant::now()));
     }
 
+    /// Saves what the user picked (`settings.toml`).
     fn save_settings(&mut self) {
-        self.settings.repos.open = self
-            .tabs
-            .iter()
-            .map(|t| t.repo.cwd().to_path_buf())
-            .collect();
-        self.settings.repos.active = (!self.tabs.is_empty()).then_some(self.active);
         if let Err(e) = self.settings.save(&self.paths.settings_file()) {
             self.log.note(
                 NoteKind::Error,
@@ -980,10 +1024,7 @@ impl App {
 
     /// Make the commit list visible when an action explicitly shows history.
     fn expand_history(&mut self) {
-        if !self.settings.appearance.show_history {
-            self.settings.appearance.show_history = true;
-            self.save_settings();
-        }
+        self.state.layout.show_history = true;
     }
 
     // ------------------------------------------------------------- update
@@ -1010,6 +1051,8 @@ impl App {
             self.sync_history_search(),
             self.load_due(),
         ]);
+        // Last: all of the above may have changed something.
+        let task = Task::batch([task, self.save_state()]);
         crate::platform::quit::set_at_stake(self.quit_at_stake());
         self.sync_menu_bar();
         self.busy_since = if self.busy() {
@@ -1171,6 +1214,9 @@ impl App {
             Message::AgentRole(m) => self.on_agent_role(m),
             Message::NewSession(m) => self.on_new_session(m),
             Message::AgentSessions(read) => self.on_agent_sessions(read),
+            Message::StoreFailed(error) => self.on_store_failed(&error),
+            Message::Written(written) => self.on_written(written),
+            Message::WorktreeOrder(common_dir, order) => self.on_worktree_order(common_dir, order),
             Message::OutsideSessions(found) => self.on_outside_sessions(found),
             Message::AgentSocket(ready) => {
                 self.agent_socket_ready = ready;
@@ -1254,12 +1300,9 @@ impl App {
             }
             Message::RefsMode(mode) => {
                 let worktrees = mode == worktrees::RefsMode::Worktrees;
-                if !self.settings.appearance.show_refs
-                    || self.settings.appearance.worktrees_view != worktrees
-                {
-                    self.settings.appearance.show_refs = true;
-                    self.settings.appearance.worktrees_view = worktrees;
-                    self.save_settings();
+                if !self.state.layout.show_refs || self.state.layout.worktrees_view != worktrees {
+                    self.state.layout.show_refs = true;
+                    self.state.layout.worktrees_view = worktrees;
                 }
                 self.focus_pane(Pane::Sidebar);
                 let id = self.active_tab().map(|t| t.repo.id());
@@ -1370,7 +1413,7 @@ impl App {
                 ) {
                     self.focus_pane(Pane::Changes);
                 }
-                let tree = self.settings.appearance.working_tree_dirs;
+                let tree = self.state.layout.working_tree_dirs;
                 let Some(tab) = self.active_tab_mut() else {
                     return Task::none();
                 };
@@ -1712,7 +1755,7 @@ impl App {
             Message::OpenPicker => self.open_picker(),
             Message::RecentFoldersChecked(check, mut missing) => {
                 if check == self.recent_folder_check && self.tabs.is_empty() {
-                    missing.retain(|path| self.settings.repos.recent.contains(path));
+                    missing.retain(|path| self.state.recent.contains(path));
                     self.missing_recent_folders = missing;
                 }
                 Task::none()
@@ -1905,7 +1948,7 @@ impl App {
             }
             Message::FlashPressed => {
                 self.flash = None;
-                let log_shown = self.settings.appearance.show_command_log
+                let log_shown = self.state.layout.show_command_log
                     && !self.active_tab().is_some_and(|tab| tab.terminal.visible());
                 if log_shown {
                     Task::none()
@@ -1965,7 +2008,7 @@ impl App {
 
     /// Which list the refs panel shows (the same in every tab).
     pub(super) fn refs_mode(&self) -> worktrees::RefsMode {
-        if self.settings.appearance.worktrees_view {
+        if self.state.layout.worktrees_view {
             worktrees::RefsMode::Worktrees
         } else {
             worktrees::RefsMode::Refs
@@ -2133,13 +2176,12 @@ impl App {
             Shortcut::SelectTab(i) => self.select_tab(i),
             Shortcut::FocusPrompt => self.focus_prompt(),
             Shortcut::ToggleRefs => {
-                self.settings.appearance.show_refs = !self.settings.appearance.show_refs;
-                self.save_settings();
+                self.state.layout.show_refs = !self.state.layout.show_refs;
                 let id = self.active_tab().map(|t| t.repo.id());
                 id.map_or_else(Task::none, |id| self.request_worktrees(id))
             }
             Shortcut::RefsMode => {
-                let mode = if self.settings.appearance.show_refs {
+                let mode = if self.state.layout.show_refs {
                     self.refs_mode().toggled()
                 } else {
                     // ⌘⇧B on a hidden panel shows the worktrees.
@@ -2154,15 +2196,13 @@ impl App {
                 {
                     return Task::none();
                 }
-                self.settings.appearance.show_history = !self.settings.appearance.show_history;
-                self.save_settings();
+                self.state.layout.show_history = !self.state.layout.show_history;
                 if self.history_search_shown() {
                     return self.history_search_reshown();
                 }
                 self.active_tab()
                     .filter(|tab| {
-                        self.settings.appearance.show_history
-                            && tab.code_view == diff_view::Role::Commit
+                        self.state.layout.show_history && tab.code_view == diff_view::Role::Commit
                     })
                     .map_or_else(Task::none, |tab| {
                         tab.history.restore_scroll().map(Message::History)
@@ -2232,14 +2272,11 @@ impl App {
             Shortcut::ToggleLog => {
                 if self.active_tab().is_some_and(|tab| tab.terminal.visible()) {
                     let hide = self.hide_terminal();
-                    self.settings.appearance.show_command_log = true;
-                    self.save_settings();
+                    self.state.layout.show_command_log = true;
                     return Task::batch([hide, self.log.restore_scroll().map(Message::Log)]);
                 }
-                self.settings.appearance.show_command_log =
-                    !self.settings.appearance.show_command_log;
-                self.save_settings();
-                if self.settings.appearance.show_command_log {
+                self.state.layout.show_command_log = !self.state.layout.show_command_log;
+                if self.state.layout.show_command_log {
                     self.log.restore_scroll().map(Message::Log)
                 } else {
                     Task::none()
@@ -2345,7 +2382,7 @@ impl App {
             subs.push(window::frames().map(|_| Message::Frame));
         }
         // Other trees are not watched: read them again while shown.
-        if self.settings.appearance.show_refs
+        if self.state.layout.show_refs
             && self.window_focused
             && self.refs_mode() == worktrees::RefsMode::Worktrees
             && !self.tabs.is_empty()

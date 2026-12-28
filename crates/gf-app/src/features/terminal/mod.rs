@@ -1101,10 +1101,10 @@ pub struct Launch<'a> {
     pub option_as_meta: bool,
     /// Where agents' hooks reach gf (`GF_AGENT_SOCKET`), when it listens.
     pub agent_socket: Option<&'a Path>,
-    /// The list of shells is narrowed (`appearance.terminal_list_narrow`):
+    /// The list of shells is narrowed (`layout.terminal_list_narrow`):
     /// what it takes from a new shell's width.
     pub narrow_list: bool,
-    /// The terminal shows in the main area (`appearance.terminal_in_tab`),
+    /// The terminal shows in the main area (`layout.terminal_in_tab`),
     /// else in the bottom panel.
     pub in_tab: bool,
 }

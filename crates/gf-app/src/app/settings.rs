@@ -99,12 +99,8 @@ impl App {
     /// Once AGENTS has been shown the user knows where agents are
     /// connected, so the status line stops offering it.
     fn saw_agents_section(&mut self) {
-        if self.settings_open
-            && self.settings_page.section == Section::Agents
-            && !self.settings.terminal.agents_seen
-        {
-            self.settings.terminal.agents_seen = true;
-            self.save_settings();
+        if self.settings_open && self.settings_page.section == Section::Agents {
+            self.state.see_agents();
         }
     }
 

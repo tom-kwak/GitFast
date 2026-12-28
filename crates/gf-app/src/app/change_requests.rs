@@ -17,6 +17,7 @@ use iced::Task;
 use super::dialogs::{Confirm, Purpose};
 use super::settings::LoginAsk;
 use super::{App, Message, OpKind};
+use crate::app_state::ProjectKey;
 use crate::features::change_requests;
 use crate::features::change_requests::{
     Bring, ConnectError, Link, Message as Requests, Output, Question, Write, Written,
@@ -117,7 +118,7 @@ impl App {
                 AccountChoice::One(account) => vec![account.clone()],
                 AccountChoice::Several(accounts) => {
                     let key = project_key(&project.host, &project.path);
-                    let chosen = self.settings.project_accounts.get(&key);
+                    let chosen = self.state.project_accounts.get(&key);
                     match accounts.iter().find(|a| Some(&a.username) == chosen) {
                         Some(account) => vec![(*account).clone()],
                         None => accounts.into_iter().cloned().collect(),
@@ -475,8 +476,7 @@ impl App {
                     return Task::none();
                 };
                 let key = project_key(&link.host, &link.project);
-                self.settings.project_accounts.insert(key, account.username);
-                self.save_settings();
+                self.state.use_account(key, account.username);
                 self.relink_requests(&id)
             }
             Output::LogIn(account) => self.login_dialog(LoginAsk {
@@ -759,9 +759,13 @@ impl App {
     }
 }
 
-/// How `Settings::project_accounts` names a project.
-fn project_key(host: &str, path: &str) -> String {
-    format!("{host}/{path}")
+/// How [`AppState::project_accounts`](crate::app_state::AppState) names a
+/// project.
+fn project_key(host: &str, path: &str) -> ProjectKey {
+    ProjectKey {
+        host: host.to_owned(),
+        path: path.to_owned(),
+    }
 }
 
 /// The remote that has `branch`, and its name there; `None` when it was

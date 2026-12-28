@@ -26,6 +26,7 @@ gf-hosting-gitlab = { path = "crates/gf-hosting-gitlab" }
 gf-update = { path = "crates/gf-update" }
 # gf-auth = { path = "crates/gf-auth" }
 gf-config = { path = "crates/gf-config" }
+gf-store = { path = "crates/gf-store" }
 gf-watch = { path = "crates/gf-watch" }
 gf-test-support = { path = "crates/gf-test-support" }
 
@@ -38,6 +39,10 @@ gix = { version = "0.90", default-features = false }
 # Already built for gix; reads and writes text that is not UTF-8.
 encoding_rs = "0.8"
 uuid = { version = "1", features = ["v4"] }
+# The database behind gf-store. Check its file format and locking protocol
+# before upgrading (docs/LOCAL_STORE.md §3).
+redb = "5.0.1"
+same-file = "1"
 directories = "6"
 tracing = "0.1"
 tracing-subscriber = { version = "0.3", features = ["env-filter", "fmt"] }

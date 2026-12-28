@@ -31,7 +31,8 @@ cargo test --workspace
 | `gf-hosting-{github,gitlab}` | 공통 계약의 구현, 호스트 판별, 토큰 주소·권한 | `gf-app/src/hosting.rs`에서 등록합니다. 피처 코드는 제공자 종류로 분기하지 않습니다 |
 | `gf-agent` | AI 에이전트 hook 해석, 세션 상태, 설치, 브리지 `gf-agent-hook`, 에이전트 사이의 메시지와 MCP 서버 `gf-agent-mcp` | [AI_INTEGRATION.md](AI_INTEGRATION.md). UI 의존 금지. 브리지는 항상 exit 0, 출력 없음 |
 | `gf-update` | 새 릴리스 확인·다운로드·SHA-256 확인 | 설치는 `gf-app/src/platform/update.rs`가 합니다 |
-| `gf-config` | 설정, 경로, 계정 메타데이터, Jira 설정 | 토큰을 저장하지 않습니다(git credential helper가 보관) |
+| `gf-config` | 사용자가 고르는 설정(`settings.toml`), 경로, 계정 메타데이터, Jira 설정 | 토큰을 저장하지 않습니다(git credential helper가 보관) |
+| `gf-store` | 여러 gf가 함께 쓰는 로컬 DB(redb): 타입 있는 컬렉션과 트랜잭션 | [LOCAL_STORE.md](LOCAL_STORE.md). UI·`gf-agent` 의존 금지. 백엔드 타입을 밖으로 내보내지 않습니다 |
 | `gf-watch` | 파일 감시 → `CoreEvent` | |
 | `gf-test-support` | 테스트용 임시 저장소 `TestRepo` | |
 | `gf-macos-quit` | macOS `applicationShouldTerminate:` | 워크스페이스가 `unsafe_code = "forbid"`라 따로 둔 크레이트입니다. 다른 코드를 넣지 않습니다 |
@@ -60,6 +61,8 @@ git 실행은 모두 `GitRunner`를 거칩니다(로그, 취소, 진행률, 에�
 | `app/layout.rs` | 패널·오버레이 배치, 구분선 |
 | `app/<작업>.rs` | 여러 메시지에 걸친 흐름(checkout, clone, advanced, worktree_ops, terminals, agents, editor …) |
 | `repo_tab.rs`, `repo_tab/refresh.rs`, `paged.rs` | 저장소 탭 상태, `Snapshot`, 새로고침 상태, 페이지 목록 |
+| `store/` | 저장소 컬렉션 선언, 저장용 타입, 앱 타입과의 변환([LOCAL_STORE.md](LOCAL_STORE.md)) |
+| `app_state.rs`, `app/persist.rs`, `app/writer.rs` | 앱이 기억하는 상태(`AppState`), 시작 때 읽기와 변경 모으기, DB를 읽고 쓰는 전용 스레드 |
 | `features/<name>/` | 피처 하나 = 폴더 하나 |
 | `widgets/`, `theme/`, `highlight/` | 재사용 위젯, 토큰·Look·프리셋, 구문 강조 |
 | `platform/` | 운영체제별 코드(§4-1) |
@@ -77,7 +80,7 @@ git 실행은 모두 `GitRunner`를 거칩니다(로그, 취소, 진행률, 에�
 연결 순서:
 
 1. `features/mod.rs`에 모듈을 추가합니다.
-2. 상태를 둡니다: 저장소마다 다르면 `RepoTab`, 앱에 하나면 `App`.
+2. 상태를 둡니다: 저장소마다 다르면 `RepoTab`, 앱에 하나면 `App`. 재시작 뒤에도 남길 것은 [LOCAL_STORE.md](LOCAL_STORE.md) §1에서 위치를 고릅니다.
 3. `app/mod.rs`의 `Message`에 variant를 추가하고 `Message::Changes(m)` arm처럼 라우팅합니다.
 4. `app/outputs.rs`에 `on_<name>(Output)`을 만듭니다. 여러 메시지에 걸친 흐름은 `app/`에 모듈을 따로 둡니다.
 5. `view`에 배치하고 `.map(Message::X)`로 감쌉니다.
@@ -104,7 +107,7 @@ git 실행은 모두 `GitRunner`를 거칩니다(로그, 취소, 진행률, 에�
    | 글자 폭 계산 | `t.letter_cols(c)`, `t.glyph_width()`, `format::truncate_measured`. 가로 스크롤 폭은 데이터가 바뀔 때 `TextWidth`로 재고 `view()`에서는 `t.text_width(폭)`만 부릅니다 |
    | 내용만큼만 높은 창 안의 목록 | `widgets::scroll_up_to(내용, 최대 높이)` |
 
-   새 테마는 `presets/mod.rs`의 `PRESETS`·`CHOICES`에 등록합니다. 시스템 밝기를 따르는 키는 `FOLLOW_SYSTEM`에, 예전 키의 별칭은 `gf_config::canonical_theme_name`에 둡니다.
+   새 테마는 `presets/mod.rs`의 `PRESETS`·`CHOICES`에 등록합니다. 시스템 밝기를 따르는 키는 `FOLLOW_SYSTEM`에 둡니다.
 2. **색은 토큰만** 씁니다. 파일 상태 글자는 `widgets::change_color(t, code)`로 정합니다. 예외는 에이전트 제품 마크(`widgets::agent_logo`)와 welcome 화면의 gf 로고(`welcome/logo.rs`)뿐이며 브랜드 색 그대로 그립니다. 본문·보조 문구의 대비 4.5:1은 테스트가 확인합니다.
 3. **긴 목록은 `virtual_list`** 를 씁니다. 줄 높이는 함수 하나(`row_height(t)`)로 정의해 뷰와 키보드 이동이 같이 쓰고, 스크롤 id는 `const`로 둡니다. 파일 내용을 보여 주는 행은 `widgets::pin::pin`으로 줄 번호를 고정합니다.
 4. **빈 상태는 안내로** 채웁니다: `widgets::empty_hint(t, "무엇을 하면 채워지는지")`.

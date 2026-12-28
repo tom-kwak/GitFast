@@ -23,6 +23,7 @@ use crate::features::status_line::Offer;
 use crate::features::toolbar;
 use crate::git_actions;
 use crate::repo_tab::{History, Parts, RepoTab, Snapshot, StageUpdate, Touched, Walk};
+use crate::store::worktree_order;
 use crate::undo::Step;
 use crate::widgets::format::truncate;
 use gf_git::{Capture, HeadMode, Scope};
@@ -53,6 +54,7 @@ fn load_snapshot(
     tab: &RepoTab,
     parts: Parts,
     checkouts: &mut HashMap<PathBuf, Checkout>,
+    worktree_orders: &HashMap<PathBuf, Vec<PathBuf>>,
 ) -> Task<Message> {
     // A read already in flight when git finished cannot release the checkout guard.
     if let Some(checkout) = checkouts.get_mut(&tab.repo.handle().git_dir)
@@ -65,10 +67,26 @@ fn load_snapshot(
     let all = tab.all_branches;
     let limit = tab.history.head_limit();
     let prev = tab.snapshot.clone();
-    Task::perform(
-        Snapshot::load(repo, prev, parts, all, limit),
-        move |result| Message::Loaded(id, result),
-    )
+    let common_dir = tab.repo.common_dir();
+    let unread = (!worktree_orders.contains_key(common_dir)).then(|| common_dir.to_path_buf());
+    let load = Snapshot::load(repo, prev, parts, all, limit);
+    let Some(common_dir) = unread else {
+        return Task::perform(load, move |result| Message::Loaded(id, result));
+    };
+    // With the first read of a repository, so that its cards come up in
+    // the order they were left.
+    let read = async move {
+        let order = tokio::task::spawn_blocking({
+            let common_dir = common_dir.clone();
+            move || worktree_order::load(&common_dir)
+        });
+        let (order, result) = iced::futures::future::join(order, load).await;
+        (common_dir, order.unwrap_or_default(), result)
+    };
+    Task::future(read).then(move |(common_dir, order, result)| {
+        Task::done(Message::WorktreeOrder(common_dir, order))
+            .chain(Task::done(Message::Loaded(id, result)))
+    })
 }
 
 /// Remotes of `snap` this session has not listed the tags of yet.
@@ -427,10 +445,11 @@ impl App {
     pub(super) fn load_due(&mut self) -> Task<Message> {
         let active = self.active;
         let mut tasks = Vec::new();
+        let orders = &self.worktree_orders;
         if let Some(tab) = self.tabs.get_mut(active)
             && let Some(parts) = tab.refresh.begin_load(true)
         {
-            tasks.push(load_snapshot(tab, parts, &mut self.checkouts));
+            tasks.push(load_snapshot(tab, parts, &mut self.checkouts, orders));
         }
         let mut busy = self.tabs.iter().any(|tab| tab.refresh.is_loading());
         for (i, tab) in self.tabs.iter_mut().enumerate() {
@@ -439,7 +458,7 @@ impl App {
             }
             if let Some(parts) = tab.refresh.begin_load(false) {
                 busy |= tab.snapshot.is_none();
-                tasks.push(load_snapshot(tab, parts, &mut self.checkouts));
+                tasks.push(load_snapshot(tab, parts, &mut self.checkouts, orders));
             }
         }
         Task::batch(tasks)
@@ -479,6 +498,24 @@ impl App {
         }
     }
 
+    /// The order read for a repository, unless the user has set one since.
+    pub(super) fn on_worktree_order(
+        &mut self,
+        common_dir: PathBuf,
+        order: Vec<PathBuf>,
+    ) -> Task<Message> {
+        let order = self
+            .worktree_orders
+            .entry(common_dir.clone())
+            .or_insert(order);
+        for tab in &mut self.tabs {
+            if tab.repo.common_dir() == common_dir {
+                tab.worktrees.set_order(order.clone());
+            }
+        }
+        Task::none()
+    }
+
     pub(super) fn on_loaded(
         &mut self,
         id: RepoId,
@@ -497,10 +534,10 @@ impl App {
             .tabs
             .iter()
             .find(|t| t.repo.id() == id)
-            .and_then(|t| self.settings.worktrees.order.get(t.repo.common_dir()))
+            .and_then(|t| self.worktree_orders.get(t.repo.common_dir()))
             .cloned()
             .unwrap_or_default();
-        let tree = self.settings.appearance.working_tree_dirs;
+        let tree = self.state.layout.working_tree_dirs;
         let Some(tab) = self.tab_mut(id) else {
             return Task::none();
         };
@@ -790,9 +827,7 @@ impl App {
     /// Reads the working trees' statuses for tab `id` when its worktrees
     /// view is on screen; nothing otherwise (see `worktrees::State`).
     pub(super) fn request_worktrees(&mut self, id: RepoId) -> Task<Message> {
-        if !self.settings.appearance.show_refs
-            || self.active_tab().is_none_or(|tab| tab.repo.id() != id)
-        {
+        if !self.state.layout.show_refs || self.active_tab().is_none_or(|tab| tab.repo.id() != id) {
             return Task::none();
         }
         if self.refs_mode() != crate::features::worktrees::RefsMode::Worktrees {
@@ -1336,13 +1371,9 @@ impl App {
                 .collect();
             // A removed tree is not a repository to come back to: drop it
             // from the recent list too (welcome page and open window).
-            let before = self.settings.repos.recent.len();
-            self.settings
-                .repos
-                .recent
-                .retain(|r| !gone.iter().any(|g| r == g));
-            if self.settings.repos.recent.len() != before {
-                self.save_settings();
+            let before = self.state.recent.len();
+            self.state.forget_repos(&gone);
+            if self.state.recent.len() != before {
                 for g in &gone {
                     if let Some(p) = self.picker.as_mut() {
                         p.forgotten(g);
@@ -1865,10 +1896,11 @@ mod tests {
         repo.write("a.txt", "a\n");
         repo.commit_all("init");
         let home = tempfile::tempdir().expect("home");
-        let (mut app, _) = App::boot(
-            gf_config::AppPaths::under(home.path()),
-            gf_config::Settings::default(),
-        );
+        let (mut app, _) = {
+            let paths = gf_config::AppPaths::under(home.path());
+            let saved = crate::app::Saved::load(&paths);
+            App::boot(paths, gf_config::Settings::default(), saved)
+        };
         for _ in 0..3 {
             app.tabs.push(RepoTab::new(open(&repo).await, None));
         }
@@ -1917,10 +1949,11 @@ mod tests {
         repo.write("a.txt", "a\n");
         repo.commit_all("init");
         let home = tempfile::tempdir().expect("home");
-        let (mut app, _) = App::boot(
-            gf_config::AppPaths::under(home.path()),
-            gf_config::Settings::default(),
-        );
+        let (mut app, _) = {
+            let paths = gf_config::AppPaths::under(home.path());
+            let saved = crate::app::Saved::load(&paths);
+            App::boot(paths, gf_config::Settings::default(), saved)
+        };
         app.tabs.push(RepoTab::new(open(&repo).await, None));
         let tab = &mut app.tabs[0];
         let topic = |head| gf_core::model::Branch {

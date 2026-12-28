@@ -6,7 +6,6 @@ mod modern;
 mod palettes;
 mod studio;
 
-use gf_config::canonical_theme_name;
 use iced::Color;
 
 use super::{Look, Tokens};
@@ -136,7 +135,6 @@ pub fn choice(name: &str) -> Option<&'static str> {
     if let Some(found) = CHOICES.iter().find(|choice| choice.command == name) {
         return Some(found.key);
     }
-    let name = canonical_theme_name(name);
     CHOICES
         .iter()
         .find(|choice| choice.key == name)
@@ -163,7 +161,7 @@ pub fn resolve(name: &str, system_dark: bool) -> &str {
     match FOLLOW_SYSTEM.iter().find(|f| f.0 == name) {
         Some((_, dark, _)) if system_dark => dark,
         Some((_, _, light)) => light,
-        None => canonical_theme_name(name),
+        None => name,
     }
 }
 
@@ -177,9 +175,8 @@ const fn rgb(hex: u32) -> Color {
     )
 }
 
-/// Looks up a preset by name or alias; unknown names fall back to `dark`.
+/// Looks up a preset by name; unknown names fall back to `dark`.
 pub fn preset(name: &str) -> Tokens {
-    let name = canonical_theme_name(name);
     let found = PRESETS
         .iter()
         .find(|p| p.name == name)
@@ -203,24 +200,6 @@ mod tests {
             assert_eq!(preset(name).name, name);
         }
         assert_eq!(preset("nope").name, "dark");
-    }
-
-    #[test]
-    fn old_names_choose_the_new_presets_without_appearing_in_the_list() {
-        for (names, current) in [
-            (["gf-dark", "cd-dark", "claude-dark"], "dark"),
-            (["gf-light", "cd-light", "claude-light"], "light"),
-        ] {
-            for old in names {
-                assert_eq!(choice(old), Some(current));
-                assert_eq!(preset(old), preset(current));
-                assert!(CHOICES.iter().all(|choice| choice.command != old));
-            }
-        }
-        // Dracula was removed: a saved choice draws the nearest theme.
-        assert_eq!(choice("dracula"), Some("dark"));
-        assert_eq!(preset("dracula"), preset("dark"));
-        assert_eq!(choice("nope"), None);
     }
 
     #[test]

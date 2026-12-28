@@ -112,6 +112,7 @@ impl App {
     /// the status kept between polls may not have seen a program yet.
     pub(super) fn quit_at_stake(&self) -> bool {
         self.sync.is_some()
+            || self.writer.busy()
             || self.cloning.is_some()
             || self
                 .checkouts
