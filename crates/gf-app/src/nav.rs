@@ -170,11 +170,17 @@ pub fn page(pos: ScrollPos, row_height: f32) -> usize {
 pub fn reveal_offset(pos: ScrollPos, index: usize, row_height: f32) -> Option<f32> {
     #[allow(clippy::cast_precision_loss)]
     let top = index as f32 * row_height;
-    let bottom = top + row_height;
+    reveal_span(pos, top, row_height)
+}
+
+/// [`reveal_offset`] for what begins at `top` and is `height` tall; of what
+/// is taller than the view, its beginning.
+pub fn reveal_span(pos: ScrollPos, top: f32, height: f32) -> Option<f32> {
+    let bottom = top + height;
     if top < pos.offset {
         Some(top)
     } else if pos.height > 0.0 && bottom > pos.offset + pos.height {
-        Some(bottom - pos.height)
+        Some((bottom - pos.height).min(top)).filter(|y| *y > pos.offset)
     } else {
         None
     }

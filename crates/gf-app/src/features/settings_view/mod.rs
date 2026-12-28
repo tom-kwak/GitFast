@@ -201,6 +201,8 @@ pub struct AgentRow {
     pub after_install: Option<&'static str>,
     /// Another file the agent loads a gf hook from too.
     pub additional_hook_file: Option<PathBuf>,
+    /// Whether it can exchange messages with other agents through gf.
+    pub messages: Probe<gf_agent::register::ServerState>,
 }
 
 impl AgentRow {
@@ -209,10 +211,31 @@ impl AgentRow {
         matches!(&self.hook, Probe::Known(state) if state.installed())
     }
 
+    /// It can write to other agents. gf follows them by their hooks: without
+    /// one it does not know who is where.
+    pub fn exchanges_messages(&self) -> bool {
+        self.connected() && matches!(&self.messages, Probe::Known(state) if state.registered())
+    }
+
     /// That hook lacks events this gf reads.
     pub fn outdated(&self) -> bool {
         use gf_agent::install::HookState;
         matches!(self.hook, Probe::Known(HookState::Outdated(_)))
+    }
+
+    /// It reports to gf but cannot write to other agents yet: an older gf
+    /// set it up, or it was not installed then.
+    pub fn without_messages(&self) -> bool {
+        use gf_agent::register::ServerState;
+        self.found
+            && self.connected()
+            && gf_agent::provider::find(self.provider.key).is_some()
+            && matches!(self.messages, Probe::Known(ServerState::Absent))
+    }
+
+    /// Enabling it again would add something.
+    pub fn incomplete(&self) -> bool {
+        self.outdated() || self.without_messages()
     }
 }
 
@@ -226,11 +249,18 @@ impl Page {
             .filter_map(|row| gf_agent::provider::find(row.provider.key))
     }
 
-    /// The connected agents whose hooks an older gf put in.
-    pub fn outdated_agents(&self) -> impl Iterator<Item = &'static gf_agent::Provider> + '_ {
+    /// Whether the agent with this key can write to the others through gf.
+    pub fn exchanges_messages(&self, key: &str) -> bool {
         self.agents
             .iter()
-            .filter(|row| row.found && row.outdated())
+            .any(|row| row.provider.key == key && row.exchanges_messages())
+    }
+
+    /// The connected agents an older gf set up, without all this one uses.
+    pub fn incomplete_agents(&self) -> impl Iterator<Item = &'static gf_agent::Provider> + '_ {
+        self.agents
+            .iter()
+            .filter(|row| row.found && row.incomplete())
             .filter_map(|row| gf_agent::provider::find(row.provider.key))
     }
 
@@ -462,16 +492,16 @@ pub enum Message {
     EditScrollback,
     /// ⌥ as Meta in the shells, or the layout's characters.
     ToggleOptionAsMeta,
-    /// When agents get a system notification.
-    AgentNotices(gf_config::AgentNotices),
+    /// Turn the system notifications about agents on or off.
+    ToggleNotifications,
     /// Turn copying `.worktreeinclude` files into new worktrees on or off.
     ToggleCopyIncluded,
     /// Turn looking for new versions by itself on or off.
     ToggleUpdateCheck,
     /// Look for a new version now.
     CheckForUpdates,
-    /// Put gf's hook into this agent's settings (`true`), or take it out
-    /// (asks first).
+    /// Put gf's hook and MCP server into this agent's settings (`true`), or
+    /// take them out (asks first).
     AgentHook(&'static str, bool),
     /// Wait for the next ⌘ key press as this shortcut's key.
     ChangeKey(Action),
@@ -515,7 +545,7 @@ pub fn view<'a>(t: &'a Tokens, p: Props<'a>) -> Element<'a, Message> {
         Section::Accounts => accounts(t, &p),
         Section::Appearance => appearance::view(t, &p.settings.appearance, p.system_dark),
         Section::Tools => tools(t, &p),
-        Section::Agents => agents(t, &p.page.agents, p.settings.terminal.agent_notices),
+        Section::Agents => agents(t, &p.page.agents, p.settings.terminal.notifications),
         Section::Keys => keys(t, p.page, p.keymap),
         Section::Confirmations => confirmations(t, p.settings),
         Section::Integrations => integrations(t, p.jira),
@@ -1224,17 +1254,13 @@ fn tools<'a>(t: &'a Tokens, p: &Props<'a>) -> Element<'a, Message> {
 }
 
 /// AGENTS: per agent CLI, whether its hook reports to gf (on/off), and
-/// the button that enables or disables it.
-fn agents<'a>(
-    t: &'a Tokens,
-    rows: &'a [AgentRow],
-    notices: gf_config::AgentNotices,
-) -> Element<'a, Message> {
+/// the button that enables or disables it, its messages included.
+fn agents<'a>(t: &'a Tokens, rows: &'a [AgentRow], notify: bool) -> Element<'a, Message> {
     use gf_agent::install::HookState;
     let mut col = Column::new().spacing(10).push(heading(
         t,
         "AGENTS",
-        Some("agents in gf's terminals show what they do"),
+        Some("agents in gf's terminals show what they do and write to each other"),
         None,
     ));
     for row in rows {
@@ -1248,6 +1274,10 @@ fn agents<'a>(
                 Some(("Remove", false)),
             ),
             Probe::Checking => (dim(t, "checking…").into(), None),
+            Probe::Known(HookState::Installed(_)) if row.without_messages() => (
+                colored(t, "⚠ on · no messages yet", t.warning()).into(),
+                Some(("Disable", false)),
+            ),
             Probe::Known(HookState::Installed(_)) => (
                 colored(t, "● on · reports to gf", t.success()).into(),
                 Some(("Disable", false)),
@@ -1270,7 +1300,7 @@ fn agents<'a>(
             widgets::text_button(t, label, None, Some(Message::AgentHook(key, install)))
         });
         let update = row
-            .outdated()
+            .incomplete()
             .then(|| widgets::text_button(t, "Update", None, Some(Message::AgentHook(key, true))));
         let mut note = format!("in {}", widgets::format::tilde(&row.file));
         if let Some(after) = row.after_install
@@ -1315,37 +1345,101 @@ fn agents<'a>(
         if let Some(warning) = warning {
             details = details.push(warning);
         }
+        if !legacy {
+            details = details.push(messages_line(t, row));
+        }
         col = col.push(details);
     }
     if crate::platform::notify::AVAILABLE {
-        col = col.push(agent_notices(t, notices));
+        col = col.push(notifications(t, notify));
     }
     col.into()
 }
 
-/// AGENTS: when the system notifies the user of an agent.
-fn agent_notices(t: &Tokens, now: gf_config::AgentNotices) -> Element<'_, Message> {
-    use gf_config::AgentNotices::{Asks, AsksAndDone, Off};
-    let options = [
-        (AsksAndDone, "needs an answer, or finished a long turn"),
-        (Asks, "needs an answer"),
-        (Off, "off · the Dock icon still bounces"),
-    ];
-    let rows = options.map(|(option, label)| {
-        let selected = option == now;
-        let label = row![widgets::pointer_mark(t, selected), mono(t, label)].spacing(6);
-        widgets::list_row(t, label, selected, Message::AgentNotices(option))
+/// AGENTS: what is wrong with an agent's messages to the others, if
+/// anything. They are on and off with its hook.
+fn messages_line<'a>(t: &'a Tokens, row: &'a AgentRow) -> Option<Element<'a, Message>> {
+    use gf_agent::register::ServerState;
+    let key = row.provider.key;
+    let (text, button) = match (&row.messages, row.connected()) {
+        (Probe::Known(ServerState::Taken), true) => (
+            "⚠ no messages between agents: another MCP server is named gf".to_owned(),
+            None,
+        ),
+        (Probe::Failed(error), true) => (
+            format!("⚠ no messages between agents: {error}"),
+            Some(("Try again", true)),
+        ),
+        (Probe::Known(ServerState::Unallowed(_)), true) => (
+            "⚠ its settings do not allow gf's tools: it may ask you about each".to_owned(),
+            Some(("Allow", true)),
+        ),
+        (Probe::Known(state), false) if state.registered() => (
+            "⚠ gf's MCP server is still in its settings".to_owned(),
+            Some(("Remove", false)),
+        ),
+        _ => return None,
+    };
+    let button = button.map(|(label, install)| {
+        widgets::text_button(t, label, None, Some(Message::AgentHook(key, install)))
     });
+    let line = row![
+        space().width(t.cols(15)),
+        row![colored(t, text, t.warning()), space().width(Length::Fill)]
+            .push(button)
+            .spacing(8)
+            .align_y(Alignment::Center),
+    ]
+    .spacing(8)
+    .align_y(Alignment::Center);
+    Some(line.into())
+}
+
+/// AGENTS: whether the system notifies the user of an agent.
+fn notifications(t: &Tokens, on: bool) -> Element<'_, Message> {
     column![
         next_heading(
             t,
             "NOTIFICATIONS",
-            Some("when an agent does this while gf is in the background"),
+            Some("while gf is in the background"),
             None,
         ),
-        Column::with_children(rows).spacing(2),
+        column![
+            labeled(
+                t,
+                "agents",
+                row![
+                    if on {
+                        colored(t, "● on", t.success())
+                    } else {
+                        dim(t, "○ off")
+                    },
+                    space().width(Length::Fill),
+                    widgets::text_button(
+                        t,
+                        if on { "Disable" } else { "Enable" },
+                        None,
+                        Some(Message::ToggleNotifications),
+                    ),
+                ]
+                .align_y(Alignment::Center)
+            ),
+            row![
+                space().width(t.cols(15)),
+                dim(
+                    t,
+                    if on {
+                        "when one needs an answer or finishes a long turn"
+                    } else {
+                        "the Dock icon still bounces"
+                    }
+                ),
+            ]
+            .spacing(8),
+        ]
+        .spacing(2),
     ]
-    .spacing(6)
+    .spacing(10)
     .into()
 }
 

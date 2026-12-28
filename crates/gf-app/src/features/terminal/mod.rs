@@ -23,7 +23,8 @@ use std::time::{Duration, Instant};
 use iced::{Element, Subscription, Task};
 use iced_term::settings::{BackendSettings, FontSettings, Settings, ThemeSettings};
 use iced_term::{
-    ColorPalette, Command, Event, Foreground, Terminal, TerminalView, actions::Action,
+    BlockedOn, ColorPalette, Command, Event, Foreground, ProgramState, ProgramStatus, Terminal,
+    TerminalView, actions::Action,
 };
 
 use crate::{platform, theme::Tokens};
@@ -159,6 +160,78 @@ impl Resumed {
     }
 }
 
+/// What the user left in the input of the agent in a shell, as far as the
+/// keys tell: gf must not add to it (docs/AI_INTEGRATION.md §12.3).
+#[derive(Debug, Clone, Copy, PartialEq, Eq)]
+enum Draft {
+    Empty,
+    /// Return was the last key: empty once the agent says it got the prompt.
+    Submitted,
+    Text,
+}
+
+impl Draft {
+    /// After the user typed `input`. `asking`: the agent asks something, so
+    /// the keys that choose an answer go there.
+    fn typed(self, input: &[u8], asking: bool) -> Self {
+        let answers = matches!(input, b"\r" | b"\t" | b"\x1b" | b"y" | b"n" | [b'0'..=b'9'])
+            || (input.len() == 3 && matches!(input, [0x1b, b'[' | b'O', b'A'..=b'D']));
+        if asking && answers {
+            self
+        } else if input.ends_with(b"\r") && !input.ends_with(b"\x1b\r") {
+            Self::Submitted
+        } else {
+            Self::Text
+        }
+    }
+}
+
+/// How long after a Return the screen may still show the input that it
+/// emptied, though the agent is about to work or to open a list.
+const RETURN_SETTLES: Duration = Duration::from_secs(2);
+
+/// The marks agents put before their input.
+const PROMPT_MARKS: [char; 3] = ['❯', '›', '>'];
+
+/// Whether `line` is an agent's input with nothing in it.
+fn is_empty_prompt(line: &iced_term::CursorLine) -> bool {
+    let mut before = line.before.chars();
+    !line.written
+        && before.next().is_some_and(|c| PROMPT_MARKS.contains(&c))
+        && before.next().is_some_and(char::is_whitespace)
+        && before.next().is_none()
+}
+
+/// What gf typed for an agent, from its paste until the agent took it.
+#[derive(Debug, Clone, Copy, PartialEq, Eq)]
+enum Pending {
+    None,
+    /// Its Return is due.
+    Typed,
+    /// So many Returns were sent.
+    Returned(u8),
+}
+
+/// How many Returns a message gets at most.
+const MESSAGE_RETURNS: u8 = 5;
+
+/// Whether `input`, a line up to its cursor, is the end of a message that gf
+/// typed: its closing tag, of which a narrow terminal may have wrapped the
+/// start, or what agents show in place of a long paste.
+fn ends_message(input: &str) -> bool {
+    let end = gf_agent::mail::END;
+    // `> ` is an empty input: a tag wrapped to its last character has no
+    // space behind it.
+    if input.trim_start() == ">" {
+        return true;
+    }
+    let input = input.trim_end();
+    let last = input.split_whitespace().next_back().unwrap_or_default();
+    last.ends_with(end)
+        || (last.len() > 1 && end.ends_with(last))
+        || (input.ends_with(']') && input.contains("[Paste"))
+}
+
 /// One shell and its line in the list.
 pub struct Session {
     /// Its terminal's id.
@@ -190,15 +263,26 @@ pub struct Session {
     last_sign: Instant,
     /// When Return was last sent to it, until a prompt accounts for it.
     submitted: Option<Instant>,
+    /// What the user has typed for its agent since.
+    draft: Draft,
+    /// A message gf typed is in its input, without its Return yet.
+    message: Pending,
     /// The agent session (provider key, id) it showed when it went back to
     /// its prompt: suspended with Ctrl+Z, `fg` brings it back.
     left: Option<(&'static str, String)>,
     /// The AI agent running in it, from its hook events.
     agent: Option<gf_agent::Session>,
+    /// The `#2` that tells it from another of its kind in the same tree.
+    agent_number: Option<String>,
     /// What that agent says it works on, from its terminal title.
     agent_title: Option<String>,
     /// That title says the agent is at work ([`gf_agent::title::busy`]).
     title_busy: bool,
+    /// What its agent last reported of itself, for one that does so to its
+    /// terminal ([`gf_agent::Provider::reports_status`]).
+    status: Option<iced_term::ProgramStatus>,
+    /// When the turn that agent last reported began.
+    reported_turn: Option<Instant>,
     /// The session it was started to continue: known before the agent's
     /// first event (Codex sends none until a prompt).
     resumed: Option<Resumed>,
@@ -216,6 +300,20 @@ pub struct Session {
     /// Output came that is not drawn yet ([`State::paint`]).
     dirty: bool,
     find: find::Find,
+}
+
+/// Whether an event of an agent that waits for the user may come from what
+/// goes on beside the prompt.
+fn goes_beside_a_prompt(kind: &gf_agent::EventKind) -> bool {
+    use gf_agent::EventKind as K;
+    matches!(
+        kind,
+        K::ToolStarted(_)
+            | K::ToolFinished(_)
+            | K::ToolFailed(_)
+            | K::SubagentStarted
+            | K::SubagentStopped { .. }
+    )
 }
 
 /// An agent's turn as two snapshots of its working tree
@@ -269,8 +367,12 @@ impl Session {
     /// VS Code's `${process}`).
     pub fn name(&self) -> String {
         if let Some(agent) = &self.agent {
-            // Subagents at work: `Claude ·2`.
-            let name = crate::widgets::format::capitalized(agent.provider.key);
+            // Another of its kind there: `Claude #2`; subagents at work:
+            // `Claude ·2`.
+            let mut name = agent.provider.badge.to_owned();
+            if let Some(number) = &self.agent_number {
+                name = format!("{name} {number}");
+            }
             return match agent.running_subagents() {
                 0 => name,
                 n => format!("{name} ·{n}"),
@@ -349,6 +451,10 @@ impl Session {
             }
             self.agent_title = None;
             self.title_busy = false;
+            // Killed, it had no time to take its report back: the next agent
+            // here must not show it.
+            self.status = None;
+            self.term.clear_program_status();
             self.permission = None;
             self.done = false;
         }
@@ -404,6 +510,130 @@ impl Session {
         }
     }
 
+    /// The agent in it, when it reports its status to the terminal.
+    fn reporter(&self) -> Option<&'static gf_agent::Provider> {
+        self.agent
+            .as_ref()
+            .map(|a| a.provider)
+            .or_else(|| self.agent_program())
+            .filter(|p| p.reports_status)
+    }
+
+    /// Whether its agent says, right now, that it waits for the user.
+    fn reports_blocked(&self) -> bool {
+        self.reporter().is_some()
+            && self
+                .term
+                .program_status()
+                .is_some_and(|s| matches!(s.state, ProgramState::Blocked(_)))
+    }
+
+    /// Takes what its agent reports of itself, and what that says beyond
+    /// its hooks, as one of its events.
+    fn take_status(
+        &mut self,
+        status: Option<iced_term::ProgramStatus>,
+    ) -> Option<gf_agent::AgentEvent> {
+        use gf_agent::{Activity, EventKind, Tool};
+        self.reporter()?;
+        if status == self.status {
+            return None;
+        }
+        let before = std::mem::replace(&mut self.status, status);
+        let (before, said) = before.map_or((None, None), |s| (Some(s.state), s.message));
+        let ProgramStatus {
+            state,
+            title,
+            message,
+        } = self.status.clone()?;
+        let active = self
+            .agent
+            .as_ref()
+            .is_none_or(|a| matches!(a.activity, Activity::Working | Activity::Asking(_)));
+        // At rest, the title may be of another conversation the user went to
+        // in the agent, which only its next hook names: `agent_event` takes
+        // it then.
+        if (active || state == ProgramState::Done)
+            && let Some(task) = title.as_deref().and_then(gf_agent::title::reported)
+        {
+            self.agent_title = Some(task);
+        }
+        // One prompt can follow another at once, or before gf looks again.
+        let asks_anew = matches!(state, ProgramState::Blocked(_)) && said != message;
+        if before == Some(state) && !asks_anew {
+            return None;
+        }
+        self.quiet_since = Instant::now();
+        if state == ProgramState::Working
+            && !matches!(
+                before,
+                Some(ProgramState::Working | ProgramState::Blocked(_))
+            )
+        {
+            self.reported_turn = Some(self.quiet_since);
+        }
+        if self.agent.is_none() {
+            // Without hooks, only this tells that a turn ended.
+            self.done = state == ProgramState::Done;
+        }
+        let agent = self.agent.as_ref()?;
+        let kind = match state {
+            ProgramState::Blocked(Some(BlockedOn::Permission)) => {
+                EventKind::PermissionAsked(message.as_deref().map(Tool::asked_for))
+            }
+            ProgramState::Blocked(_) => EventKind::InputAsked(message),
+            ProgramState::Working if matches!(before, Some(ProgramState::Blocked(_))) => {
+                EventKind::Answered
+            }
+            // Esc, also on a prompt.
+            ProgramState::Idle if active => EventKind::TurnAborted { message: None },
+            // Its hook tells that too, but not the answer.
+            ProgramState::Done => EventKind::TurnEnded { message },
+            // A failed turn ends by its hook.
+            ProgramState::Working | ProgramState::Idle | ProgramState::Error => return None,
+        };
+        Some(gf_agent::AgentEvent {
+            session: agent.id.clone(),
+            subagent: None,
+            cwd: None,
+            kind,
+            prompt: None,
+            call: None,
+            // A hook that ran before may still be on its way.
+            sent: Some(gf_agent::transport::now()),
+        })
+    }
+
+    /// What its agent does by its own report alone; `None` once hooks tell.
+    fn reported(&self) -> Option<gf_agent::Activity> {
+        use gf_agent::{Activity, Ask, Tool};
+        if self.agent.is_some() {
+            return None;
+        }
+        self.reporter()?;
+        let status = self.status.as_ref()?;
+        let message = status.message.as_deref();
+        Some(match status.state {
+            // Antigravity CLI says so for a moment at every start, before
+            // it has read who is signed in: nothing to call the user for.
+            ProgramState::Blocked(Some(BlockedOn::Auth))
+            | ProgramState::Idle
+            | ProgramState::Done
+            | ProgramState::Error => Activity::Waiting,
+            ProgramState::Blocked(Some(BlockedOn::Permission)) => {
+                let tool = message.map(Tool::asked_for);
+                Activity::Asking(match tool {
+                    Some(tool) => tool.question.map_or(Ask::Tool(tool.summary), Ask::Question),
+                    None => Ask::Tool("a tool".to_owned()),
+                })
+            }
+            ProgramState::Blocked(_) => {
+                Activity::Asking(Ask::Question(message.unwrap_or("your input").to_owned()))
+            }
+            ProgramState::Working => Activity::Working,
+        })
+    }
+
     /// Whether its agent finished a turn the user has not looked at.
     pub fn done(&self) -> bool {
         self.done
@@ -454,6 +684,10 @@ impl Session {
             recap,
             turn_files: turn.as_ref().and(self.turn.files),
             turn,
+            waiting: 0,
+            address: None,
+            elsewhere: false,
+            started_by: None,
         })
     }
 
@@ -462,31 +696,45 @@ impl Session {
     /// then the card shows it waiting. Its title still tells when it works,
     /// should its hooks not get through: not trusted yet, or run away from
     /// this shell (`claude attach`). Only for an agent whose hooks are
-    /// connected: another would stay "ready" however it works.
+    /// connected, as another would stay "ready" however it works, or one
+    /// that reports its status to the terminal without them.
     fn quiet_agent_card(
         &self,
         connected: &[&str],
     ) -> Option<crate::features::worktrees::AgentCard> {
-        let provider = self
-            .agent_program()
-            .filter(|p| connected.contains(&p.key))?;
+        use crate::features::worktrees::AgentState;
+        let provider = self.agent_program().filter(|p| {
+            connected.contains(&p.key) || (p.reports_status && self.status.is_some())
+        })?;
+        let reported = self.reported();
+        let said = self.status.as_ref().and_then(|s| s.message.as_deref());
+        let (state, status) = match &reported {
+            Some(gf_agent::Activity::Asking(ask)) => (AgentState::Asking, ask.text()),
+            Some(gf_agent::Activity::Working) => (AgentState::Working, "working"),
+            // Its answer, or that it is not signed in.
+            Some(_) if self.done => (AgentState::Done, said.unwrap_or("ready")),
+            Some(_) => (AgentState::Waiting, said.unwrap_or("ready")),
+            None if self.title_busy => (AgentState::Working, "working"),
+            _ => (AgentState::Waiting, "ready"),
+        };
+        let status = one_line(status);
         Some(crate::features::worktrees::AgentCard {
             shell: self.id,
             folder: self.agent_folder(),
             key: provider.key,
             session: None,
-            state: if self.title_busy {
-                crate::features::worktrees::AgentState::Working
-            } else {
-                crate::features::worktrees::AgentState::Waiting
-            },
+            state,
             task: self.agent_title.clone(),
-            status: if self.title_busy { "working" } else { "ready" }.to_owned(),
+            status,
             subagents: 0,
             since: self.quiet_since,
             recap: crate::features::worktrees::Recap::default(),
             turn_files: None,
             turn: None,
+            waiting: 0,
+            address: None,
+            elsewhere: false,
+            started_by: None,
         })
     }
 
@@ -598,11 +846,67 @@ impl Session {
             .unwrap_or_else(|| self.root.clone())
     }
 
+    /// Whether its agent is at its own prompt, whatever is in that.
+    fn at_prompt(&self) -> bool {
+        use gf_agent::Activity;
+        let rests = match &self.agent {
+            Some(agent) => agent.activity == Activity::Waiting,
+            // As far as its title and its report tell.
+            None => !self.title_busy && matches!(self.reported(), None | Some(Activity::Waiting)),
+        };
+        // A question it asks between turns, such as to sign in, is only in
+        // its report: Return would answer it.
+        rests && self.runs_agent() && !self.reports_blocked()
+    }
+
+    /// Whether its agent still holds the shell. Else the shell itself would
+    /// run what gf types. Asked anew: it may have ended without a word.
+    fn runs_agent(&self) -> bool {
+        let known = self.agent.as_ref().map(|a| a.provider);
+        let Some(agent) = known.or_else(|| self.agent_program()) else {
+            return false;
+        };
+        match self.term.foreground() {
+            Foreground::Shell => false,
+            Foreground::Program(Some(program)) => gf_agent::provider::ALL
+                .into_iter()
+                .find(|p| p.runs_as(&program))
+                .is_none_or(|p| p == agent),
+            // Windows does not tell; an agent that ends there says so.
+            Foreground::Program(None) | Foreground::Unknown => true,
+        }
+    }
+
+    /// See [`State::takes_message`].
+    fn takes_message(&self) -> bool {
+        if self.message != Pending::None || !self.at_prompt() {
+            return false;
+        }
+        // Hooks and keys tell of an input that nobody touched. After other
+        // keys (`⇧⇥`, `/model`, text that was deleted again), or a turn that
+        // ended without a word, the screen does.
+        let untouched = self.draft == Draft::Empty
+            && self
+                .agent
+                .as_ref()
+                .is_some_and(gf_agent::Session::takes_prompt);
+        untouched
+            || (self
+                .submitted
+                .is_none_or(|at| at.elapsed() >= RETURN_SETTLES)
+                && self
+                    .term
+                    .cursor_line()
+                    .is_some_and(|line| is_empty_prompt(&line)))
+    }
+
     /// Whether its agent waits for the user to allow a tool.
     pub fn asking(&self) -> bool {
-        self.agent
-            .as_ref()
-            .is_some_and(|a| matches!(a.activity, gf_agent::Activity::Asking(_)))
+        let asks = |activity: &_| matches!(activity, gf_agent::Activity::Asking(_));
+        match &self.agent {
+            Some(agent) => asks(&agent.activity),
+            None => self.reported().is_some_and(|activity| asks(&activity)),
+        }
     }
 
     /// What closing this shell while it holds `job` would stop, as a
@@ -819,6 +1123,11 @@ fn start(
             layout,
             env: [
                 ("TERM".into(), "xterm-256color".into()),
+                // Antigravity CLI tells its state only to terminals that
+                // say they read it. gf does so for this agent alone: others
+                // would drop what gf follows them by. Not with the hooks'
+                // variables: a shell opened before their socket needs it too.
+                ("AGY_CLI_OSC7501".into(), "on".into()),
                 (
                     "PATH".into(),
                     gf_core::tool_path::tool_path()
@@ -994,10 +1303,15 @@ impl State {
                         last_output: None,
                         last_sign: Instant::now(),
                         submitted: None,
+                        draft: Draft::Empty,
+                        message: Pending::None,
                         left: None,
                         agent: None,
+                        agent_number: None,
                         agent_title: None,
                         title_busy: false,
+                        status: None,
+                        reported_turn: None,
                         resumed: None,
                         permission: None,
                         done: false,
@@ -1067,6 +1381,24 @@ impl State {
             self.update(id, iced_term::BackendCommand::Write(input));
         }
         (started, shown)
+    }
+
+    /// As [`Self::spawn_running`], for a shell the user did not ask for: what
+    /// is on screen stays, with a TERMINAL tab to find the shell by. Returns
+    /// the shell.
+    pub fn spawn_behind(&mut self, launch: &Launch<'_>, line: &str) -> Option<u64> {
+        let place = std::mem::take(&mut self.placement);
+        let shown = self.selected;
+        // The keyboard stays where it is: the task that moves it is dropped.
+        let (started, _) = self.spawn_running_in::<()>(launch, launch.directory, line);
+        if let Some(shown) = shown {
+            let _ = self.select::<()>(shown);
+        }
+        self.placement = match place {
+            Placement::Hidden if launch.in_tab && started.is_some() => Placement::BackgroundTab,
+            place => place,
+        };
+        started
     }
 
     /// The shell in which `session` of agent `key` runs, or is about to.
@@ -1402,6 +1734,33 @@ impl State {
             .max()
     }
 
+    /// What the agent in shell `id` told its terminal since the last call,
+    /// beyond its hooks (see [`Session::take_status`]).
+    pub fn take_status(
+        &mut self,
+        id: u64,
+    ) -> Option<(&'static gf_agent::Provider, gf_agent::AgentEvent)> {
+        let s = self.sessions.iter_mut().find(|s| s.id == id)?;
+        let event = s.take_status(s.term.program_status())?;
+        Some((s.reporter()?, event))
+    }
+
+    /// The agent in shell `id` whose hooks do not reach gf, what it reports
+    /// that it does, and for how long its turn has gone on.
+    pub fn reported(
+        &self,
+        id: u64,
+        now: Instant,
+    ) -> Option<(
+        &'static gf_agent::Provider,
+        gf_agent::Activity,
+        Option<Duration>,
+    )> {
+        let s = self.session(id)?;
+        let turn = s.reported_turn.map(|began| now.duration_since(began));
+        Some((s.reporter()?, s.reported()?, turn))
+    }
+
     /// Checks a hook's provider against the agent program when the PTY identifies it.
     pub fn accepts_agent_hook(&self, id: u64, provider: &gf_agent::Provider) -> bool {
         let Some(session) = self.session(id) else {
@@ -1432,6 +1791,19 @@ impl State {
             return false;
         };
         s.last_sign = now;
+        // Not what came after that Return: the next prompt, already begun.
+        // A session that goes on (compacted) leaves the prompt as it is.
+        let new = s.agent.as_ref().is_none_or(|a| a.id != event.session);
+        if event.subagent.is_none()
+            && match event.kind {
+                gf_agent::EventKind::PromptSubmitted => s.draft == Draft::Submitted,
+                gf_agent::EventKind::SessionStarted => new,
+                _ => false,
+            }
+        {
+            s.draft = Draft::Empty;
+            s.message = Pending::None;
+        }
         if event.subagent.is_none()
             && matches!(
                 event.kind,
@@ -1498,8 +1870,25 @@ impl State {
                     gf_agent::Activity::Working | gf_agent::Activity::Asking(_)
                 )
             });
+        // The agent says itself when the prompt is gone; until then another
+        // tool, or a subagent's, may go on beside it.
+        let asked = s
+            .agent
+            .as_ref()
+            .filter(|_| same && goes_beside_a_prompt(&event.kind))
+            .and_then(|agent| match &agent.activity {
+                gf_agent::Activity::Asking(ask) => Some((ask.clone(), agent.since)),
+                _ => None,
+            })
+            .filter(|_| s.reports_blocked());
         let changed = match &mut s.agent {
-            Some(agent) if same => agent.apply(event, now),
+            Some(agent) if same => {
+                let changed = agent.apply(event, now);
+                if let Some((ask, since)) = asked {
+                    agent.still_asks(ask, since);
+                }
+                changed
+            }
             // A new session in the same shell (`/clear`, another agent).
             _ => {
                 // The title read before an agent's first event is its own;
@@ -1511,6 +1900,19 @@ impl State {
                 true
             }
         };
+        // It reports a new turn before its hook names the session.
+        if event.subagent.is_none()
+            && matches!(
+                event.kind,
+                gf_agent::EventKind::SessionStarted | gf_agent::EventKind::PromptSubmitted
+            )
+            && s.reporter().is_some()
+            && let Some(status) = &s.status
+            && status.state == ProgramState::Working
+            && let Some(task) = status.title.as_deref().and_then(gf_agent::title::reported)
+        {
+            s.agent_title = Some(task);
+        }
         // A question in a shell not in view is marked like unseen output.
         if s.asking() && !shown {
             s.unseen = true;
@@ -1668,6 +2070,13 @@ impl State {
         self.session(id)?.turn.changes()
     }
 
+    /// The folder that the agent in shell `id` works in and its tree as they
+    /// were when its last turn began, once that snapshot is in.
+    pub fn turn_start(&self, id: u64) -> Option<(PathBuf, gf_core::model::Oid)> {
+        let turn = &self.session(id)?.turn;
+        turn.folder.clone().zip(turn.start.clone())
+    }
+
     /// `files` files differ between the trees `turn` of shell `id`. Returns
     /// whether that is still its last turn.
     pub fn turn_files(
@@ -1719,6 +2128,127 @@ impl State {
             .is_some_and(|p| p.stop.is_some())
     }
 
+    /// Whether the agent in shell `id` is at rest with an empty input, so
+    /// that gf can type a message there.
+    pub fn takes_message(&self, id: u64) -> bool {
+        !self.composes_in(id) && self.session(id).is_some_and(Session::takes_message)
+    }
+
+    /// Whether the user has begun to write to the agent in shell `id`.
+    pub fn has_draft(&self, id: u64) -> bool {
+        // Keys that write nothing (`⇧⇥`) count as text too: the screen tells.
+        let wrote = |s: &Session| {
+            let line = s.term.cursor_line();
+            s.draft == Draft::Text && !line.is_some_and(|line| is_empty_prompt(&line))
+        };
+        self.composes_in(id) || self.session(id).is_some_and(wrote)
+    }
+
+    /// Whether the input method holds text for shell `id`: it is not in the
+    /// shell yet.
+    fn composes_in(&self, id: u64) -> bool {
+        self.composing && self.id() == Some(id)
+    }
+
+    /// Types a message into shell `id` for its agent, without Return: an
+    /// agent takes both at once for pasted text and leaves it in its input.
+    /// Only where [`Self::takes_message`].
+    pub fn type_message(&mut self, id: u64, mut text: String) {
+        let Some(s) = self.session(id) else {
+            return;
+        };
+        if !s.term.takes_paste() {
+            // Each line would go by itself.
+            text = text.replace('\n', " ");
+        }
+        self.update(id, iced_term::BackendCommand::Paste(text));
+        if let Some(s) = self.sessions.iter_mut().find(|s| s.id == id) {
+            // Not the user's typing ([`Draft`]).
+            s.draft = Draft::Empty;
+            s.message = Pending::Typed;
+        }
+    }
+
+    /// Whether a message typed into shell `id` still waits for its Return.
+    pub fn holds_message(&self, id: u64) -> bool {
+        self.session(id)
+            .is_some_and(|s| s.message == Pending::Typed)
+    }
+
+    /// The Return after [`Self::type_message`]. Returns whether to call this
+    /// again in a while: Return would now answer something else, or it is to
+    /// be seen whether the agent took it. One that is still starting may
+    /// not, and its message would stay in its input.
+    #[must_use]
+    pub fn submit_message(&mut self, id: u64) -> bool {
+        let composing = self.composes_in(id);
+        let Some(s) = self.sessions.iter_mut().find(|s| s.id == id) else {
+            return false;
+        };
+        let returns = match s.message {
+            Pending::None => return false,
+            Pending::Typed => 0,
+            Pending::Returned(n) => n,
+        };
+        // The user has begun to type behind it: it goes with their Return.
+        // Once gf has sent its own, `Submitted` is that one.
+        let theirs = composing
+            || match s.draft {
+                Draft::Empty => false,
+                Draft::Submitted => returns == 0,
+                Draft::Text => true,
+            };
+        let there = s
+            .term
+            .cursor_line()
+            .is_some_and(|line| ends_message(&line.before));
+        // Codex shows its input, and only then asks whether to trust the
+        // folder: Return would say yes for the user. Until its hooks speak,
+        // only the screen tells.
+        let ready = s.at_prompt() && (there || s.agent.is_some());
+        if returns == 0 && !theirs && s.runs_agent() && !ready {
+            return true;
+        }
+        let due = returns == 0 || (returns < MESSAGE_RETURNS && there);
+        if theirs || !due || !s.at_prompt() {
+            s.message = Pending::None;
+            return false;
+        }
+        s.message = Pending::Returned(returns + 1);
+        self.update(id, iced_term::BackendCommand::Write(b"\r".to_vec()));
+        true
+    }
+
+    /// The shells with an agent whose session is known: the shell, the
+    /// agent, and the folder it works in.
+    pub fn agents(&self) -> impl Iterator<Item = (u64, &gf_agent::Session, PathBuf)> {
+        self.sessions
+            .iter()
+            .filter_map(|s| Some((s.id, s.agent.as_ref()?, s.agent_folder())))
+    }
+
+    /// The shells with an agent that has not named its session yet: the
+    /// shell, the agent's kind, and the folder it works in.
+    pub fn fresh_agents(
+        &self,
+    ) -> impl Iterator<Item = (u64, &'static gf_agent::Provider, PathBuf)> {
+        self.sessions
+            .iter()
+            .filter(|s| s.agent.is_none())
+            .filter_map(|s| Some((s.id, s.agent_program()?, s.agent_folder())))
+    }
+
+    /// Takes the numbers in the agents' names, as the cards show them.
+    pub fn number_agents(&mut self, cards: &[crate::features::worktrees::AgentCard]) {
+        for s in &mut self.sessions {
+            let card = cards.iter().find(|c| c.shell == s.id);
+            let number = card.and_then(|c| c.number());
+            if s.agent_number.as_deref() != number {
+                s.agent_number = number.map(str::to_owned);
+            }
+        }
+    }
+
     /// Whether the shell `id` is one of this tab's.
     pub fn owns(&self, id: u64) -> bool {
         self.sessions.iter().any(|s| s.id == id)
@@ -1741,6 +2271,17 @@ impl State {
         let mut changed = false;
         for s in &mut self.sessions {
             let quiet = now.duration_since(s.last_sign);
+            // It says that it works: silence means nothing.
+            if s.reporter().is_some()
+                && s.status.as_ref().is_some_and(|status| {
+                    matches!(
+                        status.state,
+                        ProgramState::Working | ProgramState::Blocked(_)
+                    )
+                })
+            {
+                continue;
+            }
             if let Some(agent) = &mut s.agent {
                 let limit = if agent.running_subagents() > 0 {
                     AGENT_QUIET_SUBAGENTS
@@ -2002,6 +2543,13 @@ impl State {
         let shown = self.beside(id);
         let session = self.sessions.iter_mut().find(|s| s.id == id)?;
         match &cmd {
+            BackendCommand::Write(input) => {
+                session.draft = session.draft.typed(input, session.asking());
+            }
+            BackendCommand::Paste(_) => session.draft = Draft::Text,
+            _ => {}
+        }
+        match &cmd {
             BackendCommand::ProcessAlacrittyEvent(AlacrittyEvent::Wakeup) => {
                 session.find.stale = true;
                 if shown {
@@ -2067,9 +2615,21 @@ impl State {
             cwd: None,
             kind: gf_agent::EventKind::SessionStarted,
             prompt: None,
+            call: None,
             sent: None,
         };
         self.agent_event(id, provider, &event, true, Instant::now());
+    }
+
+    /// Takes the events of shell `id` off it for good, as the app's
+    /// subscription would: a shell whose events nobody takes stops once they
+    /// have piled up (tests).
+    #[cfg(all(test, unix))]
+    pub fn drain(&self, id: u64) {
+        let events = self.session(id).expect("shell").term.event_source();
+        std::thread::spawn(move || {
+            pollster::block_on(async { while events.recv().await.is_some() {} })
+        });
     }
 
     /// The visible screen of shell `id` (tests).
@@ -3250,6 +3810,7 @@ mod tests {
             cwd: None,
             kind,
             prompt: None,
+            call: None,
             sent: None,
         }
     }
@@ -3284,6 +3845,291 @@ mod tests {
         cleared.session = "other".into();
         state.agent_event(ids[0], claude, &cleared, false, now);
         assert!(!state.session(ids[0]).expect("shell").done);
+    }
+
+    /// Hands shell `i` a status its agent reported, as an output of it does.
+    fn report(
+        state: &mut State,
+        i: usize,
+        status: ProgramState,
+        message: Option<&str>,
+    ) -> Option<gf_agent::EventKind> {
+        let event = state.sessions[i].take_status(Some(ProgramStatus {
+            state: status,
+            title: Some("Fix the login".into()),
+            message: message.map(str::to_owned),
+        }))?;
+        let id = state.sessions[i].id;
+        let agy = &gf_agent::provider::ANTIGRAVITY;
+        state.agent_event(id, agy, &event, false, Instant::now());
+        Some(event.kind)
+    }
+
+    #[test]
+    fn antigravity_tells_the_terminal_what_its_hooks_do_not() {
+        use gf_agent::EventKind::*;
+        use gf_agent::{Activity, Ask};
+        const PERMISSION: ProgramState = ProgramState::Blocked(Some(BlockedOn::Permission));
+        const QUESTION: ProgramState = ProgramState::Blocked(Some(BlockedOn::Question));
+        let agy = &gf_agent::provider::ANTIGRAVITY;
+        let (mut state, ids) = three_shells();
+        let now = Instant::now();
+        let activity = |state: &State| state.agent_activity(ids[0]).expect("agent");
+        let working = ProgramState::Working;
+
+        // Reported by a shell without the agent, it means nothing.
+        assert_eq!(report(&mut state, 0, working, None), None);
+        assert!(state.sessions[0].status.is_none());
+
+        state.agent_event(ids[0], agy, &hook(PromptSubmitted, None), false, now);
+        assert_eq!(report(&mut state, 0, working, None), None);
+        assert_eq!(state.sessions[0].agent_title(), Some("Fix the login"));
+        assert_eq!(state.sessions[0].name(), "Agy");
+        let card = state.agent_cards(&[]).next().expect("card");
+        assert_eq!(card.badge(), "Agy");
+        // Its terminal title is the user's to script: no task.
+        state.sessions[0].set_foreground(Foreground::Program(Some("agy".into())));
+        state.sessions[0].set_title("✨ working | gf");
+        assert_eq!(state.sessions[0].agent_title(), Some("Fix the login"));
+
+        // Allowed.
+        report(&mut state, 0, PERMISSION, Some("Approve Bash: touch a"));
+        let asks = Activity::Asking(Ask::Tool("Bash touch a".into()));
+        assert_eq!(activity(&state), asks);
+        assert_eq!(report(&mut state, 0, working, None), Some(Answered));
+        assert_eq!(activity(&state), Activity::Working);
+        // It says that it works: however quiet, it does.
+        assert!(!state.end_quiet_turns(now + AGENT_QUIET * 10));
+
+        // Turned down with Esc: no hook comes.
+        report(&mut state, 0, QUESTION, Some("Which color?"));
+        assert_eq!(
+            activity(&state),
+            Activity::Asking(Ask::Question("Which color?".into()))
+        );
+        report(&mut state, 0, ProgramState::Idle, None);
+        assert_eq!(activity(&state), Activity::Waiting);
+
+        // The answer comes with the report, whichever is first.
+        for hook_first in [true, false] {
+            state.agent_event(ids[0], agy, &hook(PromptSubmitted, None), false, now);
+            report(&mut state, 0, working, None);
+            let stop = hook(TurnEnded { message: None }, None);
+            if hook_first {
+                state.agent_event(ids[0], agy, &stop, false, now);
+            }
+            report(&mut state, 0, ProgramState::Done, Some("Fixed it"));
+            if !hook_first {
+                state.agent_event(ids[0], agy, &stop, false, now);
+            }
+            let shell = state.session(ids[0]).expect("shell");
+            assert!(shell.done);
+            let agent = shell.agent().expect("agent");
+            assert_eq!(agent.message.as_deref(), Some("Fixed it"));
+        }
+        // Typing the next prompt.
+        report(&mut state, 0, ProgramState::Idle, None);
+        assert_eq!(activity(&state), Activity::Waiting);
+    }
+
+    /// Before its first hook, or without one (`agy --server`).
+    #[test]
+    fn a_reported_status_shows_on_the_card_without_hooks() {
+        use crate::features::worktrees::AgentState;
+        let (mut state, ids) = three_shells();
+        state.sessions[0].set_foreground(Foreground::Program(Some("agy".into())));
+        let card = |state: &State| {
+            let card = state
+                .agent_cards(&[])
+                .find(|c| c.shell == ids[0])
+                .expect("card");
+            (card.state, card.status)
+        };
+        // Its hooks are not connected: until it reports, as unknown as any.
+        assert!(state.agent_cards(&[]).next().is_none());
+        report(&mut state, 0, ProgramState::Idle, None);
+        assert_eq!(card(&state), (AgentState::Waiting, "ready".into()));
+        let auth = ProgramState::Blocked(Some(BlockedOn::Auth));
+        report(&mut state, 0, auth, Some("Sign in required"));
+        assert_eq!(
+            card(&state),
+            (AgentState::Waiting, "Sign in required".into())
+        );
+        report(&mut state, 0, ProgramState::Working, None);
+        assert_eq!(card(&state), (AgentState::Working, "working".into()));
+        let folder = Some("Trust this folder?");
+        report(&mut state, 0, ProgramState::Blocked(None), folder);
+        assert!(state.asking(), "the tab shows it too");
+        assert_eq!(
+            card(&state),
+            (AgentState::Asking, "Trust this folder?".into())
+        );
+        // Its answer, until the user looks at the shell.
+        report(&mut state, 0, ProgramState::Done, Some("Fixed it"));
+        assert_eq!(card(&state), (AgentState::Done, "Fixed it".into()));
+        state.clear_done(&ids);
+        assert_eq!(card(&state), (AgentState::Waiting, "Fixed it".into()));
+        report(&mut state, 0, ProgramState::Working, None);
+        report(&mut state, 0, ProgramState::Done, None);
+        state.sessions[0].set_foreground(Foreground::Shell);
+        assert!(state.sessions[0].status.is_none());
+        assert!(!state.sessions[0].done());
+        assert!(state.agent_cards(&[]).next().is_none());
+    }
+
+    /// The report comes from a real shell's output here.
+    #[cfg(unix)]
+    #[test]
+    fn a_prompt_stays_while_another_tool_goes_on() {
+        use gf_agent::Activity;
+        use gf_agent::EventKind::*;
+        let agy = &gf_agent::provider::ANTIGRAVITY;
+        let (mut state, ids) = three_shells();
+        let now = Instant::now();
+        state.agent_event(ids[0], agy, &hook(PromptSubmitted, None), true, now);
+        // As the app does: a shell whose events nobody takes stops.
+        let events = state.sessions[0].term.event_source();
+        std::thread::spawn(move || {
+            pollster::block_on(async { while events.recv().await.is_some() {} })
+        });
+        let say = |state: &mut State, typed: &str| {
+            state.sessions[0].term.handle(Command::ProxyToBackend(
+                iced_term::BackendCommand::Write(typed.as_bytes().to_vec()),
+            ));
+            let started = Instant::now();
+            loop {
+                if let Some((_, event)) = state.take_status(ids[0]) {
+                    state.agent_event(ids[0], agy, &event, true, now);
+                    return;
+                }
+                assert!(started.elapsed() < Duration::from_secs(20), "{typed}");
+                std::thread::sleep(Duration::from_millis(10));
+            }
+        };
+        // One command that waits for Return: a shell drawing its prompt
+        // may drop what is typed meanwhile. It reports only where the shell
+        // asks agy to, hooks or not.
+        let agent = "[ \"$AGY_CLI_OSC7501\" = on ] \
+            && printf '\\033]7501;state=blocked:kind=permission\\007' \
+            && read -r _ && printf '\\033]7501;state=working\\007'\r";
+        let tool = || gf_agent::Tool::asked_for("Read: a");
+        say(&mut state, agent);
+        state.agent_event(
+            ids[0],
+            agy,
+            &hook(ToolStarted(tool()), Some("sub")),
+            true,
+            now,
+        );
+        state.agent_event(ids[0], agy, &hook(ToolFinished(tool()), None), true, now);
+        assert!(state.agent_asking(ids[0]), "still asks");
+        say(&mut state, "\r");
+        assert_eq!(state.agent_activity(ids[0]), Some(Activity::Working));
+
+        // Killed as it worked: the next one here does not start with that.
+        let shell = &mut state.sessions[0];
+        shell.set_foreground(Foreground::Program(Some("agy".into())));
+        shell.set_foreground(Foreground::Shell);
+        shell.set_foreground(Foreground::Program(Some("agy".into())));
+        assert!(state.take_status(ids[0]).is_none());
+        assert!(state.agent_cards(&[]).next().is_none());
+    }
+
+    #[test]
+    fn the_prompt_shown_is_the_one_up_now() {
+        use gf_agent::EventKind::*;
+        use gf_agent::{Activity, Ask};
+        const PERMISSION: ProgramState = ProgramState::Blocked(Some(BlockedOn::Permission));
+        let agy = &gf_agent::provider::ANTIGRAVITY;
+        let (mut state, ids) = three_shells();
+        state.agent_event(
+            ids[0],
+            agy,
+            &hook(PromptSubmitted, None),
+            true,
+            Instant::now(),
+        );
+        let asks = |state: &State, ask| {
+            assert_eq!(state.agent_activity(ids[0]), Some(Activity::Asking(ask)));
+        };
+        report(&mut state, 0, PERMISSION, Some("Approve Bash: touch a"));
+        asks(&state, Ask::Tool("Bash touch a".into()));
+        // gf saw nothing of the time between them.
+        report(&mut state, 0, PERMISSION, Some("Approve Bash: rm -rf b"));
+        asks(&state, Ask::Tool("Bash rm -rf b".into()));
+        let question = ProgramState::Blocked(Some(BlockedOn::Question));
+        report(&mut state, 0, question, Some("Which color?"));
+        asks(&state, Ask::Question("Which color?".into()));
+        report(&mut state, 0, question, Some("Which size?"));
+        asks(&state, Ask::Question("Which size?".into()));
+    }
+
+    #[test]
+    fn a_hook_that_comes_after_the_report_of_the_end_is_late() {
+        use gf_agent::Activity;
+        use gf_agent::EventKind::*;
+        let agy = &gf_agent::provider::ANTIGRAVITY;
+        for (end, message) in [
+            (ProgramState::Idle, None),
+            (ProgramState::Done, Some("Fixed it")),
+        ] {
+            let (mut state, ids) = three_shells();
+            let now = Instant::now();
+            state.agent_event(ids[0], agy, &hook(PromptSubmitted, None), true, now);
+            report(&mut state, 0, ProgramState::Working, None);
+            let sent = Some(gf_agent::transport::now());
+            std::thread::sleep(Duration::from_millis(2));
+            report(&mut state, 0, end, message);
+            for kind in [
+                ToolFinished(gf_agent::Tool::asked_for("Bash: x")),
+                TurnEnded { message: None },
+            ] {
+                let mut late = hook(kind, None);
+                late.sent = sent;
+                state.agent_event(ids[0], agy, &late, true, now);
+            }
+            let agent = state
+                .session(ids[0])
+                .and_then(Session::agent)
+                .expect("agent");
+            assert_eq!(agent.activity, Activity::Waiting);
+            assert_eq!(agent.message.as_deref(), message);
+        }
+    }
+
+    #[test]
+    fn the_name_of_another_conversation_waits_for_its_hook() {
+        use gf_agent::EventKind::*;
+        let agy = &gf_agent::provider::ANTIGRAVITY;
+        let (mut state, ids) = three_shells();
+        let now = Instant::now();
+        let say = |state: &mut State, status, title: &str| {
+            let event = state.sessions[0].take_status(Some(ProgramStatus {
+                state: status,
+                title: Some(title.into()),
+                message: None,
+            }));
+            if let Some(event) = event {
+                state.agent_event(ids[0], agy, &event, true, now);
+            }
+        };
+        let named = |state: &State| {
+            let (_, session, title) = state.agent_titles().next().expect("a title");
+            (session.to_owned(), title.to_owned())
+        };
+        state.agent_event(ids[0], agy, &hook(PromptSubmitted, None), true, now);
+        say(&mut state, ProgramState::Working, "One");
+        say(&mut state, ProgramState::Done, "One");
+        assert_eq!(named(&state), ("s".into(), "One".into()));
+        // `/resume` to another, then a prompt there.
+        say(&mut state, ProgramState::Idle, "Two");
+        say(&mut state, ProgramState::Working, "Two");
+        assert_eq!(named(&state), ("s".into(), "One".into()));
+        let mut other = hook(PromptSubmitted, None);
+        other.session = "t".into();
+        other.sent = Some(gf_agent::transport::now());
+        state.agent_event(ids[0], agy, &other, true, now);
+        assert_eq!(named(&state), ("t".into(), "Two".into()));
     }
 
     /// Codex says nothing until its first prompt: the card shows a
@@ -3404,5 +4250,57 @@ mod tests {
             assert!(Instant::now() < deadline, "{:?}", job(&mut state));
             std::thread::sleep(Duration::from_millis(20));
         }
+    }
+
+    #[test]
+    fn an_empty_prompt_is_told_from_one_with_text_and_from_a_list() {
+        let empty = |before: &str, written| {
+            is_empty_prompt(&iced_term::CursorLine {
+                before: before.into(),
+                written,
+            })
+        };
+        // Claude Code (a no-break space) and Copilot, Codex, Antigravity.
+        for prompt in ["❯\u{a0}", "❯ ", "› ", "> "] {
+            assert!(empty(prompt, false), "{prompt:?}");
+            assert!(!empty(prompt, true), "text behind the cursor");
+        }
+        for other in ["❯ fix", "  ", "", "$ ", "! ", ">"] {
+            assert!(!empty(other, false), "{other:?}");
+        }
+    }
+
+    #[test]
+    fn a_message_left_in_the_input_is_known_by_its_end() {
+        for left in [
+            "  </gf-message>",
+            "</gf-message> ",
+            "❯ [Pasted text #1 +20 lines]",
+            "› [Pasted Content 2048 chars]",
+            // Wrapped.
+            "message>",
+            ">",
+        ] {
+            assert!(ends_message(left), "{left:?}");
+        }
+        for other in ["❯ ", "> ", "", "› 1. Yes", "</gf-message> and mine", "a[0]"] {
+            assert!(!ends_message(other), "{other:?}");
+        }
+    }
+
+    #[test]
+    fn a_draft_is_what_was_typed_and_not_taken_in() {
+        let after = |keys: &[&[u8]], asking| {
+            keys.iter()
+                .fold(Draft::Empty, |draft, key| draft.typed(key, asking))
+        };
+        assert_eq!(after(&[b"f", b"i", b"x"], false), Draft::Text);
+        assert_eq!(after(&[b"f", b"\r"], false), Draft::Submitted);
+        assert_eq!(after(&[b"f", b"\r", b"g"], false), Draft::Text);
+        assert_eq!(after(&[b"f", b"\x1b\r"], false), Draft::Text, "a new line");
+        // Allowing a tool leaves the prompt as it was; other text does not.
+        assert_eq!(after(&[b"\x1b[B", b"2", b"\r"], true), Draft::Empty);
+        assert_eq!(after(&[b"y"], false), Draft::Text);
+        assert_eq!(after(&[b"also"], true), Draft::Text);
     }
 }

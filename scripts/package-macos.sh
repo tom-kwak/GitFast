@@ -31,14 +31,15 @@ if [[ -n "$APP_HOME" ]]; then
 fi
 
 ARCH="$(uname -m)"
-# gf, and the hook bridge AI agents run (docs/AI_INTEGRATION.md §3.3).
+# gf, and what AI agents run: the hook bridge and the MCP server
+# (docs/AI_INTEGRATION.md §3.3, §12).
 cargo build --release --locked -p gf-app -p gf-agent
 BIN="target/release/$NAME"
 
 rm -rf "$APP"
 mkdir -p "$APP/Contents/MacOS" "$APP/Contents/Resources"
 cp "$BIN" "$APP/Contents/MacOS/$NAME"
-cp target/release/gf-agent-hook "$APP/Contents/MacOS/gf-agent-hook"
+cp target/release/gf-agent-hook target/release/gf-agent-mcp "$APP/Contents/MacOS/"
 cp "$ICON" "$APP/Contents/Resources/gf.icns"
 cp LICENSE NOTICE "$APP/Contents/Resources/"
 cat > "$APP/Contents/Info.plist" <<EOF
@@ -62,10 +63,10 @@ cat > "$APP/Contents/Info.plist" <<EOF
 </dict>
 </plist>
 EOF
-# Sign the helper first: the bundle's signature covers it, and codesign
+# Sign the helpers first: the bundle's signature covers it, and codesign
 # refuses a bundle with an unsigned executable inside. The arm64 linker
 # ad-hoc signs what it links, the x86_64 one does not.
-codesign --force --sign - "$APP/Contents/MacOS/gf-agent-hook"
+codesign --force --sign - "$APP/Contents/MacOS/gf-agent-hook" "$APP/Contents/MacOS/gf-agent-mcp"
 codesign --force --sign - "$APP"
 codesign --verify --strict "$APP"
 

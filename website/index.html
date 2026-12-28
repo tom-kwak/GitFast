@@ -16,7 +16,7 @@
   <link rel="preconnect" href="https://fonts.googleapis.com">
   <link rel="preconnect" href="https://fonts.gstatic.com" crossorigin>
   <link href="https://fonts.googleapis.com/css2?family=Geist:wght@400;500;600&amp;family=Geist+Mono:wght@400;500&amp;display=swap" rel="stylesheet">
-  <link rel="stylesheet" href="site.css?v=11">
+  <link rel="stylesheet" href="site.css?v=12">
 </head>
 <body>
   <a class="skip" href="#main">Skip to content</a>
@@ -62,20 +62,26 @@
             <div class="card" data-state="asking">
               <div class="row"><b>feature/checkout</b><span class="state ready">UNMERGED</span></div>
               <div class="row base">main ← 3 unmerged · 4 new</div>
-              <div class="row task">Review checkout and pricing</div>
-              <p><i></i><span>npm test</span><em class="who">Claude</em></p>
+              <div class="agent">
+                <div class="row task"><i></i><b>Review checkout and pricing</b><small>now</small></div>
+                <p><em class="logo claude"></em><span>asks: npm test</span></p>
+              </div>
             </div>
             <div class="card" data-state="working">
               <div class="row"><b>feature/search</b><span class="state edit">EDITING</span></div>
               <div class="row base">main ← 1 unmerged · 3 new</div>
-              <div class="row task">Search products as you type</div>
-              <p><i></i><span>Edit src/search.ts</span><em class="who">Codex</em></p>
+              <div class="agent">
+                <div class="row task"><i></i><b>Search products as you type</b><small>2m</small></div>
+                <p><em class="logo codex"></em><span>Edit src/search.ts</span></p>
+              </div>
             </div>
             <div class="card" data-state="done">
               <div class="row"><b>feature/dark-mode</b><span class="state unc">UNCOMMITTED</span></div>
               <div class="row base">main ← 3 new</div>
-              <div class="row task">Add a dark theme</div>
-              <p><i></i><span>Added dark colors</span><em class="who">Copilot</em></p>
+              <div class="agent">
+                <div class="row task"><i></i><b>Add a dark theme</b><small>now</small></div>
+                <p><em class="logo copilot"></em><span>Added dark colors</span></p>
+              </div>
             </div>
           </div>
         </div>
@@ -96,17 +102,25 @@
       <div class="wrap">
         <div class="head">
           <h2>Run several agents without losing track</h2>
-          <p>Give each task a worktree of its own, and no agent overwrites another’s files. gf follows each one from the first prompt to the merge. It works with Claude Code, Codex and Copilot CLI.</p>
+          <p>Give each task a worktree of its own, and no agent overwrites another’s files. gf follows each one from the first prompt to the merge, and lets them hand each other work. It works with Claude Code, Codex, Copilot CLI and Antigravity CLI.</p>
         </div>
         <ol class="keys">
           <li><kbd>s</kbd><h3>Start one</h3><p>From a worktree’s card, in a new shell of that worktree. Or pick up a past session by its title, even one you ran in another terminal.</p></li>
-          <li><kbd>⌘⇧B</kbd><h3>Watch them all</h3><p>Every card shows what its agent works on and how it stands: the tool it is running, the command it asks about, or the first line of its answer. Hover it to catch up: what you last asked, its answer and the files it changed.</p></li>
+          <li><kbd>⌘⇧B</kbd><h3>Watch them all</h3><p>Every card lists its agents, with what each works on and how it stands: the tool it is running, the command it asks about, or the first line of its answer. Hover it to catch up: what you last asked, its answer and the files it changed.</p></li>
           <li><kbd>a</kbd><h3>Answer the one that asks</h3><p>Its tab is marked <code>?</code>. If gf is in the background, a macOS notification names it and a click takes you there. On Windows the taskbar button flashes.</p></li>
           <li><kbd>v</kbd><h3>Review its turn</h3><p>A diff of the files it changed between your prompt and its answer, apart from what was there before.</p></li>
           <li><kbd>c</kbd><h3>Compare with the base</h3><p>See everything the branch adds. The card warns you when another worktree changed the same files.</p></li>
           <li><kbd>m</kbd><h3>Merge and clean up</h3><p>The branch goes into its base. Tick one box to remove the worktree and the branch with it.</p></li>
         </ol>
-        <p class="fine">Connect an agent once in Settings → AGENTS. gf asks before it adds its hook to the agent’s settings, and outside gf the hook does nothing. Prompts and code stay in memory; only session ids, titles and folders are saved. <a href="docs.html#agents">How it works</a></p>
+        <div class="lead">
+          <h3>Let one lead</h3>
+          <ol class="flow three">
+            <li><b>It hands out the work</b>Ask an agent to split a task. It starts others, of any of the four CLIs, each on a branch and in a worktree of its own.</li>
+            <li><b>They write to each other</b>Claude can ask Codex, and the answer comes back by itself. After six messages without you, gf asks whether they may go on.</li>
+            <li><b>The results come back</b>Each one’s answer goes to the agent that asked. The branches stay for you to compare and merge.</li>
+          </ol>
+        </div>
+        <p class="fine">Connect an agent once in Settings → AGENTS. gf asks before it adds its hook and its MCP server to the agent’s settings, and outside gf they do nothing. An agent that another one starts has the permissions of your own settings for it. Prompts and code stay in memory; only session ids, titles and folders are saved. <a href="docs.html#agents">How it works</a></p>
       </div>
     </section>
 
@@ -260,6 +274,6 @@
       </nav>
     </div>
   </footer>
-  <script src="site.js?v=6"></script>
+  <script src="site.js?v=7"></script>
 </body>
 </html>

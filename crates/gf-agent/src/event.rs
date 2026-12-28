@@ -9,6 +9,8 @@ use serde_json::Value;
 
 use crate::provider::Provider;
 
+mod antigravity;
+
 /// Longest tool summary, in characters.
 const SUMMARY_CHARS: usize = 80;
 /// Longest message kept from an agent, in characters.
@@ -27,6 +29,8 @@ pub struct AgentEvent {
     ///
     /// [`title::asked`]: crate::title::asked
     pub prompt: Option<String>,
+    /// The tool call it is about (`tool_use_id`).
+    pub call: Option<String>,
     /// When the bridge sent it (Unix nanoseconds, [`Envelope::sent`]), to
     /// tell an event that arrived late; `None` when not known.
     ///
@@ -54,6 +58,8 @@ pub enum EventKind {
     /// A notice that it waits for the user on something else: a dialog of
     /// its own or of an MCP server (what the notice says).
     InputAsked(Option<String>),
+    /// The user answered what it waited for.
+    Answered,
     SubagentStarted,
     SubagentStopped {
         message: Option<String>,
@@ -62,6 +68,9 @@ pub enum EventKind {
     TurnEnded {
         message: Option<String>,
     },
+    /// It stopped until what it runs in the background is done, and goes on
+    /// by itself then: the turn is not over.
+    TurnPaused,
     /// The turn was cut short (interrupt, API failure): it ended, and what
     /// it ran in the background did not report that it stopped.
     TurnAborted {
@@ -81,9 +90,11 @@ impl EventKind {
             Self::ToolFailed(_) => "tool failed",
             Self::PermissionAsked(_) => "permission asked",
             Self::InputAsked(_) => "input asked",
+            Self::Answered => "answered",
             Self::SubagentStarted => "subagent started",
             Self::SubagentStopped { .. } => "subagent stopped",
             Self::TurnEnded { .. } => "turn ended",
+            Self::TurnPaused => "turn paused",
             Self::TurnAborted { .. } => "turn aborted",
             Self::SessionEnded => "session ended",
         }
@@ -105,6 +116,27 @@ pub struct Tool {
     pub question: Option<String>,
 }
 
+impl Tool {
+    /// The tool an agent asks for in a line of its own words:
+    /// `Approve Bash: cargo test` (Antigravity CLI's status report).
+    pub fn asked_for(line: &str) -> Self {
+        let line = first_line(line);
+        // Any other line is a question of the agent's own ("Trust this
+        // folder?").
+        let tool = line.strip_prefix("Approve ");
+        let question = tool.is_none().then(|| line.to_owned());
+        let line = tool.unwrap_or(line);
+        let (name, subject) = line.split_once(": ").unwrap_or((line, ""));
+        Self {
+            name: name.to_owned(),
+            summary: clip(format!("{name} {subject}").trim_end(), SUMMARY_CHARS),
+            files: Vec::new(),
+            spawns: false,
+            question,
+        }
+    }
+}
+
 /// Notices of a dialog that waits for the user: an MCP server's form or
 /// link, and what the agent itself has to ask.
 const INPUT_NOTICES: [&str; 3] = [
@@ -116,7 +148,10 @@ const INPUT_NOTICES: [&str; 3] = [
 /// Reads one hook input. `None` for events gf does not use or JSON that is
 /// not a hook input.
 pub fn parse(provider: &Provider, payload: &[u8]) -> Option<AgentEvent> {
-    let raw: Value = serde_json::from_slice(payload).ok()?;
+    let mut raw: Value = serde_json::from_slice(payload).ok()?;
+    if provider.key == "antigravity" {
+        raw = antigravity::common(&raw)?;
+    }
     // Codex can import Claude Code's hooks into its own settings, gf's
     // included, and then reports every event a second time as Claude's.
     if provider.key == "claude" && from_codex(&raw) {
@@ -178,6 +213,11 @@ pub fn parse(provider: &Provider, payload: &[u8]) -> Option<AgentEvent> {
     } else {
         return None;
     };
+    let kind = if provider.key == "antigravity" {
+        antigravity::kind(kind, &raw, subagent.is_some())?
+    } else {
+        kind
+    };
     let prompt = (kind == EventKind::PromptSubmitted)
         .then(|| crate::title::asked(text(&raw, "prompt")?))
         .flatten();
@@ -189,6 +229,7 @@ pub fn parse(provider: &Provider, payload: &[u8]) -> Option<AgentEvent> {
         cwd,
         kind,
         prompt,
+        call: field(&raw, "tool_use_id", "toolUseId").map(str::to_owned),
         sent: None,
     })
 }
@@ -319,6 +360,67 @@ fn first_line(s: &str) -> &str {
     s.trim().lines().next().unwrap_or_default()
 }
 
+/// Longest answer [`last_answer`] gives, in characters.
+const ANSWER_CHARS: usize = 4000;
+
+/// What the agent said last, from the hook input that ends its turn: more of
+/// it than the event keeps ([`parse`]).
+pub fn last_answer(payload: &[u8]) -> Option<String> {
+    let raw: Value = serde_json::from_slice(payload).ok()?;
+    let answer = raw["last_assistant_message"].as_str()?.trim();
+    (!answer.is_empty()).then(|| clip(answer, ANSWER_CHARS))
+}
+
+/// Where to look for the answer when the hook input does not hold it:
+/// Copilot only names the log of its session.
+pub fn answer_log(provider: &Provider, payload: &[u8]) -> Option<PathBuf> {
+    if provider.key != crate::provider::COPILOT.key {
+        return None;
+    }
+    let raw: Value = serde_json::from_slice(payload).ok()?;
+    field(&raw, "transcript_path", "transcriptPath").map(PathBuf::from)
+}
+
+/// What Copilot said last in its session's log, given the end of that log.
+#[derive(Debug, Clone, PartialEq, Eq)]
+pub struct Logged {
+    pub answer: Option<String>,
+    /// The log got as far as the end of the turn: no later answer follows.
+    pub complete: bool,
+}
+
+/// Reads the last turn in `log`, whose first line may be cut.
+pub fn logged_answer(log: &[u8]) -> Logged {
+    let mut last = Logged {
+        answer: None,
+        complete: false,
+    };
+    for line in log.split(|b| *b == b'\n') {
+        let Ok(entry) = serde_json::from_slice::<Value>(line) else {
+            continue;
+        };
+        let data = &entry["data"];
+        match entry["type"].as_str() {
+            Some("user.message") => {
+                last = Logged {
+                    answer: None,
+                    complete: false,
+                }
+            }
+            // One of a subagent names the call that started it.
+            Some("assistant.message") if data["parentToolCallId"].is_null() => {
+                let text = data["content"].as_str().unwrap_or_default().trim();
+                if !text.is_empty() {
+                    last.answer = Some(clip(text, ANSWER_CHARS));
+                }
+            }
+            Some("hook.start") if data["hookType"] == "agentStop" => last.complete = true,
+            _ => {}
+        }
+    }
+    last
+}
+
 /// At most `max` characters, ending in `…` when cut.
 pub(crate) fn clip(s: &str, max: usize) -> String {
     match s.char_indices().nth(max.saturating_sub(1)) {
@@ -330,8 +432,62 @@ pub(crate) fn clip(s: &str, max: usize) -> String {
 #[cfg(test)]
 mod tests {
     use super::*;
-    use crate::provider::{CLAUDE, CODEX, COPILOT};
+    use crate::provider::{ANTIGRAVITY, CLAUDE, CODEX, COPILOT};
     use serde_json::json;
+
+    #[test]
+    fn the_last_answer_is_longer_than_an_event_keeps() {
+        let answer = |text: &str| {
+            last_answer(
+                json!({"last_assistant_message": text})
+                    .to_string()
+                    .as_bytes(),
+            )
+        };
+        assert_eq!(answer(" done\n").as_deref(), Some("done"));
+        assert_eq!(answer(" "), None);
+        assert_eq!(last_answer(b"{}"), None);
+        let long = answer(&"가".repeat(9000)).expect("an answer");
+        assert_eq!(long.chars().count(), ANSWER_CHARS);
+    }
+
+    #[test]
+    fn copilots_answer_is_read_from_its_log() {
+        let stop = json!({"transcript_path": "/s/events.jsonl", "stop_reason": "end_turn"});
+        let stop = stop.to_string();
+        assert_eq!(
+            answer_log(&COPILOT, stop.as_bytes()),
+            Some(PathBuf::from("/s/events.jsonl"))
+        );
+        assert_eq!(answer_log(&CLAUDE, stop.as_bytes()), None);
+
+        let said = |text: &str, parent: Value| {
+            json!({"type": "assistant.message",
+                   "data": {"content": text, "parentToolCallId": parent}})
+        };
+        let user = json!({"type": "user.message", "data": {"content": "x"}});
+        let end = json!({"type": "hook.start", "data": {"hookType": "agentStop"}});
+        let log = |entries: &[Value]| {
+            let lines: Vec<_> = entries.iter().map(Value::to_string).collect();
+            logged_answer(format!("cut\"}}\n{}\n", lines.join("\n")).as_bytes())
+        };
+        let own = |text| said(text, Value::Null);
+        let done = log(&[
+            user.clone(),
+            own("First I look."),
+            said("a subagent's", json!("call_1")),
+            own("Done."),
+            own(""),
+            end.clone(),
+        ]);
+        assert_eq!(
+            (done.answer.as_deref(), done.complete),
+            (Some("Done."), true)
+        );
+        // Not the answer of the turn before.
+        let next = log(&[user.clone(), own("Old."), end, user]);
+        assert_eq!((next.answer, next.complete), (None, false));
+    }
 
     fn event(provider: &Provider, raw: Value) -> Option<AgentEvent> {
         parse(provider, raw.to_string().as_bytes())
@@ -491,6 +647,89 @@ mod tests {
             // Codex imports no other agent's hooks: these are its own.
             assert!(event(&COPILOT, raw).is_some());
         }
+    }
+
+    // As Antigravity CLI 1.6.4 sends them.
+    #[test]
+    fn antigravity_input_reads_like_the_others() {
+        let hook = |name: &str, extra: Value| {
+            let common = json!({
+                "conversationId": "c", "rootConversationId": "c", "cwd": "/work/repo",
+                "hookEventName": name, "lastUserInput": "fix it",
+                "transcriptPath": "/h/.gemini/antigravity-cli/brain/c/transcript.jsonl",
+            });
+            with(common, extra)
+        };
+        let kind = |raw| event(&ANTIGRAVITY, raw).map(|e| e.kind);
+        let call = |name: &str, args: Value| json!({"toolCall": {"name": name, "args": args}});
+
+        let edit = hook(
+            "PreToolUse",
+            call(
+                "edit_file",
+                json!({"Path": "/work/repo/src/a.rs", "Target": "x"}),
+            ),
+        );
+        let Some(EventKind::ToolStarted(tool)) = kind(edit) else {
+            panic!("tool start");
+        };
+        assert_eq!(tool.summary, "edit_file src/a.rs");
+        assert_eq!(tool.files, [PathBuf::from("/work/repo/src/a.rs")]);
+        let mut failed = hook(
+            "PostToolUse",
+            call(
+                "run_command",
+                json!({"CommandLine": "cargo test", "toolSummary": "Test"}),
+            ),
+        );
+        failed["error"] = "no".into();
+        assert!(matches!(
+            kind(failed),
+            Some(EventKind::ToolFailed(tool)) if tool.summary == "run_command cargo test"
+        ));
+
+        let prompt = event(
+            &ANTIGRAVITY,
+            hook("PreInvocation", json!({"invocationNum": 0})),
+        );
+        assert_eq!(prompt.and_then(|e| e.prompt).as_deref(), Some("fix it"));
+        let again = hook("PreInvocation", json!({"invocationNum": 1}));
+        assert_eq!(kind(again), None);
+
+        let stop = |reason: &str, idle: bool| {
+            kind(hook(
+                "Stop",
+                json!({"terminationReason": reason, "fullyIdle": idle}),
+            ))
+        };
+        assert_eq!(
+            stop("NO_TOOL_CALL", true),
+            Some(EventKind::TurnEnded { message: None })
+        );
+        assert_eq!(stop("NO_TOOL_CALL", false), Some(EventKind::TurnPaused));
+        assert_eq!(
+            stop("USER_CANCELED", true),
+            Some(EventKind::TurnAborted { message: None })
+        );
+
+        // The app and the IDE run the same hooks.
+        for app in ["antigravity", "antigravity-ide"] {
+            let path = format!("/h/.gemini/{app}/brain/c/transcript.jsonl");
+            assert_eq!(
+                kind(hook("SessionStart", json!({"transcriptPath": path}))),
+                None
+            );
+        }
+    }
+
+    #[test]
+    fn a_tool_is_read_from_the_line_that_asks_for_it() {
+        let summary = |line| Tool::asked_for(line).summary;
+        assert_eq!(summary("Approve Bash: touch a: b"), "Bash touch a: b");
+        assert_eq!(summary("Trust this folder?"), "Trust this folder?");
+        let question = |line| Tool::asked_for(line).question;
+        assert_eq!(question("Approve Bash: touch a: b"), None);
+        assert!(question("Trust this folder?").is_some(), "no tool");
     }
 
     #[test]

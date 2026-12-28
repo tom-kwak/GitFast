@@ -416,9 +416,18 @@ impl App {
                 );
                 Task::none()
             }
-            M::AgentNotices(notices) => {
-                self.settings.terminal.agent_notices = notices;
+            M::ToggleNotifications => {
+                let on = !self.settings.terminal.notifications;
+                self.settings.terminal.notifications = on;
                 self.save_settings();
+                self.flash(
+                    NoteKind::Info,
+                    if on {
+                        "agents: notifications are on"
+                    } else {
+                        "agents: notifications are off"
+                    },
+                );
                 Task::none()
             }
             M::AgentHook(key, install) => self.ask_agent_hook(key, install),

@@ -492,12 +492,63 @@ pub fn card_button(
         let background = (selected || status == button::Status::Pressed)
             .then_some(Background::Color(t.selection));
         let (color, width) = mark.unwrap_or((Color::TRANSPARENT, 0.0));
+        let hovered = status == button::Status::Hovered;
         button::Style {
             background,
-            text_color: t.fg,
+            // Its texts have colors of their own; the line that ties its
+            // agents to it takes this one.
+            text_color: tint(
+                t.border,
+                t.dim,
+                if selected || hovered { 0.7 } else { 0.25 },
+            ),
             border: control_border(t, color, width),
             ..button::Style::default()
         }
+    }
+}
+
+/// The colors of a row inside a [`card_button`]: `(resting, hovered)`. It
+/// has to show on the card's own fill, too.
+pub fn nested_row_colors(t: &Tokens, card_selected: bool, picked: bool) -> (Color, Color) {
+    let (card, _) = side_row_colors(t, card_selected);
+    let picked_fill = tint(card, t.fg, 0.1);
+    if picked {
+        (picked_fill, picked_fill)
+    } else {
+        (card, tint(card, t.fg, 0.06))
+    }
+}
+
+/// A row inside a [`card_button`] with an action of its own.
+pub fn nested_row(
+    t: &Tokens,
+    card_selected: bool,
+    picked: bool,
+) -> impl Fn(&Theme, button::Status) -> button::Style + '_ {
+    let (resting, hovered) = nested_row_colors(t, card_selected, picked);
+    move |_, status| {
+        let fill = match status {
+            button::Status::Hovered | button::Status::Pressed => Some(hovered),
+            button::Status::Active | button::Status::Disabled => picked.then_some(resting),
+        };
+        button::Style {
+            background: fill.map(Background::Color),
+            text_color: t.fg,
+            border: control_border(t, Color::TRANSPARENT, 0.0),
+            ..button::Style::default()
+        }
+    }
+}
+
+/// A button filled with `fill` whatever the pointer does: its mark alone
+/// lights up.
+pub fn filled(t: &Tokens, fill: Color) -> impl Fn(&Theme, button::Status) -> button::Style + '_ {
+    move |_, _| button::Style {
+        background: Some(Background::Color(fill)),
+        text_color: t.fg,
+        border: control_border(t, Color::TRANSPARENT, 0.0),
+        ..button::Style::default()
     }
 }
 

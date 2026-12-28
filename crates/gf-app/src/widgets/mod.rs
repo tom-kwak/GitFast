@@ -10,6 +10,7 @@ pub mod format;
 pub mod found;
 pub mod fuzzy;
 pub mod graph_canvas;
+pub mod guide;
 pub mod icon;
 pub mod memo;
 pub mod pin;
@@ -92,6 +93,15 @@ pub fn glyph_for<'a, M: 'a>(
         return icon.into();
     }
     colored(t, glyph, color).into()
+}
+
+/// How wide a [`glyph`] is, about: what lines up with one goes by it.
+pub fn mark_width(t: &Tokens) -> f32 {
+    if t.look.line_icons {
+        t.icon_size()
+    } else {
+        t.char_width()
+    }
 }
 
 /// The `×` of a tab or a row, inside its button: an icon in `color` where

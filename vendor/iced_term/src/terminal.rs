@@ -106,6 +106,16 @@ impl Terminal {
         self.backend.foreground()
     }
 
+    /// What the program in it last said it does (OSC 7501, gf patch).
+    pub fn program_status(&self) -> Option<crate::ProgramStatus> {
+        self.backend.program_status()
+    }
+
+    /// Forgets that report: the program that made it is gone (gf patch).
+    pub fn clear_program_status(&self) {
+        self.backend.clear_program_status();
+    }
+
     /// The shell's working directory, where `cd` took it (gf patch).
     /// `None` where the system does not tell (Windows).
     pub fn cwd(&self) -> Option<std::path::PathBuf> {
@@ -156,6 +166,17 @@ impl Terminal {
             .renderable_content()
             .terminal_mode
             .intersects(alacritty_terminal::term::TermMode::MOUSE_MODE)
+    }
+
+    /// The line the program's cursor is on, gf patch. `None` while it hides
+    /// the cursor.
+    pub fn cursor_line(&self) -> Option<crate::CursorLine> {
+        self.backend.cursor_line()
+    }
+
+    /// Whether the program takes a paste as one (bracketed paste, gf patch).
+    pub fn takes_paste(&self) -> bool {
+        self.backend.takes_paste()
     }
 
     /// The visible screen as text (tests).

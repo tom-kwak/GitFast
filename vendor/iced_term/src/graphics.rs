@@ -22,6 +22,7 @@ use alacritty_terminal::tty::{ChildEvent, EventedPty, EventedReadWrite};
 use alacritty_terminal::vte::ansi::Color;
 use base64::Engine;
 use iced::advanced::image::Handle;
+use crate::status::{Scanner, SharedStatus};
 use polling::{Event as PollEvent, PollMode, Poller};
 use std::collections::{HashMap, VecDeque};
 use std::io::{self, Read};
@@ -606,22 +607,31 @@ impl Splitter {
 }
 
 /// A shell's PTY whose output comes without graphics commands; their
-/// images go to `images`.
+/// images go to `images`, and what its program says it does to `status`.
 pub(crate) struct GraphicsPty<P, L> {
     pty: P,
     events: L,
     images: SharedImages,
+    status: SharedStatus,
+    scanner: Scanner,
     splitter: Splitter,
     /// Bytes of commands taken out since alacritty last had its turn.
     swallowed: usize,
 }
 
 impl<P, L> GraphicsPty<P, L> {
-    pub(crate) fn new(pty: P, events: L, images: SharedImages) -> Self {
+    pub(crate) fn new(
+        pty: P,
+        events: L,
+        images: SharedImages,
+        status: SharedStatus,
+    ) -> Self {
         Self {
             pty,
             events,
             images,
+            status,
+            scanner: Scanner::default(),
             splitter: Splitter::default(),
             swallowed: 0,
         }
@@ -670,6 +680,10 @@ where
             }
             // No text is not the end of the output, which 0 would say.
             if kept > 0 {
+                // alacritty wakes the app after this text, reports or not.
+                let status = &self.status;
+                self.scanner
+                    .read(&buf[..kept], |report| status.set(report));
                 return Ok(kept);
             }
         }

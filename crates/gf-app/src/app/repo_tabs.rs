@@ -66,6 +66,9 @@ impl App {
         result: Result<Box<Repository>, String>,
     ) -> Task<Message> {
         self.opening = self.opening.saturating_sub(1);
+        if view == OpenView::Behind {
+            return self.opened_behind(&path, result);
+        }
         let after = self
             .integrate_after_open
             .take_if(|m| view == OpenView::Repository && m.path == path);
@@ -156,6 +159,35 @@ impl App {
             self.tabs[i].worktrees.select_here();
             return self.activate_tab(i);
         }
+        if let Some(tab) = self.tabs.get_mut(self.active) {
+            tab.history.close_search();
+        }
+        self.dismiss_repo_overlays();
+        let cwd = repo.cwd().to_path_buf();
+        let pin = self.push_tab(repo);
+        self.active = self.tabs.len() - 1;
+        self.note_active();
+        self.flash(
+            NoteKind::Info,
+            format!("opened {}", widgets::format::tilde(&cwd)),
+        );
+        self.focus_pane(Pane::History);
+        let id = self.tabs[self.active].repo.id();
+        Task::batch([pin, self.check_identity(id)])
+    }
+
+    /// Adds a tab without going to it; returns where it is.
+    pub(super) fn add_tab_behind(&mut self, repo: Repository) -> (usize, Task<Message>) {
+        if let Some(i) = self.tab_index(repo.cwd()) {
+            return (i, Task::none());
+        }
+        let pin = self.push_tab(repo);
+        self.save_settings();
+        (self.tabs.len() - 1, pin)
+    }
+
+    /// Puts a tab for `repo` at the end of the bar.
+    fn push_tab(&mut self, repo: Repository) -> Task<Message> {
         let cwd = repo.cwd().to_path_buf();
         self.missing_recent_folders.remove(&cwd);
         let handle = repo.handle();
@@ -183,10 +215,6 @@ impl App {
         let repo = repo.with_gix_fetch(self.settings.git.gix_fetch);
         // A new tab queues its first load; `load_due` starts it once it is
         // the tab's turn (after every message).
-        if let Some(tab) = self.tabs.get_mut(self.active) {
-            tab.history.close_search();
-        }
-        self.dismiss_repo_overlays();
         let git_dir = repo.handle().git_dir.clone();
         let mut tab = RepoTab::new(repo, watcher);
         if let Some(stage_files) = self.stage_files.get(&git_dir) {
@@ -196,16 +224,8 @@ impl App {
         let pin = undoing::pin_undo_copies(&tab);
         self.tabs.push(tab);
         self.welcome_recent_scroll = Default::default();
-        self.active = self.tabs.len() - 1;
-        self.note_active();
         self.settings.remember_repo(&cwd);
-        self.flash(
-            NoteKind::Info,
-            format!("opened {}", widgets::format::tilde(&cwd)),
-        );
-        self.focus_pane(Pane::History);
-        let id = self.tabs[self.active].repo.id();
-        Task::batch([pin, self.check_identity(id)])
+        pin
     }
 
     /// A pending repository open can switch tabs even while a modal is visible.

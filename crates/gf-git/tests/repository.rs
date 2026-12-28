@@ -66,6 +66,15 @@ async fn a_linked_tree_shares_the_main_trees_common_dir() {
 /// The main tree as opened from `path`, with symlinks resolved.
 async fn main_tree(repo: &TestRepo, path: &Path) -> MainTree {
     let opened = Repository::open(path, runner(repo)).await.unwrap();
+    // Told without opening it, unless `path` is a git dir itself.
+    let found = gf_git::common_dir_of(path).await;
+    let is_git_dir = opened.handle().workdir.is_none();
+    assert_eq!(
+        found.as_deref(),
+        (!is_git_dir).then(|| opened.common_dir()),
+        "{}",
+        path.display()
+    );
     match opened.main_tree() {
         MainTree::Folder(p) => MainTree::Folder(canonical(p)),
         MainTree::Bare(p) => MainTree::Bare(canonical(p)),
@@ -284,6 +293,24 @@ async fn rejects_non_repository() {
         .await
         .unwrap_err();
     assert!(matches!(err, GfError::NotARepository(_)), "{err}");
+}
+
+#[tokio::test]
+async fn a_missing_folder_is_not_taken_for_a_missing_git() {
+    let repo = TestRepo::new(); // only for its isolated env
+    let gone = repo.path().join("gone");
+    let err = Repository::open(&gone, runner(&repo)).await.unwrap_err();
+    assert_eq!(
+        err.to_string(),
+        format!("folder not found: {}", gone.display())
+    );
+
+    let no_git = runner(&repo).with_git_path(repo.path().join("no-git"));
+    let err = Repository::open(repo.path(), no_git).await.unwrap_err();
+    assert!(
+        err.to_string().starts_with("git executable not found"),
+        "{err}"
+    );
 }
 
 fn tempfile_dir() -> tempfile::TempDir {

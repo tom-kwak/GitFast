@@ -5,7 +5,6 @@
 use std::sync::atomic::{AtomicU64, Ordering};
 use std::time::Duration;
 
-use gf_config::AgentNotices;
 use iced::Task;
 use iced::futures::{SinkExt, Stream};
 use iced::window::{self, UserAttention};
@@ -27,6 +26,9 @@ const TOOL_CHARS: usize = 40;
 pub(super) enum Call {
     /// The agent waits for an answer.
     Asks(gf_agent::Ask),
+    /// It and another agent wrote to each other for long: the user is asked
+    /// whether they go on.
+    Writes,
     /// Its turn is over, and took this long when gf saw it start.
     Done(Option<Duration>),
 }
@@ -49,13 +51,11 @@ impl Call {
         }
     }
 
-    /// Whether it gets a banner under the user's setting.
-    fn has_banner(&self, setting: AgentNotices) -> bool {
+    /// Whether it is worth a banner.
+    fn has_banner(&self) -> bool {
         match self {
-            Self::Asks(_) => setting != AgentNotices::Off,
-            Self::Done(turn) => {
-                setting == AgentNotices::AsksAndDone && turn.is_some_and(|t| t >= LONG_TURN)
-            }
+            Self::Asks(_) | Self::Writes => true,
+            Self::Done(turn) => turn.is_some_and(|t| t >= LONG_TURN),
         }
     }
 
@@ -74,6 +74,7 @@ impl Call {
                 }
             }
             Self::Asks(gf_agent::Ask::Question(_)) => "Has a question for you".to_owned(),
+            Self::Writes => "Asks to go on writing to another agent".to_owned(),
             Self::Done(_) => "Finished its turn".to_owned(),
         }
     }
@@ -82,7 +83,7 @@ impl Call {
     /// bounces until gf is in front, Windows flashes the taskbar), else once.
     fn attention(&self) -> UserAttention {
         match self {
-            Self::Asks(_) => UserAttention::Critical,
+            Self::Asks(_) | Self::Writes => UserAttention::Critical,
             Self::Done(_) => UserAttention::Informational,
         }
     }
@@ -106,7 +107,15 @@ impl App {
         if self.window_focused {
             return Task::none();
         }
-        if !notify::AVAILABLE || !call.has_banner(self.settings.terminal.agent_notices) {
+        // The question stays when the turn that raised it ends.
+        let asked = self
+            .agent_notices
+            .get(&shell)
+            .is_some_and(|notice| notice.call == Call::Writes);
+        if asked && matches!(call, Call::Done(_)) {
+            return Task::none();
+        }
+        if !notify::AVAILABLE || !self.settings.terminal.notifications || !call.has_banner() {
             return request_attention(call.attention());
         }
         static NEXT: AtomicU64 = AtomicU64::new(1);
@@ -120,7 +129,7 @@ impl App {
                 None => agent,
             },
             body: call.text(),
-            sound: matches!(call, Call::Asks(_)),
+            sound: matches!(call, Call::Asks(_) | Call::Writes),
         };
         // One banner per shell: the news replaces what it said before.
         if let Some(old) = self.agent_notices.insert(shell, Notice { number, call }) {
@@ -162,10 +171,15 @@ impl App {
     /// answer, works again or is gone, or its finished turn was looked at.
     pub(super) fn settle_agent_notices(&mut self) {
         let (cards, focused) = (&self.agent_cards, self.window_focused);
+        let messages = &self.messages;
         self.agent_notices.retain(|&shell, notice| {
-            let state = cards.iter().find(|c| c.shell == shell).map(|c| c.state);
+            let card = cards.iter().find(|c| c.shell == shell);
+            let state = card.map(|c| c.state);
             let holds = match notice.call {
                 Call::Asks(_) => state == Some(AgentState::Asking),
+                Call::Writes => card
+                    .and_then(|c| c.session.as_deref())
+                    .is_some_and(|session| messages.asks_about(session)),
                 // A shell on screen marks nothing done; it is seen once gf
                 // is in front.
                 Call::Done(_) => match state {
@@ -258,16 +272,12 @@ mod tests {
     }
 
     #[test]
-    fn only_long_turns_get_a_banner_and_only_when_asked_for() {
-        use AgentNotices::{Asks, AsksAndDone, Off};
-        let asks = Call::Asks(Ask::Tool("Bash".into()));
+    fn a_request_and_a_long_turn_get_a_banner() {
         let done = |secs| Call::Done(Some(Duration::from_secs(secs)));
-        assert!(asks.has_banner(Asks) && asks.has_banner(AsksAndDone));
-        assert!(!asks.has_banner(Off));
-        assert!(done(30).has_banner(AsksAndDone));
-        assert!(!done(29).has_banner(AsksAndDone));
-        assert!(!Call::Done(None).has_banner(AsksAndDone));
-        assert!(!done(300).has_banner(Asks) && !done(300).has_banner(Off));
+        assert!(Call::Asks(Ask::Tool("Bash".into())).has_banner());
+        assert!(done(30).has_banner());
+        assert!(!done(29).has_banner());
+        assert!(!Call::Done(None).has_banner());
     }
 
     #[test]
@@ -355,15 +365,20 @@ mod tests {
             // Turned off in the settings, and remembered.
             let _ = ui.app.update(hook("PostToolUse"));
             ui.app.settings_open = true;
-            let _ = ui
-                .app
-                .update(Message::Settings(settings_view::Message::AgentNotices(
-                    AgentNotices::Off,
-                )));
+            let _ = ui.app.update(Message::Settings(
+                settings_view::Message::ToggleNotifications,
+            ));
             let _ = ui.app.update(hook("PermissionRequest"));
             assert_eq!(number(&ui), None);
             let saved = gf_config::Settings::load(&ui.app.paths.settings_file()).expect("saved");
-            assert_eq!(saved.terminal.agent_notices, AgentNotices::Off);
+            assert!(!saved.terminal.notifications);
+            // And on again.
+            let _ = ui.app.update(hook("PostToolUse"));
+            let _ = ui.app.update(Message::Settings(
+                settings_view::Message::ToggleNotifications,
+            ));
+            let _ = ui.app.update(hook("PermissionRequest"));
+            assert!(number(&ui).is_some());
         });
     }
 }

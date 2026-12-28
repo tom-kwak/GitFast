@@ -117,6 +117,12 @@ const ICONS: &[Icon] = &[
         "",
         r#"<path d="M9.4 2.8h3.8v3.8M13.2 2.8L7.4 8.6M6.8 3.6H4a1.2 1.2 0 0 0-1.2 1.2V12A1.2 1.2 0 0 0 4 13.2h7.2a1.2 1.2 0 0 0 1.2-1.2V9.2"/>"#,
     ),
+    // Two sheets, one over the other: copies.
+    (
+        '⧉',
+        "",
+        r#"<rect x="5.8" y="5.8" width="7.6" height="7.6" rx="1.4"/><path d="M10.2 5.8V4a1.4 1.4 0 0 0-1.4-1.4H4A1.4 1.4 0 0 0 2.6 4v4.8A1.4 1.4 0 0 0 4 10.2h1.8"/>"#,
+    ),
     ('␣', "", r#"<path d="M3 6.8v3.4h10V6.8"/>"#),
     // Lines taken from a side of a conflict; alone, a panel folds away.
     (

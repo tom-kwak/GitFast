@@ -28,7 +28,7 @@ gf는 **완전한 Git 클라이언트이면서, 병렬 워크트리 개발에 �
 
 - 색은 앱 기본 테마 Studio Dark/Light(`crates/gf-app/src/theme/presets/studio.rs`)에 맞춘 `site.css`의 CSS 변수입니다. OS 밝기를 따릅니다.
 - 현대적인 인상을 우선합니다(사용자 결정 2026-12-25). 제목과 수치는 Geist, 코드와 키는 Geist Mono입니다. 도트 서체와 터미널 풍 장식은 쓰지 않습니다.
-- 히어로의 그림은 그래프의 브랜치마다 붙은 에이전트 카드입니다. 카드의 줄(브랜치와 배지, base, 작업 이름, 에이전트), 상태 표시(스피너 `?` `✓`)와 색은 앱의 카드와, 선과 점은 History의 그래프와 같아야 합니다. `prefers-reduced-motion`이면 움직이지 않습니다.
+- 히어로의 그림은 그래프의 브랜치마다 붙은 에이전트 카드입니다. 카드의 줄(브랜치와 배지, base, 세로선 옆의 에이전트 두 줄: 상태·작업 이름·나이와 로고·지금 하는 일), 상태 표시(스피너 `?` `✓`)와 색은 앱의 카드와, 선과 점은 History의 그래프와 같아야 합니다. `prefers-reduced-motion`이면 움직이지 않습니다.
 - 내용은 처음부터 보이게 둡니다. 스크롤해야 나타나는 효과를 넣지 않습니다. JS가 없으면 화면 탭의 스크린샷이 모두 펼쳐집니다.
 - AI 기본 그라데이션, 이모지 아이콘, 가짜 수치·후기, 카드 남발을 피합니다.
 
@@ -61,7 +61,7 @@ ffmpeg -i worktrees.png -c:v libsvtav1 -crf 26 -preset 5 -pix_fmt yuv420p10le -f
 - `EDITING`은 2분 안에 바뀐 파일이 있어야 보이므로 데모를 만든 직후에 찍습니다.
 - `agents`는 `GF_SHOT_AGENT`를 줄 때만 찍습니다. 그 명령을 checkout 셸에 입력하고 화면에 `Do you want to proceed?`가 나올 때까지 기다립니다(`{theme}`은 `dark`/`light`로 바뀝니다). **터미널 내용은 지어내지 않고 실제 세션을 씁니다.** 카드 상태만 테스트가 hook 이벤트로 넣습니다.
   - 데모는 이미 신뢰한 폴더 안(`target/site-demo`)에 둡니다. 신뢰 질문이 뜨면 사용자가 직접 승인합니다. 신뢰는 데모 저장소의 경로마다 따로라, 다른 워크트리의 `target/`에 만들면 다시 묻고 촬영이 60초 뒤 실패합니다.
-  - `claude --permission-mode default --setting-sources project --strict-mcp-config --settings '{"theme":"{theme}"}' "…, then run npm test."`처럼 개인 설정 없이 띄웁니다. 배너의 요금제와 경로가 공개되지 않게, 프롬프트를 열다섯 줄쯤으로 써서 배너를 화면 밖으로 밀어냅니다. 찍은 뒤 꼭 확인합니다.
+  - `claude --permission-mode default --setting-sources project --strict-mcp-config --settings '{"theme":"{theme}"}' "…, then run npm test."`처럼 개인 설정 없이 띄웁니다. 프롬프트에는 두 파일만 Read로 읽고, 영어로 답하고, `npm test`를 그대로 실행하라고 적습니다. 아니면 다른 명령의 승인을 먼저 묻거나 사용자의 언어로 답해 카드와 어긋납니다. 배너의 요금제와 경로가 공개되지 않게, 프롬프트를 열다섯 줄쯤으로 써서 배너를 화면 밖으로 밀어냅니다. 찍은 뒤 꼭 확인합니다.
 - Settings → Agents는 로컬 설정 경고가 그대로 보이므로 공개 화면에 쓰지 않습니다.
 
 ## 5. 미리보기와 배포

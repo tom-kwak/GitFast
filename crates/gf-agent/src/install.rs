@@ -32,6 +32,10 @@ pub enum Format {
     /// "command", "command": …}]}}` (Copilot's `hooks/*.json`). Removing
     /// gf's hooks removes the file.
     HookFile,
+    /// Hooks by name: `{"gf": {"<Event>": [{"type": "command", "command":
+    /// …}]}}`, those of tools in groups with a matcher as in [`Format::Json`]
+    /// (Antigravity's `hooks.json`).
+    Named,
 }
 
 /// Where a provider keeps its hooks.
@@ -70,12 +74,14 @@ impl Target {
 impl Target {
     /// The agent's own folder (`~/.claude`), where it also keeps its
     /// conversations.
-    pub fn home(&self) -> &Path {
+    pub fn home(&self) -> PathBuf {
         let dir = self.file.parent().unwrap_or(Path::new(""));
         match self.format {
             // One file of several in `hooks`.
-            Format::HookFile => dir.parent().unwrap_or(dir),
-            Format::Json | Format::Toml => dir,
+            Format::HookFile => dir.parent().unwrap_or(dir).to_owned(),
+            // `config` is shared with the app and the IDE.
+            Format::Named => dir.with_file_name("antigravity-cli"),
+            Format::Json | Format::Toml => dir.to_owned(),
         }
     }
 }
@@ -127,6 +133,11 @@ pub fn target(
                 .join("gf.json"),
             Format::HookFile,
         ),
+        // Not `antigravity-cli/settings.json`: hooks there are not loaded.
+        "antigravity" => (
+            home.join(".gemini").join("config").join("hooks.json"),
+            Format::Named,
+        ),
         "gemini" => (home.join(".gemini").join("settings.json"), Format::Json),
         _ => return None,
     };
@@ -171,6 +182,22 @@ fn command_line(path: &str, separator: char, key: &str) -> String {
     format!("{quoted}\" {key}")
 }
 
+/// The program that a hook command of gf's ([`command`]) runs.
+pub fn program(command: &str) -> Option<PathBuf> {
+    let Some(quoted) = command.strip_prefix('"') else {
+        return command.split_whitespace().next().map(PathBuf::from);
+    };
+    let mut path = String::new();
+    let mut chars = quoted.chars();
+    loop {
+        match chars.next()? {
+            '"' => return Some(PathBuf::from(path)),
+            '\\' => path.push(chars.next()?),
+            c => path.push(c),
+        }
+    }
+}
+
 /// Every event the provider's hooks report that gf reads, without those its
 /// `version` does not know (`None`: a version that cannot be told).
 pub fn events(provider: &Provider, version: Option<Version>) -> Vec<&'static str> {
@@ -209,6 +236,8 @@ fn all_events(provider: &Provider) -> Vec<&'static str> {
 
 /// The matcher of gf's entries: all tools.
 const MATCHER: &str = "*";
+/// The name of gf's hook in [`Format::Named`].
+const NAME: &str = "gf";
 
 fn is_ours(command: &str) -> bool {
     command.contains(BRIDGE)
@@ -243,6 +272,26 @@ fn hooked(text: &str, format: Format) -> io::Result<Vec<(String, String)>> {
                         .get("command")
                         .and_then(Value::as_str)
                         .filter(|c| is_ours(c)));
+                }
+            }
+        }
+        Format::Named => {
+            let root = parse_json(text)?;
+            for hook in root.as_object().into_iter().flat_map(Map::values) {
+                // Turned off in the agent's own `/hooks`: it does not run.
+                if hook.get("enabled").and_then(Value::as_bool) == Some(false) {
+                    continue;
+                }
+                for (event, entries) in hook.as_object().into_iter().flatten() {
+                    for entry in entries.as_array().into_iter().flatten() {
+                        let group = entry.get("hooks").and_then(Value::as_array);
+                        let ours = group
+                            .into_iter()
+                            .flatten()
+                            .chain([entry])
+                            .filter_map(our_command);
+                        found.extend(ours.map(|c| (event.clone(), c.to_owned())));
+                    }
                 }
             }
         }
@@ -318,6 +367,31 @@ pub fn install(
                     .as_array_mut()
                     .ok_or_else(|| invalid(&format!("`hooks.{event}` is not a list")))?
                     .push(json!({"type": "command", "command": command}));
+            }
+            write_json(&root)
+        }
+        Format::Named => {
+            let mut root = parse_json(&removed)?;
+            let hook = root
+                .as_object_mut()
+                .ok_or_else(|| invalid("not a JSON object"))?
+                .entry(NAME)
+                .or_insert_with(|| Value::Object(Map::new()))
+                .as_object_mut()
+                .ok_or_else(|| invalid("`gf` is not an object"))?;
+            hook.remove("enabled");
+            let of_tools = [provider.events.tool_start, provider.events.tool_end].concat();
+            for event in events(provider, version) {
+                let run = json!({"type": "command", "command": command});
+                hook.entry(event)
+                    .or_insert_with(|| Value::Array(Vec::new()))
+                    .as_array_mut()
+                    .ok_or_else(|| invalid(&format!("`gf.{event}` is not a list")))?
+                    .push(if of_tools.contains(&event) {
+                        json!({"matcher": MATCHER, "hooks": [run]})
+                    } else {
+                        run
+                    });
             }
             write_json(&root)
         }
@@ -423,6 +497,41 @@ pub fn remove(text: &str, format: Format) -> io::Result<String> {
             }
             write_json(&root)
         }
+        Format::Named => {
+            let mut root = parse_json(text)?;
+            let Some(hooks) = root.as_object_mut() else {
+                return Ok(text.to_owned());
+            };
+            let before = hooks.clone();
+            hooks.retain(|_, hook| {
+                let Some(events) = hook.as_object_mut() else {
+                    return true;
+                };
+                let whole = events.clone();
+                events.retain(|_, entries| {
+                    let Some(entries) = entries.as_array_mut() else {
+                        return true;
+                    };
+                    let had = !entries.is_empty();
+                    entries.retain_mut(|entry| {
+                        let Some(group) = entry.get_mut("hooks").and_then(Value::as_array_mut)
+                        else {
+                            return our_command(entry).is_none();
+                        };
+                        let had = !group.is_empty();
+                        group.retain(|h| our_command(h).is_none());
+                        !had || !group.is_empty()
+                    });
+                    !had || !entries.is_empty()
+                });
+                // One that only ran gf's hooks goes with them.
+                *events == whole || events.keys().any(|key| key != "enabled")
+            });
+            if *hooks == before {
+                return Ok(text.to_owned());
+            }
+            write_json(&root)
+        }
         Format::Toml => {
             use toml_edit::{Item, Value as TValue};
             let mut doc = parse_toml(text)?;
@@ -505,6 +614,13 @@ pub fn remove(text: &str, format: Format) -> io::Result<String> {
     }
 }
 
+/// A hook's command when it runs gf's bridge.
+fn our_command(hook: &Value) -> Option<&str> {
+    hook.get("command")
+        .and_then(Value::as_str)
+        .filter(|c| is_ours(c))
+}
+
 /// The command of a hook file's entry when it runs gf's bridge (`command`,
 /// or the per-shell `bash`/`powershell`).
 fn file_hook_command(hook: &Value) -> Option<&str> {
@@ -567,7 +683,7 @@ fn for_each_toml_hook(groups: &toml_edit::Item, f: &mut impl FnMut(&str)) {
     }
 }
 
-fn parse_json(text: &str) -> io::Result<Value> {
+pub(crate) fn parse_json(text: &str) -> io::Result<Value> {
     if text.trim().is_empty() {
         return Ok(Value::Object(Map::new()));
     }
@@ -578,18 +694,18 @@ fn parse_json(text: &str) -> io::Result<Value> {
     Ok(value)
 }
 
-fn write_json(value: &Value) -> io::Result<String> {
+pub(crate) fn write_json(value: &Value) -> io::Result<String> {
     let mut text = serde_json::to_string_pretty(value).map_err(|e| invalid(&e.to_string()))?;
     text.push('\n');
     Ok(text)
 }
 
-fn parse_toml(text: &str) -> io::Result<toml_edit::DocumentMut> {
+pub(crate) fn parse_toml(text: &str) -> io::Result<toml_edit::DocumentMut> {
     text.parse()
         .map_err(|e: toml_edit::TomlError| invalid(&e.to_string()))
 }
 
-fn invalid(why: &str) -> io::Error {
+pub(crate) fn invalid(why: &str) -> io::Error {
     io::Error::new(io::ErrorKind::InvalidData, why.to_owned())
 }
 
@@ -637,33 +753,47 @@ pub enum Change {
 /// link (dotfiles) stays one: the file it points to is changed. Removing
 /// gf's own file through a link removes only the link.
 pub fn apply(target: &Target, change: &Change) -> io::Result<()> {
-    let file = real_path(&target.file)?;
+    rewrite(&target.file, target.owned(), |old| match change {
+        Change::Install(bridge, version) => {
+            install(old, target.format, target.provider, bridge, *version)
+        }
+        Change::Remove => remove(old, target.format),
+    })
+}
+
+/// Changes a settings file of the user's the way [`apply`] does.
+pub(crate) fn edit(file: &Path, change: impl FnOnce(&str) -> io::Result<String>) -> io::Result<()> {
+    rewrite(file, false, change)
+}
+
+/// Puts what `change` makes of the text of `path` in its place. `owned`: the
+/// file is gf's.
+fn rewrite(
+    path: &Path,
+    owned: bool,
+    change: impl FnOnce(&str) -> io::Result<String>,
+) -> io::Result<()> {
+    let file = real_path(path)?;
     let (text, permissions) = match std::fs::read_to_string(&file) {
         Ok(text) => (Some(text), Some(std::fs::metadata(&file)?.permissions())),
         Err(e) if e.kind() == io::ErrorKind::NotFound => (None, None),
         Err(e) => return Err(e),
     };
-    let old = text.as_deref().unwrap_or_default();
-    let new = match change {
-        Change::Install(bridge, version) => {
-            install(old, target.format, target.provider, bridge, *version)?
-        }
-        Change::Remove => remove(old, target.format)?,
-    };
-    if text.as_deref() == Some(new.as_str()) || (text.is_none() && *change == Change::Remove) {
+    let new = change(text.as_deref().unwrap_or_default())?;
+    if text.as_deref().unwrap_or_default() == new {
         return Ok(());
     }
     // gf's own file goes; when it is a link, only the link does, and the
     // file it points to (in a dotfiles folder) is left alone.
-    if target.owned() && new.is_empty() {
-        return std::fs::remove_file(&target.file);
+    if owned && new.is_empty() {
+        return std::fs::remove_file(path);
     }
     let dir = file
         .parent()
         .ok_or_else(|| invalid("settings file has no folder"))?;
     std::fs::create_dir_all(dir)?;
-    if let Some(text) = text.as_ref().filter(|_| !target.owned()) {
-        let backup = backup_path(&target.file);
+    if let Some(text) = text.as_ref().filter(|_| !owned) {
+        let backup = backup_path(path);
         if !backup.exists() {
             replace(&backup, text, permissions.as_ref())?;
         }
@@ -718,7 +848,7 @@ pub fn backup_path(file: &Path) -> PathBuf {
 #[cfg(test)]
 mod tests {
     use super::*;
-    use crate::provider::{CLAUDE, CODEX, COPILOT};
+    use crate::provider::{ANTIGRAVITY, CLAUDE, CODEX, COPILOT};
 
     const BRIDGE_PATH: &str = "/Users/me/Library/Application Support/gf/bin/gf-agent-hook";
 
@@ -838,6 +968,15 @@ mod tests {
             command_line(r"C:\Users\Kim Lee\gf\gf-agent-hook.exe", '\\', "codex"),
             "\"C:/Users/Kim Lee/gf/gf-agent-hook.exe\" codex"
         );
+    }
+
+    #[test]
+    fn a_command_tells_the_program_it_runs() {
+        for path in ["/opt/gf/gf-agent-hook", "/home/a$b \"c\\/gf-agent-hook"] {
+            let command = command(Path::new(path), &CODEX);
+            assert_eq!(program(&command), Some(PathBuf::from(path)), "{command}");
+        }
+        assert_eq!((program(""), program("\"/half")), (None, None));
     }
 
     #[cfg(unix)]
@@ -1106,6 +1245,56 @@ mode = "workspace-write"
             apply(&t, &Change::Install(bridge(), None)).expect("install");
             let state = super::state(&t, || panic!("no event depends on it"));
             assert!(matches!(state, Ok(HookState::Installed(_))), "{state:?}");
+        }
+    }
+
+    #[test]
+    fn antigravity_hooks_go_under_a_name_beside_the_users() {
+        let dir = tempfile::tempdir().expect("dir");
+        let t = target(&ANTIGRAVITY, dir.path(), |_| None).expect("antigravity");
+        assert_eq!(t.file, dir.path().join(".gemini/config/hooks.json"));
+        assert_eq!(t.home(), dir.path().join(".gemini/antigravity-cli"));
+        let user = r#"{
+  "lint": {
+    "enabled": false,
+    "PostToolUse": [{"matcher": "edit_file", "hooks": [{"command": "./lint.sh"}]}],
+    "Stop": [{"type": "command", "command": "say done"}]
+  }
+}"#;
+        let version = Some((1, 6, 4));
+        let install = |text: &str, version| {
+            super::install(text, Format::Named, &ANTIGRAVITY, &bridge(), version).expect("install")
+        };
+        let installed = install(user, version);
+        let root: Value = serde_json::from_str(&installed).expect("JSON");
+        assert_eq!(root["lint"]["Stop"][0]["command"], "say done");
+        let gf = &root["gf"];
+        let command = command(&bridge(), &ANTIGRAVITY);
+        for event in ["SessionStart", "PreInvocation", "Stop"] {
+            assert_eq!(gf[event][0]["command"], command.as_str(), "{event}");
+        }
+        for event in ["PreToolUse", "PostToolUse"] {
+            assert_eq!(gf[event][0]["matcher"], "*", "{event}");
+            assert_eq!(gf[event][0]["hooks"][0]["command"], command.as_str());
+        }
+        assert_eq!(
+            find(&installed, Format::Named).expect("read"),
+            Some(command)
+        );
+        assert_eq!(install(&installed, version), installed, "only once");
+
+        let removed = remove(&installed, Format::Named).expect("remove");
+        let left: Value = serde_json::from_str(&removed).expect("JSON");
+        assert_eq!(left, serde_json::from_str::<Value>(user).expect("JSON"));
+        assert_eq!(remove(user, Format::Named).expect("remove"), user);
+        // Turned off in the agent, it does not report.
+        let off = installed.replace("\"gf\": {", "\"gf\": {\n    \"enabled\": false,");
+        assert_eq!(find(&off, Format::Named).expect("read"), None);
+        assert_eq!(install(&off, version), installed);
+
+        // A version that could take the bridge's silence for a denial.
+        for old in [None, Some((1, 5, 29))] {
+            assert!(!install("", old).contains("PreToolUse"));
         }
     }
 

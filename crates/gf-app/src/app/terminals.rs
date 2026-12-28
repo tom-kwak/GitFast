@@ -20,6 +20,25 @@ use crate::widgets::pointer::Field;
 /// (Redraw): long enough for it to take the first change.
 const REDRAW_PAUSE: Duration = Duration::from_millis(100);
 
+/// How a shell of `repo`'s tab starts. `socket`: where the hooks of agents
+/// reach gf.
+pub(super) fn launch<'a>(
+    repo: &'a gf_git::Repository,
+    tokens: &'a crate::theme::Tokens,
+    settings: &gf_config::Settings,
+    socket: Option<&'a std::path::Path>,
+) -> terminal::Launch<'a> {
+    terminal::Launch {
+        directory: repo.cwd(),
+        tokens,
+        scrollback: settings.terminal.scrollback_lines(),
+        option_as_meta: settings.terminal.option_as_meta,
+        agent_socket: socket,
+        narrow_list: settings.appearance.terminal_list_narrow,
+        in_tab: settings.appearance.terminal_in_tab,
+    }
+}
+
 impl App {
     /// Opens or reuses a shell and gives it keyboard focus.
     pub(super) fn open_terminal(&mut self) -> Task<Message> {
@@ -28,17 +47,11 @@ impl App {
         };
         self.typing = false;
         self.terminal_focused = true;
-        tab.terminal.open(&terminal::Launch {
-            directory: tab.repo.cwd(),
-            tokens: &self.tokens,
-            scrollback: self.settings.terminal.scrollback_lines(),
-            option_as_meta: self.settings.terminal.option_as_meta,
-            agent_socket: self
-                .agent_socket_ready
-                .then_some(self.agent_socket.as_path()),
-            narrow_list: self.settings.appearance.terminal_list_narrow,
-            in_tab: self.settings.appearance.terminal_in_tab,
-        })
+        let socket = self
+            .agent_socket_ready
+            .then_some(self.agent_socket.as_path());
+        tab.terminal
+            .open(&launch(&tab.repo, &self.tokens, &self.settings, socket))
     }
 
     pub(super) fn on_terminal_card(&mut self, m: terminal::Message) -> Task<Message> {
@@ -60,17 +73,10 @@ impl App {
             return Task::none();
         };
         self.typing = false;
-        let launch = terminal::Launch {
-            directory: tab.repo.cwd(),
-            tokens: &self.tokens,
-            scrollback: self.settings.terminal.scrollback_lines(),
-            option_as_meta: self.settings.terminal.option_as_meta,
-            agent_socket: self
-                .agent_socket_ready
-                .then_some(self.agent_socket.as_path()),
-            narrow_list: self.settings.appearance.terminal_list_narrow,
-            in_tab: self.settings.appearance.terminal_in_tab,
-        };
+        let socket = self
+            .agent_socket_ready
+            .then_some(self.agent_socket.as_path());
+        let launch = launch(&tab.repo, &self.tokens, &self.settings, socket);
         match m {
             terminal::Message::Move => {
                 let moved = tab.terminal.move_placement();

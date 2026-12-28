@@ -1236,6 +1236,7 @@ impl State {
                 fill,
                 selected,
                 border: style::control_border(t, iced::Color::TRANSPARENT, 0.0),
+                middle: None,
             },
         )
     }

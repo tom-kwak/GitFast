@@ -10,6 +10,9 @@ pub struct Provider {
     pub key: &'static str,
     /// Its name on screen.
     pub name: &'static str,
+    /// Its short name beside its mark, where room is scarce: worktree
+    /// cards, the list of shells, the status line.
+    pub badge: &'static str,
     /// The program names a shell shows while it runs.
     pub programs: &'static [&'static str],
     pub events: Events,
@@ -29,6 +32,14 @@ pub struct Provider {
     /// from any terminal, whose hooks also carry the environment of some
     /// other shell: nothing of it belongs on a shell of gf's.
     pub background_env: Option<&'static str>,
+    /// Its hooks run in the terminal it was started in, so one without a
+    /// terminal is of a session elsewhere (a background server), which
+    /// carries the environment of some other shell.
+    pub needs_terminal: bool,
+    /// It says what it does to its terminal (OSC 7501) as well: its prompts
+    /// for the user, interrupts and the task's name, which its hooks do not
+    /// tell. What it writes in the terminal's title is then no task.
+    pub reports_status: bool,
     /// The first and last of the marks that turn in its terminal title
     /// while it works.
     pub busy_marks: Option<(char, char)>,
@@ -92,6 +103,7 @@ pub struct Tools {
 pub const CLAUDE: Provider = Provider {
     key: "claude",
     name: "Claude Code",
+    badge: "Claude",
     programs: &["claude"],
     resume: "claude --resume ",
     project_in_title: false,
@@ -99,6 +111,8 @@ pub const CLAUDE: Provider = Provider {
     shared_server: false,
     // `claude --bg`, `/bg`: run by a supervisor (seen in 2.1.356).
     background_env: Some("CLAUDE_JOB_DIR"),
+    needs_terminal: false,
+    reports_status: false,
     busy_marks: Some(('◐', '◑')),
     // 2.1.300 to 2.1.330 warn about `Interrupt` before each session.
     newer_events: &[
@@ -132,6 +146,7 @@ pub const CLAUDE: Provider = Provider {
 pub const CODEX: Provider = Provider {
     key: "codex",
     name: "Codex",
+    badge: "Codex",
     programs: &["codex"],
     resume: "codex resume ",
     project_in_title: true,
@@ -139,6 +154,8 @@ pub const CODEX: Provider = Provider {
     // `daemon_auto_start`, on by default (seen in 0.179.0).
     shared_server: true,
     background_env: None,
+    needs_terminal: false,
+    reports_status: false,
     busy_marks: Some(('\u{2800}', '\u{28ff}')),
     newer_events: &[],
     events: Events {
@@ -174,12 +191,15 @@ pub const CODEX: Provider = Provider {
 pub const COPILOT: Provider = Provider {
     key: "copilot",
     name: "GitHub Copilot CLI",
+    badge: "Copilot",
     programs: &["copilot"],
     resume: "copilot --resume=",
     project_in_title: false,
     idle_titles: &["GitHub Copilot"],
     shared_server: false,
     background_env: None,
+    needs_terminal: false,
+    reports_status: false,
     busy_marks: None,
     newer_events: &[],
     events: Events {
@@ -206,7 +226,55 @@ pub const COPILOT: Provider = Provider {
     },
 };
 
-pub const ALL: [&Provider; 3] = [&CLAUDE, &CODEX, &COPILOT];
+/// Antigravity CLI (`agy`). Its hooks have a shape of their own, which
+/// [`event::parse`] turns into the common one, and no event for permission
+/// prompts, interrupts or answers: it reports those to the terminal
+/// (docs/AI_INTEGRATION.md §3.6).
+///
+/// [`event::parse`]: crate::event::parse
+pub const ANTIGRAVITY: Provider = Provider {
+    key: "antigravity",
+    name: "Antigravity CLI",
+    badge: "Agy",
+    programs: &["agy"],
+    resume: "agy --conversation ",
+    project_in_title: false,
+    idle_titles: &[],
+    shared_server: false,
+    background_env: None,
+    // `agy --server` runs the hooks in a background server (1.6.4).
+    needs_terminal: true,
+    reports_status: true,
+    busy_marks: None,
+    // Before 1.5.30 a hook that says nothing of a decision could deny the
+    // tool: the bridge never says anything.
+    newer_events: &[("PreToolUse", (1, 5, 30))],
+    events: Events {
+        // With the first prompt, not when the agent starts.
+        session_start: &["SessionStart"],
+        // Before each call of the model: the first of a turn is its prompt.
+        prompt: &["PreInvocation"],
+        tool_start: &["PreToolUse"],
+        tool_end: &["PostToolUse"],
+        tool_failure: &[],
+        permission: &[],
+        notification: &[],
+        // A subagent is a conversation of its own that names its root.
+        subagent_start: &[],
+        subagent_stop: &[],
+        turn_end: &["Stop"],
+        turn_abort: &[],
+        session_end: &[],
+    },
+    tools: Tools {
+        writes: &["write_file", "edit_file"],
+        patches: &[],
+        spawns: &["invoke_subagent"],
+        questions: &["ask_question"],
+    },
+};
+
+pub const ALL: [&Provider; 4] = [&CLAUDE, &CODEX, &COPILOT, &ANTIGRAVITY];
 
 /// Gemini CLI, which gf no longer follows (see docs/AI_INTEGRATION.md): kept
 /// only so a hook that gf 0.3.x put into `~/.gemini/settings.json` can still
@@ -214,12 +282,15 @@ pub const ALL: [&Provider; 3] = [&CLAUDE, &CODEX, &COPILOT];
 pub const LEGACY_GEMINI: Provider = Provider {
     key: "gemini",
     name: "Gemini CLI (no longer supported)",
+    badge: "Gemini",
     programs: &["gemini"],
     resume: "",
     project_in_title: false,
     idle_titles: &[],
     shared_server: false,
     background_env: None,
+    needs_terminal: false,
+    reports_status: false,
     busy_marks: None,
     newer_events: &[],
     events: Events {
@@ -320,6 +391,7 @@ mod tests {
                 format!("claude --resume {id}"),
                 format!("codex resume {id}"),
                 format!("copilot --resume={id}"),
+                format!("agy --conversation {id}"),
             ]
         );
         for bad in ["", "a b", "a;b", "$(x)", "-r", "a\rb", "../a"] {

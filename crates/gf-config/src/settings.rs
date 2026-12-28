@@ -111,7 +111,7 @@ pub struct AppearanceSettings {
 pub const DEFAULT_LIST_COLS: f32 = 34.0;
 
 /// Default width of the refs panel (character columns).
-pub const DEFAULT_REFS_COLS: f32 = 36.0;
+pub const DEFAULT_REFS_COLS: f32 = 42.0;
 
 /// Default share of the HISTORY mode's height the commit list takes.
 pub const DEFAULT_HISTORY_SHARE: f32 = 0.6;
@@ -227,21 +227,15 @@ pub struct TerminalSettings {
     /// Settings → AGENTS has been shown, so the status line stops offering
     /// to connect an agent CLI that is installed but does not report to gf.
     pub agents_seen: bool,
-    /// When an agent gets a system notification while gf's window is
-    /// behind others.
-    pub agent_notices: AgentNotices,
-}
-
-/// What the system notifies the user of about the agents in gf's shells.
-#[derive(Debug, Clone, Copy, Default, PartialEq, Eq, Serialize, Deserialize)]
-#[serde(rename_all = "snake_case")]
-pub enum AgentNotices {
-    Off,
-    /// An agent waits for an answer.
-    Asks,
-    /// Also when it finished a long turn.
-    #[default]
-    AsksAndDone,
+    /// The system notifies the user of an agent that needs an answer or
+    /// finished a long turn while gf's window is behind others.
+    pub notifications: bool,
+    /// What 0.8.3 kept in place of [`Self::notifications`] (`off`, `asks`,
+    /// `asks_and_done`); read once by [`Settings::load`], never written.
+    /// The new setting has its own key because 0.8.3 cannot load a file
+    /// with a boolean here.
+    #[serde(skip_serializing)]
+    pub agent_notices: Option<String>,
 }
 
 /// Default scrollback of a shell, in lines.
@@ -259,7 +253,8 @@ impl Default for TerminalSettings {
             scrollback_raised: true,
             option_as_meta: false,
             agents_seen: false,
-            agent_notices: AgentNotices::default(),
+            notifications: true,
+            agent_notices: None,
         }
     }
 }
@@ -320,8 +315,8 @@ impl Settings {
         }
     }
 
-    /// Updates old theme names, moves the old worktree editor setting and
-    /// raises the old default scrollback, once.
+    /// Updates old theme names, moves the old worktree editor and
+    /// notification settings and raises the old default scrollback, once.
     fn migrated(mut self) -> Self {
         let theme = canonical_theme_name(&self.appearance.theme);
         if theme != self.appearance.theme {
@@ -337,6 +332,9 @@ impl Settings {
             && self.terminal.scrollback == OLD_DEFAULT_SCROLLBACK
         {
             self.terminal.scrollback = DEFAULT_SCROLLBACK;
+        }
+        if let Some(old) = self.terminal.agent_notices.take() {
+            self.terminal.notifications = old != "off";
         }
         self
     }
@@ -414,6 +412,22 @@ mod tests {
         )
         .expect("write");
         assert_eq!(Settings::load(&path).expect("load").editor.app, "Zed");
+    }
+
+    #[test]
+    fn notifications_turned_off_in_an_older_gf_stay_off() {
+        let dir = tempfile::tempdir().expect("tempdir");
+        let path = dir.path().join("settings.toml");
+        for (old, on) in [("off", false), ("asks", true), ("asks_and_done", true)] {
+            std::fs::write(&path, format!("[terminal]\nagent_notices = '{old}'\n")).expect("write");
+            let settings = Settings::load(&path).expect("load");
+            assert_eq!(settings.terminal.notifications, on, "{old}");
+            settings.save(&path).expect("save");
+            let saved = std::fs::read_to_string(&path).expect("read");
+            assert!(!saved.contains("agent_notices"), "{saved}");
+            assert_eq!(Settings::load(&path).expect("load again"), settings);
+        }
+        assert!(Settings::default().terminal.notifications);
     }
 
     #[test]

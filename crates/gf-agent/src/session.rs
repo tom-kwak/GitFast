@@ -8,6 +8,9 @@ use crate::provider::Provider;
 /// Subagents kept per session; the oldest finished ones go first.
 const MAX_SUBAGENTS: usize = 32;
 
+/// Tool calls of subagents remembered ([`Session::is_subagents_call`]).
+const MAX_SUBAGENT_CALLS: usize = 32;
+
 /// The main agent's latest tool calls kept per turn ([`Session::steps`]).
 pub const MAX_STEPS: usize = 5;
 
@@ -79,6 +82,16 @@ pub struct Session {
     /// Between the main agent's prompt and the end of its turn. Subagents
     /// can go on after it (in the background).
     in_turn: bool,
+    /// The turn waits for what runs in the background
+    /// ([`EventKind::TurnPaused`]).
+    paused: bool,
+    /// Its hooks said that it is at its prompt with nothing open: it
+    /// answered, or just started. Not so when the user cut it short, nor
+    /// when gf only took it for stopped ([`Self::interrupted`]): a dialog
+    /// may be open then.
+    settled: bool,
+    /// The latest tool calls its subagents made.
+    subagent_calls: std::collections::VecDeque<String>,
     /// When the last turn boundary (prompt, end of turn, session start or
     /// end) was sent: an event sent before it arrived late and is dropped.
     boundary: Option<u64>,
@@ -105,6 +118,9 @@ impl Session {
             steps: std::collections::VecDeque::new(),
             step_count: 0,
             in_turn: false,
+            paused: false,
+            settled: false,
+            subagent_calls: std::collections::VecDeque::new(),
             boundary: None,
             prompts: 0,
             prompted: None,
@@ -138,6 +154,33 @@ impl Session {
             self.boundary = event.sent.or(self.boundary);
         }
         let before = self.activity.clone();
+        // It goes on by itself, with the prompt it had: not a new turn.
+        let goes_on = self.paused
+            && event.subagent.is_none()
+            && event.kind == EventKind::PromptSubmitted
+            && event.prompt == self.prompt;
+        // Not by what comes in between: a prompt for the user may be a
+        // subagent's.
+        if event.kind == EventKind::SessionEnded {
+            self.paused = false;
+        } else if event.subagent.is_none() {
+            match event.kind {
+                EventKind::TurnPaused => self.paused = true,
+                EventKind::PromptSubmitted
+                | EventKind::TurnEnded { .. }
+                | EventKind::TurnAborted { .. } => self.paused = false,
+                _ => {}
+            }
+        }
+        if event.subagent.is_some()
+            && let Some(call) = &event.call
+            && !self.subagent_calls.contains(call)
+        {
+            if self.subagent_calls.len() == MAX_SUBAGENT_CALLS {
+                self.subagent_calls.pop_front();
+            }
+            self.subagent_calls.push_back(call.clone());
+        }
         if event.subagent.is_none()
             && let Some(cwd) = &event.cwd
         {
@@ -157,6 +200,7 @@ impl Session {
                 self.clear_steps();
                 self.tool = None;
                 self.in_turn = false;
+                self.settled = true;
                 self.set(Activity::Waiting)
             }
             // Copilot hands a subagent its task as a prompt.
@@ -166,6 +210,7 @@ impl Session {
                 s.message = None;
                 self.subagent_resumed()
             }
+            (EventKind::PromptSubmitted, None) if goes_on => self.resume(),
             (EventKind::PromptSubmitted, None) => {
                 self.prompts += 1;
                 self.prompted = Some(now);
@@ -176,6 +221,7 @@ impl Session {
                     self.prompt.clone_from(&event.prompt);
                 }
                 self.in_turn = true;
+                self.settled = false;
                 self.set(Activity::Working)
             }
             (EventKind::ToolStarted(tool), Some(sub)) => {
@@ -215,11 +261,19 @@ impl Session {
             // Only within a turn: the events that go on with it tell that
             // the user answered, and nothing would at rest.
             (EventKind::InputAsked(message), _) => {
-                if !self.in_turn || matches!(self.activity, Activity::Asking(_)) {
+                // One told by a hook may be a notice of the prompt already
+                // up; one the agent reports itself took its place.
+                if !self.in_turn
+                    || (matches!(self.activity, Activity::Asking(_))
+                        && !self.provider.reports_status)
+                {
                     return false;
                 }
                 let what = message.clone().unwrap_or_else(|| "your input".to_owned());
                 self.set(Activity::Asking(Ask::Question(what)))
+            }
+            (EventKind::Answered, _) => {
+                matches!(self.activity, Activity::Asking(_)) && self.subagent_resumed()
             }
             (EventKind::SubagentStarted, Some(sub)) => {
                 let s = self.subagent(&sub.id, sub.kind.as_deref());
@@ -246,11 +300,22 @@ impl Session {
             }
             (EventKind::SubagentStarted | EventKind::SubagentStopped { .. }, None) => false,
             // A subagent's own turn (Copilot): its SubagentStop follows.
-            (EventKind::TurnEnded { .. } | EventKind::TurnAborted { .. }, Some(_)) => false,
+            (
+                EventKind::TurnEnded { .. } | EventKind::TurnAborted { .. } | EventKind::TurnPaused,
+                Some(_),
+            ) => false,
+            (EventKind::TurnPaused, None) => {
+                self.tool = None;
+                self.resume()
+            }
             (EventKind::TurnEnded { message }, None) => {
                 self.tool = None;
-                self.message = message.clone();
+                // Told twice, the answer stays from the one that has it.
+                if message.is_some() || self.in_turn {
+                    self.message.clone_from(message);
+                }
                 self.in_turn = false;
+                self.settled = true;
                 // Subagents running in the background keep it working.
                 self.set(self.after_turn())
             }
@@ -260,6 +325,7 @@ impl Session {
                 self.tool = None;
                 self.message = message.clone();
                 self.in_turn = false;
+                self.settled = false;
                 self.stop_subagents();
                 self.set(Activity::Waiting)
             }
@@ -287,12 +353,20 @@ impl Session {
         }
     }
 
+    /// Keeps asking what it asked `before` this event: it does not tell that
+    /// the user answered (another tool or a subagent went on meanwhile).
+    pub fn still_asks(&mut self, before: Ask, since: Instant) {
+        self.activity = Activity::Asking(before);
+        self.since = since;
+    }
+
     /// Clears a permission wait when the provider records the user's rejection.
     pub fn permission_rejected(&mut self, now: Instant) -> bool {
         if !matches!(self.activity, Activity::Asking(_)) {
             return false;
         }
         self.tool = None;
+        self.settled = false;
         self.since = now;
         self.set(Activity::Waiting)
     }
@@ -306,9 +380,21 @@ impl Session {
         }
         self.tool = None;
         self.in_turn = false;
+        self.settled = false;
         self.stop_subagents();
         self.since = now;
         self.set(Activity::Waiting)
+    }
+
+    /// Whether a prompt can be typed into it without answering something
+    /// else: its hooks said it is at rest, at its own prompt.
+    pub fn takes_prompt(&self) -> bool {
+        self.settled && !self.in_turn && self.activity == Activity::Waiting
+    }
+
+    /// Whether a subagent, not the main agent, made this tool call.
+    pub fn is_subagents_call(&self, call: &str) -> bool {
+        self.subagent_calls.iter().any(|c| c == call)
     }
 
     /// Whether the turn is open (the agent's own tools or its prompt), as
@@ -387,6 +473,7 @@ impl Session {
     /// answered, or its turn began before gf listened).
     fn resume(&mut self) -> bool {
         self.in_turn = true;
+        self.settled = false;
         if matches!(self.activity, Activity::Asking(_) | Activity::Waiting) {
             self.set(Activity::Working);
         }
@@ -454,6 +541,7 @@ mod tests {
             cwd: None,
             kind,
             prompt: None,
+            call: None,
             sent: None,
         }
     }
@@ -471,6 +559,34 @@ mod tests {
             spawns: false,
             question: None,
         }
+    }
+
+    #[test]
+    fn a_paused_turn_goes_on_after_a_prompt_for_the_user() {
+        let agy = &crate::provider::ANTIGRAVITY;
+        let now = Instant::now();
+        let prompt = |text: &str| AgentEvent {
+            prompt: Some(text.into()),
+            ..ev(EventKind::PromptSubmitted, None)
+        };
+        let mut s = Session::new(agy, &prompt("fix it"), now);
+        s.apply(
+            &ev(EventKind::ToolStarted(tool("invoke_subagent x")), None),
+            now,
+        );
+        s.apply(&ev(EventKind::SubagentStarted, Some("a")), now);
+        s.apply(&ev(EventKind::TurnPaused, None), now);
+        // The subagent's, but the agent reports it without saying whose.
+        s.apply(
+            &ev(EventKind::PermissionAsked(Some(tool("Bash x"))), None),
+            now,
+        );
+        s.apply(&ev(EventKind::Answered, None), now);
+        s.apply(&prompt("fix it"), now);
+        assert_eq!((s.prompts(), s.steps().1), (1, 1), "the same turn");
+        s.apply(&ev(EventKind::TurnEnded { message: None }, None), now);
+        s.apply(&prompt("fix it"), now);
+        assert_eq!(s.prompts(), 2, "asked again");
     }
 
     #[test]
@@ -803,5 +919,60 @@ mod tests {
         assert_eq!(s.status(), "asks: Which one?");
         s.apply(&ev(EventKind::ToolFinished(question), None), now);
         assert_eq!(s.activity, Activity::Working);
+    }
+
+    #[test]
+    fn a_prompt_is_taken_only_where_the_hooks_say_it_is_safe() {
+        let now = Instant::now();
+        let ended = || ev(EventKind::TurnEnded { message: None }, None);
+        let prompt = || ev(EventKind::PromptSubmitted, None);
+        // First seen in the middle of something: not known.
+        let mut s = Session::new(&CLAUDE, &ev(EventKind::InputAsked(None), None), now);
+        assert!(!s.takes_prompt());
+        s.apply(&ev(EventKind::SessionStarted, None), now);
+        assert!(s.takes_prompt(), "just started");
+        s.apply(&prompt(), now);
+        assert!(!s.takes_prompt(), "at work");
+        s.apply(&ev(EventKind::PermissionAsked(None), None), now);
+        assert!(!s.takes_prompt(), "Return would allow the tool");
+        s.apply(&ended(), now);
+        assert!(s.takes_prompt(), "answered");
+        // Cut short by the user, or only taken for stopped.
+        s.apply(&prompt(), now);
+        s.apply(&ev(EventKind::TurnAborted { message: None }, None), now);
+        assert_eq!((&s.activity, s.takes_prompt()), (&Activity::Waiting, false));
+        s.apply(&prompt(), now);
+        s.interrupted(now);
+        assert_eq!((&s.activity, s.takes_prompt()), (&Activity::Waiting, false));
+        // It was at work after all, and says when it is done.
+        s.apply(&ev(EventKind::ToolStarted(tool("Read a")), None), now);
+        s.apply(&ended(), now);
+        assert!(s.takes_prompt());
+        // A subagent in the background keeps it working.
+        s.apply(&prompt(), now);
+        s.apply(&ev(EventKind::SubagentStarted, Some("a1")), now);
+        s.apply(&ended(), now);
+        assert!(!s.takes_prompt());
+        let stopped = EventKind::SubagentStopped { message: None };
+        s.apply(&ev(stopped, Some("a1")), now);
+        assert!(s.takes_prompt());
+    }
+
+    #[test]
+    fn a_subagents_tool_calls_are_told_from_the_main_agents() {
+        let now = Instant::now();
+        let call = |id: &str, sub| {
+            let mut event = ev(EventKind::ToolStarted(tool("list_agents")), sub);
+            event.call = Some(id.into());
+            event
+        };
+        let mut s = Session::new(&CLAUDE, &ev(EventKind::PromptSubmitted, None), now);
+        s.apply(&call("main", None), now);
+        s.apply(&call("sub", Some("a1")), now);
+        assert!(!s.is_subagents_call("main") && s.is_subagents_call("sub"));
+        for i in 0..MAX_SUBAGENT_CALLS {
+            s.apply(&call(&i.to_string(), Some("a1")), now);
+        }
+        assert!(!s.is_subagents_call("sub"), "the oldest goes");
     }
 }

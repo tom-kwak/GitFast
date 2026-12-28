@@ -1,11 +1,12 @@
 //! The product mark of each AI agent gf follows, drawn before its name so
 //! the agent reads at a glance (docs/AI_INTEGRATION.md §4).
 //!
-//! The marks are Simple Icons' (CC0; the trademarks are their owners',
-//! see `assets/agents/NOTICE.md`) in the brands' own colors: an
+//! The marks are Simple Icons' (CC0) and Lobe Icons' (MIT; the trademarks
+//! are their owners', see `assets/agents/NOTICE.md`) in the brands' own colors: an
 //! exception to "colors come from `Tokens`", since a recolored mark is no
-//! longer the brand's. OpenAI's and GitHub Copilot's marks are black, which
-//! the brands give in white on dark backgrounds, so those come in both.
+//! longer the brand's. OpenAI's, GitHub Copilot's and Antigravity's marks are
+//! black, which the brands give in white on dark backgrounds, so those come
+//! in both.
 
 use std::sync::LazyLock;
 
@@ -23,7 +24,7 @@ struct Mark {
     dark: &'static str,
 }
 
-const MARKS: [Mark; 3] = [
+const MARKS: [Mark; 4] = [
     Mark {
         key: "claude",
         svg: include_str!("../../assets/agents/claude.svg"),
@@ -39,6 +40,12 @@ const MARKS: [Mark; 3] = [
     Mark {
         key: "copilot",
         svg: include_str!("../../assets/agents/copilot.svg"),
+        light: "#000000",
+        dark: "#FFFFFF",
+    },
+    Mark {
+        key: "antigravity",
+        svg: include_str!("../../assets/agents/antigravity.svg"),
         light: "#000000",
         dark: "#FFFFFF",
     },
@@ -68,11 +75,6 @@ fn colored(svg: &str, fill: &str) -> String {
     svg.replacen("<svg ", &format!("<svg fill=\"{fill}\" "), 1)
 }
 
-/// Whether gf has a mark for the provider with this key.
-pub fn has(key: &str) -> bool {
-    MARKS.iter().any(|m| m.key == key)
-}
-
 /// The mark of the provider with this key, as tall as a line of text;
 /// `None` for one without a mark (a provider gf no longer follows).
 pub fn agent_logo<'a>(t: &Tokens, key: &str) -> Option<Svg<'a>> {
@@ -97,6 +99,7 @@ mod tests {
 
     #[test]
     fn every_followed_agent_has_a_mark() {
+        let has = |key: &str| MARKS.iter().any(|m| m.key == key);
         for p in gf_agent::provider::ALL {
             assert!(has(p.key), "{}", p.key);
         }

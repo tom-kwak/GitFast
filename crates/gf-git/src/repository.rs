@@ -20,6 +20,33 @@ pub enum MainTree {
     Unknown,
 }
 
+/// [`Repository::common_dir`] of the repository `folder` is in, without
+/// opening it; `None` when no folder above it has a `.git`.
+pub async fn common_dir_of(folder: &Path) -> Option<PathBuf> {
+    let folder = tokio::fs::canonicalize(folder).await.ok()?;
+    for dir in folder.ancestors() {
+        let entry = dir.join(".git");
+        // A linked tree and a submodule have a file that names the git dir.
+        let git_dir = match tokio::fs::read_to_string(&entry).await {
+            Ok(text) => match text.strip_prefix("gitdir:") {
+                Some(path) => dir.join(path.trim()),
+                None => continue,
+            },
+            Err(_) => entry,
+        };
+        // As git does, pass over a `.git` that is no repository.
+        if tokio::fs::symlink_metadata(git_dir.join("HEAD"))
+            .await
+            .is_err()
+        {
+            continue;
+        }
+        let common = crate::remote_tags::common_dir(&git_dir).await;
+        return Some(tokio::fs::canonicalize(&common).await.unwrap_or(common));
+    }
+    None
+}
+
 /// An opened repository: the UI's entry point. Each git command is a method
 /// (see `routes.rs`) served by the backend chosen for it — the git CLI or
 /// gix; anything without a dedicated method can be executed with
