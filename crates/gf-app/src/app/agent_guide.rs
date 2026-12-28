@@ -275,7 +275,7 @@ mod tests {
 
     #[tokio::test]
     async fn an_agent_just_connected_starts_once_gf_has_seen_it_so() {
-        use super::super::agent_message_tests::row;
+        use super::super::agent_role_tests::row;
         use crate::features::new_session::Message as Window;
         use gf_agent::install::HookState;
 

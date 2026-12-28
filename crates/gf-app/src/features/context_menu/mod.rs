@@ -353,7 +353,8 @@ impl<M: Clone> State<M> {
     }
 
     /// The label of the highlighted item.
-    #[cfg(test)]
+    // The test that uses it runs its agents on a PTY.
+    #[cfg(all(test, target_os = "macos"))]
     pub fn chosen(&self) -> Option<&str> {
         match self.menu.entries.get(self.active?) {
             Some(Entry::Item { label, .. }) => Some(label),

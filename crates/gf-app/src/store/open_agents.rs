@@ -25,7 +25,15 @@ pub(super) const OPEN_AGENTS: Collection<RunKey, StoredAgents> = Collection::new
 #[derive(Debug)]
 pub struct Run {
     id: String,
-    _lock: File,
+    lock: File,
+}
+
+/// Closing the file is not enough: a program that another thread starts just
+/// then holds a copy of it for a moment, and the lock with it.
+impl Drop for Run {
+    fn drop(&mut self) {
+        let _ = self.lock.unlock();
+    }
 }
 
 impl Run {
@@ -42,7 +50,7 @@ impl Run {
         let lock = File::create(&new)?;
         lock.try_lock().map_err(io::Error::from)?;
         std::fs::rename(&new, lock_path(dir, &id))?;
-        Ok(Self { id, _lock: lock })
+        Ok(Self { id, lock })
     }
 }
 

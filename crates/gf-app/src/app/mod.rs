@@ -618,7 +618,7 @@ pub struct App {
     paths: AppPaths,
     /// The local database (docs/LOCAL_STORE.md). Blocks: not for the UI
     /// thread.
-    #[cfg(test)]
+    #[cfg(all(test, unix))]
     store: gf_store::Store,
     /// Reads and writes it.
     writer: writer::Writer,
@@ -836,7 +836,7 @@ impl App {
         };
 
         let mut app = Self {
-            #[cfg(test)]
+            #[cfg(all(test, unix))]
             store: store.clone(),
             writer: writer::Writer::new(store),
             store_failed: false,
