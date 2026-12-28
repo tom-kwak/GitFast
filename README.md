@@ -63,15 +63,18 @@ Claude Code can lead Codex and Copilot CLI.
   </picture>
 </p>
 
-- **It hands out the work.** One agent has up to three others at work. Each
-  can have a role, such as Tester. gf makes the worktrees and opens each in a
-  tab, without taking you away from yours.
+- **It hands out the work.** One agent has up to five others at work. Each
+  can have a role, such as Tester, and a model that suits its part. gf makes
+  the worktrees and opens each in a tab, without taking you away from yours.
+- **It stays in charge.** It sees how long each has been at work and which
+  files changed, and can stop one that is on the wrong track and tell it what
+  to do instead.
 - **They write to each other.** Claude can ask Codex, and the answer comes
   back by itself. After six messages without you, gf asks whether they may go
   on.
-- **The results come back.** Each answer goes to the agent that asked, with a
-  list of the files that changed. The branches stay for you to compare and
-  merge.
+- **The results come back.** Each answer goes to the agent that asked, with
+  the files that changed and whether they are committed. gf can tell it which
+  branches would conflict before anyone merges them.
 
 Connecting an agent in Settings → AGENTS allows this; gf does not ask again for
 each start. A started agent has the permissions of your own settings for its
@@ -81,16 +84,22 @@ CLI, so one that you set to never ask does not ask here either.
 <summary><b>How agents work together</b></summary>
 <br>
 
-- **Starting another**: an agent names a branch, an agent and a task. gf makes
-  the worktree if the branch has none, starts the agent in a tab of its own
-  and hands its answer back when its turn ends. Started agents start none
-  themselves.
+- **Starting another**: an agent names a branch, an agent and a task, and a
+  model and an effort if it likes. gf makes the worktree if the branch has
+  none, starts the agent in a tab of its own and hands its answer back when its
+  turn ends. Started agents start none themselves.
+- **Interrupting one**: an agent can stop the turn of one it started and give
+  it a new message in the same conversation. It cannot where you gave that
+  agent a prompt, or it waits for your answer.
 - **Ending one**: an agent can end the ones it started, but not one that you
   gave a prompt yourself. The worktree stays, with what is not committed.
 - **Messages**: an agent can list the others in the repository's worktrees and
   write to them, whichever CLI they run in. gf types a message into the
   other's shell once that one is free, marked as written by an agent; it
   carries no permission of yours. Messages stay within one repository.
+- **Checking a merge**: gf tries the branches against each other, with what is
+  not committed, and tells the agent which files conflict. It merges and
+  changes nothing.
 
 </details>
 

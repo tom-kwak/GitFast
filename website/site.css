@@ -289,6 +289,7 @@ footer nav a:hover { color: var(--fg); }
 .platform ul { margin: 22px 0 0; padding-left: 1.1em; }
 .platform code { color: var(--fg); }
 .flow.three { grid-template-columns: repeat(3, minmax(0, 1fr)); margin: 0; }
+.flow.four { margin: 0; }
 @media (max-width: 860px) { .platforms, .flow.three { grid-template-columns: minmax(0, 1fr); } }
 .faq details { border-bottom: 1px solid var(--line); }
 .faq summary { cursor: pointer; font-weight: 500; font-size: 18px; padding: 18px 0; list-style: none; display: flex; justify-content: space-between; gap: 16px; }
