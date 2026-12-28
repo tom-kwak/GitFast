@@ -93,6 +93,8 @@ pub struct AgentCard {
     pub elsewhere: bool,
     /// The name of the agent that started it; `None`: the user did.
     pub started_by: Option<String>,
+    /// The role it was started with, as the card says it.
+    pub role: Option<String>,
 }
 
 impl AgentCard {
@@ -237,6 +239,7 @@ mod tests {
             address: None,
             elsewhere: false,
             started_by: None,
+            role: None,
         }
     }
 

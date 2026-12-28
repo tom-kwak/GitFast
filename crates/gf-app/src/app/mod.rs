@@ -23,6 +23,9 @@ mod agent_guide;
 mod agent_message_tests;
 mod agent_messages;
 mod agent_notices;
+#[cfg(test)]
+mod agent_role_tests;
+mod agent_roles;
 mod agent_sessions;
 mod agent_starts;
 mod agents;
@@ -71,6 +74,7 @@ mod request_tests;
 #[cfg(test)]
 mod request_write_tests;
 mod reveal;
+mod roles;
 mod settings;
 pub mod stall;
 mod terminals;
@@ -104,8 +108,8 @@ use crate::features::context_menu;
 use crate::features::dialog::{self, Dialog};
 use crate::features::status_line::{Flash, Offer};
 use crate::features::{
-    changes, command_log, commit_box, diff_view, history, prompt, repo_picker, settings_view,
-    sidebar, tab_list, tab_switcher, tabs, terminal, toolbar, welcome, worktrees,
+    changes, command_log, commit_box, diff_view, history, new_session, prompt, repo_picker,
+    settings_view, sidebar, tab_list, tab_switcher, tabs, terminal, toolbar, welcome, worktrees,
 };
 use crate::nav::Pane;
 use crate::repo_tab::{History, OpenedTab, RepoTab, Snapshot};
@@ -236,6 +240,9 @@ pub enum Message {
     /// does next.
     AgentMail(agent_messages::Message),
     AgentStart(agent_starts::Message),
+    AgentRole(agent_roles::Message),
+    /// The window that starts an agent with a role.
+    NewSession(new_session::Message),
     /// The agent sessions of earlier runs were read.
     AgentSessions(gf_agent::history::History),
     /// The agent sessions run outside gf were looked for.
@@ -731,6 +738,9 @@ pub struct App {
     /// What the agents write to each other.
     messages: agent_messages::Messages,
     agent_starts: agent_starts::Starts,
+    agent_roles: agent_roles::State,
+    /// The window that starts an agent with a role; it stays under Settings.
+    new_session: Option<new_session::State>,
     /// The agents in every tab's shells (the status line's agent button).
     agent_cards: Vec<worktrees::AgentCard>,
     /// The system banners about agents still up, by shell.
@@ -848,6 +858,8 @@ impl App {
             connecting_agents: false,
             messages: agent_messages::Messages::default(),
             agent_starts: agent_starts::Starts::default(),
+            agent_roles: agent_roles::State::default(),
+            new_session: None,
             agent_cards: Vec::new(),
             agent_notices: HashMap::new(),
             turns_ended: Vec::new(),
@@ -988,6 +1000,8 @@ impl App {
             task,
             self.follow_agent_repositories(),
             self.settle_agent_starts(),
+            // Before the messages: an agent's role comes first.
+            self.settle_agent_roles(),
             self.settle_agent_messages(),
             self.snapshot_ended_turns(),
             self.follow_agent_titles(),
@@ -1056,6 +1070,7 @@ impl App {
             Message::CleanupChecked(check) => self.cleanup_checked(*check),
             Message::AgentHooks(rows) => {
                 self.settings_page.agents = rows;
+                self.refresh_new_session();
                 Task::none()
             }
             Message::AgentHookApplied(key, install, result) => {
@@ -1153,6 +1168,8 @@ impl App {
             Message::AgentCall(call, replier) => self.on_agent_call(&call, &replier),
             Message::AgentMail(m) => self.on_agent_mail(m),
             Message::AgentStart(m) => self.on_agent_start(m),
+            Message::AgentRole(m) => self.on_agent_role(m),
+            Message::NewSession(m) => self.on_new_session(m),
             Message::AgentSessions(read) => self.on_agent_sessions(read),
             Message::OutsideSessions(found) => self.on_outside_sessions(found),
             Message::AgentSocket(ready) => {
@@ -2034,6 +2051,29 @@ impl App {
                     }
                     self.update(Message::Dialog(m))
                 }
+                // A dialog with a text box: ⇥ walks to it and back, ⌘⏎
+                // confirms from inside it.
+                Shortcut::Complete => {
+                    let field = self.pointer.field_at_key();
+                    let next = self
+                        .dialog
+                        .as_mut()
+                        .filter(|d| d.area.is_some())
+                        .and_then(|d| {
+                            let focused = (0..d.fields.len())
+                                .find(|i| dialog::field_id(*i).is_some_and(|id| field.is(id)));
+                            d.set_focused(focused);
+                            d.next_field()
+                        });
+                    next.map_or_else(Task::none, iced::widget::operation::focus)
+                }
+                Shortcut::Commit => {
+                    let area = self.dialog.as_mut().filter(|d| d.area.is_some());
+                    match area.and_then(Dialog::enter) {
+                        Some(outcome) => self.on_dialog_outcome(outcome),
+                        None => Task::none(),
+                    }
+                }
                 _ => Task::none(),
             };
         }
@@ -2045,6 +2085,14 @@ impl App {
                     Some(section) => self.show_settings_section(section),
                     None => Task::none(),
                 },
+                _ => Task::none(),
+            };
+        }
+        // Nothing behind the window takes a shortcut.
+        if self.new_session.is_some() {
+            return match k {
+                Shortcut::Settings => self.toggle_settings(),
+                Shortcut::Quit => self.request_quit(),
                 _ => Task::none(),
             };
         }
@@ -2327,7 +2375,7 @@ impl App {
         if self.tabs.iter().any(|tab| tab.terminal.agents_working()) {
             subs.push(iced::time::every(Duration::from_secs(2)).map(|_| Message::AgentQuiet));
         }
-        if self.messages.any_waits() || self.agent_starts.any_pending() {
+        if self.messages.any_waits() || self.agent_starts.any_pending() || self.roles_wait() {
             // An agent may come to rest without anything that tells the app.
             let every = iced::time::every(Duration::from_secs(2));
             subs.push(every.map(|_| Message::AgentMail(agent_messages::Message::Look)));

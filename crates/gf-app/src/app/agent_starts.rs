@@ -11,6 +11,7 @@ use gf_agent::EventKind;
 use gf_agent::Provider;
 use gf_agent::call::{Replier, Reply};
 use gf_agent::mail::{AgentId, Kind, MAX_TEXT, Mail, Refusal};
+use gf_agent::role::{self, Assigned, Prepared, TakenBy};
 use gf_core::model::Oid;
 use gf_git::Repository;
 use iced::Task;
@@ -19,7 +20,7 @@ use super::agent_notices::Call;
 use super::dialogs::{existing_branches, full_start, worktree_folder_name, worktrees_home};
 use super::{App, OpenView, terminals};
 use crate::features::command_log::NoteKind;
-use crate::features::terminal::Job;
+use crate::features::terminal::{self, Job};
 use crate::widgets::format::truncate;
 
 /// Agents one agent may have at work at a time. Each uses the user's tokens.
@@ -52,6 +53,8 @@ pub(super) struct Wanted {
     pub agent: String,
     pub task: String,
     pub from: Option<String>,
+    /// The name of the role it starts with.
+    pub role: Option<String>,
 }
 
 /// The tree an agent gets.
@@ -71,9 +74,9 @@ struct Make {
 
 #[derive(Debug, Clone)]
 pub enum Message {
-    /// Where the agent of start `.0` goes, or why nowhere; the caller waits
-    /// for the answer.
-    Planned(u64, Result<Plan, String>, Replier),
+    /// Where the agent of start `.0` goes and what its role needs, or why
+    /// it does not start; the caller waits for the answer.
+    Planned(u64, Result<(Plan, Option<Box<Prepared>>), String>, Replier),
     /// Its worktree is made; which files of `.worktreeinclude` are missing
     /// there.
     Made(u64, PathBuf, Result<Vec<String>, String>),
@@ -124,6 +127,10 @@ struct Start {
     leader_address: String,
     provider: &'static Provider,
     branch: String,
+    role: Option<Assigned>,
+    /// What the command line needs for the role; `None` without one, or when
+    /// it goes with the task.
+    prepared: Option<Box<Prepared>>,
     /// `None` once it is sent.
     task: Option<String>,
     stage: Stage,
@@ -152,6 +159,15 @@ impl Start {
             Stage::Shell { id, .. } => Some(id),
             Stage::Tree | Stage::Tab(_) => None,
         }
+    }
+
+    /// `Codex`, or `Codex as Reviewer`.
+    fn who(&self) -> String {
+        let badge = self.provider.badge;
+        self.role.as_ref().map_or_else(
+            || badge.to_owned(),
+            |role| format!("{badge} as {}", role.label()),
+        )
     }
 
     /// `Codex in fix/payment`.
@@ -337,7 +353,7 @@ impl App {
         replier: &Replier,
     ) -> Task<super::Message> {
         match self.check_start(shell, leader, &wanted) {
-            Ok((repo, provider, ways)) => {
+            Ok((repo, provider, ways, role)) => {
                 let branch = short_branch(&wanted.branch);
                 self.agent_starts.numbers += 1;
                 let number = self.agent_starts.numbers;
@@ -349,6 +365,8 @@ impl App {
                     leader_address: address,
                     provider,
                     branch: branch.clone(),
+                    role: role.clone(),
+                    prepared: None,
                     task: Some(wanted.task),
                     stage: Stage::Tree,
                     since: Instant::now(),
@@ -361,9 +379,27 @@ impl App {
                     unheard: None,
                 });
                 let replier = replier.clone();
+                // Without a way of the CLI's own, the role goes with the task.
+                let role = role.filter(|_| self.role_taken_by(provider) != TakenBy::Message);
+                let (by, folders) = (self.role_taken_by(provider), self.role_folders());
                 Task::future(async move {
-                    let plan = plan(&repo, &branch, ways).await;
-                    super::Message::AgentStart(Message::Planned(number, plan, replier))
+                    let planned = async {
+                        let plan = plan(&repo, &branch, ways).await?;
+                        let Some(role) = role else {
+                            return Ok((plan, None));
+                        };
+                        // Before the worktree is made: without its role the
+                        // agent is not started.
+                        let prepared =
+                            tokio::task::spawn_blocking(move || role::prepare(by, &role, &folders))
+                                .await
+                                .map_err(|e| e.to_string())
+                                .and_then(|made| made.map_err(|e| e.to_string()))
+                                .map_err(|e| format!("The role could not be prepared: {e}"))?;
+                        Ok((plan, Some(Box::new(prepared))))
+                    };
+                    let planned = planned.await;
+                    super::Message::AgentStart(Message::Planned(number, planned, replier))
                 })
             }
             Err(why) => {
@@ -447,7 +483,7 @@ impl App {
         shell: u64,
         leader: &AgentId,
         wanted: &Wanted,
-    ) -> Result<(Repository, &'static Provider, Ways), String> {
+    ) -> Result<(Repository, &'static Provider, Ways, Option<Assigned>), String> {
         if !self.may_start_agents(shell) {
             return Err(
                 "Another agent started you: you cannot start more. Ask it to, or tell it what \
@@ -476,6 +512,33 @@ impl App {
                 "The task is longer than {} KiB. Write it to a file that is committed and name \
                  that.",
                 MAX_TEXT >> 10
+            ));
+        }
+        let role = wanted.role.as_deref().map(|name| {
+            let roles = self.roles();
+            role::named(&roles, name)
+                .map(Assigned::from)
+                .ok_or_else(|| {
+                    let names: Vec<_> = roles.iter().map(|r| r.name.as_str()).collect();
+                    format!(
+                        "There is no role `{}`. The roles are: {}. Leave `role` out to start \
+                     without one.",
+                        name.trim(),
+                        names.join(", ")
+                    )
+                })
+        });
+        let role = role.transpose()?;
+        // It shares a prompt with the task then.
+        if let Some(role) = &role
+            && self.role_taken_by(provider) == TakenBy::Message
+            && wanted.task.len() + role.instructions.len() > MAX_TEXT
+        {
+            return Err(format!(
+                "The task and the role are longer than {} KiB together, which {} gets in one \
+                 prompt. Shorten the task.",
+                MAX_TEXT >> 10,
+                provider.badge
             ));
         }
         let branch = short_branch(&wanted.branch);
@@ -529,12 +592,14 @@ impl App {
             from,
             leader_folder: self.folder_of(leader).unwrap_or_default(),
         };
-        Ok((tab.repo.clone(), provider, ways))
+        Ok((tab.repo.clone(), provider, ways, role))
     }
 
     pub(super) fn on_agent_start(&mut self, message: Message) -> Task<super::Message> {
         match message {
-            Message::Planned(number, plan, replier) => self.start_planned(number, plan, &replier),
+            Message::Planned(number, planned, replier) => {
+                self.start_planned(number, planned, &replier)
+            }
             Message::Made(number, path, result) => self.tree_made(number, path, result),
             Message::Reported(report, answer, changes) => {
                 self.hand_back(&report, answer, changes);
@@ -547,11 +612,11 @@ impl App {
     fn start_planned(
         &mut self,
         number: u64,
-        plan: Result<Plan, String>,
+        planned: Result<(Plan, Option<Box<Prepared>>), String>,
         replier: &Replier,
     ) -> Task<super::Message> {
-        let plan = match plan {
-            Ok(plan) => plan,
+        let (plan, prepared) = match planned {
+            Ok(planned) => planned,
             Err(why) => {
                 self.agent_starts.take(number);
                 replier.reply(Reply::Refused(why));
@@ -561,7 +626,8 @@ impl App {
         let Some(start) = self.agent_starts.get_mut(number) else {
             return Task::none();
         };
-        let agent = start.provider.badge;
+        start.prepared = prepared;
+        let agent = start.who();
         let branch = start.branch.clone();
         let place = if plan.make.is_some() {
             "a new worktree of"
@@ -682,24 +748,33 @@ impl App {
 
     /// Runs the agent in a new shell of tab `index`, without going there.
     fn run_started(&mut self, number: u64, index: usize) -> Task<super::Message> {
-        let Some(program) = self
-            .agent_starts
-            .get_mut(number)
-            .and_then(|s| s.provider.programs.first())
-        else {
+        let Some(start) = self.agent_starts.get_mut(number) else {
             return Task::none();
         };
-        #[cfg(not(test))]
-        let line = *program;
-        #[cfg(test)]
-        let line = self.agent_starts.stand_in.as_deref().unwrap_or(program);
+        let (provider, prepared, assigned) =
+            (start.provider, start.prepared.take(), start.role.clone());
+        let Some(program) = self.agent_program(provider) else {
+            return Task::none();
+        };
+        let (line, role) = match (prepared, assigned) {
+            (Some(prepared), _) => self.role_line(provider, &program, &prepared),
+            // It gets the role with its task.
+            (None, Some(assigned)) => {
+                let role = terminal::Role::new(provider.key, assigned, true, None);
+                (program, Some(role))
+            }
+            (None, None) => (program, None),
+        };
         let socket = self
             .agent_socket_ready
             .then_some(self.agent_socket.as_path());
         let started = self.tabs.get_mut(index).and_then(|tab| {
             let launch = terminals::launch(&tab.repo, &self.tokens, &self.settings, socket);
             let first = !tab.terminal.has_shells();
-            let started = tab.terminal.spawn_behind(&launch, line)?;
+            if let Some(role) = role {
+                tab.terminal.give_role(role);
+            }
+            let started = tab.terminal.spawn_behind(&launch, &line)?;
             // Whoever goes to a tree made for an agent finds it there, as
             // after starting one by hand.
             if first && index != self.active {
@@ -715,8 +790,8 @@ impl App {
             start.since = Instant::now();
             let key = start.leader.agent;
             let leader = gf_agent::provider::find(key).map_or(key, |p| p.badge);
-            let label = start.label();
-            self.flash(NoteKind::Info, format!("{leader} started {label}"));
+            let what = format!("{} in {}", start.who(), start.branch);
+            self.flash(NoteKind::Info, format!("{leader} started {what}"));
         }
         Task::none()
     }
@@ -767,7 +842,7 @@ impl App {
             .tabs
             .iter()
             .find_map(|tab| tab.terminal.session(shell))
-            .map(crate::features::terminal::Session::job);
+            .map(terminal::Session::job);
         let Some(start) = self.agent_starts.get_mut(number) else {
             return Task::none();
         };
@@ -790,13 +865,19 @@ impl App {
             start.since = Instant::now();
         }
         let (leader, since, provider) = (start.leader.clone(), start.since, start.provider);
+        let role = start.role.clone();
+        // A role with no way of the CLI's own goes with the first task.
+        let typed = role.filter(|_| self.role_taken_by(provider) == TakenBy::Message);
+        let Some(start) = self.agent_starts.get_mut(number) else {
+            return Task::none();
+        };
         if start.task.is_some()
             && let Some(address) = self.messages.address(&agent)
             && let Some(task) = self
                 .agent_starts
                 .get_mut(number)
                 .and_then(|s| s.task.take())
-            && let Err(refusal) = self.messages.hand(&leader, &address, &task)
+            && let Err(refusal) = self.messages.hand(&leader, &address, &task, typed)
         {
             // The one that asked is gone, or its session is another now.
             tracing::debug!(%refusal, "a started agent got no task");

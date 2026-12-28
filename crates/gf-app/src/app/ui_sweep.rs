@@ -12269,6 +12269,7 @@ fn shots_of_agent_recaps() {
                 transcript: None,
                 used: now,
                 seen: now,
+                role: None,
             });
             let _ = ui.send(Message::AgentSessions(history)).await;
             let _ = ui.send(Message::Key(Shortcut::Refresh)).await;
@@ -12814,6 +12815,7 @@ async fn the_agent_button_offers_to_connect_and_shows_agents_at_work() {
         address: None,
         elsewhere: false,
         started_by: None,
+        role: None,
     };
 
     // An agent that asks for permission: its mark, and pressing shows it.
@@ -13371,6 +13373,7 @@ fn an_agent_session_is_remembered_by_its_title_and_can_be_continued() {
             transcript: None,
             used: 1,
             seen: 1,
+            role: None,
         });
         let _ = ui.send(Message::AgentSessions(other)).await;
         let _ = ui.send(hook("UserPromptSubmit")).await;
@@ -13576,6 +13579,7 @@ fn an_agent_session_run_outside_gf_can_be_continued_here() {
                 transcript: Some(logs.join(format!("{id}.jsonl"))),
                 used: now - 300,
                 seen,
+                role: None,
             });
         }
         let _ = ui.send(Message::AgentSessions(history)).await;

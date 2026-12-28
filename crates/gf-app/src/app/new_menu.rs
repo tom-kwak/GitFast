@@ -15,7 +15,7 @@
 use gf_agent::Provider;
 use iced::Task;
 
-use super::{App, Message, Shortcut};
+use super::{App, Message, Shortcut, agent_roles};
 use crate::features::context_menu::{Entry, Menu};
 use crate::features::settings_view::{AgentRow, Probe};
 use crate::features::terminal;
@@ -26,13 +26,31 @@ impl App {
             return Task::none();
         };
         let request = tab.requests.link().map(|link| link.terms.change);
-        self.open_menu(new_menu(
+        self.open_menu(with_new_session(new_menu(
             &gf_agent::provider::ALL,
             &self.settings_page.agents,
             request,
             tab.terminal.has_shells() && !tab.terminal.visible() && !tab.terminal.has_tab(),
-        ))
+        )))
     }
+}
+
+/// With the window that starts an agent with a role after the agents.
+fn with_new_session(mut menu: Menu<Message>) -> Menu<Message> {
+    let remote = menu
+        .entries
+        .iter()
+        .position(|e| matches!(e, Entry::Heading("REMOTE")));
+    let entry = Entry::item(
+        'w',
+        "New session…",
+        "choose the agent and the role it starts with",
+        Message::AgentRole(agent_roles::Message::NewHere),
+    )
+    .glyph("+");
+    menu.entries
+        .insert(remote.unwrap_or(menu.entries.len()), entry);
+    menu
 }
 
 /// `rows` say which of the `agents` are installed and connected; `request`

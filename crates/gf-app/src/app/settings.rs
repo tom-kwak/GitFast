@@ -46,6 +46,8 @@ impl App {
                 self.refresh_settings_page(false),
             ])
         } else {
+            // Back to the window that sent the user here, as things are now.
+            self.refresh_new_session();
             self.restore_focus()
         }
     }
@@ -111,7 +113,9 @@ impl App {
     /// still has each account's token.
     fn refresh_settings_page(&mut self, check_access: bool) -> Task<Message> {
         let (servers, ssh) = self.servers_in_use();
+        let roles = self.roles();
         let page = &mut self.settings_page;
+        page.roles = roles;
         page.probe_generation += 1;
         let generation = page.probe_generation;
         page.servers = servers;
@@ -431,6 +435,10 @@ impl App {
                 Task::none()
             }
             M::AgentHook(key, install) => self.ask_agent_hook(key, install),
+            M::NewRole => self.new_role_dialog(None),
+            M::CopyRole(id) => self.new_role_dialog(Some(&id)),
+            M::EditRole(id) => self.edit_role_dialog(&id),
+            M::DeleteRole(id) => self.delete_role_dialog(&id),
             M::ToggleCopyIncluded => {
                 let on = !self.settings.worktrees.copy_included;
                 self.settings.worktrees.copy_included = on;

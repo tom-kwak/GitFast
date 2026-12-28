@@ -39,6 +39,9 @@ pub struct Record {
     /// agent's file changed after that was changed elsewhere.
     #[serde(default)]
     pub seen: u64,
+    /// The role it was started with, to be given again when it goes on.
+    #[serde(default, skip_serializing_if = "Option::is_none")]
+    pub role: Option<crate::role::Assigned>,
 }
 
 impl Record {
@@ -192,7 +195,7 @@ impl History {
     }
 
     /// A session got a prompt: it goes first, forgotten before or not. One seen before keeps its
-    /// folder, and its title unless `record` has the agent's own.
+    /// folder and the role it began with, and its title unless `record` has the agent's own.
     pub fn prompted(&mut self, mut record: Record) {
         if !valid_session(&record.session) {
             return;
@@ -204,6 +207,7 @@ impl History {
         {
             let old = self.sessions.remove(i);
             record.cwd = old.cwd;
+            record.role = old.role;
             record.transcript = record.transcript.or(old.transcript);
             if !record.titled && !old.title.is_empty() {
                 record.title = old.title;
@@ -298,7 +302,22 @@ mod tests {
             transcript: None,
             used,
             seen: used,
+            role: None,
         }
+    }
+
+    #[test]
+    fn a_session_keeps_the_role_it_began_with() {
+        let role = |text: &str| Some(crate::role::Assigned::written(text));
+        let mut h = History::default();
+        let mut first = record("a", "first", 1);
+        first.role = role("Review.");
+        h.prompted(first);
+        let mut again = record("a", "second", 2);
+        again.role = role("Something else.");
+        h.prompted(again);
+        h.prompted(record("a", "third", 3));
+        assert_eq!(h.find("claude", "a").expect("a").role, role("Review."));
     }
 
     fn ids(h: &History) -> Vec<&str> {

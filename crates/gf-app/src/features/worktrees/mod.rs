@@ -463,6 +463,8 @@ pub enum Action {
     StartAgent(Option<&'static str>),
     /// The start menu with its past agent sessions, to continue one.
     Sessions,
+    /// The window that starts an agent with a role.
+    NewSession,
 }
 
 /// Requests to the app. Removing and locking are confirmed there.
@@ -495,6 +497,8 @@ pub enum Output {
         path: PathBuf,
         key: &'static str,
     },
+    /// Open the "New session" window for the tree at this path.
+    NewSession(PathBuf),
     /// Continue `session` of agent `key` in the tree at `path`, or show the
     /// shell it still runs in.
     ResumeAgent {
@@ -1004,6 +1008,12 @@ impl State {
             .collect()
     }
 
+    /// The branch or folder of the tree at `path`, as its card names it.
+    pub fn place_of(&self, path: &Path) -> Option<String> {
+        let card = self.cards.iter().find(|c| c.tree.path == path);
+        card.map(Card::name)
+    }
+
     /// Takes the agents a card can start. Returns whether that changed.
     pub fn set_starters(&mut self, keys: Vec<&'static str>) -> bool {
         if keys == self.starters {
@@ -1058,7 +1068,15 @@ impl State {
                 .logo(key)
             })
             .collect();
-        entries.extend(sessions::recent(path, past, entries.len()));
+        // The agents and the sessions are numbered; this one is not.
+        let agents = entries.len();
+        entries.push(Entry::item(
+            'w',
+            "New session…",
+            "choose the agent and the role it starts with",
+            Message::Act(Action::NewSession),
+        ));
+        entries.extend(sessions::recent(path, past, agents));
         Menu {
             title: format!("Start agent in {title}"),
             entries,
@@ -1188,6 +1206,7 @@ impl State {
                     menu: self.start_menu(card.name(), &path),
                 },
             },
+            Action::NewSession if readable => Output::NewSession(path),
             Action::Sessions if !readable => return None,
             Action::Sessions => Output::Menu {
                 show: None,
@@ -1338,6 +1357,12 @@ impl State {
             Action::Agent,
         );
         add(
+            'w',
+            "new session with a role…",
+            "choose the agent and the role it starts with",
+            Action::NewSession,
+        );
+        add(
             'v',
             "view agent's last turn",
             "the files its last answer changed",
@@ -1419,6 +1444,7 @@ impl State {
                 });
             }
             Key::Char('s') => return act(Action::StartAgent(None)),
+            Key::Char('w') => return act(Action::NewSession),
             Key::Char('r') => return act(Action::Sessions),
             Key::Char('v') => return act(Action::AgentTurn),
             Key::Char('f') => return act(Action::Reveal),
@@ -3143,6 +3169,7 @@ mod tests {
                 transcript: None,
                 used: 1000 - i,
                 seen: 1000 - i,
+                role: None,
             });
         }
     }
@@ -3182,10 +3209,10 @@ mod tests {
             panic!("a menu");
         };
         let shown = labels(&menu);
-        assert_eq!(shown.len(), 1 + 10, "the latest ones");
-        assert_eq!(shown[..2], ["1 Claude", "2 task 0"]);
-        assert_eq!(shown[8..], ["9 task 7", "  task 8", "  task 9"]);
-        let Entry::Item { on, .. } = &menu.entries[2] else {
+        assert_eq!(shown.len(), 2 + 10, "the latest ones");
+        assert_eq!(shown[..3], ["1 Claude", "w New session…", "2 task 0"]);
+        assert_eq!(shown[9..], ["9 task 7", "  task 8", "  task 9"]);
+        let Entry::Item { on, .. } = &menu.entries[3] else {
             panic!("a session");
         };
         let u = s.update(on.clone());
@@ -3199,7 +3226,7 @@ mod tests {
         let Entry::Item {
             remove: Some(remove),
             ..
-        } = &menu.entries[2]
+        } = &menu.entries[3]
         else {
             panic!("a session has a cross");
         };
@@ -3278,6 +3305,7 @@ mod tests {
             address: Some(format!("claude@x#{shell}")),
             elsewhere: false,
             started_by: None,
+            role: None,
         }
     }
 
@@ -3435,6 +3463,7 @@ mod tests {
                 transcript: None,
                 used: 1000 - i as u64,
                 seen: 1000 - i as u64,
+                role: None,
             });
         }
         s.set_sessions(&Arc::new(history), &Arc::default());
@@ -3474,6 +3503,7 @@ mod tests {
             transcript: None,
             used,
             seen: used,
+            role: None,
         };
         let mut history = History::default();
         history.prompted(session("ours", "in gf", "/a", 20));
@@ -3490,7 +3520,13 @@ mod tests {
         assert_eq!(
             labels(&menu),
             // Used outside gf after gf's last prompt: that counts.
-            ["1 Claude", "2 in gf", "3 newer", "4 older"]
+            [
+                "1 Claude",
+                "w New session…",
+                "2 in gf",
+                "3 newer",
+                "4 older"
+            ]
         );
         let marked: Vec<_> = menu
             .entries

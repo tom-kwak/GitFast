@@ -1,8 +1,10 @@
 //! The terminal cards of the active tab: another shell, showing one, and
 //! closing one (asking first while a program runs in it).
 
+use std::path::Path;
 use std::time::Duration;
 
+use gf_agent::role::Prepared;
 use gf_core::model::RepoId;
 use iced::Task;
 
@@ -54,6 +56,84 @@ impl App {
             .open(&launch(&tab.repo, &self.tokens, &self.settings, socket))
     }
 
+    /// What is typed to run the program of `provider`.
+    pub(super) fn agent_program(&self, provider: &gf_agent::Provider) -> Option<String> {
+        // Tests run something else in its place.
+        #[cfg(test)]
+        if let Some(stand_in) = &self.agent_starts.stand_in {
+            return Some(stand_in.clone());
+        }
+        provider.programs.first().map(|p| (*p).to_owned())
+    }
+
+    /// Starts the agent `key` in a new shell of the active tab.
+    fn run_agent(&mut self, key: &'static str, role: Option<&Prepared>) -> Task<Message> {
+        let Some(provider) = gf_agent::provider::find(key) else {
+            return Task::none();
+        };
+        let Some(program) = self.agent_program(provider) else {
+            return Task::none();
+        };
+        let (line, role) = match role {
+            Some(prepared) => self.role_line(provider, &program, prepared),
+            None => (program, None),
+        };
+        if self.settings.terminal.last_agent.as_deref() != Some(key) && !self.tabs.is_empty() {
+            self.settings.terminal.last_agent = Some(key.to_owned());
+            self.save_settings();
+        }
+        self.in_new_shell(role, |terminal, launch| {
+            terminal.spawn_running(launch, &line)
+        })
+    }
+
+    /// Continues `session` of the agent `key` in a new shell of the active
+    /// tab, in the folder it ran in.
+    fn resume_agent(
+        &mut self,
+        key: &'static str,
+        session: String,
+        cwd: &Path,
+        role: Option<&Prepared>,
+    ) -> Task<Message> {
+        let Some(provider) = gf_agent::provider::find(key) else {
+            return Task::none();
+        };
+        let Some(line) = provider.resume_line(&session) else {
+            return Task::none();
+        };
+        let (line, role) = match role {
+            Some(prepared) => self.role_line(provider, &line, prepared),
+            None => (line, None),
+        };
+        self.in_new_shell(role, |terminal, launch| {
+            terminal.spawn_resuming(launch, (key, session), cwd, &line)
+        })
+    }
+
+    /// Opens a shell for an agent in the active tab with `start`, remembering
+    /// the `role` it has.
+    fn in_new_shell(
+        &mut self,
+        role: Option<terminal::Role>,
+        start: impl FnOnce(&mut terminal::State, &terminal::Launch<'_>) -> Task<Message>,
+    ) -> Task<Message> {
+        let Some(tab) = self.tabs.get_mut(self.active) else {
+            self.flash(NoteKind::Info, "open a repository to start its terminal");
+            return Task::none();
+        };
+        self.typing = false;
+        self.terminal_focused = true;
+        let socket = self
+            .agent_socket_ready
+            .then_some(self.agent_socket.as_path());
+        let launch = launch(&tab.repo, &self.tokens, &self.settings, socket);
+        if let Some(role) = role {
+            tab.terminal.give_role(role);
+        }
+        start(&mut tab.terminal, &launch)
+    }
+
     pub(super) fn on_terminal_card(&mut self, m: terminal::Message) -> Task<Message> {
         match m {
             terminal::Message::ToggleList => {
@@ -66,6 +146,14 @@ impl App {
             }
             terminal::Message::ShowAgent(id) => return self.show_agent_shell(id),
             terminal::Message::ListMenu(id) => return self.shell_list_menu(id),
+            terminal::Message::Agent(key) => return self.run_agent(key, None),
+            terminal::Message::AgentAs { key, role } => return self.run_agent(key, Some(&role)),
+            terminal::Message::Resume {
+                key,
+                session,
+                cwd,
+                role,
+            } => return self.resume_agent(key, session, &cwd, role.as_deref()),
             _ => {}
         }
         let Some(tab) = self.tabs.get_mut(self.active) else {
@@ -99,26 +187,11 @@ impl App {
                 tab.terminal.divide(id, drag, &self.tokens);
                 Task::none()
             }
-            terminal::Message::Agent(key) => {
-                let Some(program) = gf_agent::provider::find(key).and_then(|p| p.programs.first())
-                else {
-                    return Task::none();
-                };
-                self.terminal_focused = true;
-                tab.terminal.spawn_running(&launch, program)
-            }
-            terminal::Message::Resume { key, session, cwd } => {
-                let Some(line) =
-                    gf_agent::provider::find(key).and_then(|p| p.resume_line(&session))
-                else {
-                    return Task::none();
-                };
-                self.terminal_focused = true;
-                tab.terminal
-                    .spawn_resuming(&launch, (key, session), &cwd, &line)
-            }
             // Done above, before the tab is borrowed.
-            terminal::Message::ShowAgent(_)
+            terminal::Message::Agent(_)
+            | terminal::Message::AgentAs { .. }
+            | terminal::Message::Resume { .. }
+            | terminal::Message::ShowAgent(_)
             | terminal::Message::ToggleList
             | terminal::Message::ListMenu(_) => Task::none(),
             terminal::Message::Select(id) => tab.terminal.select(id),

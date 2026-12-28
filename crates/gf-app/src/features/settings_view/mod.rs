@@ -11,6 +11,7 @@ mod appearance;
 use std::collections::{BTreeMap, BTreeSet};
 use std::path::{Path, PathBuf};
 
+use gf_agent::role::Role;
 use gf_config::{DEFAULT_CLONE_ROOT, JiraSettings, Settings};
 use gf_hosting::Account;
 use iced::widget::{Column, Row, button, column, container, row, space};
@@ -186,6 +187,8 @@ pub struct Page {
     pub editor_error: Option<String>,
     /// AGENTS: each agent and whether gf's hook is in its settings.
     pub agents: Vec<AgentRow>,
+    /// AGENTS: the roles an agent can be started with.
+    pub roles: Vec<Role>,
 }
 
 /// AGENTS: one agent CLI.
@@ -503,6 +506,13 @@ pub enum Message {
     /// Put gf's hook and MCP server into this agent's settings (`true`), or
     /// take them out (asks first).
     AgentHook(&'static str, bool),
+    /// Write a new role.
+    NewRole,
+    /// A new role that starts with this one's text.
+    CopyRole(String),
+    EditRole(String),
+    /// Asks first.
+    DeleteRole(String),
     /// Wait for the next ⌘ key press as this shortcut's key.
     ChangeKey(Action),
     /// Stop waiting for a key press.
@@ -545,7 +555,7 @@ pub fn view<'a>(t: &'a Tokens, p: Props<'a>) -> Element<'a, Message> {
         Section::Accounts => accounts(t, &p),
         Section::Appearance => appearance::view(t, &p.settings.appearance, p.system_dark),
         Section::Tools => tools(t, &p),
-        Section::Agents => agents(t, &p.page.agents, p.settings.terminal.notifications),
+        Section::Agents => agents(t, p.page, p.settings.terminal.notifications),
         Section::Keys => keys(t, p.page, p.keymap),
         Section::Confirmations => confirmations(t, p.settings),
         Section::Integrations => integrations(t, p.jira),
@@ -1253,9 +1263,44 @@ fn tools<'a>(t: &'a Tokens, p: &Props<'a>) -> Element<'a, Message> {
     .into()
 }
 
+/// AGENTS → ROLES: what an agent can be started as (New session…).
+fn roles<'a>(t: &'a Tokens, roles: &'a [Role]) -> Element<'a, Message> {
+    let new = widgets::text_button(t, "New role", None, Some(Message::NewRole));
+    let mut col = Column::new().spacing(6).push(next_heading(
+        t,
+        "ROLES",
+        Some("instructions for an agent as it starts · not a permission"),
+        Some(new),
+    ));
+    for role in roles {
+        let own = !gf_agent::role::is_builtin(&role.id);
+        let mut name = row![colored(t, role.name.as_str(), t.fg)]
+            .spacing(8)
+            .align_y(Alignment::Center);
+        if !own {
+            name = name.push(dim(t, "built in").size(t.small()));
+        }
+        let summary = dim(t, gf_agent::role::summary(&role.instructions)).size(t.small());
+        let about = column![name, summary].spacing(2).width(Length::Fill);
+        let about = widgets::tip(t, about, role.instructions.clone());
+        let id = &role.id;
+        let button = |label, message| widgets::text_button(t, label, None, Some(message));
+        let mut line = row![about, button("Duplicate", Message::CopyRole(id.clone()))]
+            .spacing(8)
+            .align_y(Alignment::Center);
+        if own {
+            line = line
+                .push(button("Edit", Message::EditRole(id.clone())))
+                .push(button("Delete", Message::DeleteRole(id.clone())));
+        }
+        col = col.push(line);
+    }
+    col.into()
+}
+
 /// AGENTS: per agent CLI, whether it is connected to gf, and
 /// the button that connects or disconnects it, its messages included.
-fn agents<'a>(t: &'a Tokens, rows: &'a [AgentRow], notify: bool) -> Element<'a, Message> {
+fn agents<'a>(t: &'a Tokens, page: &'a Page, notify: bool) -> Element<'a, Message> {
     use gf_agent::install::HookState;
     let mut col = Column::new().spacing(10).push(heading(
         t,
@@ -1263,7 +1308,7 @@ fn agents<'a>(t: &'a Tokens, rows: &'a [AgentRow], notify: bool) -> Element<'a, 
         Some("agents in gf's terminals show what they do and write to each other"),
         None,
     ));
-    for row in rows {
+    for row in &page.agents {
         let key = row.provider.key;
         // An agent gf no longer follows, with the hook of an older gf left
         // in its settings: only to take out.
@@ -1354,6 +1399,7 @@ fn agents<'a>(t: &'a Tokens, rows: &'a [AgentRow], notify: bool) -> Element<'a, 
         }
         col = col.push(details);
     }
+    col = col.push(roles(t, &page.roles));
     if crate::platform::notify::AVAILABLE {
         col = col.push(notifications(t, notify));
     }

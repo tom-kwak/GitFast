@@ -13,7 +13,7 @@ use super::ui_sweep::Ui;
 use super::*;
 use crate::features::settings_view::{AgentRow, Probe};
 
-fn row(key: &str) -> AgentRow {
+pub(super) fn row(key: &str) -> AgentRow {
     AgentRow {
         provider: gf_agent::provider::find(key).expect("provider"),
         file: PathBuf::from("settings.json"),
@@ -285,7 +285,7 @@ fn text_that_is_deleted_again_holds_nothing_back() {
 /// A line that runs `cat` as a program called `name`, at the empty prompt
 /// of an agent, and the folder that program is in.
 #[cfg(target_os = "macos")]
-fn stand_in(name: &str) -> (tempfile::TempDir, String) {
+pub(super) fn stand_in(name: &str) -> (tempfile::TempDir, String) {
     let bin = tempfile::tempdir().expect("folder");
     let program = bin.path().join(name);
     std::fs::copy("/bin/cat", &program).expect("copy");
@@ -981,6 +981,7 @@ mod starts {
             agent: agent.into(),
             task: "Fix the totals".into(),
             from: None,
+            role: None,
         }
     }
 
@@ -1075,6 +1076,100 @@ mod starts {
             };
             let _ = self.ui.send(Message::Agent(envelope)).await;
         }
+    }
+
+    fn start_as(branch: &str, agent: &str, role: &str) -> Tool {
+        match start(branch, agent) {
+            Tool::StartAgent {
+                branch,
+                agent,
+                task,
+                from,
+                ..
+            } => Tool::StartAgent {
+                branch,
+                agent,
+                task,
+                from,
+                role: Some(role.into()),
+            },
+            tool => tool,
+        }
+    }
+
+    #[test]
+    fn a_leader_starts_an_agent_with_a_role_it_names() {
+        with_two(async |mut two| {
+            let _bin = two.with_copilot();
+            let list = done(two.ask("claude", Tool::ListAgents).await);
+            assert!(list.contains(r#""roles":[{"name":"Reviewer""#), "{list}");
+
+            let unknown = two
+                .ask("claude", start_as("fix/a", "copilot", "poet"))
+                .await;
+            let Reply::Refused(why) = unknown else {
+                panic!("{unknown:?}");
+            };
+            assert!(why.contains("Reviewer, Tester, Implementer"), "{why}");
+            assert_eq!(two.ui.app.tabs.len(), 1, "no worktree for it");
+
+            done(
+                two.ask("claude", start_as("fix/a", "copilot", "reviewer"))
+                    .await,
+            );
+            let flash = two.ui.flash();
+            assert!(flash.contains("Copilot as Reviewer in fix/a"), "{flash}");
+            let shell = two.started("fix-a");
+            two.wake_until(shell, "its task", |two| two.messages(shell) == 2)
+                .await;
+            // Copilot reads it from a folder of gf's.
+            let folders = std::fs::read_dir(two.ui.app.paths.data_dir().join("roles"));
+            let file = folders
+                .expect("roles")
+                .flatten()
+                .map(|f| {
+                    f.path()
+                        .join(".github/instructions/gf-role.instructions.md")
+                })
+                .find(|file| file.is_file());
+            let file = std::fs::read_to_string(file.expect("the file")).expect("read");
+            assert!(file.contains("Review"), "{file}");
+            assert!(!two.screen(shell).contains("startedyouwiththerole"));
+
+            let prompt = r#","prompt":"<gf-message>","cwd":"/a""#;
+            two.copilot_hook(shell, "UserPromptSubmit", prompt).await;
+            let mut cards = two.ui.app.agent_cards.iter();
+            let card = cards.find(|c| c.shell == shell).expect("a card");
+            assert_eq!(card.role.as_deref(), Some("Reviewer"));
+            assert_eq!(card.started_by.as_deref(), Some("claude@main"));
+            let record = two.ui.app.agent_session("copilot", "w").expect("kept");
+            assert_eq!(
+                record.role.as_ref().and_then(|r| r.id.as_deref()),
+                Some("builtin-reviewer")
+            );
+        });
+    }
+
+    #[test]
+    fn a_role_no_file_can_give_goes_with_the_task() {
+        with_two(async |mut two| {
+            two.ui.app.settings_page.agents.push(row("antigravity"));
+            let (_bin, run) = stand_in("agy");
+            two.ui.app.agent_starts.stand_in = Some(run);
+            done(
+                two.ask("claude", start_as("fix/a", "antigravity", "Tester"))
+                    .await,
+            );
+            let shell = two.started("fix-a");
+            // One prompt: the role, then the work.
+            two.wake_until(shell, "its task", |two| two.messages(shell) == 2)
+                .await;
+            let text = two.screen(shell);
+            let role = text.find("startedyouwiththeroleTester").expect("the role");
+            let task = text.find("Fixthetotals").expect("the task");
+            assert!(role < task, "{text}");
+            assert_eq!(text.matches("</gf-message>").count(), 2, "{text}");
+        });
     }
 
     #[test]
@@ -1604,6 +1699,7 @@ mod starts {
                 agent: "copilot".into(),
                 task: "x".into(),
                 from: Some("nowhere".into()),
+                role: None,
             };
             let why = refusal(two.ask("claude", nowhere).await);
             assert!(why.contains("no branch `nowhere`"), "{why}");

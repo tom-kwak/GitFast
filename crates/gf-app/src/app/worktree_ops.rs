@@ -40,6 +40,7 @@ impl App {
             }
             Output::Agent(shell) => self.show_card_agent(shell),
             Output::StartAgent { path, key } => self.start_agent_in(path, key),
+            Output::NewSession(path) => self.open_new_session(path),
             Output::ResumeAgent { path, key, session } => self.resume_agent_in(path, key, session),
             Output::ForgetSession { path, key, session } => {
                 self.forget_agent_session_dialog(path, key, session)

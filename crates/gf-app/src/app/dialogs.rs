@@ -234,6 +234,13 @@ pub enum Purpose {
         at: Option<iced::Point>,
     },
     /// Continue this session of agent `key` in a shell of the tree at `path`.
+    /// Continue a session whose role could not be prepared, without that.
+    ResumeWithoutRole(super::agent_roles::Resume),
+    /// Save the role in the dialog: the user's role `id`, or a new one.
+    SaveRole {
+        id: Option<String>,
+    },
+    DeleteRole(String),
     ResumeAgentSession {
         path: std::path::PathBuf,
         key: &'static str,
@@ -341,6 +348,8 @@ pub struct Confirm {
     review: Vec<String>,
     checks: Vec<(String, bool)>,
     fields: Vec<(String, String, String)>,
+    /// A multi-line one: label, text, placeholder.
+    area: Option<(String, String, String)>,
     then: Purpose,
     /// ⌘Z can undo it.
     undoable: bool,
@@ -365,6 +374,7 @@ impl Confirm {
             review: Vec::new(),
             checks: Vec::new(),
             fields: Vec::new(),
+            area: None,
             then,
             undoable: false,
             skip: false,
@@ -389,6 +399,7 @@ impl Confirm {
             review: Vec::new(),
             checks: Vec::new(),
             fields: Vec::new(),
+            area: None,
             then,
             undoable: false,
             skip: false,
@@ -435,6 +446,17 @@ impl Confirm {
         self.fields.push((label.into(), value, placeholder.into()));
         self
     }
+
+    /// Adds a multi-line text to edit.
+    pub fn area(
+        mut self,
+        label: impl Into<String>,
+        text: String,
+        placeholder: impl Into<String>,
+    ) -> Self {
+        self.area = Some((label.into(), text, placeholder.into()));
+        self
+    }
 }
 
 impl App {
@@ -446,7 +468,8 @@ impl App {
         let skipped = c
             .key
             .is_some_and(|key| self.settings.confirm.is_skipped(key));
-        if c.fields.is_empty() && c.severity == Severity::Change && (c.skip || skipped) {
+        let input = !c.fields.is_empty() || c.area.is_some();
+        if !input && c.severity == Severity::Change && (c.skip || skipped) {
             let checks = c.checks.iter().map(|(_, v)| *v).collect();
             return self.run_purpose(c.then, Vec::new(), checks);
         }
@@ -455,6 +478,9 @@ impl App {
             .review(c.review);
         for (label, value, placeholder) in c.fields {
             dialog = dialog.field(label, value, placeholder);
+        }
+        if let Some((label, text, placeholder)) = c.area {
+            dialog = dialog.area(label, &text, placeholder);
         }
         for (label, value) in c.checks {
             dialog = dialog.check(label, value);
@@ -880,7 +906,8 @@ impl App {
         };
 
         // Validate before closing so the user can fix the input in place.
-        if let Some(error) = validate(&purpose, &values) {
+        let error = validate(&purpose, &values).or_else(|| self.role_error(&purpose, &values));
+        if let Some(error) = error {
             if let Some(d) = self.dialog.as_mut() {
                 d.error = Some(error);
             }
@@ -1266,10 +1293,18 @@ impl App {
                 key,
                 session,
                 cwd,
-            } => self.run_agent_in(
+            } => self.continue_session(super::agent_roles::Resume {
                 path,
-                crate::features::terminal::Message::Resume { key, session, cwd },
-            ),
+                key,
+                session,
+                cwd,
+            }),
+            Purpose::ResumeWithoutRole(resume) => self.resume_without_role(resume),
+            Purpose::SaveRole { id } => {
+                self.save_role_from(id.as_deref(), &values);
+                Task::none()
+            }
+            Purpose::DeleteRole(id) => self.forget_role(id),
             Purpose::SetIdentity => self.set_identity(value(0), value(1)),
             Purpose::Squash { repo, ids } => {
                 let message = super::advanced::commit_message(&value(0), &value(1));

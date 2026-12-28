@@ -292,6 +292,8 @@ impl App {
         let titled = own.is_some();
         let title = own.or_else(|| gf_agent::title::from_prompt(hook.prompt.as_deref()?));
         let now = now();
+        let mut tabs = self.tabs.iter();
+        let role = tabs.find_map(|t| t.terminal.role_of(shell, provider.key, &event.session));
         let record = Record {
             agent: provider.key.to_owned(),
             session: event.session.clone(),
@@ -304,9 +306,17 @@ impl App {
                 .map(|p| gf_agent::outside::conversation(provider, &event.session, p)),
             used: now,
             seen: now,
+            role,
         };
-        // One from outside gf keeps its name and folder.
-        let before = self.agent_session(&record.agent, &record.session).cloned();
+        // One from outside gf keeps its name and folder. A new one that the
+        // search of those found first has its role all the same.
+        let mut before = self.agent_session(&record.agent, &record.session).cloned();
+        let kept = &self.sessions.history;
+        if let Some(found) = &mut before
+            && kept.find(&record.agent, &record.session).is_none()
+        {
+            found.role.clone_from(&record.role);
+        }
         self.change_agent_sessions(
             before
                 .into_iter()

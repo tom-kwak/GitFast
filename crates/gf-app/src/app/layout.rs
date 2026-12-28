@@ -491,6 +491,7 @@ impl App {
         let modal: Option<Element<'_, Message>> = match modal {
             Some(Modal::Dialog(dialog)) => Some(dialog.view(t).map(Message::Dialog)),
             Some(Modal::Code(code)) => Some(code.view(cx).map(Message::CodeDialog)),
+            Some(Modal::NewSession(window)) => Some(window.view(t).map(Message::NewSession)),
             Some(Modal::Picker(picker)) => Some(picker.view(cx).map(Message::Picker)),
             Some(Modal::FindInFiles(find)) => Some(find.view(cx).map(Message::FindInFiles)),
             Some(Modal::Switcher(selected)) => Some(

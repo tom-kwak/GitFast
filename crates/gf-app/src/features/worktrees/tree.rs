@@ -351,6 +351,9 @@ impl State {
     }
 }
 
+/// Longest part of a role's name on an agent's line.
+const ROLE_COLS: usize = 18;
+
 /// How the rows of one card are drawn.
 #[derive(Clone, Copy)]
 struct RowLook {
@@ -407,7 +410,13 @@ fn agent_row<'a>(
     // kind had the name without one.
     let logo = widgets::agent_logo(t, a.key).map(|logo| logo.width(t.small()).height(t.small()));
     let number = a.number().map(str::to_owned);
-    let used = if logo.is_some() { 2 } else { 0 } + number.as_deref().map_or(0, |n| columns(n) + 1);
+    let role = a
+        .role
+        .as_deref()
+        .map(|role| format::truncate_columns(role, ROLE_COLS));
+    let used = if logo.is_some() { 2 } else { 0 }
+        + number.as_deref().map_or(0, |n| columns(n) + 1)
+        + role.as_deref().map_or(0, |r| columns(r) + 3);
     let status = match a.state {
         // Said, as the command alone reads as if it ran.
         AgentState::Asking if !a.status.is_empty() => format!("asks: {}", a.status),
@@ -422,6 +431,7 @@ fn agent_row<'a>(
         row![
             logo,
             number.map(|n| small_text(n, quiet(t.dim))),
+            role.map(|role| small_text(format!("{role} ·"), quiet(t.dim))),
             small_text(format::code_text(&status).into_owned(), status_color),
         ]
         .spacing(5)

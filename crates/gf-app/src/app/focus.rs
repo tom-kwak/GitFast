@@ -22,8 +22,8 @@ use crate::features::prompt::PROMPT_ID;
 use crate::features::prompt::parse::PromptCommand;
 use crate::features::sidebar::REFS_FILTER_ID;
 use crate::features::{
-    change_requests, code_view, conflict_view, dialog::Dialog, find_in_files, rebase_editor,
-    repo_picker, tab_list,
+    change_requests, code_view, conflict_view, dialog::Dialog, find_in_files, new_session,
+    rebase_editor, repo_picker, tab_list,
 };
 use crate::nav::{Key, Moved, Nav, Pane};
 use crate::repo_tab::RepoTab;
@@ -35,6 +35,7 @@ pub(super) enum Modal<'a> {
     Dialog(&'a Dialog<Purpose>),
     Code(&'a code_view::State),
     Settings,
+    NewSession(&'a new_session::State),
     Picker(&'a repo_picker::State),
     Switcher(usize),
     FindInFiles(&'a find_in_files::State),
@@ -109,6 +110,8 @@ impl App {
             Some(Modal::Code(code))
         } else if self.settings_open {
             Some(Modal::Settings)
+        } else if let Some(window) = &self.new_session {
+            Some(Modal::NewSession(window))
         } else if let Some(picker) = &self.picker {
             Some(Modal::Picker(picker))
         } else if let Some(selected) = self.switcher {
@@ -257,7 +260,7 @@ impl App {
     /// was typing there.
     pub(super) fn restore_focus(&self) -> Task<Message> {
         match self.modal() {
-            Some(Modal::Settings | Modal::Dialog(_)) => return Task::none(),
+            Some(Modal::Settings | Modal::Dialog(_) | Modal::NewSession(_)) => return Task::none(),
             Some(Modal::Code(_)) => return self.viewer_back(Viewer::Window),
             Some(Modal::Picker(_)) => return operation::focus(repo_picker::FILTER_ID),
             Some(Modal::FindInFiles(_)) => return operation::focus(find_in_files::INPUT_ID),
@@ -443,6 +446,9 @@ impl App {
         }
         if self.switcher.is_some() {
             return self.switcher_key(k);
+        }
+        if matches!(modal, Some(Modal::NewSession(_))) {
+            return self.new_session_key(&k);
         }
         if self.dialog.is_none() && self.picker.is_some() {
             return self.picker_key(k);

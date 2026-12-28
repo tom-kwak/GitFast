@@ -41,6 +41,8 @@ pub enum Tool {
         task: String,
         /// The branch a new one starts from; the caller's own when `None`.
         from: Option<String>,
+        /// The name of a saved or built-in role ([`crate::role`]).
+        role: Option<String>,
     },
     /// End an agent that the caller started.
     StopAgent {

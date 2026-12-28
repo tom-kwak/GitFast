@@ -1271,6 +1271,44 @@ fn wait_for<R: Read>(
     Ok((status.success(), said))
 }
 
+/// Whether the `--help` of the agent installed in `path` names `option`
+/// (blocking).
+pub(super) fn knows_option(provider: &gf_agent::Provider, path: &OsStr, option: &str) -> bool {
+    let Some(program) = provider.programs.iter().find_map(|p| find_program(p, path)) else {
+        return false;
+    };
+    let mut command = std::process::Command::new(program);
+    command
+        .arg("--help")
+        .env("PATH", path)
+        .stdin(std::process::Stdio::null())
+        .stdout(std::process::Stdio::piped())
+        .stderr(std::process::Stdio::null());
+    gf_core::tool_path::hide_console(&mut command);
+    let Ok(mut child) = command.spawn() else {
+        return false;
+    };
+    // Read while it writes: the text is longer than a pipe holds.
+    let out = child.stdout.take();
+    let said = std::thread::spawn(move || {
+        let mut said = String::new();
+        if let Some(out) = out {
+            let _ = out.take(1 << 18).read_to_string(&mut said);
+        }
+        said
+    });
+    let start = Instant::now();
+    while matches!(child.try_wait(), Ok(None)) {
+        if start.elapsed() >= VERSION_WAIT {
+            let _ = child.kill();
+            let _ = child.wait();
+            return false;
+        }
+        std::thread::sleep(Duration::from_millis(20));
+    }
+    said.join().is_ok_and(|said| said.contains(option))
+}
+
 /// The version of the agent installed in `path` (blocking); `None` when it
 /// is not there or does not say.
 fn version(provider: &gf_agent::Provider, path: &OsStr) -> Option<gf_agent::provider::Version> {
@@ -1370,6 +1408,7 @@ mod tests {
             address: None,
             elsewhere: false,
             started_by: None,
+            role: None,
         }
     }
 

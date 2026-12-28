@@ -146,6 +146,9 @@ impl AgentCard {
                 vec![(format!("none: {}", self.unnamed()), Part::Dim)],
             );
         }
+        if let Some(role) = &self.role {
+            add("Role", vec![(role.clone(), Part::Strong)]);
+        }
         if let Some(leader) = &self.started_by {
             add("Started by", vec![(leader.clone(), Part::Dim)]);
         }
@@ -205,6 +208,7 @@ mod tests {
             address: None,
             elsewhere: false,
             started_by: None,
+            role: None,
         }
     }
 

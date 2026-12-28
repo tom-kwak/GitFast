@@ -270,9 +270,9 @@ gf 셸의 에이전트가 제공자와 관계없이(Claude ↔ Codex ↔ Copilot
 
 | 도구 | 동작 |
 |---|---|
-| `list_agents` | 주소(`codex@feature/payment`, 겹치면 `#2`. 카드에서 복사하는 이름과 같음), 작업 이름, 상태. 워크트리가 있는 브랜치와 띄울 수 있는 에이전트도 |
+| `list_agents` | 주소(`codex@feature/payment`, 겹치면 `#2`. 카드에서 복사하는 이름과 같음), 작업 이름, 상태. 워크트리가 있는 브랜치, 띄울 수 있는 에이전트, 역할(이름과 첫 줄, 30개까지)도 |
 | `send_message(to, message, reply_to?)` | gf에 맡기고 바로 반환. 결과에 지금 전달·비면 전달·사용자 답 대기를 적음 |
-| `start_agent(branch, agent, task, from?)` | 브랜치의 워크트리에서 다른 에이전트를 띄워 일을 맡김(§12.7) |
+| `start_agent(branch, agent, task, from?, role?)` | 브랜치의 워크트리에서 다른 에이전트를 띄워 일을 맡김(§12.7) |
 | `stop_agent(agent)` | 자기가 띄운 에이전트를 끝냄(§12.7) |
 
 - 답을 기다리는 도구는 두지 않습니다. 서로 기다리다 멈출 수 있고 Codex의 도구 제한 시간은 기본 60초입니다. 보낸 쪽은 턴을 끝내고, 답이 오면 gf가 깨웁니다.
@@ -374,11 +374,12 @@ Another AI agent sent you this through gf. The user lets you answer it with gf's
 
 ### 12.7 다른 에이전트 띄우기 (`start_agent`)
 
-에이전트(리더)가 `start_agent(branch, agent, task, from?)`를 부르면 gf가 워크트리를 만들고, 그 탭의 셸에서 다른 에이전트를 띄워 일을 맡기고, 맡긴 일을 한 턴마다 마지막 답을 리더에게 보냅니다(`gf-app/src/app/agent_starts.rs`).
+에이전트(리더)가 `start_agent(branch, agent, task, from?, role?)`를 부르면 gf가 워크트리를 만들고, 그 탭의 셸에서 다른 에이전트를 띄워 일을 맡기고, 맡긴 일을 한 턴마다 마지막 답을 리더에게 보냅니다(`gf-app/src/app/agent_starts.rs`).
 
 - **묻지 않고 만듭니다**(사용자 결정). 확인 다이얼로그 규칙의 예외입니다: 지우거나 바꾸는 것이 없고, `[ Connect ]` 창이 미리 알립니다. 상태줄에 누가 무엇을 띄웠는지 적습니다. gf는 만든 워크트리를 스스로 지우지 않습니다.
 - **띄운 에이전트는 사용자의 CLI 설정을 그대로 따릅니다**(사용자 결정). gf는 권한 옵션을 붙이지 않습니다. 대가: Claude의 `defaultMode`가 `bypassPermissions`이면 띄운 Claude는 아무것도 묻지 않으므로, 샌드박스 안의 Codex도 제한 없는 Claude를 띄울 수 있습니다.
 - 한도: 리더마다 동시에 3개. 세션이 아니라 **셸**로 셉니다. `/clear`로 세션이 바뀌면 한도가 풀리기 때문입니다. 띄워진 에이전트는 다른 에이전트를 띄우지 못합니다.
+- `role`은 저장했거나 기본으로 있는 역할의 **이름**만 받습니다(§13). 긴 글은 `task`가 이미 나르고, 사용자가 만든 이름이어야 화면에서 무엇을 받았는지 알 수 있습니다. 모르는 이름은 목록과 함께 거절합니다. 역할 파일은 워크트리를 만들기 전, 도구에 답하기 전에 쓰므로 실패하면 호출 자체가 거절되고 아무것도 만들지 않습니다.
 - 브랜치에 워크트리가 있으면 거기서, 없으면 만들어서 띄웁니다. 새 브랜치는 `from`에서, 없으면 리더의 브랜치에서 시작합니다. 폴더는 gf가 정하고 에이전트는 고르지 못합니다.
 - 도구는 5초 안에 답해야 하므로(`REPLY_TIMEOUT`) 갈 곳만 확인하고 바로 답합니다. 그 뒤의 실패는 리더에게 gf 이름의 알림(`Post::notify`, `from="gf"`)으로 갑니다. 이 알림은 6번 한도에 세지 않습니다.
 - **화면과 포커스는 그대로 둡니다**(`OpenView::Behind`, `spawn_behind`). 사용자가 입력하는 중일 수 있습니다. 대신 셸을 찾을 수 있게 합니다: 새로 연 탭은 사용자가 직접 띄운 때처럼 터미널을 보이는 상태로 두고(그 탭으로 가면 바로 보임), 보고 있는 탭이나 이미 셸이 있는 탭에는 TERMINAL 탭만 더합니다.
@@ -412,3 +413,50 @@ Another AI agent sent you this through gf. The user lets you answer it with gf's
 - 대화 탭: 메인 영역의 `+` 메뉴에서 열어 읽기, 사용자가 직접 보내기, 대화 중지
 - 실제 왕복은 Claude 두 세션(2.1.358)과 Antigravity 두 세션(1.6.4)으로 macOS에서 확인했습니다. Claude와 Antigravity 사이도 양방향으로 확인했습니다. `agy --server`에서의 호출은 확인하지 않았습니다. 이 왕복은 본문을 바로 입력하기 전의 방식이었습니다. 바로 입력하는 방식은 테스트 앱에서 Claude ↔ Claude, Claude ↔ Codex, Codex ↔ Copilot 왕복으로 확인했고, Antigravity는 받는 쪽(빈 입력창 인식, 16KB 본문 제출)만 확인했습니다. Windows는 확인하지 않았습니다.
 - 셸 입력을 대신할 후보: Claude의 메시지 소켓(`CLAUDE_CODE_MESSAGING_SOCKET`), `codex queue --thread <id>`. 제공자마다 따로 만들어야 해서 쓰지 않습니다.
+
+## 13. 에이전트 역할
+
+역할은 이름과 지시문이며 제공자와 무관합니다. 에이전트를 시작할 때 고릅니다: WORKTREES의 시작 메뉴·카드 동작·`+` 메뉴의 `New session…`(`w`), 또는 `start_agent`의 `role`(§12.7). **권한이 아닙니다**: 에이전트에게 하는 말일 뿐이므로 안전장치처럼 적지 않습니다. 한 번에 시작하는 에이전트 행은 역할 없이 그대로입니다(사용자 결정).
+
+- 저장은 전역(`settings.toml`의 `roles`)이고 저장소에서 읽지 않습니다. 저장 위치는 `app/roles.rs`만 압니다(로컬 저장소로 옮길 예정). 세션은 역할의 `id`를 기억하므로 이름을 바꿔도 같은 역할입니다.
+- 기본 역할(`builtin-*`, `gf_agent::role`)은 저장하지 않고 복제만 됩니다.
+- 지시문 파일은 `<data>/roles`와 Codex 폴더에만 씁니다. **워크트리에는 쓰지 않습니다.** 직접 쓴 역할의 파일은 지우지 않고 쌓입니다.
+- **준비에 실패하면 역할 없이 조용히 시작하지 않습니다.** `New session` 창은 이유와 `Start without role`을 보이고, 이어가기는 확인을 묻고, `start_agent`는 거절합니다.
+
+### 13.1 전달
+
+| CLI | 방법 | 함정 |
+|---|---|---|
+| Claude (2.1.358) | `--append-system-prompt-file` | `--help`에 없는 옵션. 파일이 없으면 오류로 끝남. 세션은 시작 때의 시스템 프롬프트를 기록해, `--resume`에 다른 파일을 주거나 안 줘도 **처음 것이 남음**. `--system-prompt-snapshot off`를 주면 새로 넣은 것(없으면 없는 것)을 씀 |
+| Codex (0.180.0) | `<CODEX_HOME>/gf-role-*.config.toml`의 `developer_instructions`, `-p` | 아래 |
+| Copilot (1.0.129) | `COPILOT_CUSTOM_INSTRUCTIONS_DIRS`의 폴더에 `.github/instructions/gf-role.instructions.md`(`applyTo: "**"`) | 시작할 때마다 읽으므로 이어갈 때도 줘야 함. 폴더의 `AGENTS.md`는 읽지 않음 |
+| Antigravity (1.6.4) | 첫 메시지 `<gf-role>` | 지시문을 주는 옵션을 찾지 못함 |
+
+- Codex의 `-p` 주의:
+  - **없는 프로필은 말없이 무시합니다.** gf와 셸의 `CODEX_HOME`이 다르면(셸 설정 파일에서만 바꾼 경우) 역할이 조용히 빠집니다. gf는 hook을 등록한 폴더에 씁니다.
+  - 프로필의 `developer_instructions`는 `config.toml`의 것을 대신하므로, 사용자의 것을 앞에 붙여 씁니다.
+  - 폴더 신뢰 같은 선택을 Codex가 프로필 파일에 적으므로, 다시 쓸 때 다른 키를 남깁니다. 역할 세션에서 신뢰한 폴더는 다른 세션에서 다시 물을 수 있습니다.
+  - `-p`를 주면 TUI가 공유 서버(§3.4)를 쓰지 않습니다.
+  - 이어간 대화는 프로필과 상관없이 처음 받은 지시문을 씁니다.
+- 셸 줄은 `platform/shell.rs`가 만듭니다. 모르는 셸이면 모든 CLI가, fish이거나 데이터 폴더에 쉼표가 있으면 Copilot이 첫 메시지 방식으로 바뀝니다(목록 변수를 이어 붙이지 못함).
+- 첫 메시지 방식은 메시지처럼(§12.3) 빈 입력창이 보일 때 넣고, 20초가 지나면 사용자에게 알립니다. `gf-role`도 `title::NOTICE_TAGS`에 있고 `mail::harmless`가 태그를 막습니다.
+- `start_agent`가 첫 메시지 방식이면 역할과 과제를 **한 프롬프트**로 넣습니다(`Post::hand_as`). 따로 넣으면 순서가 엇갈리거나 결과 보고의 과제 번호가 역할에 붙습니다.
+
+### 13.2 기억과 이어가기
+
+- 세션 기록에는 역할의 `id`, 이름, **받은 지시문**을 함께 남기고, 처음 것을 바꾸지 않습니다.
+- 셸의 역할(`features/terminal/role.rs`)은 그 셸에서 gf가 띄운 프로그램의 것입니다. 프롬프트로 돌아간 뒤 손으로 띄운 에이전트에는 없고, 첫 메시지로 넣은 역할은 `/clear` 뒤의 세션에 없습니다.
+
+| 이어갈 때 | Claude | Codex·첫 메시지 | Copilot |
+|---|---|---|---|
+| 직접 쓴 역할 | 같은 글을 다시 | 대화에 이미 있음 | 같은 글을 다시 |
+| 저장한 역할을 고침 | `--system-prompt-snapshot off`로 새 글. 옵션이 `--help`에 없는 버전이면 옛 글과 알림 | 옛 글과 알림 | 새 글 |
+| 역할을 지움 | snapshot을 꺼서 뺌. 못 하면 남고 알림 | 남고 알림 | 빠지고 알림 |
+
+### 13.3 확인한 것
+
+2026-12-28, macOS, 임시 `HOME`·설정 폴더에서 가짜 API 서버로 요청 본문을 확인했습니다.
+
+- Claude(`-p` 모드): 파일이 시스템 프롬프트에 들어가고, 이어가기의 위 동작. **대화형 화면의 `--resume`은 확인하지 않았습니다.**
+- Codex: 프로필이 developer 메시지가 되고, 위의 함정. Copilot: 지시문 파일이 시스템 프롬프트에 들어가고, 변수 없이 이어가면 빠짐.
+- 확인하지 않음: Antigravity(설정 폴더를 분리할 수 없음), 첫 메시지 문구를 실제 모델이 따르는지(§12.7처럼 거절될 수 있음), PowerShell과 fish의 셸 줄, Windows.

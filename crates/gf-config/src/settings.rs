@@ -44,6 +44,19 @@ pub struct Settings {
     /// `refresh`, …) → key in mac glyphs (`⌘⇧O`). See `gf-app`'s keymap.
     pub keys: BTreeMap<String, String>,
     pub updates: UpdateSettings,
+    /// The agent roles the user saved. Only gf-app's role module reads or
+    /// writes them.
+    #[serde(skip_serializing_if = "Vec::is_empty")]
+    pub roles: Vec<SavedRole>,
+}
+
+/// An agent role the user saved: a name and the instructions the agent gets.
+#[derive(Debug, Clone, Default, PartialEq, Eq, Serialize, Deserialize)]
+pub struct SavedRole {
+    /// Never changes: sessions remember their role by it.
+    pub id: String,
+    pub name: String,
+    pub instructions: String,
 }
 
 /// New versions of gf (Settings → VERSION).
@@ -239,6 +252,10 @@ pub struct TerminalSettings {
     /// with a boolean here.
     #[serde(skip_serializing)]
     pub agent_notices: Option<String>,
+    /// The agent the user started last (its provider's key): a new session
+    /// is offered with it.
+    #[serde(skip_serializing_if = "Option::is_none")]
+    pub last_agent: Option<String>,
 }
 
 /// Default scrollback of a shell, in lines.
@@ -259,6 +276,7 @@ impl Default for TerminalSettings {
             agent_guide_closed: false,
             notifications: true,
             agent_notices: None,
+            last_agent: None,
         }
     }
 }

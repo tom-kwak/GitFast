@@ -1170,6 +1170,16 @@ impl<P: Clone> Dialog<P> {
                     .placeholder(area.placeholder.as_str())
                     .padding(t.pad(5.0, 4.0))
                     .on_action(Message::Area)
+                    .key_binding(|key| {
+                        use iced::keyboard::{Key, key::Named};
+                        match key.key.as_ref() {
+                            // ⌘⏎ confirms (the app reads it): no newline.
+                            Key::Named(Named::Enter) if key.modifiers.command() => {
+                                Some(text_editor::Binding::Sequence(Vec::new()))
+                            }
+                            _ => text_editor::Binding::from_key_press(key),
+                        }
+                    })
                     .font(widgets::text_font(t))
                     .size(t.font_size)
                     .height(Length::Fixed(t.font_size * 9.0))

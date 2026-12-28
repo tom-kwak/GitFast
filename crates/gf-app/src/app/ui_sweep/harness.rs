@@ -808,6 +808,8 @@ pub(super) fn modal(app: &App) -> Option<&'static str> {
         Some("code dialog")
     } else if app.settings_open {
         Some("settings")
+    } else if app.new_session.is_some() {
+        Some("new session")
     } else if app.picker.is_some() {
         Some("picker")
     } else if app.find_in_files_open {

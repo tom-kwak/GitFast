@@ -25,6 +25,7 @@ pub mod menu;
 pub mod notify;
 pub mod quit;
 pub mod run_loop;
+pub mod shell;
 pub mod update;
 
 use std::path::{Path, PathBuf};

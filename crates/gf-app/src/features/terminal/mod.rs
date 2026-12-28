@@ -11,6 +11,7 @@ mod input;
 mod list;
 mod pace;
 mod place;
+mod role;
 mod scrollbar;
 
 pub use list::NEW_KEY;
@@ -30,6 +31,7 @@ use iced_term::{
 use crate::{platform, theme::Tokens};
 
 pub use place::{Label, Place, locate};
+pub use role::Role;
 
 /// Clicks on the list and the panel header.
 #[derive(Debug, Clone, PartialEq, Eq)]
@@ -71,6 +73,13 @@ pub enum Message {
         key: &'static str,
         session: String,
         cwd: PathBuf,
+        /// What the role it began with needs.
+        role: Option<Box<gf_agent::role::Prepared>>,
+    },
+    /// Start the agent `key` with a role.
+    AgentAs {
+        key: &'static str,
+        role: Box<gf_agent::role::Prepared>,
     },
     /// Show the agent's shell `id`, whichever tab it is in.
     ShowAgent(u64),
@@ -219,7 +228,7 @@ const MESSAGE_RETURNS: u8 = 5;
 /// typed: its closing tag, of which a narrow terminal may have wrapped the
 /// start, or what agents show in place of a long paste.
 fn ends_message(input: &str) -> bool {
-    let end = gf_agent::mail::END;
+    let ends = [gf_agent::mail::END, gf_agent::role::END];
     // `> ` is an empty input: a tag wrapped to its last character has no
     // space behind it.
     if input.trim_start() == ">" {
@@ -227,8 +236,8 @@ fn ends_message(input: &str) -> bool {
     }
     let input = input.trim_end();
     let last = input.split_whitespace().next_back().unwrap_or_default();
-    last.ends_with(end)
-        || (last.len() > 1 && end.ends_with(last))
+    ends.iter()
+        .any(|end| last.ends_with(end) || (last.len() > 1 && end.ends_with(last)))
         || (input.ends_with(']') && input.contains("[Paste"))
 }
 
@@ -276,6 +285,8 @@ pub struct Session {
     agent_number: Option<String>,
     /// What that agent says it works on, from its terminal title.
     agent_title: Option<String>,
+    /// The role the agent in it was started with.
+    role: Option<Role>,
     /// That title says the agent is at work ([`gf_agent::title::busy`]).
     title_busy: bool,
     /// What its agent last reported of itself, for one that does so to its
@@ -451,6 +462,9 @@ impl Session {
             }
             self.agent_title = None;
             self.title_busy = false;
+            if let Some(role) = &mut self.role {
+                role.at_shell();
+            }
             // Killed, it had no time to take its report back: the next agent
             // here must not show it.
             self.status = None;
@@ -463,6 +477,9 @@ impl Session {
         let program = self.agent_program().map(|p| p.key);
         if let Some(resumed) = &mut self.resumed {
             resumed.ran |= program == Some(resumed.key);
+        }
+        if let (Some(role), Some(program)) = (&mut self.role, program) {
+            role.runs(program);
         }
         true
     }
@@ -661,6 +678,8 @@ impl Session {
             .then(|| self.turn.changes())
             .flatten();
         let (steps, step_count) = agent.steps();
+        let role = self.role.as_ref();
+        let role = role.and_then(|r| r.label(agent.provider.key, Some(&agent.id)));
         let recap = Recap {
             asked: agent.prompt.clone(),
             answer: agent
@@ -688,6 +707,7 @@ impl Session {
             address: None,
             elsewhere: false,
             started_by: None,
+            role,
         })
     }
 
@@ -735,6 +755,7 @@ impl Session {
             address: None,
             elsewhere: false,
             started_by: None,
+            role: self.role.as_ref().and_then(|r| r.label(provider.key, None)),
         })
     }
 
@@ -1008,6 +1029,8 @@ pub struct State {
     pub status: Option<String>,
     /// The input method is composing (its ⏎ / Esc are its own).
     pub composing: bool,
+    /// The role of the agent that the next shell is started for.
+    next_role: Option<Role>,
 }
 
 /// Where a divider drag started: the shells either side, their widths and
@@ -1280,6 +1303,7 @@ impl State {
         split: Option<(u64, usize)>,
     ) -> Task<M> {
         self.show(launch.in_tab);
+        let role = self.next_role.take();
         match start(launch, folder, layout) {
             Ok(term) => {
                 let id = term.id;
@@ -1309,6 +1333,7 @@ impl State {
                         agent: None,
                         agent_number: None,
                         agent_title: None,
+                        role,
                         title_busy: false,
                         status: None,
                         reported_turn: None,
@@ -1816,6 +1841,12 @@ impl State {
         if let Some(resumed) = s.resumed.as_mut().filter(|r| r.key == provider.key) {
             resumed.ran = true;
         }
+        if event.subagent.is_none()
+            && event.kind != gf_agent::EventKind::SessionEnded
+            && let Some(role) = &mut s.role
+        {
+            role.heard(provider.key, &event.session);
+        }
         if event.kind == gf_agent::EventKind::SessionEnded {
             let removed = s
                 .agent
@@ -2167,6 +2198,49 @@ impl State {
             s.draft = Draft::Empty;
             s.message = Pending::Typed;
         }
+    }
+
+    /// The next shell is started for an agent with this role.
+    pub fn give_role(&mut self, role: Role) {
+        self.next_role = Some(role);
+    }
+
+    /// The role of the agent in shell `id` that goes with its `session`.
+    pub fn role_of(&self, id: u64, agent: &str, session: &str) -> Option<gf_agent::role::Assigned> {
+        let role = self.session(id)?.role.as_ref()?;
+        role.of_session(agent, session).cloned()
+    }
+
+    /// The shells whose role gf has still to type: the shell, what to type,
+    /// since when, and whether the user was told that it waits.
+    pub fn unsent_roles(&self) -> impl Iterator<Item = (u64, &str, Instant, bool)> {
+        self.sessions.iter().filter_map(|s| {
+            let unsent = s.role.as_ref()?.unsent()?;
+            Some((s.id, unsent.text.as_str(), unsent.since, unsent.told))
+        })
+    }
+
+    /// The role of shell `id` waits and the user was told, or it was typed
+    /// (`sent`).
+    pub fn role_waited(&mut self, id: u64, sent: bool) {
+        let role = self.sessions.iter_mut().find(|s| s.id == id);
+        if let Some(role) = role.and_then(|s| s.role.as_mut()) {
+            if sent {
+                role.sent();
+            } else {
+                role.tell();
+            }
+        }
+    }
+
+    /// Takes away the roles that were not typed before their agent ended,
+    /// and returns their names.
+    pub fn roles_missed(&mut self) -> Vec<String> {
+        let missed = self.sessions.iter_mut().filter_map(|s| {
+            let role = s.role.take_if(|r| r.missed())?;
+            Some(role.name().to_owned())
+        });
+        missed.collect()
     }
 
     /// Whether a message typed into shell `id` still waits for its Return.
