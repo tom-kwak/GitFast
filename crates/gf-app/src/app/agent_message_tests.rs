@@ -4,26 +4,14 @@
 use std::time::{Duration, Instant};
 
 use gf_agent::call::{Call, Caller, Replier, Reply, Tool};
-use gf_agent::install::HookState;
 use gf_agent::register::ServerState;
 use iced_term::BackendCommand;
 use iced_term::Event::BackendCall;
 
+use super::agent_role_tests::row;
 use super::ui_sweep::Ui;
 use super::*;
-use crate::features::settings_view::{AgentRow, Probe};
-
-pub(super) fn row(key: &str) -> AgentRow {
-    AgentRow {
-        provider: gf_agent::provider::find(key).expect("provider"),
-        file: PathBuf::from("settings.json"),
-        found: true,
-        hook: Probe::Known(HookState::Installed("gf-agent-hook".into())),
-        after_install: None,
-        additional_hook_file: None,
-        messages: Probe::Known(ServerState::Registered("gf-agent-mcp".into())),
-    }
-}
+use crate::features::settings_view::Probe;
 
 /// The shell that `shortcut` opens.
 async fn open_shell(ui: &mut Ui, shortcut: Shortcut) -> u64 {

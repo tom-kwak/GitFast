@@ -495,6 +495,11 @@ fn a_handle_with_an_io_error_is_opened_anew() {
 /// The variable that makes [`another_process`] one of the other gfs.
 const CHILD: &str = "GF_STORE_CHILD";
 const WRITES: u64 = 50;
+/// For writers that never rest: the one that just wrote often gets the lock
+/// again before those that wait look, which on a slow disk kept one waiting
+/// for longer than gf does. gf writes now and then, and keeps for its next
+/// write what found the store busy.
+const PATIENT: Duration = Duration::from_secs(60);
 
 /// Run by the tests below as a process of its own; nothing by itself.
 #[test]
@@ -503,7 +508,7 @@ fn another_process() {
         return;
     };
     let dir = PathBuf::from(std::env::var_os("GF_STORE_DIR").expect("dir"));
-    let store = Store::new(dir.join("store.redb"));
+    let store = Store::with_timeout(dir.join("store.redb"), PATIENT);
     if job == "hold" {
         let held: Result<(), StoreError> = store.write(|tx| {
             tx.put(&ROWS, &pair("held", "1"), &value(1))?;
@@ -544,7 +549,7 @@ impl Drop for Other {
 #[test]
 fn processes_writing_at_once_lose_nothing() {
     let dir = tempfile::tempdir().expect("dir");
-    let store = Store::new(dir.path().join("store.redb"));
+    let store = Store::with_timeout(dir.path().join("store.redb"), PATIENT);
     let mut others = [Other::start(dir.path(), "x"), Other::start(dir.path(), "y")];
     for i in 0..WRITES {
         put(&store, &pair("z", &i.to_string()), i).expect("put");

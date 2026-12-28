@@ -159,7 +159,9 @@ mod tests {
 
     /// gf just started, with these agents installed in `home`.
     async fn with_installed(home: &Path, programs: &[&str]) -> Ui {
-        for name in ["gf-agent-hook", "gf-agent-mcp"] {
+        // gf looks for the server by the name programs have on this system.
+        let server = format!("gf-agent-mcp{}", std::env::consts::EXE_SUFFIX);
+        for name in ["gf-agent-hook", &server] {
             std::fs::write(home.join(name), name).expect("shipped");
         }
         let bin = home.join("bin");
@@ -275,7 +277,7 @@ mod tests {
 
     #[tokio::test]
     async fn an_agent_just_connected_starts_once_gf_has_seen_it_so() {
-        use super::super::agent_message_tests::row;
+        use super::super::agent_role_tests::row;
         use crate::features::new_session::Message as Window;
         use gf_agent::install::HookState;
 

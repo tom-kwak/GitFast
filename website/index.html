@@ -141,11 +141,11 @@
           </div>
         </div>
         <ol class="flow three">
-          <li><b>It hands out the work</b>One agent has up to three others at work. gf makes the worktrees and opens each in a tab, without taking you away from yours.</li>
+          <li><b>It hands out the work</b>One agent has up to three others at work. Each can have a role, such as Tester. gf makes the worktrees and opens each in a tab, without taking you away from yours.</li>
           <li><b>They write to each other</b>Claude can ask Codex, and the answer comes back by itself. After six messages without you, gf asks whether they may go on.</li>
           <li><b>The results come back</b>Each answer goes to the agent that asked, with a list of the files that changed. The branches stay for you to compare and merge.</li>
         </ol>
-        <p class="fine">Enabling an agent in Settings → AGENTS allows this; gf does not ask again for each start. A started agent has the permissions of your own settings for its CLI, so one that you set to never ask does not ask here either. A message from another agent carries no permission of yours. <a href="docs.html#together">How agents work together</a></p>
+        <p class="fine">Connecting an agent in Settings → AGENTS allows this; gf does not ask again for each start. A started agent has the permissions of your own settings for its CLI, so one that you set to never ask does not ask here either. A message from another agent carries no permission of yours. <a href="docs.html#together">How agents work together</a></p>
       </div>
     </section>
 
@@ -164,14 +164,14 @@
           <figcaption>Claude Code in <code>feature/checkout</code> asks to run the tests. The cards show what the other agents work on and how they stand, and the list, the most pressing first, takes you to any of them.</figcaption>
         </figure>
         <ol class="keys">
-          <li><kbd>s</kbd><h3>Start one</h3><p>From a worktree’s card, in a new shell of that worktree. Or pick up a past session by its title, even one you ran in another terminal.</p></li>
+          <li><kbd>s</kbd><h3>Start one</h3><p>From a worktree’s card, in a new shell of that worktree. Give it a role, such as Reviewer, if you like. Agents that were open when you quit gf go on with their conversations at the next start.</p></li>
           <li><kbd>⌘⇧B</kbd><h3>Watch them all</h3><p>Every card lists its agents, with what each works on and how it stands: the tool it is running, the command it asks about, or the first line of its answer. Hover it to catch up: what you last asked, its answer and the files it changed.</p></li>
           <li><kbd>a</kbd><h3>Answer the one that asks</h3><p>Its tab is marked <code>?</code>. If gf is in the background, a macOS notification names it and a click takes you there. On Windows the taskbar button flashes.</p></li>
           <li><kbd>v</kbd><h3>Review its turn</h3><p>A diff of the files it changed between your prompt and its answer, apart from what was there before.</p></li>
           <li><kbd>c</kbd><h3>Compare with the base</h3><p>See everything the branch adds. The card warns you when another worktree changed the same files.</p></li>
           <li><kbd>m</kbd><h3>Merge and clean up</h3><p>The branch goes into its base. Tick one box to remove the worktree and the branch with it.</p></li>
         </ol>
-        <p class="fine">Connect an agent once in Settings → AGENTS. gf asks before it adds its hook and its MCP server to the agent’s settings, and outside gf they do nothing. Prompts and code stay in memory; only session ids, titles and folders are saved. <a href="docs.html#agents">How it works</a></p>
+        <p class="fine">Connect an agent once in Settings → AGENTS. gf asks before it adds its hook and its MCP server to the agent’s settings, and outside gf they do nothing. Prompts and code stay in memory; only session ids, titles, folders and roles are saved. <a href="docs.html#agents">How it works</a></p>
       </div>
     </section>
 

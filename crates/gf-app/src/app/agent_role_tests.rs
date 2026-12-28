@@ -4,15 +4,30 @@
 use crate::widgets::text_area;
 use std::sync::Arc;
 
+use gf_agent::install::HookState;
+use gf_agent::register::ServerState;
 use iced::widget::text_editor;
 
 use super::keyboard_tests::{chord, command_enter, press, ready_to_commit, strike};
 use super::ui_sweep::Ui;
 use super::*;
 use crate::features::new_session::{self, Choice};
-use crate::features::settings_view::roles;
+use crate::features::settings_view::{AgentRow, Probe, roles};
 use crate::features::{dialog, settings_view};
-use crate::nav::{Key, Nav};
+use crate::nav::Key;
+
+/// An agent that is installed and connected.
+pub(super) fn row(key: &str) -> AgentRow {
+    AgentRow {
+        provider: gf_agent::provider::find(key).expect("provider"),
+        file: PathBuf::from("settings.json"),
+        found: true,
+        hook: Probe::Known(HookState::Installed("gf-agent-hook".into())),
+        after_install: None,
+        additional_hook_file: None,
+        messages: Probe::Known(ServerState::Registered("gf-agent-mcp".into())),
+    }
+}
 
 fn text(text: &str) -> text_area::Action {
     text_editor::Action::Edit(text_editor::Edit::Paste(Arc::new(text.into()))).into()
@@ -246,7 +261,7 @@ fn text_is_deleted_and_taken_back_with_the_keys() {
         chord(&mut ui, Shortcut::Settings).await;
 
         // Those of New Session.
-        ui.app.settings_page.agents = vec![super::agent_message_tests::row("claude")];
+        ui.app.settings_page.agents = vec![row("claude")];
         let _ = ui.send(new_here(&ui)).await;
         window(&mut ui, new_session::Message::Role(Choice::Written)).await;
         let written = |ui: &Ui| {
@@ -284,7 +299,7 @@ fn command_enter_in_a_window_does_not_commit_behind_it() {
         assert_eq!(ui.fixture.repo.head(), head, "Settings");
         chord(&mut ui, Shortcut::Settings).await;
 
-        ui.app.settings_page.agents = vec![super::agent_message_tests::row("claude")];
+        ui.app.settings_page.agents = vec![row("claude")];
         let _ = ui.send(new_here(&ui)).await;
         window(&mut ui, new_session::Message::Role(Choice::Written)).await;
         command_enter(&mut ui).await;
@@ -307,7 +322,7 @@ fn the_window_leads_to_the_roles_or_to_the_agents_it_lacks() {
     with_ui(async |mut ui| {
         for found in [true, false] {
             let all = gf_agent::provider::ALL.into_iter().map(|p| {
-                let row = super::agent_message_tests::row(p.key);
+                let row = row(p.key);
                 settings_view::AgentRow { found, ..row }
             });
             ui.app.settings_page.agents = all.collect();
@@ -326,7 +341,7 @@ fn the_window_leads_to_the_roles_or_to_the_agents_it_lacks() {
 #[test]
 fn the_window_holds_start_back_until_a_written_role_is_complete() {
     with_ui(async |mut ui| {
-        ui.app.settings_page.agents = vec![super::agent_message_tests::row("claude")];
+        ui.app.settings_page.agents = vec![row("claude")];
         let _ = ui.send(new_here(&ui)).await;
         assert!(ui.app.new_session.is_some());
         window(&mut ui, new_session::Message::Role(Choice::Written)).await;
@@ -354,8 +369,8 @@ fn the_window_holds_start_back_until_a_written_role_is_complete() {
 #[test]
 fn the_menus_start_the_last_agent_with_enter_and_no_role() {
     use super::agent_message_tests::stand_in;
+    use crate::nav::Nav;
     with_ui(async |mut ui| {
-        let row = super::agent_message_tests::row;
         ui.app.settings_page.agents = vec![row("claude"), row("codex")];
         ui.app.state.last_agent = Some("codex".into());
         let main = ui.app.tabs[0].repo.cwd().to_path_buf();
@@ -386,7 +401,7 @@ fn the_menus_start_the_last_agent_with_enter_and_no_role() {
 #[test]
 fn the_window_is_worked_with_the_keys() {
     with_ui(async |mut ui| {
-        ui.app.settings_page.agents = vec![super::agent_message_tests::row("claude")];
+        ui.app.settings_page.agents = vec![row("claude")];
         let _ = ui.send(new_here(&ui)).await;
         // It opens on Role: its list, and past the roles to "Write your own…".
         let down = ui.app.roles().len() + 1;
@@ -419,7 +434,7 @@ fn the_list_of_the_window_scrolls_with_the_keys() {
     with_ui(async |mut ui| {
         ui.scrolls = true;
         save_roles(&mut ui, 8);
-        ui.app.settings_page.agents = vec![super::agent_message_tests::row("claude")];
+        ui.app.settings_page.agents = vec![row("claude")];
         let _ = ui.send(new_here(&ui)).await;
         press(&mut ui, Key::Space).await;
         let last = "Write your own…";
@@ -485,7 +500,6 @@ fn the_roles_of_settings_scroll_with_the_keys() {
 #[test]
 fn a_role_prepared_for_a_window_that_was_closed_starts_nothing() {
     with_ui(async |mut ui| {
-        let row = super::agent_message_tests::row;
         ui.app.settings_page.agents = vec![row("claude"), row("codex")];
         let reviewer = Choice::Saved("builtin-reviewer".into());
         let _ = ui.send(new_here(&ui)).await;
@@ -528,7 +542,7 @@ mod shells {
     use iced_term::BackendCommand;
     use iced_term::Event::BackendCall;
 
-    use super::super::agent_message_tests::{row, stand_in};
+    use super::super::agent_message_tests::stand_in;
     use super::*;
 
     /// Until `done`, with the wakeups that the output of the shell causes.
