@@ -157,9 +157,7 @@ impl App {
                 if self.settings.appearance.show_history {
                     panes.push(Pane::History);
                 }
-                if tab.blame.is_none() {
-                    panes.push(Pane::Files);
-                }
+                panes.push(Pane::Files);
             }
             Role::Local => panes.push(Pane::Changes),
             Role::Request => {
@@ -561,32 +559,6 @@ impl App {
             let task = run(self, k.shortcut.filter(|s| !field_keeps(*s)));
             // A panel shown or hidden beside it can cost the field its focus.
             return Task::batch([task, self.keep_history_search_focus()]);
-        }
-        if let Some(blame) = self
-            .active_tab()
-            .filter(|tab| tab.git_view() == Some(Role::Commit))
-            .and_then(|tab| tab.blame.as_ref())
-        {
-            use crate::features::blame_view::{FIND_FIELD_ID, Message as Blame};
-            let action = match k.shortcut {
-                Some(Shortcut::FindInFile) => Some(Blame::FindOpen),
-                Some(Shortcut::Escape)
-                    if blame.find_is_open()
-                        && (field == Field::None || field.is(FIND_FIELD_ID)) =>
-                {
-                    Some(Blame::FindClose)
-                }
-                Some(Shortcut::FindMatch { back }) if blame.find_is_open() => {
-                    Some(Blame::FindMove { back })
-                }
-                _ => k
-                    .nav
-                    .filter(|nav| nav.key == Key::Enter && field.is(FIND_FIELD_ID))
-                    .map(|nav| Blame::FindMove { back: nav.shift }),
-            };
-            if let Some(action) = action {
-                return self.on_blame_message(action);
-            }
         }
         if let Some(task) = self.files_key(&k, &field) {
             return task;

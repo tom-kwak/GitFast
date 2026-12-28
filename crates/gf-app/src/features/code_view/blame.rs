@@ -1,5 +1,6 @@
-//! Blame beside the file (⌥⌘B, or the header's Blame): who last changed
-//! each line, in a column left of the line numbers.
+//! Blame beside the file (`blame` in a file's menu, ⌥⌘B or the header's
+//! Blame in the window): who last changed each line, in a column left of the
+//! line numbers. Lines from one commit form a block, named once.
 //!
 //! ```text
 //! c956bdc Kim Jihoon   2023-11-15   12  fn main() {
@@ -20,17 +21,19 @@ use std::sync::Arc;
 
 use gf_core::model::Oid;
 use gf_git::{BlameLine, FileVersion, Repository};
-use iced::widget::container;
+use iced::widget::text::Wrapping;
+use iced::widget::{container, row};
 use iced::{Element, Length, Padding, Task};
 
 use super::{Message, Output, Place, State};
 use crate::feature::Update;
-use crate::features::blame_view;
 use crate::theme::Tokens;
-use crate::widgets;
+use crate::widgets::{self, colored, dim, format};
 
+/// Columns of the commit column ([`info`]).
+const INFO_COLUMNS: usize = 34;
 /// Columns of the blame column: the commit column and a gap each side.
-pub(super) const BLAME_COLS: usize = blame_view::INFO_COLUMNS + 2;
+pub(super) const BLAME_COLS: usize = INFO_COLUMNS + 2;
 
 /// Side padding of `widgets::list_row_flush`.
 const ROW_BUTTON_PADDING: f32 = 6.0;
@@ -43,6 +46,77 @@ pub(super) struct Blame {
     lines: Option<Result<Arc<Vec<BlameLine>>, String>>,
 }
 
+/// Lane-palette index for a commit, so neighbouring blocks differ in color.
+fn color_index(id: &Oid) -> usize {
+    usize::from(id.as_str().as_bytes().first().copied().unwrap_or(0))
+}
+
+/// What hovering a committed line shows: the commit, who wrote it and when.
+///
+/// ```text
+/// c956bdc · main 700
+/// Kim Jihoon <jihoon@example.com>
+/// 2023-11-15 09:53 · 2y ago
+/// ```
+fn hover(l: &BlameLine, now: i64) -> String {
+    let who = if l.author_email.is_empty() {
+        l.author.clone()
+    } else {
+        format!("{} <{}>", l.author, l.author_email)
+    };
+    let ago = u64::try_from(now - l.time.seconds).map_or_else(
+        |_| "in the future".to_owned(),
+        |s| match format::age(std::time::Duration::from_secs(s)).as_str() {
+            "now" => "just now".to_owned(),
+            a => format!("{a} ago"),
+        },
+    );
+    format!(
+        "{} · {}\n{who}\n{} · {ago}",
+        l.commit.short(),
+        l.summary,
+        format::datetime(l.time)
+    )
+}
+
+/// Seconds since the epoch, for [`hover`]'s "2y ago".
+pub(super) fn now() -> i64 {
+    std::time::SystemTime::now()
+        .duration_since(std::time::UNIX_EPOCH)
+        .map_or(0, |d| i64::try_from(d.as_secs()).unwrap_or(0))
+}
+
+/// The commit column of line `i`: the commit, author and date on the
+/// first line of a block of lines from one commit, a bar in the commit's
+/// color below it; "not committed yet" for local changes.
+fn info<'a, M: 'a>(t: &Tokens, lines: &'a [BlameLine], i: usize) -> Element<'a, M> {
+    let l = &lines[i];
+    let first_of_block = i == 0 || lines[i - 1].commit != l.commit;
+    if first_of_block && l.commit.is_null() {
+        dim(t, "not committed yet").into()
+    } else if first_of_block {
+        row![
+            widgets::code(t, l.commit.short()).color(t.lane(color_index(&l.commit))),
+            dim(t, format::truncate_columns(&l.author, 12))
+                .wrapping(Wrapping::None)
+                .width(Length::Fixed(t.cols(12))),
+            dim(
+                t,
+                format::datetime(l.time)
+                    .chars()
+                    .take(10)
+                    .collect::<String>()
+            )
+            .wrapping(Wrapping::None)
+            .width(Length::Fixed(t.cols(10))),
+        ]
+        .spacing(6)
+        .into()
+    } else {
+        colored(t, "│", t.lane(color_index(&l.commit))).into()
+    }
+}
+
 impl State {
     /// The file can be blamed: a text file from the working tree or a
     /// revision, not a comparison, in the viewer's own window.
@@ -53,7 +127,13 @@ impl State {
             && self.has_text()
     }
 
-    #[cfg(test)]
+    /// Opened for its blame: it runs once the file is loaded. That of a
+    /// drawing is beside its text.
+    pub fn show_blame(&mut self) {
+        self.blame.shown = true;
+        self.source = true;
+    }
+
     pub fn blame_shown(&self) -> bool {
         self.blame.shown
     }
@@ -131,17 +211,17 @@ impl State {
         }
     }
 
-    /// What the blame is doing, when it is shown but not drawn.
+    /// What the blame is doing, or what can be done with it.
     pub(super) fn blame_status<'a>(&'a self, t: &Tokens) -> Option<Element<'a, Message>> {
         if !self.blame.shown {
             return None;
         }
         match &self.blame.lines {
-            _ if self.blame.loading => Some(widgets::dim(t, "running blame…").into()),
-            Some(Err(error)) => {
-                Some(widgets::colored(t, format!("blame: {error}"), t.error()).into())
-            }
-            _ => None,
+            _ if self.blame.loading => Some(dim(t, "running blame…").into()),
+            // In the same place, so the lines do not move when it is done.
+            Some(Ok(_)) => Some(dim(t, "click a commit to find it in the history").into()),
+            Some(Err(error)) => Some(colored(t, format!("blame: {error}"), t.error()).into()),
+            None => None,
         }
     }
 
@@ -177,7 +257,7 @@ pub(super) fn cell<'a>(
     let Some(line) = blame.get(index) else {
         return iced::widget::space().width(width).into();
     };
-    let info = container(blame_view::info(t, blame, index))
+    let info = container(info(t, blame, index))
         .padding(Padding::from([0.0, t.char_width()]))
         .height(Length::Fill)
         .align_y(iced::Alignment::Center);
@@ -190,7 +270,7 @@ pub(super) fn cell<'a>(
     }
     let commit: Oid = line.commit.clone();
     let row = widgets::list_row_flush(t, info, false, Message::BlameSelect(commit));
-    container(widgets::tip_at_cursor(t, row, blame_view::hover(line, now)))
+    container(widgets::tip_at_cursor(t, row, hover(line, now)))
         .width(width)
         .into()
 }
@@ -228,6 +308,63 @@ mod tests {
         let document = Document::from_bytes(&state.path, text.as_bytes().to_vec());
         let _ = state.update(Message::Loaded(2, Ok(Arc::new(document))));
         state
+    }
+
+    #[test]
+    fn a_file_opened_for_its_blame_runs_it_once_loaded() {
+        let mut state = state();
+        state.show_blame();
+        let text = |state: &State| Document::from_bytes(&state.path, b"a\n".to_vec());
+        let document = Arc::new(text(&state));
+        assert!(matches!(
+            state.update(Message::Loaded(2, Ok(document))).output,
+            Some(Output::LoadBlame)
+        ));
+        let _ = state.update(Message::BlameLoaded(2, Ok(blamed(1))));
+        assert_eq!(state.shown_blame().map(<[_]>::len), Some(1));
+
+        // Nothing to blame: it says why there is no text, not more.
+        let mut binary = super::super::tests::state();
+        binary.show_blame();
+        let loaded = binary.update(Message::Loaded(2, Ok(Arc::new(Document::Binary))));
+        assert!(loaded.output.is_none() && !binary.blame_shown());
+    }
+
+    fn line(author: &str, email: &str, seconds: i64) -> BlameLine {
+        BlameLine {
+            commit: "c956bdcabe00fc3430c440c570037b38a77d8676"
+                .parse()
+                .expect("oid"),
+            line: 1,
+            content: String::new(),
+            author: author.into(),
+            author_email: email.into(),
+            time: gf_core::model::Timestamp {
+                seconds,
+                offset_minutes: 0,
+            },
+            summary: "main 700".into(),
+        }
+    }
+
+    #[test]
+    fn hover_says_the_commit_who_and_when() {
+        let at = 1_700_000_000; // 2023-11-14 22:13 UTC
+        let year = 365 * 86_400;
+        assert_eq!(
+            hover(
+                &line("Kim Jihoon", "jihoon@example.com", at),
+                at + 2 * year + 86_400
+            ),
+            "c956bdc · main 700\nKim Jihoon <jihoon@example.com>\n2023-11-14 22:13 · 2y ago"
+        );
+        let h = hover(&line("Kim", "", at), at + 3);
+        assert!(h.contains("\nKim\n"), "no empty <>: {h}");
+        assert!(h.ends_with("just now"), "{h}");
+        assert!(
+            hover(&line("Kim", "", at), at - 60).ends_with("in the future"),
+            "clock skew"
+        );
     }
 
     #[test]

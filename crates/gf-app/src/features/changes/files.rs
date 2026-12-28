@@ -487,7 +487,7 @@ impl State {
         let Some(snap) = cx.snapshot else {
             return widgets::panel_with_action(
                 t,
-                "WORKING TREE".into(),
+                "CHANGES".into(),
                 mode,
                 widgets::empty_hint(t, "loading…"),
             );
@@ -498,7 +498,7 @@ impl State {
         if total == 0 {
             return widgets::panel_with_action(
                 t,
-                "WORKING TREE".into(),
+                "CHANGES".into(),
                 mode,
                 widgets::empty_hint(t, "✓ clean — edit files and they appear here"),
             );
@@ -611,6 +611,6 @@ impl State {
             .push(list)
             .extend(hint.map(Element::from))
             .height(Length::Fill);
-        widgets::panel_with_action(t, format!("FILES ({total})"), actions, content)
+        widgets::panel_with_action(t, format!("CHANGES ({total})"), actions, content)
     }
 }

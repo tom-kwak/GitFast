@@ -104,6 +104,15 @@ impl Role {
         }
     }
 
+    /// The title of its file list. `CHANGES` tells it from the Files tab,
+    /// which lists every file; a request's list is under its own `files`.
+    fn files_title(self) -> &'static str {
+        match self {
+            Self::Local | Self::Commit => "CHANGES",
+            Self::Request => "FILES",
+        }
+    }
+
     pub fn accent(self, t: &Tokens) -> Color {
         match self {
             Self::Local => t.warning(),
@@ -1422,7 +1431,7 @@ impl State {
             entries.push(Entry::item(
                 'v',
                 "view file",
-                "show the entire file at this revision",
+                "the entire file at this revision, in the Files tab",
                 Message::FileAction(FileAction::View(
                     path.clone(),
                     FileVersion::Revision(revision.clone()),

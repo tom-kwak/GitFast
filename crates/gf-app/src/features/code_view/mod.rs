@@ -286,6 +286,9 @@ impl Place {
 pub struct State {
     request: u64,
     pub place: Place,
+    /// Not the version the Files tab lists, but one from the index or a
+    /// commit, shown there.
+    pub other_version: bool,
     path: PathBuf,
     version: FileVersion,
     loaded: Option<Result<Arc<Document>, String>>,
@@ -382,6 +385,8 @@ pub enum Message {
     EditAtClick(u64, u64),
     /// Open the conflict resolver on this file.
     Resolve,
+    /// From another version of the file to the one there is now.
+    ShowCurrent,
     /// Show the text of an SVG file.
     ShowSource,
     Edit(EditMessage),
@@ -416,6 +421,8 @@ pub enum Output {
     Leave(Leave),
     /// Open the conflict resolver on this file.
     Resolve,
+    /// Show the file as it is now instead of another version of it.
+    ShowCurrent,
 }
 
 impl State {
@@ -435,6 +442,7 @@ impl State {
         let state = Self {
             request,
             place: Place::Window,
+            other_version: false,
             path,
             version,
             loaded: None,
@@ -641,6 +649,18 @@ fn code_title<'a>(t: &Tokens, title: &'static str) -> iced::widget::Text<'a> {
     }
 }
 
+/// A revision as people read it: a commit id cut to 7 letters, `^` for its
+/// first parent.
+fn short_revision(rev: &str) -> String {
+    let id = rev.find(|c: char| !c.is_ascii_hexdigit());
+    let (id, rest) = rev.split_at(id.unwrap_or(rev.len()));
+    if id.len() < 40 {
+        return rev.to_owned();
+    }
+    let rest = if rest == "^1" { "^" } else { rest };
+    format!("{}{rest}", &id[..7])
+}
+
 fn row_height(t: &Tokens) -> f32 {
     (t.font_size * 1.6).round()
 }
@@ -745,9 +765,10 @@ impl Feature for State {
                 self.source |= self.reveal.is_some();
                 let by_default = self.edit_soon();
                 let shown = self.loaded_reveal();
+                let blame = self.blame_again().then_some(Output::LoadBlame);
                 return Update {
                     task: Task::batch([shown.task, by_default]),
-                    ..shown
+                    output: shown.output.or(blame),
                 };
             }
             Message::Loaded(..) => {}
@@ -957,6 +978,7 @@ impl Feature for State {
                 }
             }
             Message::Resolve => return Update::output(Output::Resolve),
+            Message::ShowCurrent => return Update::output(Output::ShowCurrent),
             Message::ShowSource => {
                 self.source = true;
                 return Update::task(self.edit_soon());
@@ -985,6 +1007,8 @@ impl State {
             "EDIT FILE"
         } else if self.comparison_labels.is_some() {
             "DIFF VIEW"
+        } else if self.blame_shown() {
+            "BLAME"
         } else {
             "FILE CONTENTS"
         };
@@ -1011,16 +1035,40 @@ impl State {
     }
 
     /// The file as the right side of the Files tab: no window of its own,
-    /// so its name is the title and there is nothing to close.
-    pub fn tab_view<'a>(&'a self, cx: Cx<'a>) -> Element<'a, Message> {
+    /// so its name is the title and there is nothing to close. `listed`:
+    /// the tab lists the file, so there is a current version to go to.
+    pub fn tab_view<'a>(&'a self, cx: Cx<'a>, listed: bool) -> Element<'a, Message> {
         let t = cx.tokens;
-        let header = self.actions(cx, row![self.path_line(t)]);
+        let mut header = row![self.path_line(t)];
+        if self.other_version {
+            header = header.push(self.version_tag(t)).push(listed.then(|| {
+                widgets::tip(
+                    t,
+                    widgets::text_button(t, "current", Some("e"), Some(Message::ShowCurrent)),
+                    "go to the file as it is now, to edit it".into(),
+                )
+            }));
+        }
+        let header = self.actions(cx, header);
         container(self.contents(t, column![header].spacing(4)))
             .padding(t.look.panel_padding)
             .width(Length::Fill)
             .height(Length::Fill)
             .style(crate::theme::style::panel(t))
             .into()
+    }
+
+    /// Which version of the file this is, short: `at 1a2b3c4`.
+    fn version_tag<'a>(&self, t: &'a Tokens) -> Element<'a, Message> {
+        let (tag, hint) = match &self.version {
+            FileVersion::WorkTree => return iced::widget::space().into(),
+            FileVersion::Index => ("staged".to_owned(), "the staged version, read only".into()),
+            FileVersion::Revision(rev) => (
+                format!("at {}", short_revision(rev)),
+                format!("the version at {rev}, read only"),
+            ),
+        };
+        widgets::tip(t, widgets::name_tag(t, tag, None, t.warning()), hint)
     }
 
     /// Whether two versions of the file are compared.
@@ -1216,6 +1264,7 @@ mod tests {
         State {
             request: 2,
             place: Place::Window,
+            other_version: false,
             path: "notes.txt".into(),
             version: FileVersion::WorkTree,
             loaded: None,
@@ -1241,6 +1290,15 @@ mod tests {
             clicked: false,
             reads: 0,
         }
+    }
+
+    #[test]
+    fn revisions_are_shortened_only_when_they_are_ids() {
+        let id = "c956bdcabe00fc3430c440c570037b38a77d8676";
+        assert_eq!(short_revision(id), "c956bdc");
+        assert_eq!(short_revision(&format!("{id}^1")), "c956bdc^");
+        assert_eq!(short_revision("HEAD"), "HEAD");
+        assert_eq!(short_revision("feature/x"), "feature/x");
     }
 
     #[test]

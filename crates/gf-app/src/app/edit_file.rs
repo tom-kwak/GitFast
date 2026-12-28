@@ -277,7 +277,11 @@ impl App {
                 }
                 self.open_conflict(path)
             }
-            Leave::Show(path, reveal) => {
+            Leave::Show {
+                path,
+                version,
+                reveal,
+            } => {
                 let Viewer::Files(id) = at else {
                     return Task::none();
                 };
@@ -287,7 +291,7 @@ impl App {
                 };
                 // Its edits were saved or given up.
                 tab.files.viewer = None;
-                let shown = self.show_file(id, path, reveal);
+                let shown = self.show_file(id, path, version, reveal);
                 let listed = self
                     .tab_mut(id)
                     .map_or_else(Task::none, |tab| tab.files.reveal_selected(&tokens));
