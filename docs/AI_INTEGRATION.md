@@ -227,10 +227,10 @@ Windows 실기에서 hook이 named pipe를 거쳐 카드까지 오는지, Copilo
 
 **타이틀**: 터미널 타이틀(OSC 0/2)에서 `gf_agent::title::task`가 상태 기호와 프로젝트 이름을 뗍니다. 에이전트가 셸을 잡고 있을 때 온 것만 받습니다. Claude는 `✳ <작업>`, Codex는 `<작업> | <프로젝트>`, Copilot은 `<작업> - GitHub Copilot`(1.0.129) 모양입니다. Antigravity는 상태 보고의 `title`입니다(§3.6).
 
-**기록**: 메인 에이전트가 프롬프트를 받은 세션을 데이터 폴더의 `agent-sessions.json`에 남깁니다(최근 200개).
+**기록**: 메인 에이전트가 프롬프트를 받은 세션을 로컬 저장소([LOCAL_STORE.md](LOCAL_STORE.md))에 남깁니다(최근 200개). 목록의 규칙은 `gf_agent::history::History`, 저장은 `gf-app/src/store/agent_sessions.rs`입니다.
 
-- 첫 프롬프트를 이름으로 쓸 때는 메모리에만 둡니다. 단, Codex는 요약 전에 프롬프트 앞부분을 타이틀로 보내므로 그 값이 파일에 들어갑니다.
-- gf를 여러 개 띄워도 되도록 `agent-sessions.lock`을 잠그고, 파일을 다시 읽어 이 gf의 변경(`history::Change`)만 적용합니다. 형식이 틀린 파일은 옮겨 두고, I/O 오류로 못 읽은 파일은 건드리지 않습니다.
+- 첫 프롬프트를 이름으로 쓸 때는 메모리에만 둡니다. 단, Codex는 요약 전에 프롬프트 앞부분을 타이틀로 보내므로 그 값이 저장소에 들어갑니다.
+- gf를 여러 개 띄워도 되도록 쓰기 트랜잭션 안에서 행을 다시 읽어 이 gf의 변경(`history::Change`)만 적용합니다. 저장에 실패한 변경은 다음 쓰기에 함께 보냅니다.
 
 **외부 세션**(`gf_agent::outside`): gf 기록에 없는 세션을 에이전트의 대화 기록에서 찾아 `external`로 보입니다. 연결된 에이전트만, 읽기만 합니다.
 

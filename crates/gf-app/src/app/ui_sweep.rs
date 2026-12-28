@@ -13273,7 +13273,7 @@ fn an_agent_session_is_remembered_by_its_title_and_can_be_continued() {
                 .into_bytes(),
             })
         };
-        let file = ui.app.paths.data_dir().join("agent-sessions.json");
+        let saved = |ui: &Ui| crate::store::agent_sessions::load(&ui.app.store).expect("saved");
         let title = |ui: &Ui| {
             ui.app
                 .sessions
@@ -13325,9 +13325,8 @@ fn an_agent_session_is_remembered_by_its_title_and_can_be_continued() {
                 .contains("· Fix the login ·")
         );
         assert!(ui.shows("Fix the login"), "the card says what it is about");
-        let saved = History::load(&file).expect("saved");
         assert_eq!(
-            saved.find("claude", "s1").map(|r| r.title.as_str()),
+            saved(&ui).find("claude", "s1").map(|r| r.title.as_str()),
             Some("Fix the login")
         );
 
@@ -13356,7 +13355,7 @@ fn an_agent_session_is_remembered_by_its_title_and_can_be_continued() {
         let _ = ui.send(resume()).await;
         assert_eq!(title(&ui), None);
         assert!(!ui.app.tabs[0].terminal.list_shown(), "no shell started");
-        assert_eq!(History::load(&file).expect("saved"), History::default());
+        assert_eq!(saved(&ui), History::default());
 
         // The `×` of a session asks, forgets it and shows the rest, where
         // the menu was.
@@ -13417,9 +13416,26 @@ fn an_agent_session_is_remembered_by_its_title_and_can_be_continued() {
         let _ = ui.send(Message::Dialog(dialog::Message::Submit)).await;
         assert!(ui.app.menu.is_none());
         assert!(!ui.shows("▾"));
-        let saved = History::load(&file).expect("saved");
+        let saved = saved(&ui);
         assert_eq!(saved.iter().count(), 0);
         assert!(saved.hides("claude", "s1") && saved.hides("claude", "s2"));
+    });
+}
+
+#[test]
+fn a_database_that_fails_is_said_once_in_the_log() {
+    let runtime = tokio::runtime::Runtime::new().expect("runtime");
+    let _entered = runtime.enter();
+    pollster::block_on(async {
+        let mut ui = Ui::open().await;
+        for _ in 0..2 {
+            let failed = Message::StoreFailed(gf_store::StoreError::Busy);
+            let _ = ui.send(failed).await;
+        }
+        assert_eq!(
+            ui.app.log.notes_titled("gf could not use its local data"),
+            1
+        );
     });
 }
 

@@ -238,6 +238,8 @@ pub enum Message {
     AgentStart(agent_starts::Message),
     /// The agent sessions of earlier runs were read.
     AgentSessions(gf_agent::history::History),
+    /// The local database could not be read or written.
+    StoreFailed(gf_store::StoreError),
     /// The agent sessions run outside gf were looked for.
     OutsideSessions(Vec<gf_agent::history::Record>),
     /// gf started (`true`) or stopped listening for agents' events.
@@ -586,6 +588,11 @@ pub enum Message {
 #[derive(Debug)]
 pub struct App {
     paths: AppPaths,
+    /// The local database (docs/LOCAL_STORE.md). Blocks: not for the UI
+    /// thread.
+    store: gf_store::Store,
+    /// Its failing was said already.
+    store_failed: bool,
     settings: Settings,
     tokens: Tokens,
     /// Where the movable shortcuts are (Settings → KEYS).
@@ -773,6 +780,8 @@ impl App {
         let restore = repo_tabs::restore_tabs(&settings.repos, &runner);
 
         let mut app = Self {
+            store: gf_store::Store::new(paths.store_file()),
+            store_failed: false,
             paths,
             settings,
             tokens,
@@ -1154,6 +1163,7 @@ impl App {
             Message::AgentMail(m) => self.on_agent_mail(m),
             Message::AgentStart(m) => self.on_agent_start(m),
             Message::AgentSessions(read) => self.on_agent_sessions(read),
+            Message::StoreFailed(error) => self.on_store_failed(&error),
             Message::OutsideSessions(found) => self.on_outside_sessions(found),
             Message::AgentSocket(ready) => {
                 self.agent_socket_ready = ready;

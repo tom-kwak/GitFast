@@ -32,6 +32,7 @@ cargo test --workspace
 | `gf-agent` | AI 에이전트 hook 해석, 세션 상태, 설치, 브리지 `gf-agent-hook`, 에이전트 사이의 메시지와 MCP 서버 `gf-agent-mcp` | [AI_INTEGRATION.md](AI_INTEGRATION.md). UI 의존 금지. 브리지는 항상 exit 0, 출력 없음 |
 | `gf-update` | 새 릴리스 확인·다운로드·SHA-256 확인 | 설치는 `gf-app/src/platform/update.rs`가 합니다 |
 | `gf-config` | 설정, 경로, 계정 메타데이터, Jira 설정 | 토큰을 저장하지 않습니다(git credential helper가 보관) |
+| `gf-store` | 여러 gf가 함께 쓰는 로컬 DB(redb): 타입 있는 컬렉션과 트랜잭션 | [LOCAL_STORE.md](LOCAL_STORE.md). UI·`gf-agent` 의존 금지. 백엔드 타입을 밖으로 내보내지 않습니다 |
 | `gf-watch` | 파일 감시 → `CoreEvent` | |
 | `gf-test-support` | 테스트용 임시 저장소 `TestRepo` | |
 | `gf-macos-quit` | macOS `applicationShouldTerminate:` | 워크스페이스가 `unsafe_code = "forbid"`라 따로 둔 크레이트입니다. 다른 코드를 넣지 않습니다 |
@@ -60,6 +61,7 @@ git 실행은 모두 `GitRunner`를 거칩니다(로그, 취소, 진행률, 에�
 | `app/layout.rs` | 패널·오버레이 배치, 구분선 |
 | `app/<작업>.rs` | 여러 메시지에 걸친 흐름(checkout, clone, advanced, worktree_ops, terminals, agents, editor …) |
 | `repo_tab.rs`, `repo_tab/refresh.rs`, `paged.rs` | 저장소 탭 상태, `Snapshot`, 새로고침 상태, 페이지 목록 |
+| `store/` | 저장소 컬렉션 선언, 저장용 타입, 앱 타입과의 변환([LOCAL_STORE.md](LOCAL_STORE.md)) |
 | `features/<name>/` | 피처 하나 = 폴더 하나 |
 | `widgets/`, `theme/`, `highlight/` | 재사용 위젯, 토큰·Look·프리셋, 구문 강조 |
 | `platform/` | 운영체제별 코드(§4-1) |

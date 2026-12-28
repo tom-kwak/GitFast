@@ -155,6 +155,11 @@ impl State {
     }
 
     #[cfg(test)]
+    pub fn notes_titled(&self, title: &str) -> usize {
+        self.entries.iter().filter(|e| e.title == title).count()
+    }
+
+    #[cfg(test)]
     pub fn kept_texts(&self) -> impl Iterator<Item = &str> {
         self.entries.iter().filter_map(|e| e.copy.as_deref())
     }

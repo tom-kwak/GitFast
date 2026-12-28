@@ -16,6 +16,7 @@ mod nav;
 mod paged;
 mod platform;
 mod repo_tab;
+mod store;
 mod theme;
 mod undo;
 mod widgets;
