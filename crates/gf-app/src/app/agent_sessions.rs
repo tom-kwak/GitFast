@@ -394,8 +394,7 @@ impl App {
         )
     }
 
-    /// When the session was last used outside gf's shells (Unix seconds);
-    /// `None` when all that gf knows of happened in them.
+    /// See [`used_elsewhere`].
     fn used_elsewhere(&self, key: &str, session: &str) -> Option<u64> {
         let ours = self.sessions.history.find(key, session);
         let found = self
@@ -403,18 +402,31 @@ impl App {
             .outside
             .iter()
             .find(|r| r.agent == key && r.session == session);
-        // The files may have changed since the last search.
-        let changed = [ours, found]
-            .into_iter()
-            .flatten()
-            .filter_map(|r| gf_agent::outside::last_used(r.transcript.as_ref()?))
-            .map(unix_seconds)
-            .chain(found.map(|r| r.used))
-            .max()?;
-        match ours {
-            Some(ours) => (changed > ours.used.max(ours.seen) + SETTLED).then_some(changed),
-            None => Some(changed),
+        used_elsewhere(ours, found)
+    }
+
+    /// The agents in gf's shells were last seen now, as gf ends: what is
+    /// written to their conversations later is from outside gf.
+    pub(super) fn see_live_sessions(&mut self) {
+        let at = now();
+        let history = &self.sessions.history;
+        let live = self.sessions.live.iter();
+        let seen: Vec<_> = live
+            .filter(|(agent, session, _)| history.find(agent, session).is_some())
+            .map(|(agent, session, _)| Change::Seen {
+                agent: (*agent).to_owned(),
+                session: session.clone(),
+                at,
+            })
+            .collect();
+        if !seen.is_empty() {
+            self.change_agent_sessions(seen);
         }
+    }
+
+    /// Whether the stored list was read, or could not be.
+    pub(super) fn sessions_loaded(&self) -> bool {
+        self.sessions.loaded
     }
 
     /// Asks before a session is taken off a tree's list.
@@ -475,6 +487,34 @@ impl App {
         });
         Task::none()
     }
+}
+
+/// When a session was last used outside gf's shells (Unix seconds); `None`
+/// when all that gf knows of happened in them. `ours`: as gf has it, `found`:
+/// as the agent's files were found. Looks at the files.
+fn used_elsewhere(ours: Option<&Record>, found: Option<&Record>) -> Option<u64> {
+    // The files may have changed since the last search.
+    let changed = [ours, found]
+        .into_iter()
+        .flatten()
+        .filter_map(|r| gf_agent::outside::last_used(r.transcript.as_ref()?))
+        .map(unix_seconds)
+        .chain(found.map(|r| r.used))
+        .max()?;
+    match ours {
+        Some(ours) => (changed > ours.used.max(ours.seen) + SETTLED).then_some(changed),
+        None => Some(changed),
+    }
+}
+
+/// Whether a session that was open when gf ended may be open outside gf
+/// since. Looks at its file.
+pub(super) fn maybe_open_elsewhere(record: &Record) -> bool {
+    // Never seen at rest after its last prompt: gf was killed while it
+    // worked, and what came after is of that turn.
+    let at_work = record.seen <= record.used;
+    let elsewhere = used_elsewhere(Some(record), None).filter(|_| !at_work);
+    elsewhere.is_some_and(|at| now().saturating_sub(at) < MAYBE_OPEN.as_secs())
 }
 
 fn now() -> u64 {

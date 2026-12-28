@@ -14,7 +14,7 @@ fn remembered(ui: &Ui) -> AppState {
 }
 
 /// Another gf on the same files, as far as its boot goes before the tasks.
-fn boot(ui: &Ui) -> App {
+pub(super) fn boot(ui: &Ui) -> App {
     let paths = ui.app.paths.clone();
     let saved = Saved::load(&paths);
     let (mut app, _) = App::boot(paths, ui.app.settings.clone(), saved);
@@ -25,13 +25,13 @@ fn boot(ui: &Ui) -> App {
     app
 }
 
-async fn restore(ui: &mut Ui) {
+pub(super) async fn restore(ui: &mut Ui) {
     let task = restore_tabs(&ui.app.state.tabs, &ui.app.runner);
     let _ = ui.finish(task).await;
 }
 
 /// Another repository, open in a second tab.
-async fn open_another(ui: &mut Ui) -> PathBuf {
+pub(super) async fn open_another(ui: &mut Ui) -> PathBuf {
     let other = Fixture::new();
     let path = other.repo.path().to_path_buf();
     ui.others.push(other);

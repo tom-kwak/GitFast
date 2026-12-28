@@ -185,6 +185,7 @@ pub(super) fn events(socket: &Socket) -> impl Stream<Item = Message> + use<> {
             Ok(listener) => listener,
             Err(error) => {
                 tracing::warn!(path = %path.display(), %error, "agent socket not opened");
+                let _ = out.send(Message::AgentSocket(false)).await;
                 return;
             }
         };

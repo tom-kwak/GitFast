@@ -169,6 +169,18 @@ impl Resumed {
     }
 }
 
+/// An agent that is open ([`State::open_agents`]).
+#[derive(Debug, Clone, Copy, PartialEq, Eq)]
+pub struct Open<'a> {
+    /// Its provider's key.
+    pub key: &'static str,
+    pub session: &'a str,
+    /// Its shell is the one shown.
+    pub front: bool,
+    /// Its shell is in one split with that of the agent before it.
+    pub beside: bool,
+}
+
 /// What the user left in the input of the agent in a shell, as far as the
 /// keys tell: gf must not add to it (docs/AI_INTEGRATION.md §12.3).
 #[derive(Debug, Clone, Copy, PartialEq, Eq)]
@@ -482,6 +494,22 @@ impl Session {
             role.runs(program);
         }
         true
+    }
+
+    /// The session (provider key, id) of the agent in it, or of the one it
+    /// was told to continue while that is there or about to be.
+    fn open_session(&self) -> Option<(&'static str, &str)> {
+        if let Some(agent) = &self.agent {
+            return Some((agent.provider.key, &agent.id));
+        }
+        let resumed = self.resumed.as_ref()?;
+        let there = match self.foreground {
+            Foreground::Program(_) => true,
+            Foreground::Shell => !resumed.over(),
+            // Heard of and without a session now: it ended.
+            Foreground::Unknown => !resumed.ran,
+        };
+        there.then_some((resumed.key, &resumed.session))
     }
 
     /// The AI agent running in it, when its hooks reach gf.
@@ -1386,7 +1414,8 @@ impl State {
     /// its prompt runs the line as if typed there, and the shell stays
     /// when the program ends.
     pub fn spawn_running<M: 'static>(&mut self, launch: &Launch<'_>, line: &str) -> Task<M> {
-        self.spawn_running_in(launch, launch.directory, line).1
+        self.spawn_running_in(launch, launch.directory, line, None)
+            .1
     }
 
     /// As [`Self::spawn_running`], for the `line` that continues `session`
@@ -1399,8 +1428,14 @@ impl State {
         line: &str,
     ) -> Task<M> {
         let folder = if cwd.is_dir() { cwd } else { launch.directory };
-        let (started, shown) = self.spawn_running_in(launch, folder, line);
-        if let Some(s) = self.sessions.iter_mut().find(|s| Some(s.id) == started) {
+        let (started, shown) = self.spawn_running_in(launch, folder, line, None);
+        self.resumes(started, key, session);
+        shown
+    }
+
+    /// Notes which session the agent in the shell `id` is to continue.
+    fn resumes(&mut self, id: Option<u64>, key: &'static str, session: String) {
+        if let Some(s) = self.sessions.iter_mut().find(|s| Some(s.id) == id) {
             s.resumed = Some(Resumed {
                 key,
                 session,
@@ -1408,19 +1443,24 @@ impl State {
                 ran: false,
             });
         }
-        shown
     }
 
     /// The new shell's id (`None`: it did not start) and showing it.
+    /// `beside`: the shell it is split off.
     fn spawn_running_in<M: 'static>(
         &mut self,
         launch: &Launch<'_>,
         folder: &Path,
         line: &str,
+        beside: Option<u64>,
     ) -> (Option<u64>, Task<M>) {
         let before = self.sessions.len();
         let layout = self.next_layout(launch, 1);
-        let shown = self.start_at(launch, folder, layout, None);
+        let split = beside.and_then(|id| {
+            let at = self.sessions.iter().position(|s| s.id == id)?;
+            Some((self.sessions[at].group, at + 1))
+        });
+        let shown = self.start_at(launch, folder, layout, split);
         let started = self.selected.filter(|_| self.sessions.len() > before);
         if let Some(id) = started {
             let mut input = line.as_bytes().to_vec();
@@ -1434,10 +1474,37 @@ impl State {
     /// is on screen stays, with a TERMINAL tab to find the shell by. Returns
     /// the shell.
     pub fn spawn_behind(&mut self, launch: &Launch<'_>, line: &str) -> Option<u64> {
+        self.spawn_behind_in(launch, launch.directory, line, None)
+    }
+
+    /// As [`Self::spawn_behind`], for the `line` that continues the session
+    /// of `agent`, which was open when gf ended. `beside`: the shell of the
+    /// one it was split off.
+    pub fn reopen(
+        &mut self,
+        launch: &Launch<'_>,
+        (key, session): (&'static str, String),
+        cwd: &Path,
+        line: &str,
+        beside: Option<u64>,
+    ) -> Option<u64> {
+        let folder = if cwd.is_dir() { cwd } else { launch.directory };
+        let started = self.spawn_behind_in(launch, folder, line, beside);
+        self.resumes(started, key, session);
+        started
+    }
+
+    fn spawn_behind_in(
+        &mut self,
+        launch: &Launch<'_>,
+        folder: &Path,
+        line: &str,
+        beside: Option<u64>,
+    ) -> Option<u64> {
         let place = std::mem::take(&mut self.placement);
         let shown = self.selected;
         // The keyboard stays where it is: the task that moves it is dropped.
-        let (started, _) = self.spawn_running_in::<()>(launch, launch.directory, line);
+        let (started, _) = self.spawn_running_in::<()>(launch, folder, line, beside);
         if let Some(shown) = shown {
             let _ = self.select::<()>(shown);
         }
@@ -1472,6 +1539,22 @@ impl State {
                 gf_agent::Activity::Waiting | gf_agent::Activity::Ended
             );
             Some((agent.provider.key, agent.id.as_str(), busy))
+        })
+    }
+
+    /// The agents that are open, as the list has them: those in a shell, and
+    /// those told to continue a session that have not said a word yet.
+    pub fn open_agents(&self) -> impl Iterator<Item = Open<'_>> {
+        let mut group = None;
+        self.sessions.iter().filter_map(move |s| {
+            let (key, session) = s.open_session()?;
+            let beside = group.replace(s.group) == Some(s.group);
+            Some(Open {
+                key,
+                session,
+                front: self.selected == Some(s.id),
+                beside,
+            })
         })
     }
 

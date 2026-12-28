@@ -484,6 +484,7 @@ impl App {
     /// Leaves gf, first starting the installed version when a restart was
     /// asked for. Every way out ends here.
     pub(super) fn exit(&mut self) -> Task<Message> {
+        self.see_live_sessions();
         // Before a restart: the new gf reads what is written here.
         self.flush_state();
         if let Some(target) = self.restart_into.take()

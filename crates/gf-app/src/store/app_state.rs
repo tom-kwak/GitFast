@@ -249,8 +249,8 @@ pub(crate) fn load(tx: &ReadTx<'_>) -> Result<AppState, StoreError> {
     Ok(state)
 }
 
-/// Makes `change` to what is stored. Sessions and worktree orders are not
-/// this module's.
+/// Makes `change` to what is stored. Sessions, open agents and worktree
+/// orders are not this module's.
 pub(crate) fn apply(tx: &mut WriteTx<'_>, change: &Change) -> Result<(), StoreError> {
     match change {
         Change::Layout(layout) => tx.put(&LAYOUT, &OnlyKey, &StoredLayout::from(*layout)),
@@ -319,7 +319,7 @@ pub(crate) fn apply(tx: &mut WriteTx<'_>, change: &Change) -> Result<(), StoreEr
             };
             tx.put(&LAST_AGENT, &OnlyKey, &stored)
         }
-        Change::Sessions(_) | Change::WorktreeOrder { .. } => Ok(()),
+        Change::Sessions(_) | Change::OpenAgents(..) | Change::WorktreeOrder { .. } => Ok(()),
     }
 }
 

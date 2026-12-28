@@ -5,6 +5,7 @@
 
 pub(crate) mod agent_sessions;
 pub(crate) mod app_state;
+pub(crate) mod open_agents;
 pub(crate) mod worktree_order;
 
 use std::collections::BTreeMap;
@@ -74,6 +75,7 @@ mod tests {
             app_state::ROLES.name(),
             app_state::DELETED_SAMPLES.name(),
             app_state::LAST_AGENT.name(),
+            open_agents::OPEN_AGENTS.name(),
         ];
         let mut unique = names.to_vec();
         unique.sort_unstable();

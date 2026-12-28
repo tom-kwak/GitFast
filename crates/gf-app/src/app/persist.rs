@@ -102,6 +102,7 @@ impl App {
         if let Some(sessions) = self.sessions.take_changes(quitting) {
             changes.push(Change::Sessions(sessions));
         }
+        changes.extend(self.open_agents_changed());
         changes
     }
 
@@ -170,9 +171,10 @@ impl App {
         let Some(aside) = self.writer.take_set_aside() else {
             return false;
         };
-        // These two are written when they differ from what is stored.
+        // These are written when they differ from what is stored.
         self.stored.layout = Layout::default();
         self.stored.tabs = OpenTabs::default();
+        self.open_agents.stored = Vec::new();
         self.state.resave();
         self.sessions.resave();
         self.log.note(

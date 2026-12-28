@@ -73,6 +73,19 @@ impl App {
         provider.programs.first().map(|p| (*p).to_owned())
     }
 
+    /// What is typed to continue `session` of `provider`.
+    pub(super) fn resume_program(
+        &self,
+        provider: &gf_agent::Provider,
+        session: &str,
+    ) -> Option<String> {
+        #[cfg(test)]
+        if let Some(stand_in) = &self.agent_starts.stand_in {
+            return Some(stand_in.clone());
+        }
+        provider.resume_line(session)
+    }
+
     /// Starts the agent `key` in a new shell of the active tab.
     fn run_agent(&mut self, key: &'static str, role: Option<&Prepared>) -> Task<Message> {
         let Some(provider) = gf_agent::provider::find(key) else {
@@ -105,7 +118,7 @@ impl App {
         let Some(provider) = gf_agent::provider::find(key) else {
             return Task::none();
         };
-        let Some(line) = provider.resume_line(&session) else {
+        let Some(line) = self.resume_program(provider, &session) else {
             return Task::none();
         };
         let (line, role) = match role {

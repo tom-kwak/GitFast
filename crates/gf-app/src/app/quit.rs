@@ -35,6 +35,9 @@ impl App {
         body.extend(unsaved);
         if running {
             body.push(stops.to_owned());
+            if self.agents_come_back() {
+                body.push("The agents' conversations go on when gf starts again.".to_owned());
+            }
         }
         if losses {
             body.push("Edits that are not saved will be lost.".to_owned());

@@ -386,23 +386,34 @@ impl App {
         if !self.agent_roles.resuming.insert(session) {
             return Task::none();
         }
-        let current = started.id.as_deref().and_then(|id| self.role(id));
-        let (by, folders) = (self.role_taken_by(provider), self.role_folders());
-        let path = self.agent_home.path.clone();
+        let prepare = self.resume_role(provider, started);
         Task::perform(
             async move {
-                tokio::task::spawn_blocking(move || {
-                    let can_replace = by == TakenBy::SystemPromptFile
-                        && agents::knows_option(provider, &path, "--system-prompt-snapshot");
-                    role::prepare_resume(by, &started, current.as_ref(), can_replace, &folders)
-                })
-                .await
-                .map_err(|e| e.to_string())?
-                .map(Box::new)
-                .map_err(|e| e.to_string())
+                tokio::task::spawn_blocking(prepare)
+                    .await
+                    .map_err(|e| e.to_string())?
+                    .map(Box::new)
+                    .map_err(|e| e.to_string())
             },
             move |result| AppMessage::AgentRole(Message::Resumed(resume.clone(), result)),
         )
+    }
+
+    /// Prepares the role a session `started` with, for it to go on with.
+    /// Blocking: not for the UI thread.
+    pub(super) fn resume_role(
+        &self,
+        provider: &'static Provider,
+        started: Assigned,
+    ) -> impl FnOnce() -> std::io::Result<Prepared> + Send + 'static {
+        let current = started.id.as_deref().and_then(|id| self.role(id));
+        let (by, folders) = (self.role_taken_by(provider), self.role_folders());
+        let path = self.agent_home.path.clone();
+        move || {
+            let can_replace = by == TakenBy::SystemPromptFile
+                && agents::knows_option(provider, &path, "--system-prompt-snapshot");
+            role::prepare_resume(by, &started, current.as_ref(), can_replace, &folders)
+        }
     }
 
     fn resume_prepared(
