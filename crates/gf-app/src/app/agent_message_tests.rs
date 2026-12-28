@@ -1281,6 +1281,47 @@ mod starts {
     }
 
     #[test]
+    fn a_turn_an_agent_starts_by_itself_is_told_of_too() {
+        with_two(async |mut two| {
+            let _bin = two.with_copilot();
+            let (claude, shell) = (two.claude, two.started_at_work().await);
+            let notice = r#","prompt":"<task-notification>done""#;
+            let stop = r#","last_assistant_message":"Waiting for the build.""#;
+            two.copilot_hook(shell, "Stop", stop).await;
+            two.until("the turn", |two| two.messages(claude) == 2);
+            two.claude_reads().await;
+            // Told twice, the end of a turn is one report.
+            two.copilot_hook(shell, "Stop", stop).await;
+            assert_eq!((two.messages(claude), two.waiting(claude)), (2, Some(0)));
+
+            two.copilot_hook(shell, "UserPromptSubmit", notice).await;
+            two.copilot_hook(shell, "Stop", r#","last_assistant_message":"Built.""#)
+                .await;
+            two.until("what came of it", |two| two.messages(claude) == 4);
+            assert!(two.screen(claude).contains("Built."));
+            two.claude_reads().await;
+
+            // Nor what goes on from the user's turn.
+            for prompt in [r#","prompt":"why?""#, notice] {
+                two.copilot_hook(shell, "UserPromptSubmit", prompt).await;
+                two.copilot_hook(shell, "Stop", stop).await;
+            }
+            assert_eq!((two.messages(claude), two.waiting(claude)), (4, Some(0)));
+
+            // Or from a message that is none of the work.
+            two.hook("codex", "UserPromptSubmit", "").await;
+            done(two.write("codex", "copilot@fix/a", "Hello.").await);
+            two.wake_until(shell, "the hello", |two| two.messages(shell) == 4)
+                .await;
+            for prompt in [r#","prompt":"<gf-message>""#, notice] {
+                two.copilot_hook(shell, "UserPromptSubmit", prompt).await;
+                two.copilot_hook(shell, "Stop", stop).await;
+            }
+            assert_eq!((two.messages(claude), two.waiting(claude)), (4, Some(0)));
+        });
+    }
+
+    #[test]
     fn an_agent_that_asked_another_one_is_done_after_its_answer() {
         with_two(async |mut two| {
             let _bin = two.with_copilot();

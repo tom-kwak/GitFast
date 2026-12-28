@@ -392,6 +392,9 @@ impl App {
                 self.agent_starts.user_spoke(id);
                 self.messages.user_spoke(provider.key, &event.session);
             }
+            if prompted {
+                self.agent_starts.prompted(id);
+            }
             let remember = if prompted && event.kind == gf_agent::EventKind::PromptSubmitted {
                 self.remember_agent_session(provider, event, payload, id)
             } else {

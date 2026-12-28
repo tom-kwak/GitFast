@@ -97,15 +97,25 @@ enum Stage {
     Shell { id: u64, seen: bool },
 }
 
-/// What became of the work its leader gave it last.
+/// What became of the work its leader gave it last, and whose turn it is on.
 #[derive(Debug, Clone, Copy, PartialEq, Eq)]
 enum Work {
     /// It waits until the agent is there.
     Given,
     /// Typed into its shell: the end of its turn is told to the leader.
     Taken,
-    /// The leader has its answer.
+    /// The leader has its answer. A turn that the agent starts by itself (a
+    /// background task is done) goes on with the work.
     Answered,
+    /// Its turns are the user's, or of a message that is none of the work.
+    Aside,
+}
+
+impl Work {
+    /// Whether the leader still waits for an answer.
+    fn pending(self) -> bool {
+        matches!(self, Self::Given | Self::Taken)
+    }
 }
 
 /// An agent that a started one wrote to for its work.
@@ -201,7 +211,7 @@ impl Starts {
     /// Whether one is on its way: something has to look after it though the
     /// app has nothing to do.
     pub(super) fn any_pending(&self) -> bool {
-        self.all.iter().any(|s| s.work != Work::Answered)
+        self.all.iter().any(|s| s.work.pending())
     }
 
     /// Who started the agent in `shell`.
@@ -271,10 +281,13 @@ impl Starts {
         {
             start.tasks.clear();
         }
+        let mut for_work = false;
+        let mut from_agent = false;
         for mail in mails {
             let Some(sender) = &mail.sender else {
                 continue;
             };
+            from_agent = true;
             let peer = start.peers.iter_mut().find(|peer| peer.id == *sender);
             if mail.kind == Kind::Task {
                 // Its session may be another one by now.
@@ -289,6 +302,11 @@ impl Starts {
             }
             start.work = Work::Taken;
             start.unheard = Some(Instant::now());
+            for_work = true;
+        }
+        // gf's own notices leave it as it was.
+        if from_agent && !for_work && start.work == Work::Answered {
+            start.work = Work::Aside;
         }
     }
 
@@ -312,6 +330,19 @@ impl Starts {
         if let Some(start) = self.in_shell(shell) {
             start.works_on = None;
             start.with_user = true;
+            if start.work == Work::Answered {
+                start.work = Work::Aside;
+            }
+        }
+    }
+
+    /// The agent in `shell` took in a prompt. After its answer, one that is
+    /// nobody else's ([`Self::user_spoke`], [`Self::got`]) is more of the work.
+    pub(super) fn prompted(&mut self, shell: u64) {
+        if let Some(start) = self.in_shell(shell)
+            && start.work == Work::Answered
+        {
+            start.work = Work::Taken;
         }
     }
 }
@@ -882,7 +913,7 @@ impl App {
             // The one that asked is gone, or its session is another now.
             tracing::debug!(%refusal, "a started agent got no task");
             if let Some(start) = self.agent_starts.get_mut(number) {
-                start.work = Work::Answered;
+                start.work = Work::Aside;
             }
             self.flash(
                 NoteKind::Error,
@@ -933,7 +964,7 @@ impl App {
         };
         let label = start.label();
         let awaits = self.awaited_by(&start);
-        let what = if start.work != Work::Answered {
+        let what = if start.work.pending() {
             "ended before it finished your task".to_owned()
         } else if !awaits.is_empty() {
             // The leader was told that it would go on.
