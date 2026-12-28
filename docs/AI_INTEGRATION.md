@@ -440,7 +440,7 @@ Another AI agent sent you this through gf. The user lets you answer it with gf's
   - `-p`를 주면 TUI가 공유 서버(§3.4)를 쓰지 않습니다.
   - 이어간 대화는 프로필과 상관없이 처음 받은 지시문을 씁니다.
 - 셸 줄은 `platform/shell.rs`가 만듭니다. 모르는 셸이면 모든 CLI가, fish이거나 데이터 폴더에 쉼표가 있으면 Copilot이 첫 메시지 방식으로 바뀝니다(목록 변수를 이어 붙이지 못함).
-- 첫 메시지 방식은 메시지처럼(§12.3) 빈 입력창이 보일 때 넣고, 20초가 지나면 사용자에게 알립니다. `gf-role`도 `title::NOTICE_TAGS`에 있고 `mail::harmless`가 태그를 막습니다.
+- 첫 메시지 방식은 메시지처럼(§12.3) 빈 입력창이 보일 때 넣고, 20초가 지나면 사용자에게 알립니다. 넣는 순간 셸에 **다른 에이전트**가 있으면(원래 것이 뜨지 못한 경우) 역할을 버리고 알립니다. `gf-role`도 `title::NOTICE_TAGS`에 있고 `mail::harmless`가 태그를 막습니다.
 - `start_agent`가 첫 메시지 방식이면 역할과 과제를 **한 프롬프트**로 넣습니다(`Post::hand_as`). 따로 넣으면 순서가 엇갈리거나 결과 보고의 과제 번호가 역할에 붙습니다.
 
 ### 13.2 기억과 이어가기

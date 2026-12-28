@@ -57,6 +57,10 @@ impl Role {
         }
     }
 
+    pub(super) fn is_for(&self, agent: &str) -> bool {
+        self.agent == agent
+    }
+
     /// The agent's program holds the shell.
     pub(super) fn runs(&mut self, agent: &str) {
         self.ran |= self.agent == agent;

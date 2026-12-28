@@ -384,6 +384,12 @@ impl App {
                 .collect();
             for (shell, text, since, told) in unsent {
                 if tab.terminal.takes_message(shell) {
+                    if let Some(name) = tab.terminal.drop_foreign_role(shell) {
+                        said.push(format!(
+                            "another agent is in the shell: it was not given the role {name}"
+                        ));
+                        continue;
+                    }
                     let pause = super::agent_messages::return_pause(&text);
                     tab.terminal.type_message(shell, text);
                     tab.terminal.role_waited(shell, true);

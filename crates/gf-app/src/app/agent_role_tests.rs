@@ -236,6 +236,31 @@ mod shells {
         });
     }
 
+    #[test]
+    fn a_role_is_not_typed_to_another_agent_in_the_shell() {
+        with_ui(async |mut ui| {
+            ui.app.settings_page.agents = vec![row("antigravity")];
+            // Claude holds the shell where Antigravity was to start.
+            let (_bin, run) = stand_in("claude");
+            ui.app.agent_starts.stand_in = Some(run);
+            let _ = ui
+                .send(Message::AgentRole(agent_roles::Message::NewHere))
+                .await;
+            let reviewer = Choice::Saved("builtin-reviewer".into());
+            window(&mut ui, new_session::Message::Role(reviewer)).await;
+            window(&mut ui, new_session::Message::Start).await;
+            until(&mut ui, "the role is dropped", |ui| {
+                let terminal = &ui.app.tabs[0].terminal;
+                terminal.unsent_roles().next().is_none()
+            })
+            .await;
+            let shell = ui.app.tabs[0].terminal.id().expect("a shell");
+            let screen = ui.app.tabs[0].terminal.screen_text(shell);
+            assert!(!screen.contains("gf-role"), "{screen}");
+            assert!(ui.flash().contains("Reviewer"), "{}", ui.flash());
+        });
+    }
+
     /// Draws the window, the menus, Settings' list and a card with a role.
     /// `GF_SHOT_DIR=<dir> cargo test -p gf-app -- --ignored shots_of_roles`.
     #[test]

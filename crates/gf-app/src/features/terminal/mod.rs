@@ -2233,6 +2233,16 @@ impl State {
         }
     }
 
+    /// Takes away the role of shell `id` when another agent than its own is
+    /// there, and returns its name: that one must not be told it.
+    pub fn drop_foreign_role(&mut self, id: u64) -> Option<String> {
+        let s = self.sessions.iter_mut().find(|s| s.id == id)?;
+        let hooked = s.agent.as_ref().map(|a| a.provider);
+        let agent = hooked.or_else(|| s.agent_program())?;
+        let role = s.role.take_if(|r| !r.is_for(agent.key))?;
+        Some(role.name().to_owned())
+    }
+
     /// Takes away the roles that were not typed before their agent ended,
     /// and returns their names.
     pub fn roles_missed(&mut self) -> Vec<String> {
