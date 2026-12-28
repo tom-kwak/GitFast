@@ -63,9 +63,9 @@ Claude Code can lead Codex and Copilot CLI.
   </picture>
 </p>
 
-- **It hands out the work.** One agent has up to three others at work. gf
-  makes the worktrees and opens each in a tab, without taking you away from
-  yours.
+- **It hands out the work.** One agent has up to three others at work. Each
+  can have a role, such as Tester. gf makes the worktrees and opens each in a
+  tab, without taking you away from yours.
 - **They write to each other.** Claude can ask Codex, and the answer comes
   back by itself. After six messages without you, gf asks whether they may go
   on.
@@ -73,7 +73,7 @@ Claude Code can lead Codex and Copilot CLI.
   list of the files that changed. The branches stay for you to compare and
   merge.
 
-Enabling an agent in Settings → AGENTS allows this; gf does not ask again for
+Connecting an agent in Settings → AGENTS allows this; gf does not ask again for
 each start. A started agent has the permissions of your own settings for its
 CLI, so one that you set to never ask does not ask here either.
 
@@ -108,7 +108,9 @@ with Claude Code, Codex, Copilot CLI and Antigravity CLI.
   </picture>
 </p>
 
-- **Start one** on any worktree, or pick up a past session by its title.
+- **Start one** on any worktree, with a role such as Reviewer if you like.
+  Agents that were open when you quit gf go on with their conversations at the
+  next start.
 - **Watch them all.** Every card lists its agents, with what each works on and
   how it stands: working, asking, done or waiting.
 - **Answer the one that asks.** Its tab is marked, and a notification on
@@ -148,7 +150,16 @@ with Claude Code, Codex, Copilot CLI and Antigravity CLI.
 - **Start from the card**: the `+` on a worktree's card starts one of the
   connected agents in a new shell of that tree's tab, opening the tab first if
   none shows the tree.
-- **Continue a past session**: the menu that starts an agent also lists the
+- **Roles**: a role is a name and instructions that an agent gets when it
+  starts. gf comes with six samples (Reviewer, Tester, Debugger, Planner,
+  Implementer and Leader); change them or write your own in Settings → AGENTS.
+  A role does not limit what an agent may do.
+- **Subagents**: each has a line under its agent, with the tool it runs. Past
+  three, the rest are counted.
+- **Continue after a restart**: agents that were open when gf ended continue
+  their conversations in the same tabs. A turn that was cut off is not started
+  again.
+- **Continue a past session**: the `+` on a worktree's card also lists the
   sessions gf saw in that worktree, by title. Picking one resumes it in a
   new shell, or shows the shell it still runs in. Sessions run outside gf,
   in another terminal or the agent's own app, are listed too, marked
@@ -158,13 +169,12 @@ with Claude Code, Codex, Copilot CLI and Antigravity CLI.
   agents in all tabs. A click goes to that agent's shell, or lists the
   agents when there are several.
 - **Set up once**: connect Claude Code, Codex, Copilot CLI or Antigravity CLI
-  in Settings → AGENTS (when one is installed but not connected, the status
-  line offers `connect agent`, which opens that page). Enable an agent and gf
-  adds its hook, and the MCP server the agents write to each other with, to
-  the agent's settings, and asks before changing them; Disable takes both
-  out. Outside gf's shells they do nothing. gf keeps the agent's events, prompts included, in
-  memory only; for the session list it saves session ids, titles and
-  folders.
+  in Settings → AGENTS, or together from the banner that shows while none is
+  connected. gf then adds its hook, and the MCP server the agents write to
+  each other with, to the agent's settings, and asks before changing them;
+  Disconnect takes both out. Outside gf's shells they do nothing. gf keeps the
+  agent's events, prompts included, in memory only; to continue sessions it
+  saves their ids, titles, folders and roles.
 
 <p align="center">
   <picture>
