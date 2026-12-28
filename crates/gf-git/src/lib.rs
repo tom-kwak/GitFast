@@ -57,5 +57,5 @@ pub use ops::undo::{Capture, FileContent, Head, HeadMode, Scope, undo_history_fi
 pub use ops::worktree::{
     BranchWork, INCLUDE_FILE, IncludedCopy, LastCommit, Worktree, WorktreeStatus,
 };
-pub use repository::{MainTree, Repository};
+pub use repository::{MainTree, Repository, common_dir_of};
 pub use tokio_util::sync::CancellationToken;

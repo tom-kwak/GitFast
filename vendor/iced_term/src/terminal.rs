@@ -168,6 +168,17 @@ impl Terminal {
             .intersects(alacritty_terminal::term::TermMode::MOUSE_MODE)
     }
 
+    /// The line the program's cursor is on, gf patch. `None` while it hides
+    /// the cursor.
+    pub fn cursor_line(&self) -> Option<crate::CursorLine> {
+        self.backend.cursor_line()
+    }
+
+    /// Whether the program takes a paste as one (bracketed paste, gf patch).
+    pub fn takes_paste(&self) -> bool {
+        self.backend.takes_paste()
+    }
+
     /// The visible screen as text (tests).
     pub fn screen_text(&self) -> String {
         let size = self.backend.renderable_content().terminal_size;

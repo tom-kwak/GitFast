@@ -75,7 +75,7 @@ pub fn assign(
         .chain(unseen.map(|r| (r, Origin::Outside)));
     for (record, origin) in all {
         if starters.contains(&record.agent.as_str())
-            && let Some(card) = agents::holder(cards, &record.cwd)
+            && let Some((_, card)) = agents::holder(cards, &record.cwd)
         {
             let mut record = record.clone();
             if let Some(&used) = elsewhere.get(&(record.agent.as_str(), record.session.as_str())) {

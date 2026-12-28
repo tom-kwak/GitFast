@@ -105,7 +105,8 @@ pub enum Purpose {
     UpdateApp,
     /// Open a release's page (this copy cannot update itself).
     OpenReleasePage(String),
-    /// Put gf's hook into this agent's settings (`true`), or take it out.
+    /// Put gf's hook and MCP server into this agent's settings (`true`), or
+    /// take them out.
     AgentHook(&'static str, bool),
     /// A linked tree asked for its base: look at it detached (`rev`), or
     /// with the check ticked, go to the main tree's tab.
@@ -599,21 +600,7 @@ impl App {
         let existing: Vec<String> = tab
             .snapshot
             .as_ref()
-            .map(|snap| {
-                snap.branches
-                    .iter()
-                    .map(|b| {
-                        let short = b.name.short();
-                        match b.name.kind() {
-                            gf_core::model::RefKind::RemoteBranch => short
-                                .split_once('/')
-                                .map_or(short, |(_, name)| name)
-                                .to_owned(),
-                            _ => short.to_owned(),
-                        }
-                    })
-                    .collect()
-            })
+            .map(|snap| existing_branches(&snap.branches))
             .unwrap_or_default();
         let checked_out: Vec<String> = tab
             .worktrees
@@ -1710,10 +1697,26 @@ fn no_start(start: &str) -> String {
     }
 }
 
+/// The names a worktree can check out: the local branches, and remote ones
+/// by their short name.
+pub(super) fn existing_branches(branches: &[gf_core::model::Branch]) -> Vec<String> {
+    let name = |b: &gf_core::model::Branch| {
+        let short = b.name.short();
+        match b.name.kind() {
+            gf_core::model::RefKind::RemoteBranch => short
+                .split_once('/')
+                .map_or(short, |(_, name)| name)
+                .to_owned(),
+            _ => short.to_owned(),
+        }
+    };
+    branches.iter().map(name).collect()
+}
+
 /// The full name of the branch `short` among `starts` (see
 /// [`start_label`]), the local one first. In full, since git refuses a
 /// short name that a tag has too.
-fn full_start(starts: &[String], short: &str) -> Option<String> {
+pub(super) fn full_start(starts: &[String], short: &str) -> Option<String> {
     ["refs/heads/", "refs/remotes/", "refs/"]
         .iter()
         .map(|prefix| format!("{prefix}{short}"))

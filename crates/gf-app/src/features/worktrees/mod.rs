@@ -35,6 +35,9 @@
 //!   with no upstream; the details say which). The last commit
 //!   is only in the details: on the card it crowded out the rest.
 //!
+//! Under these lines are the AI agents at work in the tree, each with what it
+//! works on and what it does now ([`tree`]).
+//!
 //! The folder is shown (after the changes) only for a tree outside the
 //! folder new worktrees go in: the branch tells trees apart. The
 //! details show it; `y` copies it and `f` reveals it. `r` lists the tree's
@@ -44,7 +47,8 @@
 //! beyond `+` (and `prune` / `clean N` when they apply).
 //!
 //! Every line has a fixed height and the text is cut to the panel width, so
-//! statuses coming and going never move anything. The order is stable: the
+//! statuses coming and going never move anything. Only agents that come and
+//! go make a card taller or shorter ([`tree`]). The order is stable: the
 //! main tree first, then by name, until the linked trees' cards are
 //! dragged into another order (like the tabs) or moved with ⇧↑ / ⇧↓. That order is kept per
 //! repository (`[worktrees.order]` in the settings) and shared by its
@@ -66,7 +70,7 @@
 use std::collections::{HashMap, HashSet};
 use std::path::{Path, PathBuf};
 use std::sync::Arc;
-use std::time::{Duration, Instant, SystemTime};
+use std::time::{Duration, SystemTime};
 
 use gf_agent::history::{History, Record};
 use gf_core::model::Oid;
@@ -79,6 +83,7 @@ use crate::feature::{Cx, Feature, Update};
 use crate::features::context_menu::{self, Entry, Menu};
 use crate::nav::{self, Key, Moved, Nav};
 use crate::theme::{Tokens, style};
+use crate::widgets::trailing::{self, trailing};
 use crate::widgets::virtual_list::{SCROLLBAR, ScrollPos, columns, virtual_list_reorder};
 use crate::widgets::{self, colored, format};
 
@@ -87,10 +92,12 @@ mod details;
 mod overlap;
 mod recap;
 mod sessions;
+mod tree;
 
 pub use agents::{AgentCard, AgentState};
 pub use overlap::Overlap;
 pub use recap::Recap;
+pub use tree::Spot;
 
 /// Scrollable id of the card list.
 const LIST_ID: &str = "gf-worktrees";
@@ -114,8 +121,9 @@ fn line_heights(t: &Tokens) -> (f32, f32) {
     ((t.font_size * factor).ceil(), (t.small() * factor).ceil())
 }
 
-/// A card: three lines, its padding and the gap to the next one.
-pub fn row_height(t: &Tokens) -> f32 {
+/// A card without agents: three lines, its padding and the gap to the next
+/// one ([`State::card_height`] has the rest).
+fn row_height(t: &Tokens) -> f32 {
     let (big, small) = line_heights(t);
     big + 2.0 * small + 2.0 * padding(t).top + 2.0 + GAP
 }
@@ -311,6 +319,10 @@ pub struct State {
     /// The branch work goes into, as last read.
     base: Option<String>,
     selected: Option<PathBuf>,
+    /// What of the selected card the keys act on.
+    spot: Spot,
+    /// The trees whose card shows all of its agents.
+    unfolded: HashSet<PathBuf>,
     scroll: ScrollPos,
     /// Id of the latest status read; older results are dropped.
     request: u64,
@@ -321,12 +333,12 @@ pub struct State {
     /// Trees being removed (see [`State::start_removing`]); kept apart from
     /// the cards so a refresh during the removal keeps them marked.
     removing: Vec<PathBuf>,
-    /// AI agents in gf's shells, and the one each card shows (worked out
-    /// when either changes, not while drawing).
+    /// AI agents in gf's shells, and those of each card (worked out when
+    /// either changes, not while drawing).
     agents: Vec<AgentCard>,
     on_cards: HashMap<PathBuf, agents::OnCard>,
     /// The agents a card can start (connected in Settings → AGENTS): each
-    /// card gets its agent line, with a button that starts one there.
+    /// card gets a button that starts one there.
     starters: Vec<&'static str>,
     /// The agent sessions seen, and those of each card's tree (worked out
     /// when either changes).
@@ -379,7 +391,17 @@ pub enum Message {
     Select(PathBuf),
     /// Right-click on a card: select it and open its menu.
     RightClick(PathBuf),
-    /// Action on the selected card (buttons, keys, menu).
+    /// Keyboard selection of something under a card (never [`Spot::Card`]).
+    Pick(PathBuf, Spot),
+    /// A click on an agent of a card: goes to its shell.
+    Agent(u64),
+    /// Right-click on an agent: pick it and open its menu.
+    AgentMenuAt(PathBuf, u64),
+    /// The button that copies the name of an agent.
+    CopyName(PathBuf, u64),
+    /// Show all agents of the card, or only the first ones again.
+    Unfold(PathBuf),
+    /// Action on the selected card or its picked agent (keys, menu).
     Act(Action),
     /// The card's agent button: select the card, then start an agent.
     StartAgentAt(PathBuf),
@@ -429,8 +451,11 @@ pub enum Action {
     SetBase,
     /// Bring in the commits its base has and it lacks.
     Update,
-    /// Go to the shell of the AI agent working in it.
+    /// Go to the shell of the AI agent working in it: the picked one, else
+    /// the most pressing.
     Agent,
+    /// Copy the name other agents write to that agent by.
+    CopyName,
     /// Show what that agent's last turn changed.
     AgentTurn,
     /// Start an AI agent in the tree: this one, or (`None`) the only one
@@ -492,6 +517,10 @@ pub enum Output {
     },
     Reveal(PathBuf),
     Copy(PathBuf),
+    /// Copy an agent's name.
+    CopyName(String),
+    /// It has none: say why.
+    Unnamed(&'static str),
     Lock(PathBuf, bool),
     Remove(Removal),
     /// Merge `branch` into `base`, checked out in the tree at `into`
@@ -548,6 +577,7 @@ pub struct Handoff {
     order: Vec<PathBuf>,
     base: Option<String>,
     scroll: ScrollPos,
+    unfolded: HashSet<PathBuf>,
     session_folders: HashSet<PathBuf>,
 }
 
@@ -629,6 +659,7 @@ impl State {
         {
             self.selected = None;
         }
+        self.settle_spot();
     }
 
     /// Takes the order the user put the cards in (from the settings, or
@@ -795,6 +826,7 @@ impl State {
             order: self.order.clone(),
             base: self.base.clone(),
             scroll: self.scroll,
+            unfolded: self.unfolded.clone(),
             session_folders: self.session_folders.clone(),
         }
     }
@@ -807,7 +839,9 @@ impl State {
         self.order = from.order;
         self.base = from.base;
         self.scroll = from.scroll;
+        self.unfolded = from.unfolded;
         self.session_folders = from.session_folders;
+        self.on_cards = agents::assign(&self.cards, &self.agents);
         self.select_here();
         nav::scroll_y(LIST_ID, self.scroll.offset)
     }
@@ -816,6 +850,7 @@ impl State {
     /// (when the tab is opened or switched to from another tree).
     pub fn select_here(&mut self) {
         self.selected = None;
+        self.spot = Spot::Card;
         self.mark_tabs();
     }
 
@@ -932,24 +967,8 @@ impl State {
         self.mark_tabs();
         // Resolved folders may now hold agents.
         self.on_cards = agents::assign(&self.cards, &self.agents);
+        self.settle_spot();
         self.place_sessions();
-    }
-
-    /// Height of every card: a line more for each of the agents' lines any
-    /// of the trees has, so the list keeps one height for all.
-    fn row_height(&self, t: &Tokens) -> f32 {
-        let small = line_heights(t).1;
-        [self.task_line(), self.agent_line()]
-            .into_iter()
-            .filter(|shown| *shown)
-            .fold(row_height(t), |height, _| height + small)
-    }
-
-    /// Whether the cards have a line that names their agent's task: one of
-    /// them has a task to name.
-    fn task_line(&self) -> bool {
-        self.on_cards.values().any(|on| on.agent.task.is_some())
-            || self.cards.iter().any(|c| self.last_session(c).is_some())
     }
 
     /// The session last used in a tree no agent works in: what the user
@@ -983,12 +1002,6 @@ impl State {
             })
             .cloned()
             .collect()
-    }
-
-    /// Whether the cards have their agent line: an agent works in a tree,
-    /// or one can be started.
-    fn agent_line(&self) -> bool {
-        !self.on_cards.is_empty() || !self.starters.is_empty()
     }
 
     /// Takes the agents a card can start. Returns whether that changed.
@@ -1059,14 +1072,15 @@ impl State {
         }
         self.agents = agents;
         self.on_cards = agents::assign(&self.cards, &self.agents);
+        self.settle_spot();
         true
     }
 
-    /// The agent the card of the tree at `path` shows (for the UI tests,
+    /// The most pressing agent in the tree at `path` (for the UI tests,
     /// which run shells and so are Unix-only).
     #[cfg(all(test, unix))]
     pub fn agent_on(&self, path: &Path) -> Option<&AgentCard> {
-        self.on_cards.get(path).map(|on| &on.agent)
+        self.on_cards.get(path).map(agents::OnCard::main)
     }
 
     fn card_at(&self, path: &Path) -> Option<&Card> {
@@ -1075,20 +1089,18 @@ impl State {
 
     /// The branch (or commit) of the tree that holds `folder`.
     pub fn tree_name(&self, folder: &Path) -> Option<String> {
-        agents::holder(&self.cards, folder).map(Card::name)
+        self.tree_holding(folder).map(|(_, name)| name)
+    }
+
+    /// The branch of the tree that holds `folder`, and how deep that tree
+    /// is, to choose between repositories that nest.
+    pub fn tree_holding(&self, folder: &Path) -> Option<(usize, String)> {
+        agents::holder(&self.cards, folder).map(|(depth, card)| (depth, card.name()))
     }
 
     /// The shells of the agents working in the tree at `path`.
     pub fn agent_shells(&self, path: &Path) -> Vec<u64> {
-        let Some(card) = self.cards.iter().find(|c| c.tree.path == path) else {
-            return Vec::new();
-        };
-        let one = std::slice::from_ref(card);
-        self.agents
-            .iter()
-            .filter(|a| !agents::assign(one, std::slice::from_ref(*a)).is_empty())
-            .map(|a| a.shell)
-            .collect()
+        self.agents_on(path).iter().map(|a| a.shell).collect()
     }
 
     fn index_of(&self, path: &Path) -> Option<usize> {
@@ -1106,6 +1118,7 @@ impl State {
 
     /// Selects the card at `path`; the history to show when it changed.
     fn select(&mut self, path: PathBuf) -> Option<String> {
+        self.spot = Spot::Card;
         if self.selected.as_ref() == Some(&path) {
             return None;
         }
@@ -1158,7 +1171,14 @@ impl State {
             Action::WorkHistory => Output::WorkHistory(card.tree.branch.clone()?),
             Action::Editor if readable => Output::Editor(path),
             Action::Terminal if readable => Output::Terminal(path),
-            Action::Agent => Output::Agent(self.on_cards.get(&path)?.agent.shell),
+            Action::Agent => Output::Agent(self.agent_here()?.shell),
+            Action::CopyName => {
+                let agent = self.agent_here()?;
+                match &agent.address {
+                    Some(address) => Output::CopyName(address.clone()),
+                    None => Output::Unnamed(agent.unnamed()),
+                }
+            }
             Action::StartAgent(_) if !readable || self.starters.is_empty() => return None,
             Action::StartAgent(Some(key)) => Output::StartAgent { path, key },
             Action::StartAgent(None) => match self.starters.as_slice() {
@@ -1174,7 +1194,7 @@ impl State {
                 menu: self.sessions_menu(&path)?,
             },
             Action::AgentTurn => {
-                let agent = &self.on_cards.get(&path)?.agent;
+                let agent = self.agent_here()?;
                 let (from, to) = agent.turn.clone()?;
                 Output::AgentTurn {
                     agent: agent.key,
@@ -1375,7 +1395,13 @@ impl State {
     pub fn nav(&mut self, nav: Nav, t: &Tokens) -> Option<Moved<Message>> {
         let act = |a| Some(Moved::message(Message::Act(a)));
         match nav.key {
-            Key::Enter | Key::Space => return act(Action::Open),
+            Key::Enter | Key::Space => {
+                return match (self.spot, &self.selected) {
+                    (Spot::Agent(_), _) => act(Action::Agent),
+                    (Spot::More, Some(path)) => Some(Moved::message(Message::Unfold(path.clone()))),
+                    _ => act(Action::Open),
+                };
+            }
             Key::Char('c') => return act(Action::Compare),
             Key::Char('h') => return act(Action::WorkHistory),
             Key::Char('x') => return act(Action::Editor),
@@ -1397,7 +1423,13 @@ impl State {
             Key::Char('v') => return act(Action::AgentTurn),
             Key::Char('f') => return act(Action::Reveal),
             Key::Char('d') => return act(Action::Remove),
-            Key::Char('y') => return act(Action::CopyPath),
+            Key::Char('y') => {
+                return act(if self.picked().is_some() {
+                    Action::CopyName
+                } else {
+                    Action::CopyPath
+                });
+            }
             Key::Char('m') => return act(Action::Merge),
             Key::Char('u') => return act(Action::Update),
             Key::Char('b') => return act(Action::SetBase),
@@ -1421,7 +1453,6 @@ impl State {
             }
             Key::Left | Key::Right | Key::Tab | Key::Char(_) => return None,
             Key::Up | Key::Down if nav.shift => {
-                let h = self.row_height(t);
                 let i = self.selected.as_deref().and_then(|p| self.index_of(p))?;
                 let to = if nav.key == Key::Up {
                     i.checked_sub(1)
@@ -1430,24 +1461,22 @@ impl State {
                 }
                 .filter(|&to| i.min(to) >= self.pinned());
                 return Some(to.map_or_else(Moved::stay, |to| {
-                    Moved::message(Message::Moved(i, to)).with_task(self.reveal(to, h))
+                    Moved::message(Message::Moved(i, to)).with_task(self.reveal_moved(i, to, t))
                 }));
             }
             _ => {}
         }
-        let h = self.row_height(t);
-        let current = self.selected.as_deref().and_then(|p| self.index_of(p));
-        let i = nav::step(
-            current,
-            self.cards.len(),
-            nav.key,
-            nav::page(self.scroll, h),
-        )?;
-        if current == Some(i) {
+        let to = self.step(nav.key, t)?;
+        if self.stop() == Some(to) {
             return Some(Moved::stay());
         }
+        let (i, spot) = to;
         let path = self.cards[i].tree.path.clone();
-        Some(Moved::message(Message::Select(path)).with_task(self.reveal(i, h)))
+        let message = match spot {
+            Spot::Card => Message::Select(path),
+            Spot::Agent(_) | Spot::More => Message::Pick(path, spot),
+        };
+        Some(Moved::message(message).with_task(self.reveal(i, spot, t)))
     }
 
     /// Scrolls the card at `path` into view as the list comes on screen:
@@ -1458,17 +1487,10 @@ impl State {
             .index_of(path)
             .and_then(|i| i.checked_sub(self.pinned()));
         row.map_or_else(Task::none, |row| {
-            #[allow(clippy::cast_precision_loss)]
-            let top = row as f32 * self.row_height(t);
-            self.scroll.offset = (top - self.row_height(t)).max(0.0);
+            // The card before it stays in sight.
+            self.scroll.offset = self.heights(t).top(row.saturating_sub(1));
             nav::scroll_y(LIST_ID, self.scroll.offset)
         })
-    }
-
-    /// Scrolls the card at `i` into view; the main tree's always is.
-    fn reveal(&self, i: usize, h: f32) -> Task<Message> {
-        i.checked_sub(self.pinned())
-            .map_or_else(Task::none, |row| nav::reveal(LIST_ID, self.scroll, row, h))
     }
 
     /// One card, its text cut to `cols` small-size columns per line.
@@ -1531,8 +1553,18 @@ impl State {
             tags.into_iter().map(|(e, _)| e).collect(),
         );
 
-        let detail = |parts: Vec<(String, Part)>| {
-            let room = cols.saturating_sub(icon_columns(t, &parts));
+        // The button that starts an agent here (connected ones only).
+        let can_start = !self.starters.is_empty() && c.readable() && !c.removing;
+        // With one agent its button starts it at once, so the sessions to
+        // continue have a button of their own; with several, all are in
+        // the one menu.
+        let has_sessions =
+            can_start && self.starters.len() == 1 && !self.sessions_in(&c.tree.path).is_empty();
+        // What those buttons cover of the third line.
+        let buttons = if can_start { 3 } else { 0 } + if has_sessions { 3 } else { 0 };
+
+        let detail = |parts: Vec<(String, Part)>, taken: usize| {
+            let room = cols.saturating_sub(icon_columns(t, &parts) + taken);
             let text = Row::with_children(
                 fit_parts(parts, room)
                     .into_iter()
@@ -1553,37 +1585,27 @@ impl State {
             parts.push((SEP.into(), Part::Dim));
             parts.push((place, Part::Place));
         }
-        let second = detail(parts);
+        let second = detail(parts, 0);
 
         // Selecting only adds to the line, so the base stays in sight; the
         // default base itself goes nowhere.
-        let third = detail(match &c.status {
+        let third = match &c.status {
             Some(s) if on_base && !c.tree.prunable && c.error.is_none() => base_parts(s),
             Some(s) if selected && !c.tree.prunable && c.error.is_none() => selected_parts(c, s),
             _ => title_parts(c),
-        });
+        };
+        let third = detail(third, buttons);
 
-        // The agent's name is a tag, so the line reads as an AI's at a
-        // glance; its subagents are in the tooltip.
-        let agent = self.on_cards.get(&c.tree.path);
-        // The button that starts an agent here (connected ones only).
-        let can_start = !self.starters.is_empty() && c.readable() && !c.removing;
-        // With one agent its button starts it at once, so the sessions to
-        // continue have a button of their own; with several, all are in
-        // the one menu.
-        let has_sessions =
-            can_start && self.starters.len() == 1 && !self.sessions_in(&c.tree.path).is_empty();
-        let start = |label: String, hint: String, on: Message| -> Element<'a, Message> {
-            // Calm on other cards; in the accent on the selected one.
-            let color = if selected { t.accent() } else { t.dim };
+        let start = |lit: bool, label: &str, hint: String, on: Message| -> Element<'a, Message> {
+            let color = if lit { t.accent() } else { t.dim };
             widgets::tip(
                 t,
                 button(widgets::icon_text(
                     t,
-                    &label,
+                    label,
                     t.small(),
                     t.control(color),
-                    None,
+                    Some(color),
                 ))
                 .padding(Padding::from([0, 4]))
                 .style(style::quiet_button(t, color))
@@ -1591,158 +1613,88 @@ impl State {
                 hint,
             )
         };
-        let start_new = || Message::StartAgentAt(c.tree.path.clone());
-        let past = || {
+        let past = |lit: bool| {
             has_sessions.then(|| {
                 start(
-                    "▾".to_owned(),
+                    lit,
+                    "▾",
                     "continue an earlier session · r".to_owned(),
                     Message::SessionsAt(c.tree.path.clone()),
                 )
             })
         };
-        let start_hint = match self.starters.as_slice() {
-            [key] => format!("start {key} in a new shell of this worktree · a"),
-            _ => "choose an agent to start in this worktree · a".to_owned(),
+        let busy = self.on_cards.contains_key(&c.tree.path);
+        let start_hint = match (self.starters.as_slice(), busy) {
+            (_, true) => "start another agent in this worktree · s".to_owned(),
+            ([key], false) => {
+                let name = gf_agent::provider::find(key).map_or(*key, |p| p.badge);
+                format!("start {name} in a new shell of this worktree · a")
+            }
+            (_, false) => "choose an agent to start in this worktree · a".to_owned(),
         };
-        let agent_line = self.agent_line().then(|| match agent {
-            Some(on) => {
-                let a = &on.agent;
-                let color = agent_color(t, a.state);
-                // In the column of the tree's own `●` / `◉`, as large.
-                let mark = agent_glyph(t, a.state, color);
-                let what = vec![(a.text().to_owned(), Part::Agent(a.state))];
-                // Other agents in the tree, then which agent works here and
-                // how long it is in its state, as the tree's own tag above.
-                let others = (on.others > 0).then(|| format!("+{}", on.others));
-                let badge = a.badge();
-                let age = a.age(Instant::now());
-                let right_cols = others.as_deref().map_or(0, |o| columns(o) + 1)
-                    + columns(&badge)
-                    + 2
-                    + if widgets::agent_logo::has(a.key) {
-                        2
-                    } else {
-                        0
-                    }
-                    + columns(&age)
-                    + 1
-                    // The `+` that starts another.
-                    + if can_start { 3 } else { 0 }
-                    + if has_sessions { 3 } else { 0 };
-                let text: Element<'a, Message> = Row::with_children(
-                    fit_parts(what, cols.saturating_sub(right_cols + 1))
-                        .into_iter()
-                        .map(|(s, part)| part_text(t, s, part)),
-                )
-                .into();
-                let right = others
-                    .map(|o| {
-                        colored(t, o, t.dim)
-                            .size(t.small())
-                            .wrapping(Wrapping::None)
-                            .into()
-                    })
-                    .into_iter()
-                    // The agent's mark before its name: which agent, at a
-                    // glance.
-                    .chain(
-                        widgets::agent_logo(t, a.key)
-                            .map(|logo| logo.width(t.small()).height(t.small()).into()),
-                    )
-                    .chain([widgets::name_tag(t, badge, Some(age), color)])
-                    // Another agent in the same tree.
-                    .chain(can_start.then(|| {
-                        start(
-                            "+".to_owned(),
-                            "start another agent in this worktree · s".to_owned(),
-                            start_new(),
-                        )
-                    }))
-                    .chain(past())
-                    .collect();
-                // Beside the panel, past the tag and the buttons (and the
-                // gaps between them).
-                let past_right = (right_cols + 3) as f32 * t.small() * column_ratio(t);
-                let text = widgets::details_beyond(
-                    t,
-                    container(text).width(Length::Fill),
-                    on.details(selected).view(t),
-                    past_right,
-                );
-                line(t, small, mark, text, right)
-            }
-            None if can_start => {
-                let label = match self.starters.as_slice() {
-                    [key] => format!("✦ {key}"),
-                    _ => "✦ agent ▾".to_owned(),
-                };
-                line(
-                    t,
-                    small,
-                    space::horizontal().into(),
-                    space::horizontal().into(),
-                    std::iter::once(start(label, start_hint, start_new()))
-                        .chain(past())
-                        .collect(),
-                )
-            }
-            None => space::vertical().height(small).into(),
-        });
+        // On the third line, whose text stays clear of it.
+        let end = |lit: bool| {
+            row![
+                past(lit),
+                start(
+                    lit,
+                    "+",
+                    start_hint.clone(),
+                    Message::StartAgentAt(c.tree.path.clone())
+                ),
+            ]
+        };
 
-        // What the agent works on stays while the line below changes with
-        // every tool; with no agent, what the last one worked on.
-        let task_line = |text: &str, part, age: Option<String>| {
-            let room = cols.saturating_sub(age.as_deref().map_or(0, |a| columns(a) + 1));
+        // With no agent, what the last one worked on.
+        let last = self.last_session(c).map(|past| {
+            let age = past.age();
+            let room = cols.saturating_sub(columns(&age) + 1);
+            let title = format::truncate_columns(past.title().unwrap_or_default(), room);
             line(
                 t,
                 small,
                 space::horizontal().into(),
-                part_text(t, format::truncate_columns(text, room), part),
-                age.map(|age| part_text(t, age, Part::Dim))
-                    .into_iter()
-                    .collect(),
+                part_text(t, title, Part::Dim),
+                vec![part_text(t, age, Part::Dim)],
             )
-        };
-        let (of_tree, of_agent) = if !self.task_line() {
-            (None, None)
-        } else if let Some(on) = agent {
-            let task = on.agent.task.as_deref().unwrap_or_default();
-            let task = task_line(task, Part::Strong, None);
-            let details = on.details(selected).view(t);
-            (None, Some(widgets::details_right(t, task, details)))
-        } else {
-            let line = self.last_session(c).map_or_else(
-                || space::vertical().height(small).into(),
-                |past| {
-                    task_line(
-                        past.title().unwrap_or_default(),
-                        Part::Dim,
-                        Some(past.age()),
-                    )
-                },
-            );
-            (Some(line), None)
-        };
+        });
 
         // One explanation for the whole card, wherever the pointer is on it.
-        // The agent's lines and buttons have their own.
+        // The agents and buttons have their own.
         let tree = widgets::details_right(
             t,
-            column![first, second, third].push(of_tree),
+            column![first, second, third].push(last),
             self.details(c, now).view(t),
         );
-        let lines = column![tree].push(of_agent).push(agent_line);
-        let body = button(lines)
+        let tree: Element<'a, Message> = if can_start {
+            trailing(
+                tree,
+                end(false),
+                end(true),
+                trailing::Look {
+                    // A key does it on the selected card, so it shows there.
+                    always: selected,
+                    // The card has no fill of its own under the pointer.
+                    hover: iced::Color::TRANSPARENT,
+                    fill: iced::Color::TRANSPARENT,
+                    selected,
+                    border: iced::Border::default(),
+                    middle: Some(big + 1.5 * small),
+                },
+            )
+        } else {
+            tree
+        };
+        let mark = self
+            .on_cards
+            .get(&c.tree.path)
+            .map(agents::OnCard::main)
+            .filter(|a| a.state.marks_card())
+            .map(|a| agent_border(t, a.state));
+        let body = button(column![tree].push(self.agent_tree(t, c, cols)))
             .width(Length::Fill)
             .padding(padding(t))
-            .style(style::card_button(
-                t,
-                selected,
-                agent
-                    .filter(|on| on.agent.state.marks_card())
-                    .map(|on| agent_border(t, on.agent.state)),
-            ))
+            .style(style::card_button(t, selected, mark))
             .on_press(Message::Click(c.tree.path.clone()));
         container(mouse_area(body).on_right_press(Message::RightClick(c.tree.path.clone())))
             .padding(Padding {
@@ -2198,9 +2150,39 @@ impl Feature for State {
                     }
                 }
             }
-            Message::OpenActions => self.menu().map_or_else(Update::none, |menu| {
-                Update::output(Output::Menu { show: None, menu })
-            }),
+            Message::Pick(path, spot) => {
+                let show = self.select(path);
+                self.spot = spot;
+                self.settle_spot();
+                show.map_or_else(Update::none, |r| Update::output(Output::ShowRevision(r)))
+            }
+            // Its shell may be in another tab, whose card is selected then
+            // ([`State::select_agent`]).
+            Message::Agent(shell) => Update::output(Output::Agent(shell)),
+            Message::AgentMenuAt(path, shell) => {
+                let show = self.select(path);
+                self.spot = Spot::Agent(shell);
+                self.settle_spot();
+                let menu = self.agent_menu();
+                after_selecting(show, menu.map(|menu| Output::Menu { show: None, menu }))
+            }
+            // The selection stays: copying is no reason to go anywhere.
+            Message::CopyName(path, shell) => {
+                let agent = self.agents_on(&path).iter().find(|a| a.shell == shell);
+                agent
+                    .and_then(|a| a.address.clone())
+                    .map_or_else(Update::none, |name| Update::output(Output::CopyName(name)))
+            }
+            Message::Unfold(path) => {
+                self.toggle_fold(&path);
+                Update::none()
+            }
+            Message::OpenActions => self
+                .agent_menu()
+                .or_else(|| self.menu())
+                .map_or_else(Update::none, |menu| {
+                    Update::output(Output::Menu { show: None, menu })
+                }),
             Message::Act(a) => self.output_for(a).map_or_else(Update::none, Update::output),
             Message::StartAgentAt(path) => {
                 let show = self.select(path);
@@ -2308,9 +2290,7 @@ impl Feature for State {
             let pinned = self.pinned();
             let linked = virtual_list_reorder(
                 LIST_ID,
-                self.cards.len() - pinned,
-                self.row_height(t),
-                0.0,
+                self.heights(t),
                 self.scroll,
                 move |i| self.card(t, &self.cards[pinned + i], cols, now),
                 Message::Scrolled,
@@ -3093,15 +3073,13 @@ mod tests {
     fn a_card_starts_the_one_connected_agent_or_offers_a_menu() {
         let t = crate::theme::preset("dark");
         let mut s = state();
-        // Nothing connected: no agent line, no start.
+        // Nothing connected: no start.
         let u = s.update(Message::StartAgentAt("/a".into()));
         assert!(matches!(u.output, Some(Output::ShowRevision(_))));
-        assert!(!s.agent_line());
 
         // One: the button starts it in the card's tree.
         assert!(s.set_starters(vec!["claude"]));
         assert!(!s.set_starters(vec!["claude"]), "unchanged");
-        assert!(s.agent_line());
         let u = s.update(Message::StartAgentAt("/b".into()));
         assert!(matches!(
             u.output,
@@ -3249,8 +3227,9 @@ mod tests {
         let t = crate::theme::preset("dark");
         let mut s = state();
         s.set_starters(vec!["claude"]);
-        let plain = s.row_height(&t);
-        assert!(!s.task_line(), "nothing to name takes no room");
+        let height =
+            |s: &State, path: &str| s.card_height(&t, s.card_at(Path::new(path)).expect("card"));
+        let plain = height(&s, "/a");
 
         let mut history = History::default();
         past(&mut history, "claude", "/a", 2);
@@ -3269,32 +3248,161 @@ mod tests {
         // Made after the session: that ran in an older tree of this folder.
         born(&mut s, 1001);
         assert_eq!(last(&s, "/a"), None);
-        assert!(!s.task_line());
+        assert_eq!(height(&s, "/a"), plain, "nothing to name takes no room");
         born(&mut s, 1000);
         assert_eq!(last(&s, "/a").as_deref(), Some("task 0"));
         assert_eq!(last(&s, "/b"), None);
-        assert!(s.row_height(&t) > plain, "one height for all the cards");
+        assert!(height(&s, "/a") > plain);
+        assert_eq!(height(&s, "/b"), plain, "only the card that names one");
 
-        // An agent at work there takes the line over.
-        let agent = |task: Option<&str>| AgentCard {
-            shell: 1,
-            folder: "/a".into(),
+        // An agent at work there takes its place.
+        s.set_agents(vec![agent(1, "/a", AgentState::Working)]);
+        assert_eq!(last(&s, "/a"), None, "not what the one before did");
+    }
+
+    fn agent(shell: u64, folder: &str, state: AgentState) -> AgentCard {
+        AgentCard {
+            shell,
+            folder: folder.into(),
             key: "claude",
-            session: Some("s".into()),
-            state: AgentState::Working,
-            task: task.map(str::to_owned),
+            session: Some(format!("s{shell}")),
+            state,
+            task: None,
             status: String::new(),
             subagents: 0,
-            since: Instant::now(),
+            since: agents::ago(5),
             recap: Recap::default(),
             turn: None,
             turn_files: None,
+            waiting: 0,
+            address: Some(format!("claude@x#{shell}")),
+            elsewhere: false,
+            started_by: None,
+        }
+    }
+
+    /// Sends each key and what it asks for; returns the last output.
+    fn press(s: &mut State, keys: &[Key]) -> Option<Output> {
+        let t = crate::theme::preset("dark");
+        let mut out = None;
+        for key in keys {
+            let moved = s.nav(Nav::plain(*key), &t).expect("used");
+            out = moved.message.and_then(|m| s.update(m).output);
+        }
+        out
+    }
+
+    #[test]
+    fn the_arrows_stop_at_each_agent_and_the_keys_act_on_it() {
+        let mut s = state();
+        s.set_agents(vec![
+            agent(8, "/a", AgentState::Asking),
+            agent(7, "/a/src", AgentState::Working),
+        ]);
+        let picked = |s: &State| (s.selected().map(Card::name), s.picked().map(|a| a.shell));
+        assert_eq!(picked(&s), (Some("main".into()), None));
+        // From the card above: the tree's history, then its agents in the
+        // order they were started.
+        let out = press(&mut s, &[Key::Down]);
+        assert!(matches!(out, Some(Output::ShowRevision(r)) if r == "refs/heads/a"));
+        // On the card itself, `a` goes to the one that needs the user most.
+        assert!(matches!(
+            press(&mut s, &[Key::Char('a')]),
+            Some(Output::Agent(8))
+        ));
+        assert!(matches!(
+            press(&mut s, &[Key::Char('y')]),
+            Some(Output::Copy(_))
+        ));
+        assert!(press(&mut s, &[Key::Down]).is_none(), "the same history");
+        assert_eq!(picked(&s), (Some("a".into()), Some(7)));
+        assert!(matches!(
+            press(&mut s, &[Key::Enter]),
+            Some(Output::Agent(7))
+        ));
+        assert!(matches!(
+            press(&mut s, &[Key::Char('a')]),
+            Some(Output::Agent(7))
+        ));
+        assert!(matches!(
+            press(&mut s, &[Key::Char('y')]),
+            Some(Output::CopyName(name)) if name == "claude@x#7"
+        ));
+        let Some(Output::Menu { menu, .. }) = press(&mut s, &[Key::Char('.')]) else {
+            panic!("the agent's menu");
         };
-        s.set_agents(vec![agent(None)]);
-        assert_eq!(last(&s, "/a"), None, "not what the one before did");
-        assert!(!s.task_line());
-        s.set_agents(vec![agent(Some("Fix the login"))]);
-        assert!(s.task_line());
+        assert_eq!(menu.title, "Claude #7 · a");
+        assert_eq!(labels(&menu), ["a show agent", "y copy name"]);
+        press(&mut s, &[Key::Down, Key::Down]);
+        assert_eq!(picked(&s), (Some("b".into()), None));
+        press(&mut s, &[Key::Up]);
+        assert_eq!(picked(&s), (Some("a".into()), Some(8)));
+        // One that ends hands the keys back to its card.
+        s.set_agents(vec![agent(7, "/a", AgentState::Working)]);
+        assert_eq!(picked(&s), (Some("a".into()), None));
+    }
+
+    #[test]
+    fn an_agent_without_a_name_says_why_it_cannot_be_copied() {
+        let mut s = state();
+        let mut quiet = agent(7, "/a", AgentState::Waiting);
+        (quiet.session, quiet.address) = (None, None);
+        s.set_agents(vec![quiet]);
+        let out = press(&mut s, &[Key::Down, Key::Down, Key::Char('y')]);
+        assert!(matches!(out, Some(Output::Unnamed(why)) if why.contains("messages are off")));
+        let copy = Message::CopyName("/a".into(), 7);
+        assert!(s.update(copy).output.is_none());
+        let menu = s.agent_menu().expect("menu");
+        assert!(matches!(
+            &menu.entries[1],
+            Entry::Item { enabled: false, shortcut: Some(why), .. } if why.contains("messages are off")
+        ));
+    }
+
+    #[test]
+    fn a_card_is_as_tall_as_its_agents_and_folds_what_is_too_much() {
+        let t = crate::theme::preset("dark");
+        let mut s = state();
+        let height = |s: &State| s.card_height(&t, s.card_at(Path::new("/a")).expect("card"));
+        let plain = height(&s);
+        let several = |n: u64| {
+            let agents = 1..=n;
+            agents
+                .map(|i| agent(i, "/a", AgentState::Working))
+                .collect::<Vec<_>>()
+        };
+        s.set_agents(several(1));
+        let one = height(&s);
+        s.set_agents(several(3));
+        let three = height(&s);
+        assert!(plain < one && one < three);
+        s.set_agents(several(5));
+        let folded = height(&s);
+        assert!(
+            three < folded && folded - three < one - plain,
+            "one line more"
+        );
+        let b = s.card_at(Path::new("/b")).expect("card");
+        assert_eq!(s.card_height(&t, b), plain, "the others stay as they are");
+
+        // ⏎ on that line shows them all, and folds them again.
+        press(&mut s, &[Key::Down; 5]);
+        assert_eq!(s.spot, Spot::More);
+        press(&mut s, &[Key::Enter]);
+        assert!(height(&s) > folded);
+        assert_eq!(s.spot, Spot::More, "the line stays under the keys");
+        press(&mut s, &[Key::Up]);
+        assert_eq!(s.spot, Spot::Agent(5));
+        let _ = s.update(Message::Unfold("/a".into()));
+        assert_eq!(
+            (height(&s), s.spot),
+            (folded, Spot::More),
+            "the line it was folded into"
+        );
+        // One whose shell comes on screen shows.
+        s.pick_agent(5);
+        assert_eq!(s.spot, Spot::Agent(5));
+        assert!(height(&s) > folded);
     }
 
     #[test]

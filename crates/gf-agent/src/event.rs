@@ -29,6 +29,8 @@ pub struct AgentEvent {
     ///
     /// [`title::asked`]: crate::title::asked
     pub prompt: Option<String>,
+    /// The tool call it is about (`tool_use_id`).
+    pub call: Option<String>,
     /// When the bridge sent it (Unix nanoseconds, [`Envelope::sent`]), to
     /// tell an event that arrived late; `None` when not known.
     ///
@@ -227,6 +229,7 @@ pub fn parse(provider: &Provider, payload: &[u8]) -> Option<AgentEvent> {
         cwd,
         kind,
         prompt,
+        call: field(&raw, "tool_use_id", "toolUseId").map(str::to_owned),
         sent: None,
     })
 }
@@ -357,6 +360,67 @@ fn first_line(s: &str) -> &str {
     s.trim().lines().next().unwrap_or_default()
 }
 
+/// Longest answer [`last_answer`] gives, in characters.
+const ANSWER_CHARS: usize = 4000;
+
+/// What the agent said last, from the hook input that ends its turn: more of
+/// it than the event keeps ([`parse`]).
+pub fn last_answer(payload: &[u8]) -> Option<String> {
+    let raw: Value = serde_json::from_slice(payload).ok()?;
+    let answer = raw["last_assistant_message"].as_str()?.trim();
+    (!answer.is_empty()).then(|| clip(answer, ANSWER_CHARS))
+}
+
+/// Where to look for the answer when the hook input does not hold it:
+/// Copilot only names the log of its session.
+pub fn answer_log(provider: &Provider, payload: &[u8]) -> Option<PathBuf> {
+    if provider.key != crate::provider::COPILOT.key {
+        return None;
+    }
+    let raw: Value = serde_json::from_slice(payload).ok()?;
+    field(&raw, "transcript_path", "transcriptPath").map(PathBuf::from)
+}
+
+/// What Copilot said last in its session's log, given the end of that log.
+#[derive(Debug, Clone, PartialEq, Eq)]
+pub struct Logged {
+    pub answer: Option<String>,
+    /// The log got as far as the end of the turn: no later answer follows.
+    pub complete: bool,
+}
+
+/// Reads the last turn in `log`, whose first line may be cut.
+pub fn logged_answer(log: &[u8]) -> Logged {
+    let mut last = Logged {
+        answer: None,
+        complete: false,
+    };
+    for line in log.split(|b| *b == b'\n') {
+        let Ok(entry) = serde_json::from_slice::<Value>(line) else {
+            continue;
+        };
+        let data = &entry["data"];
+        match entry["type"].as_str() {
+            Some("user.message") => {
+                last = Logged {
+                    answer: None,
+                    complete: false,
+                }
+            }
+            // One of a subagent names the call that started it.
+            Some("assistant.message") if data["parentToolCallId"].is_null() => {
+                let text = data["content"].as_str().unwrap_or_default().trim();
+                if !text.is_empty() {
+                    last.answer = Some(clip(text, ANSWER_CHARS));
+                }
+            }
+            Some("hook.start") if data["hookType"] == "agentStop" => last.complete = true,
+            _ => {}
+        }
+    }
+    last
+}
+
 /// At most `max` characters, ending in `…` when cut.
 pub(crate) fn clip(s: &str, max: usize) -> String {
     match s.char_indices().nth(max.saturating_sub(1)) {
@@ -370,6 +434,60 @@ mod tests {
     use super::*;
     use crate::provider::{ANTIGRAVITY, CLAUDE, CODEX, COPILOT};
     use serde_json::json;
+
+    #[test]
+    fn the_last_answer_is_longer_than_an_event_keeps() {
+        let answer = |text: &str| {
+            last_answer(
+                json!({"last_assistant_message": text})
+                    .to_string()
+                    .as_bytes(),
+            )
+        };
+        assert_eq!(answer(" done\n").as_deref(), Some("done"));
+        assert_eq!(answer(" "), None);
+        assert_eq!(last_answer(b"{}"), None);
+        let long = answer(&"가".repeat(9000)).expect("an answer");
+        assert_eq!(long.chars().count(), ANSWER_CHARS);
+    }
+
+    #[test]
+    fn copilots_answer_is_read_from_its_log() {
+        let stop = json!({"transcript_path": "/s/events.jsonl", "stop_reason": "end_turn"});
+        let stop = stop.to_string();
+        assert_eq!(
+            answer_log(&COPILOT, stop.as_bytes()),
+            Some(PathBuf::from("/s/events.jsonl"))
+        );
+        assert_eq!(answer_log(&CLAUDE, stop.as_bytes()), None);
+
+        let said = |text: &str, parent: Value| {
+            json!({"type": "assistant.message",
+                   "data": {"content": text, "parentToolCallId": parent}})
+        };
+        let user = json!({"type": "user.message", "data": {"content": "x"}});
+        let end = json!({"type": "hook.start", "data": {"hookType": "agentStop"}});
+        let log = |entries: &[Value]| {
+            let lines: Vec<_> = entries.iter().map(Value::to_string).collect();
+            logged_answer(format!("cut\"}}\n{}\n", lines.join("\n")).as_bytes())
+        };
+        let own = |text| said(text, Value::Null);
+        let done = log(&[
+            user.clone(),
+            own("First I look."),
+            said("a subagent's", json!("call_1")),
+            own("Done."),
+            own(""),
+            end.clone(),
+        ]);
+        assert_eq!(
+            (done.answer.as_deref(), done.complete),
+            (Some("Done."), true)
+        );
+        // Not the answer of the turn before.
+        let next = log(&[user.clone(), own("Old."), end, user]);
+        assert_eq!((next.answer, next.complete), (None, false));
+    }
 
     fn event(provider: &Provider, raw: Value) -> Option<AgentEvent> {
         parse(provider, raw.to_string().as_bytes())

@@ -12,8 +12,9 @@ use alacritty_terminal::selection::{Selection, SelectionRange, SelectionType};
 use alacritty_terminal::sync::FairMutex;
 use alacritty_terminal::term::search::{Match, RegexIter, RegexSearch};
 use alacritty_terminal::term::{
-    self, cell::Cell, test::TermSize, viewport_to_point, Term, TermMode,
+    self, cell::{Cell, Flags}, test::TermSize, viewport_to_point, Term, TermMode,
 };
+use alacritty_terminal::vte::ansi::{Color, NamedColor, Rgb};
 use alacritty_terminal::{tty, Grid};
 use iced::keyboard::Modifiers;
 use iced_core::Size;
@@ -188,6 +189,33 @@ pub struct Backend {
     images: SharedImages,
     status: SharedStatus,
     watch: crate::foreground::Watch,
+}
+
+/// gf patch: the line a program's cursor is on.
+#[derive(Debug, Clone, PartialEq, Eq)]
+pub struct CursorLine {
+    /// What is left of the cursor.
+    pub before: String,
+    /// Whether there is text from the cursor on, other than the pale hint
+    /// that programs show in an empty input.
+    pub written: bool,
+}
+
+/// Whether a cell's text is faint or gray, as a hint in an empty input is.
+fn is_pale(cell: &Cell) -> bool {
+    /// How far the parts of a gray may be apart: some are bluish.
+    const TINT: u8 = 24;
+    if cell.flags.contains(Flags::DIM) {
+        return true;
+    }
+    match cell.fg {
+        Color::Named(NamedColor::BrightBlack) | Color::Indexed(8 | 232..=255) => true,
+        Color::Spec(Rgb { r, g, b }) => {
+            let (low, high) = (r.min(g).min(b), r.max(g).max(b));
+            high - low <= TINT && high < 0xd0
+        },
+        _ => false,
+    }
 }
 
 fn paste_bytes(text: String, mode: TermMode) -> Vec<u8> {
@@ -656,6 +684,28 @@ impl Backend {
             .then(|| Size::new(self.size.layout_width, self.size.layout_height))
     }
 
+    /// gf patch: see [`crate::Terminal::cursor_line`].
+    pub fn cursor_line(&self) -> Option<CursorLine> {
+        let term = self.term.lock();
+        if !term.mode().contains(TermMode::SHOW_CURSOR) {
+            return None;
+        }
+        let grid = term.grid();
+        let Point { line, column } = grid.cursor.point;
+        let row = &grid[line];
+        Some(CursorLine {
+            before: (0..column.0).map(|c| row[Column(c)].c).collect(),
+            written: (column.0..grid.columns())
+                .map(|c| &row[Column(c)])
+                .any(|cell| !cell.c.is_whitespace() && !is_pale(cell)),
+        })
+    }
+
+    /// gf patch: see [`crate::Terminal::takes_paste`].
+    pub fn takes_paste(&self) -> bool {
+        self.term.lock().mode().contains(TermMode::BRACKETED_PASTE)
+    }
+
     /// The live screen as text, a line each with trailing spaces trimmed.
     pub fn screen_text(&self) -> String {
         let term = self.term.lock();
@@ -975,6 +1025,32 @@ mod tests {
             std::thread::sleep(std::time::Duration::from_millis(20));
         }
         false
+    }
+
+    #[cfg(unix)]
+    #[test]
+    fn the_cursors_line_tells_an_empty_input_from_a_written_one() {
+        let line = |output: &str| {
+            let (tx, _rx) = mpsc::channel(1000);
+            let settings = BackendSettings {
+                program: "/bin/sh".into(),
+                args: vec!["-c".into(), format!("printf 'ready\\r\\n{output}'; sleep 5")],
+                ..BackendSettings::default()
+            };
+            let backend = Backend::new(1, tx, settings, Size::new(1.0, 1.0)).expect("a shell");
+            assert!(wait_for(&backend, "ready"));
+            // The rest came in the same write.
+            backend.cursor_line()
+        };
+        let empty = |before: &str| {
+            Some(CursorLine { before: before.into(), written: false })
+        };
+        assert_eq!(line("> "), empty("> "));
+        assert_eq!(line("> \\033[2mTry this\\033[0m\\033[3G"), empty("> "));
+        assert_eq!(line("> \\033[38;2;154;160;166mAuto\\033[0m\\033[3G"), empty("> "));
+        assert!(line("> mine\\033[3G").is_some_and(|l| l.written));
+        assert!(line("> \\033[38;2;80;80;250m/model\\033[3G").is_some_and(|l| l.written));
+        assert_eq!(line("> \\033[?25l"), None);
     }
 
     #[cfg(unix)]

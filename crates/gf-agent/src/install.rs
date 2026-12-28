@@ -182,6 +182,22 @@ fn command_line(path: &str, separator: char, key: &str) -> String {
     format!("{quoted}\" {key}")
 }
 
+/// The program that a hook command of gf's ([`command`]) runs.
+pub fn program(command: &str) -> Option<PathBuf> {
+    let Some(quoted) = command.strip_prefix('"') else {
+        return command.split_whitespace().next().map(PathBuf::from);
+    };
+    let mut path = String::new();
+    let mut chars = quoted.chars();
+    loop {
+        match chars.next()? {
+            '"' => return Some(PathBuf::from(path)),
+            '\\' => path.push(chars.next()?),
+            c => path.push(c),
+        }
+    }
+}
+
 /// Every event the provider's hooks report that gf reads, without those its
 /// `version` does not know (`None`: a version that cannot be told).
 pub fn events(provider: &Provider, version: Option<Version>) -> Vec<&'static str> {
@@ -667,7 +683,7 @@ fn for_each_toml_hook(groups: &toml_edit::Item, f: &mut impl FnMut(&str)) {
     }
 }
 
-fn parse_json(text: &str) -> io::Result<Value> {
+pub(crate) fn parse_json(text: &str) -> io::Result<Value> {
     if text.trim().is_empty() {
         return Ok(Value::Object(Map::new()));
     }
@@ -678,18 +694,18 @@ fn parse_json(text: &str) -> io::Result<Value> {
     Ok(value)
 }
 
-fn write_json(value: &Value) -> io::Result<String> {
+pub(crate) fn write_json(value: &Value) -> io::Result<String> {
     let mut text = serde_json::to_string_pretty(value).map_err(|e| invalid(&e.to_string()))?;
     text.push('\n');
     Ok(text)
 }
 
-fn parse_toml(text: &str) -> io::Result<toml_edit::DocumentMut> {
+pub(crate) fn parse_toml(text: &str) -> io::Result<toml_edit::DocumentMut> {
     text.parse()
         .map_err(|e: toml_edit::TomlError| invalid(&e.to_string()))
 }
 
-fn invalid(why: &str) -> io::Error {
+pub(crate) fn invalid(why: &str) -> io::Error {
     io::Error::new(io::ErrorKind::InvalidData, why.to_owned())
 }
 
@@ -737,33 +753,47 @@ pub enum Change {
 /// link (dotfiles) stays one: the file it points to is changed. Removing
 /// gf's own file through a link removes only the link.
 pub fn apply(target: &Target, change: &Change) -> io::Result<()> {
-    let file = real_path(&target.file)?;
+    rewrite(&target.file, target.owned(), |old| match change {
+        Change::Install(bridge, version) => {
+            install(old, target.format, target.provider, bridge, *version)
+        }
+        Change::Remove => remove(old, target.format),
+    })
+}
+
+/// Changes a settings file of the user's the way [`apply`] does.
+pub(crate) fn edit(file: &Path, change: impl FnOnce(&str) -> io::Result<String>) -> io::Result<()> {
+    rewrite(file, false, change)
+}
+
+/// Puts what `change` makes of the text of `path` in its place. `owned`: the
+/// file is gf's.
+fn rewrite(
+    path: &Path,
+    owned: bool,
+    change: impl FnOnce(&str) -> io::Result<String>,
+) -> io::Result<()> {
+    let file = real_path(path)?;
     let (text, permissions) = match std::fs::read_to_string(&file) {
         Ok(text) => (Some(text), Some(std::fs::metadata(&file)?.permissions())),
         Err(e) if e.kind() == io::ErrorKind::NotFound => (None, None),
         Err(e) => return Err(e),
     };
-    let old = text.as_deref().unwrap_or_default();
-    let new = match change {
-        Change::Install(bridge, version) => {
-            install(old, target.format, target.provider, bridge, *version)?
-        }
-        Change::Remove => remove(old, target.format)?,
-    };
-    if text.as_deref() == Some(new.as_str()) || (text.is_none() && *change == Change::Remove) {
+    let new = change(text.as_deref().unwrap_or_default())?;
+    if text.as_deref().unwrap_or_default() == new {
         return Ok(());
     }
     // gf's own file goes; when it is a link, only the link does, and the
     // file it points to (in a dotfiles folder) is left alone.
-    if target.owned() && new.is_empty() {
-        return std::fs::remove_file(&target.file);
+    if owned && new.is_empty() {
+        return std::fs::remove_file(path);
     }
     let dir = file
         .parent()
         .ok_or_else(|| invalid("settings file has no folder"))?;
     std::fs::create_dir_all(dir)?;
-    if let Some(text) = text.as_ref().filter(|_| !target.owned()) {
-        let backup = backup_path(&target.file);
+    if let Some(text) = text.as_ref().filter(|_| !owned) {
+        let backup = backup_path(path);
         if !backup.exists() {
             replace(&backup, text, permissions.as_ref())?;
         }
@@ -938,6 +968,15 @@ mod tests {
             command_line(r"C:\Users\Kim Lee\gf\gf-agent-hook.exe", '\\', "codex"),
             "\"C:/Users/Kim Lee/gf/gf-agent-hook.exe\" codex"
         );
+    }
+
+    #[test]
+    fn a_command_tells_the_program_it_runs() {
+        for path in ["/opt/gf/gf-agent-hook", "/home/a$b \"c\\/gf-agent-hook"] {
+            let command = command(Path::new(path), &CODEX);
+            assert_eq!(program(&command), Some(PathBuf::from(path)), "{command}");
+        }
+        assert_eq!((program(""), program("\"/half")), (None, None));
     }
 
     #[cfg(unix)]

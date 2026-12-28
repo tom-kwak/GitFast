@@ -1,6 +1,8 @@
 //! What an agent says it works on: the title it gives its terminal
 //! (OSC 0/2), without the state mark and the names around it.
 
+use std::borrow::Cow;
+
 use crate::provider::Provider;
 
 /// Longest title kept, in characters.
@@ -86,8 +88,9 @@ pub fn busy(provider: &Provider, raw: &str) -> bool {
 /// `None` for what the user did not write as a task (`/clear`, a notice in
 /// tags).
 pub fn from_prompt(prompt: &str) -> Option<String> {
+    let prompt = by_user(prompt)?;
     let line = prompt.lines().map(str::trim).find(|l| !l.is_empty())?;
-    if line.starts_with('/') || is_notice(line) {
+    if line.starts_with('/') {
         return None;
     }
     clip(line)
@@ -97,6 +100,8 @@ pub fn from_prompt(prompt: &str) -> Option<String> {
 /// prompt; one ending in `*` stands for all that start so. Only known ones: a
 /// user's prompt may start with a tag too (`<Button> is misaligned`).
 const NOTICE_TAGS: &[&str] = &[
+    // gf itself: a message of another agent
+    crate::mail::TAG,
     // Claude Code
     "bash-*",
     "channel",
@@ -119,19 +124,62 @@ const NOTICE_TAGS: &[&str] = &[
     "system_notification",
 ];
 
+/// The name of the tag `prompt` starts with.
+fn first_tag(prompt: &str) -> Option<&str> {
+    let rest = prompt.trim_start().strip_prefix('<')?;
+    let end = rest.find(|c: char| !(c.is_ascii_alphanumeric() || matches!(c, '-' | '_')));
+    Some(&rest[..end.unwrap_or(rest.len())])
+}
+
 /// Whether `prompt` starts with one of [`NOTICE_TAGS`].
 fn is_notice(prompt: &str) -> bool {
-    let Some(rest) = prompt.trim_start().strip_prefix('<') else {
+    let Some(tag) = first_tag(prompt) else {
         return false;
     };
-    let end = rest.find(|c: char| !(c.is_ascii_alphanumeric() || matches!(c, '-' | '_')));
-    let tag = &rest[..end.unwrap_or(rest.len())];
     NOTICE_TAGS
         .iter()
         .any(|known| match known.strip_suffix('*') {
             Some(start) => tag.starts_with(start),
             None => tag == *known,
         })
+}
+
+/// What Claude Code (2.1.358) puts before and after each text pasted into a
+/// prompt: `<pasted_content id="88b0">` … `</pasted_content id="88b0">`.
+const PASTE_MARKS: [&str; 2] = ["<pasted_content id=\"", "</pasted_content id=\""];
+
+/// `prompt` without the [`PASTE_MARKS`].
+fn without_paste_marks(prompt: &str) -> Cow<'_, str> {
+    let mut left = Cow::Borrowed(prompt);
+    for mark in PASTE_MARKS {
+        let mut from = 0;
+        while let Some(start) = left[from..].find(mark).map(|at| from + at) {
+            let id = start + mark.len();
+            from = match left[id..].find("\">") {
+                Some(end)
+                    if left[id..id + end]
+                        .chars()
+                        .all(|c| c.is_ascii_alphanumeric()) =>
+                {
+                    left.to_mut().replace_range(start..id + end + 2, "");
+                    start
+                }
+                _ => id,
+            };
+        }
+    }
+    left
+}
+
+/// A prompt as the user wrote it; `None` for one the agent wrote itself, or
+/// gf. gf pastes its messages, so they may come with the marks of a paste.
+/// Behind those any other tag is the user's: they pasted it.
+fn by_user(prompt: &str) -> Option<Cow<'_, str>> {
+    if is_notice(prompt) {
+        return None;
+    }
+    let text = without_paste_marks(prompt);
+    (first_tag(&text) != Some(crate::mail::TAG)).then_some(text)
 }
 
 /// Longest request kept from a prompt, in characters.
@@ -141,10 +189,7 @@ const ASKED_CHARS: usize = 300;
 /// agent wrote itself: a notice in tags, such as the end of a background
 /// task.
 pub fn asked(prompt: &str) -> Option<String> {
-    if is_notice(prompt) {
-        return None;
-    }
-    let line = prompt
+    let line = by_user(prompt)?
         .split(|c: char| c.is_whitespace() || c.is_control())
         .filter(|word| !word.is_empty())
         .collect::<Vec<_>>()
@@ -220,6 +265,39 @@ mod tests {
         ] {
             assert_eq!(asked(notice), None, "{notice}");
             assert_eq!(from_prompt(notice), None, "{notice}");
+        }
+    }
+
+    /// As Claude Code 2.1.358 hands it to its hooks. Taken for the user's, a
+    /// message would start the count of messages anew each time.
+    #[test]
+    fn a_message_gf_pasted_is_not_the_users_but_other_pastes_are() {
+        let pasted = |text: &str| {
+            format!("\n\n<pasted_content id=\"88b0\">\n{text}\n</pasted_content id=\"88b0\">\n")
+        };
+        let message = "<gf-message from=\"claude@x\" number=\"1\">\nhi\n</gf-message>";
+        for prompt in [message.to_owned(), pasted(message)] {
+            assert_eq!(asked(&prompt), None, "{prompt}");
+            assert_eq!(from_prompt(&prompt), None, "{prompt}");
+        }
+
+        let report = pasted("Two tests\nfail.") + "\nLook at it";
+        assert_eq!(
+            asked(&report).as_deref(),
+            Some("Two tests fail. Look at it")
+        );
+        assert_eq!(from_prompt(&report).as_deref(), Some("Two tests"));
+        let log = pasted("<system-reminder> is in my log");
+        assert_eq!(
+            asked(&log).as_deref(),
+            Some("<system-reminder> is in my log")
+        );
+        // Not the marks, but the user's words.
+        for own in [
+            "<pasted_content> breaks",
+            "<pasted_content id=\"a b\"> breaks",
+        ] {
+            assert_eq!(asked(own).as_deref(), Some(own));
         }
     }
 

@@ -22,7 +22,8 @@ if ($Version -ne $crate) {
 
 $target = 'x86_64-pc-windows-msvc'
 $name = 'gf-windows-x64'
-# gf, and the hook bridge AI agents run (docs/AI_INTEGRATION.md §3.3).
+# gf, and what AI agents run: the hook bridge and the MCP server
+# (docs/AI_INTEGRATION.md §3.3, §12).
 cargo build --release --locked -p gf-app -p gf-agent --target $target
 if ($LASTEXITCODE -ne 0) { throw "cargo build failed ($LASTEXITCODE)" }
 
@@ -32,6 +33,7 @@ Remove-Item -Recurse -Force $stage -ErrorAction SilentlyContinue
 New-Item -ItemType Directory -Force $stage | Out-Null
 Copy-Item "target/$target/release/gf.exe" $stage
 Copy-Item "target/$target/release/gf-agent-hook.exe" $stage
+Copy-Item "target/$target/release/gf-agent-mcp.exe" $stage
 Copy-Item README.md $stage
 Copy-Item LICENSE, NOTICE $stage
 Set-Content -Path (Join-Path $stage 'VERSION') -Value $Version -NoNewline

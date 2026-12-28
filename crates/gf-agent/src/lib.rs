@@ -7,12 +7,19 @@
 //! Sessions are remembered ([`history`]) by the title the agent gives them
 //! ([`title`]), to be continued later, and those started elsewhere are found
 //! in the agents' own files ([`outside`]).
+//!
+//! `gf-agent-mcp` is the way back: an MCP server through which the agents ask
+//! gf ([`call`]) to pass messages between them ([`mail`]).
 
+pub mod call;
 pub mod event;
 pub mod history;
 pub mod install;
+pub mod mail;
+pub mod mcp;
 pub mod outside;
 pub mod provider;
+pub mod register;
 pub mod session;
 pub mod title;
 pub mod transport;

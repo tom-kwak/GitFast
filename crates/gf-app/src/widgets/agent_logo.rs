@@ -75,11 +75,6 @@ fn colored(svg: &str, fill: &str) -> String {
     svg.replacen("<svg ", &format!("<svg fill=\"{fill}\" "), 1)
 }
 
-/// Whether gf has a mark for the provider with this key.
-pub fn has(key: &str) -> bool {
-    MARKS.iter().any(|m| m.key == key)
-}
-
 /// The mark of the provider with this key, as tall as a line of text;
 /// `None` for one without a mark (a provider gf no longer follows).
 pub fn agent_logo<'a>(t: &Tokens, key: &str) -> Option<Svg<'a>> {
@@ -104,6 +99,7 @@ mod tests {
 
     #[test]
     fn every_followed_agent_has_a_mark() {
+        let has = |key: &str| MARKS.iter().any(|m| m.key == key);
         for p in gf_agent::provider::ALL {
             assert!(has(p.key), "{}", p.key);
         }

@@ -29,7 +29,7 @@ cargo test --workspace
 | `gf-git` | git 백엔드: `backend/`(trait, CLI·gix 구현), `ops/`(타입·파서·CLI 구현), `routes.rs`(명령별 백엔드 선택), `cli/`(`GitRunner`) | [GIX_MIGRATION.md](GIX_MIGRATION.md). 모든 명령은 CLI 구현을 가집니다 |
 | `gf-hosting` | 공통 계약 `Hosting`·`HostingAccount`(`host`)와 모델(`model`), HTTP 계층(`http`), 원격 URL → 프로젝트·계정(`remote`), 토큰 주인 조회(`api`) | 개별 제공자·UI에 의존하지 않습니다. [FEATURES.md](FEATURES.md) "호스팅 API" |
 | `gf-hosting-{github,gitlab}` | 공통 계약의 구현, 호스트 판별, 토큰 주소·권한 | `gf-app/src/hosting.rs`에서 등록합니다. 피처 코드는 제공자 종류로 분기하지 않습니다 |
-| `gf-agent` | AI 에이전트 hook 해석, 세션 상태, 설치, 브리지 `gf-agent-hook` | [AI_INTEGRATION.md](AI_INTEGRATION.md). UI 의존 금지. 브리지는 항상 exit 0, 출력 없음 |
+| `gf-agent` | AI 에이전트 hook 해석, 세션 상태, 설치, 브리지 `gf-agent-hook`, 에이전트 사이의 메시지와 MCP 서버 `gf-agent-mcp` | [AI_INTEGRATION.md](AI_INTEGRATION.md). UI 의존 금지. 브리지는 항상 exit 0, 출력 없음 |
 | `gf-update` | 새 릴리스 확인·다운로드·SHA-256 확인 | 설치는 `gf-app/src/platform/update.rs`가 합니다 |
 | `gf-config` | 설정, 경로, 계정 메타데이터, Jira 설정 | 토큰을 저장하지 않습니다(git credential helper가 보관) |
 | `gf-watch` | 파일 감시 → `CoreEvent` | |
