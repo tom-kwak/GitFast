@@ -1018,6 +1018,111 @@ async fn changed_and_new_files_have_a_code_that_follows_the_repository() {
     assert_eq!(folder(&ui, "src"), None, "nothing in it to show for it");
 }
 
+/// `view file` on `path`, as `group` of the working tree lists it.
+async fn view_change(ui: &mut Ui, path: &str, group: Group) {
+    use crate::features::changes::{Message as Changes, Output};
+    let act = Changes::Act(Output::ViewFile(path.into(), group));
+    let _ = ui.send(Message::Changes(act)).await;
+    assert!(ui.app.code_dialog.is_none() && state(ui).shown);
+}
+
+#[tokio::test]
+async fn view_file_shows_the_version_that_was_listed() {
+    let mut ui = Ui::open_with(|repo| {
+        repo.write("a.txt", "staged version\n");
+        repo.write("b.txt", "only staged\n");
+        repo.git(&["add", "--", "a.txt", "b.txt"]);
+        repo.write("a.txt", "worktree version\n");
+        repo.git(&["rm", "--", "src/lib.rs"]);
+    })
+    .await;
+    let _ = ui.send(Message::CodeView(Role::Local)).await;
+
+    view_change(&mut ui, "a.txt", Group::Unstaged).await;
+    assert!(viewer(&ui).can_edit() && !viewer(&ui).other_version);
+    view_change(&mut ui, "b.txt", Group::Staged).await;
+    assert!(viewer(&ui).can_edit(), "not changed since: the file itself");
+
+    view_change(&mut ui, "a.txt", Group::Staged).await;
+    assert_eq!(text(&mut ui), "staged version\n");
+    assert!(viewer(&ui).other_version && !viewer(&ui).can_edit());
+    let _ = ui.click("[ current").await;
+    assert!(viewer(&ui).can_edit() && !viewer(&ui).other_version);
+
+    // Its row in the list and `e` go to the current one too.
+    view_change(&mut ui, "a.txt", Group::Staged).await;
+    select(&mut ui, "a.txt").await;
+    assert!(!viewer(&ui).other_version);
+    view_change(&mut ui, "a.txt", Group::Staged).await;
+    press(&mut ui, Key::Char('e')).await;
+    assert!(!viewer(&ui).other_version);
+
+    view_change(&mut ui, "src/lib.rs", Group::Staged).await;
+    assert!(text(&mut ui).contains("println!"), "as in HEAD");
+}
+
+#[tokio::test]
+async fn another_version_of_a_file_with_unsaved_edits_is_asked_about() {
+    let mut ui = Ui::open_with(|repo| {
+        repo.write("a.txt", "staged version\n");
+        repo.git(&["add", "--", "a.txt"]);
+        repo.write("a.txt", "worktree version\n");
+    })
+    .await;
+    view_change(&mut ui, "a.txt", Group::Unstaged).await;
+    send(&mut ui, Files::Viewer(Code::StartEdit)).await;
+    typed(&mut ui, "typed ").await;
+    view_change(&mut ui, "a.txt", Group::Staged).await;
+    assert_eq!(dialog_title(&ui), Some("Save changes"));
+    assert!(viewer(&ui).unsaved(), "nothing lost yet");
+    discard(&mut ui).await;
+    assert_eq!(text(&mut ui), "staged version\n");
+}
+
+#[tokio::test]
+async fn a_file_viewed_from_a_commit_opens_at_the_change() {
+    let mut ui = Ui::open_with(|repo| {
+        let lines: Vec<String> = (1..=300).map(|i| format!("line {i}")).collect();
+        repo.write("far.txt", &(lines.join("\n") + "\n"));
+        repo.commit_all("add far");
+        repo.write(
+            "far.txt",
+            &(lines.join("\n").replace("line 250", "new 250") + "\n"),
+        );
+        repo.commit_all("change far");
+    })
+    .await;
+    ui.scrolls = true;
+    let _ = ui.click("change far").await;
+    let _ = ui.right_click("far.txt").await;
+    let _ = ui.click("view file").await;
+    ui.settle();
+    assert!(viewer(&ui).other_version);
+    let labels: Vec<String> = ui.targets().into_iter().map(|t| t.label).collect();
+    let numbered = |n: &str| labels.iter().any(|label| label.trim() == n);
+    assert!(numbered("250") && !numbered("1"), "scrolled there");
+    assert_eq!(viewer(&ui).selected_line().as_deref(), Some("new 250"));
+}
+
+/// `GF_SHOT_DIR=<dir> cargo test -p gf-app shots_of_view_file_and_blame`.
+#[tokio::test]
+async fn shots_of_view_file_and_blame() {
+    let Some(dir) = shots() else { return };
+    let mut ui = Ui::open().await;
+    let _ = ui.click("second").await;
+    for (item, name) in [("view file", "view-file"), ("blame", "blame-window")] {
+        let _ = ui.right_click("a.txt").await;
+        let _ = ui.click(item).await;
+        for theme in ["dark", "studio-light", "studio-dark"] {
+            ui.app.set_theme(theme);
+            ui.settle();
+            ui.shoot(&dir, &format!("{name}-{theme}"));
+        }
+        ui.app.set_theme("dark");
+        let _ = ui.send(Message::CodeView(Role::Commit)).await;
+    }
+}
+
 #[tokio::test]
 async fn the_files_tab_has_no_blame() {
     let mut ui = long_list().await;

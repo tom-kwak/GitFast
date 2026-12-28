@@ -28,7 +28,7 @@ pub enum Pane {
     Requests,
     /// The text of the picked one.
     Request,
-    /// The diff (or blame / conflict view) under the list.
+    /// The diff (or conflict view) under the list.
     Diff,
     /// The files of the Files tab, as folders.
     Tree,

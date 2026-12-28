@@ -56,7 +56,6 @@ fn reselect(messages: &[String]) -> bool {
         "Worktrees(Select(",
         "CommitDiff(SelectFile(",
         "LocalDiff(SelectFile(",
-        "Blame(Select(",
         "CodeDialog(Pressed(",
         "Settings(Section(",
         "TerminalFocus(true)",

@@ -866,23 +866,20 @@ fn main_area<'a>(
             let file_tree = appearance.history_file_dirs;
             // Built where the split is laid out (see below), so `Fn`.
             let changes = move || -> Element<'a, Message> {
-                match &tab.blame {
-                    Some(b) => frame(Pane::Diff, b.view(t).map(Message::Blame)),
-                    None => list_split(
-                        t,
-                        list_cols,
-                        frame(
-                            Pane::Files,
-                            tab.commit_diff
-                                .files_view(Cx { file_tree, ..cx })
-                                .map(Message::CommitDiff),
-                        ),
-                        frame(
-                            Pane::Diff,
-                            tab.commit_diff.view(cx).map(Message::CommitDiff),
-                        ),
+                list_split(
+                    t,
+                    list_cols,
+                    frame(
+                        Pane::Files,
+                        tab.commit_diff
+                            .files_view(Cx { file_tree, ..cx })
+                            .map(Message::CommitDiff),
                     ),
-                }
+                    frame(
+                        Pane::Diff,
+                        tab.commit_diff.view(cx).map(Message::CommitDiff),
+                    ),
+                )
             };
             let split: Element<'a, Message> =
                 if appearance.show_history || !tab.has_history_details() {

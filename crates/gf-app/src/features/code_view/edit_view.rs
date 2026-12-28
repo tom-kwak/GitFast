@@ -29,8 +29,13 @@ pub enum Leave {
     View,
     /// Close the viewer (in the Files tab: that tab).
     Close,
-    /// Show another file of the Files tab, at this line.
-    Show(std::path::PathBuf, Option<Reveal>),
+    /// Show another file of the Files tab, at this line. `version`: not
+    /// the current one but this.
+    Show {
+        path: std::path::PathBuf,
+        version: Option<FileVersion>,
+        reveal: Option<Reveal>,
+    },
     /// Read the file again.
     Reload,
     /// Find in Files, for this text.
@@ -79,6 +84,10 @@ impl State {
     pub(super) fn ask_edit(&mut self) -> Update<Message, Output> {
         if self.editing() {
             return Update::task(self.focus_editor());
+        }
+        // What can be edited is the file as it is now.
+        if self.other_version {
+            return Update::output(Output::ShowCurrent);
         }
         if !self.can_edit() {
             return Update::none();

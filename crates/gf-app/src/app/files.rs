@@ -2,9 +2,10 @@
 //! and routes the keys of that file's viewer. What the viewer does itself
 //! is in `edit_file`, shared with the viewer's own window.
 
-use std::path::PathBuf;
+use std::path::{Path, PathBuf};
 
 use gf_core::model::{ChangeKind, RepoId, StatusEntry};
+use gf_git::FileVersion;
 use iced::Task;
 
 use super::edit_file::Viewer;
@@ -30,8 +31,13 @@ impl App {
     }
 
     /// [`Self::show_files`] with `path` picked, at `reveal`. The file gets
-    /// the keys.
-    pub(super) fn show_in_files(&mut self, path: PathBuf, reveal: Option<Reveal>) -> Task<Message> {
+    /// the keys. `version`: as in [`Self::show_file`].
+    pub(super) fn show_in_files(
+        &mut self,
+        path: PathBuf,
+        version: Option<FileVersion>,
+        reveal: Option<Reveal>,
+    ) -> Task<Message> {
         let Some(id) = self.files_to_front(Pane::File) else {
             return Task::none();
         };
@@ -40,7 +46,7 @@ impl App {
                 .restore_scroll()
                 .map(move |m| Message::Files(id, m))
         });
-        let file = self.show_file(id, path, reveal);
+        let file = self.show_file(id, path, version, reveal);
         let tokens = self.tokens.clone();
         let shown = self.tab_mut(id).map_or_else(Task::none, |tab| {
             let shown = tab.files.reveal_selected(&tokens);
@@ -167,6 +173,7 @@ impl App {
                     m,
                     Code::Pressed(..)
                         | Code::StartEdit
+                        | Code::ShowCurrent
                         | Code::FindOpen
                         | Code::Edit(EditMessage::Act(_) | EditMessage::Save)
                 ) {
@@ -204,7 +211,7 @@ impl App {
         }
         match update.output {
             None => Task::none(),
-            Some(Output::Show(path)) => self.show_file(id, path, None),
+            Some(Output::Show(path)) => self.show_file(id, path, None, None),
             Some(Output::Find) => self.find_from_files(),
             Some(Output::Menu(menu)) => {
                 let menu = menu.map(move |m| Message::Files(id, m));
@@ -241,21 +248,62 @@ impl App {
         // Lines of the staged file are elsewhere once it is changed again.
         let moved = matches!(diff.source(), Some(DiffSource::Staged(_)))
             && worktree.is_some_and(|kind| kind != ChangeKind::Unmodified);
-        let line = diff.line_in_view(&self.tokens).filter(|_| !moved);
-        let reveal = line.map(|line| Reveal {
+        let reveal = (!moved)
+            .then(|| self.change_in_view(Role::Local, &path))
+            .flatten();
+        self.show_in_files(path, None, reveal)
+    }
+
+    /// Where the diff of `path` is scrolled to, while that is the one shown.
+    fn change_in_view(&self, role: Role, path: &Path) -> Option<Reveal> {
+        let diff = self.active_tab()?.diff(role);
+        let shown = diff.current_path().is_some_and(|shown| shown == path);
+        let line = shown.then(|| diff.line_in_view(&self.tokens)).flatten()?;
+        Some(Reveal {
             line,
             column: 1,
             find: None,
-        });
-        self.show_in_files(path, reveal)
+        })
     }
 
-    /// Shows `path` on the right, at `reveal`. Edits to the file there that
-    /// are not saved are asked about first.
+    /// `view file` in a file's menu: that version of it in the Files tab,
+    /// at the change in view.
+    pub(super) fn view_in_files(
+        &mut self,
+        role: Role,
+        path: PathBuf,
+        version: FileVersion,
+    ) -> Task<Message> {
+        if version == FileVersion::WorkTree {
+            return self.show_changed_in_files(path);
+        }
+        let reveal = self.change_in_view(role, &path);
+        self.show_in_files(path, Some(version), reveal)
+    }
+
+    /// From another version of the shown file to the one there is now.
+    pub(super) fn show_current(&mut self, id: RepoId) -> Task<Message> {
+        let Some(tab) = self.tab_mut(id) else {
+            return Task::none();
+        };
+        let Some(path) = tab.files.viewer.as_ref().map(|v| v.path().to_path_buf()) else {
+            return Task::none();
+        };
+        if tab.files.lists(&path) == Some(false) {
+            self.flash(NoteKind::Info, "this file is not in the working tree now");
+            return Task::none();
+        }
+        self.show_file(id, path, None, None)
+    }
+
+    /// Shows `path` on the right, at `reveal`: the file as it is now, or
+    /// another `version` to read. Edits to the file there that are not saved
+    /// are asked about first.
     pub(super) fn show_file(
         &mut self,
         id: RepoId,
         path: PathBuf,
+        version: Option<FileVersion>,
         reveal: Option<Reveal>,
     ) -> Task<Message> {
         let request = self.code_dialog_request.wrapping_add(1);
@@ -265,8 +313,13 @@ impl App {
             return Task::none();
         };
         if let Some(viewer) = tab.files.viewer.as_mut().filter(|v| v.unsaved()) {
-            if viewer.path() != path {
-                return self.leave_viewer(at, Leave::Show(path, reveal));
+            if viewer.path() != path || version.is_some() {
+                let leave = Leave::Show {
+                    path,
+                    version,
+                    reveal,
+                };
+                return self.leave_viewer(at, leave);
             }
             // Its own edits are kept: shown as they were left.
             let scroll = viewer.restore_scroll();
@@ -276,10 +329,12 @@ impl App {
             };
             return task.map(at.wrap());
         }
-        let version = disk_version(&tab.repo);
+        let other_version = version.is_some();
+        let version = version.unwrap_or_else(|| disk_version(&tab.repo));
         let (mut viewer, load) =
             code_view::State::open(request, tab.repo.clone(), path, version, None);
         viewer.place = Place::Tab;
+        viewer.other_version = other_version;
         if let Some(reveal) = reveal {
             viewer.reveal_on_load(reveal);
         }

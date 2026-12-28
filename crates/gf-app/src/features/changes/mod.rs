@@ -225,7 +225,7 @@ fn file_menu(path: &Path, group: Group, in_head: bool, sides: &Sides) -> Menu<Me
     entries.push(Entry::item(
         'v',
         "view file",
-        "show the entire file",
+        "the entire file, in the Files tab",
         act(Output::ViewFile(pb.clone(), group)),
     ));
     // A new file has no history or blame yet.
@@ -333,6 +333,25 @@ pub fn preview_version(path: &Path, group: Group, snap: Option<&Snapshot>) -> Fi
     file_version(group, entry)
 }
 
+/// Which version `blame` is about: the file with its local changes, or the
+/// last commit's once it is deleted.
+pub fn blame_version(path: &Path, snap: Option<&Snapshot>) -> FileVersion {
+    let entry = snap.and_then(|s| s.status.entries.iter().find(|e| e.path() == path));
+    match entry {
+        Some(
+            StatusEntry::Changed {
+                index: ChangeKind::Deleted,
+                ..
+            }
+            | StatusEntry::Changed {
+                worktree: ChangeKind::Deleted,
+                ..
+            },
+        ) => FileVersion::Revision("HEAD".into()),
+        _ => FileVersion::WorkTree,
+    }
+}
+
 fn file_version(group: Group, entry: Option<&StatusEntry>) -> FileVersion {
     match (group, entry) {
         (
@@ -342,6 +361,14 @@ fn file_version(group: Group, entry: Option<&StatusEntry>) -> FileVersion {
                 ..
             }),
         ) => FileVersion::Revision("HEAD".into()),
+        // Not changed since it was staged: the file itself, to edit.
+        (
+            Group::Staged,
+            Some(StatusEntry::Changed {
+                worktree: ChangeKind::Unmodified,
+                ..
+            }),
+        ) => FileVersion::WorkTree,
         (Group::Staged, _)
         | (
             Group::Unstaged,

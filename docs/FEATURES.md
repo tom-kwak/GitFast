@@ -6,7 +6,7 @@
 |---|---|
 | [화면 배치](#화면-배치) | `app/layout.rs` |
 | [워크트리 패널](#워크트리-패널) | `features/worktrees`, `app/worktree_ops.rs` |
-| [diff·파일 보기·blame](#diff파일-보기blame) | `features/diff_view`, `features/code_view`, `features/blame_view` |
+| [diff·파일 보기·blame](#diff파일-보기blame) | `features/diff_view`, `features/code_view` |
 | [파일 보기에서 편집](#파일-보기에서-편집) | `features/code_view/edit.rs`·`edit_view.rs`, `app/edit_file.rs` |
 | [Files 탭](#files-탭) | `features/files`, `app/files.rs` |
 | [충돌 해결기](#충돌-해결기) | `features/conflict_view` |
@@ -24,7 +24,7 @@
 
 ## 화면 배치
 
-- History는 표시할 diff나 blame이 없으면 메인 영역 전체를 씁니다. 상세 영역의 기본 비율은 60:40이고 저장된 비율이 우선입니다. 구분선을 두 번 클릭하면 기본값으로 돌아갑니다.
+- History는 표시할 diff가 없으면 메인 영역 전체를 씁니다. 상세 영역의 기본 비율은 60:40이고 저장된 비율이 우선입니다. 구분선을 두 번 클릭하면 기본값으로 돌아갑니다.
 - History는 제목, 범위(`showing:`), 버튼을 한 줄에 둡니다. 모든 브랜치를 볼 때는 체크박스가 이미 말하므로 범위를 적지 않습니다. 긴 범위는 `…`로 자릅니다(`scope_label`).
 - Working Tree가 보이는데 선택한 파일이 없으면 첫 파일을 고릅니다(`App::show_first_change`, 스냅샷 도착 시 `select_first_change`). 충돌 파일은 고르면 해결기가 열리므로 건너뜁니다. 자동으로 고른 파일은 ⌘-클릭 표시에 넣지 않습니다(`auto_selected`): 사용자가 고르지 않은 파일이 함께 discard되지 않게 합니다.
 - Refs의 긴 이름은 패널 폭에 맞춰 `…`로 자르고 전체는 hover로 보입니다(`fit_name`). 가로 스크롤을 두면 ↑↓ 수와 ⌂ 버튼이 화면 밖으로 밀립니다. 행에 무엇을 더하면 `beside_branch`의 폭에도 더합니다.
@@ -74,6 +74,8 @@
 - diff 헤더는 보기 옵션(`␣`), 이동 버튼(`⛶` diff view, `✎` Files 탭에서 편집) 순서이고, 사이에 구분선을 두지 않습니다(사용자 결정). 두 종류를 섞지 않습니다. 이동 버튼은 `✕`처럼 아이콘만 두고, 이름과 단축키는 툴팁에 적습니다(사용자 결정). 공백 변경을 뺀 상태는 색만으로 알기 어려워 `␣ whitespace ignored`라고 적습니다. 단축키는 `f`(diff view)와 `w`(공백)이고 파일 목록에서도 듣습니다. `v`는 PR/MR 화면이 웹페이지 열기로 쓰므로 피했습니다.
 - diff view 창의 보기 방식은 `inline`과 `side by side`를 나란히 두고 쓰는 쪽을 칠합니다(사용자 결정, `s`로 전환). 한 버튼으로 켜고 끄면 지금 방식과 누른 뒤의 방식을 구분할 수 없습니다.
 - 인라인 비교의 복사는 ASCII `-`·`+`를 붙이고, 좌우 비교의 복사는 활성 열의 원문만 담습니다. 원래 줄바꿈을 유지합니다.
+- 메뉴의 `view file`은 파일 창이 아니라 Files 탭에서 엽니다(사용자 결정, 2026-12). 메뉴를 연 목록의 버전을 보여 줍니다: History·PR/MR은 그 커밋, 스테이지한 뒤 또 고친 파일의 Staged 행은 index, 나머지는 디스크 파일(바로 편집). 디스크 파일이 아니면 `State::other_version`이고, 헤더에 버전과 `current`(`e`)를 둡니다. 목록에서 같은 파일을 골라도 지금 파일로 갑니다.
+- 메뉴의 `blame`은 blame 열을 켠 파일 창으로 엽니다(`App::open_blame`, 사용자 결정, 2026-12). 전에는 History의 상세 영역을 차지하는 별도 패널이라, Working Tree에서 열어도 History로 넘어갔습니다. 지워진 파일은 `HEAD`로 봅니다. 파일 창이라 2 MiB를 넘는 파일은 blame도 볼 수 없습니다.
 - blame 열(⌥⌘B)은 작업 트리 파일과 리비전에서만 켜집니다. git blame에는 index가 없어서 스테이지 버전에서는 숨깁니다. blame 줄 수가 읽어 둔 파일과 다르면 그사이 파일이 바뀐 것이므로 그리지 않습니다.
 - `pin`으로 고정한 폭이 목록의 절반을 넘으면 고정하지 않습니다(`pin::pinned_width`). 찾기로 일치를 드러낼 때는 고정된 폭을 빼고 스크롤합니다(`file_search::reveal_match`).
 

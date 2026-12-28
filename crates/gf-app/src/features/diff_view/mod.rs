@@ -1431,7 +1431,7 @@ impl State {
             entries.push(Entry::item(
                 'v',
                 "view file",
-                "show the entire file at this revision",
+                "the entire file at this revision, in the Files tab",
                 Message::FileAction(FileAction::View(
                     path.clone(),
                     FileVersion::Revision(revision.clone()),

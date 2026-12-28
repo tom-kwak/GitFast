@@ -132,7 +132,7 @@ impl App {
             column: target.column,
             find: target.find,
         });
-        let front = self.show_in_files(target.path, reveal);
+        let front = self.show_in_files(target.path, None, reveal);
         Task::batch([self.close_find_in_files(), front])
     }
 

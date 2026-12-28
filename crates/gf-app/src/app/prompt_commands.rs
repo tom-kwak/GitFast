@@ -205,12 +205,12 @@ impl App {
                     "file lists: T switches list / tree · ↑/↓ skip open folders · - folds the current folder · Enter unfolds".into(),
                 );
                 lines.push("⌘F find in history: commits by message or hash, files to see their history · ↑/↓ move · ⇥ commits / files · Enter opens · Esc closes".into());
-                lines.push("diff f shows the entire file (diff view) · w ignores whitespace changes · working tree e opens the file in the Files tab · . then v opens the full file · diff view s inline / side by side · code view ⌘A select all · ⌘C copy · Esc close".into());
+                lines.push("diff f shows the entire file (diff view) · w ignores whitespace changes · working tree e opens the file in the Files tab · . then v opens the full file in the Files tab, b its blame · diff view s inline / side by side · code view ⌘A select all · ⌘C copy · Esc close".into());
                 lines.push("working tree ⌘-click / ⇧-click / ⇧↑/↓ selects several files · ⌘A all · right-click, Space or d acts on all · Esc clears".into());
-                lines.push("file viewer / blame ⌘F find · Enter / ⌘G next · ⇧Enter / ⌘⇧G previous · Esc closes search".into());
+                lines.push("file viewer ⌘F find · Enter / ⌘G next · ⇧Enter / ⌘⇧G previous · Esc closes search".into());
                 lines.push("file viewer ⌥⌘B blame beside the lines · click a commit to find it in the history".into());
                 lines.push("file viewer click the text or e to edit a working tree file · ⌘S save · ⌘Z / ⌘⇧Z undo/redo · ⇥ / ⇧⇥ indent · Esc back to viewing".into());
-                lines.push("files tab click the text or Enter to type · Esc back to the list, edits stay · images are previewed".into());
+                lines.push("files tab click the text or Enter to type · e from an older version to the current file · Esc back to the list, edits stay · images are previewed".into());
                 lines.push("⌘⇧F find in files · ↑/↓ matches · Enter opens the line (Esc comes back) · ⌘⏎ editor · ⌥⌘C/W/R case/word/regex · ⇥ file mask · Esc closes".into());
                 lines.push("conflict resolver: 1/2/3 use ours/theirs/both · [/] previous/next conflict · p/n previous/next difference · j next unresolved · e edit block · b show its base · f edit result · ⌘Z / ⌘⇧Z undo/redo a choice · ⏎ continue once all are staged · ↑/↓ PgUp/PgDn scroll · Esc closes".into());
                 lines.push(

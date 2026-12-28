@@ -1012,10 +1012,7 @@ pub struct RepoTab {
     /// `App::check_identity`).
     pub identity: Option<gf_git::ops::identity::Identity>,
     pub stage_update: Option<StageUpdate>,
-    /// Blame shown instead of the commit changes while open.
-    pub blame_request: u64,
     pub history_request: u64,
-    pub blame: Option<crate::features::blame_view::State>,
     /// The working tree can be replaced by a full-width conflict resolver.
     pub conflict: Option<crate::features::conflict_view::State>,
     pub conflict_request: u64,
@@ -1062,7 +1059,7 @@ pub struct RepoTab {
 
 impl RepoTab {
     pub fn has_history_details(&self) -> bool {
-        self.blame.is_some() || self.commit_diff.source().is_some()
+        self.commit_diff.source().is_some()
     }
 
     /// The files with unsaved edits: in the parked viewer and the Files tab.
@@ -1084,9 +1081,8 @@ impl RepoTab {
     /// Whether something else is shown where the diff of `role` would be.
     pub fn diff_covered(&self, role: diff_view::Role) -> bool {
         match role {
-            diff_view::Role::Commit => self.blame.is_some(),
             diff_view::Role::Local => self.conflict.is_some(),
-            diff_view::Role::Request => false,
+            diff_view::Role::Commit | diff_view::Role::Request => false,
         }
     }
 
@@ -1139,9 +1135,7 @@ impl RepoTab {
             requests_open: false,
             request_diff: diff_view::State::new(diff_view::Role::Request),
             code_view: diff_view::Role::Commit,
-            blame_request: 0,
             history_request: 0,
-            blame: None,
             conflict: None,
             conflict_request: 0,
             conflict_drafts: HashMap::new(),

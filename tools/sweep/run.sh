@@ -44,7 +44,7 @@ sweeps_for() {
       echo "conflict_resolver merge_conflict rebase_resolved" ;;
     crates/gf-app/src/features/op_banner/*)
       echo "merge_conflict rebase_stopped rebase_resolved bisect left_changes" ;;
-    crates/gf-app/src/features/diff_view/*|crates/gf-app/src/features/code_view/*|crates/gf-app/src/features/blame_view/*)
+    crates/gf-app/src/features/diff_view/*|crates/gf-app/src/features/code_view/*)
       echo "file_diff selected_lines working_tree find_in_files file_editor files_tab" ;;
     crates/gf-app/src/app/edit_file.rs) echo "file_editor find_in_files files_tab" ;;
     crates/gf-app/src/features/files/*|crates/gf-app/src/app/files.rs) echo "files_tab" ;;

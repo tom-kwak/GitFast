@@ -2722,15 +2722,12 @@ async fn local_view_keeps_keyboard_copy_and_working_tree_menu_opens_plain_file()
     assert!(ui.app.menu.is_some());
     let opened = ui.click("view file").await;
     assert!(!opened.repo_changed());
-    assert!(ui.shows("FILE CONTENTS"));
-    assert!(!ui.shows("side by side"));
-    assert!(!ui.shows("DIFF VIEW"));
-    let viewer = ui.app.code_dialog.as_mut().expect("file dialog");
-    let _ = viewer.update(code_view::Message::SelectAll);
-    assert!(matches!(
-        viewer.update(code_view::Message::Copy).output,
-        Some(code_view::Output::Copy(text)) if text == "one\ntwo\nchanged\nfour\n"
-    ));
+    assert!(ui.app.code_dialog.is_none(), "in the Files tab");
+    let files = &ui.app.active_tab().expect("tab").files;
+    assert!(files.shown);
+    let viewer = files.viewer.as_ref().expect("the file");
+    assert_eq!(viewer.path(), std::path::Path::new("a.txt"));
+    assert!(viewer.can_edit(), "the file itself");
 }
 
 #[tokio::test]
@@ -2751,17 +2748,14 @@ async fn history_files_menu_previews_the_clicked_files_commit_version() {
     let _ = ui.right_click("lib.rs").await;
     let opened = ui.click("view file").await;
     assert!(!opened.repo_changed());
-    assert!(ui.app.code_dialog.is_some());
-    assert!(ui.shows("FILE CONTENTS"));
+    assert!(ui.app.code_dialog.is_none(), "in the Files tab");
     assert!(ui.shows("src/lib.rs"));
-    assert!(ui.shows(revision.trim()));
+    assert!(ui.shows(&format!("at {}", &revision.trim()[..7])));
     assert!(ui.targets().iter().any(|t| t.label == "  1"));
     assert!(!ui.shows("println!"));
     assert!(!ui.shows("side by side"));
 
-    let close = code_close_target(&ui);
-    let _ = ui.click_at(&close, mouse::Button::Left).await;
-    assert!(ui.app.code_dialog.is_none());
+    let _ = ui.click("◆ HISTORY").await;
     let _ = ui.right_click("lib.rs").await;
     let _ = ui.click("file history").await;
     assert!(ui.shows("first"));
@@ -2811,12 +2805,14 @@ async fn history_files_preview_uses_the_parent_for_a_deleted_file() {
     let _ = ui.click("remove gone").await;
     let _ = ui.right_click("gone.txt").await;
     let _ = ui.click("view file").await;
-    assert!(ui.app.code_dialog.is_some());
-    assert!(ui.shows("FILE CONTENTS"));
     let line_number = ui.targets().into_iter().find(|t| t.label == "  1");
     assert!(line_number.is_some(), "the parent blob was loaded");
-    let close = code_close_target(&ui);
-    let _ = ui.click_at(&close, mouse::Button::Left).await;
+    assert!(!ui.shows("current"), "there is none to go to");
+    let id = ui.app.active_tab().expect("tab").repo.id();
+    let edit = crate::features::files::Message::Viewer(code_view::Message::StartEdit);
+    let _ = ui.send(Message::Files(id, edit)).await;
+    assert!(ui.flash().contains("not in the working tree now"));
+    let _ = ui.click("◆ HISTORY").await;
     let _ = ui.click("⛶").await;
     assert!(ui.shows("DIFF VIEW"));
     assert!(ui.shows("−"));
@@ -5983,67 +5979,66 @@ async fn blame_truncates_a_wide_author_to_the_column_width() {
 }
 
 #[tokio::test]
-async fn blame_search_finds_worktree_lines_and_keeps_commit_navigation() {
-    use crate::features::blame_view::Message as Blame;
-    use keyboard::key::Code;
+async fn blame_opens_over_the_view_it_was_asked_from_and_finds_a_commit() {
+    use code_view::Message as Code;
 
     let mut ui = a_txt_shown().await;
     let _ = ui.right_click("a.txt").await;
     let _ = ui.click("blame").await;
-    assert!(ui.shows("Find in file ⌘F"));
+    assert!(ui.shows("BLAME") && !ui.shows("FILE CONTENTS"));
+    assert!(ui.shows("not committed yet"), "the local change");
+    assert!(ui.shows("click a commit to find it in the history"));
+    let view = |ui: &Ui| ui.app.active_tab().and_then(RepoTab::git_view);
+    assert_eq!(view(&ui), Some(diff_view::Role::Local), "behind it");
 
-    let command = |key: &str, code, modifiers| {
-        let key = keyboard::Key::Character(key.into());
-        global_event(
-            iced::Event::Keyboard(keyboard::Event::KeyPressed {
-                key: key.clone(),
-                modified_key: key,
-                physical_key: keyboard::key::Physical::Code(code),
-                modifiers,
-                text: None,
-                location: keyboard::Location::Standard,
-                repeat: false,
-            }),
-            event::Status::Ignored,
-            window::Id::unique(),
-        )
-        .expect("search shortcut")
-    };
-    let mods = keyboard::Modifiers::COMMAND;
-    assert_eq!(ui.send(command("ㄹ", Code::KeyF, mods)).await.widget_ops, 2);
-    let query = |text: &str| Message::Blame(Blame::FindQuery(text.into()));
-    assert_eq!(ui.send(query("CHANGED")).await.widget_ops, 1);
-    assert!(ui.shows("1 of 1"));
-    let _ = ui.send(query("O")).await;
-    assert!(ui.shows("1 of 3"));
     let _ = ui
-        .send(command("ㅎ", Code::KeyG, mods | keyboard::Modifiers::SHIFT))
+        .send(Message::CodeDialog(Code::FindQuery("changed".into())))
         .await;
-    assert!(ui.shows("3 of 3"));
-    let _ = ui.send(command("ㅎ", Code::KeyG, mods)).await;
-    assert!(ui.shows("1 of 3"));
-    let _ = ui.send(query("changed")).await;
-
-    let selected = ui.click("    4").await;
-    assert!(
-        selected
-            .messages
-            .iter()
-            .any(|message| message.starts_with("Blame(Select("))
-    );
-    assert!(
-        ui.shows("1 of 1"),
-        "the search survives following a blame row"
-    );
-    let _ = ui
-        .send(Message::KeyInput(focus::KeyInput {
+    let escape = || {
+        Message::KeyInput(focus::KeyInput {
             shortcut: Some(Shortcut::Escape),
             nav: None,
             menu: None,
             chord: None,
-        }))
+        })
+    };
+    let _ = ui.send(Message::CodeDialog(Code::FindOpen)).await;
+    let _ = ui.send(escape()).await;
+    assert!(ui.shows("BLAME"), "Escape closes the search first");
+    let _ = ui.send(escape()).await;
+    assert!(!ui.shows("BLAME"));
+    assert_eq!(view(&ui), Some(diff_view::Role::Local), "back where it was");
+
+    let _ = ui.right_click("a.txt").await;
+    let _ = ui.click("blame").await;
+    let viewer = ui.app.code_dialog.as_ref().expect("the window");
+    let commits = viewer.blamed_commits().expect("blame shown");
+    let _ = ui
+        .send(Message::CodeDialog(Code::BlameSelect(commits[0].clone())))
         .await;
-    assert!(ui.shows("Find in file ⌘F"), "Escape closes the search only");
+    assert!(ui.app.code_dialog.is_none());
+    assert_eq!(view(&ui), Some(diff_view::Role::Commit));
+    let tab = ui.app.active_tab().expect("tab");
+    assert_eq!(tab.history.selected(), Some(&commits[0]));
+}
+
+#[tokio::test]
+async fn blame_of_a_deleted_file_is_the_last_commits() {
+    let mut ui = working_tree(
+        Ui::open_with(|repo| {
+            std::fs::remove_file(repo.path().join("src/lib.rs")).expect("remove");
+        })
+        .await,
+    )
+    .await;
+    let _ = ui.right_click("lib.rs").await;
+    let _ = ui.click("blame").await;
+    let viewer = ui.app.code_dialog.as_ref().expect("the window");
+    assert!(
+        viewer
+            .blamed_commits()
+            .is_some_and(|lines| !lines.is_empty())
+    );
 }
 
 #[tokio::test]
@@ -6842,7 +6837,7 @@ async fn deleting_a_remapped_remote_branch_preserves_its_local_alias_on_the_remo
 }
 
 #[tokio::test]
-async fn late_history_and_blame_results_do_not_replace_newer_requests() {
+async fn late_history_results_do_not_replace_newer_requests() {
     let mut ui = Ui::open().await;
     ui.app.settings.appearance.show_history = false;
     let _older = ui.app.open_file_history("a.txt".into(), None);
@@ -6865,26 +6860,6 @@ async fn late_history_and_blame_results_do_not_replace_newer_requests() {
             .history
             .revision(),
         Some(label.as_str())
-    );
-
-    let _older = ui.app.open_blame("a.txt".into(), None);
-    let old = ui.app.active_tab().expect("review fixture").blame_request;
-    let _newer = ui.app.open_blame("a.txt".into(), Some("HEAD".into()));
-    let _ = ui.app.update(Message::BlameLoaded(
-        id,
-        old,
-        "a.txt".into(),
-        Ok(Vec::new()),
-    ));
-    assert!(
-        ui.app
-            .active_tab()
-            .expect("review fixture")
-            .blame
-            .as_ref()
-            .expect("review fixture")
-            .lines()
-            .is_none()
     );
 }
 
