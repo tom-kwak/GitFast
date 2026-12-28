@@ -58,6 +58,10 @@ mod layout;
 mod mem_bench;
 mod menu_bar;
 mod new_menu;
+mod open_agents;
+// With shells: the programs that stand in for the agents.
+#[cfg(all(test, target_os = "macos"))]
+mod open_agents_tests;
 #[cfg(test)]
 mod opened_tabs_tests;
 mod ops;
@@ -252,6 +256,10 @@ pub enum Message {
     NewSession(new_session::Message),
     /// The agent sessions of earlier runs were read.
     AgentSessions(gf_agent::history::History),
+    /// The agents that were open when the gfs before this one ended.
+    LeftAgents(writer::Taken),
+    /// Whether and how they can be continued.
+    LeftAgentsLooked(open_agents::Looked),
     /// The local database could not be read.
     StoreFailed(gf_store::StoreError),
     /// Changes to what gf remembers were written, or were not.
@@ -768,6 +776,7 @@ pub struct App {
     messages: agent_messages::Messages,
     agent_starts: agent_starts::Starts,
     agent_roles: agent_roles::State,
+    open_agents: open_agents::OpenAgents,
     /// Counts the readings of the agents' settings. One that began before
     /// an agent was connected may end after it.
     agent_probes: u64,
@@ -910,6 +919,7 @@ impl App {
             messages: agent_messages::Messages::default(),
             agent_starts: agent_starts::Starts::default(),
             agent_roles: agent_roles::State::default(),
+            open_agents: open_agents::OpenAgents::default(),
             agent_probes: 0,
             new_session: None,
             agent_cards: Vec::new(),
@@ -941,6 +951,7 @@ impl App {
         // Which agents are connected: the status line's agent button.
         let agent_hooks = app.probe_agent_hooks();
         let agent_sessions = app.load_agent_sessions();
+        let left_agents = app.take_left_agents();
         let update_check = app.first_update_check();
         (
             app,
@@ -953,6 +964,7 @@ impl App {
                 agent_bridge,
                 agent_hooks,
                 agent_sessions,
+                left_agents,
                 update_check,
             ]),
         )
@@ -1045,6 +1057,7 @@ impl App {
         }
         let task = Task::batch([
             task,
+            self.continue_left_agents(),
             self.follow_agent_repositories(),
             self.settle_agent_starts(),
             // Before the messages: an agent's role comes first.
@@ -1221,12 +1234,14 @@ impl App {
             Message::AgentRole(m) => self.on_agent_role(m),
             Message::NewSession(m) => self.on_new_session(m),
             Message::AgentSessions(read) => self.on_agent_sessions(read),
+            Message::LeftAgents(taken) => self.on_left_agents(taken),
+            Message::LeftAgentsLooked(looked) => self.on_left_agents_looked(looked),
             Message::StoreFailed(error) => self.on_store_failed(&error),
             Message::Written(written) => self.on_written(written),
             Message::WorktreeOrder(common_dir, order) => self.on_worktree_order(common_dir, order),
             Message::OutsideSessions(found) => self.on_outside_sessions(found),
             Message::AgentSocket(ready) => {
-                self.agent_socket_ready = ready;
+                self.on_agent_socket(ready);
                 Task::none()
             }
             Message::AgentQuiet => {

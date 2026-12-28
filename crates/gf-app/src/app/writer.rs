@@ -8,7 +8,7 @@
 //! next one.
 
 use std::collections::{BTreeMap, BTreeSet};
-use std::path::PathBuf;
+use std::path::{Path, PathBuf};
 use std::sync::Arc;
 use std::sync::atomic::{AtomicUsize, Ordering};
 use std::sync::mpsc;
@@ -19,7 +19,8 @@ use gf_agent::history::History;
 use gf_store::{Store, StoreError};
 use tokio::sync::oneshot;
 
-use crate::app_state::Change;
+use crate::app_state::{AgentTab, Change};
+use crate::store::open_agents::{self, Run};
 use crate::store::{agent_sessions, app_state, worktree_order};
 
 /// How one write went.
@@ -47,11 +48,48 @@ pub(super) fn stopped() -> StoreError {
 
 enum Command {
     LoadSessions(oneshot::Sender<Result<History, StoreError>>),
+    TakeAgents(PathBuf, oneshot::Sender<Taken>),
     Write(Vec<Change>, oneshot::Sender<Written>),
     /// Writes these and what failed before, then says so.
     Flush(Vec<Change>, mpsc::Sender<()>),
     #[cfg(test)]
     Panic,
+}
+
+/// This run of gf, and the agents that those before it left open.
+#[derive(Debug, Clone)]
+pub struct Taken {
+    /// `None`: it has no lock file, so another gf would take it for gone and
+    /// continue its agents. They are not written then.
+    pub(super) run: Option<Arc<Run>>,
+    pub(super) tabs: Vec<AgentTab>,
+    pub(super) error: Option<StoreError>,
+}
+
+impl Taken {
+    pub(super) fn failed(error: StoreError) -> Self {
+        Self {
+            run: None,
+            tabs: Vec::new(),
+            error: Some(error),
+        }
+    }
+
+    fn take(store: &Store, runs: &Path) -> Self {
+        let run = match Run::begin(runs) {
+            Ok(run) => run,
+            Err(error) => return Self::failed(error.into()),
+        };
+        let (tabs, error) = match open_agents::take_left(store, runs, &run) {
+            Ok(tabs) => (tabs, None),
+            Err(error) => (Vec::new(), Some(error)),
+        };
+        Self {
+            run: Some(Arc::new(run)),
+            tabs,
+            error,
+        }
+    }
 }
 
 #[derive(Debug)]
@@ -89,6 +127,13 @@ impl Writer {
         let (reply, read) = oneshot::channel();
         self.send(Command::LoadSessions(reply));
         read
+    }
+
+    /// See [`open_agents::take_left`]; `runs` is its folder.
+    pub(super) fn take_agents(&mut self, runs: PathBuf) -> oneshot::Receiver<Taken> {
+        let (reply, taken) = oneshot::channel();
+        self.send(Command::TakeAgents(runs, reply));
+        taken
     }
 
     pub(super) fn write(&mut self, changes: Vec<Change>) -> oneshot::Receiver<Written> {
@@ -164,6 +209,10 @@ impl Unwritten {
                 self.rows.retain(|c| !matches!(c, Change::Tabs(_)));
                 self.rows.push(change);
             }
+            Change::OpenAgents(..) => {
+                self.rows.retain(|c| !matches!(c, Change::OpenAgents(..)));
+                self.rows.push(change);
+            }
             change => self.rows.push(change),
         }
     }
@@ -216,7 +265,12 @@ fn write_rows(store: &Store, changes: &[Change]) -> Result<(), StoreError> {
         Default::default()
     };
     store.write(|tx| {
-        changes.iter().try_for_each(|c| app_state::apply(tx, c))?;
+        for change in changes {
+            match change {
+                Change::OpenAgents(run, tabs) => open_agents::write(tx, run, tabs)?,
+                change => app_state::apply(tx, change)?,
+            }
+        }
         if any_sessions {
             agent_sessions::apply(tx, &gone, sessions())?;
         }
@@ -233,6 +287,9 @@ fn run(store: &Store, commands: &mpsc::Receiver<Command>, untried: &AtomicUsize)
             match command {
                 Command::LoadSessions(reply) => {
                     let _ = reply.send(agent_sessions::load(store));
+                }
+                Command::TakeAgents(runs, reply) => {
+                    let _ = reply.send(Taken::take(store, &runs));
                 }
                 Command::Write(changes, reply) => {
                     changes.into_iter().for_each(|c| unwritten.add(c));

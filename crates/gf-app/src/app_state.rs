@@ -6,8 +6,11 @@
 
 use std::collections::{BTreeMap, BTreeSet};
 use std::path::{Path, PathBuf};
+use std::sync::Arc;
 
 use gf_agent::{history, role};
+
+use crate::store::open_agents::Run;
 
 /// Maximum number of remembered recent repositories.
 pub const MAX_RECENT: usize = 100;
@@ -83,6 +86,33 @@ pub struct OpenTabs {
     pub active: Option<usize>,
 }
 
+/// The agents open in the terminals of a tab, continued at the next start.
+#[derive(Debug, Clone, PartialEq, Eq)]
+pub struct AgentTab {
+    /// The tab's worktree.
+    pub path: PathBuf,
+    /// The terminal was on screen when the tab was in front.
+    pub shown: bool,
+    /// As the terminal lists them.
+    pub agents: Vec<OpenAgent>,
+}
+
+/// An agent in a shell, by what continues its session.
+#[derive(Debug, Clone, PartialEq, Eq)]
+pub struct OpenAgent {
+    /// The agent's provider key (`claude`).
+    pub agent: String,
+    pub session: String,
+    /// The folder the session is continued in.
+    pub cwd: PathBuf,
+    /// The agent's file of the conversation, when it told.
+    pub transcript: Option<PathBuf>,
+    /// Its shell is the one its terminal shows.
+    pub front: bool,
+    /// Its shell is split off that of the agent before it.
+    pub beside: bool,
+}
+
 /// A project on a hosting server.
 #[derive(Debug, Clone, PartialEq, Eq, PartialOrd, Ord)]
 pub struct ProjectKey {
@@ -115,6 +145,8 @@ pub enum Change {
     DeleteRole(String),
     LastAgent(String),
     Sessions(Vec<history::Change>),
+    /// All the agents open in this gf now.
+    OpenAgents(Arc<Run>, Vec<AgentTab>),
     /// The order of a repository's worktree cards: kept in its git folder,
     /// not in the database.
     WorktreeOrder {

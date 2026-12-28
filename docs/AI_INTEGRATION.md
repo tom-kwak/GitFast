@@ -23,6 +23,7 @@ gf 내장 터미널에서 직접 실행한 Claude Code, Codex, GitHub Copilot CL
 | `app/agent_messages.rs` | 메시지 전달과 한도 질문(§12) |
 | `app/agent_notices.rs` | 시스템 알림(§4.4) |
 | `app/agent_sessions.rs`, `app/permission_watch.rs` | 이어가기, hook이 알리지 않는 권한 거절 확인 |
+| `app/open_agents.rs`, `store/open_agents.rs` | gf를 다시 켰을 때 열려 있던 에이전트 이어가기(§11) |
 | `features/terminal`, `features/worktrees/agents.rs`, `worktrees/tree.rs`, `worktrees/recap.rs` | 셸마다의 `agent` 상태, 카드 배정, 카드의 에이전트 트리, 행의 hover 요약 |
 
 ### 3.1 제공자별 이름
@@ -252,6 +253,16 @@ Windows 실기에서 hook이 named pipe를 거쳐 카드까지 오는지, Copilo
 - ID는 셸에 입력되므로 영문·숫자·`-`·`_`만 받습니다(`provider::valid_session`).
 - gf 셸에서 실행 중이면 그 셸을 보여 줍니다. gf 밖에서 10분 안에 쓴 세션은 먼저 확인합니다.
 - 목록에서 빼면(`×`, `⌘⌫`) 외부 세션으로 다시 나오지 않게 ID를 `hidden`에 남깁니다. 에이전트의 대화는 지우지 않습니다.
+
+**다시 켰을 때**: gf가 끝날 때 셸에 있던 에이전트를 다음 시작에 같은 탭에서 이어갑니다(`app/open_agents.rs`). 셸이 끝나면 에이전트도 끝나므로 프로세스가 아니라 **대화**가 이어집니다. 하던 턴을 대신 다시 시키지 않습니다: 토큰을 쓰고, 어디까지 했는지 gf는 모릅니다.
+
+- 종료할 때가 아니라 **바뀔 때마다** 저장합니다(강제 종료). 저장 구조와 여러 gf의 규칙은 [LOCAL_STORE.md](LOCAL_STORE.md) §3에 있습니다.
+- 탭 복원, 세션 기록 읽기, hook 소켓이 **모두 끝난 뒤** 시작합니다. 소켓보다 먼저 띄운 셸에는 `GF_AGENT_SOCKET`이 없어 hook이 오지 않습니다. 소켓을 열지 못해도 `AgentSocket(false)`를 보내야 기다림이 끝납니다.
+- 이어갈 것을 셸에 다 띄우기 전에는 저장된 목록을 덮지 않습니다. 그 전에 끄면 다음 시작에 이어갑니다.
+- 묻지 않고 시작하므로, 직접 이어갈 때 확인하는 경우(gf 밖에서 10분 안에 씀, 역할 준비 실패)에는 시작하지 않고 Command Log에 이유를 남깁니다.
+  - 종료할 때 `Seen`을 남깁니다(`see_live_sessions`). 없으면 일하던 에이전트가 쓴 것을 gf 밖에서 쓴 것으로 봅니다. 강제 종료에는 남길 틈이 없으므로, 마지막 프롬프트 뒤에 쉰 적이 없는 세션(`seen <= used`)은 그 턴이 쓴 것으로 봅니다.
+- 이어가지 않는 것: 프롬프트가 없던 세션, 탭이 돌아오지 않은 것, 보통 셸, 에이전트 사이의 관계(누가 띄웠는지, 대기 중인 메시지).
+- 사용자가 그 사이 탭에 셸을 열었으면 그 셸을 앞에 둡니다.
 
 ## 12. 에이전트 사이의 메시지
 
