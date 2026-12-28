@@ -11,6 +11,12 @@ yanked = "deny"
 # control; flag only the ones gf depends on directly. Vulnerabilities are
 # always reported.
 unmaintained = "workspace"
+ignore = [
+    # Fixed in zbus 5.19.1, which Cargo.lock has, but the advisory lists only
+    # 6.9.0 as patched so far (rustsec/advisory-db#3841). Take this out once
+    # it lists 5.19.1. Only Linux builds have zbus (iced_winit, mundy).
+    { id = "RUSTSEC-2026-0724", reason = "zbus 5.19.1 has the fix" },
+]
 
 [licenses]
 version = 2
