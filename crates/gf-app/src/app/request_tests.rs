@@ -421,6 +421,7 @@ async fn a_request_is_read_section_by_section() {
         })
     );
     assert!(f.ui.shows("cache.rs"), "its files");
+    assert!(f.ui.shows("FILES ("), "named as the request's own tab");
     assert!(f.ui.app.panes().contains(&Pane::Files));
     if let Some(dir) = &dir {
         f.ui.shoot(dir, "files");

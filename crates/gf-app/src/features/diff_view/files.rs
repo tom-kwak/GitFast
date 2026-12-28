@@ -206,10 +206,11 @@ impl State {
     pub fn files_view<'a>(&'a self, cx: Cx<'a>) -> Element<'a, Message> {
         let t = cx.tokens;
         let files = &self.diff.files;
+        let title = self.role.files_title();
         let title = if files.is_empty() {
-            "FILES".into()
+            title.into()
         } else {
-            format!("FILES ({})", files.len())
+            format!("{title} ({})", files.len())
         };
         let body = if self.source.is_none() {
             widgets::empty_hint(t, "pick a commit ↑")

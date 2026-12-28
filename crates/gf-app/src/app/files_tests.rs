@@ -99,6 +99,30 @@ async fn files_opens_a_tab_with_the_folders_and_shows_the_picked_file() {
     assert_eq!(ui.app.tabs[0].git_view(), Some(Role::Commit));
 }
 
+/// `FILES` is the tab with every file, so what changed goes by another name.
+#[tokio::test]
+async fn lists_of_changed_files_are_titled_changes() {
+    let mut ui = Ui::open().await;
+    let _ = ui.send(Message::CodeView(Role::Local)).await;
+    assert!(ui.shows("CHANGES (") && !ui.shows("FILES ("));
+
+    let _ = ui.send(Message::CodeView(Role::Commit)).await;
+    let head = ui.fixture.repo.git(&["log", "-1", "--format=%s"]);
+    let _ = ui.click(&head).await;
+    assert!(ui.shows("CHANGES (") && !ui.shows("FILES ("));
+}
+
+#[tokio::test]
+async fn a_clean_working_tree_keeps_the_title_of_its_list() {
+    let mut ui = Ui::open().await;
+    ui.fixture.repo.git(&["reset", "-q", "--hard"]);
+    ui.fixture.repo.git(&["clean", "-fdq"]);
+    let _ = ui.send(Message::Key(Shortcut::Refresh)).await;
+    let _ = ui.send(Message::CodeView(Role::Local)).await;
+    assert!(ui.shows("✓ clean"));
+    assert!(ui.shows("─ CHANGES"));
+}
+
 #[tokio::test]
 async fn the_find_button_opens_the_window_and_its_pick_shows_in_the_tab() {
     let mut ui = files().await;
