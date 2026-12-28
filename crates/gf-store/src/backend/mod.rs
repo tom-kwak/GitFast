@@ -5,6 +5,7 @@
 pub(crate) mod memory;
 pub(crate) mod redb;
 
+use std::path::PathBuf;
 use std::time::Duration;
 
 use crate::StoreError;
@@ -24,6 +25,17 @@ pub(crate) trait TablesMut: Tables {
 }
 
 pub(crate) trait Backend: Send + Sync {
+    /// Whether this still is the database at its path.
+    fn is_current(&self) -> bool {
+        true
+    }
+
+    /// Moves the damaged database aside and says where to. `None` when it is
+    /// no longer the one at its path.
+    fn set_aside(&self, _timeout: Duration) -> Result<Option<PathBuf>, StoreError> {
+        Ok(None)
+    }
+
     fn read(&self, run: &mut dyn FnMut(&dyn Tables)) -> Result<(), StoreError>;
 
     /// One write at a time, among all who share the database: waits `timeout`

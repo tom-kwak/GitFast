@@ -1625,6 +1625,7 @@ name = "gf-store"
 version = "0.9.1"
 dependencies = [
  "redb",
+ "same-file",
  "serde",
  "serde_json",
  "tempfile",

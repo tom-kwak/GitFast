@@ -30,7 +30,12 @@ impl Saved {
     /// the first frame is laid out as it was left.
     pub fn load(paths: &AppPaths) -> Self {
         let store = Store::new(paths.store_file());
-        let (state, error) = match store.read(stored::load) {
+        let mut read = store.read(stored::load);
+        // The damaged file is out of the way: the new one can be read.
+        if matches!(read, Err(StoreError::Damaged(_))) {
+            read = store.read(stored::load);
+        }
+        let (state, error) = match read {
             Ok(state) => (state, None),
             Err(error) => (AppState::default(), Some(error)),
         };
@@ -102,6 +107,7 @@ impl App {
 
     /// After each message: sends what changed to be written.
     pub(super) fn save_state(&mut self) -> Task<Message> {
+        self.note_set_aside();
         let changes = self.take_changes(false);
         if changes.is_empty() {
             return Task::none();
@@ -136,17 +142,37 @@ impl App {
     pub(super) fn on_store_failed(&mut self, error: &StoreError) -> Task<Message> {
         tracing::warn!(%error, "the local database failed");
         if !std::mem::replace(&mut self.store_failed, true) {
+            let kept = if self.stored.unread {
+                "Open tabs and panel sizes are not saved until gf starts again. Everything \
+                 else gf remembers stays in memory, and is saved if this works again."
+            } else {
+                "What gf remembers (tabs, panels, recent repositories, agent sessions) \
+                 stays in memory, and is saved if this works again."
+            };
             self.log.note(
                 NoteKind::Error,
                 "gf could not use its local data",
-                vec![
-                    error.to_string(),
-                    "What gf remembers (tabs, panels, recent repositories, agent sessions) \
-                     stays in memory, and is saved if this works again."
-                        .to_owned(),
-                ],
+                vec![error.to_string(), kept.to_owned()],
             );
         }
         Task::none()
+    }
+
+    /// Says where a damaged database went, as gf has started a new one.
+    fn note_set_aside(&mut self) {
+        let Some(aside) = self.writer.take_set_aside() else {
+            return;
+        };
+        // The new one has no layout and no tabs: they are written again.
+        self.stored.layout = Layout::default();
+        self.stored.tabs = OpenTabs::default();
+        self.log.note(
+            NoteKind::Error,
+            "gf's local data was damaged and started over",
+            vec![format!(
+                "The damaged file was kept as {}",
+                crate::widgets::format::tilde(&aside)
+            )],
+        );
     }
 }

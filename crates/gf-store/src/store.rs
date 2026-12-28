@@ -23,6 +23,9 @@ struct Inner {
     timeout: Duration,
     /// Opened by the first call that needs it.
     backend: Mutex<Option<Arc<dyn Backend>>>,
+    /// Where a damaged file was moved to, until [`Store::take_set_aside`].
+    /// Not under `backend`'s lock, which is held while a file is opened.
+    set_aside: Mutex<Option<PathBuf>>,
 }
 
 impl Store {
@@ -53,11 +56,18 @@ impl Store {
             path,
             timeout,
             backend: Mutex::new(backend),
+            set_aside: Mutex::default(),
         }))
     }
 
     pub fn path(&self) -> &Path {
         &self.0.path
+    }
+
+    /// Where a damaged file was moved to since the last call, if one was: a
+    /// new, empty database has taken its place. Never blocks on the database.
+    pub fn take_set_aside(&self) -> Option<PathBuf> {
+        self.set_aside_slot().take()
     }
 
     /// Runs `f` on the database as it is at one moment.
@@ -68,16 +78,16 @@ impl Store {
         let backend = self.backend()?;
         let mut f = Some(f);
         let mut result = None;
-        let broken = Cell::new(false);
+        let harm = Cell::new(Harm::None);
         let run = backend.read(&mut |tables| {
             if let Some(f) = f.take() {
                 result = Some(f(&ReadTx {
                     tables,
-                    broken: &broken,
+                    harm: &harm,
                 }));
             }
         });
-        self.finish(&backend, broken.get(), run, result)
+        self.finish(&backend, harm.get(), run, result)
     }
 
     /// Runs `f` in the one write transaction there is at a time. All it did
@@ -89,34 +99,42 @@ impl Store {
         let backend = self.backend()?;
         let mut f = Some(f);
         let mut result = None;
-        let broken = Cell::new(false);
+        let harm = Cell::new(Harm::None);
         let run = backend.write(self.0.timeout, &mut |tables| {
             let Some(f) = f.take() else {
                 return false;
             };
             let done = f(&mut WriteTx {
                 tables,
-                broken: &broken,
+                harm: &harm,
             });
             let commit = done.is_ok();
             result = Some(done);
             commit
         });
-        self.finish(&backend, broken.get(), run, result)
+        self.finish(&backend, harm.get(), run, result)
     }
 
     /// What the closure returned, unless the database failed it. A handle
-    /// that failed in a way that [`spoils`] it is closed: the next call opens anew.
-    /// The closure's error type hides it, so `broken` says when one of its
-    /// calls had one.
+    /// that failed is closed, so that the next call opens anew; a damaged file
+    /// is moved aside first, as opening it may well succeed. The closure's
+    /// error type hides it, so `harm` says when one of its calls had one.
     fn finish<R, E: From<StoreError>>(
         &self,
         used: &Arc<dyn Backend>,
-        broken: bool,
+        harm: Harm,
         run: Result<(), StoreError>,
         result: Option<Result<R, E>>,
     ) -> Result<R, E> {
-        if broken || matches!(&run, Err(error) if spoils(error)) {
+        let harm = harm.max(run.as_ref().err().map_or(Harm::None, Harm::of));
+        if harm == Harm::File {
+            match used.set_aside(self.0.timeout) {
+                Ok(Some(aside)) => *self.set_aside_slot() = Some(aside),
+                Ok(None) => {}
+                Err(error) => tracing::warn!(%error, "damaged store not set aside"),
+            }
+        }
+        if harm > Harm::None {
             self.close(used);
         }
         match (run, result) {
@@ -141,12 +159,27 @@ impl Store {
 
     fn backend(&self) -> Result<Arc<dyn Backend>, StoreError> {
         let mut slot = self.slot();
-        if let Some(backend) = &*slot {
+        // Another gf may have moved the file aside and made a new one.
+        if let Some(backend) = &*slot
+            && backend.is_current()
+        {
             return Ok(Arc::clone(backend));
         }
-        let backend: Arc<dyn Backend> = Arc::new(Redb::open(&self.0.path, self.0.timeout)?);
+        *slot = None;
+        let (redb, aside) = Redb::open(&self.0.path, self.0.timeout)?;
+        if aside.is_some() {
+            *self.set_aside_slot() = aside;
+        }
+        let backend: Arc<dyn Backend> = Arc::new(redb);
         *slot = Some(Arc::clone(&backend));
         Ok(backend)
+    }
+
+    fn set_aside_slot(&self) -> MutexGuard<'_, Option<PathBuf>> {
+        self.0
+            .set_aside
+            .lock()
+            .unwrap_or_else(PoisonError::into_inner)
     }
 
     fn close(&self, broken: &Arc<dyn Backend>) {
@@ -166,17 +199,31 @@ impl fmt::Debug for Store {
 /// The rows of a list: each one read, or why it was not.
 pub(crate) type Listed<K, V> = Vec<Result<(K, V), StoreError>>;
 
-/// Whether a handle that gave `error` is of no more use. A damaged file is
-/// set aside only where it is opened. A row that cannot be read
-/// ([`StoreError::Decode`]) says nothing about the handle.
-fn spoils(error: &StoreError) -> bool {
-    matches!(error, StoreError::Io(_) | StoreError::Damaged(_))
+/// What an error of the backend says about its handle and its file. A row
+/// that cannot be read ([`StoreError::Decode`]) says nothing about either.
+#[derive(Debug, Clone, Copy, PartialEq, Eq, PartialOrd, Ord)]
+enum Harm {
+    None,
+    /// The handle is of no more use.
+    Handle,
+    /// Nor is the file: it is moved aside.
+    File,
 }
 
-/// Notes such an error of the backend, after which its handle is closed.
-fn noted<T>(broken: &Cell<bool>, done: Result<T, StoreError>) -> Result<T, StoreError> {
-    if matches!(&done, Err(error) if spoils(error)) {
-        broken.set(true);
+impl Harm {
+    fn of(error: &StoreError) -> Self {
+        match error {
+            StoreError::Io(_) => Self::Handle,
+            StoreError::Damaged(_) => Self::File,
+            _ => Self::None,
+        }
+    }
+}
+
+/// Notes the harm of such an error.
+fn noted<T>(harm: &Cell<Harm>, done: Result<T, StoreError>) -> Result<T, StoreError> {
+    if let Err(error) = &done {
+        harm.set(harm.get().max(Harm::of(error)));
     }
     done
 }
@@ -184,7 +231,7 @@ fn noted<T>(broken: &Cell<bool>, done: Result<T, StoreError>) -> Result<T, Store
 /// Reading, in a transaction of [`Store::read`].
 pub struct ReadTx<'a> {
     tables: &'a dyn Tables,
-    broken: &'a Cell<bool>,
+    harm: &'a Cell<Harm>,
 }
 
 impl ReadTx<'_> {
@@ -194,7 +241,7 @@ impl ReadTx<'_> {
         key: &K,
     ) -> Result<Option<V>, StoreError> {
         let key = Collection::<K, V>::encode_key(key);
-        match noted(self.broken, self.tables.get(&collection.table(), &key))? {
+        match noted(self.harm, self.tables.get(&collection.table(), &key))? {
             Some(value) => collection.decode_value(&value).map(Some),
             None => Ok(None),
         }
@@ -215,7 +262,7 @@ impl ReadTx<'_> {
         prefix: &KeyWriter,
     ) -> Result<Listed<K, V>, StoreError> {
         let scanned = self.tables.scan(&collection.table(), prefix.as_bytes());
-        let rows: Vec<Row> = noted(self.broken, scanned)?;
+        let rows: Vec<Row> = noted(self.harm, scanned)?;
         Ok(rows
             .iter()
             .map(|(key, value)| collection.decode_row(key, value))
@@ -232,7 +279,7 @@ impl fmt::Debug for ReadTx<'_> {
 /// Reading and writing, in a transaction of [`Store::write`].
 pub struct WriteTx<'a> {
     tables: &'a mut dyn TablesMut,
-    broken: &'a Cell<bool>,
+    harm: &'a Cell<Harm>,
 }
 
 impl WriteTx<'_> {
@@ -240,7 +287,7 @@ impl WriteTx<'_> {
     pub fn reading(&self) -> ReadTx<'_> {
         ReadTx {
             tables: &*self.tables,
-            broken: self.broken,
+            harm: self.harm,
         }
     }
 
@@ -276,7 +323,7 @@ impl WriteTx<'_> {
         let value = collection.encode_value(value)?;
         let key = Collection::<K, V>::encode_key(key);
         let done = self.tables.put(&collection.table(), &key, &value);
-        noted(self.broken, done)
+        noted(self.harm, done)
     }
 
     pub fn remove<K: Key, V: Serialize + DeserializeOwned>(
@@ -286,7 +333,7 @@ impl WriteTx<'_> {
     ) -> Result<(), StoreError> {
         let key = Collection::<K, V>::encode_key(key);
         let done = self.tables.remove(&collection.table(), &key);
-        noted(self.broken, done)
+        noted(self.harm, done)
     }
 }
 

@@ -48,7 +48,9 @@ pub(crate) fn save(common_dir: &Path, order: &[PathBuf]) -> io::Result<()> {
     }
     let tmp = path.with_extension(format!("tmp-{}", std::process::id()));
     std::fs::write(&tmp, text)?;
-    std::fs::rename(&tmp, &path)
+    std::fs::rename(&tmp, &path).inspect_err(|_| {
+        let _ = std::fs::remove_file(&tmp);
+    })
 }
 
 #[cfg(test)]
@@ -77,5 +79,15 @@ mod tests {
         let gone = dir.path().join("gone/.git");
         assert!(save(&gone, &order).is_err());
         assert!(!gone.exists());
+    }
+
+    #[test]
+    fn a_save_that_fails_leaves_no_temporary_file() {
+        let dir = tempfile::tempdir().expect("dir");
+        // A folder with something in it: nothing is renamed over it.
+        std::fs::create_dir_all(file(dir.path()).join("in the way")).expect("folder");
+        assert!(save(dir.path(), &[PathBuf::from("/a")]).is_err());
+        let left = std::fs::read_dir(dir.path().join("gf")).expect("dir");
+        assert_eq!(left.count(), 1);
     }
 }

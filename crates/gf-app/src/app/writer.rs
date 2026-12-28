@@ -71,6 +71,11 @@ impl Writer {
         }
     }
 
+    /// See [`Store::take_set_aside`].
+    pub(super) fn take_set_aside(&self) -> Option<PathBuf> {
+        self.store.take_set_aside()
+    }
+
     /// Whether a write is running or waits to be tried. One that failed and
     /// waits for the next does not count: with a database that stays shut,
     /// that would hold up every logout.

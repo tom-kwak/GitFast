@@ -1,3 +1,4 @@
+use std::panic::{AssertUnwindSafe, catch_unwind};
 use std::path::{Path, PathBuf};
 use std::process::{Child, Command, Stdio};
 use std::sync::Arc;
@@ -5,6 +6,7 @@ use std::time::{Duration, Instant};
 
 use serde::{Deserialize, Serialize};
 
+use crate::backend::redb::Redb;
 use crate::backend::{Backend, Row, Tables, TablesMut};
 use crate::{Collection, Key, KeyError, KeyReader, KeyWriter, Store, StoreError};
 
@@ -250,7 +252,7 @@ fn a_database_cut_short_is_set_aside() {
 }
 
 #[test]
-fn a_file_damaged_while_open_is_set_aside_by_the_next_call() {
+fn a_file_damaged_while_open_is_set_aside_by_the_call_that_finds_it() {
     let dir = tempfile::tempdir().expect("dir");
     let store = Store::new(dir.path().join("store.redb"));
     put(&store, &pair("a", "1"), 1).expect("put");
@@ -262,13 +264,106 @@ fn a_file_damaged_while_open_is_set_aside_by_the_next_call() {
             .expect("open");
         file.write_all(&[7; 64]).expect("overwrite");
     }
+    assert_eq!(store.take_set_aside(), None);
     let failed = put(&store, &pair("a", "2"), 2);
     assert!(matches!(failed, Err(StoreError::Damaged(_))), "{failed:?}");
-    assert_eq!(set_aside(dir.path()), None);
+    let aside = set_aside(dir.path()).expect("set aside");
+    assert_eq!(store.take_set_aside(), Some(aside));
+    assert_eq!(store.take_set_aside(), None, "told once");
 
     put(&store, &pair("a", "3"), 3).expect("opened anew");
     assert_eq!(keys(&store), [pair("a", "3")]);
-    assert!(set_aside(dir.path()).is_some());
+}
+
+/// The header is whole, so redb opens the file and panics on what it then
+/// finds.
+#[test]
+fn a_damaged_page_is_an_error_and_never_a_panic() {
+    const PAGE: usize = 4096;
+    let long = |n: u64| pair("a", &format!("{n:0200}"));
+    let dir = tempfile::tempdir().expect("dir");
+    let path = dir.path().join("whole.redb");
+    let store = Store::new(&path);
+    store
+        .write(|tx| (0..50).try_for_each(|n| tx.put(&ROWS, &long(n), &value(n))))
+        .expect("fill");
+    drop(store);
+    let whole = std::fs::read(&path).expect("read");
+    let pages =
+        (1..whole.len() / PAGE).filter(|page| whole[page * PAGE..][..PAGE].iter().any(|b| *b != 0));
+
+    let mut damaged = [0, 0];
+    for at in pages.flat_map(|page| [0, 2, 3, 8, 12].map(|byte| page * PAGE + byte)) {
+        for writing in [false, true] {
+            let dir = tempfile::tempdir().expect("dir");
+            let path = dir.path().join("store.redb");
+            let mut bytes = whole.clone();
+            bytes[at] = 0xff;
+            std::fs::write(&path, bytes).expect("damage");
+            let store = Store::new(&path);
+            let done = if writing {
+                store.write(|tx| {
+                    tx.put(&ROWS, &long(100), &value(1))?;
+                    tx.remove(&ROWS, &long(7))
+                })
+            } else {
+                store.read(|tx| tx.list(&ROWS)).map(|_| ())
+            };
+            match done {
+                Ok(()) => {}
+                Err(StoreError::Damaged(_)) => {
+                    damaged[usize::from(writing)] += 1;
+                    assert!(store.take_set_aside().is_some_and(|p| p.is_file()), "{at}");
+                    put(&store, &pair("a", "next"), 1).expect("starts over");
+                    assert_eq!(keys(&store), [pair("a", "next")]);
+                }
+                Err(error) => panic!("byte {at}, writing {writing}: {error}"),
+            }
+        }
+    }
+    assert!(damaged.iter().all(|n| *n > 0), "{damaged:?}");
+}
+
+#[test]
+fn a_panic_of_the_callers_own_is_left_to_unwind() {
+    each_backend(|store| {
+        put(&store, &pair("a", "1"), 1).expect("put");
+        for writing in [false, true] {
+            let panicked = catch_unwind(AssertUnwindSafe(|| {
+                if writing {
+                    let _ = store.write(|tx| -> Result<(), StoreError> {
+                        tx.put(&ROWS, &pair("a", "2"), &value(2))?;
+                        panic!("mine");
+                    });
+                } else {
+                    let _ = store.read(|_| -> Result<(), StoreError> { panic!("mine") });
+                }
+            }));
+            let panicked = panicked.expect_err("panics");
+            assert_eq!(panicked.downcast_ref(), Some(&"mine"));
+        }
+        assert_eq!(store.take_set_aside(), None);
+        assert_eq!(keys(&store), [pair("a", "1")]);
+        put(&store, &pair("a", "3"), 3).expect("put");
+    });
+}
+
+#[test]
+fn a_file_put_in_the_place_of_the_open_one_is_the_one_used() {
+    let dir = tempfile::tempdir().expect("dir");
+    let path = dir.path().join("store.redb");
+    let timeout = Duration::from_secs(5);
+    let store = Store::new(&path);
+    put(&store, &pair("a", "old"), 1).expect("put");
+    let (stale, _) = Redb::open(&path, timeout).expect("open");
+    // As another gf does with a damaged one.
+    std::fs::rename(&path, dir.path().join("moved")).expect("move away");
+    put(&Store::new(&path), &pair("a", "new"), 2).expect("another gf");
+
+    assert_eq!(keys(&store), [pair("a", "new")]);
+    assert!(!stale.is_current());
+    assert_eq!(stale.set_aside(timeout).expect("nothing to move"), None);
+    assert!(path.is_file());
 }
 
 #[test]

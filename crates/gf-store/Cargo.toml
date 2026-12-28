@@ -9,6 +9,8 @@ publish.workspace = true
 
 [dependencies]
 redb.workspace = true
+# Tells whether the file at the path is still the one that was opened.
+same-file.workspace = true
 serde.workspace = true
 serde_json.workspace = true
 thiserror.workspace = true

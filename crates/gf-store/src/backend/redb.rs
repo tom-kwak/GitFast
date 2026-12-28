@@ -1,5 +1,6 @@
 //! redb, shared between processes. The only code that knows it.
 
+use std::cell::Cell;
 use std::fs::{File, TryLockError};
 use std::io;
 use std::panic::{self, AssertUnwindSafe};
@@ -11,6 +12,7 @@ use ::redb::{
     Builder, ConcurrencyMode, Database, DatabaseError, ReadTransaction, ReadableDatabase,
     ReadableTable, StorageError, TableDefinition, TableError, TransactionError, WriteTransaction,
 };
+use same_file::Handle;
 
 use super::{Backend, Row, Tables, TablesMut};
 use crate::StoreError;
@@ -24,8 +26,47 @@ fn definition(name: &str) -> TableDefinition<'_, &'static [u8], &'static [u8]> {
     TableDefinition::new(name)
 }
 
+thread_local! {
+    /// A panic is on its way out of a call into redb.
+    static REDB_PANICKED: Cell<bool> = const { Cell::new(false) };
+}
+
+/// Makes a call into redb, marking a panic that comes out of it.
+fn in_redb<T>(call: impl FnOnce() -> T) -> T {
+    struct Mark;
+    impl Drop for Mark {
+        fn drop(&mut self) {
+            if thread::panicking() {
+                REDB_PANICKED.set(true);
+            }
+        }
+    }
+    let _mark = Mark;
+    call()
+}
+
+/// Runs a whole transaction. redb panics on some damaged pages, which this
+/// makes [`StoreError::Damaged`]; any other panic is gf's own and goes on.
+/// Caught out here, so that the transaction is dropped while unwinding, where
+/// redb knows not to touch what the panic left.
+fn guarded(transaction: impl FnOnce() -> Result<(), StoreError>) -> Result<(), StoreError> {
+    REDB_PANICKED.set(false);
+    panic::catch_unwind(AssertUnwindSafe(transaction)).unwrap_or_else(|payload| {
+        if REDB_PANICKED.replace(false) {
+            Err(StoreError::Damaged(
+                "a part of it cannot be read".to_owned(),
+            ))
+        } else {
+            panic::resume_unwind(payload)
+        }
+    })
+}
+
 pub(crate) struct Redb {
     database: Database,
+    path: PathBuf,
+    /// The file `database` is in.
+    file: Handle,
     /// `store.lock`, which every gf holds to open the database and to write
     /// to it: redb's open waits without end for another process's write, so
     /// no open may meet one. Every version of gf has to keep to this.
@@ -34,9 +75,13 @@ pub(crate) struct Redb {
 
 impl Redb {
     /// Opens the database at `path`, making one if there is none. A damaged
-    /// one is moved aside first. One gf at a time, as two that find the same
-    /// damaged file would otherwise move away each other's new one.
-    pub(crate) fn open(path: &Path, timeout: Duration) -> Result<Self, StoreError> {
+    /// one is moved aside first, to the path returned with it. One gf at a
+    /// time, as two that find the same damaged file would otherwise move away
+    /// each other's new one.
+    pub(crate) fn open(
+        path: &Path,
+        timeout: Duration,
+    ) -> Result<(Self, Option<PathBuf>), StoreError> {
         let dir = match path.parent() {
             Some(dir) if !dir.as_os_str().is_empty() => dir,
             _ => Path::new("."),
@@ -46,19 +91,24 @@ impl Redb {
         // Released with the handle.
         let _lock = lock(&lock_path, Instant::now() + timeout)?;
         create_private(dir, path)?;
+        let mut moved = None;
         let database = match open_file(path) {
             Err(Failed::Damaged(why)) => {
                 let aside = set_aside(path)?;
                 tracing::warn!(%why, aside = %aside.display(), "damaged store set aside");
+                moved = Some(aside);
                 create_private(dir, path)?;
                 open_file(path).map_err(Failed::into_error)
             }
             opened => opened.map_err(Failed::into_error),
         }?;
-        Ok(Self {
+        let redb = Self {
             database,
+            path: path.to_path_buf(),
+            file: Handle::from_path(path)?,
             lock: lock_path,
-        })
+        };
+        Ok((redb, moved))
     }
 }
 
@@ -205,58 +255,83 @@ fn scan_in(
 
 impl Tables for ReadTransaction {
     fn get(&self, table: &str, key: &[u8]) -> Result<Option<Vec<u8>>, StoreError> {
-        match self.open_table(definition(table)) {
+        in_redb(|| match self.open_table(definition(table)) {
             Ok(table) => get_in(&table, key),
             Err(TableError::TableDoesNotExist(_)) => Ok(None),
             Err(e) => Err(table_error(e)),
-        }
+        })
     }
 
     fn scan(&self, table: &str, prefix: &[u8]) -> Result<Vec<Row>, StoreError> {
-        match self.open_table(definition(table)) {
+        in_redb(|| match self.open_table(definition(table)) {
             Ok(table) => scan_in(&table, prefix),
             Err(TableError::TableDoesNotExist(_)) => Ok(Vec::new()),
             Err(e) => Err(table_error(e)),
-        }
+        })
     }
 }
 
 // Opening a table in a write transaction makes it.
 impl Tables for WriteTransaction {
     fn get(&self, table: &str, key: &[u8]) -> Result<Option<Vec<u8>>, StoreError> {
-        get_in(
-            &self.open_table(definition(table)).map_err(table_error)?,
-            key,
-        )
+        in_redb(|| {
+            get_in(
+                &self.open_table(definition(table)).map_err(table_error)?,
+                key,
+            )
+        })
     }
 
     fn scan(&self, table: &str, prefix: &[u8]) -> Result<Vec<Row>, StoreError> {
-        scan_in(
-            &self.open_table(definition(table)).map_err(table_error)?,
-            prefix,
-        )
+        in_redb(|| {
+            scan_in(
+                &self.open_table(definition(table)).map_err(table_error)?,
+                prefix,
+            )
+        })
     }
 }
 
 impl TablesMut for WriteTransaction {
     fn put(&mut self, table: &str, key: &[u8], value: &[u8]) -> Result<(), StoreError> {
-        let mut table = self.open_table(definition(table)).map_err(table_error)?;
-        table.insert(key, value).map_err(storage_error)?;
-        Ok(())
+        in_redb(|| {
+            let mut table = self.open_table(definition(table)).map_err(table_error)?;
+            table.insert(key, value).map_err(storage_error)?;
+            Ok(())
+        })
     }
 
     fn remove(&mut self, table: &str, key: &[u8]) -> Result<(), StoreError> {
-        let mut table = self.open_table(definition(table)).map_err(table_error)?;
-        table.remove(key).map_err(storage_error)?;
-        Ok(())
+        in_redb(|| {
+            let mut table = self.open_table(definition(table)).map_err(table_error)?;
+            table.remove(key).map_err(storage_error)?;
+            Ok(())
+        })
     }
 }
 
 impl Backend for Redb {
+    fn is_current(&self) -> bool {
+        Handle::from_path(&self.path).is_ok_and(|now| now == self.file)
+    }
+
+    fn set_aside(&self, timeout: Duration) -> Result<Option<PathBuf>, StoreError> {
+        let _lock = lock(&self.lock, Instant::now() + timeout)?;
+        // Another gf may have moved it already, and made a new one there.
+        if !self.is_current() {
+            return Ok(None);
+        }
+        let aside = set_aside(&self.path)?;
+        tracing::warn!(aside = %aside.display(), "damaged store set aside");
+        Ok(Some(aside))
+    }
+
     fn read(&self, run: &mut dyn FnMut(&dyn Tables)) -> Result<(), StoreError> {
-        let transaction = self.database.begin_read().map_err(transaction_error)?;
-        run(&transaction);
-        Ok(())
+        guarded(|| {
+            let transaction = in_redb(|| self.database.begin_read()).map_err(transaction_error)?;
+            run(&transaction);
+            Ok(())
+        })
     }
 
     fn write(
@@ -267,23 +342,25 @@ impl Backend for Redb {
         let deadline = Instant::now() + timeout;
         // Held until the commit or the undoing is done.
         let _lock = lock(&self.lock, deadline)?;
-        // `begin_write` waits for another writer without end. Within this
-        // process, or one that does not take the lock, there may be one.
-        let mut transaction = loop {
-            match self.database.try_begin_write() {
-                Err(TransactionError::WouldBlock) if Instant::now() < deadline => {
-                    thread::sleep(RETRY);
+        guarded(|| {
+            // `begin_write` waits for another writer without end. Within this
+            // process, or one that does not take the lock, there may be one.
+            let mut transaction = loop {
+                match in_redb(|| self.database.try_begin_write()) {
+                    Err(TransactionError::WouldBlock) if Instant::now() < deadline => {
+                        thread::sleep(RETRY);
+                    }
+                    begun => break begun.map_err(transaction_error)?,
                 }
-                begun => break begun.map_err(transaction_error)?,
+            };
+            if run(&mut transaction) {
+                in_redb(|| transaction.commit()).map_err(|e| match e {
+                    ::redb::CommitError::Storage(e) => storage_error(e),
+                    e => StoreError::Other(e.to_string()),
+                })
+            } else {
+                in_redb(|| transaction.abort()).map_err(storage_error)
             }
-        };
-        if run(&mut transaction) {
-            transaction.commit().map_err(|e| match e {
-                ::redb::CommitError::Storage(e) => storage_error(e),
-                e => StoreError::Other(e.to_string()),
-            })
-        } else {
-            transaction.abort().map_err(storage_error)
-        }
+        })
     }
 }

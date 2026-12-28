@@ -220,6 +220,46 @@ async fn what_could_not_be_written_goes_with_the_next_change() {
     assert!(saved.agents_seen && saved.agent_guide_closed);
 }
 
+const DAMAGED: &str = "gf's local data was damaged and started over";
+
+#[tokio::test]
+async fn a_damaged_database_is_replaced_and_gf_says_so_once() {
+    let mut ui = Ui::welcome().await;
+    let home = tempfile::tempdir().expect("home");
+    let paths = gf_config::AppPaths::under(home.path());
+    std::fs::create_dir_all(paths.data_dir()).expect("data");
+    std::fs::write(paths.store_file(), "not a database").expect("damage");
+    let saved = Saved::load(&paths);
+    ui.app = App::boot(paths, ui.app.settings.clone(), saved).0;
+    let _ = ui.send(Message::Key(Shortcut::ToggleRefs)).await;
+    let _ = ui.send(Message::Tick).await;
+    assert_eq!(ui.app.log.notes_titled(DAMAGED), 1);
+    assert_eq!(notices(&ui), 0);
+    assert!(!remembered(&ui).layout.show_refs);
+}
+
+/// Damage that opening the file does not see: the read that finds it moves
+/// the file aside, and the start reads the new one.
+#[tokio::test]
+async fn a_page_damaged_at_the_start_leaves_a_database_that_is_written() {
+    const PAGE: usize = 4096;
+    let mut ui = Ui::open().await;
+    let _ = ui.send(Message::Key(Shortcut::ToggleRefs)).await;
+    let whole = std::fs::read(ui.app.paths.store_file()).expect("read");
+    let pages =
+        (1..whole.len() / PAGE).filter(|page| whole[page * PAGE..][..PAGE].iter().any(|b| *b != 0));
+    for at in pages.flat_map(|page| [0, 2, 3, 8, 12].map(|byte| page * PAGE + byte)) {
+        let home = tempfile::tempdir().expect("home");
+        let paths = gf_config::AppPaths::under(home.path());
+        std::fs::create_dir_all(paths.data_dir()).expect("data");
+        let mut bytes = whole.clone();
+        bytes[at] = 0xff;
+        std::fs::write(paths.store_file(), bytes).expect("damage");
+        let error = Saved::load(&paths).error;
+        assert!(error.is_none(), "byte {at}: {error:?}");
+    }
+}
+
 /// Saves `order` for `common_dir`, as dragging a card does.
 async fn set_order(ui: &mut Ui, common_dir: &std::path::Path, order: &str) {
     let order = vec![PathBuf::from(order)];
