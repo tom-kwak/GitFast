@@ -12311,6 +12311,21 @@ fn shots_of_agent_recaps() {
             for command in ["rg timeout src", "cargo check", "cargo test login"] {
                 let _ = ui.send(hook(bash("PreToolUse", command))).await;
             }
+            // Its subagents, on the card and in the hover: one at work and
+            // one finished.
+            for (id, event) in [
+                ("a", "SubagentStart"),
+                ("b", "SubagentStart"),
+                ("a", "SubagentStop"),
+            ] {
+                let _ = ui
+                    .send(hook(serde_json::json!({
+                        "hook_event_name": event,
+                        "agent_id": id,
+                        "agent_type": "Explore",
+                    })))
+                    .await;
+            }
             hover(&mut ui, "working", 0.0);
             let _ = ui
                 .send(hook(bash("PermissionRequest", "cargo test login")))
@@ -12805,7 +12820,7 @@ async fn the_agent_button_offers_to_connect_and_shows_agents_at_work() {
         state,
         task: None,
         status: "Bash rm x".into(),
-        subagents: 0,
+        subagents: Vec::new(),
         since: std::time::Instant::now(),
         recap: worktrees::Recap::default(),
         turn: None,

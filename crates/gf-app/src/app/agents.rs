@@ -1361,7 +1361,7 @@ mod tests {
             state,
             task: None,
             status: format!("{key} at work"),
-            subagents: 0,
+            subagents: Vec::new(),
             since: Instant::now(),
             recap: crate::features::worktrees::Recap::default(),
             turn: None,

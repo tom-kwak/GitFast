@@ -1,6 +1,8 @@
 //! The agents of a card, as a tree under its lines: a line runs down from
 //! the tree's own mark, and each agent beside it has two lines that belong
-//! together, what it works on and what it does now.
+//! together, what it works on and what it does now. While it works, its
+//! subagents follow, a small line each ([`subagent_lines`]); on the main
+//! tree's card one line counts them, as that card does not scroll.
 //!
 //! ```text
 //!  ● feature/checkout             UNMERGED
@@ -10,11 +12,16 @@
 //!  │     ✳ asks to run npm test
 //!  │  ◐  Write regression tests         2m
 //!  │     ✳ #2 Edit checkout.test.ts
+//!  │       ✓ Explore
+//!  │       ◐ general-purpose · Edit cart.ts
+//!  │       ◐ Explore · Read tax.ts
+//!  │         +2 subagents · 1 running
 //! ```
 //!
-//! An agent is a row of its own: a click goes to its shell, the button under
-//! the pointer copies its name (what another agent writes to), and ↑ / ↓ stop
-//! at it.
+//! An agent is a row of its own, its subagent lines included: a click goes to
+//! its shell, the button under the pointer copies its name (what another agent
+//! writes to), and ↑ / ↓ stop at it, never at a subagent, which has no shell.
+//! Rows differ in height, so positions are sums ([`agent_height`]).
 
 use std::path::Path;
 use std::time::Instant;
@@ -22,7 +29,7 @@ use std::time::Instant;
 use iced::widget::{button, column, container, mouse_area, row, space};
 use iced::{Alignment, Color, Element, Length, Padding, Task};
 
-use super::agents::{AgentCard, AgentState};
+use super::agents::{AgentCard, AgentState, CardSubagent, subagent_lines, subagents_label};
 use super::{
     Action, Card, GAP, LIST_ID, Message, Part, SPACING, State, agent_color, agent_glyph,
     column_ratio, gutter, line, line_heights, padding, part_color, part_text, row_height,
@@ -44,6 +51,8 @@ const ROW_PAD: f32 = 2.0;
 const ROW_SIDE: f32 = 4.0;
 /// Width of the button that copies an agent's name.
 const COPY_WIDTH: f32 = 28.0;
+/// Between a mark or logo and the text after it.
+const MARK_GAP: f32 = 5.0;
 
 /// What of the selected card the keys act on.
 #[derive(Debug, Clone, Copy, Default, PartialEq, Eq)]
@@ -63,16 +72,45 @@ struct Shown<'a> {
     folded: &'a [AgentCard],
     /// Whether there are more than fit, folded or not.
     many: bool,
+    /// Whether one line stands for each agent's subagents: on the main tree's
+    /// card, which does not scroll.
+    compact: bool,
 }
 
-/// Height of an agent's row.
-fn agent_height(t: &Tokens) -> f32 {
+/// Height of the two lines every agent has, their padding included.
+fn head_height(t: &Tokens) -> f32 {
     2.0 * line_heights(t).1 + 2.0 * ROW_PAD
+}
+
+/// Height of an agent's row: its two lines and its subagents'.
+fn agent_height(t: &Tokens, a: &AgentCard, compact: bool) -> f32 {
+    let lines = if compact {
+        usize::from(!a.subagents.is_empty())
+    } else {
+        let (shown, left) = subagent_lines(&a.subagents);
+        shown.len() + usize::from(left > 0)
+    };
+    #[allow(clippy::cast_precision_loss)]
+    let lines = lines as f32;
+    head_height(t) + lines * line_heights(t).1
+}
+
+/// Height of these agents' rows together.
+fn rows_height(t: &Tokens, agents: &[AgentCard], compact: bool) -> f32 {
+    agents.iter().map(|a| agent_height(t, a, compact)).sum()
 }
 
 /// Height of the line under the agents that unfolds the rest.
 fn more_height(t: &Tokens) -> f32 {
     line_heights(t).1 + ROW_PAD
+}
+
+/// Text columns the logo's column and the gap after it take.
+fn mark_columns(t: &Tokens) -> usize {
+    let taken = t.small() + MARK_GAP;
+    #[allow(clippy::cast_possible_truncation, clippy::cast_sign_loss)]
+    let taken = (taken / (t.small() * column_ratio(t))).ceil() as usize;
+    taken
 }
 
 /// Columns an agent's texts have on a card whose lines have `cols`.
@@ -98,10 +136,12 @@ impl State {
             all.len()
         };
         let (agents, folded) = all.split_at(shown);
+        let main = self.cards.first().filter(|c| c.main);
         Shown {
             agents,
             folded,
             many,
+            compact: main.is_some_and(|c| c.tree.path == path),
         }
     }
 
@@ -120,9 +160,7 @@ impl State {
             return 0.0;
         }
         let more = if shown.many { more_height(t) } else { 0.0 };
-        #[allow(clippy::cast_precision_loss)]
-        let agents = shown.agents.len() as f32;
-        TREE_GAP + agents * agent_height(t) + more
+        TREE_GAP + rows_height(t, shown.agents, shown.compact) + more
     }
 
     /// Heights of the cards that scroll.
@@ -231,27 +269,32 @@ impl State {
     /// Scrolls `spot` of the card at `i` into view; the main tree's card
     /// always is.
     pub(super) fn reveal(&self, i: usize, spot: Spot, t: &Tokens) -> Task<Message> {
-        let Some(row) = i.checked_sub(self.pinned()) else {
-            return Task::none();
-        };
+        self.span(i, spot, t)
+            .and_then(|(top, height)| nav::reveal_span(self.scroll, top, height))
+            .map_or_else(Task::none, |y| nav::scroll_y(LIST_ID, y))
+    }
+
+    /// Where `spot` of the card at `i` is in the list that scrolls, and how
+    /// tall; `None` for the card above it.
+    pub(super) fn span(&self, i: usize, spot: Spot, t: &Tokens) -> Option<(f32, f32)> {
+        let row = i.checked_sub(self.pinned())?;
         let card = &self.cards[i];
         let top = self.heights(t).top(row);
         let height = self.card_height(t, card);
         let shown = self.shown(&card.tree.path);
         // Below the card's own lines, less the gap to the next card.
         let tree = top + height - GAP - padding(t).top - self.tree_height(t, &card.tree.path);
-        #[allow(clippy::cast_precision_loss)]
-        let agent = |n: usize| tree + TREE_GAP + n as f32 * agent_height(t);
-        let (top, height) = match spot {
+        let above = |n: usize| rows_height(t, &shown.agents[..n], shown.compact);
+        let agent = |n: usize| tree + TREE_GAP + above(n);
+        Some(match spot {
             Spot::Card => (top, height),
             Spot::Agent(shell) => {
                 let n = shown.agents.iter().position(|a| a.shell == shell);
-                (agent(n.unwrap_or_default()), agent_height(t))
+                let n = n.unwrap_or_default();
+                (agent(n), agent_height(t, &shown.agents[n], shown.compact))
             }
             Spot::More => (agent(shown.agents.len()), more_height(t)),
-        };
-        nav::reveal_span(self.scroll, top, height)
-            .map_or_else(Task::none, |y| nav::scroll_y(LIST_ID, y))
+        })
     }
 
     /// Where the card at `from` is once it stands at `to`: scrolls there.
@@ -320,6 +363,7 @@ impl State {
         let look = RowLook {
             cols: agent_columns(t, cols),
             on_selected: selected,
+            compact: shown.compact,
             now: Instant::now(),
         };
         let rows = shown
@@ -356,6 +400,7 @@ impl State {
 struct RowLook {
     cols: usize,
     on_selected: bool,
+    compact: bool,
     now: Instant,
 }
 
@@ -407,7 +452,7 @@ fn agent_row<'a>(
     // kind had the name without one.
     let logo = widgets::agent_logo(t, a.key).map(|logo| logo.width(t.small()).height(t.small()));
     let number = a.number().map(str::to_owned);
-    let used = if logo.is_some() { 2 } else { 0 } + number.as_deref().map_or(0, |n| columns(n) + 1);
+    let used = mark_columns(t) + number.as_deref().map_or(0, |n| columns(n) + 1);
     let status = match a.state {
         // Said, as the command alone reads as if it ran.
         AgentState::Asking if !a.status.is_empty() => format!("asks: {}", a.status),
@@ -420,17 +465,44 @@ fn agent_row<'a>(
         small,
         space::horizontal().into(),
         row![
-            logo,
+            // Kept without a logo too: the subagents' marks go under it.
+            in_mark_column(
+                t,
+                logo.map_or_else(|| space::horizontal().into(), Element::from)
+            ),
             number.map(|n| small_text(n, quiet(t.dim))),
             small_text(format::code_text(&status).into_owned(), status_color),
         ]
-        .spacing(5)
+        .spacing(MARK_GAP)
         .align_y(Alignment::Center)
         .into(),
         Vec::new(),
     );
 
-    let body = button(column![first, second])
+    let mut lines = column![first, second];
+    if look.compact {
+        let count = a.subagents.len();
+        let running = a.subagents.iter().filter(|s| s.running).count();
+        lines =
+            lines.push((count > 0).then(|| count_row(t, count, running, look.cols, quiet(t.dim))));
+    } else {
+        let (shown, left) = subagent_lines(&a.subagents);
+        let running = a.subagents.iter().filter(|s| s.running).count();
+        let running = running - shown.iter().filter(|s| s.running).count();
+        lines = lines.extend(
+            shown
+                .into_iter()
+                .map(|sub| subagent_row(t, sub, look.cols, picked)),
+        );
+        lines = lines.push((left > 0).then(|| {
+            let room = look.cols.saturating_sub(mark_columns(t));
+            let text = format!("+{}", subagents_label(left, running));
+            let text = small_text(format::truncate_columns(&text, room), quiet(t.dim));
+            under_logo(t, space::horizontal().into(), text)
+        }));
+    }
+
+    let body = button(lines)
         .width(Length::Fill)
         .padding(Padding::from([ROW_PAD, ROW_SIDE]))
         .style(style::nested_row(t, look.on_selected, picked))
@@ -460,7 +532,8 @@ fn agent_row<'a>(
             t,
             button(container(widgets::glyph(t, "⧉", color)).center(Length::Fill))
                 .width(Length::Fixed(COPY_WIDTH))
-                .height(Length::Fill)
+                // Over the two first lines only, not the subagents.
+                .height(Length::Fixed(head_height(t)))
                 .padding(0)
                 .style(style::filled(t, hover))
                 .on_press_maybe(on),
@@ -477,11 +550,99 @@ fn agent_row<'a>(
             fill: resting,
             selected: false,
             border: style::control_border(t, Color::TRANSPARENT, 0.0),
-            middle: None,
+            middle: Some(head_height(t) / 2.0),
         },
     );
     let menu = Message::AgentMenuAt(path.to_owned(), a.shell);
     mouse_area(row).on_right_press(menu).into()
+}
+
+/// `mark` in the middle of the logo's column. A wider one (a line icon) is
+/// drawn as narrow as the logo.
+fn in_mark_column<'a>(t: &Tokens, mark: Element<'a, Message>) -> Element<'a, Message> {
+    container(mark).center_x(Length::Fixed(t.small())).into()
+}
+
+/// A small line under an agent's second one: its mark below the logo, its
+/// text where the text after the logo starts.
+fn under_logo<'a>(
+    t: &Tokens,
+    mark: Element<'a, Message>,
+    text: Element<'a, Message>,
+) -> Element<'a, Message> {
+    let body = row![in_mark_column(t, mark), text]
+        .spacing(MARK_GAP)
+        .align_y(Alignment::Center);
+    line(
+        t,
+        line_heights(t).1,
+        space::horizontal().into(),
+        body.into(),
+        Vec::new(),
+    )
+}
+
+/// One subagent: at work, its kind and tool; finished, its kind alone (the
+/// hover has its answer).
+fn subagent_row<'a>(
+    t: &'a Tokens,
+    sub: &CardSubagent,
+    cols: usize,
+    picked: bool,
+) -> Element<'a, Message> {
+    let small_text = |text: String, color| {
+        colored(t, text, color)
+            .size(t.small())
+            .wrapping(iced::widget::text::Wrapping::None)
+    };
+    // As on the agent's lines: dim would sink into the picked row's fill.
+    let dim = if picked {
+        style::tint(t.dim, t.fg, 0.5)
+    } else {
+        t.dim
+    };
+    let room = cols.saturating_sub(mark_columns(t));
+    let kind = format::code_text(sub.kind.as_deref().unwrap_or("subagent"));
+    let kind = format::truncate_columns(&kind, room);
+    let (mark, text): (_, Element<'a, Message>) = if sub.running {
+        let left = room.saturating_sub(columns(&kind));
+        let tool = sub.tool.as_deref().unwrap_or("working");
+        let tool = format!(" · {}", format::code_text(tool));
+        // Room for less than a letter of the tool says nothing.
+        let tool = (left > 4).then(|| small_text(format::truncate_columns(&tool, left), dim));
+        let strong = style::tint(dim, t.fg, 0.5);
+        (
+            widgets::spinner(t, agent_color(t, AgentState::Working)),
+            row![small_text(kind, strong), tool].into(),
+        )
+    } else {
+        (
+            widgets::glyph(t, "✓", t.success()),
+            small_text(kind, dim).into(),
+        )
+    };
+    under_logo(t, mark, text)
+}
+
+/// One line for all of an agent's subagents.
+fn count_row<'a>(
+    t: &'a Tokens,
+    count: usize,
+    running: usize,
+    cols: usize,
+    color: Color,
+) -> Element<'a, Message> {
+    let mark = if running > 0 {
+        widgets::spinner(t, agent_color(t, AgentState::Working))
+    } else {
+        widgets::glyph(t, "✓", t.success())
+    };
+    let room = cols.saturating_sub(mark_columns(t));
+    let text = format::truncate_columns(&subagents_label(count, running), room);
+    let text = colored(t, text, color)
+        .size(t.small())
+        .wrapping(iced::widget::text::Wrapping::None);
+    under_logo(t, mark, text.into())
 }
 
 /// The line under the agents: how many are folded, with the most pressing
