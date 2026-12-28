@@ -172,7 +172,8 @@ pub(super) struct Starts {
 
 impl Starts {
     /// As if they all had started a minute ago.
-    #[cfg(test)]
+    // The tests that use it run their agents on a PTY.
+    #[cfg(all(test, unix))]
     pub(super) fn started_long_ago(&mut self) {
         for start in &mut self.all {
             let minute = Duration::from_secs(60);

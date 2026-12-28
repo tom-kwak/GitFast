@@ -12130,6 +12130,7 @@ async fn card_starts_an_agent() {
 }
 
 /// How many places a click on a `+` starts an agent on a card.
+#[cfg(unix)]
 fn start_buttons(ui: &Ui) -> usize {
     let starts = |m: &Message| matches!(m, Message::Worktrees(worktrees::Message::StartAgentAt(_)));
     let mut found = ui.targets();
