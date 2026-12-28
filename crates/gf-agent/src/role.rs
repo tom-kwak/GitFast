@@ -9,6 +9,7 @@ use serde::{Deserialize, Serialize};
 use toml_edit::DocumentMut;
 
 use crate::mail::harmless;
+use crate::provider;
 
 mod samples;
 
@@ -228,6 +229,17 @@ pub struct Folders {
 /// A file that cannot be written, or a Codex configuration that cannot be
 /// read. The agent must not be started as if it had the role then.
 pub fn prepare(by: TakenBy, role: &Assigned, folders: &Folders) -> io::Result<Prepared> {
+    prepare_at(by, role, None, folders)
+}
+
+/// As [`prepare`], with an effort for a CLI that reads both from its one
+/// profile: `effort` is for [`TakenBy::Profile`] alone.
+pub(crate) fn prepare_at(
+    by: TakenBy,
+    role: &Assigned,
+    effort: Option<&str>,
+    folders: &Folders,
+) -> io::Result<Prepared> {
     let mut give = Give::default();
     match by {
         TakenBy::SystemPromptFile => {
@@ -240,11 +252,13 @@ pub fn prepare(by: TakenBy, role: &Assigned, folders: &Folders) -> io::Result<Pr
             give.args = vec!["--append-system-prompt-file".into(), utf8(&file)?];
         }
         TakenBy::Profile => {
-            let codex = folders.codex.as_deref().ok_or_else(|| {
-                io::Error::new(io::ErrorKind::NotFound, "Codex's folder is not known")
-            })?;
-            let name = profile_name(role);
-            write_profile(codex, &name, &system_text(role))?;
+            let codex = codex_folder(folders)?;
+            // One of its own: the role alone must not get the effort.
+            let name = match effort {
+                Some(effort) => with_effort(&profile_name(role), effort),
+                None => profile_name(role),
+            };
+            write_profile(codex, &name, Some(&system_text(role)), effort)?;
             give.args = vec!["-p".into(), name];
         }
         TakenBy::InstructionsDir => {
@@ -419,28 +433,70 @@ fn profile_name(role: &Assigned) -> String {
     }
 }
 
+/// The profile `name` at `effort`.
+fn with_effort(name: &str, effort: &str) -> String {
+    format!("{name}-{effort}")
+}
+
+/// Writes the profile that sets nothing but `effort`; what names it on the
+/// command line. Blocking.
+///
+/// # Errors
+///
+/// As [`prepare`].
+pub(crate) fn effort_profile(effort: &str, folders: &Folders) -> io::Result<Vec<String>> {
+    let name = with_effort("gf-effort", effort);
+    write_profile(codex_folder(folders)?, &name, None, Some(effort))?;
+    Ok(vec!["-p".into(), name])
+}
+
+fn codex_folder(folders: &Folders) -> io::Result<&Path> {
+    folders
+        .codex
+        .as_deref()
+        .ok_or_else(|| io::Error::new(io::ErrorKind::NotFound, "Codex's folder is not known"))
+}
+
 fn profile_file(codex: &Path, name: &str) -> PathBuf {
     codex.join(format!("{name}.config.toml"))
 }
 
-/// Sets `developer_instructions` in the profile `name`. A profile's replace
-/// those of `config.toml`, so the user's own go first. What else the profile
-/// holds stays: Codex writes there too (which folders are trusted).
-fn write_profile(codex: &Path, name: &str, instructions: &str) -> io::Result<()> {
+/// Sets `developer_instructions` and the effort in the profile `name`. What
+/// else the profile holds stays: Codex writes there too (which folders are
+/// trusted).
+fn write_profile(
+    codex: &Path,
+    name: &str,
+    instructions: Option<&str>,
+    effort: Option<&str>,
+) -> io::Result<()> {
+    let file = profile_file(codex, name);
+    let mut profile = read_toml(&file)?;
+    if let Some(instructions) = instructions {
+        profile["developer_instructions"] = toml_edit::value(merged(codex, instructions)?);
+    }
+    if let Some(effort) = effort {
+        profile["model_reasoning_effort"] = toml_edit::value(effort);
+        // What the user picked with `/model` in an earlier agent: Codex keeps
+        // it in the profile, and it would hold for all that follow.
+        profile.remove("model");
+    }
+    write(&file, &profile.to_string())
+}
+
+/// `instructions` behind the user's own: a profile's replace those of
+/// `config.toml`.
+fn merged(codex: &Path, instructions: &str) -> io::Result<String> {
     let users = read_toml(&codex.join("config.toml"))?;
     let users = users
         .get("developer_instructions")
         .and_then(|item| item.as_str())
         .map(str::trim)
         .filter(|text| !text.is_empty());
-    let merged = users.map_or_else(
+    Ok(users.map_or_else(
         || instructions.to_owned(),
         |users| format!("{users}\n\n{instructions}"),
-    );
-    let file = profile_file(codex, name);
-    let mut profile = read_toml(&file)?;
-    profile["developer_instructions"] = toml_edit::value(merged);
-    write(&file, &profile.to_string())
+    ))
 }
 
 /// Takes the deleted role `id` out of Codex's folder. Blocking.
@@ -449,11 +505,21 @@ fn write_profile(codex: &Path, name: &str, instructions: &str) -> io::Result<()>
 ///
 /// The profile cannot be read or written.
 pub fn forget(codex: &Path, id: &str) -> io::Result<()> {
-    let file = profile_file(codex, &format!("gf-role-{id}"));
+    let name = format!("gf-role-{id}");
+    let levels = provider::CODEX.effort.map_or(&[][..], |e| e.levels);
+    for effort in levels {
+        forget_profile(codex, &with_effort(&name, effort))?;
+    }
+    forget_profile(codex, &name)
+}
+
+fn forget_profile(codex: &Path, name: &str) -> io::Result<()> {
+    let file = profile_file(codex, name);
     let mut profile = read_toml(&file)?;
     if profile.remove("developer_instructions").is_none() {
         return Ok(());
     }
+    profile.remove("model_reasoning_effort");
     if profile.is_empty() {
         std::fs::remove_file(file)
     } else {
@@ -632,6 +698,36 @@ mod tests {
         forget(&codex, "r2").expect("forgotten");
         assert!(!alone.exists());
         forget(&codex, "r3").expect("never written");
+    }
+
+    #[test]
+    fn a_profile_with_an_effort_keeps_no_model_and_goes_with_its_role() {
+        let dir = tempfile::tempdir().expect("dir");
+        let folders = folders(dir.path());
+        let codex = folders.codex.clone().expect("codex");
+        std::fs::create_dir_all(&codex).expect("codex folder");
+        let file = codex.join("gf-role-r1-high.config.toml");
+        // As `/model` leaves it.
+        std::fs::write(
+            &file,
+            "model = \"x\"\nmodel_reasoning_effort = \"low\"\n[projects.\"/x\"]\n",
+        )
+        .expect("profile");
+        let role = Assigned::from(&saved("Write the docs."));
+        let made = prepare_at(TakenBy::Profile, &role, Some("high"), &folders).expect("made");
+        assert_eq!(made.give.args, ["-p", "gf-role-r1-high"]);
+        let profile = read_toml(&file).expect("profile");
+        assert_eq!(profile["model_reasoning_effort"].as_str(), Some("high"));
+        assert!(!profile.contains_key("model") && profile.contains_key("projects"));
+
+        prepare_at(TakenBy::Profile, &role, Some("low"), &folders).expect("made");
+        forget(&codex, "r1").expect("forgotten");
+        assert!(!codex.join("gf-role-r1-low.config.toml").exists());
+        let left = read_toml(&file).expect("what Codex wrote stays");
+        assert_eq!(
+            left.iter().map(|(key, _)| key).collect::<Vec<_>>(),
+            ["projects"]
+        );
     }
 
     #[test]

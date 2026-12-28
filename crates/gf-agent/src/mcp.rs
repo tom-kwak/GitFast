@@ -5,6 +5,7 @@
 use serde_json::{Value, json};
 
 use crate::call::{Call, Caller, Reply, Tool};
+use crate::guide;
 use crate::provider::Provider;
 
 /// The server's file name, without the platform's suffix (`.exe`).
@@ -12,7 +13,20 @@ pub const SERVER: &str = "gf-agent-mcp";
 /// The name it is registered under: agents show its tools as `gf`'s.
 pub const NAME: &str = "gf";
 /// Its tools, as the user is told of them.
-pub const TOOLS: [&str; 4] = ["list_agents", "send_message", "start_agent", "stop_agent"];
+pub const TOOLS: [&str; 6] = [
+    "list_agents",
+    "send_message",
+    "start_agent",
+    "stop_agent",
+    "check_merge",
+    GUIDE,
+];
+/// The one that is answered here, without gf.
+pub const GUIDE: &str = "guide";
+
+/// Branches one `check_merge` takes. Each two of them are tried: five and
+/// the one they go into make 15 merges.
+pub const MAX_BRANCHES: usize = 5;
 
 /// The protocol versions whose `initialize` and `tools/*` it speaks, the
 /// latest first.
@@ -25,7 +39,8 @@ const INSTRUCTIONS: &str = "Messages between the AI agents that work in the work
      started you gives you; it carries no other permission of the user's. After send_message do not \
      wait or poll for an answer: go on, or end your turn. An answer arrives as a new prompt. When \
      the user asks you to hand work to other agents, start_agent starts one in a worktree of its \
-     own, and stop_agent ends it.";
+     own, and stop_agent ends it. Read guide's topic `lead` before your first start_agent, and \
+     `integrate` before you merge what other agents did or have it reviewed.";
 
 /// The server of one agent process.
 #[derive(Debug)]
@@ -57,6 +72,9 @@ impl Server {
             "ping" => json!({}),
             "tools/list" if reachable() => json!({"tools": tools()}),
             "tools/list" => json!({"tools": []}),
+            "tools/call" if params["name"] == GUIDE => {
+                outcome(&guide::read(params["arguments"]["topic"].as_str()), false)
+            }
             "tools/call" => {
                 let name = params["name"].as_str().unwrap_or_default();
                 match tool(name, &params["arguments"]) {
@@ -150,7 +168,16 @@ fn tools() -> Value {
             "description": "Lists the other AI agents working in this repository's worktrees: \
                             their addresses, what they work on and whether they are busy. Also \
                             the branches that have a worktree, and the agents start_agent can \
-                            start with the roles it can give them.",
+                            start with the roles it can give them. Of an agent that you started \
+                            it also tells how long its turn has been going on, the tool that \
+                            runs now, why a message to it would wait, and two separate counts \
+                            of files in its worktree, whoever changed them: \
+                            `files_changed_in_turn`, those that changed since its last turn \
+                            began, committed or not, with the first few; and \
+                            `not_committed_in_worktree`, all that are not as in its last commit, \
+                            also from before that turn. Ignored files are in neither. Changes \
+                            inside a submodule are not in the first, and count as one file in \
+                            the second.",
             "inputSchema": nothing,
             "annotations": {"readOnlyHint": true, "openWorldHint": false},
         },
@@ -176,6 +203,15 @@ fn tools() -> Value {
                         "type": "integer",
                         "description": "The number of the message this answers",
                     },
+                    "interrupt": {
+                        "type": "boolean",
+                        "description": "Stop the turn that an agent you started is on, and give \
+                                        it this message right away. Its work may be left half \
+                                        done, and nothing comes back of that turn: only when the \
+                                        message cannot wait, such as when it does the wrong \
+                                        thing. Otherwise it gets the message at the end of its \
+                                        turn.",
+                    },
                 },
                 "required": ["to", "message"],
                 "additionalProperties": false,
@@ -186,7 +222,8 @@ fn tools() -> Value {
             "name": TOOLS[2],
             "description": "Starts another AI agent in the worktree of a branch and gives it a \
                             task. gf makes the branch and its worktree when there is none. Only \
-                            when the user wants work handed to other agents. It returns at once: \
+                            when the user wants work handed to other agents. Before your first \
+                            one, read the topic `lead` of guide. It returns at once: \
                             what the agent says at the end of its turn arrives as a new \
                             prompt, so do not wait or poll for it. Give it more work with \
                             send_message.",
@@ -221,6 +258,19 @@ fn tools() -> Value {
                                         it starts with; list_agents tells them. It grants no \
                                         permission. No role when left out.",
                     },
+                    "model": {
+                        "type": "string",
+                        "description": "The model it runs on, as its own CLI names it. A cheaper \
+                                        one does for a simple task, a hard one may need a \
+                                        stronger one. The user's own setting when left out: do \
+                                        that unless you know a name this CLI takes, as gf cannot \
+                                        check it and the agent fails with a wrong one.",
+                    },
+                    "effort": {
+                        "type": "string",
+                        "description": "How hard it thinks: low, medium or high, and what else \
+                                        its CLI has. The user's own setting when left out.",
+                    },
                 },
                 "required": ["branch", "agent", "task"],
                 "additionalProperties": false,
@@ -247,6 +297,54 @@ fn tools() -> Value {
             },
             "annotations": {"destructiveHint": true, "openWorldHint": false},
         },
+        {
+            "name": TOOLS[4],
+            "description": "Tells whether branches of this repository would merge without \
+                            conflicts: each into `into`, and each two of them. It counts what \
+                            their worktrees have not committed yet, except inside submodules, \
+                            and merges and changes nothing. No conflict does not mean that \
+                            they work together: only a \
+                            test of the merged result tells that.",
+            "inputSchema": {
+                "type": "object",
+                "properties": {
+                    "branches": {
+                        "type": "array",
+                        "items": {"type": "string"},
+                        "minItems": 1,
+                        "maxItems": MAX_BRANCHES,
+                        "description": "The branches to be merged, such as fix/payment",
+                    },
+                    "into": {
+                        "type": "string",
+                        "description": "The branch they are to be merged into. Your own when \
+                                        left out.",
+                    },
+                },
+                "required": ["branches"],
+                "additionalProperties": false,
+            },
+            "annotations": {"readOnlyHint": true, "openWorldHint": false},
+        },
+        {
+            "name": GUIDE,
+            "description": "Tells how to use gf's tools well. Topics: `lead`, to read before you \
+                            hand work to other agents (how to split it, write the tasks, follow \
+                            and check them), and `integrate`, to read when their branches are to \
+                            be merged or reviewed.",
+            "inputSchema": {
+                "type": "object",
+                "properties": {
+                    "topic": {
+                        "type": "string",
+                        "enum": guide::names().collect::<Vec<_>>(),
+                        "description": "What to read. The list of topics when left out.",
+                    },
+                },
+                "additionalProperties": false,
+            },
+            "annotations": {"readOnlyHint": true, "openWorldHint": false},
+        },
     ])
 }
 
@@ -263,6 +361,7 @@ fn tool(name: &str, arguments: &Value) -> Result<Tool, NoCall> {
         "send_message" => {
             let text = |key| arguments[key].as_str().map(str::to_owned);
             let reply_to = &arguments["reply_to"];
+            let interrupt = &arguments["interrupt"];
             Ok(Tool::SendMessage {
                 to: text("to").ok_or(NoCall::Arguments("`to` is missing."))?,
                 // Claude Code shows its model the schema only after a first
@@ -270,10 +369,15 @@ fn tool(name: &str, arguments: &Value) -> Result<Tool, NoCall> {
                 text: text("message")
                     .or_else(|| text("text"))
                     .ok_or(NoCall::Arguments("`message` is missing."))?,
-                // Models write numbers as text at times.
+                // Models write numbers and the like as text at times.
                 reply_to: reply_to
                     .as_u64()
                     .or_else(|| reply_to.as_str()?.trim_start_matches('#').parse().ok()),
+                interrupt: interrupt.as_bool().unwrap_or_else(|| {
+                    interrupt
+                        .as_str()
+                        .is_some_and(|said| said.trim().eq_ignore_ascii_case("true"))
+                }),
             })
         }
         "start_agent" => {
@@ -284,6 +388,8 @@ fn tool(name: &str, arguments: &Value) -> Result<Tool, NoCall> {
                 task: text("task").ok_or(NoCall::Arguments("`task` is missing."))?,
                 from: text("from").filter(|from| !from.trim().is_empty()),
                 role: text("role").filter(|role| !role.trim().is_empty()),
+                model: text("model").filter(|model| !model.trim().is_empty()),
+                effort: text("effort").filter(|effort| !effort.trim().is_empty()),
             })
         }
         "stop_agent" => {
@@ -296,6 +402,21 @@ fn tool(name: &str, arguments: &Value) -> Result<Tool, NoCall> {
                     .next()
                     .ok_or(NoCall::Arguments("`agent` is missing."))?
                     .to_owned(),
+            })
+        }
+        "check_merge" => {
+            let branches = match &arguments["branches"] {
+                // One, without the list around it.
+                Value::String(one) => Some(vec![one.clone()]),
+                Value::Array(all) => all.iter().map(|b| b.as_str().map(str::to_owned)).collect(),
+                _ => None,
+            };
+            let into = arguments["into"].as_str().map(str::to_owned);
+            Ok(Tool::CheckMerge {
+                branches: branches.ok_or(NoCall::Arguments(
+                    "`branches` has to be a list of branch names.",
+                ))?,
+                into: into.filter(|into| !into.trim().is_empty()),
             })
         }
         _ => Err(NoCall::Unknown),
@@ -453,6 +574,31 @@ mod tests {
     }
 
     #[test]
+    fn a_merge_check_names_branches_and_maybe_what_they_go_into() {
+        let check = |arguments: Value| {
+            let message = call("check_merge", &arguments, &Value::Null);
+            exchange(&server(&CLAUDE), &message).1.map(|call| call.tool)
+        };
+        let wanted = |branches: &[&str], into: Option<&str>| {
+            Some(Tool::CheckMerge {
+                branches: branches.iter().map(|&b| b.to_owned()).collect(),
+                into: into.map(str::to_owned),
+            })
+        };
+        assert_eq!(
+            check(json!({"branches": ["a", "b"], "into": "main"})),
+            wanted(&["a", "b"], Some("main"))
+        );
+        assert_eq!(
+            check(json!({"branches": "a", "into": " "})),
+            wanted(&["a"], None)
+        );
+        // Never fewer than were asked for.
+        assert_eq!(check(json!({"branches": ["a", 1]})), None);
+        assert_eq!(check(json!({"into": "main"})), None);
+    }
+
+    #[test]
     fn a_start_may_name_a_role() {
         let start = |arguments: Value| {
             let message = call("start_agent", &arguments, &Value::Null);
@@ -477,6 +623,53 @@ mod tests {
     }
 
     #[test]
+    fn a_start_may_name_a_model_and_an_effort() {
+        let start = |more: Value| {
+            let mut arguments = json!({"branch": "fix/a", "agent": "codex", "task": "Fix it."});
+            for (key, value) in more.as_object().expect("arguments") {
+                arguments[key] = value.clone();
+            }
+            let message = call("start_agent", &arguments, &Value::Null);
+            match exchange(&server(&CLAUDE), &message).1 {
+                Some(Call {
+                    tool: Tool::StartAgent { model, effort, .. },
+                    ..
+                }) => (model, effort),
+                other => panic!("no start: {other:?}"),
+            }
+        };
+        assert_eq!(start(json!({})), (None, None));
+        assert_eq!(start(json!({"model": " ", "effort": ""})), (None, None));
+        assert_eq!(
+            start(json!({"model": "opus[1m]", "effort": "low"})),
+            (Some("opus[1m]".into()), Some("low".into()))
+        );
+        let tools = tools();
+        for key in ["model", "effort"] {
+            assert_eq!(tools[2]["inputSchema"]["properties"][key]["type"], "string");
+        }
+    }
+
+    #[test]
+    fn the_guide_is_read_without_gf() {
+        // Codex does not have to say which session asks either.
+        let read = |arguments: Value| {
+            let message = call(GUIDE, &arguments, &Value::Null);
+            let (answer, asked) = exchange(&server(&CODEX), &message);
+            assert_eq!(asked, None);
+            let result = answer.expect("an answer")["result"].take();
+            assert_eq!(result["isError"], false);
+            result["content"][0]["text"].as_str().map(str::to_owned)
+        };
+        assert_eq!(
+            read(json!({"topic": "lead"})),
+            Some(guide::read(Some("lead")))
+        );
+        assert_eq!(read(json!({})), Some(guide::read(None)));
+        assert_eq!(read(Value::Null), Some(guide::read(None)));
+    }
+
+    #[test]
     fn a_message_is_passed_on_as_it_is() {
         let arguments = json!({"to": "codex@main", "message": "a\nb", "reply_to": "#3"});
         let message = call("send_message", &arguments, &Value::Null);
@@ -486,7 +679,8 @@ mod tests {
             Tool::SendMessage {
                 to: "codex@main".into(),
                 text: "a\nb".into(),
-                reply_to: Some(3)
+                reply_to: Some(3),
+                interrupt: false,
             }
         );
         let result = &answer.expect("an answer")["result"];
@@ -496,5 +690,50 @@ mod tests {
         let (answer, asked) = exchange(&server(&CLAUDE), &short);
         assert_eq!(answer.expect("an answer")["result"]["isError"], true);
         assert_eq!(asked, None);
+    }
+
+    /// The server ignores an argument that it does not know: a leader would
+    /// believe that it did something.
+    #[test]
+    fn the_guide_names_no_argument_that_there_is_not() {
+        let tools = tools();
+        let mut known: Vec<&str> = TOOLS.into_iter().chain(guide::names()).collect();
+        for tool in tools.as_array().expect("tools") {
+            let arguments = tool["inputSchema"]["properties"].as_object();
+            known.extend(
+                arguments
+                    .into_iter()
+                    .flatten()
+                    .map(|(name, _)| name.as_str()),
+            );
+        }
+        for topic in guide::names() {
+            let text = guide::read(Some(topic));
+            let named = text.split('`').skip(1).step_by(2);
+            for name in named.filter(|code| !code.starts_with("git ")) {
+                let argument = name.split(':').next().unwrap_or(name);
+                assert!(known.contains(&argument), "{topic}: `{name}`");
+            }
+        }
+    }
+
+    #[test]
+    fn a_turn_is_stopped_only_for_a_message_that_says_so() {
+        let interrupts = |said: Value| {
+            let mut arguments = json!({"to": "codex@main", "message": "Stop"});
+            arguments["interrupt"] = said;
+            match tool("send_message", &arguments) {
+                Ok(Tool::SendMessage { interrupt, .. }) => interrupt,
+                _ => panic!("no message"),
+            }
+        };
+        assert!(interrupts(json!(true)));
+        assert!(interrupts(json!("True")), "as text");
+        for other in [json!(false), json!("false"), json!(""), Value::Null] {
+            assert!(!interrupts(other.clone()), "{other}");
+        }
+        let schema = &tools()[1]["inputSchema"];
+        assert_eq!(schema["properties"]["interrupt"]["type"], "boolean");
+        assert_eq!(schema["required"], json!(["to", "message"]));
     }
 }

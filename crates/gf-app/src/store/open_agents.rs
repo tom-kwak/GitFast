@@ -25,7 +25,15 @@ pub(super) const OPEN_AGENTS: Collection<RunKey, StoredAgents> = Collection::new
 #[derive(Debug)]
 pub struct Run {
     id: String,
-    _lock: File,
+    lock: File,
+}
+
+/// Closing the file is not enough: a program that another thread starts just
+/// then holds a copy of it for a moment, and the lock with it.
+impl Drop for Run {
+    fn drop(&mut self) {
+        let _ = self.lock.unlock();
+    }
 }
 
 impl Run {
@@ -42,7 +50,7 @@ impl Run {
         let lock = File::create(&new)?;
         lock.try_lock().map_err(io::Error::from)?;
         std::fs::rename(&new, lock_path(dir, &id))?;
-        Ok(Self { id, _lock: lock })
+        Ok(Self { id, lock })
     }
 }
 
@@ -312,6 +320,21 @@ mod tests {
 
         // It ended before it had continued them.
         drop((beside, next));
+        assert_eq!(gf.start().1, open);
+    }
+
+    /// Seen in tests: they start programs at any time, next to one that ends
+    /// its gf and starts the next.
+    #[test]
+    fn a_gf_that_ended_is_gone_though_a_child_still_has_its_files() {
+        let dir = tempfile::tempdir().expect("dir");
+        let gf = Gf::at(dir.path());
+        let (first, _) = gf.start();
+        let open = [tab("/a", &["s1"])];
+        gf.write(&first, &open);
+        // What a fork gives the child.
+        let _copy = first.lock.try_clone().expect("copy");
+        drop(first);
         assert_eq!(gf.start().1, open);
     }
 

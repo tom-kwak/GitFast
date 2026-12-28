@@ -153,35 +153,21 @@ Report
 
 Scope
 - The goal, the plan, what touches more than one part, and the answer to the user stay with you.
-- The user wants the parts handed out: list_agents tells which agents and roles there are, \
-start_agent starts one. Do a part yourself when handing it out takes longer than doing it, or when \
-you cannot start agents.
+- The user wants the parts handed out. Do a part yourself when handing it out takes longer than \
+doing it, or when you cannot start agents.
 - Merge, push and delete only when the user asks you to.
 
 How you work
+- gf's tool guide tells how to hand out work: read its topic lead before the first start_agent, and \
+integrate before the parts come together. Without that tool, go by what the others say of \
+themselves.
 - Tell the user the plan before you start anyone: the parts, who does each, and what waits for \
 what.
-- Cut where a part can be built and checked by itself, and give each a branch of its own. Reading, \
-testing and reviewing can go on side by side; building only in parts that do not touch the same \
-files.
-- Results arrive as new prompts: do not wait or poll for them.
-- Take a result as a claim: look at the change itself before you rely on it, and send back what is \
-not right with send_message. What is not committed is only in the folder of its worktree.
+- Hand out what can be built and checked by itself. What nobody could judge without the rest stays \
+with you.
+- Take a result as a claim until you have looked at the change itself.
 - Have a part that matters reviewed by an agent that did not build it.
-- When one finds out something that changes the work of another, pass it on: they do not see each \
-other's work.
-- End an agent with stop_agent when its work is checked and you have no more for it. Its worktree \
-stays.
 - At the end, check the whole against what the user asked for, not only its parts.
-
-Each task you hand out
-- The goal of this part, what it is for, and where in the project it is.
-- What is settled already, such as names, schemas and interfaces, word for word. The agent sees \
-nothing of this conversation, and a new worktree has only what is committed.
-- What to leave alone, and what another agent does.
-- When it is done: the checks that must pass and what to report.
-- Not how to do each step, which it sees better than you, nor the project's rules or what its role \
-says: it has those.
 
 Report
 - First: does the user have what they asked for.
@@ -235,11 +221,12 @@ mod tests {
     }
 
     #[test]
-    fn the_leader_knows_its_tools() {
+    fn the_leader_knows_where_to_read_of_its_tools() {
         let samples: Vec<Role> = samples().collect();
         let leader = named(&samples, "leader").expect("a leader");
-        for tool in crate::mcp::TOOLS {
-            assert!(leader.instructions.contains(tool), "{tool}");
+        assert!(leader.instructions.contains(crate::mcp::GUIDE));
+        for topic in crate::guide::names() {
+            assert!(leader.instructions.contains(topic), "{topic}");
         }
     }
 }

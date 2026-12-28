@@ -23,6 +23,10 @@ pub struct Provider {
     pub resume: &'static str,
     /// How it takes a role it is started with.
     pub role: TakenBy,
+    /// The option that names its model; `None`: gf cannot choose one.
+    pub model: Option<&'static str>,
+    /// How hard it thinks; `None`: gf cannot choose that.
+    pub effort: Option<Effort>,
     /// Its terminal titles end in the project's name (`task | gf`).
     pub project_in_title: bool,
     /// Terminal titles that name no task.
@@ -51,6 +55,25 @@ pub struct Provider {
     /// know them: one that does not may complain about its settings at
     /// every start.
     pub newer_events: &'static [(&'static str, Version)],
+}
+
+/// The efforts a CLI can be started with.
+#[derive(Debug, PartialEq, Eq)]
+pub struct Effort {
+    pub by: EffortBy,
+    /// The levels it documents. gf refuses others itself: Claude Code
+    /// ignores one it does not know, and Codex fails only in its first turn.
+    /// Which of them a model has is still the CLI's to say.
+    pub levels: &'static [&'static str],
+}
+
+/// How a CLI is told its effort.
+#[derive(Debug, Clone, Copy, PartialEq, Eq)]
+pub enum EffortBy {
+    /// This option.
+    Option(&'static str),
+    /// `model_reasoning_effort` in a profile, `-p` (Codex has no option).
+    Profile,
 }
 
 /// An agent's version (`2.1.337`).
@@ -111,6 +134,11 @@ pub const CLAUDE: Provider = Provider {
     programs: &["claude"],
     resume: "claude --resume ",
     role: TakenBy::SystemPromptFile,
+    model: Some("--model"),
+    effort: Some(Effort {
+        by: EffortBy::Option("--effort"),
+        levels: &["low", "medium", "high", "xhigh", "max"],
+    }),
     project_in_title: false,
     idle_titles: &["Claude Code"],
     shared_server: false,
@@ -155,6 +183,14 @@ pub const CODEX: Provider = Provider {
     programs: &["codex"],
     resume: "codex resume ",
     role: TakenBy::Profile,
+    model: Some("-m"),
+    // The levels of its configuration (0.180.0).
+    effort: Some(Effort {
+        by: EffortBy::Profile,
+        levels: &[
+            "none", "minimal", "low", "medium", "high", "xhigh", "max", "ultra",
+        ],
+    }),
     project_in_title: true,
     idle_titles: &[],
     // `daemon_auto_start`, on by default (seen in 0.179.0).
@@ -201,6 +237,11 @@ pub const COPILOT: Provider = Provider {
     programs: &["copilot"],
     resume: "copilot --resume=",
     role: TakenBy::InstructionsDir,
+    model: Some("--model"),
+    effort: Some(Effort {
+        by: EffortBy::Option("--reasoning-effort"),
+        levels: &["none", "minimal", "low", "medium", "high", "xhigh", "max"],
+    }),
     project_in_title: false,
     idle_titles: &["GitHub Copilot"],
     shared_server: false,
@@ -246,6 +287,11 @@ pub const ANTIGRAVITY: Provider = Provider {
     programs: &["agy"],
     resume: "agy --conversation ",
     role: TakenBy::Message,
+    model: Some("--model"),
+    effort: Some(Effort {
+        by: EffortBy::Option("--effort"),
+        levels: &["none", "low", "medium", "high", "xhigh", "max"],
+    }),
     project_in_title: false,
     idle_titles: &[],
     shared_server: false,
@@ -294,6 +340,8 @@ pub const LEGACY_GEMINI: Provider = Provider {
     programs: &["gemini"],
     resume: "",
     role: TakenBy::Message,
+    model: None,
+    effort: None,
     project_in_title: false,
     idle_titles: &[],
     shared_server: false,
@@ -350,6 +398,50 @@ impl Provider {
         (!self.resume.is_empty() && valid_session(session))
             .then(|| format!("{}{session}", self.resume))
     }
+
+    /// How much gf gets of what it says at the end of a turn, in bytes, when
+    /// that is less than all: its status report has no more (OSC 7501).
+    pub fn answer_limit(&self) -> Option<usize> {
+        self.reports_status.then_some(2 << 10)
+    }
+
+    /// The key that stops the turn it is on. Not to be sent twice at once:
+    /// that ends Claude Code and Copilot, and opens the list of earlier
+    /// prompts in Codex.
+    pub fn stop_key(&self) -> &'static [u8] {
+        match self.key {
+            // In Claude Code's vim mode (2.1.358) the first Esc only leaves
+            // INSERT; in Copilot (1.0.129) Esc does nothing.
+            "claude" | "copilot" => b"\x03",
+            // Ctrl+C ends an idle Codex (0.180.0). In its vim mode, too, the
+            // first Esc only leaves INSERT.
+            _ => b"\x1b",
+        }
+    }
+
+    /// The key that stops the turn it is on when its shell is closed next: it
+    /// may end it too.
+    pub fn end_key(&self) -> &'static [u8] {
+        match self.key {
+            "codex" => b"\x03",
+            _ => self.stop_key(),
+        }
+    }
+
+    /// Whether it tells gf that the user stopped its turn. Of one that does
+    /// not, only its silence tells.
+    pub fn tells_of_stop(&self) -> bool {
+        self.reports_status || !self.events.turn_abort.is_empty()
+    }
+
+    /// Whether a turn can stop without the hook that tells of it, and a
+    /// second key then does nothing but show that: at work it brings the
+    /// hook. Claude Code's (2.1.358) does not come while the hooks of the
+    /// prompt still run, nor at all before 2.1.337. Codex tells in time, and
+    /// a second key opens a list at its prompt.
+    pub fn may_stop_untold(&self) -> bool {
+        self.key == "claude"
+    }
 }
 
 /// The provider with this key.
@@ -360,6 +452,24 @@ pub fn find(key: &str) -> Option<&'static Provider> {
 #[cfg(test)]
 mod tests {
     use super::*;
+
+    #[test]
+    fn a_turn_is_stopped_by_a_key_that_works_in_vim_mode_and_ends_nobody() {
+        let keys = ALL.map(|p| (p.key, p.stop_key(), p.end_key(), p.tells_of_stop()));
+        let (esc, ctrl_c) = (&b"\x1b"[..], &b"\x03"[..]);
+        assert_eq!(
+            keys,
+            [
+                ("claude", ctrl_c, ctrl_c, true),
+                // Ctrl+C ends one whose turn is just over.
+                ("codex", esc, ctrl_c, true),
+                ("copilot", ctrl_c, ctrl_c, false),
+                ("antigravity", esc, esc, true),
+            ]
+        );
+        let untold = ALL.into_iter().filter(|p| p.may_stop_untold());
+        assert_eq!(untold.map(|p| p.key).collect::<Vec<_>>(), ["claude"]);
+    }
     use crate::transport::Envelope;
 
     #[test]

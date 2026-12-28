@@ -40,6 +40,7 @@ git 명령은 영역별 trait(`XxxOps`)로 정의하고, 명령마다 gix나 git
 | | pull_rebases | **gix** ✅ | 그 트리를 열어 `branch.<b>.rebase`, 없으면 `pull.rebase`를 읽습니다. git의 false 값(`false`·`no`·`off`·`0`)만 merge이고 `merges`·`interactive`는 rebase입니다. worktree의 "update from base" 기본값에만 씁니다 |
 | | work_base (`Repository` 조합) | **gix** ✅ | default_base + 현재 트리의 worktree_status를 그대로 씁니다. 추측한 base(`base_guessed`)는 돌려주지 않습니다. linked 트리에서 base로 switch할 때만 읽습니다 |
 | | snapshot_tree | CLI | 에이전트 턴의 작업 트리를 tree 객체로 남깁니다(AI_INTEGRATION.md §9). 아래 "snapshot_tree" |
+| | branch_now, try_merge | CLI | 에이전트의 `check_merge`(AI_INTEGRATION.md §12.9). git 2.38 이상(`into`에 쓸 워크트리가 없으면 2.41). 아래 "try_merge" |
 | | branch_work | CLI | "branch work history". 아래 "branch_work" |
 | | add, remove, prune, lock/unlock | CLI | |
 | | copy_included (`.worktreeinclude`) | CLI | 설정 `worktrees.copy_included`(기본 켬). 무시된 파일을 훑느라 몇 초 걸릴 수 있어 worktree를 만든 뒤 별도 작업으로 실행합니다. 패턴 해석은 git에 맡기고(`ls-files --exclude-from`, `check-ignore`), 복사는 프로세스 안에서 일반 파일만, 이미 있는 파일은 두고 합니다 |
@@ -94,6 +95,16 @@ git 명령은 영역별 trait(`XxxOps`)로 정의하고, 명령마다 gix나 git
 - 인덱스를 임시 파일에 복사하고 `GIT_INDEX_FILE`로 `add --all` → `write-tree`를 실행합니다. 사용자의 인덱스·HEAD·파일은 바뀌지 않고, stat 캐시를 이어 받아 바뀐 파일만 해시합니다.
 - 하위 폴더를 받아도 트리 최상위에서 실행합니다. `--git-common-dir`이 탭 저장소와 다르면(서브모듈) 오류입니다.
 - 미추적 파일이 `MAX_SAVED_FILES`(5000)개나 `MAX_SAVED_BYTES`(64 MiB)를 넘으면 만들지 않습니다.
+
+### try_merge (`ops/merge_check.rs`)
+
+- `git merge-tree --write-tree <커밋> <커밋>`으로 합쳐 봅니다. ref·인덱스·파일은 바뀌지 않고 참조 없는 객체만 남습니다. **충돌 여부는 종료 코드로만** 판단합니다(0 없음, 1 충돌). 충돌인데 파일 목록이 빌 수 있습니다. 128이면 `merge-base`로 공통 히스토리가 없는지 확인하고, 129(옵션을 모르는 git)는 `Unsupported`입니다.
+- 미커밋 작업은 `snapshot_tree`의 트리를 브랜치 끝을 부모로 하는 커밋으로 감싸서 넣습니다(`branch_now`). 트리와 `--merge-base`를 넘기지 않는 이유: merge-base가 여러 개인 히스토리에서 하나만 고르면 `git merge`와 결과가 달라집니다. 이름을 고정하고 날짜는 브랜치 끝의 것을 써서 같은 작업은 같은 커밋이 됩니다. 1970년으로 고정하면 commit-graph가 없을 때 merge-base를 찾느라 히스토리 전체를 훑습니다(커밋 30만 개에서 0.58초, 끝의 날짜면 0.01초 미만).
+- **속성(`.gitattributes`)은 `into`의 것을 씁니다.** `git merge`는 실행한 트리의 속성을 따르므로(`merge=union`이면 충돌이 없음), 탭의 폴더에서 실행하면 그 탭의 브랜치에 따라 답이 달라집니다. `into`의 트리에서 실행하고, 작업을 모두 담은 트리가 없으면 `--attr-source=<into 커밋>`(2.41)을 씁니다. 환경 변수 `GIT_ATTR_SOURCE`는 옛 git이 조용히 무시하므로 쓰지 않습니다. 브랜치끼리도 `into`의 속성을 씁니다: 둘은 `into`에서 만나고, 나중에 합치는 쪽이 거기서 충돌합니다.
+- **브랜치는 `for-each-ref`가 적은 이름으로 찾습니다.** 대소문자를 가리지 않는 파일 시스템에서 `show-ref --verify`와 `rev-parse`는 `Feature/A`로 `feature/a`를 찾아 주는데, 그 이름으로는 워크트리를 못 찾아 미커밋 작업이 빠집니다. 반대로 `git worktree add <폴더> Feature/A`로 만든 트리는 `feature/a`를 `Feature/A`로 적으므로 그 트리는 `feature/a`의 것으로 봅니다.
+- 스냅샷에는 무시된 파일과 서브모듈 안의 미커밋 변경이 없습니다. "미커밋 변경이 없다"고 말하지 않습니다.
+- 트리에서 merge·rebase가 진행 중이거나 풀지 않은 충돌이 있으면 브랜치 끝만 씁니다(`Taken::Unfinished`). 파일의 충돌 표시를 작업 내용으로 합치면 "충돌 없음"이 나올 수 있습니다.
+- "겹침 경고"와 합치지 않습니다. 경고는 새로고침마다 도는 후보 계산이라 객체를 쓰지 않고, 같은 파일의 다른 줄을 고친 것도 알립니다.
 
 ### branch_work
 

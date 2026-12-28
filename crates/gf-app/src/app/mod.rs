@@ -57,6 +57,7 @@ mod layout;
 #[path = "../../../../tools/mem-bench/bench.rs"]
 mod mem_bench;
 mod menu_bar;
+mod merge_check;
 mod new_menu;
 mod open_agents;
 // With shells: the programs that stand in for the agents.
@@ -251,6 +252,7 @@ pub enum Message {
     /// does next.
     AgentMail(agent_messages::Message),
     AgentStart(agent_starts::Message),
+    MergeCheck(merge_check::Message),
     AgentRole(agent_roles::Message),
     /// The window that starts an agent with a role.
     NewSession(new_session::Message),
@@ -288,6 +290,8 @@ pub enum Message {
     TurnSnapshot {
         snap: terminal::TurnSnap,
         tree: Option<Oid>,
+        /// The last commit there, of a turn that begins.
+        head: Option<Oid>,
     },
     /// How many files a turn of the agent in this shell changed, between
     /// its two snapshots.
@@ -1231,6 +1235,7 @@ impl App {
             Message::AgentCall(call, replier) => self.on_agent_call(&call, &replier),
             Message::AgentMail(m) => self.on_agent_mail(m),
             Message::AgentStart(m) => self.on_agent_start(m),
+            Message::MergeCheck(m) => self.on_merge_check(m),
             Message::AgentRole(m) => self.on_agent_role(m),
             Message::NewSession(m) => self.on_new_session(m),
             Message::AgentSessions(read) => self.on_agent_sessions(read),
@@ -1255,7 +1260,7 @@ impl App {
             } => self.on_notice_shown(shell, number, shown),
             Message::NoticeClicked(shell) => self.on_notice_clicked(shell),
             Message::PermissionRejected(shell, watch) => self.on_permission_rejected(shell, watch),
-            Message::TurnSnapshot { snap, tree } => self.on_turn_snapshot(&snap, tree),
+            Message::TurnSnapshot { snap, tree, head } => self.on_turn_snapshot(&snap, tree, head),
             Message::TurnFiles { shell, turn, files } => {
                 self.on_turn_files(shell, &turn, files);
                 Task::none()

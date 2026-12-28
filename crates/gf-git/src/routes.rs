@@ -27,6 +27,7 @@ use crate::ops::incoming::{Incoming, IncomingBranch};
 use crate::ops::integrate::{Integration, MergeStyle};
 use crate::ops::lfs::LfsFile;
 use crate::ops::log::LogQuery;
+use crate::ops::merge_check::{BranchNow, MergeTry, Named};
 use crate::ops::rebase_interactive::{SquashPreview, TodoItem};
 use crate::ops::reflog::{ReflogEntry, ResetMode};
 use crate::ops::stash::StashOptions;
@@ -687,6 +688,17 @@ impl Repository {
     /// `ops::snapshot`). CLI only: it writes objects.
     pub async fn snapshot_tree(&self, dir: &Path) -> Result<Option<Oid>> {
         self.cli.snapshot_tree(dir).await
+    }
+    /// The work on `branch` as a commit to try a merge with, what its tree
+    /// among `trees` has not committed included (see `ops::merge_check`).
+    /// CLI only: it writes objects.
+    pub async fn branch_now(&self, branch: &str, trees: &[Worktree]) -> Result<Named> {
+        self.cli.branch_now(branch, trees).await
+    }
+    /// Whether two commits would merge as they would in `into`, without
+    /// merging them (see `ops::merge_check`). CLI only: it writes objects.
+    pub async fn try_merge(&self, ours: &Oid, theirs: &Oid, into: &BranchNow) -> Result<MergeTry> {
+        self.cli.try_merge(ours, theirs, into).await
     }
     /// What the tree at `path` is doing; gix opens that tree on its own.
     pub async fn worktree_status(&self, path: &Path, base: Option<&str>) -> Result<WorktreeStatus> {

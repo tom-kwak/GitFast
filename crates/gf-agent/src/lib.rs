@@ -8,17 +8,20 @@
 //! ([`title`]), to be continued later, and those started elsewhere are found
 //! in the agents' own files ([`outside`]).
 //!
-//! A session may be started with a role ([`role`]).
+//! A session may be started with a role ([`role`]), and with a model and an
+//! effort that another agent chose ([`model`]).
 //!
 //! `gf-agent-mcp` is the way back: an MCP server through which the agents ask
 //! gf ([`call`]) to pass messages between them ([`mail`]).
 
 pub mod call;
 pub mod event;
+pub mod guide;
 pub mod history;
 pub mod install;
 pub mod mail;
 pub mod mcp;
+pub mod model;
 pub mod outside;
 pub mod provider;
 pub mod register;
@@ -27,6 +30,6 @@ pub mod session;
 pub mod title;
 pub mod transport;
 
-pub use event::{AgentEvent, EventKind, SubagentRef, Tool};
+pub use event::{Abort, AgentEvent, EventKind, Failure, SubagentRef, Tool};
 pub use provider::Provider;
 pub use session::{Activity, Ask, MAX_STEPS, Session, Subagent};
