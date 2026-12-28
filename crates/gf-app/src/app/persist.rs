@@ -131,10 +131,16 @@ impl App {
         }
     }
 
-    /// Writes what is left, waiting at most [`FLUSH`].
+    /// Writes what is left, waiting at most [`FLUSH`]; twice when the first
+    /// time finds the database damaged.
     pub(super) fn flush_state(&mut self) {
+        self.note_set_aside();
         let changes = self.take_changes(true);
         self.writer.flush(changes, FLUSH);
+        if self.note_set_aside() {
+            let changes = self.take_changes(true);
+            self.writer.flush(changes, FLUSH);
+        }
     }
 
     /// The database failed. Said once: gf goes on with what it has in
@@ -158,15 +164,17 @@ impl App {
         Task::none()
     }
 
-    /// Says where a damaged database went, as gf has started a new one.
-    fn note_set_aside(&mut self) {
+    /// Says where a damaged database went, as gf has started a new one, and
+    /// has all that is in memory written there. Whether one went.
+    fn note_set_aside(&mut self) -> bool {
         let Some(aside) = self.writer.take_set_aside() else {
-            return;
+            return false;
         };
-        // The new one has no layout and no tabs: they are written again.
+        // These two are written when they differ from what is stored.
         self.stored.layout = Layout::default();
         self.stored.tabs = OpenTabs::default();
-        self.state.resave_roles();
+        self.state.resave();
+        self.sessions.resave();
         self.log.note(
             NoteKind::Error,
             "gf's local data was damaged and started over",
@@ -175,5 +183,6 @@ impl App {
                 crate::widgets::format::tilde(&aside)
             )],
         );
+        true
     }
 }

@@ -1,9 +1,14 @@
 //! The role of the agent in a shell: whose it is, as agents come and go in
 //! the same shell (docs/AI_INTEGRATION.md §13).
 
-use std::time::Instant;
+use std::time::{Duration, Instant};
 
 use gf_agent::role::Assigned;
+use gf_agent::{AgentEvent, EventKind};
+
+/// How soon after a session ended the next one is taken for one of the same
+/// program, when the agent does not say. Sooner than a user starts another.
+const AT_ONCE: Duration = Duration::from_secs(1);
 
 /// A role gf has to type to its agent.
 #[derive(Debug, Clone, PartialEq, Eq)]
@@ -31,6 +36,17 @@ pub struct Role {
     ran: bool,
     /// The shell went back to its prompt since.
     left: bool,
+    /// Where gf cannot see that: how its session ended, until the next.
+    ended: Option<Ended>,
+}
+
+#[derive(Debug, Clone, PartialEq, Eq)]
+struct Ended {
+    at: Instant,
+    /// [`AgentEvent::sent`].
+    sent: Option<u64>,
+    /// [`AgentEvent::same_program`].
+    same_program: Option<bool>,
 }
 
 impl Role {
@@ -54,6 +70,7 @@ impl Role {
             session: None,
             ran: false,
             left: false,
+            ended: None,
         }
     }
 
@@ -71,6 +88,48 @@ impl Role {
     /// ours does.
     pub(super) fn at_shell(&mut self) {
         self.left |= self.ran;
+    }
+
+    /// An event of `agent` in a shell where gf cannot see what runs
+    /// (Windows): it has to tell whether the agent's program is still the one
+    /// gf started. When it does not, the role goes: a session must not be
+    /// remembered with one it never got.
+    pub(super) fn heard_blind(&mut self, agent: &str, event: &AgentEvent, now: Instant) {
+        if self.agent != agent {
+            return;
+        }
+        let own = self.session.as_ref().is_none_or(|s| *s == event.session);
+        if event.kind == EventKind::SessionEnded {
+            // Else it is told late: the next one was heard of already.
+            if own {
+                self.ran = true;
+                self.left = event.same_program != Some(true);
+                self.ended = Some(Ended {
+                    at: now,
+                    sent: event.sent,
+                    same_program: event.same_program,
+                });
+            }
+            return;
+        }
+        if own {
+            let late = (self.ended.as_ref())
+                .is_some_and(|e| e.sent.zip(event.sent).is_some_and(|(end, at)| at < end));
+            if late {
+                return;
+            }
+            self.ended = None;
+        } else {
+            let ended = self.ended.take();
+            let goes_on = event.same_program.unwrap_or_else(|| {
+                ended.is_some_and(|e| {
+                    e.same_program
+                        .unwrap_or(now.saturating_duration_since(e.at) < AT_ONCE)
+                })
+            });
+            self.left = !goes_on;
+        }
+        self.heard(agent, &event.session);
     }
 
     /// An event of the agent `session`, in the shell this role is of.
@@ -111,8 +170,13 @@ impl Role {
     }
 
     /// The role to remember with `session`.
-    pub(super) fn of_session(&self, agent: &str, session: &str) -> Option<&Assigned> {
-        (self.agent == agent && self.session.as_deref() == Some(session)).then_some(&self.assigned)
+    pub(super) fn of_session(&self, agent: &str, session: &str) -> Option<Assigned> {
+        let own = self.agent == agent && self.session.as_deref() == Some(session);
+        own.then(|| Assigned {
+            // Not before it is typed.
+            given: self.assigned.given.filter(|_| self.unsent.is_none()),
+            ..self.assigned.clone()
+        })
     }
 
     pub(super) fn name(&self) -> &str {
@@ -182,6 +246,21 @@ mod tests {
         assert!(role.missed());
         role.sent();
         assert!(!role.missed());
+    }
+
+    #[test]
+    fn a_role_is_remembered_as_given_once_it_is_typed() {
+        use gf_agent::role::TakenBy;
+        let assigned = Assigned {
+            given: Some(TakenBy::Message),
+            ..Assigned::written("x")
+        };
+        let mut role = Role::new("copilot", assigned, true, Some("x".into()));
+        role.heard("copilot", "a");
+        let given = |role: &Role| role.of_session("copilot", "a").expect("its role").given;
+        assert_eq!(given(&role), None);
+        role.sent();
+        assert_eq!(given(&role), Some(TakenBy::Message));
     }
 
     #[test]

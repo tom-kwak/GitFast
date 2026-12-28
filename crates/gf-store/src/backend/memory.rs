@@ -4,7 +4,7 @@ use std::collections::BTreeMap;
 use std::sync::{Mutex, PoisonError};
 use std::time::Duration;
 
-use super::{Backend, Row, Tables, TablesMut};
+use super::{Backend, Row, Tables, TablesMut, Wrote};
 use crate::StoreError;
 
 #[derive(Clone, Default)]
@@ -62,12 +62,12 @@ impl Backend for Memory {
         &self,
         _timeout: Duration,
         run: &mut dyn FnMut(&mut dyn TablesMut) -> bool,
-    ) -> Result<(), StoreError> {
+    ) -> Result<Wrote, StoreError> {
         let mut data = self.0.lock().unwrap_or_else(PoisonError::into_inner);
         let mut changed = data.clone();
         if run(&mut changed) {
             *data = changed;
         }
-        Ok(())
+        Ok(Wrote::Done)
     }
 }

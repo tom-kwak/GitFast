@@ -41,9 +41,10 @@ impl GitInvocation {
 impl App {
     /// Applies a prompt input, surfacing parse errors and dispatching valid commands.
     pub(super) fn on_prompt(&mut self, m: prompt::Message) -> Task<Message> {
-        // Keys belong to the open menu or settings.
+        // Keys belong to the open menu or window.
         if self.menu.is_some()
             || self.settings_open
+            || self.new_session.is_some()
             || self.code_dialog.is_some()
             || self.dialog.is_some()
         {

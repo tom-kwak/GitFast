@@ -209,12 +209,38 @@ impl AppState {
         self.changes.push(Change::DeleteRole(id.to_owned()));
     }
 
-    /// Writes every role again, and which samples are gone, into a database
-    /// that was started over.
-    pub fn resave_roles(&mut self) {
-        let gone = self.deleted_samples.iter().cloned().map(Change::DeleteRole);
-        let roles = self.roles.iter().cloned().map(Change::SaveRole);
-        self.changes.extend(gone.chain(roles));
+    /// Writes everything again, into a database that was started over. What
+    /// failed to be written before goes first, so each of these has to leave
+    /// the same behind when it is made twice.
+    pub fn resave(&mut self) {
+        // By name, so that a new field cannot be forgotten here.
+        let Self {
+            // Compared with what is stored: see `changes`.
+            layout: _,
+            tabs: _,
+            recent,
+            last_check_secs,
+            agents_seen,
+            agent_guide_closed,
+            project_accounts,
+            roles,
+            deleted_samples,
+            last_agent,
+            changes,
+        } = self;
+        // Each goes first in the list.
+        changes.extend(recent.iter().rev().cloned().map(Change::RememberRepo));
+        changes.extend(last_check_secs.map(Change::UpdateChecked));
+        changes.extend(agents_seen.then_some(Change::AgentsSeen));
+        changes.extend(agent_guide_closed.then_some(Change::AgentGuideClosed));
+        changes.extend(
+            project_accounts
+                .iter()
+                .map(|(project, user)| Change::ProjectAccount(project.clone(), user.clone())),
+        );
+        changes.extend(deleted_samples.iter().cloned().map(Change::DeleteRole));
+        changes.extend(roles.iter().cloned().map(Change::SaveRole));
+        changes.extend(last_agent.clone().map(Change::LastAgent));
     }
 
     pub fn use_agent(&mut self, key: &str) {

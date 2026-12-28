@@ -238,6 +238,104 @@ async fn a_damaged_database_is_replaced_and_gf_says_so_once() {
     assert!(!remembered(&ui).layout.show_refs);
 }
 
+/// All that gf has in memory, but for the tabs, which are read as they were
+/// at the start.
+fn all_of(app: &App) -> (String, gf_agent::history::History) {
+    let mut state = app.state.clone();
+    state.tabs = Default::default();
+    (format!("{state:#?}"), (*app.sessions.history).clone())
+}
+
+#[tokio::test]
+async fn all_that_is_remembered_goes_into_the_database_that_replaces_a_damaged_one() {
+    use gf_agent::history::{Change, Record};
+    let mut ui = Ui::open().await;
+    let read = ui.app.load_agent_sessions();
+    let _ = ui.finish(read).await;
+    let _ = ui.send(Message::Key(Shortcut::ToggleRefs)).await;
+    let state = &mut ui.app.state;
+    for path in ["/a", "/b", "/c"] {
+        state.remember_repo(std::path::Path::new(path));
+    }
+    state.update_checked(7);
+    state.see_agents();
+    state.close_agent_guide();
+    state.use_agent("codex");
+    for path in ["o/a", "o/b"] {
+        let project = crate::app_state::ProjectKey {
+            host: "github.com".into(),
+            path: path.into(),
+        };
+        state.use_account(project, format!("for {path}"));
+    }
+    let samples: Vec<_> = gf_agent::role::samples().map(|r| r.id).collect();
+    for id in ["r2", "r1", &samples[1]] {
+        state.save_role(crate::app_state::SavedRole {
+            id: id.into(),
+            name: format!("Role {id}"),
+            instructions: "Brief".into(),
+        });
+    }
+    state.delete_role(&samples[0]);
+    let session = |id: &str, used| Record {
+        agent: "claude".into(),
+        session: id.into(),
+        title: format!("Session {id}"),
+        titled: true,
+        cwd: "/a".into(),
+        transcript: None,
+        used,
+        seen: used + 5,
+        role: Some(gf_agent::role::Assigned::written("Brief")),
+    };
+    let forgotten = |id: &str| Change::Forgotten {
+        agent: "claude".into(),
+        session: id.into(),
+    };
+    ui.app.change_agent_sessions(vec![
+        Change::Prompted(session("s1", 10)),
+        Change::Prompted(session("s2", 20)),
+        forgotten("h2"),
+        forgotten("h1"),
+    ]);
+    let _ = ui.send(Message::Tick).await;
+    let before = all_of(&ui.app);
+    let tabs = remembered(&ui).tabs;
+
+    // Found by the next write, which also has to be kept.
+    let file = ui.app.paths.store_file();
+    ui.app.writer = writer::Writer::new(gf_store::Store::new(&file));
+    std::fs::write(&file, "not a database").expect("damage");
+    ui.app.state.update_checked(8);
+    let _ = ui.send(Message::Tick).await;
+    let _ = ui.send(Message::Tick).await;
+    assert_eq!(ui.app.log.notes_titled(DAMAGED), 1);
+
+    assert_eq!(remembered(&ui).tabs, tabs);
+    ui.app = boot(&ui);
+    let read = ui.app.load_agent_sessions();
+    let _ = ui.finish(read).await;
+    let after = all_of(&ui.app);
+    let expected = before.0.replace("7,\n", "8,\n");
+    assert_ne!(expected, before.0);
+    assert_eq!(after.0, expected);
+    assert_eq!(after.1, before.1);
+}
+
+#[tokio::test]
+async fn a_database_found_damaged_on_the_way_out_is_replaced_whole() {
+    let mut ui = Ui::welcome().await;
+    ui.app.state.see_agents();
+    let _ = ui.send(Message::Tick).await;
+    let file = ui.app.paths.store_file();
+    ui.app.writer = writer::Writer::new(gf_store::Store::new(&file));
+    std::fs::write(&file, "not a database").expect("damage");
+    ui.app.state.close_agent_guide();
+    let _ = ui.app.exit();
+    let saved = remembered(&ui);
+    assert!(saved.agent_guide_closed && saved.agents_seen);
+}
+
 /// Damage that opening the file does not see: the read that finds it moves
 /// the file aside, and the start reads the new one.
 #[tokio::test]

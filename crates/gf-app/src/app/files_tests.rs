@@ -59,9 +59,12 @@ async fn typed(ui: &mut Ui, text: &str) {
 
 /// The text of the shown file as it was read.
 fn text(ui: &mut Ui) -> String {
-    use crate::feature::Feature;
     let tab = ui.app.active_tab_mut().expect("a tab");
-    let viewer = tab.files.viewer.as_mut().expect("a file");
+    text_in(tab.files.viewer.as_mut().expect("a file"))
+}
+
+fn text_in(viewer: &mut code_view::State) -> String {
+    use crate::feature::Feature;
     let _ = viewer.update(Code::SelectAll);
     match viewer.update(Code::Copy).output {
         Some(code_view::Output::Copy(text)) => text,
@@ -505,6 +508,67 @@ async fn blame_is_beside_the_text_of_a_drawing_in_the_viewers_window() {
     assert_eq!(shown(&ui), (true, false));
     let _ = ui.click("[ preview ]").await;
     assert_eq!(shown(&ui), (false, false));
+}
+
+/// `가격` and `café`, as editors wrote them before UTF-8, and no text.
+const LEGACY: [(&str, &[u8]); 3] = [
+    ("ko.txt", b"\xb0\xa1\xb0\xdd\n\xc7\xd2\xc0\xce\xb0\xa1\n"),
+    ("fr.txt", b"caf\xe9\n"),
+    ("data.bin", b"\x00\x01caf\xe9\n"),
+];
+
+async fn legacy() -> Ui {
+    let ui = Ui::open_with(|repo| {
+        for (name, bytes) in LEGACY {
+            std::fs::write(repo.path().join(name), bytes).expect("write");
+            repo.git(&["add", name]);
+        }
+        repo.git(&["commit", "-q", "-m", "Legacy files"]);
+    });
+    ui.await
+}
+
+#[tokio::test]
+async fn blame_shows_files_that_are_not_utf8() {
+    let mut ui = legacy().await;
+    let read = [
+        ("ko.txt", "가격\n할인가\n", "read only: EUC-KR"),
+        ("fr.txt", "café\n", "read only: windows-1252"),
+        ("data.bin", "", ""),
+    ];
+    for (name, text, note) in read {
+        let open = ui
+            .app
+            .open_blame(name.into(), gf_git::FileVersion::WorkTree);
+        let _ = ui.finish(open).await;
+        let viewer = ui.app.code_dialog.as_ref().expect("the window");
+        let binary = text.is_empty();
+        assert_eq!((viewer.can_blame(), viewer.can_edit()), (!binary, false));
+        assert_eq!(viewer.shown_blame().is_some(), !binary, "{name}");
+        if !binary {
+            assert!(ui.shows(note), "{name}");
+            let viewer = ui.app.code_dialog.as_mut().expect("the window");
+            assert_eq!(text_in(viewer), text);
+        }
+    }
+}
+
+#[tokio::test]
+async fn a_file_that_is_not_utf8_is_never_written() {
+    let mut ui = legacy().await;
+    let _ = ui.send(Message::ShowFiles).await;
+    for (name, bytes) in LEGACY {
+        select(&mut ui, name).await;
+        ui.settle();
+        send(&mut ui, Files::Viewer(Code::StartEdit)).await;
+        assert!(!viewer(&ui).editing(), "{name}");
+        typed(&mut ui, "é").await;
+        chord(&mut ui, Shortcut::Save).await;
+        let path = ui.app.tabs[0].repo.cwd().join(name);
+        assert_eq!(std::fs::read(path).expect("file"), bytes, "{name}");
+    }
+    select(&mut ui, "ko.txt").await;
+    assert_eq!(text(&mut ui), "가격\n할인가\n");
 }
 
 /// The line `pattern` finds in `path`, picked in Find in Files as a regex.

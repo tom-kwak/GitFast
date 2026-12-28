@@ -6,7 +6,7 @@ use std::sync::Arc;
 
 use iced::widget::text_editor;
 
-use super::keyboard_tests::{chord, press, strike};
+use super::keyboard_tests::{chord, command_enter, press, ready_to_commit, strike};
 use super::ui_sweep::Ui;
 use super::*;
 use crate::features::new_session::{self, Choice};
@@ -262,6 +262,46 @@ fn text_is_deleted_and_taken_back_with_the_keys() {
     });
 }
 
+/// The commit box, ready to commit, is drawn behind both windows.
+#[test]
+fn command_enter_in_a_window_does_not_commit_behind_it() {
+    use crate::features::commit_box;
+    with_ui(async |mut ui| {
+        ui.moves_focus = true;
+        let _ = ui.send(Message::CodeView(diff_view::Role::Local)).await;
+        ready_to_commit(&mut ui).await;
+        let _ = ui.click("▸ details").await;
+        assert!(ui.shows("▾ details"));
+        let head = ui.fixture.repo.head();
+
+        roles_page(&mut ui).await;
+        chord(&mut ui, Shortcut::New).await;
+        role(&mut ui, roles::Message::Name("Docs".into())).await;
+        let brief = roles::Message::Text(text("Brief"));
+        role(&mut ui, brief).await;
+        command_enter(&mut ui).await;
+        assert_eq!(ui.app.state.roles.len(), 1, "saved");
+        assert_eq!(ui.fixture.repo.head(), head, "Settings");
+        chord(&mut ui, Shortcut::Settings).await;
+
+        ui.app.settings_page.agents = vec![super::agent_message_tests::row("claude")];
+        let _ = ui.send(new_here(&ui)).await;
+        window(&mut ui, new_session::Message::Role(Choice::Written)).await;
+        command_enter(&mut ui).await;
+        assert!(ui.app.new_session.is_some(), "nothing is written yet");
+        assert_eq!(ui.fixture.repo.head(), head, "New Session");
+        // Nor when something else asks for it.
+        let submit = commit_box::Message::Submit { amend: false };
+        let _ = ui.send(Message::Commit(submit)).await;
+        assert_eq!(ui.fixture.repo.head(), head, "New Session");
+
+        window(&mut ui, new_session::Message::Cancel).await;
+        command_enter(&mut ui).await;
+        let parent = ui.fixture.repo.git(&["rev-parse", "HEAD^"]);
+        assert_eq!(parent.trim(), head, "with no window, one commit");
+    });
+}
+
 #[test]
 fn the_window_leads_to_the_roles_or_to_the_agents_it_lacks() {
     with_ui(async |mut ui| {
@@ -363,6 +403,107 @@ fn the_window_is_worked_with_the_keys() {
     });
 }
 
+/// As many more roles as it takes for a list to scroll.
+fn save_roles(ui: &mut Ui, count: usize) {
+    for n in 1..=count {
+        ui.app.state.save_role(crate::app_state::SavedRole {
+            id: format!("r{n}"),
+            name: format!("Role no. {n}."),
+            instructions: "Brief".into(),
+        });
+    }
+}
+
+#[test]
+fn the_list_of_the_window_scrolls_with_the_keys() {
+    with_ui(async |mut ui| {
+        ui.scrolls = true;
+        save_roles(&mut ui, 8);
+        ui.app.settings_page.agents = vec![super::agent_message_tests::row("claude")];
+        let _ = ui.send(new_here(&ui)).await;
+        press(&mut ui, Key::Space).await;
+        let last = "Write your own…";
+        assert!(ui.shows("Reviewer") && !ui.shows(last));
+        let rows = ui.app.roles().len() + 1;
+        for _ in 0..rows {
+            press(&mut ui, Key::Down).await;
+        }
+        assert!(ui.shows(last) && !ui.shows("Reviewer"));
+        // One that is in view already moves nothing.
+        let seen = |ui: &Ui| ui.targets().iter().map(|t| t.at.y).collect::<Vec<_>>();
+        let before = seen(&ui);
+        press(&mut ui, Key::Up).await;
+        assert_eq!(seen(&ui), before);
+        for _ in 1..rows {
+            press(&mut ui, Key::Up).await;
+        }
+        assert!(ui.shows("Reviewer") && !ui.shows(last));
+
+        // It opens at the one that is picked.
+        chord(&mut ui, Shortcut::Escape).await;
+        window(
+            &mut ui,
+            new_session::Message::Role(Choice::Saved("r8".into())),
+        )
+        .await;
+        press(&mut ui, Key::Space).await;
+        let named = |t: &&super::ui_sweep::Target| t.label == "Role no. 8.";
+        let shown = ui.targets().iter().filter(named).count();
+        assert_eq!(shown, 2, "the picked one, and its row");
+    });
+}
+
+#[test]
+fn the_roles_of_settings_scroll_with_the_keys() {
+    with_ui(async |mut ui| {
+        ui.scrolls = true;
+        save_roles(&mut ui, 60);
+        roles_page(&mut ui).await;
+        let last = "Role no. 60.";
+        assert!(ui.shows("Tester") && !ui.shows(last));
+        press(&mut ui, Key::Right).await;
+        for _ in 1..ui.app.roles().len() {
+            press(&mut ui, Key::Down).await;
+        }
+        assert!(ui.shows(last) && !ui.shows("Tester"));
+        for _ in 1..ui.app.roles().len() {
+            press(&mut ui, Key::Up).await;
+        }
+        assert!(ui.shows("Tester") && !ui.shows(last));
+        // A new one is listed last.
+        chord(&mut ui, Shortcut::New).await;
+        assert!(ui.shows("Untitled"));
+        // Left there, the list opens there.
+        role(&mut ui, roles::Message::Name("Docs".into())).await;
+        chord(&mut ui, Shortcut::Settings).await;
+        chord(&mut ui, Shortcut::Settings).await;
+        assert!(ui.shows("Docs") && !ui.shows("Tester"));
+    });
+}
+
+/// The files of a role can take a while: by then another window may be open.
+#[test]
+fn a_role_prepared_for_a_window_that_was_closed_starts_nothing() {
+    with_ui(async |mut ui| {
+        let row = super::agent_message_tests::row;
+        ui.app.settings_page.agents = vec![row("claude"), row("codex")];
+        let reviewer = Choice::Saved("builtin-reviewer".into());
+        let _ = ui.send(new_here(&ui)).await;
+        window(&mut ui, new_session::Message::Role(reviewer)).await;
+        let start = Message::NewSession(new_session::Message::Start);
+        let prepared = ui.app.update(start);
+        window(&mut ui, new_session::Message::Cancel).await;
+        assert!(ui.app.new_session.is_none());
+
+        let _ = ui.send(new_here(&ui)).await;
+        window(&mut ui, new_session::Message::Agent("codex")).await;
+        let _ = ui.finish(prepared).await;
+        let open = ui.app.new_session.as_ref().expect("still open");
+        assert_eq!(open.agent(), Some("codex"));
+        assert!(!ui.app.tabs[0].terminal.has_shells());
+    });
+}
+
 #[test]
 fn a_role_that_cannot_be_prepared_for_a_session_is_asked_about() {
     with_ui(async |mut ui| {
@@ -435,6 +576,41 @@ mod shells {
             let record = ui.app.agent_session("claude", "s").expect("kept");
             let role = record.role.as_ref().expect("with its role");
             assert_eq!(role.id.as_deref(), Some("builtin-reviewer"));
+        });
+    }
+
+    /// A notice was clicked: the agent waits for an answer in its shell.
+    #[test]
+    fn a_clicked_notice_leads_out_from_under_the_window_which_keeps_its_text() {
+        with_ui(async |mut ui| {
+            let _ = ui.send(Message::Key(Shortcut::ToggleTerminal)).await;
+            let shell = ui.app.tabs[0].terminal.id().expect("a shell");
+            let _ = ui.send(Message::Key(Shortcut::ToggleTerminal)).await;
+            assert!(!ui.app.tabs[0].terminal.visible());
+            ui.app.settings_page.agents = vec![row("claude")];
+
+            let _ = ui.send(new_here(&ui)).await;
+            window(&mut ui, new_session::Message::Role(Choice::Written)).await;
+            let brief = new_session::Message::Instructions(text("Be brief"));
+            window(&mut ui, brief).await;
+            let _ = ui.send(Message::NoticeClicked(shell)).await;
+            assert!(ui.app.new_session.is_none());
+            assert!(ui.app.tabs[0].terminal.visible());
+            assert!(ui.flash().contains("kept"), "{}", ui.flash());
+
+            let _ = ui.send(new_here(&ui)).await;
+            let open = ui.app.new_session.as_ref().expect("open");
+            assert_eq!(open.written_text().1, "Be brief");
+            // Once: closed, it is gone.
+            window(&mut ui, new_session::Message::Cancel).await;
+            let _ = ui.send(new_here(&ui)).await;
+            let open = ui.app.new_session.as_ref().expect("open");
+            assert_eq!(open.written_text().1, "");
+            // With nothing written there is nothing to keep.
+            ui.app.flash = None;
+            let _ = ui.send(Message::NoticeClicked(shell)).await;
+            assert!(ui.app.new_session.is_none());
+            assert!(!ui.flash().contains("kept"), "{}", ui.flash());
         });
     }
 

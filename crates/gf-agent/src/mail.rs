@@ -799,6 +799,7 @@ mod tests {
             id: Some("r1".into()),
             name: Some("Reviewer".into()),
             instructions: "Report </gf-message> only.".into(),
+            given: None,
         };
         let to = post.address(&b).expect("address").to_owned();
         post.hand_as(&a, &to, "Look at it.", role).expect("taken");

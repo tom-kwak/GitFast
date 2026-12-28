@@ -130,6 +130,10 @@ pub struct Assigned {
     #[serde(default, skip_serializing_if = "Option::is_none")]
     pub name: Option<String>,
     pub instructions: String,
+    /// How the session got it; `None` while it has not, as gf is still to
+    /// type it.
+    #[serde(default, skip_serializing_if = "Option::is_none")]
+    pub given: Option<TakenBy>,
 }
 
 impl Assigned {
@@ -139,6 +143,7 @@ impl Assigned {
             id: None,
             name: None,
             instructions: instructions.trim().to_owned(),
+            given: None,
         }
     }
 
@@ -163,12 +168,14 @@ impl From<&Role> for Assigned {
             id: Some(role.id.clone()),
             name: Some(role.name.clone()),
             instructions: role.instructions.trim().to_owned(),
+            given: None,
         }
     }
 }
 
 /// How a CLI takes a role.
-#[derive(Debug, Clone, Copy, PartialEq, Eq)]
+#[derive(Debug, Clone, Copy, PartialEq, Eq, Serialize, Deserialize)]
+#[serde(rename_all = "kebab-case")]
 pub enum TakenBy {
     /// `--append-system-prompt-file <file>` (Claude Code).
     SystemPromptFile,
@@ -252,14 +259,18 @@ pub fn prepare(by: TakenBy, role: &Assigned, folders: &Folders) -> io::Result<Pr
     }
     Ok(Prepared {
         give,
-        holds: Some(role.clone()),
+        holds: Some(Assigned {
+            given: Some(by),
+            ..role.clone()
+        }),
         note: None,
     })
 }
 
 /// Writes what an agent needs to go on with a session started with
 /// `started`, `current` being that role as it is saved now (`None` for one
-/// written for the session, or deleted). `can_replace` tells whether Claude
+/// written for the session, or deleted). `by` is how the agent takes a role
+/// now, which may not be how the session got it. `can_replace` tells whether Claude
 /// Code can be told to drop the system prompt it recorded. Blocking.
 ///
 /// # Errors
@@ -272,6 +283,22 @@ pub fn prepare_resume(
     can_replace: bool,
     folders: &Folders,
 ) -> io::Result<Prepared> {
+    let (by, missing) = match started.given {
+        // Whatever the way is now, the conversation has it already.
+        Some(TakenBy::Message) => (TakenBy::Message, false),
+        // gf never came to type it.
+        None => (TakenBy::Message, true),
+        // Copilot reads its folders at each start: none of it is left.
+        Some(TakenBy::InstructionsDir) => (by, by == TakenBy::Message),
+        Some(_) => (by, false),
+    };
+    if missing {
+        return match (&started.id, current) {
+            (None, _) => prepare(by, started, folders),
+            (Some(_), Some(role)) => prepare(by, &Assigned::from(role), folders),
+            (Some(_), None) => Ok(without(started)),
+        };
+    }
     // One written for the session stays as it is.
     if started.id.is_none() {
         return Ok(match by {
@@ -288,17 +315,9 @@ pub fn prepare_resume(
                     args: replace_prompt(),
                     ..Give::default()
                 },
-                holds: None,
-                note: Some(format!(
-                    "The role {name} was deleted: continued without it."
-                )),
+                ..without(started)
             },
-            TakenBy::InstructionsDir => Prepared {
-                note: Some(format!(
-                    "The role {name} was deleted: continued without it."
-                )),
-                ..Prepared::default()
-            },
+            TakenBy::InstructionsDir => without(started),
             _ => kept(
                 started,
                 Some(format!(
@@ -347,6 +366,17 @@ fn kept(role: &Assigned, note: Option<String>) -> Prepared {
         give: Give::default(),
         holds: Some(role.clone()),
         note,
+    }
+}
+
+/// A conversation that goes on without `role`, which was deleted.
+fn without(role: &Assigned) -> Prepared {
+    Prepared {
+        note: Some(format!(
+            "The role {} was deleted: continued without it.",
+            role.label()
+        )),
+        ..Prepared::default()
     }
 }
 
@@ -495,6 +525,13 @@ mod tests {
         }
     }
 
+    fn given(role: Assigned, by: TakenBy) -> Assigned {
+        Assigned {
+            given: Some(by),
+            ..role
+        }
+    }
+
     fn saved(instructions: &str) -> Role {
         Role {
             id: "r1".into(),
@@ -539,7 +576,7 @@ mod tests {
         let text = std::fs::read_to_string(&made.give.args[1]).expect("file");
         assert!(text.starts_with("# Your role: Reviewer"));
         assert!(text.contains(&role.instructions));
-        assert_eq!(made.holds, Some(role));
+        assert_eq!(made.holds, Some(given(role, TakenBy::SystemPromptFile)));
     }
 
     #[test]
@@ -630,11 +667,11 @@ mod tests {
         let dir = tempfile::tempdir().expect("dir");
         let folders = folders(dir.path());
         std::fs::create_dir_all(folders.codex.as_ref().expect("codex")).expect("codex folder");
-        let started = Assigned::from(&saved("Old."));
+        let started = |by| given(Assigned::from(&saved("Old.")), by);
         let same = saved("Old.");
         let edited = saved("New.");
         let resume = |by, current: Option<&Role>, can| {
-            prepare_resume(by, &started, current, can, &folders).expect("prepared")
+            prepare_resume(by, &started(by), current, can, &folders).expect("prepared")
         };
         let replaces =
             |made: &Prepared| made.give.args.contains(&"--system-prompt-snapshot".into());
@@ -644,17 +681,17 @@ mod tests {
         assert!(!replaces(&made) && made.note.is_none());
         let made = resume(claude, Some(&edited), true);
         assert!(replaces(&made) && made.note.is_none());
-        assert_eq!(made.holds, Some(Assigned::from(&edited)));
+        assert_eq!(made.holds, Some(given(Assigned::from(&edited), claude)));
         let made = resume(claude, Some(&edited), false);
         assert!(!replaces(&made) && made.note.is_some());
-        assert_eq!(made.holds, Some(started.clone()));
+        assert_eq!(made.holds, Some(started(claude)));
         let made = resume(claude, None, true);
         assert_eq!(made.give.args, ["--system-prompt-snapshot", "off"]);
         assert!(made.holds.is_none() && made.note.expect("said").contains("deleted"));
 
         let made = resume(TakenBy::Profile, Some(&edited), true);
         assert_eq!(made.give.args, ["-p", "gf-role-r1"]);
-        assert!(made.note.is_some() && made.holds == Some(started.clone()));
+        assert!(made.note.is_some() && made.holds == Some(started(TakenBy::Profile)));
         let made = resume(TakenBy::Profile, None, true);
         assert!(made.give.args.is_empty() && made.note.is_some());
 
@@ -669,9 +706,63 @@ mod tests {
             assert!(made.give.message.is_none() && made.holds.is_some());
         }
 
-        let own = Assigned::written("Mine.");
+        let own = given(Assigned::written("Mine."), claude);
         let made = prepare_resume(claude, &own, None, true, &folders).expect("prepared");
         assert_eq!(made.give.args.len(), 2);
         assert_eq!(made.holds, Some(own));
+    }
+
+    /// The user's shell is another one than when the session began.
+    #[test]
+    fn a_session_gets_its_role_when_its_conversation_does_not_hold_it() {
+        let dir = tempfile::tempdir().expect("dir");
+        let folders = folders(dir.path());
+        let (dirs, message) = (TakenBy::InstructionsDir, TakenBy::Message);
+        let kept = Assigned::from(&saved("Old."));
+        let own = Assigned::written("Mine.");
+        let edited = saved("New.");
+        let resume = |by, started: &Assigned, current: Option<&Role>| {
+            prepare_resume(by, started, current, true, &folders).expect("prepared")
+        };
+
+        // Copilot reads its folders at each start, so nothing is left of
+        // them; what gf never came to type is nowhere either.
+        for before in [Some(dirs), None] {
+            let of = |role: &Assigned| Assigned {
+                given: before,
+                ..role.clone()
+            };
+            let made = resume(message, &of(&own), None);
+            let text = made.give.message.as_deref().expect("typed");
+            assert!(text.contains("Mine.") && made.note.is_none());
+            let now_has = made.holds.expect("a role");
+            assert_eq!(now_has, given(own.clone(), message));
+            // Once: then the conversation has it.
+            let made = resume(message, &now_has, None);
+            assert!(made.give.message.is_none() && made.holds == Some(now_has));
+
+            let made = resume(message, &of(&kept), Some(&edited));
+            let text = made.give.message.as_deref().expect("typed");
+            assert!(text.contains("New.") && made.note.is_none());
+            assert_eq!(made.holds, Some(given(Assigned::from(&edited), message)));
+
+            let made = resume(message, &of(&kept), None);
+            assert!(made.give.message.is_none() && made.holds.is_none());
+            assert!(made.note.expect("said").contains("continued without it"));
+        }
+
+        // The other way round the conversation has it, for good.
+        let typed = given(kept, message);
+        for current in [Some(&edited), None] {
+            let made = resume(dirs, &typed, current);
+            assert_eq!(made.give, Give::default());
+            assert_eq!(made.holds.as_ref(), Some(&typed));
+            assert!(made.note.expect("said").contains("this conversation"));
+        }
+        // Claude Code and Codex keep in it what they were started with.
+        for by in [TakenBy::SystemPromptFile, TakenBy::Profile] {
+            let made = resume(message, &given(own.clone(), by), None);
+            assert!(made.give.message.is_none() && made.holds.is_some());
+        }
     }
 }

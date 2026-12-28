@@ -400,7 +400,8 @@ pub enum Message {
     /// The trees of a cleanup were checked (off the UI thread).
     CleanupChecked(Box<worktree_ops::CleanupCheck>),
     /// AGENTS read again (off the UI thread).
-    AgentHooks(Vec<settings_view::AgentRow>),
+    /// By the number of the reading: only the latest counts.
+    AgentHooks(u64, Vec<settings_view::AgentRow>),
     /// gf's hook was put into (`true`) or taken out of an agent's settings.
     AgentHookApplied(&'static str, bool, Result<(), String>),
     /// The banner that offers to connect the installed agents.
@@ -767,6 +768,9 @@ pub struct App {
     messages: agent_messages::Messages,
     agent_starts: agent_starts::Starts,
     agent_roles: agent_roles::State,
+    /// Counts the readings of the agents' settings. One that began before
+    /// an agent was connected may end after it.
+    agent_probes: u64,
     /// The window that starts an agent with a role; it stays under Settings.
     new_session: Option<new_session::State>,
     /// The agents in every tab's shells (the status line's agent button).
@@ -906,6 +910,7 @@ impl App {
             messages: agent_messages::Messages::default(),
             agent_starts: agent_starts::Starts::default(),
             agent_roles: agent_roles::State::default(),
+            agent_probes: 0,
             new_session: None,
             agent_cards: Vec::new(),
             agent_notices: HashMap::new(),
@@ -1112,7 +1117,8 @@ impl App {
             Message::LoggedOut(account, result) => self.logged_out(account, result),
             Message::SettingsProbed(probed) => self.settings_probed(probed),
             Message::CleanupChecked(check) => self.cleanup_checked(*check),
-            Message::AgentHooks(rows) => {
+            Message::AgentHooks(number, _) if number != self.agent_probes => Task::none(),
+            Message::AgentHooks(_, rows) => {
                 self.settings_page.agents = rows;
                 self.refresh_new_session();
                 self.start_connected()
@@ -1521,6 +1527,12 @@ impl App {
                 Task::none()
             }
             Message::Files(id, m) => self.on_files(id, m),
+            // Never from behind a window: what is staged is not to be seen.
+            Message::Commit(commit_box::Message::Submit { .. })
+                if self.dialog.is_some() || self.settings_open || self.new_session.is_some() =>
+            {
+                Task::none()
+            }
             Message::Commit(m) => {
                 let Some(tab) = self.active_tab_mut() else {
                     return Task::none();

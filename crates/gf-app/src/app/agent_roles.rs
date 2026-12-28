@@ -31,7 +31,13 @@ pub enum Message {
     /// Open the window that starts one with a role there.
     New(PathBuf),
     /// The files of the role chosen in the window are written, or why not.
-    Prepared(u64, Result<Box<Prepared>, String>),
+    Prepared {
+        number: u64,
+        /// Where which agent was to start when it was asked for.
+        path: PathBuf,
+        key: &'static str,
+        result: Result<Box<Prepared>, String>,
+    },
     /// The same for a session that goes on.
     Resumed(Resume, Result<Box<Prepared>, String>),
 }
@@ -60,9 +66,11 @@ impl Resume {
 
 #[derive(Debug, Default)]
 pub(super) struct State {
-    /// Counts what the window asked to have written, so that the answer to
-    /// an earlier one is dropped.
+    /// Counts the windows, and what they asked to have written: an answer
+    /// for a window that was closed is dropped.
     number: u64,
+    /// The window as it was when a notice took the user out of it.
+    aside: Option<new_session::State>,
     /// The sessions whose role is being written: asked once.
     resuming: HashSet<(&'static str, String)>,
 }
@@ -131,17 +139,61 @@ impl App {
             return Task::none();
         }
         let place = self.place_of(&path);
-        self.menu = None;
-        self.new_session = Some(new_session::State::new(
+        let window = new_session::State::new(
             path,
             place,
             self.session_agents(),
             self.roles(),
             self.state.last_agent.as_deref(),
-        ));
+        );
+        self.show_new_session(window)
+    }
+
+    /// The window for the worktree at `path`, with what was written in it
+    /// when a notice took the user out of it.
+    fn reopen_new_session(&mut self, path: PathBuf) -> Task<AppMessage> {
+        if self.dialog.is_some() || self.settings_open {
+            return Task::none();
+        }
+        let Some(window) = self.agent_roles.aside.take_if(|w| w.path == path) else {
+            return self.open_new_session(path);
+        };
+        let show = self.show_new_session(window);
+        self.refresh_new_session();
+        show
+    }
+
+    /// Makes `window` the one there is, or closes it. Nothing else does, as
+    /// what is being prepared for the one before must not come to this one.
+    fn set_new_session(
+        &mut self,
+        window: Option<new_session::State>,
+    ) -> Option<new_session::State> {
+        self.agent_roles.number += 1;
+        std::mem::replace(&mut self.new_session, window)
+    }
+
+    fn show_new_session(&mut self, window: new_session::State) -> Task<AppMessage> {
+        self.menu = None;
+        self.set_new_session(Some(window));
         self.typing = false;
         self.terminal_focused = false;
         iced::advanced::widget::operate(iced::advanced::widget::operation::focusable::unfocus())
+    }
+
+    /// Takes the window away from over a shell. What the user wrote in it is
+    /// there when it is opened for that worktree again.
+    pub(super) fn put_new_session_aside(&mut self) {
+        let Some(mut window) = self.set_new_session(None) else {
+            return;
+        };
+        if window.put_aside() {
+            self.agent_roles.aside = Some(window);
+            self.flash(
+                NoteKind::Info,
+                "the new session is kept: “session as a role…” there opens it again",
+            );
+        }
     }
 
     /// What the window offers may have changed under it (Settings).
@@ -171,16 +223,27 @@ impl App {
         if self.dialog.is_some() || self.settings_open {
             return Task::none();
         }
-        let Some(output) = self.new_session.as_mut().and_then(|w| w.update(message)) else {
+        let Some(window) = &mut self.new_session else {
             return Task::none();
         };
+        let lit = window.lit_row();
+        let output = window.update(message);
+        let reveal = match window.lit_row() {
+            Some(row) if Some(row) != lit => new_session::reveal_row(row),
+            _ => Task::none(),
+        };
+        let done = output.map_or_else(Task::none, |output| self.on_new_session_output(output));
+        Task::batch([done, reveal])
+    }
+
+    fn on_new_session_output(&mut self, output: Output) -> Task<AppMessage> {
         match output {
             Output::Focus(Some(id)) => operation::focus(id),
             Output::Focus(None) => iced::advanced::widget::operate(
                 iced::advanced::widget::operation::focusable::unfocus(),
             ),
             Output::Close => {
-                self.new_session = None;
+                self.set_new_session(None);
                 self.restore_focus()
             }
             // The window stays behind Settings, for when that closes.
@@ -221,9 +284,9 @@ impl App {
         let Some(window) = &mut self.new_session else {
             return Task::none();
         };
+        let path = window.path.clone();
         let Some(assigned) = assigned else {
-            let path = window.path.clone();
-            self.new_session = None;
+            self.set_new_session(None);
             return self.start_agent_in(path, key);
         };
         window.wait();
@@ -238,34 +301,44 @@ impl App {
                     .map(Box::new)
                     .map_err(|e| e.to_string())
             },
-            move |result| AppMessage::AgentRole(Message::Prepared(number, result)),
+            move |result| {
+                AppMessage::AgentRole(Message::Prepared {
+                    number,
+                    path: path.clone(),
+                    key,
+                    result,
+                })
+            },
         )
     }
 
     pub(super) fn on_agent_role(&mut self, message: Message) -> Task<AppMessage> {
         match message {
             Message::Start(path, key) => self.start_plain(path, key),
-            Message::New(path) => self.open_new_session(path),
-            Message::Prepared(number, result) => {
+            Message::New(path) => self.reopen_new_session(path),
+            Message::Prepared {
+                number,
+                path,
+                key,
+                result,
+            } => {
                 let current = number == self.agent_roles.number;
                 let Some(window) = self.new_session.as_mut().filter(|_| current) else {
                     return Task::none();
                 };
-                let (path, key) = (window.path.clone(), window.agent());
-                match (result, key) {
-                    (Ok(prepared), Some(key)) => {
-                        self.new_session = None;
+                match result {
+                    Ok(prepared) => {
+                        self.set_new_session(None);
                         let start = terminal::Message::AgentAs {
                             key,
                             role: prepared,
                         };
                         self.run_agent_in(path, start)
                     }
-                    (Err(why), _) => {
+                    Err(why) => {
                         window.fail(why);
                         Task::none()
                     }
-                    (Ok(_), None) => Task::none(),
                 }
             }
             Message::Resumed(resume, result) => self.resume_prepared(resume, result),

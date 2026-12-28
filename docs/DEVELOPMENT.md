@@ -107,7 +107,7 @@ git 실행은 모두 `GitRunner`를 거칩니다(로그, 취소, 진행률, 에�
    | 여백·간격·행 높이 | `t.pad(y, x)`, `t.pad_x(x)`, `t.gap(n)`, `t.window_pad()`, `t.row(배율)`. 인자는 터미널 모양의 값입니다 |
    | 둥근 상자 안의 상자 | `style::inset`, `t.ring_room()`, `t.focus_room()`으로 모서리를 덮지 않게 합니다 |
    | 글자 폭 계산 | `t.letter_cols(c)`, `t.glyph_width()`, `format::truncate_measured`. 가로 스크롤 폭은 데이터가 바뀔 때 `TextWidth`로 재고 `view()`에서는 `t.text_width(폭)`만 부릅니다 |
-   | 내용만큼만 높은 창 안의 목록 | `widgets::scroll_up_to(내용, 최대 높이)` |
+   | 내용만큼만 높은 창 안의 목록 | `widgets::scroll_up_to(내용, 최대 높이)`. 키로 고르는 목록이면 `vertical_scroll(내용).id(…)`와 `nav::reveal_piece` |
 
    새 테마는 `presets/mod.rs`의 `PRESETS`·`CHOICES`에 등록합니다. 시스템 밝기를 따르는 키는 `FOLLOW_SYSTEM`에 둡니다.
 2. **색은 토큰만** 씁니다. 파일 상태 글자는 `widgets::change_color(t, code)`로 정합니다. 예외는 에이전트 제품 마크(`widgets::agent_logo`)와 welcome 화면의 gf 로고(`welcome/logo.rs`)뿐이며 브랜드 색 그대로 그립니다. 본문·보조 문구의 대비 4.5:1은 테스트가 확인합니다.

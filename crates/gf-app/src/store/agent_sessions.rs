@@ -6,7 +6,7 @@ use std::path::PathBuf;
 use std::time::{SystemTime, UNIX_EPOCH};
 
 use gf_agent::history::{Change, History, Record};
-use gf_agent::role::Assigned;
+use gf_agent::role::{Assigned, TakenBy};
 use gf_store::{
     Collection, Key, KeyError, KeyReader, KeyWriter, ReadTx, Store, StoreError, WriteTx,
 };
@@ -77,6 +77,8 @@ struct StoredRole {
     #[serde(default, skip_serializing_if = "Option::is_none")]
     name: Option<String>,
     instructions: String,
+    #[serde(default, skip_serializing_if = "Option::is_none")]
+    given: Option<TakenBy>,
 }
 
 impl StoredSession {
@@ -96,6 +98,7 @@ impl StoredSession {
                 id: role.id.clone(),
                 name: role.name.clone(),
                 instructions: role.instructions.clone(),
+                given: role.given,
             }),
         }
     }
@@ -114,6 +117,7 @@ impl StoredSession {
                 id: role.id.clone(),
                 name: role.name.clone(),
                 instructions: role.instructions.clone(),
+                given: role.given,
             }),
         }
     }

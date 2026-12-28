@@ -988,7 +988,7 @@ async fn click_beside(ui: &mut Ui, label: &str, dx: f32, dy: f32) {
 }
 
 /// Everything a commit needs: a staged file and a summary.
-async fn ready_to_commit(ui: &mut Ui) {
+pub(super) async fn ready_to_commit(ui: &mut Ui) {
     let repo = &ui.fixture.repo;
     repo.write("staged.txt", "staged\n");
     repo.git(&["add", "staged.txt"]);

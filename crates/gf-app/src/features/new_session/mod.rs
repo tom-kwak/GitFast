@@ -12,13 +12,18 @@ use std::collections::HashMap;
 use std::path::PathBuf;
 
 use gf_agent::role::{self, Role};
+use iced::widget::Id;
 use iced::widget::text::Wrapping;
 use iced::widget::text_editor::{Cursor, Position};
 use iced::widget::{Column, button, column, container, row, space, text_input};
-use iced::{Element, Length, Padding};
+use iced::{Element, Length, Padding, Task};
 
+use crate::nav;
 use crate::theme::{Tokens, style};
 use crate::widgets::{self, colored, dim, mono};
+
+/// The list of the open dropdown.
+const LIST_ID: &str = "gf-new-session-list";
 
 pub const INSTRUCTIONS_ID: &str = "gf-new-session-instructions";
 pub const NAME_ID: &str = "gf-new-session-name";
@@ -62,6 +67,15 @@ pub fn usual(agents: &[Agent], last: Option<&str>) -> Option<&'static str> {
         .find(|a| Some(a.key) == last)
         .or_else(|| able().min_by_key(|a| a.can_connect))
         .map(|a| a.key)
+}
+
+fn row_id(at: usize) -> Id {
+    Id::from(format!("gf-new-session-row-{at}"))
+}
+
+/// Scrolls the open list as far as it takes to show its row `at`.
+pub fn reveal_row<M: Send + 'static>(at: usize) -> Task<M> {
+    nav::reveal_piece(LIST_ID, row_id(at), 0.0)
 }
 
 /// How connecting an agent from the window goes.
@@ -168,6 +182,8 @@ pub struct State {
     place: String,
     agents: Vec<Agent>,
     agent: Option<&'static str>,
+    /// The one the user started last, which gf may still be looking for.
+    last: Option<String>,
     roles: Vec<Role>,
     choice: Choice,
     /// The open dropdown and the row the keys are on.
@@ -205,6 +221,7 @@ impl State {
             place,
             agents: Vec::new(),
             agent: None,
+            last: last.map(str::to_owned),
             roles,
             choice: Choice::None,
             open: None,
@@ -219,11 +236,6 @@ impl State {
             connecting: None,
             to_ask: false,
         };
-        state.agent = agents
-            .iter()
-            .filter(|a| a.unavailable.is_none())
-            .find(|a| Some(a.key) == last)
-            .map(|a| a.key);
         state.set_agents(agents);
         state
     }
@@ -239,8 +251,10 @@ impl State {
             .filter(able)
             .any(|a| Some(a.key) == self.agent)
         {
-            self.agent = usual(&self.agents, None);
-            self.to_ask = self.connectable().is_some();
+            let last = self.last.as_deref();
+            self.agent = usual(&self.agents, last);
+            // The last one starts as it did then, connected or not.
+            self.to_ask = self.agent != last && self.connectable().is_some();
         }
     }
 
@@ -340,6 +354,7 @@ impl State {
     }
 
     /// The agent it would start.
+    #[cfg(test)]
     pub fn agent(&self) -> Option<&'static str> {
         self.agent
     }
@@ -489,6 +504,25 @@ impl State {
     /// were on before it was clicked.
     pub fn focused(&mut self, field: Control) {
         self.focus = field;
+    }
+
+    /// The row of the open dropdown the keys are on.
+    pub fn lit_row(&self) -> Option<usize> {
+        self.open.map(|(_, at)| at)
+    }
+
+    /// Stops what goes on in the window, which is taken off the screen.
+    /// Whether there is something in it to keep.
+    pub fn put_aside(&mut self) -> bool {
+        let starting = std::mem::take(&mut self.busy);
+        self.open = None;
+        self.connecting = None;
+        let blank = |text: &str| text.trim().is_empty();
+        starting
+            || !blank(self.instructions.text())
+            || !blank(self.name.text())
+            || (self.roles.iter())
+                .any(|r| self.role_texts.get(&r.id).is_some_and(|t| differs(r, t)))
     }
 
     /// Whether the dropdown of the keys is open.
@@ -787,7 +821,8 @@ impl State {
         let list = self.is_open(control).then(|| {
             let rows = Column::with_children(list);
             let height = line_height(t) * 10.0;
-            container(widgets::scroll_up_to(rows, height))
+            let rows = widgets::vertical_scroll(rows).id(LIST_ID);
+            container(container(rows).max_height(height))
                 .width(Length::Fill)
                 .padding(t.gap(1.0))
                 .style(style::modal(t, t.accent()))
@@ -820,12 +855,12 @@ impl State {
         let line = row![widgets::current_mark(t, picked), content]
             .spacing(6)
             .align_y(iced::Alignment::Center);
-        button(line)
+        let row = button(line)
             .width(Length::Fill)
             .padding(t.pad(2.0, 6.0))
             .style(style::row_button(t, lit))
-            .on_press_maybe(pick)
-            .into()
+            .on_press_maybe(pick);
+        container(row).id(row_id(at)).into()
     }
 
     /// Those that can be started first, as the keys walk them.
@@ -1070,6 +1105,42 @@ mod tests {
         );
         assert_eq!(state(Some("copilot")).agent(), Some("claude"), "not there");
         assert_eq!(state(None).agent(), Some("claude"));
+    }
+
+    #[test]
+    fn the_last_agent_is_offered_once_gf_has_found_it() {
+        let found = |connected: bool| {
+            let codex = |a: Agent| Agent {
+                can_connect: a.key == "codex" && !connected,
+                ..a
+            };
+            agents().into_iter().map(codex).collect::<Vec<_>>()
+        };
+        let checking = |a| Agent {
+            unavailable: Some(CHECKING),
+            ..a
+        };
+        let open = |last| {
+            let agents = agents().into_iter().map(checking).collect();
+            let roles = role::samples().collect();
+            State::new("/r".into(), "main".into(), agents, roles, last)
+        };
+        for connected in [true, false] {
+            let mut s = open(Some("codex"));
+            assert_eq!(s.agent(), None);
+            s.set_agents(found(connected));
+            assert_eq!(s.agent(), Some("codex"));
+            // It was used as it is before: nothing to ask.
+            let start = s.update(Message::Start);
+            assert!(matches!(start, Some(Output::Start { key: "codex", .. })));
+            // What the user picked stays, whatever is found later.
+            s.update(Message::Agent("claude"));
+            s.set_agents(found(connected));
+            assert_eq!(s.agent(), Some("claude"));
+        }
+        let mut s = open(None);
+        s.set_agents(found(false));
+        assert_eq!(s.agent(), Some("claude"), "a connected one");
     }
 
     #[test]

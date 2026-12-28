@@ -41,9 +41,11 @@ impl App {
             self.tab_list = None;
             self.undo_list = None;
             self.saw_agents_section();
+            let refresh = self.refresh_settings_page(false);
             Task::batch([
                 iced::advanced::widget::operate(focusable::unfocus()),
-                self.refresh_settings_page(false),
+                refresh,
+                self.reveal_role(),
             ])
         } else {
             self.tell_unsaved_roles();
@@ -80,7 +82,16 @@ impl App {
         self.settings_page.section = section;
         self.settings_page.roles.in_list = false;
         self.saw_agents_section();
-        Task::none()
+        self.reveal_role()
+    }
+
+    /// Shows the picked role in its list, when that is what comes up.
+    fn reveal_role(&self) -> Task<Message> {
+        if self.settings_page.shows_roles() {
+            self.settings_page.roles.reveal_picked()
+        } else {
+            Task::none()
+        }
     }
 
     pub(super) fn show_agent_tab(&mut self, tab: AgentTab) -> Task<Message> {

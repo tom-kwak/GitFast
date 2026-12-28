@@ -31,6 +31,9 @@ pub struct AgentEvent {
     pub prompt: Option<String>,
     /// The tool call it is about (`tool_use_id`).
     pub call: Option<String>,
+    /// Of a session that starts or ends, whether the agent's program goes on
+    /// from one to another there (`/clear`); `None` when it does not tell.
+    pub same_program: Option<bool>,
     /// When the bridge sent it (Unix nanoseconds, [`Envelope::sent`]), to
     /// tell an event that arrived late; `None` when not known.
     ///
@@ -221,6 +224,20 @@ pub fn parse(provider: &Provider, payload: &[u8]) -> Option<AgentEvent> {
     let prompt = (kind == EventKind::PromptSubmitted)
         .then(|| crate::title::asked(text(&raw, "prompt")?))
         .flatten();
+    let same_program = match kind {
+        EventKind::SessionStarted => match text(&raw, "source") {
+            Some("clear") => Some(true),
+            Some("startup") => Some(false),
+            // `resume` is a command line as well as a command.
+            _ => None,
+        },
+        EventKind::SessionEnded => match text(&raw, "reason") {
+            Some("clear" | "resume") => Some(true),
+            Some("prompt_input_exit" | "logout") => Some(false),
+            _ => None,
+        },
+        _ => None,
+    };
     // A subagent's own start and stop events carry its id; so do the tool
     // calls made inside it.
     Some(AgentEvent {
@@ -230,6 +247,7 @@ pub fn parse(provider: &Provider, payload: &[u8]) -> Option<AgentEvent> {
         kind,
         prompt,
         call: field(&raw, "tool_use_id", "toolUseId").map(str::to_owned),
+        same_program,
         sent: None,
     })
 }

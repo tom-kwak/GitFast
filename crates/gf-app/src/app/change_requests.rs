@@ -206,7 +206,7 @@ impl App {
             return Task::none();
         }
         self.requests_wanted = None;
-        if self.dialog.is_some() || self.settings_open {
+        if self.dialog.is_some() || self.settings_open || self.new_session.is_some() {
             return Task::none();
         }
         if linked {

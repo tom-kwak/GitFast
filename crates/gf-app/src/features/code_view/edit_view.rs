@@ -47,8 +47,18 @@ pub enum Leave {
 
 impl State {
     /// The file on screen is one that can be changed: a regular text file
-    /// of the work tree, not a comparison.
+    /// of the work tree, in UTF-8, not a comparison.
     pub fn can_edit(&self) -> bool {
+        self.is_work_file() && self.code().is_some_and(|code| code.encoding.is_utf8())
+    }
+
+    /// Why it cannot, when that is the encoding: its name.
+    pub(super) fn other_encoding(&self) -> Option<&'static str> {
+        let encoding = self.code().filter(|_| self.is_work_file())?.encoding;
+        (!encoding.is_utf8()).then(|| encoding.name())
+    }
+
+    fn is_work_file(&self) -> bool {
         self.version == FileVersion::WorkTree
             && self.comparison_labels.is_none()
             && self.code().is_some_and(|code| code.regular)

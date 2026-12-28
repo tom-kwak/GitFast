@@ -256,7 +256,7 @@ impl From<Content> for TextArea {
     }
 }
 
-/// The box. ⌘⏎ sends `submit`, or is left to the app; ⇥ is the app's.
+/// The box. ⌘⏎ in it sends `submit`, or is left to the app; ⇥ is the app's.
 pub fn text_area<'a, M: Clone + 'a>(
     t: &'a Tokens,
     area: &'a TextArea,
@@ -269,13 +269,15 @@ pub fn text_area<'a, M: Clone + 'a>(
     text_editor::TextEditor::new(&area.content)
         .on_action(move |action| on_action(action.into()))
         .key_binding(move |key| {
+            // iced asks every box on screen, those behind a window too.
+            if !matches!(key.status, Status::Focused { .. }) {
+                return None;
+            }
             let m = key.modifiers;
             if m.command() && matches!(key.key.as_ref(), Key::Named(Named::Enter)) {
                 return submit.clone().map(Binding::Custom);
             }
-            let focused = matches!(key.status, Status::Focused { .. });
-            if focused && m.command() && !m.alt() && key.key.to_latin(key.physical_key) == Some('z')
-            {
+            if m.command() && !m.alt() && key.key.to_latin(key.physical_key) == Some('z') {
                 let step = if m.shift() {
                     Action::Redo
                 } else {

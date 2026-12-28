@@ -30,9 +30,17 @@ impl App {
     }
 
     pub(super) fn on_role_setting(&mut self, message: Message) -> Task<AppMessage> {
-        let Some(output) = self.settings_page.roles.update(message) else {
-            return Task::none();
-        };
+        let before = self.settings_page.roles.picked_row();
+        let output = self.settings_page.roles.update(message);
+        let done = output.map_or_else(Task::none, |output| self.on_role_output(output));
+        let roles = &self.settings_page.roles;
+        if roles.picked_row() == before {
+            return done;
+        }
+        Task::batch([done, roles.reveal_picked()])
+    }
+
+    fn on_role_output(&mut self, output: Output) -> Task<AppMessage> {
         match output {
             Output::Focus { id, all: false } => operation::focus(id),
             Output::Focus { id, all: true } => {
@@ -162,7 +170,10 @@ impl App {
             };
         }
         match nav.key {
-            Key::Up | Key::Down => roles.step(nav.key == Key::Up),
+            Key::Up | Key::Down => {
+                roles.step(nav.key == Key::Up);
+                return Some(roles.reveal_picked());
+            }
             Key::Left => roles.in_list = false,
             Key::Right | Key::Enter if roles.editable() => {
                 roles.in_list = false;

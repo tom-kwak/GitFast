@@ -942,7 +942,8 @@ pub fn scroll_up_to<'a, M: 'a>(content: impl Into<Element<'a, M>>, max: f32) -> 
     container(vertical_scroll(content)).max_height(max).into()
 }
 
-fn vertical_scroll<'a, M: 'a>(
+/// [`scroll`] to be given an id and a height.
+pub fn vertical_scroll<'a, M: 'a>(
     content: impl Into<Element<'a, M>>,
 ) -> iced::widget::Scrollable<'a, M> {
     scrollable(content)

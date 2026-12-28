@@ -7,7 +7,7 @@ use std::time::{Duration, Instant};
 use serde::{Deserialize, Serialize};
 
 use crate::backend::redb::Redb;
-use crate::backend::{Backend, Row, Tables, TablesMut};
+use crate::backend::{Backend, Row, Tables, TablesMut, Wrote};
 use crate::{Collection, Key, KeyError, KeyReader, KeyWriter, Store, StoreError};
 
 #[derive(Debug, Clone, PartialEq, Eq)]
@@ -363,7 +363,34 @@ fn a_file_put_in_the_place_of_the_open_one_is_the_one_used() {
     assert_eq!(keys(&store), [pair("a", "new")]);
     assert!(!stale.is_current());
     assert_eq!(stale.set_aside(timeout).expect("nothing to move"), None);
+    let wrote = stale.write(timeout, &mut |_| panic!("not into this one"));
+    assert_eq!(wrote.expect("no error"), Wrote::Stale);
     assert!(path.is_file());
+}
+
+/// Another gf moves the file away while a write waits for the lock.
+#[test]
+fn a_write_that_waited_goes_into_the_file_that_is_there_then() {
+    let dir = tempfile::tempdir().expect("dir");
+    let path = dir.path().join("store.redb");
+    let store = Store::new(&path);
+    put(&store, &pair("a", "old"), 1).expect("put");
+    let lock = std::fs::File::options()
+        .write(true)
+        .open(path.with_extension("lock"))
+        .expect("lock file");
+    lock.lock().expect("lock");
+    std::thread::scope(|scope| {
+        let write = scope.spawn(|| put(&store, &pair("a", "new"), 2));
+        // Long enough to be past the look at the file.
+        std::thread::sleep(Duration::from_millis(200));
+        assert!(!write.is_finished());
+        std::fs::rename(&path, dir.path().join("moved")).expect("move away");
+        drop(lock);
+        write.join().expect("no panic").expect("written");
+    });
+    assert_eq!(keys(&Store::new(&path)), [pair("a", "new")]);
+    assert_eq!(set_aside(dir.path()), None, "the new one is not damaged");
 }
 
 #[test]
@@ -427,9 +454,9 @@ impl Backend for Broken {
         &self,
         _: Duration,
         run: &mut dyn FnMut(&mut dyn TablesMut) -> bool,
-    ) -> Result<(), StoreError> {
+    ) -> Result<Wrote, StoreError> {
         run(&mut Broken);
-        Ok(())
+        Ok(Wrote::Done)
     }
 }
 

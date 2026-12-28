@@ -5,6 +5,7 @@
 use std::path::PathBuf;
 
 use crate::provider::valid_session;
+use crate::role::{Assigned, TakenBy};
 
 /// Sessions kept; the ones unused the longest go first.
 const MAX_RECORDS: usize = 200;
@@ -32,7 +33,7 @@ pub struct Record {
     /// agent's file changed after that was changed elsewhere.
     pub seen: u64,
     /// The role it was started with, to be given again when it goes on.
-    pub role: Option<crate::role::Assigned>,
+    pub role: Option<Assigned>,
 }
 
 impl Record {
@@ -119,6 +120,17 @@ impl History {
         }
     }
 
+    /// The changes that make this list out of an empty one, or out of one
+    /// some of them were made to already.
+    pub fn as_changes(&self) -> impl Iterator<Item = Change> {
+        let sessions = self.sessions.iter().cloned().map(Change::Prompted);
+        let hidden = self.hidden.iter().cloned().map(|h| Change::Forgotten {
+            agent: h.agent,
+            session: h.session,
+        });
+        sessions.chain(hidden)
+    }
+
     pub fn iter(&self) -> impl Iterator<Item = &Record> {
         self.sessions.iter()
     }
@@ -139,8 +151,9 @@ impl History {
         self.hidden.iter().any(|h| h.is(agent, session))
     }
 
-    /// A session got a prompt: it goes first, forgotten before or not. One seen before keeps its
-    /// folder and the role it began with, and its title unless `record` has the agent's own.
+    /// A session got a prompt: it goes first, forgotten before or not. One
+    /// seen before keeps its folder, the role it began with unless gf typed
+    /// it one since, and its title unless `record` has the agent's own.
     pub fn prompted(&mut self, mut record: Record) {
         if !valid_session(&record.session) {
             return;
@@ -152,7 +165,13 @@ impl History {
         {
             let old = self.sessions.remove(i);
             record.cwd = old.cwd;
-            record.role = old.role;
+            let typed = |role: &Option<Assigned>| {
+                (role.as_ref()).is_some_and(|r| r.given == Some(TakenBy::Message))
+            };
+            // Typed into the conversation, it is there from now on.
+            if old.role.is_none() || typed(&old.role) || !typed(&record.role) {
+                record.role = old.role;
+            }
             record.transcript = record.transcript.or(old.transcript);
             if !record.titled && !old.title.is_empty() {
                 record.title = old.title;
@@ -208,12 +227,11 @@ impl History {
     /// gf again.
     pub fn forget(&mut self, agent: &str, session: &str) {
         self.remove(agent, session);
-        if !self.hides(agent, session) {
-            self.hidden.push(Hidden {
-                agent: agent.to_owned(),
-                session: session.to_owned(),
-            });
-        }
+        self.hidden.retain(|h| !h.is(agent, session));
+        self.hidden.push(Hidden {
+            agent: agent.to_owned(),
+            session: session.to_owned(),
+        });
         self.settle();
     }
 
@@ -247,7 +265,7 @@ mod tests {
 
     #[test]
     fn a_session_keeps_the_role_it_began_with() {
-        let role = |text: &str| Some(crate::role::Assigned::written(text));
+        let role = |text: &str| Some(Assigned::written(text));
         let mut h = History::default();
         let mut first = record("a", "first", 1);
         first.role = role("Review.");
@@ -259,8 +277,54 @@ mod tests {
         assert_eq!(h.find("claude", "a").expect("a").role, role("Review."));
     }
 
+    #[test]
+    fn a_role_typed_into_a_session_since_is_the_one_it_has() {
+        let role = |text: &str, given| {
+            Some(Assigned {
+                given,
+                ..Assigned::written(text)
+            })
+        };
+        let with = |used, role| Record {
+            role,
+            ..record("a", "x", used)
+        };
+        let typed = role("New.", Some(TakenBy::Message));
+        for before in [None, Some(TakenBy::InstructionsDir)] {
+            let mut h = History::default();
+            h.prompted(with(1, role("Old.", before)));
+            // Still to be typed.
+            h.prompted(with(2, role("New.", None)));
+            assert_eq!(h.find("claude", "a").expect("a").role, role("Old.", before));
+            h.prompted(with(3, typed.clone()));
+            h.prompted(with(4, role("Later.", Some(TakenBy::Message))));
+            assert_eq!(h.find("claude", "a").expect("a").role, typed);
+        }
+    }
+
     fn ids(h: &History) -> Vec<&str> {
         h.iter().map(|r| r.session.as_str()).collect()
+    }
+
+    #[test]
+    fn a_list_is_made_again_from_its_changes_even_where_some_were_made() {
+        let mut h = History::default();
+        for (id, used) in [("a", 1), ("b", 3), ("c", 2), ("x", 4), ("y", 5)] {
+            h.prompted(record(id, id, used));
+        }
+        h.retitle("claude", "b", "Own title");
+        h.forget("claude", "y");
+        h.forget("claude", "x");
+        let again = |mut from: History| {
+            h.as_changes().for_each(|change| from.apply(&change));
+            from
+        };
+        assert_eq!(again(History::default()), h);
+        assert_eq!(again(h.clone()), h);
+        let mut some = History::default();
+        some.forget("claude", "x");
+        some.prompted(record("c", "c", 2));
+        assert_eq!(again(some), h);
     }
 
     #[test]

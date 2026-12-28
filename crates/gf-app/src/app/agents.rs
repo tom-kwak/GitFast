@@ -668,6 +668,8 @@ impl App {
     /// Reads, off the UI thread, whether each agent CLI is installed and
     /// has gf's hook (Settings → AGENTS).
     pub(super) fn probe_agent_hooks(&mut self) -> Task<Message> {
+        self.agent_probes += 1;
+        let number = self.agent_probes;
         let targets = self.agent_home.targets();
         let legacy = self.agent_home.legacy_targets();
         let path = self.agent_home.path.clone();
@@ -701,7 +703,7 @@ impl App {
                 .await
                 .unwrap_or_default()
             },
-            Message::AgentHooks,
+            move |rows| Message::AgentHooks(number, rows),
         )
     }
 

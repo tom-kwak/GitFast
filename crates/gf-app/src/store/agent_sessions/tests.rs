@@ -45,7 +45,10 @@ fn record(session: &str, title: &str, used: u64) -> Record {
 fn the_role_of_a_session_survives_a_restart() {
     let data = Data::new();
     let mut a = record("a", "x", 1);
-    a.role = Some(Assigned::written("Speak in rhymes"));
+    a.role = Some(Assigned {
+        given: Some(gf_agent::role::TakenBy::InstructionsDir),
+        ..Assigned::written("Speak in rhymes")
+    });
     data.update(&data.store(), &[Change::Prompted(a.clone())]);
     assert_eq!(data.load().find("claude", "a"), Some(&a));
 }

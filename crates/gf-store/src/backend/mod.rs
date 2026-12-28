@@ -24,6 +24,14 @@ pub(crate) trait TablesMut: Tables {
     fn remove(&mut self, table: &str, key: &[u8]) -> Result<(), StoreError>;
 }
 
+/// How a write went that did not fail.
+#[derive(Debug, Clone, Copy, PartialEq, Eq)]
+pub(crate) enum Wrote {
+    Done,
+    /// Nothing was run: there is another database at the path by now.
+    Stale,
+}
+
 pub(crate) trait Backend: Send + Sync {
     /// Whether this still is the database at its path.
     fn is_current(&self) -> bool {
@@ -44,5 +52,5 @@ pub(crate) trait Backend: Send + Sync {
         &self,
         timeout: Duration,
         run: &mut dyn FnMut(&mut dyn TablesMut) -> bool,
-    ) -> Result<(), StoreError>;
+    ) -> Result<Wrote, StoreError>;
 }

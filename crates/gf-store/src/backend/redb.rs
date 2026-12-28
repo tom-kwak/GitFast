@@ -14,7 +14,7 @@ use ::redb::{
 };
 use same_file::Handle;
 
-use super::{Backend, Row, Tables, TablesMut};
+use super::{Backend, Row, Tables, TablesMut, Wrote};
 use crate::StoreError;
 
 /// redb's own default is 1 GiB.
@@ -338,10 +338,15 @@ impl Backend for Redb {
         &self,
         timeout: Duration,
         run: &mut dyn FnMut(&mut dyn TablesMut) -> bool,
-    ) -> Result<(), StoreError> {
+    ) -> Result<Wrote, StoreError> {
         let deadline = Instant::now() + timeout;
         // Held until the commit or the undoing is done.
         let _lock = lock(&self.lock, deadline)?;
+        // Another gf may have moved the file aside while this one waited:
+        // what is written to it is lost.
+        if !self.is_current() {
+            return Ok(Wrote::Stale);
+        }
         guarded(|| {
             // `begin_write` waits for another writer without end. Within this
             // process, or one that does not take the lock, there may be one.
@@ -362,5 +367,6 @@ impl Backend for Redb {
                 in_redb(|| transaction.abort()).map_err(storage_error)
             }
         })
+        .map(|()| Wrote::Done)
     }
 }

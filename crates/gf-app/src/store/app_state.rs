@@ -403,6 +403,29 @@ mod tests {
     }
 
     #[test]
+    fn what_is_saved_again_is_the_same_when_some_of_it_was_written() {
+        let dir = tempfile::tempdir().expect("dir");
+        let store = Store::new(dir.path().join("store.redb"));
+        let mut state = AppState::default();
+        for path in ["/a", "/b", "/a", "/c"] {
+            state.remember_repo(Path::new(path));
+        }
+        for id in ["r2", "r1"] {
+            state.save_role(SavedRole {
+                id: id.into(),
+                name: id.into(),
+                instructions: "x".into(),
+            });
+        }
+        state.delete_role("builtin-tester");
+        let failed = state.take_changes();
+        state.resave();
+        write(&store, &failed[2..]);
+        write(&store, &state.take_changes());
+        assert_eq!(format!("{:?}", read(&store)), format!("{state:?}"));
+    }
+
+    #[test]
     fn samples_deleted_in_two_gfs_are_both_gone() {
         let dir = tempfile::tempdir().expect("dir");
         let store = || Store::new(dir.path().join("store.redb"));

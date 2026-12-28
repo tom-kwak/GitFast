@@ -9,14 +9,22 @@
 use crate::widgets::text_area::{self, TextArea, TextLine, text_area};
 use crate::widgets::withhold::withhold;
 use gf_agent::role::{self, Role};
+use iced::widget::Id;
 use iced::widget::{Column, button, column, container, row, space, text_input};
-use iced::{Alignment, Element, Length};
+use iced::{Alignment, Element, Length, Task};
 
+use crate::nav;
 use crate::theme::{Tokens, style};
 use crate::widgets::{self, colored, dim, mono};
 
 pub const NAME_ID: &str = "gf-role-name";
 pub const TEXT_ID: &str = "gf-role-instructions";
+
+const LIST_ID: &str = "gf-roles";
+
+fn row_id(at: usize) -> Id {
+    Id::from(format!("gf-roles-row-{at}"))
+}
 
 /// Columns of the list.
 const LIST_COLS: usize = 22;
@@ -227,11 +235,22 @@ impl State {
         self.draft().is_some_and(|d| !d.pick_is_kept() && d.blank())
     }
 
+    /// Where the picked role is in the list.
+    pub fn picked_row(&self) -> Option<usize> {
+        let picked = self.picked.as_ref()?;
+        self.listed().iter().position(|p| p == picked)
+    }
+
+    /// Scrolls the list as far as it takes to show the picked role.
+    pub fn reveal_picked<M: Send + 'static>(&self) -> Task<M> {
+        self.picked_row()
+            .map_or_else(Task::none, |at| nav::reveal_piece(LIST_ID, row_id(at), 0.0))
+    }
+
     /// The role above (`back`) or below in the list.
     pub fn step(&mut self, back: bool) {
         let listed = self.listed();
-        let at = listed.iter().position(|p| Some(p) == self.picked.as_ref());
-        let next = match at {
+        let next = match self.picked_row() {
             Some(at) if back => at.saturating_sub(1),
             Some(at) => (at + 1).min(listed.len().saturating_sub(1)),
             None => 0,
@@ -432,7 +451,14 @@ impl State {
             let hint = dim(t, "No roles. New role (⌘N) writes one.").size(t.small());
             col = col.push(container(hint).padding(t.pad(1.0, 6.0)));
         }
-        let col = col.extend(roles.into_iter().map(|p| self.line(t, p)));
+        let lines = roles.into_iter().enumerate();
+        let col = col.extend(lines.map(|(at, pick)| {
+            let line = container(self.line(t, pick));
+            line.id(row_id(at)).into()
+        }));
+        let list = widgets::vertical_scroll(col)
+            .id(LIST_ID)
+            .height(Length::Fill);
         let keys = if self.in_list {
             "↑/↓ role · ← back"
         } else {
@@ -444,7 +470,7 @@ impl State {
             iced::Color::TRANSPARENT
         };
         column![
-            container(widgets::scroll(col))
+            container(list)
                 .padding(t.ring_room())
                 .height(Length::Fill)
                 .style(style::focus_ring(t, ring)),

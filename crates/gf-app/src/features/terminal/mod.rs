@@ -616,6 +616,7 @@ impl Session {
             kind,
             prompt: None,
             call: None,
+            same_program: None,
             // A hook that ran before may still be on its way.
             sent: Some(gf_agent::transport::now()),
         })
@@ -1842,10 +1843,13 @@ impl State {
             resumed.ran = true;
         }
         if event.subagent.is_none()
-            && event.kind != gf_agent::EventKind::SessionEnded
             && let Some(role) = &mut s.role
         {
-            role.heard(provider.key, &event.session);
+            if s.foreground == Foreground::Unknown {
+                role.heard_blind(provider.key, event, now);
+            } else if event.kind != gf_agent::EventKind::SessionEnded {
+                role.heard(provider.key, &event.session);
+            }
         }
         if event.kind == gf_agent::EventKind::SessionEnded {
             let removed = s
@@ -2208,7 +2212,7 @@ impl State {
     /// The role of the agent in shell `id` that goes with its `session`.
     pub fn role_of(&self, id: u64, agent: &str, session: &str) -> Option<gf_agent::role::Assigned> {
         let role = self.session(id)?.role.as_ref()?;
-        role.of_session(agent, session).cloned()
+        role.of_session(agent, session)
     }
 
     /// The shells whose role gf has still to type: the shell, what to type,
@@ -2700,6 +2704,7 @@ impl State {
             kind: gf_agent::EventKind::SessionStarted,
             prompt: None,
             call: None,
+            same_program: None,
             sent: None,
         };
         self.agent_event(id, provider, &event, true, Instant::now());
@@ -3895,8 +3900,75 @@ mod tests {
             kind,
             prompt: None,
             call: None,
+            same_program: None,
             sent: None,
         }
+    }
+
+    /// Where gf cannot see what runs in a shell (Windows), the agent's own
+    /// events tell whether its program went on to another session.
+    #[test]
+    fn a_role_ends_with_its_program_where_gf_cannot_see_that() {
+        use gf_agent::provider::{CLAUDE, CODEX, COPILOT};
+        const LONG: Duration = Duration::from_secs(5);
+        const SOON: Duration = Duration::from_millis(100);
+        // The role of the session "b", which follows "a" in the shell.
+        let second = |provider: &'static gf_agent::Provider, seen: bool, events: &[_]| {
+            let (mut state, ids) = three_shells();
+            let role = gf_agent::role::Assigned::written("x");
+            let shell = &mut state.sessions[0];
+            shell.role = Some(Role::new(provider.key, role, false, None));
+            shell.foreground = if seen {
+                Foreground::Program(Some(provider.key.into()))
+            } else {
+                Foreground::Unknown
+            };
+            let mut now = Instant::now();
+            let first = ("a", "SessionStart", "startup", SOON);
+            for (session, name, why, after) in std::iter::once(&first).chain(events) {
+                now += *after;
+                let payload = serde_json::json!({
+                    "session_id": session, "hook_event_name": name, "source": why, "reason": why,
+                    "transcript_path": "/t.jsonl", "cwd": "/r",
+                });
+                let payload = payload.to_string();
+                let event = gf_agent::event::parse(provider, payload.as_bytes()).expect("event");
+                state.agent_event(ids[0], provider, &event, true, now);
+            }
+            state.role_of(ids[0], provider.key, "b").is_some()
+        };
+        let quit = ("a", "SessionEnd", "prompt_input_exit", SOON);
+        let clear = ("a", "SessionEnd", "clear", SOON);
+        let ends = ("a", "SessionEnd", "whatever", SOON);
+        let prompt = ("b", "UserPromptSubmit", "", SOON);
+        // Quit, and started by hand: also when that is quick.
+        for after in [SOON, LONG] {
+            let new = ("b", "SessionStart", "startup", after);
+            assert!(!second(&CLAUDE, false, &[quit, new, prompt]));
+            assert!(!second(&CLAUDE, false, &[ends, new, prompt]));
+            // What the system tells counts, where it does.
+            assert!(second(&CLAUDE, true, &[quit, new, prompt]));
+        }
+        // `/clear`, also when gf hears of it the other way round.
+        let new = ("b", "SessionStart", "clear", SOON);
+        assert!(second(&CLAUDE, false, &[clear, new, prompt]));
+        assert!(second(&CLAUDE, false, &[new, clear, prompt]));
+        // One that does not say why it ended: by whether another follows.
+        let new = |after| ("b", "SessionStart", "new", after);
+        assert!(second(&COPILOT, false, &[ends, new(SOON), prompt]));
+        assert!(!second(&COPILOT, false, &[ends, new(LONG), prompt]));
+        // Codex tells of no end. Unless it says so, it may be another one.
+        assert!(second(
+            &CODEX,
+            false,
+            &[("b", "SessionStart", "clear", LONG)]
+        ));
+        assert!(!second(
+            &CODEX,
+            false,
+            &[("b", "SessionStart", "startup", LONG)]
+        ));
+        assert!(!second(&CODEX, false, &[prompt]));
     }
 
     /// Feeds shell `id` the events of an agent out of sight; whether it

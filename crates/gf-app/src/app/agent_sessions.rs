@@ -33,6 +33,8 @@ pub(super) struct Sessions {
     loaded: bool,
     /// Changes to the history not yet sent to be written.
     changes: Vec<Change>,
+    /// The database was started over before the list was read from it.
+    resave: bool,
     /// The sessions the agents' own files tell of, as last found; some may
     /// be in `history` too.
     pub(super) outside: Arc<Vec<Record>>,
@@ -61,6 +63,15 @@ impl Sessions {
         ((self.loaded || anyway) && !self.changes.is_empty())
             .then(|| std::mem::take(&mut self.changes))
     }
+
+    /// Writes the whole list again, into a database that was started over.
+    pub(super) fn resave(&mut self) {
+        if self.loaded {
+            self.changes.extend(self.history.as_changes());
+        } else {
+            self.resave = true;
+        }
+    }
 }
 
 impl App {
@@ -85,6 +96,9 @@ impl App {
         }
         self.sessions.history = Arc::new(history);
         self.sessions.loaded = true;
+        if std::mem::take(&mut self.sessions.resave) {
+            self.sessions.resave();
+        }
         Task::none()
     }
 
@@ -189,7 +203,7 @@ impl App {
     }
 
     /// Makes `changes` here, and in the database with the next write.
-    fn change_agent_sessions(&mut self, changes: Vec<Change>) {
+    pub(super) fn change_agent_sessions(&mut self, changes: Vec<Change>) {
         let history = Arc::make_mut(&mut self.sessions.history);
         for change in &changes {
             history.apply(change);

@@ -791,6 +791,10 @@ impl App {
             (Some(prepared), _) => self.role_line(provider, &program, &prepared),
             // It gets the role with its task.
             (None, Some(assigned)) => {
+                let assigned = Assigned {
+                    given: Some(TakenBy::Message),
+                    ..assigned
+                };
                 let role = terminal::Role::new(provider.key, assigned, true, None);
                 (program, Some(role))
             }

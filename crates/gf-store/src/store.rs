@@ -2,17 +2,20 @@ use std::cell::Cell;
 use std::fmt;
 use std::path::{Path, PathBuf};
 use std::sync::{Arc, Mutex, MutexGuard, PoisonError};
-use std::time::Duration;
+use std::time::{Duration, Instant};
 
 use serde::Serialize;
 use serde::de::DeserializeOwned;
 
 use crate::backend::redb::Redb;
-use crate::backend::{Backend, Row, Tables, TablesMut};
+use crate::backend::{Backend, Row, Tables, TablesMut, Wrote};
 use crate::{Collection, Key, KeyWriter, StoreError};
 
 /// How long a write waits for the one before it.
 const TIMEOUT: Duration = Duration::from_secs(5);
+
+/// How often a write looks for the file anew when another gf replaced it.
+const WRITE_TRIES: usize = 3;
 
 /// The database. Cheap to clone, and the clones share it.
 #[derive(Clone)]
@@ -75,7 +78,7 @@ impl Store {
         &self,
         f: impl FnOnce(&ReadTx<'_>) -> Result<R, E>,
     ) -> Result<R, E> {
-        let backend = self.backend()?;
+        let backend = self.backend(self.0.timeout)?;
         let mut f = Some(f);
         let mut result = None;
         let harm = Cell::new(Harm::None);
@@ -96,23 +99,31 @@ impl Store {
         &self,
         f: impl FnOnce(&mut WriteTx<'_>) -> Result<R, E>,
     ) -> Result<R, E> {
-        let backend = self.backend()?;
+        let deadline = Instant::now() + self.0.timeout;
+        let left = || deadline.saturating_duration_since(Instant::now());
         let mut f = Some(f);
         let mut result = None;
         let harm = Cell::new(Harm::None);
-        let run = backend.write(self.0.timeout, &mut |tables| {
-            let Some(f) = f.take() else {
-                return false;
-            };
-            let done = f(&mut WriteTx {
-                tables,
-                harm: &harm,
+        for _ in 0..WRITE_TRIES {
+            // Opens the file anew after `Stale`.
+            let backend = self.backend(left())?;
+            let run = backend.write(left(), &mut |tables| {
+                let Some(f) = f.take() else {
+                    return false;
+                };
+                let done = f(&mut WriteTx {
+                    tables,
+                    harm: &harm,
+                });
+                let commit = done.is_ok();
+                result = Some(done);
+                commit
             });
-            let commit = done.is_ok();
-            result = Some(done);
-            commit
-        });
-        self.finish(&backend, harm.get(), run, result)
+            if !matches!(run, Ok(Wrote::Stale)) {
+                return self.finish(&backend, harm.get(), run.map(drop), result);
+            }
+        }
+        Err(StoreError::Busy.into())
     }
 
     /// What the closure returned, unless the database failed it. A handle
@@ -157,7 +168,7 @@ impl Store {
             .unwrap_or_else(PoisonError::into_inner)
     }
 
-    fn backend(&self) -> Result<Arc<dyn Backend>, StoreError> {
+    fn backend(&self, timeout: Duration) -> Result<Arc<dyn Backend>, StoreError> {
         let mut slot = self.slot();
         // Another gf may have moved the file aside and made a new one.
         if let Some(backend) = &*slot
@@ -166,7 +177,7 @@ impl Store {
             return Ok(Arc::clone(backend));
         }
         *slot = None;
-        let (redb, aside) = Redb::open(&self.0.path, self.0.timeout)?;
+        let (redb, aside) = Redb::open(&self.0.path, timeout)?;
         if aside.is_some() {
             *self.set_aside_slot() = aside;
         }
