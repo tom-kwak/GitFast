@@ -146,8 +146,8 @@ impl App {
                 "Open tabs and panel sizes are not saved until gf starts again. Everything \
                  else gf remembers stays in memory, and is saved if this works again."
             } else {
-                "What gf remembers (tabs, panels, recent repositories, agent sessions) \
-                 stays in memory, and is saved if this works again."
+                "What gf remembers (tabs, panels, recent repositories, agent sessions and \
+                 roles) stays in memory, and is saved if this works again."
             };
             self.log.note(
                 NoteKind::Error,
@@ -166,6 +166,7 @@ impl App {
         // The new one has no layout and no tabs: they are written again.
         self.stored.layout = Layout::default();
         self.stored.tabs = OpenTabs::default();
+        self.state.resave_roles();
         self.log.note(
             NoteKind::Error,
             "gf's local data was damaged and started over",

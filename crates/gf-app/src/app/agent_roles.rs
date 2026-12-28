@@ -113,7 +113,7 @@ impl App {
             place,
             self.session_agents(),
             self.roles(),
-            self.settings.terminal.last_agent.as_deref(),
+            self.state.last_agent.as_deref(),
         ));
         self.typing = false;
         self.terminal_focused = false;

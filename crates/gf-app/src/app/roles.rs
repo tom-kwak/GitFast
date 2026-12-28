@@ -5,14 +5,14 @@
 use std::time::{SystemTime, UNIX_EPOCH};
 
 use gf_agent::role::{self, Role};
-use gf_config::SavedRole;
 
 use super::App;
+use crate::app_state::SavedRole;
 
 impl App {
     /// Every role: those that come with gf, then the user's.
     pub(super) fn roles(&self) -> Vec<Role> {
-        let saved = self.settings.roles.iter().map(|saved| Role {
+        let saved = self.state.roles.iter().map(|saved| Role {
             id: saved.id.clone(),
             name: saved.name.clone(),
             instructions: saved.instructions.clone(),
@@ -42,18 +42,13 @@ impl App {
             name: saved.name.clone(),
             instructions: saved.instructions.clone(),
         };
-        match self.settings.roles.iter_mut().find(|r| r.id == saved.id) {
-            Some(old) => *old = saved,
-            None => self.settings.roles.push(saved),
-        }
-        self.save_settings();
+        self.state.save_role(saved);
         role
     }
 
     /// Takes the user's role `id` off the list.
     pub(super) fn delete_role(&mut self, id: &str) {
-        self.settings.roles.retain(|role| role.id != id);
-        self.save_settings();
+        self.state.delete_role(id);
     }
 
     /// An id no role has had: sessions remember roles by theirs.
@@ -61,12 +56,7 @@ impl App {
         let mut n = SystemTime::now()
             .duration_since(UNIX_EPOCH)
             .map_or(0, |d| d.as_nanos());
-        while self
-            .settings
-            .roles
-            .iter()
-            .any(|r| r.id == format!("r{n:x}"))
-        {
+        while self.state.roles.iter().any(|r| r.id == format!("r{n:x}")) {
             n += 1;
         }
         format!("r{n:x}")

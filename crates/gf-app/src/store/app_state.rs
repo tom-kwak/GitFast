@@ -1,14 +1,15 @@
-//! [`AppState`] in the database. Every collection but the accounts has one
-//! row. A path that is not UTF-8 cannot be stored: it is left out, so that
-//! it does not fail every write after it.
+//! [`AppState`] in the database. Every collection but the accounts and the
+//! roles has one row. A path that is not UTF-8 cannot be stored: it is left
+//! out, so that it does not fail every write after it.
 
 use std::path::PathBuf;
+use std::time::{SystemTime, UNIX_EPOCH};
 
 use gf_store::{Collection, Key, KeyError, KeyReader, KeyWriter, ReadTx, StoreError, WriteTx};
 use serde::{Deserialize, Serialize};
 
 use super::{OnlyKey, readable, readable_rows};
-use crate::app_state::{AppState, Change, Layout, OpenTabs, ProjectKey, move_to_front};
+use crate::app_state::{AppState, Change, Layout, OpenTabs, ProjectKey, SavedRole, move_to_front};
 
 pub(super) const LAYOUT: Collection<OnlyKey, StoredLayout> = Collection::new("layout", 1);
 
@@ -27,6 +28,33 @@ pub(super) const AGENT_GUIDE: Collection<OnlyKey, StoredGuide> = Collection::new
 /// One for each project whose account the user picked.
 pub(super) const PROJECT_ACCOUNTS: Collection<ProjectKey, StoredAccount> =
     Collection::new("project-accounts", 1);
+
+/// As many as the user saved.
+pub(super) const ROLES: Collection<RoleKey, StoredRole> = Collection::new("agent-roles", 1);
+
+pub(super) const LAST_AGENT: Collection<OnlyKey, StoredLastAgent> =
+    Collection::new("last-agent", 1);
+
+#[derive(Debug, Clone, PartialEq, Eq, PartialOrd, Ord)]
+pub(super) struct RoleKey {
+    id: String,
+}
+
+impl RoleKey {
+    fn new(id: &str) -> Self {
+        Self { id: id.to_owned() }
+    }
+}
+
+impl Key for RoleKey {
+    fn write(&self, w: &mut KeyWriter) {
+        w.text(&self.id);
+    }
+
+    fn read(r: &mut KeyReader<'_>) -> Result<Self, KeyError> {
+        Ok(Self { id: r.text()? })
+    }
+}
 
 impl Key for ProjectKey {
     fn write(&self, w: &mut KeyWriter) {
@@ -148,6 +176,27 @@ pub(super) struct StoredAccount {
     username: String,
 }
 
+/// [`SavedRole`] without its id, which the key says.
+#[derive(Debug, Serialize, Deserialize)]
+pub(super) struct StoredRole {
+    name: String,
+    instructions: String,
+    /// Unix milliseconds, later for each new one: the order of the list.
+    created_ms: u64,
+}
+
+#[derive(Debug, Default, Serialize, Deserialize)]
+#[serde(default)]
+pub(super) struct StoredLastAgent {
+    agent: Option<String>,
+}
+
+fn now_ms() -> u64 {
+    SystemTime::now()
+        .duration_since(UNIX_EPOCH)
+        .map_or(0, |d| u64::try_from(d.as_millis()).unwrap_or(u64::MAX))
+}
+
 /// Everything stored; what is not, or cannot be read, is as by default.
 pub(crate) fn load(tx: &ReadTx<'_>) -> Result<AppState, StoreError> {
     let layout = readable(tx, &LAYOUT, &OnlyKey)?.unwrap_or_default();
@@ -156,7 +205,19 @@ pub(crate) fn load(tx: &ReadTx<'_>) -> Result<AppState, StoreError> {
     let check = readable(tx, &UPDATE_CHECKS, &OnlyKey)?.unwrap_or_default();
     let guide = readable(tx, &AGENT_GUIDE, &OnlyKey)?.unwrap_or_default();
     let accounts = readable_rows(tx, &PROJECT_ACCOUNTS)?;
+    let mut roles: Vec<_> = readable_rows(tx, &ROLES)?.into_iter().collect();
+    roles.sort_by(|(a, x), (b, y)| (x.created_ms, a).cmp(&(y.created_ms, b)));
+    let last = readable(tx, &LAST_AGENT, &OnlyKey)?.unwrap_or_default();
     let mut state = AppState::default();
+    state.roles = roles
+        .into_iter()
+        .map(|(key, stored)| SavedRole {
+            id: key.id,
+            name: stored.name,
+            instructions: stored.instructions,
+        })
+        .collect();
+    state.last_agent = last.agent;
     state.layout = layout.into();
     state.tabs = OpenTabs {
         open: tabs.open,
@@ -209,6 +270,30 @@ pub(crate) fn apply(tx: &mut WriteTx<'_>, change: &Change) -> Result<(), StoreEr
                 username: username.clone(),
             };
             tx.put(&PROJECT_ACCOUNTS, project, &stored)
+        }
+        Change::SaveRole(role) => {
+            let rows = readable_rows(&tx.reading(), &ROLES)?;
+            let key = RoleKey::new(&role.id);
+            let created_ms = rows.get(&key).map_or_else(
+                || {
+                    let latest = rows.values().map(|r| r.created_ms).max();
+                    now_ms().max(latest.map_or(0, |ms| ms.saturating_add(1)))
+                },
+                |old| old.created_ms,
+            );
+            let stored = StoredRole {
+                name: role.name.clone(),
+                instructions: role.instructions.clone(),
+                created_ms,
+            };
+            tx.put(&ROLES, &key, &stored)
+        }
+        Change::DeleteRole(id) => tx.remove(&ROLES, &RoleKey::new(id)).map(drop),
+        Change::LastAgent(agent) => {
+            let stored = StoredLastAgent {
+                agent: Some(agent.clone()),
+            };
+            tx.put(&LAST_AGENT, &OnlyKey, &stored)
         }
         Change::Sessions(_) | Change::WorktreeOrder { .. } => Ok(()),
     }
@@ -268,6 +353,29 @@ mod tests {
 
         write(&two, &[Change::ForgetRepos(vec!["/a".into()])]);
         assert_eq!(read(&one).recent, [Path::new("/b")]);
+    }
+
+    #[test]
+    fn saved_roles_keep_their_order_and_those_of_another_gf() {
+        let dir = tempfile::tempdir().expect("dir");
+        let store = || Store::new(dir.path().join("store.redb"));
+        let (one, two) = (store(), store());
+        let role = |id: &str, name: &str| SavedRole {
+            id: id.into(),
+            name: name.into(),
+            instructions: "x".into(),
+        };
+        let names = |store: &Store| -> Vec<String> {
+            read(store).roles.into_iter().map(|r| r.name).collect()
+        };
+        write(&one, &[Change::SaveRole(role("b", "first"))]);
+        write(&two, &[Change::SaveRole(role("a", "second"))]);
+        write(&one, &[Change::SaveRole(role("b", "renamed"))]);
+        assert_eq!(names(&two), ["renamed", "second"]);
+        write(&two, &[Change::DeleteRole("b".into())]);
+        write(&one, &[Change::LastAgent("codex".into())]);
+        assert_eq!(names(&one), ["second"]);
+        assert_eq!(read(&two).last_agent.as_deref(), Some("codex"));
     }
 
     #[test]

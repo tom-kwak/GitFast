@@ -85,9 +85,8 @@ impl App {
             Some(prepared) => self.role_line(provider, &program, prepared),
             None => (program, None),
         };
-        if self.settings.terminal.last_agent.as_deref() != Some(key) && !self.tabs.is_empty() {
-            self.settings.terminal.last_agent = Some(key.to_owned());
-            self.save_settings();
+        if !self.tabs.is_empty() {
+            self.state.use_agent(key);
         }
         self.in_new_shell(role, |terminal, launch| {
             terminal.spawn_running(launch, &line)

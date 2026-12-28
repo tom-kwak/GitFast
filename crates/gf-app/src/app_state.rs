@@ -90,6 +90,15 @@ pub struct ProjectKey {
     pub path: String,
 }
 
+/// An agent role the user saved: a name and the instructions the agent gets.
+#[derive(Debug, Clone, PartialEq, Eq)]
+pub struct SavedRole {
+    /// Never changes: sessions remember their role by it.
+    pub id: String,
+    pub name: String,
+    pub instructions: String,
+}
+
 /// One change to what is stored. Applied to what is stored at that moment,
 /// so that of another gf is kept where it can be.
 #[derive(Debug, Clone)]
@@ -102,6 +111,9 @@ pub enum Change {
     AgentsSeen,
     AgentGuideClosed,
     ProjectAccount(ProjectKey, String),
+    SaveRole(SavedRole),
+    DeleteRole(String),
+    LastAgent(String),
     Sessions(Vec<history::Change>),
     /// The order of a repository's worktree cards: kept in its git folder,
     /// not in the database.
@@ -131,6 +143,12 @@ pub struct AppState {
     /// Who asks for a project's pull or merge requests, where several
     /// accounts are saved for its server.
     pub project_accounts: BTreeMap<ProjectKey, String>,
+    /// The agent roles the user saved, the oldest first. Only gf-app's role
+    /// module reads them.
+    pub roles: Vec<SavedRole>,
+    /// The agent the user started last (its provider's key): a new session
+    /// is offered with it.
+    pub last_agent: Option<String>,
     /// Changes no write has taken yet. The layout and the tabs are not
     /// here: they are compared with what was stored.
     changes: Vec<Change>,
@@ -171,6 +189,32 @@ impl AppState {
         self.project_accounts
             .insert(project.clone(), username.clone());
         self.changes.push(Change::ProjectAccount(project, username));
+    }
+
+    pub fn save_role(&mut self, role: SavedRole) {
+        match self.roles.iter_mut().find(|r| r.id == role.id) {
+            Some(old) => old.clone_from(&role),
+            None => self.roles.push(role.clone()),
+        }
+        self.changes.push(Change::SaveRole(role));
+    }
+
+    pub fn delete_role(&mut self, id: &str) {
+        self.roles.retain(|role| role.id != id);
+        self.changes.push(Change::DeleteRole(id.to_owned()));
+    }
+
+    /// Writes every role again, into a database that was started over.
+    pub fn resave_roles(&mut self) {
+        let roles = self.roles.iter().cloned().map(Change::SaveRole);
+        self.changes.extend(roles);
+    }
+
+    pub fn use_agent(&mut self, key: &str) {
+        if self.last_agent.as_deref() != Some(key) {
+            self.last_agent = Some(key.to_owned());
+            self.changes.push(Change::LastAgent(key.to_owned()));
+        }
     }
 
     pub fn set_worktree_order(&mut self, common_dir: PathBuf, order: Vec<PathBuf>) {

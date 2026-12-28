@@ -419,7 +419,7 @@ Another AI agent sent you this through gf. The user lets you answer it with gf's
 
 역할은 이름과 지시문이며 제공자와 무관합니다. 에이전트를 시작할 때 고릅니다: WORKTREES의 시작 메뉴·카드 동작·`+` 메뉴의 `New session…`(`w`), 또는 `start_agent`의 `role`(§12.7). **권한이 아닙니다**: 에이전트에게 하는 말일 뿐이므로 안전장치처럼 적지 않습니다. 한 번에 시작하는 에이전트 행은 역할 없이 그대로입니다(사용자 결정).
 
-- 저장은 전역(`settings.toml`의 `roles`)이고 저장소에서 읽지 않습니다. 저장 위치는 `app/roles.rs`만 압니다(로컬 저장소로 옮길 예정). 세션은 역할의 `id`를 기억하므로 이름을 바꿔도 같은 역할입니다.
+- 저장은 전역(로컬 DB의 `agent-roles`, 마지막에 고른 에이전트는 `last-agent`)이고 저장소에서 읽지 않습니다. 역할은 `app/roles.rs`만 읽고 씁니다. 세션은 역할의 `id`를 기억하므로 이름을 바꿔도 같은 역할입니다. 다른 gf 창이 저장한 역할은 다시 시작해야 보입니다.
 - 기본 역할(`builtin-*`, `gf_agent::role`)은 저장하지 않고 복제만 됩니다.
 - 지시문 파일은 `<data>/roles`와 Codex 폴더에만 씁니다. **워크트리에는 쓰지 않습니다.** 직접 쓴 역할의 파일은 지우지 않고 쌓입니다.
 - **준비에 실패하면 역할 없이 조용히 시작하지 않습니다.** `New session` 창은 이유와 `Start without role`을 보이고, 이어가기는 확인을 묻고, `start_agent`는 거절합니다.

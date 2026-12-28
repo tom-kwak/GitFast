@@ -53,7 +53,7 @@ fn settings_keep_change_and_delete_a_role() {
         dialog(&mut ui, dialog::Message::Field(0, "Docs".into())).await;
         dialog(&mut ui, dialog::Message::Submit).await;
         assert!(ui.app.dialog.is_none());
-        let saved = ui.app.settings.roles.clone();
+        let saved = ui.app.state.roles.clone();
         assert_eq!(saved.len(), 1);
         assert_eq!(saved[0].name, "Docs");
         assert!(saved[0].instructions.contains("Review"), "the copied text");
@@ -100,7 +100,7 @@ fn the_window_holds_start_back_until_a_written_role_is_complete() {
         assert!(open.blocked().is_some(), "the name is taken");
 
         let _ = ui.send(Message::Key(Shortcut::Escape)).await;
-        assert!(ui.app.settings.roles.is_empty(), "nothing was saved");
+        assert!(ui.app.state.roles.is_empty(), "nothing was saved");
     });
 }
 
@@ -185,10 +185,7 @@ mod shells {
             window(&mut ui, new_session::Message::Role(reviewer)).await;
             window(&mut ui, new_session::Message::Start).await;
             assert!(ui.app.new_session.is_none());
-            assert_eq!(
-                ui.app.settings.terminal.last_agent.as_deref(),
-                Some("claude")
-            );
+            assert_eq!(ui.app.state.last_agent.as_deref(), Some("claude"));
             until(&mut ui, "the card", |ui| card_role(ui) == Some("Reviewer")).await;
 
             let shell = ui.app.tabs[0].terminal.id().expect("a shell");
@@ -224,7 +221,7 @@ mod shells {
             window(&mut ui, new_session::Message::Keep).await;
             window(&mut ui, new_session::Message::Name("Poet".into())).await;
             window(&mut ui, new_session::Message::Start).await;
-            assert_eq!(ui.app.settings.roles[0].name, "Poet");
+            assert_eq!(ui.app.state.roles[0].name, "Poet");
             until(&mut ui, "the role", |ui| {
                 let shell = ui.app.tabs[0].terminal.id().expect("a shell");
                 let screen = ui.app.tabs[0].terminal.screen_text(shell);
