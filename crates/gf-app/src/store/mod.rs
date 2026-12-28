@@ -72,6 +72,7 @@ mod tests {
             app_state::AGENT_GUIDE.name(),
             app_state::PROJECT_ACCOUNTS.name(),
             app_state::ROLES.name(),
+            app_state::DELETED_SAMPLES.name(),
             app_state::LAST_AGENT.name(),
         ];
         let mut unique = names.to_vec();

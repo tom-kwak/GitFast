@@ -58,6 +58,8 @@ fn reselect(messages: &[String]) -> bool {
         "LocalDiff(SelectFile(",
         "CodeDialog(Pressed(",
         "Settings(Section(",
+        "Settings(AgentTab(",
+        "Settings(Role(Pick(",
         "TerminalFocus(true)",
         // The cursor goes there; the frames compared have no focus, so
         // they do not draw it.

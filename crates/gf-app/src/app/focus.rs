@@ -428,15 +428,22 @@ impl App {
             });
         }
         if matches!(modal, Some(Modal::Settings)) {
+            use crate::features::settings_view::{AgentTab, Section};
             let section = self.settings_page.section;
+            if self.settings_page.shows_roles()
+                && let Some(task) = self.role_settings_key(&k)
+            {
+                return task;
+            }
             return match k.nav.map(|nav| nav.key) {
                 Some(Key::Up) => self.show_settings_section(section.step(true)),
                 Some(Key::Down) => self.show_settings_section(section.step(false)),
-                Some(key @ (Key::Left | Key::Right))
-                    if section == crate::features::settings_view::Section::Appearance =>
-                {
+                Some(key @ (Key::Left | Key::Right)) if section == Section::Appearance => {
                     self.cycle_theme(key == Key::Left);
                     Task::none()
+                }
+                Some(Key::Right) if section == Section::Agents => {
+                    self.show_agent_tab(AgentTab::Roles)
                 }
                 _ => run(self, k.shortcut),
             };

@@ -1,6 +1,7 @@
-//! The roles an agent can be started with (docs/AI_INTEGRATION.md §13): those
-//! that come with gf and the user's own. Only this module knows where the
-//! user's are kept, so that they can move.
+//! The roles an agent can be started with (docs/AI_INTEGRATION.md §13): gf's
+//! samples and the user's own. Only this module knows how they are kept: a
+//! sample is stored once the user changes it, under its id, and one the user
+//! deleted is remembered as gone.
 
 use std::time::{SystemTime, UNIX_EPOCH};
 
@@ -10,14 +11,23 @@ use super::App;
 use crate::app_state::SavedRole;
 
 impl App {
-    /// Every role: those that come with gf, then the user's.
+    /// Every role: the samples that are left, then the others.
     pub(super) fn roles(&self) -> Vec<Role> {
-        let saved = self.state.roles.iter().map(|saved| Role {
-            id: saved.id.clone(),
-            name: saved.name.clone(),
-            instructions: saved.instructions.clone(),
-        });
-        role::builtin().chain(saved).collect()
+        let saved = || {
+            self.state.roles.iter().map(|saved| Role {
+                id: saved.id.clone(),
+                name: saved.name.clone(),
+                instructions: saved.instructions.clone(),
+            })
+        };
+        let gone = &self.state.deleted_samples;
+        role::samples()
+            .filter_map(|sample| {
+                let own = saved().find(|role| role.id == sample.id);
+                own.or_else(|| (!gone.contains(&sample.id)).then_some(sample))
+            })
+            .chain(saved().filter(|role| !role::is_sample(&role.id)))
+            .collect()
     }
 
     /// The role `id`, if it is still there.
@@ -25,13 +35,10 @@ impl App {
         self.roles().into_iter().find(|role| role.id == id)
     }
 
-    /// Saves a new role (`id` is `None`), or one of the user's under its id.
-    /// The caller has checked the name and the instructions. A role that
-    /// comes with gf stays as it is: it is saved as a new one.
+    /// Saves a new role (`id` is `None`), or one that is there under its id.
+    /// The caller has checked the name and the instructions.
     pub(super) fn save_role(&mut self, id: Option<&str>, name: &str, instructions: &str) -> Role {
-        let id = id
-            .filter(|id| !role::is_builtin(id))
-            .map_or_else(|| self.new_role_id(), str::to_owned);
+        let id = id.map_or_else(|| self.new_role_id(), str::to_owned);
         let saved = SavedRole {
             id,
             name: name.trim().to_owned(),
@@ -46,7 +53,7 @@ impl App {
         role
     }
 
-    /// Takes the user's role `id` off the list.
+    /// Takes the role `id` off the list.
     pub(super) fn delete_role(&mut self, id: &str) {
         self.state.delete_role(id);
     }

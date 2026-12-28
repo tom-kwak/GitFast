@@ -4,10 +4,10 @@
 //! ([`crate::store::app_state`]). The screens read the copy in memory, and
 //! every change goes to the database as a [`Change`].
 
-use std::collections::BTreeMap;
+use std::collections::{BTreeMap, BTreeSet};
 use std::path::{Path, PathBuf};
 
-use gf_agent::history;
+use gf_agent::{history, role};
 
 /// Maximum number of remembered recent repositories.
 pub const MAX_RECENT: usize = 100;
@@ -143,9 +143,11 @@ pub struct AppState {
     /// Who asks for a project's pull or merge requests, where several
     /// accounts are saved for its server.
     pub project_accounts: BTreeMap<ProjectKey, String>,
-    /// The agent roles the user saved, the oldest first. Only gf-app's role
-    /// module reads them.
+    /// The agent roles the user saved, samples that were changed among them,
+    /// the oldest first. Only gf-app's role module reads them.
     pub roles: Vec<SavedRole>,
+    /// The ids of the sample roles the user deleted.
+    pub deleted_samples: BTreeSet<String>,
     /// The agent the user started last (its provider's key): a new session
     /// is offered with it.
     pub last_agent: Option<String>,
@@ -201,13 +203,18 @@ impl AppState {
 
     pub fn delete_role(&mut self, id: &str) {
         self.roles.retain(|role| role.id != id);
+        if role::is_sample(id) {
+            self.deleted_samples.insert(id.to_owned());
+        }
         self.changes.push(Change::DeleteRole(id.to_owned()));
     }
 
-    /// Writes every role again, into a database that was started over.
+    /// Writes every role again, and which samples are gone, into a database
+    /// that was started over.
     pub fn resave_roles(&mut self) {
+        let gone = self.deleted_samples.iter().cloned().map(Change::DeleteRole);
         let roles = self.roles.iter().cloned().map(Change::SaveRole);
-        self.changes.extend(roles);
+        self.changes.extend(gone.chain(roles));
     }
 
     pub fn use_agent(&mut self, key: &str) {

@@ -1,20 +1,19 @@
 //! Starting and continuing agents with a role (docs/AI_INTEGRATION.md §13):
 //! the "New Session" window, the files a role needs, the roles gf types as
-//! messages, and Settings' list of roles.
+//! messages. Settings' roles are in role_settings.rs.
 
 use std::collections::HashSet;
 use std::path::{Path, PathBuf};
 use std::time::{Duration, Instant};
 
 use gf_agent::Provider;
-use gf_agent::role::{self, Assigned, Folders, Prepared, Role, TakenBy};
+use gf_agent::role::{self, Assigned, Folders, Prepared, TakenBy};
 use iced::Task;
 use iced::widget::operation;
 
 use super::dialogs::{Confirm, Purpose};
 use super::{App, Message as AppMessage, agents, events::Shortcut, focus::KeyInput};
 use crate::features::command_log::NoteKind;
-use crate::features::dialog::Dialog;
 use crate::features::new_session::{self, Chosen, Control, Key, Output};
 use crate::features::settings_view::Probe;
 use crate::features::terminal;
@@ -27,10 +26,10 @@ const TAKES_ROLE: Duration = Duration::from_secs(20);
 
 #[derive(Debug, Clone)]
 pub enum Message {
-    /// Offer a new session in the worktree of the active tab.
-    NewHere,
-    /// Offer the sessions of that worktree to continue.
-    PastHere,
+    /// Start this agent in the worktree at this path, with no role.
+    Start(PathBuf, &'static str),
+    /// Open the window that starts one with a role there.
+    New(PathBuf),
     /// The files of the role chosen in the window are written, or why not.
     Prepared(u64, Result<Box<Prepared>, String>),
     /// The same for a session that goes on.
@@ -72,7 +71,8 @@ impl App {
     /// Every provider, with why it cannot be started when it cannot. One
     /// that is installed starts without being connected too: gf only does
     /// not see how it is doing.
-    fn session_agents(&self) -> Vec<new_session::Agent> {
+    pub(super) fn session_agents(&self) -> Vec<new_session::Agent> {
+        let connectable: Vec<_> = self.settings_page.unconnected_agents().collect();
         gf_agent::provider::ALL
             .into_iter()
             .map(|p| {
@@ -83,32 +83,54 @@ impl App {
                     .find(|row| row.provider.key == p.key);
                 let unavailable = match row {
                     Some(row) if row.found => None,
-                    Some(row) if !matches!(row.hook, Probe::Checking) => Some("not installed"),
-                    _ => Some("checking…"),
+                    Some(row) if !matches!(row.hook, Probe::Checking) => {
+                        Some(new_session::NOT_INSTALLED)
+                    }
+                    _ => Some(new_session::CHECKING),
                 };
-                let unconnected = row.is_some_and(|row| row.found && !row.connected());
                 new_session::Agent {
                     key: p.key,
                     name: p.name,
                     unavailable,
-                    note: unconnected.then_some("not connected"),
+                    can_connect: connectable.iter().any(|c| c.key == p.key),
                 }
             })
             .collect()
+    }
+
+    /// The branch or folder of the worktree at `path`.
+    pub(super) fn place_of(&self, path: &Path) -> String {
+        self.tabs
+            .iter()
+            .find_map(|tab| tab.worktrees.place_of(path))
+            .unwrap_or_else(|| {
+                path.file_name()
+                    .map_or_else(String::new, |n| n.to_string_lossy().into_owned())
+            })
+    }
+
+    /// An agent picked in a `+` menu. One that is not connected is asked
+    /// about over the window, which connects it and then starts it; the one
+    /// used last starts as it did then.
+    fn start_plain(&mut self, path: PathBuf, key: &'static str) -> Task<AppMessage> {
+        let asks = self.state.last_agent.as_deref() != Some(key)
+            && self
+                .settings_page
+                .unconnected_agents()
+                .any(|p| p.key == key);
+        if !asks {
+            return self.start_agent_in(path, key);
+        }
+        let open = self.open_new_session(path);
+        let ask = self.on_new_session(new_session::Message::Agent(key));
+        Task::batch([open, ask])
     }
 
     pub(super) fn open_new_session(&mut self, path: PathBuf) -> Task<AppMessage> {
         if self.dialog.is_some() || self.settings_open {
             return Task::none();
         }
-        let place = self
-            .tabs
-            .iter()
-            .find_map(|tab| tab.worktrees.place_of(&path))
-            .unwrap_or_else(|| {
-                path.file_name()
-                    .map_or_else(String::new, |n| n.to_string_lossy().into_owned())
-            });
+        let place = self.place_of(&path);
         self.menu = None;
         self.new_session = Some(new_session::State::new(
             path,
@@ -134,6 +156,17 @@ impl App {
         }
     }
 
+    /// Starts the agent the window has just connected.
+    pub(super) fn start_connected(&mut self) -> Task<AppMessage> {
+        let start = self.new_session.as_mut().and_then(|w| w.start_connected());
+        match start {
+            Some(Output::Start { key, role }) if self.dialog.is_none() && !self.settings_open => {
+                self.start_session(key, role)
+            }
+            _ => Task::none(),
+        }
+    }
+
     pub(super) fn on_new_session(&mut self, message: new_session::Message) -> Task<AppMessage> {
         if self.dialog.is_some() || self.settings_open {
             return Task::none();
@@ -151,7 +184,8 @@ impl App {
                 self.restore_focus()
             }
             // The window stays behind Settings, for when that closes.
-            Output::ManageRoles => self.connect_agents(),
+            Output::ManageRoles => self.manage_roles(),
+            Output::Connect(key) => self.ask_agent_hook(key, true),
             Output::Start { key, role } => self.start_session(key, role),
         }
     }
@@ -163,6 +197,7 @@ impl App {
         };
         let assigned = chosen.map(|chosen| match chosen {
             Chosen::Saved(role) => Assigned::from(&role),
+            Chosen::Changed(role) => Assigned::changed(&role),
             Chosen::Written {
                 instructions,
                 keep: Some(name),
@@ -209,16 +244,8 @@ impl App {
 
     pub(super) fn on_agent_role(&mut self, message: Message) -> Task<AppMessage> {
         match message {
-            Message::NewHere => {
-                let here = self.active_tab().map(|tab| tab.repo.cwd().to_path_buf());
-                here.map_or_else(Task::none, |path| self.open_new_session(path))
-            }
-            Message::PastHere => {
-                let menu = self.active_tab().and_then(|t| t.worktrees.sessions_here());
-                menu.map_or_else(Task::none, |menu| {
-                    self.open_menu(menu.map(AppMessage::Worktrees))
-                })
-            }
+            Message::Start(path, key) => self.start_plain(path, key),
+            Message::New(path) => self.open_new_session(path),
             Message::Prepared(number, result) => {
                 let current = number == self.agent_roles.number;
                 let Some(window) = self.new_session.as_mut().filter(|_| current) else {
@@ -449,6 +476,8 @@ impl App {
             (Some(Shortcut::Quit), _) => return self.request_quit(),
             (Some(Shortcut::Escape), _) => Key::Escape,
             (Some(Shortcut::Commit), _) => Key::Start,
+            (Some(Shortcut::Undo), _) if field == Some(Control::Name) => Key::Undo,
+            (Some(Shortcut::Redo), _) if field == Some(Control::Name) => Key::Redo,
             (_, Some(nav)) => match nav.key {
                 NavKey::Tab if nav.shift => Key::Back,
                 NavKey::Tab => Key::Next,
@@ -463,107 +492,5 @@ impl App {
             _ => return Task::none(),
         };
         self.on_new_session(new_session::Message::Key(key))
-    }
-
-    /// Settings: a new role, `from` another one's text when it is a copy.
-    pub(super) fn new_role_dialog(&mut self, from: Option<&str>) -> Task<AppMessage> {
-        let roles = self.roles();
-        let from = from.and_then(|id| roles.iter().find(|r| r.id == id));
-        let (name, text) = from.map_or_else(Default::default, |role| {
-            (
-                role::free_name(&role.name, &roles),
-                role.instructions.clone(),
-            )
-        });
-        let dialog = Dialog::confirm(
-            if from.is_some() {
-                "Duplicate role"
-            } else {
-                "New role"
-            },
-            vec!["An agent started with it gets the instructions. It grants no permission.".into()],
-            "Save",
-            Purpose::SaveRole { id: None },
-        )
-        .field("Name", name, "Docs writer")
-        .area("Instructions", &text, "What the agent is to do and how");
-        self.open_dialog(dialog)
-    }
-
-    pub(super) fn edit_role_dialog(&mut self, id: &str) -> Task<AppMessage> {
-        let Some(role) = self.role(id).filter(|r| !role::is_builtin(&r.id)) else {
-            return Task::none();
-        };
-        self.confirm(
-            Confirm::change(
-                "edit-role",
-                format!("Change the role {}", role.name),
-                vec!["Agents that run now keep what they got.".into()],
-                "Save",
-                Purpose::SaveRole {
-                    id: Some(role.id.clone()),
-                },
-            )
-            .field("Name", role.name.clone(), "Name of the role")
-            .area(
-                "Instructions",
-                role.instructions.clone(),
-                "What the agent is to do and how",
-            )
-            .always(),
-        )
-    }
-
-    pub(super) fn delete_role_dialog(&mut self, id: &str) -> Task<AppMessage> {
-        let Some(role) = self.role(id).filter(|r| !role::is_builtin(&r.id)) else {
-            return Task::none();
-        };
-        self.confirm(Confirm::delete(
-            "Delete role",
-            vec![
-                format!("Delete the role {}?", role.name),
-                "Sessions started with it go on without it where their agent allows that.".into(),
-            ],
-            "Delete",
-            Purpose::DeleteRole(role.id),
-        ))
-    }
-
-    /// Why the role in the dialog cannot be saved.
-    pub(super) fn role_error(&self, purpose: &Purpose, values: &[String]) -> Option<String> {
-        let Purpose::SaveRole { id } = purpose else {
-            return None;
-        };
-        let [name, instructions] = values else {
-            return None;
-        };
-        role::check_name(name, id.as_deref(), &self.roles())
-            .and_then(|()| role::check_instructions(instructions))
-            .err()
-    }
-
-    pub(super) fn save_role_from(&mut self, id: Option<&str>, values: &[String]) {
-        let [name, instructions] = values else {
-            return;
-        };
-        let saved: Role = self.save_role(id, name, instructions);
-        self.settings_page.roles = self.roles();
-        self.flash(NoteKind::Info, format!("saved the role {}", saved.name));
-    }
-
-    /// Deletes the user's role, and takes it out of Codex's folder.
-    pub(super) fn forget_role(&mut self, id: String) -> Task<AppMessage> {
-        self.delete_role(&id);
-        self.settings_page.roles = self.roles();
-        let Some(codex) = self.role_folders().codex else {
-            return Task::none();
-        };
-        Task::future(async move {
-            let forgot = tokio::task::spawn_blocking(move || role::forget(&codex, &id)).await;
-            if let Ok(Err(error)) = forgot {
-                tracing::warn!(%error, "a deleted role's Codex profile stays");
-            }
-        })
-        .discard()
     }
 }

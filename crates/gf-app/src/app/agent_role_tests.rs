@@ -1,19 +1,21 @@
 //! Roles the user picks and keeps: the "New Session" window and Settings'
 //! list (agent_roles.rs). What agents start is in agent_message_tests.rs.
 
+use crate::widgets::text_area;
 use std::sync::Arc;
 
 use iced::widget::text_editor;
 
-use super::keyboard_tests::{chord, press};
+use super::keyboard_tests::{chord, press, strike};
 use super::ui_sweep::Ui;
 use super::*;
 use crate::features::new_session::{self, Choice};
+use crate::features::settings_view::roles;
 use crate::features::{dialog, settings_view};
-use crate::nav::Key;
+use crate::nav::{Key, Nav};
 
-fn text(text: &str) -> text_editor::Action {
-    text_editor::Action::Edit(text_editor::Edit::Paste(Arc::new(text.into())))
+fn text(text: &str) -> text_area::Action {
+    text_editor::Action::Edit(text_editor::Edit::Paste(Arc::new(text.into()))).into()
 }
 
 /// Settings and shells start work on a runtime of their own: not inside a
@@ -32,46 +34,252 @@ async fn dialog(ui: &mut Ui, message: dialog::Message) {
     let _ = ui.send(Message::Dialog(message)).await;
 }
 
+/// Opens the window for the worktree of the active tab.
+fn new_here(ui: &Ui) -> Message {
+    let here = ui.app.tabs[ui.app.active].repo.cwd().to_path_buf();
+    Message::AgentRole(agent_roles::Message::New(here))
+}
+
 async fn window(ui: &mut Ui, message: new_session::Message) {
     let _ = ui.send(Message::NewSession(message)).await;
+}
+
+async fn role(ui: &mut Ui, message: roles::Message) {
+    settings(ui, settings_view::Message::Role(message)).await;
+}
+
+/// Settings at the roles of AGENTS.
+async fn roles_page(ui: &mut Ui) {
+    let _ = ui.send(Message::Key(Shortcut::Settings)).await;
+    let tab = settings_view::AgentTab::Roles;
+    settings(ui, settings_view::Message::AgentTab(tab)).await;
 }
 
 #[test]
 fn settings_keep_change_and_delete_a_role() {
     with_ui(async |mut ui| {
-        let _ = ui.send(Message::Key(Shortcut::Settings)).await;
-        let section = settings_view::Section::Agents;
-        settings(&mut ui, settings_view::Message::Section(section)).await;
-        assert!(ui.shows("New role") && ui.shows("Duplicate"));
-        assert!(!ui.shows("Delete"), "a built-in one stays");
-
-        let copy = settings_view::Message::CopyRole("builtin-reviewer".into());
-        settings(&mut ui, copy).await;
-        dialog(&mut ui, dialog::Message::Field(0, "Tester".into())).await;
-        dialog(&mut ui, dialog::Message::Submit).await;
-        assert!(ui.app.dialog.is_some(), "the name is taken");
-        dialog(&mut ui, dialog::Message::Field(0, "Docs".into())).await;
-        dialog(&mut ui, dialog::Message::Submit).await;
-        assert!(ui.app.dialog.is_none());
+        roles_page(&mut ui).await;
+        let samples = ui.app.roles().len();
+        assert!(ui.shows("sample") && ui.shows("Delete"));
+        ui.click("Duplicate").await;
+        role(&mut ui, roles::Message::Name("Tester".into())).await;
+        assert!(ui.shows("There is a role called Tester already"));
+        chord(&mut ui, Shortcut::Save).await;
+        assert!(ui.app.state.roles.is_empty(), "the name is taken");
+        role(&mut ui, roles::Message::Name("Docs".into())).await;
+        chord(&mut ui, Shortcut::Save).await;
         let saved = ui.app.state.roles.clone();
         assert_eq!(saved.len(), 1);
         assert_eq!(saved[0].name, "Docs");
-        assert!(saved[0].instructions.contains("Review"), "the copied text");
-        let listed = &ui.app.settings_page.roles;
-        assert!(listed.iter().any(|r| r.name == "Docs"));
+        let copied = &ui.app.roles()[0].instructions;
+        assert_eq!(saved[0].instructions, *copied, "the copied text");
+        assert!(ui.shows("Saved"));
 
         let id = saved[0].id.clone();
-        settings(&mut ui, settings_view::Message::EditRole(id.clone())).await;
-        dialog(&mut ui, dialog::Message::Field(0, "Writer".into())).await;
-        dialog(&mut ui, dialog::Message::Submit).await;
-        let role = ui.app.role(&id).expect("the same role");
-        assert_eq!(role.name, "Writer");
+        role(&mut ui, roles::Message::Name("Writer".into())).await;
+        role(&mut ui, roles::Message::Save).await;
+        assert!(ui.app.dialog.is_none(), "seen, and ⌘Z goes back");
+        let kept = ui.app.role(&id).expect("the same role");
+        assert_eq!(kept.name, "Writer");
+        assert_eq!(ui.app.state.roles.len(), 1);
 
-        settings(&mut ui, settings_view::Message::DeleteRole(id.clone())).await;
+        role(&mut ui, roles::Message::Delete).await;
         assert!(ui.app.dialog.is_some(), "asked first");
         dialog(&mut ui, dialog::Message::Submit).await;
         assert!(ui.app.role(&id).is_none());
-        assert!(ui.app.settings_page.roles.iter().all(|r| r.id != id));
+        assert_eq!(ui.app.roles().len(), samples);
+    });
+}
+
+#[test]
+fn a_sample_is_changed_and_deleted_for_good() {
+    with_ui(async |mut ui| {
+        roles_page(&mut ui).await;
+        let before = ui.app.roles();
+        role(&mut ui, roles::Message::Name("Critic".into())).await;
+        role(&mut ui, roles::Message::Save).await;
+        let now = ui.app.roles();
+        assert_eq!(now.len(), before.len(), "in its place, not beside it");
+        assert_eq!((&now[0].id, &*now[0].name), (&before[0].id, "Critic"));
+        assert_eq!(now[0].instructions, before[0].instructions);
+
+        role(&mut ui, roles::Message::Delete).await;
+        assert!(ui.shows("does not come back"));
+        dialog(&mut ui, dialog::Message::Submit).await;
+        assert_eq!(ui.app.roles(), before[1..]);
+    });
+}
+
+#[test]
+fn edits_to_a_role_outlive_settings_and_hold_the_quit() {
+    with_ui(async |mut ui| {
+        roles_page(&mut ui).await;
+        chord(&mut ui, Shortcut::New).await;
+        role(&mut ui, roles::Message::Name("Docs".into())).await;
+        chord(&mut ui, Shortcut::Settings).await;
+        assert!(!ui.app.settings_open);
+        assert!(ui.flash().contains("Docs"), "{}", ui.flash());
+        let _ = ui.app.request_quit();
+        assert!(ui.shows("unsaved edits to the role Docs"));
+        dialog(&mut ui, dialog::Message::Cancel).await;
+
+        roles_page(&mut ui).await;
+        assert!(ui.shows("Write the instructions first"));
+        role(&mut ui, roles::Message::Discard).await;
+        assert!(ui.app.dialog.is_some(), "asked first");
+        dialog(&mut ui, dialog::Message::Submit).await;
+        assert_eq!(ui.app.settings_page.roles.unsaved().count(), 0);
+    });
+}
+
+#[test]
+fn the_roles_are_walked_with_the_keys() {
+    with_ui(async |mut ui| {
+        let _ = ui.send(Message::Key(Shortcut::Settings)).await;
+        let agents = settings_view::Section::Agents;
+        settings(&mut ui, settings_view::Message::Section(agents)).await;
+        let section = |ui: &Ui| ui.app.settings_page.section;
+        // From the connections to the roles, then into their list.
+        assert!(!ui.app.settings_page.shows_roles());
+        press(&mut ui, Key::Right).await;
+        assert!(ui.app.settings_page.shows_roles());
+        press(&mut ui, Key::Right).await;
+        press(&mut ui, Key::Down).await;
+        assert!(ui.app.settings_page.shows_roles());
+        press(&mut ui, Key::Char('d')).await;
+        assert!(ui.shows("Delete the role Tester?"), "the second one");
+        dialog(&mut ui, dialog::Message::Cancel).await;
+        press(&mut ui, Key::Left).await;
+        press(&mut ui, Key::Left).await;
+        assert_eq!(section(&ui), agents);
+        assert!(!ui.app.settings_page.shows_roles(), "back at the first tab");
+        press(&mut ui, Key::Down).await;
+        assert_eq!(section(&ui), settings_view::Section::Confirmations);
+    });
+}
+
+#[test]
+fn a_role_is_written_with_the_keyboard_alone() {
+    use iced::keyboard::{Key, Modifiers, key::Code, key::Named};
+    async fn named(ui: &mut Ui, name: Named, code: Code) {
+        let key = Key::Named(name);
+        strike(ui, key.clone(), key, code, Modifiers::empty()).await;
+    }
+    with_ui(async |mut ui| {
+        ui.moves_focus = true;
+        roles_page(&mut ui).await;
+        chord(&mut ui, Shortcut::New).await;
+        ui.type_in("Docs").await;
+        assert!(ui.app.pointer.field_at_key().is(roles::NAME_ID));
+        named(&mut ui, Named::Tab, Code::Tab).await;
+        ui.type_in("Brief").await;
+        assert!(ui.app.pointer.field_at_key().is(roles::TEXT_ID));
+        // Arrows are the text's there: the section stays.
+        named(&mut ui, Named::ArrowDown, Code::ArrowDown).await;
+        assert!(ui.app.settings_page.shows_roles());
+        let z = Key::Character("z".into());
+        let (cmd, shift) = (Modifiers::COMMAND, Modifiers::SHIFT);
+        strike(&mut ui, z.clone(), z.clone(), Code::KeyZ, cmd).await;
+        assert!(ui.shows("Write the instructions first"), "taken back");
+        strike(&mut ui, z.clone(), z, Code::KeyZ, cmd | shift).await;
+        chord(&mut ui, Shortcut::Save).await;
+        assert_eq!(ui.app.state.roles[0].name, "Docs");
+        assert_eq!(ui.app.state.roles[0].instructions, "Brief");
+
+        // Escape leaves the text for the list first, then Settings.
+        named(&mut ui, Named::Escape, Code::Escape).await;
+        assert!(ui.app.settings_open && ui.app.settings_page.roles.in_list);
+        named(&mut ui, Named::Escape, Code::Escape).await;
+        assert!(!ui.app.settings_open);
+    });
+}
+
+/// ⌫, ⌘Z and ⌘⇧Z in a field that holds "one two"; `text` reads it.
+async fn edit_with_the_keys(ui: &mut Ui, text: impl Fn(&Ui) -> String) {
+    use iced::keyboard::{Key, Modifiers, key::Code, key::Named};
+    let back = Key::Named(Named::Backspace);
+    let z = Key::Character("z".into());
+    let (none, cmd) = (Modifiers::empty(), Modifiers::COMMAND);
+    let undo = (&z, Code::KeyZ, cmd);
+    for ((key, code, modifiers), left) in [
+        ((&back, Code::Backspace, none), "one tw"),
+        (undo, "one two"),
+        ((&z, Code::KeyZ, cmd | Modifiers::SHIFT), "one tw"),
+        (undo, "one two"),
+        (undo, "one "),
+        (undo, ""),
+        (undo, ""),
+    ] {
+        strike(ui, key.clone(), key.clone(), code, modifiers).await;
+        assert_eq!(text(ui), left, "{key:?} {modifiers:?}");
+    }
+}
+
+#[test]
+fn text_is_deleted_and_taken_back_with_the_keys() {
+    use iced::keyboard::{Key, Modifiers, key::Code, key::Named};
+    with_ui(async |mut ui| {
+        ui.moves_focus = true;
+        // The role's fields in Settings.
+        roles_page(&mut ui).await;
+        chord(&mut ui, Shortcut::New).await;
+        let name = |ui: &Ui| ui.app.settings_page.roles.written().0.to_owned();
+        let instructions = |ui: &Ui| ui.app.settings_page.roles.written().1.to_owned();
+        ui.type_in("one two").await;
+        edit_with_the_keys(&mut ui, name).await;
+        let tab = Key::Named(Named::Tab);
+        strike(&mut ui, tab.clone(), tab, Code::Tab, Modifiers::empty()).await;
+        ui.type_in("one two").await;
+        edit_with_the_keys(&mut ui, instructions).await;
+
+        // The app's own ⌘ keys leave no letter behind.
+        ui.type_in("one two").await;
+        let s = Key::Character("s".into());
+        strike(&mut ui, s.clone(), s, Code::KeyS, Modifiers::COMMAND).await;
+        assert_eq!(instructions(&ui), "one two");
+        #[cfg(target_os = "macos")]
+        for (modifiers, left) in [(Modifiers::ALT, "one "), (Modifiers::COMMAND, "")] {
+            let back = Key::Named(Named::Backspace);
+            strike(&mut ui, back.clone(), back, Code::Backspace, modifiers).await;
+            assert_eq!(instructions(&ui), left);
+        }
+        chord(&mut ui, Shortcut::Settings).await;
+
+        // Those of New Session.
+        ui.app.settings_page.agents = vec![super::agent_message_tests::row("claude")];
+        let _ = ui.send(new_here(&ui)).await;
+        window(&mut ui, new_session::Message::Role(Choice::Written)).await;
+        let written = |ui: &Ui| {
+            let window = ui.app.new_session.as_ref().expect("open");
+            let (name, instructions) = window.written_text();
+            (name.to_owned(), instructions.to_owned())
+        };
+        ui.type_in("one two").await;
+        edit_with_the_keys(&mut ui, |ui| written(ui).1).await;
+        window(&mut ui, new_session::Message::Keep).await;
+        ui.type_in("one two").await;
+        edit_with_the_keys(&mut ui, |ui| written(ui).0).await;
+    });
+}
+
+#[test]
+fn the_window_leads_to_the_roles_or_to_the_agents_it_lacks() {
+    with_ui(async |mut ui| {
+        for found in [true, false] {
+            let all = gf_agent::provider::ALL.into_iter().map(|p| {
+                let row = super::agent_message_tests::row(p.key);
+                settings_view::AgentRow { found, ..row }
+            });
+            ui.app.settings_page.agents = all.collect();
+            let _ = ui.send(new_here(&ui)).await;
+            window(&mut ui, new_session::Message::ManageRoles).await;
+            assert!(ui.app.settings_open);
+            let agents = settings_view::Section::Agents;
+            assert_eq!(ui.app.settings_page.section, agents);
+            assert_eq!(ui.app.settings_page.shows_roles(), found);
+            chord(&mut ui, Shortcut::Escape).await;
+            window(&mut ui, new_session::Message::Cancel).await;
+        }
     });
 }
 
@@ -79,9 +287,7 @@ fn settings_keep_change_and_delete_a_role() {
 fn the_window_holds_start_back_until_a_written_role_is_complete() {
     with_ui(async |mut ui| {
         ui.app.settings_page.agents = vec![super::agent_message_tests::row("claude")];
-        let _ = ui
-            .send(Message::AgentRole(agent_roles::Message::NewHere))
-            .await;
+        let _ = ui.send(new_here(&ui)).await;
         assert!(ui.app.new_session.is_some());
         window(&mut ui, new_session::Message::Role(Choice::Written)).await;
         window(&mut ui, new_session::Message::Start).await;
@@ -104,17 +310,48 @@ fn the_window_holds_start_back_until_a_written_role_is_complete() {
     });
 }
 
+#[cfg(target_os = "macos")]
+#[test]
+fn the_menus_start_the_last_agent_with_enter_and_no_role() {
+    use super::agent_message_tests::stand_in;
+    with_ui(async |mut ui| {
+        let row = super::agent_message_tests::row;
+        ui.app.settings_page.agents = vec![row("claude"), row("codex")];
+        ui.app.state.last_agent = Some("codex".into());
+        let main = ui.app.tabs[0].repo.cwd().to_path_buf();
+        let card = crate::features::worktrees::Message::StartAgentAt(main);
+        for open in [Message::NewMenu, Message::Worktrees(card)] {
+            let _ = ui.send(open).await;
+            let menu = ui.app.menu.as_ref().expect("a menu");
+            assert_eq!(menu.chosen(), Some("Codex"));
+            let labels = menu.labels();
+            for listed in ["Claude Code", "Codex", "session as a role…"] {
+                assert!(labels.iter().any(|l| l == listed), "{labels:?}");
+            }
+        }
+        let (_bin, run) = stand_in("codex");
+        ui.app.agent_starts.stand_in = Some(run);
+        let enter = super::focus::KeyInput {
+            shortcut: None,
+            menu: Some(crate::features::context_menu::Key::Enter),
+            nav: Some(Nav::plain(Key::Enter)),
+            chord: None,
+        };
+        let _ = ui.send(Message::KeyInput(enter)).await;
+        assert!(ui.app.new_session.is_none(), "no window");
+        assert!(ui.app.tabs[0].terminal.has_shells(), "started at once");
+    });
+}
+
 #[test]
 fn the_window_is_worked_with_the_keys() {
     with_ui(async |mut ui| {
         ui.app.settings_page.agents = vec![super::agent_message_tests::row("claude")];
-        let _ = ui
-            .send(Message::AgentRole(agent_roles::Message::NewHere))
-            .await;
-        // To Role, its list, and down to "Write your own…".
-        for key in [Key::Tab, Key::Space]
-            .into_iter()
-            .chain([Key::Down; 4])
+        let _ = ui.send(new_here(&ui)).await;
+        // It opens on Role: its list, and past the roles to "Write your own…".
+        let down = ui.app.roles().len() + 1;
+        for key in std::iter::once(Key::Space)
+            .chain(std::iter::repeat_n(Key::Down, down))
             .chain([Key::Enter])
         {
             press(&mut ui, key).await;
@@ -178,9 +415,7 @@ mod shells {
             ui.app.settings_page.agents = vec![row("claude")];
             let (_bin, run) = stand_in("claude");
             ui.app.agent_starts.stand_in = Some(run);
-            let _ = ui
-                .send(Message::AgentRole(agent_roles::Message::NewHere))
-                .await;
+            let _ = ui.send(new_here(&ui)).await;
             let reviewer = Choice::Saved("builtin-reviewer".into());
             window(&mut ui, new_session::Message::Role(reviewer)).await;
             window(&mut ui, new_session::Message::Start).await;
@@ -209,9 +444,7 @@ mod shells {
             ui.app.settings_page.agents = vec![row("antigravity")];
             let (_bin, run) = stand_in("agy");
             ui.app.agent_starts.stand_in = Some(run);
-            let _ = ui
-                .send(Message::AgentRole(agent_roles::Message::NewHere))
-                .await;
+            let _ = ui.send(new_here(&ui)).await;
             window(&mut ui, new_session::Message::Role(Choice::Written)).await;
             window(
                 &mut ui,
@@ -234,15 +467,38 @@ mod shells {
     }
 
     #[test]
+    fn a_role_changed_in_the_window_reaches_the_agent_and_not_the_settings() {
+        with_ui(async |mut ui| {
+            ui.app.settings_page.agents = vec![row("antigravity")];
+            let (_bin, run) = stand_in("agy");
+            ui.app.agent_starts.stand_in = Some(run);
+            let docs = ui.app.save_role(None, "Docs", "Write the docs.");
+            let _ = ui.send(new_here(&ui)).await;
+            let pick = Choice::Saved(docs.id.clone());
+            window(&mut ui, new_session::Message::Role(pick)).await;
+            let more = new_session::Message::Instructions(text("Only the tests. "));
+            window(&mut ui, more).await;
+            assert!(ui.shows("Changed for this session only"));
+            window(&mut ui, new_session::Message::Start).await;
+            until(&mut ui, "the role", |ui| {
+                let shell = ui.app.tabs[0].terminal.id().expect("a shell");
+                let screen = ui.app.tabs[0].terminal.screen_text(shell);
+                screen.contains("Only the tests.")
+            })
+            .await;
+            assert_eq!(card_role(&ui), Some("Docs"));
+            assert_eq!(ui.app.role(&docs.id), Some(docs), "the role stays");
+        });
+    }
+
+    #[test]
     fn a_role_is_not_typed_to_another_agent_in_the_shell() {
         with_ui(async |mut ui| {
             ui.app.settings_page.agents = vec![row("antigravity")];
             // Claude holds the shell where Antigravity was to start.
             let (_bin, run) = stand_in("claude");
             ui.app.agent_starts.stand_in = Some(run);
-            let _ = ui
-                .send(Message::AgentRole(agent_roles::Message::NewHere))
-                .await;
+            let _ = ui.send(new_here(&ui)).await;
             let reviewer = Choice::Saved("builtin-reviewer".into());
             window(&mut ui, new_session::Message::Role(reviewer)).await;
             window(&mut ui, new_session::Message::Start).await;
@@ -267,13 +523,18 @@ mod shells {
             return;
         };
         std::fs::create_dir_all(&dir).expect("shot dir");
-        for theme in ["studio-dark", "studio-light"] {
+        for theme in ["studio-dark", "studio-light", "dark"] {
             with_ui(async |mut ui| {
                 ui.app.set_theme(theme);
-                let mut missing = row("antigravity");
+                let hook = || {
+                    let none = gf_agent::install::HookState::Absent;
+                    crate::features::settings_view::Probe::Known(none)
+                };
+                let (mut missing, mut unconnected) = (row("antigravity"), row("copilot"));
                 missing.found = false;
-                missing.hook = crate::features::settings_view::Probe::Checking;
-                ui.app.settings_page.agents = vec![row("claude"), row("codex"), missing];
+                (missing.hook, unconnected.hook) = (hook(), hook());
+                ui.app.settings_page.agents =
+                    vec![row("claude"), row("codex"), unconnected, missing];
                 let (_bin, run) = stand_in("claude");
                 ui.app.agent_starts.stand_in = Some(run);
                 let shot = |ui: &mut Ui, name: &str| {
@@ -282,15 +543,20 @@ mod shells {
                 };
                 let _ = ui.send(Message::NewMenu).await;
                 shot(&mut ui, "plus-menu");
+                let main = ui.app.tabs[0].repo.cwd().to_path_buf();
+                let start = crate::features::worktrees::Message::StartAgentAt(main);
+                let _ = ui.send(Message::Worktrees(start)).await;
+                shot(&mut ui, "card-menu");
                 let _ = ui.send(Message::Key(Shortcut::Escape)).await;
-                let _ = ui
-                    .send(Message::AgentRole(agent_roles::Message::NewHere))
-                    .await;
+                let _ = ui.send(new_here(&ui)).await;
                 shot(&mut ui, "window");
                 let toggle = new_session::Message::Toggle(new_session::Control::Agent);
                 window(&mut ui, toggle).await;
                 shot(&mut ui, "window-agents");
-                window(&mut ui, new_session::Message::CloseList).await;
+                window(&mut ui, new_session::Message::Agent("copilot")).await;
+                shot(&mut ui, "window-unconnected");
+                dialog(&mut ui, dialog::Message::Cancel).await;
+                window(&mut ui, new_session::Message::Agent("claude")).await;
                 let toggle = new_session::Message::Toggle(new_session::Control::Role);
                 window(&mut ui, toggle).await;
                 shot(&mut ui, "window-roles");
@@ -304,19 +570,36 @@ mod shells {
                 let reviewer = Choice::Saved("builtin-reviewer".into());
                 window(&mut ui, new_session::Message::Role(reviewer)).await;
                 shot(&mut ui, "window-reviewer");
+                let more = new_session::Message::Instructions(text("Only the tests. "));
+                window(&mut ui, more).await;
+                shot(&mut ui, "window-reviewer-changed");
                 window(&mut ui, new_session::Message::Start).await;
                 until(&mut ui, "the card", |ui| card_role(ui) == Some("Reviewer")).await;
                 let trees = worktrees::RefsMode::Worktrees;
                 let _ = ui.send(Message::RefsMode(trees)).await;
                 shot(&mut ui, "card");
                 let _ = ui.send(Message::Key(Shortcut::Settings)).await;
-                let section = settings_view::Section::Agents;
-                settings(&mut ui, settings_view::Message::Section(section)).await;
-                let copy = settings_view::Message::CopyRole("builtin-tester".into());
-                settings(&mut ui, copy).await;
-                shot(&mut ui, "new-role");
-                dialog(&mut ui, dialog::Message::Submit).await;
-                shot(&mut ui, "settings");
+                let agents = settings_view::Section::Agents;
+                settings(&mut ui, settings_view::Message::Section(agents)).await;
+                shot(&mut ui, "settings-agents");
+                let tab = settings_view::AgentTab::Roles;
+                settings(&mut ui, settings_view::Message::AgentTab(tab)).await;
+                shot(&mut ui, "roles-samples");
+                role(&mut ui, roles::Message::New).await;
+                shot(&mut ui, "roles-new");
+                let docs = "Keep the documents true to the code.\n\nRead both first.";
+                role(&mut ui, roles::Message::Name("Docs writer".into())).await;
+                role(&mut ui, roles::Message::Text(text(docs))).await;
+                role(&mut ui, roles::Message::Save).await;
+                shot(&mut ui, "roles-saved");
+                role(&mut ui, roles::Message::Duplicate).await;
+                role(&mut ui, roles::Message::Name("Tester".into())).await;
+                shot(&mut ui, "roles-name-taken");
+                let docs = ui.app.state.roles[0].id.clone();
+                let pick = roles::Pick::Kept(docs);
+                role(&mut ui, roles::Message::Pick(pick)).await;
+                role(&mut ui, roles::Message::Text(text("Be brief. "))).await;
+                shot(&mut ui, "roles-edited");
             });
         }
     }

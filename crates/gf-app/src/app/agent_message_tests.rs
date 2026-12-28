@@ -283,7 +283,9 @@ fn text_that_is_deleted_again_holds_nothing_back() {
 }
 
 /// A line that runs `cat` as a program called `name`, at the empty prompt
-/// of an agent, and the folder that program is in.
+/// of an agent, and the folder that program is in. Unlike an agent it reads by
+/// the line, and a terminal never hands it one of more than 1 KiB: a role or a
+/// message typed to it has to be shorter, which gf's sample roles are not.
 #[cfg(target_os = "macos")]
 pub(super) fn stand_in(name: &str) -> (tempfile::TempDir, String) {
     let bin = tempfile::tempdir().expect("folder");
@@ -635,7 +637,7 @@ async fn enabling_an_agent_enables_its_messages_too() {
     ui.app.settings.confirm.skip("agent-hook");
     let _ = ui.send(set(true)).await;
     assert_eq!(read(), "model = \"m\"\n", "asked first");
-    assert!(ui.shows("list_agents, send_message"));
+    assert!(ui.shows("message and start other agents without asking you"));
     let _ = ui.send(Message::Dialog(dialog::Message::Submit)).await;
     let placed = ui.app.paths.data_dir().join("bin").join("gf-agent-mcp");
     assert!(placed.is_file());
@@ -701,7 +703,7 @@ async fn settings_offer_to_allow_the_tools_that_are_not() {
 
     std::fs::write(&settings, "{\"model\": \"m\"}").expect("settings");
     ui.click("Allow").await;
-    assert!(!ui.shows("Add gf's hook"), "the hook is there");
+    assert!(ui.shows("Adds what gf is missing"), "the hook is there");
     let _ = ui.send(Message::Dialog(dialog::Message::Submit)).await;
     let text = std::fs::read_to_string(&settings).expect("settings");
     assert!(
@@ -1110,7 +1112,8 @@ mod starts {
             let Reply::Refused(why) = unknown else {
                 panic!("{unknown:?}");
             };
-            assert!(why.contains("Reviewer, Tester, Implementer"), "{why}");
+            let roles: Vec<_> = two.ui.app.roles().iter().map(|r| r.name.clone()).collect();
+            assert!(why.contains(&roles.join(", ")), "{why}");
             assert_eq!(two.ui.app.tabs.len(), 1, "no worktree for it");
 
             done(
@@ -1156,8 +1159,9 @@ mod starts {
             two.ui.app.settings_page.agents.push(row("antigravity"));
             let (_bin, run) = stand_in("agy");
             two.ui.app.agent_starts.stand_in = Some(run);
+            two.ui.app.save_role(None, "Docs", "Write the docs.");
             done(
-                two.ask("claude", start_as("fix/a", "antigravity", "Tester"))
+                two.ask("claude", start_as("fix/a", "antigravity", "Docs"))
                     .await,
             );
             let shell = two.started("fix-a");
@@ -1165,7 +1169,7 @@ mod starts {
             two.wake_until(shell, "its task", |two| two.messages(shell) == 2)
                 .await;
             let text = two.screen(shell);
-            let role = text.find("startedyouwiththeroleTester").expect("the role");
+            let role = text.find("startedyouwiththeroleDocs").expect("the role");
             let task = text.find("Fixthetotals").expect("the task");
             assert!(role < task, "{text}");
             assert_eq!(text.matches("</gf-message>").count(), 2, "{text}");

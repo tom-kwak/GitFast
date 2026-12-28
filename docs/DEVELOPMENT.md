@@ -95,6 +95,8 @@ git 실행은 모두 `GitRunner`를 거칩니다(로그, 취소, 진행률, 에�
    | 일반 글자 | `widgets::mono` / `dim` / `colored`. Studio에서는 가변폭이므로 **공백으로 열을 맞추지 않습니다** |
    | 항상 고정폭인 글자(코드, 해시, 줄 번호, 명령 출력, 행 앞의 상태 문자) | `widgets::code` |
    | 입력창 글꼴 | `.font(widgets::text_font(t))` |
+   | 여러 줄 입력칸 | `widgets::text_area`(되돌리기, 단어·줄 지우기 포함). iced `text_editor`를 직접 쓰지 않습니다 |
+   | 한 줄 입력칸 | `text_input`을 `widgets::withhold`로 감쌉니다. 감싸지 않으면 ⌘Z가 `z`를 입력합니다 |
    | 문자 아이콘(`⇣ pull`, `▾`) | `widgets::label` / `icon_text` / `glyph`. Look에 따라 선 아이콘이 됩니다(`widgets/icon.rs`) |
    | 버튼 | `text_button` / `danger_button` / `icon_button`, 화면의 주 동작 하나는 `primary_button`, diff 줄 안은 `inline_button`, 툴바·탭 바·상태줄은 `toolbar_button` |
    | 이름으로 시작하는 버튼(브랜치, 서버) | `named_button`. 다른 버튼은 Studio에서 첫 글자가 대문자가 됩니다 |
@@ -172,7 +174,7 @@ git 실행은 모두 `GitRunner`를 거칩니다(로그, 취소, 진행률, 에�
    - `Confirm::change`(노랑): 작업 트리·HEAD·원격을 바꾸는 작업(checkout, stash apply/pop, amend, 태그 push). 무엇이 바뀌고 되돌릴 수 있는지 적습니다. "다시 묻지 않기"가 있고 `:confirm reset`으로 되돌립니다.
    - 이번에 잃을 것이 없으면 `.skip_if(..)`로 묻지 않습니다(여전히 `confirm`을 거침). 예: HEAD가 브랜치에 있고 진행 중인 작업과 변경이 없을 때의 로컬 브랜치 checkout. 원격 브랜치 checkout은 브랜치를 새로 만들므로 항상 확인합니다.
    - Pull은 fast-forward면 바로 실행하고, 갈라졌거나 로컬 파일과 겹치면 확인합니다. Push는 바로 실행하고, 거절이 예상되거나 원격 ref를 강제로 바꾸는 설정이면 확인합니다.
-   - 확인하지 않음: stage/unstage, 사용자가 프롬프트에 직접 입력한 git 명령, 결과를 미리 보여 주고 ⌘Z로 되돌릴 수 있는 작업(충돌 해결기의 `save & stage`, 파일 보기의 `save`), 사용자가 직접 쓴 글을 PR/MR로 보내는 것(댓글·리뷰).
+   - 확인하지 않음: stage/unstage, 사용자가 프롬프트에 직접 입력한 git 명령, 결과를 미리 보여 주고 ⌘Z로 되돌릴 수 있는 작업(충돌 해결기의 `save & stage`, 파일 보기와 Settings 역할의 `save`), 사용자가 직접 쓴 글을 PR/MR로 보내는 것(댓글·리뷰).
 6. **상태 유지**: 탭 전환·새로고침 후에도 선택, 스크롤, 접힘을 유지하고 재시작하면 탭을 복원합니다.
 7. **큰 클릭 영역**: 행 전체를 클릭할 수 있고 hover를 표시합니다.
 8. **익숙한 관례**: 플랫폼 단축키, git 용어 그대로, 색 의미 일관.

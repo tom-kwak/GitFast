@@ -78,6 +78,7 @@ mod request_tests;
 #[cfg(test)]
 mod request_write_tests;
 mod reveal;
+mod role_settings;
 mod roles;
 mod settings;
 pub mod stall;
@@ -1114,7 +1115,7 @@ impl App {
             Message::AgentHooks(rows) => {
                 self.settings_page.agents = rows;
                 self.refresh_new_session();
-                Task::none()
+                self.start_connected()
             }
             Message::AgentHookApplied(key, install, result) => {
                 self.agent_hook_applied(key, install, result)
@@ -1346,8 +1347,7 @@ impl App {
                 | worktrees::Message::Agent(_)
                 | worktrees::Message::CopyName(..)
                 | worktrees::Message::Unfold(_)
-                | worktrees::Message::StartAgentAt(_)
-                | worktrees::Message::NewSessionAt(_),
+                | worktrees::Message::StartAgentAt(_),
             ) if self
                 .worktree_shown
                 .is_some_and(|at| at.elapsed() < sidebar::DOUBLE_CLICK) =>

@@ -236,6 +236,63 @@ mod tests {
     }
 
     #[tokio::test]
+    async fn the_new_session_window_connects_the_agent_it_starts() {
+        use crate::features::new_session::Message as Window;
+
+        let home = tempfile::tempdir().expect("home");
+        let mut ui = with_installed(home.path(), &["codex"]).await;
+        let open = ui.app.open_new_session(home.path().into());
+        let _ = ui.finish(open).await;
+        assert!(ui.shows("New Session") && !ui.shows("ot connected"));
+        let config = home.path().join(".codex/config.toml");
+
+        // Picked: asked. Cancelled: back in the window, with nothing changed.
+        let _ = ui.send(Message::NewSession(Window::Agent("codex"))).await;
+        assert!(ui.shows("Connect Codex"), "asked first");
+        let _ = ui.send(Message::Dialog(dialog::Message::Cancel)).await;
+        assert!(ui.shows("New Session") && !config.exists());
+
+        // One that fails says so in the window, which covers the status line.
+        let bridge = home.path().join("gf-agent-hook");
+        std::fs::remove_file(&bridge).expect("remove");
+        let _ = ui.send(Message::NewSession(Window::Agent("codex"))).await;
+        let _ = ui.send(Message::Dialog(dialog::Message::Submit)).await;
+        assert!(ui.shows("⚠ Codex: "));
+
+        std::fs::write(&bridge, "gf-agent-hook").expect("shipped");
+        let _ = ui.send(Message::NewSession(Window::Agent("codex"))).await;
+        let _ = ui.send(Message::Dialog(dialog::Message::Submit)).await;
+        assert!(config.exists());
+        // Connect was the yes to starting it, too.
+        assert!(ui.app.new_session.is_none(), "it starts at once");
+
+        // Connected: picking it asks nothing, and does not start it.
+        let open = ui.app.open_new_session(home.path().into());
+        let _ = ui.finish(open).await;
+        let _ = ui.send(Message::NewSession(Window::Agent("codex"))).await;
+        assert!(ui.app.dialog.is_none() && ui.app.new_session.is_some());
+    }
+
+    #[tokio::test]
+    async fn an_agent_picked_in_a_menu_is_asked_about_until_it_was_used() {
+        use crate::app::agent_roles::Message as Role;
+
+        let home = tempfile::tempdir().expect("home");
+        let mut ui = with_installed(home.path(), &["codex"]).await;
+        let start = Message::AgentRole(Role::Start(home.path().into(), "codex"));
+        let _ = ui.send(start.clone()).await;
+        assert!(ui.shows("Connect Codex"), "asked first");
+        // Cancelled: the window can start it as it is.
+        let _ = ui.send(Message::Dialog(dialog::Message::Cancel)).await;
+        let window = ui.app.new_session.take().expect("the window");
+        assert_eq!(window.agent(), Some("codex"));
+
+        ui.app.state.last_agent = Some("codex".into());
+        let _ = ui.send(start).await;
+        assert!(ui.app.dialog.is_none() && ui.app.new_session.is_none());
+    }
+
+    #[tokio::test]
     async fn a_failure_is_told_and_the_banner_stays() {
         let home = tempfile::tempdir().expect("home");
         let mut ui = with_installed(home.path(), &["codex"]).await;

@@ -450,18 +450,16 @@ impl App {
         self.refresh_agent_cards();
         let left = self
             .active_tab()
-            .and_then(|tab| tab.worktrees.sessions_menu(path));
-        match left {
-            Some(menu) => {
-                let menu = menu.map(Message::Worktrees);
-                self.menu = Some(match at {
-                    Some(at) => context_menu::State::open(at, menu),
-                    None => context_menu::State::centered(menu),
-                });
-                Task::none()
-            }
-            None => self.restore_focus(),
+            .is_some_and(|tab| tab.worktrees.has_sessions(path));
+        if !left {
+            return self.restore_focus();
         }
+        let menu = self.start_menu(path);
+        self.menu = Some(match at {
+            Some(at) => context_menu::State::open(at, menu),
+            None => context_menu::State::centered(menu),
+        });
+        Task::none()
     }
 }
 

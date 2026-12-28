@@ -23,6 +23,7 @@ pub mod selectable_text;
 pub mod shift;
 pub mod spin;
 pub mod splitter;
+pub mod text_area;
 pub mod trailing;
 pub mod virtual_list;
 pub mod withhold;

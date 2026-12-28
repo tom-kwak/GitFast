@@ -10,6 +10,10 @@ use toml_edit::DocumentMut;
 
 use crate::mail::harmless;
 
+mod samples;
+
+pub use samples::{is_sample, is_untouched_sample, samples};
+
 /// The tag around a role that gf types as a message.
 pub const TAG: &str = "gf-role";
 
@@ -26,59 +30,12 @@ pub const MAX_INSTRUCTIONS: usize = 8 << 10;
 /// Longest one-line summary, in characters.
 const SUMMARY: usize = 100;
 
-/// Start of the ids of the roles that come with gf.
-const BUILTIN_ID: &str = "builtin-";
-
 /// A named role. Its id stays when it is renamed or edited.
 #[derive(Debug, Clone, PartialEq, Eq)]
 pub struct Role {
     pub id: String,
     pub name: String,
     pub instructions: String,
-}
-
-/// The roles that come with gf: id, name, instructions. The first line says
-/// what the role is for.
-const BUILTIN: [(&str, &str, &str); 3] = [
-    (
-        "builtin-reviewer",
-        "Reviewer",
-        "Review changes for bugs and risks, and report them without fixing them.\n\n\
-         Read the change and the code around it. Look for wrong behaviour, unhandled cases, \
-         broken rules of the project and missing tests. Report each finding with its file and \
-         line, why it is a problem and how you know; say which findings you checked and which \
-         you only suspect. Do not edit files unless the user asks you to.",
-    ),
-    (
-        "builtin-tester",
-        "Tester",
-        "Check that the change works, and add the tests that are missing.\n\n\
-         Find out how the project is built and tested and run that first. Try the normal use, \
-         the edges and the failures. Write tests in the style the project has. When something \
-         is broken, show how to reproduce it; change the code under test only when the user \
-         asks you to.",
-    ),
-    (
-        "builtin-implementer",
-        "Implementer",
-        "Build what is asked, completely, with tests.\n\n\
-         Read the code and the project's rules before you write. Keep to what was asked and to \
-         the style around it. Add tests for new behaviour, run the project's checks, and say \
-         plainly what you could not verify.",
-    ),
-];
-
-/// The roles that come with gf. They can be copied, not changed.
-pub fn builtin() -> impl Iterator<Item = Role> {
-    BUILTIN.iter().map(|(id, name, instructions)| Role {
-        id: (*id).to_owned(),
-        name: (*name).to_owned(),
-        instructions: (*instructions).to_owned(),
-    })
-}
-
-pub fn is_builtin(id: &str) -> bool {
-    id.starts_with(BUILTIN_ID)
 }
 
 /// The role called `name`, whatever its case.
@@ -167,7 +124,7 @@ pub fn summary(instructions: &str) -> String {
 /// instructions are those it got, whatever became of the role since.
 #[derive(Debug, Clone, PartialEq, Eq, Serialize, Deserialize)]
 pub struct Assigned {
-    /// The saved or built-in role; `None` for one written for this session.
+    /// The role it was; `None` for one written for this session.
     #[serde(default, skip_serializing_if = "Option::is_none")]
     pub id: Option<String>,
     #[serde(default, skip_serializing_if = "Option::is_none")]
@@ -182,6 +139,15 @@ impl Assigned {
             id: None,
             name: None,
             instructions: instructions.trim().to_owned(),
+        }
+    }
+
+    /// `role` with instructions changed for one session. Without its id, so
+    /// that going on with the session keeps them.
+    pub fn changed(role: &Role) -> Self {
+        Self {
+            name: Some(role.name.clone()),
+            ..Self::written(&role.instructions)
         }
     }
 
@@ -519,7 +485,7 @@ mod tests {
     use super::*;
 
     fn reviewer() -> Role {
-        builtin().next().expect("a built-in role")
+        samples().next().expect("a sample")
     }
 
     fn folders(dir: &Path) -> Folders {
@@ -539,10 +505,10 @@ mod tests {
 
     #[test]
     fn names_are_checked_against_the_other_roles() {
-        let roles: Vec<Role> = builtin().chain([saved("x")]).collect();
+        let roles: Vec<Role> = samples().chain([saved("x")]).collect();
         assert!(check_name("Writer", None, &roles).is_ok());
         assert!(check_name("  ", None, &roles).is_err());
-        assert!(check_name("REVIEWER", None, &roles).is_err(), "a built-in");
+        assert!(check_name("REVIEWER", None, &roles).is_err(), "a sample");
         assert!(check_name("docs", None, &roles).is_err());
         assert!(check_name("docs", Some("r1"), &roles).is_ok(), "its own");
         assert!(check_name(&"x".repeat(MAX_NAME + 1), None, &roles).is_err());
@@ -553,7 +519,7 @@ mod tests {
 
     #[test]
     fn a_copy_gets_a_free_name() {
-        let mut roles: Vec<Role> = builtin().collect();
+        let mut roles: Vec<Role> = samples().collect();
         assert_eq!(free_name("Reviewer", &roles), "Reviewer copy");
         roles.push(Role {
             name: "Reviewer copy".into(),
@@ -572,7 +538,7 @@ mod tests {
         assert_eq!(made.give.args[0], "--append-system-prompt-file");
         let text = std::fs::read_to_string(&made.give.args[1]).expect("file");
         assert!(text.starts_with("# Your role: Reviewer"));
-        assert!(text.contains("report them without fixing them"));
+        assert!(text.contains(&role.instructions));
         assert_eq!(made.holds, Some(role));
     }
 

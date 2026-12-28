@@ -405,8 +405,6 @@ pub enum Message {
     Act(Action),
     /// The card's `+`: select the card, then [`Action::Start`].
     StartAgentAt(PathBuf),
-    /// Open the "New Session" window for the tree at this path.
-    NewSessionAt(PathBuf),
     /// Continue a session of agent `key` in the tree at `path`.
     Resume {
         path: PathBuf,
@@ -458,10 +456,9 @@ pub enum Action {
     CopyName,
     /// Show what that agent's last turn changed.
     AgentTurn,
-    /// The menu of its past agent sessions, to continue one.
+    /// [`Self::Start`] where there are past agent sessions to continue.
     Sessions,
-    /// A new session or an earlier one: their menu, or the window at once
-    /// where there is none to continue.
+    /// The menu of the agents to start and the sessions to continue.
     Start,
     /// The window that starts an agent with a role.
     NewSession,
@@ -491,6 +488,8 @@ pub enum Output {
     Terminal(PathBuf),
     /// Show this shell: the AI agent working in the tree runs there.
     Agent(u64),
+    /// Offer the agents to start in the tree at this path, and its sessions.
+    Start(PathBuf),
     /// Open the "New Session" window for the tree at this path.
     NewSession(PathBuf),
     /// Continue `session` of agent `key` in the tree at `path`, or show the
@@ -1036,34 +1035,15 @@ impl State {
         self.sessions.get(path).map_or(&[], Vec::as_slice)
     }
 
-    /// [`Self::sessions_menu`] of the tab's own tree.
-    pub fn sessions_here(&self) -> Option<Menu<Message>> {
-        let card = self.cards.iter().find(|c| c.current)?;
-        self.sessions_menu(&card.tree.path)
+    /// Whether the tree at `path` has sessions that can go on.
+    pub fn has_sessions(&self, path: &Path) -> bool {
+        !self.sessions_in(path).is_empty()
     }
 
-    /// The sessions of the tree at `path` that can go on, after a new one;
-    /// `None` without any.
-    pub fn sessions_menu(&self, path: &Path) -> Option<Menu<Message>> {
-        let card = self.card_at(path)?;
-        let past = self.sessions_in(path);
-        if past.is_empty() {
-            return None;
-        }
-        let mut entries = vec![
-            Entry::item(
-                'w',
-                "New Session",
-                "choose the agent and the role it starts with",
-                Message::NewSessionAt(path.to_owned()),
-            )
-            .glyph("+"),
-        ];
-        entries.extend(sessions::recent(path, past));
-        Some(Menu {
-            title: format!("Sessions in {}", card.name()),
-            entries,
-        })
+    /// The menu entries that go on with those sessions, below `above`
+    /// numbered ones.
+    pub fn past_sessions(&self, path: &Path, above: usize) -> Vec<Entry<Message>> {
+        sessions::recent(path, self.sessions_in(path), above)
     }
 
     /// Takes the AI agents in gf's shells. Returns whether a card changed.
@@ -1084,6 +1064,7 @@ impl State {
         self.on_cards.get(path).map(agents::OnCard::main)
     }
 
+    #[cfg(test)]
     fn card_at(&self, path: &Path) -> Option<&Card> {
         self.cards.iter().find(|c| c.tree.path == path)
     }
@@ -1180,17 +1161,9 @@ impl State {
                     None => Output::Unnamed(agent.unnamed()),
                 }
             }
-            Action::Start if !readable => return None,
-            Action::Start => match self.sessions_menu(&path) {
-                Some(menu) => Output::Menu { show: None, menu },
-                None => Output::NewSession(path),
-            },
+            Action::Start if readable => Output::Start(path),
             Action::NewSession if readable => Output::NewSession(path),
-            Action::Sessions if !readable => return None,
-            Action::Sessions => Output::Menu {
-                show: None,
-                menu: self.sessions_menu(&path)?,
-            },
+            Action::Sessions if readable && self.has_sessions(&path) => Output::Start(path),
             Action::AgentTurn => {
                 let agent = self.agent_here()?;
                 let (from, to) = agent.turn.clone()?;
@@ -1336,8 +1309,14 @@ impl State {
             Action::Agent,
         );
         add(
+            's',
+            "start agent…",
+            "choose one, or continue an earlier session",
+            Action::Start,
+        );
+        add(
             'w',
-            "New Session",
+            "session as a role…",
             "choose the agent and the role it starts with",
             Action::NewSession,
         );
@@ -1346,12 +1325,6 @@ impl State {
             "view agent's last turn",
             "the files its last answer changed",
             Action::AgentTurn,
-        );
-        add(
-            'r',
-            "agent sessions…",
-            "continue an earlier session of an agent",
-            Action::Sessions,
         );
         let reveal = format!("reveal in {}", crate::platform::FILE_MANAGER);
         add('f', &reveal, "show the folder", Action::Reveal);
@@ -1612,9 +1585,9 @@ impl State {
         let busy = self.on_cards.contains_key(&c.tree.path);
         let key = if busy { "s" } else { "a" };
         let start_hint = if self.sessions_in(&c.tree.path).is_empty() {
-            format!("New Session in this worktree · {key}")
+            format!("start an agent in this worktree · {key}")
         } else {
-            format!("New Session, or continue an earlier one · {key}")
+            format!("start an agent, or continue an earlier session · {key}")
         };
         // On the third line, whose text stays clear of it.
         let end = |lit: bool| {
@@ -2170,7 +2143,6 @@ impl Feature for State {
                 let start = self.output_for(Action::Start);
                 after_selecting(show, start)
             }
-            Message::NewSessionAt(path) => Update::output(Output::NewSession(path)),
             Message::Resume { path, key, session } => {
                 Update::output(Output::ResumeAgent { path, key, session })
             }
@@ -3046,7 +3018,7 @@ mod tests {
     }
 
     #[test]
-    fn every_way_to_start_an_agent_opens_the_new_session_window() {
+    fn the_keys_and_the_button_of_a_card_offer_the_agents() {
         let t = crate::theme::preset("dark");
         let mut s = state();
         assert!(s.set_starters(vec!["claude", "codex"]));
@@ -3054,10 +3026,10 @@ mod tests {
         let u = s.update(Message::StartAgentAt("/b".into()));
         assert!(matches!(
             u.output,
-            Some(Output::NewSession(path)) if path.as_path() == Path::new("/b")
+            Some(Output::Start(path)) if path.as_path() == Path::new("/b")
         ));
         assert_eq!(s.selected.as_deref(), Some(Path::new("/b")));
-        // `a` while no agent works there; `s` always, `w` past the menu.
+        // `a` while no agent works there; `s` always, `w` with a role.
         for (key, action) in [
             ('a', Action::Start),
             ('s', Action::Start),
@@ -3068,13 +3040,13 @@ mod tests {
                 panic!("{key}: no action");
             };
             assert_eq!(pressed, action, "{key}");
-            assert!(matches!(s.output_for(action), Some(Output::NewSession(_))));
+            let window = matches!(s.output_for(action), Some(Output::NewSession(_)));
+            assert_eq!(window, action == Action::NewSession);
         }
-        let menu = s.menu().expect("menu");
-        assert!(menu.entries.iter().any(|e| matches!(
-            e,
-            Entry::Item { key: 'w', label, .. } if label == "New Session"
-        )));
+        let shown = labels(&s.menu().expect("menu"));
+        for entry in ["s start agent…", "w session as a role…"] {
+            assert!(shown.iter().any(|label| label == entry), "{shown:?}");
+        }
     }
 
     /// `n` sessions of `agent` in the tree at `cwd`, `<agent>0` the latest.
@@ -3095,7 +3067,11 @@ mod tests {
     }
 
     fn labels(menu: &Menu<Message>) -> Vec<String> {
-        menu.entries
+        labels_of(&menu.entries)
+    }
+
+    fn labels_of(entries: &[Entry<Message>]) -> Vec<String> {
+        entries
             .iter()
             .filter_map(|e| match e {
                 Entry::Item { key, label, .. } => Some(format!("{key} {label}")),
@@ -3121,24 +3097,13 @@ mod tests {
         assert_eq!(s.sessions_in(Path::new("/a")).len(), 12);
         assert!(s.sessions_in(Path::new("/b")).is_empty());
 
-        // The `+` button offers a new one and those to continue.
-        let u = s.update(Message::StartAgentAt("/a".into()));
-        let Some(Output::Menu { menu, .. }) = u.output else {
-            panic!("a menu");
-        };
-        let shown = labels(&menu);
-        assert_eq!(shown.len(), 1 + 10, "the latest ones");
-        assert_eq!(shown[..2], ["w New Session", "1 task 0"]);
-        let Entry::Item { on, .. } = &menu.entries[0] else {
-            panic!("a new one");
-        };
-        let u = s.update(on.clone());
-        assert!(matches!(
-            u.output,
-            Some(Output::NewSession(path)) if path.as_path() == Path::new("/a")
-        ));
-        assert_eq!(shown[9..], ["9 task 8", "  task 9"]);
-        let Entry::Item { on, .. } = &menu.entries[2] else {
+        // The first of them is the separator from the agents above.
+        let entries = s.past_sessions(Path::new("/a"), 2);
+        let shown = labels_of(&entries);
+        assert_eq!(shown.len(), 10, "the latest ones");
+        assert_eq!(shown[0], "3 task 0", "numbered on from the agents");
+        assert_eq!(shown[6..8], ["9 task 6", "  task 7"]);
+        let Entry::Item { on, .. } = &entries[1] else {
             panic!("a session");
         };
         let u = s.update(on.clone());
@@ -3152,7 +3117,7 @@ mod tests {
         let Entry::Item {
             remove: Some(remove),
             ..
-        } = &menu.entries[2]
+        } = &entries[1]
         else {
             panic!("a session has a cross");
         };
@@ -3162,13 +3127,10 @@ mod tests {
             Some(Output::ForgetSession { session, .. }) if session == "claude0"
         ));
 
-        // `r` opens the same menu.
+        // `r` opens the menu they are in.
         let m = s.nav(Nav::plain(Key::Char('r')), &t).expect("used");
         let u = s.update(m.message.expect("message"));
-        let Some(Output::Menu { menu, .. }) = u.output else {
-            panic!("a menu");
-        };
-        assert_eq!(labels(&menu), shown);
+        assert!(matches!(u.output, Some(Output::Start(_))));
 
         // Another agent connected: its sessions are listed too.
         s.set_starters(vec!["claude", "codex"]);
@@ -3442,14 +3404,13 @@ mod tests {
             session("else", "elsewhere", "/removed", 60),
         ]);
         s.set_sessions(&Arc::new(history), &outside);
-        let menu = s.sessions_menu(Path::new("/a")).expect("a menu");
+        let entries = s.past_sessions(Path::new("/a"), 0);
         assert_eq!(
-            labels(&menu),
+            labels_of(&entries),
             // Used outside gf after gf's last prompt: that counts.
-            ["w New Session", "1 in gf", "2 newer", "3 older"]
+            ["1 in gf", "2 newer", "3 older"]
         );
-        let marked: Vec<_> = menu
-            .entries
+        let marked: Vec<_> = entries
             .iter()
             .filter_map(|e| match e {
                 Entry::Item { shortcut, .. } => shortcut.as_deref(),

@@ -939,14 +939,19 @@ async fn blame_in_the_file_viewer_toggles_and_a_commit_is_found_in_the_history()
 /// A key press as iced delivers it: the widgets get it first, then the
 /// listener that makes shortcuts of it. `key` is without its modifiers,
 /// `modified` what it types with them.
-async fn strike(
+pub(super) async fn strike(
     ui: &mut Ui,
     key: keyboard::Key,
     modified: keyboard::Key,
     code: keyboard::key::Code,
     modifiers: keyboard::Modifiers,
 ) {
-    let _ = ui.key(key.clone(), modifiers, None).await;
+    // macOS sends the letter with ⌘ held too: a field must not type it.
+    let text = match &modified {
+        keyboard::Key::Character(c) => Some(c.to_string()),
+        _ => None,
+    };
+    let _ = ui.key(key.clone(), modifiers, text.as_deref()).await;
     let status = match ui.app.pointer.field_at_key() {
         crate::widgets::pointer::Field::None => iced::event::Status::Ignored,
         _ => iced::event::Status::Captured,

@@ -2,9 +2,11 @@
 //! roles has one row. A path that is not UTF-8 cannot be stored: it is left
 //! out, so that it does not fail every write after it.
 
+use std::collections::BTreeSet;
 use std::path::PathBuf;
 use std::time::{SystemTime, UNIX_EPOCH};
 
+use gf_agent::role;
 use gf_store::{Collection, Key, KeyError, KeyReader, KeyWriter, ReadTx, StoreError, WriteTx};
 use serde::{Deserialize, Serialize};
 
@@ -31,6 +33,10 @@ pub(super) const PROJECT_ACCOUNTS: Collection<ProjectKey, StoredAccount> =
 
 /// As many as the user saved.
 pub(super) const ROLES: Collection<RoleKey, StoredRole> = Collection::new("agent-roles", 1);
+
+/// The sample roles the user deleted.
+pub(super) const DELETED_SAMPLES: Collection<OnlyKey, StoredDeletedSamples> =
+    Collection::new("deleted-sample-roles", 1);
 
 pub(super) const LAST_AGENT: Collection<OnlyKey, StoredLastAgent> =
     Collection::new("last-agent", 1);
@@ -187,6 +193,12 @@ pub(super) struct StoredRole {
 
 #[derive(Debug, Default, Serialize, Deserialize)]
 #[serde(default)]
+pub(super) struct StoredDeletedSamples {
+    ids: BTreeSet<String>,
+}
+
+#[derive(Debug, Default, Serialize, Deserialize)]
+#[serde(default)]
 pub(super) struct StoredLastAgent {
     agent: Option<String>,
 }
@@ -217,6 +229,9 @@ pub(crate) fn load(tx: &ReadTx<'_>) -> Result<AppState, StoreError> {
             instructions: stored.instructions,
         })
         .collect();
+    state.deleted_samples = readable(tx, &DELETED_SAMPLES, &OnlyKey)?
+        .unwrap_or_default()
+        .ids;
     state.last_agent = last.agent;
     state.layout = layout.into();
     state.tabs = OpenTabs {
@@ -288,7 +303,16 @@ pub(crate) fn apply(tx: &mut WriteTx<'_>, change: &Change) -> Result<(), StoreEr
             };
             tx.put(&ROLES, &key, &stored)
         }
-        Change::DeleteRole(id) => tx.remove(&ROLES, &RoleKey::new(id)).map(drop),
+        Change::DeleteRole(id) => {
+            tx.remove(&ROLES, &RoleKey::new(id))?;
+            if !role::is_sample(id) {
+                return Ok(());
+            }
+            let stored = readable(&tx.reading(), &DELETED_SAMPLES, &OnlyKey)?;
+            let mut stored = stored.unwrap_or_default();
+            stored.ids.insert(id.clone());
+            tx.put(&DELETED_SAMPLES, &OnlyKey, &stored)
+        }
         Change::LastAgent(agent) => {
             let stored = StoredLastAgent {
                 agent: Some(agent.clone()),
@@ -376,6 +400,19 @@ mod tests {
         write(&one, &[Change::LastAgent("codex".into())]);
         assert_eq!(names(&one), ["second"]);
         assert_eq!(read(&two).last_agent.as_deref(), Some("codex"));
+    }
+
+    #[test]
+    fn samples_deleted_in_two_gfs_are_both_gone() {
+        let dir = tempfile::tempdir().expect("dir");
+        let store = || Store::new(dir.path().join("store.redb"));
+        let (one, two) = (store(), store());
+        let ids: Vec<_> = role::samples().map(|r| r.id).collect();
+        write(&one, &[Change::DeleteRole(ids[0].clone())]);
+        write(&two, &[Change::DeleteRole(ids[1].clone())]);
+        write(&two, &[Change::DeleteRole("r1".into())]);
+        let gone = read(&one).deleted_samples;
+        assert_eq!(gone, ids[..2].iter().cloned().collect());
     }
 
     #[test]

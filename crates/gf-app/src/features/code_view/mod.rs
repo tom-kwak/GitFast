@@ -926,7 +926,7 @@ impl Feature for State {
                 self.head = (rows, 0);
             }
             Message::Copy if let Some(draft) = &self.edit => {
-                if let Some(text) = draft.content.selection().filter(|text| !text.is_empty()) {
+                if let Some(text) = draft.content().selection().filter(|text| !text.is_empty()) {
                     return Update::output(Output::Copy(text));
                 }
             }

@@ -711,14 +711,8 @@ impl App {
         let Some(target) = self.agent_home.target(key) else {
             return Task::none();
         };
-        let file = tilde(&target.file);
         let name = target.provider.name;
-        let owned = target.owned();
         let registry = self.agent_home.registry(key);
-        let servers = registry.as_ref().map(|registry| {
-            let files: Vec<_> = registry.files().into_iter().map(tilde).collect();
-            files.join(" and ")
-        });
         let row = self
             .settings_page
             .agents
@@ -727,41 +721,12 @@ impl App {
         // A Connect that only adds what is missing.
         let update = install && row.is_some_and(AgentRow::connected);
         let hook = !row.is_some_and(|row| row.connected() && !row.outdated());
+        // Short on purpose: Settings → AGENTS has the files.
         let (title, mut body, label) = if update {
-            let mut body = Vec::new();
-            if hook {
-                body.push(format!("Write gf's hook in {file} again?"));
-                body.push(format!(
-                    "It was added by an older gf and does not tell this one all that {name} \
-                     does. Your own hooks stay."
-                ));
-            }
+            let body = vec!["Adds what gf is missing in its settings.".to_owned()];
             (format!("Update {name}"), body, "Update")
         } else if install {
-            let body = vec![
-                if owned {
-                    format!("Write gf's hook file {file}?")
-                } else {
-                    format!("Add gf's hook to {file}?")
-                },
-                format!(
-                    "{name} started in gf's terminals then tells gf what it does: \
-                     its tools, subagents and when it asks for permission. {}",
-                    if target.provider.shared_server {
-                        "gf ignores its sessions in other terminals."
-                    } else {
-                        "Outside gf the hook does nothing."
-                    }
-                ),
-                if owned {
-                    "Disconnect deletes the file again.".into()
-                } else {
-                    format!(
-                        "The file as it is now is kept as {}. Disconnect takes the hook out again.",
-                        tilde(&install::backup_path(&target.file))
-                    )
-                },
-            ];
+            let body = vec!["Adds gf to its settings, so gf can show what it is doing.".to_owned()];
             (format!("Connect {name}"), body, "Connect")
         } else {
             // A legacy agent's old hook is only taken out, never enabled again.
@@ -770,47 +735,20 @@ impl App {
             } else {
                 "Remove"
             };
-            let mut body = if owned {
-                vec![format!("Delete gf's hook file {file}?")]
-            } else {
-                vec![
-                    format!("Take gf's hook out of {file}?"),
-                    "Your own hooks stay.".into(),
-                ]
-            };
-            if let Some(files) = &servers {
-                body.push(format!(
-                    "gf's MCP server goes out of {files}: {name} no longer writes to other \
-                     agents, nor they to it."
-                ));
-            }
+            let body = vec!["Takes gf out of its settings. Your own stay.".to_owned()];
             (format!("{verb} {name}"), body, verb)
         };
         if install {
-            if let Some(files) = &servers {
-                body.push(format!(
-                    "gf's MCP server is added to {files}. {name} and the other agents in gf's \
-                     terminals can then write to each other within a repository, without asking \
-                     you: {}.",
-                    gf_agent::mcp::TOOLS.join(", ")
-                ));
-                body.push(
-                    "They can also start each other, in new worktrees beside the repository, up \
-                     to 3 each, and stop those they started. An agent started so has the \
-                     permissions of your own settings for it."
-                        .into(),
-                );
-            }
-            if let Some(after) = registry.as_ref().and_then(Registry::after) {
-                body.push(format!("{after}."));
+            if registry.is_some() {
+                body.push("It can also message and start other agents without asking you.".into());
             }
             if let Some(after) = target.after_install().filter(|_| hook) {
-                body.push(format!("Then: {after}."));
+                body.push(format!("{after}."));
             }
         }
         // Whoever chose not to be asked about hooks was not asked about the
         // messages, and this is where the user agrees to them.
-        let key_of_question = if install && servers.is_some() {
+        let key_of_question = if install && registry.is_some() {
             "agent-messages"
         } else {
             "agent-hook"
@@ -841,6 +779,11 @@ impl App {
         let Some(setup) = self.agent_setup(key) else {
             return Task::none();
         };
+        // Behind Settings the window did not ask for it.
+        let asked = install && !self.settings_open;
+        if let Some(window) = self.new_session.as_mut().filter(|_| asked) {
+            window.connect(key);
+        }
         Task::perform(
             async move {
                 tokio::task::spawn_blocking(move || {
@@ -870,13 +813,18 @@ impl App {
                     .find(|p| p.key == key)
             })
             .map_or(key, |p| p.name);
+        let result = result.map_err(|error| format!("{name}: {error}"));
+        // The window covers the status line.
+        if let Some(window) = self.new_session.as_mut().filter(|_| install) {
+            window.connected(key, result.clone());
+        }
         match result {
             Ok(()) if install => self.flash(
                 NoteKind::Info,
                 format!("{name} connected from its next start in a gf terminal"),
             ),
             Ok(()) => self.flash(NoteKind::Info, format!("{name} disconnected")),
-            Err(error) => self.flash(NoteKind::Error, format!("{name}: {error}")),
+            Err(why) => self.flash(NoteKind::Error, why),
         }
         self.probe_agent_hooks()
     }

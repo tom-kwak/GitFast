@@ -12074,9 +12074,8 @@ async fn card_starts_an_agent() {
     let _ = ui
         .send(Message::Worktrees(worktrees::Message::StartAgentAt(main)))
         .await;
-    assert!(ui.app.tabs[0].terminal.id().is_none(), "asked first");
-    let start = Message::NewSession(crate::features::new_session::Message::Start);
-    let _ = ui.send(start.clone()).await;
+    assert!(ui.app.tabs[0].terminal.id().is_none(), "a menu first");
+    let _ = ui.click("Claude Code").await;
     assert!(ui.app.tabs[0].terminal.id().is_some(), "a shell started");
 
     // A tree with no tab: opened, then started there.
@@ -12085,7 +12084,7 @@ async fn card_starts_an_agent() {
             login.clone(),
         )))
         .await;
-    let _ = ui.send(start).await;
+    let _ = ui.click("Claude Code").await;
     ui.settle();
     assert_eq!(ui.app.tabs.len(), 2, "a tab for the tree");
     assert_eq!(ui.app.tabs[1].repo.cwd(), login.as_path());
@@ -13054,8 +13053,7 @@ async fn settings_connect_copilot_with_a_hook_file_of_gfs_own() {
         ui.app.dialog.as_ref().map(|d| d.title.as_str()),
         Some("Connect GitHub Copilot CLI")
     );
-    assert!(ui.shows("Disconnect deletes the file again"));
-    assert!(ui.shows("mcp-config.json"));
+    assert!(ui.shows("Adds gf to its settings"));
     let _ = ui.send(Message::Dialog(dialog::Message::Submit)).await;
     let text = std::fs::read_to_string(&file).expect("hook file");
     assert!(text.contains("\"version\": 1"), "{text}");
@@ -13075,7 +13073,7 @@ async fn settings_connect_copilot_with_a_hook_file_of_gfs_own() {
             "copilot", false,
         )))
         .await;
-    assert!(ui.shows("Delete gf's hook file"));
+    assert!(ui.shows("Takes gf out of"));
     let servers = copilot_home.join("mcp-config.json");
     let read = || std::fs::read_to_string(&servers).expect("servers");
     assert!(read().contains("gf-agent-mcp"), "{}", read());
@@ -13310,7 +13308,7 @@ fn an_agent_session_is_remembered_by_its_title_and_can_be_continued() {
         // One that only started has nothing to go back to.
         let _ = ui.send(hook("SessionStart")).await;
         assert_eq!(title(&ui), None);
-        assert!(ui.app.tabs[0].worktrees.sessions_here().is_none());
+        assert!(!ui.app.tabs[0].worktrees.has_sessions(&tree));
         // Its first prompt names it, until the agent does.
         let _ = ui.send(hook("UserPromptSubmit")).await;
         assert_eq!(title(&ui).as_deref(), Some("please look at the login"));
@@ -13352,12 +13350,11 @@ fn an_agent_session_is_remembered_by_its_title_and_can_be_continued() {
         assert_eq!(start_buttons(&ui), 1);
         click_start_button(&mut ui).await;
         assert!(ui.shows("Fix the login"));
-        assert!(ui.shows("New Session"), "to start another");
+        assert!(ui.shows("Claude Code"), "to start another");
         let _ = ui.send(Message::Menu(context_menu::Message::Close)).await;
-        // So does the main area's `+`.
+        // The main area's `+` only starts another.
         let _ = ui.send(Message::NewMenu).await;
-        let _ = ui.click("past sessions…").await;
-        assert!(ui.shows("Fix the login") && ui.shows("New Session"));
+        assert!(ui.shows("Claude Code") && !ui.shows("past sessions"));
         let _ = ui.send(Message::Menu(context_menu::Message::Close)).await;
 
         // The agent deleted it: said so, and off the list.
@@ -13426,7 +13423,7 @@ fn an_agent_session_is_remembered_by_its_title_and_can_be_continued() {
         let _ = ui.click_at(&target, mouse::Button::Left).await;
         let _ = ui.send(Message::Dialog(dialog::Message::Submit)).await;
         assert!(ui.app.menu.is_none());
-        assert!(ui.app.tabs[0].worktrees.sessions_here().is_none());
+        assert!(!ui.app.tabs[0].worktrees.has_sessions(&tree));
         let saved = saved(&ui);
         assert_eq!(saved.iter().count(), 0);
         assert!(saved.hides("claude", "s1") && saved.hides("claude", "s2"));
@@ -13522,7 +13519,7 @@ fn an_agent_session_run_outside_gf_can_be_continued_here() {
                 let menu = ui.app.menu.take();
                 let _ = ui.send(Message::NewMenu).await;
                 ui.settle();
-                ui.shoot(&dir, &format!("past-sessions-{name}"));
+                ui.shoot(&dir, &format!("new-menu-{name}"));
                 ui.app.menu = menu;
             }
             ui.app.set_theme(theme);
