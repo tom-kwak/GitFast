@@ -1383,8 +1383,9 @@ impl State {
         (started, shown)
     }
 
-    /// As [`Self::spawn_running`], for a shell the user did not ask for: the
-    /// terminal stays as it is on screen. Returns the shell.
+    /// As [`Self::spawn_running`], for a shell the user did not ask for: what
+    /// is on screen stays, with a TERMINAL tab to find the shell by. Returns
+    /// the shell.
     pub fn spawn_behind(&mut self, launch: &Launch<'_>, line: &str) -> Option<u64> {
         let place = std::mem::take(&mut self.placement);
         let shown = self.selected;
@@ -1393,7 +1394,10 @@ impl State {
         if let Some(shown) = shown {
             let _ = self.select::<()>(shown);
         }
-        self.placement = place;
+        self.placement = match place {
+            Placement::Hidden if launch.in_tab && started.is_some() => Placement::BackgroundTab,
+            place => place,
+        };
         started
     }
 
@@ -2066,6 +2070,13 @@ impl State {
         self.session(id)?.turn.changes()
     }
 
+    /// The folder that the agent in shell `id` works in and its tree as they
+    /// were when its last turn began, once that snapshot is in.
+    pub fn turn_start(&self, id: u64) -> Option<(PathBuf, gf_core::model::Oid)> {
+        let turn = &self.session(id)?.turn;
+        turn.folder.clone().zip(turn.start.clone())
+    }
+
     /// `files` files differ between the trees `turn` of shell `id`. Returns
     /// whether that is still its last turn.
     pub fn turn_files(
@@ -2121,6 +2132,16 @@ impl State {
     /// that gf can type a message there.
     pub fn takes_message(&self, id: u64) -> bool {
         !self.composes_in(id) && self.session(id).is_some_and(Session::takes_message)
+    }
+
+    /// Whether the user has begun to write to the agent in shell `id`.
+    pub fn has_draft(&self, id: u64) -> bool {
+        // Keys that write nothing (`⇧⇥`) count as text too: the screen tells.
+        let wrote = |s: &Session| {
+            let line = s.term.cursor_line();
+            s.draft == Draft::Text && !line.is_some_and(|line| is_empty_prompt(&line))
+        };
+        self.composes_in(id) || self.session(id).is_some_and(wrote)
     }
 
     /// Whether the input method holds text for shell `id`: it is not in the

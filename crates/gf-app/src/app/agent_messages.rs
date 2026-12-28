@@ -8,7 +8,7 @@ use std::path::{Path, PathBuf};
 use std::time::Duration;
 
 use gf_agent::call::{Call, Caller, Replier, Reply, Tool};
-use gf_agent::mail::{self, AgentId, Answer, Post, Present, Question, Sent};
+use gf_agent::mail::{self, AgentId, Answer, Delivery, Post, Present, Question, Sent};
 use iced::Task;
 
 use super::App;
@@ -92,14 +92,20 @@ impl Messages {
         self.post.hand(from, to, text, None).map(drop)
     }
 
-    /// Sends what gf passes on from one agent to another.
-    pub(super) fn send(
+    /// Tells an agent what came of its message `task`.
+    pub(super) fn report(
         &mut self,
         from: &AgentId,
         to: &str,
         text: &str,
+        task: Option<u64>,
     ) -> Result<(), mail::Refusal> {
-        self.post.send(from, to, text, None).map(drop)
+        self.post.report(from, to, text, task).map(drop)
+    }
+
+    /// Takes back what `from` sent to `to` and that one has not read.
+    pub(super) fn take_back(&mut self, from: &AgentId, to: &AgentId) -> usize {
+        self.post.take_back(from, to)
     }
 
     /// Tells an agent something in gf's own name.
@@ -179,21 +185,29 @@ impl App {
                 };
                 return self.start_wanted(shell, &id, wanted, replier);
             }
+            Tool::StopAgent { agent } => match self.stop_started(shell, &id, agent) {
+                Ok((told, closing)) => {
+                    task = closing;
+                    Reply::Done(told)
+                }
+                Err(why) => Reply::Refused(why),
+            },
             Tool::SendMessage { to, text, reply_to } => {
-                let own = self.started_at(shell, to);
+                let own = self.started_at(shell, to).is_some();
                 let post = &mut self.messages.post;
-                let sent = if own.is_some() {
+                let sent = if own {
                     post.hand(&id, to, text, *reply_to)
                 } else {
                     post.send(&id, to, text, *reply_to)
                 };
                 match sent {
                     Ok((to_id, sent)) => {
-                        self.agent_starts.wrote(shell, &to_id);
-                        if let (Some(own), Sent::Taken(_)) = (own, sent) {
-                            self.agent_starts.more_work(shell, own);
-                        }
+                        self.agent_starts.wrote(shell, &to_id, *reply_to);
                         if let Sent::AwaitsUser(_) = sent {
+                            self.flash(
+                                NoteKind::Info,
+                                format!("{to} gets no more messages until you let the two go on"),
+                            );
                             let call = agent_notices::Call::Writes;
                             task = self.call_back(shell, id.agent, call);
                         }
@@ -273,6 +287,7 @@ impl App {
         for (shell, id, _) in &agents {
             let before = AgentId::fresh(id.agent, *shell);
             self.messages.post.named(&before, id);
+            self.agent_starts.named(&before, id);
         }
         let present: Vec<Present> = agents
             .into_iter()
@@ -378,9 +393,14 @@ impl App {
             .others(id)
             .map(|(other, address)| {
                 let card = self.agent_cards.iter().find(|c| card_id(c) == *other);
+                // A started agent's title stays that of its first task.
+                let task = card.and_then(|c| {
+                    let given = self.agent_starts.task_of(c.shell);
+                    given.or(c.task.as_deref())
+                });
                 serde_json::json!({
                     "address": address,
-                    "works_on": card.and_then(|c| c.task.as_deref()),
+                    "works_on": task,
                     "state": match card.map(|c| c.state) {
                         Some(AgentState::Working) => "at work",
                         Some(AgentState::Asking) => "waits for the user's permission",
@@ -458,9 +478,10 @@ impl App {
         let Some(tab) = self.tabs.iter_mut().find(|t| t.terminal.owns(shell)) else {
             return Task::none();
         };
-        let Some(text) = self.messages.post.deliver(to) else {
+        let Some(Delivery { text, mails }) = self.messages.post.deliver(to) else {
             return Task::none();
         };
+        self.agent_starts.got(shell, &mails);
         tracing::debug!(agent = to.agent, shell, "typed its messages");
         let pause = return_pause(&text);
         tab.terminal.type_message(shell, text);
@@ -526,7 +547,7 @@ impl App {
         Some(status_line::AgentButton {
             state: Some(AgentState::Asking),
             logo: Some(q.sender.agent),
-            label: format!("{} → {}", agent_of(&q.from), agent_of(&q.to)),
+            label: format!("{} → {}: go on?", agent_of(&q.from), agent_of(&q.to)),
             list: true,
             hint: format!(
                 "{} — let them go on or stop them (also `:messages`)",

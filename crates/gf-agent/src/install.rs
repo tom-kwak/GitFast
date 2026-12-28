@@ -182,6 +182,22 @@ fn command_line(path: &str, separator: char, key: &str) -> String {
     format!("{quoted}\" {key}")
 }
 
+/// The program that a hook command of gf's ([`command`]) runs.
+pub fn program(command: &str) -> Option<PathBuf> {
+    let Some(quoted) = command.strip_prefix('"') else {
+        return command.split_whitespace().next().map(PathBuf::from);
+    };
+    let mut path = String::new();
+    let mut chars = quoted.chars();
+    loop {
+        match chars.next()? {
+            '"' => return Some(PathBuf::from(path)),
+            '\\' => path.push(chars.next()?),
+            c => path.push(c),
+        }
+    }
+}
+
 /// Every event the provider's hooks report that gf reads, without those its
 /// `version` does not know (`None`: a version that cannot be told).
 pub fn events(provider: &Provider, version: Option<Version>) -> Vec<&'static str> {
@@ -952,6 +968,15 @@ mod tests {
             command_line(r"C:\Users\Kim Lee\gf\gf-agent-hook.exe", '\\', "codex"),
             "\"C:/Users/Kim Lee/gf/gf-agent-hook.exe\" codex"
         );
+    }
+
+    #[test]
+    fn a_command_tells_the_program_it_runs() {
+        for path in ["/opt/gf/gf-agent-hook", "/home/a$b \"c\\/gf-agent-hook"] {
+            let command = command(Path::new(path), &CODEX);
+            assert_eq!(program(&command), Some(PathBuf::from(path)), "{command}");
+        }
+        assert_eq!((program(""), program("\"/half")), (None, None));
     }
 
     #[cfg(unix)]

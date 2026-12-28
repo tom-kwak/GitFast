@@ -2,7 +2,7 @@
 //! §12.7): gf makes the branch's worktree when there is none, opens its tab
 //! behind the one on screen, runs the agent in a shell there, gives it its
 //! task as a message, and hands what it says at the end of its turn back to
-//! the agent that asked.
+//! the agent that asked. That one can also end it (`stop_agent`).
 
 use std::path::{Path, PathBuf};
 use std::time::{Duration, Instant};
@@ -10,7 +10,8 @@ use std::time::{Duration, Instant};
 use gf_agent::EventKind;
 use gf_agent::Provider;
 use gf_agent::call::{Replier, Reply};
-use gf_agent::mail::{AgentId, MAX_TEXT};
+use gf_agent::mail::{AgentId, Kind, MAX_TEXT, Mail, Refusal};
+use gf_core::model::Oid;
 use gf_git::Repository;
 use iced::Task;
 
@@ -19,6 +20,7 @@ use super::dialogs::{existing_branches, full_start, worktree_folder_name, worktr
 use super::{App, OpenView, terminals};
 use crate::features::command_log::NoteKind;
 use crate::features::terminal::Job;
+use crate::widgets::format::truncate;
 
 /// Agents one agent may have at work at a time. Each uses the user's tokens.
 const LIMIT: usize = 3;
@@ -29,6 +31,19 @@ const SHOWS_UP: Duration = Duration::from_secs(30);
 /// How long its first prompt may take before the user is told: a new folder
 /// may have to be trusted first, which only they can do.
 const TAKES_TASK: Duration = Duration::from_secs(20);
+
+/// How long after its task gf may hear nothing from an agent before the user
+/// and the one that asked are told: without its hooks gf does not see that it
+/// is done.
+const TELLS: Duration = Duration::from_secs(30);
+
+/// Between interrupting an agent and closing its shell. Codex works in a
+/// server of its own: without the interrupt it goes on after its shell is
+/// gone (0.180.0).
+const INTERRUPTED: Duration = Duration::from_secs(1);
+
+/// Longest part of its task that others see of what an agent works on.
+const TASK_CHARS: usize = 80;
 
 /// What an agent asked for.
 #[derive(Debug, Clone)]
@@ -62,8 +77,10 @@ pub enum Message {
     /// Its worktree is made; which files of `.worktreeinclude` are missing
     /// there.
     Made(u64, PathBuf, Result<Vec<String>, String>),
-    /// What an agent said last, read from the log of its session.
-    Reported(Report, Option<String>),
+    /// What an agent said last, and whether it changed files.
+    Reported(Report, Option<String>, Changes),
+    /// The agent in this shell was stopped, and interrupted before.
+    Close(u64),
 }
 
 /// How far an agent is.
@@ -80,11 +97,21 @@ enum Stage {
 /// What became of the work its leader gave it last.
 #[derive(Debug, Clone, Copy, PartialEq, Eq)]
 enum Work {
-    /// It waits until the agent is free.
+    /// It waits until the agent is there.
     Given,
+    /// Typed into its shell: the end of its turn is told to the leader.
     Taken,
     /// The leader has its answer.
     Answered,
+}
+
+/// An agent that a started one wrote to for its work.
+#[derive(Debug)]
+struct Peer {
+    id: AgentId,
+    /// It was sent something that is no answer, and has written nothing
+    /// since. It may still not answer: gf cannot tell a question.
+    owes: bool,
 }
 
 #[derive(Debug)]
@@ -103,9 +130,20 @@ struct Start {
     /// When it came to its stage.
     since: Instant,
     work: Work,
+    /// The messages that the tasks of its last turn came in.
+    tasks: Vec<u64>,
+    /// The first line of the last one, until the user gave it a prompt of their own.
+    works_on: Option<String>,
+    /// Whose messages it needs for its work: the turn that one of them starts
+    /// is told to the leader too.
+    peers: Vec<Peer>,
+    /// The user gave it a prompt of their own.
+    with_user: bool,
     /// It may need the user before it takes its first task: until it took
     /// that, or they were told.
     watched: bool,
+    /// When it got something to work on, until its hooks tell of it.
+    unheard: Option<Instant>,
 }
 
 impl Start {
@@ -137,7 +175,9 @@ impl Starts {
     #[cfg(test)]
     pub(super) fn started_long_ago(&mut self) {
         for start in &mut self.all {
-            start.since -= Duration::from_secs(60);
+            let minute = Duration::from_secs(60);
+            start.since -= minute;
+            start.unheard = start.unheard.map(|at| at - minute);
         }
     }
 
@@ -165,26 +205,96 @@ impl Starts {
         Some(self.all.remove(at))
     }
 
-    /// The agent in `leader` gave the one it started in `shell` more work:
-    /// it waits for an answer again.
-    pub(super) fn more_work(&mut self, leader: u64, shell: u64) {
-        for start in &mut self.all {
-            if start.leader_shell == leader
-                && start.shell() == Some(shell)
-                && start.work == Work::Answered
-            {
-                start.work = Work::Given;
-            }
+    fn in_shell(&mut self, shell: u64) -> Option<&mut Start> {
+        self.all.iter_mut().find(|s| s.shell() == Some(shell))
+    }
+
+    /// The task of the agent in `shell`, in a line.
+    pub(super) fn task_of(&self, shell: u64) -> Option<&str> {
+        self.of_shell(shell)?.works_on.as_deref()
+    }
+
+    /// The agent in `shell` wrote to `to`, as an answer to its message
+    /// `reply_to` if any: when it is at work, what that one writes back
+    /// belongs to the work.
+    pub(super) fn wrote(&mut self, shell: u64, to: &AgentId, reply_to: Option<u64>) {
+        let Some(start) = self.in_shell(shell) else {
+            return;
+        };
+        // Its leader's answer is a task.
+        if start.work != Work::Taken || start.leader == *to {
+            return;
+        }
+        match start.peers.iter_mut().find(|peer| peer.id == *to) {
+            // An answer leaves an earlier question open.
+            Some(peer) => peer.owes |= reply_to.is_none(),
+            None => start.peers.push(Peer {
+                id: to.clone(),
+                owes: reply_to.is_none(),
+            }),
         }
     }
 
-    /// The agent in `shell` wrote to `to` itself: when that is its leader,
-    /// it has its answer.
-    pub(super) fn wrote(&mut self, shell: u64, to: &AgentId) {
-        for start in &mut self.all {
-            if start.shell() == Some(shell) && start.leader == *to && start.work == Work::Taken {
-                start.work = Work::Answered;
+    /// `mails` were typed into `shell`: the agent there works on its task
+    /// (again) when they hold one, or something it needs for it.
+    pub(super) fn got(&mut self, shell: u64, mails: &[Mail]) {
+        let Some(start) = self.in_shell(shell) else {
+            return;
+        };
+        let peers = &start.peers;
+        let wrote = |mail: &Mail| {
+            peers
+                .iter()
+                .any(|peer| Some(&peer.id) == mail.sender.as_ref())
+        };
+        // Unless its turn goes on with the tasks it had.
+        if start.work != Work::Taken
+            && mails.iter().any(|mail| mail.kind == Kind::Task)
+            && !mails.iter().any(wrote)
+        {
+            start.tasks.clear();
+        }
+        for mail in mails {
+            let Some(sender) = &mail.sender else {
+                continue;
+            };
+            let peer = start.peers.iter_mut().find(|peer| peer.id == *sender);
+            if mail.kind == Kind::Task {
+                // Its session may be another one by now.
+                start.leader.clone_from(sender);
+                start.tasks.push(mail.number);
+                let line = mail.text.trim().lines().next().unwrap_or_default();
+                start.works_on = Some(truncate(line, TASK_CHARS));
+            } else if let Some(peer) = peer {
+                peer.owes = false;
+            } else {
+                continue;
             }
+            start.work = Work::Taken;
+            start.unheard = Some(Instant::now());
+        }
+    }
+
+    /// The agent known as `before` is `now` ([`gf_agent::mail::Post::named`]).
+    pub(super) fn named(&mut self, before: &AgentId, now: &AgentId) {
+        let peers = self.all.iter_mut().flat_map(|start| &mut start.peers);
+        for peer in peers.filter(|peer| peer.id == *before) {
+            peer.id = now.clone();
+        }
+    }
+
+    /// The hooks of the agent in `shell` reach gf.
+    pub(super) fn heard(&mut self, shell: u64) {
+        if let Some(start) = self.in_shell(shell) {
+            start.unheard = None;
+        }
+    }
+
+    /// The user gave the agent in `shell` a prompt of their own.
+    pub(super) fn user_spoke(&mut self, shell: u64) {
+        if let Some(start) = self.in_shell(shell) {
+            start.works_on = None;
+            start.with_user = true;
         }
     }
 }
@@ -242,7 +352,12 @@ impl App {
                     stage: Stage::Tree,
                     since: Instant::now(),
                     work: Work::Given,
+                    tasks: Vec::new(),
+                    works_on: None,
+                    peers: Vec::new(),
+                    with_user: false,
                     watched: true,
+                    unheard: None,
                 });
                 let replier = replier.clone();
                 Task::future(async move {
@@ -255,6 +370,75 @@ impl App {
                 Task::none()
             }
         }
+    }
+
+    /// `stop_agent`: ends the agent at `address`, which the one in `shell`
+    /// started, and tells what became of it, or why not.
+    pub(super) fn stop_started(
+        &mut self,
+        shell: u64,
+        leader: &AgentId,
+        address: &str,
+    ) -> Result<(String, Task<super::Message>), String> {
+        let address = address.trim();
+        let stopped = self.started_at(shell, address).ok_or_else(|| {
+            format!(
+                "You started no agent {address}: you can stop only your own. list_agents tells \
+                 the addresses; one that is just starting has none yet."
+            )
+        })?;
+        let mut tabs = self.tabs.iter();
+        let drafts = tabs.any(|tab| tab.terminal.has_draft(stopped));
+        let with_user = |start: &Start| start.with_user || drafts;
+        if self.agent_starts.of_shell(stopped).is_some_and(with_user) {
+            return Err(format!(
+                "The user works with {address} too. Ask them whether they still need it: they \
+                 can close its shell."
+            ));
+        }
+        let Some(agent) = self.agent_in(stopped) else {
+            return Err(format!("{address} has just ended."));
+        };
+        let at = self.agent_starts.all.iter();
+        let mut at = at.map(|start| (start.shell(), start.number));
+        let number = at.find_map(|(shell, number)| (shell == Some(stopped)).then_some(number));
+        // Out first: what its interrupted turn says is no answer.
+        let Some(start) = number.and_then(|number| self.agent_starts.take(number)) else {
+            return Err(format!("{address} has just ended."));
+        };
+        let unread = self.messages.take_back(leader, &agent);
+        let label = start.label();
+        let by = gf_agent::provider::find(leader.agent).map_or(leader.agent, |p| p.badge);
+        self.flash(NoteKind::Info, format!("{by} stopped {label}"));
+        let mut told = format!(
+            "{label} is stopped. Its worktree stays with all it did there, also what is not \
+             committed."
+        );
+        if unread > 0 {
+            told.push_str(&format!(" It had not read {unread} of your messages."));
+        }
+        let mut tabs = self.tabs.iter_mut();
+        let tab = tabs.find(|tab| tab.terminal.owns(stopped));
+        let busy = tab.filter(|tab| {
+            let activity = tab.terminal.agent_activity(stopped);
+            matches!(
+                activity,
+                Some(gf_agent::Activity::Working | gf_agent::Activity::Asking(_))
+            )
+        });
+        let Some(tab) = busy else {
+            return Ok((told, self.close_terminal(stopped)));
+        };
+        told.push_str(
+            " It was at work: the work may be half done, and a command it was running may still \
+             go on until it ends.",
+        );
+        let escape = iced_term::BackendCommand::Write(b"\x1b".to_vec());
+        tab.terminal.update(stopped, escape);
+        let close = Task::perform(tokio::time::sleep(INTERRUPTED), move |()| {
+            super::Message::AgentStart(Message::Close(stopped))
+        });
+        Ok((told, close))
     }
 
     fn check_start(
@@ -308,8 +492,8 @@ impl App {
         if own().count() >= LIMIT {
             let running: Vec<_> = own().map(Start::label).collect();
             return Err(format!(
-                "You have {LIMIT} agents at work, the most gf lets you start: {}. Give one of \
-                 them more to do, or ask the user to close one.",
+                "You have {LIMIT} agents, the most gf lets you start: {}. Give one of them more \
+                 to do, or end one that you need no more with stop_agent.",
                 running.join(", ")
             ));
         }
@@ -351,10 +535,11 @@ impl App {
         match message {
             Message::Planned(number, plan, replier) => self.start_planned(number, plan, &replier),
             Message::Made(number, path, result) => self.tree_made(number, path, result),
-            Message::Reported(report, answer) => {
-                self.hand_back(&report, answer);
+            Message::Reported(report, answer, changes) => {
+                self.hand_back(&report, answer, changes);
                 Task::none()
             }
+            Message::Close(shell) => self.close_terminal(shell),
         }
     }
 
@@ -494,7 +679,7 @@ impl App {
         }
     }
 
-    /// Runs the agent in a new shell of tab `index`, without showing it.
+    /// Runs the agent in a new shell of tab `index`, without going there.
     fn run_started(&mut self, number: u64, index: usize) -> Task<super::Message> {
         let Some(program) = self
             .agent_starts
@@ -512,7 +697,14 @@ impl App {
             .then_some(self.agent_socket.as_path());
         let started = self.tabs.get_mut(index).and_then(|tab| {
             let launch = terminals::launch(&tab.repo, &self.tokens, &self.settings, socket);
-            tab.terminal.spawn_behind(&launch, line)
+            let first = !tab.terminal.has_shells();
+            let started = tab.terminal.spawn_behind(&launch, line)?;
+            // Whoever goes to a tree made for an agent finds it there, as
+            // after starting one by hand.
+            if first && index != self.active {
+                tab.terminal.show(launch.in_tab);
+            }
+            Some(started)
         });
         let Some(id) = started else {
             return self.start_failed(number, "its shell did not start");
@@ -620,45 +812,73 @@ impl App {
         }
         // Typed, but a dialog came before its Return: not taken either.
         let held = |tab: &crate::repo_tab::RepoTab| tab.terminal.holds_message(shell);
-        let pending = self.messages.waiting(&agent) > 0 || self.tabs.iter().any(held);
+        let held = self.tabs.iter().any(held);
         let Some(start) = self.agent_starts.get_mut(number) else {
             return Task::none();
         };
-        if start.work == Work::Given && start.task.is_none() && !pending {
-            start.work = Work::Taken;
+        if held {
+            start.unheard = start.unheard.map(|_| Instant::now());
+        } else if start.work != Work::Given {
             start.watched = false;
         }
-        if !start.watched || !pending || since.elapsed() <= TAKES_TASK {
-            return Task::none();
-        }
-        start.watched = false;
         let label = start.label();
-        self.flash(
-            NoteKind::Error,
-            format!("{label} has not taken its task: see what its shell asks"),
-        );
+        let why = if start.watched && since.elapsed() > TAKES_TASK {
+            start.watched = false;
+            "has not taken its task: see what its shell asks"
+        } else if start.unheard.is_some_and(|at| at.elapsed() > TELLS) {
+            start.unheard = None;
+            self.messages.notify(
+                &leader,
+                &format!(
+                    "{label} was given your message, but gf hears nothing from it. Its answer may \
+                     not come back to you: gf told the user, who has to look at its shell. What it \
+                     does is in its worktree."
+                ),
+            );
+            "does not report to gf: see whether its shell asks, or its hooks are off"
+        } else {
+            return Task::none();
+        };
+        self.flash(NoteKind::Error, format!("{label} {why}"));
         let asks = gf_agent::Ask::Question("its shell".to_owned());
         self.call_back(shell, provider.key, Call::Asks(asks))
     }
 
     /// A started agent is gone.
     fn start_ended(&mut self, number: u64) -> Task<super::Message> {
-        if let Some(start) = self.agent_starts.take(number)
-            && start.work != Work::Answered
-        {
-            self.messages.notify(
-                &start.leader,
-                &format!(
-                    "{} ended before it finished your task. What it did is in its worktree.",
-                    start.label()
-                ),
-            );
-        }
+        let Some(start) = self.agent_starts.take(number) else {
+            return Task::none();
+        };
+        let label = start.label();
+        let awaits = self.awaited_by(&start);
+        let what = if start.work != Work::Answered {
+            "ended before it finished your task".to_owned()
+        } else if !awaits.is_empty() {
+            // The leader was told that it would go on.
+            let others = awaits.join(" or ");
+            format!("ended. An answer from {others} does not reach it any more")
+        } else {
+            return Task::none();
+        };
+        self.messages.notify(
+            &start.leader,
+            &format!("{label} {what}. What it did is in its worktree."),
+        );
         Task::none()
     }
 
+    /// The addresses of the agents that `start` wrote to for its work and
+    /// that may still answer.
+    fn awaited_by(&self, start: &Start) -> Vec<String> {
+        let owing = start.peers.iter().filter(|peer| peer.owes);
+        owing
+            .filter_map(|peer| self.messages.address(&peer.id))
+            .collect()
+    }
+
     /// The turn of a started agent on its work is over: hands its last answer
-    /// to the agent that asked, unless it wrote to that one itself.
+    /// to the agent that asked. Also when it wrote to that one itself: gf
+    /// cannot tell whether that was all.
     pub(super) fn started_turn_over(
         &mut self,
         shell: u64,
@@ -673,57 +893,131 @@ impl App {
         let Some(agent) = self.agent_in(shell) else {
             return Task::none();
         };
-        let more = self.messages.waiting(&agent) > 0;
-        let Some(start) = self
-            .agent_starts
-            .all
-            .iter_mut()
-            // Not a turn before its task.
-            .find(|s| s.shell() == Some(shell) && s.work != Work::Given)
-        else {
+        let Some(start) = self.agent_starts.in_shell(shell) else {
             return Task::none();
         };
-        let done = start.work;
-        start.work = if more { Work::Given } else { Work::Answered };
-        if done == Work::Answered {
+        // Not a turn before its task, nor one for the user.
+        if start.work != Work::Taken {
             return Task::none();
         }
+        start.work = Work::Answered;
+        let Some(start) = self.agent_starts.of_shell(shell) else {
+            return Task::none();
+        };
         let report = Report {
             from: agent,
             to: start.leader.clone(),
+            tasks: start.tasks.clone(),
             label: start.label(),
             branch: start.branch.clone(),
             end,
+            awaits: self.awaited_by(start),
         };
         let answer = gf_agent::event::last_answer(payload).or_else(|| short.clone());
-        if answer.is_none()
-            && let Some(log) = gf_agent::event::answer_log(start.provider, payload)
-        {
-            return Task::future(async move {
-                let answer = answer_in(&log).await;
-                super::Message::AgentStart(Message::Reported(report, answer))
-            });
-        }
-        self.hand_back(&report, answer);
-        Task::none()
+        let log = answer
+            .is_none()
+            .then(|| gf_agent::event::answer_log(start.provider, payload))
+            .flatten();
+        let mut tabs = self.tabs.iter();
+        let before = tabs
+            .find(|tab| tab.terminal.owns(shell))
+            .and_then(|tab| Some((tab.repo.clone(), tab.terminal.turn_start(shell)?)));
+        Task::future(async move {
+            let said = async {
+                match log {
+                    Some(log) => answer_in(&log).await,
+                    None => answer,
+                }
+            };
+            let changed = async {
+                match before {
+                    Some((repo, (folder, tree))) => changes(&repo, &folder, &tree).await,
+                    None => Changes::Unknown,
+                }
+            };
+            let (answer, changes) = tokio::join!(said, changed);
+            super::Message::AgentStart(Message::Reported(report, answer, changes))
+        })
     }
 
     /// Sends the leader what its agent said at the end of its turn.
-    fn hand_back(&mut self, report: &Report, answer: Option<String>) {
-        let outcome = match report.end {
-            End::Over => "My turn on your task is over.",
-            End::Stopped => "The user stopped my turn on your task.",
+    fn hand_back(&mut self, report: &Report, answer: Option<String>, changes: Changes) {
+        let work = match report.tasks.as_slice() {
+            [first @ .., last] if !first.is_empty() => {
+                let first: Vec<_> = first.iter().map(u64::to_string).collect();
+                format!("the tasks in your messages {} and {last}", first.join(", "))
+            }
+            _ => "your task".to_owned(),
         };
-        let answer = answer.map_or_else(String::new, |a| format!(" What I said last:\n\n{a}"));
-        let text = format!("{outcome} My changes are on {}.{answer}", report.branch);
+        let mut text = match report.end {
+            End::Over => format!("My turn on {work} is over."),
+            End::Stopped => format!("The user stopped my turn on {work}."),
+        };
+        match changes {
+            Changes::Made => {
+                text.push_str(&format!(" My changes are on {}.", report.branch));
+            }
+            Changes::Unknown => {
+                text.push_str(&format!(
+                    " What I changed, if anything, is on {}.",
+                    report.branch
+                ));
+            }
+            Changes::None => {}
+        }
+        if !report.awaits.is_empty() {
+            // Not "when": it may have needed no answer.
+            let others = report.awaits.join(" or ");
+            text.push_str(&format!(
+                " If {others} answers, I go on and you hear from me again."
+            ));
+        }
+        if let Some(answer) = answer {
+            text.push_str(&format!(" What I said last:\n\n{answer}"));
+        }
         let Some(address) = self.messages.address(&report.to) else {
             return;
         };
-        if let Err(refusal) = self.messages.send(&report.from, &address, &text) {
-            // It ended right after its turn.
-            tracing::debug!(%refusal, "a started agent's answer goes as a notice");
-            let text = format!("{} ended. It said:\n\n{text}", report.label);
-            self.messages.notify(&report.to, &text);
+        let sent =
+            self.messages
+                .report(&report.from, &address, &text, report.tasks.last().copied());
+        match sent {
+            Ok(()) => {}
+            Err(Refusal::Stopped(_)) => self.flash(
+                NoteKind::Info,
+                format!(
+                    "{} is done: {address} is not told, as you stopped the two",
+                    report.label
+                ),
+            ),
+            Err(refusal) => {
+                // It ended right after its turn.
+                tracing::debug!(%refusal, "a started agent's answer goes as a notice");
+                let text = format!("{} ended. It said:\n\n{text}", report.label);
+                self.messages.notify(&report.to, &text);
+            }
+        }
+    }
+}
+
+/// Whether an agent's turn changed files.
+#[derive(Debug, Clone, Copy, PartialEq, Eq)]
+pub enum Changes {
+    Made,
+    None,
+    /// There is no snapshot to tell it by.
+    Unknown,
+}
+
+/// What became of the tree that holds `folder` since it was `before`.
+async fn changes(repo: &Repository, folder: &Path, before: &Oid) -> Changes {
+    match repo.snapshot_tree(folder).await {
+        Ok(Some(now)) if now == *before => Changes::None,
+        Ok(Some(_)) => Changes::Made,
+        Ok(None) => Changes::Unknown,
+        Err(error) => {
+            tracing::debug!(%error, "whether a started agent changed files is not known");
+            Changes::Unknown
         }
     }
 }
@@ -740,9 +1034,13 @@ enum End {
 pub struct Report {
     from: AgentId,
     to: AgentId,
+    /// The messages its tasks came in.
+    tasks: Vec<u64>,
     label: String,
     branch: String,
     end: End,
+    /// The addresses of those that may still answer it.
+    awaits: Vec<String>,
 }
 
 /// The end of a session's log that its last answer is looked for in.

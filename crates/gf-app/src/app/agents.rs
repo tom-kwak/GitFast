@@ -119,6 +119,8 @@ pub(super) struct Socket {
     pub(super) path: PathBuf,
     /// Where gf writes that path down for hooks that are not told it.
     pub(super) published: PathBuf,
+    /// Whose settings name the hooks.
+    pub(super) home: Home,
 }
 
 impl Hash for Socket {
@@ -128,11 +130,56 @@ impl Hash for Socket {
     }
 }
 
+/// Publishes `endpoint` also in the data folders of the gfs whose hook and
+/// MCP server the settings of a shared server name: those look for sockets
+/// beside themselves, and may be another gf's (gf Dev beside gf). `own`: this
+/// gf's folder of endpoints.
+fn publish_elsewhere(home: &Home, own: &Path, endpoint: &Path) -> Vec<transport::Published> {
+    let real = |dir: &Path| std::fs::canonicalize(dir).ok();
+    // Never one twice: this process would wait for its own lock.
+    let mut done = vec![real(own)];
+    let mut published = Vec::new();
+    for target in home.targets() {
+        if !target.provider.shared_server {
+            continue;
+        }
+        for program in registered(home, &target) {
+            let Some(dir) = transport::published_beside(&program) else {
+                continue;
+            };
+            let place = real(&dir);
+            if done.contains(&place) {
+                continue;
+            }
+            done.push(place);
+            match transport::publish(&dir, std::process::id(), endpoint) {
+                Ok(there) => published.push(there),
+                Err(error) => tracing::warn!(%error, "agent socket not published beside its hook"),
+            }
+        }
+    }
+    published
+}
+
+/// gf's programs in the settings of an agent.
+fn registered(home: &Home, target: &Target) -> Vec<PathBuf> {
+    let files = std::iter::once((target.file.clone(), target.format)).chain(target.also_loaded());
+    let hooks = files.filter_map(|(file, format)| {
+        let text = std::fs::read_to_string(file).ok()?;
+        install::program(&install::find(&text, format).ok()??)
+    });
+    let server = home
+        .registry(target.provider.key)
+        .and_then(|registry| registry.state().ok()?.program().map(Path::to_owned));
+    hooks.chain(server).collect()
+}
+
 /// Listens on the socket for as long as gf runs. Shells name the socket to
 /// their agents only once gf listens; without it gf works as before.
 pub(super) fn events(socket: &Socket) -> impl Stream<Item = Message> + use<> {
     let path = socket.path.clone();
     let published = socket.published.clone();
+    let home = socket.home.clone();
     iced::stream::channel(64, async move |mut out| {
         let mut listener = match Listener::bind(&path) {
             Ok(listener) => listener,
@@ -144,6 +191,9 @@ pub(super) fn events(socket: &Socket) -> impl Stream<Item = Message> + use<> {
         // For as long as gf listens.
         let _published = transport::publish(&published, std::process::id(), &path)
             .inspect_err(|error| tracing::warn!(%error, "agent socket not published"));
+        let endpoint = path.clone();
+        let elsewhere = move || publish_elsewhere(&home, &published, &endpoint);
+        let _elsewhere = tokio::task::spawn_blocking(elsewhere).await;
         if out.send(Message::AgentSocket(true)).await.is_err() {
             return;
         }
@@ -336,8 +386,10 @@ impl App {
             } else {
                 Task::none()
             };
+            self.agent_starts.heard(id);
             // Not gf's own notice, nor what the agent sends itself.
             if prompted && event.prompt.is_some() {
+                self.agent_starts.user_spoke(id);
                 self.messages.user_spoke(provider.key, &event.session);
             }
             let remember = if prompted && event.kind == gf_agent::EventKind::PromptSubmitted {
@@ -739,9 +791,9 @@ impl App {
                 ));
                 body.push(
                     "They can also start each other, in new worktrees beside the repository, up \
-                     to 3 each. An agent started so has the permissions of your own settings for \
-                     it."
-                    .into(),
+                     to 3 each, and stop those they started. An agent started so has the \
+                     permissions of your own settings for it."
+                        .into(),
                 );
             }
             if let Some(after) = registry.as_ref().and_then(Registry::after) {
@@ -1508,6 +1560,35 @@ mod tests {
             read_row(&codex, &[], "".as_ref()).additional_hook_file,
             Some(path)
         );
+    }
+
+    #[test]
+    fn gf_is_found_beside_the_hook_of_another_gf() {
+        let dir = tempfile::tempdir().expect("dir");
+        let home = Home::at(dir.path(), None);
+        let own = transport::published_dir(&dir.path().join("gf-dev"));
+        let other = transport::published_dir(&dir.path().join("gf"));
+        std::fs::create_dir_all(&own).expect("folder");
+        let endpoint = dir.path().join("a.sock");
+        let names = |from: &Path| transport::published_endpoints(from);
+        let install = |data: &str| {
+            let bridge = dir.path().join(data).join("bin").join(bridge_name());
+            let codex = home.target("codex").expect("Codex target");
+            install::apply(&codex, &Change::Install(bridge, None)).expect("install");
+        };
+        assert!(publish_elsewhere(&home, &own, &endpoint).is_empty());
+        // Its own hook: it is there already.
+        install("gf-dev");
+        assert!(publish_elsewhere(&home, &own, &endpoint).is_empty());
+        // One that has never run has no such folder, and gets none.
+        install("gf");
+        assert!(publish_elsewhere(&home, &own, &endpoint).is_empty());
+        assert!(!other.exists());
+        std::fs::create_dir_all(&other).expect("folder");
+        let published = publish_elsewhere(&home, &own, &endpoint);
+        assert_eq!(names(&other), std::slice::from_ref(&endpoint));
+        drop(published);
+        assert!(names(&other).is_empty(), "gone with this gf");
     }
 
     #[test]

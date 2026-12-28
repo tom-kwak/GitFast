@@ -42,6 +42,11 @@ pub enum Tool {
         /// The branch a new one starts from; the caller's own when `None`.
         from: Option<String>,
     },
+    /// End an agent that the caller started.
+    StopAgent {
+        /// Its address.
+        agent: String,
+    },
 }
 
 #[derive(Debug, Clone, PartialEq, Eq, Serialize, Deserialize)]

@@ -2315,6 +2315,7 @@ impl App {
                 agents::Socket {
                     path: self.agent_socket.clone(),
                     published: gf_agent::transport::published_dir(self.paths.data_dir()),
+                    home: self.agent_home.clone(),
                 },
                 agents::events,
             ),
