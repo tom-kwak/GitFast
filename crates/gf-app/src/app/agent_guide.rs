@@ -159,7 +159,9 @@ mod tests {
 
     /// gf just started, with these agents installed in `home`.
     async fn with_installed(home: &Path, programs: &[&str]) -> Ui {
-        for name in ["gf-agent-hook", "gf-agent-mcp"] {
+        // gf looks for the server by the name programs have on this system.
+        let server = format!("gf-agent-mcp{}", std::env::consts::EXE_SUFFIX);
+        for name in ["gf-agent-hook", &server] {
             std::fs::write(home.join(name), name).expect("shipped");
         }
         let bin = home.join("bin");
