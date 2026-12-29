@@ -106,6 +106,11 @@ git 명령은 영역별 trait(`XxxOps`)로 정의하고, 명령마다 gix나 git
 - 트리에서 merge·rebase가 진행 중이거나 풀지 않은 충돌이 있으면 브랜치 끝만 씁니다(`Taken::Unfinished`). 파일의 충돌 표시를 작업 내용으로 합치면 "충돌 없음"이 나올 수 있습니다.
 - "겹침 경고"와 합치지 않습니다. 경고는 새로고침마다 도는 후보 계산이라 객체를 쓰지 않고, 같은 파일의 다른 줄을 고친 것도 알립니다.
 
+### add_worktree, set_branch_base
+
+- git은 `config.lock`을 기다리지 않고 바로 실패합니다. 설정 쓰기는 `CliBackend::write_config`로 하면 약 1.3초 동안 다시 시도합니다. 새 `git config` 쓰기도 이것을 씁니다.
+- 워크트리는 만들었는데 base를 적지 못하면 `GfError::BaseNotKept`입니다. 부르는 쪽은 실패가 아니라 "만들어짐, 기록 없음"으로 다룹니다.
+
 ### branch_work
 
 - base는 `branch.<b>.gf-base`·`gh-merge-base` → reflog 생성 기록 → 추측 순으로 찾습니다(`base_of`). 추측은 브랜치 줄기(`--first-parent`)가 가장 먼저 닿는 줄기의 브랜치를 고릅니다. 합쳐진 브랜치는 앞섬/뒤처짐 수로 구별되지 않기 때문입니다.

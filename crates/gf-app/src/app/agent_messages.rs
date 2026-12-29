@@ -8,7 +8,7 @@ use std::path::{Path, PathBuf};
 use std::time::{Duration, Instant};
 
 use gf_agent::call::{Call, Caller, Replier, Reply, Tool};
-use gf_agent::mail::{self, AgentId, Answer, Delivery, Post, Present, Question, Sent};
+use gf_agent::mail::{self, AgentId, Answer, Delivery, Kind, Mail, Post, Present, Question, Sent};
 use iced::Task;
 
 use super::App;
@@ -37,6 +37,12 @@ const RETURN_AGAIN: Duration = Duration::from_secs(1);
 
 /// A turn shorter than this has just begun: its length says nothing.
 const A_WHILE: Duration = Duration::from_secs(10);
+
+/// How long an agent at rest may say nothing of a message that gf typed before
+/// its sender is told. Claude Code keeps one that comes while it compacts, or
+/// runs a `!command`, and takes it in after that: a command of 117 s with a
+/// long answer took it 136 s.
+const SAYS_TAKEN: Duration = Duration::from_secs(300);
 
 /// Longest part of a message the question to the user shows.
 const PREVIEW_CHARS: usize = 60;
@@ -74,10 +80,22 @@ enum Holder {
     Found(Option<PathBuf>),
 }
 
+/// Messages that gf typed, until the hook of a prompt says that the agent has
+/// them. A dialog may have taken the keys, which no agent tells.
+#[derive(Debug)]
+struct Typed {
+    shell: u64,
+    to: AgentId,
+    mails: Vec<Mail>,
+    /// Since when the agent could have said so.
+    since: Instant,
+}
+
 /// The app's side of the messages.
 #[derive(Debug, Default)]
 pub(super) struct Messages {
     post: Post,
+    typed: Vec<Typed>,
     /// Of the folders the agents work in now.
     holders: HashMap<PathBuf, Holder>,
 }
@@ -142,9 +160,71 @@ impl Messages {
         self.post.deliver(id).map(|delivery| delivery.text)
     }
 
-    /// Whether a message waits for any agent.
+    /// What was typed so far was typed long ago.
+    #[cfg(all(test, unix))]
+    pub(super) fn typed_long_ago(&mut self) {
+        for typed in &mut self.typed {
+            typed.since -= SAYS_TAKEN;
+        }
+    }
+
+    /// The agent in `shell` took in a prompt with these messages of gf's;
+    /// `None` when it does not tell which.
+    pub(super) fn taken(&mut self, shell: u64, numbers: Option<&[u64]>) {
+        let of_prompt = |typed: &mut Typed| {
+            typed.shell == shell
+                && numbers.is_none_or(|n| typed.mails.iter().any(|m| n.contains(&m.number)))
+        };
+        for typed in self.typed.extract_if(.., of_prompt) {
+            tracing::info!(shell, messages = ?typed.numbers(), "the agent took them");
+        }
+    }
+
+    /// What was typed into `shell` is told of otherwise.
+    pub(super) fn told_of(&mut self, shell: u64) {
+        self.typed.retain(|typed| typed.shell != shell);
+    }
+
+    /// Tells the sender of each of these messages, or the one that did not get
+    /// it when the sender is gone, that it may be lost. gf does not type it
+    /// again: the agent may have it all the same.
+    fn may_be_lost(&mut self, typed: &Typed, to: &str) {
+        for mail in &typed.mails {
+            let Some(sender) = &mail.sender else {
+                continue;
+            };
+            let Mail { number, from, .. } = mail;
+            if self.post.present(sender).is_some() {
+                let what = match mail.kind {
+                    Kind::Report => " (what you said at the end of your turn)",
+                    Kind::Message | Kind::Task => "",
+                };
+                self.post.notify(
+                    sender,
+                    &format!(
+                        "Your message {number} to {to} may be lost{what}. gf typed it, but {to} \
+                         did not say that it took it: a dialog may have been open there. gf does \
+                         not type it again, as {to} may have it all the same. If it still \
+                         matters, send it again with send_message, and say in it that it may \
+                         have come before."
+                    ),
+                );
+            } else {
+                self.post.notify(
+                    &typed.to,
+                    &format!(
+                        "Message {number} from {from} may not have reached you: gf typed it, but \
+                         saw no prompt with it. {from} is not there any more to send it again. \
+                         If you did not get it, look at what that agent left in its worktree."
+                    ),
+                );
+            }
+        }
+    }
+
+    /// Whether a message waits for any agent, or for its word that it has it.
     pub(super) fn any_waits(&self) -> bool {
-        self.post.awaited().next().is_some()
+        !self.typed.is_empty() || self.post.awaited().next().is_some()
     }
 
     /// The name other agents write to this one by.
@@ -163,6 +243,12 @@ impl Messages {
     /// Whether the user has to decide about what this session sent.
     pub(super) fn asks_about(&self, session: &str) -> bool {
         self.post.questions().any(|q| q.sender.session == session)
+    }
+}
+
+impl Typed {
+    fn numbers(&self) -> Vec<u64> {
+        self.mails.iter().map(|mail| mail.number).collect()
     }
 }
 
@@ -385,6 +471,12 @@ impl App {
         for (shell, id, _) in &agents {
             let before = AgentId::fresh(id.agent, *shell);
             self.messages.post.named(&before, id);
+            let typed = self.messages.typed.iter_mut();
+            for mail in typed.flat_map(|typed| &mut typed.mails) {
+                if mail.sender.as_ref() == Some(&before) {
+                    mail.sender = Some(id.clone());
+                }
+            }
             self.agent_starts.named(&before, id);
         }
         let present: Vec<Present> = agents
@@ -525,6 +617,21 @@ impl App {
                 Err(why) => serde_json::json!(why),
             },
         });
+        // It cannot tell otherwise that an answer is there.
+        let waiting = post.waiting(id);
+        if waiting > 0 {
+            let writes = self
+                .tabs
+                .iter()
+                .any(|tab| tab.terminal.owns(shell) && tab.terminal.has_draft(shell));
+            let until = if writes {
+                "the user has sent or deleted the text in your input"
+            } else {
+                "your turn is over"
+            };
+            list["messages_wait_for_you"] =
+                format!("{waiting}: gf types them in once {until}").into();
+        }
         if self.may_start_agents(shell) {
             list["can_start"] = self.startable().map(|p| p.key).collect();
             list["roles"] = self
@@ -597,7 +704,7 @@ impl App {
             Some(Activity::Asking(Ask::Tool(_))) => "it waits for the user's permission".into(),
             Some(Activity::Asking(Ask::Question(_))) => "it waits for the user's answer".into(),
             _ if terminal.blocked(shell) => "it waits for the user".into(),
-            Some(Activity::Working) if terminal.only_helpers_work(shell) && !writing => {
+            Some(Activity::Working) if terminal.waits_for_helpers(shell) && !writing => {
                 "what it runs in the background is still at work".into()
             }
             Some(Activity::Working) if !terminal.only_helpers_work(shell) => {
@@ -637,6 +744,7 @@ impl App {
     /// After each message of the app: gives the agents that are free what
     /// waits for them.
     pub(super) fn settle_agent_messages(&mut self) -> Task<super::Message> {
+        self.tell_of_lost_messages();
         let free: Vec<(u64, AgentId)> = self
             .messages
             .post
@@ -651,6 +759,46 @@ impl App {
         )
     }
 
+    /// Tells of the messages that gf typed and whose agent, though it rests,
+    /// did not say that it has them.
+    fn tell_of_lost_messages(&mut self) {
+        let tabs = &self.tabs;
+        let may_come = |shell: u64| {
+            tabs.iter()
+                .filter(|tab| tab.terminal.owns(shell))
+                .any(|tab| {
+                    let terminal = &tab.terminal;
+                    // It goes with what the user writes behind it, or when the
+                    // turn is over.
+                    terminal.holds_message(shell)
+                        || terminal.has_draft(shell)
+                        || terminal.in_turn(shell)
+                })
+        };
+        let lost = |typed: &mut Typed| {
+            if may_come(typed.shell) {
+                typed.since = Instant::now();
+            }
+            typed.since.elapsed() >= SAYS_TAKEN
+        };
+        let lost: Vec<Typed> = self.messages.typed.extract_if(.., lost).collect();
+        for typed in lost {
+            let numbers = typed.numbers();
+            tracing::warn!(shell = typed.shell, messages = ?numbers, "the agent did not say that it took them");
+            let to = self.messages.address(&typed.to);
+            let to = to.unwrap_or_else(|| typed.to.agent.to_owned());
+            self.messages.may_be_lost(&typed, &to);
+            let numbers: Vec<_> = numbers.iter().map(u64::to_string).collect();
+            self.flash(
+                NoteKind::Error,
+                format!(
+                    "{to} did not say that it took message {}: see whether its shell asks something",
+                    numbers.join(", ")
+                ),
+            );
+        }
+    }
+
     /// Types what waits for the agent into its shell; the Return follows.
     fn type_messages(&mut self, shell: u64, to: &AgentId) -> Task<super::Message> {
         let Some(tab) = self.tabs.iter_mut().find(|t| t.terminal.owns(shell)) else {
@@ -660,7 +808,18 @@ impl App {
             return Task::none();
         };
         self.agent_starts.got(shell, &mails);
-        tracing::debug!(agent = to.agent, shell, "typed its messages");
+        let typed = Typed {
+            shell,
+            to: to.clone(),
+            mails,
+            since: Instant::now(),
+        };
+        tracing::info!(agent = to.agent, shell, messages = ?typed.numbers(), "typed its messages");
+        // Before its first event it is not known whether its hooks reach gf.
+        let provider = gf_agent::provider::find(to.agent);
+        if to.fresh_in().is_none() && provider.is_some_and(|p| !p.events.prompt.is_empty()) {
+            self.messages.typed.push(typed);
+        }
         let pause = return_pause(&text);
         tab.terminal.type_message(shell, text);
         submit_after(pause, shell)

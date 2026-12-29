@@ -199,6 +199,56 @@ pub struct CursorLine {
     /// Whether there is text from the cursor on, other than the pale hint
     /// that programs show in an empty input.
     pub written: bool,
+    /// The program hides the terminal's cursor and draws its own: an inverse
+    /// cell, as Claude Code does.
+    pub drawn: bool,
+}
+
+/// The cursor that a program draws itself: the only inverse cell of the
+/// lowest line that has any.
+fn drawn_cursor<T>(term: &Term<T>) -> Option<CursorLine> {
+    let grid = term.grid();
+    let columns = grid.columns();
+    let inverse = |line: Line| {
+        (0..columns).filter(move |&c| grid[line][Column(c)].flags.contains(Flags::INVERSE))
+    };
+    let last = grid.screen_lines() as i32 - 1;
+    let line = (0..=last).rev().map(Line).find(|&line| inverse(line).next().is_some())?;
+    let mut cells = inverse(line);
+    let (Some(column), None) = (cells.next(), cells.next()) else {
+        return None;
+    };
+    let row = &grid[line];
+    let on_text = !row[Column(column)].c.is_whitespace();
+    let behind = (column + 1..columns)
+        .map(|c| &row[Column(c)])
+        .any(|cell| !cell.c.is_whitespace() && !is_pale(cell));
+    let below = goes_on_below(term, line).unwrap_or_else(|| {
+        line.0 < last
+            && (0..columns).any(|c| !grid[Line(line.0 + 1)][Column(c)].c.is_whitespace())
+    });
+    Some(CursorLine {
+        before: (0..column).map(|c| row[Column(c)].c).collect(),
+        written: on_text || behind || below,
+        drawn: true,
+    })
+}
+
+/// Whether an input with the cursor on `line` has text in the lines below it,
+/// down to its frame. `None` when no frame follows.
+fn goes_on_below<T>(term: &Term<T>, line: Line) -> Option<bool> {
+    let grid = term.grid();
+    let mut text = false;
+    for below in line.0 + 1..grid.screen_lines() as i32 {
+        let row = &grid[Line(below)];
+        let cells = (0..grid.columns()).map(|c| &row[Column(c)]);
+        let mut cells = cells.filter(|cell| !cell.c.is_whitespace()).peekable();
+        if cells.peek().is_some_and(|cell| ('\u{2500}'..='\u{257f}').contains(&cell.c)) {
+            return Some(text);
+        }
+        text |= cells.any(|cell| !is_pale(cell));
+    }
+    None
 }
 
 /// Whether a cell's text is faint or gray, as a hint in an empty input is.
@@ -688,17 +738,32 @@ impl Backend {
     pub fn cursor_line(&self) -> Option<CursorLine> {
         let term = self.term.lock();
         if !term.mode().contains(TermMode::SHOW_CURSOR) {
-            return None;
+            return drawn_cursor(&term);
         }
         let grid = term.grid();
         let Point { line, column } = grid.cursor.point;
         let row = &grid[line];
+        let behind = (column.0..grid.columns())
+            .map(|c| &row[Column(c)])
+            .any(|cell| !cell.c.is_whitespace() && !is_pale(cell));
         Some(CursorLine {
             before: (0..column.0).map(|c| row[Column(c)].c).collect(),
-            written: (column.0..grid.columns())
-                .map(|c| &row[Column(c)])
-                .any(|cell| !cell.c.is_whitespace() && !is_pale(cell)),
+            // Without a frame, what is below may be a hint of the program's.
+            written: behind || goes_on_below(&term, line).unwrap_or(false),
+            drawn: false,
         })
+    }
+
+    /// gf patch: see [`crate::Terminal::hidden_cursor_text`].
+    pub fn hidden_cursor_text(&self) -> Option<String> {
+        let term = self.term.lock();
+        if term.mode().contains(TermMode::SHOW_CURSOR) {
+            return None;
+        }
+        let grid = term.grid();
+        let Point { line, column } = grid.cursor.point;
+        let cells = (column.0..grid.columns()).map(|c| &grid[line][Column(c)]);
+        Some(cells.filter(|cell| !is_pale(cell)).map(|cell| cell.c).collect())
     }
 
     /// gf patch: see [`crate::Terminal::takes_paste`].
@@ -1043,7 +1108,7 @@ mod tests {
             backend.cursor_line()
         };
         let empty = |before: &str| {
-            Some(CursorLine { before: before.into(), written: false })
+            Some(CursorLine { before: before.into(), written: false, drawn: false })
         };
         assert_eq!(line("> "), empty("> "));
         assert_eq!(line("> \\033[2mTry this\\033[0m\\033[3G"), empty("> "));
@@ -1051,6 +1116,49 @@ mod tests {
         assert!(line("> mine\\033[3G").is_some_and(|l| l.written));
         assert!(line("> \\033[38;2;80;80;250m/model\\033[3G").is_some_and(|l| l.written));
         assert_eq!(line("> \\033[?25l"), None);
+
+        // Below an empty first line, as Claude Code 2.1.358 draws it.
+        let (up, rule) = ("\\033[A\\033[A\\033[3G", "\\r\\n────");
+        let written = |input: String| line(&input).expect("a cursor").written;
+        assert!(written(format!("> \\r\\n  below{rule}{up}")));
+        assert!(written(format!("> \\r\\n\\r\\n  below{rule}{up}\\033[A")));
+        assert!(!written(format!("> \\r\\n  \\033[2mTry\\033[0m{rule}{up}")));
+        // What others show there: a frame and hints below it, a hint without
+        // a frame, a bar beside the input.
+        assert!(!written(format!("> {rule}\\r\\n  ? for shortcuts{up}")));
+        assert!(!written(format!("> \\r\\n  ? for shortcuts\\033[A\\033[3G")));
+        assert!(!written(format!("> \\r\\n\\r\\n  gpt-5 high{up}")));
+        assert!(!written(format!("┃ \\r\\n┃ hint{rule}{up}")));
+    }
+
+    /// As Claude Code 2.1.358 draws its input.
+    #[cfg(unix)]
+    #[test]
+    fn a_cursor_that_the_program_draws_tells_the_same() {
+        let line = |input: &str| {
+            let (tx, _rx) = mpsc::channel(1000);
+            let output = format!("ready\\r\\n\\033[?25l{input}");
+            let settings = BackendSettings {
+                program: "/bin/sh".into(),
+                args: vec!["-c".into(), format!("printf '{output}'; sleep 5")],
+                ..BackendSettings::default()
+            };
+            let backend = Backend::new(1, tx, settings, Size::new(1.0, 1.0)).expect("a shell");
+            assert!(wait_for(&backend, "ready"));
+            backend.cursor_line()
+        };
+        let at = |text: &str| format!("\\033[7m{text}\\033[0m");
+        let (rest, rule) = (at(" "), "\\r\\n────\\r\\n  ? for shortcuts");
+        let empty = Some(CursorLine { before: "> ".into(), written: false, drawn: true });
+        assert_eq!(line(&format!("> {rest}{rule}")), empty);
+        let written = |input: String| line(&input).expect("a cursor").written;
+        // At the start of its text, and of a second line below an empty one.
+        assert!(written(format!("> {}ix it{rule}", at("f"))));
+        assert!(written(format!("> {}{rule}", at("f"))));
+        assert!(written(format!("> {rest}\\r\\n  more{rule}")));
+        assert_eq!(line(&format!("> fix{rest}{rule}")).expect("a cursor").before, "> fix");
+        // No cursor: what is chosen in a list.
+        assert_eq!(line(&format!("> {}{rule}", at("two"))), None);
     }
 
     #[cfg(unix)]

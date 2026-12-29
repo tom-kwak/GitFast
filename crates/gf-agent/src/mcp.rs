@@ -170,7 +170,8 @@ fn tools() -> Value {
                             the branches that have a worktree, and the agents start_agent can \
                             start with the roles it can give them. Of an agent that you started \
                             it also tells how long its turn has been going on, the tool that \
-                            runs now, why a message to it would wait, and two separate counts \
+                            runs now, why a message to it would wait, how many background \
+                            tasks still ran as its last turn ended, and two separate counts \
                             of files in its worktree, whoever changed them: \
                             `files_changed_in_turn`, those that changed since its last turn \
                             began, committed or not, with the first few; and \

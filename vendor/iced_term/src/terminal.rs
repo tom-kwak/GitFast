@@ -168,10 +168,17 @@ impl Terminal {
             .intersects(alacritty_terminal::term::TermMode::MOUSE_MODE)
     }
 
-    /// The line the program's cursor is on, gf patch. `None` while it hides
-    /// the cursor.
+    /// The line the program's cursor is on, gf patch: also one that it draws
+    /// itself. `None` while it shows none.
     pub fn cursor_line(&self) -> Option<crate::CursorLine> {
         self.backend.cursor_line()
+    }
+
+    /// The text from the cursor on, without pale hints, while the program
+    /// hides it (gf patch): it may leave it on the mark of what is chosen in
+    /// a list. `None` while the cursor shows.
+    pub fn hidden_cursor_text(&self) -> Option<String> {
+        self.backend.hidden_cursor_text()
     }
 
     /// Whether the program takes a paste as one (bracketed paste, gf patch).

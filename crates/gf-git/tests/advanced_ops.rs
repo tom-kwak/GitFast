@@ -436,6 +436,74 @@ async fn work_base_is_only_the_one_known_for_sure() {
     assert_eq!(r.work_base().await.unwrap(), None);
 }
 
+/// The base of a new branch, and what became of making its worktree while
+/// another writer holds the lock of the config for `held`; `None`: longer than
+/// gf tries, however slow the computer is.
+async fn added_while_locked(
+    held: Option<std::time::Duration>,
+) -> (String, gf_core::Result<()>, bool) {
+    let repo = TestRepo::new();
+    repo.write("a.txt", "a\n");
+    repo.commit_all("a");
+    let r = open(&repo).await;
+    let extra = tempfile::tempdir().unwrap();
+    let made = extra.path().join("made");
+    // As git takes it: by making the file.
+    let lock = r.common_dir().join("config.lock");
+    std::fs::File::create_new(&lock).unwrap();
+    let (added, ()) = tokio::join!(r.add_worktree(&made, "made", true, Some("main")), async {
+        if let Some(held) = held {
+            tokio::time::sleep(held).await;
+            std::fs::remove_file(&lock).unwrap();
+        }
+    });
+    let config = std::fs::read_to_string(r.common_dir().join("config")).unwrap();
+    (config, added, made.join("a.txt").exists())
+}
+
+#[tokio::test]
+async fn a_new_branch_keeps_its_base_though_another_writes_the_config() {
+    let (config, added, made) =
+        added_while_locked(Some(std::time::Duration::from_millis(300))).await;
+    added.unwrap();
+    assert!(made);
+    assert!(config.contains("gf-base = main"), "{config}");
+}
+
+#[tokio::test]
+async fn a_worktree_whose_base_is_not_kept_is_told_as_made() {
+    let (config, added, made) = added_while_locked(None).await;
+    assert!(made && !config.contains("gf-base"), "{config}");
+    let error = added.unwrap_err();
+    assert!(
+        matches!(&error, gf_core::GfError::BaseNotKept { base, .. } if base == "main"),
+        "{error}"
+    );
+    assert!(error.to_string().starts_with("the worktree was made"));
+}
+
+#[tokio::test]
+async fn new_branches_made_at_once_all_keep_their_base() {
+    let repo = TestRepo::new();
+    repo.write("a.txt", "a\n");
+    repo.commit_all("a");
+    let r = open(&repo).await;
+    let extra = tempfile::tempdir().unwrap();
+    let names: Vec<_> = (0..5).map(|i| format!("at-once-{i}")).collect();
+    let mut all = tokio::task::JoinSet::new();
+    for name in &names {
+        let (r, path, name) = (r.clone(), extra.path().join(name), name.clone());
+        all.spawn(async move { r.add_worktree(&path, &name, true, Some("main")).await });
+    }
+    for added in all.join_all().await {
+        added.unwrap();
+    }
+    for name in names {
+        let key = format!("branch.{name}.gf-base");
+        assert_eq!(repo.git(&["config", "--get", &key]).trim(), "main");
+    }
+}
+
 #[tokio::test]
 async fn a_worktree_started_at_a_remote_branch_does_not_track_it() {
     let repo = TestRepo::new();

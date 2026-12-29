@@ -94,6 +94,12 @@ impl App {
             if let Some(turn) = turn.filter(|_| on_turn) {
                 entry["turn_so_far"] = length(turn).into();
             }
+            // Only their number, and in a name that says when: what became
+            // of them since, gf is not told.
+            let left = session.map_or(0, |s| s.left_running().len());
+            if left > 0 {
+                entry["background_tasks_at_turn_end"] = left.into();
+            }
             // One that it asks for does not run yet.
             if activity == Some(Activity::Working)
                 && let Some(tool) = session.and_then(gf_agent::Session::tool_name)

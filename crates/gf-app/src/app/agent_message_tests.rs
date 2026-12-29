@@ -363,6 +363,248 @@ fn text_that_is_deleted_again_holds_nothing_back() {
     });
 }
 
+/// The input of Claude Code, which hides the terminal's cursor and draws its
+/// own, at work too; it shows nothing of what is typed.
+const DRAWS_ITS_CURSOR: &str =
+    r#"stty -echo; printf "\033[?25l❯ \033[7m \033[0m"; exec cat >/dev/null"#;
+
+#[test]
+fn a_key_that_writes_nothing_does_not_hold_messages_back() {
+    with_two(async |mut two| {
+        let shell = with_prompt(&mut two, DRAWS_ITS_CURSOR).await;
+        // ⇧⇥, which gf took for text that never goes.
+        two.type_into(shell, b"\x1b[Z").await;
+        done(two.write("claude", "copilot@main", "hi").await);
+        assert_eq!(two.waiting(shell), Some(1), "it may show more in a moment");
+        std::thread::sleep(Duration::from_millis(1100));
+        two.look().await;
+        assert_eq!(two.waiting(shell), Some(0));
+    });
+}
+
+#[test]
+fn text_beside_a_drawn_cursor_holds_messages_back() {
+    with_two(async |mut two| {
+        let written = r#"stty -echo; printf "❯ "; read -r _; printf "\033[?25l❯ fix\033[7m \033[0m"; exec cat >/dev/null"#;
+        let shell = with_prompt(&mut two, DRAWS_ITS_CURSOR).await;
+        two.type_into(shell, b"\x03").await;
+        let run = format!("clear; sh -c '{written}'\r\r");
+        two.type_into(shell, run.as_bytes()).await;
+        two.until("the text", |two| {
+            two.runs_cat(shell) && two.screen(shell).ends_with("❯fix")
+        });
+        // A new session: the Return above does not count any more.
+        let shells = &mut two.ui.app.tabs[0].terminal;
+        shells.show_session(shell, "copilot", "q");
+        two.type_into(shell, b"\x1b[Z").await;
+        std::thread::sleep(Duration::from_millis(1100));
+        done(two.write("claude", "copilot@main", "hi").await);
+        assert_eq!(two.waiting(shell), Some(1), "the user's text");
+        assert!(two.ui.app.tabs[0].terminal.has_draft(shell));
+    });
+}
+
+#[test]
+fn an_empty_input_with_a_drawn_cursor_tells_nothing_of_a_turn() {
+    with_two(async |mut two| {
+        let shell = with_prompt(&mut two, DRAWS_ITS_CURSOR).await;
+        let hook = |event: &str| {
+            Message::Agent(gf_agent::transport::Envelope {
+                provider: "copilot".into(),
+                terminal: Some(shell.to_string()),
+                sent: None,
+                payload: format!(r#"{{"session_id":"p","hook_event_name":"{event}"}}"#)
+                    .into_bytes(),
+            })
+        };
+        let _ = two.ui.send(hook("UserPromptSubmit")).await;
+        // Silence is all that says the turn is over: it may only think.
+        let later = Instant::now() + Duration::from_secs(60);
+        assert!(two.ui.app.tabs[0].terminal.end_quiet_turns(later));
+        std::thread::sleep(Duration::from_millis(1100));
+        done(two.write("claude", "copilot@main", "hi").await);
+        assert_eq!(two.waiting(shell), Some(1), "it may be at work");
+        let _ = two.ui.send(hook("Stop")).await;
+        assert_eq!(two.waiting(shell), Some(0));
+    });
+}
+
+/// An event of the agent that [`with_prompt`] shows in `shell`.
+async fn prompt_hook(two: &mut Two, shell: u64, event: &str, more: &str) {
+    let payload = format!(r#"{{"session_id":"p","hook_event_name":"{event}"{more}}}"#);
+    let envelope = gf_agent::transport::Envelope {
+        provider: "copilot".into(),
+        terminal: Some(shell.to_string()),
+        sent: None,
+        payload: payload.into_bytes(),
+    };
+    let _ = two.ui.send(Message::Agent(envelope)).await;
+}
+
+/// A list of Claude Code: the hidden cursor is on the mark of the choice. It
+/// closes, without a word of the agent, once the file `{}` is there.
+const ASKS_ON_SCREEN: &str = r#"stty -echo; printf "❯ "; read -r _; printf "\033[2J\033[H\033[?25l❯ Deny it\r\n  Deliver it\033[A\033[1G"; until [ -e {} ] || [ ! -e "$0" ]; do sleep 0.05; done; printf "\033[2J\033[H\033[?25h❯ "; stty echo; exec cat"#;
+
+/// Shows [`ASKS_ON_SCREEN`] and returns what closes it.
+async fn with_list(two: &mut Two) -> (u64, tempfile::TempDir) {
+    let gate = tempfile::tempdir().expect("folder");
+    let closed = gate.path().join("closed").display().to_string();
+    two.ui.app.settings_page.agents.push(row("copilot"));
+    let shell = open_shell(&mut two.ui, Shortcut::NewTerminal).await;
+    let script = gate.path().join("asks.sh");
+    std::fs::write(&script, ASKS_ON_SCREEN.replace("{}", &closed)).expect("script");
+    let run = format!("clear; sh {}\r", script.display());
+    two.type_into(shell, run.as_bytes()).await;
+    two.until("the prompt", |two| two.screen(shell).ends_with('❯'));
+    two.type_into(shell, b"\r").await;
+    two.until("the list", |two| two.screen(shell).ends_with("Deliverit"));
+    let shells = &mut two.ui.app.tabs[0].terminal;
+    shells.show_session(shell, "copilot", "p");
+    two.look().await;
+    (shell, gate)
+}
+
+fn close_list(two: &Two, shell: u64, gate: &tempfile::TempDir) {
+    std::fs::write(gate.path().join("closed"), "").expect("close");
+    two.until("the prompt", |two| two.screen(shell).ends_with('❯'));
+}
+
+#[test]
+fn a_list_that_only_the_screen_shows_is_not_answered_with_a_message() {
+    with_two(async |mut two| {
+        let (shell, gate) = with_list(&mut two).await;
+        // A turn of its own, such as after the notice of a helper, ends while
+        // the list is open: its hooks say that it rests.
+        prompt_hook(&mut two, shell, "UserPromptSubmit", "").await;
+        prompt_hook(&mut two, shell, "Stop", "").await;
+        let sent = done(two.write("claude", "copilot@main", "hi").await);
+        assert!(sent.contains("it waits for the user"), "{sent}");
+        assert_eq!((two.messages(shell), two.waiting(shell)), (0, Some(1)));
+        close_list(&two, shell, &gate);
+        two.look().await;
+        two.until("the message", |two| two.messages(shell) == 2);
+    });
+}
+
+#[test]
+fn a_question_at_rest_that_closed_without_a_word_holds_nothing_back() {
+    with_two(async |mut two| {
+        let (shell, gate) = with_list(&mut two).await;
+        prompt_hook(&mut two, shell, "UserPromptSubmit", "").await;
+        prompt_hook(&mut two, shell, "Stop", "").await;
+        let asks = r#","notification_type":"permission_prompt""#;
+        prompt_hook(&mut two, shell, "Notification", asks).await;
+        assert!(two.ui.app.tabs[0].terminal.agent_asking(shell));
+        done(two.write("claude", "copilot@main", "hi").await);
+        two.look().await;
+        assert_eq!((two.messages(shell), two.waiting(shell)), (0, Some(1)));
+        // `Esc`: Claude Code has no hook for it.
+        two.type_into(shell, b"\x1b").await;
+        close_list(&two, shell, &gate);
+        std::thread::sleep(Duration::from_millis(1100));
+        two.look().await;
+        assert_eq!(two.waiting(shell), Some(0));
+    });
+}
+
+/// An agent whose input takes what gf types and shows nothing of it.
+const SWALLOWS: &str = r#"stty -echo; printf "❯ "; exec cat >/dev/null"#;
+
+#[test]
+fn a_message_the_agent_never_says_it_took_is_told_to_its_sender_once() {
+    with_two(async |mut two| {
+        let (claude, shell) = (two.claude, with_prompt(&mut two, SWALLOWS).await);
+        done(two.write("claude", "copilot@main", "The result.").await);
+        assert_eq!(two.waiting(shell), Some(0), "typed");
+        two.look().await;
+        assert_eq!(two.messages(claude), 0, "it may still say so");
+        // A turn of its own says nothing of the message.
+        let notice = r#","prompt":"<task-notification>done</task-notification>""#;
+        prompt_hook(&mut two, shell, "UserPromptSubmit", notice).await;
+        two.ui.app.messages.typed_long_ago();
+        two.look().await;
+        assert_eq!(
+            two.messages(claude),
+            0,
+            "it may wait until the turn is over"
+        );
+        prompt_hook(&mut two, shell, "Stop", "").await;
+        two.look().await;
+        assert_eq!(two.messages(claude), 0);
+        two.ui.app.messages.typed_long_ago();
+        two.look().await;
+        two.until("the notice", |two| two.messages(claude) == 2);
+        let told = two.screen(claude);
+        assert!(told.contains("message1tocopilot@mainmaybelost"), "{told}");
+        assert!(two.ui.flash().contains("message 1"), "{}", two.ui.flash());
+        assert_eq!(two.waiting(shell), Some(0), "not typed again");
+        two.ui.app.messages.typed_long_ago();
+        two.look().await;
+        assert!(!told.contains("Theresult."), "{told}");
+        assert_eq!(two.messages(claude), 2, "once");
+    });
+}
+
+#[test]
+fn a_lost_message_whose_sender_has_gone_is_told_to_the_one_it_was_for() {
+    with_two(async |mut two| {
+        let codex = two.codex;
+        done(two.write("claude", "codex@main", "The result.").await);
+        two.hook("claude", "SessionEnd", "").await;
+        two.ui.app.messages.typed_long_ago();
+        two.look().await;
+        assert!(two.ui.flash().contains("message 1"), "{}", two.ui.flash());
+        assert_eq!(two.waiting(codex), Some(1), "a notice");
+    });
+}
+
+#[test]
+fn a_message_the_agent_took_is_not_told_as_lost() {
+    with_two(async |mut two| {
+        let claude = two.claude;
+        let shell = with_prompt(&mut two, SWALLOWS).await;
+        two.ui.app.flash = None;
+        // Claude Code names it, also as it goes into a turn that runs; what
+        // Antigravity says of a prompt has no text.
+        let named = r#","prompt":"<pasted_content id=\"a\"> <gf-message from=\"claude@main\" number=\"1\">\nhi""#;
+        for prompt in [named, ""] {
+            done(two.write("claude", "copilot@main", "hi").await);
+            assert_eq!(two.waiting(shell), Some(0));
+            prompt_hook(&mut two, shell, "UserPromptSubmit", prompt).await;
+            prompt_hook(&mut two, shell, "Stop", "").await;
+            two.ui.app.messages.typed_long_ago();
+            two.look().await;
+            assert_eq!((two.messages(claude), two.ui.flash()), (0, String::new()));
+        }
+    });
+}
+
+#[test]
+fn an_agent_that_nobody_started_gets_messages_while_its_helpers_work() {
+    with_two(async |mut two| {
+        let claude = two.claude;
+        two.hook("claude", "UserPromptSubmit", r#","prompt":"go""#)
+            .await;
+        let helper = r#","agent_id":"h","agent_type":"Explore""#;
+        two.hook("claude", "SubagentStart", helper).await;
+        done(two.write("codex", "claude@main", "The result.").await);
+        let list = done(two.ask("claude", Tool::ListAgents).await);
+        let waits = r#""messages_wait_for_you":"1: gf types them in once your turn is over""#;
+        assert!(list.contains(waits), "{list}");
+        assert_eq!(two.messages(claude), 0, "not into its turn");
+        two.hook("claude", "Stop", "").await;
+        assert!(two.ui.app.tabs[0].terminal.only_helpers_work(claude));
+        two.until("the message", |two| two.messages(claude) == 2);
+        two.hook("claude", "UserPromptSubmit", "").await;
+        two.type_into(claude, b"and").await;
+        done(two.write("codex", "claude@main", "More.").await);
+        let list = done(two.ask("claude", Tool::ListAgents).await);
+        assert!(list.contains("the text in your input"), "{list}");
+        two.hook("claude", "Stop", "").await;
+        assert_eq!(two.waiting(claude), Some(1), "not into the user's text");
+    });
+}
+
 /// A line that runs `cat` as a program called `name`, at the empty prompt
 /// of an agent, and the folder that program is in. Unlike an agent it reads by
 /// the line, and a terminal never hands it one of more than 1 KiB: a role or a
@@ -1262,6 +1504,65 @@ mod starts {
             *effort = Some(at.into());
         }
         tool
+    }
+
+    #[test]
+    fn an_agent_starts_though_the_base_of_its_branch_is_not_recorded() {
+        with_two(async |mut two| {
+            let _bin = two.with_copilot();
+            // Another writer of the config that died.
+            let lock = two.ui.app.tabs[0].repo.common_dir().join("config.lock");
+            std::fs::File::create_new(&lock).expect("lock");
+            done(two.ask("claude", start("fix/a", "copilot")).await);
+            std::fs::remove_file(&lock).expect("unlock");
+            let shell = two.started("fix-a");
+            two.wake_until(shell, "its task", |two| two.messages(shell) == 2)
+                .await;
+            let title = "fix/a: base not recorded";
+            assert_eq!(two.ui.app.log.notes_titled(title), 1);
+            let claude = two.claude;
+            two.until("the word to the leader", |two| two.messages(claude) == 2);
+            let shown = two.screen(claude);
+            let says = "fix/a:theworktreewasmade,butitsbase`main`wasnotrecorded";
+            assert!(shown.contains(says), "{shown}");
+        });
+    }
+
+    #[test]
+    fn a_leader_learns_what_still_runs_after_a_turn() {
+        with_two(async |mut two| {
+            let (_bin, shell) = two.claude_at_work().await;
+            let claude = two.claude;
+            let list = async |two: &mut Two| done(two.ask("claude", Tool::ListAgents).await);
+            assert!(!list(&mut two).await.contains("background_tasks"));
+            let stop = r#","last_assistant_message":"Building.","background_tasks":[{"id":"b","type":"shell","status":"running","description":"Run the build","command":"make"}]"#;
+            two.hook_of("claude", shell, "Stop", stop).await;
+            two.until("its answer", |two| two.messages(claude) == 2);
+            let text = two.screen(claude);
+            let runs = "WhatIstartedinthebackgroundstillranthen:“Runthebuild”.";
+            assert!(text.contains(runs), "{text}");
+            two.claude_reads().await;
+            let told = list(&mut two).await;
+            assert!(
+                told.contains(r#""background_tasks_at_turn_end":1"#),
+                "{told}"
+            );
+            assert!(told.contains(r#""state":"idle""#), "{told}");
+            assert_eq!(two.ui.app.holds_back(shell), None, "it takes messages");
+
+            // The build is done: Claude goes on by itself.
+            two.hook_of("claude", shell, "UserPromptSubmit", "").await;
+            assert!(!list(&mut two).await.contains("background_tasks"));
+            two.hook_of("claude", shell, "Stop", stop).await;
+            two.until("its next answer", |two| two.messages(claude) == 4);
+            two.claude_reads().await;
+            let end = Tool::StopAgent {
+                agent: "claude@fix/a".into(),
+            };
+            let told = done(two.ask("claude", end).await);
+            let ran = "1 background task of it still ran as its last turn ended";
+            assert!(told.contains(ran), "{told}");
+        });
     }
 
     #[test]

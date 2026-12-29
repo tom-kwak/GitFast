@@ -93,6 +93,11 @@ pub struct Session {
     /// when gf only took it for stopped ([`Self::interrupted`]): a dialog
     /// may be open then.
     settled: bool,
+    /// Its hooks said that its last turn is over, however that ended, or that
+    /// it just started ([`Self::said_over`]).
+    said_over: bool,
+    /// See [`Self::left_running`].
+    left_running: Vec<String>,
     /// The latest tool calls its subagents made.
     subagent_calls: std::collections::VecDeque<String>,
     /// When the last turn boundary (prompt, end of turn, session start or
@@ -124,6 +129,8 @@ impl Session {
             in_turn: false,
             paused: false,
             settled: false,
+            said_over: false,
+            left_running: Vec::new(),
             subagent_calls: std::collections::VecDeque::new(),
             boundary: None,
             prompts: 0,
@@ -158,6 +165,9 @@ impl Session {
             self.boundary = event.sent.or(self.boundary);
         }
         let before = self.activity.clone();
+        if event.subagent.is_none() && Self::is_boundary(event) {
+            self.left_running.clone_from(&event.background);
+        }
         // It goes on by itself, with the prompt it had: not a new turn.
         let goes_on = self.paused
             && event.subagent.is_none()
@@ -205,6 +215,7 @@ impl Session {
                 self.tool = None;
                 self.in_turn = false;
                 self.settled = true;
+                self.said_over = true;
                 self.set(Activity::Waiting)
             }
             // Copilot hands a subagent its task as a prompt.
@@ -227,6 +238,7 @@ impl Session {
                 }
                 self.in_turn = true;
                 self.settled = false;
+                self.said_over = false;
                 self.set(Activity::Working)
             }
             (EventKind::ToolStarted(tool), Some(sub)) => {
@@ -322,6 +334,7 @@ impl Session {
                 }
                 self.in_turn = false;
                 self.settled = true;
+                self.said_over = true;
                 // Subagents running in the background keep it working.
                 self.set(self.after_turn())
             }
@@ -338,6 +351,7 @@ impl Session {
                 };
                 self.in_turn = false;
                 self.settled = false;
+                self.said_over = true;
                 self.stop_subagents();
                 self.set(Activity::Waiting)
             }
@@ -379,6 +393,7 @@ impl Session {
         }
         self.tool = None;
         self.settled = false;
+        self.said_over = false;
         self.since = now;
         self.set(Activity::Waiting)
     }
@@ -393,6 +408,7 @@ impl Session {
         self.tool = None;
         self.in_turn = false;
         self.settled = false;
+        self.said_over = false;
         self.stop_subagents();
         self.since = now;
         self.set(Activity::Waiting)
@@ -402,6 +418,23 @@ impl Session {
     /// else: its hooks said it is at rest, at its own prompt.
     pub fn takes_prompt(&self) -> bool {
         self.activity == Activity::Waiting && self.settled && !self.in_turn
+    }
+
+    /// Whether its hooks said that no turn of its own is open. Not so when gf
+    /// only took it for stopped, as it was silent.
+    pub fn said_over(&self) -> bool {
+        self.said_over && !self.in_turn
+    }
+
+    /// What it had running in the background as its last turn ended, in its own
+    /// words. gf is not told when that is done. Empty in a turn, and when
+    /// the agent does not tell.
+    pub fn left_running(&self) -> &[String] {
+        if self.in_turn {
+            &[]
+        } else {
+            &self.left_running
+        }
     }
 
     /// Whether its own turn is over and only what it runs in the background
@@ -499,6 +532,7 @@ impl Session {
     fn resume(&mut self) -> bool {
         self.in_turn = true;
         self.settled = false;
+        self.said_over = false;
         if matches!(self.activity, Activity::Asking(_) | Activity::Waiting) {
             self.set(Activity::Working);
         }
@@ -566,8 +600,10 @@ mod tests {
             cwd: None,
             kind,
             prompt: None,
+            messages: None,
             call: None,
             same_program: None,
+            background: Vec::new(),
             sent: None,
         }
     }

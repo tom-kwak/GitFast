@@ -133,7 +133,8 @@ impl CliBackend {
         if !exists {
             for (key, value) in [("remote", remote), ("merge", source)] {
                 let key = format!("branch.{branch}.{key}");
-                self.exec(self.command(["config", &key, value])).await?;
+                self.write_config(self.command(["config", &key, value]))
+                    .await?;
             }
         }
         Ok(Brought::Ready)

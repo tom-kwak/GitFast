@@ -29,11 +29,20 @@ pub struct AgentEvent {
     ///
     /// [`title::asked`]: crate::title::asked
     pub prompt: Option<String>,
+    /// The numbers of gf's messages in a prompt ([`mail::numbers`]). `None`
+    /// when they cannot be told from it.
+    ///
+    /// [`mail::numbers`]: crate::mail::numbers
+    pub messages: Option<Vec<u64>>,
     /// The tool call it is about (`tool_use_id`).
     pub call: Option<String>,
     /// Of a session that starts or ends, whether the agent's program goes on
     /// from one to another there (`/clear`); `None` when it does not tell.
     pub same_program: Option<bool>,
+    /// Of a turn that ended, what it started in the background and still
+    /// runs, in the agent's words. Also empty when the agent does not tell:
+    /// only Claude Code does (`background_tasks`).
+    pub background: Vec<String>,
     /// When the bridge sent it (Unix nanoseconds, [`Envelope::sent`]), to
     /// tell an event that arrived late; `None` when not known.
     ///
@@ -252,9 +261,12 @@ pub fn parse(provider: &Provider, payload: &[u8]) -> Option<AgentEvent> {
     } else {
         kind
     };
-    let prompt = (kind == EventKind::PromptSubmitted)
-        .then(|| crate::title::asked(text(&raw, "prompt")?))
-        .flatten();
+    let prompt = text(&raw, "prompt").filter(|_| kind == EventKind::PromptSubmitted);
+    // Some agents show a long paste as `[Pasted …]`.
+    let messages = prompt
+        .map(crate::mail::numbers)
+        .filter(|numbers| !numbers.is_empty() || !prompt.is_some_and(|p| p.contains("[Paste")));
+    let prompt = prompt.and_then(crate::title::asked);
     let same_program = match kind {
         EventKind::SessionStarted => match text(&raw, "source") {
             Some("clear") => Some(true),
@@ -269,6 +281,10 @@ pub fn parse(provider: &Provider, payload: &[u8]) -> Option<AgentEvent> {
         },
         _ => None,
     };
+    let background = match kind {
+        EventKind::TurnEnded { .. } => still_running(&raw),
+        _ => Vec::new(),
+    };
     // A subagent's own start and stop events carry its id; so do the tool
     // calls made inside it.
     Some(AgentEvent {
@@ -277,10 +293,26 @@ pub fn parse(provider: &Provider, payload: &[u8]) -> Option<AgentEvent> {
         cwd,
         kind,
         prompt,
+        messages,
         call: field(&raw, "tool_use_id", "toolUseId").map(str::to_owned),
         same_program,
+        background,
         sent: None,
     })
+}
+
+/// What a `Stop` says still runs in the background.
+fn still_running(raw: &Value) -> Vec<String> {
+    let tasks = raw.get("background_tasks").and_then(Value::as_array);
+    let tasks = tasks.into_iter().flatten();
+    tasks
+        .filter(|task| text(task, "status") == Some("running"))
+        .map(|task| {
+            let words = ["description", "command", "type"];
+            let words = words.into_iter().find_map(|key| text(task, key));
+            clip(words.unwrap_or("a task").trim(), SUMMARY_CHARS)
+        })
+        .collect()
 }
 
 /// Why the turn ended that the event `name` calls cut short.
@@ -512,6 +544,24 @@ mod tests {
         assert_eq!(last_answer(b"{}"), None);
         let long = "가".repeat(9000);
         assert_eq!(answer(&long), Some(long));
+    }
+
+    #[test]
+    fn a_turns_end_tells_what_still_runs() {
+        let end = |tasks: Value| {
+            let raw = json!({"session_id": "s", "hook_event_name": "Stop",
+                "background_tasks": tasks});
+            let event = parse(&CLAUDE, raw.to_string().as_bytes()).expect("an event");
+            event.background
+        };
+        // As Claude Code 2.1.358 sends it.
+        let task = json!({"id": "b6rsy2zex", "type": "shell", "status": "running",
+            "description": "Run slow.py", "command": "python3 slow.py 12"});
+        let done = json!({"id": "b", "type": "shell", "status": "completed"});
+        let bare = json!({"id": "c", "type": "shell", "status": "running"});
+        assert_eq!(end(json!([task, done, bare])), ["Run slow.py", "shell"]);
+        assert!(end(json!([])).is_empty());
+        assert!(end(Value::Null).is_empty());
     }
 
     #[test]

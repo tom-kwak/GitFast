@@ -14,6 +14,7 @@ use gf_agent::mail::{self, AgentId, Kind, MAX_TEXT, Mail, Refusal};
 use gf_agent::model::{Choice, Ready};
 use gf_agent::role::{self, Assigned, TakenBy};
 use gf_agent::{Abort, EventKind};
+use gf_core::GfError;
 use gf_core::model::Oid;
 use gf_git::{Repository, Worktree};
 use iced::Task;
@@ -102,13 +103,21 @@ pub enum Message {
     /// Where the agent of start `.0` goes and what it is started with, or why
     /// it does not start; the caller waits for the answer.
     Planned(u64, Result<(Plan, Box<Ready>), String>, Replier),
-    /// Its worktree is made; which files of `.worktreeinclude` are missing
-    /// there.
-    Made(u64, PathBuf, Result<Vec<String>, String>),
+    /// Its worktree is made, or why not.
+    Made(u64, PathBuf, Result<Made, String>),
     /// What an agent said last, and whether it changed files.
     Reported(Box<Report>, Option<String>, Changes),
     /// The agent in this shell was stopped, and interrupted before.
     Close(u64),
+}
+
+/// What a worktree that was made for an agent lacks.
+#[derive(Debug, Clone, Default)]
+pub struct Made {
+    /// The files of `.worktreeinclude` that are not there.
+    missing: Vec<String>,
+    /// Why gf did not record the branch it goes back into.
+    no_base: Option<String>,
 }
 
 /// How far an agent is.
@@ -296,6 +305,11 @@ impl Starts {
     /// Who started the agent in `shell`.
     pub(super) fn leader_of(&self, shell: u64) -> Option<&str> {
         self.of_shell(shell).map(|s| s.leader_address.as_str())
+    }
+
+    /// Whether an agent started the one in `shell`.
+    pub(super) fn started(&self, shell: u64) -> bool {
+        self.of_shell(shell).is_some()
     }
 
     fn of_shell(&self, shell: u64) -> Option<&Start> {
@@ -739,6 +753,9 @@ impl App {
         }
         let mut tabs = self.tabs.iter_mut();
         let tab = tabs.find(|tab| tab.terminal.owns(stopped));
+        let session = tab.as_ref().and_then(|tab| tab.terminal.session(stopped));
+        let session = session.and_then(|s| s.agent());
+        let left_running = session.map_or(0, |s| s.left_running().len());
         let busy = tab.filter(|tab| {
             let activity = tab.terminal.agent_activity(stopped);
             matches!(
@@ -747,6 +764,13 @@ impl App {
             )
         });
         let Some(tab) = busy else {
+            if left_running > 0 {
+                told.push_str(&format!(
+                    " {} of it still ran as its last turn ended: whether that goes on, gf \
+                     cannot tell.",
+                    count(left_running as u64, "background task")
+                ));
+            }
             return Ok((told, self.close_terminal(stopped)));
         };
         told.push_str(
@@ -945,20 +969,28 @@ impl App {
         let include = self.settings.worktrees.copy_included;
         let path = plan.path;
         Task::future(async move {
-            let made = repo
+            let added = repo
                 .add_worktree(&path, &branch, new_branch, start.as_deref())
-                .await
-                .map_err(|e| e.to_string());
+                .await;
+            let no_base = match added {
+                Ok(()) => None,
+                Err(e @ GfError::BaseNotKept { .. }) => Some(e.to_string()),
+                Err(e) => {
+                    let failed = Message::Made(number, path, Err(e.to_string()));
+                    return super::Message::AgentStart(failed);
+                }
+            };
             // Before the agent runs: it may need them (`.env`).
-            let result = match made {
-                Ok(()) if include => Ok(match repo.copy_included(&path).await {
+            let missing = if include {
+                match repo.copy_included(&path).await {
                     Ok(copy) => copy.failure_lines(),
                     Err(e) => vec![e.to_string()],
-                }),
-                Ok(()) => Ok(Vec::new()),
-                Err(e) => Err(e),
+                }
+            } else {
+                Vec::new()
             };
-            super::Message::AgentStart(Message::Made(number, path, result))
+            let made = Made { missing, no_base };
+            super::Message::AgentStart(Message::Made(number, path, Ok(made)))
         })
     }
 
@@ -974,11 +1006,19 @@ impl App {
         &mut self,
         number: u64,
         path: PathBuf,
-        result: Result<Vec<String>, String>,
+        result: Result<Made, String>,
     ) -> Task<super::Message> {
         match result {
             Err(why) => self.start_failed(number, &format!("its worktree was not made: {why}")),
-            Ok(missing) => {
+            Ok(Made { missing, no_base }) => {
+                if let Some(why) = no_base
+                    && let Some(start) = self.agent_starts.get_mut(number)
+                {
+                    let (leader, branch) = (start.leader.clone(), start.branch.clone());
+                    self.note_no_base(&branch, &why);
+                    // It may be the one that merges the branch.
+                    self.messages.notify(&leader, &format!("{branch}: {why}."));
+                }
                 if !missing.is_empty() {
                     let title = format!("copy {} files failed", gf_git::INCLUDE_FILE);
                     self.log.note(NoteKind::Error, title, missing);
@@ -1218,9 +1258,11 @@ impl App {
         let label = start.label();
         let why = if start.watched && since.elapsed() > TAKES_TASK {
             start.watched = false;
+            self.messages.told_of(shell);
             "has not taken its task: see what its shell asks"
         } else if start.unheard.is_some_and(|at| at.elapsed() > TELLS) {
             start.unheard = None;
+            self.messages.told_of(shell);
             self.messages.notify(
                 &leader,
                 &format!(
@@ -1345,6 +1387,9 @@ impl App {
         let Some(start) = self.agent_starts.of_shell(shell) else {
             return Task::none();
         };
+        let mut tabs = self.tabs.iter();
+        let session = tabs.find_map(|tab| tab.terminal.session(shell)?.agent());
+        let left_running = session.map_or_else(Vec::new, |s| s.left_running().to_vec());
         let report = Report {
             from: agent,
             to: start.leader.clone(),
@@ -1353,6 +1398,7 @@ impl App {
             label: start.label(),
             branch: start.branch.clone(),
             maybe_cut: start.provider.answer_limit().is_some(),
+            left_running,
             awaits: self.awaited_by(start),
             cut_short,
         };
@@ -1541,9 +1587,14 @@ pub struct Report {
     /// Its agent tells gf only the start of a long answer, and not whether
     /// that is all (Antigravity CLI's status report: 2 KiB).
     maybe_cut: bool,
+    /// What it had running in the background as the turn ended, in its words.
+    left_running: Vec<String>,
     /// The addresses of those that may still answer it.
     awaits: Vec<String>,
 }
+
+/// Background tasks a report names at most.
+const TASKS_NAMED: usize = 3;
 
 impl Report {
     /// What gf tells the leader when the agent has ended meanwhile.
@@ -1643,6 +1694,24 @@ impl Report {
                  failed can work again. If I go on by myself, as I may when a usage limit lifts, \
                  you hear from me again.",
             );
+        }
+        if !self.left_running.is_empty() {
+            let named: Vec<_> = self.left_running.iter().take(TASKS_NAMED).collect();
+            let named = named.iter().map(|task| format!("“{task}”"));
+            let more = self.left_running.len().saturating_sub(TASKS_NAMED);
+            let more = (more > 0).then(|| format!("{more} more"));
+            let named: Vec<_> = named.chain(more).collect();
+            text.push_str(&format!(
+                " What I started in the background still ran then: {}.",
+                named.join(", ")
+            ));
+            if !gone {
+                // Not "when": it may never end, as a server does not.
+                text.push_str(
+                    " So this may not be the end of the work: if I go on by myself once that is \
+                     done, you hear from me again.",
+                );
+            }
         }
         if !self.awaits.is_empty() && !gone {
             // Not "when": it may have needed no answer.
@@ -1824,6 +1893,7 @@ mod tests {
             since_stopped: false,
             cut_short,
             maybe_cut: false,
+            left_running: Vec::new(),
             awaits: Vec::new(),
         }
     }

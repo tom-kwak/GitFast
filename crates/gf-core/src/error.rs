@@ -53,6 +53,11 @@ pub enum GfError {
     #[error("diff is over {} MiB, too large to show", limit / (1024 * 1024))]
     DiffTooLarge { limit: usize },
 
+    /// A working tree was made, and only the record of the branch it goes back
+    /// into was not (`why`): what was asked for is there.
+    #[error("the worktree was made, but its base `{base}` was not recorded: {why}")]
+    BaseNotKept { base: String, why: String },
+
     #[error("operation cancelled")]
     Cancelled,
 
