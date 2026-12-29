@@ -75,7 +75,8 @@ impl Call {
             }
             Self::Asks(gf_agent::Ask::Question(_)) => "Has a question for you".to_owned(),
             Self::Writes => "Asks to go on writing to another agent".to_owned(),
-            Self::Done(_) => "Finished its turn".to_owned(),
+            // Not "finished": it may have failed.
+            Self::Done(_) => "Its turn is over".to_owned(),
         }
     }
 

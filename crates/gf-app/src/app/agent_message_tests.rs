@@ -58,7 +58,8 @@ impl Two {
     fn until(&self, what: &str, done: impl Fn(&Self) -> bool) {
         let start = Instant::now();
         while !done(self) {
-            assert!(start.elapsed() < Duration::from_secs(10), "waiting: {what}");
+            // A shell takes long to start while the machine builds.
+            assert!(start.elapsed() < Duration::from_secs(60), "waiting: {what}");
             std::thread::sleep(Duration::from_millis(10));
         }
     }
@@ -125,6 +126,7 @@ impl Two {
             to: to.into(),
             text: text.into(),
             reply_to: None,
+            interrupt: false,
         };
         self.ask(key, tool).await
     }
@@ -197,6 +199,68 @@ fn a_message_reaches_the_other_agent_and_its_answer_comes_back() {
 }
 
 #[test]
+fn an_agent_learns_which_branches_would_conflict() {
+    with_two(async |mut two| {
+        let root = two.ui.app.tabs[0].repo.cwd().to_owned();
+        let folder = tempfile::tempdir().expect("folder");
+        for branch in ["left", "right"] {
+            let tree = folder.path().join(branch);
+            let path = tree.to_str().expect("path");
+            two.ui
+                .fixture
+                .repo
+                .git(&["worktree", "add", "-q", "-b", branch, path]);
+            std::fs::write(tree.join("both.txt"), branch).expect("write");
+        }
+        let check = |branches: &[&str], into: Option<&str>| Tool::CheckMerge {
+            branches: branches.iter().map(|&b| b.to_owned()).collect(),
+            into: into.map(str::to_owned),
+        };
+        let told = done(two.ask("claude", check(&["left", "right"], None)).await);
+        assert!(told.contains("- left with right: both.txt"), "{told}");
+        // Its own branch, as it named none.
+        assert!(told.contains("left into main, right into main."), "{told}");
+        assert!(
+            told.contains("- left: a snapshot of its worktree"),
+            "{told}"
+        );
+        assert!(!root.join("both.txt").exists());
+
+        for (tool, why) in [
+            (check(&["left", "nope"], None), "no branch `nope`"),
+            (
+                check(&["Left"], None),
+                "no branch `Left`, but there is `left`",
+            ),
+            (check(&["main"], None), "name at least one other"),
+            (check(&["left"], Some("gone")), "no branch `gone`"),
+        ] {
+            match two.ask("codex", tool).await {
+                Reply::Refused(text) => assert!(text.contains(why), "{text}"),
+                other => panic!("{why}: {other:?}"),
+            }
+        }
+    });
+}
+
+#[test]
+fn a_late_merge_check_arrives_as_a_notice_of_gf() {
+    with_two(async |mut two| {
+        let claude = two.claude;
+        // Under the name its session had when it asked.
+        let before = gf_agent::mail::AgentId::fresh("claude", claude);
+        let late = merge_check::Message::Late(claude, before, Ok("No conflicts.".into()));
+        let _ = two.ui.send(Message::MergeCheck(late)).await;
+        two.look().await;
+        two.until("the notice", |two| two.messages(claude) == 2);
+        let shown = two.screen(claude);
+        assert!(shown.contains(r#"from="gf""#), "{shown}");
+        assert!(shown.contains("Noconflicts."), "{shown}");
+        assert_eq!(two.messages(two.codex), 0);
+    });
+}
+
+#[test]
 fn an_agent_at_work_gets_it_when_its_turn_ends() {
     with_two(async |mut two| {
         let codex = two.codex;
@@ -211,6 +275,35 @@ fn an_agent_at_work_gets_it_when_its_turn_ends() {
         two.hook("codex", "Stop", "").await;
         two.until("the message", |two| two.messages(codex) == 2);
         assert_eq!(two.waiting(codex), Some(0));
+    });
+}
+
+#[test]
+fn a_sender_is_told_why_its_message_waits() {
+    with_two(async |mut two| {
+        let codex = two.codex;
+        let why = async |two: &mut Two| {
+            let told = done(two.write("claude", "codex@main", "Hello").await);
+            let why = two.ui.app.holds_back(codex);
+            let clause = why
+                .as_ref()
+                .map_or_else(String::new, |why| format!(": {why}"));
+            let end = format!("goes to codex@main as soon as it is free{clause}.");
+            assert!(told.ends_with(&end), "{told}");
+            why.unwrap_or_default()
+        };
+        two.hook("codex", "UserPromptSubmit", r#","prompt":"go""#)
+            .await;
+        assert_eq!(why(&mut two).await, "it is at work");
+        let asks = r#","tool_name":"Bash","tool_input":{"command":"ls"}"#;
+        two.hook("codex", "PermissionRequest", asks).await;
+        assert_eq!(why(&mut two).await, "it waits for the user's permission");
+        two.hook("codex", "PostToolUse", asks).await;
+        two.type_into(codex, b"and").await;
+        let both = "it is at work, and the user has text in its input";
+        assert_eq!(why(&mut two).await, both);
+        two.hook("codex", "Stop", "").await;
+        assert_eq!(why(&mut two).await, "the user has text in its input");
     });
 }
 
@@ -286,7 +379,11 @@ pub(super) fn stand_in(name: &str) -> (tempfile::TempDir, String) {
         .output()
         .expect("codesign");
     assert!(signed.status.success(), "{signed:?}");
-    let run = format!("clear; sh -c 'printf \"❯ \"; exec {}'", program.display());
+    let run = format!(
+        // Ctrl+C is a key to an agent.
+        "clear; sh -c 'stty -isig; printf \"❯ \"; exec {}'",
+        program.display()
+    );
     (bin, run)
 }
 
@@ -727,6 +824,7 @@ fn antigravity_writes_too_but_only_from_the_session_in_its_shell() {
             to: "claude@main".into(),
             text: "The parser is done.".into(),
             reply_to: None,
+            interrupt: false,
         };
         // Of its shared server, started in this shell.
         assert_eq!(
@@ -1031,6 +1129,8 @@ mod starts {
             task: "Fix the totals".into(),
             from: None,
             role: None,
+            model: None,
+            effort: None,
         }
     }
 
@@ -1072,6 +1172,7 @@ mod starts {
                 to: "codex@main".into(),
                 text: "20 percent.".into(),
                 reply_to,
+                interrupt: false,
             };
             done(self.copilot_asks(shell, tool).await);
             self.copilot_hook(shell, "Stop", r#","last_assistant_message":"Done.""#)
@@ -1116,9 +1217,13 @@ mod starts {
         }
 
         async fn copilot_hook(&mut self, shell: u64, event: &str, more: &str) {
+            self.hook_of("copilot", shell, event, more).await;
+        }
+
+        async fn hook_of(&mut self, key: &str, shell: u64, event: &str, more: &str) {
             let payload = format!(r#"{{"session_id":"w","hook_event_name":"{event}"{more}}}"#);
             let envelope = gf_agent::transport::Envelope {
-                provider: "copilot".into(),
+                provider: key.into(),
                 terminal: Some(shell.to_string()),
                 sent: None,
                 payload: payload.into_bytes(),
@@ -1134,6 +1239,8 @@ mod starts {
                 agent,
                 task,
                 from,
+                model,
+                effort,
                 ..
             } => Tool::StartAgent {
                 branch,
@@ -1141,9 +1248,60 @@ mod starts {
                 task,
                 from,
                 role: Some(role.into()),
+                model,
+                effort,
             },
             tool => tool,
         }
+    }
+
+    /// `tool`, a start, on `model` at `effort`.
+    fn at(mut tool: Tool, on: &str, at: &str) -> Tool {
+        if let Tool::StartAgent { model, effort, .. } = &mut tool {
+            *model = Some(on.into());
+            *effort = Some(at.into());
+        }
+        tool
+    }
+
+    #[test]
+    fn a_leader_chooses_a_model_and_an_effort() {
+        with_two(async |mut two| {
+            let bin = two.with_copilot();
+            // Writes down what it was started with, then is the stand-in.
+            let said = bin.path().join("args");
+            let program = bin.path().join("copilot");
+            two.ui.app.agent_starts.stand_in = Some(format!(
+                "clear; sh -c 'printf \"%s|\" \"$@\" > {}; printf \"❯ \"; exec {}' sh",
+                said.display(),
+                program.display()
+            ));
+            for (model, effort, says) in [
+                ("--allow-all", "low", "`model` is no name"),
+                ("x; rm -rf y", "low", "`model` is no name"),
+                ("x", "banana", "It takes: none, minimal, low"),
+            ] {
+                let tool = at(start("fix/a", "copilot"), model, effort);
+                let reply = two.ask("claude", tool).await;
+                let Reply::Refused(why) = reply else {
+                    panic!("{reply:?}");
+                };
+                assert!(why.contains(says), "{why}");
+            }
+            assert_eq!(two.ui.app.tabs.len(), 1, "nothing is made for them");
+
+            let tool = at(start_as("fix/a", "copilot", "reviewer"), "opus[1m]", "Low");
+            let reply = done(two.ask("claude", tool).await);
+            let who = "Copilot as Reviewer (model opus[1m], effort low) in";
+            assert!(reply.contains(who), "{reply}");
+            let flash = two.ui.flash();
+            assert!(flash.contains(who), "{flash}");
+            let shell = two.started("fix-a");
+            two.wake_until(shell, "its task", |two| two.messages(shell) == 2)
+                .await;
+            let args = std::fs::read_to_string(said).expect("its arguments");
+            assert_eq!(args, "--model|opus[1m]|--reasoning-effort|low|");
+        });
     }
 
     #[test]
@@ -1288,7 +1446,7 @@ mod starts {
             assert!(text.contains("Twotestscoverit."), "{text}");
             assert!(!text.contains("startedyou"), "an answer is no work: {text}");
             assert!(text.contains(r#"reply_to="1""#), "{text}");
-            assert!(!text.contains("Mychanges"), "it made none: {text}");
+            assert!(text.contains("gfseesnofilechanged"), "{text}");
             // A turn for the user is not told of.
             let list = done(two.ask("claude", Tool::ListAgents).await);
             assert!(list.contains(r#""works_on":"Fix the totals""#), "{list}");
@@ -1326,8 +1484,87 @@ mod starts {
             two.claude_reads().await;
             assert_eq!(two.waiting(claude), Some(0), "the second answer");
             two.until("it", |two| {
-                two.screen(claude).contains("Mychangesareonfix/totals.")
+                let seen = "1filechangedinthisturnonfix/totals:tax.rs.Notcommitted:";
+                two.screen(claude).contains(seen)
             });
+        });
+    }
+
+    #[test]
+    fn a_long_answer_reaches_the_leader_and_says_what_is_missing() {
+        with_two(async |mut two| {
+            let _bin = two.with_copilot();
+            let (claude, shell) = (two.claude, two.started_at_work().await);
+            let text = two.screen(shell);
+            assert!(text.contains("atmost15KiB"), "the limit: {text}");
+            // Its terminal takes no line this long: it waits.
+            two.hook("claude", "UserPromptSubmit", "").await;
+            let answer = format!(
+                r#","last_assistant_message":"{} The end.""#,
+                "가".repeat(5000)
+            );
+            two.copilot_hook(shell, "Stop", &answer).await;
+            assert_eq!(two.waiting(claude), Some(1));
+            let id = two.ui.app.agent_in(claude).expect("the leader");
+            let text = two.ui.app.messages.read(&id).expect("the answer");
+            assert!(text.contains("가 The end."), "all of it fits");
+
+            let prompt = r#","prompt":"<task-notification>done""#;
+            two.copilot_hook(shell, "UserPromptSubmit", prompt).await;
+            let answer = format!(r#","last_assistant_message":"{}""#, "가".repeat(9000));
+            two.copilot_hook(shell, "Stop", &answer).await;
+            let text = two.ui.app.messages.read(&id).expect("the answer");
+            let missing = 9000 - text.matches('가').count();
+            assert!(missing < 4000, "as much as fits: {missing} are missing");
+            assert!(text.contains(&format!("the last {missing} characters")));
+            assert!(text.contains(r#"from="copilot@fix/a""#), "no notice");
+        });
+    }
+
+    /// Claude's usage limit, and how it goes on by itself after it (2.1.358).
+    #[test]
+    fn a_turn_that_failed_is_told_with_its_error_and_so_is_what_follows() {
+        with_two(async |mut two| {
+            let (_bin, run) = stand_in("claude");
+            two.ui.app.agent_starts.stand_in = Some(run);
+            done(two.ask("claude", start("fix/a", "claude")).await);
+            let (claude, shell) = (two.claude, two.started("fix-a"));
+            two.wake_until(shell, "its task", |two| two.messages(shell) == 2)
+                .await;
+            let task = r#","prompt":"<gf-message>""#;
+            two.hook_of("claude", shell, "UserPromptSubmit", task).await;
+            let failed = r#","error":"rate_limit","last_assistant_message":"Limit, resets 1:26am""#;
+            two.hook_of("claude", shell, "StopFailure", failed).await;
+            two.until("the failure", |two| two.messages(claude) == 2);
+            let text = two.screen(claude);
+            assert!(text.contains("Myturnonyourtaskfailed"), "{text}");
+            assert!(
+                text.contains("Theerror(rate_limit):Limit,resets1:26am"),
+                "{text}"
+            );
+            assert!(!text.contains("Theuserstopped"), "{text}");
+            assert!(!text.contains("WhatIsaidlast"), "not its words: {text}");
+            two.claude_reads().await;
+
+            let lifted = r#","prompt":"Your claude.ai usage is available again before the usage-limit reset. Continue the task you were working on when the limit was reached; do not repeat work that is already complete.""#;
+            two.hook_of("claude", shell, "UserPromptSubmit", lifted)
+                .await;
+            let list = done(two.ask("claude", Tool::ListAgents).await);
+            assert!(list.contains(r#""works_on":"Fix the totals""#), "{list}");
+            let stop = r#","last_assistant_message":"All done now.""#;
+            two.hook_of("claude", shell, "Stop", stop).await;
+            two.until("what came of it", |two| two.messages(claude) == 4);
+            assert!(two.screen(claude).contains("Alldonenow."));
+            two.claude_reads().await;
+
+            done(two.write("claude", "claude@fix/a", "And docs").await);
+            two.wake_until(shell, "more work", |two| two.messages(shell) == 4)
+                .await;
+            two.hook_of("claude", shell, "UserPromptSubmit", task).await;
+            two.hook_of("claude", shell, "Interrupt", r#","source":"user""#)
+                .await;
+            two.until("the interrupt", |two| two.messages(claude) == 6);
+            assert!(two.screen(claude).contains("Theuserstoppedmyturn"));
         });
     }
 
@@ -1386,6 +1623,7 @@ mod starts {
                 to: "codex@main".into(),
                 text: "Which rate?".into(),
                 reply_to: None,
+                interrupt: false,
             };
             done(two.copilot_asks(shell, question).await);
             two.until("the question", |two| two.messages(codex) == 2);
@@ -1467,6 +1705,7 @@ mod starts {
                 to: "codex@main".into(),
                 text: "Which rate?".into(),
                 reply_to: None,
+                interrupt: false,
             };
             done(two.copilot_asks(shell, question).await);
             two.copilot_writes_and_ends(shell, Some(9)).await;
@@ -1629,6 +1868,7 @@ mod starts {
                 to: "claude@main".into(),
                 text: "Half of it is done.".into(),
                 reply_to: Some(1),
+                interrupt: false,
             };
             done(two.copilot_asks(shell, tool).await);
             let claude = two.claude;
@@ -1638,6 +1878,208 @@ mod starts {
                 .await;
             two.until("its answer", |two| two.messages(claude) == 4);
             assert!(two.screen(claude).contains("Allisdone."));
+        });
+    }
+
+    /// The entry of `address` in what Claude gets from `list_agents`.
+    async fn listed(two: &mut Two, address: &str) -> serde_json::Value {
+        let list = done(two.ask("claude", Tool::ListAgents).await);
+        let list: serde_json::Value = serde_json::from_str(&list).expect("JSON");
+        let mut agents = list["agents"].as_array().expect("agents").iter();
+        let entry = agents.find(|a| a["address"] == address);
+        entry.unwrap_or_else(|| panic!("{list}")).clone()
+    }
+
+    #[test]
+    fn a_leader_sees_what_its_own_agent_does_and_of_others_no_more_than_before() {
+        with_two(async |mut two| {
+            let _bin = two.with_copilot();
+            let shell = two.started_at_work().await;
+            let tree = two.ui.app.tabs[1].repo.cwd().to_owned();
+            assert_eq!(
+                listed(&mut two, "copilot@fix/a").await,
+                serde_json::json!({
+                    "address": "copilot@fix/a",
+                    "works_on": "Fix the totals",
+                    "state": "at work",
+                    "turn_so_far": "a few seconds",
+                    "messages_wait": "it is at work",
+                    "files_changed_in_turn": 0,
+                    "not_committed_in_worktree": 0,
+                })
+            );
+
+            let run = r#","tool_name":"bash","tool_input":{"command":"deploy --key s3cret"}"#;
+            two.copilot_hook(shell, "PreToolUse", run).await;
+            for name in ["a.rs", "b.rs", "c.rs", "d.rs"] {
+                std::fs::write(tree.join(name), "// new\n").expect("write");
+            }
+            let git = |args: &[&str]| {
+                let tree = tree.to_str().expect("path");
+                two.ui.fixture.repo.git(&[&["-C", tree], args].concat());
+            };
+            git(&["add", "a.rs"]);
+            git(&["commit", "-qm", "one"]);
+            let entry = listed(&mut two, "copilot@fix/a").await;
+            assert_eq!(entry["runs_tool"], "bash");
+            assert!(!entry.to_string().contains("s3cret"), "{entry}");
+            assert_eq!(entry["files_changed_in_turn"], 4);
+            assert_eq!(
+                entry["first_changed"],
+                serde_json::json!(["a.rs", "b.rs", "c.rs"])
+            );
+            assert_eq!(entry["not_committed_in_worktree"], 3);
+
+            // Codex is not Claude's, and works in the same repository.
+            two.hook("codex", "UserPromptSubmit", r#","prompt":"Go""#)
+                .await;
+            let foreign = listed(&mut two, "codex@main").await;
+            let keys: Vec<_> = foreign.as_object().expect("entry").keys().collect();
+            assert_eq!(keys, ["address", "works_on", "state"]);
+            assert_eq!(foreign["state"], "at work");
+            // Nor is Copilot Codex's.
+            let list = done(two.ask("codex", Tool::ListAgents).await);
+            assert!(list.contains("copilot@fix/a"), "{list}");
+            assert!(!list.contains("not_committed"), "{list}");
+        });
+    }
+
+    #[test]
+    fn a_leader_sees_that_its_agent_waits_for_a_permission_or_is_idle() {
+        with_two(async |mut two| {
+            let _bin = two.with_copilot();
+            let shell = two.started_at_work().await;
+            let run = r#","tool_name":"bash","tool_input":{"command":"rm -r x"}"#;
+            two.copilot_hook(shell, "PreToolUse", run).await;
+            let ask = r#","notification_type":"permission_prompt","message":"Run rm?""#;
+            two.copilot_hook(shell, "Notification", ask).await;
+            let entry = listed(&mut two, "copilot@fix/a").await;
+            assert_eq!(entry["state"], "waits for the user's permission");
+            assert_eq!(entry["messages_wait"], "it waits for the user's permission");
+            assert_eq!(entry["turn_so_far"], "a few seconds");
+            assert_eq!(entry.get("runs_tool"), None, "it does not run yet");
+
+            two.copilot_hook(shell, "Stop", r#","last_assistant_message":"Done.""#)
+                .await;
+            assert_eq!(
+                listed(&mut two, "copilot@fix/a").await,
+                serde_json::json!({
+                    "address": "copilot@fix/a",
+                    "works_on": "Fix the totals",
+                    "state": "idle",
+                    "files_changed_in_turn": 0,
+                    "not_committed_in_worktree": 0,
+                })
+            );
+
+            // Cut short: gf cannot tell whether a dialog is open.
+            two.copilot_hook(shell, "UserPromptSubmit", r#","prompt":"more""#)
+                .await;
+            let later = Instant::now() + terminal::AGENT_QUIET;
+            assert!(two.ui.app.tabs[1].terminal.end_quiet_turns(later));
+            two.look().await;
+            let entry = listed(&mut two, "copilot@fix/a").await;
+            assert_eq!(entry["state"], "idle");
+            assert_eq!(entry["messages_wait"], "unknown");
+        });
+    }
+
+    #[test]
+    fn files_that_an_earlier_turn_left_uncommitted_are_told_of_too() {
+        with_two(async |mut two| {
+            let _bin = two.with_copilot();
+            let shell = two.started_at_work().await;
+            let tree = two.ui.app.tabs[1].repo.cwd().to_owned();
+            for name in ["a.rs", "b.rs"] {
+                std::fs::write(tree.join(name), "// new\n").expect("write");
+            }
+            two.copilot_hook(shell, "Stop", r#","last_assistant_message":"Done.""#)
+                .await;
+            two.copilot_hook(shell, "UserPromptSubmit", r#","prompt":"more""#)
+                .await;
+            let entry = listed(&mut two, "copilot@fix/a").await;
+            assert_eq!(entry["files_changed_in_turn"], 0);
+            assert_eq!(entry["not_committed_in_worktree"], 2);
+            std::fs::write(tree.join("a.rs"), "// newer\n").expect("write");
+            let entry = listed(&mut two, "copilot@fix/a").await;
+            assert_eq!(entry["files_changed_in_turn"], 1);
+            assert_eq!(entry["first_changed"], serde_json::json!(["a.rs"]));
+            assert_eq!(entry["not_committed_in_worktree"], 2);
+        });
+    }
+
+    #[test]
+    fn a_turn_that_is_over_has_no_length_though_subagents_go_on() {
+        with_two(async |mut two| {
+            let _bin = two.with_copilot();
+            let shell = two.started_at_work().await;
+            let sub = r#","agent_id":"s","agent_type":"x","prompt":"Look""#;
+            two.copilot_hook(shell, "UserPromptSubmit", sub).await;
+            let entry = listed(&mut two, "copilot@fix/a").await;
+            assert_eq!(entry["turn_so_far"], "a few seconds");
+            two.copilot_hook(shell, "Stop", r#","last_assistant_message":"Waits.""#)
+                .await;
+            let entry = listed(&mut two, "copilot@fix/a").await;
+            assert_eq!(entry["state"], "at work");
+            assert_eq!(entry.get("turn_so_far"), None);
+        });
+    }
+
+    #[test]
+    fn a_slow_git_leaves_out_the_files_and_says_so() {
+        use std::os::unix::fs::PermissionsExt as _;
+        with_two(async |mut two| {
+            let _bin = two.with_copilot();
+            two.started_at_work().await;
+            let folder = tempfile::tempdir().expect("folder");
+            let (git, slow) = (folder.path().join("git"), folder.path().join("slow"));
+            let script = format!(
+                "#!/bin/sh\n[ -e '{}' ] && exec sleep 30\nexec git \"$@\"\n",
+                slow.display()
+            );
+            std::fs::write(&git, script).expect("write");
+            let mode = std::fs::Permissions::from_mode(0o755);
+            std::fs::set_permissions(&git, mode).expect("executable");
+            let runner = gf_git::GitRunner::new().with_git_path(&git);
+            let tab = &mut two.ui.app.tabs[1];
+            let there = tab.repo.cwd().to_owned();
+            let repo = gf_git::Repository::open(&there, runner).await;
+            tab.repo = repo.expect("open");
+            std::fs::write(&slow, "").expect("write");
+
+            let start = Instant::now();
+            let entry = listed(&mut two, "copilot@fix/a").await;
+            // Not by the 5 s of the transport: other tests load the machine.
+            assert!(start.elapsed() < Duration::from_secs(15), "it gave up");
+            assert_eq!(
+                entry["files_changed_in_turn"],
+                "unknown: git is too slow now"
+            );
+            // gix tells that one; with this setting, git has to.
+            assert_eq!(entry["not_committed_in_worktree"], 0);
+            let set = ["config", "diff.ignoreSubmodules", "none"];
+            two.ui.fixture.repo.git(&set);
+            let entry = listed(&mut two, "copilot@fix/a").await;
+            let slow = "unknown: git is too slow now";
+            assert_eq!(entry["not_committed_in_worktree"], slow);
+            assert_eq!(entry["state"], "at work", "the rest is there");
+        });
+    }
+
+    #[test]
+    fn files_that_gf_cannot_tell_are_not_told_as_none() {
+        with_two(async |mut two| {
+            let _bin = two.with_copilot();
+            done(two.ask("claude", start("fix/a", "copilot")).await);
+            // It has not begun a turn: there is nothing to compare with.
+            let shell = two.started("fix-a");
+            two.wake_until(shell, "its task", |two| two.messages(shell) == 2)
+                .await;
+            let tree = two.ui.app.tabs[1].repo.cwd().join("a.rs");
+            std::fs::write(tree, "// new\n").expect("write");
+            let entry = listed(&mut two, "copilot@fix/a").await;
+            assert_eq!(entry["files_changed_in_turn"], "unknown");
+            assert_eq!(entry["not_committed_in_worktree"], 1);
         });
     }
 
@@ -1721,6 +2163,600 @@ mod starts {
         });
     }
 
+    impl Two {
+        /// Claude starts another Claude, which takes its task; its shell.
+        async fn claude_at_work(&mut self) -> (tempfile::TempDir, u64) {
+            let (bin, run) = stand_in("claude");
+            self.ui.app.agent_starts.stand_in = Some(run);
+            done(self.ask("claude", start("fix/a", "claude")).await);
+            let shell = self.started("fix-a");
+            self.wake_until(shell, "its task", |two| two.messages(shell) == 2)
+                .await;
+            self.prompted(shell).await;
+            (bin, shell)
+        }
+
+        /// The Claude in `shell` took in what gf typed.
+        async fn prompted(&mut self, shell: u64) {
+            let prompt = r#","prompt":"<gf-message>""#;
+            self.hook_of("claude", shell, "UserPromptSubmit", prompt)
+                .await;
+        }
+
+        async fn interrupt(&mut self, key: &str, text: &str) -> Reply {
+            self.ask(key, interrupting("claude@fix/a", text)).await
+        }
+
+        /// The turn of the Claude in `shell` ended by the key.
+        async fn stopped_by_key(&mut self, shell: u64) {
+            let by = r#","source":"user""#;
+            self.hook_of("claude", shell, "Interrupt", by).await;
+        }
+
+        /// How often Ctrl+C was pressed in `shell`, as the terminal echoes it.
+        fn stop_keys(&self, shell: u64) -> usize {
+            self.screen(shell).matches("^C").count()
+        }
+
+        /// As if gf had looked for quiet agents in `secs` seconds.
+        fn quiet_for(&mut self, shell: u64, secs: u64) -> bool {
+            let mut tabs = self.ui.app.tabs.iter_mut();
+            let tab = tabs.find(|tab| tab.terminal.owns(shell)).expect("its tab");
+            let at = Instant::now() + Duration::from_secs(secs);
+            tab.terminal.end_quiet_turns(at)
+        }
+
+        /// The messages for `shell` were typed, `text` in them.
+        async fn gets(&mut self, shell: u64, text: &str) {
+            self.wake_until(shell, text, |two| two.screen(shell).contains(text))
+                .await;
+        }
+    }
+
+    fn interrupting(to: &str, text: &str) -> Tool {
+        Tool::SendMessage {
+            to: to.into(),
+            text: text.into(),
+            reply_to: None,
+            interrupt: true,
+        }
+    }
+
+    fn refusal(reply: Reply) -> String {
+        match reply {
+            Reply::Refused(why) => why,
+            other => panic!("{other:?}"),
+        }
+    }
+
+    #[test]
+    fn a_leader_stops_the_turn_of_its_agent_for_a_message() {
+        with_two(async |mut two| {
+            let (_bin, shell) = two.claude_at_work().await;
+            let claude = two.claude;
+            let told = done(two.interrupt("claude", "Do the tax instead").await);
+            assert!(told.contains("gf stops the turn"), "{told}");
+            assert!(told.contains("may be half done"), "{told}");
+            assert!(
+                two.ui
+                    .flash()
+                    .contains("Claude interrupted Claude in fix/a")
+            );
+            two.until("the key", |two| two.stop_keys(shell) == 1);
+            // A second one would open the list of earlier prompts.
+            done(two.interrupt("claude", "And the docs").await);
+            assert_eq!(two.waiting(shell), Some(2), "until the turn ended");
+
+            // Its screen shows no empty input: a prompt without an answer is
+            // back there.
+            two.hook_of("claude", shell, "Interrupt", r#","source":"user""#)
+                .await;
+            assert_eq!(two.waiting(shell), Some(0));
+            two.wake_until(shell, "both", |two| {
+                let text = two.screen(shell);
+                text.contains("Dothetaxinstead") && text.contains("Andthedocs")
+            })
+            .await;
+            assert_eq!(two.stop_keys(shell), 1);
+            two.look().await;
+            assert_eq!((two.messages(claude), two.waiting(claude)), (0, Some(0)));
+
+            // What it says to them comes back, and only that.
+            two.prompted(shell).await;
+            let said = r#","last_assistant_message":"Did the tax.""#;
+            two.hook_of("claude", shell, "Stop", said).await;
+            two.until("the answer", |two| two.messages(claude) == 2);
+            let text = two.screen(claude);
+            assert!(text.contains("thetasksinyourmessages2and3isover"), "{text}");
+            assert!(text.contains("Didthetax."), "{text}");
+        });
+    }
+
+    #[test]
+    fn a_copilot_that_falls_silent_after_the_key_gets_the_message() {
+        with_two(async |mut two| {
+            let _bin = two.with_copilot();
+            let (claude, shell) = (two.claude, two.started_at_work().await);
+            let tool = interrupting("copilot@fix/a", "Do the tax instead");
+            done(two.ask("claude", tool).await);
+            two.until("the key", |two| two.stop_keys(shell) == 1);
+            assert!(!two.quiet_for(shell, 2));
+            assert!(
+                two.quiet_for(shell, 4),
+                "sooner than after the user's Ctrl+C"
+            );
+            two.look().await;
+            two.gets(shell, "Dothetaxinstead").await;
+
+            // It was at work after all: what it says before it takes in the
+            // message is of the task before.
+            let old = r#","last_assistant_message":"Totals fixed.""#;
+            two.copilot_hook(shell, "Stop", old).await;
+            two.until("the old answer", |two| two.messages(claude) == 2);
+            let text = two.screen(claude);
+            assert!(text.contains(r#"reply_to="1""#), "{text}");
+            assert!(text.contains("Totalsfixed."), "{text}");
+            two.claude_reads().await;
+
+            let prompt = r#","prompt":"<gf-message>""#;
+            two.copilot_hook(shell, "UserPromptSubmit", prompt).await;
+            let new = r#","last_assistant_message":"Did the tax.""#;
+            two.copilot_hook(shell, "Stop", new).await;
+            two.until("the new answer", |two| two.messages(claude) == 4);
+            let text = two.screen(claude);
+            assert!(text.contains(r#"reply_to="2""#), "{text}");
+            assert!(text.ends_with("</gf-message>") && text.contains("Didthetax."));
+        });
+    }
+
+    /// Without its animations it may be, and in vim mode a key may not stop it.
+    #[test]
+    fn a_claude_that_is_silent_at_work_does_not_get_the_message() {
+        with_two(async |mut two| {
+            let (_bin, shell) = two.claude_at_work().await;
+            let claude = two.claude;
+            done(two.interrupt("claude", "Do the tax instead").await);
+            two.until("the key", |two| two.stop_keys(shell) == 1);
+            for secs in [4, 11] {
+                two.quiet_for(shell, secs);
+                two.look().await;
+                assert_eq!(two.waiting(shell), Some(1), "after {secs} s");
+            }
+            // The key once more, though it seems to wait: not at once, and
+            // only for one that asks for it.
+            done(two.interrupt("claude", "And the docs").await);
+            two.ui.app.agent_starts.started_long_ago();
+            two.look().await;
+            two.until("a notice", |two| two.messages(claude) == 2);
+            let text = two.screen(claude);
+            assert!(text.contains("notseenitstopitsturn"), "{text}");
+            assert!(text.contains("stopsitoncemore"), "{text}");
+            two.claude_reads().await;
+            assert_eq!(two.stop_keys(shell), 1);
+            done(two.interrupt("claude", "Now").await);
+            two.until("the second key", |two| two.stop_keys(shell) == 2);
+            assert_eq!(two.waiting(shell), Some(3));
+
+            two.stopped_by_key(shell).await;
+            assert_eq!(two.waiting(shell), Some(0));
+            two.prompted(shell).await;
+            let said = r#","last_assistant_message":"Did the tax.""#;
+            two.hook_of("claude", shell, "Stop", said).await;
+            two.until("the answer", |two| two.messages(claude) == 4);
+            assert!(two.screen(claude).contains("messages2,3and5isover"));
+        });
+    }
+
+    /// Claude tells nothing of a turn that is stopped while the hooks of its
+    /// prompt run.
+    #[test]
+    fn a_turn_that_stopped_without_a_word_ends_with_the_second_key() {
+        with_two(async |mut two| {
+            let (_bin, shell) = two.claude_at_work().await;
+            let claude = two.claude;
+            done(two.interrupt("claude", "Do the tax instead").await);
+            // However long, one key is not enough: it may be at work.
+            two.quiet_for(shell, 600);
+            two.ui.app.agent_starts.started_long_ago();
+            two.look().await;
+            assert_eq!(two.waiting(shell), Some(1));
+            two.until("a notice", |two| two.messages(claude) == 2);
+            let text = two.screen(claude);
+            assert!(text.contains("Senditamessagewith`interrupt`"), "{text}");
+            assert!(text.contains("Orenditwithstop_agent."), "{text}");
+            two.claude_reads().await;
+
+            done(two.interrupt("claude", "Hello?").await);
+            two.until("the second key", |two| two.stop_keys(shell) == 2);
+            let looks = |two: &Two| {
+                let mut tabs = two.ui.app.tabs.iter();
+                tabs.any(|tab| tab.terminal.owns(shell) && tab.terminal.agents_working())
+            };
+            assert!(looks(&two), "gf goes on looking though it seems to wait");
+            two.quiet_for(shell, 8);
+            two.look().await;
+            assert_eq!(two.waiting(shell), Some(2), "it may still tell");
+            assert!(two.quiet_for(shell, 11));
+            two.look().await;
+            assert_eq!(two.waiting(shell), Some(0));
+            two.gets(shell, "Hello?").await;
+            assert!(!looks(&two));
+
+            // Should it have been at work all the same.
+            let old = r#","last_assistant_message":"Totals fixed.""#;
+            two.hook_of("claude", shell, "Stop", old).await;
+            two.until("the old answer", |two| two.messages(claude) == 4);
+            let text = two.screen(claude);
+            assert!(text.contains(r#"reply_to="1""#), "{text}");
+            two.claude_reads().await;
+            two.prompted(shell).await;
+            let new = r#","last_assistant_message":"Did the tax.""#;
+            two.hook_of("claude", shell, "Stop", new).await;
+            two.until("the answer", |two| two.messages(claude) == 6);
+            assert!(two.screen(claude).contains("messages2and4isover"));
+        });
+    }
+
+    #[test]
+    fn a_turn_that_begins_before_the_return_is_not_the_messages() {
+        with_two(async |mut two| {
+            let (_bin, shell) = two.claude_at_work().await;
+            let claude = two.claude;
+            for id in ["s", "t"] {
+                let helper = format!(r#","agent_id":"{id}","agent_type":"x""#);
+                two.hook_of("claude", shell, "SubagentStart", &helper).await;
+            }
+            two.hook_of("claude", shell, "Stop", "").await;
+            two.until("its first answer", |two| two.messages(claude) == 2);
+            two.claude_reads().await;
+
+            // Typed; the Return is still due.
+            let call = Call {
+                caller: Caller {
+                    provider: "claude".into(),
+                    terminal: Some(claude.to_string()),
+                    session: None,
+                    call: Some("call".into()),
+                    subagent: false,
+                },
+                tool: interrupting("claude@fix/a", "Do the tax now"),
+            };
+            drop(
+                two.ui
+                    .app
+                    .update(Message::AgentCall(call, Replier::new().0)),
+            );
+            let holds = |two: &Two| {
+                let mut tabs = two.ui.app.tabs.iter();
+                tabs.any(|tab| tab.terminal.holds_message(shell))
+            };
+            assert!(holds(&two));
+            let ended = r#","agent_id":"s","agent_type":"x""#;
+            two.hook_of("claude", shell, "SubagentStop", ended).await;
+            two.prompted(shell).await;
+            let submit = || Message::AgentMail(agent_messages::Message::Submit(shell));
+            drop(two.ui.app.update(submit()));
+            assert!(holds(&two), "no Return into that turn");
+            let said = r#","last_assistant_message":"One helper done.""#;
+            two.hook_of("claude", shell, "Stop", said).await;
+            two.until("what it said", |two| two.messages(claude) == 4);
+            let text = two.screen(claude);
+            assert!(text.contains("Onehelperdone."), "{text}");
+            assert_eq!(text.matches(r#"reply_to="1""#).count(), 4, "{text}");
+
+            // The other helper goes on: the message does not wait for it.
+            drop(two.ui.app.update(submit()));
+            assert!(!holds(&two), "its Return is sent");
+            two.claude_reads().await;
+            two.prompted(shell).await;
+            let said = r#","last_assistant_message":"Did the tax.""#;
+            two.hook_of("claude", shell, "Stop", said).await;
+            two.until("the answer", |two| two.messages(claude) == 6);
+            let text = two.screen(claude);
+            assert!(text.contains("messages1and3isover"), "{text}");
+        });
+    }
+
+    #[test]
+    fn an_answer_after_the_key_is_told_as_that_to_the_task_before() {
+        with_two(async |mut two| {
+            let (_bin, shell) = two.claude_at_work().await;
+            let claude = two.claude;
+            done(two.interrupt("claude", "Do the tax instead").await);
+            two.quiet_for(shell, 11);
+            two.look().await;
+            let old = r#","last_assistant_message":"Totals fixed.""#;
+            two.hook_of("claude", shell, "Stop", old).await;
+            two.until("the old answer", |two| two.messages(claude) == 2);
+            let text = two.screen(claude);
+            assert!(text.contains(r#"reply_to="1""#), "{text}");
+            // Then it is free.
+            two.gets(shell, "Dothetaxinstead").await;
+        });
+    }
+
+    #[test]
+    fn that_gf_stopped_a_turn_is_never_told_as_the_users_doing() {
+        with_two(async |mut two| {
+            let (_bin, shell) = two.claude_at_work().await;
+            let claude = two.claude;
+            done(two.interrupt("claude", "Do the tax instead").await);
+            two.stopped_by_key(shell).await;
+            two.gets(shell, "Dothetaxinstead").await;
+            // Told late, or twice, with the message in its input.
+            two.stopped_by_key(shell).await;
+            two.look().await;
+            assert_eq!((two.messages(claude), two.waiting(claude)), (0, Some(0)));
+            // The turn on the message is another one.
+            two.prompted(shell).await;
+            two.stopped_by_key(shell).await;
+            two.until("the user's doing", |two| {
+                two.screen(claude).contains("Theuserstoppedmyturn")
+            });
+        });
+    }
+
+    /// The turn it was meant for had just ended by itself.
+    #[test]
+    fn a_key_that_meets_the_next_turn_is_not_told_as_the_users_doing() {
+        with_two(async |mut two| {
+            let (_bin, shell) = two.claude_at_work().await;
+            let claude = two.claude;
+            done(two.interrupt("claude", "Do the tax instead").await);
+            let hook = |event: &str| {
+                Message::Agent(gf_agent::transport::Envelope {
+                    provider: "claude".into(),
+                    terminal: Some(shell.to_string()),
+                    sent: None,
+                    payload: format!(r#"{{"session_id":"w","hook_event_name":"{event}"}}"#)
+                        .into_bytes(),
+                })
+            };
+            // What the first one said gets lost with its task here.
+            drop(two.ui.app.update(hook("Stop")));
+            two.look().await;
+            let mut tabs = two.ui.app.tabs.iter();
+            assert!(tabs.any(|tab| tab.terminal.holds_message(shell)));
+            // What ran in the background begins a turn before the Return.
+            drop(two.ui.app.update(hook("UserPromptSubmit")));
+            two.stopped_by_key(shell).await;
+            two.look().await;
+            assert_eq!((two.messages(claude), two.waiting(claude)), (0, Some(0)));
+
+            let submit = Message::AgentMail(agent_messages::Message::Submit(shell));
+            drop(two.ui.app.update(submit));
+            two.prompted(shell).await;
+            let said = r#","last_assistant_message":"Did the tax.""#;
+            two.hook_of("claude", shell, "Stop", said).await;
+            two.until("the answer", |two| two.messages(claude) == 2);
+            let text = two.screen(claude);
+            assert!(text.contains("Didthetax."), "{text}");
+            assert!(!text.contains("Theuserstopped"), "{text}");
+        });
+    }
+
+    /// What they sent right behind gf's message waits in the agent.
+    #[test]
+    fn a_prompt_of_the_user_behind_a_message_keeps_the_turn_theirs() {
+        with_two(async |mut two| {
+            let (_bin, shell) = two.claude_at_work().await;
+            two.hook_of("claude", shell, "Stop", "").await;
+            done(two.write("claude", "claude@fix/a", "And the tax").await);
+            two.gets(shell, "Andthetax").await;
+            let submit = Message::AgentMail(agent_messages::Message::Submit(shell));
+            drop(two.ui.app.update(submit));
+            two.type_into(shell, b"wait\r").await;
+            two.prompted(shell).await;
+            let why = refusal(two.interrupt("claude", "Stop").await);
+            assert!(why.contains("user works with"), "{why}");
+            assert_eq!(two.stop_keys(shell), 0);
+        });
+    }
+
+    #[test]
+    fn what_a_stopped_turn_changed_is_told_with_the_next_one() {
+        with_two(async |mut two| {
+            let (_bin, shell) = two.claude_at_work().await;
+            let claude = two.claude;
+            let mut tabs = two.ui.app.tabs.iter();
+            let tab = tabs.find(|tab| tab.terminal.owns(shell)).expect("its tab");
+            let root = tab.repo.cwd().to_owned();
+            // Two in a row: from where the first one began.
+            for (file, text) in [("a.rs", "One"), ("b.rs", "Two")] {
+                std::fs::write(root.join(file), "half done").expect("write");
+                done(two.interrupt("claude", text).await);
+                two.stopped_by_key(shell).await;
+                two.gets(shell, text).await;
+                two.prompted(shell).await;
+            }
+            two.hook_of("claude", shell, "Stop", "").await;
+            two.until("the end", |two| two.messages(claude) == 2);
+            let text = two.screen(claude);
+            assert!(
+                text.contains("2fileschangedsincetheturnyouinterruptedbegan,onfix/a:a.rs,b.rs."),
+                "{text}"
+            );
+            assert!(text.contains("Notcommitted:"), "{text}");
+            two.claude_reads().await;
+
+            // Told now: the one after that stands for itself.
+            done(two.write("claude", "claude@fix/a", "Three").await);
+            two.gets(shell, "Three").await;
+            two.prompted(shell).await;
+            two.hook_of("claude", shell, "Stop", "").await;
+            two.until("the next end", |two| two.messages(claude) == 4);
+            let text = two.screen(claude);
+            assert!(text.contains("gfseesnofilechangedinthisturn."), "{text}");
+        });
+    }
+
+    #[test]
+    fn a_message_need_not_wait_for_what_runs_in_the_background() {
+        with_two(async |mut two| {
+            let (_bin, shell) = two.claude_at_work().await;
+            let claude = two.claude;
+            let helper = r#","agent_id":"s","agent_type":"x""#;
+            two.hook_of("claude", shell, "SubagentStart", helper).await;
+            two.hook_of(
+                "claude",
+                shell,
+                "Stop",
+                r#","last_assistant_message":"Soon.""#,
+            )
+            .await;
+            two.until("its first answer", |two| two.messages(claude) == 2);
+            two.claude_reads().await;
+
+            // One that says nothing of it waits: the work goes on.
+            let told = done(two.write("claude", "claude@fix/a", "And docs").await);
+            assert!(told.contains("runs in the background is still"), "{told}");
+            assert_eq!(two.waiting(shell), Some(1));
+            let told = done(two.interrupt("claude", "Do the tax now").await);
+            assert!(told.contains("goes to claude@fix/a now."), "{told}");
+            assert!(told.contains("that goes on"), "{told}");
+            assert_eq!(two.waiting(shell), Some(0), "no wait for its silence");
+            two.gets(shell, "Dothetaxnow").await;
+            assert_eq!(two.stop_keys(shell), 0);
+            two.prompted(shell).await;
+            two.hook_of(
+                "claude",
+                shell,
+                "Stop",
+                r#","last_assistant_message":"Both.""#,
+            )
+            .await;
+            two.until("its answer", |two| two.messages(claude) == 4);
+            // What the helper does is of the first.
+            let text = two.screen(claude);
+            assert!(text.contains("thetasksinyourmessages1,3and4"), "{text}");
+        });
+    }
+
+    #[test]
+    fn a_leader_is_told_when_the_user_holds_back_the_message_after_the_key() {
+        with_two(async |mut two| {
+            let (_bin, shell) = two.claude_at_work().await;
+            let claude = two.claude;
+            done(two.interrupt("claude", "Do the tax instead").await);
+            two.type_into(shell, b"hm").await;
+            two.stopped_by_key(shell).await;
+            for _ in 0..2 {
+                two.ui.app.agent_starts.started_long_ago();
+                two.look().await;
+            }
+            two.until("a notice", |two| two.messages(claude) == 2);
+            let text = two.screen(claude);
+            assert!(text.contains("(theuserhastextinitsinput)"), "{text}");
+            assert!(!text.contains("oncemore"), "{text}");
+            assert_eq!(
+                (two.waiting(shell), two.waiting(claude)),
+                (Some(1), Some(0))
+            );
+        });
+    }
+
+    #[test]
+    fn a_turn_that_fails_after_the_key_is_told_to_the_user_and_the_leader() {
+        use gf_agent::{Abort, EventKind, Failure};
+        with_two(async |mut two| {
+            let (_bin, shell) = two.claude_at_work().await;
+            let claude = two.claude;
+            done(two.interrupt("claude", "Do the tax instead").await);
+            let no_news = |two: &Two, why| {
+                let starts = &two.ui.app.agent_starts;
+                starts.no_news(shell, &EventKind::TurnAborted(why))
+            };
+            assert!(no_news(&two, Abort::ByUser) && no_news(&two, Abort::Unknown));
+            assert!(!no_news(&two, Abort::Failed(Failure::default())));
+            let failed = r#","error":"rate_limit","last_assistant_message":"Limit""#;
+            two.hook_of("claude", shell, "StopFailure", failed).await;
+            two.until("the failure", |two| two.messages(claude) == 2);
+            assert!(two.screen(claude).contains("Myturnonyourtaskfailed"));
+            two.gets(shell, "Dothetaxinstead").await;
+        });
+    }
+
+    #[test]
+    fn a_turn_that_does_not_stop_is_told_of_once_and_still_reported() {
+        with_two(async |mut two| {
+            let (_bin, shell) = two.claude_at_work().await;
+            let claude = two.claude;
+            done(two.interrupt("claude", "Do the tax instead").await);
+            two.look().await;
+            assert_eq!(two.waiting(claude), Some(0), "there is time yet");
+            for _ in 0..2 {
+                two.ui.app.agent_starts.started_long_ago();
+                two.look().await;
+            }
+            two.until("a notice", |two| {
+                two.screen(claude).contains("notseenitstopitsturn")
+            });
+            assert_eq!(two.waiting(claude), Some(0), "told once");
+            assert_eq!(two.waiting(shell), Some(1));
+            two.claude_reads().await;
+            let said = r#","last_assistant_message":"Totals fixed.""#;
+            two.hook_of("claude", shell, "Stop", said).await;
+            assert_eq!(two.waiting(shell), Some(0), "at the end of its turn");
+            two.until("the answer", |two| {
+                two.screen(claude).contains("Totalsfixed.")
+            });
+        });
+    }
+
+    #[test]
+    fn a_turn_is_not_stopped_where_the_user_has_a_part_in_it() {
+        with_two(async |mut two| {
+            let (_bin, shell) = two.claude_at_work().await;
+            let why = refusal(two.interrupt("codex", "Stop").await);
+            assert!(why.contains("only your own"), "{why}");
+            // The key would answer for them.
+            let asks = r#","tool_name":"Bash","tool_input":{"command":"ls"}"#;
+            two.hook_of("claude", shell, "PermissionRequest", asks)
+                .await;
+            let why = refusal(two.interrupt("claude", "Stop").await);
+            assert!(why.contains("waits for the user's answer"), "{why}");
+            two.hook_of("claude", shell, "PostToolUse", asks).await;
+            // What they sent to an agent at work waits in it.
+            for keys in [&b"wait"[..], b"\r"] {
+                two.type_into(shell, keys).await;
+                let why = refusal(two.interrupt("claude", "Stop").await);
+                assert!(why.contains("user works with"), "{why}");
+            }
+            let own = r#","prompt":"wait""#;
+            two.hook_of("claude", shell, "UserPromptSubmit", own).await;
+            let why = refusal(two.interrupt("claude", "Stop").await);
+            assert!(why.contains("user works with"), "{why}");
+            assert_eq!((two.stop_keys(shell), two.waiting(shell)), (0, Some(0)));
+        });
+    }
+
+    #[test]
+    fn a_message_that_needs_no_stop_or_waits_for_the_user_stops_nothing() {
+        with_two(async |mut two| {
+            let (_bin, shell) = two.claude_at_work().await;
+            two.hook_of("claude", shell, "Stop", "").await;
+            let told = done(two.interrupt("claude", "And the tax").await);
+            assert!(told.ends_with("goes to claude@fix/a now."), "{told}");
+            // Before its hook tells that it took that in.
+            let told = done(two.interrupt("claude", "And the docs").await);
+            assert!(told.contains("just getting another message"), "{told}");
+            two.prompted(shell).await;
+            let held = async |two: &mut Two| {
+                for _ in 0..gf_agent::mail::LIMIT {
+                    let told = done(two.write("claude", "claude@fix/a", "More").await);
+                    if told.contains("asks the user") {
+                        return;
+                    }
+                }
+                panic!("no limit");
+            };
+            held(&mut two).await;
+            let told = done(two.interrupt("claude", "Stop").await);
+            assert!(told.contains("asks the user"), "{told}");
+            assert_eq!(two.stop_keys(shell), 0);
+        });
+    }
+
     #[test]
     fn an_agent_the_user_works_with_is_theirs_to_end() {
         with_two(async |mut two| {
@@ -1792,19 +2828,22 @@ mod starts {
                 task: "x".into(),
                 from: Some("nowhere".into()),
                 role: None,
+                model: None,
+                effort: None,
             };
             let why = refusal(two.ask("claude", nowhere).await);
             assert!(why.contains("no branch `nowhere`"), "{why}");
             assert_eq!(two.ui.app.tabs.len(), 1);
 
-            for branch in ["a", "b", "c"] {
-                done(two.ask("claude", start(branch, "copilot")).await);
+            let most = crate::app::agent_starts::LIMIT;
+            for n in 1..=most {
+                done(two.ask("claude", start(&format!("b{n}"), "copilot")).await);
             }
-            let why = refusal(two.ask("claude", start("a", "copilot")).await);
+            let why = refusal(two.ask("claude", start("b1", "copilot")).await);
             assert!(why.contains("already"), "{why}");
-            let why = refusal(two.ask("claude", start("d", "copilot")).await);
-            assert!(why.contains("have 3 agents"), "{why}");
-            assert_eq!(two.ui.app.tabs.len(), 4);
+            let why = refusal(two.ask("claude", start("one-more", "copilot")).await);
+            assert!(why.contains(&format!("have {most} agents")), "{why}");
+            assert_eq!(two.ui.app.tabs.len(), 1 + most);
         });
     }
 

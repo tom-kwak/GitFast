@@ -32,8 +32,11 @@ const ANSWER_COLS: usize = 320;
 pub struct Recap {
     /// What the user asked last.
     pub asked: Option<String>,
-    /// What it said at the end of its last turn; none while it works.
+    /// What it said at the end of its last turn, or the error that ended it;
+    /// none while it works.
     pub answer: Option<String>,
+    /// Its last turn failed.
+    pub failed: bool,
     /// Its latest tool calls in the turn, oldest first, and how many it
     /// made in all.
     pub steps: Vec<String>,
@@ -83,6 +86,9 @@ impl AgentCard {
         match self.state {
             AgentState::Asking => (format!("Waits for you: {}", self.text()), part),
             AgentState::Working => (format!("Working: {}", self.text()), part),
+            AgentState::Done if self.recap.failed => {
+                ("Its turn failed while you looked elsewhere".into(), part)
+            }
             AgentState::Done => ("Finished while you looked elsewhere".into(), part),
             AgentState::Waiting if self.recap.asked.is_none() && self.task.is_none() => (
                 "Started: its work shows here from its first prompt".into(),
@@ -113,7 +119,8 @@ impl AgentCard {
         if let Some(answer) = &recap.answer {
             // One flowing text: an answer's first line is often a heading.
             let answer = answer.split_whitespace().collect::<Vec<_>>().join(" ");
-            add("Answer", strong(&answer, ANSWER_COLS));
+            let label = if recap.failed { "Error" } else { "Answer" };
+            add(label, strong(&answer, ANSWER_COLS));
         }
         if recap.step_count > 0 {
             let mut turn = format::count(recap.step_count as u64, "step");
@@ -230,7 +237,7 @@ mod tests {
                 answer: Some("## Done\n\nThree tests cover it.".into()),
                 steps: vec!["Edit a.rs".into()],
                 step_count: 14,
-                subagents: Vec::new(),
+                ..Recap::default()
             },
         );
         card.turn_files = Some(4);
@@ -243,6 +250,18 @@ mod tests {
                 "Last turn: 14 steps · 4 files changed",
             ]
         );
+    }
+
+    #[test]
+    fn a_failed_turn_is_not_told_as_finished() {
+        let recap = Recap {
+            answer: Some("You've hit your 5-hour limit".into()),
+            failed: true,
+            ..Recap::default()
+        };
+        let card = on(AgentState::Done, None, recap);
+        assert_eq!(rows(&card), ["Error: You've hit your 5-hour limit"]);
+        assert!(card.details(false).summary[0].0.contains("failed"));
     }
 
     #[test]

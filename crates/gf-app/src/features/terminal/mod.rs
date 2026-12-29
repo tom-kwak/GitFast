@@ -121,6 +121,10 @@ pub const AGENT_QUIET: Duration = Duration::from_secs(10);
 /// waits for one, and a subagent sends no hook during a long tool.
 pub const AGENT_QUIET_SUBAGENTS: Duration = Duration::from_secs(90);
 
+/// The same once gf itself stopped the turn of an agent that does not tell of
+/// it (Copilot): at work it draws several times a second.
+const STOPPED_QUIET: Duration = Duration::from_secs(3);
+
 /// How long an agent told to continue a session may take to appear: the
 /// shell's startup files run first.
 const RESUME_START: Duration = Duration::from_secs(15);
@@ -188,6 +192,8 @@ enum Draft {
     Empty,
     /// Return was the last key: empty once the agent says it got the prompt.
     Submitted,
+    /// So, but gf pressed it, behind a message of its own.
+    Sent,
     Text,
 }
 
@@ -211,8 +217,28 @@ impl Draft {
 /// emptied, though the agent is about to work or to open a list.
 const RETURN_SETTLES: Duration = Duration::from_secs(2);
 
+/// What became of a turn that gf stopped.
+#[derive(Debug, Clone, Copy, PartialEq, Eq)]
+enum Stop {
+    /// The key is sent. The turn may go on, and a message typed into it would
+    /// get the answer to what came before.
+    Sent,
+    /// The key is sent once more, as nothing was heard after the first.
+    Again,
+    /// It is over. Text in the input is then what gf had typed: Claude Code
+    /// puts a prompt back there that it had not begun to answer.
+    Over,
+}
+
+impl Stop {
+    /// Whether gf has still to hear that the turn is over.
+    fn unheard(self) -> bool {
+        matches!(self, Self::Sent | Self::Again)
+    }
+}
+
 /// The marks agents put before their input.
-const PROMPT_MARKS: [char; 3] = ['❯', '›', '>'];
+const PROMPT_MARKS: [char; 4] = ['❯', '›', '>', '┃'];
 
 /// Whether `line` is an agent's input with nothing in it.
 fn is_empty_prompt(line: &iced_term::CursorLine) -> bool {
@@ -286,8 +312,16 @@ pub struct Session {
     submitted: Option<Instant>,
     /// What the user has typed for its agent since.
     draft: Draft,
+    /// gf pressed Return behind a message, and its agent has not told of a
+    /// prompt since: the next one it tells of is that.
+    ours_next: bool,
     /// A message gf typed is in its input, without its Return yet.
     message: Pending,
+    /// gf stopped its turn ([`State::stop_turn`]), until its next prompt.
+    stop: Option<Stop>,
+    /// The next message goes in though its helpers work ([`State::let_in`]),
+    /// until the prompt that this makes.
+    let_in: bool,
     /// The agent session (provider key, id) it showed when it went back to
     /// its prompt: suspended with Ctrl+Z, `fg` brings it back.
     left: Option<(&'static str, String)>,
@@ -354,6 +388,8 @@ struct Turn {
     /// counts, whichever comes back last.
     ends: u64,
     start: Option<gf_core::model::Oid>,
+    /// The last commit there at the prompt.
+    head: Option<gf_core::model::Oid>,
     end: Option<gf_core::model::Oid>,
     /// How many files differ between the two, once counted.
     files: Option<usize>,
@@ -367,6 +403,17 @@ impl Turn {
             _ => None,
         }
     }
+}
+
+/// Where an agent's files were when a turn began.
+#[derive(Debug, Clone, PartialEq, Eq)]
+pub struct TurnStart {
+    /// Where it worked.
+    pub folder: PathBuf,
+    /// The tree that holds it, as a snapshot.
+    pub tree: gf_core::model::Oid,
+    /// The last commit there; `None` when gf does not know it.
+    pub head: Option<gf_core::model::Oid>,
 }
 
 /// A snapshot of an agent's working tree to take for a turn.
@@ -472,6 +519,8 @@ impl Session {
             if let Some(agent) = self.agent.take() {
                 self.left = Some((agent.provider.key, agent.id));
             }
+            self.stop = None;
+            self.let_in = false;
             self.agent_title = None;
             self.title_busy = false;
             if let Some(role) = &mut self.role {
@@ -579,7 +628,7 @@ impl Session {
         &mut self,
         status: Option<iced_term::ProgramStatus>,
     ) -> Option<gf_agent::AgentEvent> {
-        use gf_agent::{Activity, EventKind, Tool};
+        use gf_agent::{Abort, Activity, EventKind, Failure, Tool};
         self.reporter()?;
         if status == self.status {
             return None;
@@ -630,8 +679,14 @@ impl Session {
             ProgramState::Working if matches!(before, Some(ProgramState::Blocked(_))) => {
                 EventKind::Answered
             }
-            // Esc, also on a prompt.
-            ProgramState::Idle if active => EventKind::TurnAborted { message: None },
+            // Esc, also on a prompt; but it does not say so.
+            ProgramState::Idle if active => {
+                EventKind::TurnAborted(if before == Some(ProgramState::Error) {
+                    Abort::Failed(Failure::new(None, said.as_deref()))
+                } else {
+                    Abort::Unknown
+                })
+            }
             // Its hook tells that too, but not the answer.
             ProgramState::Done => EventKind::TurnEnded { message },
             // A failed turn ends by its hook.
@@ -694,7 +749,10 @@ impl Session {
         let Some(agent) = self.agent.as_ref() else {
             return self.quiet_agent_card(connected);
         };
-        let answer = || agent.message.as_deref().map(one_line);
+        let answer = || {
+            let said = agent.message.as_deref().map(one_line);
+            said.or_else(|| agent.failed.then(|| "its turn failed".to_owned()))
+        };
         // The task has a line of its own: this one is what happens now.
         let (state, status) = match &agent.activity {
             Activity::Asking(ask) => (AgentState::Asking, Some(ask.text().to_owned())),
@@ -736,6 +794,7 @@ impl Session {
                 .message
                 .clone()
                 .filter(|_| agent.activity == Activity::Waiting),
+            failed: agent.failed,
             steps: steps.map(one_line).collect(),
             step_count,
             subagents: agent.subagents.iter().map(subagent_line).collect(),
@@ -921,7 +980,9 @@ impl Session {
     fn at_prompt(&self) -> bool {
         use gf_agent::Activity;
         let rests = match &self.agent {
-            Some(agent) => agent.activity == Activity::Waiting,
+            Some(agent) => {
+                agent.activity == Activity::Waiting || (self.let_in && agent.only_helpers_work())
+            }
             // As far as its title and its report tell.
             None => !self.title_busy && matches!(self.reported(), None | Some(Activity::Waiting)),
         };
@@ -950,17 +1011,21 @@ impl Session {
 
     /// See [`State::takes_message`].
     fn takes_message(&self) -> bool {
-        if self.message != Pending::None || !self.at_prompt() {
+        if self.message != Pending::None
+            || self.stop.is_some_and(Stop::unheard)
+            || !self.at_prompt()
+        {
             return false;
         }
-        // Hooks and keys tell of an input that nobody touched. After other
-        // keys (`⇧⇥`, `/model`, text that was deleted again), or a turn that
-        // ended without a word, the screen does.
+        // Hooks and keys tell of an input that nobody touched, or only gf.
+        // After other keys (`⇧⇥`, `/model`, text that was deleted again), or
+        // a turn that ended without a word, the screen does.
         let untouched = self.draft == Draft::Empty
-            && self
-                .agent
-                .as_ref()
-                .is_some_and(gf_agent::Session::takes_prompt);
+            && self.agent.as_ref().is_some_and(|agent| {
+                self.stop == Some(Stop::Over)
+                    || agent.takes_prompt()
+                    || (self.let_in && agent.only_helpers_work())
+            });
         untouched
             || (self
                 .submitted
@@ -1378,7 +1443,10 @@ impl State {
                         last_sign: Instant::now(),
                         submitted: None,
                         draft: Draft::Empty,
+                        ours_next: false,
                         message: Pending::None,
+                        stop: None,
+                        let_in: false,
                         left: None,
                         agent: None,
                         agent_number: None,
@@ -1926,12 +1994,18 @@ impl State {
         let new = s.agent.as_ref().is_none_or(|a| a.id != event.session);
         if event.subagent.is_none()
             && match event.kind {
-                gf_agent::EventKind::PromptSubmitted => s.draft == Draft::Submitted,
+                gf_agent::EventKind::PromptSubmitted => {
+                    matches!(s.draft, Draft::Submitted | Draft::Sent)
+                }
                 gf_agent::EventKind::SessionStarted => new,
                 _ => false,
             }
         {
-            s.draft = Draft::Empty;
+            // What the user sent right behind gf's message waits in the agent.
+            let ours = std::mem::take(&mut s.ours_next);
+            if !(ours && s.draft == Draft::Submitted) {
+                s.draft = Draft::Empty;
+            }
             s.message = Pending::None;
         }
         if event.subagent.is_none()
@@ -1963,6 +2037,9 @@ impl State {
                 s.agent_title = None;
                 s.done = false;
                 s.permission = None;
+                // The next agent here may not tell of its session.
+                s.stop = None;
+                s.let_in = false;
                 return true;
             }
             return false;
@@ -2039,6 +2116,27 @@ impl State {
                 true
             }
         };
+        // One that came late changed nothing.
+        let in_turn = s.agent.as_ref().is_some_and(gf_agent::Session::in_turn);
+        if event.subagent.is_none() {
+            match event.kind {
+                gf_agent::EventKind::PromptSubmitted if in_turn => {
+                    s.stop = None;
+                    // A helper's notice may begin a turn before the Return.
+                    s.let_in &= s.message != Pending::None;
+                }
+                gf_agent::EventKind::SessionStarted if !in_turn => {
+                    s.stop = None;
+                    s.let_in = false;
+                }
+                gf_agent::EventKind::TurnEnded { .. } | gf_agent::EventKind::TurnAborted(_)
+                    if !in_turn =>
+                {
+                    s.stop = s.stop.map(|_| Stop::Over);
+                }
+                _ => {}
+            }
+        }
         // It reports a new turn before its hook names the session.
         if event.subagent.is_none()
             && matches!(
@@ -2063,7 +2161,7 @@ impl State {
             .is_some_and(|a| a.activity == gf_agent::Activity::Waiting);
         let ended_turn = matches!(
             event.kind,
-            gf_agent::EventKind::TurnEnded { .. } | gf_agent::EventKind::TurnAborted { .. }
+            gf_agent::EventKind::TurnEnded { .. } | gf_agent::EventKind::TurnAborted(_)
         );
         // The turn's last subagent can be what ends it.
         let ended = ended_turn || was_active;
@@ -2186,9 +2284,15 @@ impl State {
         })
     }
 
-    /// Keeps the tree a snapshot `snap` came back with. Returns whether it
-    /// was kept: not when a newer turn or end began since.
-    pub fn turn_snapshot(&mut self, snap: &TurnSnap, tree: Option<gf_core::model::Oid>) -> bool {
+    /// Keeps the tree a snapshot `snap` came back with, and of a prompt the
+    /// last commit then (`head`). Returns whether it was kept: not when a
+    /// newer turn or end began since.
+    pub fn turn_snapshot(
+        &mut self,
+        snap: &TurnSnap,
+        tree: Option<gf_core::model::Oid>,
+        head: Option<gf_core::model::Oid>,
+    ) -> bool {
         let Some(s) = self.sessions.iter_mut().find(|s| s.id == snap.shell) else {
             return false;
         };
@@ -2196,7 +2300,7 @@ impl State {
             return false;
         }
         match snap.end {
-            0 => s.turn.start = tree,
+            0 => (s.turn.start, s.turn.head) = (tree, head),
             n if n == s.turn.ends => s.turn.end = tree,
             _ => return false,
         }
@@ -2209,11 +2313,15 @@ impl State {
         self.session(id)?.turn.changes()
     }
 
-    /// The folder that the agent in shell `id` works in and its tree as they
-    /// were when its last turn began, once that snapshot is in.
-    pub fn turn_start(&self, id: u64) -> Option<(PathBuf, gf_core::model::Oid)> {
+    /// Where the last turn of the agent in shell `id` began, once that
+    /// snapshot is in.
+    pub fn turn_start(&self, id: u64) -> Option<TurnStart> {
         let turn = &self.session(id)?.turn;
-        turn.folder.clone().zip(turn.start.clone())
+        Some(TurnStart {
+            folder: turn.folder.clone()?,
+            tree: turn.start.clone()?,
+            head: turn.head.clone(),
+        })
     }
 
     /// `files` files differ between the trees `turn` of shell `id`. Returns
@@ -2281,6 +2389,92 @@ impl State {
             s.draft == Draft::Text && !line.is_some_and(|line| is_empty_prompt(&line))
         };
         self.composes_in(id) || self.session(id).is_some_and(wrote)
+    }
+
+    /// Whether the user has written to the agent in shell `id` and it has not
+    /// taken that in: a prompt sent to one at work waits in the agent.
+    pub fn user_writes(&self, id: u64) -> bool {
+        self.has_draft(id)
+            || self
+                .session(id)
+                .is_some_and(|s| s.draft == Draft::Submitted)
+    }
+
+    /// Whether gf typed a message into shell `id` that its agent has not
+    /// taken in yet.
+    pub fn gets_message(&self, id: u64) -> bool {
+        self.session(id).is_some_and(|s| {
+            // An agent without hooks never says so.
+            let lately = |at: Instant| at.elapsed() < SUBMIT_WINDOW;
+            s.message != Pending::None
+                || (s.draft == Draft::Sent && s.submitted.is_some_and(lately))
+        })
+    }
+
+    /// Whether the agent in shell `id` says that it waits for the user, also
+    /// between its turns.
+    pub fn blocked(&self, id: u64) -> bool {
+        self.session(id)
+            .is_some_and(|s| s.asking() || s.reports_blocked())
+    }
+
+    /// Whether the agent in shell `id` is on a turn that gf sent the key to
+    /// stop, as far as gf was told.
+    pub fn stopping(&self, id: u64) -> bool {
+        self.session(id)
+            .is_some_and(|s| s.stop.is_some_and(Stop::unheard))
+    }
+
+    /// Whether the main agent in shell `id` is on a turn.
+    pub fn in_turn(&self, id: u64) -> bool {
+        let agent = self.session(id).and_then(Session::agent);
+        agent.is_some_and(gf_agent::Session::in_turn)
+    }
+
+    /// Whether the agent in shell `id` is at its prompt while what it runs in
+    /// the background goes on.
+    pub fn only_helpers_work(&self, id: u64) -> bool {
+        let agent = self.session(id).and_then(Session::agent);
+        agent.is_some_and(gf_agent::Session::only_helpers_work)
+    }
+
+    /// Has the next message to the agent in shell `id` not wait for what that
+    /// one runs in the background.
+    pub fn let_in(&mut self, id: u64) {
+        if let Some(s) = self.sessions.iter_mut().find(|s| s.id == id) {
+            s.let_in = true;
+        }
+    }
+
+    /// Stops the turn of the agent in shell `id`. Not while it asks the user
+    /// something, which the key would answer, nor twice at once
+    /// ([`gf_agent::Provider::stop_key`]).
+    pub fn stop_turn(&mut self, id: u64) {
+        let Some(agent) = self.session(id).and_then(Session::agent) else {
+            return;
+        };
+        let key = agent.provider.stop_key().to_vec();
+        self.update(id, iced_term::BackendCommand::Write(key));
+        if let Some(s) = self.sessions.iter_mut().find(|s| s.id == id) {
+            // Not the user's typing ([`Draft`]).
+            s.draft = Draft::Empty;
+            s.stop = Some(if s.stop.is_some_and(Stop::unheard) {
+                Stop::Again
+            } else {
+                Stop::Sent
+            });
+            // Its turn may end by itself with helpers at work.
+            s.let_in = true;
+            s.last_sign = Instant::now();
+        }
+    }
+
+    /// The same for a shell that is closed next.
+    pub fn stop_for_good(&mut self, id: u64) {
+        if let Some(agent) = self.session(id).and_then(Session::agent) {
+            let key = agent.provider.end_key().to_vec();
+            self.update(id, iced_term::BackendCommand::Write(key));
+        }
     }
 
     /// Whether the input method holds text for shell `id`: it is not in the
@@ -2383,13 +2577,7 @@ impl State {
             Pending::Returned(n) => n,
         };
         // The user has begun to type behind it: it goes with their Return.
-        // Once gf has sent its own, `Submitted` is that one.
-        let theirs = composing
-            || match s.draft {
-                Draft::Empty => false,
-                Draft::Submitted => returns == 0,
-                Draft::Text => true,
-            };
+        let theirs = composing || matches!(s.draft, Draft::Submitted | Draft::Text);
         let there = s
             .term
             .cursor_line()
@@ -2408,6 +2596,10 @@ impl State {
         }
         s.message = Pending::Returned(returns + 1);
         self.update(id, iced_term::BackendCommand::Write(b"\r".to_vec()));
+        if let Some(s) = self.sessions.iter_mut().find(|s| s.id == id) {
+            s.draft = Draft::Sent;
+            s.ours_next = true;
+        }
         true
     }
 
@@ -2446,13 +2638,14 @@ impl State {
         self.sessions.iter().any(|s| s.id == id)
     }
 
-    /// Whether an agent in one of this tab's shells is working (so its
-    /// turn may need ending: [`State::end_quiet_turns`]).
+    /// Whether an agent in one of this tab's shells is working, or was
+    /// stopped without a word since (so its turn may need ending:
+    /// [`State::end_quiet_turns`]).
     pub fn agents_working(&self) -> bool {
         self.sessions.iter().any(|s| {
-            s.agent
-                .as_ref()
-                .is_some_and(|a| a.activity == gf_agent::Activity::Working)
+            s.agent.as_ref().is_some_and(|a| {
+                a.activity == gf_agent::Activity::Working || s.stop.is_some_and(Stop::unheard)
+            })
         })
     }
 
@@ -2475,13 +2668,36 @@ impl State {
                 continue;
             }
             if let Some(agent) = &mut s.agent {
-                let limit = if agent.running_subagents() > 0 {
+                // It counts as waiting since it was quiet after the first key.
+                if s.stop == Some(Stop::Again)
+                    && agent.provider.may_stop_untold()
+                    && !matches!(agent.activity, gf_agent::Activity::Asking(_))
+                    && quiet >= AGENT_QUIET
+                {
+                    agent.interrupted(now);
+                    s.stop = Some(Stop::Over);
+                    changed = true;
+                    continue;
+                }
+                // One that tells of it may be silent at work: Claude Code is
+                // for seconds, without its animations.
+                let unheard = s.stop.is_some() && !agent.provider.tells_of_stop();
+                let limit = if unheard {
+                    STOPPED_QUIET
+                } else if agent.running_subagents() > 0 {
                     AGENT_QUIET_SUBAGENTS
                 } else {
                     AGENT_QUIET
                 };
-                if quiet >= limit {
-                    changed |= agent.interrupted(now);
+                // The key may meet a question and turn it down: then it waits.
+                let waits = unheard
+                    && s.stop.is_some_and(Stop::unheard)
+                    && agent.activity == gf_agent::Activity::Waiting;
+                if quiet >= limit && (agent.interrupted(now) || waits) {
+                    changed = true;
+                    if unheard {
+                        s.stop = Some(Stop::Over);
+                    }
                 }
             }
         }
@@ -3760,10 +3976,10 @@ mod tests {
         let second = state.end_turn(ids[0]).expect("an end");
         assert_eq!(first.folder, PathBuf::from("/work/main"));
         assert_eq!(second.folder, PathBuf::from("/work/main"));
-        assert!(state.turn_snapshot(&start, Some(tree('a'))));
+        assert!(state.turn_snapshot(&start, Some(tree('a')), None));
         // The later end comes back first; the earlier one no longer counts.
-        assert!(state.turn_snapshot(&second, Some(tree('c'))));
-        assert!(!state.turn_snapshot(&first, Some(tree('b'))));
+        assert!(state.turn_snapshot(&second, Some(tree('c')), None));
+        assert!(!state.turn_snapshot(&first, Some(tree('b')), None));
         let turn = &state.session(ids[0]).expect("shell").turn;
         assert_eq!(turn.changes(), Some((tree('a'), tree('c'))));
     }
@@ -3788,12 +4004,33 @@ mod tests {
             now,
         );
         assert!(state.asking());
-        let stop = hook(TurnAborted { message: None }, None);
+        let stop = hook(TurnAborted(gf_agent::Abort::ByUser), None);
         assert!(state.agent_event(ids[0], claude, &stop, true, now));
         assert_eq!(
             state.agent_activity(ids[0]),
             Some(gf_agent::Activity::Waiting)
         );
+    }
+
+    #[test]
+    fn a_gone_agent_leaves_the_next_one_in_its_shell_free() {
+        use gf_agent::EventKind::*;
+        let now = Instant::now();
+        let copilot = gf_agent::provider::find("copilot").expect("Copilot");
+        // It says so, or was killed.
+        for says in [true, false] {
+            let (mut state, ids) = three_shells();
+            state.sessions[0].set_foreground(Foreground::Program(Some("copilot".into())));
+            state.agent_event(ids[0], copilot, &hook(PromptSubmitted, None), true, now);
+            state.stop_turn(ids[0]);
+            assert!(state.stopping(ids[0]) && state.sessions[0].let_in);
+            if says {
+                state.agent_event(ids[0], copilot, &hook(SessionEnded, None), true, now);
+            } else {
+                state.sessions[0].set_foreground(Foreground::Shell);
+            }
+            assert!(!state.stopping(ids[0]) && !state.sessions[0].let_in);
+        }
     }
 
     /// `claude attach`: the session's hooks run elsewhere, its title here.
@@ -4126,6 +4363,30 @@ mod tests {
     }
 
     #[test]
+    fn a_copilot_whose_question_the_key_turned_down_takes_a_message_again() {
+        use gf_agent::Activity;
+        use gf_agent::EventKind::*;
+        let copilot = gf_agent::provider::find("copilot").expect("copilot");
+        let (mut state, ids) = three_shells();
+        let now = Instant::now();
+        state.agent_event(ids[0], copilot, &hook(PromptSubmitted, None), false, now);
+        state.stop_turn(ids[0]);
+        let asks = hook(PermissionAsked(None), None);
+        state.agent_event(ids[0], copilot, &asks, false, now);
+        let later = Instant::now() + STOPPED_QUIET;
+        assert!(!state.end_quiet_turns(later), "it asks the user");
+        let (stop, _watch) = tokio::sync::oneshot::channel();
+        state.watch_permission(ids[0], 1, stop);
+        assert!(state.permission_rejected(ids[0], 1, now));
+        assert_eq!(state.agent_activity(ids[0]), Some(Activity::Waiting));
+        assert!(state.stopping(ids[0]) && state.agents_working());
+        assert!(!state.end_quiet_turns(now), "it may go on");
+        assert!(state.end_quiet_turns(later));
+        assert!(!state.stopping(ids[0]) && !state.agents_working());
+        assert!(!state.end_quiet_turns(later), "once");
+    }
+
+    #[test]
     fn antigravity_tells_the_terminal_what_its_hooks_do_not() {
         use gf_agent::EventKind::*;
         use gf_agent::{Activity, Ask};
@@ -4455,7 +4716,7 @@ mod tests {
         ]));
         assert!(done_after(vec![
             (PromptSubmitted, None),
-            (TurnAborted { message: None }, None),
+            (TurnAborted(gf_agent::Abort::ByUser), None),
         ]));
     }
 
@@ -4560,7 +4821,7 @@ mod tests {
             })
         };
         // Claude Code (a no-break space) and Copilot, Codex, Antigravity.
-        for prompt in ["❯\u{a0}", "❯ ", "› ", "> "] {
+        for prompt in ["❯\u{a0}", "┃ ", "› ", "> "] {
             assert!(empty(prompt, false), "{prompt:?}");
             assert!(!empty(prompt, true), "text behind the cursor");
         }

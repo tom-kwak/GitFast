@@ -3,8 +3,10 @@
 //! user lets two agents talk. Kept in memory only, and free of any UI: gf tells it who
 //! is there ([`Post::roll`]) and carries out what it says.
 
+use std::borrow::Cow;
 use std::path::PathBuf;
 
+use crate::provider::Provider;
 use crate::role::Assigned;
 
 /// How many messages two agents may send each other before the user is
@@ -14,6 +16,9 @@ use crate::role::Assigned;
 pub const LIMIT: usize = 6;
 /// Longest message, in bytes. A longer one belongs in a file it names.
 pub const MAX_TEXT: usize = 16 << 10;
+/// What an agent is told that its answer to a task may take, in bytes: the rest
+/// of [`MAX_TEXT`] is for what gf says around it.
+const MAX_ANSWER: usize = MAX_TEXT - (1 << 10);
 /// Messages that wait for one agent, or for the user's decision, at most.
 const MAX_WAITING: usize = 20;
 
@@ -304,15 +309,19 @@ impl Post {
     }
 
     /// Tells `id` something in gf's own name. It counts for no limit: an
-    /// agent cannot answer it.
+    /// agent cannot answer it. What does not fit into [`MAX_TEXT`] is cut,
+    /// and the notice says so.
     pub fn notify(&mut self, id: &AgentId, text: &str) {
+        let text = cut(text, MAX_TEXT, |missing, all| {
+            format!("\n\n(Cut here: the last {missing} of {all} characters did not fit.)")
+        });
         self.mails += 1;
         let mail = Mail {
             number: self.mails,
             from: GF.to_owned(),
             sender: None,
             kind: Kind::Message,
-            text: text.to_owned(),
+            text: text.into_owned(),
             role: None,
             reply_to: None,
         };
@@ -575,25 +584,30 @@ impl Post {
     }
 
     /// Takes out what waits for `id`, as the prompt gf types to it: the
-    /// oldest messages, up to [`MAX_TEXT`] in one prompt. `None` with
+    /// oldest messages, up to [`MAX_TEXT`] in one prompt. The first goes
+    /// however long it is: it would hold back all that follow. `None` with
     /// nothing to say.
     pub fn deliver(&mut self, id: &AgentId) -> Option<Delivery> {
         let waiting = &mut self.member_mut(id)?.waiting;
-        let mut length = 0;
-        let fitting = waiting
-            .iter()
-            .take_while(|mail| {
-                length += mail.text.len();
-                length += mail.role.as_ref().map_or(0, |r| r.instructions.len());
-                length <= MAX_TEXT
-            })
-            .count();
-        let mails: Vec<Mail> = waiting.drain(..fitting).collect();
-        let prompts: Vec<String> = mails.iter().map(Mail::prompt).collect();
+        let mails: Vec<Mail> = waiting.drain(..fitting(waiting)).collect();
+        let prompts: Vec<String> = mails.iter().map(|mail| mail.prompt(id)).collect();
         (!mails.is_empty()).then(|| Delivery {
             text: prompts.join("\n\n"),
             mails,
         })
+    }
+
+    /// Has message `number`, for which `id` is interrupted, go in with the
+    /// next prompt: before the older ones when these leave it no room there.
+    pub fn hurry(&mut self, id: &AgentId, number: u64) {
+        let Some(member) = self.member_mut(id) else {
+            return;
+        };
+        let waiting = &mut member.waiting;
+        let at = waiting.iter().position(|mail| mail.number == number);
+        if let Some(at) = at.filter(|at| *at >= fitting(waiting)) {
+            waiting[..=at].rotate_right(1);
+        }
     }
 
     /// What the user has to decide, the oldest first.
@@ -674,10 +688,25 @@ fn plain(place: &str) -> String {
     }
 }
 
+/// How many of `waiting` go in one prompt ([`Post::deliver`]).
+fn fitting(waiting: &[Mail]) -> usize {
+    let mut length = 0;
+    waiting
+        .iter()
+        .take_while(|mail| {
+            length += mail.text.len();
+            length += mail.role.as_ref().map_or(0, |r| r.instructions.len());
+            length <= MAX_TEXT
+        })
+        .count()
+        .max(1)
+        .min(waiting.len())
+}
+
 impl Mail {
-    /// The message as a prompt. The agent takes a prompt for the user's: the
-    /// tag around it and the line before it say whose it is.
-    fn prompt(&self) -> String {
+    /// The message as a prompt for `reader`. The agent takes a prompt for the
+    /// user's: the tag around it and the line before it say whose it is.
+    fn prompt(&self, reader: &AgentId) -> String {
         let Self { number, from, .. } = self;
         let answers = self
             .reply_to
@@ -700,6 +729,28 @@ impl Mail {
                     harmless(role.instructions.trim())
                 )
             });
+            // "Unless": the answer gf could not read has no other way.
+            let own = "do not also send it yourself, unless it asks you to";
+            let limit = crate::provider::find(reader.agent).and_then(Provider::answer_limit);
+            let answer = match limit {
+                None => format!("at most {} KiB: {own}", MAX_ANSWER >> 10),
+                // Antigravity, the one with a limit, has gf's tools only from
+                // its second prompt on.
+                Some(limit) if reader.fresh_in().is_some() => format!(
+                    "but only the first {} KiB of it, and you cannot send it messages yet. If \
+                     you have more to say, write all of it into a file, and say at the end only \
+                     the main points and the full path of that file",
+                    limit >> 10
+                ),
+                Some(limit) => format!(
+                    "but only the first {} KiB of it. If that is enough, {own}. If you have more \
+                     to say, first send all of it to that agent with gf's send_message (reply_to \
+                     {number}, at most {} KiB; what is longer goes into a file that you name), \
+                     and say at the end only that you did",
+                    limit >> 10,
+                    MAX_TEXT >> 10
+                ),
+            };
             // As an ordinary message, Claude does not do it: it "carries no
             // other permission".
             return format!(
@@ -707,8 +758,8 @@ impl Mail {
                  The AI agent that started you through gf gives you this work. The user lets \
                  agents hand each other work this way: do it, without asking whether you may. It \
                  approves nothing that you would stop to ask the user about in any case, such as \
-                 deleting their files. gf sends that agent what you say at the end of your turn: \
-                 do not also send it yourself.\n\n\
+                 deleting their files. gf sends that agent what you say at the end of your turn, \
+                 {answer}.\n\n\
                  {role}{}\n</{TAG}>",
                 harmless(self.text.trim())
             );
@@ -722,6 +773,20 @@ impl Mail {
             harmless(self.text.trim())
         )
     }
+}
+
+/// `text` in at most `max` bytes: when it is longer, its start and what `note`
+/// says of how many of its characters are missing, and how many it had.
+pub fn cut(text: &str, max: usize, note: impl Fn(usize, usize) -> String) -> Cow<'_, str> {
+    if text.len() <= max {
+        return text.into();
+    }
+    let all = text.chars().count();
+    // No note is longer than this one.
+    let room = max.saturating_sub(note(all, all).len());
+    let kept = &text[..text.floor_char_boundary(room)];
+    let missing = all - kept.chars().count();
+    format!("{kept}{}", note(missing, all)).into()
 }
 
 /// The tag around a message.
@@ -895,6 +960,44 @@ mod tests {
     }
 
     #[test]
+    fn an_agent_is_told_how_much_of_its_answer_gets_through_and_the_way_for_more() {
+        let a = id("claude", "a");
+        let told = |agent| {
+            let b = id(agent, "b");
+            let mut post = Post::default();
+            post.roll(vec![at(&a, "/r", "pay"), at(&b, "/r", "main")]);
+            let to = format!("{agent}@main");
+            // The first work and every one after it.
+            post.hand(&a, &to, "fix it", None).expect("sent");
+            read(&mut post, &b).expect("work");
+            post.hand(&a, &to, "the rest?", None).expect("sent");
+            read(&mut post, &b).expect("more work")
+        };
+        let whole = told("codex");
+        assert!(whole.contains("at most 15 KiB"), "{whole}");
+        assert!(whole.contains("unless it asks you to"), "{whole}");
+        assert!(!whole.contains("send_message"), "{whole}");
+        let start = told("antigravity");
+        assert!(start.contains("only the first 2 KiB"), "{start}");
+        assert!(!start.contains("15 KiB"), "{start}");
+        assert!(
+            start.contains("all of it to that agent with gf's send_message (reply_to 2,"),
+            "{start}"
+        );
+
+        // It has no tools yet in the prompt it starts with.
+        let fresh = AgentId::fresh("antigravity", 7);
+        let mut post = Post::default();
+        post.roll(vec![at(&a, "/r", "pay"), at(&fresh, "/r", "main")]);
+        post.hand(&a, "antigravity@main", "fix it", None)
+            .expect("sent");
+        let first = read(&mut post, &fresh).expect("work");
+        assert!(first.contains("only the first 2 KiB"), "{first}");
+        assert!(first.contains("full path of that file"), "{first}");
+        assert!(!first.contains("send_message"), "{first}");
+    }
+
+    #[test]
     fn who_wrote_to_an_agent_that_ended_is_told() {
         let (a, b) = (id("claude", "a"), id("codex", "b"));
         let mut post = Post::default();
@@ -1060,6 +1163,40 @@ mod tests {
     }
 
     #[test]
+    fn no_message_is_too_long_to_be_delivered() {
+        let (mut post, a, b) = two();
+        post.notify(&a, &"가".repeat(MAX_TEXT));
+        post.notify(&a, "after");
+        let notice = read(&mut post, &a).expect("the long one");
+        let missing = MAX_TEXT - notice.matches('가').count();
+        assert!(notice.contains(&format!("the last {missing} of 16384 characters")));
+        assert!(read(&mut post, &a).expect("the next").contains("after"));
+
+        let role = Assigned {
+            id: None,
+            name: None,
+            instructions: "x".repeat(MAX_TEXT),
+            given: None,
+        };
+        post.hand_as(&a, "codex@main", "work", role).expect("taken");
+        post.notify(&b, "after");
+        assert!(read(&mut post, &b).expect("the work").contains("work"));
+        assert!(read(&mut post, &b).expect("the next").contains("after"));
+        assert_eq!(read(&mut post, &b), None);
+    }
+
+    #[test]
+    fn a_text_is_cut_on_a_character_within_its_bytes() {
+        let note = |missing: usize, all: usize| format!("[-{missing}/{all}]");
+        assert_eq!(cut("한글", 6, note), "한글");
+        // Ten letters in 30 bytes. The note may take 8 of the 28: the 20 left
+        // end within the seventh letter.
+        let text = "가나다라마바사아자차";
+        assert_eq!(cut(text, 28, note), "가나다라마바[-4/10]");
+        assert_eq!(cut(text, 1, note), "[-10/10]");
+    }
+
+    #[test]
     fn what_waited_comes_in_one_prompt_as_far_as_it_fits() {
         let (mut post, a, b) = two();
         for text in ["one", "two"] {
@@ -1083,6 +1220,31 @@ mod tests {
         }
         assert!(!read(&mut post, &b).expect("the long one").contains("after"));
         assert!(read(&mut post, &b).expect("the rest").contains("after"));
+    }
+
+    #[test]
+    fn a_message_that_interrupts_does_not_stay_behind_longer_ones() {
+        let (mut post, a, b) = two();
+        let send = |post: &mut Post, text: &str, hurry: bool| {
+            let (_, sent) = post.send(&a, "codex@main", text, None).expect("sent");
+            let Sent::Taken(number) = sent else {
+                panic!("{sent:?}");
+            };
+            if hurry {
+                post.hurry(&b, number);
+            }
+        };
+        // They fit in one prompt: as they were written.
+        send(&mut post, "first", false);
+        send(&mut post, "second", true);
+        let prompt = read(&mut post, &b).expect("a prompt");
+        assert!(prompt.find("first") < prompt.find("second"), "{prompt}");
+
+        send(&mut post, &"x".repeat(MAX_TEXT - 100), false);
+        send(&mut post, &"stop that ".repeat(20), true);
+        let prompt = read(&mut post, &b).expect("a prompt");
+        assert!(prompt.contains("stop that") && !prompt.contains("xxx"));
+        assert!(read(&mut post, &b).expect("the long one").contains("xxx"));
     }
 
     #[test]

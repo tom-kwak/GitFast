@@ -16,7 +16,7 @@
   <link rel="preconnect" href="https://fonts.googleapis.com">
   <link rel="preconnect" href="https://fonts.gstatic.com" crossorigin>
   <link href="https://fonts.googleapis.com/css2?family=Geist:wght@400;500;600&amp;family=Geist+Mono:wght@400;500&amp;display=swap" rel="stylesheet">
-  <link rel="stylesheet" href="site.css?v=13">
+  <link rel="stylesheet" href="site.css?v=14">
 </head>
 <body>
   <a class="skip" href="#main">Skip to content</a>
@@ -296,10 +296,12 @@
       <div class="table names"><table>
         <thead><tr><th>Tool</th><th>What an agent can do with it</th></tr></thead>
         <tbody>
-          <tr><td><code>list_agents</code></td><td>See the other agents of the repository, by names such as <code>codex@feature/checkout</code>, with their tasks and states</td></tr>
-          <tr><td><code>send_message</code></td><td>Write to one of them. An answer comes back the same way</td></tr>
-          <tr><td><code>start_agent</code></td><td>Start an agent on a branch with a task and, if it likes, a <a href="#roles">role</a>. gf makes the worktree if the branch has none and opens it in a tab, without taking you there. The agent's answer goes back when its turn ends</td></tr>
+          <tr><td><code>list_agents</code></td><td>See the other agents of the repository, by names such as <code>codex@feature/checkout</code>, with their tasks and states. Of the ones it started also how long they have been at work, with which tool, and which files changed</td></tr>
+          <tr><td><code>send_message</code></td><td>Write to one of them. An answer comes back the same way. For one it started, it can stop the turn that is going on, so that the message is read at once</td></tr>
+          <tr><td><code>start_agent</code></td><td>Start an agent on a branch with a task and, if it likes, a <a href="#roles">role</a>, a model and an effort. gf makes the worktree if the branch has none and opens it in a tab, without taking you there. The agent's answer goes back when its turn ends, with the files that changed and whether they are committed</td></tr>
           <tr><td><code>stop_agent</code></td><td>End an agent it started. The worktree stays, with what is not committed. One that you gave a prompt yourself is not ended</td></tr>
+          <tr><td><code>check_merge</code></td><td>Learn which of up to five branches would conflict, with what is not committed. Nothing is merged or changed. It needs Git 2.38, or 2.41 when the branch they go into has no worktree</td></tr>
+          <tr><td><code>guide</code></td><td>Read how to split work between agents and bring it together again</td></tr>
         </tbody>
       </table></div>
       <p>To name an agent yourself, copy its name from its row on the card (<kbd>y</kbd>, or the button that shows under the pointer).</p>
@@ -307,7 +309,8 @@
         <li>gf types a message into the other agent's shell once it is free and its prompt is empty, so it does not mix with what you are typing. It says that another agent wrote it and that it carries no permission of yours.</li>
         <li>After six messages between two agents without a prompt from you, gf holds the next one and asks in the status line whether they may go on; <code>:messages</code> opens the same choice. Results of handed-out work do not count.</li>
         <li>Messages stay within one repository and its worktrees. gf keeps them in memory only.</li>
-        <li>One agent has at most three others at work, and those start none themselves. The status line says who started what.</li>
+        <li>An agent cannot interrupt one that you gave a prompt yourself, or that waits for your answer. The status line says when one was interrupted.</li>
+        <li>One agent has at most five others at work, and those start none themselves. The status line says who started what.</li>
         <li>gf does not ask you before an agent writes to or starts another: connecting the agent in Settings → AGENTS allows it. A started agent has the permissions of your own settings for that CLI. If you set it to never ask, it does not ask here either.</li>
         <li>If a started agent does not take its task within 20 seconds, for example as it asks whether to trust the folder, gf calls you.</li>
       </ul>

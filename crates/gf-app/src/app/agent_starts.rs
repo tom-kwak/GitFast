@@ -4,27 +4,32 @@
 //! task as a message, and hands what it says at the end of its turn back to
 //! the agent that asked. That one can also end it (`stop_agent`).
 
+use std::collections::HashSet;
 use std::path::{Path, PathBuf};
 use std::time::{Duration, Instant};
 
-use gf_agent::EventKind;
 use gf_agent::Provider;
 use gf_agent::call::{Replier, Reply};
-use gf_agent::mail::{AgentId, Kind, MAX_TEXT, Mail, Refusal};
-use gf_agent::role::{self, Assigned, Prepared, TakenBy};
+use gf_agent::mail::{self, AgentId, Kind, MAX_TEXT, Mail, Refusal};
+use gf_agent::model::{Choice, Ready};
+use gf_agent::role::{self, Assigned, TakenBy};
+use gf_agent::{Abort, EventKind};
 use gf_core::model::Oid;
-use gf_git::Repository;
+use gf_git::{Repository, Worktree};
 use iced::Task;
+
+pub(super) mod watch;
 
 use super::agent_notices::Call;
 use super::dialogs::{existing_branches, full_start, worktree_folder_name, worktrees_home};
 use super::{App, OpenView, terminals};
 use crate::features::command_log::NoteKind;
-use crate::features::terminal::{self, Job};
-use crate::widgets::format::truncate;
+use crate::features::terminal::{self, Job, TurnStart};
+use crate::platform::shell::{self, Shell};
+use crate::widgets::format::{count, repo_path, truncate, truncate_front};
 
 /// Agents one agent may have at work at a time. Each uses the user's tokens.
-const LIMIT: usize = 3;
+pub(super) const LIMIT: usize = 5;
 
 /// How long an agent's program has to show up in its shell.
 const SHOWS_UP: Duration = Duration::from_secs(30);
@@ -43,6 +48,23 @@ const TELLS: Duration = Duration::from_secs(30);
 /// gone (0.180.0).
 const INTERRUPTED: Duration = Duration::from_secs(1);
 
+/// How long a message that was to go in at once may wait before its sender is
+/// told that it does.
+const STOPS: Duration = Duration::from_secs(15);
+
+/// How long after gf sent the key that stops a turn its end may be told: it
+/// comes at once, through a program that the agent starts.
+const KEY_LANDS: Duration = Duration::from_secs(3);
+
+/// How long a report may be held back by what git has to say for it.
+const GIT_TELLS: Duration = Duration::from_secs(5);
+
+/// The changed files a report names.
+const FILES_NAMED: usize = 3;
+
+/// Longest path among them, in characters.
+const PATH_CHARS: usize = 60;
+
 /// Longest part of its task that others see of what an agent works on.
 const TASK_CHARS: usize = 80;
 
@@ -55,6 +77,9 @@ pub(super) struct Wanted {
     pub from: Option<String>,
     /// The name of the role it starts with.
     pub role: Option<String>,
+    /// `None`, as for the effort: the user's own setting.
+    pub model: Option<String>,
+    pub effort: Option<String>,
 }
 
 /// The tree an agent gets.
@@ -74,14 +99,14 @@ struct Make {
 
 #[derive(Debug, Clone)]
 pub enum Message {
-    /// Where the agent of start `.0` goes and what its role needs, or why
+    /// Where the agent of start `.0` goes and what it is started with, or why
     /// it does not start; the caller waits for the answer.
-    Planned(u64, Result<(Plan, Option<Box<Prepared>>), String>, Replier),
+    Planned(u64, Result<(Plan, Box<Ready>), String>, Replier),
     /// Its worktree is made; which files of `.worktreeinclude` are missing
     /// there.
     Made(u64, PathBuf, Result<Vec<String>, String>),
     /// What an agent said last, and whether it changed files.
-    Reported(Report, Option<String>, Changes),
+    Reported(Box<Report>, Option<String>, Changes),
     /// The agent in this shell was stopped, and interrupted before.
     Close(u64),
 }
@@ -127,6 +152,39 @@ struct Peer {
     owes: bool,
 }
 
+/// The turn of an agent that gf stopped to give it a message of its leader's.
+#[derive(Debug)]
+struct Stopped {
+    end: End,
+    /// The messages its tasks came in, once the next are typed though its end
+    /// was not told.
+    tasks: Option<Vec<u64>>,
+}
+
+/// How a turn that gf stopped ended, as far as gf was told.
+#[derive(Debug, Clone, Copy, PartialEq, Eq)]
+enum End {
+    Unheard,
+    /// By the key: its leader hears nothing of it.
+    ByKey,
+    /// By itself, or it failed: its leader heard of that.
+    Reported,
+}
+
+/// What a message that is to stop the turn of a started agent finds there.
+#[derive(Debug, Clone, Copy, PartialEq, Eq)]
+pub(super) enum Turn {
+    /// The agent in this shell is on a turn.
+    On(u64),
+    /// That was stopped already and is about to end.
+    Stopping,
+    /// The one of the agent in this shell is over, but not what it runs in
+    /// the background.
+    Helpers(u64),
+    /// It is on none.
+    Over,
+}
+
 #[derive(Debug)]
 struct Start {
     number: u64,
@@ -138,9 +196,10 @@ struct Start {
     provider: &'static Provider,
     branch: String,
     role: Option<Assigned>,
-    /// What the command line needs for the role; `None` without one, or when
-    /// it goes with the task.
-    prepared: Option<Box<Prepared>>,
+    choice: Choice,
+    /// What the command line needs for the choice and the role; a role that
+    /// goes with the task is not in it.
+    ready: Box<Ready>,
     /// `None` once it is sent.
     task: Option<String>,
     stage: Stage,
@@ -149,6 +208,9 @@ struct Start {
     work: Work,
     /// The messages that the tasks of its last turn came in.
     tasks: Vec<u64>,
+    /// The same before the message that was typed last. `None`: its leader
+    /// was to hear nothing of the turn it was on.
+    tasks_before: Option<Vec<u64>>,
     /// The first line of the last one, until the user gave it a prompt of their own.
     works_on: Option<String>,
     /// Whose messages it needs for its work: the turn that one of them starts
@@ -161,6 +223,19 @@ struct Start {
     watched: bool,
     /// When it got something to work on, until its hooks tell of it.
     unheard: Option<Instant>,
+    /// Its turn that gf stopped, until its next prompt.
+    stopped: Option<Stopped>,
+    /// Since when a message of its leader's was to go in at once, until one
+    /// does or its leader is told that it waits.
+    promised: Option<Instant>,
+    /// When gf sent the key that stops its turn, until a turn is told as
+    /// stopped or it takes in the next messages.
+    key: Option<Instant>,
+    /// Where the first turn began that was stopped and that no report told
+    /// of (`None`: gf does not know): the next one tells what changed since.
+    unreported: Option<Option<TurnStart>>,
+    /// The next message goes in while its helpers work on the tasks it has.
+    helpers: bool,
 }
 
 impl Start {
@@ -171,13 +246,16 @@ impl Start {
         }
     }
 
-    /// `Codex`, or `Codex as Reviewer`.
+    /// `Codex`, or `Codex as Reviewer (model x, effort low)`.
     fn who(&self) -> String {
-        let badge = self.provider.badge;
-        self.role.as_ref().map_or_else(
-            || badge.to_owned(),
-            |role| format!("{badge} as {}", role.label()),
-        )
+        let mut who = self.provider.badge.to_owned();
+        if let Some(role) = &self.role {
+            who.push_str(&format!(" as {}", role.label()));
+        }
+        if let Some(choice) = self.choice.label() {
+            who.push_str(&format!(" ({choice})"));
+        }
+        who
     }
 
     /// `Codex in fix/payment`.
@@ -205,6 +283,7 @@ impl Starts {
             let minute = Duration::from_secs(60);
             start.since -= minute;
             start.unheard = start.unheard.map(|at| at - minute);
+            start.promised = start.promised.map(|at| at - minute);
         }
     }
 
@@ -268,14 +347,28 @@ impl Starts {
         let Some(start) = self.in_shell(shell) else {
             return;
         };
+        start.promised = None;
+        start.tasks_before =
+            matches!(start.work, Work::Taken | Work::Answered).then(|| start.tasks.clone());
+        // Not every agent tells of the end of a turn that was stopped. What
+        // it still says of that one is no answer to these.
+        if let Some(stopped) = &mut start.stopped
+            && start.work == Work::Taken
+        {
+            stopped.tasks = Some(std::mem::take(&mut start.tasks));
+            start.work = Work::Given;
+        }
+        let helpers = std::mem::take(&mut start.helpers);
         let peers = &start.peers;
         let wrote = |mail: &Mail| {
             peers
                 .iter()
                 .any(|peer| Some(&peer.id) == mail.sender.as_ref())
         };
-        // Unless its turn goes on with the tasks it had.
+        // Unless its turn, or what it runs in the background, goes on with
+        // the tasks it had.
         if start.work != Work::Taken
+            && !helpers
             && mails.iter().any(|mail| mail.kind == Kind::Task)
             && !mails.iter().any(wrote)
         {
@@ -336,6 +429,41 @@ impl Starts {
         }
     }
 
+    /// Whether the user need not be called for `kind` of the agent in
+    /// `shell`: its leader stopped it to have it go on with something else.
+    /// That it failed is for them all the same.
+    pub(super) fn no_news(&self, shell: u64, kind: &EventKind) -> bool {
+        let stopped = matches!(kind, EventKind::TurnAborted(Abort::ByUser | Abort::Unknown));
+        stopped && self.of_shell(shell).is_some_and(|s| s.stopped.is_some())
+    }
+
+    /// gf stopped the turn of the agent in `shell` for its leader.
+    pub(super) fn stopped(&mut self, shell: u64) {
+        if let Some(start) = self.in_shell(shell) {
+            start.promised = Some(Instant::now());
+            start.key = start.promised;
+            start.stopped.get_or_insert(Stopped {
+                end: End::Unheard,
+                tasks: None,
+            });
+        }
+    }
+
+    /// The agent in `shell` takes in its next prompt: what gf hears from now
+    /// on is of that. `ours`: gf typed that. `start`: where the turn before it
+    /// began.
+    pub(super) fn goes_on(&mut self, shell: u64, ours: bool, start: Option<TurnStart>) {
+        let Some(at) = self.in_shell(shell) else {
+            return;
+        };
+        if ours {
+            at.key = None;
+        }
+        if at.stopped.take().is_some_and(|s| s.end != End::Reported) {
+            at.unreported.get_or_insert(start);
+        }
+    }
+
     /// The agent in `shell` took in a prompt. After its answer, one that is
     /// nobody else's ([`Self::user_spoke`], [`Self::got`]) is more of the work.
     pub(super) fn prompted(&mut self, shell: u64) {
@@ -384,7 +512,13 @@ impl App {
         replier: &Replier,
     ) -> Task<super::Message> {
         match self.check_start(shell, leader, &wanted) {
-            Ok((repo, provider, ways, role)) => {
+            Ok(Checked {
+                repo,
+                provider,
+                ways,
+                role,
+                choice,
+            }) => {
                 let branch = short_branch(&wanted.branch);
                 self.agent_starts.numbers += 1;
                 let number = self.agent_starts.numbers;
@@ -397,17 +531,24 @@ impl App {
                     provider,
                     branch: branch.clone(),
                     role: role.clone(),
-                    prepared: None,
+                    choice: choice.clone(),
+                    ready: Box::default(),
                     task: Some(wanted.task),
                     stage: Stage::Tree,
                     since: Instant::now(),
                     work: Work::Given,
                     tasks: Vec::new(),
+                    tasks_before: None,
                     works_on: None,
                     peers: Vec::new(),
                     with_user: false,
                     watched: true,
                     unheard: None,
+                    stopped: None,
+                    promised: None,
+                    key: None,
+                    unreported: None,
+                    helpers: false,
                 });
                 let replier = replier.clone();
                 // Without a way of the CLI's own, the role goes with the task.
@@ -416,18 +557,17 @@ impl App {
                 Task::future(async move {
                     let planned = async {
                         let plan = plan(&repo, &branch, ways).await?;
-                        let Some(role) = role else {
-                            return Ok((plan, None));
-                        };
-                        // Before the worktree is made: without its role the
-                        // agent is not started.
-                        let prepared =
-                            tokio::task::spawn_blocking(move || role::prepare(by, &role, &folders))
-                                .await
-                                .map_err(|e| e.to_string())
-                                .and_then(|made| made.map_err(|e| e.to_string()))
-                                .map_err(|e| format!("The role could not be prepared: {e}"))?;
-                        Ok((plan, Some(Box::new(prepared))))
+                        let what = if role.is_some() { "role" } else { "effort" };
+                        // Before the worktree is made: without its role or
+                        // its effort the agent is not started.
+                        let ready = tokio::task::spawn_blocking(move || {
+                            choice.prepare(role.as_ref().map(|role| (by, role)), &folders)
+                        })
+                        .await
+                        .map_err(|e| e.to_string())
+                        .and_then(|made| made.map_err(|e| e.to_string()))
+                        .map_err(|e| format!("The {what} could not be prepared: {e}"))?;
+                        Ok((plan, Box::new(ready)))
                     };
                     let planned = planned.await;
                     super::Message::AgentStart(Message::Planned(number, planned, replier))
@@ -437,6 +577,118 @@ impl App {
                 replier.reply(Reply::Refused(why));
                 Task::none()
             }
+        }
+    }
+
+    /// What a message to `address` that is to stop the turn there finds, or
+    /// why the agent in `leader` may not do that.
+    pub(super) fn turn_to_stop(&self, leader: u64, address: &str) -> Result<Turn, String> {
+        let address = address.trim();
+        let shell = self.started_at(leader, address).ok_or_else(|| {
+            format!(
+                "You started no agent {address}: you can interrupt only your own. Without \
+                 `interrupt`, it gets the message as soon as it is free."
+            )
+        })?;
+        let mut tabs = self.tabs.iter();
+        let (Some(start), Some(tab)) = (
+            self.agent_starts.of_shell(shell),
+            tabs.find(|tab| tab.terminal.owns(shell)),
+        ) else {
+            return Err(format!("{address} has just ended."));
+        };
+        if tab.terminal.blocked(shell) {
+            return Err(format!(
+                "{address} waits for the user's answer, which an interruption would give in \
+                 their place. Without `interrupt`, it gets the message as soon as it is free."
+            ));
+        }
+        // gf may take one that is silent for one that waits.
+        let stopping = tab.terminal.stopping(shell);
+        if tab.terminal.agent_activity(shell) != Some(gf_agent::Activity::Working) && !stopping {
+            return Ok(Turn::Over);
+        }
+        if tab.terminal.only_helpers_work(shell) {
+            return Ok(Turn::Helpers(shell));
+        }
+        if start.with_user || tab.terminal.user_writes(shell) {
+            return Err(format!(
+                "The user works with {address} too: its turn is theirs to stop. Without \
+                 `interrupt`, it gets the message as soon as it is free."
+            ));
+        }
+        // A second key right after the first does something else
+        // (`Provider::stop_key`).
+        Ok(if stopping && start.promised.is_some() {
+            Turn::Stopping
+        } else {
+            Turn::On(shell)
+        })
+    }
+
+    /// Gives the agent in `shell`, whose own turn is over, the next message
+    /// while its helpers work.
+    pub(super) fn let_in(&mut self, shell: u64) {
+        if let Some(tab) = self.tabs.iter_mut().find(|t| t.terminal.owns(shell)) {
+            tab.terminal.let_in(shell);
+        }
+        if let Some(start) = self.agent_starts.in_shell(shell) {
+            start.helpers = true;
+        }
+    }
+
+    /// Stops the turn of the agent in `shell`, which the one of `leader`
+    /// started, for a message that waits for it.
+    pub(super) fn stop_turn(&mut self, shell: u64, leader: &AgentId) {
+        let Some(tab) = self.tabs.iter_mut().find(|t| t.terminal.owns(shell)) else {
+            return;
+        };
+        tab.terminal.stop_turn(shell);
+        self.agent_starts.stopped(shell);
+        if let Some(start) = self.agent_starts.of_shell(shell) {
+            let label = start.label();
+            let by = badge(leader);
+            self.flash(NoteKind::Info, format!("{by} interrupted {label}"));
+        }
+    }
+
+    /// Tells the leaders whose message was to go in at once and still waits,
+    /// and why.
+    fn tell_of_broken_promises(&mut self) {
+        let late = self.agent_starts.all.iter().filter_map(|start| {
+            let late = start.promised.is_some_and(|at| at.elapsed() > STOPS);
+            start.shell().filter(|_| late)
+        });
+        for shell in late.collect::<Vec<_>>() {
+            let why = self.holds_back(shell);
+            let mut agents = self.agent_in(shell).into_iter();
+            let waits = agents.any(|agent| self.messages.waiting(&agent) > 0);
+            let mut tabs = self.tabs.iter();
+            let stopping = tabs.any(|tab| tab.terminal.stopping(shell));
+            let Some(start) = self.agent_starts.in_shell(shell) else {
+                continue;
+            };
+            start.promised = None;
+            if !waits {
+                continue;
+            }
+            let label = start.label();
+            let why = why.map_or_else(String::new, |why| format!(" ({why})"));
+            let told = if stopping {
+                format!(
+                    "Your message still waits for {label}: gf has not seen it stop its \
+                     turn{why}. It gets the message when gf hears of the end, and that may never \
+                     come. Send it a message with `interrupt`: that stops it once more, and gets \
+                     through also when the turn ended without a word. Or end it with stop_agent."
+                )
+            } else {
+                format!(
+                    "Your message still waits for {label}{why}. The turn it was on is over, and \
+                     it gets the message as soon as it is free."
+                )
+            };
+            let leader = start.leader.clone();
+            self.messages.notify(&leader, &told);
         }
     }
 
@@ -476,7 +728,7 @@ impl App {
         };
         let unread = self.messages.take_back(leader, &agent);
         let label = start.label();
-        let by = gf_agent::provider::find(leader.agent).map_or(leader.agent, |p| p.badge);
+        let by = badge(leader);
         self.flash(NoteKind::Info, format!("{by} stopped {label}"));
         let mut told = format!(
             "{label} is stopped. Its worktree stays with all it did there, also what is not \
@@ -501,8 +753,7 @@ impl App {
             " It was at work: the work may be half done, and a command it was running may still \
              go on until it ends.",
         );
-        let escape = iced_term::BackendCommand::Write(b"\x1b".to_vec());
-        tab.terminal.update(stopped, escape);
+        tab.terminal.stop_for_good(stopped);
         let close = Task::perform(tokio::time::sleep(INTERRUPTED), move |()| {
             super::Message::AgentStart(Message::Close(stopped))
         });
@@ -514,7 +765,7 @@ impl App {
         shell: u64,
         leader: &AgentId,
         wanted: &Wanted,
-    ) -> Result<(Repository, &'static Provider, Ways, Option<Assigned>), String> {
+    ) -> Result<Checked, String> {
         if !self.may_start_agents(shell) {
             return Err(
                 "Another agent started you: you cannot start more. Ask it to, or tell it what \
@@ -544,6 +795,14 @@ impl App {
                  that.",
                 MAX_TEXT >> 10
             ));
+        }
+        let choice = Choice::new(provider, wanted.model.as_deref(), wanted.effort.as_deref())?;
+        if shell::command(Shell::of_terminal(), "", &choice.args()).is_none() {
+            return Err(
+                "gf does not know how to write this `model` for the user's shell. Take a name of \
+                 letters, digits and - _ . : / only, or leave it out."
+                    .into(),
+            );
         }
         let role = wanted.role.as_deref().map(|name| {
             let roles = self.roles();
@@ -623,7 +882,13 @@ impl App {
             from,
             leader_folder: self.folder_of(leader).unwrap_or_default(),
         };
-        Ok((tab.repo.clone(), provider, ways, role))
+        Ok(Checked {
+            repo: tab.repo.clone(),
+            provider,
+            ways,
+            role,
+            choice,
+        })
     }
 
     pub(super) fn on_agent_start(&mut self, message: Message) -> Task<super::Message> {
@@ -643,10 +908,10 @@ impl App {
     fn start_planned(
         &mut self,
         number: u64,
-        planned: Result<(Plan, Option<Box<Prepared>>), String>,
+        planned: Result<(Plan, Box<Ready>), String>,
         replier: &Replier,
     ) -> Task<super::Message> {
-        let (plan, prepared) = match planned {
+        let (plan, ready) = match planned {
             Ok(planned) => planned,
             Err(why) => {
                 self.agent_starts.take(number);
@@ -657,7 +922,7 @@ impl App {
         let Some(start) = self.agent_starts.get_mut(number) else {
             return Task::none();
         };
-        start.prepared = prepared;
+        start.ready = ready;
         let agent = start.who();
         let branch = start.branch.clone();
         let place = if plan.make.is_some() {
@@ -782,12 +1047,18 @@ impl App {
         let Some(start) = self.agent_starts.get_mut(number) else {
             return Task::none();
         };
-        let (provider, prepared, assigned) =
-            (start.provider, start.prepared.take(), start.role.clone());
+        let (provider, ready, assigned) = (
+            start.provider,
+            std::mem::take(&mut *start.ready),
+            start.role.clone(),
+        );
         let Some(program) = self.agent_program(provider) else {
             return Task::none();
         };
-        let (line, role) = match (prepared, assigned) {
+        let Some(program) = shell::command(Shell::of_terminal(), &program, &ready.args) else {
+            return self.start_failed(number, "gf cannot write its options for the shell");
+        };
+        let (line, role) = match (ready.role, assigned) {
             (Some(prepared), _) => self.role_line(provider, &program, &prepared),
             // It gets the role with its task.
             (None, Some(assigned)) => {
@@ -829,8 +1100,7 @@ impl App {
         if let Some(start) = self.agent_starts.get_mut(number) {
             start.stage = Stage::Shell { id, seen: false };
             start.since = Instant::now();
-            let key = start.leader.agent;
-            let leader = gf_agent::provider::find(key).map_or(key, |p| p.badge);
+            let leader = badge(&start.leader);
             let what = format!("{} in {}", start.who(), start.branch);
             self.flash(NoteKind::Info, format!("{leader} started {what}"));
         }
@@ -874,6 +1144,7 @@ impl App {
             .into_iter()
             .map(|(number, shell)| self.settle_start(number, shell))
             .collect();
+        self.tell_of_broken_promises();
         Task::batch(steps)
     }
 
@@ -1008,43 +1279,91 @@ impl App {
         kind: &EventKind,
         payload: &[u8],
     ) -> Task<super::Message> {
-        let (end, short) = match kind {
-            EventKind::TurnEnded { message } => (End::Over, message),
-            EventKind::TurnAborted { message } => (End::Stopped, message),
+        let (cut_short, answer) = match kind {
+            EventKind::TurnEnded { message } => {
+                let whole = gf_agent::event::last_answer(payload);
+                (None, whole.or_else(|| message.clone()))
+            }
+            // What the hook of a failed turn has in the answer's place is the
+            // error.
+            EventKind::TurnAborted(why) => (Some(why.clone()), None),
             _ => return Task::none(),
         };
         let Some(agent) = self.agent_in(shell) else {
             return Task::none();
         };
+        // A turn that began by itself (what ran in the background is done)
+        // while a message was typed: that one is no part of it.
+        let mut tabs = self.tabs.iter();
+        let typed = tabs.any(|tab| tab.terminal.holds_message(shell));
         let Some(start) = self.agent_starts.in_shell(shell) else {
             return Task::none();
         };
+        let mut earlier = None;
+        let by_key = matches!(cut_short, Some(Abort::ByUser | Abort::Unknown));
+        // The turn it was meant for had just ended by itself, and it met the
+        // one that what ran in the background began.
+        if by_key && start.key.take().is_some_and(|at| at.elapsed() < KEY_LANDS) {
+            let before = &start.tasks_before;
+            start.stopped.get_or_insert_with(|| Stopped {
+                end: End::Unheard,
+                tasks: typed.then(|| before.clone().unwrap_or_default()),
+            });
+        }
+        if let Some(stopped) = &mut start.stopped {
+            // Told once. What comes now is no word of the next turn: that
+            // begins with a prompt.
+            if stopped.end != End::Unheard {
+                return Task::none();
+            }
+            if by_key {
+                // The next turn, on the message this one was stopped for,
+                // tells.
+                stopped.end = End::ByKey;
+                if start.work == Work::Taken && stopped.tasks.is_none() {
+                    start.work = Work::Given;
+                }
+                return Task::none();
+            }
+            stopped.end = End::Reported;
+            earlier = stopped.tasks.take();
+        } else if typed && start.work == Work::Taken {
+            earlier = start.tasks_before.clone();
+            if earlier.is_none() {
+                return Task::none();
+            }
+        }
         // Not a turn before its task, nor one for the user.
         if start.work != Work::Taken {
             return Task::none();
         }
-        start.work = Work::Answered;
+        let since = start.unreported.take();
+        let tasks = earlier.unwrap_or_else(|| {
+            start.work = Work::Answered;
+            start.tasks.clone()
+        });
         let Some(start) = self.agent_starts.of_shell(shell) else {
             return Task::none();
         };
         let report = Report {
             from: agent,
             to: start.leader.clone(),
-            tasks: start.tasks.clone(),
+            tasks,
+            since_stopped: since.is_some(),
             label: start.label(),
             branch: start.branch.clone(),
-            end,
+            maybe_cut: start.provider.answer_limit().is_some(),
             awaits: self.awaited_by(start),
+            cut_short,
         };
-        let answer = gf_agent::event::last_answer(payload).or_else(|| short.clone());
-        let log = answer
-            .is_none()
+        let log = (answer.is_none() && report.cut_short.is_none())
             .then(|| gf_agent::event::answer_log(start.provider, payload))
             .flatten();
         let mut tabs = self.tabs.iter();
-        let before = tabs
-            .find(|tab| tab.terminal.owns(shell))
-            .and_then(|tab| Some((tab.repo.clone(), tab.terminal.turn_start(shell)?)));
+        let before = tabs.find(|tab| tab.terminal.owns(shell)).and_then(|tab| {
+            let began = since.unwrap_or_else(|| tab.terminal.turn_start(shell));
+            Some((tab.repo.clone(), began?))
+        });
         Task::future(async move {
             let said = async {
                 match log {
@@ -1054,53 +1373,28 @@ impl App {
             };
             let changed = async {
                 match before {
-                    Some((repo, (folder, tree))) => changes(&repo, &folder, &tree).await,
+                    Some((repo, began)) => {
+                        let told = changes(&repo, &began);
+                        // The leader waits: an answer without them is better
+                        // than a late one.
+                        let told = tokio::time::timeout(GIT_TELLS, told).await;
+                        told.unwrap_or(Changes::Unknown)
+                    }
                     None => Changes::Unknown,
                 }
             };
             let (answer, changes) = tokio::join!(said, changed);
-            super::Message::AgentStart(Message::Reported(report, answer, changes))
+            super::Message::AgentStart(Message::Reported(Box::new(report), answer, changes))
         })
     }
 
     /// Sends the leader what its agent said at the end of its turn.
     fn hand_back(&mut self, report: &Report, answer: Option<String>, changes: Changes) {
-        let work = match report.tasks.as_slice() {
-            [first @ .., last] if !first.is_empty() => {
-                let first: Vec<_> = first.iter().map(u64::to_string).collect();
-                format!("the tasks in your messages {} and {last}", first.join(", "))
-            }
-            _ => "your task".to_owned(),
-        };
-        let mut text = match report.end {
-            End::Over => format!("My turn on {work} is over."),
-            End::Stopped => format!("The user stopped my turn on {work}."),
-        };
-        match changes {
-            Changes::Made => {
-                text.push_str(&format!(" My changes are on {}.", report.branch));
-            }
-            Changes::Unknown => {
-                text.push_str(&format!(
-                    " What I changed, if anything, is on {}.",
-                    report.branch
-                ));
-            }
-            Changes::None => {}
-        }
-        if !report.awaits.is_empty() {
-            // Not "when": it may have needed no answer.
-            let others = report.awaits.join(" or ");
-            text.push_str(&format!(
-                " If {others} answers, I go on and you hear from me again."
-            ));
-        }
-        if let Some(answer) = answer {
-            text.push_str(&format!(" What I said last:\n\n{answer}"));
-        }
+        let answer = answer.as_deref();
         let Some(address) = self.messages.address(&report.to) else {
             return;
         };
+        let text = report.text(answer, &changes, false, MAX_TEXT);
         let sent =
             self.messages
                 .report(&report.from, &address, &text, report.tasks.last().copied());
@@ -1109,47 +1403,125 @@ impl App {
             Err(Refusal::Stopped(_)) => self.flash(
                 NoteKind::Info,
                 format!(
-                    "{} is done: {address} is not told, as you stopped the two",
+                    "{}: its turn is over, but {address} is not told, as you stopped the two",
                     report.label
                 ),
             ),
             Err(refusal) => {
                 // It ended right after its turn.
                 tracing::debug!(%refusal, "a started agent's answer goes as a notice");
-                let text = format!("{} ended. It said:\n\n{text}", report.label);
-                self.messages.notify(&report.to, &text);
+                self.messages
+                    .notify(&report.to, &report.last_words(answer, &changes));
             }
         }
     }
 }
 
-/// Whether an agent's turn changed files.
-#[derive(Debug, Clone, Copy, PartialEq, Eq)]
+/// What an agent's turn left changed in its worktree, whoever changed it.
+#[derive(Debug, Clone, PartialEq, Eq)]
 pub enum Changes {
-    Made,
+    Made(Files),
     None,
-    /// There is no snapshot to tell it by.
+    /// There is no snapshot to tell it by, or git took too long.
     Unknown,
 }
 
-/// What became of the tree that holds `folder` since it was `before`.
-async fn changes(repo: &Repository, folder: &Path, before: &Oid) -> Changes {
-    match repo.snapshot_tree(folder).await {
-        Ok(Some(now)) if now == *before => Changes::None,
-        Ok(Some(_)) => Changes::Made,
-        Ok(None) => Changes::Unknown,
-        Err(error) => {
-            tracing::debug!(%error, "whether a started agent changed files is not known");
-            Changes::Unknown
-        }
-    }
+/// The files that differ between two moments.
+#[derive(Debug, Clone, PartialEq, Eq)]
+pub struct Files {
+    count: usize,
+    /// The first of them.
+    named: Vec<String>,
+    /// How many of them are not as in the last commit; `None` when that is
+    /// not known.
+    uncommitted: Option<usize>,
+    /// How many of them are as in the last commit though no commit since
+    /// changed them: what they were is thrown away or put away. `None` when
+    /// that is not known.
+    undone: Option<usize>,
 }
 
-/// How the turn of a started agent ended.
-#[derive(Debug, Clone, Copy, PartialEq, Eq)]
-enum End {
-    Over,
-    Stopped,
+/// What became of the tree of a turn since that `began`.
+async fn changes(repo: &Repository, began: &TurnStart) -> Changes {
+    let folder = &began.folder;
+    let (now, paths) = match changed_since(repo, folder, &began.tree).await {
+        Ok(Some((_, paths))) if paths.is_empty() => return Changes::None,
+        Ok(Some(changed)) => changed,
+        Ok(None) => return Changes::Unknown,
+        Err(error) => {
+            tracing::debug!(%error, "whether a started agent changed files is not known");
+            return Changes::Unknown;
+        }
+    };
+    let differ = async |from: Option<&Oid>, to: Option<&Oid>| {
+        let paths = repo.changed_between(from?, to?).await.ok()?;
+        Some(paths.into_iter().collect::<HashSet<_>>())
+    };
+    let head = head_of(repo, folder).await;
+    let left = differ(head.as_ref(), Some(&now)).await;
+    let committed = if head.is_some() && head == began.head {
+        Some(HashSet::new())
+    } else {
+        differ(began.head.as_ref(), head.as_ref()).await
+    };
+    let how_many = |of: &dyn Fn(&PathBuf) -> bool| paths.iter().filter(|path| of(path)).count();
+    let uncommitted = left
+        .as_ref()
+        .map(|left| how_many(&|path| left.contains(path)));
+    let undone = left.zip(committed).map(|(left, committed)| {
+        how_many(&|path| !left.contains(path) && !committed.contains(path))
+    });
+    let name = |path: &PathBuf| {
+        let path = repo_path(path).replace(char::is_control, "?");
+        truncate_front(&path, PATH_CHARS)
+    };
+    Changes::Made(Files {
+        count: paths.len(),
+        named: paths.iter().take(FILES_NAMED).map(name).collect(),
+        uncommitted,
+        undone,
+    })
+}
+
+/// The tree that holds `folder` as it is now, and the files in it that are
+/// not as in the tree `before`; `None` when gf takes no snapshot of it.
+async fn changed_since(
+    repo: &Repository,
+    folder: &Path,
+    before: &Oid,
+) -> gf_core::Result<Option<(Oid, Vec<PathBuf>)>> {
+    let Some(now) = repo.snapshot_tree(folder).await? else {
+        return Ok(None);
+    };
+    let paths = if now == *before {
+        Vec::new()
+    } else {
+        repo.changed_between(before, &now).await?
+    };
+    Ok(Some((now, paths)))
+}
+
+/// The last commit in the tree that holds `folder`.
+pub(super) async fn head_of(repo: &Repository, folder: &Path) -> Option<Oid> {
+    let trees = repo.worktrees().await.ok()?;
+    tree_holding(&trees, folder).await?.head.clone()
+}
+
+/// The deepest of `trees` that holds `folder`.
+pub(super) async fn tree_holding<'a>(trees: &'a [Worktree], folder: &Path) -> Option<&'a Worktree> {
+    // As git writes the paths of the trees.
+    let real = tokio::fs::canonicalize(folder).await.ok();
+    let real = real.map(gf_core::tool_path::without_verbatim);
+    let real = real.as_deref().unwrap_or(folder);
+    trees
+        .iter()
+        .filter(|t| real.starts_with(&t.path) || folder.starts_with(&t.path))
+        .max_by_key(|t| t.path.components().count())
+}
+
+/// `Codex`, for whoever reads the status line.
+fn badge(id: &AgentId) -> &'static str {
+    gf_agent::provider::find(id.agent).map_or(id.agent, |p| p.badge)
 }
 
 /// Whose turn is over, and who is told.
@@ -1161,9 +1533,161 @@ pub struct Report {
     tasks: Vec<u64>,
     label: String,
     branch: String,
-    end: End,
+    /// What changed is told since the turn that its leader stopped began, as
+    /// nothing told of that one.
+    since_stopped: bool,
+    /// Why the turn did not get to its end; `None`: it did.
+    cut_short: Option<Abort>,
+    /// Its agent tells gf only the start of a long answer, and not whether
+    /// that is all (Antigravity CLI's status report: 2 KiB).
+    maybe_cut: bool,
     /// The addresses of those that may still answer it.
     awaits: Vec<String>,
+}
+
+impl Report {
+    /// What gf tells the leader when the agent has ended meanwhile.
+    fn last_words(&self, answer: Option<&str>, changes: &Changes) -> String {
+        let before = format!("{} ended. It said:\n\n", self.label);
+        let room = MAX_TEXT.saturating_sub(before.len());
+        before + &self.text(answer, changes, true, room)
+    }
+
+    /// What gf saw of the turn's changes, in two lines at most. Not "I
+    /// changed": the user or another agent may have.
+    fn seen(&self, changes: &Changes) -> String {
+        let branch = &self.branch;
+        let when = if self.since_stopped {
+            "since the turn you interrupted began,"
+        } else {
+            "in this turn"
+        };
+        let files = match changes {
+            Changes::None => {
+                return format!("gf sees no file changed {}.", when.trim_end_matches(','));
+            }
+            Changes::Unknown => {
+                return format!(
+                    "gf cannot tell which files changed {when} on {branch}, nor whether \
+                     they are committed: see there."
+                );
+            }
+            Changes::Made(files) => files,
+        };
+        let mut line = format!(
+            "gf sees {} changed {when} on {branch}: {}",
+            count(files.count as u64, "file"),
+            files.named.join(", ")
+        );
+        let more = files.count.saturating_sub(files.named.len());
+        if more > 0 {
+            line.push_str(&format!(" and {more} more"));
+        }
+        let undone = "as in the last commit again: undone, or put away (git stash)";
+        let committed = match (files.uncommitted, files.undone) {
+            (Some(left), _) if left == files.count => {
+                "Not committed: only in the folder of its worktree.".to_owned()
+            }
+            (Some(0), Some(0)) => "Committed.".to_owned(),
+            (Some(left), Some(0)) => format!("{left} of them not committed."),
+            (Some(0), Some(back)) if back == files.count => {
+                format!("In no new commit, but {undone}.")
+            }
+            (Some(0), Some(back)) => format!("{back} of them {undone}. The others are committed."),
+            (Some(left), Some(back)) => {
+                format!("{left} of them not committed, and {back} {undone}.")
+            }
+            (Some(left @ 1..), None) => {
+                format!("{left} of them not committed. Of the others gf cannot tell.")
+            }
+            _ => "gf cannot tell whether they are committed.".to_owned(),
+        };
+        format!("{line}.\n{committed}")
+    }
+
+    /// What the leader is told, in the agent's name and in at most `max`
+    /// bytes. `gone`: the agent has ended, so nothing more can come of it.
+    fn text(&self, answer: Option<&str>, changes: &Changes, gone: bool, max: usize) -> String {
+        let work = match self.tasks.as_slice() {
+            [first @ .., last] if !first.is_empty() => {
+                let first: Vec<_> = first.iter().map(u64::to_string).collect();
+                format!("the tasks in your messages {} and {last}", first.join(", "))
+            }
+            _ => "your task".to_owned(),
+        };
+        let mut text = match &self.cut_short {
+            None => format!("My turn on {work} is over."),
+            Some(Abort::ByUser) => format!("The user stopped my turn on {work}."),
+            Some(Abort::Unknown) => format!(
+                "My turn on {work} was cut short, and the work may be half done. gf cannot tell \
+                 why: the user may have stopped it, or it failed."
+            ),
+            Some(Abort::Failed(failure)) => {
+                let kind = failure.kind.as_ref();
+                let kind = kind.map_or_else(String::new, |kind| format!(" ({kind})"));
+                let error = match &failure.text {
+                    Some(text) => format!("The error{kind}: {text}\n\n"),
+                    None if kind.is_empty() => "gf was not told why. ".to_owned(),
+                    None => format!("gf was told no more than the kind of error{kind}. "),
+                };
+                format!(
+                    "My turn on {work} failed; the user did not stop it. {error}The work may be \
+                     half done."
+                )
+            }
+        };
+        if matches!(self.cut_short, Some(Abort::Failed(_))) && !gone {
+            // Claude Code goes on after a usage limit, unless the user said no.
+            text.push_str(
+                " gf does not try again. You can have me go on with send_message, once what \
+                 failed can work again. If I go on by myself, as I may when a usage limit lifts, \
+                 you hear from me again.",
+            );
+        }
+        if !self.awaits.is_empty() && !gone {
+            // Not "when": it may have needed no answer.
+            let others = self.awaits.join(" or ");
+            text.push_str(&format!(
+                " If {others} answers, I go on and you hear from me again."
+            ));
+        }
+        let ask = if gone {
+            "I have ended: nobody can be asked for the rest."
+        } else {
+            "Ask me for the rest with send_message."
+        };
+        text.push_str("\n\n");
+        text.push_str(&self.seen(changes));
+        if let Some(answer) = answer {
+            text.push_str("\n\nWhat I said last");
+            if self.maybe_cut {
+                text.push_str(&format!(
+                    " (gf gets only the start of a long answer, and cannot tell whether this is \
+                     all. {ask})"
+                ));
+            }
+            text.push_str(":\n\n");
+            text.push_str(answer);
+        } else if self.cut_short.is_none() {
+            // Asked for no more than that, it would say it where gf cannot
+            // read it once more.
+            text.push_str("\n\ngf could not read what I said at the end, if anything. ");
+            text.push_str(if gone {
+                "I have ended: what I did is in my worktree."
+            } else {
+                "Ask me with send_message to send it to you with send_message, or see what I did \
+                 in my worktree."
+            });
+        }
+        // What gf says comes first and is short: this cuts the answer.
+        let cut = mail::cut(&text, max, |missing, _| {
+            format!(
+                "\n\n(Cut here: the last {missing} characters of my answer did not fit into one \
+                 message. {ask})"
+            )
+        });
+        cut.into_owned()
+    }
 }
 
 /// The end of a session's log that its last answer is looked for in.
@@ -1198,6 +1722,15 @@ async fn log_end(log: &Path) -> std::io::Result<Vec<u8>> {
     let mut end = Vec::new();
     file.take(LOG_END).read_to_end(&mut end).await?;
     Ok(end)
+}
+
+/// A start that can be taken on.
+struct Checked {
+    repo: Repository,
+    provider: &'static Provider,
+    ways: Ways,
+    role: Option<Assigned>,
+    choice: Choice,
 }
 
 /// What a tree for a branch can be made from.
@@ -1255,13 +1788,7 @@ async fn plan(repo: &Repository, branch: &str, ways: Ways) -> Result<Plan, Strin
         ways.from
     } else {
         // Where the one that asks is.
-        let folder = &ways.leader_folder;
-        let real = tokio::fs::canonicalize(folder).await;
-        let real = real.as_ref().unwrap_or(folder);
-        let own = trees
-            .iter()
-            .filter(|t| real.starts_with(&t.path) || folder.starts_with(&t.path))
-            .max_by_key(|t| t.path.components().count());
+        let own = tree_holding(&trees, &ways.leader_folder).await;
         let own = own.ok_or("gf cannot tell which branch you are on: say it with `from`.")?;
         match (&own.branch, &own.head) {
             (Some(branch), Some(_)) => Some(format!("refs/heads/{branch}")),
@@ -1276,4 +1803,273 @@ async fn plan(repo: &Repository, branch: &str, ways: Ways) -> Result<Plan, Strin
             start,
         }),
     })
+}
+
+#[cfg(test)]
+mod tests {
+    use super::*;
+    use gf_agent::Failure;
+
+    fn report(cut_short: Option<Abort>) -> Report {
+        let id = |agent, session: &str| AgentId {
+            agent,
+            session: session.into(),
+        };
+        Report {
+            from: id("codex", "x"),
+            to: id("claude", "c"),
+            tasks: vec![1],
+            label: "Codex in fix/a".into(),
+            branch: "fix/a".into(),
+            since_stopped: false,
+            cut_short,
+            maybe_cut: false,
+            awaits: Vec::new(),
+        }
+    }
+
+    fn made() -> Changes {
+        Changes::Made(Files {
+            count: 1,
+            named: vec!["a.rs".into()],
+            uncommitted: Some(0),
+            undone: Some(0),
+        })
+    }
+
+    #[test]
+    fn the_guide_tells_the_limit_there_is() {
+        let told = format!("You can have {LIMIT} agents at a time.");
+        assert!(gf_agent::guide::read(Some("lead")).contains(&told));
+    }
+
+    #[test]
+    fn a_long_answer_fills_the_message_and_says_what_is_missing() {
+        let report = report(None);
+        // It fits to the byte.
+        let head = report.text(Some(""), &made(), false, MAX_TEXT).len();
+        let fits = "x".repeat(MAX_TEXT - head);
+        let text = report.text(Some(&fits), &made(), false, MAX_TEXT);
+        assert_eq!(text.len(), MAX_TEXT);
+        assert!(text.ends_with('x'));
+
+        let long = "가".repeat(9000);
+        let text = report.text(Some(&long), &made(), false, MAX_TEXT);
+        // No more is lost than a letter and the digits of a longer count.
+        assert!((MAX_TEXT - 8..=MAX_TEXT).contains(&text.len()));
+        let missing = 9000 - text.matches('가').count();
+        assert!(
+            text.contains(&format!("the last {missing} characters")),
+            "{missing}"
+        );
+        assert!(text.contains("Ask me for the rest with send_message."));
+    }
+
+    #[test]
+    fn the_last_words_of_an_agent_that_ended_fit_and_offer_nothing_more() {
+        let mut report = report(None);
+        report.awaits = vec!["claude@main".into()];
+        let words = report.last_words(Some(&"가".repeat(9000)), &Changes::None);
+        assert!((MAX_TEXT - 8..=MAX_TEXT).contains(&words.len()));
+        assert!(words.starts_with("Codex in fix/a ended."));
+        for offer in ["send_message", "you hear from me again"] {
+            assert!(!words.contains(offer), "{offer}");
+        }
+        report.cut_short = Some(Abort::Failed(Failure::default()));
+        assert!(
+            !report
+                .last_words(None, &Changes::None)
+                .contains("send_message")
+        );
+    }
+
+    #[test]
+    fn a_turn_cut_short_is_told_by_what_is_known_of_it() {
+        let told = |why| report(Some(why)).text(None, &Changes::None, false, MAX_TEXT);
+        assert_eq!(
+            told(Abort::ByUser),
+            "The user stopped my turn on your task.\n\ngf sees no file changed in this turn."
+        );
+        let unknown = told(Abort::Unknown);
+        assert!(unknown.contains("cannot tell why"), "{unknown}");
+        let failed = |kind, text| told(Abort::Failed(Failure::new(kind, text)));
+        let limit = failed(Some("rate_limit"), Some("Your limit resets 1:26am"));
+        assert!(
+            limit.contains("The error (rate_limit): Your limit resets 1:26am"),
+            "{limit}"
+        );
+        assert!(limit.contains("may be half done"), "{limit}");
+        assert!(limit.contains("go on with send_message"), "{limit}");
+        assert!(failed(Some("unknown"), None).contains("kind of error (unknown)"));
+        assert!(failed(None, None).contains("not told why"));
+    }
+
+    #[test]
+    fn an_answer_that_may_be_only_its_start_is_told_as_that() {
+        let mut report = report(None);
+        report.maybe_cut = true;
+        let text = report.text(Some("Fixed it."), &Changes::None, false, MAX_TEXT);
+        assert!(text.contains("only the start of a long answer"), "{text}");
+        assert!(text.ends_with("Fixed it."), "{text}");
+    }
+
+    #[test]
+    fn an_answer_that_gf_could_not_read_is_told_with_the_way_to_it() {
+        let text = report(None).text(None, &made(), false, MAX_TEXT);
+        assert!(text.contains("gf could not read what I said"), "{text}");
+        assert!(text.contains("to send it to you with send_message"));
+        let gone = report(None).last_words(None, &made());
+        assert!(gone.contains("gf could not read what I said"), "{gone}");
+        assert!(!gone.contains("send_message"), "{gone}");
+        // One cut short has none.
+        let stopped = report(Some(Abort::ByUser)).text(None, &made(), false, MAX_TEXT);
+        assert!(!stopped.contains("could not read"), "{stopped}");
+    }
+
+    #[test]
+    fn what_changed_is_told_in_two_short_lines_before_the_answer() {
+        let told = |count, uncommitted, undone| {
+            let files = Files {
+                count,
+                named: ["a.rs", "b.rs", "c.rs"][..count.min(3)]
+                    .iter()
+                    .map(|&name| name.into())
+                    .collect(),
+                uncommitted,
+                undone,
+            };
+            let changes = Changes::Made(files);
+            let text = report(None).text(Some("Fixed it."), &changes, false, MAX_TEXT);
+            let start = "My turn on your task is over.\n\n";
+            let end = "\n\nWhat I said last:\n\nFixed it.";
+            let seen = text.strip_prefix(start).and_then(|t| t.strip_suffix(end));
+            seen.unwrap_or_else(|| panic!("{text}")).to_owned()
+        };
+        assert_eq!(
+            told(1, Some(0), Some(0)),
+            "gf sees 1 file changed in this turn on fix/a: a.rs.\nCommitted."
+        );
+        assert_eq!(
+            told(5, Some(2), Some(0)),
+            "gf sees 5 files changed in this turn on fix/a: a.rs, b.rs, c.rs and 2 more.\n2 of \
+             them not committed."
+        );
+        let state = |uncommitted, undone| {
+            let told = told(3, uncommitted, undone);
+            told.split_once('\n').expect("two lines").1.to_owned()
+        };
+        let not = "Not committed: only in the folder of its worktree.";
+        assert_eq!(state(Some(3), Some(0)), not);
+        assert_eq!(state(Some(3), None), not);
+        let cannot = "gf cannot tell whether they are committed.";
+        assert_eq!(state(None, None), cannot);
+        assert_eq!(state(Some(0), None), cannot);
+        let again = "as in the last commit again: undone, or put away (git stash)";
+        assert_eq!(
+            state(Some(0), Some(3)),
+            format!("In no new commit, but {again}.")
+        );
+        assert_eq!(
+            state(Some(0), Some(1)),
+            format!("1 of them {again}. The others are committed.")
+        );
+        assert_eq!(
+            state(Some(1), Some(1)),
+            format!("1 of them not committed, and 1 {again}.")
+        );
+        assert_eq!(
+            state(Some(1), None),
+            "1 of them not committed. Of the others gf cannot tell."
+        );
+
+        let unknown = report(None).text(None, &Changes::Unknown, false, MAX_TEXT);
+        assert!(unknown.contains("gf cannot tell which files changed"));
+        assert!(!unknown.contains("Committed"), "no guess: {unknown}");
+    }
+
+    fn git(dir: &Path, args: &[&str]) {
+        let done = std::process::Command::new("git")
+            .args(["-c", "user.name=t", "-c", "user.email=t@example.com"])
+            .args(args)
+            .current_dir(dir)
+            .output()
+            .expect("git");
+        assert!(done.status.success(), "{args:?}: {done:?}");
+    }
+
+    #[tokio::test]
+    async fn the_files_of_a_turn_are_told_apart_by_whether_they_are_committed() {
+        let dir = tempfile::tempdir().expect("dir");
+        let root = dir.path();
+        let write = |name: &str, text: &str| std::fs::write(root.join(name), text).expect("write");
+        git(root, &["init", "-q", "-b", "main"]);
+        write("old", "1");
+        git(root, &["add", "."]);
+        git(root, &["commit", "-qm", "one"]);
+        // Not of this turn: it was there before.
+        write("before", "1");
+        // In a linked tree, though the handle is the main one's.
+        let tree = root.join("tree");
+        git(root, &["worktree", "add", "-q", "-b", "fix", "tree"]);
+        let repo = Repository::open(root, gf_git::GitRunner::new()).await;
+        let repo = repo.expect("a repository");
+        let begin = async || TurnStart {
+            folder: tree.clone(),
+            tree: (repo.snapshot_tree(&tree).await.expect("snapshot")).expect("a tree"),
+            head: head_of(&repo, &tree).await,
+        };
+        let start = begin().await;
+        let told = async || changes(&repo, &start).await;
+        assert_eq!(told().await, Changes::None);
+
+        let made = |named: &[&str], uncommitted| {
+            Changes::Made(Files {
+                count: named.len(),
+                named: named.iter().map(|&name| name.into()).collect(),
+                uncommitted: Some(uncommitted),
+                undone: Some(0),
+            })
+        };
+        std::fs::write(tree.join("old"), "2").expect("write");
+        std::fs::write(tree.join("new"), "1").expect("write");
+        assert_eq!(told().await, made(&["new", "old"], 2));
+        git(&tree, &["commit", "-qam", "two"]);
+        assert_eq!(told().await, made(&["new", "old"], 1));
+        git(&tree, &["add", "."]);
+        git(&tree, &["commit", "-qm", "three"]);
+        assert_eq!(told().await, made(&["new", "old"], 0));
+
+        // What an earlier turn left is put away: that is no commit.
+        std::fs::write(tree.join("old"), "3").expect("write");
+        std::fs::write(tree.join("draft"), "1").expect("write");
+        let start = begin().await;
+        git(&tree, &["stash", "-u"]);
+        let undone = |uncommitted, undone| {
+            Changes::Made(Files {
+                count: 2,
+                named: vec!["draft".into(), "old".into()],
+                uncommitted: Some(uncommitted),
+                undone: Some(undone),
+            })
+        };
+        assert_eq!(changes(&repo, &start).await, undone(0, 2));
+        std::fs::write(tree.join("draft"), "2").expect("write");
+        assert_eq!(changes(&repo, &start).await, undone(1, 1));
+        git(&tree, &["add", "."]);
+        git(&tree, &["commit", "-qm", "four"]);
+        assert_eq!(changes(&repo, &start).await, undone(0, 1));
+
+        // An agent that moved into another repository in there (a submodule).
+        let inner = tree.join("vendor");
+        std::fs::create_dir(&inner).expect("folder");
+        git(&inner, &["init", "-q"]);
+        for name in ["one", "two"] {
+            std::fs::write(tree.join(name), "1").expect("write");
+        }
+        git(&tree, &["add", "one", "two"]);
+        let outer = repo.worktree_status(&tree, None).await.expect("status");
+        let count = watch::uncommitted_from(&repo, &inner).await;
+        assert_eq!(count, Ok(outer.uncommitted.len()));
+        assert!(outer.uncommitted.len() >= 2);
+    }
 }

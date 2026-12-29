@@ -2,7 +2,7 @@
 
 use std::time::Instant;
 
-use crate::event::{AgentEvent, EventKind, Tool};
+use crate::event::{Abort, AgentEvent, EventKind, Tool};
 use crate::provider::Provider;
 
 /// Subagents kept per session; the oldest finished ones go first.
@@ -64,8 +64,11 @@ pub struct Session {
     pub activity: Activity,
     /// The main agent's running tool.
     pub tool: Option<String>,
-    /// What it said at the end of its last turn.
+    /// What it said at the end of its last turn, or the error that ended it
+    /// ([`Self::failed`]).
     pub message: Option<String>,
+    /// Its last turn failed.
+    pub failed: bool,
     /// What the user asked last. A prompt they did not write (a background
     /// task that ended) leaves it.
     pub prompt: Option<String>,
@@ -111,6 +114,7 @@ impl Session {
             activity: Activity::Waiting,
             tool: None,
             message: None,
+            failed: false,
             prompt: None,
             subagents: Vec::new(),
             since: now,
@@ -168,7 +172,7 @@ impl Session {
                 EventKind::TurnPaused => self.paused = true,
                 EventKind::PromptSubmitted
                 | EventKind::TurnEnded { .. }
-                | EventKind::TurnAborted { .. } => self.paused = false,
+                | EventKind::TurnAborted(_) => self.paused = false,
                 _ => {}
             }
         }
@@ -217,6 +221,7 @@ impl Session {
                 self.subagents.retain(|s| s.running);
                 self.clear_steps();
                 self.message = None;
+                self.failed = false;
                 if event.prompt.is_some() {
                     self.prompt.clone_from(&event.prompt);
                 }
@@ -301,7 +306,7 @@ impl Session {
             (EventKind::SubagentStarted | EventKind::SubagentStopped { .. }, None) => false,
             // A subagent's own turn (Copilot): its SubagentStop follows.
             (
-                EventKind::TurnEnded { .. } | EventKind::TurnAborted { .. } | EventKind::TurnPaused,
+                EventKind::TurnEnded { .. } | EventKind::TurnAborted(_) | EventKind::TurnPaused,
                 Some(_),
             ) => false,
             (EventKind::TurnPaused, None) => {
@@ -313,17 +318,24 @@ impl Session {
                 // Told twice, the answer stays from the one that has it.
                 if message.is_some() || self.in_turn {
                     self.message.clone_from(message);
+                    self.failed = false;
                 }
                 self.in_turn = false;
                 self.settled = true;
                 // Subagents running in the background keep it working.
                 self.set(self.after_turn())
             }
-            (EventKind::TurnAborted { message }, None) => {
+            (EventKind::TurnAborted(why), None) => {
                 // The provider stops what ran in the background without a
                 // SubagentStop of its own: none of it is running any more.
                 self.tool = None;
-                self.message = message.clone();
+                (self.failed, self.message) = match why {
+                    Abort::Failed(failure) => {
+                        let told = failure.text.as_ref().or(failure.kind.as_ref());
+                        (true, told.cloned())
+                    }
+                    Abort::ByUser | Abort::Unknown => (false, None),
+                };
                 self.in_turn = false;
                 self.settled = false;
                 self.stop_subagents();
@@ -348,7 +360,7 @@ impl Session {
             EventKind::SessionStarted | EventKind::SessionEnded => true,
             EventKind::PromptSubmitted
             | EventKind::TurnEnded { .. }
-            | EventKind::TurnAborted { .. } => event.subagent.is_none(),
+            | EventKind::TurnAborted(_) => event.subagent.is_none(),
             _ => false,
         }
     }
@@ -389,12 +401,25 @@ impl Session {
     /// Whether a prompt can be typed into it without answering something
     /// else: its hooks said it is at rest, at its own prompt.
     pub fn takes_prompt(&self) -> bool {
-        self.settled && !self.in_turn && self.activity == Activity::Waiting
+        self.activity == Activity::Waiting && self.settled && !self.in_turn
+    }
+
+    /// Whether its own turn is over and only what it runs in the background
+    /// goes on: it is at its prompt all the same.
+    pub fn only_helpers_work(&self) -> bool {
+        self.activity == Activity::Working && self.settled && !self.in_turn
     }
 
     /// Whether a subagent, not the main agent, made this tool call.
     pub fn is_subagents_call(&self, call: &str) -> bool {
         self.subagent_calls.iter().any(|c| c == call)
+    }
+
+    /// The name of the main agent's running tool (`Bash`), without what it
+    /// acts on.
+    pub fn tool_name(&self) -> Option<&str> {
+        // Names have no spaces: see `Tool::summary`.
+        self.tool.as_deref()?.split_whitespace().next()
     }
 
     /// Whether the turn is open (the agent's own tools or its prompt), as
@@ -717,9 +742,24 @@ mod tests {
         let now = Instant::now();
         let mut s = Session::new(&CLAUDE, &ev(EventKind::PromptSubmitted, None), now);
         s.apply(&ev(EventKind::SubagentStarted, Some("lost")), now);
-        s.apply(&ev(EventKind::TurnAborted { message: None }, None), now);
+        s.apply(&ev(EventKind::TurnAborted(Abort::ByUser), None), now);
         assert_eq!(s.running_subagents(), 0);
         assert_eq!(s.activity, Activity::Waiting);
+    }
+
+    #[test]
+    fn a_failed_turn_keeps_its_error_until_the_next_one() {
+        let now = Instant::now();
+        let prompt = ev(EventKind::PromptSubmitted, None);
+        let mut s = Session::new(&CLAUDE, &prompt, now);
+        let why = crate::Failure::new(Some("rate_limit"), Some("resets 1:26am"));
+        s.apply(&ev(EventKind::TurnAborted(Abort::Failed(why)), None), now);
+        assert_eq!(
+            (s.failed, s.message.as_deref()),
+            (true, Some("resets 1:26am"))
+        );
+        s.apply(&prompt, now);
+        assert_eq!((s.failed, s.message.as_deref()), (false, None));
     }
 
     #[test]
@@ -940,7 +980,7 @@ mod tests {
         assert!(s.takes_prompt(), "answered");
         // Cut short by the user, or only taken for stopped.
         s.apply(&prompt(), now);
-        s.apply(&ev(EventKind::TurnAborted { message: None }, None), now);
+        s.apply(&ev(EventKind::TurnAborted(Abort::ByUser), None), now);
         assert_eq!((&s.activity, s.takes_prompt()), (&Activity::Waiting, false));
         s.apply(&prompt(), now);
         s.interrupted(now);

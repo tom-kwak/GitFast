@@ -323,6 +323,21 @@ mod tests {
         assert_eq!(gf.start().1, open);
     }
 
+    /// Seen in tests: they start programs at any time, next to one that ends
+    /// its gf and starts the next.
+    #[test]
+    fn a_gf_that_ended_is_gone_though_a_child_still_has_its_files() {
+        let dir = tempfile::tempdir().expect("dir");
+        let gf = Gf::at(dir.path());
+        let (first, _) = gf.start();
+        let open = [tab("/a", &["s1"])];
+        gf.write(&first, &open);
+        // What a fork gives the child.
+        let _copy = first.lock.try_clone().expect("copy");
+        drop(first);
+        assert_eq!(gf.start().1, open);
+    }
+
     #[test]
     fn a_session_that_runs_in_another_gf_is_not_continued() {
         let dir = tempfile::tempdir().expect("dir");

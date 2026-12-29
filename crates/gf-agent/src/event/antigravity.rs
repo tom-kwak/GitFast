@@ -3,7 +3,7 @@
 
 use serde_json::{Value, json};
 
-use super::{EventKind, text};
+use super::{Abort, EventKind, Failure, text};
 
 /// `raw` with the common names. `None` for the Antigravity app and IDE:
 /// they run the same `hooks.json` and may have been started from a shell of
@@ -87,7 +87,10 @@ pub(super) fn kind(kind: EventKind, raw: &Value, subagent: bool) -> Option<Event
             EventKind::SubagentStopped { message }
         }
         EventKind::TurnEnded { message } => match text(raw, "terminationReason") {
-            Some("ERROR" | "USER_CANCELED") => EventKind::TurnAborted { message },
+            Some("ERROR") => {
+                EventKind::TurnAborted(Abort::Failed(Failure::new(None, text(raw, "error"))))
+            }
+            Some("USER_CANCELED") => EventKind::TurnAborted(Abort::ByUser),
             _ if paused(raw) => EventKind::TurnPaused,
             _ => EventKind::TurnEnded { message },
         },
