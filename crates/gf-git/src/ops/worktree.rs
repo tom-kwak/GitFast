@@ -930,8 +930,12 @@ impl WorktreeOps for CliBackend {
             None => None,
         };
         self.exec(cmd).await?;
-        if let Some(from) = from.filter(|f| f != branch) {
-            self.set_branch_base(branch, Some(&from)).await?;
+        if let Some(base) = from.filter(|f| f != branch) {
+            let kept = self.set_branch_base(branch, Some(&base)).await;
+            return kept.map_err(|e| GfError::BaseNotKept {
+                base,
+                why: e.to_string(),
+            });
         }
         Ok(())
     }
@@ -940,11 +944,12 @@ impl WorktreeOps for CliBackend {
         let key = base_key(branch);
         match base {
             Some(base) => {
-                self.exec(self.command(["config", &key, base])).await?;
+                self.write_config(self.command(["config", &key, base]))
+                    .await?;
             }
             // Nothing to unset is fine: back to guessing either way.
             None => {
-                self.exec(self.command(["config", "--unset", &key]).allow_failure())
+                self.write_config(self.command(["config", "--unset", &key]).allow_failure())
                     .await?;
             }
         }

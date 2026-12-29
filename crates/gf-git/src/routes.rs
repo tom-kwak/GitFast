@@ -673,6 +673,8 @@ impl Repository {
     }
     /// Adds a working tree at `path` for `branch`; with `new_branch`, the
     /// branch is created from `start` (HEAD when `None`), kept as its base.
+    /// [`GfError::BaseNotKept`](gf_core::GfError::BaseNotKept): the tree is
+    /// there, but not that record.
     pub async fn add_worktree(
         &self,
         path: &Path,

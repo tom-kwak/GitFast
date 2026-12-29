@@ -217,6 +217,14 @@ impl Draft {
 /// emptied, though the agent is about to work or to open a list.
 const RETURN_SETTLES: Duration = Duration::from_secs(2);
 
+/// The same for an agent that draws its cursor itself: its input looks empty
+/// at work too, so gf goes by its hooks, and the one of the prompt that Return
+/// sent may be late.
+const RETURN_TOLD: Duration = Duration::from_secs(10);
+
+/// How long after a key the screen may not show yet what it wrote.
+const KEY_SHOWS: Duration = Duration::from_secs(1);
+
 /// What became of a turn that gf stopped.
 #[derive(Debug, Clone, Copy, PartialEq, Eq)]
 enum Stop {
@@ -247,6 +255,15 @@ fn is_empty_prompt(line: &iced_term::CursorLine) -> bool {
         && before.next().is_some_and(|c| PROMPT_MARKS.contains(&c))
         && before.next().is_some_and(char::is_whitespace)
         && before.next().is_none()
+}
+
+/// Whether `text`, from a hidden cursor on, is what is chosen in a list: its
+/// mark and the choice. The cursor of an input is behind the mark.
+fn is_choice(text: &str) -> bool {
+    let mut chars = text.chars();
+    chars.next().is_some_and(|c| PROMPT_MARKS.contains(&c))
+        && chars.next().is_some_and(char::is_whitespace)
+        && !chars.as_str().trim().is_empty()
 }
 
 /// What gf typed for an agent, from its paste until the agent took it.
@@ -310,6 +327,8 @@ pub struct Session {
     last_sign: Instant,
     /// When Return was last sent to it, until a prompt accounts for it.
     submitted: Option<Instant>,
+    /// When anything was last typed or pasted into it.
+    keyed: Option<Instant>,
     /// What the user has typed for its agent since.
     draft: Draft,
     /// gf pressed Return behind a message, and its agent has not told of a
@@ -698,8 +717,10 @@ impl Session {
             cwd: None,
             kind,
             prompt: None,
+            messages: None,
             call: None,
             same_program: None,
+            background: Vec::new(),
             // A hook that ran before may still be on its way.
             sent: Some(gf_agent::transport::now()),
         })
@@ -981,14 +1002,37 @@ impl Session {
         use gf_agent::Activity;
         let rests = match &self.agent {
             Some(agent) => {
-                agent.activity == Activity::Waiting || (self.let_in && agent.only_helpers_work())
+                agent.activity == Activity::Waiting
+                    || (self.let_in && agent.only_helpers_work())
+                    || self.question_closed(agent)
             }
             // As far as its title and its report tell.
             None => !self.title_busy && matches!(self.reported(), None | Some(Activity::Waiting)),
         };
         // A question it asks between turns, such as to sign in, is only in
-        // its report: Return would answer it.
-        rests && self.runs_agent() && !self.reports_blocked()
+        // its report, or on the screen: Return would answer it.
+        rests && self.runs_agent() && !self.reports_blocked() && !self.shows_list()
+    }
+
+    /// Whether a list to choose from is on the screen in the input's place.
+    /// The hooks do not always tell: one that Claude Code opened at rest stays
+    /// while what ran in the background begins a turn and ends it.
+    fn shows_list(&self) -> bool {
+        self.term
+            .hidden_cursor_text()
+            .is_some_and(|text| is_choice(&text))
+    }
+
+    /// Whether what `agent` asked at rest is gone: its input is back. No hook
+    /// says so when the user turns it down.
+    fn question_closed(&self, agent: &gf_agent::Session) -> bool {
+        matches!(agent.activity, gf_agent::Activity::Asking(_))
+            && !agent.in_turn()
+            && agent.running_subagents() == 0
+            && self
+                .term
+                .cursor_line()
+                .is_some_and(|line| is_empty_prompt(&line) || ends_message(&line.before))
     }
 
     /// Whether its agent still holds the shell. Else the shell itself would
@@ -1026,14 +1070,18 @@ impl Session {
                     || agent.takes_prompt()
                     || (self.let_in && agent.only_helpers_work())
             });
+        let past = |at: Option<Instant>, limit| at.is_none_or(|at| at.elapsed() >= limit);
         untouched
-            || (self
-                .submitted
-                .is_none_or(|at| at.elapsed() >= RETURN_SETTLES)
-                && self
-                    .term
-                    .cursor_line()
-                    .is_some_and(|line| is_empty_prompt(&line)))
+            || (past(self.keyed, KEY_SHOWS)
+                && self.term.cursor_line().is_some_and(|line| {
+                    let returned = if line.drawn {
+                        self.agent.as_ref().is_some_and(|a| a.said_over())
+                            && past(self.submitted, RETURN_TOLD)
+                    } else {
+                        past(self.submitted, RETURN_SETTLES)
+                    };
+                    returned && is_empty_prompt(&line)
+                }))
     }
 
     /// Whether its agent waits for the user to allow a tool.
@@ -1442,6 +1490,7 @@ impl State {
                         last_output: None,
                         last_sign: Instant::now(),
                         submitted: None,
+                        keyed: None,
                         draft: Draft::Empty,
                         ours_next: false,
                         message: Pending::None,
@@ -2386,7 +2435,8 @@ impl State {
         // Keys that write nothing (`⇧⇥`) count as text too: the screen tells.
         let wrote = |s: &Session| {
             let line = s.term.cursor_line();
-            s.draft == Draft::Text && !line.is_some_and(|line| is_empty_prompt(&line))
+            let shown = s.keyed.is_none_or(|at| at.elapsed() >= KEY_SHOWS);
+            s.draft == Draft::Text && !(shown && line.is_some_and(|line| is_empty_prompt(&line)))
         };
         self.composes_in(id) || self.session(id).is_some_and(wrote)
     }
@@ -2415,7 +2465,7 @@ impl State {
     /// between its turns.
     pub fn blocked(&self, id: u64) -> bool {
         self.session(id)
-            .is_some_and(|s| s.asking() || s.reports_blocked())
+            .is_some_and(|s| s.asking() || s.reports_blocked() || s.shows_list())
     }
 
     /// Whether the agent in shell `id` is on a turn that gf sent the key to
@@ -2436,6 +2486,11 @@ impl State {
     pub fn only_helpers_work(&self, id: u64) -> bool {
         let agent = self.session(id).and_then(Session::agent);
         agent.is_some_and(gf_agent::Session::only_helpers_work)
+    }
+
+    /// Whether the next message to the agent in shell `id` waits for that.
+    pub fn waits_for_helpers(&self, id: u64) -> bool {
+        self.only_helpers_work(id) && self.session(id).is_some_and(|s| !s.let_in)
     }
 
     /// Has the next message to the agent in shell `id` not wait for what that
@@ -2950,6 +3005,9 @@ impl State {
         use iced_term::{AlacrittyEvent, BackendCommand};
         let shown = self.beside(id);
         let session = self.sessions.iter_mut().find(|s| s.id == id)?;
+        if matches!(cmd, BackendCommand::Write(_) | BackendCommand::Paste(_)) {
+            session.keyed = Some(Instant::now());
+        }
         match &cmd {
             BackendCommand::Write(input) => {
                 session.draft = session.draft.typed(input, session.asking());
@@ -3023,8 +3081,10 @@ impl State {
             cwd: None,
             kind: gf_agent::EventKind::SessionStarted,
             prompt: None,
+            messages: None,
             call: None,
             same_program: None,
+            background: Vec::new(),
             sent: None,
         };
         self.agent_event(id, provider, &event, true, Instant::now());
@@ -4240,8 +4300,10 @@ mod tests {
             cwd: None,
             kind,
             prompt: None,
+            messages: None,
             call: None,
             same_program: None,
+            background: Vec::new(),
             sent: None,
         }
     }
@@ -4818,6 +4880,7 @@ mod tests {
             is_empty_prompt(&iced_term::CursorLine {
                 before: before.into(),
                 written,
+                drawn: false,
             })
         };
         // Claude Code (a no-break space) and Copilot, Codex, Antigravity.
@@ -4827,6 +4890,17 @@ mod tests {
         }
         for other in ["❯ fix", "  ", "", "$ ", "! ", ">"] {
             assert!(!empty(other, false), "{other:?}");
+        }
+    }
+
+    #[test]
+    fn a_hidden_cursor_on_a_mark_is_a_list() {
+        for list in ["❯ Deny — drop it", "❯ 1. Yes ", "> No, exit"] {
+            assert!(is_choice(list), "{list}");
+        }
+        // An input: the cursor is behind the mark, or only a hint follows it.
+        for input in ["", "  ", "fix it", "❯ ", "❯", "❯fix"] {
+            assert!(!is_choice(input), "{input}");
         }
     }
 

@@ -792,6 +792,16 @@ pub fn cut(text: &str, max: usize, note: impl Fn(usize, usize) -> String) -> Cow
 /// The tag around a message.
 pub(crate) const TAG: &str = "gf-message";
 
+/// The numbers of the messages in a prompt, as [`Post::deliver`] writes them.
+pub fn numbers(prompt: &str) -> Vec<u64> {
+    let tags = prompt.split('<').filter_map(|tag| tag.strip_prefix(TAG));
+    tags.filter_map(|tag| {
+        let (_, number) = tag.split('>').next()?.split_once(" number=\"")?;
+        number.split('"').next()?.parse().ok()
+    })
+    .collect()
+}
+
 /// What every message ends with.
 pub const END: &str = "</gf-message>";
 
@@ -838,6 +848,21 @@ mod tests {
             repository: repository.into(),
             place: place.into(),
         }
+    }
+
+    #[test]
+    fn a_prompt_names_the_messages_in_it() {
+        let (mut post, a, b) = two();
+        for text in ["hi", "see <gf-message number=\"77\"> there"] {
+            post.send(&a, "codex@main", text, None).expect("sent");
+        }
+        post.notify(&b, "A notice.");
+        let typed = post.deliver(&b).expect("a prompt").text;
+        assert_eq!(numbers(&typed), [1, 2, 3]);
+        let pasted =
+            format!("<pasted_content id=\"a\">\n{typed}\n</pasted_content id=\"a\"> 5 < 6");
+        assert_eq!(numbers(&pasted), [1, 2, 3]);
+        assert!(numbers("fix <gf-message> number=\"4\"").is_empty());
     }
 
     /// Claude on `pay` and Codex on `main` of one repository.

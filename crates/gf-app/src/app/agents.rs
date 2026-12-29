@@ -365,6 +365,11 @@ impl App {
                 let ours = gets && !tab.terminal.holds_message(id);
                 self.agent_starts.goes_on(id, ours, start);
             }
+            // It hears of those it started though its helpers work. One that
+            // was started does not: which task its answer is to would blur.
+            if tab.terminal.only_helpers_work(id) && !self.agent_starts.started(id) {
+                tab.terminal.let_in(id);
+            }
             let after = tab.terminal.agent_activity(id);
             let turn = tab.terminal.agent_turn_age(id, Instant::now());
             let call = Call::on(before.as_ref(), after.as_ref(), turn);
@@ -397,6 +402,9 @@ impl App {
                 Task::none()
             };
             self.agent_starts.heard(id);
+            if event.subagent.is_none() && event.kind == gf_agent::EventKind::PromptSubmitted {
+                self.messages.taken(id, event.messages.as_deref());
+            }
             // Not gf's own notice, nor what the agent sends itself.
             if prompted && event.prompt.is_some() {
                 self.agent_starts.user_spoke(id);

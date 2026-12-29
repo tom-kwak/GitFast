@@ -517,7 +517,8 @@ pub trait WorktreeOps {
 
     /// Adds a working tree at `path` for `branch`; with `new_branch`, the
     /// branch is created from `start` (HEAD when `None`) and that branch is
-    /// kept as its base ([`Self::set_branch_base`]).
+    /// kept as its base ([`Self::set_branch_base`]). When only that fails,
+    /// the tree is there: [`GfError::BaseNotKept`](gf_core::GfError::BaseNotKept).
     fn add_worktree(
         &self,
         path: &Path,

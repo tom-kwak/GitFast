@@ -5,11 +5,17 @@
 
 use std::ffi::OsStr;
 use std::path::Path;
+use std::time::Duration;
 
-use gf_core::Result;
 use gf_core::model::RepoHandle;
+use gf_core::{GfError, Result};
 
 use crate::cli::{GitCommand, GitOutput, GitRunner, RunOptions};
+
+/// Between the tries to write a config that another writer has, in
+/// milliseconds: 1.3 s in all. That one is done in a few, unless it died and
+/// left its lock.
+const CONFIG_LOCKED: [u64; 7] = [10, 20, 40, 80, 160, 320, 640];
 
 #[derive(Debug, Clone)]
 pub struct CliBackend {
@@ -59,6 +65,28 @@ impl CliBackend {
     /// Like [`Self::exec`] with progress reporting and cancellation.
     pub(crate) async fn exec_with(&self, cmd: GitCommand, opts: RunOptions) -> Result<GitOutput> {
         self.runner.run_with(&cmd.echo_stdout(), opts).await
+    }
+
+    /// Runs a command that writes the config, again while another writer has
+    /// it ([`CONFIG_LOCKED`]): git does not wait for that lock. Fails when it
+    /// stays, also for a command that may fail.
+    pub(crate) async fn write_config(&self, cmd: GitCommand) -> Result<GitOutput> {
+        let locked = |why: &str| why.contains("could not lock config file");
+        let mut pauses = CONFIG_LOCKED.into_iter();
+        loop {
+            let written = match self.exec(cmd.clone()).await {
+                Ok(output) if locked(&output.stderr) => {
+                    Err(GfError::Other(output.stderr.trim().to_owned()))
+                }
+                written => written,
+            };
+            match (&written, pauses.next()) {
+                (Err(e), Some(pause)) if locked(&e.to_string()) => {
+                    tokio::time::sleep(Duration::from_millis(pause)).await;
+                }
+                _ => return written,
+            }
+        }
     }
 
     /// Runs a read-only command and returns its stdout.

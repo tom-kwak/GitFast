@@ -5847,6 +5847,26 @@ async fn a_worktree_stays_when_its_merge_stops_on_conflicts() {
 }
 
 #[tokio::test]
+async fn a_new_worktree_opens_though_its_base_is_not_recorded() {
+    let mut ui = Ui::open_with(|_| {}).await;
+    let _ = ui
+        .send(Message::RefsMode(worktrees::RefsMode::Worktrees))
+        .await;
+    let _ = ui.send(Message::Worktrees(worktrees::Message::New)).await;
+    let _ = ui
+        .send(Message::Dialog(dialog::Message::Field(0, "feat".into())))
+        .await;
+    // Another writer of the config that died.
+    let lock = ui.app.tabs[0].repo.common_dir().join("config.lock");
+    std::fs::File::create_new(&lock).expect("lock");
+    let _ = ui.send(Message::Dialog(dialog::Message::Submit)).await;
+    std::fs::remove_file(&lock).expect("unlock");
+    assert_eq!(ui.app.tabs.len(), 2, "{}", ui.flash());
+    let title = "add worktree feat: base not recorded";
+    assert_eq!(ui.app.log.notes_titled(title), 1);
+}
+
+#[tokio::test]
 async fn a_base_set_by_hand_merges_in_a_tree_opened_for_it() {
     let mut ui = Ui::open_with(|_| {}).await;
     let _ = ui

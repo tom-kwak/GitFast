@@ -1395,6 +1395,15 @@ impl App {
         if let OpKind::Undo { redo } = kind {
             tasks.push(self.on_undo_done(id, redo, result.is_ok()));
         }
+        // The tree is there: what follows a new one goes on.
+        let mut no_base = None;
+        let result = match (&kind, result) {
+            (OpKind::AddWorktree { .. }, Err(e @ GfError::BaseNotKept { .. })) => {
+                no_base = Some(e.to_string());
+                Ok(())
+            }
+            (_, result) => result,
+        };
         match result {
             Ok(()) => {
                 if active && !matches!(kind, OpKind::Undo { .. } | OpKind::CopyIncluded) {
@@ -1424,6 +1433,10 @@ impl App {
                     }
                     if *open {
                         tasks.push(self.update(Message::Open(path.clone())));
+                    }
+                    // Last: over what the rest says.
+                    if let Some(why) = no_base {
+                        self.note_no_base(&label, &why);
                     }
                 }
                 if let Some(tab) = self.tab_mut(id)

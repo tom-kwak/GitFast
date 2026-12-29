@@ -15,6 +15,24 @@ use crate::features::worktrees;
 use crate::widgets::format::{self, tilde};
 
 impl App {
+    /// A new worktree is there, but not the record of the branch it goes back
+    /// into: its card shows one that gf finds in another way, or guesses.
+    pub(super) fn note_no_base(&mut self, what: &str, why: &str) {
+        self.log.note(
+            NoteKind::Error,
+            format!("{what}: base not recorded"),
+            vec![
+                why.to_owned(),
+                "See whether its card shows the right base; `base branch…` in its menu sets it."
+                    .to_owned(),
+            ],
+        );
+        self.flash(
+            NoteKind::Error,
+            format!("{what}: its base was not recorded"),
+        );
+    }
+
     pub(super) fn on_worktrees(&mut self, out: worktrees::Output) -> Task<Message> {
         use worktrees::Output;
         match out {
