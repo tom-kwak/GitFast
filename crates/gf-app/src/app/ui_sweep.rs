@@ -13908,8 +13908,10 @@ fn the_status_line_shows_how_much_of_the_plan_is_used() {
             Message::Terminals(terminal::Message::ShowAgent(id)) if id == shell
         ));
         assert_eq!(used(&ui), Some(39.0));
-        // The one closest to its end.
+        // The limit of the shortest span, though more of the week is used.
         let _ = ui.send(limits(40, 85)).await;
+        assert_eq!(used(&ui), Some(40.0));
+        let _ = ui.send(limits(85, 40)).await;
         assert_eq!(used(&ui), Some(85.0));
         shot(&mut ui, "tight", "Claude");
         // Of several the one used last is named, and the list has the gauge
@@ -13954,7 +13956,7 @@ fn the_status_line_shows_how_much_of_the_plan_is_used() {
         ui.app.menu = None;
         // Nearly all: the number is written out.
         assert!(!ui.shows("93%"));
-        let _ = ui.send(limits(40, 93)).await;
+        let _ = ui.send(limits(93, 40)).await;
         assert!(ui.shows("93%"));
         shot(&mut ui, "nearly-all", "93%");
         let _ = ui.app.open_agent_menu();
@@ -13993,7 +13995,7 @@ fn the_status_line_shows_how_much_of_the_plan_is_used() {
         let look = crate::store::agent_limits::look;
         let (stored, ask) =
             look(&ui.app.store, "claude", super::agent_sessions::now()).expect("stored");
-        assert_eq!(stored.map(|l| l.windows[1].used), Some(93.0));
+        assert_eq!(stored.map(|l| l.windows[0].used), Some(93.0));
         assert!(!ask);
     });
 }

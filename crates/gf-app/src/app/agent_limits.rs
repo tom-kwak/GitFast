@@ -166,7 +166,7 @@ impl App {
         })
     }
 
-    /// What the agent of `card` used: of the limit it is closest to, the
+    /// What the agent of `card` used: of the limit of the shortest span, the
     /// share; for an API-key session, the tokens of its session.
     pub(super) fn used(&self, card: &AgentCard, now: u64) -> Option<Used> {
         match reading(
@@ -208,7 +208,7 @@ fn reading<'a>(
     if paid_by_use {
         tokens.map(Reading::Tokens)
     } else {
-        limits?.tightest(now).map(Reading::Share)
+        limits?.nearest(now).map(Reading::Share)
     }
 }
 
