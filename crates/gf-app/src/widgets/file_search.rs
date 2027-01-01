@@ -87,7 +87,7 @@ pub fn expanded(
     let range = found.get(0)?.range();
     let text = if options.regex {
         let mut text = String::new();
-        found.expand(&template(replacement), &mut text);
+        found.expand(&template(replacement, found.len()), &mut text);
         text
     } else {
         replacement.to_owned()
@@ -95,8 +95,11 @@ pub fn expanded(
     Some((range, text))
 }
 
-/// [`Regex`] takes `$1a` for the group "1a": numbers are braced.
-fn template(replacement: &str) -> String {
+/// `replacement` as [`Regex`] takes it, for a pattern with so many groups
+/// (the whole match is one). It reads `$1a` as the group "1a", so numbers are
+/// braced, and puts nothing in for a group there is not, so every other `$`
+/// (`$name`, `${name}`, `$9`) is escaped: it stands for itself.
+fn template(replacement: &str, groups: usize) -> String {
     let mut out = String::new();
     let mut chars = replacement.chars().peekable();
     while let Some(c) = chars.next() {
@@ -117,13 +120,25 @@ fn template(replacement: &str) -> String {
                 out.push_str("${0}");
             }
             '$' if chars.peek().is_some_and(char::is_ascii_digit) => {
-                out.push_str("${");
-                while let Some(digit) = chars.peek().filter(|c| c.is_ascii_digit()) {
-                    out.push(*digit);
-                    chars.next();
+                // `$12` is the group 1 and a 2 where there is no group 12.
+                let rest: String = chars.clone().take(2).collect();
+                let group = [2, 1].into_iter().find_map(|len| {
+                    let digits = rest.get(..len)?;
+                    let digits = digits
+                        .bytes()
+                        .all(|b| b.is_ascii_digit())
+                        .then_some(digits)?;
+                    let number: usize = digits.parse().ok()?;
+                    (number < groups).then_some((number, len))
+                });
+                if let Some((number, len)) = group {
+                    chars.nth(len - 1);
+                    out.push_str(&format!("${{{number}}}"));
+                } else {
+                    out.push_str("$$");
                 }
-                out.push('}');
             }
+            '$' => out.push_str("$$"),
             c => out.push(c),
         }
     }
@@ -789,6 +804,31 @@ mod tests {
         search.set_query(String::new());
         assert!(search.restart().is_none());
         assert_eq!(search.count_text(), "");
+    }
+
+    #[test]
+    fn a_replacement_keeps_what_names_no_group() {
+        let options = Options {
+            regex: true,
+            ..Options::default()
+        };
+        let pattern = pattern("(f)oo", options).expect("pattern");
+        for (replacement, text) in [
+            ("$1-$&-$0", "f-foo-foo"),
+            ("$1a", "fa"),
+            ("$12", "f2"),
+            ("$1é", "fé"),
+            ("$$1", "$1"),
+            ("$bar", "$bar"),
+            ("${bar}", "${bar}"),
+            ("${1}", "${1}"),
+            ("$9", "$9"),
+            ("5$", "5$"),
+            ("$$$bar", "$$bar"),
+        ] {
+            let (_, put) = expanded(&pattern, options, replacement, "foo", 0).expect("a match");
+            assert_eq!(put, text, "{replacement}");
+        }
     }
 
     #[test]

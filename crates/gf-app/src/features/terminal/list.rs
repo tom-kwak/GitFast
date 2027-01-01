@@ -11,7 +11,7 @@ use iced::{Alignment, Color, Element, Length, Padding};
 
 use gf_agent::Activity;
 
-use super::{Job, Message, Session};
+use super::{Job, Message, Outcome, Session};
 use crate::features::worktrees::{AgentState, agent_color, agent_glyph};
 use crate::theme::{Tokens, style};
 use crate::widgets::{self, format};
@@ -149,7 +149,7 @@ pub fn mark(t: &Tokens, job: &Job) -> (&'static str, Color) {
 /// color as on the worktree cards and the status line: a spinner while it works,
 /// `?` while it waits for the user to allow a tool, `○` at its own prompt
 /// (`✓` while a turn that ended out of sight is not looked at, see
-/// [`session_mark`]).
+/// [`Session::agent_state`]).
 /// Not a shell's `●` / `❯`, so an agent never reads as just a program or
 /// an empty prompt.
 pub fn agent_state(activity: &Activity) -> AgentState {
@@ -161,18 +161,32 @@ pub fn agent_state(activity: &Activity) -> AgentState {
 }
 
 /// A shell's line mark: its agent's when one runs there (turning while it
-/// works), in `tint` instead of its own color if given.
+/// works) and gf can tell what it does, in `tint` instead of its own color if given.
 fn session_mark<'a>(t: &Tokens, s: &Session, tint: Option<Color>) -> Element<'a, Message> {
-    let agent = if s.done() {
-        Some(AgentState::Done)
-    } else {
-        s.agent().map(|agent| agent_state(&agent.activity))
-    };
-    if let Some(state) = agent {
+    if let Some(state) = s.agent_state() {
         return agent_glyph(t, state, tint.unwrap_or_else(|| agent_color(t, state)));
     }
-    let (glyph, color) = mark(t, &s.job());
+    let (glyph, color) = match s.outcome() {
+        Some(Outcome::Failed) => ("✗", t.error()),
+        Some(Outcome::Done) => ("✓", t.success()),
+        None => mark(t, &s.job()),
+    };
     widgets::glyph(t, glyph, tint.unwrap_or(color))
+}
+
+/// What goes behind a shell's name: how far its program is, or how long the
+/// command took whose end is marked.
+fn note(t: &Tokens, s: &Session) -> Option<(String, Color)> {
+    use iced_term::ProgressState;
+    if let Some(progress) = s.progress() {
+        let color = match progress.state {
+            ProgressState::Going => t.dim,
+            ProgressState::Failed => t.error(),
+            ProgressState::Paused => t.warning(),
+        };
+        return progress.percent.map(|p| (format!("{p}%"), color));
+    }
+    (s.command_took()).map(|took| (format::duration(took), t.dim))
 }
 
 pub(super) fn view<'a>(
@@ -194,13 +208,15 @@ pub(super) fn view<'a>(
         let name_cols = if away { name_cols - 2 } else { name_cols };
         // An agent's mark before its name: which agent, at a glance.
         let logo = s
-            .agent()
-            .and_then(|agent| widgets::agent_logo(t, agent.provider.key));
+            .provider()
+            .and_then(|agent| widgets::agent_logo(t, agent.key));
         let name_cols = if logo.is_some() {
             name_cols - 2
         } else {
             name_cols
         };
+        let note = note(t, s);
+        let name_cols = name_cols - note.as_ref().map_or(0, |(text, _)| text.len() + 1);
         let name = format::truncate_columns(&s.name(), name_cols);
         let name = if s.unseen {
             widgets::colored(t, name, t.accent())
@@ -213,6 +229,7 @@ pub(super) fn view<'a>(
             session_mark(t, s, None),
             logo,
             name.wrapping(Wrapping::None),
+            note.map(|(text, color)| widgets::colored(t, text, color).wrapping(Wrapping::None)),
             away.then(|| widgets::colored(t, "≠", t.warning())),
             space::horizontal(),
             widgets::colored(t, if s.unseen { "•" } else { " " }, t.accent()),

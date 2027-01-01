@@ -325,7 +325,7 @@ impl App {
                 | Code::StartEdit
                 | Code::ShowCurrent
                 | Code::FindOpen
-                | Code::Edit(EditMessage::Act(_) | EditMessage::Save)
+                | Code::Edit(EditMessage::Act(_) | EditMessage::Mouse(_) | EditMessage::Save)
         ) {
             self.focus_pane(Pane::File);
             let scrolled = matches!(
