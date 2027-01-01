@@ -33,7 +33,7 @@ pub struct Chunk {
 }
 
 /// Changed line ranges, base to side.
-fn hunks(base: &[&str], side: &[&str]) -> Vec<(Range<usize>, Range<usize>)> {
+pub fn hunks(base: &[&str], side: &[&str]) -> Vec<(Range<usize>, Range<usize>)> {
     let mut input = InternedInput::default();
     input.update_before(base.iter().copied());
     input.update_after(side.iter().copied());

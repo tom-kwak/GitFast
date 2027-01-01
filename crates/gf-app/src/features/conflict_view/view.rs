@@ -188,6 +188,8 @@ impl State {
                 FIND,
                 Message::FindQuery,
                 |back| Message::FindMove { back },
+                Message::FindToggle,
+                None,
                 Message::FindClose,
             );
             container(container(bar).max_width(t.cols(60)))

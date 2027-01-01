@@ -8,19 +8,146 @@ use iced::advanced::text::{self, Paragraph as _};
 use iced::advanced::widget::operation::scrollable::{AbsoluteOffset, Scrollable};
 use iced::advanced::widget::{Id, Operation};
 use iced::widget::text::Wrapping;
-use iced::widget::{container, operation, rich_text, row, span, text_input};
+use iced::widget::{column, container, operation, rich_text, row, span, text_input};
 use iced::{Element, Font, Length, Pixels, Rectangle, Size, Task, Vector, alignment};
-use regex::RegexBuilder;
+use regex::{Regex, RegexBuilder};
 
 use crate::highlight::Spans;
 use crate::theme::{Tokens, style};
 
 use super::{self as widgets, dim, format, withhold::withhold};
 
+/// How the text is matched.
+#[derive(Debug, Default, Clone, Copy, PartialEq, Eq)]
+pub struct Options {
+    pub case_sensitive: bool,
+    pub whole_word: bool,
+    pub regex: bool,
+}
+
+impl Options {
+    pub fn flip(&mut self, toggle: Toggle) {
+        let option = match toggle {
+            Toggle::Case => &mut self.case_sensitive,
+            Toggle::Word => &mut self.whole_word,
+            Toggle::Regex => &mut self.regex,
+        };
+        *option = !*option;
+    }
+}
+
+#[derive(Debug, Clone, Copy, PartialEq, Eq)]
+pub enum Toggle {
+    Case,
+    Word,
+    Regex,
+}
+
+impl Toggle {
+    /// The key that flips it (⌥⌘ and this letter).
+    pub fn of_key(key: char) -> Option<Self> {
+        match key {
+            'c' => Some(Self::Case),
+            'w' => Some(Self::Word),
+            'r' => Some(Self::Regex),
+            _ => None,
+        }
+    }
+}
+
+/// The pattern the query stands for; `None` for an invalid expression.
+pub fn pattern(query: &str, options: Options) -> Option<Regex> {
+    let body = if options.regex {
+        query.to_owned()
+    } else {
+        regex::escape(query)
+    };
+    let body = if options.whole_word {
+        format!(r"\b(?:{body})\b")
+    } else {
+        body
+    };
+    RegexBuilder::new(&body)
+        .case_insensitive(!options.case_sensitive)
+        .build()
+        .ok()
+}
+
+/// What `found` becomes in place of a match of `pattern`: in a regular
+/// expression `$1`, `$&`, `\n`, `\t` and `\\` stand for what they do in
+/// other editors; else the text is put in as it is.
+pub fn expanded(
+    pattern: &Regex,
+    options: Options,
+    replacement: &str,
+    line: &str,
+    at: usize,
+) -> Option<(Range<usize>, String)> {
+    let found = pattern.captures_at(line, at)?;
+    let range = found.get(0)?.range();
+    let text = if options.regex {
+        let mut text = String::new();
+        found.expand(&template(replacement), &mut text);
+        text
+    } else {
+        replacement.to_owned()
+    };
+    Some((range, text))
+}
+
+/// [`Regex`] takes `$1a` for the group "1a": numbers are braced.
+fn template(replacement: &str) -> String {
+    let mut out = String::new();
+    let mut chars = replacement.chars().peekable();
+    while let Some(c) = chars.next() {
+        match c {
+            '\\' => match chars.next() {
+                Some('n') => out.push('\n'),
+                Some('t') => out.push('\t'),
+                Some('\\') => out.push('\\'),
+                Some(other) => out.extend(['\\', other]),
+                None => out.push('\\'),
+            },
+            '$' if chars.peek() == Some(&'$') => {
+                chars.next();
+                out.push_str("$$");
+            }
+            '$' if chars.peek() == Some(&'&') => {
+                chars.next();
+                out.push_str("${0}");
+            }
+            '$' if chars.peek().is_some_and(char::is_ascii_digit) => {
+                out.push_str("${");
+                while let Some(digit) = chars.peek().filter(|c| c.is_ascii_digit()) {
+                    out.push(*digit);
+                    chars.next();
+                }
+                out.push('}');
+            }
+            c => out.push(c),
+        }
+    }
+    out
+}
+
+/// The second row of the bar: what takes the place of the matches.
+pub struct Replace<'a, M> {
+    pub field: &'static str,
+    pub on_input: Box<dyn Fn(String) -> M + 'a>,
+    /// The row is shown (else only the button that shows it).
+    pub shown: bool,
+    pub toggle: M,
+    pub one: M,
+    pub all: M,
+}
+
 #[derive(Debug, Clone)]
 pub struct Search<P> {
     open: bool,
     query: String,
+    options: Options,
+    replacement: String,
+    replacing: bool,
     generation: u64,
     pending: bool,
     hits: Arc<[Hit<P>]>,
@@ -60,6 +187,9 @@ impl<P> Default for Search<P> {
         Self {
             open: false,
             query: String::new(),
+            options: Options::default(),
+            replacement: String::new(),
+            replacing: false,
             generation: 0,
             pending: false,
             hits: Arc::default(),
@@ -88,9 +218,32 @@ impl<P: PartialEq> Search<P> {
         self.query = query;
     }
 
-    #[cfg(test)]
     pub fn query(&self) -> &str {
         &self.query
+    }
+
+    pub fn options(&self) -> Options {
+        self.options
+    }
+
+    pub fn flip(&mut self, toggle: Toggle) {
+        self.options.flip(toggle);
+    }
+
+    pub fn replacement(&self) -> &str {
+        &self.replacement
+    }
+
+    pub fn set_replacement(&mut self, replacement: String) {
+        self.replacement = replacement;
+    }
+
+    pub fn replacing(&self) -> bool {
+        self.replacing
+    }
+
+    pub fn set_replacing(&mut self, replacing: bool) {
+        self.replacing = replacing;
     }
 
     pub fn restart(&mut self) -> Option<(u64, String)> {
@@ -140,6 +293,19 @@ impl<P: PartialEq> Search<P> {
         self.count = Some((self.active, self.hits.len()));
     }
 
+    /// As [`Self::select_near`], but past the last match it starts over, as
+    /// replacing one match after another does.
+    pub fn select_after(&mut self, row: u32, byte: usize) {
+        self.select_near(row, byte);
+        let past = self
+            .active_match()
+            .is_some_and(|hit| (hit.row, hit.start as usize) < (row, byte));
+        if past {
+            self.active = 0;
+            self.count = Some((0, self.hits.len()));
+        }
+    }
+
     pub fn has_matches(&self) -> bool {
         !self.hits.is_empty()
     }
@@ -174,28 +340,73 @@ impl<P: PartialEq> Search<P> {
         }
     }
 
+    #[allow(clippy::too_many_arguments)]
     pub fn view<'a, M: Clone + 'a>(
         &'a self,
         t: &'a Tokens,
         field: &'static str,
         query: impl Fn(String) -> M + 'a,
         move_match: impl Fn(bool) -> M,
+        flip: impl Fn(Toggle) -> M,
+        replace: Option<Replace<'a, M>>,
         close: M,
     ) -> Element<'a, M> {
         // As wide for any count, or the field would change size at each key.
-        let count = container(dim(t, self.count_text()).wrapping(Wrapping::None)).width(t.cols(14));
+        let invalid = self.options.regex
+            && !self.query.is_empty()
+            && pattern(&self.query, self.options).is_none();
+        let count = if invalid {
+            "bad regex".into()
+        } else {
+            self.count_text()
+        };
+        let count = container(dim(t, count).wrapping(Wrapping::None)).width(t.cols(14));
         let can_move = self.count.is_some_and(|(_, len)| len > 1);
-        row![
-            withhold(
-                text_input("Find in file…", &self.query)
-                    .id(field)
-                    .on_input(query)
+        // As tall on both rows, so their columns line up.
+        #[allow(clippy::cast_possible_truncation)]
+        let height = (t.font_size * 1.3 + t.pad(4.0, 4.0).top * 2.0).ceil();
+        let input = |hint: &'static str,
+                     value: &'a str,
+                     id: &'static str,
+                     on: Box<dyn Fn(String) -> M + 'a>| {
+            container(withhold(
+                text_input(hint, value)
+                    .id(id)
+                    .on_input(on)
                     .font(widgets::text_font(t))
                     .size(t.font_size)
                     .padding(t.pad(4.0, 4.0))
                     .width(Length::Fill)
-                    .style(style::field_input(t))
-            ),
+                    .style(style::field_input(t)),
+            ))
+            .width(Length::Fill)
+            .height(Length::Fixed(height))
+            .align_y(iced::Alignment::Center)
+        };
+        let option = |label: &str, on: bool, which: Toggle, what: &str, key: &str| {
+            let state = if on { "on" } else { "off" };
+            widgets::tip(
+                t,
+                widgets::text_button_with_color(
+                    t,
+                    label,
+                    None,
+                    if on { t.accent() } else { t.dim },
+                    Some(flip(which)),
+                ),
+                format!("{what}: {state}  {key}"),
+            )
+        };
+        let o = self.options;
+        let cell = |content: Element<'a, M>| {
+            container(content)
+                .height(Length::Fixed(height))
+                .align_y(iced::Alignment::Center)
+        };
+        let find = row![
+            option("Aa", o.case_sensitive, Toggle::Case, "match case", "⌥⌘C"),
+            option("ab", o.whole_word, Toggle::Word, "whole words", "⌥⌘W"),
+            option(".*", o.regex, Toggle::Regex, "regular expression", "⌥⌘R"),
             count,
             widgets::icon_button_maybe(
                 t,
@@ -214,7 +425,65 @@ impl<P: PartialEq> Search<P> {
             widgets::icon_button(t, "✕", t.dim, "Close search · Esc", close),
         ]
         .spacing(6)
-        .align_y(iced::Alignment::Center)
+        .align_y(iced::Alignment::Center);
+        let query = input("Find in file…", &self.query, field, Box::new(query));
+        let Some(replace) = replace else {
+            return row![query, cell(find.into())]
+                .spacing(6)
+                .align_y(iced::Alignment::Center)
+                .into();
+        };
+        let chevron = t.cols(3);
+        let shown = replace.shown;
+        let switch = widgets::icon_button(
+            t,
+            if shown { "▾" } else { "▸" },
+            t.dim,
+            if shown {
+                "hide replace"
+            } else {
+                "replace · ⌥⌘F"
+            },
+            replace.toggle,
+        );
+        // Columns, not rows: the buttons take what they need and both
+        // fields get the rest.
+        let mut fields = column![query].spacing(4);
+        let mut actions = column![cell(find.into())].spacing(4);
+        if shown {
+            let can_replace = self.has_matches();
+            let buttons = row![
+                widgets::icon_button_maybe(
+                    t,
+                    "⇄",
+                    t.accent(),
+                    "replace · Enter",
+                    can_replace.then_some(replace.one),
+                ),
+                widgets::icon_button_maybe(
+                    t,
+                    "⇉",
+                    t.accent(),
+                    "replace all · ⌘Enter",
+                    can_replace.then_some(replace.all),
+                ),
+            ]
+            .spacing(6)
+            .align_y(iced::Alignment::Center);
+            fields = fields.push(input(
+                "Replace…",
+                &self.replacement,
+                replace.field,
+                replace.on_input,
+            ));
+            actions = actions.push(cell(buttons.into()));
+        }
+        row![
+            cell(switch).width(chevron),
+            fields.width(Length::Fill),
+            actions,
+        ]
+        .spacing(6)
         .into()
     }
 }
@@ -222,25 +491,28 @@ impl<P: PartialEq> Search<P> {
 /// Search displayed lines in order, preserving byte offsets in the source text.
 pub fn matches<'a, P: Copy>(
     query: &str,
+    options: Options,
     rows: impl IntoIterator<Item = (usize, P, &'a str)>,
 ) -> Arc<[Hit<P>]> {
-    let Ok(pattern) = RegexBuilder::new(&regex::escape(query))
-        .case_insensitive(true)
-        .build()
-    else {
+    let Some(pattern) = pattern(query, options) else {
         return Arc::default();
     };
     let mut hits = Vec::new();
     for (row, pane, text) in rows {
         let Ok(row) = u32::try_from(row) else { break };
-        hits.extend(pattern.find_iter(text).map_while(|m| {
-            Some(Hit {
-                row,
-                pane,
-                start: u32::try_from(m.start()).ok()?,
-                end: u32::try_from(m.end()).ok()?,
-            })
-        }));
+        hits.extend(
+            pattern
+                .find_iter(text)
+                .filter(|m| !m.is_empty())
+                .map_while(|m| {
+                    Some(Hit {
+                        row,
+                        pane,
+                        start: u32::try_from(m.start()).ok()?,
+                        end: u32::try_from(m.end()).ok()?,
+                    })
+                }),
+        );
     }
     hits.into()
 }
@@ -500,13 +772,19 @@ mod tests {
         search.set_query("a".into());
         let (generation, _) = search.restart().expect("a search");
         assert_eq!(search.count_text(), "Searching…");
-        search.accept(generation, matches("a", [(0, (), "a a a")]));
+        search.accept(
+            generation,
+            matches("a", Options::default(), [(0, (), "a a a")]),
+        );
         search.move_match(false);
         assert_eq!(search.count_text(), "2 of 3");
         search.set_query("ab".into());
         let (generation, _) = search.restart().expect("a search");
         assert_eq!(search.count_text(), "2 of 3");
-        search.accept(generation, matches("ab", [(0, (), "a a a")]));
+        search.accept(
+            generation,
+            matches("ab", Options::default(), [(0, (), "a a a")]),
+        );
         assert_eq!(search.count_text(), "0 of 0");
         search.set_query(String::new());
         assert!(search.restart().is_none());

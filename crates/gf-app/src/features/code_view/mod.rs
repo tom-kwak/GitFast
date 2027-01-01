@@ -18,6 +18,8 @@ use std::ops::Range;
 use std::path::{Path, PathBuf};
 use std::sync::Arc;
 
+#[cfg(test)]
+pub use self::edit::ChangeKind;
 use self::edit_view::save_button;
 pub use self::edit_view::{EditMessage, Leave};
 use self::lines::Position;
@@ -36,7 +38,7 @@ use crate::features::context_menu::{Entry, Menu};
 use crate::highlight::{self, Spans};
 use crate::nav::{self, Key};
 use crate::theme::{Tokens, style};
-use crate::widgets::file_search::{Hit, Search, line_width};
+use crate::widgets::file_search::{self, Hit, Search, Toggle, line_width};
 use crate::widgets::selectable_line::TextPointer;
 use crate::widgets::virtual_list::ScrollPos;
 use crate::widgets::{self, colored, dim, mono};
@@ -292,6 +294,13 @@ impl Place {
             Self::Tab => "gf-file-find",
         }
     }
+
+    pub const fn replace_field(self) -> &'static str {
+        match self {
+            Self::Window => "gf-code-replace",
+            Self::Tab => "gf-file-replace",
+        }
+    }
 }
 
 /// State for a single opening of the dialog, identified by its request ID.
@@ -331,6 +340,11 @@ pub struct State {
     /// The search runs again because the text changed: its result must not
     /// move the cursor or the view.
     searching_again: bool,
+    /// A match was just replaced: the next one is picked, past the end the
+    /// first.
+    replaced: bool,
+    /// The editor opens to replace in it.
+    replace_next: bool,
     /// The text of an SVG file is shown instead of its drawing.
     source: bool,
     /// Counts presses in the text: a click waits to see if another follows.
@@ -342,6 +356,10 @@ pub struct State {
     reads: u64,
     /// The text was given up while another file was on screen.
     unloaded: bool,
+    /// The committed text the editor marks changes against.
+    base: Option<Arc<str>>,
+    /// HEAD and whether git knows the file, as `base` was read for.
+    base_key: Option<(Option<Oid>, bool)>,
 }
 
 #[derive(Debug, Default, Clone, Copy, PartialEq, Eq)]
@@ -366,6 +384,8 @@ pub enum Message {
     /// The file read again because it may have changed on disk, with the
     /// request and the count of reads it was for.
     Reloaded(u64, u64, Result<Arc<Document>, String>),
+    /// The committed text, with the request and the HEAD it was read for.
+    BaseLoaded(u64, (Option<Oid>, bool), Option<Arc<str>>),
     Scrolled(ScrollPos),
     CompareScrolled(&'static str, ScrollPos),
     SetSplit(bool),
@@ -376,6 +396,18 @@ pub enum Message {
         back: bool,
     },
     FindResults(u64, u64, Arc<[Hit<Pane>]>),
+    FindToggle(Toggle),
+    /// ⌥⌘F: the search with its replace row.
+    ReplaceOpen,
+    /// The button that shows or hides the replace row.
+    ReplaceToggle,
+    ReplaceQuery(String),
+    Replace,
+    ReplaceAll,
+    /// ⇥ between the search bar's two fields.
+    FocusField {
+        replace: bool,
+    },
     Pressed(Pane, usize, TextPointer),
     Extend(Pane, usize, TextPointer),
     Dragged(Pane, usize, TextPointer),
@@ -478,13 +510,39 @@ impl State {
             reading_again: false,
             edit_next: false,
             searching_again: false,
+            replaced: false,
+            replace_next: false,
             source: false,
             clicks: 0,
             clicked: false,
             reads: 0,
             unloaded: false,
+            base: None,
+            base_key: None,
         };
         (state, task)
+    }
+
+    /// Reads the committed text again once `head` or the file's tracking
+    /// changed, for the editor's change marks.
+    pub fn base_due(
+        &mut self,
+        repo: Repository,
+        head: Option<Oid>,
+        untracked: bool,
+    ) -> Task<Message> {
+        let key = (head, untracked);
+        if !self.editing()
+            || self.version != FileVersion::WorkTree
+            || self.base_key.as_ref() == Some(&key)
+        {
+            return Task::none();
+        }
+        self.base_key = Some(key.clone());
+        let (request, path) = (self.request, self.path.clone());
+        Task::perform(load_base(repo, path), move |base| {
+            Message::BaseLoaded(request, key.clone(), base)
+        })
     }
 
     pub fn version(&self) -> &FileVersion {
@@ -748,6 +806,33 @@ fn preview_limit(path: &Path) -> usize {
     }
 }
 
+/// What the editor compares with: the file at HEAD, or nothing (all added)
+/// for one git knows but has not committed. `None`: no marks.
+async fn load_base(repo: Repository, path: PathBuf) -> Option<Arc<str>> {
+    let head = FileVersion::Revision("HEAD".into());
+    let bytes = match repo
+        .file_bytes_within(&path, &head, FILE_PREVIEW_LIMIT)
+        .await
+    {
+        Ok(bytes) => bytes,
+        Err(GfError::FilePreviewTooLarge) => return None,
+        Err(_) => {
+            // Untracked and ignored files are not changes to mark.
+            repo.file_bytes_within(&path, &FileVersion::Index, FILE_PREVIEW_LIMIT)
+                .await
+                .ok()?;
+            return Some("".into());
+        }
+    };
+    tokio::task::spawn_blocking(move || match Document::from_bytes(&path, bytes) {
+        Document::Text(code) => Some(code.text.as_str().into()),
+        _ => None,
+    })
+    .await
+    .ok()
+    .flatten()
+}
+
 async fn load(
     repo: Repository,
     path: PathBuf,
@@ -813,6 +898,13 @@ async fn load(
     .map_err(|e| e.to_string())
 }
 
+#[cfg(test)]
+impl State {
+    pub fn changes(&self) -> &[edit::LineChange] {
+        self.edit.as_ref().map_or(&[], |draft| draft.changes())
+    }
+}
+
 impl Feature for State {
     type Message = Message;
     type Output = Output;
@@ -843,6 +935,15 @@ impl Feature for State {
                 return self.reloaded(result);
             }
             Message::Reloaded(..) => {}
+            Message::BaseLoaded(request, key, base)
+                if request == self.request && self.base_key.as_ref() == Some(&key) =>
+            {
+                self.base = base.clone();
+                if let Some(draft) = &mut self.edit {
+                    draft.set_base(base);
+                }
+            }
+            Message::BaseLoaded(..) => {}
             Message::FindOpen => {
                 self.cancel_click();
                 return self.open_find();
@@ -864,6 +965,31 @@ impl Feature for State {
             }
             Message::FindResults(request, generation, hits) => {
                 return self.find_results(request, generation, hits);
+            }
+            Message::FindToggle(toggle) => {
+                self.reveal = None;
+                self.find.flip(toggle);
+                return Update::task(self.search());
+            }
+            Message::ReplaceOpen => {
+                self.cancel_click();
+                return self.open_replace();
+            }
+            Message::ReplaceToggle if self.find.replacing() && self.editing() => {
+                self.find.set_replacing(false);
+                return Update::task(file_search::focus(self.place.find_field()));
+            }
+            Message::ReplaceToggle => return self.open_replace(),
+            Message::ReplaceQuery(replacement) => self.find.set_replacement(replacement),
+            Message::Replace => return self.replace_one(),
+            Message::ReplaceAll => return self.replace_all(),
+            Message::FocusField { replace } => {
+                let field = if replace {
+                    self.place.replace_field()
+                } else {
+                    self.place.find_field()
+                };
+                return Update::task(file_search::focus(field));
             }
             Message::Scrolled(scroll) if !self.split => self.scroll = scroll,
             Message::CompareScrolled(source, scroll) if self.split => {
@@ -1229,7 +1355,13 @@ impl State {
             header = header.push(self.blame_button(t));
         }
         if self.has_text() && !self.find_is_open() {
-            header = header.push(dim(t, "Find in file ⌘F"));
+            header = header.push(widgets::icon_button(
+                t,
+                "⌕",
+                t.dim,
+                "find in file · ⌘F",
+                Message::FindOpen,
+            ));
         }
         header.spacing(8).align_y(iced::Alignment::Center)
     }
@@ -1299,11 +1431,21 @@ impl State {
             },
         };
         if self.find_is_open() {
+            let replace = self.can_replace().then(|| file_search::Replace {
+                field: self.place.replace_field(),
+                on_input: Box::new(Message::ReplaceQuery),
+                shown: self.find.replacing() && self.editing(),
+                toggle: Message::ReplaceToggle,
+                one: Message::Replace,
+                all: Message::ReplaceAll,
+            });
             content = content.push(self.find.view(
                 t,
                 self.place.find_field(),
                 Message::FindQuery,
                 |back| Message::FindMove { back },
+                Message::FindToggle,
+                replace,
                 Message::FindClose,
             ));
         }
@@ -1352,11 +1494,15 @@ mod tests {
             reading_again: false,
             edit_next: false,
             searching_again: false,
+            replaced: false,
+            replace_next: false,
             source: false,
             clicks: 0,
             clicked: false,
             reads: 0,
             unloaded: false,
+            base: None,
+            base_key: None,
         }
     }
 

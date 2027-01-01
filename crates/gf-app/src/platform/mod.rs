@@ -62,7 +62,14 @@ pub fn home_dir() -> Option<PathBuf> {
 /// `Font::MONOSPACE` is the system's monospace family: Menlo on macOS, but
 /// Courier New on Windows (thin and hard to read). Windows gets Cascadia
 /// Mono (Windows 11, Windows Terminal), else Consolas (every Windows).
+///
+/// macOS names Menlo: asked for the family, a line with Japanese or Chinese
+/// letters is laid out infinitely wide.
 pub fn mono_font() -> iced::Font {
+    #[cfg(target_os = "macos")]
+    {
+        iced::Font::with_name("Menlo")
+    }
     #[cfg(windows)]
     {
         static FONT: std::sync::OnceLock<iced::Font> = std::sync::OnceLock::new();
@@ -82,7 +89,7 @@ pub fn mono_font() -> iced::Font {
             })
         })
     }
-    #[cfg(not(windows))]
+    #[cfg(not(any(target_os = "macos", windows)))]
     iced::Font::MONOSPACE
 }
 

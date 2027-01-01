@@ -79,6 +79,7 @@ impl App {
         let scroll = tab.files.restore_scroll();
         Task::batch([
             scroll.map(move |m| Message::Files(id, m)),
+            tab.files.reveal_tab(),
             self.files_due(id),
         ])
     }
@@ -185,8 +186,18 @@ impl App {
         }
     }
 
-    /// Puts an open file on the right.
+    /// Puts an open file on the right, its tab scrolled into view.
     pub(super) fn switch_file(&mut self, id: RepoId, request: u64) -> Task<Message> {
+        let shown = self.show_open_file(id, request);
+        let revealed = self
+            .tab_mut(id)
+            .map_or_else(Task::none, |tab| tab.files.reveal_tab());
+        Task::batch([shown, revealed])
+    }
+
+    /// [`Self::switch_file`] with the strip left where it is: its own tab
+    /// was picked, and it must not move from under the pointer.
+    fn show_open_file(&mut self, id: RepoId, request: u64) -> Task<Message> {
         let at = Viewer::Files(id, request);
         let stays = self.files_viewer(id) == Some(at);
         let tokens = self.tokens.clone();
@@ -208,6 +219,7 @@ impl App {
             .then(|| self.viewer(at).zip(self.viewer_repo(at)))
             .flatten()
             .map_or_else(Task::none, |(viewer, repo)| viewer.load_blame(repo));
+        let base = self.base_due(at);
         let due = self.files_due(id);
         let keys = self
             .viewer(at)
@@ -217,6 +229,7 @@ impl App {
             listed.map(move |m| Message::Files(id, m)),
             Task::batch([task, blame, keys]).map(at.wrap()),
             due,
+            base,
         ])
     }
 
@@ -283,7 +296,7 @@ impl App {
         match update.output {
             None => Task::none(),
             Some(Output::Show { path, preview }) => self.show_file(id, path, None, None, preview),
-            Some(Output::SwitchTo(request)) => self.switch_file(id, request),
+            Some(Output::SwitchTo(request)) => self.show_open_file(id, request),
             Some(Output::CloseTab(request)) => self.close_file_tab(id, request),
             Some(Output::Find) => self.find_from_files(),
             Some(Output::Menu(menu)) => {
@@ -448,8 +461,9 @@ impl App {
             Some(old) => tab.files.replace(old, viewer),
             None => tab.files.add(viewer, preview),
         }
+        let revealed = tab.files.reveal_tab();
         self.code_dialog_request = request;
-        load.map(Viewer::Files(id, request).wrap())
+        Task::batch([revealed, load.map(Viewer::Files(id, request).wrap())])
     }
 
     /// Find in Files, for the text selected in the shown file.
@@ -491,9 +505,14 @@ impl App {
         let at = Viewer::Files(id, viewer.request());
         let writing = field.is(viewer.place.editor());
         let searching = field.is(viewer.place.find_field());
+        let replacing = field.is(viewer.place.replace_field());
         let free = *field == Field::None;
-        let ours = writing || searching || (free && self.pane() == Pane::File);
+        let ours = writing || searching || replacing || (free && self.pane() == Pane::File);
         let (editing, find_open) = (viewer.editing(), viewer.find_is_open());
+        if let Some(message) = viewer.find_bar_key(k, searching, replacing) {
+            self.typing = false;
+            return Some(self.update(at.wrap()(message)));
+        }
         let action = match k.shortcut {
             Some(Shortcut::FindInFile) if viewer.has_text() => Code::FindOpen,
             // A picture has no text to search: find another file.
@@ -512,10 +531,10 @@ impl App {
             }
             Some(Shortcut::FindMatch { back }) if find_open => Code::FindMove { back },
             // Outside the text, with nothing to undo in it, they are gf's.
-            Some(Shortcut::Undo) if writing || (free && viewer.can_step(false)) => {
+            Some(Shortcut::Undo) if writing || ((free || replacing) && viewer.can_step(false)) => {
                 Code::Edit(EditMessage::Undo)
             }
-            Some(Shortcut::Redo) if writing || (free && viewer.can_step(true)) => {
+            Some(Shortcut::Redo) if writing || ((free || replacing) && viewer.can_step(true)) => {
                 Code::Edit(EditMessage::Redo)
             }
             // ⌘⏎ is a habit of other editors: it must not commit from here.

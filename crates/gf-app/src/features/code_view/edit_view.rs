@@ -1,26 +1,26 @@
-//! The file being edited: line numbers beside an editor as tall as the
-//! file, in one scrollable (see `edit` for why), and what its keys do.
+//! The file being edited: line numbers beside gf's code editor, as large as
+//! the file, in one scrollable, and what its keys do.
 
 use crate::widgets::text_area;
 use std::sync::Arc;
 
 use gf_core::GfError;
 use gf_git::{FileVersion, Repository};
-use iced::widget::operation::{self, AbsoluteOffset};
-use iced::widget::text::{LineHeight, Wrapping};
+use iced::widget::operation;
 use iced::widget::text_editor::{self, Action, Binding, Motion};
-use iced::widget::{Column, Stack, column, container, responsive, row, scrollable, space};
-use iced::{Color, Element, Length, Task};
+use iced::widget::{Column, Stack, column, container, responsive, row, scrollable, space, text};
+use iced::{Element, Length, Size, Task};
 
-use super::edit::{self, Draft};
+use super::edit::{self, ChangeKind, Draft, LineChange};
+use super::scroll_marks;
 use super::{EDIT_AFTER, Message, Output, Pane, Place, Reveal, State, blame, load, row_height};
 use crate::feature::Update;
 use crate::nav::{self, Key};
 use crate::theme::{Tokens, style};
+use crate::widgets::code_editor::{CodeEditor, Input, columns};
 use crate::widgets::file_search;
 use crate::widgets::shift;
 use crate::widgets::virtual_list::{SCROLLBAR, ScrollPos};
-use crate::widgets::withhold::withhold;
 use crate::widgets::{self, colored, dim};
 
 /// What an unsaved edit is in the way of.
@@ -175,6 +175,7 @@ impl State {
             .find(|(line, _)| clicked || in_view(*line))
             .unwrap_or((top, 0));
         let mut draft = Draft::new(&code.text, line, column)?;
+        draft.set_base(self.base.clone());
         draft.scroll = ScrollPos {
             across: 0.0,
             ..self.scroll
@@ -188,8 +189,20 @@ impl State {
         self.edit = Some(Box::new(draft));
         self.blame = blame::Blame::default();
         let shown = nav::scroll_y(self.place.edit_list(), offset);
+        let replace = std::mem::take(&mut self.replace_next);
         if !asked {
             return Ok(shown);
+        }
+        if replace {
+            self.reveal = None;
+            // The matches so far are places in the file as it was shown.
+            let field = if self.find.query().is_empty() {
+                self.place.find_field()
+            } else {
+                self.place.replace_field()
+            };
+            let search = self.search();
+            return Ok(Task::batch([shown, search, file_search::focus(field)]));
         }
         self.find.close();
         self.reveal = None;
@@ -225,12 +238,13 @@ impl State {
             && self.can_edit()
             && let Some(code) = self.code()
         {
-            if *code.text == *old.text() {
+            if old.content().is(&code.text) {
                 self.edit = Some(old);
                 return Task::none();
             }
             let at = old.content().cursor().position;
             if let Ok(mut draft) = Draft::new(&code.text, at.line, at.column) {
+                draft.set_base(self.base.clone());
                 draft.scroll = old.scroll;
                 draft.wanted = old.wanted;
                 self.edit = Some(Box::new(draft));
@@ -309,7 +323,7 @@ impl State {
         let (Some(draft), Some(text)) = (&self.edit, &self.saving) else {
             return false;
         };
-        let all = *draft.result() == **text;
+        let all = draft.content().is(text);
         if all {
             self.leave_next = Some(leave.clone());
         }
@@ -408,12 +422,13 @@ impl State {
         let Some(draft) = self.edit.as_mut() else {
             return Update::none();
         };
-        if !matches!(message, EditMessage::Scrolled(_) | EditMessage::Wheel(_)) {
+        if !matches!(message, EditMessage::Scrolled(_)) {
             draft.marked = None;
             draft.wanted = true;
         }
         let changed = match message {
             EditMessage::Act(action) => draft.perform(action),
+            EditMessage::Mouse(input) => draft.input(input),
             EditMessage::Enter => draft.enter(),
             EditMessage::Tab { back } => draft.tab(back),
             EditMessage::Undo => draft.step(false),
@@ -433,18 +448,11 @@ impl State {
                 draft.scroll = scroll;
                 return Update::none();
             }
-            EditMessage::Wheel(delta) => {
-                let (dx, dy) = shift::pixels(delta);
-                return Update::task(operation::scroll_by(
-                    self.place.edit_list(),
-                    AbsoluteOffset { x: -dx, y: -dy },
-                ));
-            }
             EditMessage::Save => {
                 if !draft.dirty() || self.saving.is_some() {
                     return Update::none();
                 }
-                let text: Arc<str> = draft.result().into();
+                let text: Arc<str> = draft.text().into();
                 draft.saving = true;
                 draft.error = None;
                 let expected = draft.disk().clone();
@@ -453,7 +461,7 @@ impl State {
                 return Update::output(Output::Save { expected, text });
             }
             EditMessage::CopyAll => {
-                return Update::output(Output::Copy(draft.result().into_owned()));
+                return Update::output(Output::Copy(draft.text()));
             }
         };
         let search = if changed && self.find.is_open() {
@@ -489,10 +497,12 @@ impl State {
         } else if in_tab {
             let discard = Some(Message::Leave(Leave::Reload));
             draft.dirty().then(|| {
-                widgets::tip(
+                widgets::icon_button_maybe(
                     t,
-                    widgets::text_button(t, "discard", None, discard),
-                    "back to the file as it is on disk".into(),
+                    "↺",
+                    t.dim,
+                    "discard: back to the file as it is on disk",
+                    discard,
                 )
             })
         } else {
@@ -551,7 +561,7 @@ impl State {
         let lines = draft.content().line_count();
         let digits = lines.to_string().len().max(3);
         let gutter = t.cols(digits + 3);
-        responsive(move |size| {
+        let body = responsive(move |size| {
             // One spare line, so the last one is not against the edge.
             #[allow(clippy::cast_precision_loss)]
             let height = ((lines + 1) as f32 * rh).max(size.height - SCROLLBAR);
@@ -562,9 +572,7 @@ impl State {
                 .width(Length::Fixed(width))
                 .height(Length::Fixed(height))
                 .push(self.marks(t, draft))
-                .push(shift::wheel(self.text_editor(t, draft, height), |delta| {
-                    Message::Edit(EditMessage::Wheel(delta))
-                }));
+                .push(self.code_editor(t, draft, Size::new(width, height)));
             row![
                 numbers(t, draft, lines, digits, gutter),
                 scrollable(text)
@@ -580,50 +588,43 @@ impl State {
                     .height(Length::Fill),
             ]
             .into()
-        })
-        .into()
+        });
+        // Always a row: the track comes with the committed text, and a change
+        // of the tree would take the focus from the editor.
+        let track = if draft.compared() {
+            scroll_marks::view(t, draft.scroll_marks())
+        } else {
+            space().width(0).into()
+        };
+        row![body, track].into()
     }
 
-    fn text_editor<'a>(
+    fn code_editor<'a>(
         &'a self,
         t: &'a Tokens,
         draft: &'a Draft,
-        height: f32,
+        size: Size,
     ) -> Element<'a, Message> {
         let rh = row_height(t);
-        let lines = draft.content().line_count();
         #[allow(clippy::cast_possible_truncation, clippy::cast_sign_loss)]
         let page = ((draft.scroll.height / rh) as usize).max(2) - 1;
         let selected = draft.content().cursor().selection.is_some();
-        let editor = text_editor::TextEditor::new(draft.content())
-            .id(self.place.editor())
-            .font(crate::platform::mono_font())
-            .size(t.font_size)
-            .line_height(LineHeight::Absolute(rh.into()))
-            .wrapping(Wrapping::None)
-            .padding(0)
-            .height(Length::Fixed(height))
-            .on_action(|action| Message::Edit(EditMessage::Act(action)))
-            .key_binding(move |key| binding(key, page, selected))
-            .style(move |theme, status| text_editor::Style {
-                // The search matches are drawn under the text.
-                background: Color::TRANSPARENT.into(),
-                border: iced::Border::default(),
-                ..style::text_area(t)(theme, status)
-            })
-            .highlight_with::<crate::highlight::editor::Editor>(
-                crate::highlight::editor::Settings {
-                    path: self.path.clone(),
-                    tokens: t.clone(),
-                    view: draft.scroll.visible(lines, rh),
-                    lines,
-                },
-                |color, _| iced::advanced::text::highlighter::Format {
-                    color: Some(*color),
-                    font: None,
-                },
-            );
-        withhold(editor)
+        CodeEditor::new(
+            draft.content(),
+            self.place.editor(),
+            &self.path,
+            t,
+            rh,
+            size,
+            |input| {
+                Message::Edit(match input {
+                    Input::Act(action) => EditMessage::Act(action),
+                    mouse => EditMessage::Mouse(mouse),
+                })
+            },
+            move |key| binding(key, page, selected),
+        )
+        .into()
     }
 
     /// The search matches in view and the line that was asked for, drawn
@@ -638,28 +639,27 @@ impl State {
         let mut rows = Column::new().push(space().height(Length::Fixed(visible.start as f32 * rh)));
         for index in visible {
             let mut cells = row![].height(Length::Fixed(rh));
-            if let Some(line) = draft.content().line(index) {
-                let mut at = 0;
-                for (range, active) in self.find.row_hits(index, Pane::After) {
-                    let column = |byte| line.text.get(..byte).map(edit::columns);
-                    let (Some(from), Some(to)) = (column(range.start), column(range.end)) else {
-                        continue;
-                    };
-                    let (color, _) = t.find_match(active);
-                    let strength = if active { 0.75 } else { 0.35 };
-                    cells = cells
-                        .push(space().width(Length::Fixed(t.cols(from.saturating_sub(at)))))
-                        .push(
-                            container(space())
-                                .width(Length::Fixed(t.cols(to.saturating_sub(from))))
-                                .height(Length::Fill)
-                                .style(move |_| {
-                                    container::Style::default()
-                                        .background(style::tint(t.bg, color, strength))
-                                }),
-                        );
-                    at = to;
-                }
+            let line = draft.content().line(index);
+            let mut at = 0;
+            for (range, active) in self.find.row_hits(index, Pane::After) {
+                let column = |byte| line.get(..byte).map(columns);
+                let (Some(from), Some(to)) = (column(range.start), column(range.end)) else {
+                    continue;
+                };
+                let (color, _) = t.find_match(active);
+                let strength = if active { 0.75 } else { 0.35 };
+                cells = cells
+                    .push(space().width(Length::Fixed(t.cols(from.saturating_sub(at)))))
+                    .push(
+                        container(space())
+                            .width(Length::Fixed(t.cols(to.saturating_sub(from))))
+                            .height(Length::Fill)
+                            .style(move |_| {
+                                container::Style::default()
+                                    .background(style::tint(t.bg, color, strength))
+                            }),
+                    );
+                at = to;
             }
             let marked = draft.marked == Some(index);
             rows = rows.push(container(cells).width(Length::Fill).style(move |_| {
@@ -675,10 +675,12 @@ impl State {
 }
 
 pub(super) fn save_button<'a>(t: &'a Tokens, save: Option<Message>) -> Element<'a, Message> {
-    widgets::tip(
+    widgets::icon_button_maybe(
         t,
-        widgets::primary_button(t, "save", Some("⌘S"), save),
-        "write the file to disk, without staging it".into(),
+        "↧",
+        t.accent(),
+        "save: write the file to disk, without staging it · ⌘S",
+        save,
     )
 }
 
@@ -686,6 +688,8 @@ pub(super) fn save_button<'a>(t: &'a Tokens, save: Option<Message>) -> Element<'
 #[derive(Debug, Clone)]
 pub enum EditMessage {
     Act(Action),
+    /// A press or a drag of the mouse on the text.
+    Mouse(Input),
     /// ⏎: a new line with this one's indentation.
     Enter,
     Tab {
@@ -700,7 +704,6 @@ pub enum EditMessage {
     Undo,
     Redo,
     Scrolled(ScrollPos),
-    Wheel(iced::mouse::ScrollDelta),
     Save,
     /// All of the edited text, to keep it when it cannot be saved.
     CopyAll,
@@ -724,18 +727,120 @@ fn numbers<'a>(
     );
     let rows = column(visible.map(|index| {
         let color = if index == current { t.fg } else { t.dim };
-        container(
+        let number = container(
             widgets::code(t, format!("{:>digits$}", index + 1))
                 .size(t.small())
                 .color(color),
         )
         .height(Length::Fixed(rh))
-        .align_y(iced::Alignment::Center)
-        .into()
+        .align_y(iced::Alignment::Center);
+        let change = change_at(draft.changes(), index, lines);
+        let line = row![
+            number,
+            space().width(Length::Fill),
+            change_mark(t, change),
+            space().width(Length::Fixed(CHANGE_GAP)),
+        ]
+        .height(Length::Fixed(rh));
+        match change {
+            // Added lines replace nothing: all of it is already in the editor.
+            Some((change, _)) if change.kind != ChangeKind::Added => {
+                widgets::details_right(t, line, peek(t, draft, change))
+            }
+            _ => line.into(),
+        }
     }));
     container(shift::shift_tall(rows, top, height))
         .width(Length::Fixed(width))
         .height(Length::Fill)
+        .into()
+}
+
+const CHANGE_BAR: f32 = 3.0;
+/// A deletion's stub, wider than a bar so it is seen.
+const DELETED_MARK: f32 = 7.0;
+const CHANGE_GAP: f32 = 4.0;
+/// Longer lines wrap in the details of a change.
+const PEEK_COLUMNS: usize = 80;
+/// Where even a wrapped line is cut, so a minified one stays on screen.
+const PEEK_CHARS: usize = 1000;
+
+/// The change marked beside line `index`, and whether it is below it.
+fn change_at(changes: &[LineChange], index: usize, lines: usize) -> Option<(&LineChange, bool)> {
+    // Changes do not overlap: only the last one starting by here can apply.
+    let after = changes.partition_point(|c| c.lines.start <= index);
+    let here = changes[..after]
+        .last()
+        .filter(|c| {
+            c.lines.contains(&index) || (c.kind == ChangeKind::Deleted && c.lines.start == index)
+        })
+        .map(|c| (c, false));
+    // Lines gone from the end have no line of their own to sit on.
+    here.or_else(|| {
+        changes
+            .last()
+            .filter(|c| {
+                c.kind == ChangeKind::Deleted && c.lines.start >= lines && index + 1 == lines
+            })
+            .map(|c| (c, true))
+    })
+}
+
+/// What a change replaced (`-`) and what is there now (`+`), its start only.
+fn peek<'a>(t: &'a Tokens, draft: &'a Draft, change: &LineChange) -> Element<'a, Message> {
+    let shown = |sign: &'static str, line: &str, color| -> Element<'a, Message> {
+        let line = line.trim_end_matches(['\r', '\n']).replace('\t', "    ");
+        let mut chars = line.chars();
+        let start: String = chars.by_ref().take(PEEK_CHARS).collect();
+        let cut = if chars.next().is_some() { "…" } else { "" };
+        let code = |s: String| widgets::code(t, s).size(t.small()).color(color);
+        // The sign apart, so a wrapped line goes on under its text.
+        row![
+            code(sign.to_owned()),
+            code(format!("{start}{cut}")).wrapping(text::Wrapping::WordOrGlyph),
+        ]
+        .spacing(t.cols(1))
+        .into()
+    };
+    let more = |count: usize| {
+        (count > edit::PEEK_LINES)
+            .then(|| dim(t, format!("… {} more lines", count - edit::PEEK_LINES)))
+    };
+    let new = change.lines.clone().take(edit::PEEK_LINES);
+    Column::new()
+        .extend(change.old.iter().map(|line| shown("-", line, t.removed())))
+        .push(more(change.old_len))
+        .extend(new.map(|i| shown("+", &draft.content().line(i), t.added())))
+        .push(more(change.lines.len()))
+        .max_width(t.cols(PEEK_COLUMNS))
+        .into()
+}
+
+/// The committed-vs-edited mark beside a line: a bar for added and changed
+/// lines, a stub where lines are gone.
+fn change_mark<'a>(t: &'a Tokens, change: Option<(&LineChange, bool)>) -> Element<'a, Message> {
+    let rh = row_height(t);
+    let Some((change, below)) = change else {
+        return space().width(Length::Fixed(DELETED_MARK)).into();
+    };
+    let (color, width, height) = match change.kind {
+        ChangeKind::Added => (t.added(), CHANGE_BAR, rh),
+        ChangeKind::Modified => (t.modified(), CHANGE_BAR, rh),
+        ChangeKind::Deleted => (t.removed(), DELETED_MARK, CHANGE_BAR),
+    };
+    let mark = container(space())
+        .width(Length::Fixed(width))
+        .height(Length::Fixed(height))
+        .style(move |_| container::Style::default().background(color));
+    container(mark)
+        .width(Length::Fixed(DELETED_MARK))
+        .height(Length::Fixed(rh))
+        .align_x(iced::Alignment::End)
+        .align_y(if below {
+            iced::Alignment::End
+        } else {
+            iced::Alignment::Start
+        })
         .into()
 }
 

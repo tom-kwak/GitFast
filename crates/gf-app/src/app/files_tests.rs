@@ -232,6 +232,36 @@ async fn the_keys_walk_the_folders_and_go_on_to_the_file() {
     assert_eq!(ui.app.tabs[0].git_view(), Some(Role::Local));
 }
 
+#[tokio::test]
+async fn the_keys_replace_in_the_shown_file_and_undo_takes_it_back() {
+    // Which field has the keys is noted as a key passes through the widgets.
+    async fn note_field(ui: &mut Ui) {
+        let f1 = iced::keyboard::Key::Named(iced::keyboard::key::Named::F1);
+        ui.key(f1, iced::keyboard::Modifiers::empty(), None).await;
+    }
+
+    let mut ui = files().await;
+    ui.moves_focus = true;
+    select(&mut ui, "src/deep/er/one.rs").await;
+    chord(&mut ui, Shortcut::ReplaceInFile).await;
+    send(&mut ui, Files::Viewer(Code::FindQuery("needle".into()))).await;
+    send(&mut ui, Files::Viewer(Code::ReplaceQuery("pin".into()))).await;
+    note_field(&mut ui).await;
+    press(&mut ui, Key::Tab).await;
+    note_field(&mut ui).await;
+    press(&mut ui, Key::Enter).await;
+    chord(&mut ui, Shortcut::Save).await;
+    let path = "src/deep/er/one.rs";
+    assert_eq!(on_disk(&ui, path), "fn one() {\n    pin();\n}\n");
+    chord(&mut ui, Shortcut::Undo).await;
+    chord(&mut ui, Shortcut::Save).await;
+    assert_eq!(on_disk(&ui, path), "fn one() {\n    needle();\n}\n");
+    note_field(&mut ui).await;
+    chord(&mut ui, Shortcut::Commit).await;
+    chord(&mut ui, Shortcut::Save).await;
+    assert_eq!(on_disk(&ui, path), "fn one() {\n    pin();\n}\n", "all");
+}
+
 /// `discard` in the question about unsaved edits.
 async fn discard(ui: &mut Ui) {
     let _ = ui.send(Message::Dialog(dialog::Message::Pick(1))).await;
@@ -278,6 +308,27 @@ async fn every_picked_file_keeps_a_tab_with_its_edits_and_undo() {
     chord(&mut ui, Shortcut::PaneTerminal { back: true }).await;
     assert_eq!(viewer(&ui).path(), std::path::Path::new("src/two.rs"));
     assert!(viewer(&ui).unsaved());
+}
+
+#[tokio::test]
+async fn dragging_a_file_tab_moves_it_and_keeps_the_shown_file() {
+    let mut ui = files().await;
+    select(&mut ui, "README.md").await;
+    select(&mut ui, "src/main.rs").await;
+    send(&mut ui, Files::Preview("src/lib.rs".into())).await;
+    let [first, second, preview] = ["README.md", "src/main.rs", "src/lib.rs"].map(|path| {
+        let path = std::path::Path::new(path);
+        state(&ui).find_tab(path, None).expect("a tab")
+    });
+    send(&mut ui, Files::Show(second)).await;
+
+    send(&mut ui, Files::Move(preview, first)).await;
+    assert_eq!(open_tabs(&ui), ["src/lib.rs", "README.md", "src/main.rs"]);
+    assert_eq!(viewer(&ui).request(), second);
+
+    // The moved preview is kept: the next look opens beside it.
+    send(&mut ui, Files::Preview("docs/guide.md".into())).await;
+    assert_eq!(open_tabs(&ui).len(), 4);
 }
 
 #[tokio::test]
@@ -394,7 +445,7 @@ async fn unsaved_edits_are_only_dropped_when_agreed() {
     chord(&mut ui, Shortcut::Escape).await;
     assert_eq!(dialog_title(&ui), None, "nothing is lost");
     assert!(viewer(&ui).unsaved());
-    let _ = ui.click("[ discard ]").await;
+    let _ = ui.click("↺").await;
     assert_eq!(dialog_title(&ui), Some("Discard edits"));
     let _ = ui.send(Message::Dialog(dialog::Message::Submit)).await;
     assert!(!viewer(&ui).unsaved());
@@ -410,6 +461,35 @@ async fn unsaved_edits_are_only_dropped_when_agreed() {
     discard(&mut ui).await;
     assert!(!state(&ui).open);
     assert_eq!(on_disk(&ui, "src/two.rs"), "fn two() {}\n");
+}
+
+#[tokio::test]
+async fn the_editor_marks_what_differs_from_head() {
+    use crate::features::code_view::ChangeKind;
+    let mut ui = files().await;
+    let root = ui.app.tabs[0].repo.cwd().to_path_buf();
+    // Not committed, not in the index: nothing to compare with.
+    select(&mut ui, "src/two.rs").await;
+    send(&mut ui, Files::Viewer(Code::StartEdit)).await;
+    typed(&mut ui, "// mine\n").await;
+    assert_eq!(viewer(&ui).changes(), []);
+    chord(&mut ui, Shortcut::Save).await;
+
+    for args in [&["add", "src/two.rs"][..], &["commit", "-qm", "two"]] {
+        let git = std::process::Command::new("git")
+            .current_dir(&root)
+            .args(["-c", "user.name=t", "-c", "user.email=t@t"])
+            .args(args)
+            .status()
+            .expect("git");
+        assert!(git.success());
+    }
+    chord(&mut ui, Shortcut::Refresh).await;
+    assert_eq!(viewer(&ui).changes(), [], "committed");
+    typed(&mut ui, "// new\n").await;
+    let changes = viewer(&ui).changes();
+    assert_eq!(changes.len(), 1);
+    assert_eq!(changes[0].kind, ChangeKind::Added);
 }
 
 #[tokio::test]
@@ -483,10 +563,7 @@ async fn long_files_are_edited_once_clicked() {
     let _ = ui.send(Message::ShowFiles).await;
     select(&mut ui, "long.txt").await;
     assert!(!viewer(&ui).editing(), "its editor takes a while to open");
-    assert!(
-        ui.shows("save") && !ui.shows("[ edit"),
-        "nothing to turn on"
-    );
+    assert!(ui.shows("↧") && !ui.shows("[ edit"), "nothing to turn on");
     ui.settle();
     let mut line = (ui.targets().into_iter())
         .find(|t| t.label.trim() == "3")
@@ -531,7 +608,7 @@ async fn files_too_large_to_edit_say_so() {
     .await;
     let _ = ui.send(Message::ShowFiles).await;
     select(&mut ui, "huge.txt").await;
-    assert!(ui.shows("read only") && !ui.shows("[ save"));
+    assert!(ui.shows("read only") && !ui.shows("↧"));
 }
 
 /// `icon.svg`, `photo.png` and a broken `cut.png`.
@@ -911,7 +988,7 @@ async fn images_are_shown_and_not_edited() {
     let mut ui = pictures().await;
     select(&mut ui, "photo.png").await;
     assert!(ui.shows("320 × 200 · PNG"));
-    assert!(!viewer(&ui).editing() && !ui.shows("save"));
+    assert!(!viewer(&ui).editing() && !ui.shows("↧"));
     press(&mut ui, Key::Enter).await;
     assert_eq!(ui.app.pane(), Pane::File);
     press(&mut ui, Key::Char('e')).await;

@@ -3036,8 +3036,8 @@ async fn file_find_searches_removed_text_and_both_comparison_panes() {
     let mut ui = a_txt_shown().await;
     ui.watch_repo();
     let _ = ui.click("⛶").await;
-    let hint = ui.click("Find in file ⌘F").await;
-    assert!(hint.messages.is_empty(), "the shortcut hint is plain text");
+    let clicked = ui.click("⌕").await;
+    assert!(!clicked.messages.is_empty(), "the icon opens the find bar");
     let press = |key: keyboard::Key, code, modifiers| {
         global_event(
             iced::Event::Keyboard(keyboard::Event::KeyPressed {
@@ -3089,7 +3089,12 @@ async fn file_find_searches_removed_text_and_both_comparison_panes() {
             })
             .expect("filename in the file viewer");
         assert!(field.y >= filename.y + filename.height);
-        assert!(field.width > WINDOW.width * 0.75);
+        assert!(
+            field.width > WINDOW.width * 0.5,
+            "{} of {}",
+            field.width,
+            WINDOW.width
+        );
     }
     let find = |query: &str| Message::CodeDialog(code_view::Message::FindQuery(query.into()));
     let removed = ui.send(find("THREE")).await;

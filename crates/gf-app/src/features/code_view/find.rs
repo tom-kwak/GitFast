@@ -5,9 +5,11 @@ use std::sync::Arc;
 use iced::Task;
 
 use super::{Code, Document, Message, Output, Pane, Reveal, State, row_height};
+use crate::app::{KeyInput, Shortcut};
 use crate::feature::Update;
+use crate::nav::Key;
 use crate::theme::Tokens;
-use crate::widgets::file_search::{self, Hit};
+use crate::widgets::file_search::{self, Hit, Options, Toggle};
 
 impl State {
     /// Whether Escape belongs to the search bar.
@@ -46,15 +48,20 @@ impl State {
         let Some((generation, query)) = self.find.restart() else {
             return Task::none();
         };
+        let options = self.find.options();
         if let Some(draft) = &self.edit {
-            let text = draft.text().to_owned();
+            let text = draft.text();
             let request = self.request;
             return Task::perform(
                 async move {
                     tokio::task::spawn_blocking(move || {
-                        let rows = text.split('\n').enumerate();
+                        let rows = text
+                            .split('\n')
+                            .map(|line| line.strip_suffix('\r').unwrap_or(line))
+                            .enumerate();
                         file_search::matches(
                             &query,
+                            options,
                             rows.map(|(row, line)| (row, Pane::After, line)),
                         )
                     })
@@ -70,7 +77,7 @@ impl State {
         Task::perform(
             async move {
                 tokio::task::spawn_blocking(move || match document.as_ref() {
-                    Document::Text(code) => matches(code, split, &query),
+                    Document::Text(code) => matches(code, split, &query, options),
                     _ => Arc::default(),
                 })
                 .await
@@ -78,6 +85,117 @@ impl State {
             },
             move |hits| Message::FindResults(request, generation, hits),
         )
+    }
+
+    /// Whether the text can be replaced: it is being edited, or can be.
+    pub(super) fn can_replace(&self) -> bool {
+        self.editing() || self.can_edit()
+    }
+
+    /// What the key does in or for the search bar, whichever of the viewer's
+    /// fields has the keys (`searching`, `replacing`).
+    pub(crate) fn find_bar_key(
+        &self,
+        k: &KeyInput,
+        searching: bool,
+        replacing: bool,
+    ) -> Option<Message> {
+        if k.shortcut == Some(Shortcut::ReplaceInFile) && self.has_text() {
+            return Some(Message::ReplaceOpen);
+        }
+        let open = self.find_is_open() && (searching || replacing);
+        if !open {
+            return None;
+        }
+        if let Some(chord) = k.chord
+            && chord.alt
+            && !chord.shift
+            && let Some(toggle) = Toggle::of_key(chord.key)
+        {
+            return Some(Message::FindToggle(toggle));
+        }
+        let shown = self.find.replacing() && self.editing();
+        if shown && replacing && k.shortcut == Some(Shortcut::Commit) {
+            return Some(Message::ReplaceAll);
+        }
+        let nav = k.nav?;
+        match nav.key {
+            Key::Enter if replacing && !nav.shift => Some(Message::Replace),
+            Key::Tab if shown => Some(Message::FocusField { replace: searching }),
+            _ => None,
+        }
+    }
+
+    /// Shows the replace row (⌥⌘F), opening the editor for it if needed.
+    pub(super) fn open_replace(&mut self) -> Update<Message, Output> {
+        if !self.has_text() || !self.can_replace() {
+            return self.open_find();
+        }
+        self.find.set_replacing(true);
+        if !self.editing() {
+            self.find.open();
+            self.replace_next = true;
+            return Update::output(Output::StartEdit { asked: true });
+        }
+        // To what is still to be typed.
+        let field = if self.find.open() || self.find.query().is_empty() {
+            self.place.find_field()
+        } else {
+            self.place.replace_field()
+        };
+        let search = if self.find.has_matches() {
+            Task::none()
+        } else {
+            self.search()
+        };
+        Update::task(Task::batch([search, file_search::focus(field)]))
+    }
+
+    /// Replaces the active match and goes on to the next.
+    pub(super) fn replace_one(&mut self) -> Update<Message, Output> {
+        let (Some(hit), Some(pattern)) = (
+            self.find.active_match().copied(),
+            file_search::pattern(self.find.query(), self.find.options()),
+        ) else {
+            return Update::none();
+        };
+        let Some(draft) = &mut self.edit else {
+            return Update::none();
+        };
+        draft.marked = None;
+        draft.wanted = true;
+        let (row, column) = (hit.row as usize, hit.range().start);
+        let options = self.find.options();
+        if !draft.replace_match(&pattern, options, self.find.replacement(), row, column) {
+            return Update::none();
+        }
+        self.replaced = true;
+        Update {
+            task: self.search(),
+            output: Some(Output::RevealCursor),
+        }
+    }
+
+    pub(super) fn replace_all(&mut self) -> Update<Message, Output> {
+        if !self.find.has_matches() {
+            return Update::none();
+        }
+        let options = self.find.options();
+        let Some(pattern) = file_search::pattern(self.find.query(), options) else {
+            return Update::none();
+        };
+        let Some(draft) = &mut self.edit else {
+            return Update::none();
+        };
+        draft.marked = None;
+        draft.wanted = true;
+        if !draft.replace_all(&pattern, options, self.find.replacement()) {
+            return Update::none();
+        }
+        Update {
+            task: self.search_again(),
+            output: Some(Output::RevealCursor),
+        }
     }
 
     pub(super) fn find_results(
@@ -88,11 +206,16 @@ impl State {
     ) -> Update<Message, Output> {
         if self.request == request && self.find.accept(generation, hits) {
             // While editing: the match at the cursor, not the file's first.
+            let replaced = std::mem::take(&mut self.replaced);
             if let Some(draft) = &self.edit {
                 let at = draft.content().cursor();
                 let from = at.selection.unwrap_or(at.position);
                 let row = u32::try_from(from.line).unwrap_or(u32::MAX);
-                self.find.select_near(row, from.column);
+                if replaced {
+                    self.find.select_after(row, from.column);
+                } else {
+                    self.find.select_near(row, from.column);
+                }
             }
             if self.searching_again {
                 return Update::none();
@@ -228,7 +351,7 @@ impl State {
     }
 }
 
-fn matches(code: &Code, split: bool, query: &str) -> Arc<[Hit<Pane>]> {
+fn matches(code: &Code, split: bool, query: &str, options: Options) -> Arc<[Hit<Pane>]> {
     if split && let Some(comparison) = &code.comparison {
         let before = if comparison.deleted {
             Some(code)
@@ -237,6 +360,7 @@ fn matches(code: &Code, split: bool, query: &str) -> Arc<[Hit<Pane>]> {
         };
         file_search::matches(
             query,
+            options,
             comparison
                 .rows
                 .iter()
@@ -255,6 +379,7 @@ fn matches(code: &Code, split: bool, query: &str) -> Arc<[Hit<Pane>]> {
     } else {
         file_search::matches(
             query,
+            options,
             (0..code.inline_len()).filter_map(|row| {
                 code.inline_line(row)
                     .map(|line| (row, Pane::After, line.text))
@@ -278,7 +403,7 @@ mod tests {
         else {
             panic!("expected text");
         };
-        let hits = matches(&code, false, "ä.");
+        let hits = matches(&code, false, "ä.", Options::default());
         let locations: Vec<_> = hits
             .iter()
             .map(|hit| (hit.row, &code.line(hit.row as usize)[hit.range()]))
@@ -296,7 +421,12 @@ mod tests {
         let (old, _) = state.find.restart().expect("open query");
         state.find.set_query("new".into());
         let (current, _) = state.find.restart().expect("open query");
-        let hits = matches(state.code().expect("loaded text"), false, "new");
+        let hits = matches(
+            state.code().expect("loaded text"),
+            false,
+            "new",
+            Options::default(),
+        );
         for (request, generation) in [(1, current), (2, old)] {
             let result = state.update(Message::FindResults(request, generation, hits.clone()));
             assert!(result.output.is_none());
@@ -323,7 +453,12 @@ mod tests {
             let _ = state.update(Message::Reloaded(2, 0, text("old new")));
             let _ = state.update(Message::FindQuery("new".into()));
             let (generation, _) = state.find.restart().expect("open query");
-            let hits = matches(state.code().expect("loaded text"), false, "new");
+            let hits = matches(
+                state.code().expect("loaded text"),
+                false,
+                "new",
+                Options::default(),
+            );
             assert!(matches!(
                 state
                     .update(Message::FindResults(2, generation, hits))

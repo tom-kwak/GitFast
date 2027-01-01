@@ -72,6 +72,8 @@ pub enum Shortcut {
     /// ⌘[ / ⌘]: HISTORY / WORKING TREE mode of the main area.
     CodeView(diff_view::Role),
     FindInFile,
+    /// ⌥⌘F: find and replace in the file viewer.
+    ReplaceInFile,
     /// ⌘⇧F: search the text of every file.
     FindInFiles,
     /// ⌥⌘B: blame beside the file in the file viewer.

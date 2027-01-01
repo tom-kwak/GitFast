@@ -4,7 +4,7 @@
 use std::sync::Arc;
 
 use gf_core::GfError;
-use gf_core::model::RepoId;
+use gf_core::model::{RepoId, StatusEntry};
 use gf_git::Repository;
 use iced::Task;
 
@@ -121,13 +121,39 @@ impl App {
             return Task::none();
         };
         match viewer.start_edit(&tokens, asked) {
-            Ok(task) => task.map(at.wrap()),
+            Ok(task) => {
+                let task = task.map(at.wrap());
+                Task::batch([task, self.base_due(at)])
+            }
             Err(_) if !asked => Task::none(),
             Err(why) => {
                 self.flash(NoteKind::Info, format!("can't edit: {why}"));
                 Task::none()
             }
         }
+    }
+
+    /// Reads the committed text of the viewer's file, if the editor needs a
+    /// newer one to mark changes against.
+    pub(super) fn base_due(&mut self, at: Viewer) -> Task<Message> {
+        let tab = match at.repo() {
+            None => self.active_tab(),
+            Some(id) => self.tabs.iter().find(|tab| tab.repo.id() == id),
+        };
+        let Some((repo, snapshot)) = tab.and_then(|t| Some((t.repo.clone(), t.snapshot.clone()?)))
+        else {
+            return Task::none();
+        };
+        let Some(viewer) = self.viewer_mut(at) else {
+            return Task::none();
+        };
+        let untracked =
+            snapshot.status.entries.iter().any(
+                |entry| matches!(entry, StatusEntry::Untracked { path } if path == viewer.path()),
+            );
+        viewer
+            .base_due(repo, snapshot.status.head.oid.clone(), untracked)
+            .map(at.wrap())
     }
 
     /// Writes the edit. Its undo step holds the file only: what is staged
@@ -355,6 +381,10 @@ impl App {
         };
         let field = self.pointer.field_at_key();
         let searching = field.is(viewer.place.find_field());
+        let replacing = field.is(viewer.place.replace_field());
+        if let Some(message) = viewer.find_bar_key(&k, searching, replacing) {
+            return self.on_code_view(Viewer::Window, message);
+        }
         let message = match k.shortcut {
             // The input method's own Esc.
             Some(Shortcut::Escape) if self.composing => return Task::none(),

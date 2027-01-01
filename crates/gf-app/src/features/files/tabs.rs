@@ -3,13 +3,17 @@
 use std::path::Path;
 
 use gf_git::FileVersion;
-use iced::widget::{button, mouse_area, row, text::Wrapping};
-use iced::{Element, Length};
+use iced::widget::{button, container, mouse_area, operation, row, scrollable, text::Wrapping};
+use iced::{Element, Length, Task};
 
 use super::{Message, State};
 use crate::features::code_view;
 use crate::theme::{Tokens, style};
+use crate::widgets::reorder::Reorder;
 use crate::widgets::{self, colored, format};
+
+/// Id of the strip's scrollable.
+const STRIP_ID: &str = "gf-file-tabs";
 
 /// How many files keep their text; older ones without edits are read again
 /// when shown.
@@ -234,12 +238,55 @@ impl State {
                 .spacing(t.char_width())
                 .align_y(iced::Alignment::Center);
             let select = button(line)
-                .padding(t.pad(2.0, 8.0))
+                .padding(t.pad(2.0, 10.0))
                 .style(style::code_tab(t, t.accent(), shown))
                 .on_press(Message::Show(request));
             let tab = mouse_area(select).on_middle_press(Message::Close(request));
             widgets::tip(t, tab, format::repo_path(viewer.path()))
         });
-        row(tabs).spacing(4).width(Length::Fill).wrap().into()
+        let ids: Vec<u64> = self.tabs.iter().map(|t| t.viewer.request()).collect();
+        let picked = ids.clone();
+        // A picked-up tab is shown at once, like a repository's.
+        let bar = Reorder::new(tabs.collect())
+            .spacing(4.0)
+            .on_pick(move |i| Message::Show(picked[i]))
+            .on_drop(move |from, to| Message::Move(ids[from], ids[to]));
+        let strip = scrollable(bar)
+            .id(STRIP_ID)
+            .direction(scrollable::Direction::Horizontal(
+                scrollable::Scrollbar::new().width(2).scroller_width(2),
+            ))
+            .width(Length::Fill);
+        container(strip).padding([t.gap(2.0), t.gap(4.0)]).into()
+    }
+
+    /// Moves the tab `from` to where `to` is. A moved preview is kept.
+    pub fn move_tab(&mut self, from: u64, to: u64) {
+        let (Some(a), Some(b)) = (self.index_of(from), self.index_of(to)) else {
+            return;
+        };
+        let shown = self.viewer().map(code_view::State::request);
+        let tab = self.tabs.remove(a);
+        self.tabs.insert(b, tab);
+        if let Some(at) = shown.and_then(|shown| self.index_of(shown)) {
+            self.active = at;
+        }
+        self.pin(from);
+    }
+
+    /// Scrolls the strip so the tab on screen is in view.
+    pub fn reveal_tab<T: Send + 'static>(&self) -> Task<T> {
+        if self.tabs.len() < 2 {
+            return Task::none();
+        }
+        #[allow(clippy::cast_precision_loss)]
+        let x = self.active as f32 / (self.tabs.len() - 1) as f32;
+        operation::snap_to(
+            STRIP_ID,
+            scrollable::RelativeOffset {
+                x: Some(x),
+                y: None,
+            },
+        )
     }
 }

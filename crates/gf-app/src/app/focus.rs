@@ -386,6 +386,12 @@ impl App {
             if viewer.editing() {
                 return self.edit_key(k);
             }
+            let field = self.pointer.field_at_key();
+            let searching = field.is(viewer.place.find_field());
+            let replacing = field.is(viewer.place.replace_field());
+            if let Some(message) = viewer.find_bar_key(&k, searching, replacing) {
+                return self.on_code_view(Viewer::Window, message);
+            }
             let action = match k.shortcut {
                 Some(Shortcut::FindInFile) => Some(Code::FindOpen),
                 Some(Shortcut::BlameInViewer) => Some(Code::ToggleBlame),

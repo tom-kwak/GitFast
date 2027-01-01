@@ -4,8 +4,8 @@
 //! text) and deletes no words. [`TextLine`] is the history for a box of one
 //! line.
 //!
-//! The file editor keeps its text in a [`TextArea`] too and has a widget of
-//! its own (`features/code_view/edit_view.rs`).
+//! The file editor is another widget (`widgets/code_editor`) and shares only
+//! [`binding`]'s keys.
 
 use std::rc::Rc;
 use std::sync::Arc;
@@ -184,10 +184,6 @@ impl TextArea {
             self.undo.remove(0);
         }
         self.undo.push(step);
-    }
-
-    pub fn can_step(&self, redo: bool) -> bool {
-        !if redo { &self.redo } else { &self.undo }.is_empty()
     }
 
     /// The text and cursor before (`redo`: after) the last step; returns the
@@ -452,22 +448,6 @@ fn difference<'a>(old: &'a str, new: &'a str) -> Option<(usize, &'a str, &'a str
         &old[start..old.len() - tail],
         &new[start..new.len() - tail],
     ))
-}
-
-/// Byte where line `index` starts.
-pub(crate) fn offset(text: &str, index: usize) -> usize {
-    if index == 0 {
-        return 0;
-    }
-    text.match_indices('\n')
-        .nth(index - 1)
-        .map_or(text.len(), |(at, _)| at + 1)
-}
-
-pub(crate) fn line(text: &str, index: usize) -> &str {
-    let rest = &text[offset(text, index)..];
-    let line = rest.split('\n').next().unwrap_or_default();
-    line.strip_suffix('\r').unwrap_or(line)
 }
 
 fn position(text: &str, at: usize) -> Position {

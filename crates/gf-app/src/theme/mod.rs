@@ -71,6 +71,10 @@ impl Tokens {
     pub fn removed(&self) -> Color {
         self.ansi.red
     }
+    /// Changed, neither only added nor removed.
+    pub fn modified(&self) -> Color {
+        self.ansi.blue
+    }
     pub fn branch(&self) -> Color {
         self.ansi.cyan
     }

@@ -132,6 +132,8 @@ pub enum Message {
     /// A tab of the strip.
     Show(u64),
     Close(u64),
+    /// A tab of the strip was dragged to where another is.
+    Move(u64, u64),
     /// Right-click: the file is shown too.
     FileMenu(PathBuf),
     /// `.`: the selected file's menu.
@@ -558,6 +560,7 @@ impl Feature for State {
             }
             Message::Show(request) => return Update::output(Output::SwitchTo(request)),
             Message::Close(request) => return Update::output(Output::CloseTab(request)),
+            Message::Move(from, to) => self.move_tab(from, to),
             Message::OpenMenu | Message::FileMenu(_) => {
                 if let Some(menu) = self.menu() {
                     return Update::output(Output::Menu(menu));

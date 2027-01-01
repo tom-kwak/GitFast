@@ -709,6 +709,12 @@ impl App {
         }
         tasks.push(self.load_due());
         tasks.push(self.files_due(id));
+        if let Some(at) = self.files_viewer(id) {
+            tasks.push(self.base_due(at));
+        }
+        if self.code_dialog.is_some() && self.active_tab().is_some_and(|t| t.repo.id() == id) {
+            tasks.push(self.base_due(super::edit_file::Viewer::Window));
+        }
         if reveal {
             tasks.push(self.reveal_pending(id));
         }
