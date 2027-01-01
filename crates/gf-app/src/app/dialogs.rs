@@ -96,7 +96,7 @@ pub enum Purpose {
     CloseTerminals(gf_core::model::RepoId),
     /// Close this repository's tab, stopping what runs in its terminals.
     CloseTab(gf_core::model::RepoId),
-    /// Close these tabs at once (a tab menu's close others / to the right).
+    /// Close these tabs at once (a project, or a tab menu's other projects / to the right).
     CloseTabs(Vec<gf_core::model::RepoId>),
     /// Quit gf, stopping what still runs (and start the installed
     /// update, when that was asked for: `App::restart_into`).

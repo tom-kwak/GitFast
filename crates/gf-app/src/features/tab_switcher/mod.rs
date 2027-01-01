@@ -1,16 +1,18 @@
-//! Switching tabs when there are many: tabs in most-recently-used order,
-//! the way ⌘⇥ / ⌃⇥ switch apps and editor tabs (VS Code, JetBrains,
-//! Sublime Merge):
+//! Switching worktrees when many are open: in most-recently-used order, the
+//! way ⌘⇥ / ⌃⇥ switch apps and editor tabs (VS Code, JetBrains, Sublime
+//! Merge):
 //!
 //! ```text
-//! ┌─ SWITCH TAB ───────────── hold ⌃ · ⇥ next · ⇧⇥ back · esc cancel ┐
+//! ┌─ SWITCH WORKTREE ──────── hold ⌃ · ⇥ next · ⇧⇥ back · esc cancel ┐
 //! │   1  gf                  ⎇ main            ~/claudework/gf       │
-//! │ ▸ 4  order-svc           ⎇ feature/x       ~/work/order-svc      │
-//! │   2  billing-svc         ⎇ main            ~/work/billing-svc    │
+//! │ ▸ 2  order-svc           ⎇ feature/x       ~/work/order-x        │
+//! │   1  gf                  ⎇ feature/y       ~/claudework/gf-y     │
 //! └────────────────────────────────────────────────────────────────────┘
 //! ```
 //!
-//! - A quick ⌃⇥ goes back to the previous tab; ⌃⇥⇥ to the one before.
+//! - Not grouped by project, unlike ⌘P: the order is the point. The number
+//!   is that of its tab, so worktrees of one project have the same one.
+//! - A quick ⌃⇥ goes back to the previous worktree; ⌃⇥⇥ to the one before.
 //! - While ⌃ is held each ⇥ moves down the list (⇧⇥ up, ↑/↓ too);
 //!   letting go of ⌃ (or ⏎, or a click) switches, Esc cancels.
 
@@ -18,6 +20,7 @@ use gf_core::model::RepoId;
 use iced::widget::{Column, button, column, container, row, space};
 use iced::{Element, Length};
 
+use crate::features::tabs::{self, Project};
 use crate::repo_tab::RepoTab;
 use crate::theme::{Tokens, style};
 use crate::widgets::{self, colored, dim, format, mono};
@@ -75,6 +78,7 @@ pub enum Message {
 pub fn view<'a>(
     t: &'a Tokens,
     tabs: &'a [RepoTab],
+    projects: &[Project],
     order: &[usize],
     pos: usize,
 ) -> Element<'a, Message> {
@@ -83,20 +87,26 @@ pub fn view<'a>(
     for (k, &i) in order.iter().enumerate() {
         let Some(tab) = tabs.get(i) else { continue };
         let selected = k == pos;
+        let number = projects.iter().position(|p| p.trees.contains(&i));
+        let number = number.map_or_else(String::new, |n| format!("{:>2}", n + 1));
         let line = row![
             widgets::pointer_mark(t, selected),
-            dim(t, format!("{:>2}", i + 1)).width(Length::Fixed(t.cols(3))),
-            colored(t, format::truncate(&tab.name(), 26), t.ref_name(t.branch()))
-                .width(Length::Fixed(t.cols(27))),
+            dim(t, number).width(Length::Fixed(t.cols(3))),
+            colored(
+                t,
+                format::truncate(&tabs::project_name(tab), 21),
+                t.ref_name(t.branch())
+            )
+            .width(Length::Fixed(t.cols(22))),
             container(tab.head_label().map(|h| {
-                let head = format!("⎇ {}", format::truncate(&h, 22));
+                let head = format!("⎇ {}", format::truncate(&h, 30));
                 widgets::icon_text(t, &head, t.font_size, t.head(), Some(t.head()))
             }))
-            .width(Length::Fixed(t.cols(25))),
+            .width(Length::Fixed(t.cols(34))),
             // What is left of the window beside the columns before it.
             dim(
                 t,
-                format::truncate_front(&format::tilde(tab.repo.cwd()), 42)
+                format::truncate_front(&format::tilde(tab.repo.cwd()), 38)
             )
             .width(Length::Fill)
             .wrapping(iced::widget::text::Wrapping::None),
@@ -112,7 +122,7 @@ pub fn view<'a>(
         );
     }
     let header = row![
-        widgets::window_title(t, &t.title("SWITCH TAB"), accent),
+        widgets::window_title(t, &t.title("SWITCH WORKTREE"), accent),
         dim(t, format!("{} open", tabs.len())),
         space().width(Length::Fill),
         dim(

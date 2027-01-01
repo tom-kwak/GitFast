@@ -103,13 +103,11 @@ impl App {
             PromptCommand::Open(Some(path)) => self.update(Message::Open(path)),
             PromptCommand::CloseTab => self.close_tab(self.active),
             PromptCommand::SelectTab(i) => {
-                if i >= self.tabs.len() {
-                    self.flash(
-                        NoteKind::Error,
-                        format!("no tab {} — {} open", i + 1, self.tabs.len()),
-                    );
+                let open = self.projects().len();
+                if i >= open {
+                    self.flash(NoteKind::Error, format!("no tab {} — {open} open", i + 1));
                 }
-                self.select_tab(i)
+                self.select_project(i)
             }
             PromptCommand::Refresh => self.refresh_active(),
             PromptCommand::Settings => self.toggle_settings(),

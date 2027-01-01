@@ -13,6 +13,7 @@ use iced::advanced::{Clipboard, Layout, Shell, Widget, layout, mouse, overlay, r
 use iced::{Border, Color, Element, Event, Length, Rectangle, Renderer, Size, Theme, Vector};
 
 use super::virtual_list::SCROLLBAR;
+use crate::theme::{Tokens, style};
 
 /// How [`trailing`] draws the button.
 #[derive(Debug, Clone, Copy)]
@@ -44,6 +45,35 @@ pub fn trailing<'a, M: 'a>(
         lit: lit.into(),
         look,
     })
+}
+
+/// A row of a floating list with its `×`: part of the row, and only where
+/// the pointer or the keys are, since a column of them reads as a second
+/// list. The row leaves [`close_room`] at its right.
+pub fn closable<'a, M: Clone + 'a>(
+    t: &'a Tokens,
+    row: impl Into<Element<'a, M>>,
+    selected: bool,
+    hint: &str,
+    on_close: M,
+) -> Element<'a, M> {
+    let close = |color| super::icon_button(t, "×", color, hint, on_close.clone());
+    let (fill, hover) = style::floating_row_colors(t, selected);
+    let look = Look {
+        always: selected,
+        hover,
+        fill,
+        selected,
+        border: style::control_border(t, Color::TRANSPARENT, 0.0),
+        middle: None,
+    };
+    trailing(row, close(t.dim), close(t.fg), look)
+}
+
+/// The room of the `×` in a [`closable`] row.
+pub fn close_room<'a, M: 'a>(t: &Tokens) -> Element<'a, M> {
+    let width = t.glyph_width() + t.gap(8.0);
+    iced::widget::space().width(Length::Fixed(width)).into()
 }
 
 struct Trailing<'a, M> {

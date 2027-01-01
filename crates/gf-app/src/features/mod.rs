@@ -29,6 +29,7 @@ pub mod tab_switcher;
 pub mod tabs;
 pub mod terminal;
 pub mod toolbar;
+pub mod tree_menu;
 pub mod undo_list;
 pub mod welcome;
 pub mod worktrees;

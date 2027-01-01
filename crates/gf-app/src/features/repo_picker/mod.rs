@@ -279,6 +279,13 @@ impl State {
         s
     }
 
+    /// A tab was opened at `i`, moving the later ones along.
+    pub fn tab_inserted(&mut self, i: usize) {
+        for tab in self.entries.iter_mut().filter_map(|e| e.tab.as_mut()) {
+            *tab += usize::from(*tab >= i);
+        }
+    }
+
     /// Drops a forgotten entry, keeping the selection in place.
     pub fn forgotten(&mut self, path: &Path) {
         let Some(i) = self.entries.iter().position(|e| e.path == path) else {

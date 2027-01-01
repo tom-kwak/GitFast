@@ -380,7 +380,15 @@ impl App {
                 );
                 container(titles).width(Length::Fill).style(style::bar(t))
             }),
-            tabs::view(t, &self.tabs, self.active, self.tab_list.is_some(),).map(Message::Tabs)
+            tabs::view(
+                t,
+                &self.tabs,
+                &self.projects(),
+                self.active,
+                self.tab_list.is_some(),
+                self.tree_menu_view(t),
+            )
+            .map(Message::Tabs)
         ]
         .height(Length::Fill);
         if let Some(tab) = tab {
@@ -498,7 +506,7 @@ impl App {
             Some(Modal::Picker(picker)) => Some(picker.view(cx).map(Message::Picker)),
             Some(Modal::FindInFiles(find)) => Some(find.view(cx).map(Message::FindInFiles)),
             Some(Modal::Switcher(selected)) => Some(
-                tab_switcher::view(t, &self.tabs, &self.mru_order(), selected)
+                tab_switcher::view(t, &self.tabs, &self.projects(), &self.mru_order(), selected)
                     .map(Message::Switcher),
             ),
             Some(Modal::Rebase(editor)) => Some(editor.view(t).map(Message::RebaseEditor)),
@@ -586,7 +594,7 @@ impl App {
                     0.0
                 };
                 opaque(
-                    list.view(t, &self.tabs, self.active, above)
+                    list.view(t, &self.tabs, &self.projects(), self.active, above)
                         .map(Message::TabList),
                 )
             }

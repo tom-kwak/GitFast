@@ -132,6 +132,9 @@ impl App {
         if let Some(index) = active_path.as_deref().and_then(|path| self.tab_index(path)) {
             self.active = index;
         }
+        // Opening them is no use of them: a project behind shows its first
+        // worktree, not the one that happened to be opened last.
+        self.mru = tab_switcher::Mru::default();
         self.note_active();
         Task::batch(tasks)
     }
@@ -168,8 +171,8 @@ impl App {
         }
         self.dismiss_repo_overlays();
         let cwd = repo.cwd().to_path_buf();
-        let pin = self.push_tab(repo);
-        self.active = self.tabs.len() - 1;
+        let (i, pin) = self.push_tab(repo);
+        self.active = i;
         self.note_active();
         self.flash(
             NoteKind::Info,
@@ -185,12 +188,13 @@ impl App {
         if let Some(i) = self.tab_index(repo.cwd()) {
             return (i, Task::none());
         }
-        let pin = self.push_tab(repo);
-        (self.tabs.len() - 1, pin)
+        self.push_tab(repo)
     }
 
-    /// Puts a tab for `repo` at the end of the bar.
-    fn push_tab(&mut self, repo: Repository) -> Task<Message> {
+    /// Puts a tab for `repo` after the other worktrees of its repository (the
+    /// main one before them), or at the end; returns where it is. The active
+    /// tab stays active.
+    fn push_tab(&mut self, repo: Repository) -> (usize, Task<Message>) {
         let cwd = repo.cwd().to_path_buf();
         self.missing_recent_folders.remove(&cwd);
         let handle = repo.handle();
@@ -225,10 +229,53 @@ impl App {
         }
         // Histories saved before the copies were kept: protect them now.
         let pin = undoing::pin_undo_copies(&tab);
-        self.tabs.push(tab);
+        let same = |other: &RepoTab| other.repo.common_dir() == tab.repo.common_dir();
+        let i = if tab.repo.is_linked_worktree() {
+            self.tabs.iter().rposition(same).map(|last| last + 1)
+        } else {
+            self.tabs.iter().position(same)
+        };
+        let i = i.unwrap_or(self.tabs.len());
+        self.tabs.insert(i, tab);
+        if i + 1 < self.tabs.len() {
+            if self.active >= i {
+                self.active += 1;
+            }
+            // An agent may open it while the user picks from this.
+            if let Some(picker) = self.picker.as_mut() {
+                picker.tab_inserted(i);
+            }
+        }
+        // Or from this one, where a new project comes last.
+        if let Some(mut list) = self.tab_list.take() {
+            list.added(&self.tab_keys());
+            self.tab_list = Some(list);
+        }
         self.welcome_recent_scroll = Default::default();
         self.state.remember_repo(&cwd);
-        pin
+        (i, pin)
+    }
+
+    /// The tabs of the bar: the open worktrees, by repository.
+    pub(super) fn projects(&self) -> Vec<tabs::Project> {
+        let keys: Vec<_> = self.tabs.iter().map(|t| t.repo.common_dir()).collect();
+        tabs::projects(&keys, self.active, &self.mru_order())
+    }
+
+    /// The active tab's position in the bar.
+    pub(super) fn active_project(&self) -> usize {
+        let projects = self.projects();
+        let active = projects.iter().position(|p| p.trees.contains(&self.active));
+        active.unwrap_or(0)
+    }
+
+    /// Goes to the project at position `i` of the bar: to the worktree its
+    /// tab names.
+    pub(super) fn select_project(&mut self, i: usize) -> Task<Message> {
+        match self.projects().get(i) {
+            Some(project) => self.select_tab(project.shown),
+            None => Task::none(),
+        }
     }
 
     /// A pending repository open can switch tabs even while a modal is visible.
@@ -310,12 +357,12 @@ impl App {
 
     /// Scrolls the tab bar so the active tab is in view.
     fn reveal_active_tab(&self) -> Task<Message> {
-        let n = self.tabs.len();
+        let n = self.projects().len();
         if n < 2 {
             return Task::none();
         }
         #[allow(clippy::cast_precision_loss)]
-        let x = self.active as f32 / (n - 1) as f32;
+        let x = self.active_project() as f32 / (n - 1) as f32;
         operation::snap_to(
             tabs::BAR_ID,
             iced::widget::scrollable::RelativeOffset {
@@ -329,7 +376,7 @@ impl App {
     pub(super) fn cycle_tab(&mut self, back: bool) -> Task<Message> {
         let n = self.tabs.len();
         if n < 2 {
-            self.flash(NoteKind::Info, "only one tab open — ⌘O opens another");
+            self.flash(NoteKind::Info, "nothing else is open — ⌘O opens another");
             return Task::none();
         }
         self.switcher = Some(tab_switcher::step(self.switcher, n, back));
@@ -350,21 +397,26 @@ impl App {
         }
     }
 
-    fn tab_keys(&self) -> Vec<tab_list::Key> {
-        self.tabs.iter().map(tab_list::Key::of).collect()
+    /// The projects, in the order of the tab bar.
+    pub(super) fn tab_keys(&self) -> Vec<tab_list::Key> {
+        let projects = self.projects().into_iter();
+        projects
+            .map(|project| tab_list::Key::of(&self.tabs[project.shown]))
+            .collect()
     }
 
-    /// ⌘P / `▾ N tabs`: opens the tab dropdown, or closes it when open.
+    /// ⌘P / `▾ N tabs`: opens the list of tabs, or closes it when open.
     pub(super) fn toggle_tab_list(&mut self) -> Task<Message> {
         if self.tab_list.take().is_some() {
             return self.restore_focus();
         }
-        if self.tabs.len() < 2 {
-            self.flash(NoteKind::Info, "only one tab open — ⌘O opens another");
+        let keys = self.tab_keys();
+        if keys.len() < 2 {
+            self.flash(NoteKind::Info, "no other tab is open — ⌘O opens another");
             return Task::none();
         }
         self.menu = None;
-        self.tab_list = Some(tab_list::State::new(&self.tab_keys(), self.active));
+        self.tab_list = Some(tab_list::State::new(&keys, self.active_project()));
         operation::focus(tab_list::FILTER_ID)
     }
 
@@ -389,26 +441,29 @@ impl App {
             }
             tab_list::Message::Pick(i) => {
                 let close = self.close_tab_list();
-                Task::batch([close, self.select_tab(i)])
+                Task::batch([close, self.select_project(i)])
             }
-            tab_list::Message::CloseTab(i) => self.close_tab_from_list(i),
+            tab_list::Message::Close(i) => self.close_project_from_list(i),
             tab_list::Message::Dismiss => self.close_tab_list(),
         }
     }
 
-    /// Closes a tab from the dropdown; the dropdown stays open on the
-    /// remaining tabs (closes itself when one is left).
-    pub(super) fn close_tab_from_list(&mut self, i: usize) -> Task<Message> {
+    /// Closes the project at position `i` of the bar from the dropdown, which
+    /// stays open on the remaining ones (closes itself when one is left).
+    pub(super) fn close_project_from_list(&mut self, i: usize) -> Task<Message> {
+        let Some(project) = self.projects().into_iter().nth(i) else {
+            return Task::none();
+        };
         // A confirmation takes over from the dropdown.
-        let asks = self.tabs.get(i).is_some_and(|tab| {
-            !tab.terminal.running().is_empty() || !tab.unsaved_files().is_empty()
-        });
+        let asks = self.tabs[project.trees]
+            .iter()
+            .any(|tab| !tab.terminal.running().is_empty() || !tab.unsaved_files().is_empty());
         if asks {
             let close = self.close_tab_list();
-            return Task::batch([close, self.close_tab(i)]);
+            return Task::batch([close, self.close_project(project.shown)]);
         }
-        let task = self.close_tab(i);
-        if self.tabs.len() < 2 {
+        let task = self.close_project(project.shown);
+        if self.projects().len() < 2 {
             return Task::batch([task, self.close_tab_list()]);
         }
         let keys = self.tab_keys();
@@ -512,38 +567,69 @@ impl App {
         self.restore_focus()
     }
 
-    /// Moves the tab at `from` to position `to`, keeping the same tab
-    /// active; false when there is nothing to move.
-    fn shift_tab(&mut self, from: usize, to: usize) -> bool {
-        let n = self.tabs.len();
-        if from >= n || to >= n || from == to {
-            return false;
+    /// Moves the project at position `from` of the bar to `to`, with all its
+    /// worktrees (a drag, or ⌘⌥⇧[ / ⌘⌥⇧]). The same tab stays active.
+    pub(super) fn move_project(&mut self, from: usize, to: usize) -> Task<Message> {
+        let mut order = self.projects();
+        if from >= order.len() || to >= order.len() || from == to {
+            return Task::none();
         }
-        let tab = self.tabs.remove(from);
-        self.tabs.insert(to, tab);
-        self.active = tabs::index_after_move(self.active, from, to);
+        let active = self.active_tab().map(|t| t.repo.id());
+        let moved = order.remove(from);
+        order.insert(to, moved);
+        let mut old: Vec<_> = self.tabs.drain(..).map(Some).collect();
+        for project in order {
+            self.tabs
+                .extend(old[project.trees].iter_mut().filter_map(Option::take));
+        }
+        let position = self.tabs.iter().position(|t| Some(t.repo.id()) == active);
+        self.active = position.unwrap_or(0);
         // Overlays that list tabs by position would point at other tabs.
         self.switcher = None;
         self.tab_list = None;
-        true
-    }
-
-    /// A tab dragged in the tab bar or moved with ⌘⌥⇧[ / ⌘⌥⇧]: moves it
-    /// and remembers the order.
-    pub(super) fn move_tab(&mut self, from: usize, to: usize) -> Task<Message> {
-        if !self.shift_tab(from, to) {
-            return Task::none();
-        }
         self.reveal_active_tab()
     }
 
-    /// Closes tab `i`, asking first while a program runs in its terminals.
+    /// What to call the worktree of tab `i`: with its branch where the
+    /// project's name alone does not tell which one is meant.
+    fn tree_name(&self, i: usize) -> String {
+        let Some(tab) = self.tabs.get(i) else {
+            return String::new();
+        };
+        if tab.repo.is_linked_worktree() || self.siblings(i).len() > 1 {
+            tabs::title(tab, false)
+        } else {
+            tab.name()
+        }
+    }
+
+    /// The open worktrees of the project tab `i` belongs to, itself included.
+    fn siblings(&self, i: usize) -> Vec<RepoId> {
+        let Some(repo) = self.tabs.get(i).map(|t| t.repo.common_dir()) else {
+            return Vec::new();
+        };
+        let tabs = self.tabs.iter();
+        tabs.filter(|t| t.repo.common_dir() == repo)
+            .map(|t| t.repo.id())
+            .collect()
+    }
+
+    /// The `×` of the tab that shows worktree `i`: closes its whole project.
+    pub(super) fn close_project(&mut self, i: usize) -> Task<Message> {
+        match self.siblings(i) {
+            one if one.len() < 2 => self.close_tab(i),
+            all => self.close_tabs(all),
+        }
+    }
+
+    /// Closes the worktree of tab `i`, asking first while a program runs in
+    /// its terminals. The others of its project stay open.
     pub(super) fn close_tab(&mut self, i: usize) -> Task<Message> {
         let Some(tab) = self.tabs.get(i) else {
             return Task::none();
         };
         let running = tab.terminal.running();
-        let unsaved = tab.unsaved_files();
+        let unsaved = self.unsaved_files_of(i);
         if running.is_empty() && unsaved.is_empty() {
             return self.drop_tab(i);
         }
@@ -554,14 +640,20 @@ impl App {
         if !running.is_empty() {
             body.push(format!(
                 "Still running in {}: {}",
-                tab.name(),
+                self.tree_name(i),
                 running.join(", ")
             ));
-            body.push("Closing the tab stops it.".to_owned());
+            body.push("Closing it stops that.".to_owned());
         }
         let repo = tab.repo.id();
+        let title = if self.siblings(i).len() > 1 {
+            body.push("The folder and the branch stay.".to_owned());
+            "Close worktree"
+        } else {
+            "Close tab"
+        };
         self.confirm(Confirm::delete(
-            "Close tab",
+            title,
             body,
             "Close",
             Purpose::CloseTab(repo),
@@ -578,36 +670,73 @@ impl App {
 
     /// Closes tab `i` and its shells without asking.
     pub(super) fn drop_tab(&mut self, i: usize) -> Task<Message> {
-        let Some(name) = self.tabs.get(i).map(|t| t.name()) else {
+        if i >= self.tabs.len() {
             return Task::none();
-        };
+        }
+        let name = self.tree_name(i);
         self.drop_tab_noting(i, format!("closed {name} — reopen from Recent or ⌘O"))
     }
 
     /// [`Self::drop_tab`] that flashes `note` once it is closed.
     pub(super) fn drop_tab_noting(&mut self, i: usize, note: String) -> Task<Message> {
-        if i >= self.tabs.len() {
-            return Task::none();
+        match self.tabs.get(i).map(|t| t.repo.id()) {
+            Some(id) => self.remove_tabs(&[id], note),
+            None => Task::none(),
         }
-        if i == self.active {
+    }
+
+    /// The tab to show once those of `closing` are gone: the one shown now if
+    /// it stays, else the one used last in its project, else in the nearest
+    /// project to the left, else to the right.
+    fn tab_after(&self, closing: &[RepoId]) -> Option<RepoId> {
+        let id = |i: usize| self.tabs[i].repo.id();
+        let stays = |i: &usize| !closing.contains(&id(*i));
+        if self.active < self.tabs.len() && stays(&self.active) {
+            return Some(id(self.active));
+        }
+        let (projects, here) = (self.projects(), self.active_project());
+        let order = self.mru_order();
+        let left = (0..projects.len().min(here + 1)).rev();
+        left.chain(here + 1..projects.len())
+            .find_map(|p| {
+                let trees = &projects[p].trees;
+                order.iter().find(|i| trees.contains(*i) && stays(i))
+            })
+            .map(|i| id(*i))
+    }
+
+    /// Closes the tabs of `closing` and their shells without asking.
+    fn remove_tabs(&mut self, closing: &[RepoId], note: String) -> Task<Message> {
+        let next = self.tab_after(closing);
+        let moves = self.active_tab().map(|t| t.repo.id()) != next;
+        if moves {
             self.dismiss_repo_overlays();
         }
-        let closed = self.tabs.remove(i);
-        let git_dir = &closed.repo.handle().git_dir;
-        if self
-            .checkouts
-            .get(git_dir)
-            .is_some_and(|c| c.phase != CheckoutPhase::Running)
-        {
-            self.checkouts.remove(git_dir);
+        let (closed, kept) = std::mem::take(&mut self.tabs)
+            .into_iter()
+            .partition::<Vec<_>, _>(|t| closing.contains(&t.repo.id()));
+        self.tabs = kept;
+        for tab in closed {
+            let git_dir = &tab.repo.handle().git_dir;
+            if self
+                .checkouts
+                .get(git_dir)
+                .is_some_and(|c| c.phase != CheckoutPhase::Running)
+            {
+                self.checkouts.remove(git_dir);
+            }
         }
-        if self.active > i || self.active >= self.tabs.len() {
-            self.active = self.active.saturating_sub(1);
-        }
+        let position = self.tabs.iter().position(|t| Some(t.repo.id()) == next);
+        self.active = position.unwrap_or(0);
         // The tab now shown counts as used (⌃⇥ order).
         self.note_active();
         self.flash(NoteKind::Info, note);
+        let shown = match next.filter(|_| moves) {
+            Some(id) => Task::batch([self.reveal_active_tab(), self.request_worktrees(id)]),
+            None => Task::none(),
+        };
         Task::batch([
+            shown,
             self.tab_requests_shown(),
             self.files_shown(),
             self.restore_focus(),
@@ -619,7 +748,10 @@ impl App {
 /// What a tab's right-click menu does with its tab.
 #[derive(Debug, Clone, Copy, PartialEq, Eq)]
 pub enum TabAction {
+    /// The worktree the tab shows.
     Close,
+    /// Every open worktree of the tab.
+    CloseProject,
     CloseOthers,
     CloseRight,
     CopyPath,
@@ -640,10 +772,36 @@ pub(super) fn reveal(path: PathBuf) -> Task<Message> {
     )
 }
 
-/// The menu of tab `i` of `count`; `active`: it is the tab shown.
-fn tab_menu(name: String, repo: RepoId, i: usize, count: usize, active: bool) -> Menu<Message> {
-    let on = |a| Message::TabAction(repo, a);
-    let mut close = Entry::item('w', "close", "close this tab", on(TabAction::Close));
+/// The tab a right-click menu is for.
+#[derive(Debug, Clone)]
+struct Clicked {
+    /// The worktree it shows.
+    name: String,
+    branch: Option<String>,
+    repo: RepoId,
+    /// How many worktrees of its project are open.
+    trees: usize,
+    /// Its position in the tab bar, and how many tabs there are.
+    at: usize,
+    of: usize,
+    active: bool,
+}
+
+/// The folder commands are for the worktree the tab shows; what closes says
+/// whether it is that one or the whole project.
+fn tab_menu(tab: Clicked) -> Menu<Message> {
+    let on = |a| Message::TabAction(tab.repo, a);
+    let grouped = tab.trees > 1;
+    let (label, hint) = if grouped {
+        let branch = tab.branch.as_deref().unwrap_or("this worktree");
+        (
+            format!("close {}", widgets::format::truncate(branch, 30)),
+            "close this worktree only · its folder and branch stay",
+        )
+    } else {
+        ("close".to_owned(), "close this tab")
+    };
+    let mut close = Entry::item('w', label, hint, on(TabAction::Close));
     let mut editor = Entry::item(
         'x',
         context_menu::OPEN_IN_EDITOR,
@@ -651,7 +809,7 @@ fn tab_menu(name: String, repo: RepoId, i: usize, count: usize, active: bool) ->
         on(TabAction::Editor),
     );
     // The keys work on the tab shown only.
-    if active {
+    if tab.active {
         close = close.shortcut("⌘W");
         editor = editor.shortcut("⌘⇧A");
     }
@@ -672,24 +830,32 @@ fn tab_menu(name: String, repo: RepoId, i: usize, count: usize, active: bool) ->
         Entry::Separator,
         close,
     ];
-    if count > 1 {
+    if grouped {
+        entries.push(Entry::item(
+            'p',
+            format!("close project ({} worktrees)", tab.trees),
+            "close every open worktree of this tab · folders and branches stay",
+            on(TabAction::CloseProject),
+        ));
+    }
+    if tab.of > 1 {
         entries.push(Entry::item(
             'o',
-            "close others",
+            "close other projects",
             "close every tab but this one",
             on(TabAction::CloseOthers),
         ));
     }
-    if i + 1 < count {
+    if tab.at + 1 < tab.of {
         entries.push(Entry::item(
             'r',
-            "close tabs to the right",
+            "close projects to the right",
             "close the tabs after this one",
             on(TabAction::CloseRight),
         ));
     }
     Menu {
-        title: name,
+        title: tab.name,
         entries,
     }
 }
@@ -700,13 +866,18 @@ impl App {
         let Some(tab) = self.tabs.get(i) else {
             return Task::none();
         };
-        let menu = tab_menu(
-            tab.name(),
-            tab.repo.id(),
-            i,
-            self.tabs.len(),
-            i == self.active,
-        );
+        let projects = self.projects();
+        let at = projects.iter().position(|p| p.trees.contains(&i));
+        let at = at.unwrap_or_default();
+        let menu = tab_menu(Clicked {
+            name: self.tree_name(i),
+            branch: tab.head_label(),
+            repo: tab.repo.id(),
+            trees: projects.get(at).map_or(1, |p| p.trees.len()),
+            at,
+            of: projects.len(),
+            active: i == self.active,
+        });
         self.open_menu(menu)
     }
 
@@ -718,15 +889,18 @@ impl App {
         let ids = |tabs: &[RepoTab]| tabs.iter().map(|t| t.repo.id()).collect::<Vec<_>>();
         match action {
             TabAction::Close => self.close_tab(i),
+            TabAction::CloseProject => self.close_project(i),
             TabAction::CloseOthers => {
-                let others = ids(&self.tabs)
-                    .into_iter()
-                    .filter(|id| id != repo)
-                    .collect();
+                let own = self.siblings(i);
+                let mut others = ids(&self.tabs);
+                others.retain(|id| !own.contains(id));
                 self.close_tabs(others)
             }
             TabAction::CloseRight => {
-                let right = ids(&self.tabs[i + 1..]);
+                let projects = self.projects();
+                let project = projects.iter().find(|p| p.trees.contains(&i));
+                let from = project.map_or(i + 1, |p| p.trees.end);
+                let right = ids(&self.tabs[from..]);
                 self.close_tabs(right)
             }
             TabAction::CopyPath => {
@@ -745,73 +919,80 @@ impl App {
     /// close at once; otherwise one confirmation covers them all, so
     /// cancelling it leaves every tab open.
     pub(super) fn close_tabs(&mut self, repos: Vec<RepoId>) -> Task<Message> {
-        let closing: Vec<_> = self
-            .tabs
-            .iter()
-            .filter(|t| repos.contains(&t.repo.id()))
+        let closing: Vec<_> = (0..self.tabs.len())
+            .filter(|i| repos.contains(&self.tabs[*i].repo.id()))
+            .map(|i| {
+                let running = self.tabs[i].terminal.running();
+                (self.tree_name(i), running, self.unsaved_files_of(i))
+            })
             .collect();
         let mut body: Vec<String> = closing
             .iter()
-            .filter(|t| !t.terminal.running().is_empty())
-            .map(|t| {
-                format!(
-                    "Still running in {}: {}",
-                    t.name(),
-                    t.terminal.running().join(", ")
-                )
-            })
+            .filter(|(_, running, _)| !running.is_empty())
+            .map(|(name, running, _)| format!("Still running in {name}: {}", running.join(", ")))
             .collect();
         let running = !body.is_empty();
-        body.extend(closing.iter().flat_map(|t| {
-            let files = t.unsaved_files().into_iter();
-            files.map(|file| format!("Not saved in {}: edits to {file}", t.name()))
+        body.extend(closing.iter().flat_map(|(name, _, files)| {
+            let files = files.iter();
+            files.map(move |file| format!("Not saved in {name}: edits to {file}"))
         }));
         if body.is_empty() {
             return self.drop_tabs(&repos);
         }
-        let idle: Vec<String> = closing
+        let idle: Vec<&str> = closing
             .iter()
-            .filter(|t| t.terminal.running().is_empty() && t.unsaved_files().is_empty())
-            .map(|t| t.name())
+            .filter(|(_, running, files)| running.is_empty() && files.is_empty())
+            .map(|(name, ..)| name.as_str())
             .collect();
         if !idle.is_empty() {
             body.push(format!("Also closes: {}", idle.join(", ")));
         }
         body.push(
             if running {
-                "Closing the tabs stops them."
+                "Closing them stops what runs."
             } else {
-                "Closing the tabs discards the edits."
+                "Closing them discards the edits."
             }
             .to_owned(),
         );
+        let title = if self.one_project(&repos).is_some() {
+            body.push("The folders and the branches stay.".to_owned());
+            "Close project"
+        } else {
+            "Close tabs"
+        };
         self.confirm(Confirm::delete(
-            "Close tabs",
+            title,
             body,
             "Close",
             Purpose::CloseTabs(repos),
         ))
     }
 
+    /// The name of the project all of `repos` belong to, if it is one.
+    fn one_project(&self, repos: &[RepoId]) -> Option<String> {
+        let mut tabs = self.tabs.iter().filter(|t| repos.contains(&t.repo.id()));
+        let first = tabs.next()?;
+        let same = tabs.all(|t| t.repo.common_dir() == first.repo.common_dir());
+        same.then(|| tabs::project_name(first))
+    }
+
     /// Closes the tabs of `repos` without asking, wherever they are now.
     pub(super) fn drop_tabs(&mut self, repos: &[RepoId]) -> Task<Message> {
-        let note = match repos.len() {
-            0 => return Task::none(),
-            1 => None,
-            n => Some(format!("closed {n} tabs — reopen from Recent or ⌘O")),
-        };
-        let tasks: Vec<_> = repos
-            .iter()
-            .filter_map(|id| self.tabs.iter().position(|t| &t.repo.id() == id))
-            .collect::<Vec<_>>()
-            .into_iter()
-            .rev()
-            .map(|i| match &note {
-                Some(note) => self.drop_tab_noting(i, note.clone()),
-                None => self.drop_tab(i),
-            })
+        let open: Vec<usize> = (0..self.tabs.len())
+            .filter(|i| repos.contains(&self.tabs[*i].repo.id()))
             .collect();
-        Task::batch(tasks)
+        let what = match (open.as_slice(), self.one_project(repos)) {
+            ([], _) => return Task::none(),
+            ([one], _) => self.tree_name(*one),
+            (trees, Some(project)) => format!("{project} ({} worktrees)", trees.len()),
+            (trees, None) => {
+                let projects = self.projects().into_iter();
+                let closed = projects.filter(|p| trees.iter().any(|i| p.trees.contains(i)));
+                format!("{} projects", closed.count())
+            }
+        };
+        self.remove_tabs(repos, format!("closed {what} — reopen from Recent or ⌘O"))
     }
 }
 
@@ -858,14 +1039,24 @@ mod tests {
 
     #[test]
     fn a_tabs_menu_offers_only_the_closes_that_close_something() {
-        let repo = RepoId::default();
-        let name = || "gf".to_owned();
-        assert_eq!(keys(&tab_menu(name(), repo, 0, 1, true)), "yfxw");
-        assert_eq!(keys(&tab_menu(name(), repo, 0, 3, true)), "yfxwor");
-        assert_eq!(keys(&tab_menu(name(), repo, 2, 3, false)), "yfxwo");
+        let menu = |at, of, trees, active| {
+            tab_menu(Clicked {
+                name: "gf".to_owned(),
+                branch: Some("feat/a".to_owned()),
+                repo: RepoId::default(),
+                trees,
+                at,
+                of,
+                active,
+            })
+        };
+        assert_eq!(keys(&menu(0, 1, 1, true)), "yfxw");
+        assert_eq!(keys(&menu(0, 3, 1, true)), "yfxwor");
+        assert_eq!(keys(&menu(2, 3, 1, false)), "yfxwo");
+        assert_eq!(keys(&menu(0, 1, 2, true)), "yfxwp");
         // The keys work on the tab shown, so only its menu names them.
         let shortcuts = |active| {
-            tab_menu(name(), repo, 0, 2, active)
+            menu(0, 2, 1, active)
                 .entries
                 .iter()
                 .filter(|e| {
@@ -903,12 +1094,12 @@ mod tests {
         let _ = ui.right_click("2:").await;
         let menu = ui.app.menu.as_ref().expect("the tab's menu");
         assert_eq!(menu.title(), ui.app.tabs[1].name());
-        let _ = ui.click("close tabs to the right").await;
+        let _ = ui.click("close projects to the right").await;
         assert_eq!(ui.app.tabs.len(), 2);
         assert_eq!(ui.app.tabs[1].repo.id(), second, "the third went");
 
         let _ = ui.right_click("2:").await;
-        let _ = ui.click("close others").await;
+        let _ = ui.click("close other projects").await;
         assert_eq!(ui.app.tabs.len(), 1);
         assert_eq!(ui.app.tabs[0].repo.id(), second);
         assert_eq!(ui.app.active, 0);

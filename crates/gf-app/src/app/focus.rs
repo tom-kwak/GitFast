@@ -203,6 +203,7 @@ impl App {
             && self.menu.is_none()
             && self.tab_list.is_none()
             && self.undo_list.is_none()
+            && self.tree_menu.is_none()
     }
 
     /// The shell has the keyboard: it was clicked (or opened) last, is on
@@ -466,6 +467,9 @@ impl App {
         if self.dialog.is_none() && self.tab_list.is_some() {
             return self.tab_list_key(k);
         }
+        if self.tree_menu.is_some() {
+            return self.tree_menu_key(k);
+        }
         if self.dialog.is_none() && self.undo_list.is_some() {
             return self.undo_list_key(k);
         }
@@ -669,7 +673,7 @@ impl App {
     /// Keys while the tab dropdown is open: the filter keeps typing;
     /// ↑/↓/PgUp/PgDn/⏎, ⌘W, ⌘1–9, ⌘P and Esc drive the list.
     fn tab_list_key(&mut self, k: KeyInput) -> Task<Message> {
-        let keys: Vec<tab_list::Key> = self.tabs.iter().map(tab_list::Key::of).collect();
+        let keys = self.tab_keys();
         let Some(list) = self.tab_list.as_mut() else {
             return Task::none();
         };
@@ -700,11 +704,13 @@ impl App {
                 }
             }
             Some(Shortcut::CloseTab) => match list.selected() {
-                Some(i) => self.close_tab_from_list(i),
+                Some(i) => self.close_project_from_list(i),
                 None => Task::none(),
             },
             Some(Shortcut::SelectTab(i)) => {
-                self.update(Message::TabList(tab_list::Message::Pick(i)))
+                // The position in the tab bar, as the list writes it.
+                let close = self.close_tab_list();
+                Task::batch([close, self.select_project(i)])
             }
             Some(s @ (Shortcut::TabList | Shortcut::Open | Shortcut::Quit)) => self.on_shortcut(s),
             _ => Task::none(),

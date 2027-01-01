@@ -71,6 +71,8 @@ mod permission_watch;
 mod persist;
 #[cfg(test)]
 mod persist_tests;
+#[cfg(test)]
+mod project_tabs_tests;
 mod prompt_commands;
 mod quit;
 #[cfg(test)]
@@ -88,6 +90,7 @@ mod roles;
 mod settings;
 pub mod stall;
 mod terminals;
+mod tree_menu;
 #[cfg(test)]
 mod ui_sweep;
 mod undoing;
@@ -691,6 +694,8 @@ pub struct App {
     tab_list: Option<tab_list::State>,
     /// The undo history list, when open.
     undo_list: Option<crate::features::undo_list::State>,
+    /// The list of worktrees under a tab.
+    tree_menu: Option<crate::features::tree_menu::State>,
     /// Open action menu (right-click / `actions ▾`).
     menu: Option<context_menu::State<Message>>,
     /// The window has the menu bar (macOS has the menus itself).
@@ -879,6 +884,7 @@ impl App {
             mru: tab_switcher::Mru::default(),
             switcher: None,
             tab_list: None,
+            tree_menu: None,
             undo_list: None,
             menu: None,
             menus_in_window: crate::platform::menu::IN_WINDOW && !cfg!(test),
@@ -1059,6 +1065,7 @@ impl App {
         for tab in &mut self.tabs {
             tab.settle_opened_tabs();
         }
+        self.settle_tree_menu();
         let task = Task::batch([
             task,
             self.continue_left_agents(),
@@ -1093,13 +1100,18 @@ impl App {
     fn handle(&mut self, message: Message) -> Task<Message> {
         match message {
             Message::Tabs(m) => match m {
-                tabs::Message::Select(i) => self.select_tab(i),
-                tabs::Message::Close(i) => self.close_tab(i),
+                tabs::Message::Select(i) => {
+                    self.tree_menu = None;
+                    self.select_tab(i)
+                }
+                tabs::Message::Trees(i) => self.toggle_tree_menu(i),
+                tabs::Message::Tree(m) => self.on_tree_menu(m),
+                tabs::Message::Close(i) => self.close_project(i),
                 tabs::Message::Menu(i) => self.tab_menu(i),
                 tabs::Message::Open => self.update(Message::OpenPicker),
                 tabs::Message::Settings => self.toggle_settings(),
                 tabs::Message::List => self.toggle_tab_list(),
-                tabs::Message::Moved(from, to) => self.move_tab(from, to),
+                tabs::Message::Moved(from, to) => self.move_project(from, to),
             },
             Message::TabAction(repo, action) => self.on_tab_action(&repo, action),
             Message::Toolbar(m) => self.on_toolbar(m),
@@ -2181,20 +2193,21 @@ impl App {
             Shortcut::Undo => self.undo_steps(false, 1),
             Shortcut::Redo => self.undo_steps(true, 1),
             Shortcut::PrevTab | Shortcut::NextTab => {
-                let n = self.tabs.len();
+                let n = self.projects().len();
                 if n < 2 {
                     return Task::none();
                 }
                 let by = if k == Shortcut::PrevTab { n - 1 } else { 1 };
-                self.select_tab((self.active + by) % n)
+                self.select_project((self.active_project() + by) % n)
             }
             Shortcut::MoveTab { right } => {
+                let from = self.active_project();
                 let to = if right {
-                    self.active + 1
+                    from + 1
                 } else {
-                    self.active.wrapping_sub(1)
+                    from.wrapping_sub(1)
                 };
-                self.move_tab(self.active, to)
+                self.move_project(from, to)
             }
             Shortcut::MoveOpenedTab { right } => {
                 if let Some(tab) = self.active_tab_mut() {
@@ -2205,7 +2218,7 @@ impl App {
             Shortcut::CloseTab => self.close_tab(self.active),
             Shortcut::Refresh => self.refresh_active(),
             Shortcut::OpenInEditor => self.open_repo_in_editor(),
-            Shortcut::SelectTab(i) => self.select_tab(i),
+            Shortcut::SelectTab(i) => self.select_project(i),
             Shortcut::FocusPrompt => self.focus_prompt(),
             Shortcut::ToggleRefs => {
                 self.state.layout.show_refs = !self.state.layout.show_refs;
