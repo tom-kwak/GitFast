@@ -319,6 +319,9 @@ pub struct Session {
     /// When `foreground` or `title_busy` last changed: how long an agent
     /// whose hooks have not said a word is in its state.
     quiet_since: Instant,
+    /// Where its agent worked when the linked worktree holding that was seen
+    /// to be removed.
+    gone_folder: Option<PathBuf>,
     /// Output it printed while another shell was shown.
     unseen: bool,
     last_output: Option<Instant>,
@@ -1488,6 +1491,7 @@ impl State {
                         asked: None,
                         foreground,
                         quiet_since: Instant::now(),
+                        gone_folder: None,
                         unseen: false,
                         last_output: None,
                         last_sign: Instant::now(),
@@ -2666,6 +2670,32 @@ impl State {
         self.sessions
             .iter()
             .filter_map(|s| Some((s.id, s.agent.as_ref()?, s.agent_folder())))
+    }
+
+    /// The shells with an agent, named or not, and the folder each works in.
+    pub fn agent_folders(&self) -> impl Iterator<Item = (u64, PathBuf)> {
+        self.sessions
+            .iter()
+            .filter(|s| s.agent.is_some() || s.agent_program().is_some())
+            .map(|s| (s.id, s.agent_folder()))
+    }
+
+    /// Takes whether `folder`, where the agent of shell `id` works, went with
+    /// its worktree.
+    pub fn set_folder_gone(&mut self, id: u64, folder: PathBuf, gone: bool) {
+        if let Some(s) = self.sessions.iter_mut().find(|s| s.id == id) {
+            s.gone_folder = gone.then_some(folder);
+        }
+    }
+
+    /// The shells whose agent works in a removed worktree and has nothing left to do:
+    /// it rests at its prompt, with nothing of the user's typed into it.
+    pub fn done_in_gone_folder(&self) -> impl Iterator<Item = u64> {
+        self.sessions
+            .iter()
+            .filter(|s| s.gone_folder.as_ref() == Some(&s.agent_folder()))
+            .filter(|s| s.at_prompt() && !self.has_draft(s.id))
+            .map(|s| s.id)
     }
 
     /// The shells with an agent that has not named its session yet: the

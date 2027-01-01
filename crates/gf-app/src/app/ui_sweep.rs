@@ -4821,6 +4821,62 @@ fn a_removed_worktree_keeps_its_tab_while_its_terminal_runs_a_program() {
     });
 }
 
+/// An agent that removed its own worktree would run on in a shell no view
+/// leads to: once it rests, gf closes the shell, and the tree's tab with it.
+/// Its shell may be the tree's own, or one of another tree that it left.
+#[cfg(unix)]
+#[test]
+fn an_agent_whose_worktree_is_removed_is_closed_once_it_rests() {
+    let runtime = tokio::runtime::Runtime::new().expect("runtime");
+    let _entered = runtime.enter();
+    pollster::block_on(async {
+        for own_tab in [false, true] {
+            let mut ui = Ui::open().await;
+            ui.measure = false;
+            let folder = tempfile::tempdir().expect("worktree parent");
+            let path = folder
+                .path()
+                .canonicalize()
+                .map(gf_test_support::without_verbatim_prefix)
+                .expect("worktree parent path")
+                .join("wt");
+            let wt = path.to_str().expect("path").to_owned();
+            ui.fixture
+                .repo
+                .git(&["worktree", "add", "-q", &wt, "feature"]);
+            // gf sees the tree while it is there, as its watcher would have it.
+            let _ = ui.send(Message::Key(Shortcut::Refresh)).await;
+            if own_tab {
+                let _ = ui.send(Message::Open(path.clone())).await;
+            }
+            let tab = usize::from(own_tab);
+            let _ = ui.send(Message::Key(Shortcut::ToggleTerminal)).await;
+            let shell = ui.app.tabs[tab].terminal.id().expect("shell started");
+            start_sleep(&mut ui, shell).await;
+            let hook = |event: &str| {
+                Message::Agent(gf_agent::transport::Envelope {
+                    provider: "claude".into(),
+                    terminal: Some(shell.to_string()),
+                    sent: None,
+                    payload: format!(
+                        r#"{{"session_id":"s","cwd":"{wt}","hook_event_name":"{event}"}}"#
+                    )
+                    .into_bytes(),
+                })
+            };
+            let _ = ui.send(hook("UserPromptSubmit")).await;
+            let _ = ui.send(Message::Tabs(tabs::Message::Select(0))).await;
+            ui.fixture.repo.git(&["worktree", "remove", "--force", &wt]);
+            let _ = ui.send(Message::Key(Shortcut::Refresh)).await;
+            assert!(ui.app.tabs[tab].terminal.owns(shell), "still at work there");
+            let _ = ui.send(hook("Stop")).await;
+            assert_eq!(ui.app.tabs.len(), 1, "own tab: {own_tab}");
+            assert!(!ui.app.tabs[0].terminal.owns(shell), "own tab: {own_tab}");
+            assert!(ui.app.agent_cards.is_empty());
+        }
+    });
+}
+
 /// The first target whose press sends exactly `wanted`.
 fn target_sending(ui: &Ui, label: &str, wanted: &Message) -> Target {
     let wanted = format!("{wanted:?}");
