@@ -285,7 +285,7 @@ fn a_new_run_reconstructs_how_an_unchanged_session_is_paid_for() {
 }
 
 #[test]
-fn copilot_tells_the_time_alone() {
+fn copilot_tells_the_time_and_tokens() {
     let line = |clock: &str, kind: &str| json!({"type": kind, "timestamp": at(clock)});
     let mut log = Log::new(
         "copilot",
@@ -293,6 +293,17 @@ fn copilot_tells_the_time_alone() {
             line("10:00:00", "session.start"),
             line("10:01:00", "user.message"),
             line("10:01:30", "assistant.turn_end"),
+            json!({"type": "session.usage_record", "timestamp": at("10:01:31"),
+            "data": {"usage": {
+                "model": "gpt-6-luna",
+                "copilotUsage": {"tokenDetails": [
+                    {"tokenType": "input", "tokenCount": 40},
+                    {"tokenType": "cache_read", "tokenCount": 800},
+                    {"tokenType": "cache_write", "tokenCount": 50},
+                    {"tokenType": "cache_write_1h", "tokenCount": 10},
+                    {"tokenType": "output", "tokenCount": 10}
+                ]}
+            }}}),
             line("10:40:00", "hook.start"),
             line("10:50:00", "session.shutdown"),
         ],
@@ -300,8 +311,39 @@ fn copilot_tells_the_time_alone() {
     let usage = log.usage();
     assert_eq!(
         (usage.worked_ms, usage.tokens, usage.cost_nanos),
-        (30_000, 0, None)
+        (31_000, 910, Some(25_250))
     );
+}
+
+#[test]
+fn copilot_shutdown_is_an_absolute_total_and_resume_goes_on() {
+    let record = |clock: &str, input: u64, output: u64| {
+        json!({"type": "session.usage_record", "timestamp": at(clock),
+            "data": {"usage": {"model": "gpt-6-luna",
+                "inputTokens": input, "outputTokens": output}}})
+    };
+    let mut log = Log::new(
+        "copilot",
+        &[
+            json!({"type": "user.message", "timestamp": at("10:00:00")}),
+            record("10:00:01", 10, 1),
+            json!({"type": "session.shutdown", "timestamp": at("10:00:02"),
+            "data": {"accountingSnapshot": {
+                "modelMetrics": {"gpt-6-luna": {
+                    "tokenDetails": {
+                        "input": {"tokenCount": 20},
+                        "output": {"tokenCount": 2}
+                    }
+                }}
+            }}}),
+        ],
+    );
+    let usage = log.usage();
+    assert_eq!((usage.tokens, usage.cost_nanos), (22, Some(3_000)));
+
+    log.add("s.jsonl", &[record("10:10:01", 5, 1)]);
+    let usage = log.read(Some(&usage)).expect("resumed");
+    assert_eq!((usage.tokens, usage.cost_nanos), (28, Some(4_000)));
 }
 
 #[test]

@@ -8,8 +8,9 @@
 //!   own in `<session>/subagents/`.
 //! - Codex: `token_count` carries the sum so far, and comes again without a
 //!   new request.
-//! - Copilot: what it used is written only as it quits, so only the time is
-//!   read.
+//! - Copilot: each API call has a usage record, and quitting writes a
+//!   cumulative snapshot. The snapshot replaces earlier records; a resumed
+//!   session can then add more calls.
 //!
 //! Everything is counted from the file, never added up by gf: reading twice,
 //! or in two gfs, cannot count twice.
@@ -335,26 +336,168 @@ impl Tally {
     }
 
     fn copilot(&mut self, line: &[u8]) {
-        let Ok(line) = serde_json::from_slice::<Line>(line) else {
+        let Ok(line) = serde_json::from_slice::<CopilotLine>(line) else {
             return;
         };
         let at = self.at(line.timestamp.as_deref());
         match line.kind.as_deref() {
             Some("user.message") => self.begin(at),
             // Others, as of hooks, also come between the turns.
-            Some(kind) if kind.starts_with("assistant.") || kind.starts_with("tool.") => {
+            Some(kind)
+                if kind.starts_with("assistant.")
+                    || kind.starts_with("tool.")
+                    || kind == "session.usage_record" =>
+            {
                 self.go_on(at);
             }
             _ => {}
+        }
+        if let Some(data) = line.data {
+            if let Some(usage) = data.usage {
+                let tokens = usage.tokens();
+                self.tokens += tokens.total();
+                self.cost_nanos += self.price(&usage.model, &tokens);
+            }
+            if let Some(snapshot) = data.accounting_snapshot {
+                self.copilot_snapshot(snapshot);
+            }
+        }
+    }
+
+    fn copilot_snapshot(&mut self, snapshot: CopilotAccountingSnapshot) {
+        self.tokens = 0;
+        self.cost_nanos = 0;
+        self.unpriced = false;
+        if snapshot.model_metrics.is_empty() {
+            let tokens = snapshot.token_details.tokens();
+            self.tokens = tokens.total();
+            self.unpriced = self.tokens > 0;
+            return;
+        }
+        for (model, metric) in snapshot.model_metrics {
+            let tokens = metric.token_details.tokens();
+            self.tokens += tokens.total();
+            self.cost_nanos += self.price(&model, &tokens);
         }
     }
 }
 
 #[derive(Debug, Deserialize)]
-struct Line {
+struct CopilotLine {
     #[serde(rename = "type")]
     kind: Option<String>,
     timestamp: Option<String>,
+    data: Option<CopilotData>,
+}
+
+#[derive(Debug, Deserialize)]
+#[serde(rename_all = "camelCase")]
+struct CopilotData {
+    usage: Option<CopilotUsage>,
+    accounting_snapshot: Option<CopilotAccountingSnapshot>,
+}
+
+#[derive(Debug, Deserialize)]
+#[serde(rename_all = "camelCase")]
+struct CopilotUsage {
+    #[serde(default)]
+    model: String,
+    #[serde(default)]
+    input_tokens: u64,
+    #[serde(default)]
+    cache_read_tokens: u64,
+    #[serde(default)]
+    cache_write_tokens: u64,
+    #[serde(default)]
+    output_tokens: u64,
+    #[serde(default)]
+    copilot_usage: CopilotTokenUsage,
+}
+
+impl CopilotUsage {
+    fn tokens(&self) -> Tokens {
+        if !self.copilot_usage.token_details.is_empty() {
+            CopilotTokenDetails::from_list(&self.copilot_usage.token_details).tokens()
+        } else {
+            Tokens {
+                fresh: self
+                    .input_tokens
+                    .saturating_sub(self.cache_read_tokens + self.cache_write_tokens),
+                cache_read: self.cache_read_tokens,
+                cache_write: self.cache_write_tokens,
+                cache_write_long: 0,
+                output: self.output_tokens,
+            }
+        }
+    }
+}
+
+#[derive(Debug, Default, Deserialize)]
+#[serde(rename_all = "camelCase")]
+struct CopilotTokenUsage {
+    #[serde(default)]
+    token_details: Vec<CopilotTokenDetail>,
+}
+
+#[derive(Debug, Deserialize)]
+#[serde(rename_all = "camelCase")]
+struct CopilotTokenDetail {
+    #[serde(default)]
+    token_type: String,
+    #[serde(default)]
+    token_count: u64,
+}
+
+#[derive(Debug, Default, Deserialize)]
+#[serde(rename_all = "camelCase")]
+struct CopilotAccountingSnapshot {
+    #[serde(default)]
+    model_metrics: HashMap<String, CopilotModelMetric>,
+    #[serde(default)]
+    token_details: CopilotTokenDetails,
+}
+
+#[derive(Debug, Deserialize)]
+#[serde(rename_all = "camelCase")]
+struct CopilotModelMetric {
+    #[serde(default)]
+    token_details: CopilotTokenDetails,
+}
+
+#[derive(Debug, Default, Deserialize)]
+struct CopilotTokenDetails(HashMap<String, CopilotTokenCount>);
+
+impl CopilotTokenDetails {
+    fn from_list(details: &[CopilotTokenDetail]) -> Self {
+        let mut counts = HashMap::new();
+        for detail in details {
+            counts.insert(
+                detail.token_type.clone(),
+                CopilotTokenCount {
+                    token_count: detail.token_count,
+                },
+            );
+        }
+        Self(counts)
+    }
+
+    fn tokens(&self) -> Tokens {
+        let count = |kind| self.0.get(kind).map_or(0, |detail| detail.token_count);
+        Tokens {
+            fresh: count("input"),
+            cache_read: count("cache_read"),
+            cache_write: count("cache_write"),
+            cache_write_long: count("cache_write_1h"),
+            output: count("output"),
+        }
+    }
+}
+
+#[derive(Debug, Deserialize)]
+#[serde(rename_all = "camelCase")]
+struct CopilotTokenCount {
+    #[serde(default)]
+    token_count: u64,
 }
 
 #[derive(Debug, Deserialize)]
