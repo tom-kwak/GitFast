@@ -237,16 +237,11 @@ impl App {
         };
         let i = i.unwrap_or(self.tabs.len());
         self.tabs.insert(i, tab);
-        if i + 1 < self.tabs.len() {
-            if self.active >= i {
-                self.active += 1;
-            }
-            // An agent may open it while the user picks from this.
-            if let Some(picker) = self.picker.as_mut() {
-                picker.tab_inserted(i);
-            }
+        if i + 1 < self.tabs.len() && self.active >= i {
+            self.active += 1;
         }
-        // Or from this one, where a new project comes last.
+        // An agent may open it while the user picks from this list, where a
+        // new project comes last.
         if let Some(mut list) = self.tab_list.take() {
             list.added(&self.tab_keys());
             self.tab_list = Some(list);
@@ -474,17 +469,40 @@ impl App {
     }
 
     /// Shows the open-repository window with the recent repositories.
+    /// Missing ones are left out, and forgotten when they are surely gone.
     pub(super) fn open_picker(&mut self) -> Task<Message> {
         self.menu = None;
         self.tab_list = None;
-        let entries = self
-            .state
-            .recent
-            .iter()
-            .map(|path| repo_picker::Entry::read(path.clone(), self.tab_index(path)))
-            .collect();
+        let mut entries = Vec::new();
+        let mut gone = Vec::new();
+        for path in &self.state.recent {
+            match repo_picker::Entry::read(path.clone(), None) {
+                Some(entry) => entries.push(entry),
+                None if surely_gone(path) && self.tab_index(path).is_none() => {
+                    gone.push(path.clone());
+                }
+                None => {}
+            }
+        }
+        self.state.forget_repos(&gone);
         self.picker = Some(repo_picker::State::new(entries));
+        self.settle_picker();
         operation::focus(repo_picker::FILTER_ID)
+    }
+
+    /// After each message: the open-repository window marks the tabs as they
+    /// are now (one may open, close or move behind it).
+    pub(super) fn settle_picker(&mut self) {
+        let Some(mut picker) = self.picker.take() else {
+            return;
+        };
+        let projects = self.projects();
+        picker.set_tabs(|path| {
+            let tree = self.tab_index(path)?;
+            let position = projects.iter().position(|p| p.trees.contains(&tree))?;
+            Some(repo_picker::OpenTab { tree, position })
+        });
+        self.picker = Some(picker);
     }
 
     /// Updates the picker and handles any action it requests.
@@ -745,6 +763,18 @@ impl App {
     }
 }
 
+/// Whether a remembered folder was removed, not just out of reach on a disk
+/// that is not mounted. Then the folder around it is missing too, or is where
+/// disks are mounted, or is an empty mount point left behind (sshfs).
+fn surely_gone(path: &Path) -> bool {
+    let Some(around) = path.parent() else {
+        return false;
+    };
+    matches!(path.try_exists(), Ok(false))
+        && !crate::platform::holds_mounts(around)
+        && std::fs::read_dir(around).is_ok_and(|mut entries| entries.next().is_some())
+}
+
 /// What a tab's right-click menu does with its tab.
 #[derive(Debug, Clone, Copy, PartialEq, Eq)]
 pub enum TabAction {
@@ -1000,6 +1030,26 @@ impl App {
 mod tests {
     use super::super::ui_sweep::{Fixture, Ui};
     use super::*;
+
+    #[test]
+    fn a_folder_that_may_be_on_an_unmounted_disk_is_not_surely_gone() {
+        let dir = tempfile::tempdir().expect("folder");
+        let repo = dir.path().join("repo");
+        assert!(!surely_gone(&repo), "an empty mount point may be left");
+        assert!(!surely_gone(&repo.join("inner")), "nothing around it");
+
+        std::fs::create_dir(dir.path().join("other")).expect("folder");
+        assert!(surely_gone(&repo), "removed from beside the other");
+        std::fs::create_dir(&repo).expect("folder");
+        assert!(!surely_gone(&repo), "it is there");
+    }
+
+    // `/Volumes` is there, and not empty, on macOS only.
+    #[cfg(target_os = "macos")]
+    #[test]
+    fn a_repository_that_is_a_whole_disk_is_not_surely_gone() {
+        assert!(!surely_gone(Path::new("/Volumes/gf-no-such-disk")));
+    }
 
     #[tokio::test]
     async fn restoring_tabs_keeps_the_saved_active_repository_when_an_earlier_one_is_missing() {

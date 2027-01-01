@@ -337,7 +337,7 @@ pub struct State {
     /// either changes, not while drawing).
     agents: Vec<AgentCard>,
     on_cards: HashMap<PathBuf, agents::OnCard>,
-    /// The agents a card can start (connected in Settings → AGENTS): each
+    /// The agents a card can start (connected in Settings → Connections): each
     /// card gets a button that starts one there.
     starters: Vec<&'static str>,
     /// The agent sessions seen, and those of each card's tree (worked out

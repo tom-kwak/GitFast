@@ -1,0 +1,162 @@
+//! What every settings page is made of: a titled card of rows, each row a
+//! name and what it does at the left and its control at the right.
+
+use iced::widget::{Column, button, column, container, row, space};
+use iced::{Alignment, Color, Element, Length, Padding, border};
+
+use super::Message;
+use crate::theme::{Tokens, style};
+use crate::widgets::{self, colored, dim, mono};
+
+/// A page's title with a note and an action at its right end.
+pub(super) fn heading<'a>(
+    t: &'a Tokens,
+    title: &'a str,
+    note: Option<String>,
+    action: Option<Element<'a, Message>>,
+) -> Element<'a, Message> {
+    let mut line = row![widgets::panel_title(t, title, None)]
+        .spacing(10)
+        .align_y(Alignment::Center);
+    line = line.push(note.map(|note| dim(t, note)));
+    line.push(space().width(Length::Fill)).push(action).into()
+}
+
+/// One setting. `name` is what it is about, `note` what it does now, and
+/// `control` changes it.
+pub(super) fn setting<'a>(
+    t: &'a Tokens,
+    name: &str,
+    note: Option<Element<'a, Message>>,
+    control: Option<Element<'a, Message>>,
+) -> Element<'a, Message> {
+    let text = column![mono(t, t.action(name))]
+        .push(note)
+        .spacing(2)
+        .width(Length::Fill);
+    row![text]
+        .push(control)
+        .spacing(12)
+        .align_y(Alignment::Center)
+        .into()
+}
+
+/// A sentence of a page as the look writes it ([`Tokens::action`]), but
+/// for one that starts with the name of a program (`gf`, `git`).
+pub(super) fn say(t: &Tokens, text: &str) -> String {
+    let first = text
+        .split(|c: char| !c.is_alphanumeric())
+        .find(|word| !word.is_empty());
+    if matches!(first, Some("gf" | "git")) {
+        text.to_owned()
+    } else {
+        t.action(text)
+    }
+}
+
+/// A [`setting`]'s note in the secondary color.
+pub(super) fn note<'a>(t: &'a Tokens, text: impl Into<String>) -> Option<Element<'a, Message>> {
+    Some(dim(t, say(t, &text.into())).into())
+}
+
+/// Rows that belong together, boxed and ruled off from each other, under
+/// their own title where the page has several groups.
+pub(super) fn card<'a>(
+    t: &'a Tokens,
+    title: Option<&'a str>,
+    rows: Vec<Element<'a, Message>>,
+) -> Element<'a, Message> {
+    let mut list = Column::new();
+    for (i, item) in rows.into_iter().enumerate() {
+        if i > 0 {
+            list = list.push(rule(t));
+        }
+        list = list.push(container(item).padding(t.pad(5.0, 10.0)));
+    }
+    let outline = style::control_border(t, t.border, 1.0);
+    let boxed = container(list)
+        .width(Length::Fill)
+        .padding(1)
+        .style(move |_| container::Style::default().border(outline));
+    column![]
+        .push(title.map(|title| {
+            container(widgets::panel_title(t, title, None)).padding(Padding {
+                top: 2.0 * t.look.extra_gap,
+                ..Padding::ZERO
+            })
+        }))
+        .push(boxed)
+        .spacing(6)
+        .into()
+}
+
+fn rule<'a>(t: &'a Tokens) -> Element<'a, Message> {
+    let color = t.border;
+    container(space().width(Length::Fill).height(1))
+        .style(move |_| container::Style::default().background(color))
+        .into()
+}
+
+/// An on/off setting, showing what it is: `On` beside a switch that is
+/// filled and pushed right, `Off` beside an empty one. Pressing flips it.
+pub(super) fn switch<'a>(t: &'a Tokens, on: bool, flip: Message) -> Element<'a, Message> {
+    let state = if on { "On" } else { "Off" };
+    let label: Element<'a, Message> = if t.look.bracketed_labels {
+        let mark = if on { "[x]" } else { "[ ]" };
+        row![
+            colored(t, mark, if on { t.accent() } else { t.dim }),
+            mono(t, state)
+        ]
+        .spacing(6)
+        .into()
+    } else {
+        row![dim(t, state), track(t, on)]
+            .spacing(8)
+            .align_y(Alignment::Center)
+            .into()
+    };
+    button(label)
+        .padding(t.pad(2.0, 4.0))
+        .style(style::row_button(t, false))
+        .on_press(flip)
+        .into()
+}
+
+fn track<'a>(t: &'a Tokens, on: bool) -> Element<'a, Message> {
+    let height = (t.font_size * 1.3).round();
+    let width = (height * 1.75).round();
+    let knob = height - 4.0;
+    let fill = if on { t.accent() } else { t.border };
+    let knob_color = if on { t.bg } else { t.fg };
+    let round = |color: Color, radius: f32| {
+        move |_: &iced::Theme| {
+            container::Style::default()
+                .background(color)
+                .border(border::rounded(radius))
+        }
+    };
+    let knob = container(space().width(knob).height(knob)).style(round(knob_color, knob / 2.0));
+    container(knob)
+        .width(width)
+        .height(height)
+        .padding(2)
+        .align_x(if on { Alignment::End } else { Alignment::Start })
+        .style(round(fill, height / 2.0))
+        .into()
+}
+
+/// One of a few choices, side by side; the chosen one is lit.
+pub(super) fn segments<'a>(
+    t: &'a Tokens,
+    choices: impl IntoIterator<Item = (&'static str, bool, Message)>,
+) -> Element<'a, Message> {
+    let buttons = choices.into_iter().map(|(label, current, pick)| {
+        let text = widgets::label(t, label, if current { t.fg } else { t.dim });
+        button(text)
+            .padding(t.pad(2.0, 10.0))
+            .style(style::code_tab(t, t.accent(), current))
+            .on_press_maybe((!current).then_some(pick))
+            .into()
+    });
+    iced::widget::Row::with_children(buttons).spacing(4).into()
+}

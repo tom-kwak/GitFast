@@ -1,10 +1,11 @@
 //! Theme selection with miniature previews of the repository view.
 
 use gf_config::AppearanceSettings;
-use iced::widget::{Column, Row, button, column, container, row, space};
+use iced::widget::{Row, button, column, container, row, space};
 use iced::{Alignment, Color, Element, Length, border};
 
-use super::{FONT_SIZES, Message, heading, next_heading};
+use super::parts::{card, heading, segments, setting};
+use super::{FONT_SIZES, Message};
 use crate::theme::{self, ThemeChoice, Tokens, style};
 use crate::widgets::{self, colored, dim, mono};
 
@@ -13,19 +14,22 @@ pub(super) fn view<'a>(
     appearance: &AppearanceSettings,
     system_dark: bool,
 ) -> Element<'a, Message> {
-    const COLUMNS: usize = 3;
-    let themes = Column::with_children(theme::CHOICES.chunks(COLUMNS).map(|choices| {
-        let mut cards = Row::with_children(
-            choices
-                .iter()
-                .map(|choice| theme_card(t, choice, choice.key == appearance.theme, system_dark)),
-        );
-        for _ in choices.len()..COLUMNS {
-            cards = cards.push(space().width(Length::Fill));
-        }
-        cards.spacing(6).into()
-    }))
-    .spacing(6);
+    // `CHOICES` lists each style as: following the system, dark, light.
+    let current = theme::CHOICES
+        .iter()
+        .position(|choice| choice.key == appearance.theme)
+        .unwrap_or(0);
+    let (style, mode) = (current / MODES.len(), current % MODES.len());
+    // Offered as System, Light, Dark.
+    let modes = [0, 2, 1].map(|i| {
+        let key = theme::CHOICES[style * MODES.len() + i].key;
+        (MODES[i], i == mode, Message::SetTheme(key))
+    });
+    let styles = theme::CHOICES
+        .chunks(MODES.len())
+        .enumerate()
+        .map(|(i, family)| theme_card(t, &family[mode], family[0].label, i == style, system_dark));
+    let styles = Row::with_children(styles).spacing(6);
 
     let size = appearance.font_size;
     let smaller = (size > *FONT_SIZES.start()).then_some(Message::FontSize(-1));
@@ -37,28 +41,45 @@ pub(super) fn view<'a>(
     ]
     .spacing(8)
     .align_y(Alignment::Center);
+    let mode_row = setting(
+        t,
+        "mode",
+        Some(dim(t, "System follows the computer's light or dark mode").into()),
+        Some(segments(t, modes)),
+    );
     column![
-        heading(t, "THEME", Some("←/→ to change"), None),
-        themes,
-        next_heading(t, "FONT SIZE", None, None),
-        font,
+        heading(t, "APPEARANCE", None, None),
+        card(t, None, vec![mode_row]),
+        column![
+            widgets::panel_title(t, "STYLE", None),
+            styles,
+            dim(t, "←/→ steps through every theme"),
+        ]
+        .spacing(6),
+        card(
+            t,
+            None,
+            vec![setting(t, "font size", None, Some(font.into()))]
+        ),
     ]
     .spacing(10)
     .into()
 }
 
+/// The modes of a style, as `CHOICES` orders them.
+const MODES: [&str; 3] = ["System", "Dark", "Light"];
+
+/// A style's card, drawn in the mode in use.
 fn theme_card<'a>(
     t: &'a Tokens,
     choice: &ThemeChoice,
+    name: &'static str,
     selected: bool,
     system_dark: bool,
 ) -> Element<'a, Message> {
     let preview = theme::preset(theme::resolve(choice.key, system_dark));
-    // On the label's line, so every theme and the font size fit at once.
-    let follows = theme::follows_system(choice.key).then(|| dim(t, "auto"));
     let label = row![
-        mono(t, choice.label),
-        follows,
+        mono(t, name),
         space().width(Length::Fill),
         colored(
             t,
@@ -70,21 +91,15 @@ fn theme_card<'a>(
     .align_y(Alignment::Center);
     let content = column![miniature(&preview), label].spacing(3);
     let row_style = style::row_button(t, selected);
-    let card = button(content)
+    button(content)
         .width(Length::Fill)
         .padding(6)
         .style(move |theme, status| button::Style {
             border: style::control_border(t, if selected { t.accent() } else { t.border }, 1.0),
             ..row_style(theme, status)
         })
-        .on_press_maybe((!selected).then_some(Message::SetTheme(choice.key)));
-    if theme::follows_system(choice.key) {
-        let hint = "light or dark, as the system is";
-        return container(widgets::tip(t, card, hint.into()))
-            .width(Length::Fill)
-            .into();
-    }
-    card.into()
+        .on_press_maybe((!selected).then_some(Message::SetTheme(choice.key)))
+        .into()
 }
 
 fn miniature(t: &Tokens) -> Element<'static, Message> {

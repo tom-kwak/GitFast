@@ -6,7 +6,7 @@
 //! │ ❯ gf▏                                                           │
 //! │ ▸ gf                 ⎇ main     ~/claudework/gf       ● tab 2 ⌘1│
 //! │   license-list-XML   ⎇ main     ~/claudework/…/license-list-XML ⌘2│
-//! │   gitignore          not found  ~/claudework/…/gitignore     × │
+//! │   gitignore          ⎇ main     ~/claudework/…/gitignore   × ⌘3│
 //! │ [ Browse… ⌘O ]   ↑↓ select · ⏎ open · ⌘⌫ forget · esc close     │
 //! └─────────────────────────────────────────────────────────────────┘
 //! ```
@@ -20,9 +20,11 @@
 //!   folder) shakes the window and shows why in red, like a rejected
 //!   password field; the window stays open to correct the path.
 //! - Repositories already open in a tab are marked and switch to the tab.
-//! - Missing folders stay listed (a disk may be unmounted) but dimmed;
-//!   `×` / ⌘⌫ removes an entry from the list (after a confirmation); in a
-//!   non-empty filter ⌘⌫ first clears the text, as in any text field.
+//!   The number is the tab's position in the tab bar, which the worktrees
+//!   of one repository share.
+//! - Missing folders are not listed. `×` / ⌘⌫ removes an entry from the
+//!   list; in a non-empty filter ⌘⌫ first clears the text, as in any text
+//!   field.
 //! - Typing a URL (`https://…`, `git@host:path`) offers to clone it; the
 //!   app asks where to, clones it and opens it.
 //! - `Browse…` (⌘O again) falls back to the system folder dialog.
@@ -55,26 +57,37 @@ pub struct Entry {
     name: String,
     /// Current branch (or short commit when detached), when readable.
     head: Option<String>,
-    exists: bool,
-    /// Index of the tab it is open in.
-    tab: Option<usize>,
+    /// Where it is open, if it is.
+    tab: Option<OpenTab>,
+}
+
+/// Where an open worktree is. The two numbers differ once a repository has
+/// several worktrees open: they share one tab.
+#[derive(Debug, Clone, Copy, PartialEq, Eq)]
+pub struct OpenTab {
+    /// Index into the app's open worktrees.
+    pub tree: usize,
+    /// Position of its tab in the tab bar.
+    pub position: usize,
 }
 
 impl Entry {
-    pub fn read(path: PathBuf, tab: Option<usize>) -> Self {
+    /// `None` when the folder is not there.
+    pub fn read(path: PathBuf, tab: Option<OpenTab>) -> Option<Self> {
+        if !path.is_dir() {
+            return None;
+        }
         let name = path.file_name().map_or_else(
             || path.display().to_string(),
             |n| n.to_string_lossy().into_owned(),
         );
-        let exists = path.is_dir();
-        let head = exists.then(|| read_head(&path)).flatten();
-        Self {
+        let head = read_head(&path);
+        Some(Self {
             path,
             name,
             head,
-            exists,
             tab,
-        }
+        })
     }
 }
 
@@ -260,7 +273,7 @@ pub enum Output {
     /// Clone this URL (the app asks where to).
     Clone(String),
     SwitchTab(usize),
-    /// Remove it from the recent list (the app confirms first).
+    /// Remove it from the recent list.
     Forget(PathBuf),
     /// The filter text was replaced (⇥, going into a folder): put the
     /// cursor at its end.
@@ -279,10 +292,11 @@ impl State {
         s
     }
 
-    /// A tab was opened at `i`, moving the later ones along.
-    pub fn tab_inserted(&mut self, i: usize) {
-        for tab in self.entries.iter_mut().filter_map(|e| e.tab.as_mut()) {
-            *tab += usize::from(*tab >= i);
+    /// Tells where each entry is open now: tabs open and close behind the
+    /// window.
+    pub fn set_tabs(&mut self, open: impl Fn(&Path) -> Option<OpenTab>) {
+        for entry in &mut self.entries {
+            entry.tab = open(&entry.path);
         }
     }
 
@@ -400,14 +414,10 @@ impl State {
             }
             Item::Recent { index, .. } => {
                 let e = &self.entries[*index];
-                match e.tab {
-                    Some(tab) => return Some(Output::SwitchTab(tab)),
-                    None if e.exists => return Some(Output::Open(e.path.clone())),
-                    None => format!(
-                        "{} no longer exists — × or ⌘⌫ forgets it",
-                        format::tilde(&e.path)
-                    ),
-                }
+                return Some(match e.tab {
+                    Some(tab) => Output::SwitchTab(tab.tree),
+                    None => Output::Open(e.path.clone()),
+                });
             }
         };
         self.selected = row;
@@ -847,21 +857,15 @@ impl State {
             }
             Item::Recent { index, marks } => {
                 let e = &self.entries[*index];
-                let base = if e.exists {
-                    t.ref_name(t.branch())
-                } else {
-                    t.dim
-                };
-                let head: Element<'a, Message> = if e.exists {
-                    match &e.head {
-                        Some(_) => branch(&e.head),
-                        None => dim(t, "not a repo?").into(),
-                    }
-                } else {
-                    colored(t, "not found", t.error()).into()
+                let base = t.ref_name(t.branch());
+                let head: Element<'a, Message> = match &e.head {
+                    Some(_) => branch(&e.head),
+                    None => dim(t, "not a repo?").into(),
                 };
                 let tail: Element<'a, Message> = match e.tab {
-                    Some(tab) => colored(t, format!("● tab {}", tab + 1), t.success()).into(),
+                    Some(tab) => {
+                        colored(t, format!("● tab {}", tab.position + 1), t.success()).into()
+                    }
                     None => widgets::icon_button(
                         t,
                         "×",
@@ -904,22 +908,27 @@ impl State {
 mod tests {
     use super::*;
 
-    fn entry(path: &str, tab: Option<usize>, exists: bool) -> Entry {
+    fn entry(path: &str, tab: Option<OpenTab>) -> Entry {
         let path = PathBuf::from(path);
         Entry {
             name: path.file_name().unwrap().to_string_lossy().into_owned(),
             path,
             head: Some("main".into()),
-            exists,
             tab,
         }
     }
 
     fn picker() -> State {
         State::new(vec![
-            entry("/src/gf", Some(1), true),
-            entry("/src/github-desktop", None, true),
-            entry("/old/gone", None, false),
+            entry(
+                "/src/gf",
+                Some(OpenTab {
+                    tree: 3,
+                    position: 1,
+                }),
+            ),
+            entry("/src/github-desktop", None),
+            entry("/old/notes", None),
         ])
     }
 
@@ -950,7 +959,7 @@ mod tests {
 
     #[test]
     fn empty_filter_lists_recent_order() {
-        assert_eq!(names(&picker()), ["gf", "github-desktop", "gone"]);
+        assert_eq!(names(&picker()), ["gf", "github-desktop", "notes"]);
     }
 
     #[test]
@@ -974,18 +983,16 @@ mod tests {
     }
 
     #[test]
-    fn enter_switches_opens_or_reports_missing() {
+    fn enter_switches_to_the_open_worktree_or_opens() {
         let mut s = picker();
-        assert_eq!(s.activate(), Some(Output::SwitchTab(1)));
+        assert_eq!(s.activate(), Some(Output::SwitchTab(3)));
         s.move_by(1);
         assert_eq!(
             s.activate(),
             Some(Output::Open("/src/github-desktop".into()))
         );
         s.move_by(5);
-        assert_eq!(s.activate(), None);
-        assert!(s.warning.as_deref().unwrap().contains("no longer exists"));
-        assert!(s.shaking());
+        assert_eq!(s.selected, 2);
         s.move_by(-10);
         assert_eq!(s.selected, 0);
     }
@@ -1097,7 +1104,7 @@ mod tests {
     #[test]
     fn the_list_scrolls_as_little_as_possible() {
         let entries = (0..50)
-            .map(|i| entry(&format!("/src/svc-{i}"), None, true))
+            .map(|i| entry(&format!("/src/svc-{i}"), None))
             .collect();
         let mut s = State::new(entries);
         assert_eq!(s.first_row(10), 0);
@@ -1137,9 +1144,9 @@ mod tests {
         s.move_by(2);
         assert_eq!(
             s.forget_selected(),
-            Some(Output::Forget("/old/gone".into()))
+            Some(Output::Forget("/old/notes".into()))
         );
-        s.forgotten(Path::new("/old/gone"));
+        s.forgotten(Path::new("/old/notes"));
         assert_eq!(s.selected, 1);
         assert_eq!(names(&s), ["gf", "github-desktop"]);
     }

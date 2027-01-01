@@ -169,7 +169,7 @@ pub struct AppState {
     /// When GitHub last answered a check (seconds since the Unix epoch):
     /// the weekly check counts from it, across restarts and sleep.
     pub last_check_secs: Option<u64>,
-    /// Settings → AGENTS has been shown, so the status line stops offering
+    /// Settings → Connections has been shown, so the status line stops offering
     /// to connect an agent CLI that is installed but does not report to gf.
     pub agents_seen: bool,
     /// The banner that offers to connect the installed agents was closed

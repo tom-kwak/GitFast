@@ -221,7 +221,7 @@ pub enum Purpose {
         /// The login that failed for want of one, made once it is set.
         then: Option<Box<super::settings::PendingLogin>>,
     },
-    /// Field: one of the TOOLS settings (Settings → TOOLS).
+    /// Field: one of the TOOLS settings (Settings → Git).
     SetTool(super::settings::Tool),
     SetJira(std::path::PathBuf),
     DisableJira(std::path::PathBuf),

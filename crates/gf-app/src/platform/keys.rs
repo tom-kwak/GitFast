@@ -276,7 +276,7 @@ pub fn local(s: Cow<'_, str>) -> Cow<'_, str> {
 }
 
 /// [`local`] without following moved shortcuts: for the one place that
-/// names a key as it is (Settings → KEYS' defaults).
+/// names a key as it is (Settings → Keyboard' defaults).
 pub fn as_is(s: Cow<'_, str>) -> Cow<'_, str> {
     if cfg!(target_os = "macos") {
         s

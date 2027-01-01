@@ -48,6 +48,10 @@ pub struct Provider {
     /// for the user, interrupts and the task's name, which its hooks do not
     /// tell. What it writes in the terminal's title is then no task.
     pub reports_status: bool,
+    /// It reports so as well (without [`Self::reports_status`]), which gf
+    /// reads only until its hooks tell: for an agent that is not connected,
+    /// or before its first hook.
+    pub reports_without_hooks: bool,
     /// The first and last of the marks that turn in its terminal title
     /// while it works.
     pub busy_marks: Option<(char, char)>,
@@ -146,6 +150,7 @@ pub const CLAUDE: Provider = Provider {
     background_env: Some("CLAUDE_JOB_DIR"),
     needs_terminal: false,
     reports_status: false,
+    reports_without_hooks: false,
     busy_marks: Some(('◐', '◑')),
     // 2.1.300 to 2.1.330 warn about `Interrupt` before each session.
     newer_events: &[
@@ -198,6 +203,7 @@ pub const CODEX: Provider = Provider {
     background_env: None,
     needs_terminal: false,
     reports_status: false,
+    reports_without_hooks: true,
     busy_marks: Some(('\u{2800}', '\u{28ff}')),
     newer_events: &[],
     events: Events {
@@ -248,6 +254,7 @@ pub const COPILOT: Provider = Provider {
     background_env: None,
     needs_terminal: false,
     reports_status: false,
+    reports_without_hooks: true,
     busy_marks: None,
     newer_events: &[],
     events: Events {
@@ -299,6 +306,7 @@ pub const ANTIGRAVITY: Provider = Provider {
     // `agy --server` runs the hooks in a background server (1.6.4).
     needs_terminal: true,
     reports_status: true,
+    reports_without_hooks: false,
     busy_marks: None,
     // Before 1.5.30 a hook that says nothing of a decision could deny the
     // tool: the bridge never says anything.
@@ -348,6 +356,7 @@ pub const LEGACY_GEMINI: Provider = Provider {
     background_env: None,
     needs_terminal: false,
     reports_status: false,
+    reports_without_hooks: false,
     busy_marks: None,
     newer_events: &[],
     events: Events {

@@ -345,12 +345,27 @@ impl Backend {
 
     /// What its program last said it does (OSC 7501).
     pub fn program_status(&self) -> Option<crate::ProgramStatus> {
-        self.status.get()
+        self.status.status()
     }
 
-    /// Forgets it: the program is gone, maybe without clearing it.
+    /// How far its program says it is (OSC 9;4).
+    pub fn progress(&self) -> Option<crate::Progress> {
+        self.status.progress()
+    }
+
+    /// Forgets that: its program may be gone without taking it back.
+    pub fn clear_progress(&self) {
+        self.status.clear_progress();
+    }
+
+    /// How the shell's last command ended (OSC 133).
+    pub fn last_command(&self) -> Option<crate::Ended> {
+        self.status.last_command()
+    }
+
+    /// Forgets both: the program is gone, maybe without clearing them.
     pub fn clear_program_status(&self) {
-        self.status.set(None);
+        self.status.clear_program();
     }
 
     pub fn cwd(&self) -> Option<std::path::PathBuf> {

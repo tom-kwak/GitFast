@@ -378,7 +378,7 @@ impl State {
             return Some(if self.checking() {
                 "Looking for the installed agents…".into()
             } else {
-                "No agent is installed: Set up agents… opens Settings → AGENTS".into()
+                "No agent is installed: Set up agents… opens Settings → Connections".into()
             });
         }
         let written = self.choice == Choice::Written;

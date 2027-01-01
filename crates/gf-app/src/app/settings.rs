@@ -13,7 +13,7 @@ use super::dialogs::{Confirm, Purpose};
 use super::{App, Message, OpKind, RemoteOp};
 use crate::features::command_log::NoteKind;
 use crate::features::dialog::{Dialog, Link, Opt, Suggestion};
-use crate::features::settings_view::{self, AccountStatus, AgentTab, Probe, Section, ServerUse};
+use crate::features::settings_view::{self, AccountStatus, Probe, Section, ServerUse};
 use crate::hosting::PROVIDERS;
 use crate::theme::{self, Tokens};
 
@@ -94,18 +94,13 @@ impl App {
         }
     }
 
-    pub(super) fn show_agent_tab(&mut self, tab: AgentTab) -> Task<Message> {
-        self.settings_page.agent_tab = tab;
-        self.show_settings_section(Section::Agents)
-    }
-
     /// Opens Settings at the agents to connect: where the status line's
     /// offer to connect an installed agent CLI leads.
     pub(super) fn connect_agents(&mut self) -> Task<Message> {
-        self.open_agent_settings(AgentTab::Connections)
+        self.open_settings_at(Section::Connections)
     }
 
-    pub(super) fn open_agent_settings(&mut self, tab: AgentTab) -> Task<Message> {
+    pub(super) fn open_settings_at(&mut self, section: Section) -> Task<Message> {
         let open = if self.settings_open {
             Task::none()
         } else {
@@ -115,14 +110,14 @@ impl App {
             // A dialog or menu kept it shut.
             return open;
         }
-        Task::batch([open, self.show_agent_tab(tab)])
+        Task::batch([open, self.show_settings_section(section)])
     }
 
-    /// Once the connections of AGENTS have been shown the user knows where
+    /// Once the CONNECTIONS page has been shown the user knows where
     /// agents are connected, so the status line stops offering it.
     fn saw_agents_section(&mut self) {
         let page = &self.settings_page;
-        if self.settings_open && page.section == Section::Agents && !page.shows_roles() {
+        if self.settings_open && page.section == Section::Connections {
             self.state.see_agents();
         }
     }
@@ -350,6 +345,10 @@ impl App {
         }
         match message {
             M::Section(section) => self.show_settings_section(section),
+            M::KeyFilter(filter) => {
+                self.settings_page.key_filter = filter;
+                Task::none()
+            }
             M::EditJira => self.edit_jira(),
             M::DisableJira => self.disable_jira(),
             M::SetTheme(name) => {
@@ -454,7 +453,6 @@ impl App {
                 Task::none()
             }
             M::AgentHook(key, install) => self.ask_agent_hook(key, install),
-            M::AgentTab(tab) => self.show_agent_tab(tab),
             M::Role(message) => self.on_role_setting(message),
             M::ToggleCopyIncluded => {
                 let on = !self.settings.worktrees.copy_included;
@@ -534,7 +532,7 @@ impl App {
         }
     }
 
-    /// A key press: Settings → KEYS takes it while waiting for one;
+    /// A key press: Settings → Keyboard takes it while waiting for one;
     /// otherwise a ⌘ chord no fixed shortcut has runs the movable one on
     /// it.
     pub(super) fn on_key_press(&mut self, mut k: super::focus::KeyInput) -> Task<Message> {
@@ -717,7 +715,7 @@ impl App {
         Task::none()
     }
 
-    /// A git program typed in Settings → TOOLS was tried: saved when it
+    /// A git program typed in Settings → Git was tried: saved when it
     /// ran (`version`), else asked for again with the reason.
     pub(super) fn git_program_checked(
         &mut self,
@@ -1647,7 +1645,7 @@ pub enum LoginCheck {
     Unreachable(String),
 }
 
-/// A TOOLS setting (Settings → TOOLS).
+/// A TOOLS setting (Settings → Git).
 #[derive(Debug, Clone, Copy, PartialEq, Eq)]
 pub enum Tool {
     /// The git executable (`git.executable`).

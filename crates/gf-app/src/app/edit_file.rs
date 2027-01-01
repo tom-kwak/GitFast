@@ -128,7 +128,9 @@ impl App {
             Err(_) if !asked => Task::none(),
             Err(why) => {
                 self.flash(NoteKind::Info, format!("can't edit: {why}"));
-                Task::none()
+                self.viewer_mut(at).map_or_else(Task::none, |viewer| {
+                    viewer.replace_unavailable().map(at.wrap())
+                })
             }
         }
     }

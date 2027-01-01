@@ -374,13 +374,17 @@ impl Buffer {
         };
         self.replace(step.at, step.removed.len(), &step.inserted);
         let joins = self.joins;
+        // A paste is not: ⌘Z after typing behind it would take it along.
+        let letter = |typed: &str, other: &str| other.is_empty() && typed.chars().count() == 1;
+        let one_letter =
+            letter(&step.inserted, &step.removed) || letter(&step.removed, &step.inserted);
         self.select(after);
         self.redo.clear();
         let last = self.undo.last_mut().filter(|_| joins);
         if !last.is_some_and(|last| join(last, &step)) {
             self.push(step);
         }
-        self.joins = true;
+        self.joins = one_letter;
         true
     }
 
@@ -595,6 +599,15 @@ mod tests {
     fn head(buffer: &Buffer) -> (usize, usize) {
         let at = buffer.cursor().position;
         (at.line, at.column)
+    }
+
+    #[test]
+    fn undo_after_typing_behind_a_paste_keeps_the_paste() {
+        let mut b = buffer("", 0, 0);
+        b.perform(Action::Edit(Edit::Paste(Arc::new("foo()".into()))));
+        b.perform(Action::Edit(Edit::Insert(';')));
+        b.step(false);
+        assert_eq!(b.text(), "foo()");
     }
 
     #[test]

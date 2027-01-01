@@ -470,23 +470,6 @@ fn close_list(two: &Two, shell: u64, gate: &tempfile::TempDir) {
 }
 
 #[test]
-fn a_list_that_only_the_screen_shows_is_not_answered_with_a_message() {
-    with_two(async |mut two| {
-        let (shell, gate) = with_list(&mut two).await;
-        // A turn of its own, such as after the notice of a helper, ends while
-        // the list is open: its hooks say that it rests.
-        prompt_hook(&mut two, shell, "UserPromptSubmit", "").await;
-        prompt_hook(&mut two, shell, "Stop", "").await;
-        let sent = done(two.write("claude", "copilot@main", "hi").await);
-        assert!(sent.contains("it waits for the user"), "{sent}");
-        assert_eq!((two.messages(shell), two.waiting(shell)), (0, Some(1)));
-        close_list(&two, shell, &gate);
-        two.look().await;
-        two.until("the message", |two| two.messages(shell) == 2);
-    });
-}
-
-#[test]
 fn a_question_at_rest_that_closed_without_a_word_holds_nothing_back() {
     with_two(async |mut two| {
         let (shell, gate) = with_list(&mut two).await;
@@ -954,7 +937,7 @@ async fn enabling_an_agent_enables_its_messages_too() {
     };
     let set = |on| Message::Settings(settings_view::Message::AgentHook("codex", on));
     let section = || {
-        let agents = settings_view::Section::Agents;
+        let agents = settings_view::Section::Connections;
         Message::Settings(settings_view::Message::Section(agents))
     };
     let _ = ui.send(Message::Key(Shortcut::Settings)).await;
@@ -1016,7 +999,7 @@ async fn settings_offer_to_allow_the_tools_that_are_not() {
     std::fs::create_dir_all(settings.parent().expect("folder")).expect("folder");
     std::fs::write(&settings, "{ // a comment\n}").expect("settings");
     let set = Message::Settings(settings_view::Message::AgentHook("antigravity", true));
-    let agents = settings_view::Section::Agents;
+    let agents = settings_view::Section::Connections;
     let _ = ui.send(Message::Key(Shortcut::Settings)).await;
     let _ = ui
         .send(Message::Settings(settings_view::Message::Section(agents)))
@@ -1170,7 +1153,7 @@ fn shots_of_agent_messages() {
             let _ = two.ui.send(Message::Key(Shortcut::Settings)).await;
             two.ui.app.settings_page.agents = vec![row("claude"), row("codex")];
             two.ui.app.settings_page.agents[1].messages = Probe::Known(ServerState::Absent);
-            two.ui.app.settings_page.section = settings_view::Section::Agents;
+            two.ui.app.settings_page.section = settings_view::Section::Connections;
             two.ui.settle();
             two.ui.shoot(&dir, &format!("{theme}-settings"));
         });
@@ -1797,7 +1780,7 @@ mod starts {
             let _bin = two.with_copilot();
             let (claude, shell) = (two.claude, two.started_at_work().await);
             let text = two.screen(shell);
-            assert!(text.contains("atmost15KiB"), "the limit: {text}");
+            assert!(text.contains("atmost4KiB"), "the limit: {text}");
             // Its terminal takes no line this long: it waits.
             two.hook("claude", "UserPromptSubmit", "").await;
             let answer = format!(
@@ -3043,7 +3026,7 @@ mod starts {
             assert!(told.contains("just getting another message"), "{told}");
             two.prompted(shell).await;
             let held = async |two: &mut Two| {
-                for _ in 0..gf_agent::mail::LIMIT {
+                for _ in 0..gf_agent::mail::TEAM_LIMIT {
                     let told = done(two.write("claude", "claude@fix/a", "More").await);
                     if told.contains("asks the user") {
                         return;
@@ -3145,6 +3128,68 @@ mod starts {
             let why = refusal(two.ask("claude", start("one-more", "copilot")).await);
             assert!(why.contains(&format!("have {most} agents")), "{why}");
             assert_eq!(two.ui.app.tabs.len(), 1 + most);
+        });
+    }
+
+    #[test]
+    fn results_of_agents_side_by_side_reach_the_leader_in_one_prompt() {
+        with_two(async |mut two| {
+            let _bin = two.with_copilot();
+            let claude = two.claude;
+            let hook = |shell: u64, event: &str, more: &str| {
+                let payload =
+                    format!(r#"{{"session_id":"s{shell}","hook_event_name":"{event}"{more}}}"#);
+                Message::Agent(gf_agent::transport::Envelope {
+                    provider: "copilot".into(),
+                    terminal: Some(shell.to_string()),
+                    sent: None,
+                    payload: payload.into_bytes(),
+                })
+            };
+            let mut shells = Vec::new();
+            for branch in ["a", "b"] {
+                done(
+                    two.ask("claude", start(&format!("fix/{branch}"), "copilot"))
+                        .await,
+                );
+                let shell = two.started(&format!("fix-{branch}"));
+                two.wake_until(shell, "its task", |two| two.messages(shell) == 2)
+                    .await;
+                let prompt = r#","prompt":"<gf-message>""#;
+                let _ = two.ui.send(hook(shell, "UserPromptSubmit", prompt)).await;
+                shells.push(shell);
+            }
+            let said = r#","last_assistant_message":"Done.""#;
+            let _ = two.ui.send(hook(shells[0], "Stop", said)).await;
+            two.look().await;
+            assert_eq!(two.waiting(claude), Some(1), "the other is at work");
+            assert_eq!(two.messages(claude), 0);
+            let _ = two.ui.send(hook(shells[1], "Stop", said)).await;
+            two.until("both", |two| two.messages(claude) == 4);
+            assert_eq!(two.waiting(claude), Some(0));
+        });
+    }
+
+    #[test]
+    fn a_first_task_the_user_drops_is_told_to_who_gave_it() {
+        with_two(async |mut two| {
+            let _bin = two.with_copilot();
+            let claude = two.claude;
+            two.started_at_work().await;
+            for _ in 1..gf_agent::mail::TEAM_LIMIT {
+                done(two.write("claude", "copilot@fix/a", "More").await);
+            }
+            done(two.ask("claude", start("fix/b", "copilot")).await);
+            let shell = two.started("fix-b");
+            two.wake_until(shell, "the question", |two| {
+                two.ui.app.message_button().is_some()
+            })
+            .await;
+            two.choose("stop them").await;
+            assert_eq!(two.messages(shell), 0);
+            two.until("the notice", |two| {
+                two.screen(claude).contains("wasdropped")
+            });
         });
     }
 

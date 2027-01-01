@@ -26,6 +26,7 @@ pub mod notify;
 pub mod quit;
 pub mod run_loop;
 pub mod shell;
+pub mod shell_integration;
 pub mod update;
 
 use std::path::{Path, PathBuf};
@@ -148,6 +149,22 @@ pub fn looks_like_path(query: &str) -> bool {
             (chars.next(), chars.next(), chars.next()),
             (Some(d), Some(':'), None | Some('\\' | '/')) if d.is_ascii_alphabetic()
         )
+}
+
+/// Whether the system mounts disks as the folders in `dir`: one missing
+/// there may only be unmounted. Windows gives each disk a root of its own.
+pub fn holds_mounts(dir: &Path) -> bool {
+    if cfg!(target_os = "macos") {
+        dir == Path::new("/Volumes")
+    } else if cfg!(windows) {
+        false
+    } else {
+        // `/media/<disk>`, or `/media/<user>/<disk>`.
+        let media = ["/media", "/run/media"].map(Path::new);
+        dir == Path::new("/mnt")
+            || media.contains(&dir)
+            || dir.parent().is_some_and(|above| media.contains(&above))
+    }
 }
 
 /// Where to get git for this platform.
@@ -400,6 +417,19 @@ pub fn terminal_shell() -> String {
 #[cfg(test)]
 mod tests {
     use super::*;
+
+    #[test]
+    fn disks_are_mounted_in_the_systems_own_folders() {
+        let holds = |dir: &str| holds_mounts(Path::new(dir));
+        let linux = !cfg!(any(target_os = "macos", windows));
+        assert_eq!(holds("/Volumes"), cfg!(target_os = "macos"));
+        assert_eq!(holds("/mnt"), linux);
+        assert_eq!(holds("/media/me"), linux);
+        // A folder on a mounted disk, and one on the system's.
+        assert!(!holds("/Volumes/disk"));
+        assert!(!holds("/media/me/disk"));
+        assert!(!holds("/home/me/work"));
+    }
 
     #[test]
     fn a_hook_path_without_spaces_is_kept() {

@@ -1,4 +1,4 @@
-//! AGENTS → Roles: what an agent can be started as (docs/AI_INTEGRATION.md §13). The
+//! Settings → Roles: what an agent can be started as (docs/AI_INTEGRATION.md §13). The
 //! roles are listed on the left; the picked one is edited beside them, in
 //! place. gf's samples are roles like the user's own.
 //!
@@ -428,7 +428,10 @@ impl State {
     }
 
     pub fn view<'a>(&'a self, t: &'a Tokens) -> Element<'a, Message> {
-        let head = dim(t, "what an agent is told as it starts · not a permission");
+        let head = dim(
+            t,
+            t.action("what an agent is told as it starts · not a permission"),
+        );
         let detail = self.draft().map(|draft| self.edit(t, draft));
         let body = row![
             container(self.list(t))

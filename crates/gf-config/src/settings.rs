@@ -39,7 +39,7 @@ pub struct Settings {
     pub updates: UpdateSettings,
 }
 
-/// New versions of gf (Settings → VERSION).
+/// New versions of gf (Settings → General).
 #[derive(Debug, Clone, PartialEq, Serialize, Deserialize)]
 #[serde(default)]
 pub struct UpdateSettings {
@@ -135,6 +135,9 @@ pub struct TerminalSettings {
     /// ⌥ (Alt) + a key sends ESC and the key (a Meta key, for readline's
     /// word keys) instead of the character the layout gives it (`∫`).
     pub option_as_meta: bool,
+    /// gf's shells (zsh and bash) tell it when a command ends and how, which
+    /// takes an addition to their startup. The user's files stay as they are.
+    pub shell_integration: bool,
     /// The system notifies the user of an agent that needs an answer or
     /// finished a long turn while gf's window is behind others.
     pub notifications: bool,
@@ -150,6 +153,7 @@ impl Default for TerminalSettings {
         Self {
             scrollback: DEFAULT_SCROLLBACK,
             option_as_meta: false,
+            shell_integration: true,
             notifications: true,
         }
     }
