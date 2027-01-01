@@ -12292,6 +12292,7 @@ fn shots_of_agent_recaps() {
                 used: now,
                 seen: now,
                 role: None,
+                usage: None,
             });
             let _ = ui.send(Message::AgentSessions(history)).await;
             let _ = ui.send(Message::Key(Shortcut::Refresh)).await;
@@ -12853,6 +12854,7 @@ async fn the_agent_button_offers_to_connect_and_shows_agents_at_work() {
         elsewhere: false,
         started_by: None,
         role: None,
+        usage: None,
     };
 
     // An agent that asks for permission: its mark, and pressing shows it.
@@ -13413,6 +13415,7 @@ fn an_agent_session_is_remembered_by_its_title_and_can_be_continued() {
             used: 1,
             seen: 1,
             role: None,
+            usage: None,
         });
         let _ = ui.send(Message::AgentSessions(other)).await;
         let _ = ui.send(hook("UserPromptSubmit")).await;
@@ -13641,6 +13644,7 @@ fn an_agent_session_run_outside_gf_can_be_continued_here() {
                 used: now - 300,
                 seen,
                 role: None,
+                usage: None,
             });
         }
         let _ = ui.send(Message::AgentSessions(history)).await;
@@ -13661,6 +13665,148 @@ fn an_agent_session_run_outside_gf_can_be_continued_here() {
         let _ = ui.send(resume("rested")).await;
         assert!(!ui.shows("Continue agent session"));
         assert_ne!(ui.app.tabs[0].terminal.id(), Some(shell));
+    });
+}
+
+// The shell runs on a PTY; agents report through it (POSIX shells here).
+// `GF_SHOT_DIR=… cargo test … sessions_tell_what_they_took` saves the menu
+// and the hover texts.
+#[cfg(unix)]
+#[test]
+fn sessions_tell_what_they_took_also_after_a_restart() {
+    use crate::features::settings_view::{AgentRow, Probe};
+    use gf_agent::history::{History, Record};
+    use std::io::Write;
+    let runtime = tokio::runtime::Runtime::new().expect("runtime");
+    let _entered = runtime.enter();
+    pollster::block_on(async {
+        let mut ui = Ui::open().await;
+        ui.app.state.agents_seen = true;
+        ui.app.settings_page.agents = vec![AgentRow {
+            provider: gf_agent::provider::find("claude").expect("provider"),
+            file: PathBuf::from("settings.json"),
+            found: true,
+            hook: Probe::Known(gf_agent::install::HookState::Installed(
+                "gf-agent-hook".into(),
+            )),
+            after_install: None,
+            additional_hook_file: None,
+            messages: Probe::Known(gf_agent::register::ServerState::Registered(
+                "gf-agent-mcp".into(),
+            )),
+        }];
+        let _ = ui
+            .send(Message::RefsMode(worktrees::RefsMode::Worktrees))
+            .await;
+        let tree = ui.app.tabs[0].worktrees.cards()[0].tree.path.clone();
+        let logs = tempfile::tempdir().expect("logs");
+        let log = logs.path().join("s.jsonl");
+        // A turn of five minutes with a message of 100,000 tokens: $2.00.
+        let turn = |hour: u32, id: &str| {
+            let at = |minute: u32| format!("2027-01-01T{hour:02}:{minute:02}:00.000Z");
+            let lines = [
+                serde_json::json!({"type": "user", "timestamp": at(0), "message": {}}),
+                serde_json::json!({"type": "assistant", "timestamp": at(5), "message": {
+                    "id": id, "model": "claude-opus-5-6", "usage": {"output_tokens": 100_000}}}),
+            ];
+            let mut file = std::fs::File::options()
+                .create(true)
+                .append(true)
+                .open(&log)
+                .expect("log");
+            for line in lines {
+                writeln!(file, "{line}").expect("write");
+            }
+        };
+        turn(10, "m1");
+        let now = std::time::SystemTime::now()
+            .duration_since(std::time::UNIX_EPOCH)
+            .expect("time")
+            .as_secs()
+            + 1;
+        let mut history = History::default();
+        history.prompted(Record {
+            agent: "claude".into(),
+            session: "s".into(),
+            title: "Fix login redirect".into(),
+            titled: true,
+            cwd: tree.clone(),
+            transcript: Some(log.clone()),
+            used: now,
+            seen: now,
+            role: None,
+            usage: None,
+        });
+        // One of an earlier version, not read for this yet.
+        let _ = ui.send(Message::AgentSessions(history)).await;
+        let shot = |ui: &Ui, name: &str| {
+            if let Some(dir) = std::env::var_os("GF_SHOT_DIR") {
+                let dir = PathBuf::from(dir);
+                std::fs::create_dir_all(&dir).expect("shot dir");
+                ui.shoot(&dir, &format!("session-took-{name}"));
+            }
+        };
+        click_start_button(&mut ui).await;
+        assert!(ui.shows("worked 5m · just now"));
+        shot(&ui, "menu");
+        ui.app.menu = None;
+        if let Some(dir) = std::env::var_os("GF_SHOT_DIR").map(PathBuf::from) {
+            ui.settle();
+            let at = text_center(&ui, "Fix login redirect");
+            shoot_hover(&ui, at, &dir, "session-took-tree");
+        }
+
+        // Its next turn is read while it works, and once it ended.
+        let _ = ui.send(Message::Key(Shortcut::ToggleTerminal)).await;
+        let shell = ui.app.tabs[0].terminal.id().expect("a shell");
+        let hook = |event: &str| {
+            let payload = serde_json::json!({
+                "session_id": "s",
+                "cwd": tree,
+                "transcript_path": log,
+                "hook_event_name": event,
+                "prompt": "go on",
+                "tool_name": "Bash",
+                "tool_input": {"command": "cargo test"},
+            });
+            Message::Agent(gf_agent::transport::Envelope {
+                provider: "claude".into(),
+                terminal: Some(shell.to_string()),
+                sent: None,
+                payload: payload.to_string().into_bytes(),
+            })
+        };
+        let _ = ui.send(hook("UserPromptSubmit")).await;
+        turn(12, "m2");
+        let _ = ui.send(hook("PreToolUse")).await;
+        let card = ui.app.tabs[0].worktrees.agent_on(&tree).expect("an agent");
+        assert_eq!(card.state, worktrees::AgentState::Working);
+        assert_eq!(card.usage.as_ref().map(|u| u.tokens), Some(200_000));
+        if let Some(dir) = std::env::var_os("GF_SHOT_DIR").map(PathBuf::from) {
+            ui.settle();
+            let at = text_center(&ui, "Fix login redirect");
+            shoot_hover(&ui, at, &dir, "session-took-working");
+        }
+        // Not again with each tool.
+        turn(13, "m3");
+        let _ = ui.send(hook("PreToolUse")).await;
+        let card = ui.app.tabs[0].worktrees.agent_on(&tree).expect("an agent");
+        assert_eq!(card.usage.as_ref().map(|u| u.tokens), Some(200_000));
+        let _ = ui.send(hook("Stop")).await;
+        let stored = crate::store::agent_sessions::load(&ui.app.store).expect("stored");
+        let usage = stored.find("claude", "s").and_then(|r| r.usage.clone());
+        let usage = usage.expect("read and stored");
+        assert_eq!(
+            (usage.worked_ms, usage.tokens, usage.cost_nanos),
+            (900_000, 300_000, Some(6_000_000_000))
+        );
+        let card = ui.app.tabs[0].worktrees.agent_on(&tree).expect("an agent");
+        assert_eq!(card.usage.as_ref(), Some(&usage));
+        if let Some(dir) = std::env::var_os("GF_SHOT_DIR").map(PathBuf::from) {
+            ui.settle();
+            let at = text_center(&ui, "Fix login redirect");
+            shoot_hover(&ui, at, &dir, "session-took-agent");
+        }
     });
 }
 

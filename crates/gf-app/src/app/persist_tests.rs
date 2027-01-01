@@ -287,6 +287,7 @@ async fn all_that_is_remembered_goes_into_the_database_that_replaces_a_damaged_o
         used,
         seen: used + 5,
         role: Some(gf_agent::role::Assigned::written("Brief")),
+        usage: None,
     };
     let forgotten = |id: &str| Change::Forgotten {
         agent: "claude".into(),

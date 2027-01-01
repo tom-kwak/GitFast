@@ -7,6 +7,7 @@ use std::time::{SystemTime, UNIX_EPOCH};
 
 use gf_agent::history::{Change, History, Record};
 use gf_agent::role::{Assigned, TakenBy};
+use gf_agent::usage::Usage;
 use gf_store::{
     Collection, Key, KeyError, KeyReader, KeyWriter, ReadTx, Store, StoreError, WriteTx,
 };
@@ -67,6 +68,19 @@ pub(super) struct StoredSession {
     seen_secs: u64,
     #[serde(default, skip_serializing_if = "Option::is_none")]
     role: Option<StoredRole>,
+    #[serde(default, skip_serializing_if = "Option::is_none")]
+    usage: Option<StoredUsage>,
+}
+
+/// [`Usage`] as stored.
+#[derive(Debug, Clone, PartialEq, Serialize, Deserialize)]
+struct StoredUsage {
+    began_secs: u64,
+    worked_ms: u64,
+    tokens: u64,
+    #[serde(default, skip_serializing_if = "Option::is_none")]
+    cost_nanos: Option<u64>,
+    read_bytes: u64,
 }
 
 /// [`Assigned`] as stored.
@@ -100,6 +114,13 @@ impl StoredSession {
                 instructions: role.instructions.clone(),
                 given: role.given,
             }),
+            usage: record.usage.as_ref().map(|usage| StoredUsage {
+                began_secs: usage.began,
+                worked_ms: usage.worked_ms,
+                tokens: usage.tokens,
+                cost_nanos: usage.cost_nanos,
+                read_bytes: usage.read_bytes,
+            }),
         }
     }
 
@@ -118,6 +139,13 @@ impl StoredSession {
                 name: role.name.clone(),
                 instructions: role.instructions.clone(),
                 given: role.given,
+            }),
+            usage: self.usage.as_ref().map(|usage| Usage {
+                began: usage.began_secs,
+                worked_ms: usage.worked_ms,
+                tokens: usage.tokens,
+                cost_nanos: usage.cost_nanos,
+                read_bytes: usage.read_bytes,
             }),
         }
     }

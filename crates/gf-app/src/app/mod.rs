@@ -271,6 +271,14 @@ pub enum Message {
     WorktreeOrder(PathBuf, Vec<PathBuf>),
     /// The agent sessions run outside gf were looked for.
     OutsideSessions(Vec<gf_agent::history::Record>),
+    /// These sessions (agent, session) have more to tell of what they took.
+    ReadSessionUsage(Vec<(String, String)>),
+    /// What a session took was read; `None`: nothing new, or not readable.
+    SessionUsage {
+        agent: String,
+        session: String,
+        usage: Option<gf_agent::usage::Usage>,
+    },
     /// gf started (`true`) or stopped listening for agents' events.
     AgentSocket(bool),
     /// Ends the turns of agents that went quiet ([`terminal::AGENT_QUIET`]).
@@ -1245,6 +1253,12 @@ impl App {
             Message::Written(written) => self.on_written(written),
             Message::WorktreeOrder(common_dir, order) => self.on_worktree_order(common_dir, order),
             Message::OutsideSessions(found) => self.on_outside_sessions(found),
+            Message::ReadSessionUsage(sessions) => self.read_usage(sessions),
+            Message::SessionUsage {
+                agent,
+                session,
+                usage,
+            } => self.on_session_usage(agent, session, usage),
             Message::AgentSocket(ready) => {
                 self.on_agent_socket(ready);
                 Task::none()

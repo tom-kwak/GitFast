@@ -38,6 +38,7 @@ fn record(session: &str, title: &str, used: u64) -> Record {
         used,
         seen: used,
         role: None,
+        usage: None,
     }
 }
 
@@ -51,6 +52,27 @@ fn the_role_of_a_session_survives_a_restart() {
     });
     data.update(&data.store(), &[Change::Prompted(a.clone())]);
     assert_eq!(data.load().find("claude", "a"), Some(&a));
+}
+
+#[test]
+fn what_a_session_took_survives_a_restart_and_its_next_prompt() {
+    let data = Data::new();
+    let usage = Usage {
+        began: 1,
+        worked_ms: 2,
+        tokens: 3,
+        cost_nanos: Some(4),
+        read_bytes: 5,
+    };
+    let used = Change::Used {
+        agent: "claude".into(),
+        session: "a".into(),
+        usage: usage.clone(),
+    };
+    data.update(&data.store(), &[prompted("a", 1), used]);
+    data.update(&data.store(), &[prompted("a", 2)]);
+    let read = data.load();
+    assert_eq!(read.find("claude", "a").expect("a").usage, Some(usage));
 }
 
 fn prompted(session: &str, used: u64) -> Change {

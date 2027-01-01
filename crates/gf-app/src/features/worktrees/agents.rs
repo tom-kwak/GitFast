@@ -5,6 +5,7 @@ use std::collections::HashMap;
 use std::path::{Path, PathBuf};
 use std::time::Instant;
 
+use gf_agent::usage::Usage;
 use gf_core::model::Oid;
 
 use super::{Card, Recap};
@@ -95,6 +96,8 @@ pub struct AgentCard {
     pub started_by: Option<String>,
     /// The role it was started with, as the card says it.
     pub role: Option<String>,
+    /// What its session took, read now and then while it works.
+    pub usage: Option<Usage>,
 }
 
 /// One subagent of the turn, as a line under its agent. Kinds repeat: it is
@@ -275,6 +278,7 @@ mod tests {
             elsewhere: false,
             started_by: None,
             role: None,
+            usage: None,
         }
     }
 

@@ -838,6 +838,7 @@ impl Session {
             elsewhere: false,
             started_by: None,
             role,
+            usage: None,
         })
     }
 
@@ -886,6 +887,7 @@ impl Session {
             elsewhere: false,
             started_by: None,
             role: self.role.as_ref().and_then(|r| r.label(provider.key, None)),
+            usage: None,
         })
     }
 

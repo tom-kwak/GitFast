@@ -6,7 +6,8 @@
 //! which reads it ([`event`]) into what the agent is doing ([`session`]).
 //! Sessions are remembered ([`history`]) by the title the agent gives them
 //! ([`title`]), to be continued later, and those started elsewhere are found
-//! in the agents' own files ([`outside`]).
+//! in the agents' own files ([`outside`]). Those files also tell how long a
+//! session worked and what it cost ([`usage`]).
 //!
 //! A session may be started with a role ([`role`]), and with a model and an
 //! effort that another agent chose ([`model`]).
@@ -29,6 +30,7 @@ pub mod role;
 pub mod session;
 pub mod title;
 pub mod transport;
+pub mod usage;
 
 pub use event::{Abort, AgentEvent, EventKind, Failure, SubagentRef, Tool};
 pub use provider::Provider;

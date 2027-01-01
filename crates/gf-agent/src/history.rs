@@ -6,6 +6,7 @@ use std::path::PathBuf;
 
 use crate::provider::valid_session;
 use crate::role::{Assigned, TakenBy};
+use crate::usage::Usage;
 
 /// Sessions kept; the ones unused the longest go first.
 const MAX_RECORDS: usize = 200;
@@ -34,6 +35,8 @@ pub struct Record {
     pub seen: u64,
     /// The role it was started with, to be given again when it goes on.
     pub role: Option<Assigned>,
+    /// What it took so far, once its conversation was read for that.
+    pub usage: Option<Usage>,
 }
 
 impl Record {
@@ -64,6 +67,12 @@ pub enum Change {
         agent: String,
         session: String,
         at: u64,
+    },
+    /// [`History::used`].
+    Used {
+        agent: String,
+        session: String,
+        usage: Usage,
     },
     /// [`History::remove`].
     Removed { agent: String, session: String },
@@ -115,6 +124,11 @@ impl History {
                 title,
             } => self.retitle(agent, session, title),
             Change::Seen { agent, session, at } => self.seen(agent, session, *at),
+            Change::Used {
+                agent,
+                session,
+                usage,
+            } => self.used(agent, session, usage),
             Change::Removed { agent, session } => self.remove(agent, session),
             Change::Forgotten { agent, session } => self.forget(agent, session),
         }
@@ -173,6 +187,7 @@ impl History {
                 record.role = old.role;
             }
             record.transcript = record.transcript.or(old.transcript);
+            record.usage = record.usage.or(old.usage);
             if !record.titled && !old.title.is_empty() {
                 record.title = old.title;
                 record.titled = old.titled;
@@ -218,6 +233,13 @@ impl History {
         }
     }
 
+    /// What the session took, as its conversation says now.
+    pub fn used(&mut self, agent: &str, session: &str, usage: &Usage) {
+        if let Some(r) = self.sessions.iter_mut().find(|r| r.is(agent, session)) {
+            r.usage = Some(usage.clone());
+        }
+    }
+
     /// Takes a session the agent no longer has off the list.
     pub fn remove(&mut self, agent: &str, session: &str) {
         self.sessions.retain(|r| !r.is(agent, session));
@@ -260,6 +282,7 @@ mod tests {
             used,
             seen: used,
             role: None,
+            usage: None,
         }
     }
 
@@ -350,6 +373,21 @@ mod tests {
         assert_eq!(h.find("claude", "a").expect("a").title, "Own title");
         assert!(!h.retitles("claude", "unknown", "x"));
         assert!(!h.retitles("codex", "a", "x"), "another agent's");
+    }
+
+    #[test]
+    fn a_prompt_keeps_what_its_session_took() {
+        let mut h = History::default();
+        h.prompted(record("a", "x", 1));
+        let usage = Usage {
+            worked_ms: 5,
+            ..Usage::default()
+        };
+        h.used("claude", "a", &usage);
+        h.used("claude", "unknown", &usage);
+        h.prompted(record("a", "x", 2));
+        assert_eq!(h.find("claude", "a").expect("a").usage, Some(usage));
+        assert_eq!(ids(&h), ["a"]);
     }
 
     #[test]

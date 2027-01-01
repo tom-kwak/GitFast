@@ -126,6 +126,7 @@ impl Found {
                 .map_or(0, |d| d.as_secs()),
             seen: 0,
             role: None,
+            usage: None,
         }
     }
 }

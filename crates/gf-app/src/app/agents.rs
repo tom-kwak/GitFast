@@ -421,7 +421,12 @@ impl App {
             let call = call.filter(|_| !self.agent_starts.no_news(id, &event.kind));
             let call = call.map_or_else(Task::none, |call| self.call_back(id, provider.key, call));
             let begin = begin.unwrap_or_else(Task::none);
-            return Task::batch([watch, call, begin, remember, report]);
+            let usage = if matches!(event.kind, gf_agent::EventKind::ToolStarted(_)) {
+                self.read_usage_at_work(provider.key, &event.session)
+            } else {
+                Task::none()
+            };
+            return Task::batch([watch, call, begin, remember, report, usage]);
         }
         Task::none()
     }
@@ -549,6 +554,9 @@ impl App {
         for card in &mut agents {
             let id = super::agent_messages::card_id(card);
             card.waiting = self.messages.waiting(&id);
+            card.usage = (card.session.as_deref())
+                .and_then(|session| self.sessions.history.find(card.key, session))
+                .and_then(|record| record.usage.clone());
             card.address = self.messages.address(&id);
             card.started_by = self.agent_starts.leader_of(card.shell).map(str::to_owned);
             card.elsewhere =
@@ -1392,6 +1400,7 @@ mod tests {
             elsewhere: false,
             started_by: None,
             role: None,
+            usage: None,
         }
     }
 
