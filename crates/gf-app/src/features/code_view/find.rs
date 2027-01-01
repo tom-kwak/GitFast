@@ -32,6 +32,17 @@ impl State {
         ]))
     }
 
+    /// The editor that ⌥⌘F asked for did not open: the bar finds, and has
+    /// the keys.
+    pub(crate) fn replace_unavailable(&mut self) -> Task<Message> {
+        if !std::mem::take(&mut self.replace_next) {
+            return Task::none();
+        }
+        self.find.set_replacing(false);
+        let search = self.search();
+        Task::batch([search, file_search::focus(self.place.find_field())])
+    }
+
     /// Searches because the text changed, not the query: the result leaves
     /// the cursor and the view where they are.
     pub(super) fn search_again(&mut self) -> Task<Message> {

@@ -28,6 +28,7 @@ use crate::features::{
 use crate::nav::{Key, Moved, Nav, Pane};
 use crate::repo_tab::RepoTab;
 use crate::theme::Tokens;
+use crate::widgets::file_search::Toggle;
 use crate::widgets::pointer::Field;
 
 /// The frontmost window below the menu layer.
@@ -513,6 +514,13 @@ impl App {
                 return self.conflict_files_key(&k);
             }
             let searching = field.is(conflict_view::FIND);
+            let toggle = k
+                .chord
+                .filter(|chord| chord.alt && !chord.shift)
+                .and_then(|chord| Toggle::of_key(chord.key));
+            if let Some(toggle) = toggle.filter(|_| searching && conflict.find_is_open()) {
+                return self.on_conflict_message(Conflict::FindToggle(toggle));
+            }
             let find = match k.shortcut {
                 Some(Shortcut::FindInFile) => Some(Conflict::FindOpen),
                 _ if !conflict.find_is_open() => None,

@@ -257,6 +257,10 @@ impl App {
             Files::Viewer(m) => return self.on_file_viewer(id, m),
             // For a tab that is behind now: read again once it is shown.
             Files::Of(request, m) => {
+                // Asked for once only, so it is taken also behind another.
+                if matches!(m, Code::BaseLoaded(..)) {
+                    return self.on_code_view(Viewer::Files(id, request), m);
+                }
                 if self.files_viewer(id) != Some(Viewer::Files(id, request)) {
                     return Task::none();
                 }
@@ -325,7 +329,7 @@ impl App {
                 | Code::StartEdit
                 | Code::ShowCurrent
                 | Code::FindOpen
-                | Code::Edit(EditMessage::Act(_) | EditMessage::Save)
+                | Code::Edit(EditMessage::Act(_) | EditMessage::Mouse(_) | EditMessage::Save)
         ) {
             self.focus_pane(Pane::File);
             let scrolled = matches!(

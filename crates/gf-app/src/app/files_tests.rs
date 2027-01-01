@@ -352,6 +352,28 @@ async fn arrows_only_preview_until_the_file_is_acted_on() {
 }
 
 #[tokio::test]
+async fn a_press_on_the_text_keeps_a_previewed_file() {
+    let mut ui = files().await;
+    let _ = ui.click("src/").await;
+    send(&mut ui, Files::Viewer(Code::StartEdit)).await;
+    send(&mut ui, Files::Preview("top.md".into())).await;
+    send(&mut ui, Files::Preview("src/two.rs".into())).await;
+    send(&mut ui, Files::Viewer(Code::StartEdit)).await;
+    send(&mut ui, Files::Preview("a.txt".into())).await;
+    assert_eq!(open_tabs(&ui), ["src/two.rs", "a.txt"]);
+
+    let at = iced::widget::text_editor::Position { line: 0, column: 0 };
+    let press = crate::widgets::code_editor::Input::Drag(at);
+    send(
+        &mut ui,
+        Files::Viewer(Code::Edit(EditMessage::Mouse(press))),
+    )
+    .await;
+    send(&mut ui, Files::Preview("top.md".into())).await;
+    assert_eq!(open_tabs(&ui), ["src/two.rs", "a.txt", "top.md"]);
+}
+
+#[tokio::test]
 async fn closing_a_file_asks_only_when_its_edits_would_be_lost() {
     let mut ui = edited().await;
     select(&mut ui, "top.md").await;

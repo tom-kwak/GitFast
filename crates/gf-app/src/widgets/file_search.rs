@@ -87,7 +87,7 @@ pub fn expanded(
     let range = found.get(0)?.range();
     let text = if options.regex {
         let mut text = String::new();
-        found.expand(&template(replacement), &mut text);
+        found.expand(&template(pattern, replacement), &mut text);
         text
     } else {
         replacement.to_owned()
@@ -95,8 +95,11 @@ pub fn expanded(
     Some((range, text))
 }
 
-/// [`Regex`] takes `$1a` for the group "1a": numbers are braced.
-fn template(replacement: &str) -> String {
+/// [`Regex`] takes `$1a` for the group "1a": numbers are braced. And it puts
+/// nothing for a group there is not: any other `$` is meant as it is written,
+/// as in `${PORT}`.
+fn template(pattern: &Regex, replacement: &str) -> String {
+    let named = |name: &str| pattern.capture_names().flatten().any(|n| n == name);
     let mut out = String::new();
     let mut chars = replacement.chars().peekable();
     while let Some(c) = chars.next() {
@@ -123,6 +126,26 @@ fn template(replacement: &str) -> String {
                     chars.next();
                 }
                 out.push('}');
+            }
+            '$' => {
+                let rest: String = chars.clone().collect();
+                let braced = rest.strip_prefix('{').and_then(|rest| {
+                    let (name, _) = rest.split_once('}')?;
+                    let number = !name.is_empty() && name.bytes().all(|b| b.is_ascii_digit());
+                    (number || named(name)).then_some(())
+                });
+                let end = rest.find(|c: char| !c.is_alphanumeric() && c != '_');
+                let name = &rest[..end.unwrap_or(rest.len())];
+                if braced.is_some() {
+                    out.push('$');
+                } else if named(name) {
+                    out.push_str(&format!("${{{name}}}"));
+                    for _ in name.chars() {
+                        chars.next();
+                    }
+                } else {
+                    out.push_str("$$");
+                }
             }
             c => out.push(c),
         }
@@ -764,6 +787,24 @@ fn reveal_axis(hit: &Range<f32>, offset: f32, size: f32) -> Option<f32> {
 #[cfg(test)]
 mod tests {
     use super::*;
+
+    #[test]
+    fn a_dollar_that_names_no_group_stays_in_the_replacement() {
+        let options = Options {
+            regex: true,
+            ..Options::default()
+        };
+        let pattern = pattern(r"(?P<key>\w+)=(\d+)", options).expect("a pattern");
+        let put = |replacement| {
+            let found = expanded(&pattern, options, replacement, "port=80", 0);
+            found.expect("a match").1
+        };
+        assert_eq!(put("port=${PORT} $HOME $"), "port=${PORT} $HOME $");
+        assert_eq!(
+            put("$key:${key}:$2:${2}:$$:$&"),
+            "port:port:80:80:$:port=80"
+        );
+    }
 
     #[test]
     fn the_count_stays_while_the_next_search_runs() {
