@@ -24,6 +24,7 @@ gf(Git Fast)는 Rust + iced 0.14로 만든 Git GUI 클라이언트입니다. mac
 ## 반드시 지킬 규칙
 
 - **완료 기준**: `cargo fmt` · `cargo clippy --workspace --all-targets -- -D warnings` · `cargo test --workspace`가 모두 통과해야 합니다. 새 로직에는 테스트를 붙입니다.
+- **무거운 명령은 한 번에 하나만**(macOS): 여러 워크트리가 함께 쓰는 PC라서, `cargo test --workspace`, `cargo clippy --workspace …`, `tools/sweep/run.sh`는 앞에 `lockf -k /tmp/gf-heavy.lock`을 붙여 실행합니다(예: `lockf -k /tmp/gf-heavy.lock tools/sweep/run.sh`). 다른 실행이 있으면 끝날 때까지 기다리므로 백그라운드로 실행합니다. 테스트 하나만 다시 돌릴 때는 붙이지 않습니다.
 - **화면 확인**: 앱을 띄워 보지 않은 UI 변경은 결과 보고에 "화면 미확인"이라고 적습니다.
 - **확인 다이얼로그**: 삭제·변경 작업은 공통 확인 다이얼로그 `App::confirm(Confirm::delete | Confirm::change)`를 거칩니다. 예외: 결과를 화면에 미리 보여 주고 ⌘Z로 되돌릴 수 있는 작업(충돌 해결기의 `save & stage`, 파일 보기와 Settings 역할의 `save`)과 사용자가 쓴 글을 PR/MR로 보내는 것(댓글·리뷰)은 확인 없이 실행합니다.
 - **색**: 테마 토큰(`Tokens`)으로만 지정합니다. 색 상수를 직접 쓰지 않습니다.
