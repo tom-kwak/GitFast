@@ -100,6 +100,7 @@ git 실행은 모두 `GitRunner`를 거칩니다(로그, 취소, 진행률, 에�
    | 문자 아이콘(`⇣ pull`, `▾`) | `widgets::label` / `icon_text` / `glyph`. Look에 따라 선 아이콘이 됩니다(`widgets/icon.rs`) |
    | 버튼 | `text_button` / `danger_button` / `icon_button`, 화면의 주 동작 하나는 `primary_button`, diff 줄 안은 `inline_button`, 툴바·탭 바·상태줄은 `toolbar_button` |
    | 이름으로 시작하는 버튼(브랜치, 서버) | `named_button`. 다른 버튼은 Studio에서 첫 글자가 대문자가 됩니다 |
+   | 설정 페이지의 항목 | `features/settings_view/parts.rs`의 `card`·`setting`(제목·설명 왼쪽, 컨트롤 오른쪽), 켜고 끄기는 `switch`, 몇 가지 중 하나는 `segments`. 상태를 `On`/`Off` 버튼 라벨로 쓰지 않습니다 |
    | 배지·상태 태그 | `badge` / `status_tag` / `name_tag`. 로컬 변경 개수는 `change_count`(라이트 테마의 `warning()`은 글자용이라 채우면 갈색이므로 전용 토큰을 씀) |
    | 패널 | `panel_with_action` / `accent_panel` / `panel_fit_with_action` / `side_panel` |
    | 제목 | `panel_title`(대문자로 적어 넘김), `window_title`, `t.title()` |

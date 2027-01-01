@@ -1,4 +1,4 @@
-//! Shortcuts the user can move to other keys (Settings → KEYS).
+//! Shortcuts the user can move to other keys (Settings → Keyboard).
 //!
 //! The app-wide ⌘ shortcuts that open, show or hide something can be
 //! moved. Those that follow platform conventions (⌘C, ⌘A, ⌘Z, ⌘Q, ⌘1–9)
@@ -173,7 +173,7 @@ pub enum Action {
     Settings,
 }
 
-/// Every movable shortcut, in the order Settings → KEYS lists them.
+/// Every movable shortcut, in the order Settings → Keyboard lists them.
 pub const ACTIONS: &[Action] = &[
     Action::Open,
     Action::TabList,
@@ -220,7 +220,7 @@ impl Action {
         }
     }
 
-    /// What it does, as Settings → KEYS says.
+    /// What it does, as Settings → Keyboard says.
     pub fn title(self) -> &'static str {
         match self {
             Self::Open => "open or clone a repository",

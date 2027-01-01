@@ -1,5 +1,5 @@
-//! App-wide preferences: a section list on the left (↑/↓, ⌘1–⌘8) and the
-//! chosen section on the right.
+//! App-wide preferences: a grouped section list on the left (↑/↓, ⌘1–⌘9)
+//! and the chosen section on the right, made of [`parts`].
 //!
 //! ACCOUNTS shows saved HTTPS logins and the servers used by open
 //! repositories. SSH remotes use the user's SSH setup. The other sections make the
@@ -7,6 +7,7 @@
 //! `:confirm reset`) clickable.
 
 mod appearance;
+mod parts;
 pub mod roles;
 
 use std::collections::{BTreeMap, BTreeSet};
@@ -14,12 +15,13 @@ use std::path::{Path, PathBuf};
 
 use gf_config::{DEFAULT_CLONE_ROOT, JiraSettings, Settings};
 use gf_hosting::Account;
-use iced::widget::{Column, Row, button, column, container, row, space};
+use iced::widget::{Column, button, column, container, row, space};
 use iced::{Alignment, Element, Length, Padding};
 
-use crate::keymap::{ACTIONS, Action, Keymap};
+use crate::keymap::{Action, Keymap};
 use crate::theme::{Tokens, style};
 use crate::widgets::{self, colored, dim, mono};
+use parts::{card, heading, note, say, setting, switch};
 
 /// Smallest and largest font size offered.
 pub const FONT_SIZES: std::ops::RangeInclusive<u16> = 10..=20;
@@ -27,42 +29,56 @@ pub const FONT_SIZES: std::ops::RangeInclusive<u16> = 10..=20;
 #[derive(Debug, Clone, Copy, PartialEq, Eq, Default)]
 pub enum Section {
     #[default]
-    Accounts,
+    General,
     Appearance,
-    Tools,
-    Agents,
-    Confirmations,
-    Keys,
-    Integrations,
-    Version,
+    Keyboard,
+    Git,
+    Editor,
+    Connections,
+    Roles,
+    Accounts,
+    Jira,
 }
 
 impl Section {
-    pub const ALL: [Self; 8] = [
-        Self::Accounts,
+    pub const ALL: [Self; 9] = [
+        Self::General,
         Self::Appearance,
-        Self::Tools,
-        Self::Agents,
-        Self::Confirmations,
-        Self::Keys,
-        Self::Integrations,
-        Self::Version,
+        Self::Keyboard,
+        Self::Git,
+        Self::Editor,
+        Self::Connections,
+        Self::Roles,
+        Self::Accounts,
+        Self::Jira,
     ];
 
     pub fn title(self) -> &'static str {
         match self {
-            Self::Accounts => "ACCOUNTS",
+            Self::General => "GENERAL",
             Self::Appearance => "APPEARANCE",
-            Self::Tools => "TOOLS",
-            Self::Agents => "AGENTS",
-            Self::Keys => "KEYS",
-            Self::Confirmations => "CONFIRMATIONS",
-            Self::Integrations => "INTEGRATIONS",
-            Self::Version => "VERSION",
+            Self::Keyboard => "KEYBOARD",
+            Self::Git => "GIT",
+            Self::Editor => "EDITOR & TERMINAL",
+            Self::Connections => "CONNECTIONS",
+            Self::Roles => "ROLES",
+            Self::Accounts => "ACCOUNTS",
+            Self::Jira => "JIRA",
         }
     }
 
-    /// The `n`th section (0-based), for ⌘1–⌘8.
+    /// The group this one starts in the list, if it is the first of one.
+    fn group(self) -> Option<&'static str> {
+        match self {
+            Self::General => Some("APP"),
+            Self::Git => Some("WORKFLOW"),
+            Self::Connections => Some("AGENTS"),
+            Self::Accounts => Some("SERVICES"),
+            _ => None,
+        }
+    }
+
+    /// The `n`th section (0-based), for ⌘1–⌘9.
     pub fn nth(n: usize) -> Option<Self> {
         Self::ALL.get(n).copied()
     }
@@ -77,16 +93,6 @@ impl Section {
         };
         Self::ALL[next]
     }
-}
-
-/// What AGENTS shows (←/→).
-#[derive(Debug, Clone, Copy, PartialEq, Eq, Default)]
-pub enum AgentTab {
-    /// Each agent CLI, and whether it is connected to gf.
-    #[default]
-    Connections,
-    /// What an agent can be started as.
-    Roles,
 }
 
 /// Something read in the background for the page.
@@ -187,23 +193,23 @@ pub struct Page {
     /// git hands out where a remote URL names nobody (see
     /// [`Page::default_user`]).
     pub defaults: Vec<(Server, Probe<Option<String>>)>,
-    /// KEYS: the shortcut waiting for its new key to be pressed.
+    /// KEYBOARD: what the list of shortcuts is narrowed to.
+    pub key_filter: String,
+    /// KEYBOARD: the shortcut waiting for its new key to be pressed.
     pub capturing: Option<Action>,
     /// Why the key pressed for it was not taken.
     pub capture_error: Option<String>,
-    /// TOOLS: the editor list is dropped down.
+    /// EDITOR: the editor list is dropped down.
     pub editor_open: bool,
     /// Why the editor did not open (shown under its row until a pick).
     pub editor_error: Option<String>,
-    /// AGENTS: each agent and whether gf's hook is in its settings.
+    /// CONNECTIONS: each agent and whether gf's hook is in its settings.
     pub agents: Vec<AgentRow>,
-    /// AGENTS: the tab shown; it stays while other sections are.
-    pub agent_tab: AgentTab,
-    /// AGENTS: what an agent can be started as.
+    /// ROLES: what an agent can be started as.
     pub roles: roles::State,
 }
 
-/// AGENTS: one agent CLI.
+/// CONNECTIONS: one agent CLI.
 #[derive(Debug, Clone)]
 pub struct AgentRow {
     pub provider: &'static gf_agent::Provider,
@@ -263,7 +269,7 @@ impl AgentRow {
 
 impl Page {
     pub fn shows_roles(&self) -> bool {
-        self.section == Section::Agents && self.agent_tab == AgentTab::Roles
+        self.section == Section::Roles
     }
 
     /// The agents gf can start for the user: installed, with gf's hook,
@@ -376,8 +382,8 @@ pub enum UpdateStatus {
 
 fn update_status<'a>(t: &'a Tokens, status: &UpdateStatus) -> Element<'a, Message> {
     match status {
-        UpdateStatus::Unknown => dim(t, "not checked yet").into(),
-        UpdateStatus::Checking => dim(t, "checking…").into(),
+        UpdateStatus::Unknown => dim(t, say(t, "not checked yet")).into(),
+        UpdateStatus::Checking => dim(t, say(t, "checking…")).into(),
         UpdateStatus::Newest { ago } => widgets::tip(
             t,
             row![
@@ -405,61 +411,91 @@ fn update_status<'a>(t: &'a Tokens, status: &UpdateStatus) -> Element<'a, Messag
     }
 }
 
-/// VERSION: this gf, what the last look for a newer one found, and
-/// whether gf looks by itself.
-fn version<'a>(t: &'a Tokens, p: &Props<'a>) -> Element<'a, Message> {
+/// GENERAL: updates, confirmations, notifications and where clones go.
+fn general<'a>(t: &'a Tokens, p: &Props<'a>) -> Element<'a, Message> {
     let check = p.settings.updates.check;
-    column![
-        heading(t, "VERSION", None, None),
-        labeled(
+    let check_now = widgets::tip(
+        t,
+        widgets::text_button(
             t,
-            "this copy",
-            mono(t, concat!("gf ", env!("CARGO_PKG_VERSION")))
+            "Check for updates",
+            None,
+            (p.update != UpdateStatus::Checking).then_some(Message::CheckForUpdates),
         ),
-        labeled(
+        "ask GitHub now whether a newer gf is out".into(),
+    );
+    let updates = vec![
+        setting(
             t,
-            "latest",
-            row![
-                update_status(t, &p.update),
-                space().width(Length::Fill),
-                widgets::tip(
-                    t,
-                    widgets::text_button(
-                        t,
-                        "Check for updates",
-                        None,
-                        (p.update != UpdateStatus::Checking).then_some(Message::CheckForUpdates),
-                    ),
-                    "ask GitHub now whether a newer gf is out".into(),
-                ),
-            ]
-            .spacing(8)
-            .align_y(Alignment::Center)
+            "version",
+            Some(
+                column![
+                    mono(t, concat!("gf ", env!("CARGO_PKG_VERSION"))),
+                    update_status(t, &p.update)
+                ]
+                .spacing(2)
+                .into(),
+            ),
+            Some(check_now),
         ),
-        labeled(
+        setting(
             t,
-            "check by itself",
-            row![
+            "check for updates automatically",
+            note(
+                t,
                 if check {
-                    mono(t, "at start and once a week")
+                    "at start and once a week"
                 } else {
-                    dim(t, "only when asked")
+                    "only when asked"
                 },
-                space().width(Length::Fill),
-                widgets::text_button(
-                    t,
-                    if check { "Off" } else { "On" },
-                    None,
-                    Some(Message::ToggleUpdateCheck),
-                ),
-            ]
+            ),
+            Some(switch(t, check, Message::ToggleUpdateCheck)),
         ),
-    ]
-    .spacing(10)
-    .into()
+    ];
+
+    let clone_root = p
+        .settings
+        .repos
+        .clone_root
+        .as_deref()
+        .map_or_else(|| DEFAULT_CLONE_ROOT.to_owned(), widgets::format::tilde);
+    let clone = setting(
+        t,
+        "default workspace",
+        note(t, format!("new clones go in {clone_root}")),
+        Some(change(t, Message::EditCloneRoot)),
+    );
+
+    let mut page = Column::new()
+        .spacing(10)
+        .push(heading(t, "GENERAL", None, None))
+        .push(card(t, Some("UPDATES"), updates))
+        .push(card(t, Some("CLONE"), vec![clone]));
+    if crate::platform::notify::AVAILABLE {
+        let on = p.settings.terminal.notifications;
+        let notify = setting(
+            t,
+            "agent notifications",
+            note(
+                t,
+                if on {
+                    "when one needs an answer or finishes a long turn while gf is in the background"
+                } else {
+                    "off: the Dock icon still bounces"
+                },
+            ),
+            Some(switch(t, on, Message::ToggleNotifications)),
+        );
+        page = page.push(card(t, Some("NOTIFICATIONS"), vec![notify]));
+    }
+    page.push(confirmations(t, p.settings)).into()
 }
 
-/// TOOLS → editor: what is chosen and what the dropdown offers.
+fn change<'a>(t: &'a Tokens, m: Message) -> Element<'a, Message> {
+    widgets::text_button(t, "Change", None, Some(m))
+}
+
+/// EDITOR: what is chosen and what the dropdown offers.
 #[derive(Debug, Clone)]
 pub struct EditorRow {
     /// The editor's name, or the command.
@@ -494,6 +530,8 @@ pub enum EditorPick {
 #[derive(Debug, Clone)]
 pub enum Message {
     Section(Section),
+    /// KEYBOARD's search field.
+    KeyFilter(String),
     EditJira,
     DisableJira,
     SetTheme(&'static str),
@@ -536,7 +574,6 @@ pub enum Message {
     /// Put gf's hook and MCP server into this agent's settings (`true`), or
     /// take them out (asks first).
     AgentHook(&'static str, bool),
-    AgentTab(AgentTab),
     Role(roles::Message),
     /// Wait for the next ⌘ key press as this shortcut's key.
     ChangeKey(Action),
@@ -561,7 +598,16 @@ pub fn view<'a>(t: &'a Tokens, p: Props<'a>) -> Element<'a, Message> {
     .align_y(Alignment::Center);
 
     let section = p.page.section;
-    let nav = Column::with_children(Section::ALL.iter().enumerate().map(|(i, &s)| {
+    let mut nav = Column::new().spacing(2);
+    for (i, &s) in Section::ALL.iter().enumerate() {
+        if let Some(group) = s.group() {
+            let top = if i == 0 { 0.0 } else { t.gap(8.0) };
+            nav = nav.push(container(dim(t, t.title(group))).padding(Padding {
+                top,
+                left: 6.0,
+                ..Padding::ZERO
+            }));
+        }
         let selected = s == section;
         let label = row![
             widgets::pointer_mark(t, selected),
@@ -570,60 +616,70 @@ pub fn view<'a>(t: &'a Tokens, p: Props<'a>) -> Element<'a, Message> {
             dim(t, format!("⌘{}", i + 1)),
         ]
         .spacing(6);
-        widgets::list_row(t, label, selected, Message::Section(s))
-    }))
-    .spacing(2)
-    .push(space().height(Length::Fill))
-    .push(dim(t, "↑/↓ section"));
+        nav = nav.push(widgets::list_row(t, label, selected, Message::Section(s)));
+    }
+    let nav = column![
+        container(widgets::scroll(nav)).height(Length::Fill),
+        dim(t, "↑/↓ section")
+    ]
+    .spacing(4);
 
     let content: Element<'a, Message> = match section {
-        Section::Accounts => accounts(t, &p),
+        Section::General => general(t, &p),
         Section::Appearance => appearance::view(t, &p.settings.appearance, p.system_dark),
-        Section::Tools => tools(t, &p),
-        Section::Agents if p.page.shows_roles() => p.page.roles.view(t).map(Message::Role),
-        Section::Agents => agents(t, p.page, p.settings.terminal.notifications),
-        Section::Keys => keys(t, p.page, p.keymap),
-        Section::Confirmations => confirmations(t, p.settings),
-        Section::Integrations => integrations(t, p.jira),
-        Section::Version => version(t, &p),
+        Section::Keyboard => keys(t, p.page, p.keymap),
+        Section::Git => git(t, &p),
+        Section::Editor => editor(t, &p),
+        Section::Connections => agents(t, p.page),
+        Section::Roles => column![
+            heading(
+                t,
+                "ROLES",
+                None,
+                Some(p.page.roles.new_button(t).map(Message::Role))
+            ),
+            p.page.roles.view(t).map(Message::Role)
+        ]
+        .spacing(10)
+        .into(),
+        Section::Accounts => accounts(t, &p),
+        Section::Jira => jira(t, p.jira),
     };
     // The roles fill the window: their list and text scroll by themselves.
     let content = if p.page.shows_roles() {
         content
     } else {
-        widgets::scroll(container(content).padding(Padding {
-            top: 0.0,
-            right: 12.0,
-            bottom: 4.0,
-            left: 0.0,
-        }))
-    };
-    // The tabs stay in place whichever is shown, and while it scrolls.
-    let content = if section == Section::Agents {
-        column![agent_tabs(t, p.page), content].spacing(10).into()
-    } else {
-        content
+        widgets::scroll(
+            container(content)
+                .max_width(t.cols(CONTENT_COLS))
+                .padding(Padding {
+                    top: 0.0,
+                    right: 12.0,
+                    bottom: 4.0,
+                    left: 0.0,
+                }),
+        )
     };
     let body = row![
-        container(nav).width(t.cols(20)).height(Length::Fill),
+        container(nav).width(t.cols(24)).height(Length::Fill),
         vline(t),
         content,
     ]
     .spacing(12)
-    .height(Length::Fixed((t.font_size * 32.0).round()));
+    .height(Length::Fill);
 
     // gf can't do anything without git: say so above every section.
     let missing = p.git_missing.then(|| {
         colored(
             t,
             format!(
-                "⚠ git was not found (`{}`). Install git, or give its path under TOOLS (⌘3), then restart gf.",
+                "⚠ git was not found (`{}`). Install git, or give its path under Git (⌘4), then restart gf.",
                 p.git
             ),
             t.warning(),
         )
     });
-    container(
+    let window = container(
         Column::new()
             .push(header)
             .extend(missing.map(Element::from))
@@ -633,10 +689,23 @@ pub fn view<'a>(t: &'a Tokens, p: Props<'a>) -> Element<'a, Message> {
     )
     .padding(Padding::from([t.gap(12.0), t.gap(16.0)]))
     .width(Length::Fill)
-    .max_width(t.cols(104))
-    .style(style::floating_panel(t, t.accent()))
-    .into()
+    .max_width(t.cols(WINDOW_COLS))
+    .height(Length::Fill)
+    .max_height(t.font_size * WINDOW_LINES)
+    .style(style::floating_panel(t, t.accent()));
+    // As large as the app's window allows, with a margin around it.
+    container(window)
+        .padding(t.gap(24.0))
+        .center_x(Length::Fill)
+        .center_y(Length::Fill)
+        .into()
 }
+
+/// The page's largest width, and the text's within it.
+const WINDOW_COLS: usize = 130;
+const CONTENT_COLS: usize = 96;
+/// The page's largest height, in font sizes.
+const WINDOW_LINES: f32 = 52.0;
 
 /// The window's own title: it has no `┌─` before it, unlike the others.
 fn settings_title<'a>(t: &Tokens) -> iced::widget::Text<'a> {
@@ -659,55 +728,6 @@ fn vline<'a>(t: &'a Tokens) -> Element<'a, Message> {
     container(space().width(1).height(Length::Fill))
         .style(move |_| container::Style::default().background(color))
         .into()
-}
-
-/// A section title with an optional note and action.
-fn heading<'a>(
-    t: &'a Tokens,
-    title: &'a str,
-    note: Option<&'a str>,
-    action: Option<Element<'a, Message>>,
-) -> Element<'a, Message> {
-    let mut line = row![widgets::panel_title(t, title, None)]
-        .spacing(10)
-        .align_y(Alignment::Center);
-    if let Some(note) = note {
-        line = line.push(dim(t, note));
-    }
-    line = line.push(space().width(Length::Fill));
-    if let Some(action) = action {
-        line = line.push(action);
-    }
-    line.into()
-}
-
-/// [`heading`] of a section below another one, set apart from it.
-fn next_heading<'a>(
-    t: &'a Tokens,
-    title: &'a str,
-    note: Option<&'a str>,
-    action: Option<Element<'a, Message>>,
-) -> Element<'a, Message> {
-    container(heading(t, title, note, action))
-        .padding(Padding {
-            top: 2.0 * t.look.extra_gap,
-            ..Padding::ZERO
-        })
-        .into()
-}
-
-/// A label column so values line up.
-fn labeled<'a>(
-    t: &'a Tokens,
-    label: &'a str,
-    value: impl Into<Element<'a, Message>>,
-) -> Row<'a, Message> {
-    row![
-        container(dim(t, t.action(label))).width(t.cols(15)),
-        value.into()
-    ]
-    .spacing(8)
-    .align_y(Alignment::Center)
 }
 
 fn accounts<'a>(t: &'a Tokens, p: &Props<'a>) -> Element<'a, Message> {
@@ -763,13 +783,13 @@ fn accounts<'a>(t: &'a Tokens, p: &Props<'a>) -> Element<'a, Message> {
         })
         .collect();
     if !others.is_empty() {
-        col = col.push(next_heading(t, "OTHER HTTPS REMOTES", None, None));
+        col = col.push(subheading(t, "OTHER HTTPS REMOTES"));
         for server in others {
             col = col.push(server_card(t, page, services, server));
         }
     }
     if !page.ssh.is_empty() {
-        col = col.push(next_heading(t, "SSH REMOTES", None, None));
+        col = col.push(subheading(t, "SSH REMOTES"));
         for server in &page.ssh {
             col = col.push(
                 column![mono(t, server.host.as_str())]
@@ -790,6 +810,16 @@ fn accounts<'a>(t: &'a Tokens, p: &Props<'a>) -> Element<'a, Message> {
         "Git's credential helper stores tokens and passwords.",
     ))
     .into()
+}
+
+/// The title of a list below another one, set apart from it.
+fn subheading<'a>(t: &'a Tokens, title: &'a str) -> Element<'a, Message> {
+    container(heading(t, title, None, None))
+        .padding(Padding {
+            top: 2.0 * t.look.extra_gap,
+            ..Padding::ZERO
+        })
+        .into()
 }
 
 /// The host's service; a click asks which one it is (the name can
@@ -1049,8 +1079,8 @@ fn server_label(account: &Account) -> String {
     }
 }
 
-/// `editor  [ Visual Studio Code ▾ ]` with its list dropping down over
-/// the rows below, as GitHub Desktop's external editor setting.
+/// `External editor … [ Visual Studio Code ▾ ]` with its list dropping down
+/// over the rows below, as GitHub Desktop's external editor setting.
 fn editor_row<'a>(t: &'a Tokens, page: &'a Page, row_: &EditorRow) -> Element<'a, Message> {
     let open = page.editor_open;
     let arrow = if open { "▴" } else { "▾" };
@@ -1060,23 +1090,29 @@ fn editor_row<'a>(t: &'a Tokens, page: &'a Page, row_: &EditorRow) -> Element<'a
         None,
         Some(Message::ToggleEditors),
     );
-    let base = row![toggle, space().width(Length::Fill)];
+    let base = row![space().width(Length::Fill), toggle];
     let list = open.then(|| editor_list(t, row_.options.clone()));
     let control = widgets::dropdown::dropdown(base, list, 0.0, Message::CloseEditors);
-    let indent = || space().width(t.cols(15));
-    let mut col = Column::new().spacing(2);
+    let control = container(control).width(t.cols(EDITOR_COLS));
+    let mut about = Column::new().spacing(2);
     // Above the row: the list drops down over what is below it.
     if let Some(error) = &page.editor_error {
-        col = col.push(row![indent(), colored(t, format!("⚠ {error}"), t.error())].spacing(8));
+        about = about.push(colored(t, format!("⚠ {error}"), t.error()));
     }
-    col = col
-        .push(labeled(t, "editor", control))
-        .push(row![indent(), dim(t, row_.note.clone())].spacing(8));
-    col.into()
+    let about = about.push(dim(t, row_.note.clone()));
+    setting(
+        t,
+        "external editor",
+        Some(about.into()),
+        Some(control.into()),
+    )
 }
 
+/// Columns of the editor's button and its list.
+const EDITOR_COLS: usize = 56;
+
 /// Columns the editors' paths are cut at in their list.
-const HINT_COLS: usize = 48;
+const HINT_COLS: usize = 32;
 
 fn editor_list<'a>(t: &'a Tokens, options: Vec<EditorOption>) -> Element<'a, Message> {
     let height = t.row(1.9);
@@ -1111,72 +1147,64 @@ fn editor_list<'a>(t: &'a Tokens, options: Vec<EditorOption>) -> Element<'a, Mes
         .into()
 }
 
-fn integrations<'a>(
+/// JIRA: links to tickets, set per repository (unlike every other page).
+fn jira<'a>(
     t: &'a Tokens,
-    repository: Option<(String, Option<&JiraSettings>)>,
+    repository: Option<(String, Option<&'a JiraSettings>)>,
 ) -> Element<'a, Message> {
-    let content = column![colored(t, "Jira", t.accent())].spacing(10);
+    let page = Column::new()
+        .spacing(10)
+        .push(heading(t, "JIRA", None, None));
     let Some((name, jira)) = repository else {
-        return content
+        return page
             .push(dim(t, "Open a repository to set up Jira links."))
             .into();
     };
-    let content = content.push(mono(t, name));
-    match jira {
-        Some(jira) => content
-            .push(mono(t, jira.site().to_owned()))
-            .push(dim(t, jira.projects().collect::<Vec<_>>().join(", ")))
-            .push(
-                jira.problem()
-                    .map(|problem| colored(t, problem, t.warning())),
-            )
-            .push(
-                row![
-                    widgets::text_button(t, "Edit Jira links", None, Some(Message::EditJira)),
-                    widgets::text_button(t, "Disable Jira links", None, Some(Message::DisableJira)),
-                ]
-                .spacing(8),
-            )
-            .into(),
-        None => content
-            .push(dim(t, "Jira links are off for this repository."))
-            .push(widgets::text_button(
+    let row = match jira {
+        Some(jira) => {
+            let projects = jira.projects().collect::<Vec<_>>().join(", ");
+            let about = column![dim(t, format!("{} · {projects}", jira.site()))]
+                .push(
+                    jira.problem()
+                        .map(|problem| colored(t, problem, t.warning())),
+                )
+                .spacing(2);
+            let buttons = row![
+                widgets::text_button(t, "Edit Jira links", None, Some(Message::EditJira)),
+                widgets::text_button(t, "Disable Jira links", None, Some(Message::DisableJira)),
+            ]
+            .spacing(8);
+            setting(t, "ticket links", Some(about.into()), Some(buttons.into()))
+        }
+        None => setting(
+            t,
+            "ticket links",
+            note(t, "Jira links are off for this repository."),
+            Some(widgets::text_button(
                 t,
                 "Set up Jira links",
                 None,
                 Some(Message::EditJira),
-            ))
-            .into(),
-    }
+            )),
+        ),
+    };
+    page.push(dim(
+        t,
+        format!("These apply to the repository {name} only."),
+    ))
+    .push(card(t, None, vec![row]))
+    .into()
 }
 
-fn tools<'a>(t: &'a Tokens, p: &Props<'a>) -> Element<'a, Message> {
-    let wt = &p.settings.worktrees;
-    let clone_root = p
-        .settings
-        .repos
-        .clone_root
-        .as_deref()
-        .map_or_else(|| DEFAULT_CLONE_ROOT.to_owned(), widgets::format::tilde);
-    let change = |m: Message| widgets::text_button(t, "Change", None, Some(m));
-    let item = |label: &'a str, value: Element<'a, Message>, note: String, m: Message| {
-        column![
-            labeled(
-                t,
-                label,
-                row![value, space().width(Length::Fill), change(m)].align_y(Alignment::Center)
-            ),
-            row![space().width(t.cols(15)), dim(t, note)].spacing(8),
-        ]
-        .spacing(2)
-    };
+/// GIT: the program gf runs and what new worktrees get.
+fn git<'a>(t: &'a Tokens, p: &Props<'a>) -> Element<'a, Message> {
     let saved_git = p
         .settings
         .git
         .executable
         .as_ref()
         .map_or_else(|| "git".to_owned(), |g| g.display().to_string());
-    let git_note: Element<'a, Message> = if saved_git != p.git {
+    let state: Element<'a, Message> = if saved_git != p.git {
         colored(
             t,
             format!("⟳ restart gf to use {}", git_label(&saved_git)),
@@ -1195,150 +1223,84 @@ fn tools<'a>(t: &'a Tokens, p: &Props<'a>) -> Element<'a, Message> {
     } else {
         dim(t, "gf runs this git for every command").into()
     };
-    let git = column![
-        labeled(
+    let about = column![mono(t, git_label(&p.git)), state].spacing(2);
+    let program = setting(
+        t,
+        "git program",
+        Some(about.into()),
+        Some(change(t, Message::EditGit)),
+    );
+    let copy = p.settings.worktrees.copy_included;
+    let local_files = setting(
+        t,
+        "copy local files to new worktrees",
+        note(
             t,
-            "program",
-            row![
-                mono(t, git_label(&p.git)),
-                space().width(Length::Fill),
-                change(Message::EditGit)
-            ]
-            .align_y(Alignment::Center)
+            "ignored files (.env …) the repository's .worktreeinclude lists",
         ),
-        row![space().width(t.cols(15)), git_note].spacing(8),
-    ]
-    .spacing(2);
+        Some(switch(t, copy, Message::ToggleCopyIncluded)),
+    );
     column![
         heading(t, "GIT", None, None),
-        git,
-        next_heading(t, "CLONE", None, Some(change(Message::EditCloneRoot))),
-        row![
-            // In a proportional font the label fits the others' column.
-            container(dim(t, "Default workspace")).width(t.cols(if t.look.ui_font {
-                15
-            } else {
-                19
-            })),
-            mono(t, clone_root),
-        ]
-        .spacing(8)
-        .align_y(Alignment::Center),
-        next_heading(t, "OPEN IN", None, None),
+        card(t, None, vec![program]),
+        card(t, Some("NEW WORKTREES"), vec![local_files]),
+    ]
+    .spacing(10)
+    .into()
+}
+
+/// EDITOR: the external editor and gf's own terminal.
+fn editor<'a>(t: &'a Tokens, p: &Props<'a>) -> Element<'a, Message> {
+    let open_in = vec![
         editor_row(t, p.page, &p.editor),
-        labeled(
+        setting(
             t,
             "terminal",
-            mono(t, "gf terminal · in the worktree’s tab")
+            note(t, "gf terminal · in the worktree’s tab"),
+            None,
         ),
-        next_heading(t, "NEW WORKTREES", None, None),
-        column![
-            labeled(
-                t,
-                "local files",
-                row![
-                    if wt.copy_included {
-                        mono(t, "copy what .worktreeinclude lists")
-                    } else {
-                        dim(t, "not copied")
-                    },
-                    space().width(Length::Fill),
-                    widgets::text_button(
-                        t,
-                        if wt.copy_included { "Off" } else { "On" },
-                        None,
-                        Some(Message::ToggleCopyIncluded),
-                    ),
-                ]
-                .align_y(Alignment::Center)
-            ),
-            row![
-                space().width(t.cols(15)),
-                dim(
-                    t,
-                    "ignored files (.env …) the repository's .worktreeinclude lists"
-                ),
-            ]
-            .spacing(8),
-        ]
-        .spacing(2),
-        next_heading(t, "TERMINAL", None, None),
-        item(
-            "scrollback",
-            mono(
-                t,
-                format!("{} lines", p.settings.terminal.scrollback_lines())
-            )
-            .into(),
-            "output each shell keeps to scroll back to".into(),
-            Message::EditScrollback,
-        ),
-        labeled(
-            t,
-            "option key",
-            row![
-                if p.settings.terminal.option_as_meta {
-                    mono(t, "⌥ is Meta: ⌥B sends ESC b")
-                } else {
-                    dim(t, "⌥ types the layout's characters (⌥B → ∫)")
-                },
-                space().width(Length::Fill),
-                widgets::text_button(
-                    t,
-                    if p.settings.terminal.option_as_meta {
-                        "Off"
-                    } else {
-                        "On"
-                    },
-                    None,
-                    Some(Message::ToggleOptionAsMeta),
-                ),
-            ]
-            .align_y(Alignment::Center)
-        ),
-    ]
-    .spacing(10)
-    .into()
-}
-
-/// AGENTS: its title, its tabs and what the shown one offers.
-fn agent_tabs<'a>(t: &'a Tokens, page: &'a Page) -> Element<'a, Message> {
-    let tab = |label: &'static str, tab: AgentTab| {
-        let current = page.agent_tab == tab;
-        let label = widgets::label(t, label, if current { t.fg } else { t.dim });
-        let button = button(label)
-            .padding(t.pad(2.0, 8.0))
-            .style(style::code_tab(t, t.accent(), current))
-            .on_press(Message::AgentTab(tab));
-        widgets::tip(t, button, "←/→".into())
-    };
-    let tabs = row![
-        tab("Connections", AgentTab::Connections),
-        tab("Roles", AgentTab::Roles),
-    ]
-    .spacing(4);
-    let new = page
-        .shows_roles()
-        .then(|| page.roles.new_button(t).map(Message::Role));
-    row![
-        widgets::panel_title(t, "AGENTS", None),
-        tabs,
-        space().width(Length::Fill),
-        new,
-    ]
-    .spacing(10)
-    .align_y(Alignment::Center)
-    .into()
-}
-
-/// AGENTS: per agent CLI, whether it is connected to gf, and
-/// the button that connects or disconnects it, its messages included.
-fn agents<'a>(t: &'a Tokens, page: &'a Page, notify: bool) -> Element<'a, Message> {
-    use gf_agent::install::HookState;
-    let mut col = Column::new().spacing(10).push(dim(
+    ];
+    let scrollback = setting(
         t,
-        "agents in gf's terminals show what they do and write to each other",
-    ));
+        "scrollback",
+        note(
+            t,
+            format!(
+                "{} lines of output each shell keeps to scroll back to",
+                p.settings.terminal.scrollback_lines()
+            ),
+        ),
+        Some(change(t, Message::EditScrollback)),
+    );
+    let meta = p.settings.terminal.option_as_meta;
+    let option = setting(
+        t,
+        "use ⌥ as Meta",
+        note(
+            t,
+            if meta {
+                "⌥ is Meta: ⌥B sends ESC b"
+            } else {
+                "⌥ types the layout's characters (⌥B → ∫)"
+            },
+        ),
+        Some(switch(t, meta, Message::ToggleOptionAsMeta)),
+    );
+    column![
+        heading(t, "EDITOR & TERMINAL", None, None),
+        card(t, Some("OPEN IN"), open_in),
+        card(t, Some("TERMINAL"), vec![scrollback, option]),
+    ]
+    .spacing(10)
+    .into()
+}
+
+/// CONNECTIONS: per agent CLI, whether it is connected to gf, and
+/// the button that connects or disconnects it, its messages included.
+fn agents<'a>(t: &'a Tokens, page: &'a Page) -> Element<'a, Message> {
+    use gf_agent::install::HookState;
+    let mut installed = Vec::new();
+    let mut missing = Vec::new();
     for row in &page.agents {
         let key = row.provider.key;
         // An agent gf no longer follows, with the hook of an older gf left
@@ -1346,96 +1308,125 @@ fn agents<'a>(t: &'a Tokens, page: &'a Page, notify: bool) -> Element<'a, Messag
         let legacy = gf_agent::provider::find(key).is_none();
         let (state, button): (Element<'a, Message>, Option<(&str, bool)>) = match &row.hook {
             Probe::Known(HookState::Installed(_) | HookState::Outdated(_)) if legacy => (
-                colored(t, "⚠ old gf hook, no longer used", t.warning()).into(),
+                colored(t, say(t, "⚠ old gf hook, no longer used"), t.warning()).into(),
                 Some(("Remove", false)),
             ),
-            Probe::Checking => (dim(t, "checking…").into(), None),
+            Probe::Checking => (dim(t, say(t, "checking…")).into(), None),
             Probe::Known(HookState::Installed(_)) if row.without_messages() => (
-                colored(t, "⚠ connected · no messages yet", t.warning()).into(),
+                colored(t, say(t, "⚠ connected · no messages yet"), t.warning()).into(),
                 Some(("Disconnect", false)),
             ),
             Probe::Known(HookState::Installed(_)) if row.without_limits() => (
-                colored(t, "● connected · usage limits every 10m", t.success()).into(),
+                colored(
+                    t,
+                    say(t, "● connected · usage limits every 10m"),
+                    t.success(),
+                )
+                .into(),
                 Some(("Disconnect", false)),
             ),
             Probe::Known(HookState::Installed(_)) => (
-                colored(t, "● connected", t.success()).into(),
+                colored(t, say(t, "● connected"), t.success()).into(),
                 Some(("Disconnect", false)),
             ),
             Probe::Known(HookState::Outdated(_)) => (
-                colored(t, "⚠ connected · hook of an older gf", t.warning()).into(),
+                colored(t, say(t, "⚠ connected · hook of an older gf"), t.warning()).into(),
                 Some(("Disconnect", false)),
             ),
             Probe::Known(_) if !row.found => (
                 dim(
                     t,
-                    format!("not connected · {} not found", row.provider.name),
+                    say(
+                        t,
+                        &format!("not connected · {} not found", row.provider.name),
+                    ),
                 )
                 .into(),
                 Some(("Connect", true)),
             ),
-            Probe::Known(_) => (dim(t, "○ not connected").into(), Some(("Connect", true))),
+            Probe::Known(_) => (
+                dim(t, say(t, "○ not connected")).into(),
+                Some(("Connect", true)),
+            ),
             Probe::Failed(error) => (
                 colored(t, format!("✗ {error}"), t.error()).into(),
                 Some(("Connect", true)),
             ),
         };
+        let absent = !row.found
+            && matches!(
+                row.hook,
+                Probe::Known(HookState::NoFile | HookState::Absent)
+            );
         let button = button.map(|(label, install)| {
             widgets::text_button(t, label, None, Some(Message::AgentHook(key, install)))
         });
         let update = row
             .incomplete()
             .then(|| widgets::text_button(t, "Update", None, Some(Message::AgentHook(key, true))));
-        let mut note = format!("in {}", widgets::format::tilde(&row.file));
+        let mut file = say(t, &format!("in {}", widgets::format::tilde(&row.file)));
         if let Some(after) = row.after_install
             && row.connected()
         {
-            note.push_str(" · ");
-            note.push_str(after);
+            file.push_str(" · ");
+            file.push_str(after);
         }
         let warning = row.additional_hook_file.as_ref().map(|path| {
-            row![
-                space().width(t.cols(15)),
-                colored(
-                    t,
-                    format!(
-                        "⚠ {} also loads a gf hook from {}",
-                        row.provider.name,
-                        widgets::format::tilde(path)
-                    ),
-                    t.warning(),
+            colored(
+                t,
+                format!(
+                    "⚠ {} also loads a gf hook from {}",
+                    row.provider.name,
+                    widgets::format::tilde(path)
                 ),
-            ]
+                t.warning(),
+            )
         });
-        let mut details = column![
-            row![
-                container(
-                    row![widgets::agent_logo(t, key), dim(t, key)]
-                        .spacing(6)
-                        .align_y(Alignment::Center),
-                )
-                .width(t.cols(15)),
-                row![state, space().width(Length::Fill)]
-                    .push(update)
-                    .push(button)
-                    .spacing(8)
-                    .align_y(Alignment::Center),
-            ]
-            .spacing(8)
-            .align_y(Alignment::Center),
-            row![space().width(t.cols(15)), dim(t, note)].spacing(8),
+        let name = row![
+            widgets::agent_logo(t, key),
+            if absent {
+                dim(t, row.provider.name)
+            } else {
+                mono(t, row.provider.name)
+            }
         ]
-        .spacing(2);
-        if let Some(warning) = warning {
-            details = details.push(warning);
-        }
+        .spacing(6)
+        .align_y(Alignment::Center);
+        let buttons = row![].push(update).push(button).spacing(8);
+        let head = row![
+            column![name, state, dim(t, file)]
+                .push(warning)
+                .spacing(2)
+                .width(Length::Fill),
+            buttons
+        ]
+        .spacing(12)
+        .align_y(Alignment::Center);
+        let mut details = column![head].spacing(4);
         if !legacy {
             details = details.push(messages_line(t, row));
         }
-        col = col.push(details);
+        if absent {
+            missing.push(details.into());
+        } else {
+            installed.push(details.into());
+        }
     }
-    if crate::platform::notify::AVAILABLE {
-        col = col.push(notifications(t, notify));
+    let mut col = Column::new()
+        .spacing(10)
+        .push(heading(t, "CONNECTIONS", None, None))
+        .push(dim(
+            t,
+            say(
+                t,
+                "agents in gf's terminals show what they do and write to each other",
+            ),
+        ));
+    if !installed.is_empty() {
+        col = col.push(card(t, None, installed));
+    }
+    if !missing.is_empty() {
+        col = col.push(card(t, Some("NOT INSTALLED"), missing));
     }
     col.into()
 }
@@ -1467,145 +1458,11 @@ fn messages_line<'a>(t: &'a Tokens, row: &'a AgentRow) -> Option<Element<'a, Mes
     let button = button.map(|(label, install)| {
         widgets::text_button(t, label, None, Some(Message::AgentHook(key, install)))
     });
-    let line = row![
-        space().width(t.cols(15)),
-        row![colored(t, text, t.warning()), space().width(Length::Fill)]
-            .push(button)
-            .spacing(8)
-            .align_y(Alignment::Center),
-    ]
-    .spacing(8)
-    .align_y(Alignment::Center);
+    let line = row![colored(t, text, t.warning()), space().width(Length::Fill)]
+        .push(button)
+        .spacing(8)
+        .align_y(Alignment::Center);
     Some(line.into())
-}
-
-/// AGENTS: whether the system notifies the user of an agent.
-fn notifications(t: &Tokens, on: bool) -> Element<'_, Message> {
-    column![
-        next_heading(
-            t,
-            "NOTIFICATIONS",
-            Some("while gf is in the background"),
-            None,
-        ),
-        column![
-            labeled(
-                t,
-                "agents",
-                row![
-                    if on {
-                        colored(t, "● on", t.success())
-                    } else {
-                        dim(t, "○ off")
-                    },
-                    space().width(Length::Fill),
-                    widgets::text_button(
-                        t,
-                        if on { "Disable" } else { "Enable" },
-                        None,
-                        Some(Message::ToggleNotifications),
-                    ),
-                ]
-                .align_y(Alignment::Center)
-            ),
-            row![
-                space().width(t.cols(15)),
-                dim(
-                    t,
-                    if on {
-                        "when one needs an answer or finishes a long turn"
-                    } else {
-                        "the Dock icon still bounces"
-                    }
-                ),
-            ]
-            .spacing(8),
-        ]
-        .spacing(2),
-    ]
-    .spacing(10)
-    .into()
-}
-
-fn keys<'a>(t: &'a Tokens, page: &'a Page, keymap: &Keymap) -> Element<'a, Message> {
-    let moved = ACTIONS
-        .iter()
-        .any(|&a| keymap.chord(a) != Some(a.default_chord()));
-    let reset_all =
-        moved.then(|| widgets::text_button(t, "Reset all", None, Some(Message::ResetAllKeys)));
-    let mut col = Column::new().spacing(6).push(heading(
-        t,
-        "KEYS",
-        Some("Change, then press ⌘ and a key · ⎋ cancels"),
-        reset_all,
-    ));
-    for &action in ACTIONS {
-        let default = action.default_chord();
-        let now = keymap.chord(action);
-        // Written as its default: drawn as the key it is on now (or —).
-        let key: Element<'a, Message> = if page.capturing == Some(action) {
-            colored(t, "press keys…", t.accent()).into()
-        } else if now.is_some() {
-            colored(t, default.label(), t.accent()).into()
-        } else {
-            colored(t, "— no key", t.warning()).into()
-        };
-        let moved = now != Some(default);
-        let buttons = if page.capturing == Some(action) {
-            row![widgets::text_button(
-                t,
-                "Cancel",
-                None,
-                Some(Message::CancelKey)
-            )]
-        } else {
-            row![widgets::text_button(
-                t,
-                "Change",
-                None,
-                Some(Message::ChangeKey(action))
-            )]
-            .push(widgets::text_button(
-                t,
-                "Reset",
-                None,
-                moved.then_some(Message::ResetKey(action)),
-            ))
-        };
-        // The default, named as is (not as the key it moved to).
-        let note: Element<'a, Message> = if moved {
-            widgets::dim_as_is(t, format!("default {}", default.label())).into()
-        } else {
-            space().into()
-        };
-        col = col.push(
-            row![
-                container(mono(t, action.title())).width(t.cols(28)),
-                container(key).width(t.cols(12)),
-                container(note).width(t.cols(11)),
-                space().width(Length::Fill),
-                buttons.spacing(6),
-            ]
-            .spacing(8)
-            .align_y(Alignment::Center),
-        );
-        if page.capturing == Some(action)
-            && let Some(error) = &page.capture_error
-        {
-            col = col.push(
-                row![
-                    space().width(t.cols(28)),
-                    colored(t, format!("✗ {error}"), t.error())
-                ]
-                .spacing(8),
-            );
-        }
-    }
-    col.push(dim(
-        t,
-        "⌘C ⌘A ⌘Z ⌘Q ⌘1–9 ⌘G ⌘[ ⌘] and the terminal key stay as they are.",
-    ))
-    .into()
 }
 
 /// A git program as shown: `~/…` for a path, the bare name as is.
@@ -1618,33 +1475,182 @@ fn git_label(program: &str) -> String {
     }
 }
 
-fn confirmations<'a>(t: &'a Tokens, settings: &'a Settings) -> Element<'a, Message> {
-    let skipped = &settings.confirm.skip;
-    let action = (!skipped.is_empty())
-        .then(|| widgets::text_button(t, "Ask again for all", None, Some(Message::AskAgainAll)));
+/// The groups the shortcuts are listed in, in this order.
+const KEY_GROUPS: &[(&str, &[Action])] = &[
+    (
+        "REPOSITORIES & TABS",
+        &[
+            Action::Open,
+            Action::TabList,
+            Action::CloseTab,
+            Action::Refresh,
+            Action::OpenInEditor,
+        ],
+    ),
+    (
+        "PANELS & VIEWS",
+        &[
+            Action::FocusPrompt,
+            Action::ToggleLog,
+            Action::ToggleHistory,
+            Action::ToggleRefs,
+            Action::RefsMode,
+            Action::ToggleLocal,
+        ],
+    ),
+    (
+        "FIND",
+        &[
+            Action::FindInFile,
+            Action::ReplaceInFile,
+            Action::FindInFiles,
+            Action::BlameInViewer,
+        ],
+    ),
+    ("OTHER", &[Action::Requests, Action::New, Action::Settings]),
+];
+
+/// Whether `action` is what `filter` looks for: by what it does or by its
+/// key, as drawn.
+fn key_matches(action: Action, keymap: &Keymap, filter: &str) -> bool {
+    let filter = filter.trim().to_lowercase();
+    let key = keymap.chord(action).map_or_else(String::new, |chord| {
+        crate::platform::keys::as_is(chord.label().into()).to_lowercase()
+    });
+    action.title().to_lowercase().contains(&filter) || key.contains(&filter)
+}
+
+fn keys<'a>(t: &'a Tokens, page: &'a Page, keymap: &Keymap) -> Element<'a, Message> {
+    let moved = crate::keymap::ACTIONS
+        .iter()
+        .any(|&a| keymap.chord(a) != Some(a.default_chord()));
+    let reset_all =
+        moved.then(|| widgets::text_button(t, "Reset all", None, Some(Message::ResetAllKeys)));
+    let search = iced::widget::text_input("Search by name or key", &page.key_filter)
+        .id(KEY_FILTER_ID)
+        .on_input(Message::KeyFilter)
+        .font(widgets::text_font(t))
+        .size(t.font_size)
+        .padding(t.pad(4.0, 6.0))
+        .style(style::field_input(t));
     let mut col = Column::new()
         .spacing(10)
-        .push(heading(t, "CONFIRMATIONS", None, action))
-        .push(dim(
+        .push(heading(t, "KEYBOARD", None, reset_all))
+        .push(crate::widgets::withhold::withhold(search))
+        .push(dim(t, "Click a key, then press ⌘ and another · ⎋ cancels"));
+    let mut found = false;
+    for &(title, actions) in KEY_GROUPS {
+        let rows: Vec<_> = actions
+            .iter()
+            .filter(|&&action| {
+                page.capturing == Some(action) || key_matches(action, keymap, &page.key_filter)
+            })
+            .map(|&action| key_row(t, page, keymap, action))
+            .collect();
+        if !rows.is_empty() {
+            found = true;
+            col = col.push(card(t, Some(title), rows));
+        }
+    }
+    if !found {
+        col = col.push(dim(t, "No shortcut matches."));
+    }
+    col.push(dim(
+        t,
+        "⌘C ⌘A ⌘Z ⌘Q ⌘1–9 ⌘G ⌘[ ⌘] and the terminal key stay as they are.",
+    ))
+    .into()
+}
+
+const KEY_FILTER_ID: &str = "gf-key-filter";
+
+/// One shortcut: its key is the button that changes it.
+fn key_row<'a>(
+    t: &'a Tokens,
+    page: &'a Page,
+    keymap: &Keymap,
+    action: Action,
+) -> Element<'a, Message> {
+    let default = action.default_chord();
+    let now = keymap.chord(action);
+    let moved = now != Some(default);
+    let capturing = page.capturing == Some(action);
+    let mut about = Column::new().spacing(2);
+    // The default, named as is (not as the key it moved to).
+    if moved {
+        about = about.push(widgets::dim_as_is(
+            t,
+            format!("default {}", default.label()),
+        ));
+    }
+    if capturing && let Some(error) = &page.capture_error {
+        about = about.push(colored(t, format!("✗ {error}"), t.error()));
+    }
+    let about = (moved || capturing).then(|| about.into());
+    let control: Element<'a, Message> = if capturing {
+        row![
+            colored(t, "press keys…", t.accent()),
+            widgets::text_button(t, "Cancel", None, Some(Message::CancelKey)),
+        ]
+        .spacing(8)
+        .align_y(Alignment::Center)
+        .into()
+    } else {
+        // Written as its default: drawn as the key it is on now (or —).
+        let key = if now.is_some() {
+            colored(t, default.label(), t.accent())
+        } else {
+            colored(t, "— no key", t.warning())
+        };
+        let key = button(key)
+            .padding(t.pad(2.0, 8.0))
+            .style(style::text_button(t, t.accent()))
+            .on_press(Message::ChangeKey(action));
+        let reset =
+            moved.then(|| widgets::text_button(t, "Reset", None, Some(Message::ResetKey(action))));
+        row![]
+            .push(reset)
+            .push(widgets::tip(t, key, "change".into()))
+            .spacing(8)
+            .align_y(Alignment::Center)
+            .into()
+    };
+    setting(t, action.title(), about, Some(control))
+}
+
+/// GENERAL's confirmations: what is no longer asked about.
+fn confirmations<'a>(t: &'a Tokens, settings: &'a Settings) -> Element<'a, Message> {
+    let skipped = &settings.confirm.skip;
+    let all = (!skipped.is_empty())
+        .then(|| widgets::text_button(t, "Ask again for all", None, Some(Message::AskAgainAll)));
+    let state: Element<'a, Message> = if skipped.is_empty() {
+        colored(t, say(t, "✓ every change asks first"), t.success()).into()
+    } else {
+        dim(t, say(t, "some changes run without asking")).into()
+    };
+    let about = column![
+        dim(
             t,
             "Changes ask before they run until you tick \"don't ask again\". Deletions always ask.",
-        ));
-    if skipped.is_empty() {
-        col = col.push(colored(t, "✓ every change asks first", t.success()));
-    }
+        ),
+        state,
+    ]
+    .spacing(2);
+    let mut rows = vec![setting(t, "ask before changes", Some(about.into()), all)];
     for (i, key) in skipped.iter().enumerate() {
-        col = col.push(
-            row![
-                dim(t, "not asking before"),
-                mono(t, key.replace('-', " ")),
-                space().width(Length::Fill),
-                widgets::text_button(t, "Ask again", None, Some(Message::AskAgain(i))),
-            ]
-            .spacing(8)
-            .align_y(Alignment::Center),
-        );
+        rows.push(setting(
+            t,
+            &key.replace('-', " "),
+            note(t, "not asking before this"),
+            Some(widgets::text_button(
+                t,
+                "Ask again",
+                None,
+                Some(Message::AskAgain(i)),
+            )),
+        ));
     }
-    col.into()
+    card(t, Some("CONFIRMATIONS"), rows)
 }
 
 #[cfg(test)]
@@ -1665,16 +1671,33 @@ mod tests {
 
     #[test]
     fn sections_step_and_stop_at_the_ends() {
-        assert_eq!(Section::Accounts.step(true), Section::Accounts);
-        assert_eq!(Section::Accounts.step(false), Section::Appearance);
-        assert_eq!(Section::Keys.step(false), Section::Integrations);
-        assert_eq!(Section::Integrations.step(false), Section::Version);
-        assert_eq!(Section::Version.step(false), Section::Version);
-        assert_eq!(Section::nth(3), Some(Section::Agents));
-        assert_eq!(Section::nth(4), Some(Section::Confirmations));
-        assert_eq!(Section::nth(5), Some(Section::Keys));
-        assert_eq!(Section::nth(6), Some(Section::Integrations));
-        assert_eq!(Section::nth(7), Some(Section::Version));
-        assert_eq!(Section::nth(8), None);
+        assert_eq!(Section::General.step(true), Section::General);
+        assert_eq!(Section::General.step(false), Section::Appearance);
+        assert_eq!(Section::Accounts.step(false), Section::Jira);
+        assert_eq!(Section::Jira.step(false), Section::Jira);
+        assert_eq!(Section::nth(5), Some(Section::Connections));
+        assert_eq!(Section::nth(8), Some(Section::Jira));
+        assert_eq!(Section::nth(9), None);
+    }
+
+    #[test]
+    fn every_shortcut_is_listed_once() {
+        let listed: Vec<Action> = KEY_GROUPS
+            .iter()
+            .flat_map(|(_, a)| a.iter().copied())
+            .collect();
+        assert_eq!(listed.len(), crate::keymap::ACTIONS.len());
+        for action in crate::keymap::ACTIONS {
+            assert!(listed.contains(action), "{action:?}");
+        }
+    }
+
+    #[test]
+    fn shortcuts_are_found_by_name_and_by_key() {
+        let keymap = Keymap::default();
+        assert!(key_matches(Action::ToggleLog, &keymap, "Command LOG"));
+        let key = crate::platform::keys::as_is("⌘J".into()).into_owned();
+        assert!(key_matches(Action::ToggleLog, &keymap, &key));
+        assert!(!key_matches(Action::Open, &keymap, "command log"));
     }
 }

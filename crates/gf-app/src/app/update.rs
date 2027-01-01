@@ -4,7 +4,7 @@
 //! gf asks a few seconds after it starts and again once [`WEEK`] has
 //! passed on the clock since GitHub last answered (looked at every
 //! [`WAKE`], so a Mac that sleeps does not stretch the week), unless
-//! Settings → VERSION turns it off. There `Check for updates` asks at
+//! Settings → General turns it off. There `Check for updates` asks at
 //! once, and the line beside it keeps what the last answer was
 //! (`✓ up to date`, `✗ could not check`, `↑ gf 0.6.0 is out`). A newer
 //! release shows
@@ -647,7 +647,7 @@ mod tests {
         assert!(ui.flash().starts_with("could not check for updates"));
     }
 
-    /// Settings → VERSION's `Check for updates` asks at once,
+    /// Settings → General's `Check for updates` asks at once,
     /// even with the checks turned off, and shows a newer version right
     /// away.
     #[tokio::test]
@@ -661,7 +661,7 @@ mod tests {
         let _ = ui.send(Message::Key(Shortcut::Settings)).await;
         let _ = ui
             .send(Message::Settings(settings_view::Message::Section(
-                settings_view::Section::Version,
+                settings_view::Section::General,
             )))
             .await;
         let _ = ui.click("Check for updates").await;
@@ -681,7 +681,7 @@ mod tests {
         let _ = ui.send(Message::Key(Shortcut::Settings)).await;
         let _ = ui
             .send(Message::Settings(settings_view::Message::Section(
-                settings_view::Section::Version,
+                settings_view::Section::General,
             )))
             .await;
         assert!(ui.shows("not checked yet"));

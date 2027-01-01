@@ -60,7 +60,7 @@
 - 메뉴는 File·Edit·Help뿐입니다(사용자 결정: 중복 제거). 그 운영체제에서 메뉴에 있기를 기대하는 항목(open, settings, quit, undo, copy)과 화면에 버튼이 없는 항목만 둡니다. 툴바, 탭, 패널 토글, 상태줄, `+` 메뉴, Settings 안에 있는 동작은 넣지 않습니다. 커맨드 로그에 의존하는 항목(`:help` 등)도 넣지 않습니다: 로그는 곧 없앨 기능입니다.
 - 행의 수와 순서는 상태와 무관하게 같아야 합니다. 시스템 메뉴는 한 번 설치한 뒤 행 번호로 이름·키·활성 여부만 고칩니다(메뉴가 열려 있어도 안전). 쓸 수 없는 항목은 빼지 않고 끕니다.
 - `State`는 메시지마다 비교하므로 값싼 값만 넣습니다.
-- **macOS에서 단축키는 메뉴가 실행하지 않습니다.** AppKit은 메뉴에 적힌 키를 창보다 먼저 가져가고, 꺼진 항목의 키도 삼킵니다. 그러면 포커스에 따른 키 처리(`app/focus.rs`)와 Settings → KEYS의 키 입력이 깨집니다. 메뉴 delegate가 gf의 키를 받아 창으로 돌려보냅니다. delegate가 `NO`를 돌려주면 AppKit이 항목을 직접 찾으므로 소용없습니다.
+- **macOS에서 단축키는 메뉴가 실행하지 않습니다.** AppKit은 메뉴에 적힌 키를 창보다 먼저 가져가고, 꺼진 항목의 키도 삼킵니다. 그러면 포커스에 따른 키 처리(`app/focus.rs`)와 Settings → Keyboard의 키 입력이 깨집니다. 메뉴 delegate가 gf의 키를 받아 창으로 돌려보냅니다. delegate가 `NO`를 돌려주면 AppKit이 항목을 직접 찾으므로 소용없습니다.
 - macOS의 Edit(undo·copy·paste …)와 Find는 포커스된 것마다 뜻이 달라, 고르면 그 키를 창에 누릅니다(`presses_keys`). winit은 눌린 자리(keyCode)를 현재 자판으로 다시 읽으므로 자리는 자판에서 찾습니다(`layout.rs`). ANSI 자리를 보내면 프랑스어 자판에서 Select All이 ⌘Q가 됩니다. 창 안의 메뉴 줄은 누르는 순간 입력창이 포커스를 잃으므로 cut·copy·paste를 두지 않습니다.
 - 제목 위에 멈춰 있는 마우스도 메뉴가 열릴 때 한 번 보고됩니다(새로 만든 `mouse_area`). 실제로 움직였을 때만 옆 메뉴로 바꿉니다.
 - 탭 바 위에 메뉴 줄이 있을 수 있으므로, 창 맨 위를 기준으로 자리를 잡는 레이어는 `menu_bar::height`를 더합니다.
@@ -317,7 +317,7 @@
 - 설치된 에디터를 백그라운드에서 찾습니다(macOS 번들 ID, Windows 레지스트리 Uninstall 항목). 목록 순서가 우선순위이고 `[editor] app = ""`이면 처음 찾은 것을 씁니다.
 - `[editor] path`는 고른 에디터의 위치라서 다른 에디터를 고르면 지웁니다. 이름은 대소문자까지 같아야 에디터로 봅니다(`Cursor`는 에디터, `cursor`는 명령).
 - 사용자 명령에서는 `%TARGET_PATH%`가 경로로 바뀌고, 없으면 맨 뒤에 붙입니다.
-- 메뉴 항목은 `context_menu::OPEN_IN_EDITOR`로 만들고 메뉴를 열 때 이름을 넣습니다(`App::name_editor_items`). 열기에 실패하면 Settings → TOOLS를 열어 이유를 보여 줍니다(`App::show_editor_setting`).
+- 메뉴 항목은 `context_menu::OPEN_IN_EDITOR`로 만들고 메뉴를 열 때 이름을 넣습니다(`App::name_editor_items`). 열기에 실패하면 Settings → Editor & terminal을 열어 이유를 보여 줍니다(`App::show_editor_setting`).
 - 예전 `[worktrees] editor`는 읽을 때 옮기고, 예전 기본값 `code`는 고르지 않은 것으로 봅니다.
 
 ## Jira 링크

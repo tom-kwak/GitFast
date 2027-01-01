@@ -1,4 +1,4 @@
-//! Settings → AGENTS → Roles: runs what the page asks for (features/settings_view/
+//! Settings → Roles: runs what the page asks for (features/settings_view/
 //! roles.rs) and gives it its keys. Where roles are kept is in roles.rs.
 
 use gf_agent::role::{self, Role};
@@ -11,7 +11,7 @@ use super::dialogs::{Confirm, Purpose};
 use super::{App, Message as AppMessage, events::Shortcut, focus::KeyInput};
 use crate::features::command_log::NoteKind;
 use crate::features::new_session;
-use crate::features::settings_view::AgentTab;
+use crate::features::settings_view::Section;
 use crate::features::settings_view::roles::{Message, NAME_ID, Output, Pick, TEXT_ID};
 use crate::nav::Key;
 
@@ -24,7 +24,7 @@ impl App {
         if missing.all(|why| why.is_some_and(|why| why != new_session::CHECKING)) {
             return self.connect_agents();
         }
-        let open = self.open_agent_settings(AgentTab::Roles);
+        let open = self.open_settings_at(Section::Roles);
         self.settings_page.roles.in_list = self.settings_open;
         open
     }
@@ -113,7 +113,7 @@ impl App {
             return;
         }
         let text = format!(
-            "not saved yet, kept in Settings → AGENTS → Roles: {}",
+            "not saved yet, kept in Settings → Roles: {}",
             unsaved.join(", ")
         );
         self.flash(NoteKind::Info, text);
@@ -165,7 +165,6 @@ impl App {
                     roles.in_list = true;
                     Some(Task::none())
                 }
-                Key::Left => Some(self.show_agent_tab(AgentTab::Connections)),
                 _ => None,
             };
         }

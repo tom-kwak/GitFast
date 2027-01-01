@@ -71,7 +71,7 @@ gf 내장 터미널에서 직접 실행한 Claude Code, Codex, GitHub Copilot CL
 
 **설치**
 
-- Settings → AGENTS의 `[ Connect ]`·`[ Update ]`·`[ Disconnect ]`가 `Confirm::change`를 거쳐 실행합니다. gf 항목만 넣고 지우며 JSON 키 순서와 TOML 주석을 유지합니다.
+- Settings → Connections의 `[ Connect ]`·`[ Update ]`·`[ Disconnect ]`가 `Confirm::change`를 거쳐 실행합니다. gf 항목만 넣고 지우며 JSON 키 순서와 TOML 주석을 유지합니다.
 - **처음 연결 안내**: CLI는 설치돼 있는데 연결된 것이 하나도 없으면 탭 아래에 배너를 띄웁니다(`App::agents_to_guide`). `connect`(또는 `:connect`)는 고른 에이전트를 확인 창 하나로 함께 연결합니다. 고르는 내용에 따라 동의하는 것이 달라지므로 "다시 묻지 않기"가 없습니다.
   - 문구는 짧게 둡니다(배너 한 줄, 확인 창 두 줄과 이름). 바뀌는 파일 같은 자세한 내용은 AGENTS에 있습니다. 에이전트끼리 묻지 않고 메시지를 보내고 서로 띄운다는 줄은 동의하는 내용이므로 빼지 않습니다. 에이전트 하나를 연결하는 창(`App::ask_agent_hook`)도 짧게 둡니다(사용자 결정): 무엇이 바뀌는지, 그 동의, 사용자가 이어서 할 일만 한 줄씩 적습니다.
   - 시작할 때 다이얼로그를 스스로 열지 않습니다. 그 순간 누른 Enter가 설정 파일 변경을 승인할 수 있습니다.
@@ -97,7 +97,7 @@ Codex는 백그라운드 서버(`codex app-server`) 하나에서 모든 터미�
 ### 3.5 Claude Code의 함정 (2.1.356, macOS)
 
 - **버전별 이벤트**: 모르는 이벤트가 설정에 있으면 Claude가 **시작할 때마다 경고 창을 띄웁니다**(2.1.300). 그래서 설치할 때 `claude --version`을 읽어 그 버전이 아는 이벤트만 넣고, 버전을 읽지 못하면 넣지 않습니다(`Provider::newer_events`). `Interrupt`는 2.1.330에 없고 2.1.337에 있습니다.
-- **예전 설정 갱신**: gf가 읽는 이벤트가 설정에 빠져 있거나(`HookState::Outdated`) MCP 서버(§12)가 없으면 `AgentRow::incomplete`입니다. 설정은 저절로 바꾸지 않고, 상태줄의 `✦ update agents`와 AGENTS의 `[ Update ]`로 안내합니다.
+- **예전 설정 갱신**: gf가 읽는 이벤트가 설정에 빠져 있거나(`HookState::Outdated`) MCP 서버(§12)가 없으면 `AgentRow::incomplete`입니다. 설정은 저절로 바꾸지 않고, 상태줄의 `✦ update agents`와 Connections의 `[ Update ]`로 안내합니다.
 - **입력 대기**: `AskUserQuestion`은 권한 확인을 끈 모드에서도 `PermissionRequest`로 오며, 도구 이름 대신 질문을 보입니다(`Ask::Question`). `Notification`의 `agent_needs_input`, `elicitation_dialog`, `elicitation_url_dialog`도 입력 대기입니다. 쉬는 중에 온 알림은 풀어 줄 이벤트가 없으므로 턴 중에만 받습니다. `elicitation_*`은 문서만 보고 넣었습니다.
 - **시작 없는 `SubagentStop`**: 턴이 끝날 때 내부용 에이전트가 `agent_type`이 빈 `SubagentStop`만 보냅니다. 처음 보는 id이고 종류가 없으면 버립니다.
 - **백그라운드 세션**(`claude --bg`, `/bg`): hook의 `GF_TERMINAL_ID`는 supervisor를 처음 띄운 셸을 가리킵니다. 이런 세션에는 `CLAUDE_JOB_DIR`이 있으므로 브리지가 보내지 않습니다(`Provider::background_env`). `claude attach`로 연 셸은 타이틀로만 작업 중을 알고, 권한 대기는 보이지 않습니다.
@@ -187,7 +187,7 @@ Claude의 `PermissionDenied` hook은 자동 모드의 분류기가 거절할 때
 
 ### 4.4 시스템 알림 (macOS)
 
-`app/agent_notices.rs`가 무엇을 언제 알릴지 정하고, `platform/notify.rs` → `gf-macos-notify`가 띄웁니다. 설정은 Settings → AGENTS의 NOTIFICATIONS 켜기/끄기 하나(`terminal.notifications`)입니다. 0.8.3의 `terminal.agent_notices`는 읽을 때 옮깁니다. 0.8.3이 새 파일도 읽을 수 있도록 키를 새로 만들었습니다.
+`app/agent_notices.rs`가 무엇을 언제 알릴지 정하고, `platform/notify.rs` → `gf-macos-notify`가 띄웁니다. 설정은 Settings → General의 Agent notifications 토글 하나(`terminal.notifications`)입니다. 0.8.3의 `terminal.agent_notices`는 읽을 때 옮깁니다. 0.8.3이 새 파일도 읽을 수 있도록 키를 새로 만들었습니다.
 
 - 답을 기다릴 때는 소리와 함께, 턴 끝은 30초 넘게 걸린 턴만 소리 없이 알립니다. 짧은 턴, 알림을 끈 경우, 권한이 없는 경우, 앱 번들이 아닌 실행(`cargo run`), Windows는 `request_user_attention`으로 대신합니다.
 - **배너마다 새 id를 씁니다.** 알림 센터에 남은 것과 같은 id로 보내면 macOS는 내용만 조용히 고치고 배너와 소리를 내지 않습니다. 셸마다 하나만 두는 일은 이전 것을 지워서 합니다.
@@ -308,7 +308,7 @@ Windows 실기에서 hook이 named pipe를 거쳐 카드까지 오는지, Copilo
 **statusline 앞에 서기**(`gf_agent::status_line`): Claude와 Antigravity는 이 값을 statusline 명령에만 주고, 명령은 하나만 둘 수 있습니다. 그래서 gf 브리지를 그 자리에 두고, **원래 있던 명령을 인자로 담아** 같은 입력으로 실행합니다. 출력, 오류, 종료 코드가 그대로입니다.
 
 - 원래 명령은 설정 파일 안에 둡니다. gf의 데이터가 지워지거나 다른 gf가 연결을 끊어도 되돌릴 수 있습니다. 어느 셸도 해석하지 않는 글자로 바꿔 담습니다(`packed`).
-- **다른 앱이 자리를 가져가면 되찾지 않습니다**(`LineState::Taken`). Orca도 같은 자리를 쓰므로, 서로 되찾으면 끝나지 않습니다. AGENTS의 `[ Update ]`로만 다시 넣고, 상태줄은 재촉하지 않습니다. 그동안은 묻는 길이 대신합니다.
+- **다른 앱이 자리를 가져가면 되찾지 않습니다**(`LineState::Taken`). Orca도 같은 자리를 쓰므로, 서로 되찾으면 끝나지 않습니다. Connections의 `[ Update ]`로만 다시 넣고, 상태줄은 재촉하지 않습니다. 그동안은 묻는 길이 대신합니다.
 - 서로의 명령을 실행해 도는 일은 `GF_STATUS_LINES` 환경 변수로 막습니다: 위에서 이미 실행한 명령이면 끝냅니다.
 - gf에는 한도 부분만 보냅니다(`limits::told_part`). 봉투의 제공자 이름이 `claude-limits`라서 예전 gf는 모르는 에이전트로 보고 버립니다.
 - Antigravity에 명령이 없었으면 `stack_with_default`를 함께 넣습니다. 없으면 gf의 빈 줄이 기본 줄을 대신합니다.
@@ -442,7 +442,7 @@ Another AI agent sent you this through gf. The user lets you answer it with gf's
 
 ### 12.6 등록
 
-`gf-agent-mcp`를 `<data>/bin`에 복사하고 이름 `gf`로 등록합니다. 같은 이름의 다른 서버가 있으면 건드리지 않고 AGENTS에 알립니다. 이미 온전한 hook과 서버는 다시 쓰지 않습니다(다른 gf가 등록한 것도 그 파일이 있으면 그대로). Codex는 바뀐 hook의 신뢰를 다시 묻습니다. 허용 규칙만 빠졌으면(`ServerState::Unallowed`) AGENTS의 `Allow`가 규칙만 넣습니다. Disconnect는 사용자의 `gf` 서버가 있으면 허용 규칙도 남기고, `claude`가 지워졌으면 `.claude.json`을 직접 고칩니다. Disconnect 뒤에 남는 빈 `mcpServers`는 지우지 않습니다. Copilot(1.0.129)은 그 키가 없는 `mcp-config.json`을 오류로 거절합니다.
+`gf-agent-mcp`를 `<data>/bin`에 복사하고 이름 `gf`로 등록합니다. 같은 이름의 다른 서버가 있으면 건드리지 않고 Connections에 알립니다. 이미 온전한 hook과 서버는 다시 쓰지 않습니다(다른 gf가 등록한 것도 그 파일이 있으면 그대로). Codex는 바뀐 hook의 신뢰를 다시 묻습니다. 허용 규칙만 빠졌으면(`ServerState::Unallowed`) Connections의 `Allow`가 규칙만 넣습니다. Disconnect는 사용자의 `gf` 서버가 있으면 허용 규칙도 남기고, `claude`가 지워졌으면 `.claude.json`을 직접 고칩니다. Disconnect 뒤에 남는 빈 `mcpServers`는 지우지 않습니다. Copilot(1.0.129)은 그 키가 없는 `mcp-config.json`을 오류로 거절합니다.
 
 | | 등록 | 도구 허용 |
 |---|---|---|

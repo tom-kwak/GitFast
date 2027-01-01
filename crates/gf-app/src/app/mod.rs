@@ -421,7 +421,7 @@ pub enum Message {
     TabList(tab_list::Message),
     Settings(settings_view::Message),
     /// The status line's offer to connect an installed agent CLI: opens
-    /// Settings → AGENTS.
+    /// Settings → Connections.
     ConnectAgents,
     /// A login was saved in Git's credential helper, with the result of
     /// the read check (`Err`: not saved).
@@ -482,7 +482,7 @@ pub enum Message {
     Restored(Vec<Repository>, Option<PathBuf>),
     /// Whether git starts (checked once at boot, off the UI thread).
     GitChecked(bool),
-    /// A git program typed in Settings → TOOLS was tried: (program, as
+    /// A git program typed in Settings → Git was tried: (program, as
     /// typed, its `--version` when it ran).
     GitProgramChecked(PathBuf, String, Option<String>),
     /// The system's light or dark mode, at start and whenever it changes.
@@ -661,7 +661,7 @@ pub struct App {
     worktree_orders: HashMap<PathBuf, Vec<PathBuf>>,
     settings: Settings,
     tokens: Tokens,
-    /// Where the movable shortcuts are (Settings → KEYS).
+    /// Where the movable shortcuts are (Settings → Keyboard).
     keymap: crate::keymap::Keymap,
     splitters: layout::Splitters,
     bus: EventBus,
