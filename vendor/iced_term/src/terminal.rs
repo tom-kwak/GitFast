@@ -111,7 +111,24 @@ impl Terminal {
         self.backend.program_status()
     }
 
-    /// Forgets that report: the program that made it is gone (gf patch).
+    /// How far the program in it says it is (OSC 9;4, gf patch).
+    pub fn progress(&self) -> Option<crate::Progress> {
+        self.backend.progress()
+    }
+
+    /// Forgets that: its program may be gone without taking it back (gf patch).
+    pub fn clear_progress(&self) {
+        self.backend.clear_progress();
+    }
+
+    /// How the shell's last command ended, when the shell tells (OSC 133,
+    /// gf patch).
+    pub fn last_command(&self) -> Option<crate::Ended> {
+        self.backend.last_command()
+    }
+
+    /// Forgets its status and progress: the program that told them is gone
+    /// (gf patch).
     pub fn clear_program_status(&self) {
         self.backend.clear_program_status();
     }
@@ -267,6 +284,18 @@ impl Terminal {
             },
             Command::AddBindings(bindings) => {
                 self.bindings.add_bindings(bindings);
+            },
+            // gf patch: programs ask for the background to pick colors for a
+            // light or a dark screen; only the theme knows it.
+            Command::ProxyToBackend(backend::Command::ProcessAlacrittyEvent(
+                AlacrittyEvent::ColorRequest(index, reply),
+            )) => {
+                if let Some(color) = self.theme.requested(index) {
+                    let reply = AlacrittyEvent::PtyWrite(reply(color));
+                    action = self
+                        .backend
+                        .handle(backend::Command::ProcessAlacrittyEvent(reply));
+                }
             },
             Command::ProxyToBackend(cmd) => {
                 action = self.backend.handle(cmd);

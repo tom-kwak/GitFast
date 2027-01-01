@@ -1121,6 +1121,7 @@ impl App {
                 &self.settings,
                 &self.state.layout,
                 socket,
+                &self.paths,
             );
             let first = !tab.terminal.has_shells();
             if let Some(role) = role {

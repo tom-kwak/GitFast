@@ -51,9 +51,13 @@ impl Limits {
             .filter(move |w| w.resets.is_none_or(|at| at > now))
     }
 
-    /// The one closest to its end.
-    pub fn tightest(&self, now: u64) -> Option<&Window> {
-        self.current(now).max_by(|a, b| a.used.total_cmp(&b.used))
+    /// The one to show where there is room for one: of the shortest span,
+    /// and of several such the one closest to its end.
+    pub fn nearest(&self, now: u64) -> Option<&Window> {
+        self.current(now).min_by(|a, b| {
+            let spans = minutes(&a.name).cmp(&minutes(&b.name));
+            spans.then_with(|| b.used.total_cmp(&a.used))
+        })
     }
 }
 
@@ -231,6 +235,19 @@ fn span(minutes: u64) -> String {
         m if m >= 60 && m % 60 == 0 => format!("{}h", m / 60),
         m => format!("{m}m"),
     }
+}
+
+/// The length of a span as [`span`] writes it. One that is not told counts as
+/// the longest.
+fn minutes(name: &str) -> u64 {
+    let unit = match name.chars().last() {
+        Some('d') => 24 * 60,
+        Some('h') => 60,
+        Some('m') => 1,
+        _ => return u64::MAX,
+    };
+    let count = name[..name.len() - 1].parse::<u64>();
+    count.map_or(u64::MAX, |count| count.saturating_mul(unit))
 }
 
 /// How an agent's program is asked for its limits.
@@ -426,9 +443,29 @@ mod tests {
             windows: vec![window("5h", 90.0, 100), window("7d", 40.0, 900)],
             at: 50,
         };
-        assert_eq!(limits.tightest(99).map(|w| &*w.name), Some("5h"));
-        assert_eq!(limits.tightest(100).map(|w| &*w.name), Some("7d"));
-        assert_eq!(limits.tightest(900), None);
+        assert_eq!(limits.nearest(99).map(|w| &*w.name), Some("5h"));
+        assert_eq!(limits.nearest(100).map(|w| &*w.name), Some("7d"));
+        assert_eq!(limits.nearest(900), None);
+    }
+
+    #[test]
+    fn the_shortest_span_is_shown_even_with_less_used() {
+        let window = |name: &str, used| Window {
+            name: name.into(),
+            of: None,
+            used,
+            resets: None,
+        };
+        let shown = |windows| {
+            let limits = Limits { windows, at: 0 };
+            limits.nearest(0).map(|w| (w.name.clone(), w.used))
+        };
+        let week_first = vec![window("7d", 85.0), window("5h", 40.0)];
+        assert_eq!(shown(week_first), Some(("5h".into(), 40.0)));
+        let groups = vec![window("5h", 10.0), window("5h", 30.0), window("24h", 90.0)];
+        assert_eq!(shown(groups), Some(("5h".into(), 30.0)));
+        let unnamed = vec![window("limit", 90.0), window("30d", 5.0)];
+        assert_eq!(shown(unnamed), Some(("30d".into(), 5.0)));
     }
 
     #[test]

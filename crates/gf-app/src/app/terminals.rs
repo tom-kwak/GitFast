@@ -24,13 +24,14 @@ use crate::widgets::pointer::Field;
 const REDRAW_PAUSE: Duration = Duration::from_millis(100);
 
 /// How a shell of `repo`'s tab starts. `socket`: where the hooks of agents
-/// reach gf.
+/// reach gf. `paths`: where gf keeps what its shells read.
 pub(super) fn launch<'a>(
     repo: &'a gf_git::Repository,
     tokens: &'a crate::theme::Tokens,
     settings: &gf_config::Settings,
     layout: &Layout,
     socket: Option<&'a std::path::Path>,
+    paths: &'a gf_config::AppPaths,
 ) -> terminal::Launch<'a> {
     terminal::Launch {
         directory: repo.cwd(),
@@ -38,6 +39,7 @@ pub(super) fn launch<'a>(
         scrollback: settings.terminal.scrollback_lines(),
         option_as_meta: settings.terminal.option_as_meta,
         agent_socket: socket,
+        shell_files: (settings.terminal.shell_integration).then(|| paths.data_dir()),
         narrow_list: layout.terminal_list_narrow,
         in_tab: layout.terminal_in_tab,
     }
@@ -60,6 +62,7 @@ impl App {
             &self.settings,
             &self.state.layout,
             socket,
+            &self.paths,
         ))
     }
 
@@ -152,6 +155,7 @@ impl App {
             &self.settings,
             &self.state.layout,
             socket,
+            &self.paths,
         );
         if let Some(role) = role {
             tab.terminal.give_role(role);
@@ -194,6 +198,7 @@ impl App {
             &self.settings,
             &self.state.layout,
             socket,
+            &self.paths,
         );
         match m {
             terminal::Message::Move => {
