@@ -124,23 +124,29 @@ impl Messages {
         to: &str,
         text: &str,
         role: Option<gf_agent::role::Assigned>,
-    ) -> Result<(), mail::Refusal> {
+    ) -> Result<Sent, mail::Refusal> {
         let sent = match role {
             Some(role) => self.post.hand_as(from, to, text, role),
             None => self.post.hand(from, to, text, None),
         };
-        sent.map(drop)
+        sent.map(|(_, sent)| sent)
     }
 
-    /// Tells an agent what came of its message `task`.
+    /// Tells an agent what came of its message `task`. `may_wait`: it may be
+    /// held back to go with the results of others.
     pub(super) fn report(
         &mut self,
         from: &AgentId,
         to: &str,
         text: &str,
         task: Option<u64>,
+        may_wait: bool,
     ) -> Result<(), mail::Refusal> {
-        self.post.report(from, to, text, task).map(drop)
+        let (to, sent) = self.post.report(from, to, text, task)?;
+        if may_wait && let Sent::Taken(number) = sent {
+            self.post.let_wait(&to, number);
+        }
+        Ok(())
     }
 
     /// Takes back what `from` sent to `to` and that one has not read.
@@ -376,10 +382,10 @@ impl App {
             Sent::AwaitsUser(_) => {
                 self.flash(
                     NoteKind::Info,
-                    format!("{to} gets no more messages until you let the two go on"),
+                    format!("{to} gets no more messages until you let the agents go on"),
                 );
                 task = self.call_back(shell, id.agent, agent_notices::Call::Writes);
-                self.sent_reply(&to_id, to, sent)
+                self.sent_reply(id, &to_id, to, sent)
             }
             Sent::Taken(number) if matches!(turn, Turn::On(_) | Turn::Stopping) => {
                 if let Turn::On(at) = turn {
@@ -399,7 +405,7 @@ impl App {
                     goes_on = " It was on no turn of its own, only waiting for what it runs in \
                                the background: that goes on.";
                 }
-                self.sent_reply(&to_id, to, sent) + goes_on
+                self.sent_reply(id, &to_id, to, sent) + goes_on
             }
         };
         (Reply::Done(reply), task)
@@ -626,6 +632,8 @@ impl App {
                 .any(|tab| tab.terminal.owns(shell) && tab.terminal.has_draft(shell));
             let until = if writes {
                 "the user has sent or deleted the text in your input"
+            } else if self.holds_results(shell, id) {
+                "the results of your other agents are in too"
             } else {
                 "your turn is over"
             };
@@ -649,15 +657,21 @@ impl App {
         list.to_string()
     }
 
-    /// What the sender is told of a message to `to`.
-    fn sent_reply(&self, id: &AgentId, to: &str, sent: Sent) -> String {
+    /// What the sender is told of a message of `from` to `id`, at `to`.
+    fn sent_reply(&self, from: &AgentId, id: &AgentId, to: &str, sent: Sent) -> String {
         match sent {
-            Sent::AwaitsUser(number) => format!(
-                "Message {number} waits: you and {to} sent {} messages without the user. gf \
-                 asks the user whether to go on, and delivers it if they agree. Do not send it \
-                 again. An answer to it means that they agreed: go on then.",
-                mail::LIMIT
-            ),
+            Sent::AwaitsUser(number) => {
+                let sent = if self.messages.post.in_team(from, id) {
+                    format!("the agents of this work sent {} messages", mail::TEAM_LIMIT)
+                } else {
+                    format!("you and {to} sent {} messages", mail::LIMIT)
+                };
+                format!(
+                    "Message {number} waits: {sent} without the user. gf asks the user whether \
+                     to go on, and delivers it if they agree. Do not send it again. An answer to \
+                     it means that they agreed: go on then."
+                )
+            }
             Sent::Taken(number) => {
                 let shell = self.shell_of(id);
                 let when = if shell.is_some_and(|s| self.takes_message(s)) {
@@ -729,7 +743,7 @@ impl App {
         Some(why)
     }
 
-    fn shell_of(&self, id: &AgentId) -> Option<u64> {
+    pub(super) fn shell_of(&self, id: &AgentId) -> Option<u64> {
         self.agents()
             .find(|(_, agent, _)| agent == id)
             .map(|(shell, ..)| shell)
@@ -751,12 +765,20 @@ impl App {
             .awaited()
             .filter_map(|id| Some((self.shell_of(id)?, id)))
             .filter(|(shell, _)| self.takes_message(*shell))
+            .filter(|(shell, id)| !self.holds_results(*shell, id))
             .map(|(shell, id)| (shell, id.clone()))
             .collect();
         Task::batch(
             free.into_iter()
                 .map(|(shell, id)| self.type_messages(shell, &id)),
         )
+    }
+
+    /// Whether all that waits for the agent in `shell` are results that wait
+    /// for more.
+    fn holds_results(&self, shell: u64, id: &AgentId) -> bool {
+        let held = self.messages.post.held(id);
+        held.is_some_and(|(since, from)| self.waits_for_results(shell, since, &from))
     }
 
     /// Tells of the messages that gf typed and whose agent, though it rests,
@@ -829,11 +851,15 @@ impl App {
         match message {
             Message::Menu => self.open_message_menu(),
             Message::Answer(pair, answer) => {
-                self.messages.post.answer(pair, answer);
+                for (to, mail) in self.messages.post.answer(pair, answer) {
+                    if mail.kind == Kind::Task {
+                        self.task_dropped(&to, &mail);
+                    }
+                }
                 self.flash(
                     NoteKind::Info,
                     match answer {
-                        Answer::GoOn => "the two agents go on",
+                        Answer::GoOn => "the agents go on",
                         Answer::Stop => "stopped: the message is dropped",
                     },
                 );
@@ -904,11 +930,16 @@ pub(super) fn submit_after(pause: Duration, shell: u64) -> Task<super::Message> 
 
 /// What the user is asked, in a line.
 fn title(q: &Question) -> String {
+    let others = if q.team {
+        " and the agents they work with"
+    } else {
+        ""
+    };
     format!(
-        "{} and {} sent {} messages without you",
+        "{} and {}{others} sent {} messages without you",
         q.from,
         q.to,
-        mail::LIMIT
+        q.limit()
     )
 }
 
@@ -939,7 +970,7 @@ fn menu(q: &Question, sender: Option<u64>) -> Menu<super::Message> {
                 "let them go on",
                 format!(
                     "gf asks again after {} messages in which you had no part",
-                    mail::LIMIT
+                    q.limit()
                 ),
                 answer(Answer::GoOn),
             ),
