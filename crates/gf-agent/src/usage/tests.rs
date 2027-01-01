@@ -235,13 +235,33 @@ fn codex_tells_the_limits_of_the_plan() {
         ],
     );
     log.usage();
-    let limits = log.readers.take_limits().expect("told");
+    let Some(Told::Limits(limits)) = log.readers.take_told() else {
+        panic!("no limits");
+    };
     assert_eq!(
         (&*limits.windows[0].name, limits.windows[0].used),
         ("5h", 8.0)
     );
     assert_eq!(limits.at % 60, 5);
-    assert_eq!(log.readers.take_limits(), None);
+    assert_eq!(log.readers.take_told(), None);
+}
+
+#[test]
+fn codex_without_limits_is_paid_by_use() {
+    let count = || {
+        let sums = json!({"input_tokens": 10, "output_tokens": 1});
+        json!({"type": "token_count", "rate_limits": null, "info": {"total_token_usage": sums}})
+    };
+    // A conversation taken over from elsewhere has no turn.
+    let mut log = Log::new("codex", &[codex("10:00:00", count())]);
+    log.usage();
+    assert_eq!(log.readers.take_told(), None);
+
+    let turn = json!({"type": "turn_context", "timestamp": at("10:00:00"),
+        "payload": {"model": "gpt-5.5"}});
+    let mut log = Log::new("codex", &[turn, codex("10:00:01", count())]);
+    log.usage();
+    assert_eq!(log.readers.take_told(), Some(Told::ByUse));
 }
 
 #[test]

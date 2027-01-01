@@ -300,6 +300,7 @@ Windows 실기에서 hook이 named pipe를 거쳐 카드까지 오는지, Copilo
 | Copilot | 없음 | 없음 |
 
 - `cachedUsageUtilization`은 `/usage`를 실행할 때만 갱신되는 것으로 보입니다. 파일만 읽으면 하루 전 값이 나옵니다. 그래서 `fetchedAtMs`가 오래됐으면 답으로 치지 않습니다.
+- **한도가 없으면 그 세션의 토큰 수**를 대신 적습니다(사용자 결정. 비용은 보이지 않음). 구독과 API 키를 셸마다 섞어 쓸 수 있어 **세션별로** 가립니다(`Told::ByUse`): 답을 받았는데도 한도가 없는 세션은 그 에이전트의 구독 한도를 보이지 않습니다. Claude는 첫 답 전에도 `rate_limits`가 없으므로 `context_window.total_input_tokens`가 0보다 큰지 봅니다. Codex 앱이 가져온 대화는 구독이어도 `rate_limits`가 `null`이라, 턴(`turn_context`)이 있는 파일만 봅니다. statusline이 연결되지 않은 Claude는 가릴 수 없습니다.
 - **묻는 조건**: 창이 앞에 있고 그 에이전트가 gf 셸에 열려 있을 때만, 10분에 한 번까지. gf가 여럿이면 DB의 `agent-limits` 행에 먼저 적은 하나만 묻고 결과를 나눕니다(`store::agent_limits::look`). 실패해도 10분을 기다립니다.
 - Claude에는 사용자의 hook과 MCP 서버를 끄고 묻습니다. gf의 소켓 변수도 넘기지 않습니다.
 

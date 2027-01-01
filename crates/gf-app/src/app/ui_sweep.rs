@@ -13834,6 +13834,7 @@ fn sessions_tell_what_they_took_also_after_a_restart() {
 #[cfg(unix)]
 #[test]
 fn the_status_line_shows_how_much_of_the_plan_is_used() {
+    use crate::widgets::Used;
     let runtime = tokio::runtime::Runtime::new().expect("runtime");
     let _entered = runtime.enter();
     pollster::block_on(async {
@@ -13873,9 +13874,9 @@ fn the_status_line_shows_how_much_of_the_plan_is_used() {
                 shoot_hover(ui, text_center(ui, at), &dir, &format!("limits-{name}"));
             }
         };
-        let used = |ui: &Ui| {
-            let used = ui.app.agent_button()?.limit?;
-            Some((used * 100.0).round())
+        let used = |ui: &Ui| match ui.app.agent_button()?.used? {
+            Used::Share(share) => Some((share * 100.0).round()),
+            Used::Tokens(_) => None,
         };
         // Nothing of an agent that is not open here.
         let _ = ui.send(limits(39, 12)).await;
@@ -13936,8 +13937,8 @@ fn the_status_line_shows_how_much_of_the_plan_is_used() {
         shot(&mut ui, "several", "Claude ·4");
         let _ = ui.app.open_agent_menu();
         let menu = ui.app.menu.as_ref().expect("the list");
-        let gauges = menu.gauges();
-        assert_eq!(gauges, [Some(0.85), None, Some(0.2), Some(0.85)]);
+        let share = |share| Some(Used::Share(share));
+        assert_eq!(menu.used(), [share(0.85), None, share(0.2), share(0.85)]);
         shot(&mut ui, "list", "▾");
         ui.app.menu = None;
         // Nearly all: the number is written out.
@@ -13948,6 +13949,35 @@ fn the_status_line_shows_how_much_of_the_plan_is_used() {
         let _ = ui.app.open_agent_menu();
         shot(&mut ui, "nearly-all-list", "93%");
         ui.app.menu = None;
+        // A session with an API key has no part in the limits: its tokens are
+        // told. The other one of the same agent keeps its gauge.
+        let paid = serde_json::json!({"session_id": "s", "answered": true});
+        let _ = ui.send(envelope("claude-limits", paid)).await;
+        let took = gf_agent::usage::Usage {
+            tokens: 1_240_000,
+            ..Default::default()
+        };
+        ui.app.agent_cards = vec![
+            worktrees::AgentCard {
+                usage: Some(took.clone()),
+                ..card(shell, "claude", Working)
+            },
+            worktrees::AgentCard {
+                usage: Some(took),
+                session: Some("plan".into()),
+                ..card(902, "claude", Waiting)
+            },
+        ];
+        let _ = ui.app.open_agent_menu();
+        let menu = ui.app.menu.as_ref().expect("the list");
+        assert_eq!(menu.used(), [Some(Used::Tokens(1_240_000)), share(0.93)]);
+        assert!(ui.shows("1.2M tokens"));
+        shot(&mut ui, "by-use-list", "1.2M tokens");
+        ui.app.menu = None;
+        ui.app.agent_cards.truncate(1);
+        let hint = ui.app.agent_button().expect("the agent").hint;
+        assert!(hint.ends_with("1.2M tokens in this session"), "{hint}");
+        shot(&mut ui, "by-use", "1.2M tokens");
         // Kept for the next start, and for the other gfs.
         let look = crate::store::agent_limits::look;
         let (stored, ask) =

@@ -57,8 +57,18 @@ impl Limits {
     }
 }
 
-/// Of what `agent` gives its status line, the part with its limits: all that
-/// gf is sent. `None` when there is none.
+/// What a session tells of how it is paid for.
+#[derive(Debug, Clone, PartialEq)]
+pub enum Told {
+    /// From a plan, with these limits.
+    Limits(Limits),
+    /// It was answered and has no limits: with an API key, each token is
+    /// paid for.
+    ByUse,
+}
+
+/// Of what `agent` gives its status line, the part with its limits and the
+/// session: all that gf is sent. `None` when it does not tell yet.
 pub fn told_part(agent: &str, payload: &[u8]) -> Option<Vec<u8>> {
     let key = match agent {
         "claude" => "rate_limits",
@@ -66,29 +76,47 @@ pub fn told_part(agent: &str, payload: &[u8]) -> Option<Vec<u8>> {
         _ => return None,
     };
     let payload: Value = serde_json::from_slice(payload).ok()?;
-    let part = payload.get(key).filter(|part| part.is_object())?;
-    serde_json::to_vec(&json!({ key: part })).ok()
+    let part = payload.get(key).filter(|part| part.is_object());
+    // Claude Code has no limits before the first answer either.
+    let answered = agent == "claude"
+        && payload
+            .pointer("/context_window/total_input_tokens")
+            .and_then(Value::as_u64)
+            .is_some_and(|tokens| tokens > 0);
+    if part.is_none() && !answered {
+        return None;
+    }
+    let session = payload.get("session_id");
+    serde_json::to_vec(&json!({ key: part, "session_id": session, "answered": answered })).ok()
 }
 
-/// Reads what [`told_part`] left, told at `at`.
-pub fn told(agent: &str, part: &[u8], at: u64) -> Option<Limits> {
+/// Reads what [`told_part`] left, told at `at`, with the session.
+pub fn told(agent: &str, part: &[u8], at: u64) -> Option<(Option<String>, Told)> {
     #[derive(Default, Deserialize)]
     #[serde(default)]
     struct Part {
-        rate_limits: ClaudeWindows,
-        quota: serde_json::Map<String, Value>,
+        rate_limits: Option<ClaudeWindows>,
+        quota: Option<serde_json::Map<String, Value>>,
+        session_id: Option<String>,
+        answered: bool,
     }
     let part: Part = serde_json::from_slice(part).ok()?;
     let windows = match agent {
-        "claude" => part.rate_limits.read(),
+        "claude" => part.rate_limits.unwrap_or_default().read(),
         "antigravity" => part
             .quota
             .iter()
+            .flatten()
             .filter_map(|(id, bucket)| antigravity_window(id, bucket))
             .collect(),
         _ => return None,
     };
-    Limits::new(windows, at)
+    let told = match Limits::new(windows, at) {
+        Some(limits) => Told::Limits(limits),
+        None if part.answered => Told::ByUse,
+        None => return None,
+    };
+    Some((part.session_id, told))
 }
 
 #[derive(Default, Deserialize)]
@@ -173,9 +201,13 @@ struct CodexWindow {
 }
 
 impl CodexLimits {
+    /// Others are of single features, such as the reviews.
+    pub(crate) fn of_plan(&self) -> bool {
+        self.limit_id.as_ref().is_none_or(|id| id == "codex")
+    }
+
     pub(crate) fn read(self, at: u64) -> Option<Limits> {
-        // Others are of single features, such as the reviews.
-        if self.limit_id.is_some_and(|id| id != "codex") {
+        if !self.of_plan() {
             return None;
         }
         let windows = [self.primary, self.secondary].into_iter().flatten();
@@ -287,6 +319,13 @@ pub fn claude_file(text: &str) -> Option<Limits> {
 mod tests {
     use super::*;
 
+    fn limits(agent: &str, part: &[u8]) -> Limits {
+        match told(agent, part, 7) {
+            Some((_, Told::Limits(limits))) => limits,
+            other => panic!("{other:?}"),
+        }
+    }
+
     fn short(limits: &Limits) -> Vec<(String, u64, Option<u64>)> {
         let windows = limits.windows.iter();
         windows
@@ -301,7 +340,7 @@ mod tests {
             "seven_day":{"used_percentage":12,"resets_at":1799236800}}}"#;
         let part = told_part("claude", payload).expect("limits");
         assert!(!String::from_utf8_lossy(&part).contains("secret"));
-        let limits = told("claude", &part, 7).expect("read");
+        let limits = limits("claude", &part);
         assert_eq!(limits.at, 7);
         assert_eq!(
             short(&limits),
@@ -310,8 +349,6 @@ mod tests {
                 ("7d".into(), 12, Some(1_799_236_800))
             ]
         );
-        // Before the first answer, and with an API key.
-        assert_eq!(told_part("claude", br#"{"session_id":"s"}"#), None);
         assert_eq!(told("claude", br#"{"rate_limits":{}}"#, 7), None);
         assert_eq!(told_part("codex", payload), None);
 
@@ -319,9 +356,27 @@ mod tests {
             "gemini-weekly":{"remaining_fraction":0.75,"reset_time":"2027-01-03T02:42:55Z"},
             "other-5h":{"remaining_fraction":0.5,"disabled":true}}}"#;
         let part = told_part("antigravity", payload).expect("limits");
-        let limits = told("antigravity", &part, 7).expect("read");
+        let limits = self::tests::limits("antigravity", &part);
         assert_eq!(short(&limits), [("7d".into(), 25, Some(1_798_944_175))]);
         assert_eq!(limits.windows[0].of.as_deref(), Some("gemini"));
+    }
+
+    #[test]
+    fn a_session_without_limits_is_paid_by_use_once_it_was_answered() {
+        let line = |tokens: u64| {
+            json!({"session_id": "s", "cwd": "/secret",
+                "context_window": {"total_input_tokens": tokens}})
+            .to_string()
+        };
+        // Before the first answer that is not known yet.
+        assert_eq!(told_part("claude", line(0).as_bytes()), None);
+        assert_eq!(told_part("claude", br#"{"session_id":"s"}"#), None);
+        let part = told_part("claude", line(900).as_bytes()).expect("told");
+        assert!(!String::from_utf8_lossy(&part).contains("secret"));
+        assert_eq!(
+            told("claude", &part, 7),
+            Some((Some("s".into()), Told::ByUse))
+        );
     }
 
     #[test]

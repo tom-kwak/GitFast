@@ -885,7 +885,7 @@ impl App {
             state: Some(AgentState::Asking),
             logo: Some(q.sender.agent),
             label: format!("{} → {}: go on?", agent_of(&q.from), agent_of(&q.to)),
-            limit: None,
+            used: None,
             list: true,
             hint: format!(
                 "{} — let them go on or stop them (also `:messages`)",

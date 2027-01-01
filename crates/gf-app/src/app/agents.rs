@@ -25,6 +25,7 @@ use crate::features::context_menu::{Entry, Menu};
 use crate::features::settings_view::{AgentRow, Probe};
 use crate::features::worktrees::{AgentCard, AgentState};
 use crate::features::{status_line, terminal};
+use crate::widgets::Used;
 use crate::widgets::format::{tilde, truncate};
 
 /// Whose agent settings gf reads and changes.
@@ -248,8 +249,8 @@ impl App {
     pub(super) fn on_agent_event(&mut self, envelope: &Envelope) -> Task<Message> {
         if let Some(agent) = envelope.provider.strip_suffix(transport::LIMITS) {
             let now = super::agent_sessions::now();
-            if let Some(limits) = gf_agent::limits::told(agent, &envelope.payload, now) {
-                self.take_limits(agent, limits);
+            if let Some((session, told)) = gf_agent::limits::told(agent, &envelope.payload, now) {
+                self.take_told(agent, session, told);
             }
             return Task::none();
         }
@@ -684,8 +685,8 @@ impl App {
             return Some(name_button(
                 card,
                 &self.agent_cards,
-                self.limit_share(card.key, now),
-                self.limits_text(card.key, now),
+                self.used(card, now),
+                self.used_text(card, now),
             ));
         }
         // None connected: a first-time user would not know gf can follow an
@@ -718,8 +719,8 @@ impl App {
         let now = super::agent_sessions::now();
         self.open_menu(agent_menu(
             &self.agent_cards,
-            |key| self.limit_share(key, now),
-            |key| self.limits_text(key, now),
+            |card| self.used(card, now),
+            |card| self.used_text(card, now),
         ))
     }
 
@@ -1038,14 +1039,6 @@ fn turns_ended(before: &[AgentCard], after: &[AgentCard]) -> Vec<u64> {
         .collect()
 }
 
-/// The services of `cards`, each once and always in the same order.
-pub(super) fn kinds(cards: &[AgentCard]) -> Vec<&'static str> {
-    let mut kinds: Vec<_> = cards.iter().map(|card| card.key).collect();
-    kinds.sort_unstable();
-    kinds.dedup();
-    kinds
-}
-
 /// The one of `cards` that the status line names: one that asks the user
 /// something, else the one that got a prompt last.
 fn stands_for_all(
@@ -1099,12 +1092,12 @@ fn state_word(state: AgentState) -> &'static str {
 }
 
 /// The button that names `card` and shows its shell; with several `cards`,
-/// pressing it lists them all. `limit` and `limits` are of `card`'s plan.
+/// pressing it lists them all. `used` is [`App::used`] of it, `used_text` [`App::used_text`].
 fn name_button(
     card: &AgentCard,
     cards: &[AgentCard],
-    limit: Option<f32>,
-    limits: Option<String>,
+    used: Option<Used>,
+    used_text: Option<String>,
 ) -> status_line::AgentButton<Message> {
     let several = cards.len() > 1;
     let (label, does, on) = if several {
@@ -1125,14 +1118,14 @@ fn name_button(
     } else {
         format!("{}: {} — {does}", agent_name(card), doing(card))
     };
-    if let Some(limits) = limits {
-        hint = format!("{hint}\n\n{limits}");
+    if let Some(text) = used_text {
+        hint = format!("{hint}\n\n{text}");
     }
     status_line::AgentButton {
         state: Some(card.state),
         logo: Some(card.key),
         label,
-        limit,
+        used,
         list: several,
         hint,
         on,
@@ -1157,12 +1150,12 @@ const AGENT_TEXT_CHARS: usize = 40;
 
 /// The agents in gf's shells, the most pressing first: choosing one shows
 /// its shell, whichever tab it is in.
-/// Each has the gauge of its service's plan: `limit` is [`App::limit_share`],
-/// `limits` [`App::limits_text`].
+/// Each tells what it used: `used` is [`App::used`], `used_text`
+/// [`App::used_text`].
 fn agent_menu(
     cards: &[AgentCard],
-    limit: impl Fn(&str) -> Option<f32>,
-    limits: impl Fn(&str) -> Option<String>,
+    used: impl Fn(&AgentCard) -> Option<Used>,
+    used_text: impl Fn(&AgentCard) -> Option<String>,
 ) -> Menu<Message> {
     // Past nine there is no number left: the arrows reach the rest.
     let keys = ('1'..='9').chain(std::iter::repeat(' '));
@@ -1179,13 +1172,13 @@ fn agent_menu(
                 label = format!("{label} — {about}");
             }
             let mut hint = format!("{}\n{}", tilde(&card.folder), doing(card));
-            if let Some(limits) = limits(card.key) {
-                hint = format!("{hint}\n\n{limits}");
+            if let Some(text) = used_text(card) {
+                hint = format!("{hint}\n\n{text}");
             }
             let show = Message::Terminals(terminal::Message::ShowAgent(card.shell));
             Entry::item(key, label, hint, show)
                 .running(card.key, card.state)
-                .gauge(limit(card.key))
+                .used(used(card))
                 .shortcut(state_word(card.state))
         });
     Menu {
@@ -1215,7 +1208,7 @@ fn connect_button(
         state: None,
         logo: None,
         label: "connect agent".to_owned(),
-        limit: None,
+        used: None,
         list: false,
         hint: format!(
             "{names} {verb} installed: connect to see on the worktree cards \
@@ -1234,7 +1227,7 @@ fn update_button(
         state: None,
         logo: None,
         label: "update agents".to_owned(),
-        limit: None,
+        used: None,
         list: false,
         hint: format!(
             "an older gf set up {}: some of what gf does with it now is \
@@ -1565,7 +1558,7 @@ mod tests {
         cards[0].state = Asking;
         assert_eq!(named(&cards), Some(1));
 
-        let button = name_button(&cards[1], &cards, Some(0.4), Some("7d".into()));
+        let button = name_button(&cards[1], &cards, Some(Used::Share(0.4)), Some("7d".into()));
         assert_eq!(
             (button.state, &*button.label),
             (Some(Waiting), "Copilot ·3")

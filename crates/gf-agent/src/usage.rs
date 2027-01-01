@@ -25,7 +25,7 @@ use std::path::{Path, PathBuf};
 use serde::Deserialize;
 use serde::de::IgnoredAny;
 
-use crate::limits::{CodexLimits, Limits};
+use crate::limits::{CodexLimits, Told};
 use price::Tokens;
 
 /// What a search of the web costs with Claude, in nano-dollars.
@@ -53,14 +53,14 @@ pub struct Usage {
 #[derive(Debug, Default)]
 pub struct Readers {
     files: HashMap<PathBuf, Reader>,
-    limits: Option<Limits>,
+    told: Option<Told>,
 }
 
 impl Readers {
-    /// The limits of Codex's plan, where a file read since the last call
-    /// told of them: the latest.
-    pub fn take_limits(&mut self) -> Option<Limits> {
-        self.limits.take()
+    /// What the Codex session read since the last call tells of its plan, if
+    /// that is new.
+    pub fn take_told(&mut self) -> Option<Told> {
+        self.told.take()
     }
 
     /// What the session of `agent` with this `transcript` took. `None` when
@@ -97,11 +97,7 @@ impl Readers {
                 sum.began = reader.tally.began_ms.unwrap_or_default() / 1000;
                 sum.worked_ms = reader.tally.worked_ms();
             }
-            if let Some(new) = reader.tally.limits.take()
-                && self.limits.as_ref().is_none_or(|l| l.at <= new.at)
-            {
-                self.limits = Some(new);
-            }
+            self.told = reader.tally.told.take().or(self.told.take());
             let tally = &reader.tally;
             sum.tokens += tally.tokens;
             sum.cost_nanos = match sum.cost_nanos {
@@ -186,8 +182,8 @@ struct Tally {
     /// Codex: the model of the turn, and the sums so far.
     model: Option<String>,
     sums: CodexSums,
-    /// Codex: the limits of the plan, as told last.
-    limits: Option<Limits>,
+    /// Codex: of the plan, as told last.
+    told: Option<Told>,
 }
 
 #[derive(Debug, Clone, Copy, Default)]
@@ -313,8 +309,18 @@ impl Tally {
         if payload.model.is_some() && line.kind.as_deref() == Some("turn_context") {
             self.model = payload.model;
         }
-        if let (Some(limits), Some(at)) = (payload.rate_limits, at) {
-            self.limits = limits.read(at / 1000).or(self.limits.take());
+        // The app writes conversations it took over from elsewhere without
+        // limits, and without a turn.
+        let answered = payload.info.is_some() && self.model.is_some();
+        let of_plan = payload
+            .rate_limits
+            .as_ref()
+            .is_none_or(CodexLimits::of_plan);
+        let limits = payload.rate_limits.zip(at);
+        if let Some(limits) = limits.and_then(|(limits, at)| limits.read(at / 1000)) {
+            self.told = Some(Told::Limits(limits));
+        } else if answered && of_plan {
+            self.told = Some(Told::ByUse);
         }
         if let Some(sums) = payload.info.and_then(|i| i.total_token_usage) {
             let new = sums.since(&self.sums);

@@ -1,4 +1,4 @@
-//! A small bar that fills up as a limit is used.
+//! What an agent used: a small bar that fills up, or a number.
 
 use iced::widget::{container, row, space};
 use iced::{Alignment, Color, Element};
@@ -12,27 +12,46 @@ const TIGHT: f32 = 0.8;
 /// From this share on it is red, and the number is written out.
 const NEARLY_ALL: f32 = 0.9;
 
-/// How much of a limit is `used` (0 to 1): a bar of `cols` columns, and
-/// before it the number once nearly all is, so that bars below each other
-/// line up.
-pub fn usage_gauge<'a, M: 'a>(t: &Tokens, cols: usize, used: f32) -> Element<'a, M> {
-    let color = if used >= NEARLY_ALL {
+/// What an agent used.
+#[derive(Debug, Clone, Copy, PartialEq)]
+pub enum Used {
+    /// Of a limit, from 0 to 1.
+    Share(f32),
+    /// Tokens, where there is no limit to them.
+    Tokens(u64),
+}
+
+/// A share is a bar of `cols` columns, and before it the number once nearly
+/// all is used, so that bars below each other line up. Tokens are a number.
+pub fn used_view<'a, M: 'a>(t: &Tokens, cols: usize, used: Used) -> Element<'a, M> {
+    let share = match used {
+        Used::Share(share) => share,
+        Used::Tokens(n) => return super::dim(t, tokens_text(n)).into(),
+    };
+    let color = if share >= NEARLY_ALL {
         t.error()
-    } else if used >= TIGHT {
+    } else if share >= TIGHT {
         t.warning()
     } else {
         t.dim
     };
-    let number = usage_number(used).map(|number| super::colored(t, number, color));
-    row![number, gauge(t, cols, used, color)]
+    let number = usage_number(share).map(|number| super::colored(t, number, color));
+    row![number, gauge(t, cols, share, color)]
         .spacing(6)
         .align_y(Alignment::Center)
         .into()
 }
 
-/// How many columns [`usage_gauge`] takes.
-pub fn usage_gauge_cols(cols: usize, used: f32) -> usize {
-    cols + usage_number(used).map_or(0, |number| number.len() + 1)
+/// How many columns [`used_view`] takes.
+pub fn used_cols(cols: usize, used: Used) -> usize {
+    match used {
+        Used::Share(share) => cols + usage_number(share).map_or(0, |number| number.len() + 1),
+        Used::Tokens(n) => tokens_text(n).len(),
+    }
+}
+
+fn tokens_text(n: u64) -> String {
+    format!("{} tokens", super::format::amount(n))
 }
 
 /// Not all of it before it is.
@@ -45,8 +64,8 @@ fn usage_number(used: f32) -> Option<String> {
     (used >= NEARLY_ALL).then(|| format!("{percent}%"))
 }
 
-/// A bar of `cols` columns filled by `share` (0 to 1) in `color`. Any at all can be seen, and
-/// it is full only at 1.
+/// A bar of `cols` columns filled by `share` (0 to 1) in `color`.
+/// Any at all can be seen, and it is full only at 1.
 fn gauge<'a, M: 'a>(t: &Tokens, cols: usize, share: f32, color: Color) -> Element<'a, M> {
     let width = (t.char_width() * cols as f32).round();
     let radius = t.look.control_radius.min(HEIGHT / 2.0);

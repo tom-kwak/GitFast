@@ -35,7 +35,7 @@ use iced::{Color, Element, Length, Padding};
 use crate::theme::{TextWidth, Tokens, style};
 
 pub use agent_logo::agent_logo;
-pub use gauge::{usage_gauge, usage_gauge_cols};
+pub use gauge::{Used, used_cols, used_view};
 pub use spin::spinner;
 
 pub(crate) const PUSH_ARROW: &str = "⇡";

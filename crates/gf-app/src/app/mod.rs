@@ -280,7 +280,7 @@ pub enum Message {
         session: String,
         usage: Option<gf_agent::usage::Usage>,
         /// Those of the plan, when its file told of them.
-        limits: Option<gf_agent::limits::Limits>,
+        told: Option<gf_agent::limits::Told>,
     },
     /// Time to see whether what gf knows of the agents' limits is old.
     LookAtLimits,
@@ -1271,8 +1271,8 @@ impl App {
                 agent,
                 session,
                 usage,
-                limits,
-            } => self.on_session_usage(agent, session, usage, limits),
+                told,
+            } => self.on_session_usage(agent, session, usage, told),
             Message::LookAtLimits => self.look_at_limits(),
             Message::LimitsLooked(agent, stored, ask) => self.on_limits_looked(agent, stored, ask),
             Message::LimitsAnswered(agent, limits) => {

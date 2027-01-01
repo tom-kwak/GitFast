@@ -4,7 +4,7 @@
 //! (`store::agent_limits`), and only while the window is in front with such
 //! an agent open in it.
 
-use std::collections::BTreeMap;
+use std::collections::{BTreeMap, HashSet};
 use std::ffi::{OsStr, OsString};
 use std::io::{BufRead, BufReader, Write};
 use std::path::{Path, PathBuf};
@@ -13,14 +13,15 @@ use std::sync::mpsc;
 use std::time::{Duration, Instant};
 
 use gf_agent::Provider;
-use gf_agent::limits::{self, Limits, Question, Window};
+use gf_agent::limits::{self, Limits, Question, Told, Window};
 use iced::Task;
 
 use super::agent_sessions::now;
-use super::agents::{find_program, kinds};
+use super::agents::find_program;
 use super::{App, Message};
+use crate::features::worktrees::AgentCard;
 use crate::store::agent_limits::{FRESH_SECS, stale};
-use crate::widgets::format;
+use crate::widgets::{Used, format};
 
 /// How long an agent may take to answer.
 const ANSWER_WAIT: Duration = Duration::from_secs(30);
@@ -33,9 +34,34 @@ pub(super) struct Known {
     open: Vec<&'static str>,
     /// When those of each agent were last stored.
     stored: BTreeMap<&'static str, u64>,
+    /// The sessions (agent, session) that no plan pays for: the limits of the
+    /// agent are not theirs.
+    by_use: HashSet<(&'static str, String)>,
 }
 
 impl App {
+    /// `session` of `agent` told how it is paid for.
+    pub(super) fn take_told(&mut self, agent: &str, session: Option<String>, told: Told) {
+        let Some(key) = gf_agent::provider::find(agent).map(|p| p.key) else {
+            return;
+        };
+        let by_use = &mut self.limits.by_use;
+        match told {
+            Told::Limits(limits) => {
+                if let Some(session) = session {
+                    by_use.remove(&(key, session));
+                }
+                self.take_limits(key, limits);
+            }
+            Told::ByUse => by_use.extend(session.map(|session| (key, session))),
+        }
+    }
+
+    fn paid_by_use(&self, card: &AgentCard) -> bool {
+        let session = card.session.clone();
+        session.is_some_and(|session| self.limits.by_use.contains(&(card.key, session)))
+    }
+
     /// `agent` told its limits.
     pub(super) fn take_limits(&mut self, agent: &str, limits: Limits) {
         let Some(agent) = gf_agent::provider::find(agent).map(|p| p.key) else {
@@ -57,9 +83,14 @@ impl App {
         known.told.insert(agent, limits);
     }
 
-    /// The agents open in gf's shells, each kind once.
+    /// The agents open in gf's shells that a plan may pay for, each kind once.
     fn agent_kinds(&self) -> Vec<&'static str> {
-        kinds(&self.agent_cards)
+        let cards = self.agent_cards.iter();
+        let of_plan = cards.filter(|card| !self.paid_by_use(card));
+        let mut kinds: Vec<_> = of_plan.map(|card| card.key).collect();
+        kinds.sort_unstable();
+        kinds.dedup();
+        kinds
     }
 
     /// After each message: another agent is open than before.
@@ -135,17 +166,37 @@ impl App {
         })
     }
 
-    /// Of the limit `agent` is closest to, the share that is used.
-    pub(super) fn limit_share(&self, agent: &str, now: u64) -> Option<f32> {
-        let window = self.limits.told.get(agent)?.tightest(now)?;
-        Some((window.used / 100.0) as f32)
+    /// What the agent of `card` used: of the limit it is closest to, the
+    /// share; where none is known, the tokens of its session.
+    pub(super) fn used(&self, card: &AgentCard, now: u64) -> Option<Used> {
+        let share = self
+            .limits_of(card)
+            .and_then(|limits| limits.tightest(now))
+            .map(|window| Used::Share((window.used / 100.0) as f32));
+        share.or_else(|| session_tokens(card).map(Used::Tokens))
     }
 
-    /// All the limits of `agent`, for the tooltip.
-    pub(super) fn limits_text(&self, agent: &str, now: u64) -> Option<String> {
-        let name = gf_agent::provider::find(agent)?.name;
-        about(name, self.limits.told.get(agent)?, now)
+    /// The same in words, with all the limits, for the tooltip.
+    pub(super) fn used_text(&self, card: &AgentCard, now: u64) -> Option<String> {
+        let name = gf_agent::provider::find(card.key)?.name;
+        let limits = self.limits_of(card);
+        limits
+            .and_then(|limits| about(name, limits, now))
+            .or_else(|| {
+                let tokens = format::amount(session_tokens(card)?);
+                Some(format!("{name} · {tokens} tokens in this session"))
+            })
     }
+
+    fn limits_of(&self, card: &AgentCard) -> Option<&Limits> {
+        let limits = self.limits.told.get(card.key)?;
+        (!self.paid_by_use(card)).then_some(limits)
+    }
+}
+
+fn session_tokens(card: &AgentCard) -> Option<u64> {
+    let tokens = card.usage.as_ref()?.tokens;
+    (tokens > 0).then_some(tokens)
 }
 
 /// What is used in whole percents, and not all before it is.

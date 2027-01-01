@@ -462,6 +462,9 @@ async fn a_status_line_tells_gf_the_limits() {
         .expect("limits");
     assert_eq!(line.await.expect("line").stdout, b"hi\n");
     assert_eq!(got.provider, format!("claude{}", transport::LIMITS));
-    let limits = gf_agent::limits::told("claude", &got.payload, 1).expect("read");
+    let told = gf_agent::limits::told("claude", &got.payload, 1);
+    let Some((_, gf_agent::limits::Told::Limits(limits))) = told else {
+        panic!("{told:?}");
+    };
     assert_eq!(limits.windows[0].name, "5h");
 }

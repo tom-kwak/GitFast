@@ -10,7 +10,7 @@ use std::time::{Duration, Instant, SystemTime, UNIX_EPOCH};
 
 use gf_agent::Provider;
 use gf_agent::history::{Change, History, Record};
-use gf_agent::limits::Limits;
+use gf_agent::limits::Told;
 use gf_agent::outside::{self, Want};
 use gf_agent::usage::{Readers, Usage};
 use iced::Task;
@@ -177,15 +177,15 @@ impl App {
         std::thread::spawn(move || {
             let mut readers = lock(&readers);
             let usage = readers.read(&key, &transcript, known.as_ref());
-            let _ = reply.send((usage, readers.take_limits()));
+            let _ = reply.send((usage, readers.take_told()));
         });
         Task::perform(read, move |read| {
-            let (usage, limits) = read.unwrap_or_default();
+            let (usage, told) = read.unwrap_or_default();
             Message::SessionUsage {
                 agent: agent.clone(),
                 session: session.clone(),
                 usage,
-                limits,
+                told,
             }
         })
     }
@@ -195,11 +195,11 @@ impl App {
         agent: String,
         session: String,
         usage: Option<Usage>,
-        limits: Option<Limits>,
+        told: Option<Told>,
     ) -> Task<Message> {
         self.sessions.usage.running = false;
-        if let Some(limits) = limits {
-            self.take_limits(&agent, limits);
+        if let Some(told) = told {
+            self.take_told(&agent, Some(session.clone()), told);
         }
         if let Some(usage) = usage {
             self.change_agent_sessions(vec![Change::Used {
