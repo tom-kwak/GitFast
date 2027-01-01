@@ -39,7 +39,7 @@ pub struct Settings {
     pub updates: UpdateSettings,
 }
 
-/// New versions of gf (Settings → VERSION).
+/// New versions of gf (Settings → General).
 #[derive(Debug, Clone, PartialEq, Serialize, Deserialize)]
 #[serde(default)]
 pub struct UpdateSettings {
