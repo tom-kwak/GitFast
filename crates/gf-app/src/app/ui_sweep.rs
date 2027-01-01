@@ -7100,16 +7100,35 @@ async fn a_batch_stops_at_the_first_step_that_fails() {
 #[tokio::test]
 async fn forgetting_a_recent_repository_needs_no_confirmation() {
     let mut ui = Ui::open_with(|_| {}).await;
-    let gone = PathBuf::from("/nowhere/old-tree");
-    ui.app.state.recent = vec![gone.clone()];
+    let old = ui._home.path().join("old-tree");
+    std::fs::create_dir(&old).expect("folder");
+    ui.app.state.recent = vec![old.clone()];
     let _ = ui.send(Message::OpenPicker).await;
 
     let _ = ui
-        .send(Message::Picker(repo_picker::Message::Forget(gone)))
+        .send(Message::Picker(repo_picker::Message::Forget(old)))
         .await;
 
     assert!(ui.app.dialog.is_none(), "forgetting asks nothing");
     assert!(ui.app.state.recent.is_empty());
+}
+
+#[tokio::test]
+async fn the_open_window_forgets_removed_folders_and_hides_unreachable_ones() {
+    let mut ui = Ui::welcome().await;
+    let removed = ui._home.path().join("removed-tree");
+    // The folder around it is missing too, as on a disk not mounted now.
+    let unmounted = ui._home.path().join("disk").join("unmounted-tree");
+    ui.app.state.remember_repo(&removed);
+    ui.app.state.remember_repo(&unmounted);
+
+    let _ = ui.send(Message::OpenPicker).await;
+
+    assert!(ui.shows("recent 1"), "only the fixture is listed");
+    assert!(!ui.shows("not found"));
+    let kept = [unmounted, ui.fixture.repo.path().to_path_buf()];
+    assert_eq!(ui.app.state.recent, kept);
+    assert_eq!(remembered(&ui).recent, kept, "forgotten on disk too");
 }
 
 /// Points the app's git at a global config whose credential helper is a
@@ -11943,6 +11962,49 @@ fn shots_of_terminal_find() {
     });
 }
 
+/// A program that asks for the background to pick its colors is told the
+/// theme's.
+#[cfg(target_os = "macos")]
+#[test]
+fn a_program_learns_the_background_of_the_theme() {
+    let runtime = tokio::runtime::Runtime::new().expect("runtime");
+    let _entered = runtime.enter();
+    pollster::block_on(async {
+        let mut ui = Ui::open().await;
+        ui.app.set_theme("light");
+        let _ = ui.send(Message::Key(Shortcut::ToggleTerminal)).await;
+        let line = "printf '\\e]11;?\\a'; IFS= read -rs -t 5 -d $'\\a' bg; echo \"got ${bg#*;}\"";
+        shell_prints(&mut ui, line, "got rgb:fafa/f9f9/f5f5").await;
+    });
+}
+
+/// Draws the colors programs print: the 16 of the palette as text and as
+/// backgrounds, faint, 256-color and true-color text.
+/// `GF_SHOT_DIR=<dir> cargo test -p gf-app -- --ignored shots_of_terminal_colors`.
+#[cfg(target_os = "macos")]
+#[test]
+#[ignore = "writes screenshots; run by hand"]
+fn shots_of_terminal_colors() {
+    let Some(dir) = std::env::var_os("GF_SHOT_DIR") else {
+        return;
+    };
+    let dir = std::path::PathBuf::from(dir);
+    std::fs::create_dir_all(&dir).expect("shot dir");
+    let runtime = tokio::runtime::Runtime::new().expect("runtime");
+    let _entered = runtime.enter();
+    pollster::block_on(async {
+        for theme in ["light", "modern-light", "studio-light", "studio-dark"] {
+            let mut ui = Ui::open().await;
+            ui.app.set_theme(theme);
+            let _ = ui.send(Message::Key(Shortcut::ToggleTerminal)).await;
+            let line = "clear; for i in {0..15}; do printf \"\\e[38;5;${i}mtext $i\\e[0m \\e[2;38;5;${i}mfaint\\e[0m \\e[48;5;${i}m on it \\e[0m \\e[7;38;5;${i}m inverse \\e[0m \\e[1;38;5;${i}mbold\\e[0m\\n\"; done; for i in {16..255}; do printf \"\\e[38;5;${i}m%4d\\e[0m\" $i; (( (i - 15) % 24 )) || echo; done; printf '\\e[38;2;255;255;150mtrue color\\e[0m ── ██ \\e[30;47m black on white \\e[0m\\n'; echo fin''ished";
+            shell_prints(&mut ui, line, "finished").await;
+            ui.settle();
+            ui.shoot(&dir, &format!("{theme}-terminal-colors"));
+        }
+    });
+}
+
 /// Draws an image a program sent to its shell, whole and with its top
 /// scrolled out, and the cells of one that never came.
 /// `GF_SHOT_DIR=<dir> cargo test -p gf-app -- --ignored shots_of_terminal_images`.
@@ -13964,8 +14026,10 @@ fn the_status_line_shows_how_much_of_the_plan_is_used() {
             Message::Terminals(terminal::Message::ShowAgent(id)) if id == shell
         ));
         assert_eq!(used(&ui), Some(39.0));
-        // The one closest to its end.
+        // The limit of the shortest span, though more of the week is used.
         let _ = ui.send(limits(40, 85)).await;
+        assert_eq!(used(&ui), Some(40.0));
+        let _ = ui.send(limits(85, 40)).await;
         assert_eq!(used(&ui), Some(85.0));
         shot(&mut ui, "tight", "Claude");
         // Of several the one used last is named, and the list has the gauge
@@ -14010,7 +14074,7 @@ fn the_status_line_shows_how_much_of_the_plan_is_used() {
         ui.app.menu = None;
         // Nearly all: the number is written out.
         assert!(!ui.shows("93%"));
-        let _ = ui.send(limits(40, 93)).await;
+        let _ = ui.send(limits(93, 40)).await;
         assert!(ui.shows("93%"));
         shot(&mut ui, "nearly-all", "93%");
         let _ = ui.app.open_agent_menu();
@@ -14049,7 +14113,7 @@ fn the_status_line_shows_how_much_of_the_plan_is_used() {
         let look = crate::store::agent_limits::look;
         let (stored, ask) =
             look(&ui.app.store, "claude", super::agent_sessions::now()).expect("stored");
-        assert_eq!(stored.map(|l| l.windows[1].used), Some(93.0));
+        assert_eq!(stored.map(|l| l.windows[0].used), Some(93.0));
         assert!(!ask);
     });
 }

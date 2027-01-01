@@ -1097,6 +1097,7 @@ impl App {
             tab.settle_opened_tabs();
         }
         self.settle_tree_menu();
+        self.settle_picker();
         let task = Task::batch([
             task,
             closed,

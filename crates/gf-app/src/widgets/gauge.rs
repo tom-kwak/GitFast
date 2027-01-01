@@ -11,6 +11,8 @@ const HEIGHT: f32 = 6.0;
 const TIGHT: f32 = 0.8;
 /// From this share on it is red, and the number is written out.
 const NEARLY_ALL: f32 = 0.9;
+/// The bar fills in this many equal steps, of 5% each.
+const STEPS: f32 = 20.0;
 
 /// What an agent used.
 #[derive(Debug, Clone, Copy, PartialEq)]
@@ -65,7 +67,6 @@ fn usage_number(used: f32) -> Option<String> {
 }
 
 /// A bar of `cols` columns filled by `share` (0 to 1) in `color`.
-/// Any at all can be seen, and it is full only at 1.
 fn gauge<'a, M: 'a>(t: &Tokens, cols: usize, share: f32, color: Color) -> Element<'a, M> {
     let width = (t.char_width() * cols as f32).round();
     let radius = t.look.control_radius.min(HEIGHT / 2.0);
@@ -88,14 +89,17 @@ fn gauge<'a, M: 'a>(t: &Tokens, cols: usize, share: f32, color: Color) -> Elemen
     .into()
 }
 
+/// How much of `width` is filled: `share` to the nearest step. Any at all
+/// can be seen, and it is full only at 1.
 fn filled(share: f32, width: f32) -> f32 {
-    if share <= 0.0 {
+    let steps = if share <= 0.0 {
         0.0
     } else if share >= 1.0 {
-        width
+        STEPS
     } else {
-        (share * width).round().clamp(2.0, width - 2.0)
-    }
+        (share * STEPS).round().clamp(1.0, STEPS - 1.0)
+    };
+    (width * steps / STEPS).round()
 }
 
 #[cfg(test)]
@@ -121,7 +125,13 @@ mod tests {
 
     #[test]
     fn a_gauge_is_empty_or_full_only_when_it_is() {
-        let widths = [-0.1, 0.0, 0.001, 0.5, 0.999, 1.0, 1.2].map(|share| filled(share, 48.0));
-        assert_eq!(widths, [0.0, 0.0, 2.0, 24.0, 46.0, 48.0, 48.0]);
+        let widths = [-0.1, 0.0, 0.001, 0.5, 0.999, 1.0, 1.2].map(|share| filled(share, 100.0));
+        assert_eq!(widths, [0.0, 0.0, 5.0, 50.0, 95.0, 100.0, 100.0]);
+    }
+
+    #[test]
+    fn a_gauge_fills_in_steps_of_five_percent() {
+        let widths = [0.12, 0.13, 0.17, 0.18, 0.62].map(|share| filled(share, 100.0));
+        assert_eq!(widths, [10.0, 15.0, 15.0, 20.0, 60.0]);
     }
 }

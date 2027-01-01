@@ -2,6 +2,7 @@ use crate::backend::{
     Backend, Command, LinkAction, MouseButton, RenderableContent,
 };
 use crate::bindings::{BindingAction, BindingsLayout, InputKind};
+use crate::contrast::{self, Legible};
 use crate::graphics::{Placed, PLACEHOLDER};
 use crate::terminal::{Event, Terminal};
 use crate::theme::TerminalStyle;
@@ -38,7 +39,7 @@ fn cell_font(base: iced::Font, cell: &cell::Cell) -> iced::Font {
     let mut font = base;
     if cell
         .flags
-        .intersects(cell::Flags::BOLD | cell::Flags::DIM_BOLD)
+        .contains(cell::Flags::BOLD)
     {
         font.weight = FontWeight::Bold;
     }
@@ -670,6 +671,7 @@ impl Widget<Event, Theme, iced::Renderer> for TerminalView<'_> {
             let mut bg_batch_rect = BackgroundRect::default();
             // gf patch: matches and cells both come in order.
             let mut matches = content.matches.iter().peekable();
+            let mut legible = Legible::default();
 
             for indexed in content.display_iter() {
                 // Compute per-cell geometry cheaply
@@ -705,12 +707,10 @@ impl Widget<Event, Theme, iced::Renderer> for TerminalView<'_> {
                 }
 
                 // Handle dim, inverse, and selected text
-                if indexed
-                    .cell
-                    .flags
-                    .intersects(cell::Flags::DIM | cell::Flags::DIM_BOLD)
-                {
-                    fg.a *= 0.7;
+                // `DIM_BOLD` is both bits: testing for it takes bold for faint.
+                let faint = indexed.cell.flags.contains(cell::Flags::DIM);
+                if faint {
+                    fg = contrast::faint(fg, bg);
                 }
                 if indexed.cell.flags.contains(cell::Flags::INVERSE)
                     || content
@@ -740,6 +740,9 @@ impl Widget<Event, Theme, iced::Renderer> for TerminalView<'_> {
                 {
                     std::mem::swap(&mut fg, &mut bg);
                 }
+
+                // gf patch: last, when both colors are the ones drawn.
+                let fg = legible.text(indexed.cell.c, fg, bg, faint);
 
                 // Batch draw backgrounds: skip default background (container already paints it)
                 if bg != default_bg {
@@ -1126,6 +1129,19 @@ mod tests {
             let font = cell_font(iced::Font::MONOSPACE, &cell);
             assert_eq!(font.style, style, "{c}");
             assert_eq!(font.weight, FontWeight::Bold, "{c}");
+        }
+    }
+
+    #[test]
+    fn faint_text_is_not_bold() {
+        let mut cell = cell::Cell::default();
+        for (flags, weight) in [
+            (cell::Flags::DIM, FontWeight::Normal),
+            (cell::Flags::BOLD, FontWeight::Bold),
+            (cell::Flags::DIM_BOLD, FontWeight::Bold),
+        ] {
+            cell.flags = flags;
+            assert_eq!(cell_font(iced::Font::MONOSPACE, &cell).weight, weight);
         }
     }
 
