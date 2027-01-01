@@ -954,7 +954,7 @@ async fn enabling_an_agent_enables_its_messages_too() {
     };
     let set = |on| Message::Settings(settings_view::Message::AgentHook("codex", on));
     let section = || {
-        let agents = settings_view::Section::Agents;
+        let agents = settings_view::Section::Connections;
         Message::Settings(settings_view::Message::Section(agents))
     };
     let _ = ui.send(Message::Key(Shortcut::Settings)).await;
@@ -1016,7 +1016,7 @@ async fn settings_offer_to_allow_the_tools_that_are_not() {
     std::fs::create_dir_all(settings.parent().expect("folder")).expect("folder");
     std::fs::write(&settings, "{ // a comment\n}").expect("settings");
     let set = Message::Settings(settings_view::Message::AgentHook("antigravity", true));
-    let agents = settings_view::Section::Agents;
+    let agents = settings_view::Section::Connections;
     let _ = ui.send(Message::Key(Shortcut::Settings)).await;
     let _ = ui
         .send(Message::Settings(settings_view::Message::Section(agents)))
@@ -1170,7 +1170,7 @@ fn shots_of_agent_messages() {
             let _ = two.ui.send(Message::Key(Shortcut::Settings)).await;
             two.ui.app.settings_page.agents = vec![row("claude"), row("codex")];
             two.ui.app.settings_page.agents[1].messages = Probe::Known(ServerState::Absent);
-            two.ui.app.settings_page.section = settings_view::Section::Agents;
+            two.ui.app.settings_page.section = settings_view::Section::Connections;
             two.ui.settle();
             two.ui.shoot(&dir, &format!("{theme}-settings"));
         });

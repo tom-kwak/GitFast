@@ -805,7 +805,7 @@ impl App {
             let able: Vec<_> = self.startable().map(|p| p.key).collect();
             format!(
                 "gf cannot start `{}`. It can start: {}. The user enables others in gf's \
-                 Settings → AGENTS.",
+                 Settings → Connections.",
                 wanted.agent.trim(),
                 able.join(", ")
             )

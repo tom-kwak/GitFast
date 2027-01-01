@@ -64,11 +64,11 @@ async fn role(ui: &mut Ui, message: roles::Message) {
     settings(ui, settings_view::Message::Role(message)).await;
 }
 
-/// Settings at the roles of AGENTS.
+/// Settings at the roles.
 async fn roles_page(ui: &mut Ui) {
     let _ = ui.send(Message::Key(Shortcut::Settings)).await;
-    let tab = settings_view::AgentTab::Roles;
-    settings(ui, settings_view::Message::AgentTab(tab)).await;
+    let roles = settings_view::Section::Roles;
+    settings(ui, settings_view::Message::Section(roles)).await;
 }
 
 #[test]
@@ -152,12 +152,12 @@ fn edits_to_a_role_outlive_settings_and_hold_the_quit() {
 fn the_roles_are_walked_with_the_keys() {
     with_ui(async |mut ui| {
         let _ = ui.send(Message::Key(Shortcut::Settings)).await;
-        let agents = settings_view::Section::Agents;
+        let agents = settings_view::Section::Connections;
         settings(&mut ui, settings_view::Message::Section(agents)).await;
         let section = |ui: &Ui| ui.app.settings_page.section;
-        // From the connections to the roles, then into their list.
+        // From the connections down to the roles, then into their list.
         assert!(!ui.app.settings_page.shows_roles());
-        press(&mut ui, Key::Right).await;
+        press(&mut ui, Key::Down).await;
         assert!(ui.app.settings_page.shows_roles());
         press(&mut ui, Key::Right).await;
         press(&mut ui, Key::Down).await;
@@ -166,11 +166,9 @@ fn the_roles_are_walked_with_the_keys() {
         assert!(ui.shows("Delete the role Tester?"), "the second one");
         dialog(&mut ui, dialog::Message::Cancel).await;
         press(&mut ui, Key::Left).await;
-        press(&mut ui, Key::Left).await;
-        assert_eq!(section(&ui), agents);
-        assert!(!ui.app.settings_page.shows_roles(), "back at the first tab");
-        press(&mut ui, Key::Down).await;
-        assert_eq!(section(&ui), settings_view::Section::Confirmations);
+        assert_eq!(section(&ui), settings_view::Section::Roles);
+        press(&mut ui, Key::Up).await;
+        assert_eq!(section(&ui), agents, "out of the list: pages again");
     });
 }
 
@@ -330,8 +328,12 @@ fn the_window_leads_to_the_roles_or_to_the_agents_it_lacks() {
             let _ = ui.send(new_here(&ui)).await;
             window(&mut ui, new_session::Message::ManageRoles).await;
             assert!(ui.app.settings_open);
-            let agents = settings_view::Section::Agents;
-            assert_eq!(ui.app.settings_page.section, agents);
+            let page = if found {
+                settings_view::Section::Roles
+            } else {
+                settings_view::Section::Connections
+            };
+            assert_eq!(ui.app.settings_page.section, page);
             assert_eq!(ui.app.settings_page.shows_roles(), found);
             chord(&mut ui, Shortcut::Escape).await;
             window(&mut ui, new_session::Message::Cancel).await;
@@ -770,11 +772,11 @@ mod shells {
                 let _ = ui.send(Message::RefsMode(trees)).await;
                 shot(&mut ui, "card");
                 let _ = ui.send(Message::Key(Shortcut::Settings)).await;
-                let agents = settings_view::Section::Agents;
+                let agents = settings_view::Section::Connections;
                 settings(&mut ui, settings_view::Message::Section(agents)).await;
                 shot(&mut ui, "settings-agents");
-                let tab = settings_view::AgentTab::Roles;
-                settings(&mut ui, settings_view::Message::AgentTab(tab)).await;
+                let roles = settings_view::Section::Roles;
+                settings(&mut ui, settings_view::Message::Section(roles)).await;
                 shot(&mut ui, "roles-samples");
                 role(&mut ui, roles::Message::New).await;
                 shot(&mut ui, "roles-new");

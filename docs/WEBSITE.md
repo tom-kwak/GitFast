@@ -47,7 +47,7 @@ README는 `docs/assets/`의 PNG(`<이름>.png`, `<이름>-light.png`)를 GitHub 
 | `conflict` | 충돌 해결기, `pricing.ts`의 충돌 둘 |
 | `agents` | checkout 터미널에서 Claude Code가 `npm test` 권한을 묻고(`?`), 상태줄의 에이전트 목록을 열어 고르는 중. dark-mode `✓`, search 스피너 |
 | `agent-recap` | `agents`의 이어지는 화면: dark-mode 카드의 작업 줄에 마우스를 올려 요약(작업·답변·단계와 바뀐 파일 수)을 보임. `agents`와 함께 찍힘 |
-| `themes.png` | Settings → Appearance(Studio Dark). `GF_SHOT_DIR=<폴더> cargo test -p gf-app -- --ignored shots_of_each_look`의 `studio-dark-settings-*`에서 설정 창만 자름(`crop=1680:990:440:325`) |
+| `themes.png` | Settings → Appearance(Studio Dark). `GF_SHOT_DIR=<폴더> cargo test -p gf-app -- --ignored shots_of_each_look`의 `studio-dark-settings-*`에서 설정 창만 자름(`crop=2060:1352:250:144`) |
 | `og.png`, `docs/assets/hero*.png` | 공유 미리보기 1200×630과 README 배너(2배율, 다크/라이트). 히어로의 제목과 카드를 헤드리스 Chrome으로 찍음 |
 | `docs/assets/orchestration*.png` | README의 오케스트레이션 그림(2배율, 다크/라이트). 사이트의 `.team`만 헤드리스 Chrome으로 찍음. 그림을 고치면 다시 찍습니다 |
 
@@ -65,7 +65,7 @@ ffmpeg -i worktrees.png -c:v libsvtav1 -crf 26 -preset 5 -pix_fmt yuv420p10le -f
 - `agents`는 `GF_SHOT_AGENT`를 줄 때만 찍습니다. 그 명령을 checkout 셸에 입력하고 화면에 `Do you want to proceed?`가 나올 때까지 기다립니다(`{theme}`은 `dark`/`light`로 바뀝니다). **터미널 내용은 지어내지 않고 실제 세션을 씁니다.** 카드 상태만 테스트가 hook 이벤트로 넣습니다.
   - 데모는 이미 신뢰한 폴더 안(`target/site-demo`)에 둡니다. 신뢰 질문이 뜨면 사용자가 직접 승인합니다. 신뢰는 데모 저장소의 경로마다 따로라, 다른 워크트리의 `target/`에 만들면 다시 묻고 촬영이 60초 뒤 실패합니다.
   - `claude --permission-mode default --setting-sources project --strict-mcp-config --settings '{"theme":"{theme}"}' "…, then run npm test."`처럼 개인 설정 없이 띄웁니다. 프롬프트에는 두 파일만 Read로 읽고, 영어로 답하고, `npm test`를 그대로 실행하라고 적습니다. 아니면 다른 명령의 승인을 먼저 묻거나 사용자의 언어로 답해 카드와 어긋납니다. 배너의 요금제와 경로가 공개되지 않게, 프롬프트를 열다섯 줄쯤으로 써서 배너를 화면 밖으로 밀어냅니다. 찍은 뒤 꼭 확인합니다.
-- Settings → Agents는 로컬 설정 경고가 그대로 보이므로 공개 화면에 쓰지 않습니다.
+- Settings → Connections는 로컬 설정 경고가 그대로 보이므로 공개 화면에 쓰지 않습니다.
 
 ## 5. 미리보기와 배포
 

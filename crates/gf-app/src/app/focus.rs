@@ -50,7 +50,7 @@ pub struct KeyInput {
     pub menu: Option<context_menu::Key>,
     pub nav: Option<Nav>,
     /// ⌘ and a key: the movable shortcuts are looked up by it (see
-    /// [`crate::keymap`]), and Settings → KEYS takes it as a new key.
+    /// [`crate::keymap`]), and Settings → Keyboard takes it as a new key.
     pub chord: Option<crate::keymap::Chord>,
 }
 
@@ -437,7 +437,7 @@ impl App {
             });
         }
         if matches!(modal, Some(Modal::Settings)) {
-            use crate::features::settings_view::{AgentTab, Section};
+            use crate::features::settings_view::Section;
             let section = self.settings_page.section;
             if self.settings_page.shows_roles()
                 && let Some(task) = self.role_settings_key(&k)
@@ -450,9 +450,6 @@ impl App {
                 Some(key @ (Key::Left | Key::Right)) if section == Section::Appearance => {
                     self.cycle_theme(key == Key::Left);
                     Task::none()
-                }
-                Some(Key::Right) if section == Section::Agents => {
-                    self.show_agent_tab(AgentTab::Roles)
                 }
                 _ => run(self, k.shortcut),
             };

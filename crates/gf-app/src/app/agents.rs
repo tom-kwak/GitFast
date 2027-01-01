@@ -725,7 +725,7 @@ impl App {
     }
 
     /// Reads, off the UI thread, whether each agent CLI is installed and
-    /// has gf's hook (Settings → AGENTS).
+    /// has gf's hook (Settings → Connections).
     pub(super) fn probe_agent_hooks(&mut self) -> Task<Message> {
         self.agent_probes += 1;
         let number = self.agent_probes;
@@ -783,7 +783,7 @@ impl App {
         // A Connect that only adds what is missing.
         let update = install && row.is_some_and(AgentRow::connected);
         let hook = !row.is_some_and(|row| row.connected() && !row.outdated());
-        // Short on purpose: Settings → AGENTS has the files.
+        // Short on purpose: Settings → Connections has the files.
         let (title, mut body, label) = if update {
             let body = vec!["Adds what gf is missing in its settings.".to_owned()];
             (format!("Update {name}"), body, "Update")
@@ -1188,7 +1188,7 @@ fn agent_menu(
 }
 
 /// The offer to connect the `installed` agent CLIs that do not report to
-/// gf: Settings → AGENTS, where enabling is asked first.
+/// gf: Settings → Connections, where enabling is asked first.
 fn connect_button(
     installed: &[&'static gf_agent::Provider],
 ) -> Option<status_line::AgentButton<Message>> {
@@ -1212,13 +1212,13 @@ fn connect_button(
         list: false,
         hint: format!(
             "{names} {verb} installed: connect to see on the worktree cards \
-             whether an agent works, asks or is done — opens Settings → AGENTS"
+             whether an agent works, asks or is done — opens Settings → Connections"
         ),
         on: Message::ConnectAgents,
     })
 }
 
-/// The offer to add what an older gf did not put into the agents' settings: Settings → AGENTS, where it is asked first.
+/// The offer to add what an older gf did not put into the agents' settings: Settings → Connections, where it is asked first.
 fn update_button(
     incomplete: &[&'static gf_agent::Provider],
 ) -> Option<status_line::AgentButton<Message>> {
@@ -1231,7 +1231,7 @@ fn update_button(
         list: false,
         hint: format!(
             "an older gf set up {}: some of what gf does with it now is \
-             missing — opens Settings → AGENTS to update it",
+             missing — opens Settings → Connections to update it",
             names.join(", ")
         ),
         on: Message::ConnectAgents,

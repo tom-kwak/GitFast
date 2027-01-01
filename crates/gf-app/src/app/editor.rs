@@ -1,6 +1,6 @@
 //! The external editor, as GitHub Desktop has it: gf finds the editors
 //! installed at startup, the user picks one from the dropdown in Settings
-//! → TOOLS (or types a command), and ⌘⇧A, the file menus and the
+//! → Editor (or types a command), and ⌘⇧A, the file menus and the
 //! worktrees view open the repository, a file or a tree in it. A failure
 //! opens that dropdown, with the reason under it.
 
@@ -139,7 +139,7 @@ impl App {
         menu
     }
 
-    /// Settings → TOOLS with the editor list dropped down, saying why
+    /// Settings → Editor with the editor list dropped down, saying why
     /// (GitHub Desktop sends a failed launch to its settings too).
     pub(super) fn show_editor_setting(&mut self, error: Option<String>) -> Task<Message> {
         let open = if self.settings_open {
@@ -154,7 +154,7 @@ impl App {
             }
             return open;
         }
-        let section = self.show_settings_section(settings_view::Section::Tools);
+        let section = self.show_settings_section(settings_view::Section::Editor);
         self.settings_page.editor_open = true;
         self.settings_page.editor_error = error;
         Task::batch([open, section, Self::detect_editors()])

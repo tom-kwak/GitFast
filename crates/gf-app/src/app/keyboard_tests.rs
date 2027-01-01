@@ -571,7 +571,7 @@ async fn arrows_in_the_settings_pick_a_section_and_a_theme_and_escape_closes_the
     let mut ui = Ui::welcome().await;
     chord(&mut ui, Shortcut::Settings).await;
     assert!(ui.app.settings_open);
-    assert_eq!(ui.app.settings_page.section, Section::Accounts);
+    assert_eq!(ui.app.settings_page.section, Section::General);
     let before = ui.app.tokens.name;
 
     // ←/→ only change the theme on APPEARANCE.
@@ -584,7 +584,7 @@ async fn arrows_in_the_settings_pick_a_section_and_a_theme_and_escape_closes_the
     press(&mut ui, Key::Left).await;
     assert_eq!(ui.app.tokens.name, before, "← goes back");
     press(&mut ui, Key::Up).await;
-    assert_eq!(ui.app.settings_page.section, Section::Accounts);
+    assert_eq!(ui.app.settings_page.section, Section::General);
 
     chord(&mut ui, Shortcut::Escape).await;
     assert!(!ui.app.settings_open);
@@ -603,7 +603,7 @@ async fn a_settings_dialog_takes_keys_until_it_closes() {
     assert!(ui.shows("Log in to a Git server"));
 
     press(&mut ui, Key::Down).await;
-    assert_eq!(ui.app.settings_page.section, Section::Accounts);
+    assert_eq!(ui.app.settings_page.section, Section::General);
 
     chord(&mut ui, Shortcut::Escape).await;
     assert!(ui.app.dialog.is_none());

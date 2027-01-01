@@ -178,7 +178,7 @@ impl AgentCard {
         if self.elsewhere {
             "it works in another repository"
         } else {
-            "messages are off in Settings → AGENTS"
+            "messages are off in Settings → Connections"
         }
     }
 
@@ -347,7 +347,7 @@ mod tests {
     fn an_agent_is_told_from_another_of_its_kind_by_a_number() {
         let mut a = agent(1, "/r", AgentState::Waiting, 1);
         assert_eq!((a.title(), a.number()), ("Claude".into(), None));
-        assert!(a.unnamed().contains("AGENTS"));
+        assert!(a.unnamed().contains("Connections"));
         a.elsewhere = true;
         assert!(a.unnamed().contains("another repository"));
         a.key = "antigravity";

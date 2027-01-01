@@ -89,7 +89,8 @@ fn agent_entries(agents: &[Agent], path: &Path) -> Vec<Entry<Message>> {
         .map(|(agent, key)| {
             let name = agent.name;
             let entry = if agent.missing() {
-                let hint = format!("{name} was not found on the PATH · opens Settings → AGENTS");
+                let hint =
+                    format!("{name} was not found on the PATH · opens Settings → Connections");
                 Entry::item(key, name, hint, Message::ConnectAgents).shortcut("not installed")
             } else {
                 let start = agent_roles::Message::Start(path.to_owned(), agent.key);

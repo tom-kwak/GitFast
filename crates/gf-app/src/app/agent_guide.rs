@@ -16,7 +16,7 @@ pub(super) type Connected = Vec<(&'static Provider, Result<(), String>)>;
 
 impl App {
     /// The agents the banner offers to connect. None once one is connected,
-    /// the banner was closed or Settings → AGENTS was seen: the user knows
+    /// the banner was closed or Settings → Connections was seen: the user knows
     /// by then.
     pub(super) fn agents_to_guide(&self) -> Vec<&'static Provider> {
         if self.state.agent_guide_closed
@@ -33,7 +33,10 @@ impl App {
             agent_guide::Message::Connect => self.ask_to_connect_agents(),
             agent_guide::Message::NotNow => {
                 self.state.close_agent_guide();
-                self.flash(NoteKind::Info, "connect agents later in Settings → AGENTS");
+                self.flash(
+                    NoteKind::Info,
+                    "connect agents later in Settings → Connections",
+                );
                 Task::none()
             }
         }
@@ -62,7 +65,7 @@ impl App {
             self.flash(NoteKind::Info, text);
             return Task::none();
         }
-        // Short on purpose: Settings → AGENTS has the files and the rest.
+        // Short on purpose: Settings → Connections has the files and the rest.
         let body = vec![
             "Adds gf to their settings, so worktree cards show what they are doing.".to_owned(),
             "They can also message and start each other without asking you.".to_owned(),
@@ -363,7 +366,7 @@ mod tests {
         let mut ui = with_installed(home.path(), &["codex"]).await;
         assert_eq!(offered(&ui), ["codex"]);
         let _ = ui.send(Message::Key(Shortcut::Settings)).await;
-        let agents = settings_view::Section::Agents;
+        let agents = settings_view::Section::Connections;
         let _ = ui
             .send(Message::Settings(settings_view::Message::Section(agents)))
             .await;
