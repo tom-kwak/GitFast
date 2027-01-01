@@ -315,7 +315,9 @@ impl App {
         // A key that does something else: the click in a file right before
         // it must not take the keys from that. A letter still follows it.
         if k.shortcut.is_some() || k.nav.is_some_and(|nav| nav.key == Key::Tab) {
-            let files = self.active_tab().map(|tab| Viewer::Files(tab.repo.id()));
+            let files = self
+                .active_tab()
+                .and_then(|tab| self.files_viewer(tab.repo.id()));
             for at in [Some(Viewer::Window), files].into_iter().flatten() {
                 if let Some(viewer) = self.viewer_mut(at) {
                     viewer.cancel_click();
@@ -859,9 +861,10 @@ impl App {
         self.focus = next;
         // A file being edited there takes the typing.
         let file = self.active_tab().filter(|_| next == Pane::File);
-        file.and_then(|tab| Some((tab.repo.id(), tab.files.viewer.as_ref()?)))
+        file.and_then(|tab| Some((tab.repo.id(), tab.files.viewer()?)))
             .map_or_else(Task::none, |(id, viewer)| {
-                viewer.focus_wanted_editor().map(Viewer::Files(id).wrap())
+                let at = Viewer::Files(id, viewer.request());
+                viewer.focus_wanted_editor().map(at.wrap())
             })
     }
 

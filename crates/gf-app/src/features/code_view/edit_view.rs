@@ -30,13 +30,9 @@ pub enum Leave {
     View,
     /// Close the viewer (in the Files tab: that tab).
     Close,
-    /// Show another file of the Files tab, at this line. `version`: not
-    /// the current one but this.
-    Show {
-        path: std::path::PathBuf,
-        version: Option<FileVersion>,
-        reveal: Option<Reveal>,
-    },
+    /// Close the Files tab with all its files. `save_rest`: the other files
+    /// with edits are saved one by one before.
+    CloseFiles { save_rest: bool },
     /// Read the file again.
     Reload,
     /// Find in Files, for this text.
@@ -765,6 +761,13 @@ fn binding(key: text_editor::KeyPress, page: usize, selected: bool) -> Option<Bi
             });
         }
         _ => {}
+    }
+    // ⌘⌥←/→ switches the file tabs; the cursor stays put.
+    if matches!(
+        crate::platform::keys::terminal_key(&key.key, m, key.physical_key),
+        Some(crate::platform::keys::TerminalKey::Pane { .. })
+    ) {
+        return None;
     }
     // ⌘S, ⌘Z and the like are the app's.
     text_area::binding(key, selected)

@@ -340,6 +340,8 @@ pub struct State {
     /// Counts reads of the changed file and saves: what was read before a
     /// save must not replace what was saved.
     reads: u64,
+    /// The text was given up while another file was on screen.
+    unloaded: bool,
 }
 
 #[derive(Debug, Default, Clone, Copy, PartialEq, Eq)]
@@ -480,8 +482,55 @@ impl State {
             clicks: 0,
             clicked: false,
             reads: 0,
+            unloaded: false,
         };
         (state, task)
+    }
+
+    pub fn version(&self) -> &FileVersion {
+        &self.version
+    }
+
+    /// Gives up the text of a file kept behind others: it is read again when
+    /// shown. Its undo history goes too; one with edits keeps everything.
+    pub fn unload(&mut self) {
+        if !self.follows_disk() || self.loaded.is_none() {
+            return;
+        }
+        if let Some(draft) = self.edit.take() {
+            self.scroll = ScrollPos {
+                across: 0.0,
+                ..draft.scroll
+            };
+        }
+        self.loaded = None;
+        self.unloaded = true;
+        self.source = false;
+        self.clear_selection();
+    }
+
+    /// Back on screen after another file was. What came for it meanwhile
+    /// was dropped, and the disk may have changed. The flag: blame is to be
+    /// loaded.
+    pub fn come_back(&mut self, repo: Repository) -> (Task<Message>, bool) {
+        // A comparison does not follow the disk.
+        if self.loaded.is_none() && !self.unloaded {
+            return (self.read_again(repo), false);
+        }
+        if !self.follows_disk() {
+            let task = Task::batch([self.restore_scroll(), self.search_again()]);
+            return (task, self.blame_again());
+        }
+        self.reading_again = false;
+        // An unloaded file is blamed once it is read.
+        let blame = self.loaded.is_some() && self.blame_again();
+        let task = Task::batch([
+            self.restore_scroll(),
+            self.reload(repo),
+            self.search_again(),
+            self.edit_soon(),
+        ]);
+        (task, blame)
     }
 
     /// Reads the file again, for one that stays on screen while it changes
@@ -514,6 +563,7 @@ impl State {
             return Update::none();
         }
         self.loaded = Some(result);
+        self.unloaded = false;
         if self.editing() {
             return Update::task(self.reload_edit());
         }
@@ -1306,6 +1356,7 @@ mod tests {
             clicks: 0,
             clicked: false,
             reads: 0,
+            unloaded: false,
         }
     }
 

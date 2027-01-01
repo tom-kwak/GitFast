@@ -781,7 +781,7 @@ async fn find_in_files_shows_the_picked_line_in_the_files_tab() {
     );
     assert!(ui.shows("notes.md"), "its folder is open in the list");
     assert_eq!(ui.app.pane(), crate::nav::Pane::File);
-    let viewer = ui.app.tabs[0].files.viewer.as_ref().expect("the file");
+    let viewer = ui.app.tabs[0].files.viewer().expect("the file");
     assert_eq!(
         viewer.shown(),
         (
@@ -824,7 +824,7 @@ async fn a_file_found_by_name_opens_at_its_top_even_without_the_text_inside() {
     assert_eq!(target.line, None);
 
     press(&mut ui, Key::Enter).await;
-    let viewer = ui.app.tabs[0].files.viewer.as_ref().expect("the file");
+    let viewer = ui.app.tabs[0].files.viewer().expect("the file");
     assert_eq!(
         viewer.shown().0,
         std::path::Path::new("src/widget_factory.rs")

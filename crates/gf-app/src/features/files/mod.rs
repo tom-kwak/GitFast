@@ -10,9 +10,11 @@
 //! ```
 //!
 //! The right side is the file viewer ([`code_view::State`]), which reads
-//! and edits the file. The app runs its messages, as it does the ones of
-//! the viewer's own window. With edits not saved, picking another file asks
-//! whether to save them first.
+//! and edits the file. Every file picked stays open in its own tab ([`tabs`]),
+//! with its edits and undo history; ↑/↓ only preview. The app runs the
+//! viewers' messages, as it does the ones of the viewer's own window.
+
+mod tabs;
 
 use std::collections::HashSet;
 use std::path::{Path, PathBuf};
@@ -104,7 +106,13 @@ pub struct State {
     /// Scroll to the selected file once it is listed.
     reveal: bool,
     rows: Memo<(Same<Listing>, u64), Rows>,
-    pub viewer: Option<code_view::State>,
+    /// The open files, left to right; `active` is on screen.
+    tabs: Vec<tabs::FileTab>,
+    active: usize,
+    /// The tab only looked at, if any.
+    preview: Option<u64>,
+    /// Counts showings, to tell which tabs were used last.
+    clock: u64,
     /// The shown file may have changed on disk since it was read.
     stale: bool,
 }
@@ -119,6 +127,11 @@ pub enum Message {
     /// The keys moved onto it.
     FocusFolder(PathBuf),
     Select(PathBuf),
+    /// Look at it: kept only once acted on.
+    Preview(PathBuf),
+    /// A tab of the strip.
+    Show(u64),
+    Close(u64),
     /// Right-click: the file is shown too.
     FileMenu(PathBuf),
     /// `.`: the selected file's menu.
@@ -128,13 +141,21 @@ pub enum Message {
     History(PathBuf),
     Reveal(PathBuf),
     CopyPath(PathBuf),
+    /// From the file on screen.
     Viewer(code_view::Message),
+    /// From the tab opened by this request.
+    Of(u64, code_view::Message),
 }
 
 #[derive(Debug)]
 pub enum Output {
     /// Show this file on the right.
-    Show(PathBuf),
+    Show {
+        path: PathBuf,
+        preview: bool,
+    },
+    SwitchTo(u64),
+    CloseTab(u64),
     /// Open Find in Files.
     Find,
     Menu(Menu<Message>),
@@ -150,8 +171,9 @@ impl State {
         if !self.open {
             return;
         }
-        if let Some(viewer) = &self.viewer {
-            self.stale |= touched.includes(viewer.path());
+        if let Some(viewer) = self.viewer() {
+            let stale = touched.includes(viewer.path());
+            self.stale |= stale;
         }
         match &mut self.touched {
             Some(before) => *before |= touched.clone(),
@@ -205,29 +227,6 @@ impl State {
         self.selected.as_deref()
     }
 
-    /// Puts a file on the right.
-    pub fn show(&mut self, viewer: code_view::State) {
-        self.folder = None;
-        self.selected = Some(viewer.path().to_path_buf());
-        self.stale = false;
-        self.viewer = Some(viewer);
-    }
-
-    fn unsaved(&self, path: &Path) -> bool {
-        self.viewer
-            .as_ref()
-            .is_some_and(|viewer| viewer.unsaved() && viewer.path() == path)
-    }
-
-    /// The file whose edits closing the tab would lose.
-    pub fn unsaved_files(&self) -> Vec<String> {
-        self.viewer
-            .iter()
-            .filter(|viewer| viewer.unsaved())
-            .map(|viewer| format::repo_path(viewer.path()))
-            .collect()
-    }
-
     /// Closes the tab. Which folders are open stays for the next time.
     pub fn close(&mut self) {
         *self = Self {
@@ -238,7 +237,7 @@ impl State {
     }
 
     pub fn restore_scroll(&self) -> Task<Message> {
-        let viewer = self.viewer.as_ref();
+        let viewer = self.viewer();
         Task::batch([
             nav::scroll_y(LIST_ID, self.scroll.offset),
             viewer.map_or_else(Task::none, |v| v.restore_scroll().map(Message::Viewer)),
@@ -317,14 +316,14 @@ impl State {
     /// ↑/↓ and the page keys move over files and folders; → and ← unfold
     /// and fold, as in any tree. `None`: not for the list.
     pub fn nav(&self, n: Nav, t: &Tokens) -> Option<Moved<Message>> {
-        if n.key == Key::Char('e') && self.viewer.is_some() {
+        if n.key == Key::Char('e') && self.viewer().is_some() {
             return Some(Moved::message(Message::Viewer(
                 code_view::Message::StartEdit,
             )));
         }
         if n.key == Key::Enter
             && self.folder.is_none()
-            && let Some(viewer) = &self.viewer
+            && let Some(viewer) = self.viewer()
             && viewer.types_on_enter()
         {
             return Some(Moved::message(Message::Viewer(
@@ -344,7 +343,7 @@ impl State {
             let path = listing.path_of(rows[i]).to_path_buf();
             let message = match listing.tree.row(rows[i]) {
                 Row::Folder { .. } => Message::FocusFolder(path),
-                Row::File { .. } => Message::Select(path),
+                Row::File { .. } => Message::Preview(path),
             };
             let shown = nav::reveal(LIST_ID, self.scroll, i, row_height(t));
             Moved::message(message).with_task(shown)
@@ -534,15 +533,31 @@ impl Feature for State {
             Message::ToggleFolder(path) => self.toggle(path),
             Message::FocusFolder(path) => self.folder = Some(path),
             Message::Select(path) => {
-                // Back from a folder to the file on the right. The list is
-                // of the files as they are now: not for another version.
-                let current = self.viewer.as_ref().is_some_and(|v| !v.other_version);
-                if self.selected.as_ref() == Some(&path) && current {
+                // Back from a folder to the file on the right, which is kept
+                // now. The list is of the files as they are now: not for
+                // another version.
+                if let Some(request) = self.shows_current(&path) {
+                    self.folder = None;
+                    self.pin(request);
+                    return Update::none();
+                }
+                return Update::output(Output::Show {
+                    path,
+                    preview: false,
+                });
+            }
+            Message::Preview(path) => {
+                if self.shows_current(&path).is_some() {
                     self.folder = None;
                     return Update::none();
                 }
-                return Update::output(Output::Show(path));
+                return Update::output(Output::Show {
+                    path,
+                    preview: true,
+                });
             }
+            Message::Show(request) => return Update::output(Output::SwitchTo(request)),
+            Message::Close(request) => return Update::output(Output::CloseTab(request)),
             Message::OpenMenu | Message::FileMenu(_) => {
                 if let Some(menu) = self.menu() {
                     return Update::output(Output::Menu(menu));
@@ -554,7 +569,7 @@ impl Feature for State {
             Message::Reveal(path) => return Update::output(Output::Reveal(path)),
             Message::CopyPath(path) => return Update::output(Output::CopyPath(path)),
             // The app runs the viewer.
-            Message::Viewer(_) => {}
+            Message::Viewer(_) | Message::Of(..) => {}
         }
         Update::none()
     }
@@ -636,12 +651,26 @@ impl Feature for State {
 }
 
 impl State {
+    /// The request of the shown tab, if it is `path` as it is now.
+    fn shows_current(&self, path: &Path) -> Option<u64> {
+        let viewer = self.viewer().filter(|v| !v.other_version)?;
+        (viewer.path() == path).then(|| viewer.request())
+    }
+
     pub fn file_view<'a>(&'a self, cx: Cx<'a>) -> Element<'a, Message> {
         let t = cx.tokens;
-        match &self.viewer {
-            Some(viewer) => viewer
-                .tab_view(cx, self.lists(viewer.path()) == Some(true))
-                .map(Message::Viewer),
+        match self.viewer() {
+            Some(viewer) => {
+                let view = viewer
+                    .tab_view(cx, self.lists(viewer.path()) == Some(true))
+                    .map(Message::Viewer);
+                // Each tab has its own widgets: a scroll position or the
+                // highlighter's state must not carry over to the next file.
+                let keyed = iced::widget::keyed_column([(viewer.request(), view)])
+                    .width(Length::Fill)
+                    .height(Length::Fill);
+                column![self.strip(t), keyed].spacing(4).into()
+            }
             None => widgets::panel_with_action(
                 t,
                 "FILE".into(),

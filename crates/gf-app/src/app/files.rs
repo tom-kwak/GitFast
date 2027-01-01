@@ -46,7 +46,7 @@ impl App {
                 .restore_scroll()
                 .map(move |m| Message::Files(id, m))
         });
-        let file = self.show_file(id, path, version, reveal);
+        let file = self.show_file(id, path, version, reveal, false);
         let tokens = self.tokens.clone();
         let shown = self.tab_mut(id).map_or_else(Task::none, |tab| {
             let shown = tab.files.reveal_selected(&tokens);
@@ -111,7 +111,7 @@ impl App {
         });
         // The editor would show, and save, the marks of a conflict.
         let conflicts = &tab.conflict_files;
-        let editor = tab.files.viewer.as_mut().map_or_else(Task::none, |v| {
+        let editor = tab.files.viewer_mut().map_or_else(Task::none, |v| {
             if conflicts.iter().any(|file| file == v.path()) {
                 v.close_unedited()
             } else if v.editing() {
@@ -121,29 +121,103 @@ impl App {
                 v.edit_soon()
             }
         });
-        let follows = tab.files.viewer.as_ref().is_some_and(|v| v.follows_disk());
+        let follows = tab.files.viewer().is_some_and(|v| v.follows_disk());
         let file = if follows && tab.files.take_stale() {
-            let viewer = tab.files.viewer.as_mut();
-            viewer.map_or_else(Task::none, |v| v.reload(tab.repo.clone()))
+            let repo = tab.repo.clone();
+            let viewer = tab.files.viewer_mut();
+            viewer.map_or_else(Task::none, |v| v.reload(repo))
         } else {
             Task::none()
         };
-        Task::batch([
-            list.map(move |m| Message::Files(id, m)),
-            Task::batch([editor, file]).map(Viewer::Files(id).wrap()),
-        ])
+        let list = list.map(move |m| Message::Files(id, m));
+        let Some(at) = self.files_viewer(id) else {
+            return list;
+        };
+        Task::batch([list, Task::batch([editor, file]).map(at.wrap())])
     }
 
-    /// `×`: asks first when edits would be lost.
+    /// `×` of the Files tab: asks first when edits would be lost.
     pub(super) fn close_files(&mut self) -> Task<Message> {
         let Some(tab) = self.active_tab() else {
             return Task::none();
         };
         let id = tab.repo.id();
-        if tab.files.viewer.is_none() {
+        let unsaved = tab.files.unsaved_tabs();
+        let Some(&first) = unsaved.first() else {
             return self.closed_files(id);
+        };
+        // The file in question is on screen while it is asked about.
+        self.files_to_front(Pane::File);
+        let shown = self.switch_file(id, first);
+        let at = Viewer::Files(id, first);
+        let asked = if unsaved.len() == 1 {
+            self.leave_viewer(at, Leave::CloseFiles { save_rest: false })
+        } else {
+            self.ask_close_files(at)
+        };
+        Task::batch([shown, asked])
+    }
+
+    /// `×` of a file's tab.
+    fn close_file_tab(&mut self, id: RepoId, request: u64) -> Task<Message> {
+        let at = Viewer::Files(id, request);
+        if !self.viewer(at).is_some_and(code_view::State::unsaved) {
+            return self.remove_file_tab(id, request);
         }
-        self.leave_viewer(Viewer::Files(id), Leave::Close)
+        let shown = self.switch_file(id, request);
+        Task::batch([shown, self.leave_viewer(at, Leave::Close)])
+    }
+
+    /// Takes a file's tab away, nothing left to ask.
+    pub(super) fn remove_file_tab(&mut self, id: RepoId, request: u64) -> Task<Message> {
+        let Some(tab) = self.tab_mut(id) else {
+            return Task::none();
+        };
+        let was_shown = tab.files.viewer().is_some_and(|v| v.request() == request);
+        match tab.files.remove(request) {
+            Some(next) => self.switch_file(id, next),
+            None => {
+                if was_shown {
+                    self.focus_pane(Pane::Tree);
+                }
+                Task::none()
+            }
+        }
+    }
+
+    /// Puts an open file on the right.
+    pub(super) fn switch_file(&mut self, id: RepoId, request: u64) -> Task<Message> {
+        let at = Viewer::Files(id, request);
+        let stays = self.files_viewer(id) == Some(at);
+        let tokens = self.tokens.clone();
+        let Some(tab) = self.tab_mut(id) else {
+            return Task::none();
+        };
+        tab.files.activate(request);
+        let repo = tab.repo.clone();
+        let Some(viewer) = tab.files.viewer_mut() else {
+            return Task::none();
+        };
+        let (task, blame) = if stays {
+            (viewer.restore_scroll(), false)
+        } else {
+            viewer.come_back(repo)
+        };
+        let listed = tab.files.reveal_selected(&tokens);
+        let blame = blame
+            .then(|| self.viewer(at).zip(self.viewer_repo(at)))
+            .flatten()
+            .map_or_else(Task::none, |(viewer, repo)| viewer.load_blame(repo));
+        let due = self.files_due(id);
+        let keys = self
+            .viewer(at)
+            .filter(|_| self.pane() == Pane::File)
+            .map_or_else(Task::none, |viewer| viewer.focus_wanted_editor());
+        Task::batch([
+            listed.map(move |m| Message::Files(id, m)),
+            Task::batch([task, blame, keys]).map(at.wrap()),
+            due,
+        ])
     }
 
     /// [`Self::close_files`], nothing left to ask. The Git view behind it
@@ -167,26 +241,23 @@ impl App {
 
     pub(super) fn on_files(&mut self, id: RepoId, m: Files) -> Task<Message> {
         match m {
-            Files::Viewer(m) => {
-                // What the pointer or the text did there: it has the keys.
-                if matches!(
-                    m,
-                    Code::Pressed(..)
-                        | Code::StartEdit
-                        | Code::ShowCurrent
-                        | Code::FindOpen
-                        | Code::Edit(EditMessage::Act(_) | EditMessage::Save)
-                ) {
-                    self.focus_pane(Pane::File);
+            Files::Viewer(m) => return self.on_file_viewer(id, m),
+            // For a tab that is behind now: read again once it is shown.
+            Files::Of(request, m) => {
+                if self.files_viewer(id) != Some(Viewer::Files(id, request)) {
+                    return Task::none();
                 }
-                return self.on_code_view(Viewer::Files(id), m);
+                return self.on_file_viewer(id, m);
             }
-            Files::Select(_) | Files::ToggleFolder(_) | Files::FocusFolder(_) => {
+            Files::Select(_)
+            | Files::Preview(_)
+            | Files::ToggleFolder(_)
+            | Files::FocusFolder(_) => {
                 self.focus_pane(Pane::Tree);
             }
+            Files::Show(_) => self.focus_pane(Pane::File),
             Files::FileMenu(path) => {
-                let show = self.on_files(id, Files::Select(path.clone()));
-                // Unsaved edits are asked about first: it is not shown yet.
+                let show = self.on_files(id, Files::Preview(path.clone()));
                 let shown = |tab: &crate::repo_tab::RepoTab| tab.files.selected() == Some(&*path);
                 if !self.tab_mut(id).is_some_and(|tab| shown(tab)) {
                     return show;
@@ -211,7 +282,9 @@ impl App {
         }
         match update.output {
             None => Task::none(),
-            Some(Output::Show(path)) => self.show_file(id, path, None, None),
+            Some(Output::Show { path, preview }) => self.show_file(id, path, None, None, preview),
+            Some(Output::SwitchTo(request)) => self.switch_file(id, request),
+            Some(Output::CloseTab(request)) => self.close_file_tab(id, request),
             Some(Output::Find) => self.find_from_files(),
             Some(Output::Menu(menu)) => {
                 let menu = menu.map(move |m| Message::Files(id, m));
@@ -223,6 +296,37 @@ impl App {
             Some(Output::Reveal(path)) => self.reveal_worktree_path(path),
             Some(Output::CopyPath(path)) => self.copy_path(&path),
         }
+    }
+
+    /// A message of the shown file.
+    fn on_file_viewer(&mut self, id: RepoId, m: Code) -> Task<Message> {
+        let Some(at) = self.files_viewer(id) else {
+            return Task::none();
+        };
+        // What the pointer or the text did there: it has the keys, and a
+        // preview acted on is kept.
+        if matches!(
+            m,
+            Code::Pressed(..)
+                | Code::StartEdit
+                | Code::ShowCurrent
+                | Code::FindOpen
+                | Code::Edit(EditMessage::Act(_) | EditMessage::Save)
+        ) {
+            self.focus_pane(Pane::File);
+            let scrolled = matches!(
+                m,
+                Code::Edit(EditMessage::Act(
+                    iced::widget::text_editor::Action::Scroll { .. }
+                ))
+            );
+            if let (Viewer::Files(_, request), false) = (at, scrolled)
+                && let Some(tab) = self.tab_mut(id)
+            {
+                tab.files.pin(request);
+            }
+        }
+        self.on_code_view(at, m)
     }
 
     /// [`Self::show_in_files`] for the file whose changes are shown, at the
@@ -286,48 +390,50 @@ impl App {
         let Some(tab) = self.tab_mut(id) else {
             return Task::none();
         };
-        let Some(path) = tab.files.viewer.as_ref().map(|v| v.path().to_path_buf()) else {
+        let Some(path) = tab.files.viewer().map(|v| v.path().to_path_buf()) else {
             return Task::none();
         };
         if tab.files.lists(&path) == Some(false) {
             self.flash(NoteKind::Info, "this file is not in the working tree now");
             return Task::none();
         }
-        self.show_file(id, path, None, None)
+        self.show_file(id, path, None, None, false)
     }
 
     /// Shows `path` on the right, at `reveal`: the file as it is now, or
-    /// another `version` to read. Edits to the file there that are not saved
-    /// are asked about first.
+    /// another `version` to read. A file already open goes on in its tab,
+    /// with its edits. `preview`: only to look at.
     pub(super) fn show_file(
         &mut self,
         id: RepoId,
         path: PathBuf,
         version: Option<FileVersion>,
         reveal: Option<Reveal>,
+        preview: bool,
     ) -> Task<Message> {
         let request = self.code_dialog_request.wrapping_add(1);
         let tokens = self.tokens.clone();
-        let at = Viewer::Files(id);
         let Some(tab) = self.tab_mut(id) else {
             return Task::none();
         };
-        if let Some(viewer) = tab.files.viewer.as_mut().filter(|v| v.unsaved()) {
-            if viewer.path() != path || version.is_some() {
-                let leave = Leave::Show {
-                    path,
-                    version,
-                    reveal,
-                };
-                return self.leave_viewer(at, leave);
+        let open = tab.files.find_tab(&path, version.as_ref());
+        if let Some(old) = open {
+            if !preview {
+                tab.files.pin(old);
             }
-            // Its own edits are kept: shown as they were left.
-            let scroll = viewer.restore_scroll();
-            let task = match reveal {
-                Some(reveal) => scroll.chain(viewer.reveal_in_edit(reveal, &tokens)),
-                None => scroll,
-            };
-            return task.map(at.wrap());
+            let editing = tab
+                .files
+                .viewer_of(old)
+                .is_some_and(code_view::State::editing);
+            // One only read is read again, to go to the line.
+            if reveal.is_none() || editing {
+                let shown = self.switch_file(id, old);
+                let at = Viewer::Files(id, old);
+                let Some((reveal, viewer)) = reveal.zip(self.viewer_mut(at)) else {
+                    return shown;
+                };
+                return shown.chain(viewer.reveal_in_edit(reveal, &tokens).map(at.wrap()));
+            }
         }
         let other_version = version.is_some();
         let version = version.unwrap_or_else(|| disk_version(&tab.repo));
@@ -338,9 +444,12 @@ impl App {
         if let Some(reveal) = reveal {
             viewer.reveal_on_load(reveal);
         }
-        tab.files.show(viewer);
+        match open {
+            Some(old) => tab.files.replace(old, viewer),
+            None => tab.files.add(viewer, preview),
+        }
         self.code_dialog_request = request;
-        load.map(at.wrap())
+        load.map(Viewer::Files(id, request).wrap())
     }
 
     /// Find in Files, for the text selected in the shown file.
@@ -348,7 +457,7 @@ impl App {
         let query = self
             .active_tab()
             .filter(|_| self.focus == Pane::File)
-            .and_then(|tab| tab.files.viewer.as_ref()?.selected_line());
+            .and_then(|tab| tab.files.viewer()?.selected_line());
         self.open_find_in_files(query)
     }
 
@@ -366,14 +475,20 @@ impl App {
         let tab = self
             .active_tab()
             .filter(|tab| tab.files_in_front() && !self.terminal_has_focus())?;
-        let at = Viewer::Files(tab.repo.id());
+        let id = tab.repo.id();
         if k.shortcut == Some(Shortcut::FindInFiles) {
             return Some(self.find_from_files());
         }
-        let Some(viewer) = tab.files.viewer.as_ref() else {
+        // The keys of the split shells, which do not have the keys here.
+        if let Some(Shortcut::PaneTerminal { back }) = k.shortcut {
+            let next = tab.files.neighbor(back);
+            return Some(next.map_or_else(Task::none, |next| self.switch_file(id, next)));
+        }
+        let Some(viewer) = tab.files.viewer() else {
             // There is no file to search in yet: find one.
             return (k.shortcut == Some(Shortcut::FindInFile)).then(|| self.find_from_files());
         };
+        let at = Viewer::Files(id, viewer.request());
         let writing = field.is(viewer.place.editor());
         let searching = field.is(viewer.place.find_field());
         let free = *field == Field::None;

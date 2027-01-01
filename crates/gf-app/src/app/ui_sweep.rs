@@ -2725,7 +2725,7 @@ async fn local_view_keeps_keyboard_copy_and_working_tree_menu_opens_plain_file()
     assert!(ui.app.code_dialog.is_none(), "in the Files tab");
     let files = &ui.app.active_tab().expect("tab").files;
     assert!(files.shown);
-    let viewer = files.viewer.as_ref().expect("the file");
+    let viewer = files.viewer().expect("the file");
     assert_eq!(viewer.path(), std::path::Path::new("a.txt"));
     assert!(viewer.can_edit(), "the file itself");
 }

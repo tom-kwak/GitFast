@@ -20,13 +20,13 @@ use crate::nav::Key;
 use crate::widgets::format;
 use crate::widgets::pointer::Field;
 
-/// A file viewer on screen.
+/// A file viewer on screen, or kept behind it.
 #[derive(Debug, Clone, Copy, PartialEq, Eq)]
 pub enum Viewer {
     /// The window over everything.
     Window,
-    /// The right side of this repository's Files tab.
-    Files(RepoId),
+    /// A tab of this repository's Files tab, by the request that opened it.
+    Files(RepoId, u64),
 }
 
 impl Viewer {
@@ -34,18 +34,32 @@ impl Viewer {
     pub(super) fn wrap(self) -> impl Fn(code_view::Message) -> Message + Clone + Send + 'static {
         move |m| match self {
             Self::Window => Message::CodeDialog(m),
-            Self::Files(id) => Message::Files(id, files::Message::Viewer(m)),
+            Self::Files(id, request) => Message::Files(id, files::Message::Of(request, m)),
+        }
+    }
+
+    fn repo(self) -> Option<RepoId> {
+        match self {
+            Self::Window => None,
+            Self::Files(id, _) => Some(id),
         }
     }
 }
 
 impl App {
+    /// The shown file of the repository's Files tab.
+    pub(super) fn files_viewer(&self, id: RepoId) -> Option<Viewer> {
+        let tab = self.tabs.iter().find(|tab| tab.repo.id() == id)?;
+        let request = tab.files.viewer()?.request();
+        Some(Viewer::Files(id, request))
+    }
+
     pub(super) fn viewer(&self, at: Viewer) -> Option<&code_view::State> {
         match at {
             Viewer::Window => self.code_dialog.as_ref(),
-            Viewer::Files(id) => {
+            Viewer::Files(id, request) => {
                 let tab = self.tabs.iter().find(|tab| tab.repo.id() == id)?;
-                tab.files.viewer.as_ref()
+                tab.files.viewer_of(request)
             }
         }
     }
@@ -53,23 +67,23 @@ impl App {
     pub(super) fn viewer_mut(&mut self, at: Viewer) -> Option<&mut code_view::State> {
         match at {
             Viewer::Window => self.code_dialog.as_mut(),
-            Viewer::Files(id) => self.tab_mut(id)?.files.viewer.as_mut(),
+            Viewer::Files(id, request) => self.tab_mut(id)?.files.viewer_of_mut(request),
         }
     }
 
     pub(super) fn viewer_repo(&self, at: Viewer) -> Option<Repository> {
-        let tab = match at {
-            Viewer::Window => self.active_tab(),
-            Viewer::Files(id) => self.tabs.iter().find(|tab| tab.repo.id() == id),
+        let tab = match at.repo() {
+            None => self.active_tab(),
+            Some(id) => self.tabs.iter().find(|tab| tab.repo.id() == id),
         };
         tab.map(|tab| tab.repo.clone())
     }
 
     /// The file in this viewer has conflicts, which the resolver is for.
     pub(super) fn viewer_conflicted(&self, at: Viewer) -> bool {
-        let tab = match at {
-            Viewer::Window => self.active_tab(),
-            Viewer::Files(id) => self.tabs.iter().find(|tab| tab.repo.id() == id),
+        let tab = match at.repo() {
+            None => self.active_tab(),
+            Some(id) => self.tabs.iter().find(|tab| tab.repo.id() == id),
         };
         self.viewer(at)
             .zip(tab)
@@ -85,7 +99,7 @@ impl App {
         }
         match at {
             Viewer::Window => self.leave_viewer(at, Leave::Resolve),
-            Viewer::Files(_) => self.left_viewer(at, Leave::Resolve),
+            Viewer::Files(..) => self.left_viewer(at, Leave::Resolve),
         }
     }
 
@@ -147,7 +161,7 @@ impl App {
         let files = self
             .active_tab()
             .filter(|tab| tab.repo.id() == id && tab.files_in_front());
-        is(self.code_dialog.as_ref()) || is(files.and_then(|tab| tab.files.viewer.as_ref()))
+        is(self.code_dialog.as_ref()) || is(files.and_then(|tab| tab.files.viewer()))
     }
 
     /// The write of the viewer opened by `request` ended.
@@ -157,13 +171,17 @@ impl App {
         request: u64,
         result: Result<(), GfError>,
     ) -> Task<Message> {
-        let shown = [Viewer::Window, Viewer::Files(id)]
+        let shown = [Viewer::Window, Viewer::Files(id, request)]
             .into_iter()
             .find(|at| self.viewer(*at).is_some_and(|v| v.request() == request));
         if let Some(at) = shown {
             let next = self.viewer_mut(at).and_then(|viewer| viewer.saved(result));
             if let Some(leave) = next {
                 return self.leave_viewer(at, leave);
+            }
+            // A tab behind the shown one is read again once it is.
+            if matches!(at, Viewer::Files(..)) && self.files_viewer(id) != Some(at) {
+                return Task::none();
             }
             // The editor was left meanwhile: what is shown is from before.
             let repo = self.viewer_repo(at);
@@ -229,6 +247,34 @@ impl App {
         )
     }
 
+    /// The Files tab is closing with several files unsaved, the first one of
+    /// which is `at`.
+    pub(super) fn ask_close_files(&mut self, at: Viewer) -> Task<Message> {
+        let Some(id) = at.repo() else {
+            return Task::none();
+        };
+        let tab = self.tabs.iter().find(|tab| tab.repo.id() == id);
+        let files = tab.map(|tab| tab.files.unsaved_files()).unwrap_or_default();
+        let body = std::iter::once("Edits to these files are not saved:".to_owned())
+            .chain(files)
+            .collect();
+        let mut discard = Opt::new("discard").line("Your edits are lost.", Tone::Hint);
+        discard.dangerous = true;
+        let save = Opt::new("save all").key('s').line(
+            "Saving writes the files to disk. It does not stage them.",
+            Tone::Hint,
+        );
+        let purpose = Purpose::LeaveEdits {
+            at,
+            leave: Leave::CloseFiles { save_rest: true },
+            save: true,
+        };
+        self.open_dialog(
+            Dialog::confirm("Save changes", body, "save all", purpose)
+                .actions(vec![save, discard], 0),
+        )
+    }
+
     /// Saves, then leaves; a save that fails stays with the edits.
     pub(super) fn save_and_leave(&mut self, at: Viewer, leave: Leave) -> Task<Message> {
         let Some(viewer) = self.viewer_mut(at) else {
@@ -246,7 +292,7 @@ impl App {
                 // The Files tab's file may have changed on disk meanwhile.
                 let changed = match at {
                     Viewer::Window => false,
-                    Viewer::Files(id) => self.tab_mut(id).is_some_and(|t| t.files.take_stale()),
+                    Viewer::Files(id, _) => self.tab_mut(id).is_some_and(|t| t.files.take_stale()),
                 };
                 let Some(viewer) = self.viewer_mut(at) else {
                     return Task::none();
@@ -260,11 +306,28 @@ impl App {
                 ])
             }
             Leave::Close => {
-                if let Viewer::Files(id) = at {
-                    return self.closed_files(id);
+                if let Viewer::Files(id, request) = at {
+                    return self.remove_file_tab(id, request);
                 }
                 self.code_dialog = None;
                 self.restore_focus()
+            }
+            Leave::CloseFiles { save_rest } => {
+                let Viewer::Files(id, request) = at else {
+                    return Task::none();
+                };
+                if save_rest {
+                    let shown = self.remove_file_tab(id, request);
+                    let tab = self.tab_mut(id);
+                    let next = tab.and_then(|tab| tab.files.unsaved_tabs().first().copied());
+                    if let Some(next) = next {
+                        let switched = self.switch_file(id, next);
+                        let at = Viewer::Files(id, next);
+                        return Task::batch([shown, switched, self.save_and_leave(at, leave)]);
+                    }
+                    return Task::batch([shown, self.closed_files(id)]);
+                }
+                self.closed_files(id)
             }
             Leave::Resolve => {
                 let Some(path) = self.viewer(at).map(|v| v.path().to_path_buf()) else {
@@ -276,26 +339,6 @@ impl App {
                     self.find_in_files_open = false;
                 }
                 self.open_conflict(path)
-            }
-            Leave::Show {
-                path,
-                version,
-                reveal,
-            } => {
-                let Viewer::Files(id) = at else {
-                    return Task::none();
-                };
-                let tokens = self.tokens.clone();
-                let Some(tab) = self.tab_mut(id) else {
-                    return Task::none();
-                };
-                // Its edits were saved or given up.
-                tab.files.viewer = None;
-                let shown = self.show_file(id, path, version, reveal);
-                let listed = self
-                    .tab_mut(id)
-                    .map_or_else(Task::none, |tab| tab.files.reveal_selected(&tokens));
-                Task::batch([listed.map(move |m| Message::Files(id, m)), shown])
             }
             Leave::FindInFiles(query) => {
                 self.code_dialog = None;

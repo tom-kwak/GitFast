@@ -870,7 +870,7 @@ impl App {
                 }
                 // On with the edits: the editor gets the keys back.
                 if let Purpose::DiscardEdits(at, _) | Purpose::LeaveEdits { at, .. } = purpose {
-                    if matches!(at, super::edit_file::Viewer::Files(_)) {
+                    if matches!(at, super::edit_file::Viewer::Files(..)) {
                         self.focus_pane(crate::nav::Pane::File);
                     }
                     return self.viewer_back(at);
@@ -1503,6 +1503,13 @@ impl App {
                 if save {
                     self.save_and_leave(at, leave)
                 } else {
+                    // Discarding gives up the other files' edits too.
+                    let leave = match leave {
+                        crate::features::code_view::Leave::CloseFiles { .. } => {
+                            crate::features::code_view::Leave::CloseFiles { save_rest: false }
+                        }
+                        other => other,
+                    };
                     self.left_viewer(at, leave)
                 }
             }
