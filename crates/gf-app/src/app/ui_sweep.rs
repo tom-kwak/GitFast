@@ -10719,7 +10719,6 @@ fn command_shift_f_in_a_shell_opens_find_in_files() {
     let _entered = runtime.enter();
     pollster::block_on(async {
         let mut ui = Ui::open().await;
-        ui.terminal_in_panel();
         ui.moves_focus = true;
         let _ = ui.send(Message::Key(Shortcut::ToggleTerminal)).await;
         hover_shell(&mut ui).await;
@@ -10743,6 +10742,15 @@ fn command_shift_f_in_a_shell_opens_find_in_files() {
             assert!(!typed.messages.iter().any(|m| m.contains("Write")));
             let _ = press(&mut ui, escape.clone(), Modifiers::empty()).await;
             assert!(!ui.app.find_in_files_open);
+            assert!(ui.app.terminal_has_focus(), "{from_find_bar}");
+            if !from_find_bar {
+                let x = Key::Character("x".into());
+                let typed = ui.key(x, Modifiers::empty(), Some("x")).await;
+                assert!(
+                    typed.messages.iter().any(|m| m.contains("Write")),
+                    "{typed:?}"
+                );
+            }
         }
     });
 }
