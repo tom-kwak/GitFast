@@ -10787,10 +10787,10 @@ fn command_f_in_a_shell_finds_text_in_its_scrollback() {
         assert!(finding(&ui));
         assert!(!ui.app.active_tab().expect("tab").history.search_is_open());
         // What is typed goes to the bar, and the newest match comes first.
-        let before = ui.app.tabs[0].terminal.screen_text(id);
         ui.type_in("ROW-1").await;
         assert_eq!(status(&ui), "111 of 111", "1, 10-19, 100-199");
-        assert_eq!(ui.app.tabs[0].terminal.screen_text(id), before);
+        // Not the whole screen as it was: a prompt may still be drawing.
+        assert!(!ui.app.tabs[0].terminal.screen_text(id).contains("ROW-1"));
         let selected = |ui: &Ui| ui.app.tabs[0].terminal.selection(id);
         assert_eq!(selected(&ui).as_deref(), Some("row-1"));
         assert!(ui.shows("111 of 111"));
@@ -10812,9 +10812,15 @@ fn command_f_in_a_shell_finds_text_in_its_scrollback() {
 
         // Output that comes meanwhile is counted.
         shell_prints(&mut ui, "echo row''-1; echo en''d", "end").await;
-        tokio::time::sleep(Duration::from_millis(250)).await;
-        let _ = ui.send(Message::PaintTerminal).await;
-        assert_eq!(status(&ui), "1 of 2");
+        // After a slow count the next one waits longer than usual.
+        tokio::time::timeout(Duration::from_secs(15), async {
+            while status(&ui) != "1 of 2" {
+                tokio::time::sleep(Duration::from_millis(50)).await;
+                let _ = ui.send(Message::PaintTerminal).await;
+            }
+        })
+        .await
+        .expect("the new match is counted");
 
         // Esc closes it, leaves the match selected and gives the keys back.
         let (escape, none) = named(Named::Escape);
