@@ -10,7 +10,7 @@ use std::time::{Duration, Instant};
 
 use gf_agent::Provider;
 use gf_agent::call::{Replier, Reply};
-use gf_agent::mail::{self, AgentId, Kind, MAX_TEXT, Mail, Refusal};
+use gf_agent::mail::{self, AgentId, Kind, MAX_TEXT, Mail, Refusal, Sent};
 use gf_agent::model::{Choice, Ready};
 use gf_agent::role::{self, Assigned, TakenBy};
 use gf_agent::{Abort, EventKind};
@@ -30,7 +30,10 @@ use crate::platform::shell::{self, Shell};
 use crate::widgets::format::{count, repo_path, truncate, truncate_front};
 
 /// Agents one agent may have at work at a time. Each uses the user's tokens.
-pub(super) const LIMIT: usize = 5;
+pub(super) const LIMIT: usize = 3;
+
+/// How long a result is held back for those of the leader's other agents.
+const BATCH: Duration = Duration::from_secs(600);
 
 /// How long an agent's program has to show up in its shell.
 const SHOWS_UP: Duration = Duration::from_secs(30);
@@ -278,6 +281,9 @@ impl Start {
 pub(super) struct Starts {
     all: Vec<Start>,
     numbers: u64,
+    /// The reports that are still being put together: the shell of the
+    /// leader that gets each, and the agent it is of.
+    telling: Vec<(u64, AgentId)>,
     /// What tests run in the place of an agent's program.
     #[cfg(test)]
     pub(super) stand_in: Option<String>,
@@ -1229,20 +1235,46 @@ impl App {
                 .agent_starts
                 .get_mut(number)
                 .and_then(|s| s.task.take())
-            && let Err(refusal) = self.messages.hand(&leader, &address, &task, typed)
         {
-            // The one that asked is gone, or its session is another now.
-            tracing::debug!(%refusal, "a started agent got no task");
-            if let Some(start) = self.agent_starts.get_mut(number) {
-                start.work = Work::Aside;
+            match self.messages.hand(&leader, &address, &task, typed) {
+                Ok(Sent::Taken(_)) => {}
+                // The team wrote its messages: the user decides first.
+                Ok(Sent::AwaitsUser(_)) => {
+                    let leader_shell = self
+                        .agent_starts
+                        .get_mut(number)
+                        .map(|start| start.leader_shell);
+                    self.flash(
+                        NoteKind::Info,
+                        format!("{address} gets its task once you let the agents go on"),
+                    );
+                    if let Some(at) = leader_shell {
+                        return self.call_back(at, leader.agent, Call::Writes);
+                    }
+                }
+                Err(refusal) => {
+                    // The one that asked is gone, or its session is another now.
+                    tracing::debug!(%refusal, "a started agent got no task");
+                    if let Some(start) = self.agent_starts.get_mut(number) {
+                        start.work = Work::Aside;
+                    }
+                    self.flash(
+                        NoteKind::Error,
+                        format!(
+                            "{} in {address} has no task: who asked for it is gone",
+                            provider.badge
+                        ),
+                    );
+                }
             }
-            self.flash(
-                NoteKind::Error,
-                format!(
-                    "{} in {address} has no task: who asked for it is gone",
-                    provider.badge
-                ),
-            );
+        }
+        // Not its fault that it has no task while the user is asked.
+        let asked = self.messages.asks_about(&leader.session);
+        if let Some(start) = self.agent_starts.get_mut(number)
+            && asked
+            && start.work == Work::Given
+        {
+            start.since = Instant::now();
         }
         // Typed, but a dialog came before its Return: not taken either.
         let held = |tab: &crate::repo_tab::RepoTab| tab.terminal.holds_message(shell);
@@ -1301,6 +1333,74 @@ impl App {
             &format!("{label} {what}. What it did is in its worktree."),
         );
         Task::none()
+    }
+
+    /// The user stopped the messages while `task` for the agent `to` waited
+    /// for them: it never gets it, so the one that gave it is told.
+    pub(super) fn task_dropped(&mut self, to: &AgentId, task: &Mail) {
+        let shell = self.shell_of(to);
+        if let Some(start) = shell.and_then(|shell| self.agent_starts.in_shell(shell)) {
+            start.watched = false;
+            if start.work == Work::Given {
+                start.work = Work::Aside;
+            }
+        }
+        if let Some(sender) = &task.sender {
+            let address = self.messages.address(to);
+            let address = address.unwrap_or_else(|| to.agent.to_owned());
+            self.messages.notify(
+                sender,
+                &format!(
+                    "The user stopped the messages between you and {address}: your task in \
+                     message {} was dropped, and it does not have it. Do not wait for its \
+                     result.",
+                    task.number
+                ),
+            );
+        }
+    }
+
+    /// Whether the results for the agent in `leader`, the oldest of them held
+    /// since `since` and from the agents `from`, wait for more: each prompt
+    /// makes it read all it has again, so those of agents that work side by
+    /// side go in one. What an agent does after its result holds that back
+    /// no longer.
+    pub(super) fn waits_for_results(&self, leader: u64, since: Instant, from: &[&AgentId]) -> bool {
+        if since.elapsed() >= BATCH {
+            return false;
+        }
+        let mut all = self.agent_starts.all.iter();
+        let mut telling = self.agent_starts.telling.iter();
+        telling.any(|(to, id)| *to == leader && !from.contains(&id))
+            || all.any(|start| {
+                let there = || start.shell().and_then(|shell| self.agent_in(shell));
+                start.leader_shell == leader
+                    && start.work.pending()
+                    && !self.needs_user(start)
+                    && !there().is_some_and(|id| from.contains(&&id))
+            })
+    }
+
+    /// Whether `start` gets nowhere without the user, so that nothing is to
+    /// wait for it.
+    fn needs_user(&self, start: &Start) -> bool {
+        let Some(shell) = start.shell() else {
+            return false;
+        };
+        let mut tabs = self.tabs.iter();
+        let asks = tabs
+            .find(|tab| tab.terminal.owns(shell))
+            .is_some_and(|tab| {
+                let activity = tab.terminal.agent_activity(shell);
+                tab.terminal.blocked(shell)
+                    || matches!(activity, Some(gf_agent::Activity::Asking(_)))
+            });
+        // It has not taken its task: a dialog of its start, or the user is
+        // asked whether it gets it.
+        let stuck = start.work == Work::Given
+            && (start.since.elapsed() > TAKES_TASK
+                || self.messages.asks_about(&start.leader.session));
+        asks || stuck
     }
 
     /// The addresses of the agents that `start` wrote to for its work and
@@ -1390,7 +1490,9 @@ impl App {
         let mut tabs = self.tabs.iter();
         let session = tabs.find_map(|tab| tab.terminal.session(shell)?.agent());
         let left_running = session.map_or_else(Vec::new, |s| s.left_running().to_vec());
+        let leader_shell = start.leader_shell;
         let report = Report {
+            leader_shell,
             from: agent,
             to: start.leader.clone(),
             tasks,
@@ -1410,6 +1512,9 @@ impl App {
             let began = since.unwrap_or_else(|| tab.terminal.turn_start(shell));
             Some((tab.repo.clone(), began?))
         });
+        // Until it is there, the results before it wait for it.
+        let telling = (leader_shell, report.from.clone());
+        self.agent_starts.telling.push(telling);
         Task::future(async move {
             let said = async {
                 match log {
@@ -1436,14 +1541,22 @@ impl App {
 
     /// Sends the leader what its agent said at the end of its turn.
     fn hand_back(&mut self, report: &Report, answer: Option<String>, changes: Changes) {
+        let telling = &mut self.agent_starts.telling;
+        let this = |(to, id): &(u64, AgentId)| *to == report.leader_shell && *id == report.from;
+        if let Some(at) = telling.iter().position(this) {
+            telling.swap_remove(at);
+        }
         let answer = answer.as_deref();
         let Some(address) = self.messages.address(&report.to) else {
             return;
         };
         let text = report.text(answer, &changes, false, MAX_TEXT);
-        let sent =
-            self.messages
-                .report(&report.from, &address, &text, report.tasks.last().copied());
+        // A turn that failed or was stopped is news at once.
+        let may_wait = report.cut_short.is_none();
+        let task = report.tasks.last().copied();
+        let sent = self
+            .messages
+            .report(&report.from, &address, &text, task, may_wait);
         match sent {
             Ok(()) => {}
             Err(Refusal::Stopped(_)) => self.flash(
@@ -1573,6 +1686,8 @@ fn badge(id: &AgentId) -> &'static str {
 /// Whose turn is over, and who is told.
 #[derive(Debug, Clone)]
 pub struct Report {
+    /// The shell of the agent that gets it.
+    leader_shell: u64,
     from: AgentId,
     to: AgentId,
     /// The messages its tasks came in.
@@ -1885,6 +2000,7 @@ mod tests {
             session: session.into(),
         };
         Report {
+            leader_shell: 1,
             from: id("codex", "x"),
             to: id("claude", "c"),
             tasks: vec![1],
