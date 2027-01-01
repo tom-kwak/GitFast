@@ -11187,6 +11187,7 @@ async fn website_agents(dir: &std::path::Path, repo: &std::path::Path, theme: &s
             "gf-agent-hook".into(),
         )),
         after_install: None,
+        line: gf_agent::status_line::LineState::Unavailable,
         additional_hook_file: None,
         messages: Probe::Known(gf_agent::register::ServerState::Registered(
             "gf-agent-mcp".into(),
@@ -11951,6 +11952,7 @@ fn shots_of_agent_logos() {
         found: true,
         hook: Probe::Known(HookState::Installed("gf-agent-hook".into())),
         after_install: None,
+        line: gf_agent::status_line::LineState::Unavailable,
         additional_hook_file: None,
         messages: Probe::Known(gf_agent::register::ServerState::Registered(
             "gf-agent-mcp".into(),
@@ -12070,6 +12072,7 @@ async fn card_starts_an_agent() {
         found: true,
         hook: Probe::Known(HookState::Installed("gf-agent-hook".into())),
         after_install: None,
+        line: gf_agent::status_line::LineState::Unavailable,
         additional_hook_file: None,
         messages: Probe::Known(gf_agent::register::ServerState::Registered(
             "gf-agent-mcp".into(),
@@ -12159,6 +12162,7 @@ fn shots_of_card_agent_button() {
         found: true,
         hook: Probe::Known(HookState::Installed("gf-agent-hook".into())),
         after_install: None,
+        line: gf_agent::status_line::LineState::Unavailable,
         additional_hook_file: None,
         messages: Probe::Known(gf_agent::register::ServerState::Registered(
             "gf-agent-mcp".into(),
@@ -12263,6 +12267,7 @@ fn shots_of_agent_recaps() {
                 found: true,
                 hook: Probe::Known(HookState::Installed("gf-agent-hook".into())),
                 after_install: None,
+                line: gf_agent::status_line::LineState::Unavailable,
                 additional_hook_file: None,
                 messages: Probe::Known(gf_agent::register::ServerState::Registered(
                     "gf-agent-mcp".into(),
@@ -12394,6 +12399,7 @@ async fn shots_of_the_agent_guide() {
             found: true,
             hook: Probe::Known(gf_agent::install::HookState::Absent),
             after_install: None,
+            line: gf_agent::status_line::LineState::Unavailable,
             additional_hook_file: None,
             messages: Probe::Known(gf_agent::register::ServerState::Absent),
         })
@@ -12430,6 +12436,7 @@ async fn shots_of_an_outdated_agent_hook() {
         found: true,
         hook: Probe::Known(hook),
         after_install: None,
+        line: gf_agent::status_line::LineState::Unavailable,
         additional_hook_file: None,
         messages: Probe::Known(gf_agent::register::ServerState::Registered(
             "gf-agent-mcp".into(),
@@ -12797,6 +12804,7 @@ async fn the_agent_button_offers_to_connect_and_shows_agents_at_work() {
             HookState::Absent
         }),
         after_install: None,
+        line: gf_agent::status_line::LineState::Unavailable,
         additional_hook_file: None,
         messages: Probe::Known(gf_agent::register::ServerState::Registered(
             "gf-agent-mcp".into(),
@@ -12860,6 +12868,15 @@ async fn the_agent_button_offers_to_connect_and_shows_agents_at_work() {
     // An agent that asks for permission: its mark, and pressing shows it.
     ui.app.agent_cards = vec![agent(worktrees::AgentState::Asking)];
     let at = button(&ui, "?").at;
+    assert!(matches!(
+        ui.press(at, mouse::Button::Left).as_slice(),
+        [Message::Terminals(terminal::Message::ShowAgent(999))]
+    ));
+    // At its prompt, with nothing known of its limits: the same.
+    ui.app.agent_cards = vec![agent(worktrees::AgentState::Waiting)];
+    // Others use this mark too: the status line comes last.
+    let mark = ui.targets().into_iter().rfind(|t| t.label == "○");
+    let at = mark.expect("the agent button").at;
     assert!(matches!(
         ui.press(at, mouse::Button::Left).as_slice(),
         [Message::Terminals(terminal::Message::ShowAgent(999))]
@@ -13282,6 +13299,7 @@ fn an_agent_session_is_remembered_by_its_title_and_can_be_continued() {
                 "gf-agent-hook".into(),
             )),
             after_install: None,
+            line: gf_agent::status_line::LineState::Unavailable,
             additional_hook_file: None,
             messages: Probe::Known(gf_agent::register::ServerState::Registered(
                 "gf-agent-mcp".into(),
@@ -13533,6 +13551,7 @@ fn an_agent_session_run_outside_gf_can_be_continued_here() {
                 "gf-agent-hook".into(),
             )),
             after_install: None,
+            line: gf_agent::status_line::LineState::Unavailable,
             additional_hook_file: None,
             messages: Probe::Known(gf_agent::register::ServerState::Registered(
                 "gf-agent-mcp".into(),
@@ -13690,6 +13709,7 @@ fn sessions_tell_what_they_took_also_after_a_restart() {
                 "gf-agent-hook".into(),
             )),
             after_install: None,
+            line: gf_agent::status_line::LineState::Unavailable,
             additional_hook_file: None,
             messages: Probe::Known(gf_agent::register::ServerState::Registered(
                 "gf-agent-mcp".into(),
@@ -13807,6 +13827,133 @@ fn sessions_tell_what_they_took_also_after_a_restart() {
             let at = text_center(&ui, "Fix login redirect");
             shoot_hover(&ui, at, &dir, "session-took-agent");
         }
+    });
+}
+
+// The shell runs on a PTY; agents report through it (POSIX shells here).
+#[cfg(unix)]
+#[test]
+fn the_status_line_shows_how_much_of_the_plan_is_used() {
+    let runtime = tokio::runtime::Runtime::new().expect("runtime");
+    let _entered = runtime.enter();
+    pollster::block_on(async {
+        let mut ui = Ui::open().await;
+        let _ = ui.send(Message::Key(Shortcut::ToggleTerminal)).await;
+        let shell = ui.app.tabs[0].terminal.id().expect("a shell");
+        let tree = ui.app.tabs[0].worktrees.cards()[0].tree.path.clone();
+        let envelope = |provider: &str, payload: serde_json::Value| {
+            Message::Agent(gf_agent::transport::Envelope {
+                provider: provider.into(),
+                terminal: Some(shell.to_string()),
+                sent: None,
+                payload: payload.to_string().into_bytes(),
+            })
+        };
+        let hook = |event: &str| {
+            let tool = serde_json::json!({"command": "cargo test"});
+            envelope(
+                "claude",
+                serde_json::json!({"session_id": "s", "cwd": tree, "hook_event_name": event,
+                    "prompt": "go on", "tool_name": "Bash", "tool_input": tool}),
+            )
+        };
+        let limits = |five: u64, week: u64| {
+            let resets = super::agent_sessions::now() + 3 * 3600 + 60;
+            envelope(
+                "claude-limits",
+                serde_json::json!({"rate_limits": {
+                    "five_hour": {"used_percentage": five, "resets_at": resets},
+                    "seven_day": {"used_percentage": week, "resets_at": resets + 400_000}}}),
+            )
+        };
+        let shot = |ui: &mut Ui, name: &str, at: &str| {
+            if let Some(dir) = std::env::var_os("GF_SHOT_DIR").map(PathBuf::from) {
+                std::fs::create_dir_all(&dir).expect("shot dir");
+                ui.settle();
+                shoot_hover(ui, text_center(ui, at), &dir, &format!("limits-{name}"));
+            }
+        };
+        let used = |ui: &Ui| {
+            let used = ui.app.agent_button()?.limit?;
+            Some((used * 100.0).round())
+        };
+        // Nothing of an agent that is not open here.
+        let _ = ui.send(limits(39, 12)).await;
+        assert_eq!(used(&ui), None);
+        let _ = ui.send(hook("UserPromptSubmit")).await;
+        let _ = ui.send(hook("PreToolUse")).await;
+        assert_eq!(used(&ui), Some(39.0));
+        shot(&mut ui, "working", "Claude");
+        // At its prompt too, and the button goes on showing its shell.
+        let _ = ui.send(hook("Stop")).await;
+        let _ = ui
+            .send(Message::Terminals(terminal::Message::ShowAgent(shell)))
+            .await;
+        let button = ui.app.agent_button().expect("a button");
+        assert_eq!(button.state, Some(worktrees::AgentState::Waiting));
+        assert!(matches!(
+            button.on,
+            Message::Terminals(terminal::Message::ShowAgent(id)) if id == shell
+        ));
+        assert_eq!(used(&ui), Some(39.0));
+        // The one closest to its end.
+        let _ = ui.send(limits(40, 85)).await;
+        assert_eq!(used(&ui), Some(85.0));
+        shot(&mut ui, "tight", "Claude");
+        // Of several the one used last is named, and the list has the gauge
+        // of each.
+        let one = ui.app.agent_cards[0].clone();
+        let card = |shell, key, state| worktrees::AgentCard {
+            shell,
+            key,
+            state,
+            ..one.clone()
+        };
+        use worktrees::AgentState::{Waiting, Working};
+        ui.app.agent_cards = vec![
+            card(shell, "claude", Working),
+            card(900, "copilot", Waiting),
+            card(901, "codex", Waiting),
+            card(902, "claude", Waiting),
+        ];
+        let week = gf_agent::limits::Window {
+            name: "7d".into(),
+            of: None,
+            used: 20.0,
+            resets: None,
+        };
+        let told = gf_agent::limits::Limits {
+            windows: vec![week],
+            at: super::agent_sessions::now(),
+        };
+        ui.app.take_limits("codex", told);
+        for card in &mut ui.app.agent_cards[1..] {
+            card.session = None;
+        }
+        let button = ui.app.agent_button().expect("the agents");
+        assert_eq!((button.logo, &*button.label), (Some("claude"), "Claude ·4"));
+        assert!(matches!(button.on, Message::AgentMenu));
+        shot(&mut ui, "several", "Claude ·4");
+        let _ = ui.app.open_agent_menu();
+        let menu = ui.app.menu.as_ref().expect("the list");
+        let gauges = menu.gauges();
+        assert_eq!(gauges, [Some(0.85), None, Some(0.2), Some(0.85)]);
+        shot(&mut ui, "list", "▾");
+        ui.app.menu = None;
+        // Nearly all: the number is written out.
+        assert!(!ui.shows("93%"));
+        let _ = ui.send(limits(40, 93)).await;
+        assert!(ui.shows("93%"));
+        shot(&mut ui, "nearly-all", "93%");
+        let _ = ui.app.open_agent_menu();
+        shot(&mut ui, "nearly-all-list", "93%");
+        ui.app.menu = None;
+        // Kept for the next start, and for the other gfs.
+        let look = crate::store::agent_limits::look;
+        let (stored, ask) =
+            look(&ui.app.store, "claude", super::agent_sessions::now()).expect("stored");
+        assert_eq!(stored.map(|l| l.windows[1].used), Some(93.0));
+        assert!(!ask);
     });
 }
 
@@ -14227,6 +14374,7 @@ async fn agents_wait_for_their_own_trees_tab_to_open() {
         found: true,
         hook: Probe::Known(HookState::Installed("gf-agent-hook".into())),
         after_install: None,
+        line: gf_agent::status_line::LineState::Unavailable,
         additional_hook_file: None,
         messages: Probe::Known(gf_agent::register::ServerState::Registered(
             "gf-agent-mcp".into(),

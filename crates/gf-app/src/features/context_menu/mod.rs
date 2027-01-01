@@ -43,6 +43,9 @@ pub enum Entry<M> {
         shortcut: Option<String>,
         /// The picture before the label.
         mark: Option<Mark>,
+        /// How much of a limit is used (0 to 1): a gauge at the right, before
+        /// the shortcut.
+        gauge: Option<f32>,
         /// What the `×` at its right end does (⌘⌫ on the chosen entry):
         /// takes what the entry stands for off the list.
         remove: Option<M>,
@@ -75,6 +78,7 @@ impl<M> Entry<M> {
             tone: Tone::Normal,
             shortcut: None,
             mark: None,
+            gauge: None,
             remove: None,
             enabled: true,
             on,
@@ -136,6 +140,15 @@ impl<M> Entry<M> {
     #[must_use]
     pub fn running(self, key: &'static str, state: AgentState) -> Self {
         self.marked(Mark::Running(key, state))
+    }
+
+    /// Shows a gauge at the right of the row, when there is one.
+    #[must_use]
+    pub fn gauge(mut self, used: Option<f32>) -> Self {
+        if let Self::Item { gauge, .. } = &mut self {
+            *gauge = used;
+        }
+        self
     }
 
     /// Puts an icon glyph before the label.
@@ -221,6 +234,7 @@ impl<M> Menu<M> {
                         tone,
                         shortcut,
                         mark,
+                        gauge,
                         remove,
                         enabled,
                         on,
@@ -231,6 +245,7 @@ impl<M> Menu<M> {
                         tone,
                         shortcut,
                         mark,
+                        gauge,
                         remove: remove.map(&f),
                         enabled,
                         on: f(on),
@@ -312,6 +327,17 @@ impl<M: Clone> State<M> {
     /// Which menu of the menu bar it is.
     pub fn bar(&self) -> Option<usize> {
         self.bar
+    }
+
+    #[cfg(test)]
+    pub fn gauges(&self) -> Vec<Option<f32>> {
+        let entries = self.menu.entries.iter();
+        entries
+            .filter_map(|entry| match entry {
+                Entry::Item { gauge, .. } => Some(*gauge),
+                _ => None,
+            })
+            .collect()
     }
 
     #[cfg(test)]
@@ -474,18 +500,8 @@ impl<M: Clone> State<M> {
             .max()
             .unwrap_or(10);
         // Shortcuts get a column of their own, two columns from the labels.
-        let shortcut_cols = self
-            .menu
-            .entries
-            .iter()
-            .filter_map(|e| match e {
-                Entry::Item {
-                    shortcut: Some(s), ..
-                } => Some(columns(&shortcut_text(s)) + 2),
-                _ => None,
-            })
-            .max()
-            .unwrap_or(0);
+        let shortcut_cols = self.shortcut_cols();
+        let gauge_cols = self.gauge_cols().max().map_or(0, |cols| cols + 2);
         let remove_cols = if self.removable() { 3 } else { 0 };
         let height = self
             .menu
@@ -502,9 +518,33 @@ impl<M: Clone> State<M> {
         // The look's room beside the rows and inside them.
         let beside = 2.0 * (t.look.extra_gap + t.look.extra_padding[1]);
         (
-            t.cols(label_cols + shortcut_cols + remove_cols) + 24.0 + beside,
+            t.cols(label_cols + gauge_cols + shortcut_cols + remove_cols) + 24.0 + beside,
             height,
         )
+    }
+
+    /// What the longest shortcut takes, with the two columns before it.
+    fn shortcut_cols(&self) -> usize {
+        self.menu
+            .entries
+            .iter()
+            .filter_map(|e| match e {
+                Entry::Item {
+                    shortcut: Some(s), ..
+                } => Some(columns(&shortcut_text(s)) + 2),
+                _ => None,
+            })
+            .max()
+            .unwrap_or(0)
+    }
+
+    fn gauge_cols(&self) -> impl Iterator<Item = usize> + '_ {
+        self.menu.entries.iter().filter_map(|e| match e {
+            Entry::Item { gauge, .. } => {
+                gauge.map(|used| crate::widgets::usage_gauge_cols(GAUGE_COLS, used))
+            }
+            _ => None,
+        })
     }
 
     /// Whether a row has an `×`.
@@ -534,6 +574,8 @@ impl<M: Clone> State<M> {
         } else {
             t.dim
         };
+        let has_gauges = self.gauge_cols().next().is_some();
+        let shortcut_width = has_gauges.then(|| t.cols(self.shortcut_cols().saturating_sub(2)));
         let removable = self.removable();
         let cross = Length::Fixed(t.glyph_width() + 8.0);
         for (i, e) in self.menu.entries.iter().enumerate() {
@@ -560,6 +602,7 @@ impl<M: Clone> State<M> {
                     hint,
                     shortcut,
                     mark,
+                    gauge,
                     remove,
                     enabled,
                     ..
@@ -597,11 +640,15 @@ impl<M: Clone> State<M> {
                             .wrapping(Wrapping::None)
                             .width(Length::Fill),
                     ]
-                    .push(
-                        shortcut
-                            .as_ref()
-                            .map(|s| dim(t, shortcut_text(s)).wrapping(Wrapping::None)),
-                    )
+                    .push(gauge.map(|used| crate::widgets::usage_gauge(t, GAUGE_COLS, used)))
+                    .push(shortcut.as_ref().map(|s| {
+                        let text = dim(t, shortcut_text(s)).wrapping(Wrapping::None);
+                        // All as wide, so that the gauges line up.
+                        match shortcut_width {
+                            Some(width) => text.width(width),
+                            None => text,
+                        }
+                    }))
                     .push(trail)
                     // Takes the click itself; the row does not run.
                     .push(remove.as_ref().map(|_| {
@@ -702,6 +749,8 @@ fn place(at: Option<Point>, width: f32, height: f32, size: Size) -> Point {
 }
 
 const SEPARATOR_H: f32 = 9.0;
+/// How wide the gauges of entries are.
+const GAUGE_COLS: usize = 6;
 
 /// Logos and icons take the same width, so the labels beside them line up.
 fn mark_view<'a>(t: &Tokens, mark: Mark, color: Color) -> Option<Element<'a, Message>> {

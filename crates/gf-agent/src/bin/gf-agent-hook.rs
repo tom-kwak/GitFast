@@ -9,15 +9,30 @@
 //! nowhere. It
 //! always exits 0 and prints nothing, because an agent reads a hook's exit
 //! code and output as instructions (exit 2 blocks a tool call).
+//!
+//! As `gf-agent-hook <provider> --status-line [<command>]` it stands before
+//! the agent's status line ([`gf_agent::status_line`]): it passes on the
+//! limits of the plan, and is that command for the agent otherwise, with its
+//! output and exit code.
 
-use std::io::{self, Read};
+use std::hash::{DefaultHasher, Hash, Hasher};
+use std::io::{self, Read, Write};
 use std::path::PathBuf;
-use std::process::ExitCode;
+use std::process::{Command, ExitCode, Stdio};
 
-use gf_agent::provider;
-use gf_agent::transport::{self, Envelope, MAX_EVENT, SOCKET_ENV, TERMINAL_ENV};
+use gf_agent::transport::{self, Envelope, LIMITS, MAX_EVENT, SOCKET_ENV, TERMINAL_ENV};
+use gf_agent::{limits, provider, status_line};
+
+/// The commands the bridges above this one run as a status line.
+const LINES_ENV: &str = "GF_STATUS_LINES";
 
 fn main() -> ExitCode {
+    let mut arguments = std::env::args().skip(1);
+    if let (Some(provider), Some(status_line::ARGUMENT)) =
+        (arguments.next(), arguments.next().as_deref())
+    {
+        return draw_line(&provider, arguments.next().as_deref());
+    }
     forward();
     ExitCode::SUCCESS
 }
@@ -78,6 +93,64 @@ fn forward() {
         envelope.terminal = None;
         transport::send_published(&dir, told.as_deref(), &envelope);
     }
+}
+
+/// Passes the limits in the input on to gf, and runs the command in `word`
+/// with the same input.
+fn draw_line(provider: &str, word: Option<&str>) -> ExitCode {
+    let mut payload = Vec::new();
+    let _ = io::stdin().read_to_end(&mut payload);
+    let above = std::env::var(LINES_ENV).ok();
+    // An app that runs the bridge was itself run by one: that one told.
+    if above.is_none() {
+        tell_limits(provider, &payload);
+    }
+    let Some(command) = word
+        .and_then(status_line::unpacked)
+        .filter(|_| transport::runs_shell_lines())
+    else {
+        return ExitCode::SUCCESS;
+    };
+    // Two apps can each have found the other's command and run it.
+    let mut hash = DefaultHasher::new();
+    command.hash(&mut hash);
+    let mark = format!("{:016x}", hash.finish());
+    let above = above.unwrap_or_default();
+    if above.contains(&mark) {
+        return ExitCode::SUCCESS;
+    }
+    let run = Command::new("/bin/sh")
+        .arg("-c")
+        .arg(command)
+        .env(LINES_ENV, above + &mark)
+        .stdin(Stdio::piped())
+        .spawn();
+    let Ok(mut run) = run else {
+        return ExitCode::FAILURE;
+    };
+    if let Some(mut input) = run.stdin.take() {
+        // One that does not read it closes its end.
+        let _ = input.write_all(&payload);
+    }
+    let code = run.wait().ok().and_then(|status| status.code());
+    ExitCode::from(code.and_then(|code| u8::try_from(code).ok()).unwrap_or(1))
+}
+
+fn tell_limits(provider: &str, payload: &[u8]) {
+    let Some(endpoint) = std::env::var_os(SOCKET_ENV).map(PathBuf::from) else {
+        return;
+    };
+    let Some(payload) = limits::told_part(provider, payload) else {
+        return;
+    };
+    let envelope = Envelope {
+        provider: format!("{provider}{LIMITS}"),
+        // They are the account's, whatever shell tells them.
+        terminal: None,
+        sent: Some(transport::now()),
+        payload,
+    };
+    let _ = transport::send(&endpoint, &envelope);
 }
 
 /// Whether this process has a terminal: what a background server runs has

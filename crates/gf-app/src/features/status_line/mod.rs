@@ -123,18 +123,23 @@ pub struct Panels<M> {
 /// the shell of the only one, or the list of several.
 #[derive(Debug, Clone)]
 pub struct AgentButton<M> {
-    /// The most pressing state of the running agents; `None` (`✦`) when
-    /// none needs a word.
+    /// How the agent it names does; `None` (`✦`) when it names none.
     pub state: Option<AgentState>,
     /// The key of the agent it names, whose mark goes before the label;
     /// `None` when it names none (the offer to connect).
     pub logo: Option<&'static str>,
     pub label: String,
+    /// Of the limit that agent is closest to, the share that is used (1 for
+    /// all of it). The numbers are in `hint`.
+    pub limit: Option<f32>,
     /// Pressing it opens a list: a `▾` says so.
     pub list: bool,
     pub hint: String,
     pub on: M,
 }
+
+/// How wide the gauge in the agent button is.
+const GAUGE_COLS: usize = 6;
 
 /// A newer gf: out, downloading, or installed and waiting for a restart.
 #[derive(Debug, Clone)]
@@ -389,6 +394,9 @@ pub fn view<'a, M: Clone + 'a>(
         if let Some(agent) = &panels.agent {
             used += cols(&agent.label) + 4 + if agent.logo.is_some() { 2 } else { 0 };
             used += if agent.list { 2 } else { 0 };
+            used += agent
+                .limit
+                .map_or(0, |used| widgets::usage_gauge_cols(GAUGE_COLS, used) + 1);
         }
     }
 
@@ -515,6 +523,9 @@ pub fn view<'a, M: Clone + 'a>(
                         mark,
                         agent.logo.and_then(|key| widgets::agent_logo(t, key)),
                         mono(t, t.action(&agent.label)),
+                        agent
+                            .limit
+                            .map(|used| widgets::usage_gauge(t, GAUGE_COLS, used)),
                         agent.list.then(|| widgets::glyph(t, "▾", t.dim)),
                     ]
                     .spacing(6)

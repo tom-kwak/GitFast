@@ -216,6 +216,35 @@ fn the_sums_of_codex_are_not_added_up_again() {
 }
 
 #[test]
+fn codex_tells_the_limits_of_the_plan() {
+    let told = |clock: &str, id: &str, used: f64| {
+        let limits = json!({"limit_id": id, "secondary": null,
+            "primary": {"used_percent": used, "window_minutes": 300, "resets_at": 9}});
+        codex(
+            clock,
+            json!({"type": "token_count", "info": null, "rate_limits": limits}),
+        )
+    };
+    let mut log = Log::new(
+        "codex",
+        &[
+            told("10:00:00", "codex", 7.0),
+            told("10:00:05", "codex", 8.0),
+            told("10:00:06", "codex_review", 90.0),
+            codex("10:00:07", json!({"type": "token_count", "info": null})),
+        ],
+    );
+    log.usage();
+    let limits = log.readers.take_limits().expect("told");
+    assert_eq!(
+        (&*limits.windows[0].name, limits.windows[0].used),
+        ("5h", 8.0)
+    );
+    assert_eq!(limits.at % 60, 5);
+    assert_eq!(log.readers.take_limits(), None);
+}
+
+#[test]
 fn copilot_tells_the_time_alone() {
     let line = |clock: &str, kind: &str| json!({"type": kind, "timestamp": at(clock)});
     let mut log = Log::new(

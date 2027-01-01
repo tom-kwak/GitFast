@@ -10,7 +10,7 @@ use gf_agent::role;
 use gf_store::{Collection, Key, KeyError, KeyReader, KeyWriter, ReadTx, StoreError, WriteTx};
 use serde::{Deserialize, Serialize};
 
-use super::{OnlyKey, readable, readable_rows};
+use super::{OnlyKey, agent_limits, readable, readable_rows};
 use crate::app_state::{AppState, Change, Layout, OpenTabs, ProjectKey, SavedRole, move_to_front};
 
 pub(super) const LAYOUT: Collection<OnlyKey, StoredLayout> = Collection::new("layout", 1);
@@ -319,6 +319,7 @@ pub(crate) fn apply(tx: &mut WriteTx<'_>, change: &Change) -> Result<(), StoreEr
             };
             tx.put(&LAST_AGENT, &OnlyKey, &stored)
         }
+        Change::AgentLimits(agent, limits) => agent_limits::tell(tx, agent, limits),
         Change::Sessions(_) | Change::OpenAgents(..) | Change::WorktreeOrder { .. } => Ok(()),
     }
 }

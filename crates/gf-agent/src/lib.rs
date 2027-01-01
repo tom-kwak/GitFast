@@ -7,7 +7,9 @@
 //! Sessions are remembered ([`history`]) by the title the agent gives them
 //! ([`title`]), to be continued later, and those started elsewhere are found
 //! in the agents' own files ([`outside`]). Those files also tell how long a
-//! session worked and what it cost ([`usage`]).
+//! session worked and what it cost ([`usage`]). How much of a plan's limits is
+//! left is read from what the agents tell, or asked for ([`limits`],
+//! [`status_line`]).
 //!
 //! A session may be started with a role ([`role`]), and with a model and an
 //! effort that another agent chose ([`model`]).
@@ -20,6 +22,7 @@ pub mod event;
 pub mod guide;
 pub mod history;
 pub mod install;
+pub mod limits;
 pub mod mail;
 pub mod mcp;
 pub mod model;
@@ -28,6 +31,7 @@ pub mod provider;
 pub mod register;
 pub mod role;
 pub mod session;
+pub mod status_line;
 pub mod title;
 pub mod transport;
 pub mod usage;

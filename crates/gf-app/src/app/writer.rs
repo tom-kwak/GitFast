@@ -16,12 +16,13 @@ use std::thread::JoinHandle;
 use std::time::Duration;
 
 use gf_agent::history::History;
+use gf_agent::limits::Limits;
 use gf_store::{Store, StoreError};
 use tokio::sync::oneshot;
 
 use crate::app_state::{AgentTab, Change};
 use crate::store::open_agents::{self, Run};
-use crate::store::{agent_sessions, app_state, worktree_order};
+use crate::store::{agent_limits, agent_sessions, app_state, worktree_order};
 
 /// How one write went.
 #[derive(Debug, Clone, Default)]
@@ -49,6 +50,8 @@ pub(super) fn stopped() -> StoreError {
 enum Command {
     LoadSessions(oneshot::Sender<Result<History, StoreError>>),
     TakeAgents(PathBuf, oneshot::Sender<Taken>),
+    /// See [`agent_limits::look`]: the agent, and the time.
+    LookAtLimits(&'static str, u64, oneshot::Sender<(Option<Limits>, bool)>),
     Write(Vec<Change>, oneshot::Sender<Written>),
     /// Writes these and what failed before, then says so.
     Flush(Vec<Change>, mpsc::Sender<()>),
@@ -134,6 +137,17 @@ impl Writer {
         let (reply, taken) = oneshot::channel();
         self.send(Command::TakeAgents(runs, reply));
         taken
+    }
+
+    /// See [`agent_limits::look`]. With the database failing, nobody asks.
+    pub(super) fn look_at_limits(
+        &mut self,
+        agent: &'static str,
+        now: u64,
+    ) -> oneshot::Receiver<(Option<Limits>, bool)> {
+        let (reply, looked) = oneshot::channel();
+        self.send(Command::LookAtLimits(agent, now, reply));
+        looked
     }
 
     pub(super) fn write(&mut self, changes: Vec<Change>) -> oneshot::Receiver<Written> {
@@ -290,6 +304,13 @@ fn run(store: &Store, commands: &mpsc::Receiver<Command>, untried: &AtomicUsize)
                 }
                 Command::TakeAgents(runs, reply) => {
                     let _ = reply.send(Taken::take(store, &runs));
+                }
+                Command::LookAtLimits(agent, now, reply) => {
+                    let looked = agent_limits::look(store, agent, now);
+                    let _ = reply.send(looked.unwrap_or_else(|error| {
+                        tracing::warn!(%error, "the agents' limits were not read");
+                        (None, false)
+                    }));
                 }
                 Command::Write(changes, reply) => {
                     changes.into_iter().for_each(|c| unwritten.add(c));

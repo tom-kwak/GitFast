@@ -25,6 +25,7 @@ use std::path::{Path, PathBuf};
 use serde::Deserialize;
 use serde::de::IgnoredAny;
 
+use crate::limits::{CodexLimits, Limits};
 use price::Tokens;
 
 /// What a search of the web costs with Claude, in nano-dollars.
@@ -52,9 +53,16 @@ pub struct Usage {
 #[derive(Debug, Default)]
 pub struct Readers {
     files: HashMap<PathBuf, Reader>,
+    limits: Option<Limits>,
 }
 
 impl Readers {
+    /// The limits of Codex's plan, where a file read since the last call
+    /// told of them: the latest.
+    pub fn take_limits(&mut self) -> Option<Limits> {
+        self.limits.take()
+    }
+
     /// What the session of `agent` with this `transcript` took. `None` when
     /// that is as in `known`, or cannot be read.
     ///
@@ -88,6 +96,11 @@ impl Readers {
                 read.ok()?;
                 sum.began = reader.tally.began_ms.unwrap_or_default() / 1000;
                 sum.worked_ms = reader.tally.worked_ms();
+            }
+            if let Some(new) = reader.tally.limits.take()
+                && self.limits.as_ref().is_none_or(|l| l.at <= new.at)
+            {
+                self.limits = Some(new);
             }
             let tally = &reader.tally;
             sum.tokens += tally.tokens;
@@ -173,6 +186,8 @@ struct Tally {
     /// Codex: the model of the turn, and the sums so far.
     model: Option<String>,
     sums: CodexSums,
+    /// Codex: the limits of the plan, as told last.
+    limits: Option<Limits>,
 }
 
 #[derive(Debug, Clone, Copy, Default)]
@@ -298,6 +313,9 @@ impl Tally {
         if payload.model.is_some() && line.kind.as_deref() == Some("turn_context") {
             self.model = payload.model;
         }
+        if let (Some(limits), Some(at)) = (payload.rate_limits, at) {
+            self.limits = limits.read(at / 1000).or(self.limits.take());
+        }
         if let Some(sums) = payload.info.and_then(|i| i.total_token_usage) {
             let new = sums.since(&self.sums);
             self.sums = sums;
@@ -392,6 +410,7 @@ struct CodexPayload {
     kind: Option<String>,
     model: Option<String>,
     info: Option<CodexInfo>,
+    rate_limits: Option<CodexLimits>,
 }
 
 #[derive(Debug, Deserialize)]
@@ -432,7 +451,7 @@ impl CodexSums {
 }
 
 /// `2027-01-01T04:50:40.129Z` in Unix milliseconds; the agents write UTC.
-fn unix_ms(text: &str) -> Option<u64> {
+pub(crate) fn unix_ms(text: &str) -> Option<u64> {
     let (date, time) = text.strip_suffix('Z')?.split_once('T')?;
     let (time, fraction) = time.split_once('.').unwrap_or((time, ""));
     let three = |text: &str, by: char| -> Option<[u64; 3]> {
