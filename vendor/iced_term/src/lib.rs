@@ -4,6 +4,7 @@ pub mod bindings;
 pub mod settings;
 
 mod backend;
+mod contrast;
 mod find;
 mod font;
 mod graphics;
@@ -21,7 +22,9 @@ pub use backend::Command as BackendCommand;
 pub use find::{Found, Seek};
 pub use foreground::Foreground;
 pub use backend::{CursorLine, LinkAction, MouseButton};
-pub use status::{BlockedOn, ProgramState, ProgramStatus};
+pub use status::{
+    BlockedOn, Ended, ProgramState, ProgramStatus, Progress, ProgressState,
+};
 pub use terminal::{Command, Event, EventSource, FindColors, ScrollPosition, Terminal};
 pub use theme::{ColorPalette, Theme};
 pub use view::TerminalView;

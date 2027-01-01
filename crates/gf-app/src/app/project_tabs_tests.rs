@@ -427,6 +427,35 @@ async fn the_list_follows_the_order_of_the_worktrees_panel() {
 }
 
 #[tokio::test]
+async fn the_open_window_numbers_tabs_as_the_bar_does() {
+    let folder = tempfile::tempdir().expect("folder");
+    let mut ui = two_projects(folder.path()).await;
+    let _ = ui.send(Message::OpenPicker).await;
+    // Four worktrees are open, in two tabs.
+    assert!(ui.shows("● tab 1") && ui.shows("● tab 2"));
+    assert!(!ui.shows("● tab 3") && !ui.shows("● tab 4"));
+
+    // A tab closed behind the window is no longer marked, and the others
+    // move up.
+    for _ in 0..3 {
+        close_tree(&mut ui, 0).await;
+    }
+    assert!(ui.app.picker.is_some());
+    assert!(ui.shows("● tab 1") && !ui.shows("● tab 2"));
+
+    // A row goes to its own worktree, not to the one its tab shows.
+    let mut ui = two_projects(folder.path().join("again").as_path()).await;
+    let _ = ui.send(select(0)).await;
+    let _ = ui.send(Message::OpenPicker).await;
+    let pricing = ui.app.tabs[2].repo.cwd().to_path_buf();
+    let recent = &ui.app.state.recent;
+    let row = recent.iter().position(|p| *p == pricing).expect("listed");
+    let pick = crate::features::repo_picker::Message::Pick(row);
+    let _ = ui.send(Message::Picker(pick)).await;
+    assert_eq!(ui.app.active, 2);
+}
+
+#[tokio::test]
 async fn the_list_of_tabs_offers_projects_only() {
     let folder = tempfile::tempdir().expect("folder");
     let mut ui = two_projects(folder.path()).await;
@@ -558,6 +587,16 @@ fn shots_of_project_tabs() {
             ui.shoot(&dir, &format!("behind-{theme}"));
             let _ = ui.send(select(0)).await;
             ui.app.tree_menu = tree_menu;
+        }
+
+        // The open window: three worktrees in two tabs, and one closed.
+        ui.app.tree_menu = None;
+        for theme in ["studio-dark", "modern-light"] {
+            ui.app.set_theme(theme);
+            let _ = ui.send(Message::OpenPicker).await;
+            ui.settle();
+            ui.shoot(&dir, &format!("open-window-{theme}"));
+            ui.app.picker = None;
         }
 
         // The menu of the tab, and the question before its project closes.

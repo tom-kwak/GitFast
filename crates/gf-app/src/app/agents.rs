@@ -574,7 +574,7 @@ impl App {
         self.turns_ended
             .extend(turns_ended(&self.agent_cards, &agents));
         for tab in &mut self.tabs {
-            tab.terminal.number_agents(&agents);
+            tab.terminal.take_cards(&agents);
             tab.worktrees.set_agents(agents.clone());
             tab.worktrees.set_starters(starters.clone());
             tab.worktrees

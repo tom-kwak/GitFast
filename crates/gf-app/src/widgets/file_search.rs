@@ -87,7 +87,7 @@ pub fn expanded(
     let range = found.get(0)?.range();
     let text = if options.regex {
         let mut text = String::new();
-        found.expand(&template(pattern, replacement), &mut text);
+        found.expand(&template(replacement, found.len()), &mut text);
         text
     } else {
         replacement.to_owned()
@@ -95,11 +95,11 @@ pub fn expanded(
     Some((range, text))
 }
 
-/// [`Regex`] takes `$1a` for the group "1a": numbers are braced. And it puts
-/// nothing for a group there is not: any other `$` is meant as it is written,
-/// as in `${PORT}`.
-fn template(pattern: &Regex, replacement: &str) -> String {
-    let named = |name: &str| pattern.capture_names().flatten().any(|n| n == name);
+/// `replacement` as [`Regex`] takes it, for a pattern with so many groups
+/// (the whole match is one). It reads `$1a` as the group "1a", so numbers are
+/// braced, and puts nothing in for a group there is not, so every other `$`
+/// (`$name`, `${name}`, `$9`) is escaped: it stands for itself.
+fn template(replacement: &str, groups: usize) -> String {
     let mut out = String::new();
     let mut chars = replacement.chars().peekable();
     while let Some(c) = chars.next() {
@@ -120,33 +120,25 @@ fn template(pattern: &Regex, replacement: &str) -> String {
                 out.push_str("${0}");
             }
             '$' if chars.peek().is_some_and(char::is_ascii_digit) => {
-                out.push_str("${");
-                while let Some(digit) = chars.peek().filter(|c| c.is_ascii_digit()) {
-                    out.push(*digit);
-                    chars.next();
-                }
-                out.push('}');
-            }
-            '$' => {
-                let rest: String = chars.clone().collect();
-                let braced = rest.strip_prefix('{').and_then(|rest| {
-                    let (name, _) = rest.split_once('}')?;
-                    let number = !name.is_empty() && name.bytes().all(|b| b.is_ascii_digit());
-                    (number || named(name)).then_some(())
+                // `$12` is the group 1 and a 2 where there is no group 12.
+                let rest: String = chars.clone().take(2).collect();
+                let group = [2, 1].into_iter().find_map(|len| {
+                    let digits = rest.get(..len)?;
+                    let digits = digits
+                        .bytes()
+                        .all(|b| b.is_ascii_digit())
+                        .then_some(digits)?;
+                    let number: usize = digits.parse().ok()?;
+                    (number < groups).then_some((number, len))
                 });
-                let end = rest.find(|c: char| !c.is_alphanumeric() && c != '_');
-                let name = &rest[..end.unwrap_or(rest.len())];
-                if braced.is_some() {
-                    out.push('$');
-                } else if named(name) {
-                    out.push_str(&format!("${{{name}}}"));
-                    for _ in name.chars() {
-                        chars.next();
-                    }
+                if let Some((number, len)) = group {
+                    chars.nth(len - 1);
+                    out.push_str(&format!("${{{number}}}"));
                 } else {
                     out.push_str("$$");
                 }
             }
+            '$' => out.push_str("$$"),
             c => out.push(c),
         }
     }
@@ -789,24 +781,6 @@ mod tests {
     use super::*;
 
     #[test]
-    fn a_dollar_that_names_no_group_stays_in_the_replacement() {
-        let options = Options {
-            regex: true,
-            ..Options::default()
-        };
-        let pattern = pattern(r"(?P<key>\w+)=(\d+)", options).expect("a pattern");
-        let put = |replacement| {
-            let found = expanded(&pattern, options, replacement, "port=80", 0);
-            found.expect("a match").1
-        };
-        assert_eq!(put("port=${PORT} $HOME $"), "port=${PORT} $HOME $");
-        assert_eq!(
-            put("$key:${key}:$2:${2}:$$:$&"),
-            "port:port:80:80:$:port=80"
-        );
-    }
-
-    #[test]
     fn the_count_stays_while_the_next_search_runs() {
         let mut search = Search::<()>::default();
         search.open();
@@ -830,6 +804,31 @@ mod tests {
         search.set_query(String::new());
         assert!(search.restart().is_none());
         assert_eq!(search.count_text(), "");
+    }
+
+    #[test]
+    fn a_replacement_keeps_what_names_no_group() {
+        let options = Options {
+            regex: true,
+            ..Options::default()
+        };
+        let pattern = pattern("(f)oo", options).expect("pattern");
+        for (replacement, text) in [
+            ("$1-$&-$0", "f-foo-foo"),
+            ("$1a", "fa"),
+            ("$12", "f2"),
+            ("$1é", "fé"),
+            ("$$1", "$1"),
+            ("$bar", "$bar"),
+            ("${bar}", "${bar}"),
+            ("${1}", "${1}"),
+            ("$9", "$9"),
+            ("5$", "5$"),
+            ("$$$bar", "$$bar"),
+        ] {
+            let (_, put) = expanded(&pattern, options, replacement, "foo", 0).expect("a match");
+            assert_eq!(put, text, "{replacement}");
+        }
     }
 
     #[test]

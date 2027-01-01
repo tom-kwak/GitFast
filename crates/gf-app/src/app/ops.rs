@@ -538,6 +538,12 @@ impl App {
             .cloned()
             .unwrap_or_default();
         let tree = self.state.layout.working_tree_dirs;
+        if let Ok(snap) = &result {
+            // The main tree comes first.
+            let linked = snap.worktrees.iter().skip(1);
+            self.linked_trees
+                .extend(linked.map(|tree| tree.path.clone()));
+        }
         let Some(tab) = self.tab_mut(id) else {
             return Task::none();
         };
@@ -735,6 +741,8 @@ impl App {
     /// Looks, off the UI thread, for linked trees of the repository at
     /// `common` whose folder is gone (see `folder_gone`). `failed` is a
     /// linked tree's failed refresh, reported unless its folder is gone.
+    /// The shells of agents are looked at too: one that removed its own tree
+    /// runs on there.
     fn check_gone_worktrees(
         &self,
         common: &Path,
@@ -750,23 +758,44 @@ impl App {
                 (repo.id(), repo.cwd().to_path_buf(), git_dir)
             })
             .collect();
-        if trees.is_empty() && failed.is_none() {
+        let agents: Vec<(u64, PathBuf)> = self
+            .tabs
+            .iter()
+            .flat_map(|t| t.terminal.agent_folders())
+            .collect();
+        let linked: Vec<PathBuf> = match agents.is_empty() {
+            true => Vec::new(),
+            false => self.linked_trees.iter().cloned().collect(),
+        };
+        if trees.is_empty() && agents.is_empty() && failed.is_none() {
             return Task::none();
         }
         let common = common.to_path_buf();
         Task::perform(
             async move {
                 tokio::task::spawn_blocking(move || {
-                    trees
+                    let gone = trees
                         .into_iter()
                         .filter(|(_, cwd, git_dir)| folder_gone(cwd, git_dir, &common))
                         .map(|(id, _, _)| id)
-                        .collect()
+                        .collect();
+                    let missing = |path: &Path| matches!(path.try_exists(), Ok(false));
+                    let agents = agents
+                        .into_iter()
+                        .map(|(shell, folder)| {
+                            let gone = missing(&folder)
+                                && linked
+                                    .iter()
+                                    .any(|tree| folder.starts_with(tree) && missing(tree));
+                            (shell, folder, gone)
+                        })
+                        .collect();
+                    (gone, agents)
                 })
                 .await
                 .unwrap_or_default()
             },
-            move |gone| Message::WorktreesGone(gone, failed.clone()),
+            move |(gone, agents)| Message::WorktreesGone(gone, agents, failed.clone()),
         )
     }
 
@@ -778,15 +807,23 @@ impl App {
     pub(super) fn on_worktrees_gone(
         &mut self,
         gone: Vec<RepoId>,
+        agents: Vec<(u64, PathBuf, bool)>,
         failed: Option<(RepoId, String)>,
     ) -> Task<Message> {
+        for (shell, folder, gone) in agents {
+            for tab in &mut self.tabs {
+                tab.terminal.set_folder_gone(shell, folder.clone(), gone);
+            }
+        }
+        // First: its tab then has nothing running that would keep it.
+        let closed = self.close_gone_agents();
         if let Some((id, e)) = failed
             && !gone.contains(&id)
             && self.tabs.iter().any(|t| t.repo.id() == id)
         {
             self.log.note(NoteKind::Error, "refresh failed", vec![e]);
         }
-        let mut tasks = Vec::new();
+        let mut tasks = vec![closed];
         for id in gone {
             let Some(i) = self.tabs.iter().position(|t| t.repo.id() == id) else {
                 continue;
@@ -801,6 +838,43 @@ impl App {
             } else {
                 self.keep_gone_tab(i);
             }
+        }
+        Task::batch(tasks)
+    }
+
+    /// Closes the shells of agents at rest in a removed worktree: no view
+    /// shows that tree any more, so nothing else would lead to them. One at
+    /// work or asking stays until it rests.
+    pub(super) fn close_gone_agents(&mut self) -> Task<Message> {
+        let done: Vec<(RepoId, u64)> = self
+            .tabs
+            .iter()
+            .flat_map(|t| {
+                let repo = t.repo.id();
+                t.terminal
+                    .done_in_gone_folder()
+                    .map(move |shell| (repo, shell))
+            })
+            .collect();
+        if done.is_empty() {
+            return Task::none();
+        }
+        let mut tasks: Vec<_> = done
+            .iter()
+            .map(|&(_, shell)| self.close_terminal(shell))
+            .collect();
+        self.flash(
+            NoteKind::Info,
+            "closed an agent's shell — its worktree was removed",
+        );
+        // A tab kept only for that program has nothing left.
+        let kept = self.tabs.iter().filter(|t| t.folder_gone_noted);
+        let kept: Vec<RepoId> = kept
+            .map(|t| t.repo.id())
+            .filter(|id| done.iter().any(|(repo, _)| repo == id))
+            .collect();
+        if !kept.is_empty() {
+            tasks.push(self.on_worktrees_gone(kept, Vec::new(), None));
         }
         Task::batch(tasks)
     }

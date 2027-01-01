@@ -352,25 +352,27 @@ async fn arrows_only_preview_until_the_file_is_acted_on() {
 }
 
 #[tokio::test]
-async fn a_press_on_the_text_keeps_a_previewed_file() {
+async fn a_click_in_the_text_keeps_a_preview_and_takes_the_keys() {
+    use crate::widgets::code_editor::{Input, Unit};
+    use iced::widget::text_editor::Position;
     let mut ui = files().await;
     let _ = ui.click("src/").await;
-    send(&mut ui, Files::Viewer(Code::StartEdit)).await;
-    send(&mut ui, Files::Preview("top.md".into())).await;
     send(&mut ui, Files::Preview("src/two.rs".into())).await;
-    send(&mut ui, Files::Viewer(Code::StartEdit)).await;
-    send(&mut ui, Files::Preview("a.txt".into())).await;
-    assert_eq!(open_tabs(&ui), ["src/two.rs", "a.txt"]);
+    assert!(viewer(&ui).editing(), "its editor opened by itself");
+    ui.app.terminal_focused = true;
 
-    let at = iced::widget::text_editor::Position { line: 0, column: 0 };
-    let press = crate::widgets::code_editor::Input::Drag(at);
-    send(
-        &mut ui,
-        Files::Viewer(Code::Edit(EditMessage::Mouse(press))),
-    )
-    .await;
+    let press = Input::Press {
+        at: Position { line: 0, column: 3 },
+        unit: Unit::Letter,
+        extend: false,
+    };
+    let press = Code::Edit(EditMessage::Mouse(press));
+    send(&mut ui, Files::Viewer(press)).await;
+    assert_eq!(ui.app.pane(), Pane::File);
+    assert!(!ui.app.terminal_focused, "⌘S and Esc are the file's");
+
     send(&mut ui, Files::Preview("top.md".into())).await;
-    assert_eq!(open_tabs(&ui), ["src/two.rs", "a.txt", "top.md"]);
+    assert_eq!(open_tabs(&ui), ["src/two.rs", "top.md"]);
 }
 
 #[tokio::test]
