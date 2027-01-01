@@ -447,7 +447,11 @@ pub enum Message {
     RecentFoldersChecked(u64, HashSet<PathBuf>),
     /// Tabs of linked trees whose folder is gone, found off the UI thread,
     /// and a linked tree's failed refresh to report unless it is one.
-    WorktreesGone(Vec<RepoId>, Option<(RepoId, String)>),
+    WorktreesGone(
+        Vec<RepoId>,
+        Vec<(u64, PathBuf, bool)>,
+        Option<(RepoId, String)>,
+    ),
     /// An animation frame (only subscribed to while something animates).
     Frame,
 
@@ -813,6 +817,9 @@ pub struct App {
     new_session: Option<new_session::State>,
     /// The agents in every tab's shells (the status line's agent button).
     agent_cards: Vec<worktrees::AgentCard>,
+    /// Every linked worktree git has listed: one of these that is gone was
+    /// removed, unlike any other missing folder.
+    linked_trees: HashSet<PathBuf>,
     /// The system banners about agents still up, by shell.
     agent_notices: HashMap<u64, agent_notices::Notice>,
     /// Shells whose agent just finished a turn: their working tree is
@@ -954,6 +961,7 @@ impl App {
             agent_probes: 0,
             new_session: None,
             agent_cards: Vec::new(),
+            linked_trees: HashSet::new(),
             agent_notices: HashMap::new(),
             turns_ended: Vec::new(),
         };
@@ -1080,6 +1088,8 @@ impl App {
 
     pub fn update(&mut self, message: Message) -> Task<Message> {
         let task = self.handle(message);
+        // Before the cards: a shell closed here has none.
+        let closed = self.close_gone_agents();
         // Any message may have brought a tab to the front or queued a read.
         self.settle_agents();
         self.pace_shells();
@@ -1089,6 +1099,7 @@ impl App {
         self.settle_tree_menu();
         let task = Task::batch([
             task,
+            closed,
             self.continue_left_agents(),
             self.follow_agent_repositories(),
             self.settle_agent_starts(),
@@ -1841,7 +1852,9 @@ impl App {
                 }
                 Task::none()
             }
-            Message::WorktreesGone(gone, failed) => self.on_worktrees_gone(gone, failed),
+            Message::WorktreesGone(gone, agents, failed) => {
+                self.on_worktrees_gone(gone, agents, failed)
+            }
             Message::Frame => Task::none(),
             Message::Picker(m) => self.on_picker(m),
             Message::Picked(Some(path)) => self.update(Message::Open(path)),
