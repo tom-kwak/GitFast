@@ -7044,16 +7044,35 @@ async fn a_batch_stops_at_the_first_step_that_fails() {
 #[tokio::test]
 async fn forgetting_a_recent_repository_needs_no_confirmation() {
     let mut ui = Ui::open_with(|_| {}).await;
-    let gone = PathBuf::from("/nowhere/old-tree");
-    ui.app.state.recent = vec![gone.clone()];
+    let old = ui._home.path().join("old-tree");
+    std::fs::create_dir(&old).expect("folder");
+    ui.app.state.recent = vec![old.clone()];
     let _ = ui.send(Message::OpenPicker).await;
 
     let _ = ui
-        .send(Message::Picker(repo_picker::Message::Forget(gone)))
+        .send(Message::Picker(repo_picker::Message::Forget(old)))
         .await;
 
     assert!(ui.app.dialog.is_none(), "forgetting asks nothing");
     assert!(ui.app.state.recent.is_empty());
+}
+
+#[tokio::test]
+async fn the_open_window_forgets_removed_folders_and_hides_unreachable_ones() {
+    let mut ui = Ui::welcome().await;
+    let removed = ui._home.path().join("removed-tree");
+    // The folder around it is missing too, as on a disk not mounted now.
+    let unmounted = ui._home.path().join("disk").join("unmounted-tree");
+    ui.app.state.remember_repo(&removed);
+    ui.app.state.remember_repo(&unmounted);
+
+    let _ = ui.send(Message::OpenPicker).await;
+
+    assert!(ui.shows("recent 1"), "only the fixture is listed");
+    assert!(!ui.shows("not found"));
+    let kept = [unmounted, ui.fixture.repo.path().to_path_buf()];
+    assert_eq!(ui.app.state.recent, kept);
+    assert_eq!(remembered(&ui).recent, kept, "forgotten on disk too");
 }
 
 /// Points the app's git at a global config whose credential helper is a
