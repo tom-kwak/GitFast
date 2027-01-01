@@ -3,6 +3,7 @@
 //! declared under this module, and named in the test below.
 //! [`worktree_order`] is what goes into a repository's git folder instead.
 
+pub(crate) mod agent_limits;
 pub(crate) mod agent_sessions;
 pub(crate) mod app_state;
 pub(crate) mod open_agents;
@@ -64,6 +65,7 @@ mod tests {
     #[test]
     fn no_two_collections_share_a_name() {
         let names = [
+            agent_limits::LIMITS.name(),
             agent_sessions::SESSIONS.name(),
             agent_sessions::HIDDEN.name(),
             app_state::LAYOUT.name(),

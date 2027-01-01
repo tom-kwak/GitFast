@@ -24,6 +24,7 @@ pub(super) fn row(key: &str) -> AgentRow {
         found: true,
         hook: Probe::Known(HookState::Installed("gf-agent-hook".into())),
         after_install: None,
+        line: gf_agent::status_line::LineState::Unavailable,
         additional_hook_file: None,
         messages: Probe::Known(ServerState::Registered("gf-agent-mcp".into())),
     }

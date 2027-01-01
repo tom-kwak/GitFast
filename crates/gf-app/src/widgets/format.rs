@@ -65,6 +65,25 @@ pub fn duration(d: Duration) -> String {
     }
 }
 
+/// Time spent: `45s`, `12m`, `3h05m`.
+pub fn span(d: Duration) -> String {
+    let s = d.as_secs();
+    match s {
+        0..60 => format!("{s}s"),
+        60..3_600 => format!("{}m", s / 60),
+        _ => format!("{}h{:02}m", s / 3_600, s % 3_600 / 60),
+    }
+}
+
+/// A large count, short: `950`, `12K`, `1.2M`.
+pub fn amount(n: u64) -> String {
+    match n {
+        0..1_000 => n.to_string(),
+        1_000..1_000_000 => format!("{}K", n / 1_000),
+        _ => format!("{}.{}M", n / 1_000_000, n % 1_000_000 / 100_000),
+    }
+}
+
 /// A path inside the repository as git writes it: `/` between folders on
 /// every platform (`Path::join` puts `\` on Windows).
 pub fn repo_path(path: &Path) -> String {
@@ -252,6 +271,14 @@ pub fn capitalized(s: &str) -> String {
 
 #[cfg(test)]
 mod tests {
+    #[test]
+    fn what_was_spent_is_told_short() {
+        let of = |s| span(Duration::from_secs(s));
+        assert_eq!([of(45), of(725), of(11_100)], ["45s", "12m", "3h05m"]);
+        let all = [amount(950), amount(12_900), amount(1_290_000)];
+        assert_eq!(all, ["950", "12K", "1.2M"]);
+    }
+
     #[test]
     fn a_name_starts_with_a_capital() {
         assert_eq!(super::capitalized("claude"), "Claude");

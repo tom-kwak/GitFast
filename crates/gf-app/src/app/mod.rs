@@ -19,6 +19,7 @@
 
 mod advanced;
 mod agent_guide;
+mod agent_limits;
 #[cfg(all(test, unix))]
 mod agent_message_tests;
 mod agent_messages;
@@ -274,6 +275,22 @@ pub enum Message {
     WorktreeOrder(PathBuf, Vec<PathBuf>),
     /// The agent sessions run outside gf were looked for.
     OutsideSessions(Vec<gf_agent::history::Record>),
+    /// These sessions (agent, session) have more to tell of what they took.
+    ReadSessionUsage(Vec<(String, String)>),
+    /// What a session took was read; `None`: nothing new, or not readable.
+    SessionUsage {
+        agent: String,
+        session: String,
+        usage: Option<gf_agent::usage::Usage>,
+        /// Those of the plan, when its file told of them.
+        told: Option<gf_agent::limits::Told>,
+    },
+    /// Time to see whether what gf knows of the agents' limits is old.
+    LookAtLimits,
+    /// What is stored of an agent's limits, and whether to ask for them.
+    LimitsLooked(&'static str, Option<gf_agent::limits::Limits>, bool),
+    /// What an agent answered.
+    LimitsAnswered(&'static str, Option<gf_agent::limits::Limits>),
     /// gf started (`true`) or stopped listening for agents' events.
     AgentSocket(bool),
     /// Ends the turns of agents that went quiet ([`terminal::AGENT_QUIET`]).
@@ -753,6 +770,8 @@ pub struct App {
     agents_after_open: Vec<(PathBuf, Vec<terminal::Message>)>,
     /// The agent sessions seen, to continue one.
     sessions: agent_sessions::Sessions,
+    /// How much of each agent's plan is used.
+    limits: agent_limits::Known,
     /// Where the menu an entry last ran from was opened (`None`: by key).
     last_menu_at: Option<iced::Point>,
     /// A tree to remove once the merge running in that tab goes through.
@@ -914,6 +933,7 @@ impl App {
             integrate_after_open: None,
             agents_after_open: Vec::new(),
             sessions: agent_sessions::Sessions::default(),
+            limits: agent_limits::Known::default(),
             last_menu_at: None,
             clean_after_merge: None,
             opening: 0,
@@ -1076,6 +1096,7 @@ impl App {
             self.settle_agent_messages(),
             self.snapshot_ended_turns(),
             self.follow_agent_titles(),
+            self.follow_agent_kinds(),
             self.follow_live_sessions(),
             self.follow_agent_folders(),
             self.sync_history_search(),
@@ -1257,6 +1278,21 @@ impl App {
             Message::Written(written) => self.on_written(written),
             Message::WorktreeOrder(common_dir, order) => self.on_worktree_order(common_dir, order),
             Message::OutsideSessions(found) => self.on_outside_sessions(found),
+            Message::ReadSessionUsage(sessions) => self.read_usage(sessions),
+            Message::SessionUsage {
+                agent,
+                session,
+                usage,
+                told,
+            } => self.on_session_usage(agent, session, usage, told),
+            Message::LookAtLimits => self.look_at_limits(),
+            Message::LimitsLooked(agent, stored, ask) => self.on_limits_looked(agent, stored, ask),
+            Message::LimitsAnswered(agent, limits) => {
+                if let Some(limits) = limits {
+                    self.take_limits(agent, limits);
+                }
+                Task::none()
+            }
             Message::AgentSocket(ready) => {
                 self.on_agent_socket(ready);
                 Task::none()
@@ -2453,6 +2489,10 @@ impl App {
         );
         if let Some(every) = self.update_poll() {
             subs.push(iced::time::every(every).map(|_| Message::UpdatePoll));
+        }
+        if self.watches_limits() {
+            let every = iced::time::every(Duration::from_secs(30));
+            subs.push(every.map(|_| Message::LookAtLimits));
         }
         if self.tabs.iter().any(|tab| tab.terminal.agents_working()) {
             subs.push(iced::time::every(Duration::from_secs(2)).map(|_| Message::AgentQuiet));

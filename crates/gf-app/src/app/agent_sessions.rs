@@ -3,13 +3,16 @@
 //! worktree cards. Those run elsewhere (`gf_agent::outside`) are listed with
 //! them, and become gf's own with their next prompt here.
 
+use std::collections::{HashMap, VecDeque};
 use std::path::{Path, PathBuf};
 use std::sync::{Arc, Mutex, MutexGuard, PoisonError};
-use std::time::{Duration, SystemTime, UNIX_EPOCH};
+use std::time::{Duration, Instant, SystemTime, UNIX_EPOCH};
 
 use gf_agent::Provider;
 use gf_agent::history::{Change, History, Record};
+use gf_agent::limits::Told;
 use gf_agent::outside::{self, Want};
+use gf_agent::usage::{Readers, Usage};
 use iced::Task;
 
 use super::dialogs::{Confirm, Purpose};
@@ -23,6 +26,14 @@ const MAYBE_OPEN: Duration = Duration::from_secs(10 * 60);
 
 /// An agent may write to its file a little after gf saw it at work last.
 const SETTLED: u64 = 10;
+
+/// An agent says that its turn ended a little before the last lines of it
+/// are in its file.
+const LAST_LINES: Duration = Duration::from_secs(1);
+
+/// How often at most what a session took is read while it works: an agent
+/// runs many tools a minute, and each reading is written to the database.
+const AT_WORK: Duration = Duration::from_secs(10);
 
 /// The sessions, and how far they are written.
 #[derive(Debug, Default)]
@@ -42,6 +53,19 @@ pub(super) struct Sessions {
     /// each is at work.
     live: Vec<(&'static str, String, bool)>,
     search: Search,
+    usage: UsageReads,
+}
+
+/// What the sessions took, read from their conversations one at a time.
+#[derive(Debug, Default)]
+struct UsageReads {
+    /// The sessions (agent, session) still to be read.
+    waiting: VecDeque<(String, String)>,
+    /// One is being read.
+    running: bool,
+    /// When each session at work was last read.
+    at_work: HashMap<(String, String), Instant>,
+    readers: Arc<Mutex<Readers>>,
 }
 
 /// The search for sessions run outside gf.
@@ -99,7 +123,92 @@ impl App {
         if std::mem::take(&mut self.sessions.resave) {
             self.sessions.resave();
         }
-        Task::none()
+        // They may have gone on since gf last read them, or never were read.
+        let all = self.sessions.history.iter();
+        let all = all.map(|r| (r.agent.clone(), r.session.clone())).collect();
+        self.read_usage(all)
+    }
+
+    /// Reads what `sessions` took, off the UI thread and one at a time: a
+    /// conversation can be 100 MB long.
+    pub(super) fn read_usage(&mut self, sessions: Vec<(String, String)>) -> Task<Message> {
+        let reads = &mut self.sessions.usage;
+        for session in sessions {
+            if !reads.waiting.contains(&session) {
+                reads.waiting.push_back(session);
+            }
+        }
+        self.read_next_usage()
+    }
+
+    /// A session at work ran a tool: what it took so far has grown.
+    pub(super) fn read_usage_at_work(&mut self, agent: &str, session: &str) -> Task<Message> {
+        let now = Instant::now();
+        let key = (agent.to_owned(), session.to_owned());
+        let at_work = &mut self.sessions.usage.at_work;
+        at_work.retain(|_, read| now.duration_since(*read) < AT_WORK);
+        if at_work.contains_key(&key) {
+            return Task::none();
+        }
+        at_work.insert(key.clone(), now);
+        self.read_usage(vec![key])
+    }
+
+    fn read_next_usage(&mut self) -> Task<Message> {
+        let reads = &mut self.sessions.usage;
+        if reads.running {
+            return Task::none();
+        }
+        let (agent, session, transcript, known) = loop {
+            let Some((agent, session)) = reads.waiting.pop_front() else {
+                return Task::none();
+            };
+            if let Some(record) = self.sessions.history.find(&agent, &session)
+                && let Some(transcript) = record.transcript.clone()
+            {
+                break (agent, session, transcript, record.usage.clone());
+            }
+        };
+        reads.running = true;
+        let readers = Arc::clone(&reads.readers);
+        let (reply, read) = tokio::sync::oneshot::channel();
+        // No `spawn_blocking`: gf would wait for it as it quits.
+        let key = agent.clone();
+        std::thread::spawn(move || {
+            let mut readers = lock(&readers);
+            let usage = readers.read(&key, &transcript, known.as_ref());
+            let _ = reply.send((usage, readers.take_told()));
+        });
+        Task::perform(read, move |read| {
+            let (usage, told) = read.unwrap_or_default();
+            Message::SessionUsage {
+                agent: agent.clone(),
+                session: session.clone(),
+                usage,
+                told,
+            }
+        })
+    }
+
+    pub(super) fn on_session_usage(
+        &mut self,
+        agent: String,
+        session: String,
+        usage: Option<Usage>,
+        told: Option<Told>,
+    ) -> Task<Message> {
+        self.sessions.usage.running = false;
+        if let Some(told) = told {
+            self.take_told(&agent, Some(session.clone()), told);
+        }
+        if let Some(usage) = usage {
+            self.change_agent_sessions(vec![Change::Used {
+                agent,
+                session,
+                usage,
+            }]);
+        }
+        self.read_next_usage()
     }
 
     /// After each message: looks for sessions run outside gf once the
@@ -244,8 +353,14 @@ impl App {
         if rested.is_empty() {
             return Task::none();
         }
+        let ended = rested.iter().filter_map(|change| match change {
+            Change::Seen { agent, session, .. } => Some((agent.clone(), session.clone())),
+            _ => None,
+        });
+        let ended: Vec<_> = ended.collect();
         self.change_agent_sessions(rested);
-        Task::none()
+        Task::future(tokio::time::sleep(LAST_LINES))
+            .then(move |()| Task::done(Message::ReadSessionUsage(ended.clone())))
     }
 
     /// The agent in `shell` took in a prompt: its session can be continued
@@ -292,6 +407,7 @@ impl App {
             used: now,
             seen: now,
             role,
+            usage: None,
         };
         // One from outside gf keeps its name and folder. A new one that the
         // search of those found first has its role all the same.
@@ -517,7 +633,7 @@ pub(super) fn maybe_open_elsewhere(record: &Record) -> bool {
     elsewhere.is_some_and(|at| now().saturating_sub(at) < MAYBE_OPEN.as_secs())
 }
 
-fn now() -> u64 {
+pub(super) fn now() -> u64 {
     unix_seconds(SystemTime::now())
 }
 

@@ -9,6 +9,7 @@ pub mod file_tree;
 pub mod format;
 pub mod found;
 pub mod fuzzy;
+mod gauge;
 pub mod graph_canvas;
 pub mod guide;
 pub mod icon;
@@ -35,6 +36,7 @@ use iced::{Color, Element, Length, Padding};
 use crate::theme::{TextWidth, Tokens, style};
 
 pub use agent_logo::agent_logo;
+pub use gauge::{Used, used_cols, used_view};
 pub use spin::spinner;
 
 pub(crate) const PUSH_ARROW: &str = "⇡";

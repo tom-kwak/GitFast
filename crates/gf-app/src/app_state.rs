@@ -8,6 +8,7 @@ use std::collections::{BTreeMap, BTreeSet};
 use std::path::{Path, PathBuf};
 use std::sync::Arc;
 
+use gf_agent::limits::Limits;
 use gf_agent::{history, role};
 
 use crate::store::open_agents::Run;
@@ -144,6 +145,8 @@ pub enum Change {
     SaveRole(SavedRole),
     DeleteRole(String),
     LastAgent(String),
+    /// What an agent told of its plan's limits.
+    AgentLimits(String, Limits),
     Sessions(Vec<history::Change>),
     /// All the agents open in this gf now.
     OpenAgents(Arc<Run>, Vec<AgentTab>),
@@ -280,6 +283,11 @@ impl AppState {
             self.last_agent = Some(key.to_owned());
             self.changes.push(Change::LastAgent(key.to_owned()));
         }
+    }
+
+    pub fn tell_limits(&mut self, agent: &str, limits: Limits) {
+        self.changes
+            .push(Change::AgentLimits(agent.to_owned(), limits));
     }
 
     pub fn set_worktree_order(&mut self, common_dir: PathBuf, order: Vec<PathBuf>) {

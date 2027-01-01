@@ -7,7 +7,7 @@ use std::time::{Duration, SystemTime, UNIX_EPOCH};
 
 use gf_agent::history::{History, Record};
 
-use super::{Card, Message, agents};
+use super::{Card, Message, agents, recap};
 use crate::features::context_menu::Entry;
 use crate::widgets::format;
 
@@ -121,6 +121,11 @@ fn items<'a>(
         let (from, age) = match past.origin {
             Origin::Gf => ("", age),
             Origin::Outside => (" from outside gf", format!("external · {age}")),
+        };
+        // A session of another terminal is not read for this.
+        let age = match record.usage.as_ref().and_then(recap::worked) {
+            Some(worked) => format!("{worked} · {}", recap::ago(&age)),
+            None => age,
         };
         Some(
             Entry::item(

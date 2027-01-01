@@ -214,6 +214,8 @@ pub struct AgentRow {
     pub hook: Probe<gf_agent::install::HookState>,
     /// What to do once after installing (Codex: trust it in /hooks).
     pub after_install: Option<&'static str>,
+    /// Who has its status line, through which gf reads the plan's limits.
+    pub line: gf_agent::status_line::LineState,
     /// Another file the agent loads a gf hook from too.
     pub additional_hook_file: Option<PathBuf>,
     /// Whether it can exchange messages with other agents through gf.
@@ -250,7 +252,12 @@ impl AgentRow {
 
     /// Enabling it again would add something.
     pub fn incomplete(&self) -> bool {
-        self.outdated() || self.without_messages()
+        self.outdated() || self.without_messages() || self.without_limits()
+    }
+
+    /// It reports to gf, but not the limits of its plan while it is used.
+    pub fn without_limits(&self) -> bool {
+        self.found && self.connected() && self.line.open()
     }
 }
 
@@ -280,6 +287,13 @@ impl Page {
         self.agents
             .iter()
             .filter(|row| row.found && row.incomplete())
+            // A status line that another app has, or took from gf, is for
+            // the user to give: the status line does not go on about it.
+            .filter(|row| {
+                row.outdated()
+                    || row.without_messages()
+                    || row.line == gf_agent::status_line::LineState::Free
+            })
             .filter_map(|row| gf_agent::provider::find(row.provider.key))
     }
 
@@ -1338,6 +1352,10 @@ fn agents<'a>(t: &'a Tokens, page: &'a Page, notify: bool) -> Element<'a, Messag
             Probe::Checking => (dim(t, "checking…").into(), None),
             Probe::Known(HookState::Installed(_)) if row.without_messages() => (
                 colored(t, "⚠ connected · no messages yet", t.warning()).into(),
+                Some(("Disconnect", false)),
+            ),
+            Probe::Known(HookState::Installed(_)) if row.without_limits() => (
+                colored(t, "● connected · usage limits every 10m", t.success()).into(),
                 Some(("Disconnect", false)),
             ),
             Probe::Known(HookState::Installed(_)) => (

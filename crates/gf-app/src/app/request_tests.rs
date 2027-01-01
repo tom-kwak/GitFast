@@ -331,6 +331,7 @@ async fn the_tab_is_opened_from_the_new_menu_and_closed_again() {
                 gf_agent::install::HookState::Absent,
             ),
             after_install: None,
+            line: gf_agent::status_line::LineState::Unavailable,
             additional_hook_file: None,
             messages: crate::features::settings_view::Probe::Known(
                 gf_agent::register::ServerState::Absent,

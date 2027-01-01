@@ -377,3 +377,94 @@ async fn a_shared_servers_call_reaches_the_gf_of_its_shell() {
     assert_eq!(tools, Some(gf_agent::mcp::TOOLS.len()));
     assert_eq!(answers[1]["result"]["content"][0]["text"], "read");
 }
+
+/// Runs the bridge as the status line that `place` puts into Claude Code's
+/// settings, the way the agent does.
+#[cfg(unix)]
+fn draw_line(before: &str, endpoint: Option<&Path>) -> Output {
+    use gf_agent::{install, provider, status_line};
+    let home = tempfile::tempdir().expect("home");
+    let target = install::target(&provider::CLAUDE, home.path(), |_| None).expect("target");
+    std::fs::create_dir_all(target.home()).expect("dir");
+    let settings = serde_json::json!({"statusLine": {"type": "command", "command": before}});
+    std::fs::write(&target.file, settings.to_string()).expect("settings");
+    let bridge = Path::new(env!("CARGO_BIN_EXE_gf-agent-hook"));
+    status_line::place(&target, bridge).expect("place");
+    let text = std::fs::read_to_string(&target.file).expect("settings");
+    let settings: serde_json::Value = serde_json::from_str(&text).expect("json");
+    let mut command = Command::new("/bin/sh");
+    command
+        .args([
+            "-c",
+            settings["statusLine"]["command"].as_str().expect("command"),
+        ])
+        .env(
+            "LINE",
+            settings["statusLine"]["command"].as_str().expect("command"),
+        )
+        .env_remove(SOCKET_ENV)
+        .env_remove("GF_STATUS_LINES")
+        .stdin(Stdio::piped())
+        .stdout(Stdio::piped())
+        .stderr(Stdio::piped());
+    if let Some(endpoint) = endpoint {
+        command.env(SOCKET_ENV, endpoint);
+    }
+    let mut child = command.spawn().expect("spawn");
+    let mut input = child.stdin.take().expect("stdin");
+    input.write_all(STATUS).expect("write");
+    drop(input);
+    child.wait_with_output().expect("output")
+}
+
+#[cfg(unix)]
+const STATUS: &[u8] =
+    br#"{"cwd":"/w","rate_limits":{"five_hour":{"used_percentage":39,"resets_at":9}}}"#;
+
+#[cfg(unix)]
+#[test]
+fn a_status_line_shows_what_it_did_before_gf() {
+    // Its input, output, errors and exit code; gf is gone, or never was.
+    let before = "printf '%s|' \"it's $(cat)\"; echo oops >&2; exit 3";
+    let dir = tempfile::tempdir().expect("tempdir");
+    let gone = transport::endpoint(dir.path(), u32::MAX - 20);
+    for endpoint in [None, Some(&*gone)] {
+        let output = draw_line(before, endpoint);
+        let shown = format!("it's {}|", String::from_utf8_lossy(STATUS));
+        assert_eq!(String::from_utf8_lossy(&output.stdout), shown);
+        assert_eq!(output.stderr, b"oops\n");
+        assert_eq!(output.status.code(), Some(3));
+    }
+    // One that does not read its input.
+    assert_eq!(draw_line("echo hi", None).stdout, b"hi\n");
+}
+
+#[cfg(unix)]
+#[test]
+fn a_status_line_that_runs_gf_again_ends() {
+    let start = Instant::now();
+    let output = draw_line("echo once; /bin/sh -c \"$LINE\"", None);
+    assert_eq!(output.stdout, b"once\n");
+    assert!(start.elapsed() < Duration::from_secs(5));
+}
+
+#[cfg(unix)]
+#[tokio::test]
+async fn a_status_line_tells_gf_the_limits() {
+    let dir = tempfile::tempdir().expect("tempdir");
+    let path = transport::endpoint(dir.path(), u32::MAX - 21);
+    let mut listener = Listener::bind(&path).expect("bind");
+    let line = tokio::task::spawn_blocking(move || draw_line("echo hi", Some(&path)));
+    let got = tokio::time::timeout(Duration::from_secs(10), listener.next())
+        .await
+        .expect("in time")
+        .map(envelope)
+        .expect("limits");
+    assert_eq!(line.await.expect("line").stdout, b"hi\n");
+    assert_eq!(got.provider, format!("claude{}", transport::LIMITS));
+    let told = gf_agent::limits::told("claude", &got.payload, 1);
+    let Some((_, gf_agent::limits::Told::Limits(limits))) = told else {
+        panic!("{told:?}");
+    };
+    assert_eq!(limits.windows[0].name, "5h");
+}

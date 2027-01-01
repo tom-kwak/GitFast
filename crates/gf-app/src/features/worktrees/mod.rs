@@ -3062,6 +3062,7 @@ mod tests {
                 used: 1000 - i,
                 seen: 1000 - i,
                 role: None,
+                usage: None,
             });
         }
     }
@@ -3194,6 +3195,7 @@ mod tests {
             elsewhere: false,
             started_by: None,
             role: None,
+            usage: None,
         }
     }
 
@@ -3433,6 +3435,7 @@ mod tests {
                 used: 1000 - i as u64,
                 seen: 1000 - i as u64,
                 role: None,
+                usage: None,
             });
         }
         s.set_sessions(&Arc::new(history), &Arc::default());
@@ -3473,6 +3476,7 @@ mod tests {
             used,
             seen: used,
             role: None,
+            usage: None,
         };
         let mut history = History::default();
         history.prompted(session("ours", "in gf", "/a", 20));

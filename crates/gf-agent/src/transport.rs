@@ -32,6 +32,10 @@ use crate::call::{Call, Replier, Reply};
 pub const SOCKET_ENV: &str = "GF_AGENT_SOCKET";
 /// Which gf shell the agent runs in; set by gf in the shells it starts.
 pub const TERMINAL_ENV: &str = "GF_TERMINAL_ID";
+/// Ends the provider's key of an [`Envelope`] that holds the limits of its
+/// plan (`crate::limits::told_part`) and no event. A gf that does not know
+/// it takes it for an unknown agent's and drops it.
+pub const LIMITS: &str = "-limits";
 /// Events past this size are dropped (a hook's tool output can be large).
 pub const MAX_EVENT: usize = 4 << 20;
 /// How long the bridge waits for gf to take the next part of an event before
@@ -149,6 +153,12 @@ impl Envelope {
             payload: payload.to_vec(),
         })
     }
+}
+
+/// Whether the bridge can run a command line of the user's for an agent: on
+/// Windows gf cannot tell which shell it was written for.
+pub fn runs_shell_lines() -> bool {
+    cfg!(unix)
 }
 
 /// A decimal number of digits only: `parse` would also take a leading `+`.

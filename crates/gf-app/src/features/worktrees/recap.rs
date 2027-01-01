@@ -10,6 +10,7 @@
 //! You asked    add tests for it too
 //! Answer       Rounding moved to the totals; three tests cover it.
 //! Last turn    14 steps · 4 files changed
+//! Session      worked 1h05m · 1.2M tokens
 //! Name         claude@feature/payment
 //!
 //! ⏎ show its shell · y copy its name
@@ -17,6 +18,10 @@
 //! ```
 //!
 //! The prompts and answers stay in memory (docs/AI_INTEGRATION.md §4.3).
+
+use std::time::Duration;
+
+use gf_agent::usage::Usage;
 
 use super::agents::{AgentCard, AgentState};
 use super::details::{Details, Row};
@@ -144,6 +149,9 @@ impl AgentCard {
                 lines,
             );
         }
+        if let Some(usage) = self.usage.as_ref().and_then(took) {
+            add("Session", vec![(usage, Part::Strong)]);
+        }
         // Without a session yet the summary says what it waits for.
         if let Some(address) = &self.address {
             add("Name", vec![(address.clone(), Part::Strong)]);
@@ -176,16 +184,36 @@ impl AgentCard {
 pub(super) fn last_session(past: &sessions::Past) -> Option<Row> {
     let title = past.title()?;
     let name = gf_agent::provider::find(&past.record.agent).map_or("agent", |p| p.name);
+    let mut lines = vec![
+        (title.to_owned(), Part::Strong),
+        (format!("{name} · {}", ago(&past.age())), Part::Dim),
+    ];
+    lines.extend(
+        (past.record.usage.as_ref())
+            .and_then(took)
+            .map(|t| (t, Part::Dim)),
+    );
     Some(Row {
         label: "Last session",
-        lines: vec![
-            (title.to_owned(), Part::Strong),
-            (format!("{name} · {}", ago(&past.age())), Part::Dim),
-        ],
+        lines,
     })
 }
 
-fn ago(age: &str) -> String {
+/// What a session took: `worked 1h05m · 1.2M tokens`. Its cost is kept
+/// ([`Usage::cost_nanos`]) but not shown.
+fn took(usage: &Usage) -> Option<String> {
+    let tokens = (usage.tokens > 0).then(|| format!("{} tokens", format::amount(usage.tokens)));
+    let parts: Vec<_> = [worked(usage), tokens].into_iter().flatten().collect();
+    (!parts.is_empty()).then(|| parts.join(" · "))
+}
+
+/// `worked 1h05m`.
+pub(super) fn worked(usage: &Usage) -> Option<String> {
+    let time = Duration::from_millis(usage.worked_ms);
+    (time.as_secs() > 0).then(|| format!("worked {}", format::span(time)))
+}
+
+pub(super) fn ago(age: &str) -> String {
     if age == "now" {
         "just now".to_owned()
     } else {
@@ -216,6 +244,7 @@ mod tests {
             elsewhere: false,
             started_by: None,
             role: None,
+            usage: None,
         }
     }
 
@@ -284,6 +313,21 @@ mod tests {
             ]
         );
         assert_eq!(card.details(false).summary[0].0, "Working: Bash cargo test");
+    }
+
+    #[test]
+    fn what_a_session_took_says_only_what_is_known_and_no_cost() {
+        let usage = |worked_ms, tokens| Usage {
+            worked_ms,
+            tokens,
+            cost_nanos: Some(3_104_000_000),
+            ..Usage::default()
+        };
+        let mut card = on(AgentState::Waiting, None, Recap::default());
+        card.usage = Some(usage(3_900_000, 1_240_000));
+        assert_eq!(rows(&card), ["Session: worked 1h05m · 1.2M tokens"]);
+        assert_eq!(took(&usage(0, 900)).as_deref(), Some("900 tokens"));
+        assert_eq!(took(&usage(0, 0)), None);
     }
 
     #[test]
