@@ -7,7 +7,7 @@ use gf_git::FileVersion;
 use iced::Task;
 use iced::widget::operation;
 
-use super::{App, Message, Shortcut, focus::KeyInput, repo_tabs};
+use super::{App, Message, Shortcut, focus::KeyInput, focus::Modal, repo_tabs};
 use crate::feature::Feature;
 use crate::features::code_view;
 use crate::features::command_log::NoteKind;
@@ -26,8 +26,15 @@ pub(super) fn disk_version(repo: &gf_git::Repository) -> FileVersion {
 impl App {
     /// ⌘⇧F: the window over the active tab, its last search run again
     /// (files may have changed since). `query` replaces the text (the
-    /// file viewer's selection).
+    /// file viewer's selection). Not under a window that stays above it,
+    /// where it would open out of sight.
     pub(super) fn open_find_in_files(&mut self, query: Option<String>) -> Task<Message> {
+        if matches!(
+            self.modal(),
+            Some(Modal::Dialog(_) | Modal::Settings | Modal::NewSession(_) | Modal::Picker(_))
+        ) {
+            return Task::none();
+        }
         let tokens = self.tokens.clone();
         let Some(tab) = self.active_tab_mut() else {
             self.flash(
