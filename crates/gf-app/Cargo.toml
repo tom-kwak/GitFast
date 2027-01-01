@@ -40,6 +40,7 @@ serde.workspace = true
 tokio = { workspace = true, features = ["sync", "macros", "time"] }
 tokio-stream = { workspace = true, features = ["sync"] }
 unicode-segmentation = "1"
+ropey.workspace = true
 regex = "1"
 tempfile.workspace = true
 # Only for the memory benchmark (`mem-bench` feature, tools/mem-bench/).

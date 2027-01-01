@@ -2725,7 +2725,7 @@ async fn local_view_keeps_keyboard_copy_and_working_tree_menu_opens_plain_file()
     assert!(ui.app.code_dialog.is_none(), "in the Files tab");
     let files = &ui.app.active_tab().expect("tab").files;
     assert!(files.shown);
-    let viewer = files.viewer.as_ref().expect("the file");
+    let viewer = files.viewer().expect("the file");
     assert_eq!(viewer.path(), std::path::Path::new("a.txt"));
     assert!(viewer.can_edit(), "the file itself");
 }
@@ -3036,8 +3036,8 @@ async fn file_find_searches_removed_text_and_both_comparison_panes() {
     let mut ui = a_txt_shown().await;
     ui.watch_repo();
     let _ = ui.click("⛶").await;
-    let hint = ui.click("Find in file ⌘F").await;
-    assert!(hint.messages.is_empty(), "the shortcut hint is plain text");
+    let clicked = ui.click("⌕").await;
+    assert!(!clicked.messages.is_empty(), "the icon opens the find bar");
     let press = |key: keyboard::Key, code, modifiers| {
         global_event(
             iced::Event::Keyboard(keyboard::Event::KeyPressed {
@@ -3089,7 +3089,12 @@ async fn file_find_searches_removed_text_and_both_comparison_panes() {
             })
             .expect("filename in the file viewer");
         assert!(field.y >= filename.y + filename.height);
-        assert!(field.width > WINDOW.width * 0.75);
+        assert!(
+            field.width > WINDOW.width * 0.5,
+            "{} of {}",
+            field.width,
+            WINDOW.width
+        );
     }
     let find = |query: &str| Message::CodeDialog(code_view::Message::FindQuery(query.into()));
     let removed = ui.send(find("THREE")).await;

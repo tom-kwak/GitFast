@@ -41,7 +41,7 @@ use gf_git::{CancellationToken, FileList, GrepMatch, GrepQuery, Repository};
 use iced::futures::SinkExt;
 use iced::widget::{column, container, mouse_area, row, space, text_input};
 use iced::{Element, Length, Padding, Task};
-use regex::{Regex, RegexBuilder};
+use regex::Regex;
 use tokio::sync::OnceCell;
 use tokio::time::Instant;
 
@@ -49,6 +49,7 @@ use crate::feature::{Cx, Feature, Update};
 use crate::features::context_menu::{self, Entry, Menu};
 use crate::nav::{self, Key};
 use crate::theme::{Tokens, style};
+pub use crate::widgets::file_search::{Options, Toggle};
 use crate::widgets::found::{self, row_height};
 use crate::widgets::virtual_list::{ScrollPos, virtual_list};
 use crate::widgets::withhold::withhold;
@@ -78,44 +79,6 @@ const PREVIEW_CHARS: usize = 220;
 const NUMBER_COLS: usize = 6;
 /// Files listed by name at most.
 const NAME_LIMIT: usize = 50;
-
-/// How the text is matched.
-#[derive(Debug, Default, Clone, Copy, PartialEq, Eq)]
-pub struct Options {
-    pub case_sensitive: bool,
-    pub whole_word: bool,
-    pub regex: bool,
-}
-
-impl Options {
-    pub fn flip(&mut self, toggle: Toggle) {
-        let option = match toggle {
-            Toggle::Case => &mut self.case_sensitive,
-            Toggle::Word => &mut self.whole_word,
-            Toggle::Regex => &mut self.regex,
-        };
-        *option = !*option;
-    }
-}
-
-#[derive(Debug, Clone, Copy, PartialEq, Eq)]
-pub enum Toggle {
-    Case,
-    Word,
-    Regex,
-}
-
-impl Toggle {
-    /// The key that flips it (⌥⌘ and this letter).
-    pub fn of_key(key: char) -> Option<Self> {
-        match key {
-            'c' => Some(Self::Case),
-            'w' => Some(Self::Word),
-            'r' => Some(Self::Regex),
-            _ => None,
-        }
-    }
-}
 
 /// What the search found, ready to draw: the files whose path matches,
 /// then one row per file and per matching line, in git's (path) order.
@@ -310,20 +273,7 @@ fn named(list: &FileList, re: &Regex, root: Option<&Path>) -> Names {
 /// `None` when it is no valid Rust regex (git's dialect differs a little):
 /// the line is then marked from git's column only.
 pub(crate) fn matcher(pattern: &str, options: Options) -> Option<Regex> {
-    let body = if options.regex {
-        pattern.to_owned()
-    } else {
-        regex::escape(pattern)
-    };
-    let body = if options.whole_word {
-        format!(r"\b(?:{body})\b")
-    } else {
-        body
-    };
-    RegexBuilder::new(&body)
-        .case_insensitive(!options.case_sensitive)
-        .build()
-        .ok()
+    crate::widgets::file_search::pattern(pattern, options)
 }
 
 /// The part of `text` to show and the matches in it: leading blanks

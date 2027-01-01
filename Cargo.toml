@@ -38,6 +38,9 @@ tokio-util = { version = "0.7", default-features = false }
 gix = { version = "0.90", default-features = false }
 # Already built for gix; reads and writes text that is not UTF-8.
 encoding_rs = "0.8"
+# The text of the code editor. Without its other features a line ends at
+# `\n` only, as everywhere else in gf.
+ropey = { version = "1.6", default-features = false, features = ["simd"] }
 uuid = { version = "1", features = ["v4"] }
 # The database behind gf-store. Check its file format and locking protocol
 # before upgrading (docs/LOCAL_STORE.md §3).

@@ -35,6 +35,17 @@ const ICONS: &[Icon] = &[
         "",
         r#"<circle cx="7" cy="7" r="4.4"/><path d="M10.3 10.3l3.2 3.2"/>"#,
     ),
+    // Replace this match, and replace every match.
+    (
+        '⇄',
+        "",
+        r#"<path d="M3 5h9.6M10.2 2.6L12.6 5l-2.4 2.4M13 11H3.4M5.8 8.6L3.4 11l2.4 2.4"/>"#,
+    ),
+    (
+        '⇉',
+        "",
+        r#"<path d="M2.5 5h10M10 2.5L12.5 5 10 7.5M2.5 11h10M10 8.5l2.5 2.5-2.5 2.5"/>"#,
+    ),
     (
         '⇣',
         "",
@@ -124,6 +135,12 @@ const ICONS: &[Icon] = &[
         r#"<rect x="5.8" y="5.8" width="7.6" height="7.6" rx="1.4"/><path d="M10.2 5.8V4a1.4 1.4 0 0 0-1.4-1.4H4A1.4 1.4 0 0 0 2.6 4v4.8A1.4 1.4 0 0 0 4 10.2h1.8"/>"#,
     ),
     ('␣', "", r#"<path d="M3 6.8v3.4h10V6.8"/>"#),
+    // A floppy disk: save.
+    (
+        '↧',
+        "",
+        r#"<path d="M3.8 2.6h7.4l2.2 2.2v7.4a1.2 1.2 0 0 1-1.2 1.2H3.8a1.2 1.2 0 0 1-1.2-1.2V3.8a1.2 1.2 0 0 1 1.2-1.2zM5.2 2.8v3.2h5V2.8M5 13.2V9.2h6v4"/>"#,
+    ),
     // Lines taken from a side of a conflict; alone, a panel folds away.
     (
         '«',

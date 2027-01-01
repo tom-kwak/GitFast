@@ -39,6 +39,7 @@ pub use ops::diff::{
 };
 pub use ops::grep::{
     FILE_LIST_LIMIT, FileList, GREP_LIMIT, GREP_LINE_BYTES, GrepMatch, GrepQuery, GrepResult,
+    IgnoredFiles,
 };
 pub use ops::incoming::{Brought, Incoming, IncomingBranch};
 pub use ops::integrate::{Integration, MergeStyle};

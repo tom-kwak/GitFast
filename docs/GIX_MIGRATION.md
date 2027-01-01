@@ -70,6 +70,7 @@ git 명령은 영역별 trait(`XxxOps`)로 정의하고, 명령마다 gix나 git
 | | pin_saved_files | CLI | undo 사본을 worktree별 ref(`refs/gf/undo-copies/…`)로 `git gc`에서 지킵니다. `refs/worktree/*`는 쓰지 않습니다. 다른 worktree의 `git gc`가 보지 못해 사본을 지우고, 깨진 ref가 `git gc`와 `git log --all`을 실패시킵니다(git 2.50.1) |
 | BisectOps / LfsOps | 전부 | CLI | gix 구현 없음 |
 | (ops::grep) | Find in Files의 텍스트 검색 | CLI | gix에는 grep이 없습니다. 추적 파일과 ignore되지 않은 미추적 파일을 찾고, bare 저장소는 `HEAD` 트리를 찾습니다. 2001줄째에서 git을 멈추고 줄마다 4 KiB만 남깁니다. 찾는 대로 넘깁니다(`RunOptions::lines`). 스레드는 4개입니다: 기본값(코어 수)은 macOS에서 파일을 열 때 서로 기다려 더 느립니다. 종료 코드 1은 stderr에 경고가 있어도 일치 없음입니다 |
+| | `ignored_files` · `is_ignored` | CLI | Files 탭의 ignore 파일 표시와, ignore 파일 저장 때 undo 복사본을 남기지 않는 판단. `ls-files --others --ignored --directory`로 통째로 무시된 폴더는 한 줄만 받습니다 |
 | | `searched_files` | CLI | Find in Files의 이름 검색과 Files 탭. grep과 같은 범위의 파일 목록(20만 개까지, 넘으면 `FileList::truncated`). bare에서 `ls-tree` 대신 `grep -l`을 쓰는 이유는 `ls-tree`가 pathspec 마법(`:!x`)과 glob을 받지 않기 때문입니다 |
 | MaintenanceOps | commit-graph 작성(없을 때만) | CLI | 저장소 파일을 쓰는 작업이라 git이 만든 것과 같아야 함 |
 | `GitRunner::run` | 프롬프트의 임의 git 명령 | CLI | `app/prompt_commands.rs`에서 직접 실행합니다. 로그인 후 다시 실행할 때는 처음 요청의 작업 디렉터리를 사용합니다. |

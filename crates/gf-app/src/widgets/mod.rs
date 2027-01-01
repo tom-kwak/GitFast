@@ -2,6 +2,7 @@
 //! of styling raw iced widgets, so the look stays consistent.
 
 pub mod agent_logo;
+pub mod code_editor;
 pub mod drag;
 pub mod dropdown;
 pub mod file_search;

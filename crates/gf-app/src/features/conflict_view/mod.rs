@@ -160,6 +160,7 @@ pub enum Message {
         back: bool,
     },
     FindResults(u64, Arc<[Hit<()>]>),
+    FindToggle(file_search::Toggle),
     OpenFile(PathBuf),
     Reload,
     TakeFile(Side),
@@ -759,11 +760,12 @@ impl State {
             return Task::none();
         };
         let lines = self.draft.text.lines.clone();
+        let options = self.find.options();
         Task::perform(
             async move {
                 tokio::task::spawn_blocking(move || {
                     let rows = lines.iter().map(|line| text::bare(line)).enumerate();
-                    file_search::matches(&query, rows.map(|(row, line)| (row, (), line)))
+                    file_search::matches(&query, options, rows.map(|(row, line)| (row, (), line)))
                 })
                 .await
                 .unwrap_or_default()
@@ -1057,6 +1059,10 @@ impl State {
             }
             Message::FindQuery(query) => {
                 self.find.set_query(query);
+                self.search(false)
+            }
+            Message::FindToggle(toggle) => {
+                self.find.flip(toggle);
                 self.search(false)
             }
             Message::FindMove { back } => {

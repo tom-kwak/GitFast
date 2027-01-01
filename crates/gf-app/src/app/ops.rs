@@ -709,6 +709,12 @@ impl App {
         }
         tasks.push(self.load_due());
         tasks.push(self.files_due(id));
+        if let Some(at) = self.files_viewer(id) {
+            tasks.push(self.base_due(at));
+        }
+        if self.code_dialog.is_some() && self.active_tab().is_some_and(|t| t.repo.id() == id) {
+            tasks.push(self.base_due(super::edit_file::Viewer::Window));
+        }
         if reveal {
             tasks.push(self.reveal_pending(id));
         }
@@ -1663,6 +1669,9 @@ pub struct Record {
     /// The confirmation promised ⌘Z: without a saved copy the operation
     /// does not run.
     pub required: bool,
+    /// No copy of an ignored file: one like `.env` would leave its secrets
+    /// in the object database.
+    pub unless_ignored: bool,
 }
 
 /// Which changed files join a [`Record`]'s scope.
@@ -1683,6 +1692,7 @@ impl Record {
             stash_entry: None,
             changes: None,
             required: false,
+            unless_ignored: false,
         }
     }
 
@@ -1714,6 +1724,11 @@ impl Record {
         self.required = true;
         self
     }
+
+    pub fn unless_ignored(mut self) -> Self {
+        self.unless_ignored = true;
+        self
+    }
 }
 
 /// [`capture_before`], or the error the operation fails with when the
@@ -1722,6 +1737,14 @@ async fn before_or_refuse(
     repo: &Repository,
     record: Record,
 ) -> Result<Option<(Record, Capture)>, GfError> {
+    if record.unless_ignored {
+        for file in &record.scope.files {
+            // Not knowing is no reason to copy it.
+            if repo.is_ignored(file).await.unwrap_or(true) {
+                return Ok(None);
+            }
+        }
+    }
     let required = record.required;
     match capture_before(repo, record).await {
         Ok(b) => Ok(Some(b)),

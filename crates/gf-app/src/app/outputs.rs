@@ -160,7 +160,7 @@ impl App {
             code_view::Output::Save { expected, text } => self.save_edit(at, expected, text),
             code_view::Output::Resolve => self.resolve_viewed(at),
             code_view::Output::ShowCurrent => match at {
-                Viewer::Files(id) => self.show_current(id),
+                Viewer::Files(id, _) => self.show_current(id),
                 Viewer::Window => Task::none(),
             },
             code_view::Output::Leave(leave) => self.leave_viewer(at, leave),

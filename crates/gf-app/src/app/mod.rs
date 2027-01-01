@@ -36,6 +36,7 @@ mod checkout;
 mod clone;
 mod conflict_session;
 pub use conflict_session::ConflictSession;
+pub use focus::KeyInput;
 pub use persist::Saved;
 mod dialogs;
 mod drag;
@@ -2405,7 +2406,7 @@ impl App {
             Shortcut::FindInFile => self.find_in_history_shortcut(),
             Shortcut::FindInFiles => self.open_find_in_files(None),
             // Taken by the file viewer (see `focus`).
-            Shortcut::BlameInViewer | Shortcut::Save => Task::none(),
+            Shortcut::BlameInViewer | Shortcut::Save | Shortcut::ReplaceInFile => Task::none(),
             Shortcut::Enter | Shortcut::FindMatch { .. } => Task::none(),
             Shortcut::CodeView(role) => self.update(Message::CodeView(role)),
             Shortcut::Copy => self.copy_diff_selection(),
