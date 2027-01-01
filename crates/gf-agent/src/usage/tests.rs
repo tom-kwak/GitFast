@@ -265,6 +265,26 @@ fn codex_without_limits_is_paid_by_use() {
 }
 
 #[test]
+fn a_new_run_reconstructs_how_an_unchanged_session_is_paid_for() {
+    let count = json!({"input_tokens": 10, "output_tokens": 1});
+    let turn = json!({"type": "turn_context", "timestamp": at("10:00:00"),
+        "payload": {"model": "gpt-5.5"}});
+    let info = codex(
+        "10:00:01",
+        json!({"type": "token_count", "rate_limits": null, "info": {
+            "total_token_usage": count
+        }}),
+    );
+    let mut log = Log::new("codex", &[turn, info]);
+    let usage = log.usage();
+    assert_eq!(log.readers.take_told(), Some(Told::ByUse));
+
+    log.readers = Readers::default();
+    assert_eq!(log.read(Some(&usage)), Some(usage));
+    assert_eq!(log.readers.take_told(), Some(Told::ByUse));
+}
+
+#[test]
 fn copilot_tells_the_time_alone() {
     let line = |clock: &str, kind: &str| json!({"type": kind, "timestamp": at(clock)});
     let mut log = Log::new(

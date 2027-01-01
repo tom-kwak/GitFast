@@ -81,7 +81,9 @@ impl Readers {
         }
         let len = |path: &PathBuf| fs::metadata(path).map_or(0, |m| m.len());
         let read_bytes = files.iter().map(len).sum();
-        if read_bytes == 0 || known.is_some_and(|k| k.read_bytes == read_bytes) {
+        let already_read = known.is_some_and(|k| k.read_bytes == read_bytes)
+            && files.iter().all(|path| self.files.contains_key(path));
+        if read_bytes == 0 || already_read {
             return None;
         }
         let mut sum = Usage {

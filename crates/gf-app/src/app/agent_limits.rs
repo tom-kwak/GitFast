@@ -167,30 +167,48 @@ impl App {
     }
 
     /// What the agent of `card` used: of the limit it is closest to, the
-    /// share; where none is known, the tokens of its session.
+    /// share; for an API-key session, the tokens of its session.
     pub(super) fn used(&self, card: &AgentCard, now: u64) -> Option<Used> {
-        let share = self
-            .limits_of(card)
-            .and_then(|limits| limits.tightest(now))
-            .map(|window| Used::Share((window.used / 100.0) as f32));
-        share.or_else(|| session_tokens(card).map(Used::Tokens))
+        match reading(
+            session_tokens(card),
+            self.limits.told.get(card.key),
+            self.paid_by_use(card),
+            now,
+        )? {
+            Reading::Share(window) => Some(Used::Share((window.used / 100.0) as f32)),
+            Reading::Tokens(tokens) => Some(Used::Tokens(tokens)),
+        }
     }
 
     /// The same in words, with all the limits, for the tooltip.
     pub(super) fn used_text(&self, card: &AgentCard, now: u64) -> Option<String> {
         let name = gf_agent::provider::find(card.key)?.name;
-        let limits = self.limits_of(card);
-        limits
-            .and_then(|limits| about(name, limits, now))
-            .or_else(|| {
-                let tokens = format::amount(session_tokens(card)?);
+        let limits = self.limits.told.get(card.key);
+        match reading(session_tokens(card), limits, self.paid_by_use(card), now)? {
+            Reading::Share(_) => about(name, limits?, now),
+            Reading::Tokens(tokens) => {
+                let tokens = format::amount(tokens);
                 Some(format!("{name} · {tokens} tokens in this session"))
-            })
+            }
+        }
     }
+}
 
-    fn limits_of(&self, card: &AgentCard) -> Option<&Limits> {
-        let limits = self.limits.told.get(card.key)?;
-        (!self.paid_by_use(card)).then_some(limits)
+enum Reading<'a> {
+    Share(&'a Window),
+    Tokens(u64),
+}
+
+fn reading<'a>(
+    tokens: Option<u64>,
+    limits: Option<&'a Limits>,
+    paid_by_use: bool,
+    now: u64,
+) -> Option<Reading<'a>> {
+    if paid_by_use {
+        tokens.map(Reading::Tokens)
+    } else {
+        limits?.tightest(now).map(Reading::Share)
     }
 }
 
@@ -379,6 +397,24 @@ mod tests {
         );
         assert_eq!(about("Claude", &limits, 300_000), None);
         assert_eq!(share(&window(104.0, 1)), "100% used");
+    }
+
+    #[test]
+    fn expired_limits_are_not_replaced_with_session_tokens() {
+        let limits = Limits {
+            windows: vec![window(40.0, 100)],
+            at: 1,
+        };
+        assert!(reading(Some(1_000), Some(&limits), false, 100).is_none());
+    }
+
+    #[test]
+    fn tokens_are_shown_only_when_the_session_is_paid_by_use() {
+        assert!(matches!(
+            reading(Some(1_000), None, true, 0),
+            Some(Reading::Tokens(1_000))
+        ));
+        assert!(reading(Some(1_000), None, false, 0).is_none());
     }
 
     /// An agent's program that answers as `script` does.
