@@ -337,7 +337,8 @@ impl App {
         if let Some(task) = self.terminal_find_key(&k) {
             return task;
         }
-        // The shell's find bar leaves the same shortcuts to gf as the shell.
+        // The shell's find bar leaves the same shortcuts to gf as the shell:
+        // the terminal's own and Find in Files, which works from anywhere.
         if let Field::Named(id) = self.pointer.field_at_key()
             && self.active_tab().is_some_and(|tab| {
                 tab.terminal.shows_widget(&id) || tab.terminal.find_field(&id).is_some()
@@ -355,6 +356,7 @@ impl App {
                             | Shortcut::CycleTerminal { .. }
                             | Shortcut::SplitTerminal
                             | Shortcut::PaneTerminal { .. }
+                            | Shortcut::FindInFiles
                     )
                 }),
             );
@@ -507,6 +509,9 @@ impl App {
         let field = self.pointer.field_at_key();
         if let Some((tab, conflict)) = self.active_conflict() {
             use crate::features::conflict_view::Message as Conflict;
+            if k.shortcut == Some(Shortcut::FindInFiles) {
+                return self.on_shortcut(Shortcut::FindInFiles);
+            }
             if conflict.lists_files() {
                 return self.conflict_files_key(&k);
             }
@@ -675,7 +680,9 @@ impl App {
                 self.undo_list = None;
                 self.on_shortcut(s)
             }
-            Some(s @ (Shortcut::Open | Shortcut::TabList | Shortcut::Quit)) => {
+            Some(
+                s @ (Shortcut::Open | Shortcut::TabList | Shortcut::FindInFiles | Shortcut::Quit),
+            ) => {
                 self.undo_list = None;
                 self.on_shortcut(s)
             }
@@ -724,6 +731,10 @@ impl App {
                 // The position in the tab bar, as the list writes it.
                 let close = self.close_tab_list();
                 Task::batch([close, self.select_project(i)])
+            }
+            Some(Shortcut::FindInFiles) => {
+                let close = self.close_tab_list();
+                Task::batch([close, self.on_shortcut(Shortcut::FindInFiles)])
             }
             Some(s @ (Shortcut::TabList | Shortcut::Open | Shortcut::Quit)) => self.on_shortcut(s),
             _ => Task::none(),

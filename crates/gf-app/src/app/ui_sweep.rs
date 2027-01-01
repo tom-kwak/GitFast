@@ -2527,6 +2527,58 @@ async fn two_conflicts() -> Ui {
 }
 
 #[tokio::test]
+async fn find_in_files_opens_from_the_conflict_resolver() {
+    let mut ui = two_conflicts().await;
+    let _ = ui.send(Message::Key(Shortcut::FindInFiles)).await;
+    assert!(ui.app.find_in_files_open, "the shortcut");
+    // Through the resolver's own key routing, not only `on_shortcut`.
+    let _ = ui.send(Message::Key(Shortcut::Escape)).await;
+    let _ = ui
+        .send(super::keyboard_tests::input(
+            Some(Shortcut::FindInFiles),
+            None,
+        ))
+        .await;
+    assert_eq!(modal(&ui.app), Some("find in files"));
+}
+
+#[tokio::test]
+async fn find_in_files_does_not_open_out_of_sight() {
+    let mut ui = Ui::open().await;
+    let _ = ui.send(Message::Key(Shortcut::Settings)).await;
+    let _ = ui
+        .send(super::keyboard_tests::input(
+            Some(Shortcut::FindInFiles),
+            None,
+        ))
+        .await;
+    assert!(ui.app.settings_open);
+    assert!(!ui.app.find_in_files_open, "under Settings");
+
+    let _ = ui
+        .send(super::keyboard_tests::input(Some(Shortcut::Escape), None))
+        .await;
+    let _ = ui.app.confirm(super::dialogs::Confirm::delete(
+        "Remove",
+        Vec::new(),
+        "Remove",
+        super::dialogs::Purpose::Quit,
+    ));
+    assert!(ui.app.dialog.is_some());
+    let _ = ui
+        .send(super::keyboard_tests::input(
+            Some(Shortcut::FindInFiles),
+            None,
+        ))
+        .await;
+    let _ = ui
+        .send(super::keyboard_tests::input(Some(Shortcut::Escape), None))
+        .await;
+    assert!(!ui.app.find_in_files_open, "under a dialog");
+    assert!(ui.app.modal().is_none());
+}
+
+#[tokio::test]
 async fn a_heading_like_a_conflict_marker_stays_whole_in_the_side_taken() {
     let ours = "Install\n=======\nours text\n";
     for (side, staged) in [(Side::Ours, ours), (Side::Theirs, "Theirs!\n")] {
@@ -10793,6 +10845,50 @@ fn command_f_in_a_shell_finds_text_in_its_scrollback() {
         // Open again, it still knows what was looked for.
         let _ = ui.send(command_f()).await;
         assert!(status(&ui).ends_with("of 2"), "{}", status(&ui));
+    });
+}
+
+#[cfg(target_os = "macos")]
+#[test]
+fn command_shift_f_in_a_shell_opens_find_in_files() {
+    use iced::keyboard::{Key, Modifiers, key::Named};
+    let runtime = tokio::runtime::Runtime::new().expect("runtime");
+    let _entered = runtime.enter();
+    pollster::block_on(async {
+        let mut ui = Ui::open().await;
+        ui.moves_focus = true;
+        let _ = ui.send(Message::Key(Shortcut::ToggleTerminal)).await;
+        hover_shell(&mut ui).await;
+        shell_prints(&mut ui, "echo do''ne", "done").await;
+        let chord = Modifiers::LOGO | Modifiers::SHIFT;
+        let escape = Key::Named(Named::Escape);
+
+        // From the shell, and from its find bar.
+        for from_find_bar in [false, true] {
+            if from_find_bar {
+                let _ = ui.send(command_f()).await;
+            }
+            let f = Key::Character("f".into());
+            let typed = ui.key(f.clone(), chord, Some("f")).await;
+            // gf's own listener, which hears the press after the shell.
+            let event = key_press(f, keyboard::key::Code::KeyF, chord);
+            let status = iced::event::Status::Ignored;
+            let heard = events::global_event(event, status, window::Id::unique());
+            let _ = ui.send(heard.expect("a shortcut")).await;
+            assert!(ui.app.find_in_files_open, "{from_find_bar} {typed:?}");
+            assert!(!typed.messages.iter().any(|m| m.contains("Write")));
+            let _ = press(&mut ui, escape.clone(), Modifiers::empty()).await;
+            assert!(!ui.app.find_in_files_open);
+            assert!(ui.app.terminal_has_focus(), "{from_find_bar}");
+            if !from_find_bar {
+                let x = Key::Character("x".into());
+                let typed = ui.key(x, Modifiers::empty(), Some("x")).await;
+                assert!(
+                    typed.messages.iter().any(|m| m.contains("Write")),
+                    "{typed:?}"
+                );
+            }
+        }
     });
 }
 
