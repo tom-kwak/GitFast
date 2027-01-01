@@ -1,13 +1,16 @@
 //! gf patch: what a program says it is doing (OSC 7501, "program status"),
-//! <https://www.superlogical.com/rex/docs/build/program-status>.
+//! <https://www.superlogical.com/rex/docs/build/program-status>, how far it
+//! is (OSC 9;4, ConEmu's progress), and when a shell starts a command and how
+//! that ends (OSC 133;C and D, FinalTerm's marks).
 //!
-//! alacritty ignores the sequence and has no event for it, so [`Scanner`]
-//! reads it out of the shell's output beside alacritty, which gets the same
+//! alacritty ignores these sequences and has no event for them, so [`Scanner`]
+//! reads them out of the shell's output beside alacritty, which gets the same
 //! bytes. gf does not answer the protocol's query: a program that asks first
 //! keeps its other ways to call the user (titles, bells).
 
 use base64::Engine;
-use std::sync::{Arc, Mutex, PoisonError};
+use std::sync::{Arc, Mutex, MutexGuard, PoisonError};
+use std::time::{Duration, Instant};
 
 /// What a program does, as it last said.
 #[derive(Debug, Clone, Copy, PartialEq, Eq)]
@@ -40,24 +43,148 @@ pub struct ProgramStatus {
     pub message: Option<String>,
 }
 
-/// A shell's last report, shared by the thread that reads the shell and
-/// the one that shows it. `None` until there is one, or once cleared.
-#[derive(Clone, Default)]
-pub(crate) struct SharedStatus(Arc<Mutex<Option<ProgramStatus>>>);
+/// How far a program says it is.
+#[derive(Debug, Clone, Copy, PartialEq, Eq)]
+pub struct Progress {
+    pub state: ProgressState,
+    /// `None`: it does not know how much there is to do.
+    pub percent: Option<u8>,
+}
 
-impl SharedStatus {
-    pub(crate) fn get(&self) -> Option<ProgramStatus> {
-        self.0.lock().unwrap_or_else(PoisonError::into_inner).clone()
-    }
+#[derive(Debug, Clone, Copy, PartialEq, Eq)]
+pub enum ProgressState {
+    Going,
+    Failed,
+    Paused,
+}
 
-    pub(crate) fn set(&self, status: Option<ProgramStatus>) {
-        *self.0.lock().unwrap_or_else(PoisonError::into_inner) = status;
+/// How the last command of a shell ended.
+#[derive(Debug, Clone, Copy, PartialEq, Eq)]
+pub struct Ended {
+    /// Which command of the shell it was: tells it from the one before.
+    pub number: u64,
+    /// Its exit status, when the shell tells.
+    pub exit: Option<i32>,
+    /// How long it ran, when the shell told of its start.
+    pub took: Option<Duration>,
+}
+
+/// The commands of a shell, from its marks.
+#[derive(Default)]
+struct Commands {
+    /// When the one that runs began, and the id its shell gives its marks:
+    /// those of a shell inside that command have another or none, as do the
+    /// marks of a second integration in the same shell.
+    running: Option<(Instant, Option<String>)>,
+    /// The shell marks starts too, so an end without one is of no command.
+    marks_starts: bool,
+    ends: u64,
+    last: Option<Ended>,
+}
+
+impl Commands {
+    fn take(&mut self, mark: Mark, now: Instant) {
+        match mark {
+            Mark::Start { id } => {
+                self.marks_starts = true;
+                if self.running.as_ref().is_none_or(|(_, own)| *own == id) {
+                    self.running = Some((now, id));
+                }
+            },
+            Mark::End { id, exit } => {
+                let took = match &self.running {
+                    Some((began, own)) if *own == id => {
+                        Some(now.duration_since(*began))
+                    },
+                    Some(_) => return,
+                    None if self.marks_starts => return,
+                    None => None,
+                };
+                self.running = None;
+                self.ends += 1;
+                // The first prompt of a shell that marks only ends follows
+                // its startup files, not a command.
+                if took.is_some() || self.ends > 1 {
+                    let number = self.ends;
+                    self.last = Some(Ended { number, exit, took });
+                }
+            },
+        }
     }
 }
 
-const START: &[u8] = b"\x1b]7501;";
-/// The longest report the protocol allows.
-const REPORT_BYTES: usize = 4096;
+#[derive(Default)]
+struct Told {
+    status: Option<ProgramStatus>,
+    progress: Option<Progress>,
+    commands: Commands,
+}
+
+/// What a shell and its programs last told, shared by the thread that reads
+/// the shell and the one that shows it.
+#[derive(Clone, Default)]
+pub(crate) struct SharedStatus(Arc<Mutex<Told>>);
+
+impl SharedStatus {
+    fn told(&self) -> MutexGuard<'_, Told> {
+        self.0.lock().unwrap_or_else(PoisonError::into_inner)
+    }
+
+    /// `None` until there is a report, or once cleared.
+    pub(crate) fn status(&self) -> Option<ProgramStatus> {
+        self.told().status.clone()
+    }
+
+    pub(crate) fn progress(&self) -> Option<Progress> {
+        self.told().progress
+    }
+
+    pub(crate) fn last_command(&self) -> Option<Ended> {
+        self.told().commands.last
+    }
+
+    /// Forgets what the program said that held the shell.
+    pub(crate) fn clear_program(&self) {
+        let mut told = self.told();
+        told.status = None;
+        told.progress = None;
+    }
+
+    pub(crate) fn clear_progress(&self) {
+        self.told().progress = None;
+    }
+
+    pub(crate) fn take(&self, report: Report) {
+        let mut told = self.told();
+        match report {
+            Report::Status(status) => told.status = status,
+            Report::Progress(progress) => told.progress = progress,
+            Report::Command(mark) => told.commands.take(mark, Instant::now()),
+        }
+    }
+}
+
+/// One of the sequences, read.
+#[derive(Debug, Clone, PartialEq, Eq)]
+pub(crate) enum Report {
+    /// `None`: the program cleared its status.
+    Status(Option<ProgramStatus>),
+    /// `None`: nothing is going on any more.
+    Progress(Option<Progress>),
+    Command(Mark),
+}
+
+#[derive(Debug, Clone, PartialEq, Eq)]
+pub(crate) enum Mark {
+    Start { id: Option<String> },
+    End { id: Option<String>, exit: Option<i32> },
+}
+
+/// What starts every OSC.
+const START: &[u8] = b"\x1b]";
+/// The longest status report its protocol allows, with its number. Other
+/// sequences past it are none of ours.
+const REPORT_BYTES: usize = 4096 + "7501;".len();
 /// The longest message and title it allows, decoded.
 const MESSAGE_BYTES: usize = 2048;
 const TITLE_BYTES: usize = 192;
@@ -67,17 +194,17 @@ const TITLE_BYTES: usize = 192;
 pub(crate) struct Scanner {
     /// How much of [`START`] was just read.
     matched: usize,
-    /// The report being read, once all of `START` was.
+    /// The sequence being read, once all of `START` was.
     body: Option<Vec<u8>>,
 }
 
 impl Scanner {
     /// Reads the next piece of output; `on_report` gets each whole report
-    /// that is valid (`None`: the program cleared its status).
+    /// that is valid.
     pub(crate) fn read(
         &mut self,
         mut bytes: &[u8],
-        mut on_report: impl FnMut(Option<ProgramStatus>),
+        mut on_report: impl FnMut(Report),
     ) {
         while !bytes.is_empty() {
             if let Some(body) = &mut self.body {
@@ -128,10 +255,51 @@ impl Scanner {
     }
 }
 
-/// The report `body` holds: `None` when it is not valid, or is about a part
+/// The report in an OSC; `None` for any other, and one that is not valid.
+fn parse(body: &[u8]) -> Option<Report> {
+    let (code, rest) = body.split_at(body.iter().position(|&b| b == b';')?);
+    let rest = std::str::from_utf8(&rest[1..]);
+    match code {
+        b"7501" => status(rest.ok()?).map(Report::Status),
+        b"133" => mark(rest.ok()?).map(Report::Command),
+        b"9" => progress(rest.ok()?.strip_prefix("4;")?).map(Report::Progress),
+        _ => None,
+    }
+}
+
+/// `C` and `D;<exit>`, with options behind them.
+fn mark(body: &str) -> Option<Mark> {
+    let mut parts = body.split(';');
+    let kind = parts.next()?;
+    let mut parts = parts.peekable();
+    let exit = parts.peek().and_then(|exit| exit.parse().ok());
+    let id = parts.find_map(|part| part.strip_prefix("aid="));
+    let id = id.map(str::to_owned);
+    match kind {
+        "C" => Some(Mark::Start { id }),
+        "D" => Some(Mark::End { id, exit }),
+        _ => None,
+    }
+}
+
+/// `<state>;<percent>`.
+fn progress(body: &str) -> Option<Option<Progress>> {
+    let mut parts = body.split(';');
+    let state = match parts.next()? {
+        "0" => return Some(None),
+        "1" | "3" => ProgressState::Going,
+        "2" => ProgressState::Failed,
+        "4" => ProgressState::Paused,
+        _ => return None,
+    };
+    let percent = parts.next().and_then(|p| p.parse::<u8>().ok());
+    let percent = percent.filter(|_| !body.starts_with('3'));
+    Some(Some(Progress { state, percent: percent.map(|p| p.min(100)) }))
+}
+
+/// The status `body` holds: `None` when it is not valid, or is about a part
 /// of the program (`id`) and not all of it.
-fn parse(body: &[u8]) -> Option<Option<ProgramStatus>> {
-    let body = std::str::from_utf8(body).ok()?;
+fn status(body: &str) -> Option<Option<ProgramStatus>> {
     let (mut state, mut kind, mut title, mut message) = (None, None, None, None);
     for pair in body.split(':') {
         let Some((key, value)) = pair.split_once('=') else {
@@ -194,9 +362,67 @@ mod tests {
         let mut scanner = Scanner::default();
         let mut found = Vec::new();
         for piece in pieces {
-            scanner.read(piece, |report| found.push(report));
+            scanner.read(piece, |report| {
+                if let Report::Status(status) = report {
+                    found.push(status);
+                }
+            });
         }
         found
+    }
+
+    /// What is told of after `output`, and how the last command ended.
+    fn told(output: &str) -> (Option<Progress>, Option<(u64, Option<i32>, bool)>) {
+        let shared = SharedStatus::default();
+        Scanner::default().read(output.as_bytes(), |report| shared.take(report));
+        let last = shared.last_command();
+        let last = last.map(|e| (e.number, e.exit, e.took.is_some()));
+        (shared.progress(), last)
+    }
+
+    #[test]
+    fn a_command_is_told_by_its_own_shells_marks() {
+        let ended = |output: &str| told(output).1;
+        let c = "\x1b]133;C;aid=1\x07";
+        let d = "\x1b]133;D;3;aid=1\x07";
+        assert_eq!(ended(c), None);
+        assert_eq!(ended(&format!("{c}{d}")), Some((1, Some(3), true)));
+        // Another shell inside the command, and a second integration.
+        for other in [";aid=2", ""] {
+            let (c2, d2) = (
+                format!("\x1b]133;C{other}\x07"),
+                format!("\x1b]133;D;0{other}\x07"),
+            );
+            let output = format!("{c}{c2}{d2}{d}{d2}");
+            assert_eq!(ended(&output), Some((1, Some(3), true)), "{other}");
+        }
+        // As fish 4 writes them.
+        let fish = "\x1b]133;C;cmdline_url=ls\x1b\\\x1b]133;D;0\x1b\\";
+        assert_eq!(ended(fish), Some((1, Some(0), true)));
+        // The end of a command that was not run.
+        assert_eq!(ended("\x1b]133;C\x07\x1b]133;D\x07"), Some((1, None, true)));
+    }
+
+    #[test]
+    fn a_shell_that_marks_only_ends_is_read_from_its_second_prompt() {
+        let d = |exit: i32| format!("\x1b]133;D;{exit};aid=1\x07");
+        assert_eq!(told(&d(1)).1, None);
+        assert_eq!(told(&(d(1) + &d(2))).1, Some((2, Some(2), false)));
+    }
+
+    #[test]
+    fn progress_is_what_was_told_last() {
+        let at = |body: &str| told(&format!("\x1b]9;4;{body}\x07")).0;
+        let some = |state, percent| Some(Progress { state, percent });
+        assert_eq!(at("1;42"), some(ProgressState::Going, Some(42)));
+        assert_eq!(at("1;200"), some(ProgressState::Going, Some(100)));
+        assert_eq!(at("3;0"), some(ProgressState::Going, None));
+        assert_eq!(at("2;80"), some(ProgressState::Failed, Some(80)));
+        assert_eq!(at("4;80"), some(ProgressState::Paused, Some(80)));
+        assert_eq!(at("7;80"), None);
+        assert_eq!(told("\x1b]9;4;1;42\x07\x1b]9;4;0;\x07").0, None);
+        // A notification of iTerm2's.
+        assert_eq!(told("\x1b]9;4 tests failed\x07").0, None);
     }
 
     fn state(report: &[u8]) -> Option<ProgramState> {

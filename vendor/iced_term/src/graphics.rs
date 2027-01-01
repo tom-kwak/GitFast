@@ -683,7 +683,7 @@ where
                 // alacritty wakes the app after this text, reports or not.
                 let status = &self.status;
                 self.scanner
-                    .read(&buf[..kept], |report| status.set(report));
+                    .read(&buf[..kept], |report| status.take(report));
                 return Ok(kept);
             }
         }

@@ -242,6 +242,15 @@
 - 새 셸(⌘⇧T)은 그룹 없이 서고, 분할(⌘\, Windows는 Ctrl+Shift+5)은 원래 셸의 현재 폴더에서 시작합니다. 폴더를 모르면 탭의 워크트리입니다. 위아래 분할은 없습니다.
 - 셸의 폴더가 탭의 저장소 밖이면 `≠`를 표시합니다. 아래에 `.git`이 있는 서브모듈·중첩 워크트리도 다른 저장소로 봅니다. Windows는 셸의 폴더와 실행 중인 프로그램을 알 수 없습니다.
 
+**명령의 상태** (`vendor/iced_term/src/status.rs`, `platform/shell_integration.rs`)
+
+- 프롬프트로 돌아온 셸의 기호: 실패 `✗`는 다음 명령까지 남고, 성공 `✓`는 5초(`LONG_COMMAND`)를 넘긴 명령이 안 보이는 셸에서 끝났을 때만 보이며 셸을 보면 사라집니다(에이전트의 `✓`와 같은 뜻). Ctrl+C, Ctrl+Z, 페이저를 닫은 `git log`(130, 146, 148, 141)는 실패로 세지 않습니다. 시간은 1초부터 보이고, 명령 이름과 종료 코드는 툴팁에 있습니다.
+- 종료 코드는 셸만 압니다(OSC 133). gf는 사용자의 설정 파일을 고치지 않고 셸을 띄울 때 환경 변수로 넣습니다. zsh는 `ZDOTDIR`을 `<data>/shell/zsh`로 바꾸고, 그 `.zshenv`가 원래 값을 되돌린 뒤 사용자의 파일을 읽습니다. 파일을 쓰지 못하면 `ZDOTDIR`을 바꾸지 않습니다: 사용자의 파일까지 읽히지 않습니다. bash는 `PROMPT_COMMAND`와 `PS0`이고, 사용자의 설정이 덮어쓰면 표시만 빠집니다. 사용자가 앞에 다른 명령을 붙이면(`history -a; $PROMPT_COMMAND`) `$?`가 바뀌므로, 첫 프롬프트에서 종료 코드를 잡는 부분을 맨 앞에 붙입니다. fish 4는 스스로 보냅니다. 끄기: `[terminal] shell_integration = false`(새 셸부터).
+- macOS의 bash 3.2에는 `PS0`이 없어 끝만 옵니다. 시간은 gf가 본 프로그램의 시작부터 세고, 첫 프롬프트의 것은 시작 파일의 결과이므로 버립니다.
+- 표시에는 셸의 pid를 `aid`로 붙입니다. ssh나 안쪽 셸의 표시, 사용자가 이미 쓰는 다른 연동의 표시가 바깥 명령을 끝내지 않게 합니다.
+- 진행률(OSC 9;4)은 프로그램이 보낼 때만 보이고, 프롬프트로 돌아오면 지웁니다. cargo는 아는 터미널에만 보내므로 `CARGO_TERM_PROGRESS_TERM_INTEGRATION=true`를 넣습니다(1.100.0에서 확인). `CARGO_TERM_PROGRESS_WHEN=auto`도 함께 넣어야 합니다: 1.87 전의 cargo는 `when`이 없으면 모든 명령이 실패합니다. Windows에서는 프로그램이 끝난 것을 알 수 없어 Return과 Ctrl+C를 보낼 때 진행률을 지웁니다. 에이전트의 줄에는 상태가 있으므로 보이지 않습니다.
+- PowerShell에는 넣지 않습니다. ConPTY가 이 표시들을 통과시키는지 미확인입니다.
+
 **찾기** (`terminal/find.rs`, `vendor/iced_term/src/find.rs`)
 
 - ⌘F, 헤더의 `⌕`, 우클릭 메뉴로 엽니다. Windows는 Ctrl+Shift+F입니다. Ctrl+F(readline, vim)와 Ctrl+G는 셸에 양보하고, 셸에 포커스가 있을 때의 이동은 F3/⇧F3입니다(`platform::keys::find_keeps`).

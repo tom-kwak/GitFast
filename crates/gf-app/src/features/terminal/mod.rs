@@ -348,6 +348,9 @@ pub struct Session {
     agent: Option<gf_agent::Session>,
     /// The `#2` that tells it from another of its kind in the same tree.
     agent_number: Option<String>,
+    /// What the card of an agent without a hook event yet shows (see
+    /// [`Session::quiet_agent_card`]).
+    quiet_state: Option<crate::features::worktrees::AgentState>,
     /// What that agent says it works on, from its terminal title.
     agent_title: Option<String>,
     /// The role the agent in it was started with.
@@ -363,6 +366,13 @@ pub struct Session {
     /// first event (Codex sends none until a prompt).
     resumed: Option<Resumed>,
     permission: Option<PermissionWatch>,
+    /// What holds it, or did until its prompt came back: its name, and since
+    /// when the shell was not at its prompt.
+    ran: Option<(Option<String>, Instant)>,
+    /// Its last command, when the shell tells how those end, until the next.
+    command: Option<LastCommand>,
+    /// The number of the last one it told of ([`iced_term::Ended`]).
+    command_number: u64,
     /// Its agent finished a turn while the user looked elsewhere.
     done: bool,
     /// The working tree when its agent got the last prompt and when it
@@ -445,6 +455,53 @@ pub struct TurnSnap {
     pub folder: PathBuf,
 }
 
+/// A command from this long on is worth telling that it is done, when it
+/// ended out of sight.
+const LONG_COMMAND: Duration = Duration::from_secs(5);
+
+/// A command of a shell that ended.
+#[derive(Debug, Clone, PartialEq, Eq)]
+struct LastCommand {
+    /// The program, unless it was gone before gf looked.
+    program: Option<String>,
+    exit: Option<i32>,
+    took: Option<Duration>,
+    /// It was a long one, and the user has not looked at the shell since.
+    unseen: bool,
+}
+
+impl LastCommand {
+    fn failed(&self) -> bool {
+        // Stopped with Ctrl+C, put aside with Ctrl+Z (SIGTSTP is 18 on
+        // macOS and 20 on Linux), or its pager was left (SIGPIPE, `git
+        // log`): the user did that.
+        !matches!(self.exit, None | Some(0 | 130 | 141 | 146 | 148))
+    }
+
+    /// `cargo · failed (exit 101) after 1m12s`.
+    fn text(&self) -> String {
+        let program = self.program.as_deref().unwrap_or("last command");
+        let took = self.took.map(crate::widgets::format::duration);
+        let (how, link) = match self.exit {
+            Some(exit) if self.failed() => (format!("failed (exit {exit})"), "after"),
+            Some(0) => ("done".to_owned(), "in"),
+            _ => ("stopped".to_owned(), "after"),
+        };
+        let took = took.map_or_else(String::new, |took| format!(" {link} {took}"));
+        format!("{program} · {how}{took}")
+    }
+}
+
+/// How the last command of a shell at its prompt ended, where the list
+/// marks that.
+#[derive(Debug, Clone, Copy, PartialEq, Eq)]
+pub enum Outcome {
+    /// Shown until the next command.
+    Failed,
+    /// It took long, and ended out of sight.
+    Done,
+}
+
 /// One permission watch in this shell. Dropping the sender stops its reader.
 struct PermissionWatch {
     watch: u64,
@@ -455,14 +512,15 @@ impl Session {
     /// Its name in the list: the program it runs, else the shell (as
     /// VS Code's `${process}`).
     pub fn name(&self) -> String {
-        if let Some(agent) = &self.agent {
+        if let Some(provider) = self.provider() {
             // Another of its kind there: `Claude #2`; subagents at work:
             // `Claude ·2`.
-            let mut name = agent.provider.badge.to_owned();
+            let mut name = provider.badge.to_owned();
             if let Some(number) = &self.agent_number {
                 name = format!("{name} {number}");
             }
-            return match agent.running_subagents() {
+            let agent = self.agent.as_ref();
+            return match agent.map_or(0, gf_agent::Session::running_subagents) {
                 0 => name,
                 n => format!("{name} ·{n}"),
             };
@@ -479,14 +537,115 @@ impl Session {
         if let Some(agent) = &self.agent {
             return agent_hint(agent, self.agent_title());
         }
-        if let Some(label) = self.label().filter(|l| l.away) {
-            return label.text;
+        let hint = if let Some(label) = self.label().filter(|l| l.away) {
+            label.text
+        } else {
+            self.title
+                .as_deref()
+                .map(str::trim)
+                .filter(|t| !t.is_empty())
+                .map_or_else(|| self.shell.clone(), str::to_owned)
+        };
+        match self.command_hint() {
+            Some(command) => format!("{hint}\n{command}"),
+            None => hint,
         }
-        self.title
-            .as_deref()
-            .map(str::trim)
-            .filter(|t| !t.is_empty())
-            .map_or_else(|| self.shell.clone(), str::to_owned)
+    }
+
+    /// What its command does, or how the last one ended.
+    fn command_hint(&self) -> Option<String> {
+        match self.job() {
+            Job::Idle => self.command.as_ref().map(LastCommand::text),
+            Job::Running(Some(program)) if self.provider().is_none() => {
+                let (_, since) = self.ran.as_ref()?;
+                let time = crate::widgets::format::span(since.elapsed());
+                Some(format!("{program} · running for {time}"))
+            }
+            Job::Running(_) | Job::Alive => None,
+        }
+    }
+
+    /// How its last command ended, while it is at its prompt and that is
+    /// worth a mark.
+    pub fn outcome(&self) -> Option<Outcome> {
+        let command = self.command.as_ref()?;
+        match self.job() {
+            Job::Idle if command.failed() => Some(Outcome::Failed),
+            Job::Idle if command.unseen => Some(Outcome::Done),
+            _ => None,
+        }
+    }
+
+    /// How long that command took, from a second on.
+    pub fn command_took(&self) -> Option<Duration> {
+        self.outcome()?;
+        let took = self.command.as_ref()?.took?;
+        (took >= Duration::from_secs(1)).then_some(took)
+    }
+
+    /// How far the program in it says it is. An agent's state says more.
+    pub fn progress(&self) -> Option<iced_term::Progress> {
+        if self.job() == Job::Idle || self.provider().is_some() {
+            return None;
+        }
+        self.term.progress()
+    }
+
+    /// Looks at what holds the shell now, and how its last command ended.
+    /// Returns whether either changed.
+    fn look(&mut self) -> bool {
+        // In this order: what holds it after a command's end is the next.
+        let ended = self.term.last_command();
+        let foreground = self.term.foreground();
+        self.take(ended, foreground)
+    }
+
+    fn take(&mut self, ended: Option<iced_term::Ended>, foreground: Foreground) -> bool {
+        // Before the next command, typed while that one ran, takes its place.
+        let told = self.take_command(ended);
+        if told && foreground == self.foreground && foreground != Foreground::Shell {
+            // The same program once more.
+            self.begin_program(&foreground);
+        }
+        self.set_foreground(foreground) || told
+    }
+
+    /// Notes the program that holds the shell from now on.
+    fn begin_program(&mut self, foreground: &Foreground) {
+        // One command may run several programs (`make && ./run`); the
+        // shell's own name is a part of it in parentheses, or a program
+        // about to start.
+        let name = match foreground {
+            Foreground::Program(name) => name.clone().filter(|n| *n != self.shell),
+            _ => None,
+        };
+        let (before, began) = match self.ran.take() {
+            Some(ran) if matches!(self.foreground, Foreground::Program(_)) => ran,
+            _ => (None, Instant::now()),
+        };
+        self.ran = Some((name.or(before), began));
+        self.command = None;
+    }
+
+    /// Takes how the shell's last command ended, once it tells. Returns
+    /// whether it did.
+    fn take_command(&mut self, ended: Option<iced_term::Ended>) -> bool {
+        let Some(ended) = ended.filter(|e| e.number != self.command_number) else {
+            return false;
+        };
+        self.command_number = ended.number;
+        let (program, since) = match self.ran.take() {
+            Some((program, since)) => (program, Some(since)),
+            None => (None, None),
+        };
+        let took = ended.took.or_else(|| since.map(|since| since.elapsed()));
+        self.command = Some(LastCommand {
+            program,
+            exit: ended.exit,
+            took,
+            unseen: ended.exit == Some(0) && took.is_some_and(|took| took >= LONG_COMMAND),
+        });
+        true
     }
 
     pub fn job(&self) -> Job {
@@ -551,6 +710,8 @@ impl Session {
             self.term.clear_program_status();
             self.permission = None;
             self.done = false;
+        } else {
+            self.begin_program(&foreground);
         }
         self.foreground = foreground;
         self.quiet_since = Instant::now();
@@ -583,6 +744,26 @@ impl Session {
     /// The AI agent running in it, when its hooks reach gf.
     pub fn agent(&self) -> Option<&gf_agent::Session> {
         self.agent.as_ref()
+    }
+
+    /// Which AI agent runs in it: told by its hooks, or before the first of
+    /// them (Codex sends none until its first prompt) and without them by
+    /// the program's name.
+    pub fn provider(&self) -> Option<&'static gf_agent::Provider> {
+        let known = self.agent.as_ref().map(|a| a.provider);
+        known.or_else(|| self.agent_program())
+    }
+
+    /// The state of its agent, as its worktree card shows it; `None` without
+    /// an agent, or for one that gf knows only to run.
+    pub fn agent_state(&self) -> Option<crate::features::worktrees::AgentState> {
+        if self.done() {
+            return Some(crate::features::worktrees::AgentState::Done);
+        }
+        match &self.agent {
+            Some(agent) => Some(list::agent_state(&agent.activity)),
+            None => self.quiet_state,
+        }
     }
 
     /// What its agent says it works on.
@@ -623,13 +804,12 @@ impl Session {
         }
     }
 
-    /// The agent in it, when it reports its status to the terminal.
+    /// The agent in it, when gf reads the status it reports to the terminal:
+    /// some agents' only until their hooks tell.
     fn reporter(&self) -> Option<&'static gf_agent::Provider> {
-        self.agent
-            .as_ref()
-            .map(|a| a.provider)
-            .or_else(|| self.agent_program())
-            .filter(|p| p.reports_status)
+        let hooked = self.agent.is_some();
+        self.provider()
+            .filter(|p| p.reports_status || (p.reports_without_hooks && !hooked))
     }
 
     /// Whether its agent says, right now, that it waits for the user.
@@ -648,7 +828,14 @@ impl Session {
         status: Option<iced_term::ProgramStatus>,
     ) -> Option<gf_agent::AgentEvent> {
         use gf_agent::{Abort, Activity, EventKind, Failure, Tool};
-        self.reporter()?;
+        if self.reporter().is_none() {
+            // Kept up to date for when its hooks end, as after `/new` in
+            // Codex: an old `working` would then look like a turn that ends.
+            if self.provider().is_some_and(|p| p.reports_without_hooks) {
+                self.status = status;
+            }
+            return None;
+        }
         if status == self.status {
             return None;
         }
@@ -855,7 +1042,7 @@ impl Session {
     ) -> Option<crate::features::worktrees::AgentCard> {
         use crate::features::worktrees::AgentState;
         let provider = self.agent_program().filter(|p| {
-            connected.contains(&p.key) || (p.reports_status && self.status.is_some())
+            connected.contains(&p.key) || (self.reporter().is_some() && self.status.is_some())
         })?;
         let reported = self.reported();
         let said = self.status.as_ref().and_then(|s| s.message.as_deref());
@@ -1266,12 +1453,28 @@ pub struct Launch<'a> {
     pub option_as_meta: bool,
     /// Where agents' hooks reach gf (`GF_AGENT_SOCKET`), when it listens.
     pub agent_socket: Option<&'a Path>,
+    /// gf's data folder, for what makes a shell tell how its commands end
+    /// (`terminal.shell_integration`).
+    pub shell_files: Option<&'a Path>,
     /// The list of shells is narrowed (`layout.terminal_list_narrow`):
     /// what it takes from a new shell's width.
     pub narrow_list: bool,
     /// The terminal shows in the main area (`layout.terminal_in_tab`),
     /// else in the bottom panel.
     pub in_tab: bool,
+}
+
+/// Cargo tells its progress (OSC 9;4) only to terminals it knows by name.
+/// Before 1.87 it refuses to run with a part of this table and no `when`;
+/// `auto` is its default.
+fn cargo_progress() -> impl Iterator<Item = (String, String)> {
+    [
+        ("CARGO_TERM_PROGRESS_TERM_INTEGRATION", "true"),
+        ("CARGO_TERM_PROGRESS_WHEN", "auto"),
+    ]
+    .into_iter()
+    .filter(|(name, _)| std::env::var_os(name).is_none())
+    .map(|(name, value)| (name.to_owned(), value.to_owned()))
 }
 
 /// Starts a shell in `folder`. `layout`: the widget size it will get, when
@@ -1287,6 +1490,7 @@ fn start(
         scrollback,
         option_as_meta,
         agent_socket,
+        shell_files,
         narrow_list: _,
         in_tab: _,
     } = *launch;
@@ -1303,9 +1507,13 @@ fn start(
             (gf_agent::transport::TERMINAL_ENV.to_owned(), id.to_string()),
         ]
     });
+    let program = platform::terminal_shell();
+    let integration = shell_files
+        .map(|data| platform::shell_integration::env(&program, &data.join("shell")))
+        .unwrap_or_default();
     let settings = Settings {
         backend: BackendSettings {
-            program: platform::terminal_shell(),
+            program,
             working_directory: Some(folder.to_owned()),
             scrollback,
             layout,
@@ -1330,7 +1538,9 @@ fn start(
                     .chain(platform::terminal_images())
                     .map(|(k, v)| (k.to_owned(), v.to_owned())),
             )
+            .chain(cargo_progress())
             .chain(agent_env)
+            .chain(integration)
             .collect(),
             ..BackendSettings::default()
         },
@@ -1501,6 +1711,7 @@ impl State {
                         left: None,
                         agent: None,
                         agent_number: None,
+                        quiet_state: None,
                         agent_title: None,
                         role,
                         title_busy: false,
@@ -1508,6 +1719,9 @@ impl State {
                         reported_turn: None,
                         resumed: None,
                         permission: None,
+                        ran: None,
+                        command: None,
+                        command_number: 0,
                         done: false,
                         turn: Turn::default(),
                         group,
@@ -2271,6 +2485,9 @@ impl State {
         let mut changed = false;
         for s in self.sessions.iter_mut().filter(|s| Some(s.group) == group) {
             changed |= std::mem::take(&mut s.done);
+            if let Some(command) = &mut s.command {
+                changed |= std::mem::take(&mut command.unseen);
+            }
         }
         changed
     }
@@ -2679,14 +2896,16 @@ impl State {
             .filter_map(|s| Some((s.id, s.agent_program()?, s.agent_folder())))
     }
 
-    /// Takes the numbers in the agents' names, as the cards show them.
-    pub fn number_agents(&mut self, cards: &[crate::features::worktrees::AgentCard]) {
+    /// Takes what the list shows of the agents from their cards: the numbers
+    /// in their names, and the state of those without a hook event yet.
+    pub fn take_cards(&mut self, cards: &[crate::features::worktrees::AgentCard]) {
         for s in &mut self.sessions {
             let card = cards.iter().find(|c| c.shell == s.id);
             let number = card.and_then(|c| c.number());
             if s.agent_number.as_deref() != number {
                 s.agent_number = number.map(str::to_owned);
             }
+            s.quiet_state = card.filter(|_| s.agent.is_none()).map(|c| c.state);
         }
     }
 
@@ -2988,7 +3207,7 @@ impl State {
     pub fn refresh(&mut self, now: Instant) -> bool {
         let mut changed = false;
         for s in &mut self.sessions {
-            changed |= s.set_foreground(s.term.foreground());
+            changed |= s.look();
             changed |= s.read_cwd();
             if s.last_output
                 .is_some_and(|at| now.duration_since(at) >= SETTLE)
@@ -3013,6 +3232,14 @@ impl State {
         match &cmd {
             BackendCommand::Write(input) => {
                 session.draft = session.draft.typed(input, session.asking());
+                // Where gf cannot tell that a program is gone (Windows), its
+                // progress goes with Return and Ctrl+C: one that is still
+                // there tells it again.
+                if session.foreground == Foreground::Unknown
+                    && input.iter().any(|b| matches!(b, b'\r' | 0x03))
+                {
+                    session.term.clear_progress();
+                }
             }
             BackendCommand::Paste(_) => session.draft = Draft::Text,
             _ => {}
@@ -3028,14 +3255,14 @@ impl State {
                 let now = Instant::now();
                 session.last_output = Some(now);
                 session.last_sign = now;
-                session.set_foreground(session.term.foreground());
+                session.look();
                 session.read_cwd();
                 return None;
             }
             BackendCommand::ProcessAlacrittyEvent(AlacrittyEvent::Title(title)) => {
                 // Titles come before the `Wakeup` of the same output, so
                 // who holds the shell may have changed.
-                session.set_foreground(session.term.foreground());
+                session.look();
                 session.set_title(title);
                 return None;
             }
@@ -3311,6 +3538,7 @@ mod tests {
             scrollback: gf_config::DEFAULT_SCROLLBACK,
             option_as_meta: false,
             agent_socket: None,
+            shell_files: None,
             narrow_list: false,
             in_tab: false,
         }
@@ -3737,6 +3965,7 @@ mod tests {
             scrollback: 300,
             option_as_meta: false,
             agent_socket: None,
+            shell_files: None,
             narrow_list: false,
             in_tab: false,
         });
@@ -4113,6 +4342,175 @@ mod tests {
             assert_eq!((card.state, card.about()), at, "{title}");
         }
         assert!(s.agent_card(&[]).is_none(), "not connected");
+    }
+
+    /// Codex sends no hook before its first prompt, and an agent that is not
+    /// connected never does: the list names them all the same.
+    #[test]
+    fn the_list_knows_an_agent_before_its_first_hook() {
+        use crate::features::worktrees::AgentState;
+        let (mut state, _) = three_shells();
+        let list = |state: &mut State, connected: &[&str]| {
+            let cards: Vec<_> = state.agent_cards(connected).collect();
+            state.take_cards(&cards);
+            let s = &state.sessions[0];
+            (s.provider().map(|p| p.key), s.name(), s.agent_state())
+        };
+        for p in gf_agent::provider::ALL {
+            let program = Foreground::Program(Some(p.programs[0].into()));
+            state.sessions[0].set_foreground(program);
+            let badge = p.badge.to_owned();
+            let ready = Some(AgentState::Waiting);
+            let shown = list(&mut state, &[p.key]);
+            assert_eq!(shown, (Some(p.key), badge.clone(), ready));
+            // Whatever it does, gf would not know.
+            let shown = list(&mut state, &[]);
+            assert_eq!(shown, (Some(p.key), badge, None));
+        }
+
+        let s = &mut state.sessions[0];
+        s.set_foreground(Foreground::Program(Some("codex".into())));
+        s.set_title("⠋ Explain git rebase | gf");
+        let (_, _, at) = list(&mut state, &["codex"]);
+        assert_eq!(at, Some(AgentState::Working));
+
+        state.sessions[0].set_foreground(Foreground::Program(Some("vim".into())));
+        assert_eq!(list(&mut state, &["codex"]), (None, "vim".into(), None));
+        state.sessions[0].set_foreground(Foreground::Shell);
+        let (key, _, at) = list(&mut state, &["codex"]);
+        assert_eq!((key, at), (None, None));
+    }
+
+    /// Codex and Copilot report their state as well: read until hooks tell.
+    #[test]
+    fn a_report_stands_in_for_hooks_until_they_tell() {
+        use crate::features::worktrees::AgentState;
+        for p in [
+            &gf_agent::provider::CODEX,
+            gf_agent::provider::find("copilot").expect("Copilot"),
+        ] {
+            let (mut state, ids) = three_shells();
+            let report = |state: ProgramState| {
+                Some(ProgramStatus {
+                    state,
+                    title: None,
+                    message: None,
+                })
+            };
+            let program = Foreground::Program(Some(p.programs[0].into()));
+            state.sessions[0].set_foreground(program);
+            for (said, shown) in [
+                (ProgramState::Idle, AgentState::Waiting),
+                (ProgramState::Working, AgentState::Working),
+                (
+                    ProgramState::Blocked(Some(BlockedOn::Permission)),
+                    AgentState::Asking,
+                ),
+                (ProgramState::Done, AgentState::Done),
+            ] {
+                let s = &mut state.sessions[0];
+                assert_eq!(s.take_status(report(said)), None);
+                let card = s.agent_card(&[]).expect("a card, not connected");
+                assert_eq!(card.state, shown, "{}", p.key);
+            }
+
+            state.show_session(ids[0], p.key, "one");
+            let s = &mut state.sessions[0];
+            let working = report(ProgramState::Working);
+            assert_eq!(s.take_status(working.clone()), None, "hooks tell");
+            assert!(s.reporter().is_none());
+            assert_eq!(s.status, working, "known once the hooks end");
+        }
+    }
+
+    #[test]
+    fn a_line_shows_how_its_last_command_ended() {
+        let (mut state, _) = three_shells();
+        let program = |name: &str| Foreground::Program(Some(name.into()));
+        let ended = |number, exit, secs| {
+            Some(iced_term::Ended {
+                number,
+                exit: Some(exit),
+                took: Some(Duration::from_secs(secs)),
+            })
+        };
+        let s = &mut state.sessions[0];
+        s.set_foreground(Foreground::Shell);
+        assert_eq!((s.outcome(), s.command_hint()), (None, None));
+
+        s.set_foreground(program("cargo"));
+        assert!(
+            s.command_hint()
+                .expect("runs")
+                .starts_with("cargo · running for")
+        );
+        s.set_foreground(Foreground::Shell);
+        assert!(s.take_command(ended(1, 101, 72)));
+        assert!(!s.take_command(ended(1, 101, 72)), "told before");
+        assert_eq!(s.outcome(), Some(Outcome::Failed));
+        assert_eq!(s.command_took(), Some(Duration::from_secs(72)));
+        let hint = s.command_hint().expect("ended");
+        assert_eq!(hint, "cargo · failed (exit 101) after 1m12s");
+
+        // `cargo test; (exit 1)`: the shell's own part has no name.
+        let shell = s.shell.clone();
+        s.set_foreground(program("cargo"));
+        s.set_foreground(program(&shell));
+        assert_eq!(s.ran.as_ref().and_then(|r| r.0.as_deref()), Some("cargo"));
+        s.set_foreground(Foreground::Shell);
+
+        // The next one takes its place, also when too short to be seen.
+        s.set_foreground(program("cargo"));
+        assert_eq!(s.outcome(), None);
+        s.set_foreground(Foreground::Shell);
+        for (number, exit, secs, outcome) in [
+            (2, 0, 8, Some(Outcome::Done)),
+            (3, 0, 1, None),
+            (4, 1, 0, Some(Outcome::Failed)),
+            (5, 130, 90, None),
+            // `q` in the pager of `git log`.
+            (6, 141, 90, None),
+        ] {
+            s.take_command(ended(number, exit, secs));
+            assert_eq!(s.outcome(), outcome, "command {number}");
+        }
+
+        // Done is news until looked at; failed is how the shell stands.
+        for (number, exit, after) in [(7, 0, None), (8, 2, Some(Outcome::Failed))] {
+            let id = state.sessions[0].id;
+            state.sessions[0].take_command(ended(number, exit, 8));
+            assert!(state.sessions[0].outcome().is_some());
+            state.show(true);
+            let _ = state.select::<()>(id);
+            state.seen();
+            assert_eq!(state.sessions[0].outcome(), after, "command {number}");
+        }
+    }
+
+    /// gf sees the end of the first together with the next in front.
+    #[test]
+    fn a_command_typed_while_another_runs_keeps_its_own_name() {
+        let program = |name: &str| Foreground::Program(Some(name.into()));
+        let ended = |number, exit| {
+            Some(iced_term::Ended {
+                number,
+                exit: Some(exit),
+                took: Some(Duration::from_secs(9)),
+            })
+        };
+        for next in ["cargo", "npm"] {
+            let (mut state, _) = three_shells();
+            let s = &mut state.sessions[0];
+            s.take(None, Foreground::Shell);
+            s.take(None, program("cargo"));
+            s.take(ended(1, 0), program(next));
+            assert_eq!(s.outcome(), None, "the next one runs");
+            let hint = s.command_hint().expect("runs");
+            assert!(hint.starts_with(&format!("{next} · running")), "{hint}");
+            s.take(ended(2, 1), Foreground::Shell);
+            let hint = s.command_hint().expect("ended");
+            assert_eq!(hint, format!("{next} · failed (exit 1) after 9.0s"));
+        }
     }
 
     /// Three shells running Codex in these folders, Return pressed so many

@@ -232,6 +232,7 @@ impl App {
                 &self.settings,
                 &self.state.layout,
                 socket,
+                &self.paths,
             );
             if let Some(role) = role {
                 tab.terminal.give_role(role);
