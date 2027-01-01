@@ -3044,7 +3044,9 @@ impl State {
                 return None;
             }
             BackendCommand::ProcessAlacrittyEvent(
-                AlacrittyEvent::Exit | AlacrittyEvent::PtyWrite(_),
+                AlacrittyEvent::Exit
+                | AlacrittyEvent::PtyWrite(_)
+                | AlacrittyEvent::ColorRequest(..),
             ) => {}
             BackendCommand::ProcessAlacrittyEvent(_) => return None,
             // Only route terminal input and output; gf owns external navigation.
@@ -3229,6 +3231,14 @@ fn palette(t: &Tokens) -> ColorPalette {
         format!("#{r:02x}{g:02x}{b:02x}")
     };
     let a = t.ansi;
+    // The white of a light theme is its background. A program that fills
+    // with white (a status bar) has to show, and text in it is darkened as
+    // it is drawn (`iced_term`'s `contrast`).
+    let (white, bright_white) = if t.dark {
+        (a.white, a.white)
+    } else {
+        (t.border, t.surface)
+    };
     ColorPalette {
         foreground: hex(t.fg),
         background: hex(t.bg),
@@ -3255,9 +3265,9 @@ fn palette(t: &Tokens) -> ColorPalette {
         cyan: hex(a.cyan),
         bright_cyan: hex(a.cyan),
         dim_cyan: hex(a.cyan),
-        white: hex(a.white),
-        bright_white: hex(a.white),
-        dim_white: hex(a.white),
+        white: hex(white),
+        bright_white: hex(bright_white),
+        dim_white: hex(white),
     }
 }
 

@@ -97,6 +97,22 @@ impl Theme {
         }
     }
 
+    /// gf patch: the color a program asks for by its place in the terminal's
+    /// color table (OSC 4, 10, 11 and 12).
+    pub(crate) fn requested(&self, index: usize) -> Option<ansi::Rgb> {
+        const FOREGROUND: usize = NamedColor::Foreground as usize;
+        const BACKGROUND: usize = NamedColor::Background as usize;
+        const CURSOR: usize = NamedColor::Cursor as usize;
+        let color = match index {
+            // The cursor is the cell under it with its colors swapped.
+            FOREGROUND | CURSOR => ansi::Color::Named(NamedColor::Foreground),
+            BACKGROUND => ansi::Color::Named(NamedColor::Background),
+            _ => ansi::Color::Indexed(u8::try_from(index).ok()?),
+        };
+        let [r, g, b, _] = self.get_color(color).into_rgba8();
+        Some(ansi::Rgb { r, g, b })
+    }
+
     pub fn get_color(&self, c: ansi::Color) -> Color {
         match c {
             ansi::Color::Spec(rgb) => Color::from_rgb8(rgb.r, rgb.g, rgb.b),
@@ -263,6 +279,18 @@ mod tests {
     #[test]
     fn hex_to_color_non_valid_hex_string() {
         assert!(hex_to_color("#KKLLOO").is_err());
+    }
+
+    #[test]
+    fn programs_are_told_the_colors_drawn() {
+        let theme = Theme::default();
+        let rgb = |r, g, b| Some(ansi::Rgb { r, g, b });
+        assert_eq!(theme.requested(1), rgb(0xac, 0x42, 0x42));
+        assert_eq!(theme.requested(231), rgb(255, 255, 255));
+        assert_eq!(theme.requested(256), rgb(0xd8, 0xd8, 0xd8));
+        assert_eq!(theme.requested(257), rgb(0x18, 0x18, 0x18));
+        assert_eq!(theme.requested(258), theme.requested(256));
+        assert_eq!(theme.requested(259), None);
     }
 
     #[test]

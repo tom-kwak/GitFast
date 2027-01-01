@@ -11887,6 +11887,49 @@ fn shots_of_terminal_find() {
     });
 }
 
+/// A program that asks for the background to pick its colors is told the
+/// theme's.
+#[cfg(target_os = "macos")]
+#[test]
+fn a_program_learns_the_background_of_the_theme() {
+    let runtime = tokio::runtime::Runtime::new().expect("runtime");
+    let _entered = runtime.enter();
+    pollster::block_on(async {
+        let mut ui = Ui::open().await;
+        ui.app.set_theme("light");
+        let _ = ui.send(Message::Key(Shortcut::ToggleTerminal)).await;
+        let line = "printf '\\e]11;?\\a'; IFS= read -rs -t 5 -d $'\\a' bg; echo \"got ${bg#*;}\"";
+        shell_prints(&mut ui, line, "got rgb:fafa/f9f9/f5f5").await;
+    });
+}
+
+/// Draws the colors programs print: the 16 of the palette as text and as
+/// backgrounds, faint, 256-color and true-color text.
+/// `GF_SHOT_DIR=<dir> cargo test -p gf-app -- --ignored shots_of_terminal_colors`.
+#[cfg(target_os = "macos")]
+#[test]
+#[ignore = "writes screenshots; run by hand"]
+fn shots_of_terminal_colors() {
+    let Some(dir) = std::env::var_os("GF_SHOT_DIR") else {
+        return;
+    };
+    let dir = std::path::PathBuf::from(dir);
+    std::fs::create_dir_all(&dir).expect("shot dir");
+    let runtime = tokio::runtime::Runtime::new().expect("runtime");
+    let _entered = runtime.enter();
+    pollster::block_on(async {
+        for theme in ["light", "modern-light", "studio-light", "studio-dark"] {
+            let mut ui = Ui::open().await;
+            ui.app.set_theme(theme);
+            let _ = ui.send(Message::Key(Shortcut::ToggleTerminal)).await;
+            let line = "clear; for i in {0..15}; do printf \"\\e[38;5;${i}mtext $i\\e[0m \\e[2;38;5;${i}mfaint\\e[0m \\e[48;5;${i}m on it \\e[0m \\e[7;38;5;${i}m inverse \\e[0m \\e[1;38;5;${i}mbold\\e[0m\\n\"; done; for i in {16..255}; do printf \"\\e[38;5;${i}m%4d\\e[0m\" $i; (( (i - 15) % 24 )) || echo; done; printf '\\e[38;2;255;255;150mtrue color\\e[0m ── ██ \\e[30;47m black on white \\e[0m\\n'; echo fin''ished";
+            shell_prints(&mut ui, line, "finished").await;
+            ui.settle();
+            ui.shoot(&dir, &format!("{theme}-terminal-colors"));
+        }
+    });
+}
+
 /// Draws an image a program sent to its shell, whole and with its top
 /// scrolled out, and the cells of one that never came.
 /// `GF_SHOT_DIR=<dir> cargo test -p gf-app -- --ignored shots_of_terminal_images`.
