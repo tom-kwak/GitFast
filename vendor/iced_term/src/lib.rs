@@ -4,6 +4,7 @@ pub mod bindings;
 pub mod settings;
 
 mod backend;
+mod contrast;
 mod find;
 mod font;
 mod graphics;

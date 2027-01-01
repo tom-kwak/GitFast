@@ -268,6 +268,18 @@ impl Terminal {
             Command::AddBindings(bindings) => {
                 self.bindings.add_bindings(bindings);
             },
+            // gf patch: programs ask for the background to pick colors for a
+            // light or a dark screen; only the theme knows it.
+            Command::ProxyToBackend(backend::Command::ProcessAlacrittyEvent(
+                AlacrittyEvent::ColorRequest(index, reply),
+            )) => {
+                if let Some(color) = self.theme.requested(index) {
+                    let reply = AlacrittyEvent::PtyWrite(reply(color));
+                    action = self
+                        .backend
+                        .handle(backend::Command::ProcessAlacrittyEvent(reply));
+                }
+            },
             Command::ProxyToBackend(cmd) => {
                 action = self.backend.handle(cmd);
             },
