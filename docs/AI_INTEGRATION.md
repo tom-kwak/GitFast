@@ -252,7 +252,7 @@ Windows 실기에서 hook이 named pipe를 거쳐 카드까지 오는지, Copilo
 |---|---|---|
 | Claude | 줄마다의 `message.usage`, `<세션>/subagents/**`의 토큰 | 한 메시지가 여러 줄에 같은 `usage`로 나오므로 메시지 ID로 한 번만 셉니다. 세션을 이어가면 예전 메시지의 사본이 합계만 0으로 비워져 다시 적힙니다(`cache_creation`은 남음). 사본은 건너뜁니다 |
 | Codex | `token_count`의 누적 합, 모델은 `turn_context` | 같은 합이 다시 오므로 차이만 셉니다. 서브 에이전트는 다른 rollout 파일이라 빠집니다 |
-| Copilot | 시간만 | 사용량은 끝낼 때에야 적힙니다. hook 줄은 턴 사이에도 오므로 시간에 넣지 않습니다 |
+| Copilot | `session.usage_record`의 토큰과 모델, 끝낼 때의 `accountingSnapshot` | 종료 합계는 그전 호출 기록을 대체합니다. 세션을 이어가면 그 뒤 기록부터 다시 셉니다. hook 줄은 턴 사이에도 오므로 시간에 넣지 않습니다 |
 | Antigravity | 없음 | 대화가 데이터베이스입니다 |
 
 - 외부 세션은 gf에서 프롬프트를 받기 전까지 읽지 않습니다.
