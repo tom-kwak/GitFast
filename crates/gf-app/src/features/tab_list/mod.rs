@@ -1,34 +1,36 @@
-//! The tab dropdown: every open tab in one list under `▾ N tabs` at the
-//! right of the tab bar (⌘P), for picking among many tabs without
-//! hunting along the strip.
+//! Every tab in one list (⌘P), for picking among more than the tab bar has
+//! room for. `▾ N tabs` at its right opens it too, while tabs are cut off.
 //!
 //! ```text
-//!                                   ┌────────────────────────────────────────┐
-//!                                   │ ❯ ord                                   │
-//!                                   │ ▸ 4  order-svc   ⎇ feature/x  ~/w/order × │
-//!                                   │   7  ord-batch   ⎇ main       ~/w/ord-b × │
-//!                                   └────────────────────────────────────────┘
+//!                       ┌──────────────────────────────────────┐
+//!                       │ ❯ filter tabs                        │
+//!                       │ ● ⌘1 order-svc     ~/w/order         │
+//!                       │ ▸ ⌘2 billing       ~/w/billing     × │
+//!                       └──────────────────────────────────────┘
 //! ```
 //!
+//! - A row is a project, as a tab is. Which of its worktrees to show is
+//!   chosen on the tab; a project is gone to where its tab goes.
 //! - Typing filters (fuzzy on the name, then the path).
-//! - ↑/↓, PgUp/PgDn move, ⏎ or a click switches, ⌘W or `×` closes that
-//!   tab, Esc clears the filter then closes, a click outside closes.
+//! - ↑/↓, PgUp/PgDn move, ⏎ or a click switches, ⌘W or `×` closes the
+//!   project, Esc clears the filter then closes, a click outside closes.
 
 use iced::widget::{Column, button, container, mouse_area, row, stack, text_input};
 use iced::{Color, Element, Length, Padding, mouse};
 
+use crate::features::tabs::{self, Project};
 use crate::repo_tab::RepoTab;
 use crate::theme::{Tokens, style};
 use crate::widgets::fuzzy::{self, fuzzy};
 use crate::widgets::withhold::withhold;
-use crate::widgets::{self, colored, dim, format};
+use crate::widgets::{self, colored, dim, format, trailing};
 
 pub const FILTER_ID: &str = "gf-tab-list-filter";
 
 /// Rows shown at once; more scroll.
 const ROWS: usize = 14;
 
-/// What the list matches a tab on.
+/// What the list matches a project on.
 #[derive(Debug, Clone)]
 pub struct Key {
     pub name: String,
@@ -36,10 +38,11 @@ pub struct Key {
 }
 
 impl Key {
+    /// Of the project `tab` is a worktree of.
     pub fn of(tab: &RepoTab) -> Self {
         Self {
-            name: tab.name(),
-            path: format::tilde(tab.repo.cwd()),
+            name: tabs::project_name(tab),
+            path: format::tilde(tabs::project_folder(tab)),
         }
     }
 }
@@ -47,15 +50,15 @@ impl Key {
 #[derive(Debug, Clone)]
 pub enum Message {
     Filter(String),
-    /// Switch to this tab (index into the tabs).
+    /// Goes to the project at this position in the tab bar.
     Pick(usize),
-    /// Close this tab.
-    CloseTab(usize),
+    /// Closes the project at this position, with all its worktrees.
+    Close(usize),
     Scroll(mouse::ScrollDelta),
     Dismiss,
 }
 
-/// A row: the tab index and the matched characters of its name.
+/// A row: the position in the tab bar and the matched characters of the name.
 #[derive(Debug, Clone, PartialEq)]
 struct Hit {
     tab: usize,
@@ -89,6 +92,15 @@ impl State {
     pub fn refilter(&mut self, keys: &[Key]) {
         self.hits = matches(keys, &self.filter);
         self.selected = self.selected.min(self.hits.len().saturating_sub(1));
+        self.reveal();
+    }
+
+    /// A tab was opened at the end: the highlight stays on the same one.
+    pub fn added(&mut self, keys: &[Key]) {
+        let on = self.selected();
+        self.hits = matches(keys, &self.filter);
+        let row = self.hits.iter().position(|h| Some(h.tab) == on);
+        self.selected = row.unwrap_or(0);
         self.reveal();
     }
 
@@ -166,6 +178,7 @@ impl State {
         &'a self,
         t: &'a Tokens,
         tabs: &'a [RepoTab],
+        projects: &[Project],
         active: usize,
         above: f32,
     ) -> Element<'a, Message> {
@@ -187,10 +200,12 @@ impl State {
 
         let mut list = Column::new().spacing(1);
         for (k, hit) in self.hits.iter().enumerate().skip(self.first).take(ROWS) {
-            let Some(tab) = tabs.get(hit.tab) else {
+            let Some(project) = projects.get(hit.tab) else {
                 continue;
             };
-            list = list.push(self.row(t, tab, hit, k == self.selected, hit.tab == active));
+            let here = project.trees.contains(&active);
+            let tab = &tabs[project.shown];
+            list = list.push(row_of(t, tab, hit, k == self.selected, here));
         }
         let list: Element<'a, Message> = if self.hits.is_empty() {
             widgets::empty_hint(t, "no tab matches")
@@ -208,12 +223,12 @@ impl State {
         } else {
             String::new()
         };
-        let footer = dim(t, format!("{range}↑↓ move · ⏎ switch · ⌘W close tab · esc"));
+        let footer = dim(t, format!("{range}↑↓ move · ⏎ switch · ⌘W close · esc"));
 
         let panel = container(column_of(vec![filter.into(), list, footer.into()]))
             .padding(Padding::from([t.gap(6.0), t.gap(8.0)]))
             .width(Length::Fill)
-            .max_width(t.cols(96))
+            .max_width(t.cols(72))
             .style(style::tooltip(t));
         // Just under the tab bar, its right edge under the `▾ N tabs`
         // button (left of `[ + open ⌘O ]` at the far right).
@@ -239,73 +254,56 @@ impl State {
         .on_right_press(Message::Dismiss);
         stack![backdrop, placed].into()
     }
+}
 
-    fn row<'a>(
-        &self,
-        t: &'a Tokens,
-        tab: &'a RepoTab,
-        hit: &Hit,
-        selected: bool,
-        active: bool,
-    ) -> Element<'a, Message> {
-        let shown = format::truncate(&tab.name(), 26);
-        let name = widgets::marked_name(t, &shown, &hit.marks, t.ref_name(t.branch()));
-        let number = if hit.tab < 9 {
-            format!("⌘{}", hit.tab + 1)
-        } else {
-            format!("{:>2}", hit.tab + 1)
-        };
-        let line = row![
-            widgets::pointer_mark(t, selected),
-            colored(t, if active { "●" } else { " " }, t.accent())
-                .width(Length::Fixed(t.char_width())),
-            dim(t, number).width(Length::Fixed(t.cols(3))),
-            container(name).width(Length::Fixed(t.cols(27))),
-            container(tab.head_label().map(|h| {
-                let head = format!("⎇ {}", format::truncate(&h, 20));
-                widgets::icon_text(t, &head, t.font_size, t.head(), Some(t.head()))
-            }))
-            .width(Length::Fixed(t.cols(23))),
-            dim(
-                t,
-                format::truncate_front(&format::tilde(tab.repo.cwd()), 34)
-            )
+fn row_of<'a>(
+    t: &'a Tokens,
+    tab: &RepoTab,
+    hit: &Hit,
+    selected: bool,
+    here: bool,
+) -> Element<'a, Message> {
+    let name = format::truncate(&tabs::project_name(tab), 26);
+    let name = widgets::marked_name(t, &name, &hit.marks, t.ref_name(t.branch()));
+    let number = match hit.tab {
+        i @ 0..9 => format!("⌘{}", i + 1),
+        _ => String::new(),
+    };
+    let path = format::tilde(tabs::project_folder(tab));
+    let line = row![
+        widgets::pointer_mark(t, selected),
+        colored(t, if here { "●" } else { " " }, t.accent()).width(Length::Fixed(t.char_width())),
+        dim(t, number).width(Length::Fixed(t.cols(3))),
+        container(name).width(Length::Fixed(t.cols(27))),
+        dim(t, format::truncate_front(&path, 30))
             .width(Length::Fill)
             .wrapping(iced::widget::text::Wrapping::None),
-        ]
-        .spacing(6)
-        .align_y(iced::Alignment::Center);
-        let pick = button(line)
-            .width(Length::Fill)
-            .padding(t.pad(2.0, 4.0))
-            .style(style::row_button(t, selected))
-            .on_press(Message::Pick(hit.tab));
-        let close = widgets::tip(
-            t,
-            button(widgets::close_mark(t, t.dim))
-                .padding(t.pad(2.0, 6.0))
-                .style(style::row_button(t, selected))
-                .on_press(Message::CloseTab(hit.tab)),
-            "close this tab".into(),
-        );
-        row![pick, close].spacing(1).into()
-    }
+        trailing::close_room(t),
+    ]
+    .spacing(6)
+    .align_y(iced::Alignment::Center);
+    let pick = button(line)
+        .width(Length::Fill)
+        .padding(t.pad(2.0, 4.0))
+        .style(style::row_button(t, selected))
+        .on_press(Message::Pick(hit.tab));
+    let hint = "close this project · its folders and branches stay";
+    trailing::closable(t, pick, selected, hint, Message::Close(hit.tab))
 }
 
 fn column_of(items: Vec<Element<'_, Message>>) -> Column<'_, Message> {
     Column::with_children(items).spacing(6)
 }
 
-/// Tabs matching `filter`: all in tab order when empty; otherwise name
-/// matches first (best first), then tabs whose path matches.
+/// Projects matching `filter`: all in tab order when empty; otherwise those
+/// whose name matches first (best first), then by path.
 fn matches(keys: &[Key], filter: &str) -> Vec<Hit> {
+    let all = |tab| Hit {
+        tab,
+        marks: Vec::new(),
+    };
     if filter.trim().is_empty() {
-        return (0..keys.len())
-            .map(|tab| Hit {
-                tab,
-                marks: Vec::new(),
-            })
-            .collect();
+        return (0..keys.len()).map(all).collect();
     }
     let mut scored: Vec<(i32, Hit)> = keys
         .iter()
@@ -314,15 +312,7 @@ fn matches(keys: &[Key], filter: &str) -> Vec<Hit> {
             if let Some((score, marks)) = fuzzy(filter, &k.name) {
                 return Some((score + fuzzy::RANK, Hit { tab, marks }));
             }
-            fuzzy(filter, &k.path).map(|(score, _)| {
-                (
-                    score,
-                    Hit {
-                        tab,
-                        marks: Vec::new(),
-                    },
-                )
-            })
+            fuzzy(filter, &k.path).map(|(score, _)| (score, all(tab)))
         })
         .collect();
     scored.sort_by_key(|(score, _)| std::cmp::Reverse(*score));
@@ -393,6 +383,18 @@ mod tests {
         assert_eq!(s.selected(), Some(29));
         s.move_by(-100);
         assert_eq!((s.selected(), s.first), (Some(0), 0));
+    }
+
+    #[test]
+    fn a_tab_opened_meanwhile_keeps_the_highlight_on_the_same_tab() {
+        let mut k = keys(&["site", "docs", "gf"]);
+        k[0].path = "~/gf/site".into();
+        let mut s = State::new(&k[..2], 0);
+        s.set_filter("gf".into(), &k[..2]);
+        // The new one matches by name, so it comes above.
+        s.added(&k);
+        assert_eq!(tabs_of(&s), [2, 0]);
+        assert_eq!(s.selected(), Some(0));
     }
 
     #[test]

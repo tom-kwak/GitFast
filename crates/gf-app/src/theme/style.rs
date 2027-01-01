@@ -456,6 +456,16 @@ pub fn side_row_colors(t: &Tokens, selected: bool) -> (Color, Color) {
     (resting, hover_color(t, t.surface))
 }
 
+/// The same in a list that floats over the window ([`tooltip`]).
+pub fn floating_row_colors(t: &Tokens, selected: bool) -> (Color, Color) {
+    let resting = if selected {
+        t.selection
+    } else {
+        floating_color(t)
+    };
+    (resting, hover_color(t, t.surface))
+}
+
 /// A full-width list row: highlighted when selected or hovered.
 pub fn row_button(
     t: &Tokens,
@@ -577,17 +587,20 @@ pub fn tab(t: &Tokens, active: bool) -> impl Fn(&Theme, button::Status) -> butto
     }
 }
 
-/// The `×` inside a [`tab`]: no fill of its own until the pointer is on it,
-/// then a fill that shows on the tab around it.
-pub fn tab_close(
+/// A button inside a [`tab`] (its `×`, its `▾`): no fill of its own until the
+/// pointer is on it or what it opens is `open`, then a fill that shows on the
+/// tab around it.
+pub fn tab_part(
     t: &Tokens,
     active: bool,
+    open: bool,
 ) -> impl Fn(&Theme, button::Status) -> button::Style + '_ {
     let around = tab(t, active);
     move |theme, status| {
         let amount = match status {
             button::Status::Hovered => 0.15,
             button::Status::Pressed => 0.25,
+            button::Status::Active | button::Status::Disabled if open => 0.15,
             button::Status::Active | button::Status::Disabled => {
                 return button::Style {
                     background: None,

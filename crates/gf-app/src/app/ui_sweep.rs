@@ -4075,12 +4075,22 @@ async fn linked_from_feature(folder: &std::path::Path) -> Ui {
     ui
 }
 
+/// The first tab has this project's name, and right after it a branch that
+/// starts with `head`.
+fn first_tab_reads(ui: &Ui, project: &str, head: &str) -> bool {
+    let name = format!("1:{project}");
+    let targets = ui.targets();
+    targets
+        .windows(2)
+        .any(|pair| pair[0].label == name && pair[1].label.starts_with(head))
+}
+
 #[tokio::test]
 async fn a_linked_worktree_looks_at_its_base_detached_instead_of_taking_it() {
     let folder = tempfile::tempdir().expect("worktree parent");
     let mut ui = linked_from_feature(folder.path()).await;
     let project = ui.app.tabs[0].name();
-    assert!(ui.shows(&format!("2:{project} ⎇ work")));
+    assert!(first_tab_reads(&ui, &project, "⎇ work"));
     let _ = ui
         .send(Message::Sidebar(sidebar::Message::Select(
             sidebar::Selection::Ref("refs/heads/feature".into()),
@@ -4106,7 +4116,7 @@ async fn a_linked_worktree_looks_at_its_base_detached_instead_of_taking_it() {
         head(&["rev-parse", "HEAD"]),
         head(&["rev-parse", "feature"])
     );
-    assert!(ui.shows(&format!("2:{project} ⎇ HEAD@")));
+    assert!(first_tab_reads(&ui, &project, "⎇ HEAD@"));
     // `feature` stays free for the main tree.
     let _ = ui.fixture.repo.git(&["switch", "-q", "feature"]);
 }
@@ -4176,7 +4186,7 @@ async fn a_linked_worktree_asks_before_it_leaves_its_branch() {
     let _ = ui.send(Message::Dialog(dialog::Message::Submit)).await;
     assert_eq!(linked_branch(&ui, folder.path()), "other");
     let project = ui.app.tabs[0].name();
-    assert!(ui.shows(&format!("2:{project} ⎇ other")));
+    assert!(first_tab_reads(&ui, &project, "⎇ other"));
 }
 
 #[tokio::test]
@@ -4986,9 +4996,7 @@ async fn new_worktree_goes_beside_the_repository_and_opens_in_a_tab() {
         .join("agent-one");
     assert!(expected.exists(), "{} was created", expected.display());
     assert_eq!(ui.app.tabs.len(), 2, "and opened in a tab");
-    let main = ui.app.tabs[0].head_label().expect("main tree's branch");
-    assert!(ui.shows(&format!("1:{name} ⎇ {main}")));
-    assert!(ui.shows(&format!("2:{name} ⎇ agent/one")));
+    assert!(first_tab_reads(&ui, &name, "⎇ agent/one"), "its project's");
     let _ = std::fs::remove_dir_all(expected.parent().expect("root"));
 }
 
@@ -5349,11 +5357,11 @@ async fn the_button_on_a_branch_row_makes_its_worktree_then_goes_to_it() {
         ("main", false, 0),
     ] {
         if close {
-            let _ = ui.send(Message::Key(Shortcut::SelectTab(1))).await;
+            let _ = ui.send(Message::Tabs(tabs::Message::Select(1))).await;
             let _ = ui.send(Message::Key(Shortcut::CloseTab)).await;
             assert_eq!(ui.app.tabs.len(), 1);
         }
-        let _ = ui.send(Message::Key(Shortcut::SelectTab(0))).await;
+        let _ = ui.send(Message::Tabs(tabs::Message::Select(0))).await;
         let _ = ui.send(Message::RefsMode(worktrees::RefsMode::Refs)).await;
         let at = button(&ui, branch);
         let _ = ui.click_at(&at, mouse::Button::Left).await;
@@ -5414,7 +5422,7 @@ async fn a_branch_rows_button_brings_a_card_far_down_into_view() {
     .await;
     // First into a new tab, then to that tab.
     for how in ["opened", "switched to"] {
-        let _ = ui.send(Message::Key(Shortcut::SelectTab(0))).await;
+        let _ = ui.send(Message::Tabs(tabs::Message::Select(0))).await;
         let _ = ui.send(Message::RefsMode(worktrees::RefsMode::Refs)).await;
         let press = sidebar::Message::Worktree("refs/heads/t28".into());
         let _ = ui.send(Message::Sidebar(press)).await;
@@ -5529,7 +5537,7 @@ async fn feat_tree_with_a_commit(file: &str, text: &str) -> (Ui, PathBuf) {
 async fn a_worktree_added_in_one_tab_shows_in_the_tabs_of_the_other_trees() {
     let folder = tempfile::tempdir().expect("worktree parent");
     let mut ui = linked_from_feature(folder.path()).await;
-    let _ = ui.send(Message::Key(Shortcut::SelectTab(0))).await;
+    let _ = ui.send(Message::Tabs(tabs::Message::Select(0))).await;
     let _ = ui
         .send(Message::RefsMode(worktrees::RefsMode::Worktrees))
         .await;
@@ -5552,7 +5560,7 @@ async fn a_worktree_added_in_one_tab_shows_in_the_tabs_of_the_other_trees() {
         !has_extra(&ui, 1),
         "the background tab defers the shared ref load"
     );
-    let _ = ui.send(Message::Key(Shortcut::SelectTab(1))).await;
+    let _ = ui.send(Message::Tabs(tabs::Message::Select(1))).await;
     assert!(ui.app.tabs[1].repo.is_linked_worktree());
     assert!(has_extra(&ui, 1), "the other tree's tab");
 }
@@ -5741,7 +5749,7 @@ async fn update_feat_from_main(rebase: bool) -> (Ui, PathBuf) {
         .repo
         .git(&["-C", &main, "commit", "-qm", "main work"]);
     // Ask from main's tab: the update runs in feat's.
-    let _ = ui.send(Message::Key(Shortcut::SelectTab(0))).await;
+    let _ = ui.send(Message::Tabs(tabs::Message::Select(0))).await;
     assert_eq!(ui.app.active, 0);
     let _ = ui.send(Message::WorktreePoll).await;
     let _ = ui
@@ -10005,7 +10013,7 @@ fn closing_the_terminal_tab_asks_while_a_program_runs() {
 /// Types `sleep 30` into the shell `id` and waits until it holds the
 /// terminal.
 #[cfg(unix)]
-async fn start_sleep(ui: &mut Ui, id: u64) {
+pub(super) async fn start_sleep(ui: &mut Ui, id: u64) {
     use crate::features::terminal::Job;
     let _ = ui
         .send(Message::Terminal(iced_term::Event::BackendCall(
@@ -10055,12 +10063,10 @@ fn closing_a_tab_asks_while_its_terminal_runs_a_program() {
 
         // From the dropdown, which gives way to the question.
         let _ = ui.send(Message::Key(Shortcut::TabList)).await;
-        let _ = ui
-            .send(Message::TabList(tab_list::Message::CloseTab(0)))
-            .await;
+        let _ = ui.send(Message::TabList(tab_list::Message::Close(0))).await;
         assert!(ui.app.tab_list.is_none());
         // The tab moved meanwhile: the answer still closes that one.
-        let _ = ui.app.move_tab(0, 1);
+        let _ = ui.app.move_project(0, 1);
         let _ = ui.click("[ Close ]").await;
         assert_eq!(ui.app.tabs.len(), 1);
         assert!(!ui.app.tabs[0].terminal.owns(shell));

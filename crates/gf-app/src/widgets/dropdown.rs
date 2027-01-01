@@ -220,16 +220,14 @@ struct List<'a, 'b, M> {
 impl<M: Clone> overlay::Overlay<M, iced::Theme, iced::Renderer> for List<'_, '_, M> {
     fn layout(&mut self, renderer: &iced::Renderer, bounds: Size) -> layout::Node {
         let room = (bounds.height - self.position.y).max(0.0);
-        // Kept off the window's edge.
-        let width = self
-            .width
-            .min(bounds.width - self.position.x - 8.0)
-            .max(0.0);
+        // Kept off the window's edge: moved left, then made narrower.
+        let width = self.width.min(bounds.width - 16.0).max(0.0);
+        let x = self.position.x.min(bounds.width - width - 8.0);
         let limits = layout::Limits::new(Size::new(width, 0.0), Size::new(width, room));
         self.list
             .as_widget_mut()
             .layout(self.tree, renderer, &limits)
-            .translate(Vector::new(self.position.x, self.position.y))
+            .translate(Vector::new(x, self.position.y))
     }
 
     fn operate(

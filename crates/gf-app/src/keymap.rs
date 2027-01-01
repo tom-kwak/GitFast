@@ -222,7 +222,7 @@ impl Action {
         match self {
             Self::Open => "open or clone a repository",
             Self::TabList => "list all tabs",
-            Self::CloseTab => "close the tab",
+            Self::CloseTab => "close the worktree shown, and the tab with its last one",
             Self::Refresh => "refresh",
             Self::OpenInEditor => "open the repository in your editor",
             Self::FocusPrompt => "go to the gf ❯ prompt",

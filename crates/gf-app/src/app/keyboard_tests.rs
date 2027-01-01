@@ -341,7 +341,7 @@ async fn the_switcher_with_a_single_tab_only_says_so() {
     let _ = ui.send(Message::Modifiers(keyboard::Modifiers::CTRL)).await;
     chord(&mut ui, Shortcut::CycleTab { back: false }).await;
     assert!(ui.app.switcher.is_none());
-    assert!(ui.flash().contains("only one tab"), "{}", ui.flash());
+    assert!(ui.flash().contains("nothing else"), "{}", ui.flash());
 }
 
 #[tokio::test]
