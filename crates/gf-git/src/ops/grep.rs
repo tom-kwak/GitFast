@@ -3,7 +3,7 @@
 //! and binary files left out. A bare repository has no files on disk, so
 //! its `HEAD` tree is searched instead.
 
-use std::path::PathBuf;
+use std::path::{Path, PathBuf};
 
 use gf_core::{GfError, Result};
 use tokio::sync::mpsc;
@@ -116,6 +116,27 @@ pub struct FileList {
     pub files: Vec<PathBuf>,
     /// There are more files than were listed.
     pub truncated: bool,
+}
+
+/// What the ignore rules keep out of [`FileList`].
+#[derive(Debug, Clone, Default, PartialEq, Eq)]
+pub struct IgnoredFiles {
+    /// Ignored files in folders that are not ignored as a whole.
+    pub files: Vec<PathBuf>,
+    /// Folders ignored as a whole. What is in them is not listed: a build
+    /// output can hold more files than the repository.
+    pub folders: Vec<PathBuf>,
+}
+
+fn parse_ignored(out: &[u8]) -> IgnoredFiles {
+    let mut ignored = IgnoredFiles::default();
+    for record in split_records(out, 0).take(FILE_LIST_LIMIT) {
+        match record.strip_suffix(b"/") {
+            Some(folder) => ignored.folders.push(bytes_to_path(folder)),
+            None => ignored.files.push(bytes_to_path(record)),
+        }
+    }
+    ignored
 }
 
 /// Parses `git grep -z -n --column` output: `path\0line\0column\0text\n`.
@@ -240,6 +261,49 @@ impl CliBackend {
             files,
             truncated: read > FILE_LIST_LIMIT,
         })
+    }
+
+    /// The untracked files the ignore rules leave out of
+    /// [`Self::searched_files`]; none in a bare repository.
+    pub(crate) async fn ignored_files(&self) -> Result<IgnoredFiles> {
+        if self.handle().is_bare() {
+            return Ok(IgnoredFiles::default());
+        }
+        let cmd = self
+            .command([
+                "ls-files",
+                "-z",
+                "--others",
+                "--ignored",
+                "--exclude-standard",
+                "--directory",
+            ])
+            .read_only();
+        let options = RunOptions {
+            line_limit: Some(LineLimit {
+                lines: FILE_LIST_LIMIT,
+                line_bytes: 4096,
+                separator: 0,
+            }),
+            ..RunOptions::default()
+        };
+        let out = self.runner().run_with(&cmd, options).await?;
+        Ok(parse_ignored(&out.stdout))
+    }
+
+    /// Whether the ignore rules leave `path` out. A tracked file is not.
+    pub(crate) async fn is_ignored(&self, path: &Path) -> Result<bool> {
+        let cmd = self
+            .command(["check-ignore", "-q", "--"])
+            .arg(path)
+            .read_only()
+            .allow_failure();
+        let out = self.runner().run_with(&cmd, RunOptions::default()).await?;
+        match out.exit_code {
+            Some(0) => Ok(true),
+            Some(1) => Ok(false),
+            _ => Err(GfError::Other(out.stderr.trim().to_owned())),
+        }
     }
 
     /// Lines of the working tree's files (`HEAD` in a bare repository) that

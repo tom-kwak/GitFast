@@ -1564,3 +1564,35 @@ async fn a_conflicted_file_that_is_gone_is_not_listed() {
     assert!(ui.shows("kept.rs"));
     assert!(!ui.shows("gone.rs"));
 }
+
+#[tokio::test]
+async fn ignored_files_are_listed_and_saved_without_a_copy() {
+    let mut ui = Ui::open_with(|repo| {
+        std::fs::create_dir_all(repo.path().join("out/sub")).expect("folders");
+        repo.write(".gitignore", "*.env\nout/\n");
+        repo.write("local.env", "KEY=1\n");
+        repo.write("out/sub/built.txt", "built\n");
+    })
+    .await;
+    let _ = ui.send(Message::Key(Shortcut::New)).await;
+    let _ = ui.click("files").await;
+    assert!(ui.shows("local.env") && ui.shows("out/"));
+    let list = state(&ui).current_list().expect("read");
+    let searched = |name: &str| list.files.iter().any(|f| f.ends_with(name));
+    assert!(!searched("local.env") && !searched("built.txt"));
+
+    // An ignored folder is read only once it is unfolded.
+    assert_eq!(state(&ui).lists("out/sub".as_ref()), Some(false));
+    let _ = ui.click("out/").await;
+    assert!(ui.shows("sub/"));
+    let _ = ui.click("sub/").await;
+    let _ = ui.click("built.txt").await;
+    assert_eq!(text(&mut ui), "built\n");
+
+    select(&mut ui, "local.env").await;
+    send(&mut ui, Files::Viewer(Code::StartEdit)).await;
+    typed(&mut ui, "NEW=2\n").await;
+    chord(&mut ui, Shortcut::Save).await;
+    assert_eq!(on_disk(&ui, "local.env"), "NEW=2\nKEY=1\n");
+    assert!(ui.app.tabs[0].undo.undo.is_empty(), "no copy of it is kept");
+}

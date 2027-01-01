@@ -26,6 +26,7 @@ pub enum Row {
         depth: usize,
         count: usize,
         end: usize,
+        ignored: bool,
     },
     File {
         index: usize,
@@ -38,6 +39,7 @@ struct Directory {
     folders: BTreeMap<OsString, Self>,
     files: BTreeMap<OsString, Vec<usize>>,
     count: usize,
+    ignored: bool,
 }
 
 impl Directory {
@@ -46,7 +48,12 @@ impl Directory {
             let path = parent.join(&name);
             let mut label = PathBuf::from(name);
             // Consecutive folders with no file rows or branches share one row.
-            while directory.files.is_empty() && directory.folders.len() == 1 {
+            // An ignored folder keeps its own row: it is read when unfolded.
+            while directory.files.is_empty()
+                && directory.folders.len() == 1
+                && !directory.ignored
+                && !directory.folders.values().any(|child| child.ignored)
+            {
                 let Some((child, nested)) = directory.folders.pop_first() else {
                     break;
                 };
@@ -61,6 +68,7 @@ impl Directory {
                 depth,
                 count: directory.count,
                 end: 0,
+                ignored: directory.ignored,
             });
             directory.flatten(&child_parent, depth + 1, rows);
             let end = rows.len();
@@ -80,13 +88,30 @@ impl Directory {
 impl Tree {
     /// File indices still refer to the original list, even after sorting.
     pub fn new<'a>(files: impl IntoIterator<Item = (usize, &'a Path)>) -> Self {
+        let files = files.into_iter().map(|(index, path)| (index, path, false));
+        Self::with_ignored(files, [])
+    }
+
+    /// `files` say whether they are ignored: folders count the others.
+    /// `folders` are ignored ones, shown even with nothing in them.
+    pub fn with_ignored<'a>(
+        files: impl IntoIterator<Item = (usize, &'a Path, bool)>,
+        folders: impl IntoIterator<Item = &'a Path>,
+    ) -> Self {
         let mut root = Directory::default();
-        for (index, path) in files {
+        for folder in folders {
+            let mut dir = &mut root;
+            for part in folder.components() {
+                dir = dir.folders.entry(part.as_os_str().into()).or_default();
+            }
+            dir.ignored = true;
+        }
+        for (index, path, ignored) in files {
             let mut dir = &mut root;
             if let Some(parent) = path.parent() {
                 for part in parent.components() {
                     dir = dir.folders.entry(part.as_os_str().into()).or_default();
-                    dir.count += 1;
+                    dir.count += usize::from(!ignored);
                 }
             }
             let name = path.file_name().unwrap_or(path.as_os_str());
@@ -339,6 +364,44 @@ pub fn folder<'a, M: Clone + 'a>(
     focused: bool,
     message: M,
 ) -> Element<'a, M> {
+    let name = change.map_or(t.folder(), |code| widgets::change_color(t, code));
+    let keys = "expand or collapse folder ↵ · fold from inside -";
+    let hint = match change {
+        Some('U') => format!("has conflicts · {keys}"),
+        Some('?') => format!("has new files · {keys}"),
+        Some(_) => format!("has changed files · {keys}"),
+        None => keys.to_owned(),
+    };
+    let count = Some(count);
+    folder_row(t, label, name, depth, count, open, focused, hint, message)
+}
+
+/// The row of a folder the ignore rules leave out: dim, and without a
+/// count of what is not read.
+pub fn ignored_folder<'a, M: Clone + 'a>(
+    t: &'a Tokens,
+    label: &Path,
+    depth: usize,
+    open: bool,
+    focused: bool,
+    message: M,
+) -> Element<'a, M> {
+    let hint = "ignored · expand or collapse folder ↵ · fold from inside -".to_owned();
+    folder_row(t, label, t.dim, depth, None, open, focused, hint, message)
+}
+
+#[allow(clippy::too_many_arguments)]
+fn folder_row<'a, M: Clone + 'a>(
+    t: &'a Tokens,
+    label: &Path,
+    name: Color,
+    depth: usize,
+    count: Option<usize>,
+    open: bool,
+    focused: bool,
+    hint: String,
+    message: M,
+) -> Element<'a, M> {
     let arrow = if t.look.line_icons {
         widgets::glyph(t, if open { "▾" } else { "▸" }, t.folder())
     } else {
@@ -353,22 +416,11 @@ pub fn folder<'a, M: Clone + 'a>(
         folder_icon(t, open),
         space().width(Length::Fixed(t.cols(1) * 0.6)),
         // The trailing slash marks a folder even where colors are hard to tell apart.
-        widgets::colored(
-            t,
-            format!("{}/", widgets::format::repo_path(label)),
-            change.map_or(t.folder(), |code| widgets::change_color(t, code))
-        )
-        .wrapping(Wrapping::None),
-        widgets::dim(t, format!(" ({count})")).wrapping(Wrapping::None),
+        widgets::colored(t, format!("{}/", widgets::format::repo_path(label)), name)
+            .wrapping(Wrapping::None),
+        count.map(|count| widgets::dim(t, format!(" ({count})")).wrapping(Wrapping::None)),
     ]
     .align_y(iced::Alignment::Center);
-    let keys = "expand or collapse folder ↵ · fold from inside -";
-    let hint = match change {
-        Some('U') => format!("has conflicts · {keys}"),
-        Some('?') => format!("has new files · {keys}"),
-        Some(_) => format!("has changed files · {keys}"),
-        None => keys.to_owned(),
-    };
     widgets::tip(t, widgets::list_row(t, line, focused, message), hint)
 }
 

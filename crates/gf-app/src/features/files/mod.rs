@@ -16,12 +16,12 @@
 
 mod tabs;
 
-use std::collections::HashSet;
+use std::collections::{BTreeMap, HashSet};
 use std::path::{Path, PathBuf};
 use std::rc::Rc;
 use std::sync::Arc;
 
-use gf_git::{FileList, Repository};
+use gf_git::{FileList, IgnoredFiles, Repository};
 use iced::widget::{column, row, space, text::Wrapping};
 use iced::{Element, Length, Task};
 
@@ -40,23 +40,68 @@ const LIST_ID: &str = "gf-files-tree";
 /// Columns a folder's arrow and icon take: file names start past them.
 const ICON_COLS: usize = 4;
 
-/// The repository's files, in path order, and their folders.
+/// What is directly in an ignored folder.
+#[derive(Debug, Default, PartialEq, Eq)]
+struct Contents {
+    files: Vec<PathBuf>,
+    folders: Vec<PathBuf>,
+}
+
+/// What a [`Listing`] is made of.
+#[derive(Debug, PartialEq, Eq)]
+struct Source {
+    /// Tracked and untracked files: what Find in Files searches too.
+    list: Arc<FileList>,
+    ignored: Arc<IgnoredFiles>,
+    /// The ignored folders that are unfolded, and what is in them.
+    opened: BTreeMap<PathBuf, Contents>,
+}
+
+/// The repository's files, ignored ones too, in path order, and their
+/// folders.
 #[derive(Debug)]
 pub struct Listing {
-    list: Arc<FileList>,
+    source: Source,
+    files: Vec<PathBuf>,
+    /// Of each of `files`, whether it is ignored.
+    ignored: Vec<bool>,
+    ignored_folders: HashSet<PathBuf>,
     tree: Tree,
 }
 
 impl Listing {
-    fn new(list: FileList) -> Self {
-        let tree = Tree::new(list.files.iter().map(PathBuf::as_path).enumerate());
-        let list = Arc::new(list);
-        Self { list, tree }
+    fn new(source: Source) -> Self {
+        let mut all: Vec<(PathBuf, bool)> = Vec::new();
+        all.extend(source.list.files.iter().map(|file| (file.clone(), false)));
+        let opened = source.opened.values();
+        let ignored = source.ignored.files.iter();
+        let ignored = ignored.chain(opened.clone().flat_map(|c| &c.files));
+        all.extend(ignored.map(|file| (file.clone(), true)));
+        all.sort();
+        all.dedup_by(|next, first| next.0 == first.0);
+        let (files, ignored): (Vec<_>, Vec<_>) = all.into_iter().unzip();
+        let ignored_folders: HashSet<PathBuf> = (source.ignored.folders.iter())
+            .chain(opened.flat_map(|c| &c.folders))
+            .cloned()
+            .collect();
+        let tree = Tree::with_ignored(
+            files
+                .iter()
+                .enumerate()
+                .map(|(i, file)| (i, file.as_path(), ignored[i])),
+            ignored_folders.iter().map(PathBuf::as_path),
+        );
+        Self {
+            source,
+            files,
+            ignored,
+            ignored_folders,
+            tree,
+        }
     }
 
     fn index(&self, path: &Path) -> Option<usize> {
-        self.list
-            .files
+        self.files
             .binary_search_by(|file| file.as_path().cmp(path))
             .ok()
     }
@@ -64,15 +109,16 @@ impl Listing {
     /// Whether `path` is listed, or a folder of listed files. The watcher
     /// names only the folder when one is moved away.
     fn has_any(&self, path: &Path) -> bool {
-        let files = &self.list.files;
-        let at = files.partition_point(|file| file.as_path() < path);
-        files.get(at).is_some_and(|file| file.starts_with(path))
+        let at = self.files.partition_point(|file| file.as_path() < path);
+        self.files
+            .get(at)
+            .is_some_and(|file| file.starts_with(path))
     }
 
     fn path_of(&self, row: usize) -> &Path {
         match self.tree.row(row) {
             Row::Folder { path, .. } => path,
-            Row::File { index, .. } => &self.list.files[*index],
+            Row::File { index, .. } => &self.files[*index],
         }
     }
 }
@@ -94,6 +140,8 @@ pub struct State {
     reading: bool,
     /// What changed since it was last read.
     touched: Option<Touched>,
+    /// An ignored folder was unfolded since: what is in it is to be read.
+    expand: bool,
     /// Folders start folded: a repository can have thousands.
     unfolded: HashSet<PathBuf>,
     /// Changes with `unfolded`.
@@ -156,6 +204,8 @@ pub enum Output {
         path: PathBuf,
         preview: bool,
     },
+    /// An ignored folder is to be read.
+    Expand,
     SwitchTo(u64),
     CloseTab(u64),
     /// Open Find in Files.
@@ -193,25 +243,35 @@ impl State {
         if self.reading {
             return Task::none();
         }
+        let expand = std::mem::take(&mut self.expand);
+        // `None`: the files are the same, only more of them are to be shown.
         let touched = match (self.touched.take(), &self.listing) {
             (touched, Some(_)) => match touched {
-                Some(touched) => touched,
-                None => return Task::none(),
+                Some(_) if expand => Some(Touched::all()),
+                None if !expand => return Task::none(),
+                touched => touched,
             },
             // It failed: again only once something changed, or it would be
             // read over and over.
             (None, None) if self.error.is_some() => return Task::none(),
-            (_, None) => Touched::all(),
+            (_, None) => Some(Touched::all()),
         };
         self.reading = true;
-        let read = read(repo.clone(), self.listing.clone(), touched, missing());
+        let unfolded = self.unfolded.clone();
+        let read = read(
+            repo.clone(),
+            self.listing.clone(),
+            touched,
+            unfolded,
+            missing(),
+        );
         Task::perform(read, Message::Listed)
     }
 
     /// Every file, when the list is known to be the current one.
     pub fn current_list(&self) -> Option<Arc<FileList>> {
         let listing = self.listing.as_ref()?;
-        (!self.reading && self.touched.is_none()).then(|| listing.list.clone())
+        (!self.reading && self.touched.is_none()).then(|| listing.source.list.clone())
     }
 
     /// Whether the shown file has to be read again, once.
@@ -266,7 +326,7 @@ impl State {
                             + TextWidth::of(&format!("{}/ ({count})", label.display()))
                     }
                     Row::File { index, depth } => {
-                        let name = widgets::file_name_label(&listing.list.files[*index]);
+                        let name = widgets::file_name_label(&listing.files[*index]);
                         TextWidth::cols(2 * depth + ICON_COLS + 2) + TextWidth::of(&name)
                     }
                 })
@@ -307,12 +367,18 @@ impl State {
         }
     }
 
-    fn toggle(&mut self, path: PathBuf) {
-        if !self.unfolded.remove(&path) {
+    /// Whether what is in the folder has to be read now.
+    fn toggle(&mut self, path: PathBuf) -> bool {
+        let opened = !self.unfolded.remove(&path);
+        if opened {
             self.unfolded.insert(path.clone());
         }
+        let listing = self.listing.as_ref();
+        let read = opened && listing.is_some_and(|l| l.ignored_folders.contains(&path));
+        self.expand |= read;
         self.folder = Some(path);
         self.revision = self.revision.wrapping_add(1);
+        read
     }
 
     /// ↑/↓ and the page keys move over files and folders; → and ← unfold
@@ -429,8 +495,10 @@ impl State {
         path: &'a Path,
         depth: usize,
         change: Option<char>,
+        ignored: bool,
     ) -> Element<'a, Message> {
         let color = change.map_or(t.fg, |code| widgets::change_color(t, code));
+        let color = if ignored { t.dim } else { color };
         let mark = self
             .unsaved(path)
             .then(|| colored(t, "●", t.warning()).wrapping(Wrapping::None));
@@ -447,7 +515,8 @@ impl State {
         let line =
             iced::widget::mouse_area(line).on_right_press(Message::FileMenu(path.to_path_buf()));
         // In words too: colors can be hard to tell apart.
-        let hint = match change.map(change_word) {
+        let word = change.map(change_word);
+        let hint = match word.or(ignored.then_some("ignored")) {
             Some(word) => format!("{} · {word}", format::repo_path(path)),
             None => format::repo_path(path),
         };
@@ -469,14 +538,69 @@ fn row_height(t: &Tokens) -> f32 {
     t.row(1.7)
 }
 
-/// The files now, or `None` when they are the ones of `before`.
+/// What is in the unfolded ones of the ignored `folders`.
+fn open_folders(
+    root: &Path,
+    folders: &[PathBuf],
+    unfolded: &HashSet<PathBuf>,
+) -> BTreeMap<PathBuf, Contents> {
+    let mut opened = BTreeMap::new();
+    let mut next: Vec<PathBuf> = folders.to_vec();
+    let mut room = gf_git::FILE_LIST_LIMIT;
+    while let Some(folder) = next.pop() {
+        if !unfolded.contains(&folder) {
+            continue;
+        }
+        let mut contents = Contents::default();
+        // Gone or not readable: nothing in it.
+        let entries = std::fs::read_dir(root.join(&folder)).into_iter().flatten();
+        for entry in entries.flatten().take(room) {
+            if entry.file_name() == ".git" {
+                continue;
+            }
+            room -= 1;
+            let path = folder.join(entry.file_name());
+            if entry.file_type().is_ok_and(|kind| kind.is_dir()) {
+                contents.folders.push(path);
+            } else {
+                contents.files.push(path);
+            }
+        }
+        contents.files.sort();
+        contents.folders.sort();
+        next.extend(contents.folders.iter().cloned());
+        opened.insert(folder, contents);
+    }
+    opened
+}
+
+/// The files now, or `None` when they are the ones of `before`. Without
+/// `touched`, git's lists are those of `before`.
 async fn read(
     repo: Repository,
     before: Option<Arc<Listing>>,
-    touched: Touched,
+    touched: Option<Touched>,
+    unfolded: HashSet<PathBuf>,
     missing: HashSet<PathBuf>,
 ) -> Result<Option<Arc<Listing>>, String> {
     let join = |e: tokio::task::JoinError| e.to_string();
+    let root = repo.cwd().to_path_buf();
+    if let (Some(before), None) = (before.clone(), &touched) {
+        return tokio::task::spawn_blocking(move || {
+            let source = &before.source;
+            let opened = open_folders(&root, &source.ignored.folders, &unfolded);
+            (source.opened != opened).then(|| {
+                Arc::new(Listing::new(Source {
+                    list: source.list.clone(),
+                    ignored: source.ignored.clone(),
+                    opened,
+                }))
+            })
+        })
+        .await
+        .map_err(join);
+    }
+    let touched = touched.unwrap_or_else(Touched::all);
     if let (Some(before), Some(paths)) = (before.clone(), touched.listed()) {
         // Most refreshes come from a file being saved: no file is new.
         let (paths, root) = (paths.clone(), repo.cwd().to_path_buf());
@@ -501,13 +625,19 @@ async fn read(
         .searched_files(&[], gf_git::CancellationToken::new())
         .await
         .map_err(|e| e.to_string())?;
-    let root = repo.cwd().to_path_buf();
+    let ignored = repo.ignored_files().await.map_err(|e| e.to_string())?;
     tokio::task::spawn_blocking(move || {
         let gone = |file: &PathBuf| root.join(file).symlink_metadata().is_err();
         list.files
             .retain(|file| !(missing.contains(file) && gone(file)));
-        let same = before.is_some_and(|before| *before.list == list);
-        (!same).then(|| Arc::new(Listing::new(list)))
+        let opened = open_folders(&root, &ignored.folders, &unfolded);
+        let source = Source {
+            list: Arc::new(list),
+            ignored: Arc::new(ignored),
+            opened,
+        };
+        let same = before.is_some_and(|before| before.source == source);
+        (!same).then(|| Arc::new(Listing::new(source)))
     })
     .await
     .map_err(join)
@@ -532,7 +662,11 @@ impl Feature for State {
                 }
             }
             Message::Scrolled(scroll) => self.scroll = scroll,
-            Message::ToggleFolder(path) => self.toggle(path),
+            Message::ToggleFolder(path) => {
+                if self.toggle(path) {
+                    return Update::output(Output::Expand);
+                }
+            }
             Message::FocusFolder(path) => self.folder = Some(path),
             Message::Select(path) => {
                 // Back from a folder to the file on the right, which is kept
@@ -583,8 +717,10 @@ impl Feature for State {
         let count = self
             .listing
             .as_ref()
-            .map_or(0, |listing| listing.list.files.len());
-        let partial = self.listing.as_ref().is_some_and(|l| l.list.truncated);
+            .map_or(0, |listing| listing.source.list.files.len());
+        let listing = self.listing.as_ref();
+        let partial = listing.is_some_and(|l| l.source.list.truncated);
+        let empty = listing.is_some_and(|l| l.files.is_empty() && l.ignored_folders.is_empty());
         let title = if count == 0 {
             "FILES".to_owned()
         } else if partial {
@@ -595,7 +731,7 @@ impl Feature for State {
         let body: Element<'a, Message> = match &self.listing {
             _ if let Some(error) = &self.error => colored(t, error.as_str(), t.error()).into(),
             None => widgets::empty_hint(t, "loading…"),
-            Some(_) if count == 0 => widgets::empty_hint(t, "no files yet"),
+            Some(_) if empty => widgets::empty_hint(t, "no files yet"),
             Some(listing) => {
                 let (rows, width) = self.rows(listing);
                 virtual_list(
@@ -606,12 +742,26 @@ impl Feature for State {
                     self.scroll,
                     move |i| match listing.tree.row(rows[i]) {
                         Row::File { index, depth } => {
-                            let path = &listing.list.files[*index];
+                            let path = &listing.files[*index];
                             let change = cx.snapshot.and_then(|snap| {
                                 snap.change_files.code_at(&snap.status.entries, path)
                             });
-                            self.file_row(t, path, *depth, change)
+                            self.file_row(t, path, *depth, change, listing.ignored[*index])
                         }
+                        Row::Folder {
+                            path,
+                            label,
+                            depth,
+                            ignored: true,
+                            ..
+                        } => file_tree::ignored_folder(
+                            t,
+                            label,
+                            *depth,
+                            self.unfolded(path),
+                            self.folder.as_ref() == Some(path),
+                            Message::ToggleFolder(path.clone()),
+                        ),
                         Row::Folder {
                             path,
                             label,

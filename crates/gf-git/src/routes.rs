@@ -214,6 +214,15 @@ impl Repository {
     ) -> Result<crate::ops::grep::FileList> {
         self.cli.searched_files(paths, cancel).await
     }
+    /// The untracked files and folders the ignore rules keep out of
+    /// [`Self::searched_files`].
+    pub async fn ignored_files(&self) -> Result<crate::ops::grep::IgnoredFiles> {
+        self.cli.ignored_files().await
+    }
+    /// Whether the ignore rules leave `path` out.
+    pub async fn is_ignored(&self, path: &Path) -> Result<bool> {
+        self.cli.is_ignored(path).await
+    }
     /// Row of `oid` in the history `query` lists (0 = newest), found by
     /// reading commit ids until it comes up; `None` when it is not in that
     /// history. Limit, skip and path / message filters of `query` are

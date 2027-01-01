@@ -296,6 +296,7 @@ impl App {
         match update.output {
             None => Task::none(),
             Some(Output::Show { path, preview }) => self.show_file(id, path, None, None, preview),
+            Some(Output::Expand) => self.files_due(id),
             Some(Output::SwitchTo(request)) => self.show_open_file(id, request),
             Some(Output::CloseTab(request)) => self.close_file_tab(id, request),
             Some(Output::Find) => self.find_from_files(),

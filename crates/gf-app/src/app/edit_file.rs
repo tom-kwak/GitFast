@@ -175,7 +175,7 @@ impl App {
         self.op_recorded(
             format!("edit {}", format::repo_path(&path)),
             OpKind::SaveFile(viewer.request()),
-            Some(Record::new(scope)),
+            Some(Record::new(scope).unless_ignored()),
             move |r| async move { r.save_file(&path, &expected, &text).await },
         )
     }
