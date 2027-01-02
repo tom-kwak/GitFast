@@ -544,8 +544,6 @@ impl Post {
             return Err(Refusal::TooLong);
         }
         let waiting = self.waiting(&target);
-        let first = kind == Kind::Task && self.join(from, &target);
-        let team = self.team_of(from, &target);
         let i = self.pair(from, &target);
         let pair = &mut self.pairs[i];
         if pair.leave == Leave::Stopped {
@@ -554,6 +552,10 @@ impl Post {
         if kind != Kind::Report && waiting + pair.held.len() >= MAX_WAITING {
             return Err(Refusal::Full(to.to_owned()));
         }
+        // Only what is taken moves its agent into the sender's team.
+        let first = kind == Kind::Task && self.join(from, &target);
+        let team = self.team_of(from, &target);
+        let pair = &mut self.pairs[i];
         if let Some(sender) = self.members.iter_mut().find(|m| m.present.id == *from) {
             sender.wrote = true;
         }
@@ -1405,6 +1407,19 @@ mod tests {
         let dropped = post.answer(ask(&post).pair, Answer::Stop);
         assert_eq!(dropped.len(), 1);
         assert_eq!((&dropped[0].0, dropped[0].1.kind), (&b, Kind::Task));
+    }
+
+    #[test]
+    fn a_refused_task_does_not_move_its_agent_to_another_team() {
+        let (mut post, a, [b, c, _]) = team();
+        post.hand(&c, "codex@b", "mine now", None).expect("sent");
+        assert!(post.team_of(&c, &b).is_some());
+        let pair = post.pair(&a, &b);
+        post.pairs[pair].leave = Leave::Stopped;
+        let refused = post.hand(&a, "codex@b", "back", None);
+        assert_eq!(refused, Err(Refusal::Stopped("codex@b".into())));
+        assert!(post.team_of(&c, &b).is_some(), "still there");
+        assert!(post.team_of(&a, &b).is_none());
     }
 
     #[test]

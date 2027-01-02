@@ -114,7 +114,7 @@ impl App {
                 NoteKind::Info,
                 "this file has conflicts: `resolve` ( r ) opens the resolver",
             );
-            return Task::none();
+            return self.replace_unavailable(at);
         }
         let tokens = self.tokens.clone();
         let Some(viewer) = self.viewer_mut(at) else {
@@ -128,11 +128,16 @@ impl App {
             Err(_) if !asked => Task::none(),
             Err(why) => {
                 self.flash(NoteKind::Info, format!("can't edit: {why}"));
-                self.viewer_mut(at).map_or_else(Task::none, |viewer| {
-                    viewer.replace_unavailable().map(at.wrap())
-                })
+                self.replace_unavailable(at)
             }
         }
+    }
+
+    /// The editor did not open: a bar that ⌥⌘F opened only finds.
+    fn replace_unavailable(&mut self, at: Viewer) -> Task<Message> {
+        self.viewer_mut(at).map_or_else(Task::none, |viewer| {
+            viewer.replace_unavailable().map(at.wrap())
+        })
     }
 
     /// Reads the committed text of the viewer's file, if the editor needs a

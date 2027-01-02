@@ -439,6 +439,21 @@ async fn a_file_changed_behind_its_tab_is_read_again() {
     assert_eq!(text(&mut ui), "changed\n");
 }
 
+/// The tab next to a closed one comes to the front as one that was picked.
+#[tokio::test]
+async fn closing_a_tab_reads_the_changed_file_behind_it_again() {
+    let mut ui = files().await;
+    select(&mut ui, "top.md").await;
+    select(&mut ui, "a.txt").await;
+    ui.fixture.repo.write("top.md", "changed\n");
+    let shown = state(&ui)
+        .find_tab(std::path::Path::new("a.txt"), None)
+        .expect("open");
+    send(&mut ui, Files::Close(shown)).await;
+    assert_eq!(viewer(&ui).path(), std::path::Path::new("top.md"));
+    assert_eq!(text(&mut ui), "changed\n");
+}
+
 #[tokio::test]
 async fn only_the_last_files_keep_their_text() {
     let mut ui = files().await;
@@ -972,6 +987,17 @@ async fn a_conflict_closes_the_editor_until_it_is_resolved() {
     ui.fixture.repo.git(&["add", "both.txt"]);
     chord(&mut ui, Shortcut::Refresh).await;
     assert!(viewer(&ui).editing());
+}
+
+/// ⌥⌘F cannot open the editor of a file with conflicts: the bar only finds,
+/// and nothing is left over for the editor that opens later.
+#[tokio::test]
+async fn replace_in_a_file_with_conflicts_only_finds() {
+    let mut ui = before_a_conflict().await;
+    merge_side(&mut ui).await;
+    send(&mut ui, Files::Viewer(Code::ReplaceToggle)).await;
+    assert!(viewer(&ui).find_state().0);
+    assert!(!viewer(&ui).replacing());
 }
 
 #[tokio::test]
