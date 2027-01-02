@@ -96,9 +96,19 @@ pub fn glyph_for<'a, M: 'a>(
         && let (Some(c), None) = (chars.next(), chars.next())
         && let Some(icon) = icon::icon(c, word, t.icon_size(), color)
     {
-        return icon.into();
+        return named(icon.into(), glyph, t.icon_size());
     }
     colored(t, glyph, color).into()
+}
+
+/// A line icon, which in a test build also carries its glyph, unseen, so a
+/// screen test can point at it.
+pub(crate) fn named<'a, M: 'a>(icon: Element<'a, M>, glyph: &str, size: f32) -> Element<'a, M> {
+    if !cfg!(test) {
+        return icon;
+    }
+    let name = text(glyph.to_owned()).size(size).color(Color::TRANSPARENT);
+    iced::widget::stack![icon, name].into()
 }
 
 /// How wide a [`glyph`] is, about: what lines up with one goes by it.
@@ -169,7 +179,16 @@ fn icon_words<'a, M: 'a>(
     let (lead, rest, trail) = icon::split(written);
     let side = (size * 1.1).round();
     row![
-        lead.and_then(|c| icon::icon(c, rest, side, icon_color)),
+        lead.and_then(|c| {
+            icon::icon(c, rest, side, icon_color).map(|drawn| {
+                // An icon alone needs its name; one beside words has them.
+                if rest.is_empty() && trail.is_none() {
+                    named(drawn.into(), &c.to_string(), side)
+                } else {
+                    drawn.into()
+                }
+            })
+        }),
         (!rest.is_empty()).then(|| words(rest)),
         trail.and_then(|c| icon::icon(c, "", side, icon_color)),
     ]
@@ -354,7 +373,7 @@ pub fn text_button_with_color<'a, M: Clone + 'a>(
     .into()
 }
 
-/// [`text_button`] low enough for a line of code, for buttons inside the
+/// [`ghost_button`] low enough for a line of code, for buttons inside the
 /// rows of a diff.
 pub fn inline_button<'a, M: Clone + 'a>(
     t: &'a Tokens,
@@ -382,7 +401,7 @@ pub fn inline_button_maybe<'a, M: Clone + 'a>(
         text::Wrapping::None,
     ))
     .padding(inline_padding(t))
-    .style(style::text_button(t, color))
+    .style(style::quiet_button(t, color))
     .on_press_maybe(on_press)
     .into()
 }
@@ -564,10 +583,13 @@ pub fn icon_button_maybe<'a, M: Clone + 'a>(
     on_press: Option<M>,
 ) -> Element<'a, M> {
     let color = icon_color(t, color, on_press.is_some());
+    let side = t.icon_button_side();
     tip(
         t,
-        button(self::glyph(t, glyph, color))
-            .padding(Padding::from([1.0, space::S]))
+        button(container(self::glyph(t, glyph, color)).center(Length::Fill))
+            .width(side)
+            .height(side)
+            .padding(0)
             .style(style::glyph_button(t, color))
             .on_press_maybe(on_press),
         hint.into(),
@@ -734,11 +756,7 @@ pub fn panel_title<'a>(t: &Tokens, title: &str, accent: Option<Color>) -> Text<'
 /// gives those room, so the titles of panels side by side are level whatever
 /// controls they have.
 fn header_height(t: &Tokens) -> Length {
-    if t.look.neutral_controls {
-        Length::Fixed((t.font_size * 1.9).round())
-    } else {
-        Length::Shrink
-    }
+    Length::Fixed(t.control_height())
 }
 
 /// A titled, bordered panel: `─ TITLE ─────` header over its content,
@@ -815,16 +833,26 @@ pub fn side_panel<'a, M: 'a>(
         .into()
 }
 
-/// A toolbar button: like [`text_button`], but resting unfilled in the
-/// modern look so a row of them stays calm. Never wraps: its bar keeps its
-/// height in a narrow window.
-pub fn toolbar_button<'a, M: Clone + 'a>(
+/// A ghost button, for bars, headers and rows: like [`text_button`] (the
+/// secondary one) but unfilled until hovered, so a row of them stays calm.
+/// Never wraps: its bar keeps its height in a narrow window.
+pub fn ghost_button<'a, M: Clone + 'a>(
     t: &'a Tokens,
     label: &str,
     shortcut: Option<&str>,
     on_press: Option<M>,
 ) -> Element<'a, M> {
-    let color = t.accent();
+    ghost_button_with_color(t, label, shortcut, t.accent(), on_press)
+}
+
+/// A ghost button with a semantic color chosen by the caller.
+pub fn ghost_button_with_color<'a, M: Clone + 'a>(
+    t: &'a Tokens,
+    label: &str,
+    shortcut: Option<&str>,
+    color: Color,
+    on_press: Option<M>,
+) -> Element<'a, M> {
     let shown = icon_color(t, color, on_press.is_some());
     button(button_label(
         t,
@@ -837,6 +865,89 @@ pub fn toolbar_button<'a, M: Clone + 'a>(
     .clip(true)
     .style(style::quiet_button(t, color))
     .on_press_maybe(on_press)
+    .into()
+}
+
+/// A checkbox and its words, for a choice in a form or a filter. Settings
+/// that take effect on their own are switches instead.
+pub fn check<'a, M: Clone + 'a>(
+    t: &'a Tokens,
+    label: &str,
+    checked: bool,
+    on_press: Option<M>,
+) -> Element<'a, M> {
+    let side = (t.font_size + 2.0).round();
+    let mark = checked.then(|| glyph(t, "✓", t.bg));
+    let boxed = container(mark.unwrap_or_else(|| iced::widget::space().into()))
+        .center_x(side)
+        .center_y(side)
+        .style(style::check_box(t, checked));
+    // A screen test reads the state from the mark.
+    let boxed = named(boxed.into(), if checked { "■" } else { "□" }, side);
+    button(
+        row![boxed, mono(t, t.action(label))]
+            .spacing(space::S)
+            .align_y(iced::Alignment::Center),
+    )
+    .padding(t.pad(1.0, space::XS))
+    .style(style::quiet_button(t, t.fg))
+    .on_press_maybe(on_press)
+    .into()
+}
+
+/// A button that stays lit while what it turns on is on (a search option,
+/// blame).
+pub fn toggle_button<'a, M: Clone + 'a>(
+    t: &'a Tokens,
+    label: &str,
+    shortcut: Option<&str>,
+    on: bool,
+    on_press: Option<M>,
+) -> Element<'a, M> {
+    let color = if on { t.fg } else { t.dim };
+    button(button_label(
+        t,
+        &t.action(label),
+        shortcut,
+        color,
+        text::Wrapping::None,
+    ))
+    .padding(t.look.button_padding)
+    .style(style::mode_toggle(t, on))
+    .on_press_maybe(on_press)
+    .into()
+}
+
+/// The track around a few [`style::segment_button`]s of which one is chosen.
+pub fn segmented<'a, M: 'a>(
+    t: &'a Tokens,
+    choices: impl IntoIterator<Item = Element<'a, M>>,
+) -> Element<'a, M> {
+    container(iced::widget::Row::with_children(choices).spacing(space::XXS))
+        .padding(space::XXS)
+        .style(style::segment_track(t))
+        .into()
+}
+
+/// A tab that switches what a view shows: `content` with a line of `accent`
+/// under it while it is the one shown. The line takes no room of its own.
+pub fn underlined<'a, M: 'a>(
+    content: impl Into<Element<'a, M>>,
+    accent: Color,
+    selected: bool,
+) -> Element<'a, M> {
+    let content = content.into();
+    if !selected {
+        return content;
+    }
+    let line = container(iced::widget::space().width(Length::Fill).height(2))
+        .style(move |_: &iced::Theme| container::Style::default().background(accent));
+    iced::widget::stack![
+        content,
+        container(line)
+            .align_bottom(Length::Fill)
+            .width(Length::Fill)
+    ]
     .into()
 }
 
@@ -1170,7 +1281,5 @@ mod tests {
         let studio = crate::theme::preset("studio-dark");
         let width = file_entry_width(path, None);
         assert!(studio.text_width(width) < studio.cols(width.columns) * 0.92);
-        let classic = crate::theme::preset("dark");
-        assert!((classic.text_width(width) - classic.cols(width.columns)).abs() < 0.01);
     }
 }

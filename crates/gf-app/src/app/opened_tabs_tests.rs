@@ -34,8 +34,8 @@ async fn files_then_requests() -> Fake {
 async fn opened_tabs_stand_in_the_order_they_were_opened() {
     let mut f = files_then_requests().await;
     let ui = &mut f.ui;
-    assert!(at(ui, "WORKING TREE").x < at(ui, "FILES").x);
-    assert!(at(ui, "FILES").x < at(ui, "MERGE REQUESTS").x);
+    assert!(at(ui, "Working tree").x < at(ui, "Files").x);
+    assert!(at(ui, "Files").x < at(ui, "Merge requests").x);
 
     // Going to one that is open leaves it where it is.
     let _ = ui.send(Message::ShowFiles).await;
@@ -52,7 +52,7 @@ async fn a_dragged_opened_tab_comes_to_the_front_and_moves() {
     let mut f = files_then_requests().await;
     let ui = &mut f.ui;
     let _ = ui.send(Message::CodeView(diff_view::Role::Commit)).await;
-    let (files, requests) = (at(ui, "FILES"), at(ui, "MERGE REQUESTS"));
+    let (files, requests) = (at(ui, "Files"), at(ui, "Merge requests"));
 
     // Far past the right end, and drawn again on the way.
     let to = Point::new(requests.x + 300.0, requests.y);
@@ -68,12 +68,12 @@ async fn a_dragged_opened_tab_comes_to_the_front_and_moves() {
         let _ = ui.mouse(at, event).await;
     }
     assert_eq!(order(ui), [Requests, Files]);
-    assert!(at(ui, "MERGE REQUESTS").x < at(ui, "FILES").x);
+    assert!(at(ui, "Merge requests").x < at(ui, "Files").x);
     let tab = ui.app.active_tab().expect("a tab");
     assert!(tab.files_in_front(), "the dragged tab is shown");
 
     // A click is still a click.
-    let _ = ui.click("⎇ MERGE REQUESTS").await;
+    let _ = ui.click("Merge requests").await;
     assert_eq!(order(ui), [Requests, Files]);
     let tab = ui.app.active_tab().expect("a tab");
     assert_eq!(tab.git_view(), Some(diff_view::Role::Request));

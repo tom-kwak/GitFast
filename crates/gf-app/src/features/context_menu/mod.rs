@@ -478,7 +478,7 @@ impl<M: Clone> State<M> {
 
     /// Width and height the menu takes.
     fn extent(&self, t: &Tokens) -> (f32, f32) {
-        let row_h = t.row(1.6);
+        let row_h = t.row_height();
         let label_cols = self
             .menu
             .entries
@@ -562,7 +562,7 @@ impl<M: Clone> State<M> {
     }
 
     fn menu_box<'a>(&'a self, t: &'a Tokens, width: f32) -> Element<'a, Message> {
-        let row_h = t.row(1.6);
+        let row_h = t.row_height();
         let mut list = Column::new()
             .push(self.heading().map(|title| {
                 container(dim(t, title.to_owned()).wrapping(Wrapping::None))

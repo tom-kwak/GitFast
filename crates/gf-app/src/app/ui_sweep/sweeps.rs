@@ -591,7 +591,7 @@ async fn sweep_rebase_editor() {
         })
         .await;
         let _ = ui.right_click("first").await;
-        let _ = ui.click("rebase -i from here").await;
+        let _ = ui.click("Rebase -i from here").await;
         assert!(ui.app.rebase_editor().is_some(), "the rebase editor opens");
         ui
     })

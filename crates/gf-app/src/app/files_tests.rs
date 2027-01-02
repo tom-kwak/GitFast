@@ -29,7 +29,7 @@ async fn files() -> Ui {
     })
     .await;
     let _ = ui.send(Message::Key(Shortcut::New)).await;
-    let _ = ui.click("files").await;
+    let _ = ui.click("Files").await;
     ui
 }
 
@@ -80,7 +80,7 @@ fn on_disk(ui: &Ui, path: &str) -> String {
 async fn files_opens_a_tab_with_the_folders_and_shows_the_picked_file() {
     let mut ui = files().await;
     assert!(!ui.app.find_in_files_open, "a tab, not the window");
-    assert!(ui.shows("≡ FILES"));
+    assert!(ui.shows("Files"));
     assert!(ui.shows("src/") && ui.shows("top.md"));
     assert!(!ui.shows("two.rs"), "folders start folded");
     assert!(ui.shows("pick a file on the left"));
@@ -92,13 +92,13 @@ async fn files_opens_a_tab_with_the_folders_and_shows_the_picked_file() {
     assert!(ui.app.code_dialog.is_none(), "beside the list");
 
     // Behind another tab it stays; its × closes it without showing it.
-    let _ = ui.click("◆ HISTORY").await;
+    let _ = ui.click("History").await;
     assert_eq!(ui.app.tabs[0].git_view(), Some(Role::Commit));
-    assert!(ui.shows("≡ FILES"));
-    let _ = ui.click("≡ FILES").await;
+    assert!(ui.shows("Files"));
+    let _ = ui.click("Files").await;
     assert!(ui.shows("two.rs"), "as it was left");
     let _ = ui.send(Message::CloseFiles).await;
-    assert!(!ui.shows("≡ FILES"));
+    assert!(!ui.shows("Files"));
     assert_eq!(ui.app.tabs[0].git_view(), Some(Role::Commit));
 }
 
@@ -107,12 +107,12 @@ async fn files_opens_a_tab_with_the_folders_and_shows_the_picked_file() {
 async fn lists_of_changed_files_are_titled_changes() {
     let mut ui = Ui::open().await;
     let _ = ui.send(Message::CodeView(Role::Local)).await;
-    assert!(ui.shows("CHANGES (") && !ui.shows("FILES ("));
+    assert!(ui.shows("Changes (") && !ui.shows("Files ("));
 
     let _ = ui.send(Message::CodeView(Role::Commit)).await;
     let head = ui.fixture.repo.git(&["log", "-1", "--format=%s"]);
     let _ = ui.click(&head).await;
-    assert!(ui.shows("CHANGES (") && !ui.shows("FILES ("));
+    assert!(ui.shows("Changes (") && !ui.shows("Files ("));
 }
 
 #[tokio::test]
@@ -123,7 +123,7 @@ async fn a_clean_working_tree_keeps_the_title_of_its_list() {
     let _ = ui.send(Message::Key(Shortcut::Refresh)).await;
     let _ = ui.send(Message::CodeView(Role::Local)).await;
     assert!(ui.shows("✓ clean"));
-    assert!(ui.shows("─ CHANGES"));
+    assert!(ui.shows("Changes"));
 }
 
 #[tokio::test]
@@ -143,7 +143,7 @@ async fn the_find_button_opens_the_window_and_its_pick_shows_in_the_tab() {
     assert!(ui.shows("one.rs"), "its folders are open in the list");
 
     // From a Git view the tab comes to the front, and opens if it was closed.
-    let _ = ui.click("◆ HISTORY").await;
+    let _ = ui.click("History").await;
     for closed in [false, true] {
         if closed {
             let _ = ui.send(Message::CloseFiles).await;
@@ -549,10 +549,10 @@ async fn what_changes_on_disk_shows_up() {
     assert!(!ui.shows("a.txt"), "deleted from the disk");
 
     // While it is behind another tab nothing is read; it catches up.
-    let _ = ui.click("◆ HISTORY").await;
+    let _ = ui.click("History").await;
     std::fs::write(root.join("top.md"), "# later\n").expect("write");
     chord(&mut ui, Shortcut::Refresh).await;
-    let _ = ui.click("≡ FILES").await;
+    let _ = ui.click("Files").await;
     assert_eq!(text(&mut ui), "# later\n");
 }
 
@@ -568,7 +568,7 @@ async fn an_edited_file_keeps_its_edits_when_it_changes_on_disk() {
     assert!(viewer(&ui).unsaved());
     chord(&mut ui, Shortcut::Save).await;
     assert_eq!(on_disk(&ui, "top.md"), "outside\n", "not overwritten");
-    let _ = ui.click("[ reload ]").await;
+    let _ = ui.click("Reload").await;
     assert_eq!(dialog_title(&ui), Some("Discard edits"));
     let _ = ui.send(Message::Dialog(dialog::Message::Submit)).await;
     assert!(viewer(&ui).editing() && !viewer(&ui).unsaved());
@@ -692,10 +692,10 @@ async fn drawings_whose_text_is_not_edited_are_drawn_and_read() {
 
     select(&mut ui, "large.svg").await;
     assert!(ui.shows("16 × 16 · SVG"));
-    let _ = ui.click("[ source").await;
+    let _ = ui.click("Source").await;
     assert!(!viewer(&ui).editing() && viewer(&ui).has_text());
     assert!(ui.shows("read only"));
-    let _ = ui.click("[ preview ]").await;
+    let _ = ui.click("Preview").await;
     assert!(ui.shows("16 × 16 · SVG"));
 }
 
@@ -712,7 +712,7 @@ async fn blame_is_beside_the_text_of_a_drawing_in_the_viewers_window() {
     assert_eq!(shown(&ui), (false, false), "a picture");
     let _ = ui.send(Message::CodeDialog(Code::ShowSource)).await;
     assert_eq!(shown(&ui), (true, false));
-    let _ = ui.click("[ preview ]").await;
+    let _ = ui.click("Preview").await;
     assert_eq!(shown(&ui), (false, false));
 }
 
@@ -797,7 +797,7 @@ async fn a_line_found_by_a_regex_is_marked_once_and_not_gone_back_to() {
     typed(&mut ui, " ").await;
     assert_eq!(viewer(&ui).marked_line(), None, "until something is typed");
     chord(&mut ui, Shortcut::Save).await;
-    let _ = ui.click("[ preview ]").await;
+    let _ = ui.click("Preview").await;
     assert!(ui.shows("16 × 16 · SVG"), "not its text again");
 }
 
@@ -856,9 +856,9 @@ async fn changed(ui: &mut Ui, path: &str, group: Group) {
 async fn a_diff_says_when_whitespace_changes_are_left_out() {
     let mut ui = files().await;
     changed(&mut ui, "a.txt", Group::Unstaged).await;
-    let _ = ui.click("[␣]").await;
-    let _ = ui.click("[ ␣ whitespace ignored ]").await;
-    assert!(ui.shows("[␣]"));
+    let _ = ui.click("␣").await;
+    let _ = ui.click("Whitespace ignored").await;
+    assert!(ui.shows("␣"));
 }
 
 #[tokio::test]
@@ -920,7 +920,7 @@ async fn the_diff_header_has_keys_from_the_list_and_the_diff() {
 
         press(&mut ui, Key::Char('f')).await;
         assert!(ui.app.code_dialog.is_some(), "{pane:?}");
-        assert!(ui.shows("DIFF VIEW"));
+        assert!(ui.shows("Diff view"));
         chord(&mut ui, Shortcut::Escape).await;
         assert!(ui.app.code_dialog.is_none());
     }
@@ -936,16 +936,16 @@ fn resolving(ui: &Ui) -> Option<&std::path::Path> {
 async fn a_file_with_conflicts_leads_to_the_resolver() {
     let both = std::path::Path::new("both.txt");
     let mut ui = before_a_conflict().await;
-    assert!(!ui.shows("[ resolve"));
+    assert!(!ui.shows("Resolve"));
     merge_side(&mut ui).await;
     assert!(ui.shows("1 conflict") && !ui.shows("✓ clean"));
-    let _ = ui.click("[ resolve").await;
+    let _ = ui.click("Resolve").await;
     assert_eq!(resolving(&ui), Some(both));
 
     // The key does the same, from the file only.
     chord(&mut ui, Shortcut::Escape).await;
     assert_eq!(resolving(&ui), None);
-    let _ = ui.click("≡ FILES").await;
+    let _ = ui.click("Files").await;
     ui.app.focus_pane(Pane::File);
     press(&mut ui, Key::Char('r')).await;
     assert_eq!(resolving(&ui), Some(both));
@@ -966,11 +966,11 @@ async fn edits_from_before_a_conflict_wait_behind_the_resolver() {
     let _ = ui.fixture.repo.git_output(&["merge", "side"]);
     typed(&mut ui, "mine ").await;
     chord(&mut ui, Shortcut::Refresh).await;
-    let _ = ui.click("[ resolve").await;
+    let _ = ui.click("Resolve").await;
     assert_eq!(dialog_title(&ui), None);
     assert!(resolving(&ui).is_some());
     chord(&mut ui, Shortcut::Escape).await;
-    let _ = ui.click("≡ FILES").await;
+    let _ = ui.click("Files").await;
     assert!(ui.app.tabs[0].files_in_front());
     assert!(viewer(&ui).unsaved());
 }
@@ -1062,7 +1062,7 @@ async fn a_drawing_is_shown_until_its_text_is_asked_for() {
     typed(&mut ui, "<!-- mine -->").await;
     chord(&mut ui, Shortcut::Save).await;
     assert!(on_disk(&ui, "icon.svg").starts_with("<!-- mine --><svg"));
-    let _ = ui.click("[ preview ]").await;
+    let _ = ui.click("Preview").await;
     assert!(ui.shows("16 × 16 · SVG"));
 
     // A line found in it is one of its text.
@@ -1182,10 +1182,10 @@ async fn each_repository_keeps_its_own_files_tab() {
     let path = other.repo.path().to_path_buf();
     ui.others.push(other);
     let _ = ui.send(Message::Open(path)).await;
-    assert!(!ui.shows("≡ FILES"));
+    assert!(!ui.shows("Files"));
     let _ = ui.send(Message::Tabs(tabs::Message::Select(0))).await;
     assert!(viewer(&ui).unsaved());
-    assert!(ui.shows("≡ FILES"));
+    assert!(ui.shows("Files"));
 }
 
 /// `GF_SHOT_DIR=<dir> cargo test -p gf-app shots_of_the_files_tab`.
@@ -1252,7 +1252,7 @@ async fn a_found_file_is_scrolled_to_and_lit_in_the_list() {
     assert_eq!(ui.app.pane(), Pane::Tree);
     press(&mut ui, Key::Home).await;
     assert!(!ui.shows("file_9.rs"));
-    let _ = ui.click("◆ HISTORY").await;
+    let _ = ui.click("History").await;
     find_needle(&mut ui).await;
     assert!(ui.shows("file_9.rs"));
 }
@@ -1328,7 +1328,7 @@ async fn view_file_shows_the_version_that_was_listed() {
     view_change(&mut ui, "a.txt", Group::Staged).await;
     assert_eq!(text(&mut ui), "staged version\n");
     assert!(viewer(&ui).other_version && !viewer(&ui).can_edit());
-    let _ = ui.click("[ current").await;
+    let _ = ui.click("Current").await;
     assert!(viewer(&ui).can_edit() && !viewer(&ui).other_version);
 
     // Its row in the list and `e` go to the current one too.
@@ -1377,7 +1377,7 @@ async fn a_file_viewed_from_a_commit_opens_at_the_change() {
     ui.scrolls = true;
     let _ = ui.click("change far").await;
     let _ = ui.right_click("far.txt").await;
-    let _ = ui.click("view file").await;
+    let _ = ui.click("View file").await;
     ui.settle();
     assert!(viewer(&ui).other_version);
     let labels: Vec<String> = ui.targets().into_iter().map(|t| t.label).collect();
@@ -1609,7 +1609,7 @@ async fn a_conflicted_file_that_is_gone_is_not_listed() {
     })
     .await;
     let _ = ui.send(Message::Key(Shortcut::New)).await;
-    let _ = ui.click("files").await;
+    let _ = ui.click("Files").await;
     let _ = ui.click("src/").await;
     assert!(ui.shows("kept.rs"));
     assert!(!ui.shows("gone.rs"));
@@ -1625,7 +1625,7 @@ async fn ignored_files_are_listed_and_saved_without_a_copy() {
     })
     .await;
     let _ = ui.send(Message::Key(Shortcut::New)).await;
-    let _ = ui.click("files").await;
+    let _ = ui.click("Files").await;
     assert!(ui.shows("local.env") && ui.shows("out/"));
     let list = state(&ui).current_list().expect("read");
     let searched = |name: &str| list.files.iter().any(|f| f.ends_with(name));
@@ -1715,7 +1715,7 @@ async fn a_new_file_in_an_ignored_folder_is_listed() {
     })
     .await;
     let _ = ui.send(Message::Key(Shortcut::New)).await;
-    let _ = ui.click("files").await;
+    let _ = ui.click("Files").await;
     send(&mut ui, Files::NewFile("out".into())).await;
     name(&mut ui, "mine.txt").await;
     assert_eq!(on_disk(&ui, "out/mine.txt"), "");

@@ -318,7 +318,7 @@ impl State {
         let copy = e
             .copy
             .is_some()
-            .then(|| widgets::text_button(t, "copy text", None, Some(Message::Copy(index))));
+            .then(|| widgets::ghost_button(t, "copy text", None, Some(Message::Copy(index))));
         let header = row![header]
             .push(copy)
             .spacing(scale::S)
@@ -398,7 +398,7 @@ impl Feature for State {
         let hidden = self.entries.iter().filter(|e| e.background).count();
         let toolbar = row![
             widgets::panel_title(t, "COMMAND LOG", None).width(Length::Fill),
-            widgets::text_button(
+            widgets::ghost_button(
                 t,
                 if self.show_background {
                     "hide background reads"
@@ -409,7 +409,7 @@ impl Feature for State {
                 Some(Message::ToggleBackground),
             ),
             // Running commands stay: with nothing else, clear has nothing to do.
-            widgets::text_button(
+            widgets::ghost_button(
                 t,
                 "clear",
                 None,

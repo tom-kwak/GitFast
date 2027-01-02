@@ -778,11 +778,10 @@ impl State {
     }
 
     fn written<'a>(&'a self, t: &'a Tokens, col: Column<'a, Message>) -> Column<'a, Message> {
-        let check = format!("{} Save as role", if self.keep { "■" } else { "□" });
         let col = col.push(row![ring(
             t,
             self.focus == Control::Keep,
-            widgets::text_button(t, &check, None, Some(Message::Keep)),
+            widgets::check(t, "Save as role", self.keep, Some(Message::Keep)),
         )]);
         if !self.keep {
             return col;
@@ -929,7 +928,7 @@ impl State {
         } else {
             "Manage roles…"
         };
-        let manage = widgets::text_button(t, label, None, Some(Message::ManageRoles));
+        let manage = widgets::ghost_button(t, label, None, Some(Message::ManageRoles));
         let cancel = widgets::text_button(t, "Cancel", Some("Esc"), Some(Message::Cancel));
         let ready = !self.busy && !self.is_connecting() && self.blocked().is_none();
         let start = widgets::primary_button(

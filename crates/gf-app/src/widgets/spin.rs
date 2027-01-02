@@ -42,7 +42,7 @@ fn step(elapsed: Duration, count: usize) -> (usize, Duration) {
 pub fn spinner<'a, M: 'a>(t: &Tokens, color: Color) -> Element<'a, M> {
     let drawings = if t.look.line_icons {
         icon::arcs(t.icon_size(), color)
-            .map(Element::from)
+            .map(|arc| super::named(arc.into(), SPINNER[0], t.icon_size()))
             .collect()
     } else {
         SPINNER

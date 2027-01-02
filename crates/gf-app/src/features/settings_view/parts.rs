@@ -7,7 +7,7 @@ use iced::{Alignment, Color, Element, Length, Padding, border};
 
 use super::Message;
 use crate::theme::{Tokens, style};
-use crate::widgets::{self, colored, dim, mono};
+use crate::widgets::{self, dim, mono};
 
 /// Text that explains: closer to the text's own color than [`dim`], as
 /// it is read and not just glanced at, with room between its lines.
@@ -112,20 +112,9 @@ fn rule<'a>(t: &'a Tokens) -> Element<'a, Message> {
 /// filled and pushed right, `Off` beside an empty one. Pressing flips it.
 pub(super) fn switch<'a>(t: &'a Tokens, on: bool, flip: Message) -> Element<'a, Message> {
     let state = if on { "On" } else { "Off" };
-    let label: Element<'a, Message> = if t.look.bracketed_labels {
-        let mark = if on { "[x]" } else { "[ ]" };
-        row![
-            colored(t, mark, if on { t.accent() } else { t.dim }),
-            mono(t, state)
-        ]
-        .spacing(scale::S)
-        .into()
-    } else {
-        row![dim(t, state), track(t, on)]
-            .spacing(scale::M)
-            .align_y(Alignment::Center)
-            .into()
-    };
+    let label = row![dim(t, state), track(t, on)]
+        .spacing(scale::M)
+        .align_y(Alignment::Center);
     button(label)
         .padding(t.pad(2.0, 4.0))
         .style(style::row_button(t, false))
@@ -139,11 +128,12 @@ fn track<'a>(t: &'a Tokens, on: bool) -> Element<'a, Message> {
     let knob = height - 4.0;
     let fill = if on { t.accent() } else { t.border };
     let knob_color = if on { t.bg } else { t.fg };
+    let square = t.corners() == gf_config::Corners::Square;
     let round = |color: Color, radius: f32| {
         move |_: &iced::Theme| {
             container::Style::default()
                 .background(color)
-                .border(border::rounded(radius))
+                .border(border::rounded(if square { 0.0 } else { radius }))
         }
     };
     let knob = container(space().width(knob).height(knob)).style(round(knob_color, knob / 2.0));
@@ -169,7 +159,5 @@ pub(super) fn segments<'a>(
             .on_press_maybe((!current).then_some(pick))
             .into()
     });
-    iced::widget::Row::with_children(buttons)
-        .spacing(scale::XS)
-        .into()
+    widgets::segmented(t, buttons)
 }

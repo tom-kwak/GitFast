@@ -365,7 +365,7 @@ mod tests {
             .map(|(prefix, ids)| (prefix.to_owned(), ids))
             .expect("fixture has an ambiguous hash prefix");
 
-        let _ = ui.click("Find in history ⌘F").await;
+        let _ = ui.click("Find in history").await;
         let press = |key| {
             Message::KeyInput(KeyInput {
                 shortcut: None,

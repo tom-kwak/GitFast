@@ -40,7 +40,7 @@ pub fn view<'a>(
         iced::widget::Row::with_children(logos).spacing(space::S),
         text,
         widgets::text_button(t, connect, None, (!connecting).then_some(Message::Connect)),
-        widgets::toolbar_button(t, "not now", None, (!connecting).then_some(Message::NotNow)),
+        widgets::ghost_button(t, "not now", None, (!connecting).then_some(Message::NotNow)),
     ]
     .spacing(space::M)
     .align_y(Alignment::Center);

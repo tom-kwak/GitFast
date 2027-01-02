@@ -588,10 +588,10 @@ mod tests {
         let mut ui = Ui::welcome().await;
         ui.app.updates_api = UpdateApi::at(serve(NEWER));
         let _ = ui.send(Message::UpdateCheck { manual: false }).await;
-        assert!(ui.shows("↑ gf 99.0.0"));
+        assert!(ui.shows("Gf 99.0.0"));
         assert!(ui.app.dialog.is_none(), "a check by itself asks nothing");
 
-        let _ = ui.click("↑ gf 99.0.0").await;
+        let _ = ui.click("Gf 99.0.0").await;
         // The test binary is no release: the page has the install command.
         assert!(ui.shows("gf 99.0.0 is out"));
         assert!(ui.shows("+ Faster history"));
@@ -610,7 +610,7 @@ mod tests {
                 result: Ok(newer),
             })
             .await;
-        let _ = ui.click("↑ gf 99.0.0").await;
+        let _ = ui.click("Gf 99.0.0").await;
         assert!(ui.shows("Release notes: https://example.com/r"));
     }
 
@@ -666,7 +666,7 @@ mod tests {
             .await;
         let _ = ui.click("Check for updates").await;
         assert!(ui.shows("gf 99.0.0 is out"), "the question opens");
-        assert!(ui.shows("↑ gf 99.0.0"));
+        assert!(ui.shows("Gf 99.0.0"));
     }
 
     /// Settings says what the last look found, beside the button, until
@@ -743,7 +743,7 @@ mod tests {
 
         ui.app.state.last_check_secs = Some(last - WEEK.as_secs());
         let _ = ui.send(Message::UpdatePoll).await;
-        assert!(ui.shows("↑ gf 99.0.0"), "a week on, it asks");
+        assert!(ui.shows("Gf 99.0.0"), "a week on, it asks");
     }
 
     #[tokio::test]
@@ -768,7 +768,7 @@ mod tests {
         let open = ui.app.dialog.as_ref().expect("still open");
         assert_eq!(open.fields[0].value, "topic", "what was typed stays");
         assert!(ui.flash().starts_with("gf 99.0.0 is out"));
-        assert!(ui.shows("↑ gf 99.0.0"));
+        assert!(ui.shows("Gf 99.0.0"));
     }
 
     #[tokio::test]
@@ -817,15 +817,15 @@ mod tests {
         let _ = ui
             .send(Message::UpdateInstalled(Err("disk full".into())))
             .await;
-        assert!(ui.shows("↑ gf 99.0.0"), "a failure offers it again");
+        assert!(ui.shows("Gf 99.0.0"), "a failure offers it again");
         assert_eq!(ui.flash(), "update failed: disk full");
 
         ui.app.update = UpdateState::Ready {
             release: release("99.0.0"),
             target: target.clone(),
         };
-        assert!(ui.shows("↻ restart"));
-        let fx = ui.click("↻ restart").await;
+        assert!(ui.shows("Restart"));
+        let fx = ui.click("Restart").await;
         assert!(fx.window > 0, "an idle gf restarts without asking");
         assert_eq!(ui.app.restart_into, None, "the new gf was started");
     }
@@ -848,7 +848,7 @@ mod tests {
             "clone app".to_owned(),
             CancellationToken::new(),
         ));
-        let fx = ui.click("↻ restart").await;
+        let fx = ui.click("Restart").await;
         assert_eq!(fx.window, 0);
         assert!(ui.shows("Restart gf"));
         assert_eq!(ui.app.restart_into, Some(target));

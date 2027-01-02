@@ -253,7 +253,7 @@ pub fn view<'a>(
             ))
             .push(
                 row![
-                    widgets::toolbar_button(t, "GitHub ↗", None, Some(Message::OpenGitHub)),
+                    widgets::ghost_button(t, "GitHub ↗", None, Some(Message::OpenGitHub)),
                     row![dim(t, "Feedback & help"), support_button(t),]
                         .spacing(space::XS)
                         .align_y(Alignment::Center)

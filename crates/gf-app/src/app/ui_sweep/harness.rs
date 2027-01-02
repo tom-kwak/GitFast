@@ -621,11 +621,29 @@ impl Ui {
         // Tests name shortcuts with mac glyphs, as the code writes them.
         let label = &*crate::platform::keys::local(label.into());
         let targets = self.targets();
-        let target = targets
+        let wanted = written(label);
+        let target = wanted
             .iter()
-            .find(|t| t.label == label)
-            .or_else(|| targets.iter().find(|t| t.label.trim().starts_with(label)))
-            .or_else(|| targets.iter().find(|t| t.label.contains(label)))
+            .find_map(|label| {
+                // The tab bar names branches too: what is under it comes first.
+                let mut same = targets.iter().filter(|t| t.label == *label);
+                let first = same.clone().next();
+                // A mark alone (`▾`, `×`) is meant where it first stands.
+                let word = label.chars().any(char::is_alphanumeric);
+                same.find(|t| word && t.at.y > TAB_BAR).or(first)
+            })
+            .or_else(|| {
+                wanted.iter().find_map(|label| {
+                    targets
+                        .iter()
+                        .find(|t| t.label.trim().starts_with(label.as_str()))
+                })
+            })
+            .or_else(|| {
+                wanted
+                    .iter()
+                    .find_map(|label| targets.iter().find(|t| t.label.contains(label.as_str())))
+            })
             .unwrap_or_else(|| {
                 panic!(
                     "no {label:?} on screen; shown: {:?}",
@@ -670,7 +688,15 @@ impl Ui {
 
     pub fn shows(&self, label: &str) -> bool {
         let label = &*crate::platform::keys::local(label.into());
-        self.targets().iter().any(|t| t.label.contains(label))
+        let targets = self.targets();
+        let found = written(label)
+            .iter()
+            .any(|label| targets.iter().any(|t| t.label.contains(label.as_str())));
+        if !found {
+            let shown: Vec<_> = targets.iter().map(|t| t.label.as_str()).collect();
+            eprintln!("DBG no {label:?}: {}", shown.join(" | "));
+        }
+        found
     }
 
     pub fn flash(&self) -> String {
@@ -680,6 +706,31 @@ impl Ui {
             .map(|f| f.text.clone())
             .unwrap_or_default()
     }
+}
+
+/// The height the tab bar and the toolbar are surely above.
+const TAB_BAR: f32 = 60.0;
+
+/// `label` as a test names it and as the screen may write it: a control
+/// starts with a capital, a title is in sentence case, and the glyph before
+/// either is drawn as an icon.
+fn written(label: &str) -> Vec<String> {
+    let look = crate::theme::Look::STUDIO;
+    let words = label
+        .split_once(' ')
+        .filter(|(mark, _)| !mark.chars().any(char::is_alphanumeric))
+        .map_or(label, |(_, rest)| rest);
+    let mut all = vec![label.to_owned()];
+    for text in [label, words] {
+        all.push(text.to_owned());
+        all.push(crate::theme::action_case(&look, text));
+        if !text.chars().any(char::is_lowercase) {
+            all.push(crate::theme::title_case(&look, text));
+        }
+    }
+    all.retain(|text| !text.is_empty());
+    all.dedup();
+    all
 }
 
 /// A message, shortened for reports.

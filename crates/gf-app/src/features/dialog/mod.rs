@@ -1237,25 +1237,13 @@ impl<P: Clone> Dialog<P> {
             col = col.push(line);
         }
         for (i, c) in self.checks.iter().enumerate() {
-            let label = format!("{} {}", if c.value { "■" } else { "□" }, c.label);
-            col = col.push(widgets::text_button(
-                t,
-                &label,
-                None,
-                Some(Message::Check(i)),
-            ));
+            let check = Some(Message::Check(i));
+            col = col.push(widgets::check(t, &c.label, c.value, check));
         }
         if self.remember.is_some() {
-            let label = format!(
-                "{} don't ask again (reset with :confirm reset)",
-                if self.dont_ask { "■" } else { "□" }
-            );
-            col = col.push(widgets::text_button(
-                t,
-                &label,
-                None,
-                Some(Message::DontAsk),
-            ));
+            let label = "don't ask again (reset with :confirm reset)";
+            let flip = Some(Message::DontAsk);
+            col = col.push(widgets::check(t, label, self.dont_ask, flip));
         }
         if let Some(e) = &self.error {
             col = col.push(colored(

@@ -664,7 +664,7 @@ fn page_or(limit: usize) -> usize {
 
 /// Row height for the list: one line of text plus padding.
 fn row_height(t: &Tokens) -> f32 {
-    t.row(1.7)
+    t.row_height()
 }
 
 /// The color of a badge.
@@ -991,7 +991,7 @@ fn summary_cols_for(room_px: f32, char_px: f32, widest: usize) -> usize {
 fn actions_button(t: &Tokens) -> Element<'_, Message> {
     widgets::tip(
         t,
-        widgets::text_button(t, "actions ▾", None, Some(Message::OpenActions)),
+        widgets::ghost_button(t, "actions ▾", None, Some(Message::OpenActions)),
         "all actions for the selection · or right-click a commit".into(),
     )
 }
@@ -1175,7 +1175,7 @@ fn detail<'a>(
         actions_button(t),
         widgets::tip(
             t,
-            widgets::text_button(
+            widgets::ghost_button(
                 t,
                 if open { "▾ details" } else { "▸ details" },
                 None,
@@ -1345,28 +1345,20 @@ impl State {
                 Message::RestoreFileHistory,
             ));
         } else if self.revision.is_some() {
-            toolbar = toolbar.push(widgets::toolbar_button(
+            toolbar = toolbar.push(widgets::ghost_button(
                 t,
                 "back to all",
                 None,
                 Some(Message::BackToHead),
             ));
         } else {
-            toolbar = toolbar.push(widgets::toolbar_button(
-                t,
-                if all {
-                    "■ all branches"
-                } else {
-                    "□ all branches"
-                },
-                None,
-                Some(Message::ToggleAllBranches),
-            ));
+            let flip = Some(Message::ToggleAllBranches);
+            toolbar = toolbar.push(widgets::check(t, "all branches", all, flip));
         }
         if self.search.is_none() && self.file_revision.is_none() {
             toolbar = toolbar.push(widgets::tip(
                 t,
-                widgets::toolbar_button(t, "Find in history", Some("⌘F"), Some(Message::Find)),
+                widgets::ghost_button(t, "Find in history", Some("⌘F"), Some(Message::Find)),
                 "⌘F: find commits, or a file's history".into(),
             ));
         }

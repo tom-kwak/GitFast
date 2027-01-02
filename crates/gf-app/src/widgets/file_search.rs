@@ -403,13 +403,7 @@ impl<P: PartialEq> Search<P> {
             let state = if on { "on" } else { "off" };
             widgets::tip(
                 t,
-                widgets::text_button_with_color(
-                    t,
-                    label,
-                    None,
-                    if on { t.accent() } else { t.dim },
-                    Some(flip(which)),
-                ),
+                widgets::toggle_button(t, label, None, on, Some(flip(which))),
                 format!("{what}: {state}  {key}"),
             )
         };

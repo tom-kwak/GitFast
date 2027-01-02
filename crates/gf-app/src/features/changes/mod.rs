@@ -321,7 +321,7 @@ fn entry_counts(lines: &LineStats, path: &std::path::Path, group: Group) -> widg
 }
 
 fn row_height(t: &Tokens) -> f32 {
-    t.row(1.8)
+    t.row_height()
 }
 
 /// Scrollable id of the list.

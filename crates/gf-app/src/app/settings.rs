@@ -2,6 +2,7 @@
 //! and logs in to / out of git servers (ACCOUNTS).
 
 use gf_config::DEFAULT_CLONE_ROOT;
+use gf_config::{Corners, Density};
 use gf_git::ops::credential::{self, Login};
 use gf_hosting::{Account, ProviderKind};
 use iced::advanced::widget::operation::focusable;
@@ -376,6 +377,14 @@ impl App {
                 self.set_theme(name);
                 Task::none()
             }
+            M::SetCorners(corners) => {
+                self.set_corners(corners);
+                Task::none()
+            }
+            M::SetDensity(density) => {
+                self.set_density(density);
+                Task::none()
+            }
             M::FontSize(step) => {
                 self.step_font_size(step);
                 Task::none()
@@ -621,6 +630,28 @@ impl App {
         self.settings.appearance.font_size = size;
         self.retheme();
         self.flash(NoteKind::Info, format!("text size: {size} pt"));
+        self.save_settings();
+    }
+
+    fn set_corners(&mut self, corners: Corners) {
+        self.settings.appearance.corners = Some(corners);
+        self.retheme();
+        let name = match corners {
+            Corners::Rounded => "rounded",
+            Corners::Square => "square",
+        };
+        self.flash(NoteKind::Info, format!("corners: {name}"));
+        self.save_settings();
+    }
+
+    fn set_density(&mut self, density: Density) {
+        self.settings.appearance.density = density;
+        self.retheme();
+        let name = match density {
+            Density::Comfortable => "comfortable",
+            Density::Compact => "compact",
+        };
+        self.flash(NoteKind::Info, format!("density: {name}"));
         self.save_settings();
     }
 
@@ -1345,8 +1376,7 @@ impl App {
     /// Draws the chosen theme.
     fn retheme(&mut self) {
         let appearance = &self.settings.appearance;
-        let tokens = theme::preset(theme::resolve(&appearance.theme, self.system_dark))
-            .with_font_size(appearance.font_size);
+        let tokens = theme::themed(&appearance.theme, appearance, self.system_dark);
         if tokens == self.tokens {
             return;
         }

@@ -1236,7 +1236,7 @@ impl State {
             header = header.push(self.version_tag(t)).push(listed.then(|| {
                 widgets::tip(
                     t,
-                    widgets::text_button(t, "current", Some("e"), Some(Message::ShowCurrent)),
+                    widgets::ghost_button(t, "current", Some("e"), Some(Message::ShowCurrent)),
                     "go to the file as it is now, to edit it".into(),
                 )
             }));
@@ -1288,8 +1288,13 @@ impl State {
             )
         };
         row![
-            layout(false, "inline", "removed and added lines in one column"),
-            layout(true, "side by side", "the old file beside the new one"),
+            widgets::segmented(
+                t,
+                [
+                    layout(false, "inline", "removed and added lines in one column"),
+                    layout(true, "side by side", "the old file beside the new one"),
+                ]
+            ),
             dim(t, "s").size(t.small()),
         ]
         .spacing(space::XS)
@@ -1335,7 +1340,7 @@ impl State {
                 };
                 header = header.push(widgets::tip(
                     t,
-                    widgets::text_button(t, "source", key, Some(message)),
+                    widgets::ghost_button(t, "source", key, Some(message)),
                     "show the text of this file".into(),
                 ));
             } else if self.can_edit() && !conflicted {

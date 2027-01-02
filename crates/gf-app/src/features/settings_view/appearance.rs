@@ -1,7 +1,7 @@
 //! Theme selection with miniature previews of the repository view.
 
 use crate::theme::space as scale;
-use gf_config::AppearanceSettings;
+use gf_config::{AppearanceSettings, Corners, Density};
 use iced::widget::{Row, button, column, container, row, space};
 use iced::{Alignment, Color, Element, Length, border};
 
@@ -29,7 +29,10 @@ pub(super) fn view<'a>(
     let styles = theme::CHOICES
         .chunks(MODES.len())
         .enumerate()
-        .map(|(i, family)| theme_card(t, &family[mode], family[0].label, i == style, system_dark));
+        .map(|(i, family)| {
+            let preview = theme::themed(family[mode].key, appearance, system_dark);
+            theme_card(t, &preview, &family[mode], family[0].label, i == style)
+        });
     let styles = Row::with_children(styles).spacing(scale::S);
 
     let size = appearance.font_size;
@@ -48,6 +51,16 @@ pub(super) fn view<'a>(
         Some(dim(t, "System follows your computer's setting").into()),
         Some(segments(t, modes)),
     );
+    let corners = [("Rounded", Corners::Rounded), ("Square", Corners::Square)]
+        .map(|(name, corners)| (name, t.corners() == corners, Message::SetCorners(corners)));
+    let densities = [
+        ("Comfortable", Density::Comfortable),
+        ("Compact", Density::Compact),
+    ]
+    .map(|(name, density)| {
+        let current = appearance.density == density;
+        (name, current, Message::SetDensity(density))
+    });
     column![
         heading(t, "APPEARANCE", None, None),
         card(t, None, vec![mode_row]),
@@ -60,7 +73,11 @@ pub(super) fn view<'a>(
         card(
             t,
             None,
-            vec![setting(t, "text size", None, Some(font.into()))]
+            vec![
+                setting(t, "corners", None, Some(segments(t, corners))),
+                setting(t, "density", None, Some(segments(t, densities))),
+                setting(t, "text size", None, Some(font.into())),
+            ]
         ),
     ]
     .spacing(scale::M)
@@ -73,12 +90,11 @@ const MODES: [&str; 3] = ["System", "Dark", "Light"];
 /// A style's card, drawn in the mode in use.
 fn theme_card<'a>(
     t: &'a Tokens,
+    preview: &Tokens,
     choice: &ThemeChoice,
     name: &'static str,
     selected: bool,
-    system_dark: bool,
 ) -> Element<'a, Message> {
-    let preview = theme::preset(theme::resolve(choice.key, system_dark));
     let label = row![
         mono(t, name),
         space().width(Length::Fill),
@@ -90,7 +106,7 @@ fn theme_card<'a>(
     ]
     .spacing(scale::S)
     .align_y(Alignment::Center);
-    let content = column![miniature(&preview), label].spacing(scale::XS);
+    let content = column![miniature(preview), label].spacing(scale::XS);
     let row_style = style::row_button(t, selected);
     button(content)
         .width(Length::Fill)

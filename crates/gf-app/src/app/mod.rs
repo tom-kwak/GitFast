@@ -858,8 +858,7 @@ impl App {
             gf_core::set_git_program(git);
             runner = runner.with_git_path(git);
         }
-        let tokens = theme::preset(theme::resolve(&settings.appearance.theme, true))
-            .with_font_size(settings.appearance.font_size);
+        let tokens = theme::themed(&settings.appearance.theme, &settings.appearance, true);
         let (keymap, key_notes) = crate::keymap::Keymap::from_settings(&settings.keys);
         crate::keymap::install(&keymap);
 

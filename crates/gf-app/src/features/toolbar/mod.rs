@@ -243,12 +243,12 @@ pub fn view<'a>(
     let mut left = row![
         widgets::tip(
             t,
-            widgets::toolbar_button(t, &fetch.0, None, enabled(Message::Fetch)),
+            widgets::ghost_button(t, &fetch.0, None, enabled(Message::Fetch)),
             remote_hint(fetch.1),
         ),
         widgets::tip(
             t,
-            widgets::toolbar_button(
+            widgets::ghost_button(
                 t,
                 &counts.pull_label,
                 None,
@@ -258,7 +258,7 @@ pub fn view<'a>(
         ),
         widgets::tip(
             t,
-            widgets::toolbar_button(
+            widgets::ghost_button(
                 t,
                 &counts.push_label,
                 None,
@@ -269,7 +269,7 @@ pub fn view<'a>(
         widgets::separator(t),
         widgets::tip(
             t,
-            widgets::toolbar_button(
+            widgets::ghost_button(
                 t,
                 "≡ stash",
                 None,
@@ -298,7 +298,7 @@ pub fn view<'a>(
                 .align_right(Length::Fill)
                 .clip(true),
         );
-        cancel = Some(widgets::toolbar_button(
+        cancel = Some(widgets::ghost_button(
             t,
             "cancel",
             Some("Esc"),

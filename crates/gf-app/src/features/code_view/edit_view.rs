@@ -510,7 +510,7 @@ impl State {
             let done = Some(Message::Leave(Leave::View));
             Some(widgets::tip(
                 t,
-                widgets::text_button(t, "done", Some("Esc"), done),
+                widgets::ghost_button(t, "done", Some("Esc"), done),
                 "back to viewing the file".into(),
             ))
         };
@@ -526,7 +526,7 @@ impl State {
     pub(super) fn preview_button<'a>(&self, t: &'a Tokens) -> Element<'a, Message> {
         widgets::tip(
             t,
-            widgets::text_button(t, "preview", None, Some(Message::Leave(Leave::View))),
+            widgets::ghost_button(t, "preview", None, Some(Message::Leave(Leave::View))),
             "show the picture this file draws".into(),
         )
     }

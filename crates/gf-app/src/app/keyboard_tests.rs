@@ -493,7 +493,7 @@ async fn the_undo_shortcut_closes_the_history_and_undoes_one_step() {
 async fn the_welcome_prompt_opens_on_demand_and_can_open_a_recent_repository() {
     let mut ui = Ui::welcome().await;
     assert!(!ui.shows("gf ❯"), "hidden on startup");
-    assert!(!ui.shows("≡ log"));
+    assert!(!ui.shows("Log"));
 
     chord(&mut ui, Shortcut::FocusPrompt).await;
     assert!(ui.shows("gf ❯"));
@@ -512,12 +512,12 @@ async fn the_welcome_prompt_opens_on_demand_and_can_open_a_recent_repository() {
         .await;
     let _ = ui.send(Message::Prompt(prompt::Message::Submit)).await;
     assert_eq!(ui.app.tabs.len(), 1, "the first recent repository opened");
-    assert!(ui.shows("≡ log"));
+    assert!(ui.shows("Log"));
 
     chord(&mut ui, Shortcut::CloseTab).await;
     assert!(ui.app.tabs.is_empty());
     assert!(!ui.shows("gf ❯"), "hidden after closing the last tab");
-    assert!(!ui.shows("≡ log"));
+    assert!(!ui.shows("Log"));
 }
 
 #[tokio::test]
@@ -980,7 +980,8 @@ pub(super) async fn command_enter(ui: &mut Ui) {
 /// Clicks `dx`, `dy` away from the text `label`, into the field there.
 async fn click_beside(ui: &mut Ui, label: &str, dx: f32, dy: f32) {
     let mut target = (ui.targets().into_iter())
-        .find(|t| t.label.contains(label))
+        .find(|t| t.label == label)
+        .or_else(|| ui.targets().into_iter().find(|t| t.label.contains(label)))
         .unwrap_or_else(|| panic!("no {label:?} on screen"));
     target.at.x += dx;
     target.at.y += dy;
@@ -1024,11 +1025,11 @@ async fn command_enter_in_a_request_box_sends_it_once_and_does_not_commit() {
         let mut f = Fake::picked(json!({})).await;
         let target = if id == composer {
             f.press(Key::Char('c')).await;
-            click_beside(&mut f.ui, "[ Comment", 0.0, -40.0).await;
+            click_beside(&mut f.ui, "Comment", 0.0, -40.0).await;
             format!("{SEVEN}/notes")
         } else {
-            let _ = f.ui.click("reply…").await;
-            click_beside(&mut f.ui, "[ Reply", 0.0, -40.0).await;
+            let _ = f.ui.click("Reply…").await;
+            click_beside(&mut f.ui, "Reply", 0.0, -40.0).await;
             format!("{SEVEN}/discussions/a/notes")
         };
         f.server.on("POST", &target, 201, "{}");
@@ -1078,7 +1079,7 @@ async fn command_enter_commits_once_from_the_commit_box_and_from_a_panel() {
         if from == Some(SUMMARY_ID) {
             click_beside(&mut ui, "/50", -100.0, 0.0).await;
         } else if from == Some(BODY_ID) {
-            let _ = ui.click("▸ details").await;
+            let _ = ui.click("Details").await;
             click_beside(&mut ui, "/50", -100.0, 40.0).await;
         }
         let head = ui.fixture.repo.head();
@@ -1196,9 +1197,9 @@ async fn a_file_changed_outside_is_not_overwritten() {
     assert_eq!(on_disk(&ui, "notes.txt"), "outside\n");
     assert!(viewer(&ui).unsaved(), "the edits are kept");
     assert!(ui.shows("not saved: the file changed on disk since it was opened"));
-    let copied = ui.click("[ copy my text ]").await;
+    let copied = ui.click("Copy my text").await;
     assert_eq!(copied.clipboard, 1);
-    let _ = ui.click("[ reload ]").await;
+    let _ = ui.click("Reload").await;
     let _ = ui.send(Message::Dialog(dialog::Message::Submit)).await;
     assert!(!viewer(&ui).editing());
     let shown = ui.app.code_dialog.as_mut().expect("the file viewer");

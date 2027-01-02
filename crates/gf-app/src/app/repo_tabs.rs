@@ -1141,14 +1141,14 @@ mod tests {
         let mut ui = three_tabs().await;
         let second = ui.app.tabs[1].repo.id();
         // The tab bar names the tabs "1:…", "2:…".
-        let _ = ui.right_click("2:").await;
+        let _ = ui.right_click(&ui.app.tabs[1].name()).await;
         let menu = ui.app.menu.as_ref().expect("the tab's menu");
         assert_eq!(menu.title(), ui.app.tabs[1].name());
         let _ = ui.click("close projects to the right").await;
         assert_eq!(ui.app.tabs.len(), 2);
         assert_eq!(ui.app.tabs[1].repo.id(), second, "the third went");
 
-        let _ = ui.right_click("2:").await;
+        let _ = ui.right_click(&ui.app.tabs[1].name()).await;
         let _ = ui.click("close other projects").await;
         assert_eq!(ui.app.tabs.len(), 1);
         assert_eq!(ui.app.tabs[0].repo.id(), second);

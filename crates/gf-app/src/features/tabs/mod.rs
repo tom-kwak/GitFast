@@ -325,7 +325,7 @@ pub fn view<'a>(
         .spacing(space::XS)
         .align_y(iced::Alignment::Center);
     if !tabs.is_empty() {
-        line = line.push(widgets::toolbar_button(
+        line = line.push(widgets::ghost_button(
             t,
             "+ open",
             Some("⌘O"),
@@ -334,7 +334,7 @@ pub fn view<'a>(
     }
     line = line.push(widgets::tip(
         t,
-        widgets::toolbar_button(t, "Settings", Some("⌘,"), Some(Message::Settings)),
+        widgets::ghost_button(t, "Settings", Some("⌘,"), Some(Message::Settings)),
         "Open app settings (⌘,)".into(),
     ));
 

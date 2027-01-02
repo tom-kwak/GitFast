@@ -2185,14 +2185,14 @@ impl Feature for State {
         if self.has_missing() {
             actions = actions.push(widgets::tip(
                 t,
-                widgets::text_button(t, "prune", None, Some(Message::Prune)),
+                widgets::ghost_button(t, "prune", None, Some(Message::Prune)),
                 "clean up worktrees whose folder was deleted".to_owned(),
             ));
         }
         if finished > 0 {
             actions = actions.push(widgets::tip(
                 t,
-                widgets::text_button(
+                widgets::ghost_button(
                     t,
                     &format!("clean {finished}"),
                     None,

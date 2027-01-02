@@ -319,7 +319,7 @@ pub const REFS_FILTER_ID: &str = "gf-refs-filter";
 const LIST_ID: &str = "gf-refs";
 
 fn row_height(t: &Tokens) -> f32 {
-    t.row(1.8)
+    t.row_height()
 }
 
 /// Gap between a header's `▾` and its label.
@@ -379,8 +379,8 @@ fn beside_branch(t: &Tokens, b: &Branch, switching: bool) -> f32 {
         .iter()
         .map(|note| t.text_width(TextWidth::of(note)) + ROW_GAP)
         .sum();
-    // The button: its glyph and the padding of `widgets::icon_button`.
-    notes + t.glyph_width() + 10.0
+    // The button is `widgets::icon_button`.
+    notes + t.icon_button_side()
 }
 
 /// Marks the branches a worktree has, this one included. Most repositories have few

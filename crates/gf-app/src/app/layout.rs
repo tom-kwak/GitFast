@@ -653,16 +653,18 @@ fn refs_mode_tabs<'a>(
     let trees = tab.worktrees.cards().len();
     let mode_tab = |mode: RefsMode, label: String, hint: &str| {
         // Above: below would cover the panel's own header buttons.
+        let selected = current == mode;
+        let tab = iced::widget::button(widgets::label(
+            t,
+            &t.title(&label),
+            tab_icon_color(t, selected),
+        ))
+        .padding(t.pad(2.0, 8.0))
+        .style(style::view_tab(t, selected))
+        .on_press(Message::RefsMode(mode));
         widgets::tip_top(
             t,
-            iced::widget::button(widgets::label(
-                t,
-                &t.title(&label),
-                tab_icon_color(t, current == mode),
-            ))
-            .padding(t.pad(2.0, 8.0))
-            .style(style::segment_button(t, t.accent(), current == mode))
-            .on_press(Message::RefsMode(mode)),
+            widgets::underlined(tab, t.accent(), selected),
             hint.into(),
         )
     };
@@ -743,22 +745,19 @@ fn main_area<'a>(
                 .style(style::quiet_button(t, color))
                 .on_press(message)
         });
-        widgets::tip(
-            t,
-            iced::widget::button(
-                row![
-                    widgets::label(t, &t.title(label), tab_icon_color(t, selected)),
-                    count.map(|n| widgets::change_count(t, n, selected)),
-                    close,
-                ]
-                .spacing(t.char_width())
-                .align_y(iced::Alignment::Center),
-            )
-            .padding(t.pad(2.0, 10.0))
-            .style(style::segment_button(t, accent, selected))
-            .on_press(message),
-            hint.into(),
+        let tab = iced::widget::button(
+            row![
+                widgets::label(t, &t.title(label), tab_icon_color(t, selected)),
+                count.map(|n| widgets::change_count(t, n, selected)),
+                close,
+            ]
+            .spacing(t.char_width())
+            .align_y(iced::Alignment::Center),
         )
+        .padding(t.pad(2.0, 10.0))
+        .style(style::view_tab(t, selected))
+        .on_press(message);
+        widgets::tip(t, widgets::underlined(tab, accent, selected), hint.into())
     };
     let working_hint = match changed {
         None => "Uncommitted changes".to_owned(),
