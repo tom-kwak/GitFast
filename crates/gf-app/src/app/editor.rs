@@ -165,10 +165,10 @@ impl App {
         let found = self.editors.as_deref().unwrap_or_default();
         let choice = self.settings.editor.app.trim();
         let current = self.editor();
-        let keys = "⌘⇧A opens the repository";
+        let keys = "opens with ⌘⇧A";
         let (shown, note) = match &current {
             Some(Editor::App(f)) if choice.is_empty() => {
-                (f.name.clone(), format!("automatic · {keys}"))
+                (f.name.clone(), format!("picked automatically · {keys}"))
             }
             // Where it is only when the user put it there.
             Some(Editor::App(f)) if self.settings.editor.path.is_some() => (
@@ -302,10 +302,10 @@ impl App {
             .map(crate::widgets::format::tilde)
             .unwrap_or_default();
         let body = vec![
-            format!("Where {name} is, if not where gf found it."),
+            format!("Where {name} is installed, if gf found the wrong one."),
             match &found {
-                Some(_) => "Leave it empty to use where gf finds it.".to_owned(),
-                None => "gf did not find it installed.".to_owned(),
+                Some(_) => "Leave it empty to use the one gf found.".to_owned(),
+                None => "gf could not find it. Enter where it is.".to_owned(),
             },
         ];
         let example = editors::path_example(&name);
@@ -367,7 +367,7 @@ impl App {
         let mut dialog = Dialog::confirm(
             "Editor command",
             vec![format!(
-                "The program and its arguments. The path replaces {}, else it goes last.",
+                "The command that opens your editor. {} is replaced by what to open; without it, that goes at the end.",
                 editors::TARGET_PATH
             )],
             "Save",

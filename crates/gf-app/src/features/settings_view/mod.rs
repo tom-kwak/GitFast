@@ -9,6 +9,7 @@
 mod appearance;
 mod parts;
 pub mod roles;
+pub mod search;
 
 use std::collections::{BTreeMap, BTreeSet};
 use std::path::{Path, PathBuf};
@@ -20,8 +21,8 @@ use iced::{Alignment, Element, Length, Padding};
 
 use crate::keymap::{Action, Keymap};
 use crate::theme::{Tokens, style};
-use crate::widgets::{self, colored, dim, mono};
-use parts::{card, heading, note, say, setting, switch};
+use crate::widgets::{self, colored, mono};
+use parts::{card, desc as dim, heading, note, say, setting, switch};
 
 /// Smallest and largest font size offered.
 pub const FONT_SIZES: std::ops::RangeInclusive<u16> = 10..=20;
@@ -32,11 +33,11 @@ pub enum Section {
     General,
     Appearance,
     Keyboard,
-    Git,
     Editor,
+    Git,
+    Accounts,
     Connections,
     Roles,
-    Accounts,
     Jira,
 }
 
@@ -45,11 +46,11 @@ impl Section {
         Self::General,
         Self::Appearance,
         Self::Keyboard,
-        Self::Git,
         Self::Editor,
+        Self::Git,
+        Self::Accounts,
         Self::Connections,
         Self::Roles,
-        Self::Accounts,
         Self::Jira,
     ];
 
@@ -58,7 +59,7 @@ impl Section {
             Self::General => "GENERAL",
             Self::Appearance => "APPEARANCE",
             Self::Keyboard => "KEYBOARD",
-            Self::Git => "GIT",
+            Self::Git => "GIT & WORKTREES",
             Self::Editor => "EDITOR & TERMINAL",
             Self::Connections => "CONNECTIONS",
             Self::Roles => "ROLES",
@@ -71,9 +72,9 @@ impl Section {
     fn group(self) -> Option<&'static str> {
         match self {
             Self::General => Some("APP"),
-            Self::Git => Some("WORKFLOW"),
+            Self::Git => Some("GIT"),
             Self::Connections => Some("AGENTS"),
-            Self::Accounts => Some("SERVICES"),
+            Self::Jira => Some("INTEGRATIONS"),
             _ => None,
         }
     }
@@ -81,17 +82,6 @@ impl Section {
     /// The `n`th section (0-based), for ⌘1–⌘9.
     pub fn nth(n: usize) -> Option<Self> {
         Self::ALL.get(n).copied()
-    }
-
-    /// The one above (`back`) or below; stays at either end.
-    pub fn step(self, back: bool) -> Self {
-        let i = Self::ALL.iter().position(|s| *s == self).unwrap_or(0);
-        let next = if back {
-            i.saturating_sub(1)
-        } else {
-            (i + 1).min(Self::ALL.len() - 1)
-        };
-        Self::ALL[next]
     }
 }
 
@@ -193,6 +183,8 @@ pub struct Page {
     /// git hands out where a remote URL names nobody (see
     /// [`Page::default_user`]).
     pub defaults: Vec<(Server, Probe<Option<String>>)>,
+    /// What the sections are searched for.
+    pub search: String,
     /// KEYBOARD: what the list of shortcuts is narrowed to.
     pub key_filter: String,
     /// KEYBOARD: the shortcut waiting for its new key to be pressed.
@@ -403,7 +395,7 @@ fn update_status<'a>(t: &'a Tokens, status: &UpdateStatus) -> Element<'a, Messag
         UpdateStatus::Out(version) => widgets::tip(
             t,
             colored(t, format!("↑ gf {version} is out"), t.accent()),
-            "the ↑ button in the status line updates".into(),
+            "press ↑ in the bottom bar to update".into(),
         ),
         UpdateStatus::Failed(e) => {
             widgets::tip(t, colored(t, "✗ could not check", t.error()), e.clone())
@@ -422,7 +414,7 @@ fn general<'a>(t: &'a Tokens, p: &Props<'a>) -> Element<'a, Message> {
             None,
             (p.update != UpdateStatus::Checking).then_some(Message::CheckForUpdates),
         ),
-        "ask GitHub now whether a newer gf is out".into(),
+        "see now whether a newer version is available".into(),
     );
     let updates = vec![
         setting(
@@ -444,9 +436,9 @@ fn general<'a>(t: &'a Tokens, p: &Props<'a>) -> Element<'a, Message> {
             note(
                 t,
                 if check {
-                    "at start and once a week"
+                    "when gf starts, then once a week"
                 } else {
-                    "only when asked"
+                    "only when you press Check for updates"
                 },
             ),
             Some(switch(t, check, Message::ToggleUpdateCheck)),
@@ -461,8 +453,11 @@ fn general<'a>(t: &'a Tokens, p: &Props<'a>) -> Element<'a, Message> {
         .map_or_else(|| DEFAULT_CLONE_ROOT.to_owned(), widgets::format::tilde);
     let clone = setting(
         t,
-        "default workspace",
-        note(t, format!("new clones go in {clone_root}")),
+        "folder for cloned repositories",
+        note(
+            t,
+            format!("repositories you clone are saved in {clone_root}"),
+        ),
         Some(change(t, Message::EditCloneRoot)),
     );
 
@@ -475,13 +470,13 @@ fn general<'a>(t: &'a Tokens, p: &Props<'a>) -> Element<'a, Message> {
         let on = p.settings.terminal.notifications;
         let notify = setting(
             t,
-            "agent notifications",
+            "notify me about AI agents",
             note(
                 t,
                 if on {
-                    "when one needs an answer or finishes a long turn while gf is in the background"
+                    "when an agent needs your answer or finishes a long task while gf is in the background"
                 } else {
-                    "off: the Dock icon still bounces"
+                    "no notification; the Dock icon still bounces"
                 },
             ),
             Some(switch(t, on, Message::ToggleNotifications)),
@@ -532,6 +527,10 @@ pub enum Message {
     Section(Section),
     /// KEYBOARD's search field.
     KeyFilter(String),
+    /// The field above the sections.
+    Search(String),
+    /// A setting the search found was picked.
+    Found(Section, &'static str),
     EditJira,
     DisableJira,
     SetTheme(&'static str),
@@ -598,31 +597,12 @@ pub fn view<'a>(t: &'a Tokens, p: Props<'a>) -> Element<'a, Message> {
     .align_y(Alignment::Center);
 
     let section = p.page.section;
-    let mut nav = Column::new().spacing(2);
-    for (i, &s) in Section::ALL.iter().enumerate() {
-        if let Some(group) = s.group() {
-            let top = if i == 0 { 0.0 } else { t.gap(8.0) };
-            nav = nav.push(container(dim(t, t.title(group))).padding(Padding {
-                top,
-                left: 6.0,
-                ..Padding::ZERO
-            }));
-        }
-        let selected = s == section;
-        let label = row![
-            widgets::pointer_mark(t, selected),
-            mono(t, t.title(s.title())),
-            space().width(Length::Fill),
-            dim(t, format!("⌘{}", i + 1)),
-        ]
-        .spacing(6);
-        nav = nav.push(widgets::list_row(t, label, selected, Message::Section(s)));
-    }
     let nav = column![
-        container(widgets::scroll(nav)).height(Length::Fill),
-        dim(t, "↑/↓ section")
+        search::field(t, &p.page.search),
+        container(widgets::scroll(search::nav(t, p.page))).height(Length::Fill),
+        dim(t, "⌘F search · ↑/↓ section")
     ]
-    .spacing(4);
+    .spacing(8);
 
     let content: Element<'a, Message> = match section {
         Section::General => general(t, &p),
@@ -673,7 +653,7 @@ pub fn view<'a>(t: &'a Tokens, p: Props<'a>) -> Element<'a, Message> {
         colored(
             t,
             format!(
-                "⚠ git was not found (`{}`). Install git, or give its path under Git (⌘4), then restart gf.",
+                "⚠ git was not found (`{}`). Install Git, or set where it is under Git & worktrees (⌘5), then restart gf.",
                 p.git
             ),
             t.warning(),
@@ -747,7 +727,7 @@ fn accounts<'a>(t: &'a Tokens, p: &Props<'a>) -> Element<'a, Message> {
                         None,
                         (!page.changing_login).then_some(Message::RefreshAccounts)
                     ),
-                    "Check saved logins against open repositories".into(),
+                    "check that your saved logins still work".into(),
                 ),
                 widgets::text_button(
                     t,
@@ -762,11 +742,14 @@ fn accounts<'a>(t: &'a Tokens, p: &Props<'a>) -> Element<'a, Message> {
         ),
     ));
     if page.changing_login {
-        col = col.push(dim(t, "… updating Git credentials"));
+        col = col.push(dim(t, "… saving your login"));
     }
     col = col.extend(helper_notice(t, p));
     if accounts.is_empty() {
-        col = col.push(dim(t, "No saved accounts."));
+        col = col.push(dim(
+            t,
+            "No accounts yet. Add one to use private repositories over HTTPS.",
+        ));
     }
     let services = &p.settings.services;
     for account in accounts {
@@ -783,13 +766,13 @@ fn accounts<'a>(t: &'a Tokens, p: &Props<'a>) -> Element<'a, Message> {
         })
         .collect();
     if !others.is_empty() {
-        col = col.push(subheading(t, "OTHER HTTPS REMOTES"));
+        col = col.push(subheading(t, "SERVERS WITHOUT AN ACCOUNT"));
         for server in others {
             col = col.push(server_card(t, page, services, server));
         }
     }
     if !page.ssh.is_empty() {
-        col = col.push(subheading(t, "SSH REMOTES"));
+        col = col.push(subheading(t, "SSH SERVERS · USE YOUR SSH KEYS"));
         for server in &page.ssh {
             col = col.push(
                 column![mono(t, server.host.as_str())]
@@ -807,14 +790,14 @@ fn accounts<'a>(t: &'a Tokens, p: &Props<'a>) -> Element<'a, Message> {
     }
     col.push(dim(
         t,
-        "Git's credential helper stores tokens and passwords.",
+        "Git's password manager keeps your tokens; gf does not store them.",
     ))
     .into()
 }
 
 /// The title of a list below another one, set apart from it.
 fn subheading<'a>(t: &'a Tokens, title: &'a str) -> Element<'a, Message> {
-    container(heading(t, title, None, None))
+    container(widgets::panel_title(t, title, None))
         .padding(Padding {
             top: 2.0 * t.look.extra_gap,
             ..Padding::ZERO
@@ -834,7 +817,7 @@ fn provider_tag<'a>(
         .padding(0)
         .style(style::glyph_button(t, t.accent()))
         .on_press(Message::PickService(host.to_owned()));
-    container(widgets::tip(t, tag, "which service is it?".into()))
+    container(widgets::tip(t, tag, "change the service type".into()))
         .width(t.cols(10))
         .into()
 }
@@ -889,23 +872,23 @@ fn account_card<'a>(
         Probe::Known(AccountStatus::Saved) => widgets::tip(
             t,
             dim(t, "Token saved"),
-            "Server authentication unverified".into(),
+            "not checked with the server yet".into(),
         ),
         Probe::Known(AccountStatus::Verified) => widgets::tip(
             t,
             colored(t, "✓ Connected", t.success()),
-            format!("Authenticated read of {checked_repository}"),
+            format!("gf read {checked_repository} with this login"),
         ),
         Probe::Known(AccountStatus::Accepted) => widgets::tip(
             t,
             colored(t, "✓ Token accepted", t.success()),
-            "The server's API accepted the token".into(),
+            "the server accepted the token".into(),
         ),
         Probe::Known(AccountStatus::Missing) => colored(t, "⚠ No saved token", t.warning()).into(),
         Probe::Known(AccountStatus::Rejected) => widgets::tip(
             t,
             colored(t, "⚠ Login rejected", t.warning()),
-            format!("Login rejected while reading {checked_repository}"),
+            format!("the server refused this login for {checked_repository}"),
         ),
         Probe::Failed(e) => dim(t, format!("? Could not check login: {e}")).into(),
     };
@@ -940,7 +923,7 @@ fn shared_server_note<'a>(
     if default.as_deref() == Some(user.as_str()) {
         return Some(widgets::tip(
             t,
-            dim(t, format!("Git's default login for {host}")),
+            dim(t, format!("Used by default on {host}")),
             format!("Remotes on {host} with no user name in the URL use {user}."),
         ));
     }
@@ -950,7 +933,7 @@ fn shared_server_note<'a>(
     );
     Some(widgets::tip(
         t,
-        colored(t, format!("⚠ Not Git's default for {host}"), t.warning()),
+        colored(t, format!("⚠ Not used by default on {host}"), t.warning()),
         format!(
             "Remotes with no user name in the URL get {used}. To use {user}, put it in the \
              remote URL (https://{user}@{host}/…) or run\n\
@@ -991,7 +974,7 @@ fn server_card<'a>(
             };
             Some(
                 row![
-                    dim(t, format!("Git already has a login: {user}")),
+                    dim(t, format!("Git is already signed in as {user}")),
                     widgets::text_button(
                         t,
                         "Add to gf",
@@ -1049,14 +1032,14 @@ fn helper_notice<'a>(t: &'a Tokens, p: &Props<'a>) -> Option<Element<'a, Message
         return Some(
             dim(
                 t,
-                format!("? Could not read Git's credential helper: {failed}"),
+                format!("? Could not check how Git saves logins: {failed}"),
             )
             .into(),
         );
     }
     let warning = colored(
         t,
-        format!("⚠ No credential helper for {}.", missing.join(", ")),
+        format!("⚠ Git cannot save logins for {} yet.", missing.join(", ")),
         t.warning(),
     );
     let fix: Element<'a, Message> = match p.offer_helper {
@@ -1100,12 +1083,7 @@ fn editor_row<'a>(t: &'a Tokens, page: &'a Page, row_: &EditorRow) -> Element<'a
         about = about.push(colored(t, format!("⚠ {error}"), t.error()));
     }
     let about = about.push(dim(t, row_.note.clone()));
-    setting(
-        t,
-        "external editor",
-        Some(about.into()),
-        Some(control.into()),
-    )
+    setting(t, "code editor", Some(about.into()), Some(control.into()))
 }
 
 /// Columns of the editor's button and its list.
@@ -1157,7 +1135,7 @@ fn jira<'a>(
         .push(heading(t, "JIRA", None, None));
     let Some((name, jira)) = repository else {
         return page
-            .push(dim(t, "Open a repository to set up Jira links."))
+            .push(dim(t, "Open a repository to set up Jira links for it."))
             .into();
     };
     let row = match jira {
@@ -1179,7 +1157,10 @@ fn jira<'a>(
         None => setting(
             t,
             "ticket links",
-            note(t, "Jira links are off for this repository."),
+            note(
+                t,
+                "Off: issue keys like PROJ-123 in branches and commits are not links.",
+            ),
             Some(widgets::text_button(
                 t,
                 "Set up Jira links",
@@ -1190,7 +1171,7 @@ fn jira<'a>(
     };
     page.push(dim(
         t,
-        format!("These apply to the repository {name} only."),
+        format!("These settings are for the repository {name} only."),
     ))
     .push(card(t, None, vec![row]))
     .into()
@@ -1207,26 +1188,26 @@ fn git<'a>(t: &'a Tokens, p: &Props<'a>) -> Element<'a, Message> {
     let state: Element<'a, Message> = if saved_git != p.git {
         colored(
             t,
-            format!("⟳ restart gf to use {}", git_label(&saved_git)),
+            format!("⟳ restart gf to start using {}", git_label(&saved_git)),
             t.warning(),
         )
         .into()
     } else if p.git_missing {
         colored(
             t,
-            "✗ not found — install git, or give its full path",
+            "✗ not found — install Git, or enter where it is",
             t.error(),
         )
         .into()
     } else if p.settings.git.executable.is_none() {
-        dim(t, "git from PATH (and the usual install folders)").into()
+        dim(t, say(t, "found on your computer")).into()
     } else {
-        dim(t, "gf runs this git for every command").into()
+        dim(t, "gf uses this Git for everything it does").into()
     };
     let about = column![mono(t, git_label(&p.git)), state].spacing(2);
     let program = setting(
         t,
-        "git program",
+        "Git gf uses",
         Some(about.into()),
         Some(change(t, Message::EditGit)),
     );
@@ -1236,12 +1217,12 @@ fn git<'a>(t: &'a Tokens, p: &Props<'a>) -> Element<'a, Message> {
         "copy local files to new worktrees",
         note(
             t,
-            "ignored files (.env …) the repository's .worktreeinclude lists",
+            "files Git ignores (like .env), as listed in the repository's .worktreeinclude file",
         ),
         Some(switch(t, copy, Message::ToggleCopyIncluded)),
     );
     column![
-        heading(t, "GIT", None, None),
+        heading(t, "GIT & WORKTREES", None, None),
         card(t, None, vec![program]),
         card(t, Some("NEW WORKTREES"), vec![local_files]),
     ]
@@ -1256,17 +1237,17 @@ fn editor<'a>(t: &'a Tokens, p: &Props<'a>) -> Element<'a, Message> {
         setting(
             t,
             "terminal",
-            note(t, "gf terminal · in the worktree’s tab"),
+            note(t, "gf's built-in terminal, inside each worktree's tab"),
             None,
         ),
     ];
     let scrollback = setting(
         t,
-        "scrollback",
+        "terminal history",
         note(
             t,
             format!(
-                "{} lines of output each shell keeps to scroll back to",
+                "each terminal keeps the last {} lines to scroll back through",
                 p.settings.terminal.scrollback_lines()
             ),
         ),
@@ -1275,13 +1256,13 @@ fn editor<'a>(t: &'a Tokens, p: &Props<'a>) -> Element<'a, Message> {
     let meta = p.settings.terminal.option_as_meta;
     let option = setting(
         t,
-        "use ⌥ as Meta",
+        "use ⌥ as the Meta key",
         note(
             t,
             if meta {
-                "⌥ is Meta: ⌥B sends ESC b"
+                "for terminal shortcuts: ⌥B moves back one word"
             } else {
-                "⌥ types the layout's characters (⌥B → ∫)"
+                "off: ⌥ types special characters (⌥B → ∫)"
             },
         ),
         Some(switch(t, meta, Message::ToggleOptionAsMeta)),
@@ -1289,7 +1270,7 @@ fn editor<'a>(t: &'a Tokens, p: &Props<'a>) -> Element<'a, Message> {
     column![
         heading(t, "EDITOR & TERMINAL", None, None),
         card(t, Some("OPEN IN"), open_in),
-        card(t, Some("TERMINAL"), vec![scrollback, option]),
+        card(t, Some("TERMINAL SETTINGS"), vec![scrollback, option]),
     ]
     .spacing(10)
     .into()
@@ -1308,18 +1289,31 @@ fn agents<'a>(t: &'a Tokens, page: &'a Page) -> Element<'a, Message> {
         let legacy = gf_agent::provider::find(key).is_none();
         let (state, button): (Element<'a, Message>, Option<(&str, bool)>) = match &row.hook {
             Probe::Known(HookState::Installed(_) | HookState::Outdated(_)) if legacy => (
-                colored(t, say(t, "⚠ old gf hook, no longer used"), t.warning()).into(),
+                colored(
+                    t,
+                    say(t, "⚠ left over from an older gf: you can remove it"),
+                    t.warning(),
+                )
+                .into(),
                 Some(("Remove", false)),
             ),
             Probe::Checking => (dim(t, say(t, "checking…")).into(), None),
             Probe::Known(HookState::Installed(_)) if row.without_messages() => (
-                colored(t, say(t, "⚠ connected · no messages yet"), t.warning()).into(),
+                colored(
+                    t,
+                    say(
+                        t,
+                        "⚠ connected · cannot message other agents yet: press Update",
+                    ),
+                    t.warning(),
+                )
+                .into(),
                 Some(("Disconnect", false)),
             ),
             Probe::Known(HookState::Installed(_)) if row.without_limits() => (
                 colored(
                     t,
-                    say(t, "● connected · usage limits every 10m"),
+                    say(t, "● connected · plan usage refreshes every 10 min"),
                     t.success(),
                 )
                 .into(),
@@ -1330,7 +1324,12 @@ fn agents<'a>(t: &'a Tokens, page: &'a Page) -> Element<'a, Message> {
                 Some(("Disconnect", false)),
             ),
             Probe::Known(HookState::Outdated(_)) => (
-                colored(t, say(t, "⚠ connected · hook of an older gf"), t.warning()).into(),
+                colored(
+                    t,
+                    say(t, "⚠ connected with an older setup: press Update"),
+                    t.warning(),
+                )
+                .into(),
                 Some(("Disconnect", false)),
             ),
             Probe::Known(_) if !row.found => (
@@ -1338,7 +1337,7 @@ fn agents<'a>(t: &'a Tokens, page: &'a Page) -> Element<'a, Message> {
                     t,
                     say(
                         t,
-                        &format!("not connected · {} not found", row.provider.name),
+                        &format!("not connected · {} is not installed", row.provider.name),
                     ),
                 )
                 .into(),
@@ -1364,7 +1363,10 @@ fn agents<'a>(t: &'a Tokens, page: &'a Page) -> Element<'a, Message> {
         let update = row
             .incomplete()
             .then(|| widgets::text_button(t, "Update", None, Some(Message::AgentHook(key, true))));
-        let mut file = say(t, &format!("in {}", widgets::format::tilde(&row.file)));
+        let mut file = say(
+            t,
+            &format!("settings file: {}", widgets::format::tilde(&row.file)),
+        );
         if let Some(after) = row.after_install
             && row.connected()
         {
@@ -1375,7 +1377,7 @@ fn agents<'a>(t: &'a Tokens, page: &'a Page) -> Element<'a, Message> {
             colored(
                 t,
                 format!(
-                    "⚠ {} also loads a gf hook from {}",
+                    "⚠ {} also loads gf from {}",
                     row.provider.name,
                     widgets::format::tilde(path)
                 ),
@@ -1419,7 +1421,7 @@ fn agents<'a>(t: &'a Tokens, page: &'a Page) -> Element<'a, Message> {
             t,
             say(
                 t,
-                "agents in gf's terminals show what they do and write to each other",
+                "connected AI agents show in gf what they are doing and can message each other",
             ),
         ));
     if !installed.is_empty() {
@@ -1438,19 +1440,21 @@ fn messages_line<'a>(t: &'a Tokens, row: &'a AgentRow) -> Option<Element<'a, Mes
     let key = row.provider.key;
     let (text, button) = match (&row.messages, row.connected()) {
         (Probe::Known(ServerState::Taken), true) => (
-            "⚠ no messages between agents: another MCP server is named gf".to_owned(),
+            "⚠ cannot message other agents: its settings have another tool server named gf"
+                .to_owned(),
             None,
         ),
         (Probe::Failed(error), true) => (
-            format!("⚠ no messages between agents: {error}"),
+            format!("⚠ cannot message other agents: {error}"),
             Some(("Try again", true)),
         ),
         (Probe::Known(ServerState::Unallowed(_)), true) => (
-            "⚠ its settings do not allow gf's tools: it may ask you about each".to_owned(),
+            "⚠ it may ask your permission each time it uses gf: press Allow to stop that"
+                .to_owned(),
             Some(("Allow", true)),
         ),
         (Probe::Known(state), false) if state.registered() => (
-            "⚠ gf's MCP server is still in its settings".to_owned(),
+            "⚠ gf is still listed in its settings".to_owned(),
             Some(("Remove", false)),
         ),
         _ => return None,
@@ -1526,7 +1530,7 @@ fn keys<'a>(t: &'a Tokens, page: &'a Page, keymap: &Keymap) -> Element<'a, Messa
         .any(|&a| keymap.chord(a) != Some(a.default_chord()));
     let reset_all =
         moved.then(|| widgets::text_button(t, "Reset all", None, Some(Message::ResetAllKeys)));
-    let search = iced::widget::text_input("Search by name or key", &page.key_filter)
+    let search = iced::widget::text_input("Search by action or key", &page.key_filter)
         .id(KEY_FILTER_ID)
         .on_input(Message::KeyFilter)
         .font(widgets::text_font(t))
@@ -1537,7 +1541,10 @@ fn keys<'a>(t: &'a Tokens, page: &'a Page, keymap: &Keymap) -> Element<'a, Messa
         .spacing(10)
         .push(heading(t, "KEYBOARD", None, reset_all))
         .push(crate::widgets::withhold::withhold(search))
-        .push(dim(t, "Click a key, then press ⌘ and another · ⎋ cancels"));
+        .push(dim(
+            t,
+            "To change a shortcut, click its key, then press the new one with ⌘ · ⎋ cancels",
+        ));
     let mut found = false;
     for &(title, actions) in KEY_GROUPS {
         let rows: Vec<_> = actions
@@ -1553,11 +1560,11 @@ fn keys<'a>(t: &'a Tokens, page: &'a Page, keymap: &Keymap) -> Element<'a, Messa
         }
     }
     if !found {
-        col = col.push(dim(t, "No shortcut matches."));
+        col = col.push(dim(t, "No shortcut matches your search."));
     }
     col.push(dim(
         t,
-        "⌘C ⌘A ⌘Z ⌘Q ⌘1–9 ⌘G ⌘[ ⌘] and the terminal key stay as they are.",
+        "⌘C ⌘A ⌘Z ⌘Q ⌘1–9 ⌘G ⌘[ ⌘] and the terminal key cannot be changed.",
     ))
     .into()
 }
@@ -1624,24 +1631,29 @@ fn confirmations<'a>(t: &'a Tokens, settings: &'a Settings) -> Element<'a, Messa
     let all = (!skipped.is_empty())
         .then(|| widgets::text_button(t, "Ask again for all", None, Some(Message::AskAgainAll)));
     let state: Element<'a, Message> = if skipped.is_empty() {
-        colored(t, say(t, "✓ every change asks first"), t.success()).into()
+        colored(t, say(t, "✓ gf asks every time"), t.success()).into()
     } else {
-        dim(t, say(t, "some changes run without asking")).into()
+        dim(t, say(t, "the actions below run without asking")).into()
     };
     let about = column![
         dim(
             t,
-            "Changes ask before they run until you tick \"don't ask again\". Deletions always ask.",
+            "gf asks before it changes your repository, unless you tick \"don't ask again\". It always asks before deleting.",
         ),
         state,
     ]
     .spacing(2);
-    let mut rows = vec![setting(t, "ask before changes", Some(about.into()), all)];
+    let mut rows = vec![setting(
+        t,
+        "confirm before changes",
+        Some(about.into()),
+        all,
+    )];
     for (i, key) in skipped.iter().enumerate() {
         rows.push(setting(
             t,
-            &key.replace('-', " "),
-            note(t, "not asking before this"),
+            &crate::app::confirm_label(key),
+            note(t, "runs without asking"),
             Some(widgets::text_button(
                 t,
                 "Ask again",
@@ -1670,12 +1682,9 @@ mod tests {
     }
 
     #[test]
-    fn sections_step_and_stop_at_the_ends() {
-        assert_eq!(Section::General.step(true), Section::General);
-        assert_eq!(Section::General.step(false), Section::Appearance);
-        assert_eq!(Section::Accounts.step(false), Section::Jira);
-        assert_eq!(Section::Jira.step(false), Section::Jira);
-        assert_eq!(Section::nth(5), Some(Section::Connections));
+    fn sections_are_numbered_in_the_order_listed() {
+        assert_eq!(Section::nth(0), Some(Section::General));
+        assert_eq!(Section::nth(4), Some(Section::Git));
         assert_eq!(Section::nth(8), Some(Section::Jira));
         assert_eq!(Section::nth(9), None);
     }

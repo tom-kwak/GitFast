@@ -974,9 +974,9 @@ async fn enabling_an_agent_enables_its_messages_too() {
     for row in &mut ui.app.settings_page.agents {
         row.found = true;
     }
-    assert!(ui.shows("no messages yet"));
-    ui.click("Update").await;
-    assert!(!ui.shows("hook of an older gf"));
+    assert!(ui.shows("cannot message other agents yet"));
+    ui.click("[ Update ]").await;
+    assert!(!ui.shows("older setup"));
     let _ = ui.send(Message::Dialog(dialog::Message::Submit)).await;
     assert!(ui.app.settings_page.exchanges_messages("codex"));
     assert_eq!(hook(&ui), before, "the hook is left as it was");
@@ -1009,10 +1009,10 @@ async fn settings_offer_to_allow_the_tools_that_are_not() {
     for row in &mut ui.app.settings_page.agents {
         row.found = true;
     }
-    assert!(ui.shows("do not allow gf's tools"));
+    assert!(ui.shows("ask your permission each time"));
 
     std::fs::write(&settings, "{\"model\": \"m\"}").expect("settings");
-    ui.click("Allow").await;
+    ui.click("[ Allow ]").await;
     assert!(ui.shows("Adds what gf is missing"), "the hook is there");
     let _ = ui.send(Message::Dialog(dialog::Message::Submit)).await;
     let text = std::fs::read_to_string(&settings).expect("settings");
@@ -1020,7 +1020,7 @@ async fn settings_offer_to_allow_the_tools_that_are_not() {
         text.contains("mcp(gf/*)") && text.contains("model"),
         "{text}"
     );
-    assert!(!ui.shows("do not allow gf's tools"));
+    assert!(!ui.shows("ask your permission each time"));
 }
 
 #[test]

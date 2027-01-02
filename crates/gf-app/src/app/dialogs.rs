@@ -333,6 +333,52 @@ pub enum Purpose {
     LfsPull,
 }
 
+/// A "don't ask again" key as Settings and `:confirm` name it.
+pub(crate) fn confirm_label(key: &str) -> String {
+    let label = match key {
+        "agent-hook" => "connecting or disconnecting an AI agent",
+        "agent-messages" => "connecting AI agents",
+        "amend" => "amending the last commit",
+        "bisect" => "starting a bisect",
+        "bisect-reset" => "ending a bisect",
+        "cherry-pick" => "cherry-picking commits",
+        "conflict-start-over" => "starting a conflicted file over",
+        "credential-helper" => "letting Git save logins",
+        "forget-agent-session" => "removing an agent session from the list",
+        "lfs-pull" => "downloading LFS files",
+        "lfs-untrack" => "stopping LFS tracking",
+        "linked-base" => "switching a worktree to its base branch",
+        "merge" => "merging a branch",
+        "pull" => "pulling",
+        "pull-autostash" => "stashing your changes to pull",
+        "pull-strategy" => "choosing how to pull a diverged branch",
+        "push" => "pushing",
+        "push-tag" => "pushing a tag",
+        "rebase" => "rebasing a branch",
+        "rebase-interactive" => "rewriting history",
+        "request-checkout" => "checking out a pull / merge request",
+        "request-diverged" => "switching to a request branch that diverged",
+        "resolve" => "marking a conflict resolved",
+        "resume-outside-session" => "continuing a session that was used outside gf",
+        "resume-without-role" => "continuing an agent without its role",
+        "revert" => "reverting commits",
+        "stash-apply" => "applying a stash",
+        "stash-pop" => "popping a stash",
+        "submodule-update" => "updating submodules",
+        "take-whole-file" => "taking one side of a conflicted file",
+        "undo" => "undoing",
+        "update" => "updating gf",
+        "update-from-base" => "updating a branch from its base",
+        "worktree-checkout" => "leaving a worktree's branch",
+        "worktree-lock" => "locking or unlocking a worktree",
+        "worktree-prune" => "cleaning up missing worktrees",
+        "worktree-tab" => "opening the worktree that has a branch",
+        // A key of an older or newer gf.
+        other => return other.replace('-', " "),
+    };
+    label.to_owned()
+}
+
 /// A confirmation request; build with [`Confirm::delete`] or
 /// [`Confirm::change`] and pass to [`App::confirm`].
 #[derive(Debug, Clone)]

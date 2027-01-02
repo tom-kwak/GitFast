@@ -4,10 +4,10 @@ use gf_config::AppearanceSettings;
 use iced::widget::{Row, button, column, container, row, space};
 use iced::{Alignment, Color, Element, Length, border};
 
-use super::parts::{card, heading, segments, setting};
+use super::parts::{card, desc as dim, heading, segments, setting};
 use super::{FONT_SIZES, Message};
 use crate::theme::{self, ThemeChoice, Tokens, style};
-use crate::widgets::{self, colored, dim, mono};
+use crate::widgets::{self, colored, mono};
 
 pub(super) fn view<'a>(
     t: &'a Tokens,
@@ -43,23 +43,23 @@ pub(super) fn view<'a>(
     .align_y(Alignment::Center);
     let mode_row = setting(
         t,
-        "mode",
-        Some(dim(t, "System follows the computer's light or dark mode").into()),
+        "light or dark",
+        Some(dim(t, "System follows your computer's setting").into()),
         Some(segments(t, modes)),
     );
     column![
         heading(t, "APPEARANCE", None, None),
         card(t, None, vec![mode_row]),
         column![
-            widgets::panel_title(t, "STYLE", None),
+            widgets::panel_title(t, "THEME", None),
             styles,
-            dim(t, "←/→ steps through every theme"),
+            dim(t, t.action("press ←/→ to try each theme")),
         ]
         .spacing(6),
         card(
             t,
             None,
-            vec![setting(t, "font size", None, Some(font.into()))]
+            vec![setting(t, "text size", None, Some(font.into()))]
         ),
     ]
     .spacing(10)
