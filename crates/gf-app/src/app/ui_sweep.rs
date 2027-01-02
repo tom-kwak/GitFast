@@ -12710,7 +12710,7 @@ async fn shots_of_the_agent_guide() {
     }
 }
 
-/// Draws Settings → Connections with a hook of an older gf, and its offer in the
+/// Draws Settings → Connections with a hook needs an update, and its offer in the
 /// status line, in each look.
 /// `GF_SHOT_DIR=<dir> cargo test -p gf-app -- --ignored shots_of_an_outdated`.
 #[tokio::test]
@@ -13345,14 +13345,13 @@ async fn settings_update_the_hook_of_an_older_gf() {
             settings_view::Section::Connections,
         )))
         .await;
-    // Its program is not here: nothing is offered to add.
-    assert!(ui.shows("Claude Code not found") && !ui.shows("Update"));
+    assert!(ui.shows("hook needs an update"));
     // Offered only for an agent that is here to use them.
     assert_eq!(ui.app.settings_page.incomplete_agents().count(), 0);
     for row in &mut ui.app.settings_page.agents {
         row.found = true;
     }
-    assert!(ui.shows("hook of an older gf") && ui.shows("update agents"));
+    assert!(ui.shows("hook needs an update") && ui.shows("update agents"));
 
     ui.click("Update").await;
     assert_eq!(
@@ -13365,7 +13364,7 @@ async fn settings_update_the_hook_of_an_older_gf() {
         matches!(&state, HookState::Installed(c) if !c.contains(&*old_bridge.to_string_lossy())),
         "{state:?}"
     );
-    assert!(!ui.shows("hook of an older gf") && !ui.shows("update agents"));
+    assert!(!ui.shows("hook needs an update") && !ui.shows("update agents"));
 }
 
 #[tokio::test]

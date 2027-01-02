@@ -75,7 +75,8 @@ gf 내장 터미널에서 직접 실행한 Claude Code, Codex, GitHub Copilot CL
 - **동작하지 않는 설정**: hook이 가리키는 파일이 없거나 다른 제공자 이름을 넘기면 `HookState::Broken`, matcher를 좁히면 `Outdated`입니다. 둘 다 `[ Update ]`(또는 다시 connect)가 gf 항목을 새로 넣습니다. MCP 서버 파일이 없으면 등록되지 않은 것으로 보입니다. 파일이 없는 statusline은 빈 자리로 보고 원래 명령을 유지한 채 다시 끼웁니다. `disableAllHooks`는 사용자의 선택이라 알리기만 합니다(`Disabled`).
 - gf 항목의 판별은 실행 파일 이름입니다. 명령에 `gf-agent-hook`이 들어 있기만 한 사용자 hook은 건드리지 않습니다.
 - 설정 폴더 변수(`CLAUDE_CONFIG_DIR`, `CODEX_HOME`, `COPILOT_HOME`)는 gf의 환경에 없으면 로그인 셸의 값을 씁니다(`tool_path::agent_var`).
-- 설치되지 않은 에이전트에는 Connect와 Update가 없습니다.
+- `PATH`에서 못 찾은 에이전트도 alias나 다른 폴더에 있을 수 있어 Settings의 Connect·Update는 남깁니다. 배너와 `:connect`는 찾은 것만 권합니다. 지원을 끊은 에이전트(`provider::LEGACY`)는 Remove만 있습니다.
+- `:connect`의 확인 창이 0.5초보다 늦게 뜨면 Enter로 승인되지 않습니다(`Dialog::require_click`).
 - 설정 변경 실패는 `App::report_setup` 한 곳에서 상태줄, 명령 로그, Connections의 행(`Page::failures`, 그 에이전트의 다음 변경이 성공할 때까지 남음)에 알립니다.
 - **처음 연결 안내**: CLI는 설치돼 있는데 연결된 것이 하나도 없으면 탭 아래에 배너를 띄웁니다(`App::agents_to_guide`). `connect`(또는 `:connect`)는 고른 에이전트를 확인 창 하나로 함께 연결합니다. 고르는 내용에 따라 동의하는 것이 달라지므로 "다시 묻지 않기"가 없습니다.
   - 문구는 짧게 둡니다(배너 한 줄, 확인 창 두 줄과 이름). 바뀌는 파일 같은 자세한 내용은 AGENTS에 있습니다. 에이전트끼리 묻지 않고 메시지를 보내고 서로 띄운다는 줄은 동의하는 내용이므로 빼지 않습니다. 에이전트 하나를 연결하는 창(`App::ask_agent_hook`)도 짧게 둡니다(사용자 결정): 무엇이 바뀌는지, 그 동의, 사용자가 이어서 할 일만 한 줄씩 적습니다.

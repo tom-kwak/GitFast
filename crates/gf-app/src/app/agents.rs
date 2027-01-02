@@ -1376,11 +1376,7 @@ fn wait_for<R: Read>(
     output: impl FnOnce(&mut std::process::Child) -> Option<R>,
 ) -> io::Result<(bool, String)> {
     gf_core::tool_path::hide_console(&mut command);
-    for name in gf_core::tool_path::AGENT_VARS {
-        if let Some(value) = gf_core::tool_path::agent_var(name) {
-            command.env(name, value);
-        }
-    }
+    gf_core::tool_path::set_agent_vars(&mut command);
     let mut child = command
         .env("PATH", path)
         .stdin(std::process::Stdio::null())

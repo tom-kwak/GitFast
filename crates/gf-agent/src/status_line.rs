@@ -70,9 +70,7 @@ pub fn state(target: &Target) -> LineState {
 fn bridge_there(text: &str) -> bool {
     let root = install::parse_json(text).unwrap_or_default();
     let command = root.pointer("/statusLine/command").and_then(Value::as_str);
-    command
-        .and_then(install::program)
-        .is_some_and(|program| program.is_file())
+    command.is_some_and(install::program_there)
 }
 
 fn state_in(text: &str, runs_others: bool) -> LineState {
@@ -108,15 +106,14 @@ fn placed(text: &str, target: &Target, bridge: &Path) -> io::Result<String> {
         .entry("statusLine")
         .or_insert(Value::Null);
     let mut command = format!("{} {ARGUMENT}", install::command(bridge, target.provider));
-    let there = line.get("command").and_then(Value::as_str);
-    // One of gf's that is there already is replaced, around the same command.
-    let before = there.and_then(|there| match original(there) {
-        Some(before) => before,
-        None => Some(there.to_owned()),
-    });
-    if let Some(before) = before {
-        command.push(' ');
-        command.push_str(&packed(&before));
+    if let Some(there) = line.get("command").and_then(Value::as_str) {
+        // One of gf's is replaced, around the same command; the rest of
+        // the line stays as the user has it.
+        let before = original(there).unwrap_or_else(|| Some(there.to_owned()));
+        if let Some(before) = before {
+            command.push(' ');
+            command.push_str(&packed(&before));
+        }
         line["command"] = command.into();
     } else {
         *line = json!({"type": "command", "command": command});
@@ -239,6 +236,33 @@ mod tests {
     fn a_line_under_the_short_windows_name_is_gfs() {
         let line = "C:/Users/JANEDO~1/gf/bin/GF-AGE~1.EXE claude --status-line";
         assert_eq!(original(line), Some(None));
+    }
+
+    #[test]
+    fn repairing_gfs_own_line_keeps_its_other_keys() {
+        let home = tempfile::tempdir().expect("home");
+        let target = target(home.path(), &provider::ANTIGRAVITY);
+        let file = file(&target).expect("file");
+        place(&target, &shipped(home.path(), "old")).expect("place");
+        let text = std::fs::read_to_string(&file).expect("read");
+        let mut root: Value = serde_json::from_str(&text).expect("json");
+        root["statusLine"]["padding"] = 0.into();
+        root["statusLine"]["stack_with_default"] = false.into();
+        std::fs::write(&file, root.to_string()).expect("write");
+        std::fs::remove_file(home.path().join("old").join(BRIDGE)).expect("gone");
+        place(&target, &shipped(home.path(), "new")).expect("repair");
+        let text = std::fs::read_to_string(&file).expect("read");
+        let root: Value = serde_json::from_str(&text).expect("json");
+        assert_eq!(root["statusLine"]["padding"], 0);
+        assert_eq!(root["statusLine"]["stack_with_default"], false);
+        assert_eq!(state(&target), LineState::Placed);
+    }
+
+    #[test]
+    fn a_line_the_shell_expands_is_taken_to_be_there() {
+        assert!(bridge_there(
+            r#"{"statusLine": {"command": "~/gf/gf-agent-hook claude --status-line"}}"#
+        ));
     }
 
     #[test]

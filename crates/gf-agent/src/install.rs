@@ -205,7 +205,11 @@ pub fn program(command: &str) -> Option<PathBuf> {
     loop {
         match chars.next()? {
             '"' => return Some(PathBuf::from(path)),
-            '\\' => path.push(chars.next()?),
+            // Only what a shell escapes there: a Windows path keeps its own.
+            '\\' => match chars.next()? {
+                c @ ('\\' | '"' | '$' | '`') => path.push(c),
+                c => path.extend(['\\', c]),
+            },
             c => path.push(c),
         }
     }
@@ -267,10 +271,14 @@ pub(crate) fn is_ours(command: &str) -> bool {
 /// A hook command of gf's reports for `provider`: its program is there and
 /// is told that name.
 fn runs(command: &str, provider: &Provider) -> bool {
-    // A path the shell expands (`$HOME`, `~`) is not for gf to judge.
-    let expanded = command.trim_start_matches('"').starts_with(['$', '~']);
-    command.split_whitespace().next_back() == Some(provider.key)
-        && (expanded || program(command).is_some_and(|program| program.is_file()))
+    command.split_whitespace().next_back() == Some(provider.key) && program_there(command)
+}
+
+/// The program of a hook command of gf's is there to run. A path the shell
+/// expands (`$HOME`, `~`) is not for gf to judge.
+pub(crate) fn program_there(command: &str) -> bool {
+    command.trim_start_matches('"').starts_with(['$', '~'])
+        || program(command).is_some_and(|program| program.is_file())
 }
 
 /// A matcher of gf's entries that leaves tools out.
@@ -1052,6 +1060,7 @@ mod tests {
             "C:/Users/JANEDO~1/gf/bin/GF-AGE~1.EXE claude",
             "\"/a b/gf-agent-hook\" claude",
             "'/p/gf-agent-hook' claude",
+            r#""C:\Users\John Doe\gf\gf-agent-hook.exe" claude"#,
         ] {
             assert!(is_ours(ours), "{ours}");
         }

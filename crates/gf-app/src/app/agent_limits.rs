@@ -318,6 +318,7 @@ fn converse(
     ] {
         command.env_remove(name);
     }
+    gf_core::tool_path::set_agent_vars(&mut command);
     gf_core::tool_path::hide_console(&mut command);
     let mut child = command.spawn().ok()?;
     let mut input = child.stdin.take();

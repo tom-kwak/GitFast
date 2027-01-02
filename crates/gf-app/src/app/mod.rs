@@ -806,7 +806,7 @@ pub struct App {
     /// The settings of the agents chosen in the guide are being written.
     connecting_agents: bool,
     /// `:connect` waits for the agents to be looked at.
-    connect_asked: bool,
+    connect_asked: Option<Instant>,
     /// What the agents write to each other.
     messages: agent_messages::Messages,
     agent_starts: agent_starts::Starts,
@@ -956,7 +956,7 @@ impl App {
             agent_socket_ready: false,
             agent_home: agents::Home::user(),
             connecting_agents: false,
-            connect_asked: false,
+            connect_asked: None,
             messages: agent_messages::Messages::default(),
             agent_starts: agent_starts::Starts::default(),
             agent_roles: agent_roles::State::default(),

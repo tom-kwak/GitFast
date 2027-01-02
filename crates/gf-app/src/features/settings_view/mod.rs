@@ -264,7 +264,9 @@ impl AgentRow {
 
     /// Enabling it again would add something.
     pub fn incomplete(&self) -> bool {
-        self.outdated() || self.without_messages() || self.without_limits()
+        // One gf no longer follows is only ever taken out.
+        gf_agent::provider::find(self.provider.key).is_some()
+            && (self.outdated() || self.without_messages() || self.without_limits())
     }
 
     /// It reports to gf, but not the limits of its plan while it is used.
@@ -1318,15 +1320,6 @@ fn agents<'a>(t: &'a Tokens, page: &'a Page) -> Element<'a, Message> {
                 Some(("Remove", false)),
             ),
             Probe::Checking => (dim(t, say(t, "checking…")).into(), None),
-            Probe::Known(state) if state.installed() && !row.found => (
-                colored(
-                    t,
-                    say(t, &format!("⚠ connected · {} not found", row.provider.name)),
-                    t.warning(),
-                )
-                .into(),
-                Some(("Disconnect", false)),
-            ),
             Probe::Known(HookState::Broken(_)) => (
                 colored(
                     t,
@@ -1340,6 +1333,15 @@ fn agents<'a>(t: &'a Tokens, page: &'a Page) -> Element<'a, Message> {
                 colored(
                     t,
                     say(t, "⚠ connected · all hooks are off (disableAllHooks)"),
+                    t.warning(),
+                )
+                .into(),
+                Some(("Disconnect", false)),
+            ),
+            Probe::Known(HookState::Installed(_)) if !row.found => (
+                colored(
+                    t,
+                    say(t, &format!("⚠ connected · {} not found", row.provider.name)),
                     t.warning(),
                 )
                 .into(),
@@ -1363,7 +1365,12 @@ fn agents<'a>(t: &'a Tokens, page: &'a Page) -> Element<'a, Message> {
                 Some(("Disconnect", false)),
             ),
             Probe::Known(HookState::Outdated(_)) => (
-                colored(t, say(t, "⚠ connected · hook of an older gf"), t.warning()).into(),
+                colored(
+                    t,
+                    say(t, "⚠ connected · its hook needs an update"),
+                    t.warning(),
+                )
+                .into(),
                 Some(("Disconnect", false)),
             ),
             Probe::Known(_) if !row.found => (
@@ -1375,7 +1382,8 @@ fn agents<'a>(t: &'a Tokens, page: &'a Page) -> Element<'a, Message> {
                     ),
                 )
                 .into(),
-                None,
+                // An alias or a folder off gf's PATH may hold it.
+                Some(("Connect", true)),
             ),
             Probe::Known(_) => (
                 dim(t, say(t, "○ not connected")).into(),
@@ -1395,7 +1403,7 @@ fn agents<'a>(t: &'a Tokens, page: &'a Page) -> Element<'a, Message> {
                     t.error(),
                 )
                 .into(),
-                row.found.then_some(("Connect", true)),
+                Some(("Connect", true)),
             ),
         };
         let absent = !row.found
@@ -1406,8 +1414,8 @@ fn agents<'a>(t: &'a Tokens, page: &'a Page) -> Element<'a, Message> {
         let button = button.map(|(label, install)| {
             widgets::text_button(t, label, None, Some(Message::AgentHook(key, install)))
         });
-        // Nothing is added for a program that is not there.
-        let update = (row.found && row.incomplete())
+        let update = row
+            .incomplete()
             .then(|| widgets::text_button(t, "Update", None, Some(Message::AgentHook(key, true))));
         let mut file = say(t, &format!("in {}", widgets::format::tilde(&row.file)));
         if let Some(after) = row.after_install

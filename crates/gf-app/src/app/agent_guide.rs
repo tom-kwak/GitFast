@@ -1,6 +1,8 @@
 //! Connecting the installed AI agents for the first time: a banner under
 //! the tabs, then one question for all of them (docs/AI_INTEGRATION.md §4).
 
+use std::time::{Duration, Instant};
+
 use gf_agent::Provider;
 use iced::Task;
 
@@ -10,6 +12,9 @@ use super::{App, Message};
 use crate::features::agent_guide;
 use crate::features::command_log::NoteKind;
 use crate::features::settings_view::Probe;
+
+/// Within this of `:connect`, ⏎ in the question it opens was meant for it.
+const ENTER_STILL_MEANT: Duration = Duration::from_millis(500);
 
 /// Each agent asked for, and how connecting it went.
 pub(super) type Connected = Vec<(&'static Provider, Result<(), String>)>;
@@ -54,7 +59,7 @@ impl App {
     /// `:connect`: looks at the agents again first, as one may have been
     /// installed or its settings changed since gf last did.
     pub(super) fn look_and_ask_to_connect(&mut self) -> Task<Message> {
-        self.connect_asked = true;
+        self.connect_asked = Some(Instant::now());
         self.flash(NoteKind::Info, "looking for installed agents…");
         self.probe_agent_hooks()
     }
@@ -62,10 +67,20 @@ impl App {
     /// The agents have been looked at for `:connect`.
     pub(super) fn answer_connect(&mut self) -> Task<Message> {
         // Not over what the user has opened meanwhile.
-        if !std::mem::take(&mut self.connect_asked) || self.dialog.is_some() {
+        let Some(asked) = self.connect_asked.take() else {
+            return Task::none();
+        };
+        if self.dialog.is_some() {
             return Task::none();
         }
-        self.ask_to_connect_agents()
+        let open = self.ask_to_connect_agents();
+        // One this late may come up under what the user types by now.
+        if asked.elapsed() > ENTER_STILL_MEANT
+            && let Some(dialog) = self.dialog.as_mut()
+        {
+            dialog.require_click();
+        }
+        open
     }
 
     /// Keeps what went wrong with each agent where it can be read again: its
@@ -437,7 +452,7 @@ mod tests {
     }
 
     #[tokio::test]
-    async fn an_agent_that_is_not_installed_is_not_offered_to_connect() {
+    async fn an_agent_gf_does_not_find_can_still_be_connected_in_settings() {
         let home = tempfile::tempdir().expect("home");
         let mut ui = with_installed(home.path(), &[]).await;
         let _ = ui.send(Message::Key(Shortcut::Settings)).await;
@@ -445,7 +460,33 @@ mod tests {
         let _ = ui
             .send(Message::Settings(settings_view::Message::Section(section)))
             .await;
-        assert!(ui.shows("Codex not found") && !ui.shows("Connect"));
+        // It may be where gf does not look: Settings still connects it.
+        assert!(ui.shows("Codex not found") && ui.shows("Connect"));
+        assert!(offered(&ui).is_empty());
+    }
+
+    #[tokio::test]
+    async fn a_question_that_comes_late_is_not_answered_by_enter() {
+        let home = tempfile::tempdir().expect("home");
+        let mut ui = with_installed(home.path(), &["codex"]).await;
+        for (late, by_enter) in [(Duration::ZERO, true), (Duration::from_secs(2), false)] {
+            ui.app.dialog = None;
+            ui.app.connect_asked = Instant::now().checked_sub(late);
+            let _ = ui.app.answer_connect();
+            let dialog = ui.app.dialog.as_mut().expect("asked");
+            assert_eq!(dialog.enter().is_some(), by_enter, "{late:?}");
+        }
+    }
+
+    #[tokio::test]
+    async fn an_old_hook_of_a_dropped_agent_is_not_offered_an_update() {
+        use gf_agent::install::HookState;
+        let row = settings_view::AgentRow {
+            provider: gf_agent::provider::LEGACY[0],
+            hook: Probe::Known(HookState::Broken("gf-agent-hook gemini".into())),
+            ..super::super::agent_role_tests::row("codex")
+        };
+        assert!(row.connected() && !row.incomplete());
     }
 
     #[tokio::test]

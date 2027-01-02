@@ -93,6 +93,16 @@ pub fn agent_var(name: &str) -> Option<OsString> {
         .or_else(|| login().and_then(|out| parse_marked(out, name)))
 }
 
+/// Gives `cmd`, an agent's program, [`AGENT_VARS`] as its terminal would, so
+/// that it looks in the folders gf does.
+pub fn set_agent_vars(cmd: &mut std::process::Command) {
+    for name in AGENT_VARS {
+        if let Some(value) = agent_var(name) {
+            cmd.env(name, value);
+        }
+    }
+}
+
 /// What the login shell printed, asked once.
 fn login() -> Option<&'static str> {
     static LOGIN: OnceLock<Option<String>> = OnceLock::new();
