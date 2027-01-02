@@ -37,6 +37,8 @@ use crate::widgets::virtual_list::{ScrollPos, virtual_list};
 use crate::widgets::{self, colored, dim, format};
 
 const LIST_ID: &str = "gf-files-tree";
+/// The box a new file's or folder's name is typed in.
+pub const NAME_ID: &str = "gf-files-new-name";
 /// Columns a folder's arrow and icon take: file names start past them.
 const ICON_COLS: usize = 4;
 
@@ -55,6 +57,8 @@ struct Source {
     ignored: Arc<IgnoredFiles>,
     /// The ignored folders that are unfolded, and what is in them.
     opened: BTreeMap<PathBuf, Contents>,
+    /// Folders with no file anywhere in them, in order.
+    empty: Vec<PathBuf>,
 }
 
 /// The repository's files, ignored ones too, in path order, and their
@@ -90,6 +94,7 @@ impl Listing {
                 .enumerate()
                 .map(|(i, file)| (i, file.as_path(), ignored[i])),
             ignored_folders.iter().map(PathBuf::as_path),
+            source.empty.iter().map(PathBuf::as_path),
         );
         Self {
             source,
@@ -127,8 +132,20 @@ impl Listing {
 /// of them needs.
 type Rows = (Rc<[usize]>, TextWidth);
 
+/// The name being typed for a new file or folder, in a row of the tree.
+#[derive(Debug)]
+pub struct Naming {
+    /// Where it goes (empty: the top).
+    pub folder: PathBuf,
+    pub is_folder: bool,
+    pub name: String,
+    /// Why it cannot be made, said under the box.
+    pub error: Option<String>,
+}
+
 #[derive(Debug, Default)]
 pub struct State {
+    naming: Option<Naming>,
     /// The tab was opened (`+`) and not closed.
     pub open: bool,
     /// It is the one in front, unless the terminal's is.
@@ -184,8 +201,16 @@ pub enum Message {
     Move(u64, u64),
     /// Right-click: the file is shown too.
     FileMenu(PathBuf),
-    /// `.`: the selected file's menu.
+    /// `.`: the menu of the selected file or the focused folder.
     OpenMenu,
+    /// Right-click on a folder: its key, and where it is.
+    FolderMenu(PathBuf, PathBuf),
+    /// Name a new file in this folder (empty: at the top).
+    NewFile(PathBuf),
+    NewFolder(PathBuf),
+    Name(String),
+    NameSubmit,
+    NameCancel,
     Find,
     Editor(PathBuf),
     History(PathBuf),
@@ -215,6 +240,16 @@ pub enum Output {
     History(PathBuf),
     Reveal(PathBuf),
     CopyPath(PathBuf),
+    /// A box to name something in this folder was asked for.
+    Name {
+        folder: PathBuf,
+        is_folder: bool,
+    },
+    /// Make what was named.
+    Create {
+        path: PathBuf,
+        is_folder: bool,
+    },
 }
 
 impl State {
@@ -289,6 +324,130 @@ impl State {
         self.selected.as_deref()
     }
 
+    /// The folder a new file goes to: the one the keys are on, else the
+    /// one of the selected file.
+    fn target_folder(&self) -> PathBuf {
+        if let (Some(on), Some(listing)) = (&self.folder, &self.listing) {
+            let (rows, _) = self.rows(listing);
+            let found = rows.iter().find_map(|&row| match listing.tree.row(row) {
+                Row::Folder { path, label, .. } if path == on => Some(folder_of(path, label)),
+                _ => None,
+            });
+            return found.unwrap_or_else(|| on.clone());
+        }
+        let parent = self.selected.as_deref().and_then(Path::parent);
+        parent.map(Path::to_path_buf).unwrap_or_default()
+    }
+
+    /// Puts the keys on a folder.
+    pub fn focus_folder(&mut self, path: &Path) {
+        self.folder = Some(path.to_path_buf());
+    }
+
+    /// Puts the box for a new name in `folder`, unfolded to show it, and
+    /// scrolls there.
+    pub fn name_in(&mut self, folder: PathBuf, is_folder: bool, t: &Tokens) -> Task<Message> {
+        for around in folder.ancestors() {
+            if !around.as_os_str().is_empty() {
+                self.unfolded.insert(around.to_path_buf());
+            }
+        }
+        let ignored = self.listing.as_ref();
+        self.expand |= ignored.is_some_and(|l| l.ignored_folders.contains(&folder));
+        self.revision = self.revision.wrapping_add(1);
+        self.naming = Some(Naming {
+            folder,
+            is_folder,
+            name: String::new(),
+            error: None,
+        });
+        let scroll = self.listing.clone().map_or_else(Task::none, |listing| {
+            let (rows, _) = self.rows(&listing);
+            let (at, _) = self.naming_at(&listing, &rows);
+            widgets::file_search::reveal_row(LIST_ID, at, row_height(t))
+        });
+        Task::batch([scroll, iced::widget::operation::focus(NAME_ID)])
+    }
+
+    pub fn naming_mut(&mut self) -> Option<&mut Naming> {
+        self.naming.as_mut()
+    }
+
+    pub fn stop_naming(&mut self) {
+        self.naming = None;
+    }
+
+    /// The row the box for a new name takes, and how deep it is: first in
+    /// its folder for a folder, after the folders there for a file.
+    fn naming_at(&self, listing: &Listing, rows: &[usize]) -> (usize, usize) {
+        let Some(naming) = &self.naming else {
+            return (0, 0);
+        };
+        let depth_of = |row: usize| match listing.tree.row(row) {
+            Row::Folder { depth, .. } | Row::File { depth, .. } => *depth,
+        };
+        let around = rows.iter().position(|&row| match listing.tree.row(row) {
+            Row::Folder { path, label, .. } => folder_of(path, label) == naming.folder,
+            Row::File { .. } => false,
+        });
+        let (mut at, depth) = around.map_or((0, 0), |i| (i + 1, depth_of(rows[i]) + 1));
+        if !naming.is_folder {
+            while at < rows.len()
+                && (depth_of(rows[at]) > depth
+                    || depth_of(rows[at]) == depth
+                        && matches!(listing.tree.row(rows[at]), Row::Folder { .. }))
+            {
+                at += 1;
+            }
+        }
+        (at, depth)
+    }
+
+    fn name_row<'a>(
+        &'a self,
+        t: &'a Tokens,
+        naming: &'a Naming,
+        depth: usize,
+    ) -> Element<'a, Message> {
+        let hint = if naming.is_folder {
+            "folder name"
+        } else {
+            "file name"
+        };
+        let input = iced::widget::text_input(hint, &naming.name)
+            .id(NAME_ID)
+            .on_input(Message::Name)
+            .on_submit(Message::NameSubmit)
+            .font(widgets::text_font(t))
+            .size(t.font_size)
+            .padding(t.pad(1.0, 4.0))
+            .width(Length::Fixed(t.cols(28)))
+            .style(crate::theme::style::field_input(t));
+        let glyph = if naming.is_folder { "⊞" } else { "⊕" };
+        row![
+            space().width(file_tree::indent(t, depth)),
+            space().width(Length::Fixed(t.cols(1))),
+            widgets::glyph(t, glyph, t.dim),
+            space().width(Length::Fixed(t.cols(1))),
+            input,
+        ]
+        .height(Length::Fill)
+        .align_y(iced::Alignment::Center)
+        .into()
+    }
+
+    /// Something was just made at `path`: its folders are unfolded, an
+    /// ignored one too, and the list is read again.
+    pub fn created(&mut self, path: &Path) {
+        for folder in path.ancestors().skip(1) {
+            if !folder.as_os_str().is_empty() {
+                self.unfolded.insert(folder.to_path_buf());
+            }
+        }
+        self.revision = self.revision.wrapping_add(1);
+        self.touch(&Touched::all());
+    }
+
     /// Closes the tab. Which folders are open stays for the next time.
     pub fn close(&mut self) {
         *self = Self {
@@ -341,8 +500,9 @@ impl State {
             self.reveal = true;
             return Task::none();
         };
-        self.reveal = false;
         let found = self.selected.as_deref().and_then(|p| listing.index(p));
+        // A file just made is in the list that is on its way.
+        self.reveal = found.is_none() && (self.reading || self.touched.is_some());
         let Some((at, folders)) = found.and_then(|index| listing.tree.locate(index)) else {
             return Task::none();
         };
@@ -437,8 +597,11 @@ impl State {
                     toggle(path).with_task(shown)
                 }));
             }
+            (Key::Char('n'), _) if self.naming.is_none() => {
+                return Some(Moved::message(Message::NewFile(self.target_folder())));
+            }
             (Key::Char('.'), _) => {
-                return Some(if self.folder.is_none() && self.selected.is_some() {
+                return Some(if self.folder.is_some() || self.selected.is_some() {
                     Moved::message(Message::OpenMenu)
                 } else {
                     Moved::stay()
@@ -455,8 +618,34 @@ impl State {
         })
     }
 
+    fn folder_menu(folder: PathBuf) -> Menu<Message> {
+        Menu {
+            title: format!("{}/", format::repo_path(&folder)),
+            entries: vec![
+                new_file_entry(folder.clone()),
+                new_folder_entry(folder.clone()),
+                Entry::item(
+                    'f',
+                    format!("reveal in {}", crate::platform::FILE_MANAGER),
+                    "show the folder",
+                    Message::Reveal(folder.clone()),
+                ),
+                Entry::item(
+                    'y',
+                    "copy path",
+                    "the folder's path in the repository",
+                    Message::CopyPath(folder),
+                ),
+            ],
+        }
+    }
+
     fn menu(&self) -> Option<Menu<Message>> {
+        if self.folder.is_some() {
+            return Some(Self::folder_menu(self.target_folder()));
+        }
         let path = self.selected.clone()?;
+        let folder = path.parent().map(Path::to_path_buf).unwrap_or_default();
         Some(Menu {
             title: format::repo_path(&path),
             entries: vec![
@@ -478,6 +667,8 @@ impl State {
                     "show the file in its folder",
                     Message::Reveal(path.clone()),
                 ),
+                new_file_entry(folder.clone()),
+                new_folder_entry(folder),
                 Entry::item(
                     'y',
                     "copy path",
@@ -524,6 +715,30 @@ impl State {
     }
 }
 
+/// Where a folder row is: its label may hold the folders below the key's.
+fn folder_of(path: &Path, label: &Path) -> PathBuf {
+    path.parent()
+        .map_or_else(|| label.to_path_buf(), |parent| parent.join(label))
+}
+
+fn new_file_entry(folder: PathBuf) -> Entry<Message> {
+    Entry::item(
+        'n',
+        "New File...",
+        "make a file in this folder and edit it",
+        Message::NewFile(folder),
+    )
+}
+
+fn new_folder_entry(folder: PathBuf) -> Entry<Message> {
+    Entry::item(
+        'd',
+        "New Folder...",
+        "make a folder in this folder",
+        Message::NewFolder(folder),
+    )
+}
+
 fn change_word(code: char) -> &'static str {
     match code {
         'A' | '?' => "new",
@@ -532,6 +747,12 @@ fn change_word(code: char) -> &'static str {
         'U' => "conflict",
         _ => "modified",
     }
+}
+
+/// A folder's row with its menu on a right click.
+fn folder_area<'a>(row: Element<'a, Message>, path: &Path, label: &Path) -> Element<'a, Message> {
+    let menu = Message::FolderMenu(path.to_path_buf(), folder_of(path, label));
+    iced::widget::mouse_area(row).on_right_press(menu).into()
 }
 
 fn row_height(t: &Tokens) -> f32 {
@@ -574,6 +795,38 @@ fn open_folders(
     opened
 }
 
+/// The folders with no file in them: the ones of `untracked` that nothing
+/// listed is in, and the folders inside those.
+fn empty_folders(
+    root: &Path,
+    untracked: Vec<PathBuf>,
+    files: &[PathBuf],
+    ignored: &IgnoredFiles,
+) -> Vec<PathBuf> {
+    let mut used: HashSet<&Path> = HashSet::new();
+    for file in files.iter().chain(&ignored.files).chain(&ignored.folders) {
+        used.extend(file.ancestors().skip(1));
+    }
+    let mut next: Vec<PathBuf> = untracked
+        .into_iter()
+        .filter(|folder| !used.contains(folder.as_path()))
+        .collect();
+    let mut empty = Vec::new();
+    while let Some(folder) = next.pop() {
+        if empty.len() >= gf_git::FILE_LIST_LIMIT {
+            break;
+        }
+        let entries = std::fs::read_dir(root.join(&folder)).into_iter().flatten();
+        next.extend(entries.flatten().filter_map(|entry| {
+            let inside = entry.file_name() != ".git" && entry.file_type().ok()?.is_dir();
+            inside.then(|| folder.join(entry.file_name()))
+        }));
+        empty.push(folder);
+    }
+    empty.sort();
+    empty
+}
+
 /// The files now, or `None` when they are the ones of `before`. Without
 /// `touched`, git's lists are those of `before`.
 async fn read(
@@ -594,6 +847,7 @@ async fn read(
                     list: source.list.clone(),
                     ignored: source.ignored.clone(),
                     opened,
+                    empty: source.empty.clone(),
                 }))
             })
         })
@@ -613,7 +867,7 @@ async fn read(
                     && if on_disk.is_ok() {
                         before.index(path).is_some()
                     } else {
-                        !before.has_any(path)
+                        !before.has_any(path) && !before.source.empty.contains(path)
                     }
             })
         });
@@ -626,12 +880,15 @@ async fn read(
         .await
         .map_err(|e| e.to_string())?;
     let ignored = repo.ignored_files().await.map_err(|e| e.to_string())?;
+    let untracked = repo.untracked_folders().await.map_err(|e| e.to_string())?;
     tokio::task::spawn_blocking(move || {
         let gone = |file: &PathBuf| root.join(file).symlink_metadata().is_err();
         list.files
             .retain(|file| !(missing.contains(file) && gone(file)));
         let opened = open_folders(&root, &ignored.folders, &unfolded);
+        let empty = empty_folders(&root, untracked, &list.files, &ignored);
         let source = Source {
+            empty,
             list: Arc::new(list),
             ignored: Arc::new(ignored),
             opened,
@@ -648,6 +905,18 @@ impl Feature for State {
     type Output = Output;
 
     fn update(&mut self, message: Message) -> Update<Message, Output> {
+        // Anything else done in the tree gives the name up.
+        if matches!(
+            message,
+            Message::Select(_)
+                | Message::Preview(_)
+                | Message::ToggleFolder(_)
+                | Message::FocusFolder(_)
+                | Message::Show(_)
+                | Message::Find
+        ) {
+            self.naming = None;
+        }
         match message {
             Message::Listed(result) => {
                 self.reading = false;
@@ -695,6 +964,43 @@ impl Feature for State {
             Message::Show(request) => return Update::output(Output::SwitchTo(request)),
             Message::Close(request) => return Update::output(Output::CloseTab(request)),
             Message::Move(from, to) => self.move_tab(from, to),
+            Message::FolderMenu(key, folder) => {
+                self.folder = Some(key);
+                return Update::output(Output::Menu(Self::folder_menu(folder)));
+            }
+            Message::NewFile(folder) => {
+                return Update::output(Output::Name {
+                    folder,
+                    is_folder: false,
+                });
+            }
+            Message::NewFolder(folder) => {
+                return Update::output(Output::Name {
+                    folder,
+                    is_folder: true,
+                });
+            }
+            Message::Name(name) => {
+                if let Some(naming) = &mut self.naming {
+                    naming.name = name;
+                    naming.error = None;
+                }
+            }
+            Message::NameSubmit => {
+                // Nothing typed: given up, as a file explorer does.
+                let Some(naming) = self.naming.as_ref() else {
+                    return Update::none();
+                };
+                if naming.name.trim().is_empty() {
+                    self.naming = None;
+                } else {
+                    return Update::output(Output::Create {
+                        path: naming.folder.join(naming.name.trim()),
+                        is_folder: naming.is_folder,
+                    });
+                }
+            }
+            Message::NameCancel => self.naming = None,
             Message::OpenMenu | Message::FileMenu(_) => {
                 if let Some(menu) = self.menu() {
                     return Update::output(Output::Menu(menu));
@@ -720,7 +1026,10 @@ impl Feature for State {
             .map_or(0, |listing| listing.source.list.files.len());
         let listing = self.listing.as_ref();
         let partial = listing.is_some_and(|l| l.source.list.truncated);
-        let empty = listing.is_some_and(|l| l.files.is_empty() && l.ignored_folders.is_empty());
+        let empty = self.naming.is_none()
+            && listing.is_some_and(|l| {
+                l.files.is_empty() && l.ignored_folders.is_empty() && l.source.empty.is_empty()
+            });
         let title = if count == 0 {
             "FILES".to_owned()
         } else if partial {
@@ -734,51 +1043,83 @@ impl Feature for State {
             Some(_) if empty => widgets::empty_hint(t, "no files yet"),
             Some(listing) => {
                 let (rows, width) = self.rows(listing);
+                // The box for a new name, and what is wrong with it, are
+                // rows of their own among the others.
+                let naming = self.naming.as_ref().map(|naming| {
+                    let (at, depth) = self.naming_at(listing, &rows);
+                    (naming, at, depth)
+                });
+                let more = naming.map_or(0, |(n, ..)| 1 + usize::from(n.error.is_some()));
                 virtual_list(
                     LIST_ID,
-                    rows.len(),
+                    rows.len() + more,
                     row_height(t),
                     t.text_width(width) + 30.0,
                     self.scroll,
-                    move |i| match listing.tree.row(rows[i]) {
-                        Row::File { index, depth } => {
-                            let path = &listing.files[*index];
-                            let change = cx.snapshot.and_then(|snap| {
-                                snap.change_files.code_at(&snap.status.entries, path)
-                            });
-                            self.file_row(t, path, *depth, change, listing.ignored[*index])
+                    move |i| {
+                        let i = match naming {
+                            Some((n, at, depth)) if i == at => return self.name_row(t, n, depth),
+                            Some((n, at, depth)) if i == at + 1 && more == 2 => {
+                                let why = n.error.as_deref().unwrap_or_default();
+                                return row![
+                                    space().width(file_tree::indent(t, depth)),
+                                    // Under the text of the box above.
+                                    space().width(Length::Fixed(t.cols(ICON_COLS))),
+                                    colored(t, why, t.error()).wrapping(Wrapping::None),
+                                ]
+                                .into();
+                            }
+                            Some((_, at, _)) if i > at => i - more,
+                            _ => i,
+                        };
+                        match listing.tree.row(rows[i]) {
+                            Row::File { index, depth } => {
+                                let path = &listing.files[*index];
+                                let change = cx.snapshot.and_then(|snap| {
+                                    snap.change_files.code_at(&snap.status.entries, path)
+                                });
+                                self.file_row(t, path, *depth, change, listing.ignored[*index])
+                            }
+                            Row::Folder {
+                                path,
+                                label,
+                                depth,
+                                ignored: true,
+                                ..
+                            } => folder_area(
+                                file_tree::ignored_folder(
+                                    t,
+                                    label,
+                                    *depth,
+                                    self.unfolded(path),
+                                    self.folder.as_ref() == Some(path),
+                                    Message::ToggleFolder(path.clone()),
+                                ),
+                                path,
+                                label,
+                            ),
+                            Row::Folder {
+                                path,
+                                label,
+                                depth,
+                                count,
+                                ..
+                            } => folder_area(
+                                file_tree::folder(
+                                    t,
+                                    label,
+                                    cx.snapshot
+                                        .and_then(|snap| snap.change_files.folder_code(path)),
+                                    *depth,
+                                    *count,
+                                    self.unfolded(path),
+                                    self.folder.as_ref() == Some(path),
+                                    Message::ToggleFolder(path.clone()),
+                                ),
+                                path,
+                                label,
+                            ),
                         }
-                        Row::Folder {
-                            path,
-                            label,
-                            depth,
-                            ignored: true,
-                            ..
-                        } => file_tree::ignored_folder(
-                            t,
-                            label,
-                            *depth,
-                            self.unfolded(path),
-                            self.folder.as_ref() == Some(path),
-                            Message::ToggleFolder(path.clone()),
-                        ),
-                        Row::Folder {
-                            path,
-                            label,
-                            depth,
-                            count,
-                            ..
-                        } => file_tree::folder(
-                            t,
-                            label,
-                            cx.snapshot
-                                .and_then(|snap| snap.change_files.folder_code(path)),
-                            *depth,
-                            *count,
-                            self.unfolded(path),
-                            self.folder.as_ref() == Some(path),
-                            Message::ToggleFolder(path.clone()),
-                        ),
                     },
                     Message::Scrolled,
                 )
@@ -799,7 +1140,20 @@ impl Feature for State {
             widgets::text_button(t, "find", Some("⌘⇧F"), Some(Message::Find)),
             "find a file by its name or text".into(),
         );
-        widgets::accent_panel_with_action(t, title, t.accent(), find, body)
+        // Icons, as a file explorer has: names would fold the title.
+        let icon = |glyph, hint: &str, message: Message| {
+            widgets::icon_button(t, glyph, t.accent(), hint.to_owned(), message)
+        };
+        let folder = self.target_folder();
+        let actions: Element<'a, Message> = row![
+            icon("⊕", "New File... (n)", Message::NewFile(folder.clone())),
+            icon("⊞", "New Folder...", Message::NewFolder(folder)),
+            find,
+        ]
+        .spacing(6)
+        .align_y(iced::Alignment::Center)
+        .into();
+        widgets::accent_panel_with_action(t, title, t.accent(), actions, body)
     }
 }
 

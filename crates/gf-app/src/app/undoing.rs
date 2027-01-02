@@ -420,6 +420,18 @@ impl App {
 
     /// An undo / redo finished: move the step, go on with the queue.
     pub(super) fn on_undo_done(&mut self, id: RepoId, redo: bool, ok: bool) -> Task<Message> {
+        let step = self
+            .tab_mut(id)
+            .filter(|_| ok)
+            .and_then(|tab| tab.undo.next(redo));
+        let files = step
+            .map(|step| step.scope.files.clone())
+            .unwrap_or_default();
+        let closed = self.close_gone_files(id, &files);
+        Task::batch([closed, self.move_undo_step(id, redo, ok)])
+    }
+
+    fn move_undo_step(&mut self, id: RepoId, redo: bool, ok: bool) -> Task<Message> {
         let Some(tab) = self.tab_mut(id) else {
             return Task::none();
         };

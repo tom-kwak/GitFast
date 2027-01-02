@@ -145,6 +145,9 @@ pub enum OpKind {
     RestoreConflict(PathBuf),
     /// Writing the file edited in the viewer opened by this request.
     SaveFile(u64),
+    /// A file made from the Files tab, to be opened there.
+    CreateFile(PathBuf),
+    CreateFolder(PathBuf),
     Stage {
         git_dir: PathBuf,
         file: Option<PathBuf>,

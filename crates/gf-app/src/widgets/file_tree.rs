@@ -89,16 +89,24 @@ impl Tree {
     /// File indices still refer to the original list, even after sorting.
     pub fn new<'a>(files: impl IntoIterator<Item = (usize, &'a Path)>) -> Self {
         let files = files.into_iter().map(|(index, path)| (index, path, false));
-        Self::with_ignored(files, [])
+        Self::with_ignored(files, [], [])
     }
 
     /// `files` say whether they are ignored: folders count the others.
-    /// `folders` are ignored ones, shown even with nothing in them.
+    /// `folders` are ignored ones, shown even with nothing in them, as the
+    /// `empty` ones are.
     pub fn with_ignored<'a>(
         files: impl IntoIterator<Item = (usize, &'a Path, bool)>,
         folders: impl IntoIterator<Item = &'a Path>,
+        empty: impl IntoIterator<Item = &'a Path>,
     ) -> Self {
         let mut root = Directory::default();
+        for folder in empty {
+            let mut dir = &mut root;
+            for part in folder.components() {
+                dir = dir.folders.entry(part.as_os_str().into()).or_default();
+            }
+        }
         for folder in folders {
             let mut dir = &mut root;
             for part in folder.components() {

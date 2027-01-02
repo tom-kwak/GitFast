@@ -1646,3 +1646,96 @@ async fn ignored_files_are_listed_and_saved_without_a_copy() {
     assert_eq!(on_disk(&ui, "local.env"), "NEW=2\nKEY=1\n");
     assert!(ui.app.tabs[0].undo.undo.is_empty(), "no copy of it is kept");
 }
+
+/// Types a name into the box in the tree, and ⏎.
+async fn name(ui: &mut Ui, name: &str) {
+    send(ui, Files::Name(name.into())).await;
+    send(ui, Files::NameSubmit).await;
+}
+
+fn naming_error(ui: &mut Ui) -> Option<String> {
+    let tab = ui.app.active_tab_mut().expect("a tab");
+    tab.files.naming_mut().and_then(|n| n.error.clone())
+}
+
+#[tokio::test]
+async fn a_new_file_is_made_in_the_selected_folder_and_edited() {
+    let mut ui = files().await;
+    let _ = ui.click("src/").await;
+    let _ = ui.click("two.rs").await;
+    press(&mut ui, Key::Left).await;
+    press(&mut ui, Key::Char('n')).await;
+    assert!(ui.app.dialog.is_none(), "named in the tree");
+    name(&mut ui, "new/three.rs").await;
+
+    assert_eq!(on_disk(&ui, "src/new/three.rs"), "");
+    assert_eq!(viewer(&ui).path(), std::path::Path::new("src/new/three.rs"));
+    assert!(viewer(&ui).editing(), "ready to write in");
+    assert!(ui.shows("three.rs") && ui.shows("new/"), "listed, unfolded");
+}
+
+#[tokio::test]
+async fn a_new_file_never_takes_the_place_of_one() {
+    let mut ui = files().await;
+    send(&mut ui, Files::NewFile("".into())).await;
+    name(&mut ui, "top.md").await;
+    assert_eq!(
+        naming_error(&mut ui).as_deref(),
+        Some("top.md already exists")
+    );
+    assert!(ui.shows("top.md already exists"));
+    assert_eq!(on_disk(&ui, "top.md"), "# top\n");
+    assert!(state(&ui).viewer().is_none());
+
+    chord(&mut ui, Shortcut::Escape).await;
+    send(&mut ui, Files::NameCancel).await;
+    assert!(!ui.shows("top.md already exists"));
+}
+
+#[tokio::test]
+async fn a_new_folder_is_listed_while_it_is_empty() {
+    let mut ui = files().await;
+    let _ = ui.click("src/").await;
+    send(&mut ui, Files::NewFolder("src".into())).await;
+    name(&mut ui, "fresh/inner").await;
+    assert!(ui.app.tabs[0].repo.cwd().join("src/fresh/inner").is_dir());
+    assert!(ui.shows("fresh/inner/"), "shown, though git lists no file");
+
+    send(&mut ui, Files::NewFile("src/fresh/inner".into())).await;
+    name(&mut ui, "in.txt").await;
+    assert!(ui.shows("in.txt"));
+}
+
+#[tokio::test]
+async fn a_new_file_in_an_ignored_folder_is_listed() {
+    let mut ui = Ui::open_with(|repo| {
+        std::fs::create_dir_all(repo.path().join("out")).expect("folder");
+        repo.write(".gitignore", "out/\n");
+        repo.write("out/built.txt", "built\n");
+    })
+    .await;
+    let _ = ui.send(Message::Key(Shortcut::New)).await;
+    let _ = ui.click("files").await;
+    send(&mut ui, Files::NewFile("out".into())).await;
+    name(&mut ui, "mine.txt").await;
+    assert_eq!(on_disk(&ui, "out/mine.txt"), "");
+    assert_eq!(state(&ui).lists("out/mine.txt".as_ref()), Some(true));
+    assert!(ui.shows("mine.txt"));
+}
+
+#[tokio::test]
+async fn undoing_a_new_file_closes_its_tab_unless_edited() {
+    let mut ui = files().await;
+    for (file, edit) in [("plain.txt", false), ("edited.txt", true)] {
+        send(&mut ui, Files::NewFile("".into())).await;
+        name(&mut ui, file).await;
+        if edit {
+            typed(&mut ui, "not saved").await;
+        }
+        chord(&mut ui, Shortcut::Escape).await;
+        chord(&mut ui, Shortcut::Undo).await;
+        assert!(!ui.app.tabs[0].repo.cwd().join(file).exists());
+        let open = state(&ui).paths();
+        assert_eq!(open.contains(&std::path::Path::new(file)), edit, "{open:?}");
+    }
+}

@@ -244,6 +244,11 @@ impl State {
         }
     }
 
+    /// Opens the editor once the text is read, with the keys in it.
+    pub fn edit_on_load(&mut self) {
+        self.edit_next = true;
+    }
+
     /// Show this line once the file is loaded ([`Reveal`]).
     pub fn reveal_on_load(&mut self, reveal: Reveal) {
         self.reveal = Some(reveal);

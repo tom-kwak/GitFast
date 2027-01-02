@@ -1360,6 +1360,11 @@ impl App {
         } else {
             Task::none()
         };
+        let created = match &kind {
+            OpKind::CreateFile(path) if result.is_ok() => self.file_created(id, path.clone()),
+            OpKind::CreateFolder(path) if result.is_ok() => self.folder_created(id, path),
+            _ => Task::none(),
+        };
         let next_stage = if let OpKind::Stage { git_dir, file } = &kind {
             if result.is_err()
                 && let Some(path) = file
@@ -1418,7 +1423,7 @@ impl App {
             self.request_refresh(id)
         };
         let active = self.active_tab().is_some_and(|tab| tab.repo.id() == id);
-        let mut tasks = vec![refresh, edited];
+        let mut tasks = vec![refresh, edited, created];
         tasks.extend(restored);
         if let Some(next) = next_conflict.filter(|_| active) {
             tasks.push(

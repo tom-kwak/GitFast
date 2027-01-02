@@ -2,7 +2,7 @@
 //! and routes the keys of that file's viewer. What the viewer does itself
 //! is in `edit_file`, shared with the viewer's own window.
 
-use std::path::{Path, PathBuf};
+use std::path::{Component, Path, PathBuf};
 
 use gf_core::model::{ChangeKind, RepoId, StatusEntry};
 use gf_git::FileVersion;
@@ -11,14 +11,16 @@ use iced::Task;
 use super::edit_file::Viewer;
 use super::find_in_files::disk_version;
 use super::focus::KeyInput;
-use super::{App, Message, Shortcut};
+use super::ops::Record;
+use super::{App, Message, OpKind, Shortcut};
 use crate::feature::Feature;
 use crate::features::code_view::{self, EditMessage, Leave, Message as Code, Place, Reveal};
 use crate::features::command_log::NoteKind;
 use crate::features::diff_view::{DiffSource, Role};
-use crate::features::files::{Message as Files, Output};
+use crate::features::files::{Message as Files, NAME_ID, Output};
 use crate::nav::{Key, Pane};
 use crate::repo_tab::Touched;
+use crate::widgets::format;
 use crate::widgets::pointer::Field;
 
 impl App {
@@ -169,6 +171,29 @@ impl App {
         Task::batch([shown, self.leave_viewer(at, Leave::Close)])
     }
 
+    /// Closes the tabs of the `paths` that an undo or redo took off the
+    /// disk. Ones with unsaved edits stay: they are nowhere else.
+    pub(super) fn close_gone_files(&mut self, id: RepoId, paths: &[PathBuf]) -> Task<Message> {
+        let Some(tab) = self.tab_mut(id) else {
+            return Task::none();
+        };
+        let root = tab.repo.cwd();
+        let gone: Vec<u64> = paths
+            .iter()
+            .filter(|path| root.join(path).symlink_metadata().is_err())
+            .filter_map(|path| tab.files.find_tab(path, None))
+            .filter(|&request| {
+                let viewer = tab.files.viewer_of(request);
+                viewer.is_some_and(|v| !v.unsaved())
+            })
+            .collect();
+        let closed: Vec<_> = gone
+            .into_iter()
+            .map(|request| self.remove_file_tab(id, request))
+            .collect();
+        Task::batch(closed)
+    }
+
     /// Takes a file's tab away, nothing left to ask.
     pub(super) fn remove_file_tab(&mut self, id: RepoId, request: u64) -> Task<Message> {
         let Some(tab) = self.tab_mut(id) else {
@@ -182,7 +207,10 @@ impl App {
                 Task::batch([shown, self.reveal_file_tab(id)])
             }
             None => {
-                if was_shown {
+                let in_front = self
+                    .active_tab()
+                    .is_some_and(|tab| tab.repo.id() == id && tab.files_in_front());
+                if was_shown && in_front {
                     self.focus_pane(Pane::Tree);
                 }
                 Task::none()
@@ -281,6 +309,7 @@ impl App {
                 self.focus_pane(Pane::Tree);
             }
             Files::Show(_) => self.focus_pane(Pane::File),
+            Files::FolderMenu(..) | Files::NameCancel => self.focus_pane(Pane::Tree),
             Files::FileMenu(path) => {
                 let show = self.on_files(id, Files::Preview(path.clone()));
                 let shown = |tab: &crate::repo_tab::RepoTab| tab.files.selected() == Some(&*path);
@@ -324,7 +353,86 @@ impl App {
             Some(Output::History(path)) => self.open_file_history(path, None),
             Some(Output::Reveal(path)) => self.reveal_worktree_path(path),
             Some(Output::CopyPath(path)) => self.copy_path(&path),
+            Some(Output::Name { folder, is_folder }) => self.name_new(id, folder, is_folder),
+            Some(Output::Create { path, is_folder }) => self.create_named(id, path, is_folder),
         }
+    }
+
+    /// The box for a new file's or folder's name, in `folder`.
+    fn name_new(&mut self, id: RepoId, folder: PathBuf, is_folder: bool) -> Task<Message> {
+        let tokens = self.tokens.clone();
+        let Some(tab) = self.tab_mut(id) else {
+            return Task::none();
+        };
+        if tab.repo.handle().is_bare() {
+            self.flash(NoteKind::Info, "a bare repository has no files to edit");
+            return Task::none();
+        }
+        let named = tab.files.name_in(folder, is_folder, &tokens);
+        self.focus_pane(Pane::Tree);
+        Task::batch([
+            named.map(move |m| Message::Files(id, m)),
+            self.files_due(id),
+        ])
+    }
+
+    /// Makes what was named, or says under the box why it cannot be.
+    fn create_named(&mut self, id: RepoId, path: PathBuf, is_folder: bool) -> Task<Message> {
+        let Some(tab) = self.tab_mut(id) else {
+            return Task::none();
+        };
+        if let Some(why) = check_new_path(tab.repo.cwd(), &path) {
+            if let Some(naming) = tab.files.naming_mut() {
+                naming.error = Some(why);
+            }
+            return iced::widget::operation::focus(crate::features::files::NAME_ID);
+        }
+        tab.files.stop_naming();
+        let shown = format::repo_path(&path);
+        if is_folder {
+            // Git does not track a folder: there is nothing to undo.
+            return self.op_recorded(
+                format!("create folder {shown}"),
+                OpKind::CreateFolder(path.clone()),
+                None,
+                move |r| async move { r.create_folder(&path).await },
+            );
+        }
+        let record = Record::new(crate::undo::files(vec![path.clone()])).unless_ignored();
+        self.op_recorded(
+            format!("create {shown}"),
+            OpKind::CreateFile(path.clone()),
+            Some(record),
+            move |r| async move { r.create_file(&path).await },
+        )
+    }
+
+    /// The folder asked for is there: listed, with the keys on it.
+    pub(super) fn folder_created(&mut self, id: RepoId, path: &Path) -> Task<Message> {
+        let Some(tab) = self.tab_mut(id).filter(|tab| tab.files.open) else {
+            return Task::none();
+        };
+        tab.files.created(path);
+        tab.files.focus_folder(path);
+        self.files_due(id)
+    }
+
+    /// The file asked for is there: it is
+    /// opened to be written, unless another repository is in front by now.
+    pub(super) fn file_created(&mut self, id: RepoId, path: PathBuf) -> Task<Message> {
+        let active = self.active_tab().is_some_and(|tab| tab.repo.id() == id);
+        let Some(tab) = self.tab_mut(id).filter(|tab| tab.files.open) else {
+            return Task::none();
+        };
+        tab.files.created(&path);
+        if !active {
+            return Task::none();
+        }
+        let shown = self.show_in_files(path, None, None);
+        if let Some(viewer) = self.tab_mut(id).and_then(|tab| tab.files.viewer_mut()) {
+            viewer.edit_on_load();
+        }
+        shown
     }
 
     /// A message of the shown file.
@@ -506,6 +614,14 @@ impl App {
             .active_tab()
             .filter(|tab| tab.files_in_front() && !self.terminal_has_focus())?;
         let id = tab.repo.id();
+        // Esc in the box for a new name gives it up; one that ends what the
+        // input method composes is its own.
+        if field.is(NAME_ID) && k.shortcut == Some(Shortcut::Escape) {
+            if self.composing {
+                return Some(Task::none());
+            }
+            return Some(self.on_files(id, Files::NameCancel));
+        }
         if k.shortcut == Some(Shortcut::FindInFiles) {
             return Some(self.find_from_files());
         }
@@ -574,5 +690,19 @@ impl App {
         };
         self.typing = false;
         Some(self.update(at.wrap()(action)))
+    }
+}
+
+/// What is wrong with a new file's or folder's path under `root`.
+fn check_new_path(root: &Path, path: &Path) -> Option<String> {
+    let mut parts = path.components();
+    if !parts.clone().all(|p| matches!(p, Component::Normal(_))) {
+        Some("a name inside the repository is required".into())
+    } else if parts.any(|p| p.as_os_str().eq_ignore_ascii_case(".git")) {
+        Some("`.git` belongs to Git".into())
+    } else if root.join(path).symlink_metadata().is_ok() {
+        Some(format!("{} already exists", format::repo_path(path)))
+    } else {
+        None
     }
 }
