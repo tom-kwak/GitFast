@@ -805,14 +805,15 @@ impl App {
             } else {
                 "Remove"
             };
-            let body = vec!["Takes gf out of its settings. Your own stay.".to_owned()];
+            let body =
+                vec!["Takes gf out of its settings. Your other settings are kept.".to_owned()];
             (format!("{verb} {name}"), body, verb)
         };
         if install {
             if row.is_some_and(|row| row.line.open()) {
                 body.push(
-                    "It reads how much of your plan is used from what its status line \
-                     is given. What that line shows stays."
+                    "gf also reads how much of your plan you have used, through its status \
+                     line. The line looks the same."
                         .into(),
                 );
             }
@@ -1276,8 +1277,7 @@ fn read_row(target: &Target, registries: &[Registry], path: &OsStr) -> AgentRow 
         .filter(|(file, format)| {
             std::fs::read_to_string(file)
                 .ok()
-                .and_then(|text| install::find(&text, *format).ok().flatten())
-                .is_some()
+                .is_some_and(|text| install::repeats(&text, *format).unwrap_or(false))
         })
         .map(|(file, _)| file);
     let installed = matches!(&hook, Probe::Known(state) if state.installed());
@@ -1753,9 +1753,20 @@ mod tests {
             read_row(&codex, &[], "".as_ref()).additional_hook_file,
             None
         );
+        // What Codex's import of Claude Code's settings leaves: its events
+        // under Claude's name are dropped, so there is nothing to say.
         std::fs::write(
             &path,
             r#"{"hooks":{"SessionStart":[{"hooks":[{"command":"gf-agent-hook claude"}]}]}}"#,
+        )
+        .expect("write the imported hook");
+        assert_eq!(
+            read_row(&codex, &[], "".as_ref()).additional_hook_file,
+            None
+        );
+        std::fs::write(
+            &path,
+            r#"{"hooks":{"SessionStart":[{"hooks":[{"command":"gf-agent-hook codex"}]}]}}"#,
         )
         .expect("write a second gf hook");
         assert_eq!(

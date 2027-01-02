@@ -447,9 +447,16 @@ impl App {
             {
                 return task;
             }
+            use crate::features::settings_view::search;
+            if k.shortcut == Some(Shortcut::FindInFile) {
+                return search::focus();
+            }
+            let query = &self.settings_page.search;
+            // ↑/↓ walk the sections listed: those found, while searching.
+            let next = |back| search::step(query, section, back);
             return match k.nav.map(|nav| nav.key) {
-                Some(Key::Up) => self.show_settings_section(section.step(true)),
-                Some(Key::Down) => self.show_settings_section(section.step(false)),
+                Some(Key::Up) => self.show_settings_section(next(true)),
+                Some(Key::Down) => self.show_settings_section(next(false)),
                 Some(key @ (Key::Left | Key::Right)) if section == Section::Appearance => {
                     self.cycle_theme(key == Key::Left);
                     Task::none()

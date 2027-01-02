@@ -461,7 +461,7 @@ mod tests {
             .send(Message::Settings(settings_view::Message::Section(section)))
             .await;
         // It may be where gf does not look: Settings still connects it.
-        assert!(ui.shows("Codex not found") && ui.shows("Connect"));
+        assert!(ui.shows("Codex is not installed") && ui.shows("Connect"));
         assert!(offered(&ui).is_empty());
     }
 

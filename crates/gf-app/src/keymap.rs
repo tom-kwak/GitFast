@@ -224,23 +224,23 @@ impl Action {
     pub fn title(self) -> &'static str {
         match self {
             Self::Open => "open or clone a repository",
-            Self::TabList => "list all tabs",
-            Self::CloseTab => "close the worktree shown, and the tab with its last one",
-            Self::Refresh => "refresh",
+            Self::TabList => "show all open tabs",
+            Self::CloseTab => "close this worktree (or the tab, if it is the last one)",
+            Self::Refresh => "refresh the repository",
             Self::OpenInEditor => "open the repository in your editor",
-            Self::FocusPrompt => "go to the gf ❯ prompt",
+            Self::FocusPrompt => "type a command at the gf ❯ prompt",
             Self::ToggleLog => "show or hide the command log",
             Self::ToggleHistory => "show or hide the commit list",
-            Self::ToggleRefs => "show or hide the refs panel",
-            Self::RefsMode => "refs ⇄ worktrees",
-            Self::ToggleLocal => "history ⇄ working tree",
-            Self::Requests => "pull / merge requests",
-            Self::New => "new agent, requests or terminal",
+            Self::ToggleRefs => "show or hide the branches panel",
+            Self::RefsMode => "switch the panel: branches or worktrees",
+            Self::ToggleLocal => "switch between history and your changes",
+            Self::Requests => "open pull / merge requests",
+            Self::New => "open a new agent, requests or terminal",
             Self::FindInFile => "find",
             Self::ReplaceInFile => "find and replace in the file viewer",
             Self::FindInFiles => "find in files",
             Self::BlameInViewer => "blame in the file viewer",
-            Self::Settings => "settings",
+            Self::Settings => "open settings",
         }
     }
 

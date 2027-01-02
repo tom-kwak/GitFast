@@ -291,6 +291,16 @@ pub fn find(text: &str, format: Format) -> io::Result<Option<String>> {
     Ok(hooked(text, format)?.pop().map(|(_, command)| command))
 }
 
+/// Whether a gf hook in `text`, a file Codex loads beside its settings,
+/// reports events a second time. One under Claude's name, which Codex's
+/// import of Claude Code's settings leaves, does not: Codex's events sent
+/// under it are dropped ([`crate::event::parse`]).
+pub fn repeats(text: &str, format: Format) -> io::Result<bool> {
+    Ok(hooked(text, format)?
+        .iter()
+        .any(|(_, command)| !command.trim_end().ends_with(" claude")))
+}
+
 /// gf's hooks in `text`: the event and the command of each.
 fn hooked(text: &str, format: Format) -> io::Result<Vec<(String, String)>> {
     let mut found = Vec::new();

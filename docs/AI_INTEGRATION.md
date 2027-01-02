@@ -75,7 +75,7 @@ gf 내장 터미널에서 직접 실행한 Claude Code, Codex, GitHub Copilot CL
 - **동작하지 않는 설정**: hook이 가리키는 파일이 없거나 다른 제공자 이름을 넘기면 `HookState::Broken`, matcher를 좁히면 `Outdated`입니다. 둘 다 `[ Update ]`(또는 다시 connect)가 gf 항목을 새로 넣습니다. MCP 서버 파일이 없으면 등록되지 않은 것으로 보입니다. 파일이 없는 statusline은 빈 자리로 보고 원래 명령을 유지한 채 다시 끼웁니다. `disableAllHooks`는 사용자의 선택이라 알리기만 합니다(`Disabled`).
 - gf 항목의 판별은 실행 파일 이름입니다. 명령에 `gf-agent-hook`이 들어 있기만 한 사용자 hook은 건드리지 않습니다.
 - 설정 폴더 변수(`CLAUDE_CONFIG_DIR`, `CODEX_HOME`, `COPILOT_HOME`)는 gf의 환경에 없으면 로그인 셸의 값을 씁니다(`tool_path::agent_var`).
-- `PATH`에서 못 찾은 에이전트도 alias나 다른 폴더에 있을 수 있어 Settings의 Connect·Update는 남깁니다. 배너와 `:connect`는 찾은 것만 권합니다. 지원을 끊은 에이전트(`provider::LEGACY`)는 Remove만 있습니다.
+- `PATH`에서 못 찾은(화면에는 "is not installed") 에이전트도 alias나 다른 폴더에 있을 수 있어 Settings의 Connect·Update는 남깁니다. 배너와 `:connect`는 찾은 것만 권합니다. 지원을 끊은 에이전트(`provider::LEGACY`)는 Remove만 있습니다.
 - `:connect`의 확인 창이 0.5초보다 늦게 뜨면 Enter로 승인되지 않습니다(`Dialog::require_click`).
 - 설정 변경 실패는 `App::report_setup` 한 곳에서 상태줄, 명령 로그, Connections의 행(`Page::failures`, 그 에이전트의 다음 변경이 성공할 때까지 남음)에 알립니다.
 - **처음 연결 안내**: CLI는 설치돼 있는데 연결된 것이 하나도 없으면 탭 아래에 배너를 띄웁니다(`App::agents_to_guide`). `connect`(또는 `:connect`)는 고른 에이전트를 확인 창 하나로 함께 연결합니다. 고르는 내용에 따라 동의하는 것이 달라지므로 "다시 묻지 않기"가 없습니다.
@@ -98,7 +98,7 @@ Codex는 백그라운드 서버(`codex app-server`) 하나에서 모든 터미�
   - Codex가 도는 셸이고, 폴더나 타이틀이 `cwd`와 맞고, hook 실행 전 30초 안에 Return을 눌렀어야 합니다. Return 하나는 프롬프트 하나에만 씁니다.
   - 프로그램 이름이 `node`(npm)이거나 알 수 없으면(Windows) 타이틀이 `cwd`의 폴더를 가리켜야 합니다.
   - 맞는 셸이 없으면 gf 밖의 세션으로 보고 버립니다. 한계: 같은 폴더의 쉬는 Codex에 막 Return을 눌렀다면 밖의 세션이 붙을 수 있습니다.
-- **중복 hook**: Codex는 Claude Code 설정을 가져올 때 gf의 Claude hook도 `hooks.json`에 복사합니다. `event::parse`는 Codex 입력(`turn_id`, `rollout-*.jsonl`)이 Claude의 이름으로 오면 버립니다. `hooks.json`은 고치지 않습니다: 항목 순서가 바뀌면 다른 도구 hook의 신뢰 기록이 어긋납니다.
+- **중복 hook**: Codex는 Claude Code 설정을 가져올 때 gf의 Claude hook도 `hooks.json`에 복사합니다. `event::parse`는 Codex 입력(`turn_id`, `rollout-*.jsonl`)이 Claude의 이름으로 오면 버립니다. `hooks.json`은 고치지 않습니다: 항목 순서가 바뀌면 다른 도구 hook의 신뢰 기록이 어긋납니다. 버려지는 이 중복은 Connections에서도 경고하지 않고, Claude가 아닌 이름의 gf hook만 경고합니다(`install::repeats`).
 
 ### 3.5 Claude Code의 함정 (2.1.356, macOS)
 
@@ -609,7 +609,7 @@ Another AI agent sent you this through gf. The user lets you answer it with gf's
 
 - 저장은 전역(로컬 DB의 `agent-roles`, 마지막에 고른 에이전트는 `last-agent`)이고 저장소에서 읽지 않습니다. 역할은 `app/roles.rs`만 읽고 씁니다. 세션은 역할의 `id`를 기억하므로 이름을 바꿔도 같은 역할입니다. 다른 gf 창이 저장한 역할은 다시 시작해야 보입니다.
 - 처음부터 있는 역할은 샘플(`gf_agent::role::samples`)이고 직접 쓴 역할처럼 고치고 지웁니다. 읽기 전용으로 되돌리지 않습니다(사용자 결정). 고치기 전에는 저장하지 않고, 고치면 같은 id로 `agent-roles`에, 지우면 id를 `deleted-sample-roles`에 적습니다. 샘플의 id는 바꾸지 않습니다: 고친 것과 지운 것, 세션이 id로 샘플을 가리킵니다. 세션은 받은 지시문 전체를 기억하므로(`Assigned`) 버전 번호를 따로 두지 않습니다. 지시문에 무엇을 적는지는 §13.4에 있습니다.
-- 역할은 Settings `AGENTS`의 `Roles` 탭에서 그 자리에서 읽고 고칩니다(`settings_view/roles.rs`, 앱 쪽은 `app/role_settings.rs`). 다이얼로그로 되돌리지 않습니다: 긴 지시문을 작은 창에서 쓰게 되고, 다른 역할을 보며 쓸 수 없습니다. 에이전트의 하위 설정이므로 별도 섹션으로 떼지 않습니다(사용자 결정). 탭의 `←/→`는 화면에 적지 않고 툴팁에만 둡니다(사용자 결정).
+- 역할은 Settings `AGENTS` 묶음의 `Roles` 섹션에서 그 자리에서 읽고 고칩니다(`settings_view/roles.rs`, 앱 쪽은 `app/role_settings.rs`). 다이얼로그로 되돌리지 않습니다: 긴 지시문을 작은 창에서 쓰게 되고, 다른 역할을 보며 쓸 수 없습니다.
   - 고친 내용은 저장하거나 버릴 때까지 초안으로 남습니다. 다른 역할로 옮기거나 Settings를 닫아도 묻지 않고, 목록의 점과 상태줄로 알립니다. DB에는 쓰지 않으므로 종료할 때는 파일 편집처럼 묻습니다(`App::unsaved_edits`).
   - 저장은 확인 없이 합니다. 되돌리기 기록(`widgets::text_area`)이 저장 뒤에도 남아 ⌘Z로 돌아갈 수 있기 때문입니다. 저장할 때 초안을 새로 만들면 이 전제가 깨집니다.
   - `New Session`의 버튼은 `App::manage_roles`가 받습니다. 설치된 에이전트가 하나도 없으면 `Roles` 대신 `Connections` 탭을 엽니다.

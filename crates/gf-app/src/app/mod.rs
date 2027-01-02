@@ -39,6 +39,7 @@ pub use conflict_session::ConflictSession;
 pub use focus::KeyInput;
 pub use persist::Saved;
 mod dialogs;
+pub(crate) use dialogs::confirm_label;
 mod drag;
 mod edit_file;
 mod editor;
@@ -2222,6 +2223,11 @@ impl App {
         }
         if self.settings_open {
             return match k {
+                // Esc gives up a search before it closes Settings.
+                Shortcut::Escape if !self.settings_page.search.is_empty() => {
+                    self.settings_page.search.clear();
+                    Task::none()
+                }
                 Shortcut::Settings | Shortcut::Escape => self.toggle_settings(),
                 Shortcut::Quit => self.request_quit(),
                 Shortcut::SelectTab(i) => match settings_view::Section::nth(i) {
