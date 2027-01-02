@@ -13,9 +13,10 @@ use iced::widget::Id;
 use iced::widget::{Column, button, column, container, row, space, text_input};
 use iced::{Alignment, Element, Length, Task};
 
+use super::parts::desc as dim;
 use crate::nav;
 use crate::theme::{Tokens, style};
-use crate::widgets::{self, colored, dim, mono};
+use crate::widgets::{self, colored, mono};
 
 pub const NAME_ID: &str = "gf-role-name";
 pub const TEXT_ID: &str = "gf-role-instructions";
@@ -430,7 +431,9 @@ impl State {
     pub fn view<'a>(&'a self, t: &'a Tokens) -> Element<'a, Message> {
         let head = dim(
             t,
-            t.action("what an agent is told as it starts · not a permission"),
+            t.action(
+                "instructions an agent gets when it starts · they guide it, but do not limit it",
+            ),
         );
         let detail = self.draft().map(|draft| self.edit(t, draft));
         let body = row![
@@ -501,7 +504,7 @@ impl State {
         };
         let sample = sample
             .filter(|role| role::is_untouched_sample(role))
-            .map(|_| dim(t, "sample").size(t.small()));
+            .map(|_| dim(t, "example").size(t.small()));
         let line = row![
             widgets::pointer_mark(t, selected),
             container(mono(t, name).wrapping(iced::widget::text::Wrapping::None))
@@ -542,7 +545,7 @@ impl State {
         let labeled = row![
             dim(t, t.action("instructions")),
             space().width(Length::Fill),
-            dim(t, "the first line is shown in lists").size(t.small()),
+            dim(t, "the first line is the summary shown in lists").size(t.small()),
         ]
         .align_y(Alignment::Center);
 
@@ -596,12 +599,14 @@ impl State {
         match problem {
             Some(why) if self.unfinished() => dim(t, why),
             Some(why) => colored(t, format!("⚠ {why}"), t.warning()),
-            None if draft.unsaved() && draft.pick_is_kept() => {
-                colored(t, "Not saved yet: agents get the saved one", t.warning())
-            }
+            None if draft.unsaved() && draft.pick_is_kept() => colored(
+                t,
+                "Not saved yet: agents still get the last saved version",
+                t.warning(),
+            ),
             None if draft.unsaved() => colored(t, "Not saved yet", t.warning()),
-            None if draft.saved => colored(t, "✓ Saved · ⌘Z in a field goes back", t.success()),
-            None => dim(t, "Agents that run now keep what they got"),
+            None if draft.saved => colored(t, "✓ Saved · ⌘Z in a field undoes", t.success()),
+            None => dim(t, "Changes apply to agents you start from now on"),
         }
         .into()
     }

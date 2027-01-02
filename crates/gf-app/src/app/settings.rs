@@ -37,6 +37,7 @@ impl App {
         self.settings_page.capturing = None;
         self.settings_page.editor_open = false;
         self.settings_page.editor_error = None;
+        self.settings_page.search.clear();
         if self.settings_open {
             self.tab_list = None;
             self.undo_list = None;
@@ -345,6 +346,23 @@ impl App {
         }
         match message {
             M::Section(section) => self.show_settings_section(section),
+            M::Search(query) => {
+                self.settings_page.search = query;
+                // The page follows: the first one found, unless this one is.
+                let found = settings_view::search::sections(&self.settings_page.search);
+                match found.first() {
+                    Some(&first) if !found.contains(&self.settings_page.section) => {
+                        self.show_settings_section(first)
+                    }
+                    _ => Task::none(),
+                }
+            }
+            M::Found(section, name) => {
+                if section == Section::Keyboard {
+                    name.clone_into(&mut self.settings_page.key_filter);
+                }
+                self.show_settings_section(section)
+            }
             M::KeyFilter(filter) => {
                 self.settings_page.key_filter = filter;
                 Task::none()
@@ -431,9 +449,9 @@ impl App {
                 self.flash(
                     NoteKind::Info,
                     if on {
-                        "terminal: ⌥ is Meta (⌥B sends ESC b)"
+                        "terminal: ⌥ is now the Meta key"
                     } else {
-                        "terminal: ⌥ types the layout's characters"
+                        "terminal: ⌥ types special characters"
                     },
                 );
                 Task::none()
@@ -445,9 +463,9 @@ impl App {
                 self.flash(
                     NoteKind::Info,
                     if on {
-                        "agents: notifications are on"
+                        "agent notifications are on"
                     } else {
-                        "agents: notifications are off"
+                        "agent notifications are off"
                     },
                 );
                 Task::none()
@@ -461,9 +479,9 @@ impl App {
                 self.flash(
                     NoteKind::Info,
                     if on {
-                        "new worktrees get the files .worktreeinclude lists"
+                        "new worktrees get a copy of your local files"
                     } else {
-                        "new worktrees no longer get .worktreeinclude files"
+                        "local files are no longer copied to new worktrees"
                     },
                 );
                 Task::none()
@@ -475,9 +493,9 @@ impl App {
                 self.flash(
                     NoteKind::Info,
                     if on {
-                        "gf looks for new versions"
+                        "automatic update checks are on"
                     } else {
-                        "gf no longer looks for new versions by itself"
+                        "automatic update checks are off"
                     },
                 );
                 if on {
@@ -504,7 +522,7 @@ impl App {
                 self.keymap = crate::keymap::Keymap::default();
                 self.settings_page.capturing = None;
                 self.save_keys();
-                self.flash(NoteKind::Info, "every shortcut is on its default key");
+                self.flash(NoteKind::Info, "all shortcuts are back to default");
                 Task::none()
             }
             M::AskAgain(i) => {
@@ -513,7 +531,7 @@ impl App {
                     self.save_settings();
                     self.flash(
                         NoteKind::Info,
-                        format!("asking again before {}", key.replace('-', " ")),
+                        format!("asking again before {}", super::confirm_label(&key)),
                     );
                 }
                 Task::none()
@@ -524,7 +542,7 @@ impl App {
                 self.save_settings();
                 self.flash(
                     NoteKind::Info,
-                    format!("all confirmations restored ({n} were skipped)"),
+                    format!("gf asks again for all {n} actions"),
                 );
                 Task::none()
             }
@@ -599,7 +617,7 @@ impl App {
         );
         self.settings.appearance.font_size = size;
         self.retheme();
-        self.flash(NoteKind::Info, format!("font size: {size} pt"));
+        self.flash(NoteKind::Info, format!("text size: {size} pt"));
         self.save_settings();
     }
 
@@ -618,9 +636,9 @@ impl App {
     ) -> Task<Message> {
         let (title, body, label, value, placeholder) = match tool {
             Tool::Git => (
-                "Git program",
-                "The git executable gf runs. Leave it empty to use git from PATH. \
-                 gf starts using a new one after a restart.",
+                "Git gf uses",
+                "Where the Git program is. Leave it empty to use the one found on your \
+                 computer. A change takes effect after you restart gf.",
                 "path",
                 self.settings
                     .git
@@ -633,8 +651,8 @@ impl App {
             Tool::Editor => return self.editor_command_dialog(typed, error),
             Tool::EditorPath => return self.editor_path_dialog(typed, error),
             Tool::CloneRoot => (
-                "Default workspace",
-                "Leave it empty to use ~/gf-workspace.",
+                "Folder for cloned repositories",
+                "Where cloned repositories are saved. Leave it empty to use ~/gf-workspace.",
                 "folder",
                 self.settings
                     .repos
@@ -645,9 +663,9 @@ impl App {
                 DEFAULT_CLONE_ROOT,
             ),
             Tool::Scrollback => (
-                "Terminal scrollback",
-                "Lines of output each shell keeps to scroll back to. Open shells \
-                 change at once; fewer lines drop the oldest.",
+                "Terminal history",
+                "How many lines each terminal keeps to scroll back through. Open \
+                 terminals change at once; fewer lines drop the oldest.",
                 "lines",
                 self.settings.terminal.scrollback_lines().to_string(),
                 "1000",
@@ -664,7 +682,7 @@ impl App {
         let text = match tool {
             Tool::Git if value.is_empty() => {
                 self.settings.git.executable = None;
-                "gf uses git from PATH after a restart".to_owned()
+                "after a restart gf uses the Git found on your computer".to_owned()
             }
             // Saved only once it is seen to run (`git_program_checked`).
             Tool::Git => {
@@ -697,7 +715,7 @@ impl App {
                     || DEFAULT_CLONE_ROOT.to_owned(),
                     crate::widgets::format::tilde,
                 );
-                format!("default clone workspace: {root}")
+                format!("cloned repositories are saved in {root}")
             }
             Tool::Scrollback => {
                 let Some(lines) = scrollback_lines(value) else {
@@ -707,7 +725,7 @@ impl App {
                 for tab in &mut self.tabs {
                     tab.terminal.set_scrollback(lines);
                 }
-                format!("terminal scrollback: {lines} lines")
+                format!("terminal history: {lines} lines")
             }
         };
         self.save_settings();
@@ -728,7 +746,7 @@ impl App {
             return self.tool_dialog_with(
                 Tool::Git,
                 Some(typed),
-                Some(format!("{shown} did not run as git (`--version` failed)")),
+                Some(format!("{shown} is not a working Git program")),
             );
         };
         self.settings.git.executable = Some(program);
@@ -745,12 +763,12 @@ impl App {
     fn helper_dialog(&mut self, helper: &str, then: Option<Box<PendingLogin>>) -> Task<Message> {
         let mut body = vec![
             format!("Runs `git config --global credential.helper {helper}`."),
-            "git then keeps the tokens you log in with, for gf and for git in the terminal.".into(),
+            "Git will then remember your logins, both in gf and in the terminal.".into(),
         ];
         if then.is_some() {
             body.insert(
                 0,
-                "git has no credential helper, so the login could not be kept.".into(),
+                "Git is not set up to save logins, so this one could not be kept.".into(),
             );
         }
         let label = if then.is_some() {
@@ -761,7 +779,7 @@ impl App {
         self.confirm(
             Confirm::change(
                 "credential-helper",
-                "Let git keep logins?",
+                "Let Git save your logins?",
                 body,
                 label,
                 Purpose::UseCredentialHelper {

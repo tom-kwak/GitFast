@@ -223,10 +223,7 @@ impl App {
                 let n = self.settings.confirm.skip.len();
                 self.settings.confirm.skip.clear();
                 self.save_settings();
-                self.flash(
-                    NoteKind::Info,
-                    format!("all confirmations restored ({n} were skipped)"),
-                );
+                self.flash(NoteKind::Info, format!("gf asks again for all {n} actions"));
                 Task::none()
             }
             PromptCommand::Confirms { reset: false } => {
@@ -235,7 +232,13 @@ impl App {
                 } else {
                     let mut l = vec![format!(
                         "not asking before: {}",
-                        self.settings.confirm.skip.join(", ")
+                        self.settings
+                            .confirm
+                            .skip
+                            .iter()
+                            .map(|key| super::confirm_label(key))
+                            .collect::<Vec<_>>()
+                            .join(", ")
                     )];
                     l.push("`:confirm reset` to be asked again; deletions always ask".into());
                     l
