@@ -238,14 +238,10 @@ impl State {
             };
             let action = widgets::tip(
                 t,
-                button(if t.look.neutral_controls {
-                    widgets::label(t, &format!("{label} ▸"), color)
-                } else {
-                    colored(t, format!("[{label} ▸]"), color).into()
-                })
-                .padding(t.pad(1.0, 2.0))
-                .style(style::glyph_button(t, color))
-                .on_press(Message::Cycle(i)),
+                button(widgets::label(t, &format!("{label} ▸"), color))
+                    .padding(t.pad(1.0, 2.0))
+                    .style(style::glyph_button(t, color))
+                    .on_press(Message::Cycle(i)),
                 format!("{hint} — click to change"),
             );
             let summary_color = if item.action == TodoAction::Drop {
@@ -307,20 +303,15 @@ impl State {
             mono(
                 t,
                 widgets::box_line(
-                    t,
                     "oldest first · click an action to change it · the arrows at the right reorder"
                 )
             ),
             widgets::scroll_up_to(list, t.font_size * 30.0),
-            dim(t, widgets::box_line(t, self.summary())),
+            dim(t, widgets::box_line(self.summary())),
         ]
         .spacing(t.gap(6.0));
         if let Some(e) = &self.error {
-            col = col.push(colored(
-                t,
-                widgets::box_line(t, format!("⚠ {e}")),
-                t.error(),
-            ));
+            col = col.push(colored(t, widgets::box_line(format!("⚠ {e}")), t.error()));
         }
         col = col.push(
             row![
@@ -334,7 +325,7 @@ impl State {
         container(col)
             .padding(t.window_pad())
             .max_width(900)
-            .style(crate::theme::style::modal(t, accent))
+            .style(crate::theme::style::modal(t))
             .into()
     }
 }

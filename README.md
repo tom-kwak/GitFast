@@ -403,14 +403,13 @@ Diffs over 20,000 lines or 1 MiB wait until you ask for them, and diffs over
 
 ## Themes
 
-Studio is the default: proportional text outside code, gray controls and line
-icons. Mono uses monospace text, indigo accents and rounded controls; Classic
-is a terminal look with warm colors and square controls. Each follows the OS
-appearance, or stays fixed as its Dark or Light version. Hover over a theme in
-Settings to preview it across the app.
+Three color themes: Default (neutral grays), Indigo and Warm. Each follows the
+OS appearance, or stays fixed as its Dark or Light version. Corners (rounded or
+square) and density (comfortable or compact) are chosen apart from the theme.
+Hover over a theme in Settings to preview it across the app.
 
 <p align="center">
-  <img src="docs/assets/themes.png" alt="Settings, Appearance: miniature previews of the Studio, Mono and Classic themes" width="900">
+  <img src="docs/assets/themes.png" alt="Settings, Appearance: miniature previews of the Default, Indigo and Warm themes, above the corner, density and text size settings" width="900">
 </p>
 
 ## Status

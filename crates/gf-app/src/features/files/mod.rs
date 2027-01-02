@@ -419,7 +419,7 @@ impl State {
             .id(NAME_ID)
             .on_input(Message::Name)
             .on_submit(Message::NameSubmit)
-            .font(widgets::text_font(t))
+            .font(widgets::text_font())
             .size(t.font_size)
             .padding(t.inline_field_pad())
             .width(Length::Fixed(t.cols(28)))
@@ -1031,12 +1031,12 @@ impl Feature for State {
             && listing.is_some_and(|l| {
                 l.files.is_empty() && l.ignored_folders.is_empty() && l.source.empty.is_empty()
             });
-        let title = if count == 0 {
-            "FILES".to_owned()
+        let title: Element<'a, Message> = if count == 0 {
+            widgets::panel_title(t, "FILES").into()
         } else if partial {
-            format!("FILES (first {count})")
+            widgets::counted_title(t, "FILES", format!("first {count}"))
         } else {
-            format!("FILES ({count})")
+            widgets::counted_title(t, "FILES", count)
         };
         let body: Element<'a, Message> = match &self.listing {
             _ if let Some(error) = &self.error => colored(t, error.as_str(), t.error()).into(),
@@ -1149,7 +1149,7 @@ impl Feature for State {
         .spacing(scale::S)
         .align_y(iced::Alignment::Center)
         .into();
-        widgets::accent_panel_with_action(t, title, t.accent(), actions, body)
+        widgets::panel_with_header(t, title, actions, body)
     }
 }
 

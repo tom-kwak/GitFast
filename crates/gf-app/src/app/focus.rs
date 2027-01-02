@@ -997,5 +997,5 @@ pub(super) fn focus_border<'a>(
         .width(iced::Length::Fill)
         .height(iced::Length::Fill)
         .style(crate::theme::style::focus_ring(t, color));
-    iced::widget::stack![container(content).padding(t.focus_room()), ring].into()
+    iced::widget::stack![content, ring].into()
 }

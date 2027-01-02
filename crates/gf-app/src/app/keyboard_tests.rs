@@ -1289,7 +1289,8 @@ async fn every_line_number_shows_while_a_file_is_edited_part_way_down() {
     press(&mut ui, Key::Char('e')).await;
     // At the top nothing is moved: the first two numbers are a row apart.
     let at = |ui: &Ui, number: &str| {
-        let found = ui.targets().into_iter().find(|t| t.label.trim() == number);
+        // The last match: section counts come before the editor's numbers.
+        let found = ui.targets().into_iter().rfind(|t| t.label.trim() == number);
         found.expect("a line number").at.y
     };
     let row = at(&ui, "2") - at(&ui, "1");

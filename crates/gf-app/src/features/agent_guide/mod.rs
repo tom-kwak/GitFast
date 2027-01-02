@@ -5,10 +5,10 @@
 
 use crate::theme::space;
 use gf_agent::Provider;
-use iced::widget::{container, row};
+use iced::widget::row;
 use iced::{Alignment, Element, Length};
 
-use crate::theme::{Tokens, style};
+use crate::theme::Tokens;
 use crate::widgets::{self, mono};
 
 #[derive(Debug, Clone, Copy, PartialEq, Eq)]
@@ -44,10 +44,5 @@ pub fn view<'a>(
     ]
     .spacing(space::M)
     .align_y(Alignment::Center);
-    container(bar)
-        .padding(t.pad(3.0, 8.0))
-        .width(Length::Fill)
-        // An offer, not a warning: the accent looks like an error here.
-        .style(style::banner(t, t.border, 0.25))
-        .into()
+    widgets::banner(t, widgets::Tone::Offer, bar)
 }

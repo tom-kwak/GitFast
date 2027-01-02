@@ -88,27 +88,27 @@ git 실행은 모두 `GitRunner`를 거칩니다(로그, 취소, 진행률, 에�
 
 ## 4. UI 규칙
 
-1. **모양은 Look이 정합니다.** 모든 테마의 모양은 `theme::Look::STUDIO`이고, 테마는 색만, 모서리(`Tokens::with_corners`)는 설정이 따로 정합니다. `MODERN`·`TERMINAL`은 앱에서 쓰지 않습니다. 피처 코드는 글꼴·모서리·그림자·괄호를 직접 정하지 않습니다.
+1. **모양은 Look이 정합니다.** 모든 테마의 모양은 `theme::Look::STUDIO`이고, 테마는 색만, 모서리(`Tokens::with_corners`)는 설정이 따로 정합니다. 피처 코드는 글꼴·모서리·그림자·괄호를 직접 정하지 않습니다.
 
    | 할 일 | 쓰는 것 |
    |---|---|
-   | 일반 글자 | `widgets::mono` / `dim` / `colored`. Studio에서는 가변폭이므로 **공백으로 열을 맞추지 않습니다** |
+   | 일반 글자 | `widgets::mono` / `dim` / `colored`. 가변폭이므로 **공백으로 열을 맞추지 않습니다** |
    | 항상 고정폭인 글자(코드, 해시, 줄 번호, 명령 출력, 행 앞의 상태 문자) | `widgets::code` |
-   | 입력창 글꼴 | `.font(widgets::text_font(t))` |
+   | 입력창 글꼴 | `.font(widgets::text_font())` |
    | 여러 줄 입력칸 | `widgets::text_area`(되돌리기, 단어·줄 지우기 포함). iced `text_editor`를 직접 쓰지 않습니다 |
    | 한 줄 입력칸 | `text_input`을 `widgets::withhold`로 감쌉니다. 감싸지 않으면 ⌘Z가 `z`를 입력합니다 |
-   | 문자 아이콘(`⇣ pull`, `▾`) | `widgets::label` / `icon_text` / `glyph`. Look에 따라 선 아이콘이 됩니다(`widgets/icon.rs`) |
+   | 문자 아이콘(`⇣ pull`, `▾`) | `widgets::label` / `icon_text` / `glyph`. 선 아이콘으로 그립니다(`widgets/icon.rs`) |
    | 버튼 | 화면의 주 동작 하나는 `primary_button`, 다이얼로그·카드·배너의 동작은 `text_button`(secondary), 바·패널 헤더·목록 행의 동작은 `ghost_button`, 파괴 동작은 `danger_button`, diff 줄 안은 `inline_button`(ghost), 아이콘만 있으면 `icon_button`(24px, `Tokens::icon_button_side`) |
-   | 이름으로 시작하는 버튼(브랜치, 서버) | `named_button`. 다른 버튼은 Studio에서 첫 글자가 대문자가 됩니다 |
+   | 이름으로 시작하는 버튼(브랜치, 서버) | `named_button`. 다른 버튼은 첫 글자가 대문자가 됩니다 |
    | 높이 | 버튼·입력·탭·패널 헤더는 `Tokens::control_height`(28/compact 26), 한 줄 목록 행은 `row_height`(26/24). 여러 줄 행만 `t.row(배율)`. 상태줄 안의 버튼은 줄이 커지지 않게 `inline_button` |
    | 켜고 끄기·고르기 | 폼·필터의 선택은 `check`, 설정의 즉시 적용은 `switch`, 2–4개 중 하나는 `segmented`, 화면 전환 탭은 `style::view_tab` + `underlined`, 켜 두는 옵션(검색 옵션, blame)은 `toggle_button`. `■`/`□` 글자를 라벨에 붙이지 않습니다. 저장소·파일처럼 닫는 문서 탭은 `style::tab`/`segment_button` |
    | 설정 페이지의 항목 | `features/settings_view/parts.rs`의 `card`·`setting`(제목·설명 왼쪽, 컨트롤 오른쪽), 켜고 끄기는 `switch`, 몇 가지 중 하나는 `segments`. 상태를 `On`/`Off` 버튼 라벨로 쓰지 않습니다. 설명 글은 `widgets::dim`이 아니라 `parts::desc`(더 진하고 줄 간격이 넓음). 행을 추가·개명하면 설정 검색의 `search.rs` `entries`도 고칩니다. 문구는 내부 용어(hook, MCP, scrollback) 대신 사용자에게 일어나는 일로 씁니다 |
    | 끌 수 있는 확인창 | 새 `Confirm::change` 키는 `app/dialogs.rs` `confirm_label`에 이름을 넣습니다(Settings와 `:confirm`이 보여 줌) |
-   | 배지·상태 태그 | `badge` / `status_tag` / `name_tag`. 로컬 변경 개수는 `change_count`(라이트 테마의 `warning()`은 글자용이라 채우면 갈색이므로 전용 토큰을 씀) |
-   | 패널 | `panel_with_action` / `accent_panel` / `panel_fit_with_action` / `side_panel` |
+   | 배지·상태 태그 | `badge` / `status_tag` / `name_tag`. 섹션·패널이 담은 개수는 `count_badge`/`counted_title`(제목에 `(n)`을 붙이지 않음. 트리의 폴더 행은 `(n)` 그대로). 로컬 변경 개수는 `change_count`(라이트 테마의 `warning()`은 글자용이라 채우면 갈색이므로 전용 토큰을 씀) |
+   | 패널 | `panel_with_action` / `panel_with_header` / `panel_fit_with_action` / `side_panel`. 머리글이 없는 상자는 `boxed`(패널 여백) / `card`(가장자리까지), 화면 상단 알림 줄은 `banner(t, Tone, ..)` |
    | 제목 | `panel_title`(대문자로 적어 넘김), `window_title`, `t.title()` |
    | 떠 있는 상자·테두리 | `style::modal` / `floating_panel` / `banner` / `focus_ring` / `box_border` / `control_border`. `Border { radius: 0.0, .. }`를 직접 쓰지 않습니다 |
-   | 여백·간격·행 높이 | `t.pad(y, x)`, `t.pad_x(x)`, `t.gap(n)`, `t.window_pad()`, `t.row(배율)`. 인자는 터미널 모양의 값입니다 |
+   | 여백·간격·행 높이 | `t.pad(y, x)`, `t.pad_x(x)`, `t.gap(n)`, `t.window_pad()`, `t.row(배율)`. 인자는 Look의 여분(`extra_padding`, `extra_gap`)을 더하기 전 값입니다 |
    | 간격·여백 숫자 | `theme::space`(`XXS` 2 … `XXXL` 32). 0·1 말고는 숫자를 직접 쓰면 테스트가 실패합니다 |
    | 입력칸·제목 | `t.field_pad()`, `t.inline_field_pad()`, `t.control_outline()`, `t.title_size()`, `t.heading_size()` |
    | 색 추가·변경 | `theme`의 대비 테스트(글자 4.5:1, 입력칸 윤곽·포커스 링 3:1)를 여섯 테마가 통과해야 합니다 |

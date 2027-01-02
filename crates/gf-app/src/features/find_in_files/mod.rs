@@ -954,7 +954,7 @@ impl Feature for State {
                 text_input("text to find in every file…", &self.query)
                     .id(INPUT_ID)
                     .on_input(Message::Query)
-                    .font(widgets::text_font(t))
+                    .font(widgets::text_font())
                     .size(t.font_size)
                     .padding(t.field_pad())
                     .width(Length::Fill)
@@ -975,7 +975,7 @@ impl Feature for State {
                 )
                 .id(MASK_ID)
                 .on_input(Message::Mask)
-                .font(widgets::text_font(t))
+                .font(widgets::text_font())
                 .size(t.small())
                 .padding(t.field_pad())
                 .width(Length::Fill)
@@ -1063,17 +1063,12 @@ impl Feature for State {
         ]
         .spacing(scale::M)
         .height(Length::Fill);
-        let border = if self.error.is_some() {
-            t.error()
-        } else {
-            accent
-        };
         let window = container(body)
             .padding(t.window_pad())
             .width(Length::Fill)
             .max_width(t.cols(150))
             .height(Length::Fill)
-            .style(style::modal(t, border));
+            .style(style::modal(t));
         // Clicks in the margins reach the dimmed backdrop (closes).
         container(iced::widget::opaque(window))
             .padding(Padding::from([scale::XXXL, scale::PAGE]))

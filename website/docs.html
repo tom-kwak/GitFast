@@ -16,7 +16,7 @@
   <link rel="preconnect" href="https://fonts.googleapis.com">
   <link rel="preconnect" href="https://fonts.gstatic.com" crossorigin>
   <link href="https://fonts.googleapis.com/css2?family=Geist:wght@400;500;600&amp;family=Geist+Mono:wght@400;500&amp;display=swap" rel="stylesheet">
-  <link rel="stylesheet" href="site.css?v=14">
+  <link rel="stylesheet" href="site.css?v=15">
 </head>
 <body>
   <a class="skip" href="#main">Skip to content</a>
@@ -533,7 +533,7 @@
         <thead><tr><th>Section</th><th>What is there</th></tr></thead>
         <tbody>
           <tr><td>ACCOUNTS</td><td>HTTPS logins and what your remotes use</td></tr>
-          <tr><td>APPEARANCE</td><td>Theme and font size (10 to 20)</td></tr>
+          <tr><td>APPEARANCE</td><td>Light or dark, theme, corners, density and text size (10 to 20)</td></tr>
           <tr><td>TOOLS</td><td>The <code>git</code> program, the clone folder, your editor, <code>.worktreeinclude</code>, scrollback and the option key</td></tr>
           <tr><td>AGENTS</td><td>Connect Claude Code, Codex, Copilot CLI and Antigravity CLI, turn notifications on or off, and edit <a href="#roles">roles</a></td></tr>
           <tr><td>CONFIRMATIONS</td><td>Questions you chose to skip</td></tr>
@@ -546,15 +546,15 @@
       <h3>Themes</h3>
       <p>Appearance shows a miniature repository view for each theme; hover over a card to preview it across the app and click to keep it.</p>
       <div class="table"><table>
-        <thead><tr><th>Theme</th><th>Look</th></tr></thead>
+        <thead><tr><th>Theme</th><th>Colors</th></tr></thead>
         <tbody>
-          <tr><td><code>studio</code>, <code>studio-dark</code>, <code>studio-light</code></td><td>Default. Proportional text outside code, gray controls, line icons</td></tr>
-          <tr><td><code>mono</code>, <code>mono-dark</code>, <code>mono-light</code></td><td>Monospace text, indigo accents, rounded controls</td></tr>
-          <tr><td><code>classic</code>, <code>classic-dark</code>, <code>classic-light</code></td><td>Terminal look with warm colors and square controls</td></tr>
+          <tr><td><code>default</code>, <code>default-dark</code>, <code>default-light</code></td><td>Neutral grays; the one gf starts with</td></tr>
+          <tr><td><code>indigo</code>, <code>indigo-dark</code>, <code>indigo-light</code></td><td>Cool grays with indigo accents</td></tr>
+          <tr><td><code>warm</code>, <code>warm-dark</code>, <code>warm-light</code></td><td>Warm tones; square corners unless you choose otherwise</td></tr>
         </tbody>
       </table></div>
-      <figure class="shot"><img src="assets/themes.png" width="1680" height="990" loading="lazy" alt="Settings, Appearance: miniature previews of the Studio, Mono and Classic themes"></figure>
-      <p>The names without <code>-dark</code> or <code>-light</code> follow the OS appearance. <code>:theme &lt;name&gt;</code> on the <code>gf ❯</code> line switches too.</p>
+      <figure class="shot"><img src="assets/themes.png" width="2060" height="1352" loading="lazy" alt="Settings, Appearance: miniature previews of the Default, Indigo and Warm themes, above the corner, density and text size settings"></figure>
+      <p>Corners (rounded or square) and density (comfortable or compact) are set apart from the theme. The names without <code>-dark</code> or <code>-light</code> follow the OS appearance. <code>:theme &lt;name&gt;</code> on the <code>gf ❯</code> line switches too.</p>
 
       <h2 id="shortcuts">Shortcuts</h2>
       <p>These work anywhere in gf. On Windows, <kbd>⌘</kbd> is <kbd>Ctrl</kbd> and <kbd>⌥</kbd> is <kbd>Alt</kbd>. The keys of the <a href="#worktrees">worktrees panel</a>, the <a href="#shells">shells</a> and the <a href="#conflicts">conflict resolver</a> are in their sections.</p>

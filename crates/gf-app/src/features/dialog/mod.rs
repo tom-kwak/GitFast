@@ -257,23 +257,18 @@ pub struct Choice {
 }
 
 /// The mark before a radio button's label.
-fn radio(t: &Tokens, picked: bool) -> &'static str {
-    match (picked, t.look.line_icons) {
-        (true, false) => "(•)",
-        (false, false) => "( )",
-        (true, true) => "◉",
-        (false, true) => "○",
-    }
+fn radio(picked: bool) -> &'static str {
+    if picked { "◉" } else { "○" }
 }
 
 impl Choice {
     fn row<'a>(&'a self, t: &'a Tokens) -> Element<'a, Message> {
         let options = self.options.iter().enumerate().map(|(i, option)| {
-            let text = format!("{} {}", radio(t, i == self.selected), option.label);
+            let text = format!("{} {}", radio(i == self.selected), option.label);
             widgets::named_button(t, &text, (!option.disabled).then_some(Message::Choose(i)))
         });
         column![
-            dim(t, widgets::box_line(t, t.action(&self.label))),
+            dim(t, widgets::box_line(t.action(&self.label))),
             iced::widget::Row::with_children(options)
                 .spacing(scale::XS)
                 .wrap()
@@ -1034,7 +1029,7 @@ impl<P: Clone> Dialog<P> {
                 accent,
             ));
         for line in &self.body {
-            col = col.push(mono(t, widgets::box_line(t, line)));
+            col = col.push(mono(t, widgets::box_line(line)));
         }
         if let Some(review) = &self.review {
             let row_height = review_row_height(t);
@@ -1068,7 +1063,7 @@ impl<P: Clone> Dialog<P> {
             let mut input = text_input(&placeholder, &f.value)
                 .secure(f.secret)
                 .on_input(move |v| Message::Field(i, v))
-                .font(widgets::text_font(t))
+                .font(widgets::text_font())
                 .size(t.font_size)
                 .padding(t.field_pad())
                 .style(style::field_input(t));
@@ -1136,14 +1131,14 @@ impl<P: Clone> Dialog<P> {
             let said = said.or((f.fixed.is_none() && f.unmatched()).then_some(f.no_match.as_str()));
             let label: Element<'a, Message> = if let Some(said) = said {
                 row![
-                    dim(t, widgets::box_line(t, t.action(&f.label))),
+                    dim(t, widgets::box_line(t.action(&f.label))),
                     colored(t, format!("· {said}"), t.accent()).size(t.small())
                 ]
                 .spacing(scale::S)
                 .align_y(iced::Alignment::Center)
                 .into()
             } else {
-                dim(t, widgets::box_line(t, t.action(&f.label))).into()
+                dim(t, widgets::box_line(t.action(&f.label))).into()
             };
             col = col.push(column![label, input].spacing(t.gap(2.0)));
             if f.quick_suggestions > 0 && f.value.is_empty() {
@@ -1177,7 +1172,7 @@ impl<P: Clone> Dialog<P> {
                 .placeholder(area.placeholder.as_str())
                 .height(Length::Fixed(t.font_size * 9.0));
             col = col.push(
-                column![dim(t, widgets::box_line(t, t.action(&area.label))), editor]
+                column![dim(t, widgets::box_line(t.action(&area.label))), editor]
                     .spacing(t.gap(2.0)),
             );
         }
@@ -1190,11 +1185,11 @@ impl<P: Clone> Dialog<P> {
             col = col.push(choice.row(t));
         }
         if let Some(choice) = self.choice.as_ref().filter(|c| !c.inline && !c.in_a_row) {
-            col = col.push(dim(t, widgets::box_line(t, t.action(&choice.label))));
+            col = col.push(dim(t, widgets::box_line(t.action(&choice.label))));
             for (i, o) in choice.options.iter().enumerate() {
                 let picked = i == choice.selected;
                 let key = o.key.map(|k| format!("[{k}] ")).unwrap_or_default();
-                let text = format!("{} {key}{}", radio(t, picked), o.label);
+                let text = format!("{} {key}{}", radio(picked), o.label);
                 let pick = (!o.disabled).then_some(Message::Choose(i));
                 // An option and what it means are one group.
                 let mut option = Column::new()
@@ -1209,22 +1204,18 @@ impl<P: Clone> Dialog<P> {
                         Tone::Hint => t.dim,
                         Tone::Problem => t.error(),
                     };
-                    let line = colored(t, widgets::box_line(t, format!("      {line}")), color);
-                    option = option.push(if t.look.neutral_controls {
-                        // Under the option's words, past its radio mark.
-                        container(line.size(t.small())).padding(Padding {
-                            left: t.look.button_padding.left + t.icon_size() + 6.0,
-                            ..Padding::ZERO
-                        })
-                    } else {
-                        container(line)
-                    });
+                    let line = colored(t, widgets::box_line(format!("      {line}")), color);
+                    // Under the option\'s words, past its radio mark.
+                    option = option.push(container(line.size(t.small())).padding(Padding {
+                        left: t.look.button_padding.left + t.icon_size() + 6.0,
+                        ..Padding::ZERO
+                    }));
                 }
                 col = col.push(option);
             }
         }
         if let Some(link) = &self.link {
-            let mut line = row![mono(t, widgets::box_line(t, &link.text)).width(Length::Fill)]
+            let mut line = row![mono(t, widgets::box_line(&link.text)).width(Length::Fill)]
                 .spacing(scale::S)
                 .align_y(iced::Alignment::Center);
             if let Some((label, url)) = &link.open {
@@ -1246,17 +1237,13 @@ impl<P: Clone> Dialog<P> {
             col = col.push(widgets::check(t, label, self.dont_ask, flip));
         }
         if let Some(e) = &self.error {
-            col = col.push(colored(
-                t,
-                widgets::box_line(t, format!("⚠ {e}")),
-                t.error(),
-            ));
+            col = col.push(colored(t, widgets::box_line(format!("⚠ {e}")), t.error()));
         }
         if let Some(choice) = inline {
             // Full width (up to the cap) whatever the hint says, so
             // hovering cannot resize the box.
             let content = col.push(inline_actions(t, choice)).width(Length::Fill);
-            return self.frame(t, accent, content);
+            return self.frame(t, content);
         }
         let confirm = if danger {
             widgets::danger_button(t, &self.confirm_label, Some(Message::Submit))
@@ -1284,33 +1271,18 @@ impl<P: Clone> Dialog<P> {
             } else {
                 "this cannot be undone — click the red button to proceed"
             };
-            col = col.push(dim(
-                t,
-                if t.look.neutral_controls {
-                    t.action(note)
-                } else {
-                    format!("└ {note}")
-                },
-            ));
+            col = col.push(dim(t, t.action(note)));
         }
 
-        self.frame(t, accent, col)
+        self.frame(t, col)
     }
 
     /// The bordered box around the dialog's content.
-    fn frame<'a>(
-        &'a self,
-        t: &'a Tokens,
-        accent: Color,
-        col: Column<'a, Message>,
-    ) -> Element<'a, Message> {
+    fn frame<'a>(&'a self, t: &'a Tokens, col: Column<'a, Message>) -> Element<'a, Message> {
         container(col)
-            .padding(Padding::from([
-                if t.look.neutral_controls { 16.0 } else { 10.0 },
-                PAD_X,
-            ]))
+            .padding(Padding::from([scale::XL, PAD_X]))
             .max_width(MAX_WIDTH)
-            .style(crate::theme::style::modal(t, accent))
+            .style(crate::theme::style::modal(t))
             .into()
     }
 }
@@ -1377,7 +1349,7 @@ fn suggestion_list<'a>(t: &'a Tokens, i: usize, f: &'a Field) -> Element<'a, Mes
     container(container(list).height(Length::Fixed(shown)))
         .width(Length::Fill)
         .padding(t.gap(1.0))
-        .style(crate::theme::style::modal(t, t.accent()))
+        .style(crate::theme::style::modal(t))
         .into()
 }
 
@@ -1454,7 +1426,7 @@ fn inline_actions<'a>(t: &'a Tokens, choice: &'a Choice) -> Element<'a, Message>
     for o in &choice.options {
         for (line, tone) in &o.lines {
             if *tone == Tone::Problem {
-                col = col.push(one_line(t, widgets::box_line(t, line), t.error()));
+                col = col.push(one_line(t, widgets::box_line(line), t.error()));
             }
         }
     }
@@ -1471,8 +1443,8 @@ fn inline_actions<'a>(t: &'a Tokens, choice: &'a Choice) -> Element<'a, Message>
     let mut shown_hints = choice.options.get(shown).map(|o| hints(o));
     for _ in 0..rows {
         let line = shown_hints.as_mut().and_then(Iterator::next).map_or_else(
-            || widgets::box_line(t, ""),
-            |(line, _)| widgets::box_line(t, line),
+            || widgets::box_line(""),
+            |(line, _)| widgets::box_line(line),
         );
         col = col.push(one_line(t, line, t.dim));
     }

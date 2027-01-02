@@ -75,7 +75,7 @@ fn choice<'a>(
 ) -> Element<'a, Message> {
     button(mono(t, label).size(t.small()).wrapping(Wrapping::None))
         .padding(t.pad(1.0, 6.0))
-        .style(style::segment_button(t, t.accent(), selected))
+        .style(style::segment_button(t, selected))
         .on_press(on_press)
         .into()
 }
@@ -188,7 +188,7 @@ impl State {
                 .id(SEARCH_ID)
                 .on_input(Message::Search)
                 .on_submit(Message::SearchNow)
-                .font(widgets::text_font(t))
+                .font(widgets::text_font())
                 .size(t.font_size)
                 .padding(t.field_pad())
                 .style(style::field_input(t)),
@@ -351,13 +351,7 @@ impl State {
         .spacing(scale::S)
         .width(Length::Fill);
         let lines = row![lines, self.actions(t, picked)].spacing(t.char_width() * 2.0);
-        Some(
-            container(lines)
-                .padding(t.look.panel_padding)
-                .width(Length::Fill)
-                .style(style::panel(t))
-                .into(),
-        )
+        Some(widgets::boxed(t, lines).into())
     }
 
     /// The end of its title: its page, and the menu of all else that can be
@@ -804,13 +798,7 @@ impl State {
                 .align_y(iced::Alignment::Center)
                 .into()
         };
-        Some(
-            container(content)
-                .padding(t.look.panel_padding)
-                .width(Length::Fill)
-                .style(style::panel(t))
-                .into(),
-        )
+        Some(widgets::boxed(t, content).into())
     }
 
     /// Under a line of the diff: its threads, the comments that wait for
@@ -832,11 +820,7 @@ impl State {
         let open = self.lines_open().filter(|_| self.placed.open == Some(key));
         let open = open.map(|chosen| {
             let content = self.lines_box(t, chosen, false);
-            container(content)
-                .padding(scale::M)
-                .width(Length::Fill)
-                .style(style::panel(t))
-                .into()
+            widgets::card(t, content).padding(scale::M).into()
         });
         let all = Column::with_children(threads.chain(unsent).chain(open)).spacing(scale::S);
         container(selectable(all))
@@ -1037,12 +1021,7 @@ fn job_log<'a>(t: &'a Tokens, log: &'a super::JobLog) -> Element<'a, Message> {
 }
 
 pub(super) fn framed<'a>(t: &'a Tokens, content: Element<'a, Message>) -> Element<'a, Message> {
-    container(content)
-        .padding(t.look.panel_padding)
-        .width(Length::Fill)
-        .height(Length::Fill)
-        .style(style::panel(t))
-        .into()
+    widgets::boxed(t, content).height(Length::Fill).into()
 }
 
 fn scrolled<'a>(t: &Tokens, content: impl Into<Element<'a, Message>>) -> Element<'a, Message> {
@@ -1163,17 +1142,14 @@ fn overview<'a>(
 
 /// A part of the overview under its own title.
 fn part<'a>(t: &'a Tokens, title: &str, content: Element<'a, Message>) -> Element<'a, Message> {
-    let title = container(widgets::panel_title(t, title, None))
+    let title = container(widgets::panel_title(t, title))
         .padding(t.pad(3.0, 8.0))
         .width(Length::Fill)
         .style(style::inset(t));
-    container(column![
-        title,
-        container(content).padding(t.pad(10.0, 12.0))
-    ])
-    .padding(1)
-    .width(Length::Fill)
-    .style(style::panel(t))
+    widgets::card(
+        t,
+        column![title, container(content).padding(t.pad(10.0, 12.0))],
+    )
     .into()
 }
 
@@ -1185,7 +1161,7 @@ fn selectable<'a>(content: impl Into<Element<'a, Message>>) -> Element<'a, Messa
 /// Text as it was typed, to be [`selectable`].
 fn plain<'a>(t: &Tokens, text: String) -> Element<'a, Message> {
     let spans = Arc::from([iced::widget::span(text)]);
-    passage(spans, t.font_size, widgets::text_font(t), t.diff_selection).into()
+    passage(spans, t.font_size, widgets::text_font(), t.diff_selection).into()
 }
 
 /// Markdown in the app's fonts and colors, to be [`selectable`].
@@ -1197,7 +1173,7 @@ fn written<'a>(t: &'a Tokens, content: &'a markdown::Content) -> Element<'a, Mes
     look.h3_size = (t.font_size * 1.1).into();
     look.h4_size = t.font_size.into();
     look.code_size = t.font_size.into();
-    look.style.font = widgets::text_font(t);
+    look.style.font = widgets::text_font();
     look.style.link_color = t.accent();
     look.style.inline_code_color = t.fg;
     look.style.inline_code_highlight.background = t.surface.into();
@@ -1233,9 +1209,7 @@ impl<'a> Viewer<'a> {
         size: f32,
     ) -> Element<'a, Message> {
         let mut spans = text.spans(settings.style);
-        if self.t.look.ui_font {
-            spans = spans.iter().cloned().map(shipped).collect();
-        }
+        spans = spans.iter().cloned().map(shipped).collect();
         passage(spans, size, settings.style.font, self.t.diff_selection).into()
     }
 }
@@ -1496,11 +1470,7 @@ impl State {
         };
         let on = on.map(|on| dim(t, on).size(t.small()));
         let talk = column![on, first, hanging].spacing(scale::L);
-        container(column![head, code, container(talk).padding(scale::L)])
-            .padding(1)
-            .width(Length::Fill)
-            .style(style::panel(t))
-            .into()
+        widgets::card(t, column![head, code, container(talk).padding(scale::L)]).into()
     }
 }
 
@@ -1520,11 +1490,12 @@ fn unsent_line<'a>(t: &'a Tokens, i: usize, line: &'a write::LineDraft) -> Eleme
     ]
     .spacing(t.char_width())
     .align_y(iced::Alignment::Center);
-    container(column![head, plain(t, line.comment.body.clone())].spacing(scale::XS))
-        .padding(scale::M)
-        .width(Length::Fill)
-        .style(style::panel(t))
-        .into()
+    widgets::card(
+        t,
+        column![head, plain(t, line.comment.body.clone())].spacing(scale::XS),
+    )
+    .padding(scale::M)
+    .into()
 }
 
 fn avatar_size(t: &Tokens) -> f32 {
@@ -1540,7 +1511,7 @@ fn avatar<'a>(t: &Tokens, login: &str) -> Element<'a, Message> {
     let background = style::tint(t.bg, color, 0.25);
     container(
         mono(t, letter.to_uppercase().to_string())
-            .font(widgets::title_font(t))
+            .font(widgets::title_font())
             .size(t.small())
             .color(color),
     )
@@ -1560,7 +1531,7 @@ fn said<'a>(
     body: Element<'a, Message>,
 ) -> Element<'a, Message> {
     let by = row![
-        mono(t, comment.author.login.as_str()).font(widgets::title_font(t)),
+        mono(t, comment.author.login.as_str()).font(widgets::title_font()),
         age(comment.created_at).map(|age| dim(t, age).size(t.small())),
     ]
     .spacing(t.char_width())

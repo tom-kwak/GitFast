@@ -114,12 +114,6 @@ impl<M> canvas::Program<M> for Bracket {
     }
 }
 
-/// Whether a split is drawn as [`Bracket`]s beside the rows, not as
-/// characters in them.
-fn draws_brackets(t: &Tokens) -> bool {
-    t.look.line_icons
-}
-
 /// The bracket beside line `i`, or its room while another shell is split.
 fn bracket<'a>(t: &Tokens, sessions: &[Session], i: usize) -> Element<'a, Message> {
     let width = Length::Fixed(t.char_width());
@@ -225,8 +219,6 @@ pub(super) fn view<'a>(
             widgets::mono(t, name)
         };
         let line = row![
-            (split && !draws_brackets(t))
-                .then(|| widgets::dim(t, tree(sessions, i).unwrap_or(" "))),
             session_mark(t, s, None),
             logo,
             name.wrapping(Wrapping::None),
@@ -242,7 +234,7 @@ pub(super) fn view<'a>(
             .padding(t.pad(1.0, 6.0))
             .style(style::row_button(t, Some(s.id) == selected))
             .on_press(Message::Select(s.id));
-        let bracket = (split && draws_brackets(t)).then(|| bracket(t, sessions, i));
+        let bracket = split.then(|| bracket(t, sessions, i));
         let split = widgets::icon_button(t, SPLIT_ICON, t.dim, split_hint(), Message::Split(s.id));
         let close = widgets::icon_button(
             t,
@@ -256,8 +248,7 @@ pub(super) fn view<'a>(
         widgets::tip(t, item, s.hint())
     });
     // Brackets of one split run through its rows.
-    let gap = if draws_brackets(t) { 0.0 } else { 1.0 };
-    let list = scrollable(column(rows).spacing(gap))
+    let list = scrollable(column(rows))
         .id(SCROLL_ID)
         .direction(scrollable::Direction::Vertical(
             scrollable::Scrollbar::new().width(4).scroller_width(4),
@@ -283,7 +274,6 @@ fn narrow_line<'a>(
 ) -> Element<'a, Message> {
     let s = &sessions[i];
     let line = row![
-        (split && !draws_brackets(t)).then(|| widgets::dim(t, tree(sessions, i).unwrap_or(" "))),
         session_mark(t, s, s.unseen.then(|| t.accent())),
         if s.unseen {
             widgets::colored(t, "•", t.accent())
@@ -304,7 +294,7 @@ fn narrow_line<'a>(
         })
         .style(style::row_button(t, Some(s.id) == selected))
         .on_press(Message::Select(s.id));
-    let bracket = (split && draws_brackets(t)).then(|| bracket(t, sessions, i));
+    let bracket = split.then(|| bracket(t, sessions, i));
     widgets::tip(
         t,
         row![bracket, body].align_y(Alignment::Center),

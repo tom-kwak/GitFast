@@ -24,9 +24,9 @@ pub(super) fn heading<'a>(
     note: Option<String>,
     action: Option<Element<'a, Message>>,
 ) -> Element<'a, Message> {
-    let title = widgets::panel_title(t, title, None)
+    let title = widgets::panel_title(t, title)
         .size(t.heading_size())
-        .font(widgets::title_font(t));
+        .font(widgets::title_font());
     let mut line = row![title].spacing(scale::M).align_y(Alignment::Center);
     line = line.push(note.map(|note| desc(t, note)));
     line.push(space().width(Length::Fill)).push(action).into()
@@ -40,7 +40,7 @@ pub(super) fn setting<'a>(
     note: Option<Element<'a, Message>>,
     control: Option<Element<'a, Message>>,
 ) -> Element<'a, Message> {
-    let name = mono(t, t.action(name)).font(widgets::title_font(t));
+    let name = mono(t, t.action(name)).font(widgets::title_font());
     let text = column![name]
         .push(note)
         .spacing(scale::XS)
@@ -84,14 +84,10 @@ pub(super) fn card<'a>(
         }
         list = list.push(container(item).padding(t.pad(8.0, 12.0)));
     }
-    let outline = style::control_border(t, t.border, 1.0);
-    let boxed = container(list)
-        .width(Length::Fill)
-        .padding(1)
-        .style(move |_| container::Style::default().border(outline));
+    let boxed = widgets::card(t, list);
     column![]
         .push(title.map(|title| {
-            container(widgets::panel_title(t, title, None)).padding(Padding {
+            container(widgets::panel_title(t, title)).padding(Padding {
                 top: 2.0 * t.look.extra_gap,
                 ..Padding::ZERO
             })
@@ -155,7 +151,7 @@ pub(super) fn segments<'a>(
         let text = widgets::label(t, label, if current { t.fg } else { t.dim });
         button(text)
             .padding(t.pad(2.0, 10.0))
-            .style(style::segment_button(t, t.accent(), current))
+            .style(style::segment_button(t, current))
             .on_press_maybe((!current).then_some(pick))
             .into()
     });

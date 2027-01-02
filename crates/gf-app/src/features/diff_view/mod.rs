@@ -42,7 +42,7 @@ use crate::widgets::selectable_line::TextPointer;
 use crate::widgets::virtual_list::{
     Between, ScrollPos, columns, virtual_list, virtual_list_between,
 };
-use crate::widgets::{self, colored, dim, mono};
+use crate::widgets::{self, colored, dim};
 
 /// Scrollable id of the commit's file list.
 /// Files larger than this (in diff lines) are shown without highlighting.
@@ -1722,11 +1722,8 @@ impl State {
                 "whitespace changes are left out: show them again · w".into(),
             );
         }
-        let glyph = if t.look.line_icons {
-            button(widgets::glyph(t, "␣", t.control(t.dim))).padding(Padding::from([1.0, space::S]))
-        } else {
-            button(mono(t, "[␣]")).padding(Padding::from([1.0, space::XXS]))
-        };
+        let glyph = button(widgets::glyph(t, "␣", t.control(t.dim)))
+            .padding(Padding::from([1.0, space::S]));
         widgets::tip(
             t,
             glyph
@@ -1781,10 +1778,10 @@ impl State {
                     "select a commit in the history (or a stash) to see what it changed"
                 }
             };
-            return widgets::accent_panel(
+            return widgets::panel_with_action(
                 t,
                 self.role.title().into(),
-                accent,
+                iced::widget::space(),
                 widgets::empty_hint(t, hint),
             )
             .map(on);

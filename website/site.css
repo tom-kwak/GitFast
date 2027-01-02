@@ -1,4 +1,4 @@
-/* gf website. Colors are the app's Studio theme (crates/gf-app/src/theme/presets/studio.rs);
+/* gf website. Colors are the app's Default theme (crates/gf-app/src/theme/presets/studio.rs);
    the orange comes from the app icon. */
 :root {
   color-scheme: dark light;

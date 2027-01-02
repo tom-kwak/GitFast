@@ -420,7 +420,7 @@ impl State {
                 text_input("commit message, hash, or file path…", &self.query)
                     .id(INPUT_ID)
                     .on_input(Message::QueryChanged)
-                    .font(widgets::text_font(t))
+                    .font(widgets::text_font())
                     .size(t.font_size)
                     .padding(t.field_pad())
                     .style(style::field_input(t))

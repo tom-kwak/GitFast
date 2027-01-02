@@ -7,7 +7,7 @@ pub mod parse;
 
 use crate::theme::space;
 use iced::widget::{column, row, text_input};
-use iced::{Element, Length, Padding};
+use iced::{Element, Length};
 
 use self::parse::{BUILTINS, GIT_SUBCOMMANDS, PromptCommand, candidates};
 use crate::feature::{Cx, Feature, Update};
@@ -152,11 +152,7 @@ impl Feature for State {
                 .on_submit(Message::Submit)
                 .size(t.font_size)
                 // The text of a filled field keeps off its edge.
-                .padding(if t.look.neutral_controls {
-                    t.pad(4.0, 6.0)
-                } else {
-                    Padding::from([space::XS, 0.0])
-                })
+                .padding(t.pad(4.0, 6.0))
                 .style(style::prompt_input(t)),
         );
 

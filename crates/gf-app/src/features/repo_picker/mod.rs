@@ -647,7 +647,7 @@ impl Feature for State {
             )
             .id(FILTER_ID)
             .on_input(Message::Filter)
-            .font(widgets::text_font(t))
+            .font(widgets::text_font())
             .size(t.font_size)
             .padding(t.field_pad())
             .style(style::field_input(t))),
@@ -742,17 +742,12 @@ impl Feature for State {
         if let Some(w) = &self.warning {
             body = body.push(colored(t, format!("✗ {w}"), t.error()));
         }
-        let border = if self.warning.is_some() {
-            t.error()
-        } else {
-            accent
-        };
         let window = container(body.push(container(list).height(Length::Fill)).push(footer))
             .padding(t.window_pad())
             .width(Length::Fill)
             .max_width(t.cols(150))
             .height(Length::Fill)
-            .style(crate::theme::style::modal(t, border));
+            .style(crate::theme::style::modal(t));
         // Nearly the whole window, so many repositories fit; shaking moves
         // it sideways by changing the side margins.
         let dx = self.shake.map_or(0.0, |s| shake_offset(s.elapsed()));
@@ -773,7 +768,7 @@ impl Feature for State {
 impl State {
     fn item_row<'a>(&'a self, t: &'a Tokens, row: usize, item: &'a Item) -> Element<'a, Message> {
         let selected = row == self.selected;
-        let pointer = widgets::pointer_mark(t, selected);
+        let pointer = widgets::pointer_mark(t);
         let key = dim(
             t,
             if row < 9 {
@@ -838,7 +833,7 @@ impl State {
             }
             Item::Found(f) => {
                 let (base, kind): (_, Element<'a, Message>) = if f.repo {
-                    (t.ref_name(t.branch()), branch(&f.head))
+                    (t.ref_name(), branch(&f.head))
                 } else {
                     (t.fg, dim(t, "▸ folder").into())
                 };
@@ -860,7 +855,7 @@ impl State {
             }
             Item::Recent { index, marks } => {
                 let e = &self.entries[*index];
-                let base = t.ref_name(t.branch());
+                let base = t.ref_name();
                 let head: Element<'a, Message> = match &e.head {
                     Some(_) => branch(&e.head),
                     None => dim(t, "not a repo?").into(),

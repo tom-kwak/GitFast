@@ -207,10 +207,10 @@ impl State {
         let t = cx.tokens;
         let files = &self.diff.files;
         let title = self.role.files_title();
-        let title = if files.is_empty() {
-            title.into()
+        let title: Element<'a, Message> = if files.is_empty() {
+            widgets::panel_title(t, title).into()
         } else {
-            format!("{title} ({})", files.len())
+            widgets::counted_title(t, title, files.len())
         };
         let body = if self.source.is_none() {
             widgets::empty_hint(t, "pick a commit ↑")
@@ -268,10 +268,9 @@ impl State {
                 Message::FilesScrolled,
             )
         };
-        widgets::accent_panel_with_action(
+        widgets::panel_with_header(
             t,
             title,
-            self.role.accent(t),
             file_tree::mode_button(t, cx.file_tree, Message::SetTree),
             body,
         )

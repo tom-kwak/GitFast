@@ -570,11 +570,7 @@ impl<M: Clone> State<M> {
                     .padding(t.pad(0.0, 8.0))
             }))
             .width(Length::Fixed(width - 2.0 * t.look.extra_gap));
-        let line = if t.look.neutral_controls {
-            t.border
-        } else {
-            t.dim
-        };
+        let line = t.border;
         let tells_used = self.used_cols().next().is_some();
         let shortcut_width = tells_used.then(|| t.cols(self.shortcut_cols().saturating_sub(2)));
         let removable = self.removable();
@@ -627,15 +623,9 @@ impl<M: Clone> State<M> {
                         t.dim
                     };
                     let key = colored(t, key.to_string(), key_color);
-                    // The key leads as in a TUI, or ends the row as a
-                    // desktop menu's shortcut does.
-                    let (lead, trail) = if t.look.neutral_controls {
-                        (None, Some(key.size(t.small()).color(t.dim)))
-                    } else {
-                        (Some(key), None)
-                    };
+                    // The key ends the row, as a desktop menu's shortcut does.
+                    let trail = Some(key.size(t.small()).color(t.dim));
                     let line = row![
-                        lead,
                         mark.and_then(|mark| mark_view(t, mark, color)),
                         colored(t, label, color)
                             .wrapping(Wrapping::None)

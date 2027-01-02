@@ -328,7 +328,7 @@ pub fn view<'a, M: Clone + 'a>(
                 };
                 left = left.push(widgets::tip_top(
                     t,
-                    widgets::status_item(t, "⎇", short, t.branch()),
+                    widgets::status_item(t, "⎇", short),
                     hint,
                 ));
 

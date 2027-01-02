@@ -298,7 +298,7 @@ impl App {
                             focus::pane_frame(t, Pane::Sidebar, active, list)
                         ]
                         // Level with the main area's tabs and panel.
-                        .spacing(if t.look.neutral_controls { 4 } else { 2 }),
+                        .spacing(space::XS),
                     )
                     .width(Length::Fixed(t.cols(1) * layout.refs_cols.min(refs_limit)))
                     .into()
@@ -748,7 +748,7 @@ fn main_area<'a>(
         let tab = iced::widget::button(
             row![
                 widgets::label(t, &t.title(label), tab_icon_color(t, selected)),
-                count.map(|n| widgets::change_count(t, n, selected)),
+                count.map(|n| widgets::change_count(t, n)),
                 close,
             ]
             .spacing(t.char_width())
@@ -1037,13 +1037,10 @@ fn main_area<'a>(
 fn terminal_title<'a>(t: &Tokens, state: &terminal::State) -> Element<'a, Message> {
     let title = state.title();
     let plain_title = |title: &str| -> Element<'a, Message> {
-        if !t.look.neutral_controls {
-            return widgets::dim(t, format!("─ {title} ")).into();
-        }
         // The shell's name and its agent's status are drawn as they are.
         let (word, names) = title.split_once(" · ").unwrap_or((title, ""));
         row![
-            widgets::panel_title(t, word, None),
+            widgets::panel_title(t, word),
             (!names.is_empty()).then(|| widgets::mono(t, format!(" · {names} "))),
         ]
         .into()

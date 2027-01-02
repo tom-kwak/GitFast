@@ -683,7 +683,7 @@ pub fn view<'a>(t: &'a Tokens, p: Props<'a>) -> Element<'a, Message> {
     .max_width(t.cols(WINDOW_COLS))
     .height(Length::Fill)
     .max_height(t.font_size * WINDOW_LINES)
-    .style(style::floating_panel(t, t.accent()));
+    .style(style::floating_panel(t));
     // As large as the app's window allows, with a margin around it.
     container(window)
         .padding(t.gap(24.0))
@@ -698,13 +698,9 @@ const CONTENT_COLS: usize = 96;
 /// The page's largest height, in font sizes.
 const WINDOW_LINES: f32 = 52.0;
 
-/// The window's own title: it has no `┌─` before it, unlike the others.
+/// The window's own title.
 fn settings_title<'a>(t: &Tokens) -> iced::widget::Text<'a> {
-    if t.look.neutral_controls {
-        widgets::window_title(t, "Settings", t.accent())
-    } else {
-        colored(t, "Settings", t.accent())
-    }
+    widgets::window_title(t, "Settings", t.accent())
 }
 
 fn hline<'a>(t: &'a Tokens) -> Element<'a, Message> {
@@ -808,7 +804,7 @@ fn accounts<'a>(t: &'a Tokens, p: &Props<'a>) -> Element<'a, Message> {
 
 /// The title of a list below another one, set apart from it.
 fn subheading<'a>(t: &'a Tokens, title: &'a str) -> Element<'a, Message> {
-    container(widgets::panel_title(t, title, None))
+    container(widgets::panel_title(t, title))
         .padding(Padding {
             top: 2.0 * t.look.extra_gap,
             ..Padding::ZERO
@@ -1132,7 +1128,7 @@ fn editor_list<'a>(t: &'a Tokens, options: Vec<EditorOption>) -> Element<'a, Mes
     container(Column::with_children(rows))
         .width(Length::Fill)
         .padding(t.gap(1.0))
-        .style(crate::theme::style::modal(t, t.accent()))
+        .style(crate::theme::style::modal(t))
         .into()
 }
 
@@ -1596,7 +1592,7 @@ fn keys<'a>(t: &'a Tokens, page: &'a Page, keymap: &Keymap) -> Element<'a, Messa
     let search = iced::widget::text_input("Search by action or key", &page.key_filter)
         .id(KEY_FILTER_ID)
         .on_input(Message::KeyFilter)
-        .font(widgets::text_font(t))
+        .font(widgets::text_font())
         .size(t.font_size)
         .padding(t.field_pad())
         .style(style::field_input(t));

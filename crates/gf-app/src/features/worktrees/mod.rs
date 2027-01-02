@@ -118,7 +118,7 @@ const SPACING: f32 = 4.0;
 
 /// Fixed line heights keep badges and drag targets aligned.
 fn line_heights(t: &Tokens) -> (f32, f32) {
-    let factor = if t.look.neutral_controls { 1.5 } else { 1.35 };
+    let factor = 1.5;
     ((t.font_size * factor).ceil(), (t.small() * factor).ceil())
 }
 
@@ -168,8 +168,8 @@ fn divider<'a>(t: &Tokens) -> Element<'a, Message> {
 }
 
 /// Width of a column against the text's size.
-fn column_ratio(t: &Tokens) -> f32 {
-    if t.look.ui_font { 0.56 } else { 0.61 }
+fn column_ratio() -> f32 {
+    0.56
 }
 
 /// Small-size columns a card line has for text and badges when the list
@@ -178,7 +178,7 @@ fn line_columns(t: &Tokens, width: f32) -> usize {
     let inner = width - SCROLLBAR - 2.0 * padding(t).left - 2.0 - gutter(t) - SPACING;
     // A letter of the proportional font is narrower on average; a line of
     // wide ones is clipped at the card's edge.
-    let col = t.small() * column_ratio(t);
+    let col = t.small() * column_ratio();
     #[allow(clippy::cast_possible_truncation, clippy::cast_sign_loss)]
     let n = (inner / col).floor().max(8.0) as usize;
     n
@@ -1504,11 +1504,7 @@ impl State {
         }
         let used: usize = tags.iter().map(|(_, n)| n + 1).sum();
         let name_cols = scale_columns(cols.saturating_sub(used + 1), t.small() / t.font_size);
-        let name_color = if c.removing {
-            t.dim
-        } else {
-            t.ref_name(t.branch())
-        };
+        let name_color = if c.removing { t.dim } else { t.ref_name() };
         let on_base = self.base.is_some() && c.tree.branch == self.base;
         let mark = if c.current {
             colored(t, "●", t.head()).into()
@@ -1534,7 +1530,7 @@ impl State {
         let buttons = if can_start { 3 } else { 0 };
 
         let detail = |parts: Vec<(String, Part)>, taken: usize| {
-            let room = cols.saturating_sub(icon_columns(t, &parts) + taken);
+            let room = cols.saturating_sub(icon_columns(&parts) + taken);
             let text = Row::with_children(
                 fit_parts(parts, room)
                     .into_iter()
@@ -1794,7 +1790,7 @@ fn part_color(t: &Tokens, part: Part) -> iced::Color {
     match part {
         Part::Dim | Part::Place => t.dim,
         Part::Strong => t.fg,
-        Part::Base => t.ref_name(t.branch()),
+        Part::Base => t.ref_name(),
         Part::Warn => t.warning(),
         Part::Bad => t.error(),
         Part::Agent(state) => agent_text_color(t, state),
@@ -2042,8 +2038,8 @@ fn fit_parts(mut parts: Vec<(String, Part)>, room: usize) -> Vec<(String, Part)>
 
 /// Columns the base's line icon takes beyond the glyph `parts` counts:
 /// without them the end of the line is squeezed.
-fn icon_columns(t: &Tokens, parts: &[(String, Part)]) -> usize {
-    usize::from(t.look.line_icons && parts.iter().any(|(_, part)| *part == Part::Base))
+fn icon_columns(parts: &[(String, Part)]) -> usize {
+    usize::from(parts.iter().any(|(_, part)| *part == Part::Base))
 }
 
 /// `n` columns of one font size in columns of another (`ratio` = their

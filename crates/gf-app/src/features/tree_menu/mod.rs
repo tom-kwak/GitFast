@@ -150,7 +150,7 @@ fn line<'a>(t: &'a Tokens, row: &Row, selected: bool, here: bool) -> Element<'a,
         Note::Main => Some(dim(t, "main worktree")),
     };
     let content = row![
-        widgets::pointer_mark(t, selected),
+        widgets::pointer_mark(t),
         container(colored(t, if here { "●" } else { " " }, t.accent()))
             .width(Length::Fixed(t.glyph_width())),
         container(widgets::icon_text(t, &label, t.font_size, icon, Some(t.fg)))

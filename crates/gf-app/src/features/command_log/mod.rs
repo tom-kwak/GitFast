@@ -346,18 +346,14 @@ impl State {
     }
 }
 
-/// Room around the log: a card's own, or a tight box so more lines show.
+/// Room around the log: a card's own.
 fn padding(t: &Tokens) -> Padding {
-    if t.look.neutral_controls {
-        t.look.panel_padding
-    } else {
-        Padding::from([scale::XXS, scale::S])
-    }
+    t.look.panel_padding
 }
 
 /// Height of the open log.
 pub fn height(t: &Tokens) -> f32 {
-    // Eleven lines of text with the terminal look's padding.
+    // Eleven lines of text and the padding.
     let padding = padding(t);
     t.font_size * 11.0 + padding.top + padding.bottom - 4.0
 }
@@ -397,7 +393,7 @@ impl Feature for State {
         let t = cx.tokens;
         let hidden = self.entries.iter().filter(|e| e.background).count();
         let toolbar = row![
-            widgets::panel_title(t, "COMMAND LOG", None).width(Length::Fill),
+            widgets::panel_title(t, "COMMAND LOG").width(Length::Fill),
             widgets::ghost_button(
                 t,
                 if self.show_background {

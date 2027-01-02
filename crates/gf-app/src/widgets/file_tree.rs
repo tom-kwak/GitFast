@@ -411,13 +411,9 @@ fn folder_row<'a, M: Clone + 'a>(
     hint: String,
     message: M,
 ) -> Element<'a, M> {
-    let arrow = if t.look.line_icons {
-        widgets::glyph(t, if open { "▾" } else { "▸" }, t.folder())
-    } else {
-        widgets::colored(t, if open { "▾ " } else { "▸ " }, t.folder()).into()
-    };
-    // Beside a line icon the folder needs a gap of its own; `▾ ` has one.
-    let gap = if t.look.line_icons { 4.0 } else { 0.0 };
+    let arrow = widgets::glyph(t, if open { "▾" } else { "▸" }, t.folder());
+    // Beside a line icon the folder needs a gap of its own.
+    let gap = 4.0;
     let line = row![
         space().width(indent(t, depth)),
         arrow,
@@ -450,11 +446,7 @@ pub fn mode_button<'a, M: Clone + 'a>(
         iced::widget::button(widgets::glyph(
             t,
             MODE_GLYPH,
-            match (tree, t.look.neutral_controls) {
-                (true, _) => t.dim,
-                (false, true) => t.fg,
-                (false, false) => t.accent(),
-            },
+            if tree { t.dim } else { t.fg },
         ))
         .padding(iced::Padding::from([1.0, scale::S]))
         .style(style::mode_toggle(t, !tree))

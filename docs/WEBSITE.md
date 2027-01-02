@@ -27,7 +27,7 @@ gf는 **완전한 Git 클라이언트이면서, 병렬 워크트리 개발에 �
 
 ## 3. 디자인
 
-- 색은 앱 기본 테마 Studio Dark/Light(`crates/gf-app/src/theme/presets/studio.rs`)에 맞춘 `site.css`의 CSS 변수입니다. OS 밝기를 따릅니다.
+- 색은 앱 기본 테마 Default의 Dark/Light(`crates/gf-app/src/theme/presets/studio.rs`)에 맞춘 `site.css`의 CSS 변수입니다. OS 밝기를 따릅니다.
 - 현대적인 인상을 우선합니다(사용자 결정 2026-12-25). 제목과 수치는 Geist, 코드와 키는 Geist Mono입니다. 도트 서체와 터미널 풍 장식은 쓰지 않습니다.
 - 히어로의 그림은 그래프의 브랜치마다 붙은 에이전트 카드입니다. 카드의 줄(브랜치와 배지, base, 세로선 옆의 에이전트 두 줄: 상태·작업 이름·나이와 로고·지금 하는 일), 상태 표시(스피너 `?` `✓`)와 색은 앱의 카드와, 선과 점은 History의 그래프와 같아야 합니다. `prefers-reduced-motion`이면 움직이지 않습니다.
 - 오케스트레이션의 그림도 같은 카드입니다. 띄운 에이전트의 브랜치는 리더의 브랜치에서 갈라지고, 카드의 base도 리더의 브랜치입니다(앱의 기본 동작).
@@ -47,7 +47,7 @@ README는 `docs/assets/`의 PNG(`<이름>.png`, `<이름>-light.png`)를 GitHub 
 | `conflict` | 충돌 해결기, `pricing.ts`의 충돌 둘 |
 | `agents` | checkout 터미널에서 Claude Code가 `npm test` 권한을 묻고(`?`), 상태줄의 에이전트 목록을 열어 고르는 중. dark-mode `✓`, search 스피너 |
 | `agent-recap` | `agents`의 이어지는 화면: dark-mode 카드의 작업 줄에 마우스를 올려 요약(작업·답변·단계와 바뀐 파일 수)을 보임. `agents`와 함께 찍힘 |
-| `themes.png` | Settings → Appearance(Studio Dark). `GF_SHOT_DIR=<폴더> cargo test -p gf-app -- --ignored shots_of_each_look`의 `studio-dark-settings-*`에서 설정 창만 자름(`crop=2060:1352:250:144`) |
+| `themes.png` | Settings → Appearance(Default Dark). `GF_SHOT_DIR=<폴더> cargo test -p gf-app -- --ignored shots_of_each_look`의 `studio-dark-settings-*`에서 설정 창만 자름(`crop=2060:1352:250:144`) |
 | `og.png`, `docs/assets/hero*.png` | 공유 미리보기 1200×630과 README 배너(2배율, 다크/라이트). 히어로의 제목과 카드를 헤드리스 Chrome으로 찍음 |
 | `docs/assets/orchestration*.png` | README의 오케스트레이션 그림(2배율, 다크/라이트). 사이트의 `.team`만 헤드리스 Chrome으로 찍음. 그림을 고치면 다시 찍습니다 |
 
