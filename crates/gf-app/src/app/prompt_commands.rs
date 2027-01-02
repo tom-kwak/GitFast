@@ -141,7 +141,7 @@ impl App {
                 self.menu_by_key = false;
                 open
             }
-            PromptCommand::ConnectAgents => self.ask_to_connect_agents(),
+            PromptCommand::ConnectAgents => self.look_and_ask_to_connect(),
             PromptCommand::Messages => {
                 self.menu_by_key = true;
                 let open = self.open_message_menu();

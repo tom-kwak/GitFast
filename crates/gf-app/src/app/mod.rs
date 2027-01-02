@@ -805,6 +805,8 @@ pub struct App {
     agent_home: agents::Home,
     /// The settings of the agents chosen in the guide are being written.
     connecting_agents: bool,
+    /// `:connect` waits for the agents to be looked at.
+    connect_asked: bool,
     /// What the agents write to each other.
     messages: agent_messages::Messages,
     agent_starts: agent_starts::Starts,
@@ -954,6 +956,7 @@ impl App {
             agent_socket_ready: false,
             agent_home: agents::Home::user(),
             connecting_agents: false,
+            connect_asked: false,
             messages: agent_messages::Messages::default(),
             agent_starts: agent_starts::Starts::default(),
             agent_roles: agent_roles::State::default(),
@@ -1183,8 +1186,10 @@ impl App {
             Message::AgentHooks(number, _) if number != self.agent_probes => Task::none(),
             Message::AgentHooks(_, rows) => {
                 self.settings_page.agents = rows;
+                // They may arrive while the page is being read.
+                self.saw_agents_section();
                 self.refresh_new_session();
-                self.start_connected()
+                Task::batch([self.start_connected(), self.answer_connect()])
             }
             Message::AgentHookApplied(key, install, result) => {
                 self.agent_hook_applied(key, install, result)

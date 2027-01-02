@@ -95,14 +95,23 @@ pub enum HookState {
     /// Installed, running this bridge.
     Installed(String),
     /// Installed by a gf that did not read all the events this one does:
-    /// installing again adds them.
+    /// installing again adds them. Or a matcher keeps some tools from it.
     Outdated(String),
+    /// A hook of gf's cannot report: its program is gone, or it names
+    /// another agent. Installing again replaces it.
+    Broken(String),
+    /// Installed, and the settings turn every hook off (`disableAllHooks`):
+    /// the user's choice, which installing again leaves.
+    Disabled(String),
 }
 
 impl HookState {
     /// Whether the agent reports to gf.
     pub fn installed(&self) -> bool {
-        matches!(self, Self::Installed(_) | Self::Outdated(_))
+        matches!(
+            self,
+            Self::Installed(_) | Self::Outdated(_) | Self::Broken(_) | Self::Disabled(_)
+        )
     }
 }
 
@@ -184,6 +193,10 @@ fn command_line(path: &str, separator: char, key: &str) -> String {
 
 /// The program that a hook command of gf's ([`command`]) runs.
 pub fn program(command: &str) -> Option<PathBuf> {
+    // One the user quoted by hand.
+    if let Some(quoted) = command.strip_prefix('\'') {
+        return quoted.split_once('\'').map(|(path, _)| PathBuf::from(path));
+    }
     let Some(quoted) = command.strip_prefix('"') else {
         return command.split_whitespace().next().map(PathBuf::from);
     };
@@ -239,8 +252,30 @@ const MATCHER: &str = "*";
 /// The name of gf's hook in [`Format::Named`].
 const NAME: &str = "gf";
 
-fn is_ours(command: &str) -> bool {
-    command.contains(BRIDGE)
+/// The command runs gf's bridge: one that only mentions it is the user's.
+pub(crate) fn is_ours(command: &str) -> bool {
+    let Some(program) = program(command) else {
+        return false;
+    };
+    let program = program.to_string_lossy();
+    let name = program.rsplit(['/', '\\']).next().unwrap_or_default();
+    let name = name.to_ascii_lowercase();
+    // `GF-AGE~1.EXE`: the short name a Windows path with spaces is given by.
+    name.strip_suffix(".exe").unwrap_or(&name) == BRIDGE || name.starts_with("gf-age~")
+}
+
+/// A hook command of gf's reports for `provider`: its program is there and
+/// is told that name.
+fn runs(command: &str, provider: &Provider) -> bool {
+    // A path the shell expands (`$HOME`, `~`) is not for gf to judge.
+    let expanded = command.trim_start_matches('"').starts_with(['$', '~']);
+    command.split_whitespace().next_back() == Some(provider.key)
+        && (expanded || program(command).is_some_and(|program| program.is_file()))
+}
+
+/// A matcher of gf's entries that leaves tools out.
+fn narrows(matcher: Option<&str>) -> bool {
+    matcher.is_some_and(|m| !["", MATCHER, ".*"].contains(&m))
 }
 
 /// Whether gf's hook is in `text`, and its command.
@@ -311,6 +346,74 @@ fn hooked(text: &str, format: Format) -> io::Result<Vec<(String, String)>> {
     Ok(found)
 }
 
+/// Whether a matcher keeps some tools from a hook of gf's.
+fn narrowed(text: &str, format: Format) -> io::Result<bool> {
+    let ours = |hooks: Option<&Value>| {
+        let hooks = hooks.and_then(Value::as_array).into_iter().flatten();
+        hooks.filter_map(our_command).next().is_some()
+    };
+    let narrow = |group: &Value| {
+        narrows(group.get("matcher").and_then(Value::as_str)) && ours(group.get("hooks"))
+    };
+    Ok(match format {
+        // No matchers: Copilot's entries are the commands.
+        Format::HookFile => false,
+        Format::Json => {
+            let root = parse_json(text)?;
+            let events = root.get("hooks").and_then(Value::as_object);
+            let mut groups = events.into_iter().flat_map(Map::values);
+            groups.any(|g| g.as_array().is_some_and(|g| g.iter().any(narrow)))
+        }
+        Format::Named => {
+            let root = parse_json(text)?;
+            let hooks = root.as_object().into_iter().flat_map(Map::values);
+            let mut events = hooks
+                .filter(|hook| hook.get("enabled") != Some(&Value::Bool(false)))
+                .filter_map(Value::as_object)
+                .flat_map(Map::values);
+            events.any(|g| g.as_array().is_some_and(|g| g.iter().any(narrow)))
+        }
+        Format::Toml => {
+            let doc = parse_toml(text)?;
+            let hooks = doc.get("hooks").and_then(|h| h.as_table_like());
+            hooks.is_some_and(|hooks| hooks.iter().any(|(_, groups)| narrowed_toml(groups)))
+        }
+    })
+}
+
+/// [`narrowed`] for the groups of one event in `config.toml`.
+fn narrowed_toml(groups: &toml_edit::Item) -> bool {
+    use toml_edit::{Item, Value as TValue};
+    let groups: Vec<toml_edit::Table> = match groups {
+        Item::Value(TValue::Array(list)) => list
+            .iter()
+            .filter_map(TValue::as_inline_table)
+            .map(|t| t.clone().into_table())
+            .collect(),
+        Item::ArrayOfTables(list) => list.iter().cloned().collect(),
+        _ => Vec::new(),
+    };
+    groups.into_iter().any(|group| {
+        let matcher = group.get("matcher").and_then(toml_edit::Item::as_str);
+        if !narrows(matcher) {
+            return false;
+        }
+        let mut ours = false;
+        let mut one = toml_edit::ArrayOfTables::new();
+        one.push(group);
+        for_each_toml_hook(&toml_edit::Item::ArrayOfTables(one), &mut |c| {
+            ours |= is_ours(c);
+        });
+        ours
+    })
+}
+
+/// Whether the settings turn every hook off (Claude Code, Copilot).
+fn turned_off(text: &str, format: Format) -> io::Result<bool> {
+    Ok(matches!(format, Format::Json | Format::HookFile)
+        && parse_json(text)?.get("disableAllHooks") == Some(&Value::Bool(true)))
+}
+
 /// `text` with gf's hook for `provider` running `bridge`, replacing an
 /// older one. `version`: see [`events`].
 pub fn install(
@@ -328,15 +431,11 @@ pub fn install(
             let obj = root
                 .as_object_mut()
                 .ok_or_else(|| invalid("not a JSON object"))?;
-            let hooks = obj
-                .entry("hooks")
-                .or_insert_with(|| Value::Object(Map::new()))
+            let hooks = or_empty(obj, "hooks", Value::Object(Map::new()))
                 .as_object_mut()
                 .ok_or_else(|| invalid("`hooks` is not an object"))?;
             for event in events(provider, version) {
-                let groups = hooks
-                    .entry(event)
-                    .or_insert_with(|| Value::Array(Vec::new()))
+                let groups = or_empty(hooks, event, Value::Array(Vec::new()))
                     .as_array_mut()
                     .ok_or_else(|| invalid(&format!("`hooks.{event}` is not a list")))?;
                 let group = json!({
@@ -353,17 +452,13 @@ pub fn install(
                 .as_object_mut()
                 .ok_or_else(|| invalid("not a JSON object"))?;
             obj.entry("version").or_insert(json!(1));
-            let hooks = obj
-                .entry("hooks")
-                .or_insert_with(|| Value::Object(Map::new()))
+            let hooks = or_empty(obj, "hooks", Value::Object(Map::new()))
                 .as_object_mut()
                 .ok_or_else(|| invalid("`hooks` is not an object"))?;
             for event in events(provider, version) {
                 // No matcher: Copilot reads it as a regular expression, and
                 // without one a hook runs for every tool.
-                hooks
-                    .entry(event)
-                    .or_insert_with(|| Value::Array(Vec::new()))
+                or_empty(hooks, event, Value::Array(Vec::new()))
                     .as_array_mut()
                     .ok_or_else(|| invalid(&format!("`hooks.{event}` is not a list")))?
                     .push(json!({"type": "command", "command": command}));
@@ -433,6 +528,19 @@ pub fn install(
             Ok(doc.to_string())
         }
     }
+}
+
+/// The value under `key`: `empty` when it is missing or `null`.
+pub(crate) fn or_empty<'a>(
+    object: &'a mut Map<String, Value>,
+    key: &str,
+    empty: Value,
+) -> &'a mut Value {
+    let value = object.entry(key).or_insert(Value::Null);
+    if value.is_null() {
+        *value = empty;
+    }
+    value
 }
 
 /// `text` without gf's hooks. The user's hooks stay; lists and tables left
@@ -684,6 +792,8 @@ fn for_each_toml_hook(groups: &toml_edit::Item, f: &mut impl FnMut(&str)) {
 }
 
 pub(crate) fn parse_json(text: &str) -> io::Result<Value> {
+    // Some Windows editors put a byte order mark first.
+    let text = text.strip_prefix('\u{feff}').unwrap_or(text);
     if text.trim().is_empty() {
         return Ok(Value::Object(Map::new()));
     }
@@ -727,10 +837,15 @@ pub fn state(target: &Target, version: impl FnOnce() -> Option<Version>) -> io::
             .iter()
             .any(|event| !hooks.iter().any(|(hooked, _)| hooked == event))
     };
-    let outdated =
-        missing(all_events(target.provider)) && missing(events(target.provider, version()));
+    if let Some((_, broken)) = hooks.iter().find(|(_, c)| !runs(c, target.provider)) {
+        return Ok(HookState::Broken(broken.clone()));
+    }
+    let outdated = narrowed(&text, target.format)?
+        || missing(all_events(target.provider)) && missing(events(target.provider, version()));
     Ok(if outdated {
         HookState::Outdated(command.clone())
+    } else if turned_off(&text, target.format)? {
+        HookState::Disabled(command.clone())
     } else {
         HookState::Installed(command.clone())
     })
@@ -856,6 +971,111 @@ mod tests {
         PathBuf::from(BRIDGE_PATH)
     }
 
+    /// A bridge that is there, as an installed one is.
+    fn shipped(dir: &Path) -> PathBuf {
+        let path = dir.join("gf data").join(BRIDGE);
+        std::fs::create_dir_all(path.parent().expect("folder")).expect("folder");
+        std::fs::write(&path, "bridge").expect("bridge");
+        path
+    }
+
+    #[test]
+    fn a_hook_that_cannot_report_is_broken_until_installed_again() {
+        let dir = tempfile::tempdir().expect("dir");
+        let bridge = shipped(dir.path());
+        for provider in [&CLAUDE, &CODEX, &COPILOT, &ANTIGRAVITY] {
+            let t = target(provider, dir.path(), |_| None).expect("target");
+            let state = || super::state(&t, || Some((9, 0, 0))).expect("state");
+            let install = || apply(&t, &Change::Install(bridge.clone(), Some((9, 0, 0))));
+            install().expect("install");
+            assert!(matches!(state(), HookState::Installed(_)), "{:?}", state());
+            let good = std::fs::read_to_string(&t.file).expect("settings");
+            // The program is gone, or told it is another agent.
+            let gone = good.replace("gf data", "gone");
+            let other = good.replace(&format!(" {}", provider.key), " other");
+            let other = other.replace(&format!("\\\" {}", provider.key), "\\\" other");
+            for broken in [gone, other] {
+                assert_ne!(broken, good);
+                std::fs::write(&t.file, broken).expect("write");
+                assert!(matches!(state(), HookState::Broken(_)), "{:?}", state());
+                install().expect("repair");
+                assert!(matches!(state(), HookState::Installed(_)), "{:?}", state());
+            }
+        }
+    }
+
+    #[test]
+    fn a_matcher_that_leaves_tools_out_is_outdated() {
+        let dir = tempfile::tempdir().expect("dir");
+        let bridge = shipped(dir.path());
+        for provider in [&CLAUDE, &CODEX, &ANTIGRAVITY] {
+            let t = target(provider, dir.path(), |_| None).expect("target");
+            let state = || super::state(&t, || Some((9, 0, 0))).expect("state");
+            let install = || apply(&t, &Change::Install(bridge.clone(), Some((9, 0, 0))));
+            install().expect("install");
+            let text = std::fs::read_to_string(&t.file).expect("settings");
+            std::fs::write(&t.file, text.replace("\"*\"", "\"Bash\"")).expect("write");
+            assert!(matches!(state(), HookState::Outdated(_)), "{:?}", state());
+            install().expect("again");
+            assert!(matches!(state(), HookState::Installed(_)), "{:?}", state());
+        }
+    }
+
+    #[test]
+    fn a_matcher_for_every_tool_is_not_narrow() {
+        assert!(!narrows(Some("*")) && !narrows(Some(".*")) && !narrows(None));
+        assert!(narrows(Some("Bash")));
+    }
+
+    #[test]
+    fn hooks_turned_off_in_the_settings_are_told() {
+        let dir = tempfile::tempdir().expect("dir");
+        let t = target(&CLAUDE, dir.path(), |_| None).expect("claude");
+        apply(&t, &Change::Install(shipped(dir.path()), None)).expect("install");
+        let text = std::fs::read_to_string(&t.file).expect("settings");
+        let off = text.replacen('{', "{\"disableAllHooks\": true,", 1);
+        std::fs::write(&t.file, off).expect("write");
+        let state = state(&t, || None).expect("state");
+        assert!(matches!(state, HookState::Disabled(_)), "{state:?}");
+        assert!(state.installed());
+    }
+
+    #[test]
+    fn a_command_that_only_names_the_bridge_is_the_users() {
+        let user = r#"{"hooks": {"Stop": [{"hooks": [
+            {"type": "command", "command": "echo gf-agent-hook >> log"},
+            {"type": "command", "command": "/p/not-gf-agent-hook claude"}]}]}}"#;
+        assert_eq!(find(user, Format::Json).expect("read"), None);
+        assert_eq!(remove(user, Format::Json).expect("remove"), user);
+        for ours in [
+            "C:/gf/gf-agent-hook.exe claude",
+            "C:/Users/JANEDO~1/gf/bin/GF-AGE~1.EXE claude",
+            "\"/a b/gf-agent-hook\" claude",
+            "'/p/gf-agent-hook' claude",
+        ] {
+            assert!(is_ours(ours), "{ours}");
+        }
+        for expanded in [
+            "$HOME/gf/gf-agent-hook claude",
+            "\"$HOME/a b/gf-agent-hook\" claude",
+            "~/gf/gf-agent-hook claude",
+        ] {
+            assert!(runs(expanded, &CLAUDE), "{expanded}");
+        }
+    }
+
+    #[test]
+    fn null_and_a_byte_order_mark_do_not_stop_installing() {
+        for text in [
+            r#"{"hooks": null}"#,
+            r#"{"hooks": {"Stop": null}}"#,
+            "\u{feff}{}",
+        ] {
+            let installed = install(text, Format::Json, &CLAUDE, &bridge(), None).expect(text);
+            assert!(find(&installed, Format::Json).expect("read").is_some());
+        }
+    }
+
     #[test]
     fn settings_files_follow_the_agents_own_variables() {
         let home = Path::new("/home/me");
@@ -922,12 +1142,12 @@ mod tests {
     fn removing_gf_hooks_removes_gfs_own_file() {
         let dir = tempfile::tempdir().expect("dir");
         let t = target(&COPILOT, dir.path(), |_| None).expect("copilot");
-        apply(&t, &Change::Install(bridge(), None)).expect("install");
+        apply(&t, &Change::Install(shipped(dir.path()), None)).expect("install");
         assert!(matches!(
             state(&t, || None).expect("state"),
             HookState::Installed(_)
         ));
-        apply(&t, &Change::Install(bridge(), None)).expect("install again");
+        apply(&t, &Change::Install(shipped(dir.path()), None)).expect("install again");
         assert!(
             !backup_path(&t.file).exists(),
             "gf's own file is not backed up"
@@ -1202,7 +1422,7 @@ mode = "workspace-write"
         apply(&t, &Change::Remove).expect("nothing to remove");
         assert!(!t.file.exists());
 
-        apply(&t, &Change::Install(bridge(), None)).expect("install");
+        apply(&t, &Change::Install(shipped(dir.path()), None)).expect("install");
         assert!(matches!(
             state(&t, || None).expect("state"),
             HookState::Installed(_)
@@ -1210,7 +1430,7 @@ mode = "workspace-write"
         assert!(!backup_path(&t.file).exists(), "there was no file to keep");
 
         std::fs::write(&t.file, "{\"model\": \"opus\"}").expect("user file");
-        apply(&t, &Change::Install(bridge(), None)).expect("install");
+        apply(&t, &Change::Install(shipped(dir.path()), None)).expect("install");
         apply(&t, &Change::Remove).expect("remove");
         assert_eq!(state(&t, || None).expect("state"), HookState::Absent);
         assert_eq!(
@@ -1227,13 +1447,13 @@ mode = "workspace-write"
         let new = Some((2, 1, 356));
         let state = |version| state(&t, || version).expect("state");
         // Without `Interrupt`, as gf 0.7.1 left them.
-        apply(&t, &Change::Install(bridge(), None)).expect("install");
+        apply(&t, &Change::Install(shipped(dir.path()), None)).expect("install");
         assert!(matches!(state(new), HookState::Outdated(_)));
         assert!(state(new).installed());
         // An agent that does not know the event, or may not, lacks nothing.
         assert!(matches!(state(Some((2, 1, 200))), HookState::Installed(_)));
         assert!(matches!(state(None), HookState::Installed(_)));
-        apply(&t, &Change::Install(bridge(), new)).expect("install again");
+        apply(&t, &Change::Install(shipped(dir.path()), new)).expect("install again");
         assert!(matches!(state(new), HookState::Installed(_)));
         // Any other event missing is told without the version.
         let text = std::fs::read_to_string(&t.file).expect("settings");
@@ -1242,7 +1462,7 @@ mode = "workspace-write"
 
         for provider in [&CODEX, &COPILOT] {
             let t = target(provider, dir.path(), |_| None).expect("target");
-            apply(&t, &Change::Install(bridge(), None)).expect("install");
+            apply(&t, &Change::Install(shipped(dir.path()), None)).expect("install");
             let state = super::state(&t, || panic!("no event depends on it"));
             assert!(matches!(state, Ok(HookState::Installed(_))), "{state:?}");
         }

@@ -14,7 +14,7 @@ use std::path::{Path, PathBuf};
 
 use serde_json::{Map, Value, json};
 
-use crate::install::{self, BRIDGE, Target};
+use crate::install::{self, Target};
 use crate::transport;
 
 /// The bridge's argument for running as a status line.
@@ -57,10 +57,22 @@ pub fn state(target: &Target) -> LineState {
         return LineState::Unavailable;
     };
     match std::fs::read_to_string(file) {
-        Ok(text) => state_in(&text, transport::runs_shell_lines()),
+        // A line whose bridge is gone draws nothing: gf's to put back.
+        Ok(text) => match state_in(&text, transport::runs_shell_lines()) {
+            LineState::Placed if !bridge_there(&text) => LineState::Free,
+            state => state,
+        },
         Err(error) if error.kind() == io::ErrorKind::NotFound => LineState::Free,
         Err(_) => LineState::Unavailable,
     }
+}
+
+fn bridge_there(text: &str) -> bool {
+    let root = install::parse_json(text).unwrap_or_default();
+    let command = root.pointer("/statusLine/command").and_then(Value::as_str);
+    command
+        .and_then(install::program)
+        .is_some_and(|program| program.is_file())
 }
 
 fn state_in(text: &str, runs_others: bool) -> LineState {
@@ -96,9 +108,15 @@ fn placed(text: &str, target: &Target, bridge: &Path) -> io::Result<String> {
         .entry("statusLine")
         .or_insert(Value::Null);
     let mut command = format!("{} {ARGUMENT}", install::command(bridge, target.provider));
-    if let Some(before) = line.get("command").and_then(Value::as_str) {
+    let there = line.get("command").and_then(Value::as_str);
+    // One of gf's that is there already is replaced, around the same command.
+    let before = there.and_then(|there| match original(there) {
+        Some(before) => before,
+        None => Some(there.to_owned()),
+    });
+    if let Some(before) = before {
         command.push(' ');
-        command.push_str(&packed(before));
+        command.push_str(&packed(&before));
         line["command"] = command.into();
     } else {
         *line = json!({"type": "command", "command": command});
@@ -114,7 +132,7 @@ fn placed(text: &str, target: &Target, bridge: &Path) -> io::Result<String> {
 pub fn take_out(target: &Target) -> io::Result<()> {
     match file(target) {
         // Not created for this.
-        Some(file) if state(target) == LineState::Placed => install::edit(&file, taken_out),
+        Some(file) if state(target) != LineState::Unavailable => install::edit(&file, taken_out),
         _ => Ok(()),
     }
 }
@@ -136,8 +154,7 @@ fn taken_out(text: &str) -> io::Result<String> {
 /// Of a command that is gf's, the one it runs after it. One of another app
 /// that has gf's inside it is not gf's.
 fn original(command: &str) -> Option<Option<String>> {
-    let program = install::program(command)?;
-    if program.file_stem()? != BRIDGE {
+    if !install::is_ours(command) {
         return None;
     }
     // The first: the command after it may have the same text in it.
@@ -180,10 +197,48 @@ pub fn unpacked(word: &str) -> Option<String> {
 #[cfg(test)]
 mod tests {
     use super::*;
+    use crate::install::BRIDGE;
     use crate::provider::{self, Provider};
 
     fn target(home: &Path, provider: &'static Provider) -> Target {
         install::target(provider, home, |_| None).expect("target")
+    }
+
+    fn shipped(home: &Path, folder: &str) -> PathBuf {
+        let path = home.join(folder).join(BRIDGE);
+        std::fs::create_dir_all(path.parent().expect("folder")).expect("folder");
+        std::fs::write(&path, "bridge").expect("bridge");
+        path
+    }
+
+    #[test]
+    fn a_line_whose_bridge_is_gone_is_placed_again_around_the_same_command() {
+        if !transport::runs_shell_lines() {
+            return;
+        }
+        let home = tempfile::tempdir().expect("home");
+        let target = target(home.path(), &provider::CLAUDE);
+        let file = file(&target).expect("file");
+        std::fs::create_dir_all(file.parent().expect("dir")).expect("dir");
+        let before = install::write_json(&json!({
+            "statusLine": {"type": "command", "command": "my-line"},
+        }))
+        .expect("json");
+        std::fs::write(&file, &before).expect("write");
+        let old = shipped(home.path(), "old");
+        place(&target, &old).expect("place");
+        std::fs::remove_file(&old).expect("gone");
+        assert_eq!(state(&target), LineState::Free);
+        place(&target, &shipped(home.path(), "new")).expect("place again");
+        assert_eq!(state(&target), LineState::Placed);
+        take_out(&target).expect("take out");
+        assert_eq!(std::fs::read_to_string(&file).expect("read"), before);
+    }
+
+    #[test]
+    fn a_line_under_the_short_windows_name_is_gfs() {
+        let line = "C:/Users/JANEDO~1/gf/bin/GF-AGE~1.EXE claude --status-line";
+        assert_eq!(original(line), Some(None));
     }
 
     #[test]
@@ -205,7 +260,7 @@ mod tests {
             return;
         }
         assert_eq!(state(&target), LineState::Taken);
-        let bridge = Path::new("/gf data/bin/gf-agent-hook");
+        let bridge = &shipped(home.path(), "gf data");
         place(&target, bridge).expect("place");
         assert_eq!(state(&target), LineState::Placed);
         let text = std::fs::read_to_string(&file).expect("read");
@@ -223,7 +278,7 @@ mod tests {
     #[test]
     fn a_line_of_gfs_own_goes_with_it() {
         let home = tempfile::tempdir().expect("home");
-        let bridge = Path::new("/gf/bin/gf-agent-hook");
+        let bridge = &shipped(home.path(), "gf");
         for (provider, stacked) in [
             (&provider::CLAUDE, Value::Null),
             (&provider::ANTIGRAVITY, Value::Bool(true)),

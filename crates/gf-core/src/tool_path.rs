@@ -52,7 +52,8 @@ fn extra_dirs() -> Vec<PathBuf> {
 pub fn tool_path() -> &'static OsStr {
     static PATH: OnceLock<OsString> = OnceLock::new();
     PATH.get_or_init(|| {
-        let shell: Vec<PathBuf> = login_shell_path()
+        let shell: Vec<PathBuf> = login()
+            .and_then(|out| parse_marked(out, "PATH"))
             .map(|p| std::env::split_paths(&p).collect())
             .unwrap_or_default();
         let extra: Vec<PathBuf> = shell.into_iter().chain(extra_dirs()).collect();
@@ -80,36 +81,61 @@ const LOGIN_SHELL_TIMEOUT: Duration = Duration::from_secs(5);
 #[cfg(not(windows))]
 const NO_LOGIN_SHELL_ENV: &str = "GF_NO_LOGIN_SHELL";
 
-/// The `PATH` the user's login shell (`$SHELL`) sets up, or `None` when it
-/// has none, fails or is too slow. Windows apps inherit the user's `PATH`.
+/// The variables that move an agent's settings: one set only in the shell's
+/// rc files has to reach gf too.
+pub const AGENT_VARS: [&str; 3] = ["CLAUDE_CONFIG_DIR", "CODEX_HOME", "COPILOT_HOME"];
+
+/// `name` (one of [`AGENT_VARS`]) as an agent in a terminal sees it: gf's
+/// own, else the login shell's. Blocking on first use, like [`tool_path`].
+pub fn agent_var(name: &str) -> Option<OsString> {
+    std::env::var_os(name)
+        .filter(|value| !value.is_empty())
+        .or_else(|| login().and_then(|out| parse_marked(out, name)))
+}
+
+/// What the login shell printed, asked once.
+fn login() -> Option<&'static str> {
+    static LOGIN: OnceLock<Option<String>> = OnceLock::new();
+    LOGIN.get_or_init(login_shell_output).as_deref()
+}
+
+/// What the user's login shell (`$SHELL`) says its `PATH` and
+/// [`AGENT_VARS`] are, or `None` when it has none, fails or is too slow.
+/// Windows apps inherit the user's variables.
 #[cfg(not(windows))]
-fn login_shell_path() -> Option<OsString> {
+fn login_shell_output() -> Option<String> {
     if std::env::var_os(NO_LOGIN_SHELL_ENV).is_some() {
         return None;
     }
     let shell = std::env::var_os("SHELL").filter(|s| !s.is_empty())?;
-    shell_path(Path::new(&shell), LOGIN_SHELL_TIMEOUT)
+    shell_output(Path::new(&shell), LOGIN_SHELL_TIMEOUT)
 }
 
 #[cfg(windows)]
-fn login_shell_path() -> Option<OsString> {
+fn login_shell_output() -> Option<String> {
     None
 }
 
-#[cfg(not(windows))]
-const START: &str = "__gf_path_start__";
-#[cfg(not(windows))]
-const END: &str = "__gf_path_end__";
+fn markers(name: &str) -> (String, String) {
+    (format!("__gf_{name}_start__"), format!("__gf_{name}_end__"))
+}
 
 /// Runs `shell` as an interactive login shell (`-ilc`, as a terminal does:
-/// nvm sets `PATH` in `.zshrc`) and reads the `PATH` it prints between
-/// markers, past whatever its rc files print. Killed after `timeout`.
+/// nvm sets `PATH` in `.zshrc`) and reads what it prints between markers,
+/// past whatever its rc files print. Killed after `timeout`.
 #[cfg(not(windows))]
-fn shell_path(shell: &Path, timeout: Duration) -> Option<OsString> {
+fn shell_output(shell: &Path, timeout: Duration) -> Option<String> {
     use std::io::Read;
     use std::process::{Command, Stdio};
     // fish joins a quoted path variable with `:` too.
-    let script = format!("printf '{START}%s{END}' \"$PATH\"");
+    let script = std::iter::once("PATH")
+        .chain(AGENT_VARS)
+        .map(|name| {
+            let (start, end) = markers(name);
+            format!("printf '{start}%s{end}' \"${name}\"")
+        })
+        .collect::<Vec<_>>()
+        .join("; ");
     let mut child = Command::new(shell)
         .args(["-i", "-l", "-c", &script])
         .stdin(Stdio::null())
@@ -129,16 +155,16 @@ fn shell_path(shell: &Path, timeout: Duration) -> Option<OsString> {
     let out = receive.recv_timeout(timeout).ok();
     let _ = child.kill();
     let _ = child.wait();
-    parse_marked(&String::from_utf8_lossy(&out?))
+    Some(String::from_utf8_lossy(&out?).into_owned())
 }
 
-/// The text between the last pair of markers, if not empty.
-#[cfg(not(windows))]
-fn parse_marked(out: &str) -> Option<OsString> {
-    let start = out.rfind(START)? + START.len();
-    let len = out[start..].find(END)?;
-    let path = out[start..start + len].trim();
-    (!path.is_empty()).then(|| path.into())
+/// The value of `name` between the last pair of its markers, if not empty.
+fn parse_marked(out: &str, name: &str) -> Option<OsString> {
+    let (start, end) = markers(name);
+    let from = out.rfind(&start)? + start.len();
+    let len = out[from..].find(&end)?;
+    let value = out[from..from + len].trim();
+    (!value.is_empty()).then(|| value.into())
 }
 
 static GIT: OnceLock<PathBuf> = OnceLock::new();
@@ -306,11 +332,12 @@ mod tests {
     #[cfg(not(windows))]
     #[test]
     fn the_path_is_read_between_the_markers() {
-        let out = format!("motd\n{START}/a:/b{END}\nbye");
-        assert_eq!(parse_marked(&out), Some("/a:/b".into()));
-        assert_eq!(parse_marked(&format!("{START}{END}")), None);
-        assert_eq!(parse_marked(&format!("{START}/a")), None);
-        assert_eq!(parse_marked("no markers"), None);
+        let (start, end) = markers("PATH");
+        let out = format!("motd\n{start}/a:/b{end}\nbye");
+        assert_eq!(parse_marked(&out, "PATH"), Some("/a:/b".into()));
+        assert_eq!(parse_marked(&format!("{start}{end}"), "PATH"), None);
+        assert_eq!(parse_marked(&format!("{start}/a"), "PATH"), None);
+        assert_eq!(parse_marked("no markers", "PATH"), None);
     }
 
     #[cfg(not(windows))] // Windows never asks a shell.
@@ -320,19 +347,29 @@ mod tests {
             std::env::var_os(NO_LOGIN_SHELL_ENV).is_some(),
             ".cargo/config.toml sets it"
         );
-        assert_eq!(login_shell_path(), None);
+        assert_eq!(login_shell_output(), None);
+    }
+
+    #[cfg(not(windows))]
+    #[test]
+    fn the_agents_variables_are_read_from_the_shells_output() {
+        let (start, end) = markers("CODEX_HOME");
+        let out = format!("motd\n{start}/x/codex{end}");
+        assert_eq!(parse_marked(&out, "CODEX_HOME"), Some("/x/codex".into()));
+        assert_eq!(parse_marked(&out, "COPILOT_HOME"), None);
     }
 
     #[cfg(not(windows))]
     #[test]
     fn a_login_shell_prints_its_path() {
-        let path = shell_path(Path::new("/bin/sh"), LOGIN_SHELL_TIMEOUT).expect("sh");
+        let out = shell_output(Path::new("/bin/sh"), LOGIN_SHELL_TIMEOUT).expect("sh");
+        let path = parse_marked(&out, "PATH").expect("a PATH");
         assert!(
             std::env::split_paths(&path).any(|d| d.join("sh").is_file()),
             "{path:?}"
         );
         assert_eq!(
-            shell_path(Path::new("/no/such/shell"), LOGIN_SHELL_TIMEOUT),
+            shell_output(Path::new("/no/such/shell"), LOGIN_SHELL_TIMEOUT),
             None
         );
     }
@@ -347,7 +384,7 @@ mod tests {
         use std::os::unix::fs::PermissionsExt;
         std::fs::set_permissions(&shell, std::fs::Permissions::from_mode(0o755)).expect("chmod");
         let started = std::time::Instant::now();
-        assert_eq!(shell_path(&shell, Duration::from_millis(200)), None);
+        assert_eq!(shell_output(&shell, Duration::from_millis(200)), None);
         assert!(started.elapsed() < Duration::from_secs(5));
         let _ = std::fs::remove_dir_all(&dir);
     }

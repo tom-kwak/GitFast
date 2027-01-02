@@ -115,9 +115,12 @@ impl App {
 
     /// Once the CONNECTIONS page has been shown the user knows where
     /// agents are connected, so the status line stops offering it.
-    fn saw_agents_section(&mut self) {
+    pub(super) fn saw_agents_section(&mut self) {
         let page = &self.settings_page;
-        if self.settings_open && page.section == Section::Connections {
+        // With no agent to show there, the user has not learnt of any: the
+        // banner still offers one installed later.
+        let any = page.agents.iter().any(|row| row.found);
+        if self.settings_open && page.section == Section::Connections && any {
             self.state.see_agents();
         }
     }
