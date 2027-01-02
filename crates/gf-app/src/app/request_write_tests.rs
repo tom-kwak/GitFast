@@ -75,12 +75,12 @@ impl Fake {
 async fn a_comment_is_sent_once_and_its_box_is_empty_again() {
     let mut f = Fake::picked(json!({})).await;
     f.server.on("POST", &format!("{SEVEN}/notes"), 201, "{}");
-    assert!(!f.ui.shows("[ Comment ⌘⏎ ]"), "one line until it is wanted");
-    f.press(Key::Char('c')).await;
     assert!(
-        f.ui.shows("[ Comment ⌘⏎ ]"),
-        "the box under the conversation"
+        !f.ui.targets().iter().any(|t| t.label == "Comment"),
+        "one line until it is wanted"
     );
+    f.press(Key::Char('c')).await;
+    assert!(f.ui.shows("Comment"), "the box under the conversation");
     f.tell(Requests::Write(Write::Comment)).await;
     assert!(f.sent().is_empty(), "nothing written yet");
 
@@ -122,14 +122,14 @@ async fn a_comment_that_failed_stays_and_is_not_sent_again_by_itself() {
 
     // Another request, and back: still there.
     f.tell(Requests::Pick(ChangeNumber(8))).await;
-    assert!(!f.ui.shows("[ update the token ]"), "not about it");
+    assert!(!f.ui.shows("Update the token"), "not about it");
     f.tell(Requests::Pick(ChangeNumber(7))).await;
     f.server.on("POST", &notes, 201, "{}");
     f.server.on("POST", &notes, 201, "{}");
     f.tell(Requests::Write(Write::Comment)).await;
     f.tell(Requests::Write(Write::Comment)).await;
     assert!(f.sent().iter().all(|(_, body)| body["body"] == "kept"));
-    assert!(!f.ui.shows("[ update the token ]"));
+    assert!(!f.ui.shows("Update the token"));
 }
 
 #[tokio::test]
@@ -156,13 +156,13 @@ async fn a_thread_is_answered_and_resolved() {
     f.server
         .on("POST", &format!("{discussion}/notes"), 201, "{}");
     f.server.on("PUT", &discussion, 200, "{}");
-    let _ = f.ui.click("reply…").await;
+    let _ = f.ui.click("Reply…").await;
     f.write(Draft::Reply(thread.clone()), "Because").await;
     f.shoot("write-reply");
     f.tell(Requests::Write(Write::Reply(thread))).await;
     // Dealt with by now, so it is folded.
-    let _ = f.ui.click("[ show ]").await;
-    let _ = f.ui.click("[ reopen ]").await;
+    let _ = f.ui.click("Show").await;
+    let _ = f.ui.click("Reopen").await;
     let sent = f.sent();
     assert_eq!(
         sent[0],
@@ -197,15 +197,15 @@ async fn a_comment_on_lines_brings_its_code_and_leads_to_the_diff() {
             .at
             .y
     };
-    assert!(at(&f, "@@") < at(&f, "reply…"));
-    assert!(at(&f, "reply…") < at(&f, "drag over lines"));
+    assert!(at(&f, "@@") < at(&f, "Reply…"));
+    assert!(at(&f, "Reply…") < at(&f, "Drag over lines"));
     f.shoot("thread-in-files");
 
     // Dealt with: one line in the conversation, until it is opened.
     f.press(Key::Char('1')).await;
     f.tell(Requests::Reload).await;
     assert!(!f.ui.shows("fn cache() {}"));
-    let _ = f.ui.click("[ show ]").await;
+    let _ = f.ui.click("Show").await;
     assert!(f.ui.shows("fn cache() {}"));
 }
 
@@ -225,7 +225,7 @@ async fn a_kept_comment_on_lines_can_be_changed() {
     f.press(Key::Char('c')).await;
     assert!(f.ui.shows("fn cache() {}"), "with its code");
 
-    let _ = f.ui.click("[ edit ]").await;
+    let _ = f.ui.click("Edit").await;
     assert!(f.tab().requests.in_files());
     assert!(!f.ui.shows("not sent yet"), "it is open");
     assert!(f.ui.shows("Add to review"), "under its line");
@@ -266,7 +266,7 @@ async fn an_approval_names_the_commit_that_was_read() {
     let mut f = Fake::picked(json!({})).await;
     f.server.on("POST", &format!("{SEVEN}/approve"), 201, "{}");
     f.press(Key::Char('c')).await;
-    let _ = f.ui.click("[ approve ]").await;
+    let _ = f.ui.click("Approve").await;
     assert_eq!(
         f.sent(),
         [(
@@ -410,12 +410,12 @@ async fn a_job_s_log_is_read_and_the_job_runs_again() {
     f.tell(Requests::Pick(ChangeNumber(7))).await;
     f.tell(Requests::Reload).await;
     f.press(Key::Char('3')).await;
-    let _ = f.ui.click("[ log ]").await;
+    let _ = f.ui.click("Log").await;
     assert!(f.ui.shows("panicked at lib.rs"), "{:#?}", f.asked());
     f.shoot("job-log");
-    let _ = f.ui.click("[ ‹ checks ]").await;
+    let _ = f.ui.click("Checks").await;
     f.shoot("job-list");
-    let _ = f.ui.click("[ run again ]").await;
+    let _ = f.ui.click("Run again").await;
     assert!(f.sent().is_empty(), "asked first");
     f.agree().await;
     assert_eq!(f.sent()[0].0, "POST /jobs/90/retry");
@@ -507,7 +507,7 @@ async fn an_answer_is_clicked_open_typed_and_sent_by_hand() {
     let mut f = Fake::picked(json!({})).await;
     let target = format!("{SEVEN}/discussions/a/notes");
     f.server.on("POST", &target, 201, "{}");
-    let closed = f.ui.targets().into_iter().find(|t| t.label == "reply…");
+    let closed = f.ui.targets().into_iter().find(|t| t.label == "Reply…");
     let closed = closed.expect("a box for an answer");
     let _ = f.ui.click_at(&closed, iced::mouse::Button::Left).await;
     // It opens where it was pressed. (The tests do not run the task that
@@ -554,14 +554,14 @@ async fn esc_closes_what_is_open_and_keeps_what_was_typed() {
     f.ui.app.focus = Pane::Request;
     f.tell(Requests::ReplyTo(Some(thread.clone()))).await;
     f.write(Draft::Reply(thread), "Later").await;
-    assert!(!f.ui.shows("reply…"));
+    assert!(!f.ui.shows("Reply…"));
     let task = f.ui.app.on_key_input(escape());
     let _ = f.ui.finish(task).await;
     assert!(f.ui.shows("finish the reply (not sent yet)…"));
 
     f.press(Key::Char('c')).await;
-    assert!(f.ui.shows("[ Comment ⌘⏎ ]"));
+    assert!(f.ui.shows("Comment"));
     let task = f.ui.app.on_key_input(escape());
     let _ = f.ui.finish(task).await;
-    assert!(!f.ui.shows("[ Comment ⌘⏎ ]"));
+    assert!(!f.ui.targets().iter().any(|t| t.label == "Comment"));
 }

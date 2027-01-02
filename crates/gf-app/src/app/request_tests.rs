@@ -276,7 +276,7 @@ pub(super) fn shots() -> Option<std::path::PathBuf> {
 async fn the_tab_is_there_only_with_an_account_on_the_server() {
     let mut f = Fake::with_accounts(json!({}), &[]).await;
     assert!(f.tab().requests.link().is_none());
-    assert!(!f.ui.shows("MERGE REQUESTS"));
+    assert!(!f.ui.shows("Merge requests"));
     // Not over a window the user has gone on to meanwhile.
     let tab = f.tab().repo.clone();
     let open = f.ui.app.open_new_session(tab.cwd().to_owned());
@@ -319,7 +319,7 @@ async fn the_tab_is_there_only_with_an_account_on_the_server() {
 #[tokio::test]
 async fn the_tab_is_opened_from_the_new_menu_and_closed_again() {
     let mut f = Fake::open(json!({})).await;
-    assert!(!f.ui.shows("MERGE REQUESTS"), "not opened yet");
+    assert!(!f.ui.shows("Merge requests"), "not opened yet");
     // All but the last are installed.
     let agents = gf_agent::provider::ALL.iter().enumerate();
     f.ui.app.settings_page.agents = agents
@@ -348,15 +348,15 @@ async fn the_tab_is_opened_from_the_new_menu_and_closed_again() {
     assert!(f.ui.shows("Cache answers"));
 
     // Behind another tab it stays; its × closes it without showing it.
-    let _ = f.ui.click("◆ HISTORY").await;
-    assert!(f.ui.shows("MERGE REQUESTS"));
+    let _ = f.ui.click("History").await;
+    assert!(f.ui.shows("Merge requests"));
     let _ = f.ui.send(Message::CloseRequests).await;
     assert_eq!(f.tab().code_view, diff_view::Role::Commit);
-    assert!(!f.ui.shows("MERGE REQUESTS"));
+    assert!(!f.ui.shows("Merge requests"));
 
     let _ = f.ui.send(Message::Key(Shortcut::Requests)).await;
     let targets = f.ui.targets();
-    let tab = targets.iter().find(|t| t.label.contains("MERGE REQUESTS"));
+    let tab = targets.iter().find(|t| t.label.contains("Merge requests"));
     let y = tab.expect("the tab").at.y;
     let on_strip = |label: &str| {
         let mut row = targets.iter().filter(|t| (t.at.y - y).abs() < 4.0);
@@ -377,7 +377,7 @@ async fn the_tab_is_opened_from_the_new_menu_and_closed_again() {
     assert!(f.ui.app.menu.take().is_some(), "+ opens the menu");
     let _ = f.ui.click_at(&close, iced::mouse::Button::Left).await;
     assert_eq!(f.tab().code_view, diff_view::Role::Local, "the tab beside");
-    assert!(!f.ui.shows("MERGE REQUESTS"));
+    assert!(!f.ui.shows("Merge requests"));
 }
 
 #[tokio::test]
@@ -433,7 +433,7 @@ async fn a_request_is_read_section_by_section() {
         })
     );
     assert!(f.ui.shows("cache.rs"), "its files");
-    assert!(f.ui.shows("FILES ("), "named as the request's own tab");
+    assert!(f.ui.shows("Files ("), "named as the request's own tab");
     assert!(f.ui.app.panes().contains(&Pane::Files));
     if let Some(dir) = &dir {
         f.ui.shoot(dir, "files");
@@ -541,7 +541,7 @@ async fn a_refused_token_offers_a_new_one() {
     let state = Requests::State(gf_hosting::model::ChangeState::Merged);
     let _ = f.ui.send(Message::Requests(state)).await;
     assert!(!f.ui.shows("Cache answers"), "not the old filter's rows");
-    let _ = f.ui.click("[ update the token ]").await;
+    let _ = f.ui.click("Update the token").await;
     assert!(f.ui.app.dialog.is_some(), "the login dialog");
 }
 
@@ -587,7 +587,7 @@ async fn a_failed_refresh_keeps_what_was_read_and_still_sees_a_push_after_it() {
     f.answer_next(&seven, 500, json!({ "message": "down" }))
         .await;
     assert!(f.ui.shows("cache.rs"), "the diff stays");
-    assert!(f.ui.shows("[ try again ]"), "and the error is told");
+    assert!(f.ui.shows("Try again"), "and the error is told");
 
     let repo = &f.ui.fixture.repo;
     repo.git(&["switch", "-q", "--detach", &f.head]);
@@ -597,7 +597,7 @@ async fn a_failed_refresh_keeps_what_was_read_and_still_sees_a_push_after_it() {
     let moved = request(7, "Cache answers", newer.trim(), &f.base);
     f.answer_next(&seven, 200, moved).await;
     assert!(f.ui.shows("later.rs"), "the new commit's files");
-    assert!(!f.ui.shows("[ try again ]"));
+    assert!(!f.ui.shows("Try again"));
 }
 
 #[tokio::test]
@@ -623,7 +623,7 @@ async fn a_failed_refresh_reads_again_what_it_made_late() {
     assert!(f.ui.shows("cache.rs"), "the open section");
     assert!(f.ui.shows("1 comment"), "the conversation");
     assert!(f.ui.shows("1 failed"), "the checks");
-    assert!(f.ui.shows("[ try again ]"), "and the error is told");
+    assert!(f.ui.shows("Try again"), "and the error is told");
     assert_eq!(f.times("/merge_requests/7/reviewers"), reads, "not again");
     f.press(Key::Char('1')).await;
     assert!(!f.ui.shows("loading…"));
@@ -667,7 +667,7 @@ async fn a_request_that_was_never_read_only_tells_why() {
     let after = f.ui.app.update(failed);
     assert!(answers(after).await.is_empty(), "nothing to read more of");
     assert!(!f.ui.shows("loading…"));
-    assert!(f.ui.shows("[ try again ]"));
+    assert!(f.ui.shows("Try again"));
     f.tell(Requests::Reload).await;
     assert!(f.ui.shows("1 comment"), "read after all");
 }

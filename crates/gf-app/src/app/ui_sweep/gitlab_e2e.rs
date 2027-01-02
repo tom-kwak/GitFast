@@ -153,7 +153,7 @@ async fn gitlab_login_clone_push_logout_fetch() {
 
     // The open clone's server is offered; a wrong token is tried on it
     // and refused before it is kept.
-    assert!(ui.shows("─ OTHER HTTPS REMOTES"));
+    assert!(ui.shows("Other https remotes"));
     let _ = ui
         .send(Message::Settings(settings_view::Message::LogInTo(
             server.label(),
@@ -223,7 +223,7 @@ async fn gitlab_clone_shows_progress_and_cancels() {
             .expect("the clone reports in time");
         match next {
             Some(Action::Output(Message::CloneProgress(p))) => {
-                assert!(ui.shows("[ cancel Esc ]") || progress.is_empty());
+                assert!(ui.shows("Cancel") || progress.is_empty());
                 let _ = ui.app.clone_progress(p.clone());
                 if progress.is_empty() {
                     assert!(

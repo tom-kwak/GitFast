@@ -70,7 +70,7 @@ fn stash_pop(repo: &TestRepo) {
 pub(super) async fn save(ui: &mut Ui) {
     let take = Conflict::AcceptOnly(0, gf_git::Side::Theirs);
     let _ = ui.send(Message::Conflict(take)).await;
-    let _ = ui.click("save & stage").await;
+    let _ = ui.click("Save & stage").await;
 }
 
 pub(super) async fn type_text(ui: &mut Ui, text: &str) {
@@ -83,7 +83,7 @@ pub(super) async fn type_text(ui: &mut Ui, text: &str) {
 async fn save_merged(ui: &mut Ui) {
     type_text(ui, "merged\n").await;
     let _ = ui.send(key(Key::Char('k'))).await;
-    let _ = ui.click("save & stage").await;
+    let _ = ui.click("Save & stage").await;
     assert!(open_file(ui).is_some_and(State::is_resolved));
 }
 

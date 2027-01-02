@@ -157,7 +157,7 @@ async fn the_mark_on_a_tab_lists_its_worktrees_and_a_click_goes_to_one() {
     let folder = tempfile::tempdir().expect("folder");
     let mut ui = two_projects(folder.path()).await;
     // On a tab behind, its branch still goes to it.
-    let _ = ui.click("⎇ feat/pricing").await;
+    let _ = ui.click("feat/pricing").await;
     assert_eq!(ui.app.active, 2);
     assert!(ui.app.tree_menu.is_none());
     let _ = ui.send(select(3)).await;
@@ -165,7 +165,7 @@ async fn the_mark_on_a_tab_lists_its_worktrees_and_a_click_goes_to_one() {
     assert_eq!(ui.app.active, 3, "looking is not going there");
     assert_eq!(listed(&ui), ["main", "feat/dark-mode", ">feat/pricing"]);
 
-    let _ = ui.click("⎇ feat/dark-mode").await;
+    let _ = ui.click("feat/dark-mode").await;
     assert_eq!(ui.app.active, 1);
     assert!(ui.app.tree_menu.is_none());
 
@@ -199,7 +199,10 @@ async fn the_list_is_driven_by_keys() {
     assert!(ui.app.tree_menu.is_none());
 
     // The branch on the active tab is part of the button.
-    let _ = ui.click("⎇ main").await;
+    let tab = (ui.targets().into_iter())
+        .find(|t| t.label == "main" && t.at.y < 40.0)
+        .expect("the branch on its tab");
+    let _ = ui.click_at(&tab, iced::mouse::Button::Left).await;
     assert!(ui.app.tree_menu.is_some());
     chord(&mut ui, Shortcut::Escape).await;
 
@@ -255,7 +258,7 @@ async fn the_cross_in_a_row_closes_that_worktree_and_does_not_go_to_it() {
     let mut ui = two_projects(folder.path()).await;
     let _ = ui.click("▾").await;
     let targets = ui.targets();
-    let row = targets.iter().find(|t| t.label == "⎇ feat/dark-mode");
+    let row = targets.iter().find(|t| t.label == "feat/dark-mode");
     let y = row.expect("its row").at.y;
     let cross = targets
         .iter()
@@ -305,7 +308,7 @@ async fn closing_the_shown_worktree_goes_to_the_one_used_before_in_its_project()
     }
     chord(&mut ui, Shortcut::CloseTab).await;
     assert_eq!(heads(&ui)[ui.app.active], "feat/pricing");
-    assert!(ui.flash().contains("⎇ main"), "{}", ui.flash());
+    assert!(ui.flash().contains("main"), "{}", ui.flash());
     chord(&mut ui, Shortcut::CloseTab).await;
     assert_eq!(heads(&ui)[ui.app.active], "feat/dark-mode");
     chord(&mut ui, Shortcut::CloseTab).await;
@@ -350,7 +353,10 @@ async fn the_menu_of_a_tab_tells_its_worktree_from_its_project() {
     let folder = tempfile::tempdir().expect("folder");
     let mut ui = two_projects(folder.path()).await;
     let _ = ui.send(select(1)).await;
-    let _ = ui.right_click("⎇ feat/dark-mode").await;
+    let tab = (ui.targets().into_iter())
+        .find(|t| t.label == "feat/dark-mode" && t.at.y < 40.0)
+        .expect("the branch on its tab");
+    let _ = ui.click_at(&tab, iced::mouse::Button::Right).await;
     let title = ui.app.menu.as_ref().expect("a menu").title().to_owned();
     assert!(title.ends_with("⎇ feat/dark-mode"), "{title}");
     assert!(ui.shows("close project (3 worktrees)"));
@@ -359,10 +365,10 @@ async fn the_menu_of_a_tab_tells_its_worktree_from_its_project() {
     assert_eq!(heads(&ui)[..2], ["main", "feat/pricing"]);
 
     // The others are projects, not the worktrees of this one.
-    let _ = ui.right_click("1:").await;
+    let _ = ui.right_click(&ui.app.tabs[0].name()).await;
     let _ = ui.click("close projects to the right").await;
     assert_eq!(heads(&ui), ["main", "feat/pricing"]);
-    let _ = ui.right_click("1:").await;
+    let _ = ui.right_click(&ui.app.tabs[0].name()).await;
     assert!(!ui.shows("close other projects"));
     let _ = ui.click("close project (2 worktrees)").await;
     assert!(ui.app.tabs.is_empty());
@@ -402,7 +408,7 @@ fn closing_a_project_asks_once_for_all_its_worktrees() {
         let _ = ui.send(Message::Dialog(cancel)).await;
 
         let _ = ui.send(Message::Tabs(tabs::Message::Close(1))).await;
-        let _ = ui.click("[ Close ]").await;
+        let _ = ui.click("Close").await;
         assert_eq!(ui.app.tabs.len(), 1);
     });
 }

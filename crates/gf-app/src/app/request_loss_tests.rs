@@ -195,7 +195,7 @@ async fn an_answer_for_one_request_leaves_the_box_of_another_open() {
     let sending = sending.task.map(move |m| Message::RequestsOf(id, m));
     let _ = f.ui.finish(sending).await;
     assert_eq!(f.bodies("/7/notes"), ["For seven"]);
-    assert!(f.ui.shows("[ Comment ⌘⏎ ]"), "still open");
+    assert!(f.ui.shows("Comment"), "still open");
 }
 
 #[tokio::test]
@@ -226,7 +226,7 @@ async fn a_failed_refresh_keeps_the_conversation_and_the_checks() {
     let discussions = format!("{SEVEN}/discussions?per_page=100");
     f.answer_next(&discussions, 500, down).await;
     assert!(f.ui.shows("cache.rs:1"), "the comments stay");
-    assert!(f.ui.shows("[ try again ]"), "and the error is told");
+    assert!(f.ui.shows("Try again"), "and the error is told");
     f.press(Key::Char('3')).await;
     assert!(f.ui.shows("unit tests"), "so do the checks");
 }

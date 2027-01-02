@@ -170,7 +170,7 @@ mod tests {
         let mut ui = with_menus().await;
         let _ = ui.click("File").await;
         assert_eq!(open_menu(&ui), Some("File"));
-        assert!(ui.shows("clone repository…"));
+        assert!(ui.shows("Clone repository…"));
         let _ = ui.click("File").await;
         assert_eq!(open_menu(&ui), None);
     }
@@ -223,7 +223,7 @@ mod tests {
         assert!(ui.app.terminal_has_focus());
 
         let _ = ui.click("Edit").await;
-        let _ = ui.click("find…").await;
+        let _ = ui.click("Find…").await;
         let shells = &ui.app.active_tab().expect("a tab").terminal;
         assert!(shells.finding(shells.id().expect("a shell")));
         assert!(!ui.app.history_search_shown());
@@ -258,7 +258,7 @@ mod tests {
     async fn an_item_runs_what_the_rest_of_gf_does() {
         let mut ui = with_menus().await;
         let _ = ui.click("File").await;
-        let _ = ui.click("clone repository…").await;
+        let _ = ui.click("Clone repository…").await;
         assert!(ui.app.menu.is_none());
         let title = ui.app.dialog.as_ref().expect("the dialog").title.clone();
 
@@ -287,7 +287,12 @@ mod tests {
         };
         let _ = ui.send(Message::KeyInput(letter)).await;
         assert_eq!(open_menu(&ui), Some("File"), "nothing was chosen");
-        let _ = ui.click("clone repository…").await;
+        // The menu's item, not the page's button of the same name.
+        let item = (ui.targets().into_iter())
+            .filter(|t| t.label == "Clone repository…")
+            .min_by(|a, b| a.at.y.total_cmp(&b.at.y))
+            .expect("the menu's item");
+        let _ = ui.click_at(&item, iced::mouse::Button::Left).await;
         assert!(ui.app.dialog.is_some());
     }
 

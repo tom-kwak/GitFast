@@ -139,11 +139,12 @@ fn track<'a>(t: &'a Tokens, on: bool) -> Element<'a, Message> {
     let knob = height - 4.0;
     let fill = if on { t.accent() } else { t.border };
     let knob_color = if on { t.bg } else { t.fg };
+    let square = t.corners() == gf_config::Corners::Square;
     let round = |color: Color, radius: f32| {
         move |_: &iced::Theme| {
             container::Style::default()
                 .background(color)
-                .border(border::rounded(radius))
+                .border(border::rounded(if square { 0.0 } else { radius }))
         }
     };
     let knob = container(space().width(knob).height(knob)).style(round(knob_color, knob / 2.0));

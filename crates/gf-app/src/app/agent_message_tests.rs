@@ -975,7 +975,7 @@ async fn enabling_an_agent_enables_its_messages_too() {
         row.found = true;
     }
     assert!(ui.shows("cannot message other agents yet"));
-    ui.click("[ Update ]").await;
+    ui.click("Update").await;
     assert!(!ui.shows("outdated setup"));
     let _ = ui.send(Message::Dialog(dialog::Message::Submit)).await;
     assert!(ui.app.settings_page.exchanges_messages("codex"));
@@ -1012,7 +1012,7 @@ async fn settings_offer_to_allow_the_tools_that_are_not() {
     assert!(ui.shows("ask your permission each time"));
 
     std::fs::write(&settings, "{\"model\": \"m\"}").expect("settings");
-    ui.click("[ Allow ]").await;
+    ui.click("Allow").await;
     assert!(ui.shows("Adds what gf is missing"), "the hook is there");
     let _ = ui.send(Message::Dialog(dialog::Message::Submit)).await;
     let text = std::fs::read_to_string(&settings).expect("settings");
@@ -1120,7 +1120,7 @@ fn a_card_leads_to_each_of_its_agents_and_copies_their_names() {
         let _ = two.ui.click_at(&title, Right).await;
         let menu = two.ui.app.menu.as_ref().expect("its own menu");
         assert_eq!(menu.title(), "Claude · main");
-        let _ = two.ui.click("copy name").await;
+        let _ = two.ui.click("Copy name").await;
         assert_eq!(two.ui.flash(), "copied claude@main");
     });
 }

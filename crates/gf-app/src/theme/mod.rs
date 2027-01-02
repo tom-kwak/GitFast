@@ -11,11 +11,14 @@ mod presets;
 pub mod space;
 pub mod style;
 
+use gf_config::Corners;
 use iced::Color;
 use iced::theme::Palette;
 
 pub use look::{Look, action_case, title_case};
-pub use presets::{CHOICES, ThemeChoice, choice, follows_system, label, preset, resolve};
+pub use presets::{CHOICES, ThemeChoice, choice, follows_system, label, themed};
+#[cfg(test)]
+pub use presets::{preset, resolve};
 
 /// The 8 standard ANSI colors.
 #[derive(Debug, Clone, Copy, PartialEq)]
@@ -63,6 +66,26 @@ impl Tokens {
     pub fn with_font_size(mut self, size: u16) -> Self {
         self.font_size = f32::from(size.clamp(9, 32));
         self
+    }
+
+    /// The same colors with these corners.
+    pub fn with_corners(mut self, corners: Corners) -> Self {
+        let studio = Look::STUDIO;
+        let square = corners == Corners::Square;
+        let keep = |radius: f32| if square { 0.0 } else { radius };
+        self.look.radius = keep(studio.radius);
+        self.look.control_radius = keep(studio.control_radius);
+        self.look.panel_radius = studio.panel_radius.map(keep);
+        self
+    }
+
+    /// The corners drawn with.
+    pub fn corners(&self) -> Corners {
+        if self.look.control_radius > 0.0 {
+            Corners::Rounded
+        } else {
+            Corners::Square
+        }
     }
 
     // Semantic roles, so the meaning of a color is decided here only.

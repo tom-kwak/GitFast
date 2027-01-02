@@ -88,7 +88,7 @@ git 실행은 모두 `GitRunner`를 거칩니다(로그, 취소, 진행률, 에�
 
 ## 4. UI 규칙
 
-1. **모양은 Look이 정합니다.** 테마는 팔레트와 `theme::Look`(STUDIO, MODERN, TERMINAL)의 조합입니다. 피처 코드는 글꼴·모서리·그림자·괄호를 직접 정하지 않습니다.
+1. **모양은 Look이 정합니다.** 모든 테마의 모양은 `theme::Look::STUDIO`이고, 테마는 색만, 모서리(`Tokens::with_corners`)는 설정이 따로 정합니다. `MODERN`·`TERMINAL`은 앱에서 쓰지 않습니다. 피처 코드는 글꼴·모서리·그림자·괄호를 직접 정하지 않습니다.
 
    | 할 일 | 쓰는 것 |
    |---|---|
@@ -152,14 +152,15 @@ git 실행은 모두 `GitRunner`를 거칩니다(로그, 취소, 진행률, 에�
 
 ### 4-2. 디자인 방향
 
-터미널에 익숙한 키보드 조작을 쓰되, 모양은 테마(Look)가 정합니다. 쓸 위젯과 토큰은 §4의 1번에 있습니다.
+터미널에 익숙한 키보드 조작을 쓰되 모양은 데스크톱 앱에 가깝습니다: Inter 글꼴(코드·diff·해시·로그·프롬프트는 고정폭), 회색 컨트롤, 선 아이콘, 강조색은 주 동작과 포커스에만. 컴포넌트 설계의 기준은 [design-system/](design-system/README.md)입니다.
 
-| 계열 | Look | 특징 |
+| 색 테마(System/Dark/Light) | 설정 키 | 기본 모서리 |
 |---|---|---|
-| **Studio**(기본), Studio Dark/Light | `STUDIO` | 데스크톱 앱에 가까운 모양. Inter 글꼴(코드·diff·해시·로그·프롬프트는 고정폭), 회색 컨트롤, 선 아이콘. 강조색은 주 동작과 포커스에만 |
-| Mono, Mono Dark/Light(설정 키는 예전 이름 `modern*`) | `MODERN` | 고정폭 글꼴, 둥근 카드, 옅게 채운 버튼, 알약 배지, 선 아이콘 |
-| Classic, Classic Dark/Light | `TERMINAL` | 직각 패널과 1px 선, `[ OK ]` 버튼, 문자 아이콘, 촘촘한 여백 |
+| Default(기본) | `studio*` | 둥근 |
+| Indigo | `modern*` | 둥근 |
+| Warm | `system`, `dark`, `light` | 각진 |
 
+- 설정 키는 예전 이름 그대로입니다(저장된 설정 호환). `appearance.corners`가 없으면 위의 기본 모서리를 씁니다.
 - 접미사 없는 이름은 OS 밝기를 따릅니다.
 - 상태색의 의미는 모든 테마에서 같습니다: 추가=green, 삭제=red, 브랜치=cyan, 태그=yellow, HEAD=magenta.
 - 고정폭 글꼴은 macOS 시스템 고정폭, Windows Cascadia Mono → Consolas입니다.

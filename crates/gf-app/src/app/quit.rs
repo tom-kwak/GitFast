@@ -160,7 +160,7 @@ mod tests {
         let fx = ui.send(Message::QuitRequested).await;
         assert_eq!(fx.window, 0);
         assert!(ui.shows("clone app"));
-        let fx = ui.click("[ Quit ]").await;
+        let fx = ui.click("Quit").await;
         assert_eq!(fx.window, 0, "not before the clone ends");
         assert!(token.is_cancelled());
 

@@ -96,9 +96,19 @@ pub fn glyph_for<'a, M: 'a>(
         && let (Some(c), None) = (chars.next(), chars.next())
         && let Some(icon) = icon::icon(c, word, t.icon_size(), color)
     {
-        return icon.into();
+        return named(icon.into(), glyph, t.icon_size());
     }
     colored(t, glyph, color).into()
+}
+
+/// A line icon, which in a test build also carries its glyph, unseen, so a
+/// screen test can point at it.
+pub(crate) fn named<'a, M: 'a>(icon: Element<'a, M>, glyph: &str, size: f32) -> Element<'a, M> {
+    if !cfg!(test) {
+        return icon;
+    }
+    let name = text(glyph.to_owned()).size(size).color(Color::TRANSPARENT);
+    iced::widget::stack![icon, name].into()
 }
 
 /// How wide a [`glyph`] is, about: what lines up with one goes by it.
@@ -169,7 +179,16 @@ fn icon_words<'a, M: 'a>(
     let (lead, rest, trail) = icon::split(written);
     let side = (size * 1.1).round();
     row![
-        lead.and_then(|c| icon::icon(c, rest, side, icon_color)),
+        lead.and_then(|c| {
+            icon::icon(c, rest, side, icon_color).map(|drawn| {
+                // An icon alone needs its name; one beside words has them.
+                if rest.is_empty() && trail.is_none() {
+                    named(drawn.into(), &c.to_string(), side)
+                } else {
+                    drawn.into()
+                }
+            })
+        }),
         (!rest.is_empty()).then(|| words(rest)),
         trail.and_then(|c| icon::icon(c, "", side, icon_color)),
     ]
@@ -1170,7 +1189,5 @@ mod tests {
         let studio = crate::theme::preset("studio-dark");
         let width = file_entry_width(path, None);
         assert!(studio.text_width(width) < studio.cols(width.columns) * 0.92);
-        let classic = crate::theme::preset("dark");
-        assert!((classic.text_width(width) - classic.cols(width.columns)).abs() < 0.01);
     }
 }

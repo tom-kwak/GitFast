@@ -280,7 +280,7 @@ mod tests {
         let config = home.path().join(".codex/config.toml");
 
         // Asked first, with what changes; one is left out.
-        ui.click("[ connect ]").await;
+        ui.click("Connect").await;
         assert!(ui.shows("Connect AI agents"));
         assert!(ui.shows("without asking you"));
         assert!(!config.exists(), "asked first");
@@ -305,16 +305,16 @@ mod tests {
         let home = tempfile::tempdir().expect("home");
         let mut ui = with_installed(home.path(), &["codex"]).await;
         // Cancelled, or nothing ticked: still there.
-        ui.click("[ connect ]").await;
+        ui.click("Connect").await;
         let _ = ui.send(Message::Dialog(dialog::Message::Cancel)).await;
         assert_eq!(offered(&ui), ["codex"]);
-        ui.click("[ connect ]").await;
+        ui.click("Connect").await;
         let _ = ui.send(Message::Dialog(dialog::Message::Check(0))).await;
         let _ = ui.send(Message::Dialog(dialog::Message::Submit)).await;
         assert!(ui.flash().contains("nothing changed"));
         assert_eq!(offered(&ui), ["codex"]);
 
-        ui.click("not now").await;
+        ui.click("Not now").await;
         assert!(offered(&ui).is_empty());
         assert!(!ui.app.state.agents_seen);
         let saved = crate::app::Saved::load(&ui.app.paths).state;
@@ -494,7 +494,7 @@ mod tests {
         let home = tempfile::tempdir().expect("home");
         let mut ui = with_installed(home.path(), &["codex"]).await;
         std::fs::remove_file(home.path().join("gf-agent-hook")).expect("remove");
-        ui.click("[ connect ]").await;
+        ui.click("Connect").await;
         let _ = ui.send(Message::Dialog(dialog::Message::Submit)).await;
         assert!(ui.flash().starts_with("Codex: "), "{}", ui.flash());
         assert!(!ui.app.connecting_agents);
@@ -538,7 +538,7 @@ mod tests {
         std::fs::write(&config, "broken = [").expect("config");
         let mut ui = with_installed(home.path(), &["codex"]).await;
         assert_eq!(offered(&ui), ["codex"]);
-        ui.click("[ connect ]").await;
+        ui.click("Connect").await;
         assert!(ui.app.dialog.is_none());
         assert!(ui.flash().contains("cannot read"), "{}", ui.flash());
     }

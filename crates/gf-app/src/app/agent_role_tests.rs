@@ -284,7 +284,7 @@ fn command_enter_in_a_window_does_not_commit_behind_it() {
         ui.moves_focus = true;
         let _ = ui.send(Message::CodeView(diff_view::Role::Local)).await;
         ready_to_commit(&mut ui).await;
-        let _ = ui.click("▸ details").await;
+        let _ = ui.click("Details").await;
         assert!(ui.shows("▾ details"));
         let head = ui.fixture.repo.head();
 

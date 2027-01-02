@@ -6,11 +6,12 @@ mod modern;
 mod palettes;
 mod studio;
 
+use gf_config::{AppearanceSettings, Corners};
 use iced::Color;
 
 use super::{Look, Tokens};
 
-/// Saved key for Classic, which follows the system mode.
+/// Saved key for Warm, which follows the system mode.
 const SYSTEM: &str = "system";
 
 /// Theme settings that follow the system mode: `(name, dark, light)`.
@@ -31,22 +32,22 @@ struct Preset {
 const PRESETS: &[Preset] = &[
     Preset {
         name: "dark",
-        look: Look::TERMINAL,
+        look: Look::STUDIO,
         build: palettes::warm_dark,
     },
     Preset {
         name: "light",
-        look: Look::TERMINAL,
+        look: Look::STUDIO,
         build: palettes::warm_light,
     },
     Preset {
         name: "modern-dark",
-        look: Look::MODERN,
+        look: Look::STUDIO,
         build: modern::modern_dark,
     },
     Preset {
         name: "modern-light",
-        look: Look::MODERN,
+        look: Look::STUDIO,
         build: modern::modern_light,
     },
     Preset {
@@ -69,59 +70,68 @@ pub struct ThemeChoice {
     pub label: &'static str,
 }
 
-/// Display and keyboard cycling order in Appearance. The Mono themes were
-/// called Modern, Dark and Light: their keys stay, for saved settings.
+/// Display and keyboard cycling order in Appearance. Keys are older than
+/// the names: they stay, for saved settings.
 pub const CHOICES: &[ThemeChoice] = &[
     ThemeChoice {
         key: "studio",
-        command: "studio",
-        label: "Studio",
+        command: "default",
+        label: "Default",
     },
     ThemeChoice {
         key: "studio-dark",
-        command: "studio-dark",
-        label: "Studio Dark",
+        command: "default-dark",
+        label: "Dark",
     },
     ThemeChoice {
         key: "studio-light",
-        command: "studio-light",
-        label: "Studio Light",
+        command: "default-light",
+        label: "Light",
     },
     ThemeChoice {
         key: "modern",
-        command: "mono",
-        label: "Mono",
+        command: "indigo",
+        label: "Indigo",
     },
     ThemeChoice {
         key: "modern-dark",
-        command: "mono-dark",
-        label: "Mono Dark",
+        command: "indigo-dark",
+        label: "Indigo Dark",
     },
     ThemeChoice {
         key: "modern-light",
-        command: "mono-light",
-        label: "Mono Light",
+        command: "indigo-light",
+        label: "Indigo Light",
     },
     ThemeChoice {
         key: SYSTEM,
-        command: "classic",
-        label: "Classic",
+        command: "warm",
+        label: "Warm",
     },
     ThemeChoice {
         key: "dark",
-        command: "classic-dark",
-        label: "Classic Dark",
+        command: "warm-dark",
+        label: "Warm Dark",
     },
     ThemeChoice {
         key: "light",
-        command: "classic-light",
-        label: "Classic Light",
+        command: "warm-light",
+        label: "Warm Light",
     },
 ];
 
-/// Command names the Mono and Classic themes had before; as keys, `dark` and `light`
-/// are the classic ones.
+/// Command names themes had before (Studio, Mono and Classic, and the bare
+/// `dark` and `light` before those).
 const OLD_COMMANDS: &[(&str, &str)] = &[
+    ("studio", "studio"),
+    ("studio-dark", "studio-dark"),
+    ("studio-light", "studio-light"),
+    ("mono", "modern"),
+    ("mono-dark", "modern-dark"),
+    ("mono-light", "modern-light"),
+    ("classic", SYSTEM),
+    ("classic-dark", "dark"),
+    ("classic-light", "light"),
     ("dark", "modern-dark"),
     ("light", "modern-light"),
     ("classic-system", SYSTEM),
@@ -173,6 +183,19 @@ const fn rgb(hex: u32) -> Color {
         ((hex >> 8) & 0xff) as u8,
         (hex & 0xff) as u8,
     )
+}
+
+/// The tokens of theme setting `name` as `appearance` asks for them. Until
+/// corners are chosen, the warm themes are square and the others rounded.
+pub fn themed(name: &str, appearance: &AppearanceSettings, system_dark: bool) -> Tokens {
+    let tokens = preset(resolve(name, system_dark));
+    let own = match tokens.name {
+        "dark" | "light" => Corners::Square,
+        _ => Corners::Rounded,
+    };
+    tokens
+        .with_font_size(appearance.font_size)
+        .with_corners(appearance.corners.unwrap_or(own))
 }
 
 /// Looks up a preset by name; unknown names fall back to `dark`.
@@ -243,13 +266,10 @@ mod tests {
     }
 
     #[test]
-    fn each_theme_carries_the_look_of_its_family() {
-        assert_eq!(preset("dark").look, Look::TERMINAL);
-        assert_eq!(preset("light").look, Look::TERMINAL);
-        assert_eq!(preset("modern-dark").look, Look::MODERN);
-        assert_eq!(preset("modern-light").look, Look::MODERN);
-        assert_eq!(preset("studio-dark").look, Look::STUDIO);
-        assert_eq!(preset("studio-light").look, Look::STUDIO);
+    fn every_theme_has_the_same_shape_and_only_its_colors_differ() {
+        for name in preset_names() {
+            assert_eq!(preset(name).look, Look::STUDIO, "{name}");
+        }
     }
 
     #[test]

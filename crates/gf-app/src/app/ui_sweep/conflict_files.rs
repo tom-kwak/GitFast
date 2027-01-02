@@ -67,7 +67,7 @@ async fn restore(ui: &mut Ui, path: &str) {
         .send(Message::Conflict(Conflict::Restore(path.into())))
         .await;
     assert!(ui.app.dialog.is_some(), "it replaces the file: asks first");
-    let _ = ui.click("[ Restore ]").await;
+    let _ = ui.click("Restore").await;
 }
 
 #[tokio::test]
@@ -80,7 +80,7 @@ async fn a_deleted_and_changed_file_shows_what_would_be_kept() {
     );
     assert!(!ui.shows("mark resolved"), "the same as keeping the file");
     // On screen as it is on disk, and ⌘Z brings the conflict back.
-    let _ = ui.click("keep topic's file").await;
+    let _ = ui.click("Keep topic's file").await;
     assert!(ui.app.dialog.is_none());
     assert!(open_file(&ui).is_some_and(State::is_resolved));
     assert_eq!(ui.fixture.repo.git(&["show", ":f.txt"]), "one\naddedline");
@@ -88,7 +88,7 @@ async fn a_deleted_and_changed_file_shows_what_would_be_kept() {
     assert!(!unmerged(&ui, "f.txt").is_empty());
 
     // The deletion takes the file away: still asked about.
-    let _ = ui.click("keep the deletion").await;
+    let _ = ui.click("Keep the deletion").await;
     assert!(ui.app.dialog.is_some());
 }
 
@@ -109,7 +109,7 @@ async fn a_file_resolved_elsewhere_is_shown_and_staged_as_it_is() {
     ui.fixture.repo.write("f.txt", "settled\n");
     reopen(&mut ui).await;
     assert!(reads(&ui, "settled"));
-    let _ = ui.click("stage this file").await;
+    let _ = ui.click("Stage this file").await;
     assert!(ui.app.dialog.is_none(), "all of it is on screen");
     assert_eq!(ui.fixture.repo.git(&["show", ":f.txt"]), "settled");
 }
@@ -129,7 +129,7 @@ async fn what_has_no_blocks_says_why() {
         let state = open_file(&ui).expect("open");
         assert!(state.unresolved().is_none_or(|n| n == 0));
         assert!(ui.shows(why), "{why}");
-        assert!(ui.shows("keep main's file") && ui.shows("keep topic's file"));
+        assert!(ui.shows("keep main's file") && ui.shows("Keep topic's file"));
     }
     let long = "x\n".repeat(100_001);
     let ui = sides(b"base\n", Some(long.as_bytes()), Some(b"y\n")).await;
@@ -146,7 +146,7 @@ async fn a_legacy_encoding_is_named_and_kept() {
     assert!(ui.shows("EUC-KR") && reads(&ui, "할인가"));
     type_text(&mut ui, "🎉\n").await;
     let _ = ui.send(key(Key::Char('k'))).await;
-    let _ = ui.click("save & stage").await;
+    let _ = ui.click("Save & stage").await;
     assert!(open_file(&ui).is_some_and(State::has_draft), "still there");
     assert!(ui.shows("does not exist in EUC-KR"));
     let mut ui = sides(b"\xb0\xa1\xb0\xdd\n", Some(ours), Some(theirs)).await;
@@ -167,7 +167,7 @@ async fn a_byte_order_mark_outlives_an_edit_of_the_whole_result() {
     let _ = ui.send(key(Key::Char('2'))).await;
     type_text(&mut ui, "new\n").await;
     let _ = ui.send(key(Key::Char('k'))).await;
-    let _ = ui.click("save & stage").await;
+    let _ = ui.click("Save & stage").await;
     let saved = String::from_utf8(disk(&ui, "f.txt").expect("file")).expect("text");
     assert!(saved.starts_with("\u{feff}new"), "{saved:?}");
     assert_eq!(saved.matches(bom).count(), 1);
@@ -202,7 +202,7 @@ async fn a_restored_conflict_opens_afresh_and_can_be_taken_back() {
 
     // One side deleted it.
     let mut ui = sides(b"one\n", None, Some(b"two\n")).await;
-    let _ = ui.click("keep topic's file").await;
+    let _ = ui.click("Keep topic's file").await;
     restore(&mut ui, "f.txt").await;
     assert!(!unmerged(&ui, "f.txt").is_empty());
     assert!(ui.shows("This file was deleted by main and changed by topic"));
@@ -211,7 +211,7 @@ async fn a_restored_conflict_opens_afresh_and_can_be_taken_back() {
 #[tokio::test]
 async fn the_resolver_aborts_with_the_banners_question() {
     let mut ui = stopped(merge).await;
-    let _ = ui.click("abort merge").await;
+    let _ = ui.click("Abort merge").await;
     assert!(ui.app.dialog.is_some());
     assert!(!unmerged(&ui, "a.txt").is_empty(), "nothing yet");
 }
