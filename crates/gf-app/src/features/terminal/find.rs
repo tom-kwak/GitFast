@@ -284,7 +284,7 @@ pub(super) fn view<'a>(s: &'a Session, t: &'a Tokens) -> Option<Element<'a, Card
         let state = if active { "on" } else { "off" };
         widgets::tip(
             t,
-            widgets::text_button_with_color(
+            widgets::ghost_button_with_color(
                 t,
                 label,
                 None,

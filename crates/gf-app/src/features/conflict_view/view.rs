@@ -27,7 +27,7 @@ pub(super) fn row_height(t: &Tokens) -> f32 {
 }
 
 fn action<'a>(t: &'a Tokens, label: &str, message: Option<Message>) -> Element<'a, Message> {
-    widgets::text_button(t, label, None, message)
+    widgets::ghost_button(t, label, None, message)
 }
 
 /// [`action`] with its key beside the label.
@@ -37,7 +37,7 @@ fn keyed<'a>(
     key: &str,
     message: Option<Message>,
 ) -> Element<'a, Message> {
-    widgets::text_button(t, label, Some(key), message)
+    widgets::ghost_button(t, label, Some(key), message)
 }
 
 /// What the two sides are called on this screen.
@@ -819,9 +819,10 @@ impl State {
             .align_x(iced::alignment::Horizontal::Right);
         footer = footer.push(note);
         if self.changed {
-            footer = footer.push(action(
+            footer = footer.push(widgets::text_button(
                 t,
                 "discard draft & reload",
+                None,
                 (!self.saving).then_some(Message::Reload),
             ));
         }
@@ -830,7 +831,7 @@ impl State {
         }
         footer = footer.push(widgets::tip_top(
             t,
-            keyed(t, "close", "Esc", Some(Message::Close)),
+            widgets::text_button(t, "close", Some("Esc"), Some(Message::Close)),
             "back to the changes · what you did here is kept".into(),
         ));
         // One main button: saving the file, then going on once all are staged.

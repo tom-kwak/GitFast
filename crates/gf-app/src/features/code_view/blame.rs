@@ -235,7 +235,7 @@ impl State {
         };
         widgets::tip(
             t,
-            widgets::text_button_with_color(
+            widgets::ghost_button_with_color(
                 t,
                 "Blame",
                 Some("⌥⌘B"),

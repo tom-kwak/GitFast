@@ -416,7 +416,7 @@ pub fn view<'a, M: Clone + 'a>(
                 .wrapping(Wrapping::None)
                 .into();
         }
-        buttons = buttons.push(widgets::text_button(
+        buttons = buttons.push(widgets::ghost_button(
             t,
             "cancel",
             Some("Esc"),
@@ -485,12 +485,12 @@ pub fn view<'a, M: Clone + 'a>(
                 row![
                     widgets::tip_top(
                         t,
-                        widgets::toolbar_button(t, glyph, Some(key), Some(on)),
+                        widgets::ghost_button(t, glyph, Some(key), Some(on)),
                         format!("{verb} \"{label}\" (also `:{verb}`)"),
                     ),
                     widgets::tip_top(
                         t,
-                        widgets::toolbar_button(t, "▾", None, Some(on_list)),
+                        widgets::ghost_button(t, "▾", None, Some(on_list)),
                         "undo history — go back several steps (also `:undo list`)".into(),
                     ),
                 ]

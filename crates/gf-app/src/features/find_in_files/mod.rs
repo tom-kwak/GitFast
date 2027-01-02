@@ -943,7 +943,7 @@ impl Feature for State {
             let state = if on { "on" } else { "off" };
             widgets::tip(
                 t,
-                widgets::text_button_with_color(
+                widgets::ghost_button_with_color(
                     t,
                     label,
                     None,

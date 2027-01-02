@@ -123,7 +123,7 @@ impl State {
         );
         let new = widgets::tip(
             t,
-            widgets::text_button(t, "+ new", Some("n"), Some(Message::New)),
+            widgets::ghost_button(t, "+ new", Some("n"), Some(Message::New)),
             "make one from this branch, in the browser".into(),
         );
         let actions = row![new, reload]
@@ -513,7 +513,7 @@ impl State {
         let hidden = threads.len().saturating_sub(picked.threads_shown);
         let earlier = (hidden > 0).then(|| {
             let label = format!("show earlier ({hidden})");
-            widgets::text_button(t, &label, None, Some(Message::EarlierThreads))
+            widgets::ghost_button(t, &label, None, Some(Message::EarlierThreads))
         });
         let shown = threads[hidden..]
             .iter()
@@ -700,7 +700,7 @@ impl State {
             let head = row![
                 place_button(t, place, "change it, at its lines", Message::EditLine(i)),
                 space().width(Length::Fill),
-                widgets::text_button(t, "edit", None, Some(Message::EditLine(i))),
+                widgets::ghost_button(t, "edit", None, Some(Message::EditLine(i))),
                 widgets::icon_button(t, "✕", t.dim, "leave it out", Message::DropLine(i)),
             ]
             .spacing(t.char_width())
@@ -1004,7 +1004,7 @@ impl State {
 fn job_log<'a>(t: &'a Tokens, log: &'a super::JobLog) -> Element<'a, Message> {
     let retry = Message::Log(log.job.clone(), log.name.clone());
     let head = row![
-        widgets::text_button(t, "‹ checks", None, Some(Message::CloseLog)),
+        widgets::ghost_button(t, "‹ checks", None, Some(Message::CloseLog)),
         mono(t, log.name.as_str()).width(Length::Fill),
         widgets::icon_button(t, "↻", t.accent(), "read it again", retry.clone()),
     ]
@@ -1441,7 +1441,7 @@ impl State {
         let folded = settled && !picked.unfolded.contains(&thread.id);
         let fold = settled.then(|| {
             let label = if folded { "show" } else { "hide" };
-            widgets::text_button(t, label, None, Some(Message::Fold(thread.id.clone())))
+            widgets::ghost_button(t, label, None, Some(Message::Fold(thread.id.clone())))
         });
         let resolution = match thread.resolution {
             Resolution::None => None,
@@ -1516,7 +1516,7 @@ fn unsent_line<'a>(t: &'a Tokens, i: usize, line: &'a write::LineDraft) -> Eleme
         widgets::status_tag(t, "not sent yet".into(), None, t.warning()),
         write::lines_above(&line.comment.anchor).map(|on| dim(t, on).size(t.small())),
         space().width(Length::Fill),
-        widgets::text_button(t, "edit", None, Some(Message::EditLine(i))),
+        widgets::ghost_button(t, "edit", None, Some(Message::EditLine(i))),
         widgets::icon_button(t, "✕", t.dim, "leave it out", Message::DropLine(i)),
     ]
     .spacing(t.char_width())

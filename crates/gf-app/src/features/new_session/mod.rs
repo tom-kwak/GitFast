@@ -929,7 +929,7 @@ impl State {
         } else {
             "Manage roles…"
         };
-        let manage = widgets::text_button(t, label, None, Some(Message::ManageRoles));
+        let manage = widgets::ghost_button(t, label, None, Some(Message::ManageRoles));
         let cancel = widgets::text_button(t, "Cancel", Some("Esc"), Some(Message::Cancel));
         let ready = !self.busy && !self.is_connecting() && self.blocked().is_none();
         let start = widgets::primary_button(

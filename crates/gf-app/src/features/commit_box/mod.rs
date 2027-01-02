@@ -332,9 +332,12 @@ impl Feature for State {
         let action = |label: &str, key: Option<&str>, on: Option<Message>, tip: String| {
             widgets::tip(t, widgets::text_button(t, label, key, on), tip)
         };
+        let quiet = |label: &str, key: Option<&str>, on: Option<Message>, tip: String| {
+            widgets::tip(t, widgets::ghost_button(t, label, key, on), tip)
+        };
         // Closed with a body written, say so: it still goes into the commit.
         let lines = self.body_lines();
-        let details = action(
+        let details = quiet(
             &match (self.details_open, lines) {
                 (true, _) => "▾ details".to_owned(),
                 // Amend is in there too: say so.

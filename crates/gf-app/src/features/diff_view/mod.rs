@@ -1713,7 +1713,7 @@ impl State {
         if self.ignore_whitespace {
             return widgets::tip(
                 t,
-                widgets::text_button(
+                widgets::ghost_button(
                     t,
                     "␣ whitespace ignored",
                     None,
@@ -1892,13 +1892,13 @@ impl State {
             let mut sel = row![].spacing(space::XS).align_y(iced::Alignment::Center);
             sel = sel.push(widgets::tip(
                 t,
-                widgets::text_button(t, "copy", Some("⌘C"), Some(Message::Copy)),
+                widgets::ghost_button(t, "copy", Some("⌘C"), Some(Message::Copy)),
                 "copy exactly the selected text, + / − included (line numbers are not)".into(),
             ));
             if self.role == Role::Request {
                 sel = sel.push(widgets::tip(
                     t,
-                    widgets::text_button(t, "comment", Some("c"), Some(Message::Comment)),
+                    widgets::ghost_button(t, "comment", Some("c"), Some(Message::Comment)),
                     "comment on these lines".into(),
                 ));
             }
@@ -1916,14 +1916,14 @@ impl State {
                     a.label(),
                     if changes == 1 { "" } else { "s" }
                 );
-                sel = sel.push(widgets::text_button(
+                sel = sel.push(widgets::ghost_button(
                     t,
                     &label,
                     None,
                     Some(Message::Selected(a)),
                 ));
             }
-            sel = sel.push(widgets::text_button(
+            sel = sel.push(widgets::ghost_button(
                 t,
                 "clear",
                 None,

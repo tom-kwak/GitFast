@@ -360,6 +360,11 @@ impl Tokens {
         (self.font_size * factor * self.look.row_scale).round()
     }
 
+    /// Width and height of a button that is one icon: 24 at the base size.
+    pub fn icon_button_side(&self) -> f32 {
+        self.font_size + 11.0
+    }
+
     /// A section title as the look writes it ([`title_case`]).
     pub fn title(&self, title: &str) -> String {
         title_case(&self.look, title)

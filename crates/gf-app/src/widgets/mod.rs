@@ -373,7 +373,7 @@ pub fn text_button_with_color<'a, M: Clone + 'a>(
     .into()
 }
 
-/// [`text_button`] low enough for a line of code, for buttons inside the
+/// [`ghost_button`] low enough for a line of code, for buttons inside the
 /// rows of a diff.
 pub fn inline_button<'a, M: Clone + 'a>(
     t: &'a Tokens,
@@ -401,7 +401,7 @@ pub fn inline_button_maybe<'a, M: Clone + 'a>(
         text::Wrapping::None,
     ))
     .padding(inline_padding(t))
-    .style(style::text_button(t, color))
+    .style(style::quiet_button(t, color))
     .on_press_maybe(on_press)
     .into()
 }
@@ -583,10 +583,13 @@ pub fn icon_button_maybe<'a, M: Clone + 'a>(
     on_press: Option<M>,
 ) -> Element<'a, M> {
     let color = icon_color(t, color, on_press.is_some());
+    let side = t.icon_button_side();
     tip(
         t,
-        button(self::glyph(t, glyph, color))
-            .padding(Padding::from([1.0, space::S]))
+        button(container(self::glyph(t, glyph, color)).center(Length::Fill))
+            .width(side)
+            .height(side)
+            .padding(0)
             .style(style::glyph_button(t, color))
             .on_press_maybe(on_press),
         hint.into(),
@@ -834,16 +837,26 @@ pub fn side_panel<'a, M: 'a>(
         .into()
 }
 
-/// A toolbar button: like [`text_button`], but resting unfilled in the
-/// modern look so a row of them stays calm. Never wraps: its bar keeps its
-/// height in a narrow window.
-pub fn toolbar_button<'a, M: Clone + 'a>(
+/// A ghost button, for bars, headers and rows: like [`text_button`] (the
+/// secondary one) but unfilled until hovered, so a row of them stays calm.
+/// Never wraps: its bar keeps its height in a narrow window.
+pub fn ghost_button<'a, M: Clone + 'a>(
     t: &'a Tokens,
     label: &str,
     shortcut: Option<&str>,
     on_press: Option<M>,
 ) -> Element<'a, M> {
-    let color = t.accent();
+    ghost_button_with_color(t, label, shortcut, t.accent(), on_press)
+}
+
+/// A ghost button with a semantic color chosen by the caller.
+pub fn ghost_button_with_color<'a, M: Clone + 'a>(
+    t: &'a Tokens,
+    label: &str,
+    shortcut: Option<&str>,
+    color: Color,
+    on_press: Option<M>,
+) -> Element<'a, M> {
     let shown = icon_color(t, color, on_press.is_some());
     button(button_label(
         t,

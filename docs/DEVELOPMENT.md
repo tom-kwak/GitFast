@@ -98,7 +98,7 @@ git 실행은 모두 `GitRunner`를 거칩니다(로그, 취소, 진행률, 에�
    | 여러 줄 입력칸 | `widgets::text_area`(되돌리기, 단어·줄 지우기 포함). iced `text_editor`를 직접 쓰지 않습니다 |
    | 한 줄 입력칸 | `text_input`을 `widgets::withhold`로 감쌉니다. 감싸지 않으면 ⌘Z가 `z`를 입력합니다 |
    | 문자 아이콘(`⇣ pull`, `▾`) | `widgets::label` / `icon_text` / `glyph`. Look에 따라 선 아이콘이 됩니다(`widgets/icon.rs`) |
-   | 버튼 | `text_button` / `danger_button` / `icon_button`, 화면의 주 동작 하나는 `primary_button`, diff 줄 안은 `inline_button`, 툴바·탭 바·상태줄은 `toolbar_button` |
+   | 버튼 | 화면의 주 동작 하나는 `primary_button`, 다이얼로그·카드·배너의 동작은 `text_button`(secondary), 바·패널 헤더·목록 행의 동작은 `ghost_button`, 파괴 동작은 `danger_button`, diff 줄 안은 `inline_button`(ghost), 아이콘만 있으면 `icon_button`(24px, `Tokens::icon_button_side`) |
    | 이름으로 시작하는 버튼(브랜치, 서버) | `named_button`. 다른 버튼은 Studio에서 첫 글자가 대문자가 됩니다 |
    | 설정 페이지의 항목 | `features/settings_view/parts.rs`의 `card`·`setting`(제목·설명 왼쪽, 컨트롤 오른쪽), 켜고 끄기는 `switch`, 몇 가지 중 하나는 `segments`. 상태를 `On`/`Off` 버튼 라벨로 쓰지 않습니다. 설명 글은 `widgets::dim`이 아니라 `parts::desc`(더 진하고 줄 간격이 넓음). 행을 추가·개명하면 설정 검색의 `search.rs` `entries`도 고칩니다. 문구는 내부 용어(hook, MCP, scrollback) 대신 사용자에게 일어나는 일로 씁니다 |
    | 끌 수 있는 확인창 | 새 `Confirm::change` 키는 `app/dialogs.rs` `confirm_label`에 이름을 넣습니다(Settings와 `:confirm`이 보여 줌) |

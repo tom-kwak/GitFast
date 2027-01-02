@@ -1159,7 +1159,7 @@ fn jira<'a>(
                 .spacing(scale::XXS);
             let buttons = row![
                 widgets::text_button(t, "Edit Jira links", None, Some(Message::EditJira)),
-                widgets::text_button(t, "Disable Jira links", None, Some(Message::DisableJira)),
+                widgets::danger_button(t, "Disable Jira links", Some(Message::DisableJira)),
             ]
             .spacing(scale::M);
             setting(t, "ticket links", Some(about.into()), Some(buttons.into()))
@@ -1676,7 +1676,7 @@ fn key_row<'a>(
             .style(style::text_button(t, t.accent()))
             .on_press(Message::ChangeKey(action));
         let reset =
-            moved.then(|| widgets::text_button(t, "Reset", None, Some(Message::ResetKey(action))));
+            moved.then(|| widgets::ghost_button(t, "Reset", None, Some(Message::ResetKey(action))));
         row![]
             .push(reset)
             .push(widgets::tip(t, key, "change".into()))
