@@ -1288,8 +1288,13 @@ impl State {
             )
         };
         row![
-            layout(false, "inline", "removed and added lines in one column"),
-            layout(true, "side by side", "the old file beside the new one"),
+            widgets::segmented(
+                t,
+                [
+                    layout(false, "inline", "removed and added lines in one column"),
+                    layout(true, "side by side", "the old file beside the new one"),
+                ]
+            ),
             dim(t, "s").size(t.small()),
         ]
         .spacing(space::XS)

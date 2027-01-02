@@ -943,13 +943,7 @@ impl Feature for State {
             let state = if on { "on" } else { "off" };
             widgets::tip(
                 t,
-                widgets::ghost_button_with_color(
-                    t,
-                    label,
-                    None,
-                    if on { accent } else { t.dim },
-                    Some(Message::Toggle(which)),
-                ),
+                widgets::toggle_button(t, label, None, on, Some(Message::Toggle(which))),
                 format!("{what}: {state}  {key}"),
             )
         };

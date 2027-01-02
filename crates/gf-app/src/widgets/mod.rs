@@ -872,6 +872,89 @@ pub fn ghost_button_with_color<'a, M: Clone + 'a>(
     .into()
 }
 
+/// A checkbox and its words, for a choice in a form or a filter. Settings
+/// that take effect on their own are switches instead.
+pub fn check<'a, M: Clone + 'a>(
+    t: &'a Tokens,
+    label: &str,
+    checked: bool,
+    on_press: Option<M>,
+) -> Element<'a, M> {
+    let side = (t.font_size + 2.0).round();
+    let mark = checked.then(|| glyph(t, "✓", t.bg));
+    let boxed = container(mark.unwrap_or_else(|| iced::widget::space().into()))
+        .center_x(side)
+        .center_y(side)
+        .style(style::check_box(t, checked));
+    // A screen test reads the state from the mark.
+    let boxed = named(boxed.into(), if checked { "■" } else { "□" }, side);
+    button(
+        row![boxed, mono(t, t.action(label))]
+            .spacing(space::S)
+            .align_y(iced::Alignment::Center),
+    )
+    .padding(t.pad(1.0, space::XS))
+    .style(style::quiet_button(t, t.fg))
+    .on_press_maybe(on_press)
+    .into()
+}
+
+/// A button that stays lit while what it turns on is on (a search option,
+/// blame).
+pub fn toggle_button<'a, M: Clone + 'a>(
+    t: &'a Tokens,
+    label: &str,
+    shortcut: Option<&str>,
+    on: bool,
+    on_press: Option<M>,
+) -> Element<'a, M> {
+    let color = if on { t.fg } else { t.dim };
+    button(button_label(
+        t,
+        &t.action(label),
+        shortcut,
+        color,
+        text::Wrapping::None,
+    ))
+    .padding(t.look.button_padding)
+    .style(style::mode_toggle(t, on))
+    .on_press_maybe(on_press)
+    .into()
+}
+
+/// The track around a few [`style::segment_button`]s of which one is chosen.
+pub fn segmented<'a, M: 'a>(
+    t: &'a Tokens,
+    choices: impl IntoIterator<Item = Element<'a, M>>,
+) -> Element<'a, M> {
+    container(iced::widget::Row::with_children(choices).spacing(space::XXS))
+        .padding(space::XXS)
+        .style(style::segment_track(t))
+        .into()
+}
+
+/// A tab that switches what a view shows: `content` with a line of `accent`
+/// under it while it is the one shown. The line takes no room of its own.
+pub fn underlined<'a, M: 'a>(
+    content: impl Into<Element<'a, M>>,
+    accent: Color,
+    selected: bool,
+) -> Element<'a, M> {
+    let content = content.into();
+    if !selected {
+        return content;
+    }
+    let line = container(iced::widget::space().width(Length::Fill).height(2))
+        .style(move |_: &iced::Theme| container::Style::default().background(accent));
+    iced::widget::stack![
+        content,
+        container(line)
+            .align_bottom(Length::Fill)
+            .width(Length::Fill)
+    ]
+    .into()
+}
+
 /// [`panel_with_action`] with a colored border and title and no control,
 /// e.g. `━ LOCAL CHANGES`.
 pub fn accent_panel<'a, M: 'a>(

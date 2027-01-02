@@ -34,7 +34,8 @@
 | A5 제목 크기 | 적용(`title_size`, `heading_size`, `display_size`). markdown 제목 단계는 그대로 |
 | 이름: `code_tab` → `segment_button`, `widgets::segment` → `status_item` | 적용 |
 | A6 버튼 강조(primary·secondary·ghost·danger) | 적용 |
-| A4 행 높이, A7 켜고 끄기, A8 탭·segmented, A9–A12 | 남음. 클릭 대상·스크롤 계산·화면 구성이 바뀜 |
+| A7 켜고 끄기, A8 탭·segmented | 적용. 저장소 탭과 파일 탭(닫는 문서 탭)은 채운 모양 그대로 |
+| A4 행 높이, A9–A12 | 남음. 클릭 대상·스크롤 계산·화면 구성이 바뀜 |
 | `widgets::mono` → `body` | 남음. 다른 워크트리와 충돌이 크므로 한가할 때 따로 |
 | 아이콘 버튼 24px | 적용 |
 | 테마 이름 Default·Indigo·Warm, 색과 모서리(둥근/각진) 분리 | 적용. 설정 키는 그대로. `[ OK ]` 괄호와 대문자 제목은 없어짐 |

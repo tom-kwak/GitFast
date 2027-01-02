@@ -149,14 +149,14 @@ pub fn change_count(t: &Tokens, selected: bool) -> impl Fn(&Theme) -> container:
     }
 }
 
-/// The staged checkbox uses the same accent colors as the change list.
+/// The staged checkbox, drawn as [`check_box`] draws the others.
 pub fn staged_checkbox(t: &Tokens) -> impl Fn(&Theme, checkbox::Status) -> checkbox::Style + '_ {
     move |_, status| {
         let color = match status {
-            checkbox::Status::Active { is_checked: true } => t.added(),
+            checkbox::Status::Active { is_checked: true } => t.accent(),
             checkbox::Status::Hovered { .. } => t.accent(),
             checkbox::Status::Disabled { .. } => t.border,
-            checkbox::Status::Active { is_checked: false } => t.dim,
+            checkbox::Status::Active { is_checked: false } => t.control_outline(),
         };
         let checked = matches!(
             status,
@@ -177,6 +177,46 @@ pub fn staged_checkbox(t: &Tokens) -> impl Fn(&Theme, checkbox::Status) -> check
                 ..square(color, 1.0)
             },
             text_color: None,
+        }
+    }
+}
+
+/// The box of [`crate::widgets::check`].
+pub fn check_box(t: &Tokens, checked: bool) -> impl Fn(&Theme) -> container::Style + '_ {
+    let color = if checked {
+        t.accent()
+    } else {
+        t.control_outline()
+    };
+    move |_| container::Style {
+        background: Some(Background::Color(if checked { color } else { t.bg })),
+        border: Border {
+            radius: t.look.control_radius.min(3.0).into(),
+            ..square(color, 1.0)
+        },
+        ..container::Style::default()
+    }
+}
+
+/// The track a segmented control's choices sit in.
+pub fn segment_track(t: &Tokens) -> impl Fn(&Theme) -> container::Style + '_ {
+    move |_| container::Style {
+        background: Some(Background::Color(tint(t.bg, t.fg, 0.04))),
+        border: control_border(t, t.border, 1.0),
+        ..container::Style::default()
+    }
+}
+
+/// A tab that switches a view: no fill until hovered, its words bright while
+/// it is shown ([`crate::widgets::underlined`] draws the line).
+pub fn view_tab(t: &Tokens, active: bool) -> impl Fn(&Theme, button::Status) -> button::Style + '_ {
+    move |_, status| {
+        let hovered = matches!(status, button::Status::Hovered | button::Status::Pressed);
+        button::Style {
+            background: hovered.then(|| Background::Color(hover_color(t, t.selection))),
+            text_color: if active || hovered { t.fg } else { t.dim },
+            border: control_border(t, Color::TRANSPARENT, 0.0),
+            ..button::Style::default()
         }
     }
 }

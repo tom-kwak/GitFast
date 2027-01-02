@@ -778,11 +778,10 @@ impl State {
     }
 
     fn written<'a>(&'a self, t: &'a Tokens, col: Column<'a, Message>) -> Column<'a, Message> {
-        let check = format!("{} Save as role", if self.keep { "■" } else { "□" });
         let col = col.push(row![ring(
             t,
             self.focus == Control::Keep,
-            widgets::text_button(t, &check, None, Some(Message::Keep)),
+            widgets::check(t, "Save as role", self.keep, Some(Message::Keep)),
         )]);
         if !self.keep {
             return col;

@@ -228,18 +228,18 @@ impl State {
 
     /// The header's Blame toggle.
     pub(super) fn blame_button<'a>(&self, t: &'a Tokens) -> Element<'a, Message> {
-        let (color, hint) = if self.blame.shown {
-            (t.accent(), "Hide blame")
+        let hint = if self.blame.shown {
+            "Hide blame"
         } else {
-            (t.dim, "Show who last changed each line")
+            "Show who last changed each line"
         };
         widgets::tip(
             t,
-            widgets::ghost_button_with_color(
+            widgets::toggle_button(
                 t,
                 "Blame",
                 Some("⌥⌘B"),
-                color,
+                self.blame.shown,
                 Some(Message::ToggleBlame),
             ),
             hint.into(),

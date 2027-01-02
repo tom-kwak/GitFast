@@ -224,8 +224,8 @@ impl State {
             widgets::text_button(t, label, None, press)
         });
         column![
-            row(states).spacing(scale::XXS),
-            row(scopes).spacing(scale::XXS),
+            widgets::segmented(t, states),
+            widgets::segmented(t, scopes),
             search,
             container(list).height(Length::Fill),
             more,
@@ -426,21 +426,20 @@ impl State {
         };
         let count = count.map(|count| {
             let count = mono(t, count).size(t.small()).wrapping(Wrapping::None);
-            // On the filled tab only its own text color can be read.
-            if selected { count } else { count.color(color) }
+            count.color(color)
         });
         let label = mono(t, t.action(section.label()))
             .size(t.small())
             .wrapping(Wrapping::None);
-        button(
+        let tab = button(
             row![label, count]
                 .spacing(t.char_width())
                 .align_y(iced::Alignment::Center),
         )
         .padding(t.pad(1.0, 6.0))
-        .style(style::segment_button(t, t.accent(), selected))
-        .on_press(Message::Section(section))
-        .into()
+        .style(style::view_tab(t, selected))
+        .on_press(Message::Section(section));
+        widgets::underlined(tab, t.accent(), selected)
     }
 
     /// The open section, except for a diff that is ready: the app draws it.

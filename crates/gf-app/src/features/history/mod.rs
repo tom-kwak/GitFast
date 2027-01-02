@@ -1352,16 +1352,8 @@ impl State {
                 Some(Message::BackToHead),
             ));
         } else {
-            toolbar = toolbar.push(widgets::ghost_button(
-                t,
-                if all {
-                    "■ all branches"
-                } else {
-                    "□ all branches"
-                },
-                None,
-                Some(Message::ToggleAllBranches),
-            ));
+            let flip = Some(Message::ToggleAllBranches);
+            toolbar = toolbar.push(widgets::check(t, "all branches", all, flip));
         }
         if self.search.is_none() && self.file_revision.is_none() {
             toolbar = toolbar.push(widgets::tip(
