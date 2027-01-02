@@ -664,7 +664,7 @@ fn page_or(limit: usize) -> usize {
 
 /// Row height for the list: one line of text plus padding.
 fn row_height(t: &Tokens) -> f32 {
-    t.row(1.7)
+    t.row_height()
 }
 
 /// The color of a badge.

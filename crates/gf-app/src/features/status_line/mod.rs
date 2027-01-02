@@ -416,10 +416,11 @@ pub fn view<'a, M: Clone + 'a>(
                 .wrapping(Wrapping::None)
                 .into();
         }
-        buttons = buttons.push(widgets::ghost_button(
+        buttons = buttons.push(widgets::inline_button_maybe(
             t,
             "cancel",
             Some("Esc"),
+            t.accent(),
             Some(r.on_cancel),
         ));
     } else if let Some((frame, target)) = busy {
@@ -485,12 +486,12 @@ pub fn view<'a, M: Clone + 'a>(
                 row![
                     widgets::tip_top(
                         t,
-                        widgets::ghost_button(t, glyph, Some(key), Some(on)),
+                        widgets::inline_button_maybe(t, glyph, Some(key), t.accent(), Some(on)),
                         format!("{verb} \"{label}\" (also `:{verb}`)"),
                     ),
                     widgets::tip_top(
                         t,
-                        widgets::ghost_button(t, "▾", None, Some(on_list)),
+                        widgets::inline_button(t, "▾", t.accent(), on_list),
                         "undo history — go back several steps (also `:undo list`)".into(),
                     ),
                 ]

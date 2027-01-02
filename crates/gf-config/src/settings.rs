@@ -64,6 +64,17 @@ pub struct AppearanceSettings {
     /// How round panels and controls are; `None` is the theme's own.
     #[serde(skip_serializing_if = "Option::is_none")]
     pub corners: Option<Corners>,
+    /// How much room rows and controls take.
+    pub density: Density,
+}
+
+/// The heights and spacing of the window.
+#[derive(Debug, Clone, Copy, Default, PartialEq, Eq, Serialize, Deserialize)]
+#[serde(rename_all = "lowercase")]
+pub enum Density {
+    #[default]
+    Comfortable,
+    Compact,
 }
 
 /// The shape of panels and controls, chosen apart from the colors.
@@ -80,6 +91,7 @@ impl Default for AppearanceSettings {
             theme: "studio".into(),
             font_size: 13,
             corners: None,
+            density: Density::Comfortable,
         }
     }
 }

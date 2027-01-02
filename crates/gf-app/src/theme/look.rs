@@ -44,6 +44,8 @@ pub fn action_case(look: &Look, label: &str) -> String {
 /// The shape side of a theme.
 #[derive(Debug, Clone, Copy, PartialEq)]
 pub struct Look {
+    /// Rows and controls are lower and closer together.
+    pub compact: bool,
     /// Corner radius of floating boxes: dialogs, popups, tooltips, inputs.
     pub radius: f32,
     /// Corner radius of buttons, tabs, list rows and badges.
@@ -98,6 +100,7 @@ impl Look {
     /// Square corners, bracketed text buttons, everything monospace
     /// (docs/DEVELOPMENT.md §4-2).
     pub const TERMINAL: Self = Self {
+        compact: false,
         radius: 0.0,
         control_radius: 0.0,
         bracketed_labels: true,
@@ -132,6 +135,7 @@ impl Look {
     /// Rounded corners, soft filled buttons, pill badges and
     /// line icons, in monospace text.
     pub const MODERN: Self = Self {
+        compact: false,
         radius: 8.0,
         control_radius: 5.0,
         bracketed_labels: false,
@@ -166,6 +170,7 @@ impl Look {
     /// A desktop app rather than a terminal: proportional text, line
     /// icons, gray controls and roomy cards on one window surface.
     pub const STUDIO: Self = Self {
+        compact: false,
         radius: 12.0,
         control_radius: 7.0,
         bracketed_labels: false,

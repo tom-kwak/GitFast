@@ -319,7 +319,7 @@ pub const REFS_FILTER_ID: &str = "gf-refs-filter";
 const LIST_ID: &str = "gf-refs";
 
 fn row_height(t: &Tokens) -> f32 {
-    t.row(1.8)
+    t.row_height()
 }
 
 /// Gap between a header's `▾` and its label.

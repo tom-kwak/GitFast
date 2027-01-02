@@ -136,7 +136,7 @@ pub fn width(t: &Tokens) -> f32 {
 }
 
 fn row_height(t: &Tokens) -> f32 {
-    t.row(1.7)
+    t.row_height()
 }
 
 fn line<'a>(t: &'a Tokens, row: &Row, selected: bool, here: bool) -> Element<'a, Message> {

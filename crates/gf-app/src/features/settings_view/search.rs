@@ -31,6 +31,7 @@ pub fn entries(section: Section) -> &'static [(&'static str, &'static str)] {
             ("light or dark", "mode system color"),
             ("theme", "style color studio mono classic"),
             ("corners", "shape rounded square radius"),
+            ("density", "compact comfortable spacing height"),
             ("text size", "font zoom"),
         ],
         Section::Keyboard => &[],

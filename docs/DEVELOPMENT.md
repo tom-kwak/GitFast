@@ -100,6 +100,7 @@ git 실행은 모두 `GitRunner`를 거칩니다(로그, 취소, 진행률, 에�
    | 문자 아이콘(`⇣ pull`, `▾`) | `widgets::label` / `icon_text` / `glyph`. Look에 따라 선 아이콘이 됩니다(`widgets/icon.rs`) |
    | 버튼 | 화면의 주 동작 하나는 `primary_button`, 다이얼로그·카드·배너의 동작은 `text_button`(secondary), 바·패널 헤더·목록 행의 동작은 `ghost_button`, 파괴 동작은 `danger_button`, diff 줄 안은 `inline_button`(ghost), 아이콘만 있으면 `icon_button`(24px, `Tokens::icon_button_side`) |
    | 이름으로 시작하는 버튼(브랜치, 서버) | `named_button`. 다른 버튼은 Studio에서 첫 글자가 대문자가 됩니다 |
+   | 높이 | 버튼·입력·탭·패널 헤더는 `Tokens::control_height`(28/compact 26), 한 줄 목록 행은 `row_height`(26/24). 여러 줄 행만 `t.row(배율)`. 상태줄 안의 버튼은 줄이 커지지 않게 `inline_button` |
    | 켜고 끄기·고르기 | 폼·필터의 선택은 `check`, 설정의 즉시 적용은 `switch`, 2–4개 중 하나는 `segmented`, 화면 전환 탭은 `style::view_tab` + `underlined`, 켜 두는 옵션(검색 옵션, blame)은 `toggle_button`. `■`/`□` 글자를 라벨에 붙이지 않습니다. 저장소·파일처럼 닫는 문서 탭은 `style::tab`/`segment_button` |
    | 설정 페이지의 항목 | `features/settings_view/parts.rs`의 `card`·`setting`(제목·설명 왼쪽, 컨트롤 오른쪽), 켜고 끄기는 `switch`, 몇 가지 중 하나는 `segments`. 상태를 `On`/`Off` 버튼 라벨로 쓰지 않습니다. 설명 글은 `widgets::dim`이 아니라 `parts::desc`(더 진하고 줄 간격이 넓음). 행을 추가·개명하면 설정 검색의 `search.rs` `entries`도 고칩니다. 문구는 내부 용어(hook, MCP, scrollback) 대신 사용자에게 일어나는 일로 씁니다 |
    | 끌 수 있는 확인창 | 새 `Confirm::change` 키는 `app/dialogs.rs` `confirm_label`에 이름을 넣습니다(Settings와 `:confirm`이 보여 줌) |
@@ -161,6 +162,7 @@ git 실행은 모두 `GitRunner`를 거칩니다(로그, 취소, 진행률, 에�
 | Indigo | `modern*` | 둥근 |
 | Warm | `system`, `dark`, `light` | 각진 |
 
+- 밀도(`appearance.density`: comfortable 기본, compact)는 테마와 무관하게 높이와 여백만 바꿉니다.
 - 설정 키는 예전 이름 그대로입니다(저장된 설정 호환). `appearance.corners`가 없으면 위의 기본 모서리를 씁니다.
 - 접미사 없는 이름은 OS 밝기를 따릅니다.
 - 상태색의 의미는 모든 테마에서 같습니다: 추가=green, 삭제=red, 브랜치=cyan, 태그=yellow, HEAD=magenta.

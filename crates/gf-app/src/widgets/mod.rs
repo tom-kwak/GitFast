@@ -756,11 +756,7 @@ pub fn panel_title<'a>(t: &Tokens, title: &str, accent: Option<Color>) -> Text<'
 /// gives those room, so the titles of panels side by side are level whatever
 /// controls they have.
 fn header_height(t: &Tokens) -> Length {
-    if t.look.neutral_controls {
-        Length::Fixed((t.font_size * 1.9).round())
-    } else {
-        Length::Shrink
-    }
+    Length::Fixed(t.control_height())
 }
 
 /// A titled, bordered panel: `─ TITLE ─────` header over its content,

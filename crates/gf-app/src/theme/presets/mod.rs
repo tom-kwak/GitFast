@@ -195,6 +195,7 @@ pub fn themed(name: &str, appearance: &AppearanceSettings, system_dark: bool) ->
     };
     tokens
         .with_font_size(appearance.font_size)
+        .with_density(appearance.density)
         .with_corners(appearance.corners.unwrap_or(own))
 }
 
@@ -302,5 +303,20 @@ mod tests {
                 }
             }
         }
+    }
+    #[test]
+    fn density_sets_the_heights_and_follows_the_text_size() {
+        let mut appearance = AppearanceSettings::default();
+        let roomy = themed("studio-dark", &appearance, true);
+        assert_eq!((roomy.control_height(), roomy.row_height()), (28.0, 26.0));
+        appearance.density = gf_config::Density::Compact;
+        let tight = themed("studio-dark", &appearance, true);
+        assert_eq!((tight.control_height(), tight.row_height()), (26.0, 24.0));
+        assert!(tight.look.panel_padding.top < roomy.look.panel_padding.top);
+        // A row still holds an icon button.
+        assert!(tight.row_height() >= tight.icon_button_side());
+        appearance.font_size = 20;
+        let large = themed("studio-dark", &appearance, true);
+        assert_eq!(large.control_height(), 33.0);
     }
 }

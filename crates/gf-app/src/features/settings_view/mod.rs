@@ -544,6 +544,7 @@ pub enum Message {
     DisableJira,
     SetTheme(&'static str),
     SetCorners(gf_config::Corners),
+    SetDensity(gf_config::Density),
     /// Font size one step smaller (`-1`) or larger (`1`).
     FontSize(i8),
     /// Open the log-in dialog with the current repository's host if available.

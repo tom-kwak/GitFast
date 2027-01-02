@@ -19,7 +19,7 @@ pub(super) fn original_name(file: &FileDiff) -> Option<&OsStr> {
 }
 
 fn row_height(t: &Tokens) -> f32 {
-    t.row(1.7)
+    t.row_height()
 }
 
 impl State {

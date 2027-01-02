@@ -1,7 +1,7 @@
 //! Theme selection with miniature previews of the repository view.
 
 use crate::theme::space as scale;
-use gf_config::{AppearanceSettings, Corners};
+use gf_config::{AppearanceSettings, Corners, Density};
 use iced::widget::{Row, button, column, container, row, space};
 use iced::{Alignment, Color, Element, Length, border};
 
@@ -53,6 +53,14 @@ pub(super) fn view<'a>(
     );
     let corners = [("Rounded", Corners::Rounded), ("Square", Corners::Square)]
         .map(|(name, corners)| (name, t.corners() == corners, Message::SetCorners(corners)));
+    let densities = [
+        ("Comfortable", Density::Comfortable),
+        ("Compact", Density::Compact),
+    ]
+    .map(|(name, density)| {
+        let current = appearance.density == density;
+        (name, current, Message::SetDensity(density))
+    });
     column![
         heading(t, "APPEARANCE", None, None),
         card(t, None, vec![mode_row]),
@@ -67,6 +75,7 @@ pub(super) fn view<'a>(
             None,
             vec![
                 setting(t, "corners", None, Some(segments(t, corners))),
+                setting(t, "density", None, Some(segments(t, densities))),
                 setting(t, "text size", None, Some(font.into())),
             ]
         ),

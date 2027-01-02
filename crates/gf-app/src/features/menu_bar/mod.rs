@@ -243,7 +243,7 @@ fn inset(t: &Tokens) -> f32 {
 }
 
 pub fn height(t: &Tokens) -> f32 {
-    t.row(1.7)
+    t.row_height()
 }
 
 /// Where the menu of title `i` opens: right under it.

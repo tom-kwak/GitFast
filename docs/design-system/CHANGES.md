@@ -35,11 +35,12 @@
 | 이름: `code_tab` → `segment_button`, `widgets::segment` → `status_item` | 적용 |
 | A6 버튼 강조(primary·secondary·ghost·danger) | 적용 |
 | A7 켜고 끄기, A8 탭·segmented | 적용. 저장소 탭과 파일 탭(닫는 문서 탭)은 채운 모양 그대로 |
-| A4 행 높이, A9–A12 | 남음. 클릭 대상·스크롤 계산·화면 구성이 바뀜 |
+| A4 행 높이 | 적용(`control_height`, `row_height`). 여러 줄 행·코드 줄은 `t.row()` 그대로 |
+| A9–A12 | 남음. 클릭 대상·스크롤 계산·화면 구성이 바뀜 |
 | `widgets::mono` → `body` | 남음. 다른 워크트리와 충돌이 크므로 한가할 때 따로 |
 | 아이콘 버튼 24px | 적용 |
 | 테마 이름 Default·Indigo·Warm, 색과 모서리(둥근/각진) 분리 | 적용. 설정 키는 그대로. `[ OK ]` 괄호와 대문자 제목은 없어짐 |
-| 밀도(comfortable/compact) | 남음. 지금은 모든 테마가 Studio 여백 |
+| 밀도(comfortable/compact) | 적용. Settings → Appearance |
 | 안 쓰는 `Look::MODERN`·`TERMINAL`과 플래그 제거 | 남음 |
 
 ## C. 문서

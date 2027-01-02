@@ -757,7 +757,7 @@ fn folder_area<'a>(row: Element<'a, Message>, path: &Path, label: &Path) -> Elem
 }
 
 fn row_height(t: &Tokens) -> f32 {
-    t.row(1.7)
+    t.row_height()
 }
 
 /// What is in the unfolded ones of the ignored `folders`.

@@ -11,7 +11,7 @@ mod presets;
 pub mod space;
 pub mod style;
 
-use gf_config::Corners;
+use gf_config::{Corners, Density};
 use iced::Color;
 use iced::theme::Palette;
 
@@ -32,6 +32,9 @@ pub struct Ansi {
     pub cyan: Color,
     pub white: Color,
 }
+
+/// A line of text is this much taller than its size (iced's default).
+const LINE_HEIGHT: f32 = 1.3;
 
 #[derive(Debug, Clone, PartialEq)]
 pub struct Tokens {
@@ -86,6 +89,48 @@ impl Tokens {
         } else {
             Corners::Square
         }
+    }
+
+    /// The same theme with this much room. Call it after
+    /// [`Self::with_font_size`]: a button's padding follows the size.
+    pub fn with_density(mut self, density: Density) -> Self {
+        let studio = Look::STUDIO;
+        let compact = density == Density::Compact;
+        self.look.compact = compact;
+        (self.look.row_scale, self.look.extra_padding) = if compact {
+            (1.1, [1.0, 1.0])
+        } else {
+            (studio.row_scale, studio.extra_padding)
+        };
+        (self.look.extra_gap, self.look.window_padding) = if compact {
+            (1.0, 4.0)
+        } else {
+            (studio.extra_gap, studio.window_padding)
+        };
+        self.look.panel_padding = if compact {
+            [space::S, space::M].into()
+        } else {
+            studio.panel_padding
+        };
+        // Room above and below one line of text, up to the control's height.
+        let y = ((self.control_height() - self.font_size * LINE_HEIGHT) / 2.0).max(0.0);
+        let x = if compact {
+            space::M
+        } else {
+            studio.button_padding.left
+        };
+        self.look.button_padding = [y, x].into();
+        self
+    }
+
+    /// Height of a button, a field or a tab: 28 at the base size, 26 compact.
+    pub fn control_height(&self) -> f32 {
+        self.font_size + if self.look.compact { 13.0 } else { 15.0 }
+    }
+
+    /// Height of a one-line list row: 26 at the base size, 24 compact.
+    pub fn row_height(&self) -> f32 {
+        self.font_size + if self.look.compact { 11.0 } else { 13.0 }
     }
 
     // Semantic roles, so the meaning of a color is decided here only.

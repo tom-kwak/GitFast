@@ -1,8 +1,8 @@
 //! Routes the settings screen and prompt to the app's shared preferences,
 //! and logs in to / out of git servers (ACCOUNTS).
 
-use gf_config::Corners;
 use gf_config::DEFAULT_CLONE_ROOT;
+use gf_config::{Corners, Density};
 use gf_git::ops::credential::{self, Login};
 use gf_hosting::{Account, ProviderKind};
 use iced::advanced::widget::operation::focusable;
@@ -381,6 +381,10 @@ impl App {
                 self.set_corners(corners);
                 Task::none()
             }
+            M::SetDensity(density) => {
+                self.set_density(density);
+                Task::none()
+            }
             M::FontSize(step) => {
                 self.step_font_size(step);
                 Task::none()
@@ -637,6 +641,17 @@ impl App {
             Corners::Square => "square",
         };
         self.flash(NoteKind::Info, format!("corners: {name}"));
+        self.save_settings();
+    }
+
+    fn set_density(&mut self, density: Density) {
+        self.settings.appearance.density = density;
+        self.retheme();
+        let name = match density {
+            Density::Comfortable => "comfortable",
+            Density::Compact => "compact",
+        };
+        self.flash(NoteKind::Info, format!("density: {name}"));
         self.save_settings();
     }
 
