@@ -330,7 +330,7 @@ impl<M: Clone> State<M> {
         self.bar
     }
 
-    #[cfg(test)]
+    #[cfg(all(test, unix))]
     pub fn used(&self) -> Vec<Option<Used>> {
         let entries = self.menu.entries.iter();
         entries
