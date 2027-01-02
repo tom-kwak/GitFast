@@ -603,7 +603,7 @@ Another AI agent sent you this through gf. The user lets you answer it with gf's
 
 - 저장은 전역(로컬 DB의 `agent-roles`, 마지막에 고른 에이전트는 `last-agent`)이고 저장소에서 읽지 않습니다. 역할은 `app/roles.rs`만 읽고 씁니다. 세션은 역할의 `id`를 기억하므로 이름을 바꿔도 같은 역할입니다. 다른 gf 창이 저장한 역할은 다시 시작해야 보입니다.
 - 처음부터 있는 역할은 샘플(`gf_agent::role::samples`)이고 직접 쓴 역할처럼 고치고 지웁니다. 읽기 전용으로 되돌리지 않습니다(사용자 결정). 고치기 전에는 저장하지 않고, 고치면 같은 id로 `agent-roles`에, 지우면 id를 `deleted-sample-roles`에 적습니다. 샘플의 id는 바꾸지 않습니다: 고친 것과 지운 것, 세션이 id로 샘플을 가리킵니다. 세션은 받은 지시문 전체를 기억하므로(`Assigned`) 버전 번호를 따로 두지 않습니다. 지시문에 무엇을 적는지는 §13.4에 있습니다.
-- 역할은 Settings `AGENTS`의 `Roles` 탭에서 그 자리에서 읽고 고칩니다(`settings_view/roles.rs`, 앱 쪽은 `app/role_settings.rs`). 다이얼로그로 되돌리지 않습니다: 긴 지시문을 작은 창에서 쓰게 되고, 다른 역할을 보며 쓸 수 없습니다. 에이전트의 하위 설정이므로 별도 섹션으로 떼지 않습니다(사용자 결정). 탭의 `←/→`는 화면에 적지 않고 툴팁에만 둡니다(사용자 결정).
+- 역할은 Settings `AGENTS` 묶음의 `Roles` 섹션에서 그 자리에서 읽고 고칩니다(`settings_view/roles.rs`, 앱 쪽은 `app/role_settings.rs`). 다이얼로그로 되돌리지 않습니다: 긴 지시문을 작은 창에서 쓰게 되고, 다른 역할을 보며 쓸 수 없습니다.
   - 고친 내용은 저장하거나 버릴 때까지 초안으로 남습니다. 다른 역할로 옮기거나 Settings를 닫아도 묻지 않고, 목록의 점과 상태줄로 알립니다. DB에는 쓰지 않으므로 종료할 때는 파일 편집처럼 묻습니다(`App::unsaved_edits`).
   - 저장은 확인 없이 합니다. 되돌리기 기록(`widgets::text_area`)이 저장 뒤에도 남아 ⌘Z로 돌아갈 수 있기 때문입니다. 저장할 때 초안을 새로 만들면 이 전제가 깨집니다.
   - `New Session`의 버튼은 `App::manage_roles`가 받습니다. 설치된 에이전트가 하나도 없으면 `Roles` 대신 `Connections` 탭을 엽니다.

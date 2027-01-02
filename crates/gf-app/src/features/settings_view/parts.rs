@@ -1,12 +1,20 @@
 //! What every settings page is made of: a titled card of rows, each row a
 //! name and what it does at the left and its control at the right.
 
-use iced::widget::{Column, button, column, container, row, space};
+use iced::widget::{Column, Text, button, column, container, row, space};
 use iced::{Alignment, Color, Element, Length, Padding, border};
 
 use super::Message;
 use crate::theme::{Tokens, style};
 use crate::widgets::{self, colored, dim, mono};
+
+/// Text that explains: closer to the text's own color than [`dim`], as
+/// it is read and not just glanced at, with room between its lines.
+pub(super) fn desc<'a>(t: &Tokens, s: impl iced::widget::text::IntoFragment<'a>) -> Text<'a> {
+    dim(t, s)
+        .color(style::tint(t.dim, t.fg, 0.35))
+        .line_height(1.4)
+}
 
 /// A page's title with a note and an action at its right end.
 pub(super) fn heading<'a>(
@@ -15,10 +23,11 @@ pub(super) fn heading<'a>(
     note: Option<String>,
     action: Option<Element<'a, Message>>,
 ) -> Element<'a, Message> {
-    let mut line = row![widgets::panel_title(t, title, None)]
-        .spacing(10)
-        .align_y(Alignment::Center);
-    line = line.push(note.map(|note| dim(t, note)));
+    let title = widgets::panel_title(t, title, None)
+        .size((t.font_size * 1.3).round())
+        .font(widgets::title_font(t));
+    let mut line = row![title].spacing(10).align_y(Alignment::Center);
+    line = line.push(note.map(|note| desc(t, note)));
     line.push(space().width(Length::Fill)).push(action).into()
 }
 
@@ -30,10 +39,8 @@ pub(super) fn setting<'a>(
     note: Option<Element<'a, Message>>,
     control: Option<Element<'a, Message>>,
 ) -> Element<'a, Message> {
-    let text = column![mono(t, t.action(name))]
-        .push(note)
-        .spacing(2)
-        .width(Length::Fill);
+    let name = mono(t, t.action(name)).font(widgets::title_font(t));
+    let text = column![name].push(note).spacing(4).width(Length::Fill);
     row![text]
         .push(control)
         .spacing(12)
@@ -56,7 +63,7 @@ pub(super) fn say(t: &Tokens, text: &str) -> String {
 
 /// A [`setting`]'s note in the secondary color.
 pub(super) fn note<'a>(t: &'a Tokens, text: impl Into<String>) -> Option<Element<'a, Message>> {
-    Some(dim(t, say(t, &text.into())).into())
+    Some(desc(t, say(t, &text.into())).into())
 }
 
 /// Rows that belong together, boxed and ruled off from each other, under
@@ -71,7 +78,7 @@ pub(super) fn card<'a>(
         if i > 0 {
             list = list.push(rule(t));
         }
-        list = list.push(container(item).padding(t.pad(5.0, 10.0)));
+        list = list.push(container(item).padding(t.pad(8.0, 12.0)));
     }
     let outline = style::control_border(t, t.border, 1.0);
     let boxed = container(list)

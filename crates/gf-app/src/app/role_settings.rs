@@ -72,11 +72,10 @@ impl App {
             Output::AskDelete { id, name } => {
                 let mut body = vec![
                     format!("Delete the role {name}?"),
-                    "Sessions started with it go on without it where their agent allows that."
-                        .into(),
+                    "Agents already using it continue without it where they can.".into(),
                 ];
                 if role::is_sample(&id) {
-                    body.push("It is one of gf's samples, and does not come back.".into());
+                    body.push("It is one of gf's examples and cannot be brought back.".into());
                 }
                 self.confirm(Confirm::delete(
                     "Delete role",

@@ -5155,7 +5155,7 @@ async fn a_new_worktree_gets_worktreeinclude_files_until_that_is_turned_off() {
     );
 
     let _ = ui.send(Message::Key(Shortcut::Settings)).await;
-    let _ = ui.click("GIT").await;
+    let _ = ui.click("GIT & WORKTREES").await;
     let _ = ui.click("On").await;
     assert!(!ui.app.settings.worktrees.copy_included);
     assert!(ui.shows("[ ]") && ui.shows("Off"));
@@ -6487,7 +6487,7 @@ async fn jira_links_are_opt_in_and_shared_by_worktrees() {
 
     let _ = ui.send(Message::Key(Shortcut::Settings)).await;
     let _ = ui.click("JIRA").await;
-    assert!(ui.shows("Jira links are off for this repository."));
+    assert!(ui.shows("Off: issue keys like PROJ-123"));
     let _ = ui.click("[ Set up Jira links ]").await;
     for (i, text) in ["https://team.atlassian.net", "PROJ, OPS"]
         .into_iter()
@@ -6539,7 +6539,7 @@ async fn jira_links_are_opt_in_and_shared_by_worktrees() {
         dialog::Severity::Delete,
     );
     let _ = ui.send(Message::Dialog(dialog::Message::Submit)).await;
-    assert!(ui.shows("Jira links are off for this repository."));
+    assert!(ui.shows("Off: issue keys like PROJ-123"));
     let saved = Settings::load(&ui.app.paths.settings_file()).expect("saved settings");
     assert!(saved.jira.is_empty());
 }
@@ -6669,7 +6669,7 @@ async fn settings_keys_change_the_theme_without_navigating_the_repository() {
         ui.app.settings_page.section,
         settings_view::Section::Appearance
     );
-    assert!(ui.shows("─ STYLE"));
+    assert!(ui.shows("─ THEME"));
     // From Classic Dark, ← selects Classic, then Mono Light.
     let _ = ui.send(key(Key::Left)).await;
     assert_eq!(ui.app.settings.appearance.theme, "system");
@@ -6678,12 +6678,12 @@ async fn settings_keys_change_the_theme_without_navigating_the_repository() {
     assert_eq!(ui.app.settings.appearance.theme, "modern-light");
     assert_eq!(ui.app.tokens.name, "modern-light");
     assert!(ui.shows("Appearance"));
-    assert!(ui.targets().iter().any(|target| target.label == "Style"));
-    assert!(!ui.shows("─ STYLE"));
+    assert!(ui.targets().iter().any(|target| target.label == "Theme"));
+    assert!(!ui.shows("─ THEME"));
     assert_eq!(ui.app.pane(), active);
-    let _ = ui.send(Message::Key(Shortcut::SelectTab(4))).await;
+    let _ = ui.send(Message::Key(Shortcut::SelectTab(3))).await;
     assert_eq!(ui.app.settings_page.section, settings_view::Section::Editor);
-    assert_eq!(ui.app.active, 0, "⌘5 did not switch tabs");
+    assert_eq!(ui.app.active, 0, "⌘4 did not switch tabs");
 
     let _ = ui.send(Message::Key(Shortcut::Escape)).await;
     assert!(!ui.app.settings_open);
@@ -7218,7 +7218,7 @@ async fn decline_helper(ui: &mut Ui) {
     let title = ui.app.dialog.as_ref().map(|d| d.title.clone());
     assert_eq!(
         title.as_deref(),
-        Some("Let git keep logins?"),
+        Some("Let Git save your logins?"),
         "offers a helper"
     );
     let _ = ui.send(Message::Dialog(dialog::Message::Cancel)).await;
@@ -7959,6 +7959,57 @@ fn installed_git() -> PathBuf {
 }
 
 #[tokio::test]
+async fn the_search_names_settings_as_their_pages_do() {
+    use settings_view::{Message as Page, Section, search};
+    let mut ui = Ui::open_with(|_| {}).await;
+    let _ = ui.send(Message::Key(Shortcut::Settings)).await;
+    for section in [
+        Section::General,
+        Section::Editor,
+        Section::Git,
+        Section::Jira,
+    ] {
+        let _ = ui.send(Message::Settings(Page::Section(section))).await;
+        for (name, _) in search::entries(section) {
+            // Only where the system can notify.
+            if *name == "notify me about AI agents" && !crate::platform::notify::AVAILABLE {
+                continue;
+            }
+            assert!(ui.shows(&ui.app.tokens.action(name)), "{name}");
+        }
+    }
+}
+
+#[tokio::test]
+async fn settings_are_searched_and_a_found_one_opens_its_page() {
+    use settings_view::{Message as Page, Section};
+    let mut ui = Ui::welcome().await;
+    let _ = ui.send(Message::Key(Shortcut::Settings)).await;
+    let _ = ui
+        .send(Message::Settings(Page::Search("scrollback".into())))
+        .await;
+    assert_eq!(ui.app.settings_page.section, Section::Editor);
+    assert!(ui.shows("terminal history") && !ui.shows("GENERAL"));
+
+    // A shortcut narrows KEYBOARD's list to itself.
+    let _ = ui
+        .send(Message::Settings(Page::Search("command log".into())))
+        .await;
+    ui.click("show or hide the command log").await;
+    assert_eq!(ui.app.settings_page.section, Section::Keyboard);
+    assert_eq!(
+        ui.app.settings_page.key_filter,
+        "show or hide the command log"
+    );
+
+    // Esc clears the search first, and only then closes Settings.
+    let _ = ui.send(Message::Key(Shortcut::Escape)).await;
+    assert!(ui.app.settings_open && ui.app.settings_page.search.is_empty());
+    let _ = ui.send(Message::Key(Shortcut::Escape)).await;
+    assert!(!ui.app.settings_open);
+}
+
+#[tokio::test]
 async fn settings_change_the_terminal_scrollback() {
     let mut ui = Ui::welcome().await;
     let _ = ui.send(Message::Key(Shortcut::Settings)).await;
@@ -7973,7 +8024,7 @@ async fn settings_change_the_terminal_scrollback() {
         .await;
     assert_eq!(
         ui.app.dialog.as_ref().map(|d| d.title.as_str()),
-        Some("Terminal scrollback")
+        Some("Terminal history")
     );
     // Out of range: refused in the dialog.
     for typed in ["50", "lots"] {
@@ -7997,10 +8048,7 @@ async fn settings_change_the_terminal_scrollback() {
             settings_view::Message::ToggleOptionAsMeta,
         ))
         .await;
-    assert!(
-        ui.shows("terminal: ⌥ is Meta (⌥B sends ESC b)"),
-        "the flash"
-    );
+    assert!(ui.shows("terminal: ⌥ is now the Meta key"), "the flash");
     assert!(
         gf_config::Settings::load(&ui.app.paths.settings_file())
             .expect("saved")
@@ -8025,14 +8073,14 @@ async fn settings_take_a_git_program_only_once_it_runs() {
             settings_view::Section::Git,
         )))
         .await;
-    assert!(ui.shows("git from PATH"));
+    assert!(ui.shows("ound on your computer"));
 
     let _ = ui
         .send(Message::Settings(settings_view::Message::EditGit))
         .await;
     assert_eq!(
         ui.app.dialog.as_ref().map(|d| d.title.as_str()),
-        Some("Git program")
+        Some("Git gf uses")
     );
     // Not a path: refused in the dialog before anything runs.
     let _ = ui
@@ -8054,7 +8102,7 @@ async fn settings_take_a_git_program_only_once_it_runs() {
         dialog
             .error
             .as_deref()
-            .is_some_and(|e| e.contains("did not run as git")),
+            .is_some_and(|e| e.contains("is not a working Git program")),
         "{:?}",
         dialog.error
     );
@@ -8075,7 +8123,7 @@ async fn settings_take_a_git_program_only_once_it_runs() {
         Some(git.as_path())
     );
     assert!(ui.flash().contains("restart gf"), "{}", ui.flash());
-    assert!(ui.shows("⟳ restart gf to use"));
+    assert!(ui.shows("⟳ restart gf to start using"));
 
     // Emptied: back to git from PATH, which is what runs now.
     let _ = ui
@@ -8086,7 +8134,7 @@ async fn settings_take_a_git_program_only_once_it_runs() {
         .await;
     let _ = ui.send(Message::Dialog(dialog::Message::Submit)).await;
     assert_eq!(ui.app.settings.git.executable, None);
-    assert!(ui.shows("git from PATH"));
+    assert!(ui.shows("ound on your computer"));
 }
 
 #[tokio::test]
@@ -8125,7 +8173,7 @@ async fn a_login_waiting_for_a_credential_helper_is_made_once_one_is_set() {
         .await;
     fill_login(&mut ui, "https://git.example.com", "me", "tok").await;
     let dialog = ui.app.dialog.as_ref().expect("offers a helper");
-    assert_eq!(dialog.title, "Let git keep logins?");
+    assert_eq!(dialog.title, "Let Git save your logins?");
     assert!(
         dialog.confirm_label.ends_with("and log in"),
         "{}",
@@ -8768,8 +8816,8 @@ async fn settings_accounts_show_the_saved_token_and_notice_when_it_is_gone() {
             settings_view::Section::Accounts,
         )))
         .await;
-    assert!(ui.shows("No saved accounts."));
-    assert!(ui.shows("Git's credential helper stores tokens and passwords"));
+    assert!(ui.shows("No accounts yet."));
+    assert!(ui.shows("Git's password manager keeps your tokens"));
     let _ = ui.click("[ + Add account ]").await;
     fill_login(&mut ui, "https://gitlab.example.com", "me", "tok").await;
     assert!(ui.app.dialog.is_none());
@@ -8781,7 +8829,7 @@ async fn settings_accounts_show_the_saved_token_and_notice_when_it_is_gone() {
         "a saved login needs no token page; the log-in dialog offers it"
     );
     assert!(
-        !ui.shows("⚠ No credential helper"),
+        !ui.shows("⚠ Git cannot save logins"),
         "healthy setup needs no warning"
     );
 
@@ -8830,8 +8878,8 @@ async fn settings_allow_two_accounts_on_the_same_host_and_remove_only_the_select
     assert!(ui.shows("personal"));
     assert!(ui.shows("work"));
     // git hands out one of them where a remote names no user: say which.
-    assert!(ui.shows("Git's default login for github.com"));
-    assert!(ui.shows("⚠ Not Git's default for github.com"));
+    assert!(ui.shows("Used by default on github.com"));
+    assert!(ui.shows("⚠ Not used by default on github.com"));
 
     let account = ui.app.settings.accounts[1].clone();
     let _ = ui
@@ -8846,7 +8894,7 @@ async fn settings_allow_two_accounts_on_the_same_host_and_remove_only_the_select
     assert!(saved.contains("personal-token"));
     assert!(!saved.contains("work-token"));
     assert!(
-        !ui.shows("Not Git's default") && !ui.shows("Git's default login"),
+        !ui.shows("Not used by default") && !ui.shows("Used by default"),
         "one account: nothing to choose"
     );
 }
@@ -8871,8 +8919,8 @@ async fn a_login_git_already_has_is_offered_as_an_account() {
             settings_view::Section::Accounts,
         )))
         .await;
-    assert!(ui.shows("─ OTHER HTTPS REMOTES"));
-    assert!(ui.shows("Git already has a login: me"));
+    assert!(ui.shows("─ SERVERS WITHOUT AN ACCOUNT"));
+    assert!(ui.shows("Git is already signed in as me"));
     let _ = ui.click("[ Add to gf ]").await;
     assert_eq!(
         ui.app.settings.accounts,
@@ -8882,7 +8930,7 @@ async fn a_login_git_already_has_is_offered_as_an_account() {
             username: "me".into(),
         }]
     );
-    assert!(!ui.shows("─ OTHER HTTPS REMOTES"), "now an account");
+    assert!(!ui.shows("─ SERVERS WITHOUT AN ACCOUNT"), "now an account");
     assert!(ui.shows("Token saved"));
 }
 
@@ -8905,7 +8953,7 @@ async fn settings_list_servers_the_open_tabs_use_and_log_in_to_one_in_a_click() 
             settings_view::Section::Accounts,
         )))
         .await;
-    assert!(ui.shows("─ OTHER HTTPS REMOTES"));
+    assert!(ui.shows("─ SERVERS WITHOUT AN ACCOUNT"));
     assert!(ui.shows("─ SSH"));
     assert!(ui.shows("github.com"));
     assert!(
@@ -8937,7 +8985,7 @@ async fn settings_list_servers_the_open_tabs_use_and_log_in_to_one_in_a_click() 
         "{}",
         ui.flash()
     );
-    assert!(!ui.shows("─ OTHER HTTPS REMOTES"), "now an account");
+    assert!(!ui.shows("─ SERVERS WITHOUT AN ACCOUNT"), "now an account");
     let repository = ui.app.active_tab().expect("open repository").name();
     assert!(ui.shows(&repository));
     let _ = ui.click("[ Refresh ]").await;
@@ -9143,14 +9191,14 @@ async fn settings_offer_to_set_a_credential_helper_when_git_has_none() {
             settings_view::Section::Accounts,
         )))
         .await;
-    assert!(ui.shows("⚠ No credential helper"));
+    assert!(ui.shows("⚠ Git cannot save logins"));
     let _ = ui.click(&format!("[ Use {name} ]")).await;
     let dialog = ui.app.dialog.as_ref().expect("asks first");
     assert_eq!(dialog.severity, dialog::Severity::Change);
     let _ = ui.send(Message::Dialog(dialog::Message::Submit)).await;
     let written = std::fs::read_to_string(&config).expect("config");
     assert!(written.contains(helper), "{written}");
-    assert!(!ui.shows("⚠ No credential helper"));
+    assert!(!ui.shows("⚠ Git cannot save logins"));
 }
 
 #[tokio::test]
@@ -9190,7 +9238,7 @@ async fn the_credential_helper_is_checked_for_every_server_in_use() {
         )))
         .await;
     assert!(
-        ui.shows("⚠ No credential helper for git.example.com."),
+        ui.shows("⚠ Git cannot save logins for git.example.com yet."),
         "the account's server has one; the remote's does not"
     );
 }
@@ -9208,7 +9256,7 @@ async fn settings_set_and_reset_the_clone_folder() {
     ] {
         let _ = ui.send(Message::Key(Shortcut::Settings)).await;
         let _ = ui.click("GENERAL").await;
-        assert!(ui.shows("default workspace"));
+        assert!(ui.shows("folder for cloned repositories"));
         let change_clone = ui
             .targets()
             .into_iter()
@@ -9217,7 +9265,7 @@ async fn settings_set_and_reset_the_clone_folder() {
         let _ = ui.click_at(&change_clone, mouse::Button::Left).await;
         assert_eq!(
             ui.app.dialog.as_ref().expect("folder dialog").title,
-            "Default workspace"
+            "Folder for cloned repositories"
         );
         let _ = ui
             .send(Message::Dialog(dialog::Message::Field(0, entered)))
@@ -9253,7 +9301,7 @@ async fn settings_change_tools_font_size_and_confirmations_by_clicking() {
     let _ = ui.send(Message::Key(Shortcut::Settings)).await;
 
     let _ = ui.click("EDITOR & TERMINAL").await;
-    assert!(ui.shows("gf terminal · in the worktree’s tab"));
+    assert!(ui.shows("gf's built-in terminal"));
     // None found: the dropdown offers automatic and a command.
     let _ = ui.send(Message::EditorsFound(Vec::new())).await;
     let _ = ui.click("[ none found ▾ ]").await;
@@ -9291,12 +9339,12 @@ async fn settings_change_tools_font_size_and_confirmations_by_clicking() {
     assert!((ui.app.tokens.font_size - f32::from(size + 1)).abs() < f32::EPSILON);
 
     let _ = ui.click("GENERAL").await;
-    assert!(ui.shows("stash pop"));
+    assert!(ui.shows("popping a stash"));
     let _ = ui.click("[ Ask again ]").await;
     assert_eq!(ui.app.settings.confirm.skip, ["stash-pop"]);
     let _ = ui.click("[ Ask again for all ]").await;
     assert!(ui.app.settings.confirm.skip.is_empty());
-    assert!(ui.shows("every change asks first"));
+    assert!(ui.shows("gf asks every time"));
 
     let saved = Settings::load(&ui.app.paths.settings_file()).expect("saved settings");
     assert_eq!(saved.editor.app, "cursor");
@@ -9333,7 +9381,7 @@ async fn the_external_editor_is_picked_from_those_found_and_named_in_menus() {
 
     let _ = ui.send(Message::Key(Shortcut::Settings)).await;
     let _ = ui.click("EDITOR & TERMINAL").await;
-    assert!(ui.shows("automatic · ⌘⇧A opens the repository"));
+    assert!(ui.shows("picked automatically · opens with ⌘⇧A"));
     let _ = ui.click("[ Visual Studio Code ▾ ]").await;
     // It looks again as it drops down (tests find none); the list follows.
     let _ = ui.send(Message::EditorsFound(both)).await;
@@ -9409,7 +9457,7 @@ async fn the_external_editor_is_picked_from_those_found_and_named_in_menus() {
         Some(moved.as_path())
     );
     let note = format!(
-        "at {} · ⌘⇧A opens the repository",
+        "at {} · opens with ⌘⇧A",
         crate::widgets::format::tilde(&moved)
     );
     assert!(ui.shows(&note), "the path is said once it is the user's");
@@ -13335,7 +13383,7 @@ async fn settings_update_the_hook_of_an_older_gf() {
             settings_view::Section::Connections,
         )))
         .await;
-    assert!(ui.shows("hook of an older gf"));
+    assert!(ui.shows("older setup"));
     // Offered only for an agent that is here to use them.
     assert_eq!(ui.app.settings_page.incomplete_agents().count(), 0);
     for row in &mut ui.app.settings_page.agents {
@@ -13343,7 +13391,7 @@ async fn settings_update_the_hook_of_an_older_gf() {
     }
     assert!(ui.shows("update agents"));
 
-    ui.click("Update").await;
+    ui.click("[ Update ]").await;
     assert_eq!(
         ui.app.dialog.as_ref().map(|d| d.title.as_str()),
         Some("Update Claude Code")
@@ -13354,7 +13402,7 @@ async fn settings_update_the_hook_of_an_older_gf() {
         matches!(&state, HookState::Installed(c) if !c.contains("/old/")),
         "{state:?}"
     );
-    assert!(!ui.shows("hook of an older gf") && !ui.shows("update agents"));
+    assert!(!ui.shows("older setup") && !ui.shows("update agents"));
 }
 
 #[tokio::test]
@@ -14898,7 +14946,7 @@ async fn settings_narrow_the_shortcuts_to_what_is_searched_for() {
     let filter = |text: &str| Message::Settings(settings_view::Message::KeyFilter(text.into()));
     let _ = ui.send(filter("command log")).await;
     assert!(ui.shows("show or hide the command log"));
-    assert!(!ui.shows("list all tabs"));
+    assert!(!ui.shows("show all open tabs"));
     let _ = ui.send(filter("no such thing")).await;
-    assert!(ui.shows("No shortcut matches."));
+    assert!(ui.shows("No shortcut matches your search."));
 }

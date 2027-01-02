@@ -76,7 +76,7 @@ fn settings_keep_change_and_delete_a_role() {
     with_ui(async |mut ui| {
         roles_page(&mut ui).await;
         let samples = ui.app.roles().len();
-        assert!(ui.shows("sample") && ui.shows("Delete"));
+        assert!(ui.shows("example") && ui.shows("Delete"));
         ui.click("Duplicate").await;
         role(&mut ui, roles::Message::Name("Tester".into())).await;
         assert!(ui.shows("There is a role called Tester already"));
@@ -120,7 +120,7 @@ fn a_sample_is_changed_and_deleted_for_good() {
         assert_eq!(now[0].instructions, before[0].instructions);
 
         role(&mut ui, roles::Message::Delete).await;
-        assert!(ui.shows("does not come back"));
+        assert!(ui.shows("cannot be brought back"));
         dialog(&mut ui, dialog::Message::Submit).await;
         assert_eq!(ui.app.roles(), before[1..]);
     });
