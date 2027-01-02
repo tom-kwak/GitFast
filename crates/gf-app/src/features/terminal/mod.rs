@@ -3333,7 +3333,7 @@ impl State {
 
     /// Shell `id` shows `session` of agent `key`, as after its first event
     /// (tests).
-    #[cfg(all(test, unix))]
+    #[cfg(test)]
     pub fn show_session(&mut self, id: u64, key: &str, session: &str) {
         let provider = gf_agent::provider::find(key).expect("provider");
         let event = gf_agent::AgentEvent {
