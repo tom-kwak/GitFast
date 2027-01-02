@@ -81,6 +81,10 @@ tokio-stream = { version = "0.1", default-features = false }
 # `src/status.rs`), text kept readable on its background (`src/contrast.rs`), and
 # answers to programs that ask for the colors (OSC 4, 10, 11, 12).
 iced_term = { path = "vendor/iced_term" }
+# iced_winit 0.14.1, which draws the text an input method composes: its cursor is
+# a 1px line. Upstream fills a span as wide as a letter of the monospace font,
+# or the whole Korean syllable (`src/window.rs`).
+iced_winit = { path = "vendor/iced_winit" }
 # Backport rust-windowing/winit#4478 to 0.30.13 for macOS Korean IME.
 # Remove it when the fix ships in a winit release supported by iced.
 winit = { git = "https://github.com/zilhak/winit-ime-fix", rev = "065d1a09cde54e476dd7f611855f00a1a36bbe10" }
