@@ -17,6 +17,7 @@
 //! submit. Apps should not build confirmations by hand: use the app's
 //! shared `confirm` helper so every delete/change asks the same way.
 
+use crate::theme::space as scale;
 use crate::widgets::text_area::{self, TextArea, text_area};
 use iced::widget::{Column, column, container, row, space, text_input};
 use iced::{Color, Element, Length, Padding, Task};
@@ -273,7 +274,9 @@ impl Choice {
         });
         column![
             dim(t, widgets::box_line(t, t.action(&self.label))),
-            iced::widget::Row::with_children(options).spacing(4).wrap()
+            iced::widget::Row::with_children(options)
+                .spacing(scale::XS)
+                .wrap()
         ]
         .into()
     }
@@ -1067,7 +1070,7 @@ impl<P: Clone> Dialog<P> {
                 .on_input(move |v| Message::Field(i, v))
                 .font(widgets::text_font(t))
                 .size(t.font_size)
-                .padding(t.pad(4.0, 4.0))
+                .padding(t.field_pad())
                 .style(style::field_input(t));
             if let Some(id) = FIELD_IDS.get(i) {
                 input = input.id(*id);
@@ -1092,12 +1095,12 @@ impl<P: Clone> Dialog<P> {
                     .clip(true)
                     .style(style::fixed_field(t));
                 row![shown, space().width(Length::Fixed(toggle_width))]
-                    .spacing(2)
+                    .spacing(scale::XXS)
                     .into()
             } else if !offers {
                 if any_toggle {
                     row![input, space().width(Length::Fixed(toggle_width))]
-                        .spacing(2)
+                        .spacing(scale::XXS)
                         .into()
                 } else {
                     input
@@ -1108,7 +1111,7 @@ impl<P: Clone> Dialog<P> {
                     if f.open { "▴" } else { "▾" },
                     t.control(t.accent()),
                 ))
-                .padding(Padding::from([4, 8]))
+                .padding(Padding::from([scale::XS, scale::M]))
                 .width(Length::Fixed(toggle_width))
                 .style(style::glyph_button(t, t.accent()))
                 .on_press(Message::ToggleSuggestions(i));
@@ -1118,7 +1121,7 @@ impl<P: Clone> Dialog<P> {
                 // The ▾ is part of the base: pressing it toggles the list
                 // rather than dismissing it first.
                 let base = row![input, widgets::tip(t, toggle, "existing ones  ↓".into())]
-                    .spacing(2)
+                    .spacing(scale::XXS)
                     .align_y(iced::Alignment::Center);
                 widgets::dropdown::dropdown(
                     base,
@@ -1136,7 +1139,7 @@ impl<P: Clone> Dialog<P> {
                     dim(t, widgets::box_line(t, t.action(&f.label))),
                     colored(t, format!("· {said}"), t.accent()).size(t.small())
                 ]
-                .spacing(6)
+                .spacing(scale::S)
                 .align_y(iced::Alignment::Center)
                 .into()
             } else {
@@ -1153,7 +1156,11 @@ impl<P: Clone> Dialog<P> {
                             .then(|| Message::Suggest(i, suggestion.value.clone()));
                         widgets::named_button(t, &suggestion.hint, pick)
                     });
-                col = col.push(iced::widget::Row::with_children(presets).spacing(4).wrap());
+                col = col.push(
+                    iced::widget::Row::with_children(presets)
+                        .spacing(scale::XS)
+                        .wrap(),
+                );
             }
             if let Some(choice) = self
                 .choice
@@ -1190,11 +1197,13 @@ impl<P: Clone> Dialog<P> {
                 let text = format!("{} {key}{}", radio(t, picked), o.label);
                 let pick = (!o.disabled).then_some(Message::Choose(i));
                 // An option and what it means are one group.
-                let mut option = Column::new().spacing(6).push(if o.dangerous && picked {
-                    widgets::danger_button(t, &text, pick)
-                } else {
-                    widgets::named_button(t, &text, pick)
-                });
+                let mut option = Column::new()
+                    .spacing(scale::S)
+                    .push(if o.dangerous && picked {
+                        widgets::danger_button(t, &text, pick)
+                    } else {
+                        widgets::named_button(t, &text, pick)
+                    });
                 for (line, tone) in &o.lines {
                     let color = match tone {
                         Tone::Hint => t.dim,
@@ -1216,7 +1225,7 @@ impl<P: Clone> Dialog<P> {
         }
         if let Some(link) = &self.link {
             let mut line = row![mono(t, widgets::box_line(t, &link.text)).width(Length::Fill)]
-                .spacing(6)
+                .spacing(scale::S)
                 .align_y(iced::Alignment::Center);
             if let Some((label, url)) = &link.open {
                 line = line.push(widgets::tip(
@@ -1267,7 +1276,7 @@ impl<P: Clone> Dialog<P> {
             let key = (!self.click_only).then_some("⏎");
             widgets::primary_button(t, &self.confirm_label, key, Some(Message::Submit))
         };
-        let mut buttons = row![space().width(Length::Fill)].spacing(6);
+        let mut buttons = row![space().width(Length::Fill)].spacing(scale::S);
         if !self.notice {
             buttons = buttons.push(widgets::text_button(
                 t,
@@ -1354,7 +1363,7 @@ fn suggestion_list<'a>(t: &'a Tokens, i: usize, f: &'a Field) -> Element<'a, Mes
             space().width(Length::Fill),
             dim(t, s.hint.as_str()).wrapping(iced::widget::text::Wrapping::None),
         ]
-        .spacing(6)
+        .spacing(scale::S)
         .align_y(iced::Alignment::Center);
         let pick = (!s.disabled).then(|| Message::Suggest(i, s.value.clone()));
         iced::widget::button(line)
@@ -1413,7 +1422,7 @@ fn match_pieces<'v>(value: &'v str, typed: &str) -> Vec<(&'v str, bool)> {
 /// selected one) and why any disabled option cannot run, then the last
 /// row: a button per option (the selected one marked ⏎) and Cancel.
 fn inline_actions<'a>(t: &'a Tokens, choice: &'a Choice) -> Element<'a, Message> {
-    let mut buttons = row![].spacing(6);
+    let mut buttons = row![].spacing(scale::S);
     for (i, o) in choice.options.iter().enumerate() {
         let keys = match (o.key, i == choice.selected) {
             (Some(k), true) => format!("{k} ⏎"),
@@ -1453,7 +1462,7 @@ fn inline_actions<'a>(t: &'a Tokens, choice: &'a Choice) -> Element<'a, Message>
         .hovered
         .filter(|i| choice.options.get(*i).is_some())
         .unwrap_or(choice.selected);
-    let mut col = Column::new().spacing(6);
+    let mut col = Column::new().spacing(scale::S);
     for o in &choice.options {
         for (line, tone) in &o.lines {
             if *tone == Tone::Problem {

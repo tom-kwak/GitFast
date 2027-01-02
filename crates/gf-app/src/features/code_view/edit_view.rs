@@ -1,6 +1,7 @@
 //! The file being edited: line numbers beside gf's code editor, as large as
 //! the file, in one scrollable, and what its keys do.
 
+use crate::theme::space as scale;
 use crate::widgets::text_area;
 use std::sync::Arc;
 
@@ -515,7 +516,7 @@ impl State {
         };
         Some(
             row![state, save, leave]
-                .spacing(8)
+                .spacing(scale::M)
                 .align_y(iced::Alignment::Center)
                 .into(),
         )
@@ -543,7 +544,7 @@ impl State {
                 Some(Message::Edit(EditMessage::CopyAll))
             ),
         ]
-        .spacing(8)
+        .spacing(scale::M)
         .align_y(iced::Alignment::Center);
         if matches!(error, GfError::ChangedOnDisk) {
             line = line.push(widgets::text_button(

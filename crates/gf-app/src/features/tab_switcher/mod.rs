@@ -16,6 +16,7 @@
 //! - While ⌃ is held each ⇥ moves down the list (⇧⇥ up, ↑/↓ too);
 //!   letting go of ⌃ (or ⏎, or a click) switches, Esc cancels.
 
+use crate::theme::space as scale;
 use gf_core::model::RepoId;
 use iced::widget::{Column, button, column, container, row, space};
 use iced::{Element, Length};
@@ -111,7 +112,7 @@ pub fn view<'a>(
             .width(Length::Fill)
             .wrapping(iced::widget::text::Wrapping::None),
         ]
-        .spacing(8)
+        .spacing(scale::M)
         .align_y(iced::Alignment::Center);
         list = list.push(
             button(line)
@@ -130,10 +131,10 @@ pub fn view<'a>(
             "hold ⌃ · ⇥ next · ⇧⇥ back · let go to switch · esc cancel"
         ),
     ]
-    .spacing(6);
+    .spacing(scale::S);
     // The empty last line of a terminal box.
     let foot = (!t.look.neutral_controls).then(|| mono(t, ""));
-    container(column![header, list, foot].spacing(6))
+    container(column![header, list, foot].spacing(scale::S))
         .padding(t.window_pad())
         .width(Length::Fixed(t.cols(110)))
         .style(crate::theme::style::modal(t, accent))

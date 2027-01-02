@@ -3,6 +3,7 @@
 
 mod logo;
 
+use crate::theme::space;
 use std::collections::HashSet;
 use std::path::{Path, PathBuf};
 
@@ -45,10 +46,10 @@ fn git_missing_banner<'a>(t: &'a Tokens) -> Element<'a, Message> {
                 "then restart gf — or give git's full path in Settings (⌘,) → Git"
             ),
         ]
-        .spacing(12)
+        .spacing(space::L)
         .align_y(iced::Alignment::Center),
     ]
-    .spacing(4)
+    .spacing(space::XS)
     .into()
 }
 
@@ -73,7 +74,7 @@ fn recent_row<'a>(
         .unwrap_or(path.as_os_str())
         .to_string_lossy();
     let shown_path = format::tilde(path);
-    let mut heading = row![].spacing(8).align_y(Alignment::Center);
+    let mut heading = row![].spacing(space::M).align_y(Alignment::Center);
     if missing {
         heading = heading.push(widgets::status_tag(t, "Missing".into(), None, t.warning()));
     }
@@ -89,7 +90,8 @@ fn recent_row<'a>(
         )
         .wrapping(Wrapping::None),
     );
-    let details = column![heading, dim(t, shown_path.clone()).wrapping(Wrapping::None),].spacing(2);
+    let details =
+        column![heading, dim(t, shown_path.clone()).wrapping(Wrapping::None),].spacing(space::XXS);
     let line = row![
         dim(t, (index + 1).to_string())
             .width(Length::Fixed(t.cols(3)))
@@ -100,7 +102,7 @@ fn recent_row<'a>(
             shown_path
         ),
     ]
-    .spacing(10);
+    .spacing(space::M);
     let entry = if missing {
         let missing_row = row![
             line.width(Length::Fill),
@@ -112,7 +114,7 @@ fn recent_row<'a>(
                 Message::ForgetRecent(path.to_path_buf()),
             ),
         ]
-        .spacing(8)
+        .spacing(space::M)
         .align_y(Alignment::Center);
         container(missing_row)
             .padding(t.pad_x(6.0))
@@ -143,7 +145,7 @@ fn recent_panel<'a>(
     scroll: ScrollPos,
     window_height: f32,
 ) -> Element<'a, Message> {
-    let mut panel = column![widgets::panel_title(t, "RECENT", None)].spacing(8);
+    let mut panel = column![widgets::panel_title(t, "RECENT", None)].spacing(space::M);
     if recent.is_empty() {
         panel = panel.push(widgets::empty_hint(
             t,
@@ -163,7 +165,7 @@ fn recent_panel<'a>(
         };
         let rail = scrollable::Scrollbar::new().width(6).scroller_width(6);
         let rail = if content_height > height {
-            rail.spacing(6)
+            rail.spacing(space::S)
         } else {
             rail
         };
@@ -215,8 +217,8 @@ pub fn view<'a>(
             dim(t, "or drag a repository folder onto this window")
         };
         let mut content = column![
-            column![logo::view(), mono(t, "Git Fast").size(t.font_size * 1.8)]
-                .spacing(8)
+            column![logo::view(), mono(t, "Git Fast").size(t.display_size())]
+                .spacing(space::M)
                 .align_x(Alignment::Center),
         ];
         if git_missing {
@@ -234,12 +236,12 @@ pub fn view<'a>(
                         ),
                         widgets::text_button(t, "Clone repository…", None, Some(Message::Clone)),
                     ]
-                    .spacing(8)
+                    .spacing(space::M)
                     .wrap()
                     .align_x(Alignment::Center),
                     drop_line,
                 ]
-                .spacing(10)
+                .spacing(space::M)
                 .align_x(Alignment::Center),
             )
             .push(recent_panel(
@@ -253,23 +255,23 @@ pub fn view<'a>(
                 row![
                     widgets::toolbar_button(t, "GitHub ↗", None, Some(Message::OpenGitHub)),
                     row![dim(t, "Feedback & help"), support_button(t),]
-                        .spacing(4)
+                        .spacing(space::XS)
                         .align_y(Alignment::Center)
                         .wrap()
                         .align_x(Alignment::Center),
                 ]
-                .spacing(16)
+                .spacing(space::XL)
                 .align_y(Alignment::Center)
                 .wrap()
                 .align_x(Alignment::Center),
             )
-            .spacing(24)
+            .spacing(space::XXL)
             .align_x(Alignment::Center)
             .max_width(CONTENT_WIDTH);
 
         widgets::scroll(container(content).center_x(Length::Fill).padding(Padding {
             top,
-            ..Padding::from([24.0, SIDE_PADDING])
+            ..Padding::from([space::XXL, SIDE_PADDING])
         }))
     })
     .into()

@@ -15,6 +15,7 @@ pub mod file_search;
 mod find_file;
 pub mod search;
 
+use crate::theme::space as scale;
 use std::sync::Arc;
 
 use gf_core::model::{Commit, Oid};
@@ -768,7 +769,7 @@ fn commit_row<'a>(
     selected: bool,
 ) -> Element<'a, Message> {
     let mut line = Row::new()
-        .spacing(6)
+        .spacing(scale::S)
         .align_y(iced::Alignment::Center)
         .height(Length::Fill);
     if let Some(g) = g {
@@ -1147,7 +1148,7 @@ fn batch_bar<'a>(t: &'a Tokens, commits: &[Commit]) -> Element<'a, Message> {
             Message::Batch(BatchAction::Clear)
         ),
     ]
-    .spacing(8)
+    .spacing(scale::M)
     .align_y(iced::Alignment::Center);
     container(head)
         .padding(t.pad(2.0, 6.0))
@@ -1334,7 +1335,7 @@ impl State {
                 (None, None) => Some("HEAD".into()),
             }
         };
-        let mut toolbar = row![].spacing(4).align_y(iced::Alignment::Center);
+        let mut toolbar = row![].spacing(scale::XS).align_y(iced::Alignment::Center);
         if self.file_history_origin.is_some() {
             toolbar = toolbar.push(widgets::icon_button(
                 t,
@@ -1459,7 +1460,7 @@ impl State {
             )
         });
 
-        let mut content = column![list].spacing(4);
+        let mut content = column![list].spacing(scale::XS);
         if self.marked.len() > 1 {
             content = content.push(batch_bar(t, &self.marked_commits(&history.commits)));
         } else if let Some(c) = self

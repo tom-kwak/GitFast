@@ -1,5 +1,6 @@
 //! Composes the app window and handles its panel dividers.
 
+use crate::theme::space;
 use std::convert::identity;
 
 use iced::widget::{center, column, container, opaque, row, stack};
@@ -230,7 +231,7 @@ impl App {
                     Some(Message::Terminals(terminal::Message::New))
                 )
             ]
-            .spacing(8)
+            .spacing(space::M)
             .into()
         };
         let narrow = self.state.layout.terminal_list_narrow;
@@ -342,7 +343,7 @@ impl App {
                     .and_then(|s| s.left_here())
                     .filter(|e| !tab.left_dismissed.contains(&e.id))
                     .map(|e| op_banner::left_changes(t, e));
-                let mut main = column![].spacing(4);
+                let mut main = column![].spacing(space::XS);
                 for banner in op.into_iter().chain(left_here) {
                     main = main.push(banner.map(Message::Banner));
                 }
@@ -364,7 +365,10 @@ impl App {
                     let divider = Divider::Refs.widget(t, identity);
                     row![left, divider, main].height(Length::Fill).into()
                 } else {
-                    row![left, main].spacing(4).height(Length::Fill).into()
+                    row![left, main]
+                        .spacing(space::XS)
+                        .height(Length::Fill)
+                        .into()
                 }
             }
         };
@@ -432,7 +436,7 @@ impl App {
             if self.shows_prompt() {
                 layout = layout.push(
                     container(self.prompt.view(cx).map(Message::Prompt))
-                        .padding(Padding::from([2, 10])),
+                        .padding(Padding::from([space::XXS, space::M])),
                 );
             }
         }
@@ -527,7 +531,7 @@ impl App {
                 );
                 Some(
                     container(editor.map(Message::Conflict))
-                        .padding([8, 10])
+                        .padding([space::M, space::M])
                         .into(),
                 )
             }
@@ -657,7 +661,7 @@ fn refs_mode_tabs<'a>(
                 tab_icon_color(t, current == mode),
             ))
             .padding(t.pad(2.0, 8.0))
-            .style(style::code_tab(t, t.accent(), current == mode))
+            .style(style::segment_button(t, t.accent(), current == mode))
             .on_press(Message::RefsMode(mode)),
             hint.into(),
         )
@@ -678,7 +682,7 @@ fn refs_mode_tabs<'a>(
             "every working tree at a glance ⌘⇧B",
         ),
     ]
-    .spacing(2)
+    .spacing(space::XXS)
     .into()
 }
 
@@ -735,7 +739,7 @@ fn main_area<'a>(
         let color = tab_icon_color(t, selected);
         let close = close.map(|message| {
             iced::widget::button(widgets::close_mark(t, color))
-                .padding([0, 2])
+                .padding([0.0, space::XXS])
                 .style(style::quiet_button(t, color))
                 .on_press(message)
         });
@@ -751,7 +755,7 @@ fn main_area<'a>(
                 .align_y(iced::Alignment::Center),
             )
             .padding(t.pad(2.0, 10.0))
-            .style(style::code_tab(t, accent, selected))
+            .style(style::segment_button(t, accent, selected))
             .on_press(message),
             hint.into(),
         )
@@ -859,7 +863,10 @@ fn main_area<'a>(
         .spacing(TAB_GAP)
         .align_y(iced::Alignment::Center);
     if let Some(panel) = terminal_panel {
-        return column![tabs, panel].spacing(4).width(Length::Fill).into();
+        return column![tabs, panel]
+            .spacing(space::XS)
+            .width(Length::Fill)
+            .into();
     }
     if tab.files_in_front() {
         use crate::feature::Feature;
@@ -868,7 +875,7 @@ fn main_area<'a>(
         let list = frame(Pane::Tree, tab.files.view(cx).map(files));
         let file = frame(Pane::File, tab.files.file_view(cx).map(files));
         return column![tabs, list_split(t, list_cols, list, file)]
-            .spacing(4)
+            .spacing(space::XS)
             .width(Length::Fill)
             .into();
     }
@@ -930,10 +937,13 @@ fn main_area<'a>(
                     ),
                     container(changes()).height(Length::Fill),
                 ]
-                .spacing(4)
+                .spacing(space::XS)
                 .into()
             };
-            column![tabs, split].spacing(4).width(Length::Fill).into()
+            column![tabs, split]
+                .spacing(space::XS)
+                .width(Length::Fill)
+                .into()
         }
         // WORKING TREE: changed files over the commit box on the left, the
         // selected file's changes on the right.
@@ -960,10 +970,10 @@ fn main_area<'a>(
                     }
                 ),
             ]
-            .spacing(4);
+            .spacing(space::XS);
             let diff = frame(Pane::Diff, tab.local_diff.view(cx).map(Message::LocalDiff));
             column![tabs, list_split(t, list_cols, left.into(), diff),]
-                .spacing(4)
+                .spacing(space::XS)
                 .width(Length::Fill)
                 .into()
         }
@@ -1000,7 +1010,7 @@ fn main_area<'a>(
                         .lines_view(cx)
                         .map(|lines| lines.map(Message::Requests)),
                 ]
-                .spacing(4)
+                .spacing(space::XS)
                 .into()
             } else {
                 frame(
@@ -1014,9 +1024,9 @@ fn main_area<'a>(
                     .map(|head| head.map(Message::Requests)),
                 body,
             ]
-            .spacing(4);
+            .spacing(space::XS);
             column![tabs, list_split(t, list_cols, list, detail.into())]
-                .spacing(4)
+                .spacing(space::XS)
                 .width(Length::Fill)
                 .into()
         }

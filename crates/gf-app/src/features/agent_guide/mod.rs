@@ -3,6 +3,7 @@
 //! the keyboard, so nothing typed as gf starts can answer it
 //! (`app/agent_guide.rs`).
 
+use crate::theme::space;
 use gf_agent::Provider;
 use iced::widget::{container, row};
 use iced::{Alignment, Element, Length};
@@ -36,12 +37,12 @@ pub fn view<'a>(
         "connect"
     };
     let bar = row![
-        iced::widget::Row::with_children(logos).spacing(6),
+        iced::widget::Row::with_children(logos).spacing(space::S),
         text,
         widgets::text_button(t, connect, None, (!connecting).then_some(Message::Connect)),
         widgets::toolbar_button(t, "not now", None, (!connecting).then_some(Message::NotNow)),
     ]
-    .spacing(8)
+    .spacing(space::M)
     .align_y(Alignment::Center);
     container(bar)
         .padding(t.pad(3.0, 8.0))

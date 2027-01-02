@@ -1,5 +1,6 @@
 //! The files kept open on the right of the Files tab, and their strip.
 
+use crate::theme::space;
 use std::path::Path;
 
 use gf_git::FileVersion;
@@ -231,7 +232,7 @@ impl State {
                 colored(t, "●", color).wrapping(Wrapping::None)
             });
             let close = button(widgets::close_mark(t, ink))
-                .padding([0, 2])
+                .padding([0.0, space::XXS])
                 .style(style::quiet_button(t, ink))
                 .on_press(Message::Close(request));
             let line = row![text.wrapping(Wrapping::None), mark, close]
@@ -239,7 +240,7 @@ impl State {
                 .align_y(iced::Alignment::Center);
             let select = button(line)
                 .padding(t.pad(2.0, 10.0))
-                .style(style::code_tab(t, t.accent(), shown))
+                .style(style::segment_button(t, t.accent(), shown))
                 .on_press(Message::Show(request));
             let tab = mouse_area(select).on_middle_press(Message::Close(request));
             widgets::tip(t, tab, format::repo_path(viewer.path()))
@@ -248,7 +249,7 @@ impl State {
         let picked = ids.clone();
         // A picked-up tab is shown at once, like a repository's.
         let bar = Reorder::new(tabs.collect())
-            .spacing(4.0)
+            .spacing(space::XS)
             .on_pick(move |i| Message::Show(picked[i]))
             .on_drop(move |from, to| Message::Move(ids[from], ids[to]));
         let strip = scrollable(bar)

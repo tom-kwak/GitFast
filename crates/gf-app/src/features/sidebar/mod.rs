@@ -3,6 +3,7 @@
 //! history (or diff, for stashes) and an action bar for it; section headers
 //! have `+` buttons to create new items.
 
+use crate::theme::space as scale;
 use std::cell::OnceCell;
 use std::collections::{BTreeSet, HashMap, HashSet};
 
@@ -1088,7 +1089,7 @@ impl State {
             colored(t, name, t.fg).wrapping(Wrapping::None),
             dim(t, format!("({count})")),
         ]
-        .spacing(6);
+        .spacing(scale::S);
         widgets::list_row(
             t,
             line,
@@ -1125,7 +1126,7 @@ impl State {
             colored(t, marker, marker_color),
             colored(t, leaf, t.ref_name(name_color)).wrapping(Wrapping::None)
         ]
-        .spacing(6);
+        .spacing(scale::S);
         if let Some(frame) = switching {
             line = line.push(
                 colored(t, format!("{frame} Switching…"), t.warning()).wrapping(Wrapping::None),
@@ -1253,7 +1254,7 @@ impl State {
             )
             .wrapping(Wrapping::None)
         ]
-        .spacing(6);
+        .spacing(scale::S);
         let row = widgets::list_row(
             t,
             line,
@@ -1282,7 +1283,7 @@ impl State {
             widgets::glyph(t, "≡", t.control(t.accent())),
             colored(t, fit_name(t, &s.message, 0, room, 0.0), t.fg).wrapping(Wrapping::None)
         ]
-        .spacing(6);
+        .spacing(scale::S);
         let selected = self.selected == Some(Selection::Stash(s.index));
         widgets::tip(
             t,
@@ -1335,7 +1336,7 @@ impl State {
             )
             .wrapping(Wrapping::None),
         ]
-        .spacing(6);
+        .spacing(scale::S);
         let sel = Selection::Submodule(m.path.clone());
         widgets::tip(
             t,
@@ -1355,7 +1356,7 @@ impl State {
             widgets::glyph(t, "▣", t.tag()),
             colored(t, fit_name(t, pattern, 0, room, 0.0), t.fg).wrapping(Wrapping::None)
         ]
-        .spacing(6);
+        .spacing(scale::S);
         let sel = Selection::LfsPattern(pattern.to_owned());
         let row = widgets::list_row(
             t,
@@ -1874,7 +1875,7 @@ impl State {
                 .on_input(Message::Filter)
                 .font(widgets::text_font(t))
                 .size(t.small())
-                .padding(t.pad(3.0, 3.0))
+                .padding(t.field_pad())
                 .style(style::field_input(t)),
         );
 
@@ -1917,13 +1918,13 @@ impl State {
                         SideRow::Submodule(m) => self.submodule_row(t, m, room),
                         SideRow::Lfs(p) => self.lfs_row(t, p, room),
                         SideRow::Hint(h) => container(row![indent(t, 0), dim(t, *h)])
-                            .padding(Padding::from([4, 6]))
+                            .padding(Padding::from([scale::XS, scale::S]))
                             .into(),
                         SideRow::UnbornBranch(name) => container(row![
                             indent(t, 0),
                             colored(t, format!("● {name} (no commits yet)"), t.head())
                         ])
-                        .padding(Padding::from([1, 6]))
+                        .padding(Padding::from([1.0, scale::S]))
                         .into(),
                     };
                     match Item::of(&rows[i]) {
@@ -1948,7 +1949,7 @@ impl State {
             )
         });
 
-        let mut actions = row![].spacing(4);
+        let mut actions = row![].spacing(scale::XS);
         if !self.marked_branches.is_empty() {
             let label = format!("Delete {}…", self.marked_branches.len());
             actions = actions.push(widgets::danger_button(
@@ -1968,7 +1969,7 @@ impl State {
             t,
             "REFS".into(),
             actions,
-            column![filter, list].spacing(4).width(Length::Fill),
+            column![filter, list].spacing(scale::XS).width(Length::Fill),
         )
     }
 }

@@ -107,6 +107,9 @@ git 실행은 모두 `GitRunner`를 거칩니다(로그, 취소, 진행률, 에�
    | 제목 | `panel_title`(대문자로 적어 넘김), `window_title`, `t.title()` |
    | 떠 있는 상자·테두리 | `style::modal` / `floating_panel` / `banner` / `focus_ring` / `box_border` / `control_border`. `Border { radius: 0.0, .. }`를 직접 쓰지 않습니다 |
    | 여백·간격·행 높이 | `t.pad(y, x)`, `t.pad_x(x)`, `t.gap(n)`, `t.window_pad()`, `t.row(배율)`. 인자는 터미널 모양의 값입니다 |
+   | 간격·여백 숫자 | `theme::space`(`XXS` 2 … `XXXL` 32). 0·1 말고는 숫자를 직접 쓰면 테스트가 실패합니다 |
+   | 입력칸·제목 | `t.field_pad()`, `t.inline_field_pad()`, `t.control_outline()`, `t.title_size()`, `t.heading_size()` |
+   | 색 추가·변경 | `theme`의 대비 테스트(글자 4.5:1, 입력칸 윤곽·포커스 링 3:1)를 여섯 테마가 통과해야 합니다 |
    | 둥근 상자 안의 상자 | `style::inset`, `t.ring_room()`, `t.focus_room()`으로 모서리를 덮지 않게 합니다 |
    | 글자 폭 계산 | `t.letter_cols(c)`, `t.glyph_width()`, `format::truncate_measured`. 가로 스크롤 폭은 데이터가 바뀔 때 `TextWidth`로 재고 `view()`에서는 `t.text_width(폭)`만 부릅니다 |
    | 내용만큼만 높은 창 안의 목록 | `widgets::scroll_up_to(내용, 최대 높이)`. 키로 고르는 목록이면 `vertical_scroll(내용).id(…)`와 `nav::reveal_piece` |

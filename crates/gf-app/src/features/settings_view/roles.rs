@@ -6,6 +6,7 @@
 //! section is shown and when Settings closes, until it is saved or
 //! discarded. ⌘Z takes edits back, past a save too, so a save asks nothing.
 
+use crate::theme::space as scale;
 use crate::widgets::text_area::{self, TextArea, TextLine, text_area};
 use crate::widgets::withhold::withhold;
 use gf_agent::role::{self, Role};
@@ -447,12 +448,12 @@ impl State {
         ]
         .spacing(t.gap(12.0))
         .height(Length::Fill);
-        column![head, body].spacing(10).into()
+        column![head, body].spacing(scale::M).into()
     }
 
     fn list<'a>(&'a self, t: &'a Tokens) -> Element<'a, Message> {
         let roles = self.listed();
-        let mut col = Column::new().spacing(2);
+        let mut col = Column::new().spacing(scale::XXS);
         if roles.is_empty() {
             let hint = dim(t, "No roles. New role (⌘N) writes one.").size(t.small());
             col = col.push(container(hint).padding(t.pad(1.0, 6.0)));
@@ -482,7 +483,7 @@ impl State {
                 .style(style::focus_ring(t, ring)),
             dim(t, keys),
         ]
-        .spacing(4)
+        .spacing(scale::XS)
         .into()
     }
 
@@ -513,7 +514,7 @@ impl State {
             mark,
             sample,
         ]
-        .spacing(6)
+        .spacing(scale::S)
         .align_y(Alignment::Center);
         button(line)
             .width(Length::Fill)
@@ -531,7 +532,7 @@ impl State {
             .on_submit(Message::Save)
             .font(widgets::text_font(t))
             .size(t.font_size)
-            .padding(t.pad(4.0, 6.0))
+            .padding(t.field_pad())
             .style(style::field_input(t));
         let name = withhold(name);
         // ⌘⏎ saves: the app reads it.
@@ -583,10 +584,10 @@ impl State {
                 discard,
                 save
             ]
-            .spacing(8)
+            .spacing(scale::M)
             .align_y(Alignment::Center),
         ]
-        .spacing(8)
+        .spacing(scale::M)
         .into()
     }
 

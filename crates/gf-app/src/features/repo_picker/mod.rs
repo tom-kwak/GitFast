@@ -29,6 +29,7 @@
 //!   app asks where to, clones it and opens it.
 //! - `Browse…` (⌘O again) falls back to the system folder dialog.
 
+use crate::theme::space as scale;
 use std::cell::Cell;
 use std::path::{Path, PathBuf};
 use std::time::{Duration, Instant};
@@ -648,10 +649,10 @@ impl Feature for State {
             .on_input(Message::Filter)
             .font(widgets::text_font(t))
             .size(t.font_size)
-            .padding(t.pad(4.0, 4.0))
+            .padding(t.field_pad())
             .style(style::field_input(t))),
         ]
-        .spacing(6)
+        .spacing(scale::S)
         .align_y(iced::Alignment::Center);
 
         let list: Element<'a, Message> = if self.items.is_empty() {
@@ -696,7 +697,7 @@ impl Feature for State {
                 format!("{shown}↑↓ select · ⏎ open · ⇥ complete path · ⌘⌫ forget · esc close")
             ),
         ]
-        .spacing(8)
+        .spacing(scale::M)
         .align_y(iced::Alignment::Center);
 
         let what = match &self.browsing {
@@ -732,10 +733,12 @@ impl Feature for State {
             space().width(Length::Fill),
             widgets::icon_button(t, "×", t.dim, "close  esc", Message::Close),
         ]
-        .spacing(6)
+        .spacing(scale::S)
         .align_y(iced::Alignment::Center);
 
-        let mut body = column![header, filter].spacing(8).height(Length::Fill);
+        let mut body = column![header, filter]
+            .spacing(scale::M)
+            .height(Length::Fill);
         if let Some(w) = &self.warning {
             body = body.push(colored(t, format!("✗ {w}"), t.error()));
         }
@@ -812,7 +815,7 @@ impl State {
                         .wrapping(iced::widget::text::Wrapping::None),
                     key,
                 ]
-                .spacing(8)
+                .spacing(scale::M)
                 .align_y(iced::Alignment::Center)
                 .into()
             }
@@ -829,7 +832,7 @@ impl State {
                     path_col(path),
                     key,
                 ]
-                .spacing(8)
+                .spacing(scale::M)
                 .align_y(iced::Alignment::Center)
                 .into()
             }
@@ -851,7 +854,7 @@ impl State {
                     path_col(&f.path),
                     key,
                 ]
-                .spacing(8)
+                .spacing(scale::M)
                 .align_y(iced::Alignment::Center)
                 .into()
             }
@@ -884,7 +887,7 @@ impl State {
                         .align_x(iced::Alignment::End),
                     key,
                 ]
-                .spacing(8)
+                .spacing(scale::M)
                 .align_y(iced::Alignment::Center)
                 .into()
             }

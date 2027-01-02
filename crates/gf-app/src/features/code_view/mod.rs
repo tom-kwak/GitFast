@@ -14,6 +14,7 @@ mod picture;
 mod render;
 mod scroll_marks;
 
+use crate::theme::space;
 use std::ops::Range;
 use std::path::{Path, PathBuf};
 use std::sync::Arc;
@@ -1211,7 +1212,7 @@ impl State {
             "Close · Esc",
             Message::Close,
         ));
-        let content = self.contents(t, column![header, self.path_line(t)].spacing(8));
+        let content = self.contents(t, column![header, self.path_line(t)].spacing(space::M));
         let width_ratio = if self.comparison_labels.is_some() {
             0.96
         } else {
@@ -1220,7 +1221,7 @@ impl State {
         container(content)
             .width(size.width * width_ratio)
             .height(size.height * 0.94)
-            .padding(Padding::from([10, 14]))
+            .padding(Padding::from([space::M, space::L]))
             .style(crate::theme::style::modal(t, t.accent()))
             .into()
     }
@@ -1241,7 +1242,7 @@ impl State {
             }));
         }
         let header = self.actions(cx, header);
-        container(self.contents(t, column![header].spacing(4)))
+        container(self.contents(t, column![header].spacing(space::XS)))
             .padding(t.look.panel_padding)
             .width(Length::Fill)
             .height(Length::Fill)
@@ -1281,7 +1282,7 @@ impl State {
                 t,
                 button(mono(t, t.action(name)))
                     .padding(t.pad(2.0, 8.0))
-                    .style(style::code_tab(t, t.accent(), current))
+                    .style(style::segment_button(t, t.accent(), current))
                     .on_press_maybe((!current).then_some(Message::SetSplit(split))),
                 hint.into(),
             )
@@ -1291,7 +1292,7 @@ impl State {
             layout(true, "side by side", "the old file beside the new one"),
             dim(t, "s").size(t.small()),
         ]
-        .spacing(4)
+        .spacing(space::XS)
         .align_y(iced::Alignment::Center)
         .into()
     }
@@ -1363,7 +1364,7 @@ impl State {
                 Message::FindOpen,
             ));
         }
-        header.spacing(8).align_y(iced::Alignment::Center)
+        header.spacing(space::M).align_y(iced::Alignment::Center)
     }
 
     /// The path can be drag-selected and copied with ⌘C. Too long for its

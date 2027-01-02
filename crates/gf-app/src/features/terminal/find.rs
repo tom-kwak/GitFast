@@ -9,6 +9,7 @@
 //! Counting them all reads the whole scrollback, so output only marks the
 //! count [`Find::stale`], and it is taken again a few times a second.
 
+use crate::theme::space;
 use std::cell::Cell;
 use std::time::{Duration, Instant};
 
@@ -299,7 +300,7 @@ pub(super) fn view<'a>(s: &'a Session, t: &'a Tokens) -> Option<Element<'a, Card
             toggle("ab", o.whole_word, Toggle::Word, "whole words", "⌥⌘W"),
             toggle(".*", o.regex, Toggle::Regex, "regular expression", "⌥⌘R"),
         ]
-        .spacing(2)
+        .spacing(space::XXS)
     });
     let (status, bad) = find.status();
     let status = (cols >= 34.0 && !status.is_empty()).then(|| {
@@ -317,7 +318,7 @@ pub(super) fn view<'a>(s: &'a Session, t: &'a Tokens) -> Option<Element<'a, Card
                 .on_input(move |query| on(Message::Query(query)))
                 .font(widgets::text_font(t))
                 .size(t.font_size)
-                .padding(t.pad(2.0, 4.0))
+                .padding(t.inline_field_pad())
                 .width(Length::Fill)
                 .style(style::field_input(t)),
         ),
@@ -335,7 +336,7 @@ pub(super) fn view<'a>(s: &'a Session, t: &'a Tokens) -> Option<Element<'a, Card
         ),
         widgets::icon_button(t, "✕", t.dim, "close find · Esc", on(Message::Close)),
     ]
-    .spacing(4)
+    .spacing(space::XS)
     .align_y(iced::Alignment::Center);
     let bar = container(bar)
         .padding(t.pad(2.0, 4.0))

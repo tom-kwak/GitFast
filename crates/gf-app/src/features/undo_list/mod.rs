@@ -11,6 +11,7 @@
 //!                         └──────────────────────────────────────────────── ┘
 //! ```
 
+use crate::theme::space as scale;
 use iced::widget::{Column, button, container, mouse_area, row, space, stack};
 use iced::{Color, Element, Length, Padding};
 
@@ -114,7 +115,7 @@ impl State {
                 .wrapping(iced::widget::text::Wrapping::None),
                 dim(t, age(r.at)),
             ]
-            .spacing(8)
+            .spacing(scale::M)
             .align_y(iced::Alignment::Center);
             list = list.push(
                 mouse_area(
@@ -139,7 +140,7 @@ impl State {
             space().width(Length::Fill),
             dim(t, "⏎ go back to here · esc"),
         ]
-        .spacing(8);
+        .spacing(scale::M);
         let more = rows.len().saturating_sub(first + ROWS);
         let footer = dim(
             t,
@@ -150,7 +151,7 @@ impl State {
             },
         );
         let panel = container(
-            Column::with_children([header.into(), list.into(), footer.into()]).spacing(6),
+            Column::with_children([header.into(), list.into(), footer.into()]).spacing(scale::S),
         )
         .padding(Padding::from([t.gap(6.0), t.gap(8.0)]))
         .width(Length::Fill)
@@ -193,7 +194,7 @@ fn now_line<'a>(t: &'a Tokens, hint: &'static str) -> Element<'a, Message> {
         container(space().width(Length::Fill).height(1)).style(style::rule(t)),
         dim(t, hint),
     ]
-    .spacing(8)
+    .spacing(scale::M)
     .padding(t.pad(1.0, 6.0))
     .align_y(iced::Alignment::Center)
     .into()

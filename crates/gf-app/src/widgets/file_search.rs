@@ -1,5 +1,6 @@
 //! Search state and match rendering shared by the file and blame views.
 
+use crate::theme::space;
 use std::ops::Range;
 use std::sync::Arc;
 
@@ -379,7 +380,7 @@ impl<P: PartialEq> Search<P> {
         let can_move = self.count.is_some_and(|(_, len)| len > 1);
         // As tall on both rows, so their columns line up.
         #[allow(clippy::cast_possible_truncation)]
-        let height = (t.font_size * 1.3 + t.pad(4.0, 4.0).top * 2.0).ceil();
+        let height = (t.font_size * 1.3 + t.field_pad().top * 2.0).ceil();
         let input = |hint: &'static str,
                      value: &'a str,
                      id: &'static str,
@@ -390,7 +391,7 @@ impl<P: PartialEq> Search<P> {
                     .on_input(on)
                     .font(widgets::text_font(t))
                     .size(t.font_size)
-                    .padding(t.pad(4.0, 4.0))
+                    .padding(t.field_pad())
                     .width(Length::Fill)
                     .style(style::field_input(t)),
             ))
@@ -439,12 +440,12 @@ impl<P: PartialEq> Search<P> {
             ),
             widgets::icon_button(t, "✕", t.dim, "Close search · Esc", close),
         ]
-        .spacing(6)
+        .spacing(space::S)
         .align_y(iced::Alignment::Center);
         let query = input("Find in file…", &self.query, field, Box::new(query));
         let Some(replace) = replace else {
             return row![query, cell(find.into())]
-                .spacing(6)
+                .spacing(space::S)
                 .align_y(iced::Alignment::Center)
                 .into();
         };
@@ -463,8 +464,8 @@ impl<P: PartialEq> Search<P> {
         );
         // Columns, not rows: the buttons take what they need and both
         // fields get the rest.
-        let mut fields = column![query].spacing(4);
-        let mut actions = column![cell(find.into())].spacing(4);
+        let mut fields = column![query].spacing(space::XS);
+        let mut actions = column![cell(find.into())].spacing(space::XS);
         if shown {
             let can_replace = self.has_matches();
             let buttons = row![
@@ -483,7 +484,7 @@ impl<P: PartialEq> Search<P> {
                     can_replace.then_some(replace.all),
                 ),
             ]
-            .spacing(6)
+            .spacing(space::S)
             .align_y(iced::Alignment::Center);
             fields = fields.push(input(
                 "Replace…",
@@ -498,7 +499,7 @@ impl<P: PartialEq> Search<P> {
             fields.width(Length::Fill),
             actions,
         ]
-        .spacing(6)
+        .spacing(space::S)
         .into()
     }
 }

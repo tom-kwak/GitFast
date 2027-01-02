@@ -3,6 +3,7 @@
 //! reorder, and inline message editing — instead of a todo file in an
 //! editor. Starting it goes through the shared change confirmation.
 
+use crate::theme::space as scale;
 use crate::widgets::text_area::{self, TextArea, text_area};
 use std::collections::HashMap;
 
@@ -227,7 +228,7 @@ impl State {
 
     pub fn view<'a>(&'a self, t: &'a Tokens) -> Element<'a, Message> {
         let accent = t.warning();
-        let mut list = Column::new().spacing(2);
+        let mut list = Column::new().spacing(scale::XXS);
         for (i, item) in self.items.iter().enumerate() {
             let (label, hint) = action_label(&item.action);
             let color = match item.action {
@@ -291,7 +292,7 @@ impl State {
                             .placeholder("commit message — first line is the summary")
                             .height(Length::Fixed(height)),
                     ]
-                    .spacing(6),
+                    .spacing(scale::S),
                 );
             }
             list = list.push(cell);
@@ -327,7 +328,7 @@ impl State {
                 widgets::text_button(t, "Cancel", Some("Esc"), Some(Message::Cancel)),
                 widgets::primary_button(t, "Start rebase", None, Some(Message::Start)),
             ]
-            .spacing(6),
+            .spacing(scale::S),
         );
 
         container(col)

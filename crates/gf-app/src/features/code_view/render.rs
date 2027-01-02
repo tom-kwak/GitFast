@@ -1,5 +1,6 @@
 //! Shared line rendering for the inline and side-by-side layouts.
 
+use crate::theme::space;
 use std::ops::Range;
 
 use gf_core::model::LineKind;
@@ -113,7 +114,7 @@ impl State {
                 label.to_owned()
             };
             container(dim(t, label))
-                .padding(Padding::from([0, 8]))
+                .padding(Padding::from([0.0, space::M]))
                 .center_y(caption_height)
                 .width(Length::FillPortion(1))
         };

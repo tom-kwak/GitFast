@@ -11,6 +11,7 @@ mod parts;
 pub mod roles;
 pub mod search;
 
+use crate::theme::space as scale;
 use std::collections::{BTreeMap, BTreeSet};
 use std::path::{Path, PathBuf};
 
@@ -397,7 +398,7 @@ fn update_status<'a>(t: &'a Tokens, status: &UpdateStatus) -> Element<'a, Messag
                     }
                 ),
             ]
-            .spacing(6),
+            .spacing(scale::S),
             format!("gf {} is the newest version", env!("CARGO_PKG_VERSION")),
         ),
         UpdateStatus::Out(version) => widgets::tip(
@@ -433,7 +434,7 @@ fn general<'a>(t: &'a Tokens, p: &Props<'a>) -> Element<'a, Message> {
                     mono(t, concat!("gf ", env!("CARGO_PKG_VERSION"))),
                     update_status(t, &p.update)
                 ]
-                .spacing(2)
+                .spacing(scale::XXS)
                 .into(),
             ),
             Some(check_now),
@@ -470,7 +471,7 @@ fn general<'a>(t: &'a Tokens, p: &Props<'a>) -> Element<'a, Message> {
     );
 
     let mut page = Column::new()
-        .spacing(10)
+        .spacing(scale::M)
         .push(heading(t, "GENERAL", None, None))
         .push(card(t, Some("UPDATES"), updates))
         .push(card(t, Some("CLONE"), vec![clone]));
@@ -601,7 +602,7 @@ pub fn view<'a>(t: &'a Tokens, p: Props<'a>) -> Element<'a, Message> {
         space().width(Length::Fill),
         widgets::icon_button(t, "×", t.dim, "close  esc", Message::Close),
     ]
-    .spacing(8)
+    .spacing(scale::M)
     .align_y(Alignment::Center);
 
     let section = p.page.section;
@@ -610,7 +611,7 @@ pub fn view<'a>(t: &'a Tokens, p: Props<'a>) -> Element<'a, Message> {
         container(widgets::scroll(search::nav(t, p.page))).height(Length::Fill),
         dim(t, "⌘F search · ↑/↓ section")
     ]
-    .spacing(8);
+    .spacing(scale::M);
 
     let content: Element<'a, Message> = match section {
         Section::General => general(t, &p),
@@ -628,7 +629,7 @@ pub fn view<'a>(t: &'a Tokens, p: Props<'a>) -> Element<'a, Message> {
             ),
             p.page.roles.view(t).map(Message::Role)
         ]
-        .spacing(10)
+        .spacing(scale::M)
         .into(),
         Section::Accounts => accounts(t, &p),
         Section::Jira => jira(t, p.jira),
@@ -653,7 +654,7 @@ pub fn view<'a>(t: &'a Tokens, p: Props<'a>) -> Element<'a, Message> {
         vline(t),
         content,
     ]
-    .spacing(12)
+    .spacing(scale::L)
     .height(Length::Fill);
 
     // gf can't do anything without git: say so above every section.
@@ -673,7 +674,7 @@ pub fn view<'a>(t: &'a Tokens, p: Props<'a>) -> Element<'a, Message> {
             .extend(missing.map(Element::from))
             .push(hline(t))
             .push(body)
-            .spacing(10),
+            .spacing(scale::M),
     )
     .padding(Padding::from([t.gap(12.0), t.gap(16.0)]))
     .width(Length::Fill)
@@ -721,7 +722,7 @@ fn vline<'a>(t: &'a Tokens) -> Element<'a, Message> {
 fn accounts<'a>(t: &'a Tokens, p: &Props<'a>) -> Element<'a, Message> {
     let page = p.page;
     let accounts = &p.settings.accounts;
-    let mut col = Column::new().spacing(10).push(heading(
+    let mut col = Column::new().spacing(scale::M).push(heading(
         t,
         "ACCOUNTS",
         None,
@@ -744,7 +745,7 @@ fn accounts<'a>(t: &'a Tokens, p: &Props<'a>) -> Element<'a, Message> {
                     (!page.changing_login).then_some(Message::AddAccount)
                 ),
             ]
-            .spacing(6)
+            .spacing(scale::S)
             .wrap()
             .into(),
         ),
@@ -792,7 +793,7 @@ fn accounts<'a>(t: &'a Tokens, p: &Props<'a>) -> Element<'a, Message> {
                             })
                             .into()
                     }))
-                    .spacing(2),
+                    .spacing(scale::XXS),
             );
         }
     }
@@ -849,7 +850,7 @@ fn account_card<'a>(
         dim(t, "as"),
         mono(t, account.username.as_str()),
     ]
-    .spacing(6)
+    .spacing(scale::S)
     .align_y(Alignment::Center);
     let actions = row![
         widgets::text_button(
@@ -868,7 +869,7 @@ fn account_card<'a>(
             (!page.changing_login).then(|| Message::LogOut(account.clone())),
         )
     ]
-    .spacing(6)
+    .spacing(scale::S)
     .wrap();
 
     let server = page.server(&account.protocol, &account.host);
@@ -904,7 +905,7 @@ fn account_card<'a>(
         .extend(shared_server_note(t, page, account))
         .extend(server.and_then(|server| server.repositories.view(t)))
         .push(actions)
-        .spacing(2);
+        .spacing(scale::XXS);
     column![
         top,
         container(detail).padding(Padding {
@@ -912,7 +913,7 @@ fn account_card<'a>(
             ..Padding::ZERO
         })
     ]
-    .spacing(2)
+    .spacing(scale::XXS)
     .into()
 }
 
@@ -963,7 +964,7 @@ fn server_card<'a>(
         mono(t, server.label()),
         space().width(Length::Fill),
     ]
-    .spacing(6)
+    .spacing(scale::S)
     .align_y(Alignment::Center)
     .push(widgets::text_button(
         t,
@@ -990,7 +991,7 @@ fn server_card<'a>(
                         (!changing_login).then_some(Message::AdoptLogin(account)),
                     ),
                 ]
-                .spacing(6)
+                .spacing(scale::S)
                 .align_y(Alignment::Center),
             )
         }
@@ -1013,7 +1014,7 @@ fn server_card<'a>(
                 })
                 .into()
         }))
-        .spacing(2)
+        .spacing(scale::XXS)
         .into()
 }
 
@@ -1059,7 +1060,7 @@ fn helper_notice<'a>(t: &'a Tokens, p: &Props<'a>) -> Option<Element<'a, Message
         ),
         None => dim(t, "git config --global credential.helper <helper>").into(),
     };
-    Some(column![warning, fix].spacing(4).into())
+    Some(column![warning, fix].spacing(scale::XS).into())
 }
 
 fn server_label(account: &Account) -> String {
@@ -1085,7 +1086,7 @@ fn editor_row<'a>(t: &'a Tokens, page: &'a Page, row_: &EditorRow) -> Element<'a
     let list = open.then(|| editor_list(t, row_.options.clone()));
     let control = widgets::dropdown::dropdown(base, list, 0.0, Message::CloseEditors);
     let control = container(control).width(t.cols(EDITOR_COLS));
-    let mut about = Column::new().spacing(2);
+    let mut about = Column::new().spacing(scale::XXS);
     // Above the row: the list drops down over what is below it.
     if let Some(error) = &page.editor_error {
         about = about.push(colored(t, format!("⚠ {error}"), t.error()));
@@ -1116,7 +1117,7 @@ fn editor_list<'a>(t: &'a Tokens, options: Vec<EditorOption>) -> Element<'a, Mes
             .align_x(Alignment::End)
             .clip(true),
         ]
-        .spacing(6)
+        .spacing(scale::S)
         .align_y(Alignment::Center);
         button(container(line).center_y(Length::Fill))
             .width(Length::Fill)
@@ -1139,7 +1140,7 @@ fn jira<'a>(
     repository: Option<(String, Option<&'a JiraSettings>)>,
 ) -> Element<'a, Message> {
     let page = Column::new()
-        .spacing(10)
+        .spacing(scale::M)
         .push(heading(t, "JIRA", None, None));
     let Some((name, jira)) = repository else {
         return page
@@ -1154,12 +1155,12 @@ fn jira<'a>(
                     jira.problem()
                         .map(|problem| colored(t, problem, t.warning())),
                 )
-                .spacing(2);
+                .spacing(scale::XXS);
             let buttons = row![
                 widgets::text_button(t, "Edit Jira links", None, Some(Message::EditJira)),
                 widgets::text_button(t, "Disable Jira links", None, Some(Message::DisableJira)),
             ]
-            .spacing(8);
+            .spacing(scale::M);
             setting(t, "ticket links", Some(about.into()), Some(buttons.into()))
         }
         None => setting(
@@ -1212,7 +1213,7 @@ fn git<'a>(t: &'a Tokens, p: &Props<'a>) -> Element<'a, Message> {
     } else {
         dim(t, "gf uses this Git for everything it does").into()
     };
-    let about = column![mono(t, git_label(&p.git)), state].spacing(2);
+    let about = column![mono(t, git_label(&p.git)), state].spacing(scale::XXS);
     let program = setting(
         t,
         "Git gf uses",
@@ -1234,7 +1235,7 @@ fn git<'a>(t: &'a Tokens, p: &Props<'a>) -> Element<'a, Message> {
         card(t, None, vec![program]),
         card(t, Some("NEW WORKTREES"), vec![local_files]),
     ]
-    .spacing(10)
+    .spacing(scale::M)
     .into()
 }
 
@@ -1280,7 +1281,7 @@ fn editor<'a>(t: &'a Tokens, p: &Props<'a>) -> Element<'a, Message> {
         card(t, Some("OPEN IN"), open_in),
         card(t, Some("TERMINAL SETTINGS"), vec![scrollback, option]),
     ]
-    .spacing(10)
+    .spacing(scale::M)
     .into()
 }
 
@@ -1451,20 +1452,20 @@ fn agents<'a>(t: &'a Tokens, page: &'a Page) -> Element<'a, Message> {
                 mono(t, row.provider.name)
             }
         ]
-        .spacing(6)
+        .spacing(scale::S)
         .align_y(Alignment::Center);
-        let buttons = row![].push(update).push(button).spacing(8);
+        let buttons = row![].push(update).push(button).spacing(scale::M);
         let head = row![
             column![name, state, dim(t, file)]
                 .push(warning)
                 .push(failed)
-                .spacing(2)
+                .spacing(scale::XXS)
                 .width(Length::Fill),
             buttons
         ]
-        .spacing(12)
+        .spacing(scale::L)
         .align_y(Alignment::Center);
-        let mut details = column![head].spacing(4);
+        let mut details = column![head].spacing(scale::XS);
         if !legacy {
             details = details.push(messages_line(t, row));
         }
@@ -1475,7 +1476,7 @@ fn agents<'a>(t: &'a Tokens, page: &'a Page) -> Element<'a, Message> {
         }
     }
     let mut col = Column::new()
-        .spacing(10)
+        .spacing(scale::M)
         .push(heading(t, "CONNECTIONS", None, None))
         .push(dim(
             t,
@@ -1524,7 +1525,7 @@ fn messages_line<'a>(t: &'a Tokens, row: &'a AgentRow) -> Option<Element<'a, Mes
     });
     let line = row![colored(t, text, t.warning()), space().width(Length::Fill)]
         .push(button)
-        .spacing(8)
+        .spacing(scale::M)
         .align_y(Alignment::Center);
     Some(line.into())
 }
@@ -1595,10 +1596,10 @@ fn keys<'a>(t: &'a Tokens, page: &'a Page, keymap: &Keymap) -> Element<'a, Messa
         .on_input(Message::KeyFilter)
         .font(widgets::text_font(t))
         .size(t.font_size)
-        .padding(t.pad(4.0, 6.0))
+        .padding(t.field_pad())
         .style(style::field_input(t));
     let mut col = Column::new()
-        .spacing(10)
+        .spacing(scale::M)
         .push(heading(t, "KEYBOARD", None, reset_all))
         .push(crate::widgets::withhold::withhold(search))
         .push(dim(
@@ -1642,7 +1643,7 @@ fn key_row<'a>(
     let now = keymap.chord(action);
     let moved = now != Some(default);
     let capturing = page.capturing == Some(action);
-    let mut about = Column::new().spacing(2);
+    let mut about = Column::new().spacing(scale::XXS);
     // The default, named as is (not as the key it moved to).
     if moved {
         about = about.push(widgets::dim_as_is(
@@ -1659,7 +1660,7 @@ fn key_row<'a>(
             colored(t, "press keys…", t.accent()),
             widgets::text_button(t, "Cancel", None, Some(Message::CancelKey)),
         ]
-        .spacing(8)
+        .spacing(scale::M)
         .align_y(Alignment::Center)
         .into()
     } else {
@@ -1678,7 +1679,7 @@ fn key_row<'a>(
         row![]
             .push(reset)
             .push(widgets::tip(t, key, "change".into()))
-            .spacing(8)
+            .spacing(scale::M)
             .align_y(Alignment::Center)
             .into()
     };
@@ -1702,7 +1703,7 @@ fn confirmations<'a>(t: &'a Tokens, settings: &'a Settings) -> Element<'a, Messa
         ),
         state,
     ]
-    .spacing(2);
+    .spacing(scale::XXS);
     let mut rows = vec![setting(
         t,
         "confirm before changes",

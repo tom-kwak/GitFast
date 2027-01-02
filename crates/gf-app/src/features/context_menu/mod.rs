@@ -6,6 +6,7 @@
 //! Esc or a click outside closes. A right-click outside closes it and
 //! goes on to what is under it, which may open that row's menu.
 
+use crate::theme::space;
 use iced::widget::text::Wrapping;
 use iced::widget::{Column, Space, button, container, mouse_area, responsive, row, stack};
 use iced::{Color, Element, Length, Padding, Point, Size};
@@ -589,7 +590,7 @@ impl<M: Clone> State<M> {
                     }),
                 )
                 .height(Length::Fixed(SEPARATOR_H))
-                .padding(Padding::from([4, 6]))
+                .padding(Padding::from([space::XS, space::S]))
                 .into(),
                 Entry::Heading(name) => container(dim(t, t.title(name)).wrapping(Wrapping::None))
                     .center_y(Length::Fixed(row_h))
@@ -654,14 +655,14 @@ impl<M: Clone> State<M> {
                     .push(remove.as_ref().map(|_| {
                         button(close_mark(t, t.dim))
                             .width(cross)
-                            .padding(Padding::from([0, 4]))
+                            .padding(Padding::from([0.0, space::XS]))
                             .style(style::quiet_button(t, t.dim))
                             .on_press(Message::Remove(i))
                     }))
                     // The other rows keep its place, so what is before it
                     // lines up.
                     .push((remove.is_none() && removable).then(|| Space::new().width(cross)))
-                    .spacing(10)
+                    .spacing(space::M)
                     .align_y(iced::alignment::Vertical::Center);
                     let line = button(line)
                         .width(Length::Fill)
@@ -764,7 +765,7 @@ fn mark_view<'a>(t: &Tokens, mark: Mark, color: Color) -> Option<Element<'a, Mes
                     container(state).center_x(t.icon_size()),
                     mark_view(t, Mark::Agent(key), color),
                 ]
-                .spacing(6)
+                .spacing(space::S)
                 .align_y(iced::alignment::Vertical::Center)
                 .into(),
             );

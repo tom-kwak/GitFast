@@ -13,6 +13,7 @@
 //! The order is the WORKTREES panel's, so a worktree keeps its place when it
 //! is opened, closed or used. Only an open one has a `×`. What to make, remove or merge is left to the WORKTREES panel.
 
+use crate::theme::space;
 use std::path::{Path, PathBuf};
 
 use iced::widget::{Column, button, container, row, scrollable, text};
@@ -121,7 +122,7 @@ impl State {
             ));
         let list = container(list).max_height(f32::from(ROWS) * row_height(t));
         let footer = container(dim(t, "↑↓ move · ⏎ switch · ⌘W close · esc")).padding(t.pad_x(4.0));
-        container(Column::with_children([list.into(), footer.into()]).spacing(6))
+        container(Column::with_children([list.into(), footer.into()]).spacing(space::S))
             .padding(Padding::from([t.gap(4.0), t.gap(4.0)]))
             .width(Length::Fill)
             .style(style::tooltip(t))
@@ -158,7 +159,7 @@ fn line<'a>(t: &'a Tokens, row: &Row, selected: bool, here: bool) -> Element<'a,
         note.map(|note| note.wrapping(text::Wrapping::None)),
         trailing::close_room(t),
     ]
-    .spacing(6)
+    .spacing(space::S)
     .height(Length::Fill)
     .align_y(iced::Alignment::Center);
     let pick = button(content)

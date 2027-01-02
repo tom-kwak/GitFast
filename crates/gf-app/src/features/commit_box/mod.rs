@@ -4,6 +4,7 @@
 //! message, to edit); closed, the box is a line or two tall. Each button
 //! is enabled only when it can run, the reason on its tooltip.
 
+use crate::theme::space as scale;
 use crate::widgets::text_area::{self, TextArea, text_area};
 use iced::widget::{row, space, text_input};
 use iced::{Element, Length};
@@ -300,12 +301,12 @@ impl Feature for State {
                     .on_submit(Message::SummaryDone)
                     .font(widgets::text_font(t))
                     .size(t.font_size)
-                    .padding(t.pad(4.0, 4.0))
+                    .padding(t.field_pad())
                     .style(style::field_input(t))
             ),
             colored(t, format!("{len}/{SUMMARY_SOFT}"), len_color),
         ]
-        .spacing(6)
+        .spacing(scale::S)
         .align_y(iced::Alignment::Center);
 
         let body: Option<Element<'a, Message>> = self.details_open.then(|| {
@@ -379,7 +380,7 @@ impl Feature for State {
                     ),
                 ),
             ]
-            .spacing(4)
+            .spacing(scale::XS)
             .align_y(iced::Alignment::Center)
         });
         let reason = repo.and_then(|r| self.shown_reason(r)).unwrap_or_default();
@@ -417,7 +418,7 @@ impl Feature for State {
                     str::to_owned,
                 ),
             ))
-            .spacing(4)
+            .spacing(scale::XS)
             .align_y(iced::Alignment::Center);
 
         // Before the first commit fails for want of a name and email.
@@ -426,7 +427,7 @@ impl Feature for State {
                 colored(t, "⚠ Commit author required", t.warning()),
                 widgets::text_button(t, "Set name & email", None, Some(Message::SetIdentity)),
             ]
-            .spacing(2)
+            .spacing(scale::XXS)
             .into()
         });
         let content = iced::widget::Column::new()
@@ -435,7 +436,7 @@ impl Feature for State {
             .extend(body)
             .extend(above)
             .push(buttons)
-            .spacing(4);
+            .spacing(scale::XS);
         if self.details_open {
             widgets::panel_with_action(t, "COMMIT".into(), details, content)
         } else {

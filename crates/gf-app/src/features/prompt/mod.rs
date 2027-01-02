@@ -5,6 +5,7 @@
 pub mod hangul;
 pub mod parse;
 
+use crate::theme::space;
 use iced::widget::{column, row, text_input};
 use iced::{Element, Length, Padding};
 
@@ -154,13 +155,13 @@ impl Feature for State {
                 .padding(if t.look.neutral_controls {
                     t.pad(4.0, 6.0)
                 } else {
-                    Padding::from([4, 0])
+                    Padding::from([space::XS, 0.0])
                 })
                 .style(style::prompt_input(t)),
         );
 
         let prompt = row![colored(t, "gf ❯", t.accent()), input]
-            .spacing(8)
+            .spacing(space::M)
             .align_y(iced::Alignment::Center);
 
         // Suggestion line: Korean-input recovery, what Tab would complete, or

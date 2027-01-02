@@ -15,6 +15,7 @@
 //! - ↑/↓, PgUp/PgDn move, ⏎ or a click switches, ⌘W or `×` closes the
 //!   project, Esc clears the filter then closes, a click outside closes.
 
+use crate::theme::space;
 use iced::widget::{Column, button, container, mouse_area, row, stack, text_input};
 use iced::{Color, Element, Length, Padding, mouse};
 
@@ -191,11 +192,11 @@ impl State {
                     .on_input(Message::Filter)
                     .font(widgets::text_font(t))
                     .size(t.font_size)
-                    .padding(t.pad(3.0, 3.0))
+                    .padding(t.field_pad())
                     .style(style::field_input(t))
             ),
         ]
-        .spacing(6)
+        .spacing(space::S)
         .align_y(iced::Alignment::Center);
 
         let mut list = Column::new().spacing(1);
@@ -280,7 +281,7 @@ fn row_of<'a>(
             .wrapping(iced::widget::text::Wrapping::None),
         trailing::close_room(t),
     ]
-    .spacing(6)
+    .spacing(space::S)
     .align_y(iced::Alignment::Center);
     let pick = button(line)
         .width(Length::Fill)
@@ -292,7 +293,7 @@ fn row_of<'a>(
 }
 
 fn column_of(items: Vec<Element<'_, Message>>) -> Column<'_, Message> {
-    Column::with_children(items).spacing(6)
+    Column::with_children(items).spacing(space::S)
 }
 
 /// Projects matching `filter`: all in tab order when empty; otherwise those

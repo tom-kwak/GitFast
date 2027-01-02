@@ -5,6 +5,7 @@
 //! `›`), each line keeps only its tree and mark, so a question or new output
 //! in a hidden shell still shows; the name is on hover.
 
+use crate::theme::space as scale;
 use iced::widget::text::Wrapping;
 use iced::widget::{button, canvas, column, container, mouse_area, row, scrollable, space};
 use iced::{Alignment, Color, Element, Length, Padding};
@@ -234,7 +235,7 @@ pub(super) fn view<'a>(
             space::horizontal(),
             widgets::colored(t, if s.unseen { "•" } else { " " }, t.accent()),
         ]
-        .spacing(6)
+        .spacing(scale::S)
         .align_y(Alignment::Center);
         let body = button(line)
             .width(Length::Fill)
@@ -292,7 +293,7 @@ fn narrow_line<'a>(
             widgets::mono(t, " ")
         },
     ]
-    .spacing(2)
+    .spacing(scale::XXS)
     .align_y(Alignment::Center);
     let body = button(line)
         .width(Length::Fill)
@@ -380,7 +381,7 @@ pub(super) fn actions(
         ),
     ]
     // Apart enough that `+` is not taken for the `×` beside it.
-    .spacing(8)
+    .spacing(scale::M)
     .align_y(Alignment::Center)
     .into()
 }

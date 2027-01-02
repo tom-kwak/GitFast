@@ -1,5 +1,6 @@
 //! Directory rows shared by the working tree and commit file list.
 
+use crate::theme::space as scale;
 use std::collections::{BTreeMap, HashMap, HashSet};
 use std::ffi::OsString;
 use std::hash::Hash;
@@ -455,7 +456,7 @@ pub fn mode_button<'a, M: Clone + 'a>(
                 (false, false) => t.accent(),
             },
         ))
-        .padding(iced::Padding::from([1, 5]))
+        .padding(iced::Padding::from([1.0, scale::S]))
         .style(style::mode_toggle(t, !tree))
         .on_press(on(!tree)),
         hint.into(),

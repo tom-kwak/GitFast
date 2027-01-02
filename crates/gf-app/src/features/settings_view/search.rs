@@ -1,6 +1,7 @@
 //! The list of sections and the search above it: a query narrows the list
 //! to the sections that have it, each with the settings that matched.
 
+use crate::theme::space as scale;
 use iced::widget::{Column, container, operation, row, space, text_input};
 use iced::{Element, Length, Padding, Task};
 
@@ -118,7 +119,7 @@ pub(super) fn field<'a>(t: &'a Tokens, query: &str) -> Element<'a, Message> {
         .on_input(Message::Search)
         .font(widgets::text_font(t))
         .size(t.font_size)
-        .padding(t.pad(5.0, 8.0))
+        .padding(t.field_pad())
         .style(style::field_input(t));
     withhold(input)
 }
@@ -127,7 +128,7 @@ pub(super) fn field<'a>(t: &'a Tokens, query: &str) -> Element<'a, Message> {
 pub(super) fn nav<'a>(t: &'a Tokens, page: &'a Page) -> Element<'a, Message> {
     let searching = !page.search.trim().is_empty();
     let found = found(&page.search);
-    let mut nav = Column::new().spacing(2);
+    let mut nav = Column::new().spacing(scale::XXS);
     if found.is_empty() {
         nav = nav.push(container(desc(t, "No settings match.")).padding(t.pad(4.0, 6.0)));
     }
@@ -159,7 +160,7 @@ pub(super) fn nav<'a>(t: &'a Tokens, page: &'a Page) -> Element<'a, Message> {
             space().width(Length::Fill),
             desc(t, format!("⌘{number}")),
         ]
-        .spacing(6);
+        .spacing(scale::S);
         nav = nav.push(widgets::list_row(
             t,
             label,
