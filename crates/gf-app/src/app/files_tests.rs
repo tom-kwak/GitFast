@@ -129,7 +129,7 @@ async fn a_clean_working_tree_keeps_the_title_of_its_list() {
 #[tokio::test]
 async fn the_find_button_opens_the_window_and_its_pick_shows_in_the_tab() {
     let mut ui = files().await;
-    let _ = ui.click("find ⌘⇧F").await;
+    let _ = ui.click("⌕").await;
     assert!(ui.app.find_in_files_open);
     find_text(&mut ui, "needle()").await;
     press(&mut ui, Key::Enter).await;

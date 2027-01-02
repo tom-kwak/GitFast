@@ -2,7 +2,7 @@
 //! picked one on the right.
 //!
 //! ```text
-//! ┌ FILES (214) ── find ⌘⇧F ┬ crates/gf-app/src/main.rs       save ⌘S ┐
+//! ┌ FILES (214) ──── ⊕ ⊞ ⌕ ┬ crates/gf-app/src/main.rs       save ⌘S ┐
 //! │ ▾ crates/ (190)         │   1  fn main() {                        │
 //! │   ▾ gf-app/src/ (120)   │   2      gf_app::run();                 │
 //! │       main.rs         ● │   3  }                                  │
@@ -1135,11 +1135,6 @@ impl Feature for State {
         } else {
             body
         };
-        let find = widgets::tip(
-            t,
-            widgets::text_button(t, "find", Some("⌘⇧F"), Some(Message::Find)),
-            "find a file by its name or text".into(),
-        );
         // Icons, as a file explorer has: names would fold the title.
         let icon = |glyph, hint: &str, message: Message| {
             widgets::icon_button(t, glyph, t.accent(), hint.to_owned(), message)
@@ -1148,7 +1143,7 @@ impl Feature for State {
         let actions: Element<'a, Message> = row![
             icon("⊕", "New File... (n)", Message::NewFile(folder.clone())),
             icon("⊞", "New Folder...", Message::NewFolder(folder)),
-            find,
+            icon("⌕", "find a file by its name or text · ⌘⇧F", Message::Find),
         ]
         .spacing(6)
         .align_y(iced::Alignment::Center)
